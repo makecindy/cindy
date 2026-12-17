@@ -4,6 +4,11 @@ description: "Choose a folder, isolate changes and continue in the same task."
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/renderer/features/bots/TeammatesSection.tsx"
+  - "apps/desktop/src/renderer/features/bots/useRemoteBots.ts"
+  - "apps/desktop/src/renderer/features/bots/remoteBotRoster.ts"
+  - "apps/desktop/src/main/localDb/ipc/botRemoteResourceProvider.ts"
+  - "apps/desktop/src/main/localDb/ipc/botRemoteResourceProjection.ts"
   - "apps/desktop/src/main/worktree/projectCheckoutCore.ts"
   - "apps/desktop/src/main/worktree/checkoutAdviceCore.ts"
   - "apps/desktop/src/main/worktree/hibernateWorktreeCore.ts"
@@ -135,3 +140,7 @@ In the task menu, open **Move session**, pick a computer under **Continue on ano
 - Anything outside the project folder, running processes and servers, and the original computer’s sign-ins and settings stay behind.
 - Both computers need remote control turned on and a version of Cindy that supports moving tasks. Tasks from a Feishu / Lark chat can’t move yet.
 - If a move fails, the task stays on the original computer and works as before, so you can keep using it or try again. On your phone, a moved task’s input box says it now continues on another computer.
+
+## Pin a buddy
+
+Right-click a buddy in the desktop sidebar and choose **Pin**. You can pin buddies on this computer or another connected computer. Your other devices show the same pin when they connect to the computer that runs the buddy. Unpin from any connected device to update the others.

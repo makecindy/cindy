@@ -52,7 +52,7 @@ export function useOrcaWorkerCreationDialog({
 }) {
   const { t } = useTranslation();
   const viewId = useId();
-  const { run, viewing, blockingRun } = useOrcaTeamEnableRun(leadSessionId, viewId);
+  const { run, viewing, blockingRun } = useOrcaTeamEnableRun(deviceId === undefined ? undefined : leadSessionId, viewId, deviceId);
   const appendAllowed = canOpenOrcaAppendDialog(deviceId, sshRemote);
   const singleCardAllowed = appendAllowed && !isSidebarWindow();
   const [entry, setEntry] = useState<{
@@ -85,7 +85,7 @@ export function useOrcaWorkerCreationDialog({
     const showRunningBatch = () => {
       if (!appendAllowed) return false;
       const blocking = orcaTeamEnableRuns.getSnapshot().runs.find(item =>
-        isTeamEnableRunForSession(item, leadSessionId) && isTeamEnableRunBlocking(item));
+        isTeamEnableRunForSession(item, leadSessionId, deviceId) && isTeamEnableRunBlocking(item));
       if (!blocking) return false;
       setOpen(false);
       setEntry(null);
@@ -158,7 +158,7 @@ export function useOrcaWorkerCreationDialog({
       && (getSessionDeviceId(leadSessionId) ?? null) === deviceId
       && isOrcaTeamModeEnabled()
       && !orcaTeamEnableRuns.getSnapshot().runs.some(item =>
-        isTeamEnableRunForSession(item, leadSessionId) && isTeamEnableRunBlocking(item));
+        isTeamEnableRunForSession(item, leadSessionId, deviceId) && isTeamEnableRunBlocking(item));
     if (!target || !isCurrent()) return;
     archivePending.current = true;
     setArchiving(true);
