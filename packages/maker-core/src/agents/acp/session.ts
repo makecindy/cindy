@@ -1973,20 +1973,19 @@ export class AcpSession {
           || mapped instanceof AcpNetworkError || error instanceof AcpConnectionClosedError) {
           throw mapped;
         }
+        const modelOption = findModelOption(this.configOptions);
+        if (
+          requestedModel !== 'default' &&
+          (this.requireSelectedModel || (this.resumeOutcome === 'new' && !this.model)) &&
+          (!modelOption || modelOption.options.length === 0)
+        ) {
+          throw new AcpModelCatalogUnavailableError(requestedModel, error);
+        }
         if (this.requireSelectedModel) {
           if (requestedModel !== 'default' && error instanceof AcpModelNotOfferedError && error.hasAlternatives) {
             throw new Error(ACP_MODEL_NOT_OFFERED_MESSAGE, { cause: error });
           }
           throw error;
-        }
-        const modelOption = findModelOption(this.configOptions);
-        if (
-          this.resumeOutcome === 'new' &&
-          requestedModel !== 'default' &&
-          !this.model &&
-          (!modelOption || modelOption.options.length === 0)
-        ) {
-          throw new AcpModelCatalogUnavailableError(requestedModel, error);
         }
         this.logger?.warn('acp: stored model not applied; keeping the agent default', { error: String(error) });
       }
