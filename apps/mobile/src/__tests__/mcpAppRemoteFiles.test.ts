@@ -38,3 +38,21 @@ it('leaves foreign URLs untouched and drops files it cannot deliver', async () =
   const failed = new McpAppRemoteFiles(viewId, vi.fn(async () => { throw new Error('MCP_APP_FILE_NOT_AUTHORIZED'); }));
   expect(fileOf(await failed.resolve(link()))).toEqual({ keep: true });
 });
+
+it('returns the view budget held by a file whose later block fails', async () => {
+  const size = MCP_APP_REMOTE_FILE_MAX_BYTES;
+  const tokens = ['1', '2', '3'].map(last => `00000000-0000-4000-8000-00000000000${last}`);
+  const read = vi.fn(async (fileToken: string, offset: number) => {
+    if (fileToken === tokens[0] && offset > 0) throw new Error('MCP_APP_FILE_NOT_AUTHORIZED');
+    return { offset, size, mimeType: 'video/mp4', data: 'A'.repeat(Math.ceil(Math.min(MCP_APP_FILE_BLOCK_BYTES, size - offset) / 3) * 4) };
+  });
+  const files = new McpAppRemoteFiles(viewId, read);
+  const urls = [];
+  for (const fileToken of tokens) {
+    const resolved = await files.resolve(link(`cindy-mcp-app://${viewId}-view/__cindy/files/${fileToken}`));
+    urls.push(fileOf(resolved)['cindy/file']?.url);
+  }
+  expect(urls[0]).toBeUndefined();
+  expect(urls[1]).toMatch(/^data:video\/mp4;base64,A+$/);
+  expect(urls[2]).toMatch(/^data:video\/mp4;base64,A+$/);
+});
