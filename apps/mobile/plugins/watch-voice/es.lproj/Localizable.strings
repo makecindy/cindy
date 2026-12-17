@@ -43,6 +43,7 @@
 "watch.dispatch.redo" = "Empezar de nuevo";
 "watch.dispatch.sent" = "Enviado";
 "watch.dispatch.sentDetail" = "Ya puedes bajar la muñeca.";
+"watch.dispatch.unconfirmed" = "Envío sin confirmar. Revisa tus tareas o vuelve a intentarlo.";
 "watch.dispatch.failed" = "No enviado. Inténtalo de nuevo.";
 "watch.dispatch.messageFailed" = "Tarea creada, mensaje no enviado.";
 "watch.dispatch.needsPhone" = "Sin conexión. Acércate al iPhone o comprueba la red.";
