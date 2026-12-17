@@ -51,6 +51,9 @@ export function testAssemblyContext(sources = {}) {
       onChanged() {},
       log: { warn() {} },
     },
+    botCreationDraft: {
+      capture: () => null,
+    },
     sessionReads: {
       startupResumeSummary: async () => { throw new Error('No startup resume configured for this test'); },
       resolveContextWindow: () => null,

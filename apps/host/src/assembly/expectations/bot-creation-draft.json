@@ -1,0 +1,5 @@
+{
+  "replyChannels": [
+    "local-db:bots:generate-draft"
+  ]
+}

@@ -23,6 +23,7 @@ import { captureReplyIdentity } from '../assembly/reply-scope.js';
 import { HostIpcOwnerScopeChangedError } from '../typed-error.mjs';
 import { captureHostTaskWriteAdmission, type HostTaskWriteAdmissionDeps } from '../agent/provisional-session-commit.js';
 import { createHostCompanionProfileWriter, createHostCompanionProjectNamer, type HostCompanionProfilePorts } from '../agent/companion-local.js';
+import { readHostBotCreationDraft } from '../agent/wave4/botCreationDraftCore.js';
 import type { HostIpcBinding } from './index.js';
 import type { createHostMessageStore } from '../message-store.js';
 
@@ -136,7 +137,6 @@ function readOrdinaryInvitations(client: ReturnType<typeof acquireOwner>['client
     .where(and(botId === undefined ? undefined : eq(botProfiles.id, botId), notInArray(botProfiles.status, ['archived', 'deleting']),
       inArray(sql`json_extract(${capabilities}, '$.invitation.stage')`, stages),
       sql`COALESCE(json_extract(${capabilities}, '$.invitation.avatarRequested'), 0) = 0`,
-      sql`json_extract(${capabilities}, '$.invitation.draft') IS NULL`,
       sql`json_extract(${capabilities}, '$.invitation.welcomeClientId') IS NULL`));
 }
 
@@ -157,8 +157,8 @@ export function companionProfileIpcBindings(profileDir: string, ports: Companion
   return {
     async 'local-db:bots:create'([raw], ctx) {
       const body = requireObject(raw);
-      if (body.creationDraftToken || body.generateAvatar === true) {
-        throwIpcError('UNSUPPORTED_CAPABILITY', 'AI companion drafts and portraits are not available in Host client mode');
+      if (body.generateAvatar === true) {
+        throwIpcError('UNSUPPORTED_CAPABILITY', 'AI companion portraits are not available in Host client mode');
       }
       const owner = acquireOwner(ports, ctx);
       const admit = captureHostTaskWriteAdmission(ports, ctx);
@@ -174,6 +174,13 @@ export function companionProfileIpcBindings(profileDir: string, ports: Companion
       }
       const writer = createHostCompanionProfileWriter({
         ...ports, profileDir, captureOwner: () => ({ ...owner, assertCurrent: assertWritable }),
+        readBotCreationDraft: token => readHostBotCreationDraft(token, {
+          client: owner.client,
+          ownerGeneration: ctx.owner.ownerGeneration,
+          clientEpoch: owner.snapshot.clientEpoch,
+          documentId: ctx.callerDocument,
+          assertCurrent: assertWritable,
+        }),
         async validateTaskModel(route) { return !!await ports.resolveTaskModel(route); },
         assertCommittedInvitationWritable: assertBackground,
         async readProfile(client, botId) {
