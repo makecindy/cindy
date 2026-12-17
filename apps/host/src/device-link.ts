@@ -3266,8 +3266,9 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     },
     async stop() {
       if (closed) return;
-      closed = true; releaseSetupWindows(); cancelPluginOauth(); sshAccess?.deactivate(); sshTunnel?.dispose();
+      closed = true; cancelPluginOauth(); sshAccess?.deactivate(); sshTunnel?.dispose();
       usageAndPlugins.dispose();
+      releaseSetupWindows();
       deps.companionEntry?.dispose();
       groupEntry?.dispose?.();
       offPluginAccess();
