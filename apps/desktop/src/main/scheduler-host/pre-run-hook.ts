@@ -9,7 +9,7 @@ import { isCwdIndependentPrGateCommand } from './hookCommandCore.js';
 import { readPrCheckDiagnosis } from '@cindy/maker-shared/schedule-model';
 import { deviceName } from '../device-link/deviceName.js';
 import { runBoundedWorkdirOperation } from '../workdir-probe-host/index.js';
-import { createSleepTimeoutGate } from '../sleepAware.js';
+import { awakeNow, createSleepTimeoutGate, getPowerSleepTime } from '../sleepAware.js';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -413,10 +413,10 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
   const timeoutMs = resolvePreRunHookTimeoutMs(input.timeoutMs);
   const startedAt = Date.now();
   const enforceSleepTimeout = preRunHookTimeoutGate.isEnforcing();
-  const timeoutNow = enforceSleepTimeout ? preRunHookTimeoutGate.now : Date.now;
-  const timeoutStartedAt = enforceSleepTimeout ? timeoutNow() : startedAt;
+  const suspendedAtStartMs = getPowerSleepTime().suspendedMs;
+  const timeoutStartedAt = startedAt - suspendedAtStartMs;
   const currentRemainingMs = (): number | undefined =>
-    timeoutMs === undefined ? undefined : Math.max(0, timeoutMs - (timeoutNow() - timeoutStartedAt));
+    timeoutMs === undefined ? undefined : Math.max(0, timeoutMs - (awakeNow() - timeoutStartedAt));
   const abortedResult = (): PreRunHookResult => ({
     status: 'aborted',
     decision: 'block',
@@ -594,7 +594,8 @@ export async function executePreRunHook(input: PreRunHookInput): Promise<PreRunH
         return;
       }
       const remaining = currentRemainingMs();
-      if (enforceSleepTimeout && remaining !== undefined && remaining > 0) {
+      if (remaining !== undefined && remaining > 0
+        && (enforceSleepTimeout || getPowerSleepTime().suspendedMs !== suspendedAtStartMs)) {
         armTimeout(remaining);
         return;
       }

@@ -825,6 +825,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       },
       status: (): Promise<unknown> => ipcRenderer.invoke('maker:chat-server:status'),
       thread: (input: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-server:thread', input),
+      cachedThread: (input: Record<string, unknown>): Promise<unknown> =>
+        ipcRenderer.invoke('maker:chat-server:thread', { ...input, markRead: false, cacheOnly: true }),
       listThreads: (input: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-server:listThreads', input),
       followThread: (input: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-server:followThread', input),
       reply: (input: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-server:reply', input),

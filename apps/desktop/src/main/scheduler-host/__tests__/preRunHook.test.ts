@@ -174,9 +174,9 @@ describe('executePreRunHook', () => {
     { mode: 'enforce', suspend: true, finish: true, scenario: 'lets a running hook finish after wake' },
     { mode: 'enforce', suspend: true, finish: false, scenario: 'expires after the remaining awake budget' },
     { mode: 'enforce', suspend: false, finish: false, scenario: 'keeps the ordinary awake timeout' },
-    { mode: 'shadow', suspend: true, finish: false, scenario: 'logs the decision and keeps the wall-clock timeout' },
+    { mode: 'shadow', suspend: true, finish: false, scenario: 'logs the decision and expires after the remaining awake budget' },
   ] as const)('$mode $scenario', async ({ mode, suspend, finish }) => {
-    vi.useFakeTimers();
+    vi.useFakeTimers({ toFake: ['Date', 'performance', 'setTimeout', 'clearTimeout'] });
     const events = new EventEmitter();
     const log = vi.fn();
     const stopSleepAware = installSleepAware({
@@ -199,14 +199,15 @@ describe('executePreRunHook', () => {
       });
       expect(spawnHook).toHaveBeenCalledOnce();
       await vi.advanceTimersByTimeAsync(11_000);
-      if (suspend) events.emit('suspend');
-      if (mode === 'enforce' && suspend) {
+      if (suspend) {
+        events.emit('suspend');
         await vi.advanceTimersByTimeAsync(220_000);
+        expect(child.kill).not.toHaveBeenCalled();
         events.emit('resume');
         await vi.advanceTimersByTimeAsync(2_000);
         expect(child.kill).not.toHaveBeenCalled();
         events.emit('unlock-screen');
-        await vi.advanceTimersByTimeAsync(168_999);
+        await vi.advanceTimersByTimeAsync(166_999);
       } else {
         await vi.advanceTimersByTimeAsync(168_999);
       }
@@ -568,15 +569,28 @@ describe.skipIf(process.platform === 'win32')('前置检查命令语法预检', 
 
   it('预检耗尽超时预算 → 直接 timed_out,不再启动真实命令', async () => {
     spawnCalls.count = 0;
-    const result = await executePreRunHook({
-      command: `node -e "process.exit(0)" budget-${Date.now()}-${Math.random()}`,
-      timeoutMs: 1,
-      stdinPayload: payload,
-    });
-    expect(result.status).toBe('timed_out');
-    expect(result.decision).toBe('block');
-    expect(result.timedOut).toBe(true);
-    expect(spawnCalls.count).toBe(0);
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_700_000_000_000);
+    type ExecFile = typeof import('node:child_process').execFile;
+    execFileOverride.fn = ((...args: Parameters<ExecFile>) => {
+      now.mockReturnValue(1_700_000_000_001);
+      const callback = args[args.length - 1] as (error: null, stdout: string, stderr: string) => void;
+      callback(null, '', '');
+      return undefined as unknown as ReturnType<ExecFile>;
+    }) as ExecFile;
+    try {
+      const result = await executePreRunHook({
+        command: 'node -e "process.exit(0)" exhausted-precheck-budget',
+        timeoutMs: 1,
+        stdinPayload: payload,
+      });
+      expect(result.status).toBe('timed_out');
+      expect(result.decision).toBe('block');
+      expect(result.timedOut).toBe(true);
+      expect(spawnCalls.count).toBe(0);
+    } finally {
+      execFileOverride.fn = null;
+      now.mockRestore();
+    }
   });
 
   it('预检响应取消信号:已取消时不再预检,执行返回 aborted', async () => {

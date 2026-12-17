@@ -3,6 +3,7 @@ import { and, asc, eq } from 'drizzle-orm';
 import type { ProviderView } from '@cindy/model-providers';
 import { dbToMakerEngineKind, makerToDbEngineKind } from '../../../desktop/src/shared/agentKindConversion.js';
 import {
+  modelGroupAutoSwitchFor,
   modelGroupCandidateKey,
   type ModelGroupSessionBindingView,
 } from '../../../desktop/src/shared/modelGroups.js';
@@ -49,6 +50,7 @@ import {
   projectModelGroupSessionBinding,
   readActiveModelGroupBindingForDispatch,
   readModelGroupBindingForDispatch,
+  readScheduledBaselineModelGroupState,
   subscribeModelGroupSessionBindings,
 } from '../../../desktop/src/main/model-groups/sessionBindings.js';
 import type { BoundScheduleModelGroupRequest } from '../../../desktop/src/main/model-groups/boundScheduleRouting.js';
@@ -182,6 +184,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
       agentDeviceId: sessions.agentDeviceId,
       remoteHostId: sessions.remoteHostId,
       contextTokens: sessions.contextTokens,
+      scheduledModelBaseline: sessions.scheduledModelBaseline,
     }).from(sessions).where(eq(sessions.id, sessionId)).limit(1);
     if (!row) return null;
     return {
@@ -194,6 +197,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
       agentDeviceId: row.agentDeviceId,
       remoteHostId: row.remoteHostId,
       contextTokens: row.contextTokens,
+      scheduledModelBaseline: row.scheduledModelBaseline,
     };
   }
 
@@ -305,7 +309,8 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
       });
     },
     readSessionTarget: (sessionId) => getSessionRowSnapshot(sessionId),
-    readTaskAccount: (sessionId, providerId) => readSessionBoundSubscriptionAccount(sessionId, providerId),
+    readTaskAccount: (sessionId, providerId, nativeSessionId) =>
+      readSessionBoundSubscriptionAccount(sessionId, providerId, nativeSessionId),
     hasLiveSession: id => ports.hasLiveSession(id),
     rebuildForAccountChange: (id, check) => ports.rebuildForAccountChange(id, check),
     pinLocalSource: (sessionId, { providerId, accountId, ...options }) =>
@@ -389,6 +394,14 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
     try {
       const row = await getSessionRowSnapshot(sessionId);
       if (!row || !isModelGroupRecoverySource(row.source)) return null;
+      const scheduledState = readScheduledBaselineModelGroupState(row.scheduledModelBaseline);
+      if (scheduledState.active) {
+        if (!scheduledState.selection) return null;
+        await runtime.refreshAutoModelGroupRoutes({ waitRemote: false }).catch(() => undefined);
+        return modelGroupAutoSwitchFor(readModelGroupsConfigForSelected(), scheduledState.selection)
+          ? 'enabled'
+          : 'disabled';
+      }
       const binding = await readModelGroupBindingForDispatch(sessionId);
       if (!binding) return null;
       const project = () => projectModelGroupSessionBinding({
@@ -425,13 +438,17 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
     const row = await getSessionRowSnapshot(sessionId);
     const currentProviderId = current.providerId;
     if (!row || !isModelGroupRecoverySource(row.source) || !currentProviderId) return null;
-    const binding = await readModelGroupBindingForDispatch(sessionId);
+    const scheduledState = readScheduledBaselineModelGroupState(row.scheduledModelBaseline);
+    const binding = scheduledState.active
+      ? (scheduledState.selection ? { selection: scheduledState.selection, fromScheduledBaseline: true as const } : null)
+      : await readModelGroupBindingForDispatch(sessionId);
     if (!binding) return null;
     const excluded = new Set(visited.map((key) => key.replace(/^claude-code\u0000/, 'cc\u0000')));
 
     const offer = await runOutsideDeviceLinkInvokeContext(() => runtime.readModelGroupRecoveryOffer(sessionId, {
       visited: excluded,
       ...recovery,
+      ...('fromScheduledBaseline' in binding ? { overrideSelection: binding.selection } : {}),
       recordUnavailable: (candidate) => {
         if (candidate.agentKind === 'acp') return;
         recordFailedSessionRuntimeFallbackCandidate(sessionId, generation, {
@@ -466,6 +483,7 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
       return { candidate: null };
     }
 
+    const fromScheduledBaseline = 'fromScheduledBaseline' in binding;
     return {
       candidate: {
         agentKind: dbToMakerEngineKind(offer.agentKind),
@@ -476,16 +494,20 @@ export function createHostModelGroups(ports: HostModelGroupsPorts) {
         fastMode: offer.fastMode ?? false,
       },
       labels: { from: offer.fromLabel ?? current.model, to: `${offer.modelName} · ${offer.sourceName}` },
-      bindCommittedRoute: (profile: SessionRuntimeProfile) => {
-        if (profile.providerId) {
-          bindModelGroupSession(sessionId, binding.selection, modelGroupCandidateKey({
-            agentKind: makerToDbEngineKind(profile.agentKind),
-            model: profile.model,
-            providerId: profile.providerId,
-            agentDeviceId: profile.agentDeviceId || undefined,
-          }));
-        }
-      },
+      ...(fromScheduledBaseline
+        ? { scheduledModelSwitch: true }
+        : {
+            bindCommittedRoute: (profile: SessionRuntimeProfile) => {
+              if (profile.providerId) {
+                bindModelGroupSession(sessionId, binding.selection, modelGroupCandidateKey({
+                  agentKind: makerToDbEngineKind(profile.agentKind),
+                  model: profile.model,
+                  providerId: profile.providerId,
+                  agentDeviceId: profile.agentDeviceId || undefined,
+                }));
+              }
+            },
+          }),
     };
   }
 

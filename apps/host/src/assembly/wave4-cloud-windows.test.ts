@@ -26,6 +26,20 @@ import { createHostConfirmations } from '../host-confirmations.ts';
 import { createEventHub } from '../events.mjs';
 import { createHostIpcRoute } from '../ipc-route.mjs';
 import { createHostServer } from '../server.mjs';
+import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
+import { HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_FAMILIES, hostIpcFingerprint } from '@cindy/maker-shared/host-ipc-registry';
+import { runDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
+import { cloudClientOpenSchema } from '../../../desktop/src/shared/cloudSettingsClient.js';
+import { configureHostOwner } from '../agent/claude-auth.mjs';
+import { admitHostProfile } from '../agent/handover-admission.js';
+import { createHostWriteAdmission, createProfileHoldNotifier } from '../agent/profile-hold.js';
+import { createWave4RuntimeOwners } from '../agent/wave4/runtimeOwners.js';
+import { resolveHostRegion } from '../profile-path.mjs';
+import { lifoCleanup } from '../test-support/cleanup.mjs';
+import { createHostAssemblyContext } from './context.js';
+import { assembleHostFamilies, HOST_FAMILY_ASSEMBLY } from './manifest.js';
+import { hostAssemblySources } from './wiring/index.js';
+import { createSessionControlAdmission } from './wiring/services.js';
 
 const nativeChannels = ['auth:enter-local', 'auth:exit-local'] as const;
 
@@ -213,3 +227,452 @@ test('local mode keeps its native loopback and never becomes a generic Host IPC 
     assert.equal(switches, 2);
   });
 });
+
+const cloudFamily = 'wave4-cloud-windows';
+const cloudEntries = HOST_IPC_FAMILIES[cloudFamily];
+const cloudOrigin = 'https://cloud.invalid';
+const deviceId = 'cloud-a';
+const remoteInstance = 'instance-a';
+const domain = 'databaseWarning';
+const sessionsPath = '/client/instances/' + remoteInstance + '/settings/sessions';
+const maintenancePath = '/instances/' + remoteInstance + '/maintenance';
+const policyRevision = 'a'.repeat(64);
+type CloudHop = { method: string; path: string; body: unknown; authorization: string | null };
+type CloudHook = (hop: CloudHop) => Response | void | Promise<Response | void>;
+
+function cloudServer() {
+  const sent: CloudHop[] = [];
+  const hooks = { before: undefined as CloudHook | undefined, after: undefined as CloudHook | undefined };
+  const views = new Map<string, unknown>();
+  let revision = 1;
+  const calendar = { timezone: 'UTC', windows: [{ id: 'night', weekdays: [1], startLocal: '02:00', endLocal: '04:00' }] };
+  const maintenance = (autoUpdate: boolean) => ({
+    instanceId: remoteInstance, revision: policyRevision, defaultsRevision: 1, autoUpdate,
+    raw: { policyMode: 'inherit', calendar: null, scheduledTaskPolicy: 'protect', pausedUntilMs: null },
+    effective: { calendar, source: 'inherit' }, executionMode: 'scheduled', nextEligibleAtMs: null, serverTimeMs: 1, windows: [],
+  });
+  const receipt = (operationId: string) => ({ status: 'saved', operationId, domain, saved: true, application: 'applied', revision: 'r' + revision });
+  function answer(command: { kind: string; operationId?: string; change?: { operationId: string }; command?: { section: string } }) {
+    if (command.kind === 'read') {
+      const value = { thresholdGiB: 10, disabled: false };
+      return { ok: true, settings: { status: 'ready', domain, revision: 'r' + revision, operationId: randomUUID(),
+        customizedKeys: [], isCustomized: false, value, defaults: value } };
+    }
+    if (command.kind === 'update') { revision++; return { ok: true, receipt: receipt(command.change!.operationId) }; }
+    if (command.kind === 'receipt') return { ok: true, receipt: receipt(command.operationId!) };
+    if (command.kind === 'manage') return { ok: true, management: { kind: 'page', section: command.command!.section, items: [] } };
+    throw new Error('Unexpected settings command');
+  }
+  async function outboundFetch(input: string | URL | Request, init?: RequestInit, check?: () => void) {
+    const url = new URL(String(input));
+    assert.equal(url.origin, cloudOrigin);
+    assert.equal(init?.redirect, 'error');
+    const hop: CloudHop = { method: init?.method ?? 'GET', path: url.pathname, body: init?.body ? JSON.parse(String(init.body)) : null,
+      authorization: new Headers(init?.headers).get('authorization') };
+    await hooks.before?.(hop);
+    check!();
+    sent.push(hop);
+    const override = await hooks.after?.(hop);
+    if (override) return override;
+    if (hop.path === '/instance-login/api/manage/instances') return Response.json({ instances: [{
+      deviceId, instanceId: remoteInstance, customLabel: 'A', nameSequence: 1,
+      status: { deviceId, instanceId: remoteInstance, desiredState: 'stopped', runtimeState: 'stopped',
+        image: 'registry.example.test/cloud:0.1.108@sha256:' + 'a'.repeat(64), readiness: { ready: false },
+        updateAvailable: false, latestReleaseTag: '0.1.108', upgrade: { state: 'idle' }, observedAtMs: 100 },
+    }] });
+    if (hop.path === '/instance-login/api/manage/instances/wake') return Response.json({});
+    if (hop.path === maintenancePath) return Response.json(maintenance(hop.method === 'PATCH' ? false : true));
+    if (hop.path === sessionsPath && hop.method === 'POST') return Response.json({ instanceId: remoteInstance, deviceId,
+      sessionId: randomUUID(), runtimeId: randomUUID(), domains: [domain, 'personalization'], managementV1: true });
+    const session = hop.path.slice(sessionsPath.length);
+    if (hop.path.startsWith(sessionsPath + '/') && hop.method === 'DELETE') return new Response(null, { status: 204 });
+    if (session.endsWith('/requests') && hop.method === 'POST') {
+      const { requestId, command } = hop.body as { requestId: string; command: Parameters<typeof answer>[0] };
+      const view = { requestId, status: 'complete', result: answer(command) };
+      views.set(requestId, view);
+      return Response.json(view);
+    }
+    const polled = /\/requests\/([^/]+)$/u.exec(session);
+    if (polled && hop.method === 'GET') return Response.json(views.get(polled[1]!) ?? { requestId: polled[1], status: 'unknown' });
+    throw new Error('Unexpected cloud path ' + hop.method + ' ' + hop.path);
+  }
+  return { sent, hooks, views, outboundFetch,
+    writes: () => sent.filter(hop => hop.method !== 'GET' && !hop.path.endsWith('/heartbeat')),
+    updates: () => sent.filter(hop => hop.path.endsWith('/requests') && (hop.body as { command: { kind: string } }).command.kind === 'update') };
+}
+
+async function cloudFixture(context: import('node:test').TestContext, { legacy = false } = {}) {
+  const t = lifoCleanup(context);
+  const root = fs.realpathSync.native(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'wave4-cloud-')));
+  const profile = path.join(root, 'CindyHost', resolveHostRegion());
+  const importSource = path.join(root, 'import');
+  const previous = process.env.CINDY_HOST_APP_DATA_DIR;
+  if (process.platform === 'linux') process.env.CINDY_HOST_APP_DATA_DIR = root;
+  t.after(async () => {
+    if (previous === undefined) delete process.env.CINDY_HOST_APP_DATA_DIR;
+    else process.env.CINDY_HOST_APP_DATA_DIR = previous;
+    await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 3 });
+  });
+  await fs.promises.mkdir(profile, { recursive: true });
+  await fs.promises.mkdir(importSource);
+  await fs.promises.writeFile(path.join(root, 'endpoint.json'), JSON.stringify({
+    authApiBaseUrl: 'https://auth.invalid', cloudInstanceApiBaseUrl: cloudOrigin,
+  }));
+  const state = { held: false, generation: 0, live: true, device: false, active: true };
+  const occupancy = await admitHostProfile(profile, root, {
+    target: profile, importSource,
+    assertCurrent() { assert.ok(state.live); },
+    async verifyRetirement(directory) {
+      return { profile: directory, inventory: 'complete', telegram: 'unused', discord: 'unused', feishu: 'unused', writerPids: [] };
+    },
+  }, () => state.held);
+  t.after(() => occupancy.release());
+  const real = occupancy.admission;
+  assert.ok(real);
+  const admission = legacy ? { profile, release: real.release, assertCurrent: real.assertCurrent } : real;
+  configureAppDataDir(root);
+  const switchOwner = (ownerId: string | null) => configureHostOwner({ userDataDir: profile, ownerId });
+  t.after(() => switchOwner(null));
+  switchOwner('owner-a');
+  const readSessionOwnerStamp = () => isAppSessionBoundaryPending() ? null : getActiveDataOwnerPushStamp();
+  const sessionControlAdmission = createSessionControlAdmission(admission, readSessionOwnerStamp, () => () => {});
+  assert.ok(sessionControlAdmission);
+  t.after(() => sessionControlAdmission.dispose());
+  const writable = createHostWriteAdmission(() => state.held ? 'Held' : null, isAppSessionBoundaryPending);
+  const eventHub = createEventHub();
+  const instanceId = randomUUID();
+  const original = createHostConfirmations({ current: () => !!readSessionOwnerStamp() });
+  t.after(original.close);
+  const owners = createWave4RuntimeOwners({
+    profileDir: profile, instanceId, admission: () => admission, readOwnerStamp: getActiveDataOwnerPushStamp,
+    isOwnerBoundaryPending: isAppSessionBoundaryPending, assertWritable: writable.assertWritable,
+    heldReason: writable.reason, profileHoldGeneration: () => state.generation, orca: () => null, maker: () => null,
+    captureDocument: (request, lease) => confirmations.captureDocument(request, getActiveDataOwnerPushStamp, lease),
+  });
+  const confirmations = owners.bindConfirmations(original);
+  const cloud = cloudServer();
+  const start = async () => (await owners.beginStartup())({
+    current: () => state.active, im: { official: () => null }, rotate: () => assert.fail(),
+    batch: { realm: () => 'cn', cloud: {
+      configDir: root, outboundFetch: cloud.outboundFetch, keepAlive: () => () => {},
+      committed() {
+        const owner = getActiveAppSession().dataOwnerId;
+        return owner ? { userId: owner, realm: 'cn', deviceId: 'device', accessToken: 'synthetic' } : null;
+      },
+    } },
+  });
+  await start();
+  t.after(owners.retire);
+  const unused = () => assert.fail('Unexpected non-cloud service call');
+  const services = {
+    captureWave4: owners.capture, profileDir: profile, admission, sessionControlAdmission, readSessionOwnerStamp,
+    taskWriteAdmission: { readOwnerStamp: getActiveDataOwnerPushStamp, isOwnerBoundaryPending: isAppSessionBoundaryPending,
+      assertWritable: writable.assertWritable, profileHoldGeneration: () => state.generation },
+    eventHub, assertHostIpcWritable: writable.assertWritable, hostWriteRefusal: writable.reason,
+    runtime: { state: 'ready', get owner() { return readSessionOwnerStamp()?.dataOwnerId; } },
+    inputQueue: { profileHoldGeneration: () => state.generation },
+    profileHolds: createProfileHoldNotifier(), hostLog: { warn: unused }, ownerBoundary: { onStop: unused },
+    generatedImages: { retry: unused }, interactionBroker: { pending: unused }, hostSessionStop: { ipc: unused },
+    hostAuxiliaryModels: { ipc: unused },
+  };
+  const assembly = createHostAssemblyContext(hostAssemblySources(services as unknown as Parameters<typeof hostAssemblySources>[0]));
+  const manifest = HOST_FAMILY_ASSEMBLY.filter(item => item.family === cloudFamily);
+  assert.equal(manifest.length, 1);
+  const bindings = assembleHostFamilies(manifest, assembly)[cloudFamily];
+  assert.equal(cloudEntries.length, 9);
+  assert.deepEqual(Object.keys(bindings).sort(), cloudEntries.map(entry => entry.channel).sort());
+  const token = randomUUID();
+  const mismatches: string[] = [];
+  t.after(() => assert.deepEqual(mismatches, []));
+  const route = createHostIpcRoute({
+    log(event: { outcome: string }) { if (event.outcome === 'result_mismatch') mismatches.push(event.outcome); },
+    entries: cloudEntries, bindings, instanceId, assertWritable: writable.assertWritable, readOwnerStamp: getActiveDataOwnerPushStamp,
+    isOwnerBoundaryPending: isAppSessionBoundaryPending,
+  });
+  let beforeSend: (() => void | Promise<void>) | undefined;
+  let requestSignal: AbortSignal | undefined;
+  const server = createHostServer({
+    instanceId, token, events: eventHub, readSessionOwnerStamp, isOwnerReady: () => !!readSessionOwnerStamp(),
+    connectController(caller: string, send: () => boolean) {
+      const close = confirmations.connect(caller, send);
+      const register = close.registerDocument;
+      return Object.assign(close, { registerDocument: (doc: string, deliver: () => boolean) => {
+        const owner = readSessionOwnerStamp();
+        return owner && register(doc, owner, deliver);
+      } });
+    },
+    ipcRoute: { ...route, async handle(request: Parameters<typeof route.handle>[0]) {
+      const handle = () => route.handle(requestSignal
+        ? { ...request, signal: AbortSignal.any([request.signal, requestSignal]) } : request);
+      const response = await (state.device ? runDeviceLinkInvokeContext({ controllerDeviceId: 'phone', channel: request.channel }, handle) : handle());
+      if (!cloudEntries.some(item => item.channel === request.channel) || !response.prepareReply) return response;
+      const finalize = await response.prepareReply();
+      return { ...response, prepareReply: async () => {
+        const perturb = beforeSend;
+        beforeSend = undefined;
+        await perturb?.();
+        return finalize;
+      } };
+    } },
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  t.after(() => {
+    confirmations.close();
+    server.closeAllConnections();
+    return new Promise<void>(resolve => server.close(() => resolve()));
+  });
+  const url = 'http://127.0.0.1:' + (server.address() as AddressInfo).port;
+  async function openWindow(probe = false) {
+    const owner = getActiveDataOwnerPushStamp();
+    const connection = randomUUID();
+    const document = randomUUID();
+    const headers = { authorization: 'Bearer ' + token, 'x-cindy-host-instance': instanceId, 'x-cindy-model-connection': connection,
+      'x-cindy-host-owner': owner.dataOwnerId!, 'x-cindy-host-owner-generation': String(owner.ownerGeneration) };
+    const post = async (name: string, body: object, doc: string = document, extra = {}) => fetch(url + '/api/ipc/' + encodeURIComponent(name), {
+      method: 'POST', headers: { ...headers, 'content-type': 'application/json', [HOST_IPC_CALLER_DOCUMENT_HEADER]: doc,
+        'x-cindy-ipc-contract': hostIpcFingerprint(cloudEntries.find(item => item.channel === name) ?? cloudEntries[0]!), ...extra },
+      body: JSON.stringify({ ...body, owner }),
+    });
+    if (probe) for (const item of cloudEntries) {
+      assert.equal(item.documentScope, 'connection');
+      assert.equal(item.nativeOnly, true);
+      assert.equal((await post(item.channel, { args: [{ deviceId }] })).status, 403, item.channel);
+    }
+    const ready = Promise.withResolvers<void>();
+    const stream = startHostEventStream({
+      confirmations: true, open: (query, signal) => fetch(url + '/events' + query, { headers, signal }),
+      onState(next) { if (next.status === 'connected') ready.resolve(); }, onError: ready.reject, onEvent() {},
+    });
+    t.after(() => stream.stop());
+    await ready.promise;
+    const opened = await post('internal:document-lifetime', { operation: 'open', born: Date.now() });
+    assert.equal(opened.status, 200);
+    const ticket = (await opened.json()).result;
+    return {
+      document, ticket,
+      call: (suffix: string, input: unknown, extra: { doc?: string; ticket?: unknown; headers?: Record<string, string> } = {}) =>
+        post('cloud-settings-client:' + suffix, { args: [input], documentTicket: extra.ticket ?? ticket }, extra.doc ?? document, extra.headers),
+      async retire() {
+        assert.equal((await post('internal:document-lifetime', { operation: 'retire', ticket })).status, 200);
+      },
+    };
+  }
+  return {
+    cloud, state, openWindow, switchOwner, release: occupancy.release,
+    async restart() { await owners.retire(); await start(); },
+    beforeReply(run: () => void | Promise<void>) { beforeSend = run; },
+    abortBeforeReply(onAbort: () => void) {
+      const controller = new AbortController();
+      requestSignal = controller.signal;
+      beforeSend = () => { onAbort(); controller.abort(); };
+    },
+  };
+}
+
+type CloudWindow = Awaited<ReturnType<Awaited<ReturnType<typeof cloudFixture>>['openWindow']>>;
+
+async function ok(window: CloudWindow, suffix: string, input: unknown) {
+  const response = await window.call(suffix, input);
+  const body = await response.json();
+  assert.equal(response.status, 200, suffix + ' ' + JSON.stringify(body.error));
+  assert.equal(body.ok, true);
+  return body.result;
+}
+
+async function refused(response: Response) {
+  assert.ok(response.status >= 400, String(response.status));
+  assert.doesNotMatch(await response.text(), /synthetic|cloud\.invalid|sessionId|instance-a/);
+}
+
+async function issue(window: CloudWindow, handle: string) {
+  const [read] = await ok(window, 'read', { handle, domains: [domain] });
+  assert.equal(read.settings.domain, domain);
+  return { domain, expectedRevision: read.settings.revision, operationId: read.settings.operationId, set: { disabled: true } };
+}
+
+const policyChange = { revision: policyRevision, defaultsRevision: 1, autoUpdate: false, policyMode: 'inherit' };
+
+test('the nine cloud settings channels run on the original native window and its handle never moves to another window', async t => {
+  const f = await cloudFixture(t);
+  const first = await f.openWindow(true);
+  const second = await f.openWindow();
+  assert.equal(f.cloud.sent.length, 0);
+  const opened = cloudClientOpenSchema.parse(await ok(first, 'open', { deviceId }));
+  assert.deepEqual([opened.instanceId, opened.deviceId, opened.domains, opened.managementV1, opened.ownerGeneration],
+    [remoteInstance, deviceId, [domain], true, getActiveAppSession().generation]);
+  const { handle } = opened;
+  for (const [suffix, input] of [['read', { handle, domains: [domain] }], ['close', { handle }], ['cancel-authorizations', { handle }]] as const) {
+    await refused(await second.call(suffix, input));
+    await refused(await second.call(suffix, input, { doc: first.document, ticket: first.ticket }));
+    await refused(await second.call(suffix, input, { ticket: first.ticket }));
+  }
+  await refused(await first.call('read', { handle, domains: [domain] }, { headers: { origin: 'http://127.0.0.1' } }));
+  await refused(await first.call('read', { handle, domains: [domain] }, { headers: { cookie: 'browser=1' } }));
+  const change = await issue(first, handle);
+  const saved = await ok(first, 'save', { handle, change });
+  assert.deepEqual(saved.receipt, { status: 'saved', operationId: change.operationId, domain, saved: true, application: 'applied', revision: 'r2' });
+  assert.deepEqual((await ok(first, 'receipt', { handle, operationId: change.operationId })).receipt, saved.receipt);
+  await refused(await first.call('receipt', { handle, operationId: randomUUID() }));
+  await refused(await first.call('save', { handle, change }));
+  const page = await ok(first, 'manage', { handle, command: { operation: 'list', section: 'providers' } });
+  assert.deepEqual(page.management, { kind: 'page', section: 'providers', items: [] });
+  assert.equal(await ok(first, 'cancel-authorizations', { handle }), undefined);
+  assert.equal(await ok(first, 'instance-power', { deviceId, action: 'wake' }), undefined);
+  assert.equal((await ok(second, 'instance-policy', { deviceId, change: policyChange })).autoUpdate, false);
+  const own = cloudClientOpenSchema.parse(await ok(second, 'open', { deviceId }));
+  assert.notEqual(own.handle, handle);
+  await refused(await first.call('close', { handle: own.handle }));
+  assert.equal(await ok(first, 'close', { handle }), undefined);
+  await refused(await first.call('read', { handle, domains: [domain] }));
+  assert.equal(await ok(second, 'close', { handle: own.handle }), undefined);
+  assert.deepEqual(f.cloud.sent.map(hop => hop.method + ' ' + hop.path.replace(/sessions\/[^/]+/u, 'sessions/:id')), [
+    'GET /instance-login/api/manage/instances', 'POST ' + sessionsPath,
+    'POST ' + sessionsPath + '/:id/requests', 'POST ' + sessionsPath + '/:id/requests', 'POST ' + sessionsPath + '/:id/requests',
+    'POST ' + sessionsPath + '/:id/requests',
+    'GET /instance-login/api/manage/instances', 'POST /instance-login/api/manage/instances/wake',
+    'GET /instance-login/api/manage/instances', 'GET ' + maintenancePath, 'PATCH ' + maintenancePath,
+    'GET /instance-login/api/manage/instances', 'POST ' + sessionsPath,
+    'DELETE ' + sessionsPath + '/:id', 'DELETE ' + sessionsPath + '/:id',
+  ]);
+  assert.ok(f.cloud.sent.every(hop => hop.authorization === 'Bearer synthetic'));
+  assert.deepEqual((f.cloud.sent[7]!.body as { instanceId: string }), { instanceId: remoteInstance });
+  assert.deepEqual(f.cloud.sent[10]!.body, { ...policyChange, scheduledTaskPolicy: 'protect' });
+  if (process.env.CINDY_TEST_SLOW_FS === '1') {
+    const slow = Reflect.get(globalThis, Symbol.for('cindy.testSlowFs')) as { seed: number; first: number[] };
+    assert.ok(slow.first.some(ms => ms > 0));
+    t.diagnostic('slow fs seed=' + slow.seed + ' max observed ms=' + Math.max(...slow.first));
+  }
+});
+
+test('a Device Link execution borrowing a registered window reaches no cloud endpoint', async t => {
+  const f = await cloudFixture(t);
+  const page = await f.openWindow();
+  const { handle } = cloudClientOpenSchema.parse(await ok(page, 'open', { deviceId }));
+  const prior = f.cloud.sent.length;
+  f.state.device = true;
+  for (const [suffix, input] of Object.entries({
+    open: { deviceId }, read: { handle, domains: [domain] }, save: { handle, change: {} }, receipt: { handle, operationId: randomUUID() },
+    manage: { handle, command: { operation: 'list', section: 'providers' } }, 'cancel-authorizations': { handle }, close: { handle },
+    'instance-power': { deviceId, action: 'wake' }, 'instance-policy': { deviceId, change: policyChange },
+  })) await refused(await page.call(suffix, input));
+  assert.equal(f.cloud.sent.length, prior);
+  f.state.device = false;
+  assert.equal(await ok(page, 'close', { handle }), undefined);
+});
+
+test('a hold before the write sends nothing, and a hold reached at dispatch stops the remote write', async t => {
+  const f = await cloudFixture(t);
+  const page = await f.openWindow();
+  const { handle } = cloudClientOpenSchema.parse(await ok(page, 'open', { deviceId }));
+  const change = await issue(page, handle);
+  const prior = f.cloud.sent.length;
+  f.state.held = true;
+  f.state.generation++;
+  for (const [suffix, input] of Object.entries({
+    open: { deviceId }, read: { handle, domains: [domain] }, save: { handle, change }, receipt: { handle, operationId: change.operationId },
+    manage: { handle, command: { operation: 'list', section: 'providers' } }, 'cancel-authorizations': { handle }, close: { handle },
+    'instance-power': { deviceId, action: 'wake' }, 'instance-policy': { deviceId, change: policyChange },
+  })) await refused(await page.call(suffix, input));
+  assert.equal(f.cloud.sent.length, prior);
+  f.state.held = false;
+  const next = await issue(page, handle);
+  f.cloud.hooks.before = hop => {
+    if (hop.path.endsWith('/wake') || (hop.body as { command?: { kind: string } } | null)?.command?.kind === 'update') f.state.generation++;
+  };
+  await refused(await page.call('save', { handle, change: next }));
+  await refused(await page.call('instance-power', { deviceId, action: 'wake' }));
+  assert.equal(f.cloud.writes().length, f.cloud.sent.filter(hop => hop.method !== 'GET').length);
+  assert.equal(f.cloud.updates().length, 0);
+  assert.equal(f.cloud.sent.some(hop => hop.path.endsWith('/wake')), false);
+  f.cloud.hooks.before = undefined;
+  await refused(await page.call('save', { handle, change: next }));
+  assert.equal(f.cloud.updates().length, 0);
+  assert.equal((await ok(page, 'save', { handle, change: await issue(page, handle) })).receipt.saved, true);
+  assert.equal(f.cloud.updates().length, 1);
+});
+
+test('a committed save survives a hold-only change before the reply and a lost reply is never replayed', async t => {
+  const f = await cloudFixture(t);
+  const page = await f.openWindow();
+  const { handle } = cloudClientOpenSchema.parse(await ok(page, 'open', { deviceId }));
+  const first = await issue(page, handle);
+  f.beforeReply(() => { f.state.generation++; f.state.held = true; });
+  assert.equal((await ok(page, 'save', { handle, change: first })).receipt.saved, true);
+  assert.equal(f.state.held, true);
+  await refused(await page.call('read', { handle, domains: [domain] }));
+  f.state.held = false;
+  const change = await issue(page, handle);
+  f.cloud.hooks.after = hop => {
+    if (hop.method === 'POST' && (hop.body as { command?: { kind: string } }).command?.kind === 'update') {
+      f.cloud.views.delete((hop.body as { requestId: string }).requestId);
+      throw new Error('response lost');
+    }
+  };
+  await refused(await page.call('save', { handle, change }));
+  f.cloud.hooks.after = undefined;
+  assert.equal(f.cloud.updates().length, 2);
+  await refused(await page.call('save', { handle, change }));
+  assert.equal(f.cloud.updates().length, 2);
+  assert.equal((await ok(page, 'receipt', { handle, operationId: change.operationId })).receipt.operationId, change.operationId);
+  assert.equal(f.cloud.updates().length, 2);
+});
+
+test('legacy admission still withholds a committed save when the strict lease is held at delivery', async t => {
+  const f = await cloudFixture(t, { legacy: true });
+  const page = await f.openWindow();
+  const { handle } = cloudClientOpenSchema.parse(await ok(page, 'open', { deviceId }));
+  const change = await issue(page, handle);
+  f.beforeReply(() => { f.state.held = true; });
+  await refused(await page.call('save', { handle, change }));
+  assert.equal(f.cloud.updates().length, 1);
+});
+
+for (const mode of ['release', 'switch', 'generation', 'navigation', 'abort'] as const) {
+  test('withholds a committed save at HTTP delivery after ' + mode, async t => {
+    const f = await cloudFixture(t);
+    const page = await f.openWindow();
+    const { handle } = cloudClientOpenSchema.parse(await ok(page, 'open', { deviceId }));
+    const change = await issue(page, handle);
+    let reached = false;
+    if (mode === 'abort') f.abortBeforeReply(() => { reached = true; });
+    else f.beforeReply(async () => {
+      reached = true;
+      if (mode === 'release') await f.release();
+      if (mode === 'switch' || mode === 'generation') f.switchOwner('owner-b');
+      if (mode === 'generation') f.switchOwner('owner-a');
+      if (mode === 'navigation') await page.retire();
+    });
+    await refused(await page.call('save', { handle, change }));
+    assert.ok(reached);
+    assert.equal(f.cloud.updates().length, 1);
+  });
+}
+
+for (const mode of ['switch', 'generation', 'navigation', 'release'] as const) {
+  test('an open session cannot be used after ' + mode + ' and no request reaches the cloud', async t => {
+    const f = await cloudFixture(t);
+    const page = await f.openWindow();
+    const { handle } = cloudClientOpenSchema.parse(await ok(page, 'open', { deviceId }));
+    const prior = f.cloud.sent.length;
+    if (mode === 'switch' || mode === 'generation') f.switchOwner('owner-b');
+    if (mode === 'generation') f.switchOwner('owner-a');
+    if (mode === 'navigation') await page.retire();
+    if (mode === 'release') await f.release();
+    await refused(await page.call('read', { handle, domains: [domain] }));
+    await refused(await page.call('close', { handle }));
+    assert.equal(f.cloud.sent.length, prior);
+    if (mode === 'release') return;
+    if (mode !== 'navigation') {
+      const stale = await f.openWindow();
+      await refused(await stale.call('open', { deviceId }));
+      assert.equal(f.cloud.sent.length, prior);
+      await f.restart();
+    }
+    const next = await f.openWindow();
+    await refused(await next.call('read', { handle, domains: [domain] }));
+    assert.equal(f.cloud.sent.length, prior);
+    const fresh = cloudClientOpenSchema.parse(await ok(next, 'open', { deviceId }));
+    assert.equal(fresh.ownerGeneration, getActiveAppSession().generation);
+    assert.equal((await ok(next, 'read', { handle: fresh.handle, domains: [domain] })).length, 1);
+  });
+}

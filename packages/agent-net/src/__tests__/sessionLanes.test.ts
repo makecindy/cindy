@@ -488,6 +488,44 @@ function watchWorkerReads(caller: SessionPeer, path: 'direct' | 'relay', lane: S
   return { links, stalled, started };
 }
 
+it('keeps a foreground phone history head ahead of older pages and background prefetch on the same peer', async () => {
+  vi.useFakeTimers();
+  const { caller, callee, requests } = bodyPeers();
+  const { links } = watchWorkerReads(caller, 'relay');
+  const dispatched: string[] = [];
+  const pending = Array.from({ length: 12 }, (_, i) =>
+    links.invoke('peer', { channel: 'test:read', args: [i] }, 30_000));
+  for (const [label, before, background] of [
+    ['older', 'cursor', false], ['prefetch', undefined, true], ['visible', undefined, false],
+  ] as const) {
+    pending.push(links.invoke('peer', { channel: 'local-db:messages:view', args: [label, { before, lazyDetails: true }] },
+      30_000, { diagnosticSource: 'mobile', background, beforeDispatch: () => dispatched.push(label) }));
+  }
+  expect(dispatched).toEqual(['visible']);
+  const abandoned = new AbortController();
+  const previous = links.invoke('peer', { channel: 'local-db:messages:view', args: ['previous', {}] }, 30_000,
+    { diagnosticSource: 'mobile', cancelWhileQueued: abandoned.signal, beforeDispatch: () => dispatched.push('previous') });
+  pending.push(links.invoke('peer', { channel: 'local-db:messages:view', args: ['current', {}] }, 30_000,
+    { diagnosticSource: 'mobile', beforeDispatch: () => dispatched.push('current') }));
+  const reason = new Error('left the previous conversation');
+  abandoned.abort(reason);
+  const withdrawn = vi.fn();
+  void previous.catch(withdrawn);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(withdrawn).toHaveBeenCalledWith(reason);
+  callee.respond(requests[12], { ok: true, result: { ok: true, result: null } });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(dispatched).toEqual(['visible', 'current']);
+  for (let i = 0; i < pending.length; ++i) {
+    if (i === 12) continue;
+    callee.respond(requests[i], { ok: true, result: { ok: true, result: null } });
+    await vi.advanceTimersByTimeAsync(0);
+  }
+  await Promise.all(pending);
+  expect(dispatched).toEqual(['visible', 'current', 'older', 'prefetch']);
+  links.stop();
+});
+
 it.each(['v2', 'v1', 'inline-fallback'] as const)('%s: stops watching a progressing read once, even across a worker', async mode => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'performance'] });
   const { caller, callee, bodies, requests, trickle, trickleFrame } = bodyPeers(mode);
@@ -866,4 +904,60 @@ it('detaches small buffered body and lane chunks from oversized backing ArrayBuf
   const bodyChunks = (receiver as unknown as { inboundBodies: Map<number, { chunks: Uint8Array[] }> }).inboundBodies.get(42)!.chunks;
   expect(bodyChunks).toHaveLength(1);
   expect(bodyChunks[0].buffer.byteLength).toBe(16);
+});
+
+it('cleans up inboundLane when onRequest throws synchronously or rejects asynchronously', async () => {
+  let toCallee!: (lane: SessionLane, bytes: Uint8Array) => void;
+  let toCaller!: (lane: SessionLane, bytes: Uint8Array) => void;
+  const caller = new SessionPeer({
+    laneFor: () => 'normal',
+    wire: {
+      write: (lane, bytes) => toCallee(lane, bytes),
+      bufferedAmount: 0,
+      onData: (handler) => { toCaller = handler; },
+    },
+  });
+  const callee = new SessionPeer({
+    laneFor: () => 'normal',
+    wire: {
+      write: (lane, bytes) => toCaller(lane, bytes),
+      bufferedAmount: 0,
+      onData: (handler) => { toCallee = handler; },
+    },
+    onRequest: (request) => {
+      if (request.channel === 'sync-throw') throw new Error('sync boom');
+      if (request.channel === 'async-reject') return Promise.reject(new Error('async boom'));
+    },
+  });
+  void caller.request('sync-throw', [], { id: 'req-sync' });
+  void caller.request('async-reject', [], { id: 'req-async' });
+  await Promise.resolve();
+  await Promise.resolve();
+  const inboundLane = (callee as unknown as { inboundLane: Map<string, SessionLane> }).inboundLane;
+  expect(inboundLane.size).toBe(0);
+  caller.dispose('done');
+  callee.dispose('done');
+});
+
+it('admits playback despite blocked background work and leaves space for task reads', async () => {
+  vi.useFakeTimers();
+  const { caller, callee, requests } = bodyPeers();
+  const { links } = watchWorkerReads(caller, 'relay');
+  const pending = Array.from({ length: 4 }, () =>
+    links.invoke('peer', { channel: 'test:background', args: [] }, 30_000, { background: true }));
+  const dispatched: string[] = [];
+  for (let i = 0; i < 8; ++i) {
+    pending.push(links.invoke('peer', { channel: 'device-link:media:fetch', args: [{
+      prepareOnly: true, metadataOnly: true, playbackRange: { start: i, end: i, version: 'a'.repeat(64) },
+    }] }, 30_000, { beforeDispatch: () => dispatched.push(String(i)) }));
+  }
+  pending.push(links.invoke('peer', { channel: 'local-db:messages:view', args: ['task', { before: 'cursor' }] },
+    30_000, { beforeDispatch: () => dispatched.push('task') }));
+  expect(dispatched).toEqual(['0', '1', '2', '3', '4', '5', 'task']);
+  for (let i = 0; i < pending.length; ++i) {
+    callee.respond(requests[i], { ok: true, result: { ok: true, result: null } });
+    await vi.advanceTimersByTimeAsync(0);
+  }
+  await Promise.all(pending);
+  links.stop();
 });

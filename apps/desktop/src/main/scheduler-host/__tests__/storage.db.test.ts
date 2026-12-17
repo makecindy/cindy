@@ -578,6 +578,43 @@ it.each(['late write', 'pause/resume'] as const)('preserves the shared cron slot
   }
 });
 
+it.each(['new task', 'existing task', 'ordinary session', 'bound schedule'] as const)('verifies the original standalone run during recovery: %s', async mode => {
+  const h = createStorageHarness();
+  const task = 'continued-task';
+  const runId = 'interrupted-run';
+  const schedule = baseSchedule({ targetSessionId: mode === 'bound schedule' ? task : undefined });
+  const active = () => scheduler.isActiveStandaloneRun(schedule.id, runId, task);
+  const checks: boolean[] = [];
+  const scheduler = new Scheduler({
+    storage: h.storage, generateId: () => 'unexpected', clock: { now: () => schedule.createdAt + 50 },
+    runner: { fire: async (_, ctx) => {
+      checks.push(active());
+      await ctx.onSessionBound?.(task);
+      checks.push(active(), scheduler.isActiveStandaloneRun(schedule.id, runId, 'other'));
+      ctx.onTurnActive?.(task);
+      checks.push(active());
+      return { sessionId: task, resultText: 'continued' };
+    } },
+  });
+  try {
+    h.sqlite.prepare(`INSERT INTO sessions (id, title, source, created_at, active_turn_started_at, last_turn_ended_at, status)
+      VALUES (?, 'task', ?, ?, 20, 0, 'active')`).run(task, mode === 'ordinary session' ? 'desktop' : 'scheduler', mode === 'existing task' ? 5 : 12);
+    await h.storage.insert(schedule);
+    await h.storage.insertRun({ id: runId, scheduleId: schedule.id, sessionId: task,
+      firedAt: 10, finishedAt: 25, status: 'interrupted', errorMsg: 'app restarted' });
+    h.sqlite.prepare(`INSERT INTO messages (id, client_id, session_id, role, content, agent_meta, created_at)
+      VALUES ('input', 'input', ?, 'user', 'continue', ?, 15)`).run(task, JSON.stringify({ origin: { kind: 'scheduler', scheduleId: schedule.id, runId } }));
+    await scheduler.start();
+    const resumed = await scheduler.resumeInterruptedRun(task, undefined, runId);
+    await expect(resumed!.completion).resolves.toMatchObject({ runId });
+    expect(checks).toEqual([false, mode === 'new task', false, mode === 'new task']);
+    expect(active()).toBe(false);
+  } finally {
+    await scheduler.stop();
+    h.close();
+  }
+});
+
 it.each(['eligible', 'paused', 'archived', 'finished', 'manual-continue', 'running-owner', 'newer-other-task', 'script'])('claims only resumable interrupted runs: %s', async (mode) => {
   const h = createStorageHarness();
   try {

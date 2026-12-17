@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Website/OSS bootstrap for Arch and Omarchy. Fetch one stable manifest snapshot,
+# Website/OSS bootstrap for Arch, Omarchy and Fedora. Fetch one stable manifest snapshot,
 # then use the installer shipped INSIDE its verified DEB (never Git HEAD).
 # Keep the entry point last: a truncated curl | bash input must not start an install.
 cindy_bootstrap() (
@@ -9,7 +9,7 @@ cindy_bootstrap() (
   fail() { printf 'Cindy: %s\n' "$*" >&2; exit 1; }
   usage() {
     printf '%s\n' 'Usage: bash install-omarchy.sh [--region global|cn] [--prefix /absolute/path]' \
-      'Installs the latest stable Cindy on Arch Linux / Omarchy, without sudo.'
+      'Installs the latest stable Cindy on Arch Linux, Omarchy or Fedora, without sudo.'
   }
   region=global
   prefix=''
@@ -28,7 +28,7 @@ cindy_bootstrap() (
     cn) base_url=https://hotfix.cindy.com.cn/cindy ;;
     *) fail 'Region must be global or cn.' ;;
   esac
-  [[ $(uname -s) == Linux ]] || fail 'This installer requires Arch Linux / Omarchy.'
+  [[ $(uname -s) == Linux ]] || fail 'This installer requires Arch Linux, Omarchy or Fedora.'
   [[ $EUID -ne 0 ]] || fail 'Run as your desktop user, not root or sudo.'
   [[ -r /etc/os-release ]] || fail 'Cannot identify this Linux distribution.'
   ID='' ID_LIKE=''
@@ -36,31 +36,67 @@ cindy_bootstrap() (
   source /etc/os-release
   case " $ID $ID_LIKE " in
     *' debian '*|*' ubuntu '*) fail 'On Ubuntu / Debian, download the official .deb and install it with apt.' ;;
-    *' arch '*|*' omarchy '*) ;;
-    *) fail 'This one-command installer supports Arch Linux / Omarchy only.' ;;
+    *' arch '*|*' omarchy '*) family=arch ;;
+    *' fedora '*) family=fedora ;;
+    *) fail 'This one-command installer supports Arch Linux, Omarchy and Fedora only.' ;;
   esac
   case "$(uname -m)" in
     x86_64) arch=x64 ;;
     aarch64) arch=arm64 ;;
     *) fail 'No official Linux package is available for this architecture.' ;;
   esac
-  packages='curl jq libarchive coreutils util-linux findutils procps-ng desktop-file-utils xdg-utils shared-mime-info gtk3 nss alsa-lib libxss libxtst libnotify libdrm mesa libsecret'
-  missing=()
-  for tool in curl jq bsdtar sha256sum stat dd mktemp realpath flock find readlink mv ln sort date id pgrep pacman desktop-file-validate update-desktop-database update-mime-database xdg-mime; do
-    command -v "$tool" >/dev/null || missing+=("$tool")
-  done
-  if (( ${#missing[@]} )); then
-    printf 'Missing tools: %s\nRun: sudo pacman -Syu --needed %s\n' "${missing[*]}" "$packages" >&2
-    exit 1
+  tools='curl jq bsdtar sha256sum stat dd mktemp realpath flock find readlink mv ln sort date id pgrep desktop-file-validate update-desktop-database update-mime-database xdg-mime'
+  if [[ $family == arch ]]; then
+    packages='curl jq libarchive coreutils util-linux findutils procps-ng desktop-file-utils xdg-utils shared-mime-info gtk3 nss alsa-lib libxss libxtst libnotify libdrm mesa libsecret'
+    missing=()
+    for tool in $tools pacman; do
+      command -v "$tool" >/dev/null || missing+=("$tool")
+    done
+    if (( ${#missing[@]} )); then
+      printf 'Missing tools: %s\nRun: sudo pacman -Syu --needed %s\n' "${missing[*]}" "$packages" >&2
+      exit 1
+    fi
+    runtime_missing=$(pacman -T gtk3 nss alsa-lib libxss libxtst libnotify libdrm mesa libsecret) || {
+      printf 'Missing runtime libraries:\n%s\nRun: sudo pacman -Syu --needed %s\n' "$runtime_missing" "$packages" >&2
+      exit 1
+    }
+  else
+    # Name only what is absent: dnf refuses to install coreutils over the
+    # conflicting coreutils-single that minimal images use to provide it.
+    needed=()
+    declare -A listed=()
+    for tool in $tools rpm; do
+      command -v "$tool" >/dev/null && continue
+      case "$tool" in
+        curl|jq|bsdtar|rpm) package=$tool ;;
+        flock) package=util-linux ;;
+        find) package=findutils ;;
+        pgrep) package=procps-ng ;;
+        desktop-file-validate|update-desktop-database) package=desktop-file-utils ;;
+        update-mime-database) package=shared-mime-info ;;
+        xdg-mime) package=xdg-utils ;;
+        *) package=coreutils ;;
+      esac
+      [[ -n ${listed[$package]:-} ]] || needed+=("$package")
+      listed[$package]=1
+    done
+    if [[ -z ${listed[rpm]:-} ]]; then
+      for library in gtk3 nss alsa-lib libXScrnSaver libXtst libnotify libdrm mesa-libgbm libsecret; do
+        rpm -q --quiet --whatprovides "$library" || needed+=("$library")
+      done
+    fi
+    if (( ${#needed[@]} )); then
+      printf 'Missing packages: %s\nRun: sudo dnf install %s\n' "${needed[*]}" "${needed[*]}" >&2
+      exit 1
+    fi
   fi
-  runtime_missing=$(pacman -T gtk3 nss alsa-lib libxss libxtst libnotify libdrm mesa libsecret) || {
-    printf 'Missing runtime libraries:\n%s\nRun: sudo pacman -Syu --needed %s\n' "$runtime_missing" "$packages" >&2
-    exit 1
-  }
   # Do not shadow a package-manager-owned install with a new user installation.
   for executable in /usr/lib/cindy/Cindy /usr/bin/cindy /usr/bin/Cindy; do
-    if pacman -Qo -- "$executable" >/dev/null 2>&1; then
+    if [[ $family == arch ]] && pacman -Qo -- "$executable" >/dev/null 2>&1; then
       fail 'Cindy is managed by pacman/AUR. Update it through that package manager.'
+    fi
+    if [[ $family == fedora ]] && rpm -qf -- "$executable" >/dev/null 2>&1; then
+      fail 'Cindy is managed by rpm/dnf. Update it through that package manager.'
     fi
     if command -v dpkg-query >/dev/null && dpkg-query -S "$executable" >/dev/null 2>&1; then
       fail 'Cindy is a system package. Update it through its package manager.'
@@ -198,8 +234,11 @@ cindy_bootstrap() (
     printf 'Cindy was installed, but desktop registration failed. Retry with:\nbash %q %q\n' "$prefix/current/resources/linux/register-desktop.sh" "$prefix" >&2
     exit 1
   fi
-  if ! pacman -T python-gobject >/dev/null 2>&1; then
+  if [[ $family == arch ]] && ! pacman -T python-gobject >/dev/null 2>&1; then
     printf 'Note: install python-gobject for Wayland global voice shortcuts: sudo pacman -S --needed python-gobject\n'
+  fi
+  if [[ $family == fedora ]] && ! rpm -q --quiet python3-gobject >/dev/null 2>&1; then
+    printf 'Note: install python3-gobject for Wayland global voice shortcuts: sudo dnf install python3-gobject\n'
   fi
   printf 'Cindy %s is ready. Open Cindy from your application menu, or run:\n%q\n' "$version" "$prefix/launch"
 )

@@ -6,6 +6,10 @@ import { gunzipSync } from 'node:zlib';
 import { legalFiles } from './distribution-files.mjs';
 import { fileURLToPath } from 'node:url';
 
+export function matchesImporter(importer, suffix) {
+  return importer.replaceAll('\\', '/').endsWith(suffix);
+}
+
 const root = fileURLToPath(new URL('../../../', import.meta.url));
 const managementMessages = {};
 for (const locale of ['en','zh-CN','zh-TW','zh-Hans-x-lzh','de','es','fr','ja','ko','pt-BR','pt-PT']) {
@@ -281,31 +285,31 @@ const bundle = await build({
     name: 'cindy-workspace',
     setup(b) {
       b.onResolve({filter:/^@cindy\/device-link$/}, ({importer}) =>
-        importer.endsWith('/agent-net/src/portableBytes.ts') ? {path:resolve(root,'packages/device-link/src/selfHostedRelayAuth.ts')} : undefined);
+        matchesImporter(importer, '/agent-net/src/portableBytes.ts') ? {path:resolve(root,'packages/device-link/src/selfHostedRelayAuth.ts')} : undefined);
       b.onResolve({filter:/^@cindy\/plugin-protocol$/}, ({importer})=>
-        importer.endsWith('/pluginManagementTypes.ts') ? {path:resolve(root,'packages/plugin-protocol/src/toolUi.ts')}:undefined);
+        matchesImporter(importer, '/pluginManagementTypes.ts') ? {path:resolve(root,'packages/plugin-protocol/src/toolUi.ts')}:undefined);
       b.onResolve({filter:/^@cindy\/auth-client$/}, ({importer})=>
-        importer.endsWith('/authOwnerGeneration.ts') ? {path:resolve(root,'packages/auth-client/src/accountMetadata.ts')}:undefined);
-      b.onResolve({filter:/^@cindy\/device-link$/}, ({importer})=>importer.endsWith('/pluginManagementClient.ts') ?
+        matchesImporter(importer, '/authOwnerGeneration.ts') ? {path:resolve(root,'packages/auth-client/src/accountMetadata.ts')}:undefined);
+      b.onResolve({filter:/^@cindy\/device-link$/}, ({importer})=>matchesImporter(importer, '/pluginManagementClient.ts') ?
         {path:'plugin-channels',namespace:'harmony'}:undefined);
       b.onLoad({filter:/^plugin-channels$/,namespace:'harmony'},()=>({resolveDir:root,contents:
         "export {isSharedTaskPeer} from './packages/device-link/src/sharedTaskPeer'; export {isProviderSharePeer} from './packages/device-link/src/providerSharePeer'; export {REMOTE_RESOURCE_INVOKE_CHANNEL,REMOTE_RESOURCE_MANIFEST_CHANNEL} from './packages/device-link/src/remoteResources';"}));
-      b.onResolve({filter:/^@cindy\/device-link$/}, ({importer})=>importer.endsWith('/MobileVoiceCallController.ts') ?
+      b.onResolve({filter:/^@cindy\/device-link$/}, ({importer})=>matchesImporter(importer, '/MobileVoiceCallController.ts') ?
         {path:'voice-call-link',namespace:'harmony'}:undefined);
       b.onLoad({filter:/^voice-call-link$/,namespace:'harmony'},()=>({resolveDir:root,contents:
         "export * from './packages/device-link/src/voiceCall'; export { remoteVoiceExitIntent } from './packages/device-link/src/voiceExitIntent';"}));
       b.onResolve({filter:/^@cindy\/voice-input-core$/}, ({importer}) =>
-        importer.endsWith('/MobileVoiceCallController.ts') ? {path:resolve(root,'packages/voice-input-core/src/SpeakerGate.ts')} : undefined);
+        matchesImporter(importer, '/MobileVoiceCallController.ts') ? {path:resolve(root,'packages/voice-input-core/src/SpeakerGate.ts')} : undefined);
       b.onResolve({filter:/^\.\/pluginEngines$/}, ({importer}) =>
-        importer.endsWith('/providerModelSections.ts') ? {path:resolve(root,'apps/mobile/src/session/pluginEngineIdentity.ts')} : undefined);
+        matchesImporter(importer, '/providerModelSections.ts') ? {path:resolve(root,'apps/mobile/src/session/pluginEngineIdentity.ts')} : undefined);
       b.onResolve({filter:/^\.\/sourceRouteProviders$/}, ({importer}) =>
-        importer.endsWith('/mobileModelRowPresentation.ts') ? {path:resolve(root,'apps/mobile/src/session/pluginEngineIdentity.ts')} : undefined);
+        matchesImporter(importer, '/mobileModelRowPresentation.ts') ? {path:resolve(root,'apps/mobile/src/session/pluginEngineIdentity.ts')} : undefined);
       b.onResolve({filter:/^@\/device-link\/remoteResources$/}, ({importer}) =>
-        importer.endsWith('/companionProfileData.ts') ? {path:'companion-remote-resources',namespace:'harmony'} : undefined);
+        matchesImporter(importer, '/companionProfileData.ts') ? {path:'companion-remote-resources',namespace:'harmony'} : undefined);
       b.onLoad({filter:/^companion-remote-resources$/,namespace:'harmony'}, () => ({contents:'export function normalizeRemoteCollectionItems() { return []; }'}));
       b.onResolve({filter:/^@\/api\/expoAndroidDnsFailure$/}, () => ({path:resolve(root,'apps/mobile/src/api/expoAndroidDnsFailure.ts')}));
       b.onResolve({filter:/^@\/debug\/mobileDebugLog$/}, ({importer})=>
-        importer.endsWith('/mobileVoiceDiagnostics.ts') ? {path:'voice-diagnostic',namespace:'harmony'}:undefined);
+        matchesImporter(importer, '/mobileVoiceDiagnostics.ts') ? {path:'voice-diagnostic',namespace:'harmony'}:undefined);
       b.onLoad({filter:/^voice-diagnostic$/,namespace:'harmony'},()=>({contents:'export function mobileDebugLog() {}'}));
       b.onResolve({filter: /^@cindy\//}, ({path}) => {
         const [, name, ...subpath] = path.split('/');

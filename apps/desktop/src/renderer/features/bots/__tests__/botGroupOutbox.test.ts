@@ -12,6 +12,7 @@ vi.mock('../../../../main/localDb/client/current.js', () => ({ getDbClient: () =
 vi.mock('../../../../main/cindy-media/blobStore.desktop.js', () => ({ parseBlobUrl: () => null }));
 vi.mock('../../../../main/cindy-media/ledger.js', () => ({}));
 import { createBotGroupOutboxStorage } from '../../../../main/maker-ipc/botGroupOutboxStorage';
+import { throwIpcError } from '../../../../main/utils/ipcValidate';
 import * as atomic from '../../../../main/utils/atomicWriteFile';
 
 import type { AttachedFile } from '@/lib/fileTypes';
@@ -1042,6 +1043,201 @@ it('keeps a submitted failure idle on mount and sends exactly once after manual 
     retryBotGroupSend('g1', 'retryable');
     await vi.waitFor(() => expect(mocks.send.mock.calls.map(([input]) => input.clientId)).toEqual(['next', 'retryable']));
     expect(command.mock.calls.map(([request]) => request.action)).toContain('retry');
+  } finally {
+    stop();
+    vi.unstubAllGlobals();
+  }
+});
+
+it('keeps a legacy row visible when explicit retry enqueue fails without advancing Host revision', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('window', new EventTarget());
+  const home = mkdtempSync(path.join(tmpdir(), 'outbox-legacy-retry-fail-'));
+  tempRoots.push(home);
+  const owner = { dataOwnerId: 'account-1', generation: 0 };
+  const ports = { currentOwner: () => owner, boundaryPending: () => false, ownerRoot: () => home,
+    retain: async () => async () => {}, release: async () => {} };
+  const sender = Object.assign(new EventEmitter(), { isDestroyed: () => false });
+  const embedded = createBotGroupOutboxStorage(ports);
+  await embedded.access({
+    action: 'put', owner,
+    entry: { ...draft({ clientId: 'legacy-keep' }), status: 'sending', attachments: [], createdAt: 1, after: 0 },
+  });
+  const host = createBotGroupOutboxStorage({ ...ports, legacyPolicy: 'preserve' });
+  let failEnqueue = true;
+  mocks.command = vi.fn(async (request: BotGroupOutboxCommandRequest) => {
+    if (request.action === 'enqueue' && failEnqueue) throw new Error('[PRECONDITION_FAILED] Profile is held');
+    return host.command(sender, request);
+  });
+  mocks.storage = request => host.access(request);
+  mocks.mainSend = (input, execution) => host.send(sender, input, execution, mocks.send);
+  mocks.getBotGroup.mockResolvedValue({ ok: true, group: { messages: [] } });
+  const stop = startBotGroupOutbox();
+  try {
+    await vi.waitFor(() => expect(getBotGroupOutbox('g1').map(e => e.input.clientId)).toEqual(['legacy-keep']));
+    retryBotGroupSend('g1', 'legacy-keep');
+    await vi.advanceTimersByTimeAsync(5_500);
+    expect(getBotGroupOutbox('g1').map(e => e.input.clientId)).toEqual(['legacy-keep']);
+    expect(getBotGroupOutbox('g1')[0]).toMatchObject({ status: 'failed', legacyNeedsExplicitSubmit: true });
+    failEnqueue = false;
+  } finally {
+    stop();
+    vi.unstubAllGlobals();
+  }
+});
+
+it('preserves the queue position of a legacy retry when enqueue and snapshot both fail', async () => {
+  vi.useFakeTimers();
+  vi.stubGlobal('window', new EventTarget());
+  const home = mkdtempSync(path.join(tmpdir(), 'outbox-offline-retry-'));
+  tempRoots.push(home);
+  const owner = { dataOwnerId: 'account-1', generation: 0 };
+  const ports = { currentOwner: () => owner, boundaryPending: () => false, ownerRoot: () => home,
+    retain: async () => async () => {}, release: async () => {} };
+  const sender = Object.assign(new EventEmitter(), { isDestroyed: () => false });
+  const embedded = createBotGroupOutboxStorage(ports);
+  for (const [ordinal, clientId] of ['first', 'later'].entries()) {
+    await embedded.access({ action: 'put', owner,
+      entry: { ...draft({ clientId }), status: 'sending', attachments: [], createdAt: ordinal + 1, after: 0 } });
+  }
+  await embedded.command(sender, { action: 'snapshot', owner });
+  const host = createBotGroupOutboxStorage({ ...ports, legacyPolicy: 'preserve' });
+  let offline = false;
+  const command = vi.fn(async (request: BotGroupOutboxCommandRequest) => {
+    if (offline) throw new Error('[NOT_CONNECTED] Host unavailable');
+    return host.command(sender, request);
+  });
+  mocks.command = command;
+  mocks.storage = request => host.access(request);
+  mocks.getBotGroup.mockResolvedValue({ ok: true, group: { messages: [] } });
+  const stop = startBotGroupOutbox();
+  try {
+    await vi.waitFor(() => expect(visible('g1', [])).toEqual(['first:failed', 'later:failed']));
+    command.mockClear();
+    offline = true;
+    retryBotGroupSend('g1', 'first');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(command.mock.calls.map(([request]) => request.action)).toEqual(['enqueue', 'snapshot']);
+    expect(visible('g1', [])).toEqual(['first:failed', 'later:failed']);
+  } finally {
+    stop();
+    vi.unstubAllGlobals();
+  }
+});
+
+it.each(['before retry', 'after retry', 'refusal after retry'] as const)('ignores a stale Host reply %s', async (timing) => {
+  vi.useFakeTimers();
+  const events = new EventTarget();
+  vi.stubGlobal('window', events);
+  const home = mkdtempSync(path.join(tmpdir(), 'outbox-late-reply-'));
+  tempRoots.push(home);
+  const owner = { dataOwnerId: 'account-1', generation: 0 };
+  let boundary = false;
+  let rejectConfirmation = false;
+  const host = createBotGroupOutboxStorage({ currentOwner: () => owner, boundaryPending: () => boundary,
+    ownerRoot: () => home, retain: async () => async () => {}, release: async () => {}, legacyPolicy: 'preserve' });
+  const sender = Object.assign(new EventEmitter(), { isDestroyed: () => false });
+  const reply = deferred();
+  const hostSent = deferred();
+  const retryReply = deferred();
+  const retrySend = vi.fn(() => retryReply.promise);
+  let first = true;
+  mocks.storage = request => host.access(request);
+  mocks.command = request => host.command(sender, request);
+  mocks.mainSend = async (input, execution) => {
+    if (!first) return host.send(sender, input, execution, retrySend);
+    first = false;
+    const result = await host.send(sender, input, execution, {
+      send: async (_saved, authority) => {
+        authority.acknowledge('late-receipt', () => {
+          if (!rejectConfirmation) throw new Error('DEFERRED');
+          return false;
+        });
+        boundary = true;
+        return { ok: true, messageId: 'late-receipt' };
+      },
+    });
+    hostSent.resolve(result);
+    return reply.promise;
+  };
+  mocks.getBotGroup.mockResolvedValue({ ok: true, group: { messages: [] } });
+  const stop = startBotGroupOutbox();
+  try {
+    await enqueueBotGroupSend(draft());
+    const result = await hostSent.promise;
+    expect(result).toEqual({ ok: true, messageId: 'late-receipt' });
+    boundary = false;
+    rejectConfirmation = true;
+    await host.recoverReceipts();
+    events.dispatchEvent(new Event('focus'));
+    const unconfirmed = { status: 'failed', errorKey: 'newChat.remoteOutbox.deliveryUnconfirmed', retryable: true };
+    await vi.waitFor(() => expect(getBotGroupOutbox('g1')[0]).toMatchObject(unconfirmed));
+    if (timing !== 'before retry') {
+      retryBotGroupSend('g1', 'c1');
+      await vi.waitFor(() => expect(getBotGroupOutbox('g1')[0]).toMatchObject({ status: 'sending' }));
+      expect(retrySend).not.toHaveBeenCalled();
+    }
+    reply.resolve(timing === 'refusal after retry'
+      ? { ok: false, errorCode: 'QUOTE_UNAVAILABLE', message: '' } : result);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(getBotGroupOutboxClaims('g1')).not.toContain('late-receipt');
+
+    if (timing === 'before retry') {
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(getBotGroupOutbox('g1')[0]).toMatchObject(unconfirmed);
+      expect(retrySend).not.toHaveBeenCalled();
+    } else {
+      expect(getBotGroupOutbox('g1')[0]).toMatchObject({ status: 'sending' });
+      await vi.waitFor(() => expect(retrySend).toHaveBeenCalledTimes(1));
+      retryReply.resolve({ ok: true, messageId: 'retry-receipt' });
+      await vi.waitFor(() => expect(getBotGroupOutbox('g1')[0]).toMatchObject({ status: 'sent', messageId: 'retry-receipt' }));
+    }
+  } finally {
+    stop();
+    vi.unstubAllGlobals();
+  }
+});
+
+it.each(['rejected receipt', 'unknown outcome'] as const)('does not auto-retry a Host %s in embedded mode', async (kind) => {
+  vi.useFakeTimers();
+  vi.stubGlobal('window', new EventTarget());
+  const home = mkdtempSync(path.join(tmpdir(), 'outbox-unconfirmed-handoff-'));
+  tempRoots.push(home);
+  const owner = { dataOwnerId: 'account-1', generation: 0 };
+  const ports = { currentOwner: () => owner, boundaryPending: () => false, ownerRoot: () => home,
+    retain: async () => async () => {}, release: async () => {} };
+  const host = createBotGroupOutboxStorage({ ...ports, legacyPolicy: 'preserve' });
+  const sender = Object.assign(new EventEmitter(), { isDestroyed: () => false });
+  const { entry } = await host.command(sender, { action: 'enqueue', owner, enqueueOperationId: 'c1',
+    entry: { ...draft(), status: 'sending', attachments: [], createdAt: 1, after: 0 } });
+  const { execution } = await host.command(sender, { action: 'claim', owner, groupId: 'g1', clientId: 'c1' });
+  await expect(host.send(sender, entry!.input, execution, {
+    send: async (_input, authority) => {
+      if (kind === 'unknown outcome') throwIpcError('RESULT_UNKNOWN', 'Delivery result unavailable');
+      authority.acknowledge('rejected-id', () => false);
+      return { ok: true, messageId: 'rejected-id' };
+    },
+  })).rejects.toMatchObject({ code: 'RESULT_UNKNOWN' });
+
+  const embedded = createBotGroupOutboxStorage(ports);
+  mocks.storage = request => embedded.access(request);
+  mocks.command = request => embedded.command(sender, request);
+  mocks.mainSend = (input, exec) => embedded.send(sender, input, exec, mocks.send);
+  mocks.send.mockImplementation(async input => ({ ok: true, messageId: `sent-${input.clientId}` }));
+  mocks.getBotGroup.mockResolvedValue({ ok: true, group: { messages: [] } });
+  const stop = startBotGroupOutbox();
+  try {
+    await vi.waitFor(() => expect(getBotGroupOutbox('g1')).toHaveLength(1));
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(getBotGroupOutbox('g1')[0]).toMatchObject({ status: 'failed', retryable: true,
+      errorKey: 'newChat.remoteOutbox.deliveryUnconfirmed' });
+    expect(mocks.send).not.toHaveBeenCalled();
+
+    await enqueueBotGroupSend(draft({ clientId: 'later' }));
+    await vi.waitFor(() => expect(visible('g1', [])).toEqual(['c1:failed', 'later:sent']));
+    retryBotGroupSend('g1', 'c1');
+    await vi.waitFor(() => expect(visible('g1', [])).toEqual(['c1:sent', 'later:sent']));
+    expect(mocks.send.mock.calls.map(([input]) => input.clientId)).toEqual(['later', 'c1']);
   } finally {
     stop();
     vi.unstubAllGlobals();

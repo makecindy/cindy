@@ -30,7 +30,7 @@ describe('scheduled reply provenance', () => {
     const read = vi.spyOn(scheduleReplyOrigins, 'read').mockResolvedValue(null);
     try {
       expect(await scheduledReplyRequest({ id: 'old', targetSessionId: 'task' })).toBeUndefined();
-      expect(read).toHaveBeenCalledWith('old', 'task');
+      expect(read).toHaveBeenCalledWith('old', 'task', undefined);
       read.mockRejectedValueOnce(new Error('CHANNEL_REPLY_SOURCE_UNAVAILABLE'));
       await expect(scheduledReplyRequest({ id: 'interrupted', targetSessionId: 'task' }))
         .rejects.toThrow('CHANNEL_REPLY_SOURCE_UNAVAILABLE');
@@ -119,6 +119,33 @@ describe('scheduled reply provenance', () => {
     await (await h.store.prepare('schedule', 'A'))();
     expect(await h.store.read('schedule', 'A')).toBeNull();
   });
+  it('cannot promote a pending, malformed or stale reply source during canonical restore', async () => {
+    const h = fixture();
+    const commit = await withScheduleReplyOrigin({ targetSessionId: 'new' }, () => h.store.prepare('daily', 'new'));
+    expect(await h.store.snapshotForRestore('daily', 'new')).toBeNull();
+    await commit();
+    const raw = h.records.get('daily')!;
+    const snapshot = await h.store.snapshotForRestore('daily', 'new');
+    for (const patch of [{ version: 2 }, { revision: 'bad' }, { targetSessionId: 'another' },
+      { request: { sessionId: 'another', clientId: 'other' } }, { request: { sessionId: 'new', clientId: '' } }]) {
+      h.records.set('daily', JSON.stringify({ ...JSON.parse(raw), ...patch }));
+      expect(await h.store.snapshotForRestore('daily', 'new')).toBeNull();
+    }
+    h.records.set('daily', raw);
+    const rebind = await h.store.prepare('daily', 'next');
+    const resolve = vi.fn(async () => null);
+    await h.store.restoreCanonicalTarget('daily', 'new', 'old', snapshot!.digest, resolve, () => {});
+    expect(resolve).not.toHaveBeenCalled();
+    await rebind();
+    expect(await h.store.read('daily', 'next')).toBeNull();
+    h.records.set('daily', raw);
+    await expect(h.store.restoreCanonicalTarget('daily', 'new', 'old', snapshot!.digest, async () => {
+      h.revoke();
+      return null;
+    }, () => {})).rejects.toThrow('owner changed');
+    expect(h.records.get('daily')).toBe(raw);
+  });
+
   it('accepts only a committed explicit unbind for a verified standalone run', async () => {
     const h = fixture();
     const request = { sessionId: 'old', clientId: 'input' };

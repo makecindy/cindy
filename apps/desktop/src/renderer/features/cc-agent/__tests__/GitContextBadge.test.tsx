@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { Tooltip } from '@/components/ui/tooltip';
 import { toast } from '@/lib/toast';
 import { copyTextToClipboard } from '../../../../main/textClipboard';
-import type { PrStatusResult, SessionPrRef, SessionPrRefAction } from '@cindy/maker-shared';
+import { prStatusKey, type PrStatusResult, type SessionPrRef, type SessionPrRefAction } from '@cindy/maker-shared';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 import type { Session } from '@/lib/ccAgent.types';
 import type { SessionGitContext } from '@/hooks/useSessionGitContext';
@@ -32,10 +32,14 @@ import { SessionPrManager } from '../SessionPrManager';
 
 const managerMocks = vi.hoisted(() => ({
   invalidate: vi.fn(),
+  confirmedStatuses: new Map<string, PrStatusResult>(),
+  sharedRefs: [] as SessionPrRef[],
   sortables: [] as { element: HTMLElement; options: Record<string, unknown> }[],
 }));
 vi.mock('@/contexts/PrRefsContext', () => ({
   usePrActions: () => ({ invalidateRemotePrRefs: managerMocks.invalidate }),
+  usePrRefsForSession: () => managerMocks.sharedRefs,
+  usePrStatuses: () => ({ successfulStatuses: managerMocks.confirmedStatuses }),
 }));
 vi.mock('sortablejs', () => ({
   default: {
@@ -239,12 +243,61 @@ describe('GitContextBadge', () => {
     }
   });
 
-  function renderHeader(unresolvedCount = 2) {
+  it('Windows 按徽标区实际余宽收起后续 PR，宽度恢复后按原顺序显示', () => {
+    const observers = new Set<() => void>();
+    vi.stubGlobal('ResizeObserver', class {
+      readonly measure: () => void;
+      constructor(measure: () => void) { this.measure = measure; }
+      observe(element: Element) {
+        if (element.querySelector('[data-pr-chip]')) observers.add(this.measure);
+      }
+      unobserve() {}
+      disconnect() { observers.delete(this.measure); }
+    });
+    let end = 300;
+    let secondWidth = 98;
+    const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(
+      function (this: HTMLElement) {
+        if (this.hasAttribute('data-pr-chip')) {
+          return this.textContent?.includes('#7')
+            ? new DOMRect(100, 0, 80, 28)
+            : new DOMRect(184, 0, secondWidth, 28);
+        }
+        return new DOMRect(100, 0, end - 100, 28);
+      },
+    );
+    try {
+      const { triggers } = renderHeader(2, 'win32');
+      const visible = () => screen.getAllByRole('button', { name: /pr.summaryAria/ });
+      const resize = () => act(() => observers.forEach((measure) => measure()));
+      expect(visible()).toEqual(triggers);
+      fireEvent.click(triggers[1]);
+      expect(screen.getByRole('dialog')).toBeTruthy();
+      end = 281.5;
+      resize();
+      expect(visible()).toEqual([triggers[0]]);
+      expect(screen.queryByRole('dialog')).toBeNull();
+      end = 282;
+      resize();
+      expect(visible()).toEqual(triggers);
+      secondWidth = 112;
+      resize();
+      expect(visible()).toEqual([triggers[0]]);
+      fireEvent.click(triggers[0]);
+      expect(screen.getByRole('button', { name: 'ccAgent.gitContext.pr.manage.title' })).toBeTruthy();
+    } finally {
+      rect.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  function renderHeader(unresolvedCount = 2, platform = 'darwin') {
     vi.useFakeTimers();
     const openExternal = vi.fn();
     Object.defineProperty(window, 'electronAPI', {
       configurable: true,
       value: {
+        platform,
         openExternal,
         gitContext: {
           githubSetupStatus: vi.fn().mockResolvedValue({ phase: 'idle' }),
@@ -757,10 +810,24 @@ describe('GitContextBadge', () => {
   });
 });
 
+function dropManagerRow(id: string, oldIndex: number, newIndex: number) {
+  const list = managerMocks.sortables.find(({ element }) =>
+    element.querySelector(`[data-sortable-id="${id}"]`),
+  )!;
+  return act(async () => {
+    const item = list.element.children[oldIndex]!;
+    const siblings = [...list.element.children].filter((child) => child !== item);
+    list.element.insertBefore(item, siblings[newIndex] ?? null);
+    (list.options.onEnd as (event: unknown) => void)({ item, from: list.element, oldIndex, newIndex });
+  });
+}
+
 describe('SessionPrManager', () => {
   function fixture(deviceId?: string, activeCount = 4, readOnly = false) {
     managerMocks.sortables.length = 0;
     managerMocks.invalidate.mockClear();
+    managerMocks.confirmedStatuses.clear();
+    managerMocks.sharedRefs = [];
     let refs: SessionPrRef[] = Array.from({ length: activeCount + 1 }, (_, index) => index + 1).map(
       (prNumber) => ({
         id: `manager-${prNumber}`,
@@ -859,6 +926,7 @@ describe('SessionPrManager', () => {
       statuses,
       invoke,
       statusFor,
+      refs,
       openExternal,
       addRef: (prNumber: number) => {
         refs = [
@@ -928,15 +996,7 @@ describe('SessionPrManager', () => {
     await f.open();
     f.addRef(9);
     f.manage.mockRejectedValueOnce(new Error('[INVALID_PARAMS] Incomplete group'));
-    const move = async () =>
-      act(async () => {
-        fireEvent.keyDown(
-          screen.getByRole('button', {
-            name: 'ccAgent.gitContext.pr.manage.dragHandle {"repo":"repo","numberLabel":"#2"}',
-          }),
-          { key: 'ArrowDown', altKey: true },
-        );
-      });
+    const move = () => dropManagerRow('manager-2', 0, 1);
     await move();
     expect(f.manage.mock.calls.map(([op]) => op.action)).toEqual(['list', 'reorder', 'list']);
     expect(screen.getByRole('alert').textContent).toBe(
@@ -982,6 +1042,60 @@ describe('SessionPrManager', () => {
       expect(screen.getByText('Title 5')).toBeTruthy();
     },
   );
+
+  it('uses the confirmed merge and still requests the status of a closed PR', async () => {
+    const f = fixture();
+    const merge = f.statusFor(1);
+    const closed = f.statusFor(2);
+    if (!merge.ok || !closed.ok) throw new Error('Expected confirmed fixture statuses');
+    managerMocks.confirmedStatuses.set(prStatusKey(merge), { ...merge, status: 'merged' });
+    managerMocks.confirmedStatuses.set(prStatusKey(closed), { ...closed, status: 'closed' });
+    await f.open();
+    expect(f.statuses.mock.calls.map(([queries]) => queries.map((query) => query.prNumber))).toEqual([[3, 4, 2]]);
+    expect(screen.getByText('Title 1')).toBeTruthy();
+  });
+
+  it('orders rows using manager-fetched status when the shared cache has refs but no statuses', async () => {
+    const f = fixture();
+    managerMocks.sharedRefs = f.refs.filter((ref) => ref.removedAt == null);
+    f.statuses.mockImplementation(async (queries) => queries.map(({ prNumber }) => {
+      const status = f.statusFor(prNumber);
+      return prNumber === 2 && status.ok ? { ...status, status: 'closed' } : status;
+    }));
+
+    await f.open();
+
+    const dialog = screen.getByRole('dialog');
+    expect(Array.from(dialog.querySelectorAll('[data-sortable-id]'), (row) =>
+      row.getAttribute('data-sortable-id'))).toEqual(['manager-1', 'manager-3', 'manager-4', 'manager-2']);
+    expect(screen.getByRole('link', { name: 'Title 2' })).toBeTruthy();
+  });
+
+  it.each([
+    ['newer fetched status', 1, 2, ['manager-1', 'manager-2', 'manager-3', 'manager-4']],
+    ['newer shared status', 2, 1, ['manager-1', 'manager-3', 'manager-4', 'manager-2']],
+    ['matching timestamps', 2, 2, ['manager-1', 'manager-3', 'manager-4', 'manager-2']],
+    ['unavailable fetched status', 1, null, ['manager-1', 'manager-3', 'manager-4', 'manager-2']],
+  ] as const)('orders a reopened PR by %s', async (_case, sharedAt, fetchedAt, expectedOrder) => {
+    const f = fixture();
+    const open = f.statusFor(2);
+    if (!open.ok) throw new Error('Expected a confirmed fixture status');
+    managerMocks.confirmedStatuses.set(prStatusKey(open), {
+      ...open, status: 'closed', observedAt: sharedAt,
+    });
+    f.statuses.mockImplementation(async (queries) => queries.map(({ prNumber }) => {
+      if (prNumber !== 2) return f.statusFor(prNumber);
+      return fetchedAt === null
+        ? { owner: open.owner, repo: open.repo, prNumber, ok: false, reason: 'fetch-failed' }
+        : { ...open, observedAt: fetchedAt };
+    }));
+
+    await f.open();
+
+    const dialog = screen.getByRole('dialog');
+    expect(Array.from(dialog.querySelectorAll('[data-sortable-id]'), (row) =>
+      row.getAttribute('data-sortable-id'))).toEqual(expectedOrder);
+  });
 
   it.each([undefined, 'device-2'])(
     'queries 12 rows in serial batches and stops after close (%s)',
@@ -1082,73 +1196,30 @@ describe('SessionPrManager', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
-  it('handle-only reorder keeps keyboard focus and excludes removed rows', async () => {
+  it('reorders only by dragging within a group and excludes removed rows', async () => {
     const f = fixture();
     await f.open();
     const handleName = (number: number) =>
       `ccAgent.gitContext.pr.manage.dragHandle {"repo":"repo","numberLabel":"#${number}"}`;
-    const handle = screen.getByRole('button', { name: handleName(2) });
-    const row = handle.closest('[data-sortable-id]')!.firstElementChild as HTMLElement;
-    expect(row.tabIndex).toBe(-1);
-    expect(screen.queryByRole('button', { name: handleName(5), hidden: true })).toBeNull();
-    await act(async () => {
-      fireEvent.keyDown(row, { key: 'ArrowDown', altKey: true });
-      fireEvent.click(handle);
-    });
+    const handle = screen.getByRole('img', { name: handleName(3) });
+    const row = handle.closest('[data-sortable-id]')!;
+    expect(handle.tabIndex).toBe(-1);
+    expect(screen.queryByRole('img', { name: handleName(5), hidden: true })).toBeNull();
+    fireEvent.keyDown(handle, { key: 'ArrowUp', altKey: true });
+    fireEvent.click(handle);
     expect(f.manage).toHaveBeenCalledTimes(1);
-    const applyReorder = f.manage.getMockImplementation()!;
-    let finishReorder!: () => void;
-    const pendingReorder = new Promise<void>((resolve) => {
-      finishReorder = resolve;
-    });
-    f.manage.mockImplementationOnce(async (action) => {
-      await pendingReorder;
-      return applyReorder(action);
-    });
-    await act(async () => {
-      handle.focus();
-    });
-    await act(async () => {
-      fireEvent.keyDown(handle, { key: 'ArrowDown', altKey: true });
-    });
+    expect(f.rowClick).not.toHaveBeenCalled();
+    const list = managerMocks.sortables.find(({ element }) => element.contains(handle))!;
+    expect(handle.matches(list.options.handle as string)).toBe(true);
+    expect(handle.closest(list.options.filter as string)).toBeNull();
+    expect(row.querySelector('button')!.matches(list.options.filter as string)).toBe(true);
+    await dropManagerRow('manager-3', 1, 0);
     expect(f.manage).toHaveBeenLastCalledWith({
       sessionId: dialogueSession.id,
       action: 'reorder',
       ids: ['manager-3', 'manager-2', 'manager-4'],
     });
-    await act(async () => {
-      finishReorder();
-    });
-    expect(document.activeElement).toBe(screen.getByRole('button', { name: handleName(2) }));
     expect(f.statuses).toHaveBeenCalledTimes(1);
-    const pinned = screen.getByRole('button', { name: handleName(1) });
-    await act(async () => {
-      fireEvent.keyDown(pinned, { key: 'ArrowDown', altKey: true });
-    });
-    expect(f.manage).toHaveBeenCalledTimes(2);
-    const list = managerMocks.sortables.find((item) =>
-      item.element.querySelector('[data-sortable-id="manager-3"]'),
-    )!;
-    const moved = list.element.children[0] as HTMLElement;
-    const currentHandle = screen.getByRole('button', { name: handleName(3) });
-    expect(currentHandle.matches(list.options.handle as string)).toBe(true);
-    expect(currentHandle.closest(list.options.filter as string)).toBeNull();
-    expect(screen.getByText('repo #3').closest(list.options.handle as string)).toBeNull();
-    expect(moved.querySelector('button')!.matches(list.options.filter as string)).toBe(true);
-    await act(async () => {
-      list.element.append(moved);
-      (list.options.onEnd as (event: unknown) => void)({
-        item: moved,
-        from: list.element,
-        oldIndex: 0,
-        newIndex: 2,
-      });
-    });
-    expect(f.manage).toHaveBeenLastCalledWith({
-      sessionId: dialogueSession.id,
-      action: 'reorder',
-      ids: ['manager-2', 'manager-4', 'manager-3'],
-    });
   });
 
   it('keeps the saved order on failure and explains reorder, add and pin errors separately', async () => {
@@ -1179,14 +1250,7 @@ describe('SessionPrManager', () => {
     );
     expect(order()).toEqual(original);
     f.manage.mockRejectedValueOnce(failure());
-    await act(async () => {
-      fireEvent.keyDown(
-        screen.getByRole('button', {
-          name: 'ccAgent.gitContext.pr.manage.dragHandle {"repo":"repo","numberLabel":"#2"}',
-        }),
-        { key: 'ArrowDown', altKey: true },
-      );
-    });
+    await dropManagerRow('manager-2', 0, 1);
     expect(screen.getByRole('alert').textContent).toBe(
       'ccAgent.gitContext.pr.manage.errors.reorderFailed',
     );
@@ -1211,14 +1275,7 @@ describe('SessionPrManager', () => {
     expect(screen.getByRole('alert').textContent).toBe('ccAgent.gitContext.pr.manage.pinLimit');
 
     f.manage.mockRejectedValueOnce(new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] unavailable'));
-    await act(async () => {
-      fireEvent.keyDown(
-        screen.getByRole('button', {
-          name: 'ccAgent.gitContext.pr.manage.dragHandle {"repo":"repo","numberLabel":"#2"}',
-        }),
-        { key: 'ArrowDown', altKey: true },
-      );
-    });
+    await dropManagerRow('manager-2', 0, 1);
     expect(screen.getByRole('alert').textContent).toBe(
       'ccAgent.gitContext.pr.manage.errors.unsupported',
     );

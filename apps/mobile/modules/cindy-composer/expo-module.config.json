@@ -12,6 +12,7 @@
   },
   "android": {
     "modules": [
+      "app.cindy.composer.CindyComposerModule",
       "com.cindy.composer.CindyComposerKeyboardModule"
     ]
   }

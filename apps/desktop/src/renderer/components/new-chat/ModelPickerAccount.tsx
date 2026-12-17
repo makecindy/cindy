@@ -19,6 +19,7 @@ import type {
   SubscriptionPoolView,
 } from '../../../shared/subscriptionAccounts';
 import { isDeviceLinkRemotePushCurrent } from '@/lib/remoteDataOwnerPushFence';
+import { createOwnerScopedLruCache } from '@/lib/ownerScopedCache';
 import {
   selectableSubscriptionAccount,
   subscriptionQuotaAccounts,
@@ -55,6 +56,31 @@ function pickerAccountInfo(account: SubscriptionAccountView): ModelPickerAccount
 }
 
 type Accounts = Partial<Record<string, ModelPickerAccount | null>>;
+const accountCache = createOwnerScopedLruCache<string, ModelPickerAccount | null>(256);
+const accountCacheKey = (deviceId: string | null, providerId: string, taskId?: string): string =>
+  JSON.stringify([deviceId, providerId, taskId ?? null]);
+
+function cachedAccountsFor(
+  owner: DataOwnerGeneration,
+  deviceId: string | null,
+  providerIds: readonly string[],
+  taskId: string | undefined,
+): Accounts | null {
+  if (!isDataOwnerGenerationCurrent(owner)) return null;
+  let found = false;
+  const accounts: Accounts = {};
+  for (const providerId of providerIds) {
+    const entry = accountCache.getEntry(accountCacheKey(deviceId, providerId, taskId), owner);
+    if (entry !== undefined) {
+      accounts[providerId] = entry.value;
+      found = true;
+    } else {
+      accounts[providerId] = UNASSIGNED;
+    }
+  }
+  return found ? accounts : null;
+}
+
 const accountFlights = new Map<
   string,
   Promise<readonly [string, ModelPickerAccount | null]>
@@ -101,13 +127,23 @@ function ScopedModelPickerAccount({
   const providersKey = JSON.stringify([deviceId, providerIds, taskId]);
   const user = useOptionalAuthUser();
   const ownerGeneration = useOptionalDataOwnerGeneration();
+  const currentOwner = getDataOwnerGeneration();
   const [result, setResult] = useState<{
     owner: DataOwnerGeneration;
     key: string;
     preview: Accounts;
-  } | null>(null);
+  } | null>(() => {
+    const cached = !isSharedTaskPeer(deviceId)
+      ? cachedAccountsFor(currentOwner, deviceId, providerIds, taskId)
+      : null;
+    return cached ? { owner: currentOwner, key: providersKey, preview: cached } : null;
+  });
   useEffect(() => {
-    setResult(null);
+    const mountOwner = getDataOwnerGeneration();
+    const cached = !isSharedTaskPeer(deviceId)
+      ? cachedAccountsFor(mountOwner, deviceId, providerIds, taskId)
+      : null;
+    setResult(cached ? { owner: mountOwner, key: providersKey, preview: cached } : null);
     if (isSharedTaskPeer(deviceId)) return;
     let epoch = 0;
     let pending = false;
@@ -182,6 +218,11 @@ function ScopedModelPickerAccount({
           }),
         );
         if (current !== epoch || !isDataOwnerGenerationCurrent(owner)) return;
+        for (const [providerId, account] of entries) {
+          if (account !== UNASSIGNED) {
+            accountCache.set(accountCacheKey(deviceId, providerId, taskId), account, owner);
+          }
+        }
         setResult({ owner, key: providersKey, preview: Object.fromEntries(entries) });
       } finally {
         pending = false;
@@ -194,16 +235,26 @@ function ScopedModelPickerAccount({
     const unsubscribe =
       deviceId === null
         ? window.electronAPI?.subscriptionAccounts?.onChanged?.((event) => {
-            if (providerIds.includes(event.providerId) || providerIds.some((id) => !isBuiltinSubscription(id)))
+            if (providerIds.includes(event.providerId) || providerIds.some((id) => !isBuiltinSubscription(id))) {
+              accountCache.deleteWhere((key) => {
+                const parsed = JSON.parse(key) as [string | null, string, string | null];
+                return parsed[0] === null && (parsed[1] === event.providerId || !isBuiltinSubscription(parsed[1]));
+              });
               void refresh();
+            }
           })
         : window.electronAPI?.deviceLink?.onRemotePush?.((push, stamp) => {
             if (
               push.deviceId === deviceId &&
               isDeviceLinkRemotePushCurrent(push, stamp) &&
               push.channel === 'subscription-accounts:changed'
-            )
+            ) {
+              accountCache.deleteWhere((key) => {
+                const parsed = JSON.parse(key) as [string | null, string, string | null];
+                return parsed[0] === deviceId;
+              });
               void refresh();
+            }
           });
     const focus = () => {
       void refresh();
@@ -220,7 +271,9 @@ function ScopedModelPickerAccount({
   const preview =
     result && result.key === providersKey && isDataOwnerGenerationCurrent(result.owner)
       ? result.preview
-      : Object.fromEntries(providerIds.map((id) => [id, UNASSIGNED]));
+      : (!isSharedTaskPeer(deviceId)
+          ? cachedAccountsFor(currentOwner, deviceId, providerIds, taskId)
+          : null) ?? Object.fromEntries(providerIds.map((id) => [id, UNASSIGNED]));
   return (
     <Context.Provider value={{ deviceId, accounts: preview, enabled: true }}>
       {children}

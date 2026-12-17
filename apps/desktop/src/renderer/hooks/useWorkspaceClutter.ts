@@ -48,8 +48,7 @@ export function useWorkspaceClutter(
 
   const refresh = useCallback(async () => {
     if (!key) return;
-    const api = window.electronAPI?.worktreeWorkspaceClutterSummary;
-    if (!api) return;
+    if (!window.electronAPI?.worktreeWorkspaceClutterSummaryV3) return;
     const id = ++requestId.current;
     try {
       const summary = await readWorktreeClutter(key);

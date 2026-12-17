@@ -1,3 +1,4 @@
+import { distinguishDesktopDisplays } from "./remoteDesktop.js";
 import type {
   RemoteDesktopCapabilities,
   RemoteDesktopDisplayMode,
@@ -7,6 +8,39 @@ import type {
 } from "./remoteDesktop.js";
 
 export const REMOTE_DESKTOP_CONNECTION_TIMEOUT_MS = 60_000;
+const PRIVACY_CONFIRMATION_TIMEOUT_MS = 12_000;
+const PRIVACY_RETIRE_TIMEOUT_MS = 2_000;
+
+async function withPrivacyDeadline<T>(
+  pending: Promise<T>,
+  retireLate?: (reply: T) => Promise<void>,
+  timeoutMs = PRIVACY_CONFIRMATION_TIMEOUT_MS,
+): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const deadline = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      if (retireLate) void pending.then(retireLate).catch(() => {});
+      reject(new Error("DESKTOP_PRIVACY_TIMEOUT"));
+    }, timeoutMs);
+  });
+  try {
+    return await Promise.race([pending, deadline]);
+  } catch (error) {
+    const code =
+      (error as { code?: unknown } | null)?.code ??
+      (error instanceof Error ? error.message : error);
+    if (
+      code === "INVOKE_TIMEOUT" ||
+      code === "REQUEST_TIMEOUT" ||
+      code === "DEVICE_LINK_TIMEOUT" ||
+      code === "DESKTOP_CONNECTION_TIMEOUT"
+    )
+      throw new Error("DESKTOP_PRIVACY_TIMEOUT");
+    throw error;
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export type DesktopViewerRequest = <T>(
   request: RemoteDesktopRequest,
@@ -22,6 +56,8 @@ interface ViewerConnectOptions {
   handoff?: string;
   screen?: { plugin: string; id: string; pluginIdentity?: string };
   onCapabilities?: (caps: RemoteDesktopCapabilities) => void | Promise<void>;
+  requirePrivacy?: (caps: RemoteDesktopCapabilities) => boolean | Promise<boolean>;
+  onPrivacyStart?: () => void;
   onStart?: () => void;
 }
 
@@ -90,19 +126,54 @@ export class RemoteDesktopViewerSession {
         throw new Error("CHANNEL_NOT_ALLOWED");
       caps = liveScreenCapabilities(caps);
     }
+    const displays = distinguishDesktopDisplays(caps.displays);
+    if (displays !== caps.displays) caps = { ...caps, displays };
     await options.onCapabilities?.(caps);
     check();
+    const protectedStart = options.requirePrivacy
+      ? await withPrivacyDeadline(Promise.resolve(options.requirePrivacy(caps)))
+      : false;
+    check();
+    if (
+      protectedStart !== false &&
+      (protectedStart !== true ||
+        options.control !== true ||
+        caps.canControl !== true ||
+        caps.autoControl !== true ||
+        caps.privacyScreen !== true ||
+        caps.privacyScreenOnStart !== true)
+    )
+      throw new Error("DESKTOP_PRIVACY_UNAVAILABLE");
     const display = options.screen
       ? { id: "live-screen" }
       : (caps.displays.find((d) => d.id === options.displayId) ??
         caps.displays[0]);
     if (!display) throw new Error("DESKTOP_DISPLAY_MISSING");
+    if (protectedStart) options.onPrivacyStart?.();
     options.onStart?.();
+    check();
     const starting = { lockScreen: false };
     this.starting = starting;
+    const retire = async (reply: RemoteDesktopLease) => {
+      if (
+        typeof reply?.lease !== "string" ||
+        !reply.lease ||
+        reply.lease === this.active?.lease
+      )
+        return;
+      try {
+        await this.request({
+          op: "stop",
+          lease: reply.lease,
+          ...(starting.lockScreen && !options.handoff && !options.screen
+            ? { lockScreen: true }
+            : {}),
+        });
+      } catch {}
+    };
     let lease: RemoteDesktopLease;
     try {
-      lease = await this.request<RemoteDesktopLease>(
+      const start = this.request<RemoteDesktopLease>(
         {
           op: "start",
           displayId: display.id,
@@ -114,6 +185,7 @@ export class RemoteDesktopViewerSession {
           ...(options.control && caps.autoControl && caps.canControl
             ? { control: true }
             : {}),
+          ...(protectedStart ? { privacyScreenOnStart: true as const } : {}),
           ...(options.handoff !== undefined
             ? { handoff: options.handoff }
             : {}),
@@ -127,20 +199,40 @@ export class RemoteDesktopViewerSession {
               }
             : {}),
         },
-        check,
+        () => {
+          check();
+          if (this.starting !== starting)
+            throw new Error("DESKTOP_VIDEO_STOPPED");
+        },
       );
+      lease = protectedStart
+        ? await withPrivacyDeadline(start, retire)
+        : await start;
     } finally {
       if (this.starting === starting) this.starting = null;
     }
-    if (generation !== this.generation || !options.isCurrent()) {
-      await this.request({
-        op: "stop",
-        lease: lease.lease,
-        ...(starting.lockScreen && !options.handoff && !options.screen
-          ? { lockScreen: true }
-          : {}),
-      }).catch(() => {});
-      throw new Error("DESKTOP_VIDEO_STOPPED");
+    const cancelled = generation !== this.generation || !options.isCurrent();
+    const unprotected =
+      protectedStart &&
+      (lease?.privacyActive !== true ||
+        lease.controlling !== true ||
+        lease.display?.id !== display.id ||
+        !lease.lease ||
+        typeof lease.lease !== "string" ||
+        !!lease.window ||
+        !!lease.screen);
+    if (cancelled || unprotected) {
+      const cleanup = retire(lease);
+      if (!protectedStart) await cleanup;
+      else
+        await withPrivacyDeadline(
+          cleanup,
+          undefined,
+          cancelled ? PRIVACY_CONFIRMATION_TIMEOUT_MS : PRIVACY_RETIRE_TIMEOUT_MS,
+        ).catch(() => {});
+      throw new Error(
+        cancelled ? "DESKTOP_VIDEO_STOPPED" : "DESKTOP_PRIVACY_UNAVAILABLE",
+      );
     }
     if (
       options.handoff !== undefined &&
@@ -510,7 +602,20 @@ export function findRememberedMode(
   );
 }
 
+export function remoteDesktopRequiresEncryption(code: unknown, message: unknown): boolean {
+  return (
+    typeof message === "string" &&
+    (code === "CHANNEL_NOT_ALLOWED" ||
+      code === "DEVICE_LINK_CHANNEL_NOT_ALLOWED" ||
+      /\b(?:DEVICE_LINK_)?CHANNEL_NOT_ALLOWED\b/.test(message)) &&
+    /\bEncrypted transport required\b/i.test(message)
+  );
+}
+
 export function remoteDesktopFailureKey(code: string): string | null {
+  if (/DESKTOP_PRIVACY_TIMEOUT/.test(code)) return "privacyStartTimeout";
+  if (/DESKTOP_PRIVACY_UNAVAILABLE/.test(code)) return "privacyStartFailed";
+  if (/DESKTOP_ENCRYPTION_REQUIRED/.test(code)) return "encryptionRequired";
   if (/DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED/.test(code))
     return "lockScreenServiceRequired";
   if (/DESKTOP_INPUT_UNSUPPORTED/.test(code)) return "inputUnsupported";

@@ -1,3 +1,4 @@
+import { ACP_ACTION_REQUIRED_REASON } from '@cindy/maker-shared/error-redaction';
 import { REMOTE_RUN_ENDED_REASON, REMOTE_RUN_MANUAL_RECOVERY_REASON } from '@cindy/maker-shared/synthetic-trigger';
 import { isNetworkishErrorMessage } from '@cindy/maker-core';
 import { isProviderSafetyRefusalError, UPSTREAM_SERVER_ERROR_REASON } from '@cindy/maker-shared/error-redaction';
@@ -79,7 +80,7 @@ export function classifyNetworkRecoveryReason(
   const code = typeof signals.code === 'string' ? signals.code : '';
   const sdkError = typeof signals.sdkError === 'string' ? signals.sdkError : '';
 
-  if (reason === REMOTE_RUN_MANUAL_RECOVERY_REASON || signals.toolLoop || signals.outputLimit) return null;
+  if (reason === ACP_ACTION_REQUIRED_REASON || reason === REMOTE_RUN_MANUAL_RECOVERY_REASON || signals.toolLoop || signals.outputLimit) return null;
   if (
     signals.codexErrorInfo === 'cyberPolicy' ||
     signals.codexErrorInfo === 'misalignmentPolicyViolation' ||
@@ -441,8 +442,7 @@ export class NetworkRecoveryAutoResume {
     else this.ensureProbeScheduled();
     recordSendDiagnostic('network recovery armed', input.reason, () => ({
       source: 'armed', reason: input.reason, attempt: input.onlineAttempts + 1,
-      waitRef: sendDiagnosticRef(`${sessionId}:${input.token}`),
-    }));
+    }), sendDiagnosticRef(`${sessionId}:${input.token}`));
     return true;
   }
 
@@ -491,8 +491,7 @@ export class NetworkRecoveryAutoResume {
     this.scheduleProbeIn(NETWORK_RECOVERY_EVENT_DEBOUNCE_MS);
     recordSendDiagnostic('network recovery armed', entry.reason, () => ({
       source: 'restored', reason: entry.reason, attempt: entry.onlineAttempts + 1,
-      waitRef: sendDiagnosticRef(`${sessionId}:${token}`),
-    }));
+    }), sendDiagnosticRef(`${sessionId}:${token}`));
     return true;
   }
 
@@ -564,8 +563,8 @@ export class NetworkRecoveryAutoResume {
     const observe = (outcome: 'directory-unavailable' | 'target-unreachable' | 'ready'): boolean => {
       recordSendDiagnostic('network recovery check', outcome, () => ({
         outcome, source: allowProbe ? 'scheduled-check' : 'before-continue',
-        attempt: wait.onlineAttempts + 1, waitRef: sendDiagnosticRef(`${sessionId}:${wait.token}`),
-      }));
+        attempt: wait.onlineAttempts + 1,
+      }), sendDiagnosticRef(`${sessionId}:${wait.token}`));
       return outcome === 'ready';
     };
     const peer = wait.agentDeviceId ? this.resolveRemoteDevicePeer(wait.agentDeviceId) : null;

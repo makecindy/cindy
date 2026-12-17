@@ -49,6 +49,8 @@ import { openManualGiftCard } from '@/gift-card/giftCardIntent';
 import { buildMobileSettingsOverview } from '@/settings/mobileSettings';
 import { SETTINGS_CONTENT_MAX_WIDTH, SettingsPaneHeader, SettingsPaneProvider } from '@/settings/SettingsSubpage';
 import { useSessionPaneLayout } from '@/session/ResidentHomeList';
+import { useAdaptiveWindow } from '@/platform/AdaptiveWindowContext';
+import { floatingTopRow } from '@/platform/windowGeometry';
 import { isPushSupported } from '@/notifications/pushNotifications';
 import { PromptRecommendationSettings } from '@/settings/PromptRecommendationSettings';
 import { MobileChoicePickerList } from '@/session/MobileChoicePickerList';
@@ -66,7 +68,7 @@ import { useMobileVoiceFloatingTopInset } from '@/voice-call/mobileVoiceCallStor
 import { isHandheldModeSupported, useHandheldSettings } from '@/handheld/handheldMode';
 import { confirmLogout } from '@/session/confirmLogout';
 import { useTheme, useThemedStyles, type ThemeColors } from '@/theme';
-import { fontWeight, lineHeight, spacing, typeScale } from '@/theme/tokens';
+import { fontWeight, lineHeight, navigationChrome, spacing, typeScale } from '@/theme/tokens';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import { useGuardedPush } from '@/utils/useGuardedPush';
 import { agentActivityNative } from '@/widgets/agentActivityPush';
@@ -132,6 +134,17 @@ export default function SettingsScreen() {
   const floatingVoiceTopInset = useMobileVoiceFloatingTopInset();
   const paneLayout = useSessionPaneLayout();
   const split = paneLayout.persistent;
+  const windowGeometry = useAdaptiveWindow();
+  const controls = windowGeometry.windowControls;
+  const sidebarRow = split && controls
+    ? floatingTopRow({
+      ...windowGeometry,
+      insets: safeAreaInsets,
+      width: safeAreaInsets.left + paneLayout.sidebarWidth + safeAreaInsets.right,
+      windowControls: { ...controls, height: safeAreaInsets.top + controls.height },
+    }, navigationChrome.target)
+    : null;
+  const splitTopInset = Math.max(floatingVoiceTopInset, (sidebarRow?.top ?? 0) - safeAreaInsets.top);
 
   const deviceName = buildMobileDeviceName({
     constantsDeviceName: Constants.deviceName,
@@ -549,10 +562,11 @@ export default function SettingsScreen() {
         <Stack.Screen options={{ headerShown: false }} />
         <WallpaperBackdrop scope="app" />
         <SettingsCardFill.Provider value={cardFill}>
-          <View style={[styles.split, floatingVoiceTopInset > 0 && { paddingTop: floatingVoiceTopInset }]}>
+          <View style={[styles.split, splitTopInset > 0 && { paddingTop: splitTopInset }]}>
             <View style={{ width: paneLayout.sidebarWidth }} testID="settings.sidebar">
               <SettingsPaneHeader
                 backTestID="settings.backButton"
+                leadingInset={sidebarRow ? Math.max(spacing.lg, sidebarRow.left - safeAreaInsets.left) : undefined}
                 onBack={() => goBackGuarded(router)}
                 title={t('settings.title')}
                 titleTestID="settings.title"

@@ -1,3 +1,4 @@
+import { ACP_ACTION_REQUIRED_REASON } from '@cindy/maker-shared/error-redaction';
 import { isContextOverflowErrorMessage, isNetworkishErrorMessage, isOverloadErrorMessage, UPSTREAM_STREAM_INTERRUPTED_REASON } from '@cindy/maker-core';
 import {
   extractNonSecretErrorSignals,
@@ -11,6 +12,7 @@ import {
 import {
   isAcceptedTurnContinuationOnlyReason,
   isAcpTransientEntityNotFoundError,
+  isAcpTransientExecutorStepError,
   isAcpTransientInvalidArgumentError,
   isAcpTransientModelCatalogError,
   isRemoteAgentRouteLostReason,
@@ -117,6 +119,7 @@ export function isSafetyRefusalErrorSignals(signals: InterruptedTurnErrorSignals
 }
 
 export function isBotCandidateUnavailable(signals: InterruptedTurnErrorSignals): boolean {
+  if (signals.reason === ACP_ACTION_REQUIRED_REASON) return false;
   if (isAcpTransientModelCatalogError(signals)) return false;
   if (isRemoteAgentRouteLostReason(signals.reason)) return true;
   const reason = signals.reason ?? '';
@@ -163,6 +166,7 @@ export function isBotCandidateUnavailable(signals: InterruptedTurnErrorSignals):
   return sessionLimit || isNetworkishErrorMessage(message) || isOverloadErrorMessage(message, signals.errorStatus)
     || isAcpTransientEntityNotFoundError(signals)
     || transientInvalidArgument
+    || isAcpTransientExecutorStepError(signals)
     || MODEL_GROUP_UNAVAILABLE_TEXT.test(message)
     || SUBSCRIPTION_ACCOUNT_UNAVAILABLE_TEXT.test(message)
     || SUBSCRIPTION_LOGIN_TEXT.test(message)
@@ -218,6 +222,7 @@ function isTransientRateLimitOnly(signals: InterruptedTurnErrorSignals, message:
 }
 
 export function modelGroupFailureScope(input: InterruptedTurnErrorSignals): ModelGroupFailureScope | null {
+  if (input.reason === ACP_ACTION_REQUIRED_REASON) return null;
   if (isAcpTransientModelCatalogError(input)) return null;
   const reason = input.reason ?? '';
   const tag = input.sdkError ?? '';
@@ -230,11 +235,13 @@ export function modelGroupFailureScope(input: InterruptedTurnErrorSignals): Mode
   if (isRemoteAgentRouteLostReason(reason) || reason === 'remote_agent_restarted') return 'model';
   if (reason === UPSTREAM_STREAM_INTERRUPTED_REASON || isAcceptedTurnContinuationOnlyReason(reason)) return 'transient';
   const startupFailure = MODEL_GROUP_STARTUP_FAILURE_REASONS.has(reason);
-  if (reason && !startupFailure && !PROVIDER_TURN_FAILURE_REASONS.has(reason)) return null;
+  const turnFailure = reason === 'malformed-tool-markup' || PROVIDER_TURN_FAILURE_REASONS.has(reason);
+  if (reason && !startupFailure && !turnFailure) return null;
   const message = input.message ?? tag;
   const agentCode = parseAgentErrorCode(message)?.code;
   if (agentCode && REMOTE_UNCONFIRMED_ERROR_CODES.has(agentCode)) return null;
   const status = input.errorStatus ?? leadingHttpStatus(message);
+  if (startupFailure && tag === 'model_not_found') return 'model';
   const transientInvalidArgument = status === 400 && isAcpTransientInvalidArgumentError(input);
   if (([400, 413, 422].includes(status ?? 0) && !transientInvalidArgument) ||
     isContextOverflowErrorMessage(message) || MODEL_GROUP_REJECTED_REQUEST_TEXT.test(message) ||

@@ -52,6 +52,8 @@ impl Drop for MediaHttp {
 impl MediaHttp {
     pub fn start(command: &Value) -> Result<(Self, Value), &'static str> {
         let size = command["size"].as_u64().filter(|n| *n <= 2 * 1024 * 1024 * 1024).ok_or("INVALID_MEDIA_SIZE")?;
+        let prefix = command["prefixBytes"].as_u64().filter(|n| *n <= BLOCK && *n <= size).unwrap_or(0);
+        let block = command["blockBytes"].as_u64().filter(|n| (64 * 1024..=BLOCK).contains(n)).unwrap_or(BLOCK);
         let content_type = text(command, "contentType")?;
         if content_type.len() > 128 || !content_type.bytes().all(|b| b.is_ascii_alphanumeric() || b"/._+-".contains(&b)) || !content_type.contains('/') {
             return Err("INVALID_MEDIA_CONTENT_TYPE");
@@ -79,7 +81,7 @@ impl MediaHttp {
                         clients.insert(client_id, copy); drop(clients);
                         let state = worker.clone(); let path = path.clone(); let kind = content_type.clone();
                         thread::spawn(move || {
-                            let _ = serve(&mut stream, &state, size, &kind, &path);
+                            let _ = serve(&mut stream, &state, size, &kind, &path, prefix, block);
                             let _ = stream.shutdown(Shutdown::Both);
                             state.clients.lock().unwrap().remove(&client_id);
                         });
@@ -142,7 +144,12 @@ fn interval(input: Option<&str>, size: u64) -> Option<(u64, u64)> {
     let end: u64 = if end.is_empty() { size - 1 } else { end.parse().ok()? };
     (start < size && end >= start).then_some((start, end.min(size - 1)))
 }
-fn serve(stream: &mut TcpStream, state: &Shared, size: u64, kind: &str, path: &str) -> std::io::Result<()> {
+fn block_end(start: u64, end: u64, prefix: u64, block: u64) -> u64 {
+    if prefix == 0 { return end.min(start + block - 1); }
+    if start < prefix { return end.min(prefix - 1); }
+    end.min(start + block - 1 - (start - prefix) % block)
+}
+fn serve(stream: &mut TcpStream, state: &Shared, size: u64, kind: &str, path: &str, prefix: u64, block: u64) -> std::io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(3)))?;
     stream.set_write_timeout(Some(Duration::from_secs(10)))?;
     let mut bytes = Vec::new();
@@ -170,7 +177,8 @@ fn serve(stream: &mut TcpStream, state: &Shared, size: u64, kind: &str, path: &s
     stream.write_all(format!("HTTP/1.1 {status}\r\nContent-Length: {length}\r\nContent-Type: {kind}\r\nAccept-Ranges: bytes\r\n{content_range}Cache-Control: no-store\r\nConnection: close\r\n\r\n").as_bytes())?;
     if parts[0] == "HEAD" || size == 0 { return Ok(()); }
     while start <= end && !state.stopped.load(Ordering::Acquire) {
-        let to = end.min(start + BLOCK - 1); let id = state.sequence.fetch_add(1, Ordering::Relaxed);
+        let to = block_end(start, end, prefix, block);
+        let id = state.sequence.fetch_add(1, Ordering::Relaxed);
         let (sender, receiver) = mpsc::sync_channel(1);
         state.tickets.lock().unwrap().insert(id, Ticket { length: (to - start + 1) as usize, sender, queued: true, loaded: 0, last_progress: Instant::now() });
         state.requests.lock().unwrap().push_back(Request { id, start, end: to });
@@ -203,6 +211,17 @@ fn serve(stream: &mut TcpStream, state: &Shared, size: u64, kind: &str, path: &s
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn delivers_verified_prefix_first_and_realigns_seek_reads() {
+        let prefix = 128 * 1024;
+        let block = 256 * 1024;
+        assert_eq!(block_end(0, 1, prefix, block), 1);
+        assert_eq!(block_end(2, BLOCK, prefix, block), prefix - 1);
+        assert_eq!(block_end(prefix, BLOCK, prefix, block), prefix + block - 1);
+        assert_eq!(block_end(prefix + block + 37, BLOCK, prefix, block), prefix + 2 * block - 1);
+        assert_eq!(block_end(BLOCK - 17, BLOCK, prefix, block), BLOCK);
+        assert_eq!(block_end(37, 2 * BLOCK, 0, BLOCK), BLOCK + 36);
+    }
     #[test]
     fn progress_and_queue_have_separate_idle_budgets() {
         let now = Instant::now(); let (sender, _) = mpsc::sync_channel(1);

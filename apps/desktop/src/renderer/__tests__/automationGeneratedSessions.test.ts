@@ -97,6 +97,7 @@ describe('automation-generated sessions', () => {
       'wechat',
       'dingtalk',
       'wecom',
+      'wecom-hook',
       'imessage',
       'scheduler',
       'learn',

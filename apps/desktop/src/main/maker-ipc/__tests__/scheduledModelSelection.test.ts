@@ -32,6 +32,7 @@ import { createHandleSetModel } from '../sessionRuntimeSelectionApply.js';
 import { createSelectSameAgentModel } from '../sessionRuntimeSelectionLanding.js';
 import { createSharedTaskSettingGuard } from '../sharedTaskSetting.js';
 import { setCurrentDbClient, clearCurrentDbClient } from '../../localDb/client/current.js';
+import { parseScheduledModelBaseline } from '../../../shared/scheduledModelBaseline.js';
 
 const selection: ScheduledModelSelection = {
   agentKind: 'pi', model: 'test-model', providerId: 'custom', effort: null, fastMode: false,
@@ -95,6 +96,47 @@ describe('one-run automation model preferences', () => {
     const scope = createScheduledModelScope({ ...h.deps, write: async () => false });
     await expect(scope.restore('task')).rejects.toThrow('changed');
     expect(h.state().baseline).not.toBeNull();
+  });
+
+  it('persists, updates, preserves, and clears modelGroupId across baseline reuse', async () => {
+    const h = scopeFixture();
+    await h.scope.begin('task', { modelGroupId: ' src:sonnet ' });
+    expect(parseScheduledModelBaseline(h.state().baseline)).toMatchObject({
+      scopeId: 'scope-1',
+      modelGroupId: 'src:sonnet',
+    });
+
+    await h.scope.begin('task');
+    expect(parseScheduledModelBaseline(h.state().baseline)?.modelGroupId).toBe('src:sonnet');
+
+    await h.scope.begin('task', { modelGroupId: 'src:opus' });
+    expect(parseScheduledModelBaseline(h.state().baseline)).toMatchObject({
+      scopeId: 'scope-1',
+      modelGroupId: 'src:opus',
+    });
+
+    await h.scope.begin('task', { modelGroupId: null });
+    expect(parseScheduledModelBaseline(h.state().baseline)?.modelGroupId).toBeUndefined();
+    expect(parseScheduledModelBaseline(h.state().baseline)?.scopeId).toBe('scope-1');
+
+    expect(parseScheduledModelBaseline(JSON.stringify({
+      scopeId: 'bad-blank',
+      modelGroupId: '   ',
+      agentKind: 'codex',
+      model: 'gpt',
+      providerId: 'openai',
+      effort: null,
+      fastMode: false,
+    }))).toBeNull();
+    expect(parseScheduledModelBaseline(JSON.stringify({
+      scopeId: 'bad-long',
+      modelGroupId: 'x'.repeat(257),
+      agentKind: 'codex',
+      model: 'gpt',
+      providerId: 'openai',
+      effort: null,
+      fastMode: false,
+    }))).toBeNull();
   });
   it.each(['owner-provider', null])('keeps the saved baseline with source %s when its catalog cannot be confirmed', async providerId => {
     const h = scopeFixture();

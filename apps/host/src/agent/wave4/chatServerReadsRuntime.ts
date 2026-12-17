@@ -191,6 +191,7 @@ export function createChatServerReadsRuntime(ports: ChatServerReadsPorts): ChatS
   async function threadPage(input: ThreadInput): Promise<Reply<'thread'>> {
     const s = scope();
     const i = threadInput.parse(input);
+    if (i.cacheOnly) throw Error('NOT_FOUND');
     const room = i.groupId;
     const state = await snapshot(room);
     const query = new URLSearchParams({ threadRootId: i.rootId, limit: String(THREAD_PAGE_SIZE) });

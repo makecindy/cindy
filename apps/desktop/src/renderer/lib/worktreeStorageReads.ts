@@ -1,3 +1,5 @@
+import type { WorktreeStoragePageRequest } from '../../shared/worktreeWorkspaceClutter';
+
 async function withOlderHostFallback<T>(
   preferred: (() => Promise<T>) | undefined,
   fallback: () => Promise<T>,
@@ -11,31 +13,28 @@ async function withOlderHostFallback<T>(
   }
 }
 
-export function readWorktreeCandidates(baseRepo: string, refreshSizes = false, sizesStale = false, cacheOnly = false) {
+export function readWorktreeCandidates(baseRepo: string, refreshSizes = false, sizesStale = false, cacheOnly = false, viewId?: string, page?: WorktreeStoragePageRequest) {
   const api = window.electronAPI;
-  const preferred = api.worktreeCleanupCandidatesV2;
-  if (cacheOnly) return preferred?.({ baseRepo, cacheOnly, refreshSizes: false, sizesStale: false }) ?? Promise.resolve(null);
+  const preferred = api.worktreeCleanupCandidatesV3;
+  if (cacheOnly) return preferred?.({ baseRepo, cacheOnly, ...(viewId ? { viewId } : {}) }) ?? Promise.resolve(null);
   return withOlderHostFallback(
-    preferred && (() => preferred({ baseRepo, refreshSizes, sizesStale })),
-    () => api.worktreeCleanupCandidates!({ baseRepo }),
+    preferred && (() => preferred({ baseRepo, refreshSizes, sizesStale, ...(viewId ? { viewId } : {}), ...page })),
+    () => preferred && viewId ? Promise.resolve(null) : api.worktreeCleanupCandidates!({ baseRepo }),
   );
 }
 
-export function readWorktreeOverview(refreshSizes = false, cacheOnly = false) {
+export function readWorktreeOverview(refreshSizes = false, cacheOnly = false, viewId?: string, baseRepo?: string, page?: WorktreeStoragePageRequest) {
   const api = window.electronAPI;
-  const preferred = api.worktreeStorageOverviewV2;
-  if (cacheOnly) return preferred?.(false, true) ?? Promise.resolve(null);
+  const preferred = api.worktreeStorageOverviewV3;
+  if (cacheOnly) return preferred?.(false, true, viewId) ?? Promise.resolve(null);
   return withOlderHostFallback(
-    preferred && (() => preferred(refreshSizes)),
-    () => api.worktreeStorageOverview!(),
+    preferred && (() => viewId ? page ? preferred(refreshSizes, false, viewId, baseRepo, page) : baseRepo ? preferred(refreshSizes, false, viewId, baseRepo) : preferred(refreshSizes, false, viewId) : preferred(refreshSizes)),
+    () => preferred && viewId ? Promise.resolve(null) : api.worktreeStorageOverview!(),
   );
 }
 
 export function readWorktreeClutter(baseRepo: string) {
   const api = window.electronAPI;
-  const preferred = api.worktreeWorkspaceClutterSummaryV2;
-  return withOlderHostFallback(
-    preferred && (() => preferred({ baseRepo })),
-    () => api.worktreeWorkspaceClutterSummary!({ baseRepo }),
-  );
+  const preferred = api.worktreeWorkspaceClutterSummaryV3;
+  return withOlderHostFallback(preferred && (() => preferred({ baseRepo })), async () => null);
 }
