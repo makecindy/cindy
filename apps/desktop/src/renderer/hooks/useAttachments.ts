@@ -34,8 +34,8 @@ import {
   trackPendingDraftAttachment,
   type ComposerDraftDiscardToken,
 } from '@/lib/composerDraftStore';
-import { cleanupStagedChatAttachmentFiles } from '@/lib/chatAttachmentStageCleanup';
 import { resolveClipboardImageBytes } from '@/lib/clipboardImage';
+import { cleanupStagedChatAttachmentFiles } from '@/lib/chatAttachmentStageCleanup';
 import {
   getDataOwnerGeneration,
   isDataOwnerGenerationCurrent,
@@ -47,18 +47,13 @@ export interface AttachmentRejection {
   message: string;
 }
 
-export interface AddClipboardImageOptions {
-  silentIfEmpty?: boolean;
-  onAdded?: () => void;
-}
-
 export type PendingFolder = string | { path: string; source: 'task' } | { path: string; source: 'local'; file: File };
 
 export interface UseAttachmentsReturn {
   attachments: AttachedFile[];
   hasAttachments: boolean;
   addFiles: (fileList: FileList | readonly File[]) => Promise<void>;
-  addClipboardImage: (blob: Blob, options?: AddClipboardImageOptions) => Promise<void>;
+  addClipboardImage: (blob: Blob) => Promise<void>;
   rejections: AttachmentRejection[];
   dismissRejection: (id: string) => void;
   clearRejections: () => void;
@@ -755,13 +750,8 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
   );
 
   const readClipboardImage = useCallback(
-    async (
-      operationScope: TrackedAttachmentScope,
-      blob: Blob,
-      options?: AddClipboardImageOptions,
-    ) => {
-      const silentIfEmpty = options?.silentIfEmpty === true;
-      if (!silentIfEmpty) setRejections([]);
+    async (operationScope: TrackedAttachmentScope, blob: Blob) => {
+      setRejections([]);
 
       const extMap: Record<string, string> = {
         'image/png': '.png',
@@ -769,34 +759,16 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
         'image/gif': '.gif',
         'image/webp': '.webp',
       };
-      const fallbackMime = blob.type || 'image/png';
-      const fallbackExt = extMap[fallbackMime.toLowerCase()] ?? '.png';
-      const timestamp = Date.now();
-      const fallbackName = `clipboard-${timestamp}${fallbackExt}`;
-
       const currentSessionId = operationScope.sessionId;
-
       try {
-        const resolved = await resolveClipboardImageBytes(blob);
+        const image = await resolveClipboardImageBytes(blob);
         if (!isDataOwnerGenerationCurrent(operationScope.dataOwner)) return;
-        if (!resolved) {
-          if (!silentIfEmpty) {
-            pushScopedRejections(operationScope, [
-              t('logic.toasts.attachmentReadError', {
-                name: fallbackName,
-                reason: t('logic.fileTypes.fileEmpty'),
-              }),
-            ]);
-          }
-          return;
-        }
-        if (silentIfEmpty) setRejections([]);
-
-        const mimeType = resolved.mimeType || 'image/png';
-        const ext = extMap[mimeType.toLowerCase()] ?? '.png';
+        if (!image) throw new Error(t('logic.fileTypes.fileEmpty'));
+        const { buffer } = image;
+        const mimeType = image.blob.type || 'image/png';
+        const ext = extMap[mimeType] ?? '.png';
+        const timestamp = Date.now();
         const name = `clipboard-${timestamp}${ext}`;
-        const buffer = resolved.buffer;
-        const size = buffer.byteLength;
 
         let cached: { url: string } | null = null;
         if (currentSessionId) {
@@ -813,57 +785,28 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
           }
         }
 
-        if (cached?.url) {
-          settleUserAddedAttachments(operationScope, [
-            {
-              id: crypto.randomUUID(),
-              name,
-              path: `clipboard://paste-${timestamp}`,
-              ext,
-              size,
-              category: 'image',
-              mimeType,
-              url: cached.url,
-              originalName: name,
-            },
-          ], buffer);
-          if (isAttachmentOperationScopeCurrent(operationScope)) options?.onAdded?.();
-        } else {
+        let base64: string | undefined;
+        if (!cached?.url) {
           if (!isDataOwnerGenerationCurrent(operationScope.dataOwner)) return;
-          const base64 = await blobToBase64(resolved.blob);
+          base64 = await blobToBase64(image.blob);
           if (!isDataOwnerGenerationCurrent(operationScope.dataOwner)) return;
-          if (!base64) {
-            pushScopedRejections(operationScope, [
-              t('logic.toasts.attachmentReadError', {
-                name,
-                reason: t('logic.fileTypes.fileEmpty'),
-              }),
-            ]);
-            return;
-          }
+          if (!base64) throw new Error(t('logic.fileTypes.fileEmpty'));
           if (currentSessionId && isAttachmentOperationScopeCurrent(operationScope)) {
             toast.warning(t('logic.toasts.attachmentLocalCacheFailed'));
           }
-          settleUserAddedAttachments(operationScope, [
-            {
-              id: crypto.randomUUID(),
-              name,
-              path: `clipboard://paste-${timestamp}`,
-              ext,
-              size,
-              category: 'image',
-              mimeType,
-              base64,
-              originalName: name,
-            },
-          ], buffer);
-          if (isAttachmentOperationScopeCurrent(operationScope)) options?.onAdded?.();
         }
+        settleUserAddedAttachments(operationScope, [{
+          id: crypto.randomUUID(),
+          name,
+          path: `clipboard://paste-${timestamp}`,
+          ext,
+          size: buffer.byteLength,
+          category: 'image',
+          mimeType,
+          ...(cached?.url ? { url: cached.url } : { base64 }),
+          originalName: name,
+        }], buffer);
       } catch (err) {
-        if (silentIfEmpty) {
-          log.warn('readClipboardImage native fallback probe failed:', err);
-          return;
-        }
         pushScopedRejections(operationScope, [
           t('logic.toasts.attachmentPasteFailed', {
             message: err instanceof Error ? err.message : String(err),
@@ -880,10 +823,10 @@ export function useAttachments(sessionId?: string, draftKey?: string): UseAttach
     await withAttachmentDestination(scope, scope.storageKey, tracked => readAddedFiles(tracked, fileList));
   }, [readAddedFiles]);
 
-  const addClipboardImage = useCallback(async (blob: Blob, options?: AddClipboardImageOptions) => {
+  const addClipboardImage = useCallback(async (blob: Blob) => {
     const scope = attachmentOperationScopeRef.current;
     if (!isAttachmentDraftScopeActive(scope)) return;
-    await withAttachmentDestination(scope, scope.storageKey, tracked => readClipboardImage(tracked, blob, options));
+    await withAttachmentDestination(scope, scope.storageKey, tracked => readClipboardImage(tracked, blob));
   }, [readClipboardImage]);
 
   const removeFile = useCallback((id: string) => {

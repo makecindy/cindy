@@ -870,103 +870,32 @@ describe('useAttachments inline rejections', () => {
     clearDraft('webm-routing-session');
   });
 
-  it('recovers a 0-byte Windows clipboard screenshot via native clipboard fallback', async () => {
-    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-    const cacheImageFromBuffer = vi.fn(async () => ({
-      url: 'cindy-media://blobs/native-clipboard.png',
-    }));
-    const readImageFromClipboard = vi.fn(async () => ({
-      buffer: pngBytes,
-      mimeType: 'image/png' as const,
-    }));
-    Object.assign(window.electronAPI as unknown as Record<string, unknown>, {
-      cacheImageFromBuffer,
-      readImageFromClipboard,
-    });
-    const emptyScreenshot = new BrowserFile([], 'ScreenShot_2026-12-17_140000_123.png', {
-      type: 'image/png',
-    }) as unknown as Blob;
-
-    const { result, unmount } = renderHook(() => useAttachments('win-clipboard-fallback'));
-    await act(async () => {
-      await result.current.addClipboardImage(emptyScreenshot);
-    });
-
-    expect(readImageFromClipboard).toHaveBeenCalledTimes(1);
-    expect(cacheImageFromBuffer).toHaveBeenCalledWith(
-      expect.objectContaining({
-        sessionId: 'win-clipboard-fallback',
-        mimeType: 'image/png',
-        buffer: pngBytes,
-      }),
-    );
-    expect(result.current.rejections).toEqual([]);
-    expect(toastWarning).not.toHaveBeenCalled();
-    expect(result.current.attachments).toEqual([
-      expect.objectContaining({
-        category: 'image',
-        size: pngBytes.byteLength,
-        url: 'cindy-media://blobs/native-clipboard.png',
-      }),
-    ]);
-
+  it.each([0, 1])('recovers empty clipboard bytes even when the reported size is %i', async size => {
+    const bytes = new Uint8Array([137, 80, 78, 71]);
+    const url = 'cindy-media://blobs/recovered.png';
+    const readImageFromClipboard = vi.fn(async () => bytes.buffer);
+    const cacheImageFromBuffer = vi.fn(async () => ({ url }));
+    Object.assign(window.electronAPI, { readImageFromClipboard, cacheImageFromBuffer });
+    const image = new BrowserBlob([], { type: 'image/png' }) as unknown as Blob;
+    Object.defineProperty(image, 'size', { value: size });
+    const { result, unmount } = renderHook(() => useAttachments('win-paste'));
+    await act(() => result.current.addClipboardImage(image));
+    expect(readImageFromClipboard).toHaveBeenCalledOnce();
+    expect(cacheImageFromBuffer).toHaveBeenCalledWith(expect.objectContaining({ buffer: bytes }));
+    expect(result.current.attachments).toMatchObject([{ size: bytes.byteLength, url }]);
     unmount();
-    clearDraft('win-clipboard-fallback');
+    clearDraft('win-paste');
   });
 
-  it('rejects a 0-byte clipboard screenshot when native fallback is empty and never enqueues a 0-byte shell', async () => {
-    const cacheImageFromBuffer = vi.fn(async () => ({
-      url: 'cindy-media://blobs/should-not-run.png',
-    }));
-    const readImageFromClipboard = vi.fn(async () => null);
-    Object.assign(window.electronAPI as unknown as Record<string, unknown>, {
-      cacheImageFromBuffer,
-      readImageFromClipboard,
-    });
-    const emptyScreenshot = new BrowserBlob([], { type: 'image/png' }) as unknown as Blob;
-
-    const { result, unmount } = renderHook(() => useAttachments('win-clipboard-empty'));
-    await act(async () => {
-      await result.current.addClipboardImage(emptyScreenshot);
-    });
-
-    expect(readImageFromClipboard).toHaveBeenCalledTimes(1);
+  it('rejects an empty screenshot without caching or adding a file card', async () => {
+    const cacheImageFromBuffer = vi.fn();
+    Object.assign(window.electronAPI, { cacheImageFromBuffer, readImageFromClipboard: async () => null });
+    const { result, unmount } = renderHook(() => useAttachments('empty-paste'));
+    await act(() => result.current.addClipboardImage(new BrowserBlob([], { type: 'image/png' }) as unknown as Blob));
     expect(cacheImageFromBuffer).not.toHaveBeenCalled();
     expect(result.current.attachments).toEqual([]);
-    expect(toastWarning).not.toHaveBeenCalled();
-    expect(result.current.rejections).toHaveLength(1);
-    expect(result.current.rejections[0]!.message).toContain('logic.fileTypes.fileEmpty');
-
+    expect(result.current.rejections[0]?.message).toContain('logic.fileTypes.fileEmpty');
     unmount();
-    clearDraft('win-clipboard-empty');
-  });
-
-  it('stays silent and preserves existing rejections when silentIfEmpty probe finds no native image', async () => {
-    const readImageFromClipboard = vi.fn(async () => null);
-    Object.assign(window.electronAPI as unknown as Record<string, unknown>, {
-      readImageFromClipboard,
-    });
-    const { result, unmount } = renderHook(() => useAttachments('win-clipboard-silent'));
-
-    await act(async () => {
-      await result.current.addFiles(fileListOf([{ name: 'empty.png', size: 0 }]));
-    });
-    expect(result.current.rejections).toHaveLength(1);
-
-    const onAdded = vi.fn();
-    await act(async () => {
-      await result.current.addClipboardImage(new BrowserBlob([], { type: 'image/png' }) as unknown as Blob, {
-        silentIfEmpty: true,
-        onAdded,
-      });
-    });
-
-    expect(readImageFromClipboard).toHaveBeenCalledTimes(1);
-    expect(onAdded).not.toHaveBeenCalled();
-    expect(result.current.attachments).toEqual([]);
-    expect(result.current.rejections).toHaveLength(1);
-
-    unmount();
-    clearDraft('win-clipboard-silent');
+    clearDraft('empty-paste');
   });
 });

@@ -9583,27 +9583,15 @@ const registerIpcHandlers = () => {
     }),
   );
 
-  ipcMain.handle(READ_IMAGE_FROM_CLIPBOARD_CHANNEL, (event, params) =>
-    readImageFromClipboard(event, params, {
-      assertTrustedSender: assertTrustedAppRendererEvent,
-      assertFocusedSender: (senderEvent) => {
-        const win = BrowserWindow.fromWebContents(senderEvent.sender);
-        if (!isFocusedAppContentWindow(win)) {
-          throwIpcError('PERMISSION_DENIED', '此操作只能在 Cindy 主窗口聚焦时发起');
-        }
-      },
-      readPng: async () => {
-        if (supportsHyprlandClipboard()) {
-          const { png } = (await readLinuxClipboardSnapshot(false, { checkLock: false })).content;
-          return png ? Buffer.from(png, 'base64') : null;
-        }
-        const image = clipboard.readImage();
-        if (image.isEmpty()) return null;
-        const png = image.toPNG();
-        return png.byteLength > 0 ? png : null;
-      },
-    }),
-  );
+  if (process.platform === 'win32') {
+    ipcMain.handle(READ_IMAGE_FROM_CLIPBOARD_CHANNEL, (event, ...args) =>
+      readImageFromClipboard(event, args, {
+        assertTrustedSender: assertTrustedAppRendererEvent,
+        isFocusedSender: ({ sender }) => isFocusedAppContentWindow(BrowserWindow.fromWebContents(sender)),
+        readImage: () => clipboard.readImage(),
+      }),
+    );
+  }
 
   ipcMain.handle(COPY_TEXT_TO_CLIPBOARD_CHANNEL, (event, params) =>
     copyTextToClipboard(event, params, {

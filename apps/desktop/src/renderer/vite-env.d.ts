@@ -3910,9 +3910,7 @@ interface ElectronAPI {
     params: import('../shared/pngClipboard').CopyPngToClipboardParams,
   ) => Promise<void>;
 
-  readImageFromClipboard: () => Promise<
-    import('../shared/pngClipboard').ReadImageFromClipboardResult | null
-  >;
+  readImageFromClipboard?: () => Promise<ArrayBuffer | null>;
 
   /** Copy text to the local clipboard; rejects unless it reads back intact. */
   copyTextToClipboard: (

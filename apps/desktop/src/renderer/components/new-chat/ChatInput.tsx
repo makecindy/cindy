@@ -32,7 +32,7 @@ import { isAnnotationBurnInError } from '@/lib/annotationBurnIn';
 import { AttachmentRejectionStrip, ThumbnailStrip } from './ComposerAttachments';
 import { ComposerCard, COMPOSER_CONTENT_CLASS } from './ComposerCard';
 import { ComposerFolderTransfers, useComposerFolderTransfers } from './ComposerFolderTransfers';
-import type { AddClipboardImageOptions, PendingFolder } from '@/hooks/useAttachments';
+import type { PendingFolder } from '@/hooks/useAttachments';
 import { FullAccessConfirmContent } from './FullAccessConfirmContent';
 import { useEditor, EditorContent } from '@tiptap/react';
 import Document from '@tiptap/extension-document';
@@ -706,7 +706,7 @@ interface ChatInputProps {
     attachments: AttachedFile[];
     hasAttachments: boolean;
     addFiles: (fileList: FileList | readonly File[]) => Promise<void>;
-    addClipboardImage: (blob: Blob, options?: AddClipboardImageOptions) => Promise<void>;
+    addClipboardImage: (blob: Blob) => Promise<void>;
     rejections: { id: string; message: string }[];
     dismissRejection: (id: string) => void;
     clearRejections: () => void;
@@ -2111,42 +2111,37 @@ export function ChatInput({
           ? pastedStart : view.state.doc.textContent).startsWith('/');
         onComposerTypingRef.current?.(leadingSlash);
         const items = event.clipboardData?.items;
-        let hasDirectory = false;
         if (items && items.length > 0) {
           const filesWithPath: File[] = [];
           let handledAny = false;
           for (let i = 0; i < items.length; i++) {
             const item = items[i];
             if (item.kind !== 'file') continue;
-            const entry = item.webkitGetAsEntry?.();
             const file = item.getAsFile();
+            if (!file) continue;
+            const entry = item.webkitGetAsEntry?.();
             if (entry?.isDirectory) {
-              hasDirectory = true;
-              if (file) {
-                let folderPath = '';
-                try {
-                  folderPath = window.electronAPI.getFilePath(file);
-                } catch {
-                }
-                if (folderPath) {
-                  addFolderPathRef.current(folderPath, file);
-                  handledAny = true;
-                }
+              let folderPath = '';
+              try {
+                folderPath = window.electronAPI.getFilePath(file);
+              } catch {
+              }
+              if (folderPath) {
+                addFolderPathRef.current(folderPath, file);
+                handledAny = true;
               }
               continue;
             }
             let realPath = '';
-            if (file) {
-              try {
-                realPath = window.electronAPI.getFilePath(file);
-              } catch {
-              }
+            try {
+              realPath = window.electronAPI.getFilePath(file);
+            } catch {
             }
-            if (file && realPath) {
+            if (realPath) {
               filesWithPath.push(file);
               handledAny = true;
-            } else if (item.type.startsWith('image/') || file?.type.startsWith('image/')) {
-              void addClipboardImageRef.current(file ?? new Blob([], { type: item.type }));
+            } else if (item.type.startsWith('image/')) {
+              addClipboardImageRef.current(file);
               handledAny = true;
             }
           }
@@ -2157,17 +2152,6 @@ export function ChatInput({
         }
         const text = event.clipboardData?.getData('text/plain');
         const html = event.clipboardData?.getData('text/html');
-        if (
-          !hasDirectory &&
-          !text &&
-          !html &&
-          typeof window.electronAPI?.readImageFromClipboard === 'function'
-        ) {
-          void addClipboardImageRef.current(new Blob([], { type: 'image/png' }), {
-            silentIfEmpty: true,
-          });
-          return false;
-        }
 
         if (html && htmlCarriesOwnChipMarkup(html)) return false;
 

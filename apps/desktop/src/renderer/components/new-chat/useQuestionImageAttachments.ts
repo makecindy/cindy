@@ -20,8 +20,8 @@ import {
   base64ToUint8Array,
   inferFileType,
 } from '@/lib/fileTypeInference';
-import { createLogger } from '@/lib/logger';
 import { resolveClipboardImageBytes } from '@/lib/clipboardImage';
+import { createLogger } from '@/lib/logger';
 import { toast } from '@/lib/toast';
 
 const log = createLogger('QuestionImageAttachments');
@@ -60,31 +60,27 @@ function resolveFilePath(file: File): string {
 export function extractClipboardImageSources(dataTransfer: DataTransfer | null): {
   filesWithPath: File[];
   blobs: Blob[];
-  hasDirectory: boolean;
 } {
   const filesWithPath: File[] = [];
   const blobs: Blob[] = [];
-  let hasDirectory = false;
   const items = dataTransfer?.items;
-  if (!items || items.length === 0) return { filesWithPath, blobs, hasDirectory };
+  if (!items || items.length === 0) return { filesWithPath, blobs };
 
   for (let i = 0; i < items.length; i += 1) {
     const item = items[i];
     if (!item || item.kind !== 'file') continue;
     const entry = item.webkitGetAsEntry?.();
-    if (entry?.isDirectory) {
-      hasDirectory = true;
-      continue;
-    }
+    if (entry?.isDirectory) continue;
     const file = item.getAsFile();
-    const realPath = file ? resolveFilePath(file) : '';
-    if (file && realPath) {
+    if (!file) continue;
+    const realPath = resolveFilePath(file);
+    if (realPath) {
       filesWithPath.push(file);
-    } else if (item.type.startsWith('image/') || file?.type.startsWith('image/')) {
-      blobs.push(file ?? new Blob([], { type: item.type }));
+    } else if (item.type.startsWith('image/') || file.type.startsWith('image/')) {
+      blobs.push(file);
     }
   }
-  return { filesWithPath, blobs, hasDirectory };
+  return { filesWithPath, blobs };
 }
 
 export interface UseQuestionImageAttachmentsOptions {
@@ -160,59 +156,31 @@ export function useQuestionImageAttachments({
   }, [pushRejections, t]);
 
   const addClipboardImage = useCallback(
-    async (
-      blob: Blob,
-      suggestedName?: string,
-      options?: { silentIfEmpty?: boolean },
-    ): Promise<boolean> => {
+    async (blob: Blob, suggestedName?: string): Promise<boolean> => {
       if (!enabled) return false;
-      const silentIfEmpty = options?.silentIfEmpty === true;
       const dataOwner = getDataOwnerGeneration();
-      if (!silentIfEmpty) setRejections([]);
+      setRejections([]);
 
       if (attachmentsRef.current.length >= MAX_QUESTION_IMAGE_ATTACHMENTS) {
-        if (!silentIfEmpty) {
-          pushRejections([
-            t('chat.askUserQuestion.tooManyImages', { max: MAX_QUESTION_IMAGE_ATTACHMENTS }),
-          ]);
-        }
+        pushRejections([
+          t('chat.askUserQuestion.tooManyImages', { max: MAX_QUESTION_IMAGE_ATTACHMENTS }),
+        ]);
         return false;
       }
 
-      const rawMime = blob.type.toLowerCase();
-      if (rawMime && !rawMime.startsWith('image/')) {
-        if (!silentIfEmpty) pushRejections([t('chat.askUserQuestion.imageOnlyRejection')]);
+      if (!MIME_TO_EXT[blob.type.toLowerCase() || 'image/png']) {
+        pushRejections([t('chat.askUserQuestion.imageOnlyRejection')]);
         return false;
       }
-
-      const fallbackExt = MIME_TO_EXT[rawMime || 'image/png'] ?? '.png';
       try {
-        const resolved = await resolveClipboardImageBytes(blob);
+        const image = await resolveClipboardImageBytes(blob);
         if (!mountedRef.current || !isDataOwnerGenerationCurrent(dataOwner)) return false;
-        if (!resolved) {
-          if (!silentIfEmpty) {
-            pushRejections([
-              t('logic.toasts.attachmentReadError', {
-                name: suggestedName ?? `image${fallbackExt}`,
-                reason: t('logic.fileTypes.fileEmpty'),
-              }),
-            ]);
-          }
-          return false;
-        }
-        if (silentIfEmpty) setRejections([]);
-
-        const mimeType = resolved.mimeType || 'image/png';
-        const ext = MIME_TO_EXT[mimeType.toLowerCase()];
-        if (!ext) {
-          pushRejections([t('chat.askUserQuestion.imageOnlyRejection')]);
-          return false;
-        }
-
+        if (!image) throw new Error(t('logic.fileTypes.fileEmpty'));
+        const { buffer } = image;
+        const mimeType = image.blob.type || 'image/png';
+        const ext = MIME_TO_EXT[mimeType.toLowerCase()]!;
         const timestamp = Date.now();
         const name = suggestedName || `clipboard-${timestamp}${ext}`;
-        const buffer = resolved.buffer;
-        const size = buffer.byteLength;
 
         let cached: { url: string } | null = null;
         const canCacheBuffer = typeof window.electronAPI?.cacheImageFromBuffer === 'function';
@@ -231,50 +199,27 @@ export function useQuestionImageAttachments({
         }
         if (!mountedRef.current || !isDataOwnerGenerationCurrent(dataOwner)) return false;
 
-        if (cached?.url) {
-          return appendAttachments([{
-            id: crypto.randomUUID(),
-            name,
-            path: `clipboard://paste-${timestamp}`,
-            ext,
-            size,
-            category: 'image',
-            mimeType,
-            url: cached.url,
-            originalName: name,
-          }]).length > 0;
-        }
-
-        const base64 = await blobToBase64(resolved.blob);
-        if (!mountedRef.current || !isDataOwnerGenerationCurrent(dataOwner)) return false;
-        if (!base64) {
-          pushRejections([
-            t('logic.toasts.attachmentReadError', {
-              name,
-              reason: t('logic.fileTypes.fileEmpty'),
-            }),
-          ]);
-          return false;
-        }
-        if (sessionId && canCacheBuffer) {
-          toast.warning(t('logic.toasts.attachmentLocalCacheFailed'));
+        let base64: string | undefined;
+        if (!cached?.url) {
+          base64 = await blobToBase64(image.blob);
+          if (!mountedRef.current || !isDataOwnerGenerationCurrent(dataOwner)) return false;
+          if (!base64) throw new Error(t('logic.fileTypes.fileEmpty'));
+          if (sessionId && canCacheBuffer) {
+            toast.warning(t('logic.toasts.attachmentLocalCacheFailed'));
+          }
         }
         return appendAttachments([{
           id: crypto.randomUUID(),
           name,
           path: `clipboard://paste-${timestamp}`,
           ext,
-          size,
+          size: buffer.byteLength,
           category: 'image',
           mimeType,
-          base64,
+          ...(cached?.url ? { url: cached.url } : { base64 }),
           originalName: name,
         }]).length > 0;
       } catch (err) {
-        if (silentIfEmpty) {
-          log.warn('addClipboardImage native fallback probe failed:', err);
-          return false;
-        }
         pushRejections([
           t('logic.toasts.attachmentPasteFailed', {
             message: err instanceof Error ? err.message : String(err),

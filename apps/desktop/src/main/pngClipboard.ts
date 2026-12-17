@@ -4,22 +4,9 @@ import {
   MAX_CLIPBOARD_PNG_BYTES,
   MAX_CLIPBOARD_PNG_EDGE,
   MAX_CLIPBOARD_PNG_PIXELS,
-  type ReadImageFromClipboardResult,
 } from '../shared/pngClipboard.js';
 import { createLogger } from './logger.js';
 import { requireObject, throwIpcError } from './utils/ipcValidate.js';
-
-const log = createLogger('clipboard');
-
-function safeClipboardErrorCode(error: unknown): string {
-  if (error && typeof error === 'object' && 'code' in error) {
-    const code = (error as { code?: unknown }).code;
-    if (typeof code === 'string' && /^[A-Z0-9_]{1,48}$/.test(code)) {
-      return code;
-    }
-  }
-  return 'NATIVE_READ_FAILED';
-}
 
 interface PngClipboardDependencies {
   assertTrustedSender: (event: IpcMainInvokeEvent) => void;
@@ -27,69 +14,44 @@ interface PngClipboardDependencies {
   write: (data: { image: NativeImage; text?: string }) => void;
 }
 
-interface ReadClipboardImageDependencies {
-  assertTrustedSender: (event: IpcMainInvokeEvent) => void;
-  assertFocusedSender: (event: IpcMainInvokeEvent) => void;
-  readPng: () => Uint8Array | null | Promise<Uint8Array | null>;
-  retryDelaysMs?: readonly number[];
-  sleep?: (ms: number) => Promise<void>;
-  onReadError?: (error: unknown) => void;
+const log = createLogger('clipboard');
+
+function validatePngDimensions(width: number, height: number) {
+  if (
+    !width ||
+    !height ||
+    width > MAX_CLIPBOARD_PNG_EDGE ||
+    height > MAX_CLIPBOARD_PNG_EDGE ||
+    width * height > MAX_CLIPBOARD_PNG_PIXELS
+  ) {
+    throwIpcError('INVALID_PARAMS', 'Clipboard PNG dimensions exceed export limits');
+  }
 }
 
-const DEFAULT_READ_RETRY_DELAYS_MS: readonly number[] = [40, 80];
-
-function defaultSleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
-}
-
-export async function readImageFromClipboard(
+export function readImageFromClipboard(
   event: IpcMainInvokeEvent,
-  input: unknown,
-  deps: ReadClipboardImageDependencies,
-): Promise<ReadImageFromClipboardResult | null> {
+  args: readonly unknown[],
+  deps: {
+    assertTrustedSender: (event: IpcMainInvokeEvent) => void;
+    isFocusedSender: (event: IpcMainInvokeEvent) => boolean;
+    readImage: () => NativeImage;
+  },
+): ArrayBuffer | null {
   deps.assertTrustedSender(event);
-  deps.assertFocusedSender(event);
-  if (input !== undefined) {
-    throwIpcError('INVALID_PARAMS', 'Unexpected clipboard read arguments');
+  if (!deps.isFocusedSender(event)) throwIpcError('PERMISSION_DENIED', 'Window is not focused');
+  if (args.length) throwIpcError('INVALID_PARAMS', 'Unexpected clipboard read arguments');
+  try {
+    const image = deps.readImage();
+    if (image.isEmpty()) return null;
+    const { width, height } = image.getSize(1);
+    validatePngDimensions(width, height);
+    const png = image.toPNG({ scaleFactor: 1 });
+    if (!png.byteLength || png.byteLength > MAX_CLIPBOARD_PNG_BYTES) return null;
+    return Uint8Array.from(png).buffer;
+  } catch {
+    log.warn('clipboard:read-image stage=read code=NATIVE_READ_FAILED');
+    return null;
   }
-  const retryDelays = deps.retryDelaysMs ?? DEFAULT_READ_RETRY_DELAYS_MS;
-  const sleep = deps.sleep ?? defaultSleep;
-  let lastError: unknown;
-  let hadError = false;
-
-  for (let attempt = 0; attempt <= retryDelays.length; attempt += 1) {
-    if (attempt > 0) {
-      await sleep(retryDelays[attempt - 1]!);
-      deps.assertTrustedSender(event);
-      deps.assertFocusedSender(event);
-    }
-    let raw: Uint8Array | null;
-    try {
-      raw = await deps.readPng();
-      hadError = false;
-    } catch (error) {
-      hadError = true;
-      lastError = error;
-      continue;
-    }
-    if (raw && raw.byteLength > 0) {
-      if (raw.byteLength > MAX_CLIPBOARD_PNG_BYTES) {
-        throwIpcError('INVALID_PARAMS', 'Clipboard image exceeds size limit');
-      }
-      const buffer = new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength);
-      return { buffer, mimeType: 'image/png' };
-    }
-  }
-
-  if (hadError) {
-    if (deps.onReadError) {
-      deps.onReadError(lastError);
-    } else {
-      log.warn(`clipboard:read-image stage=read code=${safeClipboardErrorCode(lastError)}`);
-    }
-    throwIpcError('INTERNAL', 'Unable to read image from clipboard');
-  }
-  return null;
 }
 
 export function copyPngToClipboard(
@@ -122,15 +84,7 @@ export function copyPngToClipboard(
   }
   const width = bytes.readUInt32BE(16);
   const height = bytes.readUInt32BE(20);
-  if (
-    !width ||
-    !height ||
-    width > MAX_CLIPBOARD_PNG_EDGE ||
-    height > MAX_CLIPBOARD_PNG_EDGE ||
-    width * height > MAX_CLIPBOARD_PNG_PIXELS
-  ) {
-    throwIpcError('INVALID_PARAMS', 'Clipboard PNG dimensions exceed export limits');
-  }
+  validatePngDimensions(width, height);
   let image: NativeImage;
   try {
     image = deps.decode(bytes);

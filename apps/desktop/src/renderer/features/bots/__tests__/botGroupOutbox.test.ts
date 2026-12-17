@@ -934,58 +934,6 @@ describe('botGroupOutbox', () => {
         vi.useRealTimers();
       }
     });
-
-    it('recovers an uncached base64 clipboard image on retry instead of sending a broken clipboard:// path', async () => {
-      const cacheImageFromBuffer = vi
-        .fn()
-        .mockRejectedValueOnce(new Error('cache temporarily busy'))
-        .mockResolvedValueOnce({ url: 'cindy-media://blobs/retried-clipboard.png' });
-      vi.stubGlobal('window', { electronAPI: { cacheImageFromBuffer } });
-      try {
-        mocks.send.mockResolvedValueOnce({ ok: true, messageId: 'm-clip' });
-        const uncachedClipboardImage = {
-          id: 'clip-1',
-          name: 'clipboard-1.png',
-          path: 'clipboard://paste-1',
-          ext: '.png',
-          size: 4,
-          category: 'image',
-          mimeType: 'image/png',
-          base64: Buffer.from([137, 80, 78, 71]).toString('base64'),
-          originalName: 'clipboard-1.png',
-        } as unknown as AttachedFile;
-        enqueueBotGroupSend(draft({ clientId: 'clip-send', text: '' }, { files: [uncachedClipboardImage] }));
-        await flush();
-
-        expect(mocks.send).not.toHaveBeenCalled();
-        expect(getBotGroupOutbox('g1')).toEqual([
-          expect.objectContaining({
-            status: 'failed',
-            retryable: true,
-            errorKey: 'bots.groupChat.composer.attachmentsFailed',
-            attachments: [expect.objectContaining({ url: null, path: null })],
-          }),
-        ]);
-
-        retryBotGroupSend('g1', 'clip-send');
-        await flush();
-
-        expect(cacheImageFromBuffer).toHaveBeenCalledTimes(2);
-        expect(mocks.send).toHaveBeenCalledWith(
-          expect.objectContaining({
-            clientId: 'clip-send',
-            attachments: [
-              expect.objectContaining({
-                url: 'cindy-media://blobs/retried-clipboard.png',
-              }),
-            ],
-          }),
-        );
-        expect(getBotGroupOutbox('g1')[0]).toMatchObject({ status: 'sent', messageId: 'm-clip' });
-      } finally {
-        vi.unstubAllGlobals();
-      }
-    });
   });
 });
 
@@ -1434,6 +1382,35 @@ it('rejects a failed durable enqueue instead of sending or deleting another save
   expect(mocks.send).not.toHaveBeenCalled();
   expect(mocks.materialize).not.toHaveBeenCalled();
   expect(mocks.cleanupStaged).not.toHaveBeenCalled();
+});
+
+it('retries caching a clipboard image before admitting a group send', async () => {
+  const bridge = coordinatedBridge();
+  const url = 'cindy-media://blobs/recovered.png';
+  const cacheImageFromBuffer = vi.fn().mockRejectedValueOnce(new Error('busy')).mockResolvedValueOnce({ url });
+  vi.stubGlobal('window', Object.assign(new EventTarget(), { electronAPI: { cacheImageFromBuffer } }));
+  try {
+    mocks.send.mockResolvedValueOnce({ ok: true, messageId: 'm-clip' });
+    const file: AttachedFile = { id: 'clip', name: 'clip.png', path: 'clipboard://paste-1', ext: '.png',
+      size: 4, category: 'image', mimeType: 'image/png', base64: 'iVBORw==' };
+    await enqueueBotGroupSend(draft({ text: '' }, { files: [file] }));
+    await vi.waitFor(() => expect(getBotGroupOutbox('g1')[0]).toMatchObject({
+      status: 'failed', retryable: true, attachments: [{ path: null, url: null }],
+    }));
+    expect(mocks.send).not.toHaveBeenCalled();
+    retryBotGroupSend('g1', 'c1');
+    await vi.waitFor(async () => expect((await bridge.snapshot()).entries[0]).toMatchObject({ status: 'sent' }));
+    expect(cacheImageFromBuffer).toHaveBeenCalledTimes(2);
+    expect(cacheImageFromBuffer).toHaveBeenLastCalledWith(expect.objectContaining({
+      sessionId: 'bot-group:g1', buffer: new Uint8Array([137, 80, 78, 71]),
+    }));
+    expect(mocks.send).toHaveBeenCalledOnce();
+    const sent = mocks.send.mock.calls[0]![0].attachments?.[0];
+    expect(sent).toMatchObject({ url });
+    expect(sent).not.toHaveProperty('base64');
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 
 it('keeps the existing attachment serializer shape through Main claim, prepared save and real send admission', async () => {

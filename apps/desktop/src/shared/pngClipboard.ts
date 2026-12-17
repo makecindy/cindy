@@ -8,8 +8,3 @@ export interface CopyPngToClipboardParams {
   png: ArrayBuffer;
   plainText?: string;
 }
-
-export interface ReadImageFromClipboardResult {
-  buffer: Uint8Array;
-  mimeType: 'image/png';
-}

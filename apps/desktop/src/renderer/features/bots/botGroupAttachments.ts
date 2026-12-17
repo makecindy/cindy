@@ -1,4 +1,5 @@
 import type { JSONContent } from '@tiptap/core';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { materializeAnnotatedAttachmentsForSend } from '@/lib/annotationBurnIn';
 import { base64ToUint8Array } from '@/lib/fileTypeInference';
 import { createLogger } from '@/lib/logger';
@@ -9,23 +10,9 @@ import type { BotGroupAttachment, BotGroupAttachmentInput, BotGroupMessageView }
 const log = createLogger('BotGroupAttachments');
 
 export class BotGroupAttachmentPrepareError extends Error {
-  constructor(
-    readonly fileName: string,
-    readonly retryable: boolean,
-    readonly cause?: unknown,
-  ) {
-    super(`bot group attachment prepare failed: ${fileName}`);
-    this.name = 'BotGroupAttachmentPrepareError';
+  constructor(readonly retryable: boolean) {
+    super('Clipboard image unavailable');
   }
-}
-
-export function isBotGroupAttachmentPrepareError(
-  error: unknown,
-): error is BotGroupAttachmentPrepareError {
-  return (
-    error instanceof BotGroupAttachmentPrepareError ||
-    (error instanceof Error && error.name === 'BotGroupAttachmentPrepareError')
-  );
 }
 
 export function isVirtualClipboardPath(pathValue: string | null | undefined): boolean {
@@ -36,54 +23,33 @@ export async function prepareBotGroupAttachmentsForSend(
   files: readonly AttachedFile[],
   attachmentScope: string,
 ): Promise<AttachedFile[]> {
-  const materialized =
-    (await materializeAnnotatedAttachmentsForSend(files, attachmentScope, {
-      burnFailure: 'abort',
-    })) ?? [];
-  const prepared: AttachedFile[] = [];
-  for (const file of materialized) {
-    if (file.category !== 'image' || file.url || !isVirtualClipboardPath(file.path)) {
-      prepared.push(file);
-      continue;
-    }
-    if (!file.base64) {
-      throw new BotGroupAttachmentPrepareError(file.name, false);
-    }
+  const owner = getDataOwnerGeneration();
+  const prepared = (await materializeAnnotatedAttachmentsForSend(files, attachmentScope, {
+    burnFailure: 'abort',
+  })) ?? [];
+  for (const [index, file] of prepared.entries()) {
+    if (file.category !== 'image' || file.url || !isVirtualClipboardPath(file.path)) continue;
     let buffer: Uint8Array;
     try {
-      buffer = base64ToUint8Array(file.base64);
-    } catch (cause) {
-      throw new BotGroupAttachmentPrepareError(file.name, false, cause);
+      buffer = base64ToUint8Array(file.base64 ?? '');
+    } catch {
+      throw new BotGroupAttachmentPrepareError(false);
     }
-    if (buffer.byteLength === 0) {
-      throw new BotGroupAttachmentPrepareError(file.name, false);
-    }
-    const cacheImage =
-      typeof window !== 'undefined' ? window.electronAPI?.cacheImageFromBuffer : undefined;
-    if (!attachmentScope || typeof cacheImage !== 'function') {
-      throw new BotGroupAttachmentPrepareError(file.name, true);
-    }
-    let cached: { url: string } | null;
+    if (!buffer.byteLength) throw new BotGroupAttachmentPrepareError(false);
+    if (!isDataOwnerGenerationCurrent(owner)) throw new BotGroupAttachmentPrepareError(false);
     try {
-      cached = await cacheImage({
+      const cached = await window.electronAPI.cacheImageFromBuffer({
         sessionId: attachmentScope,
         buffer,
         mimeType: file.mimeType || 'image/png',
         suggestedName: file.originalName ?? file.name,
       });
-    } catch (cause) {
-      log.warn('cacheImageFromBuffer failed while preparing bot group attachment:', cause);
-      throw new BotGroupAttachmentPrepareError(file.name, true, cause);
+      if (!cached?.url) throw new Error('Missing cached image URL');
+      prepared[index] = { ...file, url: cached.url, base64: undefined, size: buffer.byteLength };
+    } catch {
+      log.warn('stage=prepare-clipboard-image code=CACHE_FAILED');
+      throw new BotGroupAttachmentPrepareError(true);
     }
-    if (!cached?.url) {
-      throw new BotGroupAttachmentPrepareError(file.name, true);
-    }
-    prepared.push({
-      ...file,
-      url: cached.url,
-      base64: undefined,
-      size: buffer.byteLength,
-    });
   }
   return prepared;
 }

@@ -4950,13 +4950,15 @@ describe('BotGroupChatView', () => {
       });
       fireEvent(input, textPaste);
       expect(textPaste.defaultPrevented).toBe(false);
+      fireEvent.paste(input, { clipboardData: { items: [], getData: () => '' } });
+      expect(mocks.readImageFromClipboard).not.toHaveBeenCalled();
     });
 
     it('recovers a 0-byte screenshot paste via native clipboard fallback and blocks empty fallback from entering the tray', async () => {
       renderView();
       const input = await screen.findByRole('textbox');
       const pngBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
-      mocks.readImageFromClipboard.mockResolvedValueOnce({ buffer: pngBytes, mimeType: 'image/png' });
+      mocks.readImageFromClipboard.mockResolvedValueOnce(pngBytes.buffer);
       const zeroByteShot = new File([], 'ScreenShot_2026-12-17_140000_123.png', { type: 'image/png' });
       const recoveredPaste = createEvent.paste(input, {
         clipboardData: { items: [clipboardFileItem(zeroByteShot)], getData: () => '' },
@@ -4972,16 +4974,10 @@ describe('BotGroupChatView', () => {
 
       mocks.cacheImageFromBuffer.mockClear();
       mocks.readImageFromClipboard.mockResolvedValueOnce(null);
-      const stillEmpty = new File([], 'ScreenShot_2026-12-17_140001_000.png', { type: 'image/png' });
-      fireEvent(
-        input,
-        createEvent.paste(input, {
-          clipboardData: { items: [clipboardFileItem(stillEmpty)], getData: () => '' },
-        }),
-      );
+      fireEvent.paste(input, { clipboardData: { items: [clipboardFileItem(zeroByteShot)], getData: () => '' } });
       await waitFor(() => expect(mocks.readImageFromClipboard).toHaveBeenCalledTimes(2));
       expect(mocks.cacheImageFromBuffer).not.toHaveBeenCalled();
-      expect(await screen.findByText(/logic\.toasts\.attachmentReadError/)).toBeTruthy();
+      expect(await screen.findByText(/logic\.toasts\.attachmentPasteFailed/)).toBeTruthy();
       expect(screen.getAllByAltText(/^clipboard-\d+\.png$/)).toHaveLength(1);
     });
 

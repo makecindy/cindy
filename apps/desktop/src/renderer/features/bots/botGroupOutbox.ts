@@ -17,7 +17,7 @@ import type {
   BotGroupSlowmodeScope,
 } from '../../../shared/botGroupChat';
 import {
-  isBotGroupAttachmentPrepareError,
+  BotGroupAttachmentPrepareError,
   isVirtualClipboardPath,
   prepareBotGroupAttachmentsForSend,
   toBotGroupAttachmentInputs,
@@ -705,10 +705,10 @@ async function submitCoordinated(group: GroupOutbox, entry: BotGroupOutboxEntry,
         execution,
         errorKey: isAnnotationBurnInError(error)
           ? 'chat.media.annotateBurnFailedNotSent'
-          : isBotGroupAttachmentPrepareError(error)
+          : error instanceof BotGroupAttachmentPrepareError
             ? 'bots.groupChat.composer.attachmentsFailed'
             : 'bots.groupChat.composer.sendFailed',
-        retryable: isBotGroupAttachmentPrepareError(error) ? error.retryable : true,
+        retryable: error instanceof BotGroupAttachmentPrepareError ? error.retryable : true,
       }).catch(() => undefined);
     }
   } finally {
@@ -769,7 +769,7 @@ async function submitOwned(
     }
     if (isAnnotationBurnInError(error)) {
       errorKey = 'chat.media.annotateBurnFailedNotSent';
-    } else if (isBotGroupAttachmentPrepareError(error)) {
+    } else if (error instanceof BotGroupAttachmentPrepareError) {
       errorKey = 'bots.groupChat.composer.attachmentsFailed';
       retryable = error.retryable;
     }

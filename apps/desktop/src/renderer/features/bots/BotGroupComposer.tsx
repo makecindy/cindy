@@ -78,7 +78,7 @@ import { BotGroupQuotePreview } from './BotGroupQuote';
 import {
   botGroupAttachmentSignature,
   botGroupAttachmentPreview,
-  isBotGroupAttachmentPrepareError,
+  BotGroupAttachmentPrepareError,
   prepareBotGroupAttachmentsForSend,
   toBotGroupAttachmentInputs,
   botGroupDraftDoc,
@@ -537,7 +537,7 @@ export function BotGroupComposer({
       if (isDataOwnerGenerationCurrent(owner) && isDraftDiscardTokenCurrent(discardTokenRef.current)) fail(
         isAnnotationBurnInError(error)
           ? 'chat.media.annotateBurnFailedNotSent'
-          : isBotGroupAttachmentPrepareError(error)
+          : error instanceof BotGroupAttachmentPrepareError
             ? 'bots.groupChat.composer.attachmentsFailed'
             : 'bots.groupChat.server.requestFailed',
       );
@@ -679,7 +679,7 @@ export function BotGroupComposer({
     onSending?.();
   };
 
-  const addDraftAttachments = (files: File[], clipboardImages: Blob[] = []) => {
+  const addDraftAttachments = (files: File[], clipboardImages: File[] = []) => {
     if (files.length === 0 && clipboardImages.length === 0) return false;
     onDraftEditing?.();
     for (const image of clipboardImages) void attachmentState.addClipboardImage(image);
@@ -692,40 +692,21 @@ export function BotGroupComposer({
     const items = event.clipboardData?.items;
 
     const filesWithPath: File[] = [];
-    const clipboardImages: Blob[] = [];
-    let hasDirectory = false;
+    const clipboardImages: File[] = [];
     for (const item of Array.from(items ?? [])) {
       if (item.kind !== 'file') continue;
-      if (item.webkitGetAsEntry?.()?.isDirectory) {
-        hasDirectory = true;
-        continue;
-      }
       const file = item.getAsFile();
-      if (file && filePathOf(file)) {
+      if (!file) continue;
+      if (item.webkitGetAsEntry?.()?.isDirectory) continue;
+      if (filePathOf(file)) {
         filesWithPath.push(file);
-      } else if (item.type.startsWith('image/') || file?.type.startsWith('image/')) {
-        clipboardImages.push(file ?? new Blob([], { type: item.type }));
+      } else if (item.type.startsWith('image/')) {
+        clipboardImages.push(file);
       }
     }
     if (addDraftAttachments(filesWithPath, clipboardImages)) { event.preventDefault(); return; }
-    const pasted = event.clipboardData?.getData('text/plain') ?? '';
-    const pastedHtml = event.clipboardData?.getData('text/html') ?? '';
-    if (
-      !hasDirectory &&
-      !pasted &&
-      !pastedHtml &&
-      !sending &&
-      !voice.isBusy &&
-      typeof window.electronAPI?.readImageFromClipboard === 'function'
-    ) {
-      void attachmentState.addClipboardImage(new Blob([], { type: 'image/png' }), {
-        silentIfEmpty: true,
-        onAdded: () => onDraftEditing?.(),
-      });
-      event.preventDefault();
-      return;
-    }
     if (sending || voice.isBusy || richText) return;
+    const pasted = event.clipboardData.getData('text/plain');
     const start = textareaRef.current?.selectionStart ?? text.length;
     const end = textareaRef.current?.selectionEnd ?? start;
     const folds = isLongPasteText(pasted);
