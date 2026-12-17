@@ -1407,25 +1407,21 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
           case 'telegram': {
             const resolved = resolvePersonalTelegramLane(target, params.threadId, assertCurrent);
             if (!resolved.ok) return resolved;
-            const usePhoto = !params.asDocument && isSendPhotoMime(params.mimeType);
+            const kind = params.asDocument ? 'document'
+              : params.mimeType === 'video/mp4' ? 'video'
+              : isSendPhotoMime(params.mimeType) ? 'photo' : 'document';
             const sent = await withTempFile(
               params.bytes,
               params.fileName,
               resolved.assertTargetCurrent,
-              async (tempPath) => {
-                if (usePhoto || params.caption || params.replyToMessageId || params.silent) {
-                  return telegramIm.sendMedia(resolved.lane, {
-                    kind: usePhoto ? 'photo' : 'document',
-                    absPath: tempPath,
-                    ...(params.caption ? { caption: params.caption } : {}),
-                    ...(params.replyToMessageId ? { replyToMessageId: params.replyToMessageId } : {}),
-                    ...(params.silent !== undefined ? { disableNotification: params.silent } : {}),
-                  });
-                }
-                const res = await telegramIm.sendFile(resolved.lane, tempPath, params.fileName);
-                if (!res.ok) throw new Error(res.reason ?? 'SEND_FAIL');
-                return { messageId: res.messageId ?? 'sent' };
-              },
+              (tempPath) => telegramIm.sendMedia(resolved.lane, {
+                assertCurrent: resolved.assertTargetCurrent,
+                kind,
+                absPath: tempPath,
+                ...(params.caption ? { caption: params.caption } : {}),
+                ...(params.replyToMessageId ? { replyToMessageId: params.replyToMessageId } : {}),
+                ...(params.silent !== undefined ? { disableNotification: params.silent } : {}),
+              }),
             );
             assertCurrent();
             return {
@@ -2396,7 +2392,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
         if (target.channel === 'slack') {
           const targetId = encodeImTargetId(target);
           const cacheKey = `official:slack:${target.scopeId}:send_file:${params.idempotencyKey}`;
-          const bytesHash = createHash('sha256').update(params.bytes).digest('hex');
+          const bytesHash = params.slackStream?.digest ?? createHash('sha256').update(params.bytes).digest('hex');
           const fingerprint = hashPayload({
             targetId,
             fileName: params.fileName,
@@ -2424,7 +2420,9 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
             ...(params.silent !== undefined ? { silent: params.silent } : {}),
             fileName: params.fileName,
             mimeType: params.mimeType,
-            dataBase64: params.bytes.toString('base64'),
+            ...(target.channel === 'telegram' || target.channel === 'feishu' || target.channel === 'discord'
+              ? { attachmentBytes: params.bytes, checkUpload: assertCurrent }
+              : { dataBase64: params.bytes.toString('base64') }),
             ...(params.caption ? { caption: params.caption } : {}),
             idempotencyKey: params.idempotencyKey,
           },

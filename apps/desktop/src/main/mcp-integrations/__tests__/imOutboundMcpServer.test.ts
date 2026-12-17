@@ -7,7 +7,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { SlackToolBridge } from '../../hook-control/slackToolBridge.js';
-import { wechatIm } from '../../im/index.js';
+import { telegramIm, wechatIm } from '../../im/index.js';
 import type { PeerOutboundPort } from '../../peer-inbox/peerInboxOutboundCore.js';
 import { createDesktopImOutboundAdapter, hashPayload, PersonalIdempotencyCache, withTempFile } from '../imOutboundAdapters.js';
 import {
@@ -621,6 +621,44 @@ describe('cindy_im MCP server (v2 full surface)', () => {
     expect(revoked.body.errorCode).toBe('CALLER_CHANGED');
   });
 
+  it('streams large Slack files from the authorized handle and rejects changed content before sharing', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'im-stream-'));
+    cleanups.push(() => fs.rm(root, { recursive: true, force: true }));
+    const file = path.join(root, 'large.bin');
+    const length = 20 * 1024 * 1024 + 1;
+    await fs.writeFile(file, 'start');
+    await fs.truncate(file, length);
+    let mutate = false;
+    let lost = false;
+    let received = 0;
+    const h = await createHarness({ workingDir: root, adapter: {
+      async sendFile(target, params) {
+        if (lost) throw new Error('no acknowledgement');
+        const stream = params.slackStream!;
+        if (mutate) {
+          const writable = await fs.open(file, 'r+');
+          try { await writable.write('other', 0); } finally { await writable.close(); }
+        }
+        const reader = stream.open().getReader();
+        for (;;) {
+          const chunk = await reader.read();
+          if (chunk.done) break;
+          received += chunk.value.byteLength;
+        }
+        stream.verify();
+        return { ok: true, deliveryState: 'sent', channel: target.channel, transport: target.transport,
+          messageId: 'file', target_id: encodeImTargetId(target) };
+      },
+    } });
+    const args = { path: file, target_id: 'official:slack:T01:channel:C01234567' };
+    expect((await h.call('send_file', args)).isError).toBe(false);
+    expect(received).toBe(length);
+    mutate = true;
+    expect((await h.call('send_file', args)).body.errorCode).toBe('FILE_READ_FAILED');
+    lost = true;
+    expect((await h.call('send_file', args)).body.errorCode).toBe('DELIVERY_UNKNOWN');
+  });
+
   it('lists the Cindy channel next to IM targets and sends cindy targets through it only', async () => {
     const peerTarget = 'cindy:00000000-0000-4000-8000-000000000002';
     const peer: PeerOutboundPort = {
@@ -985,6 +1023,38 @@ describe('Slack adapter for cindy_im', () => {
     expect(fakeFetch).toHaveBeenCalledTimes(2);
     expect(fakeFetch).toHaveBeenLastCalledWith(uploadUrl, expect.objectContaining({
       method: 'POST', redirect: 'error', credentials: 'omit', body: new Uint8Array(Buffer.from('abc')),
+    }));
+  });
+});
+
+describe('personal Telegram MP4 delivery', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it.each([
+    { asDocument: false, kind: 'video', fileName: 'clip.mp4', mimeType: 'video/mp4' },
+    { asDocument: true, kind: 'document', fileName: 'clip.mp4', mimeType: 'video/mp4' },
+    { asDocument: undefined, kind: 'document', fileName: 'notes.txt', mimeType: 'text/plain' },
+  ])('uses $kind for $fileName and rechecks the topic before posting', async ({ asDocument, kind, fileName, mimeType }) => {
+    vi.spyOn(telegramIm, 'getStatus').mockReturnValue({ kind: 'connected', appId: '123' });
+    vi.spyOn(telegramIm, 'botContextId', 'get').mockReturnValue('123');
+    vi.spyOn(telegramIm, 'getOwnerUserId').mockReturnValue('111');
+    const send = vi.spyOn(telegramIm, 'sendMedia').mockResolvedValue({ messageId: '7' });
+    const adapter = createDesktopImOutboundAdapter(fetch);
+    const target = {
+      transport: 'personal' as const, channel: 'telegram' as const, scopeId: '123',
+      kind: 'group' as const, chatId: '-100888', threadId: '42',
+    };
+    const params = {
+      bytes: Buffer.from('video'), fileName, mimeType,
+      threadId: '42', idempotencyKey: 'clip', asDocument,
+    };
+    expect(await adapter.sendFile(target, params, vi.fn())).toMatchObject({ ok: true, messageId: '7' });
+    expect(send).toHaveBeenCalledExactlyOnceWith('g/-100888/42', expect.objectContaining({ kind, assertCurrent: expect.any(Function) }));
+    await adapter.sendFile(target, {
+      ...params, caption: '成片', replyToMessageId: '6', silent: true, idempotencyKey: 'clip-with-caption',
+    }, vi.fn());
+    expect(send).toHaveBeenLastCalledWith('g/-100888/42', expect.objectContaining({
+      kind, caption: '成片', replyToMessageId: '6', disableNotification: true,
     }));
   });
 });
