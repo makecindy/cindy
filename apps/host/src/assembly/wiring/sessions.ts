@@ -19,6 +19,7 @@ export interface SessionsServices extends Pick<SharedWiringServices, 'agentGraph
   readonly hostTaskSummary: ReturnType<typeof createHostTaskSummary>;
   readonly interactionBroker: ReturnType<typeof createInteractionBroker>;
   readonly messageTurn: HostAssemblySources['messageTurn'];
+  readonly peerInbox: HostAssemblySources['peerInbox'];
   readonly readSessionForRun: ReturnType<typeof createHostSessionReader>;
   readonly runtimeCreatePorts: HostAssemblySources['runtimeCreatePorts'];
   readonly startupResume: ReturnType<typeof createStartupResumeCore>;
@@ -36,7 +37,7 @@ export function wireSessions(ports: SessionsServices) {
   return {
     sessionMount: sessionControlPorts(ports),
     titlePrompt: ports.hostAutoTitle,
-    peerInbox: () => null,
+    peerInbox: ports.peerInbox,
     applySessionModelPreference: ports.applySessionModelPreference,
     runtimeCreatePorts: ports.runtimeCreatePorts,
     readHostErrorBinding: (id, instance) => ports.inputQueue.readErrorBinding(id, instance),

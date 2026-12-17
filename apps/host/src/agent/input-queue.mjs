@@ -98,7 +98,7 @@ function requireTailRecoveryGuard(opts) {
 }
 
 function canSteerStoredRow(row) {
-  if (row.origin?.kind === 'scheduler' || row.silent || row.feishuCardReply || row.feishuGuestScope) return false;
+  if (row.origin?.kind === 'scheduler' || row.silent || row.feishuCardReply || row.feishuGuestScope || row.peerInbox) return false;
   if (row.origin?.kind !== 'orca' && row.sourcePlugin?.pluginId) return false;
   return !row.text.startsWith(UI_ACTION_TRIGGER_PREFIX) && !isHiddenPendingQueueClientId(row.clientId);
 }
@@ -155,6 +155,7 @@ function composeInput(item, stored, handoff, remoteAssignment) {
     result.autoReviewUserText = handoff.autoReviewUserText;
     if (handoff.feishuCardReply) result.feishuCardReply = handoff.feishuCardReply;
     if (handoff.feishuGuestScope) result.feishuGuestScope = handoff.feishuGuestScope;
+    if (handoff.peerInbox) result.peerInbox = handoff.peerInbox;
     result.origin = handoff.origin;
     result.sourcePlugin = handoff.sourcePlugin;
     if (handoff.silent === true) result.silent = true;
@@ -1450,6 +1451,27 @@ export function createInputQueue(deps) {
           requireDurable: true,
         });
         if (!target?.ok) throw new Error('CARD_TARGET_GONE');
+      },
+      async enqueuePeerInbox(id, item, handoff) {
+        let started = false;
+        try {
+          const target = await api.enqueue(id, item, {
+            peerInbox: handoff.peerInbox, sourcePlugin: handoff.sourcePlugin,
+            handoffFirstInput: handoff.firstInput === true,
+            validateTarget: async () => {
+              const stored = await deps.readSession(id, { forHandoff: true });
+              assertCurrent();
+              return stored && !stored.remoteHostId ? { ok: true } : { ok: false, errorCode: 'NOT_FOUND' };
+            },
+            taskActionDeliveryGuard: async () => { assertCurrent(); },
+            onQueueAcceptanceStarted: () => { started = true; },
+            requireDurable: true,
+          });
+          return target?.ok ? { ok: true } : { ok: false, errorCode: target?.errorCode ?? 'DELIVERY_FAILED' };
+        } catch (error) {
+          if (started) return { ok: true };
+          throw error;
+        }
       },
       async enqueueCompanion(id, item, assertHome) {
         if (getDeviceLinkInvokeContext()?.sharedTask)

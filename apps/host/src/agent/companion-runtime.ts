@@ -116,6 +116,7 @@ export function startHostCompanionRuntime(ports: {
   readDelivery(botId: string, clientId: string): Promise<boolean>;
   changed(): void;
   accountPreferenceChanged(key: string): void;
+  peerInboxChanged(): void;
   accountChangesResumed(missed: boolean): void;
   wakeQueued?(): void;
   removeRetired?(botId: string, disposition: CompanionDeletionDisposition, assertRetired: () => void): Promise<void>;
@@ -909,6 +910,7 @@ export function startHostCompanionRuntime(ports: {
           const hints = new Map<string, string>();
           for (const change of event.changes) {
             if (change?.type === 'preference.changed' && typeof change.entityId === 'string') ports.accountPreferenceChanged(change.entityId);
+            if (change?.type === 'inbox.changed') ports.peerInboxChanged();
             if (change?.type !== 'work.available' || !Array.isArray(change.data?.work)) continue;
             for (const hint of change.data.work) if (typeof hint?.conversationId === 'string' && typeof hint?.botId === 'string')
               hints.set(hint.conversationId, hint.botId);
