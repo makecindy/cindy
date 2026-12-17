@@ -141,7 +141,7 @@ export function useIosKeyboardFocusRecovery(
     };
     const handleDidShow = (event?: KeyboardEventPayload) => {
       if (!isSoftwareKeyboardEvent(event)) {
-        softwareKeyboardVisibleRef.current = false;
+        if (!options.nativeHandlesHide) softwareKeyboardVisibleRef.current = false;
         if (event?.endCoordinates?.height !== 0) softwareKeyboardExpectedRef.current = false;
         keyboardHiddenWhileFocusedRef.current = softwareKeyboardExpectedRef.current
           && focusedRef.current && recoveryPhaseRef.current === 'idle';
@@ -152,9 +152,12 @@ export function useIosKeyboardFocusRecovery(
       keyboardHiddenWhileFocusedRef.current = false;
     };
     const handleHide = () => {
-      const wasVisible = softwareKeyboardVisibleRef.current;
+      if (!softwareKeyboardVisibleRef.current) return;
       softwareKeyboardVisibleRef.current = false;
-      if (!options.nativeHandlesHide && wasVisible && focusedRef.current && recoveryPhaseRef.current === 'idle') {
+      if (options.nativeHandlesHide) {
+        softwareKeyboardExpectedRef.current = false;
+        keyboardHiddenWhileFocusedRef.current = false;
+      } else if (focusedRef.current && recoveryPhaseRef.current === 'idle') {
         keyboardHiddenWhileFocusedRef.current = true;
       }
     };

@@ -190,7 +190,29 @@ describe('useIosKeyboardFocusRecovery', () => {
     }
   });
 
-  it('leaves ordinary hides to native recovery but handles interrupted shows on older iOS builds', () => {
+  it.each(['before', 'after'] as const)('leaves a visible keyboard hide to native recovery when it arrives %s the zero-height completion', (order) => {
+    const h = mount({ nativeHandlesHide: true });
+    try {
+      h.api.onFocus();
+      emitKeyboard('keyboardDidShow', SOFTWARE_KEYBOARD_EVENT);
+      emitKeyboard('keyboardWillShow', SOFTWARE_KEYBOARD_EVENT);
+      if (order === 'before') emitKeyboard('keyboardDidHide');
+      emitKeyboard('keyboardDidShow', { endCoordinates: { height: 0 } });
+      h.api.onTouchStart(touchEvent(50, 50));
+      if (order === 'after') emitKeyboard('keyboardDidHide');
+      h.api.onTouchEnd(touchEvent(50, 50));
+      expect(h.blur).not.toHaveBeenCalled();
+      expect(h.api.recoverIfNeeded()).toBe(false);
+      h.api.onFocus();
+      vi.advanceTimersByTime(300);
+      expect(h.focus).not.toHaveBeenCalled();
+      expect(h.onBlurFallback).not.toHaveBeenCalled();
+    } finally {
+      h.unmount();
+    }
+  });
+
+  it('only handles a new interrupted software keyboard show after a native-owned hide', () => {
     const h = mount({ nativeHandlesHide: true });
     try {
       h.api.onFocus();
@@ -199,6 +221,11 @@ describe('useIosKeyboardFocusRecovery', () => {
       expect(h.api.recoverIfNeeded()).toBe(false);
       emitKeyboard('keyboardWillShow', { endCoordinates: { height: 0 } });
       emitKeyboard('keyboardDidShow', { endCoordinates: { height: 0 } });
+      expect(h.api.recoverIfNeeded()).toBe(false);
+      emitKeyboard('keyboardWillShow', SOFTWARE_KEYBOARD_EVENT);
+      emitKeyboard('keyboardDidHide');
+      emitKeyboard('keyboardDidShow', { endCoordinates: { height: 0 } });
+      emitKeyboard('keyboardDidHide');
       expect(h.api.recoverIfNeeded()).toBe(true);
       expect(h.blur).toHaveBeenCalledTimes(1);
     } finally {
