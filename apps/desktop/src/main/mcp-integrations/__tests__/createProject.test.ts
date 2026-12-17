@@ -15,6 +15,7 @@ const h = vi.hoisted(() => ({
   boundary: false,
   ready: true,
   query: vi.fn(),
+  imported: vi.fn(),
   botLinks: vi.fn(),
   upsert: vi.fn(),
   restore: vi.fn(),
@@ -72,6 +73,7 @@ vi.mock('../../localDb/client/current.js', async () => {
         from: (table: unknown) =>
           Object.assign(Promise.resolve(h.registered), {
             where: () => ({ limit: table === botSessionLinks ? h.botLinks : h.query }),
+            innerJoin: () => ({ where: () => ({ limit: h.imported }) }),
           }),
       }),
     },
@@ -425,6 +427,29 @@ describe('createProject', () => {
       projectDir: null, workingDir: directory }]);
     expect(await resolveSessionProject({ callerSessionId: 'caller' })).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
     expect(h.upsert).not.toHaveBeenCalled();
+  });
+
+  it('checks imports only for unregistered inheritance and fails closed on removal, lookup failure or owner change', async () => {
+    const projectDir = h.registered[0].path;
+    h.query.mockResolvedValue([{ id: 'caller', source: 'desktop', workspaceKind: 'project', projectDir, remoteHostId: null }]);
+    const inherit = () => resolveSessionProject({ callerSessionId: 'caller' });
+    expect(await inherit()).toEqual({ ok: true, projectDir });
+    h.registered = [];
+    expect(await resolveSessionProject({ callerSessionId: 'caller', projectDir })).toMatchObject({ errorCode: 'NOT_FOUND' });
+    expect(h.imported).not.toHaveBeenCalled();
+    h.hiddenKeys = [`local:${projectDir}`];
+    h.imported.mockResolvedValueOnce([{ id: 'import' }]);
+    expect(await inherit()).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+    h.hiddenKeys = [];
+    h.imported.mockRejectedValueOnce(new Error('database unavailable'));
+    expect(await inherit()).toMatchObject({ ok: false, errorCode: 'INTERNAL' });
+    h.imported.mockImplementationOnce(async () => {
+      h.owner.ownerGeneration += 1;
+      return [{ id: 'import' }];
+    });
+    expect(await inherit()).toMatchObject({ ok: false, errorCode: 'PRECONDITION_FAILED' });
+    expect(h.upsert).not.toHaveBeenCalled();
+    expect(h.restore).not.toHaveBeenCalled();
   });
 
   it.each(['unregistered', 'hidden', 'missing'] as const)('rejects a %s project without registering or restoring it', async state => {

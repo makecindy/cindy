@@ -53,6 +53,8 @@ async function readSessionPlacement(sessionId: string) {
   const [row] = await client.drizzle
     .select({
       source: sessions.source,
+      hiddenAt: sessions.hiddenAt,
+      status: sessions.status,
       projectDir: sessions.projectDir,
       workingDir: sessions.workingDir,
       workspaceKind: sessions.workspaceKind,
@@ -85,6 +87,9 @@ async function readSessionPlacement(sessionId: string) {
         : (row.projectDir ??
           (row.workingDir ? collapseWorktreeDirForGrouping(row.workingDir) : null)),
     buddyProject,
+    importScope: row.source === 'desktop' && !row.remoteHostId && row.hiddenAt == null && row.status !== 'deleted'
+      ? { directory: row.projectDir ?? row.workingDir, originalSessionId: row.projectDir == null ? sessionId : undefined }
+      : undefined,
     workspaceKind: row.workspaceKind,
     remoteHostId: row.remoteHostId,
   };
@@ -110,22 +115,26 @@ function registeredProjectRows(context: LocalProjectContext) {
     .from(recentWorkdirs);
 }
 
-async function requireRegisteredProject(
+type ImportScope = { directory: string | null; originalSessionId: string | undefined };
+
+async function requireProject(
   context: LocalProjectContext,
   directory: string,
+  importScope?: ImportScope,
 ): Promise<string> {
   const rows = await registeredProjectRows(context);
   context.assertCurrent();
   const match = rows.find((row) => identity(row.path) === identity(directory));
-  if (!match)
-    throwIpcError(
-      'NOT_FOUND',
-      'Project is not registered. Use list_projects to find it or create_project to add it.',
-    );
-  return match.path;
+  if (match) return match.path;
+  if (importScope?.directory === directory && await hasImportedProject(context, directory, importScope.originalSessionId))
+    return directory;
+  throwIpcError(
+    'NOT_FOUND',
+    'Project is not registered. Use list_projects to find it or create_project to add it.',
+  );
 }
 
-async function hasImportedProject(context: LocalProjectContext, directory: string) {
+async function hasImportedProject(context: LocalProjectContext, directory: string, sessionId?: string) {
   const logical = validateLocalProjectDirectory(directory);
   if (!logical.ok || !workingDirEquals(logical.workingDir, directory)) return false;
   const [match] = await context.client.drizzle
@@ -133,6 +142,7 @@ async function hasImportedProject(context: LocalProjectContext, directory: strin
     .from(sessions)
     .innerJoin(sessionImports, eq(sessionImports.sessionId, sessions.id))
     .where(and(
+      sessionId === undefined ? undefined : eq(sessions.id, sessionId),
       eq(sessions.workingDir, directory),
       or(isNull(sessions.projectDir), eq(sessions.projectDir, directory)),
       eq(sessions.workspaceKind, 'project'),
@@ -237,11 +247,11 @@ export async function resolveSessionProject(params: {
   workingDir?: string;
 }) {
   return withLocalProjectContext(params.callerSessionId, async (context) => {
-    let selected = params.projectDir;
+    const selected = params.projectDir;
     if (selected === undefined) {
       const source = params.callerSessionId
         ? await readSessionPlacement(params.callerSessionId)
-        : { workspaceKind: 'dialogue', projectDir: null, buddyProject: null };
+        : { workspaceKind: 'dialogue' as const, projectDir: null, buddyProject: null };
       context.assertCurrent();
       if (source.workspaceKind === 'dialogue') {
         const containing = params.workingDir
@@ -255,9 +265,9 @@ export async function resolveSessionProject(params: {
           };
         if (params.workingDir === undefined && source.buddyProject)
           return { ok: true as const, projectDir: await visibleBuddyProject(context, source.buddyProject) };
-        selected = null;
+        return { ok: true as const, projectDir: null };
       } else if (source.workspaceKind === 'project' && source.projectDir)
-        selected = source.projectDir;
+        return validateProjectSelection(context, source.projectDir, source.importScope);
       else
         return {
           ok: false as const,
@@ -271,10 +281,14 @@ export async function resolveSessionProject(params: {
   });
 }
 
-export async function validateTaskProject(context: LocalProjectContext, selected: string) {
+export function validateTaskProject(context: LocalProjectContext, selected: string) {
+  return validateProjectSelection(context, selected);
+}
+
+async function validateProjectSelection(context: LocalProjectContext, selected: string, importScope?: ImportScope) {
   const directory = validateLocalProjectDirectory(selected);
   if (!directory.ok) return directory;
-  const projectDir = await requireRegisteredProject(context, directory.workingDir);
+  const projectDir = await requireProject(context, directory.workingDir, importScope);
   const hidden = loadSidebarSettingsSnapshot().hiddenProjectKeys.some(
     (key) => projectKeyComparisonKey(key, process.platform) === identity(projectDir),
   );
@@ -411,7 +425,7 @@ export async function renameProject(params: {
   const directory = validateLocalProjectDirectory(params.workingDir);
   if (!directory.ok) return directory;
   return withLocalProjectContext(params.callerSessionId, async (context) => {
-    const workingDir = await requireRegisteredProject(context, directory.workingDir);
+    const workingDir = await requireProject(context, directory.workingDir);
     const saved = await upsertProjectAlias(
       `local:${workingDir}`,
       params.name,
@@ -430,7 +444,7 @@ export async function removeProject(params: { callerSessionId?: string; workingD
   const directory = validateLocalProjectDirectory(params.workingDir);
   if (!directory.ok) return directory;
   return withLocalProjectContext(params.callerSessionId, async (context) => {
-    const workingDir = await requireRegisteredProject(context, directory.workingDir);
+    const workingDir = await requireProject(context, directory.workingDir);
     await setLocalProjectHidden(workingDir, true, context.owner, context.assertCurrent);
     return { ok: true as const, workingDir, removed: true };
   });

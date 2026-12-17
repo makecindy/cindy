@@ -7,9 +7,15 @@ import { _setStoreForTests } from '../../../worktree/worktreeStore.js';
 import { registerMakerSessionCreateHandler } from '../../../maker-ipc/sessionCreateHandler';
 import { MAKER_INVOKE } from '../../../maker-ipc/channels';
 import { hasSendToSessionLock, withSendToSessionLock } from '../../../maker-ipc/sendToSessionLock';
-import { setSessionOpeningModelAdmission, type SessionOpenBody } from '../../sessionOpening';
+import { openSession, setSessionOpeningModelAdmission, type SessionOpenBody } from '../../sessionOpening';
+import { createDedicatedScheduleSessionProvisioner } from '../../../maker-ipc/dedicatedScheduleSession';
 import { runSessionImportTransaction } from '../../worker/opHandlers/sessionImportTx';
-import { readNewTaskWorkspaceKind, projectForNewTask } from '../../../mcp-integrations/projectManagementCore';
+import {
+  projectForNewTask,
+  readNewTaskWorkspaceKind,
+  resolveSessionProject,
+  validateGroupProjectDir,
+} from '../../../mcp-integrations/projectManagementCore';
 import { createUserSession } from '../createUserSession';
 import type { CreateWorktreeReq, CreateWorktreeResp } from '../../../worktree/types';
 import { WORKTREE_PROVISIONING_CHANNELS, type WorktreeProvisioningProgress } from '../../../../shared/worktreeProvisioning';
@@ -2864,7 +2870,7 @@ it.each([
   { source: 'cursor', alias: false },
   { source: 'codex', alias: true },
   { source: 'cursor', alias: true },
-])('keeps new tasks with the exact $source import after a list refresh (alias=$alias)', async ({ source, alias }) => {
+])('keeps new tasks with the exact $source import through inheritance and reload (alias=$alias)', async ({ source, alias }) => {
   const db = h.sqlite!;
   const parent = normalizeWorkingDirForStorage(realpathSync(h.userDataDir!))!;
   const target = parent + '/example';
@@ -2892,10 +2898,30 @@ it.each([
     expect(db.prepare('SELECT workspace_kind, project_dir, working_dir FROM sessions WHERE id = ?').get(id))
       .toEqual({ workspace_kind: 'project', project_dir: workingDir, working_dir: workingDir });
   }
+  expect(await resolveSessionProject({ callerSessionId: session.id })).toEqual({ ok: true, projectDir: workingDir });
+  const inherited = await resolveSessionProject({ callerSessionId: 'first' });
+  if (!inherited.ok) throw new Error(inherited.message);
+  expect(inherited.projectDir).toBe(workingDir);
+  await openSession({
+    id: 'child',
+    body: { agentKind: 'codex', model: 'fixture', projectDir: inherited.projectDir, workingDir: inherited.projectDir ?? undefined },
+  });
+  const provision = createDedicatedScheduleSessionProvisioner({
+    captureOwner: () => () => {},
+    captureBotCreation: async () => null,
+    worktree: {
+      getForSession: () => null, listAll: () => [], detectCwd: vi.fn(), suggestName: vi.fn(),
+      listBranches: vi.fn(), createWorktree: vi.fn(),
+    },
+    discardWorktree: vi.fn(),
+    broadcastCreated: vi.fn(),
+  });
+  const dedicated = await provision({ sourceSessionId: 'second', title: 'Automation', useWorktree: false });
+  dedicated.commit?.();
   const refreshed = await h.handlers.get('local-db:sessions:list')!({}, 20, 'active');
   expect(refreshed).toEqual(expect.arrayContaining([
     expect.objectContaining({ id: 'history', workingDir, workspaceKind: 'project' }),
-    ...['first', 'second'].map(id =>
+    ...['first', 'second', 'child', dedicated.sessionId].map(id =>
       expect.objectContaining({ id, workingDir, projectDir: workingDir, workspaceKind: 'project' })),
   ]));
   expect(await projectForNewTask(workingDir)).toMatchObject({ projectDir: source === 'cursor' ? parent : null });
@@ -2906,7 +2932,11 @@ it.each([
     expect(reopened.prepare('SELECT * FROM sessions WHERE id = ?').get(session.id)).toEqual(before);
     expect(reopened.prepare('SELECT content FROM messages WHERE session_id = ?').all(session.id))
       .toEqual([{ content: 'keep this history' }]);
-    expect(reopened.prepare('SELECT project_dir FROM sessions WHERE id = ?').get('first')).toEqual({ project_dir: workingDir });
+    for (const id of ['first', 'child', dedicated.sessionId]) {
+      expect(reopened.prepare('SELECT workspace_kind, project_dir FROM sessions WHERE id = ?').get(id))
+        .toEqual({ workspace_kind: 'project', project_dir: workingDir });
+    }
+    expect(reopened.prepare('SELECT path FROM recent_workdirs').all()).toEqual(source === 'cursor' ? [{ path: parent }] : []);
   } finally {
     reopened.close();
   }
@@ -2930,6 +2960,43 @@ it.each(['logical', 'physical'])('excludes a managed worktree in the %s path of 
   db.prepare("UPDATE sessions SET working_dir = ?, workspace_kind = 'project' WHERE id = 'codex-local'").run(workingDir);
   runSessionImportTransaction(db, { action: 'adopt', sessionId: 'codex-local', source: 'codex', sourceSessionId: 'legacy', now: 1 });
   expect(await readNewTaskWorkspaceKind(workingDir)).toBe('dialogue');
+  expect(await resolveSessionProject({ callerSessionId: 'codex-local' })).toMatchObject({ ok: false });
+});
+
+it('only inherits an exact import from a local project task while the original import remains usable', async () => {
+  const db = h.sqlite!;
+  const workingDir = normalizeWorkingDirForStorage(realpathSync(h.userDataDir!))! + '/import';
+  await mkdir(workingDir + '/nested', { recursive: true });
+  db.prepare("UPDATE sessions SET working_dir = ?, workspace_kind = 'project' WHERE id IN ('cc-local', 'codex-local')").run(workingDir);
+  runSessionImportTransaction(db, { action: 'adopt', sessionId: 'codex-local', source: 'codex', sourceSessionId: 'legacy', now: 1 });
+  await invokeCreate({ id: 'source', workingDir, workspaceKind: 'project', agentKind: 'codex', model: 'fixture' });
+  const inherit = () => resolveSessionProject({ callerSessionId: 'source' });
+  const missing = { ok: false, errorCode: 'NOT_FOUND' };
+  expect(await inherit()).toEqual({ ok: true, projectDir: workingDir });
+  expect(await resolveSessionProject({ callerSessionId: 'source', projectDir: workingDir })).toMatchObject(missing);
+  expect(await resolveSessionProject({ callerSessionId: 'source', projectDir: null })).toEqual({ ok: true, projectDir: null });
+  expect(await resolveSessionProject({ callerSessionId: 'cc-local' })).toMatchObject(missing);
+  expect(await resolveSessionProject({ callerSessionId: 'pi-local', workingDir })).toEqual({ ok: true, projectDir: null });
+  expect(await validateGroupProjectDir(workingDir)).toMatchObject({ ok: false, errorCode: 'PROJECT_NOT_REGISTERED' });
+  db.prepare("UPDATE sessions SET project_dir = ? WHERE id = 'cc-local'").run(workingDir + '/nested');
+  expect(await resolveSessionProject({ callerSessionId: 'cc-local', workingDir })).toMatchObject(missing);
+  db.prepare("UPDATE sessions SET project_dir = ?, workspace_kind = 'project' WHERE id = 'bot-local'").run(workingDir);
+  expect(await resolveSessionProject({ callerSessionId: 'bot-local' })).toMatchObject(missing);
+  db.prepare("UPDATE sessions SET project_dir = ? WHERE id = 'cc-remote'").run(workingDir);
+  expect(await resolveSessionProject({ callerSessionId: 'cc-remote' })).toMatchObject({ errorCode: 'UNSUPPORTED_CAPABILITY' });
+  db.prepare("UPDATE session_imports SET status = 'failed'").run();
+  expect(await inherit()).toMatchObject(missing);
+  db.prepare("UPDATE session_imports SET status = 'ready'").run();
+  const setImportState = db.prepare("UPDATE sessions SET hidden_at = ?, status = ?, remote_host_id = ? WHERE id = 'codex-local'");
+  for (const state of [[1, 'active', null], [null, 'deleted', null], [null, 'active', 'ssh']]) {
+    setImportState.run(...state);
+    expect(await inherit()).toMatchObject(missing);
+  }
+  setImportState.run(null, 'active', null);
+  expect(await inherit()).toEqual({ ok: true, projectDir: workingDir });
+  await rm(workingDir, { recursive: true });
+  expect(await inherit()).toMatchObject(missing);
+  expect(db.prepare('SELECT path FROM recent_workdirs').all()).toEqual([]);
 });
 
 it('only infers visible, ready local imports and respects exact registration and explicit opt-out', async () => {
