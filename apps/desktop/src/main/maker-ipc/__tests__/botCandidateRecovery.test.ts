@@ -1221,6 +1221,29 @@ describe('model group failure handling', () => {
     })).toBeNull();
   });
 
+  it('classifies underscore usage-limit text as a connection failure that can switch source', () => {
+    expect(modelGroupFailureScope({
+      reason: 'provider-rejected-before-dispatch',
+      errorStatus: 429,
+      message: 'Request rejected (429): usage_limit_reached',
+    })).toBe('connection');
+    expect(modelGroupFailureScope({
+      reason: 'turn-failed',
+      message: '{"error":{"type":"usage_limit_reached"}}',
+    })).toBe('connection');
+    expect(modelGroupFailureScope({
+      reason: 'turn-failed',
+      message: 'usage-limit-exceeded',
+    })).toBe('connection');
+    expect(modelGroupFailureScope({
+      reason: 'turn-failed',
+      message: 'usage_limit',
+    })).toBe('transient');
+    expect(modelGroupSwitchCause({ message: 'usage_limit_reached' }, 'connection')).toBe('usage-limit');
+    expect(modelGroupSwitchCause({ message: 'usage_limit_exceeded' }, 'connection')).toBe('usage-limit');
+    expect(modelGroupSwitchCause({ message: 'usage_limit' }, 'connection')).toBe('failed');
+  });
+
   it('treats ACP 404 Requested entity was not found as recoverable transient candidate failure', () => {
     const withStatus = {
       reason: 'acp-request-failed',

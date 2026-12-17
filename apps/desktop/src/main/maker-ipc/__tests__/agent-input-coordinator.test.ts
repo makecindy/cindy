@@ -7620,6 +7620,117 @@ describe('AgentInputCoordinator send transaction', () => {
     expect(h.onUserAction).toHaveBeenCalledTimes(2);
   });
 
+  it('refreshes the failed active-turn recovery route after a model switch so the retry uses the new route', async () => {
+    const h = createHarness();
+    const sid = 'refresh-active-turn-recovery-route';
+    h.coordinator.enqueue(sid, makeItem('q-first', 'original task'));
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'error', 'turn failed');
+    await flush();
+    expect(latestProjection(h.projections).recovery?.kind).toBe('active-turn');
+
+    h.coordinator.refreshQueuedRoute(sid, { model: 'new-model', providerId: 'new-provider', effort: 'high', fastMode: true });
+    await h.coordinator.retryLastError(sid);
+    await flush();
+
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    expect(h.sendToAgent.mock.calls[1]?.[2]).toMatchObject({
+      model: 'new-model', providerId: 'new-provider', effort: 'high', fastMode: true,
+    });
+  });
+
+  it('retries the held failed head when an applied credential switch wakes the session', async () => {
+    const h = createHarness();
+    const sid = 'wake-applied-switch-retries-held-head';
+    h.sendToAgent.mockResolvedValueOnce(hostSendFailure('SEND_FAILED', 'boom'));
+    h.coordinator.enqueue(sid, makeItem('q-head', 'never dispatched'));
+    await flush();
+    expect(latestProjection(h.projections).recovery).toEqual({
+      kind: 'queue-head',
+      clientId: 'q-head',
+    });
+
+    h.sendToAgent.mockResolvedValueOnce(sendSuccess());
+    h.coordinator.wakeSession(sid, 'pending-credential-switch-applied');
+    await flush();
+
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    expect(h.sendToAgent.mock.calls[1]?.[1]).toEqual({ type: 'user', content: 'never dispatched' });
+    expect(latestProjection(h.projections).recovery).toBeNull();
+    expect(latestProjection(h.projections).pendingQueue).toEqual([]);
+  });
+
+  it('automatic fallback wake does not pre-empt the pending auto-resume', async () => {
+    const TAKEOVER = { error: 'API Error: Connection closed mid-response.', attempt: 1, maxAttempts: 5, sessionTotal: 1 } as const;
+    const h = createHarness();
+    const sid = 'auto-resume-vs-wake';
+    h.setResumableTurnErrorTakeover(TAKEOVER);
+    h.setHasAssistantProgressAfter(async () => false);
+    h.coordinator.enqueue(sid, makeItem('q-auto', 'original task'));
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'error', TAKEOVER.error, { sdkError: 'server_error' });
+    await flush();
+    expect(h.coordinator.getProjection(sid).recovery?.kind).toBe('active-turn');
+    h.coordinator.wakeSession(sid, 'credential-switch-applied-inline');
+    const agentSwitch = { from: 'A', to: 'B', cause: 'usage-limit' as const };
+    const outcome = await h.coordinator.autoRetryLastError(sid, TAKEOVER.sessionTotal, { agentSwitch });
+    await flush();
+    expect(outcome).toBe('resumed');
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    expect(h.sendToAgent.mock.calls[1]?.[3].persistUserMessage).toMatchObject({
+      autoResume: true,
+      autoResumeInfo: { agentSwitch },
+    });
+  });
+
+  it('applied credential-switch wake does not pre-empt the pending auto-resume', async () => {
+    const TAKEOVER = { error: 'API Error: Connection closed mid-response.', attempt: 1, maxAttempts: 5, sessionTotal: 1 } as const;
+    const h = createHarness();
+    const sid = 'pending-applied-wake-vs-auto-resume';
+    h.setResumableTurnErrorTakeover(TAKEOVER);
+    h.setHasAssistantProgressAfter(async () => false);
+    h.coordinator.enqueue(sid, makeItem('q-auto-pending', 'original task'));
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'error', TAKEOVER.error, { sdkError: 'server_error' });
+    await flush();
+    expect(h.coordinator.getProjection(sid).recovery?.kind).toBe('active-turn');
+    h.coordinator.wakeSession(sid, 'pending-credential-switch-applied');
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+    expect(await h.coordinator.autoRetryLastError(sid, TAKEOVER.sessionTotal)).toBe('resumed');
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+  });
+
+  it('inline credential-switch wake does not resend a held failed queue head', async () => {
+    const h = createHarness();
+    const sid = 'inline-wake-held-queue-head';
+    h.sendToAgent.mockResolvedValueOnce(hostSendFailure('SEND_FAILED', 'boom'));
+    h.coordinator.enqueue(sid, makeItem('q-head', 'never dispatched'));
+    await flush();
+    expect(latestProjection(h.projections).recovery).toEqual({
+      kind: 'queue-head',
+      clientId: 'q-head',
+    });
+
+    h.sendToAgent.mockResolvedValueOnce(sendSuccess());
+    h.coordinator.wakeSession(sid, 'credential-switch-applied-inline');
+    await flush();
+
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+    expect(latestProjection(h.projections).recovery).toEqual({
+      kind: 'queue-head',
+      clientId: 'q-head',
+    });
+  });
+
   it('enqueue after a terminal error abandons the active-turn retry and dispatches the new message', async () => {
     const h = createHarness();
     const sid = 'enqueue-abandons-active-turn-retry';

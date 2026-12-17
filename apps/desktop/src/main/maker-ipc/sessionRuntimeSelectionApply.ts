@@ -290,7 +290,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         typeof selection !== 'object' ||
         Array.isArray(selection) ||
         (!isSupportedRuntimeEffort(selectionEffort) &&
-          selectionEffort !== null) ||
+          selectionEffort !== null && selectionEffort !== '') ||
         (typeof (selection as { fastMode?: unknown }).fastMode !== 'boolean' &&
           (selection as { fastMode?: unknown }).fastMode !== 'ultrafast'))
     ) {
@@ -312,6 +312,9 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
     }
     let atomicSelection = selection as
       { effort: SessionRuntimeProfile['effort']; fastMode: boolean | 'ultrafast'; thinking?: boolean; taskChoice?: true } | undefined;
+    if (atomicSelection !== undefined && (atomicSelection.effort as unknown) === '') {
+      atomicSelection = { ...atomicSelection, effort: null };
+    }
     const credentialSelectionAxes = internalOptions.credentialSelectionAxes ?? {
       effort: atomicSelection !== undefined && internalOptions.configStaged !== true,
       fastMode: atomicSelection !== undefined && internalOptions.configStaged !== true,
@@ -801,7 +804,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           fastExplicit:
             (internalOptions.source === 'user' && internalOptions.configStaged !== true) ||
             internalOptions.fastExplicit === true,
-          allowFixedEffortPlaceholder: internalOptions.source === 'user',
+          allowFixedEffortPlaceholder: internalOptions.source === 'user' || internalOptions.source === 'fallback',
         });
         if (!axes.ok && axes.reason === 'effort-unavailable') {
           throwIpcError(

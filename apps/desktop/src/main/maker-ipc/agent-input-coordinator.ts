@@ -7977,6 +7977,9 @@ export class AgentInputCoordinator {
       this.queuedRemoteCompatRefusals.delete(item);
       rebaseQueuedItemRoute(item, route);
     }
+    if (state.recovery?.kind === 'active-turn') {
+      rebaseQueuedItemRoute(state.recovery.item, route);
+    }
     const active = state.activeTurn;
     if (active && !active.persisted) {
       for (const item of active.batchItems ?? (active.item ? [active.item] : [])) rebaseQueuedItemRoute(item, route);
@@ -7991,6 +7994,21 @@ export class AgentInputCoordinator {
   }
 
   wakeSession(sessionId: string, reason: string): void {
+    const state = this.states.get(sessionId);
+    if (state && state.recovery && reason === 'pending-credential-switch-applied'
+      && state.autoResumePending === null
+      && !isProviderGroupSwitchHoldLive(state)
+      && !isUsageLimitWaitLive(state)
+      && !isNetworkRecoveryWaitLive(state)) {
+      void this.retryLastError(sessionId).catch((err) => {
+        log.warn('wake retry after applied switch failed', {
+          sessionId,
+          reason,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      });
+      return;
+    }
     this.scheduleDrain(sessionId, reason);
   }
 
