@@ -54,6 +54,7 @@ import {
 } from './generation-timing.js';
 
 export interface TurnState {
+  sdkUsageInput?: { query: object; uuid: string };
   subagentTasks?: Map<string, { startedAt: number; taskId?: string }>;
   messageIdBySegment?: Map<string, string>;
   assistantOnlyUsage?: Set<string>;
@@ -90,6 +91,16 @@ export interface TurnState {
   lastAssistantRequestId?: string;
 }
 
+type SdkUsageReceiptScope = { query: object; sessionId: string; providerId: string | null };
+type SdkModelReceipt = {
+  sessionId: string;
+  providerId: string | null;
+  resultIndex?: number;
+  model?: string;
+  counters?: number[];
+  userUuid?: string;
+};
+
 export interface RuntimeState {
   currentThinking: { blockId: string; startedAt: number; text: string } | null;
   toolUseIdToName: Map<string, string>;
@@ -103,6 +114,8 @@ export interface RuntimeState {
   excludedSubagentTaskIds: Set<string>;
   lastAssistantMeta: Record<string, unknown> | null;
   lastResultUsageAggregate: ResultUsageAggregate | null;
+  sdkModelReceipts?: WeakMap<object, SdkModelReceipt>;
+  sdkUsageInputUuids?: WeakMap<object, Set<string>>;
   settledProxyUsage?: {
     sessionId: string;
     requests: Map<string, { model: string; baseline?: number[] }>;
@@ -110,7 +123,11 @@ export interface RuntimeState {
   streamStopTokenByKey: Map<string, StandaloneStopTokenHold>;
   streamRequestIdByParent: Map<string, string>;
   activeUsageSegmentByParent: Map<string, string>;
-  usageSegmentIdByRequest: Map<string, { segmentId: string; generation: number }>;
+  usageSegmentIdByRequest: Map<string, {
+    segmentId: string;
+    generation: number;
+    sdkReceiptScope?: SdkUsageReceiptScope & { model: string; userUuid: string };
+  }>;
   mainOpenRequest: { requestId?: string; sawAssistant: boolean } | null;
   activeUsagePriceVariantByParent: Map<string, 'standard' | 'priority'>;
   pendingUsagePriceVariantByParent: Map<string, 'standard' | 'priority'>;
@@ -146,6 +163,28 @@ export function newRuntimeState(): RuntimeState {
     generation: newClaudeGenerationState(),
     rateLimitRejectedResetAtMs: new Map(),
   };
+}
+
+const MAX_SDK_USAGE_INPUT_UUIDS = 1024;
+
+export function noteAcceptedSdkUsageInput(
+  rt: RuntimeState,
+  turn: TurnState,
+  query: object,
+  uuid: string | undefined,
+  eligible: boolean,
+): void {
+  turn.sdkUsageInput = undefined;
+  if (!uuid) return;
+  const submitted = rt.sdkUsageInputUuids ??= new WeakMap();
+  let uuids = submitted.get(query);
+  if (!uuids) {
+    uuids = new Set();
+    submitted.set(query, uuids);
+  }
+  if (uuids.has(uuid) || uuids.size >= MAX_SDK_USAGE_INPUT_UUIDS) return;
+  uuids.add(uuid);
+  if (eligible) turn.sdkUsageInput = { query, uuid };
 }
 
 const CLAUDE_MAIN_USAGE_PARENT = '__main__';
@@ -444,6 +483,7 @@ function resetTurnState(turn: TurnState): void {
   turn.interruptRequested = false;
   turn.lastAssistantMsgHadSubstance = true;
   turn.lastAssistantRequestId = undefined;
+  turn.sdkUsageInput = undefined;
 }
 
 type ResultUsageAggregate = {
@@ -729,6 +769,7 @@ interface TranslateContext {
   getFastMode?: () => boolean;
   onSessionId: (sdkSessionId: string | undefined) => void;
   getSdkSessionId: () => string | undefined;
+  sdkUsageQuery?: object;
   modelUsageCumulativeStartsAtZero?: () => boolean;
   getLogTitle: () => string | undefined;
   tracker: UsageTracker;
@@ -1744,10 +1785,34 @@ function observeClaudeTokenSpeed(
   }
 }
 
+function sdkUsageReceiptScope(ctx: TranslateContext, reportedSessionId: unknown): SdkUsageReceiptScope | undefined {
+  const query = ctx.sdkUsageQuery;
+  return query && typeof reportedSessionId === 'string' && reportedSessionId !== ''
+    && reportedSessionId === ctx.getSdkSessionId()
+    ? { query, sessionId: reportedSessionId, providerId: ctx.getProviderId?.() ?? null }
+    : undefined;
+}
+
+function sdkUsageUserUuid(
+  ctx: TranslateContext,
+  scope: SdkUsageReceiptScope | undefined,
+  msg: { user_message_uuid?: unknown; user_message_uuids?: unknown; resume_reason?: unknown },
+): string | undefined {
+  const input = ctx.turn.sdkUsageInput;
+  return scope && input?.query === scope.query && msg.resume_reason === undefined
+    && msg.user_message_uuid === input.uuid && Array.isArray(msg.user_message_uuids)
+    && msg.user_message_uuids.length === 1 && msg.user_message_uuids[0] === input.uuid
+    ? input.uuid : undefined;
+}
+
 function handleStreamEvent(
   msg: {
     event?: Record<string, unknown>;
     parent_tool_use_id?: string | null;
+    session_id?: string;
+    user_message_uuid?: unknown;
+    user_message_uuids?: unknown;
+    resume_reason?: unknown;
   },
   queue: EventQueue,
   ctx: TranslateContext,
@@ -1952,9 +2017,15 @@ function handleStreamEvent(
     const reusedSegmentId = reused?.generation === ctx.turn.generation ? reused.segmentId : undefined;
     const segmentId = reusedSegmentId ?? `claude:${++ctx.rt.usageSegmentSeq}:${parentStreamKey}`;
     if (requestKey && !reusedSegmentId) {
+      const observedModel = typeof event.message?.model === 'string' ? event.message.model : undefined;
+      const sdkReceiptScope = !parentToolUseId && observedModel ? sdkUsageReceiptScope(ctx, msg.session_id) : undefined;
+      const userUuid = sdkUsageUserUuid(ctx, sdkReceiptScope, msg);
       ctx.rt.usageSegmentIdByRequest.set(requestKey, {
         segmentId,
         generation: ctx.turn.generation,
+        ...(sdkReceiptScope && observedModel && userUuid
+          ? { sdkReceiptScope: { ...sdkReceiptScope, model: observedModel, userUuid } }
+          : {}),
       });
     }
     ctx.turn.assistantOnlyUsage?.delete(segmentId);
@@ -2020,6 +2091,11 @@ function handleResult(
     num_turns?: number;
     total_cost_usd?: number;
     terminal_reason?: string;
+    session_id?: string;
+    result_index?: number;
+    user_message_uuid?: unknown;
+    user_message_uuids?: unknown;
+    resume_reason?: unknown;
     usage?: {
       input_tokens?: number;
       output_tokens?: number;
@@ -2118,7 +2194,7 @@ function handleResult(
   }
   ctx.tracker.setContextWindow(contextWindow);
 
-  const resultUsage = msg.usage
+  let resultUsage = msg.usage
     ? resultUsageToTurnDelta(ctx.rt.lastResultUsageAggregate, {
         inputTokens: msg.usage.input_tokens ?? 0,
         outputTokens: msg.usage.output_tokens ?? 0,
@@ -2134,6 +2210,56 @@ function handleResult(
       cacheReadTokens: msg.usage.cache_read_input_tokens,
       cacheCreateTokens: msg.usage.cache_creation_input_tokens,
     };
+  }
+
+  const receiptScope = sdkUsageReceiptScope(ctx, msg.session_id);
+  const userUuid = sdkUsageUserUuid(ctx, receiptScope, msg);
+  const priorReceipt = receiptScope ? ctx.rt.sdkModelReceipts?.get(receiptScope.query) : undefined;
+  const resultIndex = msg.result_index;
+  const validIndex = resultIndex === undefined || (Number.isSafeInteger(resultIndex) && resultIndex >= 0);
+  const models = Object.entries(msg.modelUsage ?? {});
+  const sdkModel = models.length === 1 ? models[0]![0] : undefined;
+  const sdkCounters = sdkModel ? modelSnapshot(models[0]![1]) : undefined;
+  const raw = modelSnapshot({
+    inputTokens: msg.usage?.input_tokens,
+    outputTokens: msg.usage?.output_tokens,
+    cacheReadInputTokens: msg.usage?.cache_read_input_tokens,
+    cacheCreationInputTokens: msg.usage?.cache_creation_input_tokens,
+  });
+  const [segment, ...otherSegments] = receiptScope ? ctx.tracker.getTurnUsageSegments() : [];
+  const requestId = segment?.id ? ctx.turn.messageIdBySegment?.get(segment.id) : undefined;
+  const opened = requestId ? ctx.rt.usageSegmentIdByRequest.get(`${CLAUDE_MAIN_USAGE_PARENT}:${requestId}`) : undefined;
+  const active = ctx.rt.activeUsageSegmentByParent.get(CLAUDE_MAIN_USAGE_PARENT);
+  const openedScope = opened?.sdkReceiptScope;
+  const confirmedRequest = receiptScope && userUuid && openedScope?.query === receiptScope.query
+    && openedScope.userUuid === userUuid
+    && openedScope.sessionId === receiptScope.sessionId && openedScope.providerId === receiptScope.providerId
+    && validIndex && msg.is_error === false && msg.num_turns === 1 && ctx.turn.apiCalls === 1
+    && ctx.turn.toolUses === 0 && ctx.rt.mainRequestToolUseIds.size === 0
+    && !ctx.turn.interruptRequested && !ctx.turn.sawCompactBoundary
+    && !ctx.rt.generation.sawSubagent && !ctx.turn.subagentTasks?.size && !otherSegments.length
+    && segment?.id && segment.model && segment.model === sdkModel && openedScope.model === sdkModel
+    && isMainUsageSegmentId(segment.id) && opened?.segmentId === segment.id
+    && opened.generation === ctx.turn.generation && (active === undefined || active === segment.id)
+    && (!ctx.turn.lastAssistantRequestId || ctx.turn.lastAssistantRequestId === requestId);
+  const followsPrior = receiptScope && priorReceipt?.sessionId === receiptScope.sessionId
+    && priorReceipt.providerId === receiptScope.providerId && priorReceipt.model === sdkModel
+    && priorReceipt.userUuid !== userUuid
+    && (priorReceipt.resultIndex === undefined
+      ? resultIndex === undefined
+      : resultIndex === priorReceipt.resultIndex + 1);
+  const baseline = followsPrior ? priorReceipt?.counters
+    : !priorReceipt && !aggregateBeforeThisResult && (resultIndex === 0 || resultIndex === undefined)
+      && ctx.modelUsageCumulativeStartsAtZero?.() === true ? [0, 0, 0, 0] : undefined;
+  if (confirmedRequest && segment?.id && segment.complete === false && raw && sdkCounters && baseline
+    && raw.every((value, index) => value === sdkCounters[index]! - baseline[index]!)) {
+    const authoritative = { inputTokens: raw[0]!, outputTokens: raw[1]!, cacheReadTokens: raw[2]!, cacheCreateTokens: raw[3]! };
+    if (segment.inputTokens > authoritative.inputTokens && segment.outputTokens === authoritative.outputTokens
+      && authoritative.cacheReadTokens > 0 && segment.cacheReadTokens === authoritative.cacheReadTokens
+      && (segment.cacheCreateTokens ?? 0) === authoritative.cacheCreateTokens) {
+      resultUsage = authoritative;
+      ctx.tracker.upsertApiCallUsage(segment.id, { ...segment, ...authoritative, complete: true }, { streamPrompt: 'final' });
+    }
   }
 
   if (resultUsage) {
@@ -2603,6 +2729,15 @@ function handleResult(
         : resultWithAssistantMessageId,
     source: 'claude-code',
   });
+  if (receiptScope && validIndex && (priorReceipt?.sessionId !== receiptScope.sessionId
+    || priorReceipt.resultIndex === undefined || (resultIndex !== undefined && resultIndex > priorReceipt.resultIndex))) {
+    (ctx.rt.sdkModelReceipts ??= new WeakMap()).set(receiptScope.query, {
+      sessionId: receiptScope.sessionId,
+      providerId: receiptScope.providerId,
+      resultIndex,
+      ...(confirmedRequest && sdkModel && sdkCounters ? { model: sdkModel, counters: sdkCounters, userUuid } : {}),
+    });
+  }
   resetTurnState(ctx.turn);
   ctx.rt.activeUsageSegmentByParent.clear();
   ctx.rt.usageSegmentIdByRequest.clear();

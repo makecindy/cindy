@@ -186,7 +186,7 @@ import {
 } from './claude-projects-fs.js';
 import { normalizeClaudeSessionJsonlToolIds } from './jsonl-tool-id-normalize.js';
 import { isClaudeResumeSessionNotFound } from './invalid-resume.js';
-import { translateSdkMessage, newRuntimeState, tagClaudeUsageSegment, type TurnState, type RuntimeState } from './translator.js';
+import { translateSdkMessage, newRuntimeState, noteAcceptedSdkUsageInput, tagClaudeUsageSegment, type TurnState, type RuntimeState } from './translator.js';
 import { resetClaudeGenerationTiming } from './generation-timing.js';
 import { classifyBackgroundCommand, type BackgroundCommandKind } from './background-command-kind.js';
 import type { Effort, PermissionMode } from '../../types/common.js';
@@ -2999,6 +2999,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       turnState.pendingApiError = null;
       turnState.lastAssistantRequestId = undefined;
       turnState.lastAssistantMsgHadSubstance = true;
+      turnState.sdkUsageInput = undefined;
       turnState.generation += 1;
     };
 
@@ -5327,6 +5328,7 @@ export class ClaudeCodeAgent extends BaseAgent {
               getPermissionMode: () => mutablePermissionMode,
               getFastMode: () => mutableFastMode,
               getSdkSessionId: () => sdkSessionId,
+              sdkUsageQuery: currentQ === q ? currentQ : undefined,
               modelUsageCumulativeStartsAtZero: () =>
                 modelUsageStartsAtZeroQueries.has(currentQ),
               getLogTitle: () => lastSendTitle,
@@ -5662,6 +5664,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         releaseGate();
         if (replayInput) {
           if (!inputQueue.push(replayInput)) throw new Error('fresh retry input queue rejected replay');
+          noteAcceptedSdkUsageInput(runtimeState, turnState, q, replayInput.uuid, false);
           armUpstreamResponseIdle();
         }
         return true;
@@ -6284,6 +6287,7 @@ export class ClaudeCodeAgent extends BaseAgent {
           if (!accepted) {
             throw new Error('Claude input queue is closed');
           }
+          noteAcceptedSdkUsageInput(runtimeState, turnState, q, sdkInput.uuid, !bridgeCompactQueued && !bridgeStateActive());
           userInputAccepted = true;
           for (const message of invalidImageNotices) {
             eventQueue.push({ type: 'error', data: { message, isTerminal: false }, source: 'claude-code' });
@@ -6367,6 +6371,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         if (!accepted) {
           throw new Error('No active Claude turn to steer: input queue is closed');
         }
+        noteAcceptedSdkUsageInput(runtimeState, turnState, q, sendOpts?.messageUuid, false);
         for (const message of invalidImageNotices) {
           eventQueue.push({ type: 'error', data: { message, isTerminal: false }, source: 'claude-code' });
         }
