@@ -26,7 +26,7 @@ import { clearCachedMessages } from './mirrorCacheClient';
 import { clearStickySessionOrigin, getStickySessionDeviceId } from './stickySessionOrigin';
 import {
   completePendingRemoteCreation,
-  failPendingRemoteCreation,
+  retainFailedRemoteCreation,
 } from '@/lib/desktopRemoteOutbox';
 
 export type RemoteSessionStatus = Exclude<ListStatusFilter, 'all'>;
@@ -827,7 +827,7 @@ const actions = {
     if (!previous && preview.row.deviceLinkDeviceId) explicitlyRemovedDevices.delete(preview.row.deviceLinkDeviceId);
     creationPreviews.set(preview.row.id, preview);
     if (preview.editAfterFailure) {
-      failPendingRemoteCreation(preview.row.id);
+      retainFailedRemoteCreation(preview.row.id, preview.message.clientId);
     }
     if (previous?.row === preview.row) subs.forEach(fn => fn());
     else recompute();

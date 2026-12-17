@@ -180,12 +180,34 @@ async function inside() {
     cli('rollback');
     await challenge.close();
     challenge = undefined;
+    const skuLocation = 'location ~ ^/sku/([a-z]+)$ { return 200 "sku=$1"; }';
+    const redirect = 'if ($http_x_forwarded_proto != https) { return 301 https://$host$request_uri; }';
     const redirectSite = `server { listen 80 default_server;
-      if ($http_x_forwarded_proto != https) { return 301 https://$host$request_uri; }
+      if ($host ~ ^([^.]+)) { set $saved $1; }
+      location /catalog { include tenant[0-9].conf; }
+      ${skuLocation}
+      ${redirect}
       location / { return 200 "website-home"; }
     }`;
+    const snippet = '/etc/nginx/tenant1.conf';
+    fs.writeFileSync(snippet, 'return 200 "tenant=$1";');
     fs.writeFileSync(site, redirectSite);
     command('nginx', ['-t']);
+    await restartFixture();
+    const request = (uri: string, headers: Record<string, string> = {}) => fetch(`http://127.0.0.1${uri}`, { redirect: 'manual', headers });
+    const forwarded = { 'X-Forwarded-Proto': 'https' };
+    const tenant = () => request('/catalog', forwarded).then((r) => r.text());
+    const checkSku = async (tls: boolean) => {
+      const response = tls ? await get('/sku/abc', 'GET', undefined, forwarded) : await request('/sku/abc', forwarded);
+      assert.equal(response.status, 200);
+      assert.equal('text' in response ? await response.text() : response.body.toString(), 'sku=abc');
+    };
+    await retry(tenant, (value) => value === 'tenant=127', 'original host capture');
+    await checkSku(false);
+    assert.throws(() => prepare(), { stdout: /Cannot safely preserve the Nginx conditional redirect/ });
+    assert.equal(fs.readFileSync(site, 'utf8'), redirectSite);
+    assert.equal(await tenant(), 'tenant=127');
+    fs.writeFileSync(snippet, 'return 200 "tenant=$saved";');
     await restartFixture();
     const conditional = prepare();
     challenge = await startChallengeServer({
@@ -193,13 +215,14 @@ async function inside() {
       port: conditional.challengePort,
       challenges: new Map([['redirect-test', 'redirect-proof']]),
     });
-    const request = (uri: string, headers: Record<string, string> = {}) => fetch(`http://127.0.0.1${uri}`, { redirect: 'manual', headers });
     await retry(
       () => request('/.well-known/acme-challenge/redirect-test').then((r) => r.text()),
       (value) => value === 'redirect-proof',
       'conditional redirect HTTP-01',
     );
-    for (const uri of ['/ordinary?x=1', '/xwell-known/acme-challenge/redirect-test']) {
+    assert.equal(await tenant(), 'tenant=127');
+    await checkSku(false);
+    for (const uri of ['/ordinary?x=1', '/xwell-known/acme-challenge/redirect-test', '/sku/abc']) {
       const response = await request(uri);
       assert.equal(response.status, 301);
       assert.equal(response.headers.get('location'), `https://127.0.0.1${uri}`);
@@ -213,8 +236,10 @@ async function inside() {
     cli('activate');
     await retry(() => get('/api/device-link/relay/info'), (value) => value.status === 200, 'conditional redirect relay API');
     assert.equal((await get('/ordinary')).status, 301);
+    await checkSku(true);
     cli('rollback');
     assert.equal(fs.readFileSync(site, 'utf8'), redirectSite);
+    await checkSku(false);
     await relay.close();
     relay = undefined;
     fs.writeFileSync(site, initialSite);
@@ -340,9 +365,13 @@ async function inside() {
     challenge = undefined;
     fs.writeFileSync('/tmp/website-tls/cert.pem', material.cert);
     fs.writeFileSync('/tmp/website-tls/key.pem', material.key);
+    const existingSite = initialSite.replace('server_name _;', `server_name _; ${redirect} ${skuLocation}`);
+    fs.writeFileSync(site, existingSite);
     command('nginx', ['-t']);
     await restartFixture();
-    await retry(() => get('/'), (value) => value.body.toString() === 'website-home', 'existing HTTPS initial website');
+    await retry(() => get('/', 'GET', undefined, forwarded), (value) => value.body.toString() === 'website-home', 'existing HTTPS initial website');
+    assert.equal((await get('/sku/abc')).status, 301);
+    await checkSku(true);
     const existingReloaded = trackReload('existing HTTPS workers replaced');
     const existing = prepare(true);
     assert.equal(existing.existingCertificate, true);
@@ -356,6 +385,8 @@ async function inside() {
     cli('activate');
     cli('commit');
     await existingReloaded();
+    await checkSku(true);
+    assert.equal((await get('/sku/abc')).status, 301);
     await retry(
       () => get('/api/device-link/relay/info'),
       (value) => value.status === 200,
@@ -364,7 +395,7 @@ async function inside() {
     await relay.close();
     relay = undefined;
     assert.equal((await get(signedPath)).status, 502);
-    const websiteError = await get('/website-offline');
+    const websiteError = await get('/website-offline', 'GET', undefined, forwarded);
     assert.equal(websiteError.status, 502);
     assert.equal(websiteError.body.toString(), 'website-custom-error');
     await retry(
@@ -376,7 +407,7 @@ async function inside() {
       assert.ok(!fs.readFileSync(log, 'utf8').includes('/api/device-link/'), 'relay paths and signed queries must not enter inherited logs');
     }
     cli('remove');
-    assert.equal(fs.readFileSync(site, 'utf8'), initialSite);
+    assert.equal(fs.readFileSync(site, 'utf8'), existingSite);
     const httpOnlySite = initialSite.slice(0, initialSite.indexOf('server { listen 443'))
       .replace('listen 80 default_server;', '').replace('server_name website.example.test;', 'server_name _;');
     fs.writeFileSync(site, httpOnlySite);

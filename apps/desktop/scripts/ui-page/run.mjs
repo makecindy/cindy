@@ -14,7 +14,7 @@ import { variantsFor } from './options.mjs';
 import { reloadPage } from './registry.mjs';
 
 const require = createRequire(import.meta.url);
-export const origin = 'http://cindy-ui.test';
+export const origin = 'https://cindy-ui.test';
 const csp =
   "default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' data: blob:; font-src 'self' data:; connect-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'";
 
@@ -221,6 +221,12 @@ function overviewColumnsFor(row) {
   if (count <= 1) return { isCompare: false, cols: 1 };
   if (count === 2) return { isCompare: false, cols: 2 };
   return { isCompare: false, cols: row.viewportWidth && row.viewportWidth <= 800 ? 3 : 2 };
+}
+
+export function overviewCaptureScale(height, pixelRatio, electronPlatform) {
+  const useClip = electronPlatform === 'win32' || (electronPlatform === 'darwin' && pixelRatio === 1);
+  const tooTall = height * (useClip ? 2 : pixelRatio) > 15000;
+  return useClip ? { clipScale: tooTall ? 1 : 2 } : { scale: tooTall ? 'css' : 'device' };
 }
 
 export function chunkOverviewRows(rows, maxVisualRows = OVERVIEW_ROWS) {
@@ -1006,13 +1012,22 @@ export async function runPlan(plan, options, externalSignal) {
               Array.from(document.images).map((img) => img.decode().catch(() => {})),
             );
           });
-          const screenshotScale = await page.evaluate(() =>
-            document.documentElement.scrollHeight * window.devicePixelRatio > 15000
-              ? 'css'
-              : 'device',
-          );
+          const { width, height, pixelRatio } = await page.evaluate(() => ({
+            width: window.innerWidth,
+            height: document.documentElement.scrollHeight,
+            pixelRatio: window.devicePixelRatio,
+          }));
+          const { clipScale, scale } = overviewCaptureScale(height, pixelRatio, app ? process.platform : undefined);
           const file = path.join(evidence, `overview${suffix}.png`);
-          await page.screenshot({ path: file, fullPage: true, scale: screenshotScale });
+          if (clipScale) {
+            const cdp = await context.newCDPSession(page);
+            const capture = await cdp.send('Page.captureScreenshot', {
+              format: 'png', captureBeyondViewport: true,
+              clip: { x: 0, y: 0, width, height, scale: clipScale },
+            });
+            await writeFile(file, Buffer.from(capture.data, 'base64'));
+            await cdp.detach();
+          } else await page.screenshot({ path: file, fullPage: true, scale });
           summary.overviews.push(file);
         }
         summary.overview = summary.overviews[0] ?? null;

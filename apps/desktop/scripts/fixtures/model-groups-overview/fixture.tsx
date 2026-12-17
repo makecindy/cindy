@@ -136,6 +136,11 @@ const recoveredTask = {
     parentId: 'auto:openai', parentName: 'OpenAI', isSourceRoute: true, autoSwitch: true,
   },
 };
+const readFailedTask = {
+  ...recoveredTask,
+  activeTurnStartedAt: recoveredTaskAt - 3_000,
+  lastTurnEndedAt: recoveredTaskAt - 2_000,
+};
 const remoteCreditsConfig: ModelGroupsConfig = {
   sourceRoutes: [{ id: 'auto:openai', name: 'OpenAI', strategy: 'expiring', auto: true, sources: remoteCreditsSources }],
   routes: [{
@@ -313,7 +318,7 @@ function OverviewPage() {
 
 void mountPage({
   host: (ctx) => (ctx.data.remoteCredits ? (saved = remoteCreditsConfig) : ctx.data.commandQuota ? (saved = commandRoute) : ctx.data.sourceStatus ? (saved = ctx.data.exhausted ? exhaustedConfig : billingConfig) : ctx.data.quotaHistory ? (saved = quotaRoute) : ctx.data.mergedSource ? (saved = ctx.data.busy ? busyConfig : mergedConfig) : null, {
-    ...(ctx.data.recoveredTask ? { localDb: { sessions: { list: async () => [recoveredTask] } } } : {}),
+    ...(ctx.data.recoveredTask ? { localDb: { sessions: { list: async () => [ctx.data.readFailedTask ? readFailedTask : recoveredTask] } } } : {}),
     maker: {
       getModelContextLimit: async () => ({ limit: 400000, isCustomized: false }),
       onProvidersChanged: subscription('providersChanged'),
@@ -418,7 +423,7 @@ void mountPage({
       overviewFixture.local = catalog([local[1]!]);
       if (ctx.data.recoveredTask) Object.assign(window, {
         recoveredTaskSchedules: new Map([[recoveredTask.id, {
-          hasUnreadFailedRun: true, hasUnreadRun: true,
+          hasUnreadFailedRun: !ctx.data.readFailedTask, hasUnreadRun: !ctx.data.readFailedTask,
           latestFailedRun: { runId: 'previous-failure', firedAt: recoveredTaskAt - 3_000, finishedAt: recoveredTaskAt - 2_000 },
         }]]),
       });

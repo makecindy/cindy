@@ -1,8 +1,11 @@
-import fs, { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import fs, { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const state = vi.hoisted(() => ({ root: '', boundaryPending: false, owner: { dataOwnerId: 'a', generation: 1 }, pin: vi.fn(), add: vi.fn(), remove: vi.fn() }));
+vi.mock('electron', () => ({ app: { isPackaged: true } }));
 vi.mock('../../appSessionState.js', () => ({
   ownerScopedUserDataPath: (...parts: string[]) => path.join(state.root, state.owner.dataOwnerId, ...parts),
   getActiveAppSession: () => state.owner, isAppSessionBoundaryPending: () => state.boundaryPending,
@@ -17,7 +20,7 @@ import { chatLocalHistory } from '../chatLocalHistory.js';
 import type { BotGroupDetail } from '../../../shared/botGroupChat.js';
 import { chatSendJournal } from '../chatSendJournal.js';
 import { createChatThreadIndexCache, THREAD_INDEX_CACHE_VERSION, type CachedRoomThreadIndex } from '../chatThreadIndexCache.js';
-import { accessBotGroupOutbox } from '../botGroupOutboxStorage.js';
+import { accessBotGroupOutbox, commandBotGroupOutbox } from '../botGroupOutboxStorage.js';
 import { accessChatDisplayCache } from '../chatDisplayCache.js';
 
 beforeEach(() => {
@@ -345,6 +348,29 @@ it('restores independent queued messages and holds media until a durable removal
   state.owner = { dataOwnerId: 'b', generation: 2 };
   await expect(accessBotGroupOutbox({ action: 'put', owner, entry })).rejects.toThrow('OUTBOX_OWNER_CHANGED');
   expect(await accessBotGroupOutbox({ action: 'list', owner: state.owner })).toEqual([]);
+});
+
+it('persists a confirmed Host send when Embedded loads a row left pending', async () => {
+  const owner = state.owner;
+  const input = { groupId: '00000000-0000-4000-8000-000000000001', text: 'saved', clientId: 'client-a', mentions: { all: false, botIds: [] } };
+  const pending = { input, createdAt: 1, draft: input.text, signature: 'draft-signature', attachmentScope: input.groupId, after: 0,
+    tracked: [], attachments: [], status: 'sending', files: [], coordinated: true, entryRevision: 1, queueOrdinal: 1,
+    enqueueOperationId: 'enqueue-a', deliveryPending: true };
+  const hash = (value: string) => createHash('sha256').update(value).digest('hex');
+  const root = path.join(state.root, owner.dataOwnerId, 'bot-group-outbox');
+  const filename = path.join(root, `${hash(JSON.stringify([input.groupId, input.clientId]))}.json`);
+  mkdirSync(root, { recursive: true });
+  writeFileSync(filename, JSON.stringify(pending));
+  const journal = chatSendJournal('https://chat.example', () => state.owner === owner);
+  journal.confirm(JSON.stringify([input.groupId, input.clientId, null]), hash(JSON.stringify(input)), 'server-message');
+
+  const sender = Object.assign(new EventEmitter(), { isDestroyed: () => false });
+  const snapshot = await commandBotGroupOutbox(sender, { owner, action: 'snapshot' });
+
+  expect(snapshot.entries).toMatchObject([{ status: 'sent', messageId: 'server-message' }]);
+  const saved = JSON.parse(readFileSync(filename, 'utf8'));
+  expect(saved).toMatchObject({ status: 'sent', messageId: 'server-message', entryRevision: 1, queueOrdinal: 1 });
+  expect(saved).not.toHaveProperty('deliveryPending');
 });
 
 it('restores a companion broadcast unchanged for a lost-receipt retry', async () => {

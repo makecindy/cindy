@@ -479,8 +479,8 @@ it.each(newTaskRoutes)('handles first input from the $route new-task route (retr
   let editor = await getLeadEditor();
   await user.click(editor);
   await user.clear(editor);
-  if (desktopCommand || localSlash || sendWithoutConfirmingTeam) await user.paste(leadText);
-  else await user.type(editor, leadText);
+  expect(document.activeElement).toBe(editor);
+  await user.paste(leadText);
   expect(editor.textContent).toBe(leadText);
   const openPlanner = async () => {
     const menu = await waitFor(() => {
@@ -855,7 +855,8 @@ it.each(newTaskRoutes)('handles first input from the $route new-task route (retr
     } else {
       const resendEditor = await getLeadEditor();
       await user.clear(resendEditor);
-      await user.type(resendEditor, 'Manual Lead input');
+      expect(document.activeElement).toBe(resendEditor);
+      await user.paste('Manual Lead input');
       await user.click(await screen.findByRole('button', { name: i18n.t('newChat.sendButton.send') }));
     }
     await waitFor(() => expect(leadWrites).toEqual(desktopCommand ? ['Manual Lead input'] : [leadText, 'Manual Lead input']));

@@ -16,6 +16,7 @@ import {
   RemoteDesktopController,
   type DesktopStopReason,
 } from '../../desktop/src/main/remote-desktop/controller.js';
+import type { SessionPrivacy } from './platform/windowsPrivacy.js';
 import type { RemoteCredentialProvider } from './credentials/credentialProvider.js';
 import type { ActiveRemoteDesktopSummary, RemoteDaemonSettings } from './protocol.js';
 import {
@@ -55,6 +56,7 @@ export interface ExternalVideoSink {
 }
 
 export interface PlatformDesktopAdapter {
+  privacy?: SessionPrivacy;
   canCapture?: () => Promise<boolean>;
   hostMute?: {
     available(): Promise<boolean>;
@@ -65,6 +67,8 @@ export interface PlatformDesktopAdapter {
   canControl(): Promise<boolean>;
   readFrame?(displayId: string, cursorOverlay?: boolean): Promise<string | RemoteDesktopCursorFrame | null>;
   startInput?(displayId: string, onFailure?: () => void): Promise<void>;
+  editableAvailable?(): Promise<boolean>;
+  editableAt?(displayId: string, x: number, y: number): Promise<boolean>;
   injectInput?(events: DesktopInput[]): void | Promise<boolean>;
   stopInput?(): void;
   releaseInput?(): Promise<void>;
@@ -154,7 +158,7 @@ export class RemoteDesktopService {
             void this.handleMediaChannelRequest(lease, id, request);
           },
           onKeyframeNeeded: (lease) => {
-            this.adapter.requestKeyframe?.(lease);
+            if (this.controller.hasLease(lease)) this.adapter.requestKeyframe?.(lease);
           },
           onStopped: (lease) => {
             const offer = this.mediaOffer;
@@ -166,7 +170,19 @@ export class RemoteDesktopService {
         },
       });
 
+    const privacy = this.adapter.platform === 'win32' ? this.adapter.privacy : undefined;
     this.controller = new RemoteDesktopController({
+      ...(privacy ? {
+        privacyScreen: (enabled: boolean, current: () => boolean) =>
+          privacy.set(enabled, current, (local) => {
+            if (!current()) return;
+            const ending = local
+              ? this.controller.stopPrivacyByUser()
+              : this.controller.privacyFailed(true);
+            void ending.catch(() => console.warn('[cindy-remote-daemon] privacy stop failed'));
+          }),
+        stopPrivacyScreen: () => { void privacy.stop(); },
+      } : {}),
       authorized: (peer) => this.isAuthorized(peer),
       ...(this.credentialProvider
         ? {
@@ -184,6 +200,12 @@ export class RemoteDesktopService {
           enabled,
           canControl,
           ...(canControl && await this.adapter.hostMute?.available() ? { hostMute: true } : {}),
+          ...(privacy && canControl && displays.length && await privacy.available()
+            ? {
+                privacyScreen: true,
+                privacyScreenOnStart: Boolean(this.adapter.startInput && this.adapter.injectInput &&
+                  (await this.adapter.canCapture?.() ?? true)),
+              } : {}),
           platform: this.adapter.platform,
           displays,
           automaticReconnect: true,
@@ -209,6 +231,8 @@ export class RemoteDesktopService {
         hostMute: (enabled) => this.adapter.hostMute!.set(enabled),
         stopHostMute: () => this.adapter.hostMute!.set(false),
       } : {}),
+      editableAvailable: this.adapter.editableAvailable,
+      editableAt: this.adapter.editableAt,
       startInput: async (displayId) => {
         if (!this.adapter.startInput) return;
         await this.adapter.startInput(displayId, () => {
@@ -282,12 +306,15 @@ export class RemoteDesktopService {
           replacedNativeLease = null;
           requireCurrentMedia();
           if (videoSource.kind === 'external' && this.adapter.startVideoPump) {
+            const current = (target: string) => target === offer.lease &&
+              this.mediaOffer === offer && this.controller.hasLease(target);
             const sink: ExternalVideoSink = {
               pushJpegFrame: (targetLease, jpegBase64, durationMs, cursor) =>
-                this.media.pushJpegFrame(targetLease, jpegBase64, durationMs, cursor),
-              pushH264Frame: (targetLease, data, durationMs, cursor) =>
-                this.media.pushH264Frame(targetLease, data, durationMs, cursor),
-              updateCursor: (targetLease, cursor) => this.media.updateCursor(targetLease, cursor),
+                current(targetLease) && this.media.pushJpegFrame(targetLease, jpegBase64, durationMs, cursor),
+              pushH264Frame: (targetLease, data, durationMs, cursor) => {
+                if (current(targetLease)) this.media.pushH264Frame(targetLease, data, durationMs, cursor);
+              },
+              updateCursor: (targetLease, cursor) => current(targetLease) && this.media.updateCursor(targetLease, cursor),
               canAcceptVideoUpdate: () => this.media.canAcceptVideoUpdate(),
               onVideoDrain: (listener) => this.media.onVideoDrain(listener),
             };
