@@ -234,6 +234,7 @@ export async function saveAndConnect(
     nextAccount: { appId, service },
   };
   const startReplacement = () => {
+    options.assertWritable?.();
     if (options.replacementOwnerOpenId) persistReplacementOwner(options.replacementOwnerOpenId);
     return wsClient.start(creds, {
       reason: 'credentials-replaced',
@@ -491,18 +492,22 @@ async function rollbackCancelledRegistration(
   ours: () => boolean,
   canClearStorage: () => boolean = () => true,
 ): Promise<void> {
+  const canPersistClear = () =>
+    isAccountScopeCurrent(accountScope) && ours() && canClearStorage();
   try {
     await runInAccountScope(accountScope, async () => {
-      if (!ours()) return;
+      if (!isAccountScopeCurrent(accountScope) || !ours()) return;
       await wsClient.stop({
         reason: 'registration-cancelled',
-        clearOwnerBeforeIdle: true,
+        clearOwnerBeforeIdle: false,
         discardPendingTopicLeases: true,
         announceOffline: false,
       });
-      if (!ours() || !canClearStorage()) return;
+      if (!canPersistClear()) return;
+      ownerGuard.clear();
       outbound.forgetBoundAccount();
       storage.clearAll();
+      wsClient.emitRendererStatus();
     });
   } catch (err) {
     getLog().warn(

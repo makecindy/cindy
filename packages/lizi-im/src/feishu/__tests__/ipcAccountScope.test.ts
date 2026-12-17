@@ -894,10 +894,30 @@ describe('Feishu credential connection semantics', () => {
       await vi.runAllTimersAsync();
 
       expect(mocks.stop).toHaveBeenCalledWith(
-        expect.objectContaining({ reason: 'registration-cancelled' }),
+        expect.objectContaining({
+          reason: 'registration-cancelled',
+          clearOwnerBeforeIdle: false,
+          discardPendingTopicLeases: true,
+          announceOffline: false,
+        }),
       );
-      if (rollbackAllowed) expect(mocks.clearAll).toHaveBeenCalledOnce();
-      else expect(mocks.clearAll).not.toHaveBeenCalled();
+      if (rollbackAllowed) {
+        expect(mocks.clearOwner).toHaveBeenCalledOnce();
+        expect(mocks.clearAll).toHaveBeenCalledOnce();
+        expect(mocks.emitRendererStatus).toHaveBeenCalledOnce();
+        expect(mocks.stop.mock.invocationCallOrder.at(-1)!).toBeLessThan(
+          mocks.clearOwner.mock.invocationCallOrder[0]!,
+        );
+        expect(mocks.clearOwner.mock.invocationCallOrder[0]!).toBeLessThan(
+          mocks.clearAll.mock.invocationCallOrder[0]!,
+        );
+        expect(mocks.clearAll.mock.invocationCallOrder[0]!).toBeLessThan(
+          mocks.emitRendererStatus.mock.invocationCallOrder[0]!,
+        );
+      } else {
+        expect(mocks.clearOwner).not.toHaveBeenCalled();
+        expect(mocks.clearAll).not.toHaveBeenCalled();
+      }
     }
   });
 });

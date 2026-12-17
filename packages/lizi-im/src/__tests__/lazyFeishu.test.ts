@@ -14,6 +14,8 @@ const sdkControl = vi.hoisted(() => {
     wsStarted: 0,
     wsClosed: 0,
     outboundRequests: 0,
+    wsStartGate: null as Promise<void> | null,
+    onWsClose: null as (() => void) | null,
   };
 });
 
@@ -72,24 +74,36 @@ vi.mock('@larksuiteoapi/node-sdk', async () => {
         this.opts = opts;
         sdkControl.wsConstructed += 1;
       }
-      start() {
+      async start() {
         sdkControl.wsStarted += 1;
         this.socket = { readyState: 1 };
+        const startGate = sdkControl.wsStartGate;
+        if (startGate) await startGate;
         queueMicrotask(() => { if (!this.closed) this.opts.onReady?.(); });
-        return Promise.resolve();
       }
       close() {
-        this.closed = true;
-        if (this.socket) this.socket.readyState = 3;
-        this.socket = null;
-        sdkControl.wsClosed += 1;
+        if (!this.closed) {
+          this.closed = true;
+          if (this.socket) this.socket.readyState = 3;
+          this.socket = null;
+          sdkControl.wsClosed += 1;
+          sdkControl.onWsClose?.();
+        }
       }
       getConnectionStatus() { return { state: this.closed ? 'closed' : 'connected' }; }
     },
   };
 });
 
-function createMemoryHost(secretMap: Map<string, string>, opts?: { available?: () => boolean; httpPostForm?: IMHost['httpPostForm'] }) {
+function createMemoryHost(
+  secretMap: Map<string, string>,
+  opts?: {
+    available?: () => boolean;
+    httpPostForm?: IMHost['httpPostForm'];
+    onRemove?: (key: string) => void;
+    onBroadcast?: (channel: string, payload: unknown) => void;
+  },
+) {
   const handlers = new Map<string, (payload?: unknown) => unknown>();
   const host: IMHost = {
     paths: { feishuMediaDir: '/tmp/cindy-lazy-feishu-test' },
@@ -97,12 +111,12 @@ function createMemoryHost(secretMap: Map<string, string>, opts?: { available?: (
       isAvailable: opts?.available ?? (() => true),
       read: (key) => secretMap.get(key) ?? null,
       write: (key, value) => { secretMap.set(key, value); return true; },
-      remove: (key) => { secretMap.delete(key); },
+      remove: (key) => { opts?.onRemove?.(key); secretMap.delete(key); },
     },
     ipc: {
       throwIpcError: (code, message) => { throw new Error(`[${code}] ${message}`); },
       handle: (channel, handler) => { handlers.set(channel, handler); },
-      broadcast: () => {},
+      broadcast: (channel, payload) => { opts?.onBroadcast?.(channel, payload); },
     },
     httpPostForm: opts?.httpPostForm ?? (async () => ({ status: 200, body: {} })),
     createLogger: () => ({
@@ -195,4 +209,104 @@ it('defers the Feishu SDK until start and honors stop, hold, revoke, switch, and
   await newIm.dispose(true);
   await heldIm.dispose();
   await revokedIm.dispose();
+});
+
+it('preserves owner and card bindings in isolated storage when cancelled registration rollback is revoked, and clears them once after stop when authorized', async () => {
+  const { createFeishuIM } = await import('../feishu/index.js');
+
+  vi.useFakeTimers();
+  try {
+    for (const rollbackAllowed of [false, true]) {
+      const secrets = new Map<string, string>();
+      const events: string[] = [];
+      const statusBroadcasts: unknown[] = [];
+      let releaseStart!: () => void;
+      const startGate = new Promise<void>((resolve) => { releaseStart = resolve; });
+      sdkControl.wsStartGate = startGate;
+      sdkControl.onWsClose = () => { events.push('ws.close'); };
+      const closedBefore = sdkControl.wsClosed;
+
+      const appId = rollbackAllowed ? 'cli_rb_real_ok' : 'cli_rb_real_revoked';
+      const ownerId = rollbackAllowed ? 'ou_rb_real_ok' : 'ou_rb_real_revoked';
+      const { host, handlers } = createMemoryHost(secrets, {
+        available: () => true,
+        onRemove: (key) => { events.push(`remove:${key}`); },
+        onBroadcast: (channel, payload) => {
+          if (channel === 'feishuBot:status-change') statusBroadcasts.push(payload);
+        },
+        httpPostForm: async (_url, form) => {
+          if (form.get('action') === 'begin') {
+            return {
+              status: 200,
+              body: { device_code: `dev_${appId}`, user_code: `usr_${appId}`, expires_in: 600, interval: 1 },
+            };
+          }
+          return {
+            status: 200,
+            body: {
+              client_id: appId,
+              client_secret: `sec_${appId}`,
+              user_info: { open_id: ownerId, tenant_brand: 'feishu' },
+            },
+          };
+        },
+      });
+
+      const im = createFeishuIM(host, { ipc: true, registerAsDefault: false });
+      im.registerIpc();
+
+      let runOpen = true;
+      const begin = handlers.get('feishuBot:registration-begin')!;
+      const cancel = handlers.get('feishuBot:registration-cancel')!;
+      await expect(Promise.resolve(begin({
+        service: 'feishu',
+        assertWritable: () => { if (!runOpen) throw new Error('RUN_CANCELLED'); },
+        assertRollback: () => { if (!rollbackAllowed) throw new Error('GUARD_RETIRED'); },
+      }))).resolves.toMatchObject({ ok: true });
+
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(secrets.get('feishu_bot_app_id')).toBe(appId);
+      expect(secrets.get('feishu_bot_owner_open_id')).toBe(ownerId);
+      secrets.set('feishu_bot_card_binding', `card_binding_${appId}`);
+      events.length = 0;
+
+      runOpen = false;
+      await cancel({});
+      releaseStart();
+      await vi.runAllTimersAsync();
+
+      expect(sdkControl.wsClosed).toBe(closedBefore + 1);
+      expect(im.getStatus().kind).toBe('idle');
+
+      if (rollbackAllowed) {
+        expect(secrets.get('feishu_bot_app_id')).toBeUndefined();
+        expect(secrets.get('feishu_bot_app_secret')).toBeUndefined();
+        expect(secrets.get('feishu_bot_service')).toBeUndefined();
+        expect(secrets.get('feishu_bot_owner_open_id')).toBeUndefined();
+        expect(secrets.get('feishu_bot_card_binding')).toBeUndefined();
+        expect(im.getOwnerOpenId()).toBeNull();
+        const closeIndex = events.indexOf('ws.close');
+        const firstRemoveIndex = events.findIndex((e) => e.startsWith('remove:'));
+        expect(closeIndex).toBeGreaterThanOrEqual(0);
+        expect(firstRemoveIndex).toBeGreaterThan(closeIndex);
+        expect(statusBroadcasts.at(-1)).toMatchObject({ status: 'idle', botAppId: null, ownerOpenId: null });
+      } else {
+        expect(secrets.get('feishu_bot_app_id')).toBe(appId);
+        expect(secrets.get('feishu_bot_app_secret')).toBe(`sec_${appId}`);
+        expect(secrets.get('feishu_bot_service')).toBe('feishu');
+        expect(secrets.get('feishu_bot_owner_open_id')).toBe(ownerId);
+        expect(secrets.get('feishu_bot_card_binding')).toBe(`card_binding_${appId}`);
+        expect(im.getOwnerOpenId()).toBe(ownerId);
+        expect(events.filter((e) => e.startsWith('remove:'))).toEqual([]);
+      }
+
+      sdkControl.wsStartGate = null;
+      sdkControl.onWsClose = null;
+      await im.dispose(true);
+    }
+  } finally {
+    sdkControl.wsStartGate = null;
+    sdkControl.onWsClose = null;
+    vi.useRealTimers();
+  }
 });
