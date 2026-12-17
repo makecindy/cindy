@@ -33,6 +33,7 @@ import {
   setComposerDraftOwner,
   setDraftPermissionOverride,
   setBotGroupThreadAttachmentUrls,
+  setBotGroupOutboxAttachmentUrls,
   setRemoteOptimisticAttachmentUrls,
   subscribeDraft,
   subscribeDraftPresence,
@@ -316,6 +317,13 @@ describe('owner isolation', () => {
       const last = () => reportDraftUrls.mock.calls.at(-1)?.[0] as string[];
       expect(last()).toEqual(expect.arrayContaining(['/cache/file.cmd.bin', '/cache/other.cmd.bin']));
       expect(last()).not.toContain('/private/original.png');
+      setBotGroupOutboxAttachmentUrls([], [{ ...attachment('outbox'), path: '/cache/send.bin' }]);
+      setBotGroupThreadAttachmentUrls([], [{ ...attachment('thread'), remoteStagedPath: '/cache/reply.bin' }]);
+      expect(last()).toEqual(expect.arrayContaining(['/cache/send.bin', '/cache/reply.bin']));
+      expect(getAllDraftAttachmentUrls().some(url => url.endsWith('.bin'))).toBe(false);
+      setBotGroupOutboxAttachmentUrls([]);
+      expect(last()).not.toContain('/cache/send.bin');
+      expect(last()).toContain('/cache/reply.bin');
       setRemoteOptimisticAttachmentUrls(Array.from({ length: 1001 }, (_, i) => 'xdt-image://s/' + i));
       expect(last()).toEqual(['attachment-inventory:incomplete']);
       setRemoteOptimisticAttachmentUrls([]);
@@ -323,6 +331,8 @@ describe('owner isolation', () => {
       clearDraft(key);
       expect(last()).not.toContain('/cache/file.cmd.bin');
     } finally {
+      setBotGroupOutboxAttachmentUrls([]);
+      setBotGroupThreadAttachmentUrls([]);
       setRemoteOptimisticAttachmentUrls([]);
       clearDraft(key);
       setComposerDraftOwner(null);

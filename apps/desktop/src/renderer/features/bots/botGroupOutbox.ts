@@ -109,7 +109,9 @@ const preparing = new Map<string, { revision: number | undefined; promise: Promi
 
 function protectHeldMedia(): void {
   const urls: string[] = [];
-  const add = (file: { url?: string | null; annotationSourceUrl?: string }) => {
+  const files: AttachedFile[] = [];
+  const add = (file: AttachedFile) => {
+    files.push(file);
     if (file.url) urls.push(file.url);
     if (file.annotationSourceUrl) urls.push(file.annotationSourceUrl);
   };
@@ -119,7 +121,7 @@ function protectHeldMedia(): void {
       entry.prepared?.forEach(add);
     }
   }
-  setBotGroupOutboxAttachmentUrls(urls);
+  setBotGroupOutboxAttachmentUrls(urls, files);
 }
 
 function emit(): void {

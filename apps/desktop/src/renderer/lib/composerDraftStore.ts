@@ -306,6 +306,8 @@ const remoteOptimisticRecoveryBatchSnapshots = new WeakMap<
 let remoteOptimisticAttachmentUrls: string[] = [];
 let botGroupOutboxAttachmentUrls: string[] = [];
 let botGroupThreadAttachmentUrls: string[] = [];
+let outboxStages: string[] = [];
+let threadStages: string[] = [];
 let activeDataOwnerId: string | null = null;
 
 function ownerPrefix(): string {
@@ -1447,22 +1449,35 @@ export function setRemoteOptimisticAttachmentUrls(urls: readonly string[]): void
   syncDraftUrlsToMain();
 }
 
-export function setBotGroupOutboxAttachmentUrls(urls: readonly string[]): void {
-  const next = [...new Set(urls)].sort();
-  if (
-    next.length === botGroupOutboxAttachmentUrls.length &&
-    next.every((url, index) => url === botGroupOutboxAttachmentUrls[index])
-  ) {
-    return;
+function stagedPaths(files: readonly AttachedFile[]) {
+  const paths = new Set<string>();
+  for (const file of files) {
+    for (const value of [file.path, file.remoteStagedPath]) {
+      if (value?.endsWith('.bin')) paths.add(value);
+    }
   }
+  return [...paths].sort();
+}
+
+function unchanged(next: string[], previous: string[]) {
+  return next.length === previous.length && next.every((value, i) => value === previous[i]);
+}
+
+export function setBotGroupOutboxAttachmentUrls(urls: readonly string[], files: readonly AttachedFile[] = []): void {
+  const next = [...new Set(urls)].sort();
+  const stages = stagedPaths(files);
+  if (unchanged(next, botGroupOutboxAttachmentUrls) && unchanged(stages, outboxStages)) return;
   botGroupOutboxAttachmentUrls = next;
+  outboxStages = stages;
   syncDraftUrlsToMain();
 }
 
-export function setBotGroupThreadAttachmentUrls(urls: readonly string[]): void {
+export function setBotGroupThreadAttachmentUrls(urls: readonly string[], files: readonly AttachedFile[] = []): void {
   const next = [...new Set(urls)].sort();
-  if (next.length === botGroupThreadAttachmentUrls.length && next.every((url, index) => url === botGroupThreadAttachmentUrls[index])) return;
+  const stages = stagedPaths(files);
+  if (unchanged(next, botGroupThreadAttachmentUrls) && unchanged(stages, threadStages)) return;
   botGroupThreadAttachmentUrls = next;
+  threadStages = stages;
   syncDraftUrlsToMain();
 }
 
@@ -1471,13 +1486,11 @@ function syncDraftUrlsToMain(): void {
   try {
     const urls = getAllDraftAttachmentUrls();
     if (window.electronAPI?.hostClientMode) {
+      const stages = new Set([...outboxStages, ...threadStages]);
       for (const draft of drafts.values()) {
-        for (const file of draft.attachments) {
-          for (const candidate of [file.path, file.remoteStagedPath]) {
-            if (candidate && candidate.endsWith('.bin')) urls.push(candidate);
-          }
-        }
+        for (const file of stagedPaths(draft.attachments)) stages.add(file);
       }
+      for (const file of stages) urls.push(file);
       if (urls.length > 1000 || new TextEncoder().encode(JSON.stringify(urls)).length > 200_000) urls.splice(0, urls.length, 'attachment-inventory:incomplete');
     }
     const key = JSON.stringify(urls);

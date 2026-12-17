@@ -3,6 +3,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import { chatAttachmentOwnerCacheRoot } from '../../../../desktop/src/main/cindy-media/profileCachePaths.js';
+import { ownerScopedPath } from '../../../../desktop/src/main/dataOwnerPath.js';
+import { groupAttachmentLinks, pendingGroupAttachments } from '../../../../desktop/src/main/maker-ipc/botGroupAttachmentUseCore.js';
+import { activeGroupOutboxLinks } from '../../../../desktop/src/main/maker-ipc/botGroupOutboxCore.js';
+import { parseAttachments } from '../../../../desktop/src/main/maker-ipc/botGroupChatService.js';
 import { createImageCacheStore } from '../../../../desktop/src/main/imageCacheStore.js';
 import { getCurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb/client/current.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
@@ -57,7 +61,7 @@ function verifySingleOwner(profile: string, database: string) {
   }
 }
 
-function references(db: Database.Database, links: readonly string[]) {
+function references(db: Database.Database, links: readonly string[], ownerRoot: string, ownerId: string) {
   const protectedSessions = new Set<string>();
   const protectedIds = new Set<string>();
   let remaining = 8 * 1024 * 1024;
@@ -77,6 +81,27 @@ function references(db: Database.Database, links: readonly string[]) {
     }
   }
   for (const item of links) collect(item);
+  for (const link of pendingGroupAttachments(ownerRoot, ownerId)) collect(link);
+  for (const link of activeGroupOutboxLinks(path.join(ownerRoot, 'bot-group-outbox'))) collect(link);
+  const groups = db.prepare(`
+    SELECT CASE WHEN length(CAST(attachments_json AS BLOB)) <= 8388608 THEN attachments_json END AS items,
+           CASE WHEN length(CAST(files_json AS BLOB)) <= 8388608 THEN files_json END AS files
+    FROM bot_group_messages WHERE attachments_json <> '[]' OR files_json <> '[]'
+      OR attachments_json IS NULL OR files_json IS NULL
+    UNION ALL
+    SELECT CASE WHEN length(CAST(attachments_json AS BLOB)) <= 8388608 THEN attachments_json END, '[]'
+    FROM bot_group_plans WHERE attachments_json <> '[]' OR attachments_json IS NULL`);
+  for (const { items, files } of groups.iterate() as Iterable<{ items: string; files: string }>) {
+    if (typeof items !== 'string' || typeof files !== 'string') unavailable();
+    remaining -= Buffer.byteLength(items) + Buffer.byteLength(files);
+    if (remaining < 0 || ++rows > 8192) unavailable();
+    const values = JSON.parse(items);
+    const paths = JSON.parse(files);
+    if (!Array.isArray(values) || parseAttachments(items).length !== values.length ||
+        !Array.isArray(paths) || paths.some(item => typeof item !== 'string')) unavailable();
+    for (const link of groupAttachmentLinks(values)) collect(link);
+    for (const file of paths) collect(file);
+  }
   const queued = db.prepare('SELECT CASE WHEN length(CAST(payload AS BLOB)) <= 8388608 THEN payload END FROM agent_input_queue_snapshots').pluck();
   for (const payload of queued.iterate()) {
     collect(payload);
@@ -240,12 +265,13 @@ export function createAttachmentCleanup(ports: Ports) {
         verifySingleOwner(profile, file);
       };
       check();
-      const links = [...snapshot.urls, ...snapshot.stagedPaths, ...getHostProtectedDraftMediaUrlsSync(client.userId)];
+      const links = [...snapshot.urls, ...snapshot.stagedPaths, ...snapshot.groupLinks,
+        ...getHostProtectedDraftMediaUrlsSync(client.userId)];
       client.client.withMemberDatabase!(db => {
         if (fs.realpathSync.native(db.name) !== file || db.inTransaction) unavailable();
         db.transaction(() => {
           check();
-          const referenced = references(db, links);
+          const referenced = references(db, links, ownerScopedPath(profile, client.userId), client.userId);
           if (channel !== 'chat-attachment:cleanup') {
             cleanupImages(profile, db, value, channel === 'image-cache:cleanup-session', referenced, check);
             return;

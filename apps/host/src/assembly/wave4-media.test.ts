@@ -1,3 +1,7 @@
+import { EventEmitter } from 'node:events';
+import { createBotGroupAttachmentStoreCore } from '../../../desktop/src/main/maker-ipc/botGroupAttachmentsCore.js';
+import { createBotGroupOutboxStorage } from '../../../desktop/src/main/maker-ipc/botGroupOutboxCore.js';
+import { chatSendJournal } from '../../../desktop/src/main/maker-ipc/chatSendJournal.js';
 import { ownerDatabasePath } from '../profile-path.mjs';
 import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
 import { createImageCacheStore } from '../../../desktop/src/main/imageCacheStore.js';
@@ -237,7 +241,7 @@ async function fixture(context: TestContext) {
     };
   }
   const hold = () => { state.held = true; ++state.generation; };
-  return { image, raw, state, open, observe, hold, profile, owner, eventHub, release: occupancy.release,
+  return { image, raw, database, state, open, observe, hold, profile, owner, eventHub, release: occupancy.release,
     switchOwner, transport, owners, settings: path.join(profile, 'companion-wallpapers.json') };
 }
 
@@ -749,6 +753,8 @@ async function cleanupFixture(t: TestContext) {
   const saveQueue = (records: unknown[] = []) => fs.writeFile(queue, JSON.stringify({ version: 1, nextSeq: 2, records }));
   await saveQueue();
   f.raw.exec("CREATE TABLE messages(content TEXT, agent_meta TEXT); CREATE TABLE sessions(id TEXT PRIMARY KEY); INSERT INTO sessions VALUES ('session')");
+  f.raw.exec("CREATE TABLE bot_group_messages(attachments_json TEXT NOT NULL, files_json TEXT NOT NULL DEFAULT '[]');" +
+    'CREATE TABLE bot_group_plans(attachments_json TEXT NOT NULL)');
   assert.equal((await f.a.send([])).status, 200);
   const image = async (lifecycle: 'draft' | 'committed' = 'draft') => {
     const item = await store.writeBuffer({ ...pasted, lifecycle });
@@ -1001,4 +1007,196 @@ test('attachment cleanup refuses malformed queue entries and keeps sessions with
   f.raw.prepare('INSERT INTO messages VALUES (?,NULL)').run(encodeURIComponent(item.url));
   assert.equal((await f.a.invoke(discardFiles, [item.url])).status, 200);
   assert.deepEqual(await fs.readFile(item.file), png);
+});
+
+async function groupFixture(t: TestContext, retain = async () => async () => {}) {
+  const f = await cleanupFixture(t);
+  const file = await f.staged();
+  const owner = { dataOwnerId: f.owner.dataOwnerId!, generation: f.owner.ownerGeneration };
+  const ownerDir = ownerScopedPath(f.profile, owner.dataOwnerId);
+  const root = path.join(ownerDir, 'bot-group-outbox');
+  const attachment = { id: 'local', name: 'sample.cmd', category: 'file', path: file, mimeType: 'application/octet-stream' };
+  const store = createBotGroupAttachmentStoreCore({
+    db: () => f.database, blobStore: hostBlobStore, ownerRoot: () => ownerDir,
+  });
+  const prepare = () => store.prepare({ groupId: 'g', attachments: [attachment] });
+  const sender = Object.assign(new EventEmitter(), { isDestroyed: () => false });
+  const createStorage = () => createBotGroupOutboxStorage({
+    currentOwner: () => owner, boundaryPending: () => false, ownerRoot: () => root,
+    retain, release() {}, legacyPolicy: 'preserve',
+  });
+  const storage = createStorage();
+  const command = (args: object) => storage.command(sender, { owner, ...args });
+  const entry = {
+    input: { groupId: 'g', clientId: 'c', text: 'test', mentions: { all: false, botIds: [] } },
+    createdAt: 1, draft: 'test', signature: 'signature', attachmentScope: 'g', after: 0,
+    tracked: [], attachments: [], status: 'sending', files: [attachment],
+  };
+  const enqueue = (files: unknown[] = entry.files) =>
+    command({ action: 'enqueue', entry: { ...entry, files }, enqueueOperationId: 'one' });
+  const clean = () => f.a.invoke(discardStage, [file]);
+  const kept = async () => {
+    const response = await clean();
+    assert.equal(response.status, 200, JSON.stringify(response.body));
+    assert.equal(await fs.readFile(file, 'utf8'), 'synthetic');
+  };
+  const removed = async () => {
+    const response = await clean();
+    assert.equal(response.status, 200, JSON.stringify(response.body));
+    assert.equal(syncFs.existsSync(file), false);
+  };
+  return { ...f, file, attachment, prepare, ownerDir, outboxDir: root, sender, createStorage, enqueue, command, clean, kept, removed };
+}
+
+for (const table of ['bot_group_messages', 'bot_group_plans']) {
+  test('attachment cleanup preserves group reference in ' + table, async t => {
+    const f = await groupFixture(t);
+    const result = await f.prepare();
+    assert.ok(result.ok);
+    assert.equal(result.attachments[0].path, f.file);
+    f.raw.prepare('INSERT INTO ' + table + '(attachments_json) VALUES (?)').run(JSON.stringify(result.attachments));
+    result.commit();
+    await f.kept();
+    f.raw.exec('DELETE FROM ' + table);
+    await f.removed();
+  });
+}
+
+test('attachment cleanup preserves group reference in the sending outbox', async t => {
+  const f = await groupFixture(t);
+  assert.equal((await f.enqueue()).accepted, true);
+  const [name] = await fs.readdir(f.outboxDir);
+  const row = JSON.parse(await fs.readFile(path.join(f.outboxDir, name), 'utf8'));
+  assert.equal(row.files[0].path, f.file);
+  assert.equal(row.status, 'sending');
+  await f.kept();
+  await f.command({ action: 'remove', groupId: 'g', clientId: 'c', entryRevision: row.entryRevision });
+  await f.removed();
+});
+
+test('attachment cleanup keeps a group preparation until discarded without publishing it', async t => {
+  const f = await groupFixture(t);
+  const result = await f.prepare();
+  assert.ok(result.ok);
+  try { await f.kept(); } finally { await result.discard(); }
+  await f.removed();
+});
+
+test('attachment cleanup protects an enqueue awaiting retention before its first file publication', async t => {
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const f = await groupFixture(t, async () => {
+    entered.resolve();
+    await resume.promise;
+    return async () => {};
+  });
+  const pending = f.enqueue();
+  try {
+    await Promise.race([entered.promise, pending.then(() => assert.fail('enqueue did not retain'))]);
+    assert.equal(syncFs.existsSync(f.outboxDir), false);
+    await f.kept();
+  } finally {
+    resume.resolve();
+    await pending;
+  }
+  await f.kept();
+});
+
+test('attachment cleanup protects prepared-only media through failure, restart and retry', async t => {
+  const f = await groupFixture(t);
+  await f.enqueue([]);
+  const id = { groupId: 'g', clientId: 'c' };
+  const { execution } = await f.command({ action: 'claim', ...id });
+  assert.ok(execution);
+  await f.command({ action: 'prepared', execution, prepared: [f.attachment], attachments: [] });
+  await f.kept();
+  await f.command({ action: 'fail', execution, errorKey: 'network', retryable: true });
+  await f.kept();
+  const restarted = f.createStorage();
+  const owner = execution.owner;
+  const snapshot = await restarted.command(f.sender, { owner, action: 'snapshot' });
+  const row = snapshot.entries[0];
+  assert.equal(row.status, 'failed');
+  assert.deepEqual(row.prepared, [f.attachment]);
+  const retry = await restarted.command(f.sender, { owner, action: 'retry', ...id, entryRevision: row.entryRevision });
+  assert.equal(retry.entry?.status, 'sending');
+  await f.kept();
+});
+
+test('attachment cleanup keeps a recoverable group backup and refuses a corrupt or replaced inventory', async t => {
+  const f = await groupFixture(t);
+  await f.enqueue([]);
+  const [name] = await fs.readdir(f.outboxDir);
+  const file = path.join(f.outboxDir, name);
+  const row = JSON.parse(await fs.readFile(file, 'utf8'));
+  const backup = file + '.bak';
+  const body = JSON.stringify({ ...row, prepared: [f.attachment] });
+  await fs.writeFile(backup, body);
+  await f.kept();
+  await fs.writeFile(backup, '{');
+  assert.notEqual((await f.clean()).status, 200);
+  assert.equal(await fs.readFile(backup, 'utf8'), '{');
+  await fs.unlink(backup);
+  f.raw.function('publish_backup', () => {
+    syncFs.writeFileSync(backup, body);
+    return '[]';
+  });
+  f.raw.exec("DROP TABLE bot_group_plans; CREATE VIEW bot_group_plans AS SELECT publish_backup() AS attachments_json");
+  assert.notEqual((await f.clean()).status, 200);
+  assert.equal(await fs.readFile(backup, 'utf8'), body);
+  assert.equal(await fs.readFile(f.file, 'utf8'), 'synthetic');
+});
+
+test('attachment cleanup protects send journal intent until a durable receipt supersedes it', async t => {
+  const f = await groupFixture(t);
+  const journal = chatSendJournal('synthetic', () => true);
+  journal.save('key', 'signature', { attachments: [f.attachment] }, 'g');
+  assert.ok(syncFs.existsSync(path.join(f.ownerDir, 'chat-send-journal')));
+  await f.kept();
+  journal.confirm('key', 'signature', 'message');
+  const mark = Symbol.for('cindy.testSlowFs');
+  const delay = Reflect.get(globalThis, mark);
+  const unlink = syncFs.unlinkSync;
+  const elapsed: number[] = [];
+  if (delay) t.mock.method(syncFs, 'unlinkSync', (target: syncFs.PathLike) => {
+    const start = performance.now();
+    unlink(target);
+    if (path.basename(String(target)) === path.basename(f.file)) elapsed.push(performance.now() - start);
+  });
+  await f.removed();
+  if (process.env.CINDY_TEST_SLOW_FS === '1') {
+    assert.ok(delay && Reflect.has(unlink, mark) && elapsed.length === 1 && elapsed[0] > 0);
+    t.diagnostic('discard seed=' + delay.seed + ' pid=' + process.pid + ' ms=' + elapsed[0].toFixed(3));
+  }
+});
+
+test('attachment cleanup protects legacy group files and refuses incomplete group SQL', async t => {
+  const f = await groupFixture(t);
+  f.raw.prepare("INSERT INTO bot_group_messages VALUES ('[]',?)").run(JSON.stringify([f.file]));
+  await f.kept();
+  f.raw.exec("DELETE FROM bot_group_messages; INSERT INTO bot_group_plans VALUES ('[null]')");
+  assert.notEqual((await f.clean()).status, 200);
+  f.raw.exec('DROP TABLE bot_group_plans');
+  assert.notEqual((await f.clean()).status, 200);
+  assert.equal(await fs.readFile(f.file, 'utf8'), 'synthetic');
+});
+
+test('attachment cleanup keeps references still present in a live storage snapshot after file replacement', async t => {
+  const f = await groupFixture(t);
+  await f.enqueue();
+  const [name] = await fs.readdir(f.outboxDir);
+  await fs.writeFile(path.join(f.outboxDir, name), 'null');
+  await f.kept();
+  assert.deepEqual((await f.command({ action: 'snapshot' })).entries[0].files, [f.attachment]);
+});
+
+test('attachment cleanup keeps only the files still referenced by the other window after outbox removal', async t => {
+  const f = await groupFixture(t);
+  const b = await f.open();
+  assert.equal((await b.send([f.file])).status, 200);
+  await f.enqueue();
+  await f.command({ action: 'remove', groupId: 'g', clientId: 'c', entryRevision: 1 });
+  await f.kept();
+  assert.equal((await b.send([])).status, 200);
+  await f.removed();
 });
