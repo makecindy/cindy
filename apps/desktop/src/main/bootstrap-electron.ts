@@ -37,6 +37,15 @@ import { registerHostGhostMirrors, selectHostGhostMirrors, type HostGhostMirrors
 import { applyMacWindowBackdrop, setMacSidebarWidth } from './macosDesktopBlur';
 import { createPersonalBuildMonitor, createPersonalRendererProbe, personalMonitorEnvironment } from './personalBuildMonitor.js';
 import { handoffFolders, bindPluginUsageForegroundInput, setPrPublishFallbackGoalActiveProvider, updatePersonalLocalPlugins } from './cindy-brain/index.js';
+import { getActiveGhostPanelGuestRegistry } from './cindy-brain/ghostPanelGuestRegistry.js';
+import { resolveGhostMediaHandoverTarget } from './cindy-brain/ghostMediaHandoverTargetTracker.js';
+import { getGhostHandoffStore } from './cindy-brain/handoffStore.desktop.js';
+import {
+  createHostHandoffClient,
+  createHostPanelSlotClient,
+  invokeHostOpenRetirement,
+  invokeHostResolvePanelMedia,
+} from './cindy-brain/hostPluginPanelsClientCore.js';
 import { observeDesktopStartupResult } from './devStartupStatus.js';
 import { getClaudeSessionBackgroundActivity } from './maker-host/claude-session-background-activity';
 import { registerRuntimeSettingsSection } from './app-settings/runtime.js';
@@ -2035,6 +2044,23 @@ function installHostClientMode(): boolean {
       if (isTrustedAppRendererWindow(win)) win.webContents.send('host-client:orca-members-changed', leads, owner);
     }
   });
+  const readPluginPanelOwner = () =>
+    isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending ? null : projectWindowOwnerStamp();
+  const hostPanelSlots = createHostPanelSlotClient({
+    registry: getActiveGhostPanelGuestRegistry,
+    readOwner: readPluginPanelOwner,
+  });
+  const hostHandoffs = createHostHandoffClient({
+    readOwner: readPluginPanelOwner,
+    store: getGhostHandoffStore,
+    openPath: dir => shell.openPath(dir),
+  });
+  const selectMainShellWindow = () => {
+    const windows = BrowserWindow.getAllWindows().filter(
+      win => !win.isDestroyed() && isMainShellWindowUrl(win.webContents.getURL()),
+    );
+    return windows.find(win => win.isFocused()) ?? windows[0] ?? null;
+  };
   const routed = registerHostIpcProxies({
     ipcMain,
     observeEvent: (channel, event, [sessionId]) => {
@@ -2090,10 +2116,40 @@ function installHostClientMode(): boolean {
           ? pick.root : undefined;
         return deliverOrcaMemberRead(readMemberOwner, document.signal, () => ipcProxy.invoke(entry, args, { ...document, pickedProject }));
       }
+      if (entry.channel === 'ghosts:handoff-list') {
+        return hostHandoffs.list(document, args, wireArgs => ipcProxy.invoke(entry, wireArgs, document));
+      }
       if (entry.channel === 'ghosts:handoff-folder') {
-        if (!isGhostInstanceId(args[0])) throwIpcError('INVALID_PARAMS', '非法插件 id');
-        return handoffFolders.folder(event.sender, args[0], args[1], args[2] === true,
-          (key, identity) => ipcProxy.invoke(entry, [args[0], key, identity], document));
+        return hostHandoffs.folder(
+          document,
+          args,
+          (id, key, identity) => ipcProxy.invoke(entry, [id, key, identity], document),
+          () => {
+            if (!isGhostInstanceId(args[0])) throwIpcError('INVALID_PARAMS', '非法插件 id');
+            return handoffFolders.folder(event.sender, args[0], args[1], args[2] === true,
+              (key, identity) => ipcProxy.invoke(entry, [args[0], key, identity], document));
+          },
+        );
+      }
+      if (entry.channel === 'ghosts:acquire-panel-slot') {
+        return hostPanelSlots.acquire(event.sender, document, args, wireArgs => ipcProxy.invoke(entry, wireArgs, document));
+      }
+      if (entry.channel === 'ghosts:release-panel-slot') {
+        return hostPanelSlots.release(event.sender, document, args, wireArgs => ipcProxy.invoke(entry, wireArgs, document));
+      }
+      if (entry.channel === 'ghosts:resolve-panel-media') {
+        return invokeHostResolvePanelMedia(document, args, {
+          readOwner: readPluginPanelOwner,
+          resolveHandoverTarget: resolveGhostMediaHandoverTarget,
+          invoke: wireArgs => ipcProxy.invoke(entry, wireArgs, document),
+        });
+      }
+      if (entry.channel === 'ghosts:open-retirement') {
+        return invokeHostOpenRetirement(document, args, {
+          readOwner: readPluginPanelOwner,
+          selectMainWindow: selectMainShellWindow,
+          invoke: id => ipcProxy.invoke(entry, [id], document),
+        });
       }
       if (entry.channel === SET_PINNED_CARD_SUMMARIES_CHANNEL) {
         pinnedCardMode.remember(args[0]);
@@ -4936,7 +4992,7 @@ function ensureWindowsTray(): boolean {
     tray.setToolTip(BRAND_NAME);
     const quotaTray = tray;
     tray.on('mouse-enter', (_event, position) => windowsQuotaPanel?.hover(quotaTray.getBounds(), position));
-    tray.on('mouse-leave', () => windowsQuotaPanel?.cancelPendingHover());
+    tray.on('mouse-leave', () => windowsQuotaPanel?.leaveTray());
     windowsQuotaPanel = new WindowsQuotaPanel(() => mainWindowRef, () => {
       const win = mainWindowRef;
       if (win && !win.isDestroyed()) dispatchApplicationMenuCommand(win, resolveNewMakerMenuCommand(false));
@@ -5846,7 +5902,7 @@ const createWindow = () => {
       resourceUsageWindowController.setLocale(
         currentApplicationMenuLocale ?? getInitialApplicationLocale(),
       );
-      windowsQuotaPanel?.prewarm();
+      windowsQuotaPanel?.start();
       if (hostDelegation()?.instanceId) prewarmSshPassphraseWindow(mainWindow);
       linuxQuotaPanelLifecycle.markMainWindowPrewarmReady();
       remoteDesktopViewerWindows.setLocale(

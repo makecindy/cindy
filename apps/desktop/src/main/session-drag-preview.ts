@@ -58,11 +58,12 @@ function createSessionDragPreviewWindow(label: string, palette: SessionDragPrevi
       )}`,
     )
     .catch((error: unknown) => {
-      if (preview.isDestroyed()) return resolveReady();
+      resolveReady();
+      const code = error instanceof Error && 'code' in error ? error.code : undefined;
+      if (preview.isDestroyed() && (code === 'ERR_FAILED' || code === 'ERR_ABORTED')) return;
       log.warn('session drag preview failed to load', {
         errorName: error instanceof Error ? error.name : typeof error,
       });
-      resolveReady();
     });
 
   return {

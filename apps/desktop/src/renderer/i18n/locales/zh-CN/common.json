@@ -21867,6 +21867,8 @@
       "cleanBatch": "清理本批",
       "retryScanLater": "本批检查暂未推进，稍后重试。",
       "measurementProgress": "本批已统计 {{measured}}/{{total}}",
+      "measuring": "统计中",
+      "measuringTip": "正在统计当前 worktree 空间",
       "notCounted": "未统计",
       "notMeasured": "未估算",
       "lastMeasured": "上次估算时间 {{time}}",
