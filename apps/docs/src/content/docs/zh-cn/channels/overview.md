@@ -13,8 +13,11 @@ sources:
   - "apps/desktop/src/main/im/shared/turnRunner.ts"
   - "apps/desktop/src/main/im/wechat/taskStore.ts"
   - "apps/desktop/src/main/localDb/worker/opHandlers/wechatTx.ts"
-verified: 2026-12-12
-verifiedRevision: 8c782f90e6bb6a6e94931fae46e0f995022fcec7
+  - "apps/desktop/src/main/hook-control/outbound.ts"
+  - "apps/desktop/src/main/mcp-integrations/imOutboundAdapters.ts"
+  - "packages/lizi-im/src/telegram/index.ts"
+verified: 2026-12-17
+verifiedRevision: 50b6f4c3becea4a4747593f637c2879fe0544ad2
 ---
 
 在桌面打开 **设置 → IM 机器人**，选择自己的聊天平台。可选方式随账号、版本和服务配置而变化。
@@ -32,6 +35,12 @@ verifiedRevision: 8c782f90e6bb6a6e94931fae46e0f995022fcec7
 ## 给自建飞书 / Lark 机器人开通卡片
 
 在设置的连接卡或伙伴的渠道页展开「权限配置指南」，复制权限 JSON。打开「权限管理」，选择「批量导入/导出权限」→「导入」，粘贴 JSON 并申请所需权限。读群历史需单独申请。要使用卡片按钮，打开「配置卡片回调」，选择长连接并添加 `card.action.trigger`。按后台提示在「管理版本」发布新版本。
+
+## 怎么让 Telegram 机器人发视频？
+
+告诉 Cindy「把最终的 MP4 直接发到这里」。使用官方机器人时，每个视频最多 20 MiB，一次回复最多带 8 个附件，合计最多 30 MiB。看到「附件发送不完整」时，可以请 Cindy 压缩超限的视频，或把多条成片分批发送。
+
+使用个人机器人时，MP4 默认按视频发送。需要保留原文件时，可以说「把 MP4 作为文件发送」。
 
 ## Telegram 群里提示引擎无法确认权限怎么办？
 

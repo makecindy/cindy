@@ -13,8 +13,11 @@ sources:
   - "apps/desktop/src/main/im/shared/turnRunner.ts"
   - "apps/desktop/src/main/im/wechat/taskStore.ts"
   - "apps/desktop/src/main/localDb/worker/opHandlers/wechatTx.ts"
-verified: 2026-12-12
-verifiedRevision: 8c782f90e6bb6a6e94931fae46e0f995022fcec7
+  - "apps/desktop/src/main/hook-control/outbound.ts"
+  - "apps/desktop/src/main/mcp-integrations/imOutboundAdapters.ts"
+  - "packages/lizi-im/src/telegram/index.ts"
+verified: 2026-12-17
+verifiedRevision: 50b6f4c3becea4a4747593f637c2879fe0544ad2
 ---
 
 Open the desktop IM bot settings and select your platform. Available connection methods depend on the account, edition and service configuration.
@@ -32,6 +35,12 @@ Save the connection, then send the bot a direct message such as “Reply: connec
 ## Enable cards for a custom Feishu or Lark bot
 
 Open **Manage permissions** and expand the **Permission setup guide** on the connection card in Settings or the companion’s Channels page. Copy the recommended JSON, paste it under Batch import/export scopes → Import, and apply for the scopes you need. Request group message history separately if you use it. For card buttons, open **Configure card callbacks**, select a persistent connection, and add `card.action.trigger`. Follow the console instructions under **Manage versions** to publish a new version.
+
+## How can I get a video in Telegram?
+
+Ask Cindy to “send the final MP4 here.” With the official bot, each video can be up to 20 MiB. A reply can include up to eight attachments totaling 30 MiB. If delivery is incomplete, ask Cindy to compress oversized clips or send them in smaller batches.
+
+The personal bot sends MP4s as videos by default. To get the original file, ask Cindy to “send the MP4 as a document.”
 
 ## What if an engine cannot confirm permissions in a Telegram group?
 
