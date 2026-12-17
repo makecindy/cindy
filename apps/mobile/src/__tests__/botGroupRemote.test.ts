@@ -218,6 +218,27 @@ describe('parseBotGroupChatData', () => {
     expect(parseBotGroupChatData(chatData({ serverBacked: true }))!.members[0]!.actorKind).toBeUndefined();
   });
 
+  it('preserves validated companion guest access and ignores omitted, malformed or non-bot values', () => {
+    const members = [
+      { botId: 'own-none', actorId: 'own-none', actorKind: 'bot', isOwned: true, name: 'Luna', guestAccess: 'none' },
+      { botId: 'own-chat', actorId: 'own-chat', actorKind: 'bot', isOwned: true, name: 'Orbit', guestAccess: 'chat' },
+      { botId: 'other-tools', actorId: 'other-tools', actorKind: 'bot', isOwned: false, ownerName: 'Lin', name: 'Pebble', guestAccess: 'tools' },
+      { botId: 'missing', actorId: 'missing', actorKind: 'bot', name: 'Legacy' },
+      { botId: 'future', actorId: 'future', actorKind: 'bot', name: 'Future', guestAccess: 'admin' },
+      { botId: 'upper', actorId: 'upper', actorKind: 'bot', name: 'Upper', guestAccess: 'TOOLS' },
+      { botId: 'bool', actorId: 'bool', actorKind: 'bot', name: 'Bool', guestAccess: true },
+      { botId: 'num', actorId: 'num', actorKind: 'bot', name: 'Num', guestAccess: 1 },
+      { botId: 'null', actorId: 'null', actorKind: 'bot', name: 'Null', guestAccess: null },
+      { botId: 'human', actorId: 'human', actorKind: 'human', isOwned: false, name: 'Human', guestAccess: 'tools' },
+    ];
+    const parsed = parseBotGroupChatData(chatData({ serverBacked: true, members }))!;
+    expect(parsed.members.map(member => member.botId)).toEqual(members.map(member => member.botId));
+    expect(parsed.members.slice(0, 3).map(member => member.guestAccess)).toEqual(['none', 'chat', 'tools']);
+    expect(parsed.members.slice(3).every(member => !('guestAccess' in member))).toBe(true);
+    const legacy = parseBotGroupChatData(chatData())!;
+    expect(legacy.members.every(member => !('guestAccess' in member))).toBe(true);
+  });
+
   it('keeps a validated 引用回复 and the tombstone it degrades to', () => {
     const quote = { messageId: '11111111-1111-4111-8111-111111111111', authorName: '咪咪', authorKind: 'bot',
       excerpt: '好的，我看看', attachmentCount: 0, attachmentName: null, sequence: 2 };
