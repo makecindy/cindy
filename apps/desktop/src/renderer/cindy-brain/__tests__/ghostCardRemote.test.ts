@@ -289,7 +289,12 @@ describe('remote plugin cards', () => {
     expect(sidebar.open).toHaveBeenCalledExactlyOnceWith('task-a', url, expect.any(Object));
   });
 
-  it.each(['hidden', 'unmounted'] as const)('uses a fresh interaction on the first card action after being %s past expiry', async (inactive) => {
+  it.each([
+    { inactive: 'hidden', relayActive: false },
+    { inactive: 'unmounted', relayActive: false },
+    { inactive: 'hidden', relayActive: true },
+    { inactive: 'unmounted', relayActive: true },
+  ])('opens a fresh interaction after being $inactive, with relay active: $relayActive', async ({ inactive, relayActive }) => {
     vi.useFakeTimers();
     sidebar.open.mockClear();
     setDataOwnerGeneration('preview-owner', 3);
@@ -330,13 +335,20 @@ describe('remote plugin cards', () => {
 
     if (inactive === 'unmounted') release();
     else setWindowHidden(true);
-    await vi.advanceTimersByTimeAsync(130_000);
+    await vi.advanceTimersByTimeAsync(95_000);
+    const fetchPreview = () => api.deviceLink.invoke('host', REMOTE_RESOURCE_INVOKE_CHANNEL, [
+      { actionId: 'preview:fetch', input: { pageId: 'page-1' } },
+    ]);
+    if (relayActive) await expect(fetchPreview()).resolves.toBeDefined();
+    await vi.advanceTimersByTimeAsync(35_000);
     if (inactive === 'unmounted') retainRemoteCardSession('host', 'session');
     else setWindowHidden(false);
     expect(await dispatchGhostCardAction('preview-card', 'refresh_status')).toEqual({ ok: true });
     await vi.advanceTimersByTimeAsync(2_000);
     expect(cardActionPages).toEqual(['page-1', 'page-2']);
     expect(openRemotePreview).toHaveBeenCalledTimes(1);
+    if (relayActive) await expect(fetchPreview()).resolves.toBeDefined();
+    else await expect(fetchPreview()).rejects.toThrow('Expired interaction page');
   });
 
   it('acknowledges a public HTTPS preview and surfaces a failed HTTPS loopback relay without opening it locally', async () => {

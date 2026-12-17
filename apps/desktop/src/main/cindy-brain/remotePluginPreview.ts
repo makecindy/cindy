@@ -242,9 +242,10 @@ async function startRemotePluginPreview(
   assertOwnerAndTarget();
   const now = deps.now ?? Date.now;
   const remote = new URL(target.url);
-  const escapedOrigin = remote.origin.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const explicitDefaultPort = remote.port ? '' : remote.protocol === 'https:' ? '(?::443)?' : '(?::80)?';
-  const remoteAuthority = new RegExp(escapedOrigin + explicitDefaultPort + '(?=$|[/?#\\s"\'<>\\x60)])', 'gi');
+  const escapedHost = remote.hostname.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const remoteAuthority = new RegExp(
+    '(?<![\\w.+:/-])(?:[a-z][a-z0-9+.-]*:)?//' + escapedHost + '(?::[0-9]+)?(?=$|[/?#\\s"\'<>\\x60)])', 'gi',
+  );
   const token = randomBytes(24).toString('hex');
   const cookieName = `cindy_plugin_preview_${token.slice(0, 16)}`;
   const limit = createLimiter(MAX_CONCURRENT_READS);
@@ -335,7 +336,9 @@ async function startRemotePluginPreview(
             const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
             const decodedType = new MIMEType(mime);
             decodedType.params.set('charset', 'utf-8');
-            body = Buffer.from(text.replace(remoteAuthority, origin), 'utf8');
+            const rewritten = text.replace(remoteAuthority, (authority) =>
+              URL.parse(authority, remote)?.origin === remote.origin ? origin : authority);
+            body = Buffer.from(rewritten, 'utf8');
             contentType = decodedType.toString();
           } catch {
           }

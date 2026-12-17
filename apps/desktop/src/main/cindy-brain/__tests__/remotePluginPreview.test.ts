@@ -143,14 +143,22 @@ describe('remote plugin preview relay', () => {
     const links = [
       `${remote}:${port}/app.js`,
       `${remote}/app.js`,
+    ];
+    const relativeLinks = [`//localhost:${port}/app.js`, '//localhost/app.js'];
+    const otherOrigins = [
       `${remote}:8080/app.js`,
       `${remote}.example.test/app.js`,
+      `${scheme === 'https' ? 'http' : 'https'}://localhost/app.js`,
+      '//localhost:8080/app.js',
+      'https://example.test/path//localhost/app.js',
     ];
     const url = `${remote}/game`;
-    const { deps } = makeDeps({ [url]: { mime: 'application/json', body: JSON.stringify(links) } });
+    const { deps } = makeDeps({
+      [url]: { mime: 'application/json', body: JSON.stringify([...links, ...relativeLinks, ...otherOrigins]) },
+    });
     const { origin, cookie } = await openWithCookie(deps, { ...target, url });
     expect(JSON.parse((await get(`${origin}/game`, { cookie })).body)).toEqual([
-      `${origin}/app.js`, `${origin}/app.js`, ...links.slice(2),
+      ...[...links, ...relativeLinks].map(() => `${origin}/app.js`), ...otherOrigins,
     ]);
   });
 
@@ -167,7 +175,7 @@ describe('remote plugin preview relay', () => {
 
   it('redirects to the entry, then serves chunked resources through preview:fetch with the local origin', async () => {
     const { deps, calls } = makeDeps({
-      [`${REMOTE}/_mv/wall.html?ui=en`]: { mime: 'text/html', body: `<p>游戏预览</p><iframe src="${REMOTE}/_m/index.html"></iframe>` },
+      [`${REMOTE}/_mv/wall.html?ui=en`]: { mime: 'text/html', body: `<p>游戏预览</p><iframe src="${REMOTE}/_m/index.html"></iframe><script src="//127.0.0.1:4310/_m/app.js"></script>` },
       [`${REMOTE}/_m/app.js`]: { mime: 'text/javascript', body: 'console.log(1)' },
     });
     const { origin, first, cookie } = await openWithCookie(deps);
@@ -175,7 +183,7 @@ describe('remote plugin preview relay', () => {
     expect(first.headers.location).toBe(`${origin}/_mv/wall.html?ui=en`);
     const entry = await get(`${origin}/_mv/wall.html?ui=en`, { cookie, 'sec-fetch-dest': 'document' });
     expect(entry.status).toBe(200);
-    expect(entry.body).toBe(`<p>游戏预览</p><iframe src="${origin}/_m/index.html"></iframe>`);
+    expect(entry.body).toBe(`<p>游戏预览</p><iframe src="${origin}/_m/index.html"></iframe><script src="${origin}/_m/app.js"></script>`);
     expect(entry.headers['content-type']).toBe('text/html;charset=utf-8');
     expect(entry.headers['content-security-policy']).toBe(REMOTE_PLUGIN_PREVIEW_CSP);
     expect(REMOTE_PLUGIN_PREVIEW_CSP).toContain("connect-src 'self'");

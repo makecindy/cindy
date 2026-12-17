@@ -68,7 +68,7 @@ interface Lease {
   usedAt: number;
   lastRemoteTouchAt: number;
   previewUntil?: number;
-  openedPreviews: Set<string>;
+  previewIntents: Map<string, 'relay' | 'handled'>;
   owner: ReturnType<typeof getDataOwnerGeneration>;
   isCurrent: () => boolean;
 }
@@ -93,7 +93,7 @@ async function invokePlugin<T>(deviceId: string, pluginId: string, actionId: str
 function dropLease(key: string, lease?: Lease): void {
   leases.delete(key);
   stopPolling(key);
-  if (lease && isDataOwnerGenerationCurrent(lease.owner))
+  if (lease && isDataOwnerGenerationCurrent(lease.owner) && ![...lease.previewIntents.values()].includes('relay'))
     void invokePlugin(lease.deviceId, lease.pluginId, 'close', { pageId: lease.pageId }).catch(() => {});
 }
 
@@ -120,7 +120,7 @@ async function acquireLease(key: string, remote: GhostRemoteCardSource, pluginId
     if (typeof result?.pageId !== 'string') throw new Error('PLUGIN_PAGE_UNAVAILABLE');
     return {
       deviceId, pluginId, sessionId, pageId: result.pageId, usedAt: Date.now(), lastRemoteTouchAt: requestedAt,
-      openedPreviews: new Set<string>(), owner,
+      previewIntents: new Map<string, 'relay' | 'handled'>(), owner,
       isCurrent: () => leases.get(key) === opening && isDataOwnerGenerationCurrent(owner),
     };
   });
@@ -328,17 +328,14 @@ function startPolling(key: string, lease: Lease, callId: string): void {
     const intents = result?.intents;
     if (intents) {
       const pendingIds = new Set(intents.map((intent) => intent?.id));
-      for (const id of lease.openedPreviews) {
-        if (!pendingIds.has(id)) lease.openedPreviews.delete(id);
+      for (const id of lease.previewIntents.keys()) {
+        if (!pendingIds.has(id)) lease.previewIntents.delete(id);
       }
     }
     const preview = intents?.find((intent): intent is PreviewIntent =>
       intent?.kind === 'preview' && typeof intent.id === 'string' && typeof intent.url === 'string'
-      && !lease.openedPreviews.has(intent.id));
-    if (preview) {
-      lease.openedPreviews.add(preview.id);
-      void openRemoteCardPreview(lease, preview);
-    }
+      && !lease.previewIntents.has(intent.id));
+    if (preview) void openRemoteCardPreview(lease, preview);
     const now = Date.now();
     const confirm = result?.confirms?.find((item) => item.expiresAt > now && !poller.answered.has(item.id));
     const request = result?.modelPickers?.find((item) => item.expiresAt > now && !poller.answered.has(item.requestId));
@@ -383,6 +380,7 @@ async function openRemoteCardPreview(lease: Lease, intent: PreviewIntent): Promi
   };
   if (!isCardInteractionCurrent(lease)) return;
   const destination = classifyRemotePluginPreviewUrl(intent.url);
+  lease.previewIntents.set(intent.id, destination === 'loopback' ? 'relay' : 'handled');
   let url: string;
   if (destination === 'loopback') {
     try {
