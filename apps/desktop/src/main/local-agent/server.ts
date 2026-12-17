@@ -100,7 +100,9 @@ export interface LocalAgentServerDeps {
   instanceInfo?: Readonly<LocalAgentInstanceInfo>;
   scope(): string;
   models(): Promise<LocalAgentModel[]>;
-  approve(signal: AbortSignal, client: LocalAgentClientIdentity): Promise<boolean>;
+  approve(
+    signal: AbortSignal, client: LocalAgentClientIdentity, register: (current: () => boolean) => void,
+  ): Promise<boolean>;
   open(
     input: LocalAgentOpen,
     bridge: { url: string; token: string; emit(event: unknown): void },
@@ -235,23 +237,38 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
   let persistence = Promise.resolve();
   let preferenceChanges = Promise.resolve();
   let unsaved = false;
-  const persist = () => {
-    const value = JSON.stringify({ version: 2, grants, bindings });
+  type GrantChange = { grant: Grant; check(): void } & ({ kind: 'approve' } | { kind: 'preference'; enabled: boolean });
+  const persist = (change?: GrantChange) => {
     const write = async () => {
       if (legacyStore !== undefined) {
+        change?.check();
         try {
           await fs.writeFile(`${grantFile}.v1.bak`, legacyStore, { mode: 0o600, flag: 'wx' });
         } catch (error) {
           if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
         }
       }
-      atomicWriteFileSync(grantFile, value);
+      change?.check();
+      let rows = grants;
+      if (change?.kind === 'approve') rows = [...grants, change.grant];
+      if (change?.kind === 'preference') {
+        rows = grants.map(grant => grant === change.grant
+          ? { ...grant, createVisibleSessions: change.enabled || undefined }
+          : grant);
+      }
+      const value = JSON.stringify({ version: 2, grants: rows, bindings });
+      atomicWriteFileSync(grantFile, value, { beforeWrite: change?.check });
+      if (change?.kind === 'approve') grants.push(change.grant);
+      if (change?.kind === 'preference') {
+        if (change.enabled) change.grant.createVisibleSessions = true;
+        else delete change.grant.createVisibleSessions;
+      }
       legacyStore = undefined;
       unsaved = false;
     };
     const result = persistence.then(write, write);
     persistence = result.catch(() => {
-      unsaved = true;
+      if (!change) unsaved = true;
     });
     return result;
   };
@@ -631,7 +648,8 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
     if (pair.approval) return pair.approval;
     pair.consent = new AbortController();
     pair.approval = (async () => {
-      const approved = await deps.approve(pair.consent!.signal, pair.client);
+      let acceptedBy: (() => boolean) | undefined;
+      const approved = await deps.approve(pair.consent!.signal, pair.client, current => { acceptedBy = current; });
       if (
         closing ||
         pairs.get(pair.id) !== pair ||
@@ -649,19 +667,18 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
           hash: hash(secret),
           scope: pair.scope,
         };
-        if (grants.length >= 32)
-          throw new LocalAgentError('GRANT_LIMIT', '本机应用授权已满，请先撤销不用的连接。');
-        grants.push(grant);
-        try {
+        const check = () => {
+          if (closing || pair.consent?.signal.aborted || pairs.get(pair.id) !== pair ||
+              pair.expires < Date.now() || pair.scope !== deps.scope() || !acceptedBy?.())
+            throw new LocalAgentError('PAIR_EXPIRED', '连接申请已过期或当前账号已更改。');
+          if (grants.length >= 32)
+            throw new LocalAgentError('GRANT_LIMIT', '本机应用授权已满，请先撤销不用的连接。');
+        };
+        await persist({ kind: 'approve', grant, check });
+        if (pairs.get(pair.id) !== pair || pair.scope !== deps.scope()) {
+          grants = grants.filter(g => g !== grant);
           await persist();
-          if (pairs.get(pair.id) !== pair || pair.scope !== deps.scope()) {
-            grants = grants.filter((g) => g !== grant);
-            await persist();
-            throw new LocalAgentError('PAIR_EXPIRED', '连接申请已取消。');
-          }
-        } catch (error) {
-          grants = grants.filter((g) => g !== grant);
-          throw error;
+          throw new LocalAgentError('PAIR_EXPIRED', '连接申请已取消。');
         }
         pair.secret = secret;
         pair.grant = grant;
@@ -947,22 +964,16 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
           clientId: g.client.id,
           ...(g.createVisibleSessions === true ? { createVisibleSessions: true } : {}),
         })),
-    setCreateVisibleSessions(connectionId: string, enabled: boolean) {
+    setCreateVisibleSessions(connectionId: string, enabled: boolean, assertCaller?: () => void) {
+      const grant = grants.find(g => g.id === connectionId && g.scope === deps.scope());
       const operation = preferenceChanges.then(async () => {
-        const grant = grants.find((g) => g.id === connectionId && g.scope === deps.scope());
-        if (!grant || closing) return false;
-        const previous = grant.createVisibleSessions;
-        if (enabled) grant.createVisibleSessions = true;
-        else delete grant.createVisibleSessions;
-        try {
-          await persist();
-        } catch (error) {
-          if (grant.createVisibleSessions === (enabled ? true : undefined)) {
-            if (previous === undefined) delete grant.createVisibleSessions;
-            else grant.createVisibleSessions = previous;
-          }
-          throw error;
-        }
+        if (!grant || !grants.includes(grant) || grant.scope !== deps.scope() || closing) return false;
+        const check = () => {
+          assertCaller?.();
+          assertGrant(grant);
+        };
+        check();
+        await persist({ kind: 'preference', grant, enabled, check });
         deps.changed?.();
         return grants.includes(grant) && grant.scope === deps.scope() && !closing;
       });

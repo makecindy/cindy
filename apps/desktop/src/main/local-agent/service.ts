@@ -1,5 +1,5 @@
 import { app, BrowserWindow } from 'electron';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import type { Maker } from '@cindy/maker-core';
@@ -7,6 +7,7 @@ import {
   activeOwnerScopeKey,
   getActiveAppSession,
   isAppSessionBoundaryPending,
+  onAppSessionInvalidated,
   ownerScopedUserDataPath,
 } from '../appSessionState.js';
 import { getDesktopProviderService } from '../maker-host/createDesktopProviderService.js';
@@ -31,7 +32,7 @@ import { localAgentMessage } from './messages.js';
 import { createLocalAgentGroupRouteResolver } from './groupRoute.js';
 import { listProviderGroups } from '../provider-group/store.js';
 
-import { createLocalAgentSettingsCore } from './settingsCore.js';
+import { createInstalledLocalAgentSettings, type LocalAgentInstallation } from './settingsCore.js';
 import { confirmLocalAgent, cancelLocalAgentConfirmations } from './confirmation.js';
 
 const log = createLogger('local-agent');
@@ -52,6 +53,13 @@ let retryTimer: ReturnType<typeof setTimeout> | undefined;
 let retryAttempt = 0;
 let leaseAbort: AbortController | undefined;
 let installEpoch = 0;
+let serviceInstance = randomUUID();
+let installation: LocalAgentInstallation | undefined;
+export function localAgentServiceStamp() {
+  return { serviceGeneration: installEpoch, serviceInstance };
+}
+let boundaryRevision = 0;
+onAppSessionInvalidated(() => { boundaryRevision++; });
 let reportedFailureCode: string | undefined;
 
 function instanceInfo(): LocalAgentInstanceInfo {
@@ -155,6 +163,7 @@ async function startWithProfileLease(deps: LocalAgentServerDeps, signal?: AbortS
 export function installLocalAgentHost(maker: Maker): void {
   if (current) return;
   installEpoch += 1;
+  serviceInstance = randomUUID();
   cancelStartupRetry();
   retryAttempt = 0;
   reportedFailureCode = undefined;
@@ -170,9 +179,13 @@ function startLocalAgentHost(maker: Maker): void {
   const scope = createHash('sha256').update(`${session.mode}:${session.dataOwnerId}`).digest('hex');
   const liveOwner = activeOwnerScopeKey();
   const directory = ownerScopedUserDataPath('local-agent');
+  const lease = new AbortController();
+  serviceInstance = randomUUID();
+  const attempt = Object.freeze({ ...localAgentServiceStamp(), owner: liveOwner, signal: lease.signal });
+  installation = attempt;
   const scopeNow = () => {
     const now = getActiveAppSession();
-    return current === pending &&
+    return current === pending && installation === attempt && installEpoch === attempt.serviceGeneration && !lease.signal.aborted &&
       now.dataOwnerId &&
       !isAppSessionBoundaryPending() &&
       activeOwnerScopeKey() === liveOwner
@@ -180,7 +193,6 @@ function startLocalAgentHost(maker: Maker): void {
       : '';
   };
   startupFailure = undefined;
-  const lease = new AbortController();
   leaseAbort = lease;
   const pending: Promise<Awaited<ReturnType<typeof createLocalAgentServer>>> = teardown.then(() =>
     startWithProfileLease({
@@ -204,7 +216,9 @@ function startLocalAgentHost(maker: Maker): void {
         return [...localModels, ...remoteModels]
           .map((model, index) => ({ ...model, isDefault: index === 0 }));
       },
-      async approve(signal, client) {
+      async approve(signal, client, register) {
+        const revision = boundaryRevision;
+        if (signal.aborted || scopeNow() !== scope) return false;
         const approved = await confirmLocalAgent(
           {
             title: t('localAgent.connectTitle'),
@@ -215,9 +229,10 @@ function startLocalAgentHost(maker: Maker): void {
             confirmText: t('localAgent.allow'),
             cancelText: t('localAgent.cancel'),
           },
-          signal,
+          AbortSignal.any([signal, lease.signal]),
+          current => register?.(() => revision === boundaryRevision && scopeNow() === scope && current()),
         );
-        return approved && !signal.aborted && scopeNow() === scope;
+        return approved && revision === boundaryRevision && !signal.aborted && scopeNow() === scope;
       },
       open: async (input, bridge) => {
         const [{ getProviderGroupRemoteClient, getProviderGroupApplicationLoad, getProviderGroupRouter }, { getSelfDeviceId }] = await Promise.all([
@@ -269,6 +284,7 @@ function startLocalAgentHost(maker: Maker): void {
     const stillCurrent = current === pending;
     if (stillCurrent) {
       current = undefined;
+      installation = undefined;
       readyServer = undefined;
       startupFailure = error;
       notifySettings();
@@ -319,7 +335,11 @@ async function settingsOperation<T>(action: () => Promise<T>): Promise<T> {
   }
 }
 
-export const { localAgentConnections, revokeLocalAgentConnections, setLocalAgentCreateVisibleSessions } = createLocalAgentSettingsCore({
+export const {
+  localAgentConnections, revokeLocalAgentConnections, setLocalAgentCreateVisibleSessions,
+  capture: captureLocalAgentInstallation,
+} = createInstalledLocalAgentSettings({
+  installation: () => installation, revision: () => boundaryRevision,
   current: () => current, startupFailure: () => startupFailure, owner: activeOwnerScopeKey,
   boundaryPending: isAppSessionBoundaryPending, confirm: confirmLocalAgent, operation: settingsOperation, t,
 });
@@ -329,6 +349,8 @@ export async function disposeLocalAgentHost(): Promise<void> {
   cancelStartupRetry();
   retryAttempt = 0;
   reportedFailureCode = undefined;
+  installation = undefined;
+  serviceInstance = randomUUID();
   leaseAbort?.abort();
   leaseAbort = undefined;
   cancelLocalAgentConfirmations();
