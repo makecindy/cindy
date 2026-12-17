@@ -36,6 +36,12 @@ Save the connection, then send the bot a direct message such as “Reply: connec
 
 Open **Manage permissions** and expand the **Permission setup guide** on the connection card in Settings or the companion’s Channels page. Copy the recommended JSON, paste it under Batch import/export scopes → Import, and apply for the scopes you need. Request group message history separately if you use it. For card buttons, open **Configure card callbacks**, select a persistent connection, and add `card.action.trigger`. Follow the console instructions under **Manage versions** to publish a new version.
 
+## How do I send several attachments in Feishu, Slack, or Discord?
+
+Try “Send the video, cover, soundtrack, and project file here in that order.” When the official bot supports chunked uploads, Cindy sends each file once, in the order it first appears in the final reply. The upload limit per file is 30 MiB for Feishu or Lark, 1 GB for Slack, and 20 MiB for Discord. Your organization may have additional restrictions. For oversized videos, Cindy tries to make a compressed copy locally and keeps the original.
+
+When the upload reaches 100%, the relay has received the file. If delivery is uncertain, check the conversation first, then ask Cindy to resend only the missing files. Older connections still have per-file and batch limits.
+
 ## How can I get a video in Telegram?
 
 Ask Cindy to “send these ten MP4s here in order.” With chunked uploads, the official bot accepts videos and files up to 50 MiB each. For larger videos, Cindy tries to make a compressed copy locally and leaves the original intact. If delivery is incomplete, ask Cindy to resend just the files listed. If delivery is unconfirmed, check the chat first to avoid duplicates. Older connections still allow up to 20 MiB per video and eight attachments totaling 30 MiB per reply.

@@ -627,7 +627,7 @@ describe('X managed video delivery', () => {
     expect(result.text).toContain('Attachment delivery incomplete');
   });
 
-  it.each([['slack', 'clip.mp4'], ['telegram', 'report.pdf']])('keeps %s links to %s unchanged', async (provider, file) => {
+  it.each([['wecom', 'clip.mp4'], ['telegram', 'report.pdf'], ['slack', 'report.pdf']])('keeps %s links to %s unchanged', async (provider, file) => {
     const io = deps({});
     const text = `[文件](cindy-media://blobs/${file})`;
     const result = await collectOutboundAttachments(text, [], { ...io, provider });

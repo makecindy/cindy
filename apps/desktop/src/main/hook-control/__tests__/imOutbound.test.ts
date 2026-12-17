@@ -187,13 +187,53 @@ describe('HookControlManager official IM outbound (im-outbound-v1)', () => {
       () => true,
     );
     const pending = manager.callOfficialImTool('telegram', IM_OUTBOUND_TOOL_SEND_FILE, {
-      telegramBytes: Buffer.from('test'), fileName: 'clip.mp4', checkUpload: vi.fn(),
+      attachmentBytes: Buffer.from('test'), fileName: 'clip.mp4', checkUpload: vi.fn(),
     });
     await vi.waitFor(() => expect(tg.frames.some(f => f.type === 'tool.request')).toBe(true));
     const request = tg.frames.find(f => f.type === 'tool.request')!;
     expect(request.payload.args).toEqual({ fileName: 'clip.mp4',
       ...(enabled ? { telegramUploadId: expect.any(String) } : { dataBase64: 'dGVzdA==' }) });
     tg.opts.onMessage(makeToolResponse({ replyTo: request.payload.requestId, ok: true, result: {} }), () => true);
+    expect((await pending).ok).toBe(true);
+  });
+
+  it.each(['feishu', 'discord'] as const)('negotiates chunked %s tool delivery and uses an upload reference', async provider => {
+    const { manager, byUrl } = setup({ feishuEnabled: true, discordEnabled: true });
+    const lane = byUrl.get('wss://' + provider + '.test')!;
+    expect(lane.opts.buildHello().features).toContain('attachment-upload-v1');
+    lane.opts.onWelcome?.({ serverName: provider, features: [
+      HOOK_FEATURE_PROVIDER_BIND, HOOK_FEATURE_PROVIDER_PREFS,
+      provider === 'feishu' ? HOOK_FEATURE_PROVIDER_FEISHU : HOOK_FEATURE_PROVIDER_DISCORD,
+      HOOK_FEATURE_IM_OUTBOUND, 'attachment-upload-v1',
+    ] });
+    lane.opts.onStatus('connected', null);
+    lane.opts.onMessage(
+      makeProviderBindState({
+        provider,
+        replyTo: null,
+        state: 'confirmed',
+        attemptId: null,
+        bindingId: 'binding-1',
+        principalId: '1001',
+        principalName: 'Test',
+        scopeId: 'bot-1',
+        scopeName: 'cindy_bot',
+        connectUrl: null,
+        expiresAt: null,
+        reason: null,
+        remediationUrl: null,
+        actions: ['revoke'],
+      }),
+      () => true,
+    );
+    const pending = manager.callOfficialImTool(provider, IM_OUTBOUND_TOOL_SEND_FILE, {
+      attachmentBytes: Buffer.from('test'), fileName: 'clip.mp4', checkUpload: vi.fn(),
+    });
+    await vi.waitFor(() => expect(lane.frames.some(f => f.type === 'tool.request')).toBe(true));
+    const request = lane.frames.find(f => f.type === 'tool.request')!;
+    expect(request.payload.args).toEqual({ fileName: 'clip.mp4',
+      attachmentUploadId: expect.any(String) });
+    lane.opts.onMessage(makeToolResponse({ replyTo: request.payload.requestId, ok: true, result: {} }), () => true);
     expect((await pending).ok).toBe(true);
   });
 

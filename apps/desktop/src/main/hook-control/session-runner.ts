@@ -781,7 +781,7 @@ async function collectOutboundForFinalText(
   log: { warn(msg: string): void },
   provider?: string,
   relayXVideo?: HookRunRequest['relayXVideo'],
-  transfer?: Pick<HookRunRequest, 'uploadTelegram' | 'onProgress' | 'cancelSignal'>,
+  transfer?: Pick<HookRunRequest, 'uploadAttachment' | 'onProgress' | 'cancelSignal'>,
   renderCapabilities: ClientRenderCapabilities = EXTERNAL_IM_RENDER_CAPABILITIES,
 ): Promise<{ finalText: string; attachments?: HookRunOutcome['attachments']; xMediaIds?: string[] }> {
   const canReadLocal = allowedFileRoots.length > 0;
@@ -836,9 +836,9 @@ async function collectOutboundForFinalText(
         throw new Error('Remote media is not available on this host');
       },
       allowedFileRoots,
-      provider,
-      ...(canReadLocal && transfer?.uploadTelegram ? {
-        uploadTelegram: transfer.uploadTelegram, uploadProgress: transfer.onProgress, signal: transfer.cancelSignal,
+      provider: provider ?? (transfer?.uploadAttachment ? 'slack' : undefined),
+      ...(canReadLocal && transfer?.uploadAttachment ? {
+        uploadAttachment: transfer.uploadAttachment, uploadProgress: transfer.onProgress, signal: transfer.cancelSignal,
       } : {}),
       ...(canReadLocal && relayXVideo ? { relayVideo: relayXVideo } : {}),
       ...(wholeTurn !== publicText ? { refScanText: wholeTurn } : {}),
@@ -1887,7 +1887,7 @@ export function createMakerHookSessionRunner(
       const publicCompanionNote = req.companionBotId && req.source?.im === 'x'
         ? '\n[渠道说明] 本轮是用户通过官方 X 账号绑定发起的公开提问，最终回答将公开回帖。请勿公开伙伴记忆或工作目录中的私人信息。回复由当前 X 通道投递，不要另用 X Manager 发帖。'
         : '';
-      const promptWithNote = `${req.prompt}\n\n${buildHookPromptNote(req.source?.im, !!req.uploadTelegram)}${publicCompanionNote}`;
+      const promptWithNote = `${req.prompt}\n\n${buildHookPromptNote(req.source?.im, !!req.uploadAttachment)}${publicCompanionNote}`;
       let replacementHandoff: string | null = null;
       if (req.isNew && req.replacementOfSessionId && req.source?.im === 'slack') {
         try {

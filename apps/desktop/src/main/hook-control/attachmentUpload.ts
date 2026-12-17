@@ -1,15 +1,16 @@
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { open, stat } from 'node:fs/promises';
-import { TELEGRAM_UPLOAD_CHUNK, TELEGRAM_UPLOAD_LIMIT } from '@cindy/slack-hook-protocol';
+import { ATTACHMENT_LIMITS, TELEGRAM_UPLOAD_CHUNK } from '@cindy/slack-hook-protocol';
 
-export type TelegramUpload = (
+export type AttachmentUpload = (
   source: string | Buffer, progress?: (percent: number) => void, check?: () => void,
 ) => Promise<string>;
 
-export function createTelegramUpload(
+export function createAttachmentUpload(
   transmit: (requestId: string, frame: Buffer) => Promise<'ok' | 'retry' | 'failed'>,
-): TelegramUpload {
+  provider: keyof typeof ATTACHMENT_LIMITS = 'telegram',
+): AttachmentUpload {
   return async (source, progress, check) => {
     check?.();
     const initial = typeof source === 'string' ? await stat(source, { bigint: true }) : null;
@@ -20,14 +21,14 @@ export function createTelegramUpload(
       const info = await file?.stat({ bigint: true });
       if (info && (!info.isFile() || info.dev !== initial?.dev || info.ino !== initial.ino)) throw new Error('UPLOAD_CHANGED');
       const size = info ? Number(info.size) : source.length;
-      if (!size || size > TELEGRAM_UPLOAD_LIMIT) throw new Error('UPLOAD_SIZE');
+      if (!size || size > ATTACHMENT_LIMITS[provider]) throw new Error('UPLOAD_SIZE');
       const id = randomUUID();
       let reported = -1;
       for (let offset = 0; offset < size; offset += TELEGRAM_UPLOAD_CHUNK) {
         check?.();
         const length = Math.min(TELEGRAM_UPLOAD_CHUNK, size - offset);
         const frame = Buffer.alloc(84 + length);
-        frame.write('CTG1');
+        frame.write(provider === 'telegram' ? 'CTG1' : 'CIM1');
         frame.write(id, 40);
         frame.writeUInt32BE(size, 76);
         frame.writeUInt32BE(offset, 80);

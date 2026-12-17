@@ -2959,7 +2959,7 @@ describe('dispatcher 核心语义', () => {
     d.onConnected('conn-1', c.send, ['telegram-upload-v1'], upload);
     d.handleDispatch('conn-1', telegramDispatch(), c.send);
     await tick();
-    await fr.calls[0]?.uploadTelegram?.('/tmp/demo.mp4');
+    await fr.calls[0]?.uploadAttachment?.('/tmp/demo.mp4');
     expect(upload).toHaveBeenCalledWith('/tmp/demo.mp4');
     c.setOnline(false);
     d.onDisconnected('conn-1');
@@ -3014,10 +3014,10 @@ describe('dispatcher 核心语义', () => {
     d.handleDispatch('conn-1', telegramDispatch(), c.send);
     await tick();
     d.onConnected('conn-1', c.send, ['telegram-upload-v1'], fresh);
-    await expect(fr.calls[0]?.uploadTelegram?.('/tmp/demo.mp4')).resolves.toBe('fresh');
+    await expect(fr.calls[0]?.uploadAttachment?.('/tmp/demo.mp4')).resolves.toBe('fresh');
     expect(stale).not.toHaveBeenCalled();
     d.onDisconnected('conn-1');
-    await expect(fr.calls[0]?.uploadTelegram?.('/tmp/demo.mp4')).rejects.toThrow('UPLOAD_FAILED');
+    await expect(fr.calls[0]?.uploadAttachment?.('/tmp/demo.mp4')).rejects.toThrow('UPLOAD_FAILED');
   });
 
   it('回归: 完成后重建 dispatcher 再收到同 requestId -> 回放终态, 不重跑', async () => {

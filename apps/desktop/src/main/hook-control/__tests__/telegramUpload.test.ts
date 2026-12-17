@@ -3,10 +3,10 @@ import { mkdtemp, rm, truncate, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { makeTurnEnd, parseHookMessage, serializeHookMessage, TELEGRAM_UPLOAD_CHUNK,
+import { ATTACHMENT_LIMITS, makeTurnEnd, parseHookMessage, serializeHookMessage, TELEGRAM_UPLOAD_CHUNK,
   TELEGRAM_UPLOAD_LIMIT } from '@cindy/slack-hook-protocol';
 import { expect, it, vi } from 'vitest';
-import { createTelegramUpload } from '../telegramUpload';
+import { createAttachmentUpload } from '../attachmentUpload';
 import { collectOutboundAttachments } from '../outbound';
 
 it('retries only the missing acknowledgement and reports acknowledged progress', async () => {
@@ -14,7 +14,7 @@ it('retries only the missing acknowledgement and reports acknowledged progress',
   const progress = vi.fn();
   const ids = new Set<string>();
   const requests = new Set<string>();
-  const upload = createTelegramUpload(async (_, frame) => {
+  const upload = createAttachmentUpload(async (_, frame) => {
     expect(frame.toString('utf8', 0, 4)).toBe('CTG1');
     requests.add(frame.toString('utf8', 4, 40));
     ids.add(frame.toString('utf8', 40, 76));
@@ -32,7 +32,7 @@ it('retries only the missing acknowledgement and reports acknowledged progress',
 it('checks cancellation before reading the next chunk', async () => {
   const abort = new AbortController();
   const send = vi.fn(async () => { abort.abort(); return 'ok' as const; });
-  await expect(createTelegramUpload(send)(Buffer.alloc(TELEGRAM_UPLOAD_CHUNK + 1), undefined,
+  await expect(createAttachmentUpload(send)(Buffer.alloc(TELEGRAM_UPLOAD_CHUNK + 1), undefined,
     () => abort.signal.throwIfAborted())).rejects.toThrow();
   expect(send).toHaveBeenCalledOnce();
 });
@@ -49,7 +49,7 @@ it('delivers 50 MiB originals and more than 16 attachments without embedding the
     }
     const progress = vi.fn();
     let bytes = 0;
-    const upload = createTelegramUpload(async (_, frame) => {
+    const upload = createAttachmentUpload(async (_, frame) => {
       bytes += frame.length - 84;
       return 'ok';
     });
@@ -57,7 +57,7 @@ it('delivers 50 MiB originals and more than 16 attachments without embedding the
       log: { warn: vi.fn() }, provider: 'telegram', allowedFileRoots: [dir],
       resolveImageUrl: () => { throw new Error(); },
       uploadProgress: progress,
-      uploadTelegram: (file, report) => String(file).endsWith(path.sep + '4.mp4')
+      uploadAttachment: (file, report) => path.basename(String(file)) === '4.mp4'
         ? Promise.reject(new Error('failed')) : upload(file, report),
     });
     expect(bytes).toBe(TELEGRAM_UPLOAD_LIMIT + 17 * 6);
@@ -99,16 +99,77 @@ it('keeps final media in order across link styles, skips drafts and continues pa
     const result = await collectOutboundAttachments(text, [path.join(dir, 'extra.mp3')], {
       refScanText: '[草稿](cindy-media://blobs/demo.mp3)\n![预览](cindy-media://blobs/draft.mp4)\n' + text,
       provider: 'telegram', log: { warn: vi.fn() }, allowedFileRoots: [dir],
-      resolveImageUrl: resolve, uploadTelegram: upload,
+      resolveImageUrl: resolve, uploadAttachment: upload,
     });
     expect(result.attachments.map(a => a.name)).toEqual(['clip.mp4', 'mix.m4a', 'poster.png', 'notes.txt', 'robot.glb', 'cover.jpg']);
     expect(result.attachments[1]).toMatchObject({ mimeType: 'audio/mp4', dataBase64: '', telegramUploadId: expect.any(String) });
     expect(result.attachments[4].mimeType).toBe('model/gltf-binary');
-    expect(upload).toHaveBeenCalledTimes(5);
+    expect(upload.mock.calls.map(([file]) => path.basename(String(file)))).toEqual([
+      'clip.mp4', 'mix.m4a', 'broken.wav', 'notes.txt', 'robot.glb',
+    ]);
     expect(resolve).not.toHaveBeenCalledWith('cindy-media://blobs/draft.mp4');
     expect(result.skipped).toBe(1);
     expect(result.text).toContain('(录音)');
     expect(result.text).not.toContain('cindy-media://');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+it.each(['feishu', 'slack', 'discord'] as const)('streams ordered mixed files and skips only the failed or oversized entry for %s', async provider => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'hook mixed '));
+  try {
+    const names = ['clip.mp4', 'poster.png', 'large.zip', 'sound.m4a', 'finish.glb'];
+    for (const name of names) await writeFile(path.join(dir, name), name);
+    await truncate(path.join(dir, 'large.zip'), ATTACHMENT_LIMITS[provider] + 1);
+    const text = names.map(name => '[' + name + '](cindy-media://blobs/' + name + ')');
+    text[2] = '[large](' + pathToFileURL(path.join(dir, 'large.zip')).href.replace('file:', 'xdt-file:') + ')';
+    text[1] = '!' + text[1];
+    const frames: string[] = [];
+    const sent: string[] = [];
+    const result = await collectOutboundAttachments([...text, text[0]].join('\n'), [], {
+      provider, log: { warn: vi.fn() }, allowedFileRoots: [dir],
+      resolveImageUrl: url => ({ absPath: path.join(dir, path.basename(url)) }),
+      uploadAttachment: createAttachmentUpload(async (_, frame) => {
+        frames.push(frame.toString('utf8', 0, 4));
+        sent.push(frame.toString('utf8', 84));
+        return frame.toString('utf8', 84) === 'sound.m4a' ? 'failed' : 'ok';
+      }, provider),
+    });
+    expect(frames).toEqual(Array(4).fill('CIM1'));
+    expect(sent).toEqual(['clip.mp4', 'poster.png', 'sound.m4a', 'finish.glb']);
+    expect(result.attachments.map(item => item.name)).toEqual(['clip.mp4', 'poster.png', 'finish.glb']);
+    expect(result.attachments.every(item => item.attachmentUploadId && !item.dataBase64 && !item.telegramUploadId)).toBe(true);
+    expect(result.skipped).toBe(2);
+    expect(result.text).not.toContain('cindy-media:');
+    expect(result.text).toContain('large');
+    expect(result.text).toContain('sound.m4a');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+it('keeps the final message valid when more files are collected than can be staged', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'im-batch-'));
+  try {
+    const links = [];
+    for (let i = 0; i < 150; i++) {
+      const file = path.join(dir, i + '.txt');
+      await writeFile(file, 'x');
+      links.push('[' + i + '](' + pathToFileURL(file).href.replace('file:', 'xdt-file:') + ')');
+    }
+    const upload = vi.fn(async () => randomUUID()).mockRejectedValueOnce(new Error('failed'));
+    const result = await collectOutboundAttachments(['summary', ...links].join('\n'), [], {
+      log: { warn: vi.fn() }, provider: 'slack', allowedFileRoots: [dir],
+      resolveImageUrl: () => { throw new Error(); }, uploadAttachment: upload,
+    });
+    expect(result.attachments).toHaveLength(128);
+    expect(upload).toHaveBeenCalledTimes(129);
+    expect(result.skipped).toBe(22);
+    expect(result.text).toContain('summary');
+    const frame = makeTurnEnd({ requestId: randomUUID(), externalKey: 'slack:dm:bot:user:g0', sessionId: 'session',
+      status: 'ok', finalText: result.text, errorMessage: null, usage: { durationMs: 1 }, attachments: result.attachments });
+    expect(parseHookMessage(serializeHookMessage(frame)).ok).toBe(true);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

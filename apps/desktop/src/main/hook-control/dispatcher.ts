@@ -1,4 +1,4 @@
-import type { TelegramUpload } from './telegramUpload.js';
+import type { AttachmentUpload } from './attachmentUpload.js';
 import type { CardCaller } from '../im/feishu/taskCards.js';
 import { formatTaskTopicTitle } from '@cindy/maker-shared/session-title';
 import { UPSTREAM_SERVER_ERROR_REASON } from '@cindy/maker-shared/error-redaction';
@@ -123,7 +123,7 @@ export interface HookSessionRunner {
 }
 
 export interface HookContinuationWatchRequest {
-  uploadTelegram?: TelegramUpload;
+  uploadAttachment?: AttachmentUpload;
   sessionId: string;
   workingDir: string;
   source?: TaskSource;
@@ -137,7 +137,7 @@ export interface HookContinuationWatchRequest {
 }
 
 export interface HookRunRequest {
-  uploadTelegram?: TelegramUpload;
+  uploadAttachment?: AttachmentUpload;
   sendQuestionReply?: (text: string, key: string) => Promise<void>;
   feishuCardCaller?: CardCaller;
   companionBotId?: string;
@@ -292,7 +292,7 @@ export interface HookDispatcher {
     connectionId: string,
     send: (m: HookMessage) => boolean,
     features?: readonly string[],
-    upload?: TelegramUpload,
+    upload?: AttachmentUpload,
   ): void;
   onDisconnected(connectionId: string): void;
   onMessageOpResult(payload: MessageOpResultPayload): void;
@@ -840,8 +840,8 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       }
     }
   }
-  const uploads = new Map<string, TelegramUpload>();
-  const liveUpload = (connectionId: string): TelegramUpload | undefined => uploads.has(connectionId)
+  const uploads = new Map<string, AttachmentUpload>();
+  const liveUpload = (connectionId: string): AttachmentUpload | undefined => uploads.has(connectionId)
     ? async (...args) => {
       const current = uploads.get(connectionId);
       if (!current) throw new Error('UPLOAD_FAILED');
@@ -1234,7 +1234,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
   function durableTurnEnd(turnEnd: TurnEndPayload, provider?: string): TurnEndPayload {
     if (provider === 'x') return turnEnd;
     const { attachments, ...withoutAttachments } = turnEnd;
-    if (provider === 'telegram' && turnEnd.status === 'ok' && attachments?.some(a => a.telegramUploadId)) {
+    if (turnEnd.status === 'ok' && attachments?.some(a => a.telegramUploadId || a.attachmentUploadId)) {
       const warning = imText('imBot.outboundAttachmentsIncomplete', {
         count: String(attachments.length),
         names: attachments.map(a => a.name || imText('imBot.unnamedAttachment')).join(', '),
@@ -1346,10 +1346,10 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
 
   function compatibleEnd(connectionId: string, message: HookTurnEndMessage): HookTurnEndMessage {
     const { attachments } = message.payload;
-    if (uploads.has(connectionId) || !attachments?.some(a => a.telegramUploadId)) return message;
-    const inline = attachments.filter(a => !a.telegramUploadId);
-    const missing = attachments.filter(a => a.telegramUploadId);
-    const fallback = durableTurnEnd({ ...message.payload, attachments: missing }, 'telegram');
+    if (uploads.has(connectionId) || !attachments?.some(a => a.telegramUploadId || a.attachmentUploadId)) return message;
+    const inline = attachments.filter(a => !a.telegramUploadId && !a.attachmentUploadId);
+    const missing = attachments.filter(a => a.telegramUploadId || a.attachmentUploadId);
+    const fallback = durableTurnEnd({ ...message.payload, attachments: missing });
     return makeTurnEnd(inline.length ? { ...fallback, attachments: inline } : fallback);
   }
 
@@ -1540,7 +1540,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     const cancelWatch = watch({
       sessionId,
       workingDir: entry.workingDir,
-      ...(entry.source?.im === 'telegram' ? { uploadTelegram: liveUpload(entry.connectionId) } : {}),
+      uploadAttachment: liveUpload(entry.connectionId),
       ...(entry.source ? { source: entry.source } : {}),
       laneKind: deriveLaneKind(entry.externalKey),
       isDirAuthorized: (dir) => dirStillAllowed(entry.connectionId, dir, sessionId),
@@ -1874,7 +1874,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
           ...(projectAccess ? { projectAccess } : {}),
           ...(task.run.attachments?.length ? { attachmentPreparationKey: task } : {}),
           ...xVideoRelayOption(task, runningEntry),
-          ...(task.run.source?.im === 'telegram' ? { uploadTelegram: liveUpload(task.connectionId) } : {}),
+          uploadAttachment: liveUpload(task.connectionId),
           isCancelRequested: () => cancelRequested.has(requestKey),
           cancelSignal: runningEntry.cancelAbort.signal,
           onTurnTerminal: () => { runningEntry.observing = false; },

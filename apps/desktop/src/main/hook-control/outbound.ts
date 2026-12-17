@@ -1,6 +1,6 @@
-import { TELEGRAM_UPLOAD_LIMIT } from '@cindy/slack-hook-protocol';
-import type { TelegramUpload } from './telegramUpload.js';
-import { withTelegramVideoCopy } from './telegramVideoCopy.js';
+import { ATTACHMENT_LIMITS, MAX_ATTACHMENT_UPLOADS } from '@cindy/slack-hook-protocol';
+import type { AttachmentUpload } from './attachmentUpload.js';
+import { withVideoCopy } from './attachmentVideoCopy.js';
 import path from 'node:path';
 import { unified } from 'unified';
 import remarkParse from 'remark-parse';
@@ -26,7 +26,7 @@ const MAX_X_IMAGES = 4;
 const SHRINKABLE_IMAGE_MIMES = new Set(['image/png', 'image/jpeg', 'image/webp']);
 const MAX_SHRINK_INPUT_BYTES = 48 * 1024 * 1024;
 
-export function buildHookPromptNote(im: string | undefined, upload = false): string {
+export function buildHookPromptNote(im: string | undefined = 'slack', upload = false): string {
   const platform =
     im === 'telegram'
       ? 'Telegram'
@@ -62,7 +62,11 @@ export function buildHookPromptNote(im: string | undefined, upload = false): str
     'SVG 等其它格式先转成 PNG。' +
     'xdt-file 文件必须位于当前工作目录内;无法读取、超限或目录外的附件不会发送,' +
     '最终回复会明确显示附件发送不完整。' +
-    feishuToolNote;
+    feishuToolNote + (im === 'feishu' || im === 'discord' || im === 'slack'
+      ? '\n在最终回复中用 `[说明](工具返回的 cindy-media:// 地址)` 列出要发送的音视频和模型。' +
+        (upload ? '单个附件上限为' + (im === 'slack' ? ' 1 GB' : ' ' + ATTACHMENT_LIMITS[im] / 1024 ** 2 + ' MiB') +
+          '，超限视频会尝试生成压缩副本，请保留原片。' : '旧版连接每轮最多 8 个附件、合计 30 MiB。')
+      : '');
   if (im === 'x') {
     return (
       `${attachmentNote}\n` +
@@ -171,7 +175,7 @@ function isPathWithin(base: string, target: string): boolean {
 }
 
 export interface OutboundDeps {
-  uploadTelegram?: TelegramUpload;
+  uploadAttachment?: AttachmentUpload;
   uploadProgress?: (text: string) => void;
   signal?: AbortSignal;
   provider?: string;
@@ -319,23 +323,27 @@ export async function collectOutboundAttachments(
   const sentFileAbsPaths = new Set<string>();
   const sentMediaPaths = new Set<string>();
   const mediaKey = (p: string): string => process.platform === 'win32' ? path.resolve(p).toLowerCase() : p;
-  const telegram = deps.provider === 'telegram';
+  const provider = deps.provider;
+  const telegram = provider === 'telegram';
+  const channel = telegram || provider === 'discord' || provider === 'feishu' || provider === 'slack' ? provider : null;
+  const limit = channel ? ATTACHMENT_LIMITS[channel] : 0;
   const isMedia = (p: string) => /^(?:image|audio|video|model)\//.test(guessMime(p));
-  const shouldAttachLink = (url: string) => deps.provider === 'x' || (telegram && isMedia(url));
+  const shouldAttachLink = (url: string) => deps.provider === 'x' || (channel && isMedia(url));
   const mediaLimit = (p: string): number => deps.provider === 'x'
     ? guessMime(p) === 'image/gif' ? 15 * 1024 * 1024
       : guessMime(p).startsWith('video/') ? MAX_OUT_FILE_BYTES : MAX_OUT_IMAGE_BYTES
-    : telegram && !guessMime(p).startsWith('image/') ? MAX_OUT_FILE_BYTES : MAX_OUT_IMAGE_BYTES;
-  const upload = telegram ? deps.uploadTelegram : undefined;
+    : channel && !guessMime(p).startsWith('image/') ? MAX_OUT_FILE_BYTES : MAX_OUT_IMAGE_BYTES;
+  const upload = channel ? deps.uploadAttachment : undefined;
   const attempted = new Set<string>();
   const order = new Map<string, number>();
   const rememberPosition = (file: string, start: number | undefined) => {
-    if (!telegram || start === undefined) return;
+    if (!channel || start === undefined) return;
     const key = mediaKey(file);
     order.set(key, Math.min(start, order.get(key) ?? Infinity));
   };
   const copies: string[] = [];
   let inlineCount = 0;
+  let uploadCount = 0;
   const fileAbsPathByUrl = new Map<string, string | null>();
   let totalBytes = 0;
   const skippedNames: string[] = [];
@@ -371,18 +379,18 @@ export async function collectOutboundAttachments(
     return false;
   };
 
+  const pending: Array<{ absPath: string; limit: number; name: string; checkRoot?: boolean; fileRef?: boolean }> = [];
   const push = async (
     absPath: string,
     defaultMaxBytes: number,
     name: string,
-    mimeOverride?: string,
   ): Promise<boolean> => {
-    const telegramVideo = telegram && guessMime(absPath).startsWith('video/');
-    if ((deps.provider === 'x' || telegram) && sentMediaPaths.has(mediaKey(absPath))) return true;
-    const maxBytes = telegramVideo ? MAX_TELEGRAM_VIDEO_BYTES : defaultMaxBytes;
+    const video = guessMime(absPath).startsWith('video/');
+    if ((deps.provider === 'x' || channel) && sentMediaPaths.has(mediaKey(absPath))) return true;
+    const maxBytes = telegram && video ? MAX_TELEGRAM_VIDEO_BYTES : defaultMaxBytes;
     if (deps.provider === 'x' && ![
       'image/jpeg', 'image/png', 'image/webp', 'image/gif', 'video/mp4', 'video/quicktime',
-    ].includes(mimeOverride ?? guessMime(absPath))) {
+    ].includes(guessMime(absPath))) {
       skip(name);
       return false;
     }
@@ -390,33 +398,39 @@ export async function collectOutboundAttachments(
       const key = mediaKey(absPath);
       if (attempted.has(key)) return sentMediaPaths.has(key);
       attempted.add(key);
-      const mimeType = mimeOverride ?? guessMime(absPath);
+      const mimeType = guessMime(absPath);
       const fileName = path.basename(absPath);
       try {
         const info = await fsp.stat(absPath);
         if (!info.isFile() || !info.size) throw new Error('UPLOAD_NOT_FILE');
-        const album = mimeType.startsWith('image/') && info.size <= MAX_OUT_IMAGE_BYTES &&
+        const album = telegram && mimeType.startsWith('image/') && info.size <= MAX_OUT_IMAGE_BYTES &&
           inlineCount < MAX_OUT_ATTACHMENTS && totalBytes + info.size <= MAX_OUT_TOTAL_BYTES;
         if (!album) {
+          if (uploadCount >= MAX_ATTACHMENT_UPLOADS) {
+            skip(name);
+            return false;
+          }
           const report = (percent: number) => deps.uploadProgress?.(`⬆️ ${attempted.size} · ${name} · ${percent}%`);
           const send = (file: string) => upload(file, report, () => deps.signal?.throwIfAborted());
-          const large = info.size > TELEGRAM_UPLOAD_LIMIT;
+          const large = info.size > limit;
           const copyName = path.parse(fileName).name + '.compressed.mp4';
           deps.signal?.throwIfAborted();
           let id: string | null = null;
           if (!large) id = await send(absPath);
-          else if (telegramVideo) {
+          else if (video) {
             deps.uploadProgress?.(`🎞️ ${name} → ${copyName}`);
-            id = await withTelegramVideoCopy(absPath, send, deps.signal).catch(() => null);
+            id = await withVideoCopy(absPath, limit, send, deps.signal);
           }
           if (!id) {
-            skip(overLimitName(name, TELEGRAM_UPLOAD_LIMIT / 1024 ** 2));
+            skip(channel === 'slack' ? name + ' (> 1 GB)' : overLimitName(name, limit / 1024 ** 2));
             return false;
           }
+          uploadCount++;
           if (large) copies.push(copyName);
           const type = large ? 'video/mp4' : mimeType;
           items.push({ name, absPath, mimeType: type, attachment: {
-            name: large ? copyName : fileName, mimeType: type, dataBase64: '', telegramUploadId: id,
+            name: large ? copyName : fileName, mimeType: type, dataBase64: '',
+            ...(telegram ? { telegramUploadId: id } : { attachmentUploadId: id }),
           } });
           sentMediaPaths.add(key);
           return true;
@@ -424,7 +438,7 @@ export async function collectOutboundAttachments(
         inlineCount++;
       } catch {
         skip(name);
-        deps.log.warn('Telegram attachment upload failed');
+        deps.log.warn('IM attachment upload failed');
         return false;
       }
     }
@@ -432,7 +446,7 @@ export async function collectOutboundAttachments(
       skip(name);
       return false;
     }
-    const mimeType = mimeOverride ?? guessMime(absPath);
+    const mimeType = guessMime(absPath);
     if (deps.provider === 'x' && deps.relayVideo && mimeType.startsWith('video/')) {
       sentMediaPaths.add(mediaKey(absPath));
       items.push({ absPath, name, mimeType });
@@ -447,7 +461,7 @@ export async function collectOutboundAttachments(
     };
     let bytes: Buffer;
     try {
-      if (telegram && !deps.readFile && !mimeType.startsWith('image/')) {
+      if (channel && !deps.readFile && !mimeType.startsWith('image/')) {
         const stat = await fsp.stat(absPath);
         if (!fits(stat.isFile() ? stat.size : 0)) return false;
       }
@@ -495,7 +509,7 @@ export async function collectOutboundAttachments(
   const imageRefs = taskImageReferences(refScanText).filter((ref) => isLocalImage(ref.url)
     || ref.url.startsWith('xdt-image://') || ref.url.startsWith('cindy-media://'));
   const finalImages = new Map<string, number>();
-  if (telegram) {
+  if (channel) {
     for (const ref of refScanText === finalText ? imageRefs : taskImageReferences(finalText)) {
       if (!finalImages.has(ref.url)) finalImages.set(ref.url, ref.start);
     }
@@ -505,15 +519,15 @@ export async function collectOutboundAttachments(
     if (visitedImageUrls.has(ref.url)) continue;
     visitedImageUrls.add(ref.url);
     const position = finalImages.get(ref.url);
-    if (telegram && position === undefined && ref.url.startsWith('cindy-media://')
+    if (channel && position === undefined && ref.url.startsWith('cindy-media://')
       && !guessMime(ref.url).startsWith('image/')) continue;
     if (isLocalImage(ref.url)) {
       const localPath = localTaskImagePath(ref.url);
       const name = attachmentDisplayName(ref.alt, localPath ?? ref.url);
       const limitMiB = localPath ? deps.localImageOverLimitMiB?.(localPath) : undefined;
-      if (upload && localPath && limitMiB !== undefined && await isAllowedFilePath(localPath)) {
+      if (upload && localPath && limitMiB !== undefined) {
         rememberPosition(localPath, position);
-        await push(localPath, MAX_OUT_IMAGE_BYTES, name);
+        pending.push({ absPath: localPath, limit: MAX_OUT_IMAGE_BYTES, name, checkRoot: true });
         continue;
       }
       skip(limitMiB === undefined ? name : overLimitName(name, limitMiB));
@@ -535,7 +549,7 @@ export async function collectOutboundAttachments(
     }
   }
   for (const absPath of extraImageAbsPaths) {
-    if (telegram && !guessMime(absPath).startsWith('image/')) continue;
+    if (channel && !guessMime(absPath).startsWith('image/')) continue;
     if (!seenImage.has(absPath)) {
       seenImage.add(absPath);
       imageAbsPaths.push(absPath);
@@ -543,10 +557,10 @@ export async function collectOutboundAttachments(
     }
   }
   for (const absPath of imageAbsPaths) {
-    await push(absPath, mediaLimit(absPath), imageNameByPath.get(absPath) ?? attachmentDisplayName('', absPath));
+    pending.push({ absPath, limit: mediaLimit(absPath), name: imageNameByPath.get(absPath) ?? attachmentDisplayName('', absPath) });
   }
 
-  const collectManagedLinks = deps.provider === 'x' || deps.provider === 'telegram';
+  const collectManagedLinks = deps.provider === 'x' || !!channel;
   const finalLinks = collectManagedLinks ? managedMediaLinks(finalText).filter(ref => shouldAttachLink(ref.url)) : [];
   if (collectManagedLinks) {
     const seenLinks = new Set<string>();
@@ -556,13 +570,13 @@ export async function collectOutboundAttachments(
       seenLinks.add(ref.url);
       try {
         const { absPath } = deps.resolveImageUrl(ref.url);
-        if (telegram && !isMedia(absPath)) {
+        if (channel && !isMedia(absPath)) {
           skip(attachmentDisplayName(ref.label));
           continue;
         }
         rememberPosition(absPath, ref.start);
         implicitPaths.delete(absPath);
-        await push(absPath, mediaLimit(absPath), attachmentDisplayName(ref.label, absPath));
+        pending.push({ absPath, limit: mediaLimit(absPath), name: attachmentDisplayName(ref.label, absPath) });
       } catch {
         skip(attachmentDisplayName(ref.label));
         deps.log.warn('outbound managed media link could not be read');
@@ -571,7 +585,7 @@ export async function collectOutboundAttachments(
   }
 
   const seenFile = new Set<string>();
-  for (const ref of collectXdtFileRefs(telegram ? finalText : refScanText)) {
+  for (const ref of collectXdtFileRefs(channel ? finalText : refScanText)) {
     const url = ref.url;
     if (fileAbsPathByUrl.has(url)) continue;
     let absPath: string;
@@ -587,16 +601,20 @@ export async function collectOutboundAttachments(
     if (seenFile.has(absPath)) continue;
     seenFile.add(absPath);
     const name = attachmentDisplayName(ref.alt, absPath);
-    if (!(await isAllowedFilePath(absPath))) {
+    rememberPosition(absPath, ref.start);
+    pending.push({ absPath, limit: deps.provider === 'x' ? mediaLimit(absPath) : MAX_OUT_FILE_BYTES, name, checkRoot: true, fileRef: true });
+  }
+
+  if (channel) pending.sort((a, b) => (order.get(mediaKey(a.absPath)) ?? Infinity) - (order.get(mediaKey(b.absPath)) ?? Infinity));
+  for (const entry of pending) {
+    const { absPath, name } = entry;
+    if (entry.checkRoot && !(await isAllowedFilePath(absPath))) {
       skip(name);
       continue;
     }
-    rememberPosition(absPath, ref.start);
-    implicitPaths.delete(absPath);
-    if (await push(absPath, deps.provider === 'x' ? mediaLimit(absPath) : MAX_OUT_FILE_BYTES, name)) sentFileAbsPaths.add(absPath);
+    if (entry.fileRef) implicitPaths.delete(absPath);
+    if (await push(absPath, entry.limit, name) && entry.fileRef) sentFileAbsPaths.add(absPath);
   }
-
-  if (telegram) items.sort((a, b) => (order.get(mediaKey(a.absPath)) ?? -1) - (order.get(mediaKey(b.absPath)) ?? -1));
   const selected = deps.provider === 'x' ? selectXMedia(items, implicitPaths) : items;
   for (const item of items) {
     if (selected.includes(item)) continue;
