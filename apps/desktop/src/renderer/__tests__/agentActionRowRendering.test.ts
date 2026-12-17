@@ -44,7 +44,10 @@ vi.mock('@/components/chat/useFileChipContextMenu', () => ({
   }),
 }));
 vi.mock('@/lib/filePreview', () => ({ shouldOpenTextLightbox: async () => false }));
-vi.mock('@/lib/localPathResolver', () => ({ toLocalFileUrl: (p: string) => `xdt-file://${p}` }));
+vi.mock('@/lib/localPathResolver', async (original) => ({
+  ...(await original<typeof import('@/lib/localPathResolver')>()),
+  toLocalFileUrl: (p: string) => `xdt-file://${p}`,
+}));
 
 import { AgentActionRow, humanizeDocumentToolResult } from '@/components/chat/AgentActionRow';
 import { ChatSessionFileProvider } from '@/components/chat/ChatSessionFileContext';
