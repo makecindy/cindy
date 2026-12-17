@@ -13,7 +13,7 @@ import { promisify } from 'node:util';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createComputerMcpServer } from '@cindy/mcps/computer';
-import { cleanupComputerDriverSession, getComputerMcpDeps } from '../mcp-integrations/computer.desktop.js';
+import { cleanupComputerDriverSession, getComputerMcpDeps, USER_INPUT_ACTIVE_WINDOW_MS } from '../mcp-integrations/computer.desktop.js';
 import { createLogger } from '../logger.js';
 import { windowStateElements } from './windowStateElements.js';
 import { runFolderPickerWheelSmoke } from './folderPickerWheelSmoke.js';
@@ -48,6 +48,14 @@ export async function runComputerUseSmokeIfRequested(mainWindow?: BrowserWindow)
   const check = (condition: unknown, message: string) => {
     if (!condition) throw new Error(message);
     checks.push(message);
+  };
+  const waitForIdle = async () => {
+    currentStep = 'wait for native input to settle';
+    const idleDeadline = Date.now() + 10_000;
+    while (powerMonitor.getSystemIdleTime() * 1000 < USER_INPUT_ACTIVE_WINDOW_MS) {
+      if (Date.now() >= idleDeadline) throw new Error('Native input did not settle before the next capture');
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    }
   };
   try {
     root = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-cua-smoke-'));
@@ -149,12 +157,7 @@ export async function runComputerUseSmokeIfRequested(mainWindow?: BrowserWindow)
       const clicked = await call('click', { ...pointer, capture_id: fresh.data.capture_id });
       check(clicked.ok, 'fresh desktop click is delivered');
       check(await window.webContents.executeJavaScript("document.getElementById('count').textContent") === '1', 'desktop click reached own fixture exactly once');
-      currentStep = 'wait for native input to settle';
-      const idleDeadline = Date.now() + 10_000;
-      while (powerMonitor.getSystemIdleTime() < 3) {
-        if (Date.now() >= idleDeadline) throw new Error('Native input did not settle before the next capture');
-        await new Promise((resolve) => setTimeout(resolve, 200));
-      }
+      await waitForIdle();
       const after = await call('get_desktop_state', captureArgs);
       check(after.ok, 'desktop can be observed after input');
       const slider = await window.webContents.executeJavaScript(`(() => {
@@ -273,10 +276,22 @@ export async function runComputerUseSmokeIfRequested(mainWindow?: BrowserWindow)
     check(set.ok, 'set_value dispatched successfully');
     if (set.outcome?.status === 'unknown') {
       check(
-        set.postcheck?.tool === 'get_window_state',
+        set.postcheck?.ok && set.postcheck.tool === 'get_window_state',
         'unknown input receives one state postcheck',
       );
-      check(set.postcheck?.reusable_snapshot === false, 'automatic observation is evidence only');
+      if (set.postcheck.reusable_snapshot === true) {
+        const snapshot = set.postcheck.data?.snapshot_id;
+        check(typeof snapshot === 'string' && snapshot.length > 0, 'stable rows carry a snapshot');
+        const staleText = await call('set_value', {
+          ...targetArgs,
+          element_token: `${snapshot}:${input!.element_token!.split(':').at(-1)}`,
+          value: 'stale input',
+        });
+        check(staleText.errorCode === 'STALE_SNAPSHOT', 'carried rows cannot authorize text input');
+      } else {
+        check(set.postcheck.reusable_snapshot === false && !set.postcheck.data?.snapshot_id,
+          'automatic observation without stable rows is evidence only');
+      }
     }
     check(
       (await window.webContents.executeJavaScript('document.getElementById("message").value')) ===
@@ -398,25 +413,45 @@ export async function runComputerUseSmokeIfRequested(mainWindow?: BrowserWindow)
       checks.push('bounded postcheck and independent DOM confirm multilingual native typing');
     let dragPassed = true;
     if (process.platform === 'darwin') {
-      const rect = await window.webContents.executeJavaScript(
-        '(()=>{const e=document.getElementById("message");e.value="abcdefghijklmno";e.setSelectionRange(0,0);const r=e.getBoundingClientRect();return {x:r.x,y:r.y}})()',
+      await window.webContents.executeJavaScript(
+        '(()=>{const e=document.getElementById("message");e.value="abcdefghijklmno";e.setSelectionRange(0,0)})()',
       );
-      await call('get_window_state', { ...targetArgs, include_screenshot: false });
-      const bounds = window.getBounds();
-      const content = window.getContentBounds();
-      const fromX = content.x - bounds.x + rect.x + 4;
-      const fromY = content.y - bounds.y + rect.y + 10;
-      const drag = await call('drag', {
-        ...targetArgs,
-        from_x: fromX,
-        from_y: fromY,
-        to_x: fromX + 70,
-        to_y: fromY,
-        duration_ms: 400,
-      });
+      const dragWindow = window;
+      const dragArgs = async (phase: 'background' | 'foreground') => {
+        const screenshot = path.join(root!, `drag-${phase}.png`);
+        const capture = await call('get_window_state', {
+          ...targetArgs,
+          include_screenshot: true,
+          screenshot_out_file: screenshot,
+        });
+        check(capture.ok && (await fs.stat(screenshot)).size > 0, `fresh window screenshot for ${phase} drag`);
+        const rect = await dragWindow.webContents.executeJavaScript(
+          '(()=>{const r=document.getElementById("message").getBoundingClientRect();return {x:r.x,y:r.y}})()',
+        );
+        const bounds = dragWindow.getBounds();
+        const content = dragWindow.getContentBounds();
+        const fromX = content.x - bounds.x + rect.x + 4;
+        const fromY = content.y - bounds.y + rect.y + 10;
+        return {
+          ...targetArgs,
+          from_x: fromX,
+          from_y: fromY,
+          to_x: fromX + 70,
+          to_y: fromY,
+          duration_ms: 400,
+        };
+      };
+      const background = await call('drag', await dragArgs('background'));
+      check(!background.ok && background.errorCode === 'background_unavailable',
+        'macOS refuses a background drag on its own host window');
+      check(await window.webContents.executeJavaScript(
+        '(()=>{const e=document.getElementById("message");return e.selectionStart===0&&e.selectionEnd===0})()',
+      ), 'refused drag leaves the selection unchanged');
+      await waitForIdle();
+      const drag = await call('drag', { ...await dragArgs('foreground'), delivery_mode: 'foreground' });
       check(
         drag.ok && drag.data?.effect !== 'refused',
-        'macOS default drag is not refused as background input',
+        'macOS delivers an explicit foreground drag on its own host window',
       );
       dragPassed = await window.webContents.executeJavaScript(
         '(()=>{const e=document.getElementById("message");return e.selectionEnd>e.selectionStart})()',
