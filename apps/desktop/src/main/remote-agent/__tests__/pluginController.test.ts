@@ -136,6 +136,46 @@ describe('remote plugin usage delivery', () => {
     },
   );
 
+  it.each([
+    ['pi', 'done'], ['pi', 'error'], ['codex', 'done'], ['codex', 'error'],
+  ] as const)('retains unfinished %s receipts through a large %s aggregate', (agent, end) => {
+    const read = createRemoteUsageReader(agent);
+    const type = agent === 'pi' ? 'pi/request_usage' : 'codex/usage_receipt';
+    const entries = Array.from({ length: 4097 }, (_, i) => ({
+      id: i % 2 ? `${agent}-child:task:${i}` : `${agent}:${i}`, inputTokens: 1,
+    }));
+    const usageOf = (items: typeof entries) => agent === 'pi'
+      ? { settlementId: 'pending', receipts: items, inputTokens: items.length }
+      : { segments: items, promptTokens: items.length };
+    let published = 0;
+    for (const item of entries) {
+      const receipt = { type: 'account_usage', data: { type, usage: usageOf([item]) } };
+      published += read(receipt)?.inputTokens ?? 0;
+    }
+    expect(published).toBe(entries.length);
+    const background = { type: 'account_usage', turnScope: 'background', data: {
+      type, usage: { ...usageOf([{ id: 'background', inputTokens: 1 }]), settlementId: 'other' },
+    } };
+    expect(read(background)).toEqual({ inputTokens: 1 });
+    expect(read(background)).toBeUndefined();
+    const aggregate = { type: end, data: { isTerminal: true, usage: usageOf(entries) } };
+    expect(read(aggregate)).toBeUndefined();
+    expect(read({ ...aggregate, type: 'done' })).toBeUndefined();
+  });
+
+  it('keeps Pi settlements independent across interleaved partial totals and late receipts', () => {
+    const read = createRemoteUsageReader('pi');
+    const items = Array.from({ length: 4097 }, (_, i) => ({ id: `pi:${i}`, inputTokens: 1 }));
+    const event = (settlementId: string, receipts: typeof items, type = 'account_usage') => ({
+      type, data: { type: 'pi/request_usage', usage: { settlementId, receipts, inputTokens: receipts.length } },
+    });
+    expect(read(event('a', items))).toEqual({ inputTokens: 4097 });
+    expect(read(event('b', items))).toEqual({ inputTokens: 4097 });
+    expect(read(event('b', items, 'done'))).toBeUndefined();
+    expect(read(event('a', [...items.reverse(), { id: 'new', inputTokens: 1 }], 'done'))).toEqual({ inputTokens: 1 });
+    expect(read(event('a', items))).toBeUndefined();
+  });
+
   it('counts Pi receipts once per settlement including partially overlapping turn totals', () => {
     const read = createRemoteUsageReader('pi');
     const first = { id: 'pi:1', inputTokens: 11, outputTokens: 1 };

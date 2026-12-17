@@ -107,36 +107,65 @@ export function remotePluginUsageOf(event: unknown, agent?: RemoteAgentEngineKin
   return projectUsage(data?.usage);
 }
 
-const MAX_USAGE_RECEIPTS_PER_RUN = 4096;
+const RECENT_RECEIPT_LIMIT = 4096;
+
+function verifiedReceiptSegments(entries: unknown, usage: RemotePluginUsage | undefined) {
+  if (!usage || !Array.isArray(entries)) return undefined;
+  const segments = normalizeTurnUsageSegments(entries);
+  if (!segments.length) return undefined;
+  const total = sumTurnUsageSegments(segments);
+  if (total.inputTokens !== (usage.inputTokens ?? 0) || total.outputTokens !== (usage.outputTokens ?? 0)
+    || total.cacheReadTokens !== (usage.cacheReadTokens ?? 0) || total.cacheCreateTokens !== (usage.cacheCreationTokens ?? 0)) {
+    return undefined;
+  }
+  return segments;
+}
 
 function createReceiptUsageReader(agent: 'codex' | 'pi') {
-  const seen = new Set<string>();
+  const pending = new Map<string, Set<string>>();
+  const recent = new Set<string>();
+  const retire = (ids: Set<string>) => {
+    if (!ids.size) return;
+    for (const id of ids) {
+      recent.delete(id);
+      recent.add(id);
+    }
+    const limit = Math.max(RECENT_RECEIPT_LIMIT, ids.size);
+    for (const id of recent) {
+      if (recent.size <= limit) break;
+      recent.delete(id);
+    }
+  };
+
   return (event: unknown): RemotePluginUsage | undefined => {
+    const source = record(event);
+    const data = record(source?.data);
     const usage = remotePluginUsageOf(event, agent);
-    if (!usage) return undefined;
-    const data = record(record(event)?.data);
     const raw = record(data?.usage);
-    const entries = agent === 'pi' ? raw?.receipts : raw?.segments;
-    if (!Array.isArray(entries)) return usage;
-    const settlement = agent === 'pi' ? identifier(raw?.settlementId) : undefined;
-    if (agent === 'pi' && !settlement) return usage;
-    const segments = normalizeTurnUsageSegments(entries);
-    const total = sumTurnUsageSegments(segments);
-    if (!segments.length || total.inputTokens !== (usage.inputTokens ?? 0)
-      || total.outputTokens !== (usage.outputTokens ?? 0) || total.cacheReadTokens !== (usage.cacheReadTokens ?? 0)
-      || total.cacheCreateTokens !== (usage.cacheCreationTokens ?? 0)) return usage;
+    const settlement = agent === 'pi' ? identifier(raw?.settlementId) : 'codex';
+    if (!settlement) return usage;
+    const background = source?.turnScope === 'background' || Boolean(record(source?.agentMeta)?.parentUuid);
+    const terminal = !background && (source?.type === 'done' || (source?.type === 'error' && data?.isTerminal === true));
+    const active = pending.get(settlement);
+    if (terminal && active) pending.delete(settlement);
+    const segments = verifiedReceiptSegments(agent === 'pi' ? raw?.receipts : raw?.segments, usage);
+    if (!segments || !usage) {
+      if (terminal && active) retire(active);
+      return usage;
+    }
+    const closing = terminal || background;
+    const batch = background ? new Set<string>() : active ?? new Set<string>();
     const fresh = segments.filter(segment => {
       const id = identifier(segment.id);
       if (!id) return true;
-      const key = settlement ? JSON.stringify([settlement, id]) : id;
-      if (seen.has(key)) return false;
-      seen.add(key);
-      if (seen.size > MAX_USAGE_RECEIPTS_PER_RUN) {
-        const oldest = seen.values().next().value;
-        if (oldest !== undefined) seen.delete(oldest);
-      }
-      return true;
+      const key = agent === 'pi' ? JSON.stringify([settlement, id]) : id;
+      if (batch.has(key) || (background && active?.has(key))) return false;
+      const replay = recent.has(key);
+      if (!replay || closing) batch.add(key);
+      return !replay;
     });
+    if (closing) retire(batch);
+    else if (batch.size) pending.set(settlement, batch);
     if (!fresh.length) return undefined;
     if (fresh.length === segments.length) return usage;
     const remaining = sumTurnUsageSegments(fresh);
