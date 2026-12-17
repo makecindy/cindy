@@ -2837,9 +2837,9 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       client.start();
     }
     window.pending++;
-    return (success: boolean) => {
+    return (receivedReply: boolean) => {
       if (setupWindows.get(signal) !== window) return;
-      if (success) window.peers.set(peer, Date.now() + 30 * 60_000);
+      if (receivedReply) window.peers.set(peer, Date.now() + 30 * 60_000);
       if (--window.pending === 0 && !window.peers.size) window.release();
     };
   }
@@ -3001,16 +3001,16 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         };
         check();
         const finish = readControlForGuardedRequest().remoteControlEnabled ? undefined : holdSetupConnection(setupWindow, peer);
-        let success = false;
+        let receivedReply = false;
         try {
           if (!client.isLinkReady(peer) || client.needsLinkRecovery(peer)) {
             await client.connectionFor(peer).waitUntilOnline(5_000);
           }
           const reply = await invokeSameAccountDevice(peer, channel, args, false, check, noResultCache);
-          success = reply.ok;
+          receivedReply = true;
           return reply;
         } finally {
-          finish?.(success);
+          finish?.(receivedReply);
         }
       }
       return invokeSameAccountDevice(peer, channel, args, false, assertRequestCurrent, noResultCache);

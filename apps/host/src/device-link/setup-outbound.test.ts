@@ -21,7 +21,9 @@ test('setup reads from a fresh receiver without enabling inbound control', async
   const calls: unknown[] = [];
   const client = DeviceLinkClient.prototype;
   context.mock.method(client, 'start', () => { connected = true; });
-  context.mock.method(client, 'stop', () => { connected = false; });
+  let epoch = 0;
+  context.mock.method(client, 'stop', () => { connected = false; epoch++; });
+  context.mock.method(client, 'getConnectionEpoch', () => epoch);
   context.mock.method(client, 'waitUntilOnline', async (timeout: number) => {
     assert.ok(connected);
     assert.equal(timeout, 5_000);
@@ -32,6 +34,7 @@ test('setup reads from a fresh receiver without enabling inbound control', async
   context.mock.method(client, 'invoke', async (peer: string, payload: InvokePayload) => {
     assert.ok(connected, 'receiver is offline');
     calls.push([peer, payload]);
+    if (peer === 'outdated') return { ok: false, error: { code: 'CHANNEL_NOT_ALLOWED', message: 'Unsupported' } };
     return { ok: true, result: {} };
   });
   const noWrite = (): never => assert.fail('unexpected side effect');
@@ -64,6 +67,18 @@ test('setup reads from a fresh receiver without enabling inbound control', async
   window.abort();
   assert.equal(connected, false);
   await assert.rejects(async () => read('caps'));
+  window = new AbortController();
+  const guard = host.captureRemoteAgentAccess('outdated', true);
+  const unsupported = await host.invokeRemoteWorker('outdated', SETUP_SNAPSHOT_CHANNEL, [{ action: 'caps' }],
+    guard, true, window.signal);
+  assert.equal(unsupported.ok, false);
+  guard.assertDeliveryCurrent();
+  assert.equal((await read('caps')).ok, true);
+  guard.assertDeliveryCurrent();
+  assert.equal(host.state().enabled, false);
+  window.abort();
+  assert.equal(connected, false);
+  assert.throws(() => guard.assertDeliveryCurrent());
   waiting = 'timeout';
   window = new AbortController();
   const ready = context.mock.method(client, 'isLinkReady', (peer: string) => peer === 'peer');
@@ -87,5 +102,5 @@ test('setup reads from a fresh receiver without enabling inbound control', async
     await assert.rejects(async () => read('caps'));
     assert.equal(connected, false);
   }
-  assert.equal(calls.length, 4);
+  assert.equal(calls.length, 6);
 });
