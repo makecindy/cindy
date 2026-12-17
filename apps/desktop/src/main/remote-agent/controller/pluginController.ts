@@ -88,11 +88,22 @@ function projectUsage(value: unknown): RemotePluginUsage | undefined {
   return Object.keys(usage).length ? usage : undefined;
 }
 
-export function remotePluginUsageOf(event: unknown): RemotePluginUsage | undefined {
+const STANDALONE_USAGE_TYPES = {
+  'claude-code': null,
+  codex: 'codex/usage_receipt',
+  pi: 'pi/request_usage',
+  [REMOTE_AGENT_PLUGIN_ENGINE_KIND]: 'acp/compact_usage',
+} satisfies Record<RemoteAgentEngineKind, string | null>;
+
+export function remotePluginUsageOf(event: unknown, agent?: RemoteAgentEngineKind): RemotePluginUsage | undefined {
   const source = record(event);
-  if (source?.type !== 'done' && source?.type !== 'error') return undefined;
-  const data = record(source.data);
-  if (source.type === 'error' && data?.isTerminal !== true) return undefined;
+  const data = record(source?.data);
+  if (source?.type === 'account_usage') {
+    const receiptType = agent && STANDALONE_USAGE_TYPES[agent];
+    if (!receiptType || data?.type !== receiptType) return undefined;
+  } else if (source?.type !== 'done' && !(source?.type === 'error' && data?.isTerminal === true)) {
+    return undefined;
+  }
   return projectUsage(data?.usage);
 }
 
@@ -100,15 +111,13 @@ const MAX_USAGE_RECEIPTS_PER_RUN = 4096;
 
 function createReceiptUsageReader(agent: 'codex' | 'pi') {
   const seen = new Set<string>();
-  const receiptType = agent === 'pi' ? 'pi/request_usage' : 'codex/usage_receipt';
   return (event: unknown): RemotePluginUsage | undefined => {
-    const source = record(event);
-    const data = record(source?.data);
+    const usage = remotePluginUsageOf(event, agent);
+    if (!usage) return undefined;
+    const data = record(record(event)?.data);
     const raw = record(data?.usage);
-    const usage = source?.type === 'account_usage' && data?.type === receiptType
-      ? projectUsage(raw) : remotePluginUsageOf(event);
     const entries = agent === 'pi' ? raw?.receipts : raw?.segments;
-    if (!usage || !Array.isArray(entries)) return usage;
+    if (!Array.isArray(entries)) return usage;
     const settlement = agent === 'pi' ? identifier(raw?.settlementId) : undefined;
     if (agent === 'pi' && !settlement) return usage;
     const segments = normalizeTurnUsageSegments(entries);
@@ -139,7 +148,7 @@ function createReceiptUsageReader(agent: 'codex' | 'pi') {
 
 export function createRemoteUsageReader(agent: RemoteAgentEngineKind) {
   if (agent === 'codex' || agent === 'pi') return createReceiptUsageReader(agent);
-  if (agent !== 'claude-code') return remotePluginUsageOf;
+  if (agent !== 'claude-code') return (event: unknown) => remotePluginUsageOf(event, agent);
   let previous: RemotePluginUsage | undefined;
   return (event: unknown): RemotePluginUsage | undefined => {
     const current = remotePluginUsageOf(event);

@@ -108,6 +108,22 @@ describe('remote plugin usage delivery', () => {
     expect(read(result(175))).toEqual({ inputTokens: 75 });
   });
 
+  it.each([
+    ['acp', 'acp/compact_usage'],
+    ['pi', 'pi/request_usage'],
+    ['codex', 'codex/usage_receipt'],
+  ] as const)('accepts the standalone receipt %s only on its own engine', (owner, type) => {
+    const usage = { inputTokens: 7, outputTokens: 3, cacheReadTokens: 0, cacheCreationTokens: 1 };
+    const event = { type: 'account_usage', turnScope: 'background', data: { type, usage, usageModel: 'private' } };
+    for (const agent of ['acp', 'pi', 'codex', 'claude-code'] as const) {
+      const read = createRemoteUsageReader(agent);
+      expect(read(event)).toEqual(agent === owner ? usage : undefined);
+      expect(read({ ...event, type: 'status' })).toBeUndefined();
+      expect(read({ ...event, data: { type: 'rate_limits', usage } })).toBeUndefined();
+      expect(read({ ...event, data: { type } })).toBeUndefined();
+    }
+  });
+
   it('counts Pi receipts once per settlement including partially overlapping turn totals', () => {
     const read = createRemoteUsageReader('pi');
     const first = { id: 'pi:1', inputTokens: 11, outputTokens: 1 };

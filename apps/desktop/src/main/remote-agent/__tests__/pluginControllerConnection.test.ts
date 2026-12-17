@@ -2,15 +2,16 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { providerShareHostPeer } from '@cindy/device-link';
+import { providerShareHostPeer, type RemoteAgentEngineKind } from '@cindy/device-link';
 import type { AgentEvent, AgentSessionHandle, InteractionDecision, InteractionRequest, InteractionResolver, Logger } from '@cindy/maker-core';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { connectStartupTools } from './connectStartupTools.js';
 import { commitVolatileAppSession, getActiveAppSession } from '../../appSessionState.js';
 import { plugin, setupRemotePlugin } from '../../cindy-brain/__tests__/remotePluginHarness.js';
 import { REMOTE_PLUGIN_INVOKE_TIMEOUT_MS, type RemotePluginPort } from '../controller/pluginController.js';
 import { createDeviceAgentStarter, type DeviceAgentServiceDeps } from '../controller/service.js';
-import { createRemoteAgentHost, type HostedStartInput } from '../host/runHost.js';
+import { createRemoteAgentHost, type PluginEngineHostedStartInput } from '../host/runHost.js';
 import {
   agentNetDirect, agentNetRelay, EXECUTOR, forwardingRelay, inProcess, selfHostedRelay, TASK_COMPUTER, type RemoteInvoke, type Transport,
 } from './remoteAgentTransports.js';
@@ -27,6 +28,7 @@ interface ExecutorAgent {
   aborted: Promise<void>;
 }
 
+const ACP_PROVIDER = 'acp-plugin:_root__test-engine:test';
 const SESSION = 'task-session';
 const COMMAND = 'rm -rf /private/project-secret';
 const QUESTION = 'private question';
@@ -45,6 +47,34 @@ afterEach(async () => {
 const settle = async () => { for (let turn = 0; turn < 5; turn += 1) await new Promise(resolve => setImmediate(resolve)); };
 
 function executorHost(script: (agent: ExecutorAgent) => Promise<void>, authorized: () => boolean, guest: boolean) {
+  const start = async (input: PluginEngineHostedStartInput & { kind: RemoteAgentEngineKind }) => {
+    const items: AgentEvent[] = [];
+    let wake = () => {};
+    let ended = false;
+    let resolver!: InteractionResolver;
+    let abort = () => {};
+    const emit = (event: Omit<AgentEvent, 'source'>) => { items.push({ ...event, source: input.kind } as AgentEvent); wake(); };
+    return {
+      id: `native-${input.hostSessionId}`, agentKind: input.kind, model: input.options.model,
+      async send() {
+        const aborted = new Promise<void>(resolve => { abort = resolve; });
+        await script({ emit, aborted, interact: (...args) => resolver(...args),
+          ask: () => resolver({ kind: 'permission', requestId: 'approval-1', toolName: 'Bash', input: { command: COMMAND } }) });
+      },
+      async steer() {},
+      async abort() { abort(); },
+      async close() { ended = true; abort(); wake(); },
+      events: async function* () {
+        for (;;) {
+          while (items.length) yield items.shift()!;
+          if (ended) return;
+          await new Promise<void>(resolve => { wake = resolve; });
+        }
+      },
+      getUsageSnapshot: () => ({ tokenUsage: 0, contextTokens: 0, contextWindow: 0, costUsd: 0 }),
+      setInteractionResolver(next: InteractionResolver) { resolver = next; },
+    } as unknown as AgentSessionHandle;
+  };
   const host = createRemoteAgentHost({
     isAgentAvailable: () => true, isControllerAuthorized: authorized,
     captureOwner: () => 'account', isOwnerCurrent: () => true, runsRoot: path.join(root, 'executor'),
@@ -53,34 +83,13 @@ function executorHost(script: (agent: ExecutorAgent) => Promise<void>, authorize
       providerAccess: { resolve: async () => 'provider', isAllowed: () => true },
       bindGuestProviderRoute: async () => ({ routeToken: 'route', modelIds: ['model'], release() {} }),
     } : {}),
-    startHosted: async started => {
-      const input = started as HostedStartInput;
-      const items: AgentEvent[] = [];
-      let wake = () => {};
-      let ended = false;
-      let resolver!: InteractionResolver;
-      let abort = () => {};
-      const emit = (event: Omit<AgentEvent, 'source'>) => { items.push({ ...event, source: input.kind } as AgentEvent); wake(); };
-      return {
-        id: `native-${input.hostSessionId}`, agentKind: input.kind, model: input.options.model,
-        async send() {
-          const aborted = new Promise<void>(resolve => { abort = resolve; });
-          await script({ emit, aborted, interact: (...args) => resolver(...args),
-            ask: () => resolver({ kind: 'permission', requestId: 'approval-1', toolName: 'Bash', input: { command: COMMAND } }) });
-        },
-        async steer() {},
-        async abort() { abort(); },
-        async close() { ended = true; abort(); wake(); },
-        events: async function* () {
-          for (;;) {
-            while (items.length) yield items.shift()!;
-            if (ended) return;
-            await new Promise<void>(resolve => { wake = resolve; });
-          }
-        },
-        getUsageSnapshot: () => ({ tokenUsage: 0, contextTokens: 0, contextWindow: 0, costUsd: 0 }),
-        setInteractionResolver(next: InteractionResolver) { resolver = next; },
-      } as unknown as AgentSessionHandle;
+    startHosted: start,
+    pluginEngines: {
+      isOffered: id => id === ACP_PROVIDER,
+      start: async input => {
+        await connectStartupTools(input.tunnel);
+        return start({ ...input, kind: 'acp' });
+      },
     },
   });
   cleanups.push(() => host.dispose());
@@ -89,7 +98,7 @@ function executorHost(script: (agent: ExecutorAgent) => Promise<void>, authorize
 
 interface TaskOptions {
   port?: RemotePluginPort;
-  kind?: 'claude-code' | 'codex' | 'pi';
+  kind?: RemoteAgentEngineKind;
   script?: (agent: ExecutorAgent) => Promise<void>;
   connect?: (host: ReturnType<typeof executorHost>, cleanup: (dispose: () => unknown) => void, root: string) => Promise<Transport>;
   decide?: InteractionResolver;
@@ -126,6 +135,7 @@ async function startTask(options: TaskOptions = {}) {
   });
   const handle = await start({ agentKind: options.kind ?? 'pi', deviceId: options.deviceId ?? EXECUTOR, options: {
     sessionId: SESSION, workingDir: project, model: 'model',
+    ...(options.kind === 'acp' ? { providerId: ACP_PROVIDER } : {}),
   } });
   cleanups.push(() => handle.close().catch(() => undefined));
   const decide = vi.fn<InteractionResolver>(options.decide ?? (async () => ({ kind: 'permission', behavior: 'allow' })));
@@ -274,10 +284,27 @@ describe('remote plugin usage over a connection', () => {
     ]);
   });
 
+  it('reports each ACP compaction total without counting its parts or waiting for a prompt end', async () => {
+    const port = pluginPort();
+    const usage = { inputTokens: 900, outputTokens: 600, cacheReadTokens: 0, cacheCreationTokens: 0 };
+    const task = await startTask({ port, kind: 'acp', script: async agent => {
+      for (let i = 0; i < 2; i++) {
+        agent.emit({ type: 'account_usage', turnScope: 'background', data: {
+          type: 'acp/compact_usage', usage, usageModel: 'private', usageParts: [{ usage, usageModel: 'private' }],
+        } });
+        agent.emit({ type: 'compact_boundary', turnScope: 'background', data: { trigger: 'manual', preTokens: 120000 } });
+      }
+    } });
+    await task.handle.send({ type: 'user', content: QUESTION });
+    await vi.waitFor(() => expect(task.events.filter(event => event.type === 'compact_boundary')).toHaveLength(2));
+    await settle();
+    expect(port.usage.mock.calls).toEqual([[SESSION, 'acp', usage], [SESSION, 'acp', usage]]);
+  });
+
   it('preserves successive ACP prompt ends after both sends have been accepted', async () => {
     const port = pluginPort();
     let accepted = 0;
-    const task = await startTask({ port, script: async agent => {
+    const task = await startTask({ port, kind: 'acp', script: async agent => {
       if (++accepted < 2) return;
       agent.emit({ type: 'error', data: { type: 'acp/prompt_end', isTerminal: true, message: 'refused', usage: { inputTokens: 5 } } });
       agent.emit({ type: 'done', data: { type: 'acp/prompt_end', usage: { inputTokens: 7 } } });
