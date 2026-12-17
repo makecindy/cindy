@@ -1,3 +1,9 @@
 {
-  "maker:claude-oauth:status": "d6823d1b194546cd"
+  "maker:claude-oauth:cancel": "ddc476627e78654a",
+  "maker:claude-oauth:login": "74b569f359278711",
+  "maker:claude-oauth:logout": "2093795905eae4d2",
+  "maker:claude-oauth:status": "d6823d1b194546cd",
+  "maker:xai-oauth:cancel": "ff94b15a94456778",
+  "maker:xai-oauth:login": "3e98febaa6cdd3a3",
+  "maker:xai-oauth:logout": "873d562a4ed37e60"
 }

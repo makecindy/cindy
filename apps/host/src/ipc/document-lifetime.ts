@@ -18,11 +18,20 @@ type Stream = {
   signal: AbortSignal;
   current?(stamp: HostIpcOwnerStamp): boolean;
   readonly windowSignal?: AbortSignal;
+  readonly windowKey?: KeyObject;
   takeWindowBinding?(stamp: HostIpcOwnerStamp): WindowBinding | undefined;
 };
 type Scope = { stream?: Stream; document: string; instance: string; owner: HostIpcOwnerStamp };
 const deny = (): never => { throwIpcError('PERMISSION_DENIED', 'The window document or directory selection is no longer authorized'); };
 const regionalTickets = new WeakMap<object, (original: Stream, ticket: unknown, instance: string, stamp: HostIpcOwnerStamp) => string>();
+const nativeWindows = new WeakMap<object, { ticket: string; key: KeyObject }>();
+
+export function requireSignedNativeWindow(context: object) {
+  const signal = getHostDocumentLifetime(context);
+  const window = nativeWindows.get(context) ?? deny();
+  return { ...window, signal };
+}
+
 const contexts = new WeakMap<object, {
   signal: AbortSignal;
   check(): void;
@@ -325,6 +334,9 @@ export function createHostDocumentRegistry(now = Date.now) {
             || picks.some(prior => prior.id === p.id || prior.root.path === p.root.path)) return deny();
           picks.push(p);
         }
+      }
+      if (life.windowBinding && life.stream?.windowKey) {
+        nativeWindows.set(context, { ticket: life.ticket, key: life.stream.windowKey });
       }
       let captured = false;
       contexts.set(context, { signal: life.abort.signal, check, capture(sessionId, retained) {
