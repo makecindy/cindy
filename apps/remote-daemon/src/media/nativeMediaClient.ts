@@ -36,7 +36,7 @@ export interface NativeMediaReadyInfo {
 }
 
 export interface NativeMediaCallbacks {
-  onInput?: (lease: string, sequence: number, events: DesktopInput[]) => void;
+  onInput?: (lease: string, sequence: number, events: DesktopInput[], unordered: boolean) => void;
   onChannelRequest?: (lease: string, id: string, request: unknown) => void;
   onViewHeartbeat?: (lease: string) => void;
   onKeyframeNeeded?: (lease: string) => void;
@@ -225,11 +225,16 @@ export class NativeMediaClient {
           }
           return;
         }
-        if (type === 'input' && typeof msg.lease === 'string' && typeof msg.sequence === 'number') {
+        if (
+          (type === 'input' || type === 'pointer-move') &&
+          typeof msg.lease === 'string' &&
+          typeof msg.sequence === 'number'
+        ) {
           this.callbacks.onInput?.(
             msg.lease,
             msg.sequence,
             Array.isArray(msg.events) ? (msg.events as DesktopInput[]) : [],
+            type === 'pointer-move',
           );
           return;
         }

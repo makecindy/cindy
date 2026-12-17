@@ -8,6 +8,32 @@ vi.mock('node:child_process', async (importOriginal) => ({
   spawn: vi.fn(),
 }));
 
+it('keeps fast pointer sequence numbers separate from reliable input', async () => {
+  const child = Object.assign(new ChildProcess(), {
+    stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
+    exitCode: null, signalCode: null, kill: vi.fn(),
+  });
+  vi.mocked(spawn).mockReturnValue(child);
+  const onInput = vi.fn();
+  const client = new NativeMediaClient({ binaryPath: process.execPath, callbacks: { onInput } });
+  const emit = (message: object) => child.stdout.write(JSON.stringify(message) + '\n');
+  try {
+    const ready = client.ensureStarted();
+    emit({ type: 'ready' });
+    await ready;
+    const move = [{ kind: 'move', x: 0.2, y: 0.5 }];
+    const release = [{ kind: 'release' }];
+    emit({ type: 'pointer-move', lease: 'lease', sequence: 700, events: move });
+    emit({ type: 'input', lease: 'lease', sequence: 2, events: release, unordered: true });
+    expect(onInput.mock.calls).toEqual([
+      ['lease', 700, move, true],
+      ['lease', 2, release, false],
+    ]);
+  } finally {
+    client.dispose();
+  }
+});
+
 it('sends control commands behind at most one external video update and never replays dropped frames', async () => {
   const child = Object.assign(new ChildProcess(), {
     stdin: new PassThrough(),

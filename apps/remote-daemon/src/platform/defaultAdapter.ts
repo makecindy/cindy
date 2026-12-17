@@ -4,6 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { REMOTE_DESKTOP_MAX_FRAME_BYTES } from '@cindy/device-link';
+import { desktopVideoProfile } from '../../../desktop/src/shared/remoteDesktopQuality.js';
 import type {
   DesktopIceServer,
   DesktopInput,
@@ -171,7 +172,7 @@ export function buildMacOsH264CaptureArgs(
       : settings?.quality === 'hd'
         ? 8_000_000
         : 4_000_000;
-  const maxEdge = settings?.quality === 'saver' ? 1600 : 2560;
+  const maxEdge = settings?.quality === 'saver' ? 1600 : desktopVideoProfile(settings).captureMaxEdge;
   const args = [displayId, String(fps), String(bitrate), String(maxEdge)];
   if (context?.cursorOverlay) {
     args.push('--cursor-overlay');

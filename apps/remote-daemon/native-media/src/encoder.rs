@@ -3,7 +3,7 @@ use openh264::encoder::{
     BitRate, Complexity, Encoder, EncoderConfig, FrameRate, IntraFramePeriod, Profile,
     RateControlMode, SpsPpsStrategy, UsageType,
 };
-use openh264::formats::{RgbSliceU8, YUVBuffer};
+use openh264::formats::{RgbSliceU8, YUVBuffer, YUVSource};
 use openh264::OpenH264API;
 
 pub struct H264Encoder {
@@ -108,13 +108,18 @@ impl H264Encoder {
         };
 
         let yuv = YUVBuffer::from_rgb_source(RgbSliceU8::new(slice_data, (even_w, even_h)));
+        self.encode_yuv(&yuv)
+    }
+
+    pub fn encode_yuv(&mut self, yuv: &YUVBuffer) -> Result<Vec<u8>> {
+        let (even_w, even_h) = yuv.dimensions();
         let force_idr = self.keyframe_requested || self.frame_count % 60 == 0;
         let encoder = self.ensure_encoder(even_w, even_h)?;
         if force_idr {
             encoder.force_intra_frame();
         }
         let bitstream = encoder
-            .encode(&yuv)
+            .encode(yuv)
             .map_err(|err| anyhow!("openh264 encode failed: {err}"))?;
         let out = bitstream.to_vec();
         self.keyframe_requested = false;
@@ -144,6 +149,36 @@ impl H264Encoder {
             other => Err(anyhow!("unsupported JPEG pixel format: {other:?}")),
         }
     }
+}
+
+#[cfg(any(target_os = "windows", test))]
+pub fn windows_access_unit(bytes: Vec<u8>, header: &[u8], require_idr: bool) -> Result<Vec<u8>> {
+    fn nal_types(bytes: &[u8]) -> u32 {
+        let mut types = 0;
+        for unit in openh264::nal_units(bytes) {
+            if let Some(byte) = unit.get(3) {
+                types |= 1 << (byte & 31);
+                if byte & 31 == 1 || byte & 31 == 5 {
+                    break;
+                }
+            }
+        }
+        types
+    }
+
+    let types = nal_types(&bytes);
+    let idr = types & (1 << 5) != 0;
+    if !idr && (require_idr || types & (1 << 1) == 0) {
+        return Err(anyhow!("MF_INVALID_ACCESS_UNIT"));
+    }
+    let parameter_sets = (1 << 7) | (1 << 8);
+    if idr && types & parameter_sets != parameter_sets {
+        if nal_types(header) & parameter_sets != parameter_sets {
+            return Err(anyhow!("MF_MISSING_PARAMETER_SETS"));
+        }
+        return Ok([header, &bytes].concat());
+    }
+    Ok(bytes)
 }
 
 pub struct SyntheticFrameGenerator {
@@ -251,6 +286,34 @@ impl H264StreamFramer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn windows_idr_includes_parameter_sets_exactly_once() {
+        let header = [0, 0, 0, 1, 0x67, 66, 0, 0, 1, 0x68, 1];
+        let idr = vec![0, 0, 1, 0x65, 8];
+        let complete = [header.as_slice(), &idr].concat();
+        assert_eq!(
+            windows_access_unit(idr.clone(), &header, true).unwrap(),
+            complete
+        );
+        assert_eq!(
+            windows_access_unit(complete.clone(), &header, false).unwrap(),
+            complete
+        );
+        assert!(windows_access_unit(idr, &header[..6], false).is_err());
+    }
+
+    #[test]
+    fn windows_rejects_undecodable_or_missing_requested_keyframes() {
+        let delta = vec![0, 0, 0, 1, 0x41, 7];
+        assert_eq!(
+            windows_access_unit(delta.clone(), &[], false).unwrap(),
+            delta
+        );
+        assert!(windows_access_unit(delta, &[], true).is_err());
+        assert!(windows_access_unit(vec![0, 0, 1, 9], &[], false).is_err());
+        assert!(windows_access_unit(vec![1, 2, 3, 4], &[], false).is_err());
+    }
 
     #[test]
     fn encodes_synthetic_rgb_frames_to_valid_annex_b_h264() {

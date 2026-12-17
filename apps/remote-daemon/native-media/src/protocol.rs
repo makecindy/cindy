@@ -260,6 +260,11 @@ pub enum HostEvent {
         sequence: i64,
         events: Vec<Value>,
     },
+    PointerMove {
+        lease: String,
+        sequence: i64,
+        events: Vec<Value>,
+    },
     ChannelRequest {
         lease: String,
         id: String,

@@ -1,7 +1,15 @@
 mod encoder;
+mod input_order;
+mod mac_capture;
 mod peer;
 mod protocol;
+mod video_bitrate;
+mod video_flight;
 mod windows_capture;
+#[cfg(target_os = "windows")]
+mod windows_gpu;
+#[cfg(target_os = "windows")]
+mod windows_encoder;
 
 use std::io::Write;
 
