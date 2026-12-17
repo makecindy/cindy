@@ -71,6 +71,7 @@ import { canSwitchPluginEngineTaskAccount, preparePluginEngineAccountForSend } f
 import {
   bindSessionPluginEngineAccount,
   clearSessionPluginEngineAccount,
+  listPluginEnginePoolSources,
   listPluginEngineSeparateProviders,
   onPluginEngineAccountsChanged,
   readPluginEngineTaskUsage,
@@ -9252,6 +9253,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     readTaskUsage: readPluginEngineTaskUsage,
     accountProviders: {
       list: listPluginEngineSeparateProviders,
+      sources: listPluginEnginePoolSources,
       onChange: (listener) => onPluginEngineAccountsChanged((_providerId, change) => { if (!change) listener(); }),
     },
     isCurrentOwner: (stamp) => {

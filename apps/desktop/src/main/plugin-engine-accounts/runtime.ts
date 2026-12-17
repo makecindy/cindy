@@ -1,3 +1,4 @@
+import { supportsAccountModels } from './accountModels.js';
 import { needsAccountRecovery, type TaskAccountBindingOptions } from '../model-groups/taskAccountRestore.js';
 import { PluginEngineAccountModelUnavailableError } from './accountSelectionFailure.js';
 import { createHash, randomUUID } from 'node:crypto';
@@ -1145,6 +1146,9 @@ export async function acquirePluginEngineAccount(
       return snap?.status?.state === 'signed-in' && snap.status.fingerprint
         ? `fp:${snap.status.fingerprint}` : `id:${account.id}`;
     })).size;
+    const harness = liveEngine(engineKey);
+    const requireReportedModel = model && model !== PLUGIN_ENGINE_DEFAULT_MODEL && harness && supportsAccountModels(harness)
+      && !harness.models?.some(item => item.id === model);
     const members = group.map((account): SelectionMember => {
       const key = accountKey(engineKey, account.id);
       const snapshot = state.status.get(key);
@@ -1153,7 +1157,9 @@ export async function acquirePluginEngineAccount(
       const cooling = !pinnedTarget && distinctActiveAccounts >= 2 ? accountCooling(state, engineKey, account.id, model) : undefined;
       const admissible = admissibleFor(snapshot, account);
       const eligibleBeforeModel = !loggingIn && admissible && !usage.limited && !cooling;
-      const modelSupported = offersModel(snapshot, model);
+      const modelSupported = requireReportedModel
+        ? isStatusFresh(snapshot, now) && !!snapshot?.status?.models?.includes(model)
+        : offersModel(snapshot, model);
       let rejection: PluginPoolRejection | null = null;
       let retryAt: number | null = null;
       if (!loggingIn && modelSupported && snapshot?.status && !snapshot.failed) {
@@ -1229,6 +1235,7 @@ export async function acquirePluginEngineAccount(
       const account = group.find(entry => entry.id === choice)
         ?? latest.accounts.find(entry => entry.id === choice);
       if (!account
+        || (requireReportedModel && (!member.modelSupported || account.paused || !admissibleFor(member.snapshot, account)))
         || (options.stayOnProvider && (account.paused || accountSuffix(latest, choice) !== ref.suffix || !offersModel(member.snapshot, model)))
         || (routedAccountId && (account.paused || !offersModel(member.snapshot, model)
           || readPluginEngineAccountBlocked(engineKey, choice, model))))
