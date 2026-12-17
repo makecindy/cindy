@@ -51,5 +51,6 @@ export function registerBotGroupRemoteResourceProvider(service: () => BotGroupCh
     remoteVisibility,
     readPosition,
     markRead: (groupId, at) => markBotReadPositions({ [`group:${groupId}`]: at }),
+    topicLockManagement: true,
   }));
 }

@@ -405,6 +405,36 @@ it('shows permission icons only on existing members with a known effective mode'
   expect(card('Unknown').queryByRole('img', { name: 'orca.teamView.memberPermissionLabel' })).toBeNull();
 });
 
+it.each([
+  { projectLabel: 'Release workspace', hasModel: true },
+  { projectLabel: undefined, hasModel: true },
+  { projectLabel: undefined, hasModel: false },
+])('places the team membership indicator on the final row ($projectLabel, model: $hasModel)', ({ projectLabel, hasModel }) => {
+  render(<Planner onSubmit={vi.fn()} limits={limitsWithRoom} existingMembers={[{
+    id: 'existing', name: 'Existing member', executionDeviceId: null,
+    modelGroupRouteName: hasModel ? 'Demo route' : undefined, projectLabel,
+  }]} />);
+  fireEvent.click(screen.getByRole('button', { name: 'Open planner' }));
+
+  const member = within(screen.getByRole('group', { name: 'Existing member' }));
+  const indicator = member.getByRole('img', { name: 'orca.teamView.alreadyOnTeam' });
+  expect(indicator.hasAttribute('title')).toBe(false);
+  expect(indicator.tabIndex).toBe(-1);
+  expect(member.queryByText('orca.teamView.alreadyOnTeam')).toBeNull();
+  expect(indicator.parentElement?.textContent).toBe(projectLabel ?? (hasModel ? 'Demo route' : ''));
+  if (hasModel) expect(member.getByText('Demo route')).toBeTruthy();
+});
+
+it('shows the team membership tooltip on hover', async () => {
+  const user = userEvent.setup();
+  render(<Planner onSubmit={vi.fn()} limits={limitsWithRoom} existingMembers={[{
+    id: 'existing', name: 'Existing member', executionDeviceId: null,
+  }]} />);
+  await user.click(screen.getByRole('button', { name: 'Open planner' }));
+  await user.hover(screen.getByRole('img', { name: 'orca.teamView.alreadyOnTeam' }));
+  expect((await screen.findByRole('tooltip')).textContent).toBe('orca.teamView.alreadyOnTeam');
+});
+
 function recordForFirstMember() {
   const submit = vi.fn<(members: readonly WorkerMemberDraft[]) => void>();
   const view = render(<Planner onSubmit={submit} limits={limitsWithRoom} />);
@@ -1014,7 +1044,7 @@ describe('team planner device layout', () => {
     if (remoteDraft || remoteExisting) expect(devices.lastElementChild).toBe(screen.getByRole('region', { name: 'Mini' }));
     const existingDevice = remoteExisting ? screen.getByRole('region', { name: 'Mini' }) : local;
     expect(existingDevice.querySelector('.worker-team-device-members')?.firstElementChild?.textContent).toContain('Existing member');
-    expect(within(existingDevice).getByText('orca.teamView.alreadyOnTeam')).toBeTruthy();
+    expect(within(existingDevice).getByRole('img', { name: 'orca.teamView.alreadyOnTeam' })).toBeTruthy();
     expect(local.lastElementChild?.contains(within(local).getByRole('button', { name: 'orca.teamView.addMember' }))).toBe(true);
   });
 

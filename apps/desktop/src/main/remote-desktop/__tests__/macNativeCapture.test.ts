@@ -2,15 +2,26 @@ import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { REMOTE_DESKTOP_OFFER_BUDGET } from '@cindy/device-link';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-const h = vi.hoisted(() => ({ spawn: vi.fn() }));
-vi.mock('node:child_process', () => ({ spawn: h.spawn, execFile: vi.fn() }));
+const h = vi.hoisted(() => ({
+  spawn: vi.fn(), execFile: vi.fn(), gpu: false, open: vi.fn(), close: vi.fn(),
+}));
+vi.mock('../macGpuCapture', () => ({
+  macGpuCaptureEnabled: () => h.gpu,
+  MacGpuCapture: class {
+    constructor(readonly options: unknown) { h.open(options); }
+    async frame() { return { textureId: 'test', width: 1920, height: 1080 }; }
+    stop() { h.close(); }
+  },
+}));
+vi.mock('node:child_process', () => ({ spawn: h.spawn, execFile: h.execFile }));
 vi.mock('electron', () => ({
   app: { isPackaged: true },
   nativeImage: {},
   screen: { getAllDisplays: () => [{ id: 1, scaleFactor: 2 }] },
 }));
 vi.mock('../windowsHost', () => ({ openWindowsDesktopConnection: vi.fn() }));
-import { NativeDesktopCapture, photographMacWindow } from '../nativeCapture';
+import { NativeDesktopCapture, macCaptureServicesReady, photographMacWindow } from '../nativeCapture';
+import { MacCaptureReply } from '../macCaptureReply';
 
 const owners: NativeDesktopCapture[] = [];
 const children: EventEmitter[] = [];
@@ -23,6 +34,10 @@ beforeEach(() => {
     }),
   );
   h.spawn.mockReset();
+  h.execFile.mockReset();
+  h.gpu = false;
+  h.open.mockReset();
+  h.close.mockReset();
 });
 afterEach(() => {
   owners.splice(0).forEach((o) => o.stop());
@@ -47,6 +62,52 @@ function setup(encodeOnRequest = false) {
   owners.push(owner);
   return { child, owner };
 }
+
+it('closes an idle Mac GPU stream and resumes once with the same exclusions', async () => {
+  vi.useFakeTimers();
+  h.gpu = true;
+  const { owner } = setup();
+  owner.setExcludedWindows([12, 15]);
+  const texture = { target: {} as Electron.WebContents, current: () => true };
+  const read = () => owner.frame('1', false, undefined, { unchanged: true, keyframe: true, texture });
+  await expect(read()).resolves.toHaveProperty('textureId');
+  expect(owner.privacyReady).toBe(true);
+  await vi.advanceTimersByTimeAsync(4000);
+  await read();
+  await vi.advanceTimersByTimeAsync(4000);
+  expect(h.close).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(1050);
+  expect(h.close).toHaveBeenCalledOnce();
+  expect(owner.privacyReady).toBe(false);
+  await expect(read()).resolves.toHaveProperty('textureId');
+  expect(h.open).toHaveBeenCalledTimes(2);
+  expect(h.open).toHaveBeenLastCalledWith(expect.objectContaining({ excluded: [12, 15] }));
+  expect(owner.privacyReady).toBe(true);
+  owner.stop();
+  await vi.advanceTimersByTimeAsync(6000);
+  expect(h.close).toHaveBeenCalledTimes(2);
+});
+
+it('bounds and shares the Mac audio service probe and retries after a stalled service recovers', async () => {
+  vi.useFakeTimers({ toFake: ['performance'] });
+  h.execFile
+    .mockImplementationOnce((_file, _args, _opts, done) => done(new Error('timed out')))
+    .mockImplementationOnce((_file, _args, _opts, done) => done(null, ''));
+  const first = macCaptureServicesReady();
+  expect(macCaptureServicesReady()).toBe(first);
+  await expect(first).resolves.toBe(false);
+  expect(h.execFile).toHaveBeenCalledWith(
+    expect.stringContaining('cindy-macos-desktop-capture'),
+    ['--check-coreaudio'],
+    { timeout: 1200, killSignal: 'SIGKILL' },
+    expect.any(Function),
+  );
+  await expect(macCaptureServicesReady()).resolves.toBe(false);
+  expect(h.execFile).toHaveBeenCalledOnce();
+  vi.advanceTimersByTime(5001);
+  await expect(macCaptureServicesReady()).resolves.toBe(true);
+  expect(h.execFile).toHaveBeenCalledTimes(2);
+});
 
 it.each([
   ['auto', 60, ['60', '0.8', '2560', '1500000']],
@@ -171,6 +232,80 @@ it('captures only the 代输入 window, never the display, and returns to the di
   firstChild.emit('exit', 0, null);
   await vi.waitFor(() => expect(h.spawn).toHaveBeenCalledTimes(2));
   expect(h.spawn.mock.calls[1][1].at(-1)).toBe('7,8');
+});
+
+it('negotiates binary video locally and preserves text screenshots and cached keyframes', async () => {
+  const { child, owner } = setup(true);
+  const settings = { fps: 60, quality: 'auto', audio: false } as const;
+  const read = (keyframe = false) =>
+    owner.frame('1', true, settings, { unchanged: true, keyframe });
+  const first = read(true);
+  await vi.waitFor(() => expect(h.spawn).toHaveBeenCalledOnce());
+  expect(child.stdin.read()?.toString()).toBe('f');
+  child.stdout.write('{"binary":true,"jpeg":"anBlZw==","cursor":null}\n');
+  await expect(first).resolves.toEqual({ jpeg: 'anBlZw==', cursor: null });
+  const jpegBytes = new Uint8Array([255, 216, 10, 0, 128, 10, 255, 217]);
+  const next = read();
+  expect(child.stdin.read()?.toString()).toBe('b');
+  const packet = Buffer.concat([
+    Buffer.from('{"bytes":8,"change":0.25,"cursor":null,"pacedFps":60}\n'),
+    jpegBytes,
+  ]);
+  for (const byte of packet) child.stdout.write(Buffer.from([byte]));
+  await expect(next).resolves.toEqual({ jpegBytes, cursor: null, change: 0.25, pacedFps: 60 });
+  const same = read();
+  child.stdout.write('{"same":true}\n');
+  await expect(same).resolves.toEqual({ unchanged: true, cursor: null });
+  const keyframe = read(true);
+  child.stdout.write('{"same":true}\n');
+  await expect(keyframe).resolves.toEqual({ jpegBytes, cursor: null });
+  const screenshot = owner.frame('1', true, settings);
+  expect(child.stdin.read()?.toString()).toBe('bbf');
+  child.stdout.write('{"same":true}\n');
+  await expect(screenshot).resolves.toEqual({
+    jpeg: Buffer.from(jpegBytes).toString('base64'),
+    cursor: null,
+  });
+  const pending = read();
+  child.stdout.write('{"bytes":8,"cursor":null}\n');
+  child.stdout.write(jpegBytes.subarray(0, 3));
+  owner.stop();
+  await expect(pending).resolves.toBeNull();
+  const replacement = makeChild();
+  h.spawn.mockReturnValue(replacement);
+  const restarted = read();
+  await vi.waitFor(() => expect(h.spawn).toHaveBeenCalledTimes(2));
+  expect(replacement.stdin.read()?.toString()).toBe('f');
+  replacement.stdout.write('{"jpeg":"YWJj","cursor":null}\n');
+  await expect(restarted).resolves.toEqual({ jpeg: 'YWJj', cursor: null });
+  const legacy = read();
+  expect(replacement.stdin.read()?.toString()).toBe('f');
+  replacement.stdout.write('{"same":true}\n');
+  await expect(legacy).resolves.toEqual({ unchanged: true, cursor: null });
+});
+
+it('reads coalesced binary frames and rejects invalid or unbounded macOS replies', () => {
+  const jpeg = Buffer.from([255, 216, 10, 255, 217]);
+  const frame = Buffer.concat([Buffer.from('{"bytes":5,"cursor":null}\n'), jpeg]);
+  for (let i = 0; i < frame.length; i++) {
+    const reader = new MacCaptureReply(5);
+    expect(reader.push(frame.subarray(0, i))).toBeUndefined();
+    const decoded = reader.push(frame.subarray(i));
+    expect(decoded?.jpeg).toEqual(new Uint8Array(jpeg));
+    expect((decoded?.jpeg as Uint8Array).buffer.byteLength).toBe(5);
+  }
+  for (const packet of [
+    Buffer.alloc(166_665, 32),
+    Buffer.from('{"bytes":0}\n'),
+    Buffer.from('{"bytes":4.5}\n'),
+    Buffer.from('{"bytes":6}\n'),
+    Buffer.from('{"bytes":5,"same":true}\n'),
+    Buffer.from('{"same":true}\na'),
+    Buffer.from('{"bytes":5}\nabcde'),
+    Buffer.concat([frame, Buffer.from('x')]),
+  ]) {
+    expect(() => new MacCaptureReply(5).push(packet)).toThrow('INVALID_CURSOR_FRAME');
+  }
 });
 
 it('answers unchanged pictures without resending them to the caller that drew them', async () => {
@@ -425,6 +560,43 @@ it('reuses the active macOS ScreenCaptureKit helper for window photos without co
   const afterLate = owner.frame('1', true, autoSettings);
   child.stdout.write(JSON.stringify({ jpeg: 'b2s=', cursor: null }) + '\n');
   await expect(afterLate).resolves.toEqual({ jpeg: 'b2s=', cursor: null });
+});
+
+it.each(['photo-first', 'frame-first'])('separates inline window photos from split binary frames (%s)', async (order) => {
+  vi.useFakeTimers();
+  const { child, owner } = setup(true);
+  owner.setExcludedWindows([7]);
+  const settings = { fps: 30, quality: 'auto', audio: false } as const;
+  const read = () => owner.frame('1', true, settings, { unchanged: true });
+  const first = read();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(child.stdin.read()?.toString()).toBe('f');
+  child.stdout.write('{"binary":true,"jpeg":"anBlZw==","cursor":null}\n');
+  await expect(first).resolves.toMatchObject({ jpeg: 'anBlZw==' });
+
+  const next = read();
+  expect(child.stdin.read()?.toString()).toBe('b');
+  const photo = photographMacWindow('1', 4242);
+  await vi.advanceTimersByTimeAsync(0);
+  const request = child.stdin.read()?.toString().match(/^w (\d+) 4242\n$/);
+  expect(request).not.toBeNull();
+  const shot = Buffer.from(JSON.stringify({ photo: Number(request[1]), jpeg: 'YWJj' }) + '\n');
+  const jpeg = Buffer.from([255, 216, 10, 0, 128, 10, 255, 217]);
+  const header = Buffer.from('{"bytes":8,"cursor":null}\n');
+  if (order === 'photo-first') {
+    child.stdout.write(shot.subarray(0, 4));
+    child.stdout.write(Buffer.concat([shot.subarray(4), header, jpeg.subarray(0, 3)]));
+    child.stdout.write(jpeg.subarray(3));
+  } else {
+    child.stdout.write(Buffer.concat([header, jpeg.subarray(0, 3)]));
+    child.stdout.write(Buffer.concat([jpeg.subarray(3), shot]));
+  }
+  await expect(photo).resolves.toEqual(Buffer.from('abc'));
+  await expect(next).resolves.toEqual({ jpegBytes: new Uint8Array(jpeg), cursor: null });
+  const same = read();
+  child.stdout.write('{"same":true}\n');
+  await expect(same).resolves.toEqual({ unchanged: true, cursor: null });
+  expect(h.spawn).toHaveBeenCalledOnce();
 });
 
 it('falls back to a drained standalone photo helper when the active ScreenCaptureKit helper stops mid-photo', async () => {

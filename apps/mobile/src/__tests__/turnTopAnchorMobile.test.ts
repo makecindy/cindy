@@ -20,6 +20,7 @@ import {
 } from '@/session/expandedBlockMemory';
 import type { MobileMessageItem, MobileMessageRenderItem } from '@/session/messageRenderModel';
 import type { NormalizedRemoteMessage } from '@/session/messageNormalize';
+import { spacing } from '@/theme/tokens';
 
 function makeMessageItem(
   key: string,
@@ -806,6 +807,8 @@ function productionHarness(options: {
 
   const environment: Record<string, any> = {
     ...scrollModel,
+    Platform: { OS: 'android' },
+    spacing,
     requestAnimationFrame: scheduleFrame,
     cancelAnimationFrame: vi.fn(),
     listData: listDataRef.current,
@@ -1956,7 +1959,7 @@ function productionHarness(options: {
       h.callbacks.releaseTurnTopAnchor(true, 'a');
       h.callbacks.handleContentSize(400, 700);
       const getState = h.mockListRef.current.getState;
-      h.mockListRef.current.getState = () => ({ ...getState(), contentLength: 700 });
+      h.mockListRef.current.getState = () => ({ ...getState(), contentLength: 700 + spacing.lg });
       if (staleBeforeShrink) h.callbacks.handleScroll(h.scrollEvent(0, 460));
       h.callbacks.handleScroll({ nativeEvent: {
         contentSize: { height: 460 }, contentOffset: { y: 0 }, layoutMeasurement: { height: 450 },
@@ -2002,7 +2005,7 @@ function productionHarness(options: {
       h.callbacks.releaseTurnTopAnchor(true, 'a');
       h.callbacks.handleContentSize(400, 700);
       const getState = h.mockListRef.current.getState;
-      let contentLength = 720;
+      let contentLength = 720 + spacing.lg;
       h.mockListRef.current.getState = () => ({ ...getState(), contentLength });
       if (delivery === 'touch') h.callbacks.handleHistoryTouchStart({ nativeEvent: { pageY: 100 } });
       if (delivery === 'scroll') h.callbacks.handleScroll({ nativeEvent: {

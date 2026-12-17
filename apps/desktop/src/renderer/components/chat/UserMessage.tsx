@@ -877,8 +877,6 @@ export function UserMessage({
     useUserMessageAutoCollapse(collapseMeasureBody, collapseMeasureEnabled, collapseThreshold);
   const longMessageCollapsed = shouldCollapseLongMessage && !longMessageExpanded;
 
-  const [hovered, setHovered] = useState(false);
-
   const projectedSource = projectSlashCommandsInText(ghostBody, slashCommandRanges);
   const copyBody = quotesEncoded ? stripChatQuoteMarkerLines(projectedSource) : projectedSource;
   const visibleSource = quotesEncoded ? stripChatQuoteMarkerLines(ghostBody) : ghostBody;
@@ -1066,7 +1064,6 @@ export function UserMessage({
       copyLinkText={messageDeepLink}
       align={hookSource || botLetter || collapsedAutomationRequest ? 'left' : 'right'}
       messageRole={collapsedAutomationRequest ? 'user' : undefined}
-      hovered={hovered}
       simplifiedBotConversation={simplifiedBotConversation}
       companionFooter={bubbleActions}
       replyAction={dmThread && bubbleActions ? {
@@ -1094,7 +1091,6 @@ export function UserMessage({
       copyText={copyText}
       copyLinkText={messageDeepLink}
       align="left"
-      hovered={hovered}
       onAddToChat={!isBlocked && messageDeepLink ? handleAddToChat : undefined}
     />
   )) : null;
@@ -1170,14 +1166,12 @@ export function UserMessage({
       className={cn(
         'flex w-full',
         orcaCommunication || hookSource || botLetter || collapsedAutomationRequest ? 'justify-start' : 'justify-end',
-        bubbleActions && 'group/message',
+        'group/message',
         simplifiedBotConversation && 'chat-bubble-layout',
         (botLetter || collapsedAutomationRequest) && 'group/letter',
         (botLetter || (collapsedAutomationRequest && simplifiedBotConversation)) && 'pl-[38px]',
         collapsedAutomationRequest && !automationExpanded && simplifiedBotConversation && '-mb-1.5',
       )}
-      onMouseEnter={() => setHovered(true)}
-      onMouseLeave={() => setHovered(false)}
     >
       {pendingIndicator && <span className="mr-2 flex h-12 shrink-0 items-center text-[var(--text-secondary)]">{pendingIndicator}</span>}
       <div

@@ -1,3 +1,11 @@
+do {
+  let initialLocation = location
+  let initialClickTime = lastClickAt
+  prewarmMouseEventCreation()
+  precondition(buttons.isEmpty && keys.isEmpty && location == initialLocation)
+  precondition(clickCount == 0 && lastClickButton == -1 && lastClickAt == initialClickTime)
+}
+
 for down in [true, false] {
   keys = []
   let desktop = makeKeyEvent(103, down)!
