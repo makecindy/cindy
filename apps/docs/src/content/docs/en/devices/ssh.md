@@ -15,7 +15,7 @@ verifiedRevision: b7b01a200683a23375b365e39b75954c06caae31
 
 Have the hostname, port, username and an SSH key accepted by the server ready. Get its host-key fingerprint from the administrator or a trusted console.
 
-1. Open **Settings → Remote Connection** and expand **SSH remote hosts**. Click **Add** and enter the connection details. In client mode, you can’t add, edit, or remove hosts here. Click the refresh icon to reload your SSH configuration and choose an existing host to connect to.
+1. Open **Settings → Remote Connection** and expand **SSH remote hosts**. Click **Add** and enter the connection details. In client mode, you can’t add, edit, or remove hosts here. To connect to an existing host, click the refresh icon to reload your SSH configuration, then select the host from the list.
 2. For a key held by the system agent, choose **SSH agent (recommended)**. Open **Manage keys** to see whether the key is loaded and unlock it if necessary.
 3. Connect and verify the displayed fingerprint. Once connected, choose the host and a remote working directory in a supported task.
 
