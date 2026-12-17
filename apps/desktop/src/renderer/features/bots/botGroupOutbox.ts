@@ -137,6 +137,7 @@ const durable = () => botGroupApi()?.botGroupOutbox;
 const coordinator = () => botGroupApi()?.botGroupOutboxCommand;
 let coordinatorInstance: string | undefined;
 let coordinatorRevision = 0;
+let hasFullCoordinatorSnapshot = false;
 let hostOwnsOutbox = false;
 const retiredInstances = new Set<string>();
 const enqueuing = new Set<string>();
@@ -193,6 +194,7 @@ function applyCoordinatorResult(result: BotGroupOutboxCommandResult, full = fals
   if (coordinatorInstance && coordinatorInstance !== result.instanceId) {
     retiredInstances.add(coordinatorInstance);
     coordinatorRevision = 0;
+    hasFullCoordinatorSnapshot = false;
   }
   coordinatorInstance = result.instanceId;
   if (result.revision < coordinatorRevision || result.unchanged) return;
@@ -217,14 +219,26 @@ function applyCoordinatorResult(result: BotGroupOutboxCommandResult, full = fals
   }
   for (const value of result.entries) {
     const raw = value as unknown as BotGroupOutboxEntry;
-    const row = hostOwnsOutbox && raw.status !== 'sent' && !isExplicitBotGroupOutboxSubmission(raw)
+    const group = groupOf(raw.input.groupId);
+    const existing = group.entries.find(entry => entry.input.clientId === raw.input.clientId);
+    const receiptTick = raw.status !== 'sent'
+      ? undefined
+      : existing?.receiptTick !== undefined
+        ? existing.receiptTick
+        : existing?.status === 'sent'
+          ? undefined
+          : existing || hasFullCoordinatorSnapshot
+            ? ++tick
+            : undefined;
+    const baseRow = hostOwnsOutbox && raw.status !== 'sent' && !isExplicitBotGroupOutboxSubmission(raw)
       ? { ...raw, status: 'failed' as const, legacyNeedsExplicitSubmit: true }
       : raw;
+    const row = receiptTick !== undefined ? { ...baseRow, receiptTick } : baseRow;
     locallyRetained.delete(entryKey(row.input.groupId, row.input.clientId));
-    const group = groupOf(row.input.groupId);
     group.entries = [...group.entries.filter(entry => entry.input.clientId !== row.input.clientId), row]
       .sort((a, b) => (a.queueOrdinal ?? Infinity) - (b.queueOrdinal ?? Infinity));
   }
+  if (full) hasFullCoordinatorSnapshot = true;
   emit();
 }
 
@@ -481,6 +495,7 @@ function ensureOwner(): void {
   locallyRetained.clear();
   coordinatorInstance = undefined;
   coordinatorRevision = 0;
+  hasFullCoordinatorSnapshot = false;
   hostOwnsOutbox = false;
   retiredInstances.clear();
   protectHeldMedia();
@@ -1169,6 +1184,7 @@ export function resetBotGroupOutboxForTests(): void {
   editOperations.clear();
   coordinatorInstance = undefined;
   coordinatorRevision = 0;
+  hasFullCoordinatorSnapshot = false;
   hostOwnsOutbox = false;
   retiredInstances.clear();
   wakeCoordinators.clear();
