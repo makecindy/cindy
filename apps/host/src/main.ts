@@ -1798,7 +1798,10 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       handoff: () => groupTaskHandoff, authority: hostGroupTools, deviceId: () => currentDeviceId,
       readSource: async id => sessionStorage?.get(id),
     }),
-    countRunningSessions: () => listHostInTurnSessionIds().length,
+    countRunningSessions: () => {
+      const running = listHostInTurnSessionIds();
+      return hostWorktreeProvisioning?.countRunningAndProvisioningSessions(running) ?? running.length;
+    },
     hibernateTaskWorktree: createHibernateTaskWorktreeService(hibernation),
     groupChat: {
       getService: () => groupEntry?.agentTools,

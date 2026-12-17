@@ -100,6 +100,7 @@ export function createHostToolService(options: Options) {
       const db = current() ? tryGetDbClient() : null;
       return readSessionDelegationDepth(db, sessionId, maxHops);
     },
+    onCheckDegraded: (event) => createBreakerLogger.warn('send_to_session create circuit breaker check degraded', { ...event }),
     onTripped: (event) => {
       createBreakerLogger.warn('send_to_session create circuit breaker tripped', {
         reason: event.reason,

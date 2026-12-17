@@ -93,6 +93,10 @@ export interface SendToSessionCreateBreakerOptions {
   now?: () => number;
   limits?: SendToSessionCreateBreakerLimits;
   onTripped?: (event: SendToSessionCreateBreakerTrippedEvent) => void;
+  onCheckDegraded?: (event: {
+    stage: 'delegation_depth' | 'active_session_count';
+    errorCode: string;
+  }) => void;
 }
 
 export interface SendToSessionCreateBreakerRunInput<TResult extends { ok: boolean }> {
@@ -147,6 +151,22 @@ interface ScopeState {
 const MAX_TRACKED_SCOPES = 16;
 const MAX_LOG_THROTTLE_ENTRIES = 512;
 const IN_FLIGHT_RETRY_HINT_SECONDS = 5;
+
+function checkErrorCode(error: unknown): string {
+  for (let cause = error, depth = 0; cause instanceof Error && depth < 4; cause = cause.cause, depth += 1) {
+    const code = (cause as NodeJS.ErrnoException).code;
+    switch (code) {
+      case 'SQLITE_BUSY':
+      case 'SQLITE_BUSY_SNAPSHOT':
+      case 'SQLITE_LOCKED':
+      case 'SQLITE_IOERR':
+      case 'SQLITE_CORRUPT':
+      case 'SQLITE_ERROR':
+        return code;
+    }
+  }
+  return 'CHECK_FAILED';
+}
 
 function clampPositiveInt(value: number | undefined, fallback: number): number {
   return typeof value === 'number' && Number.isFinite(value) && value >= 1
@@ -391,12 +411,10 @@ export function createSendToSessionCreateBreaker(
     return bucket;
   };
 
-  const emitTripped = (event: SendToSessionCreateBreakerTrippedEvent, currentTime: number): void => {
-    if (!options.onTripped) return;
-    const throttleKey = `${event.scopeKey}\0${event.callerKey}\0${event.reason}`;
+  const shouldLog = (throttleKey: string, currentTime: number): boolean => {
     const prev = lastLoggedAt.get(throttleKey);
     if (prev !== undefined && currentTime - prev < logThrottleMs) {
-      return;
+      return false;
     }
     lastLoggedAt.delete(throttleKey);
     lastLoggedAt.set(throttleKey, currentTime);
@@ -405,7 +423,16 @@ export function createSendToSessionCreateBreaker(
       if (oldest === undefined) break;
       lastLoggedAt.delete(oldest);
     }
-    options.onTripped(event);
+    return true;
+  };
+
+  const emitCheckDegraded = (
+    stage: 'delegation_depth' | 'active_session_count',
+    error: unknown,
+  ): void => {
+    if (options.onCheckDegraded && shouldLog(`degraded\0${stage}`, now())) {
+      options.onCheckDegraded({ stage, errorCode: checkErrorCode(error) });
+    }
   };
 
   const buildRejection = (
@@ -418,10 +445,9 @@ export function createSendToSessionCreateBreaker(
     currentTime: number,
     retryAfterSeconds?: number,
   ): SendToSessionCreateBreakerRejection => {
-    emitTripped(
-      { scopeKey, callerKey, reason, current, limit, retryAfterSeconds, isLocalTarget },
-      currentTime,
-    );
+    if (options.onTripped && shouldLog(`${scopeKey}\0${callerKey}\0${reason}`, currentTime)) {
+      options.onTripped({ scopeKey, callerKey, reason, current, limit, retryAfterSeconds, isLocalTarget });
+    }
     return {
       reason,
       current,
@@ -464,8 +490,8 @@ export function createSendToSessionCreateBreaker(
         let depth = 0;
         try {
           depth = await options.readDelegationDepth(input.callerSessionId, maxDelegationDepth);
-        } catch {
-          depth = 0;
+        } catch (error) {
+          if (!input.signal?.aborted) emitCheckDegraded('delegation_depth', error);
         }
         if (input.signal?.aborted) {
           return input.cancelledResult();
@@ -497,9 +523,10 @@ export function createSendToSessionCreateBreaker(
         let running = 0;
         try {
           running = Math.max(0, Math.floor(options.countRunningSessions()));
-        } catch {
-          running = 0;
+        } catch (error) {
+          if (!input.signal?.aborted) emitCheckDegraded('active_session_count', error);
         }
+        if (input.signal?.aborted) return input.cancelledResult();
         const maxConcurrent = resolveMaxConcurrentRunning();
         const activeCount = running + scope.inFlightLocal;
         if (activeCount >= maxConcurrent) {

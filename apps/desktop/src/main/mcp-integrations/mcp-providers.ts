@@ -173,7 +173,7 @@ import {
   getHandoffProvisioningService,
   captureRemotePluginTaskOpener,
   isSessionInTurn,
-  countInTurnSessions,
+  countRunningAndProvisioningSessions,
   getTaskActionInputState,
   getSessionInputProvenance,
   isActiveInputAccountScoped,
@@ -281,11 +281,12 @@ function getDesktopSendToSessionCreateBreaker() {
     const breakerLogger = createLogger('mcp/cindy_helper:create-breaker');
     desktopSendToSessionCreateBreaker = createSendToSessionCreateBreaker({
       getScopeKey: () => activeOwnerScopeKey(),
-      countRunningSessions: () => countInTurnSessions(),
+      countRunningSessions: () => countRunningAndProvisioningSessions(),
       readDelegationDepth: (sessionId, maxHops) => {
         const db = isAppSessionBoundaryPending() ? null : tryGetDbClient();
         return readSessionDelegationDepth(db, sessionId, maxHops);
       },
+      onCheckDegraded: (event) => breakerLogger.warn('send_to_session create circuit breaker check degraded', { ...event }),
       onTripped: (event) => {
         breakerLogger.warn('send_to_session create circuit breaker tripped', {
           reason: event.reason,

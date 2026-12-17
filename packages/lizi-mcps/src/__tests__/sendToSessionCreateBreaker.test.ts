@@ -295,6 +295,62 @@ describe('createSendToSessionCreateBreaker', () => {
     expect(sendToSession).toHaveBeenCalledTimes(1);
   });
 
+  it('allows creation when the checks fail and logs only throttled, controlled diagnostics', async () => {
+    let clock = 0;
+    const onCheckDegraded = vi.fn();
+    const breaker = createSendToSessionCreateBreaker({
+      now: () => clock,
+      readDelegationDepth: async () => {
+        throw new Error('query contained private data', {
+          cause: Object.assign(new Error('database path'), { code: 'SQLITE_BUSY' }),
+        });
+      },
+      countRunningSessions: () => { throw new Error('private runtime error'); },
+      onCheckDegraded,
+    });
+    const registry = new XdtHelperToolRegistry();
+    registerSendToSessionTool(registry, {
+      getSessionContext: () => ({ sessionId: 'caller', agentKind: 'claude-code', workingDir: '/repo' }),
+      sendToSession: async () => createdResult('task-next'),
+      createBreaker: breaker,
+    });
+
+    for (const elapsed of [0, 1, 60_000]) {
+      clock = elapsed;
+      expect(parseToolResult(await registry.call('send_to_session', { message: 'create' })).ok).toBe(true);
+    }
+    const events = [
+      [{ stage: 'delegation_depth', errorCode: 'SQLITE_BUSY' }],
+      [{ stage: 'active_session_count', errorCode: 'CHECK_FAILED' }],
+    ];
+    expect(onCheckDegraded.mock.calls).toEqual([...events, ...events]);
+  });
+
+  it('does not log a cancelled delegation depth lookup as degraded', async () => {
+    const controller = new AbortController();
+    const onCheckDegraded = vi.fn();
+    const breaker = createSendToSessionCreateBreaker({
+      readDelegationDepth: async () => {
+        controller.abort();
+        throw controller.signal.reason;
+      },
+      onCheckDegraded,
+    });
+    const execute = vi.fn(async () => createdResult('task-next'));
+    const cancelled = { ok: false as const, errorCode: 'REQUEST_CANCELLED' as const, message: 'cancelled' };
+    expect(await breaker.run<SendResult>({
+      callerKey: 'caller',
+      callerSessionId: 'caller',
+      isLocalTarget: true,
+      signal: controller.signal,
+      execute,
+      rejectedResult: () => { throw new Error('Unexpected rejection'); },
+      cancelledResult: () => cancelled,
+    })).toEqual(cancelled);
+    expect(execute).not.toHaveBeenCalled();
+    expect(onCheckDegraded).not.toHaveBeenCalled();
+  });
+
   it('does not consume quota on definite validation failures, does consume on uncertain outcomes, and isolates account scopes', async () => {
     let scopeKey = 'account-1';
     const breaker = createSendToSessionCreateBreaker({
