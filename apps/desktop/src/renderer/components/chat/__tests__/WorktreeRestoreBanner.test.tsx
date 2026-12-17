@@ -120,14 +120,18 @@ describe('WorktreeRestoreBanner', () => {
     expect(mocks.restoreForSession.mock.calls).toEqual([['first'], ['second']]);
   });
 
-  it('reports the Host reference check after Electron serializes the IPC error', async () => {
+  it.each([
+    ['WORKTREE_REFERENCES_UNVERIFIED', 'referencesUnverified'],
+    ['WORKTREE_IN_USE', 'inUse'],
+    ['WORKTREE_STATE_CHANGED', 'stateChanged'],
+  ])('reports the Host refusal %s after Electron serializes the IPC error', async (code, failureKey) => {
     mocks.restoreForSession.mockRejectedValueOnce(new Error(
-      "Error invoking remote method 'worktree:restore-for-session': Error: [WORKTREE_REFERENCES_UNVERIFIED] Could not verify worktree references",
+      `Error invoking remote method 'worktree:restore-for-session': Error: [${code}] Host refused the restore`,
     ));
     mountBanner();
     fireEvent.click(await screen.findByText('chat.worktreeRestoreBanner.restoreAction'));
     await waitFor(() => expect(toast.error).toHaveBeenCalledWith(
-      'chat.worktreeRestoreBanner.failed|chat.worktreeRestoreBanner.failures.referencesUnverified',
+      `chat.worktreeRestoreBanner.failed|chat.worktreeRestoreBanner.failures.${failureKey}`,
     ));
     expect(screen.getByText('chat.worktreeRestoreBanner.restoreAction')).toBeTruthy();
   });

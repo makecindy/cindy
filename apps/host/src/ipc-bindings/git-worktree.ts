@@ -733,6 +733,12 @@ function gitWorktreeAccess(deps: GitWorktreeDeps) {
       if (reason === 'references-unverified') {
         throwIpcError('WORKTREE_REFERENCES_UNVERIFIED', 'Could not verify worktree references');
       }
+      if (reason === 'in-use') {
+        throwIpcError('WORKTREE_IN_USE', 'Another session is still using this worktree');
+      }
+      if (reason === 'state-changed') {
+        throwIpcError('WORKTREE_STATE_CHANGED', 'Worktree no longer matches its saved state');
+      }
       return { ok, ...(snapshotApplied === undefined ? {} : { snapshotApplied }), ...(reason ? { reason } : {}) };
     }),
     'worktree:restore-status': async (args, ctx) => {
