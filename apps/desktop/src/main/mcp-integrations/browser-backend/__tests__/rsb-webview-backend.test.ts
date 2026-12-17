@@ -1221,8 +1221,18 @@ describe('RsbWebviewBackend — direct WebContents actions', () => {
     });
   });
 
-  it('screenshot rejects fullPage explicitly', async () => {
+  function fullPageFixture(attached = false) {
     const wc = fakeWc();
+    const sendCommand = vi.fn<(method: string, params?: Record<string, unknown>) => Promise<unknown>>();
+    const detach = vi.fn(() => { attached = false; });
+    Object.assign(wc, {
+      debugger: {
+        isAttached: () => attached,
+        attach: () => { attached = true; },
+        detach,
+        sendCommand,
+      },
+    });
     const registry = fakeRegistry(
       [{ sessionId: 's1', tabId: 't1', webContentsId: 101 }],
       new Map([['t1', wc]]),
@@ -1233,14 +1243,77 @@ describe('RsbWebviewBackend — direct WebContents actions', () => {
       bridge: { getHostWebContents: () => null, logger: logger() },
       logger: logger(),
     });
-    const res = await backend.call({
-      action: 'screenshot',
-      targetId: 't1',
-      fullPage: true,
-    } as never);
-    expect(res.ok).toBe(false);
-    expect(res.message).toMatch(/fullPage is not supported/);
+    return { backend, registry, wc, sendCommand, detach };
+  }
+
+  it.each(['png', 'jpeg'] as const)('captures the entire embedded page as %s beyond the scrolled viewport', async (type) => {
+    const { backend, registry, wc, sendCommand, detach } = fullPageFixture();
+    const data = Buffer.from('full page').toString('base64');
+    sendCommand.mockResolvedValueOnce({
+      cssVisualViewport: { pageX: 220, pageY: 100, clientWidth: 830, clientHeight: 910 },
+      cssContentSize: { width: 1600, height: 1200.5 },
+      contentSize: { width: 3200, height: 2401 },
+    }).mockResolvedValueOnce({ data });
+    const res = await backend.call({ action: 'screenshot', targetId: 't1', fullPage: true, type });
+    expect(res).toMatchObject({ ok: true, data: { tabId: 't1', mimeType: `image/${type}`, data, bytes: 9 } });
+    expect(sendCommand.mock.calls).toEqual([
+      ['Page.getLayoutMetrics'],
+      ['Page.captureScreenshot', {
+        format: type, ...(type === 'jpeg' ? { quality: 85 } : {}),
+        fromSurface: true, captureBeyondViewport: true,
+        clip: { x: 0, y: 0, width: 1600, height: 1201, scale: 1 },
+      }],
+    ]);
     expect(wc.capturePageMock).not.toHaveBeenCalled();
+    expect(detach).toHaveBeenCalledOnce();
+    expect(registry.isPinned('t1')).toBe(false);
+  });
+
+  it.each([
+    { cssContentSize: { width: 0, height: 800 } },
+    { cssContentSize: { width: 1600, height: 16001 } },
+    { cssContentSize: { width: 2000, height: 5000 }, contentSize: { width: 4000, height: 10000 } },
+  ])('rejects invalid or oversized fullPage dimensions before capture: %j', async (metrics) => {
+    const { backend, sendCommand, detach } = fullPageFixture(true);
+    sendCommand.mockResolvedValueOnce(metrics);
+    const res = await backend.call({ action: 'screenshot', targetId: 't1', fullPage: true });
+    expect(res.ok).toBe(false);
+    expect(sendCommand.mock.calls).toEqual([['Page.getLayoutMetrics']]);
+    expect(detach).not.toHaveBeenCalled();
+  });
+
+  it('rejects fullPage with an element target before requesting a page capture', async () => {
+    const { backend, sendCommand } = fullPageFixture();
+    const res = await backend.call({ action: 'screenshot', targetId: 't1', fullPage: true, ref: 'e1' });
+    expect(res.ok).toBe(false);
+    expect(res.message).toContain('element screenshots');
+    expect(sendCommand).not.toHaveBeenCalled();
+  });
+
+  it('reports an empty fullPage capture without falling back to the viewport', async () => {
+    const { backend, wc, sendCommand, detach } = fullPageFixture();
+    sendCommand.mockResolvedValueOnce({ contentSize: { width: 1600, height: 1200 } })
+      .mockResolvedValueOnce({ data: '' });
+    const res = await backend.call({ action: 'screenshot', targetId: 't1', fullPage: true });
+    expect(res.ok).toBe(false);
+    expect(res.message).toContain('no image data');
+    expect(wc.capturePageMock).not.toHaveBeenCalled();
+    expect(detach).toHaveBeenCalledOnce();
+  });
+
+  it('releases the debugger and tab when fullPage measurement times out', async () => {
+    vi.useFakeTimers();
+    try {
+      const { backend, registry, sendCommand, detach } = fullPageFixture();
+      sendCommand.mockImplementation(() => new Promise(() => {}));
+      const pending = backend.call({ action: 'screenshot', targetId: 't1', fullPage: true, timeoutMs: 100 });
+      await vi.advanceTimersByTimeAsync(100);
+      expect((await pending).message).toContain('timed out');
+      expect(detach).toHaveBeenCalledOnce();
+      expect(registry.isPinned('t1')).toBe(false);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('pdf returns base64-encoded PDF', async () => {
@@ -1566,7 +1639,7 @@ describe('RsbWebviewBackend — cross-session isolation (P2-1)', () => {
     expect(wc.loadURLMock).not.toHaveBeenCalled();
   });
 
-  it('screenshot refuses cross-session tab', async () => {
+  it.each([false, true])('screenshot refuses cross-session tab with fullPage=%s', async (fullPage) => {
     const wc = fakeWc();
     const registry = fakeRegistry(
       [{ sessionId: 'A', tabId: 't1', webContentsId: 101 }],
@@ -1579,8 +1652,9 @@ describe('RsbWebviewBackend — cross-session isolation (P2-1)', () => {
       logger: logger(),
     });
 
-    const res = await backend.call({ action: 'screenshot', targetId: 't1' } as never);
+    const res = await backend.call({ action: 'screenshot', targetId: 't1', fullPage });
     expect(res.ok).toBe(false);
+    expect(res.message).toContain('not in active session B');
     expect(wc.capturePageMock).not.toHaveBeenCalled();
   });
 

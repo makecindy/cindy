@@ -6,6 +6,7 @@ import {
   type BrowserElementQuery,
 } from '@cindy/browser-control-runtime';
 import type { WebContents } from 'electron';
+import { runWebContentsOpWithGuard, type RunWebContentsOpGuardOptions } from '../../rsb-browser-bridge/webContentsGuard.js';
 
 interface AutomationLogger {
   warn(message: string, ...args: unknown[]): void;
@@ -169,10 +170,31 @@ interface LayoutMetricsViewport {
 }
 
 interface LayoutMetricsResult {
+  cssContentSize?: { width: number; height: number };
+  contentSize?: { width: number; height: number };
   cssVisualViewport?: LayoutMetricsViewport;
   cssLayoutViewport?: LayoutMetricsViewport;
   visualViewport?: LayoutMetricsViewport;
   layoutViewport?: LayoutMetricsViewport;
+}
+
+const MAX_FULL_PAGE_DIMENSION = 16_000;
+const MAX_FULL_PAGE_PIXELS = 32_000_000;
+
+function fullPageClip(metrics: LayoutMetricsResult) {
+  const size = metrics?.cssContentSize ?? metrics?.contentSize;
+  if (!size || !Number.isFinite(size.width) || !Number.isFinite(size.height) || size.width <= 0 || size.height <= 0) {
+    throw new Error('fullPage screenshot requires valid page dimensions');
+  }
+  const width = Math.ceil(size.width);
+  const height = Math.ceil(size.height);
+  const pixelWidth = Math.max(width, Math.ceil(metrics.contentSize?.width ?? width));
+  const pixelHeight = Math.max(height, Math.ceil(metrics.contentSize?.height ?? height));
+  if (pixelWidth > MAX_FULL_PAGE_DIMENSION || pixelHeight > MAX_FULL_PAGE_DIMENSION ||
+      pixelWidth * pixelHeight > MAX_FULL_PAGE_PIXELS) {
+    throw new Error('Page exceeds the fullPage screenshot size limit. Capture the visible viewport instead.');
+  }
+  return { x: 0, y: 0, width, height, scale: 1 };
 }
 
 export async function assertNonZeroGuestViewport(
@@ -2081,6 +2103,35 @@ export class RsbWebviewAutomation {
   getHumanVerificationBarrier(tabId: string): HumanVerificationBarrier | undefined {
     const barrier = this.barriersByTab.get(tabId);
     return barrier ? { kind: barrier.kind, evidence: [...barrier.evidence] } : undefined;
+  }
+
+  async captureFullPage(
+    wc: WebContents,
+    format: 'png' | 'jpeg',
+    guard: RunWebContentsOpGuardOptions,
+  ): Promise<string> {
+    return this.withDebugger(wc, async (send) => {
+      const deadline = Date.now() + guard.timeoutMs;
+      const metrics = await runWebContentsOpWithGuard(
+        wc, () => send('Page.getLayoutMetrics'), guard,
+      ) as LayoutMetricsResult;
+      const clip = fullPageClip(metrics);
+      const captured = await runWebContentsOpWithGuard(
+        wc,
+        () => send('Page.captureScreenshot', {
+          format,
+          ...(format === 'jpeg' ? { quality: 85 } : {}),
+          fromSurface: true,
+          captureBeyondViewport: true,
+          clip,
+        }),
+        { ...guard, timeoutMs: Math.max(1, deadline - Date.now()) },
+      ) as { data?: string };
+      if (typeof captured?.data !== 'string' || !captured.data) {
+        throw new Error('fullPage screenshot returned no image data');
+      }
+      return captured.data;
+    });
   }
 
   async snapshot(

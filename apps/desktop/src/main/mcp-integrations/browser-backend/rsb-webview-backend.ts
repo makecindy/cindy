@@ -755,11 +755,8 @@ export class RsbWebviewBackend implements BrowserBackend {
   private async handleScreenshot(req: BackendRequest): Promise<BackendResult> {
     const tabId = await this.resolveDirectActionTarget(req);
     if (!tabId) return actionFailed(req.action, 'targetId required');
-    if (req.fullPage) {
-      return actionFailed(
-        req.action,
-        'fullPage is not supported by the RSB webview backend (captures the visible viewport only)',
-      );
+    if (req.fullPage && (req.ref || req.element)) {
+      return actionFailed(req.action, 'fullPage is not supported for element screenshots');
     }
     const resolved = await this.resolveTabForDirectAction(req, tabId);
     if (!resolved.ok) return resolved.result;
@@ -768,23 +765,21 @@ export class RsbWebviewBackend implements BrowserBackend {
         ? req.timeoutMs
         : (this.opts.captureTimeoutMs ?? DEFAULT_CAPTURE_PAGE_TIMEOUT_MS);
     return this.withTabPin(tabId, async () => {
-      const image = await runWebContentsOpWithGuard(
-        resolved.wc,
-        () => resolved.wc.capturePage(),
-        {
-          label: 'capturePage',
-          timeoutMs,
-          signal: this.lifecycleAbort.signal,
-        },
-      );
-      this.assertActive();
       const type = req.type === 'jpeg' ? 'jpeg' : 'png';
-      const buffer = type === 'jpeg' ? image.toJPEG(85) : image.toPNG();
+      const guard = { label: 'capturePage', timeoutMs, signal: this.lifecycleAbort.signal };
+      let data: string;
+      if (req.fullPage) {
+        data = await this.automation.captureFullPage(resolved.wc, type, guard);
+      } else {
+        const image = await runWebContentsOpWithGuard(resolved.wc, () => resolved.wc.capturePage(), guard);
+        this.assertActive();
+        data = (type === 'jpeg' ? image.toJPEG(85) : image.toPNG()).toString('base64');
+      }
       return actionOk(req.action, {
         tabId,
         mimeType: type === 'jpeg' ? 'image/jpeg' : 'image/png',
-        data: buffer.toString('base64'),
-        bytes: buffer.length,
+        data,
+        bytes: Buffer.byteLength(data, 'base64'),
       });
     });
   }
