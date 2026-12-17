@@ -1,4 +1,7 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -21,6 +24,7 @@ describe('buildHookPromptNote', () => {
   it('Telegram 告知 Agent 使用 Rich Markdown 内容标准，Slack 保持原提示', () => {
     const telegram = buildHookPromptNote('telegram');
     expect(telegram).toContain('[Telegram 回复格式]');
+    expect(telegram).toContain('单个视频最多 20 MiB');
     expect(telegram).toContain('GitHub Flavored Markdown');
     expect(telegram).toContain('不要输出原始 HTML');
     expect(telegram).toContain('不要在最终正文中复述过程');
@@ -623,10 +627,10 @@ describe('X managed video delivery', () => {
     expect(result.text).toContain('Attachment delivery incomplete');
   });
 
-  it('keeps other channel collection unchanged', async () => {
-    const io = deps({ '/blobs/blobs/clip.mp4': Buffer.from('clip') });
-    const text = '[视频](cindy-media://blobs/clip.mp4)';
-    const result = await collectOutboundAttachments(text, [], { ...io, provider: 'telegram' });
+  it.each([['wecom', 'clip.mp4'], ['telegram', 'report.pdf'], ['slack', 'report.pdf']])('keeps %s links to %s unchanged', async (provider, file) => {
+    const io = deps({});
+    const text = `[文件](cindy-media://blobs/${file})`;
+    const result = await collectOutboundAttachments(text, [], { ...io, provider });
     expect(result.attachments).toEqual([]);
     expect(io.readFile).not.toHaveBeenCalled();
     expect(result.text).toBe(text);
@@ -645,4 +649,84 @@ it.each(['markdown', 'tool'] as const)('X rejects unsupported WebM from %s with 
   expect(result.text).toContain('clip');
   expect(result.text).toContain('Attachment delivery incomplete');
   expect(readFile).not.toHaveBeenCalled();
+});
+
+describe('Telegram video attachments', () => {
+  const MiB = 1024 * 1024;
+
+  it('reads three clips from encoded paths once and reports oversized and excess files', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'hook clips-'));
+    try {
+      const links: string[] = [];
+      for (const name of ['one', 'two', 'three', 'four', 'large']) {
+        const file = path.join(root, `${name}.mp4`);
+        await fs.writeFile(file, name);
+        await fs.truncate(file, (name === 'large' ? 21 : 8) * MiB);
+        const url = pathToFileURL(file).href.replace(/^file:/, 'xdt-file:');
+        links.push(`[${name}](${url})`);
+      }
+      const text = [...links, links[0], '[成片](cindy-media://blobs/clip.mp4)'].join('\n');
+      const result = await collectOutboundAttachments(text, [], {
+        provider: 'telegram', allowedFileRoots: [root], log,
+        resolveImageUrl: () => ({ absPath: path.join(root, 'one.mp4') }),
+      });
+      expect(result.attachments.map(a => a.name)).toEqual(['one.mp4', 'two.mp4', 'three.mp4']);
+      expect(result.attachments.every(a => a.mimeType === 'video/mp4')).toBe(true);
+      expect(result.skipped).toBe(2);
+      expect(result.text).toContain('four');
+      expect(result.text).toContain('large (over 20 MB)');
+      expect(result.text).not.toContain('xdt-file');
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('only attaches explicit final video links, including references, once per resolved asset', async () => {
+    const url = 'cindy-media://blobs/clip.mp4';
+    const io = deps({ '/blobs/blobs/clip.mp4': Buffer.from('video') });
+    const text = `[成片][v] [另存](${url}) \`[示例](cindy-media://blobs/demo.mp4)\`\n\n[v]: ${url}`;
+    const result = await collectOutboundAttachments(text, [], {
+      ...io, provider: 'telegram', refScanText: `[草稿](cindy-media://blobs/draft.mp4)\n${text}`,
+    });
+    expect(io.readFile).toHaveBeenCalledExactlyOnceWith('/blobs/blobs/clip.mp4');
+    expect(result.attachments).toEqual([{ name: 'clip.mp4', mimeType: 'video/mp4', dataBase64: Buffer.from('video').toString('base64') }]);
+    expect(result.skipped).toBe(0);
+    expect(result.text).toContain('成片 另存');
+    expect(result.text).toContain('demo.mp4');
+    expect(result.text).not.toContain(url);
+  });
+
+  it('uses the legacy file limit for audio, with no duplicate delivery or draft files', async () => {
+    const io = deps({
+      '/blobs/blobs/music.mp3': Buffer.alloc(5 * MiB + 1),
+      '/blobs/blobs/long.wav': Buffer.alloc(10 * MiB + 1),
+    });
+    const text = '[配乐](cindy-media://blobs/music.mp3) [再次引用](cindy-media://blobs/music.mp3) [录音](cindy-media://blobs/long.wav)';
+    const result = await collectOutboundAttachments(text, [], {
+      ...io, provider: 'telegram', refScanText: '[草稿](xdt-file:///w/draft.mp4)\n' + text,
+    });
+    expect(result.attachments.map(a => a.name)).toEqual(['music.mp3']);
+    expect(io.readFile).toHaveBeenCalledTimes(2);
+    expect(result.skipped).toBe(1);
+    expect(result.text).toContain('录音 (over 10 MB)');
+    expect(result.text).not.toContain('cindy-media://');
+  });
+
+  it('allows 20 MiB for video only and reports missing, oversized or unauthorized files', async () => {
+    const io = deps({
+      '/w/clip.MP4': Buffer.alloc(20 * MiB),
+      '/w/report.zip': Buffer.alloc(10 * MiB + 1),
+      '/blobs/blobs/large.mp4': Buffer.alloc(20 * MiB + 1),
+    }, { allowedFileRoots: ['/w'], realpaths: { [path.resolve('/w/link.mp4')]: path.resolve('/outside/private.mp4') } });
+    const result = await collectOutboundAttachments([
+      '[成片](xdt-file:///w/clip.MP4)', '[资料](xdt-file:///w/report.zip)', '[链接](xdt-file:///w/link.mp4)',
+      '[大视频](cindy-media://blobs/large.mp4)', '[缺失](cindy-media://blobs/missing.mp4)',
+    ].join('\n'), [], { ...io, provider: 'telegram' });
+    expect(result.attachments.map(a => a.name)).toEqual(['clip.MP4']);
+    expect(io.readFile).not.toHaveBeenCalledWith('/w/link.mp4');
+    expect(result.skipped).toBe(4);
+    expect(result.text).toContain('大视频 (over 20 MB)');
+    expect(result.text).toContain('资料 (over 10 MB)');
+    expect(result.text).not.toContain('cindy-media://');
+  });
 });

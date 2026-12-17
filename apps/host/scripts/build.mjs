@@ -42,6 +42,7 @@ await fs.mkdir(path.dirname(output), { recursive: true });
 const staging = await fs.mkdtemp(path.join(path.dirname(output), '.cindy-host-build-'));
 const hostRequire = createRequire(path.join(host, 'package.json'));
 const desktopRequire = createRequire(path.join(desktop, 'package.json'));
+const imRequire = createRequire(path.join(repo, 'packages/lizi-im/package.json'));
 const platformKey = `${process.platform}-${process.arch}`;
 const readJson = async file => JSON.parse(await fs.readFile(file, 'utf8'));
 const packageName = specifier => specifier.startsWith('@') ? specifier.split('/').slice(0, 2).join('/') : specifier.split('/')[0];
@@ -290,6 +291,7 @@ try {
   await build({ absWorkingDir: repo, entryPoints: ['apps/desktop/src/shared/ghostPageBridge.ts'],
     outfile: path.join(resources, 'plugin-bridge.js'), bundle: true, platform: 'browser',
     format: 'iife', globalName: 'CindyPluginBridge', target: 'es2022' });
+  packages.set('discord.js', packageRoot('discord.js', imRequire));
   packages.set('node-machine-id', packageRoot('node-machine-id', hostRequire));
   packages.set('node-pty', packageRoot('node-pty', desktopRequire));
   packages.set('sharp', packageRoot('sharp', desktopRequire));

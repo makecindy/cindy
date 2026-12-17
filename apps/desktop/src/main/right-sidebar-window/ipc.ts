@@ -1,6 +1,6 @@
 import { ipcMain } from 'electron';
 import type { BrowserWindow } from 'electron';
-import type { SubagentProvider } from '@cindy/maker-shared/subagent-workspace';
+import { SUBAGENT_PROVIDERS } from '@cindy/maker-shared/subagent-workspace';
 
 import { MAKER_INVOKE, MAKER_SEND } from '../maker-ipc/channels.js';
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../appSessionState.js';
@@ -28,12 +28,6 @@ import { hasActiveRsbNativePopupSurfaces } from '../rsb-browser-bridge/native-po
 import type { RsbWindowController } from './controller.js';
 
 const log = createLogger('right-sidebar-window-ipc');
-const SUBAGENT_PROVIDERS = [
-  'acp',
-  'claude-code',
-  'codex',
-  'pi',
-] as const satisfies readonly SubagentProvider[];
 
 const MAX_CONTEXT_SESSION_ID_LENGTH = 128;
 const MAX_CONTEXT_PATH_LENGTH = 4096;

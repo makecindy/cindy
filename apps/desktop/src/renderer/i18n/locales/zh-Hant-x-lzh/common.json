@@ -5340,7 +5340,7 @@
           "not-found": "未見此模型，請核庫名或連結。",
           "unauthorized": "此模型須登入 Hugging Face 方可取下。",
           "refused": "此機模型服務連之不通，請確認 Ollama 已啟動。",
-          "generic": "模型取下未成"
+          "generic": "模型未得。請察網絡與磁碟餘量，再試。"
         },
         "added": "已納入 Cindy",
         "status": {
@@ -27919,7 +27919,18 @@
         "off": "不留 (0%)",
         "option": "留 {{percent}}%",
         "optionRecommended": "留 {{percent}}%（薦）",
-        "summary": "留 ≥{{percent}}%"
+        "summary": "留 ≥{{percent}}%",
+        "hintOff": "訂閱配額未盡則不避讓 · 按量計費者不在此限",
+        "hintActive": "訂閱餘量 ≤ {{percent}}% 時止用此源 · 按量計費者不在此限",
+        "rangeError": "須入 0–99 整數，100% 將盡止諸訂閱源",
+        "presetOff": "不留",
+        "presetRecommended": "{{percent}}% 薦",
+        "customBadge": "自定 · {{percent}}%",
+        "decrease": "減 1%",
+        "increase": "增 1%",
+        "sliderAria": "最低留額滑尺",
+        "presetsAria": "常用留額檔位",
+        "scaleOff": "0%（不留）"
       },
       "newRoute": "立新路",
       "newRouteName": "新路",

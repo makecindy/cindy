@@ -5340,7 +5340,7 @@
           "not-found": "모델을 찾을 수 없습니다. 라이브러리 이름이나 링크를 확인하세요.",
           "unauthorized": "이 모델을 받으려면 Hugging Face에 로그인해야 합니다.",
           "refused": "로컬 모델 서비스에 연결할 수 없습니다. Ollama가 실행 중인지 확인하세요.",
-          "generic": "모델을 다운로드하지 못했습니다"
+          "generic": "모델을 다운로드하지 못했습니다. 네트워크 연결과 디스크 여유 공간을 확인한 후 다시 시도하세요."
         },
         "added": "Cindy에 추가했습니다",
         "status": {
@@ -27919,7 +27919,18 @@
         "off": "보존 안 함 (0%)",
         "option": "{{percent}}% 보존",
         "optionRecommended": "{{percent}}% 보존 (권장)",
-        "summary": "보존 ≥{{percent}}%"
+        "summary": "보존 ≥{{percent}}%",
+        "hintOff": "할당량 소진 전까지 제한하지 않음 · 종량제 소스에는 적용되지 않습니다",
+        "hintActive": "잔여량이 {{percent}}% 이하이면 해당 소스 중단 · 종량제 소스에는 적용되지 않습니다",
+        "rangeError": "0~99 사이의 정수를 입력하세요. 100%는 모든 구독 소스를 중단합니다",
+        "presetOff": "보존 안 함",
+        "presetRecommended": "{{percent}}% 권장",
+        "customBadge": "사용자 지정 · {{percent}}%",
+        "decrease": "1% 감소",
+        "increase": "1% 증가",
+        "sliderAria": "최소 할당량 보존 슬라이더",
+        "presetsAria": "할당량 보존 프리셋",
+        "scaleOff": "0% (보존 안 함)"
       },
       "newRoute": "라우트 만들기",
       "newRouteName": "새 라우트",
