@@ -4860,13 +4860,15 @@
           "fetching": "Récupération des modèles…",
           "needBaseUrl": "Renseignez d'abord l'URL de base",
           "failed": "Impossible de récupérer la liste des modèles",
-          "pickerTitle": "Sélectionner les modèles à ajouter ({{runtime}})",
+          "pickerTitle": "Sélectionner les modèles ({{runtime}})",
           "pickerCount": "{{selected}} sur {{total}} sélectionné(s)",
           "searchPlaceholder": "Rechercher des modèles…",
           "selectAll": "Tout sélectionner",
           "clearAll": "Effacer",
+          "selectFetched": "Sélectionner uniquement les modèles reçus",
+          "removalHint": "À l’enregistrement, les modèles décochés seront retirés de ce moteur, y compris ceux ajoutés manuellement.",
           "empty": "Aucun modèle correspondant",
-          "confirm": "Ajouter les modèles sélectionnés ({{count}})"
+          "confirm": "Utiliser la sélection ({{count}})"
         },
         "authMode": {
           "label": "Authentification",

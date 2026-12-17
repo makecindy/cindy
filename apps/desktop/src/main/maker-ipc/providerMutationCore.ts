@@ -297,10 +297,12 @@ export function createProviderMutationCore(deps: ProviderMutationDeps, env: Prov
         const { discoveredSource: _source, listedUpstream: submittedListed, missingUpstream: submittedMissing, ...rest } = model;
         const priorModel = sameContext ? prior?.models.find(m => m.id === model.id) : undefined;
         const proven = markerAgents === 'all' || markerAgents.has(agent);
-        const listedUpstream = sameContext && ((proven && submittedListed === true) || (priorModel?.listedUpstream === true
-          && JSON.stringify(priorModel.route ?? null) === JSON.stringify(model.route ?? null)));
         const glmRow = model.id === GLM_REALTIME_FLASH && (isGlmApiBase(runtime.baseUrl) || isGlmPresetRoute(runtime.baseUrl, runtime.catalogPresetId)
           || (prior && (isGlmApiBase(prior.baseUrl) || isGlmPresetRoute(prior.baseUrl, prior.catalogPresetId))));
+        const listedUpstream = !previous
+          ? config.auth?.method !== 'oauth' && !glmRow && !model.nameExplicit && !model.route && signatures.length > 0 && accepted
+          : sameContext && ((proven && submittedListed === true) || (priorModel?.listedUpstream === true
+            && JSON.stringify(priorModel.route ?? null) === JSON.stringify(model.route ?? null)));
         const savedModel = glmRow && !(accepted && signatures.length) && !hasGlmFlashDiscovery(priorModel)
           ? clearGlmFlashDiscovery(rest) : rest;
         return { ...savedModel, ...((accepted ? source : old) ? { discoveredSource: accepted ? source : old } : {}),

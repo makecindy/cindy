@@ -4860,13 +4860,15 @@
           "fetching": "Recuperando modelos…",
           "needBaseUrl": "Completa primero la URL base",
           "failed": "No se pudo recuperar la lista de modelos",
-          "pickerTitle": "Selecciona los modelos que quieres agregar ({{runtime}})",
+          "pickerTitle": "Selecciona modelos ({{runtime}})",
           "pickerCount": "{{selected}} de {{total}} seleccionados",
           "searchPlaceholder": "Buscar modelos…",
           "selectAll": "Seleccionar todo",
           "clearAll": "Borrar",
+          "selectFetched": "Seleccionar solo los modelos obtenidos",
+          "removalHint": "Al guardar se quitarán de este motor los modelos sin marcar, incluidos los añadidos manualmente.",
           "empty": "No hay modelos que coincidan",
-          "confirm": "Agregar modelos seleccionados ({{count}})"
+          "confirm": "Usar modelos seleccionados ({{count}})"
         },
         "authMode": {
           "label": "Autenticación",

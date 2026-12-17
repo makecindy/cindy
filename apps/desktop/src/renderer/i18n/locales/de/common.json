@@ -4790,13 +4790,15 @@
           "fetching": "Modelle werden abgerufen…",
           "needBaseUrl": "Zuerst die Basis-URL eingeben",
           "failed": "Modellliste konnte nicht abgerufen werden",
-          "pickerTitle": "Modelle zum Hinzufügen auswählen ({{runtime}})",
+          "pickerTitle": "Modelle auswählen ({{runtime}})",
           "pickerCount": "{{selected}} von {{total}} ausgewählt",
           "searchPlaceholder": "Modelle suchen…",
           "selectAll": "Alle auswählen",
           "clearAll": "Leeren",
+          "selectFetched": "Nur abgerufene Modelle auswählen",
+          "removalHint": "Beim Speichern werden nicht ausgewählte Modelle aus dieser Engine entfernt, auch manuell hinzugefügte.",
           "empty": "Keine passenden Modelle",
-          "confirm": "Ausgewählte Modelle hinzufügen ({{count}})"
+          "confirm": "Auswahl übernehmen ({{count}})"
         },
         "authMode": {
           "label": "Authentifizierung",
