@@ -155,7 +155,7 @@ import {
   getHostComposerDraft,
   listHostComposerDrafts,
   mutateHostComposerDraft,
-  subscribeHostComposerDraftChanges,
+  publishHostComposerDraftChanges,
 } from './agent/composer-drafts.js';
 import { getNewMakerWorktreeBranchPreference, applyNewMakerWorktreeBranchPreference } from './agent/worktree-branch-preferences.js';
 import { captureHostTaskWriteAdmission } from './agent/provisional-session-commit.js';
@@ -2695,6 +2695,10 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
           && matchesHostIpcOwnerStamp(event.ownerStamp, scope.ownerStamp) && !businessWriteHold?.()) {
           emit(event.channel, event.payload);
         }
+        if (event.channel === COMPOSER_DRAFT_CHANGED_CHANNEL && scope.ownerStamp
+          && matchesHostIpcOwnerStamp(event.ownerStamp, scope.ownerStamp)) {
+          emit(COMPOSER_DRAFT_CHANGED_CHANNEL, event.payload);
+        }
         if (['ghosts:changed', 'ghosts:runtime-changed', 'ghosts:card-updated', 'ghosts:notify', PLUGIN_ENGINES_CHANGED_CHANNEL].includes(event.channel))
           emit(event.channel, event.payload);
         if (pluginManagement && event.channel === 'ghosts:changed')
@@ -2723,9 +2727,6 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
         break;
       case 'new_maker_defaults_changed':
         emit(MAKER_PUSH.NEW_MAKER_DRAFT_CHANGED, event.defaults);
-        break;
-      case 'composer_draft_changed':
-        emit(COMPOSER_DRAFT_CHANGED_CHANNEL, event.event);
         break;
       case 'new_maker_worktree_branch_changed':
         emit('maker:new-maker-worktree-branch:changed', event.snapshot);
@@ -2856,9 +2857,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     }
   };
   const offSettings = settings.onDeviceLinkSettingChanged(sync);
-  const offComposerDrafts = subscribeHostComposerDraftChanges((event) => {
-    deps.publish?.({ type: 'composer_draft_changed', event });
-  });
+  const offComposerDrafts = publishHostComposerDraftChanges(event => deps.publish?.(event));
   const poll = setInterval(sync, 2_000); poll.unref();
   sync();
   void sshAccess?.activate();
