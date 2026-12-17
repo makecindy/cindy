@@ -7970,6 +7970,8 @@
           "unlink": "Putuskan WeCom",
           "unlinkConfirmTitle": "Putuskan WeCom (Organisasi)?",
           "unlinkConfirmDescription": "WeCom tidak lagi mengirim pesan ke perangkat ini. Proyek lokal dan kanal lainmu tidak terpengaruh.",
+          "pluginLabel": "Dokumen dan kalender saya · Plugin WeCom",
+          "pluginOpen": "Buka",
           "status": {
             "checking": "Memeriksa dukungan server…",
             "unavailable": "Tidak tersedia di server ini",

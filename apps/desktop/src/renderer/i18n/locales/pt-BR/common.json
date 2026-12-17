@@ -8073,6 +8073,8 @@
           "unlink": "Desvincular WeCom",
           "unlinkConfirmTitle": "Desvincular WeCom (organização)?",
           "unlinkConfirmDescription": "O WeCom não encaminhará mais mensagens a este dispositivo. Seus projetos locais e os outros canais não serão afetados.",
+          "pluginLabel": "Meus documentos e agenda · plugin do WeCom",
+          "pluginOpen": "Abrir",
           "status": {
             "checking": "Verificando suporte do servidor…",
             "unavailable": "Não disponível neste servidor",

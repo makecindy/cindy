@@ -7984,6 +7984,8 @@
           "unlink": "Unlink WeCom",
           "unlinkConfirmTitle": "Unlink WeCom (Organization)?",
           "unlinkConfirmDescription": "WeCom will no longer dispatch messages to this device. Your local projects and other channels are not affected.",
+          "pluginLabel": "My documents and calendar · WeCom plugin",
+          "pluginOpen": "Open",
           "status": {
             "checking": "Checking server support…",
             "unavailable": "Not available on this server",
