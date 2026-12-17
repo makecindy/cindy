@@ -8,6 +8,31 @@ export class ComputerContractError extends Error {
   readonly code = 'COMPUTER_DRIVER_INCOMPATIBLE';
 }
 
+const HOST_WINDOW_REFUSAL = 'COMPUTER_HOST_WINDOW_INPUT_REFUSED';
+
+export class HostWindowInputRefusal extends Error {
+  readonly code = 'background_unavailable';
+  readonly outcomeUnknown = false;
+
+  constructor() {
+    super('This background gesture on the app’s own window can terminate the app via SIGUSR1. No input was sent. Ask the user to perform this gesture manually.');
+  }
+}
+
+export function encodeComputerRpcError(error: unknown): never {
+  if (error instanceof HostWindowInputRefusal) {
+    throw Object.assign(new Error(HOST_WINDOW_REFUSAL), { code: HOST_WINDOW_REFUSAL });
+  }
+  throw error;
+}
+
+export function decodeComputerRpcError(error: unknown): never {
+  if (error instanceof Error && 'code' in error && error.code === HOST_WINDOW_REFUSAL) {
+    throw new HostWindowInputRefusal();
+  }
+  throw error;
+}
+
 export class ComputerSnapshotRequiredError extends Error {
   readonly code = 'STALE_SNAPSHOT';
 }

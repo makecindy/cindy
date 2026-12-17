@@ -11,7 +11,7 @@ const base = {
 
 const interactive = {
   ...base,
-  timeoutMs: 180_000,
+  timeoutMs: 9 * 60_000 + 30_000,
   awaitsAcceptedWork: true,
 } as const;
 

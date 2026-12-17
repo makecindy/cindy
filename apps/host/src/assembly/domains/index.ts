@@ -6,6 +6,7 @@ export { families as im } from './im.js';
 export { families as modelsSsh } from './models-ssh.js';
 export { families as pluginOperations } from './plugin-operations.js';
 export { families as plugins } from './plugins.js';
+export { families as privacyConsent } from './privacy-consent.js';
 export { families as sessionHistoryWrites } from './session-history-writes.js';
 export { families as sessionRecords } from './session-records.js';
 export { families as sessions } from './sessions.js';

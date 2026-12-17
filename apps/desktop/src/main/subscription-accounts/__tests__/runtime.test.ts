@@ -4462,6 +4462,35 @@ describe('tasks using imported Codex connections', () => {
     expect(start).toHaveBeenCalledTimes(2);
   });
 
+  it('hands a retained Codex thread to a separate subscription without moving the original history', async () => {
+    const model = 'gpt-6.1-sol';
+    const providerId = 'openai-sub-target';
+    h.pools.openai = { strategy: 'order', accounts: [account('default'), account('second')] };
+    h.created[providerId] = { kind: 'openai', name: 'Target', account: 'second' };
+    h.placement['openai:second'] = providerId;
+    const first = await acquireSubscriptionAccount('openai', model, []);
+    await first!.bind(['task:lane', 'native:old-thread']);
+    first!.release();
+    const row = { agentKind: 'codex', model, sdkSessionId: 'old-thread' };
+    expect(await probeSubscriptionAccountHandoff('lane', { ...row, providerId: 'openai' })).toBe(false);
+    expect(await probeSubscriptionAccountHandoff('lane', { ...row, providerId })).toBe(true);
+    const start = vi.fn<BaseAgent['startSession']>(async () =>
+      ({ id: 'new-thread', close: async () => {} } as AgentSessionHandle));
+    const agent = withSubscriptionAccounts({ kind: 'codex', startSession: start } as unknown as BaseAgent);
+    const options = { sessionId: 'lane', providerId, model, workingDir: '.' };
+    await expect(agent.startSession({ ...options, resumeSessionId: row.sdkSessionId }))
+      .rejects.toThrow('The task subscription account changed');
+    const fresh = await agent.startSession(options);
+    try {
+      expect(start).toHaveBeenCalledOnce();
+      expect(start.mock.calls[0][0][NATIVE_SUBSCRIPTION_ACCOUNT]?.configDir).toBe('openai/second');
+      expect(h.bindings.get('task:lane')?.accountId).toBe('second');
+      expect(h.bindings.get('native:old-thread')?.accountId).toBe('default');
+    } finally {
+      await fresh.close();
+    }
+  });
+
   it('allows a fresh start on a merged legacy alias with a cross-provider task binding while rejecting resumes', async () => {
     const model = 'gpt-5.4';
     const target = 'openai-sub-target';
