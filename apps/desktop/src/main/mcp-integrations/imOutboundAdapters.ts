@@ -57,6 +57,7 @@ import {
 import {
   encodeImTargetId,
   IM_CHANNEL_FORMATTING,
+  officialChannelFormatting,
   type ImOutboundAdapter,
   type ImOutboundChannel,
   type ImOutboundChannelStatus,
@@ -926,25 +927,27 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
     explicitFilter: boolean,
   ): Promise<void> {
     const bridge = getImOutboundBridge();
-    if (!bridge) {
+    const avail = bridge?.availability()[provider];
+    const formatting = officialChannelFormatting(provider, avail?.serverSupportsAttachmentUpload);
+    if (!bridge || !avail) {
       if (explicitFilter) {
-        channels.push({ channel: provider, transport: 'official', available: false, reason: 'not_initialized', formatting: IM_CHANNEL_FORMATTING[provider] });
+        channels.push({ channel: provider, transport: 'official', available: false, reason: 'not_initialized', formatting });
       }
       return;
     }
-    const avail = bridge.availability()[provider];
+
     if (!avail.enabled) {
       if (explicitFilter) {
-        channels.push({ channel: provider, transport: 'official', available: false, reason: 'not_enabled', formatting: IM_CHANNEL_FORMATTING[provider] });
+        channels.push({ channel: provider, transport: 'official', available: false, reason: 'not_enabled', formatting });
       }
       return;
     }
     if (!avail.connected) {
-      channels.push({ channel: provider, transport: 'official', available: false, reason: 'not_connected', formatting: IM_CHANNEL_FORMATTING[provider] });
+      channels.push({ channel: provider, transport: 'official', available: false, reason: 'not_connected', formatting });
       return;
     }
     if (!avail.bound) {
-      channels.push({ channel: provider, transport: 'official', available: false, reason: 'not_bound', formatting: IM_CHANNEL_FORMATTING[provider] });
+      channels.push({ channel: provider, transport: 'official', available: false, reason: 'not_bound', formatting });
       return;
     }
     if (!avail.serverSupportsOutbound) {
@@ -953,7 +956,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
         transport: 'official',
         available: false,
         reason: 'server_too_old',
-        formatting: IM_CHANNEL_FORMATTING[provider],
+        formatting,
         note: `Official ${provider} server does not yet advertise im-outbound-v1.`,
       });
       return;
@@ -986,7 +989,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
     const note = [...notes].join(' ');
     if (!succeeded) {
       channels.push({ channel: provider, transport: 'official', available: false, reason: unavailableReason,
-        formatting: IM_CHANNEL_FORMATTING[provider], ...(note ? { note } : {}) });
+        formatting, ...(note ? { note } : {}) });
       return;
     }
 
@@ -1059,7 +1062,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
       channel: provider,
       transport: 'official',
       available: true,
-      formatting: IM_CHANNEL_FORMATTING[provider],
+      formatting,
       ...(incomplete ? { incomplete: true } : {}),
       ...(note
         ? { note }
