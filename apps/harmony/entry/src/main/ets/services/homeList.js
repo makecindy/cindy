@@ -97,6 +97,7 @@ export function homeTask(row, signal, schedule) {
     ...(schedule?.allStopped ? { scheduleStopped: true } : {}),
     snoozedAt: row.snoozedAt, snoozedUntil: row.snoozedUntil, userSendAt: row.userSendAt,
     ...('inboxHandledAt' in row ? { inboxHandledAt: row.inboxHandledAt } : {}),
+    ...(row.lastTurnInboxPolicy === 'silent' || row.lastTurnInboxPolicy === 'notify' ? { lastTurnInboxPolicy: row.lastTurnInboxPolicy } : {}),
     ...(row.lastActivityAt ? { lastActivityAt: row.lastActivityAt } : {}),
     ...(row.archivedAt ? { archivedAt: row.archivedAt } : {}),
     remoteHostId: row.remoteHostId || '',

@@ -241,6 +241,21 @@ describe('mobileHomeListCache', () => {
     expect(cached.sessions[0]).toMatchObject({ companion, taskTeammate, snoozedUntil: isoAt(5), snoozedAt: isoAt(3), archivedAt: isoAt(6) });
   });
 
+  it('retains the last turn inbox policy so a cold start offline keeps silent tasks out of Pending', async () => {
+    await cacheHomeListSnapshot(USER_ID, [
+      makeSession('silent', 'mac', { lastTurnInboxPolicy: 'silent' }),
+      makeSession('ordinary', 'mac', { lastTurnInboxPolicy: null }),
+      makeSession('older-host', 'mac'),
+      makeSession('corrupt', 'mac', { lastTurnInboxPolicy: 'loud' as never }),
+    ]);
+    const [{ sessions }] = await getCachedHomeListSnapshot(USER_ID);
+    const byId = new Map(sessions.map(row => [row.id, row]));
+    expect(byId.get('silent')?.lastTurnInboxPolicy).toBe('silent');
+    expect(byId.get('ordinary')?.lastTurnInboxPolicy).toBeNull();
+    expect(byId.get('older-host')).not.toHaveProperty('lastTurnInboxPolicy');
+    expect(byId.get('corrupt')).not.toHaveProperty('lastTurnInboxPolicy');
+  });
+
   it('retains linked follow-up history metadata in cached task rows', async () => {
     await cacheHomeListSnapshot(USER_ID, [
       makeSession('follow-up', 'mac', { source: 'desktop', sideChatPromoted: true }),

@@ -602,6 +602,9 @@ function coerceCachedSession(item: unknown): RemoteSession | null {
   } else if (item.inboxHandledAt === null) {
     session.inboxHandledAt = null;
   }
+  if (item.lastTurnInboxPolicy === 'silent' || item.lastTurnInboxPolicy === 'notify' || item.lastTurnInboxPolicy === null) {
+    session.lastTurnInboxPolicy = item.lastTurnInboxPolicy;
+  }
   if (session.pinnedAt && typeof item.summary === 'string') session.summary = truncateText(item.summary);
   if (typeof item.preview === 'string') session.preview = truncateText(item.preview);
 
