@@ -3660,6 +3660,14 @@ function CCAgentSessionContent({
       initialDraft,
     };
   }, [botChatIdentity, composerDraftKey, createWorkerOpen, messages]);
+  const collabSessionId = sessionId;
+  const teamProgressViewId = useId();
+  const {
+    run: teamEnableRun,
+    blockingRun: blockingTeamEnableRun,
+    viewing: viewingTeamEnableRun,
+    suppressPassiveReveal: suppressPassiveOrcaWorkersReveal,
+  } = useOrcaTeamEnableRun(collabSessionId, teamProgressViewId, rightSidebarDeviceLinkDeviceId);
   const passiveOrcaWorkersRevealSessionRef = useRef<string | null>(null);
   const routeWorkerHint = useMemo(() => {
     const params = new URLSearchParams(location.search);
@@ -3679,6 +3687,7 @@ function CCAgentSessionContent({
     : null;
   const shouldFirstFrameRevealOrcaWorkers = shouldRevealOrcaWorkersBeforeFirstPaint({
     collabEnabled,
+    suppressPassiveReveal: suppressPassiveOrcaWorkersReveal,
     ownsRoute,
     isCompactRail,
     hasExplicitReveal: hasExplicitOrcaWorkersReveal,
@@ -3691,6 +3700,7 @@ function CCAgentSessionContent({
       passiveOrcaWorkersRevealSessionRef.current !== sessionId &&
       shouldRevealOrcaWorkersAfterPaint({
         collabEnabled,
+        suppressPassiveReveal: suppressPassiveOrcaWorkersReveal,
         ownsRoute,
         isCompactRail,
         hasExplicitReveal: hasExplicitOrcaWorkersReveal,
@@ -3702,6 +3712,7 @@ function CCAgentSessionContent({
       passiveOrcaWorkersRevealSessionRef.current = sessionId;
     }
     const shouldRevealWorkersTab = hasExplicitOrcaWorkersReveal || shouldPassiveRevealWorkersTab;
+    if (suppressPassiveOrcaWorkersReveal && !shouldRevealWorkersTab) return;
     const focusWorkerSessionId = hasExplicitOrcaWorkersReveal
       ? routeWorkerHint.hasWorkerParam
         ? routeWorkerHint.workerSessionId
@@ -3771,6 +3782,7 @@ function CCAgentSessionContent({
     searchJump,
     sessionId,
     shouldFirstFrameRevealOrcaWorkers,
+    suppressPassiveOrcaWorkersReveal,
   ]);
   const collabWorkspaceKind = session?.workspaceKind;
   const collabEntry = resolveCollabEntryPolicy({
@@ -3792,7 +3804,6 @@ function CCAgentSessionContent({
     deviceId: collabEntry.policyDeviceId ?? null,
   });
   const allowCollabToggle = !orcaMode && collabPolicyEligible;
-  const collabSessionId = sessionId;
   const collabProjectionLeadId = collabEnabled ? collabSessionId : undefined;
   useWorkerProjectionOwner(collabProjectionLeadId);
   const collabWorkerProjection = useWorkerProjection(collabProjectionLeadId);
@@ -3897,8 +3908,6 @@ function CCAgentSessionContent({
     if (orcaDeviceId) await refreshRemoteDeviceSessions(orcaDeviceId);
   }, [botChatIdentity, collabSessionId, companionLaunchContext, isCompactRail, navigate]);
 
-  const teamProgressViewId = useId();
-  const { run: teamEnableRun, blockingRun: blockingTeamEnableRun, viewing: viewingTeamEnableRun } = useOrcaTeamEnableRun(collabSessionId, teamProgressViewId, rightSidebarDeviceLinkDeviceId);
   useEffect(() => {
     if (canNavigateSession && paneFocused && viewVisible && collabSessionId) {
       orcaTeamEnableRuns.presentNewTaskRun(collabSessionId, teamProgressViewId);

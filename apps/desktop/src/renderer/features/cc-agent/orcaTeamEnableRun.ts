@@ -109,6 +109,7 @@ const listeners = new Set<() => void>();
 const runState = new Map<TeamEnableRun, {
   unsubscribe: () => void;
   backgrounded: boolean;
+  continuedInBackground: boolean;
   teamEnded: boolean;
   released: boolean;
   card: TeamChatCard | null;
@@ -160,11 +161,16 @@ function isViewing(run: TeamEnableRun, viewId: string) {
   return snapshot.viewing?.run === run && snapshot.viewing.viewId === viewId;
 }
 
-function backgroundView(viewId: string) {
+function backgroundView(viewId: string, continuedRun?: TeamEnableRun) {
   const viewing = snapshot.viewing;
-  if (viewing?.viewId !== viewId) return;
+  if (viewing?.viewId !== viewId || (continuedRun && viewing.run !== continuedRun)) return;
   const state = runState.get(viewing.run);
-  if (state) state.backgrounded = true;
+  if (state) {
+    state.backgrounded = true;
+    if (continuedRun?.remoteFirstTeam) {
+      state.continuedInBackground = true;
+    }
+  }
   publish({ ...snapshot, viewing: null });
 }
 
@@ -188,6 +194,12 @@ function captureTeamEnd(leadSessionId: string, deviceId?: string) {
   };
 }
 
+function isTrackingRemoteFirstEnable(run: TeamEnableRun): boolean {
+  if (!run.remoteFirstTeam || runState.get(run)?.teamEnded) return false;
+  const status = run.queue.getSnapshot().members[0]?.progress.status;
+  return status === 'creating' || status === 'created' || status === 'uncertain';
+}
+
 export const orcaTeamEnableRuns = {
   subscribe(listener: () => void) {
     listeners.add(listener);
@@ -195,11 +207,11 @@ export const orcaTeamEnableRuns = {
   },
   getSnapshot: () => snapshot,
   tracksRemoteFirstEnable(leadSessionId: string, deviceId: string): boolean {
-    return snapshot.runs.some(run => {
-      if (!run.remoteFirstTeam || !isTeamEnableRunForSession(run, leadSessionId, deviceId) || runState.get(run)?.teamEnded) return false;
-      const status = run.queue.getSnapshot().members[0]?.progress.status;
-      return status === 'creating' || status === 'created' || status === 'uncertain';
-    });
+    return snapshot.runs.some(run =>
+      isTeamEnableRunForSession(run, leadSessionId, deviceId) && isTrackingRemoteFirstEnable(run));
+  },
+  suppressesPassiveReveal(run: TeamEnableRun): boolean {
+    return runState.get(run)?.continuedInBackground === true && isTrackingRemoteFirstEnable(run);
   },
   findChatCardRun(sessionId: string, runId: string) {
     return snapshot.runs.find(run => run.id === runId && (!run.remoteFirstTeam || isTeamEnableRunForSession(run, sessionId))
@@ -247,6 +259,7 @@ export const orcaTeamEnableRuns = {
     const state = {
       unsubscribe: queue.subscribe(onQueueChange),
       backgrounded: false,
+      continuedInBackground: false,
       teamEnded: false,
       released: false,
       card: null as TeamChatCard | null,
@@ -439,6 +452,9 @@ export const orcaTeamEnableRuns = {
     if (isOrcaTeamModeEnabled() && snapshot.runs.includes(run)) publish({ ...snapshot, viewing: { run, viewId } });
   },
   background: backgroundView,
+  continueInBackground(run: TeamEnableRun, viewId: string) {
+    backgroundView(viewId, run);
+  },
   dismiss: dismissRun,
   async leaveUncertainRemoteTeam(run: TeamEnableRun, viewId: string): Promise<boolean> {
     const state = runState.get(run);
