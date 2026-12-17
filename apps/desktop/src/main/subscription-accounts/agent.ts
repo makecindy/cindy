@@ -718,7 +718,13 @@ export function withSubscriptionAccounts<T extends BaseAgent>(agent: T, auth?: S
               );
               if (reselection && reselectionTask) await assertCodexSourceReselectionCurrent(reselectionTask, reselection);
               assertReselection?.();
-              if (retryAttempt) current.assertDispatchable();
+              if (retryAttempt) {
+                try {
+                  current.assertDispatchable();
+                } catch (error) {
+                  throw new AgentStartupStoppedError(error);
+                }
+              }
               handle = await target.startSession(startOptions);
               if (reselection && reselectionTask) await assertCodexSourceReselectionCurrent(reselectionTask, reselection);
               const nativeKey = `native:${handle.id}`;

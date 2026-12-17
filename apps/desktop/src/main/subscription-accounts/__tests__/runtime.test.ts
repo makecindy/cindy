@@ -424,7 +424,7 @@ import { CodexResetAutoUse, DEFAULT_CODEX_RESET_AUTO_USE } from '../../usage/cod
 import { providerGroupMemberUsageState, providerGroupCodexUsageFromReads, providerGroupUsageSnapshot } from '../../provider-group/usage.js';
 import { readLegacySubscriptionQuota } from '../legacyQuota.js';
 import { withSubscriptionAccounts } from '../agent.js';
-import { getSessionSubscriptionAccount, registerSessionSubscriptionAccount, poolFailuresAfterOutput, isLocalAccountPoolTurn } from '../session.js';
+import { getSessionSubscriptionAccount, getSessionSubscriptionAccountSignal, registerSessionSubscriptionAccount, poolFailuresAfterOutput, isLocalAccountPoolTurn } from '../session.js';
 import { createModelGroupResolver } from '../../model-groups/resolver.js';
 import { applyRuntimeSetModelChange } from '../../maker-ipc/runtimeSetModel.js';
 import { clearSessionProvider, getSessionProvider, setSessionProvider } from '../../maker-host/session-provider-store.js';
@@ -10494,28 +10494,34 @@ describe('unreachable account service', () => {
       },
       createDbMessage: persisted,
     });
+    const steerToAgent = vi.fn<AgentInputCoordinatorDeps['steerToAgent']>(async () => {});
+    const createUserMessage = vi.fn<AgentInputCoordinatorDeps['createUserMessage']>();
+    const isTurnRunning = vi.fn(() => false);
     const coordinator = new AgentInputCoordinator({
       ...queueStore,
       describeQueueBehindDispatch: (_id, item, pending) => buildOrcaQueueDispatchNote(item, pending),
       closeSessionForRebuild: async () => {},
       sendToAgent: async (...args) => (await transaction.sendToAgentAccepted(...args)).outcome,
-      steerToAgent: async () => {}, abortSession: async () => {}, touchUserSend: async () => {},
-      createUserMessage: vi.fn(), isTurnRunning: () => false, hasPendingInteraction: () => false,
+      steerToAgent, abortSession: async () => {}, touchUserSend: async () => {},
+      createUserMessage, isTurnRunning, hasPendingInteraction: () => false,
       getAgentKind: () => 'codex', getSdkSessionId: async () => undefined,
       getTurnGeneration: () => null, emitProjection() {},
     });
-    return { coordinator, nativeStart, persisted, sent, sessions };
+    return { coordinator, nativeStart, persisted, sent, sessions, steerToAgent, createUserMessage, isTurnRunning };
   }
 
   function enqueueCodexRetryInput(
     coordinator: AgentInputCoordinator, id: string, clientId: string, originKind?: 'session' | 'orca',
   ) {
-    coordinator.enqueue(id, { clientId, text: clientId, persistedContent: clientId,
+    const item: Parameters<AgentInputCoordinator['enqueue']>[1] = {
+      clientId, text: clientId, persistedContent: clientId,
       model: 'gpt-6', effort: 'medium', workingDir: '/work', permissionMode: 'default',
       createOpts: { agentKind: 'codex', providerId: 'openai', model: 'gpt-6', workingDir: '/work' },
       chatMessage: { role: 'user', clientId, content: clientId, isStreaming: false, createdAt: new Date().toISOString() },
       origin: originKind ? { kind: originKind, senderSessionId: 'common-sender', senderLabel: 'Common sender', displayText: clientId } : undefined,
-    });
+    };
+    coordinator.enqueue(id, item);
+    return item;
   }
 
   it.each([
@@ -10527,7 +10533,7 @@ describe('unreachable account service', () => {
     const id = 'target';
     const original = 'original-account-input';
     const following = 'following-account-input';
-    const { coordinator, persisted, sent, sessions } = createCodexAccountRetryHarness();
+    const { coordinator, persisted, sent, sessions, steerToAgent, createUserMessage, isTurnRunning } = createCodexAccountRetryHarness();
     let identity = 'first@example.test';
     let chatgptAccountId = 'first-account';
     let offline = false;
@@ -10547,7 +10553,7 @@ describe('unreachable account service', () => {
       await vi.advanceTimersByTimeAsync(30_001);
       h.bindings.set('task:' + id, { providerId: 'openai', accountId: 'second' });
       offline = true;
-      enqueueCodexRetryInput(coordinator, id, original, kind);
+      const originalItem = enqueueCodexRetryInput(coordinator, id, original, kind);
       await vi.advanceTimersByTimeAsync(1);
       expect(coordinator.getProjection(id).error).toContain('CODEX_ACCOUNT_READ_RETRY');
 
@@ -10566,6 +10572,68 @@ describe('unreachable account service', () => {
       expect(JSON.stringify(sent[0])).toContain(dispatched);
       expect(JSON.stringify(sent[0])).not.toContain(retained);
       expect(coordinator.getProjection(id).pendingQueue.map(item => item.clientId)).toEqual([retained]);
+      if (moved && kind === 'session') {
+        expect(identity).toBe('second@example.test');
+        isTurnRunning.mockReturnValue(true);
+        const accepted = await coordinator.steer(id, originalItem, { removeFromQueue: true });
+        expect.soft(accepted).toBe(false);
+        expect.soft(steerToAgent).not.toHaveBeenCalled();
+        expect.soft(createUserMessage).not.toHaveBeenCalled();
+        expect.soft(persisted.mock.calls.map(([, row]) => row.clientId)).toEqual([following]);
+        expect(coordinator.getProjection(id).pendingQueue.map(item => item.clientId)).toEqual([original]);
+      }
+    } finally {
+      coordinator.clearSession(id);
+      await Promise.all([...sessions.values()].map(session => session.close()));
+      vi.useRealTimers();
+    }
+  });
+
+  it('releases a Codex retry lease when credentials become stale after registration', async () => {
+    vi.useFakeTimers();
+    const id = 'target';
+    const clientId = 'original-account-input';
+    const { coordinator, nativeStart, persisted, sent, sessions } = createCodexAccountRetryHarness();
+    let offline = false;
+    let registeredSignal: AbortSignal | undefined;
+    h.pools.openai = { strategy: 'order', accounts: [account('second')] };
+    h.read.mockImplementation(async () => {
+      if (offline) throw unreachable();
+      return { authenticated: true, identity: 'first@example.test' };
+    });
+    h.tokens.mockImplementation(async () => ({
+      identity: 'first@example.test', chatgptAccountId: 'first-account',
+      canDispatch: () => {
+        const signal = getSessionSubscriptionAccountSignal(id);
+        if (!signal) return true;
+        registeredSignal = signal;
+        return false;
+      },
+    }));
+    try {
+      await refreshSubscriptionPool('openai', true);
+      await vi.advanceTimersByTimeAsync(30_001);
+      h.bindings.set('task:' + id, { providerId: 'openai', accountId: 'second' });
+      offline = true;
+      enqueueCodexRetryInput(coordinator, id, clientId);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(coordinator.getProjection(id).error).toContain('CODEX_ACCOUNT_READ_RETRY');
+      expect((await readSubscriptionPool('openai')).accounts.find(a => a.id === 'second')?.running).toBe(0);
+
+      offline = false;
+      await vi.advanceTimersByTimeAsync(3_001);
+      expect(coordinator.getProjection(id).error).toContain('SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED');
+      expect(nativeStart).not.toHaveBeenCalled();
+      expect(persisted).not.toHaveBeenCalled();
+      expect(sent).toEqual([]);
+      expect(coordinator.getProjection(id).pendingQueue.map(item => item.clientId)).toEqual([clientId]);
+      expect(registeredSignal).toBeDefined();
+      expect.soft(registeredSignal?.aborted).toBe(true);
+      expect.soft(getSessionSubscriptionAccountSignal(id)).toBeUndefined();
+      expect.soft((await readSubscriptionPool('openai')).accounts.find(a => a.id === 'second')?.running).toBe(0);
+      await expect(runSubscriptionAccountCommand({ action: 'login', providerId: 'openai', accountId: 'second',
+        loginKey: 'retry-lease-cleanup' })).resolves.toBeDefined();
+      expect(h.login).toHaveBeenCalledOnce();
     } finally {
       coordinator.clearSession(id);
       await Promise.all([...sessions.values()].map(session => session.close()));
