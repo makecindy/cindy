@@ -1029,7 +1029,27 @@ export function createRegionalChannelsRuntime(ports: RegionalChannelsPorts, over
         const live = await recoverDingTalk(session);
         return enqueue(session, async () => {
           write();
-          const domesticScope = buildDomesticScope(session, 'dingtalk', write, delivery, scope.signal);
+          const retainsConnection = channel === 'dingtalkBot:save' || channel === 'dingtalkBot:reconnect';
+          const preCommitAbort = retainsConnection ? new AbortController() : null;
+          let committed = false;
+          const onRequestAbort = () => {
+            if (!committed) preCommitAbort?.abort(scope.signal.reason);
+          };
+          if (preCommitAbort) {
+            if (scope.signal.aborted) preCommitAbort.abort(scope.signal.reason);
+            else scope.signal.addEventListener('abort', onRequestAbort, { once: true });
+          }
+          const sessionWrite = () => session.assertSessionWrite(hold);
+          const sessionDelivery = () => session.assertOwnerDelivery();
+          const domesticScope = retainsConnection
+            ? buildDomesticScope(
+              session,
+              'dingtalk',
+              () => (committed ? sessionWrite() : write()),
+              () => (committed ? sessionDelivery() : delivery()),
+              preCommitAbort!.signal,
+            )
+            : buildDomesticScope(session, 'dingtalk', write, delivery, scope.signal);
           try {
             const result = await live.dispatch(channel, args, domesticScope);
             if (channel === 'dingtalkBot:clear') {
@@ -1039,11 +1059,17 @@ export function createRegionalChannelsRuntime(ports: RegionalChannelsPorts, over
                   channel: 'dingtalk', companionBotId: null, projectDir: null,
                 }, delivery);
               }
+            } else if (retainsConnection) {
+              committed = true;
+              scope.signal.removeEventListener('abort', onRequestAbort);
             }
             delivery();
             return result;
           } catch (error) {
+            if (preCommitAbort && !committed) preCommitAbort.abort(error);
             rethrowMappedError(error);
+          } finally {
+            if (preCommitAbort) scope.signal.removeEventListener('abort', onRequestAbort);
           }
         });
       }

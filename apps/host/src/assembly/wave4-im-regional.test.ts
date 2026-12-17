@@ -20,6 +20,7 @@ import { writePersonalChannelChoice, readPersonalChannelChoice } from '../../../
 import { bindImRuntimePorts, type ImRuntimePorts } from '../../../desktop/src/main/im/shared/runtimePorts.js';
 import type { ImOrchestrator } from '../../../desktop/src/main/im/shared/orchestrator.js';
 import { writeWechatWorkingDir } from '../../../desktop/src/main/im/wechat/channelSettings.js';
+import { WechatTaskStore } from '../../../desktop/src/main/im/wechat/taskStore.js';
 import type { WechatIM } from '../../../desktop/src/main/im/wechat/WechatIMCore.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
@@ -74,7 +75,7 @@ interface FixtureOptions {
 function createFakeDingStream(
   appKey: string,
   streams: SimulatedDingStream[],
-  hooks: { failConnect?: () => boolean },
+  hooks: { failConnect?: () => boolean; beforeConnect?: () => Promise<void> | void },
 ): DingTalkStreamClient {
   const probe: SimulatedDingStream = { appKey, connects: 0, disconnects: 0, connected: false, registered: false };
   streams.push(probe);
@@ -85,6 +86,7 @@ function createFakeDingStream(
     registerCallbackListener() { return client; },
     async connect() {
       probe.connects += 1;
+      await hooks.beforeConnect?.();
       if (hooks.failConnect?.()) throw new Error('simulated dingtalk connect failure');
       probe.connected = true;
       probe.registered = true;
@@ -103,13 +105,22 @@ function createFakeDingStream(
   return client;
 }
 
-function createFakeWechatTransport(stats: { stops: number; failStop?: () => boolean }): WechatTransport {
+function createFakeWechatTransport(stats: { starts: number; stops: number; activePolls: number; failStop?: () => boolean; onPollExit?: () => void }): WechatTransport {
   return {
     async beginAuthorization() { throw new Error('unused'); },
     async waitAuthorization() { throw new Error('unused'); },
-    async getUpdates() {
-      await new Promise(() => {});
-      return { ret: 0, msgs: [], get_updates_buf: '' };
+    async poll(_cursor: string, signal?: AbortSignal) {
+      stats.activePolls += 1;
+      try {
+        await new Promise<void>((_resolve, reject) => {
+          if (signal?.aborted) { reject(signal.reason); return; }
+          signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+        });
+      } finally {
+        stats.activePolls -= 1;
+        stats.onPollExit?.();
+      }
+      return { cursor: _cursor, messages: [] };
     },
     async sendMessage() { return { ret: 0 }; },
     async sendTyping() { return { ret: 0 }; },
@@ -117,7 +128,7 @@ function createFakeWechatTransport(stats: { stops: number; failStop?: () => bool
     async getUploadUrl() { throw new Error('unused'); },
     async uploadMedia() { throw new Error('unused'); },
     async downloadMedia() { throw new Error('unused'); },
-    async notifyStart() {},
+    async notifyStart() { stats.starts += 1; },
     async notifyStop() {
       if (stats.failStop?.()) throw new Error('simulated wechat notifyStop failure');
       stats.stops += 1;
@@ -282,9 +293,16 @@ async function createFixture(context: TestContext, options: FixtureOptions = {})
   const wechatRuntimes: WechatIM[] = [];
   const wechatOrchestrators: ImOrchestrator[] = [];
   const fetchCalls: Array<{ url: string; body: string }> = [];
-  const wechatStats = { stops: 0, failStop: undefined as undefined | (() => boolean) };
+  const wechatStats = {
+    starts: 0,
+    stops: 0,
+    activePolls: 0,
+    failStop: undefined as undefined | (() => boolean),
+    onPollExit: undefined as undefined | (() => void),
+  };
   const hooks = {
     failConnect: undefined as undefined | (() => boolean),
+    beforeConnect: undefined as undefined | (() => Promise<void> | void),
     failFetch: undefined as undefined | ((url: string) => Response | null),
   };
 
@@ -528,6 +546,7 @@ async function createFixture(context: TestContext, options: FixtureOptions = {})
     profile,
     ownerRoot,
     db: opened.db,
+    dbClient,
     state,
     secrets,
     publishedEvents,
@@ -905,4 +924,173 @@ test('WeChat phased close blocks takeover on dispose failure and resumes without
   assert.equal(f.wechatRuntimes.length, 2);
   assert.ok(disposeCalls >= 2);
   assert.equal(unregisterCalls, 1);
+});
+
+test('DingTalk save and reconnect stay connected after reply completion while pre-commit abort blocks and hold/owner/lease revocation disconnects', async t => {
+  const f = await createFixture(t);
+  const win = await f.openWindow();
+
+  const saved = await win.ok<{ status: { kind: string; appId?: string }; appKey: string }>(
+    'dingtalkBot:save',
+    [{ appKey: 'ding-live-key', appSecret: 'ding-live-secret' }],
+  );
+  assert.equal(saved.status.kind, 'connected');
+  await setImmediate();
+
+  assert.equal(f.dingStreams.length, 1);
+  assert.equal(f.dingStreams[0]!.connected, true);
+  assert.equal(f.dingStreams[0]!.disconnects, 0);
+  const stateAfterSave = await win.ok<{ status: { kind: string; appId?: string }; appKey: string; hasSecret: boolean }>('dingtalkBot:get-state');
+  assert.equal(stateAfterSave.status.kind, 'connected');
+  assert.equal(stateAfterSave.status.appId, 'ding-live-key');
+  assert.equal(stateAfterSave.appKey, 'ding-live-key');
+  assert.equal(stateAfterSave.hasSecret, true);
+  assert.equal(f.dingRuntimes[0]!.presetOwnerUserId('ding-owner-1'), true);
+
+  const reconnected = await win.ok<{ status: { kind: string; appId?: string }; appKey: string }>('dingtalkBot:reconnect');
+  assert.equal(reconnected.status.kind, 'connected');
+  await setImmediate();
+
+  assert.equal(f.dingStreams.length, 2);
+  assert.equal(f.dingStreams[1]!.connected, true);
+  assert.equal(f.dingStreams[1]!.disconnects, 0);
+  const stateAfterReconnect = await win.ok<{ status: { kind: string; appId?: string }; appKey: string }>('dingtalkBot:get-state');
+  assert.equal(stateAfterReconnect.status.kind, 'connected');
+  assert.equal(stateAfterReconnect.appKey, 'ding-live-key');
+
+  f.hooks.failConnect = () => true;
+  const failedSave = await win.fail('dingtalkBot:save', [{ appKey: 'ding-bad-key', appSecret: 'ding-bad-secret' }]);
+  assert.notEqual(failedSave.status, 200);
+  f.hooks.failConnect = undefined;
+  await setImmediate();
+  assert.equal(f.secrets.read('dingtalk-bot-app-key'), 'ding-live-key');
+
+  const reconnectedAfterRollback = await win.ok<{ status: { kind: string } }>('dingtalkBot:reconnect');
+  assert.equal(reconnectedAfterRollback.status.kind, 'connected');
+  await setImmediate();
+  const liveBeforeAbort = f.dingStreams[f.dingStreams.length - 1]!;
+  assert.equal(liveBeforeAbort.connected, true);
+  assert.equal(liveBeforeAbort.disconnects, 0);
+
+  const winAbort = await f.openWindow();
+  const connectEntered = Promise.withResolvers<void>();
+  const connectRelease = Promise.withResolvers<void>();
+  t.after(() => connectRelease.resolve());
+  f.hooks.beforeConnect = async () => {
+    connectEntered.resolve();
+    await connectRelease.promise;
+  };
+  const abortedSavePromise = winAbort.fail('dingtalkBot:save', [{ appKey: 'ding-aborted-key', appSecret: 'ding-aborted-secret' }]);
+  await connectEntered.promise;
+  await winAbort.retire();
+  connectRelease.resolve();
+  f.hooks.beforeConnect = undefined;
+  const abortedSave = await abortedSavePromise;
+  assert.notEqual(abortedSave.status, 200);
+  assert.equal(f.secrets.read('dingtalk-bot-app-key'), 'ding-live-key');
+
+  const restored = await win.ok<{ status: { kind: string } }>('dingtalkBot:reconnect');
+  assert.equal(restored.status.kind, 'connected');
+  await setImmediate();
+  const liveBeforeHold = f.dingStreams[f.dingStreams.length - 1]!;
+  assert.equal(liveBeforeHold.connected, true);
+
+  f.hold(true);
+  await setImmediate();
+  assert.equal(liveBeforeHold.connected, false);
+  assert.ok(liveBeforeHold.disconnects >= 1);
+  assert.equal((await win.fail('dingtalkBot:reconnect')).data.error.code, 'PRECONDITION_FAILED');
+
+  f.hold(false);
+  const resumed = await win.ok<{ status: { kind: string } }>('dingtalkBot:reconnect');
+  assert.equal(resumed.status.kind, 'connected');
+  await setImmediate();
+  const liveBeforeLeaseLoss = f.dingStreams[f.dingStreams.length - 1]!;
+  assert.equal(liveBeforeLeaseLoss.connected, true);
+
+  f.release();
+  assert.throws(() => f.dingRuntimes[f.dingRuntimes.length - 1]!.presetOwnerUserId('ding-owner-stale'));
+  assert.notEqual((await win.fail('dingtalkBot:reconnect')).status, 200);
+});
+
+test('DingTalk cold save aborted pre-commit leaves zero credentials and idle status while owner switch disconnects live stream', async t => {
+  const f = await createFixture(t);
+  const winAbort = await f.openWindow();
+  const connectEntered = Promise.withResolvers<void>();
+  const connectRelease = Promise.withResolvers<void>();
+  t.after(() => connectRelease.resolve());
+  f.hooks.beforeConnect = async () => {
+    connectEntered.resolve();
+    await connectRelease.promise;
+  };
+  const abortedCold = winAbort.fail('dingtalkBot:save', [{ appKey: 'cold-abort-key', appSecret: 'cold-abort-secret' }]);
+  await connectEntered.promise;
+  await winAbort.retire();
+  connectRelease.resolve();
+  f.hooks.beforeConnect = undefined;
+  assert.notEqual((await abortedCold).status, 200);
+  assert.equal(f.secrets.read('dingtalk-bot-app-key'), null);
+
+  const win = await f.openWindow();
+  const coldState = await win.ok<{ status: { kind: string }; appKey: string | null }>('dingtalkBot:get-state');
+  assert.equal(coldState.status.kind, 'idle');
+  assert.equal(coldState.appKey, null);
+
+  const saved = await win.ok<{ status: { kind: string } }>('dingtalkBot:save', [{ appKey: 'switch-key', appSecret: 'switch-secret' }]);
+  assert.equal(saved.status.kind, 'connected');
+  await setImmediate();
+  const liveBeforeSwitch = f.dingStreams[f.dingStreams.length - 1]!;
+  assert.equal(liveBeforeSwitch.connected, true);
+
+  f.switchOwner('owner-b');
+  await setImmediate();
+  assert.equal(liveBeforeSwitch.connected, false);
+  assert.ok(liveBeforeSwitch.disconnects >= 1);
+  assert.notEqual((await win.fail('dingtalkBot:reconnect')).status, 200);
+});
+
+test('WeChat set-companion keeps active polling transport alive after reply completion and revokes on hold', async t => {
+  const f = await createFixture(t);
+  const key = Buffer.alloc(32, 7);
+  const taskStore = new WechatTaskStore(f.dbClient, key);
+  await taskStore.activateBindingEpoch({ bindingEpoch: 'epoch-live', expectedActiveEpoch: null, now: 1 });
+  taskStore.destroy();
+  assert.equal(f.secrets.write('wechat_data_key_v1', key.toString('base64')), true);
+  assert.equal(
+    f.secrets.write('wechat_credentials_epoch-live', JSON.stringify({
+      bindingEpoch: 'epoch-live',
+      botToken: 'tok-live',
+      ilinkBotId: 'bot-live',
+      userId: 'user-live',
+      baseUrl: 'https://fixture.weixin.qq.com',
+      boundAt: 1,
+    })),
+    true,
+  );
+
+  const win = await f.openWindow();
+  const initial = await win.ok<{ phase: string; bound: boolean }>('wechatBot:get-state');
+  assert.equal(initial.phase, 'connected');
+  assert.equal(initial.bound, true);
+  assert.equal(f.wechatStats.starts, 1);
+  assert.equal(f.wechatStats.activePolls, 1);
+
+  const bound = await win.ok<{ companionBotId?: string }>('wechatBot:set-companion', [BOT_ACTIVE_A]);
+  assert.equal(bound.companionBotId, BOT_ACTIVE_A);
+  await setImmediate();
+
+  const afterReply = await win.ok<{ phase: string; bound: boolean }>('wechatBot:get-state');
+  assert.equal(afterReply.phase, 'connected');
+  assert.equal(afterReply.bound, true);
+  assert.equal(f.wechatStats.starts, 2);
+  assert.equal(f.wechatStats.stops, 1);
+  assert.equal(f.wechatStats.activePolls, 1);
+
+  const pollExited = Promise.withResolvers<void>();
+  f.wechatStats.onPollExit = () => { if (f.wechatStats.activePolls === 0) pollExited.resolve(); };
+  f.hold(true);
+  await pollExited.promise;
+  assert.equal(f.wechatStats.activePolls, 0);
+  assert.equal(f.wechatStats.stops, 1);
+  assert.equal((await win.fail('wechatBot:set-companion', [BOT_ACTIVE_B, { allowReassign: true }])).data.error.code, 'PRECONDITION_FAILED');
 });
