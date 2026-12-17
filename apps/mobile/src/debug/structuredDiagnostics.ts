@@ -507,6 +507,10 @@ export function createMobileStructuredDiagnostics(deps: MobileStructuredDiagnost
       const previous = authScope;
       authScope = next;
       if (previous === next) return;
+      if (previous !== undefined && stopStallMonitor) {
+        syncStallMonitor(false);
+        syncStallMonitor(effectiveEnabled());
+      }
       if (typeof previous === 'string') {
         abortInFlight();
         reporter?.clearOnSignOut();

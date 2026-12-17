@@ -9,6 +9,8 @@ const h = vi.hoisted(() => ({
   players: [] as any[],
   frame: () => {},
   log: vi.fn(),
+  health: vi.fn(),
+  lifecycle: new Set<(state: string) => void>(),
 }));
 
 function createPlayer() {
@@ -32,9 +34,17 @@ function createPlayer() {
   return player;
 }
 
+vi.mock('@/debug/structuredDiagnosticEvents', () => ({ recordMobileHealth: h.health }));
 vi.mock('react-native', () => {
   const box = ({ children, testID }: any) => el('div', { 'data-testid': testID }, children);
   return {
+    AppState: {
+      currentState: 'active',
+      addEventListener: (_name: string, listener: (state: string) => void) => {
+        h.lifecycle.add(listener);
+        return { remove: () => h.lifecycle.delete(listener) };
+      },
+    },
     Platform: { OS: 'ios' },
     View: box,
     ActivityIndicator: () => null,
@@ -104,6 +114,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   h.players.length = 0;
   h.log.mockClear();
+  h.health.mockClear();
   container = document.createElement('div');
   root = createRoot(container);
 });
@@ -138,6 +149,40 @@ describe('NativeVideoPlayer', () => {
       expect(options.mock.calls.map(([value]) => value.waitsToMinimizeStalling)).toEqual(mode === 'ready' ? [false, true] : []);
     },
   );
+
+  it.each(['waiting', 'slow', 'seek', 'hidden', 'noFrame'])(
+    'starts iOS autoplay from initial loading only when the requested frame and bandwidth are ready (%s)', mode => {
+      const url = 'http://127.0.0.1:5678/' + 'y'.repeat(43);
+      const props = { url, visible: true, autoPlay: true };
+      const player = render(props);
+      player.currentTime = 0;
+      player.duration = 10;
+      act(() => player.emit('statusChange', { status: 'loading' }));
+      if (mode !== 'noFrame') h.frame();
+      reportPeerPlaybackRange(url, 0, 99, 1000, 100);
+      if (mode === 'hidden') render({ ...props, visible: false });
+      if (mode === 'seek') reportPeerPlaybackRange(url, 600, 699, 1000, 100);
+      act(() => vi.advanceTimersByTime(mode === 'slow' ? 2400 : 500));
+      reportPeerPlaybackRange(url, 100, 299, 1000, 100);
+      expect(player.play).toHaveBeenCalledTimes(mode === 'waiting' ? 1 : 0);
+      act(() => player.emit('statusChange', { status: 'readyToPlay' }));
+      expect(player.play).toHaveBeenCalledTimes(mode === 'hidden' ? 0 : 1);
+    },
+  );
+
+  it.each(['loading', 'left', 'playing', 'suspended'])('reports prolonged foreground video startup only (%s)', mode => {
+    const props = { url: 'http://127.0.0.1:5678/' + 'x'.repeat(43), visible: true, autoPlay: true };
+    const player = render(props);
+    player.currentTime = 0;
+    act(() => player.emit('statusChange', { status: 'loading' }));
+    h.frame();
+    if (mode === 'left') render({ ...props, visible: false });
+    if (mode === 'playing') act(() => player.emit('playingChange', { isPlaying: true }));
+    if (mode === 'suspended') h.lifecycle.forEach(listener => listener('background'));
+    act(() => vi.advanceTimersByTime(10000));
+    if (mode === 'loading') expect(h.health).toHaveBeenCalledExactlyOnceWith({ code: 'MOBILE_VIDEO_START_SLOW', durationMs: 10000 });
+    else expect(h.health).not.toHaveBeenCalled();
+  });
 
   it('distinguishes first frame from readiness, late frames, and duplicate callbacks', () => {
     const timing = startMessageMediaOpen('video', true);

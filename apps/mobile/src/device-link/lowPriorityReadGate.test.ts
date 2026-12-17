@@ -143,3 +143,25 @@ describe('lowPriorityReadGate', () => {
     await Promise.all(queued);
   });
 });
+
+it('leaves headroom on task resume and restores concurrency even when the first background read is stalled', async () => {
+  vi.useFakeTimers();
+  try {
+    const gate = createLowPriorityReadGate();
+    gate.beginTaskRecovery();
+    const slow = deferred<void>();
+    const start = vi.fn(() => slow.promise);
+    const requests = Array.from({ length: 5 }, () => gate.run(null, start));
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(start).toHaveBeenCalledTimes(1);
+    gate.beginTaskRecovery();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(start).toHaveBeenCalledTimes(4);
+    slow.resolve();
+    await Promise.all(requests);
+    expect(start).toHaveBeenCalledTimes(5);
+    expect(vi.getTimerCount()).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});

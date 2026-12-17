@@ -1,4 +1,5 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { setStructuredDiagnosticSink } from '@/debug/structuredDiagnosticEvents';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   acquireDeviceSendSlot,
   noteAppLifecycleState,
@@ -57,4 +58,22 @@ describe('App 挂起期间的请求超时不计入「电脑端未响应」熔断
     timeOut(2);
     expect(unresponsiveDevicesStore.has(DEVICE)).toBe(false);
   });
+});
+
+it('counts a foreground timeout storm once and ignores interrupted sends', () => {
+  resetDeviceResponsivenessTracking();
+  const sink = vi.fn();
+  setStructuredDiagnosticSink(sink);
+  try {
+    noteAppLifecycleState('active');
+    const old = acquireDeviceSendSlot(DEVICE);
+    noteAppLifecycleState('background');
+    noteAppLifecycleState('active');
+    settleDeviceSend(DEVICE, old, 'timeout');
+    expect(sink).not.toHaveBeenCalled();
+    timeOut(3);
+    expect(sink).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ code: 'MOBILE_LINK_TIMEOUT' }));
+  } finally {
+    setStructuredDiagnosticSink(null);
+  }
 });

@@ -6957,6 +6957,22 @@ describe('任务消息内存治理', () => {
     expect(remoteSessionStore.getMessages('s1')).toHaveLength(121);
   });
 
+  it('reclaims only idle message windows under memory pressure, retaining visible, running and unsent work', () => {
+    const ids = ['visible', 'busy', 'unsent', 'idle'];
+    remoteSessionStore.setDeviceSessions('dev-1', 'Mac', ids.map(id => session(id)));
+    remoteSessionStore.enterSessionMessageDetail('visible');
+    remoteSessionStore.setSessionRunning('busy', true);
+    const work = remoteSessionStore.acquireSessionMessageWork('unsent', true);
+    try {
+      for (const id of ids) remoteSessionStore.setMessages(id, manyMessages(id, 10));
+      expect(remoteSessionStore.releaseIdleMessageCaches().evictedCount).toBe(1);
+      expect(ids.map(id => remoteSessionStore.getMessages(id).length)).toEqual([10, 10, 10, 0]);
+      expect(remoteSessionStore.releaseIdleMessageCaches().evictedCount).toBe(0);
+    } finally {
+      work.release();
+    }
+  });
+
   it('regular 全局 LRU 不淘汰当前详情，且总量压回约 800 条', () => {
     const sessions = Array.from({ length: 13 }, (_, index) => session(`s${index}`));
     remoteSessionStore.setDeviceSessions('dev-1', 'Mac', sessions);

@@ -36,6 +36,7 @@ interface QueuedRead {
 }
 
 export interface LowPriorityReadGate {
+  beginTaskRecovery(): void;
   run<T>(key: string | null, task: () => Promise<T>): Promise<T>;
 }
 
@@ -47,6 +48,7 @@ export function createLowPriorityReadGate(
   const queue: QueuedRead[] = [];
   const queuedByKey = new Map<string, QueuedRead>();
   let active = 0;
+  let recoveryTimer: ReturnType<typeof setTimeout> | undefined;
 
   const expiredError = () => new DeviceLinkError('BACKPRESSURE', 'low-priority read waited too long for a slot');
   const leaveQueue = (read: QueuedRead) => {
@@ -61,7 +63,7 @@ export function createLowPriorityReadGate(
   };
 
   const drain = () => {
-    while (active < maxActive && queue.length > 0) {
+    while (active < (recoveryTimer === undefined ? maxActive : 1) && queue.length > 0) {
       const read = queue.shift()!;
       leaveQueue(read);
       if (now() - read.enqueuedAt >= maxWaitMs) {
@@ -83,6 +85,13 @@ export function createLowPriorityReadGate(
   };
 
   return {
+    beginTaskRecovery() {
+      if (recoveryTimer !== undefined || maxActive <= 1) return;
+      recoveryTimer = setTimeout(() => {
+        recoveryTimer = undefined;
+        drain();
+      }, 2_000);
+    },
     run<T>(key: string | null, task: () => Promise<T>): Promise<T> {
       return new Promise<T>((resolve, reject) => {
         const waiter = { resolve: resolve as (value: unknown) => void, reject };

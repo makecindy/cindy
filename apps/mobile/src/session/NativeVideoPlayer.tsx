@@ -5,6 +5,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   ActivityIndicator,
+  AppState,
   Platform,
   StyleSheet,
   View,
@@ -13,6 +14,7 @@ import {
 } from "react-native";
 import { Text } from "@/components/AppText";
 import { mobileDebugLog } from "@/debug/mobileDebugLog";
+import { recordMobileHealth } from "@/debug/structuredDiagnosticEvents";
 import { watchPeerPlaybackStart } from "@/device-link/peerPlaybackStart";
 import type { MessageImageOpen } from "./messageImageOpen";
 import { nextFileTrace, sanitizeDiagnosticText } from "@/debug/fileDiagnostics";
@@ -64,18 +66,40 @@ export function NativeVideoPlayer({
   useLayoutEffect(() => {
     if (!autoPlay || !visible) return;
     const stop = localStream && Platform.OS === "ios" ? watchPeerPlaybackStart(url, () => player.duration, () => {
-      if (!active.current || !displayed.current || pendingPlay.current || player.playing
+      if (!active.current || !displayed.current || player.playing || AppState.currentState !== "active"
         || player.status !== "loading" || player.currentTime !== 0) return;
       player.bufferOptions = { preferredForwardBufferDuration: 5, waitsToMinimizeStalling: false };
-      player.bufferOptions = { preferredForwardBufferDuration: 5, waitsToMinimizeStalling: true };
+      try {
+        if (pendingPlay.current) {
+          pendingPlay.current = false;
+          player.play();
+        }
+      } finally {
+        player.bufferOptions = { preferredForwardBufferDuration: 5, waitsToMinimizeStalling: true };
+      }
+    }) : undefined;
+    let slowStart: ReturnType<typeof setTimeout> | undefined;
+    if (localStream && AppState.currentState === "active") {
+      const started = performance.now();
+      slowStart = setTimeout(() => {
+        if (active.current && AppState.currentState === "active" && player.status === "loading"
+          && !player.playing && player.currentTime === 0) {
+          recordMobileHealth({ code: "MOBILE_VIDEO_START_SLOW", durationMs: performance.now() - started });
+        }
+      }, 10_000);
+    }
+    const lifecycle = localStream ? AppState.addEventListener("change", next => {
+      if (next !== "active") clearTimeout(slowStart);
     }) : undefined;
     const subscription = player.addListener("playingChange", event => {
       if (event.isPlaying && active.current) {
         stop?.();
+        clearTimeout(slowStart);
+        pendingPlay.current = false;
         timing?.playing();
       }
     });
-    return () => { stop?.(); subscription.remove(); };
+    return () => { clearTimeout(slowStart); lifecycle?.remove(); stop?.(); subscription.remove(); };
   }, [autoPlay, localStream, player, timing, url, visible]);
   useEffect(() => { pendingPlay.current = autoPlay; }, [autoPlay, player]);
   const { status, error } = useEvent(player, "statusChange", {
