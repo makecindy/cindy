@@ -54,10 +54,13 @@ import { batchThreeSources, createSessionControlAdmission } from './wiring/servi
 import { wireWave4Maintenance } from './wiring/wave4-maintenance.js';
 
 const cadence = 'maker:memory:tidy-set-cadence';
+const tidyRun = 'maker:memory:tidy-run';
 const status = 'maker:memory:tidy-status';
 const policy = 'worktree:get-auto-cleanup-policy';
 const setPolicy = 'worktree:set-auto-cleanup-policy';
 const apply = 'maker:turn-change-set:apply';
+const recycleList = 'worktree-recycle:list';
+const recycleControl = 'worktree-recycle:control';
 const cleanupIdle = 'worktree:cleanup-idle';
 const lastResult = 'local-db:maintenance:last-result';
 const migrationStatus = 'local-db:bots:workspace-migration:status';
@@ -189,6 +192,7 @@ async function fixture(t: TestContext) {
     inputQueue: queue, agentGraph: { maker }, layout, account: { realm: 'global' }, sessionControlAdmission,
     hostLog: console, hostWriteRefusal: heldReason, captureMaintenance: maintenance.capture,
     assertHostIpcWritable: lease.assertCurrent, taskWriteAdmission, captureWave4: owners.capture,
+    listProviders: async () => ({ providers: [] }), currentGateway: () => null,
   };
   const third = batchThreeSources(services as unknown as Parameters<typeof batchThreeSources>[0], {
     current, layout, idleMaintenance: () => idle, plugins: deny, groupEntry: deny, market: { catalog: deny },
@@ -477,19 +481,20 @@ test('only the original registered document can use its own maintenance ticket',
   await assert.rejects(fs.stat(f.tidyFile), { code: 'ENOENT' });
 });
 
-test('nine maintenance contracts enforce native-only local rules and reject missing streams, device requests and a held writer', async t => {
+test('twelve maintenance contracts enforce native-only local rules and reject missing streams, device requests and a held writer', async t => {
   const f = await fixture(t);
   const id = await f.seed();
   const a = f.openWindow('main');
   const commands: Array<[string, unknown[]]> = [
-    [cadence, ['off']], [setPolicy, [patch]], [apply, ['task', id, 'undo']], [policy, []], [status, []],
+    [cadence, ['off']], [tidyRun, []], [setPolicy, [patch]], [apply, ['task', id, 'undo']], [policy, []], [status, []],
+    [recycleList, []], [recycleControl, [{ id: 'a'.repeat(64), generation: 'gen-1', action: 'keep' }]],
   ];
   const entries = HOST_IPC_FAMILIES['wave4-maintenance'];
   const allChannels = [
-    cadence, status, policy, setPolicy, apply,
-    cleanupIdle, lastResult, migrationStatus, migrationCancel,
+    cadence, tidyRun, status, policy, setPolicy, apply,
+    recycleList, recycleControl, cleanupIdle, lastResult, migrationStatus, migrationCancel,
   ].sort();
-  const writeChannels = new Set([cadence, setPolicy, apply, cleanupIdle, migrationCancel]);
+  const writeChannels = new Set([cadence, tidyRun, setPolicy, apply, recycleControl, cleanupIdle, migrationCancel]);
   assert.deepEqual(entries.map(e => e.channel), allChannels);
   for (const entry of entries) {
     assert.equal(entry.nativeOnly, true);
@@ -526,11 +531,11 @@ test('nine maintenance contracts enforce native-only local rules and reject miss
   await assert.rejects(fs.stat(f.tidyFile), { code: 'ENOENT' });
 });
 
-for (const key of [setPolicy, cadence, apply]) {
+for (const key of [setPolicy, cadence, apply, tidyRun]) {
   test('same-account hold after commit delivers once for ' + key, async t => {
     const f = await fixture(t);
     const w = f.openWindow('secondary');
-    const args = key === apply ? ['task', await f.seed(), 'undo'] : [key === cadence ? 'off' : patch];
+    const args = key === apply ? ['task', await f.seed(), 'undo'] : key === tidyRun ? [] : [key === cadence ? 'off' : patch];
     f.state.after = f.hold;
     const result = await w.send<Record<string, unknown>>(key, args);
     assert.equal(f.state.held, true);
@@ -542,6 +547,11 @@ for (const key of [setPolicy, cadence, apply]) {
     } else if (key === cadence) {
       assert.equal(result.cadence, 'off');
       assert.equal((await json<{ cadenceOverride: string }>(f.tidyFile)).cadenceOverride, 'off');
+    } else if (key === tidyRun) {
+      assert.equal(result.outcome, 'skipped');
+      assert.deepEqual(result.touchedBots, []);
+      assert.equal(typeof result.summary, 'string');
+      assert.ok((await json<{ baselineAt: number }>(f.tidyFile)).baselineAt > 0);
     } else {
       assert.equal(result.changed, true);
       assert.equal(await f.note(), 'old\n');
@@ -549,6 +559,24 @@ for (const key of [setPolicy, cadence, apply]) {
     }
   });
 }
+
+test('maker:memory:tidy-run executes over HTTP with durable baseline readback and refuses held writes', async t => {
+  const f = await fixture(t);
+  const main = f.openWindow('main');
+  const secondary = (await f.connect())('secondary');
+  f.changeHold();
+  await assert.rejects(main.send(tidyRun));
+  await assert.rejects(fs.stat(f.tidyFile), { code: 'ENOENT' });
+  f.changeHold();
+  const runResult = await main.send<{ outcome: string; summary: string; touchedBots: string[] }>(tidyRun);
+  assert.equal(runResult.outcome, 'skipped');
+  assert.deepEqual(runResult.touchedBots, []);
+  const persisted = await json<{ baselineAt: number }>(f.tidyFile);
+  assert.ok(persisted.baselineAt > 0);
+  const afterStatus = await secondary.send<{ running: boolean; cadence: string }>(status);
+  assert.equal(afterStatus.running, false);
+  assert.equal(afterStatus.cadence, 'weekly');
+});
 
 for (const fault of ['owner', 'generation', 'release', 'navigation', 'stream', 'abort']) {
   test('committed policy cannot be replayed or delivered after ' + fault, async t => {

@@ -13,6 +13,13 @@ beforeAll(async () => {
 });
 
 describe('mobile chatErrorExplain & provider attribution', () => {
+  it('shows the mobile language variant with the plugin name instead of interpreting HTTP status in the text', () => {
+    expect(localizeAgentError('acp-action-required', null, 'HTTP 529. Contact your administrator.', undefined, undefined, {
+      pluginEngineName: 'Example Worker',
+      actionRequired: { userMessages: { zh: '请联系管理员关联组织。' }, action: 'open-plugin-settings' },
+    })).toBe('Example Worker：请联系管理员关联组织。');
+  });
+
   it('resolves external provider names while keeping Cindy AI (xd) generic', () => {
     expect(resolveMobileExternalProviderName({ providerId: 'anthropic' })).toBe('Anthropic');
     expect(resolveMobileExternalProviderName({ providerId: 'openai' })).toBe('OpenAI');

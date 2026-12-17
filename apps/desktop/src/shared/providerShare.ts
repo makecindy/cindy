@@ -1,4 +1,9 @@
-import type { ProviderShareMemberBudget } from './providerShareBudget.js';
+import type {
+  ProviderShareMemberBudget,
+  ProviderShareMemberTokenLimit,
+  ProviderShareMemberTokenLimitStatus,
+  ProviderShareMemberTokenLimitView,
+} from './providerShareBudget.js';
 import type { RemoteAgentLimits, RemoteAgentLimitsView } from './remoteAgentLimits';
 import type { RemoteModelAccessView, RemoteModelSelection } from './remoteModelAccess';
 
@@ -87,6 +92,7 @@ export interface ProviderShareReshareView {
 
 export interface ProviderShareMemberView extends ProviderShareMember {
   note?: string | null;
+  tokenLimit?: ProviderShareMemberTokenLimitStatus | null;
   lastUsedAt: number | null;
   runningTasks: number;
   models: ProviderShareModelUsageView[];
@@ -166,6 +172,8 @@ export type ProviderShareCommand =
   | { action: 'set-fast-policy'; providerId: string; allowFast: boolean }
   | { action: 'get-model-access'; providerId: string; memberId?: string }
   | { action: 'set-model-access'; providerId: string; memberId?: string; models: RemoteModelSelection; memberBudget?: ProviderShareMemberBudget | null }
+  | { action: 'get-member-token-limit'; providerId: string; memberId: string }
+  | { action: 'set-member-token-limit'; providerId: string; memberId: string; tokenLimit: ProviderShareMemberTokenLimit | null }
   | { action: 'get-visibility'; providerId: string }
   | { action: 'set-visibility'; providerId: string; visibility: Partial<ProviderShareVisibility> }
   | { action: 'quota-account'; providerId: string }
@@ -202,6 +210,8 @@ export interface ProviderShareCommandResult {
   'set-fast-policy': { supported: boolean; allowFast: boolean };
   'get-model-access': RemoteModelAccessView;
   'set-model-access': RemoteModelAccessView;
+  'get-member-token-limit': ProviderShareMemberTokenLimitView;
+  'set-member-token-limit': ProviderShareMemberTokenLimitView;
   'get-visibility': ProviderShareVisibility;
   'set-visibility': ProviderShareVisibility;
   'quota-account': ProviderShareQuotaAccountResult;

@@ -1566,6 +1566,9 @@ export class TelegramIM extends BaseIM implements ChannelIM {
       assertCommit?.();
       const timedOut = deadline.signal.aborted;
       if (timedOut) this.log.warn(`getMe timed out after ${CONNECT_HANDSHAKE_TIMEOUT_MS}ms`);
+      if (!timedOut && !(err instanceof TelegramApiError)) {
+        this.log.warn(`telegram getMe failed: ${err instanceof Error ? err.message : String(err)}`);
+      }
       const webhookConfigured = err instanceof TelegramApiError && err.method === 'getWebhookInfo' && err.errorCode === 409;
       const status: IMStatus = webhookConfigured
         ? { kind: 'error', reason: 'webhook configured; remove it before enabling polling', code: 'provider-api' }
@@ -2234,7 +2237,8 @@ export class TelegramIM extends BaseIM implements ChannelIM {
       const event: IMCardActionEvent = { channelName: 'telegram',
         senderId: m.chat.type === 'private' ? String(m.from.id) : this.resolveGroupLane(m),
         chatId: String(m.chat.id), messageId: encodeMessageId(String(m.chat.id), String(m.reply_to_message!.message_id)),
-        buttonId: 'question:reply', actorId: String(m.from.id), payload: { answerText: m.text },
+        buttonId: 'question:reply', actorId: String(m.from.id), actorIsOwner: String(m.from.id) === this.ownerUserId,
+        payload: { answerText: m.text },
       };
       for (const handler of this.cardActionHandlers) { try { handler(event); } catch { } }
       return;
@@ -2267,7 +2271,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
         this.queueReplyTarget(String(m.from.id), String(m.message_id));
       }
       this.startTypingLoop(String(m.chat.id));
-      this.emitMessage(event);
+      this.emitMessage({ ...event, verifiedOwnerRespondentId: String(m.from.id) });
       return;
     }
 
@@ -2392,6 +2396,7 @@ export class TelegramIM extends BaseIM implements ChannelIM {
     }
     answer();
     if (question) event.actorId = String(q.from.id);
+    event.actorIsOwner = String(q.from.id) === this.ownerUserId;
     for (const h of this.cardActionHandlers) {
       try {
         h(event);

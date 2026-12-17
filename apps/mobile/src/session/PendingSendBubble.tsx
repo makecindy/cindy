@@ -8,6 +8,7 @@ import { useReduceMotionEnabled } from '@/hooks/useReduceMotion';
 import { CompanionFadeIn } from '@/session/CompanionEntering';
 import { LOCAL_SEND_STATUS_DELAY_MS, localSendStartedAt } from '@/session/localSendMotion';
 import { Text, TextInput } from '@/components/AppText';
+import { MessageDeleteMenu } from './MessageDeleteMenu';
 import { maintenanceDraftText } from './maintenanceOutboxDraft';
 import type { DurableOutboxRecord } from './durableOutbox';
 import { NativePullDownMenu, usesNativePullDownMenu, type NativePullDownAction } from '@/platform/chrome/NativePullDownMenu';
@@ -41,10 +42,7 @@ import {
 import { shouldShowSourceDevice } from '@cindy/maker-shared/message-source';
 import { sourceDeviceLabel } from '@/session/messageSourceLabels';
 import { useRemoteDeviceIdentity } from '@/session/remoteSessionStore';
-import {
-  getSentAttachmentThumbUri,
-  useSentAttachmentThumbsVersion,
-} from '@/session/sentAttachmentThumbStore';
+import { useSentAttachmentThumbUri } from '@/session/sentAttachmentThumbStore';
 import {
   isPendingSendItemInteractive,
   isPendingSendItemSelected,
@@ -107,7 +105,7 @@ function useThumbCellUri(
 ): string | null {
   const identity = thumb.uri ?? thumb.ossRef ?? thumb.key;
   const previewRef = thumb.previewRef ?? thumb.ossRef;
-  const durableUri = previewRef ? getSentAttachmentThumbUri(previewRef) : null;
+  const durableUri = useSentAttachmentThumbUri(previewRef);
   const localUri = [durableUri, thumb.uri].find((uri) => uri && !failedUris.includes(uri)) ?? null;
   const [remoteState, setRemoteState] = useState<{ uri: string; identity: string } | null>(null);
   const remoteUri = remoteState?.identity === identity && !failedUris.includes(remoteState.uri) ? remoteState.uri : null;
@@ -220,7 +218,6 @@ function AttachmentThumbStrip({
   resolveRemoteMedia?: ResolveRemoteMediaFn;
   onOpenImage?: (payload: MessagePayload) => void;
 }) {
-  useSentAttachmentThumbsVersion();
   if (thumbs.length === 0) return null;
   const tileHeight = userImageTileHeight(thumbs.length);
   return (
@@ -382,6 +379,7 @@ export function PendingSendBubble({
   const statusLabel = item.historyConfirmation
     ? `${bubbleLabel} · ${t('message.queue.deliveryUnconfirmed')}`
     : failed ? t('message.queue.sendFailedMessage', { text: bubbleLabel })
+    : item.phase === 'saving' ? `${bubbleLabel} · ${t('message.queue.savingLocally')}`
     : item.waitingFor === 'previous'
       ? `${bubbleLabel} · ${t('message.queue.waitingForPrevious')}`
     : waiting || item.waitingForRemoteAccount
@@ -580,15 +578,15 @@ export function PendingSendBubble({
           ) : null}
         </Animated.View>
       </View>
-      <View style={styles.statusRow} testID={`pendingSend.statusRow.${item.clientId}`}>
+      <View style={[styles.statusRow, failed && !item.historyConfirmation && styles.failureRow]} testID={`pendingSend.statusRow.${item.clientId}`}>
         {item.historyConfirmation ? (
           <OutboxHistoryConfirmationRow clientId={item.clientId}
             requested={item.historyConfirmation === 'requested'} onConfirm={actions.onRetryOutbox}
             onRemove={actions.onRemoveOutbox} />
         ) : failed && !item.hideFailureNotice ? (
           <>
-            <Text numberOfLines={1} style={styles.statusError}>
-              {failedImages > 0 ? t('message.queue.imagesNotUploaded', { count: failedImages }) : t('message.queue.notSent')}
+            <Text style={styles.statusError}>
+              {failedImages > 0 ? t('message.queue.imagesNotUploaded', { count: failedImages }) : t('session.recovery.retained')}
             </Text>
             <View style={styles.statusDivider} />
             {maintenanceDraft && saveMaintenanceDraft && (
@@ -607,13 +605,12 @@ export function PendingSendBubble({
             )}
             {activeEdit && <StatusAction busy={savingDraft} disabled={savingDraft} label={t('devices.common.cancel')}
               onPress={() => setDraftEdit(null)} testID={`pendingSend.maintenanceCancel.${item.clientId}`} />}
-            <StatusAction busy={actions.busy} disabled={!!activeEdit || (!!item.unsentGeneration && !actions.onMutateUnsent)}
+            <StatusAction busy={actions.busy} disabled={actions.busy || !!activeEdit || (!!item.unsentGeneration && !actions.onMutateUnsent)}
               label={t('message.queue.retry')} primary
               onPress={() => mutateFailed('retry')} testID={`pendingSend.outboxRetry.${item.clientId}`} />
             {item.canCancel !== false ? (
-              <StatusAction busy={actions.busy} disabled={!!activeEdit || (!!item.unsentGeneration && !actions.onMutateUnsent)}
-                label={t('message.queue.delete')}
-                onPress={() => mutateFailed('delete')} testID={`pendingSend.outboxRemove.${item.clientId}`} />
+              <MessageDeleteMenu disabled={actions.busy || !!activeEdit || (!!item.unsentGeneration && !actions.onMutateUnsent)}
+                onDelete={() => mutateFailed('delete')} testID={`pendingSend.outboxMenu.${item.clientId}`} />
             ) : null}
           </>
         ) : waiting && statusShown ? (
@@ -644,6 +641,8 @@ export function PendingSendBubble({
               ? t('message.queue.withSource', { source: item.source.label, message: statusLabel })
               : statusLabel} />
           </CompanionFadeIn>
+        ) : item.phase === 'saving' ? (
+          <Text style={styles.statusText}>{t('message.queue.savingLocally')}</Text>
         ) : pendingText && statusShown ? (
           <CompanionFadeIn distance={0} duration={motionDuration.fast} play={statusShown === 'revealed'}>
           <View style={styles.statusActions}>
@@ -773,7 +772,7 @@ function StatusAction({
       accessibilityState={{ busy: busy || undefined, disabled }}
       disabled={disabled}
       onPress={disabled ? undefined : onPress}
-      style={({ pressed }) => [styles.statusAction, pressed && styles.pressed]}
+      style={({ pressed }) => [styles.statusAction, primary && styles.primaryAction, pressed && styles.pressed]}
       testID={testID}
     >
       <Text style={[styles.statusActionText, primary && styles.statusActionTextPrimary, disabled && styles.statusActionTextDisabled]}>
@@ -844,13 +843,14 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     width: 32,
   },
   editingHint: { color: colors.textTertiary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption },
-  errorReason: { color: colors.errorText, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, textAlign: 'right' },
+  errorReason: { color: colors.textSecondary, fontSize: typeScale.footnote, lineHeight: lineHeight.caption, textAlign: 'right' },
   rowHint: {
     color: colors.textTertiary,
     fontSize: typeScale.footnote,
     lineHeight: lineHeight.caption,
     textAlign: 'right',
   },
+  failureRow: { height: 'auto', minHeight: 46, flexWrap: 'wrap' },
   statusRow: { alignItems: 'center', flexDirection: 'row', gap: spacing.xs, height: 46, justifyContent: 'flex-end', marginTop: -spacing.sm, maxWidth: '100%' },
   statusActions: { maxWidth: '100%', alignItems: 'center', alignSelf: 'stretch', flexDirection: 'row', gap: spacing.xs },
   confirmationActions: { alignItems: 'center', flexDirection: 'row', gap: spacing.xs, maxWidth: '100%' },
@@ -861,7 +861,8 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   statusDivider: { backgroundColor: colors.border, height: spacing.md, width: StyleSheet.hairlineWidth },
   statusAction: { alignItems: 'center', justifyContent: 'center', minHeight: 44, minWidth: 44 },
   statusActionText: { color: colors.textSecondary, fontSize: typeScale.footnote, fontWeight: fontWeight.medium, lineHeight: lineHeight.caption },
-  statusActionTextPrimary: { color: colors.textPrimary },
+  primaryAction: { paddingHorizontal: spacing.md },
+  statusActionTextPrimary: { color: colors.textPrimary, fontWeight: fontWeight.semibold },
   statusActionTextDisabled: { color: colors.textTertiary, fontWeight: fontWeight.regular },
   pressed: { opacity: 0.72 },
 });

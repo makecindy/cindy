@@ -328,6 +328,108 @@ describe('ProviderShareManagePage', () => {
     }));
   });
 
+  it.each([undefined, 'studio'])('sets and clears a member 30d token limit from their row menu (%s)', async (deviceId) => {
+    let storedLimit: { basis: 'member-input-output-30d'; enabled: boolean; maxTokens: number } | null = null;
+    const defaultCommand = command.getMockImplementation()!;
+    command.mockImplementation(async (cmd) => {
+      if (cmd.action === 'owned') {
+        const next = owned();
+        next.shares[0]!.members[0]!.tokenLimit = storedLimit
+          ? {
+              state: 'recorded',
+              enabled: true,
+              windowStart: '2026-09-29',
+              windowEnd: '2026-10-28',
+              nextWindowAt: 1,
+              usedTokens: 120_000_000,
+              limitTokens: storedLimit.maxTokens,
+              wouldBlock: 120_000_000 >= storedLimit.maxTokens,
+              blocked: 120_000_000 >= storedLimit.maxTokens,
+            }
+          : null;
+        return next;
+      }
+      if (cmd.action === 'get-member-token-limit') {
+        return {
+          version: 1,
+          providerName: 'Cindy AI',
+          tokenLimit: storedLimit,
+          status: {
+            state: 'recorded',
+            enabled: storedLimit !== null,
+            windowStart: '2026-09-29',
+            windowEnd: '2026-10-28',
+            nextWindowAt: 1,
+            usedTokens: 120_000_000,
+            limitTokens: storedLimit?.maxTokens ?? null,
+            wouldBlock: storedLimit !== null && 120_000_000 >= storedLimit.maxTokens,
+            blocked: storedLimit !== null && 120_000_000 >= storedLimit.maxTokens,
+          },
+        };
+      }
+      if (cmd.action === 'set-member-token-limit') {
+        storedLimit = cmd.tokenLimit;
+        return {
+          version: 1,
+          providerName: 'Cindy AI',
+          tokenLimit: storedLimit,
+          status: {
+            state: 'recorded',
+            enabled: storedLimit !== null,
+            windowStart: '2026-09-29',
+            windowEnd: '2026-10-28',
+            nextWindowAt: 1,
+            usedTokens: 120_000_000,
+            limitTokens: storedLimit?.maxTokens ?? null,
+            wouldBlock: storedLimit !== null && 120_000_000 >= storedLimit.maxTokens,
+            blocked: storedLimit !== null && 120_000_000 >= storedLimit.maxTokens,
+          },
+        };
+      }
+      return defaultCommand(cmd);
+    });
+    const remoteCommand = vi.spyOn(window.electronAPI.providerGroup, 'command');
+    if (deviceId) remoteCommand.mockImplementation(async (cmd) => {
+      if (cmd.action === 'remote-manage' && cmd.request.action === 'manage-share') return command(cmd.request.command);
+      return { providerId: 'xd', config: null, members: [] };
+    });
+
+    renderPage('on', { deviceId });
+    fireEvent.click(within(await findMemberRow()).getByRole('button', { name: 'providerShare.memberTokenLimit.menuItem' }));
+    const dialog = await screen.findByRole('dialog');
+    const toggle = await within(dialog).findByRole('checkbox', { name: 'providerShare.memberTokenLimit.enable' }) as HTMLInputElement;
+    expect(toggle.checked).toBe(false);
+    fireEvent.click(toggle);
+    const input = within(dialog).getByLabelText('providerShare.memberTokenLimit.maxTokens');
+    fireEvent.change(input, { target: { value: '100' } });
+    expect(within(dialog).getByText('providerShare.memberTokenLimit.pausedOnSave')).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'settings.providers.custom.save' }));
+    await waitFor(() => expect(command).toHaveBeenCalledWith({
+      action: 'set-member-token-limit',
+      providerId: 'xd',
+      memberId: 'mem-1',
+      tokenLimit: { basis: 'member-input-output-30d', enabled: true, maxTokens: 100_000_000 },
+    }));
+    await waitFor(async () => {
+      const row = await findMemberRow();
+      expect(within(row).getByText('providerShare.memberTokenLimit.statusBlocked')).toBeTruthy();
+    });
+
+    fireEvent.click(within(await findMemberRow()).getByRole('button', { name: 'providerShare.memberTokenLimit.menuItem' }));
+    const reopened = await screen.findByRole('dialog');
+    const reopenedToggle = await within(reopened).findByRole('checkbox', { name: 'providerShare.memberTokenLimit.enable' }) as HTMLInputElement;
+    expect(reopenedToggle.checked).toBe(true);
+    expect((within(reopened).getByLabelText('providerShare.memberTokenLimit.maxTokens') as HTMLInputElement).value).toBe('100');
+    fireEvent.click(reopenedToggle);
+    fireEvent.click(within(reopened).getByRole('button', { name: 'settings.providers.custom.save' }));
+    await waitFor(() => expect(command).toHaveBeenCalledWith({
+      action: 'set-member-token-limit',
+      providerId: 'xd',
+      memberId: 'mem-1',
+      tokenLimit: null,
+    }));
+  });
+
   it.each([undefined, 'studio'])('sets and clears a member note through the managed computer (%s)', async (deviceId) => {
     const snapshot = owned();
     const staleSnapshot = owned();

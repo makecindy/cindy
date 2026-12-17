@@ -1945,6 +1945,22 @@ describe('AgentInputCoordinator Orca priority queue transactions', () => {
     expect(second.recovery).toMatchObject({ clientId: 'queued', workdirFailureId: expect.any(String) });
     expect(second.recovery).not.toEqual(first.recovery);
   });
+  it('does not suggest model retry or replay an unconfirmed session delivery on resume', async () => {
+    const h = createHarness(), sid = 'uncertain-model-delivery';
+    h.sendToAgent.mockRejectedValueOnce(turnDispatchUnconfirmedError('[MODEL_SELECTION_UNAVAILABLE] Unconfirmed'));
+    h.coordinator.enqueue(sid, makeItem('first', 'work', {
+      origin: { kind: 'session', senderSessionId: 'sender', displayText: 'work' },
+    }));
+    await flush();
+    expect(h.coordinator.getVisibleQueueBlock(sid)).toBeUndefined();
+    const result = await runSessionExecutionAction({ targetSessionId: sid, action: 'resume', beforeMutation: async () => {} },
+      { coordinator: h.coordinator, persist: async () => {}, compact: async () => {} });
+    await flush();
+    expect(result).toEqual({ ok: true, result: { queuePaused: false, executionPaused: false } });
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    expect(h.onDispatchedUserTurn).not.toHaveBeenCalled();
+  });
+
   it('identifies the unavailable session queue head on resume and retries the original IDs in order', async () => {
     const h = createHarness(), sid = 'unavailable-teammate';
     const deps = { coordinator: h.coordinator, persist: async () => {}, compact: async () => {} };
@@ -6786,6 +6802,32 @@ describe('AgentInputCoordinator send transaction', () => {
     expect(h.onUiRetry).toHaveBeenCalledWith(sid, expect.any(String), 'manual', undefined);
   });
 
+  it.each([
+    { progress: false, planMode: true },
+    { progress: false, planMode: false },
+    { progress: true, planMode: true },
+  ])('continues a Claude invalid-image failure without resending the original attachment: $progress / $planMode', async ({ progress, planMode }) => {
+    const h = createHarness();
+    const sid = 'retry-claude-invalid-image';
+    h.setHasAssistantProgressAfter(async () => progress);
+    const item = makeItem('first', 'FIRST_TEXT');
+    item.createOpts = { ...item.createOpts, planMode, permissionMode: 'bypassPermissions' };
+    item.files = [{ id: 'bad', name: 'bad.png', path: '/bad.png', ext: '.png', size: 77, category: 'image', mimeType: 'image/png' }];
+    h.coordinator.enqueue(sid, item);
+    await flush();
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'error', 'API Error: 400 The image data you provided does not represent a valid image.');
+    await flush();
+    await h.coordinator.retryLastError(sid);
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    expect(h.sendToAgent.mock.calls[1]?.[1]).toEqual({ type: 'user', content: CONTINUE_AFTER_ERROR_PROMPT });
+    expect(h.sendToAgent.mock.calls[1]?.[3]).toMatchObject({ userInitiatedRecovery: true });
+    expect(h.sendToAgent.mock.calls[1]?.[2]).toMatchObject({ planMode: progress ? false : planMode, permissionMode: 'bypassPermissions' });
+    expect(item.chatMessage.content).toBe('FIRST_TEXT');
+    expect(item.files).toEqual([{ id: 'bad', name: 'bad.png', path: '/bad.png', ext: '.png', size: 77, category: 'image', mimeType: 'image/png' }]);
+  });
+
   it('removes unsupported visible and context image blocks but preserves GIF and PDF files on retry', async () => {
     const h = createHarness();
     const sid = 'retry-unsupported-image-with-text';
@@ -8572,6 +8614,22 @@ describe('AgentInputCoordinator send transaction', () => {
     expect(h.onRejectedUserTurn).toHaveBeenCalledWith(revokedSid, expect.objectContaining({ clientId: 'revoked-1' }));
     expect(h.onUndispatchedInputFailure).not.toHaveBeenCalled();
     expect(h.coordinator.getQueueControlSnapshot(revokedSid).pendingQueue).toEqual([]);
+  });
+
+  it('keeps the plugin action reason available when reporting an undispatched startup failure', async () => {
+    const h = createHarness();
+    const sid = 'action-required-at-start';
+    const reasonAtFailure = vi.fn();
+    h.onUndispatchedInputFailure.mockImplementation(id => reasonAtFailure(h.coordinator.getProjection(id).errorReason));
+    h.sendToAgent.mockResolvedValueOnce({
+      kind: 'host-send', accepted: false, code: 'LAZY_CREATE_FAILED',
+      startupAdmission: 'no-automatic-replay', message: 'Check your usage limit',
+      actionRequired: { action: 'open-plugin-settings' },
+    });
+    h.coordinator.enqueue(sid, makeItem('plugin-start', 'Check workspace'));
+    await flush();
+    expect(reasonAtFailure).toHaveBeenCalledExactlyOnceWith('acp-action-required');
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
   });
 
   it('triggers onUndispatchedInputFailure across persisted startup failures and thrown send preparation errors', async () => {

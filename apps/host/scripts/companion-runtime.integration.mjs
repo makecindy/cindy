@@ -34,6 +34,8 @@ import { createHostCompanionEntry } from '../src/agent/companion-entry.ts';
 import { createHostCompanionAssembly, createHostCompanionUserInput, createHostSessionReader, holdHostCompanionProfile,
   subscribeHostCompanionAuth } from '../src/agent/companion-assembly.ts';
 import { createHostCompanionStart } from '../src/agent/companion-start.ts';
+import { createHostToolService } from '../src/agent/host-tools.ts';
+import { createHostConfirmations } from '../src/host-confirmations.ts';
 import { createHostMakerLifecycleHooks } from '../src/agent/runtime.ts';
 import { createHostStartOptions } from '../src/agent/start-options.ts';
 import { createHostModelContext } from '../src/agent/model-context.ts';
@@ -136,6 +138,7 @@ export async function exerciseHostCompanion(t, ready, harness = 'pi') {
   const accountPreferences = new Map();
   const accountPreferenceReads = [];
   const roomId = 'fixture-room', sent = [], settlements = [], failures = [], imported = new Map();
+  let roomHistory = [];
   const mirrorWrites = [];
   const automation = { id: 'fixture-daily', name: 'Fixture [daily](https://example.invalid)', cronExpr: '0 9 * * *',
     prompt: 'Document a fixture', preRunHook: { command: 'exit 2' },
@@ -258,7 +261,7 @@ export async function exerciseHostCompanion(t, ready, harness = 'pi') {
       return { id, authorId: id === 'invalid-source' ? 'different-human' : 'fixture-owner',
         content: [{ type: 'text', text: `Synthetic input ${id}` }] };
     }
-    if (route.startsWith(`/conversations/${roomId}/messages?`)) return [];
+    if (route.startsWith(`/conversations/${roomId}/messages?`) || route.startsWith(`/conversations/${roomId}/search?`)) return roomHistory;
     if (route.startsWith(`/conversations/${roomId}/executions/`) && method === 'POST') {
       if (body.action === 'complete') {
         const execution = executions.find(row => route.endsWith(`/${row.id}`));
@@ -551,6 +554,64 @@ export async function exerciseHostCompanion(t, ready, harness = 'pi') {
   assert.equal(projectEvents.length, 1, 'the installed project alias emits the same event used by remote sidebars');
   if (ready) return ready({ home, ownerId: owner, canonical, botId: actor.externalId, assembly, maker, input, client: db,
     moveHome: async target => { actor.homeDeviceId = target; entry.invalidate(); await runtime.refresh(); },
+  });
+  await t.test('the Node Host history tools read cloud-only companion messages with caller isolation', async () => {
+    const message = { id: 'cloud-only-message', seq: '1', authorId: actor.id,
+      createdAt: '2020-01-01T00:00:00Z', content: [{ type: 'text', text: 'room history fixture' }] };
+    roomHistory = [message];
+    const ownerCurrent = () => current && !isAppSessionBoundaryPending();
+    let guest = false;
+    const tools = createHostToolService({
+      profileDir: home, ownerId: owner, current: ownerCurrent,
+      owner: () => ({ dataOwnerId: owner, ownerGeneration: 1 }),
+      getSession: id => maker.getSession(id), getGhost: () => null,
+      confirmations: createHostConfirmations({ current: ownerCurrent }), t: key => key,
+      taskActions: { input: () => ({ key: 'fixture-input', ownerInput: !guest, boundary: 'input' }) },
+      companionHistory: {
+        getRuntime: botId => assembly.runtime()?.historyRuntime(botId) ?? null,
+        isCallerBlocked: () => guest,
+      },
+    });
+    const mcp = tools.providers.find(provider => provider.name === 'cindy_helper')
+      .toHostTools({ sessionId: canonical, agentKind: harness, workingDir: home });
+    const call = async (name, args) => JSON.parse((await mcp.call(name, args)).content[0].text);
+    try {
+      const search = { query: 'room history fixture', session_ids: [canonical], roles: [] };
+      const get = { session_ids: [canonical], roles: [] };
+      const matches = await call('search_chat_history', search);
+      assert.equal(matches.ok, true, JSON.stringify(matches));
+      assert.deepEqual(matches.hits, []);
+      assert.deepEqual(matches.cloud_hits.map(hit => [hit.messageId, hit.sessionId]), [[message.id, canonical]]);
+      const page = await call('get_chat_history', get);
+      assert.equal(page.ok, true, JSON.stringify(page));
+      assert.deepEqual(page.messages.map(row => row.id), [`cloud:${message.id}`]);
+
+      homeClock += 60_001;
+      assert.equal(runtime.canRun(actor.externalId), false);
+      const staleSearch = await call('search_chat_history', search);
+      assert.equal(staleSearch.cloud_incomplete, true);
+      assert.equal(staleSearch.cloud_hits, undefined);
+      const staleRead = await call('get_chat_history', get);
+      assert.equal(staleRead.cloud_incomplete, true);
+      assert.deepEqual(staleRead.messages, []);
+
+      guest = true;
+      const guestSearch = await call('search_chat_history', search);
+      assert.equal(guestSearch.cloud_hits, undefined);
+      assert.equal(guestSearch.cloud_incomplete, undefined);
+      const guestRead = await call('get_chat_history', get);
+      assert.deepEqual(guestRead.messages, []);
+      assert.equal(guestRead.cloud_incomplete, undefined);
+      guest = false;
+      await runtime.refresh();
+      const refreshedRead = await call('get_chat_history', get);
+      assert.deepEqual(refreshedRead.messages.map(row => row.id), [`cloud:${message.id}`]);
+      assert.equal(refreshedRead.cloud_incomplete, undefined);
+    } finally {
+      roomHistory = [];
+      await mcp.close();
+      await tools.close();
+    }
   });
   const mirrored = text => [...imported.values()].filter(row => row.content?.[0]?.text === text).length;
   const persistWithoutPush = (clientId, text) => persistMessage(canonical, {

@@ -4,6 +4,7 @@ import type {
   AgentEvent,
   Maker,
   Session,
+  SessionMeta,
   SessionSendResult,
 } from '@cindy/maker-core';
 import type {
@@ -52,6 +53,7 @@ vi.mock('../runners/_shared', () => ({
 }));
 
 import { MakerScheduleRunner } from '../runner.desktop';
+import { createScheduledSessionBootstrap } from '../../maker-ipc/scheduledSessionBootstrap';
 
 type SessionSendOptions = Parameters<Session['send']>[1];
 type SendImpl = (
@@ -128,6 +130,7 @@ function createFireContext(): FireContext {
 function createRunnerHarness(
   session: Session,
   opts: {
+    bootstrapSession?: ConstructorParameters<typeof MakerScheduleRunner>[0]['bootstrapSession'];
     projectForNewTask?: ConstructorParameters<typeof MakerScheduleRunner>[0]['projectForNewTask'];
     resolveDefaultModelRoute?: ConstructorParameters<
       typeof MakerScheduleRunner
@@ -151,6 +154,8 @@ function createRunnerHarness(
     notifier,
     logger,
     resolveDefaultModelRoute: opts.resolveDefaultModelRoute,
+    bootstrapSession: opts.bootstrapSession,
+    resolveModelSelection: async selection => selection,
     projectForNewTask: opts.projectForNewTask,
   });
   const schedulerUpdate = vi.fn(async (_id: string, update: (current: Schedule) => Promise<Partial<Schedule>>) =>
@@ -161,7 +166,7 @@ function createRunnerHarness(
     isRunSilenced: () => false,
     isRunAbandoned: () => false,
   } as unknown as Scheduler);
-  return { runner, createSession, schedulerUpdate };
+  return { runner, createSession, schedulerUpdate, maker };
 }
 
 async function fireToCompletion(
@@ -229,6 +234,39 @@ describe('MakerScheduleRunner workingDir fallback(未指定目录回退 dialogue
     expect(lookup).toHaveBeenCalledWith(projectDir ?? workingDir);
     expect(mocks.ensureDialogueWorkspaceDir).not.toHaveBeenCalled();
     expect(createSession).toHaveBeenCalledWith(expect.objectContaining({ workingDir, projectDir, workspaceKind }));
+  });
+
+  it.each([
+    ['user', 'project', true],
+    ['user', 'dialogue', false],
+    ['project', 'project', false],
+  ] as const)('attests only a new user project before remote launch (%s, %s)', async (source, workspaceKind, expected) => {
+    const h = createSessionHarness();
+    const workingDir = '/projects/cindy';
+    const projectDir = workspaceKind === 'project' ? workingDir : null;
+    const checks: boolean[] = [];
+    const { runner, maker } = createRunnerHarness(h.session, {
+      projectForNewTask: async () => ({ projectDir, workspaceKind }),
+      bootstrapSession: createScheduledSessionBootstrap(async opts => {
+        expect(opts.agentDeviceId).toBe('other-computer');
+        expect(opts.makerMemoryEnabled).toBeUndefined();
+        checks.push(await opts.isNewMakerTask?.() === true);
+        if (opts.isNewMakerTask) {
+          expect(maker.getSessionMeta).toHaveBeenCalledWith(opts.id);
+          vi.mocked(maker.getSessionMeta).mockRejectedValueOnce(new Error('read failed'));
+          checks.push(await opts.isNewMakerTask());
+          vi.mocked(maker.getSessionMeta).mockResolvedValueOnce({ id: opts.id } as SessionMeta);
+          checks.push(await opts.isNewMakerTask());
+        }
+        return { session: h.session };
+      }),
+    });
+    await fireToCompletion(runner, baseSchedule({
+      source, workingDir, workspaceKind, agentKind: 'claude-code', agentDeviceId: 'other-computer',
+    }), h);
+
+    expect(checks).toEqual(expected ? [true, false, false] : [false]);
+    expect(h.session.send).toHaveBeenCalledTimes(1);
   });
 
   it('creates unattended Pi schedules with a connected model/provider pair and non-blocking permission mode', async () => {

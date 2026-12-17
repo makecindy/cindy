@@ -11,6 +11,7 @@ import { Scheduler } from '@cindy/maker-scheduler';
 
 vi.mock('../../logger', () => ({
   createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
+  maskPath: (value: string) => value,
 }));
 
 const liveRefsMock = vi.hoisted(() => ({
@@ -40,7 +41,7 @@ vi.mock('../../worktree/restoreRecovery', async () => {
     restoreRecordedWorktreeOutcome,
     restoreRecordedWorktree: async (sessionId: string, worktreePath: string) => {
       const result = await restoreRecordedWorktreeOutcome(sessionId, worktreePath);
-      return result === 'references-unverified' ? false : result;
+      return typeof result === 'string' ? false : result;
     },
   };
 });
@@ -283,6 +284,7 @@ const TEST_SCHEMA_DDL = [
       active_turn_started_at INTEGER,
       active_turn_pid INTEGER,
       last_turn_ended_at INTEGER,
+      last_turn_inbox_policy TEXT,
       list_preview TEXT,
       list_preview_role TEXT,
       list_message_count INTEGER,
@@ -758,7 +760,7 @@ describe('createHibernateTaskWorktreeService', () => {
       worktreePath: target.worktreePath,
       hasSnapshot: true,
       autoRestoreFailed: true,
-      autoRestoreFailureReason: 'git-error',
+      autoRestoreFailureReason: 'state-changed',
     });
 
     await fs.rm(target.worktreePath, { force: true });

@@ -16,6 +16,7 @@ import { createHostPluginContribRuntime, type HostPluginContribPorts } from './p
 import { createHelpAskRuntime } from './helpAskRuntime.js';
 import { createUserIssuesRuntime } from './userIssuesRuntime.js';
 import { createSshPendingRuntime } from './sshPendingRuntime.js';
+import { createSshDirectoryLeaseCore, SSH_DRAFT_GIT_CHANNEL } from './sshDirectoryLeaseCore.js';
 import { createProjectOperationRuntime, type ProjectOperationPorts } from './projectOperationRuntime.js';
 import { dataOwnerStorageKey } from '../../../../desktop/src/main/dataOwnerPath.js';
 import { createOwnerScopedImSecretStore } from '../../../../desktop/src/main/im/ownerScopedSecretStore.js';
@@ -52,6 +53,7 @@ import { cloudSettingsSessionChannels } from '../presweep/cloudSettingsSessionOw
 import { createPluginCredentialRuntime } from './pluginCredentialRuntime.js';
 import { createIconRuntime, type IconRuntimePorts } from './iconRuntime.js';
 import { createHostMarketServiceOwner } from '../../plugins/marketServiceOwner.js';
+import { createMarketShareRuntimeCore, isMarketShareChannel } from './marketShareRuntimeCore.js';
 import { createWallpaperRuntime, type WallpaperRuntimePorts } from './wallpaperRuntime.js';
 import { createModelExecutionRuntime, type ExecutionOwnerPorts } from './modelExecutionRuntime.js';
 import { createBotCommitRuntime } from './botCommitRuntime.js';
@@ -186,6 +188,7 @@ export interface BatchOnePorts {
   realm(): string;
   account?: AccountInputs;
   cloud?: Omit<NonNullable<CloudSshRuntimePorts['cloud']>, 'lifetime'>;
+  sshAccess?: import('./sshAccessCore.js').CaptureLocalSshAccess;
   ssh?(request: Request): CloudSshRuntimePorts['ssh'];
   plugin?: Parameters<typeof createPluginCredentialRuntime>[0]['runtime'];
   icons?: Pick<IconRuntimePorts, 'guardedFetch' | 'partition'>;
@@ -397,6 +400,7 @@ function accountOwner(input: AccountInputs, ports: OwnerPorts, requests: Request
     return result;
   }
   return {
+    registerShare: runtime.registerShare,
     invoke(channel: Parameters<typeof runtime.invoke>[0], args: readonly unknown[], req: Request) {
       if (channel === 'auth:account-deletion:request-challenge' || channel === confirmDeletion) {
         const grant = requests.get(req) ?? retired();
@@ -423,8 +427,8 @@ function accountOwner(input: AccountInputs, ports: OwnerPorts, requests: Request
 function batchOne(input: BatchOnePorts & Pick<NativeSources, 'iconBinding'>, ports: OwnerPorts, lease: Lease, requests: Requests, signedOut: Receipts,
   roles: WeakMap<DocumentRegistration, WindowBinding>, verify: Check, lifetime: AbortSignal) {
   const profile = ports.profileDir;
-  const release: Check[] = [];
-  function once<T>(create: () => T, close?: (value: T) => void) {
+  const release: Array<() => unknown> = [];
+  function once<T>(create: () => T, close?: (value: T) => unknown) {
     let original: T | undefined;
     return () => {
       verify();
@@ -481,6 +485,26 @@ function batchOne(input: BatchOnePorts & Pick<NativeSources, 'iconBinding'>, por
       get sessionControlAdmission() { return source.sessionControlAdmission; },
     });
   });
+  const marketShare = once(() => {
+    const source = input.market!;
+    return createMarketShareRuntimeCore({
+      profileDir: profile,
+      market: {
+        ...source,
+        get plugins() { verify(); return source.plugins; },
+        get account() { return source.account; },
+        get accountUser() { return source.accountUser; },
+        get currentSessionToken() { return source.currentSessionToken; },
+        get admission() { return source.admission; },
+        get sessionControlAdmission() { return source.sessionControlAdmission; },
+      },
+      account: input.account ? () => account() : undefined,
+      admission,
+      profileHoldGeneration: ports.profileHoldGeneration,
+      assertWritable: ports.assertWritable,
+      scope: ctx => requests.get(ctx) ?? null,
+    });
+  }, x => x.close());
   const controls = new WeakMap<DocumentRegistration, ReturnType<typeof createSessionWriteRuntime>>();
   function forWindow(registration: DocumentRegistration) {
     let factory = controls.get(registration);
@@ -509,6 +533,7 @@ function batchOne(input: BatchOnePorts & Pick<NativeSources, 'iconBinding'>, por
       if (name === 'plugin-market:cached-server-icon' && (input.icons?.partition || input.iconBinding))
         return value => (input.iconBinding ?? icons()).bind({ assertCurrent: grant.assertCurrent, registerReplyCheck: req.registerReplyCheck }, lease)[name](args(value)[0]);
       if (input.market && name === 'plugin-market:local-icons') return value => market().localIcons(req, args(value)[0]);
+      if (input.market && isMarketShareChannel(name)) return value => marketShare().invoke(name, req, args(value));
       if (input.market && name.startsWith('plugin-market:') && Object.hasOwn(market(), name)) {
         const handler = market()[name as keyof ReturnType<typeof market>];
         return value => Reflect.apply(handler, undefined, [req, ...args(value)]);
@@ -520,6 +545,8 @@ function batchOne(input: BatchOnePorts & Pick<NativeSources, 'iconBinding'>, por
       return reuse()(req, id, payload);
     };
     if (area === 'cloudSsh') {
+      if (name === 'ssh-access:request')
+        return input.sshAccess?.(req, grant, { admission, holdGeneration: ports.profileHoldGeneration }) ?? null;
       const setting = cloudSettingsSessionChannels.find(key => key === name);
       if (setting && input.cloud) return value => cloud().handlers[setting](args(value), req);
       const action = sshCommands.find(key => key === name);
@@ -594,7 +621,10 @@ function batchOne(input: BatchOnePorts & Pick<NativeSources, 'iconBinding'>, por
     }
     return null;
   }
-  return Object.assign(bind, { close() { for (const close of release.reverse()) close(); } });
+  return Object.assign(bind, { async close() {
+    const results = await Promise.allSettled(release.reverse().map(fn => Promise.resolve().then(fn)));
+    for (const result of results) if (result.status === 'rejected') throw result.reason;
+  } });
 }
 
 type Params<F extends (...args: never[]) => unknown> = Parameters<F>[0];
@@ -1025,6 +1055,10 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
   const identity = { admission, holdGeneration };
   const help = createHelpAskRuntime({ ...identity, ...input.help });
   const dismiss = createSshPendingRuntime(input.ssh);
+  const sshDirectoryLease = createSshDirectoryLeaseCore({
+    ...identity,
+    pool: () => input.ssh.remoteSsh.getSshRuntime()?.pool ?? null,
+  });
   let issues: ReturnType<typeof createUserIssuesRuntime> | undefined;
   let imports: ReturnType<typeof createHostSessionImportRuntime> | undefined;
   let project: ReturnType<typeof createProjectOperationRuntime> | undefined;
@@ -1210,8 +1244,12 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
       if (name === 'maker:issues:list-mine') return value =>
         ((issues ??= createUserIssuesRuntime({ ...identity, ...input.issues }))(name, req, grant) ?? retired())(value);
     }
-    if (area === 'cloudSsh' && name === 'maker:remote-ssh:cc-mgr-dismiss-pending-upgrade')
-      return value => (dismiss(name, req, grant) ?? retired())(value);
+    if (area === 'cloudSsh') {
+      if (name === 'maker:remote-ssh:cc-mgr-dismiss-pending-upgrade')
+        return value => (dismiss(name, req, grant) ?? retired())(value);
+      if (name === SSH_DRAFT_GIT_CHANNEL)
+        return value => (sshDirectoryLease.bindDraftGit(name, req, grant) ?? retired())(value);
+    }
     if (area === 'records') {
       const job = z.object({ requestId: z.string().optional() }).nullish();
       switch (name) {
@@ -1247,7 +1285,10 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
       };
       function workspace(bot?: { id: unknown }) {
         const service = access();
-        const { getMaker, queueBusy, taskWriteAdmission, captureHome } = input.dbMaintenance ?? retired();
+        const {
+          getMaker, queueBusy, taskWriteAdmission, captureHome,
+          recycleCredentials, recycleMaintenance, publishWorktreeChanged,
+        } = input.dbMaintenance ?? retired();
         const home = bot && captureHome(bot.id, ctx);
         const deliver = () => { grant.assertCurrent(); service.deliver(); home?.deliver(); };
         const writer = {
@@ -1257,9 +1298,12 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
         return createDbWorkspaceMaintenancePorts({
           profileDir: profile, lease: () => writer, documentRole, taskWriteAdmission, getMaker, queueBusy,
           homes: () => home?.homes ?? null,
+          recycleCredentials, recycleMaintenance, publishWorktreeChanged,
         });
       }
       switch (name) {
+        case 'worktree-recycle:list': return () => workspace().recycleList(ctx);
+        case 'worktree-recycle:control': return raw => workspace().recycleControl(ctx, raw);
         case 'worktree:cleanup-idle': return raw => workspace().cleanupIdle(ctx, raw);
         case 'local-db:maintenance:last-result': return () => workspace().lastResult(ctx);
         case 'local-db:bots:workspace-migration:status': return id => workspace({ id }).status(ctx, id);
@@ -1267,6 +1311,7 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
         case 'worktree:get-auto-cleanup-policy': return async () => call().getPolicy();
         case 'worktree:set-auto-cleanup-policy': return raw => call().setPolicy(raw);
         case 'maker:memory:tidy-status': return () => call().tidyStatus();
+        case 'maker:memory:tidy-run': return () => call().tidyRun();
         case 'maker:memory:tidy-set-cadence': return raw => call().tidyCadence(raw);
         case 'maker:turn-change-set:apply': return raw => {
           call();
@@ -1559,7 +1604,7 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
     return { capture, registerOwnerPorts, async close() {
       life.abort();
       await closeWave4OwnerSlots({ binding, review, im, second, third }, calls, async () => {
-        try { batch?.close(); } finally { (await receipts?.catch(() => undefined))?.close(); }
+        try { await batch?.close(); } finally { (await receipts?.catch(() => undefined))?.close(); }
       });
     } };
   }

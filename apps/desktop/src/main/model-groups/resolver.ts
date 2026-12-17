@@ -316,19 +316,21 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
     return true;
   }
 
-  function remoteReads(route: ModelGroupRoute) {
-    const builtinIds = [...new Set(route.candidates.flatMap((candidate) =>
-      (candidate.agentDeviceId && !candidate.off && candidate.agentKind !== 'acp' ? [candidate.agentDeviceId] : [])))];
-    const pluginIds = [...new Set(route.candidates.flatMap((candidate) =>
-      (candidate.agentDeviceId && !candidate.off && candidate.agentKind === 'acp' ? [candidate.agentDeviceId] : [])))];
+  function remoteReads(route: ModelGroupRoute, continuingSourceKey?: string) {
+    const candidates = route.candidates.filter(candidate =>
+      !candidate.off || modelGroupCandidateKey(candidate) === continuingSourceKey);
+    const builtinIds = [...new Set(candidates.flatMap((candidate) =>
+      (candidate.agentDeviceId && candidate.agentKind !== 'acp' ? [candidate.agentDeviceId] : [])))];
+    const pluginIds = [...new Set(candidates.flatMap((candidate) =>
+      (candidate.agentDeviceId && candidate.agentKind === 'acp' ? [candidate.agentDeviceId] : [])))];
     if (builtinIds.length === 0 && pluginIds.length === 0) return null;
     const wait = deps.remoteWaitMs ?? MODEL_GROUP_REMOTE_WAIT_MS;
     const read = <T>(start: (() => Promise<T>) | null): Promise<T | null> =>
       (start ? within(Promise.resolve().then(start), wait).catch(() => null) : Promise.resolve(null));
     const { locations, remoteViews, remotePluginEngines } = deps;
     const harness = new Map<string, Promise<boolean>>();
-    for (const candidate of route.candidates) {
-      if (!candidate.agentDeviceId || candidate.off || candidate.agentKind === 'acp') continue;
+    for (const candidate of candidates) {
+      if (!candidate.agentDeviceId || candidate.agentKind === 'acp') continue;
       const agent = builtinAgentOf(candidate.agentKind);
       const key = remoteHarnessKey(candidate.agentDeviceId, agent);
       const agentDeviceId = candidate.agentDeviceId;
@@ -363,7 +365,7 @@ export function createModelGroupResolver(deps: ModelGroupResolverDeps) {
   ) {
     const now = deps.now();
     const agents = deps.agents();
-    const remote = remoteReads(route);
+    const remote = remoteReads(route, continuingSourceKey);
     const hasRemote = remote !== null;
     const hasSshCodex = Boolean(
       sshHostId && deps.sshCodexViews && route.candidates.some(

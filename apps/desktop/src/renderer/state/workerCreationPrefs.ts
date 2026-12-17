@@ -37,6 +37,7 @@ export interface WorkerModelSelection extends WorkerAgentPrefs {
   agent: WorkerAgentKind;
   agentDeviceId: string | null;
   modelGroup?: string;
+  routeTaskEffort?: string | null;
 }
 
 export interface WorkerPluginEngineSelection {
@@ -46,11 +47,13 @@ export interface WorkerPluginEngineSelection {
   effort?: string;
   agentDeviceId: string | null;
   modelGroup?: string;
+  routeTaskEffort?: string | null;
 }
 
 export interface WorkerModelGroupSelection {
   kind: 'model-group';
   modelGroup: string;
+  routeTaskEffort?: string | null;
 }
 
 export type WorkerSavedModelRoute =
@@ -348,10 +351,11 @@ function localModelScope(ownerId: string | null): string {
 
 function toRemoteRouteFields(
   route: WorkerSavedModelRoute | undefined,
-): Pick<OrcaWorkerRoles['roles'][number], 'model' | 'pluginEngine' | 'modelGroup'> {
+): Pick<OrcaWorkerRoles['roles'][number], 'model' | 'pluginEngine' | 'modelGroup' | 'routeTaskEffort'> {
   if (!route) return {};
   if (isWorkerPluginEngineSelection(route)) {
     const pluginEngine: OrcaWorkerRolePluginEngine = {
+      ...storedRouteTaskEffort(route),
       providerId: route.providerId,
       model: route.model,
       agentDeviceId: route.agentDeviceId,
@@ -361,7 +365,7 @@ function toRemoteRouteFields(
     return { pluginEngine };
   }
   if (isWorkerModelGroupSelection(route)) {
-    return { modelGroup: route.modelGroup };
+    return { modelGroup: route.modelGroup, ...storedRouteTaskEffort(route) };
   }
   return { model: route };
 }
@@ -370,6 +374,7 @@ function fromRemoteRouteFields(fields: {
   model?: OrcaWorkerRoles['roles'][number]['model'];
   pluginEngine?: OrcaWorkerRolePluginEngine;
   modelGroup?: string;
+  routeTaskEffort?: string | null;
 }): WorkerSavedModelRoute | undefined {
   if (fields.pluginEngine) {
     return {
@@ -379,10 +384,11 @@ function fromRemoteRouteFields(fields: {
       agentDeviceId: fields.pluginEngine.agentDeviceId,
       ...(fields.pluginEngine.effort ? { effort: fields.pluginEngine.effort } : {}),
       ...(fields.pluginEngine.modelGroup ? { modelGroup: fields.pluginEngine.modelGroup } : {}),
+      ...storedRouteTaskEffort(fields.pluginEngine),
     };
   }
   if (fields.model) return fields.model;
-  if (fields.modelGroup) return { kind: 'model-group', modelGroup: fields.modelGroup };
+  if (fields.modelGroup) return { kind: 'model-group', modelGroup: fields.modelGroup, ...storedRouteTaskEffort(fields) };
   return undefined;
 }
 
@@ -466,6 +472,7 @@ export function applyWorkerRolesMutation(
     model: choice.route ?? undefined,
     pluginEngine: choice.pluginEngine ?? undefined,
     modelGroup: choice.modelGroup ?? undefined,
+    routeTaskEffort: choice.routeTaskEffort,
   });
   let modelSelectionByHost = remembered.modelSelectionByHost;
   if (nextRoute) {
@@ -671,6 +678,12 @@ function readRolesByOwner(value: unknown): { rolesByOwner?: Record<string, Worke
   return Object.keys(rolesByOwner).length > 0 ? { rolesByOwner } : {};
 }
 
+function storedRouteTaskEffort(raw: { modelGroup?: unknown; routeTaskEffort?: unknown }): { routeTaskEffort?: string | null } {
+  const effort = raw.routeTaskEffort;
+  return raw.modelGroup && (effort === null || typeof effort === 'string' && effort.length <= 32)
+    ? { routeTaskEffort: effort } : {};
+}
+
 function readModelSelections(value: unknown): Record<string, WorkerSavedModelRoute> {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
   return Object.fromEntries(Object.entries(value).flatMap<[string, WorkerSavedModelRoute]>(([host, selection]) => {
@@ -678,7 +691,7 @@ function readModelSelections(value: unknown): Record<string, WorkerSavedModelRou
     const raw = selection as Record<string, unknown>;
     if (raw.kind === 'model-group') {
       if (typeof raw.modelGroup !== 'string' || !raw.modelGroup.trim()) return [];
-      return [[host, { kind: 'model-group' as const, modelGroup: raw.modelGroup.trim() }]];
+      return [[host, { kind: 'model-group' as const, modelGroup: raw.modelGroup.trim(), ...storedRouteTaskEffort(raw) }]];
     }
     if (raw.agent === 'acp') {
       if (
@@ -697,6 +710,7 @@ function readModelSelections(value: unknown): Record<string, WorkerSavedModelRou
         agentDeviceId: raw.agentDeviceId,
         ...(effort ? { effort } : {}),
         ...(modelGroup ? { modelGroup } : {}),
+        ...storedRouteTaskEffort(raw),
       }]];
     }
     const item = selection as Partial<WorkerModelSelection>;
@@ -717,6 +731,7 @@ function readModelSelections(value: unknown): Record<string, WorkerSavedModelRou
       fast: (item.fast === 'ultrafast' ? 'ultrafast' : item.fast === true),
       providerId: item.providerId,
       ...(modelGroup ? { modelGroup } : {}),
+      ...storedRouteTaskEffort(raw),
     }]];
   }));
 }

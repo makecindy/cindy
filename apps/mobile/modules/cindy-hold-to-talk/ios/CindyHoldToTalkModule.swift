@@ -84,10 +84,7 @@ public final class CindyHoldToTalkModule: Module {
           strings: strings,
           palette: palette
         ) { [weak self] action in
-          self?.sendEvent("onOverlayAction", [
-            "sessionId": sessionId,
-            "kind": action.rawValue,
-          ])
+          self?.sendEvent("onOverlayAction", action.payload(sessionId: sessionId))
         }
         if started {
           UIImpactFeedbackGenerator(style: .medium).impactOccurred()
@@ -272,18 +269,20 @@ final class CindyHoldToTalkTarget: ExpoView {
     if externalEngine {
       guard #available(iOS 18.0, *) else { return false }
       let limit = limitSeconds > 0 ? limitSeconds : HoldToTalkLimit.configured
+      let sessionId = UUID().uuidString
       let started = HoldToTalkDriver.shared.beginExternal(
         owner: self,
         window: window,
         tapMode: tapMode,
         limit: limit,
         strings: strings,
-        palette: palette
+        palette: palette,
+        sessionId: sessionId
       ) { [weak self] action in
-        self?.onExternalAction(action.payload)
+        self?.onExternalAction(action.payload(sessionId: sessionId))
       }
       if started {
-        onHoldStart(["tapMode": tapMode])
+        onHoldStart(["tapMode": tapMode, "sessionId": sessionId])
       }
       return started
     }

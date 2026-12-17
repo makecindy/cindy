@@ -382,6 +382,16 @@ describe('official Codex profiles', () => {
       .rejects.toThrow('codex_provider_managed_auth');
   });
 
+  it('distinguishes an unavailable component from an unconfirmed ChatGPT login', async () => {
+    const login = () => loginNativeAccount('openai', '/fixture/second', new AbortController().signal);
+    h.binary = null;
+    await expect(login()).rejects.toThrow('Codex CLI unavailable');
+    expect(h.spawn).not.toHaveBeenCalled();
+    h.binary = '/fixture/codex';
+    h.accountResult = { account: null, requiresOpenaiAuth: true };
+    await expect(login()).rejects.toThrow('not_a_subscription');
+  });
+
   it('expires a selected-profile dispatch proof when that profile is replaced or removed', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'cindy-subscription-proof-'));
     const authPath = path.join(dir, 'auth.json');

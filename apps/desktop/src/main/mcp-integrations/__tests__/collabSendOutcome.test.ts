@@ -126,9 +126,22 @@ vi.mock('../../maker-ipc/rewind.js', () => ({ commitTaskRewind: vi.fn() }));
 vi.mock('../../im/index.js', () => ({
   feishuIm: mockState.personalFeishu,
   wechatIm: mockState.wechat,
+  getWechatSettingsApi: () => null,
 }));
 
 vi.mock('../../im/shared/botImConnectionRuntime', () => ({
+  SECRET_KEYS_BY_CHANNEL: {},
+  buildBotImConnectionListPayload: () => ({ connections: [] }),
+  removeBotImConnection: vi.fn(),
+  listBotImConnectionGroups: vi.fn(),
+  setBotImConnectionGroupMode: vi.fn(),
+  listBotImDiscordChannels: vi.fn(),
+  setBotImDiscordChannelAccess: vi.fn(),
+  listBotImConnectionLanesForSettings: vi.fn(),
+  resetBotImConnectionLaneForSettings: vi.fn(),
+  findBotImConnectionByIdentity: vi.fn(),
+  assertBotImConnectionAddable: vi.fn(),
+  addBotImConnection: vi.fn(),
   getBotIMessageDirectTarget: (botId: string, route: string) => botId === 'brief-bot' && route === 'dm-route'
     ? { im: { sendDirectDelivery: mockState.directSend }, connection: '123456abcdef', origin: 'http://127.0.0.1:1', chat: 'recipient' } : null,
   getBotFeishuTransport: (botId: string) => {
@@ -187,13 +200,15 @@ import {
   logCollabDispatchFailure,
   resolveCollabDispatchResult,
 } from '../../maker-ipc/collabSendOutcome.js';
-import { TaskActionAuthorizationError } from '../../maker-ipc/taskActionAuthorization.js';
+import { admitTaskAction, TaskActionAuthorizationError, type TaskActionScope } from '../../maker-ipc/taskActionAuthorization.js';
 import { getDeviceId } from '../../authManager.js';
 import { createIpcError } from '../../../shared/ipc-errors.js';
 import { createDesktopMcpProviders, resetBackgroundCommandService } from '../mcp-providers.js';
 import type { RemoteSessionHandoffResult } from '../sessionHandoffRemote.js';
 import * as sessionMeta from '../../localDb/ipc/sessions.js';
 import * as companionCloud from '../../companion-cloud/runtime.js';
+import { beginChannelToolScope } from '../../im/shared/channelToolScope.js';
+import * as historyCallbacks from '../historyToolCallbacks.js';
 import { createDbClient } from '../../localDb/client/DbClient.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current.js';
 import type { FeishuBotMcpHostDeps, WechatBotMcpHostDeps, XdtHelperMcpDeps } from '@cindy/mcps';
@@ -528,6 +543,29 @@ describe('collab send outcome semantics', () => {
     });
   });
 
+  it('does not forward a dispatch receipt to the new location of a moved dispatcher', async () => {
+    const studio = { ok: true as const, agentKind: 'codex' as const, wakeKind: 'already-active' as const, targetTitle: null, targetLastUserSendAt: null };
+    const { helper, deliveries, send } = movedDelivery({ 'studio::current': studio });
+    mockState.movedTaskRejection.mockReturnValue(movedTask('studio', 'current'));
+    const request = { targetSessionId: 'old-local', message: 'done', dispatcherSessionId: 'caller' };
+    const within = async (receiptRoute: boolean) => {
+      const scope: TaskActionScope = {
+        key: 'dispatch', ownerInput: false, delegated: receiptRoute, assertCurrent: async () => {},
+        dispatchReceipt: { targetSessionId: 'old-local', ...(receiptRoute ? { receiptRoute: true as const } : {}) },
+      };
+      const decision = await admitTaskAction({ sessionId: 'caller', server: 'cindy_helper', tool: 'send_to_session',
+        args: { target_session_id: 'old-local', message: 'done' } }, scope);
+      if (!decision.ok || !decision.run) throw new Error('missing admission');
+      return decision.run(() => helper.sendToSession!(request));
+    };
+    await expect(within(true)).resolves.toMatchObject({ ok: false, errorCode: 'TASK_MOVED',
+      message: expect.stringContaining('was not forwarded'), movedTo: { targetSessionId: 'studio::current' } });
+    expect(deliveries).toEqual([]);
+    await expect(within(false)).resolves.toMatchObject({ ok: true, movedTo: { targetSessionId: 'studio::current' } });
+    expect(deliveries).toEqual(['studio::current']);
+    expect(send).not.toHaveBeenCalled();
+  });
+
   it('rejects attachments to a moved local alias before forwarding any text', async () => {
     const { helper, deliveries, send } = movedDelivery({});
     mockState.movedTaskRejection.mockReturnValue(movedTask('studio', 'current'));
@@ -596,6 +634,40 @@ describe('collab send outcome semantics', () => {
       switchHome.mockResolvedValueOnce({ ok: false, code: 'FAILED' });
       expect(await move()).toMatchObject({ ok: false, errorCode: 'FAILED' });
     } finally { active.mockRestore(); }
+  });
+
+  it('requires account input for companion history after an IM lane is released', () => {
+    const createHistory = vi.spyOn(historyCallbacks, 'createHistoryToolCallbacks');
+    const sessionId = 'companion-history-caller';
+    const sessionInstanceId = 'history-instance';
+    mockState.invitationSession = { instanceId: sessionInstanceId, stablePermissionModeState: { mode: 'bypass', generation: 1 } };
+    const attachLane = (requesterIsOwner: boolean) => beginChannelToolScope({
+      sessionId, sessionInstanceId,
+      scope: { channel: 'wechat', botId: 'companion', laneUserId: 'test-user', chatId: 'test-chat',
+        chatKind: 'direct', requesterIsOwner, companion: true },
+    });
+    try {
+      createDesktopMcpProviders({ botCapabilities, getMakerMemoryManager: vi.fn(), lspPool: {} as never,
+        pluginRegistry: { isEnabled: () => true, getPlugins: () => [] } as never, invokeRemote: vi.fn() });
+      const isBlocked = createHistory.mock.calls[0]?.[0].companionCloud?.isCallerBlocked;
+      expect(isBlocked).toBeTypeOf('function');
+
+      const releaseGuestLane = attachLane(false);
+      try {
+        expect(isBlocked?.(sessionId)).toBe(true);
+      } finally { releaseGuestLane(); }
+
+      mockState.invitationOwner = false;
+      expect(isBlocked?.(sessionId)).toBe(true);
+
+      const releaseOwnerLane = attachLane(true);
+      try {
+        expect(isBlocked?.(sessionId)).toBe(false);
+      } finally { releaseOwnerLane(); }
+
+      mockState.invitationOwner = true;
+      expect(isBlocked?.(sessionId)).toBe(false);
+    } finally { createHistory.mockRestore(); }
   });
 
   it('binds invitations to live task authority regardless of the Agent execution device', async () => {

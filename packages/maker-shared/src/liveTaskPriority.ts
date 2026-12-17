@@ -35,6 +35,13 @@ export interface TaskInboxState {
   lastActivityAt?: string | null;
   inboxHandledAt?: string | null;
   imInboxBound?: boolean;
+  lastTurnInboxPolicy?: TurnInboxPolicy | null;
+}
+
+export type TurnInboxPolicy = 'silent' | 'notify';
+
+export function parseTurnInboxPolicy(value: unknown): TurnInboxPolicy | null {
+  return value === 'silent' || value === 'notify' ? value : null;
 }
 
 export function taskInboxHandled(task: TaskInboxState): boolean {
@@ -68,7 +75,7 @@ export function taskInboxSection(
     quietRun?: boolean;
     teammate?: boolean;
     projectMuted?: boolean;
-    turnInboxPolicy?: 'silent' | 'notify';
+    turnInboxPolicy?: TurnInboxPolicy;
   },
   nowMs: number,
 ): TaskInboxSection | null {
@@ -76,8 +83,9 @@ export function taskInboxSection(
   if (taskSnoozeUntil(task) > nowMs) return 'snoozed';
   if (signals.waiting) return 'inbox';
   if (signals.running) return 'working';
-  if (signals.teammate || signals.turnInboxPolicy === 'silent' ||
-      (signals.projectMuted && signals.turnInboxPolicy !== 'notify')) return null;
+  const turnInboxPolicy = signals.turnInboxPolicy ?? parseTurnInboxPolicy(task.lastTurnInboxPolicy);
+  if (signals.teammate || turnInboxPolicy === 'silent' ||
+      (signals.projectMuted && turnInboxPolicy !== 'notify')) return null;
   if (signals.unread) return 'inbox';
   if (isHandledImTask(task)) return 'archived';
   if (signals.quietRun) return 'working';

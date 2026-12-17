@@ -42,6 +42,22 @@
       "extends": "store-global-base",
       "channel": "production-global"
     },
+    "testflight-watch": {
+      "extends": "testflight",
+      "env": { "CINDY_MOBILE_WATCH": "1" }
+    },
+    "testflight-global-watch": {
+      "extends": "testflight-global",
+      "env": { "CINDY_MOBILE_WATCH": "1" }
+    },
+    "production-watch": {
+      "extends": "production",
+      "env": { "CINDY_MOBILE_WATCH": "1" }
+    },
+    "production-global-watch": {
+      "extends": "production-global",
+      "env": { "CINDY_MOBILE_WATCH": "1" }
+    },
     "adhoc": {
       "distribution": "internal",
       "channel": "staging",

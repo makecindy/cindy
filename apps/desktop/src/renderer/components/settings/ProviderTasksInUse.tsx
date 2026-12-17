@@ -163,7 +163,7 @@ export function ProviderTaskListRow({ row, fallback, statusText, planned = false
     const nextTarget = [...new Set([nextModelName, nextSourceName, nextEngineName].filter(Boolean))].join(' · ');
     const nextTurnText = nextTarget ? t(planned ? 'modelGroups.alignment.plannedTarget' : `${key}.nextTurnTarget`, { target: nextTarget }) : undefined;
     return <ProviderTaskRowFrame sessionId={id} readIntent={shown && !!session && !session.remoteHostId}>
-      <div className="flex min-h-14 items-center gap-2">
+      <div className="provider-task-row-main flex min-h-14 items-center gap-2">
         <button type="button" data-settings-search-action="Opens this task; changes no setting" onClick={open} className="flex min-w-0 flex-1 self-stretch items-center gap-2.5 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] after:absolute after:inset-0 after:rounded-lg after:content-['']">
           <span className="flex size-4 shrink-0 items-center justify-center">
             {status !== 'idle' && <SidebarRightStatusIndicator kind={status} isActive={false} />}
@@ -212,19 +212,19 @@ export function ProviderTaskListPanel({ title, description, children, controls, 
       }} onCloseAutoFocus={event => {
         event.preventDefault();
         returnFocus.current?.focus();
-      }} className="modal-panel fixed left-1/2 top-1/2 z-modal-raised flex max-h-[min(640px,85vh)] w-[min(620px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden">
-        <div className="flex shrink-0 items-start gap-3 px-5 py-4">
+      }} className="provider-task-list-panel modal-panel fixed left-1/2 top-1/2 z-modal-raised flex w-[min(620px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 flex-col overflow-hidden">
+        <div className="provider-task-list-header flex shrink-0 items-start gap-3 px-5 py-4">
           <div className="min-w-0 flex-1">
             <Dialog.Title className="text-15 font-medium leading-[1.333] text-[var(--text-primary)]">{title}</Dialog.Title>
             <Dialog.Description className="mt-1 text-12 leading-[1.333] text-[var(--text-secondary)]">{description}</Dialog.Description>
           </div>
           <Dialog.Close asChild><Button data-settings-search-action="Closes the task list" size="sm" tone="quiet" className="aspect-square px-0" aria-label={t(`${key}.close`)}><X size={14} className="text-[var(--text-tertiary)]" /></Button></Dialog.Close>
         </div>
-        {controls}
-        <div ref={attachScrollNode ?? localScroll} tabIndex={0} className="min-h-0 flex-1 overflow-y-auto overscroll-contain border-y border-[var(--border-default)] pl-2 outline-none [scrollbar-gutter:stable]">
+        {controls && <div className="shrink-0">{controls}</div>}
+        <div ref={attachScrollNode ?? localScroll} tabIndex={0} className="min-h-0 flex-1 overflow-y-auto overscroll-contain border-y border-[var(--border-default)] pl-2 outline-none [scrollbar-gutter:stable]" data-provider-task-list-scroll>
           {children}
         </div>
-        {footer}
+        {footer && <div className="shrink-0">{footer}</div>}
       </Dialog.Content>
     </Dialog.Portal>
   </Dialog.Root>;
