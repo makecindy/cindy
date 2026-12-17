@@ -78,36 +78,38 @@ export function registerOrcaWorkerLabelIpc(ipcMain: Pick<IpcMain, 'handle'>, can
     const roles = orcaWorkerRolesForLabelSuggestion(rawRoles);
     if (!roles.length) return {};
 
-    try {
-      const ownerScope = activeOwnerScopeKey();
-      const results = new Map<string, string | null>();
-      const missing = roles.filter(role => {
-        const key = role.toLowerCase();
-        const cacheKey = `${ownerScope}\0${key}`;
-        const label = cache.get(cacheKey);
-        if (!label) return true;
-        refreshCacheEntry(cache, cacheKey, label);
-        results.set(key, label);
-        return false;
-      });
-      if (missing.length) {
+    const ownerScope = activeOwnerScopeKey();
+    const results = new Map<string, string | null>();
+    const missing = roles.filter(role => {
+      const key = role.toLowerCase();
+      const cacheKey = `${ownerScope}\0${key}`;
+      const label = cache.get(cacheKey);
+      if (!label) return true;
+      refreshCacheEntry(cache, cacheKey, label);
+      results.set(key, label);
+      return false;
+    });
+    if (missing.length) {
+      let entries: unknown;
+      try {
         const response = await requestLabels(missing);
-        if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== ownerScope) return {};
         if (response?.ok) {
-          const entries: unknown = JSON.parse(response.text);
-          if (entries !== null && typeof entries === 'object' && !Array.isArray(entries)) {
-            for (const [index, role] of missing.entries()) {
-              const key = role.toLowerCase();
-              const label = parseWorkerLabel((entries as Record<string, unknown>)[index]);
-              if (label) refreshCacheEntry(cache, `${ownerScope}\0${key}`, label);
-              results.set(key, label);
-            }
-          }
+          entries = JSON.parse(response.text.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, '$1'));
+        }
+      } catch {
+        entries = undefined;
+      }
+
+      if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== ownerScope) return {};
+      if (entries !== null && typeof entries === 'object' && !Array.isArray(entries)) {
+        for (const [index, role] of missing.entries()) {
+          const key = role.toLowerCase();
+          const label = parseWorkerLabel((entries as Record<string, unknown>)[index]);
+          if (label) refreshCacheEntry(cache, `${ownerScope}\0${key}`, label);
+          results.set(key, label);
         }
       }
-      return Object.fromEntries(results);
-    } catch {
-      return {};
     }
+    return Object.fromEntries(results);
   });
 }

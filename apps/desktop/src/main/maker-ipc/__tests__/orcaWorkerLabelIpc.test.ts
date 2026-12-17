@@ -107,6 +107,31 @@ describe('Orca label suggestion IPC', () => {
     expect(mocks.request).toHaveBeenCalledTimes(3);
   });
 
+  it('retains cached suggestions when a mixed request fails or returns invalid JSON', async () => {
+    mocks.request
+      .mockResolvedValueOnce(translated({ 0: 'frontend' }))
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockResolvedValueOnce({ ok: true, text: '<not JSON>' })
+      .mockImplementationOnce(async () => {
+        mocks.switchingOwner = true;
+        throw new Error('offline while switching');
+      });
+    await expect(invoke(['前端'])).resolves.toEqual({ 前端: 'frontend' });
+    await expect(invoke(['前端', '审核'])).resolves.toEqual({ 前端: 'frontend' });
+    await expect(invoke(['前端', '审核'])).resolves.toEqual({ 前端: 'frontend' });
+    await expect(invoke(['前端', '审核'])).resolves.toEqual({});
+    expect(mocks.request).toHaveBeenCalledTimes(4);
+    expect(mocks.request.mock.calls[2][0].prompt).toContain('["审核"]');
+  });
+
+  it('parses a complete JSON fence and still validates each suggestion', async () => {
+    mocks.request.mockResolvedValueOnce({
+      ok: true,
+      text: '  ```JSON\n{"0":"reviewer","1":"not a slug"}\n```  ',
+    });
+    await expect(invoke(['审核', '测试'])).resolves.toEqual({ 审核: 'reviewer', 测试: null });
+  });
+
   it('ignores replies across an owner change and checks before dispatch during a switch', async () => {
     const delayed = Promise.withResolvers<AuxiliaryTextResult>();
     mocks.request.mockReturnValueOnce(delayed.promise).mockResolvedValueOnce(translated({ 0: 'reviewer' }));
