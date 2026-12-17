@@ -51,6 +51,27 @@ export function createPlatformClientBridge(options: {
         throw Error('PLATFORM_WINDOW_UNAVAILABLE');
       return gate.call(request, { signal });
     },
+    captureCindyFileWindow() {
+      const client = current;
+      function check() {
+        options.assertCurrent();
+        const state = gate.status();
+        if (!client || client !== current || client.socket.readyState !== WebSocket.OPEN || !state.attached || state.paused)
+          throw Error('PLATFORM_WINDOW_UNAVAILABLE');
+      }
+      check();
+      return {
+        check,
+        async call(ticket: string, document: string, action: 'take' | 'theme' | 'publish', signal: AbortSignal) {
+          check();
+          signal.throwIfAborted();
+          const reply = await gate.call({ method: 'cindy.file', ticket, document, action }, { signal });
+          check();
+          signal.throwIfAborted();
+          return reply as Record<string, unknown>;
+        },
+      };
+    },
     async readPluginTransfer(method: 'plugin.publisherStatus' | 'plugin.contributionStatus', transferId: string,
       signal: AbortSignal) {
       options.assertCurrent();
@@ -65,6 +86,26 @@ export function createPlatformClientBridge(options: {
       options.assertCurrent(); signal.throwIfAborted();
       if (!isAvailable()) throw Error('PLUGIN_TRANSFER_EXECUTOR_UNAVAILABLE');
       return { result, isAvailable };
+    },
+    captureSetupWindow() {
+      const selected = current;
+      const check = () => {
+        options.assertCurrent();
+        if (!selected || selected !== current || selected.socket.readyState !== WebSocket.OPEN ||
+            !gate.status().attached || gate.status().paused) throw Error('PLATFORM_WINDOW_UNAVAILABLE');
+      };
+      check();
+      return {
+        check,
+        async call(payload: Record<string, unknown>, signal: AbortSignal) {
+          check();
+          signal.throwIfAborted();
+          const reply = await gate.call({ ...payload, method: 'setup.window' }, { signal });
+          check();
+          signal.throwIfAborted();
+          return reply;
+        },
+      };
     },
     async readImTaskDefaults(signal: AbortSignal, register: (check: () => void) => void): Promise<unknown> {
       options.assertCurrent();

@@ -2330,6 +2330,7 @@
       "footnote": "Phase A : gestion des connexions SSH uniquement. L'exécution d'Agents sur la machine distante arrivera dans une prochaine mise à jour.",
       "viaAuth": "via {{label}}",
       "managedAliasConflict": "Cet alias SSH est défini à la fois dans la configuration gérée par Cindy et dans une configuration externe. Les détails de connexion sont en lecture seule et cet hôte ne peut pas être retiré ici.",
+      "clientModeHint": "En mode client, vous ne pouvez pas ajouter, modifier ou supprimer des hôtes.",
       "readOnlyFromSshConfig": "Les détails de connexion proviennent de la configuration SSH",
       "importedAgentHint": "S’authentifie via l’agent local de clés SSH (ssh-agent). Une connexion ssh réussie dans le terminal ne garantit pas que l’agent est prêt.",
       "agentError": {
@@ -8073,6 +8074,8 @@
           "unlink": "Dissocier WeCom",
           "unlinkConfirmTitle": "Dissocier WeCom (organisation) ?",
           "unlinkConfirmDescription": "WeCom ne transmettra plus de messages à cet appareil. Vos projets locaux et les autres canaux ne sont pas affectés.",
+          "pluginLabel": "Mes documents et agenda · plugin WeCom",
+          "pluginOpen": "Ouvrir",
           "status": {
             "checking": "Vérification de la prise en charge par le serveur…",
             "unavailable": "Indisponible sur ce serveur",
@@ -13929,6 +13932,7 @@
       "doneCount_one": "{{count}} terminée",
       "doneCount_other": "{{count}} terminées",
       "recentTasks": "Tâches récentes",
+      "activeTasksHint": "Consulter le résultat ne termine pas la tâche.",
       "unread": "Résultat non lu",
       "outputs": "Productions",
       "outputMeta": "{{time}} · {{task}}",
@@ -14918,6 +14922,16 @@
         "reactionCount": "{{emoji}} · {{count}} réactions",
         "reactionTotal": "{{emoji}} · {{count}} réactions",
         "reactionWho": "{{emoji}} · {{count}} réactions : {{names}}",
+        "reactionPeople_many": "{{count}} réactions",
+        "reactionPeople_one": "{{count}} réaction",
+        "reactionPeople_other": "{{count}} réactions",
+        "reactorsShown_many": "{{count}} personnes chargées",
+        "reactorsShown_one": "{{count}} personne chargée",
+        "reactorsShown_other": "{{count}} personnes chargées",
+        "reactorsRemaining_many": "et {{count}} autres personnes",
+        "reactorsRemaining_one": "et {{count}} autre personne",
+        "reactorsRemaining_other": "et {{count}} autres personnes",
+        "reactorsLoadFailed": "Impossible de charger les noms",
         "reactorSelf": "Vous",
         "reactorFormer": "{{name}} (ne fait plus partie du groupe)",
         "reactorsUnavailable_one": "Nom indisponible pour {{count}} autre membre",
@@ -16197,6 +16211,7 @@
       "needsYou": "Action requise",
       "inProgress": "En cours",
       "openInMain": "Ouvrir dans la vue principale",
+      "canContinue": "Prêt à continuer",
       "prevTask": "Tâche précédente",
       "nextTask": "Tâche suivante",
       "summaryNeedsYou_one": "{{count}} action requise",
@@ -20427,7 +20442,9 @@
       "connectionAdded": "Adresse de connexion de « {{label}} » ajoutée"
     },
     "ghostPreview": {
-      "opened": "Page d'aperçu ouverte"
+      "opened": "Page d'aperçu ouverte",
+      "remoteExpiredTitle": "Cet aperçu a expiré",
+      "remoteExpiredBody": "Revenez à la conversation et cliquez à nouveau sur le bouton de la carte du plugin."
     },
     "sideChat": {
       "returnMain": "Retour à la tâche principale",

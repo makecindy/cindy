@@ -63,6 +63,50 @@ afterEach(() => {
 });
 
 describe('Orca member creation queue', () => {
+  it('requests non-ASCII roles once and allocates distinct labels without changing their roles', async () => {
+    const suggest = vi.fn().mockResolvedValue({ 前端a: 'frontend', 'ui设计师': 'designer', 审核: null });
+    vi.stubGlobal('window', { electronAPI: { orcaSuggestWorkerLabels: suggest } });
+    const queuedMembers = members(undefined, undefined, 'office', 'office', 'office', undefined);
+    const roles = ['前端A', '前端A', 'UI设计师', '审核', 'reviewer', 'Build QA'];
+    for (const [index, member] of queuedMembers.entries()) member.form.role = roles[index];
+    const append = writes();
+    const queue = createOrcaMemberCreationQueue({
+      expectedTeamId: 'team-1', leadSessionId, members: queuedMembers, append,
+      readActiveTeamState: async () => state({ workers: [worker(created('frontend'))] }),
+    });
+
+    const result = await queue.start();
+
+    expect(suggest).toHaveBeenCalledExactlyOnceWith(['前端A', 'UI设计师', '审核']);
+    expect(result.members.map(({ label }) => label)).toEqual([
+      'frontend-2', 'frontend-3', 'designer', 'worker', 'reviewer', 'build-qa',
+    ]);
+    expect(append.mock.calls.map(([request]) => request.form.role).sort()).toEqual([...roles].sort());
+  });
+
+  it('does not continue creation if the account switches while suggestions are pending', async () => {
+    setDataOwnerGeneration('owner-a');
+    const pending = Promise.withResolvers<Record<string, string>>();
+    const suggest = vi.fn().mockReturnValue(pending.promise);
+    vi.stubGlobal('window', { electronAPI: { orcaSuggestWorkerLabels: suggest } });
+    const [member] = members(undefined);
+    member.form.role = '审核';
+    const append = writes();
+    const queue = createOrcaMemberCreationQueue({
+      expectedTeamId: 'team-1', leadSessionId, members: [member], append,
+      readActiveTeamState: async () => state(),
+    });
+
+    const running = queue.start();
+    await vi.waitFor(() => expect(suggest).toHaveBeenCalledExactlyOnceWith(['审核']));
+    setDataOwnerGeneration('owner-b');
+    pending.resolve({ 审核: 'reviewer' });
+    const result = await running;
+
+    expect(append).not.toHaveBeenCalled();
+    expect(result.members[0].progress).toEqual({ status: 'not-started', reason: 'owner-changed' });
+  });
+
   it.each([false, true])('asks the host to recover a stranded team only when its roster is empty (has workers: %s)', async hasWorkers => {
     const enableFirst = writes();
     const append = writes();
