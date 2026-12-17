@@ -1,10 +1,31 @@
 import { describe, expect, it } from 'vitest';
 import { buildUserProvider } from '../user-provider.js';
-import { alignModelApiRoute, providerInterfaceModelRoute } from '../providerInterfaceRoutes.js';
+import { alignModelApiRoute, modelWithInterface, providerInterfaceModelRoute } from '../providerInterfaceRoutes.js';
 import { bindDetectedProvider } from '../providerDetection.js';
 import { BUNDLED_CATALOG, parseCatalog } from '../catalog.js';
 
 describe('documented supplier interfaces', () => {
+  it('keeps explicit reasoning levels and omit when applying pinned Pi interface defaults', () => {
+    const model = buildUserProvider({ id: 'local', name: 'Local', runtimes: { pi: {
+      baseUrl: 'https://example.com/v1', wireProtocol: 'openai-chat',
+      models: [{ id: 'custom', name: 'Custom' }],
+    } } }).models.pi![0];
+    const selected = {
+      profileId: 'chat', providerId: 'local', revision: '1', api: 'openai-completions' as const,
+      wireModelId: model.id, preferred: true, compatibility: [],
+      route: { baseUrl: 'https://example.com/v1', wireProtocol: 'openai-chat' as const },
+      defaults: { efforts: [], defaultEffort: null, supportsReasoning: false, contextWindow: 8192 },
+    };
+    const manual = modelWithInterface({ ...model, reasoningOverride: 'low-medium-high',
+      efforts: ['low', 'medium', 'high'], defaultEffort: 'medium', supportsReasoning: true }, selected);
+    expect(manual).toMatchObject({ efforts: ['low', 'medium', 'high'], defaultEffort: 'medium',
+      supportsReasoning: true, contextWindow: 8192 });
+    const pinned = { ...selected, defaults: { efforts: ['high' as const], defaultEffort: 'high' as const, supportsReasoning: true } };
+    expect(modelWithInterface({ ...model, reasoningOverride: 'omit', efforts: [], defaultEffort: null,
+      supportsReasoning: false }, pinned)).toMatchObject({ efforts: [], defaultEffort: null, supportsReasoning: false });
+    expect(modelWithInterface(model, pinned)).toMatchObject(pinned.defaults);
+  });
+
   it('retains the public Magpie preset only while its actual runtime endpoint matches or Magpie protocol discovery verified it', () => {
     const preset = BUNDLED_CATALOG.presets!.find(p => p.id === 'magpie')!;
     const runtime = { ...preset.runtimes.pi!, catalogPresetId: preset.id, models: [] };

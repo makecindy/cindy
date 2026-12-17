@@ -144,6 +144,13 @@ export function hasDeclaredProviderInterface(model: ProviderRuntimeModelConfig, 
 }
 
 export function modelWithInterface(model: CatalogModel, selected?: ModelInterfaceSnapshot): CatalogModel {
-  return selected ? { ...applyModelMetadata(model, selected.defaults), interfaceUnavailable: false, api: selected.api, piApi: selected.api,
-    route: selected.route, selectedInterface: selected } : model;
+  if (!selected) return model;
+  const resolved = applyModelMetadata(model, selected.defaults);
+  if (model.reasoningOverride) {
+    resolved.efforts = model.efforts;
+    resolved.defaultEffort = model.defaultEffort;
+    resolved.supportsReasoning = model.supportsReasoning;
+  }
+  return { ...resolved, interfaceUnavailable: false, api: selected.api, piApi: selected.api,
+    route: selected.route, selectedInterface: selected };
 }
