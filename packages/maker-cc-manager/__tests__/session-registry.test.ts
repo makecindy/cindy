@@ -138,6 +138,26 @@ describe('SessionRegistry', () => {
     expect(controlCalls[2].args).toEqual([{ effortLevel: 'high' }]);
   });
 
+  it('routes pre-authorized shell and MCP tools back to the host during SSH Plan turns', async () => {
+    const { factory } = buildFakeFactory();
+    let captured: SdkQueryFactoryOptions | undefined;
+    const registry = new SessionRegistry({
+      sdkQueryFactory: (opts) => {
+        captured = opts;
+        return factory(opts);
+      },
+    });
+    registry.create({ sessionId: 'plan', cwd: '/x', model: 'm', env: {}, allowedTools: ['mcp__cindy__list_tools'] });
+    const hook = captured?.hooks?.PreToolUse?.[0]?.hooks[0];
+    const check = (tool_name: string, permission_mode = 'plan') => hook!({ hook_event_name: 'PreToolUse', tool_name, permission_mode });
+    for (const tool of ['Bash', 'PowerShell', 'mcp__cindy__ghost_call']) {
+      expect(await check(tool)).toMatchObject({ hookSpecificOutput: { permissionDecision: 'ask' } });
+      expect(await check(tool, 'acceptEdits')).toEqual({ continue: true });
+    }
+    expect(await check('mcp__cindy__list_tools')).toEqual({ continue: true });
+    expect(await check('Write')).toEqual({ continue: true });
+  });
+
   it('enforces remote tool guards before permission rules while preserving explicit selection', async () => {
     const { factory: baseFactory } = buildFakeFactory();
     let captured: SdkQueryFactoryOptions | undefined;

@@ -1323,6 +1323,45 @@ describe('fail-closed still precedes the MCP policy', () => {
 });
 
 describe('remote sessions share the same permission semantics', () => {
+  it.each(['ask', 'default', 'acceptEdits', 'auto'] as const)(
+    'blocks SSH writes before ordinary approval in a %s Plan turn',
+    async (permissionMode) => {
+      const { handle, onApprovalRequest, seen } = await startRemoteSession(() => 'auto-approve', {
+        permissionMode,
+        attachResolver: (req) => req.kind === 'plan_review'
+          ? { kind: 'plan_review', behavior: 'allow' } : { kind: 'permission', behavior: 'allow' },
+      });
+      await handle.send({ type: 'user', content: 'Update README.md' }, { planMode: true });
+      const write = { kind: 'permission', toolName: 'Write', input: { file_path: 'README.md' } };
+      expect(await onApprovalRequest({ ...write, requestId: 'blocked' })).toMatchObject({ behavior: 'deny' });
+      expect(seen).toHaveLength(0);
+      expect(await onApprovalRequest({ requestId: 'approve', kind: 'plan_review', plan: 'Edit README.md' })).toMatchObject({ behavior: 'allow' });
+      expect(await onApprovalRequest({ ...write, requestId: 'approved' })).toMatchObject({ behavior: 'allow' });
+      await handle.close();
+    },
+  );
+
+  it('discards an SSH Auto approval that arrives after a Plan turn starts', async () => {
+    let finish!: () => void;
+    const pendingReview = new Promise<void>((resolve) => { finish = resolve; });
+    const review = vi.fn<NonNullable<AgentDeps['reviewAutoPermissionAction']>>(async () => {
+      await pendingReview;
+      return { verdict: 'allow' };
+    });
+    const { handle, onApprovalRequest, seen } = await startRemoteSession(() => 'prompt', {
+      permissionMode: 'auto', reviewAutoPermissionAction: review,
+      attachResolver: () => ({ kind: 'permission', behavior: 'allow' }),
+    });
+    await handle.send({ type: 'user', content: 'Run tests' });
+    const pending = onApprovalRequest({ requestId: 'run', kind: 'permission', toolName: 'Bash', input: { command: 'npm test' } });
+    await vi.waitFor(() => expect(review).toHaveBeenCalledOnce());
+    await handle.send({ type: 'user', content: 'Plan first' }, { planMode: true });
+    finish();
+    await expect(pending).resolves.toMatchObject({ behavior: 'deny' });
+    expect(seen).toHaveLength(0);
+    await handle.close();
+  });
+
   it('remote Full Access respects the active Plan turn until explicit plan approval', async () => {
     const { handle, onApprovalRequest, seen } = await startRemoteSession(() => 'auto-approve', {
       permissionMode: 'bypassPermissions',

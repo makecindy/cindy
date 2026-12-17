@@ -74,6 +74,7 @@ type CapturedHook = (input: Record<string, unknown>, toolUseId: string | undefin
 }>;
 
 interface CapturedOptions {
+  canUseTool?: (name: string, input: Record<string, unknown>, options: { toolUseID: string }) => Promise<{ behavior: string }>;
   plugins?: Array<{ type: string; path: string }>;
   systemPrompt?: { append?: string };
   settings?: {
@@ -138,7 +139,7 @@ async function startHostedSession(
     mcpServers?: string[];
     controllerManagedSkills?: { claudePluginRoots: string[] };
   } = {},
-): Promise<{ options: CapturedOptions; sessionRoot: string }> {
+) {
   const configDir = await makeTempDir();
   process.env.CLAUDE_CONFIG_DIR = configDir;
   const sessionRoot = path.join(await makeTempDir(), 'workspaces', 'c1', 's1');
@@ -220,7 +221,7 @@ async function startHostedSession(
     ? remoteOptions
     : sdkMock.query.mock.calls.at(-1)?.[0]?.options as CapturedOptions | undefined;
   if (!options) throw new Error('expected sdk query options');
-  return { options, sessionRoot };
+  return { options, sessionRoot, handle };
 }
 
 afterEach(async () => {
@@ -332,6 +333,21 @@ describe('Claude Code device-hosted guest sessions', () => {
     await expect(startHostedSession(true, { guestProvider: null })).rejects.toThrow(/REMOTE_AGENT_UNSUPPORTED/);
     await expect(startHostedSession(true, { providerId: 'other-provider' }))
       .rejects.toThrow(/REMOTE_AGENT_PROVIDER_NOT_ALLOWED/);
+  });
+
+  it('guards hosted acceptEdits shortcuts only for the active Plan turn', async () => {
+    const { options, handle } = await startHostedSession(false);
+    const resolver = vi.fn(async () => ({ kind: 'permission' as const, behavior: 'allow' as const }));
+    handle.setInteractionResolver(resolver);
+    const use = (name: string) => options.canUseTool!(`mcp__cindy_exec__${name}`, { file_path: 'README.md' }, { toolUseID: name });
+    await handle.send({ type: 'user', content: 'Plan first' }, { planMode: true });
+    expect(await use('Read')).toMatchObject({ behavior: 'allow' });
+    expect(await use('Write')).toMatchObject({ behavior: 'deny' });
+    expect(await use('Edit')).toMatchObject({ behavior: 'deny' });
+    await handle.abort();
+    await handle.send({ type: 'user', content: 'Ordinary turn' }, { planMode: false });
+    expect(await use('Edit')).toMatchObject({ behavior: 'allow' });
+    expect(resolver).not.toHaveBeenCalled();
   });
 
   it('keeps same-account hosted sessions unchanged', async () => {

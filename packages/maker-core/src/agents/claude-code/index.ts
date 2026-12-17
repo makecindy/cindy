@@ -243,7 +243,7 @@ import {
   type DeviceHostedAgentToolRule,
 } from '../shared/device-hosted.js';
 import { isSensitiveCredentialPath } from '../shared/sensitive-credential-paths.js';
-import { classifyShellCommand } from '../shared/auto-review.js';
+import { classifyShellCommand, isReadOnlyShellInspectionCommand } from '../shared/auto-review.js';
 
 type ClaudeSdkEffort = 'low' | 'medium' | 'high' | 'xhigh' | 'max';
 
@@ -2100,10 +2100,14 @@ export class ClaudeCodeAgent extends BaseAgent {
       if (input.hook_event_name !== 'PreToolUse') return { continue: true };
       const pre = input as PreToolUseHookInput;
       const toolName = pre.tool_name;
-      const decide = (permissionDecision: 'allow' | 'ask', reason: string) => ({
+      const decide = (permissionDecision: 'allow' | 'ask' | 'deny', reason: string) => ({
         continue: true,
         hookSpecificOutput: { hookEventName: 'PreToolUse' as const, permissionDecision, permissionDecisionReason: reason },
       });
+      if (
+        (toolName === 'Bash' || toolName === 'PowerShell' || toolName.startsWith('mcp__'))
+        && isPlanToolBlocked(toolName, pre.tool_input)
+      ) return decide('deny', 'The current Plan turn is read-only.');
       if (!mutablePlanMode && !planTurnActive && forceTurnConfirmation(toolName, pre.tool_input)) {
         return decide('ask', 'This channel turn requires confirmation for this action.');
       }
@@ -2354,9 +2358,11 @@ export class ClaudeCodeAgent extends BaseAgent {
         const plan = typeof planInput.plan === 'string' ? planInput.plan : '';
         const planFilePath = typeof planInput.planFilePath === 'string' ? planInput.planFilePath : undefined;
         if (!plan.trim()) {
+          if (planTurnActive || sdkInPlanMode) return { behavior: 'deny', message: 'Submit a plan for review first.' };
           return { behavior: 'allow', updatedInput: input };
         }
         const planRequestAutoReviewIntent = currentAutoReviewIntent;
+        const planGeneration = turnState.generation;
         const decision = await dispatchInteraction({
           kind: 'plan_review',
           requestId: options.toolUseID,
@@ -2364,6 +2370,9 @@ export class ClaudeCodeAgent extends BaseAgent {
           plan,
           planFilePath,
         });
+        if (turnState.generation !== planGeneration) {
+          return { behavior: 'deny', message: 'The reviewed turn has ended.' };
+        }
         if (decision.kind !== 'plan_review') {
           log.warn('ExitPlanMode got mismatched decision', { decKind: decision.kind });
           return { behavior: 'deny', message: 'resolver kind mismatch' };
@@ -2383,17 +2392,7 @@ export class ClaudeCodeAgent extends BaseAgent {
             decision.editedPlan,
           ),
         );
-        if (mutablePlanMode || planTurnActive) {
-          planTurnActive = false;
-          if (mutablePlanMode) {
-            mutablePlanMode = false;
-            eventQueue.push({ type: 'plan_mode_changed', data: { enabled: false }, source: 'claude-code' });
-          }
-          sdkInPlanMode = false;
-          void q.setPermissionMode(effectiveSdkPermissionMode()).catch((e) => {
-            log.warn('post-plan-approval setPermissionMode failed', { error: String(e) });
-          });
-        }
+        restoreAfterPlanApproval();
         const finalPlan = decision.editedPlan ?? plan;
         setAutoReviewIntent(composeAutoReviewIntentWithApprovedPlan(
           planRequestAutoReviewIntent,
@@ -2419,7 +2418,7 @@ export class ClaudeCodeAgent extends BaseAgent {
             : 'This downstream source was not selected.',
         };
       }
-      if (isPlanToolBlocked(toolName)) {
+      if (isPlanToolBlocked(toolName, input)) {
         return { behavior: 'deny', message: 'The current Plan turn is read-only.' };
       }
       if (mutablePermissionMode === 'bypassPermissions' && !forceTurnConfirmation(toolName, input)) {
@@ -2490,7 +2489,7 @@ export class ClaudeCodeAgent extends BaseAgent {
           { toolDescription: (input as { description?: unknown } | null)?.description, mainScope: !options.agentID },
         );
         const modeAfterReview = mutablePermissionMode as PermissionMode;
-        if (isPlanToolBlocked(toolName)) {
+        if (isPlanToolBlocked(toolName, executionInput)) {
           return { behavior: 'deny', message: 'The current Plan turn is read-only.' };
         }
         if (modeAfterReview === 'bypassPermissions') {
@@ -2542,12 +2541,12 @@ export class ClaudeCodeAgent extends BaseAgent {
         { directorySensitive: directorySensitivePermission },
       );
       notifyIfAutoReviewConfirmUndelivered(unavailableHandoff, decision);
-      if (isPlanToolBlocked(toolName)) {
-        return { behavior: 'deny', message: 'The current Plan turn is read-only.' };
-      }
       if (decision.kind !== 'permission') {
         log.warn('permission got mismatched decision', { tool: toolName, decKind: decision.kind });
         return { behavior: 'deny', message: 'resolver kind mismatch' };
+      }
+      if (isPlanToolBlocked(toolName, decision.updatedInput ?? executionInput)) {
+        return { behavior: 'deny', message: 'The current Plan turn is read-only.' };
       }
       if (decision.behavior === 'allow') {
         const out: {
@@ -2631,7 +2630,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       const record = (input ?? {}) as Record<string, unknown>;
       if (
         mutablePermissionMode !== 'bypassPermissions'
-        && !isPlanToolBlocked(builtin)
+        && !isPlanToolBlocked(builtin, record)
         && !forceTurnConfirmation(builtin, record)
         && hostedAutoAllowed(builtin, record)
       ) {
@@ -2918,9 +2917,31 @@ export class ClaudeCodeAgent extends BaseAgent {
 
     const currentTurnSdkPermissionMode = (): SdkPermissionMode =>
       planTurnActive ? 'plan' : toSdkPermissionMode(mutablePermissionMode);
-    const isPlanToolBlocked = (toolName: string): boolean =>
-      mutablePermissionMode === 'bypassPermissions'
-      && (planTurnActive || sdkInPlanMode) && !isReadOnlyClaudeTool(toolName);
+    const restoreAfterPlanApproval = (): void => {
+      if (!planTurnActive && !sdkInPlanMode) return;
+      if (!planTurnActive && mutablePlanMode) {
+        mutablePlanMode = false;
+        eventQueue.push({ type: 'plan_mode_changed', data: { enabled: false }, source: 'claude-code' });
+      }
+      planTurnActive = false;
+      sdkInPlanMode = false;
+      void q.setPermissionMode(toSdkPermissionMode(mutablePermissionMode)).catch((e) => {
+        log.warn('post-plan-approval setPermissionMode failed', { error: String(e) });
+      });
+    };
+    const isPlanToolBlocked = (name: string, input: unknown): boolean => {
+      if (!planTurnActive && !sdkInPlanMode) return false;
+      const toolName = (hosted && deviceHostedBuiltinToolName(name)) || name;
+      if (isReadOnlyClaudeTool(toolName)) return false;
+      if (toolName.startsWith('mcp__') && claudeAllowedTools?.includes(toolName)) return false;
+      if (toolName !== 'Bash') return true;
+      const command = (input as { command?: unknown } | null)?.command;
+      const cwd = hosted?.workingDir ?? opts.workingDir;
+      return typeof command !== 'string' || !isReadOnlyShellInspectionCommand(command, cwd ? [cwd] : [], {
+        cwd,
+        platform: hosted?.platform ?? (opts.remoteHostId ? 'linux' : process.platform),
+      });
+    };
     let mutableFastMode = opts.fastMode === true && opts.fastModePolicy?.isAllowed() !== false;
     let mutableLibraryRoot: string | null | undefined = opts.remoteHostId || reviewMode ? undefined : (opts[LIBRARY_READ_ROOT] ?? undefined);
     let mutableExtraDirs: string[] = Array.isArray(opts.extraDirs) ? [...opts.extraDirs] : [];
@@ -3564,7 +3585,11 @@ export class ClaudeCodeAgent extends BaseAgent {
             if (params.kind === 'plan_review') {
               const planInput = (params.input ?? {}) as { plan?: string; planFilePath?: string };
               const plan = params.plan ?? planInput.plan ?? '';
+              if ((planTurnActive || sdkInPlanMode) && !plan.trim()) {
+                return { kind: 'plan_review', behavior: 'deny', reason: 'Submit a plan for review first.' };
+              }
               const planRequestAutoReviewIntent = currentAutoReviewIntent;
+              const planGeneration = turnState.generation;
               const decision = await dispatchWithTimeout({
                 kind: 'plan_review',
                 requestId: params.requestId,
@@ -3572,12 +3597,14 @@ export class ClaudeCodeAgent extends BaseAgent {
                 plan,
                 planFilePath: params.planFilePath ?? planInput.planFilePath,
               });
+              if (turnState.generation !== planGeneration) {
+                return { kind: 'plan_review', behavior: 'deny', reason: 'The reviewed turn has ended.' };
+              }
               if (decision.kind !== 'plan_review') {
                 return { kind: 'plan_review', behavior: 'deny', reason: 'resolver kind mismatch' };
               }
               if (decision.behavior === 'allow') {
-                planTurnActive = false;
-                sdkInPlanMode = false;
+                restoreAfterPlanApproval();
                 appendActiveCapabilitySelectionText(
                   capabilitySelectionAddedByPlanEdit(
                     capabilityRouting,
@@ -3620,7 +3647,7 @@ export class ClaudeCodeAgent extends BaseAgent {
                   : 'This downstream source was not selected.',
               };
             }
-            if (isPlanToolBlocked(remoteToolName)) {
+            if (isPlanToolBlocked(remoteToolName, params.input)) {
               return { kind: 'permission', behavior: 'deny', reason: 'The current Plan turn is read-only.' };
             }
             const canReviewRemoteWithoutUi = mutablePermissionMode === 'auto';
@@ -3670,7 +3697,7 @@ export class ClaudeCodeAgent extends BaseAgent {
                 { toolDescription: (params.input as { description?: unknown } | undefined)?.description, mainScope: !params.metadata?.agentID },
               );
               const modeAfterReview = mutablePermissionMode as PermissionMode;
-              if (isPlanToolBlocked(remoteToolName)) {
+              if (isPlanToolBlocked(remoteToolName, params.input)) {
                 return { kind: 'permission', behavior: 'deny', reason: 'The current Plan turn is read-only.' };
               }
               if (modeAfterReview === 'bypassPermissions') {
@@ -3722,11 +3749,11 @@ export class ClaudeCodeAgent extends BaseAgent {
               return { kind: 'permission', behavior: 'deny', reason: 'approval_timeout' };
             }
             notifyIfAutoReviewConfirmUndelivered(remoteUnavailableHandoff, decision);
-            if (isPlanToolBlocked(remoteToolName)) {
-              return { kind: 'permission', behavior: 'deny', reason: 'The current Plan turn is read-only.' };
-            }
             if (decision.kind !== 'permission') {
               return { kind: 'permission', behavior: 'deny', reason: 'resolver kind mismatch' };
+            }
+            if (isPlanToolBlocked(remoteToolName, decision.updatedInput ?? params.input)) {
+              return { kind: 'permission', behavior: 'deny', reason: 'The current Plan turn is read-only.' };
             }
             if (remoteForcePrompt && decision.permissionUpdates && decision.permissionUpdates.length > 0) {
               log.warn('dropping session permission grant for prompt-each-time MCP tool (remote)', {
@@ -6032,7 +6059,8 @@ export class ClaudeCodeAgent extends BaseAgent {
               await q.setPermissionMode('plan');
               sdkInPlanMode = true;
             } catch (e) {
-              log.warn('deferred plan-mode SDK switch failed — sending as a normal turn', { error: String(e) });
+              planTurnActive = false;
+              throw e;
             }
           }
         } else if (sdkInPlanMode) {
@@ -7076,6 +7104,7 @@ export class ClaudeCodeAgent extends BaseAgent {
         if (
           !isControlBlocked
           && mutablePermissionMode === 'auto'
+          && !planTurnActive && !sdkInPlanMode
           && usedNativeAutoReview !== usesNativeClaudeAutoReview()
         ) {
           await q.setPermissionMode(toSdkPermissionMode('auto')).catch((e) => {

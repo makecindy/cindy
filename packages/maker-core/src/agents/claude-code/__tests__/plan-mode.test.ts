@@ -384,6 +384,83 @@ describe('ClaudeCodeAgent plan mode', () => {
     await handle.close();
   });
 
+  it.each(['ask', 'default', 'acceptEdits', 'auto', 'bypassPermissions'] as const)(
+    'blocks project changes before ordinary approval in a %s Plan turn',
+    async (mode) => {
+      const reviewAutoPermissionAction = vi.fn(async () => ({ verdict: 'allow' as const }));
+      const { handle, queryOptions, fakeQuery } = await startPlanSession(true, { reviewAutoPermissionAction }, mode);
+      const resolver = vi.fn(async (req: InteractionRequest): Promise<InteractionDecision> =>
+        req.kind === 'plan_review'
+          ? { kind: 'plan_review', behavior: req.plan === 'draft' ? 'deny' : 'allow' }
+          : { kind: 'permission', behavior: 'allow' });
+      handle.setInteractionResolver(resolver);
+      await handle.send({ type: 'user', content: 'Update README.md' });
+      const use = queryOptions.canUseTool!;
+      for (const tool of ['Write', 'Edit', 'NotebookEdit', 'Bash', 'mcp__cindy__ghost_call']) {
+        expect(await use(tool, { file_path: 'README.md' }, { toolUseID: tool })).toMatchObject({ behavior: 'deny' });
+      }
+      expect(resolver).not.toHaveBeenCalled();
+      expect(reviewAutoPermissionAction).not.toHaveBeenCalled();
+      expect(await use('Read', { file_path: 'README.md' }, { toolUseID: 'read' })).toMatchObject({ behavior: 'allow' });
+      expect(await use('ExitPlanMode', { plan: 'draft' }, { toolUseID: 'reject' })).toMatchObject({ behavior: 'deny' });
+      expect(await use('Edit', { file_path: 'README.md' }, { toolUseID: 'retry' })).toMatchObject({ behavior: 'deny' });
+      expect(await use('ExitPlanMode', { plan: 'revised' }, { toolUseID: 'approve' })).toMatchObject({ behavior: 'allow' });
+      expect(fakeQuery.setPermissionMode).toHaveBeenLastCalledWith(mode === 'auto' || mode === 'ask' ? 'default' : mode);
+      expect(await use('Edit', { file_path: 'README.md' }, { toolUseID: 'approved' })).toMatchObject({ behavior: 'allow' });
+      await handle.close();
+    },
+  );
+
+  it('discards a late ordinary write grant when a one-shot Plan turn has started', async () => {
+    const { handle, queryOptions } = await startPlanSession(false);
+    let grant!: (decision: InteractionDecision) => void;
+    handle.setInteractionResolver(() => new Promise((resolve) => { grant = resolve; }));
+    const pending = queryOptions.canUseTool!('Edit', { file_path: 'README.md' }, { toolUseID: 'pending' });
+    await handle.send({ type: 'user', content: 'Plan first' }, { planMode: true });
+    grant({ kind: 'permission', behavior: 'allow' });
+    await expect(pending).resolves.toMatchObject({ behavior: 'deny' });
+    await handle.close();
+  });
+
+  it('guards pre-authorized commands and MCP tools without intercepting native plan files', async () => {
+    const { handle, queryOptions } = await startPlanSession(true, { claudeAllowedTools: ['mcp__cindy__list_tools'] });
+    await handle.send({ type: 'user', content: 'Plan first' });
+    const hooks = queryOptions.hooks!.PreToolUse!.flatMap((group) => group.hooks);
+    const check = async (tool_name: string, tool_input = {}) => Promise.all(hooks.map((hook) => hook({
+      hook_event_name: 'PreToolUse', tool_name, tool_input, permission_mode: 'plan',
+    })));
+    const denied = expect.objectContaining({ hookSpecificOutput: expect.objectContaining({ permissionDecision: 'deny' }) });
+    expect(await check('Bash', { command: 'echo changed > README.md' })).toContainEqual(denied);
+    expect(await check('Bash', { command: 'git status' })).not.toContainEqual(denied);
+    expect(await check('mcp__cindy__ghost_call')).toContainEqual(denied);
+    expect(await check('mcp__cindy__list_tools')).not.toContainEqual(denied);
+    expect(await check('Write', { file_path: path.join(process.env.CLAUDE_CONFIG_DIR!, 'plans', 'plan.md') })).not.toContainEqual(denied);
+    await handle.close();
+  });
+
+  it('does not let an empty or stale review unlock a new Plan turn', async () => {
+    const { handle, queryOptions } = await startPlanSession(true);
+    const use = queryOptions.canUseTool!;
+    await handle.send({ type: 'user', content: 'Plan one' });
+    expect(await use('ExitPlanMode', {}, { toolUseID: 'empty' })).toMatchObject({ behavior: 'deny' });
+    let approve!: (decision: InteractionDecision) => void;
+    handle.setInteractionResolver(() => new Promise((resolve) => { approve = resolve; }));
+    const first = use('ExitPlanMode', { plan: 'one' }, { toolUseID: 'first' });
+    await handle.send({ type: 'user', content: 'Plan two' }, { planMode: true });
+    approve({ kind: 'plan_review', behavior: 'allow' });
+    await expect(first).resolves.toMatchObject({ behavior: 'deny' });
+    expect(handle.getExecutionPlanMode?.()).toBe(true);
+    await handle.close();
+  });
+
+  it('never sends a Plan request as an ordinary turn when the SDK switch fails', async () => {
+    const { handle, fakeQuery } = await startPlanSession(false);
+    fakeQuery.setPermissionMode.mockRejectedValueOnce(new Error('switch failed'));
+    await expect(handle.send({ type: 'user', content: 'Plan first' }, { planMode: true })).rejects.toThrow('switch failed');
+    expect(handle.getExecutionPlanMode?.()).toBe(false);
+    await handle.close();
+  });
+
   it('Full Access cannot bypass an active one-shot Plan turn, but resumes after plan approval', async () => {
     const { handle, queryOptions } = await startPlanSession(true, {}, 'bypassPermissions');
     const resolver = vi.fn(async () => ({ kind: 'plan_review' as const, behavior: 'allow' as const }));
@@ -1851,6 +1928,16 @@ describe('ClaudeCodeAgent plan mode', () => {
         { plan: '1. 查询消息' },
         { toolUseID: `plan-${index}` },
       );
+      if (testCase.decision.kind === 'plan_review' && testCase.decision.behavior === 'deny') {
+        await expect(canUseTool(
+          'mcp__plugin_feishu-delegate_feishu-delegate__read_messages', {}, { toolUseID: `blocked-${index}` },
+        )).resolves.toMatchObject({ behavior: 'deny' });
+        handle.setInteractionResolver(async (req): Promise<InteractionDecision> => req.kind === 'plan_review'
+          ? { kind: 'plan_review', behavior: 'allow' }
+          : { kind: 'permission', behavior: 'allow' });
+        await expect(canUseTool('ExitPlanMode', { plan: '修订后查询消息' }, { toolUseID: `revised-${index}` }))
+          .resolves.toMatchObject({ behavior: 'allow' });
+      }
       await expect(
         canUseTool(
           'mcp__plugin_feishu-delegate_feishu-delegate__read_messages',
