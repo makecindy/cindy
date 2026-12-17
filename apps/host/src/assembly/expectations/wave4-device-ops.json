@@ -1,5 +1,6 @@
 {
   "replyChannels": [
+    "cindy-files:open",
     "maker:android:prepare-adb",
     "maker:android:set-adb-path",
     "maker:android:set-default-device",

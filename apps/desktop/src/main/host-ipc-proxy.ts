@@ -6,6 +6,7 @@ import {
 import { DOCUMENT_LIFETIME_CONTROL, DOCUMENT_LIFETIME_MS, takeClientDirectorySelections } from './maker-ipc/writableDirectoryPickerGrant.js';
 import { onceWebContentsEvent, onWebContentsEvent } from './webContentsEventHubCore.js';
 import { request as requestHttp } from 'undici';
+import { invokeCindyFileWindow } from './cindy-files/cindyFileWindowCore.js';
 import { invokeProviderOAuth } from './provider-import/providerOAuthWindowCore.js';
 import { invokeProviderImport } from './provider-import/providerImportWindowCore.js';
 import { withAtResourceRequest } from './maker-ipc/atResourceRequests.js';
@@ -1142,6 +1143,10 @@ export function registerHostIpcProxies(input: {
         if (command?.action === 'claim') current.outboxOwner = command.owner;
       }
       const document = { id: current.id, signal: current.abort.signal };
+      if (entry.channel === 'cindy-files:open') {
+        return invokeCindyFileWindow(event, document, args, input.proxy.captureShareGrantScope?.(document.signal),
+          ticket => input.proxy.invoke(entry, [{ ticket }], document));
+      }
       if (entry.channel.startsWith('maker:provider:oauth:')) {
         return invokeProviderOAuth(event, document, entry.channel, args, (key, body) =>
           input.proxy.invoke(findHostIpcEntry(key, entries)!, [body], document));

@@ -31,6 +31,7 @@ import { IM_OFFICIAL_CHANNELS } from '../../assembly/im-official.js';
 import { IM_PERSONAL_CHANNELS, IM_PERSONAL_RUNTIME_CHANNELS } from '../../assembly/im-personal.js';
 import { IM_TEAMMATE_STAGE5_CHANNELS, type ImTeammateAdoption } from '../../assembly/im-teammate-stage5.js';
 import { createImTeammateTransportBridge, type ImTeammateTransportPorts } from './imTeammateTransportBridge.js';
+import { openSelectedCindyFile } from './cindyFileImportCore.js';
 import { createDeviceLocalRuntime } from './deviceLocalRuntime.js';
 import { createMemberControlRuntime } from './memberControlRuntime.js';
 import { createSessionRecordsRuntime, type LocalRuntimePorts } from './sessionRecordsRuntime.js';
@@ -902,6 +903,7 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
     if (area === 'im' && imKeys.has(name)) return value => invokeIm(name, args(value), ctx, grant);
     if (area === 'deviceOps') {
       switch (name) {
+        case 'cindy-files:open': return value => openSelectedCindyFile(req, grant, args(value)[0]);
         case 'maker:android:status': return () => device().status(req);
         case 'maker:android:prepare-adb': return () => device().prepareAdb(req);
         case 'maker:android:set-adb-path': return value => device().setAdbPath(req, args(value)[0]);

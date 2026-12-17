@@ -1194,6 +1194,7 @@ const wave4Keys = {
     'maker:rewind:commit', 'maker:schedule:generate-pre-run-hook',
   ],
   deviceOps: [
+    'cindy-files:open',
     'maker:android:prepare-adb', 'maker:android:set-adb-path', 'maker:android:set-default-device',
     'maker:android:status', 'task-export-directory:reset', 'setup-migration:dismiss',
     'setup-migration:sources',
@@ -1244,7 +1245,7 @@ async function secondFixture(t: TestContext) {
   return { ...f, second, channel, trace, hold };
 }
 
-test('batch two binds only the 67 named operations and preserves the original batch', async t => {
+test('batch two binds only the 68 named operations and preserves the original batch', async t => {
   const f = await secondFixture(t);
   const window = f.page('bindings');
   const access = window.captureWave4();
@@ -1256,7 +1257,7 @@ test('batch two binds only the 67 named operations and preserves the original ba
       keys.add(name);
     }
   }
-  assert.equal(keys.size, 67);
+  assert.equal(keys.size, 68);
   assert.ok(access.operation('accountMarket', 'auth:account-deletion:confirm'));
   for (const key of ['wechatBot:authorize', 'discordBot:list-channels', 'constructor', 'telegramBot:start'])
     assert.ok(!access.operation('im', key));

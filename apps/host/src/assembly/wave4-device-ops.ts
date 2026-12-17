@@ -3,6 +3,7 @@ import type { AndroidAdbPreparationState, AndroidConnectedDevice, AndroidStatusS
 import type { SetupMigrationChecklistItem, SetupMigrationSource, SetupMigrationState } from '../../../desktop/src/shared/setupMigration.js';
 import type { TaskExportDirectoryState } from '../../../desktop/src/shared/taskExportDirectory.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+import type { CindyPackageReceipt } from '../agent/wave4/cindyFileImportCore.js';
 import type { HostIpcBinding, ResultFields } from '../ipc-bindings/index.js';
 import type { HostFamilyAssembly } from './context.js';
 import { savedSettingsFamily } from './saved-settings.js';
@@ -15,6 +16,7 @@ declare module './family-ports.js' {
 }
 
 const channels = [
+  'cindy-files:open',
   'maker:android:prepare-adb', 'maker:android:set-adb-path', 'maker:android:set-default-device', 'maker:android:status',
   'setup-migration:dismiss', 'setup-migration:sources', 'task-export-directory:reset',
 ] as const;
@@ -44,6 +46,11 @@ export const wave4DeviceOpsFamily = {
       matchesHostIpcOwnerStamp(owner, ctx.localDbAdmission.readOwnerStamp());
   },
   resultFields: {
+    'cindy-files:open': {
+      'result|0': { type: 'required', packageSha256: 'required' } satisfies ResultFields<Extract<CindyPackageReceipt, { type: 'plugin' }>>,
+      'result|1': { type: 'required', names: 'required' } satisfies ResultFields<Extract<CindyPackageReceipt, { type: 'theme' }>>,
+      'result|2': { type: 'required' } satisfies ResultFields<Exclude<CindyPackageReceipt, { type: 'plugin' | 'theme' }>>,
+    },
     'maker:android:prepare-adb': { result: preparation },
     'maker:android:set-adb-path': settings,
     'maker:android:set-default-device': settings,

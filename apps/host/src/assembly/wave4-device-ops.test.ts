@@ -1,5 +1,13 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { EventEmitter } from 'node:events';
+import syncFs from 'node:fs';
+import { WebSocket } from 'ws';
+import { createHostPlatformRpc } from '@cindy/maker-shared/host-platform-rpc';
+import { createPlatformClientBridge } from '../platform/client-bridge.js';
+import { createFileCallerCapture, currentFileDocument } from '../../../desktop/src/main/cindy-files/localFileActionsCore.js';
+import { answerCindyFileWindow, installCindyFileWindow, invokeCindyFileWindow } from '../../../desktop/src/main/cindy-files/cindyFileWindowCore.js';
+import { createPendingCindyInstallQueue } from '../../../desktop/src/main/cindy-brain/openFileInstallCore.js';
 import { realpathSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -15,7 +23,7 @@ import { createDbClientForHandle } from '../../../desktop/src/main/localDb/clien
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import * as schema from '../../../desktop/src/main/localDb/schema.js';
 import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
-import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.js';
+import { createHostIpcProxy, registerHostIpcProxies } from '../../../desktop/src/main/host-ipc-proxy.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { admitHostProfile } from '../agent/handover-admission.js';
 import { runDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
@@ -138,7 +146,10 @@ async function fixture(context: TestContext) {
   const token = randomUUID();
   const control = 'internal:document-lifetime';
   const transport = { remote: false, abort: false, writes: 0 };
-  const server = createHostServer({ instanceId: 'device-host', token, events: eventHub,
+  const bridge = createPlatformClientBridge({ ownerId: owner.dataOwnerId!, assertCurrent() {
+    if (!current()) throw Error('Retired owner');
+  } });
+  const server = createHostServer({ instanceId: 'device-host', token, events: eventHub, platformClient: () => bridge,
     readSessionOwnerStamp: getActiveDataOwnerPushStamp, isOwnerReady: () => true,
     connectController(caller: string, send: () => boolean) {
       const close = confirmations.connect(caller, send);
@@ -181,7 +192,7 @@ async function fixture(context: TestContext) {
     assert.equal(opened.status, 200, JSON.stringify(opened.body));
     const ticket = opened.body.result;
     return {
-      connection: headers['x-cindy-model-connection'],
+      doc, connection: headers['x-cindy-model-connection'],
       web: () => post(dismiss, { args: [{ kind: 'checklist' }], documentTicket: ticket }, false),
       invoke: (name: string, ...args: unknown[]) => post(name, { args, documentTicket: ticket }),
       noStream: () => { headers['x-cindy-model-connection'] = randomUUID(); },
@@ -189,7 +200,7 @@ async function fixture(context: TestContext) {
     };
   }
   const hold = () => { state.held = true; ++state.generation; };
-  return { state, open, hold, profile, release: occupancy.release, switchOwner, transport, owners, services, owner, url, token,
+  return { after: t.after, bridge, root, state, open, hold, profile, release: occupancy.release, switchOwner, transport, owners, services, owner, url, token,
     file: path.join(profile, executable), settings: path.join(profile, 'android-automation-settings.json'),
     migration: path.join(account, 'setup-migration-state.json'), directory: path.join(account, 'task-export-settings.json') };
 }
@@ -408,4 +419,249 @@ test('native proxy does not replay a committed dismissal after losing the respon
   assert.equal(dropped, 1);
   assert.equal(f.transport.writes, 1);
   assert.equal((await read(f.migration)).suggestionDismissed, true);
+});
+
+const cindy = 'cindy-files:open';
+
+async function importWindow(t: TestContext) {
+  const f = await fixture(t);
+  t.mock.method(os, 'homedir', () => f.root);
+  const themes = path.join(f.root, '.cindy', 'themes');
+  const index = path.join(themes, '.packages', 'installed.json');
+  const file = path.join(f.root, 'sample.cindy');
+  const zip = new JSZip()
+    .file('cindy.json', JSON.stringify({ formatVersion: 1, type: 'theme', themes: ['light.json'] }))
+    .file('light.json', JSON.stringify({ id: 'mist', name: 'Mist', type: 'light', colors: { surface: '#ffffff' } }));
+  const bytes = await zip.generateAsync({ type: 'nodebuffer' });
+  await fs.writeFile(file, bytes);
+  const frame = { parent: null, detached: false, isDestroyed: () => false };
+  const sender = Object.assign(new EventEmitter(), { id: 12, mainFrame: frame, isDestroyed: () => false });
+  const event = { sender, senderFrame: frame } as unknown as Parameters<typeof invokeCindyFileWindow>[0];
+  const queue = createPendingCindyInstallQueue<number>({
+    document: () => currentFileDocument(event.sender), readTargetId: id => id,
+    notifyTarget() {}, reportNotificationFailure: () => assert.fail(),
+  });
+  const issue = () => {
+    assert.ok(queue.queuePendingCindyInstall(file, sender.id, f.owner, getActiveDataOwnerPushStamp));
+    return { pendingInstallId: queue.peekPendingCindyInstall(sender.id)!.id };
+  };
+  const state = {
+    authorized: true, approvals: 0, broadcasts: 0, lastTicket: '',
+    approve: async () => true, before: async (_action: unknown) => {}, onBroadcast: () => {},
+  };
+  const client = new WebSocket(f.url.replace('http:', 'ws:') + '/control/platform/socket', {
+    headers: { authorization: 'Bearer ' + f.token, 'x-cindy-host-instance': 'device-host' },
+  });
+  const rpc = createHostPlatformRpc(client, {
+    assertCurrent() {},
+    async execute(op: unknown, signal: AbortSignal) {
+      const request = op as Record<string, unknown>;
+      if (request.method === 'identity') return { pid: process.pid, id: 'import-window', protocol: 1 };
+      if (request.method === 'ready') return true;
+      assert.equal(request.method, 'cindy.file');
+      await state.before(request.action);
+      return answerCindyFileWindow(request, signal);
+    },
+  });
+  f.after(() => { rpc.close(); f.bridge.close(); });
+  await f.bridge.call({ method: 'ready' });
+  const a = await f.open(), b = await f.open();
+  installCindyFileWindow({
+    capture: createFileCallerCapture(() => getActiveDataOwnerPushStamp().dataOwnerId, () => {}),
+    themes: () => themes,
+    claimPendingInstall: queue.claimSelection,
+    async confirm(origin, source) {
+      assert.equal(origin, event);
+      assert.equal(source, file);
+      state.approvals++;
+      return state.approve();
+    },
+    async broadcastThemes(check) {
+      check();
+      await fs.access(index);
+      state.onBroadcast();
+      check();
+      state.broadcasts++;
+    },
+    reportFailure() { assert.fail(); },
+  });
+  const lifetime = new AbortController();
+  const open = (input: unknown, window = a) => invokeCindyFileWindow(event, { id: a.doc, signal: lifetime.signal },
+    [input], () => state.authorized, async ticket => {
+      state.lastTicket = ticket;
+      const reply = await window.invoke(cindy, { ticket });
+      if (reply.status !== 200) throw Error('Import denied: ' + JSON.stringify(reply.body));
+      return reply.body.result;
+    });
+  return { ...f, a, b, file, bytes, index, event, ui: state, importFile: open, issue, lifetime, sender };
+}
+
+test('Cindy file imports publish the approved bytes once and read back after a lost reply', async t => {
+  const f = await importWindow(t);
+  const rename = syncFs.renameSync;
+  const elapsed: number[] = [];
+  t.mock.method(syncFs, 'renameSync', (from: string, to: string) => {
+    const start = performance.now();
+    rename(from, to);
+    if (to === f.index) elapsed.push(performance.now() - start);
+  });
+  await rejected(f.a.invoke(cindy, f.file));
+  await rejected(f.a.invoke(cindy, { ticket: randomUUID() }));
+  assert.deepEqual(await f.importFile({ ticket: randomUUID() }), { type: 'cancelled' });
+  f.ui.approve = async () => false;
+  assert.deepEqual(await f.importFile(f.file), { type: 'cancelled' });
+  await absent(f.index);
+  f.ui.approve = async () => true;
+  f.state.beforeSend = async () => { f.ui.authorized = false; };
+  const request = f.issue();
+  await assert.rejects(f.importFile(request));
+  assert.equal(f.ui.broadcasts, 0);
+  f.state.beforeSend = async () => {};
+  f.ui.authorized = true;
+  assert.deepEqual(await f.importFile(request), { type: 'cancelled' });
+  const digest = createHash('sha256').update(f.bytes).digest('hex');
+  assert.deepEqual((await read(f.index)).themes, [{ id: 'mist', packageSha256: digest, themePath: 'light.json' }]);
+  const filename = path.join(path.dirname(f.index), digest, 'light.json');
+  assert.equal((await read(filename)).colors.surface, '#ffffff');
+  const receipt = await f.importFile(f.file);
+  assert.deepEqual(receipt, { type: 'theme', names: ['Mist'] });
+  assert.equal(f.ui.approvals, 2);
+  assert.equal(f.ui.broadcasts, 1);
+  assert.equal(elapsed.length, 1);
+  if (process.env.CINDY_TEST_SLOW_FS === '1') {
+    assert.ok(Reflect.has(rename, Symbol.for('cindy.testSlowFs')));
+    assert.ok(elapsed[0] > 0);
+    t.diagnostic('cindy seed=' + process.env.CINDY_TEST_SLOW_FS_SEED + ' pid=' + process.pid +
+      ' installed.json renameMs=' + elapsed[0].toFixed(3));
+  }
+  await rejected(f.a.invoke(cindy, { ticket: f.ui.lastTicket }));
+  await fs.writeFile(filename, 'replaced');
+  assert.deepEqual(await f.importFile(f.issue()), { type: 'invalid' });
+  assert.equal(f.ui.broadcasts, 1);
+});
+
+test('Cindy file pending claim and ordinary path bind the selected plugin digest without installing', async t => {
+  const f = await importWindow(t);
+  const bytes = await new JSZip().file('ghost.json', '{}').generateAsync({ type: 'nodebuffer' });
+  await fs.writeFile(f.file, bytes);
+  const expected = { type: 'plugin', selection: {
+    filePath: f.file, packageSha256: createHash('sha256').update(bytes).digest('hex'),
+  } };
+  const request = f.issue();
+  assert.deepEqual(await f.importFile(request), expected);
+  assert.equal(f.ui.approvals, 0);
+  assert.deepEqual(await f.importFile(request), { type: 'cancelled' });
+  assert.deepEqual(await f.importFile(f.file), expected);
+  await assert.rejects(f.importFile(f.file, f.b));
+  assert.equal(f.ui.approvals, 1);
+  f.ui.approve = async () => {
+    await fs.rename(f.file, f.file + '.old');
+    await fs.writeFile(f.file, bytes);
+    return true;
+  };
+  await assert.rejects(f.importFile(f.file));
+  assert.equal(f.ui.broadcasts, 0);
+  await absent(f.index);
+});
+
+test('Cindy file aborts publication on transient hold, navigation, owner change or lost authorization', async t => {
+  const f = await importWindow(t);
+  for (const invalidate of [
+    () => { f.hold(); f.state.held = false; },
+    () => { f.sender.emit('did-navigate', {}, 'next'); },
+    () => { f.ui.authorized = false; },
+    () => { f.switchOwner('synthetic-next'); },
+  ]) {
+    let entered = false;
+    f.ui.authorized = true;
+    f.ui.before = async action => {
+      if (action === 'publish') { entered = true; invalidate(); }
+    };
+    await assert.rejects(f.importFile(f.file));
+    assert.equal(entered, true);
+    await absent(f.index);
+    assert.equal(f.ui.broadcasts, 0);
+  }
+});
+
+test('Cindy file delivers after post-commit hold but never broadcasts into a retired document', async t => {
+  const f = await importWindow(t);
+  f.state.beforeSend = async () => { f.hold(); };
+  assert.deepEqual(await f.importFile(f.issue()), { type: 'theme', names: ['Mist'] });
+  assert.equal(f.ui.broadcasts, 1);
+  f.state.held = false;
+  f.state.beforeSend = async () => {};
+  f.ui.onBroadcast = () => f.lifetime.abort();
+  await assert.rejects(f.importFile(f.file));
+  assert.equal(f.ui.broadcasts, 1);
+});
+
+test('Cindy file native proxy sends only the selection ticket and does not retry a dropped publication', async t => {
+  const f = await importWindow(t);
+  const stream = { id: f.a.connection, instance: 'device-host', owner: f.owner, signal: new AbortController().signal };
+  let dispatched = 0;
+  const proxy = createHostIpcProxy({
+    baseUrl: f.url, token: f.token, instanceId: stream.instance, modelConnection: () => stream,
+    readOwner: () => ({ ...f.owner, canEnterApp: true }), applyAuthState() { assert.fail(); },
+    async fetch(url, init) {
+      const request = new URL(String(url));
+      assert.equal(request.origin, f.url);
+      const response = await fetch(url, init);
+      if (decodeURIComponent(request.pathname).endsWith('/' + cindy) && response.ok) {
+        const { args } = JSON.parse(String(init?.body));
+        assert.equal(args.length, 1);
+        assert.deepEqual(Object.keys(args[0]), ['ticket']);
+        assert.equal(args[0].ticket.length, 36);
+        await response.json();
+        dispatched++;
+        throw new TypeError('lost package receipt');
+      }
+      return response;
+    },
+  });
+  let invoke!: Parameters<Parameters<typeof registerHostIpcProxies>[0]['ipcMain']['handle']>[1];
+  const entry = entries.find(item => item.channel === cindy)!;
+  registerHostIpcProxies({
+    ipcMain: { removeHandler() {}, handle(_name, handler) { invoke = handler; } },
+    proxy, entries: [entry],
+    admit: {
+      'trusted-app-renderer': event => assert.equal(event, f.event),
+      'trusted-main-shell-renderer': () => assert.fail(),
+      'trusted-main-window-main-frame': () => assert.fail(),
+    },
+  });
+  await assert.rejects(async () => invoke(f.event, f.file), { code: 'RESULT_UNKNOWN' });
+  assert.equal(dispatched, 1);
+  assert.equal(f.ui.approvals, 1);
+  assert.equal(f.ui.broadcasts, 0);
+  assert.equal((await read(f.index)).themes[0].id, 'mist');
+});
+
+test('Cindy file checks hold just before index swap and verifies the committed index before broadcasting', async t => {
+  const f = await importWindow(t);
+  const write = syncFs.writeFileSync;
+  let held = false;
+  const open = syncFs.openSync;
+  let temp: number | undefined;
+  t.mock.method(syncFs, 'openSync', (...args: Parameters<typeof open>) => {
+    const fd = open(...args);
+    if (String(args[0]).startsWith(f.index + '.') && String(args[0]).endsWith('.tmp')) temp = fd;
+    return fd;
+  });
+  t.mock.method(syncFs, 'writeFileSync', (...args: Parameters<typeof write>) => {
+    write(...args);
+    if (args[0] === temp && !held) { held = true; f.hold(); f.state.held = false; }
+  });
+  await assert.rejects(f.importFile(f.issue()));
+  assert.ok(held);
+  await absent(f.index);
+  const rename = syncFs.renameSync;
+  let swapped = false;
+  t.mock.method(syncFs, 'renameSync', (from: string, to: string) => {
+    rename(from, to);
+    if (to === f.index) { swapped = true; write(to, '{}'); }
+  });
+  assert.deepEqual(await f.importFile(f.issue()), { type: 'invalid' });
+  assert.ok(swapped);
+  assert.equal(f.ui.broadcasts, 0);
 });

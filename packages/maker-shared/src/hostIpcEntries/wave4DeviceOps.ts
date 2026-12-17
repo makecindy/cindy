@@ -40,6 +40,12 @@ const migration = object({
 });
 
 export const WAVE4_DEVICE_OPS_IPC = [
+  { ...write, channel: 'cindy-files:open', timeoutMs: 120_000, params: [object({ ticket: { ...text, maxLength: 36 } })],
+    result: { type: 'oneOf', variants: [
+      object({ type: { ...text, enum: ['plugin'] }, packageSha256: { ...text, maxLength: 64 } }),
+      object({ type: { ...text, enum: ['theme'] }, names: array(text) }),
+      object({ type: { ...text, enum: ['unsupported', 'invalid', 'failed', 'cancelled'] } }),
+    ] } },
   { ...write, channel: 'maker:android:prepare-adb', params: [], result: preparation },
   { ...write, channel: 'maker:android:set-adb-path', params: [object({ adbPathOverride: nullable })], result: settings },
   { ...write, channel: 'maker:android:set-default-device', params: [object({ defaultDeviceSerial: nullable })], result: settings },
