@@ -853,7 +853,7 @@ import { registerWindowManualDragIpc } from './windowManualDragIpc';
 import { loadPackagedWindowsShellNative, loadWindowsTaskbarNative } from './windowsTaskbarNative';
 import { createWindowsDeepLinkHandoff, deepLinkRequestData } from './windowsDeepLinkHandoff';
 import { setWindowsWindowDarkMode } from './windowsWindowDarkMode';
-import { bindSessionShareDirectory } from './session-share/sessionShareWindowCore.js';
+import { pickSessionShareDirectory } from './session-share/sessionShareWindowCore.js';
 import {
   consumeWritableDirectoryPickerGrants,
   issueWritableDirectoryPickerGrant,
@@ -8584,8 +8584,17 @@ const registerIpcHandlers = () => {
         defaultPath,
         writableGrantScope,
         projectGrantScope,
-      }: { defaultPath?: string; writableGrantScope?: string; projectGrantScope?: string } = {},
+        sessionShareDraftId,
+      }: { defaultPath?: string; writableGrantScope?: string; projectGrantScope?: string; sessionShareDraftId?: string } = {},
     ) => {
+      if (sessionShareDraftId !== undefined) {
+        assertTrustedAppRendererEvent(event);
+        if (writableGrantScope !== undefined || projectGrantScope !== undefined)
+          throwIpcError('INVALID_PARAMS', 'A share import directory pick cannot carry another grant');
+        return pickSessionShareDirectory(event,
+          event.senderFrame === event.sender.mainFrame ? capturePickerDocument?.(event.sender) : undefined,
+          sessionShareDraftId, defaultPath);
+      }
       const projectOwner = projectWindowOwnerStamp();
       const projectScope =
         projectGrantScope === undefined
@@ -8631,7 +8640,6 @@ const registerIpcHandlers = () => {
           senderId: event.sender.id,
           directory: selectedPath,
         });
-        await bindSessionShareDirectory(event, targetWin, writableGrantScope, selectedPath);
       }
       return { success: true, path: displayedPath };
     },

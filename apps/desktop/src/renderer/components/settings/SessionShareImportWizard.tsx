@@ -164,9 +164,9 @@ export function SessionShareImportWizard({
   }, [draftId, password, closeAndReset, handleError]);
 
   const handlePickWorkdir = useCallback(async () => {
-    const res = await window.electronAPI.dialog.showOpenDirectory(draftId ? { writableGrantScope: draftId } : undefined);
+    const res = await window.electronAPI.dialog.showOpenDirectory(draftId && replaceUnavailable ? { sessionShareDraftId: draftId } : undefined);
     if (res.success && res.path) setWorkingDir(res.path);
-  }, [draftId]);
+  }, [draftId, replaceUnavailable]);
 
   const handleCommit = useCallback(
     async (overwrite = false) => {

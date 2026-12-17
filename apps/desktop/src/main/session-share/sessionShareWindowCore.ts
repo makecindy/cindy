@@ -4,8 +4,7 @@ import { realpath } from 'node:fs/promises';
 import { assertProjectRoot, captureProjectRoot, type ProjectRootIdentity } from '@cindy/maker-core/project-root-identity';
 import type { BrowserWindow, IpcMainInvokeEvent } from 'electron';
 import { createIpcError } from '../../shared/ipc-errors.js';
-import { isWritableDirectoryGrantErrorCode } from '../../shared/writableDirectoryGrantError.js';
-import { consumeWritableDirectoryPickerGrants, PICKER_GRANT_TTL_MS } from '../maker-ipc/writableDirectoryPickerGrant.js';
+import { PICKER_GRANT_TTL_MS } from '../maker-ipc/writableDirectoryPickerGrant.js';
 import { SHARE_FILE_EXTENSIONS } from './xdtshareFormat.pure.js';
 
 type Document = { id: string; signal: AbortSignal };
@@ -75,19 +74,33 @@ function sameWindow(entry: DraftWindow, sender: Sender) {
     !frame.isDestroyed() && sender.mainFrame === frame && services?.owner() === entry.owner;
 }
 
-export async function bindSessionShareDirectory(event: IpcMainInvokeEvent, picker: BrowserWindow | null,
-  scope: string, selected: string): Promise<void> {
-  const entry = draftWindows.get(scope);
-  if (!entry) return;
-  const owned = () => draftWindows.get(scope) === entry && sameWindow(entry, event.sender) && !!picker &&
-    !picker.isDestroyed() && picker.webContents === event.sender && services?.window(event) === picker;
-  if (!owned()) return;
+export async function pickSessionShareDirectory(event: IpcMainInvokeEvent, document: Document | undefined,
+  draftId: unknown, defaultPath?: unknown): Promise<{ success: true; path: string | null }> {
+  if (typeof draftId !== 'string' || !draftId || draftId.length > 128 ||
+      (defaultPath !== undefined && (typeof defaultPath !== 'string' || !path.isAbsolute(defaultPath)))) invalid();
+  if (!document) deny();
+  const { native, window, check } = captureWindow(event, document);
+  const entry = draftWindows.get(draftId) ?? deny();
+  const owned = () => {
+    check();
+    if (draftWindows.get(draftId) !== entry || entry.document !== document.id || !sameWindow(entry, event.sender)) deny();
+  };
+  owned();
   delete entry.pick;
-  if (!path.isAbsolute(selected)) return;
-  const root = await captureProjectRoot(await realpath(selected)).catch(() => null);
-  if (!root || !owned()) return;
-  const stat = statSync(root.canonical, { bigint: true });
+  const result = await native.dialog.showOpenDialog(window, {
+    properties: ['openDirectory', 'createDirectory'],
+    ...(defaultPath ? { defaultPath } : {}),
+  });
+  owned();
+  if (result.canceled || !result.filePaths.length) return { success: true, path: null };
+  const selected = result.filePaths[0]!;
+  if (result.filePaths.length !== 1 || !path.isAbsolute(selected)) invalid();
+  const root = await captureProjectRoot(await realpath(selected)).catch(() => null) ?? changedDirectory();
+  owned();
+  const stat = statSync(root.canonical, { bigint: true, throwIfNoEntry: false });
+  if (!stat?.isDirectory()) changedDirectory();
   entry.pick = { path: path.resolve(selected), root, dev: String(stat.dev), ino: String(stat.ino), expires: now() + PICKER_GRANT_TTL_MS };
+  return { success: true, path: selected };
 }
 
 export function isSessionShareWindowChannel(channel: string) {
@@ -151,13 +164,6 @@ function changedDirectory(): never {
 async function authorizedDirectory(event: IpcMainInvokeEvent, document: string, draftId: string, directory: string,
   check: () => void): Promise<ShareDirectorySelection> {
   if (!path.isAbsolute(directory) || directory.trim() !== directory) invalid();
-  try {
-    await consumeWritableDirectoryPickerGrants({ scopeId: draftId, senderId: event.sender.id, requestedDirs: [directory], previousDirs: [], checkOnly: true });
-  } catch (error) {
-    const code = (error as { code?: unknown }).code;
-    if (isWritableDirectoryGrantErrorCode(code)) throw createIpcError(code, 'Choose the working directory again');
-    throw error;
-  }
   const entry = draftWindows.get(draftId);
   const pick = entry?.pick;
   if (!entry || !pick || entry.document !== document || !sameWindow(entry, event.sender) || pick.expires <= now() ||
