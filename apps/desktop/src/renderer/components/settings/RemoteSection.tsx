@@ -1319,6 +1319,7 @@ export function RemoteSection({ showTitle = true }: { showTitle?: boolean } = {}
           </Button>
           {canManageHosts && (
             <Button
+              data-settings-search-action="Toggle the form to add an SSH host"
               variant="secondary"
               size="md"
               compact
