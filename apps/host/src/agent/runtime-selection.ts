@@ -149,7 +149,8 @@ import {
 } from '../../../desktop/src/main/maker-ipc/runtimeSetModel.js';
 import { modelGroupCandidateKey } from '../../../desktop/src/shared/modelGroups.js';
 import { readSessionBoundPluginEngineAccount } from '../../../desktop/src/main/plugin-engine-accounts/runtime.js';
-import { readSessionBoundSubscriptionAccount } from '../../../desktop/src/main/subscription-accounts/taskAccount.js';
+import { bindSessionSubscriptionAccount, readSessionBoundSubscriptionAccount } from '../../../desktop/src/main/subscription-accounts/taskAccount.js';
+import { resetRoutedTaskSubscriptionAccount, validateRoutedSubscriptionAccount } from '../../../desktop/src/main/subscription-accounts/runtime.js';
 import { parseScheduledModelBaseline } from '../../../desktop/src/shared/scheduledModelBaseline.js';
 import { workerModelGroupRouteAxes } from '../../../desktop/src/main/maker-ipc/sessionRuntimeHarnessSelection.js';
 import { bindModelGroupSession } from '../../../desktop/src/main/model-groups/sessionBindings.js';
@@ -1250,9 +1251,11 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
               routeChangeAttribution,
             },
           ),
-        performCrossSwitch: async ({ sessionId: sid, targetAgentKind, agentDeviceId, model, providerId, effort, fastMode, skipBootstrap, routeChangeAttribution }) => {
+        performCrossSwitch: async ({ sessionId: sid, targetAgentKind, agentDeviceId, model, providerId, effort, fastMode, skipBootstrap, routeChangeAttribution, accountId, accountChanges, commitLocalRoute }) => {
           assertRoute?.();
           if (targetAgentKind === 'acp') return { switched: false };
+          const bound = accountId ? readSessionBoundSubscriptionAccount(sid, providerId) : undefined;
+          const moves = accountChanges === true || (!!accountId && !!bound && bound !== accountId);
           return performSessionAgentSwitch(agentSwitchDeps, {
             sessionId: sid,
             targetAgentKind,
@@ -1267,6 +1270,23 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
             preserveModelGroupBinding: true,
             assertSelectionCurrent: assertRoute,
             routeChangeAttribution,
+            ...(!agentDeviceId ? {
+              localSubscriptionAccount: {
+                changes: moves,
+                ...(accountId ? { validate: () => {
+                  if (!validateRoutedSubscriptionAccount(providerId, accountId)) {
+                    throwIpcError('MODEL_SELECTION_UNAVAILABLE', 'The selected subscription account is unavailable');
+                  }
+                } } : {}),
+                ...(moves ? { prepare: () => resetRoutedTaskSubscriptionAccount(sid, providerId, accountId) } : {}),
+                commit: async () => {
+                  if (!moves && accountId) {
+                    await bindSessionSubscriptionAccount(sid, providerId, accountId).catch(() => false);
+                  }
+                  commitLocalRoute?.();
+                },
+              },
+            } : {}),
           });
         },
         writeSwitchNote: async (sid, note, clientId) => {
