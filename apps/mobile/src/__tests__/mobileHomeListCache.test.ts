@@ -3,6 +3,9 @@ import { cacheHomeListSnapshot, getCachedHomeListSnapshot } from '@/session/mobi
 import { hydrateRemoteProjectAliases, refreshRemoteProjectAliases, remoteProjectAliasesSnapshot, setRemoteProjectAliasesAccount } from '@/session/remoteProjectAliases';
 import { resolveProjectAliasForSessions } from '@cindy/maker-shared/project-alias-sync';
 import type { RemoteSession } from '@/session/types';
+import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { remoteSessionStore } from '@/session/remoteSessionStore';
+import { unarchiveSessionAfterSend } from '@/session/unarchiveAfterSend';
 
 const store = vi.hoisted(() => new Map<string, string>());
 const USER_ID = 'user-1';
@@ -396,6 +399,152 @@ describe('mobileHomeListCache', () => {
     resume();
     await Promise.all([removal, clear]);
     expect(store.size).toBe(0);
+  });
+
+  it('does not restore an archived task as pending when reopening from the prefetched Home cache', async () => {
+    const { prefetchCachedHomeListState } = await import('@/session/mobileHomeListCache');
+    const task = makeSession('archived-on-host', 'mac', { snoozedUntil: isoAt(8), snoozedAt: isoAt(2) });
+    setMobileAuthOwner(USER_ID);
+    try {
+      await cacheHomeListSnapshot(USER_ID, [task, makeSession('other-task', 'mac')]);
+      prefetchCachedHomeListState(USER_ID);
+      await Promise.resolve();
+
+      remoteSessionStore.applyRemotePush('mac', 'local-db:sessions:patched', {
+        sessionId: task.id,
+        patch: { status: 'archived', archivedAt: isoAt(4), updatedAt: isoAt(4) },
+      });
+
+      const [device] = await getCachedHomeListSnapshot(USER_ID);
+      expect(device.sessions).toHaveLength(2);
+      expect(device.sessions.find(row => row.id === task.id)).toMatchObject({
+        status: 'archived', archivedAt: isoAt(4), snoozedUntil: null, snoozedAt: null,
+      });
+      expect(device.sessions.find(row => row.id === 'other-task')?.status).toBe('active');
+
+      remoteSessionStore.applyRemotePush('mac', 'local-db:sessions:patched', {
+        sessionId: task.id,
+        patch: { status: 'active', updatedAt: isoAt(5) },
+      });
+      const [restored] = await getCachedHomeListSnapshot(USER_ID);
+      expect(restored.sessions.find(row => row.id === task.id)).toMatchObject({
+        status: 'active', archivedAt: null,
+      });
+    } finally {
+      remoteSessionStore.clear();
+      setMobileAuthOwner(null);
+    }
+  });
+
+  it('discards a stale Home prefetch started during a confirmed restore write', async () => {
+    const { cacheConfirmedHomeSessionStatus, prefetchCachedHomeListState } = await import('@/session/mobileHomeListCache');
+    const storage = (await import('@react-native-async-storage/async-storage')).default;
+    const task = makeSession('restored-during-prefetch', 'mac', { status: 'archived', archivedAt: isoAt(4) });
+    await cacheHomeListSnapshot(USER_ID, [task]);
+
+    const writeStarted = Promise.withResolvers<void>();
+    const finishWrite = Promise.withResolvers<void>();
+    vi.mocked(storage.setItem).mockImplementationOnce(async (key, value) => {
+      writeStarted.resolve();
+      await finishWrite.promise;
+      store.set(key, value);
+    });
+    const restore = cacheConfirmedHomeSessionStatus(USER_ID, 'mac', task.id, {
+      status: 'active', updatedAt: isoAt(5),
+    }, () => true);
+    await writeStarted.promise;
+    prefetchCachedHomeListState(USER_ID);
+    const reopening = getCachedHomeListSnapshot(USER_ID);
+    finishWrite.resolve();
+    await restore;
+
+    expect((await reopening)[0].sessions[0]).toMatchObject({
+      id: task.id, status: 'active', archivedAt: null, updatedAt: isoAt(5),
+    });
+  });
+
+  it('preserves snooze fields when a host push coalesces restore and snooze', async () => {
+    const task = makeSession('restored-and-snoozed', 'mac', { status: 'archived', archivedAt: isoAt(4) });
+    setMobileAuthOwner(USER_ID);
+    try {
+      await cacheHomeListSnapshot(USER_ID, [task]);
+      remoteSessionStore.applyRemotePush('mac', 'local-db:sessions:patched', {
+        sessionId: task.id,
+        patch: { status: 'active', archivedAt: null, snoozedAt: isoAt(6), snoozedUntil: isoAt(12) },
+      });
+      remoteSessionStore.applyRemotePush('mac', 'local-db:sessions:patched', {
+        sessionId: task.id, patch: { status: 'active' },
+      });
+      expect((await getCachedHomeListSnapshot(USER_ID))[0].sessions[0]).toMatchObject({
+        status: 'active', archivedAt: null, snoozedAt: isoAt(6), snoozedUntil: isoAt(12),
+      });
+
+      remoteSessionStore.applyRemotePush('mac', 'local-db:sessions:patched', {
+        sessionId: task.id, patch: { status: 'active', snoozedAt: null, snoozedUntil: null },
+      });
+      expect((await getCachedHomeListSnapshot(USER_ID))[0].sessions[0]).toMatchObject({
+        status: 'active', snoozedAt: null, snoozedUntil: null,
+      });
+    } finally {
+      remoteSessionStore.clear();
+      setMobileAuthOwner(null);
+    }
+  });
+
+  it.each([true, false])('persists a restore after sending only if the host confirms it (%s)', async confirmed => {
+    const task = makeSession(
+      confirmed ? 'send-restore-confirmed' : 'send-restore-rejected', 'mac',
+      { status: 'archived', archivedAt: isoAt(4) },
+    );
+    setMobileAuthOwner(USER_ID);
+    try {
+      remoteSessionStore.setDeviceSessions('mac', 'Mac', [task]);
+      await cacheHomeListSnapshot(USER_ID, [task]);
+
+      let statusBeforeReceipt: RemoteSession['status'] | undefined;
+      let requestedChannel: string | undefined;
+      await unarchiveSessionAfterSend(task.id, 'mac', async <T,>(_deviceId: string, channel: string) => {
+        requestedChannel = channel;
+        statusBeforeReceipt = (await getCachedHomeListSnapshot(USER_ID))[0]?.sessions[0]?.status;
+        if (!confirmed) throw new Error('HOST_REJECTED');
+        return { ...task, status: 'active', archivedAt: null, updatedAt: isoAt(5) } as T;
+      });
+
+      expect(requestedChannel).toBe('local-db:sessions:get');
+      expect(statusBeforeReceipt).toBe('archived');
+      expect((await getCachedHomeListSnapshot(USER_ID))[0].sessions[0]).toMatchObject(confirmed
+        ? { status: 'active', archivedAt: null, updatedAt: isoAt(5) }
+        : { status: 'archived', archivedAt: isoAt(4) });
+    } finally {
+      remoteSessionStore.clear();
+      setMobileAuthOwner(null);
+    }
+  });
+
+  it.each([false, true])('reconciles a cache-only outbox restore without overriding a newer archive push (%s)', async newerArchive => {
+    const task = makeSession('outbox-restore', 'mac', { status: 'archived', archivedAt: isoAt(4) });
+    setMobileAuthOwner(USER_ID);
+    remoteSessionStore.clear();
+    try {
+      await cacheHomeListSnapshot(USER_ID, [task]);
+      const invoke = vi.fn();
+      await unarchiveSessionAfterSend(task.id, 'mac', invoke, async () => {
+        if (newerArchive) {
+          remoteSessionStore.applyRemotePush('mac', 'local-db:sessions:patched', {
+            sessionId: task.id, patch: { status: 'archived', archivedAt: isoAt(6), updatedAt: isoAt(6) },
+          });
+        }
+        return { ...task, status: 'active', archivedAt: null, updatedAt: isoAt(5) };
+      });
+
+      expect(invoke).not.toHaveBeenCalled();
+      expect((await getCachedHomeListSnapshot(USER_ID))[0].sessions[0]).toMatchObject(newerArchive
+        ? { status: 'archived', archivedAt: isoAt(6), updatedAt: isoAt(6) }
+        : { status: 'active', archivedAt: null, updatedAt: isoAt(5) });
+    } finally {
+      remoteSessionStore.clear();
+      setMobileAuthOwner(null);
+    }
   });
 
   it('scopes the cache per user: another account never reads a previous account snapshot', async () => {

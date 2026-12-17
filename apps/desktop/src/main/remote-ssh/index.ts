@@ -125,23 +125,14 @@ import { withRehydrateCloseSuppressed } from '../maker-host/rehydrateCloseSuppre
 import { RemoteHostHydrationQueue } from './hydration-queue.js';
 import { nudgeNetworkWatch, watchNetworkChanges } from '../device-link/networkChanges.js';
 import type { SshHostDeviceLabel } from '../../shared/sshAccess.js';
+import { formatSshAgentUnavailableMessage } from '../../shared/sshAgentUnavailableMessage.js';
 
 export { redactSshSensitiveText };
 
 const log = createLogger('remote-ssh/ipc');
 
-const AGENT_AUTH_MARKER = '# xdt-maker:auth=agent';
-const DIRECT_KEY_AUTH_MARKER = '# xdt-maker:auth=key';
-
 export function formatAgentUnavailableError(reason?: AgentUnavailableReason): string {
-  switch (reason) {
-    case 'environment-unset': return t('settings.remote.agentError.environmentUnset');
-    case 'endpoint-empty': return t('settings.remote.agentError.endpointEmpty');
-    case 'endpoint-unavailable': return t('settings.remote.agentError.endpointUnavailable');
-    default: return t('settings.remote.agentError.defaultUnavailable')
-      .replaceAll('{{agentMarker}}', AGENT_AUTH_MARKER)
-      .replaceAll('{{marker}}', DIRECT_KEY_AUTH_MARKER);
-  }
+  return formatSshAgentUnavailableMessage(t, reason);
 }
 
 async function installRemoteAgent(

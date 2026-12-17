@@ -2,7 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { getRandomBytes } from 'expo-crypto';
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex } from '@noble/hashes/utils';
-import { DeviceLinkClient, parseSharedTaskPeer, sharedTaskDeviceId, type DeviceLinkClientOptions, type RoutedDeviceLinkClient, type SharedTaskApi, type SharedTaskIdentity } from '@cindy/device-link';
+import { DeviceLinkClient, parseSharedTaskPeer, sharedTaskDeviceId, sharedTaskHostPeer, type DeviceLinkClientOptions, type RoutedDeviceLinkClient, type SharedTaskApi, type SharedTaskIdentity } from '@cindy/device-link';
 import { AgentNetSharingClient, AgentNetSharingTransport, AgentNetSocket, NativeTransport, PortableAgentNetClient,
   encodeAgentNetSharingInvitation, parseAgentNetSharingInvitation, syncAgentNetSharingOrigins, toBase64Url, utf8,
   type AgentNetSharingInvitation, type BinarySocket, type SessionConfig, type SessionHandle, type SharingRequestOptions } from '@cindy/agent-net/portable';
@@ -318,6 +318,7 @@ export async function requestMobileAgentNetSharedTask(path: string, options: Sha
     const rows = new Map<string, unknown>(), unavailable = new Set<string>();
     const ownedPrivateTasks = new Map<string, OwnedPrivateTask>();
     const retainedRows = new Map<string, unknown>();
+    const pendingGuestPeers = new Set<string>();
     let incomplete = results.some(r => r.status === 'rejected');
     for (let i = 0; i < results.length; i++) {
       const result = results[i], route = sources[i].route;
@@ -375,6 +376,7 @@ export async function requestMobileAgentNetSharedTask(path: string, options: Sha
             unavailable.add(existing.resourceId);
             const retained = state.listedGuestTasks.get(existing.resourceId);
             if (retained !== undefined) retainedRows.set(existing.resourceId, retained);
+            else if (!state.transportBackoff.get(existingKey)?.parked) pendingGuestPeers.add(sharedTaskHostPeer(existing.resourceId, existing.hostDeviceId));
             continue;
           }
           if (listed === undefined) {
@@ -417,7 +419,8 @@ export async function requestMobileAgentNetSharedTask(path: string, options: Sha
       if (state.ownedPrivateTasks.size <= 10_000) break;
       state.ownedPrivateTasks.delete(resourceId);
     }
-    return { sharedTasks: [...rows.values()], unavailableSharedTaskIds: [...unavailable], ...(incomplete ? { authorityIncomplete: true } : {}) };
+    return { sharedTasks: [...rows.values()], unavailableSharedTaskIds: [...unavailable],
+      ...(pendingGuestPeers.size ? { pendingGuestPeers } : {}), ...(incomplete ? { authorityIncomplete: true } : {}) };
   }
   const match = /^\/api\/device-link\/shared-tasks\/([^/]+)/.exec(path);
   const resourceId = match && decodeURIComponent(match[1]);

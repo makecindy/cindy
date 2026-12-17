@@ -150,6 +150,11 @@
     "commandCode": {
       "creditsLine": "{{remaining}} / {{total}} créditos restantes"
     },
+    "minimax": {
+      "title": "Cota do plano MiniMax",
+      "currentWindow": "Janela atual",
+      "thirdPartyTitle": "Cotas de planos de terceiros"
+    },
     "mimo": {
       "usage": "Ver uso do MiMo Token Plan",
       "period": "Ciclo atual",
@@ -1360,6 +1365,7 @@
     "live": "Ao vivo",
     "controlling": "Controlando",
     "viewOnly": "Somente visualização",
+    "encryptionRequired": "Não foi possível estabelecer uma conexão criptografada. Verifique se você entrou no Cindy e está online nos dois dispositivos e tente de novo.",
     "upgrade": "Atualize o Cindy no computador para usar a área de trabalho remota.",
     "disabled": "No computador, ative a área de trabalho remota em Configurações → Controle remoto.",
     "busy": "Outro dispositivo ou Agent está usando o computador. Pare de controlá-lo pelo outro dispositivo ou aguarde o Agent terminar.",
@@ -2530,6 +2536,9 @@
         "addFailed": "Falha ao adicionar máquina",
         "addConflict": "A configuração SSH mudou durante a adição desta máquina. Recarregue-a, revise a entrada do host e tente novamente.",
         "connectFailed": "Falha na conexão",
+        "connectTimeout": "Não foi possível conectar a {{target}} via TCP. Verifique o host e a porta, as regras de firewall ou grupo de segurança e se o servidor bloqueia o endereço deste computador.",
+        "handshakeTimeout": "O TCP para {{target}} está aberto, mas o handshake SSH não foi concluído. Verifique se o serviço SSH nessa porta está em execução e não está sobrecarregado.",
+        "authTimeout": "O TCP e o handshake SSH foram concluídos, mas a autenticação com {{target}} não terminou a tempo. Verifique se o ssh-agent local está aguardando confirmação ou não tem a chave, e se a autenticação no servidor (por exemplo LDAP ou 2FA) está lenta.",
         "disconnectFailed": "Falha ao desconectar",
         "removeFailed": "Falha ao remover",
         "autoConnectFailed": "Falha ao salvar a configuração de conexão automática",
@@ -8967,12 +8976,14 @@
         "fullAccessConfirm": {
           "title": "Usar Acesso total em {{name}}?",
           "description": "As novas tarefas deste grupo vão rodar sem confirmar cada etapa, não importa quem mencione o bot. As mensagens do grupo são controladas pelos membros, então faça isso só se confiar em todos.",
+          "dmDescription": "As novas tarefas de qualquer conversa privada com este bot vão usar Acesso total e rodar sem confirmar cada etapa.",
           "confirm": "Usar Acesso total",
           "cancel": "Cancelar"
         },
         "widerConfirm": {
           "title": "Ampliar as permissões de {{name}}?",
           "description": "As novas tarefas deste grupo vão passar de “{{current}}” para “{{next}}”, não importa quem mencione o bot. As mensagens do grupo são controladas pelos membros, então faça isso só se confiar em todos.",
+          "dmDescription": "As permissões das novas tarefas de qualquer conversa privada com este bot vão passar de “{{current}}” para “{{next}}”.",
           "confirm": "Mudar mesmo assim",
           "cancel": "Cancelar"
         },
@@ -19186,6 +19197,8 @@
       "accountBoundaryPending": "O Cindy ainda está alterando o estado da conta, então esta tarefa ainda não pode começar. Aguarde um momento e pressione Tentar novamente. Se isso persistir, reinicie o Cindy.",
       "codexThreadStale": "O modo de autenticação do Codex mudou — esta tarefa não pode continuar. Inicie uma nova tarefa para aplicá-lo.",
       "codexStartupAuthBlocked": "O Codex não pôde iniciar porque a fonte do modelo precisa de autorização. Sua mensagem ainda não foi enviada. Restaure o acesso no computador ou serviço que fornece o modelo para esta tarefa e tente novamente.",
+      "codexFallbackMetadataStale": "Não foi possível iniciar esta tarefa: a versão do Codex não corresponde à esperada por esta versão do {{appName}}.",
+      "codexFallbackMetadataStaleRecovery": "Atualize o {{appName}} e o Codex para a versão mais recente e selecione “Tentar novamente”. Se ainda falhar, compartilhe este erro com a equipe do {{appName}}.",
       "codexTaskLoginDisconnected": "O login do Codex usado nesta tarefa foi desconectado. Entre novamente no ChatGPT e tente de novo.",
       "codexSharedAuthLinkUnavailable": "Neste computador o Codex já tem um login ativo, mas esta tarefa não consegue usá-lo: não é possível criar o vínculo com esse login (com uma conta padrão do Windows, normalmente não é possível). Verifique se o {{appName}} neste computador tem permissão para criar esse vínculo (no Windows, execute-o uma vez como administrador ou ative o modo de desenvolvedor) e clique em “Tentar novamente”. Você também pode clicar em “Entrar novamente no ChatGPT” para que a Cindy use um login próprio para esta tarefa.",
       "codexResumeNotReady": "O Codex não pode retomar esta tarefa agora. Tente novamente daqui a pouco.",
@@ -22475,6 +22488,7 @@
         "menu": "Promover a automação de projeto",
         "noWorkingDir": "Não é possível promover um agendamento sem diretório de trabalho",
         "pluginEngine": "Mecanismos de plugin só funcionam neste computador; não é possível promover este agendamento a automação do projeto",
+        "script": "As automações de projeto não oferecem suporte ao modo “Somente script”",
         "success": "Promovido a automação de projeto"
       },
       "editProject": {
@@ -28028,6 +28042,7 @@
     "loginSignedInElsewhere": "A linha de comando ainda está conectada a outra conta, então entrar novamente não vai trocá-la. Saia primeiro na linha de comando e depois escolha Entrar novamente. Se você adicionou a conta separadamente, remova-a e adicione-a de novo.",
     "unassigned": "Conta não atribuída",
     "boundUnavailable": "Conta indisponível",
+    "codexLoginUnconfirmed": "Não foi possível confirmar o login do ChatGPT no Codex. Verifique se você entrou no Codex com uma conta do ChatGPT e tente novamente.",
     "providerManagedAuth": "O provedor atual do Codex não disponibiliza informações da conta do ChatGPT. Ao adicionar o provedor, selecione “$t(subscriptionAccounts.signIn.anotherAccount)” para usar uma pasta separada.",
     "signIn": {
       "checking": "Verificando a conta local…",

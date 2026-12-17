@@ -264,6 +264,14 @@ function redirectsPlainHttp(node: Directive, files: Map<string, string>, main: s
   );
 }
 
+function isDirectRegexReturn(node: Directive): boolean {
+  if (node.name !== 'location' || node.children?.length !== 1) return false;
+  const [modifier] = node.args;
+  const regex = node.args.length === 1 ? modifier.startsWith('~') : node.args.length === 2 && ['~', '~*'].includes(modifier);
+  const [handler] = node.children;
+  return regex && handler.name === 'return' && !handler.children && handler.args.every((arg) => !/\$(?![1-9])/.test(arg));
+}
+
 function location(port: number, tls: boolean): string {
   const routes = [API, '/api/agent-net/'].map((prefix) => `location ^~ ${prefix} {
     proxy_pass ${prefix === API && tls ? 'https' : 'http'}://127.0.0.1:${prefix === API ? port : 3348};
@@ -358,6 +366,7 @@ export function planNginx(options: {
   const usesNumberedCapture = (node: Directive, seen: string[] = []): boolean => {
     if (node.args.some((arg) => /\$[1-9]/.test(arg))) return true;
     if (!node.children) return false;
+    if (!seen.length && isDirectRegexReturn(node)) return false;
     const ancestors = [...seen, node.file];
     return children(node.children, files, main, ancestors).some((child) => usesNumberedCapture(child, ancestors));
   };

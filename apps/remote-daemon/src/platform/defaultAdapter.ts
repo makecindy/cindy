@@ -34,6 +34,7 @@ import {
   resolveLinuxGnomeCaptureBinary,
   type LinuxNativeDisplay,
 } from './linuxPlatform.js';
+import { createWindowsDiagnosticLog } from './windowsDiagnostics.js';
 import { WindowsHostMute } from './windowsMute.js';
 import { createWindowsMuteLog } from './windowsMuteDiagnostics.js';
 import { NativeInputBridge, type NativeInputDisplayBounds } from './nativeInputBridge.js';
@@ -267,6 +268,9 @@ export function createDefaultPlatformAdapter(
     platform,
     env,
     binaryPath: options.inputBinaryPath,
+    reportEditableFailure: platform === 'win32' && options.logsDir
+      ? createWindowsDiagnosticLog(options.logsDir, 'editableClick')
+      : undefined,
     coordinateMode: platform === 'linux' ? 'normalized' : 'screen-points',
     ...(platform === 'linux'
       ? {
@@ -376,6 +380,12 @@ export function createDefaultPlatformAdapter(
     async releaseInput() {
       await nativeInput.release();
     },
+    ...(platform === 'win32' && !options.onInput
+      ? {
+          editableAvailable: nativeInput.windowsEditable.editableAvailable,
+          editableAt: nativeInput.windowsEditable.editableAt,
+        }
+      : {}),
     ...(nativeInput.getBinaryPath() && platform !== 'linux'
       ? {
           lockScreen: (isCurrent, signal) => nativeInput.lockScreen(isCurrent, signal),

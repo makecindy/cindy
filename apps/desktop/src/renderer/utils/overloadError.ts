@@ -12,7 +12,7 @@ export function parseOverloadError(
   if (/\bat capacity\b/i.test(message) || /\bcurrently overloaded\b/i.test(message)) {
     return { kind: 'capacity' };
   }
-  if (/\boverloaded_error\b|\b529\b/.test(message)) return { kind: 'overloaded' };
+  if (/\boverloaded_error\b|(?<!- free space on that volume: )\b529\b/.test(message)) return { kind: 'overloaded' };
   return null;
 }
 
