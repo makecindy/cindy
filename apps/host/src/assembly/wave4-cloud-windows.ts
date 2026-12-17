@@ -1,4 +1,5 @@
 import { CLOUD_CLIENT_CHANNELS } from '../../../desktop/src/shared/cloudSettingsChannels.js';
+import type { CloudUpgradeOperation } from '../../../desktop/src/shared/cloudInstanceControl.js';
 import type { CloudClientOpen } from '../../../desktop/src/shared/cloudSettingsClient.js';
 import { cloudSettingsSessionChannels } from '../agent/presweep/cloudSettingsSessionOwner.js';
 import type { HostIpcBinding, HostIpcHandlerContext, ResultFields } from '../ipc-bindings/index.js';
@@ -18,10 +19,17 @@ const opened = {
   resourceCpuCores: 'optional', handle: 'required', instanceId: 'required', deviceId: 'required', ownerGeneration: 'required',
 } as const satisfies ResultFields<CloudClientOpen>;
 
+const upgradeOperation = {
+  operationId: 'required', phase: 'required', active: 'required', updatedAtMs: 'required',
+} as const satisfies ResultFields<CloudUpgradeOperation>;
+
 export const wave4CloudWindowsAssembly = {
   family: 'wave4-cloud-windows',
   ports: { captureCloudSettingsOperation: 'lazy' },
-  resultFields: { [CLOUD_CLIENT_CHANNELS.open]: { result: opened } },
+  resultFields: {
+    [CLOUD_CLIENT_CHANNELS.open]: { result: opened },
+    [CLOUD_CLIENT_CHANNELS.instanceUpgrade]: { result: upgradeOperation },
+  },
   bind(ctx) {
     return Object.fromEntries(cloudSettingsSessionChannels.map(channel => [channel,
       ((args, request) => ctx.captureCloudSettingsOperation(request, channel)(args)) satisfies HostIpcBinding]));

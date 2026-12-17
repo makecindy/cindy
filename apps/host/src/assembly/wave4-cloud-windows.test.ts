@@ -29,6 +29,7 @@ import { createHostServer } from '../server.mjs';
 import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
 import { HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_FAMILIES, hostIpcFingerprint } from '@cindy/maker-shared/host-ipc-registry';
 import { runDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
+import { cloudUpgradeOperationSchema } from '../../../desktop/src/shared/cloudInstanceControl.js';
 import { cloudClientOpenSchema } from '../../../desktop/src/shared/cloudSettingsClient.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { admitHostProfile } from '../agent/handover-admission.js';
@@ -236,6 +237,7 @@ const remoteInstance = 'instance-a';
 const domain = 'databaseWarning';
 const sessionsPath = '/client/instances/' + remoteInstance + '/settings/sessions';
 const maintenancePath = '/instances/' + remoteInstance + '/maintenance';
+const upgradePath = maintenancePath + '/upgrade';
 const policyRevision = 'a'.repeat(64);
 type CloudHop = { method: string; path: string; body: unknown; authorization: string | null };
 type CloudHook = (hop: CloudHop) => Response | void | Promise<Response | void>;
@@ -245,6 +247,8 @@ function cloudServer() {
   const hooks = { before: undefined as CloudHook | undefined, after: undefined as CloudHook | undefined };
   const views = new Map<string, unknown>();
   let revision = 1;
+  let running = false;
+  let releaseTag = '0.1.109';
   const calendar = { timezone: 'UTC', windows: [{ id: 'night', weekdays: [1], startLocal: '02:00', endLocal: '04:00' }] };
   const maintenance = (autoUpdate: boolean) => ({
     instanceId: remoteInstance, revision: policyRevision, defaultsRevision: 1, autoUpdate,
@@ -276,12 +280,25 @@ function cloudServer() {
     if (override) return override;
     if (hop.path === '/instance-login/api/manage/instances') return Response.json({ instances: [{
       deviceId, instanceId: remoteInstance, customLabel: 'A', nameSequence: 1,
-      status: { deviceId, instanceId: remoteInstance, desiredState: 'stopped', runtimeState: 'stopped',
-        image: 'registry.example.test/cloud:0.1.108@sha256:' + 'a'.repeat(64), readiness: { ready: false },
-        updateAvailable: false, latestReleaseTag: '0.1.108', upgrade: { state: 'idle' }, observedAtMs: 100 },
+      status: { deviceId, instanceId: remoteInstance,
+        desiredState: running ? 'running' : 'stopped', runtimeState: running ? 'running' : 'stopped',
+        image: 'registry.example.test/cloud:0.1.108@sha256:' + 'a'.repeat(64), readiness: { ready: running },
+        updateAvailable: running, latestReleaseTag: releaseTag, upgrade: { state: 'idle' }, observedAtMs: 100 },
     }] });
     if (hop.path === '/instance-login/api/manage/instances/wake') return Response.json({});
     if (hop.path === maintenancePath) return Response.json(maintenance(hop.method === 'PATCH' ? false : true));
+    if (hop.path === upgradePath) {
+      if (hop.method === 'GET') {
+        return Response.json({
+          instanceId: remoteInstance, latestReleaseTag: releaseTag, updateAvailable: running,
+          manualUpgrade: true, operation: null,
+        });
+      }
+      if (hop.method === 'POST') {
+        const { requestId } = hop.body as { requestId: string };
+        return Response.json({ operation: { operationId: 'upg-' + requestId, phase: 'updating', active: true, updatedAtMs: 200 } });
+      }
+    }
     if (hop.path === sessionsPath && hop.method === 'POST') return Response.json({ instanceId: remoteInstance, deviceId,
       sessionId: randomUUID(), runtimeId: randomUUID(), domains: [domain, 'personalization'], managementV1: true });
     const session = hop.path.slice(sessionsPath.length);
@@ -297,7 +314,10 @@ function cloudServer() {
     throw new Error('Unexpected cloud path ' + hop.method + ' ' + hop.path);
   }
   return { sent, hooks, views, outboundFetch,
+    setRunning(value: boolean) { running = value; },
+    setReleaseTag(tag: string) { releaseTag = tag; },
     writes: () => sent.filter(hop => hop.method !== 'GET' && !hop.path.endsWith('/heartbeat')),
+    upgrades: () => sent.filter(hop => hop.method === 'POST' && hop.path === upgradePath),
     updates: () => sent.filter(hop => hop.path.endsWith('/requests') && (hop.body as { command: { kind: string } }).command.kind === 'update') };
 }
 
@@ -379,7 +399,7 @@ async function cloudFixture(context: import('node:test').TestContext, { legacy =
   const manifest = HOST_FAMILY_ASSEMBLY.filter(item => item.family === cloudFamily);
   assert.equal(manifest.length, 1);
   const bindings = assembleHostFamilies(manifest, assembly)[cloudFamily];
-  assert.equal(cloudEntries.length, 9);
+  assert.equal(cloudEntries.length, 10);
   assert.deepEqual(Object.keys(bindings).sort(), cloudEntries.map(entry => entry.channel).sort());
   const token = randomUUID();
   const mismatches: string[] = [];
@@ -554,6 +574,7 @@ test('a Device Link execution borrowing a registered window reaches no cloud end
     open: { deviceId }, read: { handle, domains: [domain] }, save: { handle, change: {} }, receipt: { handle, operationId: randomUUID() },
     manage: { handle, command: { operation: 'list', section: 'providers' } }, 'cancel-authorizations': { handle }, close: { handle },
     'instance-power': { deviceId, action: 'wake' }, 'instance-policy': { deviceId, change: policyChange },
+    'instance-upgrade': { deviceId, requestId: randomUUID() },
   })) await refused(await page.call(suffix, input));
   assert.equal(f.cloud.sent.length, prior);
   f.state.device = false;
@@ -572,6 +593,7 @@ test('a hold before the write sends nothing, and a hold reached at dispatch stop
     open: { deviceId }, read: { handle, domains: [domain] }, save: { handle, change }, receipt: { handle, operationId: change.operationId },
     manage: { handle, command: { operation: 'list', section: 'providers' } }, 'cancel-authorizations': { handle }, close: { handle },
     'instance-power': { deviceId, action: 'wake' }, 'instance-policy': { deviceId, change: policyChange },
+    'instance-upgrade': { deviceId, requestId: randomUUID() },
   })) await refused(await page.call(suffix, input));
   assert.equal(f.cloud.sent.length, prior);
   f.state.held = false;
@@ -676,3 +698,58 @@ for (const mode of ['switch', 'generation', 'navigation', 'release'] as const) {
     assert.equal((await ok(next, 'read', { handle: fresh.handle, domains: [domain] })).length, 1);
   });
 }
+
+test('instance-upgrade runs over the native window route, blocks unconfirmed replays, and enforces hold and revocation boundaries', async t => {
+  const f = await cloudFixture(t);
+  f.cloud.setRunning(true);
+  const page = await f.openWindow();
+  const req1 = randomUUID();
+  await refused(await page.call('instance-upgrade', { deviceId, requestId: req1 }, { headers: { origin: 'http://127.0.0.1' } }));
+  await refused(await page.call('instance-upgrade', { deviceId, requestId: req1 }, { headers: { cookie: 'browser=1' } }));
+  assert.equal(f.cloud.sent.length, 0);
+
+  const started = cloudUpgradeOperationSchema.parse(await ok(page, 'instance-upgrade', { deviceId, requestId: req1 }));
+  assert.deepEqual(started, { operationId: 'upg-' + req1, phase: 'updating', active: true, updatedAtMs: 200 });
+  assert.equal(f.cloud.upgrades().length, 1);
+  assert.deepEqual(f.cloud.sent.map(hop => hop.method + ' ' + hop.path), [
+    'GET /instance-login/api/manage/instances',
+    'GET ' + upgradePath,
+    'POST ' + upgradePath,
+  ]);
+
+  f.cloud.hooks.before = hop => {
+    if (hop.method === 'POST' && hop.path === upgradePath) f.state.generation++;
+  };
+  await refused(await page.call('instance-upgrade', { deviceId, requestId: randomUUID() }));
+  assert.equal(f.cloud.upgrades().length, 1);
+  f.cloud.hooks.before = undefined;
+
+  f.beforeReply(() => { f.state.generation++; f.state.held = true; });
+  const reqHold = randomUUID();
+  const afterHold = cloudUpgradeOperationSchema.parse(await ok(page, 'instance-upgrade', { deviceId, requestId: reqHold }));
+  assert.equal(afterHold.operationId, 'upg-' + reqHold);
+  assert.equal(f.state.held, true);
+  f.state.held = false;
+
+  const reqLost = randomUUID();
+  f.cloud.hooks.after = hop => {
+    if (hop.method === 'POST' && hop.path === upgradePath) throw new Error('upgrade response lost');
+  };
+  await refused(await page.call('instance-upgrade', { deviceId, requestId: reqLost }));
+  f.cloud.hooks.after = undefined;
+  assert.equal(f.cloud.upgrades().length, 3);
+  await refused(await page.call('instance-upgrade', { deviceId, requestId: reqLost }));
+  await refused(await page.call('instance-upgrade', { deviceId, requestId: randomUUID() }));
+  assert.equal(f.cloud.upgrades().length, 3);
+
+  f.cloud.setReleaseTag('0.1.110');
+  f.beforeReply(async () => { await page.retire(); });
+  await refused(await page.call('instance-upgrade', { deviceId, requestId: randomUUID() }));
+  assert.equal(f.cloud.upgrades().length, 4);
+
+  if (process.env.CINDY_TEST_SLOW_FS === '1') {
+    const slow = Reflect.get(globalThis, Symbol.for('cindy.testSlowFs')) as { seed: number; first: number[] };
+    assert.ok(slow.first.some(ms => ms > 0));
+    t.diagnostic('instance-upgrade slow fs seed=' + slow.seed + ' max observed ms=' + Math.max(...slow.first));
+  }
+});

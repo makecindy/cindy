@@ -19,6 +19,13 @@ const opened = { type: 'object', properties: {
   handle: text, instanceId: text, deviceId: text, ownerGeneration: { type: 'number', integer: true },
 } } as const;
 
+const upgradeOperation = { type: 'object', properties: {
+  operationId: { ...text, maxLength: 128 },
+  phase: { ...text, maxLength: 64 },
+  active: { type: 'boolean' },
+  updatedAtMs: { type: 'number' },
+} } as const;
+
 export const WAVE4_CLOUD_WINDOWS_IPC: readonly HostIpcEntry[] = [
   { ...write, channel: 'cloud-settings-client:cancel-authorizations', params: [handle], result: none },
   { ...write, channel: 'cloud-settings-client:close', params: [handle], result: none },
@@ -26,6 +33,8 @@ export const WAVE4_CLOUD_WINDOWS_IPC: readonly HostIpcEntry[] = [
     params: [{ type: 'object', properties: { deviceId: device, change: json } }], result: json },
   { ...write, channel: 'cloud-settings-client:instance-power',
     params: [{ type: 'object', properties: { deviceId: device, action: { ...text, enum: ['wake', 'sleep'] } } }], result: none },
+  { ...write, ...slow, channel: 'cloud-settings-client:instance-upgrade',
+    params: [{ type: 'object', properties: { deviceId: device, requestId: uuid } }], result: upgradeOperation },
   { ...write, ...slow, channel: 'cloud-settings-client:manage',
     params: [{ type: 'object', properties: { handle: uuid, command: json } }], result: json },
   { ...write, channel: 'cloud-settings-client:open', params: [{ type: 'object', properties: { deviceId: device } }], result: opened },
