@@ -49,6 +49,8 @@ const captured = vi.hoisted(() => ({
   initialModel: undefined as string | undefined,
   runtimeProvider: undefined as string | undefined,
   runtimeModel: undefined as string | undefined,
+  switchSessionProvider: undefined as string | undefined,
+  switchSessionModel: undefined as string | undefined,
   remoteModels: new Map<string, string>(),
   refreshAckMode: 'ok' as 'ok' | 'invalid',
   hasRefreshCommand: true,
@@ -194,8 +196,8 @@ vi.mock("../rpc-client.js", () => {
           captured.runtimeProvider = String(command.provider);
           captured.runtimeModel = String(command.modelId);
         } else if (response.success && command.type === "switch_session") {
-          captured.runtimeProvider = captured.initialProvider;
-          captured.runtimeModel = captured.initialModel;
+          captured.runtimeProvider = captured.switchSessionProvider ?? captured.initialProvider;
+          captured.runtimeModel = captured.switchSessionModel ?? captured.initialModel;
         }
         if (response.success && command.type === "get_state") {
           const data = (response.data ?? {}) as Record<string, unknown>;
@@ -298,6 +300,8 @@ describe("Pi provider-aware model routing", () => {
     captured.initialModel = undefined;
     captured.runtimeProvider = undefined;
     captured.runtimeModel = undefined;
+    captured.switchSessionProvider = undefined;
+    captured.switchSessionModel = undefined;
     captured.remoteModels.clear();
     captured.refreshAckMode = 'ok';
     captured.hasRefreshCommand = true;
@@ -6065,6 +6069,55 @@ describe("Pi provider-aware model routing", () => {
       expect(rebuiltSettings.compaction?.modelOverrides?.['pi-native/wire-model']?.reserveTokens)
         .toBe(window * 0.25);
       await rebuilt.close();
+    }
+  });
+
+  it('reapplies the requested physical model after a resumed router selection', async () => {
+    const deps = byomDeps(async () => ({ providers: [
+      { id: 'native-a', name: 'Native A', baseUrl: 'http://a.test', api: 'openai-completions',
+        models: [{ id: 'local-model', contextWindow: 200_000 }] },
+    ], env: {} }));
+    const resumeFile = path.join(agentHome, 'resume-router-selection.jsonl');
+    writeFileSync(resumeFile, '{}\n');
+    captured.switchSessionProvider = 'cindy-runtime-router';
+    captured.switchSessionModel = 'selected-task';
+    const handle = await new PiAgent(deps).startSession({
+      sessionId: 'resume-router-selection', resumeSessionId: resumeFile,
+      workingDir: cwd, model: 'local-model', providerId: 'native-a',
+    });
+    try {
+      const switchIndex = captured.requests.findIndex(request => request.type === 'switch_session');
+      const reapplyIndex = captured.requests.findIndex(request => request.type === 'set_model');
+      expect(switchIndex).toBeGreaterThanOrEqual(0);
+      expect(reapplyIndex).toBeGreaterThan(switchIndex);
+      expect(captured.requests[reapplyIndex]).toEqual({
+        type: 'set_model', provider: 'native-a', modelId: 'local-model',
+      });
+      expect(captured.runtimeProvider).toBe('native-a');
+      expect(captured.runtimeModel).toBe('local-model');
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('keeps a matching resumed physical model without rewriting its history', async () => {
+    const deps = byomDeps(async () => ({ providers: [
+      { id: 'native-a', name: 'Native A', baseUrl: 'http://a.test', api: 'openai-completions',
+        models: [{ id: 'local-model', contextWindow: 200_000 }] },
+    ], env: {} }));
+    const resumeFile = path.join(agentHome, 'resume-physical-selection.jsonl');
+    writeFileSync(resumeFile, '{}\n');
+    captured.switchSessionProvider = 'native-a';
+    captured.switchSessionModel = 'local-model';
+    const handle = await new PiAgent(deps).startSession({
+      sessionId: 'resume-physical-selection', resumeSessionId: resumeFile,
+      workingDir: cwd, model: 'local-model', providerId: 'native-a',
+    });
+    try {
+      expect(captured.requests.some(request => request.type === 'switch_session')).toBe(true);
+      expect(captured.requests.some(request => request.type === 'set_model')).toBe(false);
+    } finally {
+      await handle.close();
     }
   });
 

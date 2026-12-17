@@ -6311,6 +6311,29 @@ export class PiAgent extends BaseAgent {
         }
       }
 
+      if (runtimeCaptureStage === 'switch_session') {
+        const restored = await proc.request({ type: 'get_state' });
+        const restoredModel = restored.success
+          ? (restored.data as { model?: { provider?: unknown; id?: unknown } | null } | undefined)?.model
+          : undefined;
+        if (
+          restored.success &&
+          restoredModel &&
+          (restoredModel.provider !== initialProvider || restoredModel.id !== initialWireModel)
+        ) {
+          const reapplied = await proc.request({
+            type: 'set_model',
+            provider: initialProvider,
+            modelId: initialWireModel,
+          });
+          if (!reapplied.success) {
+            throw new Error(
+              `pi failed to reapply the requested model after resume: ${reapplied.error ?? 'unknown'}`,
+            );
+          }
+        }
+      }
+
       const initialEffort = startupEffort ?? (runtimeCaptureStage === 'ready' ? requiredDefault : undefined);
       if (opts.thinkingEnabled === false && !requiredDefault) {
         thinkingExplicitlyOff = true;
