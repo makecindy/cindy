@@ -10,7 +10,7 @@ import { getDbClient } from '../localDb/client/current.js';
 import type { SessionRuntimeProjector } from '../localDb/mapper.js';
 import { sessions } from '../localDb/schema.js';
 import { clearModelGroupSessionState } from '../model-groups/sessionBindings.js';
-import type { ScheduledModelPreferencePatch } from './scheduledModelSelection';
+import { localAccountBindingSlot, retargetScheduledModelBaseline, updateScheduledModelBaselineIfUnchanged, type ScheduledModelPreferencePatch } from './scheduledModelSelection';
 import { clearSessionProvider } from '../maker-host/session-provider-store.js';
 import { setSessionEffort, setSessionFastMode } from '../maker-host/session-effort-store.js';
 import {
@@ -360,5 +360,22 @@ export function createRetireScheduledBaseline(ports: {
     }
     await ports.broadcastSessionRuntimeProjection(sessionId, undefined, { publishRowRoute: true });
     return true;
+  };
+}
+
+export function createRetargetScheduledBaseline(ports: {
+  broadcastSessionRuntimeProjection: ReturnType<typeof createSessionRuntimeProjection>['broadcastSessionRuntimeProjection'];
+}) {
+  return async (
+    sessionId: string,
+    expectedBaseline: string,
+    target: Parameters<typeof retargetScheduledModelBaseline>[1],
+  ): Promise<boolean> => {
+    const saved = parseScheduledModelBaseline(expectedBaseline);
+    if (!saved) return false;
+    const next = retargetScheduledModelBaseline(saved, target, localAccountBindingSlot);
+    const updated = await updateScheduledModelBaselineIfUnchanged(getDbClient(), sessionId, next, expectedBaseline);
+    if (updated) await ports.broadcastSessionRuntimeProjection(sessionId, undefined, { publishRowRoute: true });
+    return updated;
   };
 }

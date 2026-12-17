@@ -470,6 +470,7 @@ import {
   createScheduledModelScope,
   createScheduledModelSelectionResolver,
   reconcileResolvedSelectionRoute,
+  localAccountBindingSlot,
   reconcileScheduledModelRouteBeforeBaseline,
   retargetScheduledModelBaseline,
   type ScheduledModelSelection,
@@ -6924,14 +6925,6 @@ async function pinRoutedLocalAccount(sessionId: string, providerId: string, acco
       await bindSessionSubscriptionAccount(sessionId, providerId, accountId, { replace }).catch(() => false);
     }
   }
-}
-
-function localAccountBindingSlot(providerId: string | null | undefined): string | null {
-  if (!providerId) return null;
-  const pluginKey = pluginEngineKeyFromProviderId(providerId);
-  if (pluginKey) return `acp:${pluginKey}`;
-  const subRef = resolveSubscriptionPoolProviderRef(providerId);
-  return subRef ? `sub:${subRef.kind}` : null;
 }
 
 async function unpinRoutedLocalAccount(sessionId: string, providerId: string): Promise<void> {

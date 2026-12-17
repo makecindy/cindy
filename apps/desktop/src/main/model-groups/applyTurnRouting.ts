@@ -10,6 +10,7 @@ import {
   isExpandedModelGroupId,
   modelGroupCandidateKey,
   modelGroupCandidateAccountId,
+  modelGroupCandidateBaseKey,
   type ModelGroupResolveRequest,
   type ModelGroupResolveResult,
   type ModelGroupAgentKind,
@@ -340,7 +341,9 @@ export async function runModelGroupBeforeSend(
         agentDeviceId: row.agentDeviceId ?? undefined,
         accountId: liveAccountId,
       });
-      if (alignment.targetKey !== liveKey) return { switched: false };
+      const targetIsAccountless = modelGroupCandidateAccountId(alignment.targetKey) === undefined;
+      if (alignment.targetKey !== liveKey
+        && (!targetIsAccountless || modelGroupCandidateBaseKey(liveKey) !== alignment.targetKey)) return { switched: false };
       const validation = await ports.evaluateTurnRouting(sessionId, evaluationCurrent, {
         hasImages: options.hasImages === true,
         autoResume: options.autoResume === true,

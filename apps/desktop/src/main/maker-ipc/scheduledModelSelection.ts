@@ -8,6 +8,8 @@ import { parseSessionModelChoice } from '../localDb/sessionModelChoice';
 import { throwIpcError } from '../utils/ipcValidate';
 import { isIpcError } from '../../shared/ipc-errors';
 import { scheduledCompanionModelWarning } from '../../shared/scheduledCompanionModel';
+import { pluginEngineKeyFromProviderId } from '../../shared/pluginEngines';
+import { resolveSubscriptionPoolProvider } from '../subscription-accounts/placement';
 
 export interface ScheduledModelSelection {
   agentKind: EngineKind;
@@ -469,4 +471,12 @@ export function reconcileResolvedSelectionRoute(
     providerId: nextProviderId,
     agentDeviceId: nextDeviceId,
   };
+}
+
+export function localAccountBindingSlot(providerId: string | null | undefined): string | null {
+  if (!providerId) return null;
+  const pluginKey = pluginEngineKeyFromProviderId(providerId);
+  if (pluginKey) return `acp:${pluginKey}`;
+  const subRef = resolveSubscriptionPoolProvider(providerId);
+  return subRef ? `sub:${subRef.kind}` : null;
 }

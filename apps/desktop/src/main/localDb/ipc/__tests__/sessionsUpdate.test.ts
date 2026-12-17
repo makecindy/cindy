@@ -44,7 +44,10 @@ type SessionRouteLockMock = SessionRouteLock &
 
 const h = vi.hoisted(() => ({
   db: null as ReturnType<typeof drizzle> | null,
-  client: null as { drizzle: ReturnType<typeof drizzle> } | null,
+  client: null as {
+    drizzle: ReturnType<typeof drizzle>;
+    exec?: (sql: string, params?: unknown[]) => Promise<{ changes: number; lastInsertRowid: number | bigint }>;
+  } | null,
   sqlite: null as InstanceType<typeof import('better-sqlite3')> | null,
   handlers: new Map<string, (...args: unknown[]) => unknown>(),
   setBadgeCount: vi.fn(),
@@ -209,6 +212,7 @@ vi.mock('../../../maker-host/session-context-budget-store.js', async (importOrig
 
 import { PendingCredentialSwitchService } from '../../../maker-ipc/pendingCredentialSwitch.js';
 import {
+  createRetargetScheduledBaseline,
   createRetireScheduledBaseline,
   createSessionRuntimeCleanup,
   createSessionRuntimeProjection,
@@ -407,7 +411,13 @@ function createDb(): void {
     .run('bot-local', '/bot/dir', 'pi', null, 'dialogue');
   h.sqlite = sqlite;
   h.db = drizzle(sqlite, { schema: { messages, recentWorkdirs, sessions } });
-  h.client = { drizzle: h.db };
+  h.client = {
+    drizzle: h.db,
+    exec: async (sql, params = []) => {
+      const result = sqlite.prepare(sql).run(...params);
+      return { changes: result.changes, lastInsertRowid: result.lastInsertRowid };
+    },
+  };
 }
 
 async function invokeUpdate(id: string, patch: Record<string, unknown>): Promise<unknown> {
@@ -3601,6 +3611,47 @@ describe('task snooze persistence', () => {
         permissionMode: 'bypassPermissions',
         runtimeBaselineRecoveryPending: false,
       }),
+    });
+  });
+
+  it('retargets scheduledModelBaseline to the completed alignment target and broadcasts', async () => {
+    const sessionId = 'retarget-sched-mg';
+    const rawBaseline = JSON.stringify({
+      scopeId: 's-retarget',
+      agentKind: 'claude-code',
+      agentDeviceId: 'offline-mac',
+      model: 'claude-opus-5-5',
+      providerId: 'anthropic-sub-a',
+      accountId: 'acct-a',
+      effort: 'high',
+      fastMode: false,
+    });
+    h.sqlite!.prepare(
+      `INSERT INTO sessions (id, title, status, agent_kind, agent_device_id, model, provider_id, effort, fast_mode, permission_mode, scheduled_model_baseline, created_at, updated_at)
+       VALUES (?, 'Retarget Baseline', 'active', 'codex', NULL, 'gpt-6.2-astra', 'openai', 'high', 0, 'default', ?, 1, 1)`,
+    ).run(sessionId, rawBaseline);
+    const projection = createSessionRuntimeProjection({ broadcastSessionPatched });
+    const retarget = createRetargetScheduledBaseline({
+      broadcastSessionRuntimeProjection: projection.broadcastSessionRuntimeProjection,
+    });
+    const target = {
+      agentKind: 'codex' as const, providerId: 'openai-sub-b', model: 'gpt-6.2-astra',
+      agentDeviceId: null, accountId: 'acct-b',
+    };
+
+    expect(await retarget(sessionId, '{"wrong":true}', target)).toBe(false);
+    expect(await retarget(sessionId, rawBaseline, target)).toBe(true);
+
+    const stored = h.sqlite!.prepare(
+      'SELECT scheduled_model_baseline AS baseline FROM sessions WHERE id = ?',
+    ).get(sessionId) as { baseline: string };
+    expect(JSON.parse(stored.baseline)).toMatchObject({
+      scopeId: 's-retarget', agentKind: 'codex', providerId: 'openai-sub-b', model: 'gpt-6.2-astra',
+      agentDeviceId: null, accountId: 'acct-b',
+    });
+    expect(h.tapWindowBroadcast).toHaveBeenLastCalledWith('local-db:sessions:patched', {
+      sessionId,
+      patch: expect.objectContaining({ providerId: 'openai-sub-b', model: 'gpt-6.2-astra' }),
     });
   });
 
