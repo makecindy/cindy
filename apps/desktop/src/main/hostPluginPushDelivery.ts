@@ -29,7 +29,7 @@ export function deliverHostSkillhubRefresh<W extends HostPluginPushWindow>(input
 
 export function isHostActiveOwnerPush(channel: string): boolean {
   return channel === 'learn:event' || channel === MAKER_PUSH.TURN_CHANGE_SET_UPDATED
-    || channel === SESSION_IMPORT_PROGRESS_CHANNEL;
+    || channel === SESSION_IMPORT_PROGRESS_CHANNEL || channel === 'maker:cross-agent:step';
 }
 
 export function deliverHostPluginPush<W extends HostPluginPushWindow>(input: {

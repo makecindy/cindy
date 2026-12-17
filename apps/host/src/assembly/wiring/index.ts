@@ -10,6 +10,7 @@ import { wirePluginOperations, type PluginOperationsServices } from './plugin-op
 import { wirePlugins, type PluginsServices } from './plugins.js';
 import { wireProfileModels, type ProfileModelsServices } from './profile-models.js';
 import { wireRemoteSsh, type RemoteSshServices } from './remote-ssh.js';
+import { wireSessionHistoryOps, type SessionHistoryOpsServices } from './session-history-ops.js';
 import { wireSessionRecords, type SessionRecordsServices } from './session-records.js';
 import { wireSessions, type SessionsServices } from './sessions.js';
 import { wireWave4AccountSafety, type Wave4AccountSafetyServices } from './wave4-account-safety.js';
@@ -49,6 +50,7 @@ type HostWiringServices =
   & DevicesOrcaServices
   & ImConnectionsServices
   & PluginOperationsServices
+  & SessionHistoryOpsServices
   & SessionRecordsServices
   & Wave4AccountSafetyServices
   & Wave4BotRecordsServices
@@ -86,6 +88,7 @@ export function hostAssemblySources(ports: HostWiringServices): HostAssemblySour
     ...wireDevicesOrca(ports),
     ...wireImConnections(ports),
     ...wirePluginOperations(ports),
+    ...wireSessionHistoryOps(ports),
     ...wireSessionRecords(ports),
     ...wireWave4AccountSafety(ports),
     ...wireWave4BotRecords(ports),

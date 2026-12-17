@@ -125,6 +125,8 @@ try {
   const connectionArgs = new Map([
     ['local-db:messages:updateContent', ['e2e-session', 'e2e-message', 'edited']],
     ['local-db:sessions:restore-if-archived', ['e2e-session', { workspaceKind: 'dialogue', workingDir: null, remoteHostId: null }]],
+    ['maker:cross-agent:convert', [[]]],
+    ['maker:cross-agent:detect', [profile, 'codex']],
     ['maker:input:cancel-usage-limit-wait', ['e2e-session']],
     ['maker:input:clear-session', ['e2e-session']],
     ['maker:input:compact', ['e2e-session', { agentKind: 'claude-code', workingDir: profile, model: 'e2e-model' }]],
@@ -170,7 +172,7 @@ try {
       if (connectionArgs.has(entry.channel)) {
         assert.equal(checkHostIpcArgs(entry, args), null, entry.channel);
         assert.match(checkHostIpcArgs(entry, []), /^expected .* argument\(s\), got 0$/, entry.channel);
-        const invalidCode = entry.channel.startsWith('local-db:') ? 'INVALID_PARAMS' : 'PERMISSION_DENIED';
+        const invalidCode = entry.awaitsAcceptedWork === 'write' ? 'INVALID_PARAMS' : 'PERMISSION_DENIED';
         await assert.rejects(pinnedProxy.invoke(entry, []), { code: invalidCode }, entry.channel);
         await assert.rejects(pinnedProxy.invoke(entry, args, modelDocument), { code: 'PERMISSION_DENIED' }, entry.channel);
         currentOwner = desktopOwner;
