@@ -16,6 +16,7 @@ export type ProviderErrorCode =
   | 'ENDPOINT_NOT_FOUND'
   | 'CONTEXT_TOO_LONG'
   | 'WIRE_INCOMPATIBLE'
+  | 'PROVIDER_CLIENT_ADMISSION_REJECTED'
   | 'INVALID_PROBE_RESPONSE'
   | 'PROBE_NO_OUTPUT'
   | 'PROBE_REFUSED'
@@ -85,6 +86,12 @@ const MODEL_NOT_FOUND_RE =
 const WIRE_RE =
   /(unknown|unexpected|unsupported|extra|unrecognized).{0,16}(field|parameter|argument|inputs?|property|request param)|extra inputs are not permitted|invalid_request_error[^\n]{0,120}(field|param)|\binvalid json payload received\.\s+unknown name\s+\\?"[^"\\\r\n]+\\?"/i;
 const AUTH_RE = /invalid.{0,10}(api.?key|token)|authentication_error|unauthorized|api key not valid|令牌|鉴权失败/i;
+const CLIENT_ADMISSION_REJECTED_RE =
+  /\bonly\s+allows?\b[^.\n]{0,80}\bofficial\b[^.\n]{0,40}\bclients?\b|仅允许[^。\n]{0,24}官方[^。\n]{0,8}客户端/i;
+
+export function isProviderClientAdmissionRejectedText(text: string | null | undefined): boolean {
+  return !!text && CLIENT_ADMISSION_REJECTED_RE.test(text);
+}
 
 export function matchesQuotaExhaustedText(text: string): boolean {
   return matchesDeterministicUsageExhaustionText(text);
@@ -124,6 +131,9 @@ export function classifyProviderError(input: ProviderErrorInput): ProviderErrorC
   if (billingCode) return { code: 'QUOTA_EXCEEDED', retryable: false, detail, billingCode };
   if (status === 403) {
     if (AUTH_RE.test(body)) return { code: 'AUTH_INVALID', retryable: false, detail };
+    if (isProviderClientAdmissionRejectedText(body)) {
+      return { code: 'PROVIDER_CLIENT_ADMISSION_REJECTED', retryable: false, detail };
+    }
     return { code: 'AUTH_FORBIDDEN', retryable: false, detail };
   }
   if (status === 429 || status === 529) return { code: 'RATE_LIMITED', retryable: true, detail };
@@ -132,6 +142,9 @@ export function classifyProviderError(input: ProviderErrorInput): ProviderErrorC
     return { code: 'ENDPOINT_NOT_FOUND', retryable: false, detail };
   }
   if (status === 400 || status === 422) {
+    if (isProviderClientAdmissionRejectedText(body)) {
+      return { code: 'PROVIDER_CLIENT_ADMISSION_REJECTED', retryable: false, detail };
+    }
     const modelErrorBody = /\binvalid json payload received\.\s+unknown name\s+\\?"[^"\\\r\n]+\\?"/i.test(body)
       ? body.replace(/\bunknown name\s+\\?"[^"\\\r\n]+\\?"/gi, '')
       : body;
