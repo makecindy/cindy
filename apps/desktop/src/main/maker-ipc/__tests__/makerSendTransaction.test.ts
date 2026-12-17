@@ -52,6 +52,7 @@ import {
   CodexAgent,
   createConsoleLogger,
   type AcpLineTransport,
+  AcpResumeUnavailableError,
   AcpActionRequiredError,
   TurnDispatchUnconfirmedError,
   AgentStartupStoppedError,
@@ -1645,6 +1646,55 @@ describe('maker SEND transaction', () => {
       else expect(result.outcome).not.toHaveProperty('startupAdmission');
       expect(session.send).not.toHaveBeenCalled();
       expect(deps.createDbMessage).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['missing', 'cancelled', 'failed', 'stale'] as const)(
+    'recovers only a stopped local ACP load for the current missing session: %s', async mode => {
+      const session = createSession({ agentKind: 'acp' });
+      const controller = new AbortController();
+      let nativeId: string | undefined = 'old';
+      let handoff: string | null = null;
+      const rebuild = vi.fn(async () => {
+        nativeId = undefined;
+        handoff = 'retained-history';
+      });
+      const bootstrapSession = vi.fn(async (opts: MakerSessionCreateOpts) => {
+        if (opts.resumeSessionId) {
+          if (mode === 'cancelled') controller.abort();
+          throw new AgentStartupStoppedError(new AcpResumeUnavailableError(
+            mode === 'stale' ? 'other' : 'old', mode === 'failed' ? 'failed' : 'missing',
+          ));
+        }
+        return { session, didInjectOrcaInstructions: false, didInjectProjectContext: false };
+      });
+      const { deps } = createDeps({
+        getSession: () => undefined,
+        bootstrapSession,
+        reconcileCreateOptsWithDb: async (_, opts) => { opts.resumeSessionId = nativeId; },
+        prepareMissingAcpSession: rebuild,
+        peekPendingHandoff: async () => handoff,
+        consumePendingHandoff: () => { handoff = null; },
+      }, session);
+      const transaction = createMakerSendTransaction(deps);
+      const send = (text: string) => transaction.sendToAgentAccepted(session.id, text, {
+        id: session.id, agentKind: 'acp', workingDir: session.workDir, providerId: 'acp-plugin:cursor:cursor-acp',
+      }, { signal: controller.signal, persistUserMessage: { clientId: text, content: text } });
+      const result = await send('continue-now');
+      expect(result.accepted).toBe(mode === 'missing');
+      expect(rebuild).toHaveBeenCalledTimes(mode === 'missing' ? 1 : 0);
+      if (mode !== 'missing') {
+        expect(session.send).not.toHaveBeenCalled();
+        return;
+      }
+      expect(bootstrapSession).toHaveBeenCalledTimes(2);
+      expect((await send('next-message')).accepted).toBe(true);
+      const messages = vi.mocked(session.send).mock.calls.map(([message]) => JSON.stringify(message));
+      expect(messages).toHaveLength(2);
+      expect(messages[0]).toContain('retained-history');
+      expect(messages[0]).toContain('continue-now');
+      expect(messages[1]).not.toContain('retained-history');
+      expect(messages[1]).toContain('next-message');
     },
   );
 

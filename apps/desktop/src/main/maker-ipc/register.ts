@@ -24699,6 +24699,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     prepareCleanSafetyRebuild: (sessionId, options) =>
       prepareCleanSafetyRebuildForSession(agentSwitchDeps, sessionId, options),
     prepareUnhealthySession: prepareUnhealthySessionForSend,
+    prepareMissingAcpSession: async (id, assertCurrent, signal, retry) => {
+      const recovery = contextOverflowRolloverHolder;
+      if (!recovery || hasLocalAgentVisibleRuntime(id)) throw new Error('Plugin history recovery is not ready');
+      await recovery.prepareNativeSessionRecovery(id, 'retain-route', assertCurrent, signal, retry);
+    },
     workdirDiagnostics: workdirLog,
     log,
   });

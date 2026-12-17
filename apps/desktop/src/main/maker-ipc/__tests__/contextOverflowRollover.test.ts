@@ -901,6 +901,38 @@ describe('createContextOverflowRollover', () => {
     expect(deps.setPendingHandoff).not.toHaveBeenCalled();
   });
 
+  it.each(['match', 'changed', 'empty', 'pending', 'other-owner'] as const)(
+    'checks the missing plugin session before committing retained history: %s', async mode => {
+      const source = mode === 'empty' ? [] : [
+        msg('user', 'original request', 'first'), msg('assistant', 'retained receipt', 'reply'),
+        msg('user', 'pending input', 'pending'),
+      ];
+      const deps = makeDeps(source, 'acp');
+      deps.getLiveSession.mockReturnValue(undefined);
+      const recovery = createContextOverflowRollover({
+        ...deps,
+        hasPendingUnconsumedHandoff: async () => mode === 'pending',
+        hasExternalRecoveryOwner: () => mode === 'other-owner',
+      });
+      const onHandoff = vi.fn();
+      const sdkSessionId = mode === 'changed' ? 'stale' : '/tmp/dead.jsonl';
+      const attempt = recovery.prepareNativeSessionRecovery('s1', 'retain-route', vi.fn(), undefined, {
+        userClientId: 'pending', onHandoff, missingAcp: { sdkSessionId, providerId: 'xai' },
+      });
+      if (mode !== 'match') {
+        await expect(attempt).rejects.toThrow();
+        expect(deps.commitRebuild).not.toHaveBeenCalled();
+        return;
+      }
+      await attempt;
+      expect(deps.commitRebuild).toHaveBeenCalledWith('s1', expect.stringContaining('retained receipt'),
+        expect.objectContaining({ expectedSdkSessionId: sdkSessionId }), expect.any(AbortSignal));
+      expect(onHandoff.mock.calls[0]?.[1]).not.toContain('pending input');
+      expect(onHandoff.mock.calls[0]?.[1]).toContain('retained receipt');
+      expect(deps.replayUserMessage).not.toHaveBeenCalled();
+    },
+  );
+
   it('keeps full saved context but omits the exact input from its account retry handoff', async () => {
     const deps = makeDeps([
       { clientId: 'first', role: 'user', content: 'phrase-in-prior-turn', createdAt: 1 },

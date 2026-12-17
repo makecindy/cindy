@@ -32,6 +32,7 @@ import {
 import {
   AcpConnectionClosedError,
   AcpActionRequiredError,
+  AcpResumeUnavailableError,
   AgentStartupCleanupPendingError,
   AgentStartupStoppedError,
   AgentStartupResourcesReleasedError,
@@ -516,6 +517,11 @@ export interface MakerSendTransactionDeps {
       onlyIfTrailingRefusal?: boolean;
     };
   }): Promise<void>;
+  prepareMissingAcpSession?(
+    sessionId: string, assertCurrent: () => void, signal: AbortSignal | undefined,
+    retry: { userClientId: string; onHandoff(full: string, forRetry: string): void;
+      missingAcp: { sdkSessionId: string; providerId: string } },
+  ): Promise<void>;
   prepareCleanSafetyRebuild?(sessionId: string, options?: {
     retryClientId?: string;
     refusedTurnClientId?: string;
@@ -605,7 +611,7 @@ export function isSubscriptionAccountUnavailableError(error: unknown): boolean {
 
 type ResolveSessionResult =
   | { kind: 'session'; session: MakerSendTransactionSession }
-  | { kind: 'failure'; result: DesktopMakerSendResult };
+  | { kind: 'failure'; result: DesktopMakerSendResult; missingAcpGeneration?: number };
 
 export interface SharedReconnectRecovery {
   error: unknown;
@@ -1321,12 +1327,15 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           ),
         };
       }
+      const missingAcp = startupError instanceof AgentStartupStoppedError && err instanceof AcpResumeUnavailableError
+        && err.why === 'missing' && err.sessionId === createOpts.resumeSessionId && runtimeGeneration !== undefined;
       const replayScope = readStartupReplayScope(startupError);
       const remoteAgentDeviceId = !createOpts.remoteHostId && typeof createOpts.agentDeviceId === 'string' && createOpts.agentDeviceId.length > 0
         ? createOpts.agentDeviceId
         : undefined;
       return {
         kind: 'failure',
+        ...(missingAcp ? { missingAcpGeneration: runtimeGeneration } : {}),
         result: toCompatibleMakerSendResult(
           createHostSendFailure(
             'LAZY_CREATE_FAILED',
@@ -1739,7 +1748,8 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         }
       }
 
-      return dispatch(sess, message, requestedSendOpts, sessionId, createOpts, dispatchProductTurn, undefined, retryHandoff);
+      return dispatch(sess, message, requestedSendOpts, sessionId, createOpts, dispatchProductTurn,
+        undefined, retryHandoff, false, false, freshInputClientId);
     },
   };
 
@@ -1754,6 +1764,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
     retryHandoff?: { full: string; forRetry: string },
     closingRetry = false,
     alreadyPersistedUserMessage = false,
+    freshInputClientId?: string,
   ): Promise<DesktopMakerSendResult> {
       const retryGeneration = requestedSendOpts[LOCAL_ACP_STARTUP_RETRY_GENERATION];
       const retryCurrent = () => sessionRuntimeGenerationMatches(sessionId, retryGeneration);
@@ -1769,7 +1780,40 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         await deps.reconcileCreateOptsWithDb?.(sessionId, co);
         recovery?.assertCurrent();
         if (!retryCurrent()) return supersededAcpRetry();
-        const lazy = await lazyCreateSession(sessionId, co, recovery?.assertCurrent, recovery, scheduledDispatch);
+        let lazy = await lazyCreateSession(sessionId, co, recovery?.assertCurrent, recovery, scheduledDispatch);
+        if (lazy.kind === 'failure' && lazy.missingAcpGeneration !== undefined && freshInputClientId
+          && !recovery && !scheduledDispatch && !requestedSendOpts.fromDeviceLinkClient
+          && !co.remoteHostId && !co.agentDeviceId && !co.orcaRole
+          && co.agentKind === 'acp' && co.resumeSessionId && co.providerId && !requestedSendOpts.signal?.aborted
+          && deps.prepareMissingAcpSession && deps.reconcileCreateOptsWithDb && deps.peekPendingHandoff) {
+          const generation = lazy.missingAcpGeneration;
+          const providerId = co.providerId;
+          const assertRoute = () => {
+            requestedSendOpts.signal?.throwIfAborted();
+            if (!sessionRuntimeGenerationMatches(sessionId, generation)) throw new Error('Plugin route changed');
+          };
+          const assertCurrent = () => {
+            assertRoute();
+            if (deps.getSession(sessionId)) {
+              throw new Error('Session changed during plugin history recovery');
+            }
+          };
+          try {
+            assertCurrent();
+            await deps.prepareMissingAcpSession(sessionId, assertCurrent, requestedSendOpts.signal, {
+              missingAcp: { sdkSessionId: co.resumeSessionId, providerId },
+              userClientId: freshInputClientId,
+              onHandoff: (full, forRetry) => { retryHandoff = { full, forRetry }; },
+            });
+            await deps.reconcileCreateOptsWithDb(sessionId, co);
+            if (co.resumeSessionId || co.agentKind !== 'acp' || co.providerId !== providerId || co.agentDeviceId
+              || co.remoteHostId || !await deps.peekPendingHandoff(sessionId)) return lazy.result;
+            assertCurrent();
+          } catch {
+            return lazy.result;
+          }
+          lazy = await lazyCreateSession(sessionId, co, assertRoute);
+        }
         if (lazy.kind === 'failure') {
           if (recovery) throw recovery.error;
           return lazy.result;
