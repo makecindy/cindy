@@ -36,6 +36,11 @@ export const OWNERSHIP_RULES = [
   ...invokeOwnership,
   ...deviceInvokeRules,
   {
+    owner: 'B', reason: '桌面窗口创建成员前按当前账号请求名称建议，不读取任务正文或写入会话',
+    kind: 'invoke', onlyModule: 'maker-ipc/orcaWorkerLabelIpc.desktop.ts',
+    channel: /^orca:suggest-worker-labels$/,
+  },
+  {
     owner: 'W', reason: '可信窗口回执会话模型偏好的准备与保存结果', kind: 'event',
     onlyModule: 'host-platform/session-model-preference.desktop.ts', channel: /^maker:sync-session-model-pref$/,
   },

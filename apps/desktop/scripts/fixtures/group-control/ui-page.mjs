@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { origin } from '../../ui-page/run.mjs';
 
 const members = [
   { botId: 'a', name: 'Aster' },
@@ -952,7 +953,7 @@ export default {
       for (const kind of ['video', 'audio']) {
         const media = timeline.locator(kind);
         assert.equal(await media.count(), 1, `${kind} keeps a native media control`);
-        assert.ok((await media.getAttribute('src'))?.startsWith('http://cindy-ui.test/assets/'));
+        assert.ok((await media.getAttribute('src'))?.startsWith(`${origin}/assets/`));
       }
       return;
     }

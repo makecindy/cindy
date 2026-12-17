@@ -842,6 +842,7 @@ export function createTurnExecutor(deps) {
           return;
         }
         silentStop?.supersede(sessionId);
+        deps.recordTurnInboxPolicy?.(sessionId, event.agentMeta?.turnInboxPolicy);
         turn.terminalMeta = { sessionTurnGeneration: event.sessionTurnGeneration,
           sessionInstanceId: event.sessionInstanceId };
         if (turn.resumeOf !== undefined && !fields.autoResumePending) deps.resumeAnswered?.(sessionId, turn.resumeOf);

@@ -21,7 +21,8 @@ vi.mock('../store.js', async importOriginal => ({
   ...await importOriginal<typeof import('../store.js')>(),
   readModelGroupsConfigForSelected: vi.fn(() => config),
 }));
-vi.mock('../../ownerContext.js', () => ({
+vi.mock(import('../../ownerContext.js'), async importOriginal => ({
+  ...await importOriginal(),
   activeDataOwnerId: () => 'fixture-owner',
   isOwnerBoundaryPending: () => false,
   ownerScopedPath: () => owner.file,
@@ -333,6 +334,11 @@ describe('persisted alignment', () => {
       expect(next.moves).toEqual([]);
       expect(next.blocked).toEqual([]);
       expect(next.details.pending).toHaveLength(moveCount);
+      const retiredSource = next.details.sources.find(source => source.retiring)!.key;
+      expect(plan.details.proposed.filter(task => task.fromDisabledSource)).toHaveLength(43);
+      expect(next.details.pending.filter(task => task.fromDisabledSource).map(task => task.source)).toEqual(Array(43).fill(retiredSource));
+      expect(next.details.pending.filter(task => !task.fromDisabledSource).map(task => task.source))
+        .toEqual(Array(moveCount - 43).fill(next.details.sources[0]!.key));
       expect(next.details.sources.map(source => source.actual)).toEqual([activeCount, 0, 43]);
       expect(next.details.sources.find(source => source.retiring)?.projected).toBe(0);
     },
@@ -373,6 +379,8 @@ describe('persisted alignment', () => {
     const expiry = now + Number(activityWindow) * day;
     const withPending = await runtime.plan(selection.id);
     expect(withPending.details.pending.map(task => task.sessionId).sort()).toEqual(ids.toSorted());
+    expect(withPending.details.pending.map(task => task.source)).toEqual(Array(ids.length).fill(one.details.sources[0]!.key));
+    expect(withPending.details.pending.some(task => task.fromDisabledSource)).toBe(false);
     expect(readModelGroupSessionBinding(ids[0])?.alignment).toMatchObject({ expiresAt: expiry });
     time = expiry - 1;
     expect(await runtime.pending(selection.id)).toHaveLength(ids.length);

@@ -2498,6 +2498,7 @@ describe('worktree workspace UX (P0+P1+P2)', () => {
     Object.assign(window.electronAPI, {
       worktreeListSparseProfiles: vi.fn().mockResolvedValue({ profiles: [] }),
     });
+    const onEmptySparseProfileChange = vi.fn();
     render(
       <WorktreeChipsRow
         cwd="/repo"
@@ -2505,10 +2506,12 @@ describe('worktree workspace UX (P0+P1+P2)', () => {
         onEnabledChange={vi.fn()}
         sourceBranch="main"
         onSourceBranchChange={vi.fn()}
+        onEffectiveSparseProfileChange={onEmptySparseProfileChange}
         variant="advancedOnly"
       />,
     );
     await waitFor(() => expect(branchName()).toBe('main'));
+    await waitFor(() => expect(onEmptySparseProfileChange).toHaveBeenLastCalledWith(null));
     expect(screen.queryByTestId('create-agent-worktree-sparse-badge')).toBeNull();
     await openPopover();
     expect(screen.queryByTestId('worktree-sparse-profile-picker')).toBeNull();
