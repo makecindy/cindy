@@ -1535,7 +1535,7 @@ export function initDeviceLinkService(options: DeviceLinkServiceOptions = {}): v
         else if (error.statusCode === 401) activityRejectedAuthToken = token;
       }
     }
-  });
+  }, () => lastActivityUpload?.at);
   const unsubscribeTaskActivity = options.taskActivity?.subscribeTaskOverview(taskActivityPublisher.changed);
   taskActivityShareChanged = taskActivityPublisher.changed;
   onQuit('task-activity-push', () => {

@@ -9,10 +9,12 @@ import { Maker } from '@cindy/maker-core';
 import { captureProjectRoot } from '@cindy/maker-core/at-resources';
 import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
 import { HOST_IPC_FAMILIES, hostIpcFingerprint } from '@cindy/maker-shared/host-ipc-registry';
+import { PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE } from '@cindy/maker-shared/interaction';
 import {
   getActiveDataOwnerPushStamp,
   ownerScopedUserDataPath,
 } from '../../../desktop/src/main/appSessionState.js';
+import { runDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
 import { createDeviceLinkSettingsStore } from '../../../desktop/src/main/device-link/settings-store.js';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.js';
 import { loadAgentInputQueueSnapshot, saveAgentInputQueueSnapshot } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.js';
@@ -26,8 +28,10 @@ import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { admitHostProfile } from '../agent/handover-admission.js';
 import { createInputQueue } from '../agent/input-queue.mjs';
+import { createInteractionBroker } from '../agent/interactions.mjs';
 import { createHostOrca } from '../agent/orca.js';
 import { createHostTaskBusy } from '../agent/session-close.js';
+import { createHostPluginWindowPrompts } from '../agent/wave4/pluginConfirmationsCore.js';
 import { createWave4RuntimeOwners, createWave4WindowRegistrar } from '../agent/wave4/runtimeOwners.js';
 import { createEventHub } from '../events.mjs';
 import { createHostConfirmations } from '../host-confirmations.js';
@@ -35,6 +39,7 @@ import { createHostIpcRoute } from '../ipc-route.mjs';
 import { resolveHostRegion } from '../profile-path.mjs';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { createHostServer } from '../server.mjs';
+import { createHostService } from '../service.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { createHostAssemblyContext } from './context.js';
 import { assembleHostFamilies, createHostReplyScopes, HOST_FAMILY_ASSEMBLY } from './manifest.js';
@@ -252,6 +257,23 @@ async function fixture(context: TestContext) {
     encrypt: (plain: string) => `enc:${Buffer.from(plain, 'utf8').toString('base64url')}`,
     decrypt: (cipher: string) => Buffer.from(cipher.slice(4), 'base64url').toString('utf8'),
   };
+  const interactionBroker = createInteractionBroker({ hub: eventHub });
+  t.after(() => interactionBroker.dispose());
+  const windowPrompts = createHostPluginWindowPrompts({
+    confirmations,
+    admission: authority,
+    lease: () => lease,
+    readOwnerStamp: getActiveDataOwnerPushStamp,
+  });
+  const unbindPrompts = windowPrompts.bindRuntime({
+    beginOperation: () => ({ assertCurrent() {}, signal: new AbortController().signal, finish() {} } as never),
+    getGhost: () => null,
+    installation: () => null,
+    modelRouteSources: {} as never,
+    ownerScopeKey: () => ownerId,
+    isAvailable: () => current(),
+  });
+  t.after(() => { unbindPrompts(); windowPrompts.close(); });
   const services = {
     eventHub, account: { realm: 'global', authenticated: true }, accountUser: { id: ownerId, name: 'Owner' },
     agentGraph: { maker }, currentGateway: () => ({ endpoint: '', credential: '' }), listProviders: async () => ({ providers: [provider] }),
@@ -259,8 +281,11 @@ async function fixture(context: TestContext) {
     runtime: { state: 'ready', owner: ownerId }, profileDir: profile, admission: lease,
     taskWriteAdmission: authority, assertHostIpcWritable: assertWritable,
     inputQueue: queue, hostSessionStop: { busy, ipc: {} }, hostAuxiliaryModels: { ipc: {} },
-    hostLog: { warn() {} }, generatedImages: {}, interactionBroker: {}, profileHolds: {},
+    hostLog: { warn() {} }, generatedImages: {}, interactionBroker, profileHolds: {},
     ownerBoundary: {}, serverApi, orca,
+    targetedConfirmations: confirmations,
+    pluginWindowPrompts: windowPrompts,
+    readSessionOwnerStamp: getActiveDataOwnerPushStamp,
     captureOwnerCredentials: (grant: string) => (grant === 'codec' ? codec : null),
   };
   const second = batchTwoSources(services as unknown as Parameters<typeof batchTwoSources>[0], {
@@ -285,19 +310,30 @@ async function fixture(context: TestContext) {
 
   const complete = await owners.beginStartup();
   complete({ current, rotate: async () => ({ changed: false, models: 0 }) as never, im: { official: () => null }, second });
-  const family = HOST_FAMILY_ASSEMBLY.find(item => item.family === 'wave4-task-sharing')!;
-  assert.ok(family);
+  const sharingFamily = HOST_FAMILY_ASSEMBLY.find(item => item.family === 'wave4-task-sharing')!;
+  const pluginConfirmFamily = HOST_FAMILY_ASSEMBLY.find(item => item.family === 'wave4-plugin-confirmations')!;
+  assert.ok(sharingFamily);
+  assert.ok(pluginConfirmFamily);
+  const pluginEntries = HOST_IPC_FAMILIES['wave4-plugin-confirmations']!;
+  const allEntries = [...entries, ...pluginEntries];
   const ctx = createHostAssemblyContext(hostAssemblySources(services as never));
-  const bindings = assembleHostFamilies([family], ctx)['wave4-task-sharing']!;
+  const assembled = assembleHostFamilies([sharingFamily, pluginConfirmFamily], ctx);
+  const bindings = { ...assembled['wave4-task-sharing']!, ...assembled['wave4-plugin-confirmations']! };
   const route = createHostIpcRoute({
     instanceId: 'sharing-host',
-    entries,
+    entries: allEntries,
     bindings,
     assertWritable,
-    captureReplyScope: createHostReplyScopes(ctx, [family], [], { 'wave4-task-sharing': entries } as never),
+    captureReplyScope: createHostReplyScopes(ctx, [sharingFamily, pluginConfirmFamily], [], {
+      'wave4-task-sharing': entries,
+      'wave4-plugin-confirmations': pluginEntries,
+    } as never),
     readOwnerStamp: getActiveDataOwnerPushStamp,
     isOwnerBoundaryPending: () => state.pending,
   });
+  const service = createHostService({
+    interactions: interactionBroker,
+  } as unknown as Parameters<typeof createHostService>[0]);
   const token = randomUUID();
   const server = createHostServer({
     token,
@@ -357,7 +393,10 @@ async function fixture(context: TestContext) {
   });
   const docAbort = new AbortController();
   const doc = { id: randomUUID(), signal: docAbort.signal };
-  return { root, profile, ownerDir, workDir, storage, settings, proxy, doc, docAbort, baseUrl, token, state };
+  return {
+    root, profile, ownerDir, workDir, storage, settings, proxy, doc, docAbort,
+    baseUrl, token, state, interactionBroker, second, service, pluginEntries,
+  };
 }
 
 test('wave4-task-sharing serves all four channels over real HTTP with pickedProject and denies untrusted or unpicked calls', async t => {
@@ -468,4 +507,140 @@ test('wave4-task-sharing serves all four channels over real HTTP with pickedProj
     assert.ok(sample, 'expected real filesystem delay under CINDY_TEST_SLOW_FS=1');
     t.diagnostic('seed=' + slow!.seed + ' positive_ms=' + sample);
   }
+});
+
+test('wave4-task-sharing and wave4-plugin-confirmations mount simultaneously with distinct interactionBroker boundaries and original-window enforcement', async t => {
+  const f = await fixture(t);
+  let sessionCurrent = true;
+  const session: {
+    id: string;
+    listener: null | ((request: Record<string, unknown>, signal?: AbortSignal) => Promise<unknown>);
+    setInteractionListener(fn: (request: Record<string, unknown>, signal?: AbortSignal) => Promise<unknown>): void;
+  } = {
+    id: 'lead-http',
+    listener: null,
+    setInteractionListener(fn) { session.listener = fn; },
+  };
+  f.interactionBroker.attach(session, session.id, { isCurrent: () => sessionCurrent });
+
+  const abort = new AbortController();
+  const pluginInstallDecision = session.listener!({
+    requestId: 'req-coexist-plugin',
+    kind: 'permission',
+    toolName: 'mcp__cindy__ghost_forge_install',
+    input: { secretArg: 'host-private-secret' },
+    metadata: { hostOwnedConfirmation: 'plugin_install', hiddenMeta: 'internal-only' },
+    suggestions: [PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE],
+  }, abort.signal);
+  await Promise.resolve();
+
+  const sharedProjection = f.second.taskSharing!.sharedTasks!.interaction('req-coexist-plugin');
+  assert.deepEqual(sharedProjection, {
+    sessionId: 'lead-http',
+    kind: 'permission',
+    toolName: 'mcp__cindy__ghost_forge_install',
+    suggestions: [PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE],
+    hostOwnedConfirmation: true,
+  });
+  assert.equal('request' in (sharedProjection as unknown as Record<string, unknown>), false);
+  assert.equal('input' in (sharedProjection as unknown as Record<string, unknown>), false);
+  assert.equal('metadata' in (sharedProjection as unknown as Record<string, unknown>), false);
+  assert.equal(JSON.stringify(sharedProjection).includes('host-private-secret'), false);
+  assert.equal(JSON.stringify(sharedProjection).includes('internal-only'), false);
+
+  const alwaysAllowDecision = {
+    kind: 'permission',
+    behavior: 'allow',
+    permissionUpdates: [PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE],
+  };
+
+  await assert.rejects(
+    () => f.service('/api/interactions/respond', {
+      sessionId: 'lead-http',
+      requestId: 'req-coexist-plugin',
+      decision: alwaysAllowDecision,
+    }, { trustedNativeClient: false }),
+    /PERMISSION_DENIED/,
+  );
+
+  await assert.rejects(
+    () => runDeviceLinkInvokeContext(
+      {
+        controllerDeviceId: 'guest-peer-1',
+        channel: 'maker:interaction:resolve',
+        sharedTask: {
+          sharedTaskId: 'http-share-1',
+          sessionId: 'lead-http',
+          memberId: 'member-1',
+          accountId: 'guest-acct-1',
+          displayName: 'Guest',
+          version: 1,
+          author: { kind: 'shared_member', memberId: 'member-1', displayName: 'Guest' },
+        },
+      } as never,
+      () => f.service('/api/interactions/respond', {
+        sessionId: 'lead-http',
+        requestId: 'req-coexist-plugin',
+        decision: alwaysAllowDecision,
+      }, { trustedNativeClient: true }),
+    ),
+    /PERMISSION_DENIED/,
+  );
+
+  sessionCurrent = false;
+  assert.equal(f.second.taskSharing!.sharedTasks!.interaction('req-coexist-plugin'), undefined);
+  assert.equal(f.interactionBroker.getPending('req-coexist-plugin'), undefined);
+  sessionCurrent = true;
+  assert.ok(f.second.taskSharing!.sharedTasks!.interaction('req-coexist-plugin'));
+  assert.ok(f.interactionBroker.getPending('req-coexist-plugin'));
+
+  const accepted = await f.service('/api/interactions/respond', {
+    sessionId: 'lead-http',
+    requestId: 'req-coexist-plugin',
+    decision: alwaysAllowDecision,
+  }, { trustedNativeClient: true });
+  assert.equal(accepted.status, 200);
+  assert.deepEqual(accepted.body, { ok: true, accepted: true });
+  assert.deepEqual(await pluginInstallDecision, alwaysAllowDecision);
+  assert.equal(f.second.taskSharing!.sharedTasks!.interaction('req-coexist-plugin'), undefined);
+  assert.equal(f.interactionBroker.getPending('req-coexist-plugin'), undefined);
+
+  const nonPluginDecision = session.listener!({
+    requestId: 'req-plain-tool',
+    kind: 'permission',
+    toolName: 'Bash',
+    input: { command: 'ls' },
+  });
+  await Promise.resolve();
+  await assert.rejects(
+    () => f.service('/api/interactions/respond', {
+      sessionId: 'lead-http',
+      requestId: 'req-plain-tool',
+      decision: alwaysAllowDecision,
+    }, { trustedNativeClient: true }),
+    /INVALID_PARAMS/,
+  );
+  f.interactionBroker.detach('lead-http', 'session_closed');
+  await nonPluginDecision;
+  assert.equal(f.second.taskSharing!.sharedTasks!.interaction('req-plain-tool'), undefined);
+
+  const formResolveEntry = f.pluginEntries.find(entry => entry.channel === 'ghosts:form:resolve')!;
+  assert.deepEqual(
+    await f.proxy.invoke(formResolveEntry, [{ requestId: 'unknown-form', answer: { status: 'cancelled' } }], f.doc),
+    { handled: false },
+  );
+  assert.deepEqual(
+    await f.proxy.invoke(byChannel('shared-task:account'), [{ action: 'settings' }], f.doc),
+    { guestDelegation: false },
+  );
+
+  f.docAbort.abort();
+  await assert.rejects(
+    f.proxy.invoke(byChannel('shared-task:account'), [{ action: 'settings', guestDelegation: true }], f.doc),
+    /AbortError|aborted|PRECONDITION_FAILED|PERMISSION_DENIED/,
+  );
+  await assert.rejects(
+    f.proxy.invoke(formResolveEntry, [{ requestId: 'unknown-form', answer: { status: 'cancelled' } }], f.doc),
+    /AbortError|aborted|PRECONDITION_FAILED|PERMISSION_DENIED/,
+  );
 });

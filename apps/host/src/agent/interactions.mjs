@@ -124,6 +124,11 @@ export function createInteractionBroker(deps) {
         .map(({ request, boundaryRequest, persistId }) => ({ requestId: request.requestId,
           request: { ...boundaryRequest, ...(persistId ? { persistId } : {}) } }));
     },
+    getPending(requestId) {
+      const entry = pending.get(String(requestId ?? ''));
+      if (!entry || !isCurrent(entry)) return undefined;
+      return { sessionId: entry.binding.sessionId, request: entry.request };
+    },
     findPending(requestId) {
       const entry = pending.get(String(requestId ?? ''));
       if (!entry || !isCurrent(entry)) return undefined;
@@ -132,8 +137,8 @@ export function createInteractionBroker(deps) {
         sessionId: entry.binding.sessionId,
         kind: request.kind,
         ...(typeof request.toolName === 'string' ? { toolName: request.toolName } : {}),
-        ...(Array.isArray(request.suggestions) ? { suggestions: request.suggestions } : {}),
-        ...(request.hostOwnedConfirmation === true ? { hostOwnedConfirmation: true } : {}),
+        ...(Array.isArray(request.suggestions) ? { suggestions: structuredClone(request.suggestions) } : {}),
+        ...(request.hostOwnedConfirmation === true || Boolean(request.metadata?.hostOwnedConfirmation) ? { hostOwnedConfirmation: true } : {}),
       };
     },
     takeForChannel(sessionId) {

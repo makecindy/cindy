@@ -5,6 +5,7 @@ import {
   forgetGrant, grantPath, markDeviceRemoved, readGrant, removedScopePath, stopRequestPath, turnAuthorizationId, type RecoveryGrant,
 } from '../../../../remote-daemon/src/credentials/recovery.js';
 import { rememberWindowsStandby, windowsStandbyRemoved } from '../../../../remote-daemon/src/service/windowsStandby.js';
+import { MacStandbyRecovery } from '../../../../remote-daemon/src/service/macStandby.js';
 import { uninstallPlatformService } from '../../../../remote-daemon/src/service/serviceManager.js';
 import type { RemoteDaemonEdgeConfig, RemoteDaemonSettings } from '../../../../remote-daemon/src/protocol.js';
 import {
@@ -53,6 +54,7 @@ export function startDesktopStandby(options: {
   let revision = 0;
   let queue = Promise.resolve();
   let lastRefresh = 0;
+  let macRecovery: MacStandbyRecovery | undefined;
   let lastGrant = readGrant(rootDir);
   let revokedPeers = new Set(options.settings().revokedControllers);
   const disable = async () => {
@@ -64,6 +66,7 @@ export function startDesktopStandby(options: {
     }
     await uninstallPlatformService({ daemonRoot: rootDir, brandSlug: options.serviceName });
     lastRefresh = 0;
+    macRecovery = undefined;
   };
   const reconcile = (changed = false) => {
     if (stopped) return;
@@ -115,10 +118,12 @@ export function startDesktopStandby(options: {
       }
       if (!attached && !await ensureAndAttachIndependentRemoteDaemon({
         rootDir, desktopStandby: true, registerService: true, serviceName: options.serviceName,
+        macStandby: process.platform === 'darwin' ? { recovery: macRecovery ??= new MacStandbyRecovery(), authorized } : undefined,
         authorized, getSettings: options.settings, loadDesktopVideoIce: options.loadIce,
         onRemoteDesktopChanged: options.onActivity,
         onInvoke: async () => { throw new Error('DESKTOP_ONLY'); },
       })) return;
+      macRecovery = undefined;
       if (!attached && authorized()) rememberWindowsStandby(rootDir, lastGrant);
       if (attached && !changed && Date.now() - lastRefresh < 60000) return;
       const client = getActiveRemoteDaemonBridge();
