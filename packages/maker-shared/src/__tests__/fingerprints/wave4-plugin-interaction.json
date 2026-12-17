@@ -1,3 +1,9 @@
 {
-  "ghosts:library-overview": "55593a6639373f26"
+  "ghosts:library-delete": "dbf42655655bc13f",
+  "ghosts:library-overview": "55593a6639373f26",
+  "ghosts:library-pick-location": "3992d144cd4db271",
+  "ghosts:library-reattach-legacy": "de171eb9c34c9c42",
+  "ghosts:library-relocate": "35c1ed878a4675bf",
+  "ghosts:library-revert-default": "b228d72c1bf09077",
+  "ghosts:library-unbind": "6798dd48d4fc424d"
 }

@@ -1,3 +1,4 @@
+import { createHostPluginLibraryBindings } from '../../agent/wave4/plugin43/libraryProductionCore.js';
 import { createWave4PluginConfirmationsCore } from '../../agent/wave4/pluginConfirmationsCore.js';
 import type { HostIpcHandlerContext } from '../../ipc-bindings/index.js';
 import type { SharedWiringServices } from './services.js';
@@ -6,9 +7,13 @@ import type { WorktreesServices } from './worktrees.js';
 export type Wave4PluginInteractionServices = Pick<
   SharedWiringServices,
   | 'admission'
+  | 'agentGraph'
   | 'captureWave4'
   | 'eventHub'
+  | 'hostLog'
+  | 'hostWriteRefusal'
   | 'pluginWindowPrompts'
+  | 'profileDir'
   | 'readSessionOwnerStamp'
   | 'sessionControlAdmission'
   | 'targetedConfirmations'
@@ -17,6 +22,7 @@ export type Wave4PluginInteractionServices = Pick<
 
 export function wireWave4PluginInteraction(ports: Wave4PluginInteractionServices) {
   let core: ReturnType<typeof createWave4PluginConfirmationsCore> | undefined;
+  let library: ReturnType<typeof createHostPluginLibraryBindings> | undefined;
   return {
     wave4PluginConfirmations() {
       return core ??= createWave4PluginConfirmationsCore({
@@ -33,6 +39,9 @@ export function wireWave4PluginInteraction(ports: Wave4PluginInteractionServices
     },
     captureLibraryOverview(request: HostIpcHandlerContext) {
       return ports.captureWave4(request)?.operation('plugins', 'ghosts:library-overview');
+    },
+    pluginLibrary() {
+      return library ??= createHostPluginLibraryBindings(ports);
     },
   };
 }

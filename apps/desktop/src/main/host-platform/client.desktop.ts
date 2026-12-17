@@ -6,6 +6,7 @@ import { contributionTransferStatus } from '../plugin-contributions/host.js';
 import { readOwnedPublisherTransfer } from '../plugin-publisher/host.js';
 import { requestWindowReview, consumeWindowReview, releaseWindowReview } from '../reviewer/windowReviewStart.js';
 import { answerCindyFileWindow } from '../cindy-files/cindyFileWindowCore.js';
+import { answerHostLibraryPickWindow } from '../host-window-adapters/hostLibraryPickWindowCore.js';
 import { isSshWindowConfirmation } from '@cindy/maker-shared/host-ssh-window';
 import { registeredDesktopClientId } from '../devStartupStatus.js';
 import { runSshWindowRequest } from './ssh-window.desktop.js';
@@ -113,6 +114,7 @@ export function connectHostPlatformClient(config: HostDelegationConfig, getMainW
       if (pause) throw Object.assign(Error('Client upgrade in progress'), { code: 'DESKTOP_CLIENT_UPGRADING' });
       switch (op.method) {
         case 'cindy.file': return answerCindyFileWindow(op, signal);
+        case 'library.pick': return answerHostLibraryPickWindow(op, signal);
         case 'setup.window': return answerSetupWindow(op, signal);
         case 'preference.prepareSessionModel':
         case 'preference.applySessionModel': {

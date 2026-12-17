@@ -7,7 +7,7 @@ import type { assemblePluginInteractions } from '../../assembly/plugin-interacti
 import type { DomainAdmissionLease } from '../../assembly/domain-admission.js';
 import { createLogger } from '../../../../desktop/src/main/logger.js';
 import { withGhostInstallLock } from '../../../../desktop/src/main/cindy-brain/ghostInstallLock.js';
-import { assertLibraryFileVersion, assertLibraryMetaOwner, type LibraryBindingRecord, type LibraryBindingStore } from '../../../../desktop/src/main/cindy-brain/libraryBinding.js';
+import { assertLibraryFileVersion, assertLibraryMetaOwner, validateLibraryCandidateLocation, type LibraryBindingRecord, type LibraryBindingStore } from '../../../../desktop/src/main/cindy-brain/libraryBinding.js';
 import type { GhostLibrarySlot } from '../../../../desktop/src/main/cindy-brain/librarySlot.js';
 import { relocateOrAdoptLibraryMeta } from '../../../../desktop/src/main/cindy-brain/libraryLegacyReattach.js';
 import { migrateGhostLibrary } from '../../../../desktop/src/main/cindy-brain/libraryMigrate.js';
@@ -45,6 +45,7 @@ export interface LibraryOperationPorts {
     signal: AbortSignal;
     assertCurrent(): void;
     assertDestination?(candidate: string): void;
+    extraManagedRoots?: readonly string[];
     confirm?(selection: { root: string; legacy?: LegacyOffer }): Promise<boolean>;
     withStoppedPlugin?<T>(check: Guard, operation: () => Promise<T>): Promise<T>;
     grant: LibraryRefreshWriter;
@@ -275,8 +276,8 @@ export function createLibraryOperations(ports: LibraryOperationPorts): LibrarySo
               next = null;
             } else if (parent) {
               const moved = await relocateLibrary(paths, profile, store, id, root!, parent, revert, checkSource,
-                unbind, record, verify => { checkResult = verify; });
-              if (!moved.ok) return moved;
+                unbind, record, verify => { checkResult = verify; }, document.extraManagedRoots);
+              if (!moved.ok) return { ok: false, ...('message' in moved && moved.message ? { message: moved.message } : {}) };
               next = path.join(parent, id);
             } else {
               requireLibrary(command === 'ghosts:library-unbind');
@@ -309,11 +310,12 @@ export function createLibraryOperations(ports: LibraryOperationPorts): LibrarySo
 
 async function relocateLibrary(paths: ReturnType<typeof libraryPaths>, profile: string, store: LibraryBindingStore,
   id: string, fromRoot: string, parent: string, revert: boolean, guard: Guard, unbind: (guard: Guard) => Promise<void>,
-  previous: LibraryBindingRecord | null, capture: (check: Guard) => void) {
+  previous: LibraryBindingRecord | null, capture: (check: Guard) => void, extraManagedRoots: readonly string[] = []) {
   guard();
   if (revert) await fs.promises.mkdir(parent, { recursive: true });
   guard();
   const parentCheck = pinDirectory(parent);
+  const managedRoots = [...new Set([profile, ...extraManagedRoots])];
   let destCheck: Guard | undefined;
   const dest = path.join(parent, id);
   const check = () => {
@@ -341,13 +343,25 @@ async function relocateLibrary(paths: ReturnType<typeof libraryPaths>, profile: 
       libraryReady: migrated, assertRecord: actual => requireLibrary(equal(actual, previous)),
     }));
   };
-  if (!physicalId(fromRoot)) return applyBinding();
+  if (!physicalId(fromRoot)) {
+    if (!revert) {
+      const validation = await validateLibraryCandidateLocation({
+        candidate: parent, ghostId: id, getDiskFreeBytes: statfsFreeBytes,
+        deps: {
+          getFile: () => paths.bindingFile, getDefaultRoot: paths.defaultRoot, getManagedRoots: () => managedRoots,
+          assertCurrent: check,
+        },
+      });
+      if (!validation.ok) return { ok: false, message: validation.message };
+    }
+    return applyBinding();
+  }
   await assertLibraryMetaOwner(fromRoot, id);
   check();
   return migrateGhostLibrary({
     ghostId: id, candidate: parent, fromRoot, allowInsideManagedRoot: revert, applyBinding,
     deps: {
-      getFile: () => paths.bindingFile, getDefaultRoot: paths.defaultRoot, getManagedRoots: () => [profile],
+      getFile: () => paths.bindingFile, getDefaultRoot: paths.defaultRoot, getManagedRoots: () => managedRoots,
       assertCurrent: check, getDiskFreeBytes: statfsFreeBytes,
       destinationCreated() {
         destCheck = pinDirectory(dest);

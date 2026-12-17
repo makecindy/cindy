@@ -1,3 +1,4 @@
+import { toLibraryValidationMessage } from '../../../desktop/src/main/cindy-brain/libraryBinding.js';
 import { createPluginLibrary, type PluginLibraryPorts } from '../agent/wave4/plugin43/library.js';
 import { libraryConfirmation } from '../agent/wave4/plugin43/libraryCommandCore.js';
 import { createLibraryGrantRuntime, type LibraryGrantPorts } from '../agent/wave4/plugin43/libraryGrant.js';
@@ -40,8 +41,9 @@ export function assemblePluginLibrary(ports: Ports) {
       changed: id => writer.changed(id), report: event => writer.report(event),
     });
     const library = createPluginLibrary({
-      ...shared, ...grants, pick: origin => ports.pick(origin),
+      ...shared, ...grants, pick: (origin, request, ticket) => ports.pick(origin, request, ticket),
       confirm: libraryConfirmation(capture, shared.plugins, ports.translate),
+      formatValidationError: (failure, locale) => toLibraryValidationMessage(failure, key => ports.translate(key, locale)),
     });
     owners.set(writer, library);
     return library;
@@ -51,7 +53,7 @@ export function assemblePluginLibrary(ports: Ports) {
     current().run(request, capture(request), command, args);
 
   return {
-    pick: (request: HostIpcHandlerContext, id: string) => current().pick(request, capture(request), id),
+    pick: (request: HostIpcHandlerContext, id: string, ticket?: string) => current().pick(request, capture(request), id, ticket),
     bindings: {
       'ghosts:library-delete': bind('ghosts:library-delete'),
       'ghosts:library-reattach-legacy': bind('ghosts:library-reattach-legacy'),
