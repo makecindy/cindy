@@ -49,6 +49,41 @@ import type { AutomationScheduleSessionInfo } from '../../lib/automationSidebarG
 import { useSessionAttentionKindsWithOrcaLeads } from '../../lib/orcaLeadWorkerAttention';
 import { useRemoteSidebarWaitingRows } from '../../lib/sidebarPriorityContext';
 beforeEach(() => following.clear());
+it.each([undefined, 'another-owned-mac'].flatMap(deviceId =>
+  (['idle', 'unread', 'waiting', 'running'] as const).map(state => [state, deviceId] as const),
+))('excludes %s Workers from rows, counts and the working registry on device %s', (state, deviceLinkDeviceId) => {
+  const sessions = [
+    { id: 'hidden-worker', title: 'Worker', orcaRole: 'worker' },
+    { id: 'visible-lead', title: 'Lead', orcaRole: 'lead' },
+    { id: 'visible-task', title: 'Ordinary task' },
+  ].map(session => ({ ...session, status: 'active', deviceLinkDeviceId }) as Session);
+  const ids = new Set(sessions.map(session => session.id));
+  const running = state === 'running' ? ids : new Set<string>();
+  const waiting = state === 'waiting' ? ids : new Set<string>();
+  const unread = state === 'unread' ? ids : new Set<string>();
+  if (deviceLinkDeviceId && state !== 'idle') {
+    for (const session of sessions) applyRemoteSessionActivity(deviceLinkDeviceId, {
+      sessionId: session.id,
+      phase: state === 'waiting' ? 'needs-interaction' : state === 'running' ? 'running' : 'completed',
+      attention: state !== 'running',
+      ...(state === 'waiting' ? { interactionKind: 'ask_user_question' as const } : {}),
+    });
+  }
+  const view = render(<TaskInbox sessions={sessions}
+    priorityContext={{ runningSessionIds: running, waitingSessionIds: waiting, attentionSessionIds: unread }}
+    runningSessionIds={running} attachedSessionIds={new Set()} notifications={unread}
+    onSessionClick={() => {}} onAction={() => {}} onRename={() => {}} onTogglePin={() => {}} onScheduleAction={() => {}} />);
+  const counts = [...view.container.querySelectorAll('section button .tabular-nums')].map(node => node.textContent);
+  expect(counts).toEqual(state === 'running' ? ['0', '2', '0', '0'] : ['2', '0', '0', '0']);
+  if (state === 'running') fireEvent.click(view.container.querySelector('[data-task-inbox-section=working] button')!);
+  expect(screen.queryByRole('button', { name: 'complete:hidden-worker' })).toBeNull();
+  expect(screen.getByRole('button', { name: 'complete:visible-lead' })).toBeTruthy();
+  expect(screen.getByRole('button', { name: 'complete:visible-task' })).toBeTruthy();
+  expect(getInboxWorkingRow(sessionRowKey(sessions[0]))).toBeNull();
+  for (const session of sessions.slice(1)) {
+    expect(getInboxWorkingRow(sessionRowKey(session))).toBe(state === 'running');
+  }
+});
 it('retains the dismissed worktree group until a successful snapshot changes it or the owner changes', async () => {
   const paused = ['one', 'two'].map((id) => ({
     id, generation: '1', name: id, path: id, state: 'paused' as const, failures: 1, reason: 'storage' as const,

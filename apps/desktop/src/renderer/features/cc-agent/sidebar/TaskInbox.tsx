@@ -191,7 +191,7 @@ export function TaskInbox({
     const result = new Map<TaskInboxSection, Session[]>(TASK_INBOX_SECTIONS.map((key) => [key, []]));
     const workingByRow = new Map<string, boolean>();
     for (const session of sortedSessions) {
-      if (session.status === 'deleted') continue;
+      if (session.status === 'deleted' || session.orcaRole === 'worker') continue;
       const rowKey = sessionRowKey(session);
       const section = taskInboxSection(
         session,

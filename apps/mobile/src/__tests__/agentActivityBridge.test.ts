@@ -721,6 +721,27 @@ it('does not retain stale activity for an offline computer excluded by selectedD
   expect(mock.native.setState).toHaveBeenLastCalledWith(null);
 });
 
+it('keeps an unpinned orphan Worker question visible in Inbox activity until answered', async () => {
+  const worker: RemoteSession = {
+    id: 'orphan-worker', userId: '', title: 'Orphan Worker question',
+    workingDir: '/repo/a', workspaceKind: 'project', model: 'claude', effort: 'medium',
+    permissionMode: 'default', fastMode: false, status: 'active', agentKind: 'cc', userSendAt: null,
+    createdAt: '2026-06-10T10:00:00.000Z', updatedAt: '2026-06-10T11:00:00.000Z',
+    orcaRole: 'worker', orcaLeadSessionId: 'missing-lead', orcaHasPendingQuestion: true, pinnedAt: null,
+  };
+  remoteSessionStore.setDeviceSessions('a', 'Mac A', [worker]);
+  await saveHomeViewPreferences({ taskListMode: 'inbox' });
+  await act(() => root.render(createElement(AgentActivityBridge)));
+  expect(JSON.parse(mock.native.setState.mock.lastCall![0])).toMatchObject({
+    state: { title: worker.title, attentionCount: 1, count: 1, url: 'cindy:///sessions/orphan-worker?deviceId=a' },
+  });
+  await act(async () => {
+    remoteSessionStore.setDeviceSessions('a', 'Mac A', [{ ...worker, orcaHasPendingQuestion: false }]);
+    await vi.advanceTimersByTimeAsync(1_000);
+  });
+  expect(mock.native.setState).toHaveBeenLastCalledWith(null);
+});
+
 it.each(['phone', 'computer', 'legacy worker metadata before'] as const)(
   'retains a visible worker on %s disconnect but clears it when switching scope', async disconnected => {
     const worker: RemoteSession = {

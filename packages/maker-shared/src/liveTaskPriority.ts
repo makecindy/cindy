@@ -27,7 +27,6 @@ export function liveTaskPriorityRank(signals: LiveTaskPrioritySignals): LiveTask
 export type TaskInboxSection = 'inbox' | 'working' | 'snoozed' | 'archived';
 
 export interface TaskInboxState {
-  orcaRole?: string | null;
   pinnedAt?: string | null;
   status?: string;
   snoozedUntil?: string | null;
@@ -80,7 +79,6 @@ export function taskInboxSection(
   },
   nowMs: number,
 ): TaskInboxSection | null {
-  if (task.orcaRole === 'worker') return null;
   if (task.status === 'archived') return 'archived';
   if (taskSnoozeUntil(task) > nowMs) return 'snoozed';
   if (signals.waiting) return 'inbox';
