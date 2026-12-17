@@ -75,6 +75,7 @@ import { createBotGroupPlanDecider } from '../../desktop/src/main/maker-ipc/botG
 import { chatErrorDiagnostic } from '../../desktop/src/main/maker-ipc/chatServerErrors.js';
 import { getRemoteNewMakerDefaults, getSelectedNewMakerRoute } from '../../desktop/src/main/maker-host/newMakerDefaultsCache.js';
 import { permissionModeOrAsk } from '@cindy/maker-shared/permission-mode';
+import { parseTurnInboxPolicy } from '@cindy/maker-shared/live-task-priority';
 import { connectedProvidersForAgent, isModelSelectableForNewRoute, isModelVisible, type AgentKind, type ProviderView } from '@cindy/model-providers';
 import { createHostCompanionAssembly, createHostCompanionUserInput, createHostSessionReader, holdHostCompanionProfile, subscribeHostCompanionAuth } from './agent/companion-assembly.js';
 import { recoverHostCompanionInvitations, type CompanionProfileIpcPorts } from './ipc-bindings/companion-profile.js';
@@ -226,7 +227,7 @@ import { isSessionSharedTaskActive } from '../../desktop/src/main/device-link/sh
 import { createUsageLimitRecoveryStore, USAGE_LIMIT_WAITS_FILENAME } from '../../desktop/src/main/maker-ipc/usageLimitRecoveryStore.js';
 import { createNetworkRecoveryStore, NETWORK_RECOVERY_WAITS_FILENAME } from '../../desktop/src/main/maker-ipc/networkRecoveryStore.js';
 import { markGoalTurnEndedDurable, markSessionTurnStartedDurable, markSessionTurnEndedDurable, ackSessionTurnEndedDurable,
-  hasAssistantProgressAfterMessage, getRecoveryContextSnapshot, setOnSessionTurnEndedPersisted,
+  hasAssistantProgressAfterMessage, getRecoveryContextSnapshot, setOnSessionTurnEndedPersisted, recordSessionTurnInboxPolicy,
 } from '../../desktop/src/main/localDb/sessionActiveTurn.ts';
 import { setHistoryWorkPageReader } from '../../desktop/src/main/device-link/historyViewPush.ts';
 import { ensureSessionFlagRegistryLoaded } from '../../desktop/src/main/localDb/sessionFlagRegistry.ts';
@@ -236,8 +237,8 @@ import { withScheduleTemplate } from './assembly/maintenance-schedule-mount.js';
 import { createMaintenanceServices, type ReceiverPorts } from './assembly/maintenance-services.js';
 import { isValidGhostId } from '../../desktop/src/shared/ghost.js';
 import { installedGhostStoragePart, resolveInstalledGhost, resolvePluginInstanceQuery } from '../../desktop/src/shared/pluginIdentity.js';
-import { createWave4GroupRoomWindowCapabilities } from './assembly/wave4-group-rooms-window.js';
-import { createWave4RuntimeOwners, createWave4WindowRegistrar, receiveHostWindowKey } from './agent/wave4/runtimeOwners.js';
+import { createWave4RuntimeOwners, receiveHostWindowKey } from './agent/wave4/runtimeOwners.js';
+import { createWave4ConfirmationsWiring, type Wave4ConfirmationsWiring } from './assembly/wave4-plugin-confirmations-window.js';
 import { startHostProductionOwner } from './assembly/production-owner-startup.js';
 import { createWave4Wiring } from './assembly/wave4-wiring.js';
 import { createLiveRuntimePorts, createModelOperationScope, createSessionControlAdmission, type SharedWiringServices } from './assembly/wiring/services.js';
@@ -381,7 +382,7 @@ import { getPluginHarnessRegistry } from '../../desktop/src/main/cindy-brain/plu
 import { pluginEngineModelsOf, pluginEngineSettingsOf } from '../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
 import { isPluginEngineKind } from '../../desktop/src/shared/pluginEngines.js';
 import type { createHostToolService } from './agent/host-tools.js';
-import { createHostConfirmations } from './host-confirmations.js';
+import type { createHostConfirmations } from './host-confirmations.js';
 import { createMainI18n } from '../../desktop/src/main/i18n.js';
 import { createHostMcpDuplicateChoices } from './agent/mcp-duplicate-choices.js';
 import { toolAutoReviewAction } from '@cindy/maker-core';
@@ -1339,6 +1340,7 @@ let readBotModelSelectionForMcp: ((
 let pluginManager: ReturnType<typeof createHostGhostManager> | null = null;
 let hostTools: ReturnType<typeof createHostToolService> | null = null;
 let hostConfirmations: ReturnType<typeof createHostConfirmations> | null = null;
+let wave4Confirmations: Wave4ConfirmationsWiring | null = null;
 const nativeEventConnections = new Set<symbol>();
 let availabilityPolicy: ReturnType<typeof createAvailabilityPolicy> | null = null;
 let remoteProviderAccessStore: ReturnType<typeof createRemoteProviderAccessStore> | null = null;
@@ -1666,13 +1668,23 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       ...(reportClientId ? { reportClientId } : {}),
       ...(senderMessageClientId ? { senderMessageClientId } : {}),
       onReportRejected }));
-  const confirmations = wave4.bindConfirmations(createHostConfirmations({
+  const wiredConfirmations = createWave4ConfirmationsWiring({
     current: toolOwnerCurrent,
-    onRegistered: createWave4WindowRegistrar(wave4.registerSessionWindow, createWave4GroupRoomWindowCapabilities({
-      profile: dataDir, realm: () => account.realm ?? resolveHostRegion(),
-      admission: () => profileOccupancy.admission, groupEntry: () => groupEntry,
-    })),
-  }));
+    bindConfirmations: wave4.bindConfirmations,
+    registerSessionWindow: wave4.registerSessionWindow,
+    groupRooms: {
+      profile: dataDir,
+      realm: () => account.realm ?? resolveHostRegion(),
+      admission: () => profileOccupancy.admission,
+      groupEntry: () => groupEntry,
+    },
+    admission: taskWriteAdmission,
+    lease: () => sessionControlAdmission?.current() ?? profileOccupancy.admission,
+    readOwnerStamp: readSessionOwnerStamp,
+    log: hostLog,
+  });
+  const { confirmations } = wiredConfirmations;
+  wave4Confirmations = wiredConfirmations;
   hostConfirmations = confirmations;
   const readLocalHostPluginDiagnostics = (pluginId?: string) => readPluginRuntimeDiagnostics({
     runtime: 'host',
@@ -1798,6 +1810,10 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       handoff: () => groupTaskHandoff, authority: hostGroupTools, deviceId: () => currentDeviceId,
       readSource: async id => sessionStorage?.get(id),
     }),
+    listActiveSessionIds: () => {
+      const running = [...listHostInTurnSessionIds(), ...inputQueue.listSessionsPreparingHandoffFirstInput()];
+      return hostWorktreeProvisioning?.listRunningAndProvisioningSessionIds(running) ?? running;
+    },
     hibernateTaskWorktree: createHibernateTaskWorktreeService(hibernation),
     groupChat: {
       getService: () => groupEntry?.agentTools,
@@ -1901,6 +1917,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     },
     requestFileConfirmation: (id, payload) => fileConfirmation.request(id, payload),
     invalidateFileConfirmations: id => fileConfirmation.invalidate(id),
+    pluginWindowPrompts: wiredConfirmations.pluginWindowPrompts,
     appContext: () => hostAppContext({ region: resolveHostRegion(), locale: Intl.DateTimeFormat().resolvedOptions().locale,
       authenticated: account.authenticated, user: accountUser,
       boundaryPending: isAppSessionBoundaryPending(), session: getActiveAppSession() }),
@@ -2921,6 +2938,9 @@ const inputQueue = createInputQueue({
   onPresetSilentTurnNotified: (sessionId: string) => {
     void touchUserSend(sessionId).catch(() => undefined);
   },
+  recordTurnInboxPolicy: (sessionId: string, policy: unknown) => {
+    void recordSessionTurnInboxPolicy(sessionId, parseTurnInboxPolicy(policy));
+  },
   onSilentTurnSettled: (sessionId: string) => {
     deviceLink?.releaseSilentTurnHold(sessionId);
   },
@@ -3843,6 +3863,7 @@ const hostWiringServices: Parameters<typeof hostAssemblySources>[0] & SharedWiri
   get orca() { return orca; },
   get platformClient() { return platformClient; },
   get plugins() { return plugins; },
+  get pluginWindowPrompts() { return wave4Confirmations?.pluginWindowPrompts ?? null; },
   get providerConfig() { return providerConfig; },
   get recoverSkillInstalls() { return recoverSkillInstalls; },
   get telegram() { return telegram; },
@@ -4868,7 +4889,9 @@ async function disposeOwnerRuntime(): Promise<void> {
     const drainingOrca = orca?.close();
     orca = null;
     fileConfirmation.cleanupAll('session_closed');
-    hostConfirmations?.close(); hostTools?.close();
+    wave4Confirmations?.close();
+    if (!wave4Confirmations) hostConfirmations?.close();
+    hostTools?.close();
     stopPluginAuthorization?.(); stopPluginAuthorization = null;
     interactionBroker.dispose();
     await attempt(() => agentAuth?.close());
@@ -4921,6 +4944,7 @@ async function disposeOwnerRuntime(): Promise<void> {
     pluginManager = null;
     hostTools = null;
     hostConfirmations = null;
+    wave4Confirmations = null;
     offMakerSessionClosed?.();
     offMakerSessionClosed = null;
     offOrcaLedgerSessionClosed?.();

@@ -26,7 +26,7 @@ import type {
   Settings,
 } from '@anthropic-ai/claude-agent-sdk';
 import { z } from 'zod';
-import { resolveProjectQueryToolInput, SNAPSHOT_QUERY_TOOL, runProjectQuery } from '../shared/project-query.js';
+import { GITHUB_READ_ONLY_QUERIES, resolveProjectQueryToolInput, SNAPSHOT_QUERY_TOOL, runProjectQuery } from '../shared/project-query.js';
 import { discoverSubagentDefinitions } from './subagent-definitions.js';
 import { spawnObservedClaudeProcess } from './local-process-spawn.js';
 import { ClaudeProcessExitDiagnostics } from './process-exit-diagnostics.js';
@@ -1997,6 +1997,10 @@ export class ClaudeCodeAgent extends BaseAgent {
       }
       return { continue: true };
     };
+    let confirmationGeneration: number | undefined;
+    const snapshotCheckoutHint = 'Permission mode does not check out a read-only snapshot. For edits, builds or local tests, call cindy_request_worktree with {} (or purpose "task"). '
+      + 'A blocked Bash call alone does not imply an external read. For a user-requested external read requiring WebFetch, WebSearch or Bash, try approved project queries first. '
+      + 'Only if those queries cannot perform that external read, call cindy_request_worktree with purpose "external_read". Never bypass a denial.';
     const reviewReadOnlyHook: HookCallback = async (input) => {
       if (input.hook_event_name !== 'PreToolUse') return { continue: true };
       if (activeToolsDisabled) return denyTextOnlyTool();
@@ -2039,6 +2043,12 @@ export class ClaudeCodeAgent extends BaseAgent {
             permissionDecision: 'allow',
             updatedInput,
           },
+        };
+      }
+      if (imQuery?.snapshot && ['WebFetch', 'WebSearch', 'Bash'].includes(toolName)) {
+        return {
+          continue: true,
+          hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: 'deny', permissionDecisionReason: snapshotCheckoutHint },
         };
       }
       return {
@@ -3327,11 +3337,38 @@ export class ClaudeCodeAgent extends BaseAgent {
                   context: buildMcpProviderContext(false), memoryEnabled: makerMemoryEnabled,
                   isCurrent: () => !closed && !activeToolsDisabled && policy === activeTurnPermissionPolicy,
                 });
-                return { content: [{ type: 'text' as const, text: text ?? 'Project query unavailable' }], isError: !text };
+                const github = GITHUB_READ_ONLY_QUERIES.has(input.operation) || input.operation === 'github_info' || input.operation === 'github_list_tools';
+                const unavailable = github
+                  ? 'GitHub query unavailable. Check the arguments and whether cindy-github is installed, enabled and authorized. Respect any denial.'
+                  : 'Project query unavailable';
+                return { content: [{ type: 'text' as const, text: text || unavailable }], isError: !text };
               })] : []),
             sdkTool('cindy_request_worktree',
-            'Request an isolated Git checkout only when the task needs code edits, builds, or local tests in the current repository (never to bypass external plugin or web tool restrictions), then end this turn immediately without writing a reply.',
-            {}, async () => {
+            imQuery.snapshot
+              ? 'Request an isolated checkout for edits, builds or local tests. All snapshot checkout requests require user confirmation. ' + snapshotCheckoutHint + ' After success end this turn immediately without replying. Normal tool permissions still apply.'
+              : 'Request an isolated Git checkout only when the task needs code edits, builds, or local tests in the current repository (never to bypass external plugin or web tool restrictions), then end this turn immediately without writing a reply.',
+            imQuery.snapshot ? { purpose: z.enum(['task', 'external_read']).optional() } : {}, async input => {
+              const snapshot = imQuery.snapshot;
+              const generation = turnState.generation;
+              if (snapshot) {
+                const denied = { content: [{ type: 'text' as const, text: 'Checkout not approved. Stay in the snapshot and do not retry this turn.' }], isError: true };
+                const current = () => !closed && turnInFlight && !activeToolsDisabled && !activeTurnPermissionPolicy &&
+                  turnState.generation === generation && !turnState.interruptRequested && turnState.interruptGeneration !== generation &&
+                  !imQuery.requested && !snapshot.activated && snapshot.isOwnerTurn?.() === true;
+                if (confirmationGeneration === generation || !current()) return denied;
+                confirmationGeneration = generation;
+                const externalRead = input?.purpose === 'external_read';
+                const inputForApproval = externalRead ? { purpose: 'external_read' } : {};
+                const decision = await dispatchInteraction({
+                  kind: 'permission', requestId: 'project-checkout-' + randomUUID(), toolName: 'cindy_request_worktree',
+                  input: inputForApproval,
+                  description: externalRead
+                    ? 'Check out an isolated project copy to continue the external query. This does not approve any command or network access.'
+                    : 'Check out an isolated project copy to continue this task. This does not approve any command or network access.',
+                });
+                if (decision.kind !== 'permission' || decision.behavior !== 'allow' || !current() ||
+                    (decision.updatedInput && JSON.stringify(decision.updatedInput) !== JSON.stringify(inputForApproval))) return denied;
+              }
               imQuery.requested = true;
               return { content: [{ type: 'text', text: 'End this turn immediately without writing a reply. Cindy will continue the original request in the isolated checkout.' }] };
             })],

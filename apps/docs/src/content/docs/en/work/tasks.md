@@ -5,6 +5,11 @@ sidebar:
   order: 1
 sources:
   - "apps/desktop/help-knowledge/voice-input.md"
+  - "apps/desktop/src/renderer/features/bots/TeammatesSection.tsx"
+  - "apps/desktop/src/renderer/features/bots/useRemoteBots.ts"
+  - "apps/desktop/src/renderer/features/bots/remoteBotRoster.ts"
+  - "apps/desktop/src/main/localDb/ipc/botRemoteResourceProvider.ts"
+  - "apps/desktop/src/main/localDb/ipc/botRemoteResourceProjection.ts"
   - "apps/desktop/src/main/worktree/projectCheckoutCore.ts"
   - "apps/desktop/src/main/worktree/checkoutAdviceCore.ts"
   - "apps/desktop/src/main/worktree/hibernateWorktreeCore.ts"
@@ -41,9 +46,10 @@ sources:
   - "apps/desktop/src/renderer/components/chat/WorktreeRestoreBanner.tsx"
   - "apps/mobile/src/session/WorktreeRestoreBanner.tsx"
   - "docs/faq.md"
+  - "packages/maker-core/src/agents/claude-code/index.ts"
   - "packages/maker-core/src/agents/claude-code/translator.ts"
-verified: 2026-12-16
-verifiedRevision: 1434a6752accbf2ad436aef62ab354654d1a5e1a
+verified: 2026-12-17
+verifiedRevision: ab1e34e6c46692c9de048db11803c9aa4e8edba0
 ---
 
 1. Start a task and select the project folder containing your files. Name the file and describe the result you want.
@@ -56,6 +62,8 @@ When you turn on a separate copy on desktop or mobile, Cindy defaults to **On de
 
 - **On demand** lets you ask about code first. Cindy reads the commit selected when you start the session. For edits, builds or tests, Cindy checks out that same commit in an isolated workspace and continues your request. The copy excludes uncommitted changes from the main folder.
 - **Immediately** prepares the copy before you start. Choose this if you want to pick files with `@` from the start. Both options respect the selected sparse checkout profile when creating the copy.
+
+In local Claude Code tasks, Cindy asks you to confirm before creating an isolated copy from a read-only snapshot. If the snapshot blocks a repository lookup, switching to Auto keeps the snapshot in place. Ask Cindy to “request an isolated copy and continue the lookup” in the same task. Once you confirm, Cindy checks out the same commit and continues. Commands and network requests still follow your current permissions. Declining keeps the snapshot read-only. If GitHub queries are unavailable, check that the cindy-github plugin is installed, enabled and authorized.
 
 The desktop and mobile apps each remember your choice for the project. For remote work, each app keeps separate preferences per computer and uses the remote computer’s default until you choose a mode for the project. If past checkouts were slow, the menu recommends creating the copy on demand. Read-only queries work with Claude Code, Codex and Pi on the computer running the session. Other engines and older hosts prepare the isolated copy up front. If preparation fails, check the project folder and available disk space, then resend.
 
@@ -139,3 +147,7 @@ In the task menu, open **Move session**, pick a computer under **Continue on ano
 Focus the message field in a new or existing task. Press **Option+Space** on macOS or **Ctrl+Shift+Space** on Windows, Linux X11, or a phone or tablet with an external keyboard. Hold for at least 450 ms while speaking, then release any key in the combination to finish. To record hands-free, tap once to start and again to finish. Review the transcript in the message field before sending.
 
 On desktop, you can choose a different shortcut in **Settings > Voice Input**. On Wayland, choose a shortcut there first and use it with a Cindy input field focused.
+
+## Pin a buddy
+
+Right-click a buddy in the desktop sidebar and choose **Pin**. You can pin buddies on this computer or another connected computer. Your other devices show the same pin when they connect to the computer that runs the buddy. Unpin from any connected device to update the others.

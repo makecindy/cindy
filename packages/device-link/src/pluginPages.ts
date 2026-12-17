@@ -226,6 +226,7 @@ export interface PluginPageFetchResult extends PluginPageAsset {
   status: number;
   nextOffset?: number;
   revision?: string;
+  redirectedUrl?: string;
 }
 export interface PluginPageFile {
   path: string;

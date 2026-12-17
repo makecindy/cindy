@@ -2,6 +2,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { testModelChoiceStore } from './helpers/modelChoiceStore';
+import { finalizeAppliedSessionModelChoice } from '../../localDb/sessionModelChoice';
 import * as ownerContext from '../../ownerContext';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -172,6 +173,38 @@ describe('persistent local manual model choices', () => {
 
     await expect(clearFailed?.()).resolves.toBe(false);
     expect((await store.read('s1'))?.choice).toMatchObject({ kind: 'manual', intent: { model: 'gpt-5.4' } });
+  });
+
+  it('preserves a landed Codex handoff through restoration until the model choice is canceled or replaced', async () => {
+    const store = testModelChoiceStore(() => 'owner');
+    const pending = createPendingAgentSwitchRegistry(store);
+    for (const sessionId of ['cancel', 'replace']) {
+      await pending.set(sessionId, { ...local, reselectBuiltinCodexSource: true });
+      const saved = (await store.read(sessionId))!;
+      const codexSourceReselection = {
+        dataOwnerId: 'owner', model: local.model, accountId: 'account-a',
+        accountProvider: 'openai-sub-12345678', nativeSessionId: 'thread-a',
+      };
+      store.land(sessionId, { expected: saved.raw, binding: null, codexSourceReselection });
+      const applyBinding = vi.fn();
+      await finalizeAppliedSessionModelChoice(store, sessionId, applyBinding);
+      expect(applyBinding).toHaveBeenCalledWith(null);
+      expect(await store.read(sessionId)).toMatchObject({
+        revision: saved.revision, choice: { kind: 'applied', binding: null, codexSourceReselection },
+      });
+      const restarted = createPendingAgentSwitchRegistry(store);
+      await restarted.restore!(sessionId);
+      expect(restarted.get(sessionId)).toBeUndefined();
+      if (sessionId === 'cancel') {
+        await restarted.clear(sessionId);
+        expect(await store.read(sessionId)).toBeNull();
+      } else {
+        await restarted.set(sessionId, { ...local, providerId: 'openai-sub-12345678' });
+        const replacement = await store.read(sessionId);
+        expect(replacement?.revision).not.toBe(saved.revision);
+        expect(replacement?.choice).toMatchObject({ kind: 'manual', intent: { providerId: 'openai-sub-12345678' } });
+      }
+    }
   });
 
   it('restores only the latest choice for its owner, then clears it on send', async () => {

@@ -148,6 +148,8 @@ export class RemoteDesktopViewerSession {
       ? { id: "live-screen" }
       : (caps.displays.find((d) => d.id === options.displayId) ??
         caps.displays[0]);
+    if (protectedStart && options.displayId !== undefined && display?.id !== options.displayId)
+      throw new Error("DESKTOP_PRIVACY_UNAVAILABLE");
     if (!display) throw new Error("DESKTOP_DISPLAY_MISSING");
     if (protectedStart) options.onPrivacyStart?.();
     options.onStart?.();

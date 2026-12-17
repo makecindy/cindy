@@ -1,4 +1,3 @@
-import { sessionStillOwnsCheckout } from '../../../desktop/src/main/worktree/sessionWorktreeSizeCore.js';
 import type { WorktreeStoragePageRequest } from '../../../desktop/src/shared/worktreeWorkspaceClutter.js';
 import { CURRENT_WORKTREE_SIZE_BUDGET_MS, boundedWorktreeProbeSignal, beginWorktreeProbeDemand, cancelWorktreeProbeDemand, withWorktreeProbeEntry } from '../../../desktop/src/main/worktree/worktreeProbeDemand.js';
 import { legacyWorktreeCandidates, legacyWorktreeOverview, readWorktreeDiskSnapshot } from '../../../desktop/src/main/worktree/idleWorktreeCleanup.js';
@@ -767,9 +766,8 @@ function gitWorktreeAccess(deps: GitWorktreeDeps) {
       if (signal.aborted) return null;
       const scope = await readOwnerWorktreeScope(admission.client, signal);
       return withWorktreeProbeEntry('current-size', () =>
-        deps.getWorktree().browse.currentSize(sessionId, { scope, owner: admission.owner }, signal,
-          async meta => await sessionStillOwnsCheckout(admission.client, meta)
-            && isOwnerCurrent(ctx.owner) && !isOwnerBoundaryPending()));
+        deps.getWorktree().browse.currentSize(sessionId, { scope, owner: admission.owner, client: admission.client }, signal,
+          () => isOwnerCurrent(ctx.owner) && !isOwnerBoundaryPending()));
     }),
     'worktree:storage-overview': async (args, ctx) => legacyWorktreeOverview(await storageOverview(args, ctx, false)),
     'worktree:storage-overview:v2': async (args, ctx) => legacyWorktreeOverview(await storageOverview(args, ctx, true)),

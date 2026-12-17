@@ -1316,13 +1316,17 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     );
     noteRestoredVoiceDictation(saved);
   }, [firstMessageStore, noteRestoredVoiceDictation, setFirstMessageSelection]);
+  function removeCollabDraft() {
+    setCollabDraft(null);
+    editRecoveredDraft({ collabDraft: null });
+  }
   const leaveForeignOutboxRecovery = useCallback(() => {
     const record = outboxRecoveryRef.current;
     if (!record || record.accountId === getMobileAuthOwner().accountKey) return false;
     router.replace('/devices');
     return true;
   }, [router]);
-  const hasRecoveryInput = () => !!(outboxRecoveryRef.current
+  const hasRecoveryInput = () => !!(outboxRecoveryRef.current || collabDraft
     || firstMessageRef.current || attachmentsRef.current.length || hasAttachmentInput()
     || incomingShareReceivedRef.current || userTouchedDeviceRef.current
     || userTouchedRuntimeRef.current || userTouchedWorkspaceRef.current);
@@ -1336,6 +1340,14 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     onRestore: (record) => {
       outboxRecoveryRef.current = record;
       userTouchedDeviceRef.current = true;
+      if (record.creation.collabDraft) {
+        collabDraftTargetRef.current = orcaCollabDraftTargetKey(
+          record.deviceId,
+          record.creation.draft.workspaceKind,
+          record.creation.draft.workingDir,
+        );
+        setCollabDraft(record.creation.collabDraft);
+      }
       restoreCreationDraft(record.creation.draft,
         creationEditorAttachments(record),
         { enabled: record.creation.planModeArm, restorePermissionMode: record.creation.restorePermissionMode },
@@ -4677,7 +4689,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
           exitAccessibilityLabel={t('session.collab.draftRemove')}
           icon={<UsersRound color={colors.textPrimary} size={iconSize.sm} strokeWidth={iconStroke.regular} />}
           label={t('session.collab.draftChip')}
-          onExit={() => setCollabDraft(null)}
+          onExit={removeCollabDraft}
           onPress={() => {
             openCollabDraftForm();
             setContextSheetOpen(true);
@@ -5423,7 +5435,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                   ? { originalWorkingDir: effectiveDraft.workingDir, worktree: worktreeCreationIntent }
                   : {}),
                 ...(modelRouteIntent ? { modelRoute: modelRouteIntent } : {}),
-                ...(orcaEnable ? { orcaEnable } : {}),
+                ...(orcaEnable ? { orcaEnable, collabDraft } : {}),
               },
               item: buildOutboxItem({
                 clientId: fastClientId,
@@ -5614,6 +5626,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         prePlanPermissionModeRef,
         planModeCapability,
         planModeDraftOn,
+        collabDraft,
         sendAttachments,
         attachmentPreviews,
         getUploadedSource,
@@ -7622,6 +7635,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
               collabForm.remember(collabForm.submission);
               collabDraftTargetRef.current = collabTargetKey;
               setCollabDraft(collabForm.submission);
+              editRecoveredDraft({ collabDraft: collabForm.submission });
               setContextSheetView('main');
               setContextSheetOpen(false);
             }}
@@ -7757,7 +7771,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                   icon={<X color={colors.destructive} size={iconSize.lg} strokeWidth={iconStroke.regular} />}
                   label={t('session.collab.draftRemove')}
                   onPress={() => {
-                    setCollabDraft(null);
+                    removeCollabDraft();
                     setContextSheetView('main');
                   }}
                   testID="newSession.collabDraftRemove"

@@ -44,6 +44,14 @@ import { ImReplyTargetField, type ImReplyTarget } from './ImReplyTargetField';
 import { useBotProfiles } from '@/features/bots/botStore';
 import { useSettingsSearchNavigation } from './SettingsSearchNavigation';
 import { useSettingsTarget } from './settingsTarget';
+import { WecomOrgPluginRow } from './WecomOrgPluginRow';
+import {
+  clearOrgImConnectIntent,
+  hasOrgImConnectIntent,
+  nextOrgImConnectStep,
+  subscribeOrgImConnectIntent,
+  type OrgImConnectStep,
+} from './orgImConnectIntent';
 import {
   TelegramBehaviorSettings,
 } from './TelegramBehaviorSettings';
@@ -174,7 +182,7 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
 } = {}) {
   const { t } = useTranslation();
   const imPlugins = useImEntrancePlugins();
-  const { api } = useSettingsTarget();
+  const { api, deviceId } = useSettingsTarget();
   const hookControl = api.hookControl;
   const bots = useBotProfiles();
   const { entry, activation } = useSettingsSearchNavigation();
@@ -525,6 +533,60 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
       toast.error(t('settings.remoteControl.hook.toast.actionFailed'));
     }
   };
+
+  const [wecomConnectIntent, setWecomConnectIntent] = useState(false);
+  const wecomConnectStepRef = useRef<OrgImConnectStep | null>(null);
+  useEffect(() => {
+    if (deviceId !== null) return;
+    const sync = () => {
+      if (!hasOrgImConnectIntent('wecom')) return;
+      setExpandedCard('wecom');
+      setWecomConnectIntent(true);
+    };
+    sync();
+    return subscribeOrgImConnectIntent(sync);
+  }, [deviceId]);
+  useEffect(() => {
+    if (!wecomConnectIntent || hook === null) return;
+    const finish = () => {
+      clearOrgImConnectIntent('wecom');
+      wecomConnectStepRef.current = null;
+      setWecomConnectIntent(false);
+    };
+    const wecom = hook.wecom as ProviderHookView | undefined;
+    if (!wecom || !hasOrgImConnectIntent('wecom')) {
+      finish();
+      return;
+    }
+    const step = nextOrgImConnectStep(wecom);
+    if (step === 'done') {
+      finish();
+      return;
+    }
+    if (step === 'copy') {
+      const code = wecom.binding?.bindCode;
+      finish();
+      if (code) {
+        void navigator.clipboard.writeText(code)
+          .then(() => toast.success(t('settings.remoteControl.hook.wecom.bindCode.copied')))
+          .catch(() => {});
+      }
+      return;
+    }
+    if (step === 'wait' || wecomConnectStepRef.current === step) return;
+    wecomConnectStepRef.current = step;
+    const requestedAtRevision = ++viewRevisionRef.current;
+    void (step === 'enable'
+      ? hookControl.setProviderEnabled('wecom', true)
+      : hookControl.providerBindStart('wecom'))
+      .then((res) => {
+        if (viewRevisionRef.current === requestedAtRevision) applyView(res.hook);
+      })
+      .catch((err: unknown) => {
+        finish();
+        toast.error(extractIpcError(err)?.message ?? t('settings.remoteControl.hook.toast.actionFailed'));
+      });
+  }, [wecomConnectIntent, hook, hookControl, applyView, t]);
 
   const handleProviderUnlink = async (provider: NeutralCardProvider, selectedBindingId?: string) => {
     const targetBindingId = selectedBindingId ?? (
@@ -1759,6 +1821,7 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
               />
             </OfficialMoreSettings>
           ) : null}
+          {provider === 'wecom' && deviceId === null ? <WecomOrgPluginRow /> : null}
           {view.enabled && !view.companionBotId && !show && !companion ? sharedSettingsPointer : null}
         </div>
       </ImChannelSettingsCard>

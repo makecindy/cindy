@@ -93,6 +93,33 @@ describe('chatServerReadsCore', () => {
     await expect(reads.collect({ groupId: ROOM, messageId: MSG, emoji: 'x' })).rejects.toThrow('CHAT_RESPONSE_INVALID');
   });
 
+  it('gets a single page and uses a verified roster before considering the members endpoint', async () => {
+    const outsiders = Array.from({ length: 98 }, (_, n) => `00000000-0000-4000-8000-${String(n + 1).padStart(12, '0')}`);
+    const api = vi.fn(async () => [ANN, BOB, ...outsiders].map(actor_id => ({ actor_id })));
+    const readMembers = vi.fn(async () => members);
+    const snapshot = { room: { id: ROOM, kind: 'group' }, members };
+    const reads = createReactorReads({ api: api as never, selfId: () => ANN, memberName: projector.memberName,
+      isGroupRoom: room => (room as { kind: string }).kind === 'group' });
+    const options = { check: () => {}, snapshot: () => snapshot, readMembers };
+    const input = { groupId: ROOM, messageId: MSG, emoji: 'x' };
+
+    const first = await reads.collectPage(input, options);
+    expect(api).toHaveBeenCalledExactlyOnceWith(`/conversations/${ROOM}/messages/${MSG}/reactions?emoji=x&limit=100`);
+    expect(readMembers).toHaveBeenCalledExactlyOnceWith(ROOM);
+    expect(first.reactors).toHaveLength(100);
+    expect(first.reactors.slice(0, 3)).toEqual([
+      { actorId: ANN, name: 'Ann', isSelf: true, formerMember: false },
+      { actorId: BOB, name: 'Bob', isSelf: false, formerMember: true },
+      { actorId: outsiders[0], name: null, isSelf: false, formerMember: false },
+    ]);
+    api.mockResolvedValueOnce([{ actor_id: BOB }]);
+    await reads.collectPage(input, options);
+    expect(readMembers).toHaveBeenCalledTimes(1);
+    await expect(reads.collectPage(input, { ...options, snapshot: () => ({ ...snapshot, room: { id: ROOM, kind: 'direct' } }) }))
+      .rejects.toThrow('NOT_A_GROUP');
+    expect(api).toHaveBeenCalledTimes(2);
+  });
+
   it('does not cache readers fetched across a forget and honours the writable gate', async () => {
     let release: () => void = () => {};
     const api = vi.fn(async (route: string) => {

@@ -256,6 +256,7 @@ export interface RemoteAgentHostDeps {
     canUse?(controller: string): boolean;
     supportsHostToolsOnly?(providerId: string): boolean;
     isOffered(providerId: string, controller: string, model?: string): boolean;
+    assertBudget?(providerId: string, controller: string): void;
     start(input: PluginEngineHostedStartInput): Promise<AgentSessionHandle>;
   };
   startHosted(input: HostedStartInput): Promise<AgentSessionHandle>;
@@ -2192,9 +2193,14 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
         const checkRelayModel = async (model?: string): Promise<unknown> => {
           const reply = await reverse(run, { type: 'model-access', ...(model ? { model } : {}) }, AbortSignal.timeout(10_000));
           const value = reply.type === 'callback' ? reply.value : undefined;
-          if (value && typeof value === 'object' && !Array.isArray(value)
-            && (value as { code?: unknown }).code === 'REMOTE_AGENT_MEMBER_BUDGET_PAUSED') {
-            throw new Error('[REMOTE_AGENT_MEMBER_BUDGET_PAUSED] This model has reached your shared-provider model limit.');
+          if (value && typeof value === 'object' && !Array.isArray(value)) {
+            const code = (value as { code?: unknown }).code;
+            if (code === 'REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED') {
+              throw new Error('[REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED] This shared provider has reached the 30-day token usage limit set by the owner.');
+            }
+            if (code === 'REMOTE_AGENT_MEMBER_BUDGET_PAUSED') {
+              throw new Error('[REMOTE_AGENT_MEMBER_BUDGET_PAUSED] This model has reached your shared-provider model limit.');
+            }
           }
           return value;
         };
@@ -3269,6 +3275,8 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           if (request.model) {
             try { return { type: 'callback', value: deps.providerAccess.isAllowed(providerId, run.controller, request.model, run.sessionId) }; }
             catch (error) {
+              if (error instanceof Error && error.message.includes('[REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED]'))
+                return { type: 'callback', value: { allowed: false, code: 'REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED' } };
               if (error instanceof Error && error.message.includes('[REMOTE_AGENT_MEMBER_BUDGET_PAUSED]'))
                 return { type: 'callback', value: { allowed: false, code: 'REMOTE_AGENT_MEMBER_BUDGET_PAUSED' } };
               throw error;
@@ -3773,6 +3781,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
           : currentPluginEngineModel(run);
         if (!run.providerId || requested !== run.providerId
           || !deps.pluginEngines?.isOffered(run.providerId, run.controller, targetModel)) failProviderNotAllowed();
+        deps.pluginEngines?.assertBudget?.(run.providerId, run.controller);
       }
       const access = pluginEngineRun ? undefined : deps.providerAccess;
       if (access && (method === 'send' || method === 'steer') && run.providerId
@@ -5152,6 +5161,7 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
             onDenied();
             failProviderNotAllowed();
           }
+          deps.pluginEngines!.assertBudget?.(engineId, controller);
           providerId = engineId;
         } else if (deps.providerAccess) {
           const runtimeAxes = payload.requireRuntimeSelection && controllerTrust === 'owner'
@@ -5296,9 +5306,12 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
               : !deps.directGuestExecution.sessionAllowed(controller, payload.sessionId, builtinKindOf(request.agentKind)))) {
             fail('REMOTE_AGENT_UNAVAILABLE', 'this shared task is no longer authorized');
           }
-          if (pluginEngine
-            ? !providerId || !deps.pluginEngines!.isOffered(providerId, controller, payload.options.model)
-            : providerId && deps.providerAccess && !deps.providerAccess.isAllowed(providerId, controller, payload.options.model, payload.sessionId)) {
+          if (pluginEngine) {
+            if (!providerId || !deps.pluginEngines!.isOffered(providerId, controller, payload.options.model)) {
+              failProviderNotAllowed();
+            }
+            deps.pluginEngines!.assertBudget?.(providerId, controller);
+          } else if (providerId && deps.providerAccess && !deps.providerAccess.isAllowed(providerId, controller, payload.options.model, payload.sessionId)) {
             failProviderNotAllowed();
           }
         };
