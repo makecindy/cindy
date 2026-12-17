@@ -525,6 +525,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
       return hold ?? queue?.profileHoldReason() ?? null;
     }, listProviders: async () => { providerReads++; return providers; }, agents: () => ['claude-code', 'codex', 'pi'],
     quietArchive: {
+      getLiveSession: id => maker?.getSession(id),
       lastUserActionAt: id => queue.schedulerQueue().getLastUserActionAt(id),
       isBusy: id => queue.schedulerQueue().isSessionBusy(id),
       hasPendingInput: id => queue.schedulerQueue().hasPendingInput(id),
