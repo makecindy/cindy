@@ -55,6 +55,7 @@ const mocks = vi.hoisted(() => ({
   refreshBotProfiles: vi.fn(),
   setBotHidden: vi.fn(async () => undefined),
   setBotPinned: vi.fn(async () => undefined),
+  setRemoteBotPinned: vi.fn(async () => undefined),
   duplicateBotProfile: vi.fn(async () => ({ id: 'copy' })),
   toastError: vi.fn(),
   logToMain: vi.fn(),
@@ -67,7 +68,7 @@ vi.mock('@/lib/toast', async importOriginal => {
   return { ...actual, toast: { ...actual.toast, error: mocks.toastError } };
 });
 
-vi.mock('../useRemoteBots', () => ({ useRemoteBots: () => mocks.remoteBots, useRemoteCindyIds: () => mocks.cindyIds }));
+vi.mock('../useRemoteBots', () => ({ useRemoteBots: () => mocks.remoteBots, useRemoteCindyIds: () => mocks.cindyIds, setRemoteBotPinned: mocks.setRemoteBotPinned }));
 vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
   useDeviceLinkDeviceList: () => mocks.devices,
 }));
@@ -185,6 +186,7 @@ beforeEach(() => {
   mocks.refreshBotProfiles.mockReset();
   mocks.setBotHidden.mockReset();
   mocks.setBotPinned.mockReset();
+  mocks.setRemoteBotPinned.mockReset().mockResolvedValue(undefined);
   mocks.duplicateBotProfile.mockReset();
   mocks.setBotHidden.mockResolvedValue(undefined);
   mocks.setBotPinned.mockResolvedValue(undefined);
@@ -2540,4 +2542,28 @@ it('keeps multi-device Cindy and single-device Cindy task-done ack consistent ac
   } finally {
     nestedSpy.mockRestore();
   }
+});
+
+it('puts a pinned remote buddy above a more active local buddy and lets the user unpin it', async () => {
+  mocks.profiles = [bot({ id: 'local-writer', name: 'Local writer', lastMessageAt: 900 })];
+  mocks.remoteBots = [{
+    id: 'writer', deviceId: 'mini', deviceName: 'Mini', name: 'Remote writer',
+    avatar: '🧭', avatarColor: 'violet', description: '', preview: '', sessionId: null,
+    online: true, activityAt: 10, pinned: true, pinnedAt: 200,
+  }];
+  const sidebar = await renderSidebar();
+  const remoteRow = screen.getByText('Remote writer').closest('button')!;
+  const localRow = screen.getByText('Local writer').closest('button')!;
+  expect(remoteRow.compareDocumentPosition(localRow) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(screen.getByLabelText('bots.list.pinned')).toBeTruthy();
+  fireEvent.contextMenu(remoteRow);
+  expect(mocks.setRemoteBotPinned).not.toHaveBeenCalled();
+  fireEvent.click(await screen.findByRole('menuitem', { name: 'bots.list.unpin' }));
+  expect(mocks.setRemoteBotPinned).toHaveBeenCalledExactlyOnceWith('mini', 'writer', false);
+  mocks.remoteBots = [{ ...mocks.remoteBots[0]!, pinned: false, pinnedAt: undefined }];
+  sidebar.rerender(<TeammatesSection />);
+  expect(localRow.compareDocumentPosition(remoteRow) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  fireEvent.keyDown(remoteRow, { key: 'ContextMenu' });
+  fireEvent.keyDown(await screen.findByRole('menuitem', { name: 'bots.list.pin' }), { key: 'Enter' });
+  expect(mocks.setRemoteBotPinned).toHaveBeenLastCalledWith('mini', 'writer', true);
 });
