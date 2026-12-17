@@ -3875,14 +3875,14 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     setProjectDrag(next);
   }, [projectDragY]);
 
-  const endProjectDrag = useCallback(() => {
+  const endProjectDrag = useCallback((success: boolean) => {
     const { moved } = projectDragHoldControllerRef.current.finish();
     const expectedAccountGeneration = accountGeneration;
     projectDragEpochRef.current += 1;
     const session = projectDragRef.current;
     projectDragRef.current = null;
     setProjectDrag(null);
-    if (!session || !moved) return;
+    if (!success || !session || !moved) return;
     const scope = resolveProjectOrderWriteScope(selectedDeviceId ? [selectedDeviceId] : 'all', 'local');
     const ledger = projectOrderWriteLedger(
       scope,
@@ -4178,14 +4178,14 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     setPinnedDrag(next);
   }, [pinnedDragY]);
 
-  const endPinnedDrag = useCallback(() => {
+  const endPinnedDrag = useCallback((success: boolean) => {
     const { moved } = pinnedDragHoldControllerRef.current.finish();
     const expectedAccountGeneration = accountGeneration;
     pinnedDragEpochRef.current += 1;
     const session = pinnedDragRef.current;
     pinnedDragRef.current = null;
     setPinnedDrag(null);
-    if (!session || !moved || homeAccountGenerationRef.current !== expectedAccountGeneration) return;
+    if (!success || !session || !moved || homeAccountGenerationRef.current !== expectedAccountGeneration) return;
     const mountedKeysByY = session.layouts.map((item) => item.key);
     const dropIndex = resolveVirtualizedDropIndex(
       session.visibleKeys,
@@ -5838,7 +5838,7 @@ function ProjectRow({
   kind?: 'project' | 'dialogue' | 'cindy-make' | 'automation' | 'im';
   machineIdentity?: HomeProjectMachineIdentity;
   remoteDisconnected?: boolean;
-  onDragEnd?: () => void;
+  onDragEnd?: (success: boolean) => void;
   onDragMove?: (absoluteY: number) => void;
   onDragStart?: (input: { absoluteY: number; count: number; key: string; title: string }) => void;
   onOpenAutomationGroup(group: RemoteAutomationSessionGroup, options?: { allProjects?: boolean }): void;
@@ -6047,8 +6047,8 @@ function ProjectRow({
       .onUpdate((event) => {
         runOnJS(move)(event.absoluteY);
       })
-      .onFinalize(() => {
-        runOnJS(finish)();
+      .onFinalize((_event, success) => {
+        runOnJS(finish)(success);
       });
     return configureReorderDragPan(pan);
   }, [displayTitle, kind, onDragEnd, onDragMove, onDragStart, project.key, project.sessionCount]);
@@ -6343,10 +6343,10 @@ function HomeListRowInner({
     onArchiveProject?: () => void;
   }): void;
   onOpenSession(item: RemoteSessionListItem): void;
-  onProjectDragEnd?: () => void;
+  onProjectDragEnd?: (success: boolean) => void;
   onProjectDragMove?: (absoluteY: number) => void;
   onProjectDragStart?: (input: { absoluteY: number; count: number; key: string; title: string }) => void;
-  onPinnedDragEnd?: () => void;
+  onPinnedDragEnd?: (success: boolean) => void;
   onPinnedDragMove?: (absoluteY: number) => void;
   onPinnedDragStart?: (input: { absoluteY: number; key: string; title: string; onHoldOptions?: () => void }) => void;
   canMovePinnedUp?: boolean;
@@ -6399,8 +6399,8 @@ function HomeListRowInner({
       .onUpdate((event) => {
         runOnJS(move)(event.absoluteY);
       })
-      .onFinalize(() => {
-        runOnJS(finish)();
+      .onFinalize((_event, success) => {
+        runOnJS(finish)(success);
       });
     return configureReorderDragPan(pan);
   }, [handlePinnedDragStart, onPinnedDragEnd, onPinnedDragMove, onPinnedDragStart, pinnedSessionId]);
