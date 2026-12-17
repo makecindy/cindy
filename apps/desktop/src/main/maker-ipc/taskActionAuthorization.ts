@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHash } from 'node:crypto';
-import { isTeammateManagementWriteAction, type ToolCallAuthorizer } from '@cindy/mcps';
+import type { ToolCallAuthorizer } from '@cindy/mcps';
+import { isTeammateManagementWriteAction } from '@cindy/mcps/teammate-management';
 import { DB_RPC_CANCELLED, DB_TRANSPORT_NOT_SENT, isDbTransportOutcomeUnknown } from '../localDb/client/DbTransport.js';
 import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
 import { sanitizeQueuedMessageForPersistence } from '../../shared/agentInputQueue.js';

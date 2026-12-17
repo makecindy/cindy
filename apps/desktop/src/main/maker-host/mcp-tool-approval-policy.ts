@@ -1,6 +1,6 @@
 import type { McpToolApprovalContext, McpToolApprovalPolicy } from '@cindy/maker-core';
 import { STARTUP_GHOST_TOOL_PREFIX } from '../../shared/ghost.js';
-import { isTeammateManagementWriteAction } from '@cindy/mcps';
+import { isTeammateManagementWriteAction } from '@cindy/mcps/teammate-management';
 import {
   isProjectAccessAction,
   ORCA_TASK_ACTION_TOOLS,
