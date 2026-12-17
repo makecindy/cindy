@@ -22,6 +22,8 @@
   "privacyStarting": "Ativando a tela de privacidade",
   "privacyStartFailed": "Não foi possível confirmar a ativação da tela de privacidade. Conexão interrompida.",
   "privacyStartTimeout": "O tempo de espera pela tela de privacidade esgotou. Conexão interrompida.",
+  "privacyStartUnsupportedHint": "Este computador ainda não suporta ativar a tela de privacidade antes da conexão. Mantenha desconectado se precisar de privacidade no local; conectar sem ela deixa a tela do computador remoto visível no local.",
+  "privacyConnectWithoutHint": "Mantenha desconectado se precisar de privacidade no local. Conectar sem a tela de privacidade deixa a tela do computador remoto visível no local.",
   "privacyDisable": "Desativar a opção de tela de privacidade",
   "privacyReconnect": "A configuração de privacidade mudou. Reconecte para aplicá-la.",
   "privacyFailed": "Não foi possível ativar a tela de privacidade. A tela do computador ainda pode estar visível.",

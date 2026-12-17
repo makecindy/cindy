@@ -1496,6 +1496,8 @@
     "privacyActive": "Privacy screen is on. If someone clicks or presses a key at the computer, it asks before disconnecting.",
     "privacyStarting": "Turning on the privacy screen",
     "privacyStartFailed": "Could not confirm that all screens were covered. The connection stopped. Check the remote computer’s version and permissions.",
+    "privacyStartUnsupported": "This computer doesn’t support turning on the privacy screen before connecting yet. Connection stopped.",
+    "privacyConnectWithoutHint": "Keep disconnected if you need on-site privacy. Connecting without the privacy screen leaves the computer’s screen visible on site.",
     "privacyStartTimeout": "The connection stopped because privacy screen confirmation timed out.",
     "connectWithoutPrivacy": "Turn off the privacy screen and connect",
     "privacyFailed": "Couldn’t turn on the privacy screen. The computer’s screen may still be visible.",

@@ -251,6 +251,12 @@ export function RemoteDesktopViewerWindow() {
   const stopped = state?.status === 'stopped';
   const privacyFailed = desktop &&
     (state?.error === 'privacyStartFailed' || state?.error === 'privacyStartTimeout');
+  const privacyStartUnsupported =
+    desktop &&
+    !stopped &&
+    state?.error === 'privacyStartFailed' &&
+    state.caps?.platform === 'win32' &&
+    state.caps.privacyScreenOnStart !== true;
   const connectionLabel = state?.error
     ? 'remoteDesktop.disconnected'
     : state?.status === 'privacyStarting'
@@ -1066,7 +1072,9 @@ export function RemoteDesktopViewerWindow() {
                   ? t(
                       state.error === 'connectionBusy' && state.caps?.connectionTakeover
                         ? 'remoteDesktop.connectionBusyTakeover'
-                        : `remoteDesktop.${state.error}`,
+                        : privacyStartUnsupported
+                          ? 'remoteDesktop.privacyStartUnsupported'
+                          : `remoteDesktop.${state.error}`,
                     )
                   : t(
                       state?.controlPending && state.status !== 'reconnecting'
@@ -1074,6 +1082,11 @@ export function RemoteDesktopViewerWindow() {
                         : connectionLabel,
                     )}
               </span>
+              {privacyFailed && (
+                <span className="remote-viewer-connection-hint">
+                  {t('remoteDesktop.privacyConnectWithoutHint')}
+                </span>
+              )}
               {stopped && state.error === 'disconnected' && (
                 <span>{t('settings.devices.toast.remoteSessionEnded')}</span>
               )}

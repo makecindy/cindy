@@ -1097,3 +1097,86 @@ it('offers only pasting text in a 代输入 window view, and explains a paste sh
   await act(async () => lifecycle.update?.({ ...snapshot, pasteFailure: { code: 'CLIPBOARD_EMPTY', attempt: 1 } }));
   await waitFor(() => expect(screen.getByText(i18n.t('remoteDesktop.viewer.clipboardEmpty'))).toBeDefined());
 });
+
+it('explains Windows pre-connect privacy unsupported reason and on-site visibility risk without relaxing protection', async () => {
+  await i18n.changeLanguage('zh-CN');
+  Object.defineProperty(window, 'electronAPI', {
+    configurable: true,
+    value: {
+      remoteDesktopViewer: {
+        onActive: () => () => {},
+        onLocale: () => () => {},
+        onCloseRequested: () => () => {},
+        state: async () => ({ generation: 1 }),
+        rendererReady: async () => {},
+        presentationReady: async () => {},
+        inputFocus: async () => {},
+        close: vi.fn(),
+      },
+    },
+  });
+  render(<RemoteDesktopViewerWindow />);
+  await act(async () => {});
+  const base: ViewerSnapshot = {
+    target: { deviceId: 'win', name: 'Workstation' },
+    status: 'disconnected',
+    error: 'privacyStartFailed',
+    controlling: false,
+    controlPending: false,
+    caps: {
+      version: 1,
+      enabled: true,
+      canControl: true,
+      platform: 'win32',
+      displays: [{ id: 'd1', name: 'Main', width: 1920, height: 1080 }],
+      privacyScreen: true,
+      privacyScreenOnStart: false,
+    },
+    displayId: '',
+    transport: 'direct',
+    latency: null,
+    settings: { fps: 30, quality: 'auto', audio: true },
+    ready: false,
+    preferences: {
+      audio: true,
+      idleTimeoutMinutes: 5,
+      privacyScreen: true,
+      hostMute: false,
+      clipboardSync: false,
+      lockOnExit: false,
+      connectionRoute: 'auto',
+    },
+    turnAvailable: null,
+    safety: { privacyActive: false, notice: null, clipboardProgress: null },
+    receiveRate: null,
+    videoQuality: null,
+    closing: false,
+    credential: null,
+    credentialBusy: false,
+    credentialNotice: null,
+    fittedDisplay: null,
+  };
+  act(() => lifecycle.update?.(base));
+  const unsupportedPanel = document.querySelector('.remote-viewer-connection')!;
+  expect(unsupportedPanel.textContent).toContain(i18n.t('remoteDesktop.privacyStartUnsupported'));
+  expect(unsupportedPanel.textContent).toContain(i18n.t('remoteDesktop.privacyConnectWithoutHint'));
+  expect(unsupportedPanel.textContent).not.toContain(i18n.t('remoteDesktop.privacyStartFailed'));
+  expect(screen.getByRole('button', { name: i18n.t('remoteDesktop.connectWithoutPrivacy') })).toBeDefined();
+
+  act(() => lifecycle.update?.({ ...base, status: 'stopped' }));
+  const stoppedPanel = document.querySelector('.remote-viewer-connection')!;
+  expect(stoppedPanel.textContent).toContain(i18n.t('remoteDesktop.privacyStartFailed'));
+  expect(stoppedPanel.textContent).toContain(i18n.t('remoteDesktop.privacyConnectWithoutHint'));
+  expect(stoppedPanel.textContent).not.toContain(i18n.t('remoteDesktop.privacyStartUnsupported'));
+
+  act(() =>
+    lifecycle.update?.({
+      ...base,
+      error: 'privacyStartTimeout',
+      caps: { ...base.caps!, privacyScreenOnStart: true },
+    }),
+  );
+  const timeoutPanel = document.querySelector('.remote-viewer-connection')!;
+  expect(timeoutPanel.textContent).toContain(i18n.t('remoteDesktop.privacyStartTimeout'));
+  expect(timeoutPanel.textContent).toContain(i18n.t('remoteDesktop.privacyConnectWithoutHint'));
+});

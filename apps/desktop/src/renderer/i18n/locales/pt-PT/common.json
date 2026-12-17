@@ -1514,6 +1514,8 @@
     "privacyActive": "O ecrã de privacidade está ativo. Se alguém clicar ou premir uma tecla no computador, pergunta antes de desligar.",
     "privacyStarting": "A ativar o ecrã de privacidade",
     "privacyStartFailed": "Não foi possível confirmar a proteção de todos os ecrãs. A ligação foi interrompida. Verifique a versão e as permissões do computador remoto.",
+    "privacyStartUnsupported": "Este computador ainda não suporta ativar o ecrã de privacidade antes da ligação. Ligação interrompida.",
+    "privacyConnectWithoutHint": "Mantenha desligado se precisar de privacidade no local. Ligar sem o ecrã de privacidade deixa o ecrã do computador remoto visível no local.",
     "privacyStartTimeout": "O prazo para confirmar o ecrã de privacidade expirou. A ligação foi interrompida.",
     "connectWithoutPrivacy": "Desativar o ecrã de privacidade e ligar",
     "privacyFailed": "Não foi possível ativar o ecrã de privacidade. O ecrã do computador pode continuar visível.",

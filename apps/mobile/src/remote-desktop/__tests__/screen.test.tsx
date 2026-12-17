@@ -847,7 +847,31 @@ describe("Windows privacy before desktop delivery", () => {
     await act(async () => vi.advanceTimersByTimeAsync(5000));
     expectNoDelivery();
     expect(host.textContent).toContain("remoteDesktop.privacyStartTimeout");
+    expect(host.textContent).toContain("remoteDesktop.privacyConnectWithoutHint");
+    expect(host.textContent).not.toContain("remoteDesktop.privacyStartUnsupportedHint");
     expect(requests().filter(({ op }) => op === "start")).toHaveLength(1);
+  });
+
+  it("explains unsupported pre-connect privacy on Windows while keeping resume downgrade strict", async () => {
+    await prepare(false, false);
+    expect(host.textContent).toContain("remoteDesktop.privacyStartFailed");
+    expect(host.textContent).toContain("remoteDesktop.privacyStartUnsupportedHint");
+    expect(host.textContent).not.toContain("remoteDesktop.privacyConnectWithoutHint");
+
+    await prepare(false, true);
+    await viewerMessage({ type: "framePresented" });
+    fixture.status = "offline";
+    act(() => root.render(<RemoteDesktopScreen />));
+    const original = fixture.invoke.getMockImplementation()!;
+    fixture.invoke.mockImplementation(async (...args) => {
+      const value = await original(...args);
+      return args[2][0].op === "capabilities" ? { ...value, privacyScreenOnStart: false } : value;
+    });
+    fixture.status = "online";
+    await act(async () => root.render(<RemoteDesktopScreen />));
+    expect(host.textContent).toContain("remoteDesktop.privacyStartFailed");
+    expect(host.textContent).toContain("remoteDesktop.privacyConnectWithoutHint");
+    expect(host.textContent).not.toContain("remoteDesktop.privacyStartUnsupportedHint");
   });
 });
 

@@ -502,6 +502,7 @@ export function RemoteDesktopSession({
   }, [error, t]);
   const privacyRequired = useRef(false);
   const protectedWindowsDevice = useRef<string | null>(null);
+  const privacyConfirmedDevice = useRef<string | null>(null);
   const [privacyStarting, setPrivacyStarting] = useState(false);
   const windowsDesktop = !handoff && !screenPlugin && caps?.platform === "win32";
   const [frameReady, setFrameReady] = useState(false);
@@ -1568,6 +1569,8 @@ export function RemoteDesktopSession({
           });
         if (current !== generation.current) return;
         setPrivacyStarting(false);
+        if (privacyRequired.current && next.privacyActive === true)
+          privacyConfirmedDevice.current = deviceId;
         const display = next.display;
         recovery.current.displayId = display.id;
         mark("capture-started");
@@ -1781,6 +1784,7 @@ export function RemoteDesktopSession({
   const changePrivacy = (enabled: boolean) => {
     if (windowsDesktop) {
       protectedWindowsDevice.current = enabled ? deviceId : null;
+      if (!enabled) privacyConfirmedDevice.current = null;
       recovery.current.enabled = false;
       void stop();
       setOperations(false);
@@ -4452,6 +4456,19 @@ export function RemoteDesktopSession({
                   {t("remoteDesktop.connectionTakingLong")}
                 </Text>
               )}
+              {windowsDesktop &&
+                (error === "privacyStartFailed" || error === "privacyStartTimeout") && (
+                  <Text style={styles.waitingLabel}>
+                    {t(
+                      error === "privacyStartFailed" &&
+                        caps &&
+                        caps.privacyScreenOnStart !== true &&
+                        privacyConfirmedDevice.current !== deviceId
+                        ? "remoteDesktop.privacyStartUnsupportedHint"
+                        : "remoteDesktop.privacyConnectWithoutHint",
+                    )}
+                  </Text>
+                )}
               {error &&
                 error !== "permissionHint" &&
                 button(

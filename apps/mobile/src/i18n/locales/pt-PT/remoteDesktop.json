@@ -22,6 +22,8 @@
   "privacyStarting": "A ativar o ecrã de privacidade",
   "privacyStartFailed": "Não foi possível confirmar a ativação do ecrã de privacidade. Ligação interrompida.",
   "privacyStartTimeout": "O tempo de espera pelo ecrã de privacidade terminou. Ligação interrompida.",
+  "privacyStartUnsupportedHint": "Este computador ainda não suporta ativar o ecrã de privacidade antes da ligação. Mantenha desligado se precisar de privacidade no local; ligar sem ele deixa o ecrã do computador remoto visível no local.",
+  "privacyConnectWithoutHint": "Mantenha desligado se precisar de privacidade no local. Ligar sem o ecrã de privacidade deixa o ecrã do computador remoto visível no local.",
   "privacyDisable": "Desativar a opção de ecrã de privacidade",
   "privacyReconnect": "A definição de privacidade mudou. Volte a ligar para a aplicar.",
   "privacyFailed": "Não foi possível ativar o ecrã de privacidade. O ecrã do computador pode continuar visível.",
