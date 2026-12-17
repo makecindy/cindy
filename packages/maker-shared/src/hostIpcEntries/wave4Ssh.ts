@@ -1,3 +1,4 @@
+import { localSshAccessEntry } from './sshAccess.js';
 import { SSH_PROJECT_DIRECTORY_IPC } from './sshProjectDirectory.js';
 import type { HostIpcEntry } from '../hostIpcRegistry.js';
 
@@ -52,6 +53,7 @@ export const WAVE4_SSH_IPC: readonly HostIpcEntry[] = [
     params: [{ type: 'object', properties: { pubkeyPath } }],
     result: { type: 'object', properties: { content: text } } },
   statPath,
+  localSshAccessEntry,
   { ...write, channel: 'worktree:generate-name',
     params: [{ type: 'object', properties: { taskText: text } }],
     result: { type: 'object', properties: { name: { ...text, nullable: true } } } },

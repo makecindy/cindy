@@ -12,10 +12,8 @@ type BatchTwoInput = Parameters<typeof batchTwoSources>[1];
 type BatchThreeInput = Parameters<typeof batchThreeSources>[1];
 type Store = Awaited<ReturnType<typeof createCredentialStore>>;
 type AccountAuth = Parameters<typeof batchAccount>[3];
-type CompanionDeviceLister = {
+type CompanionDeviceLister = Partial<import('../agent/wave4/setupMigrationCore.js').SetupLink> & {
   listCompanionDevices: BatchTwoInput['listCompanionDevices'];
-  invokeRemoteWorker?: NonNullable<BatchThreeInput['deviceLink']> extends () => infer L
-    ? NonNullable<L> extends { invokeRemoteWorker?: infer F } ? F : never : never;
   getRemoteLinkCloseEpoch?: (deviceId: string) => number;
 };
 
@@ -94,6 +92,11 @@ export function createWave4Wiring(readServices: () => AccountServices & BatchTwo
         members: input.members,
         appPath: path.dirname(input.layout.drizzleDir),
         plugins: input.plugins,
+        setupLink() {
+          const link = input.deviceLink();
+          return input.current() && link?.captureRemoteAgentAccess && link.invokeRemoteWorker
+            ? link as import('../agent/wave4/setupMigrationCore.js').SetupLink : null;
+        },
         listCompanionDevices: () => {
           const link = input.deviceLink();
           if (!input.current() || !link) throwIpcError('PRECONDITION_FAILED', 'Device link unavailable');
