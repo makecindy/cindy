@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import { createAnalyticsPreferenceStore } from '../../../../desktop/src/main/analyticsPreferenceStoreCore.js';
@@ -6,6 +6,7 @@ import { getCurrentDbClientSnapshot, type CurrentDbClientSnapshot } from '../../
 import { enrollTokenReporting, reportingWindowId } from '../../../../desktop/src/main/product-token-usage/enrollmentCore.js';
 import { captureProfileDirectory, clearPinnedTokenGrants, deleteTokenReportingWindow, TOKEN_GRANTS_FILE } from '../../../../desktop/src/main/product-token-usage/revocationCore.js';
 import { usageBatches, type Participation } from '../../../../desktop/src/main/product-token-usage/usageBatchesCore.js';
+import { reportingAccountKey } from '../../../../desktop/src/main/product-token-usage/reportingAccountCore.js';
 import { readLedger } from '../../../../desktop/src/main/product-token-usage/ledger.js';
 import { getDeviceLinkInvokeContext } from '../../../../desktop/src/main/device-link/invoke-context.js';
 import { atomicWriteFileSync, readAtomicFileSync } from '../../../../desktop/src/main/utils/atomicWriteFile.js';
@@ -50,15 +51,17 @@ function parse(raw: unknown, reset: boolean) {
 
 export async function commitAnalyticsPreference(ctx: HostIpcHandlerContext, reset: boolean, raw: unknown,
   profile: string, authority: HostTaskWriteAdmissionDeps, capture: () => Wave4Scope | undefined, reporter: Reporting) {
-  if (!ctx.owner.dataOwnerId || !ctx.registerReplyCheck || ctx.caller !== 'local' || getDeviceLinkInvokeContext()) refuse();
+  const membershipId = ctx.owner.dataOwnerId ?? refuse();
+  if (!membershipId || !ctx.registerReplyCheck || ctx.caller !== 'local' || getDeviceLinkInvokeContext()) refuse();
   const { step, ticket, reporting, enabled } = parse(raw, reset);
   const realm = reporter.realm();
   if (reporting && !realm) refuse();
   const { connectionGeneration } = requireHostWindowBinding(ctx);
   const scope = capture() ?? refuse();
   const db = getCurrentDbClientSnapshot() ?? refuse();
+  if (db.userId !== membershipId) refuse();
   const dir = captureProfileDirectory(profile);
-  const owner = createHash('sha256').update(JSON.stringify([realm, db.userId])).digest('hex');
+  const owner = realm && reportingAccountKey(realm, membershipId);
   const action = JSON.stringify([reset, reporting, enabled, owner, connectionGeneration]);
   const generation = authority.profileHoldGeneration();
   const writable = captureHostTaskWriteAdmission(authority, ctx);
@@ -117,6 +120,7 @@ export async function commitAnalyticsPreference(ctx: HostIpcHandlerContext, rese
             check();
           }
           if (!arm) return;
+          if (!owner) return refuse();
           const values = grants();
           const record = values[owner]?.account;
           const window = await db.client.queryOne<{ generation: string }>('SELECT generation FROM token_reporting_window WHERE id=1');
@@ -131,7 +135,7 @@ export async function commitAnalyticsPreference(ctx: HostIpcHandlerContext, rese
       deliver();
       return result(arm ? 'batch' : null, state);
     }
-    if (!reporting || !before.value.privacyConsentAccepted || !before.value.analyticsEnabled) refuse();
+    if (!owner || !reporting || !before.value.privacyConsentAccepted || !before.value.analyticsEnabled) return refuse();
     const records = grants(), grant = records[owner];
     if (!grant?.account) return refuse();
     if (step === 'ack') {

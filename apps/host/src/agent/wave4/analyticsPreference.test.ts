@@ -21,6 +21,7 @@ import { admitHostProfile } from '../handover-admission.js';
 import { once } from 'node:events';
 import { fork } from 'node:child_process';
 import { commitVolatileAppSession, getActiveDataOwnerPushStamp, ownerScopedUserDataPath } from '../../../../desktop/src/main/appSessionState.js';
+import { enrollTokenReporting } from '../../../../desktop/src/main/product-token-usage/enrollmentCore.js';
 import { TOKEN_GRANTS_FILE } from '../../../../desktop/src/main/product-token-usage/revocationCore.js';
 import { HOST_IPC_ENTRIES, type HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import { wireAnalytics } from '../../assembly/wiring/analytics.js';
@@ -28,6 +29,9 @@ import { analyticsPreferencesFamily } from '../../assembly/analytics-preferences
 import type { DocumentRegistration } from '../../assembly/request-document.js';
 import type { MediaDocument } from './mediaDraftProtector.js';
 
+const accountKey = 'c3cdebb6d5b9f734d4d1344370b9a4a7a19ad9106aa3c9f966ae3b1cdb4c6a28';
+const otherRealmKey = 'b4940bcb7fe6ace1b78302256b0b4ebec604789a141fac27782dcaf296b7e0e4';
+const otherMemberKey = 'ecb83c90dce710a23a195d5758387f5008f2266b44aa76a1a82765f9b59e51fd';
 const baseline = 'a'.repeat(64);
 const schemaSQL = fs.readFileSync(new URL('../../../../desktop/drizzle/0155_account_usage_first_day.sql', import.meta.url), 'utf8');
 
@@ -103,11 +107,15 @@ async function fixture(t: TestContext) {
     assert.equal(url, 'https://synthetic.invalid/api/model-access/product-token-usage');
     assert.ok(new Headers(init.headers).has('authorization'));
     assert.ok(typeof init.body === 'string' && !init.body.includes('secret') && JSON.parse(init.body).cells.length);
+    assert.equal(init.body.includes(token), false);
+    assert.equal(init.body.includes(accountKey), false);
     sink.received++;
     return Response.json({ accepted: true });
   });
+  const account: { authenticated: boolean; realm: 'cn' | 'global' } = { authenticated: true, realm: 'cn' };
+  const accountUser = { id: 'A' };
   const wired = wireAnalytics({
-    account: { authenticated: true, realm: 'cn' }, accountUser: { id: 'A' }, currentSessionToken: token,
+    account, accountUser, currentSessionToken: token,
     serverApi: createHostServerApi({ token: () => token, locale: () => 'en',
       refresh: async () => assert.fail(), invalidate: async () => assert.fail() }),
     profileDir: profile, taskWriteAdmission: { readOwnerStamp: getActiveDataOwnerPushStamp, isOwnerBoundaryPending: () => false,
@@ -177,6 +185,14 @@ async function fixture(t: TestContext) {
   return { send, calls, sink, state, generation, days, read, setting: () => JSON.parse(fs.readFileSync(settings, 'utf8')),
     add: () => db.prepare("INSERT INTO daily_token_attribution VALUES(?,'xd','cindy-ai','auto','cc',500,20,0,0)").run(new Date().toISOString().slice(0, 10)),
     spend: () => db.exec('UPDATE daily_token_attribution SET input_tokens = input_tokens + 400'),
+    account, accountUser,
+    async seedLegacyGrant() {
+      const entry = await enrollTokenReporting(client, lease.assertCurrent);
+      const grant = { ...entry.legacy, account: entry.account };
+      const install = (key: string) => fs.writeFileSync(grants, JSON.stringify({ [key]: grant }));
+      install(accountKey);
+      return install;
+    },
     hold() { state.held = true; state.generation++; } };
 }
 
@@ -245,5 +261,42 @@ for (const event of ['close', 'disconnect', 'hold', 'generation', 'account', 'la
     assert.equal(f.generation(), late ? undefined : baseline);
     assert.equal(f.read(), late ? '{}' : '{"old":true}');
     assert.equal(f.setting().analyticsEnabled, late ? false : undefined);
+  });
+}
+
+test('legacy reporting index reuses the original window and revocation ends all later uploads', async t => {
+  const f = await fixture(t);
+  await f.seedLegacyGrant();
+  const original = f.read(), generation = f.generation();
+  assert.ok(generation);
+  assert.equal((await f.send('reset')).armed, 1);
+  assert.equal(f.generation(), generation);
+  assert.equal(f.read(), original);
+  f.add();
+  assert.equal((await f.send('tick')).sends, 1);
+  assert.equal(f.sink.received, 1);
+  assert.deepEqual(Object.keys(JSON.parse(f.read())), [accountKey]);
+  assert.equal((await f.send('disable')).armed, 0);
+  f.spend();
+  assert.equal((await f.send('tick')).sends, 1);
+  assert.equal(f.sink.received, 1);
+  assert.deepEqual([f.read(), f.generation(), f.days()], ['{}', undefined, 0]);
+});
+
+for (const change of ['other-member-record', 'other-realm-record', 'member', 'realm'] as const) {
+  test('legacy reporting index refuses misplaced grants and authority changes: ' + change, async t => {
+    const f = await fixture(t);
+    const install = await f.seedLegacyGrant();
+    assert.equal((await f.send('enable')).armed, 1);
+    f.add();
+    if (change === 'other-member-record') install(otherMemberKey);
+    if (change === 'other-realm-record') install(otherRealmKey);
+    if (change === 'member') f.accountUser.id = 'B';
+    if (change === 'realm') f.account.realm = 'global';
+    const original = f.read();
+    assert.equal((await f.send('tick')).sends, 0);
+    assert.equal(f.calls.at(-1), 'batch');
+    assert.equal(f.sink.received, 0);
+    assert.equal(f.read(), original);
   });
 }

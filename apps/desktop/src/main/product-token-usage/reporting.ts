@@ -9,7 +9,7 @@ import {
   deleteTokenReportingWindow,
   TOKEN_GRANTS_FILE,
 } from './revocationCore.js';
-import { createHash } from 'node:crypto';
+import { reportingAccountKey } from './reportingAccountCore.js';
 import path from 'node:path';
 import { getActiveAttachedClientData, resolveAttachedServiceProfile } from '../attachedClientDataCore.js';
 import { getActiveAuthRealm, getCurrentUserId, isLocalMode } from '../authManager.js';
@@ -39,12 +39,8 @@ const profileDir = () => resolveAttachedServiceProfile(app.getPath('userData'));
 const file = () => path.join(profileDir(), TOKEN_GRANTS_FILE);
 const load = (repair = true): Record<string, Participation> => JSON.parse(readAtomicFileSync(file(), { repair }) ?? '{}');
 function identity() {
-  const user = getCurrentUserId();
-  return user && !isLocalMode()
-    ? createHash('sha256')
-        .update(JSON.stringify([getActiveAuthRealm(), user]))
-        .digest('hex')
-    : null;
+  const membershipId = getCurrentUserId();
+  return membershipId && !isLocalMode() ? reportingAccountKey(getActiveAuthRealm(), membershipId) : null;
 }
 let tasks = createReportingTasks();
 let delegated = false;
