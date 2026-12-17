@@ -35,6 +35,7 @@ import { BotGroupMessageAttachments } from './BotGroupMessageAttachments';
 import { ChatMediaTintColor } from './ChatMediaTint';
 import { BotGroupMarkdownText, BotGroupUserText } from './BotGroupMessageText';
 import { hasRichAnswer } from '@cindy/maker-shared/rich-answer';
+import { BOT_TEMPLATE_PRESET_AVATARS } from '@cindy/maker-shared/bot-template-preset';
 import { MarkdownBody } from './MessageRenderer';
 import { ImageLightbox } from './ImageLightbox';
 import { lightboxImagesForPayload } from './messageGallery';
@@ -288,7 +289,14 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
     userScrolling.current = false;
   };
 
-  const avatar = (size: number) => <RemoteCompanionAvatar avatar={cached?.display.avatar} imageUrl={imageUrl} deviceId={deviceId} name={name}
+  const cachedAvatar = cached?.display.avatar;
+  const currentCloudHome = actor?.homeDeviceId === deviceId
+    || (switching.phase === 'waiting' && actor?.homeDeviceId === switching.target.deviceId);
+  const bundledAvatar = (!cachedAvatar?.value || cachedAvatar.kind === 'text')
+    && home.supported && actor?.kind === 'bot' && actor.externalId === botId
+    && currentCloudHome && actor.avatar === BOT_TEMPLATE_PRESET_AVATARS.cindy
+    ? { kind: 'asset', value: actor.avatar, fallbackText: Array.from(name)[0] ?? '' } : undefined;
+  const avatar = (size: number) => <RemoteCompanionAvatar avatar={bundledAvatar ?? cachedAvatar} imageUrl={imageUrl} deviceId={deviceId} name={name}
     online={false} size={size} framed />;
 
   const status = (() => {
