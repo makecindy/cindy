@@ -354,6 +354,9 @@ describe('mobile native boundary contracts', () => {
     );
 
     expect(source).toContain('Constant("keyboardRecovery") { true }');
+    expect(source).toContain('Constant("interruptedKeyboardRecovery") { true }');
+    expect(source).toContain('private var softwareKeyboardExpected = false');
+    expect(source).toContain('if frame.height != 0 { softwareKeyboardExpected = false }');
     expect(source).toContain('UIResponder.keyboardWillHideNotification');
     expect(source).toContain('UIResponder.keyboardDidHideNotification');
     expect(source).toContain('pending.append(contentsOf: controller.children)');
@@ -368,6 +371,7 @@ describe('mobile native boundary contracts', () => {
     expect(source).toContain('recoverKeyboardIfNeeded()');
     expect(source).toContain('if !editor.isScrollEnabled && editor.contentOffset != .zero');
     expect(nativeInputSource).toContain('nativeKeyboardRecoveryAvailable');
+    expect(nativeInputSource).toContain('interruptedKeyboardRecovery');
     expect(nativeInputSource).toContain('useIosKeyboardFocusRecovery');
   });
 
