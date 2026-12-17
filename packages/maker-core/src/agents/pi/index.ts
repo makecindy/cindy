@@ -294,6 +294,9 @@ function isPiApprovalSurfaceAbsentReason(reason: unknown): boolean {
 type PiPendingPromptSettle = (resolveAs: 'allow' | 'deny' | 'unanswered', reason?: string) => void;
 
 const PI_PROVIDER_ID = 'cindy';
+const PI_RUNTIME_ROUTER_PROVIDER_ID = 'cindy-runtime-router';
+const PI_RUNTIME_ROUTER_MODEL_ID = 'selected-task';
+const PI_RUNTIME_ROUTER_COMPACTION_KEY = `${PI_RUNTIME_ROUTER_PROVIDER_ID}/${PI_RUNTIME_ROUTER_MODEL_ID}`;
 const NON_BYOM_PROVIDER_IDS = new Set([PI_PROVIDER_ID, 'xd', 'openai', 'anthropic']);
 
 function isExplicitPiGatewayProviderId(providerId: string | null | undefined): boolean {
@@ -1600,6 +1603,15 @@ export function buildPiSettingsJsonContent(
 
 const PI_DEFAULT_KEEP_RECENT_TOKENS = 20_000;
 type PiCompactionModelOverrides = Record<string, { reserveTokens: number; keepRecentTokens?: number }>;
+type PiRuntimeSettingsCompaction = {
+  reserveTokens?: number;
+  modelOverrides?: PiCompactionModelOverrides;
+  [key: string]: unknown;
+};
+type PiRuntimeSettingsObject = {
+  compaction?: PiRuntimeSettingsCompaction;
+  [key: string]: unknown;
+};
 
 const MAX_SUBAGENT_RUNNER_EXIT_ERRORS = 256;
 const MAX_INHERITED_NATIVE_CONTEXT_WINDOWS = 512;
@@ -1944,6 +1956,35 @@ export class PiAgent extends BaseAgent {
     );
   }
 
+  private applyPiRuntimeRouterCompactionOverride(
+    settings: PiRuntimeSettingsObject,
+    contextWindow: number | undefined,
+  ): PiRuntimeSettingsObject {
+    const compaction = settings.compaction;
+    if (!compaction || typeof compaction !== 'object' || Array.isArray(compaction)) return settings;
+    const overrides: PiCompactionModelOverrides = { ...(compaction.modelOverrides ?? {}) };
+    const reserveTokens = compaction.reserveTokens;
+    if (typeof reserveTokens === 'number') {
+      const effectiveContextWindow = contextWindow && contextWindow > 0 ? contextWindow : 128_000;
+      const threshold = effectiveContextWindow - reserveTokens;
+      overrides[PI_RUNTIME_ROUTER_COMPACTION_KEY] = {
+        reserveTokens,
+        ...(threshold > 0 && threshold <= PI_DEFAULT_KEEP_RECENT_TOKENS
+          ? { keepRecentTokens: Math.floor(threshold / 2) }
+          : {}),
+      };
+    } else {
+      delete overrides[PI_RUNTIME_ROUTER_COMPACTION_KEY];
+    }
+    if (Object.keys(overrides).length > 0) {
+      settings.compaction = { ...compaction, modelOverrides: overrides };
+    } else {
+      delete compaction.modelOverrides;
+      settings.compaction = compaction;
+    }
+    return settings;
+  }
+
   private async buildSettingsJsonPreservingUserKeys(
     settingsJsonPath: string,
     opts: {
@@ -1969,15 +2010,14 @@ export class PiAgent extends BaseAgent {
       built = JSON.stringify(settings, null, 2) + '\n';
     }
     if (opts.fileOps) {
+      const settings = JSON.parse(built);
       if (!opts.compactionModelOverrides) {
         const current = JSON.parse(await opts.fileOps.readFile(settingsJsonPath, 1_000_000));
-        const settings = JSON.parse(built);
         if (current.compaction?.modelOverrides) {
           settings.compaction = { ...settings.compaction, modelOverrides: current.compaction.modelOverrides };
         }
-        return JSON.stringify(settings, null, 2) + '\n';
       }
-      return built;
+      return JSON.stringify(this.applyPiRuntimeRouterCompactionOverride(settings, opts.contextWindow), null, 2) + '\n';
     }
     const readOrNull = async (file: string): Promise<string | null> => {
       try {
@@ -1998,7 +2038,7 @@ export class PiAgent extends BaseAgent {
       const overrides = JSON.parse(sessionContent).compaction?.modelOverrides;
       if (overrides) mergedSettings.compaction = { ...mergedSettings.compaction, modelOverrides: overrides };
     }
-    const merged = JSON.stringify(mergedSettings, null, 2) + '\n';
+    const merged = JSON.stringify(this.applyPiRuntimeRouterCompactionOverride(mergedSettings, opts.contextWindow), null, 2) + '\n';
     if (opts.disabledSkills) {
       return JSON.stringify(applyPiDisabledSkillSettings(JSON.parse(merged),
         currentDisabledSkillLaunchPaths(opts.disabledSkills)), null, 2) + '\n';

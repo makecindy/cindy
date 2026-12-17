@@ -194,6 +194,45 @@ it('registers model routing only after the first selected RPC input', async () =
   expect(setModel).not.toHaveBeenCalled();
 });
 
+it('restores the routed model baseline and refreshes its window after resuming', async () => {
+  const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+  const start = source.indexOf('let textOnlyTurnActive = false');
+  const end = source.indexOf('function currentPermissionState', start);
+  const handlers = new Map<string, (event: any, ctx: any) => any>();
+  const compiled = ts.transpileModule(source.slice(start, end)
+    + '\nconst runtime = installRuntimeModelControl(pi);\ninstallTextOnlyTurnPolicy(pi, runtime.prepare);',
+    { compilerOptions: { target: ts.ScriptTarget.ES2022 } }).outputText;
+  const original = { provider: 'fixture', id: 'original', contextWindow: 1_000_000, maxTokens: 262_144 };
+  const replacement = { provider: 'fixture', id: 'replacement', contextWindow: 500_000, maxTokens: 65_536 };
+  const router = { provider: 'cindy-runtime-router', id: 'selected-task' };
+  const models = new Map([[`${original.provider}/${original.id}`, original], [`${replacement.provider}/${replacement.id}`, replacement]]);
+  const modelRegistry = {
+    find: (provider: string, modelId: string) => provider === router.provider && modelId === router.id
+      ? router : models.get(`${provider}/${modelId}`),
+  };
+  const setModel = vi.fn(async () => true);
+  const registerVirtualModel = vi.fn();
+  runInNewContext(compiled, { process: { env: { CINDY_PI_TURN_TOOL_POLICY: 'runtime-token' } },
+    randomBytes,
+    pi: { on: (name: string, handler: (event: any, ctx: any) => any) => handlers.set(name, handler),
+      setModel, registerVirtualModel, setThinkingLevel: vi.fn() } });
+  const input = handlers.get('input')!;
+  const sessionManager = { getBranch: () => [{ type: 'model_change', provider: original.provider, modelId: original.id }] };
+  const resumed = { isIdle: () => true, model: router, modelRegistry, sessionManager };
+  await input({ source: 'rpc', text: '[CINDY_MODEL_REQUEST]:runtime-token\nResumed input' }, resumed);
+  expect(registerVirtualModel).toHaveBeenLastCalledWith(expect.objectContaining({
+    contextWindow: original.contextWindow, maxTokens: original.maxTokens,
+  }));
+  await input({ source: 'rpc', text: '[CINDY_MODEL_REQUEST]:runtime-token\nSwitched input' }, {
+    ...resumed, model: replacement,
+  });
+  expect(registerVirtualModel).toHaveBeenLastCalledWith(expect.objectContaining({
+    contextWindow: replacement.contextWindow, maxTokens: replacement.maxTokens,
+  }));
+  await input({ source: 'rpc', text: 'Deselected input' }, { ...resumed, model: router });
+  expect(setModel).toHaveBeenLastCalledWith(replacement);
+});
+
 it('lets a shared user\'s Pi call only tools that Cindy extensions registered', async () => {
   const source = CINDY_BRIDGE_EXTENSION_SOURCE;
   const gateStart = source.indexOf('function createCindyGuestToolGate');

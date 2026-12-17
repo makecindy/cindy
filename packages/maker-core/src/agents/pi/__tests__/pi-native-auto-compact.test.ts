@@ -811,8 +811,10 @@ describe("PiAgent native auto-compaction ownership", () => {
   it("rewrites native reserve tokens when the model window changes", async () => {
     const handle = await start();
     expect(readLatestPiSettings().compaction?.reserveTokens).toBe(50_000);
+    expect(readLatestPiSettings().compaction?.modelOverrides?.["cindy-runtime-router/selected-task"]?.reserveTokens).toBe(50_000);
     await handle.setModel!("n");
     expect(readLatestPiSettings().compaction?.reserveTokens).toBe(25_000);
+    expect(readLatestPiSettings().compaction?.modelOverrides?.["cindy-runtime-router/selected-task"]?.reserveTokens).toBe(25_000);
     const switchIndex = knobs.rpcCalls.findIndex((call) => call.type === "switch_session");
     const setModelIndexes = knobs.rpcCalls
       .map((call, index) => (call.type === "set_model" ? index : -1))
@@ -824,6 +826,7 @@ describe("PiAgent native auto-compaction ownership", () => {
     expect(knobs.rpcCalls.some((call) => call.type === "set_compaction_reserve_tokens")).toBe(false);
     expect(knobs.nativeSettings?.compaction?.modelOverrides).toMatchObject({
       'cindy/m': { reserveTokens: 50_000 }, 'cindy/n': { reserveTokens: 25_000 },
+      'cindy-runtime-router/selected-task': { reserveTokens: 50_000 },
     });
     expect(knobs.runtimeProvider).toBe("cindy");
     expect(knobs.runtimeModel).toBe("n");
@@ -875,6 +878,7 @@ describe("PiAgent native auto-compaction ownership", () => {
       expect(knobs.nativeSettings?.compaction?.modelOverrides).toMatchObject({
         "cindy/m": { reserveTokens: budgetReserve(200_000, 50_000) },
         "cindy/n": { reserveTokens: budgetReserve(100_000, 50_000) },
+        "cindy-runtime-router/selected-task": { reserveTokens: budgetReserve(200_000, 50_000) },
       });
       expect(readLatestPiSettings().compaction?.reserveTokens).toBe(budgetReserve(200_000, 50_000));
     } finally {

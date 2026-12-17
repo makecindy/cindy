@@ -1957,9 +1957,25 @@ function installRuntimeModelControl(pi: any) {
   let dispatched: any;
   let requestFast: boolean | undefined;
   let registered = false;
+  let registeredContextWindow: unknown;
+  let registeredMaxTokens: unknown;
+  const restoreBaseline = (ctx: any): any => {
+    const branch = ctx.sessionManager?.getBranch?.();
+    if (!Array.isArray(branch)) return undefined;
+    for (let index = branch.length - 1; index >= 0; index -= 1) {
+      const entry = branch[index];
+      if (entry?.type !== 'model_change' || typeof entry.provider !== 'string'
+          || entry.provider === provider || typeof entry.modelId !== 'string') continue;
+      const restored = ctx.modelRegistry?.find?.(entry.provider, entry.modelId);
+      if (restored) return restored;
+    }
+    return undefined;
+  };
   const prepare = (ctx: any): Promise<void> | undefined => {
     if (ctx.model?.provider !== provider) {
       baseline = ctx.model;
+    } else if (!baseline) {
+      baseline = restoreBaseline(ctx);
     }
     baselineThinking = ctx.thinkingLevel;
     dispatched = undefined;
@@ -1973,11 +1989,13 @@ function installRuntimeModelControl(pi: any) {
       }
       return;
     }
-    if (!registered) {
+    if (!registered || (baseline && (baseline.contextWindow !== registeredContextWindow
+        || baseline.maxTokens !== registeredMaxTokens))) {
       pi.registerVirtualModel({ provider, id, name: 'Selected task routing',
         thinkingLevels: ['off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'],
         contextWindow: baseline?.contextWindow, maxTokens: baseline?.maxTokens,
         route: async (request: any, routeCtx: any) => {
+          if (!baseline) throw new Error('Selected model is unavailable');
           const response = await runtimeModelControl(routeCtx, {
             phase: 'select', provider: baseline.provider, model: baseline.id,
             thinkingLevel: request.thinkingLevel,
@@ -1991,6 +2009,8 @@ function installRuntimeModelControl(pi: any) {
         },
       });
       registered = true;
+      registeredContextWindow = baseline?.contextWindow;
+      registeredMaxTokens = baseline?.maxTokens;
     }
     const router = ctx.modelRegistry.find(provider, id);
     if (!router) throw new Error('Model request routing is unavailable');
