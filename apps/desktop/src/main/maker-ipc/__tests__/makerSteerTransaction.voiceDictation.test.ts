@@ -2,11 +2,11 @@ import { describe, expect, it, vi } from 'vitest';
 import { VOICE_DICTATION_INPUT_NOTE } from '@cindy/maker-shared/message-source';
 import { createMakerSteerTransaction, type MakerSteerTransactionDeps } from '../makerSteerTransaction.js';
 import { createWireNoteMemory } from '../wireNoteMemory.js';
-import { stampLocalRendererInput } from '../mobileClientPromptNote.js';
+import { DEVICE_INPUT_ORIGIN, stampLocalRendererInput } from '../mobileClientPromptNote.js';
 import { AgentInputCoordinator } from '../agent-input-coordinator.js';
 import { createAsyncQuestionInputDispatcher, submitIpcQuestionAnswer } from '../asyncQuestionInput.js';
 import { runDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
-import type { Session } from '@cindy/maker-core';
+import { TurnDispatchRejectedError, type Session } from '@cindy/maker-core';
 
 function setup(agentKind = 'codex') {
   const session = {
@@ -90,6 +90,47 @@ describe('voice dictation note on steered input', () => {
     expect(steeredAt(session, 5)).toBe(String(steeredAt(session, 0)).replace('phone', 'again'));
   });
 
+  it('reasserts local once after an unconfirmed phone steer even across unknown input', async () => {
+    const { session, steer } = setup();
+    const local = stampLocalRendererInput(undefined);
+    await steer('session-1', 'start', local);
+    session.steer.mockRejectedValueOnce(new Error('Codex turn/steer did not acknowledge within 10000ms'));
+    await expect(steer('session-1', 'phone', { fromMobileClient: true })).rejects.toThrow('did not acknowledge');
+    await steer('session-1', 'internal', { [DEVICE_INPUT_ORIGIN]: 'unknown' });
+    await steer('session-1', 'back', local);
+    await steer('session-1', 'again', local);
+    expect(steeredAt(session, 0)).toBe('start');
+    expect(steeredAt(session, 1)).toContain('[客户端说明]');
+    expect(steeredAt(session, 2)).toBe('internal');
+    expect(steeredAt(session, 3)).toContain('切回本机');
+    expect(steeredAt(session, 4)).toBe('again');
+  });
+
+  it('reannounces the same phone after an uncertain local correction without accepting the correction', async () => {
+    const { session, steer } = setup();
+    const phone = { fromMobileClient: true };
+    await steer('session-1', 'phone', phone);
+    session.steer.mockRejectedValueOnce(new Error('Codex steer cancelled before acceptance; delivery uncertain (request already dispatched)'));
+    await expect(steer('session-1', 'back', stampLocalRendererInput(undefined))).rejects.toThrow('delivery uncertain');
+    await steer('session-1', 'retry', phone);
+    await steer('session-1', 'again', phone);
+    expect(steeredAt(session, 1)).toContain('切回本机');
+    expect(steeredAt(session, 2)).toContain('[客户端说明]');
+    expect(steeredAt(session, 3)).toBe('again');
+  });
+
+  it('does not infer a device change from an explicit rejection or pre-dispatch failure', async () => {
+    const { session, steer } = setup();
+    const phone = { fromMobileClient: true };
+    const error = new TurnDispatchRejectedError('delivery uncertain was explicitly rejected');
+    session.steer.mockRejectedValueOnce(error);
+    await expect(steer('session-1', 'rejected', phone)).rejects.toThrow('explicitly rejected');
+    await expect(steer('session-1', 'guarded', {
+      ...phone, beforeProviderStart: async () => { throw new Error('guard did not acknowledge within 100ms'); },
+    })).rejects.toThrow('guard did not acknowledge');
+    await steer('session-1', 'local', stampLocalRendererInput(undefined));
+    expect(steeredAt(session, 1)).toBe('local');
+  });
   it('uses the answering device for guarded question steers and commits only delivered transitions', async () => {
     const { session, deps } = setup();
     const prepare = vi.fn(deps.prepareUserMessageForAgent);

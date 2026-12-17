@@ -280,6 +280,7 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
       );
     }
     let releaseGuestSteer: (() => void) | undefined;
+    let awaitingSteerAck = false;
     try {
       assertInputCurrent(sessionId, sendOpts);
       if (so[MCP_APP_MESSAGE_GUARD]) await so[MCP_APP_MESSAGE_GUARD]!();
@@ -292,6 +293,7 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
       publishUiSessionIntervention(sessionId);
       noteInteractionRouteSteer(sess);
       noteAppSteer(sessionId);
+      awaitingSteerAck = true;
       await sess.steer(steerPayload as never, {
         ...(so[MCP_APP_MESSAGE_GUARD] || so.beforeProviderStart || appContext?.text ? {
           beforeProviderStart: async () => {
@@ -311,13 +313,18 @@ export function createMakerSteerTransaction(deps: MakerSteerTransactionDeps) {
         [AUTO_REVIEW_DELEGATED_CONTINUATION]: so[AUTO_REVIEW_DELEGATED_CONTINUATION],
         [AUTO_REVIEW_USER_INTENT]: restoredSteerIntent,
       });
+      awaitingSteerAck = false;
       releaseGuestSteer = undefined;
       steerNotePlan?.commit();
       appContext?.consume();
       if (steerHandoffNote) inputHandoffNoteDelivered(sessionId);
       log.info('steer: delivered', { sessionId, agentKind: sess.agentKind });
     } catch (err) {
-      if (!isSteerDeliveryUncertainError(err)) releaseGuestSteer?.();
+      const uncertain = isSteerDeliveryUncertainError(err);
+      if (awaitingSteerAck && uncertain && !(err instanceof TurnDispatchRejectedError)) {
+        steerNotePlan?.markDeviceUncertain();
+      }
+      if (!uncertain) releaseGuestSteer?.();
       const messageText = err instanceof Error ? err.message : String(err);
       const isClosedDeliveryFailure =
         /session (?:is )?closed|closed session|input queue is closed/i.test(messageText);

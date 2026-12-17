@@ -7,9 +7,13 @@ export interface WireNotePlan {
   commit(): void;
 }
 
+interface WireNoteReservation extends WireNotePlan, Disposable {
+  markDeviceUncertain(): void;
+}
+
 export interface WireNoteMemory {
   plan(sessionId: string, notes: RepeatableWireNotes, opts?: { force?: boolean; confirmedLocal?: boolean }): WireNotePlan;
-  reserve(...args: Parameters<WireNoteMemory['plan']>): Promise<WireNotePlan & Disposable>;
+  reserve(...args: Parameters<WireNoteMemory['plan']>): Promise<WireNoteReservation>;
   reset(sessionId: string): void;
   compact(sessionId: string): void;
 }
@@ -19,6 +23,7 @@ const KINDS: readonly RepeatableWireNoteKind[] = ['ui-language', 'client-environ
 export function createWireNoteMemory(): WireNoteMemory {
   const lastSent = new Map<string, Map<RepeatableWireNoteKind, string | null>>();
   const lastDeviceWasRemote = new Set<string>();
+  const uncertainDevice = new Set<string>();
   const resetEpoch = new Map<string, number>();
   const compactEpoch = new Map<string, number>();
   const resetEpochOf = (sessionId: string): number => resetEpoch.get(sessionId) ?? 0;
@@ -52,6 +57,12 @@ export function createWireNoteMemory(): WireNoteMemory {
           if (active) plan.commit();
           release();
         },
+        markDeviceUncertain() {
+          if (active && slot && tails.get(sessionId)?.generation === slot.generation && plan.notes['client-environment']) {
+            uncertainDevice.add(sessionId);
+          }
+          release();
+        },
         [Symbol.dispose]: release,
       };
     },
@@ -61,18 +72,22 @@ export function createWireNoteMemory(): WireNoteMemory {
       const compactVersion = compactEpochOf(sessionId);
       const planned: RepeatableWireNotes = {};
       const remote = notes['client-environment'];
-      if (remote == null && opts?.confirmedLocal && lastDeviceWasRemote.has(sessionId)) {
+      const reassertDevice = uncertainDevice.has(sessionId);
+      if (remote == null && opts?.confirmedLocal && (lastDeviceWasRemote.has(sessionId) || reassertDevice)) {
         planned['client-environment'] = '[客户端说明] 系统追加的环境说明，不是用户消息，不要回应或复述。本轮用户已切回本机电脑。';
       }
       for (const kind of KINDS) {
         const text = notes[kind] ?? null;
         if (text === null) continue;
-        if (opts?.force || !previous || previous.get(kind) !== text) planned[kind] = text;
+        if (opts?.force || previous?.get(kind) !== text || (kind === 'client-environment' && reassertDevice)) {
+          planned[kind] = text;
+        }
       }
       return {
         notes: planned,
         commit() {
           if (resetEpochOf(sessionId) !== resetVersion) return;
+          if (planned['client-environment']) uncertainDevice.delete(sessionId);
           if (remote) lastDeviceWasRemote.add(sessionId);
           else if (opts?.confirmedLocal) lastDeviceWasRemote.delete(sessionId);
           if (compactEpochOf(sessionId) !== compactVersion) return;
@@ -87,6 +102,7 @@ export function createWireNoteMemory(): WireNoteMemory {
     },
     reset(sessionId) {
       tails.delete(sessionId);
+      uncertainDevice.delete(sessionId);
       lastDeviceWasRemote.delete(sessionId);
       lastSent.delete(sessionId);
       resetEpoch.set(sessionId, resetEpochOf(sessionId) + 1);

@@ -142,6 +142,36 @@ describe('wireNoteMemory', () => {
     expect(memory.plan('same', {}, { confirmedLocal: true }).notes).toEqual({});
   });
 
+  it('replans waiting inputs after an uncertain device note and ignores its late ACK', async () => {
+    const memory = createWireNoteMemory();
+    const local = () => memory.reserve('same', {}, { confirmedLocal: true });
+    using first = await memory.reserve('same', { 'client-environment': PHONE, 'side-chat': 'side' });
+    const waiting = local();
+    first.markDeviceUncertain();
+    using rejected = await waiting;
+    expect(rejected.notes['client-environment']).toContain('切回本机');
+    rejected[Symbol.dispose]();
+    expect(memory.plan('same', { 'side-chat': 'side' }).notes).toEqual({ 'side-chat': 'side' });
+    memory.compact('same');
+    using retry = await local();
+    expect(retry.notes['client-environment']).toContain('切回本机');
+    retry.commit();
+    first.commit();
+    using next = await local();
+    expect(next.notes).toEqual({});
+  });
+
+  it('ignores uncertain reservations after reset and steers without a device note', async () => {
+    const memory = createWireNoteMemory();
+    using stale = await memory.reserve('same', { 'client-environment': PHONE });
+    memory.reset('same');
+    stale.markDeviceUncertain();
+    using internal = await memory.reserve('same', { 'side-chat': 'side' });
+    internal.markDeviceUncertain();
+    using local = await memory.reserve('same', {}, { confirmedLocal: true });
+    expect(local.notes).toEqual({});
+  });
+
   it('keeps native compaction in the same FIFO and replans waiting inputs', async () => {
     const memory = createWireNoteMemory();
     const remote = { 'client-environment': PHONE };
