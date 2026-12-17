@@ -23,7 +23,7 @@ import { handleGhostSecretsRequest } from '../../../desktop/src/main/cindy-brain
 import { isConnectionSecretReady } from '../../../desktop/src/main/cindy-brain/connectionAudienceResolver.js';
 import { handleGhostModelsRequest } from '../../../desktop/src/main/cindy-brain/runtime/ghostModelsEndpoint.js';
 import { handleGhostHarnessesRequest } from '../../../desktop/src/main/cindy-brain/runtime/ghostHarnessesEndpoint.js';
-import { configurePluginHarnessRegistry, countRunningPluginEngineTurns, onPluginEngineTurnIdle, PLUGIN_USAGE_WORKER_FAILURE, reconcilePluginHarnesses } from '../../../desktop/src/main/cindy-brain/pluginHarnesses.js';
+import { configurePluginHarnessRegistry, countRunningPluginEngineTurns, onPluginEngineTurnActivity, onPluginEngineTurnIdle, PLUGIN_USAGE_WORKER_FAILURE, reconcilePluginHarnesses } from '../../../desktop/src/main/cindy-brain/pluginHarnesses.js';
 import { createPluginHarnessUsagePersistence } from '../../../desktop/src/main/usage/usageSnapshotPersistenceCore.js';
 import { pluginEngineAccountRoot } from '../../../desktop/src/main/plugin-engine-accounts/paths.js';
 import { forgetPluginEngineAccountsOfPlugin } from '../../../desktop/src/main/plugin-engine-accounts/store.js';
@@ -197,6 +197,19 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     return () => { cancelIdle(); cancelPoll(); };
   });
   const hostToolsInFlight = new Map<string, number>();
+  const lastInteractiveActivityAt = new Map<string, number>();
+  const lastAutonomousActivityAt = new Map<string, number>();
+  const noteInteractiveActivity = (id: string, at = Date.now()) => {
+    const prev = lastInteractiveActivityAt.get(id) ?? 0;
+    if (at >= prev) lastInteractiveActivityAt.set(id, at);
+  };
+  const noteAutonomousActivity = (id: string, at = Date.now()) => {
+    const prev = lastAutonomousActivityAt.get(id) ?? 0;
+    if (at >= prev) lastAutonomousActivityAt.set(id, at);
+  };
+  const stopPluginEngineActivity = onPluginEngineTurnActivity(id => {
+    if (!closed) noteInteractiveActivity(id);
+  });
   let stopDeferredRestartCheck: (() => void) | null = null;
   let deferredRestartQueued = false;
   const newDeliveryController = () => {
@@ -524,8 +537,10 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     const refusal = pluginPauseFailure();
     if (refusal) return Promise.resolve(refusal);
     const signal = delivery.signal;
+    noteInteractiveActivity(id);
     hostToolsInFlight.set(id, (hostToolsInFlight.get(id) ?? 0) + 1);
     return retirement.run(id, () => !signal.aborted && isPageCurrent(), valid => hostToolRequest(id, payload, valid)).finally(() => {
+      noteInteractiveActivity(id);
       const left = (hostToolsInFlight.get(id) ?? 1) - 1;
       if (left > 0) hostToolsInFlight.set(id, left);
       else hostToolsInFlight.delete(id);
@@ -534,6 +549,8 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   const node = createHostNodeRuntimeBroker(assets.nodeWorker!, { getGhost, ownerScope, startBlockedReason: id =>
     options.maintenance?.closed ? maintenanceRetryMessage : profileHoldMessage() ?? retirement.admit(id),
     hostToolRequest: requestHostTool, onStopped: disposeRuntimeHostServices,
+    onActivity: noteInteractiveActivity,
+    onAutonomousActivity: noteAutonomousActivity,
     onStopSettledLate: () => { void reconcile().catch(error => log.warn('plugin reconcile after late stop failed', { error: String(error) })); },
     readSecret: secret.readGhostSecret, secretSaved: secret.ghostSecretSaved,
     resolveOauthSecret: async (id, key, accountId) => {
@@ -624,12 +641,13 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       const signal = delivery.signal;
       const id = installedGhostStoragePart(ghost);
       const card = cardDelivery.receive(ghost, payload);
-      if (card) return Promise.resolve(card);
+      if (card) { noteAutonomousActivity(id); return Promise.resolve(card); }
       const result = pipe(id, payload, () => !signal.aborted && isCurrent(ghost));
-      if (result) return track(result);
+      if (result) { noteAutonomousActivity(id); return track(result); }
       const request = payload as { type?: string; kind?: string } | null;
-      if (request?.type === 'browser-extension-request') return track(browserExtensions.handleRequest(id, payload));
+      if (request?.type === 'browser-extension-request') { noteAutonomousActivity(id); return track(browserExtensions.handleRequest(id, payload)); }
       if (request?.type === 'event-verdict') {
+        noteAutonomousActivity(id);
         taskPlugins.getGhostSubscriptionGateway().handleVerdict(id, payload);
         return Promise.resolve({ ok: true });
       }
@@ -638,6 +656,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
         if (!liveGhost?.enabled || (liveGhost.manifest as { mail?: unknown }).mail !== true) {
           return Promise.resolve({ ok: false });
         }
+        noteAutonomousActivity(id);
         const isMailCurrent = () => !signal.aborted && canWritePluginProjection() && isCurrent(ghost);
         return track(
           request.type === 'mail-draft-read'
@@ -647,7 +666,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
               : mailCards.handle(id, payload, isMailCurrent),
         );
       }
-      if (request?.type === 'card-update') { cards.handleCardUpdate(id, payload); return Promise.resolve({ ok: true }); }
+      if (request?.type === 'card-update') { noteAutonomousActivity(id); cards.handleCardUpdate(id, payload); return Promise.resolve({ ok: true }); }
       if (request?.type === 'host-request' && request.kind === 'app-context') return Promise.resolve(options.appContext());
       if (request?.type === 'host-request' && request.kind === 'capabilities') {
         if (options.hostCapabilities) return Promise.resolve(options.hostCapabilities(ghost));
@@ -828,7 +847,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     }
   }
   const dispatcher = new HostGhostPipeDispatcher({ getGhost, runtimeStateOf: id => runtime.stateOf(id),
-    spawn: ghost => runtime.spawnForTool(ghost), sendToGhost: sandbox.deliver, ownerScope, log });
+    spawn: ghost => runtime.spawnForTool(ghost), sendToGhost: sandbox.deliver, ownerScope, onActivity: noteInteractiveActivity, log });
   configurePluginHarnessRegistry({
     listGhosts: () => (current() ? identityLookup.availableGhosts().map(withSuspension) : []),
     isAvailable: id => current() && identityLookup.isGhostAvailableForActiveSession(id) && !suspended.has(id),
@@ -1485,6 +1504,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
         simulator?: { previousRelId: string; previousPackageSha256: string };
         simulatorRelease?: { pluginId: string; releaseId: string; previousPackageSha256: string };
         beforeRuntimeStop?(): void;
+        beforeCommit?(): void;
         onPackagePlaced?(): void;
       } },
   ) {
@@ -1522,6 +1542,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
           throwIpcError('PRECONDITION_FAILED', 'Plugin installation changed');
         if (stage5 && !stage5.market && JSON.stringify(localUpdateSource(previous, inspected)) !== JSON.stringify(stage5.reviewed))
           throwIpcError('PRECONDITION_FAILED', 'Plugin installation source changed');
+        let beforeCommitError: unknown;
         const apply = () => options.manager.update(file, {
           ...approval,
           ...(stage5 ? { assertMutationCurrent: stage5.assertMutationCurrent, manifestSource: stage5.manifestSource } : {}),
@@ -1536,12 +1557,19 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
           ...(stage5?.market ? { trustOverride: stage5.market.trustOverride } : { installOrigin: 'manual' as const }),
           withCredentialMutation: source?.sourceChanged ? undefined : run => authorization.withMutationLock(id, run),
           beforePackageCommit: () => {
-            check();
+            try {
+              check();
+              market?.beforeCommit?.();
+            } catch (error) {
+              beforeCommitError = error;
+              throw error;
+            }
             return authorization.oauth.prepareAccountsForChangedClients(previous.manifest, inspected.canonicalManifest, id);
           },
           ...(market?.onPackagePlaced ? { onPackagePlaced: market.onPackagePlaced } : {}),
         });
         const result = market?.publishLocked ? await market.publishLocked(apply) : await apply();
+        if (beforeCommitError !== undefined) throw beforeCommitError;
         if ('rejection' in result) {
           safeToResume = !(result.rejection.code === 'io' && result.rejection.rollbackFailed);
           throwHostPluginInstallError(result.rejection);
@@ -1571,6 +1599,9 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   async function dispose() {
     closed = true;
     unbindWindowPrompts?.();
+    stopPluginEngineActivity();
+    lastInteractiveActivityAt.clear();
+    lastAutonomousActivityAt.clear();
     resumeListeners.clear();
     cardDelivery.close();
     stopSignal.abort();
@@ -1638,7 +1669,10 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   };
   return {
     mountCardDelivery: cardDelivery.mount,
-    list: () => options.manager.listAsync(), listAvailableGhosts, reconcile, reconcileRoster, isPluginBusy, cards, mailCards, library, fsSlot, storage, network, secret, node, authorization,
+    list: () => options.manager.listAsync(), listAvailableGhosts, reconcile, reconcileRoster, isPluginBusy,
+    readPluginLastActivityAt: (id: string) => (closed ? null : (lastInteractiveActivityAt.get(id) ?? null)),
+    readPluginLastAutonomousActivityAt: (id: string) => (closed ? null : (lastAutonomousActivityAt.get(id) ?? null)),
+    cards, mailCards, library, fsSlot, storage, network, secret, node, authorization,
     archiveServices: { bindingStore, handoff, taskPlugins },
     captureGitlabCredentialReader,
     async readGithubConnection(fallback?: { instanceId: string; key: string }): Promise<GithubConnectionState> {

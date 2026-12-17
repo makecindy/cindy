@@ -32,6 +32,7 @@ import { runMarketOperation } from '../../../desktop/src/main/plugin-market/stag
 import type { SharedWiringServices } from '../assembly/wiring/services.js';
 import type { PluginsServices } from '../assembly/wiring/plugins.js';
 import { createIconRuntime } from '../agent/wave4/iconRuntime.js';
+import type { HostMarketIdleUpgradePorts, HostMarketSystemIdleSample } from '../agent/wave4/marketIdleUpgradeCore.js';
 import { createHostMarketRemovalRuntime } from '../agent/wave4/marketRemovalReconcileCore.js';
 import {
   MARKET_REMOVAL_NOTICE_PUSH_CHANNEL,
@@ -52,6 +53,8 @@ type Runtime = Pick<FullRuntime,
   readonly acquireMutationLease?: FullRuntime['acquireMutationLease'];
   readonly updateLocalPackage?: FullRuntime['updateLocalPackage'];
   readonly isPluginBusy?: FullRuntime['isPluginBusy'];
+  readonly readPluginLastActivityAt?: FullRuntime['readPluginLastActivityAt'];
+  readonly readPluginLastAutonomousActivityAt?: FullRuntime['readPluginLastAutonomousActivityAt'];
   readonly reconcileAfterMarketChange?: FullRuntime['reconcileAfterMarketChange'];
   readonly onResumeAfterDesktop?: FullRuntime['onResumeAfterDesktop'];
   readonly publish?: FullRuntime['publish'];
@@ -75,6 +78,7 @@ interface MarketPorts extends Pick<SharedWiringServices,
   readonly publish?: (channel: string, payload: unknown) => void;
   readonly urlOptions?: () => PluginObjectUrlOptions | undefined;
   readonly downloadFetch?: typeof fetch;
+  readonly idleUpgrade?: HostMarketIdleUpgradePorts;
 }
 
 type ReviewInput = Parameters<PluginMarketService['putMyReview']>[1];
@@ -522,6 +526,8 @@ function createCatalog(ports: MarketPorts, identity: Identity, request: () => Re
     backgroundCheck = checkWrite;
     return {
       check: checkWrite,
+      wasHoldChanged: () => Boolean(ports.hostWriteRefusal() || ports.inputQueue.profileHoldReason() ||
+        holdGeneration !== ports.inputQueue.profileHoldGeneration()),
       release() {
         if (backgroundCheck === checkWrite) backgroundCheck = previous;
       },
@@ -579,6 +585,7 @@ function createCatalog(ports: MarketPorts, identity: Identity, request: () => Re
         },
         isWriteHeld: () => Boolean(ports.hostWriteRefusal() || ports.inputQueue.profileHoldReason()),
         captureWriteCheck: captureBackgroundWriteCheck,
+        idleUpgrade: ports.idleUpgrade,
         urlOptions,
         downloadFetch: ports.downloadFetch,
         withWriteLock,
@@ -625,13 +632,51 @@ function createCatalog(ports: MarketPorts, identity: Identity, request: () => Re
     periodicBaseMs?: number;
     periodicJitterMs?: number;
     legacyCatalog?: boolean;
+    initialTrigger?: Parameters<ReturnType<typeof createHostMarketRemovalRuntime>['startBackgroundSync']>[0]['initialTrigger'];
   } = {}) {
     ensureRemovalRuntime().startBackgroundSync({
       scopeKey: options.scopeKey ?? identity.key,
       periodicBaseMs: options.periodicBaseMs,
       periodicJitterMs: options.periodicJitterMs,
       legacyCatalog: options.legacyCatalog,
+      initialTrigger: options.initialTrigger,
     });
+  }
+
+  function pendingIdleUpgradeCount(): number {
+    return removal?.pendingIdleUpgradeCount() ?? 0;
+  }
+
+  function runIdleUpgradeCheck(): Promise<void> {
+    return removal?.runIdleUpgradeCheck() ?? Promise.resolve();
+  }
+
+  function notifyIdleGlobalBusyActivity(): void {
+    removal?.notifyIdleGlobalBusyActivity();
+  }
+
+  function notifyIdleSystemResume(): void {
+    removal?.notifyIdleSystemResume();
+  }
+
+  function notifyIdleScreenLocked(): void {
+    removal?.notifyIdleScreenLocked();
+  }
+
+  function recordSystemIdleSample(sample: HostMarketSystemIdleSample | null | undefined): void {
+    removal?.recordSystemIdleSample(sample);
+  }
+
+  function notifyPluginEngineIdle(runtimeId: string): void {
+    removal?.notifyPluginEngineIdle(runtimeId);
+  }
+
+  function resolvePendingIdleUpgrade(pluginId: string): void {
+    removal?.resolvePendingIdleUpgrade(pluginId);
+  }
+
+  function resolvePendingIdleUpgradeByRuntimeId(runtimeId: string): void {
+    removal?.resolvePendingIdleUpgradeByRuntimeId(runtimeId);
   }
 
   async function close(): Promise<void> {
@@ -650,7 +695,11 @@ function createCatalog(ports: MarketPorts, identity: Identity, request: () => Re
   return {
     identity, service, put, project, localIcons,
     withWriteLock, reconcileServerRemovals, consumeRemovalNotice, hasPendingRemovalNotice,
-    hasPendingResumeSync, onWriteAuthorityResumed, startBackgroundSync, close,
+    hasPendingResumeSync, onWriteAuthorityResumed, startBackgroundSync,
+    pendingIdleUpgradeCount, runIdleUpgradeCheck, notifyIdleGlobalBusyActivity,
+    notifyIdleSystemResume, notifyIdleScreenLocked, recordSystemIdleSample,
+    notifyPluginEngineIdle, resolvePendingIdleUpgrade, resolvePendingIdleUpgradeByRuntimeId,
+    close,
   };
 }
 
@@ -834,6 +883,33 @@ export function createHostMarketServiceOwner(ports: MarketPorts) {
     },
     onWriteAuthorityResumed() {
       return active?.onWriteAuthorityResumed() ?? Promise.resolve(null);
+    },
+    pendingIdleUpgradeCount() {
+      return active?.pendingIdleUpgradeCount() ?? 0;
+    },
+    runIdleUpgradeCheck() {
+      return active?.runIdleUpgradeCheck() ?? Promise.resolve();
+    },
+    notifyIdleGlobalBusyActivity() {
+      active?.notifyIdleGlobalBusyActivity();
+    },
+    notifyIdleSystemResume() {
+      active?.notifyIdleSystemResume();
+    },
+    notifyIdleScreenLocked() {
+      active?.notifyIdleScreenLocked();
+    },
+    recordSystemIdleSample(sample: HostMarketSystemIdleSample | null | undefined) {
+      active?.recordSystemIdleSample(sample);
+    },
+    notifyPluginEngineIdle(runtimeId: string) {
+      active?.notifyPluginEngineIdle(runtimeId);
+    },
+    resolvePendingIdleUpgrade(pluginId: string) {
+      active?.resolvePendingIdleUpgrade(pluginId);
+    },
+    resolvePendingIdleUpgradeByRuntimeId(runtimeId: string) {
+      active?.resolvePendingIdleUpgradeByRuntimeId(runtimeId);
     },
     withWriteLock<T>(task: () => Promise<T>): Promise<T> {
       const identity = captureIdentity(ports, endpoint);

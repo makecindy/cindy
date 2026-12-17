@@ -2274,3 +2274,164 @@ test('wave4-market aborts in-flight market install with zero side effects on acc
   assert.equal(activeAuto.has(storagePart, sourceDir), true);
   assert.equal(siblingAuto.has(storagePart, sourceDir), true);
 });
+
+test('wave4-market combines idle-deferred resident auto-update with original-window install consent, retired-window rejection, and removal notice consumption', async t => {
+  const orgId = 'org-idle-combined';
+  const orgSlug = 'org-idle';
+  const f = await fixture(t, { install: false, bindWindow: true, org: { orgId, orgSlug } });
+  const prepared = f.prepared!;
+  const layout = hostRuntimeLayout();
+  const sqliteVecExtPath = process.env.CINDY_HOST_SQLITE_VEC_PATH?.trim() || layout.sqliteVecPath;
+  configureSqliteVecExtPath(sqliteVecExtPath);
+  const openedDb = await openOwnerDatabase({
+    userDataDir: f.profile,
+    ownerId: 'owner-a',
+    isPackaged: false,
+    drizzleDir: layout.drizzleDir,
+    sqliteVecExtPath,
+  });
+  const dbClient = createDbClientForHandle({ db: openedDb.db, drizzle: openedDb.drizzle });
+  setCurrentDbClient(dbClient, 'owner-a');
+  t.after(async () => {
+    clearCurrentDbClient(dbClient);
+    await dbClient.dispose();
+    openedDb.db.close();
+  });
+
+  const residentPluginId = 'c' + 'f'.repeat(24);
+  const residentGhostId = 'resident-combined-tool';
+  const relV1 = 'c' + '1'.repeat(24);
+  const relV2 = 'c' + '2'.repeat(24);
+  const removedPluginId = 'c' + '8'.repeat(24);
+  const removedGhostId = 'removed-combined-tool';
+  const residentV1Manifest = {
+    schemaVersion: 3, minCindyVersion: '0.1.61', id: residentGhostId, name: 'Resident Combined',
+    kind: 'chip', launch: 'resident', version: '1.0.0', entry: 'main.js',
+    tools: [{ name: 'ping', description: 'Ping', parameters: { type: 'object' } }],
+  };
+  const residentV2Manifest = { ...residentV1Manifest, version: '2.0.0' };
+  const v1Path = await writeTestCindyPackage(path.join(f.root, 'res-v1.cindy'), residentV1Manifest, { 'main.js': 'export const v = 1;' });
+  const v2Path = await writeTestCindyPackage(path.join(f.root, 'res-v2.cindy'), residentV2Manifest, { 'main.js': 'export const v = 2;' });
+  const v1Bytes = await fs.promises.readFile(v1Path);
+  const v2Bytes = await fs.promises.readFile(v2Path);
+  const v1Sha = createHash('sha256').update(v1Bytes).digest('hex');
+  const v2Sha = createHash('sha256').update(v2Bytes).digest('hex');
+  const installedV1 = await prepared.manager.install(v1Path, {
+    namespace: null, expectedPackageSha256: v1Sha, registrySource: 'market', pluginId: residentPluginId,
+  });
+  assert.ok(!('rejection' in installedV1));
+  prepared.ledger.upsertInstallation({
+    pluginId: residentPluginId, ghostId: residentGhostId, namespace: null,
+    scope: 'public', organizationId: null, releaseId: relV1, version: '1.0.0',
+    sha256: v1Sha, source: 'market', installed: true, updatedAt: '2026-12-17T00:00:00.000Z',
+  });
+
+  const remManifest = {
+    schemaVersion: 3, minCindyVersion: '0.1.61', id: removedGhostId, name: 'Removed Combined',
+    kind: 'chip', version: '1.0.0', entry: 'main.js',
+    tools: [{ name: 'ping', description: 'Ping', parameters: { type: 'object' } }],
+  };
+  const remPath = await writeTestCindyPackage(path.join(f.root, 'rem-combined.cindy'), remManifest, { 'main.js': 'export {}' });
+  const remBytes = await fs.promises.readFile(remPath);
+  const remSha = createHash('sha256').update(remBytes).digest('hex');
+  const installedRem = await prepared.manager.install(remPath, {
+    namespace: orgSlug, expectedPackageSha256: remSha, registrySource: 'market', pluginId: removedPluginId,
+  });
+  assert.ok(!('rejection' in installedRem));
+  prepared.ledger.upsertInstallation({
+    pluginId: removedPluginId, ghostId: removedGhostId, namespace: orgSlug,
+    scope: 'organization', organizationId: orgId, releaseId: 'c' + '0'.repeat(24), version: '1.0.0',
+    sha256: remSha, source: 'market', installed: true, updatedAt: '2026-12-17T00:00:00.000Z',
+  });
+  prepared.manager.list();
+
+  const summaryV2 = {
+    id: residentPluginId, ghostId: residentGhostId, scope: 'public', publisherKind: 'official',
+    namespace: null, organizationId: null, defaultInstall: false, name: residentV2Manifest.name,
+    description: null, author: null,
+    currentRelease: { id: relV2, version: '2.0.0', sha256: v2Sha, sizeBytes: v2Bytes.length, publishedAt: '2026-12-17T00:01:00.000Z' },
+  };
+  let v2Downloads = 0;
+  prepared.hooks.after = hop => {
+    if (hop.path === '/api/plugins' || hop.path === '/api/plugins/catalog' || hop.path === '/api/plugins/defaults') {
+      return Response.json({
+        schemaVersion: 2,
+        plugins: [summaryV2],
+        removals: [{
+          pluginId: removedPluginId, ghostId: removedGhostId, namespace: orgSlug,
+          scope: 'organization', organizationId: orgId, action: 'purge', removedAt: '2026-12-17T00:02:00.000Z',
+        }],
+        nextCursor: null,
+        counts: null,
+      });
+    }
+    if (hop.path === '/api/plugins/resolve') {
+      const targets = (hop.body as { targets: Array<{ key: string }> }).targets;
+      return Response.json({
+        schemaVersion: 2,
+        results: targets.map(({ key }) => ({ key, status: 'available', plugin: summaryV2, matchesQuery: true })),
+      });
+    }
+    if (hop.path === `/api/plugins/${residentPluginId}`) {
+      return Response.json({
+        schemaVersion: 2,
+        plugin: { ...summaryV2, currentRelease: { ...summaryV2.currentRelease, manifest: { ...residentV2Manifest, namespace: null } } },
+      });
+    }
+    if (hop.path === `/api/plugins/${residentPluginId}/releases/${relV2}/download`) {
+      v2Downloads += 1;
+      return Response.json({
+        url: `${objectRoot}/res-v2.cindy`,
+        expiresAt: new Date(Date.now() + 120_000).toISOString(),
+        pluginId: residentPluginId, ghostId: residentGhostId, releaseId: relV2,
+        namespace: null, sizeBytes: v2Bytes.length, sha256: v2Sha,
+      });
+    }
+    if (hop.path === '/res-v2.cindy') {
+      return new Response(v2Bytes, { headers: { 'content-length': String(v2Bytes.length) } });
+    }
+    return undefined;
+  };
+
+  const retiredWin = await f.openWindow(false, 'secondary');
+  const liveWin = await f.openWindow(false, 'main');
+
+  const syncRes = await f.owners.reconcileMarketRemovals({ legacyCatalog: true, trigger: 'periodic' });
+  assert.equal(syncRes.outcome, 'completed');
+  assert.equal(v2Downloads, 0);
+  assert.equal(f.owners.pendingMarketIdleUpgradeCount(), 1);
+  assert.equal(prepared.manager.listReadOnly().find(g => g.manifest.id === residentGhostId)?.manifest.version, '1.0.0');
+  assert.equal(prepared.manager.listReadOnly().some(g => g.manifest.id === removedGhostId), false);
+
+  retiredWin.retire();
+  const retiredConsume = await retiredWin.call('consume-removal-notice');
+  assert.ok(retiredConsume.status >= 400);
+  const retiredInstall = await retiredWin.call('install', [residentPluginId, {
+    expectedReleaseId: relV2,
+    expectedInstalledApproval: ghostInstallApprovalToken(installedV1.ghost.approval),
+    allowSourceReplacement: false,
+  }]);
+  assert.ok(retiredInstall.status >= 400);
+
+  const consumed = await liveWin.call('consume-removal-notice');
+  assert.equal(consumed.status, 200);
+  assert.deepEqual(await consumed.json(), { ok: true, result: { count: 1, name: 'Removed Combined' } });
+  const consumedAgain = await liveWin.call('consume-removal-notice');
+  assert.equal(consumedAgain.status, 200);
+  assert.deepEqual(await consumedAgain.json(), { ok: true, result: null });
+
+  const installCall = liveWin.call('install', [residentPluginId, {
+    expectedReleaseId: relV2,
+    expectedInstalledApproval: ghostInstallApprovalToken(installedV1.ghost.approval),
+    allowSourceReplacement: false,
+  }]);
+  const installRes = await installCall;
+  assert.equal(installRes.status, 200);
+  assert.equal(v2Downloads, 1);
+  assert.equal(f.owners.pendingMarketIdleUpgradeCount(), 0);
+  assert.equal(prepared.manager.listReadOnly().find(g => g.manifest.id === residentGhostId)?.manifest.version, '2.0.0');
+
+  f.owners.recordMarketSystemIdleSample({ idleState: 'idle', idleTimeSeconds: 300 });
+  await f.owners.runMarketIdleUpgradeCheck();
+  assert.equal(v2Downloads, 1);
+});

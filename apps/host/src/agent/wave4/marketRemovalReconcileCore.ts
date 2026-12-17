@@ -57,6 +57,11 @@ import { throwHostPluginInstallError } from '../../plugins/remote-mutation-error
 import { projectGhostRoster } from '../../plugins/roster-changed.js';
 import type { createHostPluginRuntime } from '../../plugins/runtime.js';
 import { captureHostTaskWriteAdmission, type HostTaskWriteAdmissionDeps } from '../provisional-session-commit.js';
+import {
+  createHostMarketIdleUpgradeGate,
+  type HostMarketIdleUpgradePorts,
+  type HostMarketSystemIdleSample,
+} from './marketIdleUpgradeCore.js';
 import { createMarketRemovalFeed, createMarketRemovalOwner, type MarketRemovalPorts } from './marketRemovalOwner.js';
 
 type FullRuntime = Awaited<ReturnType<typeof createHostPluginRuntime>>;
@@ -65,6 +70,8 @@ type Runtime = Pick<FullRuntime,
   readonly acquireMutationLease?: FullRuntime['acquireMutationLease'];
   readonly updateLocalPackage?: FullRuntime['updateLocalPackage'];
   readonly isPluginBusy?: FullRuntime['isPluginBusy'];
+  readonly readPluginLastActivityAt?: FullRuntime['readPluginLastActivityAt'];
+  readonly readPluginLastAutonomousActivityAt?: FullRuntime['readPluginLastAutonomousActivityAt'];
   readonly reconcileAfterMarketChange?: FullRuntime['reconcileAfterMarketChange'];
   readonly onResumeAfterDesktop?: FullRuntime['onResumeAfterDesktop'];
   readonly publish?: FullRuntime['publish'];
@@ -346,6 +353,7 @@ export function createHostMarketRemovalEffects(ports: {
                   }
                 : {}),
               beforeRuntimeStop: expected.beforeRuntimeStopInLock,
+              beforeCommit: expected.beforeRuntimeStopInLock,
               onPackagePlaced: expected.onPackagePlacedInLock,
             },
           },
@@ -413,7 +421,8 @@ export interface HostMarketRemovalRuntimePorts {
   assertDeliveryCurrent(): void;
   assertWritable(): void;
   isWriteHeld?: () => boolean;
-  captureWriteCheck?: () => { check(): void; release(): void };
+  captureWriteCheck?: () => { check(): void; release(): void; wasHoldChanged?: () => boolean };
+  idleUpgrade?: HostMarketIdleUpgradePorts;
   tempRoot?: () => string;
   urlOptions?: () => PluginObjectUrlOptions | undefined;
   downloadFetch?: typeof fetch;
@@ -427,6 +436,7 @@ export function createHostMarketRemovalRuntime(ports: HostMarketRemovalRuntimePo
   const { runtime, ledger, owner } = ports;
   let closed = false;
   let activeWriteAssert: (() => void) | null = null;
+  let activeScopeHoldInterrupted: (() => boolean) | null = null;
   let localQueue = Promise.resolve();
   let scheduler: PluginMarketBackgroundSyncScheduler | null = null;
   let pendingResumeSync = false;
@@ -444,6 +454,76 @@ export function createHostMarketRemovalRuntime(ports: HostMarketRemovalRuntimePo
     if (closed) unavailable();
     ports.assertDeliveryCurrent();
   };
+
+  function isOwnerCurrent(): boolean {
+    if (closed) return false;
+    try {
+      assertLiveDelivery();
+      const session = getActiveAppSession();
+      return session.dataOwnerId === owner.dataOwnerId && session.generation === owner.ownerGeneration;
+    } catch {
+      return false;
+    }
+  }
+
+  function isWriteCurrentlyHeld(): boolean {
+    return Boolean(ports.isWriteHeld?.() || activeScopeHoldInterrupted?.());
+  }
+
+  async function runWithWriteScope<T>(
+    task: () => Promise<T>,
+    options: { beforeWrite?: () => void; deferIfHeld?: boolean } = {},
+  ): Promise<{ held: true } | { held: false; value: T }> {
+    return runSerialized(async () => {
+      if (closed) unavailable();
+      if (ports.isWriteHeld?.()) {
+        pendingResumeSync = true;
+        if (options.deferIfHeld) return { held: true };
+        unavailable();
+      }
+      const captured = ports.captureWriteCheck?.();
+      let scopeHoldInterrupted = false;
+      const noteHoldIfChanged = () => {
+        if (ports.isWriteHeld?.() || captured?.wasHoldChanged?.()) {
+          scopeHoldInterrupted = true;
+          pendingResumeSync = true;
+          return true;
+        }
+        return false;
+      };
+      const checkWrite = () => {
+        assertLiveDelivery();
+        if (noteHoldIfChanged()) unavailable();
+        try {
+          captured?.check();
+          ports.assertWritable();
+        } catch (error) {
+          noteHoldIfChanged();
+          throw error;
+        }
+        options.beforeWrite?.();
+        const session = getActiveAppSession();
+        if (session.dataOwnerId !== owner.dataOwnerId || session.generation !== owner.ownerGeneration) unavailable();
+      };
+      const previous = activeWriteAssert;
+      const previousHoldReader = activeScopeHoldInterrupted;
+      activeWriteAssert = checkWrite;
+      activeScopeHoldInterrupted = () => scopeHoldInterrupted || Boolean(captured?.wasHoldChanged?.());
+      try {
+        checkWrite();
+        const value = await task();
+        return { held: false, value };
+      } catch (error) {
+        noteHoldIfChanged();
+        throw error;
+      } finally {
+        activeWriteAssert = previous;
+        activeScopeHoldInterrupted = previousHoldReader;
+        captured?.release();
+        signalIfPending();
+      }
+    });
+  }
 
   const effects = createHostMarketRemovalEffects({
     runtime,
@@ -489,6 +569,24 @@ export function createHostMarketRemovalRuntime(ports: HostMarketRemovalRuntimePo
     desktopEffects: effects,
   });
 
+  const idleGate = createHostMarketIdleUpgradeGate({
+    ports: ports.idleUpgrade,
+    readRuntimeLastActivityAt: runtime.readPluginLastActivityAt,
+    readRuntimeLastAutonomousActivityAt: runtime.readPluginLastAutonomousActivityAt,
+    isClosed: () => closed,
+    isOwnerCurrent,
+    isWriteHeld: isWriteCurrentlyHeld,
+    async runDrain(drain) {
+      if (closed) return;
+      try {
+        await runWithWriteScope(drain, { deferIfHeld: true });
+      } catch {
+        if (ports.isWriteHeld?.()) pendingResumeSync = true;
+      }
+    },
+  });
+  service.configureIdleUpgradeGate(idleGate.config);
+
   function signalIfPending(): void {
     try {
       assertLiveDelivery();
@@ -502,61 +600,34 @@ export function createHostMarketRemovalRuntime(ports: HostMarketRemovalRuntimePo
     onRateLimited?: (info: PluginMarketRateLimitEvent) => void;
     beforeSnapshot?: () => void;
   } = {}) {
-    return runSerialized(async () => {
-      if (ports.isWriteHeld?.()) {
+    let reconciliationOutcome: 'completed' | 'failed' = 'completed';
+    const scoped = await runWithWriteScope(async () => {
+      const snapshot = await service.snapshot({
+        legacyCatalog: options.legacyCatalog ?? true,
+        trigger: options.trigger ?? 'background',
+        onDefaultReconciliationOutcome: (outcome) => {
+          reconciliationOutcome = outcome;
+        },
+        onRateLimited: options.onRateLimited,
+        onConsentHoldsChanged: () => {
+          if (!closed) ports.onUpdateConsentHoldsChanged?.();
+        },
+      });
+      assertLiveDelivery();
+      const outcome = hostMarketSyncOutcome(snapshot, reconciliationOutcome);
+      if (outcome === 'completed' && !isWriteCurrentlyHeld()) {
+        pendingResumeSync = false;
+      } else if (isWriteCurrentlyHeld()) {
         pendingResumeSync = true;
-        unavailable();
       }
-      const captured = ports.captureWriteCheck?.();
-      const checkWrite = () => {
-        assertLiveDelivery();
-        if (ports.isWriteHeld?.()) {
-          pendingResumeSync = true;
-          unavailable();
-        }
-        captured?.check();
-        ports.assertWritable();
-        options.beforeSnapshot?.();
-        const session = getActiveAppSession();
-        if (session.dataOwnerId !== owner.dataOwnerId || session.generation !== owner.ownerGeneration) unavailable();
+      return {
+        outcome,
+        snapshot,
+        hasPendingRemovalNotice: service.hasPendingRemovalNotice(),
       };
-      let reconciliationOutcome: 'completed' | 'failed' = 'completed';
-      const previous = activeWriteAssert;
-      activeWriteAssert = checkWrite;
-      try {
-        checkWrite();
-        const snapshot = await service.snapshot({
-          legacyCatalog: options.legacyCatalog ?? true,
-          trigger: options.trigger ?? 'background',
-          onDefaultReconciliationOutcome: (outcome) => {
-            reconciliationOutcome = outcome;
-          },
-          onRateLimited: options.onRateLimited,
-          onConsentHoldsChanged: () => {
-            if (!closed) ports.onUpdateConsentHoldsChanged?.();
-          },
-        });
-        assertLiveDelivery();
-        const outcome = hostMarketSyncOutcome(snapshot, reconciliationOutcome);
-        if (outcome === 'completed' && !ports.isWriteHeld?.()) {
-          pendingResumeSync = false;
-        } else if (ports.isWriteHeld?.()) {
-          pendingResumeSync = true;
-        }
-        return {
-          outcome,
-          snapshot,
-          hasPendingRemovalNotice: service.hasPendingRemovalNotice(),
-        };
-      } catch (error) {
-        if (ports.isWriteHeld?.()) pendingResumeSync = true;
-        throw error;
-      } finally {
-        activeWriteAssert = previous;
-        captured?.release();
-        signalIfPending();
-      }
-    });
+    }, { beforeWrite: options.beforeSnapshot });
+    if (scoped.held) unavailable();
+    return scoped.value;
   }
 
   function consumeRemovalNotice(assertWritable: () => void, assertDelivery: () => void): Promise<PluginRemovalUserNotice | null> {
@@ -607,11 +678,17 @@ export function createHostMarketRemovalRuntime(ports: HostMarketRemovalRuntimePo
     if (closed) return Promise.resolve(null);
     signalIfPending();
     if (resumeInFlight) return resumeInFlight;
-    if (!pendingResumeSync || ports.isWriteHeld?.()) return Promise.resolve(null);
+    if (ports.isWriteHeld?.()) return Promise.resolve(null);
+    if (!pendingResumeSync) {
+      if (service.pendingIdleUpgradeCount() > 0) {
+        void service.runIdleUpgradeCheck().catch(() => {});
+      }
+      return Promise.resolve(null);
+    }
     pendingResumeSync = false;
     const scopeKey = lastSyncConfig?.scopeKey ?? `${owner.dataOwnerId}:${owner.ownerGeneration}`;
     const legacyCatalog = lastSyncConfig?.legacyCatalog ?? false;
-    const running = runScheduledSync('owner-ready', scopeKey, legacyCatalog).finally(() => {
+    const running = runScheduledSync('resume', scopeKey, legacyCatalog).finally(() => {
       if (resumeInFlight === running) resumeInFlight = null;
     });
     resumeInFlight = running;
@@ -621,11 +698,9 @@ export function createHostMarketRemovalRuntime(ports: HostMarketRemovalRuntimePo
   const unsubscribeResume = runtime.onResumeAfterDesktop?.(() => {
     void onWriteAuthorityResumed().catch(() => {});
   });
-  const unsubscribeIdle = onPluginEngineTurnIdle(() => {
-    if (closed || !lastSyncConfig || ports.isWriteHeld?.()) return;
-    if (service.pendingIdleUpgradeCount() > 0) {
-      void service.runIdleUpgradeCheck().catch(() => {});
-    }
+  const unsubscribeIdle = onPluginEngineTurnIdle((runtimeId) => {
+    if (closed || ports.isWriteHeld?.()) return;
+    service.notifyPluginEngineIdle(runtimeId);
   });
 
   function startBackgroundSync(options: {
@@ -633,6 +708,7 @@ export function createHostMarketRemovalRuntime(ports: HostMarketRemovalRuntimePo
     periodicBaseMs?: number;
     periodicJitterMs?: number;
     legacyCatalog?: boolean;
+    initialTrigger?: PluginMarketRetryTrigger;
   }) {
     if (closed || scheduler) return;
     const legacyCatalog = options.legacyCatalog ?? false;
@@ -648,7 +724,7 @@ export function createHostMarketRemovalRuntime(ports: HostMarketRemovalRuntimePo
     });
     scheduler.onOwnerScopeChange(options.scopeKey);
     scheduler.startPeriodic();
-    void runScheduledSync('owner-ready', options.scopeKey, legacyCatalog);
+    void runScheduledSync(options.initialTrigger ?? 'owner-ready', options.scopeKey, legacyCatalog);
   }
 
   function hasPendingRemovalNotice(): boolean {
@@ -665,10 +741,59 @@ export function createHostMarketRemovalRuntime(ports: HostMarketRemovalRuntimePo
     return !closed && pendingResumeSync;
   }
 
+  function pendingIdleUpgradeCount(): number {
+    return closed ? 0 : service.pendingIdleUpgradeCount();
+  }
+
+  function runIdleUpgradeCheck(): Promise<void> {
+    if (closed) return Promise.resolve();
+    return service.runIdleUpgradeCheck();
+  }
+
+  function notifyIdleGlobalBusyActivity(): void {
+    if (closed) return;
+    service.notifyIdleGlobalBusyActivity();
+  }
+
+  function notifyIdleSystemResume(): void {
+    if (closed) return;
+    idleGate.notifySystemResume();
+    service.notifyIdleSystemResume();
+  }
+
+  function notifyIdleScreenLocked(): void {
+    if (closed) return;
+    idleGate.notifyScreenLocked();
+    service.notifyIdleScreenLocked();
+  }
+
+  function recordSystemIdleSample(sample: HostMarketSystemIdleSample | null | undefined): void {
+    if (closed) return;
+    idleGate.recordSystemIdleSample(sample);
+  }
+
+  function notifyPluginEngineIdle(runtimeId: string): void {
+    if (closed) return;
+    service.notifyPluginEngineIdle(runtimeId);
+  }
+
+  function resolvePendingIdleUpgrade(pluginId: string): void {
+    if (closed) return;
+    service.resolvePendingIdleUpgrade(pluginId);
+  }
+
+  function resolvePendingIdleUpgradeByRuntimeId(runtimeId: string): void {
+    if (closed) return;
+    service.resolvePendingIdleUpgradeByRuntimeId(runtimeId);
+  }
+
   function close(): void {
     if (closed) return;
     closed = true;
     pendingResumeSync = false;
+    idleGate.dispose();
+    service.notifyIdleOwnerChanged();
+    service.disposeIdleUpgradeGate();
     unsubscribeResume?.();
     unsubscribeIdle();
     scheduler?.dispose();
@@ -686,6 +811,15 @@ export function createHostMarketRemovalRuntime(ports: HostMarketRemovalRuntimePo
     onWriteAuthorityResumed,
     hasPendingRemovalNotice,
     hasPendingResumeSync,
+    pendingIdleUpgradeCount,
+    runIdleUpgradeCheck,
+    notifyIdleGlobalBusyActivity,
+    notifyIdleSystemResume,
+    notifyIdleScreenLocked,
+    recordSystemIdleSample,
+    notifyPluginEngineIdle,
+    resolvePendingIdleUpgrade,
+    resolvePendingIdleUpgradeByRuntimeId,
     close,
   };
 }
@@ -702,6 +836,7 @@ export interface MarketRemovalReconcilePorts {
   accessToken(): string | null;
   captureDocument(ctx: HostIpcHandlerContext, lease: { assertCurrent(): void }): RequestDocumentScope | null;
   publishRemovalAvailable(target: DocumentRegistration): void;
+  idleUpgrade?: HostMarketIdleUpgradePorts;
   withWriteLock?: <T>(task: () => Promise<T>) => Promise<T>;
   onRosterRepublished?: () => void;
 }
@@ -759,6 +894,7 @@ export function createMarketRemovalReconcileCore(ports: MarketRemovalReconcilePo
       assertDeliveryCurrent();
       lease.assertCurrent();
     },
+    idleUpgrade: ports.idleUpgrade,
     withWriteLock: ports.withWriteLock,
     onRosterRepublished: ports.onRosterRepublished,
   });

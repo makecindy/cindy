@@ -53,6 +53,7 @@ import { cloudSettingsSessionChannels } from '../presweep/cloudSettingsSessionOw
 import { createPluginCredentialRuntime } from './pluginCredentialRuntime.js';
 import { createIconRuntime, type IconRuntimePorts } from './iconRuntime.js';
 import { createHostMarketServiceOwner } from '../../plugins/marketServiceOwner.js';
+import type { HostMarketSystemIdleSample } from './marketIdleUpgradeCore.js';
 import { createMarketInstallRuntimeCore, isMarketInstallChannel, type MarketInstallOwnerExtras } from './marketInstallRuntimeCore.js';
 import { createMarketShareRuntimeCore, isMarketShareChannel } from './marketShareRuntimeCore.js';
 import type { PluginMarketInstallProgress } from '../../../../desktop/src/shared/pluginMarket.js';
@@ -535,6 +536,10 @@ function batchOne(input: BatchOnePorts & Pick<NativeSources, 'iconBinding'>, por
         roles.get(registration)?.marketInstallProgress?.(registration.document, event);
       },
       withWriteLock: task => market().withWriteLock(task),
+      onInstallSettled(pluginId, runtimeId) {
+        if (pluginId) market().resolvePendingIdleUpgrade(pluginId);
+        if (runtimeId) market().resolvePendingIdleUpgradeByRuntimeId(runtimeId);
+      },
     });
   }, x => x.close());
   const controls = new WeakMap<DocumentRegistration, ReturnType<typeof createSessionWriteRuntime>>();
@@ -668,6 +673,30 @@ function batchOne(input: BatchOnePorts & Pick<NativeSources, 'iconBinding'>, por
     onMarketWriteAuthorityResumed() {
       if (!input.market) return Promise.resolve(null);
       return market().onWriteAuthorityResumed();
+    },
+    pendingMarketIdleUpgradeCount() {
+      if (!input.market) return 0;
+      return market().pendingIdleUpgradeCount();
+    },
+    runMarketIdleUpgradeCheck() {
+      if (!input.market) return Promise.resolve();
+      return market().runIdleUpgradeCheck();
+    },
+    notifyMarketIdleGlobalBusyActivity() {
+      if (!input.market) return;
+      market().notifyIdleGlobalBusyActivity();
+    },
+    notifyMarketIdleSystemResume() {
+      if (!input.market) return;
+      market().notifyIdleSystemResume();
+    },
+    notifyMarketIdleScreenLocked() {
+      if (!input.market) return;
+      market().notifyIdleScreenLocked();
+    },
+    recordMarketSystemIdleSample(sample: HostMarketSystemIdleSample | null | undefined) {
+      if (!input.market) return;
+      market().recordSystemIdleSample(sample);
     },
     async close() {
       const results = await Promise.allSettled(release.reverse().map(fn => Promise.resolve().then(fn)));
@@ -1673,6 +1702,30 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
         if (!inputs?.market || !batch) return Promise.resolve(null);
         return batch.onMarketWriteAuthorityResumed();
       },
+      pendingMarketIdleUpgradeCount() {
+        if (!inputs?.market || !batch) return 0;
+        return batch.pendingMarketIdleUpgradeCount();
+      },
+      runMarketIdleUpgradeCheck() {
+        if (!inputs?.market || !batch) return Promise.resolve();
+        return batch.runMarketIdleUpgradeCheck();
+      },
+      notifyMarketIdleGlobalBusyActivity() {
+        if (!inputs?.market || !batch) return;
+        batch.notifyMarketIdleGlobalBusyActivity();
+      },
+      notifyMarketIdleSystemResume() {
+        if (!inputs?.market || !batch) return;
+        batch.notifyMarketIdleSystemResume();
+      },
+      notifyMarketIdleScreenLocked() {
+        if (!inputs?.market || !batch) return;
+        batch.notifyMarketIdleScreenLocked();
+      },
+      recordMarketSystemIdleSample(sample: HostMarketSystemIdleSample | null | undefined) {
+        if (!inputs?.market || !batch) return;
+        batch.recordMarketSystemIdleSample(sample);
+      },
       async close() {
         life.abort();
         await closeWave4OwnerSlots({ binding, review, im, second, third }, calls, async () => {
@@ -1752,6 +1805,24 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
     },
     onMarketWriteAuthorityResumed() {
       return active?.onMarketWriteAuthorityResumed() ?? Promise.resolve(null);
+    },
+    pendingMarketIdleUpgradeCount() {
+      return active?.pendingMarketIdleUpgradeCount() ?? 0;
+    },
+    runMarketIdleUpgradeCheck() {
+      return active?.runMarketIdleUpgradeCheck() ?? Promise.resolve();
+    },
+    notifyMarketIdleGlobalBusyActivity() {
+      active?.notifyMarketIdleGlobalBusyActivity();
+    },
+    notifyMarketIdleSystemResume() {
+      active?.notifyMarketIdleSystemResume();
+    },
+    notifyMarketIdleScreenLocked() {
+      active?.notifyMarketIdleScreenLocked();
+    },
+    recordMarketSystemIdleSample(sample: HostMarketSystemIdleSample | null | undefined) {
+      active?.recordMarketSystemIdleSample(sample);
     },
     registerMedia(profile: string, original: Media) {
       if (profile !== ports.profileDir || (media && original !== media)) retired();

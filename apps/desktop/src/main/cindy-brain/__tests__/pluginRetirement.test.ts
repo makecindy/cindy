@@ -31,11 +31,12 @@ describe('instance retirement', () => {
     const marketInstalls = { clear: vi.fn(async () => {}) };
     const fixture = createGhostProductionCallbacks<{
       retirement: PluginRetirement;
+      resumeListeners: Set<() => void>;
       pauseForDesktop(reason: string): void;
       resumeAfterDesktop(): Promise<boolean>;
     }>({
       source: new URL('../../../../../host/src/plugins/runtime.ts', import.meta.url),
-      variables: ['retirement', 'pausedReason'], functions: ['pauseForDesktop', 'resumeAfterDesktop', 'cleanPausedPlugins'],
+      variables: ['retirement', 'pausedReason', 'resumeListeners'], functions: ['pauseForDesktop', 'resumeAfterDesktop', 'cleanPausedPlugins'],
       initialize: 'let desktopPause = null, restoring = null, delivery = new AbortController();',
     })({
       PluginRetirement, current: () => current, closed: false, owner: 'owner', suspended: new Set(),
@@ -52,9 +53,12 @@ describe('instance retirement', () => {
       flushDeferredUninstallCleanup: async () => {}, recoveryCleanupPushes: [], sweepRevokedUnread() {},
       startResident() {}, projectGhostRoster, publish() {}, refreshRuntimePluginDefaults() {}, marketInstalls,
     });
+    const onResumed = vi.fn();
+    fixture.resumeListeners.add(onResumed);
     const old = fixture.retirement.begin('anonymous');
     fixture.pauseForDesktop('held');
     expect(marketInstalls.clear).toHaveBeenCalledTimes(1);
+    expect(onResumed).not.toHaveBeenCalled();
     revision = scenario === 'removed' ? null : 'r2';
     current = scenario !== 'owner-changed';
     expect(old.current()).toBe(false);
@@ -65,6 +69,7 @@ describe('instance retirement', () => {
     expect(old.generationCurrent()).toBe(false);
     old.release();
     expect(await resume).toBe(scenario === 'updated' || scenario === 'removed');
+    expect(onResumed).toHaveBeenCalledTimes(scenario === 'updated' || scenario === 'removed' ? 1 : 0);
     if (scenario === 'updated') {
       const next = fixture.retirement.begin('anonymous');
       expect(next.current()).toBe(true); next.release();

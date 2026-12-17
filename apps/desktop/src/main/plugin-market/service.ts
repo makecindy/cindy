@@ -548,6 +548,8 @@ export interface PluginIdleUpgradeRuntimeConfig {
   autonomousGraceMs?: number;
   resumeCooldownMs?: number;
   statefulSystemIdleSeconds?: number;
+  runDrain?: (drain: () => Promise<void>) => Promise<void>;
+  isWriteHeld?: () => boolean;
 }
 
 const DEFERRED_MANUAL_UPGRADE_POLL_MS = 5_000;
@@ -1136,6 +1138,7 @@ export class PluginMarketService {
   >();
   private consentHoldsChangedListener: (() => void) | null = null;
   private idleUpgradeCoordinator: PluginIdleUpgradeCoordinator<PendingIdleUpgradeEntry> | null = null;
+  private idleUpgradeWriteHeld: (() => boolean) | null = null;
   private readonly deferredManualUpgrades = new Map<string, DeferredManualUpgradeEntry>();
   private readonly deferredManualUpgradeInFlight = new Map<string, DeferredManualUpgradeEntry>();
   private deferredManualUpgradeTimer: ReturnType<typeof setInterval> | null = null;
@@ -1190,14 +1193,19 @@ export class PluginMarketService {
     this.idleUpgradeCoordinator?.dispose();
     if (!config) {
       this.idleUpgradeCoordinator = null;
+      this.idleUpgradeWriteHeld = null;
       return;
     }
+    this.idleUpgradeWriteHeld = config.isWriteHeld ?? null;
     this.idleUpgradeCoordinator = new PluginIdleUpgradeCoordinator<PendingIdleUpgradeEntry>({
       ...config,
       readPluginBusy: id => isGhostBusyByRuntimeId(this.ports, id),
       currentOwnerKey: () =>
         canCaptureMarketOwner() ? marketOwnerKey(this.ports, getActiveAppSession()) : null,
-      drainReady: (entries) => this.drainIdleAutomaticUpgrades(entries),
+      drainReady: (entries) => {
+        const run = () => this.drainIdleAutomaticUpgrades(entries);
+        return config.runDrain ? config.runDrain(run) : run();
+      },
       log,
     });
   }
@@ -1241,9 +1249,18 @@ export class PluginMarketService {
     await this.idleUpgradeCoordinator?.tick();
   }
 
+  resolvePendingIdleUpgrade(pluginId: string): void {
+    this.idleUpgradeCoordinator?.resolveWhere((pending) => pending.pluginId === pluginId);
+  }
+
+  resolvePendingIdleUpgradeByRuntimeId(runtimeId: string): void {
+    this.idleUpgradeCoordinator?.resolveWhere((pending) => pending.runtimeId === runtimeId);
+  }
+
   disposeIdleUpgradeGate(): void {
     this.idleUpgradeCoordinator?.dispose();
     this.idleUpgradeCoordinator = null;
+    this.idleUpgradeWriteHeld = null;
     this.clearAllDeferredManualUpgrades();
   }
 
@@ -5578,7 +5595,7 @@ export class PluginMarketService {
         }
         if (error instanceof SilentOrganizationDefaultTakeoverSupersededError) {
           completed = false;
-        } else if (error instanceof SilentUpgradeBusyError) {
+        } else if (error instanceof SilentUpgradeBusyError || this.idleUpgradeWriteHeld?.()) {
           if (state === 'conflict' && this.idleUpgradeCoordinator) {
             this.idleUpgradeCoordinator.defer({
               key: takeoverRetryKey,
@@ -5826,7 +5843,7 @@ export class PluginMarketService {
         });
         return 'skipped';
       }
-      if (error instanceof SilentUpgradeBusyError) {
+      if (error instanceof SilentUpgradeBusyError || this.idleUpgradeWriteHeld?.()) {
         if (this.idleUpgradeCoordinator) {
           this.idleUpgradeCoordinator.defer({
             key: retryKey,

@@ -491,6 +491,14 @@ export function batchOneSources(s: BatchSource, source: {
     inputQueue: { profileHoldGeneration: () => originalQueue.profileHoldGeneration(),
       profileHoldReason: () => originalQueue.profileHoldReason() },
     publish,
+    idleUpgrade: {
+      readSyncGlobalBusy: () =>
+        isAppSessionBoundaryPending()
+        || s.taskWriteAdmission.isOwnerBoundaryPending()
+        || Boolean(s.hostWriteRefusal() || originalQueue.profileHoldReason())
+        || originalQueue.hasRunningTurns()
+        || Boolean(s.agentGraph?.maker.listActiveSessions().some(session => session.isTurnRunning())),
+    },
     ...(typeof builtinGhostsDir === 'string' ? { builtinGhostsDir } : {}),
     hostLog: s.hostLog,
     readTargetedConfirmations: () => s.targetedConfirmations,

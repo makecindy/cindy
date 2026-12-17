@@ -15,6 +15,7 @@ import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js
 import type { GhostInstallConsentRequest } from '../../../../desktop/src/shared/ghostInstallConsent.js';
 import type { InstalledGhost } from '../../../../desktop/src/shared/ghost.js';
 import { isIpcError } from '../../../../desktop/src/shared/ipc-errors.js';
+import { installedGhostStoragePart } from '../../../../desktop/src/shared/pluginIdentity.js';
 import type { PluginMarketInstallProgress, PluginMarketInstallResult } from '../../../../desktop/src/shared/pluginMarket.js';
 import { createHostPluginLifecycle } from '../../assembly/plugin-lifecycle-stage5.js';
 import type { DocumentRegistration, RequestDocumentScope } from '../../assembly/request-document.js';
@@ -73,6 +74,7 @@ export interface MarketInstallRuntimePorts {
   readonly scope: (request: BindingContext) => (RequestDocumentScope & { assertBeforeCommit(): void }) | null;
   readonly emitInstallProgress: (registration: DocumentRegistration, event: PluginMarketInstallProgress) => void;
   readonly withWriteLock: <T>(task: () => Promise<T>) => Promise<T>;
+  readonly onInstallSettled?: (pluginId: string | null, runtimeId: string | null) => void;
 }
 
 const silentLog: Parameters<typeof createHostPluginLifecycle>[0]['log'] = {
@@ -385,6 +387,7 @@ export function createMarketInstallRuntimeCore(ports: MarketInstallRuntimePorts)
       return await ports.withWriteLock(async () => {
         guard.assertBeforeCommit();
         const result = await runTicketInstall(ctx, pluginId, selection);
+        ports.onInstallSettled?.(pluginId, installedGhostStoragePart(result.ghost));
         if (result.deferred) activeAccess.get(guard.signal)?.();
         guard.assertCurrent();
         return result;
@@ -403,7 +406,11 @@ export function createMarketInstallRuntimeCore(ports: MarketInstallRuntimePorts)
   ): Promise<{ ghost: InstalledGhost }> {
     const bound = captureLocalShare(ctx);
     try {
-      return await ports.withWriteLock(() => bound([snapshotId, expected]));
+      return await ports.withWriteLock(async () => {
+        const result = await bound([snapshotId, expected]);
+        ports.onInstallSettled?.(null, installedGhostStoragePart(result.ghost));
+        return result;
+      });
     } catch (error) {
       if (isIpcError(error)) throw error;
       const mapped = pluginMarketIpcError(error);
