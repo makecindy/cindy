@@ -1,0 +1,299 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import test, { type TestContext } from 'node:test';
+import { commitVolatileAppSession, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
+import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
+import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
+import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
+import { clearModelVisibilityMirror, syncModelVisibilityMirrorForOwner } from '../../../desktop/src/main/maker-host/model-visibility-mirror.js';
+import { resetExecutableMediaModelCache } from '../../../desktop/src/main/model-access/mediaModelsCore.js';
+import { configureAppDataDir, configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
+import { getSharp } from '../../../desktop/src/main/utils/lazySharp.js';
+import { hostBlobStore } from '../media-store.js';
+import { createHostServerApi } from '../server-api.js';
+import { hostRuntimeLayout } from '../runtime-layout.mjs';
+import { lifoCleanup } from '../test-support/cleanup.mjs';
+import { configureHostOwner } from './claude-auth.mjs';
+import { installHostMediaInvocationRuntime } from './media-invocation-runtime.js';
+
+const ownerId = 'fixture-media-owner';
+const gatewayKey = 'fixture-gateway-key';
+const accessToken = 'fixture-access-token';
+const imageModel = 'fixture-image';
+
+function tempDir(t: TestContext, prefix: string) {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+function gate() {
+  let open!: () => void;
+  const opened = new Promise<void>(resolve => { open = resolve; });
+  return { opened, open };
+}
+
+const guide = {
+  modelId: imageModel,
+  guide: {
+    schemaVersion: 1, guideId: 'fixture-images', revision: '2026-12-18.1',
+    connection: { providerId: 'xd' },
+    operations: [{
+      capability: 'image.generate',
+      request: { method: 'POST', path: '/images/generations', bodyEncoding: 'json', bodyModelPath: ['model'],
+        timeoutMs: 30_000, maxRequestBytes: 1_048_576, maxResponseBytes: 4_194_304 },
+      response: { mode: 'sync', media: [{ path: ['image'], encoding: 'base64', kind: 'image' }] },
+      instructions: 'fixture', exampleBody: { prompt: 'hello' },
+      inputSchema: { type: 'object', additionalProperties: false, required: ['prompt'], properties: { prompt: { type: 'string' } } },
+      officialDocs: 'https://docs.example.com/images',
+    }],
+  },
+};
+
+function catalog(withImage: boolean) {
+  return {
+    schemaVersion: 5, accountTier: 'free',
+    models: withImage ? [{ id: imageModel, name: 'Fixture Image', mode: 'image_generation', availability: 'available',
+      currency: 'CNY', agents: [], modalities: { input: ['text'], output: ['image'] } }] : [],
+  };
+}
+
+type GatewayMode = 'ok' | 'fail' | 'drop' | 'held';
+
+async function fixture(t: TestContext, options: { withImage?: boolean } = {}) {
+  const cleanup = lifoCleanup(t);
+  const profileDir = tempDir(t, 'cindy-host-media-');
+  configureUserDataDir(profileDir);
+  configureAppDataDir(profileDir);
+  configureHostOwner({ userDataDir: profileDir, ownerId });
+  cleanup.after(() => configureHostOwner({ userDataDir: profileDir, ownerId: null }));
+  resetExecutableMediaModelCache();
+  const stamp = getActiveDataOwnerPushStamp();
+  assert.equal(syncModelVisibilityMirrorForOwner({}, stamp, stamp, isAppSessionBoundaryPending(), () => {}), true);
+  cleanup.after(() => clearModelVisibilityMirror());
+  const layout = hostRuntimeLayout();
+  const opened = await openOwnerDatabase({ userDataDir: profileDir, ownerId, isPackaged: false,
+    drizzleDir: layout.drizzleDir, sqliteVecExtPath: layout.sqliteVecPath });
+  const client = createDbClientForHandle({ db: opened.db, drizzle: opened.drizzle, dispose: async () => { opened.db.close(); } });
+  setCurrentDbClient(client, ownerId);
+  cleanup.after(async () => { clearCurrentDbClient(client); await client.dispose(); });
+
+  const png = await getSharp()({ create: { width: 8, height: 8, channels: 3, background: '#3366ff' } }).png().toBuffer();
+  const state = { mode: 'ok' as GatewayMode, posts: 0, modelReads: 0, held: gate(), received: gate(), unauthorized: 0 };
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url ?? '/', 'http://fixture');
+    const json = (status: number, body: unknown, headers: Record<string, string> = {}) => {
+      res.writeHead(status, { 'content-type': 'application/json', ...headers });
+      res.end(JSON.stringify(body));
+    };
+    if (req.method === 'GET' && url.pathname === '/api/model-access/models') {
+      state.modelReads += 1;
+      if (req.headers.authorization !== `Bearer ${accessToken}`) return json(401, { code: 'UNAUTHORIZED' });
+      return json(200, catalog(options.withImage !== false));
+    }
+    if (req.method === 'GET' && url.pathname === '/api/model-access/invocation-guides') {
+      return json(200, { guides: options.withImage === false ? [] : [guide] });
+    }
+    if (req.method === 'GET' && url.pathname === '/api/model-access/invocation-guide') {
+      if (req.headers.authorization) return json(400, { code: 'UNEXPECTED_TOKEN' });
+      return url.searchParams.get('modelId') === imageModel
+        ? json(200, guide) : json(404, { code: 'MEDIA_INVOCATION_GUIDE_NOT_FOUND' });
+    }
+    if (req.method === 'POST' && url.pathname === '/images/generations') {
+      const chunks: Buffer[] = [];
+      req.on('data', chunk => chunks.push(chunk));
+      req.on('end', async () => {
+        state.posts += 1;
+        if (req.headers.authorization !== `Bearer ${gatewayKey}`) { state.unauthorized += 1; return json(401, { error: 'bad key' }); }
+        const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>;
+        assert.equal(body.model, imageModel);
+        state.received.open();
+        if (state.mode === 'drop') { req.socket.destroy(); return; }
+        if (state.mode === 'held') await state.held.opened;
+        if (state.mode === 'fail') return json(500, { error: 'upstream failed' });
+        const billing = Buffer.from(JSON.stringify({ cost: 0.25, model: imageModel })).toString('base64url');
+        json(200, { image: png.toString('base64') }, { 'X-Nova-AIGateway-Billing': billing });
+      });
+      return;
+    }
+    json(404, { code: 'NOT_FOUND' });
+  });
+  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
+  cleanup.after(() => new Promise<void>(resolve => { server.closeAllConnections(); server.close(() => resolve()); }));
+  const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+  const holds = { held: false };
+  const rejected: string[] = [];
+  const serverApi = createHostServerApi({
+    token: () => accessToken, refresh: async () => false, invalidate: async () => {}, locale: () => 'zh-CN',
+  });
+  const media = installHostMediaInvocationRuntime({
+    gateway: () => ({ endpoint: base, credential: gatewayKey }),
+    reportRejectedKey: key => { rejected.push(key); },
+    account: () => ({ authenticated: true, realm: 'cn', userId: ownerId }),
+    serverApi: (route, init) => serverApi(route, init),
+    modelAccessApiBaseUrl: () => base,
+    billingCurrency: async () => 'CNY',
+    assertProfileWritable: () => { if (holds.held) throw new Error('PROFILE_HELD'); },
+  });
+  const assertWritable = () => { if (holds.held) throw new Error('PROFILE_HELD'); };
+  const call = media.bind(assertWritable);
+  const blobs = () => fs.existsSync(hostBlobStore.getBlobsRoot())
+    ? fs.readdirSync(hostBlobStore.getBlobsRoot(), { recursive: true }).filter(name => !String(name).includes('tmp')) : [];
+  const spend = () => opened.db.prepare('SELECT * FROM daily_spend').all() as Array<Record<string, unknown>>;
+  const prepare = async () => {
+    const listed = await call({ action: 'list_models', capability: 'image.generate' });
+    assert.equal(listed.ok, true, JSON.stringify(listed));
+    const prepared = await call({ action: 'prepare', capability: 'image.generate', providerId: 'xd', modelId: imageModel });
+    assert.equal(prepared.ok, true, JSON.stringify(prepared));
+    return prepared.invocation_id as string;
+  };
+  return { state, holds, rejected, call, media, prepare, blobs, spend, client, opened, profileDir };
+}
+
+test('Host image generation runs list, prepare and request through the account gateway and stores the image once', async t => {
+  const f = await fixture(t);
+  const listed = await f.call({ action: 'list_models', capability: 'image.generate' });
+  assert.deepEqual((listed.models as Array<{ id: string; provider_id: string }>).map(m => [m.id, m.provider_id]), [[imageModel, 'xd']]);
+  const invocationId = await f.prepare();
+  const result = await f.call({ action: 'request', invocationId, body: { prompt: 'a friendly fox' } });
+  assert.equal(result.ok, true, JSON.stringify(result));
+  assert.equal(result.status, 'complete');
+  const [url] = result.xdt_image_urls as string[];
+  assert.match(url, /^cindy-media:\/\//);
+  const stored = fs.readFileSync(hostBlobStore.resolveSafe(url).absPath);
+  assert.equal(stored.subarray(1, 4).toString('latin1'), 'PNG');
+  assert.equal(f.state.posts, 1);
+  const rows = f.spend();
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].cost_currency, 'CNY');
+  const again = await f.call({ action: 'request', invocationId, body: { prompt: 'a friendly fox' } });
+  assert.deepEqual(again.xdt_image_urls, result.xdt_image_urls, JSON.stringify(again));
+  const polled = await f.call({ action: 'poll', invocationId });
+  assert.equal(polled.errorCode, 'POLL_NOT_SUPPORTED', JSON.stringify(polled));
+  assert.equal(f.state.posts, 1, 'retries and polls never submit a second paid request');
+  assert.equal(f.spend().length, 1);
+});
+
+test('an account without image models lists none and cannot prepare', async t => {
+  const empty = await fixture(t, { withImage: false });
+  const listed = await empty.call({ action: 'list_models', capability: 'image.generate' });
+  assert.ok(listed.ok === false || (Array.isArray(listed.models) && listed.models.length === 0), JSON.stringify(listed));
+  const prepared = await empty.call({ action: 'prepare', capability: 'image.generate', providerId: 'xd', modelId: imageModel });
+  assert.equal(prepared.ok, false);
+  assert.equal(empty.state.posts, 0);
+});
+
+test('an upstream failure returns a failed result and leaves no blob or spend', async t => {
+  const f = await fixture(t);
+  const invocationId = await f.prepare();
+  f.state.mode = 'fail';
+  const result = await f.call({ action: 'request', invocationId, body: { prompt: 'x' } });
+  assert.equal(result.ok, false);
+  assert.deepEqual(f.blobs(), []);
+  assert.equal(f.spend().length, 0);
+});
+
+test('a lost receipt is never resubmitted and later polls only read the stored outcome', async t => {
+  const f = await fixture(t);
+  const invocationId = await f.prepare();
+  f.state.mode = 'drop';
+  const lost = await f.call({ action: 'request', invocationId, body: { prompt: 'x' } });
+  assert.equal(lost.ok, false);
+  assert.equal(lost.errorCode, 'SUBMISSION_OUTCOME_UNKNOWN', JSON.stringify(lost));
+  f.state.mode = 'ok';
+  const retry = await f.call({ action: 'request', invocationId, body: { prompt: 'x' } });
+  assert.equal(retry.errorCode, 'INVOCATION_ALREADY_USED');
+  const polled = await f.call({ action: 'poll', invocationId });
+  assert.equal(polled.ok, false, JSON.stringify(polled));
+  assert.equal(f.state.posts, 1);
+  assert.deepEqual(f.blobs(), []);
+});
+
+test('concurrent requests for one invocation submit once', async t => {
+  const f = await fixture(t);
+  const invocationId = await f.prepare();
+  f.state.mode = 'held';
+  const first = f.call({ action: 'request', invocationId, body: { prompt: 'x' } });
+  await f.state.received.opened;
+  const second = await f.call({ action: 'request', invocationId, body: { prompt: 'x' } });
+  assert.ok(['MEDIA_INVOCATION_BUSY', 'INVOCATION_ALREADY_USED'].includes(String(second.errorCode)), JSON.stringify(second));
+  f.state.held.open();
+  assert.equal((await first).ok, true);
+  assert.equal(f.state.posts, 1);
+});
+
+test('a profile hold during the paid request keeps Host from writing the result or the spend', async t => {
+  const f = await fixture(t);
+  const invocationId = await f.prepare();
+  f.state.mode = 'held';
+  const pending = f.call({ action: 'request', invocationId, body: { prompt: 'x' } }).then(
+    value => ({ value }), error => ({ error: error as Error }));
+  await f.state.received.opened;
+  f.holds.held = true;
+  f.state.held.open();
+  const settled = await pending;
+  assert.ok('error' in settled ? settled.error.message === 'PROFILE_HELD' : settled.value.ok === false, JSON.stringify(settled));
+  assert.deepEqual(f.blobs(), []);
+  assert.equal(f.spend().length, 0);
+  assert.equal(f.state.posts, 1);
+});
+
+test('an account switch while the request is in flight delivers nothing to the new owner', async t => {
+  const f = await fixture(t);
+  const invocationId = await f.prepare();
+  f.state.mode = 'held';
+  const pending = f.call({ action: 'request', invocationId, body: { prompt: 'x' } });
+  await f.state.received.opened;
+  commitVolatileAppSession('cloud', 'fixture-other-owner', true);
+  f.state.held.open();
+  const result = await pending;
+  assert.equal(result.ok, false);
+  assert.equal(result.errorCode, 'ACCOUNT_CHANGED', JSON.stringify(result));
+  assert.deepEqual(f.blobs(), []);
+});
+
+test('reopening the owner database while the request is in flight delivers nothing', async t => {
+  const f = await fixture(t);
+  const invocationId = await f.prepare();
+  f.state.mode = 'held';
+  const pending = f.call({ action: 'request', invocationId, body: { prompt: 'x' } });
+  await f.state.received.opened;
+  setCurrentDbClient(f.client, ownerId);
+  f.state.held.open();
+  const settled = await pending.then(value => ({ value }), error => ({ error: error as Error & { code?: string } }));
+  assert.ok('error' in settled ? settled.error.code === 'ACCOUNT_CHANGED'
+    : settled.value.ok === false && settled.value.errorCode === 'ACCOUNT_CHANGED', JSON.stringify(settled));
+  assert.deepEqual(f.blobs(), []);
+  assert.equal(f.spend().length, 1, 'the paid response still settles in the same owner database');
+});
+
+test('the Host gate refuses every media action outside partner avatar image generation', async t => {
+  const f = await fixture(t);
+  for (const request of [
+    { action: 'list_models', capability: 'video.generate' },
+    { action: 'list_models' },
+    { action: 'prepare', capability: 'image.edit', providerId: 'xd', modelId: imageModel },
+    { action: 'prepare', capability: 'image.generate', providerId: 'relay', modelId: imageModel },
+    { action: 'prepare', capability: 'image.generate', providerId: 'xd', modelId: imageModel, sourceAgent: 'codex' },
+    { action: 'resolve_local_path', url: 'cindy-media://blobs/x.png' },
+    { action: 'import_image', path: '/tmp/x.png' },
+    { action: 'request', invocationId: 'not-prepared-here', body: { prompt: 'x' } },
+    { action: 'poll', invocationId: 'not-prepared-here' },
+  ]) {
+    const result = await f.call(request);
+    assert.equal(result.ok, false, JSON.stringify(request));
+  }
+  const invocationId = await f.prepare();
+  for (const body of [{ prompt: 'x', image: 'cindy-media://blobs/a.png' }, { prompt: 'x', image: '/etc/hosts' },
+    { prompt: 'x', image: 'data:image/png;base64,AAAA' }, { prompt: { nested: true } }, { prompt: ['x'] }]) {
+    const result = await f.call({ action: 'request', invocationId, body });
+    assert.equal(result.errorCode, 'UNSUPPORTED_CAPABILITY', JSON.stringify(body));
+  }
+  assert.equal(f.state.posts, 0);
+  assert.equal(f.state.unauthorized, 0);
+});
