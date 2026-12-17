@@ -15,7 +15,7 @@ function setup(agentKind = 'codex') {
     capabilities: { sameTurnSteer: { supported: true } },
     isTurnRunning: () => true,
     getTurnGeneration: () => 1,
-    steer: vi.fn(async () => undefined),
+    steer: vi.fn(async (_message: unknown, _opts?: { beforeProviderStart?: () => Promise<void> }) => undefined),
   };
   const deps: MakerSteerTransactionDeps = {
     maker: {
@@ -131,6 +131,20 @@ describe('voice dictation note on steered input', () => {
     await steer('session-1', 'local', stampLocalRendererInput(undefined));
     expect(steeredAt(session, 1)).toBe('local');
   });
+
+  it('ignores a timeout in the final steer guard before provider dispatch', async () => {
+    const { session, steer } = setup();
+    const guard = vi.fn().mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('guard did not acknowledge within 100ms'));
+    session.steer.mockImplementationOnce(async (_message, opts) => {
+      await opts?.beforeProviderStart?.();
+      return undefined;
+    });
+    await expect(steer('session-1', 'phone', { fromMobileClient: true, beforeProviderStart: guard })).rejects.toThrow('guard');
+    expect(guard).toHaveBeenCalledTimes(2);
+    await steer('session-1', 'local', stampLocalRendererInput(undefined));
+    expect(steeredAt(session, 1)).toBe('local');
+  });
+
   it('uses the answering device for guarded question steers and commits only delivered transitions', async () => {
     const { session, deps } = setup();
     const prepare = vi.fn(deps.prepareUserMessageForAgent);

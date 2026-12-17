@@ -80,7 +80,7 @@ import { isCredentialModeSwitchBusyError } from '../maker-host/codex-credential-
 import { ProviderGroupUsageLimitError } from '../provider-group/failurePolicy.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
 import type { SharedReconnectSendEvidence } from '../remote-agent/controller/proxyHandle.js';
-import { RemoteAgentRemoteError } from '../remote-agent/controller/runClient.js';
+import { isUnconfirmedRemoteInput, RemoteAgentRemoteError } from '../remote-agent/controller/runClient.js';
 import { routinePermissionSnapshot } from '../maker-host/routinePermission.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import {
@@ -111,7 +111,7 @@ import {
   turnUiLanguageFromSendOpts,
 } from './uiLanguageErrorNote.js';
 import { prependPrivateChatContext, type PrivateChatContext } from './privateChatContext.js';
-import type { RepeatableWireNotes, WireNotePlan } from './wireNoteMemory.js';
+import type { RepeatableWireNotes, WireNoteMemory } from './wireNoteMemory.js';
 import {
   excludeDirectoryGrantConflicts,
   directoryGrantsForRuntime,
@@ -533,7 +533,7 @@ export interface MakerSendTransactionDeps {
     sessionId: string,
     notes: RepeatableWireNotes,
     opts: { force: boolean; confirmedLocal?: boolean },
-  ): Promise<WireNotePlan & Disposable>;
+  ): ReturnType<WireNoteMemory['reserve']>;
   log: MakerSendTransactionLog;
   workdirDiagnostics?: WorkdirDiagnosticLogger;
 }
@@ -2724,8 +2724,15 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           }),
         ) };
       } catch (error) {
-        wireNotePlan?.[Symbol.dispose]();
-        const unconfirmed = sendEvidence?.failure?.kind === 'unconfirmed' ? sendEvidence.failure.error : undefined;
+        const failure = sendEvidence?.failure;
+        const uncertain = failure ? failure.kind === 'unconfirmed' : providerDispatchStarted &&
+          (error instanceof TurnDispatchUnconfirmedError || isUnconfirmedRemoteInput(error));
+        if (uncertain) {
+          wireNotePlan?.markDeviceUncertain();
+        } else {
+          wireNotePlan?.[Symbol.dispose]();
+        }
+        const unconfirmed = failure?.kind === 'unconfirmed' ? failure.error : undefined;
         const err = liveQuotaNativeId && unconfirmed && !(unconfirmed instanceof TurnDispatchUnconfirmedError)
           ? new TurnDispatchUnconfirmedError('The remote computer may have received this message.', { cause: unconfirmed })
           : unconfirmed ?? error;

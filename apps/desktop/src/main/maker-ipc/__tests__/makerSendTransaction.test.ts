@@ -7165,11 +7165,12 @@ describe('message source notes', () => {
   const persistedMeta = (deps: MakerSendTransactionDeps) =>
     vi.mocked(deps.createDbMessage).mock.calls[0]?.[1].agentMeta as Record<string, unknown>;
 
-  it('keeps the live quota unconfirmed error and releases the device note for the next send', async () => {
+  async function unconfirmedPhoneSend() {
     const { session, deps, transaction } = setup('claude-code');
     const nativeId = 'live-claude';
     Object.assign(session, { agentDeviceId: 'share:fixture', sdkSessionId: nativeId });
-    deps.planRepeatableWireNotes = createWireNoteMemory().reserve;
+    const memory = createWireNoteMemory();
+    deps.planRepeatableWireNotes = memory.reserve;
     const cause = new Error('transport closed after write');
     const signal = new AbortController().signal;
     const recovery: CapturedSharedReconnectRecovery = {
@@ -7188,12 +7189,53 @@ describe('message source notes', () => {
       reconnectRecovery: { signal, isCurrent: () => true, liveQuota: { nativeId, session, recovery } } });
     await expect(failed).rejects.toBeInstanceOf(TurnDispatchUnconfirmedError);
     await expect(failed).rejects.toHaveProperty('cause', cause);
+    expect(sentText(session)).toContain(phoneNote);
+    expect(memory.plan(session.id, { 'client-environment': phoneNote }).notes['client-environment']).toBe(phoneNote);
+    return { session, transaction };
+  }
+
+  it('keeps the live quota unconfirmed error and releases the device note for the next send', async () => {
+    const { session, transaction } = await unconfirmedPhoneSend();
     const sendPhone = (message: string) => transaction.sendToAgentAccepted(session.id, message, undefined, { sourceDevice: phone });
     await expect(sendPhone('second')).resolves.toMatchObject({ accepted: true });
     expect(vi.mocked(session.send).mock.lastCall?.[0]).toBe(`${phoneNote}\n\nsecond`);
     await sendPhone('third');
     expect(vi.mocked(session.send).mock.lastCall?.[0]).toBe('third');
   });
+
+  it('reasserts local once after an unconfirmed live quota phone send in the same runtime', async () => {
+    const { session, transaction } = await unconfirmedPhoneSend();
+    const local = stampLocalRendererInput(undefined);
+    await transaction.sendToAgentAccepted(session.id, 'internal', undefined, {});
+    expect(vi.mocked(session.send).mock.lastCall?.[0]).toBe('internal');
+    await transaction.sendToAgentAccepted(session.id, 'back', undefined, local);
+    expect(vi.mocked(session.send).mock.lastCall?.[0]).toContain('切回本机');
+    await transaction.sendToAgentAccepted(session.id, 'next', undefined, local);
+    expect(vi.mocked(session.send).mock.lastCall?.[0]).toBe('next');
+  });
+
+  it.each(['before-dispatch', 'unconfirmed', 'rejected'] as const)(
+    'only reasserts local for a dispatched unconfirmed provider send (%s)', async phase => {
+      const { session, deps, transaction } = setup();
+      deps.planRepeatableWireNotes = createWireNoteMemory().reserve;
+      const failure = new TurnDispatchUnconfirmedError('no provider acknowledgement');
+      vi.mocked(session.send).mockImplementationOnce(async (_message, opts) => {
+        if (phase !== 'before-dispatch') opts?.onDispatching?.();
+        if (phase === 'rejected') return { accepted: false, reason: 'provider-rejected-before-dispatch' };
+        throw failure;
+      });
+      const failed = transaction.sendToAgentAccepted(session.id, 'first', undefined, { sourceDevice: phone });
+      if (phase === 'rejected') await expect(failed).resolves.toMatchObject({ accepted: false });
+      else await expect(failed).rejects.toBe(failure);
+      const local = stampLocalRendererInput(undefined);
+      await transaction.sendToAgentAccepted(session.id, 'back', undefined, local);
+      const back = vi.mocked(session.send).mock.lastCall?.[0];
+      if (phase === 'unconfirmed') expect(back).toContain('切回本机');
+      else expect(back).toBe('back');
+      await transaction.sendToAgentAccepted(session.id, 'next', undefined, local);
+      expect(vi.mocked(session.send).mock.lastCall?.[0]).toBe('next');
+    },
+  );
 
   it('states the remote phone (with the mobile output preference) and persists the stamped device', async () => {
     const { session, deps, transaction } = setup();
