@@ -294,14 +294,15 @@ export async function runModelGroupBeforeSend(
       : undefined;
     const restoredAccountId = exactPrior !== undefined ? exactPrior : slotPrior;
     const baselineAccountId = (binding ? modelGroupCandidateAccountId(binding.pickedKey) : undefined)
-      ?? savedScheduledBaseline?.accountId ?? restoredAccountId ?? undefined;
+      ?? savedScheduledBaseline?.accountId ?? restoredAccountId;
     const baselineMatchesRow = !!savedScheduledBaseline
       && asModelGroupAgentKind(row.agentKind) === asModelGroupAgentKind(makerToDbEngineKind(savedScheduledBaseline.agentKind))
       && (row.providerId ?? '') === (savedScheduledBaseline.providerId ?? '')
       && (row.model ?? '') === savedScheduledBaseline.model
       && (row.agentDeviceId ?? null) === (savedScheduledBaseline.agentDeviceId === undefined
         ? (row.agentDeviceId ?? null) : savedScheduledBaseline.agentDeviceId)
-      && (baselineAccountId === undefined || (liveAccountId ?? null) === baselineAccountId)
+      && (!!savedScheduledBaseline.agentDeviceId || baselineAccountId === undefined
+        || (liveAccountId ?? null) === baselineAccountId)
       && (row.effort || null) === (savedScheduledBaseline.effort ?? null)
       && (row.fastMode ?? false) === (savedScheduledBaseline.fastMode ?? false)
       && (savedScheduledBaseline.permissionMode === undefined

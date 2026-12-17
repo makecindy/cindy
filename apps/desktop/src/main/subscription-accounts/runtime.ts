@@ -83,7 +83,6 @@ import {
   readBoundSubscriptionAccountIds,
   updatePool as updateStoredPool,
   writeAccountBindings,
-  replaceTaskAccountBinding,
 } from './store.js';
 import { legacyCodexAccountCanRun, subscriptionRouteAllowsModel } from './legacyAccountAccess.js';
 import { apiKeyEngineModel } from './apiKeyModel.js';
@@ -144,9 +143,10 @@ import {
   shouldRefreshAdaptiveQuota,
 } from '../usage/adaptiveQuotaRefresh.js';
 import { subscriptionUsageView, SUBSCRIPTION_USAGE_TTL_MS } from './usageView.js';
+import { resetTaskSubscriptionBinding } from './taskAccount.js';
 import {
   apiKeyMemberForConnection, apiKeyPoolAllowsAutoSwitch, apiKeyPoolMember, apiKeyPoolMembers, poolSessionAccountNumber,
-  clearLegacyApiKeyPoolBinding, legacyApiKeyPoolBinding, poolDispatchOrder, restoreStandaloneApiKeyMember, saveApiKeyPoolMembers,
+  legacyApiKeyPoolBinding, poolDispatchOrder, restoreStandaloneApiKeyMember, saveApiKeyPoolMembers,
 } from './apiKeyMembers.js';
 import { hasOpenAiGroupApiModel, isLocalOpenAiGroupAccountUsable, isOpenAiGroupAccountUnavailable, openAiGroupAccountResult } from '../provider-group/localOpenAiAccounts.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
@@ -1993,23 +1993,9 @@ export async function resetRoutedTaskSubscriptionAccount(
     throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
   }
   const assertCurrent = () => assertOwner(state);
-  const restoreTask = await replaceTaskAccountBinding(sessionId, target && ref && readPool(ref.kind) ? {
+  return resetTaskSubscriptionBinding(sessionId, target && ref && readPool(ref.kind) ? {
     providerId: ref.kind, accountId: target, ...(ref.providerId !== ref.kind ? { via: ref.providerId } : {}),
-  } : undefined, assertCurrent);
-  try {
-    const restoreLegacy = await clearLegacyApiKeyPoolBinding(sessionId, assertCurrent);
-    if (!restoreLegacy) return restoreTask;
-    return async () => {
-      try {
-        await restoreTask();
-      } finally {
-        await restoreLegacy();
-      }
-    };
-  } catch (error) {
-    await restoreTask().catch(() => log.warn('subscription task binding rollback failed', { sessionId }));
-    throw error;
-  }
+  } : undefined, assertCurrent, () => log.warn('subscription task binding rollback failed', { sessionId }));
 }
 
 export function subscriptionProviderAccountKeys(providerId: string): string[] | undefined {

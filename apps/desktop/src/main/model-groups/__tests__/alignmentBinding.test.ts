@@ -477,6 +477,65 @@ describe('persisted alignment', () => {
     expect(readModelGroupSessionBinding('session')?.pickedKey).toBe(pickedKey);
   });
 
+  it('preserves a pending alignment when the restoration ledger explicitly records an unpinned account', async () => {
+    prepare();
+    const rawBaseline = JSON.stringify({
+      scopeId: 'schedule', agentKind: 'codex', providerId: from.providerId, model: from.model,
+      agentDeviceId: null, effort: null, fastMode: false,
+      priorTaskAccounts: { [from.providerId]: null },
+    });
+    const evaluateTurnRouting = vi.fn();
+    const result = await runModelGroupBeforeSend({
+      readSession: async () => ({
+        ...row, contextTokens: 0, contextWindow: 128_000,
+        scheduledModelBaseline: rawBaseline, permissionMode: 'default',
+      }),
+      readTaskAccount: () => 'acct-c',
+      evaluateTurnRouting,
+      applySameEngineRoute: vi.fn(async () => ({ effectiveProviderId: to.providerId })),
+      performCrossSwitch: vi.fn(async () => ({ switched: false })),
+      commitRoutePick: vi.fn(),
+      retargetScheduledBaseline: vi.fn(async () => true),
+      retireScheduledBaseline: vi.fn(async () => true),
+    }, 'session', { scheduled: true });
+    expect(result).toEqual({ switched: false });
+    expect(evaluateTurnRouting).not.toHaveBeenCalled();
+    expect(readModelGroupSessionBinding('session')?.alignment).toEqual(alignment);
+    expect(readModelGroupSessionBinding('session')?.pickedKey).toBe(fromKey);
+  });
+
+  it('matches a remote scheduled baseline that retains a local restoration account', async () => {
+    const remoteTarget = { ...to, agentDeviceId: 'peer-mac' };
+    const remoteTargetKey = modelGroupCandidateKey(remoteTarget);
+    const pending = { id: 'f'.repeat(64), routeId: selection.id, targetKey: remoteTargetKey };
+    expect(bindModelGroupSession('session', selection, fromKey, now - 10)).toBe(true);
+    const bound = readModelGroupSessionBinding('session')!;
+    expect(setModelGroupAlignment([{ sessionId: 'session', from: bound, alignment: pending }])).toBe(true);
+    const rawBaseline = JSON.stringify({
+      scopeId: 'schedule', agentKind: 'codex', providerId: from.providerId, model: from.model,
+      agentDeviceId: 'peer-mac', effort: null, fastMode: false,
+      priorTaskAccounts: { [from.providerId]: 'acct-local' },
+    });
+    const evaluateTurnRouting = vi.fn(async () => alignmentDecision(remoteTarget));
+    const retireScheduledBaseline = vi.fn(async () => true);
+    const result = await runModelGroupBeforeSend({
+      readSession: async () => ({
+        ...row, agentDeviceId: 'peer-mac', contextTokens: 0, contextWindow: 128_000,
+        scheduledModelBaseline: rawBaseline, permissionMode: 'default',
+      }),
+      evaluateTurnRouting,
+      applySameEngineRoute: vi.fn(async () => ({ effectiveProviderId: to.providerId })),
+      performCrossSwitch: vi.fn(async () => ({ switched: true })),
+      commitRoutePick: vi.fn(),
+      retireScheduledBaseline,
+    }, 'session', { scheduled: true });
+    expect(evaluateTurnRouting).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({ switched: true, decision: { cause: 'alignment' } });
+    expect(retireScheduledBaseline).toHaveBeenCalledWith('session', rawBaseline, expect.objectContaining({
+      providerId: to.providerId, model: to.model, agentDeviceId: 'peer-mac',
+    }));
+  });
+
   it('completes an account-only alignment when the scheduled override already matches its target', async () => {
     const accountA = { ...from, accountId: 'acct-a' };
     const accountB = { ...from, accountId: 'acct-b' };

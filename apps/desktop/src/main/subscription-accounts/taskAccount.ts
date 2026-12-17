@@ -1,8 +1,8 @@
 import { needsAccountRecovery, type TaskAccountBindingOptions } from '../model-groups/taskAccountRestore.js';
 import type { SubscriptionProvider } from '../../shared/subscriptionAccounts.js';
-import { deleteAccountBindings, readAccountBinding, readPool, writeAccountBindings } from './store.js';
+import { deleteAccountBindings, readAccountBinding, readPool, replaceTaskAccountBinding, writeAccountBindings } from './store.js';
 import { accountProviderId, pinnedOwnAccount, providerAccounts, resolveSubscriptionPoolProvider } from './placement.js';
-import { apiKeyPoolMembers, legacyApiKeyPoolBinding } from './apiKeyMembers.js';
+import { apiKeyPoolMembers, clearLegacyApiKeyPoolBinding, legacyApiKeyPoolBinding } from './apiKeyMembers.js';
 
 export function readSessionBoundSubscriptionAccount(
   sessionId: string,
@@ -89,4 +89,27 @@ export async function clearSessionSubscriptionAccount(
   if (!readAccountBinding(`task:${sessionId}`, ref.kind)) return false;
   await deleteAccountBindings([`task:${sessionId}`], ref.kind);
   return true;
+}
+
+export async function resetTaskSubscriptionBinding(
+  sessionId: string,
+  target: { providerId: SubscriptionProvider; accountId: string; via?: string } | undefined,
+  assertCurrent: () => void,
+  onRollbackError?: () => void,
+): Promise<() => Promise<void>> {
+  const restoreTask = await replaceTaskAccountBinding(sessionId, target, assertCurrent);
+  try {
+    const restoreLegacy = await clearLegacyApiKeyPoolBinding(sessionId, assertCurrent);
+    if (!restoreLegacy) return restoreTask;
+    return async () => {
+      try {
+        await restoreTask();
+      } finally {
+        await restoreLegacy();
+      }
+    };
+  } catch (error) {
+    await restoreTask().catch(onRollbackError ?? (() => {}));
+    throw error;
+  }
 }

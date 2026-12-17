@@ -149,8 +149,12 @@ import {
 } from '../../../desktop/src/main/maker-ipc/runtimeSetModel.js';
 import { modelGroupCandidateKey } from '../../../desktop/src/shared/modelGroups.js';
 import { readSessionBoundPluginEngineAccount } from '../../../desktop/src/main/plugin-engine-accounts/runtime.js';
-import { bindSessionSubscriptionAccount, clearSessionSubscriptionAccount, readSessionBoundSubscriptionAccount } from '../../../desktop/src/main/subscription-accounts/taskAccount.js';
-import { replaceTaskAccountBinding } from '../../../desktop/src/main/subscription-accounts/store.js';
+import {
+  bindSessionSubscriptionAccount,
+  clearSessionSubscriptionAccount,
+  readSessionBoundSubscriptionAccount,
+  resetTaskSubscriptionBinding,
+} from '../../../desktop/src/main/subscription-accounts/taskAccount.js';
 import { resolveSubscriptionPoolProvider } from '../../../desktop/src/main/subscription-accounts/placement.js';
 import { parseScheduledModelBaseline } from '../../../desktop/src/shared/scheduledModelBaseline.js';
 import { workerModelGroupRouteAxes } from '../../../desktop/src/main/maker-ipc/sessionRuntimeHarnessSelection.js';
@@ -1283,7 +1287,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
                 changes: moves,
                 ...(moves ? { prepare: async () => {
                   const ref = resolveSubscriptionPoolProvider(providerId);
-                  return replaceTaskAccountBinding(sid, accountId && ref ? {
+                  return resetTaskSubscriptionBinding(sid, accountId && ref ? {
                     providerId: ref.kind,
                     accountId,
                     ...(ref.providerId !== ref.kind ? { via: ref.providerId } : {}),
