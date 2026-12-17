@@ -21966,6 +21966,8 @@
       "cleanBatch": "Bersihkan batch ini",
       "retryScanLater": "Pemindaian belum berjalan. Coba lagi nanti.",
       "measurementProgress": "Diukur dalam batch ini {{measured}}/{{total}}",
+      "measuring": "Sedang mengukur",
+      "measuringTip": "Mengukur ruang penyimpanan worktree saat ini",
       "notCounted": "Belum diukur",
       "notMeasured": "Belum diestimasi",
       "lastMeasured": "Estimasi terakhir {{time}}",

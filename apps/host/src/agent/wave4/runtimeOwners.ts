@@ -201,6 +201,7 @@ export interface BatchOnePorts {
   realm(): string;
   account?: AccountInputs;
   cloud?: Omit<NonNullable<CloudSshRuntimePorts['cloud']>, 'lifetime'>;
+  sshAccess?: import('./sshAccessCore.js').CaptureLocalSshAccess;
   ssh?(request: Request): CloudSshRuntimePorts['ssh'];
   plugin?: Parameters<typeof createPluginCredentialRuntime>[0]['runtime'];
   icons?: Pick<IconRuntimePorts, 'guardedFetch' | 'partition'>;
@@ -590,6 +591,8 @@ function batchOne(input: BatchOnePorts & Pick<NativeSources, 'iconBinding'>, por
       return reuse()(req, id, payload);
     };
     if (area === 'cloudSsh') {
+      if (name === 'ssh-access:request')
+        return input.sshAccess?.(req, grant, { admission, holdGeneration: ports.profileHoldGeneration }) ?? null;
       const setting = cloudSettingsSessionChannels.find(key => key === name);
       if (setting && input.cloud) return value => cloud().handlers[setting](args(value), req);
       const action = sshCommands.find(key => key === name);
