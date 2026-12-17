@@ -2765,8 +2765,6 @@ describe('Provider history handshake lifetime', () => {
 
       await act(async () => {
         if (event === 'presence') {
-          // A real availability change (offline, then back online) invalidates the old handshake.
-          // The very first online roster entry is covered separately and keeps it.
           for (const online of [false, true]) {
             client.presenceChanged({ deviceId: 'host', deviceName: 'Host', platform: 'win32',
               appVersion: 'test', online, remoteControlEnabled: true, busy: false, lastSeenAt: 0 });
