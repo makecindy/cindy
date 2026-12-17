@@ -313,7 +313,12 @@ export function createDefaultPlatformAdapter(
     ...(platform === 'win32' && WINDOWS_STANDBY_PRIVACY_SCREEN_ENABLED
       ? { privacy: new WindowsSessionPrivacy(() => nativeInput.getBinaryPath()) }
       : {}),
-    ...(clipboardBinary ? { clipboard: createWindowsClipboard(clipboardBinary, events => nativeInput.inject(events)) } : {}),
+    ...(clipboardBinary ? {
+      clipboard: createWindowsClipboard(
+        clipboardBinary, events => nativeInput.inject(events), undefined, undefined, undefined,
+        options.logsDir ? createWindowsDiagnosticLog(options.logsDir, 'clipboard') : undefined,
+      ),
+    } : {}),
     canCapture: async () => {
       if (platform === 'darwin') {
         const binary = resolveMacCapture();

@@ -1,6 +1,12 @@
+import { EventEmitter } from 'node:events';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { PassThrough } from 'node:stream';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { CLIPBOARD_CHUNK_CHARS, CLIPBOARD_MAX_CHARS, type DesktopInput } from '@cindy/device-link';
-import { createWindowsClipboard } from '../platform/windowsClipboard.js';
+import { createWindowsClipboard, exchange } from '../platform/windowsClipboard.js';
+import { createWindowsDiagnosticLog } from '../platform/windowsDiagnostics.js';
 import { RemoteDesktopService } from '../remoteDesktopService.js';
 
 const services: RemoteDesktopService[] = [];
@@ -211,5 +217,105 @@ describe('Windows standby clipboard', () => {
     ).rejects.toThrow('DESKTOP_LEASE_EXPIRED');
     expect(h.transfer).toHaveBeenCalledOnce();
     expect(h.input).not.toHaveBeenCalled();
+  });
+
+  it('reports the failed native stage without content and leaves cancellation silent', async () => {
+    const child = () => Object.assign(new EventEmitter(), {
+      stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill: vi.fn(),
+    });
+    const request = { textOnly: false, selection: false, content: { text: 'private-text' } };
+    const spawnError = Object.assign(new Error('private-path'), { code: 'ENOENT' });
+    const cases: [(value: ReturnType<typeof child>, abort: AbortController) => void, string[][]][] = [
+      [(value) => value.emit('error', spawnError), [['launch', 'NOT_FOUND']]],
+      [(value) => value.stdin.emit('error', new Error('private-pipe')), [['transfer', 'STDIO_FAILED']]],
+      [(value) => value.stdout.emit('data', 'old\n'), [['reply', 'INVALID_REPLY']]],
+      [(value) => value.emit('close', 9), [['transfer', 'UNEXPECTED_EXIT']]],
+      [(_value, abort) => abort.abort(), []],
+    ];
+    for (const [act, expected] of cases) {
+      const value = child();
+      const abort = new AbortController();
+      const report = vi.fn();
+      const pending = exchange('fixture', request, () => true, abort.signal, report, () => value as never);
+      const rejected = expect(pending).rejects.toThrow(expected.length ? 'DESKTOP_CLIPBOARD_UNAVAILABLE' : 'DESKTOP_LEASE_EXPIRED');
+      act(value, abort);
+      value.emit('close', 1);
+      await rejected;
+      expect(report.mock.calls).toEqual(expected);
+    }
+  });
+
+  it('reports a synchronous launch failure without exposing the raw error', async () => {
+    const report = vi.fn();
+    await expect(exchange('fixture', { textOnly: true, selection: false }, () => true,
+      new AbortController().signal, report, () => { throw new Error('private-path'); }),
+    ).rejects.toThrow(/^DESKTOP_CLIPBOARD_UNAVAILABLE$/);
+    expect(report.mock.calls).toEqual([['launch', 'START_FAILED']]);
+  });
+
+  it('reports a native transfer timeout', async () => {
+    vi.useFakeTimers();
+    try {
+      const value = Object.assign(new EventEmitter(), {
+        stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(), kill: vi.fn(),
+      });
+      const report = vi.fn();
+      const rejected = expect(exchange('fixture', { textOnly: true, selection: false }, () => true,
+        new AbortController().signal, report, () => value as never)).rejects.toThrow('DESKTOP_CLIPBOARD_UNAVAILABLE');
+      await vi.advanceTimersByTimeAsync(12_000);
+      await rejected;
+      expect(report.mock.calls).toEqual([['transfer', 'TIMEOUT']]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('writes one controlled log line per minute for repeated synchronization failures', async () => {
+    const logs = await fs.mkdtemp(path.join(os.tmpdir(), 'clipboard-log-'));
+    const log = createWindowsDiagnosticLog(logs, 'clipboard');
+    const writes: unknown[] = [];
+    let time = 0;
+    let stopping = false;
+    const counter = {
+      read: vi.fn(async () => {
+        if (stopping) clipboard.ports.stopClipboardVersion();
+        throw new Error('DESKTOP_CLIPBOARD_UNAVAILABLE');
+      }),
+      stop: vi.fn(),
+    };
+    const clipboard = createWindowsClipboard('fixture', async () => true,
+      async () => '{"error":"private-text"}', counter, async () => true,
+      (...failure) => { writes.push(log(...failure)); }, () => time);
+    const copy = () => clipboard.ports.clipboardContent('copy', undefined, () => true, { sync: true });
+    try {
+      for (time of [0, 59_999, 60_000]) {
+        await expect(copy()).rejects.toThrow('DESKTOP_CLIPBOARD_UNAVAILABLE');
+        await expect(clipboard.ports.clipboardVersion()).rejects.toThrow('DESKTOP_CLIPBOARD_UNAVAILABLE');
+      }
+      stopping = true;
+      time = 200_000;
+      await expect(clipboard.ports.clipboardVersion()).rejects.toThrow('DESKTOP_CLIPBOARD_UNAVAILABLE');
+      await Promise.all(writes);
+      const text = await fs.readFile(path.join(logs, 'clipboard.log'), 'utf8');
+      const reply = { level: 'warn', operation: 'clipboard', stage: 'reply', code: 'INVALID_REPLY' };
+      const version = { level: 'warn', operation: 'clipboard', stage: 'version', code: 'NATIVE_FAILURE' };
+      expect(text.trim().split('\n').map((line) => JSON.parse(line))).toEqual([reply, version, reply, version]);
+    } finally {
+      await fs.rm(logs, { recursive: true, force: true });
+    }
+  });
+
+  it.each([
+    [Object.assign(new Error('x'), { killed: true }), 'TIMEOUT'],
+    [Object.assign(new Error('x'), { code: 3 }), 'UNEXPECTED_EXIT'],
+    [Object.assign(new Error('x'), { code: 'EACCES' }), 'ACCESS_DENIED'],
+    [undefined, 'INVALID_REPLY'],
+  ])('reports why the helper self-check is unavailable: %#', async (error, code) => {
+    const report = vi.fn();
+    const clipboard = createWindowsClipboard('fixture', async () => true, undefined, undefined,
+      async () => { if (error) throw error; return false; }, report);
+    expect(await clipboard.supported()).toBe(false);
+    expect(await clipboard.supported()).toBe(false);
+    expect(report.mock.calls).toEqual([['probe', code]]);
   });
 });
