@@ -8,6 +8,7 @@ sources:
   - "apps/desktop/src/main/remote-desktop-viewer/windows.ts"
   - "apps/remote-daemon/src/service/windowsStandby.ts"
   - "apps/remote-daemon/src/service/windowsMediaRuntime.ts"
+  - "apps/remote-daemon/src/service/windowsNodeRuntime.ts"
   - "apps/desktop/src/renderer/components/settings/RemoteControlSection.tsx"
   - "apps/desktop/src/renderer/components/settings/MyDevicesPanel.tsx"
   - "apps/desktop/src/renderer/components/settings/ComputerUseSection.tsx"
@@ -47,7 +48,7 @@ Windows 上，如果你停止了远程桌面待命服务，并禁用或删除了
 
 ## Windows 更新后询问网络权限
 
-Windows 防火墙按程序的完整路径匹配规则。远程桌面待命服务现在从固定位置运行媒体程序 `cindy-remote-media.exe`，后续更新会沿用这个位置。首次使用或从旧版迁移时，Windows 仍可能询问一次。请按当前网络的安全要求选择。Cindy 不会自动修改防火墙规则。
+Windows 防火墙按程序的完整路径匹配规则。远程桌面待命服务现在从固定位置运行受管 Node 运行时 `daemon-node.exe` 和媒体程序 `cindy-remote-media.exe`，后续更新会沿用这些位置。首次使用或从旧版迁移时，Windows 仍可能询问一次（已有安装会在下一次待命服务重启后切到固定的 Node 路径）。请按当前网络的安全要求选择。Cindy 不会自动修改防火墙规则。
 
 ## 连接 Windows 时提示隐私屏未开启
 

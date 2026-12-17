@@ -3,6 +3,7 @@ import path from 'node:path';
 import { existsSync } from 'node:fs';
 import { isPathInsideDirectory, versionDirectoryFor } from '../paths.js';
 import { VersionedDaemonStore } from '../upgrade/versionedStore.js';
+import { prepareWindowsNodeRuntime } from './windowsNodeRuntime.js';
 
 const MAX_START_ATTEMPTS = 2;
 export const APPLY_UPGRADE_EXIT_CODE = 75;
@@ -42,8 +43,24 @@ export async function superviseDaemon(options: {
       if (!version) throw new Error('REMOTE_DAEMON_NO_ACTIVE_VERSION');
       if (stopping) break;
       const versionDir = versionDirectoryFor(store.paths, version);
-      const runtime = path.join(versionDir, 'native', process.platform === 'win32' ? 'node.exe' : 'node');
-      const node = existsSync(runtime) ? runtime : process.execPath;
+      let node: string;
+      if (process.platform === 'win32' && !appBundleExecutable) {
+        try {
+          node = (await prepareWindowsNodeRuntime(store, version)) ?? process.execPath;
+        } catch (error) {
+          if (stopping) break;
+          process.stderr.write(
+            '[cindy-remote-daemon] startup failed: ' + (error instanceof Error ? error.message : String(error)) + '\n',
+          );
+          const after = await store.readUpgradeRecord();
+          if (after.pendingCommitVersion === version) continue;
+          throw error;
+        }
+        if (stopping) break;
+      } else {
+        const runtime = path.join(versionDir, 'native', process.platform === 'win32' ? 'node.exe' : 'node');
+        node = existsSync(runtime) ? runtime : process.execPath;
+      }
       const executable = appBundleExecutable
         ? path.join(versionDir, path.relative(store.paths.currentLink, appBundleExecutable))
         : node;

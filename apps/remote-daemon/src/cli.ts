@@ -17,6 +17,7 @@ import {
 } from './service/serviceManager.js';
 import { APPLY_UPGRADE_EXIT_CODE, superviseDaemon } from './service/supervisor.js';
 import { prepareWindowsMediaRuntime } from './service/windowsMediaRuntime.js';
+import { syncWindowsDaemonSupervisor } from './service/windowsNodeRuntime.js';
 import { computeDirectorySha256, VersionedDaemonStore } from './upgrade/versionedStore.js';
 
 function parseArgValue(args: string[], flag: string): string | undefined {
@@ -118,6 +119,13 @@ export async function runCli(argv: string[]): Promise<number> {
       await daemon.close().catch(() => {});
       throw error;
     });
+    if (managed && process.platform === 'win32') {
+      await syncWindowsDaemonSupervisor(store, version, entry).catch((error) => {
+        process.stderr.write(
+          `[cindy-remote-daemon] supervisor sync skipped: ${error instanceof Error ? error.message : String(error)}\n`,
+        );
+      });
+    }
     if (grant) {
       let last = JSON.stringify(initialSettings);
       let missingSince = 0;
