@@ -7,7 +7,6 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { pathToFileURL } from 'node:url';
-import type { BrowserWindow, IpcMainInvokeEvent, WebContents } from 'electron';
 import {
   HOST_INSTANCE_HEADER,
   HOST_IPC_CALLER_DOCUMENT_HEADER,
@@ -242,10 +241,14 @@ async function setupProductionLoopback(
 
   const packagedRendererFile = path.resolve(root, 'app/index.html');
   const appUrl = pathToFileURL(packagedRendererFile).href;
-  const appWindows = new Map<WebContents, BrowserWindow>();
-  const trustedAppWindows = new Set<BrowserWindow>();
-  const secondaryWindows = new Set<BrowserWindow>();
-  let mainWindow: BrowserWindow | null = null;
+  type WindowRoleSource = Parameters<typeof createHostWindowRoles>[0];
+  type AppBrowserWindow = NonNullable<ReturnType<WindowRoleSource['main']>>;
+  type AppWebContents = Parameters<WindowRoleSource['fromSender']>[0];
+  type TrafficInvokeEvent = Parameters<ReturnType<typeof createDesktopHostTrafficBridge>['sample']>[0];
+  const appWindows = new Map<AppWebContents, AppBrowserWindow>();
+  const trustedAppWindows = new Set<AppBrowserWindow>();
+  const secondaryWindows = new Set<AppBrowserWindow>();
+  let mainWindow: AppBrowserWindow | null = null;
   const roles = createHostWindowRoles({
     main: () => mainWindow,
     secondary: win => secondaryWindows.has(win),
@@ -287,12 +290,12 @@ async function setupProductionLoopback(
     applyAuthState() {},
   });
 
-  const ipcHandlers = new Map<string, (event: IpcMainInvokeEvent, ...args: unknown[]) => unknown>();
+  const ipcHandlers = new Map<string, (event: TrafficInvokeEvent, ...args: unknown[]) => unknown>();
   let trackCaptureDoc:
-    | ((event: IpcMainInvokeEvent, input: CaptureTrafficWindowInput) => { id: string; signal: AbortSignal })
+    | ((event: TrafficInvokeEvent, input: CaptureTrafficWindowInput) => { id: string; signal: AbortSignal })
     | undefined;
   let trackAnyDoc:
-    | ((sender: IpcMainInvokeEvent['sender']) => { id: string; signal: AbortSignal })
+    | ((sender: TrafficInvokeEvent['sender']) => { id: string; signal: AbortSignal })
     | undefined;
   registerHostIpcProxies({
     entries: routeEntries,
@@ -317,8 +320,8 @@ async function setupProductionLoopback(
     const sender = Object.assign(new EventEmitter(), {
       mainFrame: frame,
       isDestroyed: () => destroyed,
-    }) as unknown as WebContents;
-    const win = { webContents: sender, isDestroyed: () => destroyed } as unknown as BrowserWindow;
+    }) as unknown as AppWebContents;
+    const win = { webContents: sender, isDestroyed: () => destroyed } as unknown as AppBrowserWindow;
     trustedAppWindows.add(win);
     appWindows.set(sender, win);
     if (kind === 'main') {
@@ -327,7 +330,7 @@ async function setupProductionLoopback(
     } else {
       secondaryWindows.add(win);
     }
-    const event = { sender, senderFrame: frame } as unknown as IpcMainInvokeEvent;
+    const event = { sender, senderFrame: frame } as unknown as TrafficInvokeEvent;
     const destroy = () => {
       if (destroyed) return;
       destroyed = true;
@@ -351,19 +354,19 @@ async function setupProductionLoopback(
     let destroyed = false;
     let retiring = false;
     const captureUrl = `cindy-desktop-capture://capture/index.html?mode=${mode}`;
-    const frame = { url: captureUrl, parent: null, detached: false, send() {}, isDestroyed: () => destroyed } as unknown as IpcMainInvokeEvent['senderFrame'];
+    const frame = { url: captureUrl, parent: null, detached: false, send() {}, isDestroyed: () => destroyed } as unknown as TrafficInvokeEvent['senderFrame'];
     const sender = Object.assign(new EventEmitter(), {
       mainFrame: frame,
       isDestroyed: () => destroyed,
-    }) as unknown as WebContents;
-    const event = { sender, senderFrame: frame } as unknown as IpcMainInvokeEvent;
+    }) as unknown as AppWebContents;
+    const event = { sender, senderFrame: frame } as unknown as TrafficInvokeEvent;
     const port = {
-      assertSender(candidate: IpcMainInvokeEvent) {
+      assertSender(candidate: TrafficInvokeEvent) {
         if (destroyed || retiring || candidate.sender !== sender || candidate.senderFrame !== frame) {
           throw new Error('[PERMISSION_DENIED] Invalid desktop capture process');
         }
       },
-      retiringSender(candidate: IpcMainInvokeEvent) {
+      retiringSender(candidate: TrafficInvokeEvent) {
         return retiring && !destroyed && candidate.sender === sender && candidate.senderFrame === frame;
       },
     };

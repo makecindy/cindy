@@ -3,7 +3,6 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
-import type { IpcMainInvokeEvent, WebContents } from 'electron';
 import { getActiveDataOwnerPushStamp } from '../../../../desktop/src/main/appSessionState.js';
 import { ownerScopedPath } from '../../../../desktop/src/main/dataOwnerPath.js';
 import { runDeviceLinkInvokeContext } from '../../../../desktop/src/main/device-link/invoke-context.js';
@@ -39,6 +38,9 @@ interface ReporterRecord {
   retiring: boolean;
   alive: boolean;
 }
+
+type CaptureInvokeEvent = Parameters<typeof bindCaptureReports>[0];
+type CaptureSender = CaptureInvokeEvent['sender'];
 
 async function setup(context: TestContext) {
   const t = lifoCleanup(context);
@@ -262,8 +264,8 @@ test('all three traffic channels settle into owner-scoped traffic-v1 and integra
   assert.deepEqual(await store.read(), [[tick, 210, 320, 305, 515]]);
 
   const frame = {};
-  const fakeContents = { isDestroyed: () => false, mainFrame: frame } as unknown as WebContents;
-  const fakeEvent = { sender: fakeContents, senderFrame: frame } as unknown as IpcMainInvokeEvent;
+  const fakeContents = { isDestroyed: () => false, mainFrame: frame } as unknown as CaptureSender;
+  const fakeEvent = { sender: fakeContents, senderFrame: frame } as unknown as CaptureInvokeEvent;
   directRec.retiring = true;
   await f.core.report(directWin.makeRequest(), directWin.grant, 'direct-link:host:traffic', {
     source: captureReporterKey(directRec),
@@ -710,8 +712,8 @@ test('retiring drains cross-hour pending backlog and empty final via m10CaptureR
   let dropFirst = true;
 
   const frame = {};
-  const fakeContents = { isDestroyed: () => false, mainFrame: frame } as unknown as WebContents;
-  const fakeEvent = { sender: fakeContents, senderFrame: frame } as unknown as IpcMainInvokeEvent;
+  const fakeContents = { isDestroyed: () => false, mainFrame: frame } as unknown as CaptureSender;
+  const fakeEvent = { sender: fakeContents, senderFrame: frame } as unknown as CaptureInvokeEvent;
   const seenFrames: Array<{ final?: boolean; sequence?: number; sent?: number; received?: number }> = [];
 
   const port = {
@@ -779,8 +781,8 @@ test('retiring drains cross-hour pending backlog and empty final via m10CaptureR
 
   let emptyRetiring = false;
   const frame2 = {};
-  const fakeContents2 = { isDestroyed: () => false, mainFrame: frame2 } as unknown as WebContents;
-  const fakeEvent2 = { sender: fakeContents2, senderFrame: frame2 } as unknown as IpcMainInvokeEvent;
+  const fakeContents2 = { isDestroyed: () => false, mainFrame: frame2 } as unknown as CaptureSender;
+  const fakeEvent2 = { sender: fakeContents2, senderFrame: frame2 } as unknown as CaptureInvokeEvent;
   const emptySent: CaptureReportFrame[] = [];
   const port2 = {
     identity: Object.freeze({
