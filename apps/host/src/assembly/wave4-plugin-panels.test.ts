@@ -45,8 +45,10 @@ import { createHostGhostManager } from '../plugins-installed.js';
 import { createHostGhostsIpcService } from '../plugins/ghosts-ipc-service.js';
 import { createHostPluginRuntime } from '../plugins/runtime.js';
 import { hostRuntimeLayout } from '../runtime-layout.mjs';
+import { resolveHostRegion } from '../profile-path.mjs';
 import { createHostServer } from '../server.mjs';
 import { createSnapshotProcess } from '../snapshot-process.mjs';
+import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { createHostAssemblyContext } from './context.js';
 import { wave4PluginLifecycle } from './wave4-plugin-lifecycle.js';
 import { hostAssemblySources } from './wiring/index.js';
@@ -73,16 +75,26 @@ const MP4_HEADER = Buffer.from([
 ]);
 
 async function fixture(context: TestContext) {
+  const t = lifoCleanup(context);
+  const trace = Reflect.get(globalThis, Symbol.for('cindy.testSlowFs')) as { first: number[] } | undefined;
+  trace?.first.splice(0);
   const rawRoot = await mkdtemp(path.join(os.tmpdir(), 'wave4-plugin-panels-'));
   const root = fs.realpathSync.native(rawRoot);
-  context.after(() => rm(root, { recursive: true, force: true }));
-  const profile = path.join(root, 'profile');
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const priorAppData = process.env.CINDY_HOST_APP_DATA_DIR;
+  process.env.CINDY_HOST_APP_DATA_DIR = root;
+  t.after(() => {
+    if (priorAppData === undefined) delete process.env.CINDY_HOST_APP_DATA_DIR;
+    else process.env.CINDY_HOST_APP_DATA_DIR = priorAppData;
+  });
+  const profile = path.join(root, 'CindyHost', resolveHostRegion());
   const importSource = path.join(root, 'retired');
   await mkdir(profile, { recursive: true });
   await mkdir(importSource, { recursive: true });
+  const layout = hostRuntimeLayout();
   const state = { held: false, generation: 1, leaseCurrent: true };
   let afterCall: (() => void | Promise<void>) | undefined;
-  const occupancy = await admitHostProfile(profile, root, {
+  const occupancy = await admitHostProfile(profile, layout.drizzleDir, {
     target: profile,
     importSource,
     assertCurrent: () => assert.ok(state.leaseCurrent),
@@ -98,10 +110,9 @@ async function fixture(context: TestContext) {
     },
   }, () => state.held);
   assert.ok(occupancy.admission);
-  context.after(occupancy.release);
+  t.after(occupancy.release);
   configureAppDataDir(root);
   configureHostOwner({ userDataDir: profile, ownerId: 'fixture' });
-  const layout = hostRuntimeLayout();
   configureSqliteVecExtPath(layout.sqliteVecPath);
   const db = await openOwnerDatabase({
     userDataDir: profile,
@@ -112,12 +123,12 @@ async function fixture(context: TestContext) {
   });
   const client = createDbClientForHandle(db);
   setCurrentDbClient(client, 'fixture');
-  context.after(() => { clearCurrentDbClient(client); db.db.close(); });
+  t.after(() => { clearCurrentDbClient(client); db.db.close(); });
   await mkdir(ownerScopedUserDataPath(), { recursive: true });
   const readOwner = getActiveDataOwnerPushStamp;
   const owner = readOwner();
   const original = createHostConfirmations({ current: () => state.leaseCurrent });
-  context.after(original.close);
+  t.after(original.close);
   const authority = {
     readOwnerStamp: readOwner,
     isOwnerBoundaryPending: isAppSessionBoundaryPending,
@@ -138,7 +149,7 @@ async function fixture(context: TestContext) {
   const confirmations = owners.bindConfirmations(original);
   configureGhostSnapshotProcess(createSnapshotProcess);
   const manager = createHostGhostManager({ userDataDir: profile, ownerId: 'fixture', trustedSeedRoots: [] });
-  context.after(() => manager.disposeNotificationIndex());
+  t.after(() => manager.disposeNotificationIndex());
 
   async function install(id: string, options: { namespace?: string | null; version?: string; extraManifest?: Record<string, unknown> } = {}) {
     const version = options.version ?? '1.0.0';
@@ -182,7 +193,7 @@ async function fixture(context: TestContext) {
     modelRouteSources: () => ({ localViews: async () => [], localAgents: () => [] }),
     appContext: () => ({ ok: true, context: { region: 'global', locale: 'en' } }),
   });
-  context.after(() => runtime.close());
+  t.after(() => runtime.close());
 
   const services = {
     plugins: runtime,
@@ -213,7 +224,7 @@ async function fixture(context: TestContext) {
     im: { official: () => null },
     batch: batchOneSources(services as never, source as never),
   });
-  context.after(owners.retire);
+  t.after(owners.retire);
 
   const assembly = createHostAssemblyContext(hostAssemblySources(services as never));
   const bound = wave4PluginLifecycle.bind(assembly);
@@ -267,7 +278,7 @@ async function fixture(context: TestContext) {
     },
   });
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
-  context.after(() => {
+  t.after(() => {
     server.closeAllConnections();
     return new Promise<void>(resolve => server.close(() => resolve()));
   });
@@ -309,7 +320,7 @@ async function fixture(context: TestContext) {
       onEvent() {},
       onState(s) { if (s.status === 'connected') ready.resolve(); },
     });
-    context.after(() => stream.stop());
+    t.after(() => stream.stop());
     await ready.promise;
     const opened = await postRaw(lifetime, { operation: 'open', born: Date.now() });
     assert.equal(opened.status, 200);
