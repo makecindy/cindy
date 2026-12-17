@@ -90,6 +90,61 @@ describe('power-event awake clock', () => {
   });
 });
 
+describe('remote wake confirmation', () => {
+  it('waits through short resume segments and releases after 20 stable seconds without unlock', () => {
+    const h = harness();
+    const wake = vi.fn();
+    h.tracker.subscribeRemoteWake(wake);
+    h.emit('lock-screen');
+    h.emit('suspend');
+    h.jump(12 * 60_000);
+    h.emit('resume');
+    h.setIdle(0);
+    h.advance(10_000);
+    expect(h.tracker.isRemoteWakeHeld()).toBe(true);
+    expect(h.tracker.isHeld()).toBe(false);
+    h.emit('suspend');
+    h.jump(400_000);
+    h.emit('resume');
+    h.advance(SLEEP_WAKE_STABLE_MS - 1_000);
+    expect(wake).not.toHaveBeenCalled();
+    h.advance(1_000);
+    expect(wake).toHaveBeenCalledOnce();
+    expect(h.tracker.isRemoteWakeHeld()).toBe(false);
+    expect(h.tracker.isSchedulerHeld()).toBe(true);
+  });
+
+  it('rejects a single HID input without resume and accepts sustained unlocked input', () => {
+    const h = harness();
+    h.emit('suspend');
+    h.jump(150_000);
+    h.setIdle(0);
+    h.advance(3_000);
+    h.setIdle(2);
+    h.advance(1_000);
+    expect(h.tracker.isRemoteWakeHeld()).toBe(true);
+    h.setIdle(0);
+    h.advance(SLEEP_INPUT_CONFIRMATION_MS + 1_000);
+    expect(h.tracker.isRemoteWakeHeld()).toBe(false);
+  });
+
+  it('releases after the clock fallback if resume and unlock are both lost', () => {
+    const h = harness();
+    h.emit('suspend');
+    h.jump(150_000);
+    h.advance(SLEEP_CLOCK_FALLBACK_MS);
+    expect(h.tracker.isRemoteWakeHeld()).toBe(false);
+  });
+
+  it.each([{ platform: 'darwin', mode: 'off' }, { platform: 'linux', mode: 'enforce' }] as const)(
+    'does not hold on $platform with $mode', ({ platform, mode }) => {
+      const h = harness(platform, mode);
+      h.emit('suspend');
+      expect(h.tracker.isRemoteWakeHeld()).toBe(false);
+    },
+  );
+});
+
 describe('sleep-aware shadow state', () => {
   it('wakes on screen unlock after a system resume, never on screen lock alone', () => {
     const h = harness();

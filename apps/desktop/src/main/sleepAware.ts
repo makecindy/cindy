@@ -110,6 +110,8 @@ export function createSleepAware(deps: SleepAwareDeps) {
   let stopSampling: (() => void) | undefined;
   let schedulerWait: SchedulerWakeWait | undefined;
   let schedulerWake: SchedulerWake | undefined;
+  let remoteWakeHeld = false;
+  const remoteWakeListeners = new Set<() => void>();
 
   const log = (message: string, fields: SleepLogFields) => {
     try { deps.log(message, fields); } catch {}
@@ -137,10 +139,19 @@ export function createSleepAware(deps: SleepAwareDeps) {
     };
   }
 
+  function confirmRemoteWake() {
+    if (!remoteWakeHeld) return;
+    remoteWakeHeld = false;
+    for (const listener of [...remoteWakeListeners]) {
+      try { listener(); } catch {}
+    }
+  }
+
   function confirmSchedulerWake(at: number, reason: SchedulerWake['reason']) {
     if (!schedulerWait) return;
     schedulerWake = { at, reason, suspendedAt: schedulerWait.suspendedAt };
     schedulerWait = undefined;
+    confirmRemoteWake();
     stopSamplingIfIdle();
   }
 
@@ -163,6 +174,8 @@ export function createSleepAware(deps: SleepAwareDeps) {
       confirmSchedulerWake(now, 'user-input');
     } else if (now - wait.stableSince >= (wait.resumed ? SLEEP_SCHEDULER_RESUME_FALLBACK_MS : SLEEP_CLOCK_FALLBACK_MS)) {
       confirmSchedulerWake(now, wait.resumed ? 'resume-fallback' : 'clock-fallback');
+    } else if (wait.resumed && now - wait.stableSince >= SLEEP_WAKE_STABLE_MS) {
+      confirmRemoteWake();
     }
   }
 
@@ -255,6 +268,7 @@ export function createSleepAware(deps: SleepAwareDeps) {
         log('false wake reverted', { reason: confirmedWake?.reason ?? 'clock-fallback', durationMs: Math.abs(gap) });
         observedSleepGap = true;
         if (schedulerWake) resetSchedulerWait(now, true, schedulerWake.suspendedAt);
+        if (schedulerWait) remoteWakeHeld = true;
         transition('asleep', 'false-wake-reverted');
       } else if (now >= observeWakeUntil) {
         observeWakeUntil = undefined;
@@ -288,6 +302,7 @@ export function createSleepAware(deps: SleepAwareDeps) {
       powerSuspendedAt ??= monotonicNow();
       const at = deps.now();
       lastSuspendAt = at;
+      remoteWakeHeld = true;
       resetSchedulerWait(at, false, schedulerWait?.suspendedAt ?? at);
       observedSleepGap = false;
       recentInputSince = undefined;
@@ -331,6 +346,11 @@ export function createSleepAware(deps: SleepAwareDeps) {
     getWakeAt: () => confirmedWake?.at,
     getSchedulerWake: () => schedulerWake,
     isSchedulerHeld: () => schedulerWait !== undefined,
+    isRemoteWakeHeld: () => remoteWakeHeld,
+    subscribeRemoteWake(listener: () => void): () => void {
+      remoteWakeListeners.add(listener);
+      return () => { remoteWakeListeners.delete(listener); };
+    },
     didSystemSuspendSince(sinceMs: number): boolean | undefined {
       if (mode === 'off') return undefined;
       return (
@@ -363,6 +383,8 @@ export function createSleepAware(deps: SleepAwareDeps) {
       stopSampling?.();
       stopSampling = undefined;
       listeners.clear();
+      remoteWakeListeners.clear();
+      remoteWakeHeld = false;
       schedulerWait = undefined;
       schedulerWake = undefined;
       lastSuspendAt = undefined;
@@ -417,6 +439,11 @@ export const DESKTOP_SLEEP_WORK_GATE: SleepWorkGate = {
 export function holdSleepDecision(decision: SleepDecision, fields?: SleepLogFields): boolean {
   return activeSleepAware?.hold(decision, fields) ?? false;
 }
+
+export const REMOTE_AGENT_WAKE_GATE: SleepWorkGate = {
+  isHeld: () => activeSleepAware?.isRemoteWakeHeld() ?? false,
+  subscribeAwake: listener => activeSleepAware?.subscribeRemoteWake(listener) ?? (() => {}),
+};
 
 export function createSleepTimeoutGate(
   source: 'codex-reconnect-watchdog' | 'remote-agent-stream' | 'scheduler-pre-run-hook',
