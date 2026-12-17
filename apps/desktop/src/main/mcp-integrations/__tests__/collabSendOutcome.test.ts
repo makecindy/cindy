@@ -119,9 +119,22 @@ vi.mock('../../maker-ipc/rewind.js', () => ({ commitTaskRewind: vi.fn() }));
 vi.mock('../../im/index.js', () => ({
   feishuIm: mockState.personalFeishu,
   wechatIm: mockState.wechat,
+  getWechatSettingsApi: () => null,
 }));
 
 vi.mock('../../im/shared/botImConnectionRuntime', () => ({
+  SECRET_KEYS_BY_CHANNEL: {},
+  buildBotImConnectionListPayload: () => ({ connections: [] }),
+  removeBotImConnection: vi.fn(),
+  listBotImConnectionGroups: vi.fn(),
+  setBotImConnectionGroupMode: vi.fn(),
+  listBotImDiscordChannels: vi.fn(),
+  setBotImDiscordChannelAccess: vi.fn(),
+  listBotImConnectionLanesForSettings: vi.fn(),
+  resetBotImConnectionLaneForSettings: vi.fn(),
+  findBotImConnectionByIdentity: vi.fn(),
+  assertBotImConnectionAddable: vi.fn(),
+  addBotImConnection: vi.fn(),
   getBotIMessageDirectTarget: (botId: string, route: string) => botId === 'brief-bot' && route === 'dm-route'
     ? { im: { sendDirectDelivery: mockState.directSend }, connection: '123456abcdef', origin: 'http://127.0.0.1:1', chat: 'recipient' } : null,
   getBotFeishuTransport: (botId: string) => {

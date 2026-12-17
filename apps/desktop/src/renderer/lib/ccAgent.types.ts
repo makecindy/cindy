@@ -298,6 +298,7 @@ export interface Session {
   autoContinuePending?: boolean;
   taskMove?: SessionTaskMove | null;
   lastTurnEndedAt?: number | null;
+  lastTurnInboxPolicy?: 'silent' | 'notify' | null;
   worktreePath?: string | null;
   usedProjectContext?: boolean;
   extraDirs: string[];

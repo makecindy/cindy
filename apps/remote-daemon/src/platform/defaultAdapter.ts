@@ -37,6 +37,7 @@ import {
 import { createWindowsDiagnosticLog } from './windowsDiagnostics.js';
 import { WindowsHostMute } from './windowsMute.js';
 import { createWindowsMuteLog } from './windowsMuteDiagnostics.js';
+import { WindowsSessionPrivacy } from './windowsPrivacy.js';
 import { NativeInputBridge, type NativeInputDisplayBounds } from './nativeInputBridge.js';
 import {
   buildWindowsVideoSource,
@@ -181,6 +182,8 @@ export function buildMacOsH264CaptureArgs(
   return args;
 }
 
+const WINDOWS_STANDBY_PRIVACY_SCREEN_ENABLED = false;
+
 export interface DefaultPlatformAdapterOptions {
   platform?: NodeJS.Platform;
   env?: NodeJS.ProcessEnv;
@@ -304,6 +307,9 @@ export function createDefaultPlatformAdapter(
             options.logsDir ? createWindowsMuteLog(options.logsDir) : undefined,
           ),
         }
+      : {}),
+    ...(platform === 'win32' && WINDOWS_STANDBY_PRIVACY_SCREEN_ENABLED
+      ? { privacy: new WindowsSessionPrivacy(() => nativeInput.getBinaryPath()) }
       : {}),
     canCapture: async () => {
       if (platform === 'darwin') {

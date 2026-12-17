@@ -43,6 +43,18 @@ export * from './computer/index.js';
 
 
 export { type TeammateVoiceRequest, type TeammateGroupRequest, type TeammateGroupBinding, teammateProfilePatch, groupRequest as teammateGroupRequest, TEAMMATE_CONTROL_GUIDANCE, BOT_CONTROL_GUIDANCE, type BotControlState, type TeammateCapabilityKind } from './xdt-helper/bot_capabilities.js';
+export {
+  isTeammateManagementWriteAction,
+  TEAMMATE_MANAGEMENT_TOOL_NAMES,
+  type TeammateManagementCallbacks,
+  type TeammateManagementCaller,
+  type TeammateControlOperation,
+  type TeammateProfileOperation,
+  type TeammateCapabilityOperation,
+  type TeammateMemoryOperation,
+  type TeammateVoiceOperation,
+  type TeammateChannelOperation,
+} from './xdt-helper/teammate_management.js';
 export { TEAMMATE_CORE_TOPICS } from './xdt-helper/teammate_skills.js';
 
 export type { AppModelsRequest } from './xdt-helper/app_models.js';

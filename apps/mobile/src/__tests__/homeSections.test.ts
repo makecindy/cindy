@@ -854,3 +854,25 @@ it('groups IM tasks into an im folder row when groupIm is enabled', () => {
     ['project', ['desktop-1', 'wecom-project']],
   ]);
 });
+
+it('keeps silently completed tasks out of Pending after the offline sweep drops their live activity', () => {
+  const at = '2026-12-17T01:00:00.000Z';
+  const row = (id: string, lastTurnInboxPolicy?: 'silent' | 'notify' | null, liveActivity?: object) => ({
+    ...listItem(id, at),
+    session: { id, status: 'active', lastActivityAt: at, ...(lastTurnInboxPolicy !== undefined ? { lastTurnInboxPolicy } : {}) },
+    ...(liveActivity ? { liveActivity } : {}),
+  }) as unknown as RemoteSessionListItem;
+  const home = presentation({
+    chats: [
+      row('silent-offline', 'silent'),
+      row('silent-then-notify', 'silent', { phase: 'completed', attention: true, turnInboxPolicy: 'notify' }),
+      row('ordinary', null),
+      row('older-host', undefined),
+    ],
+  });
+  const idle = { runningSessionIds: new Set<string>(), waitingSessionIds: new Set<string>(), unreadSessionIds: new Set<string>() };
+  const ids = buildInboxHomeSections(home, new Set(), idle, Date.parse('2026-12-17T02:00:00.000Z'))
+    .find(section => section.key === 'inbox-inbox')!.data
+    .flatMap(item => item.kind === 'session' ? [item.item.session.id] : []);
+  expect(ids.sort()).toEqual(['older-host', 'ordinary', 'silent-then-notify']);
+});
