@@ -121,6 +121,7 @@ import {
 import type { MakerSessionCreateOpts } from './sessionRequest.js';
 import { getImMaker } from '../im/shared/runtimePorts.js';
 import { createFeishuGroupTurnPermissionPolicy } from '../im/feishu/permissionPolicy.js';
+import { createPeerInboxTurnPermissionPolicy, observePeerInboxReply } from '../peer-inbox/peerInboxTurn.js';
 import { createSharedTaskGuestMemoryTurnPolicy } from '../im/shared/channelToolPolicy.js';
 import { withBlockedSharedGuestMemory } from '../maker-host/sharedGuestMemoryGuard.js';
 import { withSharedGuestTurn } from '../maker-host/sharedGuestTurnRegistry.js';
@@ -204,6 +205,7 @@ type MakerSendOptions = {
   [LOCAL_ACP_STARTUP_RETRY_GENERATION]?: number;
   readonly [QUEUED_MESSAGE_PROJECTION]?: QueuedMessageProjection;
   feishuGuestScope?: AgentInputQueuedMessage['feishuGuestScope'];
+  peerInbox?: AgentInputQueuedMessage['peerInbox'];
   channelGuestInput?: AgentInputQueuedMessage['channelGuestInput'];
   [FEISHU_CARD_REPLY]?: AgentInputQueuedMessage['feishuCardReply'];
   directSessionRecovery?: AgentInputQueuedMessage['directSessionRecovery'];
@@ -230,6 +232,7 @@ type MakerSendOptions = {
   readonly [AUTO_REVIEW_DELEGATED_CONTINUATION]?: true;
   readonly [AUTO_REVIEW_INTERRUPTED_CONTINUATION]?: true;
   retryUserClientId?: string;
+  userInitiatedRecovery?: boolean;
   cleanSafetyRebuild?: true | { retryClientId?: string; refusedTurnClientId?: string };
   toolsDisabled?: boolean;
   readonly [AUTO_REVIEW_SOURCE_CONTENT]?: UserMessage['content'];
@@ -504,6 +507,7 @@ export interface MakerSendTransactionDeps {
     sessionId: string,
     retry?: { userClientId: string; onHandoff(full: string, forRetry: string): void },
     freshInputClientId?: string,
+    userInitiatedRecovery?: boolean,
   ): Promise<boolean | void>;
   prepareExternalInput?(sessionId: string): Promise<void>;
   restoreArchivedSessionForSend?(sessionId: string): Promise<void>;
@@ -1061,6 +1065,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       }
       await deps.reconcileCreateOptsWithDb?.(sessionId, createOpts);
       if (reason === 'workdir') await deps.preflightBotRuntimeResources(createOpts);
+      else createOpts = deps.buildCreateOptsWithStderr(createOpts);
       if (
         fromDeviceLinkClient &&
         createOpts.agentKind === 'codex' &&
@@ -1167,7 +1172,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       Object.entries(sess.hostStartupPreferences ?? {})
         .filter(([key]) => createOpts[key as keyof typeof createOpts] === undefined),
     );
-    const co = deps.buildCreateOptsWithStderr({ ...createOpts, ...startupPreferences, id: sessionId });
+    const co: CreateOpts = { ...createOpts, ...startupPreferences, id: sessionId };
     const shouldHydrateOrcaMcp = await deps.synthesizeOrcaVendorOptionsFromDb(sessionId, co);
     if (!shouldHydrateOrcaMcp) return null;
     if (sess.isTurnRunning()) {
@@ -1358,9 +1363,10 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       const lazy = await lazyCreateSession(sessionId, createOpts);
       return lazy.kind === 'session';
     },
-    async hydrateActiveOrcaSession(sessionId, createOpts) {
+    async hydrateActiveOrcaSession(sessionId, queuedOpts) {
       const sess = deps.getSession(sessionId);
       if (!sess) return false;
+      const createOpts = queuedOpts.orcaRole === 'lead' ? { ...queuedOpts, agentKind: sess.agentKind } : queuedOpts;
       const hydrated = await hydrateActiveOrcaSessionIfNeeded(sess, createOpts, false);
       if (sess.agentKind === 'acp' && hydrated?.kind === 'failure') {
         const outcome = hydrated.result.outcome;
@@ -1472,8 +1478,8 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           ),
         );
       }
-      const sharedTaskGuestTurn = Boolean(requestedSendOpts.persistUserMessage?.sharedTaskAuthor);
-      const isSharedTask = sharedTaskGuestTurn || isSessionSharedTaskActive(sessionId);
+      const isSharedTask = Boolean(requestedSendOpts.peerInbox || requestedSendOpts.persistUserMessage?.sharedTaskAuthor)
+        || isSessionSharedTaskActive(sessionId);
       if (isSharedTask) {
         await noteSharedChannelSession(sessionId);
       }
@@ -1491,7 +1497,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         await deps.prepareUnhealthySession?.(sessionId, retrySource ? {
           userClientId: retrySource,
           onHandoff: (full, forRetry) => { retryHandoff = { full, forRetry }; },
-        } : undefined, freshInputClientId);
+        } : undefined, freshInputClientId, requestedSendOpts.userInitiatedRecovery === true && !isAutoResume);
       } catch (error) {
         if (!(error instanceof SharedMemoryScrubBlockedError)) throw error;
         return toCompatibleMakerSendResult(createHostSendFailure('SEND_FAILED', error.message));
@@ -2086,7 +2092,9 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       let persistUserMessage = readPersistUserMessageOption(so);
       const startCardReply = so[FEISHU_CARD_REPLY] && persistUserMessage && typeof persistUserMessage.content === 'string'
         ? await (await import('../hook-control/taskCards.js')).prepareFeishuCardReply(sessionId, persistUserMessage.clientId, persistUserMessage.content, so[FEISHU_CARD_REPLY])
-        : undefined;
+        : so.peerInbox
+          ? observePeerInboxReply(sessionId, so.peerInbox.messageId, so.peerInbox.claimClientId ?? persistUserMessage?.clientId)
+          : undefined;
       const additionalPersistRows = (requestedSendOpts[QUEUED_TURN_BATCH] ?? [])
         .flatMap(row => {
           const parsed = readPersistUserMessageOption({ persistUserMessage: row });
@@ -2142,6 +2150,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           && forwardedReceipt.interrupted === true);
       const interruptedTurnContinuation = !so.origin
         && !so.feishuGuestScope
+        && !so.peerInbox
         && !so.channelGuestInput
         && !persistUserMessage?.sourcePlugin
         && !persistUserMessage?.sharedTaskAuthor
@@ -2176,6 +2185,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           !persistUserMessage?.sharedTaskAuthor &&
           !persistUserMessage?.sourcePlugin &&
           !so.feishuGuestScope &&
+          !so.peerInbox &&
           !so.channelGuestInput &&
           !mainOwnedSendContext?.autoReviewReferences
         ) {
@@ -2347,6 +2357,11 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             }
           : assertAppCurrent;
         const withInputPolicy = (dispatch: Parameters<typeof withImTurnPermissions>[1]) => {
+          if (so.peerInbox) {
+            const imSession = getImMaker().getSession(sessionId);
+            if (!imSession || imSession !== sess) throw new Error('PEER_INBOX_SESSION_UNAVAILABLE');
+            return withImTurnPermissions({ session: imSession, policy: createPeerInboxTurnPermissionPolicy(so.peerInbox.messageId) }, dispatch);
+          }
           if (so.feishuGuestScope) {
             const imSession = getImMaker().getSession(sessionId);
             if (!imSession || imSession !== sess) throw new Error('CARD_SESSION_UNAVAILABLE');
@@ -2523,6 +2538,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                         ...(persistUserMessage.botTaskCoordination ? { botTaskCoordinationInput: persistUserMessage.botTaskCoordination } : {}),
                         ...(persistUserMessage.sharedTaskAuthor ? { sharedTaskAuthor: persistUserMessage.sharedTaskAuthor } : {}),
                         ...(so.feishuGuestScope && !additionalPersistRows.includes(row) ? { feishuGuestScope: so.feishuGuestScope } : {}),
+                        ...(so.peerInbox && !additionalPersistRows.includes(row) ? { peerInbox: so.peerInbox } : {}),
                         ...(so.channelGuestInput && !additionalPersistRows.includes(row) ? { channelGuestInput: true } : {}),
                         ...(persistUserMessage.silentInput ? { silentInput: true } : {}),
                         ...(allowsEnvironmentNotes && persistUserMessage.voiceDictation === true

@@ -1,3 +1,4 @@
+import { canReuseSyntax } from './remarkMessageSnapshot';
 import { Button } from '@/components/ui/button';
 import { toast } from '@/lib/toast';
 import { isRealAutomationOrigin } from '@/lib/messageAutomationOrigin';
@@ -72,6 +73,7 @@ import {
 export { groupWorkRuns } from './messageWorkGroups';
 export type { RenderItem, WorkChildItem } from './messageWorkGroups';
 import {
+  DEFAULT_TURN_TOP_PADDING_PX,
   computePinnedScrollTop,
   shouldAnchorTurnToQuestion,
   shouldResetTurnTopOverride,
@@ -247,6 +249,7 @@ export function shouldUseFocusedElementAsViewportAnchor({
 }
 const CHIP_JUMP_SAFETY_MS = 3000;
 const CARD_EXPAND_PIN_SUPPRESS_MS = 300;
+const SCROLL_ACTIVITY_IDLE_MS = 120;
 export const RENDER_WINDOW_INITIAL_ITEMS = 80;
 export const RENDER_WINDOW_FIRST_PAINT_ITEMS = 15;
 const RENDER_WINDOW_GROWTH_ITEMS = 80;
@@ -357,6 +360,7 @@ import {
 } from './ImageGalleryContext';
 import { replyGalleryImages, type ReplyGalleryOptions, type ReplyImageCache } from './replyGalleryImages';
 import { GhostFulfillmentContext, type GhostCallSummary } from './GhostSummonCard';
+import { PrLinkAddScope } from './PrLinkAddScope';
 import { ChatSessionFileProvider, useChatSessionFileValue } from './ChatSessionFileContext';
 import { FilePreviewLightboxProvider } from './FilePreviewLightboxHost';
 import { MemoryEntryInspectorProvider } from '@/components/memory/MemoryEntryInspectorDialog';
@@ -366,9 +370,8 @@ import { isGhostCallToolName, isGhostStartupToolCallName, isTurnEndGhostCardHtml
 import { ChatVideoView } from './ChatVideoView';
 import { ChatAudioCard } from './ChatAudioCard';
 import { ChatSoundEffectCard } from './ChatSoundEffectCard';
-import { PrevMessageJumpChip, firstNonEmptyLine } from './PrevMessageJumpChip';
+import { PrevMessageJumpChipHost } from './PrevMessageJumpChip';
 import { useTopRightChipSlot } from './TopRightChipStack';
-import { usePrevUserMessageInView } from './usePrevUserMessageInView';
 import { JumpToBottomChip } from './JumpToBottomChip';
 import { SCROLL_DIRECTION_DEAD_ZONE_PX, useJumpToBottomVisibility } from './useJumpToBottomVisibility';
 import { MessageNavRail } from './MessageNavRail';
@@ -479,6 +482,8 @@ interface MessageStreamProps {
   hasMoreMessages?: boolean;
   historyWindowHasIsland?: boolean;
   bottomPadding?: number;
+  wallpaperViewport?: boolean;
+  prioritizeViewport?: boolean;
   bottomCenterClearanceOffset?: number;
   contentWidth?: CSSProperties['maxWidth'];
   getContentWidth?: () => number;
@@ -3036,6 +3041,8 @@ export function MessageStream({
   hasMoreMessages: fullHasMoreMessages,
   historyWindowHasIsland = false,
   bottomPadding,
+  wallpaperViewport,
+  prioritizeViewport,
   bottomCenterClearanceOffset,
   contentWidth,
   getContentWidth,
@@ -3784,7 +3791,7 @@ export function MessageStream({
   const turnTopAnchoredKeyRef = useRef<string | null>(null);
   const turnTopAnchoredTargetKeyRef = useRef<string | null>(null);
   const [isTurnTopAnchored, setIsTurnTopAnchored] = useState(false);
-  if (hasTerminalError && latestTurnReplyKey) {
+  if (latestTurnReplyKey && (hasTerminalError || latestTurnReplyKey === initialSavedScrollRef.current?.bottomReplyKey)) {
     explicitBottomOverrideKeyRef.current = latestTurnReplyKey;
   } else if (shouldResetTurnTopOverride(latestTurnReplyKeyRef.current, latestTurnReplyKey)) {
     explicitBottomOverrideKeyRef.current = null;
@@ -4643,12 +4650,17 @@ export function MessageStream({
       const visible = visibleRenderItemsRef.current;
       if (includeHeights && !savedIsNearBottom && items) {
         const byKey: Record<string, number> = {};
+        const elements = new Map<string, Element>();
+        for (const child of Array.from(items.children)) {
+          const key = child.getAttribute('data-render-item-key');
+          if (key && !elements.has(key)) elements.set(key, child);
+        }
         for (
           let index = Math.max(0, visible.length - RENDER_WINDOW_INITIAL_ITEMS);
           index < visible.length;
           index++
         ) {
-          const element = findRenderItemElement(items, visible[index].key);
+          const element = elements.get(visible[index].key);
           if (!element) continue;
           const style = getComputedStyle(element);
           byKey[visible[index].key] =
@@ -4680,6 +4692,8 @@ export function MessageStream({
         messageOffset: measured.messageOffset,
         itemHeights,
         isNearBottom: savedIsNearBottom,
+        ...(savedIsNearBottom && windowCoversEndRef.current && latestTurnReplyKeyRef.current
+          ? { bottomReplyKey: latestTurnReplyKeyRef.current } : {}),
         ...(readingTail ? { readingTail } : {}),
         windowFloorClientId,
         anchoredForwardCount:
@@ -4705,6 +4719,25 @@ export function MessageStream({
       stopAllMedia();
     };
   }, []);
+
+  useEffect(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    let timer: number | null = null;
+    const mark = () => {
+      el.setAttribute('data-message-scrolling', '');
+      if (timer !== null) window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        timer = null;
+        el.removeAttribute('data-message-scrolling');
+      }, SCROLL_ACTIVITY_IDLE_MS);
+    };
+    el.addEventListener('scroll', mark, { passive: true });
+    return () => {
+      el.removeEventListener('scroll', mark);
+      if (timer !== null) window.clearTimeout(timer);
+    };
+  }, [scrollRef]);
 
   useLayoutEffect(() => {
     return () => {
@@ -6141,7 +6174,10 @@ export function MessageStream({
     const currentScrollTop = el.scrollTop;
     const content = contentRef.current;
     if (content?.style.minHeight && performance.now() >= suppressHeightCompensationUntilRef.current) {
-      content.style.minHeight = `${Math.min(parseFloat(content.style.minHeight), currentScrollTop + el.clientHeight)}px`;
+      const clamped = Math.min(parseFloat(content.style.minHeight), currentScrollTop + el.clientHeight);
+      if (clamped !== parseFloat(content.style.minHeight)) {
+        content.style.minHeight = `${clamped}px`;
+      }
     }
     const distanceFromBottom = el.scrollHeight - currentScrollTop - el.clientHeight;
     const threshold = 100;
@@ -6211,11 +6247,17 @@ export function MessageStream({
       ) {
         bumpSendFollowCancelGeneration(sessionId);
       }
-      if (Math.abs(delta) > SCROLL_DIRECTION_DEAD_ZONE_PX && !effectiveNearBottom) {
-        if (typeof turnTopAnchoredKeyRef !== 'undefined') {
+      if (
+        Math.abs(delta) > SCROLL_DIRECTION_DEAD_ZONE_PX && !effectiveNearBottom &&
+        typeof turnTopAnchoredKeyRef !== 'undefined' && turnTopAnchoredKeyRef.current !== null
+      ) {
+        const target = findRenderItemElement(itemsRef.current, turnTopAnchoredTargetKeyRef.current ?? undefined);
+        const rect = target?.getBoundingClientRect();
+        if (
+          draggingScrollbar || !rect?.height ||
+          viewportAnchorCorrection(el.getBoundingClientRect().top, rect.top, -DEFAULT_TURN_TOP_PADDING_PX) !== 0
+        ) {
           turnTopAnchoredKeyRef.current = null;
-        }
-        if (typeof setIsTurnTopAnchored !== 'undefined') {
           setIsTurnTopAnchored(false);
         }
       }
@@ -6313,32 +6355,21 @@ export function MessageStream({
     [visibleMetadataItems],
   );
 
-  const { displayId: prevUserMsgId, suppressAfterClick } = usePrevUserMessageInView({
-    scrollRef,
-    userMessageIds,
-    resetKey: sessionId,
-  });
-
-  const handleJumpToPrevUserMsg = useCallback(() => {
+  const handlePrevUserMsgJump = useCallback((clientId: string) => {
     const root = scrollRef.current;
-    if (!root || !prevUserMsgId) return;
+    if (!root) return;
     const el = root.querySelector(
-      `[data-user-msg-id="${CSS.escape(prevUserMsgId)}"]`,
+      `[data-user-msg-id="${CSS.escape(clientId)}"]`,
     ) as HTMLElement | null;
     if (!el) return;
     cancelFocusJump({ consumeDeferredDelete: true });
-    suppressAfterClick();
     beginChipJump({
-      clientId: prevUserMsgId,
+      clientId,
       selector: 'user-message',
       topOffset: 0,
     });
     el.scrollIntoView({ behavior: 'smooth', block: 'start' });
-  }, [prevUserMsgId, suppressAfterClick, beginChipJump, cancelFocusJump]);
-
-  const prevPreview = prevUserMsgId ? firstNonEmptyLine(previewById.get(prevUserMsgId) ?? '') : '';
-
-  const prevUserMsgVisible = prevUserMsgId !== null;
+  }, [beginChipJump, cancelFocusJump]);
 
   const navRailEntries = useMemo(
     () => navigationProjection(visibleMessages, navRailEnabled),
@@ -6633,6 +6664,7 @@ export function MessageStream({
 
   return (
     <ChatSessionFileProvider value={sessionFileValue}>
+      <PrLinkAddScope sessionId={sessionId}>
       <FilePreviewLightboxProvider key={sessionId}>
       <MemoryEntryInspectorProvider key={`memory-inspector:${sessionId ?? ''}`}>
       <GhostFulfillmentContext.Provider value={ghostCallsByUserTurn}>
@@ -6644,6 +6676,8 @@ export function MessageStream({
             <div
               ref={scrollRef}
               data-scroll-container=""
+              data-wallpaper-scroll={wallpaperViewport ? '' : undefined}
+              style={wallpaperViewport ? { '--wallpaper-composer-height': `${resolvedBottomPadding}px` } as CSSProperties : undefined}
               onCopy={copyChatSelection}
               className="h-full w-full overflow-y-auto overflow-x-hidden [contain:size_layout_style] [scrollbar-gutter:stable_both-edges]"
               onScroll={handleScroll}
@@ -6669,6 +6703,7 @@ export function MessageStream({
                 <GeneratedImagesShownOutsideContext.Provider value>
                 <MessageViewport apiRef={messageViewportRef} options={{
                   entries: viewportEntries, scrollRef, itemsRef, followRef: isNearBottomRef,
+                  prioritizeViewport,
                   initialAnchor: restoringRef.current ? restoreSnapshotRef.current?.viewportTopKey : undefined,
                   initialHeights: restoringRef.current ? restoreSnapshotRef.current?.itemHeights?.byKey : undefined,
                   disabled: shareSelectionActive,
@@ -6940,6 +6975,7 @@ export function MessageStream({
                         canOpenPluginSettings={canOpenPluginSettings}
                         readOnly={readOnly}
                         onDiagnoseError={onDiagnoseError}
+                        ownerDeviceId={ownerDeviceId}
                         askUserFollowUpEntry={
                           msg.role === 'ask_user' && msg.askUserRequestId
                             ? askUserFollowUpIndex.get(msg.askUserRequestId) ?? null
@@ -7081,18 +7117,22 @@ export function MessageStream({
               />
             )}
 
-            {chipSlot &&
-              prevUserMsgVisible &&
-              !navRailCoversNav &&
-              createPortal(
-                <PrevMessageJumpChip preview={prevPreview} onClick={handleJumpToPrevUserMsg} />,
-                chipSlot,
-              )}
+            <PrevMessageJumpChipHost
+              scrollRef={scrollRef}
+              portalTarget={chipSlot}
+              userMessageIds={userMessageIds}
+              previewById={previewById}
+              resetKey={sessionId}
+              enabled={Boolean(chipSlot) && !navRailCoversNav}
+              onJump={handlePrevUserMsgJump}
+            />
+
           </div>
         </>
       </GhostFulfillmentContext.Provider>
       </MemoryEntryInspectorProvider>
       </FilePreviewLightboxProvider>
+      </PrLinkAddScope>
     </ChatSessionFileProvider>
   );
 }
@@ -7147,6 +7187,7 @@ const MessageItem = memo(function MessageItem({
   canOpenPluginSettings,
   readOnly = false,
   onDiagnoseError,
+  ownerDeviceId,
   askUserFollowUpEntry,
   askUserSourceTarget,
   reopenAskFollowUp = false,
@@ -7184,11 +7225,15 @@ const MessageItem = memo(function MessageItem({
   canOpenPluginSettings?: boolean;
   readOnly?: boolean;
   onDiagnoseError?: (error: ErrorDiagnosisSource) => void;
+  ownerDeviceId?: string | null;
   askUserFollowUpEntry?: AskUserFollowUpEntry | null;
   askUserSourceTarget?: AskQuestionContextTarget | null;
   reopenAskFollowUp?: boolean;
   onJumpToMessage?: (clientId: string) => void;
 }) {
+  const [messageSnapshot] = useState(() =>
+    message.role === 'assistant' && !message.isStreaming && canReuseSyntax(message.content) ? message : undefined,
+  );
   if (message.role === 'user' && message.systemCardType === 'input-handoff') {
     const record = readInputHandoffRecordData(message.systemCardData);
     return record ? <InputHandoffRecordRow record={record} at={message.createdAt} /> : null;
@@ -7305,6 +7350,7 @@ const MessageItem = memo(function MessageItem({
         <>
           <MessageSourceLabels sourceGroup={message.sourceGroup} align="start" />
           <AssistantMessage
+            messageSnapshot={messageSnapshot}
             pluginUi={pluginUi}
             workingDir={workingDir}
             localFileRefs={localFileRefs}
@@ -7356,6 +7402,7 @@ const MessageItem = memo(function MessageItem({
     case 'ask_user':
       return (
         <AskUserQuestionBubble
+          ownerDeviceId={ownerDeviceId}
           message={message}
           sessionId={sessionId}
           readOnly={readOnly}

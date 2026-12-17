@@ -21,6 +21,11 @@ const tidyStatus = { type: 'object', properties: {
   cadence, isCustomCadence: flag, running: flag, lastRunAt: nullableNumber, lastOutcome: maybeText,
   lastSummary: text, lastTouchedBots: strings, nextEligibleAt: nullableNumber,
 } } as const;
+const tidyRunResult = { type: 'object', properties: {
+  outcome: { ...text, enum: ['idle', 'updated', 'skipped', 'error'] },
+  summary: text,
+  touchedBots: strings,
+} } as const;
 
 const policy = { type: 'object', properties: {
   enabled: flag, idleDays: number, deleteMergedBranches: flag, customized: flag,
@@ -96,6 +101,7 @@ export const WAVE4_MAINTENANCE_IPC: readonly HostIpcEntry[] = [
   { ...write, channel: 'local-db:bots:workspace-migration:cancel', params: [buddyId], result: migrationStatus },
   { ...read, channel: 'local-db:bots:workspace-migration:status', params: [buddyId], result: migrationStatus },
   { ...read, channel: 'local-db:maintenance:last-result', params: [], result: lastResult },
+  { ...write, channel: 'maker:memory:tidy-run', timeoutMs: 780_000, params: [], result: tidyRunResult },
   { ...write, channel: 'maker:memory:tidy-set-cadence', params: [{ ...cadence, nullable: true }], result: tidyStatus },
   { ...read, channel: 'maker:memory:tidy-status', params: [], result: tidyStatus },
   { ...write, channel: 'maker:turn-change-set:apply', params: [id, id, action],

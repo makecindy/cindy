@@ -3,7 +3,7 @@ import {
   InvokeResultCache, InvokeScheduler, PROTOCOL_VERSION, RemoteListingReadCoalescer, RetiredInvokeTracker, SessionMessageReuse, StallDiagnostics, acceptedPushDeflateDictionaries,
   bypassInvokeScheduling, decodeModelSpeedPayload, decodePushTransfer, decodeSessionTagCatalog, encodeInvokeResultTransfer,
   encodeModelSpeedPayload, encodePushTransfer, isEncodedPushPayload, isHistoryViewDeltaMiss, pushDeflateCapabilities,
-  isFilePeerStreamRead, isFilePeerStreamTransfer, isPeerResetRetryableInvoke, isPeerResetRetryableReadChannel, isRemoteAgentUploadChunk, isScopedPeer, isUnlinkedPushChannel, DL_REMOTE_TERMINAL_CHANNEL, DL_REMOTE_TERMINAL_EVENT_CHANNEL, DL_VOICE_CALL_CHANNEL, REMOTE_DESKTOP_CHANNEL, requestSessionTagCatalog, resolveInvokePriority,
+  isMediaPlaybackRead, isFilePeerStreamRead, isFilePeerStreamTransfer, isPeerResetRetryableInvoke, isPeerResetRetryableReadChannel, isRemoteAgentUploadChunk, isScopedPeer, isUnlinkedPushChannel, DL_REMOTE_TERMINAL_CHANNEL, DL_REMOTE_TERMINAL_EVENT_CHANNEL, DL_SUBSCRIBE_CHANNEL, DL_UNSUBSCRIBE_CHANNEL, DL_VOICE_CALL_CHANNEL, REMOTE_DESKTOP_CHANNEL, requestSessionTagCatalog, isLatestHistoryRead, resolveInvokePriority,
   type ListingUnderlyingControls, type DeviceLinkErrorCode, type DeviceLinkPeerLinkSnapshot, type DeviceLinkPeerRouteStateChanged, type DeviceLinkTransferCodec,
   type Envelope, type InvokePayload, type InvokeResultPayload, type LinkAcceptPayload, type LinkCloseReason, type OutboundSendGuard, type PresenceSnapshot,
   type PushPayload, diagnosticChannel, diagnosticRef, invokeIntendedHoldMs, shortDeviceRef,
@@ -500,6 +500,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
       this.retiredReadInvokes.clear(dst);
       this.scheduler.cancel(dst, closeError);
       this.notifyReopen(dst);
+      if (reason === 'user' && peer.inbound && !isScopedPeer(dst)) return;
     }
     try { this.live(dst)?.close(reason); }
     catch (error) { this.options.log.debug('agent-net session link-close notification failed', error); }
@@ -507,7 +508,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
 
   async invoke(dst: string, payload: InvokePayload, timeoutMs?: number,
     options?: { preSend?: () => void; beforeDispatch?: () => void; noResultCache?: boolean; background?: boolean; diagnosticSource?: 'renderer' | 'main' | 'mobile';
-      onRequestWritten?: () => void }): Promise<InvokeResultPayload> {
+      cancelWhileQueued?: AbortSignal; onRequestWritten?: () => void }): Promise<InvokeResultPayload> {
     if (this.remoteControlDisabled.has(dst)) throw new DeviceLinkError('REMOTE_DISABLED', 'remote control is disabled by the target');
     if (!this.live(dst)) throw new DeviceLinkError('LINK_NOT_OPEN', 'no Agent-Net session with the target');
     const queuedAt = performance.now();
@@ -620,7 +621,8 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
     };
     const send = () => executeWire(payload, timeoutMs, directGuards, directGuards, () => options?.preSend?.());
     return (bypassInvokeScheduling(payload) ? send() : this.scheduler.run(dst, priority, slotBudgetMs, send,
-      { channel: payload.channel, request: diagnosticRequest, source: options?.diagnosticSource ?? 'client' })).catch(logAdmissionError);
+      { channel: payload.channel, latestHistory: isLatestHistoryRead(payload), playbackRead: isMediaPlaybackRead(payload), request: diagnosticRequest, source: options?.diagnosticSource ?? 'client' },
+      options?.cancelWhileQueued)).catch(logAdmissionError);
   }
 
   isLinkReady(dst: string): boolean { return this.peers.get(dst)?.outbound === 'open' && !!this.live(dst); }
@@ -927,6 +929,9 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
     if (!session) throw new DeviceLinkError('LINK_NOT_OPEN', 'no Agent-Net session with the target');
     const peer = this.peer(dst);
     const { channel, args, ...extra } = payload;
+    const subscriptionChange = channel === DL_SUBSCRIBE_CHANNEL || channel === DL_UNSUBSCRIBE_CHANNEL;
+    const topics = subscriptionChange && isRecord(args?.[0]) ? args[0].topics : undefined;
+    const unlinkedSessions = !isScopedPeer(dst) && Array.isArray(topics) && topics.length === 1 && topics[0] === 'sessions';
     const effectiveTimeoutMs = timeoutMs ?? this.requestTimeout();
     const deadline = performance.now() + effectiveTimeoutMs;
     const hostEpoch = peer.hostInvokeEpoch;
@@ -958,6 +963,7 @@ export class AgentNetSessionLinks implements Pick<PeerLinks, PeerLinkRoutedMetho
           checkBeforeResend();
           sentPath = this.options.path?.(dst);
         }
+        if (peer.outboundClosed && !unlinkedSessions) throw new DeviceLinkError('LINK_NOT_OPEN', 'control link closed locally');
         const finishRead = this.watchRead(dst, peer, activeSession, channel);
         try {
           const pending = activeSession.request(channel, args ?? [], { id, timeoutMs: Math.max(1, Math.round(deadline - performance.now())), background,

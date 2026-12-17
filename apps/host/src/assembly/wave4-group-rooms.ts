@@ -37,6 +37,11 @@ const fields = {
     'result|0.reactors[]': { actorId: 'required', name: 'required', isSelf: 'required', formerMember: 'required' },
     'result|1': failure,
   },
+  'maker:chat-server:reactors-page': {
+    'result|0': { ok: 'required', reactors: 'required' } satisfies Success<'reactorsPage'>,
+    'result|0.reactors[]': { actorId: 'required', name: 'required', isSelf: 'required', formerMember: 'required' },
+    'result|1': failure,
+  },
   'maker:chat-server:readers': {
     'result|0': { ok: 'required', readers: 'required' } satisfies Success<'readers'>,
     'result|0.readers': { messageId: 'required', eligibleCount: 'required', readCount: 'required', listed: 'required', readers: 'required' },

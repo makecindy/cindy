@@ -1,3 +1,5 @@
+import type { Session } from '@cindy/maker-core';
+import { pendingTurnEndSnapshot } from '../git-snapshot/turnEndSnapshot.js';
 import { getDbClient } from '../localDb/client/current.js';
 import { withSessionRouteLock } from '../localDb/sessionRouteLock.js';
 import { ARCHIVE_CANDIDATE_SELECT, type ArchiveCandidateRow } from '../task-management/eligibility.js';
@@ -23,6 +25,7 @@ const USED_SESSION_SQL = `SELECT 1 AS hit FROM sessions s
 
 export interface QuietRunArchivePorts {
   assertOwner?(): void;
+  getLiveSession(sessionId: string): Session | null | undefined;
   lastUserActionAt(sessionId: string): number | null;
   isBusy(sessionId: string): boolean;
   hasPendingInput(sessionId: string): boolean;
@@ -41,6 +44,31 @@ export function createQuietRunArchive(ports: QuietRunArchivePorts) {
     && !ports.isBusy(id)
     && !ports.hasPendingInput(id)
     && !ports.hasInflightScheduledRun(id, excludeRunId);
+  const pendingSnapshot = (id: string) => {
+    const session = ports.getLiveSession(id);
+    return session ? pendingTurnEndSnapshot(session) : undefined;
+  };
+  const owned = (id: string, since: number, excludeRunId?: string) =>
+    untouched(id, since, excludeRunId) && !pendingSnapshot(id);
+  const settled = async (id: string, since: number, excludeRunId?: string): Promise<boolean> => {
+    ports.assertOwner?.();
+    if (ports.waitForSettlement) {
+      await ports.waitForSettlement(id, since, excludeRunId);
+      ports.assertOwner?.();
+    }
+    if (!untouched(id, since, excludeRunId)) return false;
+    const snapshot = pendingSnapshot(id);
+    if (snapshot) {
+      await snapshot;
+      ports.assertOwner?.();
+      if (!untouched(id, since, excludeRunId)) return false;
+    }
+    if (ports.flushQueueSnapshots) {
+      await ports.flushQueueSnapshots(id);
+      ports.assertOwner?.();
+    }
+    return owned(id, since, excludeRunId);
+  };
 
   return {
     async archiveIfUntouched(
@@ -49,17 +77,7 @@ export function createQuietRunArchive(ports: QuietRunArchivePorts) {
       archivedAt: number | null = null,
       excludeRunId?: string,
     ): Promise<void> {
-      ports.assertOwner?.();
-      if (ports.waitForSettlement) {
-        await ports.waitForSettlement(id, since, excludeRunId);
-        ports.assertOwner?.();
-      }
-      if (!untouched(id, since, excludeRunId)) return;
-      if (ports.flushQueueSnapshots) {
-        await ports.flushQueueSnapshots(id);
-        ports.assertOwner?.();
-      }
-      if (!untouched(id, since, excludeRunId)) return;
+      if (!await settled(id, since, excludeRunId)) return;
 
       await withSessionRouteLock(id, async () => {
         ports.assertOwner?.();
@@ -73,7 +91,7 @@ export function createQuietRunArchive(ports: QuietRunArchivePorts) {
         const superseded = new Error('Quiet round no longer owns the idle task');
         const beforeWrite = () => {
           ports.assertOwner?.();
-          if (!untouched(id, since, excludeRunId)) throw superseded;
+          if (!owned(id, since, excludeRunId)) throw superseded;
         };
         try {
           await ports.writeArchive(id, { beforeWrite, archivedAt });
@@ -85,17 +103,7 @@ export function createQuietRunArchive(ports: QuietRunArchivePorts) {
 
     async deleteUnusedIfUntouched(id: string, since: number, excludeRunId?: string): Promise<void> {
       if (!ports.writeDeleteUnused) return;
-      ports.assertOwner?.();
-      if (ports.waitForSettlement) {
-        await ports.waitForSettlement(id, since, excludeRunId);
-        ports.assertOwner?.();
-      }
-      if (!untouched(id, since, excludeRunId)) return;
-      if (ports.flushQueueSnapshots) {
-        await ports.flushQueueSnapshots(id);
-        ports.assertOwner?.();
-      }
-      if (!untouched(id, since, excludeRunId)) return;
+      if (!await settled(id, since, excludeRunId)) return;
 
       let deleted = false;
       await withSessionRouteLock(id, async () => {
@@ -109,7 +117,7 @@ export function createQuietRunArchive(ports: QuietRunArchivePorts) {
         const superseded = new Error('Unused scheduled session is no longer idle');
         const beforeWrite = () => {
           ports.assertOwner?.();
-          if (!untouched(id, since, excludeRunId)) throw superseded;
+          if (!owned(id, since, excludeRunId)) throw superseded;
         };
         try {
           await ports.writeDeleteUnused!(id, { beforeWrite });

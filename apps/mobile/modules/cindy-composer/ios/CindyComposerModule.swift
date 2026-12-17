@@ -5,11 +5,11 @@ public class CindyComposerModule: Module {
   public func definition() -> ModuleDefinition {
     Name("CindyComposer")
     Constant("available") { true }
+    Constant("interruptedKeyboardRecovery") { true }
     Constant("keyboardRecovery") { true }
     Constant("hardwareSubmit") { true }
     Constant("detachDraftForSend") { true }
     Constant("detachDraftAfterEdits") { true }
-    Constant("caretPosition") { true }
     View(CindyComposerView.self) {
       Events("onDocumentChange", "onSelectionChange", "onFocusChange", "onContentHeight", "onScrollEdge", "onPasteText", "onPasteImages")
       Prop("document") { (view: CindyComposerView, value: [String: Any]) in view.apply(value) }
@@ -25,7 +25,6 @@ public class CindyComposerModule: Module {
       Prop("chipColor") { (view: CindyComposerView, value: UIColor) in view.chipColor = value; view.updateStyle() }
       Prop("inputLabel") { (view: CindyComposerView, value: String) in view.editor.accessibilityLabel = value }
       Prop("inputHint") { (view: CindyComposerView, value: String) in view.editor.accessibilityHint = value }
-      Prop("trackCaretPosition") { (view: CindyComposerView, value: Bool) in view.trackCaretPosition = value }
       Prop("inputID") { (view: CindyComposerView, value: String) in view.editor.accessibilityIdentifier = value }
       AsyncFunction("focus") { (view: CindyComposerView) in view.focus() }
       AsyncFunction("blur") { (view: CindyComposerView) in view.blur() }
@@ -181,7 +180,6 @@ final class ComposerTextView: UITextView {
 final class CindyComposerView: ExpoView, UITextViewDelegate, NSTextStorageDelegate, UIGestureRecognizerDelegate {
   let onDocumentChange = EventDispatcher()
   let onSelectionChange = EventDispatcher()
-  var trackCaretPosition = false
   let onFocusChange = EventDispatcher()
   let onContentHeight = EventDispatcher()
   let onScrollEdge = EventDispatcher()
@@ -209,6 +207,7 @@ final class CindyComposerView: ExpoView, UITextViewDelegate, NSTextStorageDelega
   private var releasingForPresentation = false
   private static let minSoftwareKeyboardHeight: CGFloat = 100
   private var softwareKeyboardVisible = false
+  private var softwareKeyboardExpected = false
   private var keyboardHiddenWhileFocused = false
   private var recoveringKeyboard = false
   private var recoveryGeneration: UInt = 0
@@ -274,6 +273,7 @@ final class CindyComposerView: ExpoView, UITextViewDelegate, NSTextStorageDelega
   @objc private func keyboardHidden() {
     guard editor.isFirstResponder, coveredByPresentation else { return }
     softwareKeyboardVisible = false
+    softwareKeyboardExpected = false
     keyboardHiddenWhileFocused = false
     recoveringKeyboard = false
     recoveryGeneration &+= 1
@@ -290,10 +290,19 @@ final class CindyComposerView: ExpoView, UITextViewDelegate, NSTextStorageDelega
   }
   @objc private func keyboardWillShow(_ note: Notification) {
     guard Self.isSoftwareKeyboardFrame(note) else { return }
+    if editor.isFirstResponder { softwareKeyboardExpected = true }
     keyboardHiddenWhileFocused = false
   }
   @objc private func keyboardDidShow(_ note: Notification) {
-    guard Self.isSoftwareKeyboardFrame(note) else { return }
+    if let frame = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect,
+       frame.height < Self.minSoftwareKeyboardHeight {
+      softwareKeyboardVisible = false
+      if frame.height != 0 { softwareKeyboardExpected = false }
+      keyboardHiddenWhileFocused = softwareKeyboardExpected && editor.isFirstResponder
+        && !recoveringKeyboard && !releasingForPresentation
+      return
+    }
+    if editor.isFirstResponder { softwareKeyboardExpected = true }
     softwareKeyboardVisible = true
     keyboardHiddenWhileFocused = false
   }
@@ -312,12 +321,14 @@ final class CindyComposerView: ExpoView, UITextViewDelegate, NSTextStorageDelega
     }
     recoveryGeneration &+= 1
     recoveringKeyboard = false
+    softwareKeyboardExpected = false
     editor.becomeFirstResponder()
   }
   private func recoverKeyboardIfNeeded() {
     guard editor.isEditable, editor.isFirstResponder, keyboardHiddenWhileFocused, !recoveringKeyboard, !coveredByPresentation, window != nil else { return }
     keyboardHiddenWhileFocused = false
     softwareKeyboardVisible = false
+    softwareKeyboardExpected = false
     let selection = editor.selectedRange
     releasingForPresentation = true
     editor.resignFirstResponder()
@@ -379,6 +390,7 @@ final class CindyComposerView: ExpoView, UITextViewDelegate, NSTextStorageDelega
     recoveryGeneration &+= 1
     keyboardHiddenWhileFocused = false
     recoveringKeyboard = false
+    softwareKeyboardExpected = false
     guard focusHeldForPresentation || wasRecoveringUnfocused else { editor.resignFirstResponder(); return }
     focusHeldForPresentation = false
     onFocusChange(["focused": false])
@@ -598,7 +610,7 @@ final class CindyComposerView: ExpoView, UITextViewDelegate, NSTextStorageDelega
     guard !applying else { return }
     recordEdit(start: compositionEditStart ?? currentEditStart ?? 0)
     onDocumentChange(["document": ["version": 1, "nodes": documentNodes()], "revision": revision])
-    emitSelection(typing: true)
+    emitSelection()
     measure()
     if editor.markedTextRange == nil, let value = deferred { deferred = nil; apply(value) }
     resumeDraftDetachAfterComposition()
@@ -612,18 +624,8 @@ final class CindyComposerView: ExpoView, UITextViewDelegate, NSTextStorageDelega
     lastScrollEdge = (top, bottom)
     onScrollEdge(["atTop": top, "atBottom": bottom])
   }
-  func emitSelection(typing: Bool = false) {
-    var event: [String: Any] = ["start": editor.selectedRange.location, "end": NSMaxRange(editor.selectedRange), "revision": revision]
-    if trackCaretPosition, editor.isFirstResponder, let window = editor.window,
-       let range = editor.selectedTextRange, range.isEmpty {
-      let rect = editor.caretRect(for: range.end)
-      if !rect.isNull, !rect.isInfinite, editor.bounds.intersects(rect) {
-        let caret = editor.convert(CGPoint(x: rect.midX, y: rect.midY), to: window)
-        event["caret"] = ["x": caret.x, "y": caret.y]
-        event["typing"] = typing
-      }
-    }
-    onSelectionChange(event)
+  func emitSelection() {
+    onSelectionChange(["start": editor.selectedRange.location, "end": NSMaxRange(editor.selectedRange), "revision": revision])
   }
   func textViewDidBeginEditing(_ textView: UITextView) {
     focusHeldForPresentation = false
@@ -646,6 +648,7 @@ final class CindyComposerView: ExpoView, UITextViewDelegate, NSTextStorageDelega
   }
   func textViewDidEndEditing(_ textView: UITextView) {
     guard !releasingForPresentation else { return }
+    softwareKeyboardExpected = false
     recoveryGeneration &+= 1
     recoveringKeyboard = false
     focusHeldForPresentation = false

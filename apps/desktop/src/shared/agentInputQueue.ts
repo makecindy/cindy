@@ -257,6 +257,7 @@ export interface AgentInputQueuedMessage {
   toolsDisabled?: boolean;
   feishuCardReply?: { cardId: string; inputDigest: string };
   feishuGuestScope?: 'mutating' | 'destructive';
+  peerInbox?: { messageId: string; claimClientId?: string };
   channelGuestInput?: true;
   clientId: string;
   durableDelivery?: true;
@@ -316,6 +317,7 @@ export interface AgentInputQueuedMessage {
         displayText: string;
         senderSessionTitle?: string;
         replyUnavailable?: true;
+        dispatchReceipt?: { status?: 'done' | 'failed' | 'blocked' };
         senderBotId?: string;
         senderBotName?: string;
         groupThread?: MessageSourceGroupThread;

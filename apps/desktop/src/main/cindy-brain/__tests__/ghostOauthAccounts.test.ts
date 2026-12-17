@@ -3047,4 +3047,63 @@ describe('identity.avatarPath 头像回填', () => {
     expect(vault.read(GHOST, `${KEY}-avatar-acc-1`)).toBeNull();
     expect([...vault.data.keys()].some((k) => k.includes('-avatar-'))).toBe(false);
   });
+
+  it('projects expired migration count and stale scopes in one vault read without touching avatars', () => {
+    const vault = memoryVault({
+      [`${KEY}-accounts`]: JSON.stringify({
+        defaultAccountId: 'acc-1',
+        accounts: [
+          {
+            id: 'acc-1',
+            label: 'a@example.com',
+            status: 'connected',
+            createdAt: 1,
+            authScopes: ['scope.a'],
+            authFace: 'full',
+          },
+          {
+            id: 'acc-2',
+            label: 'b@example.com',
+            status: 'expired',
+            expiredReason: 'oauth_client_changed',
+            createdAt: 2,
+          },
+        ],
+      }),
+      [`${KEY}-avatar-acc-1`]: 'avatar-bytes',
+    });
+    const readSpy = vi.spyOn(vault, 'read');
+    const mgr = new GhostOauthAccountManager({
+      vault,
+      fetchImpl: vi.fn() as unknown as typeof fetch,
+      openExternal: vi.fn(),
+    });
+    const manifest = {
+      schemaVersion: 3,
+      id: GHOST,
+      name: 'OAuth Test',
+      version: '1.0.0',
+      kind: 'chip',
+      entry: 'main.js',
+      network: {
+        hosts: ['api.example.com'],
+        secrets: [
+          {
+            key: KEY,
+            label: 'Account',
+            source: 'oauth',
+            oauth: { ...DECL, scopes: ['scope.a', 'scope.b'] },
+          },
+        ],
+      },
+    } as unknown as GhostManifest;
+
+    const projected = mgr.projectSecretStates(GHOST, manifest);
+    expect(projected).toEqual({
+      expiredAccountCount: 1,
+      oauthScopeStale: { secretKey: KEY, missingScopeCount: 1 },
+    });
+    expect(readSpy).toHaveBeenCalledTimes(1);
+    expect(readSpy).toHaveBeenCalledWith(GHOST, `${KEY}-accounts`);
+  });
 });

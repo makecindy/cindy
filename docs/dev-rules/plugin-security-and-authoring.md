@@ -18,3 +18,11 @@
 无 namespace、迁移状态仍为 pending 的旧 Forge 实例，可以由用户明确要求的 `ghost_forge_install` 原位更新。条件：同 ghostId 只有一个 active 实例；原批准回执仍是 agent-forge；实例键、物理裸目录、revision、原包来源哈希和已批准清单互相一致；没有市场来源，也没有发布者降级或其他换源。满足时复用同实例更新事务，保持 namespace 缺省、pending 状态、原数据标识、配置和账号，不推断归属、不换源归档，也不记录调试身份确认。旧实例前缀匹配当前组织时会取得组织 OIDC，所以组织成员的新清单只要声明了 `oidc-token`，每次更新都按企业自测要求展示请求域名并手输 id 确认，取消则不落位；个人身份不弹此确认。传了 `install_copy` 或 `namespace` 时不走本例外；`target_instance_id` 只能指向这个旧实例本身。
 
 确认前冻结原实例 revision 和来源哈希，持 owner 租约和安装锁后复核，Manager 写包前再复核一次。账号、实例或回执变化，并发更新、包替换或来源冲突，都拒绝旧请求。新包仍按原安装权限、Broker/OIDC、OAuth 客户端变更和技能快照规则处理，不提升 trust；普通手动导入继续按 manual 通道换源，不能借本例外保留 Forge 资格。原回执的 packageSha256 是归档来源指纹，不能从已展开文件反算：旧清单核对 approved 投影，新包字节核对 inspect/pack 哈希。回归见 `legacyForgeUpdate.test.ts`。
+
+## 本地开发插件（Forge）安装确认「始终允许」
+
+- 仅 `ghost_forge_install` 发起、未发生换源（`!sourceChanged`）、无运行中插件引擎任务（`runningEngineTurnCount === 0`）且具备规范源码目录（`canonicalSourceDir`）的 `cindy.plugin.install` 确认卡下发精确 suggestion token `PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE`（`destination: 'localSettings'`）；市场、自定义市场与手动导入卡不提供该选项。
+- 授予来源在 `interactionResolveOrigin` 强校验，拒绝 `sharedTask` 访客、受限远控（`scopedPeer`）、非可信本地渲染进程及未下发该 token 的请求；仅本机用户及本人自控远端可授予。
+- 授权按当前账号隔离持久化（`plugin-forge-auto-consent.json`），双向绑定 `storagePart + canonicalSourceDir`；后续自动免弹窗前须同时校验既有已批准 receipt 的 `installOrigin === 'agent-forge'`、`!sourceChanged`、`runningEngineTurnCount === 0` 及源码目录一致，防止无关目录冒充同 `ghost_id` 静默覆盖。
+- 命中免确认仍生成带真实 `packageSha256` 与 `receiverApprovalToken` 指纹的 `mode: 'confirmed'` 决策，确保安装锁内 `assertGhostInstallConsent` 复核与 `verifyGhostPackageApproval` 全量能力写入不旁路；并发挂起的多张确认卡在首张落位后按 `allow` 信号收起并重读最新受体最多重试 1 次。
+- 卸载插件、换源覆盖或非 `agent-forge` 通道覆盖时自动清理对应记录；企业 OIDC 调试身份确认（`confirmForgeOidcInstall`）与工作目录外访问确认（`ghost_grant_confirm`）保持独立不豁免。

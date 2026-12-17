@@ -8,23 +8,28 @@ sources:
   - "apps/desktop/src/renderer/components/sidebar/useQrLoginHandoff.ts"
   - "apps/desktop/src/renderer/components/settings/RemoteControlSection.tsx"
   - "apps/desktop/src/renderer/components/settings/UserProfileCard.tsx"
+  - "apps/desktop/src/main/remote-desktop/windowsEditable.ts"
+  - "apps/desktop/native/remote-desktop/windows-input/src/editable.rs"
   - "apps/mobile/app/(auth)/login.tsx"
   - "apps/mobile/app/qr-scan.tsx"
-  - "apps/mobile/app/settings/appearance.tsx"
-  - "apps/mobile/src/session/ChatSnow.tsx"
-  - "apps/mobile/app/sessions/new.tsx"
   - "apps/mobile/app/sessions/[sessionId].tsx"
-  - "apps/mobile/src/session/BotGroupChatScreen.tsx"
   - "apps/mobile/src/auth/**"
   - "apps/mobile/src/device-link/DeviceIconEditorSheet.tsx"
+  - "apps/mobile/src/remote-desktop/RemoteDesktopScreen.tsx"
+  - "apps/mobile/src/remote-desktop/RemoteDesktopChrome.tsx"
+  - "apps/mobile/src/remote-desktop/RemoteDesktopChrome.ios.tsx"
   - "apps/mobile/src/session/HomeSurface.tsx"
+  - "apps/mobile/src/session/BotGroupMessageAttachments.tsx"
+  - "apps/mobile/src/session/RemoteAttachmentPreview.tsx"
+  - "apps/mobile/src/plugins/PluginWebPreview.tsx"
+  - "apps/mobile/src/plugins/pluginLocalPreview.ts"
   - "apps/mobile/src/session/ComposerPrButton.tsx"
   - "apps/mobile/src/session/PromptRecommendation.tsx"
   - "apps/mobile/src/session/usePromptRecommendationVisibility.ts"
   - "apps/mobile/plugins/watch-voice/**"
   - "apps/mobile/src/watch-voice/**"
-verified: 2026-12-16
-verifiedRevision: c0eed18b987de4865bc9c090b1e959ce6dbe3df6
+verified: 2026-12-17
+verifiedRevision: af938d86577a269ce9c0b439277808a9d8918e87
 ---
 
 1. 在电脑上登录 Cindy。打开 **设置** → **通用**，点账号卡片右侧的二维码图标 **我的二维码**，打开 **远程控制 Cindy**。
@@ -33,6 +38,8 @@ verifiedRevision: c0eed18b987de4865bc9c090b1e959ce6dbe3df6
 4. 保持电脑在线、Cindy 运行。在手机的设备列表选这台电脑，打开一个已有任务，发一条消息。电脑端同一任务中出现这条消息，即已连通。
 
 手机找不到电脑时，先比对两端的账号、国际版或中国版，再检查电脑是否休眠。想看见电脑屏幕？继续[开启远程桌面](/docs/zh-cn/devices/remote-desktop/)。
+
+用手机控制 Windows 电脑时，轻点普通输入框，Cindy 识别到它可以编辑后会自动打开键盘面板。如果点的是密码框，或键盘没有出现，先确认光标在要输入的位置，再点远程桌面工具栏的键盘图标。
 
 在手机任务列表顶部点设备名称，可以切换查看范围。当前设备旁显示勾，其他设备显示各自的图标。要换图标，打开菜单底部的 **管理设备**，选择电脑，点 **编辑图标**。可以选预设、从相册选图，或恢复自动识别。修改保存在这部手机的当前账号下。
 
@@ -44,11 +51,17 @@ verifiedRevision: c0eed18b987de4865bc9c090b1e959ce6dbe3df6
 
 如果任务关联了拉取请求（PR），点输入框上方的圆环可以查看列表，再点其中一项查看详情。圆环里的红叉表示检查失败。
 
-## iPhone 和 iPad 的 12 月对话飘雪
+## 在手机上试玩电脑里的游戏
 
-每年按设备本地时间，12 月默认在新建任务、单聊和群聊的对话区飘雪。输入框和独立的「＋」按钮上沿会有积雪。开启 iOS 的「减弱动态效果」后，只显示静态积雪。其他月份自动停止这两种效果。
+保持电脑在线，在手机上打开对应任务，点 TapTap Play 预览卡片上的 **在手机上试玩**。如果游戏使用沉浸式预览，加载时会显示游戏名，有封面时还会显示封面。
 
-在 **设置** → **外观** 关闭 **对话飘雪**，这台设备会记住选择，重启和次年 12 月也会保持关闭。重新打开后，仅在 12 月生效。
+开始试玩后，点屏幕右侧的 **⋮** 展开菜单。电脑上的代码改好后，点圆形箭头重新加载游戏。点 **×** 返回卡片。如果加载失败，确认电脑上的 Cindy 仍在运行，再点 **重新加载网页**。旧版本没有刷新按钮时，返回卡片再点一次 **在手机上试玩**。
+
+## 在手机上保存群聊附件
+
+点群消息里的文件卡片。遇到 Excel 工作簿等手机暂不支持预览的文件，点提示下方的**导出 / 分享**，再从系统菜单选择保存位置或用其他应用打开。正文里的文件名可能只是普通文字。
+
+如果下载失败，网络恢复后再点一次**导出 / 分享**。如果提示没有权限，请先确认当前账号仍能访问该群和附件。
 
 ## 在 Apple Watch 上派活
 

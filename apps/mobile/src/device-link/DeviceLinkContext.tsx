@@ -17,6 +17,7 @@ import {
   setMobileAppForegroundForPluginEngines,
 } from '@/session/pluginEngines';
 import { BACKGROUND_STOP_GRACE_MS, createBackgroundConnection } from './backgroundConnection';
+import { sessionOpenFor } from '@/debug/sessionOpen';
 import { invokeSendEvidence } from './invokeSendEvidence';
 import { invokeWithHistoryViewCapability } from './historyViewCapability';
 import { createRecoveryDiagnostics, settleMeasuredSnapshot, type RecoveryPhase } from './recoveryDiagnostics';
@@ -74,6 +75,7 @@ import {
   CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL,
   FILE_BROWSER_EVENT_CHANNEL,
   isBestEffortTeardownInvoke,
+  isLatestHistoryRead,
   PLUGIN_COLLECTION,
   PLUGIN_ENGINES_CHANGED_CHANNEL,
   PR_REFS_CHANGED_CHANNEL,
@@ -394,6 +396,7 @@ export interface DeviceLinkConnectionState {
 }
 
 export interface DeviceLinkInvokeOptions {
+  cancelWhileQueued?: AbortSignal;
   preSend?: () => void;
   noResultCache?: boolean;
   background?: boolean;
@@ -1919,7 +1922,8 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       const replaceOldPath = networkPathChanged;
       networkPathChanged = false;
       if (urgent || replaceOldPath) resetMobileAgentNetMediaRoutes();
-      if (agentNetEnabled && (urgent || replaceOldPath)) notifyMobileAgentNetNetworkChanged({ routeChanged: replaceOldPath });
+      const notifyAgentNet = replaceOldPath ? primaryEncrypted || agentNetEnabled : urgent && agentNetEnabled;
+      if (notifyAgentNet) notifyMobileAgentNetNetworkChanged({ routeChanged: replaceOldPath });
       if (replaceOldPath) sessionUpgrade?.noteNetworkChanged();
       if (replaceOldPath && client.getStatus() === 'online') {
         client.restartConnections('network-path-changed', { keepPrimary: primaryEncrypted });
@@ -2419,7 +2423,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       onProviderChanged: (deviceId) => {
         const topicFreeLink = !isScopedPeer(deviceId) && openLinkInFlightRef.current.has(deviceId)
           && !registryRef.current.hasTopic(deviceId, 'sessions');
-        catalogRefresh.notify(deviceId, topicFreeLink ? 'observed' : 'catalog');
+        catalogRefresh.notify(deviceId, topicFreeLink ? 'observed' : 'catalog', 'provider-push');
       },
       onProviderGroupChanged: (deviceId) => {
         if (scopeCurrent() && !revokedDevicesStore.has(deviceId)
@@ -2933,10 +2937,13 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
     opts?: DeviceLinkInvokeOptions,
   ) => {
     const evidence = invokeSendEvidence(opts);
+    const opening = !opts?.background && typeof args[0] === 'string' ? sessionOpenFor(deviceId, args[0]) : undefined;
+    const tail = opening && isLatestHistoryRead({ channel, args }) ? opening.request() : undefined;
     const { onRequestWritten, viaTransport } = evidence;
     const reconnect = waitForReconnectingPeer(deviceId);
     const preSend = () => {
       reconnect?.assertCurrent();
+      if (opts?.cancelWhileQueued?.aborted) throw opts.cancelWhileQueued.reason;
       if (presenceAvailableByDeviceRef.current.get(deviceId) === false) {
         const disabled = presenceUnavailableVerdictsRef.current.get(deviceId)?.kind === 'disabled';
         throw new DeviceLinkError(disabled ? 'REMOTE_DISABLED' : 'DEVICE_OFFLINE', 'remote device is unavailable');
@@ -2986,7 +2993,8 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
             await recoverLinkBeforeSend(client, deviceId, check);
           }
           return sendInvokeWithAccessHandling<T>(client, deviceId, requestChannel, requestArgs, {
-            preSend: check, background: opts?.background, noResultCache: opts?.noResultCache, onRequestWritten, viaTransport,
+            cancelWhileQueued: opts?.cancelWhileQueued, onQueued: tail?.queued,
+            beforeDispatch: tail?.dispatch, preSend: check, background: opts?.background, noResultCache: opts?.noResultCache, onRequestWritten, viaTransport,
           }).catch((err) => {
             noteSharedTaskPeerOffline(client, deviceId, err);
             throw err;
@@ -3031,6 +3039,7 @@ export function DeviceLinkProvider({ children }: { children: ReactNode }) {
       const result = canCoalesce && isDeduplicatedReadInvoke(channel)
         ? await readInvokeDeduplicatorFor(client).run(deviceId, channel, args, runGated, { noResultCache: opts?.noResultCache })
         : await runGated();
+      tail?.response();
       if (channel === 'local-db:sessions:list') {
         refreshProjectAliasesForClient(client, deviceId, false, undefined, REMOTE_PROJECT_ALIASES_PASSIVE_FRESH_MS);
       }
@@ -3803,6 +3812,9 @@ async function sendOpenLink(
 }
 
 interface SendInvokeOptions {
+  cancelWhileQueued?: AbortSignal;
+  onQueued?: () => void;
+  beforeDispatch?: () => void;
   requestTimeoutMs?: number;
   cancelBeforeWrite?: AbortSignal;
   preSend?: () => void;
@@ -3849,11 +3861,13 @@ async function sendInvoke<T>(
   let result: InvokeResultPayload;
   let preSendFailed = false;
   try {
+    opts?.onQueued?.();
     const handOff = () => client.invoke(
       deviceId,
       { channel, args },
       requestTimeoutMs,
-      { cancelBeforeWrite: opts?.cancelBeforeWrite, background: opts?.background, noResultCache: opts?.noResultCache, onRequestWritten: opts?.onRequestWritten, preSend: () => {
+      { diagnosticSource: 'mobile', beforeDispatch: opts?.beforeDispatch, cancelWhileQueued: opts?.cancelWhileQueued,
+        cancelBeforeWrite: opts?.cancelBeforeWrite, background: opts?.background, noResultCache: opts?.noResultCache, onRequestWritten: opts?.onRequestWritten, preSend: () => {
         try {
           opts?.preSend?.();
         } catch (err) {

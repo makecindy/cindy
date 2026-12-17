@@ -965,6 +965,24 @@ describe('loadMobileAgentCapabilities isolation & auth/relay reset', () => {
     off();
   });
 
+  it.each(['account', 'relay'])('stops a pending capability retry when the %s changes', async scope => {
+    setMobileAuthOwner('acct-caps', 'global');
+    const openLink = vi.fn(async () => {});
+    const getCapabilities = vi.fn().mockRejectedValueOnce(new Error('[DEVICE_OFFLINE] offline'))
+      .mockResolvedValue(rawCaps('previous-scope'));
+    const pending = loadMobileAgentCapabilities({ deviceId: 'mac-1', agentKind: 'codex', openLink, getCapabilities });
+    await vi.advanceTimersByTimeAsync(1);
+    expect(getCapabilities).toHaveBeenCalledTimes(1);
+    if (scope === 'account') setMobileAuthOwner('acct-other', 'global');
+    else setActiveSelfHostedRelay(RELAY_A);
+    const rejected = expect(pending).rejects.toThrow('Capabilities read superseded');
+    await vi.advanceTimersByTimeAsync(2_000);
+    await rejected;
+    expect(openLink).toHaveBeenCalledTimes(1);
+    expect(getCapabilities).toHaveBeenCalledTimes(1);
+    expect(getCachedAgentCapabilities(buildAgentCapabilitiesCacheKey('mac-1', 'codex'))).toBeNull();
+  });
+
   it('rejects and does not cache a read that finishes after the account switched', async () => {
     setMobileAuthOwner('acct-caps', 'global');
     const key = buildAgentCapabilitiesCacheKey('mac-1', 'codex');

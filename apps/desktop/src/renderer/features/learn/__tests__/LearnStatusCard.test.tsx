@@ -119,6 +119,67 @@ describe('LearnStatusCard proposal review', () => {
     expect(api.discard).toHaveBeenCalledWith({ runId: 'run-1' });
     expect(learnApiForMock.mock.calls.every(([owner]) => owner === 'remote-pane-session')).toBe(true);
   });
+
+  function reviewTree() {
+    return (
+      <DiffPanelContainer data-testid="viewport">
+        <LearnStatusCard data={{ runId: 'run-1' }} contextSessionId="session-1" />
+      </DiffPanelContainer>
+    );
+  }
+
+  const awaitingReview: LearnRunPublic = {
+    ...runWithError(undefined),
+    status: 'awaiting-review',
+    error: undefined,
+    skillName: 'fixture',
+    proposalFingerprint: 'v2:unchanged',
+  };
+
+  const applyButton = () => screen.getByText('learn.review.apply') as HTMLButtonElement;
+
+  it('reloads the open review when a revision turn rescans the proposal without changing its fingerprint', async () => {
+    learnApiForMock.mockReturnValue(api);
+    api.getProposalDiff.mockResolvedValue({ targetExists: false, changes: [] });
+    mockLearnRun(awaitingReview);
+    const view = render(reviewTree());
+    fireEvent.click(screen.getByText('learn.card.review'));
+    await waitFor(() => expect(applyButton().disabled).toBe(false));
+    expect(api.getProposalDiff).toHaveBeenCalledTimes(1);
+
+    mockLearnRun({ ...awaitingReview, updatedAt: awaitingReview.updatedAt + 1 });
+    view.rerender(reviewTree());
+
+    await waitFor(() => expect(api.getProposalDiff).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(applyButton().disabled).toBe(false));
+    expect(screen.getByLabelText('learn.review.ariaLabel').getAttribute('aria-hidden')).toBe('false');
+  });
+
+  it('leaves the frozen proposal alone while applying and reloads the review once the apply is rejected', async () => {
+    learnApiForMock.mockReturnValue(api);
+    api.getProposalDiff.mockResolvedValue({ targetExists: false, changes: [] });
+    let rejectApply!: (error: Error) => void;
+    api.apply.mockImplementationOnce(() => new Promise((_, reject) => { rejectApply = reject; }));
+    mockLearnRun(awaitingReview);
+    const view = render(reviewTree());
+    fireEvent.click(screen.getByText('learn.card.review'));
+    await waitFor(() => expect(applyButton().disabled).toBe(false));
+
+    fireEvent.click(applyButton());
+    await waitFor(() => expect(api.apply).toHaveBeenCalledWith({ runId: 'run-1' }));
+    mockLearnRun({ ...awaitingReview, updatedAt: awaitingReview.updatedAt + 1 });
+    view.rerender(reviewTree());
+    await act(async () => {});
+    expect(api.getProposalDiff).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      rejectApply(new Error("Error invoking remote method 'learn:apply': Error: [LEARN_INVALID_STATE] proposal changed after the last review"));
+    });
+
+    await waitFor(() => expect(api.getProposalDiff).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(applyButton().disabled).toBe(false));
+    expect(screen.getByLabelText('learn.review.ariaLabel').getAttribute('aria-hidden')).toBe('false');
+  });
 });
 
 function runWithError(toolLoop: unknown): LearnRunPublic {

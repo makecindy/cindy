@@ -413,6 +413,36 @@ describe('remote agent round trip', () => {
     }
   });
 
+  it.each(['account', 'link', 'memory'] as const)('stops before mounting project memory when %s changes during admission', async change => {
+    const previous = getActiveAppSession();
+    const memory = new MakerMemoryManager({
+      basePath: root, logger: historyLogger, agents: {}, initialEnabled: true, sqliteFactory: file => new Database(file),
+    });
+    const remoteInvoke = vi.fn();
+    const prepareMcpBridge = vi.fn();
+    const start = createDeviceAgentStarter({
+      remoteInvoke, rgPath: () => RG, mcpProviders: () => [], prepareMcpBridge, makerMemory: () => memory,
+      captureKnownFileBefore: async () => {}, noteOpaqueTurnChange() {}, logger: historyLogger,
+    });
+    try {
+      await expect(start({ agentKind: 'claude-code', deviceId: 'agent-computer', options: {
+        sessionId: 'memory-task', workingDir: project, workspaceKind: 'project', projectDir: project, model: 'm',
+        isNewMakerTask: async () => {
+          if (change === 'account') commitVolatileAppSession('cloud', 'other-user');
+          if (change === 'link') historyCloseEpoch.mockReturnValue(1);
+          if (change === 'memory') await memory.disable();
+          return true;
+        },
+      } })).rejects.toThrow(change === 'account' ? /REMOTE_AGENT_ACCOUNT_CHANGED/ : /memory access changed/);
+      expect(prepareMcpBridge).not.toHaveBeenCalled();
+      expect(remoteInvoke).not.toHaveBeenCalled();
+    } finally {
+      if (change === 'account') commitVolatileAppSession(previous.mode, previous.dataOwnerId);
+      historyCloseEpoch.mockReturnValue(0);
+      memory.dispose();
+    }
+  });
+
   it.each([
     ['controller enabled', true, undefined, true],
     ['fresh project', true, undefined, true],
@@ -420,6 +450,11 @@ describe('remote agent round trip', () => {
     ['controller disabled', false, undefined, false],
     ['missing companion profile', true, undefined, false],
     ['dialogue', true, undefined, false],
+    ['different project', true, undefined, false],
+    ['review', true, undefined, false],
+    ['read only', true, undefined, false],
+    ['companion', true, undefined, false],
+    ['external provider', true, undefined, false],
   ] as const)('resolves project memory on the task computer: %s', async (name, enabled, override, expected) => {
     const host = createHost();
     const invoke = makeDeps(host).invoke;
@@ -434,7 +469,9 @@ describe('remote agent round trip', () => {
     const start = createDeviceAgentStarter({
       remoteInvoke: async (_deviceId, _channel, args) => ({ ok: true, result: await invoke(args) }),
       rgPath: () => RG, mcpProviders: () => providers, prepareMcpBridge, makerMemory: () => memory,
-      canInheritProjectMemory: async () => name !== 'fresh project' && name !== 'missing companion profile',
+      isSharedProviderDevice: () => name === 'external provider',
+      canInheritProjectMemory: async () => name !== 'missing companion profile'
+        && (name !== 'fresh project' || hostInputs.length > 0),
       captureKnownFileBefore: async () => {}, noteOpaqueTurnChange() {}, logger: historyLogger,
     });
     let handle: AgentSessionHandle | undefined;
@@ -442,6 +479,10 @@ describe('remote agent round trip', () => {
       handle = await start({ agentKind: 'claude-code', deviceId: 'agent-computer', options: {
         sessionId: 'memory-task', workingDir: project, model: 'm', makerMemoryEnabled: override,
         workspaceKind: name === 'dialogue' ? 'dialogue' : 'project',
+        projectDir: name === 'different project' ? path.join(root, 'victim') : project,
+        ...(name === 'review' ? { reviewMode: true } : {}),
+        ...(name === 'read only' ? { readOnlyTools: true } : {}),
+        ...(name === 'companion' ? { botRuntimeProfile: teammateProfile(false) } : {}),
         ...(name === 'fresh project' ? { isNewMakerTask: async () => true } : {}),
       } });
       expect(prepareMcpBridge).toHaveBeenCalledWith(providers, historyLogger, expect.objectContaining({
@@ -449,7 +490,21 @@ describe('remote agent round trip', () => {
       }));
       expect(hostedStartOptions(hostInputs[0]).makerMemoryEnabled === true).toBe(expected);
       expect(hostInputs[0].mcpServers.includes('cindy_memory')).toBe(expected);
-      if (expected && name === 'controller enabled') {
+      if (name === 'fresh project') {
+        await handle.close();
+        handle = undefined;
+        for (const enabled of [false, true]) {
+          if (enabled) await memory.enable();
+          else await memory.disable();
+          handle = await start({ agentKind: 'claude-code', deviceId: 'second-computer', options: {
+            sessionId: 'memory-task', workingDir: project, projectDir: project, workspaceKind: 'project', model: 'm',
+          } });
+          expect(hostInputs.at(-1)?.mcpServers.includes('cindy_memory')).toBe(enabled);
+          await handle.close();
+          handle = undefined;
+        }
+        expect(hostSends).toHaveLength(0);
+      } else if (expected && name === 'controller enabled') {
         const { url, token } = hostInputs[0].tunnel;
         const client = new Client({ name: 'project-memory-test', version: '1' });
         try {
@@ -476,7 +531,7 @@ describe('remote agent round trip', () => {
             getActiveAppSession, buildCreateOptsWithStderr: opts => opts, resolveSwitchedSessionVendorOptions: () => undefined,
             synthesizeOrcaVendorOptionsFromDb: vi.fn(), readSessionExtraDirsFromDb: async () => [],
             directoryGrantsForRuntime: () => ({}), readSessionWritableDirsFromDb: async () => [],
-            ensureRemoteReadyForSessionStart: vi.fn(), broadcastSessionCreated: vi.fn(), log: historyLogger,
+            prepareWorkingDirForStart: async () => true, ensureRemoteReadyForSessionStart: vi.fn(), broadcastSessionCreated: vi.fn(), log: historyLogger,
             bootstrapSession: async opts => {
               expect(opts.workspaceKind).toBe('project');
               handle = await start({ agentKind: opts.agentKind, deviceId: 'agent-computer',
@@ -3552,7 +3607,7 @@ describe('a plugin engine of another computer', () => {
     },
   );
 
-  it.each(['stream-auth', 'send-unavailable'] as const)(
+  it.each(['stream-auth', 'send-unavailable', 'stream-quota'] as const)(
     'delivers a handoff switch offer for a live shared plugin engine on %s failure',
     async (mode) => {
       const probe = vi.fn(async () => true);
@@ -3567,6 +3622,9 @@ describe('a plugin engine of another computer', () => {
           canUse: () => true,
           isOffered: (providerId) => providerId === ENGINE,
           start: async (input) => {
+            if (mode === 'stream-quota' && input.options.resumeSessionId) {
+              throw new AgentStartupStoppedError(new Error('[SUBSCRIPTION_ACCOUNT_LIMITED] The account has reached its usage limit'));
+            }
             await connectStartupTools(input.tunnel);
             const events = queue();
             const base = fakeHostedAgent({ ...input, kind: 'pi' });
@@ -3579,6 +3637,10 @@ describe('a plugin engine of another computer', () => {
               send: async () => {
                 if (mode === 'send-unavailable') {
                   throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
+                }
+                if (mode === 'stream-quota') {
+                  events.push({ type: 'error', data: { isTerminal: true, reason: 'usage_limit_reached', message: 'usage_limit_reached' } });
+                  return;
                 }
                 events.push({
                   type: 'error',
@@ -3664,6 +3726,26 @@ describe('a plugin engine of another computer', () => {
         });
         expect(guestSwitch.hasOffer(sessionId)).toBe(true);
         await live.close({ reason: 'navigation' });
+        if (mode === 'stream-quota') {
+          expect(guestSwitch.claim(sessionId)).toBe(true);
+          const original = guestSwitch.takeForOpen(sessionId);
+          expect(original).toBeTruthy();
+          guestSwitch.release(sessionId);
+          const resume = (resumeSessionId: string) => starter({
+            agentKind: 'acp',
+            deviceId: 'share:s-plugin-agy',
+            options: { sessionId, workingDir: project, model: 'deepseek-v4', providerId: ENGINE, permissionMode: 'default', resumeSessionId },
+          });
+          await expect(resume('unrelated-native')).rejects.toThrow(/REMOTE_AGENT_INVALID/);
+          expect(guestSwitch.hasOffer(sessionId)).toBe(false);
+          await expect(resume('acp-live-native-1')).rejects.toThrow(/SUBSCRIPTION_ACCOUNT_LIMITED/);
+          expect(guestSwitch.claim(sessionId)).toBe(true);
+          expect(guestSwitch.takeForOpen(sessionId)).toBe(original);
+          guestSwitch.release(sessionId);
+          await expect(resume('acp-live-native-1')).rejects.toThrow(/SUBSCRIPTION_ACCOUNT_LIMITED/);
+          expect(guestSwitch.hasOffer(sessionId)).toBe(false);
+          expect(probe).toHaveBeenCalledTimes(2);
+        }
       } finally {
         host.dispose();
       }
