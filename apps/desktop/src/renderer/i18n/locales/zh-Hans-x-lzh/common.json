@@ -20101,7 +20101,9 @@
       "connectionAdded": "「{{label}}」连接地址已增"
     },
     "ghostPreview": {
-      "opened": "启一先览之页"
+      "opened": "启一先览之页",
+      "remoteExpiredTitle": "预览已失效",
+      "remoteExpiredBody": "归对话中，复点插件卡片之钮。"
     },
     "sessionLoading": "差事方载",
     "sideChat": {

@@ -4,13 +4,17 @@ import {
   REMOTE_RESOURCE_INVOKE_CHANNEL,
   REMOTE_RESOURCE_PROTOCOL_VERSION,
   type PluginModelPickerRequest,
+  type PluginNativeIntent,
   type PluginPageConfirm,
   type PluginPagePoll,
 } from '@cindy/device-link';
 import { readGhostCardFormChange } from '@cindy/maker-shared/ghost-card-form';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent, subscribeDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { openUrlInSidebarBrowser } from '@/features/right-sidebar/lib/openInSidebarBrowser';
+import { i18n } from '@/i18n';
 import { isWindowHidden } from '@/lib/hiddenAnimationGate';
 import { toast } from '@/lib/toast';
+import { isRemotePluginLoopbackPreviewUrl } from '../../shared/remotePluginPreview';
 import type { GhostCardModelSelection } from '../../shared/ghost';
 import { parsePluginInstanceId } from '../../shared/pluginIdentity';
 import { getGhostCardEntry, isRemoteCardSessionRetained, isUnloadedRemoteCard, refreshRemoteCard, type GhostRemoteCardSource } from './ghostCardStore';
@@ -54,14 +58,18 @@ const LEASE_IDLE_MS = 90_000;
 const PROMPT_WINDOW_MS = 20_000;
 const POLL_INTERVAL_MS = 1_000;
 const NOTICE_POLL_INTERVAL_MS = 5_000;
+const PREVIEW_KEEPALIVE_MS = 30 * 60_000;
 
 interface Lease {
   deviceId: string;
   pluginId: string;
   pageId: string;
   usedAt: number;
+  previewUntil?: number;
   owner: ReturnType<typeof getDataOwnerGeneration>;
 }
+
+const leaseIdle = (lease: Lease) => Date.now() - lease.usedAt >= LEASE_IDLE_MS && (lease.previewUntil ?? 0) <= Date.now();
 
 const leases = new Map<string, Promise<Lease>>();
 const leaseKey = (deviceId: string, pluginId: string) => `${deviceId}\n${pluginId}`;
@@ -89,7 +97,7 @@ async function acquireLease(deviceId: string, pluginId: string): Promise<Lease> 
   const existing = leases.get(key);
   if (existing) {
     const lease = await existing.catch(() => null);
-    if (lease && leases.get(key) === existing && isDataOwnerGenerationCurrent(lease.owner) && Date.now() - lease.usedAt < LEASE_IDLE_MS) return lease;
+    if (lease && leases.get(key) === existing && isDataOwnerGenerationCurrent(lease.owner) && !leaseIdle(lease)) return lease;
     if (leases.get(key) === existing) dropLease(key, lease ?? undefined);
   }
   const owner = getDataOwnerGeneration();
@@ -157,6 +165,7 @@ interface Poller {
   prompt?: RemoteCardPrompt;
   answered: Set<string>;
   seenNotices: Set<string>;
+  openedPreviews: Set<string>;
 }
 
 const pollers = new Map<string, Poller>();
@@ -237,6 +246,7 @@ function startPolling(key: string, lease: Lease, callId: string, sessionId: stri
     promptUntil: Date.now() + PROMPT_WINDOW_MS,
     answered: new Set(),
     seenNotices: new Set(),
+    openedPreviews: new Set(),
   };
   pollers.set(key, poller);
   let windowHidden = isWindowHidden();
@@ -244,7 +254,7 @@ function startPolling(key: string, lease: Lease, callId: string, sessionId: stri
   const deferredNotices: Array<() => void> = [];
   const visible = () => !windowHidden && document.visibilityState !== 'hidden';
   const active = () => pollers.get(key) === poller;
-  const deadline = () => Math.max(poller.promptUntil, lease.usedAt + LEASE_IDLE_MS);
+  const deadline = () => Math.max(poller.promptUntil, lease.usedAt + LEASE_IDLE_MS, lease.previewUntil ?? 0);
   const current = () => isCardInteractionCurrent(lease, poller.sessionId);
   const whenVisible = (sourceSessionId: string, deliver: () => void): void => {
     if (!isCardInteractionCurrent(lease, sourceSessionId)) return;
@@ -301,6 +311,14 @@ function startPolling(key: string, lease: Lease, callId: string, sessionId: stri
     if (notices.length) whenVisible(sourceSessionId, () => {
       deliverRemoteCardNotices(lease, sourceSessionId, notices, (deliver) => whenVisible(sourceSessionId, deliver));
     });
+    const preview = result?.intents?.find((intent): intent is PreviewIntent =>
+      intent?.kind === 'preview' && typeof intent.id === 'string' && typeof intent.url === 'string'
+      && !poller.openedPreviews.has(intent.id));
+    if (preview) {
+      if (poller.openedPreviews.size >= 32) poller.openedPreviews.clear();
+      poller.openedPreviews.add(preview.id);
+      void openRemoteCardPreview(lease, sourceSessionId, preview);
+    }
     const now = Date.now();
     const confirm = result?.confirms?.find((item) => item.expiresAt > now && !poller.answered.has(item.id));
     const request = result?.modelPickers?.find((item) => item.expiresAt > now && !poller.answered.has(item.requestId));
@@ -333,6 +351,49 @@ function startPolling(key: string, lease: Lease, callId: string, sessionId: stri
   };
   poller.schedule = schedule;
   schedule(POLL_INTERVAL_MS / 2);
+}
+
+type PreviewIntent = Extract<PluginNativeIntent, { kind: 'preview' }>;
+
+function isHttpsUrl(value: string): boolean {
+  try {
+    const url = new URL(value);
+    return url.protocol === 'https:' && !url.username && !url.password;
+  } catch {
+    return false;
+  }
+}
+
+async function openRemoteCardPreview(lease: Lease, sessionId: string, intent: PreviewIntent): Promise<void> {
+  const ack = () => invokePlugin(lease.deviceId, lease.pluginId, 'intent:ack', { pageId: lease.pageId, intentId: intent.id }).catch(() => undefined);
+  if (!isCardInteractionCurrent(lease, sessionId)) return;
+  let url: string;
+  if (isRemotePluginLoopbackPreviewUrl(intent.url)) {
+    try {
+      url = (await window.electronAPI.ghosts.openRemotePreview({
+        deviceId: lease.deviceId, pluginId: lease.pluginId, pageId: lease.pageId, intentId: intent.id, url: intent.url,
+      })).url;
+    } catch {
+      void ack();
+      if (isCardInteractionCurrent(lease, sessionId)) toast.error(i18n.t('chat.remoteFile.previewFailed'));
+      return;
+    }
+    lease.previewUntil = Date.now() + PREVIEW_KEEPALIVE_MS;
+  } else {
+    void ack();
+    if (!isHttpsUrl(intent.url)) return;
+    url = intent.url;
+  }
+  if (!isCardInteractionCurrent(lease, sessionId)) return;
+  await openUrlInSidebarBrowser(sessionId, url, { userInitiated: false }).catch(() => undefined);
+  const identity = await readRemoteCardIdentity(lease.deviceId, sessionId, lease.pluginId, currentDocumentLocale()).catch(() => null);
+  if (!isCardInteractionCurrent(lease, sessionId)) return;
+  toast.info(i18n.t('chat.ghostPreview.opened'), {
+    duration: 3000,
+    source: identity
+      ? { name: identity.name, ...(identity.icon ? { iconDataUrl: identity.icon } : {}) }
+      : { name: intent.ghostName },
+  });
 }
 
 export function getRemoteCardPrompt(callId: string): RemoteCardPrompt | undefined {

@@ -20396,7 +20396,9 @@
       "connectionAdded": "Endereço de ligação para «{{label}}» adicionado"
     },
     "ghostPreview": {
-      "opened": "Foi aberta uma página de pré-visualização"
+      "opened": "Foi aberta uma página de pré-visualização",
+      "remoteExpiredTitle": "Esta pré-visualização expirou",
+      "remoteExpiredBody": "Volte à conversa e clique novamente no botão do cartão do plugin."
     },
     "sideChat": {
       "returnMain": "Voltar à tarefa principal",

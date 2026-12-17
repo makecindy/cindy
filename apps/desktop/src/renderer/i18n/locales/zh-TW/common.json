@@ -20109,7 +20109,9 @@
       "connectionAdded": "「{{label}}」連線位址已新增"
     },
     "ghostPreview": {
-      "opened": "打開了一個預覽頁面"
+      "opened": "打開了一個預覽頁面",
+      "remoteExpiredTitle": "預覽已失效",
+      "remoteExpiredBody": "回到對話裡，再點一次外掛卡片上的按鈕。"
     },
     "sessionLoading": "載入任務中",
     "sideChat": {

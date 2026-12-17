@@ -20396,7 +20396,9 @@
       "connectionAdded": "Se agregó la dirección de conexión de “{{label}}”"
     },
     "ghostPreview": {
-      "opened": "Se abrió una página de vista previa"
+      "opened": "Se abrió una página de vista previa",
+      "remoteExpiredTitle": "Esta vista previa ha caducado",
+      "remoteExpiredBody": "Vuelve al chat y haz clic de nuevo en el botón de la tarjeta del complemento."
     },
     "sideChat": {
       "returnMain": "Volver a la tarea principal",

@@ -20110,7 +20110,9 @@
       "connectionAdded": "\"{{label}}\" 연결 주소가 추가되었습니다"
     },
     "ghostPreview": {
-      "opened": "미리보기 페이지를 열었습니다"
+      "opened": "미리보기 페이지를 열었습니다",
+      "remoteExpiredTitle": "이 미리보기는 만료되었습니다",
+      "remoteExpiredBody": "대화로 돌아가 플러그인 카드의 버튼을 다시 클릭하세요."
     },
     "sideChat": {
       "returnMain": "기본 작업으로 돌아가기",
