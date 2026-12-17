@@ -5566,6 +5566,7 @@
         "manualModel": "ID de modèles (si la détection n'est pas disponible)",
         "modelTypeAutomatic": "Détecter automatiquement",
         "manualModelTypeHint": "Utilisez le même ID pour mettre à jour son type. La détection automatique restaure le type du catalogue.",
+        "realtimeHttpsRequired": "Cette adresse HTTP n’est pas une adresse de bouclage et ne peut donc pas servir à la voix en temps réel. Saisissez l’URL HTTPS de votre fournisseur.",
         "mediaOnlyTestHint": "Cette connexion ne contient que des modèles autres que de conversation. Récupérez la liste des modèles pour vérifier l'accès au catalogue ; l'exécution des modèles n'est pas testée ici.",
         "manualAdd": "Ajouter un modèle manuellement",
         "manualId": "ID du modèle",
@@ -17623,6 +17624,8 @@
       }
     },
     "addRemoteProject": {
+      "allowDirectory": "Autoriser cette fenêtre à parcourir et à créer des dossiers dans ce projet distant ?",
+      "allowWindow": "Autoriser l’accès",
       "title": "Ajouter un projet distant",
       "hint": "Choisissez un hôte distant connecté ou un appareil contrôlable, puis sélectionnez le dossier de ce projet.",
       "host": "Hôte distant / appareil",
@@ -19959,6 +19962,7 @@
       "prAlreadyInHeader": "Déjà dans l’en-tête",
       "prAddedToHeader": "Ajouté à l’en-tête — le statut accompagne cette tâche.",
       "prAssociatedNotInHeader": "Liée, absente de l’en-tête",
+      "prSaved": "Lien enregistré.",
       "prSavedNotInHeader": "Lien enregistré. Les trois places de l’en-tête sont prises ; épinglez cette PR dans la gestion des PR de l’en-tête de la tâche.",
       "linkCopied": "Lien copié",
       "viewSourceFile": "Voir la source",

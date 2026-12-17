@@ -5427,6 +5427,7 @@
         "manualModel": "モデル ID（自動取得できない場合）",
         "modelTypeAutomatic": "自動判別",
         "manualModelTypeHint": "同じ ID で種類を更新できます。自動判別を選ぶと、カタログの種類に戻ります。",
+        "realtimeHttpsRequired": "この HTTP アドレスはループバックアドレスではないため、リアルタイム音声には使用できません。プロバイダーの HTTPS URL を入力してください。",
         "mediaOnlyTestHint": "この接続にはチャット以外のモデルのみが含まれています。モデル一覧の取得でカタログへのアクセスを確認できます。ここではモデルの実行はテストしません。",
         "manualAdd": "モデルを手動で追加",
         "manualId": "モデル ID",
@@ -17376,6 +17377,8 @@
       }
     },
     "addRemoteProject": {
+      "allowDirectory": "このウィンドウで、このリモートプロジェクト内のフォルダーの閲覧と作成を許可しますか？",
+      "allowWindow": "アクセスを許可",
       "title": "リモートプロジェクトを追加",
       "hint": "接続済みのリモートホストまたは被制御デバイスを選び、このプロジェクトのフォルダを選択します。",
       "host": "リモートホスト / デバイス",
@@ -19691,6 +19694,7 @@
       "prAlreadyInHeader": "上部に追加済み",
       "prAddedToHeader": "上部に追加しました。ステータスはこのタスクに紐づきます。",
       "prAssociatedNotInHeader": "関連付け済み・上部には非表示",
+      "prSaved": "関連付けを保存しました",
       "prSavedNotInHeader": "関連付けを保存しました。上部の3件は埋まっています。タスク上部の PR 管理からこの PR を固定できます。",
       "linkCopied": "リンクをコピーしました",
       "viewSourceFile": "ソースを表示",

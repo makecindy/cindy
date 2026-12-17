@@ -5566,6 +5566,7 @@
         "manualModel": "IDs dos modelos (se a descoberta estiver indisponível)",
         "modelTypeAutomatic": "Detectar automaticamente",
         "manualModelTypeHint": "Use o mesmo ID para atualizar seu tipo. A detecção automática restaura o tipo do catálogo.",
+        "realtimeHttpsRequired": "Este endereço HTTP não é de loopback e não pode ser usado para voz em tempo real. Insira a URL HTTPS do seu provedor.",
         "mediaOnlyTestHint": "Esta conexão tem apenas modelos que não são de conversa. Busque a lista de modelos para verificar o acesso ao catálogo; a execução dos modelos não é testada aqui.",
         "manualAdd": "Adicionar um modelo manualmente",
         "manualId": "ID do modelo",
@@ -17623,6 +17624,8 @@
       }
     },
     "addRemoteProject": {
+      "allowDirectory": "Permitir que esta janela navegue e crie pastas neste projeto remoto?",
+      "allowWindow": "Permitir acesso",
       "title": "Adicionar projeto remoto",
       "hint": "Selecione um host remoto conectado ou dispositivo controlável e escolha a pasta deste projeto.",
       "host": "Host remoto / dispositivo",
@@ -19959,6 +19962,7 @@
       "prAlreadyInHeader": "Já está no cabeçalho",
       "prAddedToHeader": "Adicionado ao cabeçalho — o status acompanha esta tarefa.",
       "prAssociatedNotInHeader": "Vinculado, fora do cabeçalho",
+      "prSaved": "Vínculo salvo.",
       "prSavedNotInHeader": "Vínculo salvo. Os três lugares do cabeçalho estão ocupados; fixe este PR no gerenciador de PRs no cabeçalho da tarefa.",
       "linkCopied": "Link copiado",
       "viewSourceFile": "Ver código-fonte",

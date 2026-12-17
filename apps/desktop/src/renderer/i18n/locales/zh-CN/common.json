@@ -5427,6 +5427,7 @@
         "manualModel": "模型 ID（无法自动获取时填写）",
         "modelTypeAutomatic": "自动识别",
         "manualModelTypeHint": "同一 ID 可更新类型；自动识别会恢复目录中的类型。",
+        "realtimeHttpsRequired": "此 HTTP 地址不是回环地址，无法用于实时语音。请填写供应商提供的 HTTPS 地址。",
         "mediaOnlyTestHint": "此连接仅含非对话模型。可获取模型列表检查目录访问，此处不验证模型调用。",
         "manualAdd": "手动添加模型",
         "manualId": "模型 ID",
@@ -17376,6 +17377,8 @@
       }
     },
     "addRemoteProject": {
+      "allowDirectory": "允许此窗口在这个远程项目中浏览和创建文件夹吗？",
+      "allowWindow": "允许访问",
       "title": "添加远程项目",
       "hint": "选择一台已连接的远程主机或远程设备，并选择此项目的文件夹。",
       "host": "远程主机 / 设备",
@@ -19691,6 +19694,7 @@
       "prAlreadyInHeader": "已在顶栏",
       "prAddedToHeader": "已添加到顶栏，状态会跟着任务走",
       "prAssociatedNotInHeader": "已关联，未在顶栏",
+      "prSaved": "已保存关联",
       "prSavedNotInHeader": "已保存关联；顶栏前三条已满，可在任务顶栏的 PR 管理里固定它",
       "linkCopied": "链接已复制",
       "viewSourceFile": "查看源代码",

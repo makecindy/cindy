@@ -5427,6 +5427,7 @@
         "manualModel": "模型 ID（無從自取時填之）",
         "modelTypeAutomatic": "自辨",
         "manualModelTypeHint": "同 ID 可更其類型；自辨則復目錄中之類型。",
+        "realtimeHttpsRequired": "此 HTTP 位址非迴路位址，不可用於即時語音。請填供方所給之 HTTPS 位址。",
         "mediaOnlyTestHint": "此連線唯含非言談模型。可取模型列表以驗目錄存取，此處不驗模型呼叫。",
         "manualAdd": "親增模型",
         "manualId": "模型 ID",
@@ -17376,6 +17377,8 @@
       }
     },
     "addRemoteProject": {
+      "allowDirectory": "許此窗於遠端此專案中瀏覽、新建資料夾乎？",
+      "allowWindow": "准許",
       "title": "增遠端之案",
       "hint": "擇一已連之遠端主機或遠端裝置，並擇此案之卷匣。",
       "host": "遠端主機 / 裝置",
@@ -19682,6 +19685,7 @@
       "prAlreadyInHeader": "已在頂列",
       "prAddedToHeader": "已入頂列，狀態隨差事而行",
       "prAssociatedNotInHeader": "已關聯，未入頂列",
+      "prSaved": "關聯已存",
       "prSavedNotInHeader": "關聯已存；頂列三席已滿，可於差事頂列之 PR 管理中固定之",
       "linkCopied": "連結已錄",
       "viewSourceFile": "觀原碼",
