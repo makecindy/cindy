@@ -27,6 +27,7 @@ export type MobileVoiceOverlayStrings = {
 
 export type MobileVoiceOverlayState = {
   sessionId: string;
+  geometryInstanceId: number;
   tapMode: boolean;
   limitSeconds: number;
   startedAt: number;
@@ -40,18 +41,29 @@ export type MobileVoiceOverlayState = {
   strings: MobileVoiceOverlayStrings;
 };
 
+type OverlayPoint = { x: number; y: number };
+type OverlayZones = { cancel: MobileVoiceOverlayRect; edit: MobileVoiceOverlayRect };
+
 type OverlayEntry = {
   state: MobileVoiceOverlayState;
   onAction: (action: HoldToTalkExternalActionKind) => void;
   safetyTimer: ReturnType<typeof setTimeout> | null;
+  geometry: {
+    zones: OverlayZones | null;
+    measurement: number;
+    awaitingLayout: boolean;
+    needsPointerAfterResize: boolean;
+    lastPoint?: OverlayPoint;
+    pendingRelease?: { point?: OverlayPoint; timer: ReturnType<typeof setTimeout> };
+  };
 };
 
 const SEND_SAFETY_DISMISS_MS = 2_500;
+const RESIZE_RELEASE_WAIT_MS = 150;
 const ZONE_HIT_SLACK = 14;
 
 let currentEntry: OverlayEntry | null = null;
-let cancelRect: MobileVoiceOverlayRect | null = null;
-let editRect: MobileVoiceOverlayRect | null = null;
+let nextGeometryInstanceId = 0;
 const listeners = new Set<() => void>();
 
 function emit(): void {
@@ -102,12 +114,57 @@ export function isMobileVoiceOverlayActive(): boolean {
   return currentEntry !== null;
 }
 
-export function setMobileVoiceOverlayZoneRects(rects: {
-  cancel?: MobileVoiceOverlayRect | null;
-  edit?: MobileVoiceOverlayRect | null;
-}): void {
-  if (rects.cancel !== undefined) cancelRect = rects.cancel;
-  if (rects.edit !== undefined) editRect = rects.edit;
+export function hasPendingMobileVoiceOverlayResizeRelease(sessionId: string): boolean {
+  return currentEntry?.state.sessionId === sessionId && currentEntry.geometry.pendingRelease !== undefined;
+}
+
+export function beginMobileVoiceOverlayZoneMeasurement(
+  instanceId: number,
+  rootChanged = false,
+): number | null {
+  const entry = currentEntry;
+  if (!entry || entry.state.geometryInstanceId !== instanceId || entry.state.closing) return null;
+  const { geometry } = entry;
+  if (rootChanged && !entry.state.tapMode) {
+    if (geometry.pendingRelease) {
+      chooseMobileVoiceOverlayAction(entry.state.sessionId, 'edit');
+      return null;
+    }
+    geometry.awaitingLayout = true;
+    geometry.needsPointerAfterResize = true;
+    geometry.lastPoint = undefined;
+  }
+  return ++geometry.measurement;
+}
+
+export function commitMobileVoiceOverlayZoneMeasurement(
+  instanceId: number,
+  measurement: number,
+  zones: OverlayZones,
+): void {
+  const entry = currentEntry;
+  if (!entry || entry.state.geometryInstanceId !== instanceId || entry.state.closing) return;
+  const { geometry } = entry;
+  if (geometry.measurement !== measurement) return;
+  if (![zones.cancel, zones.edit].every(({ x, y, width, height }) =>
+    [x, y, width, height].every(Number.isFinite) && width > 0 && height > 0)) return;
+  geometry.zones = zones;
+  if (!geometry.awaitingLayout) return;
+  geometry.awaitingLayout = false;
+  if (geometry.pendingRelease) {
+    const { point } = geometry.pendingRelease;
+    chooseMobileVoiceOverlayAction(entry.state.sessionId, point
+      ? resolveMobileVoiceOverlayZone(point.x, point.y, zones.cancel, zones.edit)
+      : 'edit');
+  } else if (geometry.lastPoint) {
+    moveMobileVoiceOverlayPointer(entry.state.sessionId, geometry.lastPoint.x, geometry.lastPoint.y);
+  }
+}
+
+function clearPendingResizeRelease(entry: OverlayEntry): void {
+  if (!entry.geometry.pendingRelease) return;
+  clearTimeout(entry.geometry.pendingRelease.timer);
+  entry.geometry.pendingRelease = undefined;
 }
 
 export function presentMobileVoiceOverlay(input: {
@@ -118,11 +175,10 @@ export function presentMobileVoiceOverlay(input: {
   onAction: (action: HoldToTalkExternalActionKind) => void;
 }): boolean {
   if (currentEntry) return false;
-  cancelRect = null;
-  editRect = null;
   currentEntry = {
     state: {
       sessionId: input.sessionId,
+      geometryInstanceId: ++nextGeometryInstanceId,
       tapMode: input.tapMode,
       limitSeconds: input.limitSeconds > 0 ? input.limitSeconds : 180,
       startedAt: Date.now(),
@@ -137,6 +193,7 @@ export function presentMobileVoiceOverlay(input: {
     },
     onAction: input.onAction,
     safetyTimer: null,
+    geometry: { zones: null, measurement: 0, awaitingLayout: false, needsPointerAfterResize: false },
   };
   emit();
   return true;
@@ -173,7 +230,11 @@ export function moveMobileVoiceOverlayPointer(
 ): boolean {
   if (!currentEntry || currentEntry.state.sessionId !== sessionId) return false;
   if (currentEntry.state.tapMode || currentEntry.state.closing) return false;
-  const nextZone = resolveMobileVoiceOverlayZone(x, y, cancelRect, editRect);
+  const { geometry } = currentEntry;
+  geometry.lastPoint = { x, y };
+  geometry.needsPointerAfterResize = false;
+  if (geometry.awaitingLayout || geometry.pendingRelease) return false;
+  const nextZone = resolveMobileVoiceOverlayZone(x, y, geometry.zones?.cancel ?? null, geometry.zones?.edit ?? null);
   if (nextZone === currentEntry.state.zone) return false;
   currentEntry = {
     ...currentEntry,
@@ -209,12 +270,11 @@ export function chooseMobileVoiceOverlayAction(
   }
 
   if (entry.state.closing) return;
+  clearPendingResizeRelease(entry);
 
   if (action === 'cancel' || action === 'edit' || action === 'interrupted') {
     if (entry.safetyTimer) clearTimeout(entry.safetyTimer);
     currentEntry = null;
-    cancelRect = null;
-    editRect = null;
     emit();
     entry.onAction(action);
     return;
@@ -240,10 +300,24 @@ export function chooseMobileVoiceOverlayAction(
 
 export function releaseMobileVoiceOverlayPointer(
   sessionId: string,
-  point?: { x: number; y: number },
+  point?: OverlayPoint,
 ): void {
   const entry = currentEntry;
-  if (!entry || entry.state.sessionId !== sessionId) return;
+  if (!entry || entry.state.sessionId !== sessionId || entry.state.closing) return;
+  const { geometry } = entry;
+  if (!entry.state.tapMode && geometry.awaitingLayout) {
+    if (geometry.pendingRelease) return;
+    const timer = setTimeout(() => {
+      if (currentEntry?.geometry !== geometry || !geometry.pendingRelease) return;
+      chooseMobileVoiceOverlayAction(sessionId, 'edit');
+    }, RESIZE_RELEASE_WAIT_MS);
+    geometry.pendingRelease = { point: point ?? geometry.lastPoint, timer };
+    return;
+  }
+  if (!entry.state.tapMode && !point && geometry.needsPointerAfterResize) {
+    chooseMobileVoiceOverlayAction(sessionId, 'edit');
+    return;
+  }
   if (point) {
     moveMobileVoiceOverlayPointer(sessionId, point.x, point.y);
   }
@@ -257,9 +331,8 @@ export function dismissMobileVoiceOverlay(sessionId?: string): void {
   if (!entry) return;
   if (sessionId && entry.state.sessionId !== sessionId) return;
   if (entry.safetyTimer) clearTimeout(entry.safetyTimer);
+  clearPendingResizeRelease(entry);
   currentEntry = null;
-  cancelRect = null;
-  editRect = null;
   emit();
 }
 
