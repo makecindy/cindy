@@ -5,7 +5,7 @@ import { isCanonicalBase64 } from '@cindy/maker-shared';
 import { ComposerDragTickets, DRAG_TICKET_METHOD, DRAG_TICKETS_INVALIDATED, invalidDragTicket } from './composerDrag.js';
 import { VIEW_STATE_KEY, VIEW_STATE_METHOD, VIEW_STATE_CAPABILITY, ViewStateWriter, viewStateError, viewStateSnapshot, type ViewStateStorage } from './viewState.js';
 import { createLogger } from '../logger.js';
-import { hostAppSdkAsset } from './hostSdk.js';
+import { loadHostAppSdkAsset } from './hostSdk.js';
 import { GHOST_PIPE_CALL_MAX_TOTAL_MS } from '../../shared/ghost.js';
 import { pagePermissionGrants } from './pagePermissions.js';
 import { createPluginAssets } from './pluginAssets.js';
@@ -635,6 +635,8 @@ export class McpAppsHost {
         resource = { ...parsed, policy: appCsp(parsed.meta) };
         if (config.plugin) this.resourceCache.set(owner, resourceKey, resource);
       }
+      const hostAppSdkAsset = await loadHostAppSdkAsset();
+      assertOpeningSource();
       const policy = resource.policy;
       if (config.plugin) {
         const allowed = new Set(config.plugin.domains);
