@@ -156,7 +156,7 @@ export function useTeammateOrganization(ownerId: string | null, singletonCindyDe
   const authDeviceId = useCurrentAuthDeviceId();
   const authoritativeDevices = useDeviceLinkDeviceListAuthoritative();
   const revokedDevices = useSyncExternalStore(revokedDevicesStore.subscribe, revokedDevicesStore.getSnapshot, revokedDevicesStore.getSnapshot);
-  const canRefreshAliases = verifiedCloud.enabled;
+  const canRefreshAliases = verifiedCloud.enabled && verifiedCloud.__companionCloudStateVersion !== 1;
   const unavailableOnDevice = !verifiedCloud.enabled && verifiedCloud.humanActorId ? verifiedCloud.selfDeviceId : null;
   const useStoredAliases = !canRefreshAliases && !unavailableOnDevice;
   const linkedDevices = useMemo(() => new Set(!canRefreshAliases && authoritativeDevices ? (devices ?? [])

@@ -737,7 +737,11 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
       if (caller?.signal.aborted && acceptedWork)
         throw createIpcError('RESULT_UNKNOWN', 'The page changed while waiting; the run record is the source of truth');
       caller?.signal.throwIfAborted();
-      return interpret(entry, reply, instance, acceptedWork);
+      const result = interpret(entry, reply, instance, acceptedWork);
+      if (entry.channel === 'maker:companion-cloud:state' || entry.channel === 'maker:companion-cloud:state:v2') {
+        return { ...(result as Record<string, unknown>), __companionCloudStateVersion: entry.channel.endsWith(':v2') ? 2 : 1 };
+      }
+      return result;
     };
     if (document?.focusRelease !== undefined) {
       return focusConfirmation ? send(document, String(document.focusRelease)) : undefined;

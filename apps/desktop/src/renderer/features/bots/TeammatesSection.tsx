@@ -1596,6 +1596,13 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
         ? undefined
         : { taskDoneAck: taskDoneAckForBot(entry.kind === 'cindy' ? currentCindy?.bot : entry.bot) },
     );
+    const catStatus = entry.kind === 'group'
+      ? mergedStatus
+      : companionCatTaskStatus(
+        baseStatus,
+        nestedSummary,
+        { taskDoneAck: taskDoneAckForBot(entry.kind === 'cindy' ? currentCindy?.bot : entry.bot) },
+      );
 
     let status = mergedStatus;
     let mentioned = rawMentioned;
@@ -1637,6 +1644,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
       name,
       selected,
       status,
+      catStatus,
       mentioned,
       ordinaryWatchedGroupUnread,
       ordinaryUnreadCount,
@@ -1885,7 +1893,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
               ...(hiddenMentioned ? [t('bots.groupChat.server.thread.hintMentioned')] : [])].join(' · ');
             return (
               <>
-                {shown.map(({ entry, key, selected, status, mentioned, label }) => (
+                {shown.map(({ entry, key, selected, status, catStatus, mentioned, label }) => (
                   <Tip key={key} text={label} side="bottom">
                     <button
                       type="button"
@@ -1961,7 +1969,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                                 livePriority: selected ? 'high' : 'normal',
                                 sidebarPresenceKey: companionPresenceKey(stripBot.id, 'deviceId' in stripBot ? stripBot.deviceId : undefined),
                                 liveState: resolveCompanionCatState({
-                                  status,
+                                  status: catStatus,
                                   hasPendingChoice: stripBot.hasPendingChoice,
                                   activity: stripActivity,
                                   workingPhase: stripWorking,
