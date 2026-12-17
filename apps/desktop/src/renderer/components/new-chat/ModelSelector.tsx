@@ -4025,17 +4025,28 @@ export interface TriggerTailResetKeyInput {
   ultraCompactToolbar: boolean;
   engineIconOnly: boolean;
   showSourceWarning: boolean;
+  showSourceIssue?: boolean;
+  sourceIssueLabel?: string | null;
   showingPlaceholder: boolean;
   isBudget: boolean;
+  selectionPreparation?: 'pending' | 'preparing' | 'failed' | null;
+  draftModelWarning?: boolean;
+  draftModelPending?: boolean;
+  triggerRemoteModelLoading?: boolean;
+  triggerRemoteModelLoadFailed?: boolean;
+  followResolved?: boolean;
+  showEffortShortcut?: boolean;
   language: string;
   displayedEngineMarkVendor: string | null | undefined;
   modelId: string;
   modelLabelContent: string;
   effort: string | null | undefined;
+  effortLabel?: string | null;
   triggerFastOn: boolean | string;
   fallbackBadge: string | null | undefined;
   triggerEngineProviderId: string | null | undefined;
   triggerEngineName: string | null | undefined;
+  triggerEngineKnownModelName?: boolean;
   triggerEngineModelId: string | null | undefined;
   triggerEngineModelLabel: string | null | undefined;
   triggerEngineEffort: string | null | undefined;
@@ -4043,29 +4054,45 @@ export interface TriggerTailResetKeyInput {
   triggerEnginePending: boolean;
   activePluginModelName: string | null | undefined;
   shownModelGroupRowName: string | null | undefined;
+  shownModelGroupName?: string | null;
   agentName: string | null | undefined;
   managedCustomCompactModelName: string | null | undefined;
   shownModelGroupEffortLabel: string | null | undefined;
 }
 
 export function buildTriggerTailResetKey(input: TriggerTailResetKeyInput): string {
+  const preparationIndicator =
+    input.selectionPreparation === 'preparing' || input.selectionPreparation === 'failed'
+      ? input.selectionPreparation
+      : '';
   return [
     input.dense ? '1' : '0',
     input.compactToolbar ? '1' : '0',
     input.ultraCompactToolbar ? '1' : '0',
     input.engineIconOnly ? '1' : '0',
     input.showSourceWarning ? '1' : '0',
+    input.showSourceIssue ? '1' : '0',
+    input.sourceIssueLabel ?? '',
     input.showingPlaceholder ? '1' : '0',
     input.isBudget ? '1' : '0',
+    preparationIndicator,
+    input.draftModelWarning ? '1' : '0',
+    input.draftModelPending ? '1' : '0',
+    input.triggerRemoteModelLoading ? '1' : '0',
+    input.triggerRemoteModelLoadFailed ? '1' : '0',
+    input.followResolved ? '1' : '0',
+    input.showEffortShortcut ? '1' : '0',
     input.language,
     input.displayedEngineMarkVendor ?? '',
     input.modelId,
     input.modelLabelContent,
     input.effort ?? '',
+    input.effortLabel ?? '',
     String(input.triggerFastOn),
     input.fallbackBadge ?? '',
     input.triggerEngineProviderId ?? '',
     input.triggerEngineName ?? '',
+    input.triggerEngineKnownModelName ? '1' : '0',
     input.triggerEngineModelId ?? '',
     input.triggerEngineModelLabel ?? '',
     input.triggerEngineEffort ?? '',
@@ -4073,6 +4100,7 @@ export function buildTriggerTailResetKey(input: TriggerTailResetKeyInput): strin
     input.triggerEnginePending ? '1' : '0',
     input.activePluginModelName ?? '',
     input.shownModelGroupRowName ?? '',
+    input.shownModelGroupName ?? '',
     input.agentName ?? '',
     input.managedCustomCompactModelName ?? '',
     input.shownModelGroupEffortLabel ?? '',
@@ -5111,17 +5139,28 @@ export function ModelSelector({
       ultraCompactToolbar,
       engineIconOnly,
       showSourceWarning,
+      showSourceIssue,
+      sourceIssueLabel,
       showingPlaceholder,
       isBudget,
+      selectionPreparation,
+      draftModelWarning: Boolean(draftModelWarning),
+      draftModelPending,
+      triggerRemoteModelLoading,
+      triggerRemoteModelLoadFailed,
+      followResolved,
+      showEffortShortcut,
       language: resolvedTranslationLanguage(i18n),
       displayedEngineMarkVendor,
       modelId,
       modelLabelContent,
       effort,
+      effortLabel,
       triggerFastOn,
       fallbackBadge: fallbackOption?.badge,
       triggerEngineProviderId: triggerEngine?.engine?.providerId,
       triggerEngineName: triggerEngine?.name,
+      triggerEngineKnownModelName: Boolean(triggerEngineKnownModelName),
       triggerEngineModelId: triggerEngine?.modelId,
       triggerEngineModelLabel,
       triggerEngineEffort: triggerEngine?.effort,
@@ -5129,6 +5168,7 @@ export function ModelSelector({
       triggerEnginePending: Boolean(triggerEngine?.pending),
       activePluginModelName: activePluginModel?.name,
       shownModelGroupRowName: shownModelGroupRow?.name,
+      shownModelGroupName,
       agentName,
       managedCustomCompactModelName,
       shownModelGroupEffortLabel,

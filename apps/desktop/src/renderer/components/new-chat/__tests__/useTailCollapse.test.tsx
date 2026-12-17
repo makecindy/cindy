@@ -167,4 +167,48 @@ describe('useTailCollapse', () => {
     expect(asyncLabel).not.toBe(base);
     expect(localizedEffort).not.toBe(asyncLabel);
   });
+
+  it('re-measures when selectionPreparation or trigger status indicators change without composer resize', () => {
+    const pendingKey = buildTriggerTailResetKey(
+      baseResetKeyInput({ selectionPreparation: 'pending' }),
+    );
+    const noneKey = buildTriggerTailResetKey(baseResetKeyInput());
+    expect(pendingKey).toBe(noneKey);
+
+    const view = render(<Probe resetKey={pendingKey} />);
+    expect(latestCollapsed).toBe(false);
+    expect(scrollWidthReads).toBe(1);
+
+    scrollWidth = 170;
+    const preparingKey = buildTriggerTailResetKey(
+      baseResetKeyInput({ selectionPreparation: 'preparing' }),
+    );
+    expect(preparingKey).not.toBe(pendingKey);
+    view.rerender(<Probe resetKey={preparingKey} />);
+    expect(latestCollapsed).toBe(true);
+    expect(scrollWidthReads).toBe(2);
+
+    scrollWidth = 175;
+    const failedKey = buildTriggerTailResetKey(
+      baseResetKeyInput({ selectionPreparation: 'failed' }),
+    );
+    expect(failedKey).not.toBe(preparingKey);
+    view.rerender(<Probe resetKey={failedKey} />);
+    expect(latestCollapsed).toBe(true);
+    expect(scrollWidthReads).toBe(3);
+
+    scrollWidth = 80;
+    view.rerender(<Probe resetKey={noneKey} />);
+    expect(latestCollapsed).toBe(false);
+    expect(scrollWidthReads).toBe(4);
+
+    const warningKey = buildTriggerTailResetKey(
+      baseResetKeyInput({ draftModelWarning: true }),
+    );
+    const loadingKey = buildTriggerTailResetKey(
+      baseResetKeyInput({ triggerRemoteModelLoading: true }),
+    );
+    expect(warningKey).not.toBe(noneKey);
+    expect(loadingKey).not.toBe(noneKey);
+  });
 });
