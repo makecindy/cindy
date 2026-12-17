@@ -3,10 +3,11 @@ import { act, createElement as el } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { InlineVideoPlayer } from '@/session/InlineVideoPlayer';
+import { MessageListVisibility } from '@/session/messageListVisibility';
 const h = vi.hoisted(() => ({ player: null as any, download: null as any }));
 vi.mock('@/session/VideoDownloadButton', () => ({ VideoDownloadButton: (props: any) => { h.download = props; return null; } }));
 vi.mock('react-native', () => ({
-  View: ({ children }: any) => el('div', null, children),
+  View: ({ children, ref }: any) => el('div', { ref }, children),
   Pressable: ({ children, onPress, disabled, testID }: any) => el('button', { onClick: onPress, disabled, 'data-testid': testID }, children),
   ActivityIndicator: () => el('span', null, 'loading'),
   StyleSheet: { absoluteFill: {} },
@@ -112,6 +113,34 @@ it('cancels a hidden pending play and requires a fresh tap when the row returns'
   expect(h.player).toMatchObject({ autoPlay: false, nativeControls: false });
   await click();
   expect(h.player).toMatchObject({ autoPlay: true, nativeControls: true });
+});
+
+it('drops a late manual load when the viewport shrinks past the video without hiding its row', async () => {
+  let bottom = 800;
+  const list = new MessageListVisibility(() => ({ top: 80, bottom }));
+  const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, 500, 300, 180));
+  let finish!: (media: typeof result) => void;
+  const resolve = vi.fn().mockImplementationOnce(() => new Promise(done => { finish = done; })).mockResolvedValue(result);
+  try {
+    act(() => root.render(el(InlineVideoPlayer, { url, label: 'Clip', width: 300, visible: false, list, resolve })));
+    expect(resolve).not.toHaveBeenCalled();
+    await click();
+    expect(resolve).toHaveBeenCalledOnce();
+    bottom = 500;
+    act(() => list.viewportChanged());
+    expect(resolve.mock.calls[0][1].signal.aborted).toBe(true);
+    bottom = 800;
+    act(() => list.viewportChanged());
+    await act(async () => finish(result));
+    expect(h.player).toBeNull();
+    await click();
+    expect(resolve).toHaveBeenCalledTimes(2);
+    expect(h.player).toMatchObject({ visible: true, autoPlay: true, nativeControls: true });
+    act(() => root.render(null));
+    bounds.mockClear();
+    act(() => list.viewportChanged());
+    expect(bounds).not.toHaveBeenCalled();
+  } finally { bounds.mockRestore(); }
 });
 it('rejects a non-video response and previews direct video without remote file access', async () => {
   const resolve = vi.fn().mockResolvedValue({ ...result, mimeType: 'text/html', previewable: false });

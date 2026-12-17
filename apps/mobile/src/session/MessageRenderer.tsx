@@ -337,7 +337,7 @@ import { AgentMessageView } from '@/session/AgentMessageView';
 import { MailLinkSpan } from '@/session/MailLinkSpan';
 import { ChatPathChipSpan } from '@/session/ChatPathChipSpan';
 import { useMarkdownSessionLink } from '@/session/useMarkdownSessionLink';
-import { TableMessageDocument, TableDocumentListContext, TableDocumentRow, useTableDocumentList } from '@/session/TableMessageDocument';
+import { TableMessageDocument, TableDocumentListContext, TableDocumentRow, TableDocumentRowContext, useTableDocumentList } from '@/session/TableMessageDocument';
 import { supportsTableMessageDocument } from '@/session/tableMessageHtml';
 import {
   useRemoteDeviceIdentity,
@@ -7142,6 +7142,12 @@ function OrcaCollabCard({ card, screenWidth, blockKey }: {
   );
 }
 
+function MessageVideo({ shown = true, ...props }: Omit<ComponentProps<typeof InlineVideoPlayer>, 'list'> & { shown?: boolean }) {
+  const row = useContext(TableDocumentRowContext);
+  const list = useContext(MessageListVisibilityContext);
+  return <InlineVideoPlayer {...props} list={shown && row?.visible && list?.viewport ? list : undefined} />;
+}
+
 const ViewabilityGatedMcpAppCard = memo(function ViewabilityGatedMcpAppCard(
   props: Omit<ComponentProps<typeof McpAppCard>, 'active'>,
 ) {
@@ -8627,7 +8633,7 @@ function MediaPreview({
 
   if (media.kind === 'video' && !presentationOnly) {
     return (
-      <InlineVideoPlayer key={media.url} url={media.url} label={label}
+      <MessageVideo key={media.url} url={media.url} label={label}
       width={layout.markdownTableAvailableWidth} visible={visible} resolve={onResolveRemoteMedia} onOpen={onOpen} />
     );
   }
@@ -11513,7 +11519,7 @@ export function MarkdownBody(props: Parameters<typeof MarkdownBodyBase>[0]) {
     <MessageHeavyContentVisibilityContext.Provider value={heavyContentVisible && visible}>{content}</MessageHeavyContentVisibilityContext.Provider>
   );
   const nativeProps = { ...props, androidTableSelection: false };
-  const renderMedia = (node: RichNode, visible: boolean) => withVisibility(<RichAnswerMedia node={node} body={nativeProps} />, visible);
+  const renderMedia = (node: RichNode, visible: boolean) => withVisibility(<RichAnswerMedia node={node} body={nativeProps} shown={visible} />, visible);
   const resolveRemoteMedia = useContext(MarkdownRemoteMediaContext);
   const loadImage = useCallback(async (url: string, signal: AbortSignal) => {
     if (!resolveRemoteMedia) throw new Error('remote media unavailable');
@@ -11538,7 +11544,7 @@ export function MarkdownBody(props: Parameters<typeof MarkdownBodyBase>[0]) {
   );
 }
 
-function RichAnswerMedia({ node, body }: { node: RichNode; body: Parameters<typeof MarkdownBodyBase>[0];
+function RichAnswerMedia({ node, body, shown }: { node: RichNode; body: Parameters<typeof MarkdownBodyBase>[0]; shown: boolean;
 }) {
   const styles = useMessageReadingStyles();
   const origin = useContext(ChatFilePathContext);
@@ -11577,7 +11583,7 @@ function RichAnswerMedia({ node, body }: { node: RichNode; body: Parameters<type
   return (
     <View style={{ minWidth: 0 }} onLayout={(event) => setWidth(event.nativeEvent.layout.width)}>
     {width > 0 && node.kind === 'video' ? (
-        <InlineVideoPlayer key={previewKey} url={url} label={label}
+        <MessageVideo key={previewKey} url={url} label={label} shown={shown}
       width={width} visible={visible} resolve={resolver}
       onOpen={body.onOpenPayload ? () => body.onOpenPayload!(buildMediaPayload(media, label)) : undefined} />
       ) : width > 0 ? (
