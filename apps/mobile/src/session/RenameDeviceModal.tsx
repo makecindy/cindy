@@ -1,5 +1,6 @@
 import { Modal, StyleSheet, View } from 'react-native';
 import { ModalContentArea } from '@/platform/ModalContentArea';
+import { renameInputState } from './renameInputState';
 import { useTranslation } from 'react-i18next';
 import { Text, TextInput } from '@/components/AppText';
 import { MainWindowActionGroup } from '@/components/MobilePrimitives';
@@ -33,7 +34,7 @@ export function RenameDeviceModal({
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const { t } = useTranslation();
-  const canSave = draft.trim().length > 0 && !saving;
+  const { canSave, editable, submitBehavior } = renameInputState({ draft, visible, editable: !saving });
   return (
     <Modal
       supportedOrientations={['portrait', 'portrait-upside-down', 'landscape-left', 'landscape-right']}
@@ -58,7 +59,8 @@ export function RenameDeviceModal({
           </Text>
           <TextInput
             autoFocus
-            editable={!saving}
+            editable={editable}
+            submitBehavior={submitBehavior}
             maxLength={MAX_DEVICE_NAME_LENGTH}
             onChangeText={onChangeDraft}
             onSubmitEditing={() => {

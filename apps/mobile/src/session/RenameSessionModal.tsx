@@ -1,5 +1,6 @@
 import { Modal, StyleSheet, View } from 'react-native';
 import { ModalContentArea } from '@/platform/ModalContentArea';
+import { renameInputState } from './renameInputState';
 import { useTranslation } from 'react-i18next';
 import { Text, TextInput } from '@/components/AppText';
 import { MainWindowActionButton, MainWindowActionGroup } from '@/components/MobilePrimitives';
@@ -28,7 +29,7 @@ export function RenameSessionModal({
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const { t } = useTranslation();
-  const canSave = draft.trim().length > 0 && !saving && !generating;
+  const { canSave, editable, submitBehavior } = renameInputState({ draft, visible, editable: !saving && !generating });
   return (
     <Modal supportedOrientations={["portrait", "portrait-upside-down", "landscape-left", "landscape-right"]} animationType="fade" transparent visible={visible}
       onRequestClose={() => {
@@ -50,7 +51,8 @@ export function RenameSessionModal({
           </View>
           <TextInput
             autoFocus
-            editable={!saving && !generating}
+            editable={editable}
+            submitBehavior={submitBehavior}
             maxLength={128}
             onChangeText={onChangeDraft}
             onSubmitEditing={() => {
