@@ -4,7 +4,7 @@ import { maybeGenerateSessionTaskSummary, setPinnedSectionCardMode } from '../..
 import { configureUserDataDir } from '../../../userDataPath.js';
 import { configureOwnerContext } from '../../../ownerContext.js';
 import { _setStoreForTests, set as setWorktree } from '../../../worktree/worktreeStore.js';
-import { gitExec } from '../../../worktree/gitExec.js';
+import * as worktreeDirty from '../../../worktree/dirty.js';
 import { queueSessionWorktreeRecycle } from '../../../worktree/recycleQueue.js';
 import * as worktreeManager from '../../../worktree/WorktreeManager.js';
 import { archiveQuietSilentTask } from '../../../scheduler-host/quietRunArchive.desktop.js';
@@ -3366,7 +3366,6 @@ describe('terminal intent during session creation', () => {
     const name = 'quiet-checkout';
     const checkout = path.join(h.userDataDir!, '.cindy-worktrees', name);
     await mkdir(checkout, { recursive: true });
-    await gitExec(['init', '--quiet'], checkout);
     await setWorktree(sessionId, {
       sessionId, name, path: checkout, baseRepo: h.userDataDir!, branch: `cindy/${name}`,
       sourceBranch: 'main', createdAt: new Date().toISOString(),
@@ -3398,6 +3397,7 @@ describe('terminal intent during session creation', () => {
 
     const permitRecycle = Promise.withResolvers<void>();
     const blocked = queueSessionWorktreeRecycle(() => permitRecycle.promise);
+    const isWorktreeDirty = vi.spyOn(worktreeDirty, 'isWorktreeDirty').mockResolvedValue(false);
     const removeWorktree = vi.spyOn(worktreeManager, 'removeWorktreeForSession').mockResolvedValue(undefined);
     try {
       const archive = archiveQuietSilentTask(sessionId, 1000, null, undefined, attempt);
@@ -3407,6 +3407,7 @@ describe('terminal intent during session creation', () => {
         await archive;
       }
 
+      expect(isWorktreeDirty).toHaveBeenCalledExactlyOnceWith(checkout);
       expect(sqlite.prepare('SELECT status FROM sessions WHERE id = ?').get(sessionId)).toEqual({ status });
       expect(cancelDeferredQuietArchive).toHaveBeenCalledTimes(status === 'archived' ? 1 : 0);
       expect(attempt.isCurrent()).toBe(false);
@@ -3421,6 +3422,7 @@ describe('terminal intent during session creation', () => {
       permitRecycle.resolve();
       await blocked;
       await queueSessionWorktreeRecycle(async () => {});
+      isWorktreeDirty.mockRestore();
       removeWorktree.mockRestore();
     }
   });
