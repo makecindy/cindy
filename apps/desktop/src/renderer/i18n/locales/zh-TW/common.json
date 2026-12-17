@@ -17425,6 +17425,7 @@
       "loading": "載入中…",
       "noSubdirs": "此目錄下沒有子資料夾",
       "doubleClickHint": "雙擊進入此資料夾",
+      "symlinkUnavailable": "無法在此處開啟符號連結",
       "tabExisting": "已有專案",
       "tabBrowse": "瀏覽資料夾",
       "existingEmpty": "對方機器上還沒有專案，可改用瀏覽資料夾新增。",

@@ -17425,6 +17425,7 @@
       "loading": "方载…",
       "noSubdirs": "此目录下无子卷匣",
       "doubleClickHint": "双击入此卷匣",
+      "symlinkUnavailable": "此处不可循符号链接",
       "tabExisting": "已有之案",
       "tabBrowse": "览卷匣",
       "existingEmpty": "彼机尚空无一案，可改览卷匣而增之。",

@@ -17425,6 +17425,7 @@
       "loading": "로드 중…",
       "noSubdirs": "하위 폴더가 없습니다",
       "doubleClickHint": "더블 클릭으로 진입",
+      "symlinkUnavailable": "여기서는 심볼릭 링크를 열 수 없습니다",
       "tabExisting": "기존 프로젝트",
       "tabBrowse": "폴더 찾아보기",
       "existingEmpty": "해당 기기에 아직 프로젝트가 없습니다. 폴더를 찾아 추가하세요.",

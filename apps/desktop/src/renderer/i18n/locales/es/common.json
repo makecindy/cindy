@@ -17672,6 +17672,7 @@
       "loading": "Cargando…",
       "noSubdirs": "No hay subcarpetas aquí",
       "doubleClickHint": "Haz doble clic para entrar",
+      "symlinkUnavailable": "Aquí no se pueden abrir enlaces simbólicos",
       "tabExisting": "Proyectos existentes",
       "tabBrowse": "Explorar carpetas",
       "existingEmpty": "Aún no hay proyectos en ese equipo. Explora las carpetas para agregar uno.",

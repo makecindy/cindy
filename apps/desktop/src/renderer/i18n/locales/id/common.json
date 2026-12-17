@@ -17493,6 +17493,7 @@
       "loading": "Memuat…",
       "noSubdirs": "Tidak ada subfolder di direktori ini",
       "doubleClickHint": "Klik dua kali untuk masuk",
+      "symlinkUnavailable": "Tautan simbolis tidak dapat dibuka di sini",
       "tabExisting": "Proyek yang sudah ada",
       "tabBrowse": "Telusuri folder",
       "existingEmpty": "Belum ada proyek di komputer itu. Telusuri folder untuk menambahkannya.",

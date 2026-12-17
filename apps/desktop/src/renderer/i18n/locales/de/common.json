@@ -17511,6 +17511,7 @@
       "loading": "Wird geladen…",
       "noSubdirs": "Keine Unterordner vorhanden",
       "doubleClickHint": "Zum Öffnen doppelklicken",
+      "symlinkUnavailable": "Symbolische Links lassen sich hier nicht öffnen",
       "tabExisting": "Vorhandene Projekte",
       "tabBrowse": "Ordner durchsuchen",
       "existingEmpty": "Noch keine Projekte auf diesem Rechner — durchsuche die Ordner, um eines hinzuzufügen.",

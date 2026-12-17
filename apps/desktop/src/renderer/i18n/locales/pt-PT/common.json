@@ -17672,6 +17672,7 @@
       "loading": "A carregar…",
       "noSubdirs": "Não há subpastas aqui",
       "doubleClickHint": "Clique duas vezes para entrar",
+      "symlinkUnavailable": "Não é possível abrir ligações simbólicas aqui",
       "tabExisting": "Projetos existentes",
       "tabBrowse": "Procurar pastas",
       "existingEmpty": "Ainda não há projetos nessa máquina — procure pastas para adicionar um.",

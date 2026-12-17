@@ -17509,6 +17509,7 @@
       "loading": "Loading…",
       "noSubdirs": "No subfolders here",
       "doubleClickHint": "Double-click to enter",
+      "symlinkUnavailable": "Symbolic links can’t be opened here",
       "tabExisting": "Existing projects",
       "tabBrowse": "Browse folders",
       "existingEmpty": "No projects on that machine yet — browse folders to add one.",

@@ -17672,6 +17672,7 @@
       "loading": "Chargement…",
       "noSubdirs": "Aucun sous-dossier ici",
       "doubleClickHint": "Double-cliquez pour ouvrir",
+      "symlinkUnavailable": "Impossible d’ouvrir les liens symboliques ici",
       "tabExisting": "Projets existants",
       "tabBrowse": "Parcourir",
       "existingEmpty": "Aucun projet sur cette machine pour le moment : parcourez les dossiers pour en ajouter un.",

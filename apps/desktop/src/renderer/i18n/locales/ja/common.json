@@ -17425,6 +17425,7 @@
       "loading": "読み込み中…",
       "noSubdirs": "サブフォルダはありません",
       "doubleClickHint": "ダブルクリックで開く",
+      "symlinkUnavailable": "ここではシンボリックリンクを開けません",
       "tabExisting": "既存のプロジェクト",
       "tabBrowse": "フォルダーを参照",
       "existingEmpty": "その端末にはまだプロジェクトがありません。フォルダーを参照して追加してください。",

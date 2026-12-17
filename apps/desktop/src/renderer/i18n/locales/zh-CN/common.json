@@ -17425,6 +17425,7 @@
       "loading": "加载中…",
       "noSubdirs": "此目录下没有子文件夹",
       "doubleClickHint": "双击进入此文件夹",
+      "symlinkUnavailable": "无法在此处打开符号链接",
       "tabExisting": "已有项目",
       "tabBrowse": "浏览文件夹",
       "existingEmpty": "对方机器上还没有项目，可改用浏览文件夹添加。",
