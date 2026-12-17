@@ -21,45 +21,20 @@ async function makePng(width = 4, height = 4): Promise<Buffer> {
 }
 
 function makeFixture() {
-  const selfId = randomUUID();
-  const otherHumanId = randomUUID();
-  const botLocalId = randomUUID();
-  const botRemoteId = randomUUID();
-  const assistantId = randomUUID();
-  const groupId = randomUUID();
-  const directId = randomUUID();
-  const messageId = randomUUID();
-  const executionId = randomUUID();
-  const mediaId = randomUUID();
+  const selfId = randomUUID(), otherHumanId = randomUUID(), botLocalId = randomUUID(), botRemoteId = randomUUID();
+  const assistantId = randomUUID(), groupId = randomUUID(), directId = randomUUID(), messageId = randomUUID();
+  const executionId = randomUUID(), mediaId = randomUUID();
 
   const me = {
     actor: { id: selfId, externalId: 'owner-1', kind: 'human', name: 'Owner' },
     deviceId: 'dev-local',
     groupAssistantActorId: assistantId,
     capabilities: {
-      conversationListStateVersion: 1,
-      groupLifecycleVersion: 1,
-      groupDissolveHide: 1,
-      groupOwnerTransferLeave: 1,
-      groupMemberAvatar: 1,
-      groupAvatar: 1,
-      messageReaders: 1,
-      groupNotificationSettings: 1,
-      groupMemberInvites: 1,
-      groupMemberMentionAll: 1,
-      groupMentionAudiences: 1,
-      personalMentionHistory: 1,
-      independentReplies: 1,
-      groupPublicAddress: 1,
-      groupThreadIndex: 1,
-      groupBotReplyInThread: 1,
-      groupTopicMode: 1,
-      groupMessageDelete: 1,
-      groupSlowmode: 1,
-      groupTopicLock: 1,
-      personalMask: 1,
-      groupAssistant: 1,
-      groupAssistantDevice: 1,
+      conversationListStateVersion: 1, groupLifecycleVersion: 1, groupDissolveHide: 1, groupOwnerTransferLeave: 1,
+      groupMemberAvatar: 1, groupAvatar: 1, messageReaders: 1, groupNotificationSettings: 1, groupMemberInvites: 1,
+      groupMemberMentionAll: 1, groupMentionAudiences: 1, personalMentionHistory: 1, independentReplies: 1,
+      groupPublicAddress: 1, groupThreadIndex: 1, groupBotReplyInThread: 1, groupTopicMode: 1, groupMessageDelete: 1,
+      groupSlowmode: 1, groupTopicLock: 1, personalMask: 1, groupAssistant: 1, groupAssistantDevice: 1,
     },
   };
 
@@ -72,22 +47,9 @@ function makeFixture() {
   const baseSnapshot: Snapshot = {
     cursor: '10',
     room: {
-      id: groupId,
-      kind: 'group' as const,
-      name: 'Cloud Room',
-      topic: 'Topic',
-      description: 'Desc',
-      state: 'joined',
-      revision: 3,
-      archived: false,
-      dissolved_at: null,
-      allow_member_invites: false,
-      chat_mode: 'topic' as const,
-      public_address: null as string | null,
-      response_mode: 'mentioned' as const,
-      speaking_mode: 'auto' as const,
-      created_at: '2026-01-01T00:00:00.000Z',
-      updated_at: '2026-01-01T00:00:00.000Z',
+      id: groupId, kind: 'group', name: 'Cloud Room', topic: 'Topic', description: 'Desc', state: 'joined', revision: 3,
+      archived: false, dissolved_at: null, allow_member_invites: false, chat_mode: 'topic', public_address: null,
+      response_mode: 'mentioned', speaking_mode: 'auto', created_at: '2026-01-01T00:00:00.000Z', updated_at: '2026-01-01T00:00:00.000Z',
     },
     members: [
       { id: selfId, kind: 'human', name: 'Owner', displayName: 'Owner', avatar: null, nickname: null, ownerName: 'Owner', ownerActorId: selfId, role: 'owner', state: 'joined', guestAccess: 'none', accessRevision: 1 },
@@ -95,44 +57,28 @@ function makeFixture() {
       { id: botLocalId, kind: 'bot', name: 'LocalBot', displayName: 'LocalBot', avatar: null, nickname: null, ownerName: 'Owner', ownerActorId: selfId, role: 'member', state: 'joined', guestAccess: 'chat', accessRevision: 1 },
       { id: assistantId, kind: 'bot', assistant: true, name: 'Assistant', displayName: 'Assistant', avatar: null, nickname: null, ownerName: 'Owner', ownerActorId: selfId, role: 'member', state: 'joined', guestAccess: 'tools', accessRevision: 1 },
     ],
-    messages: [
-      {
-        id: messageId,
-        seq: '7',
-        authorId: selfId,
-        author: { kind: 'human', name: 'Owner' },
-        origin: 'user',
-        threadRootId: null,
-        deleted: false,
-        locked: false,
-        revision: 1,
-        createdAt: '2026-01-01T00:00:00.000Z',
-        content: [{ type: 'text', text: 'hello' }],
-      },
-    ],
+    messages: [{
+      id: messageId, seq: '7', authorId: selfId, author: { kind: 'human', name: 'Owner' }, origin: 'user',
+      threadRootId: null, deleted: false, locked: false, revision: 1, createdAt: '2026-01-01T00:00:00.000Z',
+      content: [{ type: 'text', text: 'hello' }],
+    }],
     reads: [{ thread_key: 'main', read_seq: '2' }],
   };
 
   const calls: Array<{ route: string; method: string; body?: unknown; actorId?: string; singleDispatch?: boolean }> = [];
   const dispatched: Array<{ route: string; method: string; committed: boolean }> = [];
-  const changed: string[] = [];
+  const changed: string[] = [], subscribed: string[] = [], revokedShares: string[] = [];
   const cleanedUp: Array<{ groupId: string; reason: 'left' | 'dissolved' }> = [];
   const cancelledEdits: Array<{ groupId: string; messageId: string | null | undefined }> = [];
   const checkedLeases: Array<{ groupId: string; scope?: 'own' }> = [];
-  const subscribed: string[] = [];
   const publishedAttachments: Array<{ groupId: string; attachments: Record<string, unknown> }> = [];
-  const revokedShares: string[] = [];
   const createdShares: Array<{ groupId: string; token: string; actor: string }> = [];
   const personalList = createConversationListState();
 
   const state = {
-    held: false,
-    ownerAlive: true,
-    remoteOnline: true,
-    localClaimable: true,
+    held: false, ownerAlive: true, remoteOnline: true, localClaimable: true,
     localProfiles: [{ id: 'bot-local', status: 'active' }] as Array<{ id: string; status: string }>,
     handlers: new Map<string, (call: { route: string; method: string; body?: unknown; actorId?: string }) => unknown>(),
-    ossHandler: null as ((url: string, init: RequestInit, beforeDispatch?: () => void) => Promise<Response>) | null,
   };
 
   const shareId = 's'.repeat(32);
@@ -146,8 +92,7 @@ function makeFixture() {
       beforeDispatch?.();
       const entry = { route, method, body, actorId, singleDispatch };
       calls.push(entry);
-      const key = `${method} ${route}`;
-      const handler = state.handlers.get(key) ?? state.handlers.get(route);
+      const handler = state.handlers.get(`${method} ${route}`) ?? state.handlers.get(route);
       if (handler) return await handler(entry) as T;
       if (method === 'GET' && route === `/conversations/${groupId}/snapshot`) return structuredClone(baseSnapshot) as T;
       if (method === 'GET' && route === `/conversations/${directId}/snapshot`) {
@@ -157,32 +102,17 @@ function makeFixture() {
     },
     shares: {
       chatInviteShareBase: () => 'https://share.invalid',
-      async createChatInviteShare(roomId, token, actor, access) {
-        access.assertWritable();
-        createdShares.push({ groupId: roomId, token, actor });
-        return shareLink;
-      },
-      async resolveChatInviteShare(id, access) {
-        access.assertDeliveryCurrent();
-        if (id === shareId) return 'A'.repeat(43);
-        throw new Error('INVITATION_NOT_FOUND');
-      },
-      async notifyChatInviteRevoked(id, access) {
-        access.assertWritable();
-        revokedShares.push(id);
-      },
+      async createChatInviteShare(roomId, token, actor, access) { access.assertWritable(); createdShares.push({ groupId: roomId, token, actor }); return shareLink; },
+      async resolveChatInviteShare(id, access) { access.assertDeliveryCurrent(); if (id === shareId) return 'A'.repeat(43); throw new Error('INVITATION_NOT_FOUND'); },
+      async notifyChatInviteRevoked(id, access) { access.assertWritable(); revokedShares.push(id); },
     },
     ossBaseUrl: () => 'https://oss.invalid',
     token: () => 'tok-synthetic',
-    async outboundFetch(url, init, beforeDispatch) {
+    async outboundFetch(url, _init, beforeDispatch) {
       beforeDispatch?.();
-      if (state.ossHandler) return state.ossHandler(url, init, beforeDispatch);
       if (url.includes('/presign')) {
         return new Response(JSON.stringify({
-          putUrl: 'https://bucket.invalid/avatar.png',
-          publicUrl: 'https://cdn.invalid/uploaded-avatar.png',
-          key: 'avatars/test.png',
-          headers: {},
+          putUrl: 'https://bucket.invalid/avatar.png', publicUrl: 'https://cdn.invalid/uploaded-avatar.png', key: 'avatars/test.png', headers: {},
         }), { status: 200, headers: { 'content-type': 'application/json' } });
       }
       return new Response(null, { status: 200 });
@@ -206,17 +136,7 @@ function makeFixture() {
   const core = createCloudChatRoomsCore(ports);
   const receiptController = new AbortController();
 
-  function makeCtx(options: {
-    room?: string;
-    snapshot?: typeof baseSnapshot;
-    document?: string;
-    principal?: string;
-    meOverride?: typeof me;
-    actorsOverride?: typeof actors;
-    personalMask?: boolean;
-    lifetime?: AbortSignal;
-  } = {}): CloudChatCallContext {
-    const signal = new AbortController().signal;
+  function makeCtx(options: { room?: string; snapshot?: typeof baseSnapshot; personalMask?: boolean } = {}): CloudChatCallContext {
     const assertDelivery = (room?: string) => {
       if (!state.ownerAlive) throwIpcError('OWNER_CHANGED', 'Owner retired');
       if (options.room !== undefined && room !== options.room) throwIpcError('PERMISSION_DENIED', 'Wrong room');
@@ -225,25 +145,16 @@ function makeFixture() {
       assertDelivery(room);
       if (state.held) throwIpcError('PRECONDITION_FAILED', 'Profile held');
     };
-    const identity = buildCloudChatIdentity(options.meOverride ?? me, options.actorsOverride ?? actors);
+    const identity = buildCloudChatIdentity(me, actors);
     return {
       authority: {
-        principal: options.principal ?? 'owner-1:doc-1',
-        requestId: randomUUID(),
-        receiptLifetime: options.lifetime ?? receiptController.signal,
-        assertReadable: assertDelivery,
-        assertDeliveryCurrent: assertDelivery,
-        assertWritable,
+        principal: 'owner-1:doc-1', requestId: randomUUID(), receiptLifetime: receiptController.signal,
+        assertReadable: assertDelivery, assertDeliveryCurrent: assertDelivery, assertWritable,
       },
-      revision: 'rev-3',
-      signal,
-      document: options.document ?? 'doc-1',
+      revision: 'rev-3', signal: new AbortController().signal, document: 'doc-1',
       identity: options.personalMask === undefined ? identity : { ...identity, personalMask: options.personalMask },
       snapshot: options.snapshot ?? (options.room === groupId ? structuredClone(baseSnapshot) : undefined),
-      canFinalize() {
-        assertDelivery(options.room);
-        return !state.held;
-      },
+      canFinalize: () => { assertDelivery(options.room); return !state.held; },
       onDispatch(route, method) {
         const record = { route, method, committed: false };
         dispatched.push(record);
@@ -254,8 +165,8 @@ function makeFixture() {
 
   return {
     selfId, otherHumanId, botLocalId, botRemoteId, assistantId, groupId, directId, messageId, executionId, mediaId,
-    shareId, shareLink, me, actors, baseSnapshot, calls, dispatched, changed, cleanedUp, cancelledEdits, checkedLeases, subscribed,
-    publishedAttachments, revokedShares, createdShares, personalList, state, core, receiptController, makeCtx,
+    shareId, shareLink, baseSnapshot, calls, changed, cleanedUp, cancelledEdits, checkedLeases, subscribed,
+    publishedAttachments, revokedShares, createdShares, state, core, makeCtx,
   };
 }
 

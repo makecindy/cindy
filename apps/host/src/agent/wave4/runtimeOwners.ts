@@ -1268,14 +1268,20 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
     const ctx = { ...req, signal: grant.signal, assertCallerAuthorized: grant.assertCurrent };
     if (area === 'chatRooms') {
       if (name === 'maker:chat-server:status') {
-        return async () => {
+        const registered = window(grant);
+        const assertWindowCurrent = () => {
           grant.assertCurrent();
+          if (roles.get(grant.registration) !== registered) retired();
+        };
+        req.registerReplyCheck?.(() => { try { assertWindowCurrent(); return true; } catch { return false; } });
+        return async () => {
+          assertWindowCurrent();
           if (getActiveAppSession().mode !== 'cloud') return { enabled: false, connected: false };
           const entry = input.groupEntry();
           if (!entry) return { enabled: false, connected: false };
           const connection = entry.captureConnectionLifetime();
           const connected = connection !== null && !connection.signal.aborted;
-          grant.assertCurrent();
+          assertWindowCurrent();
           return {
             enabled: true,
             connected,
@@ -1284,13 +1290,24 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
         };
       }
       if (name === 'maker:companion-avatar:resolve') {
+        const registered = window(grant);
+        const assertWindowDelivery = () => {
+          grant.assertCurrent();
+          if (roles.get(grant.registration) !== registered) retired();
+        };
+        const assertWindowWritable = () => {
+          assertWindowDelivery();
+          grant.assertBeforeCommit();
+        };
+        req.registerReplyCheck?.(() => { try { assertWindowDelivery(); return true; } catch { return false; } });
         return async payload => {
+          const docSignal = getHostDocumentLifetime(req);
           const hold = holdGeneration();
           return ensureCompanionAvatar().resolve(payload, {
             key: JSON.stringify([grant.registration.document, grant.document.generation, hold]),
-            signal: grant.signal,
-            assertDeliveryCurrent: grant.assertCurrent,
-            assertWritable: grant.assertBeforeCommit,
+            signal: AbortSignal.any([grant.signal, docSignal]),
+            assertDeliveryCurrent: assertWindowDelivery,
+            assertWritable: assertWindowWritable,
           });
         };
       }

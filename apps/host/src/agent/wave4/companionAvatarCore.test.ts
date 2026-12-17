@@ -25,6 +25,7 @@ import { lifoCleanup } from '../../test-support/cleanup.mjs';
 import {
   createCompanionAvatarCore,
   createHostRemoteAvatarTransport,
+  isOwnedTemporaryAvatarOssKey,
   type CompanionAvatarCallScope,
 } from './companionAvatarCore.js';
 
@@ -32,6 +33,10 @@ async function makePng(r: number, g: number, b: number): Promise<Buffer> {
   return getSharp()({
     create: { width: 4, height: 4, channels: 4, background: { r, g, b, alpha: 1 } },
   }).png().toBuffer();
+}
+
+function makeBlobUrl(seed: string): string {
+  return `cindy-media://blobs/${createHash('sha256').update(seed).digest('hex')}.png`;
 }
 
 async function createAvatarFixture(context: TestContext, mode: 'cloud' | 'local' = 'cloud') {
@@ -80,11 +85,16 @@ async function createAvatarFixture(context: TestContext, mode: 'cloud' | 'local'
     holdGeneration: 0,
     ownerAlive: true,
     peerCloseEpoch: 0,
+    transportEnabled: true,
     publicFetches: 0,
     remoteInvokes: 0,
+    lastInvokeArgs: null as unknown[] | null,
+    streamOpens: 0,
     removedKeys: [] as string[],
     publicResponder: null as ((url: string) => Promise<Response>) | null,
     remoteResponder: null as ((peer: string, url: string) => Promise<{ ok: boolean; result?: unknown; error?: { code?: string } }>) | null,
+    streamResponder: null as ((ossKey: string, check: () => void, signal?: AbortSignal) => Promise<Response>) | null,
+    removeHook: null as ((ossKey: string, check: () => void) => Promise<void> | void) | null,
     ossPayloads: new Map<string, Buffer>(),
   };
 
@@ -92,17 +102,27 @@ async function createAvatarFixture(context: TestContext, mode: 'cloud' | 'local'
     async invokeRemoteWorker(peer, _channel, args, check) {
       check?.();
       state.remoteInvokes++;
+      state.lastInvokeArgs = args;
       const url = (args[0] as { url: string }).url;
       if (state.remoteResponder) return state.remoteResponder(peer, url);
       return { ok: false, error: { code: 'NOT_FOUND' } };
     },
     getRemoteLinkCloseEpoch: () => state.peerCloseEpoch,
-    async downloadToBuffer(ossKey) {
+    async openMediaStream(ossKey, check, signal) {
+      check();
+      state.streamOpens++;
+      if (state.streamResponder) return state.streamResponder(ossKey, check, signal);
       const bytes = state.ossPayloads.get(ossKey);
       if (!bytes) throw new Error('MISSING_OSS_OBJECT');
-      return { bytes, contentType: 'image/png' };
+      return new Response(new Uint8Array(bytes), {
+        status: 200,
+        headers: { 'content-type': 'image/png', 'content-length': String(bytes.byteLength) },
+      });
     },
-    async removeRemote(ossKey) {
+    async removeRemote(ossKey, check) {
+      check();
+      await state.removeHook?.(ossKey, check);
+      check();
       state.removedKeys.push(ossKey);
     },
   });
@@ -111,22 +131,18 @@ async function createAvatarFixture(context: TestContext, mode: 'cloud' | 'local'
     profileDir: profile,
     blobStore,
     ingestMedia: ingest.ingestMedia,
-    async guardedFetch({ url }) {
+    async outboundFetch(url, _init, beforeDispatch) {
+      beforeDispatch();
       state.publicFetches++;
       const response = state.publicResponder
         ? await state.publicResponder(url)
         : new Response(null, { status: 404 });
-      return {
-        response,
-        finalUrl: url,
-        async release() {},
-      };
+      return { response, async release() {} };
     },
-    remoteTransport: () => transport,
+    remoteTransport: () => (state.transportEnabled ? transport : null),
   });
 
-  function makeScope(document = 'doc-1'): CompanionAvatarCallScope {
-    const controller = new AbortController();
+  function makeScope(document = 'doc-1', controller = new AbortController()): CompanionAvatarCallScope & { abort: () => void } {
     const hold = state.holdGeneration;
     const assertDeliveryCurrent = () => {
       controller.signal.throwIfAborted();
@@ -143,6 +159,7 @@ async function createAvatarFixture(context: TestContext, mode: 'cloud' | 'local'
       signal: controller.signal,
       assertDeliveryCurrent,
       assertWritable,
+      abort: () => controller.abort(),
     };
   }
 
@@ -160,8 +177,7 @@ test('public avatar fetch persists to real disk+SQLite, read-only cache lookup w
 
   f.state.held = true;
   f.state.holdGeneration++;
-  const missHeld = await f.core.resolve({ avatar: avatarUrl, fetch: false }, f.makeScope());
-  assert.equal(missHeld, null);
+  assert.equal(await f.core.resolve({ avatar: avatarUrl, fetch: false }, f.makeScope()), null);
   assert.equal(f.state.publicFetches, 0);
   assert.equal(existsSync(path.join(f.profile, 'cindy-media', '.companion-avatar.lock')), false);
 
@@ -179,8 +195,7 @@ test('public avatar fetch persists to real disk+SQLite, read-only cache lookup w
 
   f.state.held = true;
   f.state.holdGeneration++;
-  const hitDuringHold = await f.core.resolve({ avatar: avatarUrl, fetch: false }, f.makeScope());
-  assert.equal(hitDuringHold, fetched);
+  assert.equal(await f.core.resolve({ avatar: avatarUrl, fetch: false }, f.makeScope()), fetched);
   assert.equal(f.state.publicFetches, 1);
 });
 
@@ -195,18 +210,14 @@ test('mid-flight hold before commit aborts disk/DB write and clean retry succeed
       f.state.held = true;
       f.state.holdGeneration++;
     }
-    return new Response(new Uint8Array(png), {
-      status: 200,
-      headers: { 'content-type': 'image/png' },
-    });
+    return new Response(new Uint8Array(png), { status: 200, headers: { 'content-type': 'image/png' } });
   };
 
   await assert.rejects(
     f.core.resolve({ avatar: avatarUrl, fetch: true }, f.makeScope()),
     error => isIpcError(error) && error.code === 'PRECONDITION_FAILED',
   );
-  const cachedAfterHold = await f.core.resolve({ avatar: avatarUrl, fetch: false }, f.makeScope());
-  assert.equal(cachedAfterHold, null);
+  assert.equal(await f.core.resolve({ avatar: avatarUrl, fetch: false }, f.makeScope()), null);
 
   f.state.held = false;
   f.state.holdGeneration++;
@@ -214,51 +225,199 @@ test('mid-flight hold before commit aborts disk/DB write and clean retry succeed
   assert.ok(recovered && recovered.startsWith('cindy-media://blobs/'));
 });
 
-test('remote device fetch supports inlineBase64 and ossKey with removeRemote cleanup, and rejects oversized or peer-revoked fetches', async t => {
+test('remote device fetch supports inlineBase64 and owned temporary ossKey, rejects foreign keys and missing capability without deleting', async t => {
   const f = await createAvatarFixture(t, 'cloud');
   const inlinePng = await makePng(80, 90, 210);
   const ossPng = await makePng(210, 180, 30);
-  const hashA = createHash('sha256').update('remote-a').digest('hex');
-  const hashB = createHash('sha256').update('remote-b').digest('hex');
-  const hashBig = createHash('sha256').update('remote-big').digest('hex');
-  const blobA = `cindy-media://blobs/${hashA}.png`;
-  const blobB = `cindy-media://blobs/${hashB}.png`;
-  const blobBig = `cindy-media://blobs/${hashBig}.png`;
-  f.state.ossPayloads.set('oss/avatar-b', ossPng);
+  const blobInline = makeBlobUrl('remote-inline');
+  const blobOss = makeBlobUrl('remote-oss');
+  const blobBig = makeBlobUrl('remote-big');
+  const ownKey = `cindy/device-link/${f.ownerId}/temp-avatar-b.png`;
+  const bigKey = `cindy/device-link/${f.ownerId}/temp-avatar-big.png`;
+  f.state.ossPayloads.set(ownKey, ossPng);
+
+  assert.equal(isOwnedTemporaryAvatarOssKey(ownKey, f.ownerId), true);
+  assert.equal(isOwnedTemporaryAvatarOssKey('cindy/device-link/other-owner/a.png', f.ownerId), false);
+  assert.equal(isOwnedTemporaryAvatarOssKey('cindy/device-link/shared-task/t1/m1/a.png', f.ownerId), false);
+  assert.equal(isOwnedTemporaryAvatarOssKey('avatars/permanent.png', f.ownerId), false);
+  assert.equal(isOwnedTemporaryAvatarOssKey('agent-net-v3/slot/net/-/id/hash/image%2Fpng', f.ownerId), false);
+  assert.equal(isOwnedTemporaryAvatarOssKey(`cindy/device-link/${f.ownerId}/../other.png`, f.ownerId), false);
 
   f.state.remoteResponder = async (_peer, url) => {
-    if (url === blobA) return { ok: true, result: { inlineBase64: inlinePng.toString('base64'), mimeType: 'image/png', size: inlinePng.byteLength } };
-    if (url === blobB) return { ok: true, result: { ossKey: 'oss/avatar-b', mimeType: 'image/png', size: ossPng.byteLength } };
-    if (url === blobBig) return { ok: true, result: { ossKey: 'oss/avatar-big', mimeType: 'image/png', size: BOT_AVATAR_MAX_BYTES + 1 } };
+    if (url === blobInline) return { ok: true, result: { inlineBase64: inlinePng.toString('base64'), ossKey: 'avatars/do-not-delete.png', mimeType: 'image/png', size: inlinePng.byteLength } };
+    if (url === blobOss) return { ok: true, result: { ossKey: ownKey, mimeType: 'image/png', size: ossPng.byteLength } };
+    if (url === blobBig) return { ok: true, result: { ossKey: bigKey, mimeType: 'image/png', size: BOT_AVATAR_MAX_BYTES + 1 } };
     return { ok: false, error: { code: 'NOT_FOUND' } };
   };
 
-  const resolvedA = await f.core.resolve({ avatar: blobA, deviceId: 'peer-1', fetch: true }, f.makeScope());
-  assert.ok(resolvedA && resolvedA.startsWith('cindy-media://blobs/'));
+  const resolvedInline = await f.core.resolve({ avatar: blobInline, deviceId: 'peer-1', fetch: true }, f.makeScope());
+  assert.ok(resolvedInline && resolvedInline.startsWith('cindy-media://blobs/'));
+  assert.deepEqual(f.state.lastInvokeArgs, [{ url: blobInline, skipCache: true }]);
+  assert.deepEqual(f.state.removedKeys, []);
 
-  const resolvedB = await f.core.resolve({ avatar: blobB, deviceId: 'peer-1', fetch: true }, f.makeScope());
-  assert.ok(resolvedB && resolvedB.startsWith('cindy-media://blobs/'));
-  assert.ok(f.state.removedKeys.includes('oss/avatar-b'));
+  const resolvedOss = await f.core.resolve({ avatar: blobOss, deviceId: 'peer-1', fetch: true }, f.makeScope());
+  assert.ok(resolvedOss && resolvedOss.startsWith('cindy-media://blobs/'));
+  assert.deepEqual(f.state.removedKeys, [ownKey]);
 
   const rejectedBig = await f.core.resolve({ avatar: blobBig, deviceId: 'peer-1', fetch: true }, f.makeScope());
   assert.equal(rejectedBig, null);
-  assert.ok(f.state.removedKeys.includes('oss/avatar-big'));
+  assert.deepEqual(f.state.removedKeys, [ownKey, bigKey]);
 
-  const hashEpoch = createHash('sha256').update('remote-epoch').digest('hex');
-  f.state.remoteResponder = async () => {
-    f.state.peerCloseEpoch++;
-    return { ok: true, result: { inlineBase64: inlinePng.toString('base64'), mimeType: 'image/png' } };
-  };
+  const foreignKeys = [
+    'cindy/device-link/other-owner/victim.png',
+    'cindy/device-link/shared-task/task-1/member-1/shared.png',
+    'avatars/permanent.png',
+    'agent-net-v3/00000000-0000-0000-0000-000000000001/net/-/00000000-0000-0000-0000-000000000002/' + 'a'.repeat(64) + '/image%2Fpng',
+  ];
+  const opensBefore = f.state.streamOpens;
+  const removesBefore = f.state.removedKeys.length;
+  for (const [index, foreignKey] of foreignKeys.entries()) {
+    f.state.remoteResponder = async () => ({ ok: true, result: { ossKey: foreignKey, mimeType: 'image/png', size: 64 } });
+    await assert.rejects(
+      f.core.resolve({ avatar: makeBlobUrl(`foreign-${index}`), deviceId: 'peer-1', fetch: true }, f.makeScope()),
+      error => isIpcError(error) && error.code === 'PERMISSION_DENIED',
+    );
+  }
+  assert.equal(f.state.streamOpens, opensBefore);
+  assert.equal(f.state.removedKeys.length, removesBefore);
+
+  f.state.transportEnabled = false;
   await assert.rejects(
-    f.core.resolve({ avatar: `cindy-media://blobs/${hashEpoch}.png`, deviceId: 'peer-1', fetch: true }, f.makeScope()),
-    /AVATAR_DEVICE_CHANGED/,
+    f.core.resolve({ avatar: makeBlobUrl('no-transport'), deviceId: 'peer-1', fetch: true }, f.makeScope()),
+    error => isIpcError(error) && error.code === 'PERMISSION_DENIED',
   );
+  f.state.transportEnabled = true;
 });
 
-test('works in local mode, rejects symlink escape outside profile, and serializes concurrent writes across cross-process lock', async t => {
+test('missing-size oversized remote stream cancels incrementally before reading remaining chunks', async t => {
+  const f = await createAvatarFixture(t, 'cloud');
+  const blobUrl = makeBlobUrl('oversize-stream');
+  const ossKey = `cindy/device-link/${f.ownerId}/oversize-stream.png`;
+  const chunkSize = Math.floor(BOT_AVATAR_MAX_BYTES / 2) + 64;
+  let pulledChunks = 0;
+  let cancelled = false;
+
+  f.state.remoteResponder = async () => ({ ok: true, result: { ossKey, mimeType: 'image/png' } });
+  f.state.streamResponder = async () => new Response(new ReadableStream<Uint8Array>({
+    pull(controller) {
+      pulledChunks++;
+      if (pulledChunks > 5) {
+        controller.close();
+        return;
+      }
+      controller.enqueue(new Uint8Array(chunkSize).fill(0x41));
+    },
+    cancel() {
+      cancelled = true;
+    },
+  }), { status: 200, headers: { 'content-type': 'image/png' } });
+
+  const resolved = await f.core.resolve({ avatar: blobUrl, deviceId: 'peer-1', fetch: true }, f.makeScope());
+  assert.equal(resolved, null);
+  assert.equal(cancelled, true);
+  assert.ok(pulledChunks <= 3, `expected bounded early abort, pulled ${pulledChunks} chunks`);
+  assert.deepEqual(f.state.removedKeys, [ossKey]);
+});
+
+test('revocation mid-download or before cleanup (account switch, hold, doc abort, peer close) blocks removeRemote and commit', async t => {
+  const png = await makePng(140, 20, 180);
+  const scenarios = ['account-switch', 'hold', 'doc-abort', 'peer-close', 'oversize-revoked-before-cleanup', 'post-download-before-cleanup'] as const;
+
+  for (const scenario of scenarios) {
+    const f = await createAvatarFixture(t, 'cloud');
+    const blobUrl = makeBlobUrl(`revoke-${scenario}`);
+    const ossKey = `cindy/device-link/${f.ownerId}/${scenario}.png`;
+    const scope = f.makeScope(`doc-${scenario}`);
+
+    if (scenario === 'oversize-revoked-before-cleanup') {
+      f.state.remoteResponder = async () => {
+        f.state.held = true;
+        f.state.holdGeneration++;
+        return { ok: true, result: { ossKey, mimeType: 'image/png', size: BOT_AVATAR_MAX_BYTES + 1 } };
+      };
+    } else {
+      f.state.remoteResponder = async () => ({ ok: true, result: { ossKey, mimeType: 'image/png' } });
+      let chunk = 0;
+      f.state.streamResponder = async () => new Response(new ReadableStream<Uint8Array>({
+        pull(controller) {
+          chunk++;
+          if (chunk === 1) {
+            controller.enqueue(new Uint8Array(png.subarray(0, 8)));
+            if (scenario === 'account-switch') configureHostOwner({ userDataDir: f.profile, ownerId: 'other-account', mode: 'cloud' });
+            else if (scenario === 'hold') { f.state.held = true; f.state.holdGeneration++; }
+            else if (scenario === 'doc-abort') scope.abort();
+            else if (scenario === 'peer-close') f.state.peerCloseEpoch++;
+            return;
+          }
+          if (chunk === 2) {
+            controller.enqueue(new Uint8Array(png.subarray(8)));
+            controller.close();
+          }
+        },
+      }), { status: 200, headers: { 'content-type': 'image/png' } });
+      if (scenario === 'post-download-before-cleanup') {
+        f.state.removeHook = () => {
+          configureHostOwner({ userDataDir: f.profile, ownerId: 'switched-before-delete', mode: 'cloud' });
+        };
+      }
+    }
+
+    await assert.rejects(f.core.resolve({ avatar: blobUrl, deviceId: 'peer-1', fetch: true }, scope));
+    assert.deepEqual(f.state.removedKeys, [], `removeRemote must not run on ${scenario}`);
+    if (scenario === 'hold') {
+      f.state.held = false;
+      f.state.holdGeneration++;
+      assert.equal(await f.core.resolve({ avatar: blobUrl, deviceId: 'peer-1', fetch: false }, f.makeScope()), null);
+    }
+  }
+});
+
+test('local mode rejects remote device fetch via real capability guard, allows public fetch, rejects symlink escape, and serializes cross-process lock', async t => {
   const f = await createAvatarFixture(t, 'local');
   const png = await makePng(60, 140, 200);
   const avatarUrl = 'https://avatars.invalid/local-mode.png';
+  f.state.publicResponder = async () => new Response(new Uint8Array(png), {
+    status: 200,
+    headers: { 'content-type': 'image/png' },
+  });
+
+  const deniedLocalBlob = makeBlobUrl('local-denied-remote');
+  await assert.rejects(
+    f.core.resolve({ avatar: deniedLocalBlob, deviceId: 'peer-1', fetch: true }, f.makeScope()),
+    error => isIpcError(error) && error.code === 'PERMISSION_DENIED',
+  );
+  await assert.rejects(
+    f.core.resolve({ avatar: deniedLocalBlob, deviceId: 'peer-1', fetch: true }, f.makeScope()),
+    error => isIpcError(error) && error.code === 'PERMISSION_DENIED',
+  );
+  assert.equal(f.state.remoteInvokes, 0);
+
+  let redirectHops = 0;
+  f.state.publicResponder = async url => {
+    redirectHops++;
+    if (url === 'https://avatars.invalid/redirect-http.png') {
+      return new Response(null, { status: 302, headers: { location: 'http://insecure.invalid/a.png' } });
+    }
+    if (url === 'https://avatars.invalid/redirect-hold.png') {
+      f.state.held = true;
+      f.state.holdGeneration++;
+      return new Response(null, { status: 302, headers: { location: 'https://avatars.invalid/hop2.png' } });
+    }
+    return new Response(new Uint8Array(png), { status: 200, headers: { 'content-type': 'image/png' } });
+  };
+  await assert.rejects(
+    f.core.resolve({ avatar: 'https://avatars.invalid/redirect-http.png', fetch: true }, f.makeScope()),
+    error => isIpcError(error) && error.code === 'PERMISSION_DENIED',
+  );
+  assert.equal(redirectHops, 1);
+  redirectHops = 0;
+  await assert.rejects(
+    f.core.resolve({ avatar: 'https://avatars.invalid/redirect-hold.png', fetch: true }, f.makeScope()),
+    error => isIpcError(error) && error.code === 'PRECONDITION_FAILED',
+  );
+  assert.equal(redirectHops, 1);
+  f.state.held = false;
+  f.state.holdGeneration++;
   f.state.publicResponder = async () => new Response(new Uint8Array(png), {
     status: 200,
     headers: { 'content-type': 'image/png' },
@@ -274,8 +433,7 @@ test('works in local mode, rejects symlink escape outside profile, and serialize
   await mkdir(blobDir, { recursive: true });
   await symlink(outsideFile, path.join(blobDir, `${escapedHash}.png`));
   const escapedUrl = `cindy-media://blobs/${escapedHash}.png`;
-  const escapedLookup = await f.core.resolve({ avatar: escapedUrl, deviceId: 'peer-1', fetch: false }, f.makeScope());
-  assert.equal(escapedLookup, null);
+  assert.equal(await f.core.resolve({ avatar: escapedUrl, deviceId: 'peer-1', fetch: false }, f.makeScope()), null);
 
   const lockFile = path.join(f.profile, 'cindy-media', '.companion-avatar.lock');
   const png2 = await makePng(12, 34, 56);
@@ -283,10 +441,7 @@ test('works in local mode, rejects symlink escape outside profile, and serialize
   const fetchReturned = Promise.withResolvers<void>();
   f.state.publicResponder = async () => {
     fetchReturned.resolve();
-    return new Response(new Uint8Array(png2), {
-      status: 200,
-      headers: { 'content-type': 'image/png' },
-    });
+    return new Response(new Uint8Array(png2), { status: 200, headers: { 'content-type': 'image/png' } });
   };
   let releaseExternal!: () => void;
   const externalAcquired = Promise.withResolvers<void>();

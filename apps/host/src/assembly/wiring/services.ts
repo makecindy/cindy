@@ -7,6 +7,7 @@ import { parseClientEndpointManifest } from '@cindy/maker-shared/client-endpoint
 import { isModelSelectableForNewRoute } from '@cindy/model-providers';
 import { SESSION_IMPORT_PROGRESS_CHANNEL } from '../../../../desktop/src/shared/sessionImport.js';
 import { activeOwnerScopeKey, getActiveAppSession, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../../../../desktop/src/main/appSessionState.js';
+import { requireAppCapability } from '../../../../desktop/src/main/appCapabilities.js';
 import { getSelectedNewMakerRoute } from '../../../../desktop/src/main/maker-host/newMakerDefaultsCache.js';
 import { isReservedConnectionPluginSlug } from '../../../../desktop/src/main/cindy-brain/connectionAudienceResolver.js';
 import { resolveClaudeProjectsRoot } from '../../../../desktop/src/main/session-import/sources/claude.js';
@@ -800,27 +801,99 @@ export function batchThreeSources(s: BatchSource, source: {
     companionAvatar: {
       blobStore: hostBlobStore,
       ingestMedia: hostMediaIngest.ingestMedia,
+      outboundFetch: hostOutbound.guardedOutboundFetch,
       remoteTransport() {
+        if (!source.current() || !s.account.authenticated || isAppSessionBoundaryPending()) return null;
+        const session = getActiveAppSession();
+        const ownerScope = activeOwnerScopeKey();
+        const accountUserId = s.accountUser?.id ?? null;
         const link = source.deviceLink?.();
         const deviceLinkBase = endpoints().deviceLinkApiBaseUrl;
-        if (!link?.invokeRemoteWorker || !deviceLinkBase) return null;
+        if (session.mode !== 'cloud' || !session.dataOwnerId || !accountUserId || accountUserId !== session.dataOwnerId
+          || !link?.invokeRemoteWorker || typeof link.getRemoteLinkCloseEpoch !== 'function' || !deviceLinkBase) {
+          return null;
+        }
+        const assertTransport = (extra?: () => void, signal?: AbortSignal) => {
+          signal?.throwIfAborted();
+          requireAppCapability('canUseDeviceLink', 'Device Link requires a Cindy account.');
+          if (!source.current() || !s.account.authenticated || isAppSessionBoundaryPending()) {
+            throwIpcError('PERMISSION_DENIED', 'Device Link capability unavailable');
+          }
+          if (s.hostWriteRefusal()) {
+            throwIpcError('PRECONDITION_FAILED', 'Host write held');
+          }
+          const latest = getActiveAppSession();
+          if (latest.mode !== 'cloud' || latest.dataOwnerId !== session.dataOwnerId
+            || latest.generation !== session.generation || activeOwnerScopeKey() !== ownerScope
+            || s.accountUser?.id !== accountUserId) {
+            throwIpcError('OWNER_CHANGED', 'Original account session retired');
+          }
+          if (source.deviceLink?.() !== link || endpoints().deviceLinkApiBaseUrl !== deviceLinkBase) {
+            throwIpcError('PRECONDITION_FAILED', 'Device Link transport retired');
+          }
+          extra?.();
+        };
+        const transferScope = new AsyncLocalStorage<{ check: () => void; signal?: AbortSignal }>();
+        const scopedCheck = () => {
+          const op = transferScope.getStore();
+          if (!op) throwIpcError('PRECONDITION_FAILED', 'Missing media transfer authority scope');
+          assertTransport(op.check, op.signal);
+        };
+        const combineSignal = (inner?: AbortSignal | null) => {
+          const outer = transferScope.getStore()?.signal;
+          return outer && inner ? AbortSignal.any([outer, inner]) : outer ?? inner ?? undefined;
+        };
         const apiFetch: MediaTransferPorts['deviceLinkApiFetch'] = <T>(
           apiPath: string,
           opts?: Parameters<MediaTransferPorts['deviceLinkApiFetch']>[1],
-        ) => s.serverApi<T>(apiPath, { ...opts, baseUrl: deviceLinkBase, cache: 'no-store', redactErrorDetails: true });
+        ) => {
+          scopedCheck();
+          const hop = (resolvedBase: string) => { scopedCheck(); opts?.beforeHop?.(resolvedBase); };
+          const dispatch = () => { scopedCheck(); opts?.beforeDispatch?.(); };
+          return s.serverApi<T>(apiPath, {
+            ...opts,
+            baseUrl: () => { scopedCheck(); return deviceLinkBase; },
+            cache: 'no-store',
+            redactErrorDetails: true,
+            signal: combineSignal(opts?.signal),
+            beforeHop: hop,
+            beforeDispatch: dispatch,
+            authAdmission: () => { try { scopedCheck(); return true; } catch { return false; } },
+          });
+        };
         const transfer = createMediaTransfer({
-          fetch: (url, init) => hostOutbound.outboundFetch(url, init),
-          uploadFetch: (url, init) => hostOutbound.outboundFetch(url, init),
+          fetch: (url, init) => {
+            scopedCheck();
+            return hostOutbound.outboundFetch(
+              url,
+              { ...init, signal: combineSignal(init?.signal) },
+              scopedCheck,
+            );
+          },
+          uploadFetch: async () => { throwIpcError('UNSUPPORTED_CAPABILITY', 'Companion avatar transport is download-only'); },
           deviceLinkApiFetch: apiFetch,
           officialDeviceLinkApiFetch: apiFetch,
-          requireAppCapability: () => undefined,
+          requireAppCapability: (capability, message) => {
+            scopedCheck();
+            requireAppCapability(capability, message);
+          },
           mediaRouteForUpload: () => mediaRoute,
         });
         return createHostRemoteAvatarTransport({
-          invokeRemoteWorker: link.invokeRemoteWorker.bind(link),
-          getRemoteLinkCloseEpoch: link.getRemoteLinkCloseEpoch?.bind(link),
-          downloadToBuffer: ossKey => transfer.downloadToBuffer(ossKey),
-          removeRemote: ossKey => transfer.removeRemote(ossKey),
+          invokeRemoteWorker: (peer, channel, args, check) => {
+            const guarded = () => assertTransport(check);
+            guarded();
+            return link.invokeRemoteWorker!(peer, channel, args, guarded);
+          },
+          getRemoteLinkCloseEpoch: link.getRemoteLinkCloseEpoch.bind(link),
+          openMediaStream: (ossKey, check, signal) => transferScope.run({ check, signal }, () => {
+            scopedCheck();
+            return transfer.openMediaStream(ossKey, undefined, combineSignal(signal));
+          }),
+          removeRemote: (ossKey, check, signal) => transferScope.run({ check, signal }, () => {
+            scopedCheck();
+            return transfer.removeRemote(ossKey, scopedCheck);
+          }),
         });
       },
     },
