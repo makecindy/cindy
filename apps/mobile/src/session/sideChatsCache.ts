@@ -161,7 +161,7 @@ export function hydrateSideChatsFromStore(
   return { rows, parent };
 }
 
-export function getCachedSideChats(
+function getStoredSideChats(
   deviceId: string | null | undefined,
   parentSessionId: string | null | undefined,
   now = Date.now(),
@@ -176,6 +176,16 @@ export function getCachedSideChats(
       updatedAt: found.entry.updatedAt,
     };
   }
+  return null;
+}
+
+export function getCachedSideChats(
+  deviceId: string | null | undefined,
+  parentSessionId: string | null | undefined,
+  now = Date.now(),
+): CachedSideChatsEntry | null {
+  const stored = getStoredSideChats(deviceId, parentSessionId, now);
+  if (stored) return stored;
   const scope = captureSideChatsCacheScope();
   if (!scope) return null;
   const fromStore = hydrateSideChatsFromStore(deviceId, parentSessionId);
@@ -276,6 +286,7 @@ export function removeCachedSideChatRow(
 export const sideChatsCache = {
   captureScope: captureSideChatsCacheScope,
   get: getCachedSideChats,
+  getStored: getStoredSideChats,
   put: putCachedSideChats,
   upsertRow: upsertCachedSideChatRow,
   removeRow: removeCachedSideChatRow,

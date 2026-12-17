@@ -9,7 +9,7 @@ import { createRoot } from 'react-dom/client';
 import ts from 'typescript';
 import { describe, expect, it, vi } from 'vitest';
 import { getMobileAuthOwner, setMobileAuthOwner } from '../auth/authOwnerGeneration';
-import { captureSideChatsCacheScope, getCachedSideChats, putCachedSideChats } from '../session/sideChatsCache';
+import { captureSideChatsCacheScope, getCachedSideChats, isSideChatsCacheScopeCurrent, putCachedSideChats, sideChatsCache } from '../session/sideChatsCache';
 import { useSideChatCount } from '../session/useSideChatCount';
 import { summarizeSessionOverview } from '../session/sessionOverview';
 import { projectMobileSessionActions } from '../session/sessionActionProjection';
@@ -43,7 +43,7 @@ const sheet = { props: null as any };
 const native = ({ children }: any) => <div>{children}</div>;
 const translate = (key: string) => key;
 const bindings = {
-  React, useCallback: React.useCallback, useEffect: React.useEffect, useMemo: React.useMemo,
+  React, sideChatsCache, isSideChatsCacheScopeCurrent, useCallback: React.useCallback, useEffect: React.useEffect, useMemo: React.useMemo,
   useRef: React.useRef, useState: React.useState, useTranslation: () => ({ t: translate }),
   View: native, Text: native, ActivityIndicator: () => null, Platform: { OS: 'android' },
   Pressable: ({ children, testID, disabled, onPress, accessibilityLabel }: any) => (
@@ -57,7 +57,8 @@ const bindings = {
   MainWindowActionButton: ({ action }: any) => <button data-testid={action.testID} disabled={action.disabled} onClick={action.onPress}>{action.label}</button>,
   ErrorNotice: ({ message }: any) => <div>{message}</div>,
 };
-const compiled = ts.transpileModule(component.getText(source).replace('export function', 'function') + '; return SideChatsSheet;', {
+const offlineRows = source.statements.find(node => ts.isFunctionDeclaration(node) && node.name?.text === 'verifiedOfflineRows');
+const compiled = ts.transpileModule((offlineRows?.getText(source) ?? '') + '\n' + component.getText(source).replace('export function', 'function') + '; return SideChatsSheet;', {
   compilerOptions: { target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.React },
 }).outputText;
 const Picker = new Function(...Object.keys(bindings), compiled)(...Object.values(bindings));
