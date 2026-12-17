@@ -46,7 +46,7 @@ describe('ChatInput steer shortcut contract', () => {
     expect(windowKeydownBlock).toContain(
       'const isModifiedEnter = hasComposerModifier(event, platform);',
     );
-    expect(windowKeydownBlock).toContain("(enterIntent === 'queue' || enterIntent === 'steer')");
+    expect(windowKeydownBlock).toContain("(enterIntent === 'queue' || enterIntent === 'steer' || enterIntent === 'burst')");
     expect(windowKeydownBlock).toContain("currentState !== 'listening'");
     expect(windowKeydownBlock).toContain('void voiceInputStopAndSendRef.current(enterIntent);');
     const paletteGuard = windowComposerCaptureBlock.indexOf(
@@ -107,6 +107,17 @@ describe('ChatInput steer shortcut contract', () => {
         platform: 'darwin',
       }),
     ).toBe('queue');
+  });
+
+  it('uses ordinary Enter for burst delivery and keeps the modifier as an explicit queue override', () => {
+    const running = {
+      turnRunning: true,
+      platform: 'darwin',
+      followUpBehavior: 'burst',
+      alternateOnModifier: true,
+    } as const;
+    expect(resolveComposerEnterIntent(makeEnterEvent(), 'enter', running)).toBe('burst');
+    expect(resolveComposerEnterIntent(makeEnterEvent({ metaKey: true }), 'enter', running)).toBe('queue');
   });
 
   it('maps mode B modifier send and native/boundary cases without list interception', () => {

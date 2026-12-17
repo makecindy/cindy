@@ -60,6 +60,15 @@ export const personalizationDetailsSettings = defineSettings({
       '插话',
     ],
   },
+  composerBurstInterval: {
+    id: 'settings.composer.followUp.burstInterval',
+    fallbackTargetId: 'settings-composer-follow-up',
+    tab: 'general',
+    targetId: 'settings-composer-burst-interval',
+    titleKey: 'settings.composer.followUp.burstInterval',
+    sectionKey: 'settings.sections.composer',
+    descriptionKey: 'settings.composer.followUp.hintBurst',
+  },
   memoryMakerLabel: {
     id: 'settings.memory.maker.label',
     fallbackTargetId: 'settings-search-target-personalization-memory',

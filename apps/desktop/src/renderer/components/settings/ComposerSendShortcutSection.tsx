@@ -21,9 +21,9 @@ function ComposerFollowUpRow() {
   const { preference, setPreference } = useComposerFollowUpPreference();
   const [seconds, setSeconds] = useComposerBurstInterval();
   const setting = useSettingDefinition(personalizationDetailsSettings.composerFollowUpBehaviorLabel);
+  const intervalSetting = useSettingDefinition(personalizationDetailsSettings.composerBurstInterval);
   const send = getComposerSendShortcutLabel(sendShortcut, window.electronAPI?.platform);
   const hint = preference === 'burst' ? 'hintBurst' : preference === 'steer' ? 'hintSteer' : 'hintQueue';
-  const interval = t('settings.composer.followUp.burstInterval');
   const intervalValue = t('settings.composer.followUp.burstSeconds', { count: seconds });
 
   return (
@@ -46,10 +46,11 @@ function ComposerFollowUpRow() {
         }
       />
       {preference === 'burst' && (
-        <SettingsBlock className="py-2.5">
-          <TrackbarRow label={interval} value={intervalValue}>
+        <SettingsBlock {...intervalSetting.anchorProps} className="py-2.5">
+          <TrackbarRow label={intervalSetting.title} value={intervalValue}>
             <Slider
-              aria-label={interval}
+              {...intervalSetting.controlProps}
+              aria-label={intervalSetting.title}
               aria-valuetext={intervalValue}
               min={COMPOSER_BURST_INTERVAL.min}
               max={COMPOSER_BURST_INTERVAL.max}
