@@ -9501,6 +9501,16 @@ describe('CreateWorkerPopover Lead default & full-route memory', () => {
     });
   });
 
+  it('marks ultrafast model presets as inherited speed', () => {
+    const selected = {
+      ...createWorkerDraft(false), selectedRole: 'reviewer', modelSelectionChosen: true, fast: 'ultrafast' as const,
+    };
+    const memory = rememberTeamRoleEdit(undefined, selected, 'local', 'model');
+    expect(teamRoleDraftDefaults(memory, 'reviewer', 'local', true)).toMatchObject({
+      fast: 'ultrafast', teamRoleSources: ['model', 'effort', 'fast'],
+    });
+  });
+
   it('keeps provenance only for role settings still applied to the current draft', () => {
     const defaults = createWorkerDraft(false);
     const selected = { ...defaults, selectedRole: 'reviewer', modelSelectionChosen: true, effort: 'high' as const,

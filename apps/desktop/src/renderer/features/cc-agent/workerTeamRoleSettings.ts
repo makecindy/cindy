@@ -38,7 +38,7 @@ export function rememberTeamRoleEdit(
     if (edit === 'model' && draft.modelSelectionChosen) {
       models.set(computer, {
         ...workerModelSnapshot(draft),
-        fastRemembered: draft.fast === true || priorModel?.fastRemembered,
+        fastRemembered: draft.fast === true || draft.fast === 'ultrafast' || priorModel?.fastRemembered,
         restoredModelSelection: true,
         pluginEngineOrigin: draft.pluginEngine ? 'restored' : null,
         modelGroupOrigin: draft.modelGroup ? 'restored' : null,
