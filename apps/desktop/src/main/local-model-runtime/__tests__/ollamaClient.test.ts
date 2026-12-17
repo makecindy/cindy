@@ -44,10 +44,9 @@ describe('fetchOllamaVersion', () => {
 describe('streamOllamaPull regression contract', () => {
   afterEach(() => vi.restoreAllMocks());
 
-  function mockPull(chunks: string[], statusCode = 200) {
+  function mockPull(chunks: string[] | null, statusCode = 200) {
     const response = Object.assign(new EventEmitter(), {
       statusCode,
-      setTimeout: vi.fn(),
       destroy: vi.fn(),
       setEncoding: vi.fn(),
     });
@@ -57,6 +56,7 @@ describe('streamOllamaPull regression contract', () => {
       end: () =>
         queueMicrotask(() => {
           callback(response as unknown as http.IncomingMessage);
+          if (!chunks) return;
           for (const chunk of chunks) {
             if (response.destroy.mock.calls.length) return;
             response.emit('data', chunk);
@@ -97,6 +97,37 @@ describe('streamOllamaPull regression contract', () => {
       });
     },
   );
+
+  it('bounds the total error read even when bytes arrive every second', async () => {
+    vi.useFakeTimers();
+    try {
+      const { response } = mockPull(null, 500);
+      const failure = streamOllamaPull('test', vi.fn()).catch((error: Error) => error);
+      await vi.advanceTimersByTimeAsync(0);
+      for (let second = 1; second <= 4; second++) {
+        await vi.advanceTimersByTimeAsync(1000);
+        response.emit('data', 'x');
+      }
+      expect(response.destroy).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(response.destroy).toHaveBeenCalledOnce();
+      expect(await failure).toMatchObject({ kind: 'http', message: 'ollama /api/pull failed (500)' });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('cancels the deadline when an error body completes', async () => {
+    vi.useFakeTimers();
+    try {
+      const { response } = mockPull(['{"error":"manifest unknown"}'], 500);
+      await expect(streamOllamaPull('test', vi.fn())).rejects.toThrow('not-found');
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(response.destroy).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it('stops reading oversized error bodies by byte count', async () => {
     const { response } = mockPull(['{"error":"manifest unknown ', '界'.repeat(1500), '"}'], 500);

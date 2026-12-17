@@ -243,11 +243,12 @@ function readPullFailure(response: http.IncomingMessage, finish: (error: Error) 
   let body = '';
   let bytes = 0;
   const stop = () => {
+    clearTimeout(deadline);
     finish(new OllamaHttpError('http', fallback));
     response.destroy();
   };
+  const deadline = setTimeout(stop, 5_000);
   response.setEncoding('utf8');
-  response.setTimeout(5_000, stop);
   response.on('error', stop);
   response.on('data', (chunk: string) => {
     bytes += Buffer.byteLength(chunk);
@@ -255,6 +256,7 @@ function readPullFailure(response: http.IncomingMessage, finish: (error: Error) 
     body += chunk;
   });
   response.on('end', () => {
+    clearTimeout(deadline);
     const detail = parseOllamaPullLine(body)?.error;
     const kind = typeof detail === 'string' ? classifyOllamaPullError(detail) : 'generic';
     const message = kind === 'generic' ? fallback : `${fallback}: ${kind}`;
