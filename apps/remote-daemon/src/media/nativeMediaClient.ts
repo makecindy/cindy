@@ -340,6 +340,19 @@ export class NativeMediaClient {
     return this.request<string>({ op: 'ping' }, 5_000);
   }
 
+  async videoStats(lease: string) {
+    const child = this.child;
+    if (!child || !this.isRunning || !this.readyInfo) return null;
+    const sample = await this.request<Record<string, unknown> | null>({ op: 'video-stats', lease }, 2_000);
+    if (!sample || this.child !== child || !child.pid || sample.pid !== child.pid ||
+        typeof sample.stream !== 'string' || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(sample.stream) ||
+        typeof sample.hd60 !== 'boolean' || !Number.isSafeInteger(sample.directUhdFrames) ||
+        !Number.isSafeInteger(sample.otherFrames) || Number(sample.directUhdFrames) < 0 ||
+        Number(sample.otherFrames) < 0) return null;
+    const { stream, pid, hd60, directUhdFrames, otherFrames } = sample;
+    return { stream, pid, hd60, directUhdFrames, otherFrames };
+  }
+
   async offer(params: NativeOfferParams, beforeSend?: () => void): Promise<string> {
     return this.request<string>(
       {

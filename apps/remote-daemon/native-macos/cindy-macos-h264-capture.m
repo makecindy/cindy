@@ -49,13 +49,14 @@
 static const uint8_t kAnnexBStartCode[4] = {0x00, 0x00, 0x00, 0x01};
 static const uint8_t kFlagKeyframe = 0x01;
 static const uint8_t kFlagCursorJson = 0x02;
+static const uint8_t kFlagHardwareUHD = 0x04;
 
 static const int kContentMaxAttempts = 4;
 static const int64_t kContentRetryDelayNs = 300 * NSEC_PER_MSEC;
 static const int kStreamMaxRestarts = 3;
 static const int64_t kStreamRestartDelayNs = 350 * NSEC_PER_MSEC;
 
-typedef void (^H264PacketCallback)(NSData *annexB, BOOL keyframe, uint32_t durationMs);
+typedef void (^H264PacketCallback)(NSData *annexB, uint8_t flags, uint32_t durationMs);
 
 static NSData *encodeSnapshot(CVPixelBufferRef pixels) {
   CIImage *image = [CIImage imageWithCVPixelBuffer:pixels];
@@ -262,7 +263,11 @@ static void vtOutputCallback(void *outputCallbackRefCon,
       self->_durationRemainder = ms - durMs;
     }
   }
-  self->_callback(annexB, keyframe, durMs);
+  uint8_t flags = keyframe ? kFlagKeyframe : 0;
+  if (self->_hardware && MAX(self->_width, self->_height) == 3840 && MIN(self->_width, self->_height) == 2160) {
+    flags |= kFlagHardwareUHD;
+  }
+  self->_callback(annexB, flags, durMs);
 }
 
 - (nullable instancetype)initWithWidth:(int32_t)width
@@ -824,10 +829,10 @@ static int runSelfTest(void) {
              height:180
                 fps:30
          bitrateBps:1500000
-           callback:^(NSData *annexB, BOOL keyframe, uint32_t durationMs) {
+           callback:^(NSData *annexB, uint8_t flags, uint32_t durationMs) {
              elapsedMs += durationMs;
              packetCount += 1;
-             if (keyframe) keyframeCount += 1;
+             if (flags & kFlagKeyframe) keyframeCount += 1;
              const uint8_t *b = annexB.bytes;
              if (annexB.length >= 5 && b[0] == 0 && b[1] == 0 && b[2] == 0 && b[3] == 1) {
                sawAnnexB = YES;
@@ -1140,9 +1145,9 @@ int main(int argc, const char *argv[]) {
                  height:(int32_t)height
                     fps:fps
              bitrateBps:bitrate
-               callback:^(NSData *annexB, BOOL keyframe, uint32_t durationMs) {
+               callback:^(NSData *annexB, uint8_t flags, uint32_t durationMs) {
                  if (atomic_load(&stopping)) return;
-                 emitPacket(annexB, keyframe ? kFlagKeyframe : 0, durationMs);
+                 emitPacket(annexB, flags, durationMs);
                }];
         if (encoder || MAX(width, height) <= 2560) break;
         double scale = 2560.0 / MAX(width, height);

@@ -163,6 +163,14 @@ async fn main() {
         };
 
         match cmd {
+            HostCommand::VideoStats { id, lease } => {
+                let _ = events_tx.send(HostEvent::Reply {
+                    id,
+                    ok: true,
+                    value: Some(host.video_stats(&lease).await),
+                    error: None,
+                });
+            }
             HostCommand::Ping { id } => {
                 let _ = events_tx.send(HostEvent::Reply {
                     id,

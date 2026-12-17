@@ -152,6 +152,10 @@ fn default_height() -> u32 {
 #[derive(Debug, Deserialize)]
 #[serde(tag = "op", rename_all = "kebab-case")]
 pub enum HostCommand {
+    VideoStats {
+        id: String,
+        lease: String,
+    },
     Ping {
         id: String,
     },

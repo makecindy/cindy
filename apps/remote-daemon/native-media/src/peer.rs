@@ -1,5 +1,5 @@
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -193,7 +193,28 @@ async fn write_captured_frame(
     }
 }
 
+#[derive(Default)]
+struct VideoWrites {
+    direct_uhd: AtomicU64,
+    other: AtomicU64,
+}
+
+impl VideoWrites {
+    fn record(&self, outcome: &FrameOutcome, direct_uhd: bool) {
+        if matches!(outcome, FrameOutcome::Sent) {
+            let count = if direct_uhd {
+                &self.direct_uhd
+            } else {
+                &self.other
+            };
+            count.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+}
+
 struct ActiveSession {
+    stream_id: Uuid,
+    writes: Arc<VideoWrites>,
     lease: String,
     attempt_id: Option<String>,
     pc: Arc<RTCPeerConnection>,
@@ -396,6 +417,28 @@ impl MediaHost {
         {
             self.stop(None, failure.reason).await;
         }
+    }
+
+    pub async fn video_stats(&self, lease: &str) -> Value {
+        let Some(session) = &self.active else {
+            return Value::Null;
+        };
+        if session.lease != lease
+            || session.stopped.load(Ordering::SeqCst)
+            || session.pc.connection_state() != RTCPeerConnectionState::Connected
+        {
+            return Value::Null;
+        }
+        let settings = session.settings.lock().await;
+        json!({
+            "stream": session.stream_id.to_string(),
+            "pid": std::process::id(),
+            "hd60": settings.quality == "hd" && settings.fps == 60
+                && !session.viewer_hidden.load(Ordering::Relaxed)
+                && !session.background.load(Ordering::Relaxed),
+            "directUhdFrames": session.writes.direct_uhd.load(Ordering::Relaxed),
+            "otherFrames": session.writes.other.load(Ordering::Relaxed),
+        })
     }
 
     pub async fn stop(&mut self, lease: Option<&str>, reason: &str) {
@@ -1032,7 +1075,9 @@ impl MediaHost {
             }
         };
 
+        let writes = Arc::new(VideoWrites::default());
         if let Some(source) = video_source {
+            let written = Arc::clone(&writes);
             match source {
                 VideoSourceConfig::External => {}
                 VideoSourceConfig::Synthetic { width, height, fps } => {
@@ -1155,10 +1200,14 @@ impl MediaHost {
                                                 continue;
                                             }
                                         }
-                                        if matches!(
-                                            write_captured_frame(&track_ref, Some(pkt.payload), duration).await,
-                                            FrameOutcome::WriteFailed
-                                        ) {
+                                        let outcome = write_captured_frame(
+                                            &track_ref,
+                                            Some(pkt.payload),
+                                            duration,
+                                        )
+                                        .await;
+                                        written.record(&outcome, pkt.hardware_uhd);
+                                        if matches!(outcome, FrameOutcome::WriteFailed) {
                                             send_h264_child_cmd(&stdin_slot, b"k").await;
                                         }
                                     }
@@ -1262,7 +1311,9 @@ impl MediaHost {
                                     } else {
                                         bitrate
                                     };
+                                    let mut uhd_surface = false;
                                     match capturer.video_frame(skip_id, |surface| {
+                                        uhd_surface = matches!((surface.width, surface.height), (3840, 2160) | (2160, 3840));
                                         hardware.encode(
                                             Input::Surface(surface),
                                             bitrate,
@@ -1276,6 +1327,7 @@ impl MediaHost {
                                                 *cursor_ref.blocking_lock() = Some(cursor);
                                             }
                                             if let Some((id, image)) = frame.image {
+                                                let direct_uhd = uhd_surface && matches!(&image, VideoImage::Encoded(_));
                                                 let encoded = match image {
                                                     VideoImage::Encoded(bytes) => Some(bytes),
                                                     VideoImage::Pixels(image) => hardware
@@ -1306,6 +1358,7 @@ impl MediaHost {
                                                     runtime.block_on(write_captured_frame(
                                                         &track_ref, encoded, frame_dur,
                                                     ));
+                                                written.record(&outcome, direct_uhd);
                                                 if let Some(reason) =
                                                     delivery.record(id, outcome, force_kf, &kf_ref)
                                                 {
@@ -1351,6 +1404,8 @@ impl MediaHost {
         }
 
         self.active = Some(ActiveSession {
+            stream_id: Uuid::new_v4(),
+            writes,
             lease,
             attempt_id,
             pc,
@@ -1696,6 +1751,24 @@ mod tests {
             }
         }
         assert!(count > 0, "ICE gathered no local candidates");
+    }
+
+    #[test]
+    fn only_successful_uhd_hardware_writes_count_towards_acceptance() {
+        let writes = VideoWrites::default();
+        for outcome in [
+            FrameOutcome::Skipped,
+            FrameOutcome::WriteFailed,
+            FrameOutcome::EncodeFailed,
+        ] {
+            writes.record(&outcome, true);
+            writes.record(&outcome, false);
+        }
+        writes.record(&FrameOutcome::Sent, true);
+        writes.record(&FrameOutcome::Sent, true);
+        writes.record(&FrameOutcome::Sent, false);
+        assert_eq!(writes.direct_uhd.load(Ordering::Relaxed), 2);
+        assert_eq!(writes.other.load(Ordering::Relaxed), 1);
     }
 
     #[test]
@@ -2122,6 +2195,11 @@ mod tests {
         fail_session(&failure_tx, &stale, "stale-session");
         host.handle_failure(failures.try_recv().unwrap()).await;
         assert!(host.active.is_some());
+        assert!(host.video_stats("different-lease").await.is_null());
+        let stats = host.video_stats("lease-test").await;
+        assert_eq!(stats["directUhdFrames"], 0);
+        assert_eq!(stats["hd60"], false);
+        assert_eq!(stats["pid"], std::process::id());
         let session = Arc::clone(&host.active.as_ref().unwrap().stopped);
         let (task_started_tx, task_started_rx) = tokio::sync::oneshot::channel();
         let (task_ended_tx, task_ended_rx) = tokio::sync::oneshot::channel::<()>();
@@ -2136,6 +2214,7 @@ mod tests {
         host.handle_failure(failures.try_recv().unwrap()).await;
         assert!(failures.try_recv().is_err());
         assert!(host.active.is_none());
+        assert!(host.video_stats("lease-test").await.is_null());
         assert!(task_ended_rx.await.is_err());
         assert!(matches!(
             std::iter::from_fn(|| events_rx.try_recv().ok()).last(),

@@ -693,6 +693,13 @@ export class RemoteDaemonServer {
         return;
       }
 
+      if (req.method === 'GET' && url.pathname === '/api/remote-desktop/video-stats') {
+        const lease = this.remoteDesktop.getActiveSummary()?.lease;
+        const sample = lease ? await this.remoteDesktop.media.videoStats(lease) : null;
+        sendJson(200, lease && this.remoteDesktop.getActiveSummary()?.lease === lease ? sample : null);
+        return;
+      }
+
       if (req.method === 'POST' && url.pathname === '/api/remote-desktop/request') {
         const { session, peer, request } = await readJsonBody(req);
         const upstream = this.upstream;

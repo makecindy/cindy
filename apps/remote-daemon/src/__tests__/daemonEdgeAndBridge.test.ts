@@ -12,7 +12,7 @@ import {
   type DesktopVideoIceConfig,
 } from '@cindy/device-link';
 import { RemoteDaemonServer } from '../edge/daemonServer.js';
-import { RemoteDaemonBridgeClient } from '../bridgeClient.js';
+import { discoverRemoteDaemon, RemoteDaemonBridgeClient } from '../bridgeClient.js';
 import { computeDirectorySha256 } from '../upgrade/versionedStore.js';
 import { NativeMediaClient } from '../media/nativeMediaClient.js';
 import { REMOTE_DAEMON_LOAD_VIDEO_ICE } from '../protocol.js';
@@ -52,6 +52,34 @@ describe('RemoteDaemonServer + RemoteDaemonBridgeClient upgrade continuity', () 
     daemon = null;
     await fs.rm(tmpRoot, { recursive: true, force: true });
     vi.restoreAllMocks();
+  });
+
+  it('keeps video diagnostics local, authenticated and bound to the current lease', async () => {
+    const rootDir = path.join(tmpRoot, 'local-video');
+    const server = new RemoteDaemonServer({ rootDir, adapter: {
+      platform: process.platform, listDisplays: async () => [], canControl: async () => false,
+    } });
+    daemon = server;
+    await server.start();
+    const { endpoint, token } = (await discoverRemoteDaemon(rootDir))!;
+    const url = endpoint.url + '/api/remote-desktop/video-stats';
+    const headers = { authorization: 'Bearer ' + token, 'x-cindy-daemon-instance': endpoint.instanceId };
+    expect((await fetch(url)).status).toBe(401);
+    expect((await fetch(url, { headers: { ...headers, origin: 'https://example.invalid' } })).status).toBe(403);
+    const stats = vi.spyOn(server.remoteDesktop.media, 'videoStats');
+    expect(await (await fetch(url, { headers })).json()).toBeNull();
+    expect(stats).not.toHaveBeenCalled();
+    const active = { lease: 'old', peer: 'viewer', displayId: '1', controlling: true, connectedAt: 1 };
+    const current = vi.spyOn(server.remoteDesktop, 'getActiveSummary').mockReturnValue(active);
+    const sample = { pid: 17, stream: 'stream', hd60: true, directUhdFrames: 55, otherFrames: 0 };
+    stats.mockResolvedValue(sample);
+    expect(await (await fetch(url, { headers })).json()).toEqual(sample);
+    stats.mockImplementationOnce(async () => {
+      current.mockReturnValue({ ...active, lease: 'new' });
+      return sample;
+    });
+    expect(await (await fetch(url, { headers })).json()).toBeNull();
+    expect(stats).toHaveBeenLastCalledWith('old');
   });
 
   it('uses the authorized offer peer and region over the local bridge, and falls back to STUN', async () => {

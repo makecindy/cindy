@@ -8,6 +8,35 @@ vi.mock('node:child_process', async (importOriginal) => ({
   spawn: vi.fn(),
 }));
 
+it('reports only numeric video counters from the current running child and never starts a probe process', async () => {
+  const child = Object.assign(new ChildProcess(), {
+    stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),
+    exitCode: null, signalCode: null, pid: 9876, kill: vi.fn(),
+  });
+  const client = new NativeMediaClient({ binaryPath: process.execPath });
+  const emit = (message: object) => child.stdout.write(JSON.stringify(message) + '\n');
+  const sample = { stream: '5ba54cc0-317a-4896-bc91-b67e7d4282e7', pid: 9876, hd60: true, directUhdFrames: 600, otherFrames: 0 };
+  const replies = [{ ...sample, extra: 'ignored' }, { ...sample, pid: 12 }, { ...sample, otherFrames: -1 }, null];
+  const seen: string[] = [];
+  child.stdin.on('data', (chunk: Buffer) => {
+    const command = JSON.parse(chunk.toString());
+    seen.push(command.op, command.lease);
+    emit({ type: 'reply', id: command.id, ok: true, value: replies.shift() });
+  });
+  try {
+    await expect(client.videoStats('live')).resolves.toBeNull();
+    vi.mocked(spawn).mockReturnValue(child);
+    const ready = client.ensureStarted();
+    emit({ type: 'ready' });
+    await ready;
+    await expect(client.videoStats('live')).resolves.toEqual(sample);
+    for (let i = 0; i < 3; i++) await expect(client.videoStats('live')).resolves.toBeNull();
+    expect(seen).toEqual(Array(4).fill(['video-stats', 'live']).flat());
+  } finally {
+    client.dispose();
+  }
+});
+
 it('keeps fast pointer sequence numbers separate from reliable input', async () => {
   const child = Object.assign(new ChildProcess(), {
     stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough(),

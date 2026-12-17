@@ -236,11 +236,13 @@ pub const H264_FRAME_HEADER_LEN: usize = 9;
 pub const H264_MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
 pub const H264_FLAG_KEYFRAME: u8 = 0x01;
 pub const H264_FLAG_CURSOR_JSON: u8 = 0x02;
+pub const H264_FLAG_HARDWARE_UHD: u8 = 0x04;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FramedH264Packet {
     pub keyframe: bool,
     pub is_cursor: bool,
+    pub hardware_uhd: bool,
     pub duration_ms: u32,
     pub payload: Vec<u8>,
 }
@@ -275,6 +277,7 @@ impl H264StreamFramer {
             out.push(FramedH264Packet {
                 keyframe: (flags & H264_FLAG_KEYFRAME) != 0,
                 is_cursor: (flags & H264_FLAG_CURSOR_JSON) != 0,
+                hardware_uhd: (flags & H264_FLAG_HARDWARE_UHD) != 0,
                 duration_ms: duration_ms.clamp(1, 1000),
                 payload,
             });
@@ -362,7 +365,7 @@ mod tests {
         let nal = vec![0, 0, 0, 1, 0x65, 0x88, 0x84];
         let mut wire = Vec::new();
         wire.extend_from_slice(&(nal.len() as u32).to_be_bytes());
-        wire.push(H264_FLAG_KEYFRAME);
+        wire.push(H264_FLAG_KEYFRAME | H264_FLAG_HARDWARE_UHD);
         wire.extend_from_slice(&33u32.to_be_bytes());
         wire.extend_from_slice(&nal);
 
@@ -379,6 +382,8 @@ mod tests {
         }
         assert_eq!(packets.len(), 2);
         assert!(packets[0].keyframe);
+        assert!(packets[0].hardware_uhd);
+        assert!(!packets[1].hardware_uhd);
         assert!(!packets[0].is_cursor);
         assert_eq!(packets[0].duration_ms, 33);
         assert_eq!(packets[0].payload, nal);
