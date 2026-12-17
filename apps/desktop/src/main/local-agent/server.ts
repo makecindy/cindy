@@ -99,6 +99,7 @@ export interface LocalAgentServerDeps {
   version: string;
   instanceInfo?: Readonly<LocalAgentInstanceInfo>;
   scope(): string;
+  assertStartup?(): void;
   models(): Promise<LocalAgentModel[]>;
   approve(
     signal: AbortSignal, client: LocalAgentClientIdentity, register: (current: () => boolean) => void,
@@ -926,6 +927,7 @@ export async function createLocalAgentServer(deps: LocalAgentServerDeps) {
     atomicWriteFileSync(
       discoveryFile,
       JSON.stringify({ protocol: 1, port: address.port, instance: instanceId }),
+      { beforeWrite: deps.assertStartup },
     );
   } catch {
     closing = true;

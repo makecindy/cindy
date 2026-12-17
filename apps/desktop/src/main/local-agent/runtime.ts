@@ -217,6 +217,7 @@ export async function openLocalAgentRuntime(
   localize = (_code: string, fallback: string) => fallback,
   resolveRoute?: LocalAgentRouteResolver,
   trackLoad?: LocalAgentLoadTracker,
+  visible?: import('./visibleSessions.js').LocalAgentVisibleSessionHost,
 ): Promise<LocalAgentRuntime> {
   let resumeBinding: ReturnType<typeof readLocalAgentResumeId>;
   try { resumeBinding = input.ephemeral ? {} : readLocalAgentResumeId(input.resume); }
@@ -224,7 +225,7 @@ export async function openLocalAgentRuntime(
   let instructions = input.instructions;
   let effort = input.effort;
   const visibleHost = input.visibleSession
-    ? localAgentVisibleSessionHost(maker as Maker)
+    ? visible ?? localAgentVisibleSessionHost(maker as Maker)
     : undefined;
   if (input.visibleSession && !visibleHost)
     throw new LocalAgentError('SESSION_UNAVAILABLE', 'Cindy 任务入口尚未就绪。');

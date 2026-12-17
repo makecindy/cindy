@@ -1,7 +1,6 @@
 import { app, BrowserWindow } from 'electron';
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
-import fs from 'node:fs/promises';
 import type { Maker } from '@cindy/maker-core';
 import {
   activeOwnerScopeKey,
@@ -23,11 +22,9 @@ import {
 import { CURRENT_CINDY_REGION } from '../../shared/brandRegion.js';
 import { isCindyPersonalRuntime } from '../cindy-make/versionRuntimeIdentity.js';
 import { isTrustedAppRendererWindow } from '../security/trustedAppRenderer.js';
-import { localAgentModels } from './catalog.js';
+import { startLocalAgentService } from './serviceCore.js';
 import { remoteLocalAgentModels } from './remoteCatalog.js';
-import { createLocalAgentServer, LocalAgentError, type LocalAgentServerDeps } from './server.js';
-import { withCrossProcessLock } from '../device-link/crossProcessLock.js';
-import { openLocalAgentRuntime } from './runtime.js';
+import { createLocalAgentServer, LocalAgentError } from './server.js';
 import { localAgentMessage } from './messages.js';
 import { createLocalAgentGroupRouteResolver } from './groupRoute.js';
 import { listProviderGroups } from '../provider-group/store.js';
@@ -37,7 +34,6 @@ import { confirmLocalAgent, cancelLocalAgentConfirmations } from './confirmation
 
 const log = createLogger('local-agent');
 
-const STARTUP_LOCK_WAIT_MS = 5_000;
 
 const STARTUP_RETRY_BASE_MS = 1_000;
 const STARTUP_RETRY_MAX_MS = 30_000;
@@ -114,52 +110,6 @@ function scheduleStartupRetry(maker: Maker, failure: unknown): void {
   });
 }
 
-async function startWithProfileLease(deps: LocalAgentServerDeps, signal?: AbortSignal) {
-  const discovery = deps.discoveryDirectory ?? deps.directory;
-  await fs.mkdir(discovery, { recursive: true, mode: 0o700 });
-  let ready!: (server: Awaited<ReturnType<typeof createLocalAgentServer>>) => void;
-  let failed!: (error: unknown) => void;
-  const started = new Promise<Awaited<ReturnType<typeof createLocalAgentServer>>>(
-    (resolve, reject) => {
-      ready = resolve;
-      failed = reject;
-    },
-  );
-  let release!: () => void;
-  const released = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  const lifetime = withCrossProcessLock(
-    path.join(discovery, 'host.lock'),
-    { label: 'local-agent-host', waitMs: STARTUP_LOCK_WAIT_MS },
-    async (status) => {
-      if (!status.held)
-        throw new LocalAgentError(
-          'HOST_IN_USE',
-          '此 profile 的本机应用连接由另一个 Cindy 实例管理。',
-        );
-      if (!deps.scope()) throw new LocalAgentError('UNAUTHORIZED', '本机应用授权范围已更改。');
-      const server = await createLocalAgentServer(deps);
-      try {
-        if (!deps.scope()) throw new LocalAgentError('UNAUTHORIZED', '本机应用授权范围已更改。');
-        ready({
-          ...server,
-          async close() {
-            release();
-            await lifetime;
-          },
-        });
-        await released;
-      } finally {
-        await server.close();
-      }
-    },
-    signal,
-  );
-  void lifetime.catch(failed);
-  return started;
-}
-
 export function installLocalAgentHost(maker: Maker): void {
   if (current) return;
   installEpoch += 1;
@@ -195,60 +145,26 @@ function startLocalAgentHost(maker: Maker): void {
   startupFailure = undefined;
   leaseAbort = lease;
   const pending: Promise<Awaited<ReturnType<typeof createLocalAgentServer>>> = teardown.then(() =>
-    startWithProfileLease({
+    startLocalAgentService({
       directory,
       discoveryDirectory: path.join(app.getPath('userData'), 'local-agent'),
       version: app.getVersion(),
       instanceInfo: Object.freeze(instanceInfo()),
       scope: scopeNow,
-      async models() {
-        if (scopeNow() !== scope)
-          throw new LocalAgentError('UNAUTHORIZED', 'Cindy 当前账号已更改，请重新连接。');
-        const providers = await getDesktopProviderService({
-          allowSideEffects: false,
-        }).listProviders({
-          allowSideEffects: false,
-        });
-        if (scopeNow() !== scope) throw new LocalAgentError('UNAUTHORIZED', 'Cindy 当前账号已更改，请重新连接。');
-        const localModels = localAgentModels(providers, maker.listAvailableAgents());
-        const remoteModels = await remoteLocalAgentModels(() => scopeNow() === scope, listProviderGroups(), localModels);
-        if (scopeNow() !== scope) throw new LocalAgentError('UNAUTHORIZED', 'Cindy 当前账号已更改，请重新连接。');
-        return [...localModels, ...remoteModels]
-          .map((model, index) => ({ ...model, isDefault: index === 0 }));
-      },
-      async approve(signal, client, register) {
-        const revision = boundaryRevision;
-        if (signal.aborted || scopeNow() !== scope) return false;
-        const approved = await confirmLocalAgent(
-          {
-            title: t('localAgent.connectTitle'),
-            message: t('localAgent.connectMessage').replaceAll('{{app}}', () => client.name),
-            detail: `${t('localAgent.connectDetail')}\n\n${t('localAgent.clientIdentity')
-              .replaceAll('{{id}}', () => client.id)
-              .replaceAll('{{version}}', () => client.version ?? '—')}`,
-            confirmText: t('localAgent.allow'),
-            cancelText: t('localAgent.cancel'),
-          },
-          AbortSignal.any([signal, lease.signal]),
-          current => register?.(() => revision === boundaryRevision && scopeNow() === scope && current()),
-        );
-        return approved && revision === boundaryRevision && !signal.aborted && scopeNow() === scope;
-      },
-      open: async (input, bridge) => {
+      maker, t, revision: () => boundaryRevision, confirm: confirmLocalAgent,
+      providers: () => getDesktopProviderService({ allowSideEffects: false }).listProviders({ allowSideEffects: false }),
+      remoteModels: (current, local) => remoteLocalAgentModels(current, listProviderGroups(), local),
+      async routing(assertCurrent) {
         const [{ getProviderGroupRemoteClient, getProviderGroupApplicationLoad, getProviderGroupRouter }, { getSelfDeviceId }] = await Promise.all([
           import('../provider-group/runtime.js'), import('../device-link/index.js'),
         ]);
-        const assertCurrent = () => {
-          if (scopeNow() !== scope) throw new LocalAgentError('UNAUTHORIZED', 'Cindy 当前账号已更改，请重新连接。');
-        };
         assertCurrent();
-        const load = getProviderGroupApplicationLoad();
-        return openLocalAgentRuntime(maker, directory, input, bridge, localAgentMessage, createLocalAgentGroupRouteResolver({
-          remote: getProviderGroupRemoteClient(),
-          local: getProviderGroupRouter(),
-          localDeviceId: getSelfDeviceId,
-          assertCurrent,
-        }), load.track);
+        return {
+          resolve: createLocalAgentGroupRouteResolver({
+            remote: getProviderGroupRemoteClient(), local: getProviderGroupRouter(), localDeviceId: getSelfDeviceId, assertCurrent,
+          }),
+          track: getProviderGroupApplicationLoad().track,
+        };
       },
       message: localAgentMessage,
       warn: (code) => log.warn('local agent request failed', { code }),
@@ -344,7 +260,7 @@ export const {
   boundaryPending: isAppSessionBoundaryPending, confirm: confirmLocalAgent, operation: settingsOperation, t,
 });
 
-export async function disposeLocalAgentHost(): Promise<void> {
+export function disposeLocalAgentHost(): Promise<void> {
   installEpoch += 1;
   cancelStartupRetry();
   retryAttempt = 0;
@@ -362,9 +278,9 @@ export async function disposeLocalAgentHost(): Promise<void> {
   notifySettings();
   const stopping = previous
     ? previous
-        .then((server) => server.close())
-        .catch(() => log.warn('local agent API shutdown failed'))
+        .then((server) => server.close(), () => {})
     : Promise.resolve();
   teardown = Promise.all([teardown, stopping]).then(() => {});
-  await teardown;
+  void teardown.catch(() => log.warn('local agent API shutdown failed'));
+  return teardown;
 }
