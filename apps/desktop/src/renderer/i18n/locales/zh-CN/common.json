@@ -19147,6 +19147,8 @@
         "gone": "恢复分支已不存在，无法在应用内恢复",
         "noWorktree": "该任务没有可恢复的 worktree",
         "referencesUnverified": "无法核实其他任务是否仍在使用此 worktree",
+        "inUse": "另一个任务仍在使用此 worktree",
+        "stateChanged": "此 worktree 在保存后有了变化，为避免覆盖内容已保持原样",
         "gitError": "Git 无法重建该 worktree",
         "unknown": "未知错误"
       },
