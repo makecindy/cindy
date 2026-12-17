@@ -2203,6 +2203,49 @@ describe('plugin engine account pool', () => {
     }
   });
 
+  it('refreshes an expired bound account before excluding the only account offering Neon', async () => {
+    h.harnesses = [{ ...h.harnesses[0], models: [{ id: 'hydrogen', name: 'Hydrogen' }] }];
+    h.status.set(A, { state: 'signed-in', models: ['hydrogen', 'neon'] });
+    await writePluginEngineBindings(ENGINE, ['task:expired'], A, PROVIDER);
+    await readPluginEnginePoolView(PROVIDER, undefined, true);
+    const row = { status: 'active', providerId: PROVIDER, agentKind: 'acp', model: 'hydrogen' };
+    const rebuild = vi.fn();
+    const read = vi.mocked(pluginHarnesses.readPluginHarnessAccountStatus).mockClear();
+    vi.useFakeTimers();
+    try {
+      await vi.advanceTimersByTimeAsync(61_000);
+      expect(await preparePluginEngineModelSwitch('expired', row, 'neon', { isRunning: () => false, rebuild })).toBe(false);
+      expect(read).toHaveBeenCalledOnce();
+      expect(rebuild).not.toHaveBeenCalled();
+      expect(readPluginEngineBinding(ENGINE, 'task:expired')?.accountId).toBe(A);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('allows an explicit standalone selection to leave a pinned group and switch back to the inherited catalog', async () => {
+    h.status.delete('default');
+    h.harnesses = [{ ...h.harnesses[0], models: [{ id: 'hydrogen', name: 'Hydrogen' }] }];
+    h.status.set(B, { state: 'signed-in', models: ['neon'] });
+    await writePluginEngineBindings(ENGINE, ['task:group-choice'], A, PROVIDER);
+    const row = { status: 'active', providerId: PROVIDER, agentKind: 'acp', model: 'hydrogen', sdkSessionId: 'old' };
+    const deps = { isRunning: () => false, rebuild: vi.fn(async () => {}) };
+    expect(bindModelGroupSession('group-choice', { type: 'route', id: 'group' }, modelGroupCandidateKey({
+      agentKind: 'acp', providerId: PROVIDER, model: row.model, accountId: A,
+    }))).toBe(true);
+    try {
+      await expect(preparePluginEngineModelSwitch('group-choice', row, 'neon', deps)).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+      expect(deps.rebuild).not.toHaveBeenCalled();
+      expect(await preparePluginEngineModelSwitch('group-choice', row, 'neon', { ...deps, detachModelGroup: true })).toBe(true);
+      expect(readPluginEngineBinding(ENGINE, 'task:group-choice')?.accountId).toBe(B);
+    } finally {
+      unbindModelGroupSession('group-choice');
+    }
+    expect(await preparePluginEngineModelSwitch('group-choice', { ...row, model: 'neon' }, 'hydrogen', deps)).toBe(true);
+    expect(readPluginEngineBinding(ENGINE, 'task:group-choice')?.accountId).toBe(A);
+    expect(deps.rebuild).toHaveBeenCalledTimes(2);
+  });
+
   it('keeps the original task binding if the selected account disconnects during a model rebuild', async () => {
     h.harnesses = [{ ...h.harnesses[0], models: [{ id: 'hydrogen', name: 'Hydrogen' }] }];
     h.status.set(B, { state: 'signed-in', models: ['neon'] });

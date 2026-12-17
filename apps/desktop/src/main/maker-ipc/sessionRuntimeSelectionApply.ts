@@ -39,7 +39,7 @@ import { codexThreadTransferSourcePredicate, relinkCodexProviderThread, commitCo
 import { CredentialModeSwitchBusyError } from '../maker-host/codex-credential-switch.js';
 import { withSendToSessionLock } from './sendToSessionLock.js';
 import type { ModelWindowSwitchPreparationResult } from './contextOverflowRollover.js';
-import type { createContextOverflowRollover } from './contextOverflowRollover.js';
+import { rebuildForAccountChange, type createContextOverflowRollover } from './contextOverflowRollover.js';
 import type { FallbackRouteProfile, SessionRuntimeAxisPatch, SessionRuntimeMutationSource, SessionRuntimeProfile, SessionRuntimeRouteChangeActor, SessionRuntimeRouteChangeAttribution } from './sessionRuntimeControl.js';
 import type { MakerSessionAgentSwitchHandlerDeps, PendingAgentSwitchIntent, PendingAgentSwitchRegistry } from './sessionAgentSwitchHandler.js';
 import type { createSharedTaskSettingGuard } from './sharedTaskSetting.js';
@@ -579,6 +579,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         const sameAcpModelOnly = atomicSelection?.taskChoice === true && target.model === runtimeStatus.model
           && (providerId == null || providerId === runtimeStatus.providerId);
         const userSelection = internalOptions.source === 'user' && internalOptions.configStaged !== true && internalOptions.runtimeSource !== 'agent';
+        const detachModelGroup = userSelection && !sameAcpModelOnly && !internalOptions.preserveModelGroupBinding;
         if (userSelection && sameAcpModelOnly && effort && await updateRouteEffort?.(sessionId, effort, () => {
           assertRuntimeOwnerCurrent();
           assertSharedTaskCurrent.admit();
@@ -593,14 +594,15 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           && target.model !== runtimeStatus.model;
         const accountChanged = !hostRoutedAcpModelChanged && !!(live || runtimeStatus.sdkSessionId) &&
           await preparePluginEngineModelSwitch(sessionId, runtimeStatus, target.model, {
+            detachModelGroup,
             isRunning: isSessionInTurn,
             rebuild: async (id, assertCurrent) => {
               if (!contextOverflowRolloverHolder) throwIpcError('PRECONDITION_FAILED', 'Session recovery is unavailable');
-              await contextOverflowRolloverHolder.prepareNativeSessionRecovery(id, 'retain-route', () => {
+              await rebuildForAccountChange(contextOverflowRolloverHolder, id, () => {
                 assertRuntimeOwnerCurrent();
                 assertSharedTaskCurrent.admit();
                 assertCurrent();
-              }, undefined, { accountSelection: true, replay: agentInputCoordinatorHolder?.accountSelectionReplay(id) });
+              }, agentInputCoordinatorHolder?.accountSelectionReplay(id));
             },
           });
         assertRuntimeOwnerCurrent();
@@ -635,7 +637,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           await reconcileBotModelRoute.acceptTaskChoice(sessionId);
           if (sameAcpModelOnly) {
             if (effort) markModelGroupSessionTaskEffort(sessionId, effort);
-          } else if (!internalOptions.preserveModelGroupBinding) {
+          } else if (detachModelGroup) {
             unbindModelGroupSession(sessionId);
             if (await agentSwitchPending.clearDeferredRoute?.(sessionId)) {
               await broadcastSessionRuntimeProjection(sessionId).catch((error) => {

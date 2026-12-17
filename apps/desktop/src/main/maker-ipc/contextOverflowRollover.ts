@@ -656,6 +656,16 @@ interface ModelWindowSwitchTarget {
   signal?: AbortSignal;
 }
 
+export function rebuildForAccountChange(
+  recovery: Pick<ReturnType<typeof createContextOverflowRollover>, 'prepareNativeSessionRecovery'>,
+  sessionId: string,
+  assertCurrent: () => void,
+  replay?: UserReplayTarget,
+  signal?: AbortSignal,
+): Promise<void> {
+  return recovery.prepareNativeSessionRecovery(sessionId, 'retain-route', assertCurrent, signal, { accountSelection: true, replay });
+}
+
 export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps): {
   claim(sessionId: string, turnIdentity?: RecoveryTurnIdentity, recoverable?: boolean): OverflowClaimResult;
   cancelRecovery(sessionId: string): void;
