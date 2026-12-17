@@ -417,13 +417,7 @@ function createDb(): void {
     .run('bot-local', '/bot/dir', 'pi', null, 'dialogue');
   h.sqlite = sqlite;
   h.db = drizzle(sqlite, { schema: { messages, recentWorkdirs, sessions } });
-  h.client = {
-    drizzle: h.db,
-    exec: async (sql, params = []) => {
-      const result = sqlite.prepare(sql).run(...params);
-      return { changes: result.changes, lastInsertRowid: result.lastInsertRowid };
-    },
-  };
+  h.client = { drizzle: h.db };
 }
 
 async function invokeUpdate(id: string, patch: Record<string, unknown>): Promise<unknown> {
@@ -3720,6 +3714,12 @@ describe('task snooze persistence', () => {
   });
 
   it('retargets scheduledModelBaseline to the completed alignment target and broadcasts', async () => {
+    Object.assign(h.client!, {
+      exec: async (sql: string, params: unknown[] = []) => {
+        const result = h.sqlite!.prepare(sql).run(...params);
+        return { changes: result.changes, lastInsertRowid: result.lastInsertRowid };
+      },
+    });
     const sessionId = 'retarget-sched-mg';
     const rawBaseline = JSON.stringify({
       scopeId: 's-retarget',
