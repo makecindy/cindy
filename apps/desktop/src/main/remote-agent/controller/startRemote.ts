@@ -951,17 +951,28 @@ async function prepareAndStartRemoteAgentSession(
       }
     };
     let pluginBinding: RemotePluginBinding | undefined;
+    let reportedTerminalErrorUsage = false;
     const deliverEvent = (event: unknown) => {
       controller?.onEvent(event, runId);
-      const usage = pluginBinding && remotePluginUsageOf(event);
-      if (pluginBinding && usage) remotePlugins?.emit(pluginBinding, 'usage', usage);
+      if (!pluginBinding?.emits.has('usage') || !remotePlugins) return;
+      const usage = remotePluginUsageOf(event);
+      if (!usage) return;
+      const typed = event as AgentEvent;
+      const foreground = typed.turnScope !== 'background' && !typed.agentMeta?.parentUuid;
+      if (foreground && reportedTerminalErrorUsage) return;
+      if (remotePlugins.emit(pluginBinding, 'usage', usage) && foreground && typed.type === 'error') {
+        reportedTerminalErrorUsage = true;
+      }
     };
     const client: RemoteAgentRunClient = new RemoteAgentRunClient(runId, poller, {
       onReadInterrupted: (position) => opened && isCurrent() && controller?.hasActiveTurn() === true
         && isNativeSessionId(controller.handle.id)
         && deps.onReadInterrupted?.(runId, position, controller.handle.id, controller.forkReadProjection()) === true,
       onReadRestored: () => deps.onReadRestored?.(runId),
-      onSend: reporting ? () => { void syncReporting(runId, isCurrent); } : undefined,
+      onSend: () => {
+        reportedTerminalErrorUsage = false;
+        if (reporting) void syncReporting(runId, isCurrent);
+      },
       onEvent: (event) => {
         if (!isCurrent()) return;
         touch();

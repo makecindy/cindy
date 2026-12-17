@@ -2122,6 +2122,10 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         return platformTools?.closeSession(id);
       },
       toolLifecycleControl: taskPlugins.ghostToolLifecycleControl,
+      remotePlugins: {
+        port: taskPlugins.remotePlugins,
+        isAuthorized: () => plugins?.taskPlugins === taskPlugins && toolOwnerCurrent(),
+      },
       codexRuntime,
       sshCodex: hostSsh.codex,
       claudeProxy,

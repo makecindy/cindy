@@ -125,6 +125,7 @@ export interface HostAgentGraphOptions {
   userDataDir: string;
   providerConfig: HostProviderConfig;
   deviceLink?: () => ReturnType<typeof createHostDeviceLink> | null;
+  remotePlugins?: Parameters<typeof createHostScheduleAgentStarter>[0]['remotePlugins'];
   readProviderGroupBinding?: Parameters<typeof createHostScheduleAgentStarter>[0]['readProviderGroupBinding'];
   mcpRuntime: ReturnType<typeof createHostMcpRuntime>;
   codexRuntime?: ReturnType<typeof createHostCodexRuntime> | null;
@@ -953,6 +954,7 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     listFallbackPluginEngineSkills: undefined,
     startDeviceAgentSession: options.deviceLink && createHostScheduleAgentStarter({
       link: options.deviceLink,
+      remotePlugins: options.remotePlugins,
       readProviderGroupBinding: options.readProviderGroupBinding,
       rgPath: runtimeConfigs.getRipgrepBinaryPath,
       codexPath: codexBinaryPath,

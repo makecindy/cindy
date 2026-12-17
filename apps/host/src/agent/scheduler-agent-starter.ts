@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
+import { isScopedPeer } from '@cindy/device-link';
 import {
+  LOCAL_AGENT_CLIENT,
   resolveAllowedManagedSkills,
   type AgentDeps, type MakerDeps, type MakerMemoryManager, type McpProvider, type PiExtraSpawnConfigContext,
   type PiExtraSpawnConfig,
@@ -26,6 +28,7 @@ type Link = Pick<ReturnType<typeof createHostDeviceLink>, 'captureRemoteAgentAcc
 
 export function createHostScheduleAgentStarter(deps: {
   link(): Link | null;
+  remotePlugins: StartRemoteAgentDeps['remotePlugins'];
   readProviderGroupBinding: StartRemoteAgentDeps['readProviderGroupBinding'];
   rgPath(): string;
   codexPath?: string;
@@ -77,7 +80,18 @@ export function createHostScheduleAgentStarter(deps: {
     await prepareRemoteMemorySnapshot(opts, () => deps.makerMemory, assertAccess, log);
     assertAccess();
     opts.ghostRosterSnapshot ??= deps.ghostRoster?.({ workingDir: opts.workingDir }) ?? '';
+    const plugins = deps.remotePlugins;
     return startRemoteAgentSession(agentKind, opts, {
+      ...(plugins && opts.sessionId && !opts[LOCAL_AGENT_CLIENT] && !isScopedPeer(deviceId) ? {
+        remotePlugins: {
+          port: plugins.port,
+          isAuthorized: () => {
+            if (deps.link() !== link || !plugins.isAuthorized()) return false;
+            assertAccess();
+            return true;
+          },
+        },
+      } : {}),
       runtimeSelectionDeviceId: deviceId,
       readProviderGroupBinding: deps.readProviderGroupBinding,
       assertStartupCurrent: assertAccess,

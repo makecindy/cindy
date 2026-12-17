@@ -109,6 +109,14 @@ describe('remote plugin usage delivery', () => {
 
   it('ignores usage outside a finished turn', () => {
     expect(remotePluginUsageOf({ type: 'status', data: { usage: { inputTokens: 1 } } })).toBeUndefined();
+    expect(remotePluginUsageOf({ type: 'error', data: { isTerminal: false, usage: { inputTokens: 1 } } })).toBeUndefined();
+  });
+
+  it('projects only counters from a terminal ACP prompt receipt without a done event', () => {
+    const usage = { inputTokens: 15, outputTokens: 0, cacheReadTokens: 4, cacheCreationTokens: 2 };
+    expect(remotePluginUsageOf({ type: 'error', data: {
+      type: 'acp/prompt_end', message: 'refused', isTerminal: true, usageModel: 'private', usage,
+    } })).toEqual(usage);
   });
 
   it('delivers in order after the caller continues and strips unlisted fields', async () => {

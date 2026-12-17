@@ -89,7 +89,10 @@ function projectUsage(value: unknown): RemotePluginUsage | undefined {
 
 export function remotePluginUsageOf(event: unknown): RemotePluginUsage | undefined {
   const source = record(event);
-  return source?.type === 'done' ? projectUsage(record(source.data)?.usage) : undefined;
+  if (source?.type !== 'done' && source?.type !== 'error') return undefined;
+  const data = record(source.data);
+  if (source.type === 'error' && data?.isTerminal !== true) return undefined;
+  return projectUsage(data?.usage);
 }
 
 export function remoteToolApprovalOf(

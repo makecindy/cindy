@@ -40,6 +40,7 @@ const GHOST_CONTROL_POINT_CANDIDATE_SCHEMA: HostIpcSchema = {
   properties: {
     pluginId: { type: 'string', nonBlank: true },
     name: { type: 'string' },
+    remoteToolApproval: { type: 'boolean', literal: true, optional: true },
   },
 };
 

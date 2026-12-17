@@ -238,6 +238,21 @@ describe('remote plugins over a real connection', () => {
 });
 
 describe('remote plugin usage over a connection', () => {
+  it('counts a terminal error receipt once even when done follows, and counts the next turn separately', async () => {
+    const port = pluginPort();
+    const task = await startTask({ port, script: async agent => {
+      const usage = { inputTokens: 18, outputTokens: 2 };
+      agent.emit({ type: 'error', data: { isTerminal: true, message: 'refused', usage } });
+      agent.emit({ type: 'done', data: { usage: { ...usage, outputTokens: 3 } } });
+    } });
+    await task.turn();
+    await task.turn();
+    expect(port.usage.mock.calls).toEqual([
+      [SESSION, 'pi', { inputTokens: 18, outputTokens: 2 }],
+      [SESSION, 'pi', { inputTokens: 18, outputTokens: 2 }],
+    ]);
+  });
+
   it.each([
     ['codex', { promptTokens: 9, completionTokens: 4, cachedTokens: 3, cacheCreationTokens: 1 },
       { inputTokens: 9, outputTokens: 4, cacheReadTokens: 3, cacheCreationTokens: 1 }],
