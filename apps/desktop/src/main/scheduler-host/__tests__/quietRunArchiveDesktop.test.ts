@@ -14,10 +14,8 @@ vi.mock('../../localDb/sessionRouteLock', () => ({ withSessionRouteLock: async (
 vi.mock('../../worktree/dirty.js', () => ({
   isWorktreeDirty: (...args: unknown[]) => h.isWorktreeDirty(...args),
 }));
-vi.mock('../../maker-host/index.js', () => ({
-  getMakerIfReady: () => ({ getSession: (id: string) => h.live.get(id) }),
-}));
 vi.mock('../../maker-ipc/register.js', () => ({
+  getSchedulerTargetLiveSession: (id: string) => h.live.get(id),
   getSessionLastUserActionAt: () => h.action,
   hasPendingSchedulerTargetInput: () => h.pending,
   isSchedulerTargetSessionBusy: () => h.busy,

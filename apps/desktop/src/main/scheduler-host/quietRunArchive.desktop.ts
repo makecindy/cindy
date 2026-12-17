@@ -1,8 +1,8 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import { awaitAgentInputQueueSnapshotPersistence } from '../localDb/agentInputQueueSnapshots.js';
 import { patchSessionMetaInDb } from '../localDb/ipc/sessions.js';
-import { getMakerIfReady } from '../maker-host/index.js';
 import {
+  getSchedulerTargetLiveSession,
   getSessionLastUserActionAt,
   hasPendingSchedulerTargetInput,
   isSchedulerTargetSessionBusy,
@@ -22,7 +22,7 @@ const hasInflightScheduledRun = (id: string, excludeRunId?: string): boolean =>
   inflightScheduledRunProbe?.(id, excludeRunId) ?? false;
 
 const quietArchivePorts = {
-  getLiveSession: (id: string) => getMakerIfReady()?.getSession(id),
+  getLiveSession: (id: string) => getSchedulerTargetLiveSession(id),
   lastUserActionAt: (id: string) => getSessionLastUserActionAt(id),
   isBusy: (id: string) => isSchedulerTargetSessionBusy(id),
   hasPendingInput: (id: string) => hasPendingSchedulerTargetInput(id),
