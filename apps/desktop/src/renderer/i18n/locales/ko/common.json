@@ -18057,8 +18057,6 @@
     },
     "planReview": {
       "title": "Agent의 계획 검토",
-      "hintSelect": "텍스트를 선택하면 Agent에게 코멘트를 남길 수 있습니다",
-      "hintEditMode": "@ 코멘트 모드로 인라인 코멘트 추가",
       "restoreAria": "계획 뷰 복원",
       "toolbar": {
         "edit": "계획 편집",
@@ -18112,6 +18110,8 @@
       "alwaysAllowScoped": "이 작업에서 {{scope}} 항상 허용",
       "alwaysAllowScopedHint": "이 작업 전체에 적용되며, 여기에 표시된 범위에만 해당합니다.",
       "alwaysAllowSessionHint": "이번 요청 한 번이 아니라 이 작업 전체에 적용됩니다.",
+      "alwaysAllowForgePlugin": "항상 허용",
+      "alwaysAllowForgePluginHint": "앞으로 같은 폴더에서 이 로컬 개발 플러그인을 업데이트할 때 확인 창을 표시하지 않습니다.",
       "autoReviewUnavailable": "자동 리뷰를 끝내지 못했습니다. 이 작업을 허용할지 확인해 주세요.",
       "autoReviewReason": "자동 리뷰가 판단을 요청했어요: {{reason}}",
       "titleCommand": "이 명령 실행을 허용할까요?",
@@ -21867,6 +21867,8 @@
       "cleanBatch": "이 묶음 정리",
       "retryScanLater": "검사가 진행되지 않았습니다. 나중에 다시 시도하세요.",
       "measurementProgress": "이 묶음에서 측정됨 {{measured}}/{{total}}",
+      "measuring": "측정 중",
+      "measuringTip": "현재 worktree의 저장 공간을 측정하는 중",
       "notCounted": "미측정",
       "notMeasured": "측정 안 됨",
       "lastMeasured": "마지막 측정 {{time}}",
@@ -24502,6 +24504,7 @@
       }
     },
     "teamView": {
+      "returnToCanvas": "캔버스로 돌아가기",
       "appendTitle": "팀 구성원 추가",
       "alreadyOnTeam": "팀에 참여 중",
       "existingCount_other": "기존 {{count}}명",
@@ -24518,7 +24521,9 @@
       "companionModel": "동반자의 모델",
       "acpEngine": "ACP",
       "companionBadge": "동반자",
-      "fillInitialTask": "자주 쓰는 초기 작업 입력: {{task}}",
+      "fillInitialTask": "자주 쓰는 작업 입력",
+      "appendInitialTask": "자주 쓰는 작업 추가",
+      "inheritedRoleSettings": "이 팀의 이전 설정 사용",
       "waitForLead": "초기 작업이 없는 멤버는 Lead의 지시를 기다립니다.",
       "closeAddMember": "멤버 추가 닫기",
       "addMemberHint": "역할을 선택하여 멤버를 추가하고 오른쪽에서 설정을 조정하세요.",

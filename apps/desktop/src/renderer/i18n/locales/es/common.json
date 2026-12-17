@@ -18305,8 +18305,6 @@
     },
     "planReview": {
       "title": "Revisa el plan del Agent",
-      "hintSelect": "Selecciona texto para dejarle un comentario al Agent",
-      "hintEditMode": "Usa el modo @ Comentario para dejar comentarios en línea",
       "restoreAria": "Restaurar el visor del plan",
       "toolbar": {
         "edit": "Editar plan",
@@ -18360,6 +18358,8 @@
       "alwaysAllowScoped": "Permitir siempre {{scope}} durante esta tarea",
       "alwaysAllowScopedHint": "Se aplica a toda la tarea y solo a lo que se indica aquí.",
       "alwaysAllowSessionHint": "Se aplica a toda la tarea, no solo a esta solicitud.",
+      "alwaysAllowForgePlugin": "Permitir siempre",
+      "alwaysAllowForgePluginHint": "Omitir futuras confirmaciones al actualizar este plugin de desarrollo local desde la misma carpeta.",
       "autoReviewUnavailable": "La revisión automática no pudo finalizar. Confirma si quieres permitir esta acción.",
       "autoReviewReason": "La revisión automática necesita tu decisión: {{reason}}",
       "titleCommand": "¿Permitir que se ejecute este comando?",
@@ -22260,6 +22260,8 @@
       "cleanBatch": "Limpiar este lote",
       "retryScanLater": "La comprobación no avanzó. Vuelve a intentarlo más tarde.",
       "measurementProgress": "Medidos en este lote {{measured}}/{{total}}",
+      "measuring": "Midiendo",
+      "measuringTip": "Midiendo el espacio del worktree actual",
       "notCounted": "Sin medir",
       "notMeasured": "Sin estimar",
       "lastMeasured": "Última estimación: {{time}}",
@@ -24917,6 +24919,7 @@
       }
     },
     "teamView": {
+      "returnToCanvas": "Volver al lienzo",
       "appendTitle": "Añadir miembros al equipo",
       "alreadyOnTeam": "Ya está en el equipo",
       "existingCount_one": "{{count}} en el equipo",
@@ -24939,7 +24942,9 @@
       "companionModel": "Modelo del amigo",
       "acpEngine": "ACP",
       "companionBadge": "Amigo",
-      "fillInitialTask": "Insertar una tarea inicial habitual: {{task}}",
+      "fillInitialTask": "Insertar tarea habitual",
+      "appendInitialTask": "Añadir tarea habitual",
+      "inheritedRoleSettings": "Usa los últimos ajustes de este equipo",
       "waitForLead": "Los miembros sin instrucciones iniciales esperan a Lead.",
       "closeAddMember": "Cerrar la adición de miembros",
       "addMemberHint": "Elige un rol para añadir un miembro y ajusta su configuración a la derecha.",

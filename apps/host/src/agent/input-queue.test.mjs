@@ -4,6 +4,7 @@ import { registerMakerSessionSendHandler } from '../../../desktop/src/main/maker
 import { readSessionExtraDirsFromDb, readSessionWritableDirsFromDb } from '../../../desktop/src/main/maker-host/session-storage.ts';
 import { bindHostProfileServices } from './profile-services.ts';
 import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
+import { createTurnNotificationRegistry } from '../../../desktop/src/main/maker-ipc/turnNotificationState.ts';
 import { profileReleaseFixture } from '../test-support/profile-release-fixture.mjs';
 import { runDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.ts';
 import { test, after } from 'node:test';
@@ -3442,6 +3443,29 @@ test('silent script dispatch hands the original archive policy to the last queue
   h.maker.getSession(id).emit({ type: 'done', data: {} });
   await archived.promise;
   assert.deepEqual(calls, [{ id, policy }]);
+});
+
+test('the Host records each turn end inbox policy so a silent completion survives lost live activity', { timeout: 30_000 }, async t => {
+  const recorded = [];
+  let onRecorded = () => {};
+  const nextRecord = () => new Promise(resolve => { onRecorded = resolve; });
+  const h = createHarness({
+    turnNotificationRegistry: createTurnNotificationRegistry(),
+    recordTurnInboxPolicy: (id, policy) => { recorded.push([id, policy]); onRecorded(); },
+  });
+  t.after(() => h.queue.dispose());
+  const id = 'silent-policy';
+  await enqueueUntilSent(h, id, { clientId: 'silent-run', text: 'run' }, 1, trustedHandoff({ silent: true }));
+  let recordedTurn = nextRecord();
+  h.maker.getSession(id).emit({ type: 'done', data: {} });
+  await recordedTurn;
+  assert.deepEqual(recorded, [[id, 'silent']]);
+  recorded.length = 0;
+  await enqueueUntilSent(h, id, { clientId: 'loud-run', text: 'again' }, 2, trustedHandoff({}));
+  recordedTurn = nextRecord();
+  h.maker.getSession(id).emit({ type: 'done', data: {} });
+  await recordedTurn;
+  assert.deepEqual(recorded, [[id, undefined]]);
 });
 
 for (const [kind, handoff] of [

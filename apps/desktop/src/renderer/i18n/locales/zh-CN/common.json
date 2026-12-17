@@ -18057,8 +18057,6 @@
     },
     "planReview": {
       "title": "审阅 Agent 的计划",
-      "hintSelect": "选中文字即可给 Agent 留评论",
-      "hintEditMode": "使用 @ 评论模式添加行内评论",
       "restoreAria": "恢复计划视图",
       "toolbar": {
         "edit": "编辑计划",
@@ -18112,6 +18110,8 @@
       "alwaysAllowScoped": "本任务总是允许 {{scope}}",
       "alwaysAllowScopedHint": "作用于整个任务，且只限这里列出的范围。",
       "alwaysAllowSessionHint": "作用于整个任务，不只是这一次请求。",
+      "alwaysAllowForgePlugin": "始终允许",
+      "alwaysAllowForgePluginHint": "后续从同一目录更新此本地开发的插件时不再弹窗确认。",
       "autoReviewUnavailable": "自动审批没完成，请确认要不要允许这次操作。",
       "autoReviewReason": "自动审批需要你决定：{{reason}}",
       "titleCommand": "允许运行这条命令？",
@@ -21867,6 +21867,8 @@
       "cleanBatch": "清理本批",
       "retryScanLater": "本批检查暂未推进，稍后重试。",
       "measurementProgress": "本批已统计 {{measured}}/{{total}}",
+      "measuring": "统计中",
+      "measuringTip": "正在统计当前 worktree 空间",
       "notCounted": "未统计",
       "notMeasured": "未估算",
       "lastMeasured": "上次估算时间 {{time}}",
@@ -24502,6 +24504,7 @@
       }
     },
     "teamView": {
+      "returnToCanvas": "返回画布",
       "appendTitle": "添加团队成员",
       "existingCount_one": "已有 {{count}} 人",
       "existingCount_other": "已有 {{count}} 人",
@@ -24521,7 +24524,9 @@
       "companionModel": "伙伴自带模型",
       "acpEngine": "ACP",
       "companionBadge": "伙伴",
-      "fillInitialTask": "填入常用的初始任务：{{task}}",
+      "fillInitialTask": "填入常用任务",
+      "appendInitialTask": "追加常用任务",
+      "inheritedRoleSettings": "沿用本团队上次设置",
       "waitForLead": "没有首条任务的成员会先待命，由 Lead 派活",
       "closeAddMember": "关闭添加成员",
       "addMemberHint": "选一个角色就能加进团队，之后还能再改细节。",

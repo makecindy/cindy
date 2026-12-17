@@ -18125,8 +18125,6 @@
     },
     "planReview": {
       "title": "Tinjau rencana Agent",
-      "hintSelect": "Pilih teks untuk meninggalkan komentar bagi Agent",
-      "hintEditMode": "Pakai mode @ Komentar untuk menambahkan komentar sebaris",
       "restoreAria": "Pulihkan tampilan rencana",
       "toolbar": {
         "edit": "Ubah rencana",
@@ -18180,6 +18178,8 @@
       "alwaysAllowScoped": "Selalu izinkan {{scope}} untuk tugas ini",
       "alwaysAllowScopedHint": "Berlaku untuk seluruh tugas, dan hanya untuk cakupan yang tercantum di sini.",
       "alwaysAllowSessionHint": "Berlaku untuk seluruh tugas, bukan hanya permintaan kali ini.",
+      "alwaysAllowForgePlugin": "Selalu izinkan",
+      "alwaysAllowForgePluginHint": "Lewati konfirmasi berikutnya saat memperbarui plugin pengembangan lokal ini dari folder yang sama.",
       "autoReviewUnavailable": "Peninjauan otomatis tidak selesai. Konfirmasi apakah tindakan ini diizinkan.",
       "autoReviewReason": "Peninjauan otomatis butuh keputusanmu: {{reason}}",
       "titleCommand": "Izinkan perintah ini dijalankan?",
@@ -21966,6 +21966,8 @@
       "cleanBatch": "Bersihkan batch ini",
       "retryScanLater": "Pemindaian belum berjalan. Coba lagi nanti.",
       "measurementProgress": "Diukur dalam batch ini {{measured}}/{{total}}",
+      "measuring": "Sedang mengukur",
+      "measuringTip": "Mengukur ruang penyimpanan worktree saat ini",
       "notCounted": "Belum diukur",
       "notMeasured": "Belum diestimasi",
       "lastMeasured": "Estimasi terakhir {{time}}",
@@ -24602,6 +24604,7 @@
       }
     },
     "teamView": {
+      "returnToCanvas": "Kembali ke kanvas",
       "appendTitle": "Tambahkan anggota tim",
       "alreadyOnTeam": "Sudah di tim",
       "existingCount_other": "{{count}} di tim",
@@ -24618,7 +24621,9 @@
       "companionModel": "Model rekan",
       "acpEngine": "ACP",
       "companionBadge": "Rekan",
-      "fillInitialTask": "Masukkan tugas awal yang biasa digunakan: {{task}}",
+      "fillInitialTask": "Sisipkan tugas umum",
+      "appendInitialTask": "Tambahkan tugas umum",
+      "inheritedRoleSettings": "Menggunakan pengaturan terakhir tim ini",
       "waitForLead": "Anggota tanpa instruksi awal menunggu arahan dari Lead.",
       "closeAddMember": "Tutup penambahan anggota",
       "addMemberHint": "Pilih peran untuk menambah anggota, lalu sesuaikan pengaturannya di sebelah kanan.",

@@ -18141,8 +18141,6 @@
     },
     "planReview": {
       "title": "Review the agent’s plan",
-      "hintSelect": "Select text to leave the agent a comment",
-      "hintEditMode": "Use @ Comment mode to leave inline comments",
       "restoreAria": "Restore plan viewer",
       "toolbar": {
         "edit": "Edit plan",
@@ -18196,6 +18194,8 @@
       "alwaysAllowScoped": "Always Allow {{scope}} in This Session",
       "alwaysAllowScopedHint": "Applies to the whole session, and only to what is listed here.",
       "alwaysAllowSessionHint": "Applies to the whole session, not just this one request.",
+      "alwaysAllowForgePlugin": "Always allow",
+      "alwaysAllowForgePluginHint": "Skip future confirmation prompts when updating this locally developed plugin from the same folder.",
       "autoReviewUnavailable": "Automatic review could not finish. Confirm whether to allow this action.",
       "autoReviewReason": "Auto review needs your decision: {{reason}}",
       "titleCommand": "Allow this command to run?",
@@ -22001,6 +22001,8 @@
       "cleanBatch": "Clean this batch",
       "retryScanLater": "This scan made no progress. Try again later.",
       "measurementProgress": "Measured in this batch {{measured}}/{{total}}",
+      "measuring": "Measuring",
+      "measuringTip": "Measuring current worktree storage",
       "notCounted": "Not measured",
       "notMeasured": "Not estimated",
       "lastMeasured": "Last estimated {{time}}",
@@ -24639,6 +24641,7 @@
       }
     },
     "teamView": {
+      "returnToCanvas": "Back to canvas",
       "appendTitle": "Add team members",
       "existingCount_one": "{{count}} on team",
       "existingCount_other": "{{count}} on team",
@@ -24658,7 +24661,9 @@
       "companionModel": "Buddy’s model",
       "acpEngine": "ACP",
       "companionBadge": "Buddy",
-      "fillInitialTask": "Insert suggested initial instructions: {{task}}",
+      "fillInitialTask": "Insert usual instructions",
+      "appendInitialTask": "Append usual instructions",
+      "inheritedRoleSettings": "Using this team’s last settings",
       "waitForLead": "Members without initial instructions wait for the Lead.",
       "closeAddMember": "Close add member",
       "addMemberHint": "Choose a role to add a member, then adjust their settings on the right.",
