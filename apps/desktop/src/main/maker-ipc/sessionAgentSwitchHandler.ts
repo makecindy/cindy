@@ -2369,8 +2369,8 @@ export function applyPendingAgentSwitchIfIdle(
           if (row?.status === 'active' && row.agentKind === 'codex' && !row.agentDeviceId && !row.remoteHostId &&
               row.sdkSessionId && row.model === intent.model && row.providerId === 'openai' &&
               conflictsWithBoundCodexSubscription(sessionId, row.sdkSessionId, intent.providerId)) {
-            throwIpcError('MODEL_SELECTION_UNAVAILABLE',
-              'This thread is bound to a different account. Select the original subscription and retry the queued message.');
+            throw Object.assign(createIpcError('MODEL_SELECTION_UNAVAILABLE',
+              'This thread is bound to a different account. Select the original subscription and retry the queued message.'), { reason: 'BOUND_CODEX_SUBSCRIPTION' });
           }
         }
         const applyIntent = { ...intent, preserveModelGroupBinding, modelChoiceCommit: intent.modelChoiceCommit ?? modelChoiceCommit };
