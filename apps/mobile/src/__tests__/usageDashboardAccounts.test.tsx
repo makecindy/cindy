@@ -33,17 +33,23 @@ vi.mock('react-native-svg', () => ({
 }));
 vi.mock('lucide-react-native', () => ({ ChevronRight: () => null }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key, i18n: { language: 'en' } }) }));
-vi.mock('@/components/AppText', () => ({ Text: ({ children }: { children?: ReactNode }) => <span>{children}</span> }));
+vi.mock('@/components/AppText', () => ({
+  Text: ({ children, style, numberOfLines }: { children?: ReactNode; style?: unknown; numberOfLines?: number }) =>
+    <span data-layout={JSON.stringify(style)} data-lines={numberOfLines}>{children}</span>,
+}));
 vi.mock('react-native', () => ({
   View: ({ children, style, accessibilityLabel }: { children?: ReactNode; style?: { backgroundColor?: string }; accessibilityLabel?: string }) =>
-    <div data-fill={style?.backgroundColor} aria-label={accessibilityLabel}>{children}</div>,
+    <div data-fill={style?.backgroundColor?.startsWith('taskTag') ? style.backgroundColor : undefined} data-layout={JSON.stringify(style)} aria-label={accessibilityLabel}>{children}</div>,
   Pressable: ({ children }: { children?: ReactNode }) => <button>{children}</button>,
   StyleSheet: { create: (styles: unknown) => styles },
 }));
-vi.mock('@/theme', () => ({
-  useTheme: () => ({ colors: new Proxy({}, { get: (_, token) => token }) }), useThemedStyles: () => ({}),
-  iconSize: { sm: 16 },
-}));
+vi.mock('@/theme', () => {
+  const colors = new Proxy({}, { get: (_, token) => token });
+  return {
+    useTheme: () => ({ colors }), useThemedStyles: (factory: (input: object) => unknown) => factory(colors),
+    iconSize: { sm: 16 },
+  };
+});
 
 const subscription: Source = { id: 'plan', kind: 'subscription', name: 'Claude Pro', logo: null,
   monogram: 'C', value: '68', unit: '%', label: null, level: 'normal', fill: 0.68, reserve: false,
@@ -161,7 +167,7 @@ describe('model shares', () => {
       daily: [{ money: [0, 0, 0], paid: 0, tokens: [sumOf(modelTokens), 0, 0], models: modelTokens.map(() => 0), modelTokens }] };
     const html = renderToStaticMarkup(<UsageDashboard snapshot={snapshotOf([], { usage })} />);
     const body = new DOMParser().parseFromString(html, 'text/html').body;
-    return { text: body.textContent ?? '', fills: [...body.querySelectorAll('[data-fill]')].map(node => node.getAttribute('data-fill')) };
+    return { text: body.textContent ?? '', fills: Array.from(body.querySelectorAll('[data-fill]')).map(node => node.getAttribute('data-fill')) };
   }
   const sumOf = (values: number[]) => values.reduce((a, b) => a + b, 0);
   it('merges everything past the three largest models into one grey Other, in the bars too', () => {
@@ -172,6 +178,26 @@ describe('model shares', () => {
     expect(text).toContain('20% · 30');
     expect(text).not.toMatch(/[DE]\d/);
   });
+  it('lets a long model name wrap alongside the full model share and Token count', () => {
+    const name = 'DeepSeek-V4.1-Flash-1214-oQ2h-177GB-Abliterated-MLX';
+    const usage: Snapshot['usage'] = { scope: 'local', days: ['2026-11-19'],
+      models: [{ name, harness: 'codex' }],
+      daily: [{ money: [0, 0, 0], paid: 0, tokens: [1_000_000_000, 0, 0], models: [0, 0], modelTokens: [987_654_321, 12_345_679] }],
+    };
+    const html = renderToStaticMarkup(<UsageDashboard snapshot={snapshotOf([], { usage })} />);
+    const spans = new DOMParser().parseFromString(html, 'text/html').body.querySelectorAll('span');
+    const model = Array.from(spans).find(node => node.textContent === name);
+    expect(model?.hasAttribute('data-lines')).toBe(false);
+    const legend = model?.parentElement;
+    expect(legend?.nextElementSibling?.textContent).toBe('99% · 987.7M');
+    const styleOf = (element?: Element | null) => {
+      const style = JSON.parse(element?.getAttribute('data-layout') ?? '{}');
+      return Array.isArray(style) ? Object.assign({}, ...style) : style;
+    };
+    expect(styleOf(legend)).toMatchObject({ flex: 1, minWidth: 0 });
+    expect(styleOf(model)).toMatchObject({ flexShrink: 1 });
+  });
+
   it('lists four series as they are', () => {
     const { text, fills } = page(['A', 'B', 'C'], [50, 40, 30, 20]);
     expect(new Set(fills)).toEqual(new Set(['taskTagTeal', 'taskTagPink', 'taskTagPurple', 'taskTagGray']));

@@ -215,8 +215,8 @@ function UsageTokenCard({ snapshot, name }: { snapshot: Snapshot; name?: string 
         <View style={s.between}><Text style={s.section}>{t('session.menu.usage.totalTokens')}</Text>
           <Text style={s.section}>{compact(periodTotal, i18n.language)}</Text></View>
         {series.map((item, index) => <View key={index} style={s.between}>
-          <View style={s.legendItem}><View style={{ width: 8, height: 8, borderRadius: radius.pill, backgroundColor: item.color }} />
-            <Text style={s.meta}>{item.label}</Text></View>
+          <View style={[s.legendItem, s.breakdownLegend]}><View style={{ width: 8, height: 8, borderRadius: radius.pill, backgroundColor: item.color }} />
+            <Text style={[s.meta, s.breakdownLabel]}>{item.label}</Text></View>
           <Text style={s.meta}>{Math.round(item.tokens / periodTotal * 100)}% · {compact(item.tokens, i18n.language)}</Text>
         </View>)}
       </View>
@@ -339,4 +339,6 @@ const styles = (c: ThemeColors) => StyleSheet.create({
   hero: { fontSize: typeScale.largeTitle, lineHeight: lineHeight.largeTitle, fontWeight: fontWeight.semibold, color: c.textPrimary, fontVariant: ['tabular-nums'] },
   breakdown: { gap: spacing.sm, borderTopWidth: StyleSheet.hairlineWidth, borderColor: c.borderTranslucent, paddingTop: spacing.md },
   legendItem: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
+  breakdownLegend: { flex: 1, minWidth: 0 },
+  breakdownLabel: { flexShrink: 1 },
 });
