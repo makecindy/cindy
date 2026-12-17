@@ -212,6 +212,7 @@ export function clearMcpAppDocuments(): void {
 export function mountRemoteAppDocument(
   input: unknown, caller: string, invoke?: InvokeMcpAppFrame, dispose?: () => void,
   hostContext?: McpAppThemeContext, assets?: ReturnType<typeof createPluginAssets>, displayOptions?: McpAppDisplayOptions,
+  files?: true,
 ): string {
   const document = input as McpAppDocument;
   if (!getCurrentDbClientSnapshot()) throw new Error('MCP_APP_OWNER_UNAVAILABLE');
@@ -225,7 +226,7 @@ export function mountRemoteAppDocument(
     throw new McpAppWindowLimitError('document');
   const policy = appCsp({ csp: document.policy });
   const id = randomUUID();
-  const csp = assets ? policy.header.replace(/connect-src [^;]*/, match => match.replace("'none'", '').concat(" 'self'")) : policy.header;
+  const csp = assets || files ? policy.header.replace(/connect-src [^;]*/, match => match.replace("'none'", '').concat(" 'self'")) : policy.header;
   supplyMcpAppDocument({ ...document, viewId: id, csp, policy: policy.csp }, caller, invoke, dispose, hostContext, assets, false, assets ? true : undefined, displayOptions);
   return id;
 }
