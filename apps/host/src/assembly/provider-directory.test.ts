@@ -547,7 +547,12 @@ async function fixture(context: TestContext, alias = false) {
       }));
     });
   }
-  return { controller, raw, retries: relay.retries, backlog, captured,
+  function closeShare() {
+    relay.socketFor('host')!.send(JSON.stringify(scopedFrame(SHARE_A_PEER, {
+      v: PROTOCOL_VERSION, kind: 'link-close', dst: 'host', payload: { reason: 'peer-closed' },
+    })));
+  }
+  return { controller, raw, closeShare, retries: relay.retries, backlog, captured,
     set onQueue(cb: () => unknown) { onQueue = cb; },
     get changed() { return changed; },
     get scrubbed() { return scrubbed; },
@@ -666,6 +671,23 @@ test('profile aliases bind the admitted physical root, including during replacem
   f.sharePeer.finish();
   assert.equal((await late).ok, false);
   assert.equal((await f.raw('changed', false)).ok, false);
+});
+
+test('the assembled directory retires an accepted share before its delayed catalog arrives', { timeout: 9000 }, async t => {
+  const f = await fixture(t);
+  f.sharePeer.state.hold = true;
+  const pending = f.raw('closed-share');
+  await until(() => f.sharePeer.held.length === 1);
+  f.closeShare();
+  const closed = await pending;
+  assert.equal(closed.ok, true);
+  const { shares } = closed.result as { shares: Array<{ shareId: string; catalog: unknown }> };
+  assert.deepEqual(shares.find(row => row.shareId === 'share-a')?.catalog, {
+    providers: [], providerContinuity: { stale: true, remainingMs: 0 },
+  });
+  assert.equal(f.sharePeer.held.length, 1);
+  f.sharePeer.finish();
+  await f.host.drainGuardedDeviceReads();
 });
 
 test('disabled peers do not disclose metadata or suppress another region or share', async t => {

@@ -1117,7 +1117,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   function noteSharePeerClose(src: string, reason: unknown): void {
     const peer = parseProviderSharePeer(src);
     if (peer?.role !== 'host' || !acceptedLinks.has(src)) return;
-    if (reason === 'transport-timeout') return;
+    if (reason === 'transport-timeout' || catalog.receivedShareHost?.(peer.shareId) !== peer.deviceId) return;
     acceptedLinks.forget(src);
     sharePeerCloseEpochs = recordAuthenticatedSharePeerClose(sharePeerCloseEpochs,
       { shareId: peer.shareId, hostDeviceId: peer.deviceId }, typeof reason === 'string' ? reason : 'unknown');
