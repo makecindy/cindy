@@ -2145,7 +2145,14 @@ function cancelRemoteOptimisticSendsForRemoteClear(
   const currentClearGeneration = rendererClearGenerationBySession.get(sessionId) ?? 0;
   const isRecordSupersededByClear = (record: RemoteOptimisticSendRecord): boolean => {
     if (opts.historicalHydration) {
-      return true;
+      const awaitingProofForCurrentClear =
+        record.deliveryMode === 'queue' &&
+        record.needsDeliveryProof &&
+        !record.accepted &&
+        record.expectedClearBoundaryMs === clearBoundaryMs &&
+        record.deviceId === pinnedDeviceId &&
+        isRemoteOptimisticSendScopeActive(sessionId, record);
+      return !awaitingProofForCurrentClear;
     }
     if (record.clearGeneration < currentClearGeneration) return true;
     if (record.expectedClearBoundaryMs === undefined) return false;
@@ -12108,6 +12115,21 @@ function rehydratePersistedRemoteOptimisticSend(record: DesktopRemoteOutboxMessa
     record.queued.content,
     files,
   );
+  const awaitingProof = record.deliveryMode === 'queue' && record.needsDeliveryProof;
+  const knownBoundary = remoteInputClearBoundaryBySession.get(sessionId);
+  if (
+    awaitingProof &&
+    record.deviceId === getStickySessionDeviceId(sessionId) &&
+    isDataOwnerGenerationCurrent(dataOwner) &&
+    !hasPendingRemoteClearFence(sessionId) &&
+    typeof knownBoundary === 'number' &&
+    (record.expectedClearBoundaryMs === null ||
+      (typeof record.expectedClearBoundaryMs === 'number' && record.expectedClearBoundaryMs < knownBoundary))
+  ) {
+    onRecoveredFailure(record.clientId);
+    removeRemoteOutboxMessage(sessionId, record.clientId);
+    return;
+  }
   markLocalSentUserMessage(sessionId, queued.clientId);
   const remoteRecord = registerRemoteOptimisticSend(
     sessionId,
@@ -12123,7 +12145,7 @@ function rehydratePersistedRemoteOptimisticSend(record: DesktopRemoteOutboxMessa
     true,
   );
   remoteRecord.composerResolvedOptimistically = true;
-  if (record.deliveryMode === 'queue' && record.needsDeliveryProof) {
+  if (awaitingProof) {
     remoteRecord.needsDeliveryProof = true;
     remoteRecord.localDelivery = { state: 'unconfirmed' };
   }
