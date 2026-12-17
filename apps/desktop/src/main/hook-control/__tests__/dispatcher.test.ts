@@ -2974,6 +2974,36 @@ describe('dispatcher 核心语义', () => {
     expect(c.last('turn.end')?.payload.attachments).toBeUndefined();
   });
 
+  it.each([true, false])('replays pending Telegram delivery once with usable attachments after losing upload support (ACK %s)', async (ack) => {
+    const terminalLedger = memoryTerminalLedger();
+    const fr = fakeRunner();
+    const { d } = makeDispatcher({ runner: fr.runner, terminalLedger });
+    const c = collector();
+    const id = '12345678-1234-1234-1234-123456789abc';
+    const poster = { name: 'poster.png', mimeType: 'image/png', dataBase64: 'YWJj' };
+    try {
+      d.onConnected('conn-1', c.send, [HOOK_FEATURE_TURN_DELIVERY, 'telegram-upload-v1'], async () => id);
+      d.handleDispatch('conn-1', telegramDispatch(), c.send);
+      await tick();
+      fr.finish({ finalText: 'done', attachments: [
+        poster, { name: 'demo.mp4', mimeType: 'video/mp4', dataBase64: '', telegramUploadId: id },
+      ] });
+      await tick();
+      expect(c.last('turn.end')?.payload.attachments).toHaveLength(2);
+      d.onDisconnected('conn-1');
+      d.onConnected('conn-1', c.send, ack ? [HOOK_FEATURE_TURN_DELIVERY] : []);
+      expect(c.ofType('turn.end')).toHaveLength(2);
+      const replay = c.last('turn.end')?.payload;
+      expect(replay?.attachments).toEqual([poster]);
+      expect(replay?.finalText).toContain('done');
+      expect(replay?.finalText).toContain('demo.mp4');
+      expect(replay?.finalText).not.toContain('poster.png');
+      expect(terminalLedger.records[0]?.delivery).toBe(ack ? 'pending' : 'sent');
+    } finally {
+      d.dispose();
+    }
+  });
+
   it('uses the uploader of the current connection for a run that began before a reconnect', async () => {
     const fr = fakeRunner();
     const { d } = makeDispatcher({ runner: fr.runner });

@@ -841,7 +841,6 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
     }
   }
   const uploads = new Map<string, TelegramUpload>();
-  // A reconnect replaces the uploader while a run may still be generating its answer; resolve the live one per transfer.
   const liveUpload = (connectionId: string): TelegramUpload | undefined => uploads.has(connectionId)
     ? async (...args) => {
       const current = uploads.get(connectionId);
@@ -1310,7 +1309,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       return;
     }
     const send = sendOverride ?? sendFns.get(pending.connectionId);
-    if (!send || !send(pending.message)) return;
+    if (!send || !send(compatibleEnd(pending.connectionId, pending.message))) return;
     pending.attempts += 1;
     const delay = Math.min(
       TURN_DELIVERY_ACK_TIMEOUT_MS * 2 ** Math.min(3, Math.max(0, pending.attempts - 1)),
@@ -1346,8 +1345,12 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
   }
 
   function compatibleEnd(connectionId: string, message: HookTurnEndMessage): HookTurnEndMessage {
-    if (uploads.has(connectionId) || !message.payload.attachments?.some(a => a.telegramUploadId)) return message;
-    return makeTurnEnd(durableTurnEnd(message.payload, 'telegram'));
+    const { attachments } = message.payload;
+    if (uploads.has(connectionId) || !attachments?.some(a => a.telegramUploadId)) return message;
+    const inline = attachments.filter(a => !a.telegramUploadId);
+    const missing = attachments.filter(a => a.telegramUploadId);
+    const fallback = durableTurnEnd({ ...message.payload, attachments: missing }, 'telegram');
+    return makeTurnEnd(inline.length ? { ...fallback, attachments: inline } : fallback);
   }
 
   function sendOrBuffer(
@@ -3509,6 +3512,7 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
       }
       ackReactions.onReconnected(connectionId, send);
       const deliveryAck = supportsDeliveryAck(connectionId);
+      const flushedRequestIds = new Set<string>();
       for (const [key, pending] of [...pendingDeliveryTurnEnds]) {
         if (pending.connectionId !== connectionId) continue;
         if (!terminalDeliveryExpired(pending.completedAt, Date.now())) continue;
@@ -3527,12 +3531,12 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
           clearTimeout(pending.timer);
           pending.timer = null;
         }
-        if (send(pending.message)) {
-          clearPendingDelivery(key);
-        }
+        if (!send(compatibleEnd(connectionId, pending.message))) return;
+        clearPendingDelivery(key);
+        flushedRequestIds.add(pending.message.payload.requestId);
+        markTerminalSent(connectionId, pending.message.payload.requestId);
       }
       const buf = pendingTurnEnds.get(connectionId);
-      const flushedRequestIds = new Set<string>();
       if (buf?.length) {
         while (buf.length > 0) {
           const pending = buf[0];

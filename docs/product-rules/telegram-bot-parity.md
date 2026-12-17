@@ -7,9 +7,9 @@
 
 桌面端主动外发（`cindy_im` / `im-outbound-v2`）：个人 Telegram 与官方 Telegram 服务端同步支持原生 GFM 表格渲染（优先 `sendRichMessage`，4xx 回落按 CJK 宽对齐的 `<pre>` 等宽表格，超长表续段自动补表头）、编辑、批量撤回（校验 bot 归属）、表情回应、置顶、本地群窗口读历史与原生投票；官方通道需两端协商 `im-outbound-v2`，旧服务端优雅降级回 `im-outbound-v1`，详见 [`im-outbound-messaging.md`](../dev-rules/protocol-compatibility/im-outbound-messaging.md)。
 
-## 视频附件
+## 媒体附件
 
-官方 Telegram 任务回复可用 `[成片](xdt-file:///工作目录/成片.mp4)` 指定本地文件，或在最终回复的 Markdown 链接中使用工具返回的 `cindy-media://` 视频地址。只在工具结果里出现的视频不自动发送。双方协商 `telegram-upload-v1` 后，视频与文件使用 1 MiB 二进制分块，任务正文只带上传引用。小图仍可内联组成相册。视频与文件单个最多 50 MiB，不受旧内联合计限制。超限视频尝试通过可用的 FFmpeg 或 macOS 系统转码工具生成临时 MP4，成功时注明压缩副本，原片不变。上传失败、未安装转码工具或转码仍超限时，回复点名未发出的文件。旧服务端保留原有内联限制（视频 20 MiB、普通文件 10 MiB、图片 5 MiB，合计 30 MiB、8 个）。
+官方 Telegram 任务回复可用 `[成片](xdt-file:///工作目录/成片.mp4)` 指定本地文件，或在最终回复的 Markdown 链接中使用工具返回的 `cindy-media://` 图片、视频、音频或 GLB 模型地址。明确列出的附件按首次引用顺序排列，同一路径只发送一次。只在工具结果里出现的音视频和模型不自动发送。双方协商 `telegram-upload-v1` 后，视频与文件使用 1 MiB 二进制分块，任务正文只带上传引用。小图仍可内联组成相册。视频与文件单个最多 50 MiB，不受旧内联合计限制。超限视频尝试通过可用的 FFmpeg 或 macOS 系统转码工具生成临时 MP4，成功时注明压缩副本，原片不变。上传失败、未安装转码工具或转码仍超限时，回复点名未发出的文件。旧服务端保留原有内联限制（视频 20 MiB、普通文件 10 MiB、图片 5 MiB，合计 30 MiB、8 个）。
 
 官方 Telegram 的正常回复、续跑、仅绑定一个 Telegram 目标的后台回传及主动发文件可复用同一连接。上传进度表示服务端已接收的字节，未收到分块确认时仅重试当前块。最终发送结果未知时先核对聊天再重发。上传不创建公开下载链接。详见[协议约定](../dev-rules/protocol-compatibility/im-outbound-messaging.md)。
 

@@ -78,3 +78,38 @@ it('delivers 50 MiB originals and more than 16 attachments without embedding the
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+it('keeps final media in order across link styles, skips drafts and continues past failed audio', async () => {
+  const dir = await mkdtemp(path.join(tmpdir(), 'tg mixed '));
+  try {
+    const files = ['clip.mp4', 'mix.m4a', 'poster.png', 'broken.wav', 'robot.glb', 'cover.jpg', 'notes.txt'];
+    for (const name of files) await writeFile(path.join(dir, name), name);
+    const notes = pathToFileURL(path.join(dir, 'notes.txt')).href.replace('file:', 'xdt-file:');
+    const text = [
+      '[成片](cindy-media://blobs/clip.mp4)', '[配乐][mix]', '![海报](cindy-media://blobs/poster.png)',
+      '[下载](cindy-media://blobs/mix.m4a)', '[录音](cindy-media://blobs/broken.wav)', '[说明](' + notes + ')',
+      '[模型](cindy-media://blobs/robot.glb)', '[封面](cindy-media://blobs/cover.jpg)',
+      '', '[mix]: cindy-media://blobs/mix.m4a',
+    ].join('\n');
+    const upload = vi.fn(async (file: string | Buffer) => {
+      if (String(file).endsWith('broken.wav')) throw new Error('failed');
+      return randomUUID();
+    });
+    const resolve = vi.fn((url: string) => ({ absPath: path.join(dir, path.basename(url)) }));
+    const result = await collectOutboundAttachments(text, [path.join(dir, 'extra.mp3')], {
+      refScanText: '[草稿](cindy-media://blobs/demo.mp3)\n![预览](cindy-media://blobs/draft.mp4)\n' + text,
+      provider: 'telegram', log: { warn: vi.fn() }, allowedFileRoots: [dir],
+      resolveImageUrl: resolve, uploadTelegram: upload,
+    });
+    expect(result.attachments.map(a => a.name)).toEqual(['clip.mp4', 'mix.m4a', 'poster.png', 'notes.txt', 'robot.glb', 'cover.jpg']);
+    expect(result.attachments[1]).toMatchObject({ mimeType: 'audio/mp4', dataBase64: '', telegramUploadId: expect.any(String) });
+    expect(result.attachments[4].mimeType).toBe('model/gltf-binary');
+    expect(upload).toHaveBeenCalledTimes(5);
+    expect(resolve).not.toHaveBeenCalledWith('cindy-media://blobs/draft.mp4');
+    expect(result.skipped).toBe(1);
+    expect(result.text).toContain('(录音)');
+    expect(result.text).not.toContain('cindy-media://');
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});

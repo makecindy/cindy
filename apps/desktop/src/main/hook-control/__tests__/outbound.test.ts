@@ -696,6 +696,22 @@ describe('Telegram video attachments', () => {
     expect(result.text).not.toContain(url);
   });
 
+  it('uses the legacy file limit for audio, with no duplicate delivery or draft files', async () => {
+    const io = deps({
+      '/blobs/blobs/music.mp3': Buffer.alloc(5 * MiB + 1),
+      '/blobs/blobs/long.wav': Buffer.alloc(10 * MiB + 1),
+    });
+    const text = '[配乐](cindy-media://blobs/music.mp3) [再次引用](cindy-media://blobs/music.mp3) [录音](cindy-media://blobs/long.wav)';
+    const result = await collectOutboundAttachments(text, [], {
+      ...io, provider: 'telegram', refScanText: '[草稿](xdt-file:///w/draft.mp4)\n' + text,
+    });
+    expect(result.attachments.map(a => a.name)).toEqual(['music.mp3']);
+    expect(io.readFile).toHaveBeenCalledTimes(2);
+    expect(result.skipped).toBe(1);
+    expect(result.text).toContain('录音 (over 10 MB)');
+    expect(result.text).not.toContain('cindy-media://');
+  });
+
   it('allows 20 MiB for video only and reports missing, oversized or unauthorized files', async () => {
     const io = deps({
       '/w/clip.MP4': Buffer.alloc(20 * MiB),

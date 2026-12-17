@@ -106,7 +106,7 @@ export function buildHookPromptNote(im: string | undefined, upload = false): str
   if (im !== 'telegram') return attachmentNote;
   return (
     `${attachmentNote}\n` +
-    '发送视频时,在最终回复中用 `[视频名](xdt-file:///绝对路径.mp4)` 列出成片,工具返回的 cindy-media:// 视频地址可原样用作链接目标,无需另行发送。' +
+    '发送视频时,在最终回复中用 `[视频名](xdt-file:///绝对路径.mp4)` 列出成片,工具返回的图片、视频、音频和 GLB 模型用 `[说明](原始 cindy-media:// 地址)` 列出要发送的附件,无需另行发送。' +
     (upload ? '单个附件可发 50 MiB,超限视频会尝试发送压缩副本,请保留原片。\n'
       : '单个视频最多 20 MiB,所有附件合计最多 30 MiB、8 个。\n') +
     '[Telegram 回复格式] 最终回复使用 GitHub Flavored Markdown 的常用结构' +
@@ -134,6 +134,7 @@ const MIME_BY_EXT: Record<string, string> = {
   '.wav': 'audio/wav',
   '.aac': 'audio/aac',
   '.flac': 'audio/flac',
+  '.glb': 'model/gltf-binary',
   '.pdf': 'application/pdf',
   '.txt': 'text/plain',
   '.md': 'text/markdown',
@@ -318,15 +319,21 @@ export async function collectOutboundAttachments(
   const sentFileAbsPaths = new Set<string>();
   const sentMediaPaths = new Set<string>();
   const mediaKey = (p: string): string => process.platform === 'win32' ? path.resolve(p).toLowerCase() : p;
-  const isTelegramVideo = (p: string) => deps.provider === 'telegram' && guessMime(p).startsWith('video/');
-  const shouldAttachLink = (url: string) => deps.provider === 'x' || isTelegramVideo(url);
+  const telegram = deps.provider === 'telegram';
+  const isMedia = (p: string) => /^(?:image|audio|video|model)\//.test(guessMime(p));
+  const shouldAttachLink = (url: string) => deps.provider === 'x' || (telegram && isMedia(url));
   const mediaLimit = (p: string): number => deps.provider === 'x'
     ? guessMime(p) === 'image/gif' ? 15 * 1024 * 1024
       : guessMime(p).startsWith('video/') ? MAX_OUT_FILE_BYTES : MAX_OUT_IMAGE_BYTES
-    : MAX_OUT_IMAGE_BYTES;
-  const upload = deps.provider === 'telegram' ? deps.uploadTelegram : undefined;
+    : telegram && !guessMime(p).startsWith('image/') ? MAX_OUT_FILE_BYTES : MAX_OUT_IMAGE_BYTES;
+  const upload = telegram ? deps.uploadTelegram : undefined;
   const attempted = new Set<string>();
   const order = new Map<string, number>();
+  const rememberPosition = (file: string, start: number | undefined) => {
+    if (!telegram || start === undefined) return;
+    const key = mediaKey(file);
+    order.set(key, Math.min(start, order.get(key) ?? Infinity));
+  };
   const copies: string[] = [];
   let inlineCount = 0;
   const fileAbsPathByUrl = new Map<string, string | null>();
@@ -370,8 +377,8 @@ export async function collectOutboundAttachments(
     name: string,
     mimeOverride?: string,
   ): Promise<boolean> => {
-    const telegramVideo = isTelegramVideo(absPath);
-    if ((deps.provider === 'x' || telegramVideo) && sentMediaPaths.has(mediaKey(absPath))) return true;
+    const telegramVideo = telegram && guessMime(absPath).startsWith('video/');
+    if ((deps.provider === 'x' || telegram) && sentMediaPaths.has(mediaKey(absPath))) return true;
     const maxBytes = telegramVideo ? MAX_TELEGRAM_VIDEO_BYTES : defaultMaxBytes;
     if (deps.provider === 'x' && ![
       'image/jpeg', 'image/png', 'image/webp', 'image/gif', 'video/mp4', 'video/quicktime',
@@ -440,7 +447,7 @@ export async function collectOutboundAttachments(
     };
     let bytes: Buffer;
     try {
-      if (telegramVideo && !deps.readFile) {
+      if (telegram && !deps.readFile && !mimeType.startsWith('image/')) {
         const stat = await fsp.stat(absPath);
         if (!fits(stat.isFile() ? stat.size : 0)) return false;
       }
@@ -487,15 +494,25 @@ export async function collectOutboundAttachments(
   const imageNameByPath = new Map<string, string>();
   const imageRefs = taskImageReferences(refScanText).filter((ref) => isLocalImage(ref.url)
     || ref.url.startsWith('xdt-image://') || ref.url.startsWith('cindy-media://'));
+  const finalImages = new Map<string, number>();
+  if (telegram) {
+    for (const ref of refScanText === finalText ? imageRefs : taskImageReferences(finalText)) {
+      if (!finalImages.has(ref.url)) finalImages.set(ref.url, ref.start);
+    }
+  }
   const visitedImageUrls = new Set<string>();
   for (const ref of imageRefs) {
     if (visitedImageUrls.has(ref.url)) continue;
     visitedImageUrls.add(ref.url);
+    const position = finalImages.get(ref.url);
+    if (telegram && position === undefined && ref.url.startsWith('cindy-media://')
+      && !guessMime(ref.url).startsWith('image/')) continue;
     if (isLocalImage(ref.url)) {
       const localPath = localTaskImagePath(ref.url);
       const name = attachmentDisplayName(ref.alt, localPath ?? ref.url);
       const limitMiB = localPath ? deps.localImageOverLimitMiB?.(localPath) : undefined;
       if (upload && localPath && limitMiB !== undefined && await isAllowedFilePath(localPath)) {
+        rememberPosition(localPath, position);
         await push(localPath, MAX_OUT_IMAGE_BYTES, name);
         continue;
       }
@@ -504,6 +521,7 @@ export async function collectOutboundAttachments(
     }
     try {
       const { absPath } = deps.resolveImageUrl(ref.url);
+      rememberPosition(absPath, position);
       if (!seenImage.has(absPath)) {
         seenImage.add(absPath);
         imageAbsPaths.push(absPath);
@@ -517,6 +535,7 @@ export async function collectOutboundAttachments(
     }
   }
   for (const absPath of extraImageAbsPaths) {
+    if (telegram && !guessMime(absPath).startsWith('image/')) continue;
     if (!seenImage.has(absPath)) {
       seenImage.add(absPath);
       imageAbsPaths.push(absPath);
@@ -537,11 +556,11 @@ export async function collectOutboundAttachments(
       seenLinks.add(ref.url);
       try {
         const { absPath } = deps.resolveImageUrl(ref.url);
-        if (deps.provider === 'telegram' && !isTelegramVideo(absPath)) {
+        if (telegram && !isMedia(absPath)) {
           skip(attachmentDisplayName(ref.label));
           continue;
         }
-        if (upload && !order.has(absPath)) order.set(absPath, ref.start);
+        rememberPosition(absPath, ref.start);
         implicitPaths.delete(absPath);
         await push(absPath, mediaLimit(absPath), attachmentDisplayName(ref.label, absPath));
       } catch {
@@ -552,7 +571,7 @@ export async function collectOutboundAttachments(
   }
 
   const seenFile = new Set<string>();
-  for (const ref of collectXdtFileRefs(upload ? finalText : refScanText)) {
+  for (const ref of collectXdtFileRefs(telegram ? finalText : refScanText)) {
     const url = ref.url;
     if (fileAbsPathByUrl.has(url)) continue;
     let absPath: string;
@@ -572,12 +591,12 @@ export async function collectOutboundAttachments(
       skip(name);
       continue;
     }
-    if (upload) order.set(absPath, Math.min(ref.start, order.get(absPath) ?? Infinity));
+    rememberPosition(absPath, ref.start);
     implicitPaths.delete(absPath);
     if (await push(absPath, deps.provider === 'x' ? mediaLimit(absPath) : MAX_OUT_FILE_BYTES, name)) sentFileAbsPaths.add(absPath);
   }
 
-  if (upload) items.sort((a, b) => (order.get(a.absPath) ?? -1) - (order.get(b.absPath) ?? -1));
+  if (telegram) items.sort((a, b) => (order.get(mediaKey(a.absPath)) ?? -1) - (order.get(mediaKey(b.absPath)) ?? -1));
   const selected = deps.provider === 'x' ? selectXMedia(items, implicitPaths) : items;
   for (const item of items) {
     if (selected.includes(item)) continue;
