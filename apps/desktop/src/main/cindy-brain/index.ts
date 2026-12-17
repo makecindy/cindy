@@ -5031,6 +5031,26 @@ export function resolveWindowGhostInstallConsent(senderId: number, raw: unknown)
   );
 }
 
+export function tryResolveLocalPluginWindowReply(
+  channel: 'ghosts:model-picker:resolve' | 'ghosts:form:resolve',
+  event: IpcMainInvokeEvent,
+  raw: unknown,
+): Promise<unknown> | null {
+  const id = (raw as { requestId?: unknown } | null)?.requestId;
+  const kind = channel === 'ghosts:model-picker:resolve' ? 'picker' : 'form';
+  if (typeof id !== 'string' || !id || id.length > 128 || !windowReplies.permits(event.senderFrame, kind, id)) {
+    return null;
+  }
+  assertTrustedAppRendererEvent(event);
+  return resolvePluginWindowReply(channel, raw, {
+    document: event.senderFrame,
+    replies: windowReplies,
+    picker: (requestId, route, opts) => getGhostModelPicker().resolve(event.sender.id, requestId, route, opts),
+    form: (requestId, answer) => getGhostFormDialogBridge()?.resolve(event.sender.id, requestId, answer) ?? false,
+    forge: () => false,
+  });
+}
+
 function trackInstallConsentRequester(contents: WebContents): void {
   if (trackedInstallConsentRequesters.has(contents)) return;
   trackedInstallConsentRequesters.add(contents);
@@ -8988,16 +9008,17 @@ export async function installOrUpdateLocalGhostPackageFromForge(
     });
     const targetStoragePart = existingForForge
       ? installedGhostStoragePart(existingForForge)
-      : pluginInstallStoragePart(pluginNewInstallRelId({ namespace: forgeNamespace, ghostId: inspected.manifest.id }));
+      : canonicalSourceDir && allowRecheck ? manager.plannedForgeInstanceKey(inspected.manifest.id, forgeNamespace) : null;
     const autoApproveForge = Boolean(
       canonicalSourceDir &&
       !targetContext.sourceChanged &&
+      targetStoragePart &&
       isApprovedForgeInstallReceiver(manager.readApprovedInstallReceipt?.bind(manager), existingForForge) &&
       hasForgeInstallAutoConsent(targetStoragePart, canonicalSourceDir),
     );
     const allowAlwaysForForge = Boolean(canonicalSourceDir && !targetContext.sourceChanged && !autoApproveForge);
     const recheckController = allowRecheck && allowAlwaysForForge ? new AbortController() : null;
-    const unsubscribeRecheck = recheckController && canonicalSourceDir
+    const unsubscribeRecheck = recheckController && targetStoragePart && canonicalSourceDir
       ? subscribeForgeInstallAutoConsentGrant(targetStoragePart, canonicalSourceDir, () => {
         recheckController.abort(FORGE_ALWAYS_ALLOW_RECHECK_ABORT_REASON);
       })

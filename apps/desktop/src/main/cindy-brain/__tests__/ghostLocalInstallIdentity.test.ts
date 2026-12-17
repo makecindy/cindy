@@ -172,7 +172,7 @@ it.each(['choose', 'update', 'copy', 'cancel', 'changed', 'bare'] as const)('For
     syncForgeDebugIdentityConfirmation: syncConfirmation,
     throwIpcError: (code: string) => { throw new Error(code); }, log: { warn() {} },
   }).installOrUpdateLocalGhostPackageFromForge;
-  const pending = entry('/tmp/helper.cindy', { ghostId: 'helper', packageSha256: digest, mutationOwner: {}, consentPrompt: prompt, canonicalSourceDir: '/work/helper',
+  const pending = entry('/tmp/helper.cindy', { ghostId: 'helper', packageSha256: digest, mutationOwner: {}, consentPrompt: prompt, canonicalSourceDir: mode === 'choose' || mode === 'copy' ? undefined : '/work/helper',
     ...(mode === 'copy' ? { installCopy: true, namespace: 'acme' } : mode === 'choose' ? {} : { targetInstanceId: root.instanceKey }) });
   if (['cancel', 'changed'].includes(mode)) {
     await expect(pending).rejects.toThrow();
@@ -197,10 +197,11 @@ it.each(['choose', 'update', 'copy', 'cancel', 'changed', 'bare'] as const)('For
 });
 
 it.each([
-  [undefined, 'local', '_ns__local__dev-tool'],
-  [null, null, '_root__dev-tool'],
-  ['acme', 'acme', '_ns__acme__dev-tool'],
-] as const)('rechecks concurrent Forge installs for namespace %s and rejects other dirs or manual receipts', async (namespace, installedNamespace, instanceKey) => {
+  { namespace: undefined, key: '_ns__local__dev-tool', relId: '_ns/local/dev-tool' },
+  { namespace: 'acme', key: '_ns__acme__dev-tool', relId: '_ns/acme/dev-tool' },
+  { namespace: null, key: '_root__dev-tool', relId: '_ns/_root/dev-tool' },
+  { namespace: null, key: 'dev-tool', relId: 'dev-tool' },
+] as const)('persists Forge $key always-allow per storagePart+sourceDir, rechecks concurrent cards, and rejects other dirs or manual receipts', async ({ namespace, key, relId }) => {
   const baseManifest: InstalledGhost['manifest'] = {
     schemaVersion: 3, minCindyVersion: '0.0.0', id: 'dev-tool', name: 'Dev Tool', version: '1.0.0', kind: 'chip', entry: 'main.js',
   };
@@ -224,6 +225,10 @@ it.each([
   const entry = forgeCallbacks({
     getGhostManager: () => ({
       pendingLegacyForgeUpdateTarget: () => null,
+      plannedForgeInstanceKey: (id: string, scope: string | null) => {
+        expect([id, scope]).toEqual(['dev-tool', namespace === undefined ? 'local' : namespace]);
+        return key;
+      },
       list: () => (installedGhost ? [installedGhost] : []),
       inspect: async () => ({ manifest: currentManifest, canonicalManifest: currentManifest, packageSha256: currentDigest, trust: { level: 'unverified' } }),
       readApprovedInstallReceipt: () => (installedGhost ? { installOrigin: installedReceiptOrigin } : null),
@@ -237,7 +242,9 @@ it.each([
     withGhostInstallLock,
     installAndDock: async () => {
       installedGhost = {
-        manifest: currentManifest, namespace: installedNamespace, instanceKey, dir: `/plugins/_ns/${installedNamespace ?? '_root'}/dev-tool`,
+        manifest: currentManifest, namespace: namespace === undefined ? 'local' : namespace,
+        instanceKey: key,
+        dir: '/plugins/' + relId,
         enabled: true, approval: { state: 'approved', revision: '11111111-1111-4111-8111-111111111111' },
       };
       return installedGhost;
@@ -246,7 +253,7 @@ it.each([
       _manager: unknown, _file: string, _inspection: unknown, digest: string,
       approval: string, receiver: string, consent: GhostInstallConsentDecision,
     ) => {
-      expect(receiver).toBe(instanceKey);
+      expect(receiver).toBe(key);
       expect(approval).toBe(ghostInstallApprovalToken(installedGhost!.approval));
       assertGhostInstallConsent(consent, installedGhost, currentManifest, digest);
       installedGhost = {
@@ -289,7 +296,7 @@ it.each([
   expect(promptCalls).toHaveLength(2);
   expect(promptCalls[0]?.allowAlwaysForForge).toBe(true);
   expect(subscribe).toHaveBeenCalledTimes(2);
-  expect(subscribe).toHaveBeenLastCalledWith(instanceKey, '/work/dev-tool', expect.any(Function));
+  expect(subscribe).toHaveBeenLastCalledWith(key, '/work/dev-tool', expect.any(Function));
   resolveCard1({ approved: true, alwaysAllowForge: true });
   expect((await first).action).toBe('installed');
   expect(recheck).toHaveBeenCalledOnce();

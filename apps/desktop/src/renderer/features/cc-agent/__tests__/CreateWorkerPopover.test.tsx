@@ -268,7 +268,8 @@ function model(id: string, efforts = ['high'], defaultEffort = 'high') {
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string, values?: Record<string, unknown>) =>
-    key === 'orca.teamView.memberPermissionLabel' || key === 'orca.createWorker.permissionFollowingDefault'
+    key === 'orca.teamView.favorites.removeNamed' ? `${key} ${values?.name}`
+      : key === 'orca.teamView.memberPermissionLabel' || key === 'orca.createWorker.permissionFollowingDefault'
       ? `${key} ${values?.mode}`
       : (key.startsWith('orca.workerProject.') || key === 'orca.createWorker.errors.dirRejected') && values ? `${key} ${Object.values(values).join(' ')}` : key }),
 }));
@@ -1156,9 +1157,7 @@ describe('CreateWorkerPopover', () => {
     expect(canvas.getAllByRole('button', { name: 'Schedule buddy' })).toHaveLength(1);
   });
 
-  it.each(['direct', 'blank role'] as const)('saves a local companion from a %s draft', async (entry) => {
-    const owner = 'save-team-companion-role';
-    setUpNewTaskFavorites(owner);
+  async function loadTeamCompanion() {
     const api = window.electronAPI;
     const companion = { id: 'schedule-bot', name: 'Schedule buddy', status: 'active' };
     window.electronAPI = { ...api, localDb: { ...api.localDb, bots: { list: async () => [companion] } } } as typeof api;
@@ -1168,6 +1167,47 @@ describe('CreateWorkerPopover', () => {
       await ensureBotProfilesLoaded(true);
       window.electronAPI = api;
     });
+    return companion;
+  }
+
+  it('recognizes a directly re-added companion after clearing the team and cancels removal without duplicating it', async () => {
+    const owner = 'rebuild-companion-favorite';
+    setUpNewTaskFavorites(owner);
+    const companion = await loadTeamCompanion();
+    const user = userEvent.setup();
+    render(<CreateWorkerPopover open onClose={vi.fn()} onCreate={vi.fn()} projectSelectionEnabled={false}
+      teamEnable={{ leadName: 'Lead', newTask: {}, onSubmit: vi.fn() }} />);
+    const addCompanion = async () => {
+      const picker = within(await screen.findByRole('dialog', { name: 'orca.teamView.addMember' }));
+      await user.click(picker.getByRole('radio', { name: companion.name }));
+      await user.click(picker.getByRole('button', { name: 'orca.teamView.addMember' }));
+    };
+    await user.click(screen.getByRole('radio', { name: 'orca.teamMode.team' }));
+    await addCompanion();
+    await user.click(screen.getByRole('button', { name: 'orca.teamView.favorites.save' }));
+    const original = listOrcaTeamFavorites(owner);
+    expect(original).toHaveLength(1);
+    const nav = within(screen.getByRole('navigation'));
+    await user.click(nav.getByRole('button', { name: 'orca.teamView.favorites.blank' }));
+    const canvas = within(screen.getByTestId('worker-team-canvas'));
+    expect(canvas.queryByRole('button', { name: companion.name })).toBeNull();
+    await user.click(canvas.getByRole('button', { name: 'orca.teamView.addMember' }));
+    await addCompanion();
+    const footer = within(screen.getByRole('dialog').querySelector('footer')!);
+    const saved = footer.getByRole('button', { name: `orca.teamView.favorites.removeNamed ${companion.name}` });
+    expect(saved.textContent).toBe('orca.teamView.favorites.saved');
+    await user.click(saved);
+    const confirmation = within(await screen.findByRole('alertdialog'));
+    await user.click(confirmation.getByRole('button', { name: 'commonUi.confirmDialog.cancel' }));
+    expect(screen.queryByRole('alertdialog')).toBeNull();
+    expect(listOrcaTeamFavorites(owner)).toEqual(original);
+    expect(nav.getAllByRole('button', { name: companion.name })).toHaveLength(1);
+  });
+
+  it.each(['direct', 'blank role'] as const)('saves a local companion from a %s draft', async (entry) => {
+    const owner = 'save-team-companion-role';
+    setUpNewTaskFavorites(owner);
+    const companion = await loadTeamCompanion();
     const legacy = await saveOrcaTeamFavorite(owner, {
       name: 'Existing favorite',
       members: [{ role: 'developer', botId: companion.id, agent: 'codex', model: '', providerId: null }],
@@ -1192,6 +1232,7 @@ describe('CreateWorkerPopover', () => {
       await user.click(settings.getByRole('radio', { name: companion.name }));
     }
     const nav = within(screen.getByRole('navigation'));
+    expect(screen.getByRole('button', { name: 'orca.teamView.favorites.save' })).toBeTruthy();
     await user.click(nav.getByRole('button', { name: 'orca.teamView.favorites.saveNew' }));
     const stored = () => listOrcaTeamFavorites(owner).find(({ name }) => name === companion.name);
     expect(stored()?.members).toMatchObject([{ role: companion.name, botId: companion.id }]);
