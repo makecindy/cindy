@@ -1947,7 +1947,9 @@ import {
 } from './channelModelGroupFallback.js';
 import {
   createHandleSetModel,
+  piModelSelectionUnderLockOptions,
   type ApplySessionRuntimeSelection,
+  type PiModelSelectionOptions,
 } from './sessionRuntimeSelectionApply.js';
 import {
   createRetireScheduledBaseline,
@@ -7266,13 +7268,13 @@ let healStaleExplicitProviderRouteHolder: ((
 let applyPiImModelSelectionHolder: ((
   sessionId: string, model: string, providerId: string | null | undefined,
   previousRoute: { model: string; providerId: string | null } | null,
-  options?: { refreshPiConfiguration?: boolean; source?: 'user' | 'agent'; applyingUnattendedSelection?: boolean },
+  options?: PiModelSelectionOptions,
 ) => Promise<{ status: 'applied' | 'deferred'; generation?: number; effectiveProviderId?: string | null; effectiveModelId?: string }>) | null = null;
 
 export async function applyPiImModelSelectionUnderLock(
   sessionId: string, model: string, providerId: string | null | undefined,
   previousRoute: { model: string; providerId: string | null } | null,
-  options?: { refreshPiConfiguration?: boolean; source?: 'user' | 'agent'; applyingUnattendedSelection?: boolean },
+  options?: PiModelSelectionOptions,
 ): Promise<{ status: 'applied' | 'deferred'; generation?: number; effectiveProviderId?: string | null; effectiveModelId?: string }> {
   if (!applyPiImModelSelectionHolder) throw new Error('Pi model selection is not ready');
   return applyPiImModelSelectionHolder(sessionId, model, providerId, previousRoute, options);
@@ -28263,12 +28265,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   };
   applyPiPendingSelection = createApplyPiPendingSelection({ handleSetModel });
   applyPiImModelSelectionHolder = async (sessionId, model, providerId, previousRoute, options) => {
-    const result = await handleSetModel(sessionId, model, providerId, undefined, undefined, {
-      source: options?.source ?? 'user', sessionLockHeld: true, applyingUserSelectionOnSend: true,
-      ...(previousRoute ? { previousPiRoute: previousRoute } : {}),
-      ...(options?.refreshPiConfiguration ? { refreshPiConfiguration: true } : {}),
-      ...(options?.applyingUnattendedSelection ? { applyingUnattendedSelection: true } : {}),
-    });
+    const result = await handleSetModel(sessionId, model, providerId, undefined, undefined,
+      piModelSelectionUnderLockOptions(previousRoute, options));
     if (result.superseded) throw new Error('Pi model selection was superseded');
     if (result.contextWindowConfirmationRequired) {
       throw new Error('Pi model selection needs confirmation for its smaller context window');

@@ -94,6 +94,27 @@ export type InternalRuntimeSelectionOptions = {
   modelGroupPickedKey?: string;
   routeChangeAttribution?: SessionRuntimeRouteChangeAttribution;
 };
+
+export interface PiModelSelectionOptions {
+  source?: 'user' | 'agent';
+  refreshPiConfiguration?: boolean;
+  applyingUnattendedSelection?: boolean;
+  routeChangeAttribution?: SessionRuntimeRouteChangeAttribution;
+}
+
+export function piModelSelectionUnderLockOptions(
+  previousRoute: { model: string; providerId: string | null } | null,
+  options?: PiModelSelectionOptions,
+): InternalRuntimeSelectionOptions {
+  return {
+    source: options?.source ?? 'user', sessionLockHeld: true, applyingUserSelectionOnSend: true,
+    ...(previousRoute ? { previousPiRoute: previousRoute } : {}),
+    ...(options?.refreshPiConfiguration ? { refreshPiConfiguration: true } : {}),
+    ...(options?.applyingUnattendedSelection ? { applyingUnattendedSelection: true } : {}),
+    ...(options?.routeChangeAttribution ? { routeChangeAttribution: options.routeChangeAttribution } : {}),
+  };
+}
+
 export type ApplySessionRuntimeSelection = (
   sessionId: string,
   model: string,
