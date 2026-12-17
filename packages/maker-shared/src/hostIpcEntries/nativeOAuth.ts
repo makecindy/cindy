@@ -14,13 +14,10 @@ const action = {
   result: { type: 'object', properties: { request: id, accepted: { type: 'boolean' } } },
 } as const;
 
-export const CLAUDE_OAUTH_ACTIONS: readonly HostIpcEntry[] = [
+export const NATIVE_OAUTH_IPC: readonly HostIpcEntry[] = [
   { ...action, channel: 'maker:claude-oauth:cancel' },
   { ...action, channel: 'maker:claude-oauth:login' },
   { ...action, channel: 'maker:claude-oauth:logout' },
-];
-
-export const XAI_OAUTH_ACTIONS: readonly HostIpcEntry[] = [
   { ...action, channel: 'maker:xai-oauth:cancel' },
   { ...action, channel: 'maker:xai-oauth:login' },
   { ...action, channel: 'maker:xai-oauth:logout' },

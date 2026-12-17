@@ -24,14 +24,6 @@ type Stream = {
 type Scope = { stream?: Stream; document: string; instance: string; owner: HostIpcOwnerStamp };
 const deny = (): never => { throwIpcError('PERMISSION_DENIED', 'The window document or directory selection is no longer authorized'); };
 const regionalTickets = new WeakMap<object, (original: Stream, ticket: unknown, instance: string, stamp: HostIpcOwnerStamp) => string>();
-const nativeWindows = new WeakMap<object, { ticket: string; key: KeyObject }>();
-
-export function requireSignedNativeWindow(context: object) {
-  const signal = getHostDocumentLifetime(context);
-  const window = nativeWindows.get(context) ?? deny();
-  return { ...window, signal };
-}
-
 const contexts = new WeakMap<object, {
   signal: AbortSignal;
   check(): void;
@@ -45,6 +37,14 @@ export function getHostDocumentLifetime(context: object) {
   const life = contexts.get(context) ?? deny();
   life.check();
   return life.signal;
+}
+
+const nativeWindows = new WeakMap<object, { ticket: string; key: KeyObject }>();
+
+export function requireSignedNativeWindow(context: object) {
+  const signal = getHostDocumentLifetime(context);
+  const window = nativeWindows.get(context) ?? deny();
+  return { ...window, signal };
 }
 
 type Request = HostIpcHandlerContext;
@@ -335,9 +335,6 @@ export function createHostDocumentRegistry(now = Date.now) {
           picks.push(p);
         }
       }
-      if (life.windowBinding && life.stream?.windowKey) {
-        nativeWindows.set(context, { ticket: life.ticket, key: life.stream.windowKey });
-      }
       let captured = false;
       contexts.set(context, { signal: life.abort.signal, check, capture(sessionId, retained) {
         check();
@@ -367,6 +364,9 @@ export function createHostDocumentRegistry(now = Date.now) {
           if (picks.some(pick => pick.expiresAt <= now())) deny();
         }, assertDirectories };
       } });
+      if (life.windowBinding && life.stream?.windowKey) {
+        nativeWindows.set(context, { ticket: life.ticket, key: life.stream.windowKey });
+      }
       if (reply) {
         const ctx = context as Request;
         const { stream, born, document, instance, windowBinding } = life;

@@ -73,8 +73,10 @@ export function createNativeOAuthWindow(commands: Commands) {
     }
     if (previous) throw createIpcError('PRECONDITION_FAILED', 'Native authorization in progress');
     const request = randomUUID();
+    let window: Window | undefined;
     const started = proxy.nativeAuthorization(document).then(async origin => {
       lease.assertCurrent();
+      window = origin;
       await origin.approve(channel, request, 'start');
       return origin;
     });
@@ -82,11 +84,10 @@ export function createNativeOAuthWindow(commands: Commands) {
       request, login, key, document: lease.document, started, phase: 'running', abort: new AbortController(),
     };
     active.set(provider, job);
-    let window: Window | undefined;
     let committed = false;
     const cancelled = { ok: false, reason: 'login_cancelled', authorized: false };
     try {
-      const origin = window = await started;
+      const origin = await started;
       const signal = AbortSignal.any([lease.signal, origin.signal, job.abort.signal]);
       const check = () => {
         signal.throwIfAborted();

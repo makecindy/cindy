@@ -47,7 +47,7 @@ async function fixture(t: TestContext) {
   const previous = process.env.CINDY_HOST_APP_DATA_DIR;
   process.env.CINDY_HOST_APP_DATA_DIR = root;
   const state = {
-    held: false, generation: 0, stream: '',
+    held: false, generation: 0, stream: '', loseStart: false,
     intercept: undefined as ((command: Record<string, unknown>) => void) | undefined,
     login: undefined as NativeOAuthPorts['login'] | undefined,
     afterRoute: undefined as ((channel: string, result: unknown) => ((status: number, code: string) => void) | undefined) | undefined,
@@ -111,14 +111,14 @@ async function fixture(t: TestContext) {
       assert.ok(proof.windowRole === 'main' || proof.windowRole === 'secondary');
     },
   });
-  const families = HOST_FAMILY_ASSEMBLY.filter(f => f.family === 'maker-provider-auth');
+  const families = HOST_FAMILY_ASSEMBLY.filter(f => f.family === 'native-oauth');
   const ctx = createHostAssemblyContext({
     admission: lease, profileDir: profile, assertWritable: lease.assertCurrent,
     localDbAdmission: taskWriteAdmission, profileHoldGeneration: holdGeneration, runtime: { owner: 'owner' }, eventHub: events,
     claudeOAuth: { isProfileHeld: () => state.held, refresh: async () => {}, isBound: () => false, cachedLoggedIn: () => false },
   } as unknown as Parameters<typeof createHostAssemblyContext>[0], families);
-  const bindings = assembleHostFamilies(families, ctx)['maker-provider-auth'];
-  const entries = HOST_IPC_FAMILIES['maker-provider-auth'];
+  const bindings = assembleHostFamilies(families, ctx)['native-oauth'];
+  const entries = HOST_IPC_FAMILIES['native-oauth'];
   const reports: Array<{ outcome?: string }> = [];
   const route = createHostIpcRoute({
     captureReplyScope: createHostReplyScopes(ctx, families, []),
@@ -211,7 +211,13 @@ async function fixture(t: TestContext) {
         if (typeof init?.body === 'string' && String(target).includes('oauth')) {
           const body = JSON.parse(init.body);
           if (body.args?.[0]) state.intercept?.(body.args[0]);
-          return fetch(target, { ...init, body: JSON.stringify(body) });
+          const response = await fetch(target, { ...init, body: JSON.stringify(body) });
+          if (state.loseStart && body.args?.[0]?.step === 'start' && response.ok) {
+            state.loseStart = false;
+            await response.arrayBuffer();
+            throw new Error('Missing start receipt');
+          }
+          return response;
         }
         return fetch(target, init);
       },
@@ -436,3 +442,69 @@ for (const family of [claude, xai]) {
     }
   }
 }
+
+test('native grants have a separate family and exactly one handler per signed action', async t => {
+  const native = [claude, xai].flatMap(prefix => ['cancel', 'login', 'logout'].map(verb => prefix + verb));
+  assert.deepEqual(HOST_IPC_FAMILIES['native-oauth']?.map(entry => entry.channel), native);
+  const all = Object.values(HOST_IPC_FAMILIES).flat();
+  for (const channel of native) {
+    const hits = all.filter(entry => entry.channel === channel);
+    assert.equal(hits.length, 1);
+    const [entry] = hits;
+    assert.equal(entry.nativeOnly, true);
+    assert.deepEqual(entry.audience, ['local']);
+    assert.equal(entry.access, 'write');
+    assert.equal(entry.documentScope, 'connection');
+  }
+  const registration = HOST_FAMILY_ASSEMBLY.filter(row => row.family === 'native-oauth');
+  assert.equal(registration.length, 1);
+  assert.deepEqual([...registration[0].replyChannels!].sort(), native);
+  const f = await fixture(t);
+  const window = f.openWindow('main');
+  await window.send(claude + 'login');
+  assert.equal(f.calls.length, 1);
+  assert.equal(f.effects.filter(effect => effect === 'bind').length, 1);
+});
+
+test('a replacement Host rejects the prior signed start and commit but accepts a fresh login', async t => {
+  const actions = new Map<unknown, Record<string, unknown>>();
+  await t.test('first Host issues the two signed actions', async first => {
+    const f = await fixture(first);
+    f.state.intercept = command => { actions.set(command.step, { ...command }); };
+    await f.openWindow('main').send(xai + 'login', ['device']);
+    assert.deepEqual([...actions.keys()], ['start', 'commit']);
+    assert.equal(f.bound('xai'), true);
+  });
+  await t.test('reopened Host with the same instance label requires a fresh window proof', async second => {
+    const f = await fixture(second);
+    const a = f.openWindow('main');
+    for (const step of ['start', 'commit']) {
+      f.state.intercept = command => {
+        if (command.step === step) Object.assign(command, actions.get(step));
+      };
+      await assert.rejects(a.send(xai + 'login', ['device']), { code: 'PERMISSION_DENIED' });
+      assert.equal(f.calls.length, step === 'start' ? 0 : 1);
+      assert.equal(f.bound('xai'), false);
+      assert.deepEqual(f.effects, []);
+    }
+    f.state.intercept = undefined;
+    assert.deepEqual(await a.send(xai + 'login', ['device']), { ok: true, authorized: true });
+    assert.equal(f.bound('xai'), true);
+  });
+});
+
+test('missing signed start reply cannot run a local writer or block the next window', async t => {
+  const f = await fixture(t);
+  const a = f.openWindow('main');
+  const b = f.openWindow('secondary');
+  const steps: unknown[] = [];
+  f.state.intercept = command => { steps.push(command.step); };
+  f.state.loseStart = true;
+  await assert.rejects(a.send(claude + 'login'));
+  assert.equal(f.state.loseStart, false);
+  assert.deepEqual(f.calls, []);
+  assert.deepEqual(f.effects, []);
+  assert.deepEqual(await b.send(claude + 'login'), { ok: true, authorized: true });
+  assert.deepEqual(f.calls, ['claude']);
+  assert.deepEqual(steps, ['start', 'release', 'start', 'commit']);
+});
