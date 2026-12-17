@@ -239,11 +239,12 @@ export function createModelGroupRuntime(ports: ModelGroupRuntimePorts) {
     const views = await ports.localViews();
     const scope = ports.scope();
     lastLocal = { scope, views, pluginEngines: ports.pluginEngines ? ports.pluginEngines() : [] };
-    publishCatalog();
     if (ports.warmLocalAccounts) {
       await ports.warmLocalAccounts(views, lastLocal.pluginEngines).catch(() => undefined);
-      if (lastLocal?.scope === scope) publishCatalog();
+      if (lastLocal?.scope !== scope || lastLocal.views !== views || ports.scope() !== scope) return views;
+      if (ports.pluginEngines) lastLocal.pluginEngines = ports.pluginEngines();
     }
+    publishCatalog();
     return views;
   }
 

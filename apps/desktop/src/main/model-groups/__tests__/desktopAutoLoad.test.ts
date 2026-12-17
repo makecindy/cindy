@@ -54,6 +54,8 @@ const host = vi.hoisted(() => ({
   pluginPoolSources: new Map<string, LocalPluginEngineAccountSource[] | null>(),
   pluginProbeOverride: null as ((providerId: string, model?: string, accountId?: string, options?: { mode?: 'cached' | 'budget' | 'wait' }) => Promise<{ available: boolean; pending: boolean }>) | null,
   pluginPoolReads: 0,
+  warmPlugin: vi.fn<(providerId: string) => Promise<void>>(),
+  publish: vi.fn<(catalog: { pluginEngines: PluginEngineView[] }) => void>(),
   pluginTaskAccount: vi.fn<(sessionId: string, providerId: string, nativeSessionId?: string | null) => string | undefined>(),
   subscriptionTaskAccount: vi.fn<(sessionId: string, providerId: string) => string | undefined>(),
   providerGroups: new Set<string>(),
@@ -166,7 +168,7 @@ vi.mock('../../plugin-engine-accounts/runtime.js', () => ({
     host.pluginPoolSources.has(providerId) ? (host.pluginPoolSources.get(providerId) ?? null) : null,
   onPluginEngineAccountsChanged: () => () => {},
   readSessionBoundPluginEngineAccount: host.pluginTaskAccount,
-  warmPluginEnginePoolAccounts: async () => undefined,
+  warmPluginEnginePoolAccounts: host.warmPlugin,
 }));
 vi.mock('../../subscription-accounts/runtime.js', () => ({
   isSubscriptionPoolAccountCooling: (providerId: string, accountId: string) =>
@@ -208,7 +210,7 @@ vi.mock('../decisionLog.js', () => ({
 }));
 vi.mock('../store.js', () => ({
   readModelGroupsConfigForSelected: () => ({ routes: [host.route ?? route] }),
-  setModelGroupSourceCatalog: () => {},
+  setModelGroupSourceCatalog: host.publish,
 }));
 
 vi.mock('../../cindy-brain/ghostModelPicker.js', async importOriginal => ({
@@ -231,6 +233,8 @@ afterEach(() => {
   host.openAiGroup = null;
   host.engines = [];
   host.pluginPoolSources.clear();
+  host.warmPlugin.mockReset().mockResolvedValue(undefined);
+  host.publish.mockClear();
   host.pluginPoolReads = 0;
   host.quotaSources = [];
   host.quotaRouting = null;
@@ -248,6 +252,47 @@ afterEach(() => {
   host.pluginTaskAccount.mockReset();
   host.subscriptionTaskAccount.mockReset();
   desktopModelGroupRuntime.dispose();
+});
+
+it.each([1, 2])('refreshes expired model reports before publishing generated routes for %i accounts', async count => {
+  const providerId = 'acp-plugin:fixture:engine';
+  const engine: PluginEngineView = {
+    key: 'fixture:engine', providerId, ghostId: 'fixture', harnessId: 'engine', name: 'Fixture',
+    availability: { state: 'available' }, models: [{ id: 'base', displayName: 'Base' }],
+    accounts: { methods: [{ id: 'oauth', label: 'OAuth', kind: 'browser' }] },
+    permissionModes: [], defaultPermissionMode: 'ask',
+  };
+  host.engines = [engine];
+  host.pluginPoolSources.set(providerId, Array.from({ length: count }, (_, index) => ({
+    id: String(index), label: 'Known', accountKey: String(index), paused: false, usable: true, running: 0,
+    declaredModelIds: new Set(['base']), needsModelRefresh: true,
+  })));
+  host.warmPlugin.mockImplementationOnce(async () => {
+    host.engines = [{ ...engine, models: [...engine.models, { id: 'neon', displayName: 'Neon' }] }];
+  });
+  await desktopModelGroupRuntime.refreshAutoModelGroupRoutes();
+  expect(host.warmPlugin).toHaveBeenCalledWith(providerId);
+  expect(host.publish.mock.calls[0]?.[0].pluginEngines).toEqual(host.engines);
+  desktopModelGroupRuntime.invalidateLocalCatalog();
+  host.warmPlugin.mockImplementationOnce(async () => { host.engines = [engine]; });
+  await desktopModelGroupRuntime.refreshAutoModelGroupRoutes();
+  expect(host.publish.mock.calls.at(-1)?.[0].pluginEngines).toEqual([engine]);
+  vi.useFakeTimers();
+  try {
+    desktopModelGroupRuntime.invalidateLocalCatalog();
+    host.warmPlugin.mockImplementationOnce(async () => {
+      await new Promise<void>(resolve => setTimeout(resolve, 1_600));
+      host.engines = [{ ...engine, models: [...engine.models, { id: 'neon', displayName: 'Neon' }] }];
+    });
+    const refresh = desktopModelGroupRuntime.refreshAutoModelGroupRoutes();
+    await vi.advanceTimersByTimeAsync(1_500);
+    await refresh;
+    expect(host.publish.mock.calls.at(-1)?.[0].pluginEngines).toEqual([engine]);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(host.publish.mock.calls.at(-1)?.[0].pluginEngines[0]?.models.at(-1)?.id).toBe('neon');
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 it.each([

@@ -474,16 +474,16 @@ async function warmLocalAccounts(
     .filter((engine) => !engine.suspended && engine.availability.state !== 'unavailable' && !!engine.accounts?.methods.length)
     .filter((engine) => {
       const list = listPluginEnginePoolSources(engine.providerId);
-      if (!list || list.length < 2) return false;
-      return list.some((item) => !item.paused && (!item.accountKey || !item.label));
+      return list?.some(item => !item.paused && (item.needsModelRefresh
+        || (list.length >= 2 && (!item.accountKey || !item.label))));
     })
     .map((engine) => engine.providerId);
   if (coldIds.length === 0 && coldPluginIds.length === 0) return;
-  const warmOne = (run: () => Promise<unknown>) => {
+  const warmOne = (run: () => Promise<unknown>, onLate: () => void) => {
     let timer: ReturnType<typeof setTimeout> | undefined;
     let settled = false;
     const warm = run().then(() => {
-      if (settled) desktopModelGroupRuntime.refreshLocalAccounts();
+      if (settled) onLate();
     }, () => undefined);
     return Promise.race([
       warm,
@@ -494,8 +494,8 @@ async function warmLocalAccounts(
     });
   };
   await Promise.all([
-    ...coldIds.map((providerId) => warmOne(() => readSubscriptionPool(providerId))),
-    ...coldPluginIds.map((providerId) => warmOne(() => warmPluginEnginePoolAccounts(providerId))),
+    ...coldIds.map((providerId) => warmOne(() => readSubscriptionPool(providerId), desktopModelGroupRuntime.refreshLocalAccounts)),
+    ...coldPluginIds.map((providerId) => warmOne(() => warmPluginEnginePoolAccounts(providerId), desktopModelGroupRuntime.refreshLocalPluginEngines)),
   ]);
 }
 

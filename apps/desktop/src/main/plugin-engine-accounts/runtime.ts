@@ -292,6 +292,7 @@ export interface LocalPluginEngineAccountSource {
   supportedModelIds?: ReadonlySet<string>;
   declaredModelIds?: ReadonlySet<string>;
   inheritsEngineModels?: true;
+  needsModelRefresh?: true;
   coolingScopes?: Record<string, number>;
   usage?: GhostHarnessUsage | null;
 }
@@ -314,7 +315,8 @@ export function listPluginEnginePoolSources(providerId: string, model?: string):
     const fingerprint = snapshot?.status?.state === 'signed-in' && snapshot.status.fingerprint
       ? snapshot.status.fingerprint
       : undefined;
-    const report = isStatusFresh(snapshot, now) && snapshot?.status?.state === 'signed-in' ? snapshot.status : undefined;
+    const fresh = isStatusFresh(snapshot, now);
+    const report = fresh && snapshot?.status?.state === 'signed-in' ? snapshot.status : undefined;
     const models = reportedModelSet(report);
     const loggingIn = [...state.logins.values()].some((login) => login.engineKey === ref.engineKey && login.accountId === account.id);
     const admissible = !account.paused && !loggingIn && admissibleFor(snapshot, account)
@@ -331,6 +333,7 @@ export function listPluginEnginePoolSources(providerId: string, model?: string):
       admissible,
       running: state.running.get(key)?.size ?? 0,
       ...(models ? { supportedModelIds: models } : {}),
+      ...(declaredModelIds && !fresh ? { needsModelRefresh: true as const } : {}),
       ...(!models && declaredModelIds ? { declaredModelIds } : {}),
       ...(report && report.models === undefined ? { inheritsEngineModels: true as const } : {}),
       ...(coolingScopes ? { coolingScopes } : {}),
