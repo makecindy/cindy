@@ -25,7 +25,6 @@ import { wireWave4Maintenance, type Wave4MaintenanceServices } from './wave4-mai
 import { wireWave4Market, type Wave4MarketServices } from './wave4-market.js';
 import { wireWave4Media, type Wave4MediaServices } from './wave4-media.js';
 import { wireWave4ModelProviders, type Wave4ModelProvidersServices } from './wave4-model-providers.js';
-import { wireWave4PluginConfirmations, type Wave4PluginConfirmationsServices } from './wave4-plugin-confirmations.js';
 import { wireWave4PluginInteraction, type Wave4PluginInteractionServices } from './wave4-plugin-interaction.js';
 import { wireWave4PluginLifecycle, type Wave4PluginLifecycleServices } from './wave4-plugin-lifecycle.js';
 import { wireWave4SessionRecords, type Wave4SessionRecordsServices } from './wave4-session-records.js';
@@ -64,7 +63,6 @@ type HostWiringServices =
   & Wave4MarketServices
   & Wave4MediaServices
   & Wave4ModelProvidersServices
-  & Wave4PluginConfirmationsServices
   & Wave4PluginInteractionServices
   & Wave4PluginLifecycleServices
   & Wave4SessionRecordsServices
@@ -102,7 +100,6 @@ export function hostAssemblySources(ports: HostWiringServices): HostAssemblySour
     ...wireWave4Market(ports),
     ...wireWave4Media(ports),
     ...wireWave4ModelProviders(ports),
-    ...wireWave4PluginConfirmations(ports),
     ...wireWave4PluginInteraction(ports),
     ...wireWave4PluginLifecycle(ports),
     ...wireWave4SessionRecords(ports),

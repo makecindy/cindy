@@ -366,7 +366,7 @@ async function createFixture(context: TestContext) {
 
   const serverToken = randomUUID();
   const hostService = createHostService({
-    isProfileHeld: () => state.held,
+    profileHold: () => state.held ? 'HOST_PROFILE_IN_USE_BY_DESKTOP' : null,
     interactions: interactionBroker,
     resolvePluginConfirmation: (caller: string, kind: 'confirm' | 'install', requestId: string, confirmed: boolean) =>
       confirmations.resolve(caller, kind, requestId, confirmed),
@@ -604,7 +604,16 @@ test('ghosts:request-ui-approval distinguishes async cancel from explicit declin
   const pendingCancel = winA.call('ghosts:request-ui-approval', f.richId);
   const cancelPrompt = await winA.waitPrompt('ghosts:install-consent:request', p => p.purpose === 'ui-capability');
   const cancelId = cancelPrompt.requestId as string;
-  assert.deepEqual((await winA.resolveInstallConsent({ requestId: cancelId, cancel: true })).body, { handled: true });
+  f.state.held = true;
+  const conflicting = { requestId: cancelId, confirmed: true, cancel: true };
+  const held = await winA.resolveInstallConsent(conflicting);
+  assert.equal(held.body.error, 'PRECONDITION_FAILED', JSON.stringify(held));
+  f.state.held = false;
+  const invalid = await winA.resolveInstallConsent(conflicting);
+  assert.equal(invalid.status, 400);
+  assert.equal(invalid.body.error, 'invalid_confirmation');
+  assert.deepEqual((await winA.resolveInstallConsent({ requestId: cancelId, cancel: true })).body,
+    { handled: true }, 'neither refusal consumes the original pending request');
   const cancelResult = await pendingCancel;
   assert.equal(cancelResult.status, 200, JSON.stringify(cancelResult.body));
   assert.deepEqual(cancelResult.body.result, { granted: false, state: 'pending' });

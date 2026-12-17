@@ -105,7 +105,8 @@ export function createHostService(deps) {
 
     const allowed = held?.reason === 'HOST_OWNER_WRITE_DRAINING' ? READ_DURING_OWNER_DRAIN : ALLOWED_WHILE_HELD;
     if (held && !allowed.has(pathname)) throw holdError(held);
-    if (held && pathname === '/api/ghosts/install-consent/resolve' && body?.confirmed !== false && body?.cancel !== true)
+    const cancellingConfirmation = body?.cancel === true && body?.confirmed === undefined;
+    if (held && pathname === '/api/ghosts/install-consent/resolve' && body?.confirmed !== false && !cancellingConfirmation)
       throw holdError(held);
 
     if (
@@ -395,11 +396,11 @@ export function createHostService(deps) {
             if (context.trustedNativeClient !== true) {
                 throwIpcError('PERMISSION_DENIED', 'A trusted desktop renderer is required');
             }
-            const cancelling = body?.cancel === true && body?.confirmed === undefined;
-            if (typeof body?.requestId !== 'string' || !body.requestId || (!cancelling && typeof body.confirmed !== 'boolean'))
+            const answering = body?.cancel === undefined && typeof body?.confirmed === 'boolean';
+            if (typeof body?.requestId !== 'string' || !body.requestId || (!cancellingConfirmation && !answering))
                 return { status: 400, body: { error: 'invalid_confirmation' } };
             return { status: 200, body: { handled: context.resolveDocumentConfirmation(
-                kind, body.requestId, body.confirmed, cancelling) } };
+                kind, body.requestId, body.confirmed, cancellingConfirmation) } };
         }
         if (typeof body.requestId !== 'string' || typeof body.confirmed !== 'boolean' || body?.cancel !== undefined)
             return { status: 400, body: { error: 'invalid_confirmation' } };
