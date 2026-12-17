@@ -614,6 +614,11 @@ export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'>, s
     setup: { listCompanionDevices: source.listCompanionDevices, checklistItemDone: item => item.done ?? null },
     plugins: () => plugins && plugins === s.plugins ? source.plugins() : null,
     engine: () => { check(); return engine; },
+    history: graph ? {
+      getMaker: () => { check(); return graph.maker; },
+      executor: () => { check(); return queue.historyExecutor(); },
+      contextRecovery: () => { check(); return graph.contextRecovery; },
+    } : undefined,
     scripts: {
       model: () => { check(); return model; },
       resolveSessionWorkDir: async id => (await getSessionRowSnapshot(id))?.workingDir ?? undefined,

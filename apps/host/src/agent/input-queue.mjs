@@ -1064,7 +1064,20 @@ export function createInputQueue(deps) {
       }, signal, expectedSession ? { restoreQueue: false } : undefined);
     }
     const withInputAttempt = action => deps.maintenance ? deps.maintenance.withInputAttempt(action) : action();
+    // Task history reads restore and close runtimes only through this runtime's executor. The adapter is one object per
+    // runtime, so a reader detects the runtime a profile hold release replaced by identity; closing needs the exact session.
+    const historyExecutor = Object.freeze({
+      restoreSession(id, options, check, observer) { assertCurrent(); return executor.restoreSession(id, options, check, observer); },
+      closeRuntime(id, expected) {
+        assertCurrent();
+        if (!expected) throw new Error('History runtime close requires the original session');
+        return executor.closeRuntime(id, expected);
+      },
+      autoResumeHistory: id => executor.autoResumeHistory(id),
+      readSession: id => deps.readSession(id),
+    });
     const api = {
+      historyExecutor: () => historyExecutor,
       sessionControls(request = undefined) {
         captureSessionControlLease(writerAdmission);
         request?.assertWritable();

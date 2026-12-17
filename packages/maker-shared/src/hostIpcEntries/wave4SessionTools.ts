@@ -54,8 +54,13 @@ const branchPrefInput = object({
 });
 const branchPrefResult = object({ baseRepo: text, sourceBranch: text, revision: integer });
 
+const historyId = { ...text, nonBlank: true, maxLength: 512 } as const;
+// Guarded local task history reads may cold-restore the original runtime, so they wait like writes and allow a slow start.
+const history = { ...native, timeoutMs: 120_000 } as const;
+
 export const WAVE4_SESSION_TOOLS_IPC: readonly HostIpcEntry[] = [
   { ...native, channel: 'maker:apply-new-maker-worktree-branch-pref', params: [branchPrefInput], result: branchPrefResult },
+  { ...history, channel: 'maker:get-session-tree', params: [historyId], result: { type: 'json' } },
   { ...native, channel: 'maker:help:ask', params: [object({ messages: array(message), locale: text })],
     result: either(object({ kind: choice('ai'), answer: text, action: opt(action) }), object({ kind: choice('no-answer') })) },
   { ...native, channel: 'maker:help:feedback:create', params: [object(feedback)], result: object({ ...feedback, id: text, createdAt: text }) },
@@ -67,6 +72,7 @@ export const WAVE4_SESSION_TOOLS_IPC: readonly HostIpcEntry[] = [
   { ...native, channel: 'maker:project-automation:reconcile', params: [object({ workingDir: text, approvedHash: opt(text) })], result: reconciled },
   { ...native, channel: 'maker:project-automation:remove-schedule', params: [object({ workingDir: text, id: text })], result: reconciled },
   { ...native, channel: 'maker:project-automation:upsert-schedule', params: [object({ workingDir: text, config })], result: reconciled },
+  { ...history, channel: 'maker:rewind:preview', params: [historyId, historyId], result: { type: 'json' } },
   { ...native, channel: 'worktree:checkout', params: [either(
     object({ baseRepo: text, action: choice('status'), branch: opt(text) }),
     object({ baseRepo: text, action: choice('switch'), branch: text, expected: text, fingerprint: text, strategy, operationId: text }),

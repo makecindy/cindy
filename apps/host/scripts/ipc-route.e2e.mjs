@@ -123,14 +123,19 @@ try {
     ['local-db:sessions:touchUserSend', ['e2e-session']],
   ]);
   const connectionArgs = new Map([
+    ['desktop:remote-outbox:remove', [{ sessionId: 'e2e-session', clientId: 'e2e-input', kind: 'message' }]],
+    ['desktop:remote-outbox:remove-session', ['e2e-session']],
+    ['desktop:remote-outbox:upsert', [{ kind: 'message', sessionId: 'e2e-session', clientId: 'e2e-input' }]],
     ['local-db:messages:updateContent', ['e2e-session', 'e2e-message', 'edited']],
     ['local-db:sessions:restore-if-archived', ['e2e-session', { workspaceKind: 'dialogue', workingDir: null, remoteHostId: null }]],
     ['maker:input:cancel-usage-limit-wait', ['e2e-session']],
     ['maker:input:clear-session', ['e2e-session']],
+    ['maker:get-session-tree', ['e2e-session']],
     ['maker:input:compact', ['e2e-session', { agentKind: 'claude-code', workingDir: profile, model: 'e2e-model' }]],
     ['maker:input:set-edit-lock', ['e2e-session', 'e2e-input', true]],
     ['maker:input:set-interaction-lock', ['e2e-session', 'composer', true]],
     ['maker:input:update-content', ['e2e-session', 'e2e-input', { clientId: 'e2e-input', text: 'edited' }]],
+    ['maker:rewind:preview', ['e2e-session', 'e2e-input']],
   ]);
   const desktopOwner = { dataOwnerId: 'e2e-desktop-owner', ownerGeneration: 1, canEnterApp: true };
   const modelConnection = randomUUID();
@@ -170,7 +175,7 @@ try {
       if (connectionArgs.has(entry.channel)) {
         assert.equal(checkHostIpcArgs(entry, args), null, entry.channel);
         assert.match(checkHostIpcArgs(entry, []), /^expected .* argument\(s\), got 0$/, entry.channel);
-        const invalidCode = entry.channel.startsWith('local-db:') ? 'INVALID_PARAMS' : 'PERMISSION_DENIED';
+        const invalidCode = entry.awaitsAcceptedWork === 'write' ? 'INVALID_PARAMS' : 'PERMISSION_DENIED';
         await assert.rejects(pinnedProxy.invoke(entry, []), { code: invalidCode }, entry.channel);
         await assert.rejects(pinnedProxy.invoke(entry, args, modelDocument), { code: 'PERMISSION_DENIED' }, entry.channel);
         currentOwner = desktopOwner;

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { realpathSync } from 'node:fs';
+import fs, { realpathSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -140,7 +140,7 @@ async function fixture(context: TestContext, sources: readonly SourceAdapter[] =
     });
     assert.equal((await post(list, { args: [] })).status, 403);
     assert.equal((await route.handle({ channel: list, caller: 'device', headers, body: { args: [], owner } })).status, 403);
-    for (const { channel } of entries.filter(e => e.channel.startsWith(prefix))) {
+    for (const { channel } of entries.filter(e => e.channel.startsWith(prefix) || e.channel.startsWith('desktop:remote-outbox:'))) {
       assert.equal((await post(channel, { args: [] })).status, 403);
       assert.equal((await route.handle({ channel, caller: 'device', headers, body: { args: [], owner } })).status, 403);
     }
@@ -165,7 +165,8 @@ async function fixture(context: TestContext, sources: readonly SourceAdapter[] =
   }
   return { t, state, window, gate, entered, created, root, raw: db.db, client, release: occupancy.release,
     grant: async (dir: string) => recordProjectRoot(await captureProjectRoot(dir), authority.assertWritable),
-    hold() { state.held = true; state.generation++; }, file: path.join(dir, 'composer-drafts.json') };
+    hold() { state.held = true; state.generation++; }, file: path.join(dir, 'composer-drafts.json'),
+    outbox: path.join(dir, 'desktop-remote-outbox.json') };
 }
 
 const edit = (text: string) => ({ op: 'setText', sessionKey: 'test-session', text, baseRevision: 0, updatedAt: Date.now() });
@@ -405,3 +406,99 @@ test('mounted session import reads authorized source images and safely skips una
   assert.equal(content.text, 'IPC mixed message');
   assert.equal(content.images.length, 1);
 });
+
+// Outbox family: the four desktop:remote-outbox channels run through the real Host route, the wave4 records owner and
+// the shared outbox scope. Expiry pruning happens inside the same serialized publication-lock section as every write.
+const outboxChannel = (name: string) => 'desktop:remote-outbox:' + name;
+const DAY = 24 * 60 * 60 * 1000;
+const noFollow = { timeout, skip: fs.constants.O_NOFOLLOW ? false : 'Runtime lacks O_NOFOLLOW' };
+
+function queued(sessionId: string, clientId: string, updatedAt = Date.now()) {
+  return { kind: 'message', deviceId: 'peer-device', sessionId, clientId, createdAt: updatedAt, updatedAt, localSeq: 0,
+    deliveryMode: 'queue', state: 'queued', queued: { clientId, content: 'synthetic ' + clientId, createdAt: new Date(updatedAt).toISOString() } };
+}
+
+async function outbox(context: TestContext) {
+  const f = await fixture(context);
+  const a = await f.window(), b = await f.window();
+  const stale = JSON.stringify({ version: 1, nextSeq: 2, records: [{ ...queued('old', 'stale', Date.now() - 31 * DAY), localSeq: 1 }] });
+  await writeFile(f.outbox, stale);
+  const rows = async () => JSON.parse(await readFile(f.outbox, 'utf8')).records.map((r: { clientId: string }) => r.clientId);
+  // The media publication bump runs inside the outbox critical section right before the final write check, so a hook
+  // here models a hold, account switch or retirement that lands at the last check; a microtask lands just after commit.
+  const hooks = { revision: undefined as undefined | (() => void) };
+  const rename = fs.renameSync;
+  fs.renameSync = ((from: fs.PathLike, to: fs.PathLike) => {
+    rename(from, to);
+    if (String(to).endsWith('.outbox-media-revision')) hooks.revision?.();
+  }) as typeof fs.renameSync;
+  f.t.after(() => { fs.renameSync = rename; });
+  return { ...f, a, b, stale, rows, hooks };
+}
+
+test('outbox writes, expiry prune and removals share the Host writer and reject foreign callers', noFollow, async t => {
+  const f = await outbox(t);
+  const record = queued('session-1', 'client-1');
+  assert.equal((await f.b.post(outboxChannel('upsert'), { args: [record], documentTicket: f.a.ticket })).status, 403);
+  assert.equal(await readFile(f.outbox, 'utf8'), f.stale);
+  const saved = await result(f.a.call(outboxChannel('upsert'), [record]));
+  assert.equal(saved.localSeq, 2);
+  assert.deepEqual(await f.rows(), ['client-1']);
+  assert.deepEqual((await result(f.b.call(outboxChannel('list'), []))).map((r: { clientId: string }) => r.clientId), ['client-1']);
+  assert.equal(await result(f.a.call(outboxChannel('remove'), [{ sessionId: 'session-1', clientId: 'client-1', kind: 'creation' }])), false);
+  assert.equal(await result(f.a.call(outboxChannel('remove'), [{ sessionId: 'session-1', clientId: 'client-1', kind: 'message' }])), true);
+  await result(f.a.call(outboxChannel('upsert'), [queued('session-2', 'client-2')]));
+  await result(f.b.call(outboxChannel('upsert'), [queued('session-2', 'client-3')]));
+  assert.equal(await result(f.b.call(outboxChannel('remove-session'), ['session-2'])), 2);
+  assert.deepEqual(await f.rows(), []);
+  assert.notEqual((await f.a.call(outboxChannel('remove'), [{ sessionId: 'session-1', clientId: 'client-1', kind: 'draft' }])).status, 200);
+  assert.equal((await f.a.retire()).status, 200);
+  assert.notEqual((await f.a.call(outboxChannel('upsert'), [queued('session-3', 'client-4')])).status, 200);
+  assert.deepEqual(await f.rows(), []);
+});
+
+test('a held outbox list prunes nothing and the next list after release publishes the prune once', noFollow, async t => {
+  const f = await outbox(t);
+  f.hold();
+  assert.notEqual((await f.a.call(outboxChannel('list'), [])).status, 200);
+  assert.equal(await readFile(f.outbox, 'utf8'), f.stale);
+  f.state.held = false;
+  assert.deepEqual(await result(f.a.call(outboxChannel('list'), [])), []);
+  assert.deepEqual(await f.rows(), []);
+});
+
+for (const reason of ['hold', 'account', 'generation'] as const) {
+  test('outbox upsert writes nothing when the last check observes ' + reason, noFollow, async t => {
+    const f = await outbox(t);
+    let fired = 0;
+    f.hooks.revision = () => {
+      fired++;
+      if (reason === 'hold') f.hold();
+      if (reason === 'account') commitVolatileAppSession('cloud', 'successor', true);
+      if (reason === 'generation') commitVolatileAppSession('cloud', 'fixture', true);
+    };
+    assert.notEqual((await f.a.call(outboxChannel('upsert'), [queued('session-1', 'client-1')])).status, 200);
+    assert.equal(fired, 1);
+    assert.equal(await readFile(f.outbox, 'utf8'), f.stale);
+  });
+}
+
+for (const reason of ['hold', 'account', 'generation'] as const) {
+  test('a committed outbox upsert keeps one record when ' + reason + ' lands after commit', noFollow, async t => {
+    const f = await outbox(t);
+    f.hooks.revision = () => queueMicrotask(() => {
+      if (reason === 'hold') f.hold();
+      if (reason === 'account') commitVolatileAppSession('cloud', 'successor', true);
+      if (reason === 'generation') commitVolatileAppSession('cloud', 'fixture', true);
+    });
+    const response = await f.a.call(outboxChannel('upsert'), [queued('session-1', 'client-1')]);
+    if (reason === 'hold') assert.equal(response.status, 200, await response.text());
+    else assert.notEqual(response.status, 200);
+    assert.deepEqual(await f.rows(), ['client-1']);
+    if (reason !== 'hold') {
+      commitVolatileAppSession('cloud', 'fixture', true);
+      assert.notEqual((await f.a.call(outboxChannel('list'), [])).status, 200);
+      assert.deepEqual(await f.rows(), ['client-1']);
+    }
+  });
+}
