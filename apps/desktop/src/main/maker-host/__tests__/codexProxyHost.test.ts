@@ -12178,3 +12178,368 @@ it('unregister drops upstream capacity listeners even when no unsubscribe was ca
     await host.disposeCodexProxy();
   }
 });
+
+it('extracts completed inline image_generation_call items and observes SSE, compressed, JSON, and WebSocket responses without mutating the stream', async () => {
+  const host = await freshCodexProxyHost();
+  const { extractCodexInlineImageGenerations } = await import('../codex-proxy-host.js');
+  const tinyPngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  const tinyJpegBase64 = '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AVN//2Q==';
+  const dataUrl = `data:image/png;base64,${tinyPngBase64}`;
+
+  expect(extractCodexInlineImageGenerations({
+    type: 'response.output_item.done',
+    output_index: 1,
+    item: {
+      id: 'ig_png_1',
+      type: 'image_generation_call',
+      status: 'completed',
+      revised_prompt: 'A cozy ginger cat on a desk',
+      result: tinyPngBase64,
+    },
+  })).toEqual([{
+    id: 'ig_png_1',
+    status: 'completed',
+    revisedPrompt: 'A cozy ginger cat on a desk',
+    result: tinyPngBase64,
+  }]);
+
+  expect(extractCodexInlineImageGenerations({
+    type: 'response.output_item.done',
+    output_index: 2,
+    item: {
+      type: 'image_gen_call',
+      status: 'completed',
+      result: tinyJpegBase64,
+    },
+  })).toEqual([{
+    id: 'ig_ocx_2',
+    status: 'completed',
+    result: tinyJpegBase64,
+  }]);
+
+  expect(extractCodexInlineImageGenerations({
+    type: 'response.output_item.done',
+    item: { id: 'ig_data_url', type: 'image_generation_call', status: 'completed', result: dataUrl },
+  })).toEqual([{
+    id: 'ig_data_url',
+    status: 'completed',
+    result: dataUrl,
+  }]);
+
+  expect(extractCodexInlineImageGenerations({
+    type: 'response.output_item.done',
+    item: { id: 'ig_pending', type: 'image_generation_call', status: 'in_progress', result: tinyPngBase64 },
+  })).toEqual([]);
+  expect(extractCodexInlineImageGenerations({
+    type: 'response.output_item.done',
+    item: { id: 'ig_failed', type: 'image_generation_call', status: 'failed', result: tinyPngBase64 },
+  })).toEqual([]);
+  expect(extractCodexInlineImageGenerations({
+    type: 'response.output_item.done',
+    item: { id: 'ig_empty', type: 'image_generation_call', status: 'completed', result: '' },
+  })).toEqual([]);
+  expect(extractCodexInlineImageGenerations({
+    type: 'response.output_item.done',
+    item: { id: 'ig_remote_url', type: 'image_generation_call', status: 'completed', result: 'https://example.test/cat.png' },
+  })).toEqual([]);
+  expect(extractCodexInlineImageGenerations({
+    type: 'response.output_item.done',
+    item: { id: 'ig_file_path', type: 'image_generation_call', status: 'completed', result: '/tmp/secret.png' },
+  })).toEqual([]);
+  expect(extractCodexInlineImageGenerations({
+    type: 'response.image_generation_call.partial_image',
+    item_id: 'ig_partial',
+    partial_image_b64: tinyPngBase64,
+  })).toEqual([]);
+
+  mockState.createAnthropicCompatProxy.mockResolvedValueOnce({ url: 'http://127.0.0.1:43220', dispose: vi.fn() });
+  await host.ensureCodexProxyReady();
+  const proxy = mockState.createAnthropicCompatProxy.mock.calls[0]![0];
+  host.registerComposed('inline-img-session', 'inline-img-thread', '');
+  const received: Array<{ threadId: string; turnId?: string; image: { id: string; status: string; result: string; revisedPrompt?: string } }> = [];
+  const unsubscribe = host.subscribeCodexInlineImageGeneration('inline-img-session', (event) => {
+    received.push(event);
+  });
+
+  const turnMetadata = JSON.stringify({
+    thread_id: 'inline-img-thread',
+    turn_id: 'turn-inline-1',
+    request_kind: 'turn',
+  });
+
+  try {
+    const sseObs = proxy.responseObserver({
+      reqId: 1,
+      method: 'POST',
+      url: '/_cindy/custom-provider/cck/v1/responses',
+      status: 200,
+      requestHeaders: {
+        'thread-id': 'inline-img-thread',
+        'x-codex-turn-metadata': turnMetadata,
+      },
+      responseHeaders: { 'content-type': 'text/event-stream' },
+      requestBody: Buffer.from('{}'),
+      upstreamBase: 'https://gateway.example.test/v1',
+    });
+    const sseStream = [
+      `event: response.output_item.added\ndata: ${JSON.stringify({
+        type: 'response.output_item.added',
+        output_index: 0,
+        item: { id: 'ig_sse_1', type: 'image_generation_call', status: 'in_progress', result: null },
+      })}\n\n`,
+      `event: response.output_item.done\ndata: ${JSON.stringify({
+        type: 'response.output_item.done',
+        output_index: 0,
+        item: { id: 'ig_sse_1', type: 'image_generation_call', status: 'completed', revised_prompt: 'Sunset cat', result: tinyPngBase64 },
+      })}\n\n`,
+      `event: response.completed\ndata: ${JSON.stringify({
+        type: 'response.completed',
+        response: {
+          status: 'completed',
+          output: [
+            { id: 'ig_sse_1', type: 'image_generation_call', status: 'completed', revised_prompt: 'Sunset cat', result: tinyPngBase64 },
+            { id: 'ig_sse_2', type: 'image_generation_call', status: 'completed', result: dataUrl },
+          ],
+        },
+      })}\n\n`,
+    ].join('');
+    const sseBuf = Buffer.from(sseStream, 'utf8');
+    sseObs?.onData?.(sseBuf.subarray(0, 120));
+    sseObs?.onData?.(sseBuf.subarray(120));
+    sseObs?.onEnd?.();
+    expect(received).toEqual([
+      {
+        threadId: 'inline-img-thread',
+        turnId: 'turn-inline-1',
+        image: { id: 'ig_sse_1', status: 'completed', revisedPrompt: 'Sunset cat', result: tinyPngBase64 },
+      },
+      {
+        threadId: 'inline-img-thread',
+        turnId: 'turn-inline-1',
+        image: { id: 'ig_sse_2', status: 'completed', result: dataUrl },
+      },
+    ]);
+
+    const gzipObs = proxy.responseObserver({
+      reqId: 2,
+      method: 'POST',
+      url: '/v1/responses',
+      status: 200,
+      requestHeaders: { 'thread-id': 'inline-img-thread' },
+      responseHeaders: { 'content-type': 'text/event-stream', 'content-encoding': 'gzip' },
+      requestBody: Buffer.from('{}'),
+      upstreamBase: 'https://gateway.example.test/v1',
+    });
+    gzipObs?.onData?.(gzipSync(Buffer.from(
+      `event: response.output_item.done\ndata: ${JSON.stringify({
+        type: 'response.output_item.done',
+        output_index: 0,
+        item: { id: 'ig_gzip_1', type: 'image_generation_call', status: 'completed', result: tinyJpegBase64 },
+      })}\n\n`,
+      'utf8',
+    )));
+    gzipObs?.onEnd?.();
+    await vi.waitFor(() => expect(received).toHaveLength(3));
+    expect(received[2]).toEqual({
+      threadId: 'inline-img-thread',
+      image: { id: 'ig_gzip_1', status: 'completed', result: tinyJpegBase64 },
+    });
+
+    const jsonObs = proxy.responseObserver({
+      reqId: 3,
+      method: 'POST',
+      url: '/v1/responses',
+      status: 200,
+      requestHeaders: {
+        'thread-id': 'inline-img-thread',
+        'x-codex-turn-metadata': turnMetadata,
+      },
+      responseHeaders: { 'content-type': 'application/json', 'content-encoding': 'br' },
+      requestBody: Buffer.from('{}'),
+      upstreamBase: 'https://gateway.example.test/v1',
+    });
+    jsonObs?.onData?.(brotliCompressSync(Buffer.from(JSON.stringify({
+      object: 'response',
+      status: 'completed',
+      output: [
+        { id: 'ig_json_1', type: 'image_generation_call', status: 'completed', result: tinyPngBase64 },
+      ],
+    }), 'utf8')));
+    jsonObs?.onEnd?.();
+    expect(received).toHaveLength(4);
+    expect(received[3]).toEqual({
+      threadId: 'inline-img-thread',
+      turnId: 'turn-inline-1',
+      image: { id: 'ig_json_1', status: 'completed', result: tinyPngBase64 },
+    });
+
+    const subagentObs = proxy.responseObserver({
+      reqId: 4,
+      method: 'POST',
+      url: '/v1/responses',
+      status: 200,
+      requestHeaders: {
+        'thread-id': 'inline-img-thread',
+        'x-openai-subagent': 'review',
+      },
+      responseHeaders: { 'content-type': 'application/json' },
+      requestBody: Buffer.from('{}'),
+      upstreamBase: 'https://gateway.example.test/v1',
+    });
+    subagentObs?.onData?.(Buffer.from(JSON.stringify({
+      status: 'completed',
+      output: [{ id: 'ig_subagent', type: 'image_generation_call', status: 'completed', result: tinyPngBase64 }],
+    }), 'utf8'));
+    subagentObs?.onEnd?.();
+    expect(received).toHaveLength(4);
+
+    const makeServerWsFrame = (payload: string): Buffer => {
+      const body = Buffer.from(payload, 'utf8');
+      if (body.length < 126) return Buffer.concat([Buffer.from([0x81, body.length]), body]);
+      const hdr = Buffer.alloc(4);
+      hdr[0] = 0x81;
+      hdr[1] = 126;
+      hdr.writeUInt16BE(body.length, 2);
+      return Buffer.concat([hdr, body]);
+    };
+    const makeClientWsFrame = (payload: string): Buffer => {
+      const body = Buffer.from(payload, 'utf8');
+      const mask = Buffer.from([1, 2, 3, 4]);
+      const masked = Buffer.alloc(body.length);
+      for (let i = 0; i < body.length; i++) masked[i] = body[i]! ^ mask[i % 4]!;
+      if (body.length < 126) return Buffer.concat([Buffer.from([0x81, 0x80 | body.length]), mask, masked]);
+      const hdr = Buffer.alloc(4);
+      hdr[0] = 0x81;
+      hdr[1] = 0x80 | 126;
+      hdr.writeUInt16BE(body.length, 2);
+      return Buffer.concat([hdr, mask, masked]);
+    };
+    const wsTransforms = proxy.webSocketTransforms({ url: '/responses', headers: { 'thread-id': 'inline-img-thread' } });
+    wsTransforms.inbound.resume();
+    wsTransforms.outbound.resume();
+    wsTransforms.outbound.write(makeClientWsFrame(JSON.stringify({
+      type: 'response.create',
+      model: 'gpt-6.3-astra',
+      input: [],
+      client_metadata: { 'x-codex-turn-metadata': turnMetadata },
+    })));
+    await new Promise(resolve => setImmediate(resolve));
+    wsTransforms.inbound.write(makeServerWsFrame(JSON.stringify({
+      type: 'response.output_item.done',
+      output_index: 0,
+      item: { id: 'ig_ws_1', type: 'image_generation_call', status: 'completed', result: tinyPngBase64 },
+    })));
+    wsTransforms.inbound.write(makeServerWsFrame(JSON.stringify({
+      type: 'response.completed',
+      response: {
+        status: 'completed',
+        output: [{ id: 'ig_ws_1', type: 'image_generation_call', status: 'completed', result: tinyPngBase64 }],
+      },
+    })));
+    await new Promise(resolve => setImmediate(resolve));
+    expect(received).toHaveLength(5);
+    expect(received[4]).toEqual({
+      threadId: 'inline-img-thread',
+      turnId: 'turn-inline-1',
+      image: { id: 'ig_ws_1', status: 'completed', result: tinyPngBase64 },
+    });
+
+    host.unregister('inline-img-session');
+    host.registerComposed('inline-img-session', 'inline-img-thread', '');
+    const afterUnregisterObs = proxy.responseObserver({
+      reqId: 5,
+      method: 'POST',
+      url: '/v1/responses',
+      status: 200,
+      requestHeaders: { 'thread-id': 'inline-img-thread' },
+      responseHeaders: { 'content-type': 'application/json' },
+      requestBody: Buffer.from('{}'),
+      upstreamBase: 'https://gateway.example.test/v1',
+    });
+    afterUnregisterObs?.onData?.(Buffer.from(JSON.stringify({
+      status: 'completed',
+      output: [{ id: 'ig_after_unregister', type: 'image_generation_call', status: 'completed', result: tinyPngBase64 }],
+    }), 'utf8'));
+    afterUnregisterObs?.onEnd?.();
+    expect(received).toHaveLength(5);
+  } finally {
+    unsubscribe();
+    host.unregister('inline-img-session');
+    await host.disposeCodexProxy();
+  }
+});
+
+it('forwards raw SSE responses unchanged while observing inline image_generation_call through the listening Codex proxy', async () => {
+  const host = await freshCodexProxyHost(true);
+  const actual = await vi.importActual<typeof import('@cindy/anthropic-compat-proxy')>('@cindy/anthropic-compat-proxy');
+  const tinyPngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+  const rawSse = [
+    `event: response.output_item.done\ndata: ${JSON.stringify({
+      type: 'response.output_item.done',
+      output_index: 0,
+      item: { id: 'ig_live_1', type: 'image_generation_call', status: 'completed', revised_prompt: 'Live cat', result: tinyPngBase64 },
+    })}\n\n`,
+    `event: response.completed\ndata: ${JSON.stringify({
+      type: 'response.completed',
+      response: {
+        status: 'completed',
+        output: [
+          { id: 'ig_live_1', type: 'image_generation_call', status: 'completed', revised_prompt: 'Live cat', result: tinyPngBase64 },
+        ],
+      },
+    })}\n\n`,
+  ].join('');
+  const upstream = createServer((_req, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.end(rawSse);
+  });
+  await new Promise<void>(resolve => upstream.listen(0, '127.0.0.1', resolve));
+  const upstreamUrl = `http://127.0.0.1:${(upstream.address() as AddressInfo).port}`;
+  mockState.createAnthropicCompatProxy.mockImplementation((opts: Parameters<typeof actual.createAnthropicCompatProxy>[0]) =>
+    actual.createAnthropicCompatProxy({
+      ...opts, upstream: upstreamUrl, resolveOutboundProxy: () => null,
+      routingTransform: async (body, ctx) => ({ ...await opts.routingTransform?.(body, ctx), upstreamOverride: upstreamUrl }),
+    }));
+  const received: unknown[] = [];
+  let unsubscribe = () => {};
+  try {
+    await host.ensureCodexProxyReady();
+    host.registerComposed('session-inline-live', 'thread-inline-live', '');
+    unsubscribe = host.subscribeCodexInlineImageGeneration('session-inline-live', (event) => {
+      received.push(event);
+    });
+    const response = await fetch(host.getCodexProxyEndpoint() + '/v1/responses', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'thread-id': 'thread-inline-live',
+        'x-codex-turn-metadata': JSON.stringify({
+          thread_id: 'thread-inline-live',
+          turn_id: 'turn-live-1',
+          request_kind: 'turn',
+        }),
+      },
+      body: JSON.stringify({ model: 'gpt-6.3-astra', input: [] }),
+    });
+    expect(response.status).toBe(200);
+    expect(await response.text()).toBe(rawSse);
+    await vi.waitFor(() => expect(received).toHaveLength(1));
+    expect(received[0]).toEqual({
+      threadId: 'thread-inline-live',
+      turnId: 'turn-live-1',
+      image: {
+        id: 'ig_live_1',
+        status: 'completed',
+        revisedPrompt: 'Live cat',
+        result: tinyPngBase64,
+      },
+    });
+  } finally {
+    unsubscribe();
+    host.unregister('session-inline-live');
+    await host.disposeCodexProxy();
+    upstream.closeAllConnections();
+    await new Promise<void>(resolve => upstream.close(() => resolve()));
+    mockState.realStripTransforms = false;
+  }
+});

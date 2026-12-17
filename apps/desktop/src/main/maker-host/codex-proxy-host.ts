@@ -43,6 +43,7 @@ import { bearerAccessTokenFromHeaders } from './chatgpt-bridge-auth-invalidation
 import {
   isCodexModelUnavailableError,
   type CodexDownshiftModelRejection,
+  type CodexInlineImageGeneration,
   type CodexUpstreamCapacitySignal,
 } from '@cindy/maker-core';
 import { isAppSessionBoundaryPending } from '../appSessionState.js';
@@ -94,7 +95,7 @@ import {
 } from '@cindy/responses-chat-bridge';
 import { createResponsesAnthropicHandler } from '@cindy/responses-anthropic-bridge';
 import { createResponsesCallIdLimitObserver, isResponsesReplayPath, responsesCallIdLengthRule, shortenCodexCallIds, shortenOpenAiReplayCallIds } from './codex-call-id-length.js';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { PassThrough } from 'node:stream';
@@ -290,6 +291,89 @@ const CODEX_CAPACITY_MAX_RETRY_AFTER_MS = 24 * 60 * 60_000;
 const CODEX_CAPACITY_WS_INSPECT_MAX_BYTES = 64 * 1024;
 const CODEX_CAPACITY_HTTP_INSPECT_MAX_BYTES = 16 * 1024;
 const CODEX_CAPACITY_COMPRESSED_BUFFER_MAX_BYTES = 2 * 1024 * 1024;
+const CODEX_INLINE_IMAGE_FRAME_MAX_BYTES = 32 * 1024 * 1024;
+const CODEX_INLINE_IMAGE_COMPRESSED_BUFFER_MAX_BYTES = 32 * 1024 * 1024;
+const CODEX_INLINE_IMAGE_DATA_URL_RE = /^data:image\/[a-zA-Z0-9.+-]+;base64,/i;
+
+function isCodexInlineImageItemType(value: unknown): boolean {
+  return value === 'image_generation_call' || value === 'image_gen_call';
+}
+
+function isValidCodexInlineImageResult(value: string): boolean {
+  const trimmed = value.trim();
+  if (!trimmed) return false;
+  if (CODEX_INLINE_IMAGE_DATA_URL_RE.test(trimmed)) {
+    const comma = trimmed.indexOf(',');
+    const payload = comma >= 0 ? trimmed.slice(comma + 1).replace(/\s/g, '') : '';
+    return payload.length > 0 && payload.length % 4 !== 1 && /^[A-Za-z0-9+/]+={0,2}$/.test(payload);
+  }
+  if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed)) return false;
+  const compact = trimmed.replace(/\s/g, '');
+  return compact.length >= 8 && compact.length % 4 !== 1 && /^[A-Za-z0-9+/]+={0,2}$/.test(compact);
+}
+
+function extractCodexInlineImageItem(
+  item: unknown,
+  slotIndex?: number,
+): CodexInlineImageGeneration | null {
+  if (!isPlainObject(item) || !isCodexInlineImageItemType(item.type)) return null;
+  if (typeof item.status === 'string' && item.status !== 'completed') return null;
+  if (typeof item.result !== 'string') return null;
+  const result = item.result.trim();
+  if (!isValidCodexInlineImageResult(result)) return null;
+  const rawId = typeof item.id === 'string' ? item.id.trim() : '';
+  const id = rawId
+    || (slotIndex !== undefined
+      ? `ig_ocx_${slotIndex}`
+      : `ig_inline_${createHash('sha256').update(result).digest('hex').slice(0, 16)}`);
+  const revisedPrompt =
+    typeof item.revised_prompt === 'string' && item.revised_prompt.trim().length > 0
+      ? item.revised_prompt
+      : typeof item.revisedPrompt === 'string' && item.revisedPrompt.trim().length > 0
+        ? item.revisedPrompt
+        : undefined;
+  return {
+    id,
+    status: 'completed',
+    result,
+    ...(revisedPrompt ? { revisedPrompt } : {}),
+  };
+}
+
+export function extractCodexInlineImageGenerations(payload: unknown): CodexInlineImageGeneration[] {
+  if (!isPlainObject(payload)) return [];
+  const extracted: CodexInlineImageGeneration[] = [];
+  const seen = new Set<string>();
+  const pushItem = (item: unknown, slotIndex?: number) => {
+    const parsed = extractCodexInlineImageItem(item, slotIndex);
+    if (!parsed || seen.has(parsed.id)) return;
+    seen.add(parsed.id);
+    extracted.push(parsed);
+  };
+  if (payload.type === 'response.output_item.done' && isPlainObject(payload.item)) {
+    const slotIndex =
+      typeof payload.output_index === 'number'
+      && Number.isInteger(payload.output_index)
+      && payload.output_index >= 0
+        ? payload.output_index
+        : undefined;
+    pushItem(payload.item, slotIndex);
+    return extracted;
+  }
+  if (
+    payload.type === 'response.completed'
+    && isPlainObject(payload.response)
+    && Array.isArray(payload.response.output)
+  ) {
+    payload.response.output.forEach((item, idx) => pushItem(item, idx));
+    return extracted;
+  }
+  if (!('type' in payload) && Array.isArray(payload.output)) {
+    if (typeof payload.status === 'string' && payload.status !== 'completed') return [];
+    payload.output.forEach((item, idx) => pushItem(item, idx));
+  }
+  return extracted;
+}
 
 function parseBoundedRetryAfterMs(
   retryAfterHeader: string | string[] | undefined,
@@ -491,6 +575,10 @@ const upstreamCapacityListenersBySession = new Map<
   string,
   Set<(event: { threadId: string; signal: CodexUpstreamCapacitySignal }) => void>
 >();
+const inlineImageListenersBySession = new Map<
+  string,
+  Set<(event: { threadId: string; turnId?: string; image: CodexInlineImageGeneration }) => void>
+>();
 
 function recordObservedUpstreamCapacity(threadId: string, signal: CodexUpstreamCapacitySignal): void {
   if (!threadId) return;
@@ -536,6 +624,244 @@ function subscribeCodexUpstreamCapacity(
     if (!current) return;
     current.delete(listener);
     if (current.size === 0) upstreamCapacityListenersBySession.delete(sessionId);
+  };
+}
+
+function subscribeCodexInlineImageGeneration(
+  sessionId: string,
+  listener: (event: { threadId: string; turnId?: string; image: CodexInlineImageGeneration }) => void,
+): () => void {
+  let set = inlineImageListenersBySession.get(sessionId);
+  if (!set) {
+    set = new Set();
+    inlineImageListenersBySession.set(sessionId, set);
+  }
+  set.add(listener);
+  return () => {
+    const current = inlineImageListenersBySession.get(sessionId);
+    if (!current) return;
+    current.delete(listener);
+    if (current.size === 0) inlineImageListenersBySession.delete(sessionId);
+  };
+}
+
+function emitObservedInlineImages(
+  threadId: string,
+  turnId: string | undefined,
+  images: readonly CodexInlineImageGeneration[],
+): void {
+  if (!threadId || images.length === 0) return;
+  const sessionId = threadToSession.get(threadId);
+  if (!sessionId || sessionToThread.get(sessionId) !== threadId) return;
+  const listeners = inlineImageListenersBySession.get(sessionId);
+  if (!listeners || listeners.size === 0) return;
+  for (const image of images) {
+    imageGenerationLog.debug('observed inline image_generation_call', {
+      sessionId,
+      threadId,
+      ...(turnId ? { turnId } : {}),
+      imageId: image.id,
+    });
+    for (const listener of [...listeners]) {
+      try {
+        listener({ threadId, ...(turnId ? { turnId } : {}), image });
+      } catch {
+      }
+    }
+  }
+}
+
+function observeInboundWebSocketInlineImages(
+  headers: Readonly<Record<string, string>>,
+  threadId: string,
+  message: Buffer,
+  turnId: string | undefined,
+  emittedIds: Set<string>,
+): void {
+  if (!threadId || message.length === 0 || message.length > CODEX_INLINE_IMAGE_FRAME_MAX_BYTES) return;
+  if (guardianParentThreadIdFromHeaders(headers) || headerValue(headers, 'x-openai-subagent')) return;
+  if (!message.includes('"image_generation_call"') && !message.includes('"image_gen_call"')) return;
+  const sessionId = threadToSession.get(threadId);
+  if (!sessionId || sessionToThread.get(sessionId) !== threadId) return;
+  const listeners = inlineImageListenersBySession.get(sessionId);
+  if (!listeners || listeners.size === 0) return;
+  const parsed = parseJsonObject(message.toString('utf8'));
+  if (!parsed) return;
+  const images = extractCodexInlineImageGenerations(parsed);
+  if (images.length === 0) return;
+  const fresh: CodexInlineImageGeneration[] = [];
+  for (const image of images) {
+    if (emittedIds.has(image.id)) continue;
+    emittedIds.add(image.id);
+    fresh.push(image);
+  }
+  if (fresh.length === 0) return;
+  emitObservedInlineImages(threadId, turnId ?? codexRequestTurn(threadId, headers) ?? undefined, fresh);
+}
+
+function createCodexInlineImageObserver(): ResponseObserver {
+  return (ctx) => {
+    if (ctx.method !== 'POST') return null;
+    const reqPath = (ctx.url.split('?', 1)[0] ?? ctx.url).replace(/\/+$/, '');
+    if (!reqPath.endsWith('/responses') && reqPath !== '/responses') return null;
+    if (ctx.status < 200 || ctx.status >= 300) return null;
+    const threadId = selectedThreadIdFromObserver(ctx);
+    if (!threadId) return null;
+    if (guardianParentThreadIdFromHeaders(ctx.requestHeaders) || headerValue(ctx.requestHeaders, 'x-openai-subagent')) {
+      return null;
+    }
+    const sessionId = threadToSession.get(threadId);
+    if (!sessionId || sessionToThread.get(sessionId) !== threadId) return null;
+    const listeners = inlineImageListenersBySession.get(sessionId);
+    if (!listeners || listeners.size === 0) return null;
+
+    const encoding = parseContentEncoding(headerValue(ctx.responseHeaders, 'content-encoding'));
+    if (encoding === 'unsupported') return null;
+    const contentType = headerValue(ctx.responseHeaders, 'content-type').toLowerCase();
+    const isSse = contentType.includes('text/event-stream');
+    const isJson = contentType.includes('application/json');
+    if (!isSse && !isJson) return null;
+
+    const turnId = codexRequestTurn(threadId, ctx.requestHeaders) ?? undefined;
+    const emittedIds = new Set<string>();
+    const emitFresh = (images: readonly CodexInlineImageGeneration[]) => {
+      if (images.length === 0) return;
+      const fresh: CodexInlineImageGeneration[] = [];
+      for (const image of images) {
+        if (emittedIds.has(image.id)) continue;
+        emittedIds.add(image.id);
+        fresh.push(image);
+      }
+      if (fresh.length > 0) emitObservedInlineImages(threadId, turnId, fresh);
+    };
+
+    if (isJson) {
+      let bytes = 0;
+      const chunks: Buffer[] = [];
+      let truncated = false;
+      return {
+        onData: (chunk: Buffer) => {
+          if (truncated) return;
+          bytes += chunk.length;
+          if (bytes > CODEX_INLINE_IMAGE_FRAME_MAX_BYTES) {
+            truncated = true;
+            chunks.length = 0;
+            return;
+          }
+          chunks.push(Buffer.from(chunk));
+        },
+        onEnd: () => {
+          if (truncated || chunks.length === 0) return;
+          const raw = Buffer.concat(chunks);
+          const decoded = encoding === 'identity' ? raw : decompressBufferSync(encoding, raw);
+          if (!decoded || decoded.length > CODEX_INLINE_IMAGE_FRAME_MAX_BYTES) return;
+          if (!decoded.includes('"image_generation_call"') && !decoded.includes('"image_gen_call"')) return;
+          const parsed = parseJsonObject(decoded.toString('utf8'));
+          if (!parsed) return;
+          emitFresh(extractCodexInlineImageGenerations(parsed));
+        },
+      };
+    }
+
+    const utf8Decoder = new StringDecoder('utf8');
+    let frameText = '';
+    let frameBytes = 0;
+    let separatorPrefix = '';
+
+    const processFrame = (frame: string) => {
+      if (!frame.includes('"image_generation_call"') && !frame.includes('"image_gen_call"')) return;
+      const evt = tryReadSseEvent(frame);
+      if (!evt?.data) return;
+      emitFresh(extractCodexInlineImageGenerations(evt.data));
+    };
+
+    const appendFrame = (part: string) => {
+      if (frameBytes > CODEX_INLINE_IMAGE_FRAME_MAX_BYTES) return;
+      frameBytes += Buffer.byteLength(part);
+      if (frameBytes > CODEX_INLINE_IMAGE_FRAME_MAX_BYTES) {
+        frameText = '';
+        return;
+      }
+      frameText += part;
+    };
+
+    const ingestSse = (decoded: string) => {
+      const input = separatorPrefix + decoded;
+      let start = 0;
+      for (const boundary of input.matchAll(/\r?\n\r?\n/g)) {
+        appendFrame(input.slice(start, boundary.index));
+        if (frameBytes <= CODEX_INLINE_IMAGE_FRAME_MAX_BYTES) processFrame(frameText);
+        frameText = '';
+        frameBytes = 0;
+        start = boundary.index + boundary[0].length;
+      }
+      const rest = input.slice(start);
+      separatorPrefix = /\r?\n\r?$|\r$/.exec(rest.slice(-3))?.[0] ?? '';
+      appendFrame(rest.slice(0, rest.length - separatorPrefix.length));
+    };
+
+    const finishSse = () => {
+      appendFrame(separatorPrefix + utf8Decoder.end());
+      if (frameBytes <= CODEX_INLINE_IMAGE_FRAME_MAX_BYTES && frameText.trim()) {
+        processFrame(frameText);
+      }
+      frameText = '';
+      frameBytes = 0;
+      separatorPrefix = '';
+    };
+
+    if (encoding === 'identity') {
+      return {
+        onData: (chunk: Buffer) => {
+          ingestSse(utf8Decoder.write(chunk));
+        },
+        onEnd: finishSse,
+      };
+    }
+
+    const decompressor = createStreamingDecompressor(encoding);
+    let failed = false;
+    const stopDecompressor = () => {
+      if (failed) return;
+      failed = true;
+      decompressor.destroy();
+    };
+    decompressor.on('data', (chunk: Buffer) => {
+      if (failed) return;
+      ingestSse(utf8Decoder.write(chunk));
+    });
+    decompressor.on('end', () => {
+      if (failed) return;
+      finishSse();
+    });
+    decompressor.on('error', () => {
+      failed = true;
+    });
+    return {
+      onData: (chunk: Buffer) => {
+        if (failed) return;
+        if (decompressor.writableLength + chunk.length > CODEX_INLINE_IMAGE_COMPRESSED_BUFFER_MAX_BYTES) {
+          stopDecompressor();
+          return;
+        }
+        try {
+          decompressor.write(chunk);
+        } catch {
+          stopDecompressor();
+        }
+      },
+      onEnd: () => {
+        if (failed) return;
+        try {
+          decompressor.end();
+        } catch {
+          stopDecompressor();
+        }
+      },
+      onError: () => {
+        stopDecompressor();
+      },
+    };
   };
 }
 
@@ -4408,6 +4734,8 @@ async function createCodexProxyHandle(
   ) => {
     const wsThreadId = selectedThreadIdFromHeaders(ctx.headers);
     const links = new WebSocketModelUsage();
+    const wsEmittedInlineImageIds = new Set<string>();
+    let wsActiveTurnId: string | undefined;
     const pendingGuestUsageRecorders: Array<{ responseId?: string; record: (value: unknown) => void }> = [];
     return codexTextOnlyWebSocketTransforms(
       () => isCodexTextOnly(wsThreadId),
@@ -4561,12 +4889,19 @@ async function createCodexProxyHandle(
             pendingGuestUsageRecorders.push({ record: recorder });
           }
         }
-        if (isPlainObject(body) && body.type === 'response.create') links.begin(recordUsage);
+        if (isPlainObject(body) && body.type === 'response.create') {
+          links.begin(recordUsage);
+          wsEmittedInlineImageIds.clear();
+          wsActiveTurnId = codexRequestTurn(wsThreadId, ctx.headers, body) ?? undefined;
+        }
         return fitted;
       },
       (message) => {
         if (bound?.kind === 'collab' && !bound.attached()) return;
         observeInboundWebSocketFailure(wsThreadId, message, bound?.kind === 'collab');
+        if (bound?.kind !== 'collab') {
+          observeInboundWebSocketInlineImages(ctx.headers, wsThreadId, message, wsActiveTurnId, wsEmittedInlineImageIds);
+        }
         observeInboundWebSocketUsage(ctx.headers, wsThreadId, message, links);
         if (guestSessionId && pendingGuestUsageRecorders.length > 0
           && message.length > 0 && message.length <= CODEX_USAGE_WS_INSPECT_MAX_BYTES
@@ -4842,6 +5177,7 @@ async function createCodexProxyHandle(
       createResponsesCallIdLimitObserver((threadId, model, upstreamBase) =>
         responsesCallIdLengthStripController.markActive(threadId, model, upstreamBase)),
       createCodexResponseErrorObserver(),
+      createCodexInlineImageObserver(),
       createCodexResponseObserver(),
       createProviderUpstreamErrorObserver({
         agent: 'codex',
@@ -4860,7 +5196,11 @@ async function createCodexProxyHandle(
         return sessionId ? getSessionProvider(sessionId) : null;
       }),
     ),
-    localResponseObserver: composeResponseObservers(observeGuestUsage, observeUsagePricing),
+    localResponseObserver: composeResponseObservers(
+      observeGuestUsage,
+      observeUsagePricing,
+      createCodexInlineImageObserver(),
+    ),
     maxRequestBodyBytes: CODEX_PROXY_MAX_REQUEST_BODY_BYTES,
     oversizedRequestRecovery: attachmentRecovery,
     requestSizeController,
@@ -5277,6 +5617,7 @@ function clearSessionThreads(sessionId: string): string[] {
   return threadIds;
 } function unregister(sessionId: string): void {
   upstreamCapacityListenersBySession.delete(sessionId);
+  inlineImageListenersBySession.delete(sessionId);
   const threadIds = clearSessionThreads(sessionId);
   if (threadIds.length === 0) return;
 
@@ -5306,6 +5647,7 @@ function clearSessionThreads(sessionId: string): string[] {
   wsAccessFallbackBySession.clear();
   hostedWebSocketSessionIds.clear();
   upstreamCapacityListenersBySession.clear();
+  inlineImageListenersBySession.clear();
   subagentRouteByParentThread.clear();
   subagentRouteByThread.clear();
   smartSubagentRoutesByParentThread.clear();
@@ -5371,5 +5713,5 @@ function clearSessionThreads(sessionId: string): string[] {
   }));
   clearCodexTextOnlyPolicies();
 }
-return { setCodexAppliedCustomProviderRoutes, getCodexBudgetRequestId, hasCodexUpstreamServerError, getRejectedCodexDownshiftModel, getObservedCodexUpstreamCapacity, subscribeCodexUpstreamCapacity, armCodexHttpRecovery, setCodexProxyAuthInjection, clearCodexProxyAuthInjection, getCodexProxyAuthInjectionState, getCodexProxyAuthInjection, setCodexSubagentOAuthReader, setCodexProxyGatewayKeyReader, getObservedCodexSubagentIdentity, chatBridgeSystemMessagePolicyForRoute, chatBridgeCapabilitiesForRoute, resolveXaiCodexCatalogModel, createCrossProviderCompactionCompatTransform, decideCodexRoute, createCodexGuestRoutingGuard, createModelRoutingTransform, getCodexThreadUpstreamOrigin, resetCodexThreadUpstreamForTest, withCodexUpstreamRecording, ensureCodexProxyReady, ensureCodexControlPlaneProxyReady, isCodexControlPlaneProxyHandleReady, getCodexControlPlaneProxyEndpoint, ensureCodexCustomContextProxyReady, isCodexCustomContextProxyHandleReady, getCodexCustomContextProxyEndpoint, releaseCodexCustomContextProxy, getCodexProxyEndpoint, registerComposed, registerReviewerRouteContext, registerChildThread, unregister, isCodexProxyHandleReady, disposeCodexProxy };
+return { setCodexAppliedCustomProviderRoutes, getCodexBudgetRequestId, hasCodexUpstreamServerError, getRejectedCodexDownshiftModel, getObservedCodexUpstreamCapacity, subscribeCodexUpstreamCapacity, subscribeCodexInlineImageGeneration, armCodexHttpRecovery, setCodexProxyAuthInjection, clearCodexProxyAuthInjection, getCodexProxyAuthInjectionState, getCodexProxyAuthInjection, setCodexSubagentOAuthReader, setCodexProxyGatewayKeyReader, getObservedCodexSubagentIdentity, chatBridgeSystemMessagePolicyForRoute, chatBridgeCapabilitiesForRoute, resolveXaiCodexCatalogModel, createCrossProviderCompactionCompatTransform, decideCodexRoute, createCodexGuestRoutingGuard, createModelRoutingTransform, getCodexThreadUpstreamOrigin, resetCodexThreadUpstreamForTest, withCodexUpstreamRecording, ensureCodexProxyReady, ensureCodexControlPlaneProxyReady, isCodexControlPlaneProxyHandleReady, getCodexControlPlaneProxyEndpoint, ensureCodexCustomContextProxyReady, isCodexCustomContextProxyHandleReady, getCodexCustomContextProxyEndpoint, releaseCodexCustomContextProxy, getCodexProxyEndpoint, registerComposed, registerReviewerRouteContext, registerChildThread, unregister, isCodexProxyHandleReady, disposeCodexProxy };
 }

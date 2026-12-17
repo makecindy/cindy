@@ -52,6 +52,7 @@ import {
   type RemoteRuntimeAxes,
   type AgentDeps,
   type CodexDownshiftModelRejection,
+  type CodexInlineImageGeneration,
   type CodexUpstreamCapacitySignal,
   type CodexExtraSpawnConfig,
   type StartSessionOptions,
@@ -83,6 +84,7 @@ import type {
   AgentEvent,
   ForkSdkSessionOptions,
   ForkSdkSessionResult,
+  GeneratedImageEventData,
   InteractionDecision,
   InteractionRequest,
   InteractionResolver,
@@ -6525,6 +6527,8 @@ assertRouteCurrent();
     };
     let mcpRecoveryAbort: AbortController | undefined;
     let unsubscribeUpstreamCapacity: (() => void) | null = null;
+    let unsubscribeInlineImageGeneration: (() => void) | null = null;
+    const emittedGeneratedImageKeys = new Set<string>();
     let unsubscribeReconnectAwake: (() => void) | undefined;
     let reconnectStallTimer: ReturnType<typeof setTimeout> | null = null;
     let reconnectStallTurnId: string | null = null;
@@ -6548,6 +6552,9 @@ assertRouteCurrent();
       clearReconnectStall();
       try { unsubscribeUpstreamCapacity?.(); } catch { }
       unsubscribeUpstreamCapacity = null;
+      try { unsubscribeInlineImageGeneration?.(); } catch { }
+      unsubscribeInlineImageGeneration = null;
+      emittedGeneratedImageKeys.clear();
       resetUpstreamIdleForTurnEnd();
       unregisterCodexMcpContext(threadId);
       unregisterDescendantCodexMcpContexts();
@@ -6768,6 +6775,9 @@ assertRouteCurrent();
       } finally {
         try { unsubscribeUpstreamCapacity?.(); } catch { }
         unsubscribeUpstreamCapacity = null;
+        try { unsubscribeInlineImageGeneration?.(); } catch { }
+        unsubscribeInlineImageGeneration = null;
+        emittedGeneratedImageKeys.clear();
         if (registeredRootCodexThreadId) unregisterCodexMcpContext(registeredRootCodexThreadId);
         unregisterDescendantCodexMcpContexts();
         closeCodexMcpInstance();
@@ -9600,6 +9610,18 @@ assertRouteCurrent();
     }
     const rawEventQueuePush = eventQueue.push;
     eventQueue.push = (ev: AgentEvent): boolean => {
+      if (ev.type === 'image' && ev.source === 'codex') {
+        const data = ev.data as GeneratedImageEventData | null | undefined;
+        if (data?.kind === 'generation' && typeof data.blockId === 'string' && data.blockId.length > 0) {
+          const key = `${data.turnId ?? ''}\0${data.blockId}`;
+          if (emittedGeneratedImageKeys.has(key)) return true;
+          if (emittedGeneratedImageKeys.size >= 512) {
+            const oldest = emittedGeneratedImageKeys.values().next();
+            if (!oldest.done) emittedGeneratedImageKeys.delete(oldest.value);
+          }
+          emittedGeneratedImageKeys.add(key);
+        }
+      }
       if (ev.type === 'error' && (ev.data as { isTerminal?: boolean }).isTerminal === true) {
         cancelInteractionContinuation('terminal_error');
       }
@@ -10747,6 +10769,46 @@ assertRouteCurrent();
       if (opts?.modelWork) bufferedModelWorkTurnIds.add(turnId);
       return true;
     };
+
+    const handleObservedInlineImageGeneration = (
+      image: CodexInlineImageGeneration,
+      eventTurnId?: string,
+    ): void => {
+      if (closed) return;
+      const targetTurnId = eventTurnId || currentTurnId;
+      if (!targetTurnId || compactingTurnIds.has(targetTurnId)) return;
+      if (eventTurnId) {
+        if (enqueueIfBufferedTurn(
+          eventTurnId,
+          () => handleObservedInlineImageGeneration(image, eventTurnId),
+          { modelWork: true },
+        )) return;
+        if (shouldIgnoreStaleTurnEvent(eventTurnId)) return;
+      } else if (!isTurnInFlight) {
+        return;
+      }
+      producedOutputTurnIds.add(targetTurnId);
+      const data: GeneratedImageEventData = {
+        kind: 'generation',
+        blockId: image.id,
+        threadId,
+        turnId: targetTurnId,
+        status: image.status,
+        ...(image.revisedPrompt ? { revisedPrompt: image.revisedPrompt } : {}),
+        ...(/^data:/i.test(image.result) ? { url: image.result } : { data: image.result }),
+      };
+      eventQueue.push({ type: 'image', data, source: 'codex' });
+    };
+
+    if (!opts.remoteHostId && sid && this.deps.subscribeCodexInlineImageGeneration) {
+      unsubscribeInlineImageGeneration = this.deps.subscribeCodexInlineImageGeneration(
+        sid,
+        ({ threadId: eventThreadId, turnId: eventTurnId, image }) => {
+          if (eventThreadId !== threadId) return;
+          handleObservedInlineImageGeneration(image, eventTurnId);
+        },
+      );
+    }
 
     const bufferedReconcileWaiters = new Map<string, Array<(valid: boolean) => void>>();
     const resolvedWhileBufferedRequestIds = new Set<string>();
@@ -12196,6 +12258,9 @@ assertRouteCurrent();
         clearReconnectStall();
         try { unsubscribeUpstreamCapacity?.(); } catch { }
         unsubscribeUpstreamCapacity = null;
+        try { unsubscribeInlineImageGeneration?.(); } catch { }
+        unsubscribeInlineImageGeneration = null;
+        emittedGeneratedImageKeys.clear();
         unregisterCodexMcpContext(threadId);
         unregisterDescendantCodexMcpContexts();
         if (!hosted && !opts[LOCAL_AGENT_CLIENT]) closeCodexMcpInstance();
@@ -13291,6 +13356,9 @@ assertRouteCurrent();
       clearReconnectStall();
       try { unsubscribeUpstreamCapacity?.(); } catch { }
       unsubscribeUpstreamCapacity = null;
+      try { unsubscribeInlineImageGeneration?.(); } catch { }
+      unsubscribeInlineImageGeneration = null;
+      emittedGeneratedImageKeys.clear();
       resetUpstreamIdleForTurnEnd();
       unregisterCodexMcpContext(threadId);
       unregisterDescendantCodexMcpContexts();

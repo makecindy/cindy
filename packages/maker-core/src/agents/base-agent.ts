@@ -303,6 +303,13 @@ export interface CodexUpstreamCapacitySignal {
   observedAt: number;
 }
 
+export interface CodexInlineImageGeneration {
+  id: string;
+  status: string;
+  result: string;
+  revisedPrompt?: string;
+}
+
 export interface CodexExtraSpawnConfig {
   contextProviderModels?: readonly string[];
   extraArgs: string[];
@@ -957,6 +964,11 @@ export interface AgentDeps {
   subscribeCodexUpstreamCapacity?: (
     sessionId: string,
     listener: (event: { threadId: string; signal: CodexUpstreamCapacitySignal }) => void,
+  ) => () => void;
+
+  subscribeCodexInlineImageGeneration?: (
+    sessionId: string,
+    listener: (event: { threadId: string; turnId?: string; image: CodexInlineImageGeneration }) => void,
   ) => () => void;
 
   registerCodexReviewerRouteContext?: (args: {

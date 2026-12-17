@@ -35243,6 +35243,142 @@ describe('CodexAgent reconnect-stall watchdog', () => {
     }
   });
 
+  it('emits codex image events from proxy inline image_generation_call and deduplicates with native item/completed', async () => {
+    const tinyPngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+    const dataUrl = `data:image/png;base64,${tinyPngBase64}`;
+    let pushInlineImage: ((event: {
+      threadId: string;
+      turnId?: string;
+      image: { id: string; status: string; result: string; revisedPrompt?: string };
+    }) => void) | null = null;
+    const agent = new CodexAgent({
+      ...createDeps(),
+      subscribeCodexInlineImageGeneration: (_sessionId, listener) => {
+        pushInlineImage = listener;
+        return () => { pushInlineImage = null; };
+      },
+    });
+    const { handle, handlers, seen } = await startReconnectTurn(
+      agent,
+      'session-proxy-inline-image-dedup',
+    );
+    try {
+      expect(pushInlineImage).not.toBeNull();
+
+      pushInlineImage!({
+        threadId: 'other-thread',
+        turnId: 'turn-1',
+        image: { id: 'ig_other_thread', status: 'completed', result: tinyPngBase64 },
+      });
+      pushInlineImage!({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        image: {
+          id: 'ig_proxy_first',
+          status: 'completed',
+          revisedPrompt: 'Cat on keyboard',
+          result: tinyPngBase64,
+        },
+      });
+      handlers.itemCompleted!({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        item: {
+          type: 'imageGeneration',
+          id: 'ig_proxy_first',
+          status: 'completed',
+          revisedPrompt: 'Cat on keyboard',
+          result: tinyPngBase64,
+        },
+      });
+      handlers.itemCompleted!({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        item: {
+          type: 'imageGeneration',
+          id: 'ig_native_first',
+          status: 'completed',
+          result: dataUrl,
+        },
+      });
+      pushInlineImage!({
+        threadId: 'start-thread-id',
+        image: {
+          id: 'ig_native_first',
+          status: 'completed',
+          result: dataUrl,
+        },
+      });
+      pushInlineImage!({
+        threadId: 'start-thread-id',
+        image: {
+          id: 'ig_data_url',
+          status: 'completed',
+          result: dataUrl,
+        },
+      });
+
+      handlers.turnCompleted!({
+        threadId: 'start-thread-id',
+        turn: { id: 'turn-1', status: 'completed' },
+      });
+      pushInlineImage!({
+        threadId: 'start-thread-id',
+        turnId: 'turn-1',
+        image: {
+          id: 'ig_stale_after_turn',
+          status: 'completed',
+          result: tinyPngBase64,
+        },
+      });
+      await new Promise(resolve => setImmediate(resolve));
+
+      const imageEvents = seen.filter(event => event.type === 'image');
+      expect(imageEvents).toEqual([
+        {
+          type: 'image',
+          source: 'codex',
+          data: {
+            kind: 'generation',
+            blockId: 'ig_proxy_first',
+            threadId: 'start-thread-id',
+            turnId: 'turn-1',
+            status: 'completed',
+            revisedPrompt: 'Cat on keyboard',
+            data: tinyPngBase64,
+          },
+        },
+        {
+          type: 'image',
+          source: 'codex',
+          data: {
+            kind: 'generation',
+            blockId: 'ig_native_first',
+            threadId: 'start-thread-id',
+            turnId: 'turn-1',
+            status: 'completed',
+            url: dataUrl,
+          },
+        },
+        {
+          type: 'image',
+          source: 'codex',
+          data: {
+            kind: 'generation',
+            blockId: 'ig_data_url',
+            threadId: 'start-thread-id',
+            turnId: 'turn-1',
+            status: 'completed',
+            url: dataUrl,
+          },
+        },
+      ]);
+    } finally {
+      await handle.close();
+      expect(pushInlineImage).toBeNull();
+    }
+  });
+
   it('arms 30s capacity stall watchdog on willRetry serverOverloaded notification without Reconnecting text', async () => {
     vi.useFakeTimers();
     try {
