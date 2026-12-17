@@ -120,6 +120,8 @@ export interface HostCoordinatorContext {
   workerInputs?: WeakSet<object>;
   remoteStartupRecovery?: AgentInputCoordinatorDeps['remoteStartupRecovery'];
   turnNotificationRegistry?: TurnNotificationRegistry;
+  noteQuietArchiveUserAction(id: string): void;
+  takeQuietHandoff(id: string, item: AgentInputQueuedMessage): (() => boolean) | undefined;
 }
 
 const makerKind = (kind: string | undefined) => kind === 'cc' ? 'claude-code' : kind;
@@ -284,6 +286,13 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
       ctx.scheduleDiscardWatchers.delete(item.clientId);
       const liveSession = deps.getMaker()?.getSession?.(id);
       const projectMembership = ctx.turnNotificationRegistry ? await deps.readSession(id).catch(() => null) : null;
+      const userActionsUnchanged = restoredFromSnapshot ? undefined : ctx.takeQuietHandoff(id, item);
+      const trustedHandoff = userActionsUnchanged?.() === true;
+      const workerReport = !restoredFromSnapshot && item.origin?.kind === 'orca' && item.orcaReportDelivery !== undefined;
+      const policy = item.quietArchiveOnSilentComplete;
+      const quietArchive = policy?.createdForSilentDispatch && policy.priorArchivedAt == null
+        ? (trustedHandoff ? { ...policy, userActionsUnchanged } : undefined)
+        : policy;
       ctx.turnNotificationRegistry?.beginTurn(id, {
         mode: item.silent === true ? 'silent' : 'notify',
         presetSilent: item.silent === true,
@@ -292,9 +301,9 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
           remoteHostId: item.createOpts?.remoteHostId ?? liveSession?.remoteHostId ?? null,
         }),
         clientId: item.clientId,
-        quietArchive: item.quietArchiveOnSilentComplete,
+        quietArchive,
         preserveExistingForAutoResume: item.autoResume === true,
-        queuedInput: restoredFromSnapshot ? undefined : item,
+        queuedInput: trustedHandoff || workerReport ? item : undefined,
       });
       const recoverySourceId = ctx.scheduleBridge().recoverySourceClientId(id, item);
       await ctx.acceptedCallbacks.run(id, item, recoverySourceId);
@@ -405,6 +414,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
     isScheduledQuotaInput: undefined,
     onSchedulerQueueHeadRetryClaim: undefined,
     onUserAction: (id) => {
+      ctx.noteQuietArchiveUserAction(id);
       ctx.turnNotificationRegistry?.onUserAction(id);
     },
     providerGroupSwitchCandidate: undefined,

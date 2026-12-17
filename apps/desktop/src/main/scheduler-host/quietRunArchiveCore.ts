@@ -51,6 +51,7 @@ type QuietArchiveVeto = boolean | 'collaboration';
 
 export interface QuietArchiveAttempt {
   readonly afterCollaboration: boolean;
+  readonly userActionsUnchanged?: () => boolean;
   isCurrent(): boolean;
   finish(result?: 'collaboration' | 'archived'): void;
 }
@@ -71,7 +72,7 @@ export interface QuietRunArchivePorts {
   isBusy(sessionId: string): boolean;
   hasPendingInput(sessionId: string): boolean;
   hasInflightScheduledRun(sessionId: string, excludeRunId?: string): boolean;
-  waitForSettlement?(sessionId: string, sinceMs: number, excludeRunId?: string): Promise<void>;
+  waitForSettlement?(sessionId: string, isUnattended: () => boolean, excludeRunId?: string): Promise<void>;
   flushQueueSnapshots?(sessionId: string): Promise<void>;
   shouldKeepOpen?(row: ArchiveCandidateRow): Promise<QuietArchiveVeto> | QuietArchiveVeto;
   writeArchive(sessionId: string, options: { beforeWrite(): void; archivedAt: number | null }): Promise<void>;
@@ -80,9 +81,9 @@ export interface QuietRunArchivePorts {
 }
 
 export function createQuietRunArchive(ports: QuietRunArchivePorts) {
-  const untouched = (id: string, since: number, excludeRunId?: string) =>
-    (ports.lastUserActionAt(id) ?? 0) < since
-    && !ports.isBusy(id)
+  const noUserActionSince = (id: string, since: number) => (ports.lastUserActionAt(id) ?? 0) < since;
+  const isIdle = (id: string, excludeRunId?: string) =>
+    !ports.isBusy(id)
     && !ports.hasPendingInput(id)
     && !ports.hasInflightScheduledRun(id, excludeRunId);
 
@@ -94,10 +95,12 @@ export function createQuietRunArchive(ports: QuietRunArchivePorts) {
       excludeRunId?: string,
       attempt?: QuietArchiveAttempt,
     ): Promise<void> {
-      const currentAndIdle = () => (!attempt || attempt.isCurrent()) && untouched(id, since, excludeRunId);
+      const isUnattended = () => (!attempt || attempt.isCurrent()) &&
+        (attempt?.userActionsUnchanged?.() ?? noUserActionSince(id, since));
+      const currentAndIdle = () => isUnattended() && isIdle(id, excludeRunId);
       ports.assertOwner?.();
       if (ports.waitForSettlement) {
-        await ports.waitForSettlement(id, since, excludeRunId);
+        await ports.waitForSettlement(id, isUnattended, excludeRunId);
         ports.assertOwner?.();
       }
       if (!currentAndIdle()) return;
@@ -128,6 +131,7 @@ export function createQuietRunArchive(ports: QuietRunArchivePorts) {
           }
         }
 
+        if (attempt?.userActionsUnchanged && !attempt.afterCollaboration) return;
         const superseded = new Error('Quiet round no longer owns the idle task');
         const beforeWrite = () => {
           ports.assertOwner?.();
@@ -144,17 +148,19 @@ export function createQuietRunArchive(ports: QuietRunArchivePorts) {
 
     async deleteUnusedIfUntouched(id: string, since: number, excludeRunId?: string): Promise<void> {
       if (!ports.writeDeleteUnused) return;
+      const isUnattended = () => noUserActionSince(id, since);
+      const untouched = () => isUnattended() && isIdle(id, excludeRunId);
       ports.assertOwner?.();
       if (ports.waitForSettlement) {
-        await ports.waitForSettlement(id, since, excludeRunId);
+        await ports.waitForSettlement(id, isUnattended, excludeRunId);
         ports.assertOwner?.();
       }
-      if (!untouched(id, since, excludeRunId)) return;
+      if (!untouched()) return;
       if (ports.flushQueueSnapshots) {
         await ports.flushQueueSnapshots(id);
         ports.assertOwner?.();
       }
-      if (!untouched(id, since, excludeRunId)) return;
+      if (!untouched()) return;
 
       let deleted = false;
       await withSessionRouteLock(id, async () => {
@@ -168,7 +174,7 @@ export function createQuietRunArchive(ports: QuietRunArchivePorts) {
         const superseded = new Error('Unused scheduled session is no longer idle');
         const beforeWrite = () => {
           ports.assertOwner?.();
-          if (!untouched(id, since, excludeRunId)) throw superseded;
+          if (!untouched()) throw superseded;
         };
         try {
           await ports.writeDeleteUnused!(id, { beforeWrite });

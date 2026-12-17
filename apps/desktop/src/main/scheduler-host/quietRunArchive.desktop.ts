@@ -25,10 +25,10 @@ const quietArchivePorts = {
   isBusy: (id: string) => isSchedulerTargetSessionBusy(id),
   hasPendingInput: (id: string) => hasPendingSchedulerTargetInput(id),
   hasInflightScheduledRun: (id: string, excludeRunId?: string) => hasInflightScheduledRun(id, excludeRunId),
-  async waitForSettlement(id: string, since: number, excludeRunId?: string) {
+  async waitForSettlement(id: string, isUnattended: () => boolean, excludeRunId?: string) {
     for (let attempt = 0; attempt < 40; attempt++) {
       if (
-        (getSessionLastUserActionAt(id) ?? 0) >= since ||
+        !isUnattended() ||
         hasInflightScheduledRun(id, excludeRunId) ||
         (!isSchedulerTargetSessionBusy(id) && !hasPendingSchedulerTargetInput(id))
       ) return;

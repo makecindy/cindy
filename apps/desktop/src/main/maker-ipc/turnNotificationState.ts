@@ -38,6 +38,7 @@ export interface QuietTurnArchivePolicy {
   startedAtMs: number;
   createdForSilentDispatch: boolean;
   priorArchivedAt?: number | null;
+  userActionsUnchanged?: () => boolean;
 }
 
 export interface TurnNotificationRecord {
@@ -170,6 +171,7 @@ export function createTurnNotificationRegistry(
       }
       const canDeferQuietArchive = ordinaryHandoff && quietArchive?.createdForSilentDispatch &&
         quietArchive.priorArchivedAt == null;
+      if (quietArchive?.userActionsUnchanged && !canDeferQuietArchive) quietArchive = undefined;
       const wasSilent = existing ? resolveMode(existing) === 'silent' : false;
       const projectKey = input.projectKey !== undefined ? input.projectKey : existing?.projectKey;
       const record: TurnNotificationRecord = {
@@ -321,7 +323,7 @@ export function createTurnNotificationRegistry(
       let quietArchive = silenced ? record.quietArchive : undefined;
       const queue = quietArchive && pendingQueue?.(sessionId);
       if (quietArchive && queue?.length) {
-        if (!confirmed && queue.every(item => item.silent && isIndependentSchedulerOrigin(item.origin))) {
+        if (!confirmed && !quietArchive.userActionsUnchanged && queue.every(item => item.silent && isIndependentSchedulerOrigin(item.origin))) {
           continuations.set(sessionId, { kind: 'scheduler', clientId: queue[0].clientId, policy: quietArchive });
         }
         quietArchive = undefined;
@@ -333,6 +335,7 @@ export function createTurnNotificationRegistry(
         const isCurrent = () => continuations.get(sessionId) === candidate;
         quietArchiveAttempt = {
           afterCollaboration: confirmed,
+          ...(quietArchive.userActionsUnchanged ? { userActionsUnchanged: quietArchive.userActionsUnchanged } : {}),
           isCurrent,
           finish(result) {
             if (!isCurrent()) return;

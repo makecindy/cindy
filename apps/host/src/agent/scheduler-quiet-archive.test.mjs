@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
-import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
+import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
 import { createHostQuietRunArchive } from './scheduler-quiet-archive.ts';
 
 function makeFakeDb({ row, used = false, onTx }) {
@@ -145,6 +145,53 @@ test('createHostQuietRunArchive skips archiving while a scheduled run is in-flig
     assert.equal(txCalls, 1);
     assert.equal(publishCalls, 1);
   } finally {
+    clearCurrentDbClient(db);
+  }
+});
+
+test('Host archive rechecks manual activity just before the queued database write', async () => {
+  const writeQueued = Promise.withResolvers();
+  const sendWrite = Promise.withResolvers();
+  const base = makeFakeDb({
+    row: { status: 'active', pinnedAt: null, queued: 0, snoozedAt: null },
+    onTx: () => assert.fail('An intervening manual operation must fence the archive write'),
+  });
+  const db = {
+    ...base,
+    async tx(name, args, _transfer, beforeSend) {
+      writeQueued.resolve();
+      await sendWrite.promise;
+      beforeSend?.();
+      return base.tx(name, args);
+    },
+  };
+  setCurrentDbClient(db, 'test-owner');
+  let sequence = 0;
+  const owner = getCurrentDbClientSnapshot();
+  const archive = createHostQuietRunArchive({
+    assertOwner: () => assert.ok(getCurrentDbClientSnapshot() === owner, 'database ownership changed'),
+    lastUserActionAt: () => 1000,
+    isBusy: () => false,
+    hasPendingInput: () => false,
+    hasInflightScheduledRun: () => false,
+    publish: () => assert.fail('No archive should be published'),
+  });
+  let archived = false;
+  const running = archive.archiveIfUntouched('host-task', 1000, null, undefined, {
+    afterCollaboration: true,
+    isCurrent: () => true,
+    userActionsUnchanged: () => sequence === 0,
+    finish: result => { archived = result === 'archived'; },
+  });
+  try {
+    const stage = await Promise.race([writeQueued.promise.then(() => 'queued'), running.then(() => 'settled')]);
+    assert.equal(stage, 'queued');
+    sequence += 1;
+    sendWrite.resolve();
+    await running;
+    assert.equal(archived, false);
+  } finally {
+    sendWrite.resolve();
     clearCurrentDbClient(db);
   }
 });
