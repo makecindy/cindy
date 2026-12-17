@@ -235,6 +235,9 @@ export async function restoreWorktreeFromPlan(
   assertWritable: () => void = () => {},
 ): Promise<WorktreeRestoreResult & { rebuilt?: true }> {
   const { status } = plan;
+  if (status.state === 'restorable' && status.autoRestoreFailureReason === 'in-use') {
+    return { ok: false, reason: 'in-use' };
+  }
   if ('worktreePath' in status && !plan.recordUnreadable) {
     try {
       const restored = await restoreRecordedWorktree(sessionId, status.worktreePath);

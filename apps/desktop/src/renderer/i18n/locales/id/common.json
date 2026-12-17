@@ -19218,6 +19218,7 @@
     },
     "worktreeRestoreBanner": {
       "text": "worktree “{{name}}” untuk tugas ini sudah dibersihkan (direktori tidak ada).",
+      "textGone": "Worktree {{name}} tidak dapat dipulihkan otomatis. Pulihkan worktree asli di lokasi semula, lalu coba kirim ulang pesan dalam antrean.",
       "textAutoRestoreFailed": "Worktree “{{name}}” tidak bisa dipulihkan otomatis saat pesan dikirim: {{message}}.",
       "textPendingSnapshot": "worktree “{{name}}” untuk tugas ini punya snapshot perubahan yang belum diterapkan.",
       "restoreAction": "Pulihkan worktree",

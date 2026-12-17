@@ -1924,6 +1924,22 @@ describe('AgentInputCoordinator Orca priority queue transactions', () => {
     });
   });
 
+  it('dispatches the queued follow-up once after the original worktree is restored', async () => {
+    const h = createHarness();
+    const sid = 'restored-worktree';
+    h.sendToAgent.mockResolvedValueOnce(hostSendFailure('WORKDIR_MISSING', 'working directory is missing'));
+    h.coordinator.enqueue(sid, makeItem('follow-up', 'continue'));
+    await flush();
+    expect(h.coordinator.getProjection(sid).recovery).toMatchObject({ kind: 'queue-head', clientId: 'follow-up' });
+    const actions = { coordinator: h.coordinator, persist: async () => {}, compact: async () => {} };
+    await runSessionExecutionAction({ targetSessionId: sid, action: 'retry', beforeMutation: async () => {} }, actions);
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    expect(h.sendToAgent.mock.calls[1]?.[1]).toMatchObject({ content: 'continue' });
+    expect(h.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+    expect(h.coordinator.getProjection(sid).recovery).toBeNull();
+  });
+
   it('identifies each failed working-directory retry separately without changing its error text', async () => {
     const h = createHarness();
     const sid = 'workdir-blocked-retry';

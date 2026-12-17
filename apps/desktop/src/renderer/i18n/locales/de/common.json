@@ -19199,6 +19199,7 @@
     },
     "worktreeRestoreBanner": {
       "text": "Der Worktree „{{name}}“ dieser Aufgabe wurde bereinigt (Verzeichnis fehlt).",
+      "textGone": "Worktree „{{name}}“ konnte nicht automatisch wiederhergestellt werden. Stelle den ursprünglichen Worktree am bisherigen Pfad wieder her und sende die Nachricht in der Warteschlange erneut.",
       "textAutoRestoreFailed": "Der Worktree „{{name}}“ konnte beim Senden nicht automatisch wiederhergestellt werden: {{message}}.",
       "textPendingSnapshot": "Der Worktree „{{name}}“ dieser Aufgabe enthält einen noch nicht angewendeten Änderungs-Snapshot.",
       "restoreAction": "Worktree wiederherstellen",

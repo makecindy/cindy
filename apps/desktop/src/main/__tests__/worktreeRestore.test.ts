@@ -756,6 +756,18 @@ describe('worktree restore', () => {
     }
   });
 
+  it('refuses an old binding when another task has registered the same worktree', async () => {
+    fsSync.mkdirSync(wtPath);
+    const current = { sessionId: 'new', path: wtPath, branch: 'cindy/wt1' };
+    storeGetAllMock.mockReturnValue([current]);
+    dbOwnerRows = [{ id: 'new', worktreePath: wtPath, status: 'active' }];
+    await expect(mod.getManagedWorktreeReadinessForSession('s1', wtPath)).resolves.toBe('retry');
+    await expect(mod.restoreWorktreeForSession('s1')).resolves.toMatchObject({ ok: false, reason: 'in-use' });
+    expect(storeSetMock).not.toHaveBeenCalled();
+    expect(storeDelMock).not.toHaveBeenCalled();
+    expect(gitExecMock).not.toHaveBeenCalled();
+  });
+
   it('only reports gone after a successful branch inventory confirms missing refs', async () => {
     await expect(mod.getManagedWorktreeReadinessForSession('s1', wtPath)).resolves.toBe('gone');
     gitExecMock.mockRejectedValue(new Error('git temporarily unavailable'));
