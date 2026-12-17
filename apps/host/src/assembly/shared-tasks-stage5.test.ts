@@ -23,7 +23,7 @@ function fixture() {
     CREATE TABLE orca_workers (session_id TEXT,team_id TEXT,execution_device_id TEXT,remote_stop_confirmed_at INTEGER);
     CREATE TABLE sessions (id TEXT PRIMARY KEY,title TEXT,status TEXT,source TEXT,archived_at INTEGER,
       side_chat_close_pending INTEGER,snoozed_until INTEGER,snoozed_at INTEGER,updated_at INTEGER,
-      working_dir TEXT,workspace_kind TEXT,remote_host_id TEXT);
+      working_dir TEXT,workspace_kind TEXT,remote_host_id TEXT,orca_remote_lead TEXT,last_turn_inbox_policy TEXT);
     INSERT INTO sessions (id,title,status,source) VALUES ('session','Task','active',NULL);`);
   const db = createDbClientForHandle({ db: sql, drizzle: drizzle(sql, { schema }) });
   const owner = 'alice', deviceId = 'desktop';

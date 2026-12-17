@@ -102,6 +102,53 @@ describe('isCameraUnavailableOnSimulator', () => {
 });
 
 describe('createMobileLocalAttachmentUploadController', () => {
+  it('limits picker preparation at handoff while retaining original slot order', async () => {
+    const { deps } = makeDeps();
+    const controller = createMobileLocalAttachmentUploadController(deps);
+    let release!: () => void;
+    const block = new Promise<void>(resolve => { release = resolve; });
+    const names = Array.from({ length: 12 }, (_, i) => i + '.jpg');
+    const started: string[] = [];
+    controller.enqueue(names.map(name => ({ ...candidate(name), resolve: async () => {
+      started.push(name);
+      await block;
+      return { uri: 'file:///fixture/' + name };
+    } })), { token: new Promise(() => {}) });
+    const handoff = controller.beginHandoff();
+    const prepared = handoff.prepare();
+    await flush();
+    expect(started).toEqual(names.slice(0, 3));
+    release();
+    expect((await prepared).map(entry => entry.source.name)).toEqual(names);
+    expect(started).toHaveLength(12);
+    handoff.release(true);
+    controller.dispose();
+  });
+
+  it('cleans a queued result resolving after failed handoff and removal', async () => {
+    const { deps } = makeDeps();
+    const controller = createMobileLocalAttachmentUploadController(deps);
+    const cleaned: string[] = [];
+    let finish!: (value: { uri: string }) => void;
+    let fail!: (error: Error) => void;
+    const error = new Promise<never>((_resolve, reject) => { fail = reject; });
+    const late = new Promise<{ uri: string }>(resolve => { finish = resolve; });
+    controller.enqueue([ { ...candidate('a.jpg'), resolve: () => error }, candidate('b.jpg'), candidate('c.jpg'),
+      { ...candidate('d.jpg'), resolve: () => late, cleanupLocalUris: async uris => { cleaned.push(...uris); } },
+    ], { token: new Promise(() => {}) });
+    const handoff = controller.beginHandoff();
+    const preparing = handoff.prepare();
+    await flush();
+    fail(new Error('read failed'));
+    await expect(preparing).rejects.toThrow('read failed');
+    handoff.release(false);
+    controller.removeAll();
+    finish({ uri: 'file:///fixture/late.jpg' });
+    await flush();
+    expect(cleaned.filter(uri => uri === 'file:///fixture/late.jpg')).toHaveLength(1);
+    controller.dispose();
+  });
+
   it('bounds a durable handoff whose local preparation never settles, then cleans a late result', async () => {
     vi.useFakeTimers();
     try {

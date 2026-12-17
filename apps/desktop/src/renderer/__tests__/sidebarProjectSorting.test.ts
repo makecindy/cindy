@@ -381,3 +381,75 @@ it('keeps one recently viewed timestamp after the hold is committed', () => {
   );
   expect(running.heldPriorityRanks.get('running-task')).toBe(LIVE_TASK_PRIORITY.running);
 });
+
+it('promotes actively progressing running tasks and projects in recency sort when runningActivityAtByRow is newer', () => {
+  const idleProject = project({
+    workingDir: '/idle-project',
+    displayName: 'idle-project',
+    sessions: [
+      session({ id: 'idle-new', updatedAt: '2026-04-02T00:00:00.000Z', userSendAt: '2026-04-02T00:00:00.000Z' }),
+    ],
+  });
+  const runningProject = project({
+    workingDir: '/running-project',
+    displayName: 'running-project',
+    sessions: [
+      session({ id: 'sibling-newer', updatedAt: '2026-04-01T12:00:00.000Z', userSendAt: '2026-04-01T12:00:00.000Z' }),
+      session({ id: 'long-running', updatedAt: '2026-01-01T00:00:00.000Z', userSendAt: '2026-01-01T00:00:00.000Z' }),
+    ],
+  });
+  const ctx: MainListPriorityContext = {
+    runningSessionIds: new Set(['long-running']),
+    attentionSessionIds: new Set(),
+    runningActivityAtByRow: new Map([[':long-running', Date.parse('2026-04-03T00:00:00.000Z')]]),
+  };
+
+  const sorted = sortProjectsForSidebar([idleProject, runningProject], 'recency', [], 'activity', '', ctx);
+  expect(projectKeys(sorted)).toEqual(['local:/running-project', 'local:/idle-project']);
+  expect(sorted[0].sessions.map((item) => item.id)).toEqual(['long-running', 'sibling-newer']);
+  expect(projectKeys(sorted)).toEqual(expandedProjectKeys([idleProject, runningProject], 'recency', 'activity', [], ctx));
+});
+
+it('preserves empty persistent project recency when another project receives a live running boost', () => {
+  const recentEmptyProject = project({
+    workingDir: '/recent-empty',
+    displayName: 'recent-empty',
+    latestActivityAt: '2026-04-04T00:00:00.000Z',
+    sessions: [],
+  });
+  const olderIdleProject = project({
+    workingDir: '/older-idle',
+    displayName: 'older-idle',
+    latestActivityAt: '2026-04-02T00:00:00.000Z',
+    sessions: [
+      session({ id: 'idle-task', updatedAt: '2026-04-02T00:00:00.000Z', userSendAt: '2026-04-02T00:00:00.000Z' }),
+    ],
+  });
+  const boostedRunningProject = project({
+    workingDir: '/boosted-running',
+    displayName: 'boosted-running',
+    latestActivityAt: '2026-04-01T00:00:00.000Z',
+    sessions: [
+      session({ id: 'run-task', updatedAt: '2026-04-01T00:00:00.000Z', userSendAt: '2026-04-01T00:00:00.000Z' }),
+    ],
+  });
+  const ctx: MainListPriorityContext = {
+    runningSessionIds: new Set(['run-task']),
+    attentionSessionIds: new Set(),
+    runningActivityAtByRow: new Map([[':run-task', Date.parse('2026-04-03T00:00:00.000Z')]]),
+  };
+
+  const sorted = sortProjectsForSidebar(
+    [recentEmptyProject, olderIdleProject, boostedRunningProject],
+    'recency',
+    [],
+    'activity',
+    '',
+    ctx,
+  );
+  expect(projectKeys(sorted)).toEqual([
+    'local:/recent-empty',
+    'local:/boosted-running',
+    'local:/older-idle',
+  ]);
+});

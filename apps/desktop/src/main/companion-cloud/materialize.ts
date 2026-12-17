@@ -187,7 +187,7 @@ export async function materializeCompanion(input: {
   }
   const name = text(profile?.name)?.trim() || actor.name || local?.displayName || '伙伴';
   const fallbackOnTransient = input.resilient === true;
-  const restoredAvatar = actor.avatar ?? (inferredCindy ? BOT_TEMPLATE_PRESET_AVATARS.cindy : null);
+  const restoredAvatar = actor.avatar ?? (isCindyCompanion(botId, profile) ? BOT_TEMPLATE_PRESET_AVATARS.cindy : null);
   if (!local) {
     await step(() => host.createProfile({ id: botId, name, description: text(profile?.description) ?? '',
       identitySource: profile ? (text(profile.soul) ?? '') : (inferredCindy ? CINDY_DEFAULT_IDENTITY : ''),

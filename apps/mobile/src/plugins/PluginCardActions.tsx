@@ -1,3 +1,4 @@
+import { useDeadlineNow } from '@/hooks/useDeadlineNow';
 import { cardPrLinkKey } from '@cindy/maker-shared';
 import { ghostCardSessionLinkId } from '@cindy/maker-shared/ghost-card-form';
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
@@ -364,7 +365,6 @@ function CardControls({
   );
   const { getAccessToken } = useAuth();
   const readonly = history || ['sent', 'sending', 'unconfirmed', 'deleting', 'deleted'].includes(mail?.state ?? '');
-  const [countdownNow, setCountdownNow] = useState(Date.now);
   const [historyExpanded, setHistoryExpanded] = useState(false);
   const { invoke } = useDeviceLinkActions();
   const status = useDeviceLinkStatus();
@@ -469,12 +469,10 @@ function CardControls({
     const timer = setTimeout(release, Math.max(0, localClick.startedAt + GHOST_CARD_PENDING_LEGACY_MS - Date.now()));
     return () => clearTimeout(timer);
   }, [localClick, revision, pending]);
-  useEffect(() => {
-    if (!mail?.pendingSend || busyAction === `mail:now:${mail.key}`) return;
-    setCountdownNow(Date.now());
-    const timer = setInterval(() => setCountdownNow(Date.now()), 250);
-    return () => clearInterval(timer);
-  }, [mail?.pendingSend?.deadline, mail?.key, busyAction]);
+  const countdownNow = useDeadlineNow(
+    focused && foreground && mail && busyAction !== `mail:now:${mail.key}` ? mail.pendingSend?.deadline : undefined,
+    250,
+  );
   const current = () =>
     lifetime.current.active && isMobileAuthOwnerCurrent(lifetime.current.owner);
   useEffect(() => {
@@ -766,7 +764,8 @@ function CardControls({
         return;
       }
       if (!["http:", "https:"].includes(url.protocol)) return;
-      void Linking.openURL(url.href).catch(() => setUnknown(true));
+      setActionFailed(false);
+      void Linking.openURL(url.href).catch(() => { if (current()) setActionFailed(true); });
     } else if (action.prompt !== undefined) {
       setPrompt(action);
       setDraft("");
@@ -1357,7 +1356,8 @@ function CardControls({
             const host = action.url && !ghostCardSessionLinkId(action.url) ? linkHost(action.url) : undefined;
             const label = host ? t("plugins.openLinkHost", { host }) : action.label;
             const prSecondary = !!settingsAction && !primary && !host && !sendNow;
-            const disabled = action.disabled || busy || uploading || unknown || status !== "online" || (readonly && !mail?.pendingSend && !canCancelPreparing && !action.id.startsWith('mail:continue:'));
+            const externalLink = !!action.url && !ghostCardSessionLinkId(action.url);
+            const disabled = action.disabled || (!externalLink && (busy || uploading || unknown || status !== "online")) || (readonly && !mail?.pendingSend && !canCancelPreparing && !action.id.startsWith('mail:continue:'));
             return (
               <Pressable
                 key={action.id}

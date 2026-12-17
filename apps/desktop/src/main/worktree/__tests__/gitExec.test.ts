@@ -1183,6 +1183,37 @@ describe('gitExec spawn ENOENT diagnostics and availability epoch', () => {
     ]);
   });
 
+  it('enables long paths for the requested Windows checkout only', async () => {
+    setPlatform('win32');
+    const args = ['checkout', '--no-recurse-submodules', 'HEAD', '--', '.'];
+    const state = installExecFileMock();
+    const pending = gitExec(args, '/repo', { disableAutoMaintenance: true, enableLongPaths: true });
+    state.gitCb!(null, '', '');
+    await pending;
+    expect(mocks.execFile).toHaveBeenCalledWith(
+      'git',
+      ['-c', 'gc.auto=0', '-c', 'maintenance.auto=false', '-c', 'core.longpaths=true', ...args],
+      expect.objectContaining({ cwd: '/repo', windowsHide: true }),
+      expect.any(Function),
+    );
+
+    const normal = installExecFileMock();
+    const next = gitExec(args, '/repo');
+    normal.gitCb!(null, '', '');
+    await next;
+    expect(mocks.execFile).toHaveBeenLastCalledWith('git', args, expect.any(Object), expect.any(Function));
+  });
+
+  it('leaves checkout arguments unchanged for long paths on POSIX', async () => {
+    setPlatform('linux');
+    const state = installExecFileMock();
+    const args = ['checkout', '--no-recurse-submodules', 'HEAD', '--', '.'];
+    const pending = gitExec(args, '/repo', { enableLongPaths: true });
+    state.child.emit('close', 0, null);
+    await pending;
+    expect(mocks.spawn).toHaveBeenCalledWith('git', args, expect.objectContaining({ cwd: '/repo' }));
+  });
+
   it('prepends core.fsmonitor overrides when disableFsMonitor is set alongside disableAutoMaintenance', async () => {
     setPlatform('linux');
     const state = installExecFileMock();

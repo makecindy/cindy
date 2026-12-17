@@ -727,7 +727,17 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
   const failedRecipes = new Set<string>();
   const repairUsed = new Set<string>();
   const runningRecipes = new Set<string>();
-  let backendScope = deps.getBackendScope?.();
+  registry.onClear(() => {
+    experiences.clear();
+    results.clear();
+    discovered.clear();
+    learningHints.clear();
+    verifiedDrafts.clear();
+    failedRecipes.clear();
+    repairUsed.clear();
+    runningRecipes.clear();
+  });
+  let backendScope: ReturnType<NonNullable<BrowserMcpDeps['getBackendScope']>> | undefined;
   function syncBackendScope() {
     const next = deps.getBackendScope?.();
     if (next?.lifecycle !== backendScope?.lifecycle || next?.backend !== backendScope?.backend) {

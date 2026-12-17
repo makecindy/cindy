@@ -412,6 +412,62 @@ it('validates attachment reads against the same history scope before host I/O', 
   await server.close();
 });
 
+it('authorizes and delivers device-qualified replies to this host as local exactly once', async () => {
+  const authorizeCall = vi.fn(async () => ({ ok: true as const }));
+  const sendToSession = vi.fn(async () => ({
+    ok: true as const, targetSessionId: 'buddy', agentKind: 'claude-code' as const, wakeKind: 'queued' as const,
+    queuedMessageId: 'queued-1', targetTitle: null, targetLastUserSendAt: null,
+  }));
+  const sendToRemoteSession = vi.fn(async () => ({ ok: false as const, errorCode: 'REMOTE_DEVICE_OFFLINE', message: 'offline' }));
+  const server = createXdtHelperMcpServer({
+    authorizeCall, isLocalTaskDevice: device => device === 'host-A', sendToSession, sendToRemoteSession,
+  }, { agentKind: 'claude-code', workingDir: '', sessionId: 'child' });
+  try {
+    for (const target of ['buddy', 'local::buddy', 'host-A::buddy']) {
+      const args = { target_session_id: target, message: 'finished', receipt_status: 'done' };
+      expect(parsePayload(await server.hostTools.call('send_to_session', args))).toMatchObject({
+        ok: true, target_session_id: 'buddy', wake_kind: 'queued', queued_message_id: 'queued-1',
+      });
+      expect(args.target_session_id).toBe(target);
+      expect(authorizeCall).toHaveBeenLastCalledWith(expect.objectContaining({
+        args: { ...args, target_session_id: target === 'buddy' ? target : 'local::buddy' },
+      }));
+    }
+    expect(sendToSession).toHaveBeenCalledTimes(3);
+    expect(sendToSession).toHaveBeenLastCalledWith(expect.objectContaining({ targetSessionId: 'buddy', dispatcherSessionId: 'child' }));
+    expect(sendToRemoteSession).not.toHaveBeenCalled();
+    const remote = { target_session_id: 'host-B::buddy', message: 'follow up' };
+    expect(parsePayload(await server.hostTools.call('send_to_session', { ...remote, receipt_status: 'done' })))
+      .toMatchObject({ errorCode: 'INVALID_ARGS' });
+    expect(parsePayload(await server.hostTools.call('send_to_session', remote))).toMatchObject({ errorCode: 'REMOTE_DEVICE_OFFLINE' });
+    expect(sendToRemoteSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ deviceId: 'host-B', sessionId: 'buddy' }));
+    expect(sendToSession).toHaveBeenCalledTimes(3);
+  } finally { await server.close(); }
+});
+
+it('keeps a plain handoff on the task host despite a different provider and respects denial', async () => {
+  const sendToSession = vi.fn(async () => ({
+    ok: true as const, targetSessionId: 'buddy', agentKind: 'claude-code' as const, wakeKind: 'already-active' as const,
+    targetTitle: null, targetLastUserSendAt: null,
+  }));
+  const sendToRemoteSession = vi.fn();
+  const server = createXdtHelperMcpServer({
+    sendToSession, sendToRemoteSession, isLocalTaskDevice: device => device === 'host-A',
+    authorizeCall: async ({ args }) => (args as { target_session_id: string }).target_session_id === 'local::buddy'
+      ? { ok: true } : { ok: false, errorCode: 'PERMISSION_DENIED', message: 'denied' },
+  }, { agentKind: 'claude-code', workingDir: '', sessionId: 'child' });
+  try {
+    const send = (target: string) => server.hostTools.call('send_to_session', {
+      target_session_id: target, provider_device_id: 'host-B', message: 'finished',
+    });
+    expect(parsePayload(await send('host-A::buddy'))).toMatchObject({ ok: true, wake_kind: 'already-active' });
+    expect(parsePayload(await send('host-A::other'))).toMatchObject({ errorCode: 'PERMISSION_DENIED' });
+    expect(sendToSession).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ targetSessionId: 'buddy' }));
+    expect(sendToSession).not.toHaveBeenCalledWith(expect.objectContaining({ agentDeviceId: 'host-B' }));
+    expect(sendToRemoteSession).not.toHaveBeenCalled();
+  } finally { await server.close(); }
+});
+
 it('sends a plugin message to an explicit remote task without borrowing a sender task', async () => {
   const sendToRemoteSession = vi.fn(async () => ({ ok: true as const, agentKind: 'codex' as const, wakeKind: 'queued' as const, targetTitle: null, targetLastUserSendAt: null }));
   const server = createXdtHelperMcpServer({ sendToRemoteSession, sendToSession: vi.fn() }, { agentKind: 'codex', workingDir: '',
@@ -1175,6 +1231,7 @@ describe("cindy_helper MCP server", () => {
         title: undefined,
         useWorktree: undefined,
         workingDir: undefined,
+        signal: expect.any(AbortSignal),
       });
       restricted = true;
       const restrictedEntries = await client.listTools();
@@ -1499,9 +1556,9 @@ describe("cindy_helper MCP server", () => {
     try {
       expect((await client.listTools()).tools.map((tool) => tool.name).sort()).toEqual(["call_tool", "list_tools"]);
       const discovery = parsePayload(await client.callTool({ name: "list_tools", arguments: { category: "bots" } }));
-      if (surface === 'default') expect(discovery).toMatchObject({ ok: true, tools: [{ name: 'list_agents' }] });
+      if (surface === 'default') expect(discovery).toMatchObject({ ok: true, tools: [expect.objectContaining({ name: 'list_agents' }), expect.objectContaining({ name: 'create_teammate' })] });
       else expect(discovery).toMatchObject({ ok: false, errorCode: "CAPABILITY_NOT_AVAILABLE" });
-      for (const name of [...(surface === 'default' ? [] : ['list_agents']), "send_to_user", "create_teammate"]) {
+      for (const name of [...(surface === 'default' ? [] : ['list_agents', 'create_teammate']), "send_to_user"]) {
         const result = parsePayload(await client.callTool({ name: "call_tool", arguments: { name, args: {} } }));
         expect(result).toMatchObject({ ok: false, errorCode: "CAPABILITY_NOT_AVAILABLE" });
       }

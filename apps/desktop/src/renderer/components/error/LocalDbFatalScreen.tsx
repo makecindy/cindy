@@ -7,6 +7,7 @@ import { useUpdateStatus } from '@/hooks/useUpdateStatus';
 import { DownloadMeter } from '@/components/ui/download-meter';
 import { localDbFatalDetailsText } from '../../../shared/localDbFatalDetails';
 import { resolveLocalDbFatalView } from './localDbFatalView';
+import { useBetaRollback } from '@/components/beta-recovery/BetaRecovery';
 
 export function LocalDbFatalScreen({
   code,
@@ -25,6 +26,7 @@ export function LocalDbFatalScreen({
   const [copyFailed, setCopyFailed] = useState(false);
 
   const view = resolveLocalDbFatalView(status, code);
+  const rollback = useBetaRollback(installing);
 
   const handleConfirm = () => {
     if (view === 'retry-local-db' || view === 'runtime-corrupt') {
@@ -96,6 +98,7 @@ export function LocalDbFatalScreen({
         cancelText={t('localDbGate.backToLogin')}
         onCancel={onBackToLogin}
         autoFocusConfirm
+        confirmDisabled={rollback.busy}
         loading={(installing && view === 'install-update') || view === 'preparing-update'}
         confirmText={confirmText}
         onConfirm={handleConfirm}
@@ -111,19 +114,22 @@ export function LocalDbFatalScreen({
                 </p>
               )
             )}
-            {(view === 'corrupt' || view === 'runtime-corrupt' || view === 'init-failed') && (message || code) && (
-              <Button
-                variant="secondary"
-                size="sm"
-                style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
-                onClick={() => {
-                  const text = localDbFatalDetailsText({ code, message });
-                  void window.electronAPI.copyTextToClipboard({ text }).then(() => setCopyFailed(false)).catch(() => setCopyFailed(true));
-                }}
-              >
-                {t('localDbFatal.corrupt.copy')}
-              </Button>
-            )}
+            <div className="flex flex-wrap items-center gap-2">
+              {(view === 'corrupt' || view === 'runtime-corrupt' || view === 'init-failed') && (message || code) && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  style={{ WebkitAppRegion: 'no-drag' } as React.CSSProperties}
+                  onClick={() => {
+                    const text = localDbFatalDetailsText({ code, message });
+                    void window.electronAPI.copyTextToClipboard({ text }).then(() => setCopyFailed(false)).catch(() => setCopyFailed(true));
+                  }}
+                >
+                  {t('localDbFatal.corrupt.copy')}
+                </Button>
+              )}
+              {rollback.entry}
+            </div>
             {(message || code) && (
               <details className="mt-1 w-full" open={copyFailed || undefined}>
                 <summary className="cursor-pointer text-12 text-[var(--text-tertiary)] transition-colors hover:text-[var(--text-secondary)]">
@@ -137,6 +143,7 @@ export function LocalDbFatalScreen({
           </>
         }
       />
+      {rollback.dialog}
     </div>
   );
 }

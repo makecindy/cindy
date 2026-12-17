@@ -216,23 +216,31 @@ export function retainBotGroupTrackedMentions(
     tracked: readonly BotGroupTrackedMention[];
     editStart?: number;
     editEnd?: number;
+    mapRange?: (start: number, end: number) => number | undefined;
   },
 ): BotGroupTrackedMention[] {
-  const prefixLimit = Math.min(previousText.length, text.length, Math.max(0, input.editStart ?? previousText.length));
-  let prefix = 0;
-  while (prefix < prefixLimit && previousText[prefix] === text[prefix]) prefix++;
-  let previousEnd = previousText.length, nextEnd = text.length;
-  const suffixLimit = Math.max(prefix, input.editEnd ?? prefix);
-  while (previousEnd > suffixLimit && nextEnd > prefix && previousText[previousEnd - 1] === text[nextEnd - 1]) {
-    previousEnd--; nextEnd--;
+  if (input.tracked.length === 0) return [];
+  let mapRange = input.mapRange;
+  if (!mapRange) {
+    const prefixLimit = Math.min(previousText.length, text.length, Math.max(0, input.editStart ?? previousText.length));
+    let prefix = 0;
+    while (prefix < prefixLimit && previousText[prefix] === text[prefix]) prefix++;
+    let previousEnd = previousText.length, nextEnd = text.length;
+    const suffixLimit = Math.max(prefix, input.editEnd ?? prefix);
+    while (previousEnd > suffixLimit && nextEnd > prefix && previousText[previousEnd - 1] === text[nextEnd - 1]) {
+      previousEnd--; nextEnd--;
+    }
+    const delta = text.length - previousText.length;
+    mapRange = (start, end) => end <= prefix ? start : start >= previousEnd ? start + delta : undefined;
   }
-  const delta = text.length - previousText.length;
-  const tracked = input.tracked.flatMap(mention => {
-    if (mention.start + 1 + mention.label.trim().length <= prefix) return [mention];
-    if (mention.start >= previousEnd) return [{ ...mention, start: mention.start + delta }];
-    return [];
-  });
-  return tracked.filter(mention => validPickedLabel(text, mention));
+  const tracked: BotGroupTrackedMention[] = [];
+  for (const mention of input.tracked) {
+    const start = mapRange(mention.start, mention.start + 1 + mention.label.trim().length);
+    if (start === undefined) continue;
+    const mapped = start === mention.start ? mention : { ...mention, start };
+    if (validPickedLabel(text, mapped)) tracked.push(mapped);
+  }
+  return tracked;
 }
 
 export function findBotGroupMentionQuery(
@@ -477,6 +485,79 @@ export function groupMentionRevealDelta(
   const end = original.bottom - viewport.bottom;
   const nearest = Math.max(Math.min(start, end), Math.min(0, Math.max(start, end)));
   return Math.abs(nearest) <= 0.5 ? 0 : nearest;
+}
+
+const GROUP_MENTION_PREVIEW_MAX_CHARS = 240;
+const MENTION_MARKDOWN_BLOCK_PREFIX_RE = /^(?:#{1,6}\s+|>\s*|[-*+]\s+\[[ xX]\]\s+|[-*+]\s+|\d+[.)]\s+)/;
+const MENTION_MARKDOWN_RULE_RE = /^(?:[-*_]\s*){3,}$/;
+
+function stripMentionMarkdownLinks(input: string): string {
+  if (!input.includes('[')) return input;
+  let out = '';
+  let i = 0;
+  let nextCloseBracket = -1;
+  let noCloseBracket = false;
+  let nextCloseParen = -1;
+  let noCloseParen = false;
+  while (i < input.length) {
+    const isImg = input[i] === '!' && input[i + 1] === '[';
+    if ((isImg || input[i] === '[') && !noCloseBracket && !noCloseParen) {
+      const openBracket = isImg ? i + 1 : i;
+      if (nextCloseBracket <= openBracket) {
+        nextCloseBracket = input.indexOf(']', openBracket + 1);
+        if (nextCloseBracket < 0) noCloseBracket = true;
+      }
+      if (!noCloseBracket && input[nextCloseBracket + 1] === '(') {
+        const parenSearchStart = nextCloseBracket + 2;
+        if (nextCloseParen < parenSearchStart) {
+          nextCloseParen = input.indexOf(')', parenSearchStart);
+          if (nextCloseParen < 0) noCloseParen = true;
+        }
+        if (!noCloseParen) {
+          out += input.slice(openBracket + 1, nextCloseBracket);
+          i = nextCloseParen + 1;
+          continue;
+        }
+      }
+    }
+    out += input[i]!;
+    i += 1;
+  }
+  return out;
+}
+
+function stripMentionMarkdownBlockPrefixes(raw: string): string {
+  let rest = raw.trim();
+  if (!rest || rest.startsWith('```') || MENTION_MARKDOWN_RULE_RE.test(rest)) return '';
+  for (;;) {
+    const match = MENTION_MARKDOWN_BLOCK_PREFIX_RE.exec(rest);
+    if (!match) break;
+    rest = rest.slice(match[0].length);
+  }
+  return rest;
+}
+
+function clipMentionPreview(text: string, max = GROUP_MENTION_PREVIEW_MAX_CHARS): string {
+  const chars = Array.from(text);
+  return chars.length > max ? `${chars.slice(0, max - 1).join('').trimEnd()}…` : text;
+}
+
+export function formatBotGroupMentionPreview(text: string): string {
+  const parts: string[] = [];
+  let collected = 0;
+  for (const raw of text.split(/\r?\n/)) {
+    const line = stripMentionMarkdownLinks(stripMentionMarkdownBlockPrefixes(raw))
+      .replace(/(\*\*|__|~~|`)/g, '')
+      .replace(/(^|[\s(（])[*_]([^*_\s][^*_]*)[*_](?=$|[\s.,;:!?)）])/g, '$1$2')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!line) continue;
+    parts.push(line);
+    collected += line.length + 1;
+    if (collected > GROUP_MENTION_PREVIEW_MAX_CHARS + 32) break;
+  }
+  const compact = parts.join(' ').trim() || text.replace(/\s+/g, ' ').trim();
+  return clipMentionPreview(compact);
 }
 
 const NO_DISMISSED_MENTIONS: ReadonlySet<string> = new Set();

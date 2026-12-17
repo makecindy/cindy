@@ -1,13 +1,16 @@
 import { ScheduledModelSelectionBusyError } from './modelSelectionBusyError.js';
 import type { AgentKind, Effort, EngineKind } from '@cindy/maker-core';
-import { actualSourceIdForModel, connectedProvidersForAgent, effectiveSourceIdForModel, findCatalogModel, isModelSelectableForNewRoute, type ProviderView } from '@cindy/model-providers';
+import { redactDiagnosticText } from '@cindy/maker-shared/diagnostic-events';
+import { BUNDLED_CATALOG, LEGACY_XAI_CUSTOM_PROVIDER_RUNTIME_ID, actualSourceIdForModel, connectedProvidersForAgent, effectiveSourceIdForModel, findCatalogModel, isModelSelectableForNewRoute, type ProviderView } from '@cindy/model-providers';
 import { isDisallowedPluginEngineDeviceId } from './pluginEngineSessionAdmission';
 import { resolveCompatibleSessionRuntimeEffort } from './sessionRuntimeControl';
-import { parseScheduledModelBaseline, type ScheduledModelBaseline } from '../../shared/scheduledModelBaseline';
+import { normalizeScheduledBaselineModelGroupId, parseScheduledModelBaseline, type ScheduledModelBaseline } from '../../shared/scheduledModelBaseline';
 import { parseSessionModelChoice } from '../localDb/sessionModelChoice';
 import { throwIpcError } from '../utils/ipcValidate';
 import { isIpcError } from '../../shared/ipc-errors';
 import { scheduledCompanionModelWarning } from '../../shared/scheduledCompanionModel';
+import { parsePluginEngineProviderId } from '../../shared/pluginEngineProviderId';
+import type { PluginEngineView } from '../../shared/pluginEngines';
 
 export interface ScheduledModelSelection {
   agentKind: EngineKind;
@@ -15,10 +18,131 @@ export interface ScheduledModelSelection {
   model: string;
   providerId: string | null;
   accountId?: string | null;
+  modelGroupId?: string;
   effort: Effort | null;
   fastMode: boolean | 'ultrafast';
   thinking?: boolean;
   permissionMode?: ScheduledModelBaseline['permissionMode'];
+}
+
+const scheduledModelSelectionFailureReasons = {
+  'switch-failed': 'model switch failed',
+  'switch-unsupported': 'the runtime does not support switching to this model',
+  superseded: 'the selection was superseded',
+  'context-window-confirmation': 'the context window change requires confirmation',
+} as const;
+
+type ScheduledModelSelectionFailureReason = keyof typeof scheduledModelSelectionFailureReasons;
+
+const plainSelectionIdentifier = /^[a-z0-9][a-z0-9._-]*$/i;
+const namespacedSelectionModel = /^[a-z0-9][a-z0-9._-]*\/[a-z0-9][a-z0-9._-]*(?::[a-z0-9][a-z0-9._-]*)?$/i;
+const xaiAccountSelectionSource = /^xai~[a-z0-9][a-z0-9_-]*$/i;
+const catalogConfirmedSelections = new WeakSet<Pick<ScheduledModelSelection, 'model' | 'providerId'>>();
+const runtimeConfirmedSources = new WeakSet<Pick<ScheduledModelSelection, 'model' | 'providerId'>>();
+const credentialBoundary = /[._:/@~-]/g;
+const knownSelectionCredential = /(?:^|[^a-z0-9])(?:gh[pousr]_|github_pat_|xox[abposr]-|hf_[a-z0-9]{20,}|npm_[a-z0-9]{36}|glpat-[a-z0-9_-]{20,}|(?:sk|rk)_(?:live|test)_[a-z0-9]{16,}|gsk_[a-z0-9]{52}|xai-[a-z0-9]{80})/;
+
+function hasOpaqueSelectionSegment(value: string): boolean {
+  for (const segment of value.split(credentialBoundary)) {
+    if (segment.length >= 32 || /^[a-f0-9]{24,}$/i.test(segment)) return true;
+    if (segment.length >= 24 && (segment.match(/[0-9]/g)?.length ?? 0) >= 4) return true;
+    if (segment.length >= 20 && isMixedCaseWithDigits(segment)) return true;
+  }
+  return value.split(/[.:/@~]/).some(segment =>
+    segment.length >= 32 && isMixedCaseWithDigits(segment));
+}
+
+function isMixedCaseWithDigits(value: string): boolean {
+  return /[A-Z]/.test(value) && /[a-z]/.test(value) && /[0-9]/.test(value);
+}
+
+function isCompactJwt(value: string): boolean {
+  const encrypted = /^([A-Za-z0-9_-]+)\.[A-Za-z0-9_-]*\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+(?=$|[^A-Za-z0-9_-])/.exec(value);
+  const signed = /^([A-Za-z0-9_-]+)\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]*(?=$|[^A-Za-z0-9_-])/.exec(value);
+  const segments = encrypted ?? signed;
+  if (!segments) return false;
+  try {
+    const header: unknown = JSON.parse(Buffer.from(segments[1]!, 'base64url').toString('utf8'));
+    return typeof header === 'object' && header !== null && 'alg' in header &&
+      typeof header.alg === 'string' && header.alg.length > 0 &&
+      (signed !== null || ('enc' in header && typeof header.enc === 'string' && header.enc.length > 0));
+  } catch {
+    return false;
+  }
+}
+
+function containsDiagnosticCredential(value: string, normalized: string): boolean {
+  return isCompactJwt(value) || redactDiagnosticText(value, 96) !== value ||
+    (normalized !== value && redactDiagnosticText(normalized, 96) !== normalized);
+}
+
+function safeSelectionIdentifier(value: string, confirmed: boolean): boolean {
+  if (value.length > 96 || /abort/i.test(value)) return false;
+  const normalized = value.toLowerCase();
+  if (knownSelectionCredential.test(normalized) || containsDiagnosticCredential(value, normalized)) return false;
+  for (const boundary of value.matchAll(credentialBoundary)) {
+    const start = boundary.index + 1;
+    if (containsDiagnosticCredential(value.slice(start), normalized.slice(start))) return false;
+  }
+  return confirmed || !hasOpaqueSelectionSegment(value);
+}
+
+function displayScheduledModel(model: string, catalogConfirmed: boolean): string {
+  const confirmed = catalogConfirmed || BUNDLED_CATALOG.modelRegistry?.models.some(entry => entry.id === model) === true;
+  if (!safeSelectionIdentifier(model, confirmed)) return '[redacted]';
+  if (plainSelectionIdentifier.test(model)) return model;
+  return namespacedSelectionModel.test(model) && confirmed ? model : '[redacted]';
+}
+
+function displayScheduledSource(providerId: string | null, runtimeConfirmed: boolean): string {
+  if (providerId === null) return 'default';
+  if (!safeSelectionIdentifier(providerId, runtimeConfirmed)) return '[redacted]';
+  if (plainSelectionIdentifier.test(providerId) || providerId === LEGACY_XAI_CUSTOM_PROVIDER_RUNTIME_ID) {
+    return providerId;
+  }
+  const plugin = parsePluginEngineProviderId(providerId);
+  if (!plugin) return '[redacted]';
+  const host = plugin.hostProviderId;
+  return host === undefined || host === LEGACY_XAI_CUSTOM_PROVIDER_RUNTIME_ID ||
+    plainSelectionIdentifier.test(host) || xaiAccountSelectionSource.test(host) ? providerId : '[redacted]';
+}
+
+export function formatScheduledModelSelectionFailure(
+  model: string,
+  providerId: string | null,
+  reason: ScheduledModelSelectionFailureReason,
+  catalogConfirmed = false,
+  runtimeConfirmed = false,
+): string {
+  return `Scheduled model selection could not be applied (model: ${displayScheduledModel(model, catalogConfirmed)}, source: ${displayScheduledSource(providerId, runtimeConfirmed)}; reason: ${scheduledModelSelectionFailureReasons[reason]})`;
+}
+
+export class ScheduledModelSelectionApplyError extends Error {
+  constructor(
+    selection: Pick<ScheduledModelSelection, 'model' | 'providerId'>,
+    reason: ScheduledModelSelectionFailureReason,
+    catalogConfirmed = false,
+  ) {
+    super(formatScheduledModelSelectionFailure(
+      selection.model, selection.providerId, reason,
+      catalogConfirmed || catalogConfirmedSelections.has(selection),
+      runtimeConfirmedSources.has(selection),
+    ));
+  }
+}
+
+export function recordScheduledBoundByokModel(
+  selection: ScheduledModelSelection,
+  engines: readonly PluginEngineView[],
+): ScheduledModelSelection {
+  const provider = parsePluginEngineProviderId(selection.providerId);
+  if (selection.agentKind !== 'acp' || selection.agentDeviceId || !provider?.hostProviderId?.startsWith('byok-')) return selection;
+  const engine = engines.find(candidate => candidate.key === provider.engineKey);
+  if (engine?.boundByokModels?.[provider.hostProviderId]?.includes(selection.model)) {
+    catalogConfirmedSelections.add(selection);
+    runtimeConfirmedSources.add(selection);
+  }
+  return selection;
 }
 
 export type BuiltinScheduledModelSelection = Omit<ScheduledModelSelection, 'agentKind'> & {
@@ -61,15 +185,27 @@ export function createScheduledModelScope(deps: {
     if (owner !== deps.ownerEpoch?.()) throw new Error('Account changed during scheduled model selection');
   };
   const scope = {
-    async begin(sessionId: string): Promise<string | undefined> {
+    async begin(sessionId: string, options?: { modelGroupId?: string | null }): Promise<string | undefined> {
       const owner = deps.ownerEpoch?.();
       let row = await deps.read(sessionId);
       assertOwner(owner);
       if (!row) return undefined;
+      const hasModelGroupOption = options !== undefined && options.modelGroupId !== undefined;
+      const normalizedModelGroupId = hasModelGroupOption
+        ? (options.modelGroupId === null ? undefined : (normalizeScheduledBaselineModelGroupId(options.modelGroupId) ?? undefined))
+        : undefined;
       const reuseBaseline = async (existing: ScheduledModelBaseline, captured: NonNullable<typeof row>) => {
-        if (existing.agentDeviceId === undefined) {
-          const written = await deps.write(sessionId,
-            { ...existing, agentDeviceId: captured.profile.agentDeviceId ?? null }, captured.profileRevision, captured.baseline);
+        const needsDeviceUpgrade = existing.agentDeviceId === undefined;
+        const needsModelGroupUpdate = hasModelGroupOption && existing.modelGroupId !== normalizedModelGroupId;
+        if (needsDeviceUpgrade || needsModelGroupUpdate) {
+          const { modelGroupId: _existingGroupId, ...rest } = existing;
+          const nextGroupId = hasModelGroupOption ? normalizedModelGroupId : existing.modelGroupId;
+          const nextBaseline: ScheduledModelBaseline = {
+            ...rest,
+            agentDeviceId: existing.agentDeviceId === undefined ? (captured.profile.agentDeviceId ?? null) : existing.agentDeviceId,
+            ...(nextGroupId ? { modelGroupId: nextGroupId } : {}),
+          };
+          const written = await deps.write(sessionId, nextBaseline, captured.profileRevision, captured.baseline);
           assertOwner(owner);
           if (written === false) {
             throw new ScheduledModelSelectionBusyError('Companion profile changed during baseline upgrade');
@@ -96,8 +232,13 @@ export function createScheduledModelScope(deps: {
       }
       if (prepared) return reuseBaseline(prepared, row);
       const scopeId = deps.createId();
-      const written = await deps.write(sessionId, { ...row.profile, agentDeviceId: row.profile.agentDeviceId ?? null,
-        effort: row.profile.effort || null, scopeId }, profileRevision, row.baseline);
+      const written = await deps.write(sessionId, {
+        ...row.profile,
+        agentDeviceId: row.profile.agentDeviceId ?? null,
+        effort: row.profile.effort || null,
+        ...(normalizedModelGroupId ? { modelGroupId: normalizedModelGroupId } : {}),
+        scopeId,
+      }, profileRevision, row.baseline);
       assertOwner(owner);
       if (written === false) throw new ScheduledModelSelectionBusyError('Scheduled model selection changed before scope creation');
       return scopeId;
@@ -275,12 +416,15 @@ export function resolveScheduledModelSelection(
     !isModelSelectableForNewRoute(model, { userProvider: provider.source === 'user' })) {
     throwIpcError('MODEL_SELECTION_UNAVAILABLE', `Scheduled model "${builtinSelection.model}" is unavailable from provider "${providerId ?? 'default'}"`);
   }
-  return {
+  const resolved: BuiltinScheduledModelSelection = {
     ...builtinSelection,
     providerId,
     effort: resolveCompatibleSessionRuntimeEffort(model, builtinSelection.effort),
     fastMode: model.supportsFastMode === true && (builtinSelection.fastMode !== 'ultrafast' || (builtinSelection.agentKind === 'codex' && model.supportsUltrafastMode === true)) ? builtinSelection.fastMode : false,
   };
+  if (model.id === resolved.model) catalogConfirmedSelections.add(resolved);
+  runtimeConfirmedSources.add(resolved);
+  return resolved;
 }
 
 export async function resolveScheduledModelSelectionWithRefresh(
@@ -372,6 +516,8 @@ export async function applyScheduledModelSelection(
   const resolved: ScheduledModelSelection = rawResolved.agentDeviceId
     ? { ...rawResolved, accountId: undefined }
     : rawResolved;
+  if (resolved !== rawResolved && catalogConfirmedSelections.has(rawResolved)) catalogConfirmedSelections.add(resolved);
+  if (resolved !== rawResolved && runtimeConfirmedSources.has(rawResolved)) runtimeConfirmedSources.add(resolved);
   const changesDevice = (target.agentDeviceId ?? null) !== (resolved.agentDeviceId ?? null);
   const changesPluginEngine = target.agentKind === 'acp' && resolved.agentKind === 'acp'
     && (target.providerId ?? null) !== (resolved.providerId ?? null);
@@ -398,4 +544,25 @@ export async function applyScheduledModelSelection(
     await deps.applyModel(resolved);
   }
   return resolved;
+}
+
+export function reconcileResolvedSelectionRoute(
+  resolvedSelection: ScheduledModelSelection,
+  row: { agentKind?: string | null; model?: string | null; providerId?: string | null; agentDeviceId?: string | null },
+  toEngineKind: (dbKind: string | null | undefined) => EngineKind,
+): ScheduledModelSelection {
+  if (row.model !== resolvedSelection.model || toEngineKind(row.agentKind) !== resolvedSelection.agentKind) {
+    return resolvedSelection;
+  }
+  const nextDeviceId = row.agentDeviceId ?? null;
+  const deviceChanged = nextDeviceId !== (resolvedSelection.agentDeviceId ?? null);
+  const nextProviderId = deviceChanged ? (row.providerId ?? null) : (row.providerId ?? resolvedSelection.providerId);
+  if (!deviceChanged && nextProviderId === resolvedSelection.providerId) {
+    return resolvedSelection;
+  }
+  return {
+    ...resolvedSelection,
+    providerId: nextProviderId,
+    agentDeviceId: nextDeviceId,
+  };
 }

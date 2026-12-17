@@ -10,16 +10,17 @@ afterEach(() => {
   cleanup.clear();
 });
 
-function fixture() {
+function fixture(interactive?: boolean) {
   const container = document.body.appendChild(document.createElement('div'));
   const callbacks = {
     onLoad: vi.fn(),
+    onPetNotice: vi.fn(),
     onNotification: vi.fn(),
     onProxyReady: vi.fn(),
     onProxyRpc: vi.fn(),
   };
   const shell = createMcpAppIframeShell(window, {
-    viewId: 'app', title: 'App', scheme: 'dark', backdrop: 'transparent', ...callbacks,
+    viewId: 'app', title: 'App', scheme: 'dark', backdrop: 'transparent', interactive, ...callbacks,
   });
   cleanup.add(() => { shell.dispose(); container.remove(); });
   shell.mount(container);
@@ -112,4 +113,34 @@ it('sends controls in order to the exact wrapper origin and keeps replies alive 
   receive(reply);
   expect(frame.isConnected).toBe(false);
   expect(onProxyRpc).toHaveBeenCalledExactlyOnceWith(reply);
+});
+
+it('keeps the pet shell inert and accepts only typed pet messages from its own origin', () => {
+  const { frame, source, shell, receive, onPetNotice, onProxyRpc } = fixture(false);
+  const post = vi.spyOn(source, 'postMessage');
+  shell.reveal();
+  expect(frame.tabIndex).toBe(-1);
+  expect(frame.inert).toBe(true);
+  expect(frame.style.pointerEvents).toBe('none');
+  expect(frame.style.opacity).toBe('1');
+  expect(frame.style.backgroundColor).toBe('transparent');
+
+  const command = { type: 'cindy:composer-pet', version: 1, event: { kind: 'tap' } } as const;
+  shell.send(command);
+  expect(post).toHaveBeenCalledExactlyOnceWith(command, sandboxOrigin);
+
+  const position = { type: 'cindy:pet-position', left: 20, lift: 15, settled: true };
+  const visibility = { type: 'cindy:pet-visibility', visible: false };
+  for (const message of [position, visibility]) {
+    receive(message, 'null');
+    receive(message, sandboxOrigin, window);
+  }
+  receive({ ...position, left: Infinity });
+  receive({ ...position, lift: '15' });
+  receive({ ...visibility, visible: 'false' });
+  expect(onPetNotice).not.toHaveBeenCalled();
+  receive(position);
+  receive(visibility);
+  expect(onPetNotice.mock.calls).toEqual([[position], [visibility]]);
+  expect(onProxyRpc).not.toHaveBeenCalled();
 });

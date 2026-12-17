@@ -516,6 +516,25 @@ describe('right-sidebar-window IPC', () => {
     ).rejects.toThrow(/request.userInitiated/);
   });
 
+  it('forwards the relay marker to the detached renderer under the current account only', async () => {
+    const controller = makeController();
+    const { handler, mainWebContents } = registerController(controller);
+    const ownerStamp = getActiveDataOwnerPushStamp();
+    const command = {
+      type: 'open-web-browser', sessionId: 's1', url: 'http://127.0.0.1:5555/relay/',
+      pluginPreview: { instanceId: 'preview', ownerStamp, remoteCard: 'relay' },
+    };
+    const send = (pluginPreview: typeof command.pluginPreview) =>
+      handler({ sender: mainWebContents }, { command: { ...command, pluginPreview }, allowOpen: true });
+
+    await expect(send(command.pluginPreview)).resolves.toBe('routed');
+    await expect(send({ ...command.pluginPreview, remoteCard: 'unknown' })).rejects.toThrow(/Invalid plugin preview context/);
+    await expect(send({ ...command.pluginPreview, ownerStamp: {
+      ...ownerStamp, ownerGeneration: ownerStamp.ownerGeneration + 1,
+    } })).resolves.toBe('stale-context');
+    expect(controller.routeCommand).toHaveBeenCalledExactlyOnceWith({ command, allowOpen: true, userInitiated: false });
+  });
+
   it('requires a provider-scoped Subagent focus and forwards the pair together', async () => {
     const controller = makeController();
     const { handler, mainWebContents } = registerController(controller);

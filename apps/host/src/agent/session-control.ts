@@ -122,7 +122,11 @@ export function createHostSessionControl(ports: {
     ),
     getSessionRuntimeDetails: async id => {
       const builtin = await ports.runtime.readSessionRuntimeProfiles(id);
-      const profiles = builtin ?? await readAcpSessionRuntimeProfiles(id, taskId => getLive(taskId) ?? undefined);
+      const profiles = builtin ?? await readAcpSessionRuntimeProfiles(
+        id,
+        taskId => getLive(taskId) ?? undefined,
+        ports.runtime.pendingSwitches.get(id),
+      );
       if (!profiles) throwIpcError('NOT_FOUND', 'Session does not exist');
       const [state, meta, hasExplicitModel] = await Promise.all([
         activity(id), ports.getMaker()?.getSessionMeta(id), hasExplicitSessionTaskModel(id),

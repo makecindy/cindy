@@ -1,6 +1,8 @@
 import { ctx as page, mountPage, subscription } from '../../ui-page/harness';
 import { OpenAiAccountGroupSection, useOpenAiAccountGroup } from '../../../src/renderer/components/settings/OpenAiAccountGroupSection';
 import { ModelGroupsOverview, useModelGroupsOverviewData } from '../../../src/renderer/components/settings/ModelGroupsOverview';
+import { localProviderTaskIndex, providerTaskKey } from '../../../src/renderer/components/settings/providerTaskRows';
+import { SourceRouteDetail, useSourceOptions } from '../../../src/renderer/components/settings/ModelGroupsAutoRoutes';
 import { ModelGroupsSection } from '../../../src/renderer/components/settings/ModelGroupsSection';
 import { ConfirmDialogProvider } from '../../../src/renderer/components/ui/confirm-dialog-provider';
 import { ProviderOpenerContext } from '../../../src/renderer/components/settings/ProviderLink';
@@ -12,6 +14,7 @@ import { MixedBalanceHeader, mixedBalanceSections, mixedBalanceSegments } from '
 import { TaskMixedBalanceScope } from '../../../src/renderer/features/model-groups/TaskMixedBalance';
 import { withSourceRouteProviders } from '../../../src/renderer/features/model-groups/sourceRouteProviders';
 import { useTranslation } from 'react-i18next';
+import { MemoryRouter } from 'react-router-dom';
 import type { ProviderView } from '@cindy/model-providers';
 import type { ModelGroupDecision } from '../../../src/shared/modelGroupDecisions';
 import type { ModelGroupCandidate, ModelGroupsConfig, ModelGroupSelection } from '../../../src/shared/modelGroups';
@@ -123,6 +126,21 @@ REMOTE_POOLS['credits-pool\u0000openai'] = {
 };
 const remoteCreditsSources = [{ providerId: 'byok-1' }, ...REMOTE_CREDITS_DEVICES.map(({ deviceId }) =>
   ({ providerId: 'openai', agentDeviceId: deviceId }))];
+const recoveredTaskAt = Date.parse('2026-12-15T08:00:00Z');
+const recoveredTask = {
+  id: 'recovered-task', title: '核对接口超时', providerId: 'byok-1', agentKind: 'codex', model: 'gpt-6-sol',
+  status: 'active', workspaceKind: 'dialogue', updatedAt: new Date(recoveredTaskAt).toISOString(),
+  activeTurnStartedAt: recoveredTaskAt - 1_000, lastTurnEndedAt: recoveredTaskAt,
+  modelGroupBinding: {
+    selection: { type: 'route', id: 'src:gpt-6-sol' }, routeName: 'OpenAI',
+    parentId: 'auto:openai', parentName: 'OpenAI', isSourceRoute: true, autoSwitch: true,
+  },
+};
+const readFailedTask = {
+  ...recoveredTask,
+  activeTurnStartedAt: recoveredTaskAt - 3_000,
+  lastTurnEndedAt: recoveredTaskAt - 2_000,
+};
 const remoteCreditsConfig: ModelGroupsConfig = {
   sourceRoutes: [{ id: 'auto:openai', name: 'OpenAI', strategy: 'expiring', auto: true, sources: remoteCreditsSources }],
   routes: [{
@@ -279,6 +297,14 @@ function StandaloneConnectionDetail() {
   return <OpenAiAccountGroupSection providerId="demo-key" group={group} />;
 }
 
+function RecoveredTaskRoute() {
+  const { options, localProvidersLoaded } = useSourceOptions();
+  return <SourceRouteDetail route={remoteCreditsConfig.sourceRoutes![0]!} config={remoteCreditsConfig}
+    options={options} localProvidersLoaded={localProvidersLoaded}
+    taskRouteIndex={localProviderTaskIndex([local[1]!], providerTaskKey(null, local[1]!.id), null)}
+    save={async () => true} onBack={() => undefined} />;
+}
+
 function OverviewPage() {
   const data = useModelGroupsOverviewData(config);
   return (
@@ -292,6 +318,7 @@ function OverviewPage() {
 
 void mountPage({
   host: (ctx) => (ctx.data.remoteCredits ? (saved = remoteCreditsConfig) : ctx.data.commandQuota ? (saved = commandRoute) : ctx.data.sourceStatus ? (saved = ctx.data.exhausted ? exhaustedConfig : billingConfig) : ctx.data.quotaHistory ? (saved = quotaRoute) : ctx.data.mergedSource ? (saved = ctx.data.busy ? busyConfig : mergedConfig) : null, {
+    ...(ctx.data.recoveredTask ? { localDb: { sessions: { list: async () => [ctx.data.readFailedTask ? readFailedTask : recoveredTask] } } } : {}),
     maker: {
       getModelContextLimit: async () => ({ limit: 400000, isCustomized: false }),
       onProvidersChanged: subscription('providersChanged'),
@@ -358,7 +385,12 @@ void mountPage({
     modelGroups: {
     get: async () => saved,
     set: async (next: ModelGroupsConfig) => {
-      saved = ctx.data.mergedSource ? { ...next, sourceRoutes: config.sourceRoutes, routes: [...next.routes.filter((item) => !item.parent), ...expanded] } : next;
+      if (ctx.data.remoteCredits) {
+        const route = remoteCreditsConfig.sourceRoutes![0]!;
+        saved = { ...next, sourceRoutes: [{ ...route, sources: next.autoSources?.[route.id] ?? route.sources }] };
+      } else {
+        saved = ctx.data.mergedSource ? { ...next, sourceRoutes: config.sourceRoutes, routes: [...next.routes.filter((item) => !item.parent), ...expanded] } : next;
+      }
       return saved;
     },
     decisions: async () => (ctx.data.empty === true ? [] : decisions),
@@ -389,6 +421,12 @@ void mountPage({
   render: (ctx) => {
     if (ctx.data.remoteCredits) {
       overviewFixture.local = catalog([local[1]!]);
+      if (ctx.data.recoveredTask) Object.assign(window, {
+        recoveredTaskSchedules: new Map([[recoveredTask.id, {
+          hasUnreadFailedRun: !ctx.data.readFailedTask, hasUnreadRun: !ctx.data.readFailedTask,
+          latestFailedRun: { runId: 'previous-failure', firedAt: recoveredTaskAt - 3_000, finishedAt: recoveredTaskAt - 2_000 },
+        }]]),
+      });
       overviewFixture.engines = [];
       overviewFixture.editDevices = REMOTE_CREDITS_DEVICES;
       Object.assign(overviewFixture.selectable, { devices: REMOTE_CREDITS_DEVICES.map(device => ({ ...device, online: true })) });
@@ -398,6 +436,9 @@ void mountPage({
           subscriptionAccountKeys: deviceId === 'credits-single' ? ['single'] : ['one', 'two'],
         })]);
       }
+      if (ctx.data.recoveredTask) return <MemoryRouter><ConfirmDialogProvider>
+        <main className="mx-auto w-full max-w-[920px] p-6"><RecoveredTaskRoute /></main>
+      </ConfirmDialogProvider></MemoryRouter>;
       return <ConfirmDialogProvider>
         <main className="mx-auto w-full max-w-[920px] p-6"><ModelGroupsSection /></main>
       </ConfirmDialogProvider>;

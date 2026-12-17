@@ -36,6 +36,11 @@ export const OWNERSHIP_RULES = [
   ...invokeOwnership,
   ...deviceInvokeRules,
   {
+    owner: 'B', reason: '桌面窗口创建成员前按当前账号请求名称建议，不读取任务正文或写入会话',
+    kind: 'invoke', onlyModule: 'maker-ipc/orcaWorkerLabelIpc.desktop.ts',
+    channel: /^orca:suggest-worker-labels$/,
+  },
+  {
     owner: 'W', reason: '可信窗口回执会话模型偏好的准备与保存结果', kind: 'event',
     onlyModule: 'host-platform/session-model-preference.desktop.ts', channel: /^maker:sync-session-model-pref$/,
   },
@@ -129,7 +134,7 @@ export const OWNERSHIP_RULES = [
   {
     owner: 'B',
     reason: '窗口快捷键的本机注册、设置与通知',
-    channel: /^app-shortcuts:(set-override|clear-override|reset-all)$/,
+    channel: /^app-shortcuts:(set-override|clear-override|reset-all|configure-wayland-global)$/,
   },
   {
     owner: 'B',
@@ -160,8 +165,8 @@ export const OWNERSHIP_RULES = [
   {
     owner: 'B',
     reason: '本机屏幕截取、录制、远程桌面与本机隐私权限',
-    channel: /^(region-screenshot|recording-preview|recording-audio|remote-desktop|away-guard|local-network:)/,
-    module: /^(region-screenshot|remote-desktop|remote-desktop-viewer|local-network)\b/,
+    channel: /^(region-screenshot|recording-preview|recording-audio|remote-desktop|ai-virtual-display:|away-guard|local-network:)/,
+    module: /^(region-screenshot|remote-desktop|remote-desktop-viewer|ai-virtual-display|local-network)\b/,
   },
   {
     owner: 'B',
@@ -271,6 +276,10 @@ export const OWNERSHIP_RULES = [
   {
     owner: 'C', sub: 'two-phase-connected', channel: /^auth:initialize$/,
     reason: 'Desktop 完成窗口启动并调用 Host 的 /api/auth/refresh，账号权威在 Host；两半已接通，不再执行一次 initialize',
+  },
+  {
+    owner: 'C', sub: 'two-phase-connected', channel: /^auth:(enter|exit)-local$/,
+    reason: 'Desktop 原窗换一次性票据后调用 Host 专用回环 /api/auth/{enter,exit}-local，本地模式切换由 Host 执行；两半已接通',
   },
   { owner: 'A', reason: '账号与凭据', channel: /^(auth:|safe-storage|builtin-api-key|plugin-oauth|maker:(api-key|claude-oauth|xai-oauth|auth:|subscription))/ },
   { owner: 'A', reason: '供应商与模型', channel: /^(maker:(provider|model|usage|local-model|llamacpp|sync-provider|auxiliary-model|subagent-model|claude-session-route)|provider-group|provider-share|model-favorites|model-access)/ },
@@ -1622,9 +1631,6 @@ function contractKey({ kind = 'invoke', channel, sync }) {
 }
 
 export function classify(registration, contract) {
-  if (contractKey(registration) === 'invoke:plugin-market:cached-server-icon' && contract.has(contractKey(registration))) {
-    return { category: 'A', domain: '插件、技能与 MCP', reason: '缩略图已代理，等待同一 profile 的写权交接', basis: 'dependency' };
-  }
   if (contract.has(contractKey(registration))) return { category: 'contract' };
   if (!registration.proxyInput && registration.enclosing === 'installHostClientMode') return { category: 'client' };
   if (registration.perWebContents) return { category: 'B', reason: '单个窗口内的插件页面 IPC（webContents.ipc）', basis: 'rule' };

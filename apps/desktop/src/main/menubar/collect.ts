@@ -32,6 +32,7 @@ import { providerUsageReaderSource, routingPlanReaders } from '../../shared/prov
 import { isSubscriptionProvider, isUnusedDefaultAccount, type SubscriptionAccountUsage, type SubscriptionPoolView } from '../../shared/subscriptionAccounts.js';
 import { isGeneratedSubscriptionProviderName, pluginEngineContainerName } from '../../shared/subscriptionProviderName.js';
 import { pluginQuotaWindowKind, type PluginQuotaModelRef } from '@cindy/maker-shared/plugin-engine-quota';
+import { hasResolvedPluginWindowModels } from '@cindy/maker-shared/mixed-balance';
 import { usageEngineKey } from '../../shared/usagePluginEngine.js';
 import { formatModelShort, usageModelIdentity } from '../../shared/usageModelLabel.js';
 import type { CodexAccountUsagePayload, RateLimitSnapshot, RateLimitWindow } from '../usageBroadcaster.js';
@@ -1449,7 +1450,9 @@ export function pluginEngineUsageWindows(
   usage: GhostHarnessUsage | null | undefined,
   nowMs: number,
 ): MenubarWindowInput[] {
+  const hasResolvedModelScopes = hasResolvedPluginWindowModels(usage?.windows);
   return (usage?.windows ?? [])
+    .filter((row) => !hasResolvedModelScopes || row.models?.length !== 0)
     .filter((row) => row.resetsAt === undefined || row.resetsAt > nowMs)
     .map((row) => {
       const classified = pluginQuotaWindowKind(row);
