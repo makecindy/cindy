@@ -310,6 +310,49 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
     await timed(() => background);
   });
 
+  it.each(['subscribe', 'revoke'])('protects a topic read during cold history initialization (%s)', async scenario => {
+    const groupId = rooms[0];
+    const otherRoot = { ...message, id: '50000000-0000-4000-8000-000000000002', seq: '2' };
+    const reply = { ...message, id: '50000000-0000-4000-8000-000000000003', seq: '3', threadRootId: message.id };
+    const initialRead = Promise.withResolvers<ChatHistoryState | undefined>();
+    const store: ChatHistoryStore = { read: vi.fn(() => initialRead.promise), write: vi.fn(async () => undefined) };
+    service.dispose();
+    service = withChatServer(local as unknown as BotGroupChatService, { onChanged, chatHistoryStore: () => store } as unknown as BotGroupChatServiceDeps);
+    let removed = false;
+    fixture.handle.mockImplementation((route: string) => {
+      if (route.endsWith('/snapshot')) return { body: { room: room(groupId), members: removed ? [{ id: selfId, state: 'left' }] : [],
+        messages: [], reads: [], cursor: '57' } };
+      if (route.endsWith(`/messages/${message.id}`)) return { body: message };
+      if (route.includes(`threadRootId=${message.id}`)) return { body: [reply] };
+      return response(route);
+    });
+    await warm();
+    await connected();
+    const background = service.getGroup(groupId, { beforeSequence: 5 });
+    await vi.advanceTimersByTimeAsync(350);
+    expect(store.read).toHaveBeenCalledWith(groupId);
+    const subscription = { type: 'subscribe', scope: `conversation:${groupId}`, after: '57' };
+    expect(sent()).not.toContainEqual(subscription);
+    fixture.timing = route => ({ serve: 100, deliver: scenario === 'revoke' && route.includes(`sourceIds=${message.id}`) ? 3000 : 100 });
+    const first = service.chatServer!.thread({ groupId, rootId: message.id });
+    await vi.advanceTimersByTimeAsync(850);
+    expect(fixture.routes.some(route => route.includes(`sourceIds=${message.id}`))).toBe(true);
+    if (scenario === 'subscribe') {
+      expect((await timed(() => first)).value).toMatchObject({ ok: true, replies: [{ id: reply.id }] });
+      expect(sent()).toContainEqual(subscription);
+      initialRead.resolve(undefined);
+      await timed(() => background);
+    } else {
+      removed = true;
+      const denied = await timed(() => service.chatServer!.thread({ groupId, rootId: otherRoot.id }));
+      expect(denied.value).toMatchObject({ ok: false, errorCode: 'NOT_MEMBER' });
+      initialRead.reject(new Error('REQUEST_TIMEOUT'));
+      await timed(() => background);
+      expect(store.write).toHaveBeenCalledWith(groupId, null);
+      expect((await timed(() => first)).value).toEqual({ ok: false, errorCode: 'NOT_MEMBER' });
+    }
+  });
+
   it('reopens topics without downloading members, roots or covered pages and updates old replies', async () => {
     const disk = new Map<string, ChatHistoryState>();
     const store: ChatHistoryStore = { read: async room => structuredClone(disk.get(room)), write: async (room, state) => {
