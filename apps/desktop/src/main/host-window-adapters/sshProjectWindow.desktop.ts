@@ -7,11 +7,22 @@ import { createSshProjectWindowCore } from './sshProjectWindowCore.js';
 export { isSshProjectDirectory } from './sshProjectWindowCore.js';
 
 export function createSshProjectWindow(
-  ports: Omit<Parameters<typeof createSshProjectWindowCore<IpcMainInvokeEvent>>[0], 'trusted' | 'confirm'>,
+  ports: Omit<Parameters<typeof createSshProjectWindowCore<IpcMainInvokeEvent>>[0], 'trusted' | 'onBlur' | 'confirm'>,
 ) {
   return createSshProjectWindowCore<IpcMainInvokeEvent>({
     ...ports,
-    trusted: isTrustedAppRendererEvent,
+    trusted: event => isTrustedAppRendererEvent(event) && event.sender.isFocused() &&
+      BrowserWindow.fromWebContents(event.sender)?.isFocused() === true,
+    onBlur({ sender }, expire) {
+      const window = BrowserWindow.fromWebContents(sender);
+      if (!window) throw new Error('Original SSH project window unavailable');
+      sender.on('blur', expire);
+      window.on('blur', expire);
+      return () => {
+        sender.off('blur', expire);
+        window.off('blur', expire);
+      };
+    },
     confirm(event, { user, hostname, port, root }, signal) {
       const parent = BrowserWindow.fromWebContents(event.sender);
       if (!parent || parent.webContents !== event.sender) return Promise.resolve(false);

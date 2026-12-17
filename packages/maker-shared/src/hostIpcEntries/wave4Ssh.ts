@@ -1,3 +1,4 @@
+import { SSH_PROJECT_DIRECTORY_IPC } from './sshProjectDirectory.js';
 import type { HostIpcEntry } from '../hostIpcRegistry.js';
 
 const native = { contractVersion: 1, audience: ['local'], sender: 'trusted-app-renderer',
@@ -10,6 +11,8 @@ const nullable = { ...text, nullable: true } as const;
 const id = { ...text, maxLength: 512, nonBlank: true } as const;
 const pubkeyPath = { ...text, maxLength: 4096, nonBlank: true } as const;
 const bool = { type: 'boolean' } as const;
+
+const [statPath, listDirectory, makeDirectory] = SSH_PROJECT_DIRECTORY_IPC;
 
 export const WAVE4_SSH_IPC: readonly HostIpcEntry[] = [
   { ...native, access: 'read', channel: 'git-context:get-for-ssh-draft',
@@ -43,9 +46,12 @@ export const WAVE4_SSH_IPC: readonly HostIpcEntry[] = [
       } } },
       agentAvailable: bool,
     } } },
+  listDirectory,
+  makeDirectory,
   { ...read, channel: 'maker:remote-ssh:read-pubkey',
     params: [{ type: 'object', properties: { pubkeyPath } }],
     result: { type: 'object', properties: { content: text } } },
+  statPath,
   { ...write, channel: 'worktree:generate-name',
     params: [{ type: 'object', properties: { taskText: text } }],
     result: { type: 'object', properties: { name: { ...text, nullable: true } } } },

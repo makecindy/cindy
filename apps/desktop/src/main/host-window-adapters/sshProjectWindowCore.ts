@@ -33,12 +33,14 @@ function deny(): never {
 
 export function createSshProjectWindowCore<E extends Event>(ports: {
   trusted(event: E): boolean;
+  onBlur(event: E, expire: () => void): () => void;
   owner(): HostIpcOwnerStamp | null;
   connection(): ModelPageConnection | undefined;
   confirm(event: E, target: Target, signal: AbortSignal): Promise<boolean>;
   invoke(entry: HostIpcEntry, args: readonly unknown[], caller: Caller): Promise<unknown>;
 }) {
   const access = new WeakMap<AbortSignal, Access>();
+  const focus = new WeakMap<AbortSignal, AbortController>();
   const pending = new WeakSet<AbortSignal>();
   return async (event: E, entry: HostIpcEntry, args: readonly unknown[], caller: Caller) => {
     const { channel } = entry;
@@ -46,14 +48,30 @@ export function createSshProjectWindowCore<E extends Event>(ports: {
     const input = requireObject(args[0]);
     const id = requireString(input.id, 'id');
     const path = requireString(input.path, 'path');
-    if (Object.keys(input).length !== 2 || !path.startsWith('/') || path.endsWith('/') ||
+    const selecting = channel === stat && input.intent === 'select-project';
+    if (Object.keys(input).length !== (selecting ? 3 : 2) || !path.startsWith('/') || path.endsWith('/') ||
         posix.normalize(path) !== path || pending.has(caller.signal)) deny();
     const stream = ports.connection();
     const stamp = ports.owner();
     const { sender, senderFrame: frame } = event;
     if (!stream || !stamp?.dataOwnerId || !frame || sender.mainFrame !== frame) deny();
     const owner = { ...stamp };
-    const signal = AbortSignal.any([caller.signal, stream.signal]);
+    const previous = access.get(caller.signal);
+    if (selecting) focus.get(caller.signal)?.abort();
+    const active = selecting ? new AbortController() : focus.get(caller.signal);
+    if (!active || active.signal.aborted) deny();
+    const signal = AbortSignal.any([caller.signal, stream.signal, active.signal]);
+    if (signal.aborted) deny();
+    if (selecting) {
+      const stop = ports.onBlur(event, () => active.abort());
+      focus.set(caller.signal, active);
+      signal.addEventListener('abort', () => {
+        stop();
+        if (focus.get(caller.signal) !== active) return;
+        focus.delete(caller.signal);
+        access.delete(caller.signal);
+      }, { once: true });
+    }
     const registration = { connection: Symbol(), document: caller.id, owner, signal };
     const current = () => !signal.aborted && !sender.isDestroyed() && !frame.detached &&
       sender.mainFrame === frame && ports.trusted(event) && stream === ports.connection() &&
@@ -61,17 +79,24 @@ export function createSshProjectWindowCore<E extends Event>(ports: {
     const check = () => { if (!current()) deny(); };
     const call = async (phase: string, ticket?: string) => {
       check();
-      const reply = await ports.invoke(entry, [{ id, path }, ticket ? { phase, ticket } : { phase }], caller);
+      const reply = await ports.invoke(entry, [{ id, path }, ticket ? { phase, ticket } : { phase }],
+        phase === 'offer' ? caller : { id: caller.id, signal });
       check();
       return requireObject(reply);
     };
     const readResult = (result: Record<string, unknown>) => {
       if (result.resolvedPath !== path || 'selection' in result || 'ticket' in result) deny();
-      return result;
+      if (channel === stat) return { resolvedPath: path, kind: result.kind };
+      if (channel === mkdir) return { resolvedPath: path };
+      if (!Array.isArray(result.entries)) deny();
+      const entries = result.entries.map(row => {
+        const { name, kind } = requireObject(row);
+        return { name, kind };
+      });
+      return { resolvedPath: path, entries };
     };
     check();
-    const previous = access.get(caller.signal);
-    if (previous && previous.id === id && (path === previous.root || path.startsWith(previous.root + '/'))) {
+    if (!selecting && previous && previous.id === id && (path === previous.root || path.startsWith(previous.root + '/'))) {
       if (previous.sender !== sender || previous.frame !== frame || previous.stream !== stream ||
           previous.document !== caller.id || !matchesHostIpcOwnerStamp(previous.owner, owner)) deny();
       try {
@@ -83,7 +108,7 @@ export function createSshProjectWindowCore<E extends Event>(ports: {
         throw error;
       }
     }
-    if (channel !== stat) deny();
+    if (!selecting) deny();
     pending.add(caller.signal);
     access.delete(caller.signal);
     try {
@@ -122,6 +147,7 @@ export function createSshProjectWindowCore<E extends Event>(ports: {
       }
     } finally {
       pending.delete(caller.signal);
+      if (!access.has(caller.signal)) active.abort();
     }
   };
 }

@@ -5166,6 +5166,7 @@ interface ElectronAPI {
     statRemotePath: (
       id: string,
       path: string,
+      intent?: 'select-project',
     ) => Promise<{ kind: 'dir' | 'file' | 'missing'; resolvedPath: string }>;
     mkdirPRemote: (id: string, path: string) => Promise<{ resolvedPath: string }>;
     setAutoConnect: (

@@ -1,5 +1,6 @@
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+import { SSH_DIRECTORY_LEASE_CHANNELS, type SshDirectoryLeaseChannel } from '../agent/wave4/sshDirectoryLeaseCore.js';
 import { sshReads, type SshReadChannel } from '../agent/wave4/sshReadCore.js';
 import type { HostIpcBinding } from '../ipc-bindings/index.js';
 import type { HostFamilyAssembly } from './context.js';
@@ -7,19 +8,32 @@ import type { Wave4SshServices, wireWave4Ssh } from './wiring/wave4-ssh.js';
 
 declare module './family-ports.js' {
   interface HostFamilySources {
+    readonly wave4SshDirectories: ReturnType<typeof wireWave4Ssh>['wave4SshDirectories'];
     readonly wave4SshRead: ReturnType<typeof wireWave4Ssh>['wave4SshRead'];
     readonly wave4SshOwner: Wave4SshServices['captureWave4'];
   }
 }
 
+const [stat, list, mkdir] = SSH_DIRECTORY_LEASE_CHANNELS;
 const draftGit = 'git-context:get-for-ssh-draft';
 const dismiss = 'maker:remote-ssh:cc-mgr-dismiss-pending-upgrade';
 const generate = 'worktree:generate-name';
 
 export const wave4SshAssembly = {
   family: 'wave4-ssh',
-  ports: { wave4SshOwner: 'lazy', wave4SshRead: 'lazy' },
+  ports: { wave4SshDirectories: 'lazy', wave4SshOwner: 'lazy', wave4SshRead: 'lazy' },
   resultFields: {
+    [stat]: {
+      'result|0': { selection: 'required' },
+      'result|0.selection': { id: 'required', root: 'required', user: 'required', hostname: 'required', port: 'required', ticket: 'required' },
+      'result|1': { cancelled: 'required' },
+      'result|2': { resolvedPath: 'required', kind: 'required' },
+    },
+    [list]: {
+      result: { resolvedPath: 'required', entries: 'required' },
+      'result.entries[]': { name: 'required', kind: 'required' },
+    },
+    [mkdir]: { result: { resolvedPath: 'required' } },
     [sshReads.list]: {
       result: { keys: 'required', agentAvailable: 'required' },
       'result.keys[]': {
@@ -57,7 +71,13 @@ export const wave4SshAssembly = {
       if (!owner) throwIpcError('PRECONDITION_FAILED', 'Local document unavailable');
       return ctx.wave4SshRead(name, req, owner.scope, input);
     };
+    const directory = (name: SshDirectoryLeaseChannel): HostIpcBinding => (args, req) => {
+      const dispatch = ctx.wave4SshDirectories?.[name];
+      if (!dispatch) throwIpcError('PRECONDITION_FAILED', 'Original SSH window unavailable');
+      return dispatch(args, req);
+    };
     return {
+      [stat]: directory(stat), [list]: directory(list), [mkdir]: directory(mkdir),
       [draftGit]: bind(draftGit), [dismiss]: bind(dismiss), [generate]: bind(generate),
       [sshReads.list]: read(sshReads.list),
       [sshReads.read]: read(sshReads.read),
