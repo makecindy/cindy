@@ -1233,6 +1233,13 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
           : (nativeSessionId
             ? readSessionBoundSubscriptionAccount(sessionId, providerId, nativeSessionId)
             : readSessionBoundSubscriptionAccount(sessionId, providerId)),
+        providerAccountSlot: (providerId) => {
+          const pluginKey = pluginEngineKeyFromProviderId(providerId);
+          if (pluginKey) return `acp:${pluginKey}`;
+          const subRef = resolveSubscriptionPoolProvider(providerId);
+          return subRef ? `sub:${subRef.kind}` : null;
+        },
+        usesLocalSubscriptionAccounts: (providerId) => !!resolveSubscriptionPoolProvider(providerId),
         applySameEngineRoute: ({ sessionId: sid, model, providerId, effort, fastMode, effortExplicit, fastExplicit, applyingUnattendedSelection, routeChangeAttribution }) =>
           applySessionRuntimeSelection(
             sid,

@@ -572,6 +572,35 @@ describe('persisted alignment', () => {
     });
   });
 
+  it('resolves a saved baseline account by provider slot before treating a live pin as matching', async () => {
+    prepare();
+    const rawBaseline = JSON.stringify({
+      scopeId: 'schedule', agentKind: 'codex', providerId: from.providerId, model: from.model,
+      agentDeviceId: null, effort: null, fastMode: false,
+      priorTaskAccounts: { 'other-source': 'acct-a' },
+    });
+    const retargetScheduledBaseline = vi.fn(async () => true);
+    const evaluateTurnRouting = vi.fn(async () => alignmentDecision());
+    const applySameEngineRoute = vi.fn(async () => ({ effectiveProviderId: to.providerId }));
+    const result = await runModelGroupBeforeSend({
+      readSession: async () => ({
+        ...row, contextTokens: 0, contextWindow: 128_000,
+        scheduledModelBaseline: rawBaseline, permissionMode: 'default',
+      }),
+      readTaskAccount: () => 'acct-c',
+      providerAccountSlot: (providerId) => providerId === 'other-source' || providerId === from.providerId ? 'sub:openai' : null,
+      evaluateTurnRouting,
+      applySameEngineRoute,
+      performCrossSwitch: vi.fn(async () => ({ switched: false })),
+      commitRoutePick: vi.fn(),
+      retargetScheduledBaseline,
+    }, 'session', { scheduled: true });
+    expect(result).toEqual({ switched: false });
+    expect(evaluateTurnRouting).not.toHaveBeenCalled();
+    expect(applySameEngineRoute).not.toHaveBeenCalled();
+    expect(retargetScheduledBaseline).not.toHaveBeenCalled();
+  });
+
   it('rejects an expired alignment before completing a matching scheduled override', async () => {
     const expired = { ...alignment, id: 'd'.repeat(64), expiresAt: 1 };
     expect(bindModelGroupSession('session', selection, fromKey, now - 10)).toBe(true);

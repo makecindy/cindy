@@ -78,6 +78,7 @@ export interface RunModelGroupBeforeSendPorts {
   readSession(sessionId: string): Promise<RunModelGroupBeforeSendSessionRow | null>;
   readBotProfileModelGroup?(sessionId: string): Promise<ModelGroupSelection | null>;
   readTaskAccount?(sessionId: string, providerId: string, nativeSessionId?: string | null): string | undefined;
+  providerAccountSlot?(providerId: string): string | null;
   evaluateTurnRouting(
     sessionId: string,
     current: ModelGroupTurnCurrentRoute,
@@ -284,8 +285,14 @@ export async function runModelGroupBeforeSend(
     const recoveringScheduledBaseline = savedScheduledBaseline !== null;
     const liveAccountId = !row.agentDeviceId && row.providerId
       ? ports.readTaskAccount?.(sessionId, row.providerId, row.sdkSessionId) : undefined;
-    const restoredAccountId = savedScheduledBaseline?.providerId
-      ? savedScheduledBaseline.priorTaskAccounts?.[savedScheduledBaseline.providerId] : undefined;
+    const priorAccounts = savedScheduledBaseline?.priorTaskAccounts;
+    const exactPrior = savedScheduledBaseline?.providerId ? priorAccounts?.[savedScheduledBaseline.providerId] : undefined;
+    const baselineSlot = exactPrior === undefined && savedScheduledBaseline?.providerId
+      ? ports.providerAccountSlot?.(savedScheduledBaseline.providerId) : null;
+    const slotPrior = baselineSlot
+      ? Object.entries(priorAccounts ?? {}).find(([providerId]) => ports.providerAccountSlot?.(providerId) === baselineSlot)?.[1]
+      : undefined;
+    const restoredAccountId = exactPrior !== undefined ? exactPrior : slotPrior;
     const baselineAccountId = (binding ? modelGroupCandidateAccountId(binding.pickedKey) : undefined)
       ?? savedScheduledBaseline?.accountId ?? restoredAccountId ?? undefined;
     const baselineMatchesRow = !!savedScheduledBaseline
