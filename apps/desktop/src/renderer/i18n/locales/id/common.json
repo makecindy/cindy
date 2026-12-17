@@ -19778,6 +19778,7 @@
       "prAlreadyInHeader": "Sudah ada di header",
       "prAddedToHeader": "Ditambahkan ke header — status mengikuti tugas ini.",
       "prAssociatedNotInHeader": "Tertaut, tidak ada di header",
+      "prSaved": "Tautan disimpan.",
       "prSavedNotInHeader": "Tautan disimpan. Header sudah penuh; sematkan PR ini di pengelola PR pada header tugas.",
       "linkCopied": "Tautan disalin",
       "viewSourceFile": "Lihat kode sumber",

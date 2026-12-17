@@ -19759,6 +19759,7 @@
       "prAlreadyInHeader": "Bereits in der Kopfzeile",
       "prAddedToHeader": "Zur Kopfzeile hinzugefügt – der Status begleitet diese Aufgabe.",
       "prAssociatedNotInHeader": "Verknüpft, nicht in der Kopfzeile",
+      "prSaved": "Verknüpfung gespeichert.",
       "prSavedNotInHeader": "Verknüpfung gespeichert. Die drei Plätze in der Kopfzeile sind belegt. Du kannst diesen PR in der PR-Verwaltung der Aufgabe anheften.",
       "linkCopied": "Link kopiert",
       "viewSourceFile": "Quelltext anzeigen",
