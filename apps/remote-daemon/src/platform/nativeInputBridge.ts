@@ -171,7 +171,10 @@ export class NativeInputBridge {
         signal,
       }));
     } catch (err) {
-      stdout = String((err as { stdout?: unknown }).stdout ?? '');
+      if (this.platform !== 'win32') stdout = String((err as { stdout?: unknown }).stdout ?? '');
+    }
+    if (this.platform === 'win32' && (signal.aborted || !isCurrent())) {
+      throw new Error('DESKTOP_LEASE_EXPIRED');
     }
     if (stdout.trim() !== 'locked') {
       throw new Error('DESKTOP_LOCK_FAILED');

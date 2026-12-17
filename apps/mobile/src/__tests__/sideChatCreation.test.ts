@@ -4,6 +4,11 @@ import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { flushComposerDraftWrites, readComposerDraftSync, saveComposerDraft } from '@/session/composerDraftStore';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 import {
+  clearSideChatsCache,
+  getCachedSideChats,
+  upsertCachedSideChatRow,
+} from '@/session/sideChatsCache';
+import {
   consumePendingSideChatMenuAction,
   discardPendingSideChat,
   readPendingSideChatIds,
@@ -39,6 +44,7 @@ function slowFork() {
 beforeEach(() => {
   storage.clear();
   setMobileAuthOwner(parent.userId);
+  clearSideChatsCache();
   remoteSessionStore.clear();
 });
 
@@ -168,4 +174,25 @@ it('fences an in-flight fork when discarded and cleans up the late host child in
   await vi.waitFor(() => expect(cleanupDiscarded).toHaveBeenCalledExactlyOnceWith(preview.id));
   expect(remoteSessionStore.getSessions()).toEqual([]);
   expect(await readPendingSideChatIds(device.deviceId, parent.id, noHostChildren)).toEqual([]);
+});
+
+it('upgrades sideChatsCache when optimistic creation succeeds and removes it on discard', async () => {
+  const maker = slowFork();
+  const preview = startSideChatCreation(parent, device, maker);
+  upsertCachedSideChatRow(device.deviceId, parent.id, preview);
+  expect(getCachedSideChats(device.deviceId, parent.id)?.rows[0]?.pendingLocalCreation).toBe(true);
+
+  await vi.waitFor(() => expect(maker.createSideChat).toHaveBeenCalledExactlyOnceWith(parent.id, preview.id));
+  maker.acknowledge(preview.id);
+  await vi.waitFor(() => expect(getCachedSideChats(device.deviceId, parent.id)?.rows[0]?.pendingLocalCreation).toBeUndefined());
+  expect(getCachedSideChats(device.deviceId, parent.id)?.rows.map(row => row.id)).toEqual([preview.id]);
+
+  const failed = { createSideChat: vi.fn().mockRejectedValue(new Error('OFFLINE')) };
+  const draft = startSideChatCreation(parent, device, failed);
+  upsertCachedSideChatRow(device.deviceId, parent.id, draft);
+  await vi.waitFor(() => expect(remoteSessionStore.getSessions().some(row => row.id === draft.id && row.sideChatCreationError)).toBe(true));
+  expect(getCachedSideChats(device.deviceId, parent.id)?.rows.map(row => row.id)).toEqual([preview.id, draft.id]);
+
+  await discardPendingSideChat(draft, device.deviceId);
+  expect(getCachedSideChats(device.deviceId, parent.id)?.rows.map(row => row.id)).toEqual([preview.id]);
 });

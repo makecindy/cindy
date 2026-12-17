@@ -90,7 +90,12 @@ function hostTaskActivityCompanion(
   };
 }
 
-export function createTaskActivityPublisher(send: (signal: AbortSignal) => Promise<void>) {
+const PUSH_UPDATE_SPACING_MS = 2_500;
+
+export function createTaskActivityPublisher(
+  send: (signal: AbortSignal) => Promise<void>,
+  lastUploadAt?: () => number | undefined,
+) {
   let active = false;
   let disposed = false;
   let request: AbortController | undefined;
@@ -118,10 +123,12 @@ export function createTaskActivityPublisher(send: (signal: AbortSignal) => Promi
   const schedule = () => {
     if (!active || disposed) return;
     pending = true;
-    if (!request && !timer)
-      timer = setTimeout(() => {
-        void flush();
-      }, 1_000);
+    if (request || timer) return;
+    const uploaded = lastUploadAt?.();
+    const elapsed = uploaded === undefined ? Infinity : Math.max(0, Date.now() - uploaded);
+    timer = setTimeout(() => {
+      void flush();
+    }, Math.max(1_000, PUSH_UPDATE_SPACING_MS - elapsed));
   };
   const setOnline = (online: boolean) => {
     generation += 1;
