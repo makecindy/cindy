@@ -276,6 +276,7 @@ export function removeCachedSideChatRow(
 
 export const sideChatsCache = {
   captureScope: captureSideChatsCacheScope,
+  isScopeCurrent: isSideChatsCacheScopeCurrent,
   get: getCachedSideChats,
   put: putCachedSideChats,
   upsertRow: upsertCachedSideChatRow,
