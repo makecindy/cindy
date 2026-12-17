@@ -1,4 +1,5 @@
 import type { AgentEvent, Session } from '@cindy/maker-core';
+import { parseTurnInboxPolicy, type TurnInboxPolicy } from '@cindy/maker-shared/live-task-priority';
 
 import type { GitSnapshotCoordinator } from '../git-snapshot/gitSnapshotCoordinator.js';
 import { reserveTurnErrorPersistId } from '../messagePersistBroadcaster.desktop.js';
@@ -62,6 +63,7 @@ export interface DeliverSessionEventDeps {
   readonly gatewayCodexRestartHolder?: Pick<DeferredCodexRestartService, 'onSessionSettled'> | null;
   readonly refreshRemoteCodexMcpOnTurnSettledHolder: ((sessionId: string) => void) | null;
   readonly markTurnEndedAfterPersistDrain: (sessionId: string, event: AgentEvent) => void;
+  readonly recordTurnInboxPolicy: (sessionId: string, policy: TurnInboxPolicy | null) => void;
   readonly hasPendingInMemoryAutoResumeRecovery?: (sessionId: string) => boolean;
   readonly noteTurnEndHeldForAutoResume?: (sessionId: string, event: AgentEvent) => void;
   readonly clearHeldTurnEndForAutoResume?: (sessionId: string) => void;
@@ -149,6 +151,9 @@ export function deliverSessionEvent(
     deps.handleAgentIslandEventAfterBroadcast(session, broadcastEvent);
   }
   if (shouldMarkTurnTerminalIdleAfterBroadcast) {
+    if (event.turnScope !== 'background') {
+      deps.recordTurnInboxPolicy(session.id, parseTurnInboxPolicy(attributedEvent.agentMeta?.turnInboxPolicy));
+    }
     deps.sessionTurnActivityTracker.scheduleIdleAfterTerminalBroadcast(session.id);
     deps.notifyGoalIdleAfterTurnSettled(session.id);
     noteBackgroundActivityTurnEnded(session);

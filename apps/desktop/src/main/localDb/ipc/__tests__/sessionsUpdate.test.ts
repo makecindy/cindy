@@ -8,11 +8,13 @@ import { registerMakerSessionCreateHandler } from '../../../maker-ipc/sessionCre
 import { MAKER_INVOKE } from '../../../maker-ipc/channels';
 import { hasSendToSessionLock, withSendToSessionLock } from '../../../maker-ipc/sendToSessionLock';
 import { setSessionOpeningModelAdmission, type SessionOpenBody } from '../../sessionOpening';
+import { runSessionImportTransaction } from '../../worker/opHandlers/sessionImportTx';
+import { readNewTaskWorkspaceKind, projectForNewTask } from '../../../mcp-integrations/projectManagementCore';
 import { createUserSession } from '../createUserSession';
 import type { CreateWorktreeReq, CreateWorktreeResp } from '../../../worktree/types';
 import { WORKTREE_PROVISIONING_CHANNELS, type WorktreeProvisioningProgress } from '../../../../shared/worktreeProvisioning';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
-import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { mkdir, readdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -126,7 +128,7 @@ vi.mock('../../../appSessionState', () => ({
   activeOwnerScopeKey: () => 'owner-a',
   isAppSessionBoundaryPending: () => false,
   getDataOwnerLifetime: () => 1,
-  getActiveAppSession: () => ({ dataOwnerId: 'owner-a', generation: 1 }),
+  getActiveAppSession: () => ({ mode: 'local', dataOwnerId: 'owner-a', generation: 1 }),
   getActiveDataOwnerPushStamp: () => ({ dataOwnerId: 'owner-a', ownerGeneration: 1 }),
   ownerScopedUserDataPath: (...parts: string[]) => path.join(h.userDataDir!, ...parts),
 }));
@@ -268,6 +270,8 @@ import { readSessionInboxFacts } from '../../sessionInboxFacts';
 import { keepInboxCountedTasks, projectHostTaskActivity } from '../../../device-link/taskActivity';
 import type { AgentIslandSessionSnapshot } from '../../../../shared/agentIsland';
 
+const importSchema = readFileSync(new URL('../../../../../drizzle/0139_clammy_moira_mactaggert.sql', import.meta.url), 'utf8');
+
 function createDb(): void {
   const sqlite = new Database(':memory:');
   sqlite.exec(`
@@ -350,6 +354,7 @@ function createDb(): void {
       active_turn_started_at INTEGER,
       active_turn_pid INTEGER,
       last_turn_ended_at INTEGER,
+      last_turn_inbox_policy TEXT,
       list_preview TEXT,
       list_preview_role TEXT,
       list_message_count INTEGER
@@ -379,6 +384,7 @@ function createDb(): void {
       last_used_at INTEGER NOT NULL
     );
   `);
+  sqlite.exec(importSchema);
   const insert = sqlite.prepare(`
     INSERT INTO sessions (id, working_dir, agent_kind, remote_host_id, workspace_kind, created_at, updated_at)
     VALUES (?, ?, ?, ?, ?, 1, 1)
@@ -1340,13 +1346,15 @@ describe('local-db:sessions:update handler wiring', () => {
   });
 
   it.each([false, true])('restores and broadcasts without reacquiring a held direct-send lease (held: %s)', async routeLockHeld => {
-    h.sqlite!.prepare("UPDATE sessions SET status = 'archived' WHERE id = ?").run('codex-local');
+    h.sqlite!.prepare("UPDATE sessions SET status = 'archived', last_turn_inbox_policy = 'silent' WHERE id = ?").run('codex-local');
     h.routeLock.mockClear();
     await restoreArchivedSessionForSend('codex-local', { routeLockHeld });
-    expect(h.sqlite!.prepare('SELECT status FROM sessions WHERE id = ?').get('codex-local')).toEqual({ status: 'active' });
+    expect(h.sqlite!.prepare('SELECT status, last_turn_inbox_policy FROM sessions WHERE id = ?').get('codex-local'))
+      .toEqual({ status: 'active', last_turn_inbox_policy: null });
     expect(h.routeLock).toHaveBeenCalledTimes(routeLockHeld ? 0 : 1);
     expect(h.tapWindowBroadcast).toHaveBeenCalledWith('local-db:sessions:patched', expect.objectContaining({
-      sessionId: 'codex-local', patch: { status: 'active', archivedAt: null, snoozedUntil: null, snoozedAt: null },
+      sessionId: 'codex-local',
+      patch: { status: 'active', archivedAt: null, snoozedUntil: null, snoozedAt: null, lastTurnInboxPolicy: null },
     }));
   });
 
@@ -2852,6 +2860,103 @@ describe('local-db:sessions:set-pinned-card-summaries', () => {
     await expect(invokeSetPinnedCardSummaries({}, true)).rejects.toThrow('UNTRUSTED_RENDERER');
     expect(setPinnedSectionCardMode).not.toHaveBeenCalled();
   });
+});
+
+it.each([
+  { source: 'codex', alias: false },
+  { source: 'cursor', alias: false },
+  { source: 'codex', alias: true },
+  { source: 'cursor', alias: true },
+])('keeps new tasks with the exact $source import after a list refresh (alias=$alias)', async ({ source, alias }) => {
+  const db = h.sqlite!;
+  const parent = normalizeWorkingDirForStorage(realpathSync(h.userDataDir!))!;
+  const target = parent + '/example';
+  await mkdir(target);
+  const workingDir = alias ? parent + '/linked' : target;
+  if (alias) await symlink(target, workingDir, process.platform === 'win32' ? 'junction' : 'dir');
+  await writeFile(target + '/notes.txt', 'original');
+  const session = {
+    id: 'history', title: 'History', workingDir, workspaceKind: 'project', agentKind: 'codex',
+    model: 'fixture', createdAt: 1, updatedAt: 2, userSendAt: 2,
+  };
+  runSessionImportTransaction(db, {
+    action: 'begin', now: 3, session,
+    record: { source, sourceSessionId: 'old', originalCwd: workingDir, mode: source === 'codex' ? 'native' : 'handoff' },
+  });
+  db.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, ?, ?, 1)')
+    .run('old-message', 'old-client', session.id, 'user', 'keep this history');
+  runSessionImportTransaction(db, { action: 'commit', sessionId: session.id, now: 4, unhide: true, status: 'ready' });
+  if (source === 'cursor') db.prepare('INSERT INTO recent_workdirs VALUES (?, 1)').run(parent);
+  const before = db.prepare('SELECT * FROM sessions WHERE id = ?').get(session.id);
+  expect(await readNewTaskWorkspaceKind(workingDir)).toBe('project');
+  const task = { workingDir, workspaceKind: 'project', model: 'fixture', agentKind: 'codex' };
+  for (const id of ['first', 'second']) {
+    await invokeCreate({ ...task, id });
+    expect(db.prepare('SELECT workspace_kind, project_dir, working_dir FROM sessions WHERE id = ?').get(id))
+      .toEqual({ workspace_kind: 'project', project_dir: workingDir, working_dir: workingDir });
+  }
+  const refreshed = await h.handlers.get('local-db:sessions:list')!({}, 20, 'active');
+  expect(refreshed).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: 'history', workingDir, workspaceKind: 'project' }),
+    ...['first', 'second'].map(id =>
+      expect.objectContaining({ id, workingDir, projectDir: workingDir, workspaceKind: 'project' })),
+  ]));
+  expect(await projectForNewTask(workingDir)).toMatchObject({ projectDir: source === 'cursor' ? parent : null });
+  const saved = path.join(parent, 'saved.sqlite');
+  await db.backup(saved);
+  const reopened = new Database(saved, { readonly: true });
+  try {
+    expect(reopened.prepare('SELECT * FROM sessions WHERE id = ?').get(session.id)).toEqual(before);
+    expect(reopened.prepare('SELECT content FROM messages WHERE session_id = ?').all(session.id))
+      .toEqual([{ content: 'keep this history' }]);
+    expect(reopened.prepare('SELECT project_dir FROM sessions WHERE id = ?').get('first')).toEqual({ project_dir: workingDir });
+  } finally {
+    reopened.close();
+  }
+  expect(await readFile(workingDir + '/notes.txt', 'utf8')).toBe('original');
+  await invokeCreate({ ...task, id: 'temporary', workspaceKind: 'dialogue' });
+  expect(db.prepare('SELECT workspace_kind, project_dir FROM sessions WHERE id = ?').get('temporary'))
+    .toEqual({ workspace_kind: 'dialogue', project_dir: null });
+});
+
+it.each(['logical', 'physical'])('excludes a managed worktree in the %s path of an imported alias', async side => {
+  const db = h.sqlite!;
+  const root = realpathSync(h.userDataDir!);
+  const managed = path.join(root, '.cindy-worktrees', 'task');
+  const ordinary = path.join(root, 'example');
+  const target = side === 'physical' ? managed : ordinary;
+  const link = side === 'logical' ? managed : ordinary;
+  await mkdir(target, { recursive: true });
+  await mkdir(path.dirname(link), { recursive: true });
+  await symlink(target, link, process.platform === 'win32' ? 'junction' : 'dir');
+  const workingDir = normalizeWorkingDirForStorage(link)!;
+  db.prepare("UPDATE sessions SET working_dir = ?, workspace_kind = 'project' WHERE id = 'codex-local'").run(workingDir);
+  runSessionImportTransaction(db, { action: 'adopt', sessionId: 'codex-local', source: 'codex', sourceSessionId: 'legacy', now: 1 });
+  expect(await readNewTaskWorkspaceKind(workingDir)).toBe('dialogue');
+});
+
+it('only infers visible, ready local imports and respects exact registration and explicit opt-out', async () => {
+  const db = h.sqlite!;
+  const workingDir = normalizeWorkingDirForStorage(realpathSync(h.userDataDir!))!;
+  db.prepare("UPDATE sessions SET working_dir = ?, workspace_kind = 'project' WHERE id = 'codex-local'").run(workingDir);
+  runSessionImportTransaction(db, { action: 'adopt', sessionId: 'codex-local', source: 'codex', sourceSessionId: 'legacy', now: 1 });
+  expect(await readNewTaskWorkspaceKind(workingDir)).toBe('project');
+  expect(await readNewTaskWorkspaceKind(workingDir + '/missing')).toBe('dialogue');
+  const task = { workingDir, workspaceKind: 'project', agentKind: 'codex' };
+  await expect(invokeCreate({ ...task, id: 'no-project', projectDir: null }))
+    .resolves.toMatchObject({ workspaceKind: 'dialogue', projectDir: null });
+  db.prepare('INSERT INTO recent_workdirs VALUES (?, 1)').run(workingDir);
+  await expect(invokeCreate({ ...task, id: 'registered' }))
+    .resolves.toMatchObject({ workspaceKind: 'project', projectDir: workingDir });
+  expect(db.prepare('SELECT path FROM recent_workdirs').all()).toEqual([{ path: workingDir }]);
+  db.prepare('DELETE FROM recent_workdirs').run();
+  db.prepare("UPDATE session_imports SET status = 'failed'").run();
+  expect(await readNewTaskWorkspaceKind(workingDir)).toBe('dialogue');
+  db.prepare("UPDATE session_imports SET status = 'ready'").run();
+  db.prepare("UPDATE sessions SET hidden_at = 1 WHERE id = 'codex-local'").run();
+  expect(await readNewTaskWorkspaceKind(workingDir)).toBe('dialogue');
+  db.prepare("UPDATE sessions SET hidden_at = NULL, remote_host_id = 'remote' WHERE id = 'codex-local'").run();
+  expect(await readNewTaskWorkspaceKind(workingDir)).toBe('dialogue');
 });
 
 it('opens a normal renderer task through shared model admission', async () => {

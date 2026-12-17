@@ -384,6 +384,12 @@ function ActiveSessionTaskMenu({
       </DropdownMenuItem>
     );
   };
+  const handleEscapeKeyDown = (event: KeyboardEvent) => {
+    if (!restoreFocusOnEscape || event.defaultPrevented) return;
+    requestAnimationFrame(() => {
+      if (document.activeElement === document.body) returnFocus();
+    });
+  };
   const separator = <DropdownMenuSeparator />;
   return (
     <div
@@ -399,12 +405,7 @@ function ActiveSessionTaskMenu({
         sideOffset={sideOffset}
         collisionPadding={TASK_MENU_COLLISION_PADDING}
         className="flex max-h-[var(--radix-dropdown-menu-content-available-height)] min-w-32 flex-col"
-        onEscapeKeyDown={(event) => {
-          if (!restoreFocusOnEscape || event.defaultPrevented) return;
-          requestAnimationFrame(() => {
-            if (document.activeElement === document.body) returnFocus();
-          });
-        }}
+        onEscapeKeyDown={handleEscapeKeyDown}
         onClick={(event) => event.stopPropagation()}
         onCloseAutoFocus={(event) => {
           if (dialog || suppressCloseAutoFocusRef.current) {
@@ -424,6 +425,7 @@ function ActiveSessionTaskMenu({
                 item(pinned ? 'unpin' : 'pin', onPin, ownerActionsBlocked)}
               {canSnooze && (
                 <SessionSnoozeSubmenu
+                  onEscapeKeyDown={handleEscapeKeyDown}
                   session={session}
                   action={snoozeAction}
                   shortcut={effectiveShortcuts?.snooze}
@@ -487,6 +489,7 @@ function ActiveSessionTaskMenu({
                   />
                 </DropdownMenuSubTrigger>
                 <DropdownMenuSubContent
+                  onEscapeKeyDown={handleEscapeKeyDown}
                   sideOffset={4}
                   className="min-w-40"
                 >
@@ -526,6 +529,7 @@ function ActiveSessionTaskMenu({
             <>
               {!pluginPage && !archived && !empty && !session.remoteHostId && !session.taskMove && (
                 <TaskMoveSubmenu
+                  onEscapeKeyDown={handleEscapeKeyDown}
                   session={session}
                   disabled={ownerActionsBlocked}
                   localProjects={move}

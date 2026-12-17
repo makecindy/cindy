@@ -183,6 +183,121 @@ it.each(['choose', 'update', 'copy', 'cancel', 'changed'] as const)('Forge insta
   }
 });
 
+it('persists Forge always-allow per storagePart+sourceDir, rechecks concurrent cards, and rejects other dirs or manual receipts', async () => {
+  const baseManifest: InstalledGhost['manifest'] = {
+    schemaVersion: 3, minCindyVersion: '0.0.0', id: 'dev-tool', name: 'Dev Tool', version: '1.0.0', kind: 'chip', entry: 'main.js',
+  };
+  const v2Manifest: InstalledGhost['manifest'] = {
+    ...baseManifest, version: '1.1.0', network: { hosts: ['api.dev.test'] },
+  };
+  const digest1 = 'b'.repeat(64);
+  const digest2 = 'c'.repeat(64);
+  const granted = new Map<string, string>();
+  const listeners = new Map<string, Set<() => void>>();
+  let installedGhost: InstalledGhost | null = null;
+  let installedReceiptOrigin: 'agent-forge' | 'manual' = 'agent-forge';
+  let currentManifest = baseManifest;
+  let currentDigest = digest1;
+  const promptCalls: Array<Omit<GhostInstallConsentRequest, 'requestId'>> = [];
+
+  const entry = forgeCallbacks({
+    getGhostManager: () => ({
+      pendingLegacyForgeUpdateTarget: () => null,
+      list: () => (installedGhost ? [installedGhost] : []),
+      inspect: async () => ({ manifest: currentManifest, canonicalManifest: currentManifest, packageSha256: currentDigest, trust: { level: 'unverified' } }),
+      readApprovedInstallReceipt: () => (installedGhost ? { installOrigin: installedReceiptOrigin } : null),
+    }),
+    rejectReservedGhostId() {}, rejectBrokerWithoutDeclaredRedirectPort() {}, rejectUnauthorizedTokenBroker() {},
+    getAuthState: () => ({ isAuthenticated: true, user: { membershipKind: 'personal' } }),
+    forgeInstallOriginForMembership: () => 'agent-forge', isValidPluginNamespace: () => true, isValidNewGhostId: () => true,
+    readLocalGhostUpdateSource: () => ({ sourceChanged: false, authorizationOverrides: {} }),
+    ghostInstallApprovalToken, obtainGhostInstallConsent, findInstalledGhostForDeliveryTarget,
+    forgeOidcInstallConfirmFacts: () => null, confirmForgeOidcInstall, beginGhostMutation: () => () => {},
+    withGhostInstallLock: async (_id: string, fn: () => unknown) => fn(),
+    installAndDock: async () => {
+      installedGhost = {
+        manifest: currentManifest, namespace: 'local', instanceKey: '_ns__local__dev-tool', dir: '/plugins/_ns/local/dev-tool',
+        enabled: true, approval: { state: 'approved', revision: '11111111-1111-4111-8111-111111111111' },
+      };
+      return installedGhost;
+    },
+    updateLocalGhostPackageLocked: async () => {
+      installedGhost = {
+        ...installedGhost!, manifest: currentManifest,
+        approval: { state: 'approved', revision: '22222222-2222-4222-8222-222222222222' },
+      };
+      return installedGhost;
+    },
+    markGhostRecommendationInstalled() {}, syncForgeDebugIdentityConfirmation() {},
+    hasForgeInstallAutoConsent: (part: string, dir: string) => granted.get(part) === dir,
+    grantForgeInstallAutoConsent: async (part: string, record: { sourceDir: string }) => {
+      granted.set(part, record.sourceDir);
+      for (const listener of [...(listeners.get(`${part}::${record.sourceDir}`) ?? [])]) listener();
+    },
+    subscribeForgeInstallAutoConsentGrant: (part: string, dir: string, listener: () => void) => {
+      const key = `${part}::${dir}`;
+      let set = listeners.get(key);
+      if (!set) { set = new Set(); listeners.set(key, set); }
+      set.add(listener);
+      return () => { set?.delete(listener); };
+    },
+    throwIpcError: (code: string) => { throw new Error(code); }, log: { warn() {} },
+  }).installOrUpdateLocalGhostPackageFromForge;
+
+  let resolveCard1!: (outcome: { approved: true; alwaysAllowForge: true }) => void;
+  const card1Prompt = Object.assign(async () => true, {
+    requestOutcome: (req: Omit<GhostInstallConsentRequest, 'requestId'>) => {
+      promptCalls.push(req);
+      return new Promise<{ approved: true; alwaysAllowForge: true }>((resolve) => { resolveCard1 = resolve; });
+    },
+  });
+  const card2Prompt = Object.assign(async () => true, {
+    requestOutcome: (req: Omit<GhostInstallConsentRequest, 'requestId'>, recheckSignal?: AbortSignal) => {
+      promptCalls.push(req);
+      return new Promise<'recheck'>((resolve) => {
+        recheckSignal?.addEventListener('abort', () => resolve('recheck'), { once: true });
+      });
+    },
+  });
+
+  const first = entry('/tmp/dev-tool-1.cindy', {
+    ghostId: 'dev-tool', packageSha256: digest1, mutationOwner: {}, canonicalSourceDir: '/work/dev-tool', consentPrompt: card1Prompt,
+  });
+  const second = entry('/tmp/dev-tool-1.cindy', {
+    ghostId: 'dev-tool', packageSha256: digest1, mutationOwner: {}, canonicalSourceDir: '/work/dev-tool', consentPrompt: card2Prompt,
+  });
+  await Promise.resolve();
+  await Promise.resolve();
+  expect(promptCalls).toHaveLength(2);
+  expect(promptCalls[0]?.allowAlwaysForForge).toBe(true);
+  resolveCard1({ approved: true, alwaysAllowForge: true });
+  expect((await first).action).toBe('installed');
+  expect((await second).action).toBe('updated');
+  expect(promptCalls).toHaveLength(2);
+
+  currentManifest = v2Manifest;
+  currentDigest = digest2;
+  const silentPrompt = vi.fn(async () => false);
+  expect((await entry('/tmp/dev-tool-2.cindy', {
+    ghostId: 'dev-tool', packageSha256: digest2, mutationOwner: {}, canonicalSourceDir: '/work/dev-tool', consentPrompt: silentPrompt,
+  })).action).toBe('updated');
+  expect(silentPrompt).not.toHaveBeenCalled();
+
+  currentManifest = { ...v2Manifest, version: '1.2.0', network: { hosts: ['api.dev.test', 'api.evil.test'] } };
+  const otherDirPrompt = vi.fn(async () => false);
+  await expect(entry('/tmp/dev-tool-3.cindy', {
+    ghostId: 'dev-tool', packageSha256: digest2, mutationOwner: {}, canonicalSourceDir: '/tmp/untrusted', consentPrompt: otherDirPrompt,
+  })).rejects.toThrow('MUTATION_CANCELLED');
+  expect(otherDirPrompt).toHaveBeenCalledOnce();
+
+  installedReceiptOrigin = 'manual';
+  const manualReceiptPrompt = vi.fn(async () => false);
+  await expect(entry('/tmp/dev-tool-3.cindy', {
+    ghostId: 'dev-tool', packageSha256: digest2, mutationOwner: {}, canonicalSourceDir: '/work/dev-tool', consentPrompt: manualReceiptPrompt,
+  })).rejects.toThrow('MUTATION_CANCELLED');
+  expect(manualReceiptPrompt).toHaveBeenCalledOnce();
+});
+
 const sharedPackageCallbacks = createGhostProductionCallbacks<{
   installLocalPluginSharePackage: (file: string, options: Record<string, unknown>) => Promise<InstalledGhost>;
 }>({ functions: ['installLocalPluginSharePackage'] });
