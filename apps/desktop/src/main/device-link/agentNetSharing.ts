@@ -434,6 +434,7 @@ function dropConnection(state: Session, key: string): void {
 function reviveMemberConnection(state: Session, route: AgentNetSharingRoute): void {
   const key = keyOf(route.kind, route.resourceId);
   if (!route.memberId || route.retired || state.connections.get(key)?.getConnectionIssue()?.kind !== 'device-removed') return;
+  if ((state.transportControls.get(key)?.serverRetryAt ?? 0) > Date.now()) return;
   dropConnection(state, key); installRoute(state, route);
 }
 function signer(identity: Identity) {
@@ -1973,6 +1974,7 @@ export async function listAgentNetSharedTasks(legacy: () => Promise<unknown>): P
           retireAgentNetSharingGuest('shared-task', route.resourceId);
         } else {
           state.listedGuestTasks.set(route.resourceId, listed);
+          reviveMemberConnection(state, route);
           const taskKey = keyOf('shared-task', route.resourceId);
           if (state.transportControls.get(taskKey)?.parked) {
             wakeTransportControl(state, taskKey, true);

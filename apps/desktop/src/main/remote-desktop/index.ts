@@ -73,7 +73,7 @@ import { getInputHandoffService } from '../input-handoff/service';
 import { ClipboardCounter } from './clipboardCounter';
 import { onQuit } from '../lifecycle';
 import {
-  createViewerDisplay,
+  viewerDisplayDeps,
   viewerDisplaySupported,
   waitForDisplayRestore,
 } from './viewerDisplay';
@@ -355,7 +355,7 @@ const privacyScreen = new PrivacyScreen(
   {
     failed: () =>
       remoteDesktop
-        .privacyFailed()
+        .privacyFailed(process.platform === 'win32')
         .catch((error) => console.error('[remote-desktop] privacy failure protection failed', error)),
   },
 );
@@ -1690,6 +1690,9 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
         supportsNativePrivacyScreen() ||
         (enabled && nativeWayland() && (await supportsLinuxPrivacy())) ||
         (enabled && (await supportsX11PrivacyScreen())),
+      ...(process.platform === 'win32'
+        ? { privacyScreenOnStart: WINDOWS_PRIVACY_SCREEN_ENABLED && supportsNativePrivacyScreen() }
+        : {}),
       hostMute:
         process.platform === 'darwin' || process.platform === 'win32' || supportsLinuxMute(),
       clipboardText: desktopClipboard,
@@ -1962,7 +1965,7 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
     else if (gnomeWayland()) await waitForGnomeDisplay(displayId, expected, beforeChange);
     else await waitForDisplayRestore(displayId, expected, beforeChange);
   },
-  createViewerDisplay,
+  ...viewerDisplayDeps,
   ...(process.platform === 'darwin' ? handoffWindowDeps() : {}),
   ...liveScreenDeps(),
   startInput: async (displayId, window) => {
@@ -2140,6 +2143,7 @@ export function registerRemoteDesktopIpc(
       });
   };
   screen.on('display-removed', (_event, display) => {
+    if (privacyScreen.invalidateCoverage()) return;
     clearX11CaptureDisplayCache();
     linuxLayoutChanged();
     if (remoteDesktop.changingDisplay) return;
@@ -2147,6 +2151,7 @@ export function registerRemoteDesktopIpc(
       remoteDesktop.stop(undefined, undefined, 'display-changed');
   });
   screen.on('display-added', () => {
+    if (privacyScreen.invalidateCoverage()) return;
     clearX11CaptureDisplayCache();
     linuxLayoutChanged();
     if (privacyScreen.active && !remoteDesktop.changingDisplay)
@@ -2162,6 +2167,7 @@ export function registerRemoteDesktopIpc(
         (metric) => metric === 'bounds' || metric === 'scaleFactor' || metric === 'rotation',
       )
     ) {
+      if (privacyScreen.invalidateCoverage()) return;
       clearX11CaptureDisplayCache();
       linuxLayoutChanged();
     }
@@ -2185,6 +2191,7 @@ export function registerRemoteDesktopIpc(
       remoteDesktop.stop(undefined, undefined, 'display-changed');
   });
   const sessionChanged = (unlock = false) => {
+    privacyScreen.invalidateCoverage();
     const transition = ++sessionTransition;
     stopGpuCapture(true);
     nativeCapture.stop();

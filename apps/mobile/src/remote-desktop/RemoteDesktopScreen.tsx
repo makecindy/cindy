@@ -271,6 +271,7 @@ export default function RemoteDesktopScreen() {
         }}
       />
       <RemoteDesktopSession
+        key={JSON.stringify([deviceId, handoff, rawScreen])}
         deviceId={deviceId}
         deviceName={deviceName}
         handoff={handoff}
@@ -499,6 +500,10 @@ export function RemoteDesktopSession({
         t("remoteDesktop.hostDisconnected"),
       );
   }, [error, t]);
+  const privacyRequired = useRef(false);
+  const protectedWindowsDevice = useRef<string | null>(null);
+  const [privacyStarting, setPrivacyStarting] = useState(false);
+  const windowsDesktop = !handoff && !screenPlugin && caps?.platform === "win32";
   const [frameReady, setFrameReady] = useState(false);
   const reduceMotion = useReduceMotionEnabled();
   const mediaReveal = {
@@ -520,17 +525,19 @@ export function RemoteDesktopSession({
     return () => clearTimeout(timer);
   }, [frameReady, showConnectionStatus, deviceId]);
   const connectionLabel = t(
-    showExitLockStatus && caps?.exitProtection !== "privacy-screen"
-      ? "remoteDesktop.lockingOnExit"
+    privacyStarting
+      ? "remoteDesktop.privacyStarting"
       : showExitLockStatus
-        ? "remoteDesktop.protectingOnExit"
-      : recovery.current.at || status === "reconnecting"
-        ? screenPlugin
-          ? "remoteDesktop.liveScreenReconnecting"
-          : "remoteDesktop.reconnecting"
-        : screenPlugin
-          ? "remoteDesktop.liveScreenConnecting"
-          : "remoteDesktop.connecting",
+        ? caps?.exitProtection === "privacy-screen"
+          ? "remoteDesktop.protectingOnExit"
+          : "remoteDesktop.lockingOnExit"
+        : recovery.current.at || status === "reconnecting"
+          ? screenPlugin
+            ? "remoteDesktop.liveScreenReconnecting"
+            : "remoteDesktop.reconnecting"
+          : screenPlugin
+            ? "remoteDesktop.liveScreenConnecting"
+            : "remoteDesktop.connecting",
   );
   const ConnectionIcon = screenPlugin ? Smartphone : Monitor;
   const [busy, setBusy] = useState(false);
@@ -1021,6 +1028,7 @@ export function RemoteDesktopSession({
     screenPlugin ? null : caps,
     request,
     exitLock.current,
+    Boolean(handoff || screenPlugin),
   );
   const keyResync = useRef<(() => void) | null>(null);
   const heldKeyCodes = useRef(new Set<string>());
@@ -1150,6 +1158,12 @@ export function RemoteDesktopSession({
       timing.current?.("stopped");
       timing.current = null;
       generation.current++;
+      if (privacyRequired.current) {
+        preserveFrame = false;
+        preserveLease = false;
+        privacyRequired.current = false;
+      }
+      if (alive.current) setPrivacyStarting(false);
       heldKeyCodes.current.clear();
       if (copySyncTimer.current) clearTimeout(copySyncTimer.current);
       copySyncTimer.current = null;
@@ -1236,9 +1250,14 @@ export function RemoteDesktopSession({
       console.debug("[remote-desktop] connection failed", {
         code: code ?? "UNKNOWN",
       });
-      const blocked = /DESKTOP_STOPPED/.test(code ?? message)
-        ? "hostDisconnected"
-        : remoteDesktopFailureKey(code ?? message);
+      const reason = code ?? message;
+      const privacy = privacyRequired.current;
+      const blocked = privacy && /TIMEOUT/.test(reason)
+        ? "privacyStartTimeout"
+        : /DESKTOP_STOPPED/.test(reason)
+          ? "hostDisconnected"
+          : remoteDesktopFailureKey(reason) ?? (privacy ? "privacyStartFailed" : null);
+      if (privacy) setOperations(false);
       stop(
         !blocked,
         false,
@@ -1291,6 +1310,10 @@ export function RemoteDesktopSession({
   const releaseControl = useCallback(() => {
     const current = active.current;
     if (!current?.controlling) return;
+    if (current.privacyActive) {
+      fail(new Error("DESKTOP_PRIVACY_UNAVAILABLE"));
+      return;
+    }
     current.controlling = false;
     send({ type: "control", enabled: false });
     if (alive.current) {
@@ -1298,7 +1321,7 @@ export function RemoteDesktopSession({
       setKeyboard(false);
       setLease({ ...current });
     }
-  }, [send]);
+  }, [fail, send]);
   const resolveControlFailure = (cause: unknown, restoreInput = false) => {
     switch (controlFailureAction(cause)) {
       case "release":
@@ -1315,6 +1338,10 @@ export function RemoteDesktopSession({
     current: RemoteDesktopLease,
     controlling: boolean,
   ) => {
+    if (!controlling && current.privacyActive) {
+      if (active.current === current) fail(new Error("DESKTOP_PRIVACY_UNAVAILABLE"));
+      return;
+    }
     pendingHostControl.current = null;
     if (current.controlling !== controlling) {
       current.controlling = controlling;
@@ -1475,12 +1502,33 @@ export function RemoteDesktopSession({
               ? { screen: { plugin: screenPlugin, id: screenId } }
               : {}),
             control: true,
+            requirePrivacy: async (host) => {
+              if (host.platform !== "win32" || handoff || screenPlugin) return false;
+              privacyRequired.current = true;
+              protectedWindowsDevice.current = deviceId;
+              const required = await safety.requirePrivacy(host);
+              if (current !== generation.current) throw new Error("DESKTOP_VIDEO_STOPPED");
+              privacyRequired.current = required;
+              if (!required) protectedWindowsDevice.current = null;
+              return required;
+            },
+            onPrivacyStart: () => setPrivacyStarting(true),
             onStart: () => {
               recovery.current.resuming = true;
             },
-            isCurrent: () => current === generation.current && alive.current,
+            isCurrent: () =>
+              current === generation.current &&
+              alive.current &&
+              (!privacyRequired.current ||
+                (focusedRef.current && AppState.currentState === "active")),
             onCapabilities: (result) => {
               mark("capabilities");
+              if (
+                !handoff && !screenPlugin &&
+                protectedWindowsDevice.current === deviceId &&
+                result.platform !== "win32"
+              )
+                throw new Error("DESKTOP_PRIVACY_UNAVAILABLE");
               capsRef.current = { deviceId, value: result };
               setHostCaps({ deviceId, value: result });
               if (
@@ -1488,6 +1536,7 @@ export function RemoteDesktopSession({
                   (recovery.current.returned && result.platform !== "linux")) &&
                 !handoff &&
                 !screenPlugin &&
+                result.platform !== "win32" &&
                 supportsAutoUnlock(result.platform)
               ) {
                 if (result.platform === "linux") {
@@ -1517,6 +1566,8 @@ export function RemoteDesktopSession({
               }
             },
           });
+        if (current !== generation.current) return;
+        setPrivacyStarting(false);
         const display = next.display;
         recovery.current.displayId = display.id;
         mark("capture-started");
@@ -1557,6 +1608,7 @@ export function RemoteDesktopSession({
           if (current !== generation.current) return;
           setLease({ ...next });
         }
+        if (current !== generation.current || active.current !== next) return;
         send({
           type: "init",
           trickleIce: result.trickleIce === true,
@@ -1615,6 +1667,7 @@ export function RemoteDesktopSession({
       t,
       videoPreferencesLoaded,
       connectionRouteLoaded,
+      safety.requirePrivacy,
       lockOnExitLoaded,
       idleTimeoutLoaded,
       viewerSession,
@@ -1695,6 +1748,7 @@ export function RemoteDesktopSession({
       !pipEnabledRef.current ||
       !NativeRemoteDesktopView ||
       !active.current ||
+      active.current.privacyActive ||
       !canPip
     ) {
       await leave(returnToSource);
@@ -1723,6 +1777,16 @@ export function RemoteDesktopSession({
       }
     }
     returnToSource();
+  };
+  const changePrivacy = (enabled: boolean) => {
+    if (windowsDesktop) {
+      protectedWindowsDevice.current = enabled ? deviceId : null;
+      recovery.current.enabled = false;
+      void stop();
+      setOperations(false);
+      setError("privacyReconnect");
+    }
+    safety.onPrivacy(enabled);
   };
   const retry = () => {
     videoRoute.restart();
@@ -1773,6 +1837,10 @@ export function RemoteDesktopSession({
     const subscription = AppState.addEventListener("change", (state) => {
       setAppState(state);
       send({ type: "statsVisibility", hidden: state !== "active" });
+      if (state !== "active" && privacyRequired.current && connecting.current) {
+        pause();
+        return;
+      }
       if (state !== "active")
         setNetwork((previous) => previous?.videoQuality ? { ...previous, videoQuality: null } : previous);
       if (state === "active") presentationReturnedToActive.current = true;
@@ -1854,6 +1922,10 @@ export function RemoteDesktopSession({
             AppState.currentState !== "active"
           )
             return;
+          if (current.privacyActive && result.controlling !== true) {
+            fail(new Error("DESKTOP_PRIVACY_UNAVAILABLE"));
+            return;
+          }
           if (result.controlling === false) {
             if (controlInFlight.current) return;
             pendingHostControl.current = null;
@@ -1875,6 +1947,10 @@ export function RemoteDesktopSession({
         })
         .catch((cause) => {
           if (active.current !== current) return;
+          if (current.privacyActive) {
+            fail(cause);
+            return;
+          }
           if (
             cause &&
             typeof cause === "object" &&
@@ -2597,6 +2673,7 @@ export function RemoteDesktopSession({
       case "inputOverflow": {
         if (!current.controlling) break;
         releaseControl();
+        if (active.current !== current) break;
         foregroundRestorePending.current = true;
         requestHostControl(current, false);
         break;
@@ -2834,6 +2911,7 @@ export function RemoteDesktopSession({
     const restoration = controlRestoration.current;
     if (
       !current ||
+      current.privacyActive ||
       !caps?.backgroundViewing ||
       (NativeRemoteDesktopView ? !frameReady : !canPip) ||
       !remotePresentation ||
@@ -2984,6 +3062,7 @@ export function RemoteDesktopSession({
       type: "pipPolicy",
       enabled:
         pipEnabled &&
+        !lease.privacyActive &&
         frameReady &&
         caps?.backgroundViewing === true &&
         !settingBusy,
@@ -3268,6 +3347,10 @@ export function RemoteDesktopSession({
             ? (previous ?? fittedBase)
             : { width: next.display.width, height: next.display.height },
       );
+      if (current.privacyActive && !next.controlling) {
+        fail(new Error("DESKTOP_PRIVACY_UNAVAILABLE"));
+        return;
+      }
       applyDisplay(next, restore || Boolean(modeId), keepVideo, videoKept);
       const control = next.controlling
         ? { controlling: true }
@@ -3357,6 +3440,10 @@ export function RemoteDesktopSession({
         hostCaps.autoControl === true,
       );
       if (!isCurrent()) return false;
+      if (current.privacyActive && !current.controlling) {
+        fail(new Error("DESKTOP_PRIVACY_UNAVAILABLE"));
+        return false;
+      }
       rememberedResolutionLease.current = current.lease;
       if (fit) {
         fitEdge.current = Math.max(remembered.width, remembered.height);
@@ -4088,6 +4175,7 @@ export function RemoteDesktopSession({
     !caps?.canControl;
   const pipAvailable = Boolean(
     remotePresentation &&
+    !lease?.privacyActive &&
     caps?.backgroundViewing &&
     (NativeRemoteDesktopView || canPip),
   );
@@ -4376,6 +4464,9 @@ export function RemoteDesktopSession({
                   ),
                   retry,
                 )}
+              {windowsDesktop &&
+                (error === "privacyStartFailed" || error === "privacyStartTimeout") &&
+                button(t("remoteDesktop.privacyDisable"), () => changePrivacy(false))}
               {error === "permissionHint" && focused && (
                 <ScrollView style={{ flex: 1 }}>
                   <PermissionGuide
@@ -4572,7 +4663,7 @@ export function RemoteDesktopSession({
                             privacy: safety.privacy,
                             privacyActive: safety.privacyActive,
                             privacyAvailable: safety.privacyAvailable,
-                            onPrivacy: safety.onPrivacy,
+                            onPrivacy: changePrivacy,
                             hostMute: safety.hostMute,
                             hostMuteAvailable: safety.hostMuteAvailable,
                             onHostMute: safety.onHostMute,

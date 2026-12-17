@@ -68,10 +68,10 @@ export interface SshAccessTargetPorts {
   managedCloudInstance(): boolean;
   detectCloudGuest(): Promise<boolean>;
   readSettings(): SshAccessSettings;
-  writeEnabledOverride(value: boolean | undefined): Promise<void>;
+  writeEnabledOverride(value: boolean | undefined, check?: () => void): Promise<void>;
   onlineDesktopPeers(): readonly string[];
   sendAnnounce(deviceId: string, payload: SshAccessAnnounce): void;
-  revokeDevice(deviceId: string): Promise<void | string>;
+  revokeDevice(deviceId: string, check?: () => void): Promise<void | string>;
   deviceName?(deviceId: string): string | undefined;
   readDeviceDirectory(): Promise<readonly string[] | null>;
   canWrite?(): boolean;
@@ -749,7 +749,7 @@ export function createSshAccessTarget(ports: SshAccessTargetPorts) {
         const captured = await ensureReady(check);
         check?.();
         if (!writable()) fail('SSH_ACCESS_UNAVAILABLE', 'this profile is in use by another Cindy process');
-        await ports.writeEnabledOverride(enabled === null ? undefined : enabled);
+        await ports.writeEnabledOverride(enabled === null ? undefined : enabled, check && publicationGuard(captured, check));
         await runReconcile('setting', { check: publicationGuard(captured, scopeCheck) });
         check?.();
         return localState();
@@ -791,7 +791,7 @@ export function createSshAccessTarget(ports: SshAccessTargetPorts) {
         const captured = await ensureReady(check);
         check?.();
         const wasRevoked = ports.readSettings().revokedControllers.includes(deviceId);
-        const confirmation = wasRevoked ? undefined : await ports.revokeDevice(deviceId);
+        const confirmation = wasRevoked ? undefined : await ports.revokeDevice(deviceId, check && publicationGuard(captured, check));
         const sessions = await runReconcile('remove-device', { awaitSessions: true, check: publicationGuard(captured, scopeCheck) });
         return { state: await localState(), revoked: !wasRevoked, sessions, ...(confirmation && { pending: true as const }) };
       });
