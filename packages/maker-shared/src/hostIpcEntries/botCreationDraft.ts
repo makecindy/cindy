@@ -6,6 +6,18 @@ const boundedText = (maxLength: number) => ({ type: 'string', nonBlank: true, ma
 export const BOT_CREATION_DRAFT_IPC: readonly HostIpcEntry[] = [
   {
     contractVersion: 1,
+    channel: 'local-db:bots:create:v2',
+    access: 'write',
+    audience: ['local'],
+    sender: 'trusted-app-renderer',
+    nativeOnly: true,
+    documentScope: 'connection',
+    awaitsAcceptedWork: true,
+    params: [{ type: 'json' }],
+    result: { type: 'json' },
+  },
+  {
+    contractVersion: 1,
     channel: 'local-db:bots:generate-draft',
     access: 'write',
     audience: ['local'],

@@ -23,7 +23,11 @@ import { captureReplyIdentity } from '../assembly/reply-scope.js';
 import { HostIpcOwnerScopeChangedError } from '../typed-error.mjs';
 import { captureHostTaskWriteAdmission, type HostTaskWriteAdmissionDeps } from '../agent/provisional-session-commit.js';
 import { createHostCompanionProfileWriter, createHostCompanionProjectNamer, type HostCompanionProfilePorts } from '../agent/companion-local.js';
-import { readHostBotCreationDraft } from '../agent/wave4/botCreationDraftCore.js';
+import {
+  hasCreationDraftToken,
+  readHostBotCreationDraft,
+  verifyHostBotCreationDraft,
+} from '../agent/wave4/botCreationDraftCore.js';
 import type { HostIpcBinding } from './index.js';
 import type { createHostMessageStore } from '../message-store.js';
 
@@ -152,55 +156,115 @@ export async function recoverHostCompanionInvitations(profileDir: string, ports:
   for (const { id } of profiles) enqueueCompanionInvitation(profileDir, ports, id, owner, assertWritable);
 }
 
+export interface HostDraftCreateAuthority {
+  readonly documentId: string;
+  readonly documentSignal: AbortSignal;
+  readonly nativeHostInstance: string;
+  assertDelivery(): void;
+  assertWritable(): void;
+}
+
+export async function createCompanionProfileOnHost(
+  profileDir: string,
+  ports: CompanionProfileIpcPorts,
+  raw: unknown,
+  ctx: HostIpcHandlerContext,
+  draftAuthority?: HostDraftCreateAuthority,
+) {
+  const body = requireObject(raw);
+  if (body.generateAvatar === true) {
+    throwIpcError('UNSUPPORTED_CAPABILITY', 'AI companion portraits are not available in Host client mode');
+  }
+  const carriesDraft = hasCreationDraftToken(body);
+  if (!draftAuthority && carriesDraft) {
+    throwIpcError('PERMISSION_DENIED', 'Companion draft creation requires an authenticated native window');
+  }
+  if (draftAuthority && !carriesDraft) {
+    throwIpcError('INVALID_PARAMS', 'creationDraftToken is required');
+  }
+  const owner = acquireOwner(ports, ctx);
+  const admit = captureHostTaskWriteAdmission(ports, ctx);
+  const assertBackground = captureInvitationAdmission(ports, ctx.owner, owner.snapshot);
+  let verifyBoundDraft: (() => void) | undefined;
+  const assertDelivery = () => {
+    owner.assertCurrent();
+    draftAuthority?.assertDelivery();
+  };
+  const assertWritable = () => {
+    assertDelivery();
+    admit();
+    draftAuthority?.assertWritable();
+    verifyBoundDraft?.();
+  };
+  assertWritable();
+  const readDraft = draftAuthority
+    ? (token: unknown) => {
+        const scope = {
+          client: owner.client,
+          ownerGeneration: ctx.owner.ownerGeneration,
+          clientEpoch: owner.snapshot.clientEpoch,
+          documentId: draftAuthority.documentId,
+          documentSignal: draftAuthority.documentSignal,
+          nativeHostInstance: draftAuthority.nativeHostInstance,
+          assertCurrent: () => {
+            assertDelivery();
+            admit();
+            draftAuthority.assertWritable();
+          },
+        };
+        const entry = readHostBotCreationDraft(token, scope);
+        verifyBoundDraft = () => verifyHostBotCreationDraft(token, entry, scope);
+        return entry;
+      }
+    : undefined;
+  if (readDraft) {
+    readDraft(body.creationDraftToken);
+  }
+  if (body.prepareInvitation === true || body.welcomeMessage) {
+    const config = body.capabilities && typeof body.capabilities === 'object' && !Array.isArray(body.capabilities)
+      ? body.capabilities as Record<string, unknown> : {};
+    const valid = await resolveCompanionRoute(ports, config, assertWritable);
+    assertWritable();
+    if (!valid) throwIpcError('INVALID_PARAMS', 'Model route unavailable');
+  }
+  const writer = createHostCompanionProfileWriter({
+    ...ports,
+    profileDir,
+    captureOwner: () => ({ ...owner, assertCurrent: assertWritable }),
+    ...(readDraft ? { readBotCreationDraft: readDraft } : {}),
+    async validateTaskModel(route) {
+      assertWritable();
+      const resolved = await ports.resolveTaskModel(route);
+      assertWritable();
+      return !!resolved;
+    },
+    assertCommittedInvitationWritable: assertBackground,
+    async readProfile(client, botId) {
+      const [row] = await client.drizzle.select().from(botProfiles).where(eq(botProfiles.id, botId)).limit(1);
+      assertDelivery();
+      if (!row) throwIpcError('NOT_FOUND', 'Bot does not exist');
+      return readBotProfileProjection(owner, row, row.canonicalSessionId, null, {
+        isTurnRunning: () => false, readModelChain: ports.readEffectiveBotModelChain,
+      });
+    },
+    readBotInvitationLocale(rawLocale) {
+      return SUPPORTED_LOCALES.find(locale => locale === rawLocale) ?? 'zh-CN';
+    },
+    queueBotInvitation(botId) {
+      enqueueCompanionInvitation(profileDir, ports, botId, owner, assertBackground);
+    },
+  });
+  const capabilities = body.capabilities && typeof body.capabilities === 'object' && !Array.isArray(body.capabilities)
+    ? body.capabilities : {};
+  const payload = draftAuthority ? body : { ...body, creationDraftToken: undefined };
+  return writer.createBotProfile({ ...payload, capabilities: { projectMode: true, ...capabilities } });
+}
+
 export function companionProfileIpcBindings(profileDir: string, ports: CompanionProfileIpcPorts): Record<string, HostIpcBinding> {
   setBotInvitationRuntimeReady({});
   return {
     async 'local-db:bots:create'([raw], ctx) {
-      const body = requireObject(raw);
-      if (body.generateAvatar === true) {
-        throwIpcError('UNSUPPORTED_CAPABILITY', 'AI companion portraits are not available in Host client mode');
-      }
-      const owner = acquireOwner(ports, ctx);
-      const admit = captureHostTaskWriteAdmission(ports, ctx);
-      const assertBackground = captureInvitationAdmission(ports, ctx.owner, owner.snapshot);
-      const assertWritable = () => { owner.assertCurrent(); admit(); };
-      assertWritable();
-      if (body.prepareInvitation === true || body.welcomeMessage) {
-        const config = body.capabilities && typeof body.capabilities === 'object' && !Array.isArray(body.capabilities)
-          ? body.capabilities as Record<string, unknown> : {};
-        const valid = await resolveCompanionRoute(ports, config, assertWritable);
-        assertWritable();
-        if (!valid) throwIpcError('INVALID_PARAMS', 'Model route unavailable');
-      }
-      const writer = createHostCompanionProfileWriter({
-        ...ports, profileDir, captureOwner: () => ({ ...owner, assertCurrent: assertWritable }),
-        readBotCreationDraft: token => readHostBotCreationDraft(token, {
-          client: owner.client,
-          ownerGeneration: ctx.owner.ownerGeneration,
-          clientEpoch: owner.snapshot.clientEpoch,
-          documentId: ctx.callerDocument,
-          assertCurrent: assertWritable,
-        }),
-        async validateTaskModel(route) { return !!await ports.resolveTaskModel(route); },
-        assertCommittedInvitationWritable: assertBackground,
-        async readProfile(client, botId) {
-          const [row] = await client.drizzle.select().from(botProfiles).where(eq(botProfiles.id, botId)).limit(1);
-          assertWritable();
-          if (!row) throwIpcError('NOT_FOUND', 'Bot does not exist');
-          return readBotProfileProjection(owner, row, row.canonicalSessionId, null, {
-            isTurnRunning: () => false, readModelChain: ports.readEffectiveBotModelChain,
-          });
-        },
-        readBotInvitationLocale(raw) {
-          return SUPPORTED_LOCALES.find(locale => locale === raw) ?? 'zh-CN';
-        },
-        queueBotInvitation(botId) {
-          enqueueCompanionInvitation(profileDir, ports, botId, owner, assertBackground);
-        },
-      });
-      const capabilities = body.capabilities && typeof body.capabilities === 'object' && !Array.isArray(body.capabilities)
-        ? body.capabilities : {};
-      return writer.createBotProfile({ ...body, capabilities: { projectMode: true, ...capabilities } });
+      return createCompanionProfileOnHost(profileDir, ports, raw, ctx);
     },
     async 'local-db:bots:retry-invitation'([raw], ctx) {
       const botId = readText(raw, 'botId', 128, true);

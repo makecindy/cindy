@@ -9,6 +9,10 @@ import {
   createHostBotCreationDraftGenerator,
   type HostBotCreationDraftPorts,
 } from '../agent/wave4/botCreationDraftCore.js';
+import {
+  createCompanionProfileOnHost,
+  type HostDraftCreateAuthority,
+} from '../ipc-bindings/companion-profile.js';
 import { getHostDocumentLifetime } from '../ipc/document-lifetime.js';
 import type { HostIpcBinding, HostIpcHandlerContext, ResultFields } from '../ipc-bindings/index.js';
 import type { HostAssemblyContext, HostFamilyAssembly } from './context.js';
@@ -24,20 +28,30 @@ declare module './family-ports.js' {
   }
 }
 
-function captureDraftRequest(ctx: HostAssemblyContext, request: HostIpcHandlerContext) {
+function captureNativeDocumentScope(ctx: HostAssemblyContext, request: HostIpcHandlerContext) {
   if (isDeviceLinkInvoke()) {
-    throwIpcError('PERMISSION_DENIED', 'Companion draft generation is local only');
+    throwIpcError('PERMISSION_DENIED', 'Companion draft operation is local only');
+  }
+  const documentId = request.callerDocument;
+  const nativeHostInstance = request.nativeHostInstance;
+  const assertCallerAuthorized = request.assertCallerAuthorized;
+  if (
+    request.caller !== 'local' ||
+    typeof documentId !== 'string' ||
+    !documentId.trim() ||
+    typeof nativeHostInstance !== 'string' ||
+    !nativeHostInstance.trim() ||
+    typeof assertCallerAuthorized !== 'function'
+  ) {
+    throwIpcError('PERMISSION_DENIED', 'Authenticated native window required');
   }
   const docSignal = getHostDocumentLifetime(request);
   request.signal.throwIfAborted();
+  assertCallerAuthorized();
   assertHostTaskOwner(ctx.localDbAdmission, request.owner);
   const dbSnapshot = getCurrentDbClientSnapshot();
   if (!dbSnapshot || dbSnapshot.userId !== request.owner.dataOwnerId) {
     throwIpcError('PRECONDITION_FAILED', 'Companion database unavailable');
-  }
-  const runtime = ctx.botCreationDraft.capture();
-  if (!runtime) {
-    throwIpcError('PRECONDITION_FAILED', 'Companion draft runtime unavailable');
   }
   const lease: typeof ctx.admission & { assertDeliveryCurrent?(): void } = ctx.admission;
   const admit = captureHostTaskWriteAdmission(ctx.localDbAdmission, request);
@@ -46,10 +60,13 @@ function captureDraftRequest(ctx: HostAssemblyContext, request: HostIpcHandlerCo
   const profilePath = realpathSync.native(ctx.profileDir);
   const assertDelivery = () => {
     if (isDeviceLinkInvoke()) {
-      throwIpcError('PERMISSION_DENIED', 'Companion draft generation is local only');
+      throwIpcError('PERMISSION_DENIED', 'Companion draft operation is local only');
     }
     request.signal.throwIfAborted();
-    getHostDocumentLifetime(request);
+    assertCallerAuthorized();
+    if (getHostDocumentLifetime(request) !== docSignal || docSignal.aborted) {
+      throwIpcError('PERMISSION_DENIED', 'Original native window document expired');
+    }
     assertHostTaskOwner(ctx.localDbAdmission, request.owner);
     if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner) {
       throwIpcError('PRECONDITION_FAILED', 'Active account changed');
@@ -60,7 +77,6 @@ function captureDraftRequest(ctx: HostAssemblyContext, request: HostIpcHandlerCo
     if (lease && realpathSync.native(ctx.profileDir) !== profilePath) {
       throwIpcError('PRECONDITION_FAILED', 'Profile root changed');
     }
-    runtime.assertCurrent();
     if (typeof lease.assertDeliveryCurrent === 'function') lease.assertDeliveryCurrent();
     else lease.assertCurrent();
   };
@@ -79,15 +95,52 @@ function captureDraftRequest(ctx: HostAssemblyContext, request: HostIpcHandlerCo
     }
   });
   return {
+    dbSnapshot,
+    owner,
+    ownerRoot,
+    documentId,
+    documentSignal: docSignal,
+    nativeHostInstance,
+    assertDelivery,
+    assertWritable,
+  };
+}
+
+function captureDraftRequest(ctx: HostAssemblyContext, request: HostIpcHandlerContext) {
+  const nativeScope = captureNativeDocumentScope(ctx, request);
+  const runtime = ctx.botCreationDraft.capture();
+  if (!runtime) {
+    throwIpcError('PRECONDITION_FAILED', 'Companion draft runtime unavailable');
+  }
+  const assertDelivery = () => {
+    nativeScope.assertDelivery();
+    runtime.assertCurrent();
+  };
+  const assertWritable = () => {
+    nativeScope.assertWritable();
+    runtime.assertCurrent();
+  };
+  assertWritable();
+  request.registerReplyCheck?.(() => {
+    try {
+      assertDelivery();
+      return true;
+    } catch {
+      return false;
+    }
+  });
+  return {
     runtime,
     scope: {
-      client: dbSnapshot.client,
-      owner,
+      client: nativeScope.dbSnapshot.client,
+      owner: nativeScope.owner,
       ownerGeneration: request.owner.ownerGeneration,
-      clientEpoch: dbSnapshot.clientEpoch,
-      ownerRoot,
-      documentId: request.callerDocument,
-      signal: AbortSignal.any([request.signal, docSignal]),
+      clientEpoch: nativeScope.dbSnapshot.clientEpoch,
+      ownerRoot: nativeScope.ownerRoot,
+      documentId: nativeScope.documentId,
+      documentSignal: nativeScope.documentSignal,
+      nativeHostInstance: nativeScope.nativeHostInstance,
+      signal: AbortSignal.any([request.signal, nativeScope.documentSignal]),
       assertWritable,
       assertDelivery,
     },
@@ -97,7 +150,7 @@ function captureDraftRequest(ctx: HostAssemblyContext, request: HostIpcHandlerCo
 export const botCreationDraftFamily = {
   family: 'bot-creation-draft',
   ports: { botCreationDraft: 'lazy' },
-  replyChannels: ['local-db:bots:generate-draft'],
+  replyChannels: ['local-db:bots:create:v2', 'local-db:bots:generate-draft'],
   replyScope: () => captureReplyIdentity(getCurrentDbClientSnapshot),
   resultFields: {
     'local-db:bots:generate-draft': {
@@ -115,6 +168,17 @@ export const botCreationDraftFamily = {
         const captured = captureDraftRequest(ctx, request);
         const generate = createHostBotCreationDraftGenerator(captured.runtime);
         return generate(raw, captured.scope);
+      },
+      async 'local-db:bots:create:v2'([raw], request) {
+        const nativeScope = captureNativeDocumentScope(ctx, request);
+        const draftAuthority: HostDraftCreateAuthority = {
+          documentId: nativeScope.documentId,
+          documentSignal: nativeScope.documentSignal,
+          nativeHostInstance: nativeScope.nativeHostInstance,
+          assertDelivery: nativeScope.assertDelivery,
+          assertWritable: nativeScope.assertWritable,
+        };
+        return createCompanionProfileOnHost(ctx.profileDir, ctx.companionProfile, raw, request, draftAuthority);
       },
     };
   },

@@ -40,12 +40,18 @@ const draftInputSchema = z.object({
 
 export type HostBotCreationDraftPayload = z.infer<typeof draftOutputSchema>;
 
+export function hasCreationDraftToken(body: Record<string, unknown>): boolean {
+  return body.creationDraftToken !== undefined && body.creationDraftToken !== null && body.creationDraftToken !== '';
+}
+
 export interface HostBotCreationDraftEntry {
   client: DbClient;
   owner: string;
   ownerGeneration: number;
   clientEpoch: number;
-  documentId?: string;
+  documentId: string;
+  documentSignal: AbortSignal;
+  nativeHostInstance: string;
   expires: number;
   botId: string;
   avatarInvocationId?: string;
@@ -55,9 +61,11 @@ export interface HostBotCreationDraftEntry {
 export interface HostBotCreationDraftReadScope {
   client: DbClient;
   owner?: string;
-  ownerGeneration?: number;
-  clientEpoch?: number;
+  ownerGeneration: number;
+  clientEpoch: number;
   documentId?: string;
+  documentSignal?: AbortSignal;
+  nativeHostInstance?: string;
   assertCurrent?: () => void;
   now?: () => number;
 }
@@ -120,7 +128,9 @@ export interface HostBotCreationDraftScope {
   ownerGeneration: number;
   clientEpoch: number;
   ownerRoot: string;
-  documentId?: string;
+  documentId: string;
+  documentSignal: AbortSignal;
+  nativeHostInstance: string;
   signal: AbortSignal;
   assertWritable(): void;
   assertDelivery(): void;
@@ -128,10 +138,32 @@ export interface HostBotCreationDraftScope {
 
 export interface HostBotCreationDraftStore {
   read(token: unknown, scope: HostBotCreationDraftReadScope): HostBotCreationDraftEntry;
+  verify(token: unknown, entry: HostBotCreationDraftEntry, scope: HostBotCreationDraftReadScope): void;
   save(token: string, entry: HostBotCreationDraftEntry, now?: number): void;
   tryAcquireFlight(client: DbClient): boolean;
   releaseFlight(client: DbClient): void;
   clear(client: DbClient): void;
+}
+
+function assertNativeDraftScope(scope: {
+  documentId?: string;
+  documentSignal?: AbortSignal;
+  nativeHostInstance?: string;
+}): asserts scope is {
+  documentId: string;
+  documentSignal: AbortSignal;
+  nativeHostInstance: string;
+} {
+  if (
+    typeof scope.documentId !== 'string' ||
+    !scope.documentId.trim() ||
+    typeof scope.nativeHostInstance !== 'string' ||
+    !scope.nativeHostInstance.trim() ||
+    !scope.documentSignal ||
+    scope.documentSignal.aborted
+  ) {
+    throwIpcError('PERMISSION_DENIED', 'Companion draft requires an authenticated native window');
+  }
 }
 
 export function createHostBotCreationDraftStore(): HostBotCreationDraftStore {
@@ -147,30 +179,52 @@ export function createHostBotCreationDraftStore(): HostBotCreationDraftStore {
     return entries;
   }
 
+  function matchEntry(
+    token: unknown,
+    scope: HostBotCreationDraftReadScope,
+    expectedEntry?: HostBotCreationDraftEntry,
+  ): HostBotCreationDraftEntry {
+    scope.assertCurrent?.();
+    assertNativeDraftScope(scope);
+    const now = scope.now ?? Date.now;
+    const expectedOwner = scope.owner ?? activeOwnerScopeKey();
+    const entry = typeof token === 'string' && token.length > 0 ? byClient.get(scope.client)?.get(token) : undefined;
+    if (
+      !entry ||
+      (expectedEntry !== undefined && entry !== expectedEntry) ||
+      entry.client !== scope.client ||
+      entry.owner !== expectedOwner ||
+      entry.ownerGeneration !== scope.ownerGeneration ||
+      entry.clientEpoch !== scope.clientEpoch ||
+      entry.nativeHostInstance !== scope.nativeHostInstance ||
+      entry.documentId !== scope.documentId ||
+      entry.documentSignal !== scope.documentSignal ||
+      entry.documentSignal.aborted ||
+      entry.expires <= now() ||
+      isAppSessionBoundaryPending()
+    ) {
+      throwIpcError('PRECONDITION_FAILED', '伙伴草稿已过期，请重新生成');
+    }
+    return entry;
+  }
+
   return {
     read(token, scope) {
-      scope.assertCurrent?.();
-      const now = scope.now ?? Date.now;
-      const expectedOwner = scope.owner ?? activeOwnerScopeKey();
-      const entry = typeof token === 'string' ? byClient.get(scope.client)?.get(token) : undefined;
-      if (
-        !entry ||
-        entry.client !== scope.client ||
-        entry.owner !== expectedOwner ||
-        (scope.ownerGeneration !== undefined && entry.ownerGeneration !== scope.ownerGeneration) ||
-        (scope.clientEpoch !== undefined && entry.clientEpoch !== scope.clientEpoch) ||
-        (scope.documentId !== undefined && entry.documentId !== undefined && entry.documentId !== scope.documentId) ||
-        entry.expires <= now() ||
-        isAppSessionBoundaryPending()
-      ) {
-        throwIpcError('PRECONDITION_FAILED', '伙伴草稿已过期，请重新生成');
-      }
-      return entry;
+      return matchEntry(token, scope);
+    },
+    verify(token, entry, scope) {
+      matchEntry(token, scope, entry);
     },
     save(token, entry, now = Date.now()) {
+      assertNativeDraftScope(entry);
       const entries = bucket(entry.client);
       for (const [key, value] of entries) {
-        if (value.owner !== entry.owner || value.ownerGeneration !== entry.ownerGeneration || value.expires <= now) {
+        if (
+          value.owner !== entry.owner ||
+          value.ownerGeneration !== entry.ownerGeneration ||
+          value.documentSignal.aborted ||
+          value.expires <= now
+        ) {
           entries.delete(key);
         }
       }
@@ -179,6 +233,13 @@ export function createHostBotCreationDraftStore(): HostBotCreationDraftStore {
         if (oldest !== undefined) entries.delete(oldest);
       }
       entries.set(token, entry);
+      entry.documentSignal.addEventListener(
+        'abort',
+        () => {
+          if (entries.get(token) === entry) entries.delete(token);
+        },
+        { once: true },
+      );
     },
     tryAcquireFlight(client) {
       if (activeFlights.has(client)) return false;
@@ -205,6 +266,15 @@ export function readHostBotCreationDraft(
   return store.read(token, scope);
 }
 
+export function verifyHostBotCreationDraft(
+  token: unknown,
+  entry: HostBotCreationDraftEntry,
+  scope: HostBotCreationDraftReadScope,
+  store: HostBotCreationDraftStore = defaultHostBotCreationDraftStore,
+): void {
+  store.verify(token, entry, scope);
+}
+
 export function createHostBotCreationDraftGenerator(ports: HostBotCreationDraftPorts) {
   const store = ports.store ?? defaultHostBotCreationDraftStore;
   const now = ports.now ?? Date.now;
@@ -219,6 +289,7 @@ export function createHostBotCreationDraftGenerator(ports: HostBotCreationDraftP
   ): Promise<BotCreationDraft> {
     const assertWritable = () => {
       scope.signal.throwIfAborted();
+      assertNativeDraftScope(scope);
       scope.assertWritable();
     };
     assertWritable();
@@ -231,6 +302,8 @@ export function createHostBotCreationDraftGenerator(ports: HostBotCreationDraftP
           ownerGeneration: scope.ownerGeneration,
           clientEpoch: scope.clientEpoch,
           documentId: scope.documentId,
+          documentSignal: scope.documentSignal,
+          nativeHostInstance: scope.nativeHostInstance,
           assertCurrent: assertWritable,
           now,
         }).draft
@@ -348,6 +421,8 @@ ${JSON.stringify({
           ownerGeneration: scope.ownerGeneration,
           clientEpoch: scope.clientEpoch,
           documentId: scope.documentId,
+          documentSignal: scope.documentSignal,
+          nativeHostInstance: scope.nativeHostInstance,
           expires: timestamp + DRAFT_TTL_MS,
           botId,
           draft,
@@ -362,6 +437,7 @@ ${JSON.stringify({
         skills: [...draft.skillRefs, ...draft.skills.map((skill) => skill.name)],
       };
     } catch (error) {
+      if (isIpcError(error) && error.code === 'PERMISSION_DENIED') throw error;
       assertWritable();
       if (isIpcError(error)) throw error;
       throwIpcError('INTERNAL', '伙伴生成失败，请重试');

@@ -85,6 +85,8 @@ export function createHostBotCreationAvatarGenerator(ports: HostBotCreationAvata
         ownerGeneration: scope.ownerGeneration,
         clientEpoch: scope.clientEpoch,
         documentId: scope.documentId,
+        documentSignal: scope.documentSignal,
+        nativeHostInstance: scope.nativeHostInstance,
         assertCurrent: assertWritable,
         now,
       });

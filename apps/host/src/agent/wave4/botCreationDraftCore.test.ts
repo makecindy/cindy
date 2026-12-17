@@ -20,7 +20,12 @@ import * as schema from '../../../../desktop/src/main/localDb/schema.js';
 import { getSharp } from '../../../../desktop/src/main/utils/lazySharp.js';
 import { botSkillsDir } from '../../../../desktop/src/main/maker-ipc/botSkillStore.js';
 import { configureUserDataDir } from '../../../../desktop/src/main/userDataPath.js';
-import { companionProfileIpcBindings, recoverHostCompanionInvitations, type CompanionProfileIpcPorts } from '../../ipc-bindings/companion-profile.js';
+import {
+  companionProfileIpcBindings,
+  createCompanionProfileOnHost,
+  recoverHostCompanionInvitations,
+  type CompanionProfileIpcPorts,
+} from '../../ipc-bindings/companion-profile.js';
 import { hostBlobStore } from '../../media-store.js';
 import { createHostBotCreationAvatarGenerator } from './botCreationAvatarCore.js';
 import {
@@ -86,6 +91,7 @@ async function setupEnv(t: TestContext) {
   let holdGen = 1;
   const stamp = () => getActiveDataOwnerPushStamp();
   const clientEpoch = getCurrentDbClientSnapshot()!.clientEpoch;
+  const defaultDocAbort = new AbortController();
   const makeScope = (overrides: Partial<HostBotCreationDraftScope> = {}): HostBotCreationDraftScope => {
     const entryHold = holdGen;
     const entryStamp = stamp();
@@ -96,6 +102,8 @@ async function setupEnv(t: TestContext) {
       clientEpoch,
       ownerRoot,
       documentId: 'doc-1',
+      documentSignal: defaultDocAbort.signal,
+      nativeHostInstance: 'inst-draft-core',
       signal: new AbortController().signal,
       assertDelivery() {
         lease.assertCurrent();
@@ -161,6 +169,7 @@ async function setupEnv(t: TestContext) {
     db,
     client,
     clientEpoch,
+    defaultDocAbort,
     providers,
     catalog,
     makeScope,
@@ -228,7 +237,19 @@ test('generate-draft validates visibility, filters capabilities, deduplicates na
 
   assert.equal(first.name, 'Cindy 3');
   assert.deepEqual(first.skills, ['pdf-tools', 'release-checklist']);
-  const stored = store.read(first.token, { client: f.client, owner: activeOwnerScopeKey(), ownerGeneration: getActiveDataOwnerPushStamp().ownerGeneration, clientEpoch: f.clientEpoch, documentId: 'doc-1' });
+  assert.throws(
+    () => store.read(first.token, { client: f.client, owner: activeOwnerScopeKey(), ownerGeneration: getActiveDataOwnerPushStamp().ownerGeneration, clientEpoch: f.clientEpoch, documentId: 'doc-1' }),
+    { code: 'PERMISSION_DENIED' },
+  );
+  const stored = store.read(first.token, {
+    client: f.client,
+    owner: activeOwnerScopeKey(),
+    ownerGeneration: getActiveDataOwnerPushStamp().ownerGeneration,
+    clientEpoch: f.clientEpoch,
+    documentId: 'doc-1',
+    documentSignal: f.defaultDocAbort.signal,
+    nativeHostInstance: 'inst-draft-core',
+  });
   assert.deepEqual(stored.draft.skillRefs, ['pdf-tools']);
   assert.deepEqual(stored.draft.mcpRefs, ['github']);
   assert.deepEqual(stored.draft.toolsetRefs, ['browser']);
@@ -237,8 +258,16 @@ test('generate-draft validates visibility, filters capabilities, deduplicates na
   assert.equal(stored.draft.greeting, undefined);
 
   assert.throws(
-    () => store.read(first.token, { client: f.client, owner: activeOwnerScopeKey(), ownerGeneration: getActiveDataOwnerPushStamp().ownerGeneration, clientEpoch: f.clientEpoch, documentId: 'doc-other' }),
-    /伙伴草稿已过期/,
+    () => store.read(first.token, {
+      client: f.client,
+      owner: activeOwnerScopeKey(),
+      ownerGeneration: getActiveDataOwnerPushStamp().ownerGeneration,
+      clientEpoch: f.clientEpoch,
+      documentId: 'doc-other',
+      documentSignal: f.defaultDocAbort.signal,
+      nativeHostInstance: 'inst-draft-core',
+    }),
+    { code: 'PRECONDITION_FAILED' },
   );
 
   await assert.rejects(
@@ -340,10 +369,13 @@ test('end-to-end Host generate-draft -> local-db:bots:create -> draft skill seed
       text: sampleDraftJson({ name: 'Atlas' }),
     }),
   });
+  const docMainAbort = new AbortController();
+  const docForeignAbort = new AbortController();
+  const docSameIdRegeneratedAbort = new AbortController();
   const draft = await generate({
     prompt: 'Create Atlas companion',
     modelRoute: { agentKind: 'claude-code', providerId: 'cindy', model: 'claude-sonnet-4-6' },
-  }, f.makeScope({ documentId: 'doc-main' }));
+  }, f.makeScope({ documentId: 'doc-main', documentSignal: docMainAbort.signal, nativeHostInstance: 'inst-main' }));
 
   const inserted: Array<{ sessionId: string; body: unknown }> = [];
   const changed: string[] = [];
@@ -373,36 +405,95 @@ test('end-to-end Host generate-draft -> local-db:bots:create -> draft skill seed
   const ctx = {
     caller: 'local' as const,
     callerDocument: 'doc-main',
+    nativeHostInstance: 'inst-main',
     owner: getActiveDataOwnerPushStamp(),
     signal: new AbortController().signal,
+    assertCallerAuthorized() {},
     registerReplyCheck() {},
   };
 
+  const countBots = () => f.db.prepare('SELECT COUNT(*) FROM bot_profiles').pluck().get();
+  const beforeWrites = countBots();
+
   await assert.rejects(
     async () => bindings['local-db:bots:create']([{
+      name: 'Atlas',
+      creationDraftToken: draft.token,
+    }], ctx),
+    { code: 'PERMISSION_DENIED' },
+  );
+  assert.equal(countBots(), beforeWrites);
+
+  const makeAuth = (documentId: string, documentSignal: AbortSignal, nativeHostInstance = 'inst-main') => ({
+    documentId,
+    documentSignal,
+    nativeHostInstance,
+    assertDelivery() {
+      if (documentSignal.aborted) throw new Error('[PERMISSION_DENIED] Document retired');
+      f.lease.assertCurrent();
+    },
+    assertWritable() {
+      if (documentSignal.aborted) throw new Error('[PERMISSION_DENIED] Document retired');
+      f.lease.assertCurrent();
+    },
+  });
+
+  await assert.rejects(
+    async () => createCompanionProfileOnHost(f.root, ports, {
       name: 'Atlas',
       creationDraftToken: draft.token,
       generateAvatar: true,
-    }], ctx),
-    /UNSUPPORTED_CAPABILITY|portraits are not available/,
+    }, ctx, makeAuth('doc-main', docMainAbort.signal)),
+    { code: 'UNSUPPORTED_CAPABILITY' },
   );
 
   await assert.rejects(
-    async () => bindings['local-db:bots:create']([{
+    async () => createCompanionProfileOnHost(f.root, ports, {
       name: 'Atlas',
       creationDraftToken: draft.token,
-    }], { ...ctx, callerDocument: 'doc-foreign' }),
-    /伙伴草稿已过期/,
+    }, { ...ctx, callerDocument: 'doc-foreign' }, makeAuth('doc-foreign', docForeignAbort.signal)),
+    { code: 'PRECONDITION_FAILED' },
   );
 
-  const created = await bindings['local-db:bots:create']([{
+  await assert.rejects(
+    async () => createCompanionProfileOnHost(f.root, ports, {
+      name: 'Atlas',
+      creationDraftToken: draft.token,
+    }, ctx, makeAuth('doc-main', docSameIdRegeneratedAbort.signal)),
+    { code: 'PRECONDITION_FAILED' },
+  );
+
+  await assert.rejects(
+    async () => createCompanionProfileOnHost(f.root, ports, {
+      name: 'Atlas',
+      creationDraftToken: draft.token,
+    }, { ...ctx, nativeHostInstance: 'inst-other' }, makeAuth('doc-main', docMainAbort.signal, 'inst-other')),
+    { code: 'PRECONDITION_FAILED' },
+  );
+  assert.equal(countBots(), beforeWrites);
+
+  const created = await createCompanionProfileOnHost(f.root, ports, {
     name: 'Atlas',
     description: draft.description,
     creationDraftToken: draft.token,
     prepareInvitation: true,
     locale: 'zh-CN',
-  }], ctx) as { id: string; name: string };
+  }, ctx, makeAuth('doc-main', docMainAbort.signal)) as { id: string; name: string };
   assert.equal(created.name, 'Atlas');
+
+  docMainAbort.abort();
+  await assert.rejects(
+    async () => defaultHostBotCreationDraftStore.read(draft.token, {
+      client: f.client,
+      owner: activeOwnerScopeKey(),
+      ownerGeneration: getActiveDataOwnerPushStamp().ownerGeneration,
+      clientEpoch: f.clientEpoch,
+      documentId: 'doc-main',
+      documentSignal: docMainAbort.signal,
+      nativeHostInstance: 'inst-main',
+    }),
+    { code: 'PERMISSION_DENIED' },
+  );
 
   const skillFile = await seeded.promise;
   assert.equal(fs.existsSync(skillFile), true);
@@ -428,6 +519,8 @@ test('prepared botCreationAvatarCore fails closed without callCindyMedia and per
     ownerGeneration: getActiveDataOwnerPushStamp().ownerGeneration,
     clientEpoch: f.clientEpoch,
     documentId: 'doc-1',
+    documentSignal: f.defaultDocAbort.signal,
+    nativeHostInstance: 'inst-draft-core',
     expires: Date.now() + 60_000,
     botId: 'bot_avatar_1',
     draft: {
