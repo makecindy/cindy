@@ -28,6 +28,23 @@ async function setup(active = true, sessionId = `history-${++sequence}`) {
 }
 
 describe('shared task terminal recovery', () => {
+  it('keeps a live member token pause out of recovery without suppressing a later provider quota failure', async () => {
+    const h = await setup(false);
+    const { sessionId } = h.initialProps;
+    const message = '[REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED] This shared provider has reached the 30-day token usage limit set by the owner.';
+    makerChatStore.__applyStreamEventForTest(sessionId, { sessionId, type: 'error', source: 'pi', data: { message } });
+    const error = makerChatStore.getSnapshot(sessionId).error!;
+    expect(error).toBe(message);
+    h.rerender({ ...h.initialProps, active: true, error });
+    await act(async () => { await Promise.resolve(); });
+    expect(screen.queryByText(en.sharedTaskRecovery.title)).toBeNull();
+    expect(h.result.current.askAgain).toBeUndefined();
+    expect(h.result.current.modelPickerRequest).toBe(0);
+    h.rerender({ ...h.initialProps, active: true, error: 'insufficient_quota' });
+    await screen.findByText(en.sharedTaskRecovery.title);
+    expect(h.result.current.askAgain).toBeDefined();
+  });
+
   it('does not carry a completed manual prompt across tasks or back to its original task', async () => {
     const useDialog = dialogProvider.useConfirmDialog;
     let prompts = 0;

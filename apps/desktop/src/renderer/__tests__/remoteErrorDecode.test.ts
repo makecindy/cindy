@@ -7,6 +7,33 @@ import { remoteAgentLimitErrorKey } from '../../shared/remoteAgentLimits';
 import { i18n } from '@/i18n';
 
 describe('decodeRemoteErrorMessage', () => {
+  it('preserves a member token pause through enqueue rejection and decodes the dedicated guidance', async () => {
+    const raw = 'LAZY_CREATE_FAILED: [REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED] This shared provider has reached the 30-day token usage limit set by the owner.';
+    const enqueue = vi.fn().mockRejectedValue(new Error(raw));
+    vi.stubGlobal('window', { dispatchEvent: vi.fn(), electronAPI: { maker: { input: { enqueue },
+      autoTitle: vi.fn().mockResolvedValue({ applied: true, done: true }) } } });
+    try {
+      const id = 'shared-member-token-pause';
+      expect(await makerChatStore.sendMessage(id, 'continue', 'test-model', 'medium', 'auto', '/test')).toBe(false);
+      expect(enqueue).toHaveBeenCalledOnce();
+      const message = makerChatStore.getSnapshot(id).error!;
+      expect(message).toBe(raw);
+      expect(decodeRemoteErrorMessage(message)).toBe(i18n.t('providerShare.memberTokenLimit.paused'));
+      expect(sharedTaskRecoveryFor(message, 'share:provider')).toBeUndefined();
+    } finally { vi.unstubAllGlobals(); }
+  });
+
+  it.each([
+    ['[REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED] insufficient_quota', undefined],
+    ['[REMOTE_AGENT_MEMBER_BUDGET_PAUSED] usage limit', undefined],
+    ['[REMOTE_AGENT_GROUP_USAGE_LIMIT] usage limit', undefined],
+    ['insufficient_quota', 'budget'],
+    ['[REMOTE_AGENT_OFFLINE] offline', 'offline'],
+  ])('distinguishes shared policy pauses from provider recovery for %s', (message, reason) => {
+    expect(sharedTaskRecoveryFor(message, 'share:provider')).toBe(reason);
+    expect(sharedTaskRecoveryFor(message, 'local')).toBeUndefined();
+  });
+
   it.each(['TIMEOUT', 'LINK_BUSY', 'UNRESPONSIVE'])('retains remote %s through an enqueue rejection without replay', async cause => {
     const code = `REMOTE_AGENT_${cause}`;
     const raw = `LAZY_CREATE_FAILED: [${code}] transport diagnostic`;

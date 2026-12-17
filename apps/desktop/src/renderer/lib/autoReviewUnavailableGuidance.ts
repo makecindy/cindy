@@ -10,6 +10,9 @@ export function chatRemoteErrorGuidanceKey(
   if (code === 'REMOTE_CODEX_SOURCE_UNSUPPORTED') {
     return 'settings.remote.startSession.unsupportedCodexSource';
   }
+  if (code === 'REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED') {
+    return 'providerShare.memberTokenLimit.paused';
+  }
   const guidanceCode =
     code === 'AUTO_REVIEW_UNAVAILABLE' ? autoReviewUnavailableGuidanceCode(sessionSource) : code;
   return `chat.remoteError.${guidanceCode}`;

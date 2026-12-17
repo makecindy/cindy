@@ -284,8 +284,9 @@ export function ErrorBanner({
   const explicitErrorSourceProviderId = errorSourceProviderId?.trim() || null;
   const authProviderId = explicitErrorSourceProviderId || normalizedProviderId;
   const geminiLimit = isProviderSafetyRefusal ? null : parseGeminiInputRateLimit(error);
+  const memberTokenLimitPaused = isMemberTokenLimitPaused(error);
   const isQuotaExhausted =
-    !isProviderSafetyRefusal && !isAcpUsageLimit && geminiLimit === null && isQuotaExhaustedErrorMessage(error);
+    !memberTokenLimitPaused && !isProviderSafetyRefusal && !isAcpUsageLimit && geminiLimit === null && isQuotaExhaustedErrorMessage(error);
   const isGatewayQuotaExhausted =
     (errorSourceProviderId?.trim() || null) === 'xd' &&
     Boolean(onViewBalance) &&
@@ -398,7 +399,7 @@ export function ErrorBanner({
   const isRemoteResumeRejected = isRemoteAgentResumeRejectedError(error);
   const isAttachmentAccessDenied = remoteErrorCode === 'DEVICE_LINK_MEDIA_ACCESS_DENIED';
   const remoteErrorKey = (isRemoteResumeRejected ? 'chat.remoteError.REMOTE_AGENT_RESUME_UNAVAILABLE' : null)
-    ?? (isMemberTokenLimitPaused(error) ? 'providerShare.memberTokenLimit.paused' : null)
+    ?? (memberTokenLimitPaused ? 'providerShare.memberTokenLimit.paused' : null)
     ?? (isMemberBudgetPaused(error) ? 'providerShare.memberBudget.paused' : null) ?? remoteAgentLimitErrorKey(error) ?? chatRemoteErrorGuidanceKey(remoteErrorCode, sessionSource);
   const remoteGuidance = localizeUnavailableModelGroup(error, t)
     ?? (remoteErrorKey && i18n.exists(remoteErrorKey) ? t(remoteErrorKey) : undefined);
@@ -459,7 +460,7 @@ export function ErrorBanner({
     providerId: errorSourceProviderId?.trim() || providerId?.trim() || null,
   });
   const safetyRefusalNeedsModelSwitch = isProviderSafetyRefusal && !modelSwitchedSinceRefusal;
-  const hideRetryBase = turnPolicyUnsupported || byokBindingRemoved || (reselectRequired && !!reselectModel) || remoteErrorCode === 'REMOTE_AGENT_RESUME_UNAVAILABLE' || isMemberBudgetPaused(error) || isMemberTokenLimitPaused(error) ||
+  const hideRetryBase = turnPolicyUnsupported || byokBindingRemoved || (reselectRequired && !!reselectModel) || remoteErrorCode === 'REMOTE_AGENT_RESUME_UNAVAILABLE' || isMemberBudgetPaused(error) || memberTokenLimitPaused ||
     isRemoteResumeRejected ||
     isSilentStopExhausted ||
     isClaudeGatewayOpusPlanMismatch ||

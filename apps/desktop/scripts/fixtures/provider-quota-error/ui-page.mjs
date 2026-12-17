@@ -7,6 +7,9 @@ export default {
   real: 'ErrorBanner, ErrorTailErrorBanner, localized provider quota summary and raw error disclosure',
   notCovered: 'Live API calls, provider billing, account balance changes and retry execution',
   cases: {
+    'member-pause': { about: 'A shared member limit does not offer provider billing or computer recovery' },
+    'member-pause-tail': { about: 'The same pause after reopening a task', viewport: { width: 320, height: 400 } },
+    'member-pause-history': { about: 'The member pause remains visible in history after a later reply' },
     'plugin-cooling': { about: '#17500: first plugin send shows cooldown and viewer-local retry time', viewport: { width: 320, height: 360 } },
     'shared-resume': { about: '#10187: rejected shared history offers context handoff, not unchanged retry' },
     'shared-resume-tail': { about: '#10187: persisted errors use the same recovery action' },
@@ -21,6 +24,14 @@ export default {
     narrow: { about: 'Quota summary wraps on a narrow display', viewport: { width: 320, height: 480 } },
   },
   async check(page, ui) {
+    if (ui.case.startsWith('member-pause')) {
+      assert.ok(await page.getByText(await ui.t('providerShare.memberTokenLimit.paused'), { exact: true }).isVisible());
+      assert.equal(await page.getByText(await ui.t('sharedTaskRecovery.title'), { exact: true }).count(), 0);
+      for (const key of ['sharedTaskRecovery.choose', 'chat.errorBanner.retry', 'chat.errorBanner.viewBalance']) {
+        assert.equal(await page.getByRole('button', { name: await ui.t(key), exact: true }).count(), 0);
+      }
+      return;
+    }
     if (ui.case === 'plugin-cooling') {
       const guidance = await page.evaluate(() => {
         const resetAt = new Intl.DateTimeFormat(document.documentElement.lang || 'en', { dateStyle: 'medium', timeStyle: 'short' }).format(1900000000000);
