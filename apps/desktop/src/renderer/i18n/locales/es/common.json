@@ -1514,6 +1514,8 @@
     "privacyActive": "La pantalla de privacidad está activada. Si alguien hace clic o presiona una tecla frente a la computadora, primero pregunta si quieres desconectarte.",
     "privacyStarting": "Activando la pantalla de privacidad",
     "privacyStartFailed": "No se pudo confirmar que todas las pantallas estuvieran cubiertas. Se detuvo la conexión. Comprueba la versión y los permisos del equipo remoto.",
+    "privacyStartUnsupported": "Esta computadora aún no admite activar la pantalla de privacidad antes de conectar. Se detuvo la conexión.",
+    "privacyConnectWithoutHint": "Mantén la conexión detenida si necesitas privacidad presencial. Conectar sin la pantalla de privacidad deja visible la pantalla del equipo remoto.",
     "privacyStartTimeout": "Se agotó el tiempo para confirmar la pantalla de privacidad. Se detuvo la conexión.",
     "connectWithoutPrivacy": "Desactivar la pantalla de privacidad y conectar",
     "privacyFailed": "No se pudo activar la pantalla de privacidad. Es posible que la pantalla de la computadora siga visible.",

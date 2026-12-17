@@ -11394,7 +11394,7 @@ async function initializeReadyDesktop(): Promise<void> {
   );
   installTaskMoveHost();
   registerSharedTaskIpc(isSharedTaskAvailable, isSharedTaskRelayOnline, waitForSharedTaskRelay);
-  registerProviderShareIpc();
+  registerProviderShareIpc({ hostClientMode });
   configureSharedImageAccess({
     getReceivedShares, findReceivedShare, invoke: remoteBackgroundInvoke,
     captureOwner: () => {

@@ -1496,6 +1496,8 @@
     "privacyActive": "Penutup layar aktif. Jika ada yang mengklik atau menekan tombol di komputer, Cindy menanyakan dulu sebelum memutuskan koneksi.",
     "privacyStarting": "Menyalakan penutup layar",
     "privacyStartFailed": "Tidak dapat memastikan semua layar tertutup. Koneksi dihentikan. Periksa versi dan izin komputer jarak jauh.",
+    "privacyStartUnsupported": "Komputer ini belum mendukung pengaktifan layar privasi sebelum terhubung. Koneksi dihentikan.",
+    "privacyConnectWithoutHint": "Biarkan terputus jika layar perlu tetap tertutup di lokasi. Terhubung tanpa layar privasi membuat layar komputer jarak jauh tetap terlihat di lokasi.",
     "privacyStartTimeout": "Waktu konfirmasi penutup layar habis. Koneksi dihentikan.",
     "connectWithoutPrivacy": "Matikan penutup layar dan hubungkan",
     "privacyFailed": "Gagal menyalakan penutup layar. Layar komputer mungkin masih terlihat.",

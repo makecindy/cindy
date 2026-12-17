@@ -9,6 +9,7 @@ import { wireIm, type ImServices } from './im.js';
 import { wirePluginOperations, type PluginOperationsServices } from './plugin-operations.js';
 import { wirePlugins, type PluginsServices } from './plugins.js';
 import { wirePrivacyConsent, type PrivacyConsentServices } from './privacy-consent.js';
+import { wireProviderDirectory, type ProviderDirectoryServices } from './provider-directory.js';
 import { wireProfileModels, type ProfileModelsServices } from './profile-models.js';
 import { wireRemoteSsh, type RemoteSshServices } from './remote-ssh.js';
 import { wireSessionHistoryOps, type SessionHistoryOpsServices } from './session-history-ops.js';
@@ -44,6 +45,7 @@ type HostWiringServices =
   & ImServices
   & PluginsServices
   & PrivacyConsentServices
+  & ProviderDirectoryServices
   & ProfileModelsServices
   & RemoteSshServices
   & SessionsServices
@@ -93,6 +95,7 @@ export function hostAssemblySources(ports: HostWiringServices): HostAssemblySour
     ...wireImConnections(ports),
     ...wirePluginOperations(ports),
     ...wirePrivacyConsent(ports),
+    ...wireProviderDirectory(ports),
     ...wireSessionHistoryOps(ports),
     ...wireSessionRecords(ports),
     ...wireSessionShareImport(ports),

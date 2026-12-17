@@ -1484,6 +1484,8 @@
     "privacyActive": "隱私畫面已開啟。有人在電腦前點按或按鍵時，會先詢問是否中斷連線。",
     "privacyStarting": "正在開啟隱私畫面",
     "privacyStartFailed": "無法確認所有螢幕都已遮蔽，已停止連線。請檢查遠端電腦的版本和權限。",
+    "privacyStartUnsupported": "目前電腦端暫不支援連線前自動開啟隱私畫面，已停止連線。",
+    "privacyConnectWithoutHint": "需要現場保密時請保持斷線；關閉隱私畫面並連線後，遠端電腦螢幕將在現場可見。",
     "privacyStartTimeout": "等待隱私畫面確認逾時，已停止連線。",
     "connectWithoutPrivacy": "關閉隱私畫面並連線",
     "privacyFailed": "未能開啟隱私畫面，電腦螢幕可能仍可見。",

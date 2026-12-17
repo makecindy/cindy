@@ -22,6 +22,8 @@
   "privacyStarting": "正在开启隐私屏",
   "privacyStartFailed": "未能确认隐私屏已开启，连接已停止。",
   "privacyStartTimeout": "等待隐私屏确认超时，连接已停止。",
+  "privacyStartUnsupportedHint": "当前电脑端暂不支持连接前自动开启隐私屏。需要现场保密时请保持断开；关闭隐私屏连接后，远程电脑屏幕将在现场可见。",
+  "privacyConnectWithoutHint": "需要现场保密时请保持断开；关闭隐私屏连接后，远程电脑屏幕将在现场可见。",
   "privacyDisable": "关闭隐私屏选项",
   "privacyReconnect": "隐私屏设置已更改，请重新连接。",
   "privacyFailed": "未能打开隐私屏，电脑屏幕可能仍可见。",

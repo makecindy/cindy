@@ -22,6 +22,8 @@
   "privacyStarting": "正啟隱私畫面",
   "privacyStartFailed": "隱私畫面未驗，已斷連。",
   "privacyStartTimeout": "候驗隱私畫面逾時，已斷連。",
+  "privacyStartUnsupportedHint": "彼機暫不支連前啟隱私畫面。欲保現場隱密，宜續斷連；若閉隱私畫面而連，彼機螢幕於現場可見。",
+  "privacyConnectWithoutHint": "欲保現場隱密，宜續斷連；若閉隱私畫面而連，彼機螢幕於現場可見。",
   "privacyDisable": "停用隱私畫面",
   "privacyReconnect": "隱私畫面之設已易，請復連。",
   "privacyFailed": "未能啟隱私畫面，機屏或仍可見。",

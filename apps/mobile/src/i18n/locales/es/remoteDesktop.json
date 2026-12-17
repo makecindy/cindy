@@ -22,6 +22,8 @@
   "privacyStarting": "Activando la pantalla de privacidad",
   "privacyStartFailed": "No se pudo confirmar la protección de la pantalla. Se detuvo la conexión.",
   "privacyStartTimeout": "Se agotó el tiempo de espera de la pantalla de privacidad. Se detuvo la conexión.",
+  "privacyStartUnsupportedHint": "Esta computadora aún no admite activar la pantalla de privacidad antes de conectar. Mantén la conexión detenida si necesitas privacidad presencial; conectar sin ella deja visible la pantalla del equipo remoto.",
+  "privacyConnectWithoutHint": "Mantén la conexión detenida si necesitas privacidad presencial. Conectar sin la pantalla de privacidad deja visible la pantalla del equipo remoto.",
   "privacyDisable": "Desactivar la pantalla de privacidad",
   "privacyReconnect": "Cambió la opción de privacidad. Vuelve a conectarte para aplicarla.",
   "privacyFailed": "No se pudo activar la pantalla de privacidad. Es posible que la pantalla de la computadora siga visible.",

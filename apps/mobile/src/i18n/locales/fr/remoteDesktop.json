@@ -22,6 +22,8 @@
   "privacyStarting": "Activation de l’écran de confidentialité",
   "privacyStartFailed": "Impossible de confirmer l’activation de l’écran de confidentialité. Connexion interrompue.",
   "privacyStartTimeout": "Délai d’activation de l’écran de confidentialité dépassé. Connexion interrompue.",
+  "privacyStartUnsupportedHint": "Cet ordinateur ne prend pas encore en charge l’activation de l’écran de confidentialité avant la connexion. Restez déconnecté si la confidentialité sur place est nécessaire ; sans cet écran, l’écran de l’ordinateur distant reste visible sur place.",
+  "privacyConnectWithoutHint": "Restez déconnecté si la confidentialité sur place est nécessaire. Sans écran de confidentialité, l’écran de l’ordinateur distant reste visible sur place.",
   "privacyDisable": "Désactiver l’écran de confidentialité",
   "privacyReconnect": "Préférence de confidentialité modifiée. Reconnectez-vous pour l’appliquer.",
   "privacyFailed": "Impossible d'activer l'écran de confidentialité. L'écran de l'ordinateur est peut-être encore visible.",
