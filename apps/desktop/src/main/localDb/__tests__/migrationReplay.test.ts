@@ -40,8 +40,10 @@ function drizzleDir(): string {
   return path.join(desktopRoot(), 'drizzle');
 }
 
+const SPARSE_REPLAY_MAX_SEQ = 181;
+
 function replaySparseFixture(db: Database.Database, currentVersion: number) {
-  const pending = listMigrations(drizzleDir()).filter(migration => migration.seq > currentVersion && migration.seq <= 181);
+  const pending = listMigrations(drizzleDir()).filter(migration => migration.seq > currentVersion && migration.seq <= SPARSE_REPLAY_MAX_SEQ);
   return runMigrationReplay(db, { drizzleDir: drizzleDir(), currentVersion, pending });
 }
 
@@ -936,7 +938,7 @@ describeMigrationReplay('migration replay', () => {
         )
         .all();
       const expectedSeqs = listMigrations(drizzleDir())
-        .filter((migration) => migration.seq > 39 && migration.seq <= 180)
+        .filter((migration) => migration.seq > 39 && migration.seq <= SPARSE_REPLAY_MAX_SEQ)
         .map((migration) => migration.seq);
 
       expect(result.applied.map((migration) => migration.seq)).toEqual(expectedSeqs);
@@ -1065,7 +1067,7 @@ describeMigrationReplay('migration replay', () => {
       const result = replaySparseFixture(db, 73);
 
       expect(result.applied.map((migration) => migration.seq)).toEqual(
-        listMigrations(drizzleDir()).filter((migration) => migration.seq > 73 && migration.seq <= 180).map((migration) => migration.seq),
+        listMigrations(drizzleDir()).filter((migration) => migration.seq > 73 && migration.seq <= SPARSE_REPLAY_MAX_SEQ).map((migration) => migration.seq),
       );
       expect(
         db
