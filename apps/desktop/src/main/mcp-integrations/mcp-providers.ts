@@ -203,7 +203,7 @@ import { createDesktopTaskDigestDeps } from './taskDigestHost.js';
 import { createDispatchedTasksReader } from './dispatchedTasksHost.js';
 import { createCanonicalSessionActivityBatchReader } from '../maker-ipc/sessionActivityProjection.js';
 import { createTaskToolCallAuthorizer } from '../maker-ipc/taskToolCallAuthorizer.js';
-import { isTaskBusyForArchive } from '../task-management/service.js';
+import { archiveSessionsSafely, isTaskBusyForArchive } from '../task-management/service.js';
 import { createHistoryToolCallbacks } from './historyToolCallbacks.js';
 import { authorizePluginHostToolCall, getPluginHostToolCaller, hostServiceCatalog, setHostToolProviders } from './hostToolCaller.js';
 import { createHostServiceToolExecutor } from '../cindy-brain/hostServiceCatalog.js';
@@ -220,6 +220,7 @@ import {
   assertTaskActionCurrent,
   captureTaskActionSyncGuard,
   captureTaskActionGuard,
+  isTaskActionAdmittedByReceiptRoute,
   TaskActionAuthorizationError,
   taskActionRevocationCode,
 } from '../maker-ipc/taskActionAuthorization.js';
@@ -1892,11 +1893,17 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           return { ok: false as const, errorCode: typeof code === 'string' ? code : 'INTERNAL', message: error instanceof Error ? error.message : 'Task history operation failed.' };
         }
       }),
-      setSessionsStatus: async ({ sessionIds, status }) => {
+      setSessionsStatus: async ({ sessionIds, status, onlyIfSafe }) => {
         if (!tryGetDbClient()) {
           return { ok: false, errorCode: 'HOST_NOT_READY', message: 'localDb not ready' };
         }
         try {
+          if (status === 'archived' && onlyIfSafe) {
+            const { changed, skipped } = await archiveSessionsSafely(sessionIds, {
+              beforeMutation: assertTaskActionCurrent,
+            });
+            return { ok: true, changed, skipped };
+          }
           const changed = await setSessionsStatusInDb(sessionIds, status, {
             isBusyForArchive: isTaskBusyForArchive,
             beforeMutation: assertTaskActionCurrent,
@@ -2181,6 +2188,9 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           if (!moved.movedTo) return { ok: false, errorCode: moved.errorCode, message: moved.message };
           if (expiresAtMs !== undefined)
             return { ok: false, errorCode: moved.errorCode, message: `${moved.message} expires_at only applies to tasks on this computer.`,
+              movedTo: movedReceipt(moved.movedTo) };
+          if (isTaskActionAdmittedByReceiptRoute())
+            return { ok: false, errorCode: moved.errorCode, message: `${moved.message} This reply was admitted only as a receipt to the dispatching task on this computer, so it was not forwarded to the new location. Send it to the new target_session_id if it should still go there; that send uses the normal task permission.`,
               movedTo: movedReceipt(moved.movedTo) };
           const delivered = await deliverToMovedTask(moved.movedTo, { message, delivery, dispatcherSessionId, silent });
           const result = withReplyAccessPrompt(delivered, dispatcherSessionId, delivered.movedTo?.deviceId ?? moved.movedTo.deviceId);

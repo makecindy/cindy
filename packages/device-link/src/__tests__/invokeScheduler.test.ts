@@ -44,6 +44,26 @@ it('removes only the cancelled guarded retry while waiting for admission', async
 });
 
 describe("invoke admission", () => {
+  it('admits one mobile tail read under saturation while keeping room for a send', async () => {
+    vi.useFakeTimers();
+    const scheduler = new InvokeScheduler();
+    const bulk = deferred();
+    const active = Array.from({ length: 12 }, () => scheduler.run('host', 'foreground', 30_000, () => bulk.promise));
+    const started: Record<string, number> = {};
+    const start = Date.now();
+    const read = (request: string, priority: 'foreground' | 'interactive' | 'background', latestHistory = false) =>
+      scheduler.run('host', priority, 30_000, () => {
+        started[request] = Date.now() - start;
+        return bulk.promise;
+      }, { channel: priority === 'interactive' ? 'maker:send' : 'local-db:messages:view', request, source: 'mobile', latestHistory });
+    const reads = [read('older', 'foreground'), read('prefetch', 'background', true),
+      read('tail', 'foreground', true), read('second', 'foreground', true), read('send', 'interactive')];
+    await vi.advanceTimersByTimeAsync(5_246);
+    bulk.resolve();
+    await Promise.all([...active, ...reads]);
+    expect(started).toEqual({ tail: 0, send: 0, older: 5246, prefetch: 5246, second: 5246 });
+  });
+
   it('uses existing interactive capacity even when ordinary waiting positions are full', async () => {
     const scheduler = new InvokeScheduler();
     const bulk = deferred();

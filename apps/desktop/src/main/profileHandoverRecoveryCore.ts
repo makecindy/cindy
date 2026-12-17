@@ -169,9 +169,11 @@ export function evaluateAdoptedReboot(input: {
   return { allow: false };
 }
 
+export type AdoptedRebootEndpointStatus = 'absent' | 'stale' | 'live' | 'incompatible';
+
 export function verifyAdoptedRebootRoute(input: {
   readonly platform: NodeJS.Platform;
-  readonly endpointStatus: 'absent' | 'stale' | 'live';
+  readonly endpointStatus: AdoptedRebootEndpointStatus;
   readonly ledgerStage: string | undefined;
   readonly expectedScope: string;
   readonly expectedBinding: string;
@@ -179,14 +181,24 @@ export function verifyAdoptedRebootRoute(input: {
   readonly witness: WitnessSnapshot | null;
   readonly checkpoint: StoredRecoveryCheckpoint | null;
 }): boolean {
-  if (input.platform === 'linux' || input.endpointStatus === 'live' || input.ledgerStage !== 'OFFLINE') return false;
+  if ((input.platform !== 'darwin' && input.platform !== 'win32') ||
+    (input.endpointStatus !== 'absent' && input.endpointStatus !== 'stale') ||
+    input.ledgerStage !== 'OFFLINE') return false;
   const { checkpoint, witness, transport } = input;
-  if (!checkpoint || checkpoint.started !== true || !checkpoint.recovery || !witness) return false;
+  if (!checkpoint || checkpoint.started !== true || !checkpoint.recovery || !witness || !transport) return false;
   if (input.platform === 'win32' && witness.clean !== null) return false;
-  if (!HEX64.test(witness.fingerprint) || !witness.boot.startsWith(input.platform + ':')) return false;
-  if (witness.scope !== input.expectedScope) return false;
+  if (typeof witness.fingerprint !== 'string' || !HEX64.test(witness.fingerprint) ||
+    typeof witness.boot !== 'string' || !witness.boot.startsWith(input.platform + ':') ||
+    witness.boot.length <= input.platform.length + 1) return false;
+  if (typeof witness.machine !== 'string' || !witness.machine.trim()) return false;
+  if (typeof input.expectedScope !== 'string' || !input.expectedScope.trim() || witness.scope !== input.expectedScope) return false;
+  if (typeof input.expectedBinding !== 'string' || !input.expectedBinding.trim()) return false;
+  if (typeof transport.id !== 'string' || !transport.id || typeof transport.boot !== 'string' || !transport.boot ||
+    typeof transport.owner !== 'string' || !transport.owner.trim() ||
+    !Number.isSafeInteger(transport.generation) || transport.generation < 0) return false;
   if (checkpoint.id !== transport.id || checkpoint.boot !== transport.boot ||
-    checkpoint.owner !== transport.owner || checkpoint.generation !== transport.generation) return false;
+    checkpoint.owner !== transport.owner || checkpoint.generation !== transport.generation ||
+    checkpoint.binding !== input.expectedBinding) return false;
   return checkpoint.recovery.boot === witness.boot && checkpoint.recovery.fingerprint === witness.fingerprint &&
     checkpoint.recovery.binding === input.expectedBinding;
 }

@@ -6648,3 +6648,17 @@ describe('统一面板 · 非路由 w-max 入口测宽稳定 (#14947)', () => {
     },
   );
 });
+
+it('requires a default model before copying it to a buddy', () => {
+  const buddy = { id: 'a', name: 'A', avatar: { name: 'A' }, capabilities: { modelChainOverride: null, modelChain: [] } };
+  const save = vi.fn();
+  const view = render(<BuddyModelPanel buddies={[buddy]} defaultChain={[]} onSetBuddy={save} />);
+  const trigger = () => screen.getByLabelText('modelGroups.buddies.addOwn');
+  expect(trigger().hasAttribute('disabled')).toBe(true);
+  expect(screen.getByText('modelGroups.buddies.chooseDefaultFirst')).toBeTruthy();
+  const route: BotModelRoute = { harness: 'codex', providerId: null, model: 'gpt-5.6', effort: 'medium', fastMode: false };
+  view.rerender(<BuddyModelPanel buddies={[buddy]} defaultChain={[route]} onSetBuddy={save} />);
+  expect(trigger().hasAttribute('disabled')).toBe(false);
+  expect(screen.queryByText('modelGroups.buddies.chooseDefaultFirst')).toBeNull();
+  expect(save).not.toHaveBeenCalled();
+});

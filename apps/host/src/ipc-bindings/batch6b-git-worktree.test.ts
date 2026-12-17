@@ -958,6 +958,12 @@ test('Host cleanup reads never start fsmonitor and trip consecutive timeout circ
       }
     };
     try {
+      const cooled = await read('storage-overview');
+      assert.equal(cooled.unavailableCount, 1);
+      assert.deepEqual(cooled.repos, []);
+      assert.equal(overviewDeadlineCounters.reduce((sum, count) => sum + count(), 0), 0);
+      const realNow = Date.now;
+      t.mock.method(Date, 'now', () => realNow() + 60_000);
       const overview = await read('storage-overview');
       assert.equal(overview.unavailableCount, allOwned.length);
       assert.equal(overview.repos[0].candidateCount, allOwned.length);

@@ -1338,6 +1338,8 @@ describe('isImSidebarSession / getImSidebarSessionChannel', () => {
     ['personal feishu', { source: 'feishu' }, 'feishu'],
     ['official X', { source: 'x' }, 'x'],
     ['official discord-hook', { source: 'discord-hook' }, 'discord'],
+    ['official wecom-hook', { source: 'wecom-hook' }, 'wecom'],
+    ['personal wecom', { source: 'wecom' }, 'wecom'],
     ['official slack projected via imChannel', { source: 'desktop', imChannel: 'slack' }, 'slack'],
     ['IM plugin projected via imChannel', { source: 'plugin', imChannel: 'wechat' }, 'wechat'],
     ['IM plugin via imProject fallback', { source: 'plugin', imChannel: 'im' }, 'im'],
