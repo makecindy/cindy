@@ -40,6 +40,14 @@ div.send-delivery-tip::after {
   transform: translateY(100%);
 }
 
+[data-burst] .send-delivery-glide[data-on='alternate'] {
+  transform: translateY(100%);
+}
+
+[data-burst] .send-delivery-glide[data-on='default'] {
+  transform: translateY(200%);
+}
+
 .send-delivery-row {
   position: relative;
   display: grid;

@@ -396,6 +396,9 @@ import {
 } from '@/hooks/useComposerSendShortcutPreference';
 import {
   getComposerFollowUpBehavior,
+  getAlternateComposerDelivery,
+  getComposerBurstSeconds,
+  type ComposerFollowUpBehavior,
   useComposerFollowUpPreference,
 } from '@/hooks/useComposerFollowUpPreference';
 import { SendDeliveryTip } from './SendDeliveryTip';
@@ -602,6 +605,7 @@ interface ChatInputProps {
     mentions?: MentionedResource[],
     opts?: {
       deliveryMode?: MessageDeliveryMode;
+      burstFollowUpSeconds?: number;
       builtInSkillIntent?: BuiltInSkillDraftIntent;
       providerId?: string | null;
       baselineRecovery?: boolean;
@@ -1261,11 +1265,11 @@ export function ChatInput({
   hasPausedQueueRef.current = hasPausedQueue;
   const deliveryChoiceContext = showStopButton || hasPausedQueue;
   const canSteerInCurrentContext = showStopButton ? Boolean(onQueueSteer) : hasPausedQueue;
-  const runningDeliveryMode: MessageDeliveryMode = canSteerInCurrentContext ? followUpBehavior : 'queue';
-  const alternateDeliveryMode: MessageDeliveryMode = runningDeliveryMode === 'steer' ? 'queue' : 'steer';
+  const runningDeliveryMode = canSteerInCurrentContext ? followUpBehavior : 'queue';
+  const alternateDeliveryMode = getAlternateComposerDelivery(runningDeliveryMode);
   const canSteerRunningTurnRef = useRef(canSteerInCurrentContext);
   canSteerRunningTurnRef.current = canSteerInCurrentContext;
-  const defaultDeliveryMode: MessageDeliveryMode = deliveryChoiceContext ? runningDeliveryMode : 'queue';
+  const defaultDeliveryMode = followUpBehavior === 'burst' ? 'burst' : deliveryChoiceContext ? runningDeliveryMode : 'queue';
 
   const turnGenRef = useRef(0);
   const prevShowStopRender = useRef(false);
@@ -2505,7 +2509,7 @@ export function ChatInput({
         if (enterIntent === null) return false;
 
         event.preventDefault();
-        if (enterIntent === 'queue' || enterIntent === 'steer') {
+        if (enterIntent === 'queue' || enterIntent === 'steer' || enterIntent === 'burst') {
           const isEditorEnterTarget =
             event.target instanceof Node && view.dom.contains(event.target);
           if (
@@ -3085,7 +3089,7 @@ export function ChatInput({
   voiceDraftTextRef.current = voiceInput.draftText;
   const voiceInputCancelRef = useRef(voiceInput.cancel);
   const voiceInputStopAndSendRef = useRef<
-    (deliveryMode?: MessageDeliveryMode) => void | Promise<void>
+    (deliveryMode?: ComposerFollowUpBehavior) => void | Promise<void>
   >(() => {});
   const composerSubmitRequestSendRef = useRef<(() => void | Promise<void>) | null>(null);
   const voiceInputCanStopAndSendRef = useRef(false);
@@ -3220,7 +3224,7 @@ export function ChatInput({
       if (
         isComposerEnterTarget(event.target) &&
         isModifiedEnter &&
-        (enterIntent === 'queue' || enterIntent === 'steer') &&
+        (enterIntent === 'queue' || enterIntent === 'steer' || enterIntent === 'burst') &&
         currentState !== 'listening'
       ) {
         event.preventDefault();
@@ -3235,7 +3239,7 @@ export function ChatInput({
       if (
         currentState === 'listening' &&
         isComposerEnterTarget(event.target) &&
-        (enterIntent === 'queue' || enterIntent === 'steer') &&
+        (enterIntent === 'queue' || enterIntent === 'steer' || enterIntent === 'burst') &&
         panelBridgeRef.current?.captureKey(event)
       ) {
         event.preventDefault();
@@ -3247,7 +3251,7 @@ export function ChatInput({
         currentState === 'listening' &&
         voiceInputCanStopAndSendRef.current &&
         isVoiceInputEnterTarget(event.target) &&
-        (enterIntent === 'queue' || enterIntent === 'steer') &&
+        (enterIntent === 'queue' || enterIntent === 'steer' || enterIntent === 'burst') &&
         !isVoiceInputShortcutMatch(event, voiceShortcutRef.current)
       ) {
         event.preventDefault();
@@ -5082,7 +5086,7 @@ export function ChatInput({
 
   const dispatchSendInFlightKeysRef = useRef(new Set<string>());
   const dispatchSendClearedKeysRef = useRef(new Set<string>());
-  const dispatchSendRef = useRef<(deliveryMode?: MessageDeliveryMode) => void | Promise<void>>(
+  const dispatchSendRef = useRef<(deliveryMode?: ComposerFollowUpBehavior) => void | Promise<void>>(
     () => {},
   );
   const bindReviewAction = useCallback(() => {
@@ -5095,7 +5099,7 @@ export function ChatInput({
       : null;
   }, [sessionId, deviceLinkDeviceId]);
   const dispatchSend = useCallback(
-    async (deliveryMode: MessageDeliveryMode = 'queue', captureReviewAction = bindReviewAction()) => {
+    async (deliveryMode: ComposerFollowUpBehavior = 'queue', captureReviewAction = bindReviewAction()) => {
       if (!editor) return;
       if (disabled || sendBlocked || sessionModelLoading) return;
       if ((folderTransfers.hasPending || waitingForFoldersRef.current) &&
@@ -5825,7 +5829,8 @@ export function ChatInput({
             filesToSend,
             mentionsToSend,
             {
-              deliveryMode,
+              deliveryMode: deliveryMode === 'burst' ? 'queue' : deliveryMode,
+              ...(deliveryMode === 'burst' ? { burstFollowUpSeconds: getComposerBurstSeconds() } : {}),
               providerId: sendProviderId,
               ...(captureReviewAction ? { captureReviewAction } : {}),
               ...(managedSourceRecovery ? { managedSourceRecovery: true } : {}),
@@ -5997,7 +6002,7 @@ export function ChatInput({
   acceptPromptRecommendationRef.current = acceptPromptRecommendation;
 
   const handleClickSend = useCallback(
-    async (deliveryMode: MessageDeliveryMode = 'queue') => {
+    async (deliveryMode: ComposerFollowUpBehavior = 'queue') => {
       const sendRun = (async () => {
         if (queueEditActive) {
           await submitQueueEdit();
@@ -8432,8 +8437,8 @@ export function ChatInput({
     (voiceBusyOnCurrentComposer &&
       (voiceInput.state === 'submitting' || voiceInput.state === 'refining')),
   );
-  const modeBlocked = (mode: MessageDeliveryMode) => !queueEditActive && sourceGateApplies &&
-    !(canRecoverManagedSource && mode === 'queue');
+  const modeBlocked = (mode: ComposerFollowUpBehavior) => !queueEditActive && sourceGateApplies &&
+    !(canRecoverManagedSource && mode !== 'steer');
   const sendButtonDisabled = commonSendDisabled || modeBlocked(defaultDeliveryMode);
   const mainSlotIsStop =
     !queueEditActive &&

@@ -1289,6 +1289,7 @@ import {
   readBackgroundTaskSessionRow, readOutputTailForSession, readWorkflowProgressForTask, type BackgroundTaskReadSources,
 } from './backgroundTaskReadsCore.js';
 import { AgentInputCoordinator, type DirectInputRecoveryReceipt, markManualSchedulerContinuation, SESSION_REWIND_INPUT_LOCK_ID } from './agent-input-coordinator.desktop.js';
+import { isComposerBurstInterval } from '../../shared/composerBurstFollowUp.js';
 import type { AgentInputSendOpts } from './agent-input-coordinator.js';
 import { applyQueueHold } from './queueHoldHandler.js';
 import { createAutomaticContinueEligibility, createScheduledQuotaDispatchGuard, isQuotaScheduleCurrent, isActiveCompanionFailoverSession, isStartupResumableBotSession } from './automaticContinueEligibility.js';
@@ -26779,10 +26780,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   ipcMain.handle(
     MAKER_INVOKE.INPUT_ENQUEUE,
     async (event, sessionId: unknown, item: unknown, opts?: unknown) => {
+      const receivedAt = Date.now();
       const sid = requireSessionId(sessionId);
       await assertReviewExternalInputAllowed(sid);
       const deviceLinkInvoke = isDeviceLinkInvoke();
       if (!deviceLinkInvoke) assertTrustedAppRendererEvent(event);
+      const burstSeconds = deviceLinkInvoke ? undefined : (opts as { burstFollowUpSeconds?: unknown } | null)?.burstFollowUpSeconds;
+      const burstInterval = isComposerBurstInterval(burstSeconds) ? burstSeconds * 1000 : undefined;
+      const attemptBurst = burstInterval === undefined ? undefined : inputCoordinator.captureBurstFollowUp(sid, burstInterval, receivedAt);
       const inputOwner = getCurrentDbClientSnapshot();
       await withSessionPermissionChange(sid, async () => undefined);
       if (!inputOwner || inputOwner !== getCurrentDbClientSnapshot()) throwIpcError('PRECONDITION_FAILED', 'Account changed before input');
@@ -26964,7 +26969,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           assertRemoteInputClearNotInFlight(sid, deviceLinkInvoke);
           return inputCoordinator.enqueue(sid, input, {
             ...(opts && typeof opts === 'object' ? (opts as { sendAtMs?: number }) : undefined),
-            resumeRestorePausedQueue: !(deviceLinkInvoke && isAutomaticInputOriginKind(parsed.origin?.kind)),
+            resumeRestorePausedQueue: burstInterval === undefined && !(deviceLinkInvoke && isAutomaticInputOriginKind(parsed.origin?.kind)),
             manualUiSend: !isAutomaticInputOriginKind(parsed.origin?.kind),
             ...(deviceLinkInvoke && parsed.durableDelivery === true ? { deferDrain: true } : {}),
             onDuplicate: () => {
@@ -27050,6 +27055,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         }
         markQueuedAttachmentDurableAfterSnapshot(sid, parsed.clientId, attachmentOwnerId);
         commitAutoTitle();
+        if (attemptBurst && !parsed.origin && parsed.silent !== true && !parsed.botTaskCoordination &&
+            !queued.origin && queued.text !== CONTINUE_AFTER_APP_EXIT_PROMPT) {
+          await trustedDesktopSteerText.run(queued.text, () => attemptBurst(queued.clientId));
+          projection = inputCoordinator.getProjection(sid);
+        }
         if (parsed.durableDelivery) await awaitAgentInputQueueSnapshotPersistence(sid);
         sendTrace?.stage('snapshot');
         sendTrace?.finish('accepted');

@@ -15092,6 +15092,7 @@ function maybeAutoNameUnnamedSession(
 }
 
 type SendMessageOpts = {
+  burstFollowUpSeconds?: number;
   firstMessageIdentity?: { clientId: string; createdAt: string };
   vendorOptions?: Record<string, unknown>;
   quotesEncoded?: boolean;
@@ -15481,7 +15482,10 @@ async function sendMessageCore(
 
   const operation = beginInputProjectionOperation(sessionId);
   return operation.api.input
-    .enqueue(sessionId, queued, { sendAtMs: Date.now() })
+    .enqueue(sessionId, queued, {
+      sendAtMs: Date.now(),
+      ...(opts?.burstFollowUpSeconds !== undefined ? { burstFollowUpSeconds: opts.burstFollowUpSeconds } : {}),
+    })
     .then((projection) => {
       if (opts?.authRetryPersistOnProjectionError) {
         setState(sessionId, (s) => ({

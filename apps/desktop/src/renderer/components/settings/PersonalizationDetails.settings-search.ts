@@ -45,6 +45,7 @@ export const personalizationDetailsSettings = defineSettings({
     keywordKeys: ['settings.composer.followUp.ariaLabel'],
     options: [
       { value: 'queue', labelKey: 'settings.composer.followUp.options.queue' },
+      { value: 'burst', labelKey: 'settings.composer.followUp.options.burst' },
       { value: 'steer', labelKey: 'settings.composer.followUp.options.steer' },
     ],
     textValues: () => ({ send: 'Enter' }),

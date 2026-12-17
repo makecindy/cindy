@@ -1,12 +1,50 @@
 import { useCallback, useEffect, useState } from 'react';
+import { COMPOSER_BURST_INTERVAL, isComposerBurstInterval } from '../../shared/composerBurstFollowUp';
 
-export type ComposerFollowUpBehavior = 'queue' | 'steer';
+export type ComposerFollowUpBehavior = 'queue' | 'steer' | 'burst';
 
 export const COMPOSER_FOLLOW_UP_STORAGE_KEY = 'chat.followUpBehavior';
+const BURST_INTERVAL_KEY = 'chat.burstFollowUpSeconds';
 export const DEFAULT_COMPOSER_FOLLOW_UP: ComposerFollowUpBehavior = 'queue';
 
 function parseBehavior(raw: string | null): ComposerFollowUpBehavior | null {
-  return raw === 'steer' || raw === 'queue' ? raw : null;
+  return raw === 'steer' || raw === 'queue' || raw === 'burst' ? raw : null;
+}
+
+export function getAlternateComposerDelivery(mode: ComposerFollowUpBehavior): 'queue' | 'steer' {
+  return mode === 'queue' ? 'steer' : 'queue';
+}
+
+let memoryBurstSeconds: number | undefined;
+
+export function getComposerBurstSeconds(): number {
+  try {
+    const saved = Number(localStorage.getItem(BURST_INTERVAL_KEY));
+    return isComposerBurstInterval(saved) ? saved : COMPOSER_BURST_INTERVAL.defaultValue;
+  } catch {
+    return memoryBurstSeconds ?? COMPOSER_BURST_INTERVAL.defaultValue;
+  }
+}
+
+export function useComposerBurstInterval(): [number, (seconds: number) => void] {
+  const [seconds, setSeconds] = useState(getComposerBurstSeconds);
+  useEffect(() => {
+    const sync = (event: StorageEvent) => {
+      if (event.key === BURST_INTERVAL_KEY || event.key === null) setSeconds(getComposerBurstSeconds());
+    };
+    window.addEventListener('storage', sync);
+    return () => window.removeEventListener('storage', sync);
+  }, []);
+  const save = useCallback((next: number) => {
+    if (!isComposerBurstInterval(next)) return;
+    memoryBurstSeconds = next;
+    setSeconds(next);
+    try {
+      localStorage.setItem(BURST_INTERVAL_KEY, String(next));
+    } catch {
+    }
+  }, []);
+  return [seconds, save];
 }
 
 let memoryValue: ComposerFollowUpBehavior | null = null;
@@ -67,5 +105,6 @@ export function useComposerFollowUpPreference(): {
 
 export function _resetComposerFollowUpPreferenceForTests(): void {
   memoryValue = null;
+  memoryBurstSeconds = undefined;
   listeners.clear();
 }

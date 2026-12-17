@@ -3531,16 +3531,17 @@ describe('burst follow-up delivery', () => {
     const now = vi.spyOn(Date, 'now').mockReturnValue(100_000);
     const h = createHarness();
     const { coordinator } = h;
+    const { enqueue } = createInputEnqueueHarness(coordinator);
     const send = async (id: string) => {
-      const followUp = coordinator.captureBurstFollowUp(sid, 30_000);
-      coordinator.enqueue(sid, ownerInput(id));
-      await followUp?.(id);
+      await enqueue({}, sid, ownerInput(id), { burstFollowUpSeconds: 30 });
     };
     await send('A');
-    await flush();
+    await vi.waitFor(() => expect(coordinator.hasActiveDispatchedTurn(sid)).toBe(true));
     expect(h.sendToAgent).toHaveBeenCalledOnce();
     now.mockReturnValue(130_000);
+    expect(coordinator.captureBurstFollowUp(sid, 30_000)).toBeTypeOf('function');
     await send('B');
+    expect(h.steerToAgent).toHaveBeenCalledOnce();
     now.mockReturnValue(160_000);
     await send('C');
     now.mockReturnValue(191_000);
@@ -3554,6 +3555,7 @@ describe('burst follow-up delivery', () => {
   it('keeps ordinary follow-up behind an explicit queue send even before the projection reaches the composer', async () => {
     const h = createHarness();
     const { coordinator } = h;
+    await coordinator.ensureQueueRestored(sid);
     coordinator.enqueue(sid, ownerInput('A'));
     await flush();
     const followUp = coordinator.captureBurstFollowUp(sid, 30_000);
@@ -3565,9 +3567,28 @@ describe('burst follow-up delivery', () => {
     expect(coordinator.getProjection(sid).pendingQueue.map(input => input.clientId)).toEqual(['B', 'C']);
   });
 
+  it('keeps a queued input in place if a pause arrives before the provider accepts it', async () => {
+    const h = createHarness();
+    const { coordinator } = h;
+    const { enqueue } = createInputEnqueueHarness(coordinator);
+    await enqueue({}, sid, ownerInput('A'), { burstFollowUpSeconds: 30 });
+    await vi.waitFor(() => expect(coordinator.hasActiveDispatchedTurn(sid)).toBe(true));
+    const screening = deferred<{ action: 'allow' }>();
+    h.setScreenUserMessage(() => screening.promise);
+    const followUp = enqueue({}, sid, ownerInput('B'), { burstFollowUpSeconds: 30 });
+    await vi.waitFor(() => expect(coordinator.getProjection(sid).steeringQueueClientIds).toContain('B'));
+    coordinator.setInteractionLock(sid, 'execution-pause', true);
+    screening.resolve({ action: 'allow' });
+    await followUp;
+    expect(h.steerToAgent).not.toHaveBeenCalled();
+    expect(coordinator.isQueuePaused(sid)).toBe(true);
+    expect(coordinator.getProjection(sid).pendingQueue.map(input => input.clientId)).toEqual(['B']);
+  });
+
   it('leaves the same queue row pending when the provider turn changes during input preparation', async () => {
     const h = createHarness();
     const { coordinator } = h;
+    await coordinator.ensureQueueRestored(sid);
     coordinator.enqueue(sid, ownerInput('A'));
     await flush();
     const followUp = coordinator.captureBurstFollowUp(sid, 30_000);

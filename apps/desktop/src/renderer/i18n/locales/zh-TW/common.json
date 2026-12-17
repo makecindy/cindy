@@ -6464,10 +6464,14 @@
       },
       "followUp": {
         "label": "執行中傳送方式",
+        "hintBurst": "短時間內連續傳送會插話，超過間隔或已有排隊訊息時會排隊。",
+        "burstInterval": "連發間隔",
+        "burstSeconds": "{{count}} 秒",
         "hintQueue": "任務執行時，傳送按鈕和 {{send}} 會排隊傳送。",
         "hintSteer": "任務執行時，傳送按鈕和 {{send}} 會插話到當前任務。",
         "ariaLabel": "任務執行中的傳送方式",
         "options": {
+          "burst": "連發時插話",
           "queue": "排隊",
           "steer": "插話"
         }
@@ -17245,6 +17249,7 @@
     },
     "sendButton": {
       "send": "傳送訊息",
+      "burst": "連發時插話",
       "queue": "排隊傳送",
       "stop": "停止生成",
       "steer": "插話到當前任務"
@@ -18256,6 +18261,7 @@
     },
     "sendDelivery": {
       "menuAria": "這條訊息的傳送方式",
+      "burstHint": "間隔內插話，逾時排隊",
       "queueHint": "等這一輪結束",
       "steerHint": "下一步就處理",
       "setDefault": "設為預設",

@@ -19,6 +19,7 @@ import { parseOrcaRemoteLead } from '../../../shared/orcaRemoteWorker.js';
 import { stampSharedTaskInput } from '../sharedTaskInput.js';
 import { applySessionExecutionPause } from '../sessionExecutionActions.js';
 import type { SharedTaskPeerCapture } from '../../device-link/sharedTaskDispatch.js';
+import { isComposerBurstInterval } from '../../../shared/composerBurstFollowUp.js';
 
 const source = readFileSync(new URL('../register.ts', import.meta.url), 'utf8').replace(/\r\n/g, '\n');
 const enqueueChannel = source.indexOf('    MAKER_INVOKE.INPUT_ENQUEUE,');
@@ -318,6 +319,8 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
     stampTrustedDesktopQueuedOrigin,
     stampTrustedDeviceLinkQueuedOrigin,
     stampMobileClientOrigin,
+    isComposerBurstInterval,
+    trustedDesktopSteerText: { run: (_text: string, action: () => Promise<void>) => action() },
     isAutomaticInputOriginKind,
     prepareDeviceLinkAutoTitle: async () => noop,
     queuedAttachmentOwnership: { activateCurrentOwner: noop },

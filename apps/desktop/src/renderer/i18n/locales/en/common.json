@@ -6560,10 +6560,14 @@
       },
       "followUp": {
         "label": "While a session is running",
+        "hintBurst": "Messages sent close together steer the current turn. They queue after the interval or when other messages are waiting.",
+        "burstInterval": "Follow-up interval",
+        "burstSeconds": "{{count}} s",
         "hintQueue": "While a session runs, the Send button and {{send}} queue the message.",
         "hintSteer": "While a session runs, the Send button and {{send}} steer the running session.",
         "ariaLabel": "Message delivery while a session is running",
         "options": {
+          "burst": "Steer quick follow-ups",
           "queue": "Queue",
           "steer": "Steer"
         }
@@ -17329,6 +17333,7 @@
     },
     "sendButton": {
       "send": "Send message",
+      "burst": "Steer quick follow-ups",
       "queue": "Queue message",
       "stop": "Stop generating",
       "steer": "Steer running session"
@@ -18349,6 +18354,7 @@
     },
     "sendDelivery": {
       "menuAria": "How to send this message",
+      "burstHint": "Steer within the interval",
       "queueHint": "After this reply",
       "steerHint": "At the next step",
       "setDefault": "Set as default",

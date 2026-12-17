@@ -2736,7 +2736,7 @@ export class AgentInputCoordinator {
     return 'queued';
   }
 
-  captureBurstFollowUp(sessionId: string, intervalMs: number): ((clientId: string) => Promise<void>) | undefined {
+  captureBurstFollowUp(sessionId: string, intervalMs: number, receivedAt = Date.now()): ((clientId: string) => Promise<void>) | undefined {
     const state = this.states.get(sessionId);
     const turn = state?.activeTurn;
     if (!state || !turn) return undefined;
@@ -2744,21 +2744,32 @@ export class AgentInputCoordinator {
     const generation = this.deps.getTurnGeneration?.(sessionId);
     const previousSendAt = this.burstOwnerSendAt(turn);
     if (!session || generation == null || generation !== turn.vendorTurnGeneration || previousSendAt === undefined) return undefined;
-    const gap = Date.now() - previousSendAt;
+    const gap = receivedAt - previousSendAt;
     if (gap < 0 || gap > intervalMs || state.pendingQueue.length || state.pendingCompacts.length || this.isQueuePaused(sessionId)) return undefined;
 
     return async (clientId) => {
       const item = state.pendingQueue[0];
       if (this.states.get(sessionId) !== state || state.activeTurn !== turn || item?.clientId !== clientId ||
           !this.isBurstOwnerInput(item) || this.isControlSteerBlocked(sessionId, state, item, { fromQueue: true, ownSteer: false })) return;
-      await this.steerObserved(sessionId, item, {
-        fallbackToTurn: false,
-        removeFromQueue: true,
-        controlInput: { fromQueue: true },
-        requireQueueHead: true,
-        expectedTurnSession: session,
-        expectedTurnGeneration: generation,
-      });
+      const boundaryChanged = new Error('Burst follow-up boundary changed');
+      try {
+        await this.steerObserved(sessionId, item, {
+          fallbackToTurn: false,
+          removeFromQueue: true,
+          controlInput: { fromQueue: true },
+          requireQueueHead: true,
+          expectedTurnSession: session,
+          expectedTurnGeneration: generation,
+          beforeMutation: async () => {
+            if (this.states.get(sessionId) !== state || state.activeTurn !== turn || state.pendingQueue[0] !== item ||
+                state.pendingCompacts.length > 0 || this.isControlSteerBlocked(sessionId, state, item, { fromQueue: true, ownSteer: true })) {
+              throw boundaryChanged;
+            }
+          },
+        });
+      } catch (error) {
+        if (error !== boundaryChanged) throw error;
+      }
     };
   }
 

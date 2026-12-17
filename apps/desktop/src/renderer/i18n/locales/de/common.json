@@ -6561,10 +6561,14 @@
       },
       "followUp": {
         "label": "Senden während der Ausführung",
+        "hintBurst": "Kurz aufeinanderfolgende Nachrichten greifen in die laufende Runde ein. Spätere Nachrichten oder Nachrichten bei belegter Warteschlange werden eingereiht.",
+        "burstInterval": "Zeitabstand beim Senden",
+        "burstSeconds": "{{count}} s",
         "hintQueue": "Während die Aufgabe läuft, reihen der Senden-Button und {{send}} die Nachricht ein.",
         "hintSteer": "Während die Aufgabe läuft, steuern der Senden-Button und {{send}} die laufende Aufgabe.",
         "ariaLabel": "Senden, während die Aufgabe läuft",
         "options": {
+          "burst": "Bei rascher Folge eingreifen",
           "queue": "Einreihen",
           "steer": "Steuern"
         }
@@ -17331,6 +17335,7 @@
     },
     "sendButton": {
       "send": "Nachricht senden",
+      "burst": "Bei rascher Folge eingreifen",
       "queue": "Nachricht einreihen",
       "stop": "Generierung stoppen",
       "steer": "Laufende Aufgabe steuern"
@@ -18351,6 +18356,7 @@
     },
     "sendDelivery": {
       "menuAria": "So wird diese Nachricht gesendet",
+      "burstHint": "Innerhalb des Zeitabstands eingreifen",
       "queueHint": "Nach dieser Antwort",
       "steerHint": "Beim nächsten Schritt",
       "setDefault": "Als Standard setzen",

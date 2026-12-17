@@ -6464,10 +6464,14 @@
       },
       "followUp": {
         "label": "行中遣訊之法",
+        "hintBurst": "相接而發則插話，逾時或已有候者則排隊。",
+        "burstInterval": "連發間隔",
+        "burstSeconds": "{{count}} 秒",
         "hintQueue": "差事行中，遣鈕與 {{send}} 皆排隊。",
         "hintSteer": "差事行中，遣鈕與 {{send}} 皆插話於今之差事。",
         "ariaLabel": "差事行中遣訊之法",
         "options": {
+          "burst": "連發則插話",
           "queue": "排隊",
           "steer": "插話"
         }
@@ -17245,6 +17249,7 @@
     },
     "sendButton": {
       "send": "遣訊",
+      "burst": "連發則插話",
       "queue": "排隊遣",
       "stop": "止生成",
       "steer": "插話於今之差事"
@@ -18256,6 +18261,7 @@
     },
     "sendDelivery": {
       "menuAria": "此訊遣法",
+      "burstHint": "未逾時則插話，逾時排隊",
       "queueHint": "待此輪畢",
       "steerHint": "次步即理",
       "setDefault": "立為默",
