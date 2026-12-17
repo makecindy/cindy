@@ -252,6 +252,7 @@ function AlignmentEntry({ storageKey, routeId, revision, sourceLabels, taskRoute
       setBusy(false);
       if (isDataOwnerGenerationCurrent(owner)) {
         epoch.current++;
+        if (shown && typeof api.alignmentPlan === 'function') setLoading(true);
         setResult(previous => previous && { ...previous, revision: null });
         setRefreshVersion(version => version + 1);
       }
@@ -331,7 +332,7 @@ function AlignmentEntry({ storageKey, routeId, revision, sourceLabels, taskRoute
   return <>
     <div data-alignment-entry-bar className="flex min-w-0 flex-wrap items-center justify-end gap-x-2 gap-y-1">
       <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">{windowControl()}</div>
-      {showEntry && <Button ref={returnFocus} type="button" variant="secondary" tone={applied ? 'quiet' : undefined} size="sm" disabled={isStale || busy} title={blockedReason ? `${entry} · ${blockedReason}` : entry}
+      {showEntry && <Button ref={returnFocus} type="button" variant="secondary" tone={applied ? 'quiet' : undefined} size="sm" disabled={busy || loading} title={blockedReason ? `${entry} · ${blockedReason}` : entry}
         aria-haspopup="dialog" data-model-group-alignment-entry={moving ? 'proposed' : hasPending ? 'pending' : 'blocked'}
         data-settings-search-action="Opens a preview of task distribution; changes no setting"
         className="min-w-0 max-w-full px-3 text-12 tabular-nums"
@@ -363,6 +364,8 @@ function AlignmentEntry({ storageKey, routeId, revision, sourceLabels, taskRoute
           {showTabs && t(`${key}.footerCounts`, { ratio: ratioCount, retiring: retiringCount })}
         </span>
         <div className="ml-auto flex flex-wrap justify-end gap-2">
+          {isStale && !loading && !busy && <Button data-settings-search-action="Retries loading the alignment plan; changes no setting"
+            size="sm" variant="secondary" disabled={busy || loading} onClick={() => { setError(false); void refresh(); }}>{t('commonUi.retry')}</Button>}
           {hasPending && <Button data-settings-search-action="Cancels this route's pending task moves without changing route settings" size="sm" variant="secondary" disabled={busy || isStale} onClick={() => void mutate('undo')}>{t(`${key}.undo`)}</Button>}
           <Button data-settings-search-action="Closes the alignment dialog without applying or undoing moves; changes no settings" size="sm" variant={moving ? 'secondary' : 'primary'} disabled={busy} onClick={close}>{t(`${key}.${moving ? 'cancel' : 'close'}`)}</Button>
           {moving > 0 && <Button data-settings-search-action="Schedules the proposed task moves for their next messages without changing route settings" size="sm" variant="cta" disabled={busy || isStale} onClick={() => void mutate('apply')}>
