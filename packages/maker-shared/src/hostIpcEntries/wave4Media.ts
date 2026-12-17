@@ -1,3 +1,4 @@
+import { CHAT_ATTACHMENT_IPC, IMAGE_CACHE_IPC } from './attachmentIngress.js';
 import type { HostIpcEntry, HostIpcSchema } from '../hostIpcRegistry.js';
 
 const text = { type: 'string' } as const;
@@ -35,6 +36,7 @@ const appearance = object({
 
 export const WAVE4_MEDIA_IPC = [
   { ...write, channel: 'appearance-settings:remove-wallpaper', params: [], result: appearance },
+  ...CHAT_ATTACHMENT_IPC,
   {
     ...write, channel: 'cindy-media:chat-attachments-clear', awaitsAcceptedWork: 'write',
     params: [], result: object({ cleared: boolean }),
@@ -63,4 +65,5 @@ export const WAVE4_MEDIA_IPC = [
   { ...write, channel: 'companion-wallpapers:remove-wallpaper', params: [key], result: entries },
   { ...write, channel: 'companion-wallpapers:reset', params: [key], result: entries },
   { ...write, channel: 'companion-wallpapers:set-patch', params: [key, patch], result: entries },
+  ...IMAGE_CACHE_IPC,
 ] as const satisfies readonly HostIpcEntry[];

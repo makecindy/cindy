@@ -122,7 +122,18 @@ try {
     ['local-db:sessions:dismiss-pending-alerts', [['e2e-session']]],
     ['local-db:sessions:touchUserSend', ['e2e-session']],
   ]);
+  const attachmentTransfer = {
+    owner: { dataOwnerId: 'e2e-desktop-owner', ownerGeneration: 1 }, transferId: randomUUID(), digest: 'a'.repeat(64),
+    expires: Date.now() + 60_000, documentId: randomUUID(), sessionId: 'e2e-session', mimeType: 'image/png',
+  };
   const connectionArgs = new Map([
+    ['chat-attachment:cleanup', [['example.cmd.bin']]],
+    ['chat-attachment:stage', [{ ...attachmentTransfer, purpose: 'chat-attachment:stage', sessionId: '',
+      name: 'example.cmd', ext: '.cmd', mimeType: 'application/octet-stream' }]],
+    ['image-cache:cleanup-files', [['xdt-image://e2e-session/example.png']]],
+    ['image-cache:cleanup-session', ['e2e-session']],
+    ['image-cache:from-buffer', [{ ...attachmentTransfer, purpose: 'image-cache:from-buffer', name: 'clipboard', ext: '' }]],
+    ['image-cache:from-path', [{ ...attachmentTransfer, purpose: 'image-cache:from-path', name: 'example.png', ext: '.png' }]],
     ['local-db:messages:updateContent', ['e2e-session', 'e2e-message', 'edited']],
     ['local-db:sessions:restore-if-archived', ['e2e-session', { workspaceKind: 'dialogue', workingDir: null, remoteHostId: null }]],
     ['maker:input:cancel-usage-limit-wait', ['e2e-session']],
@@ -170,7 +181,8 @@ try {
       if (connectionArgs.has(entry.channel)) {
         assert.equal(checkHostIpcArgs(entry, args), null, entry.channel);
         assert.match(checkHostIpcArgs(entry, []), /^expected .* argument\(s\), got 0$/, entry.channel);
-        const invalidCode = entry.channel.startsWith('local-db:') ? 'INVALID_PARAMS' : 'PERMISSION_DENIED';
+        const invalidCode = entry.channel.startsWith('local-db:') || entry.channel.startsWith('image-cache:') ||
+          entry.channel.startsWith('chat-attachment:') ? 'INVALID_PARAMS' : 'PERMISSION_DENIED';
         await assert.rejects(pinnedProxy.invoke(entry, []), { code: invalidCode }, entry.channel);
         await assert.rejects(pinnedProxy.invoke(entry, args, modelDocument), { code: 'PERMISSION_DENIED' }, entry.channel);
         currentOwner = desktopOwner;

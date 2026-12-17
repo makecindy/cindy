@@ -4,12 +4,18 @@
   ],
   "replyChannels": [
     "appearance-settings:remove-wallpaper",
+    "chat-attachment:cleanup",
+    "chat-attachment:stage",
     "cindy-media:chat-attachments-clear",
     "cindy-media:report-draft-urls",
     "cindy-media:storage-scan",
     "companion-wallpapers:delete-entry",
     "companion-wallpapers:remove-wallpaper",
     "companion-wallpapers:reset",
-    "companion-wallpapers:set-patch"
+    "companion-wallpapers:set-patch",
+    "image-cache:cleanup-files",
+    "image-cache:cleanup-session",
+    "image-cache:from-buffer",
+    "image-cache:from-path"
   ]
 }

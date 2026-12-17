@@ -1470,7 +1470,17 @@ let lastReportedDraftUrlsKey: string | null = null;
 function syncDraftUrlsToMain(): void {
   try {
     const urls = getAllDraftAttachmentUrls();
-    const key = urls.join('\n');
+    if (window.electronAPI?.hostClientMode) {
+      for (const draft of drafts.values()) {
+        for (const file of draft.attachments) {
+          for (const candidate of [file.path, file.remoteStagedPath]) {
+            if (candidate && candidate.endsWith('.bin')) urls.push(candidate);
+          }
+        }
+      }
+      if (urls.length > 1000 || new TextEncoder().encode(JSON.stringify(urls)).length > 200_000) urls.splice(0, urls.length, 'attachment-inventory:incomplete');
+    }
+    const key = JSON.stringify(urls);
     if (key === lastReportedDraftUrlsKey) return;
     lastReportedDraftUrlsKey = key;
     window.electronAPI?.cindyMediaStorage?.reportDraftUrls?.(urls);
