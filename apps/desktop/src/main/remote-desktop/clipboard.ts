@@ -244,15 +244,18 @@ export async function transferDesktopClipboardContent(
       return { version };
     }
   } else {
+    const text = value.text || value.url;
     clipboard.write({
-      ...(value.text || value.url ? { text: value.text || value.url } : {}),
+      ...(text ? { text } : {}),
       ...(value.html ? { html: value.html } : {}),
       ...(value.rtf ? { rtf: value.rtf } : {}),
       ...(image ? { image } : {}),
     });
     if (
       (image && clipboard.readImage().isEmpty()) ||
-      (value.text && clipboard.readText() !== value.text)
+      (text && clipboard.readText() !== text) ||
+      (value.html && !clipboard.readHTML()) ||
+      (value.rtf && !clipboard.readRTF())
     )
       throw new Error('DESKTOP_CLIPBOARD_WRITE_FAILED');
     check();

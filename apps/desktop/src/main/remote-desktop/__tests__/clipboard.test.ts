@@ -293,3 +293,42 @@ describe.each(['text', 'content'])('manual %s paste acknowledgements', (kind) =>
     );
   });
 });
+
+describe('clipboard write verification', () => {
+  const rich = { text: 'caption', html: '<p>caption</p>', rtf: '{\\rtf1 caption}' };
+  const url = 'https://fixture.invalid/';
+
+  it.each(['html', 'rtf', 'url'])('refuses a sync receipt when %s is lost', async (format) => {
+    if (format === 'html') mocks.clipboard.readHTML.mockReturnValue('');
+    if (format === 'rtf') mocks.clipboard.readRTF.mockReturnValue('');
+    const input = vi.fn();
+    await expect(
+      transferDesktopClipboardContent('paste', format === 'url' ? { url } : rich, () => true, input, {
+        sync: true,
+        version: '1',
+      }),
+    ).rejects.toThrow('DESKTOP_CLIPBOARD_WRITE_FAILED');
+    expect(mocks.clipboard.write).toHaveBeenCalledOnce();
+    expect(input).not.toHaveBeenCalled();
+  });
+
+  it('does not paste a plain text fallback when a requested rich format disappears', async () => {
+    mocks.clipboard.readHTML.mockReturnValue('');
+    const input = vi.fn();
+    await expect(
+      transferDesktopClipboardContent('paste', rich, () => true, input),
+    ).rejects.toThrow('DESKTOP_CLIPBOARD_WRITE_FAILED');
+    expect(input).toHaveBeenCalledExactlyOnceWith([{ kind: 'release' }]);
+  });
+
+  it('accepts platform-normalized rich data and preserves explicit text over URL', async () => {
+    mocks.clipboard.readHTML.mockReturnValue('<html><p>caption</p></html>');
+    mocks.clipboard.readRTF.mockReturnValue('{\\rtf1\\ansi caption}');
+    const input = vi.fn();
+    await expect(
+      transferDesktopClipboardContent('paste', { ...rich, url }, () => true, input, { sync: true }),
+    ).resolves.toEqual({ version: '1' });
+    expect(mocks.clipboard.write).toHaveBeenCalledWith(rich);
+    expect(input).not.toHaveBeenCalled();
+  });
+});
