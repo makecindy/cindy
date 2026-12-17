@@ -238,6 +238,38 @@ describe('remote plugins over a real connection', () => {
 });
 
 describe('remote plugin usage over a connection', () => {
+  it('reports Claude SDK totals as deltas and restarts all counters when one resets', async () => {
+    const port = pluginPort();
+    const totals = [
+      { input_tokens: 10, output_tokens: 1, cache_read_input_tokens: 90, cache_creation_input_tokens: 3 },
+      { input_tokens: 30, output_tokens: 2, cache_read_input_tokens: 170, cache_creation_input_tokens: 5 },
+      { input_tokens: 35, output_tokens: 3, cache_read_input_tokens: 2 },
+      { input_tokens: 35, output_tokens: 3, cache_read_input_tokens: 2 },
+    ];
+    const task = await startTask({ port, kind: 'claude-code', script: async agent => {
+      agent.emit({ type: 'done', data: { type: 'result', usage: totals.shift() } });
+    } });
+    while (totals.length) await task.turn();
+    expect(port.usage.mock.calls.map(call => call[2])).toEqual([
+      { inputTokens: 10, outputTokens: 1, cacheReadTokens: 90, cacheCreationTokens: 3 },
+      { inputTokens: 20, outputTokens: 1, cacheReadTokens: 80, cacheCreationTokens: 2 },
+      { inputTokens: 35, outputTokens: 3, cacheReadTokens: 2 },
+      { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0 },
+    ]);
+  });
+
+  it.each(['pi', 'codex'] as const)('keeps per-turn counters from %s unchanged', async kind => {
+    const port = pluginPort();
+    let input = 0;
+    const task = await startTask({ port, kind, script: async agent => {
+      input += 10;
+      agent.emit({ type: 'done', data: { usage: { input_tokens: input } } });
+    } });
+    await task.turn();
+    await task.turn();
+    expect(port.usage.mock.calls.map(call => call[2])).toEqual([{ inputTokens: 10 }, { inputTokens: 20 }]);
+  });
+
   it('counts a terminal error receipt once even when done follows, and counts the next turn separately', async () => {
     const port = pluginPort();
     const task = await startTask({ port, script: async agent => {

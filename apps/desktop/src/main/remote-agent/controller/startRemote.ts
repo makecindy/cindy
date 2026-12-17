@@ -101,7 +101,7 @@ import { RemoteAgentPoller, RemoteAgentRemoteError, RemoteAgentRunClient, type R
 import type { RemoteSendHop } from '../sendDiagnostics';
 import { isSharedTaskAuthorizationDenied } from './poller';
 import {
-  createRemotePluginController, remotePluginUsageOf, remoteToolApprovalOf, type RemotePluginAccess, type RemotePluginBinding,
+  createRemotePluginController, createRemoteUsageReader, remoteToolApprovalOf, type RemotePluginAccess, type RemotePluginBinding,
 } from './pluginController.js';
 
 const stoppedReconnectOffers = new WeakMap<RemoteAgentRemoteError, () => void>();
@@ -951,15 +951,17 @@ async function prepareAndStartRemoteAgentSession(
       }
     };
     let pluginBinding: RemotePluginBinding | undefined;
+    const readUsage = createRemoteUsageReader(kind);
     let reportedTerminalErrorUsage = false;
     const deliverEvent = (event: unknown) => {
       controller?.onEvent(event, runId);
       if (!pluginBinding?.emits.has('usage') || !remotePlugins) return;
-      const usage = remotePluginUsageOf(event);
-      if (!usage) return;
+      if (!event || typeof event !== 'object') return;
       const typed = event as AgentEvent;
       const foreground = typed.turnScope !== 'background' && !typed.agentMeta?.parentUuid;
       if (foreground && reportedTerminalErrorUsage) return;
+      const usage = readUsage(event);
+      if (!usage) return;
       if (remotePlugins.emit(pluginBinding, 'usage', usage) && foreground && typed.type === 'error') {
         reportedTerminalErrorUsage = true;
       }

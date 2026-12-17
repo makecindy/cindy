@@ -95,6 +95,32 @@ export function remotePluginUsageOf(event: unknown): RemotePluginUsage | undefin
   return projectUsage(data?.usage);
 }
 
+export function createRemoteUsageReader(agent: RemoteAgentEngineKind) {
+  if (agent !== 'claude-code') return remotePluginUsageOf;
+  let previous: RemotePluginUsage | undefined;
+  return (event: unknown): RemotePluginUsage | undefined => {
+    const current = remotePluginUsageOf(event);
+    if (!current) return undefined;
+    const source = record(event);
+    const data = record(source?.data);
+    const raw = record(data?.usage);
+    if (source?.type !== 'done' || source.turnScope === 'background' || record(source.agentMeta)?.parentUuid
+      || !raw || !('input_tokens' in raw || 'output_tokens' in raw)) return current;
+    const baseline = previous;
+    previous = current;
+    if (!baseline) return current;
+    const delta: RemotePluginUsage = {};
+    for (const [field] of USAGE_FIELDS) {
+      const value = current[field];
+      if (value === undefined) continue;
+      const before = baseline[field] ?? 0;
+      if (value < before) return current;
+      delta[field] = value - before;
+    }
+    return delta;
+  };
+}
+
 export function remoteToolApprovalOf(
   agent: RemoteAgentEngineKind, interaction: unknown,
 ): RemotePluginInvokes['tool-approval']['request'] | undefined {

@@ -11,6 +11,7 @@ import { beginAppSessionBoundary, commitVolatileAppSession, getActiveAppSession 
 import {
   REMOTE_PLUGIN_INVOKE_TIMEOUT_MS,
   createRemotePluginController,
+  createRemoteUsageReader,
   remotePluginUsageOf,
   remoteToolApprovalOf,
   type RemotePluginBinding,
@@ -95,6 +96,18 @@ describe('remote plugin negotiation', () => {
 });
 
 describe('remote plugin usage delivery', () => {
+  it('isolates Claude baselines by run and leaves other receipts out of the main total', () => {
+    const read = createRemoteUsageReader('claude-code');
+    const result = (input: number) => ({ type: 'done', data: { usage: { input_tokens: input } } });
+    expect(read(result(10))).toEqual({ inputTokens: 10 });
+    expect(read({ ...result(7), turnScope: 'background' })).toEqual({ inputTokens: 7 });
+    expect(read({ ...result(8), agentMeta: { parentUuid: 'parent' } })).toEqual({ inputTokens: 8 });
+    expect(read({ type: 'done', data: { usage: { inputTokens: 4 } } })).toEqual({ inputTokens: 4 });
+    expect(read({ type: 'done', data: {} })).toBeUndefined();
+    expect(read(result(30))).toEqual({ inputTokens: 20 });
+    expect(createRemoteUsageReader('claude-code')(result(30))).toEqual({ inputTokens: 30 });
+  });
+
   it.each([
     [{ input_tokens: 3, output_tokens: 4, cache_read_input_tokens: 5, cache_creation_input_tokens: 6, service_tier: 'private' },
       { inputTokens: 3, outputTokens: 4, cacheReadTokens: 5, cacheCreationTokens: 6 }],
