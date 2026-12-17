@@ -234,7 +234,8 @@ export function upsertCachedSideChatRow(
   if (!normalizedDevice || !normalizedParent) return;
   const key = entryKey(scope, normalizedDevice, normalizedParent);
   const existing = cache.get(key);
-  const prevRows = existing?.rows ?? [];
+  const seed = existing ? null : hydrateSideChatsFromStore(normalizedDevice, normalizedParent);
+  const prevRows = existing?.rows ?? seed?.rows ?? [];
   const nextRows = prevRows.some((item) => item.id === row.id)
     ? prevRows.map((item) => (item.id === row.id ? row : item))
     : [...prevRows, row];
@@ -242,9 +243,9 @@ export function upsertCachedSideChatRow(
   if (!row.pendingLocalCreation) nextIds.add(row.id);
   setBounded(key, {
     rows: nextRows,
-    parent: existing?.parent ?? null,
+    parent: existing?.parent ?? seed?.parent ?? null,
     confirmedHostIds: existing?.confirmedHostIds ? [...nextIds] : undefined,
-    count: Math.max(nextRows.length, existing?.count ?? 0),
+    count: Math.max(nextRows.length, existing?.confirmedHostIds ? nextIds.size : 0, existing?.count ?? 0),
     updatedAt: Date.now(),
   });
 }

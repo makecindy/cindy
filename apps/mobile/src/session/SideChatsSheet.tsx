@@ -83,7 +83,7 @@ export function SideChatsSheet({ visible, session, cachedParent, maker, remoteAv
     const cached = cacheApi?.get(cacheDeviceId, parentId) ?? null;
     const warmLocal = warmParentIdRef.current === parentId
       && (rowsRef.current.length > 0 || loadedParentRef.current !== null);
-    const hasWarmCache = Boolean(cached || warmLocal);
+    const warmRows = cached ? cached.rows : (warmLocal ? rowsRef.current : []);
     if (cached) {
       warmParentIdRef.current = parentId;
       setRows(cached.rows);
@@ -99,7 +99,7 @@ export function SideChatsSheet({ visible, session, cachedParent, maker, remoteAv
     }
     if (!remoteAvailable) setError(t('session.sideChat.loadFailed'));
     const fallbackParent = localParentRef.current ?? cached?.parent ?? (warmLocal ? loadedParentRef.current : null);
-    let listFailed = false;
+    let listFailed = !remoteAvailable;
     const readParent = session.id === parentId || !remoteAvailable ? Promise.resolve(fallbackParent)
       : maker.getSession(parentId).catch(() => {
         if (generation.current === epoch) setError(t('session.sideChat.loadFailed'));
@@ -119,14 +119,27 @@ export function SideChatsSheet({ visible, session, cachedParent, maker, remoteAv
     ]).then(async ([main, children]) => {
       if (generation.current !== epoch) return;
       const resolvedParent = main?.status === 'active' ? main : null;
+      const canReadPending = Boolean(main && readPending);
       const pending = main && readPending ? await readPending(main, new Set(children.map(row => row?.id))) : [];
       if (generation.current !== epoch) return;
-      const nextRows = [...children, ...pending].filter(row => (row?.status === 'active' || row?.status === 'archived')
-        && row.source === 'side-chat' && row.parentSessionId === parentId);
-      if (listFailed && hasWarmCache && nextRows.length === 0) {
-        return;
+      const confirmedIds = new Set(cached?.confirmedHostIds ?? []);
+      const baseRows = listFailed
+        ? (canReadPending
+          ? warmRows
+              .filter(row => !row.pendingLocalCreation || confirmedIds.has(row.id))
+              .map(row => (row.pendingLocalCreation && confirmedIds.has(row.id)
+                ? { ...row, pendingLocalCreation: undefined }
+                : row))
+          : warmRows)
+        : children;
+      const baseIds = new Set(baseRows.map(row => row?.id).filter((id): id is string => Boolean(id)));
+      const nextRows = [...baseRows, ...pending.filter(row => !baseIds.has(row?.id))].filter(
+        row => (row?.status === 'active' || row?.status === 'archived')
+          && row.source === 'side-chat' && row.parentSessionId === parentId,
+      );
+      if (!listFailed || nextRows.length > 0) {
+        warmParentIdRef.current = parentId;
       }
-      warmParentIdRef.current = parentId;
       setRows(nextRows);
       if (!listFailed && remoteAvailable) {
         cacheApi?.put(cacheScope, cacheDeviceId, parentId, {
