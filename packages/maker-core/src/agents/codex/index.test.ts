@@ -39288,7 +39288,11 @@ describe('unpublished Codex runtime cleanup', () => {
   });
 });
 
-it.each([false, true])('recovers a catalog-observed plugin disconnect on the next turn (resumed: %s)', async resumed => {
+it.each([
+  ['cindy', false], ['cindy', true], ['cindy_helper', false], ['cindy_helper', true],
+] as const)('recovers a catalog-observed %s disconnect on the next turn (resumed: %s)', async (gateway, resumed) => {
+  const helperTools = { list_tools: {}, call_tool: {} };
+  const pluginTools = { ghost_info: {}, ghost_call: {} };
   const agent = new CodexAgent(createDeps());
   const threadId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
   let state = 'connected';
@@ -39302,11 +39306,11 @@ it.each([false, true])('recovers a catalog-observed plugin disconnect on the nex
     if (method === Method.ThreadBackgroundTerminalsList) return { data: [], nextCursor: null };
     if (method === Method.McpServerStatusList) {
       const { serverName } = params as { serverName: string };
-      if (serverName === 'cindy_helper') {
-        return { data: [{ name: serverName, runtimeStatus: 'connected', tools: { list_tools: {}, call_tool: {} } }], nextCursor: null };
+      const tools = serverName === 'cindy_helper' ? helperTools : turns === 0 ? { obsolete: {} } : pluginTools;
+      if (serverName !== gateway) {
+        return { data: [{ name: serverName, runtimeStatus: 'connected', tools }], nextCursor: null };
       }
       probes++;
-      const tools = turns === 0 ? { obsolete: {} } : { ghost_info: {}, ghost_call: {} };
       return { data: [{ name: serverName, runtimeStatus: state, tools }], nextCursor: null };
     }
     if (method === Method.TurnStart) return { turn: { id: `turn-${++turns}` } };
@@ -39315,8 +39319,9 @@ it.each([false, true])('recovers a catalog-observed plugin disconnect on the nex
   try {
     const handle = await agent.startSession({ sessionId: 'canvas', sessionInstanceId: 'canvas-instance',
       ...(resumed ? { resumeSessionId: threadId } : {}), model: 'gpt-5.4', workingDir: '/repo' });
-    const catalog = () => handle.readMcpServerTools!('cindy');
-    expect((await catalog())?.tools).toEqual([{ name: 'obsolete' }]);
+    const catalog = () => handle.readMcpServerTools!(gateway);
+    expect((await catalog())?.tools).toEqual(gateway === 'cindy'
+      ? [{ name: 'obsolete' }] : [{ name: 'list_tools' }, { name: 'call_tool' }]);
     await handle.send({ type: 'user', content: 'first' });
     host.getThreadHandlers()?.turnCompleted?.({ threadId, turn: { id: 'turn-1', status: 'completed' } });
     state = 'failed';
@@ -39326,7 +39331,8 @@ it.each([false, true])('recovers a catalog-observed plugin disconnect on the nex
     const before = probes;
     await handle.send({ type: 'user', content: 'read canvas' });
     expect(probes - before).toBe(2);
-    expect((await catalog())?.tools).toEqual([{ name: 'ghost_info' }, { name: 'ghost_call' }]);
+    expect((await catalog())?.tools).toEqual(gateway === 'cindy'
+      ? [{ name: 'ghost_info' }, { name: 'ghost_call' }] : [{ name: 'list_tools' }, { name: 'call_tool' }]);
     host.getThreadHandlers()?.turnCompleted?.({ threadId, turn: { id: 'turn-2', status: 'completed' } });
     state = 'disabled';
     expect(await catalog()).toEqual({ state: 'disabled', tools: [] });
