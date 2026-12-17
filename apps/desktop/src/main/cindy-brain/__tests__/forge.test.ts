@@ -165,6 +165,26 @@ async function makeSrcDir(files: Record<string, string | Buffer>): Promise<strin
 }
 
 describe('packGhostDir', () => {
+  it('keeps the bytes of a pending Forge install stable when another task packs unchanged source later', async () => {
+    const dir = await makeSrcDir({ 'ghost.json': JSON.stringify(GOOD_MANIFEST), 'main.js': '' });
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(new Date('2026-01-01T12:00:00Z'));
+      const first = await packGhostDir(dir);
+      if (!first.ok) throw new Error(first.message);
+      vi.setSystemTime(new Date('2026-01-01T12:01:00Z'));
+      const second = await packGhostDir(dir);
+      if (!second.ok) throw new Error(second.message);
+      expect(await fs.promises.readFile(first.cindyPath)).toEqual(first.buf);
+      await fs.promises.writeFile(path.join(dir, 'main.js'), 'export const value = 1;');
+      const changed = await packGhostDir(dir);
+      if (!changed.ok) throw new Error(changed.message);
+      expect(changed.buf).not.toEqual(first.buf);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('checks readme files and the package images they reference', async () => {
     const manifest = { ...GOOD_MANIFEST, readme: { en: 'README.md' } };
     const dir = await makeSrcDir({

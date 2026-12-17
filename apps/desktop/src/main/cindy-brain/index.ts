@@ -8988,7 +8988,7 @@ export async function installOrUpdateLocalGhostPackageFromForge(
     });
     const targetStoragePart = existingForForge
       ? installedGhostStoragePart(existingForForge)
-      : pluginStoragePart({ namespace: forgeNamespace, ghostId: inspected.manifest.id });
+      : pluginInstallStoragePart(pluginNewInstallRelId({ namespace: forgeNamespace, ghostId: inspected.manifest.id }));
     const autoApproveForge = Boolean(
       canonicalSourceDir &&
       !targetContext.sourceChanged &&
