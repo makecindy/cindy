@@ -1,3 +1,4 @@
+import { answerSetupWindow } from '../setup-migration/setupWindowCore.js';
 import { onceWebContentsEvent } from '../webContentsEventHubCore.js';
 import type { createSessionPreferenceWindow } from './session-model-preference.desktop.js';
 import { checkedTransferStatus } from '../../shared/pluginTransferStatusCore.js';
@@ -110,6 +111,7 @@ export function connectHostPlatformClient(config: HostDelegationConfig, getMainW
       }
       if (pause) throw Object.assign(Error('Client upgrade in progress'), { code: 'DESKTOP_CLIENT_UPGRADING' });
       switch (op.method) {
+        case 'setup.window': return answerSetupWindow(op, signal);
         case 'preference.prepareSessionModel':
         case 'preference.applySessionModel': {
           if (!applyPreference || op.owner?.dataOwnerId !== ownerId) throw Error('PLATFORM_OWNER_CHANGED');

@@ -4,6 +4,8 @@
   "maker:android:set-default-device": "adc1777b31291c1a",
   "maker:android:status": "72ae880097a77588",
   "setup-migration:dismiss": "51ba0f19fbdbc3ea",
+  "setup-migration:first-run-guide": "0a93cfe4abcb5557",
+  "setup-migration:preview": "8d70096302b92dba",
   "setup-migration:sources": "383ebe0f4a6d0217",
   "task-export-directory:reset": "ec841319e828920f"
 }
