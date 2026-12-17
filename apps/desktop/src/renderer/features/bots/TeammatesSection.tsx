@@ -4,6 +4,7 @@ import { createLogger } from '@/lib/logger';
 import { extractIpcError } from '@/utils/ipcError';
 import { BotRosterLoadError } from './BotRosterLoadError';
 import { TeammateStatusDot, TeammateRowStatus, TeammateRunningPreview } from './TeammateStatusDot';
+import { companionCatTaskStatus } from './companionCatTaskStatus';
 import {
   aggregateTeammateStatus,
   mergeTeammateTaskStatus,
@@ -2101,7 +2102,11 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                 );
                 const cindySessionId = local ? canonicalBotSessionId(local) : ('deviceId' in bot ? bot.sessionId : null);
                 const cindyCatState = resolveCompanionCatState({
-                  status: cindyRowStatus,
+                  status: companionCatTaskStatus(
+                    cindyStatus === 'done' || cindyStatus === 'unread' ? statusForBot(bot) : cindyStatus,
+                    cindyNestedSummary,
+                    { taskDoneAck: taskDoneAckForBot(bot) },
+                  ),
                   hasPendingChoice: bot.hasPendingChoice,
                   activity: activity ?? otherActivity ?? ('deviceId' in bot ? bot.teammateActivity : undefined),
                   workingPhase:
@@ -2254,7 +2259,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                               livePriority: selected ? 'high' : 'normal',
                               sidebarPresenceKey: companionPresenceKey(bot.id, bot.deviceId),
                               liveState: resolveCompanionCatState({
-                                status: remoteRowStatus,
+                            status: companionCatTaskStatus(status, remoteNestedSummary, { taskDoneAck: taskDoneAckForBot(bot) }),
                                 hasPendingChoice: bot.hasPendingChoice,
                                 activity: bot.teammateActivity,
                                 workingPhase: bot.generation?.phase,
@@ -2374,7 +2379,7 @@ export function TeammatesSection({ onNestedTaskKeys, inboxNow, onTaskAction, onC
                           livePriority: selected ? 'high' : 'normal',
                           sidebarPresenceKey: companionPresenceKey(bot.id),
                           liveState: resolveCompanionCatState({
-                            status: localRowStatus,
+                            status: companionCatTaskStatus(status, localNestedSummary, { taskDoneAck: taskDoneAckForBot(bot) }),
                             hasPendingChoice: bot.hasPendingChoice,
                             activity,
                             voiceActive: isCompanionVoiceActive(voiceActiveIds, canonicalBotSessionId(bot), bot.id),
