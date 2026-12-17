@@ -10,7 +10,6 @@ export function isSessionHistoryReadChannel(name: string): name is SessionHistor
   return (SESSION_HISTORY_READ_CHANNELS as readonly string[]).includes(name);
 }
 
-/** The original Host input queue executor, plus the row reader it restores tasks from. */
 export interface SessionHistoryExecutor extends HistoryReadExecutor {
   readSession: HistoryReadRuntimePorts['readSession'];
 }
@@ -19,7 +18,6 @@ export interface SessionHistoryReadPorts extends Omit<HistoryReadRuntimePorts, '
   executor(): SessionHistoryExecutor | null;
 }
 
-/** One request from an original native window, already admitted by the wave4 owner. */
 export interface SessionHistoryCall {
   readonly request: HostIpcHandlerContext;
   readonly document: string;
@@ -27,11 +25,6 @@ export interface SessionHistoryCall {
   assertCurrent(): void;
 }
 
-/**
- * Binds the guarded tree read and rewind preview to the account owner that admitted the request. One runtime serves
- * every window of that owner so its restore guard sees concurrent cold reads of the same task; each read still checks
- * its own window through the grant that admitted it, until that window navigates away or closes.
- */
 export function createSessionHistoryReads(ports: SessionHistoryReadPorts) {
   const windows = new Map<string, SessionHistoryCall>();
   const runtime = createHistoryReadRuntime({

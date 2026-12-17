@@ -17,6 +17,8 @@ import { createDbClientForHandle } from '../../../desktop/src/main/localDb/clien
 import { messages, sessions } from '../../../desktop/src/main/localDb/schema.js';
 import { configureSqliteVecExtPath } from '../../../desktop/src/main/localDb/sqliteVecLoader.js';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
+import { persistSessionFieldsWith } from '../../../desktop/src/main/localDb/sessionFieldPersistence.js';
+import { recordClientDirectorySelection, takeClientDirectorySelections } from '../../../desktop/src/main/maker-ipc/writableDirectoryPickerGrant.js';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { createHostSessionReader } from '../agent/companion-assembly.js';
@@ -35,10 +37,8 @@ import { wave4SessionToolsAssembly } from './wave4-session-tools.js';
 import { hostAssemblySources } from './wiring/index.js';
 import { batchThreeSources, batchTwoSources } from './wiring/services.js';
 
-// Task history reads run through the real Host route, the wave4 owner and the original input queue's executor. The
-// fake agent handle stands in for the Pi runtime only; restore, close and the account checks are production code.
-const tree = 'maker:get-session-tree', preview = 'maker:rewind:preview';
-const entries = HOST_IPC_FAMILIES['wave4-session-tools'].filter(e => e.channel === tree || e.channel === preview);
+const tree = 'maker:get-session-tree', preview = 'maker:rewind:preview', writable = 'maker:set-writable-dirs';
+const entries = HOST_IPC_FAMILIES['wave4-session-tools'].filter(e => e.channel === tree || e.channel === preview || e.channel === writable);
 const lifetime = 'internal:document-lifetime';
 const shape = { roots: [], leafId: 'leaf', activePathIds: ['leaf'] };
 const logger: Logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return this; } };
@@ -74,8 +74,8 @@ async function fixture(context: TestContext) {
   t.after(() => { clearCurrentDbClient(client); db.db.close(); });
   fs.mkdirSync(ownerScopedUserDataPath(), { recursive: true });
   const rows = drizzle(db.db);
-  rows.insert(sessions).values({ id: 'source', title: 'Source', workingDir: repo, agentKind: 'pi', sdkSessionId: 'source-native',
-    model: 'fixture-model', providerId: 'fixture-provider', status: 'active', source: 'desktop', createdAt: 1, updatedAt: 1 }).run();
+  rows.insert(sessions).values(['source', 'other'].map(id => ({ id, title: id, workingDir: repo, agentKind: 'pi', sdkSessionId: id + '-native',
+    model: 'fixture-model', providerId: 'fixture-provider', status: 'active' as const, source: 'desktop' as const, createdAt: 1, updatedAt: 1 }))).run();
   rows.insert(messages).values([
     { id: 'q', clientId: 'q', sessionId: 'source', role: 'user', content: '"question"', createdAt: 1 },
     { id: 'a', clientId: 'reply', sessionId: 'source', role: 'assistant', content: '"answer"', createdAt: 2 },
@@ -143,8 +143,12 @@ async function fixture(context: TestContext) {
     taskWriteAdmission: authority, generatedImages: {}, hostAutoTitle: {}, hostSessionStop: { ipc: {} },
     hostAuxiliaryModels: { ipc: {} }, inputQueue: queue, agentGraph: graph, profileHolds: {},
     hostLog: { warn: (message: string) => context.diagnostic(message) }, ownerBoundary: {}, interactionBroker: {} };
-  const source = { current: () => true, layout, idleMaintenance: () => null, sessionCreated() {} };
-  // Production remounts the wave4 owner after every account switch; the restored account gets a fresh owner.
+  const members = { getMaker: () => maker, getOrca: () => null, profileHoldReason: refusal,
+    persistSessionFields: (id: string, patch: Record<string, unknown>, beforeDirectoryCommit?: () => void) => persistSessionFieldsWith({
+      captureOwnerScope: () => null, isOwnerScopeCurrent: () => readOwner().dataOwnerId === 'fixture',
+      broadcastSessionPatched() {}, applyContextWindowBudget: () => undefined,
+    }, id, patch, { beforeDirectoryCommit }) };
+  const source = { current: () => true, layout, idleMaintenance: () => null, sessionCreated() {}, members };
   const mount = async () => (await owners.beginStartup())({ ...source, rotate: async () => assert.fail(), im: { official: () => null },
     third: batchThreeSources(services as never, source as never), second: batchTwoSources(services as never, source as never) });
   await mount();
@@ -155,7 +159,7 @@ async function fixture(context: TestContext) {
   t.after(() => assert.deepEqual(mismatches, []));
   const route = createHostIpcRoute({ entries, instanceId, readOwnerStamp: readOwner,
     log: (record: { outcome: string }) => { if (record.outcome === 'result_mismatch') mismatches.push(record); },
-    assertWritable: authority.assertWritable, bindings: { [tree]: all[tree], [preview]: all[preview] } });
+    assertWritable: authority.assertWritable, bindings: { [tree]: all[tree], [preview]: all[preview], [writable]: all[writable] } });
   const token = randomUUID();
   const server = createHostServer({ token, instanceId, ipcRoute: route, events, requiresNativeOwnerEvent, isOwnerReady: () => true,
     readSessionOwnerStamp: readOwner, connectController(caller: string, send: () => boolean) {
@@ -189,9 +193,17 @@ async function fixture(context: TestContext) {
     assert.equal(opened.status, 200);
     const ticket = (await opened.json()).result;
     return { ticket, post, call: (channel: string, args: unknown[]) => post(channel, { args, documentTicket: ticket }),
-      retire: () => post(lifetime, { operation: 'retire', ticket }) };
+      retire: () => post(lifetime, { operation: 'retire', ticket }),
+      async pick(sessionId: string, dir: string) {
+        const scope = { instance: instanceId, document: doc, sessionId, owner }, signal = new AbortController().signal;
+        await recordClientDirectorySelection(scope, signal, dir);
+        return takeClientDirectorySelections(scope, signal, [dir]);
+      },
+      grant: (dirs: string[], writableSelections: unknown[] = [], sessionId = 'source') =>
+        post(writable, { args: [sessionId, dirs], documentTicket: ticket, writableSelections }) };
   }
-  return { t, state, window, mount, maker, created, repo, history, queue,
+  const granted = (id = 'source') => JSON.parse(db.db.prepare('SELECT writable_dirs FROM sessions WHERE id=?').pluck().get(id) as string);
+  return { t, state, window, mount, maker, created, repo, root, history, queue, granted,
     live: () => maker.getSession('source'), hold() { state.held = true; state.generation++; } };
 }
 
@@ -251,8 +263,6 @@ test('a cold preview closes only its own runtime and never rewrites the task his
   assert.deepEqual([f.history(), f.state.windows], [before, 0]);
 });
 
-// Each interruption lands while the original queue is still restoring the task. The read must refuse, close only the
-// runtime it started, and a window of the restored account must then restore exactly once more and read the tree.
 for (const cut of ['hold', 'account', 'generation', 'retire'] as const) {
   for (const channel of [tree, preview]) {
     test(channel + ' interrupted by ' + cut + ' mid-restore closes its own runtime and the restored account reads again',
@@ -288,3 +298,39 @@ for (const cut of ['hold', 'account', 'generation', 'retire'] as const) {
       });
   }
 }
+
+test('writable directories accept only the original window\'s own picker receipt for that task and account, never while held', { timeout }, async context => {
+  const f = await fixture(context);
+  const a = await f.window(), b = await f.window();
+  const [one, two] = ['one', 'two'].map(name => {
+    const dir = path.join(f.root, 'writable-' + name);
+    fs.mkdirSync(dir);
+    return fs.realpathSync.native(dir);
+  });
+  assert.deepEqual(await result(a.grant([one], await a.pick('source', one))), [one]);
+  assert.deepEqual(f.granted(), [one]);
+  assert.deepEqual(await result(a.grant([one])), [one]);
+  for (const forged of [[], await b.pick('source', two), await a.pick('other', two)]) {
+    assert.notEqual((await a.grant([one, two], forged)).status, 200);
+  }
+  assert.notEqual((await a.grant([two], await a.pick('source', two), 'other')).status, 200);
+  assert.notEqual((await b.post(writable, { args: ['source', [one, two]], documentTicket: a.ticket,
+    writableSelections: await a.pick('source', two) })).status, 200);
+  assert.deepEqual([f.granted(), f.granted('other')], [[one], []]);
+  const receipt = await a.pick('source', two);
+  f.hold();
+  assert.notEqual((await a.grant([one, two], receipt)).status, 200);
+  assert.deepEqual(f.granted(), [one]);
+  f.state.held = false;
+  assert.notEqual((await a.grant([one, two])).status, 200);
+  const stale = await a.pick('source', two);
+  commitVolatileAppSession('cloud', 'fixture', true);
+  assert.notEqual((await a.grant([one, two], stale)).status, 200);
+  assert.deepEqual(f.granted(), [one]);
+  await f.mount();
+  const next = await f.window();
+  assert.deepEqual(await result(next.grant([one, two], await next.pick('source', two))), [one, two]);
+  assert.deepEqual(f.granted(), [one, two]);
+  assert.deepEqual(await result(next.grant([])), []);
+  assert.deepEqual([f.granted(), f.state.starts], [[], 0]);
+});

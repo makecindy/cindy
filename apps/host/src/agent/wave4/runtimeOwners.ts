@@ -40,6 +40,7 @@ import type { createHostWorktreeLifecycle } from '../worktree-lifecycle.js';
 import { createSessionRecordExecutionRuntime, type SessionRecordRuntimePorts } from './sessionRecordExecutionRuntime.js';
 import { createRemoteOutboxRuntime, isRemoteOutboxChannel } from './remoteOutboxCore.js';
 import { createSessionHistoryReads, isSessionHistoryReadChannel, type SessionHistoryReadPorts } from './sessionHistoryReadCore.js';
+import { createWritableDirectoryRuntime } from './writableDirectoryRuntime.js';
 import type { ProviderAndPreferenceSources } from '../m7/providerAndPreferenceSources.js';
 import { createDeviceSetupSummary, createNodeHookGenerator, createNodeLibraryOverview,
   createNodeRewindCommit, bindProviderAndPreferenceSources } from './nodeAdaptersRuntime.js';
@@ -690,6 +691,7 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
   const execute = createSessionRecordExecutionRuntime(records);
   let outbox: ReturnType<typeof createRemoteOutboxRuntime> | undefined;
   let historyReads: ReturnType<typeof createSessionHistoryReads> | undefined;
+  let writable: ReturnType<typeof createWritableDirectoryRuntime> | undefined;
   function record(key: History, args: unknown[], req: Request, grant: Wave4Scope, remote: boolean) {
     if ((key === historyChannel) !== remote) retired();
     const request: Parameters<typeof execute>[1] = { document: grant.registration, origin: remote ? 'device' : 'document',
@@ -912,6 +914,11 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
         case 'maker:schedule:generate-pre-run-hook': return value => createNodeHookGenerator({ ...input.scripts, ...origin })(args(value)[0], ctx);
       }
     }
+    if (area === 'sessionTools' && name === 'maker:set-writable-dirs' && !remote) return value => {
+      const [id, dirs] = args(value);
+      writable ??= createWritableDirectoryRuntime({ ...local, ...input.members, documentScope: 'connection' });
+      return writable.setWritableDirs(req, id, dirs);
+    };
     if (area === 'sessionTools' && isSessionHistoryReadChannel(name) && !remote && input.history) {
       const history = input.history;
       return value => (historyReads ??= createSessionHistoryReads({ profile, admission, readOwner: ports.readOwnerStamp,
@@ -927,6 +934,7 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
   return { bind, teammateView, async close() {
     android?.retire();
     team?.retire();
+    writable?.retire();
     const drain = drafts?.retire();
     try {
       await Promise.all([queue, drain, teammate?.beginBotImRetirement()]);

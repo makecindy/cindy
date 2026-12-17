@@ -75,7 +75,8 @@ async function fixture(t: TestContext) {
   };
 }
 
-const needsNoFollow = { skip: fs.constants.O_NOFOLLOW ? false : 'Runtime lacks O_NOFOLLOW' };
+const boundOpen = !!fs.constants.O_NOFOLLOW || process.platform === 'win32';
+const needsNoFollow = { skip: boundOpen ? false : 'Runtime lacks a no-follow or pinned outbox open' };
 
 test('outbox rechecks the original lease at atomic replace, including dirty list and unmatched remove', needsNoFollow, async t => {
   const f = await fixture(t), a = f.actions;
@@ -161,17 +162,19 @@ test('independent desktop and host writers publish consecutive records under one
   assert.equal(saved.nextSeq, 3);
 });
 
-test('an existing account queue opens only with native no-follow protection', async t => {
+test('an existing account queue opens through its bound file identity, with no-follow wherever the platform has it', async t => {
   const f = await fixture(t), file = path.join(f.a.directory, queueFile);
   const bytes = JSON.stringify({ version: 1, nextSeq: 1, records: [] });
   await writeFile(file, bytes);
   const open = t.mock.method(fs, 'openSync');
-  if (fs.constants.O_NOFOLLOW) {
-    await f.actions['desktop:remote-outbox:list']();
+  if (boundOpen) {
+    assert.deepEqual(await f.actions['desktop:remote-outbox:list'](), []);
     await f.actions['desktop:remote-outbox:upsert'](pending);
     const flags = open.mock.calls.filter(c => path.basename(String(c.arguments[0])).startsWith(queueFile)).map(c => Number(c.arguments[1]));
     assert.ok(flags.length >= 3);
-    assert.ok(flags.every(flag => (flag & fs.constants.O_NOFOLLOW) !== 0));
+    if (fs.constants.O_NOFOLLOW) assert.ok(flags.every(flag => (flag & fs.constants.O_NOFOLLOW) !== 0));
+    const saved = JSON.parse(await readFile(file, 'utf8'));
+    assert.deepEqual(saved.records.map((record: { clientId: string }) => record.clientId), ['c']);
   } else {
     await assert.rejects(f.actions['desktop:remote-outbox:list'](), /No-follow outbox open unavailable/);
     await assert.rejects(f.actions['desktop:remote-outbox:upsert'](pending), /No-follow outbox open unavailable/);
@@ -179,6 +182,48 @@ test('an existing account queue opens only with native no-follow protection', as
     assert.equal(await readFile(file, 'utf8'), bytes);
   }
 });
+
+for (const swap of ['file', 'link'] as const) {
+  test('a queue replaced by a ' + swap + ' between its bound identity and the open is refused without publishing', needsNoFollow, async t => {
+    const f = await fixture(t), file = path.join(f.a.directory, queueFile), other = path.join(f.b.directory, queueFile);
+    await f.actions['desktop:remote-outbox:upsert'](pending);
+    const original = await readFile(file, 'utf8');
+    const sentinel = JSON.stringify({ version: 1, nextSeq: 9, records: [{ ...pending, clientId: 'other', localSeq: 8 }] });
+    await writeFile(other, sentinel);
+    if (swap === 'link') {
+      try { await fs.promises.symlink(other, file + '.link', 'file'); }
+      catch (error) {
+        if (process.platform === 'win32' && (error as NodeJS.ErrnoException).code === 'EPERM') {
+          t.skip('Windows runner cannot create file symbolic links');
+          return;
+        }
+        throw error;
+      }
+    } else await writeFile(file + '.link', original);
+    for (const run of [() => f.actions['desktop:remote-outbox:list'](), () => f.actions['desktop:remote-outbox:upsert']({ ...pending, clientId: 'late' })]) {
+      const openFile = fs.openSync;
+      let swapped = 0;
+      const opens = t.mock.method(fs, 'openSync', (...args: Parameters<typeof openFile>) => {
+        if (!swapped && path.basename(String(args[0])) === queueFile) {
+          swapped++;
+          fs.renameSync(file, file + '.held');
+          fs.renameSync(file + '.link', file);
+        }
+        return openFile(...args);
+      });
+      await assert.rejects(run(), swap === 'link' && fs.constants.O_NOFOLLOW ? { code: 'ELOOP' } : /outbox identity/i);
+      opens.mock.restore();
+      assert.equal(swapped, 1);
+      assert.equal(await readFile(other, 'utf8'), sentinel);
+      assert.equal(await readFile(file + '.held', 'utf8'), original);
+      assert.deepEqual((await fs.promises.readdir(f.a.directory)).filter(name => name.endsWith('.tmp')), []);
+      fs.renameSync(file, file + '.link');
+      fs.renameSync(file + '.held', file);
+    }
+    assert.equal(await readFile(file, 'utf8'), original);
+    assert.deepEqual((await f.actions['desktop:remote-outbox:list']()).map(record => record.clientId), ['c']);
+  });
+}
 
 test('lease loss inside the media lock creates no directories or temporary files', async t => {
   const f = await fixture(t);
@@ -264,15 +309,28 @@ test('a changed file after its descriptor read or a redirected directory at publ
   hook.mock.restore();
   await fs.promises.rename(file + '.old', file);
   const backup = f.a.directory + '-original';
+  let pinned: string | undefined;
   const write = fs.writeFileSync;
   const swap = t.mock.method(fs, 'writeFileSync', (...args: Parameters<typeof write>) => {
     write(...args);
     if (typeof args[0] === 'number' && fs.readdirSync(f.a.directory).some(name => name.endsWith('.tmp'))) {
-      fs.renameSync(f.a.directory, backup);
+      try { fs.renameSync(f.a.directory, backup); }
+      catch (error) {
+        if (process.platform === 'win32') pinned = (error as NodeJS.ErrnoException).code ?? 'refused';
+        throw error;
+      }
       fs.symlinkSync(f.b.directory, f.a.directory, 'junction');
     }
   });
-  await assert.rejects(f.actions['desktop:remote-outbox:remove-session']('s'), /outbox identity/i);
+  const refused = await f.actions['desktop:remote-outbox:remove-session']('s').then(() => assert.fail('published'), (error: Error) => error);
+  if (pinned) {
+    t.diagnostic('Windows pin refused the directory rename: ' + pinned);
+    swap.mock.restore();
+    assert.equal(await readFile(file, 'utf8'), original);
+    assert.equal(await readFile(other, 'utf8'), 'other account');
+    return;
+  }
+  assert.match(refused.message, /outbox identity/i);
   swap.mock.restore();
   assert.equal(await readFile(other, 'utf8'), 'other account');
   assert.deepEqual(await fs.promises.readdir(f.b.directory), [queueFile]);

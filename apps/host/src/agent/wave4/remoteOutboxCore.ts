@@ -28,7 +28,6 @@ export interface RemoteOutboxMedia {
 export interface RemoteOutboxPorts {
   readonly profile: string;
   current(): RecordOwner | null;
-  /** Test seam only. Production shares one publication lock per profile with every Host outbox writer. */
   readonly media?: RemoteOutboxMedia;
   now?(): number;
 }
@@ -42,11 +41,6 @@ export interface RemoteOutboxCall {
 
 const locks = new Map<string, { lock: Lock; blobs: Blobs }>();
 
-/**
- * One publication lock per profile inside the Host process. The same `.outbox-media.lock` file also excludes the
- * Desktop store and the media recycler in other processes, so the four outbox writes and the expiry prune that
- * runs inside each of them share a single writer.
- */
 function profileMedia(profile: string): RemoteOutboxMedia {
   let entry = locks.get(profile);
   if (!entry) {
@@ -102,7 +96,6 @@ export function createRemoteOutboxRuntime(ports: RemoteOutboxPorts) {
       const next = ports.current();
       return next && next.profile === ports.profile ? next : null;
     }, () => ({
-      // Outbox calls never reach record ports; an empty table keeps every record action fail-closed.
       records: {} as RecordPorts,
       shares: { prepareUnlock: unsupported, cancel: unsupported, commit: unsupported, observeCommitted: unsupported },
       outbox: { now: ports.now ?? Date.now, withMediaLock: media.withMediaLock, assertMediaAvailable: media.assertMediaAvailable },

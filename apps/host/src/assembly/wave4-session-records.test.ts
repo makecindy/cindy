@@ -407,11 +407,8 @@ test('mounted session import reads authorized source images and safely skips una
   assert.equal(content.images.length, 1);
 });
 
-// Outbox family: the four desktop:remote-outbox channels run through the real Host route, the wave4 records owner and
-// the shared outbox scope. Expiry pruning happens inside the same serialized publication-lock section as every write.
 const outboxChannel = (name: string) => 'desktop:remote-outbox:' + name;
 const DAY = 24 * 60 * 60 * 1000;
-const noFollow = { timeout, skip: fs.constants.O_NOFOLLOW ? false : 'Runtime lacks O_NOFOLLOW' };
 
 function queued(sessionId: string, clientId: string, updatedAt = Date.now()) {
   return { kind: 'message', deviceId: 'peer-device', sessionId, clientId, createdAt: updatedAt, updatedAt, localSeq: 0,
@@ -424,8 +421,6 @@ async function outbox(context: TestContext) {
   const stale = JSON.stringify({ version: 1, nextSeq: 2, records: [{ ...queued('old', 'stale', Date.now() - 31 * DAY), localSeq: 1 }] });
   await writeFile(f.outbox, stale);
   const rows = async () => JSON.parse(await readFile(f.outbox, 'utf8')).records.map((r: { clientId: string }) => r.clientId);
-  // The media publication bump runs inside the outbox critical section right before the final write check, so a hook
-  // here models a hold, account switch or retirement that lands at the last check; a microtask lands just after commit.
   const hooks = { revision: undefined as undefined | (() => void) };
   const rename = fs.renameSync;
   fs.renameSync = ((from: fs.PathLike, to: fs.PathLike) => {
@@ -436,7 +431,7 @@ async function outbox(context: TestContext) {
   return { ...f, a, b, stale, rows, hooks };
 }
 
-test('outbox writes, expiry prune and removals share the Host writer and reject foreign callers', noFollow, async t => {
+test('outbox writes, expiry prune and removals share the Host writer and reject foreign callers', { timeout }, async t => {
   const f = await outbox(t);
   const record = queued('session-1', 'client-1');
   assert.equal((await f.b.post(outboxChannel('upsert'), { args: [record], documentTicket: f.a.ticket })).status, 403);
@@ -457,7 +452,7 @@ test('outbox writes, expiry prune and removals share the Host writer and reject 
   assert.deepEqual(await f.rows(), []);
 });
 
-test('a held outbox list prunes nothing and the next list after release publishes the prune once', noFollow, async t => {
+test('a held outbox list prunes nothing and the next list after release publishes the prune once', { timeout }, async t => {
   const f = await outbox(t);
   f.hold();
   assert.notEqual((await f.a.call(outboxChannel('list'), [])).status, 200);
@@ -468,7 +463,7 @@ test('a held outbox list prunes nothing and the next list after release publishe
 });
 
 for (const reason of ['hold', 'account', 'generation'] as const) {
-  test('outbox upsert writes nothing when the last check observes ' + reason, noFollow, async t => {
+  test('outbox upsert writes nothing when the last check observes ' + reason, { timeout }, async t => {
     const f = await outbox(t);
     let fired = 0;
     f.hooks.revision = () => {
@@ -484,7 +479,7 @@ for (const reason of ['hold', 'account', 'generation'] as const) {
 }
 
 for (const reason of ['hold', 'account', 'generation'] as const) {
-  test('a committed outbox upsert keeps one record when ' + reason + ' lands after commit', noFollow, async t => {
+  test('a committed outbox upsert keeps one record when ' + reason + ' lands after commit', { timeout }, async t => {
     const f = await outbox(t);
     f.hooks.revision = () => queueMicrotask(() => {
       if (reason === 'hold') f.hold();
