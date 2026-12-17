@@ -63,6 +63,7 @@ export function completeProductionOwnerStartup(complete: (sources: Wave4OwnerSou
   complete(sources);
   return createProductionOwnerPorts({
     ...input, accountDeletionCommit, deviceHistoryQuery: capture,
+    marketBackgroundSync: Boolean(sources.batch?.market?.publish && sources.batch.market.plugins),
     recordEffects: { publish }, recordRecycle: worktrees.captureRecordRecycle, recordFinalization,
   });
 }

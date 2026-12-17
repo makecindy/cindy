@@ -207,11 +207,13 @@ async function fixture(t: TestContext, options: { install?: boolean; legacy?: bo
   return { commands, open, state, manager, runtime, sent, target, hold, invalidate, endpoint, ledger, ports };
 }
 
-test('the nine market commands read an admitted profile without ledger recovery or installation writes', async t => {
+test('the ten market commands read an admitted profile without ledger recovery or installation writes', async t => {
   const { commands, open, target, sent, runtime } = await fixture(t);
   const { localIcons, ...market } = commands;
   assert.equal(typeof localIcons, 'function');
-  assert.equal(Object.keys(market).length, 9);
+  const ipcKeys = Object.keys(market).filter(key => key.startsWith('plugin-market:'));
+  assert.equal(ipcKeys.length, 10);
+  assert.ok(ipcKeys.includes('plugin-market:consume-removal-notice'));
   const inventory = async () => {
     const root = runtime.root();
     const paths = await fs.readdir(root, { recursive: true });

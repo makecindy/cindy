@@ -54,6 +54,7 @@ import { GhostBadgeSlot } from '../../../desktop/src/main/cindy-brain/badgeSlot.
 import { forgetGhostRecentUsage } from '../../../desktop/src/main/cindy-brain/ghostRecentUsageStore.js';
 import { clearGhostUnread, loadGhostUnread, markGhostUnread, readGhostUnread } from '../../../desktop/src/main/cindy-brain/ghostUnreadStore.js';
 import { forgetGhostRecommendations, recordGhostUpdated, replaceGhostRecommendations } from '../../../desktop/src/main/cindy-brain/ghostRecommendationStore.js';
+import { revokeForgeInstallAutoConsent } from '../../../desktop/src/main/cindy-brain/ghostInstallAutoConsent.js';
 import { setPluginRuntimeProbe } from '../../../desktop/src/main/scheduler-host/webhook/pluginEvents.js';
 import { getDirDepositVault, getSaveDepositVault } from '../../../desktop/src/main/cindy-brain/dirDeposit.js';
 import { PluginDownloadSlot } from '../../../desktop/src/main/cindy-brain/downloadSlot.js';
@@ -69,7 +70,7 @@ import { spawnResidentGhost } from '../../../desktop/src/main/cindy-brain/reside
 import { setPluginEnabled } from '../../../desktop/src/main/cindy-brain/pluginEnableService.js';
 import { ghostInstallApprovalToken, ghostRequiresCindyAccount, type InstalledGhost, type GhostAppContextResult } from '../../../desktop/src/shared/ghost.js';
 import type { SupportedLocale } from '../../../desktop/src/shared/locale.js';
-import { installedGhostStoragePart, installedGhostPhysicalRelId, findInstalledGhostByInstanceId, findInstalledGhostByIdentity, createPluginLogicalIdentity, deliveryNamespaceFields, isOrganizationPluginNamespace, LOCAL_PLUGIN_NAMESPACE } from '../../../desktop/src/shared/pluginIdentity.js';
+import { installedGhostStoragePart, installedGhostPhysicalRelId, findInstalledGhostByInstanceId, findInstalledGhostByIdentity, createPluginLogicalIdentity, deliveryNamespaceFields, isOrganizationPluginNamespace, LOCAL_PLUGIN_NAMESPACE, pluginStoragePart } from '../../../desktop/src/shared/pluginIdentity.js';
 import { matchesHostIpcOwnerStamp, type HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { getAppCapabilities } from '../../../desktop/src/main/appCapabilities.js';
 import { activeOwnerScopeKey, getActiveAppSession, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, onAppSessionInvalidated, type ActiveAppSession } from '../../../desktop/src/main/appSessionState.js';
@@ -189,6 +190,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   const known = new Map<string, string>();
   const suspended = new Set<string>();
   const deferredRestarts = new Set<string>();
+  const resumeListeners = new Set<() => void>();
   const marketInstalls = createMarketDeferredInstalls(tick => {
     const cancelPoll = (options.scheduleDeferredRestartCheck ?? scheduleDeferredRestartCheckEvery)(tick);
     const cancelIdle = onPluginEngineTurnIdle(tick);
@@ -1123,6 +1125,9 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
         publish('ghosts:changed', { ghosts: projectGhostRoster(ghosts) });
         refreshRuntimePluginDefaults();
         publish('ghosts:runtime-changed', { states: runtime.listStates() });
+        for (const listener of [...resumeListeners]) {
+          try { listener(); } catch {}
+        }
         return true;
       } catch (error) {
         if (current() && !resumedSignal.aborted) pauseForDesktop(releaseFailure());
@@ -1296,10 +1301,15 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     }
   }
   function uninstallCleanupSteps(
-    id: string, name: string,
+    id: string, ghostId: string, namespace: string | null, name: string,
   ): PostUninstallStep[] {
+    const logicalPart = pluginStoragePart({ namespace, ghostId });
     return [
       { name: 'deposit-ledger', run: () => ledger.removeRefs({ refKind: 'ghost-deposit', refId: id }) },
+      { name: 'forge-auto-consent', run: async (assertStepCurrent) => {
+          await revokeForgeInstallAutoConsent(id, assertStepCurrent);
+          if (logicalPart !== id) await revokeForgeInstallAutoConsent(logicalPart, assertStepCurrent);
+        } },
       { name: 'recent-usage', run: (assertStepCurrent) => {
           assertStepCurrent();
           const ids = forgetGhostRecentUsage(id);
@@ -1323,9 +1333,9 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     ];
   }
   async function runUninstallCleanup(
-    id: string, ghostId: string, name: string, generation: number,
+    id: string, ghostId: string, namespace: string | null, name: string, generation: number,
   ): Promise<void> {
-    const entry = { ghostId, generation, steps: uninstallCleanupSteps(id, name) };
+    const entry = { ghostId, generation, steps: uninstallCleanupSteps(id, ghostId, namespace, name) };
     deferredUninstallCleanup.set(id, entry);
     const pending = await settleUninstallCleanup(id, entry);
     if (pending) {
@@ -1414,7 +1424,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
         throw removalFailure.error;
       } finally {
         try {
-          if (committed) await runUninstallCleanup(id, target.manifest.id, target.manifest.name, generation);
+          if (committed) await runUninstallCleanup(id, target.manifest.id, target.namespace ?? null, target.manifest.name, generation);
           else if (stopped) await restoreAfterRejectedChange(id);
         } catch (error) {
           if (!removalFailure) throw error;
@@ -1469,21 +1479,27 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   async function updateLocalPackage(
     file: string, existing: InstalledGhost, inspected: InspectedPackage,
     consent: GhostInstallConsentDecision, check: () => void, stage5?: { assertMutationCurrent(): void; reviewed?: ReturnType<typeof localUpdateSource>; manifestSource?: 'stored-release';
-      market?: { change: MarketRouteChange; sourceChanged: boolean; checkDeferredTarget?(): void; trustOverride?: 'cindy-official';
+      market?: { change?: MarketRouteChange; sourceChanged: boolean; checkDeferredTarget?(): void; trustOverride?: 'cindy-official';
         publishLocked?(run: () => ReturnType<typeof options.manager.update>): ReturnType<typeof options.manager.update>;
         seededMarketRecovery?: { pluginId: string; sourceDir: string };
         simulator?: { previousRelId: string; previousPackageSha256: string };
+        simulatorRelease?: { pluginId: string; releaseId: string; previousPackageSha256: string };
+        beforeRuntimeStop?(): void;
+        onPackagePlaced?(): void;
       } },
   ) {
     const id = installedGhostStoragePart(existing);
     const token = ghostInstallApprovalToken(existing.approval);
     const market = stage5?.market;
     const simulator = market?.simulator;
+    const simulatorRelease = market?.simulatorRelease ?? (simulator && market?.change?.next
+      ? { pluginId: market.change.next.pluginId, releaseId: market.change.next.releaseId, previousPackageSha256: simulator.previousPackageSha256 }
+      : undefined);
     const update = async () => {
       check();
       const previous = requireInstallation(id, token);
       if (simulator && (installedGhostPhysicalRelId(previous) !== simulator.previousRelId ||
-          !validSimulatorMigration(simulator.previousRelId, inspected.manifest.id, market?.change.next?.namespace)))
+          !validSimulatorMigration(simulator.previousRelId, inspected.manifest.id, market?.change?.next?.namespace ?? null)))
         throwIpcError('PRECONDITION_FAILED', 'Simulator migration target changed');
       const source = stage5?.market ?? (stage5 && localUpdateSource(previous, inspected));
       if (!stage5) assertLocalPackageUpdate(previous, inspected);
@@ -1499,6 +1515,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       let committed = false;
       let safeToResume = true;
       try {
+        market?.beforeRuntimeStop?.();
         await stopInstallation(id, 'plugin-update');
         check();
         if (requireInstallation(id, token).dir !== previous.dir)
@@ -1511,9 +1528,8 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
           expectedInstalledApproval: token, expectedInstalledInstanceId: simulator ? undefined : id,
           ...(market?.seededMarketRecovery ? { seededMarketRecovery: market.seededMarketRecovery } : {}),
           expectedPackageSha256: inspected.packageSha256, ...deliveryNamespaceFields(previous),
-          ...(simulator && market?.change.next ? { namespace: null, simulatorPreviousRelId: simulator.previousRelId,
-            simulatorMarketRelease: { pluginId: market.change.next.pluginId, releaseId: market.change.next.releaseId,
-              previousPackageSha256: simulator.previousPackageSha256 } } : {}),
+          ...(simulator && simulatorRelease ? { namespace: null, simulatorPreviousRelId: simulator.previousRelId,
+            simulatorMarketRelease: simulatorRelease } : {}),
           ...sourceArchiveOptions(source?.sourceChanged),
           marketRouteChange: stage5?.market?.change ?? (stage5?.reviewed?.market?.installed
             ? { previous: marketRouteDigest(stage5.reviewed.market), next: null } : undefined),
@@ -1523,6 +1539,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
             check();
             return authorization.oauth.prepareAccountsForChangedClients(previous.manifest, inspected.canonicalManifest, id);
           },
+          ...(market?.onPackagePlaced ? { onPackagePlaced: market.onPackagePlaced } : {}),
         });
         const result = market?.publishLocked ? await market.publishLocked(apply) : await apply();
         if ('rejection' in result) {
@@ -1530,6 +1547,12 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
           throwHostPluginInstallError(result.rejection);
         }
         committed = true;
+        try {
+          const revokeCheck = stage5?.assertMutationCurrent ?? check;
+          await revokeForgeInstallAutoConsent(id, revokeCheck);
+          const logicalPart = pluginStoragePart({ namespace: existing.namespace ?? null, ghostId: existing.manifest.id });
+          if (logicalPart !== id) await revokeForgeInstallAutoConsent(logicalPart, revokeCheck);
+        } catch { log.warn('plugin forge auto consent cleanup unavailable'); }
         try { recordGhostUpdated(installedGhostStoragePart(result.ghost)); }
         catch { log.warn('ghost update history unavailable'); }
         suspended.delete(id);
@@ -1548,6 +1571,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   async function dispose() {
     closed = true;
     unbindWindowPrompts?.();
+    resumeListeners.clear();
     cardDelivery.close();
     stopSignal.abort();
     const marketCleanup = marketInstalls.clear();
@@ -1735,6 +1759,12 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       return sandbox.openPage(ghost, file);
     },
     pauseForDesktop, resumeAfterDesktop,
+    reconcileAfterMarketChange: () => reconcile(),
+    onResumeAfterDesktop(listener: () => void) {
+      if (closed) return () => {};
+      resumeListeners.add(listener);
+      return () => { resumeListeners.delete(listener); };
+    },
     builtinChanges: {
       hold: (id: string) => retirement.holdAdmission(id),
       stop: (id: string) => stopInstallation(id, 'plugin-update'),

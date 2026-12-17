@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   createHostFrameDecoder, startHostEventStream, type HostConnectionState, createHostWallpaperProgressFrame,
+  createHostMarketInstallProgressFrame, parseHostMarketInstallProgress, type HostMarketInstallProgressFrame,
   hostWallpaperProgressHeaders, parseHostWallpaperProgress, type HostWallpaperStream,
 } from '../hostEventStream';
 
@@ -258,5 +259,70 @@ describe('directed wallpaper progress', () => {
     expect(() => stream.subscribe(documentId, 'asset', new AbortController().signal, vi.fn())).toThrow();
     await vi.advanceTimersByTimeAsync(1000);
     expect(h.open.mock.calls[1][0]).toContain('since=3');
+  });
+
+  it('validates and forwards per-document market install progress frames only when ready with confirmations enabled', async () => {
+    const marketProgress = {
+      pluginId: 'custom:team-market:helper',
+      download,
+      awaitingConsent: true as const,
+    };
+    const marketFrame = createHostMarketInstallProgressFrame({
+      streamId,
+      documentId,
+      ownerStamp,
+      progress: marketProgress,
+    });
+    expect(parseHostMarketInstallProgress(marketFrame)).toEqual(marketFrame);
+    const deferredFrame = createHostMarketInstallProgressFrame({
+      streamId,
+      documentId,
+      ownerStamp,
+      progress: { pluginId: 'helper', download, deferredFailurePluginName: 'Helper' },
+    });
+    expect(parseHostMarketInstallProgress(deferredFrame)).toEqual(deferredFrame);
+    for (const bad of [
+      { ...marketFrame, streamId: documentId },
+      { ...marketFrame, documentId: streamId },
+      { ...marketFrame, seq: 1 },
+      { ...marketFrame, progress: { ...marketProgress, pluginId: ' ' } },
+      { ...marketFrame, progress: { ...marketProgress, awaitingConsent: false } },
+      { ...marketFrame, progress: { ...marketProgress, deferredFailurePluginName: '' } },
+      { ...marketFrame, progress: { ...marketProgress, extra: true } },
+    ]) {
+      expect(parseHostMarketInstallProgress(bad)).toBeNull();
+      expect(() => createHostMarketInstallProgressFrame(bad as HostMarketInstallProgressFrame)).toThrow();
+    }
+
+    const received: HostMarketInstallProgressFrame[] = [];
+    const streams: Array<{ push(chunk: string): void; close(): void }> = [];
+    const client = startHostEventStream({
+      confirmations: true,
+      open: async () => {
+        const encoder = new TextEncoder();
+        let ctrl!: ReadableStreamDefaultController<Uint8Array>;
+        const body = new ReadableStream<Uint8Array>({ start(c) { ctrl = c; } });
+        streams.push({
+          push: chunk => ctrl.enqueue(encoder.encode(chunk)),
+          close: () => ctrl.close(),
+        });
+        return { ok: true, status: 200, headers: new Headers({ 'x-cindy-event-protocol': '2' }), body };
+      },
+      onEvent: () => {},
+      onMarketInstallProgress: f => { received.push(f); },
+      onState: () => {},
+    });
+    await tick();
+    streams[0].push(`data: ${JSON.stringify(marketFrame)}\n\n`);
+    streams[0].push(`data: ${JSON.stringify({ type: 'host_stream', phase: 'start', runtime: 'host', seq: 2, reason: 'initial' })}\n\n`);
+    streams[0].push(`data: ${JSON.stringify(marketFrame)}\n\n`);
+    streams[0].push(`data: ${JSON.stringify({ type: 'host_stream', phase: 'ready', runtime: 'host', seq: 2, reason: 'initial' })}\n\n`);
+    streams[0].push(`data: ${JSON.stringify({ ...marketFrame, seq: 9 })}\n\n`);
+    streams[0].push(`data: ${JSON.stringify(marketFrame)}\n\n`);
+    streams[0].push(`data: ${JSON.stringify(deferredFrame)}\n\n`);
+    await tick();
+    expect(received).toEqual([marketFrame, deferredFrame]);
+    client.stop();
+    await tick();
   });
 });

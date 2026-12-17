@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash, generateKeyPairSync, randomUUID, sign } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -10,12 +10,19 @@ import { runDeviceLinkInvokeContext } from '../../../desktop/src/main/device-lin
 import { createHostIpcProxy, registerHostIpcProxies } from '../../../desktop/src/main/host-ipc-proxy.js';
 import { isFocusedAppContentWindow, markAppContentWindow } from '../../../desktop/src/main/windowFocusClassifier.js';
 import { ghostInstallApprovalToken } from '../../../desktop/src/shared/ghost.js';
-import { installedGhostStoragePart } from '../../../desktop/src/shared/pluginIdentity.js';
+import { installedGhostStoragePart, pluginInstallStoragePart, pluginNewInstallRelId } from '../../../desktop/src/shared/pluginIdentity.js';
 import { writeTestCindyPackage } from '../../../desktop/src/main/cindy-brain/__tests__/cindyPackageFixture.js';
+import { createForgeInstallAutoConsentStore } from '../../../desktop/src/main/cindy-brain/ghostInstallAutoConsent.js';
+import { trackPluginEngineSession } from '../../../desktop/src/main/cindy-brain/pluginHarnesses.js';
 import { configureGhostSnapshotProcess } from '../../../desktop/src/main/cindy-brain/ghostSnapshotCapability.js';
+import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
+import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
+import { configureSqliteVecExtPath } from '../../../desktop/src/main/localDb/sqliteVecLoader.js';
+import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
+import { hostRuntimeLayout } from '../runtime-layout.mjs';
 import { PluginMarketService } from '../../../desktop/src/main/plugin-market/service.js';
 import { PluginMarketLedger } from '../../../desktop/src/main/plugin-market/ledger.js';
-import { createWave4RuntimeOwners } from '../agent/wave4/runtimeOwners.js';
+import { createWave4RuntimeOwners, createWave4WindowRegistrar } from '../agent/wave4/runtimeOwners.js';
 import { createHostGhostManager } from '../plugins-installed.js';
 import { createSnapshotProcess } from '../snapshot-process.mjs';
 import { hostOutbound } from '../outbound.mjs';
@@ -23,11 +30,12 @@ import { createHostServerApi } from '../server-api.js';
 import type { MarketInstallAccess } from '../plugins/market-install.js';
 import { createHostPluginRuntime } from '../plugins/runtime.js';
 import { createHostPluginLifecycle } from './plugin-lifecycle-stage5.js';
-import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
+import { startHostEventStream, type HostMarketInstallProgressFrame } from '@cindy/maker-shared/host-event-stream';
 import { HOST_IPC_CALLER_DOCUMENT_HEADER, HOST_IPC_FAMILIES, hostIpcFingerprint } from '@cindy/maker-shared/host-ipc-registry';
 import {
   getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, onAppSessionInvalidated, ownerScopedUserDataPath,
 } from '../../../desktop/src/main/appSessionState.js';
+import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
 import { marketCloneSlug } from '../../../desktop/src/main/plugin-market/sources/index.js';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { configureHostOwner } from '../agent/claude-auth.mjs';
@@ -40,7 +48,7 @@ import { resolveHostRegion } from '../profile-path.mjs';
 import { createHostServer } from '../server.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
 import { createHostAssemblyContext } from './context.js';
-import { assembleHostFamilies, HOST_FAMILY_ASSEMBLY } from './manifest.js';
+import { assembleHostFamilies, createHostNativeOwnerEvents, HOST_FAMILY_ASSEMBLY } from './manifest.js';
 import { hostAssemblySources } from './wiring/index.js';
 import { createSessionControlAdmission } from './wiring/services.js';
 import type { Wave4MarketServices } from './wiring/wave4-market.js';
@@ -70,9 +78,14 @@ type Hop = { path: string; method: string; body: unknown; authorization: string 
 type Hook = (hop: Hop) => Promise<Response | void> | Response | void;
 
 async function prepareMarket(t: TestContext, cleanup: ReturnType<typeof lifoCleanup>, base: string, profile: string,
-  lease: NonNullable<Wave4MarketServices['admission']>, install: boolean) {
+  lease: NonNullable<Wave4MarketServices['admission']>, install: boolean, isProfileHeld: () => boolean = () => false) {
   const owner = 'owner-a';
-  const state = { token: 'synthetic', before: undefined as Hook | undefined, after: undefined as Hook | undefined };
+  const state = {
+    token: 'synthetic',
+    before: undefined as Hook | undefined,
+    after: undefined as Hook | undefined,
+    removals: [] as Array<Record<string, unknown>>,
+  };
   const endpoints = process.env.CINDY_HOST_ENDPOINT_DIR;
   cleanup.after(() => {
     if (endpoints === undefined) delete process.env.CINDY_HOST_ENDPOINT_DIR;
@@ -88,7 +101,7 @@ async function prepareMarket(t: TestContext, cleanup: ReturnType<typeof lifoClea
   const manager = createHostGhostManager({ userDataDir: profile, ownerId: owner, trustedSeedRoots: [] });
   cleanup.after(() => manager.disposeNotificationIndex());
   const runtime = await createHostPluginRuntime({
-    profileDir: profile, ownerId: owner, manager, log,
+    profileDir: profile, ownerId: owner, manager, log, isProfileHeld,
     assets: { executablePath: undefined, bridgeSource: '', nodeWorker: '', libraryWorker: '', async close() {} },
     credentials: { read: () => null, write() { assert.fail('credential write'); }, remove() { return assert.fail('credential delete'); } },
     getLoginEmail: () => null, getUser: () => null, getSession: () => undefined,
@@ -208,10 +221,12 @@ async function prepareMarket(t: TestContext, cleanup: ReturnType<typeof lifoClea
     if (hop.path.endsWith('/' + id)) return Response.json({
       schemaVersion: 2, plugin: { ...plugin, currentRelease: { ...plugin.currentRelease, manifest: { ...manifest, namespace: null } } },
     });
-    if (['/api/plugins', '/api/plugins/catalog', '/api/plugins/defaults'].includes(hop.path)) return Response.json(page);
+    if (['/api/plugins', '/api/plugins/catalog', '/api/plugins/defaults'].includes(hop.path)) {
+      return Response.json({ ...page, ...(state.removals.length ? { removals: state.removals } : {}) });
+    }
     throw new Error('Unexpected market path');
   });
-  return { runtime, serverApi, sent, hooks: state, localShareTarget };
+  return { runtime, manager, ledger, serverApi, sent, hooks: state, localShareTarget };
 }
 
 function seed(root: string, label: string) {
@@ -255,7 +270,17 @@ function snapshot(root: string) {
   });
 }
 
-async function fixture(context: TestContext, { legacy, install }: { legacy?: boolean; install?: boolean } = {}) {
+function documentIdV7() {
+  const time = Date.now().toString(16).padStart(12, '0');
+  return time.slice(0, 8) + '-' + time.slice(8) + '-7' + randomUUID().slice(15);
+}
+
+async function fixture(context: TestContext, { legacy, install, org, bindWindow }: {
+  legacy?: boolean;
+  install?: boolean;
+  org?: { orgId: string; orgSlug: string };
+  bindWindow?: boolean;
+} = {}) {
   const t = lifoCleanup(context);
   const root = fs.realpathSync.native(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'wave4-market-')));
   const profile = path.join(root, 'CindyHost', resolveHostRegion());
@@ -294,16 +319,23 @@ async function fixture(context: TestContext, { legacy, install }: { legacy?: boo
   const eventHub = createEventHub();
   let onCheck: (() => void) | undefined;
   const instanceId = randomUUID();
-  const original = createHostConfirmations({ current: () => !!readSessionOwnerStamp() });
+  const windowKeys = bindWindow ? generateKeyPairSync('ed25519') : null;
+  let owners!: ReturnType<typeof createWave4RuntimeOwners>;
+  const original = createHostConfirmations({
+    current: () => !!readSessionOwnerStamp(),
+    ...(bindWindow ? {
+      onRegistered: createWave4WindowRegistrar((reg, binding) => owners.registerSessionWindow(reg, binding)),
+    } : {}),
+  });
   t.after(original.close);
-  const owners = createWave4RuntimeOwners({
+  owners = createWave4RuntimeOwners({
     profileDir: profile, instanceId, admission: () => admission, readOwnerStamp: getActiveDataOwnerPushStamp,
     isOwnerBoundaryPending: isAppSessionBoundaryPending, assertWritable: writable.assertWritable,
     heldReason: writable.reason, profileHoldGeneration: () => state.generation, orca: () => null, maker: () => null,
     captureDocument: (request, lease) => confirmations.captureDocument(request, getActiveDataOwnerPushStamp, lease),
   });
   const confirmations = owners.bindConfirmations(original);
-  const prepared = install === undefined ? null : await prepareMarket(context, t, root, profile, real, install);
+  const prepared = install === undefined ? null : await prepareMarket(context, t, root, profile, real, install, () => state.held);
   if (prepared) {
     const vaultDb = new Database(path.join(root, 'vault.db'));
     t.after(() => vaultDb.close());
@@ -336,9 +368,16 @@ async function fixture(context: TestContext, { legacy, install }: { legacy?: boo
           serverApi: prepared.serverApi, layout: { version: '1.2.3', configDir: root, packaged: true },
           get currentSessionToken() { return prepared.hooks.token; },
           account: { authenticated: true, realm: 'global' },
-          accountUser: { id: 'owner-a', membershipKind: 'personal', orgId: null, orgSlug: null },
+          accountUser: org
+            ? { id: 'owner-a', membershipKind: 'org' as const, orgId: org.orgId, orgSlug: org.orgSlug }
+            : { id: 'owner-a', membershipKind: 'personal' as const, orgId: null, orgSlug: null },
           hostWriteRefusal: writable.reason,
           inputQueue: { profileHoldGeneration: () => state.generation, profileHoldReason: writable.reason },
+          publish: (channel, payload) => {
+            eventHub.publish({ type: 'plugin_push', channel, payload, ownerStamp: getActiveDataOwnerPushStamp() });
+          },
+          hostLog: log,
+          readTargetedConfirmations: () => confirmations,
         },
       },
     });
@@ -367,7 +406,7 @@ async function fixture(context: TestContext, { legacy, install }: { legacy?: boo
   const manifest = HOST_FAMILY_ASSEMBLY.filter(item => item.family === family);
   assert.equal(manifest.length, 1);
   const bindings = assembleHostFamilies(manifest, assembly)[family];
-  assert.equal(entries.length, 15);
+  assert.equal(entries.length, 18);
   assert.deepEqual(Object.keys(bindings).sort(), entries.map(entry => entry.channel).sort());
   const token = randomUUID();
   const mismatches: string[] = [];
@@ -381,6 +420,9 @@ async function fixture(context: TestContext, { legacy, install }: { legacy?: boo
   let requestSignal: AbortSignal | undefined;
   const server = createHostServer({
     instanceId, token, events: eventHub, readSessionOwnerStamp, isOwnerReady: () => !!readSessionOwnerStamp(),
+    profileHold: writable.reason,
+    ...(windowKeys ? { nativeWindowPublicKey: windowKeys.publicKey } : {}),
+    requiresNativeOwnerEvent: createHostNativeOwnerEvents(),
     connectController(caller: string, send: () => boolean) {
       const close = confirmations.connect(caller, send);
       const register = close.registerDocument;
@@ -411,11 +453,12 @@ async function fixture(context: TestContext, { legacy, install }: { legacy?: boo
     server.closeAllConnections();
     return new Promise<void>(resolve => server.close(() => resolve()));
   });
+  t.after(() => owners.retire());
   const url = 'http://127.0.0.1:' + (server.address() as import('node:net').AddressInfo).port;
-  async function openWindow(probeAll = false) {
+  async function openWindow(probeAll = false, role: 'main' | 'secondary' = 'main') {
     const owner = getActiveDataOwnerPushStamp();
     const connection = randomUUID();
-    const document = randomUUID();
+    const document = bindWindow ? documentIdV7() : randomUUID();
     const headers = { authorization: 'Bearer ' + token, 'x-cindy-host-instance': instanceId, 'x-cindy-model-connection': connection,
       'x-cindy-host-owner': owner.dataOwnerId!, 'x-cindy-host-owner-generation': String(owner.ownerGeneration) };
     const post = async (name: string, body: object, doc = document, extra = {}) => fetch(url + '/api/ipc/' + encodeURIComponent(name), {
@@ -427,19 +470,92 @@ async function fixture(context: TestContext, { legacy, install }: { legacy?: boo
       assert.equal(item.nativeOnly, true);
       assert.equal((await post(item.channel, { args: [] })).status, 403, item.channel);
     }
+    const receivedEvents: Array<Record<string, unknown>> = [];
+    const receivedProgress: HostMarketInstallProgressFrame[] = [];
+    const eventWaiters = new Set<(event: Record<string, unknown>) => void>();
+    const progressWaiters = new Set<(frame: HostMarketInstallProgressFrame) => void>();
     const ready = Promise.withResolvers<void>();
+    let challenge: string | null = null;
     const stream = startHostEventStream({
-      confirmations: true, open: (query, signal) => fetch(url + '/events' + query, { headers, signal }),
-      onState(state) { if (state.status === 'connected') ready.resolve(); }, onError: ready.reject, onEvent() {},
+      confirmations: true,
+      open: async (query, signal) => {
+        const res = await fetch(url + '/events' + query, { headers, signal });
+        challenge = res.headers.get('x-cindy-window-challenge');
+        return res;
+      },
+      onState(state) { if (state.status === 'connected') ready.resolve(); }, onError: ready.reject,
+      onEvent(event) {
+        const record = event as Record<string, unknown>;
+        receivedEvents.push(record);
+        for (const waiter of [...eventWaiters]) waiter(record);
+      },
+      onMarketInstallProgress(frame) {
+        receivedProgress.push(frame);
+        for (const waiter of [...progressWaiters]) waiter(frame);
+      },
     });
     t.after(() => stream.stop());
     await ready.promise;
-    const opened = await post('internal:document-lifetime', { operation: 'open', born: Date.now() });
+    const waitForEvent = (predicate: (event: Record<string, unknown>) => boolean, timeoutMs = 2_000) => {
+      const existing = receivedEvents.find(predicate);
+      if (existing) return Promise.resolve(existing);
+      return new Promise<Record<string, unknown>>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          eventWaiters.delete(onRecord);
+          reject(new Error('Timed out waiting for event'));
+        }, timeoutMs);
+        const onRecord = (record: Record<string, unknown>) => {
+          if (!predicate(record)) return;
+          clearTimeout(timer);
+          eventWaiters.delete(onRecord);
+          resolve(record);
+        };
+        eventWaiters.add(onRecord);
+      });
+    };
+    const waitForProgress = (predicate: (frame: HostMarketInstallProgressFrame) => boolean, timeoutMs = 2_000) => {
+      const existing = receivedProgress.find(predicate);
+      if (existing) return Promise.resolve(existing);
+      return new Promise<HostMarketInstallProgressFrame>((resolve, reject) => {
+        const timer = setTimeout(() => {
+          progressWaiters.delete(onFrame);
+          reject(new Error('Timed out waiting for progress'));
+        }, timeoutMs);
+        const onFrame = (frame: HostMarketInstallProgressFrame) => {
+          if (!predicate(frame)) return;
+          clearTimeout(timer);
+          progressWaiters.delete(onFrame);
+          resolve(frame);
+        };
+        progressWaiters.add(onFrame);
+      });
+    };
+    const born = Date.now();
+    const openPayload: Record<string, unknown> = { operation: 'open', born };
+    if (windowKeys && challenge) {
+      const message = ['cindy-window-open', 1, 2, instanceId, connection, challenge, 1, document, born,
+        owner.dataOwnerId, owner.ownerGeneration, role];
+      openPayload.windowBinding = {
+        version: 1,
+        streamId: connection,
+        connectionGeneration: 1,
+        documentId: document,
+        ownerStamp: owner,
+        windowRole: role,
+        proof: sign(null, Buffer.from(JSON.stringify(message)), windowKeys.privateKey).toString('base64url'),
+      };
+    }
+    const opened = await post('internal:document-lifetime', openPayload);
     assert.equal(opened.status, 200);
     const ticket = (await opened.json()).result;
     assert.ok(route.authenticatedDocument(connection, document, owner));
     return {
-      document, ticket,
+      document, connection, ticket, receivedEvents, receivedProgress, waitForEvent, waitForProgress,
+      resolveInstallConsent: (body: Record<string, unknown>) => fetch(url + '/api/ghosts/install-consent/resolve', {
+        method: 'POST',
+        headers: { ...headers, 'content-type': 'application/json', [HOST_IPC_CALLER_DOCUMENT_HEADER]: document },
+        body: JSON.stringify(body),
+      }),
       call: (suffix: string, args: unknown[] = [], documentTicket = ticket) =>
         post('plugin-market:' + suffix, { args, documentTicket }),
       list: (doc = document, documentTicket = ticket, extra = {}) => post(channel, { args: [], documentTicket }, doc, extra),
@@ -449,7 +565,7 @@ async function fixture(context: TestContext, { legacy, install }: { legacy?: boo
     };
   }
   return {
-    root, prepared, state, expected, openWindow, release: occupancy.release, switchOwner,
+    root, profile, owners, eventHub, prepared, state, expected, openWindow, release: occupancy.release, switchOwner,
     url, token, instanceId,
     seedSecond: () => seed(root, 'second'), snapshot: () => snapshot(root),
     beforeReply(run: () => void | Promise<void>) { beforeSend = run; },
@@ -575,7 +691,7 @@ test('the account catalog, installation and reviews round trip across native doc
   const before = f.snapshot();
   assert.equal(
     entries.filter(item => item.access === 'write').map(item => item.channel).join(),
-    'plugin-market:prepare-local-share,plugin-market:prepare-share,plugin-market:put-my-review,plugin-market:release-local-share',
+    'plugin-market:consume-removal-notice,plugin-market:install,plugin-market:install-local-share,plugin-market:prepare-local-share,plugin-market:prepare-share,plugin-market:put-my-review,plugin-market:release-local-share',
   );
   for (const [name, args] of [['snapshot', []], ['query', [{ counts: false }]], ['lookup', [[ghostId]]]] as const) {
     const page = await result(first, name, [...args]);
@@ -932,4 +1048,1229 @@ test('dual-window Desktop proxy enforces focused original window confirmation be
     /\[PERMISSION_DENIED\]/,
   );
   assert.equal(uploads(), 1);
+});
+
+test('Host sole-writer removal reconciliation purges org plugin, emits native owner push, revokes active Forge auto-consent and consumes once over loopback', async t => {
+  const orgId = 'org-wave4-1';
+  const orgSlug = 'acme';
+  const orgPluginId = 'c' + '8'.repeat(24);
+  const orgGhostId = 'org-removed-loopback';
+  const f = await fixture(t, { install: false, org: { orgId, orgSlug } });
+  const prepared = f.prepared!;
+  const layout = hostRuntimeLayout();
+  const sqliteVecExtPath = process.env.CINDY_HOST_SQLITE_VEC_PATH?.trim() || layout.sqliteVecPath;
+  configureSqliteVecExtPath(sqliteVecExtPath);
+  const openedDb = await openOwnerDatabase({
+    userDataDir: f.profile,
+    ownerId: 'owner-a',
+    isPackaged: false,
+    drizzleDir: layout.drizzleDir,
+    sqliteVecExtPath,
+  });
+  const dbClient = createDbClientForHandle({ db: openedDb.db, drizzle: openedDb.drizzle });
+  setCurrentDbClient(dbClient, 'owner-a');
+  t.after(async () => {
+    clearCurrentDbClient(dbClient);
+    await dbClient.dispose();
+    openedDb.db.close();
+  });
+  const win = await f.openWindow();
+
+  const webEvents: Array<Record<string, unknown>> = [];
+  const webReady = Promise.withResolvers<void>();
+  const webStream = startHostEventStream({
+    open: (query, signal) => fetch(f.url + '/events' + query, {
+      headers: { authorization: 'Bearer ' + f.token },
+      signal,
+    }),
+    onState(s) { if (s.status === 'connected') webReady.resolve(); },
+    onError: webReady.reject,
+    onEvent(event) { webEvents.push(event as Record<string, unknown>); },
+  });
+  t.after(() => webStream.stop());
+  await webReady.promise;
+
+  const orgPkgPath = await writeTestCindyPackage(
+    path.join(f.root, 'org-removed.cindy'),
+    {
+      schemaVersion: 3,
+      minCindyVersion: '0.1.61',
+      id: orgGhostId,
+      name: 'Org Removed Loopback',
+      kind: 'chip',
+      version: '1.0.0',
+      entry: 'main.js',
+      tools: [{ name: 'ping', description: 'Ping', parameters: { type: 'object' } }],
+    },
+    { 'main.js': 'export {}' },
+  );
+  const orgBytes = await fs.promises.readFile(orgPkgPath);
+  const orgSha = createHash('sha256').update(orgBytes).digest('hex');
+  const installed = await prepared.manager.install(orgPkgPath, {
+    namespace: orgSlug,
+    expectedPackageSha256: orgSha,
+    registrySource: 'market',
+    pluginId: orgPluginId,
+  });
+  assert.ok(!('rejection' in installed));
+  prepared.manager.list();
+  prepared.ledger.upsertInstallation({
+    pluginId: orgPluginId,
+    ghostId: orgGhostId,
+    namespace: orgSlug,
+    scope: 'organization',
+    organizationId: orgId,
+    releaseId: 'c' + '9'.repeat(24),
+    version: '1.0.0',
+    sha256: orgSha,
+    source: 'market',
+    installed: true,
+    updatedAt: new Date().toISOString(),
+  });
+  prepared.hooks.removals = [{
+    pluginId: orgPluginId,
+    ghostId: orgGhostId,
+    namespace: orgSlug,
+    scope: 'organization',
+    organizationId: orgId,
+    action: 'purge',
+    removedAt: new Date().toISOString(),
+  }];
+
+  const storagePart = installedGhostStoragePart(installed.ghost);
+  const sourceDir = path.join(f.root, 'forge-org-src');
+  const activeAuto = createForgeInstallAutoConsentStore(() => ownerScopedPath(f.profile, 'owner-a', 'plugin-forge-auto-consent.json'));
+  const siblingAuto = createForgeInstallAutoConsentStore(() => ownerScopedPath(f.profile, 'owner-b', 'plugin-forge-auto-consent.json'));
+  await activeAuto.grant(storagePart, { ghostId: orgGhostId, namespace: orgSlug, sourceDir });
+  await siblingAuto.grant(storagePart, { ghostId: orgGhostId, namespace: orgSlug, sourceDir });
+
+  const reconciled = await f.owners.reconcileMarketRemovals({ legacyCatalog: true, trigger: 'owner-ready' });
+  assert.equal(reconciled.outcome, 'completed');
+  assert.equal(reconciled.hasPendingRemovalNotice, true);
+  assert.equal(prepared.manager.listReadOnly().some(g => g.manifest.id === orgGhostId), false);
+  assert.equal(prepared.ledger.installationForPlugin({ ghostId: orgGhostId, namespace: orgSlug })?.installed, false);
+  assert.equal(activeAuto.has(storagePart, sourceDir), false);
+  assert.equal(siblingAuto.has(storagePart, sourceDir), true);
+
+  const push = await win.waitForEvent(
+    e => e.type === 'plugin_push' && e.channel === 'plugin-market:removal-notice-available',
+  );
+  assert.ok(push, JSON.stringify(win.receivedEvents));
+  assert.deepEqual(push.ownerStamp, getActiveDataOwnerPushStamp());
+  assert.equal(webEvents.some(e => e.channel === 'plugin-market:removal-notice-available'), false);
+
+  f.state.device = true;
+  const deviceDenied = await win.call('consume-removal-notice');
+  assert.equal(deviceDenied.status, 403);
+  f.state.device = false;
+
+  f.state.held = true;
+  f.state.generation += 1;
+  const heldConsume = await win.call('consume-removal-notice');
+  assert.ok(heldConsume.status >= 400);
+  f.state.held = false;
+
+  const consumed = await win.call('consume-removal-notice');
+  assert.equal(consumed.status, 200);
+  assert.deepEqual(await consumed.json(), { ok: true, result: { count: 1, name: 'Org Removed Loopback' } });
+
+  const again = await win.call('consume-removal-notice');
+  assert.equal(again.status, 200);
+  assert.deepEqual(await again.json(), { ok: true, result: null });
+});
+
+test('Host sole-writer recovers default install, automatic upgrade and org removal after hold/resume without loss or duplicate writes', async t => {
+  const orgId = 'org-wave4-sync-1';
+  const orgSlug = 'acme';
+  const defaultPluginId = 'c' + '4'.repeat(24);
+  const defaultReleaseId = 'c' + '5'.repeat(24);
+  const defaultGhostId = 'default-sync-tool';
+  const upgradePluginId = 'c' + '6'.repeat(24);
+  const upgradeV1ReleaseId = 'c' + '7'.repeat(24);
+  const upgradeV2ReleaseId = 'c' + '8'.repeat(24);
+  const upgradeGhostId = 'auto-upgrade-tool';
+  const removedPluginId = 'c' + '9'.repeat(24);
+  const removedGhostId = 'org-removed-sync';
+
+  const f = await fixture(t, { install: false, org: { orgId, orgSlug } });
+  const prepared = f.prepared!;
+  const layout = hostRuntimeLayout();
+  const sqliteVecExtPath = process.env.CINDY_HOST_SQLITE_VEC_PATH?.trim() || layout.sqliteVecPath;
+  configureSqliteVecExtPath(sqliteVecExtPath);
+  const openedDb = await openOwnerDatabase({
+    userDataDir: f.profile,
+    ownerId: 'owner-a',
+    isPackaged: false,
+    drizzleDir: layout.drizzleDir,
+    sqliteVecExtPath,
+  });
+  const dbClient = createDbClientForHandle({ db: openedDb.db, drizzle: openedDb.drizzle });
+  setCurrentDbClient(dbClient, 'owner-a');
+  t.after(async () => {
+    clearCurrentDbClient(dbClient);
+    await dbClient.dispose();
+    openedDb.db.close();
+  });
+  const win = await f.openWindow();
+
+  const defaultManifest = {
+    schemaVersion: 3, minCindyVersion: '0.1.61', id: defaultGhostId, name: 'Default Sync Tool',
+    kind: 'chip', version: '1.0.0', entry: 'main.js',
+    tools: [{ name: 'ping', description: 'Ping', parameters: { type: 'object' } }],
+  };
+  const defaultPkgPath = await writeTestCindyPackage(path.join(f.root, 'default-v1.cindy'), defaultManifest, { 'main.js': 'export const v = 1;' });
+  const defaultBytes = await fs.promises.readFile(defaultPkgPath);
+  const defaultSha = createHash('sha256').update(defaultBytes).digest('hex');
+
+  const upgradeManifestV1 = {
+    schemaVersion: 3, minCindyVersion: '0.1.61', id: upgradeGhostId, name: 'Auto Upgrade Tool',
+    kind: 'chip', version: '1.0.0', entry: 'main.js',
+    tools: [{ name: 'ping', description: 'Ping', parameters: { type: 'object' } }],
+  };
+  const upgradeManifestV2 = { ...upgradeManifestV1, version: '2.0.0' };
+  const upgradeV1Path = await writeTestCindyPackage(path.join(f.root, 'upgrade-v1.cindy'), upgradeManifestV1, { 'main.js': 'export const v = 1;' });
+  const upgradeV1Bytes = await fs.promises.readFile(upgradeV1Path);
+  const upgradeV1Sha = createHash('sha256').update(upgradeV1Bytes).digest('hex');
+  const upgradeV2Path = await writeTestCindyPackage(path.join(f.root, 'upgrade-v2.cindy'), upgradeManifestV2, { 'main.js': 'export const v = 2;' });
+  const upgradeV2Bytes = await fs.promises.readFile(upgradeV2Path);
+  const upgradeV2Sha = createHash('sha256').update(upgradeV2Bytes).digest('hex');
+
+  const installedUpgradeV1 = await prepared.manager.install(upgradeV1Path, {
+    namespace: null,
+    expectedPackageSha256: upgradeV1Sha,
+    registrySource: 'market',
+    pluginId: upgradePluginId,
+  });
+  assert.ok(!('rejection' in installedUpgradeV1));
+  prepared.ledger.upsertInstallation({
+    pluginId: upgradePluginId,
+    ghostId: upgradeGhostId,
+    namespace: null,
+    scope: 'public',
+    organizationId: null,
+    releaseId: upgradeV1ReleaseId,
+    version: '1.0.0',
+    sha256: upgradeV1Sha,
+    source: 'market',
+    installed: true,
+    updatedAt: new Date().toISOString(),
+  });
+
+  const removedPkgPath = await writeTestCindyPackage(
+    path.join(f.root, 'removed-sync.cindy'),
+    {
+      schemaVersion: 3, minCindyVersion: '0.1.61', id: removedGhostId, name: 'Org Removed Sync',
+      kind: 'chip', version: '1.0.0', entry: 'main.js',
+      tools: [{ name: 'ping', description: 'Ping', parameters: { type: 'object' } }],
+    },
+    { 'main.js': 'export {}' },
+  );
+  const removedBytes = await fs.promises.readFile(removedPkgPath);
+  const removedSha = createHash('sha256').update(removedBytes).digest('hex');
+  const installedRemoved = await prepared.manager.install(removedPkgPath, {
+    namespace: orgSlug,
+    expectedPackageSha256: removedSha,
+    registrySource: 'market',
+    pluginId: removedPluginId,
+  });
+  assert.ok(!('rejection' in installedRemoved));
+  prepared.manager.list();
+  prepared.ledger.upsertInstallation({
+    pluginId: removedPluginId,
+    ghostId: removedGhostId,
+    namespace: orgSlug,
+    scope: 'organization',
+    organizationId: orgId,
+    releaseId: 'c' + '0'.repeat(24),
+    version: '1.0.0',
+    sha256: removedSha,
+    source: 'market',
+    installed: true,
+    updatedAt: new Date().toISOString(),
+  });
+
+  const defaultSummary = {
+    id: defaultPluginId, ghostId: defaultGhostId, scope: 'public', publisherKind: 'official',
+    namespace: null, organizationId: null, defaultInstall: true,
+    name: defaultManifest.name, description: null, author: null,
+    currentRelease: { id: defaultReleaseId, version: '1.0.0', sha256: defaultSha, sizeBytes: defaultBytes.length, publishedAt: '2026-12-17T00:00:00.000Z' },
+  };
+  const upgradeSummary = {
+    id: upgradePluginId, ghostId: upgradeGhostId, scope: 'public', publisherKind: 'official',
+    namespace: null, organizationId: null, defaultInstall: false,
+    name: upgradeManifestV2.name, description: null, author: null,
+    currentRelease: { id: upgradeV2ReleaseId, version: '2.0.0', sha256: upgradeV2Sha, sizeBytes: upgradeV2Bytes.length, publishedAt: '2026-12-17T00:00:00.000Z' },
+  };
+  const removalNotice = {
+    pluginId: removedPluginId, ghostId: removedGhostId, namespace: orgSlug,
+    scope: 'organization', organizationId: orgId, action: 'purge', removedAt: new Date().toISOString(),
+  };
+
+  let downloadCalls = 0;
+  prepared.hooks.after = hop => {
+    if (hop.path === '/api/plugins' || hop.path === '/api/plugins/catalog' || hop.path === '/api/plugins/defaults') {
+      return Response.json({
+        schemaVersion: 2,
+        plugins: [defaultSummary, upgradeSummary],
+        removals: [removalNotice],
+        nextCursor: null,
+        counts: null,
+      });
+    }
+    if (hop.path === `/api/plugins/${defaultPluginId}`) {
+      return Response.json({
+        schemaVersion: 2,
+        plugin: { ...defaultSummary, currentRelease: { ...defaultSummary.currentRelease, manifest: { ...defaultManifest, namespace: null } } },
+      });
+    }
+    if (hop.path === `/api/plugins/${upgradePluginId}`) {
+      return Response.json({
+        schemaVersion: 2,
+        plugin: { ...upgradeSummary, currentRelease: { ...upgradeSummary.currentRelease, manifest: { ...upgradeManifestV2, namespace: null } } },
+      });
+    }
+    if (hop.path === `/api/plugins/${defaultPluginId}/releases/${defaultReleaseId}/download`) {
+      downloadCalls += 1;
+      return Response.json({
+        url: `${objectRoot}/default-v1.cindy`,
+        expiresAt: new Date(Date.now() + 120_000).toISOString(),
+        pluginId: defaultPluginId,
+        ghostId: defaultGhostId,
+        releaseId: defaultReleaseId,
+        namespace: null,
+        sizeBytes: defaultBytes.length,
+        sha256: defaultSha,
+      });
+    }
+    if (hop.path === `/api/plugins/${upgradePluginId}/releases/${upgradeV2ReleaseId}/download`) {
+      downloadCalls += 1;
+      return Response.json({
+        url: `${objectRoot}/upgrade-v2.cindy`,
+        expiresAt: new Date(Date.now() + 120_000).toISOString(),
+        pluginId: upgradePluginId,
+        ghostId: upgradeGhostId,
+        releaseId: upgradeV2ReleaseId,
+        namespace: null,
+        sizeBytes: upgradeV2Bytes.length,
+        sha256: upgradeV2Sha,
+      });
+    }
+    if (hop.path === '/default-v1.cindy') return new Response(defaultBytes, { headers: { 'content-length': String(defaultBytes.length) } });
+    if (hop.path === '/upgrade-v2.cindy') return new Response(upgradeV2Bytes, { headers: { 'content-length': String(upgradeV2Bytes.length) } });
+    return undefined;
+  };
+
+  const defaultStorage = pluginInstallStoragePart(pluginNewInstallRelId({ namespace: null, ghostId: defaultGhostId }));
+  const upgradeStorage = installedGhostStoragePart(installedUpgradeV1.ghost);
+  const removedStorage = installedGhostStoragePart(installedRemoved.ghost);
+  const sourceDir = path.join(f.root, 'forge-sync-src');
+  const activeAuto = createForgeInstallAutoConsentStore(() => ownerScopedPath(f.profile, 'owner-a', 'plugin-forge-auto-consent.json'));
+  const siblingAuto = createForgeInstallAutoConsentStore(() => ownerScopedPath(f.profile, 'owner-b', 'plugin-forge-auto-consent.json'));
+  for (const [part, gId, ns] of [
+    [defaultStorage, defaultGhostId, null],
+    [upgradeStorage, upgradeGhostId, null],
+    [removedStorage, removedGhostId, orgSlug],
+  ] as const) {
+    await activeAuto.grant(part, { ghostId: gId, namespace: ns, sourceDir });
+    await siblingAuto.grant(part, { ghostId: gId, namespace: ns, sourceDir });
+  }
+
+  f.state.held = true;
+  f.state.generation += 1;
+  prepared.runtime.pauseForDesktop('Held');
+  f.owners.startMarketBackgroundSync({ legacyCatalog: true, periodicBaseMs: 3_600_000, periodicJitterMs: 0 });
+  await Promise.resolve();
+  assert.equal(downloadCalls, 0);
+  assert.equal(prepared.manager.listReadOnly().some(g => g.manifest.id === defaultGhostId), false);
+  assert.equal(prepared.manager.listReadOnly().find(g => g.manifest.id === upgradeGhostId)?.manifest.version, '1.0.0');
+  assert.equal(prepared.manager.listReadOnly().some(g => g.manifest.id === removedGhostId), true);
+  assert.equal(activeAuto.has(defaultStorage, sourceDir), true);
+  assert.equal(activeAuto.has(upgradeStorage, sourceDir), true);
+  assert.equal(activeAuto.has(removedStorage, sourceDir), true);
+
+  f.state.held = false;
+  f.state.generation += 1;
+  const resumedRuntime = await prepared.runtime.resumeAfterDesktop();
+  assert.equal(resumedRuntime, true);
+  const resumed = await f.owners.onMarketWriteAuthorityResumed();
+  assert.equal(resumed?.outcome, 'completed', JSON.stringify({ snapshot: resumed?.snapshot, sent: prepared.sent, downloadCalls }));
+
+  assert.equal(downloadCalls, 2);
+  assert.equal(prepared.manager.listReadOnly().find(g => g.manifest.id === defaultGhostId)?.manifest.version, '1.0.0');
+  assert.equal(prepared.ledger.installationForPlugin({ ghostId: defaultGhostId, namespace: null })?.releaseId, defaultReleaseId);
+  assert.equal(prepared.manager.listReadOnly().find(g => g.manifest.id === upgradeGhostId)?.manifest.version, '2.0.0');
+  assert.equal(prepared.ledger.installationForPlugin({ ghostId: upgradeGhostId, namespace: null })?.releaseId, upgradeV2ReleaseId);
+  assert.equal(prepared.manager.listReadOnly().some(g => g.manifest.id === removedGhostId), false);
+  assert.equal(prepared.ledger.installationForPlugin({ ghostId: removedGhostId, namespace: orgSlug })?.installed, false);
+
+  assert.equal(activeAuto.has(defaultStorage, sourceDir), false);
+  assert.equal(activeAuto.has(upgradeStorage, sourceDir), false);
+  assert.equal(activeAuto.has(removedStorage, sourceDir), false);
+  assert.equal(siblingAuto.has(defaultStorage, sourceDir), true);
+  assert.equal(siblingAuto.has(upgradeStorage, sourceDir), true);
+  assert.equal(siblingAuto.has(removedStorage, sourceDir), true);
+
+  const push = await win.waitForEvent(
+    e => e.type === 'plugin_push' && e.channel === 'plugin-market:removal-notice-available',
+  );
+  assert.deepEqual(push.ownerStamp, getActiveDataOwnerPushStamp());
+  const consumed = await win.call('consume-removal-notice');
+  assert.equal(consumed.status, 200);
+  assert.deepEqual(await consumed.json(), { ok: true, result: { count: 1, name: 'Org Removed Sync' } });
+  const again = await win.call('consume-removal-notice');
+  assert.equal(again.status, 200);
+  assert.deepEqual(await again.json(), { ok: true, result: null });
+
+  const idempotent = await f.owners.reconcileMarketRemovals({ legacyCatalog: true, trigger: 'periodic' });
+  assert.equal(idempotent.outcome, 'completed');
+  assert.equal(downloadCalls, 2);
+});
+
+test('wave4-market routes plugin-market:install over HTTP/SSE with original-window defer, per-document progress isolation, #21412 boundary, hold zero side effects, and post-reply deferred failure', async t => {
+  const f = await fixture(t, { install: false, bindWindow: true });
+  const prepared = f.prepared!;
+  const layout = hostRuntimeLayout();
+  const sqliteVecExtPath = process.env.CINDY_HOST_SQLITE_VEC_PATH?.trim() || layout.sqliteVecPath;
+  configureSqliteVecExtPath(sqliteVecExtPath);
+  const openedDb = await openOwnerDatabase({
+    userDataDir: f.profile,
+    ownerId: 'owner-a',
+    isPackaged: false,
+    drizzleDir: layout.drizzleDir,
+    sqliteVecExtPath,
+  });
+  const dbClient = createDbClientForHandle({ db: openedDb.db, drizzle: openedDb.drizzle });
+  setCurrentDbClient(dbClient, 'owner-a');
+  t.after(async () => {
+    clearCurrentDbClient(dbClient);
+    await dbClient.dispose();
+    openedDb.db.close();
+  });
+
+  const winA = await f.openWindow(false, 'main');
+  const winB = await f.openWindow(false, 'secondary');
+
+  const pluginId = 'c' + 'd'.repeat(24);
+  const marketGhostId = 'loopback-install-tool';
+  const relV1 = 'c' + '1'.repeat(24);
+  const relV2 = 'c' + '2'.repeat(24);
+  const relV3 = 'c' + '3'.repeat(24);
+  const makePkg = async (ver: string) => {
+    const pkgManifest = {
+      schemaVersion: 3,
+      minCindyVersion: '0.1.61',
+      id: marketGhostId,
+      name: 'Loopback Install Tool',
+      kind: 'chip',
+      version: ver,
+      entry: 'main.js',
+      tools: [{ name: 'ping', description: 'Ping', parameters: { type: 'object' } }],
+    };
+    const pkgPath = await writeTestCindyPackage(
+      path.join(f.root, `loopback-${ver}.cindy`),
+      pkgManifest,
+      { 'main.js': `export const version = ${JSON.stringify(ver)};` },
+    );
+    const bytes = await fs.promises.readFile(pkgPath);
+    return { manifest: pkgManifest, bytes, sha256: createHash('sha256').update(bytes).digest('hex') };
+  };
+  const v1 = await makePkg('1.0.0');
+  const v2 = await makePkg('2.0.0');
+  const v3 = await makePkg('3.0.0');
+  let activeRel = relV1;
+  let activePkg = v1;
+
+  const summary = () => ({
+    id: pluginId,
+    ghostId: marketGhostId,
+    scope: 'public',
+    publisherKind: 'official',
+    namespace: null,
+    organizationId: null,
+    defaultInstall: false,
+    name: activePkg.manifest.name,
+    description: null,
+    author: null,
+    currentRelease: {
+      id: activeRel,
+      version: activePkg.manifest.version,
+      sha256: activePkg.sha256,
+      sizeBytes: activePkg.bytes.length,
+      publishedAt: '2026-12-17T00:00:00.000Z',
+    },
+  });
+
+  prepared.hooks.after = hop => {
+    if (hop.path === '/api/plugins/resolve') {
+      const targets = (hop.body as { targets: Array<{ key: string }> }).targets;
+      return Response.json({
+        schemaVersion: 2,
+        results: targets.map(({ key }) => ({ key, status: 'available', plugin: summary(), matchesQuery: true })),
+      });
+    }
+    if (hop.path === `/api/plugins/${pluginId}`) {
+      return Response.json({
+        schemaVersion: 2,
+        plugin: {
+          ...summary(),
+          currentRelease: { ...summary().currentRelease, manifest: { ...activePkg.manifest, namespace: null } },
+        },
+      });
+    }
+    if (hop.path === `/api/plugins/${pluginId}/releases/${activeRel}/download`) {
+      return Response.json({
+        url: `${objectRoot}/pkg-${activeRel}.cindy`,
+        expiresAt: new Date(Date.now() + 120_000).toISOString(),
+        pluginId,
+        ghostId: marketGhostId,
+        releaseId: activeRel,
+        namespace: null,
+        sizeBytes: activePkg.bytes.length,
+        sha256: activePkg.sha256,
+      });
+    }
+    if (hop.path === `/pkg-${activeRel}.cindy`) {
+      return new Response(activePkg.bytes, { headers: { 'content-length': String(activePkg.bytes.length) } });
+    }
+    return undefined;
+  };
+
+  f.state.device = true;
+  const dlInstall = await winA.call('install', [pluginId, { expectedReleaseId: relV1, allowSourceReplacement: false }]);
+  assert.equal(dlInstall.status, 403);
+  f.state.device = false;
+
+  const storagePart = pluginInstallStoragePart(pluginNewInstallRelId({ namespace: null, ghostId: marketGhostId }));
+  assert.equal(prepared.manager.plannedForgeInstanceKey(marketGhostId, null), storagePart);
+  const sourceDir = path.join(f.root, 'forge-install-src');
+  const activeAuto = createForgeInstallAutoConsentStore(() => ownerScopedPath(f.profile, 'owner-a', 'plugin-forge-auto-consent.json'));
+  const siblingAuto = createForgeInstallAutoConsentStore(() => ownerScopedPath(f.profile, 'owner-b', 'plugin-forge-auto-consent.json'));
+  for (const key of [storagePart, marketGhostId]) {
+    await activeAuto.grant(key, { ghostId: marketGhostId, namespace: null, sourceDir });
+    await siblingAuto.grant(key, { ghostId: marketGhostId, namespace: null, sourceDir });
+  }
+
+  const heldAttempt = winA.call('install', [pluginId, { expectedReleaseId: relV1, allowSourceReplacement: false }]);
+  const heldPrompt = await Promise.race([
+    winA.waitForEvent(e => e.type === 'plugin_push' && e.channel === 'ghosts:install-consent:request'),
+    heldAttempt.then(async r => { throw new Error(`install returned early: ${r.status} ${await r.clone().text()}`); }),
+  ]);
+  const heldPayload = heldPrompt.payload as { requestId: string; allowAlwaysForForge?: unknown; document?: string };
+  assert.equal(heldPayload.allowAlwaysForForge, undefined);
+  assert.equal(heldPayload.document, winA.document);
+  assert.equal(winB.receivedEvents.some(e => e.channel === 'ghosts:install-consent:request'), false);
+  await winA.waitForProgress(frame => frame.documentId === winA.document && frame.progress.pluginId === pluginId);
+  assert.equal(winB.receivedProgress.length, 0);
+  assert.equal(f.eventHub.getEventsSince(0).some(e => e.type === 'host_market_install_progress'), false);
+
+  for (const badBody of [
+    { requestId: heldPayload.requestId, confirmed: true, alwaysAllowForge: true },
+    { requestId: heldPayload.requestId, confirmed: true, grantForgeAlwaysAllow: true },
+    { requestId: heldPayload.requestId, confirmed: true, permissionUpdates: [] },
+  ]) {
+    const badRes = await winA.resolveInstallConsent(badBody);
+    assert.equal(badRes.status, 400);
+  }
+  const wrongWinRes = await winB.resolveInstallConsent({ requestId: heldPayload.requestId, confirmed: true });
+  assert.equal(wrongWinRes.status, 200);
+  assert.deepEqual(await wrongWinRes.json(), { handled: false });
+
+  f.state.held = true;
+  f.state.generation += 1;
+  const heldApprove = await winA.resolveInstallConsent({ requestId: heldPayload.requestId, confirmed: true });
+  assert.equal(heldApprove.status, 409);
+  const heldCancel = await winA.resolveInstallConsent({ requestId: heldPayload.requestId, cancel: true });
+  assert.equal(heldCancel.status, 200);
+  assert.deepEqual(await heldCancel.json(), { handled: true });
+  const heldResult = await heldAttempt;
+  assert.notEqual(heldResult.status, 200);
+  assert.equal(prepared.manager.listReadOnly().some(g => g.manifest.id === marketGhostId), false);
+  assert.equal(activeAuto.has(storagePart, sourceDir), true);
+  assert.equal(activeAuto.has(marketGhostId, sourceDir), true);
+  assert.equal(siblingAuto.has(storagePart, sourceDir), true);
+  assert.equal(siblingAuto.has(marketGhostId, sourceDir), true);
+
+  f.state.held = false;
+  f.state.generation += 1;
+  const seenRequestIds = new Set<string>([heldPayload.requestId]);
+  const v1Call = winA.call('install', [pluginId, { expectedReleaseId: relV1, allowSourceReplacement: false }]);
+  const v1Prompt = await winA.waitForEvent(
+    e => e.type === 'plugin_push'
+      && e.channel === 'ghosts:install-consent:request'
+      && !seenRequestIds.has((e.payload as { requestId: string }).requestId),
+  );
+  const v1ReqId = (v1Prompt.payload as { requestId: string }).requestId;
+  seenRequestIds.add(v1ReqId);
+  const v1Approve = await winA.resolveInstallConsent({ requestId: v1ReqId, confirmed: true });
+  assert.equal(v1Approve.status, 200);
+  assert.deepEqual(await v1Approve.json(), { handled: true });
+  const v1Res = await v1Call;
+  assert.equal(v1Res.status, 200);
+  const v1Body = await v1Res.json() as { ok: true; result: { ghost: { manifest: { id: string; version: string }; approval: unknown }; deferred?: true } };
+  assert.equal(v1Body.result.ghost.manifest.id, marketGhostId);
+  assert.equal(v1Body.result.ghost.manifest.version, '1.0.0');
+  assert.equal(v1Body.result.deferred, undefined);
+  assert.equal(activeAuto.has(storagePart, sourceDir), false);
+  assert.equal(activeAuto.has(marketGhostId, sourceDir), false);
+  assert.equal(siblingAuto.has(storagePart, sourceDir), true);
+  assert.equal(siblingAuto.has(marketGhostId, sourceDir), true);
+  assert.equal(winB.receivedProgress.length, 0);
+
+  await activeAuto.grant(storagePart, { ghostId: marketGhostId, namespace: null, sourceDir });
+  activeRel = relV2;
+  activePkg = v2;
+  let turnRunning = true;
+  const releaseTurnV2 = trackPluginEngineSession(storagePart, { isTurnRunning: () => turnRunning });
+  try {
+    const v1Installed = prepared.manager.listReadOnly().find(g => g.manifest.id === marketGhostId)!;
+    const v2Call = winA.call('install', [pluginId, {
+      expectedReleaseId: relV2,
+      expectedInstalledApproval: ghostInstallApprovalToken(v1Installed.approval),
+      allowSourceReplacement: false,
+    }]);
+    const v2Prompt = await winA.waitForEvent(
+      e => e.type === 'plugin_push'
+        && e.channel === 'ghosts:install-consent:request'
+        && !seenRequestIds.has((e.payload as { requestId: string }).requestId),
+    );
+    const v2ReqId = (v2Prompt.payload as { requestId: string }).requestId;
+    seenRequestIds.add(v2ReqId);
+    const deferRes = await winA.resolveInstallConsent({ requestId: v2ReqId, confirmed: true, deferAfterEngineTurns: true });
+    assert.equal(deferRes.status, 200);
+    assert.deepEqual(await deferRes.json(), { handled: true });
+    const v2Res = await v2Call;
+    assert.equal(v2Res.status, 200);
+    const v2Body = await v2Res.json() as { ok: true; result: { ghost: { manifest: { version: string } }; deferred?: true } };
+    assert.equal(v2Body.result.deferred, true);
+    assert.equal(v2Body.result.ghost.manifest.version, '1.0.0');
+  } finally {
+    turnRunning = false;
+    releaseTurnV2();
+  }
+  await prepared.runtime.marketInstalls.drain();
+  assert.equal(prepared.manager.listReadOnly().find(g => g.manifest.id === marketGhostId)?.manifest.version, '2.0.0');
+  assert.equal(prepared.ledger.installationForPlugin({ ghostId: marketGhostId, namespace: null })?.releaseId, relV2);
+  assert.equal(activeAuto.has(storagePart, sourceDir), false);
+  assert.equal(siblingAuto.has(storagePart, sourceDir), true);
+
+  activeRel = relV3;
+  activePkg = v3;
+  let turnRunningV3 = true;
+  const releaseTurnV3 = trackPluginEngineSession(storagePart, { isTurnRunning: () => turnRunningV3 });
+  try {
+    const v2Installed = prepared.manager.listReadOnly().find(g => g.manifest.id === marketGhostId)!;
+    const v3Call = winA.call('install', [pluginId, {
+      expectedReleaseId: relV3,
+      expectedInstalledApproval: ghostInstallApprovalToken(v2Installed.approval),
+      allowSourceReplacement: false,
+    }]);
+    const v3Prompt = await winA.waitForEvent(
+      e => e.type === 'plugin_push'
+        && e.channel === 'ghosts:install-consent:request'
+        && !seenRequestIds.has((e.payload as { requestId: string }).requestId),
+    );
+    const v3ReqId = (v3Prompt.payload as { requestId: string }).requestId;
+    seenRequestIds.add(v3ReqId);
+    const deferV3 = await winA.resolveInstallConsent({ requestId: v3ReqId, confirmed: true, deferAfterEngineTurns: true });
+    assert.equal(deferV3.status, 200);
+    assert.deepEqual(await deferV3.json(), { handled: true });
+    const v3Res = await v3Call;
+    assert.equal(v3Res.status, 200);
+    const v3Body = await v3Res.json() as { ok: true; result: { deferred?: true } };
+    assert.equal(v3Body.result.deferred, true);
+    f.state.held = true;
+    f.state.generation += 1;
+  } finally {
+    turnRunningV3 = false;
+    releaseTurnV3();
+  }
+  await prepared.runtime.marketInstalls.drain();
+  const deferredFailFrame = await winA.waitForProgress(
+    frame => frame.documentId === winA.document && frame.progress.deferredFailurePluginName === 'Loopback Install Tool',
+  );
+  assert.equal(deferredFailFrame.progress.pluginId, pluginId);
+  assert.equal(winB.receivedProgress.length, 0);
+  assert.equal(prepared.manager.listReadOnly().find(g => g.manifest.id === marketGhostId)?.manifest.version, '2.0.0');
+});
+
+test('wave4-market routes plugin-market:install-local-share over HTTP/SSE rejecting defer/alwaysAllowForge and serializing with sole-writer removal sync', async t => {
+  const orgId = 'org-local-share';
+  const orgSlug = 'share-org';
+  const f = await fixture(t, { install: false, bindWindow: true, org: { orgId, orgSlug } });
+  const prepared = f.prepared!;
+  const layout = hostRuntimeLayout();
+  const sqliteVecExtPath = process.env.CINDY_HOST_SQLITE_VEC_PATH?.trim() || layout.sqliteVecPath;
+  configureSqliteVecExtPath(sqliteVecExtPath);
+  const openedDb = await openOwnerDatabase({
+    userDataDir: f.profile,
+    ownerId: 'owner-a',
+    isPackaged: false,
+    drizzleDir: layout.drizzleDir,
+    sqliteVecExtPath,
+  });
+  const dbClient = createDbClientForHandle({ db: openedDb.db, drizzle: openedDb.drizzle });
+  setCurrentDbClient(dbClient, 'owner-a');
+  t.after(async () => {
+    clearCurrentDbClient(dbClient);
+    await dbClient.dispose();
+    openedDb.db.close();
+  });
+
+  const shareGhostId = 'shared-loopback-tool';
+  const shareSnapId = 'L'.repeat(32);
+  const shareManifest = {
+    schemaVersion: 3,
+    minCindyVersion: '0.1.61',
+    id: shareGhostId,
+    name: 'Shared Loopback Tool',
+    kind: 'chip',
+    version: '1.0.0',
+    entry: 'main.js',
+    tools: [{ name: 'echo', description: 'Echo', parameters: { type: 'object' } }],
+  };
+  const sharePkgPath = await writeTestCindyPackage(
+    path.join(f.root, 'shared-loopback.cindy'),
+    shareManifest,
+    { 'main.js': 'export const shared = true;' },
+  );
+  const shareBytes = await fs.promises.readFile(sharePkgPath);
+  const shareSha = createHash('sha256').update(shareBytes).digest('hex');
+  const expectedSnapshot = {
+    schemaVersion: 1,
+    snapshotId: shareSnapId,
+    ghostId: shareGhostId,
+    name: shareManifest.name,
+    description: null,
+    author: null,
+    version: shareManifest.version,
+    sha256: shareSha,
+    sizeBytes: shareBytes.length,
+    createdAt: '2026-12-17T00:00:00.000Z',
+    icon: null,
+  };
+
+  const removedPluginId = 'c' + 'f'.repeat(24);
+  const removedGhostId = 'org-removed-serialized';
+  const removedRelId = 'c' + '9'.repeat(24);
+  const removedManifest = {
+    schemaVersion: 3,
+    minCindyVersion: '0.1.61',
+    id: removedGhostId,
+    name: 'Org Removed Serialized',
+    kind: 'chip',
+    version: '1.0.0',
+    entry: 'main.js',
+    tools: [{ name: 'ping', description: 'Ping', parameters: { type: 'object' } }],
+  };
+  const removedPkgPath = await writeTestCindyPackage(
+    path.join(f.root, 'removed-serialized.cindy'),
+    removedManifest,
+    { 'main.js': 'export {}' },
+  );
+  const removedBytes = await fs.promises.readFile(removedPkgPath);
+  const removedSha = createHash('sha256').update(removedBytes).digest('hex');
+  const installedRemoved = await prepared.manager.install(removedPkgPath, {
+    namespace: orgSlug,
+    expectedPackageSha256: removedSha,
+    registrySource: 'market',
+    pluginId: removedPluginId,
+  });
+  assert.ok(!('rejection' in installedRemoved));
+  prepared.manager.list();
+  prepared.ledger.upsertInstallation({
+    pluginId: removedPluginId,
+    ghostId: removedGhostId,
+    namespace: orgSlug,
+    scope: 'organization',
+    organizationId: orgId,
+    releaseId: removedRelId,
+    version: '1.0.0',
+    sha256: removedSha,
+    source: 'market',
+    installed: true,
+    updatedAt: new Date().toISOString(),
+  });
+
+  let catalogFetchCount = 0;
+  prepared.hooks.after = hop => {
+    if (hop.path === `/api/local-plugin-shares/${shareSnapId}/download`) {
+      return Response.json({
+        ...expectedSnapshot,
+        url: `${objectRoot}/local-share-${shareSnapId}.cindy`,
+        expiresAt: new Date(Date.now() + 120_000).toISOString(),
+      });
+    }
+    if (hop.path === `/local-share-${shareSnapId}.cindy`) {
+      return new Response(shareBytes, { headers: { 'content-length': String(shareBytes.length) } });
+    }
+    if (hop.path === '/api/plugins' || hop.path === '/api/plugins/catalog' || hop.path === '/api/plugins/defaults') {
+      catalogFetchCount += 1;
+      return Response.json({
+        schemaVersion: 2,
+        plugins: [],
+        removals: [{
+          pluginId: removedPluginId,
+          ghostId: removedGhostId,
+          namespace: orgSlug,
+          scope: 'organization',
+          organizationId: orgId,
+          action: 'purge',
+          removedAt: '2026-12-17T01:00:00.000Z',
+        }],
+        nextCursor: null,
+        counts: null,
+      });
+    }
+    return undefined;
+  };
+
+  const winA = await f.openWindow(false, 'main');
+  const winB = await f.openWindow(false, 'secondary');
+
+  f.state.device = true;
+  const dlShare = await winA.call('install-local-share', [shareSnapId, expectedSnapshot]);
+  assert.equal(dlShare.status, 403);
+  f.state.device = false;
+
+  const shareStorage = pluginInstallStoragePart(pluginNewInstallRelId({ namespace: 'local', ghostId: shareGhostId }));
+  const sourceDir = path.join(f.root, 'forge-share-src');
+  const activeAuto = createForgeInstallAutoConsentStore(() => ownerScopedPath(f.profile, 'owner-a', 'plugin-forge-auto-consent.json'));
+  const siblingAuto = createForgeInstallAutoConsentStore(() => ownerScopedPath(f.profile, 'owner-b', 'plugin-forge-auto-consent.json'));
+  await activeAuto.grant(shareStorage, { ghostId: shareGhostId, namespace: 'local', sourceDir });
+  await siblingAuto.grant(shareStorage, { ghostId: shareGhostId, namespace: 'local', sourceDir });
+
+  const shareCall = winA.call('install-local-share', [shareSnapId, expectedSnapshot]);
+  const prompt = await Promise.race([
+    winA.waitForEvent(e => e.type === 'plugin_push' && e.channel === 'ghosts:install-consent:request'),
+    shareCall.then(async r => { throw new Error(`local-share returned early: ${r.status} ${await r.clone().text()}`); }),
+  ]);
+  const reqPayload = prompt.payload as { requestId: string; allowAlwaysForForge?: unknown };
+  assert.equal(reqPayload.allowAlwaysForForge, undefined);
+  assert.equal(winB.receivedEvents.some(e => e.channel === 'ghosts:install-consent:request'), false);
+
+  const reconcilePromise = f.owners.reconcileMarketRemovals({ legacyCatalog: true });
+  await new Promise<void>(resolve => setImmediate(resolve));
+  await new Promise<void>(resolve => setImmediate(resolve));
+  assert.equal(catalogFetchCount, 0);
+
+  const deferAttempt = await winA.resolveInstallConsent({
+    requestId: reqPayload.requestId,
+    confirmed: true,
+    deferAfterEngineTurns: true,
+  });
+  assert.equal(deferAttempt.status, 200);
+  assert.deepEqual(await deferAttempt.json(), { handled: false });
+
+  const forgeAttempt = await winA.resolveInstallConsent({
+    requestId: reqPayload.requestId,
+    confirmed: true,
+    alwaysAllowForge: true,
+  });
+  assert.equal(forgeAttempt.status, 400);
+
+  const siblingAttempt = await winB.resolveInstallConsent({ requestId: reqPayload.requestId, confirmed: true });
+  assert.equal(siblingAttempt.status, 200);
+  assert.deepEqual(await siblingAttempt.json(), { handled: false });
+
+  const approve = await winA.resolveInstallConsent({ requestId: reqPayload.requestId, confirmed: true });
+  assert.equal(approve.status, 200);
+  assert.deepEqual(await approve.json(), { handled: true });
+
+  const shareRes = await shareCall;
+  assert.equal(shareRes.status, 200);
+  const shareBody = await shareRes.json() as { ok: true; result: { ghost: { manifest: { id: string; version: string } } } };
+  assert.equal(shareBody.result.ghost.manifest.id, shareGhostId);
+  assert.equal(shareBody.result.ghost.manifest.version, '1.0.0');
+  assert.equal(activeAuto.has(shareStorage, sourceDir), false);
+  assert.equal(siblingAuto.has(shareStorage, sourceDir), true);
+
+  const reconciled = await reconcilePromise;
+  assert.equal(reconciled.outcome, 'completed');
+  assert.equal(catalogFetchCount, 1);
+  assert.equal(prepared.manager.listReadOnly().some(g => g.manifest.id === removedGhostId), false);
+  await winA.waitForEvent(e => e.type === 'plugin_push' && e.channel === 'plugin-market:removal-notice-available');
+  const consumed = await winA.call('consume-removal-notice');
+  assert.equal(consumed.status, 200);
+  assert.deepEqual(await consumed.json(), { ok: true, result: { count: 1, name: 'Org Removed Serialized' } });
+  const again = await winA.call('consume-removal-notice');
+  assert.equal(again.status, 200);
+  assert.deepEqual(await again.json(), { ok: true, result: null });
+});
+
+test('wave4-market enforces SHA-256 verification, downgrade refusal, mid-consent owner/document/shutdown drain zero side effects, and post-commit hold read-only delivery', async t => {
+  const f = await fixture(t, { install: false, bindWindow: true });
+  const prepared = f.prepared!;
+  const layout = hostRuntimeLayout();
+  const sqliteVecExtPath = process.env.CINDY_HOST_SQLITE_VEC_PATH?.trim() || layout.sqliteVecPath;
+  configureSqliteVecExtPath(sqliteVecExtPath);
+  const openedDb = await openOwnerDatabase({
+    userDataDir: f.profile,
+    ownerId: 'owner-a',
+    isPackaged: false,
+    drizzleDir: layout.drizzleDir,
+    sqliteVecExtPath,
+  });
+  const dbClient = createDbClientForHandle({ db: openedDb.db, drizzle: openedDb.drizzle });
+  setCurrentDbClient(dbClient, 'owner-a');
+  t.after(async () => {
+    clearCurrentDbClient(dbClient);
+    await dbClient.dispose();
+    openedDb.db.close();
+  });
+
+  const pluginId = 'c' + 'a'.repeat(24);
+  const marketGhostId = 'edge-install-tool';
+  const relV1 = 'c' + '1'.repeat(24);
+  const relV2 = 'c' + '2'.repeat(24);
+  const makePkg = async (ver: string) => {
+    const pkgManifest = {
+      schemaVersion: 3,
+      minCindyVersion: '0.1.61',
+      id: marketGhostId,
+      name: 'Edge Install Tool',
+      kind: 'chip',
+      version: ver,
+      entry: 'main.js',
+      tools: [{ name: 'ping', description: 'Ping', parameters: { type: 'object' } }],
+    };
+    const pkgPath = await writeTestCindyPackage(
+      path.join(f.root, `edge-${ver}.cindy`),
+      pkgManifest,
+      { 'main.js': `export const version = ${JSON.stringify(ver)};` },
+    );
+    const bytes = await fs.promises.readFile(pkgPath);
+    return { manifest: pkgManifest, bytes, sha256: createHash('sha256').update(bytes).digest('hex') };
+  };
+  const v1 = await makePkg('1.0.0');
+  const v2 = await makePkg('2.0.0');
+
+  const shareGhostId = 'edge-share-tool';
+  const shareSnapId = 'S'.repeat(32);
+  const shareManifest = {
+    schemaVersion: 3,
+    minCindyVersion: '0.1.61',
+    id: shareGhostId,
+    name: 'Edge Share Tool',
+    kind: 'chip',
+    version: '1.0.0',
+    entry: 'main.js',
+    tools: [{ name: 'echo', description: 'Echo', parameters: { type: 'object' } }],
+  };
+  const sharePkgPath = await writeTestCindyPackage(
+    path.join(f.root, 'edge-share.cindy'),
+    shareManifest,
+    { 'main.js': 'export const shared = true;' },
+  );
+  const shareBytes = await fs.promises.readFile(sharePkgPath);
+  const shareSha = createHash('sha256').update(shareBytes).digest('hex');
+  const shareSnapshot = {
+    schemaVersion: 1,
+    snapshotId: shareSnapId,
+    ghostId: shareGhostId,
+    name: shareManifest.name,
+    description: null,
+    author: null,
+    version: shareManifest.version,
+    sha256: shareSha,
+    sizeBytes: shareBytes.length,
+    createdAt: '2026-12-17T00:00:00.000Z',
+    icon: null,
+  };
+
+  let activeRel = relV1;
+  let activePkg = v1;
+  let corruptDownload = false;
+  let marketDownloadCount = 0;
+  let shareDownloadCount = 0;
+  let catalogCount = 0;
+  const summary = () => ({
+    id: pluginId,
+    ghostId: marketGhostId,
+    scope: 'public',
+    publisherKind: 'official',
+    namespace: null,
+    organizationId: null,
+    defaultInstall: false,
+    name: activePkg.manifest.name,
+    description: null,
+    author: null,
+    currentRelease: {
+      id: activeRel,
+      version: activePkg.manifest.version,
+      sha256: activePkg.sha256,
+      sizeBytes: activePkg.bytes.length,
+      publishedAt: '2026-12-17T00:00:00.000Z',
+    },
+  });
+
+  prepared.hooks.after = hop => {
+    if (hop.path === '/api/plugins/resolve') {
+      const targets = (hop.body as { targets: Array<{ key: string }> }).targets;
+      return Response.json({
+        schemaVersion: 2,
+        results: targets.map(({ key }) => ({ key, status: 'available', plugin: summary(), matchesQuery: true })),
+      });
+    }
+    if (hop.path === `/api/plugins/${pluginId}`) {
+      return Response.json({
+        schemaVersion: 2,
+        plugin: {
+          ...summary(),
+          currentRelease: { ...summary().currentRelease, manifest: { ...activePkg.manifest, namespace: null } },
+        },
+      });
+    }
+    if (hop.path === `/api/plugins/${pluginId}/releases/${activeRel}/download`) {
+      marketDownloadCount += 1;
+      return Response.json({
+        url: `${objectRoot}/edge-${activeRel}.cindy`,
+        expiresAt: new Date(Date.now() + 120_000).toISOString(),
+        pluginId,
+        ghostId: marketGhostId,
+        releaseId: activeRel,
+        namespace: null,
+        sizeBytes: activePkg.bytes.length,
+        sha256: activePkg.sha256,
+      });
+    }
+    if (hop.path === `/edge-${activeRel}.cindy`) {
+      const payload = corruptDownload ? Buffer.concat([activePkg.bytes.subarray(0, activePkg.bytes.length - 1), Buffer.from([activePkg.bytes[activePkg.bytes.length - 1]! ^ 0xff])]) : activePkg.bytes;
+      return new Response(payload, { headers: { 'content-length': String(payload.length) } });
+    }
+    if (hop.path === `/api/local-plugin-shares/${shareSnapId}/download`) {
+      shareDownloadCount += 1;
+      return Response.json({
+        ...shareSnapshot,
+        url: `${objectRoot}/edge-share-${shareSnapId}.cindy`,
+        expiresAt: new Date(Date.now() + 120_000).toISOString(),
+      });
+    }
+    if (hop.path === `/edge-share-${shareSnapId}.cindy`) {
+      return new Response(shareBytes, { headers: { 'content-length': String(shareBytes.length) } });
+    }
+    if (hop.path === '/api/plugins' || hop.path === '/api/plugins/catalog' || hop.path === '/api/plugins/defaults') {
+      catalogCount += 1;
+      return Response.json({ schemaVersion: 2, plugins: [], removals: [], nextCursor: null, counts: null });
+    }
+    return undefined;
+  };
+
+  const storagePart = pluginInstallStoragePart(pluginNewInstallRelId({ namespace: null, ghostId: marketGhostId }));
+  const sourceDir = path.join(f.root, 'edge-forge-src');
+  const activeAuto = createForgeInstallAutoConsentStore(() => ownerScopedPath(f.profile, 'owner-a', 'plugin-forge-auto-consent.json'));
+  const siblingAuto = createForgeInstallAutoConsentStore(() => ownerScopedPath(f.profile, 'owner-b', 'plugin-forge-auto-consent.json'));
+  await activeAuto.grant(storagePart, { ghostId: marketGhostId, namespace: null, sourceDir });
+  await siblingAuto.grant(storagePart, { ghostId: marketGhostId, namespace: null, sourceDir });
+
+  const win1 = await f.openWindow(false, 'main');
+  const seenReqIds = new Set<string>();
+  const nextPrompt = (win: Awaited<ReturnType<typeof f.openWindow>>) => win.waitForEvent(
+    e => e.type === 'plugin_push'
+      && e.channel === 'ghosts:install-consent:request'
+      && !seenReqIds.has((e.payload as { requestId: string }).requestId),
+  ).then(e => {
+    const reqId = (e.payload as { requestId: string }).requestId;
+    seenReqIds.add(reqId);
+    return reqId;
+  });
+
+  corruptDownload = true;
+  const corruptRes = await win1.call('install', [pluginId, { expectedReleaseId: relV1, allowSourceReplacement: false }]);
+  assert.ok(corruptRes.status >= 400);
+  assert.equal(prepared.manager.listReadOnly().some(g => g.manifest.id === marketGhostId), false);
+  assert.equal(prepared.ledger.installationForPlugin({ ghostId: marketGhostId, namespace: null }), null);
+  assert.equal(activeAuto.has(storagePart, sourceDir), true);
+  corruptDownload = false;
+
+  const retireCall = win1.call('install', [pluginId, { expectedReleaseId: relV1, allowSourceReplacement: false }]);
+  const retireReq = await nextPrompt(win1);
+  await win1.retire();
+  const retireResolve = await win1.resolveInstallConsent({ requestId: retireReq, confirmed: true });
+  assert.ok(retireResolve.status >= 400 || ((await retireResolve.clone().json()) as { handled?: boolean }).handled === false);
+  const retireRes = await retireCall;
+  assert.ok(retireRes.status >= 400);
+  assert.equal(prepared.manager.listReadOnly().some(g => g.manifest.id === marketGhostId), false);
+  assert.equal(activeAuto.has(storagePart, sourceDir), true);
+
+  const win2 = await f.openWindow(false, 'main');
+  const downloadsBeforeV2 = marketDownloadCount;
+  activeRel = relV2;
+  activePkg = v2;
+  f.beforeReply(() => {
+    f.state.held = true;
+    f.state.generation += 1;
+  });
+  const committedCall = win2.call('install', [pluginId, { expectedReleaseId: relV2, allowSourceReplacement: false }]);
+  const committedReq = await nextPrompt(win2);
+  const committedApprove = await win2.resolveInstallConsent({ requestId: committedReq, confirmed: true });
+  assert.equal(committedApprove.status, 200);
+  assert.deepEqual(await committedApprove.json(), { handled: true });
+  const committedRes = await committedCall;
+  assert.equal(committedRes.status, 200);
+  const committedBody = await committedRes.json() as { ok: true; result: { ghost: { manifest: { id: string; version: string } } } };
+  assert.equal(committedBody.result.ghost.manifest.id, marketGhostId);
+  assert.equal(committedBody.result.ghost.manifest.version, '2.0.0');
+  assert.equal(marketDownloadCount, downloadsBeforeV2 + 1);
+  assert.equal(prepared.manager.listReadOnly().find(g => g.manifest.id === marketGhostId)?.manifest.version, '2.0.0');
+  assert.equal(activeAuto.has(storagePart, sourceDir), false);
+  assert.equal(siblingAuto.has(storagePart, sourceDir), true);
+
+  f.state.held = false;
+  f.state.generation += 1;
+
+  activeRel = relV1;
+  activePkg = v1;
+  const staleRes = await win2.call('install', [pluginId, {
+    expectedReleaseId: relV1,
+    expectedInstalledApproval: 'stale-approval-token',
+    allowSourceReplacement: false,
+  }]);
+  assert.ok(staleRes.status >= 400);
+  assert.equal(prepared.manager.listReadOnly().find(g => g.manifest.id === marketGhostId)?.manifest.version, '2.0.0');
+
+  f.beforeReply(() => {
+    f.state.held = true;
+    f.state.generation += 1;
+  });
+  const shareCall = win2.call('install-local-share', [shareSnapId, shareSnapshot]);
+  const shareReq = await nextPrompt(win2);
+  const shareApprove = await win2.resolveInstallConsent({ requestId: shareReq, confirmed: true });
+  assert.equal(shareApprove.status, 200);
+  assert.deepEqual(await shareApprove.json(), { handled: true });
+  const shareRes = await shareCall;
+  assert.equal(shareRes.status, 200);
+  const shareBody = await shareRes.json() as { ok: true; result: { ghost: { manifest: { id: string; version: string } } } };
+  assert.equal(shareBody.result.ghost.manifest.id, shareGhostId);
+  assert.equal(shareDownloadCount, 1);
+
+  f.state.held = false;
+  f.state.generation += 1;
+  const drainCall = win2.call('install-local-share', [shareSnapId, shareSnapshot]);
+  await nextPrompt(win2);
+  const queuedSync = f.owners.reconcileMarketRemovals({ legacyCatalog: true }).then(
+    result => ({ ok: true as const, result }),
+    error => ({ ok: false as const, error }),
+  );
+  const catalogBeforeRetire = catalogCount;
+  await f.owners.retire();
+  const [drainRes, syncRes] = await Promise.all([drainCall, queuedSync]);
+  assert.ok(drainRes.status >= 400);
+  assert.equal(syncRes.ok, false);
+  assert.equal(catalogCount, catalogBeforeRetire);
+  const afterRetire = await win2.call('install', [pluginId, { expectedReleaseId: relV2, allowSourceReplacement: false }]);
+  assert.ok(afterRetire.status >= 400);
+});
+
+test('wave4-market aborts in-flight market install with zero side effects on account switch mid-consent', async t => {
+  const f = await fixture(t, { install: false, bindWindow: true });
+  const prepared = f.prepared!;
+  const layout = hostRuntimeLayout();
+  const sqliteVecExtPath = process.env.CINDY_HOST_SQLITE_VEC_PATH?.trim() || layout.sqliteVecPath;
+  configureSqliteVecExtPath(sqliteVecExtPath);
+  const openedDb = await openOwnerDatabase({
+    userDataDir: f.profile,
+    ownerId: 'owner-a',
+    isPackaged: false,
+    drizzleDir: layout.drizzleDir,
+    sqliteVecExtPath,
+  });
+  const dbClient = createDbClientForHandle({ db: openedDb.db, drizzle: openedDb.drizzle });
+  setCurrentDbClient(dbClient, 'owner-a');
+  t.after(async () => {
+    clearCurrentDbClient(dbClient);
+    await dbClient.dispose();
+    openedDb.db.close();
+  });
+
+  const pluginId = 'c' + 'b'.repeat(24);
+  const marketGhostId = 'switch-install-tool';
+  const relV1 = 'c' + '7'.repeat(24);
+  const pkgManifest = {
+    schemaVersion: 3,
+    minCindyVersion: '0.1.61',
+    id: marketGhostId,
+    name: 'Switch Install Tool',
+    kind: 'chip',
+    version: '1.0.0',
+    entry: 'main.js',
+    tools: [{ name: 'ping', description: 'Ping', parameters: { type: 'object' } }],
+  };
+  const pkgPath = await writeTestCindyPackage(
+    path.join(f.root, 'switch-1.0.0.cindy'),
+    pkgManifest,
+    { 'main.js': 'export const version = "1.0.0";' },
+  );
+  const bytes = await fs.promises.readFile(pkgPath);
+  const sha256 = createHash('sha256').update(bytes).digest('hex');
+  const summary = {
+    id: pluginId,
+    ghostId: marketGhostId,
+    scope: 'public',
+    publisherKind: 'official',
+    namespace: null,
+    organizationId: null,
+    defaultInstall: false,
+    name: pkgManifest.name,
+    description: null,
+    author: null,
+    currentRelease: {
+      id: relV1,
+      version: '1.0.0',
+      sha256,
+      sizeBytes: bytes.length,
+      publishedAt: '2026-12-17T00:00:00.000Z',
+    },
+  };
+  prepared.hooks.after = hop => {
+    if (hop.path === '/api/plugins/resolve') {
+      const targets = (hop.body as { targets: Array<{ key: string }> }).targets;
+      return Response.json({
+        schemaVersion: 2,
+        results: targets.map(({ key }) => ({ key, status: 'available', plugin: summary, matchesQuery: true })),
+      });
+    }
+    if (hop.path === `/api/plugins/${pluginId}`) {
+      return Response.json({
+        schemaVersion: 2,
+        plugin: { ...summary, currentRelease: { ...summary.currentRelease, manifest: { ...pkgManifest, namespace: null } } },
+      });
+    }
+    if (hop.path === `/api/plugins/${pluginId}/releases/${relV1}/download`) {
+      return Response.json({
+        url: `${objectRoot}/switch-${relV1}.cindy`,
+        expiresAt: new Date(Date.now() + 120_000).toISOString(),
+        pluginId,
+        ghostId: marketGhostId,
+        releaseId: relV1,
+        namespace: null,
+        sizeBytes: bytes.length,
+        sha256,
+      });
+    }
+    if (hop.path === `/switch-${relV1}.cindy`) {
+      return new Response(bytes, { headers: { 'content-length': String(bytes.length) } });
+    }
+    return undefined;
+  };
+
+  const storagePart = pluginInstallStoragePart(pluginNewInstallRelId({ namespace: null, ghostId: marketGhostId }));
+  const sourceDir = path.join(f.root, 'switch-forge-src');
+  const activeAuto = createForgeInstallAutoConsentStore(() => ownerScopedPath(f.profile, 'owner-a', 'plugin-forge-auto-consent.json'));
+  const siblingAuto = createForgeInstallAutoConsentStore(() => ownerScopedPath(f.profile, 'owner-b', 'plugin-forge-auto-consent.json'));
+  await activeAuto.grant(storagePart, { ghostId: marketGhostId, namespace: null, sourceDir });
+  await siblingAuto.grant(storagePart, { ghostId: marketGhostId, namespace: null, sourceDir });
+
+  const win = await f.openWindow(false, 'main');
+  const call = win.call('install', [pluginId, { expectedReleaseId: relV1, allowSourceReplacement: false }]);
+  const prompt = await win.waitForEvent(e => e.type === 'plugin_push' && e.channel === 'ghosts:install-consent:request');
+  const reqId = (prompt.payload as { requestId: string }).requestId;
+  f.switchOwner('owner-b');
+  const resolveRes = await win.resolveInstallConsent({ requestId: reqId, confirmed: true });
+  assert.ok(resolveRes.status >= 400 || ((await resolveRes.clone().json()) as { handled?: boolean }).handled === false);
+  const res = await call;
+  assert.ok(res.status >= 400);
+  assert.equal(prepared.manager.listReadOnly().some(g => g.manifest.id === marketGhostId), false);
+  assert.equal(prepared.ledger.installationForPlugin({ ghostId: marketGhostId, namespace: null }), null);
+  assert.equal(activeAuto.has(storagePart, sourceDir), true);
+  assert.equal(siblingAuto.has(storagePart, sourceDir), true);
 });

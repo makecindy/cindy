@@ -53,7 +53,9 @@ import { cloudSettingsSessionChannels } from '../presweep/cloudSettingsSessionOw
 import { createPluginCredentialRuntime } from './pluginCredentialRuntime.js';
 import { createIconRuntime, type IconRuntimePorts } from './iconRuntime.js';
 import { createHostMarketServiceOwner } from '../../plugins/marketServiceOwner.js';
+import { createMarketInstallRuntimeCore, isMarketInstallChannel, type MarketInstallOwnerExtras } from './marketInstallRuntimeCore.js';
 import { createMarketShareRuntimeCore, isMarketShareChannel } from './marketShareRuntimeCore.js';
+import type { PluginMarketInstallProgress } from '../../../../desktop/src/shared/pluginMarket.js';
 import { createWallpaperRuntime, type WallpaperRuntimePorts } from './wallpaperRuntime.js';
 import { createModelExecutionRuntime, type ExecutionOwnerPorts } from './modelExecutionRuntime.js';
 import { createBotCommitRuntime } from './botCommitRuntime.js';
@@ -159,14 +161,15 @@ interface WindowBinding {
   captureRoom?: ReturnType<typeof createRoomGrantSource>;
   role: 'main' | 'secondary';
   progress?(document: string, event: Parameters<WallpaperRuntimePorts['progress']>[1], downloadId: string): void;
+  marketInstallProgress?(document: string, event: PluginMarketInstallProgress): boolean;
   openProviderAction?(check: Check, ...args: Parameters<OfficialBindingManager['openProviderAction']>): Promise<boolean>;
 }
 export function createWave4WindowRegistrar<T extends WindowBinding = WindowBinding>(
   registerWave4Window: (registration: DocumentRegistration, binding: T) => void,
-  capabilities?: (registration: DocumentRegistration) => Omit<T, 'role' | 'progress'>,
+  capabilities?: (registration: DocumentRegistration) => Omit<T, 'role' | 'progress' | 'marketInstallProgress'>,
 ) {
   return (registration: DocumentRegistration, endorsement: HostWindowEndorsement) => {
-    const { windowRole, sendWallpaperProgress } = endorsement;
+    const { windowRole, sendWallpaperProgress, sendMarketInstallProgress } = endorsement;
     if (windowRole !== 'main' && windowRole !== 'secondary') retired();
     const binding = {
       ...capabilities?.(registration),
@@ -175,12 +178,16 @@ export function createWave4WindowRegistrar<T extends WindowBinding = WindowBindi
         if (registration.signal.aborted || registration.document !== document ||
             !sendWallpaperProgress({ downloadId, progress })) retired();
       }),
+      marketInstallProgress: sendMarketInstallProgress && ((document: string, progress: PluginMarketInstallProgress) => {
+        if (registration.signal.aborted || registration.document !== document) return false;
+        return sendMarketInstallProgress(progress);
+      }),
     } as T;
     return registerWave4Window(registration, Object.freeze(binding));
   };
 }
 type Requests = WeakMap<Request, Wave4Scope>;
-type Market = Parameters<typeof createHostMarketServiceOwner>[0];
+type Market = Parameters<typeof createHostMarketServiceOwner>[0] & MarketInstallOwnerExtras;
 type Model = Omit<Parameters<typeof createModelExecutionRuntime>[0], keyof ExecutionOwnerPorts>;
 type Bots = Omit<Parameters<typeof createBotCommitRuntime>[0], keyof ExecutionOwnerPorts>;
 
@@ -206,6 +213,7 @@ type NativeSources = BatchTwoNative & {
   commitSignedOut?: AccountInputs['commitSignedOut'];
   discovery?: Partial<Model['discovery']>;
   onClaudeModels?: Model['onClaudeModels'];
+  marketBackgroundSync?: boolean;
 };
 
 const lifecycle = [
@@ -484,7 +492,7 @@ function batchOne(input: BatchOnePorts & Pick<NativeSources, 'iconBinding'>, por
       get admission() { return source.admission; },
       get sessionControlAdmission() { return source.sessionControlAdmission; },
     });
-  });
+  }, x => x.close());
   const marketShare = once(() => {
     const source = input.market!;
     return createMarketShareRuntimeCore({
@@ -503,6 +511,30 @@ function batchOne(input: BatchOnePorts & Pick<NativeSources, 'iconBinding'>, por
       profileHoldGeneration: ports.profileHoldGeneration,
       assertWritable: ports.assertWritable,
       scope: ctx => requests.get(ctx) ?? null,
+    });
+  }, x => x.close());
+  const marketInstall = once(() => {
+    const source = input.market!;
+    return createMarketInstallRuntimeCore({
+      instanceId: ports.instanceId,
+      profileDir: profile,
+      market: {
+        ...source,
+        get plugins() { verify(); return source.plugins; },
+        get account() { return source.account; },
+        get accountUser() { return source.accountUser; },
+        get currentSessionToken() { return source.currentSessionToken; },
+        get admission() { return source.admission; },
+        get sessionControlAdmission() { return source.sessionControlAdmission; },
+      },
+      authority: ports,
+      admission,
+      isHeldForDesktop: () => Boolean(ports.heldReason() || source.hostWriteRefusal()),
+      scope: ctx => requests.get(ctx) ?? null,
+      emitInstallProgress(registration, event) {
+        roles.get(registration)?.marketInstallProgress?.(registration.document, event);
+      },
+      withWriteLock: task => market().withWriteLock(task),
     });
   }, x => x.close());
   const controls = new WeakMap<DocumentRegistration, ReturnType<typeof createSessionWriteRuntime>>();
@@ -533,6 +565,7 @@ function batchOne(input: BatchOnePorts & Pick<NativeSources, 'iconBinding'>, por
       if (name === 'plugin-market:cached-server-icon' && (input.icons?.partition || input.iconBinding))
         return value => (input.iconBinding ?? icons()).bind({ assertCurrent: grant.assertCurrent, registerReplyCheck: req.registerReplyCheck }, lease)[name](args(value)[0]);
       if (input.market && name === 'plugin-market:local-icons') return value => market().localIcons(req, args(value)[0]);
+      if (input.market && isMarketInstallChannel(name)) return value => marketInstall().invoke(name, req, args(value));
       if (input.market && isMarketShareChannel(name)) return value => marketShare().invoke(name, req, args(value));
       if (input.market && name.startsWith('plugin-market:') && Object.hasOwn(market(), name)) {
         const handler = market()[name as keyof ReturnType<typeof market>];
@@ -621,10 +654,26 @@ function batchOne(input: BatchOnePorts & Pick<NativeSources, 'iconBinding'>, por
     }
     return null;
   }
-  return Object.assign(bind, { async close() {
-    const results = await Promise.allSettled(release.reverse().map(fn => Promise.resolve().then(fn)));
-    for (const result of results) if (result.status === 'rejected') throw result.reason;
-  } });
+  return Object.assign(bind, {
+    reconcileMarketRemovals(options?: Parameters<ReturnType<typeof createHostMarketServiceOwner>['reconcileServerRemovals']>[0]) {
+      verify();
+      if (!input.market) retired();
+      return market().reconcileServerRemovals(options);
+    },
+    startMarketBackgroundSync(options?: Parameters<ReturnType<typeof createHostMarketServiceOwner>['startBackgroundSync']>[0]) {
+      verify();
+      if (!input.market) return;
+      market().startBackgroundSync(options);
+    },
+    onMarketWriteAuthorityResumed() {
+      if (!input.market) return Promise.resolve(null);
+      return market().onWriteAuthorityResumed();
+    },
+    async close() {
+      const results = await Promise.allSettled(release.reverse().map(fn => Promise.resolve().then(fn)));
+      for (const result of results) if (result.status === 'rejected') throw result.reason;
+    },
+  });
 }
 
 type Params<F extends (...args: never[]) => unknown> = Parameters<F>[0];
@@ -1429,6 +1478,10 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
         recordFinalization: extra.recordFinalization, restoreWorkspace: extra.restoreWorkspace, localRooms: extra.localRooms });
       binding = extra.binding;
       supplied = true;
+      if (extra.marketBackgroundSync && inputs.market) {
+        batch ??= batchOne(inputs, ports, originalLease, requests, signedOut, roles, verify, life.signal);
+        try { batch.startMarketBackgroundSync(); } catch {}
+      }
     }
     let receipts: Promise<ReturnType<typeof accountOwner>> | undefined;
     function scope(req: Request) {
@@ -1601,12 +1654,32 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
         },
       };
     }
-    return { capture, registerOwnerPorts, async close() {
-      life.abort();
-      await closeWave4OwnerSlots({ binding, review, im, second, third }, calls, async () => {
-        try { await batch?.close(); } finally { (await receipts?.catch(() => undefined))?.close(); }
-      });
-    } };
+    return {
+      capture,
+      registerOwnerPorts,
+      reconcileMarketRemovals(options?: Parameters<ReturnType<typeof createHostMarketServiceOwner>['reconcileServerRemovals']>[0]) {
+        verify();
+        if (!inputs?.market) retired();
+        batch ??= batchOne(inputs, ports, originalLease, requests, signedOut, roles, verify, life.signal);
+        return batch.reconcileMarketRemovals(options);
+      },
+      startMarketBackgroundSync(options?: Parameters<ReturnType<typeof createHostMarketServiceOwner>['startBackgroundSync']>[0]) {
+        verify();
+        if (!inputs?.market) return;
+        batch ??= batchOne(inputs, ports, originalLease, requests, signedOut, roles, verify, life.signal);
+        batch.startMarketBackgroundSync(options);
+      },
+      onMarketWriteAuthorityResumed() {
+        if (!inputs?.market || !batch) return Promise.resolve(null);
+        return batch.onMarketWriteAuthorityResumed();
+      },
+      async close() {
+        life.abort();
+        await closeWave4OwnerSlots({ binding, review, im, second, third }, calls, async () => {
+          try { await batch?.close(); } finally { (await receipts?.catch(() => undefined))?.close(); }
+        });
+      },
+    };
   }
   function retire() {
     ++next;
@@ -1670,6 +1743,16 @@ export function createWave4RuntimeOwners(ports: OwnerPorts) {
       active ??= attach(null, ++next, lease, { ...owner });
     },
     capture(req: Request) { return active?.capture(req) ?? null; },
+    reconcileMarketRemovals(options?: Parameters<ReturnType<typeof createHostMarketServiceOwner>['reconcileServerRemovals']>[0]) {
+      if (!active) retired();
+      return active.reconcileMarketRemovals(options);
+    },
+    startMarketBackgroundSync(options?: Parameters<ReturnType<typeof createHostMarketServiceOwner>['startBackgroundSync']>[0]) {
+      active?.startMarketBackgroundSync(options);
+    },
+    onMarketWriteAuthorityResumed() {
+      return active?.onMarketWriteAuthorityResumed() ?? Promise.resolve(null);
+    },
     registerMedia(profile: string, original: Media) {
       if (profile !== ports.profileDir || (media && original !== media)) retired();
       media = original;
