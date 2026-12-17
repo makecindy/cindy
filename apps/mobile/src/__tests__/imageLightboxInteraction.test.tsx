@@ -106,6 +106,7 @@ vi.mock("react-native", async () => {
   const { createElement, useImperativeHandle } = await import("react");
   const view = (name: string) => (props: any) => {
     runtime.nodes.set(props.testID ?? name, props);
+    if (name === "Pressable" && props.accessibilityLabel) runtime.nodes.set(props.accessibilityLabel, props);
     return createElement("div", { 'data-testid': props.testID, 'data-native-name': name }, props.children as ReactNode);
   };
   return {
@@ -1935,6 +1936,65 @@ describe("annotation drawing", () => {
       { points: [{ x: 0.5, y: 0.5 }] },
       { points: [{ x: 0.25, y: 0.125 }, { x: 0.35, y: 0.125 }] },
     ]);
+  });
+
+  it.each(["save", "back", "cancel"])("keeps a just-finished stroke when %s arrives before render", async action => {
+    const onSubmit = vi.fn();
+    const { props } = mount({ annotation: { submitLabel: "Save", onSubmit }, autoAnnotate: true });
+    load();
+    fire(drawGesture(), "onStart", { x: 100, y: 200 });
+    fire(drawGesture(), "onUpdate", { x: 140, y: 200 });
+    await act(async () => {
+      fire(drawGesture(), "onFinalize");
+      if (action === "save") press("message.imageLightboxAnnotationSubmit");
+      else if (action === "back") runtime.nodes.get("Modal").onRequestClose();
+      else press("message.imageLightboxAnnotationCancel");
+    });
+    if (action === "save") {
+      expect(onSubmit.mock.calls[0][2]).toEqual([{ points: [{ x: 0.25, y: 0.25 }, { x: 0.35, y: 0.25 }] }]);
+      expect(props.onClose).toHaveBeenCalledOnce();
+    } else {
+      expect(props.onClose).not.toHaveBeenCalled();
+      expect(runtime.alerts[0]?.[0]).toBe("message.lightbox.discardAnnotationTitle");
+      expect(onSubmit).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each(["undo", "redo", "double undo", "double redo"])("submits the current strokes immediately after %s", async action => {
+    const a = { points: [{ x: 0.1, y: 0.2 }] };
+    const b = { points: [{ x: 0.4, y: 0.6 }] };
+    const onSubmit = vi.fn();
+    mount({ annotation: { submitLabel: "Save", onSubmit, initialStrokesFor: () => [a, b] }, autoAnnotate: true });
+    load();
+    const undo = "message.imageLightboxAnnotationUndo";
+    const redo = "message.attachmentPreview.redo";
+    const count = action.startsWith("double") ? 2 : 1;
+    const redoing = action.endsWith("redo");
+    if (redoing) for (let i = 0; i < count; i++) press(undo);
+    const button = redoing ? redo : undo;
+    expect(runtime.nodes.get(button).disabled).toBe(false);
+    await act(async () => {
+      for (let i = 0; i < count; i++) press(button);
+      press("message.imageLightboxAnnotationSubmit");
+    });
+    expect(onSubmit.mock.calls[0][2]).toEqual(redoing ? [a, b] : [a, b].slice(0, -count));
+  });
+
+  it("retains the final stroke when immediate save fails and is retried", async () => {
+    const onSubmit = vi.fn().mockRejectedValueOnce(new Error("offline")).mockResolvedValueOnce(undefined);
+    const { props } = mount({ annotation: { submitLabel: "Save", onSubmit }, autoAnnotate: true });
+    load();
+    fire(drawGesture(), "onStart", { x: 200, y: 400 });
+    await act(async () => {
+      fire(drawGesture(), "onFinalize");
+      press("message.imageLightboxAnnotationSubmit");
+      press("message.imageLightboxAnnotationSubmit");
+    });
+    expect(onSubmit).toHaveBeenCalledOnce();
+    expect(props.onClose).not.toHaveBeenCalled();
+    expect(await submittedStrokes(onSubmit)).toEqual([{ points: [{ x: 0.5, y: 0.5 }] }]);
+    expect(onSubmit).toHaveBeenCalledTimes(2);
+    expect(props.onClose).toHaveBeenCalledOnce();
   });
 
   it("ignores drawing before the image size is known", async () => {
