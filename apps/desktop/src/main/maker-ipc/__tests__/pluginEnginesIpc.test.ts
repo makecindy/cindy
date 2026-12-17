@@ -108,7 +108,7 @@ function register(
     handle: (channel, listener) => { handlers.set(channel, listener as (event: unknown, input?: unknown) => unknown); },
     assertTrusted: () => {},
     broadcast: (_channel, payload) => { pushes.push(payload as PluginEngineView[]); },
-    accountProviders,
+    accountProviders: accountProviders ?? { list: () => [], sources: () => null, onChange: () => () => {} },
     notifyRemoteChanged: remoteChanged,
     isDeviceLinkInvoke: () => deviceLink,
     remoteUse: { read: pluginEngineRemoteUse, set: setPluginEngineRemoteUse, onChange: () => () => {} },
@@ -427,7 +427,7 @@ describe('plugin engines with accounts', () => {
       isDeviceLinkInvoke: () => deviceLink,
       remoteUse: { read: pluginEngineRemoteUse, set: setPluginEngineRemoteUse, onChange: () => () => {} },
       settings: { read: readPluginEnginePrefs, update: updatePluginEnginePrefs, onChange: onPluginEnginePrefsChanged },
-      accountProviders: { list: () => [{ suffix: 'ab12cd34', identity: 'b@example.com' }], onChange: () => () => {} },
+      accountProviders: { list: () => [{ suffix: 'ab12cd34', identity: 'b@example.com' }], sources: () => null, onChange: () => () => {} },
       readTaskUsage,
     }));
     await setPluginEngineRemoteUse(KEY, true);
@@ -525,6 +525,7 @@ describe('plugin engines with accounts', () => {
       settings: { read: readPluginEnginePrefs, update: updatePluginEnginePrefs, onChange: onPluginEnginePrefsChanged },
       accountProviders: {
         list: (key) => key === AGY_KEY ? [{ suffix: 'ab12cd34', identity: 'dash@google.com' }] : [],
+        sources: () => null,
         onChange: () => () => {},
       },
     }));

@@ -130,7 +130,7 @@ export interface PluginEngineSettingsAccess {
 let settingsAccess: PluginEngineSettingsAccess | null = null;
 
 export interface PluginEngineAccountProvidersAccess {
-  sources?(providerId: string): readonly {
+  sources(providerId: string): readonly {
     admissible?: boolean;
     supportedModelIds?: ReadonlySet<string>;
   }[] | null;
@@ -154,7 +154,7 @@ function defaultProviderNameOf(harness: PluginHarness): string {
 function providerModels(harness: PluginHarness, key: string): PluginEngineView['models'] {
   const models = engineModels(harness);
   if (!supportsAccountModels(harness)) return models;
-  const accounts = accountProvidersAccess?.sources?.(pluginEngineProviderId(key))?.filter(account => account.admissible);
+  const accounts = accountProvidersAccess?.sources(pluginEngineProviderId(key))?.filter(account => account.admissible);
   if (!accounts?.length || accounts.some(account => !account.supportedModelIds)) return models;
   const listed = new Set(models.map(model => model.id));
   for (const account of accounts) {
@@ -368,7 +368,7 @@ export interface RegisterPluginEnginesIpcOpts {
   isDeviceLinkInvoke?(): boolean;
   remoteUse?: PluginEngineRemoteUseAccess;
   settings?: PluginEngineSettingsAccess;
-  accountProviders?: PluginEngineAccountProvidersAccess;
+  accountProviders: PluginEngineAccountProvidersAccess;
   readTaskUsage?(key: string, sessionId: string, options: { fallbackToOriginal: boolean }): Promise<unknown>;
   notifyRemoteChanged?(): void;
   isCurrentOwner?(stamp: DataOwnerPushStamp): boolean;
@@ -393,7 +393,7 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
   const remote = () => opts.isDeviceLinkInvoke?.() === true;
   remoteUseAccess = opts.remoteUse ?? null;
   settingsAccess = opts.settings ?? null;
-  accountProvidersAccess = opts.accountProviders ?? null;
+  accountProvidersAccess = opts.accountProviders;
   opts.handle(PLUGIN_ENGINES_INVOKE.LIST, (event, input) => {
     if (remote()) {
       const omitIcons = input && typeof input === 'object' && !Array.isArray(input)
@@ -524,7 +524,7 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
   const offDetails = onReportedPluginEngineModelDetailsChanged(() => publishToWindows(listPluginEngineViews()));
   const offRemoteUse = remoteUseAccess?.onChange(publish);
   const offSettings = settingsAccess?.onChange(publish);
-  const offAccountProviders = accountProvidersAccess?.onChange(publish);
+  const offAccountProviders = opts.accountProviders.onChange(publish);
   let disposed = false;
   return () => {
     if (disposed) return;
@@ -535,7 +535,7 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
     offDetails();
     offRemoteUse?.();
     offSettings?.();
-    offAccountProviders?.();
+    offAccountProviders();
     remoteUseAccess = null;
     settingsAccess = null;
     accountProvidersAccess = null;

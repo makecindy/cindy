@@ -1886,6 +1886,30 @@ describe('plugin engine account pool', () => {
     }
   });
 
+  it('republishes the complete model pool when unchanged reports become fresh again', async () => {
+    vi.useFakeTimers();
+    const published: boolean[] = [];
+    const stop = onPluginEngineAccountsChanged((providerId, change) => {
+      if (providerId !== PROVIDER || change) return;
+      const sources = listPluginEnginePoolSources(providerId);
+      published.push([A, B].every(id => sources?.find(source => source.id === id)?.supportedModelIds !== undefined));
+    });
+    try {
+      h.status.set(A, { state: 'signed-in', models: [] });
+      h.status.set(B, { state: 'signed-in', models: ['gemini-4-neon'] });
+      const read = () => runPluginEngineAccountCommand(parseSubscriptionAccountCommand({ action: 'read', providerId: PROVIDER }, true));
+      await read();
+      await vi.advanceTimersByTimeAsync(61_000);
+      published.length = 0;
+      h.status.set(A, { state: 'signed-in', models: ['gemini-pro'] });
+      await read();
+      expect(published.at(-1)).toBe(true);
+    } finally {
+      stop();
+      vi.useRealTimers();
+    }
+  });
+
   it('probes cold/expired non-default plugin accounts on demand (including slow >2s reads and sole-account cooling) without waking paused siblings', async () => {
     vi.useFakeTimers();
     try {

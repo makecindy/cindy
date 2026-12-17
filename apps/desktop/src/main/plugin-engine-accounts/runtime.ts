@@ -649,6 +649,7 @@ async function readStatus(
       || (previous !== undefined && (previous.status?.state !== snapshot.status?.state || previous.failed !== snapshot.failed))
       || needsVerification(previous) !== needsVerification(snapshot)
       || !sameReportedModels(previous?.status, snapshot.status)
+      || (status?.state === 'signed-in' && Array.isArray(status.models) && !isStatusFresh(previous, snapshot.at))
     )
       changed(ref.engineKey);
     else if (previous && identityChanged) quotaModelsChanged();
