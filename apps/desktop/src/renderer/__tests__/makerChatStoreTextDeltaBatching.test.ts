@@ -7124,7 +7124,7 @@ describe('makerChatStore text delta batching', () => {
     const clearBoundaryMs = Date.parse('2026-12-01T00:00:00Z');
     const clientId = 'after-clear';
     const pending = () => makerChatStore.getSnapshot(SESSION_ID).pendingQueue;
-    const snapshot = (boundary: number) => remoteProjectsStore.setDeviceSessions('device-1', 'Mac', [
+    const snapshot = (boundary: number, deviceId = 'device-1') => remoteProjectsStore.setDeviceSessions(deviceId, 'Mac', [
       { id: SESSION_ID, status: 'active', title: 'Remote', clearedAt: new Date(boundary).toISOString() } as Session,
     ]);
     const push = (boundary: number) => onRemotePush?.({
@@ -7146,6 +7146,24 @@ describe('makerChatStore text delta batching', () => {
 
     beforeEach(() => resetDesktopRemoteOutboxForTest());
     afterEach(() => resetDesktopRemoteOutboxForTest());
+
+    it('ignores clears from a different device with the same session id', async () => {
+      snapshot(clearBoundaryMs + 1, 'device-2');
+      await restore();
+      push(clearBoundaryMs);
+      snapshot(clearBoundaryMs + 2, 'device-2');
+      onRemotePush?.({
+        deviceId: 'device-2', channel: 'local-db:sessions:patched',
+        payload: { sessionId: SESSION_ID, patch: { clearedAt: new Date(clearBoundaryMs + 3).toISOString() } },
+      });
+      await flushPromises();
+      expect(pending()).toMatchObject([{ clientId, remoteDelivery: { state: 'unconfirmed' } }]);
+      expect(restoreRemoteOptimisticDraft).not.toHaveBeenCalled();
+      expect(window.electronAPI!.remoteOutbox!.remove).not.toHaveBeenCalled();
+      push(clearBoundaryMs + 1);
+      expect(pending()).toHaveLength(0);
+      expect(restoreRemoteOptimisticDraft).toHaveBeenCalledOnce();
+    });
 
     it.each(['projection', 'snapshot', 'snapshot first'])('keeps the original receipt through %s', async source => {
       const sent: string[] = [];
