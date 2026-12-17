@@ -2330,6 +2330,7 @@
       "footnote": "Fase A: solo administración de conexiones SSH. Una actualización posterior permitirá ejecutar Agents en la computadora remota.",
       "viaAuth": "vía {{label}}",
       "managedAliasConflict": "Este alias SSH está definido tanto en la configuración que gestiona Cindy como en una configuración externa. Los detalles de conexión son de solo lectura y no puedes quitar este host aquí.",
+      "clientModeHint": "En modo cliente no puedes agregar, editar ni eliminar servidores.",
       "readOnlyFromSshConfig": "Los detalles de conexión provienen de la configuración SSH.",
       "importedAgentHint": "Se autentica mediante el agente local de claves SSH (ssh-agent). Poder conectar con ssh desde la terminal no garantiza que el agente esté listo.",
       "agentError": {
@@ -8073,6 +8074,8 @@
           "unlink": "Desvincular WeCom",
           "unlinkConfirmTitle": "¿Desvincular WeCom (organización)?",
           "unlinkConfirmDescription": "WeCom dejará de enviar mensajes a este dispositivo. No afecta a tus proyectos locales ni a otros canales.",
+          "pluginLabel": "Mis documentos y calendario · complemento de WeCom",
+          "pluginOpen": "Abrir",
           "status": {
             "checking": "Comprobando compatibilidad del servidor…",
             "unavailable": "No disponible en este servidor",
@@ -20429,7 +20432,9 @@
       "connectionAdded": "Se agregó la dirección de conexión de “{{label}}”"
     },
     "ghostPreview": {
-      "opened": "Se abrió una página de vista previa"
+      "opened": "Se abrió una página de vista previa",
+      "remoteExpiredTitle": "Esta vista previa ha caducado",
+      "remoteExpiredBody": "Vuelve al chat y haz clic de nuevo en el botón de la tarjeta del complemento."
     },
     "sideChat": {
       "returnMain": "Volver a la tarea principal",

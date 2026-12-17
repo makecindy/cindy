@@ -9,6 +9,7 @@ sources:
   - "apps/remote-daemon/src/service/windowsStandby.ts"
   - "apps/remote-daemon/src/service/macStandby.ts"
   - "apps/desktop/src/renderer/components/settings/RemoteDesktopPermissions.tsx"
+  - "apps/remote-daemon/src/service/windowsMediaRuntime.ts"
   - "apps/desktop/src/renderer/components/settings/RemoteControlSection.tsx"
   - "apps/desktop/src/renderer/components/settings/MyDevicesPanel.tsx"
   - "apps/desktop/src/renderer/components/settings/ComputerUseSection.tsx"
@@ -47,6 +48,10 @@ verifiedRevision: c6db610afaf60df2dcb0225e93d91f34073f0a77
 从另一台电脑查看时，出现 **正在重新连接** 提示后，窗口可能仍显示断线前的画面。此时点击和键盘输入暂停，等连接恢复后再操作。如果被控端结束连接、其他设备接管，或重连最终失败，窗口会清空画面并显示 **已断开** 和原因。要再次连接，先关闭显示 **已断开** 的窗口，再从设备列表选择那台电脑，打开 **远程桌面**。
 
 Windows 上，如果你停止了远程桌面待命服务，并禁用或删除了它的计划任务，Cindy 会为当前账号保留停止状态。要恢复服务，请在 **设置 → 远程连接** 中关闭 **允许远程桌面**，再重新开启。
+
+## Windows 更新后询问网络权限
+
+Windows 防火墙按程序的完整路径匹配规则。远程桌面待命服务现在从固定位置运行媒体程序 `cindy-remote-media.exe`，后续更新会沿用这个位置。首次使用或从旧版迁移时，Windows 仍可能询问一次。请按当前网络的安全要求选择。Cindy 不会自动修改防火墙规则。
 
 ## 连接 Windows 时提示隐私屏未开启
 

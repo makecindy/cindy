@@ -108,7 +108,7 @@ const MAX_NODE_TOTAL_BYTES = PLUGIN_MEMBER_UPLOAD_MAX_UNCOMPRESSED_BYTES;
 const MAX_BASIC_CINDY_BYTES = 8 * 1024 * 1024;
 const MAX_NODE_CINDY_BYTES = PLUGIN_MEMBER_UPLOAD_MAX_ARCHIVE_BYTES;
 
-const ZIP_FILE_OPTIONS = { createFolders: false } as const;
+const FORGE_ZIP_ENTRY_DATE = new Date(Date.UTC(2020, 0, 1));
 const FORGE_AI_ICON_PATH = 'assets/icon.png';
 
 function shouldSkip(name: string): boolean {
@@ -1223,6 +1223,7 @@ async function buildGhostPackage(
     }
 
     const zip = new JSZip();
+    const zipFileOptions = { createFolders: false, ...(options?.authoring ? { date: FORGE_ZIP_ENTRY_DATE } : {}) };
     let packedBytes = 0;
     let navIcon: ForgeNavIconReport | undefined;
     for (const f of files) {
@@ -1291,7 +1292,7 @@ async function buildGhostPackage(
           message: `总体积超上限(${maxTotalBytes} 字节)`,
         };
       }
-      zip.file(f.rel, content, { ...ZIP_FILE_OPTIONS, unixPermissions });
+      zip.file(f.rel, content, { ...zipFileOptions, unixPermissions });
     }
     if (iconPng !== undefined && !iconSourceEntry) {
       packedBytes += iconPng.byteLength;
@@ -1303,7 +1304,7 @@ async function buildGhostPackage(
         };
       }
       zip.file(FORGE_AI_ICON_PATH, iconPng, {
-        ...ZIP_FILE_OPTIONS,
+        ...zipFileOptions,
         unixPermissions: ARCHIVE_REGULAR_0644,
       });
     }

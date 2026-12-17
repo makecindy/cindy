@@ -180,7 +180,7 @@ vi.mock('../../device-link/deviceLinkApi.desktop.js', () => ({
 }));
 vi.mock('../viewerDisplay', () => ({
   viewerDisplaySupported: vi.fn(async () => false),
-  createViewerDisplay: vi.fn(),
+  viewerDisplayDeps: { createViewerDisplay: vi.fn() },
   waitForDisplayRestore: h.waitForGeometry,
 }));
 vi.mock('electron', () => ({

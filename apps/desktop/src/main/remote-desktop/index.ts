@@ -73,7 +73,7 @@ import { getInputHandoffService } from '../input-handoff/service';
 import { ClipboardCounter } from './clipboardCounter';
 import { onQuit } from '../lifecycle';
 import {
-  createViewerDisplay,
+  viewerDisplayDeps,
   viewerDisplaySupported,
   waitForDisplayRestore,
 } from './viewerDisplay';
@@ -1987,7 +1987,7 @@ export const remoteDesktop: RemoteDesktopController = new RemoteDesktopControlle
     else if (gnomeWayland()) await waitForGnomeDisplay(displayId, expected, beforeChange);
     else await waitForDisplayRestore(displayId, expected, beforeChange);
   },
-  createViewerDisplay,
+  ...viewerDisplayDeps,
   ...(process.platform === 'darwin' ? handoffWindowDeps() : {}),
   ...liveScreenDeps(),
   startInput: async (displayId, window) => {

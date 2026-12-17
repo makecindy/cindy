@@ -1082,6 +1082,31 @@ describe('setContext / routeCommand', () => {
     return { command: { type: 'open-terminal' as const, sessionId }, allowOpen };
   }
 
+  it.each([true, false])('routes a remote preview only while its task is current (task stays: %s)', async (taskStays) => {
+    const h = makeHarness({ detached: true });
+    h.controller.setContext(ctx);
+    const command = {
+      type: 'open-web-browser' as const, sessionId: 's1', url: 'http://127.0.0.1:5555/relay/',
+      pluginPreview: {
+        instanceId: 'preview', remoteCard: 'relay' as const, ownerStamp: { dataOwnerId: 'owner', ownerGeneration: 1 },
+      },
+    };
+    const pending = h.controller.routeCommand({ command, allowOpen: true, userInitiated: false });
+    if (!taskStays) h.controller.setContext({ ...ctx, sessionId: 's2' });
+    markReady(h.controller, h.windows[0]);
+    await expect(pending).resolves.toBe(taskStays ? 'routed' : 'stale-context');
+
+    if (!taskStays) h.controller.setContext(ctx);
+    const payloads = h.sends.filter((entry) => entry.channel === 'cmd-channel').map((entry) => entry.payload);
+    expect(payloads).toEqual(taskStays ? [command] : []);
+    if (taskStays) {
+      expect(h.sends.slice(-2)).toEqual([
+        { channel: 'ctx-channel', payload: ctx },
+        { channel: 'cmd-channel', payload: command },
+      ]);
+    }
+  });
+
   it('keeps live context out of a hidden prewarm and exposes it after opening', () => {
     const h = makeHarness();
     h.controller.prewarm();
