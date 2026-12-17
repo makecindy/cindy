@@ -62,6 +62,7 @@
     "invalidUploadUrl": "Server tidak mengembalikan URL unggah lampiran yang valid.",
     "noImageRead": "Tidak ada gambar yang terbaca untuk diunggah.",
     "emptyImage": "Gambar ini kosong dan tidak bisa dikirim sebagai lampiran.",
+    "imageOmitted": "Tidak semua gambar dikirim ke model. Tambahkan kembali gambar yang belum terkirim jika perlu.",
     "imageTooLargeSend": "Gambar melebihi {{size}} MB dan belum bisa dikirim.",
     "sessionExpiredImage": "Login sudah kedaluwarsa. Masuk lagi untuk mengunggah gambar.",
     "sessionExpiredFile": "Login sudah kedaluwarsa. Masuk lagi untuk mengunggah lampiran.",
