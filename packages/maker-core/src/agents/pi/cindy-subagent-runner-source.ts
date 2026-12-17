@@ -241,10 +241,20 @@ function safeAppendTranscript(state, record, flushImmediate) {
     flushTranscriptNow(state, true);
     return false;
   }
+  if (flushImmediate && state.transcriptRemainder && !flushTranscriptNow(state, false)) return false;
   state.transcriptBuffer.push(line);
   state.transcriptBufferedBytes += bytes;
   state.transcriptBytes += bytes;
-  if (flushImmediate === true || state.transcriptBufferedBytes >= TRANSCRIPT_FLUSH_BYTES) {
+  if (flushImmediate) {
+    if (flushTranscriptNow(state, false)) return true;
+    const pending = state.transcriptRemainder;
+    const controlWriteStarted = pending.length < bytes;
+    if (controlWriteStarted) return true;
+    state.transcriptRemainder = pending.length === bytes ? null : pending.subarray(0, pending.length - bytes);
+    state.transcriptBytes -= bytes;
+    return false;
+  }
+  if (!state.transcriptRemainder && state.transcriptBufferedBytes >= TRANSCRIPT_FLUSH_BYTES) {
     return flushTranscriptNow(state, false);
   }
   scheduleTranscriptFlush(state);
@@ -269,34 +279,43 @@ function closeTranscriptFd(state) {
   try { fs.closeSync(fd); } catch (_) {}
 }
 
+function writeTranscriptBatch(state, buffer) {
+  let offset = 0;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      if (state.transcriptFd === null || state.transcriptFd === undefined) {
+        state.transcriptFd = fs.openSync(state.transcriptPath, 'a', 0o600);
+      }
+      while (offset < buffer.length) {
+        const written = fs.writeSync(state.transcriptFd, buffer, offset, buffer.length - offset);
+        if (written <= 0) throw new Error('Transcript write made no progress');
+        offset += written;
+      }
+      return null;
+    } catch (_) {
+      closeTranscriptFd(state);
+    }
+  }
+  return buffer.subarray(offset);
+}
+
 function flushTranscriptNow(state, closeAfter) {
   if (state.transcriptFlushTimer) {
     clearTimeout(state.transcriptFlushTimer);
     state.transcriptFlushTimer = undefined;
   }
-  let ok = true;
+  if (state.transcriptRemainder) {
+    state.transcriptRemainder = writeTranscriptBatch(state, state.transcriptRemainder);
+    if (state.transcriptRemainder) return false;
+  }
   if (state.transcriptBuffer.length > 0) {
-    const chunk = state.transcriptBuffer.join('');
+    const batch = Buffer.from(state.transcriptBuffer.join(''), 'utf8');
     state.transcriptBuffer = [];
     state.transcriptBufferedBytes = 0;
-    try {
-      if (state.transcriptFd === null || state.transcriptFd === undefined) {
-        state.transcriptFd = fs.openSync(state.transcriptPath, 'a', 0o600);
-      }
-      const buffer = Buffer.from(chunk, 'utf8');
-      let offset = 0;
-      while (offset < buffer.length) {
-        const written = fs.writeSync(state.transcriptFd, buffer, offset, buffer.length - offset);
-        if (written <= 0) break;
-        offset += written;
-      }
-    } catch (_) {
-      ok = false;
-      closeTranscriptFd(state);
-    }
+    state.transcriptRemainder = writeTranscriptBatch(state, batch);
   }
   if (closeAfter) closeTranscriptFd(state);
-  return ok;
+  return !state.transcriptRemainder;
 }
 
 function main() {
@@ -408,6 +427,7 @@ function main() {
     transcriptTruncated: false,
     transcriptFd: null,
     transcriptBuffer: [],
+    transcriptRemainder: null,
     transcriptBufferedBytes: 0,
     transcriptFlushTimer: undefined,
     lastStatusDigest: '',
@@ -573,7 +593,7 @@ function main() {
       state.statusTimer = undefined;
     }
     if (state.terminal) return;
-    if (state.transcriptBuffer.length > 0) flushTranscriptNow(state, false);
+    if (state.transcriptRemainder || state.transcriptBuffer.length > 0) flushTranscriptNow(state, false);
     const payload = statusPayload();
     const digest = statusContentDigest(payload);
     if (digest === state.lastStatusDigest) {
@@ -720,8 +740,8 @@ function main() {
       }
       return outcome;
     };
-    const recorded = safeAppendTranscript(state, { type: 'cindy.subagent.control', at: Date.now(), control: control }, true);
-    if (recorded && requestId) {
+    const retained = safeAppendTranscript(state, { type: 'cindy.subagent.control', at: Date.now(), control: control }, true);
+    if (retained && requestId) {
       state.recordedControlRequests.add(requestId);
       while (state.recordedControlRequests.size > MAX_PROCESSED_CONTROL_IDS) {
         const oldest = state.recordedControlRequests.values().next().value;
@@ -803,7 +823,7 @@ function main() {
         const command = {
           id: control.action + '-' + randomUUID(),
           type: control.action === 'steer' ? 'steer' : 'follow_up',
-          message: recorded && bridgeKnowsMarker
+          message: retained && bridgeKnowsMarker
             ? controlRequestMarker.append(control.message, requestId)
             : control.message,
         };

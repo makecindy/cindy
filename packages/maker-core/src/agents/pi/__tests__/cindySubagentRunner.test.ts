@@ -191,7 +191,8 @@ async function makeFixture(options: {
   legacyBridge?: boolean;
   bridgeFileMissing?: boolean;
   instrumentFs?: boolean;
-  burstToolWaves?: { waves: number; perWave: number; intervalMs: number };
+  transcriptWriteFault?: 'partial' | 'zero' | 'open' | 'control' | 'partial-control';
+  burstToolWaves?: { waves: number; perWave: number; intervalMs: number; toolNamePrefix?: string };
   sigtermBufferedBurst?: number;
   maxTranscriptBytesOverride?: number;
   heartbeatMsOverride?: number;
@@ -286,8 +287,53 @@ injectedFs.readFileSync = function (file, ...rest) {
   const oAppend = r.appendFileSync.bind(r), oFsync = r.fsyncSync.bind(r), oRename = r.renameSync.bind(r), oClose = r.closeSync.bind(r);
   const fds = new Map();
   const log = (entry) => oAppend(mf, JSON.stringify(entry) + '\\n', 'utf8');
-  r.openSync = function (t, ...a) { const fd = oOpen(t, ...a); const p = String(t); fds.set(fd, p); if (p.endsWith('transcript.jsonl')) log({ op: 'transcript_open', target: p }); return fd; };
-  r.writeSync = function (fd, ...a) { const p = fds.get(fd); if (p && p.endsWith('transcript.jsonl')) log({ op: 'transcript_write', target: p }); return oWrite(fd, ...a); };
+  let failedControlWrites = 0;
+  let fault = ${JSON.stringify(options.transcriptWriteFault ?? '')};
+  r.openSync = function (t, ...a) {
+    const p = String(t);
+    if (p.endsWith('transcript.jsonl') && fault === 'open') {
+      fault = '';
+      log({ op: 'fault_open' });
+      throw Object.assign(new Error('open failed'), { code: 'EIO' });
+    }
+    const fd = oOpen(t, ...a);
+    fds.set(fd, p);
+    if (p.endsWith('transcript.jsonl')) log({ op: 'transcript_open', target: p });
+    return fd;
+  };
+  r.writeSync = function (fd, ...a) {
+    const p = fds.get(fd);
+    if (!p || !p.endsWith('transcript.jsonl')) return oWrite(fd, ...a);
+    log({ op: 'transcript_write', target: p });
+    if (fault === 'partial-control' && a[0].includes('cindy.subagent.control')) {
+      const [buffer, offset] = a;
+      fault = 'control';
+      log({ op: 'started_control' });
+      return oWrite(fd, buffer, offset, buffer.indexOf('cindy.subagent.control') + 1 - offset);
+    }
+    if (fault === 'control' && a[0].includes('cindy.subagent.control') && failedControlWrites++ < 2) {
+      log({ op: 'fault_control' });
+      throw Object.assign(new Error('transcript unavailable'), { code: 'EIO' });
+    }
+    if (fault === 'zero') {
+      fault = '';
+      log({ op: 'fault_zero' });
+      return 0;
+    }
+    if (fault === 'partial') {
+      const [buffer, offset, length] = a;
+      const split = buffer.subarray(offset, offset + length).findIndex(byte => byte >= 0xc0);
+      if (split >= 0) {
+        fault = 'eio';
+        return oWrite(fd, buffer, offset, split + 1);
+      }
+    } else if (fault === 'eio') {
+      fault = '';
+      log({ op: 'fault_partial' });
+      throw Object.assign(new Error('write failed'), { code: 'EIO' });
+    }
+    return oWrite(fd, ...a);
+  };
   r.writeFileSync = function (t, d, ...a) {
     const bytes = typeof d === 'string' ? Buffer.byteLength(d, 'utf8') : Buffer.isBuffer(d) ? d.byteLength : 0;
     if (typeof t === 'string' && t.endsWith('heartbeat.json')) log({ op: 'heartbeat_write', target: t, bytes });
@@ -489,7 +535,7 @@ process.stdin.on('data', (chunk) => {
       const emitWave = () => {
         for (let i = 0; i < burst.perWave; i += 1) {
           emitted += 1;
-          process.stdout.write(JSON.stringify({ type: 'tool_execution_start', toolName: 'burst-tool-' + emitted }) + '\\n');
+          process.stdout.write(JSON.stringify({ type: 'tool_execution_start', toolName: ${JSON.stringify(options.burstToolWaves.toolNamePrefix ?? 'burst-tool-')} + emitted }) + '\\n');
         }
       };
       if (burst.intervalMs <= 0) {
@@ -2232,8 +2278,7 @@ describe('Cindy durable PI Subagent runner', () => {
     await waitForClose(fixture.child, fixture.stderr);
   });
 
-  it('shows a steered instruction once when the child echoes it back', async () => {
-    const fixture = await makeFixture({ hang: true, echoSteer: true });
+  async function checkSteeredEcho(fixture: Awaited<ReturnType<typeof makeFixture>>) {
     const running = await waitFor(async () => {
       const [run] = await listPiSubagentRuns(fixture.root);
       return run?.state === 'running' ? run : null;
@@ -2250,12 +2295,18 @@ describe('Cindy durable PI Subagent runner', () => {
       expect(shown.filter((content) => content === 'check the billing totals')).toHaveLength(1);
       expect(transcript).not.toContain('CINDY_CONTROL_REQUEST_ID');
       const commands = await readCommandsIfPresent(fixture.commandsFile);
-      expect(commands?.find((command) => command.type === 'steer')?.message)
-        .toMatch(/^check the billing totals\n<<CINDY_CONTROL_REQUEST_ID:[0-9a-f-]{36}:[0-9a-f]{16}>>$/);
+      return { transcript, commands };
     } finally {
       await controlPiSubagentRuns(fixture.root, fixture.runId, 'stop');
       await waitForClose(fixture.child, fixture.stderr);
     }
+  }
+
+  it('shows a steered instruction once when the child echoes it back', async () => {
+    const fixture = await makeFixture({ hang: true, echoSteer: true });
+    const { commands } = await checkSteeredEcho(fixture);
+    expect(commands?.find((command) => command.type === 'steer')?.message)
+      .toMatch(/^check the billing totals\n<<CINDY_CONTROL_REQUEST_ID:[0-9a-f-]{36}:[0-9a-f]{16}>>$/);
   });
 
   it('keeps two steered instructions with the same words apart', async () => {
@@ -2414,6 +2465,57 @@ describe('Cindy durable PI Subagent runner', () => {
       expect(burstToolNames[0]).toBe('burst-tool-1');
       expect(burstToolNames[59]).toBe('burst-tool-60');
       expect(transcriptLines.some((entry) => entry.event?.type === 'agent_settled')).toBe(true);
+    });
+
+    it.each(['partial', 'zero', 'open'] as const)('keeps complete transcript lines after a transient %s write fault', async (fault) => {
+      const fixture = await makeFixture({
+        instrumentFs: true,
+        transcriptWriteFault: fault,
+        burstToolWaves: { waves: 2, perWave: 2, intervalMs: 320, toolNamePrefix: '工具-' },
+        outputText: '最终结果',
+      });
+      const completed = await waitFor(async () => {
+        const [run] = await listPiSubagentRuns(fixture.root);
+        return run?.state === 'completed' ? run : null;
+      }, undefined, 'the run to complete after the transient transcript write failure');
+      await waitForClose(fixture.child, fixture.stderr);
+
+      expect(completed.tasks[0]?.toolUses).toBe(4);
+      expect(completed.tasks[0]?.output).toBe('最终结果');
+      const metrics = await readFsMetrics(fixture.fsMetricsFile);
+      expect(metrics.filter((entry) => entry.op === 'fault_' + fault)).toHaveLength(1);
+
+      const raw = await readFile(path.join(fixture.runDir, 'transcript.jsonl'), 'utf8');
+      expect(raw.endsWith('\n')).toBe(true);
+      const lines = raw.slice(0, -1).split('\n');
+      expect(raw).not.toContain('\uFFFD');
+      const parsed = lines.map((line) => JSON.parse(line) as {
+        type?: string;
+        event?: { type?: string; toolName?: string; command?: string };
+      });
+      expect(parsed.filter(({ event }) => event?.type === 'response' && event.command === 'prompt')).toHaveLength(1);
+      const toolNames = parsed
+        .filter((entry) => entry.type === 'cindy.subagent.child_event' && entry.event?.type === 'tool_execution_start')
+        .map((entry) => entry.event?.toolName);
+      expect(toolNames).toEqual(['工具-1', '工具-2', '工具-3', '工具-4']);
+      expect(parsed.filter((entry) => entry.event?.type === 'agent_settled')).toHaveLength(1);
+    });
+
+    it.each(['control', 'partial-control'] as const)('shows a steer once after repeated %s write failures', async (fault) => {
+      const fixture = await makeFixture({ hang: true, echoSteer: true, instrumentFs: true, transcriptWriteFault: fault });
+      const { transcript, commands } = await checkSteeredEcho(fixture);
+      const message = commands?.find((command) => command.type === 'steer')?.message;
+      const metrics = await readFsMetrics(fixture.fsMetricsFile);
+      if (fault === 'control') {
+        expect(message).toBe('check the billing totals');
+        expect(transcript).not.toContain('cindy.subagent.control');
+      } else {
+        expect(metrics.filter((entry) => entry.op === 'started_control')).toHaveLength(1);
+        expect(message).toContain('<<CINDY_CONTROL_REQUEST_ID:');
+        expect(transcript.trim().split('\n').map(line => JSON.parse(line).type)
+          .filter(type => type === 'cindy.subagent.control')).toHaveLength(1);
+      }
+      expect(metrics.filter((entry) => entry.op === 'fault_control')).toHaveLength(2);
     });
 
     it('decouples idle heartbeats from status.json while advancing projected updatedAt', async () => {
