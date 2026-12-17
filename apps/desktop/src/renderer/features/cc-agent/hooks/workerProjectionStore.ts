@@ -23,10 +23,12 @@ export interface WorkerBotIdentity {
 
 export interface WorkerInfo {
   workerId: string;
+  createdAt?: string;
   teamId?: string;
   leadSessionId?: string;
   sessionId: string;
   workingDir?: string;
+  worktreeBranch?: string;
   role: string;
   bot?: WorkerBotIdentity;
   agent: 'claude-code' | 'codex' | 'pi' | 'acp';
@@ -226,10 +228,12 @@ function mapWorkerRecord(raw: Record<string, unknown>): WorkerInfo {
     ? session.permissionMode : undefined;
   return {
     workerId: raw.id as string,
+    ...(typeof raw.createdAt === 'string' ? { createdAt: raw.createdAt } : {}),
     ...(typeof raw.teamId === 'string' && raw.teamId ? { teamId: raw.teamId } : {}),
     ...(typeof raw.leadSessionId === 'string' && raw.leadSessionId ? { leadSessionId: raw.leadSessionId } : {}),
     sessionId: raw.sessionId as string,
     ...(typeof session?.workingDir === 'string' && session.workingDir ? { workingDir: session.workingDir } : {}),
+    ...(typeof raw.worktreeBranch === 'string' && raw.worktreeBranch ? { worktreeBranch: raw.worktreeBranch } : {}),
     role: (raw.role as string) ?? 'developer',
     ...(bot ? { bot } : {}),
     agent:

@@ -492,6 +492,49 @@ describe('queueItemVisibleText', () => {
     expect(queueItemVisibleText({ text: '{"text":"x"}', persistedContent: '{"text":"x"}', origin })).toBe('{"text":"x"}');
   });
 
+  it('unwraps queued plugin ghostAgent envelopes without leaking metadata JSON', () => {
+    const sourcePlugin = { pluginId: 'example-plugin', name: 'Example Plugin' };
+    const ghostEnvelope = JSON.stringify({
+      text: 'Approve plan and proceed',
+      ghostAgent: {
+        schemaVersion: 1,
+        ghostId: 'example-plugin',
+        ghostVersion: '1.0.0',
+        mode: 'continue',
+        trigger: 'user-action',
+        promptTemplate: '{{user_message}}',
+        userMessage: 'Approve plan and proceed',
+        eventJson: '{"action":"approve"}',
+      },
+    });
+    expect(queueItemVisibleText({
+      text: 'Approve plan and proceed',
+      persistedContent: ghostEnvelope,
+      sourcePlugin,
+    })).toBe('Approve plan and proceed');
+    expect(queueItemVisibleText({
+      text: 'edited text',
+      persistedContent: JSON.stringify({ text: 'edited text', images: [], files: [], slashCommandRanges: [] }),
+      files: [],
+      sourcePlugin,
+    })).toBe('edited text');
+    expect(queueItemVisibleText({
+      text: '{"text":"literal JSON"}',
+      persistedContent: '{"text":"literal JSON"}',
+      sourcePlugin,
+    })).toBe('{"text":"literal JSON"}');
+    expect(queueItemVisibleText({
+      text: ghostEnvelope,
+      persistedContent: ghostEnvelope,
+      origin: { kind: 'session', senderSessionId: 'caller' },
+    })).toBe(ghostEnvelope);
+    expect(queueItemVisibleText({
+      text: '{"text":',
+      persistedContent: '{"text":',
+      sourcePlugin,
+    })).toBe('{"text":');
+  });
+
   it('keeps the agent text for composer and Orca items', () => {
     expect(queueItemVisibleText({ text: 'hello', persistedContent: 'other' })).toBe('hello');
     expect(queueItemVisibleText({ text: 'wire', persistedContent: '{}', origin: { kind: 'orca', senderLabel: 'Lead' } })).toBe('wire');

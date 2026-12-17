@@ -51,7 +51,9 @@ vi.mock('@/features/cc-agent/CCAgentSessionView', () => ({
 }));
 vi.mock('@/lib/sidebarWindow', () => ({ isSidebarWindow: () => h.detached }));
 vi.mock('../BotGroupTimelineItem', () => ({
-  BotGroupTimelineItem: ({ message }: { message: { content: string } }) => <p>{message.content}</p>,
+  BotGroupTimelineItem: ({ message, ownBubble }: { message: { content: string }; ownBubble?: boolean }) => (
+    <p data-own-bubble={String(ownBubble)}>{message.content}</p>
+  ),
 }));
 
 import { RightSidebarHostProvider } from '@/features/right-sidebar/lib/rightSidebarHostContext';
@@ -389,5 +391,40 @@ describe('private topic panel resize', () => {
     expect(panel.style.width).toBe('464px');
     fireEvent.keyDown(handle, { key: 'ArrowRight' });
     expect(panel.style.width).toBe('448px');
+  });
+
+  it('passes ownBubble only for personal user topic roots and excludes plugin-origin roots', () => {
+    h.snapshots.set('chat', {
+      messages: [
+        { clientId: 'personal', role: 'user', content: 'Personal question' },
+        { clientId: 'plugin-root', role: 'user', content: 'From plugin', sourcePlugin: { pluginId: 'ext-im' } },
+        { clientId: 'assistant-root', role: 'assistant', content: 'Bot reply' },
+      ],
+    });
+    const renderRoot = (rootClientId: string) => render(
+      <BotDmThreadPanel
+        embedded
+        visible
+        bot={{ id: 'bot', name: 'Cindy' }}
+        rootSessionId="chat"
+        rootClientId={rootClientId}
+        state={{ kind: 'ready', sessionId: 'thread-1' }}
+        mentions={[]}
+        lastAssistantAt={null}
+        onRetry={() => undefined}
+        onClose={() => undefined}
+      />,
+    );
+
+    const personal = renderRoot('personal');
+    expect(personal.container.querySelector('[data-own-bubble]')?.getAttribute('data-own-bubble')).toBe('true');
+    personal.unmount();
+
+    const pluginOrigin = renderRoot('plugin-root');
+    expect(pluginOrigin.container.querySelector('[data-own-bubble]')?.getAttribute('data-own-bubble')).toBe('false');
+    pluginOrigin.unmount();
+
+    const assistantRoot = renderRoot('assistant-root');
+    expect(assistantRoot.container.querySelector('[data-own-bubble]')?.getAttribute('data-own-bubble')).toBe('false');
   });
 });

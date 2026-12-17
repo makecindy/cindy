@@ -1,6 +1,15 @@
 import { HomeReadingRow } from './HomeReadingRow';
 import { HiddenChatGroupsSheet } from './HiddenChatGroups';
-import { TEAMMATE_AVATAR, mergeTeammateTaskStatus, resolveTeammateStatus } from '@cindy/maker-shared/teammate-status';
+import {
+  TEAMMATE_AVATAR,
+  hasUnacknowledgedPartnerTaskDone,
+  mergeTeammateTaskStatus,
+  resolveTeammateStatus,
+} from '@cindy/maker-shared/teammate-status';
+import {
+  acknowledgeMobilePartnerTaskDone,
+  useMobilePartnerTaskDoneAckMap,
+} from './partnerTaskDoneAckStore';
 import { comparePartnerActiveTasks } from '@cindy/maker-shared/partner-workspace-tasks';
 import { TeammateStatusDot } from './TeammateStatusDot';
 import { useTeammateStatus, useRosterActivities, teammateAttention } from './useTeammateStatus';
@@ -16,7 +25,7 @@ import { useChatClient } from '@/chat/useChatServer';
 import { Text } from '@/components/AppText';
 import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
 import { RemoteCompanionAvatar } from '@/components/RemoteCompanionAvatar';
-import { CLOUD_ROW_REVISION, cloudActorForRow, cloudCompanionRows } from '@/chat/cloudCompanion';
+import { cloudActorForRow, cloudCompanionRows } from '@/chat/cloudCompanion';
 import { useCloudCompanionHome } from '@/chat/useCloudCompanion';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
 import { isRemoteResourceUnread, remoteResourceCacheRevision, subscribeRemoteResourceCache } from '@/device-link/remoteResourceCache';
@@ -50,7 +59,14 @@ import { SwipeableSectionHeader } from './SwipeableSectionHeader';
 import type { SwipeRowRegistry } from './swipeRowRegistry';
 import { useTeammateCreateController } from './TeammateCreateController';
 import { useTeammateEntries, useTeammateRowRenderer, type TeammateListEntry } from './TeammateList';
-import { cloudCompanionRoute, hostSupportsTeammatePin, hostTeammatePinState, type TeammatePinState } from './teammateNavigation';
+import {
+  cloudCompanionRoute,
+  hasTeammateConversation,
+  hostSupportsTeammatePin,
+  hostTeammatePinState,
+  shouldOpenCloudCompanionRoute,
+  type TeammatePinState,
+} from './teammateNavigation';
 import { botPinFallbackKey, useTeammateLocalPins } from './teammatePinStore';
 import { dedupeMigratedTeammateRows } from './companionHomeResolution';
 import { taskTeammateKey } from './teammateTaskSource';
@@ -324,19 +340,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
     }
   }, [i18n.language, invoke, localPins, openLink, pinStateOf, prepareDisclosure, reconcileOptimisticPins, roster, swipeRegistry, t]);
 
-  const openTeammate = (row: HostedRemoteCollectionItem) => {
-    if (swipeRegistry?.closeOpenRow()) return;
-    const actor = cloud.supported && (row.item.revision === CLOUD_ROW_REVISION || !roster.isOnline(row.host))
-      ? cloudActorForRow(cloud.actors, row) : null;
-    if (actor) { Keyboard.dismiss(); push(cloudCompanionRoute(row, actor.id, i18n.language)); }
-    else void navigation.openTeammate(row);
-  };
-  const openGroup = (row: HostedRemoteCollectionItem) => {
-    if (swipeRegistry?.closeOpenRow()) return;
-    Keyboard.dismiss();
-    push(botGroupRoute(row.host, row.item.ref.id));
-  };
-  const activities = useRosterActivities(items);
+  const { user } = useAuth();
   const effectiveCloudIds = useMemo(
     () => cloudTeammateIds ?? new Set(cloud.actors.filter(actor => actor.kind === 'bot').map(actor => actor.externalId)),
     [cloud.actors, cloudTeammateIds],
@@ -350,6 +354,37 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
       taskTeammateKey(row.item.ref.id, row.host.deviceId, effectiveCloudIds, effectiveCindyIds),
     [effectiveCloudIds, effectiveCindyIds],
   );
+  const openTeammate = (row: HostedRemoteCollectionItem) => {
+    if (swipeRegistry?.closeOpenRow()) return;
+    const ackKey = teammateKeyForRow(row);
+    const summary = activeTasksByTeammate?.get(ackKey);
+    const onOpened = summary && summary.unreadDoneCount > 0
+      ? () => { acknowledgeMobilePartnerTaskDone(user?.id ?? '', ackKey, summary.unreadDoneKeys); }
+      : undefined;
+    const actor = cloud.supported ? cloudActorForRow(cloud.actors, row) : null;
+    const online = roster.isOnline(row.host);
+    const pending = roster.isHostPending?.(row.host);
+    if (actor && shouldOpenCloudCompanionRoute(row, {
+      cloudSupported: cloud.supported,
+      hasCloudActor: true,
+      online,
+      pending,
+    })) {
+      Keyboard.dismiss();
+      const route = cloudCompanionRoute(row, actor.id, i18n.language);
+      if (onOpened) push(route, onOpened);
+      else push(route);
+    } else if (!online && hasTeammateConversation(row)) {
+      void navigation.openTeammate(row, { watchForOffline: true, onOpened });
+    } else if (onOpened) void navigation.openTeammate(row, { onOpened });
+    else void navigation.openTeammate(row);
+  };
+  const openGroup = (row: HostedRemoteCollectionItem) => {
+    if (swipeRegistry?.closeOpenRow()) return;
+    Keyboard.dismiss();
+    push(botGroupRoute(row.host, row.item.ref.id));
+  };
+  const activities = useRosterActivities(items);
   const [local, setLocal] = useState<{ owner: string; collapsed: boolean } | null>(null);
   const [nestedExpandState, setNestedExpandState] = useState<{ owner: string; map: Record<string, boolean> }>({
     owner: '',
@@ -458,7 +493,6 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
   const createTargets = useStableValue(roster.createTargets, sameHosts);
   const groupCreateTargets = useStableValue(roster.groupTargets, sameHosts);
   const canCreate = createTargets.length > 0 || groupCreateTargets.length > 0;
-  const { user } = useAuth();
   const chatClient = useChatClient();
   const canInvite = !!user;
   const canRecoverGroups = canInvite && chatClient.enabled;
@@ -738,6 +772,7 @@ function SectionContent({ shared, active, refreshKey, visible, query, viewMode, 
                 ? activeTasksByGroup?.get(entry.row.item.ref.id)
                 : activeTasksByTeammate?.get(teammateKeyForRow(entry.row))
             }
+            ackKey={entry.kind === 'bot' ? teammateKeyForRow(entry.row) : undefined}
             onPress={() => entry.kind === 'group' ? openGroup(entry.row) : openTeammate(entry.row)}
             onBeforeMenuOpen={swipeRegistry ? () => { swipeRegistry.closeOpenRow(); } : undefined}
             onTogglePin={canTogglePin(entry) ? () => { void togglePin(entry); } : undefined} />)}
@@ -794,6 +829,8 @@ function useAttentionSummary(
   teammateKeyForRow?: (row: HostedRemoteCollectionItem) => string,
 ) {
   const { user } = useAuth();
+  const userId = user?.id ?? '';
+  const taskDoneAckByKey = useMobilePartnerTaskDoneAckMap(userId);
   const { t, i18n } = useTranslation();
   const readUnreadKey = useCallback(() => {
     let unread = false;
@@ -801,11 +838,13 @@ function useAttentionSummary(
     let hasNonGroupUnread = false;
     for (const entry of entries ?? []) {
       const { row } = entry;
-      const mainUnread = isRemoteResourceUnread(user?.id ?? '', row.host.deviceId, row.item.ref.id,
+      const mainUnread = isRemoteResourceUnread(userId, row.host.deviceId, row.item.ref.id,
         row.item.display.lastReplyAt, entry.kind === 'group' ? row.lastReplySequence : undefined);
       if (entry.kind === 'bot') {
-        const summary = activeTasksByTeammate && teammateKeyForRow ? activeTasksByTeammate.get(teammateKeyForRow(row)) : undefined;
-        if (mainUnread || (summary && summary.unreadDoneCount > 0)) {
+        const tmKey = teammateKeyForRow ? teammateKeyForRow(row) : undefined;
+        const summary = activeTasksByTeammate && tmKey ? activeTasksByTeammate.get(tmKey) : undefined;
+        const taskDoneAck = tmKey ? { partnerKey: tmKey, acknowledgements: taskDoneAckByKey } : undefined;
+        if (mainUnread || hasUnacknowledgedPartnerTaskDone(summary, taskDoneAck)) {
           unread = true;
           hasNonGroupUnread = true;
         }
@@ -822,7 +861,7 @@ function useAttentionSummary(
       }
     }
     return `${Number(unread)}:${Number(mentioned)}:${Number(hasNonGroupUnread)}`;
-  }, [activeTasksByTeammate, entries, teammateKeyForRow, user?.id]);
+  }, [activeTasksByTeammate, entries, taskDoneAckByKey, teammateKeyForRow, userId]);
   const unreadKey = useSyncExternalStore(subscribeRemoteResourceCache, readUnreadKey);
   const unread = unreadKey[0] === '1';
   const mentioned = unreadKey[2] === '1';
@@ -851,12 +890,13 @@ function useAttentionSummary(
 interface StripCellProps {
   entry: TeammateListEntry; pinned: boolean; selected?: boolean; online: boolean; connected: boolean | null; quiet: boolean;
   taskSummary?: MobileTeammateTasksSummary;
+  ackKey?: string;
   onPress(): void;
   onBeforeMenuOpen?(): void;
   onTogglePin?(): void;
 }
 
-function StripCell({ entry, pinned, selected, online, connected, quiet, taskSummary, onPress, onBeforeMenuOpen, onTogglePin }: StripCellProps) {
+function StripCell({ entry, pinned, selected, online, connected, quiet, taskSummary, ackKey, onPress, onBeforeMenuOpen, onTogglePin }: StripCellProps) {
   const { i18n } = useTranslation();
   const currentPress = useRef(onPress);
   const currentBeforeMenuOpen = useRef(onBeforeMenuOpen);
@@ -895,6 +935,7 @@ function StripCell({ entry, pinned, selected, online, connected, quiet, taskSumm
           failed={display.status?.tone === 'warning' || display.status?.tone === 'critical'}
           connected={connected} quiet={quiet} working={online && !!display.generation}
           taskSummary={taskSummary}
+          ackKey={ackKey}
           onPress={press} onLongPress={onLongPress} onTogglePin={onTogglePin ? togglePin : undefined} />;
       }}
     </CompanionPinContextMenu>
@@ -903,12 +944,13 @@ function StripCell({ entry, pinned, selected, online, connected, quiet, taskSumm
 
 const StripAvatar = memo(RemoteCompanionAvatar);
 const BotStripCell = memo(function BotStripCell({ deviceId, botId, selected, title, pinned, lastReplyAt,
-  avatarKind, avatarValue, avatarFallback, avatarColor, connected, quiet, working, onPress, onLongPress, onTogglePin, sessionId, activityPhase, failed, taskSummary }: {
+  avatarKind, avatarValue, avatarFallback, avatarColor, connected, quiet, working, onPress, onLongPress, onTogglePin, sessionId, activityPhase, failed, taskSummary, ackKey }: {
   deviceId: string; botId: string; selected?: boolean; title: string; pinned: boolean; lastReplyAt?: number;
   sessionId?: string | null; activityPhase?: string; failed: boolean;
   avatarKind?: string; avatarValue?: string; avatarFallback?: string; avatarColor?: string;
   connected: boolean | null; quiet: boolean; working: boolean;
   taskSummary?: MobileTeammateTasksSummary;
+  ackKey?: string;
   onPress(): void; onLongPress?(): void; onTogglePin?(): void;
 }) {
   const { t } = useTranslation();
@@ -917,12 +959,15 @@ const BotStripCell = memo(function BotStripCell({ deviceId, botId, selected, tit
   const activeFill = selected ? resolveSidebarActiveFill(colors, mode, wallpaper) : undefined;
   const styles = useThemedStyles(makeStyles);
   const { user } = useAuth();
-  const readUnread = useCallback(() => isRemoteResourceUnread(user?.id ?? '', deviceId, botId, lastReplyAt),
-    [user?.id, deviceId, botId, lastReplyAt]);
+  const userId = user?.id ?? '';
+  const taskDoneAckByKey = useMobilePartnerTaskDoneAckMap(userId);
+  const readUnread = useCallback(() => isRemoteResourceUnread(userId, deviceId, botId, lastReplyAt),
+    [userId, deviceId, botId, lastReplyAt]);
   const unread = useSyncExternalStore(subscribeRemoteResourceCache, readUnread);
   const baseStatus = useTeammateStatus({ sessionId, deviceId, activities: activityPhase ? [{ phase: activityPhase }] : [],
     online: connected, quietOffline: quiet, working, failed, unread });
-  const status = mergeTeammateTaskStatus(baseStatus, taskSummary);
+  const taskDoneAck = ackKey ? { partnerKey: ackKey, acknowledgements: taskDoneAckByKey } : undefined;
+  const status = mergeTeammateTaskStatus(baseStatus, taskSummary, 'bot', { taskDoneAck });
   const avatar = useMemo(() => avatarKind === undefined ? undefined : {
     kind: avatarKind, value: avatarValue ?? '', fallbackText: avatarFallback ?? '', color: avatarColor,
   }, [avatarKind, avatarValue, avatarFallback, avatarColor]);

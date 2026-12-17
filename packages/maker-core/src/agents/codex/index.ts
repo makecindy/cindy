@@ -752,7 +752,7 @@ const CODEX_DYNAMIC_TOOL_UNSUPPORTED_PROVIDER_IDS = new Set(['xai']);
 const IM_WORKTREE_TOOL: DynamicToolSpec = {
   type: 'function',
   name: 'cindy_request_worktree',
-  description: 'Call only when the user request requires changing project files or running a build. End the read-only turn immediately after calling. The host will prepare an isolated worktree and continue the request.',
+  description: 'Call only when the user request requires editing project files, building, or running local tests in the bound repository (never to bypass external plugin or web tool restrictions). End this read-only turn immediately without writing a reply. The host will prepare an isolated worktree and continue the request.',
   inputSchema: { type: 'object', properties: {}, additionalProperties: false },
 };
 
@@ -4604,6 +4604,14 @@ assertRouteCurrent();
     let lastModelContextWindow: number | null = null;
     const usageHandleId = randomUUID();
     let usageExecutionGeneration = 0;
+    let contextRoute = randomUUID();
+    let invalidatedContextTurn: string | null = null;
+    let contextSample: { turnId: string; usedTokens: number; sampledAt: number; contextWindow?: number } | undefined;
+    const invalidateContextRoute = () => {
+      invalidatedContextTurn = currentTurnId;
+      contextRoute = randomUUID();
+      contextSample = undefined;
+    };
     let codexUsageReceiptSeq = 0;
     const settledTurnSegmentIds = new Set<string>();
     const acceptedUsageTotalByThread = new Map<
@@ -4616,6 +4624,7 @@ assertRouteCurrent();
     >();
     const resetAcceptedUsageCursors = (reason: string): void => {
       usageExecutionGeneration += 1;
+      invalidateContextRoute();
       acceptedUsageTotalByThread.clear();
       descendantUsageStateByThread.clear();
       log.info('resetting Codex usage cursors for a new app-server execution generation', {
@@ -6065,6 +6074,20 @@ assertRouteCurrent();
           vendorOptions: vo,
           ...(contextOpts?.refreshDisabledPolicy ? { refreshDisabledPolicy: true } : {}),
         });
+        if (mcpCallerKind === 'descendant' && !opts.remoteHostId && opts.sessionInstanceId) {
+          this.deps.registerCodexDescendantMcpProbe?.({
+            threadId,
+            sessionInstanceId: opts.sessionInstanceId,
+            workingDir: opts.workingDir,
+            probe: async () => {
+              const report = await readCodexThreadMcpServerTools(
+                (method, params, requestOpts) => host.request(method, params, requestOpts),
+                threadId, 'cindy', 1_000,
+              );
+              return report.state === 'connected' && report.tools.some(tool => tool.name === 'ghost_call');
+            },
+          });
+        }
         log.debug('codex MCP thread context registered', {
           threadId: prefixId(threadId),
           sessionId: prefixId(sid),
@@ -12497,6 +12520,17 @@ assertRouteCurrent();
             modelConfirmed,
             priceVariant,
           }));
+          if (isTurnInFlight && currentTurnId === params.turnId && currentTurnId !== invalidatedContextTurn && !manualCompact) {
+            contextSample = Number.isSafeInteger(last.inputTokens) && last.inputTokens > 0
+              ? {
+                  turnId: params.turnId,
+                  usedTokens: last.inputTokens,
+                  sampledAt: Date.now(),
+                  ...(typeof reportedWindow === 'number' && Number.isSafeInteger(reportedWindow) && reportedWindow > 0
+                    ? { contextWindow: reportedWindow } : {}),
+                }
+              : undefined;
+          }
           const hadRequestThisTurn = usageTracker.getCacheStats().turn.apiCalls > 0;
           const previousContextTokens = usageTracker.snapshot().contextTokens;
           for (const seg of acceptedSegments) {
@@ -14407,6 +14441,14 @@ assertRouteCurrent();
         };
       },
 
+      readCurrentContext() {
+        const routeGeneration = contextRoute;
+        if (!contextSample || !isTurnInFlight || manualCompact || contextSample.turnId !== currentTurnId) {
+          return { routeGeneration };
+        }
+        const { usedTokens, sampledAt, contextWindow } = contextSample;
+        return { routeGeneration, sample: { usedTokens, sampledAt, contextWindow } };
+      },
       getUsageSnapshot(): UsageSnapshot {
         return liveUsageSnapshot();
       },
@@ -14429,6 +14471,7 @@ assertRouteCurrent();
         if (setOpts?.contextWindowBudget !== undefined) {
           mutableContextWindowBudget = setOpts.contextWindowBudget;
         }
+        invalidateContextRoute();
         const requiresRebuild = await modelSwitchRequiresRebuild(newModel, setOpts);
         if (manualCompact) throw new Error('Cannot switch models while Codex is compacting');
         if (requiresRebuild) {

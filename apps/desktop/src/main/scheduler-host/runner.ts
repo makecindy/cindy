@@ -28,6 +28,7 @@ import { withScheduleLock } from './scheduleLock';
 import { BOT_GROUP_NO_REPLY_SENTINEL } from '../../shared/botGroupChat.js';
 import { deliverScheduleRunNotification } from './forcedFailureRun';
 import {
+  beforeQueuedSwitchPermissions,
   routinePermissionSnapshot,
   settledRoutinePermissionMismatch,
   type SettledRoutinePermissionMismatch,
@@ -54,6 +55,7 @@ import {
 } from '../maker-ipc/autoReviewUserIntent.js';
 import type {
   Maker,
+  CreateSessionOptions,
   AgentEvent,
   AgentKind,
   Effort,
@@ -105,7 +107,7 @@ import { PluginEngineUnsupportedError } from '../maker-host/engineKind.js';
 import { dbToMakerEngineKind, isPluginEngineKind } from '../../shared/agentKindConversion.js';
 import { ensureDialogueWorkspaceDir } from '../localDb/dialogueWorkspace';
 import { AcceptedCallbackDispatchCancelled } from '../maker-ipc/acceptedCallbackRunner.js';
-import { schedulerFailureDetail } from '../maker-ipc/schedulerQueueBridge.js';
+import { schedulerFailureDetail, type QueuedRoutinePermissions } from '../maker-ipc/schedulerQueueBridge.js';
 import { taskMoveBlockFromRejection, type TaskMoveBlock } from '../maker-ipc/schedulerQueuedPreparation.js';
 import { SnapshotDispatchIntentDeadlineError } from '../utils/operationBudget.js';
 
@@ -283,14 +285,11 @@ export interface SchedulerQueueDeps {
     explicitModelRoute?: boolean;
     inheritTargetPlanMode?: boolean;
     origin: { kind: 'scheduler'; scheduleId: string; scheduleName: string; runId: string; replyRequest?: ChannelReplyRequest };
+    onQueuedPermissions?: (permissions: QueuedRoutinePermissions) => void;
     onPreparing?: (reason?: 'model-switched') => Promise<void>;
     onPreparationFailed?: (error: unknown) => void;
     onPersistedFailure?: (message: string, recovering: boolean) => void;
-    onAccepted: (queuedPermissions?: {
-      permissionMode?: string;
-      planMode?: boolean;
-      recovered?: boolean;
-    }) => void | Promise<void>;
+    onAccepted: (queuedPermissions?: QueuedRoutinePermissions & { recovered?: boolean }) => void | Promise<void>;
     onAcceptedRollback?: (reason?: 'cancelled-before-dispatch') => void | Promise<void>;
     onDiscarded?: () => void;
   }): Promise<{ clientId: string; queuedBehindBusy?: boolean } | { duplicate: true } | { retry: true }>;
@@ -386,13 +385,14 @@ export interface MakerScheduleRunnerDeps {
     modelId?: string,
   ) => Promise<{ model: string; providerId: string | null; catalogKnown?: boolean } | null>;
   admitPluginEngine?: (route: {
+    permissionMode?: PermissionMode;
     providerId: string | null;
     model: string;
     effort?: string | null;
     agentDeviceId?: string | null;
   }) =>
-    | { model: string; effort: string }
-    | Promise<{ model: string; effort: string }>;
+    | { model: string; effort: string; permissionMode?: string }
+    | Promise<{ model: string; effort: string; permissionMode?: string }>;
 }
 
 class QueuedRouteDisabledError extends Error {}
@@ -754,23 +754,26 @@ export class MakerScheduleRunner implements ScheduleRunner {
   }
 
   private async admitBoundPluginEngine(route: {
+    permissionMode?: PermissionMode;
     providerId: string | null;
     model?: string;
     effort?: string | null;
     agentDeviceId?: string | null;
-  }): Promise<void> {
+  }): Promise<string | undefined> {
     if (!this.deps.admitPluginEngine) throw new PluginEngineUnsupportedError(SCHEDULED_TASKS_FEATURE);
     const deviceId = route.agentDeviceId?.trim() || null;
     if (isDisallowedPluginEngineDeviceId(deviceId)) {
       throw new PluginEngineUnsupportedError(SCHEDULED_TASKS_FEATURE);
     }
     try {
-      await this.deps.admitPluginEngine({
+      const admitted = await this.deps.admitPluginEngine({
+        ...(route.permissionMode ? { permissionMode: route.permissionMode } : {}),
         providerId: route.providerId,
         model: route.model?.trim() || 'default',
         effort: route.effort ?? null,
         ...(deviceId ? { agentDeviceId: deviceId } : {}),
       });
+      return admitted.permissionMode;
     } catch (error) {
       throw new Error(`schedule route unavailable: ${error instanceof Error ? error.message : String(error)}`);
     }
@@ -1656,6 +1659,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
     let sessionId = schedule.targetSessionId ?? randomUUID();
     let resumeSessionId: string | undefined;
     let heartbeatWorkingDir: string | undefined;
+    let heartbeatWorkspace: Pick<CreateSessionOptions, 'workspaceKind' | 'projectDir'> | undefined;
     let heartbeatModel: string | undefined;
     let heartbeatEffort: string | undefined;
     let heartbeatAgentKind: EngineKind | undefined;
@@ -2031,6 +2035,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         }
         resumeSessionId = meta?.sdkSessionId;
         heartbeatWorkingDir = meta?.workDir;
+        if (meta?.workspaceKind) heartbeatWorkspace = { workspaceKind: meta.workspaceKind, projectDir: meta.projectDir };
         heartbeatModel = meta?.model;
         heartbeatEffort = meta?.effort;
         heartbeatAgentKind = meta?.agentKind;
@@ -2479,12 +2484,29 @@ export class MakerScheduleRunner implements ScheduleRunner {
         return this.deferFire(schedule, sessionId, 'routine-permission-unavailable');
       throwIfFireAborted(ctx.signal, 'session creation');
     }
-    const membership = isHeartbeat ? undefined : isDialogueTarget
+    const membership = isHeartbeat ? heartbeatWorkspace : isDialogueTarget
       ? { workspaceKind: 'dialogue' as const, projectDir: null }
       : await projectForScheduledTask(schedule, this.deps.projectForNewTask);
     throwIfFireAborted(ctx.signal, 'session creation');
+    const newUserProject = schedule.source === 'user' && !isHeartbeat && !resumeSessionId
+      && membership?.workspaceKind === 'project' && !!membership.projectDir?.trim();
+    const assertProjectOwner = () => {
+      ctx.signal.throwIfAborted();
+      holder.assertOwner?.();
+      if (!holder.ownerScope || !isDataOwnerBroadcastScopeCurrent(holder.ownerScope)) {
+        throw new Error('Scheduled session owner changed');
+      }
+    };
     const createSessionOpts = {
       ...membership,
+      ...(newUserProject ? {
+        isNewMakerTask: async () => {
+          assertProjectOwner();
+          const fresh = await this.deps.maker.getSessionMeta(sessionId).then(row => row === null, () => false);
+          assertProjectOwner();
+          return fresh;
+        },
+      } : {}),
       id: sessionId,
       agentKind: effectiveAgentKind,
       ...(agentDeviceId ? { agentDeviceId } : {}),
@@ -3423,9 +3445,13 @@ export class MakerScheduleRunner implements ScheduleRunner {
     } as const;
     let preparingLocalCodexRebuild = false;
     let preparedPiRoute: { model: string; providerId: string | null } | null = null;
+    const switchSource = routingBaseline.deferredSelection ? this.deps.maker.getSession(sessionId) : undefined;
+    let enqueuedPermissions: QueuedRoutinePermissions | undefined;
     let deferredSwitchPermissions: {
-      pre: { permissionMode: PermissionMode; planMode: boolean } | null;
+      pre: { permissionMode: PermissionMode; planMode: boolean };
       post: { permissionMode: PermissionMode; planMode: boolean } | null;
+      target: Session | undefined;
+      requireTarget: boolean;
     } | null = null;
 
     if (!options?.sessionAlreadyBound) {
@@ -3506,6 +3532,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
           ? `${UI_ACTION_TRIGGER_PREFIX}${schedule.prompt}`
           : schedule.prompt,
       origin: { ...origin, ...(replyRequest ? { replyRequest } : {}) },
+      onQueuedPermissions: ({ permissionMode, planMode }) => { enqueuedPermissions = { permissionMode, planMode }; },
       onPreparing: async reason => {
         const preparingMoveBlock = this.readTaskMoveBlock(schedule);
         if (preparingMoveBlock) throw new TaskMoveDispatchBlocked(preparingMoveBlock);
@@ -3525,7 +3552,17 @@ export class MakerScheduleRunner implements ScheduleRunner {
           }
           const preSwitchStored = await this.runtime.getSessionFsSnapshot(sessionId);
           const preSwitchLive = this.deps.maker.getSession(sessionId);
-          const prePermissions = routinePermissionSnapshot(preSwitchLive, preSwitchStored);
+          const prePermissions = beforeQueuedSwitchPermissions(
+            preSwitchLive, preSwitchStored, routingBaseline.deferredSelection.agentKind,
+          );
+          if (
+            (switchSource && switchSource !== preSwitchLive) ||
+            !prePermissions ||
+            enqueuedPermissions?.permissionMode !== prePermissions.permissionMode ||
+            enqueuedPermissions.planMode !== prePermissions.planMode
+          ) {
+            throw new RoutineDispatchDeferredError('Queued heartbeat permissions changed before model selection');
+          }
           let applied: ScheduledModelSelection;
           try {
             applied = await this.deps.applyQueuedModelSelection!(
@@ -3544,12 +3581,24 @@ export class MakerScheduleRunner implements ScheduleRunner {
             }
             throw error;
           }
-          const postSwitchStored = await this.runtime.getSessionFsSnapshot(sessionId);
           const postSwitchLive = this.deps.maker.getSession(sessionId);
-          deferredSwitchPermissions = {
+          const switched = {
             pre: prePermissions,
-            post: routinePermissionSnapshot(postSwitchLive, postSwitchStored),
+            post: null as ReturnType<typeof routinePermissionSnapshot>,
+            target: postSwitchLive,
+            requireTarget: applied.agentKind === 'acp',
           };
+          if (switched.requireTarget && !switched.target) {
+            const stop = this.deps.maker.on(event => {
+              if (event.type === 'session:created' && event.session.id === sessionId) {
+                switched.target ??= event.session;
+              }
+            });
+            void dispatchGate.then(stop, stop);
+          }
+          const postSwitchStored = await this.runtime.getSessionFsSnapshot(sessionId);
+          switched.post = routinePermissionSnapshot(switched.target, postSwitchStored);
+          deferredSwitchPermissions = switched;
           appliedDeferredSelection = true;
           schedule = {
             ...schedule,
@@ -3572,8 +3621,10 @@ export class MakerScheduleRunner implements ScheduleRunner {
             providerId: applied.providerId,
           };
           if (applied.agentKind === 'acp') {
+            let admittedMode: string | undefined;
             try {
-              await this.admitBoundPluginEngine({
+              admittedMode = await this.admitBoundPluginEngine({
+                permissionMode: prePermissions.permissionMode,
                 agentDeviceId: applied.agentDeviceId ?? null,
                 providerId: applied.providerId,
                 model: applied.model,
@@ -3582,6 +3633,10 @@ export class MakerScheduleRunner implements ScheduleRunner {
             } catch (error) {
               await this.notifyPreDispatchRouteFailure(schedule, ctx, holder, error, sessionId);
               throw error;
+            }
+            if (!switched.post || switched.post.permissionMode !== (admittedMode ?? prePermissions.permissionMode)
+              || (preSwitchLive?.agentKind === 'pi' && switched.post.planMode)) {
+              throw new RoutineDispatchDeferredError('Queued heartbeat permissions changed during plugin engine selection');
             }
           }
         }
@@ -3747,7 +3802,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
           const sameInstance = this.deps.maker.getSession(sessionId) === live;
           const permissionsMatchQueued = deferredSwitchPermissions && !queuedPermissions?.recovered
             ? Boolean(
-              deferredSwitchPermissions.pre &&
+              (deferredSwitchPermissions.target === live ||
+                (!deferredSwitchPermissions.requireTarget && !deferredSwitchPermissions.target)) &&
               deferredSwitchPermissions.post &&
               queuedPermissions?.permissionMode === deferredSwitchPermissions.pre.permissionMode &&
               queuedPermissions?.planMode === deferredSwitchPermissions.pre.planMode &&
@@ -3945,9 +4001,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
       lastTrackPollAt = pollNow;
       if (suspendGap > QUEUED_DISPATCH_SUSPEND_GAP_MS) {
         queuedAt += suspendGap;
-        const cause = this.runtime.didSystemSuspendSince?.(prevPollAt) === false
-          ? 'event-loop-stall'
-          : 'system-suspend';
+        const suspended = this.runtime.didSystemSuspendSince?.(prevPollAt);
+        const cause = suspended === false ? 'event-loop-stall' : suspended === true ? 'system-suspend' : 'unobserved';
         const gapMeta = {
           scheduleId: schedule.id,
           runId: ctx.runId,
@@ -3958,8 +4013,10 @@ export class MakerScheduleRunner implements ScheduleRunner {
         };
         if (cause === 'event-loop-stall') {
           this.deps.logger.warn?.('[runner] absorbed event-loop stall gap into queued dispatch wait', gapMeta);
-        } else {
+        } else if (cause === 'system-suspend') {
           this.deps.logger.info?.('[runner] absorbed system-suspend gap into queued dispatch wait', gapMeta);
+        } else {
+          this.deps.logger.info?.('[runner] absorbed unobserved gap into queued dispatch wait', gapMeta);
         }
       }
       if (dispatched) return;

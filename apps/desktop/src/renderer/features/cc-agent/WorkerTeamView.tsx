@@ -1,5 +1,5 @@
 import * as Dialog from '@radix-ui/react-dialog';
-import { Archive, Bot, ChevronDown, Clock3, Folder, GitBranch, MessageSquareText, Network, Plus, SquareTerminal, TriangleAlert, Users, X } from 'lucide-react';
+import { Archive, Bot, ChevronDown, Clock3, Folder, GitBranch, MessageSquareText, Network, Plus, SquareTerminal, TriangleAlert, UserCheck, Users, X } from 'lucide-react';
 import { cloneElement, useCallback, useEffect, useId, useRef, useState, type ComponentType, type CSSProperties, type Dispatch, type ReactElement, type ReactNode, type Ref, type SetStateAction } from 'react';
 import { useTranslation } from 'react-i18next';
 import { permissionModeIcon } from '@/components/new-chat/permissionModeIcon';
@@ -28,7 +28,6 @@ import { TeamCreationSpinner, type WorkerTeamCreationProgress } from './OrcaTeam
 import { WorkerMemberField, WorkerRoleField, type SelectableCompanion } from './WorkerFormFields';
 import { OrcaTeamEngineMark, orcaTeamEngineName } from './OrcaTeamEngineMark';
 import { useWorkerTeamDeviceMotion } from './useWorkerTeamDeviceMotion';
-import { WorkerTeamCreationParticles } from './WorkerTeamCreationParticles';
 import type { WorkerTeamEditorProps, WorkerTeamTaskVoice } from './WorkerTeamMemberFields';
 import { FavoriteStar, TeamFavoriteRows, useWorkerTeamFavorites } from './WorkerTeamFavorites';
 import {
@@ -61,6 +60,8 @@ const TEAM_POPOVER_CLASS = 'z-modal-popover-nested max-h-[var(--radix-popover-co
 
 const TEAM_LEAD_CONNECTOR_HEIGHT = 40;
 const TEAM_LEAD_CONNECTOR_PATH = `M1 0v${TEAM_LEAD_CONNECTOR_HEIGHT}`;
+const deviceCountBySession = new Map<string, number>();
+const MAX_DEVICE_LAYOUTS = 32;
 
 function isComposing(event: KeyboardEvent) {
   return event.isComposing || event.keyCode === 229;
@@ -104,6 +105,7 @@ export interface WorkerTeamViewProps {
   devices: readonly WorkerTeamDevice[];
   devicesReady?: boolean;
   roles: readonly string[];
+  removeRole?: (role: string) => Promise<void>;
   companions: readonly SelectableCompanion[];
   limits: WorkerTeamLimits | null;
   onOpenLimitSettings?: () => void;
@@ -113,6 +115,8 @@ export interface WorkerTeamViewProps {
   memberError?: (id: string) => string | undefined;
   memberNotice?: (id: string) => string | undefined;
   modelLabel: (draft: WorkerDraftValues, id: string) => string | undefined;
+  projectName?: (id: string) => string | undefined;
+  worktreeBranch?: (id: string) => string | undefined;
   engineName?: (id: string) => string | undefined;
   memberPermission?: (id: string) => WorkerTeamMemberPermission | undefined;
   Editor: ComponentType<WorkerTeamEditorProps>;
@@ -134,6 +138,8 @@ interface TeamMemberCard {
   member: WorkerMemberDraft;
   name: string;
   model?: string;
+  projectName?: string;
+  worktreeBranch?: string;
   companion: SelectableCompanion | null;
   avatar?: BotAvatarProps['bot'];
   engineName?: string;
@@ -141,13 +147,14 @@ interface TeamMemberCard {
   permission?: WorkerTeamMemberPermission;
   favoriteIssues: readonly FavoriteMemberField[];
   valid: boolean;
+  warning?: string;
   error?: string;
   notice?: string;
 }
 
 export function WorkerTeamView({
-  open, onClose, lead, draft, existingMembers, occupiedLabels = [], existingMemberHostId, draftMemoryScope = null, onDraftChange, devices, devicesReady = true, roles, companions, limits, onOpenLimitSettings,
-  restoreMember, changeRole, validateMember, memberError, memberNotice, modelLabel, engineName, memberPermission, Editor, favoritesContext, onSubmit, title, headerControls,
+  open, onClose, lead, draft, existingMembers, occupiedLabels = [], existingMemberHostId, draftMemoryScope = null, onDraftChange, devices, devicesReady = true, roles, removeRole, companions, limits, onOpenLimitSettings,
+  restoreMember, changeRole, validateMember, memberError, memberNotice, modelLabel, projectName, worktreeBranch, engineName, memberPermission, Editor, favoritesContext, onSubmit, title, headerControls,
   onArchiveExistingMember, archivingExistingMember = false, prepareAllMembers = false, submitLabel, submitHint, onCancelEmpty, autoOpenAddMember = false, activeCreationDeviceIds, memberStatus, progress,
 }: WorkerTeamViewProps) {
   const { t } = useTranslation();
@@ -178,9 +185,22 @@ export function WorkerTeamView({
   const openerRef = useRef<HTMLElement | null>(null);
   const progressRef = useRef<HTMLElement | null>(null);
   const showingProgress = Boolean(progress);
-  const creatingTeam = progress?.running === true;
+  const loadingDevices = !devicesReady && !showingProgress;
+  const deviceScope = JSON.stringify([
+    draftMemoryScope?.key ?? [getDataOwnerGeneration(), lead.name],
+    existingMemberHostId ?? lead.computer?.isCurrent ?? true,
+  ]);
+  const loadedDevices = useRef<{
+    scope: string;
+    devices: readonly WorkerTeamDevice[];
+    members: WeakMap<WorkerMemberDraft, { companion: SelectableCompanion | null; warning?: string }>;
+  } | null>(null);
+  const previous = open && loadingDevices && loadedDevices.current?.scope === deviceScope ? loadedDevices.current : undefined;
+  const previousDevices = previous?.devices;
+  const initialDeviceLoading = loadingDevices && previousDevices === undefined;
+  const displayedDevices = previousDevices ?? devices;
+  const creatingTeam = progress?.running ?? Boolean(activeCreationDeviceIds?.size);
   const creatingDevices = progress?.activeCreationDeviceIds ?? activeCreationDeviceIds;
-  const flowActive = open && (!progress || creatingTeam) && Boolean(creatingDevices?.size);
   const leadName = progress?.leadTitle ?? lead.name;
   useEffect(() => {
     if (showingProgress) progressRef.current?.focus({ preventScroll: true });
@@ -199,19 +219,25 @@ export function WorkerTeamView({
   const roleLabel = (role: string) => BUILTIN_WORKER_ROLES.includes(role) ? builtinRoleName(role) : role;
   const deviceById = new Map(devices.map((device) => [device.deviceId, device]));
   const companionByKey = new Map(companions.map((companion) => [companion.key, companion]));
+  const previousMember = (member: WorkerMemberDraft) => {
+    const { executionDeviceId } = member.values;
+    return executionDeviceId && !deviceById.has(executionDeviceId) ? previous?.members.get(member) : undefined;
+  };
   const memberName = ({ values }: WorkerMemberDraft) => {
     const selected = values.selectedBotKey ? companionByKey.get(values.selectedBotKey) : undefined;
     if (values.selectedBotKey) return selected?.name ?? t('orca.teamView.companionUnavailable');
     return values.selectedRole ? roleLabel(values.selectedRole) : values.customRole;
   };
-  const { names, existingNames } = planWorkerTeamNames(draft.members.map(({ id, values }) => {
-    const companion = values.selectedBotKey ? companionByKey.get(values.selectedBotKey) : undefined;
+  const memberIdentities = draft.members.map((member) => {
+    const { id, values } = member;
+    const companion = values.selectedBotKey ? companionByKey.get(values.selectedBotKey) ?? previousMember(member)?.companion : undefined;
     return {
       workerId: id,
       role: resolveWorkerDraftRole(values, companion ?? null, builtinRoleName),
       ...(values.selectedBotKey ? { bot: { name: companion?.name ?? t('orca.teamView.companionUnavailable') } } : {}),
     };
-  }), existingWorkerTeamIdentities(existingMembers), occupiedLabels, t);
+  });
+  const { names, existingNames } = planWorkerTeamNames(memberIdentities, existingWorkerTeamIdentities(existingMembers), occupiedLabels, t);
   const localFavoritesHost = favoritesContext?.leadIsOnCurrentComputer ?? (lead.computer?.isCurrent === true);
   const needsLocalCapabilities = localFavoritesHost && favoritesContext?.capabilities?.supportsOrcaWorkerProject === undefined;
   const cachedHostCapabilities = useCachedLocalWorkerHostCapabilities(open && needsLocalCapabilities);
@@ -238,6 +264,10 @@ export function WorkerTeamView({
       return device?.online === true && device.supported;
     },
   });
+  const memberIssue = (issues: readonly FavoriteMemberField[]) => issues.length
+    ? issues.map((field) => t(`orca.teamView.favorites.fix.${field}`)).join(' ')
+    : t('orca.teamView.invalidMember');
+
   const cards: TeamMemberCard[] = draft.members.map((member, index) => {
     const { values } = member;
     const companion = values.selectedBotKey ? companionByKey.get(values.selectedBotKey) ?? null : null;
@@ -246,30 +276,55 @@ export function WorkerTeamView({
       return { member, companion, ...presentation, ...progress?.memberDisplay?.get(member.id), favoriteIssues: [], valid: true };
     }
     const device = values.executionDeviceId ? deviceById.get(values.executionDeviceId) : undefined;
-    const available = values.executionDeviceId === null || !!(device?.online && device.supported);
+    const deviceAvailable = values.executionDeviceId === null || !!(device?.online && device.supported);
     const companionAvailable = !values.selectedBotKey || (
       companion?.supported === true && companion.deviceId === values.executionDeviceId
       && (companion.kind === 'local' || device?.supportsCompanionWorker === true)
     );
-    const validDraft = validateMember(values, member.id);
-    const favoriteIssues = favorites.getIssues(member);
-    if (favorites.available) favoriteIssues.push(...unavailableFavoriteMemberFields(values, devices, companions));
-    if (favorites.changed || favorites.matched) {
-      if (!validDraft && !favoriteIssues.length) favoriteIssues.push('model');
+    const missingRole = !values.selectedBotKey && !memberIdentities[index].role.trim();
+    const validDraft = !missingRole && validateMember(values, member.id);
+    const projectIssues = favorites.getIssues(member);
+    const issuesFor = (computers: readonly WorkerTeamDevice[], choices: readonly SelectableCompanion[]) => favorites.available
+      ? [...projectIssues, ...unavailableFavoriteMemberFields(values, computers, choices)]
+      : [...projectIssues];
+    const favoriteIssues = issuesFor(devices, companions);
+    if ((favorites.changed || favorites.matched) && !missingRole && !validDraft && !favoriteIssues.length) favoriteIssues.push('model');
+    const valid = validDraft && deviceAvailable && companionAvailable && !favoriteIssues.length;
+    const display = previousMember(member);
+    let warning = valid ? undefined : memberIssue(favoriteIssues);
+    if (display) {
+      const companionMismatch = companion && (!companion.supported || companion.deviceId !== values.executionDeviceId);
+      const displayedCompanions = !companion && display.companion ? [display.companion] : companions;
+      warning = projectIssues.length || companionMismatch
+        ? memberIssue(issuesFor(displayedDevices, displayedCompanions))
+        : display.warning;
     }
     return {
       member,
-      name: progress?.memberDisplay?.get(member.id)?.name ?? names[index],
+      name: missingRole ? '' : progress?.memberDisplay?.get(member.id)?.name ?? names[index],
       model: progress?.memberDisplay?.get(member.id)?.model ?? modelLabel(values, member.id),
       permission: memberPermission?.(member.id),
+      projectName: projectName?.(member.id),
+      worktreeBranch: worktreeBranch?.(member.id),
       companion,
       favoriteIssues,
-      valid: validDraft && available && companionAvailable && !favoriteIssues.length,
-      error: memberError?.(member.id),
+      valid,
+      warning,
+      error: missingRole ? t('orca.teamView.chooseRole') : memberError?.(member.id),
       notice: memberNotice?.(member.id),
     };
   });
+  useEffect(() => {
+    if (!open || showingProgress || loadedDevices.current?.scope !== deviceScope) loadedDevices.current = null;
+    if (!open || showingProgress || !devicesReady) return;
+    loadedDevices.current = {
+      scope: deviceScope,
+      devices,
+      members: new WeakMap(cards.map(({ member, companion, warning }) => [member, { companion, warning }])),
+    };
+  }, [open, deviceScope, devicesReady, showingProgress, devices, cards]);
   const selected = cards.find(({ member }) => member.id === selectedId);
+  const companionPending = !!(selected && !selected.companion && !selected.warning && previousMember(selected.member)?.companion);
   const count = draft.members.length;
   const memberCount = count + (existingMembers?.length ?? 0);
   const total = (limits?.activeCount ?? 0) + count;
@@ -300,9 +355,11 @@ export function WorkerTeamView({
       : undefined;
   const footerWarning = activeMembersAtLimit || draftExceedsLimit ? capacityMessage
     : favoriteWarning ?? (!limits ? t('orca.teamView.limitsUnavailable')
-      : invalidMember ? t('orca.teamView.invalidMember')
+      : invalidMember && !loadingDevices ? t('orca.teamView.invalidMember')
         : !reachesLimit && aboveSoftLimit ? t('orca.rolePill.softLimitHint', { count: softLimit })
           : favorites.readFailure ? t('orca.teamView.favorites.unavailable') + (import.meta.env.DEV ? ` (${favorites.readFailure})` : '') : undefined);
+  const assignmentHint = draft.members.some(({ values }) => values.initialTask.trim())
+    ? t('orca.teamView.unassignedByLead') : t('orca.teamView.leadAssignsWork');
   const footerHint = reachesLimit ? capacityMessage : submitHint;
   const canSubmit = !archivingExistingMember && limits !== null && count > 0 && total <= limits.hardLimit && !invalidMember && !cards.some(card => card.error);
   const blockedDeviceId = draft.members.find(({ values: { executionDeviceId } }) => {
@@ -313,7 +370,7 @@ export function WorkerTeamView({
   const blockedDevice = blockedDeviceId ? deviceById.get(blockedDeviceId) : undefined;
   const submitBlockedReason = canSubmit ? undefined
     : activeMembersAtLimit || draftExceedsLimit ? hardLimitWarning
-      : blockedDeviceId ? t(blockedDevice?.online ? 'orca.teamView.submitDeviceNeedsUpdate' : 'orca.teamView.submitDeviceOffline', {
+      : blockedDeviceId && !loadingDevices ? t(blockedDevice?.online ? 'orca.teamView.submitDeviceNeedsUpdate' : 'orca.teamView.submitDeviceOffline', {
         name: blockedDevice?.name || t('orca.rolePill.unknownDevice'),
       }) : undefined;
   const submitText = submitLabel ?? (existingMembers ? t('orca.teamView.appendMembers', { count })
@@ -352,12 +409,11 @@ export function WorkerTeamView({
     return () => { canceled = true; };
   }, [open, autoAddPending, showingProgress, count, limitsReady, canAdd, devicesReady, favoritesChecking, dialogContent, reducedMotion]);
   const selectedCompanionKeys = new Set(draft.members.map(({ values }) => values.selectedBotKey));
-  const availableCompanions = companions.filter((companion) => {
-    if (selectedCompanionKeys.has(companion.key) || !companion.supported) return false;
-    if (companion.kind === 'local') return true;
-    const device = deviceById.get(companion.deviceId);
-    return device?.online === true && device.supported && device.supportsCompanionWorker === true;
-  });
+  const companionsForDevice = (deviceId: string | null, currentKey?: string | null) => {
+    if (deviceId !== null && deviceById.get(deviceId)?.online !== true) return [];
+    return companions.filter((companion) => companion.deviceId === deviceId
+      && (companion.key === currentKey || !selectedCompanionKeys.has(companion.key)));
+  };
 
   const deviceDirectory = useDeviceLinkDeviceList();
   const authDeviceId = useCurrentAuthDeviceId();
@@ -378,9 +434,10 @@ export function WorkerTeamView({
   const usedDeviceIds = new Set(draft.members.map(({ values }) => values.executionDeviceId));
   const existingDeviceIds = existingMembers?.map(({ executionDeviceId }) => executionDeviceId) ?? [];
   const visibleIds = new Set([...usedDeviceIds, ...draft.pinnedDevices, ...existingDeviceIds]);
-  const singleDevice = devicesReady && lead.computer?.isCurrent !== false
+  const availableDevices = displayedDevices.filter(({ online, supported }) => online && supported);
+  const singleDevice = (devicesReady || (loadingDevices && previousDevices !== undefined)) && lead.computer?.isCurrent !== false
     && draft.pinnedDevices.length === 0
-    && !devices.some(({ online, supported }) => online && supported)
+    && availableDevices.length === 0
     && !draft.members.some(({ values }) => values.executionDeviceId !== null)
     && !existingDeviceIds.some((deviceId) => deviceId !== null);
   const addDevice = addDeviceId == null ? undefined : deviceById.get(addDeviceId);
@@ -390,14 +447,28 @@ export function WorkerTeamView({
   useEffect(() => {
     if (addDeviceId !== undefined && !canKeepAddOpen) setAddDeviceId(undefined);
   }, [addDeviceId, canKeepAddOpen]);
+  const displayedDeviceIds = new Set(displayedDevices.map(({ deviceId }) => deviceId));
   const unavailableDevices: WorkerTeamDevice[] = [...visibleIds]
-    .filter((deviceId): deviceId is string => deviceId !== null && !deviceById.has(deviceId))
+    .filter((deviceId): deviceId is string => deviceId !== null && !displayedDeviceIds.has(deviceId))
     .map((deviceId) => ({
       deviceId, name: t('orca.rolePill.unknownDevice'), platform: null, supported: false, online: false,
     }));
-  const visibleDevices = [...devices.filter(({ deviceId }) => visibleIds.has(deviceId)), ...unavailableDevices];
-  const remainingDevices = devices.filter(({ deviceId, online, supported }) => online && supported && !visibleIds.has(deviceId));
-  const showDevicePicker = !showingProgress && remainingDevices.length > 0;
+  const visibleDevices = [...displayedDevices.filter(({ deviceId }) => visibleIds.has(deviceId)), ...unavailableDevices];
+  const remainingDevices = availableDevices.filter(({ deviceId }) => !visibleIds.has(deviceId));
+  const layoutKey = draftMemoryScope && JSON.stringify([draftMemoryScope.key, existingMemberHostId]);
+  useEffect(() => {
+    if (!open || !layoutKey || !devicesReady || showingProgress) return;
+    deviceCountBySession.delete(layoutKey);
+    deviceCountBySession.set(layoutKey, availableDevices.length);
+    if (deviceCountBySession.size > MAX_DEVICE_LAYOUTS) {
+      const oldest = deviceCountBySession.keys().next().value;
+      if (oldest !== undefined) deviceCountBySession.delete(oldest);
+    }
+  }, [open, layoutKey, devicesReady, showingProgress, availableDevices.length]);
+  const previousCount = layoutKey ? deviceCountBySession.get(layoutKey) : undefined;
+  const showDevicePicker = !showingProgress && (initialDeviceLoading
+    ? previousCount === undefined || previousCount > visibleDevices.length
+    : remainingDevices.length > 0);
   const computerCount = visibleDevices.length + 1;
 
   const afterVoiceSettles = async (
@@ -475,6 +546,8 @@ export function WorkerTeamView({
       const target = current.members.find(member => member.id === id);
       if (!target) return current;
       const values = typeof update === 'function' ? update(target.values) : update;
+      if (values.selectedBotKey && values.selectedBotKey !== target.values.selectedBotKey
+        && current.members.some((member) => member.id !== id && member.values.selectedBotKey === values.selectedBotKey)) return current;
       return values === target.values ? current : {
         ...current, members: current.members.map(member => member.id === id ? { ...member, values } : member),
       };
@@ -590,6 +663,7 @@ export function WorkerTeamView({
 
   const favoriteRows = <TeamFavoriteRows
     favorites={favorites}
+    loadingDevices={loadingDevices}
     canApply={(size) => !showingProgress && fitsTeamSize(limits, size)}
     capacityHint={existingMembers && !showingProgress ? capacityHint : undefined}
     unavailable={(favorite) => {
@@ -630,18 +704,17 @@ export function WorkerTeamView({
   const selectedDeviceSubtitle = !selectedExecutionId && lead.computer?.isCurrent !== false && localName === localLabel
     ? localDescription : `${selectedDeviceName} · ${selectedDeviceStatus}`;
 
-  const memberIssue = (card: TeamMemberCard) => card.favoriteIssues.length
-    ? card.favoriteIssues.map((field) => t(`orca.teamView.favorites.fix.${field}`)).join(' ')
-    : t('orca.teamView.invalidMember');
-
   const renderMember = (card: TeamMemberCard) => {
     const { values, id } = card.member;
+    const displayName = card.name || t('orca.teamView.chooseRole');
     const task = values.initialTask.trim();
     const kind = values.pluginEngine || values.modelGroup ? 'acp' : values.agent;
     const name = values.pluginEngine || !values.modelGroup ? card.engineName ?? engineName?.(id) : modelLabel(values, id);
     const followsCompanion = card.followsCompanionModel ??
       (!!values.selectedBotKey && !values.modelSelectionChosen && !values.modelGroup && !values.pluginEngine);
-    const effort = values.pluginEngine ? values.pluginEngine.effort : values.effort;
+    const effort = values.modelGroup
+      ? (progress ? progress.memberDisplay?.get(id)?.effort : values.routeTaskEffort)
+      : values.pluginEngine ? values.pluginEngine.effort : values.effort;
     const model = followsCompanion
       ? t('orca.teamView.companionModel')
       : [
@@ -650,40 +723,44 @@ export function WorkerTeamView({
           modelName: card.model,
           pluginModelName: values.pluginEngine?.modelId,
         }),
-        !values.modelGroup && effort && t(`effortLevels.${effort}`, { defaultValue: effort }),
+        effort && t(`effortLevels.${effort}`, { defaultValue: effort }),
       ].filter(Boolean).join(' · ');
     const directory = values.executionDeviceId
       ? values.remoteDirMode === 'path' && values.remoteDir
       : values.project.target && 'directory' in values.project.target && values.project.target.directory;
-    const branch = !values.executionDeviceId && values.project.worktreeChecked
-      ? values.project.sourceBranch.replace(/^refs\/heads\//, '') : '';
+    const usesWorktree = !values.executionDeviceId && values.project.worktreeChecked;
+    const branch = usesWorktree
+      ? card.worktreeBranch ?? (progress ? values.project.sourceBranch.replace(/^refs\/(?:heads|remotes)\//, '') : undefined)
+      : undefined;
     const usesTaskDirectory = values.executionDeviceId ? values.remoteDirMode === 'dialogue'
       : values.project.target && 'dialogue' in values.project.target;
-    const project = branch || (directory && pathBasename(directory))
+    const project = (usesWorktree && card.projectName) || (directory && pathBasename(directory))
       || t(usesTaskDirectory ? 'newChat.folderPicker.dialogue' : 'orca.teamView.followLeadProject');
     const status = (progress?.memberStatus ?? memberStatus)?.get(id);
     const isSelected = !progress && selectedId === id;
     const canRemove = !progress && (draftMemoryScope || count > 1 || card.favoriteIssues.length > 0);
     const { permission } = card;
+    const showWarning = !progress && Boolean(card.warning || card.error);
+    const hasTitleDetails = Boolean(permission || status || showWarning);
     const engineDescription = followsCompanion ? undefined : orcaTeamEngineName(kind, t('newChat.pluginEngines.genericName'), name);
 
     return (
-      <div key={id} className="group/member relative min-w-0">
+      <div key={id} className="group/member relative flex min-w-0 flex-col">
         <button
           type="button"
           data-team-action
           aria-pressed={progress ? undefined : isSelected}
-          aria-label={card.name || t('orca.teamView.invalidMember')}
+          aria-label={displayName}
           aria-description={permission ? undefined : engineDescription}
           aria-describedby={[
             status && `${id}-status`,
-            !progress && (!card.valid || card.error) && `${id}-error`,
+            !progress && (card.warning || card.error) && `${id}-error`,
             permission && `${id}-permission`,
             task && `${id}-task`,
           ].filter(Boolean).join(' ') || undefined}
           disabled={showingProgress}
           className={cn(
-            'grid w-full min-w-0 gap-1 rounded-xl border bg-[var(--surface-elevated)] px-3 py-2.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
+            'grid w-full min-w-0 grow content-start gap-1 rounded-xl border bg-[var(--surface-elevated)] px-3 py-2.5 text-left outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
             isSelected
               ? 'border-[var(--focus-ring)] ring-1 ring-[var(--focus-ring)]'
               : 'border-[var(--border-default)] enabled:hover:bg-[var(--surface-hover)]',
@@ -691,12 +768,18 @@ export function WorkerTeamView({
           title={task || undefined}
           onClick={() => selectMember(id)}
         >
-          <span className={cn('flex min-w-0 items-center gap-1.5 text-13 font-medium', canRemove && 'pr-4')}>
-            <TeamMemberAvatar bot={card.avatar ?? card.companion?.bot} />
-            <span title={card.name} className="min-w-0 flex-1 truncate">{card.name}</span>
-            {permission && <MemberPermissionIcon {...permission} descriptionId={`${id}-permission`} engineDescription={engineDescription} />}
-            {status && <span id={`${id}-status`} className="max-w-[45%] shrink-0 truncate text-11">{status}</span>}
-            {!progress && (!card.valid || card.error) && <TriangleAlert size={13} className="shrink-0 text-[var(--warning-fg)]" aria-hidden />}
+          <span className="flex min-w-0 items-start gap-1.5 text-13 font-medium leading-[1.54]">
+            <span className="inline-flex h-5 shrink-0 items-center"><TeamMemberAvatar bot={card.avatar ?? card.companion?.bot} /></span>
+            <span className="flow-root min-w-0 flex-1">
+              {(hasTitleDetails || canRemove) && <span className={cn(
+                'float-end flex h-5 max-w-[65%] items-center gap-1.5', hasTitleDetails && 'ms-1.5', canRemove && 'pr-4',
+              )}>
+                {permission && <MemberPermissionIcon {...permission} descriptionId={`${id}-permission`} engineDescription={engineDescription} />}
+                {status && <span id={`${id}-status`} className="min-w-0 truncate text-11 leading-[1.818]">{status}</span>}
+                {showWarning && <TriangleAlert size={13} className="shrink-0 text-[var(--warning-fg)]" aria-hidden />}
+              </span>}
+              <span title={displayName} className="break-keep [overflow-wrap:anywhere]">{displayName}</span>
+            </span>
           </span>
           <span className="flex min-w-0 items-center gap-1.5 text-12 text-[var(--text-secondary)]">
             {followsCompanion ? <Bot size={13} className="shrink-0" aria-hidden /> : (
@@ -706,7 +789,8 @@ export function WorkerTeamView({
           </span>
           <span className="flex min-w-0 items-center gap-1.5 text-12 text-[var(--text-secondary)]">
             {branch ? <GitBranch size={13} className="shrink-0" aria-hidden /> : <Folder size={13} className="shrink-0" aria-hidden />}
-            <span title={branch || directory || project} className={cn('truncate', branch && 'font-mono')}>{project}</span>
+            <span title={directory || project} className={cn('min-w-0 truncate', branch && 'max-w-[65%]')}>{project}</span>
+            {branch && <span title={branch} className="min-w-0 truncate font-mono">· {branch}</span>}
           </span>
           {task && (
             <span id={`${id}-task`} className="flex min-w-0 items-center gap-1.5 text-12 text-[var(--text-secondary)]">
@@ -718,7 +802,7 @@ export function WorkerTeamView({
         </button>
         {!progress && card.notice && <p role="status" className="mt-1 break-words text-12 text-[var(--warning-fg)]">{card.notice}</p>}
         {!progress && (card.error ? <p id={`${id}-error`} role="status" className="mt-1 break-words text-12 text-[var(--warning-fg)]">{card.error}</p>
-          : !card.valid && <span id={`${id}-error`} className="sr-only">{memberIssue(card)}</span>)}
+          : card.warning && <span id={`${id}-error`} className="sr-only">{card.warning}</span>)}
         {canRemove && (
           <Button
             type="button"
@@ -741,33 +825,40 @@ export function WorkerTeamView({
     const name = (progress?.existingNames ?? existingNames).get(member.id) ?? member.name;
     const archiveLabel = onArchiveExistingMember && !showingProgress
       ? t('orca.rolePill.archiveWorkerAria', { name }) : undefined;
+    const badge = t('orca.teamView.alreadyOnTeam');
+    const model = (member.modelId || member.modelGroupRouteName)
+      ? <ExistingMemberModel member={member} leadDeviceId={existingMemberHostId} /> : null;
     return (
-      <div key={member.id} data-team-action data-existing-team-member
-        className="worker-team-existing-member min-w-0 rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated-soft)] px-3 py-2.5 text-[var(--text-secondary)]">
-        <div className="worker-team-existing-member-layout">
-          <span className="worker-team-existing-member-identity flex min-w-0 items-start gap-1.5 text-13 font-medium">
-            <span className="inline-flex h-6 shrink-0 items-center"><TeamMemberAvatar bot={member.avatar} /></span>
-            <span title={name} className="min-w-0 flex-1 py-0.5 leading-5 [overflow-wrap:anywhere]">{name}</span>
-            {member.permissionMode && <span className="inline-flex h-6 shrink-0 items-center">
-              <MemberPermissionIcon mode={member.permissionMode} />
+      <div key={member.id} data-team-action data-existing-team-member role="group" aria-label={name}
+        className="grid min-w-0 content-start gap-1 rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated-soft)] px-3 py-2.5 text-[var(--text-secondary)]">
+        <span className="flex min-w-0 items-start gap-1.5 text-13 font-medium">
+          <span className="inline-flex h-6 shrink-0 items-center"><TeamMemberAvatar bot={member.avatar} /></span>
+          <span className="flow-root min-w-0 flex-1 py-0.5 leading-5">
+            {(member.permissionMode || archiveLabel) && <span className="float-end ms-1.5 flex h-5 items-center gap-1">
+              {member.permissionMode && <MemberPermissionIcon mode={member.permissionMode} />}
+              {archiveLabel && <Tip text={archiveLabel}>
+                <Button type="button" size="xs" variant="secondary" tone="quiet"
+                  className="size-6 shrink-0 px-0"
+                  aria-label={archiveLabel} disabled={archivingExistingMember}
+                  onClick={() => onArchiveExistingMember?.(member.id)}>
+                  <Archive size={13} aria-hidden />
+                </Button>
+              </Tip>}
             </span>}
+            <span title={name} aria-hidden className="break-keep [overflow-wrap:anywhere]">{name}</span>
           </span>
-          <span className="worker-team-existing-member-badge text-11 leading-[1.455] [overflow-wrap:anywhere]">{t('orca.teamView.alreadyOnTeam')}</span>
-          {archiveLabel && <Tip text={archiveLabel}>
-            <Button type="button" size="xs" variant="secondary" tone="quiet"
-              className="worker-team-existing-member-archive size-6 px-0"
-              aria-label={archiveLabel} disabled={archivingExistingMember}
-              onClick={() => onArchiveExistingMember?.(member.id)}>
-              <Archive size={13} aria-hidden />
-            </Button>
-          </Tip>}
-          {(member.modelId || member.modelGroupRouteName) && <div className="worker-team-existing-member-model min-w-0">
-            <ExistingMemberModel member={member} leadDeviceId={existingMemberHostId} />
-          </div>}
-          {member.projectLabel && <span className="worker-team-existing-member-project flex min-w-0 items-center gap-1.5 text-12">
+        </span>
+        {member.projectLabel && model}
+        <div className="flex min-w-0 items-center gap-1.5">
+          {member.projectLabel ? <span className="flex min-w-0 items-center gap-1.5 text-12">
             <Folder size={13} className="shrink-0" aria-hidden />
             <span title={member.projectPath ?? member.projectLabel} className="truncate">{member.projectLabel}</span>
-          </span>}
+          </span> : model}
+          <Tip text={badge}>
+            <span role="img" aria-label={badge} className="ms-auto shrink-0">
+              <UserCheck size={13} aria-hidden />
+            </span>
+          </Tip>
         </div>
       </div>
     );
@@ -783,12 +874,15 @@ export function WorkerTeamView({
     const name = device?.name ?? localName;
     const existingResidents = existingMembers?.filter((member) => member.executionDeviceId === deviceId) ?? [];
     const residents = cards.filter(({ member }) => member.values.executionDeviceId === deviceId);
+    const residentCount = residents.length + existingResidents.length;
+    if (initialDeviceLoading && device) return <DevicePlaceholder key={deviceId} columns={memberColumns(residentCount)} />;
     const status = !device ? 'online' : !device.online ? 'offline' : device.supported ? 'online' : 'needsUpdate';
     const creating = creatingDevices?.has(deviceId);
     const subtitle = <DeviceStatus status={status} protocol={device?.protocol} creating={creating}
       description={device ? undefined : localDescription} />;
     const canAddHere = canAdd && (!device || (device.online && device.supported));
-    const blockedReason = addCapacityBlockedReason ?? (device ? deviceBlockedReason(device) : undefined);
+    const blockedReason = addCapacityBlockedReason ?? (loadingDevices && addDeviceId !== deviceId
+      ? t('bots.cloud.loadingDevices') : device ? deviceBlockedReason(device) : undefined);
     const add = !progress && <TeamAddMember
       name={name}
       portalContainer={dialogContent}
@@ -799,12 +893,12 @@ export function WorkerTeamView({
       triggerRef={deviceId === null ? localAddTriggerRef : undefined}
       blockedReason={blockedReason}
       roles={roleChoices}
-      companions={availableCompanions.filter((companion) => companion.deviceId === deviceId)}
+      companions={companionsForDevice(deviceId)}
+      removeRole={removeRole}
       roleLabel={roleLabel}
       onAddRole={(role, customRole) => addMember({ kind: 'worker', role, executionDeviceId: deviceId }, customRole)}
       onAddCompanion={(companion) => addMember({ kind: 'companion', companion })}
     />;
-    const residentCount = residents.length + existingResidents.length;
     return (
       <section
         key={deviceId === null ? 'local' : `remote:${deviceId}`}
@@ -1000,7 +1094,6 @@ export function WorkerTeamView({
                     </div>
                     <svg aria-hidden width="2" height={TEAM_LEAD_CONNECTOR_HEIGHT} className="worker-team-lead-line" data-team-creating={creatingTeam || undefined}>
                       <path d={TEAM_LEAD_CONNECTOR_PATH} />
-                      {flowActive && <WorkerTeamCreationParticles path={TEAM_LEAD_CONNECTOR_PATH} />}
                     </svg>
                     <section
                       aria-label={t('orca.teamView.members')}
@@ -1012,7 +1105,7 @@ export function WorkerTeamView({
                         <h2 className="font-semibold">{t('orca.teamView.members')}</h2>
                         <span className="text-[var(--text-secondary)]">
                           <span>{t('orca.teamView.computerCount', { count: computerCount })}</span> ·{' '}
-                          <span>{t('orca.teamView.memberCount', { count: memberCount })}</span> · {t('orca.teamView.leadAssignsWork')}
+                          <span>{t('orca.teamView.memberCount', { count: memberCount })}</span> · {assignmentHint}
                         </span>
                         {creatingTeam && (
                           <span className="ml-auto flex items-center gap-1 text-[var(--status-info)]">
@@ -1020,10 +1113,10 @@ export function WorkerTeamView({
                           </span>
                         )}
                       </div>
-                      <div className="worker-team-device-grid" ref={deviceGrid}>
+                      <div className="worker-team-device-grid" ref={deviceGrid} aria-busy={loadingDevices}>
                         {renderDevice(null)}
                         {visibleDevices.map(renderDevice)}
-                        {showDevicePicker && (
+                        {showDevicePicker && (initialDeviceLoading ? <DevicePlaceholder /> : (
                           <section aria-label={t('orca.teamView.anotherComputer')} className="grid min-w-0 content-start gap-2 rounded-xl border border-dashed border-[var(--text-tertiary)] bg-[var(--canvas-surface)] p-3">
                             <div className="flex min-w-0 items-center gap-2.5 pb-1">
                               <span className="grid size-8 shrink-0 place-items-center rounded-lg border border-dashed border-[var(--border-default)] text-[var(--text-secondary)]">
@@ -1042,7 +1135,7 @@ export function WorkerTeamView({
                                 className="inline-flex min-w-0 items-center gap-1.5 rounded-full border border-[var(--border-default)] px-2.5 py-1.5 text-left text-12 hover:bg-[var(--surface-hover)] disabled:text-[var(--text-disabled)]"
                                 aria-label={`${device.name} ${t('orca.createWorker.deviceOnline')}`}
                                 title={device.name}
-                                disabled={!canAdd}
+                                disabled={!canAdd || loadingDevices}
                                 onClick={() => {
                                   setAutoAddPending(false);
                                   setAddDeviceId(device.deviceId);
@@ -1057,7 +1150,7 @@ export function WorkerTeamView({
                               </button>
                             ))}
                           </section>
-                        )}
+                        ))}
                       </div>
                     </section>
                   </div>
@@ -1069,7 +1162,7 @@ export function WorkerTeamView({
                   {progress ? progress.details : <>
                     {selected ? (
                       <>
-                        <div className="mb-1 flex min-w-0 items-center gap-2">
+                        <div className="mb-1 flex min-w-0 shrink-0 items-center gap-2">
                           <TeamMemberAvatar bot={selected.companion?.bot} />
                           {selected.member.values.selectedBotKey ? <h2 className="min-w-0 flex-1 text-14 font-medium [overflow-wrap:anywhere]">{selected.name}</h2> : (
                             <TeamChangeRole
@@ -1077,6 +1170,7 @@ export function WorkerTeamView({
                               currentRole={selected.member.values.selectedRole}
                               roles={roleChoices}
                               roleLabel={roleLabel}
+                              removeRole={removeRole}
                               onChoose={(role, customRole) => replaceMemberRole(selected.member.id, role, customRole)}
                             />
                           )}
@@ -1084,11 +1178,13 @@ export function WorkerTeamView({
                             {selected.member.values.selectedBotKey ? t('orca.teamView.companionBadge') : t('orca.createWorker.plainWorker')}
                           </span>
                         </div>
-                        <p className="mb-4 truncate text-12 text-[var(--text-secondary)]" title={selectedDeviceName}>
-                          {selectedDeviceSubtitle}
+                        <p className="mb-4 shrink-0 truncate text-12 text-[var(--text-secondary)]" title={loadingDevices && selectedExecutionId ? undefined : selectedDeviceName}>
+                          {loadingDevices && selectedExecutionId ? t('bots.cloud.loadingDevices') : selectedDeviceSubtitle}
                         </p>
-                        {selected.favoriteIssues.length > 0 && <p role="status" className="mb-3 text-12 text-[var(--warning-fg)]">{memberIssue(selected)}</p>}
-                        {!prepareAllMembers && <Editor key={selected.member.id} member={selected.member} singleDevice={singleDevice} onChange={updateSelectedMember} voiceRef={voiceRef} settlingVoice={settlingVoice} />}
+                        {!loadingDevices && selected.favoriteIssues.length > 0 && <p role="status" className="mb-3 text-12 text-[var(--warning-fg)]">{memberIssue(selected.favoriteIssues)}</p>}
+                        {!prepareAllMembers && <Editor key={selected.member.id} member={selected.member} singleDevice={singleDevice}
+                          companionPending={companionPending}
+                          companionChoices={companionsForDevice(selected.member.values.executionDeviceId, selected.member.values.selectedBotKey)} onChange={updateSelectedMember} voiceRef={voiceRef} settlingVoice={settlingVoice} />}
                       </>
                     ) : (
                       <div className="flex h-full min-h-[120px] flex-col items-center justify-center gap-2 text-center">
@@ -1117,6 +1213,8 @@ export function WorkerTeamView({
                         member={member}
                         singleDevice={singleDevice}
                         inactive={member.id !== selectedId}
+                        companionPending={member.id === selectedId && companionPending}
+                        companionChoices={member.id === selectedId ? companionsForDevice(member.values.executionDeviceId, member.values.selectedBotKey) : undefined}
                         onChange={member.id === selectedId ? updateSelectedMember : (update) => updateMember(member.id, update)}
                         voiceRef={member.id === selectedId ? voiceRef : null}
                         settlingVoice={settlingVoice}
@@ -1230,6 +1328,17 @@ function TeamMemberAvatar({ bot }: { bot?: BotAvatarProps['bot'] }) {
     : <SquareTerminal size={15} className="shrink-0 text-[var(--text-secondary)]" aria-hidden />;
 }
 
+function DevicePlaceholder({ columns = 1 }: { columns?: number }) {
+  const { t } = useTranslation();
+  return (
+    <div style={{ gridColumn: `span min(${columns}, var(--canvas-columns))` }}
+      className="flex min-w-0 flex-col gap-2 rounded-xl border border-dashed border-[var(--border-default)] p-3">
+      <span className="flex h-10 items-center text-12 text-[var(--text-secondary)]">{t('bots.cloud.loadingDevices')}</span>
+      {[0, 1, 2].map(row => <div key={row} aria-hidden className="h-8 rounded-full bg-[var(--surface-chip)]" />)}
+    </div>
+  );
+}
+
 function DeviceStatus({ status, protocol, creating, description }: {
   status: 'online' | 'offline' | 'needsUpdate';
   protocol?: ProtocolKind;
@@ -1260,9 +1369,10 @@ interface TeamRoleOptionsProps {
   roleLabel: (role: string) => string;
   onChoose: (role: string, customRole: boolean) => void;
   currentRole?: string | null;
+  removeRole?: (role: string) => Promise<void>;
 }
 
-function TeamRoleOptions({ roles, roleLabel, onChoose, currentRole }: TeamRoleOptionsProps) {
+function TeamRoleOptions({ roles, roleLabel, onChoose, currentRole, removeRole }: TeamRoleOptionsProps) {
   const [custom, setCustom] = useState(false);
   const [customRole, setCustomRole] = useState('');
   const input = useRef<HTMLInputElement>(null);
@@ -1271,42 +1381,39 @@ function TeamRoleOptions({ roles, roleLabel, onChoose, currentRole }: TeamRoleOp
   }, [custom]);
 
   return (
-    <form onKeyDown={(event) => {
-      if (event.key === 'Enter' && isComposing(event.nativeEvent)) event.preventDefault();
-    }} onSubmit={(event) => {
-      event.preventDefault();
-      const name = resolveCustomWorkerRole(customRole, roleLabel);
-      if (name) onChoose(name, !roles.includes(name));
-    }}>
-      <WorkerRoleField
-        listedRoles={roles}
-        displayName={roleLabel}
-        selectedRole={custom ? null : currentRole ?? ''}
-        customRole={customRole}
-        rolesEditable={false}
-        isSubmitting={false}
-        roleInputRef={input}
-        selectRole={(role) => role === null ? setCustom(true) : onChoose(role, false)}
-        removeRole={() => {}}
-        onCustomRoleChange={setCustomRole}
-      />
-    </form>
+    <WorkerRoleField
+      listedRoles={roles}
+      displayName={roleLabel}
+      selectedRole={custom ? null : currentRole ?? ''}
+      customRole={customRole}
+      rolesEditable={!!removeRole}
+      isSubmitting={false}
+      roleInputRef={input}
+      selectRole={(role) => role === null ? setCustom(true) : onChoose(role, false)}
+      removeRole={(role) => removeRole?.(role)}
+      onCustomRoleChange={setCustomRole}
+      onConfirmCustomRole={() => {
+        const name = resolveCustomWorkerRole(customRole, roleLabel);
+        if (name) onChoose(name, !roles.includes(name));
+      }}
+    />
   );
 }
 
-function TeamChangeRole({ name, currentRole, roles, roleLabel, onChoose }: TeamRoleOptionsProps & { name: string }) {
+function TeamChangeRole({ name, currentRole, roles, roleLabel, onChoose, removeRole }: TeamRoleOptionsProps & { name: string }) {
   const { t } = useTranslation();
   const [open, setOpen] = useState(false);
+  const label = name || t('orca.teamView.chooseRole');
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <button type="button" className="inline-flex min-w-0 items-center gap-1 text-14 font-medium"
-          title={name} aria-label={t('orca.teamView.changeRole', { name })}>
-          <span className="truncate">{name}</span><ChevronDown size={14} className="shrink-0" aria-hidden />
+          title={label} aria-label={name ? t('orca.teamView.changeRole', { name }) : label}>
+          <span className="truncate">{label}</span><ChevronDown size={14} className="shrink-0" aria-hidden />
         </button>
       </PopoverTrigger>
       <PopoverContent align="start" collisionPadding={8} className={TEAM_POPOVER_CLASS} aria-label={t('orca.createWorker.roleLabel')} onEscapeKeyDown={preventCompositionEscape}>
-        <TeamRoleOptions roles={roles} roleLabel={roleLabel} currentRole={currentRole} onChoose={(role, customRole) => {
+        <TeamRoleOptions roles={roles} roleLabel={roleLabel} currentRole={currentRole} removeRole={removeRole} onChoose={(role, customRole) => {
           setOpen(false);
           onChoose(role, customRole);
         }} />
@@ -1361,7 +1468,7 @@ function DisabledTeamActionTip({ label, reason, children }: {
 }
 
 function TeamAddMember({
-  label, name, description, roles, roleLabel, companions, open, onOpenChange, triggerRef, blockedReason, onAddRole, onAddCompanion, portalContainer,
+  label, name, description, roles, roleLabel, companions, open, onOpenChange, triggerRef, blockedReason, onAddRole, onAddCompanion, portalContainer, removeRole,
 }: {
   label: string;
   name: string;
@@ -1375,9 +1482,15 @@ function TeamAddMember({
   blockedReason?: string;
   portalContainer: HTMLElement | null;
   onAddRole: TeamRoleOptionsProps['onChoose'];
+  removeRole?: TeamRoleOptionsProps['removeRole'];
   onAddCompanion: (choice: SelectableCompanion) => void;
 }) {
   const { t } = useTranslation();
+  const [companionKey, setCompanionKey] = useState<string | null>(null);
+  const selectedCompanion = companions.find((companion) => companion.key === companionKey);
+  useEffect(() => {
+    if (!open) setCompanionKey(null);
+  }, [open]);
   return (
     <Popover open={open} onOpenChange={onOpenChange}>
       <DisabledTeamActionTip label={label} reason={blockedReason}>
@@ -1408,12 +1521,9 @@ function TeamAddMember({
             <X size={14} aria-hidden />
           </Button>
         </div>
-        {companions.length ? (
-          <WorkerMemberField eligibleCompanions={companions} selectedCompanion={null} wrapCompanionNames selectCompanion={(companion) => {
-            if (!companion) return;
-            onOpenChange(false);
-            onAddCompanion(companion);
-          }} />
+        {companions.length || companionKey !== null ? (
+          <WorkerMemberField eligibleCompanions={companions} selectedCompanionKey={companionKey} wrapCompanionNames
+            selectCompanion={(companion) => setCompanionKey(companion?.key ?? null)} />
         ) : (
           <div className="mb-4">
             <p className="mb-2 text-12 text-[var(--text-secondary)]">{t('orca.createWorker.memberLabel')}</p>
@@ -1422,10 +1532,16 @@ function TeamAddMember({
             </span>
           </div>
         )}
-        <TeamRoleOptions roles={roles} roleLabel={roleLabel} onChoose={(role, customRole) => {
+        {companionKey !== null ? (
+          <Button type="button" size="sm" variant="secondary" className="mb-4" disabled={!selectedCompanion?.supported} onClick={() => {
+            if (!selectedCompanion?.supported) return;
+            onOpenChange(false);
+            onAddCompanion(selectedCompanion);
+          }}>{t('orca.teamView.addMember')}</Button>
+        ) : <TeamRoleOptions roles={roles} roleLabel={roleLabel} removeRole={removeRole} onChoose={(role, customRole) => {
           onOpenChange(false);
           onAddRole(role, customRole);
-        }} />
+        }} />}
         <p className="text-12 text-[var(--text-secondary)]">{t('orca.teamView.addMemberHint')}</p>
       </PopoverContent>
     </Popover>

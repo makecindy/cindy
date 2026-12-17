@@ -10,6 +10,7 @@
 
 | 依赖 | 用途 |
 | --- | --- |
+| `@electron-forge/plugin-vite@7.11.2` | 允许单个构建入口通过 `forgeViteBuild` 选择构建函数。桌面开发版主进程使用 Vite 8 和 Rolldown 降低 Node 堆占用。其余入口和发行打包沿用 Forge 默认实现。升级时验证首轮构建完成信号、文件监听、动态导入和 CommonJS 文件 URL。 |
 | `@terrazzo/parser@2.7.1` | 构建期解析 Token 组时，按 ID 的字符串前缀查找父组，保留原有字典序与继承语义，避免每个节点重复扫描、排序整张组表导致生成回归超时。Token 值、校验与生成物不变，产品运行时不依赖此包；升级时核查上游是否已有等价优化。 |
 | `expo-image@58.0.18` | 修复 Android 图片绘制时的闪退（`RuntimeException`，栈在 `ExpoImageView.draw` → `BaseCanvas.throwIfCannotDraw`，Play 上集中在 Android 17）。画布遇到已回收、未预乘透明度或过大的位图会抛异常，绘制阶段的异常会带崩整个 App；上游只在绘制前检查「已回收」。补丁在绘制前把未预乘标记改正（Glide 位图池对取出的位图做同样的归一化），画布仍然拒绝时丢弃这张图而不是闪退，其它异常原样抛出。**Android 上 Expo 默认使用该模块的预编译包，源码补丁不会进包**，因此 `apps/mobile/package.json` 的 `expo.autolinking.android.buildFromSource` 把它列为从源码编译；删除补丁时一并移除该项。改变 runtime fingerprint，须随冷更发布；升级 expo-image 时核查上游是否已有等价保护。 |
 | `expo-modules-core@58.0.30` | 修复 iOS 偶发闪退（`NSFastEnumerationMutation`，栈在 `-[UIViewController _recursiveUpdateContentOverlayInsetsFromParentIfNecessary]`，无 App 帧）。SwiftUI 宿主视图（`@expo/ui` 的 `Host`）挂上 / 卸下窗口时会同步 `addChild` / `removeFromParent`；而 UIKit 在状态栏或安全区变化时正遍历父控制器的子控制器，若此时有 `unstable_Immediate` 状态提交让 Fabric 当场挂载，子控制器列表就在遍历中被改动。远程桌面叠层渲染在导航栈外，它的 SwiftUI 宿主直接挂在根控制器下，画中画期间一直在。补丁让视图仍同步挂上 / 卸下，控制器的父子关系改到下一轮主线程再同步，并沿用上游对「父控制器视图不包含宿主」时跳过 containment 的判断。同一机制见 [`react-native-screens#4811`](https://github.com/software-mansion/react-native-screens/issues/4811)、[`#4168`](https://github.com/software-mansion/react-native-screens/issues/4168)。改变 iOS 原生指纹，需随冷更发版；升级 expo-modules-core 时核查上游是否已有等价修复。 |

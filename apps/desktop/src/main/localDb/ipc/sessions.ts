@@ -7,6 +7,7 @@ import {
   setTerminalSessionStatus, cancelValidatedCreation, validateDeleteTarget, validateDiscardWorktreeChanges, validateSnoozeTime,
 } from './sessionRecordsExecutionCore.js';
 import { PROJECT_ARCHIVE_CHANNEL } from '../../../shared/projectArchive.js';
+import type { ModelGroupSessionBindingView } from '../../../shared/modelGroups.js';
 import { WORKTREE_PROVISIONING_CHANNELS, type WorktreeProvisioningProgress } from '../../../shared/worktreeProvisioning.js';
 import { runProjectArchive } from '../projectArchive.js';
 import { getSessionRowSnapshot, getSessionRowSnapshotStrict, type SessionRowSnapshot } from '../sessionDispatchSnapshot.js';
@@ -496,19 +497,25 @@ export function broadcastSessionPatched(
     publishTaskChange({ kind: 'state', sessionId, state: { status: patch.status } }, ownerStamp);
   }
   try {
+    const binding = patch.modelGroupBinding as ModelGroupSessionBindingView | null | undefined;
+    let remotePatch = patch;
+    if (binding?.alignmentTarget?.agentDeviceId) {
+      const { alignmentTarget, ...remoteBinding } = binding;
+      remotePatch = { ...patch, modelGroupBinding: remoteBinding };
+    }
     if (isProvisionalSession(sessionId)) {
     } else if (hasCapturedScope) {
       broadcastTap.tapWindowBroadcast(
         'local-db:sessions:patched',
-        { sessionId, patch },
+        { sessionId, patch: remotePatch },
         ownerStamp,
       );
     } else if (ownerStamp === undefined) {
-      broadcastTap.tapWindowBroadcast('local-db:sessions:patched', { sessionId, patch });
+      broadcastTap.tapWindowBroadcast('local-db:sessions:patched', { sessionId, patch: remotePatch });
     } else {
       broadcastTap.tapWindowBroadcast(
         'local-db:sessions:patched',
-        { sessionId, patch },
+        { sessionId, patch: remotePatch },
         ownerStamp,
       );
     }
@@ -2559,7 +2566,7 @@ export async function setSessionProviderIdInDb(
 
 export async function setSessionSourceInDb(
   sessionId: string,
-  source: 'telegram' | 'x' | 'feishu' | 'discord-hook',
+  source: 'telegram' | 'x' | 'feishu' | 'discord-hook' | 'wecom-hook',
 ): Promise<void> {
   invalidateSessionGetFlight(sessionId);
   try {

@@ -539,46 +539,44 @@ describe('direct Chat Server client', () => {
       `/conversations/${id(1)}/executions`, `/conversations/${id(1)}/execution-failures`,
     ]));
   });
-  it('keeps owner labels scoped to each group and follows refreshed names without changing identities', () => {
+  it('keeps owner names scoped to each group and follows refreshed names without adding suffixes to unique companions', () => {
     const human = { ...snapshot().members[0], name: 'Nickname A' };
     const bot = { ...human, id: id(12), kind: 'bot' as const, name: 'Companion X', ownerName: 'Account B' };
     const messages = [message(20), { ...message(21), authorId: bot.id, author: { kind: 'bot', name: bot.name } }];
     const group = (name: string, roomNumber = 1) => ({ ...snapshot(), room: room(roomNumber), members: [{ ...human, name }, bot], messages });
     const project = (s: ChatSnapshot) => chatGroupView({ snapshot: s, messages, before: null }, id(11));
     const first = group('Nickname A');
-    expect(project(first).messages.map(m => m.authorName)).toEqual(['Nickname A', 'Companion X (Nickname A)']);
-    expect(chatRoomRow(first.room, first).item.display.subtitle).toBe('Nickname A · Companion X (Nickname A)');
-    expect(project(group('Nickname C')).messages[1].authorName).toBe('Companion X (Nickname C)');
-    expect(project(group('Nickname D', 2)).messages[1].authorName).toBe('Companion X (Nickname D)');
-    expect(project(first).messages[1].authorName).toBe('Companion X (Nickname A)');
-    for (const name of ['Account B', '   ']) expect(project(group(name)).messages[1].authorName).toBe('Companion X (Account B)');
-    expect(project({ ...first, members: [bot] }).messages[1].authorName).toBe('Companion X (Account B)');
-    expect(project({ ...first, members: [{ ...human, state: 'left' }, bot] }).messages[1].authorName).toBe('Companion X (Account B)');
-    expect(project({ ...first, members: [{ ...bot, ownerName: '   ' }] }).messages[1].authorName).toBe('Companion X');
-    expect(project(first).members.find(m => m.actorId === bot.id)).toMatchObject({ botId: bot.id, isOwned: false });
+    expect(project(first).messages.map(m => m.authorName)).toEqual(['Nickname A', 'Companion X']);
+    expect(chatRoomRow(first.room, first).item.display.subtitle).toBe('Nickname A · Companion X');
+    expect(project(first).members.find(m => m.actorId === bot.id)).toMatchObject({ botId: bot.id, name: 'Companion X', ownerName: 'Nickname A', isOwned: false });
+    expect(project(group('Nickname C')).members.find(m => m.actorId === bot.id)?.ownerName).toBe('Nickname C');
+    expect(project(group('Nickname D', 2)).members.find(m => m.actorId === bot.id)?.ownerName).toBe('Nickname D');
+    for (const name of ['Account B', '   ']) expect(project(group(name)).members.find(m => m.actorId === bot.id)?.ownerName).toBe('Account B');
+    expect(project({ ...first, members: [bot] }).members.find(m => m.actorId === bot.id)?.ownerName).toBe('Account B');
+    expect(project({ ...first, members: [{ ...human, state: 'left' }, bot] }).members.find(m => m.actorId === bot.id)?.ownerName).toBe('Account B');
+    expect(project({ ...first, members: [{ ...bot, ownerName: '   ' }] }).members.find(m => m.actorId === bot.id)?.ownerName).toBe('');
     expect(bot).toMatchObject({ name: 'Companion X', ownerName: 'Account B', ownerActorId: human.id });
   });
-  it.each(['Account B', ''])('keeps direct owner labels from account %s', ownerName => {
+  it.each(['Account B', ''])('keeps direct companion plain while preserving account ownerName %s', ownerName => {
     const human = { ...snapshot().members[0], name: 'Nickname A' };
     const bot = { ...human, id: id(12), kind: 'bot' as const, name: 'Companion X', ownerName };
     const source = { ...snapshot(), room: { ...room(), kind: 'direct' }, members: [human, bot] };
     const messages = [{ ...message(20), authorId: bot.id, author: { kind: 'bot', name: bot.name } }];
-    const label = ownerName ? 'Companion X (Account B)' : 'Companion X';
     const view = chatGroupView({ snapshot: source, messages, before: null }, human.id);
-    expect(view).toMatchObject({ name: label, messages: [{ authorName: label }] });
-    expect(view.members.find(m => m.actorId === bot.id)?.name).toBe(label);
-    expect(chatRoomRow(source.room, source).groupMembers?.find(m => m.botId === bot.id)?.name).toBe(label);
+    expect(view).toMatchObject({ name: 'Companion X', messages: [{ authorName: 'Companion X' }] });
+    expect(view.members.find(m => m.actorId === bot.id)?.name).toBe('Companion X');
+    expect(chatRoomRow(source.room, source).groupMembers?.find(m => m.botId === bot.id)?.name).toBe('Companion X');
   });
-  it('shows my own companion plainly in the timeline, roster and list row while others keep the owner', () => {
+  it('shows unique companions plainly in timeline, roster and list row and disambiguates collisions', () => {
     const self = { ...snapshot().members[0], id: id(11), name: 'Me', ownerActorId: id(11) };
     const mine = { ...self, id: id(12), kind: 'bot' as const, name: '蓝杉' };
     const theirs = { ...snapshot().members[0], id: id(13), kind: 'bot' as const, name: '青禾' };
     const source = { ...snapshot(), members: [...snapshot().members, self, mine, theirs] };
     const messages = [mine, theirs].map((bot, n) => ({ ...message(20 + n), authorId: bot.id, author: { kind: 'bot', name: bot.name } }));
     const view = chatGroupView({ snapshot: source, messages, before: null }, self.id);
-    expect(view.messages.map(m => m.authorName)).toEqual(['蓝杉', '青禾 (Other member)']);
-    expect(view.members.map(m => m.name)).toEqual(['Other member', 'Me', '蓝杉', '青禾 (Other member)']);
-    expect(chatRoomRow(source.room, source, self.id).item.display.subtitle).toBe('Other member · Me · 蓝杉 · 青禾 (Other member)');
+    expect(view.messages.map(m => m.authorName)).toEqual(['蓝杉', '青禾']);
+    expect(view.members.map(m => m.name)).toEqual(['Other member', 'Me', '蓝杉', '青禾']);
+    expect(chatRoomRow(source.room, source, self.id).item.display.subtitle).toBe('Other member · Me · 蓝杉 · 青禾');
     const namesake = { ...source, members: [...source.members, { ...mine, id: id(14), name: '青禾' }] };
     expect(chatGroupView({ snapshot: namesake, messages: [], before: null }, self.id).members.map(m => m.name).slice(-2))
       .toEqual(['青禾 (Other member)', '青禾 (Me)']);
@@ -588,16 +586,14 @@ describe('direct Chat Server client', () => {
     const first = { ...self, id: id(12), kind: 'bot' as const, name: 'Pico (Chris)' };
     const second = { ...first, id: id(13), name: 'Pico (Chris) (Chris)' };
     const view = chatGroupView({ snapshot: { ...snapshot(), members: [self, first, second] }, before: null, messages: [] }, self.id);
-    expect(view.members.slice(1).map(member => member.name)).toEqual([first.name, second.name]);
+    expect(view.members.slice(1).map(member => member.name)).toEqual([first.name, `${second.name} (Chris)`]);
     const members = chatGroupMentionRoster(view.members);
-    const text = '@Pico (Chris) (Chris) 请检查';
     const input = { members, allLabels: [] };
-    expect(resolveBotGroupMentions(text, input).botIds).toEqual([]);
-    expect(ambiguousBotGroupMentionLabels(text, input)).toEqual([second.name]);
-    expect(resolveBotGroupMentions(text, { ...input, members: members.filter(member => member.botId !== second.id) }).botIds)
-      .toEqual([first.id]);
-    expect(resolveBotGroupMentions(text, { ...input, tracked: [{ start: 0, botId: second.id, label: second.name }] }).botIds)
-      .toEqual([second.id]);
+    expect(resolveBotGroupMentions('@Pico (Chris) (Chris) 请检查', input).botIds).toEqual([first.id]);
+    expect(resolveBotGroupMentions('@Pico (Chris) (Chris) (Chris) 请检查', input).botIds).toEqual([second.id]);
+    expect(resolveBotGroupMentions('@Pico (Chris) (Chris) 请检查', {
+      ...input, tracked: [{ start: 0, botId: second.id, label: second.name }],
+    }).botIds).toEqual([second.id]);
   });
 
   it('preserves thread identity through projection into the history new-message counter', () => {
@@ -935,7 +931,7 @@ describe('direct Chat Server client', () => {
     const input = { clientId: 'quote-reply-operation', text: 'Agreed', mentions: { all: false, botIds: [] }, quote: { messageId: id(20) } };
     await client.send(id(1), input);
     expect(request).toHaveBeenLastCalledWith(`/conversations/${id(1)}/messages`, 'POST', expect.objectContaining({
-      mentions: [id(12)], content: [expect.objectContaining({ type: 'card', data: expect.objectContaining({ authorName: 'Current name (Nickname A)' }) }), { type: 'text', text: 'Agreed' }],
+      mentions: [id(12)], content: [expect.objectContaining({ type: 'card', data: expect.objectContaining({ authorName: 'Current name' }) }), { type: 'text', text: 'Agreed' }],
     }));
     original.deleted = true;
     request.mockClear();

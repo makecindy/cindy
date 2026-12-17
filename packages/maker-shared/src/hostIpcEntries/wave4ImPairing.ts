@@ -9,7 +9,7 @@ const object = (properties: Record<string, HostIpcSchema>) => ({ type: 'object',
 const array = (items: HostIpcSchema) => ({ type: 'array', items } as const);
 const optional = (schema: HostIpcSchema) => ({ ...schema, optional: true } as const);
 const channel = choice('telegram', 'feishu', 'wecom', 'dingtalk', 'discord', 'imessage');
-const provider = choice('telegram', 'x', 'feishu', 'discord');
+const provider = choice('telegram', 'x', 'feishu', 'discord', 'wecom');
 const status = choice('disabled', 'connecting', 'connected', 'standby', 'error');
 const binding = object({
   provider: choice('slack', ...provider.enum),
@@ -37,7 +37,7 @@ const result = object({ hook: object({
   pendingBind: { ...object({ purpose: optional(choice('communications')), state: choice('pending', 'denied', 'expired', 'failed'),
     message: nullable, authorizeUrl: nullable, reason: nullable, installUrl: nullable, teamId: nullable,
     intent: choice('add', 'rebind') }), nullable: true },
-  serverMultiTeam: flag, serverSlackCommunications: optional(flag), telegram: lane, x: lane, feishu: lane, discord: lane,
+  serverMultiTeam: flag, serverSlackCommunications: optional(flag), telegram: lane, x: lane, feishu: lane, discord: lane, wecom: lane,
 }) });
 const native = { contractVersion: 1, nativeOnly: true, documentScope: 'connection',
   sender: 'trusted-app-renderer', audience: ['local'] } as const;
