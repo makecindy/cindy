@@ -7,6 +7,8 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import type { LiziMcpSessionContext } from '@cindy/mcps';
 
+import { isPeerTargetId, PEER_OUTBOUND_CHANNEL, type PeerOutboundPort } from '../peer-inbox/peerInboxOutboundCore.js';
+
 export const IM_OUTBOUND_CHANNELS = [
   'telegram',
   'feishu',
@@ -588,6 +590,7 @@ export interface ImOutboundMcpDeps {
   authorizeCaller(context: LiziMcpSessionContext): Promise<{ assertCurrent(): void }>;
   authorizeFile(context: LiziMcpSessionContext, realFilePath: string): Promise<boolean>;
   adapter: ImOutboundAdapter;
+  peer?: PeerOutboundPort;
 }
 
 const EXT_TO_MIME: Record<string, string> = {
@@ -642,6 +645,9 @@ function maxFileBytesFor(channel: ImOutboundChannel): number {
 }
 
 function requireTarget(targetId: string): ParsedImTargetId {
+  if (isPeerTargetId(targetId)) {
+    throw new ImOutboundError('UNSUPPORTED_ON_CHANNEL', 'Cindy message targets only support send_message with text.');
+  }
   const target = parseImTargetId(targetId);
   if (!target) {
     throw new ImOutboundError('INVALID_TARGET_ID', 'target_id is invalid; call list_targets first.');
@@ -650,9 +656,9 @@ function requireTarget(targetId: string): ParsedImTargetId {
 }
 
 const IM_LIST_TARGETS_SCHEMA = z.object({
-  channel: z.enum(IM_OUTBOUND_CHANNELS).optional().describe('Filter by IM platform.'),
+  channel: z.enum([...IM_OUTBOUND_CHANNELS, PEER_OUTBOUND_CHANNEL]).optional().describe('Filter by IM platform, or "cindy" for Cindy messages.'),
   transport: z.enum(IM_OUTBOUND_TRANSPORTS).optional().describe('Filter by personal or official bot.'),
-  query: z.string().min(1).max(128).optional().describe('Case-insensitive substring match on chat name or id.'),
+  query: z.string().min(1).max(128).optional().describe('Case-insensitive substring match on chat name or id. For Cindy messages it searches colleagues by name or department.'),
   refresh: z.boolean().optional().describe('Bypass short-lived target/membership caches.'),
 });
 const IM_SEND_MESSAGE_SCHEMA = z.object({
@@ -754,26 +760,35 @@ export function createImOutboundMcpServer(deps: ImOutboundMcpDeps): McpServer {
   server.registerTool(
     'list_targets',
     {
-      description: 'List reachable IM chats across connected personal and official Cindy bots (Telegram, Feishu/Lark, Discord, Slack, WeCom, DingTalk, WeChat). Call first to obtain target_id, per-target capabilities (edit/delete/react/pin/read/poll), and per-channel formatting guidance (including native table support).',
+      description: 'List reachable IM chats across connected personal and official Cindy bots (Telegram, Feishu/Lark, Discord, Slack, WeCom, DingTalk, WeChat). Call first to obtain target_id, per-target capabilities (edit/delete/react/pin/read/poll), and per-channel formatting guidance (including native table support). Also lists people reachable by Cindy message (channel "cindy"): those go to the other person\'s Cindy, not to the person.',
       inputSchema: IM_LIST_TARGETS_SCHEMA,
       annotations: { readOnlyHint: true, destructiveHint: false },
     },
     ({ channel, transport, query, refresh }) =>
       runAuthorized(async (_ctx, assertCurrent) => {
-        const res = await deps.adapter.listTargets(
-          {
-            ...(channel ? { channel } : {}),
-            ...(transport ? { transport } : {}),
-            ...(query ? { query } : {}),
-            ...(refresh !== undefined ? { refresh } : {}),
-          },
-          assertCurrent,
-        );
+        const res: ImOutboundListResult = channel === PEER_OUTBOUND_CHANNEL
+          ? { targets: [], channels: [] }
+          : await deps.adapter.listTargets(
+            {
+              ...(channel ? { channel } : {}),
+              ...(transport ? { transport } : {}),
+              ...(query ? { query } : {}),
+              ...(refresh !== undefined ? { refresh } : {}),
+            },
+            assertCurrent,
+          );
         const channels = res.channels.map((entry) => ({
           ...entry,
           formatting: entry.formatting ?? IM_CHANNEL_FORMATTING[entry.channel],
         }));
-        return { ok: true, ...res, channels };
+        const peer = deps.peer && (!channel || channel === PEER_OUTBOUND_CHANNEL) && transport !== 'official'
+          ? await deps.peer.list(query)
+          : null;
+        return {
+          ok: true, ...res,
+          targets: [...res.targets, ...(peer?.targets ?? [])],
+          channels: [...channels, ...(peer ? [peer.channel] : [])],
+        };
       }),
   );
 
@@ -784,12 +799,18 @@ export function createImOutboundMcpServer(deps: ImOutboundMcpDeps): McpServer {
       inputSchema: IM_SEND_MESSAGE_SCHEMA,
     },
     ({ target_id, text, thread_id, reply_to_message_id, silent, format, idempotency_key }) =>
-      runAuthorized(async (_ctx, assertCurrent) => {
-        const target = requireTarget(target_id);
+      runAuthorized(async (ctx, assertCurrent) => {
         const trimmed = text.trim();
         if (!trimmed) {
           throw new ImOutboundError('INVALID_ARGS', 'text must be non-empty.');
         }
+        if (isPeerTargetId(target_id)) {
+          if (!deps.peer || !ctx.sessionId) throw new ImOutboundError('CHANNEL_UNAVAILABLE', 'Cindy messages are not available in this task.');
+          return deps.peer.send({
+            targetId: target_id, text: trimmed, sessionId: ctx.sessionId, idempotencyKey: idempotency_key?.trim(),
+          }, assertCurrent);
+        }
+        const target = requireTarget(target_id);
         const effectiveThreadId = thread_id?.trim() || target.threadId;
         return deps.adapter.sendMessage(
           target,

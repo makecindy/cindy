@@ -2983,6 +2983,51 @@ it('only infers visible, ready local imports and respects exact registration and
   expect(await readNewTaskWorkspaceKind(workingDir)).toBe('dialogue');
 });
 
+it('retains separate subprojects after binding worktrees and refreshing the task list', async () => {
+  const repo = normalizeWorkingDirForStorage(realpathSync(h.userDataDir!))!;
+  const db = h.sqlite!;
+  const register = db.prepare('INSERT INTO recent_workdirs VALUES (?, 1)');
+  const expected = [];
+  for (const id of ['first', 'second']) {
+    const projectDir = `${repo}/apps/${id}`;
+    const workingDir = `${repo}/.cindy-worktrees/${id}`;
+    await mkdir(projectDir, { recursive: true });
+    register.run(projectDir);
+    if (id === 'second') register.run(repo);
+    await invokeCreate({ id, agentKind: 'codex', workspaceKind: 'project', workingDir: projectDir });
+    await invokeUpdate(id, { workingDir });
+    expect(db.prepare('SELECT project_dir, working_dir FROM sessions WHERE id = ?').get(id))
+      .toEqual({ project_dir: projectDir, working_dir: workingDir });
+    expected.push(expect.objectContaining({ id, projectDir, workingDir, workspaceKind: 'project' }));
+  }
+  expect(await h.handlers.get('local-db:sessions:list')!({}, 20, 'active')).toEqual(expect.arrayContaining(expected));
+});
+
+it.each(['visible', 'hidden', 'missing', 'unregistered'])('checks the %s local plugin worktree source before assigning a project', async state => {
+  const baseRepo = normalizeWorkingDirForStorage(realpathSync(h.userDataDir!))!;
+  const sourceDir = baseRepo + '/child';
+  const workingDir = baseRepo + '/.cindy-worktrees/task';
+  if (state !== 'missing') await mkdir(sourceDir);
+  if (state !== 'unregistered') h.sqlite!.prepare('INSERT INTO recent_workdirs VALUES (?, 1)').run(sourceDir);
+  if (state === 'hidden') {
+    await writeFile(path.join(baseRepo, 'sidebar-settings.json'), JSON.stringify({ hiddenProjectKeys: [`local:${sourceDir}`] }));
+  }
+  const create = vi.fn(async (request: CreateWorktreeReq) => ({
+    ok: true as const, meta: { ...request, path: workingDir, branch: 'cindy/task', createdAt: '2026-01-01T00:00:00.000Z' },
+  }));
+  registerSessionIpc(undefined, { localPluginWorktrees: { create, discard: vi.fn() } });
+  const row = await invokeCreate({
+    id: 'plugin-child', agentKind: 'acp', providerId: 'acp-plugin:fixture:marker',
+    workspaceKind: 'project', workingDir: baseRepo,
+    localPluginWorktree: { sourceDir, name: 'task', sourceBranch: 'feature/marker' },
+  });
+  expect(create).toHaveBeenCalledWith(expect.objectContaining({ baseRepo, sourceBranch: 'feature/marker' }), expect.any(Function));
+  expect(row).toMatchObject({
+    workingDir, worktreePath: workingDir, projectDir: state === 'visible' ? sourceDir : null,
+    workspaceKind: state === 'visible' ? 'project' : 'dialogue',
+  });
+});
+
 it('opens a normal renderer task through shared model admission', async () => {
   const admission = vi.fn(async (body: SessionOpenBody) => ({ ...body, agentKind: 'codex' as const,
     model: 'selected-model', providerId: 'selected-provider', effort: '', fastMode: false }));
@@ -3106,7 +3151,10 @@ it('provisions the local worktree when the plugin engine runs on another compute
     .toEqual({ worktree_path: normalizeWorkingDirForStorage(managedPath), agent_device_id: 'other-computer' });
 });
 
-it.each([{ remoteHostId: 'ssh-host' }, { orcaRole: 'worker' }])(
+it.each([
+  { remoteHostId: 'ssh-host' }, { orcaRole: 'worker' },
+  { localPluginWorktree: { name: 'fixture', sourceBranch: 'main', sourceDir: '../other' } },
+])(
   'rejects local ACP worktree provisioning for %j before any Git or task write',
   async (placement) => {
     const create = vi.fn();

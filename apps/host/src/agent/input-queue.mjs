@@ -43,6 +43,7 @@ import { randomUUID } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createSchedulerQueueBridge } from '../../../desktop/src/main/maker-ipc/schedulerQueueBridge.ts';
 import { createQueuedAcceptedCallbacks } from '../../../desktop/src/main/maker-ipc/queuedAcceptedCallbacks.ts';
+import { matchesPeerInboxClaim } from '../../../desktop/src/main/peer-inbox/peerInboxTurn.ts';
 import { attemptHandoffSteer, AUTHORIZED_QUIET_SESSION_HANDOFF } from '../../../desktop/src/main/maker-ipc/sessionHandoffCore.ts';
 import { bindTaskActionInput, preserveLocalTaskActionDeliveryGuard, taskActionInputEditGuard, TASK_ACTION_INPUT_GUARD } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.ts';
 import { readTaskActionInput } from '../../../desktop/src/main/maker-ipc/taskActionInput.ts';
@@ -98,7 +99,7 @@ function requireTailRecoveryGuard(opts) {
 }
 
 function canSteerStoredRow(row) {
-  if (row.origin?.kind === 'scheduler' || row.silent || row.feishuCardReply || row.feishuGuestScope) return false;
+  if (row.origin?.kind === 'scheduler' || row.silent || row.feishuCardReply || row.feishuGuestScope || row.peerInbox) return false;
   if (row.origin?.kind !== 'orca' && row.sourcePlugin?.pluginId) return false;
   return !row.text.startsWith(UI_ACTION_TRIGGER_PREFIX) && !isHiddenPendingQueueClientId(row.clientId);
 }
@@ -155,6 +156,7 @@ function composeInput(item, stored, handoff, remoteAssignment) {
     result.autoReviewUserText = handoff.autoReviewUserText;
     if (handoff.feishuCardReply) result.feishuCardReply = handoff.feishuCardReply;
     if (handoff.feishuGuestScope) result.feishuGuestScope = handoff.feishuGuestScope;
+    if (handoff.peerInbox) result.peerInbox = handoff.peerInbox;
     result.origin = handoff.origin;
     result.sourcePlugin = handoff.sourcePlugin;
     if (handoff.silent === true) result.silent = true;
@@ -1470,6 +1472,36 @@ export function createInputQueue(deps) {
           requireDurable: true,
         });
         if (!target?.ok) throw new Error('CARD_TARGET_GONE');
+      },
+      hasPendingPeerInboxInput(id, messageId, clientId, assertInboxCurrent) {
+        return command(id, () => {
+          assertInboxCurrent();
+          if (!coordinator.isQueueRestored(id)) throw new Error('Peer inbox queue is unavailable');
+          return coordinator.hasQueuedItemWhere(id, item => matchesPeerInboxClaim(item, messageId, clientId),
+            { includeRecovery: true });
+        }, { checkRestore: assertInboxCurrent });
+      },
+      async enqueuePeerInbox(id, item, handoff, assertInboxCurrent) {
+        let started = false;
+        try {
+          const target = await api.enqueue(id, item, {
+            peerInbox: handoff.peerInbox, sourcePlugin: handoff.sourcePlugin,
+            handoffFirstInput: handoff.firstInput === true,
+            validateTarget: async () => {
+              const stored = await deps.readSession(id, { forHandoff: true });
+              assertCurrent();
+              assertInboxCurrent();
+              return stored && !stored.remoteHostId ? { ok: true } : { ok: false, errorCode: 'NOT_FOUND' };
+            },
+            taskActionDeliveryGuard: async () => { assertCurrent(); assertInboxCurrent(); },
+            onQueueAcceptanceStarted: () => { started = true; },
+            requireDurable: true,
+          });
+          return target?.ok ? { ok: true } : { ok: false, errorCode: target?.errorCode ?? 'DELIVERY_FAILED' };
+        } catch (error) {
+          if (started) return { ok: true };
+          throw error;
+        }
       },
       async enqueueCompanion(id, item, assertHome) {
         if (getDeviceLinkInvokeContext()?.sharedTask)

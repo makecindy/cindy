@@ -7175,6 +7175,28 @@ describe('AgentInputCoordinator send transaction', () => {
     });
   });
 
+  it.each([false, true])('keeps the peer inbox claim across retries with assistant progress %s', async progress => {
+    const h = createHarness();
+    const sid = 'peer-inbox-retry';
+    const messageId = '20000000-0000-4000-8000-000000000001';
+    const clientId = `peer-inbox:${messageId}:2`;
+    h.setHasAssistantProgressAfter(async () => progress);
+    h.coordinator.enqueue(sid, makeItem(clientId, 'inbox message', { peerInbox: { messageId } }));
+    await flush();
+
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(sid, 'error', 'turn failed');
+      await flush();
+      await h.coordinator.retryLastError(sid);
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(attempt + 2);
+      const send = h.sendToAgent.mock.lastCall?.[3];
+      expect(send?.persistUserMessage?.clientId).not.toBe(clientId);
+      expect(send?.peerInbox).toEqual({ messageId, claimClientId: clientId });
+    }
+  });
+
   it('continue-prompt retry (turn made progress) never supersedes the original row', async () => {
     const h = createHarness();
     const sid = 'retry-supersede-continue-exempt';
@@ -19566,6 +19588,42 @@ describe('Orca report durable recovery', () => {
       } finally { vi.useRealTimers(); }
     },
   );
+
+  it.each(['enabled', 'disabled'] as const)('respects smart routing for a terminal ACP source notice (%s)', async policy => {
+    vi.useFakeTimers();
+    try {
+      const h = createHarness();
+      const { modelGroupInputs, runtimeFallback } = wireHostReportRecovery(h);
+      runtimeFallback.mockResolvedValueOnce({ session: null, outcome: 'switched', sourceSwitch: { from: 'A', to: 'B' } });
+      const item = makeItem('original', 'check the draft');
+      item.createOpts.agentKind = 'acp';
+      item.createOpts.providerId = 'acp-plugin:cindy-antigravity-acp:agy';
+      modelGroupInputs.set(item.createOpts, policy);
+      h.coordinator.enqueue('task', item);
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledOnce();
+      h.setRunning(false);
+      const message = 'The current model source is unavailable.';
+      h.coordinator.onTurnEvent('task', 'error', message, { reason: 'provider_auth_or_access' });
+      expect(h.coordinator.isAutoResumePending('task')).toBe(policy === 'enabled');
+      await vi.advanceTimersByTimeAsync(1_000);
+      await flush();
+      if (policy === 'disabled') {
+        expect(runtimeFallback).not.toHaveBeenCalled();
+        expect(h.sendToAgent).toHaveBeenCalledOnce();
+        expect(h.coordinator.getProjection('task').error).toBe(message);
+      } else {
+        expect(runtimeFallback).toHaveBeenCalledExactlyOnceWith('task', 1, expect.any(Number), true, expect.any(Function),
+          expect.objectContaining({ retrySameSource: false, accountUnavailable: true }), 'auth');
+        expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+        expect(h.sendToAgent.mock.calls[1][1]).toMatchObject({ content: 'check the draft' });
+        expect(h.sendToAgent.mock.calls[0][3].persistUserMessage?.clientId).toBe('original');
+        const replay = h.sendToAgent.mock.calls[1][3].persistUserMessage;
+        expect(replay).toMatchObject({ autoResume: true, automaticReplaySourceClientId: 'original' });
+        expect(replay?.clientId).not.toBe('original');
+      }
+    } finally { vi.useRealTimers(); }
+  });
 
   it('auto-switches a direct Worker assignment bound to smart routing and supports provider-group failover', async () => {
     vi.useFakeTimers();

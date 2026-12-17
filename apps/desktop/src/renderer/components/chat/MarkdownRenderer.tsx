@@ -19,6 +19,7 @@ import { createElement, memo, useId, useCallback, useEffect, useLayoutEffect, us
 import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { remarkGroupMessageLines } from './remarkGroupMessageLines';
+import { withMessageSnapshot } from './remarkMessageSnapshot';
 import { remarkUnicodeListMarkers } from './remarkUnicodeListMarkers';
 import remarkCjkFriendly from 'remark-cjk-friendly';
 import remarkMath from 'remark-math';
@@ -282,6 +283,7 @@ const allowlistedImageUrlTransform: UrlTransform = (url, key) => {
 };
 
 interface MarkdownRendererProps {
+  messageSnapshot?: object;
   preserveGroupMessageLines?: boolean;
   renderRichAnswers?: boolean;
   galleryMessageKey?: string;
@@ -1495,6 +1497,7 @@ function InlineCodeWithTarget({
 }
 
 const MarkdownRendererBase = memo(function MarkdownRendererBase({
+  messageSnapshot,
   preserveGroupMessageLines,
   workingDir,
   content,
@@ -1526,8 +1529,9 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
   const svgFenceOpen = unclosedSvgBodies.length > 0;
   const remarkPlugins = useMemo(() => {
     const plugins = allowPrivilegedLinks ? REMARK_PLUGINS_PRIVILEGED : REMARK_PLUGINS;
-    return preserveGroupMessageLines ? [...plugins, remarkGroupMessageLines] : plugins;
-  }, [allowPrivilegedLinks, preserveGroupMessageLines]);
+    if (preserveGroupMessageLines) return [...plugins, remarkGroupMessageLines];
+    return messageSnapshot && !isStreaming ? withMessageSnapshot(plugins, messageSnapshot) : plugins;
+  }, [allowPrivilegedLinks, preserveGroupMessageLines, isStreaming, messageSnapshot]);
   const reducedMotion = useReducedMotion();
   const streamFadeEnabled = useStreamFadeEnabled();
   const streamFade = isStreaming && !reducedMotion && streamFadeEnabled;
