@@ -92,8 +92,8 @@ import {
   extractRenderedMarkdownImageTargets,
   type MarkdownImageTargetCache,
 } from './markdownImageTargets';
+import { isAgentTaskToolCall } from '@cindy/maker-shared/message-normalize';
 import {
-  isAgentTaskToolName,
   lookupSubagentRunStatus,
   type SubagentRunStatusIndex,
 } from '@cindy/maker-shared/agent-task';
@@ -1967,7 +1967,8 @@ export function buildRenderItems(
         continue;
       }
 
-      if (isAgentTaskToolName(toolName) || isWorkflowToolName(toolName)) {
+      const update = findTaskUpdate(taskUpdates, msg);
+      if (isAgentTaskToolCall(toolName, msg, update) || isWorkflowToolName(toolName)) {
         flushSegment();
         let result =
           typeof msg.toolUseId === 'string' && msg.toolUseId.length > 0
@@ -1991,7 +1992,6 @@ export function buildRenderItems(
           }
           j++;
         }
-        const update = findTaskUpdate(taskUpdates, msg);
         const durableStatus = lookupSubagentRunStatus(
           opts?.subagentRunStatuses,
           msg.toolUseId,
