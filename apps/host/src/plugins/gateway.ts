@@ -29,7 +29,7 @@ import { isBotAuthorizationSession } from '../../../desktop/src/main/maker-ipc/b
 import { resolveGhostFsSessionSnapshot } from '../../../desktop/src/main/maker-ipc/ghostFsSessionSnapshot.js';
 import type { GhostGrantConfirmBridge } from '../../../desktop/src/main/cindy-brain/ghostGrantConfirmBridge.js';
 import { dataOwnerStorageKey } from '../../../desktop/src/main/dataOwnerPath.js';
-import { hostBlobStore, hostChatAttachments } from '../media-store.js';
+import { hostBlobStore, hostChatAttachments, publishHostLocalMedia } from '../media-store.js';
 import { readDeviceLinkModelSelectionOrigin } from '../../../desktop/src/main/device-link/invoke-context.js';
 import type { createHostPluginRuntime } from './runtime.js';
 
@@ -195,6 +195,25 @@ export function createHostPluginGateway(options: GatewayOptions) {
     acquireGhostMutationLeaseForMcp: runtime.acquireMutationLease,
     isGhostAvailableForActiveSession: id => runtime.current() && runtime.getGhost(id) !== null,
     getGhostHandoffStore: () => runtime.handoff,
+    publishImage(sourcePath, context, deps, action) {
+      const session = options.getSession(context.sessionId);
+      const snapshot = session && resolveGhostFsSessionSnapshot(options.getSession, context.sessionId, session.instanceId);
+      return publishHostLocalMedia(sourcePath, context, {
+        ...deps,
+        isCurrent() {
+          if (!database || getCurrentDbClientSnapshot() !== database || !runtime.current()
+            || !snapshot?.workingDir || path.resolve(snapshot.workingDir) !== path.resolve(context.workingDir)
+            || snapshot.remoteHostId || snapshot.planModeEnabled || snapshot.permissionMode === 'plan'
+            || snapshot.isCurrent?.() !== true || !deps.isCurrent() || options.isProfileHeld?.()) return false;
+          try {
+            options.assertWritable?.();
+            return true;
+          } catch {
+            return false;
+          }
+        },
+      }, action);
+    },
     blobStore: hostBlobStore,
     commitMessageMediaRefs: hostChatAttachments.commitMessageMediaRefs,
     resolveGhostAttachmentUrl: createGhostAttachmentResolver(hostBlobStore, createImageCacheStore(() => options.profileDir)),
