@@ -1,6 +1,5 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef } from "react";
 import {
-  ActivityIndicator,
   Modal,
   Pressable,
   StyleSheet,
@@ -15,8 +14,8 @@ import type {
 import { SheetModal } from "@/session/SheetModal";
 import { Text } from "@/components/AppText";
 import { HtmlWebsiteBrowser } from "@/session/HtmlWebsiteBrowser";
-import { HtmlSnapshotReader } from "@/session/HtmlFileReader";
-import type { MobileHtmlPreview } from "@/session/mobileHtmlPreview";
+import { PluginWebPreview } from "./PluginWebPreview";
+import type { PreviewReader } from "./pluginPreviewTransfer";
 import { PluginScheduleDraft } from "./PluginScheduleDraft";
 import { PluginMediaViewer } from "./PluginMediaViewer";
 import {
@@ -24,7 +23,6 @@ import {
   lineHeight,
   spacing,
   typeScale,
-  useTheme,
   useThemedStyles,
   type ThemeColors,
 } from "@/theme";
@@ -40,49 +38,17 @@ export function PluginNativeIntent({
   intent: Intent;
   deviceId: string;
   onClose(): void;
-  readPreview(
-    url: string,
-    offset: number,
-    revision?: string,
-  ): Promise<PluginPageFetchResult>;
+  readPreview: PreviewReader;
   readMedia(path: string, offset: number): Promise<PluginPageFetchResult>;
   pushRefreshActive?: boolean;
 }) {
   const { t } = useTranslation(),
-    { colors } = useTheme(),
     styles = useThemedStyles(makeStyles),
     insets = useSafeAreaInsets();
-  const [preview, setPreview] = useState<MobileHtmlPreview>(),
-    [failed, setFailed] = useState(false);
   const closed = useRef(Promise.resolve()).current;
   const local =
     intent.kind === "preview" &&
     ["localhost", "127.0.0.1", "[::1]"].includes(new URL(intent.url).hostname);
-  useEffect(() => {
-    if (intent.kind !== "preview" || !local) return;
-    const controller = new AbortController();
-    let prepared: MobileHtmlPreview | undefined;
-    void import("./pluginLocalPreview")
-      .then((module) =>
-        module.preparePluginLocalPreview(
-          intent.url,
-          readPreview,
-          controller.signal,
-        ),
-      )
-      .then((value) => {
-        prepared = value;
-        if (controller.signal.aborted) void value.close();
-        else setPreview(value);
-      })
-      .catch(() => {
-        if (!controller.signal.aborted) setFailed(true);
-      });
-    return () => {
-      controller.abort();
-      void prepared?.close().catch(() => {});
-    };
-  }, [intent.id]);
   if (intent.kind === "schedule")
     return (
       <PluginScheduleDraft
@@ -112,6 +78,9 @@ export function PluginNativeIntent({
         </View>
       </SheetModal>
     );
+  if (local) return (
+    <PluginWebPreview key={intent.id} intent={intent} deviceId={deviceId} read={readPreview} onClose={onClose} />
+  );
   return (
     <Modal visible animationType="slide" onRequestClose={onClose}>
       <View
@@ -135,29 +104,12 @@ export function PluginNativeIntent({
             <Text style={styles.body}>{t("plugins.returnToPlugin")}</Text>
           </Pressable>
         </View>
-        {local ? (
-          <>
-            <Text style={styles.hint}>{t("plugins.computerPreview")}</Text>
-            {preview ? (
-              <HtmlSnapshotReader
-                preview={preview}
-                onError={() => setFailed(true)}
-              />
-            ) : !failed ? (
-              <ActivityIndicator color={colors.textSecondary} />
-            ) : null}
-            {failed ? (
-              <Text style={styles.hint}>{t("plugins.previewFailed")}</Text>
-            ) : null}
-          </>
-        ) : (
-          <HtmlWebsiteBrowser
-            visit={{ url: intent.url, snapshotClosed: closed }}
-            insets={{ top: 0, bottom: 44, left: 0, right: 0 }}
-            chrome={{ top: 0, bottom: 0, left: 0, right: 0, standalone: true, onClose }}
-            onReturn={onClose}
-          />
-        )}
+        <HtmlWebsiteBrowser
+          visit={{ url: intent.url, snapshotClosed: closed }}
+          insets={{ top: 0, bottom: 44, left: 0, right: 0 }}
+          chrome={{ top: 0, bottom: 0, left: 0, right: 0, standalone: true, onClose }}
+          onReturn={onClose}
+        />
       </View>
     </Modal>
   );

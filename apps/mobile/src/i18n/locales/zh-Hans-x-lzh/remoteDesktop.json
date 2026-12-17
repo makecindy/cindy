@@ -89,6 +89,8 @@
   "disconnect": "断连",
   "back": "归",
   "connect": "连",
+  "retrySelectedDisplay": "重试所选屏",
+  "connectAvailableDisplay": "连可用之屏",
   "connecting": "方连…",
   "reconnecting": "方重连…",
   "connectionTimeout": "连接逾时。请察网络及机是否在线，然后重连。",

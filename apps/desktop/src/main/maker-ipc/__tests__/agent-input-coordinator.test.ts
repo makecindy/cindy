@@ -7175,6 +7175,28 @@ describe('AgentInputCoordinator send transaction', () => {
     });
   });
 
+  it.each([false, true])('keeps the peer inbox claim across retries with assistant progress %s', async progress => {
+    const h = createHarness();
+    const sid = 'peer-inbox-retry';
+    const messageId = '20000000-0000-4000-8000-000000000001';
+    const clientId = `peer-inbox:${messageId}:2`;
+    h.setHasAssistantProgressAfter(async () => progress);
+    h.coordinator.enqueue(sid, makeItem(clientId, 'inbox message', { peerInbox: { messageId } }));
+    await flush();
+
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(sid, 'error', 'turn failed');
+      await flush();
+      await h.coordinator.retryLastError(sid);
+      await flush();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(attempt + 2);
+      const send = h.sendToAgent.mock.lastCall?.[3];
+      expect(send?.persistUserMessage?.clientId).not.toBe(clientId);
+      expect(send?.peerInbox).toEqual({ messageId, claimClientId: clientId });
+    }
+  });
+
   it('continue-prompt retry (turn made progress) never supersedes the original row', async () => {
     const h = createHarness();
     const sid = 'retry-supersede-continue-exempt';

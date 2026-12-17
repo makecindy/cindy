@@ -882,11 +882,12 @@ function CardControls({
             void invokePlugin(invoke, deviceId, pluginId, 'intent:ack', { pageId: lease, intentId })
               .catch(() => { if (lifetime.current === token && current()) setUnknown(true); });
           }}
-          readPreview={(url, offset, revision) => {
+          readPreview={(url, offset, revision, options) => {
             if (!current() || !focusedRef.current || AppState.currentState !== 'active')
               return Promise.reject(new Error('PLUGIN_PAGE_CLOSED'));
             return invokePlugin<PluginPageFetchResult>(invoke, deviceId, pluginId, 'preview:fetch', {
               pageId: lease, intentId: previewIntent.id, url, offset,
+              ...options,
               ...(revision ? { revision } : {}),
             });
           }}
