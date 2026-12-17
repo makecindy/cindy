@@ -1,4 +1,4 @@
-import { BrowserWindow, dialog } from 'electron';
+import { BrowserWindow, dialog, shell } from 'electron';
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../appSessionState.js';
 import { t } from '../i18n.desktop.js';
 import type { confirmInWindow } from '../mainConfirmation.js';
@@ -15,6 +15,7 @@ export function installProviderImportDialog(confirm: typeof confirmInWindow) {
       const { dataOwnerId, ownerGeneration } = getActiveDataOwnerPushStamp();
       return dataOwnerId && !isAppSessionBoundaryPending() ? JSON.stringify([dataOwnerId, ownerGeneration]) : null;
     },
+    openAuthorization: url => shell.openExternal(url),
     get dialog() { return dialog; },
     async approve(win, { providerId, action, destination }, signal) {
       const message = destination ? t('settings.providers.import.local.confirmDestination')

@@ -7,6 +7,7 @@ type Approval = { providerId: string; action: 'create' | 'update' | 'replace-key
 type WindowServices = {
   window(event: IpcMainInvokeEvent): BrowserWindow | null;
   owner(): string | null;
+  openAuthorization?(url: string): Promise<void>;
   dialog: Parameters<typeof pickProviderImportFile>[3];
   approve(window: BrowserWindow, approval: Approval, signal: AbortSignal): Promise<boolean>;
 };
@@ -20,8 +21,7 @@ function deny(): never {
   throw createIpcError('PERMISSION_DENIED', 'Original import window required');
 }
 
-export async function invokeProviderImport(event: IpcMainInvokeEvent, document: Document,
-  channel: string, args: readonly unknown[], call: (intent: unknown) => Promise<unknown>) {
+export function captureProviderWindow(event: IpcMainInvokeEvent, document: Document) {
   const native = services ?? deny();
   const frame = event.senderFrame;
   const owner = native.owner();
@@ -32,6 +32,12 @@ export async function invokeProviderImport(event: IpcMainInvokeEvent, document: 
         event.sender.isDestroyed() || frame !== event.sender.mainFrame || window !== native.window(event)) deny();
   };
   check();
+  return { native, window, check };
+}
+
+export async function invokeProviderImport(event: IpcMainInvokeEvent, document: Document,
+  channel: string, args: readonly unknown[], call: (intent: unknown) => Promise<unknown>) {
+  const { native, window, check } = captureProviderWindow(event, document);
   if (channel === 'maker:provider:import:file') {
     if (args.length) deny();
     const { ticket } = await call({ start: true }) as { ticket: string };

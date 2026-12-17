@@ -11,6 +11,11 @@ const object = (properties: Record<string, HostIpcSchema>) => ({ type: 'object',
 const either = (...variants: HostIpcSchema[]) => ({ type: 'oneOf', variants } as const);
 const ticket = object({ ticket: text });
 
+const ok = object({ ok: yes });
+const address = { ...text, maxLength: 12288 };
+const oauth = { ...local, timeoutMs: 610_000 };
+const id = { ...text, maxLength: 100 };
+
 export const MAKER_PROVIDER_AUTH_IPC: readonly HostIpcEntry[] = [
   {
     channel: 'maker:claude-oauth:status',
@@ -38,5 +43,21 @@ export const MAKER_PROVIDER_AUTH_IPC: readonly HostIpcEntry[] = [
       file: { ...text, maxLength: 32768 }, document: text, dev: text, ino: text, size: text, ctime: text,
     }) }))],
     result: either(ticket, object({ ids: { type: 'array', items: text, maxItems: 50 } })),
+  },
+  { ...local, channel: 'maker:provider:oauth:cancel', params: [ticket], result: ok },
+  {
+    ...oauth, channel: 'maker:provider:oauth:login',
+    params: [either(object({ id, ownerId: { ...text, optional: true }, method: { ...choose('browser', 'device'), optional: true } }),
+      object({ ticket: text, step: choose('run', 'observe', 'ack', 'commit') }))],
+    result: either(ticket, object({ ok: { type: 'boolean' }, reason: { ...text, optional: true } }),
+      object({ phase: choose('device-code'), userCode: text, verificationUrl: address, expiresAt: { type: 'number' } }),
+      object({ phase: choose('browser-url'), url: address }), object({ ended: yes }), object({ accepted: yes }), object({ ready: yes })),
+  },
+  {
+    ...local, channel: 'maker:provider:oauth:logout',
+    params: [object({ id, owner: { ...object({ dataOwnerId: text, ownerGeneration: { type: 'number', integer: true } }),
+      optional: true }, interrupt: { ...yes, optional: true } })],
+    result: either(ok, object({ ok: { type: 'boolean', literal: false }, confirmationRequired: choose('codex-image-generation-reload'),
+      busyCount: { type: 'number', integer: true } })),
   },
 ];

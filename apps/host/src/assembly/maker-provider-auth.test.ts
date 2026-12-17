@@ -35,6 +35,9 @@ import type { DocumentRegistration } from './request-document.js';
 import { createSessionControlAdmission } from './wiring/services.js';
 import { installProviderImportWindow } from '../../../desktop/src/main/provider-import/providerImportWindowCore.js';
 import { createCredentialStore } from '../credentials/store.mjs';
+import { createCustomProvider, getCustomProvider } from '../../../desktop/src/main/maker-host/custom-provider-store.js';
+import { setCodexAppliedCustomProviderRoutes } from '../../../desktop/src/main/maker-host/codex-custom-provider-route.js';
+import { getActiveCatalog } from '../../../desktop/src/main/maker-host/active-catalog.js';
 import { createHostProviderConfig } from '../agent/provider-config.js';
 import { createProviderSettingsQueues } from '../ipc-bindings/provider-custom.js';
 import { hostAssemblySources } from './wiring/index.js';
@@ -55,6 +58,8 @@ interface FixtureState {
   selection?: () => void;
   decision?: (destination?: string) => boolean | Promise<boolean>;
   committed?: () => void;
+  beforeWrite?: () => void;
+  open?: (url: string) => void;
   intercept?: (input: { args: unknown[] }) => void;
 }
 
@@ -125,16 +130,27 @@ async function fixture(t: TestContext) {
   const providerConfig = createHostProviderConfig({
     ownerId: 'owner', profileDir: profile, openExternal: async () => deny(), isProfileHeld: () => state.held,
     credentials: { ...store, write(key, value, guard) {
+      state.beforeWrite?.();
       store.write(key, value, guard);
       state.writes++;
       state.committed?.();
     } },
   });
   (await owners.beginStartup())({ current, rotate: deny, im: { official: deny } });
+  const busy = ['first'];
+  const restarts: string[] = [];
   const services = {
     profileDir: profile, admission: lease, providerConfig, taskWriteAdmission, account: { realm: 'global', authenticated: true },
     hostSessionStop: { ipc: {} }, generatedImages: {}, interactionBroker: {}, ownerBoundary: {},
     profileHolds: {}, hostAuxiliaryModels: { ipc: {} }, inputQueue: { profileHoldGeneration: holdGeneration },
+    agentGraph: { codexCustomProviderHostChange: {
+      listBusyLocalSessionIds: () => busy,
+      async prepare(check: () => void) {
+        check();
+        restarts.push('prepare');
+        return { async finalize() { check(); restarts.push('finalize'); }, cancel() { restarts.push('cancel'); } };
+      },
+    } },
     runtime: { owner: 'owner', state: 'ready' }, eventHub: events, sessionControlAdmission,
     assertHostIpcWritable: lease.assertCurrent, captureWave4: owners.capture,
     hostProviderSettings: { broadcastProviderChanged() { state.changes++; },
@@ -252,6 +268,7 @@ async function fixture(t: TestContext) {
         state.selection?.();
         return { canceled: false, filePaths: [file] };
       } },
+      async openAuthorization(url) { state.open?.(url); },
       async approve(_window, { destination }) {
         state.grants++;
         return state.decision?.(destination) ?? true;
@@ -265,12 +282,18 @@ async function fixture(t: TestContext) {
         url: kind === 'plugin' ? 'file:///plugin.html'
           : 'file:///index.html' + (kind === 'secondary' || kind === 'pretender' ? '?secondaryWindow=1' : ''),
       };
-      const sender = Object.assign(new EventEmitter(), { mainFrame: frame, isDestroyed });
+      const progress: unknown[] = [];
+      const sender = Object.assign(new EventEmitter(), { mainFrame: frame, isDestroyed,
+        send(channel: string, payload: unknown) {
+          assert.equal(channel, 'maker:provider:oauth:progress');
+          progress.push(payload);
+        },
+      });
       windows.set(sender, { webContents: sender, kind: kind === 'plugin' ? 'main' : kind, isDestroyed });
       return {
         send: async <T = Record<string, unknown>>(key: string, args: unknown[] = [], senderFrame: MockFrame = frame): Promise<T> =>
           await handlers.get(key)!({ sender, senderFrame }, ...args) as T,
-        child: { ...frame, parent: frame },
+        progress, child: { ...frame, parent: frame },
         navigate: () => sender.emit('did-start-navigation', { isMainFrame: true, isSameDocument: false }),
         close() { dead = true; sender.emit('destroyed'); windows.delete(sender); },
       };
@@ -278,7 +301,7 @@ async function fixture(t: TestContext) {
     return openWindow;
   }
   const openWindow = await connect();
-  return { state, file, contents, changeHold, registered, providerConfig, streams, openWindow };
+  return { state, file, contents, changeHold, registered, providerConfig, streams, openWindow, db: opened.db, busy, restarts };
 }
 
 test('signed import uses the original window from selection through preview and once-only receipt', async t => {
@@ -446,4 +469,258 @@ test('a saved local header requires approval of the edited destination in the sc
   assert.deepEqual(destinations, [baseUrl]);
   assert.equal(f.state.writes, 0);
   assert.equal(f.state.changes, 0);
+});
+
+const login = 'maker:provider:oauth:login';
+const stop = 'maker:provider:oauth:cancel';
+const logout = 'maker:provider:oauth:logout';
+
+async function imported(t: TestContext) {
+  const f = await fixture(t);
+  const a = f.openWindow('main'), b = f.openWindow('secondary');
+  const sample = JSON.parse(PROVIDER_IMPORT_EXAMPLE_JSON);
+  sample.endpoints[0].targets = ['codex'];
+  sample.auth = { method: 'oauth', flow: 'device-code', clientId: 'fixture', scopes: '',
+    deviceAuthorizationUrl: 'https://example.invalid/device', tokenUrl: 'https://example.invalid/token' };
+  await fs.writeFile(f.file, JSON.stringify(sample));
+  const draft = await a.send<string>(pick);
+  await a.send(preview, [draft]);
+  const result = await a.send<{ authMethod: string; providerId: string }>(confirm, [draft]);
+  assert.equal(result.authMethod, 'oauth');
+  const providerId = result.providerId;
+  const args = [providerId, { ownerId: randomUUID() }];
+  const ready = Promise.withResolvers<void>(), exchange = Promise.withResolvers<void>();
+  let attempts = 0;
+  f.providerConfig.oauth.configureGenericOAuth({
+    sleep: async () => {},
+    async fetchImpl(url) {
+      if (url === sample.auth.deviceAuthorizationUrl) {
+        attempts++;
+        return Response.json({ device_code: 'fixture-only', user_code: 'FAKE', verification_uri: 'https://example.invalid/',
+          expires_in: 300, interval: 1 });
+      }
+      if (url === 'https://example.invalid/v1/models') {
+        return Response.json({ data: [{ id: 'synthetic-discovery' }] });
+      }
+      assert.equal(url, sample.auth.tokenUrl);
+      ready.resolve();
+      await exchange.promise;
+      return Response.json({ access_token: randomUUID(), expires_in: 7200 });
+    },
+  });
+  const run = async () => {
+    const done = a.send(login, args);
+    await Promise.race([ready.promise, done.then(() => assert.fail('no token exchange'))]);
+    return { done };
+  };
+  return { ...f, a, b, providerId, args, run, exchange, attempts: () => attempts,
+    connected: () => f.providerConfig.oauth.hasGenericOAuthLogin(providerId) };
+}
+
+test('OAuth import scopes progress and commits credentials once in the importing window', async t => {
+  const f = await imported(t);
+  const { done } = await f.run();
+  assert.equal(f.a.progress.length, 1);
+  assert.deepEqual(f.b.progress, []);
+  assert.equal(f.state.writes, 0);
+  f.exchange.resolve();
+  assert.deepEqual(await done, { ok: true });
+  assert.equal(f.connected(), true);
+  const stored = await getCustomProvider(f.providerId);
+  assert.ok(stored?.runtimes.codex?.models.some(model => model.id === 'synthetic-discovery'));
+  assert.equal(f.state.writes, 1);
+  assert.deepEqual(await f.a.send(logout, [f.providerId, getActiveDataOwnerPushStamp()]), { ok: true });
+  assert.equal(f.connected(), false);
+});
+
+test('OAuth import rejects a second writer and ignores cancellation by another window or stale owner', async t => {
+  const f = await imported(t);
+  await assert.rejects(f.openWindow('plugin').send(login, f.args));
+  await assert.rejects(f.a.send(login, f.args, f.a.child));
+  const { done } = await f.run();
+  const release = { releaseOwner: true, ...f.args[1] as { ownerId: string } };
+  await f.b.send(stop, [f.providerId, release]);
+  await f.a.send(stop, [f.providerId, { ...release, ownerId: randomUUID() }]);
+  await assert.rejects(f.b.send(login, [f.providerId, { ownerId: randomUUID() }]));
+  await assert.rejects(f.b.send(logout, [f.providerId]));
+  assert.deepEqual(await f.a.send(login, f.args), { ok: false, reason: 'login_in_progress' });
+  assert.equal(f.attempts(), 1);
+  f.exchange.resolve();
+  assert.deepEqual(await done, { ok: true });
+  assert.equal(f.state.writes, 1);
+  await assert.rejects(f.a.send(logout, [f.providerId, { ...getActiveDataOwnerPushStamp(), ownerGeneration: -1 }]));
+  assert.equal(f.connected(), true);
+});
+
+for (const loss of ['cancel', 'hold', 'generation', 'navigate', 'close', 'owner']) {
+  test('OAuth import prevents a late token write after ' + loss, async t => {
+    const f = await imported(t);
+    const { done } = await f.run();
+    const outcome = done.then(value => value.ok, () => false);
+    if (loss === 'cancel') {
+      await f.a.send(stop, [f.providerId, { ...f.args[1] as { ownerId: string }, releaseOwner: true }]);
+    } else if (loss === 'hold' || loss === 'generation') {
+      f.changeHold();
+      if (loss === 'generation') f.changeHold();
+    } else if (loss === 'owner') {
+      commitVolatileAppSession('cloud', 'other', true);
+      t.after(() => { commitVolatileAppSession('cloud', 'owner', true); });
+    } else if (loss === 'navigate') f.a.navigate();
+    else f.a.close();
+    f.exchange.resolve();
+    assert.equal(await outcome, false);
+    assert.equal(f.state.writes, 0);
+    if (loss === 'owner') assert.throws(f.connected, /PROVIDER_OWNER_CHANGED/);
+    else assert.equal(f.connected(), false);
+    if (loss === 'cancel') {
+      assert.deepEqual(await f.a.send(login, f.args), { ok: true });
+      assert.equal(f.attempts(), 2);
+    }
+  });
+}
+
+test('OAuth import delivers a committed receipt across hold without allowing another write', async t => {
+  const f = await imported(t);
+  const { done } = await f.run();
+  f.state.committed = f.changeHold;
+  f.exchange.resolve();
+  assert.deepEqual(await done, { ok: true });
+  assert.equal(f.state.held, true);
+  await assert.rejects(f.a.send(logout, [f.providerId]));
+  assert.equal(f.state.writes, 1);
+  assert.equal(f.connected(), true);
+});
+
+test('OAuth import requires fresh confirmation from the logout window for the same busy sessions', async t => {
+  const f = await imported(t);
+  const { done } = await f.run();
+  f.exchange.resolve();
+  assert.deepEqual(await done, { ok: true });
+  const routing = getActiveCatalog().providers.find(p => p.id === f.providerId)?.routing.codex;
+  assert.ok(routing);
+  setCodexAppliedCustomProviderRoutes([{
+    providerId: f.providerId, routeId: 'route', modelProviderId: 'fixture', capabilities: { imageGeneration: true },
+    responseModels: [], routing, responseRoutingByModel: {}, responseEffortsByModel: {}, credentialRevision: 0,
+  }]);
+  t.after(() => setCodexAppliedCustomProviderRoutes([]));
+  const args = [f.providerId, getActiveDataOwnerPushStamp()];
+  const interrupt = [...args, { source: 'manual-settings', codexImageGenerationRestartPolicy: 'interrupt' }];
+  const busy = { ok: false, confirmationRequired: 'codex-image-generation-reload', busyCount: 1 };
+  assert.deepEqual(await f.a.send(logout, args), busy);
+  await assert.rejects(f.b.send(logout, interrupt));
+  f.busy[0] = 'second';
+  await assert.rejects(f.a.send(logout, interrupt));
+  assert.deepEqual(await f.a.send(logout, args), busy);
+  f.changeHold();
+  f.changeHold();
+  await assert.rejects(f.a.send(logout, interrupt));
+  assert.deepEqual(f.restarts, []);
+  assert.equal(f.connected(), true);
+  assert.deepEqual(await f.a.send(logout, args), busy);
+  assert.deepEqual(await f.a.send(logout, interrupt), { ok: true });
+  assert.deepEqual(f.restarts, ['prepare', 'finalize']);
+  assert.equal(f.connected(), false);
+  f.busy.length = 0;
+  f.state.committed = f.changeHold;
+  assert.deepEqual(await f.a.send(login, f.args), { ok: true });
+  assert.deepEqual(f.restarts, ['prepare', 'finalize', 'prepare', 'cancel']);
+  assert.equal(f.connected(), true);
+});
+
+test('OAuth import rolls back Codex credentials when the capabilities transaction fails', async t => {
+  const f = await fixture(t);
+  const a = f.openWindow('main');
+  const id = 'openai-test';
+  await createCustomProvider({ id, name: 'Synthetic account', auth: { method: 'oauth', native: 'codex' },
+    runtimes: { codex: { baseUrl: 'https://chatgpt.com/backend-api/codex', wireProtocol: 'openai-responses',
+      models: [{ id: 'test-model', name: 'Test' }] } } });
+  await f.providerConfig.list({ migrate: false });
+  let credentials = 0;
+  t.mock.method(f.providerConfig.codexAccounts, 'loginCodexAccount', async (
+    ...[key, current, , options]: Parameters<typeof f.providerConfig.codexAccounts.loginCodexAccount>
+  ) => {
+    assert.equal(key, id);
+    await options?.beforeCommit?.();
+    assert.ok(current());
+    credentials++;
+    return { ok: true, identityChanged: true, rollbackCredentials() { credentials--; return true; } };
+  });
+  f.db.exec("CREATE TRIGGER deny_caps BEFORE UPDATE ON custom_providers BEGIN SELECT RAISE(ABORT, 'refused'); END");
+  assert.deepEqual(await a.send(login, [id]), { ok: false, reason: 'login_cancelled' });
+  assert.equal(credentials, 0);
+  assert.equal(f.state.changes, 0);
+  f.db.exec('DROP TRIGGER deny_caps');
+  assert.deepEqual(await a.send(login, [id]), { ok: true });
+  assert.equal(credentials, 1);
+  assert.equal(f.state.changes, 1);
+});
+
+test('OAuth import rechecks admission inside the credential writer', async t => {
+  const f = await imported(t);
+  const { done } = await f.run();
+  f.state.beforeWrite = f.changeHold;
+  f.exchange.resolve();
+  assert.equal((await done).ok, false);
+  assert.equal(f.state.held, true);
+  assert.equal(f.state.writes, 0);
+  assert.equal(f.connected(), false);
+});
+
+test('OAuth browser progress stays in the signed frame and only a verified address reaches the opener', async t => {
+  const f = await imported(t);
+  const opened: string[] = [];
+  f.state.open = url => { opened.push(url); };
+  let url = 'https://example.invalid/authorize';
+  t.mock.method(f.providerConfig.oauth, 'runGenericOAuthLogin', async (
+    ...[, , options]: Parameters<typeof f.providerConfig.oauth.runGenericOAuthLogin>
+  ) => {
+    assert.ok(options?.window);
+    await options.window.open(url);
+    return { ok: false };
+  });
+  assert.deepEqual(await f.a.send(login, f.args), { ok: false, reason: 'login_cancelled' });
+  assert.deepEqual(opened, [url]);
+  assert.deepEqual(f.a.progress, [{ providerId: f.providerId, ...f.args[1] as { ownerId: string }, phase: 'browser-url', url }]);
+  assert.deepEqual(f.b.progress, []);
+  url = 'file:///disallowed';
+  await assert.rejects(f.a.send(login, f.args), { code: 'INVALID_PARAMS' });
+  assert.equal(opened.length, 1);
+  assert.equal(f.a.progress.length, 1);
+  assert.equal(f.state.writes, 0);
+});
+
+test('OAuth subscription keeps native defaults private and clears only the selected custom account', async t => {
+  const f = await fixture(t);
+  const a = f.openWindow('main'), b = f.openWindow('secondary');
+  const id = 'xai-extra';
+  await createCustomProvider({ id, name: 'Extra subscription', auth: { method: 'oauth', native: 'xai' },
+    runtimes: { codex: { baseUrl: 'https://api.x.ai/v1', wireProtocol: 'openai-responses', models: [] } } });
+  await f.providerConfig.list({ migrate: false });
+  let started = 0;
+  t.mock.method(f.providerConfig.grok, 'runGrokOAuthLogin', async (
+    ...[options, key]: Parameters<typeof f.providerConfig.grok.runGrokOAuthLogin>
+  ) => {
+    started++;
+    assert.equal(key, id);
+    assert.equal(options?.method, 'device');
+    options?.onDeviceCode?.({ userCode: 'FIXTURE', verificationUrl: 'https://example.invalid/', expiresAt: Date.now() + 60000 });
+    await options?.beforeCommit?.();
+    return { ok: false };
+  });
+  const input = { method: 'device', ownerId: randomUUID() };
+  await assert.rejects(b.send(login, ['xai', input]));
+  await assert.rejects(b.send(login, [id, { method: 'device' }]));
+  assert.equal(started, 0);
+  assert.deepEqual(await a.send(login, [id, input]), { ok: false });
+  assert.equal(started, 1);
+  assert.equal(a.progress.length, 1);
+  assert.deepEqual(b.progress, []);
+  const cache = ownerScopedUserDataPath('model-discovery');
+  await fs.mkdir(cache, { recursive: true });
+  const selected = path.join(cache, id + '-models.json'), other = path.join(cache, 'other-models.json');
+  await fs.writeFile(selected, '[]');
+  await fs.writeFile(other, '[]');
+  assert.deepEqual(await a.send(logout, [id]), { ok: true });
+  await assert.rejects(fs.stat(selected), { code: 'ENOENT' });
+  assert.equal(await fs.readFile(other, 'utf8'), '[]');
 });

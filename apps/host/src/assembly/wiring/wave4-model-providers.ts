@@ -2,6 +2,7 @@ import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registr
 import { isDeviceLinkInvoke } from '../../../../desktop/src/main/device-link/invoke-context.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import { PROVIDER_SHARE_IPC } from '../../../../desktop/src/shared/providerShare.js';
+import { createProviderAuthorization } from '../../agent/wave4/providerAuthorizationCore.js';
 import { createImportAccess } from '../../agent/wave4/providerImportAccessCore.js';
 import { providerWriters } from './profile-models.js';
 import { createProviderDraftMemory, type ProviderAuthority } from '../../agent/m7/providerDraftMemory.js';
@@ -83,6 +84,7 @@ function bindDocument(ports: ProviderServices, life: AbortSignal, caller: HostIp
 }
 
 export function wireWave4ModelProviders(ports: ProviderServices) {
+  const authorizations = new WeakMap<object, ReturnType<typeof createProviderAuthorization>>();
   const documents = new WeakMap<AbortSignal, ReturnType<typeof bindDocument>>();
   return {
     modelProviderCommand(caller: HostIpcHandlerContext, name: 'model-access:rotate' | 'model-groups:apply-switch-offer' |
@@ -106,7 +108,30 @@ export function wireWave4ModelProviders(ports: ProviderServices) {
       const source = documents.get(life) ?? bindDocument(ports, life, caller);
       source.lease.assertCurrent();
       documents.set(life, source);
-      return source;
+      const authorization = () => {
+        const config = ports.providerConfig ?? retired();
+        const existing = authorizations.get(config);
+        if (existing) return existing;
+        const actions = createProviderAuthorization({
+          config, authority: ports.taskWriteAdmission,
+          scope(request) {
+            const bound = documents.get(getHostDocumentLifetime(request));
+            const scope = ports.captureWave4(request)?.scope;
+            if (!bound || !scope) return null;
+            return {
+              ...scope,
+              assertBeforeCommit() { bound.lease.assertCurrent(); scope.assertBeforeCommit(); },
+              assertCurrent() { bound.lease.assertDeliveryCurrent(); scope.assertCurrent(); },
+            };
+          },
+          admin: () => providerWriters(ports).admin!,
+          codex: () => ports.agentGraph?.codexCustomProviderHostChange ?? null,
+          changed: () => ports.hostProviderSettings.broadcastProviderChanged(),
+        });
+        authorizations.set(config, actions);
+        return actions;
+      };
+      return { ...source, authorization };
     },
   };
 }
