@@ -11,6 +11,17 @@ vi.mock("@/session/SessionContextHeader", () => ({
 }));
 const h = vi.hoisted(() => ({
   invoke: vi.fn(),
+  size: { width: 400, height: 800 },
+  probe: null as any,
+  closeRequest: null as null | (() => void),
+  owner: "owner",
+  accountGeneration: 0,
+  delayHide: undefined as undefined | (() => Promise<void>),
+  dialogLayout: null as any,
+  contentLayout: null as any,
+  dragGestures: [] as Array<Record<string, (...args: any[]) => void>>,
+  frames: new Map<number, () => void>(),
+  insets: { top: 0, bottom: 0, left: 0, right: 0 },
   compact: null as any,
   input: null as any,
   onCatalog: null as any,
@@ -23,17 +34,32 @@ const h = vi.hoisted(() => ({
 }));
 vi.mock("react-native", () => ({
   View: ({ children }: any) => <div>{children}</div>,
-  ScrollView: ({ children }: any) => <div>{children}</div>,
-  Pressable: ({ children, onPress, disabled, accessibilityLabel }: any) => (
+  ScrollView: ({ children, scrollEnabled }: any) => <div data-scroll-enabled={scrollEnabled}>{children}</div>,
+  Pressable: ({ children, onPress, disabled, accessibilityLabel, accessibilityState }: any) => (
     <button
       aria-label={accessibilityLabel}
+      aria-pressed={accessibilityState?.selected}
       disabled={disabled}
       onClick={onPress}
     >
       {children}
     </button>
   ),
-  useWindowDimensions: () => ({ height: 800, width: 400 }),
+  useWindowDimensions: () => h.size,
+  Dimensions: { get: () => h.size, addEventListener: () => ({ remove: () => {} }) },
+  Platform: { OS: "android", Version: 36, isPad: false },
+  StyleSheet: { create: (styles: unknown) => styles, absoluteFill: {} },
+  KeyboardAvoidingView: ({ children }: any) => <div>{children}</div>,
+  Modal: ({ visible, children, onRequestClose }: any) => {
+    if (visible) h.closeRequest = onRequestClose;
+    return visible ? <div data-sheet-host="compatible">{children}</div> : null;
+  },
+  Easing: { bezier: () => 0 },
+  Animated: {
+    View: ({ children, onLayout }: any) => { if (onLayout) h.contentLayout = onLayout; return <div>{children}</div>; },
+    Value: class { interpolate() { return 0; } },
+    timing: () => ({ start: (finish?: (result: { finished: boolean }) => void) => finish?.({ finished: true }) }),
+  },
 }));
 vi.mock("@/components/MobilePrimitives", () => ({
   ScreenBackButton: ({ onPress, testID }: any) => (
@@ -47,7 +73,7 @@ vi.mock("@/components/AppText", () => ({
   Text: ({ children }: any) => <span>{children}</span>,
   TextInput: (props: any) => {
     h.input = props;
-    return <input readOnly value={props.value} />;
+    return <input ref={props.ref} aria-label={props.accessibilityLabel} readOnly value={props.value} />;
   },
 }));
 vi.mock("react-native-reanimated", () => ({
@@ -56,14 +82,25 @@ vi.mock("react-native-reanimated", () => ({
   useAnimatedStyle: () => ({}),
   runOnJS: (fn: any) => fn,
   withTiming: (v: any) => v,
+  Easing: { bezier: () => 0 },
   cancelAnimation: vi.fn(),
   ReduceMotion: { System: "system" },
 }));
 vi.mock("@/platform/gestureHandler", () => {
-  const builder: any = new Proxy({}, { get: () => () => builder });
+  const pan = () => {
+    const handlers: Record<string, (...args: any[]) => void> = {};
+    const builder: any = new Proxy({ handlers }, { get: (values, key) =>
+      key === 'handlers' ? values.handlers : (fn: any) => {
+        if (typeof key === 'string' && key.startsWith('on')) handlers[key] = fn;
+        return builder;
+      },
+    });
+    return builder;
+  };
   return {
-    Gesture: { Pan: () => builder },
-    GestureDetector: ({ children }: any) => children,
+    Gesture: { Pan: pan },
+    GestureDetector: ({ children, gesture }: any) => { if (gesture?.handlers?.onStart) h.dragGestures.push(gesture.handlers); return children; },
+    GestureHandlerRootView: ({ children, onLayout }: any) => { if (onLayout) h.dialogLayout = onLayout; return <div>{children}</div>; },
   };
 });
 vi.mock("lucide-react-native", () => ({
@@ -77,12 +114,34 @@ vi.mock("react-i18next", async (importOriginal) => ({
   useTranslation: () => ({ t: (s: string) => s }),
 }));
 vi.mock("react-native-safe-area-context", () => ({
-  useSafeAreaInsets: () => ({ top: 0, bottom: 0 }),
+  useSafeAreaInsets: () => h.insets,
 }));
 vi.mock("@/auth/AuthContext", () => ({
-  useAuth: () => ({ user: { id: "owner" } }),
+  useAuth: () => ({ user: { id: h.owner }, accountGeneration: h.accountGeneration }),
 }));
-vi.mock("@/theme", () => ({ useTheme: () => ({ colors: {} }), iconSize: {} }));
+vi.mock("@/theme", () => ({
+  useTheme: () => ({ colors: {}, mode: 'light' }), useThemedStyles: (create: (c: any) => any) => create({}),
+  iconSize: {}, radius: {}, spacing: { lg: 16 },
+}));
+vi.mock("expo-modules-core", () => ({
+  requireOptionalNativeModule: () => ({ windowLayoutAvailable: true }),
+  requireNativeViewManager: () => ({ onGeometryChange }: any) => { h.probe = onGeometryChange; return null; },
+}));
+vi.mock("@expo/ui/jetpack-compose", () => ({
+  Host: ({ children }: any) => <div data-sheet-host="native">{children}</div>,
+  RNHostView: ({ children }: any) => <div>{children}</div>,
+  ModalBottomSheet: ({ children, ref, onDismissRequest }: any) => {
+    h.closeRequest = onDismissRequest;
+    React.useImperativeHandle(ref, () => ({ hide: () => h.delayHide ? h.delayHide() : Promise.resolve(), expand: async () => {} }));
+    return <div>{children}</div>;
+  },
+}));
+vi.mock("@/hooks/useReduceMotion", () => ({ useReduceMotionEnabled: () => true }));
+vi.mock("@/session/BlurBackdrop", () => ({ BlurBackdrop: () => null }));
+vi.mock("@/session/useMobileKeyboardState", () => ({ useMobileKeyboardState: () => ({ height: 0 }) }));
+vi.mock("@/session/nativeModalPresentation", () => ({ useNativeSheetPresentation: () => ({
+  markShown() {}, markDismissed() {}, markCloseRequested() {},
+}) }));
 vi.mock("@expo/ui/swift-ui", () => {
   const Container = ({ children }: any) => <div>{children}</div>;
   return {
@@ -578,4 +637,249 @@ it("persists native reorder and confirmed deletion when the panel is reopened", 
   ]);
   await open("deleted");
   expect(state.tags.map((item: any) => item.id)).toEqual(["second"]);
+});
+
+import { TaskTagsSheet } from "@/session/TaskTagsSheet";
+import { AdaptiveWindowProvider } from "@/platform/AdaptiveWindow";
+
+function tagEditorFixture() {
+  const close = vi.fn(), closed = vi.fn();
+  document.body.append(node);
+  let frameId = 0;
+  vi.stubGlobal("requestAnimationFrame", (fn: () => void) => { h.frames.set(++frameId, fn); return frameId; });
+  vi.stubGlobal("cancelAnimationFrame", (id: number) => h.frames.delete(id));
+  const stepFrames = () => act(() => { const ready = [...h.frames.values()]; h.frames.clear(); ready.forEach(fn => fn()); });
+  const draw = async ({ id = "task", deviceId = "host", visible = true } = {}) => act(async () => root.render(
+    <AdaptiveWindowProvider>
+      <TaskTagsSheet session={{ ...session, id, canonicalDeviceId: deviceId }} deviceId={deviceId}
+        visible={visible} onClose={close} onClosed={closed} />
+    </AdaptiveWindowProvider>,
+  ));
+  const resize = async (width: number, fold = false) => {
+    h.size = { width, height: 800 };
+    await draw();
+    act(() => h.probe({ nativeEvent: {
+      ...h.size,
+      regions: fold ? [{ kind: "division", x: 0, y: 390, width, height: 18 }] : [],
+      reservedRegionsSupported: true,
+    } }));
+  };
+  const pane = () => node.querySelector('[data-sheet-host]')?.getAttribute('data-sheet-host');
+  const input = () => node.querySelector<HTMLInputElement>('input[aria-label="taskTags.name"]');
+  const button = (text: string) => Array.from(node.querySelectorAll<HTMLButtonElement>('button')).find(b => b.textContent === text);
+  const change = (name: string) => act(async () => h.input.onChangeText(name));
+  const edit = async (create = false) => {
+    const entry = create ? button('taskTags.add') : node.querySelector<HTMLButtonElement>('button[aria-label="taskTags.editLabel"]');
+    expect(entry).toBeTruthy();
+    await act(async () => entry?.click());
+    stepFrames();
+    expect(input()).toBeTruthy();
+  };
+  const release = () => {
+    node.remove();
+    h.size = { width: 400, height: 800 };
+    h.frames.clear();
+    h.dragGestures.length = 0;
+    h.delayHide = undefined;
+    h.closeRequest = null;
+    h.owner = "owner";
+    h.accountGeneration = 0;
+    h.dialogLayout = null;
+    h.contentLayout = null;
+    vi.unstubAllGlobals();
+  };
+  return { draw, resize, pane, input, button, change, edit, close, closed, release, stepFrames };
+}
+it.each([
+  { from: 900, to: 460, before: 'compatible', after: 'native' },
+  { from: 460, to: 900, before: 'native', after: 'compatible' },
+  { from: 900, to: 720, before: 'compatible', after: 'compatible' },
+])("keeps the shown Android tag draft during $from to $to resize", async ({ from, to, before, after }) => {
+  const v = tagEditorFixture();
+  try {
+    await v.resize(from, from === 900);
+    expect(v.pane()).toBe(before);
+    await v.edit();
+    expect(document.activeElement).toBe(v.input());
+    await v.change("Draft while Android IME open");
+    await act(async () => node.querySelector<HTMLButtonElement>('button[aria-label="taskTags.green"]')?.click());
+    const original = v.input();
+    act(() => h.dialogLayout?.({ nativeEvent: { layout: { x: 0, y: 0, width: from, height: 520 } } }));
+    expect(v.input()).toBe(original);
+
+    await v.resize(to, to === 900);
+    expect(v.pane()).toBe(after);
+    expect(v.close).not.toHaveBeenCalled();
+    expect(v.closed).not.toHaveBeenCalled();
+    expect(v.input()?.value).toBe("Draft while Android IME open");
+    expect(node.querySelector('button[aria-label="taskTags.green"]')?.getAttribute("aria-pressed")).toBe("true");
+    if (before === after) {
+      expect(v.input()).toBe(original);
+      expect(document.activeElement).toBe(original);
+    }
+    await v.change("");
+    expect(v.button("taskTags.save")?.disabled).toBe(true);
+    await act(async () => v.button("taskTags.cancel")?.click());
+    expect(v.input()).toBeNull();
+    await v.edit();
+    expect(v.input()?.value).toBe("Work");
+  } finally { v.release(); }
+});
+
+it("does not recover a draft after genuinely closing and reopening its Android tags sheet", async () => {
+  const v = tagEditorFixture();
+  try {
+    await v.resize(460);
+    await v.edit();
+    await v.change("Discard after full close");
+    act(() => h.closeRequest?.());
+    expect(v.close).toHaveBeenCalledOnce();
+    await v.draw({ visible: false });
+    v.stepFrames();
+    expect(v.pane()).toBeUndefined();
+    expect(v.closed).toHaveBeenCalledOnce();
+    await v.draw();
+    expect(v.input()).toBeNull();
+    await v.edit();
+    expect(v.input()?.value).toBe("Work");
+    expect(v.close).toHaveBeenCalledOnce();
+  } finally { v.release(); }
+});
+
+it.each([
+  { id: "task-b", deviceId: "host", owner: "owner" },
+  { id: "task", deviceId: "another-host", owner: "owner" },
+  { id: "task", deviceId: "host", owner: "different-owner" },
+])("does not carry the pending draft/write to $id on $deviceId for $owner", async ({ id, deviceId, owner }) => {
+  const v = tagEditorFixture();
+  let acceptCreate: ((value: unknown) => void) | undefined;
+  const getActions = () => h.invoke.mock.calls.map((call) => call[2][0].action);
+  h.invoke.mockImplementation(async (_host, _channel, [request]) => request.action === "create"
+    ? new Promise(resolve => { acceptCreate = resolve; })
+    : { tags: [tag], sessions: [] });
+  try {
+    await v.resize(900, true);
+    await v.edit(true);
+    await v.change("Pending tag from A");
+    await act(async () => v.button("taskTags.create")?.click());
+    expect(getActions().filter(action => action === "create")).toHaveLength(1);
+    expect(v.button("taskTags.create")?.disabled).toBe(true);
+
+    await v.resize(460);
+    expect(v.input()?.value).toBe("Pending tag from A");
+    expect(v.button("taskTags.create")?.disabled).toBe(true);
+    expect(getActions().filter(action => action === "create")).toHaveLength(1);
+    const oldClose = h.closeRequest;
+    h.owner = owner;
+    await v.draw({ id, deviceId });
+    act(() => oldClose?.());
+    expect(v.close).not.toHaveBeenCalled();
+    expect(v.input()).toBeNull();
+    await v.edit(true);
+    await v.change("New unsaved tag on B");
+    await act(async () => acceptCreate?.({ tags: [tag, { ...tag, id: "old-new", name: "Pending tag from A" }], sessions: [] }));
+    expect(v.input()?.value).toBe("New unsaved tag on B");
+    expect(getActions().filter(action => action === "create")).toHaveLength(1);
+    expect(getActions()).not.toContain("attach");
+  } finally { v.release(); }
+});
+
+
+it("releases a cancelled physical tag grip when the Android tags sheet changes presentation", async () => {
+  const v = tagEditorFixture();
+  h.invoke.mockResolvedValue({ tags: [tag, { ...tag, id: "second", name: "Second" }], sessions: [] });
+  const scroll = () => node.querySelector('[data-scroll-enabled]')?.getAttribute('data-scroll-enabled');
+  try {
+    await v.resize(900, true);
+    expect(scroll()).toBe('true');
+    const oldGrip = h.dragGestures.at(-1);
+    expect(oldGrip?.onStart).toBeTypeOf('function');
+    act(() => oldGrip?.onStart({ absoluteY: 168 }));
+    expect(scroll()).toBe('false');
+    expect(h.frames.size).toBe(1);
+    await v.resize(460);
+    expect(v.pane()).toBe('native');
+    expect(scroll()).toBe('true');
+    expect(h.frames.size).toBe(0);
+    act(() => oldGrip?.onFinalize({ translationY: -100, absoluteY: 68 }, false));
+    expect(scroll()).toBe('true');
+    expect(h.invoke.mock.calls.map(call => call[2][0].action)).not.toContain('reorder');
+  } finally { v.release(); }
+});
+
+
+it("does not revive stale text or deliver an old close when the Android tags sheet rapidly reopens", async () => {
+  const v = tagEditorFixture();
+  let finish!: () => void;
+  h.delayHide = () => new Promise(resolve => { finish = resolve; });
+  try {
+    await v.resize(460);
+    await v.edit();
+    await v.change("Old opening draft");
+    await v.draw({ visible: false });
+    expect(finish).toBeTypeOf('function');
+    await v.draw();
+    await act(async () => finish());
+    v.stepFrames();
+    expect(v.closed).not.toHaveBeenCalled();
+    expect(v.close).not.toHaveBeenCalled();
+    expect(v.pane()).toBe('native');
+    expect(v.input()).toBeNull();
+    await v.edit();
+    expect(v.input()?.value).toBe("Work");
+  } finally { v.release(); }
+});
+
+
+it("finishes the same Android tag save once when presentation changes mid-flight", async () => {
+  const v = tagEditorFixture();
+  let finish!: (value: unknown) => void;
+  h.invoke.mockImplementation(async (_host, _channel, [request]) => request.action === "update"
+    ? new Promise(resolve => { finish = resolve; })
+    : { tags: [tag], sessions: [] });
+  try {
+    await v.resize(900, true);
+    await v.edit();
+    await v.change("Rename in progress");
+    await act(async () => v.button("taskTags.save")?.click());
+    expect(v.button("taskTags.save")?.disabled).toBe(true);
+    await v.resize(460);
+    expect(v.input()?.value).toBe("Rename in progress");
+    expect(v.button("taskTags.save")?.disabled).toBe(true);
+    await act(async () => finish({ tags: [{ ...tag, revision: 2, name: "Rename in progress" }], sessions: [] }));
+    expect(v.input()).toBeNull();
+    expect(node.textContent).toContain("Rename in progress");
+    const mutations = h.invoke.mock.calls.map(call => call[2][0]).filter(request => request.action !== "get");
+    expect(mutations).toEqual([{ action: "update", tagId: "tag", revision: 1, name: "Rename in progress", nameCustomized: true, color: "red" }]);
+  } finally { v.release(); }
+});
+
+
+it("drops the same account ID's old Android tag edit after reauthentication", async () => {
+  const v = tagEditorFixture();
+  let completeCreate!: (value: unknown) => void;
+  h.invoke.mockImplementation(async (_target, _channel, [request]) => request.action === "create"
+    ? new Promise(resolve => { completeCreate = resolve; })
+    : { tags: [tag], sessions: [] });
+  try {
+    await v.resize(460);
+    await v.edit(true);
+    await v.change("Old authenticated opening");
+    await act(async () => v.button("taskTags.create")?.click());
+    expect(v.button("taskTags.create")?.disabled).toBe(true);
+    const oldDismiss = h.closeRequest;
+    h.accountGeneration++;
+    await v.draw();
+    expect(v.pane()).toBe("native");
+    expect(v.input()).toBeNull();
+    act(() => oldDismiss?.());
+    expect(v.close).not.toHaveBeenCalled();
+
+    await v.edit(true);
+    await v.change("New authenticated opening");
+    await act(async () => completeCreate({ tags: [tag, { ...tag, id: "prior", name: "Old authenticated opening" }], sessions: [] }));
+    expect(v.input()?.value).toBe("New authenticated opening");
+    const mutationActions = h.invoke.mock.calls.map(call => call[2][0].action).filter(action => action !== "get");
+    expect(mutationActions).toEqual(["create"]);
+  } finally { v.release(); }
 });

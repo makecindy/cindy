@@ -24,6 +24,8 @@ vi.mock('@/theme', () => ({
   radius: {},
   spacing: {},
 }));
+vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ user: { id: 'owner' } }) }));
+vi.mock('@/session/remoteSessionStore', () => ({ remoteSessionStore: { getSessionDeviceId: () => undefined } }));
 vi.mock('@/session/SheetModal', () => ({ SheetModal: () => null }));
 vi.mock('@/session/TaskTagsNative', () => ({
   NativeTaskTagsExpanded: ({ onSortingChange }: any) => { h.sortingChanged = onSortingChange; return null; },
