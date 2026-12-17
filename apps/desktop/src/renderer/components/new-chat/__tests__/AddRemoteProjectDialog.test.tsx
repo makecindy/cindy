@@ -189,7 +189,9 @@ describe('attached SSH project browser', () => {
     const onProjectAdded = vi.fn();
     const statRemotePath = vi.fn().mockResolvedValueOnce({ kind: 'dir', resolvedPath: root })
       .mockResolvedValueOnce({ kind: 'missing', resolvedPath: child });
-    const listRemoteDir = vi.fn().mockResolvedValue({ resolvedPath: root, entries: [{ name: 'src', kind: 'dir' }] });
+    const listRemoteDir = vi.fn().mockResolvedValue({ resolvedPath: root, entries: [
+      { name: 'src', kind: 'dir' }, { name: 'link', kind: 'symlink' },
+    ] });
     const mkdirPRemote = vi.fn().mockResolvedValue({ resolvedPath: child });
     vi.stubGlobal('electronAPI', { hostClientMode: true, remoteSsh: {
       list: async () => ({ hosts: [{ status: 'ready', config: { id: 'audit', user: 'test', hostname: 'example.test' } }] }),
@@ -211,8 +213,47 @@ describe('attached SSH project browser', () => {
     }
     expect(listRemoteDir).toHaveBeenCalledTimes(1);
     fireEvent.change(input, { target: { value: child } });
-    return { statRemotePath, mkdirPRemote, onProjectAdded };
+    return { input, listRemoteDir, statRemotePath, mkdirPRemote, onProjectAdded };
   }
+
+  it('keeps a missing path available for creation without listing it or selecting the root again', async () => {
+    const { input, listRemoteDir, statRemotePath, mkdirPRemote, onProjectAdded } = await browse();
+    await act(async () => { fireEvent.keyDown(input, { key: 'Enter' }); });
+    expect(statRemotePath.mock.calls.slice(1)).toEqual([['audit', child]]);
+    expect(listRemoteDir).toHaveBeenCalledTimes(1);
+    expect(screen.getByDisplayValue(child)).toBe(input);
+    expect(screen.getByText('src')).toBeTruthy();
+    expect(mkdirPRemote).not.toHaveBeenCalled();
+    mocks.confirm.mockResolvedValueOnce(true);
+    statRemotePath.mockResolvedValueOnce({ kind: 'missing', resolvedPath: child })
+      .mockResolvedValueOnce({ kind: 'dir', resolvedPath: child });
+    await act(async () => { fireEvent.click(screen.getByRole('button', { name: 'newChat.addRemoteProject.add' })); });
+    expect(onProjectAdded.mock.calls).toEqual([[{ kind: 'ssh', hostId: 'audit', path: child }]]);
+  });
+
+  it.each([false, true])('lists a typed directory only if the grant survives the lookup (blur=%s)', async blur => {
+    const { input, statRemotePath, listRemoteDir } = await browse();
+    let finish!: () => void;
+    statRemotePath.mockReset().mockReturnValueOnce(new Promise(resolve => {
+      finish = () => resolve({ kind: 'dir', resolvedPath: child });
+    }));
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(statRemotePath.mock.calls).toEqual([['audit', child]]);
+    expect(listRemoteDir).toHaveBeenCalledTimes(1);
+    if (blur) fireEvent.blur(window);
+    await act(async () => finish());
+    expect(listRemoteDir.mock.calls.slice(1)).toEqual(blur ? [] : [['audit', child]]);
+  });
+
+  it('prevents navigating symlinks but still opens regular directories', async () => {
+    const { listRemoteDir } = await browse();
+    const link = screen.getByRole('button', { name: 'link' });
+    expect(link.hasAttribute('disabled')).toBe(true);
+    fireEvent.doubleClick(link);
+    expect(listRemoteDir).toHaveBeenCalledTimes(1);
+    await act(async () => { fireEvent.doubleClick(screen.getByText('src')); });
+    expect(listRemoteDir.mock.calls[1]).toEqual(['audit', root + '/src']);
+  });
 
   it.each(['dir', 'missing'])('only adds the created child after a matching readback (%s)', async kind => {
     const { statRemotePath, mkdirPRemote, onProjectAdded } = await browse();
