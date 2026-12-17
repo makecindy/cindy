@@ -1,12 +1,26 @@
 // @vitest-environment jsdom
 
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { parseSessionPrUrl, type SessionPrRef } from '@cindy/maker-shared';
+import {
+  parseSessionPrUrl,
+  prStatusKey,
+  type PrStatusResult,
+  type SessionPrRef,
+} from '@cindy/maker-shared';
 import type { ReactNode } from 'react';
+import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const prState = vi.hoisted(() => ({
   refs: [] as SessionPrRef[],
+  successfulStatuses: new Map(),
+  readSuccessfulStatuses: vi.fn(() => prState.successfulStatuses),
+  statusHook: vi.fn(),
+  listeners: new Set<() => void>(),
+  subscribe: vi.fn((notify: () => void) => {
+    prState.listeners.add(notify);
+    return () => prState.listeners.delete(notify);
+  }),
   session: { id: 'session-a' } as { id: string; deviceLinkDeviceId?: string } | null,
   sticky: undefined as string | undefined,
   invalidate: vi.fn(),
@@ -16,7 +30,16 @@ const prState = vi.hoisted(() => ({
 }));
 vi.mock('@/contexts/PrRefsContext', () => ({
   usePrRefsForSession: () => prState.refs,
-  usePrActions: () => ({ invalidateRemotePrRefs: prState.invalidate }),
+  usePrStatuses: () => {
+    prState.statusHook();
+    return { successfulStatuses: prState.successfulStatuses };
+  },
+  usePrActions: () => ({
+    getRawRefsForSession: () => prState.refs,
+    getSuccessfulStatusesForSession: prState.readSuccessfulStatuses,
+    subscribePrChanges: prState.subscribe,
+    invalidateRemotePrRefs: prState.invalidate,
+  }),
 }));
 vi.mock('@/lib/sessionsStore', () => ({ sessionsStore: { findById: () => prState.session } }));
 vi.mock('@/features/device-link/stickySessionOrigin', () => ({
@@ -58,7 +81,7 @@ vi.mock('@/features/right-sidebar/lib/openInSidebarBrowser', () => ({
 }));
 
 vi.mock('@/lib/toast', () => ({
-  toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() },
+  toast: { success: vi.fn(), error: vi.fn(), info: vi.fn(() => 'feedback'), update: vi.fn() },
 }));
 
 import { SessionNavigationModeProvider } from '@/features/cc-agent/embeddedSessionNavigation';
@@ -77,6 +100,20 @@ const openExternal = vi.fn(async (url: string) => {
   return { success: true };
 });
 
+function successfulStatus(ref: SessionPrRef, status: Extract<PrStatusResult, { ok: true }>['status']): PrStatusResult {
+  return {
+    ok: true,
+    status,
+    owner: ref.owner,
+    repo: ref.repo,
+    prNumber: ref.prNumber,
+    title: '',
+    htmlUrl: '',
+    branch: '',
+    unresolvedCount: null,
+  };
+}
+
 function WebPreferenceButton({ value }: { value: 'sidebar' | 'external' }) {
   const { setPreference } = useLinkOpenPreference('web');
   return (
@@ -90,6 +127,10 @@ describe('UserMessageUrlLink', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     prState.refs = [];
+    prState.successfulStatuses = new Map();
+    prState.readSuccessfulStatuses.mockClear();
+    prState.statusHook.mockClear();
+    prState.listeners.clear();
     prState.session = { id: 'session-a' };
     prState.sticky = undefined;
     prState.manage.mockReset().mockResolvedValue([]);
@@ -295,6 +336,132 @@ describe('UserMessageUrlLink', () => {
       expect(screen.queryByText('chat.markdownRenderer.prAlreadyInHeader')).toBeNull();
     },
   );
+
+  describe.each(['local', 'remote'] as const)('adding a PR on a %s session', (source) => {
+    const makeRef = (prNumber: number): SessionPrRef => ({
+      id: String(prNumber), sessionId: 'session-a', owner: 'o', repo: 'r', prNumber,
+      url: `https://github.com/o/r/pull/${prNumber}`, firstSeenAt: 1, lastSeenAt: prNumber,
+    });
+    const added = makeRef(4);
+    const others = [3, 2, 1].map(makeRef);
+
+    function add(refs: SessionPrRef[]) {
+      if (source === 'remote') {
+        prState.sticky = 'host-a';
+        prState.remote.mockResolvedValueOnce(refs);
+      } else prState.manage.mockResolvedValueOnce(refs);
+      render(<UserMessageUrlLink url={added.url} sessionId="session-a" />);
+      fireEvent.contextMenu(screen.getByRole('link'));
+      fireEvent.click(screen.getByText('chat.markdownRenderer.addPrToHeader'));
+    }
+
+    it.each(['merged', 'closed', 'open', 'draft'] as const)(
+      'uses header order for a newly added %s PR ahead of three open ones in storage',
+      async (status) => {
+        const refs = [added, ...others];
+        for (const ref of refs) {
+          prState.successfulStatuses.set(prStatusKey(ref), successfulStatus(ref, ref === added ? status : 'open'));
+        }
+        add(refs);
+        if (status === 'merged' || status === 'closed') {
+          await waitFor(() => expect(toast.info).toHaveBeenCalledWith('chat.markdownRenderer.prSavedNotInHeader'));
+          expect(toast.success).not.toHaveBeenCalled();
+        } else {
+          await waitFor(() => expect(toast.success).toHaveBeenCalledWith('chat.markdownRenderer.prAddedToHeader'));
+          expect(toast.info).not.toHaveBeenCalled();
+        }
+        expect(prState.subscribe).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each([1, 3])('knows the link fits when there are only %s active refs', async (count) => {
+      add([
+        { ...makeRef(5), removedAt: 11 }, { ...makeRef(6), associationSource: 'legacy' },
+        ...others.slice(0, count - 1), added,
+      ]);
+      await waitFor(() => expect(toast.success).toHaveBeenCalledWith('chat.markdownRenderer.prAddedToHeader'));
+      expect(toast.info).not.toHaveBeenCalled();
+      expect(prState.subscribe).not.toHaveBeenCalled();
+    });
+
+    it('uses the latest associations when another open PR arrives before the added PR status', async () => {
+      const newer = makeRef(5);
+      for (const ref of [...others, newer]) {
+        prState.successfulStatuses.set(prStatusKey(ref), successfulStatus(ref, ref.prNumber === 1 ? 'merged' : 'open'));
+      }
+      prState.refs = others;
+      add([added, ...others]);
+      await waitFor(() => expect(prState.listeners.size).toBe(1));
+      prState.refs = [newer, added, ...others];
+      prState.listeners.forEach((notify) => notify());
+      expect(toast.update).not.toHaveBeenCalled();
+      prState.successfulStatuses.set(prStatusKey(added), successfulStatus(added, 'merged'));
+      prState.listeners.forEach((notify) => notify());
+      expect(toast.update).toHaveBeenCalledExactlyOnceWith(
+        'feedback', 'chat.markdownRenderer.prSavedNotInHeader', { variant: 'info', duration: 2000 },
+      );
+      expect(prState.listeners.size).toBe(0);
+    });
+
+    it('does not claim placement after the association has disappeared', async () => {
+      prState.refs = others;
+      add([added, ...others]);
+      await waitFor(() => expect(prState.listeners.size).toBe(1));
+      prState.refs = [added, ...others];
+      prState.listeners.forEach((notify) => notify());
+      prState.refs = [...others];
+      for (const ref of [added, ...others]) {
+        prState.successfulStatuses.set(prStatusKey(ref), successfulStatus(ref, 'open'));
+      }
+      prState.listeners.forEach((notify) => notify());
+      expect(toast.update).not.toHaveBeenCalled();
+      vi.mocked(toast.info).mock.calls[0]![1]!.onClose!();
+      expect(prState.listeners.size).toBe(0);
+    });
+
+    it.each(['merged', 'open', 'dismiss', 'owner'] as const)(
+      'updates the pending toast only while it is live and belongs to this account (%s)',
+      async (scenario) => {
+        const owner = getDataOwnerGeneration();
+        for (const ref of others) {
+          prState.successfulStatuses.set(prStatusKey(ref), successfulStatus(ref, 'open'));
+        }
+        add([added, ...others]);
+        await waitFor(() => expect(toast.info).toHaveBeenCalledWith(
+          'chat.markdownRenderer.prAssociated',
+          expect.objectContaining({ onClose: expect.any(Function) }),
+        ));
+        expect(toast.success).not.toHaveBeenCalled();
+        expect(toast.error).not.toHaveBeenCalled();
+        expect(prState.readSuccessfulStatuses).toHaveBeenCalledWith('session-a');
+        expect(prState.statusHook).not.toHaveBeenCalled();
+        expect(prState.listeners.size).toBe(1);
+        try {
+          if (scenario === 'dismiss') vi.mocked(toast.info).mock.calls[0]![1]!.onClose!();
+          if (scenario === 'owner') setDataOwnerGeneration('other');
+          prState.listeners.forEach((notify) => notify());
+          expect(toast.update).not.toHaveBeenCalled();
+          const status = scenario === 'open' ? 'open' : 'merged';
+          prState.successfulStatuses.set(prStatusKey(added), successfulStatus(added, status));
+          prState.listeners.forEach((notify) => notify());
+          if (scenario === 'open' || scenario === 'merged') {
+            expect(toast.update).toHaveBeenCalledTimes(1);
+            expect(toast.update).toHaveBeenCalledWith(
+              'feedback',
+              status === 'open' ? 'chat.markdownRenderer.prAddedToHeader' : 'chat.markdownRenderer.prSavedNotInHeader',
+              { variant: status === 'open' ? 'success' : 'info', duration: 2000 },
+            );
+          } else {
+            expect(toast.update).not.toHaveBeenCalled();
+          }
+          expect(prState.listeners.size).toBe(0);
+          expect(source === 'remote' ? prState.remote : prState.manage).toHaveBeenCalledTimes(1);
+        } finally {
+          if (scenario === 'owner') setDataOwnerGeneration(owner.dataOwnerId, owner.generation);
+        }
+      },
+    );
+  });
 
   it('keeps the legacy success fallback when a remote host returns no list', async () => {
     prState.sticky = 'host-a';

@@ -417,6 +417,9 @@ interface PrActionsContextValue {
   trackScopedSession: (sessionId: string) => () => void;
   registerPrConsumer: (sessionId: string, deviceId?: string) => () => void;
   fetchStatusesForSession: (sessionId: string) => void;
+  getRawRefsForSession: PrCacheStore['getRawRefs'];
+  subscribePrChanges: (notify: () => void) => () => void;
+  getSuccessfulStatusesForSession: (sessionId: string) => ReadonlyMap<string, PrStatusResult>;
   ensurePrStatus: (sessionId: string, ref: PrIdentity, deviceId?: string) => () => void;
   invalidateRemotePrRefs: (sessionId: string) => void;
 }
@@ -425,6 +428,9 @@ const PrActionsContext = createContext<PrActionsContextValue>({
   trackScopedSession: () => () => undefined,
   registerPrConsumer: () => () => undefined,
   fetchStatusesForSession: () => undefined,
+  getRawRefsForSession: () => EMPTY_REFS,
+  subscribePrChanges: () => () => undefined,
+  getSuccessfulStatusesForSession: () => EMPTY_STATUSES,
   ensurePrStatus: () => () => undefined,
   invalidateRemotePrRefs: () => undefined,
 });
@@ -1590,10 +1596,13 @@ export function PrRefsProvider({ children }: { children: ReactNode }) {
       trackScopedSession: gate.trackScopedSession,
       registerPrConsumer,
       fetchStatusesForSession,
+      getRawRefsForSession: store.getRawRefs,
+      subscribePrChanges: store.subscribe,
+      getSuccessfulStatusesForSession: store.getSuccessfulStatusesForSession,
       ensurePrStatus,
       invalidateRemotePrRefs,
     }),
-    [gate, registerPrConsumer, fetchStatusesForSession, ensurePrStatus, invalidateRemotePrRefs],
+    [gate, registerPrConsumer, fetchStatusesForSession, store, ensurePrStatus, invalidateRemotePrRefs],
   );
 
   return (
