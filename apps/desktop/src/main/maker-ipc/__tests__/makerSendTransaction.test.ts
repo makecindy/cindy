@@ -8094,6 +8094,27 @@ describe('session-agent-switch handoff injection', () => {
     expect(consumePendingHandoff).toHaveBeenCalledWith('session-1');
   });
 
+  it('retries a repaired cached handoff until Codex accepts it, then sends only the next input', async () => {
+    const consumed = vi.fn();
+    const pending = createAgentHandoffPendingRegistry(async () => null, consumed);
+    pending.set('session-1', 'full\ud83d', undefined, { userClientId: 'failed', text: 'retry\udd0a 🔊' });
+    const { deps, session } = createDeps({ peekPendingHandoff: pending.peek, consumePendingHandoff: pending.consume });
+    const transaction = createMakerSendTransaction(deps);
+    const retry = (clientId: string) => transaction.sendToAgentAccepted('session-1', 'continue', undefined, {
+      persistUserMessage: { clientId, content: 'continue', handoffRetryClientId: 'failed' },
+    });
+    vi.mocked(session.send).mockResolvedValueOnce({ accepted: false, reason: 'cancelled-before-dispatch' });
+    await expect(retry('one')).resolves.toMatchObject({ accepted: false });
+    expect(consumed).not.toHaveBeenCalled();
+    expect(await pending.peek('session-1')).toBe('full\ufffd');
+    await expect(retry('two')).resolves.toMatchObject({ accepted: true });
+    await transaction.sendToAgentAccepted('session-1', 'next');
+    expect(vi.mocked(session.send).mock.calls.map(([message]) => message)).toEqual([
+      'retry\ufffd 🔊\n\ncontinue', 'retry\ufffd 🔊\n\ncontinue', 'next',
+    ]);
+    expect(consumed).toHaveBeenCalledExactlyOnceWith('session-1');
+  });
+
   it('consumes an empty account replay only after the provider accepts the retry', async () => {
     const history = [{ role: 'user', clientId: 'first', content: 'first request', createdAt: 1 }];
     const options = { fromLabel: 'worker', toLabel: 'local' };
@@ -8857,10 +8878,7 @@ describe('session-agent-switch handoff injection', () => {
     }
   });
 
-  it.each([
-    { execution: 'local', remoteHostId: null },
-    { execution: 'SSH', remoteHostId: 'ssh-host' },
-  ])('preserves native history on a $execution Pi switch to an unverified rebuild target', async ({ remoteHostId }) => {
+  async function piSwitchFixture(remoteHostId: string | null) {
     const { createHandleSetModel } = await import('../sessionRuntimeSelectionApply');
     const { createSelectSameAgentModel } = await import('../sessionRuntimeSelectionLanding');
     const { createSharedTaskSettingGuard } = await import('../sharedTaskSetting');
@@ -8868,12 +8886,14 @@ describe('session-agent-switch handoff injection', () => {
     const { setSessionProvider, clearSessionProvider } = await import('../../maker-host/session-provider-store');
     const { resolveVerifiedContextWindow } = await import('../../../shared/sessionContextWindow');
     type Ports = import('../sessionRuntimeSelectionApply').SessionRuntimeSelectionPorts;
-    const id = `pi-unverified-reload-${remoteHostId ?? 'local'}`;
+    const { setSessionEffort } = await import('../../maker-host/session-effort-store');
+    const { clearSessionRuntimeControlState } = await import('../sessionRuntimeControl');
+    const id = `pi-reload-${remoteHostId ?? 'local'}`;
     const row = { id, status: 'active', agentKind: 'pi', sdkSessionId: 'native-history',
       model: 'old', providerId: 'source', remoteHostId, contextTokens: 1024, fastMode: false, effort: 'high' };
     const catalog = { providers: ['source', 'target'].map((pid, index) => ({
       id: pid, connected: true, routing: { pi: {} }, agents: ['pi'], models: { pi: [{
-        id: index ? 'next-unverified' : 'old', efforts: ['high'], defaultEffort: 'high',
+        id: index ? 'next-unverified' : 'old', efforts: ['high', 'xhigh'], defaultEffort: 'high',
         contextWindow: index ? 500_000 : 200_000, contextWindowVerified: !index,
       }] },
     })) };
@@ -8887,17 +8907,20 @@ describe('session-agent-switch handoff injection', () => {
     const makeRuntime = (model: string) => {
       const base = { ...createSession({ id, agentKind: 'pi' }), model, remoteHostId,
         getUsageSnapshot: () => ({ contextTokens: row.contextTokens, contextWindow: 200_000 }),
-        previewModelSwitch: vi.fn(async () => ({ action: 'rebuild' as const, targetContextWindow: 500_000, windowVerified: false })),
+        previewModelSwitch: vi.fn<import('@cindy/maker-core').Session['previewModelSwitch']>(async () => ({
+          action: 'rebuild', targetContextWindow: 500_000, windowVerified: false,
+        })),
         setModel: vi.fn(async () => {}), setFastMode: vi.fn(),
       };
       const originalSend = base.send;
       base.send = async (message, options) => {
-        delivered(row.providerId, row.model, row.sdkSessionId, String(message));
+        delivered(row.providerId, row.model, row.sdkSessionId, typeof message === 'string' ? message : message.content);
         return originalSend(message, options);
       };
       return base;
     };
-    live = makeRuntime(row.model);
+    const original = makeRuntime(row.model);
+    live = original;
     const closeSession = vi.fn(async () => { live = undefined; });
     const bootstrapSession = vi.fn(async () => {
       live = makeRuntime(row.model);
@@ -8907,6 +8930,9 @@ describe('session-agent-switch handoff injection', () => {
     const pending = createPendingAgentSwitchRegistry();
     const log = { info: vi.fn(), warn: vi.fn(), debug: vi.fn() };
     const prepareModelWindowSwitch = vi.fn(async () => 'rebuilt' as const);
+    let queue: AgentInputCoordinator | undefined;
+    const wake = vi.fn(() => queue?.wakeSession(id, 'credential-switch-applied-inline'));
+    const persist = vi.fn(async (_id: string, patch: object) => { Object.assign(row, patch); });
     const selector = createHandleSetModel(() => ({
       maker: { getSession: () => live, listActiveSessions: () => (live ? [live] : []), getSessionMeta: async () => row, closeSession },
       agentSwitchPending: pending, agentSwitchDeps: {}, log,
@@ -8919,9 +8945,10 @@ describe('session-agent-switch handoff injection', () => {
         resolveVerifiedContextWindow(catalog as unknown as Parameters<typeof resolveVerifiedContextWindow>[0], kind, provider, model),
       getDesktopProviderService: () => ({ listProviders: async () => catalog.providers }),
       localModelWindowSwitchErrorCode: (code: string) => code,
-      clearPendingCredentialSwitchForSession: vi.fn(), wakeSessionInputAfterCredentialSwitch: vi.fn(),
+      clearPendingCredentialSwitchForSession: vi.fn(), wakeSessionInputAfterCredentialSwitch: wake,
+      agentInputCoordinatorHolder: queue,
       getPendingCredentialSwitchTarget: vi.fn(), recordSessionContextSnapshot: vi.fn(async () => {}),
-      persistSessionFields: async (_id: string, patch: object) => { Object.assign(row, patch); },
+      persistSessionFields: persist,
       updateScheduledPreference: vi.fn(async () => {}), broadcastSessionPatched: vi.fn(),
       broadcastSessionRuntimeProjection: vi.fn(async () => {}),
       reconcileBotModelRoute: { acceptTaskChoice: vi.fn(async () => {}) },
@@ -8935,6 +8962,23 @@ describe('session-agent-switch handoff injection', () => {
     const tx = createMakerSendTransaction(deps);
     setCurrentDbClient(db as never, 'fixture-owner');
     setSessionProvider(id, row.providerId);
+    return { id, row, original, catalog, selector, switchDeps, pending, tx, deps, wake, persist,
+      prepareModelWindowSwitch, closeSession, bootstrapSession, delivered,
+      connect: (coordinator: AgentInputCoordinator) => { queue = coordinator; },
+      cleanup: () => {
+        setSessionEffort(id, null);
+        clearSessionRuntimeControlState(id);
+        clearSessionProvider(id);
+        clearCurrentDbClient();
+      } };
+  }
+
+  it.each([
+    { execution: 'local', remoteHostId: null },
+    { execution: 'SSH', remoteHostId: 'ssh-host' },
+  ])('preserves native history on a $execution Pi switch to an unverified rebuild target', async ({ remoteHostId }) => {
+    const { id, row, catalog, selector, switchDeps, pending, tx, prepareModelWindowSwitch,
+      closeSession, bootstrapSession, delivered, cleanup } = await piSwitchFixture(remoteHostId);
     try {
       if (remoteHostId) {
         await expect(selector(id, 'next-unverified', 'target', undefined,
@@ -8972,10 +9016,105 @@ describe('session-agent-switch handoff injection', () => {
         verifiedHandoffWindow: 32_000,
       }));
     } finally {
-      clearSessionProvider(id);
-      clearCurrentDbClient();
+      cleanup();
     }
   });
+
+  it.for(['unknown', 'smaller', 'unverified', 'owner', 'ssh'] as const)(
+    'keeps the live Pi history when an implicit same-route reload is unsafe (%s)', async (scenario, { onTestFinished }) => {
+      const fixture = await piSwitchFixture(scenario === 'ssh' ? 'ssh-host' : null);
+      onTestFinished(fixture.cleanup);
+      const { id, row, selector, original, catalog, closeSession, persist } = fixture;
+      if (scenario === 'unverified') catalog.providers[0]!.models.pi[0]!.contextWindowVerified = false;
+      original.previewModelSwitch.mockResolvedValue({
+        action: 'rebuild', targetContextWindow: scenario === 'unknown' ? null : scenario === 'smaller' ? 100_000 : 200_000,
+        windowVerified: false,
+      });
+      await expect(selector(id, row.model, row.providerId, undefined, { effort: 'high', fastMode: false }, {
+        source: 'user', applyingUserSelectionOnSend: true,
+        ...(scenario === 'owner' ? { deviceLinkModelSelectionOrigin: 'owner' } : {}),
+      })).rejects.toHaveProperty('code', scenario === 'owner' || scenario === 'ssh'
+        ? 'PRECONDITION_FAILED' : 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN');
+      expect(original.previewModelSwitch).toHaveBeenCalledOnce();
+      expect(original.setModel).not.toHaveBeenCalled();
+      expect(closeSession).not.toHaveBeenCalled();
+      expect(persist).not.toHaveBeenCalled();
+    },
+  );
+
+  it.for(['rebuild', 'unavailable', 'persist-failed'] as const)(
+    'applies a same-route Pi effort change before consuming queued inputs (%s)', async (scenario, { onTestFinished }) => {
+      const fixture = await piSwitchFixture(null);
+      onTestFinished(fixture.cleanup);
+      const { id, row, original, pending, tx, deps, wake, persist, closeSession, bootstrapSession } = fixture;
+      const { getSessionEffort, setSessionEffort } = await import('../../maker-host/session-effort-store');
+      row.effort = 'xhigh';
+      row.contextTokens = 199_900;
+      setSessionEffort(id, row.effort);
+      const reason = 'Pi must load the changed native compaction settings before selecting this model';
+      original.previewModelSwitch.mockResolvedValue({
+        action: scenario === 'unavailable' ? 'unavailable' : 'rebuild',
+        targetContextWindow: 200_000, windowVerified: false, reason,
+      });
+      original.setModel.mockRejectedValue(new Error(reason));
+      if (scenario === 'persist-failed') persist.mockRejectedValueOnce(new Error('selection write failed'));
+      await pending.set(id, { sameAgentSelection: true, targetAgentKind: 'pi', model: row.model,
+        providerId: row.providerId, effort: 'high', fastMode: false });
+      const accepted = vi.fn();
+      const queue = new AgentInputCoordinator({
+        sendToAgent: async (sid, message, opts, sendOpts) =>
+          (await tx.sendToAgentAccepted(sid, message, opts, sendOpts)).outcome,
+        isTurnRunning: () => false, hasPendingInteraction: () => false, getAgentKind: () => 'pi',
+        getSdkSessionId: async () => row.sdkSessionId, emitProjection: vi.fn(), touchUserSend: async () => {},
+        closeSessionForRebuild: vi.fn(), steerToAgent: vi.fn(), abortSession: vi.fn(), createUserMessage: vi.fn(),
+        onAcceptedQueuedMessage: accepted,
+      });
+      fixture.connect(queue);
+      for (const clientId of ['first', 'second']) {
+        queue.enqueue(id, {
+          clientId, text: clientId, persistedContent: clientId, workingDir: original.workDir, model: row.model,
+          effort: 'xhigh', permissionMode: 'default',
+          chatMessage: { clientId, content: clientId, role: 'user', createdAt: new Date(0).toISOString() },
+          createOpts: { agentKind: 'pi', model: row.model, providerId: row.providerId, workingDir: original.workDir },
+        });
+      }
+      if (scenario === 'rebuild') {
+        await vi.waitFor(() => expect(accepted).toHaveBeenCalledOnce());
+      } else {
+        await vi.waitFor(() => expect(queue.getProjection(id).error)
+          .toContain(scenario === 'unavailable' ? reason : 'selection write failed'));
+      }
+      expect(original.previewModelSwitch).toHaveBeenCalledOnce();
+      expect(original.setModel).not.toHaveBeenCalled();
+      expect(row.sdkSessionId).toBe('native-history');
+      expect(fixture.prepareModelWindowSwitch).not.toHaveBeenCalled();
+      if (scenario !== 'rebuild') {
+        expect(queue.getQueueInspection(id).map(item => item.queuedMessageId)).toEqual(['first', 'second']);
+        expect(getSessionEffort(id)).toBe('xhigh');
+        expect(row.effort).toBe('xhigh');
+        expect(closeSession).toHaveBeenCalledTimes(scenario === 'persist-failed' ? 1 : 0);
+        expect(bootstrapSession).not.toHaveBeenCalled();
+        expect(deps.createDbMessage).not.toHaveBeenCalled();
+        expect(fixture.delivered).not.toHaveBeenCalled();
+        return;
+      }
+      expect(closeSession).toHaveBeenCalledExactlyOnceWith(id, 'runtime-refresh');
+      expect(wake).toHaveBeenCalled();
+      expect(persist).toHaveBeenCalledBefore(wake);
+      expect(accepted).toHaveBeenCalledOnce();
+      expect(row.effort).toBe('high');
+      expect(pending.get(id)).toBeUndefined();
+      queue.onTurnEvent(id, 'done');
+      queue.wakeSession(id, 'first-wake');
+      queue.wakeSession(id, 'second-wake');
+      await vi.waitFor(() => expect(accepted).toHaveBeenCalledTimes(2));
+      queue.onTurnEvent(id, 'done');
+      expect(bootstrapSession).toHaveBeenCalledOnce();
+      expect(vi.mocked(deps.createDbMessage).mock.calls.map(([, message]) => message.clientId)).toEqual(['first', 'second']);
+      expect(fixture.delivered.mock.calls.map(call => call[3])).toEqual(['first', 'second']);
+      expect(queue.getQueueInspection(id)).toEqual([]);
+    },
+  );
 
   const orcaAgentKinds = ['claude-code', 'codex', 'pi'] as const;
   const orcaSwitchCases = (['lead', 'worker'] as const).flatMap((role) =>

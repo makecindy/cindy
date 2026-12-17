@@ -39288,6 +39288,63 @@ describe('unpublished Codex runtime cleanup', () => {
   });
 });
 
+it.each([
+  ['cindy', false], ['cindy', true], ['cindy_helper', false], ['cindy_helper', true],
+] as const)('recovers a catalog-observed %s disconnect on the next turn (resumed: %s)', async (gateway, resumed) => {
+  const helperTools = { list_tools: {}, call_tool: {} };
+  const pluginTools = { ghost_info: {}, ghost_call: {} };
+  const agent = new CodexAgent(createDeps());
+  const threadId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+  let state = 'connected';
+  let turns = 0;
+  let probes = 0;
+  const host = installFakeHost(agent, (method, params) => {
+    if (method === Method.ThreadResume || method === Method.ThreadStart) {
+      state = 'connected';
+      return { thread: { id: threadId }, model: 'gpt-5.4' };
+    }
+    if (method === Method.ThreadBackgroundTerminalsList) return { data: [], nextCursor: null };
+    if (method === Method.McpServerStatusList) {
+      const { serverName } = params as { serverName: string };
+      const tools = serverName === 'cindy_helper' ? helperTools : turns === 0 ? { obsolete: {} } : pluginTools;
+      if (serverName !== gateway) {
+        return { data: [{ name: serverName, runtimeStatus: 'connected', tools }], nextCursor: null };
+      }
+      probes++;
+      return { data: [{ name: serverName, runtimeStatus: state, tools }], nextCursor: null };
+    }
+    if (method === Method.TurnStart) return { turn: { id: `turn-${++turns}` } };
+    return undefined;
+  }, { buildSessionMcpConfig: () => ({ 'mcp_servers.cindy.command': 'fixture', 'mcp_servers.cindy_helper.command': 'helper' }) });
+  try {
+    const handle = await agent.startSession({ sessionId: 'canvas', sessionInstanceId: 'canvas-instance',
+      ...(resumed ? { resumeSessionId: threadId } : {}), model: 'gpt-5.4', workingDir: '/repo' });
+    const catalog = () => handle.readMcpServerTools!(gateway);
+    expect((await catalog())?.tools).toEqual(gateway === 'cindy'
+      ? [{ name: 'obsolete' }] : [{ name: 'list_tools' }, { name: 'call_tool' }]);
+    await handle.send({ type: 'user', content: 'first' });
+    host.getThreadHandlers()?.turnCompleted?.({ threadId, turn: { id: 'turn-1', status: 'completed' } });
+    state = 'failed';
+    const failed = { state: 'failed', tools: [] };
+    expect(await Promise.all([catalog(), catalog()])).toEqual([failed, failed]);
+    expect(state).toBe('failed');
+    const before = probes;
+    await handle.send({ type: 'user', content: 'read canvas' });
+    expect(probes - before).toBe(2);
+    expect((await catalog())?.tools).toEqual(gateway === 'cindy'
+      ? [{ name: 'ghost_info' }, { name: 'ghost_call' }] : [{ name: 'list_tools' }, { name: 'call_tool' }]);
+    host.getThreadHandlers()?.turnCompleted?.({ threadId, turn: { id: 'turn-2', status: 'completed' } });
+    state = 'disabled';
+    expect(await catalog()).toEqual({ state: 'disabled', tools: [] });
+    const disabled = probes;
+    await handle.send({ type: 'user', content: 'continue' });
+    expect(probes).toBe(disabled);
+    expect(turns).toBe(3);
+    expect(host.request.mock.calls.filter(([method]) => method === Method.ThreadResume)).toHaveLength(resumed ? 2 : 1);
+    await handle.close();
+  } finally { await agent.dispose(); }
+});
+
 describe.each(['cindy_helper', 'cindy'])('failed expected %s recovery', serverName => {
   const threadId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
   async function setup(state: string | null | (() => string | null), background: () => Promise<unknown> = async () => ({ data: [], nextCursor: null }), recover = true) {

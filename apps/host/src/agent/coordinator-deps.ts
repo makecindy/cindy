@@ -6,6 +6,7 @@ import type { AgentInputCoordinator, AgentInputCoordinatorDeps } from '../../../
 import type { AgentInputQueuedMessage } from '../../../desktop/src/shared/agentInputQueue.ts';
 import { parseOrcaRemoteLead } from '../../../desktop/src/shared/orcaRemoteWorker.ts';
 import { hydrateQueuedAgentReferences } from '../../../desktop/src/main/maker-ipc/agentInputReferences.ts';
+import { recordSessionTurnInboxPolicy } from '../../../desktop/src/main/localDb/sessionActiveTurn.ts';
 import { runSchedulerQueuedPreparation } from '../../../desktop/src/main/maker-ipc/schedulerQueuedPreparation.ts';
 import type { createQueuedAcceptedCallbacks } from '../../../desktop/src/main/maker-ipc/queuedAcceptedCallbacks.ts';
 import type { QueuedAttachmentOwnershipRegistry } from '../../../desktop/src/main/maker-ipc/queuedAttachmentOwnership.ts';
@@ -299,6 +300,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
         quietArchive: item.quietArchiveOnSilentComplete,
         preserveExistingForAutoResume: item.autoResume === true,
       });
+      if (item.silent !== true && item.autoResume !== true) void recordSessionTurnInboxPolicy(id, null);
       const recoverySourceId = ctx.scheduleBridge().recoverySourceClientId(id, item);
       await ctx.acceptedCallbacks.run(id, item, recoverySourceId);
       await deps.getOrca?.()?.dispatcher.runQueuedOrcaInterAgentAcceptedCallback(id, item, restoredFromSnapshot, recoverySourceId);

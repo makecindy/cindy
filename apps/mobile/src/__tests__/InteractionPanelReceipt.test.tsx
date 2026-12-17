@@ -4,6 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { sharedTaskHostPeer } from '@cindy/device-link';
 import {
+  PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE,
   PROVIDER_SHARE_CREDENTIAL_SESSION_APPROVAL,
   PROVIDER_SHARE_CREDENTIAL_TRUST_SHARE,
   classifyAskUserCard,
@@ -2057,4 +2058,41 @@ it('clears only the matching publish draft on desktop dismissal or an authoritat
   remoteSessionStore.applyRemotePush('d1', 'maker:interaction-dismissed', { sessionId: 's1', requestId: 'still-pending', reason: 'resolved' });
   expect(readPluginPublishDraft('s1', 'still-pending')).toBeUndefined();
   expect(readPluginPublishDraft('s2', 'other-task')).toEqual(draft);
+});
+
+it('shows Forge plugin always-allow on owner mobile cards and hides it for shared guests', async () => {
+  const forgeUpdate = {
+    kind: 'permission',
+    requestId,
+    toolName: 'cindy.plugin.install',
+    input: { ghost_id: 'dev-tool', version: '1.1.0', operation: 'update', origin: 'forge' },
+    description: '从 1.0.0 更新到 1.1.0\n本次更新将新增：\n• 访问 api.dev.test',
+    metadata: { hostOwnedConfirmation: 'plugin_install' },
+    suggestions: [PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE],
+  };
+  remoteSessionStore.setPendingInteractions('s1', [{ request: forgeUpdate }]);
+  await act(async () => root.render(<Harness />));
+  expect(host.querySelector('[data-testid="interaction.permission.alwaysAllowButton"]')).toBeNull();
+  await click('interaction.permission.allowOnceButton');
+  expect(host.querySelector('[data-testid="interaction.permission.alwaysAllowButton"]')).not.toBeNull();
+  resolveInteraction.mockResolvedValueOnce({ accepted: true });
+  await click('interaction.permission.alwaysAllowButton');
+  expect(resolveInteraction).toHaveBeenCalledExactlyOnceWith(requestId, {
+    kind: 'permission',
+    behavior: 'allow',
+    permissionUpdates: [PLUGIN_INSTALL_ALWAYS_ALLOW_FORGE],
+  });
+
+  resolveInteraction.mockClear();
+  await act(async () => {
+    remoteSessionStore.setPendingInteractions('s1', [{
+      request: {
+        ...forgeUpdate,
+        requestId: 'req-forge-guest',
+        input: { ghost_id: 'dev-tool', version: '1.0.0', operation: 'install', origin: 'forge' },
+      },
+    }]);
+  });
+  await act(async () => root.render(<Harness deviceId={sharedTaskHostPeer('shared', 'd1')} />));
+  expect(host.querySelector('[data-testid="interaction.permission.alwaysAllowButton"]')).toBeNull();
 });

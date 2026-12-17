@@ -54,6 +54,7 @@ import { createDbMaintenanceSources, type DbMaintenanceSourceDeps } from '../../
 import type { BatchOnePorts, BatchTwoPorts, BatchThreePorts, createWave4RuntimeOwners } from '../../agent/wave4/runtimeOwners.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type { createMaintenanceServices } from '../maintenance-services.js';
+import type { HostPluginWindowPrompts } from '../../agent/wave4/pluginConfirmationsCore.js';
 import type { createHostConfirmations } from '../../host-confirmations.js';
 import type { createHostModelAccess } from '../../agent/model-access.js';
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
@@ -86,7 +87,11 @@ export interface SharedWiringServices extends LivePorts {
   readonly pluginSkillProjection: import('../../../../desktop/src/main/scheduler-host/hookCommandCore.js').PluginSkillProjectionRemapTarget | undefined;
   readonly captureMaintenance: ReturnType<typeof createMaintenanceServices>['capture'];
   captureDocument(context: HostIpcHandlerContext): RequestDocumentScope | null;
-  readonly targetedConfirmations: Pick<ReturnType<typeof createHostConfirmations>, 'confirmDocument' | 'installDocument'> | null;
+  readonly targetedConfirmations: Pick<
+    ReturnType<typeof createHostConfirmations>,
+    'confirmDocument' | 'installDocument' | 'captureDocument' | 'sendPromptToDocument' | 'documentConnectionId' | 'selectPromptDocument'
+  > | null;
+  readonly pluginWindowPrompts?: HostPluginWindowPrompts | null;
   readonly modelAccessSync: Pick<ReturnType<typeof createHostModelAccess>['sync'], 'rotate'> | null;
   readonly account: { authenticated: boolean; realm: string | null };
   readonly accountUser: AccountUser | null;
@@ -183,6 +188,7 @@ type KeyGrant = { key: string; authorize(key: string, operation: 'read' | 'write
 type Gateway = Pick<ReturnType<typeof createHostPluginGateway>, 'answerPluginCall'>;
 type DeviceLink = ReturnType<typeof createHostDeviceLink>;
 type Link = Pick<DeviceLink, 'captureOrcaCatalogAuthority'> & {
+  captureLocalSshAccess?: DeviceLink['captureLocalSshAccess'];
   captureRemoteAgentAccess(...args: Parameters<DeviceLink['captureRemoteAgentAccess']>): Check & { assertDeliveryCurrent?: Check };
 };
 type Memory = Pick<MakerMemoryManager, 'getStore' | 'resetAll'>;
@@ -269,7 +275,16 @@ export function createLiveRuntimePorts(source: {
       },
     };
   }
+  const captureLocalSshAccess: DeviceLink['captureLocalSshAccess'] = (request, scope, authority) => {
+    const link = capture(source.device, scope.assertCurrent);
+    if (!link?.instance.captureLocalSshAccess) return null;
+    return link.instance.captureLocalSshAccess(request, {
+      ...scope, assertCurrent: link.deliver,
+      assertBeforeCommit() { link.check(); scope.assertBeforeCommit(); },
+    }, authority);
+  };
   return { retire, beginStartup, ports: {
+    captureLocalSshAccess,
     captureOwnerCredentials,
     captureAccountSnapshot(authorize: Check) {
       const c = capture(() => binding?.accountSnapshot ?? null, authorize);
@@ -496,6 +511,7 @@ export function batchOneSources(s: BatchSource, source: {
         return { userId, deviceId, realm: region, accessToken };
       },
     },
+    sshAccess: s.captureLocalSshAccess,
     ssh(request) {
       const { runtime } = ssh.sshManagement(request);
       const management = runtime.management ?? missing();

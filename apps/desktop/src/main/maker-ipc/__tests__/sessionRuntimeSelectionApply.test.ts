@@ -105,10 +105,12 @@ async function selectPoolModel(
   const resolveWindow = vi.fn(budget.resolveConfiguredContextWindow);
   const closeSession = vi.fn();
   const choices = testModelChoiceStore(() => 'fixture-owner');
+  const { createCanApplyAutomaticRuntimeSelection } = await import('../sessionRuntimeSelectionLanding.js');
   const pendingSwitches = createPendingAgentSwitchRegistry(choices);
   const select = createHandleSetModel(() => ({
     maker: { getSession: () => active, getSessionMeta: async () => row, closeSession },
     agentSwitchPending: pendingSwitches, agentSwitchDeps: {}, log,
+    canApplyAutomaticRuntimeSelection: createCanApplyAutomaticRuntimeSelection({ agentSwitchPending: pendingSwitches }),
     assertReviewSettingsUnlocked: vi.fn(), assertModelRouteUsable: vi.fn(),
     captureSharedTaskSettingGuard: () => createSharedTaskSettingGuard(undefined, id, { admitted: false }),
     getSessionDbAgentKind: () => 'pi', isSessionInTurn: () => false,
@@ -128,7 +130,7 @@ async function selectPoolModel(
   } as unknown as SessionRuntimeSelectionPorts));
   setCurrentDbClient({ drizzle: { select: () => ({ from: () => ({ where: () => ({ limit: async () => [row] }) }) }) } } as never, 'fixture-owner');
   setSessionProvider(id, 'openai');
-  return { catalog, row, live, log, resolveWindow, closeSession, rehydrate, prepareModelWindowSwitch, choices,
+  return { catalog, row, live, log, resolveWindow, closeSession, rehydrate, prepareModelWindowSwitch, choices, select,
     stage: (configStaged: boolean) => select(id, target, 'openai', undefined, undefined,
       { source: 'user', configStaged }),
     applyStored: () => select(id, target, 'openai', undefined, undefined,
@@ -137,6 +139,27 @@ async function selectPoolModel(
       { source: 'user', applyingUserSelectionOnSend: true,
         ...(origin === 'owner' ? { deviceLinkModelSelectionOrigin: origin } : {}) }) };
 }
+
+describe('Pi model changes under the session lock', () => {
+  it.each([
+    { options: { refreshPiConfiguration: true, source: 'agent', applyingUnattendedSelection: true,
+      routeChangeAttribution: { by: 'scheduler', reason: 'scheduled' } }, by: 'scheduler', reason: 'scheduled' },
+    { options: { refreshPiConfiguration: true, source: 'agent' }, by: 'agent', reason: 'pi-config-refresh' },
+    { options: {}, by: 'user', reason: 'explicit' },
+  ] as const)('records the committed route for $by', async ({ options, by, reason }) => {
+    const { piModelSelectionUnderLockOptions } = await import('../sessionRuntimeSelectionApply.js');
+    const { peekSessionRouteChange } = await import('../sessionRuntimeControl.js');
+    const { select, row, live } = await selectPoolModel('hot');
+    const previousRoute = { model: current, providerId: 'openai' };
+    const result = await select(row.id, target, 'openai', undefined, undefined,
+      piModelSelectionUnderLockOptions(previousRoute, options));
+    expect(result.deferred).toBe(false);
+    expect(live.model).toBe(target);
+    expect(peekSessionRouteChange(row.id)).toMatchObject({
+      by, reason, from: previousRoute, to: { model: target, providerId: 'openai' },
+    });
+  });
+});
 
 describe('remembering a local model', () => {
   it.each([false, true])('persists only an explicit choice (configStaged: %s)', async configStaged => {

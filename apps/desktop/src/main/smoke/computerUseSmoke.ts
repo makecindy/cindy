@@ -15,6 +15,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { createComputerMcpServer } from '@cindy/mcps/computer';
 import { cleanupComputerDriverSession, getComputerMcpDeps, USER_INPUT_ACTIVE_WINDOW_MS } from '../mcp-integrations/computer.desktop.js';
 import { createLogger } from '../logger.js';
+import { verifyWindowDrag } from './windowDrag.js';
 import { windowStateElements } from './windowStateElements.js';
 import { runFolderPickerWheelSmoke } from './folderPickerWheelSmoke.js';
 
@@ -225,8 +226,10 @@ export async function runComputerUseSmokeIfRequested(mainWindow?: BrowserWindow)
       pid: process.pid,
       session_goal: 'Test computer controls',
     });
+    const ownId = process.platform === 'win32' ? window.getNativeWindowHandle().readUInt32LE() : undefined;
     const target = catalog.data?.windows?.find(
-      (item: { title?: string }) => item.title === 'Cindy Computer Use Smoke',
+      (item: { title?: string; window_id?: number }) =>
+        item.title === 'Cindy Computer Use Smoke' && (ownId === undefined || item.window_id === ownId),
     );
     check(target && Number.isInteger(target.window_id), 'own fixture window discovered');
     const targetArgs = { pid: process.pid, window_id: target.window_id };
@@ -411,54 +414,19 @@ export async function runComputerUseSmokeIfRequested(mainWindow?: BrowserWindow)
     };
     if (nativeTypingPassed)
       checks.push('bounded postcheck and independent DOM confirm multilingual native typing');
-    let dragPassed = true;
     if (process.platform === 'darwin') {
-      await window.webContents.executeJavaScript(
-        '(()=>{const e=document.getElementById("message");e.value="abcdefghijklmno";e.setSelectionRange(0,0)})()',
-      );
-      const dragWindow = window;
-      const dragArgs = async (phase: 'background' | 'foreground') => {
-        const screenshot = path.join(root!, `drag-${phase}.png`);
-        const capture = await call('get_window_state', {
-          ...targetArgs,
-          include_screenshot: true,
-          screenshot_out_file: screenshot,
-        });
-        check(capture.ok && (await fs.stat(screenshot)).size > 0, `fresh window screenshot for ${phase} drag`);
-        const rect = await dragWindow.webContents.executeJavaScript(
-          '(()=>{const r=document.getElementById("message").getBoundingClientRect();return {x:r.x,y:r.y}})()',
-        );
-        const bounds = dragWindow.getBounds();
-        const content = dragWindow.getContentBounds();
-        const fromX = content.x - bounds.x + rect.x + 4;
-        const fromY = content.y - bounds.y + rect.y + 10;
-        return {
-          ...targetArgs,
-          from_x: fromX,
-          from_y: fromY,
-          to_x: fromX + 70,
-          to_y: fromY,
-          duration_ms: 400,
-        };
-      };
-      const background = await call('drag', await dragArgs('background'));
-      check(!background.ok && background.errorCode === 'background_unavailable',
-        'macOS refuses a background drag on its own host window');
-      check(await window.webContents.executeJavaScript(
-        '(()=>{const e=document.getElementById("message");return e.selectionStart===0&&e.selectionEnd===0})()',
-      ), 'refused drag leaves the selection unchanged');
+      const refused = await verifyWindowDrag(window, targetArgs, call, screen, process.platform, {
+        mode: 'default', screenshot: path.join(root, 'drag-background.png'),
+      });
+      check('refused' in refused && refused.refused, 'macOS refuses a host drag without changing the selection');
       await waitForIdle();
-      const drag = await call('drag', { ...await dragArgs('foreground'), delivery_mode: 'foreground' });
-      check(
-        drag.ok && drag.data?.effect !== 'refused',
-        'macOS delivers an explicit foreground drag on its own host window',
-      );
-      dragPassed = await window.webContents.executeJavaScript(
-        '(()=>{const e=document.getElementById("message");return e.selectionEnd>e.selectionStart})()',
-      );
-      report.drag = { passed: dragPassed, effect: drag.data?.effect, outcome: drag.outcome };
-      if (dragPassed) checks.push('independent DOM confirms drag selection');
     }
+    currentStep = 'window drag';
+    const drag = await verifyWindowDrag(window, targetArgs, call, screen, process.platform, {
+      mode: 'foreground', screenshot: path.join(root, 'drag-foreground.png'),
+    });
+    report.drag = drag;
+    if (!('skipped' in drag)) check('passed' in drag && drag.passed, 'independent DOM confirms drag selection');
     const missingApp = await call('launch_app', { name: `Cindy Smoke Missing ${sessionId}` });
     check(
       !missingApp.ok && missingApp.errorCode === 'APP_NOT_INSTALLED',
@@ -486,7 +454,6 @@ export async function runComputerUseSmokeIfRequested(mainWindow?: BrowserWindow)
       'closed window receives fresh discovery',
     );
     check(nativeTypingPassed, 'native typing must pass before accepting the smoke');
-    check(dragPassed, 'drag selection must pass before accepting the smoke');
     report.ok = true;
     delete report.lastResult;
     delete report.observation;
