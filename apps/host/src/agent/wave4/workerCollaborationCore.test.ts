@@ -16,6 +16,8 @@ import { createDbClientForHandle } from '../../../../desktop/src/main/localDb/cl
 import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../../desktop/src/main/localDb/client/current.js';
 import { OwnerSessionStorage } from '../../../../desktop/src/main/localDb/sessionStorageAdapter.js';
 import { openOwnerDatabase } from '../../../../desktop/src/main/localDb/startupCore.js';
+import { DrizzleScheduleStorage } from '../../../../desktop/src/main/scheduler-host/storage.js';
+import { normalizeWorkingDirForStorage } from '../../../../desktop/src/shared/workingDir.js';
 import {
   getWorkerRolesMirror,
   setWorkerCreationPrefsCache,
@@ -299,7 +301,7 @@ async function setup(t: TestContext) {
     await fs.promises.rm(root, { recursive: true, force: true });
   });
 
-  return { root, profile, ownerDir, workDir, owner, db: opened.db, lease, state, orca, core, deviceLink, openWindow, hold };
+  return { root, profile, ownerDir, workDir, owner, client, db: opened.db, lease, state, orca, core, deviceLink, openWindow, hold };
 }
 
 test('worker roles native and device-link paths enforce write-level hold on read replies and mirror owner scope', async t => {
@@ -479,10 +481,83 @@ test('schedule hook test enforces saved or same-document generated node scripts 
   const savedFile = path.join(f.workDir, 'saved-user-hook.cjs');
   const savedCmd = 'cindy-node-script "saved-user-hook.cjs"';
   fs.writeFileSync(savedFile, "process.stdout.write('saved-ok');");
-  f.db.prepare("INSERT INTO schedules(id,name,prompt,cron_expr,timezone,agent_kind,target_session_id,working_dir,source,pre_run_hook_command,created_at,updated_at) VALUES('saved-1','s','p','0 * * * *','UTC','codex','lead',?,'user',?,1,1)").run(f.workDir, savedCmd);
+  const normalizedWorkDir = normalizeWorkingDirForStorage(f.workDir);
+  assert.ok(normalizedWorkDir);
+  const storedSession = f.db.prepare("SELECT working_dir FROM sessions WHERE id='lead'").get() as { working_dir: string | null };
+  assert.equal(storedSession.working_dir, normalizedWorkDir);
+  const scheduleStorage = new DrizzleScheduleStorage(() => f.client.drizzle, () => {});
+  await scheduleStorage.insert({
+    id: 'saved-1',
+    name: 'saved',
+    prompt: 'p',
+    kind: 'cron',
+    cronExpr: '0 * * * *',
+    timezone: 'UTC',
+    recurring: true,
+    manual: false,
+    agentKind: 'codex',
+    workspaceKind: 'project',
+    workingDir: f.workDir,
+    useWorktree: false,
+    targetSessionId: 'lead',
+    source: 'user',
+    preRunHook: { command: savedCmd },
+    notify: { desktop: false, feishu: false },
+    status: 'active',
+    createdAt: 1,
+    updatedAt: 1,
+  });
+  const storedSchedule = f.db.prepare("SELECT working_dir FROM schedules WHERE id='saved-1'").get() as { working_dir: string | null };
+  assert.equal(storedSchedule.working_dir, f.workDir);
   const savedResult = await f.core.testPreRunHook(winA.makeRequest(), winA.grant, { targetSessionId: 'lead', command: savedCmd });
   assert.equal(savedResult.exitCode, 0);
   assert.equal(savedResult.stdout, 'saved-ok');
+  const savedNativeDir = await f.core.testPreRunHook(winA.makeRequest(), winA.grant, {
+    targetSessionId: 'lead', workingDir: f.workDir, command: savedCmd,
+  });
+  assert.equal(savedNativeDir.exitCode, 0);
+  assert.equal(savedNativeDir.stdout, 'saved-ok');
+  const savedNormalizedDir = await f.core.testPreRunHook(winA.makeRequest(), winA.grant, {
+    targetSessionId: 'lead', workingDir: normalizedWorkDir, command: savedCmd,
+  });
+  assert.equal(savedNormalizedDir.exitCode, 0);
+  assert.equal(savedNormalizedDir.stdout, 'saved-ok');
+
+  const otherDir = path.join(f.root, 'other-project');
+  fs.mkdirSync(otherDir);
+  const wrongDirHook = path.join(f.workDir, 'wrong-dir-hook.cjs');
+  const wrongDirCmd = 'cindy-node-script "wrong-dir-hook.cjs"';
+  fs.writeFileSync(wrongDirHook, badBody);
+  await scheduleStorage.insert({
+    id: 'saved-other-dir',
+    name: 'other',
+    prompt: 'p',
+    kind: 'cron',
+    cronExpr: '0 * * * *',
+    timezone: 'UTC',
+    recurring: true,
+    manual: false,
+    agentKind: 'codex',
+    workspaceKind: 'project',
+    workingDir: otherDir,
+    useWorktree: false,
+    targetSessionId: 'lead',
+    source: 'user',
+    preRunHook: { command: wrongDirCmd },
+    notify: { desktop: false, feishu: false },
+    status: 'active',
+    createdAt: 1,
+    updatedAt: 1,
+  });
+  await assert.rejects(
+    f.core.testPreRunHook(winA.makeRequest(), winA.grant, { targetSessionId: 'lead', workingDir: otherDir, command: savedCmd }),
+    /PERMISSION_DENIED/,
+  );
+  await assert.rejects(
+    f.core.testPreRunHook(winA.makeRequest(), winA.grant, { targetSessionId: 'lead', command: wrongDirCmd }),
+    /PERMISSION_DENIED/,
+  );
+  assert.equal(fs.existsSync(marker), false);
 
   winA.retire();
   await assert.rejects(f.core.testPreRunHook(winA.makeRequest(), winA.grant, { targetSessionId: 'lead', command: savedCmd }), /AbortError|PERMISSION_DENIED|PRECONDITION_FAILED/);
