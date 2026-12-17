@@ -54,6 +54,7 @@ import type { createColdPiRehydrationForWindowVerification } from './coldPiRehyd
 import type { createBotModelRouteReconciler } from './botModelRouteReconciler.js';
 import { markModelGroupSessionTaskEffort, unbindModelGroupSession } from '../model-groups/sessionBindings.js';
 import { applyScheduledBaselineSelection } from './scheduledBaselineSelection.js';
+import { needsSubscriptionAccountHandoff } from '../subscription-accounts/runtime.js';
 import { captureCodexSourceReselection, clearCodexSourceReselection, codexSourceReselectionReceipt, readCodexSourceReselection, recordCodexSourceReselection } from '../subscription-accounts/codexSourceReselection.js';
 import type { ReadUsableAgentDeviceProviders } from './sessionRuntimeAxisSettings.js';
 import type { ScheduledModelPreferencePatch } from './scheduledModelSelection.js';
@@ -114,6 +115,7 @@ export type ApplySessionRuntimeSelection = (
   effectiveModelId?: string;
   contextWindowConfirmationRequired?: number;
   contextTokensForConfirmation?: number;
+  deferForAccountHandoff?: true;
   commitSubscriptionHandoff?: () => boolean;
 }>;
 
@@ -1526,8 +1528,13 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           ? codexSourceReselectionReceipt(codexReselection) : undefined;
         const modelChoiceCommit = pendingCommit && reselectionReceipt
           ? { ...pendingCommit, codexSourceReselection: reselectionReceipt } : pendingCommit;
-        const canTransferThread = !codexReselection && routeExplicit && runtimeAgentKind === 'codex' &&
+        const retainedCodexThread = !codexReselection && routeExplicit && runtimeAgentKind === 'codex' &&
           !transferStatus.remoteHostId && !!transferStatus.sdkSessionId;
+        const deferForAccountHandoff = retainedCodexThread && internalOptions.applyingUserSelectionOnSend &&
+          !transferStatus.agentDeviceId && await needsSubscriptionAccountHandoff(sessionId, {
+            agentKind: 'codex', providerId: targetRouteProviderId, model, sdkSessionId: transferStatus.sdkSessionId,
+          });
+        const canTransferThread = retainedCodexThread && !deferForAccountHandoff;
         const assertTransferOwner = () => {
           assertRuntimeOwnerCurrent();
           if (!transferDb || !isDataOwnerBroadcastScopeCurrent(transferOwner) ||
@@ -1642,7 +1649,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
                 ? { thinkingEnabled: atomicSelection.thinking }
                 : {}),
               forceSessionRebuild:
-                !!codexReselection || rebuildLiveOrcaWorker ||
+                !!codexReselection || deferForAccountHandoff || rebuildLiveOrcaWorker ||
                 (atomicSelection?.effort === null && runtimeAgentKind !== 'pi') ||
                 (runtimeAgentKind !== 'pi' &&
                   sessionContextWindowBudget !== null &&
@@ -2115,6 +2122,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         }
         return Object.assign(response, {
           generation,
+          ...(deferForAccountHandoff ? { deferForAccountHandoff: true as const } : {}),
           ...(commitSubscriptionHandoff ? { commitSubscriptionHandoff } : {}),
           ...(internalOptions.source === 'fallback' && persistedRoute ? { persistedRoute: true as const } : {}),
           effectiveModelId: model,
