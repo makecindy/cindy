@@ -118,6 +118,7 @@ export function RemoteDesktopControls({
   const { colors, mode: colorScheme } = useTheme();
   const styles = useThemedStyles(makeStyles);
   const [showDisplays, setShowDisplays] = useState(false);
+  const [showQuickDisplays, setShowQuickDisplays] = useState(false);
   const displaySettings = page === "display";
   const securitySettings = page === "security";
   const currentDisplay = displays.find((display) => display.id === displayId);
@@ -131,6 +132,118 @@ export function RemoteDesktopControls({
   const displayLabel = (display: RemoteDesktopDisplay, index: number) =>
     display.name?.trim() ||
     t("remoteDesktop.displayNumber", { number: index + 1 });
+  const renderDisplayPicker = ({
+    testIdPrefix,
+    expanded,
+    onToggleExpanded,
+    showCurrentSize,
+  }: {
+    testIdPrefix: string;
+    expanded: boolean;
+    onToggleExpanded(next: boolean): void;
+    showCurrentSize: boolean;
+  }) => (
+    <>
+      <NativePullDownMenu
+        disabled={!nativeDisplayMenu}
+        actions={
+          nativeDisplayMenu
+            ? displays.map((display, index) => ({
+                id: display.id,
+                title: displayLabel(display, index),
+                subtitle: `${display.width} × ${display.height}`,
+                state:
+                  display.id === displayId
+                    ? ("on" as const)
+                    : ("off" as const),
+              }))
+            : []
+        }
+        onAction={(id) => {
+          if (
+            canChooseDisplay &&
+            id !== displayId &&
+            displays.some((display) => display.id === id)
+          )
+            onDisplay(id);
+        }}
+      >
+        <Pressable
+          testID={testIdPrefix}
+          accessibilityRole={canChooseDisplay ? "button" : "text"}
+          accessibilityLabel={t("remoteDesktop.display")}
+          accessibilityState={
+            canChooseDisplay
+              ? {
+                  expanded: nativeDisplayMenu ? undefined : expanded,
+                }
+              : undefined
+          }
+          disabled={!canChooseDisplay}
+          onPress={() => {
+            if (!nativeDisplayMenu) onToggleExpanded(!expanded);
+          }}
+          style={({ pressed }) => [styles.row, pressed && styles.pressed]}
+        >
+          <Monitor
+            size={iconSize.action}
+            color={colors.textPrimary}
+            strokeWidth={iconStroke.regular}
+          />
+          <View style={styles.displayText}>
+            <Text style={styles.rowTitle}>
+              {currentDisplay
+                ? displayLabel(currentDisplay, displays.indexOf(currentDisplay))
+                : t("remoteDesktop.display")}
+            </Text>
+            {showCurrentSize && currentDisplay && (
+              <Text style={styles.hint}>
+                {currentDisplay.width} × {currentDisplay.height}
+              </Text>
+            )}
+          </View>
+          {canChooseDisplay &&
+            (expanded ? (
+              <ChevronDown size={iconSize.md} color={colors.textTertiary} />
+            ) : (
+              <ChevronRight size={iconSize.md} color={colors.textTertiary} />
+            ))}
+        </Pressable>
+      </NativePullDownMenu>
+      {canChooseDisplay &&
+        !nativeDisplayMenu &&
+        expanded &&
+        displays.map((display, index) => (
+          <Pressable
+            key={display.id}
+            testID={`${testIdPrefix}.${display.id}`}
+            accessibilityRole="radio"
+            accessibilityLabel={displayLabel(display, index)}
+            accessibilityState={{
+              checked: display.id === displayId,
+            }}
+            onPress={() => {
+              onToggleExpanded(false);
+              if (display.id !== displayId) onDisplay(display.id);
+            }}
+            style={({ pressed }) => [
+              styles.displayOption,
+              pressed && styles.pressed,
+            ]}
+          >
+            <View style={styles.displayText}>
+              <Text style={styles.rowTitle}>{displayLabel(display, index)}</Text>
+              <Text style={styles.hint}>
+                {display.width} × {display.height}
+              </Text>
+            </View>
+            {display.id === displayId && (
+              <Check size={iconSize.md} color={colors.textPrimary} />
+            )}
+          </Pressable>
+        ))}
+    </>
+  );
   const quickActions: Array<{
     key: string;
     icon: LucideIcon;
@@ -334,6 +447,17 @@ export function RemoteDesktopControls({
       )}
       {!displaySettings && (
         <View style={styles.group}>
+          {!device && canChooseDisplay && (
+            <>
+              {renderDisplayPicker({
+                testIdPrefix: "remoteDesktop.quickDisplay",
+                expanded: showQuickDisplays,
+                onToggleExpanded: setShowQuickDisplays,
+                showCurrentSize: true,
+              })}
+              <View style={styles.divider} />
+            </>
+          )}
           <Pressable
             onPress={() => onPage("display")}
             style={styles.row}
@@ -395,122 +519,13 @@ export function RemoteDesktopControls({
             controlling={controlling}
             displayControl={
               <View>
-                {displays.length > 0 && (
-                  <>
-                    <NativePullDownMenu
-                      disabled={!nativeDisplayMenu}
-                      actions={
-                        nativeDisplayMenu
-                          ? displays.map((display, index) => ({
-                              id: display.id,
-                              title: displayLabel(display, index),
-                              subtitle: `${display.width} × ${display.height}`,
-                              state:
-                                display.id === displayId
-                                  ? ("on" as const)
-                                  : ("off" as const),
-                            }))
-                          : []
-                      }
-                      onAction={(id) => {
-                        if (
-                          canChooseDisplay &&
-                          id !== displayId &&
-                          displays.some((display) => display.id === id)
-                        )
-                          onDisplay(id);
-                      }}
-                    >
-                      <Pressable
-                        testID="remoteDesktop.display"
-                        accessibilityRole={canChooseDisplay ? "button" : "text"}
-                        accessibilityLabel={t("remoteDesktop.display")}
-                        accessibilityState={
-                          canChooseDisplay
-                            ? {
-                                expanded: nativeDisplayMenu
-                                  ? undefined
-                                  : showDisplays,
-                              }
-                            : undefined
-                        }
-                        disabled={!canChooseDisplay}
-                        onPress={() => {
-                          if (!nativeDisplayMenu)
-                            setShowDisplays(!showDisplays);
-                        }}
-                        style={({ pressed }) => [
-                          styles.row,
-                          pressed && styles.pressed,
-                        ]}
-                      >
-                        <Monitor
-                          size={iconSize.action}
-                          color={colors.textPrimary}
-                          strokeWidth={iconStroke.regular}
-                        />
-                        <View style={styles.displayText}>
-                          <Text style={styles.rowTitle}>
-                            {currentDisplay
-                              ? displayLabel(
-                                  currentDisplay,
-                                  displays.indexOf(currentDisplay),
-                                )
-                              : t("remoteDesktop.display")}
-                          </Text>
-                        </View>
-                        {canChooseDisplay &&
-                          (showDisplays ? (
-                            <ChevronDown
-                              size={iconSize.md}
-                              color={colors.textTertiary}
-                            />
-                          ) : (
-                            <ChevronRight
-                              size={iconSize.md}
-                              color={colors.textTertiary}
-                            />
-                          ))}
-                      </Pressable>
-                    </NativePullDownMenu>
-                    {canChooseDisplay &&
-                      !nativeDisplayMenu &&
-                      showDisplays &&
-                      displays.map((display, index) => (
-                        <Pressable
-                          key={display.id}
-                          testID={`remoteDesktop.display.${display.id}`}
-                          accessibilityRole="radio"
-                          accessibilityLabel={displayLabel(display, index)}
-                          accessibilityState={{
-                            checked: display.id === displayId,
-                          }}
-                          onPress={() => {
-                            if (display.id !== displayId) onDisplay(display.id);
-                          }}
-                          style={({ pressed }) => [
-                            styles.displayOption,
-                            pressed && styles.pressed,
-                          ]}
-                        >
-                          <View style={styles.displayText}>
-                            <Text style={styles.rowTitle}>
-                              {displayLabel(display, index)}
-                            </Text>
-                            <Text style={styles.hint}>
-                              {display.width} × {display.height}
-                            </Text>
-                          </View>
-                          {display.id === displayId && (
-                            <Check
-                              size={iconSize.md}
-                              color={colors.textPrimary}
-                            />
-                          )}
-                        </Pressable>
-                      ))}
-                  </>
-                )}
+                {displays.length > 0 &&
+                  renderDisplayPicker({
+                    testIdPrefix: "remoteDesktop.display",
+                    expanded: showDisplays,
+                    onToggleExpanded: setShowDisplays,
+                    showCurrentSize: false,
+                  })}
                 {canChooseDisplay && controlling && !viewOnly && windowActions && (
                   <>
                     <View style={styles.row}>

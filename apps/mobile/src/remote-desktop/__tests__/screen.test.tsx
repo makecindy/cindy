@@ -6472,6 +6472,64 @@ describe("remote desktop controls", () => {
       fixture.nativeMenus = false;
     },
   );
+  it.each([false, true])(
+    "switches displays directly from the top-level operations menu in multi-display sessions (native menu: %s)",
+    async (native) => {
+      fixture.nativeMenus = native;
+      const original = fixture.invoke.getMockImplementation()!;
+      fixture.invoke.mockImplementation(async (...args) => {
+        const result = await original(...args);
+        return args[2][0].op === "capabilities"
+          ? {
+              ...result,
+              displays: [
+                { ...display, name: "Primary Monitor" },
+                { id: "second", name: "Side Monitor", width: 2560, height: 1440 },
+              ],
+            }
+          : result;
+      });
+      await connect();
+      act(() => button("operations").click());
+      const quick = host.querySelector<HTMLButtonElement>(
+        '[data-testid="remoteDesktop.quickDisplay"]',
+      );
+      expect(quick).not.toBeNull();
+      expect(quick!.textContent).toContain("Primary Monitor");
+      expect(quick!.textContent).toContain("1920 × 1080");
+      if (!native) {
+        await act(async () => quick!.click());
+        const option = host.querySelector<HTMLButtonElement>(
+          '[data-testid="remoteDesktop.quickDisplay.second"]',
+        );
+        expect(option).not.toBeNull();
+        expect(option!.textContent).toContain("Side Monitor");
+        await act(async () => option!.click());
+      } else {
+        expect(
+          host.querySelector('[data-testid="remoteDesktop.quickDisplay.second"]'),
+        ).toBeNull();
+        await act(async () =>
+          host
+            .querySelector<HTMLButtonElement>('[data-testid="native-menu.second"]')!
+            .click(),
+        );
+      }
+      expect(
+        requests()
+          .filter((r) => r.op === "start")
+          .at(-1),
+      ).toEqual({ op: "start", displayId: "second", lockOnExit: false });
+      fixture.nativeMenus = false;
+    },
+  );
+  it("hides the top-level quick display switcher for single-display sessions", async () => {
+    await connect();
+    act(() => button("operations").click());
+    expect(
+      host.querySelector('[data-testid="remoteDesktop.quickDisplay"]'),
+    ).toBeNull();
+  });
   it("does not automatically resume through an older host that cannot preserve local stops", async () => {
     const original = fixture.invoke.getMockImplementation()!;
     fixture.invoke.mockImplementation(async (...args) => {
