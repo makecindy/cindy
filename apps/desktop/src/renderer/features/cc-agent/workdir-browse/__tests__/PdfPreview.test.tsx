@@ -206,6 +206,11 @@ describe('PdfPreview scroll position', () => {
 
   it('bounds page measurements on long scrolls and ignores a trailing loading indicator', async () => {
     const { pages, host, root, scrollTo } = await renderPages(63, 6400, 40);
+    await waitFor(() => {
+      expect(FakeIntersectionObserver.instances.some((observer) =>
+        observer.options?.root === root && pages.every((page) => observer.targets.has(page)),
+      )).toBe(true);
+    });
     const loading = document.createElement('div');
     host.append(loading);
     const measureLoading = vi.spyOn(loading, 'getBoundingClientRect');

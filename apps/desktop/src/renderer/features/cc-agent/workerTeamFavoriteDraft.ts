@@ -6,7 +6,7 @@ import { qualifyLocalWorkerBranch, type WorkerProjectContext } from '../../../sh
 import { workingDirEquals } from '../../../shared/workingDir';
 import type { PluginEngineEffort } from '../../../shared/pluginEngines';
 import type { SelectableCompanion } from './WorkerFormFields';
-import { createWorkerDraft, isAbsoluteRemoteDir, type WorkerDraftValues, type WorkerFavoriteProjectIssue, type WorkerMemberDraft } from './workerFormDraft';
+import { createWorkerDraft, isAbsoluteRemoteDir, resolveCompanionWorkerRole, savedWorkerRouteTaskEffort, type WorkerDraftValues, type WorkerFavoriteProjectIssue, type WorkerMemberDraft } from './workerFormDraft';
 import type { WorkerTeamDevice } from './workerTeamDraft';
 import type { WorkerTeamDraftMemory } from './workerTeamDraftMemory';
 
@@ -42,27 +42,29 @@ export function parkWorkerTeamDraft(
     : { ...memory, unsavedDraft: members };
 }
 
-export function snapshotWorkerTeamMember(values: WorkerDraftValues): OrcaTeamFavoriteMember {
+export function snapshotWorkerTeamMember(values: WorkerDraftValues, companion?: { name: string }): OrcaTeamFavoriteMember {
   const { pluginEngine, executionDeviceId, project } = values;
   const companionPrefix = `${executionDeviceId ?? 'local'}:`;
   const botId = values.selectedBotKey?.startsWith(companionPrefix)
     ? values.selectedBotKey.slice(companionPrefix.length)
     : values.selectedBotKey ?? undefined;
+  const role = values.selectedRole ?? (botId ? values.customRole : values.customRole.trim());
+  const providerId = pluginEngine?.providerId ?? values.providerSource;
   const companionDefaults = !!botId && !values.modelSelectionChosen && !values.modelGroup && !pluginEngine;
-  const effort = pluginEngine ? pluginEngine.effort : values.effort;
+  const effort = values.modelGroup ? values.routeTaskEffort : pluginEngine ? pluginEngine.effort : values.effort;
   const localDirectory = project.target && 'directory' in project.target ? project.target.directory : undefined;
   const workingDir = executionDeviceId
     ? values.remoteDirMode === 'path' ? values.remoteDir.trim() || undefined : undefined
     : localDirectory;
   return {
-    role: values.selectedRole ?? values.customRole.trim(),
+    role: botId && !role.trim() ? resolveCompanionWorkerRole(companion) : role,
     ...(botId ? { botId } : {}),
     agent: pluginEngine ? 'acp' : values.agent,
     model: companionDefaults ? '' : pluginEngine?.modelId ?? values.model,
     ...(values.modelGroup ? { modelGroup: values.modelGroup } : {}),
     ...(!companionDefaults && effort ? { effort } : {}),
     ...(!companionDefaults && !pluginEngine && values.fast ? { fast: values.fast } : {}),
-    providerId: companionDefaults ? null : pluginEngine?.providerId ?? values.providerSource,
+    providerId: companionDefaults || (botId && providerId === '') ? null : providerId,
     ...(values.permissionChosen
       ? { workerPermissionMode: values.selectedWorkerPermissionMode }
       : { followsWorkerPermissionDefault: true as const }),
@@ -98,6 +100,7 @@ export function restoreWorkerTeamFavoriteMember(snapshot: OrcaTeamFavoriteMember
     agentDeviceId: snapshot.agentDeviceId ?? null,
     modelGroup: snapshot.modelGroup ?? null,
     modelGroupOrigin: snapshot.modelGroup ? 'restored' : null,
+    routeTaskEffort: savedWorkerRouteTaskEffort(snapshot),
     pluginEngine,
     pluginEngineOrigin: pluginEngine ? 'restored' : null,
     modelSelectionChosen: !snapshot.botId || !!snapshot.model || !!snapshot.modelGroup || !!pluginEngine,

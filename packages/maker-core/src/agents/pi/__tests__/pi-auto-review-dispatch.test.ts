@@ -206,6 +206,7 @@ import {
 import {
   constrainPiDestructivePathResolution,
   PiAgent,
+  PI_PROTECTED_RUNTIME_PROMPT,
 } from '../index.js';
 import { Session } from '../../../session.js';
 import type { AgentDeps, AgentSessionHandle } from '../../base-agent.js';
@@ -664,7 +665,7 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     try {
     expect(captured.args).not.toContain('--system-prompt');
     expect(captured.args).toContain('--append-system-prompt');
-    expect(readAppendedSystemPrompt()).toBe('You are Cindy.');
+    expect(readAppendedSystemPrompt()).toBe(['You are Cindy.', PI_PROTECTED_RUNTIME_PROMPT].join('\n\n'));
     expect(captured.args).not.toContain('--tools');
     expect(captured.env.PI_OFFLINE).toBe('1');
     expect(captured.env.PI_CACHE_RETENTION).toBe('long');
@@ -701,6 +702,51 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     }
     expect(noProxy).not.toContain('[::1]');
     expect(captured.env.no_proxy).toBeUndefined();
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('keeps the protected-runtime section byte-identical across two separate startups', async () => {
+    const expectedSection = [
+      '<cindy-protected-runtime-directory>',
+      'Cindy keeps a per-session runtime directory holding read-only copies of the instructions and skills shown you, and only those copies are read-only — the originals in the project or working directory, including AGENTS.md and skills, stay editable whenever the task permissions allow edits, so do not create or modify files in the runtime directory and write working files in the task working directory or a system temporary directory.',
+      '</cindy-protected-runtime-directory>',
+    ].join('\n');
+    const extractSection = (prompt: string): string => {
+      const startTag = '<cindy-protected-runtime-directory>';
+      const endTag = '</cindy-protected-runtime-directory>';
+      const start = prompt.indexOf(startTag);
+      const end = prompt.indexOf(endTag);
+      expect(start).toBeGreaterThan(-1);
+      expect(end).toBeGreaterThan(start);
+      return prompt.slice(start, end + endTag.length);
+    };
+    const sections: string[] = [];
+    for (const sessionId of ['protected-a', 'protected-b']) {
+      const agent = new PiAgent(buildDeps());
+      const handle = await agent.startSession({ sessionId, workingDir: cwd, model: 'm' });
+      try {
+        sections.push(extractSection(readAppendedSystemPrompt()));
+      } finally {
+        await handle.close();
+      }
+    }
+    expect(sections).toEqual([expectedSection, expectedSection]);
+  });
+
+  it('keeps the protected-runtime guidance qualified in a read-only session', async () => {
+    const handle = await new PiAgent(buildDeps()).startSession({
+      sessionId: 'protected-readonly',
+      workingDir: cwd,
+      model: 'm',
+      readOnlyTools: true,
+    });
+    try {
+      const prompt = readAppendedSystemPrompt();
+      expect(prompt).toContain(PI_PROTECTED_RUNTIME_PROMPT);
+      expect(PI_PROTECTED_RUNTIME_PROMPT).toContain('whenever the task permissions allow edits');
+      expect(PI_PROTECTED_RUNTIME_PROMPT).not.toContain('stay editable in the project or working directory');
     } finally {
       await handle.close();
     }
@@ -3988,6 +4034,30 @@ describe('pi auto-review dispatch & spawn config (mocked pi process)', () => {
     expect(agent.capabilities.availableModels.map((model) => model.id)).toEqual(['m']);
     await handle.close();
   });
+
+  it.each(['checkout', 'ordinary', 'pending', 'review'] as const)(
+    'uses additive native tool selection only for writable checkout resume: %s', async mode => {
+      const resumeFile = path.join(agentHome, 'checkout-history.jsonl');
+      writeFileSync(resumeFile, '{}\n');
+      const handle = await new PiAgent(buildDeps()).startSession({
+        sessionId: 'checkout-history', workingDir: cwd, model: 'm', resumeSessionId: resumeFile,
+        ...(mode !== 'ordinary' ? { restoreWorktreeTools: true as const } : {}),
+        ...(mode === 'pending' ? { readOnlyTools: true as const } : {}),
+        ...(mode === 'review' ? { reviewMode: true as const } : {}),
+      });
+      try {
+        const index = captured.args.indexOf('--tools');
+        const tools = index < 0 ? undefined : captured.args[index + 1];
+        if (mode === 'checkout') expect(tools).toBe('+bash,+edit,+write');
+        else if (mode === 'ordinary') expect(tools).toBeUndefined();
+        else {
+          expect(tools).toBeDefined();
+          for (const name of ['bash', 'edit', 'write', '+bash', '+edit', '+write']) expect(tools!.split(',')).not.toContain(name);
+        }
+        expect(captured.requests).toContainEqual(expect.objectContaining({ type: 'switch_session', sessionPath: resumeFile }));
+      } finally { await handle.close(); }
+    },
+  );
 
   it.each(['missing', 'switch-failed'])('strict history resume preserves the binding on %s', async (failure) => {
     const agent = new PiAgent(buildDeps());

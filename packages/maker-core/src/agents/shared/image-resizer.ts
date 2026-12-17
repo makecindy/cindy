@@ -162,10 +162,10 @@ export class ImageResizer {
 
   async validate(absPath: string): Promise<boolean> {
     if (!absPath || typeof absPath !== 'string') return false;
-    return this.validateInput(absPath, { absPath });
+    return (await this.validateInput(absPath, { absPath })) === true;
   }
 
-  async validateBuffer(data: Buffer): Promise<boolean> {
+  async validateBuffer(data: Buffer): Promise<boolean | null> {
     if (!Buffer.isBuffer(data) || data.length === 0) return false;
     return this.validateInput(data, { bytes: data.length });
   }
@@ -173,9 +173,9 @@ export class ImageResizer {
   private async validateInput(
     input: string | Buffer,
     logMeta: Record<string, unknown>,
-  ): Promise<boolean> {
+  ): Promise<boolean | null> {
     const sharp = loadSharp();
-    if (!sharp) return false;
+    if (!sharp) return null;
 
     return this.acquireSlot(async () => {
       const work = sharp(input, {
@@ -199,18 +199,24 @@ export class ImageResizer {
           });
           return false;
         });
-      const timeout = new Promise<'timeout'>((resolve) => {
-        setTimeout(() => resolve('timeout'), this.cfg.timeoutMs).unref?.();
-      });
-      const result = await Promise.race([work, timeout]);
-      if (result === 'timeout') {
-        this.cfg.logger?.warn('image-resizer: image validation timeout', {
-          ...logMeta,
-          timeoutMs: this.cfg.timeoutMs,
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        const timeout = new Promise<'timeout'>((resolve) => {
+          timer = setTimeout(() => resolve('timeout'), this.cfg.timeoutMs);
+          timer.unref?.();
         });
-        return false;
+        const result = await Promise.race([work, timeout]);
+        if (result === 'timeout') {
+          this.cfg.logger?.warn('image-resizer: image validation timeout', {
+            ...logMeta,
+            timeoutMs: this.cfg.timeoutMs,
+          });
+          return null;
+        }
+        return result;
+      } finally {
+        if (timer) clearTimeout(timer);
       }
-      return result;
     });
   }
 

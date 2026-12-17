@@ -42,6 +42,7 @@ import type Database from 'better-sqlite3';
 
 import type {
   BotsRestoreRotatedCanonicalSessionPatch,
+  CanonicalScheduleOrigin,
   DbTxName,
   SessionsSetTerminalStatusResult,
 } from '../../client/tx/types.js';
@@ -978,6 +979,19 @@ function botsRestoreRotatedCanonicalSession(
       code: 'INVALID_PARAMS',
     });
   }
+  const scheduleOrigins = new Map<string, CanonicalScheduleOrigin>();
+  if (Array.isArray(p.scheduleOrigins)) {
+    for (const entry of p.scheduleOrigins) {
+      const row = asRecord(entry, 'scheduleOrigin');
+      const scheduleId = expectString(row.scheduleId, 'scheduleId');
+      scheduleOrigins.set(scheduleId, {
+        scheduleId,
+        previousSessionId: expectString(row.previousSessionId, 'previousSessionId'),
+        digest: expectString(row.digest, 'digest'),
+        clientId: row.clientId === null ? null : expectString(row.clientId, 'clientId'),
+      });
+    }
+  }
   const transientSessionIds = [
     ...new Set(
       p.transientSessionIds.map((item, index) =>
@@ -1136,6 +1150,9 @@ function botsRestoreRotatedCanonicalSession(
 
     let restoredMessageCount = 0;
     const retargetedScheduleIdSet = new Set<string>();
+    const replyOriginMoves: Array<{
+      scheduleId: string; previousSessionId: string; digest: string; messageId: string | null; inputDigest: string | null;
+    }> = [];
     let retargetedImBindings = 0;
     let retargetedDelegations = 0;
 
@@ -1163,6 +1180,27 @@ function botsRestoreRotatedCanonicalSession(
         );
         maxUserSendAt = maxNumber(maxUserSendAt, transientTimestamps.userSendAt);
         maxLastTurnEndedAt = maxNumber(maxLastTurnEndedAt, transientTimestamps.lastTurnEndedAt);
+      }
+      const scheduleRows = hasSchedules ? db.prepare(
+        "SELECT id FROM schedules WHERE target_session_id = ? AND status IN ('active', 'paused')",
+      ).all(transientId) as Array<{ id: string }> : [];
+      if (scheduleRows.length && scheduleOrigins.size && db.prepare(
+        `SELECT 1 FROM bot_session_links WHERE bot_id = ? AND session_id = ? AND role IN ('canonical', 'history')`,
+      ).get(botId, transientId)) {
+        for (const { id } of scheduleRows) {
+          const origin = scheduleOrigins.get(id);
+          if (!origin || origin.previousSessionId !== transientId) continue;
+          const input = origin.clientId !== null && hasMessages
+            ? db.prepare(`SELECT id, agent_meta AS meta FROM messages WHERE session_id = ? AND client_id = ?
+                           AND role = 'user' AND rewind_at IS NULL`).get(transientId, origin.clientId) as
+                { id: string; meta: string | null } | undefined
+            : undefined;
+          if (origin.clientId !== null && !input?.meta) continue;
+          replyOriginMoves.push({
+            scheduleId: id, previousSessionId: transientId, digest: origin.digest, messageId: input?.id ?? null,
+            inputDigest: input?.meta ? createHash('sha256').update(input.meta).digest('hex') : null,
+          });
+        }
       }
       if (hasMessages) {
         const collisions = db
@@ -1209,11 +1247,6 @@ function botsRestoreRotatedCanonicalSession(
         }
       }
       if (hasSchedules) {
-        const scheduleRows = db
-          .prepare(
-            "SELECT id FROM schedules WHERE target_session_id = ? AND status IN ('active', 'paused')",
-          )
-          .all(transientId) as Array<{ id: string }>;
         for (const row of scheduleRows) retargetedScheduleIdSet.add(row.id);
         if (scheduleRows.length > 0) {
           db.prepare(
@@ -1393,6 +1426,7 @@ function botsRestoreRotatedCanonicalSession(
       'canonical-rotation-reverted',
       JSON.stringify({
         restoredFromSessionIds: transientSessionIds,
+        ...(replyOriginMoves.length ? { replyOriginMoves } : {}),
         restoredMessageCount,
         retargetedScheduleCount: retargetedScheduleIds.length,
         retargetedImBindings,
@@ -2838,7 +2872,7 @@ function sessionsSetStatus(db: Database.Database, args: unknown): Array<{
     'SELECT status, source, archived_at AS archivedAt, side_chat_close_pending AS sideChatClosePending FROM sessions WHERE id = ? LIMIT 1',
   );
   const updateSession = db.prepare(
-    'UPDATE sessions SET status = ?, snoozed_until = NULL, snoozed_at = NULL, archived_at = ?, updated_at = ? WHERE id = ? RETURNING id, title, working_dir AS workingDir, workspace_kind AS workspaceKind, remote_host_id AS remoteHostId, source, archived_at AS archivedAt',
+    'UPDATE sessions SET status = ?, snoozed_until = NULL, snoozed_at = NULL, archived_at = ?, last_turn_inbox_policy = CASE WHEN ? THEN NULL ELSE last_turn_inbox_policy END, updated_at = ? WHERE id = ? RETURNING id, title, working_dir AS workingDir, workspace_kind AS workspaceKind, remote_host_id AS remoteHostId, source, archived_at AS archivedAt',
   );
   const transaction = db.transaction(() => {
     const applied: Array<{
@@ -2886,7 +2920,7 @@ function sessionsSetStatus(db: Database.Database, args: unknown): Array<{
         : existing.status === 'archived'
           ? (existing.archivedAt ?? null)
           : now;
-      const updated = updateSession.get(status, nextArchivedAt, now, sessionId) as
+      const updated = updateSession.get(status, nextArchivedAt, status === 'active' ? 1 : 0, now, sessionId) as
         | { id: string; title: string | null; workingDir: string | null; workspaceKind: string | null; remoteHostId: string | null; source: string | null; archivedAt: number | null }
         | undefined;
       if (!updated) {

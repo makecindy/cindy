@@ -331,6 +331,8 @@ function requestPluginTaskApproval(id: string, isCurrent: () => boolean, confirm
   }, capability));
 }
 
+const loadMakerHost = () => import('../maker-host/index.js');
+
 function findGhostHostToolTargetForInstanceId(id: string): PluginHostToolGhost | null {
   return findGhostTargetForInstanceIdIn({ getGhostManager, findGhostForInstanceId }, id);
 }
@@ -456,7 +458,13 @@ export async function requestPluginUiApproval(id: string, sender?: WebContents, 
 
 import { getPluginHostUi, isValidPluginNamespace, supportsCindyVersion, PLUGIN_MEMBER_UPLOAD_MAX_ARCHIVE_BYTES, pluginHasToolUi, storedGhostHarnessAvailability } from '@cindy/plugin-protocol';
 import { buildGhostRecommendationSnapshot } from './ghostRecommendationSnapshot.js';
-import { readGhostComposerOrderHints, readMarketGhostUpdatedAtById } from './ghostOrderMetadata.js';
+import {
+  readGhostActivityTimestampsById,
+  readGhostComposerOrderHints,
+  readMarketGhostUpdatedAtById,
+  type GhostActivityTimestamps,
+  type GhostLedgerLookup,
+} from './ghostOrderMetadata.js';
 import { readGhostReadmeFromDir } from './ghostReadme.js';
 import {
   readGhostRecommendationEntries,
@@ -650,6 +658,7 @@ import {
   reconcilePluginHarnesses,
 } from './pluginHarnesses.js';
 import { pluginEngineAccountRoot } from '../plugin-engine-accounts/paths.js';
+import { createPluginHarnessUsagePersistence } from '../usage/usageSnapshotPersistenceCore.js';
 import {
   handleGhostSetupStatusRequest,
   parseOauthConnectSecretKey,
@@ -795,6 +804,7 @@ import { GhostBrowserExtensionSlot } from './browserExtensionSlot.js';
 import { createNativeBinding } from '../browser-extension/native-binding.js';
 import { loadWindowsTaskbarNative } from '../windowsTaskbarNative.js';
 import { broadcastTaskViewOpen, GhostTaskViewSlot } from './taskViewSlot.js';
+import { readBoundContextUsage } from './contextUsageCore.js';
 import { GhostSessionStateSlot, readGhostSessionStateRows } from './sessionStateSlot.js';
 import { LiveScreenHost } from './liveScreenHost.js';
 import { PluginLiveScreenViews } from '../remote-desktop-viewer/pluginViews.js';
@@ -840,11 +850,21 @@ import {
 import {
   abortAllGhostInstallConsentPrompts,
   assertGhostEngineInterruptionConsent,
+  GhostInstallConsentRecheckError,
   obtainGhostInstallConsent,
   verifyGhostPackageApproval,
   type GhostInstallConsentDecision,
   type GhostInstallConsentPrompt,
 } from './ghostInstallConsent.js';
+import {
+  FORGE_ALWAYS_ALLOW_RECHECK_ABORT_REASON,
+  grantForgeInstallAutoConsent,
+  hasForgeInstallAutoConsent,
+  isApprovedForgeInstallReceiver,
+  revokeForgeInstallAutoConsent,
+  revokeForgeInstallAutoConsentIfDifferentSourceDir,
+  subscribeForgeInstallAutoConsentGrant,
+} from './ghostInstallAutoConsent.js';
 import { createDesktopGhostPackageInstaller } from './ghostPackageInstall.desktop.js';
 import { applyPersonalPluginUpdates, personalPluginContentHash } from './personalPluginUpdates.js';
 import { packGhostDirToFile } from './forge.js';
@@ -1573,23 +1593,60 @@ function availableGhosts(): InstalledGhost[] {
   return availableGhostsIn(getGhostManager);
 }
 
-function projectGhostForRenderer(ghost: InstalledGhost): InstalledGhost {
+function projectGhostForRenderer(
+  ghost: InstalledGhost,
+  timestamps?: GhostActivityTimestamps,
+  batch?: {
+    ledgerLookup?: GhostLedgerLookup;
+    byokDirectory?: ReturnType<typeof readByokPluginDirectory>;
+  },
+): InstalledGhost {
+  const withTimestamps =
+    timestamps && (timestamps.installedAt !== undefined || timestamps.updatedAt !== undefined)
+      ? {
+          ...ghost,
+          ...(timestamps.installedAt !== undefined ? { installedAt: timestamps.installedAt } : {}),
+          ...(timestamps.updatedAt !== undefined ? { updatedAt: timestamps.updatedAt } : {}),
+        }
+      : ghost;
   try {
     const runtimeManifest = ghost.manifest;
     const storeId = installedGhostStoragePart(ghost);
     const oauthManager = getGhostOauthAccountManager();
-    const expiredAccountCount = (runtimeManifest.network?.secrets ?? []).reduce(
-      (count, secret) =>
-        secret.source === 'oauth' && secret.oauth
-          ? count +
-            oauthManager.clientMigrationExpiredAccountCount(storeId, secret.key)
-          : count,
-      0,
-    );
-    const suggest = getGhostOauthReauthSuggest(runtimeManifest, storeId);
-    const record = typeof ghost.namespace === 'string' && ghost.namespace !== 'local'
-      ? getPluginMarketLedger().installationForAuthorization({ ghostId: ghost.manifest.id, namespace: ghost.namespace }) : null;
-    const directory = readByokPluginDirectory();
+    let expiredAccountCount = 0;
+    let oauthScopeStale: { secretKey: string; missingScopeCount: number } | undefined;
+    if (typeof oauthManager.projectSecretStates === 'function') {
+      const projected = oauthManager.projectSecretStates(storeId, runtimeManifest);
+      expiredAccountCount = projected.expiredAccountCount;
+      oauthScopeStale = projected.oauthScopeStale;
+    } else {
+      expiredAccountCount = (runtimeManifest.network?.secrets ?? []).reduce(
+        (count, secret) =>
+          secret.source === 'oauth' && secret.oauth
+            ? count +
+              oauthManager.clientMigrationExpiredAccountCount(storeId, secret.key)
+            : count,
+        0,
+      );
+      const suggest = getGhostOauthReauthSuggest(runtimeManifest, storeId);
+      if (suggest) {
+        oauthScopeStale = {
+          secretKey: suggest.secretKey,
+          missingScopeCount: suggest.missingScopeCount,
+        };
+      }
+    }
+    let record: ReturnType<ReturnType<typeof getPluginMarketLedger>['installationForAuthorization']> = null;
+    if (typeof ghost.namespace === 'string' && ghost.namespace !== 'local') {
+      if (batch?.ledgerLookup) {
+        const lookup = batch.ledgerLookup({ ghostId: ghost.manifest.id, namespace: ghost.namespace });
+        if (lookup.kind === 'invalid') throw new Error('Plugin market ledger is unreadable');
+        record = lookup.kind === 'found' ? lookup.record : null;
+      } else {
+        record = getPluginMarketLedger().installationForAuthorization({ ghostId: ghost.manifest.id, namespace: ghost.namespace });
+      }
+    }
+    const directory = batch?.byokDirectory ?? readByokPluginDirectory();
     const managedBy = record?.byokManaged && record.installed && record.sha256 === ghost.installedPackageSha256
       ? directory.providers.filter(p => p.pluginEngine?.pluginId === (record.byokBindingId ?? record.pluginId)
         && p.pluginEngine.ghostId === record.ghostId).map(p => p.name) : undefined;
@@ -1603,25 +1660,18 @@ function projectGhostForRenderer(ghost: InstalledGhost): InstalledGhost {
         publishedHarnessesStore().read(storeId), runtimeManifest.harnesses?.map(harness => harness.id) ?? [],
       ));
     return {
-      ...ghost,
+      ...withTimestamps,
       ...(managedBy ? { byokManagedBy: managedBy } : {}),
       ...(byokBindingRequired ? { byokBindingRequired: true as const } : {}),
       ...(expiredAccountCount > 0 ? { oauthAuthorizationExpired: { expiredAccountCount } } : {}),
-      ...(suggest
-        ? {
-            oauthScopeStale: {
-              secretKey: suggest.secretKey,
-              missingScopeCount: suggest.missingScopeCount,
-            },
-          }
-        : {}),
+      ...(oauthScopeStale ? { oauthScopeStale } : {}),
     };
   } catch (error) {
     log.warn('ghost oauth renderer projection omitted', {
       ghostId: ghost.manifest.id,
       errorType: error instanceof Error ? error.name : typeof error,
     });
-    return ghost;
+    return withTimestamps;
   }
 }
 
@@ -6735,7 +6785,7 @@ export function getGhostCindySlot(): GhostCindySlot {
       readEvaluationImage: (...args) => readEvaluationImageFile(...args),
       invokeMedia: async ({ imagePaths, imageRefs, sessionId, assertCurrent, ...request }) => {
         assertCurrent();
-        const maker = sessionId ? (await import('../maker-host/index.js')).getMakerIfReady() : undefined;
+        const maker = sessionId ? (await loadMakerHost()).getMakerIfReady() : undefined;
         assertCurrent();
         const session = sessionId ? maker?.getSession(sessionId) : undefined;
         const turnGeneration = session?.getTurnGeneration();
@@ -8729,6 +8779,16 @@ async function updateLocalGhostPackageLocked(
       throwInstallError(result.rejection);
     }
     notifyHostRosterChanged('update', [instanceId], mutationOwner.dataOwnerId);
+    if (installOrigin !== 'agent-forge' || sourceChanged) {
+      try {
+        await revokeForgeInstallAutoConsent(instanceId, () => {
+          const release = beginGhostMutation(mutationOwner);
+          release();
+        });
+      } catch {
+        log.warn('plugin forge auto consent cleanup unavailable');
+      }
+    }
     try { recordGhostUpdated(installedGhostStoragePart(result.ghost)); }
     catch { log.warn('ghost update history unavailable'); }
     runtime.resetFuse(instanceId);
@@ -8873,6 +8933,7 @@ export async function installOrUpdateLocalGhostPackageFromForge(
     packageSha256: string;
     consentPrompt: GhostInstallConsentPrompt;
     mutationOwner: ActiveAppSession;
+    canonicalSourceDir?: string;
     isCurrent?: () => boolean;
     targetInstanceId?: string;
     installCopy?: boolean;
@@ -8899,34 +8960,78 @@ export async function installOrUpdateLocalGhostPackageFromForge(
   const membershipKind = user?.membershipKind ?? 'personal';
   const installOrigin = forgeInstallOriginForMembership(membershipKind);
   const currentNamespace = membershipKind === 'org' && user?.orgSlug && isValidPluginNamespace(user.orgSlug) ? user.orgSlug : null;
+  const canonicalSourceDir =
+    typeof expected.canonicalSourceDir === 'string' &&
+    expected.canonicalSourceDir.trim().length > 0 &&
+    !expected.canonicalSourceDir.includes('\0')
+      ? expected.canonicalSourceDir
+      : undefined;
   const readLegacySource = (ghost: InstalledGhost) => readLocalGhostUpdateSource(manager, ghost, inspected, 'agent-forge');
-  const legacyForge = resolveLegacyForgeUpdateTarget(manager, inspected.manifest.id, expected, readLegacySource);
-  const target = legacyForge
-    ? { namespace: LOCAL_PLUGIN_NAMESPACE, installed: legacyForge.ghost }
-    : resolveForgeInstallTarget(manager.list(), inspected.manifest.id, currentNamespace, expected);
-  const forgeNamespace = target.namespace;
-  const existingForForge = target.installed;
-  const receiverApproval = existingForForge ? ghostInstallApprovalToken(existingForForge.approval) : null;
-  const updateSource = existingForForge ? readLocalGhostUpdateSource(manager, existingForForge, inspected, installOrigin) : null;
-  const targetContext = ghostInstallTargetContext(manager.list(), inspected.manifest.id, forgeNamespace, existingForForge, updateSource?.sourceChanged === true);
-  if (!existingForForge && !isValidNewGhostId(inspected.manifest.id)) {
-    throwIpcError('GHOST_FILE_INVALID', '新建插件 id 必须以小写字母开头，只能包含小写字母、数字和连字符，最长 32 个字符');
-  }
-  rejectUnauthorizedTokenBroker(inspected.canonicalManifest, updateSource
-    ? updateSource.authorizationOverrides
-    : {
-    ...(installOrigin ? { installOrigin } : {}),
-    namespace: forgeNamespace ?? null,
-  });
-  const consent = await obtainGhostInstallConsent(
-    { mode: 'prompt', prompt: expected.consentPrompt, initiator: 'agent', origin: 'forge', trust: inspected.trust.level,
-      pluginScope: forgeNamespace === LOCAL_PLUGIN_NAMESPACE && membershipKind === 'personal' ? 'public' : 'organization',
-      force: targetContext.sourceChanged,
-      target: targetContext },
-    existingForForge,
-    inspected.manifest,
-    inspected.packageSha256,
-  );
+  const resolveForgeConsentStep = async (allowRecheck: boolean) => {
+    const legacyForge = resolveLegacyForgeUpdateTarget(manager, inspected.manifest.id, expected, readLegacySource);
+    const target = legacyForge
+      ? { namespace: LOCAL_PLUGIN_NAMESPACE, installed: legacyForge.ghost }
+      : resolveForgeInstallTarget(manager.list(), inspected.manifest.id, currentNamespace, expected);
+    const forgeNamespace = target.namespace;
+    const existingForForge = target.installed;
+    const receiverApproval = existingForForge ? ghostInstallApprovalToken(existingForForge.approval) : null;
+    const updateSource = existingForForge ? readLocalGhostUpdateSource(manager, existingForForge, inspected, installOrigin) : null;
+    const targetContext = ghostInstallTargetContext(manager.list(), inspected.manifest.id, forgeNamespace, existingForForge, updateSource?.sourceChanged === true);
+    if (!existingForForge && !isValidNewGhostId(inspected.manifest.id)) {
+      throwIpcError('GHOST_FILE_INVALID', '新建插件 id 必须以小写字母开头，只能包含小写字母、数字和连字符，最长 32 个字符');
+    }
+    rejectUnauthorizedTokenBroker(inspected.canonicalManifest, updateSource
+      ? updateSource.authorizationOverrides
+      : {
+      ...(installOrigin ? { installOrigin } : {}),
+      namespace: forgeNamespace ?? null,
+    });
+    const targetStoragePart = existingForForge
+      ? installedGhostStoragePart(existingForForge)
+      : pluginStoragePart({ namespace: forgeNamespace, ghostId: inspected.manifest.id });
+    const autoApproveForge = Boolean(
+      canonicalSourceDir &&
+      !targetContext.sourceChanged &&
+      isApprovedForgeInstallReceiver(manager.readApprovedInstallReceipt?.bind(manager), existingForForge) &&
+      hasForgeInstallAutoConsent(targetStoragePart, canonicalSourceDir),
+    );
+    const allowAlwaysForForge = Boolean(canonicalSourceDir && !targetContext.sourceChanged && !autoApproveForge);
+    const recheckController = allowRecheck && allowAlwaysForForge ? new AbortController() : null;
+    const unsubscribeRecheck = recheckController && canonicalSourceDir
+      ? subscribeForgeInstallAutoConsentGrant(targetStoragePart, canonicalSourceDir, () => {
+        recheckController.abort(FORGE_ALWAYS_ALLOW_RECHECK_ABORT_REASON);
+      })
+      : null;
+    try {
+      const consent = await obtainGhostInstallConsent(
+        { mode: 'prompt', prompt: expected.consentPrompt, initiator: 'agent', origin: 'forge', trust: inspected.trust.level,
+          pluginScope: forgeNamespace === LOCAL_PLUGIN_NAMESPACE && membershipKind === 'personal' ? 'public' : 'organization',
+          force: targetContext.sourceChanged,
+          autoApproveForge,
+          allowAlwaysForForge,
+          ...(recheckController ? { recheckSignal: recheckController.signal } : {}),
+          target: targetContext },
+        existingForForge,
+        inspected.manifest,
+        inspected.packageSha256,
+      );
+      return { legacyForge, forgeNamespace, existingForForge, receiverApproval, updateSource, consent };
+    } finally {
+      unsubscribeRecheck?.();
+    }
+  };
+  const { legacyForge, forgeNamespace, existingForForge, receiverApproval, updateSource, consent } =
+    await resolveForgeConsentStep(true).catch((error) => {
+      if (error instanceof GhostInstallConsentRecheckError) {
+        const releaseRecheck = beginGhostMutation(expected.mutationOwner);
+        releaseRecheck();
+        if (expected.isCurrent?.() === false) {
+          throwIpcError('PRECONDITION_FAILED', 'Plugin operation is no longer current');
+        }
+        return resolveForgeConsentStep(false);
+      }
+      throw error;
+    });
   const confirmFacts = legacyForge
     ? forgeOidcInstallConfirmFacts(inspected.manifest, membershipKind, 'other')
     : forgeOidcInstallConfirmFacts(inspected.manifest, forgeNamespace === null ? 'personal' : membershipKind, forgeNamespace === LOCAL_PLUGIN_NAMESPACE ? 'local' : 'other');
@@ -8974,6 +9079,39 @@ export async function installOrUpdateLocalGhostPackageFromForge(
       const debugConfirmed = oidcConfirm === 'debug-confirmed';
       const recordDebugConfirmation = (ghost: InstalledGhost) =>
         syncForgeDebugIdentityConfirmation(ghost, legacyForge ? null : forgeNamespace, debugConfirmed);
+      const assertForgeOwnerCurrent = () => {
+        const release = beginGhostMutation(expected.mutationOwner);
+        release();
+      };
+      const syncForgeAutoConsentInLock = async (ghost: InstalledGhost, sourceChanged: boolean) => {
+        if (sourceChanged || !canonicalSourceDir) return;
+        const storagePart = installedGhostStoragePart(ghost);
+        if (consent.mode === 'confirmed' && consent.grantForgeAlwaysAllow === true) {
+          try {
+            await grantForgeInstallAutoConsent(
+              storagePart,
+              {
+                ghostId: ghost.manifest.id,
+                namespace: ghost.namespace ?? null,
+                sourceDir: canonicalSourceDir,
+              },
+              assertForgeOwnerCurrent,
+            );
+          } catch {
+            log.warn('plugin forge auto consent persistence unavailable');
+          }
+          return;
+        }
+        try {
+          await revokeForgeInstallAutoConsentIfDifferentSourceDir(
+            storagePart,
+            canonicalSourceDir,
+            assertForgeOwnerCurrent,
+          );
+        } catch {
+          log.warn('plugin forge auto consent cleanup unavailable');
+        }
+      };
       if (!installed) {
         const ghost = await installAndDock(manager, cindyFilePath, {
           ghostId: inspected.manifest.id,
@@ -8991,7 +9129,8 @@ export async function installOrUpdateLocalGhostPackageFromForge(
           }
           return installedGhost;
         });
-        return { ghost, action: 'installed' };
+        await syncForgeAutoConsentInLock(ghost, false);
+        return { ghost, action: 'installed' as const };
       }
       const ghost = await updateLocalGhostPackageLocked(
         manager,
@@ -9008,9 +9147,10 @@ export async function installOrUpdateLocalGhostPackageFromForge(
         recordDebugConfirmation,
         legacyForge?.packageSha256,
       );
+      await syncForgeAutoConsentInLock(ghost, updateSource?.sourceChanged === true);
       return {
         ghost,
-        action: 'updated',
+        action: 'updated' as const,
         sourceChanged: updateSource?.sourceChanged === true,
       };
     } finally {
@@ -9318,6 +9458,14 @@ async function installOrUpdateMarketGhostPackageLocked(
       throwInstallError(result.rejection);
     }
     notifyHostRosterChanged('update', [installedGhostStoragePart(result.ghost)], mutationOwner.dataOwnerId);
+    try {
+      await revokeForgeInstallAutoConsent(installedGhostStoragePart(installed), () => {
+        const release = beginGhostMutation(mutationOwner);
+        release();
+      });
+    } catch {
+      log.warn('plugin forge auto consent cleanup unavailable');
+    }
     try { recordGhostUpdated(installedGhostStoragePart(result.ghost)); }
     catch { log.warn('ghost update history unavailable'); }
     runtime.resetFuse(installedGhostStoragePart(result.ghost));
@@ -9490,6 +9638,8 @@ async function uninstallGhostAndCleanupLocked(
     });
     try {
       reportRemoval?.({ kind: 'uninstall' });
+      try { await revokeForgeInstallAutoConsent(storagePart, options?.assertCurrent); }
+      catch { log.warn('plugin forge auto consent cleanup unavailable'); }
       try { await currentPluginUsageService()?.detach(storagePart); }
       catch { log.warn('plugin usage uninstall binding unavailable'); }
       try {
@@ -10282,6 +10432,7 @@ export function registerGhostIpc(
       return response.ok && isDataOwnerBroadcastScopeCurrent(owner) ? response.result : null;
     },
     accountRoot: pluginEngineAccountRoot,
+    usagePersistence: createPluginHarnessUsagePersistence(),
     log,
   });
   setGhostSecretsHandler(async ({ ghostId, method, pathname, readBodyText, isCurrent }) => {
@@ -10682,6 +10833,20 @@ export function registerGhostIpc(
     const type = (payload as { type?: unknown } | null)?.type;
     const coreResult = executionPipe(id, payload, () => !event.sender.isDestroyed() && ghostIdForLogicWebContents(event.sender.id) === id);
     if (coreResult !== undefined) return coreResult;
+    if (type === 'context-usage-request') {
+      const owner = ghostOwnerScope.capture();
+      const ownerId = getActiveAppSession().dataOwnerId;
+      const { getMakerIfReady } = await loadMakerHost();
+      if (ownerId == null || getCurrentDbClientUserId() !== ownerId || !ghostOwnerScope.isCurrent(owner) ||
+        !ghostOwnerScope.isStable(owner) || event.sender.isDestroyed() || ghostIdForLogicWebContents(event.sender.id) !== id) {
+        return { ok: false, errorCode: 'PERMISSION_DENIED' };
+      }
+      return readBoundContextUsage(payload, {
+        boundSession: callId => dispatcherSingleton?.pendingCallSessionIdFor(id, callId) ?? null,
+        subscriber: () => findGhostHostToolTargetForInstanceId(id),
+        session: sessionId => getMakerIfReady()?.getSession(sessionId),
+      });
+    }
     if (type === 'session-state-request') {
       const owner = ghostOwnerScope.capture();
       const ownerId = getActiveAppSession().dataOwnerId;
@@ -11214,7 +11379,26 @@ export function registerGhostIpc(
   const displayList = createGhostDisplayListHandler({
     scopeKey: activeOwnerScopeKey,
     isBoundaryPending: isAppSessionBoundaryPending,
-    list: () => availableGhosts().map(projectGhostForRenderer),
+    list: () => {
+      const visible = availableGhosts();
+      let ledgerLookup: GhostLedgerLookup | undefined;
+      try {
+        ledgerLookup = getPluginMarketLedger().createReadOnlyLookup();
+      } catch {
+        ledgerLookup = undefined;
+      }
+      let byokDirectory: ReturnType<typeof readByokPluginDirectory> | undefined;
+      try {
+        byokDirectory = readByokPluginDirectory();
+      } catch {
+        byokDirectory = undefined;
+      }
+      const timestampsById = readGhostActivityTimestampsById(visible, undefined, ledgerLookup);
+      const batch = { ledgerLookup, byokDirectory };
+      return visible.map((ghost) =>
+        projectGhostForRenderer(ghost, timestampsById.get(installedGhostStoragePart(ghost)), batch),
+      );
+    },
     isScanComplete: () => getGhostManager().isInstallationScanComplete(),
     warn: () => log.warn('plugin display roster scan unavailable; retaining last owner projection'),
   });
@@ -11579,10 +11763,17 @@ export function registerGhostIpc(
           consent: { decision: consent, manifest: probe.manifest },
           namespace: LOCAL_PLUGIN_NAMESPACE,
         }).then((ghost) => {
-          try {
-            markGhostRecommendationInstalled(installedGhostStoragePart(ghost));
-          } catch {
-            log.warn('ghost recommendation install history unavailable');
+          if (isSameGhostMutationOwner(mutationOwner)) {
+            try {
+              markGhostRecommendationInstalled(installedGhostStoragePart(ghost));
+            } catch {
+              log.warn('ghost recommendation install history unavailable');
+            }
+            try {
+              broadcastGhostsChanged(manager.list(), false, { projectionOnly: true });
+            } catch {
+              log.warn('failed to refresh plugin list after local installation');
+            }
           }
           return ghost;
         }),
@@ -12532,10 +12723,34 @@ function broadcastGhostsChanged(
     getGhostBrowserExtensionSlot().reconcile(ghosts);
     reconcilePluginHarnesses(ghosts);
   }
-  const visible = ghosts
-    .filter((ghost) => isGhostAvailableForActiveSession(installedGhostStoragePart(ghost)))
-    .map(projectGhostForRenderer);
-  broadcastGhostWindowPush('ghosts:changed', { ghosts: visible });
+  const available = ghosts.filter((ghost) =>
+    isGhostAvailableForActiveSession(installedGhostStoragePart(ghost)),
+  );
+  let ledgerLookup: GhostLedgerLookup | undefined;
+  if (typeof getPluginMarketLedger === 'function') {
+    try {
+      ledgerLookup = getPluginMarketLedger().createReadOnlyLookup();
+    } catch {
+      ledgerLookup = undefined;
+    }
+  }
+  let byokDirectory: ReturnType<typeof readByokPluginDirectory> | undefined;
+  if (typeof readByokPluginDirectory === 'function') {
+    try {
+      byokDirectory = readByokPluginDirectory();
+    } catch {
+      byokDirectory = undefined;
+    }
+  }
+  const timestampsById =
+    typeof readGhostActivityTimestampsById === 'function'
+      ? readGhostActivityTimestampsById(available, undefined, ledgerLookup)
+      : undefined;
+  const batch = ledgerLookup || byokDirectory ? { ledgerLookup, byokDirectory } : undefined;
+  const visible = available.map((ghost) =>
+    projectGhostForRenderer(ghost, timestampsById?.get(installedGhostStoragePart(ghost)), batch),
+  );
+  broadcastGhostWindowPush('ghosts:changed', { ghosts: visible, rosterChanged: !opts?.projectionOnly });
   notifyMobilePluginsChanged();
   if (ghostsChangedObserver) {
     try {

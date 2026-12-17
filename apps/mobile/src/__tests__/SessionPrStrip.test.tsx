@@ -289,10 +289,12 @@ import {
   applyHomeSessionPrStatus,
   clearHomeSessionPrCache,
   notifyHomeSessionPrInvalidation,
+  orderPrStripCards,
 } from '@/session/homeSessionPrStore';
 import { SessionPrStrip, SessionPrStripView } from '@/session/SessionPrStrip';
 import { ComposerPrButton } from '@/session/ComposerPrButton';
 import { SessionPrLinks } from '@/session/SessionPrLinks';
+import { setActiveSelfHostedRelay } from '@/device-link/selfHostedRelayRouting';
 import { detectPrCapsulePeek, prCapsuleRingModel, prCapsuleSummary } from '@/session/sessionPrStripModel';
 import { lightColors } from '@/theme/tokens';
 
@@ -429,6 +431,20 @@ function cardIds(): string[] {
 function card(id: string): HTMLElement {
   return node.querySelector(`[data-testid="session.prStrip.card.${id}"]`) as HTMLElement;
 }
+
+it('preserves phone PR precedence for pins, priorities, unknown status and recency', () => {
+  const rows = [
+    { ref: ref(10), status: makeOkStatus(10, { status: 'merged' }) },
+    { ref: ref(8, { priority: 2 }), status: makeOkStatus(8, { status: 'closed' }) },
+    { ref: ref(9), status: null },
+    { ref: ref(11, { pinned: true }), status: makeOkStatus(11, { status: 'merged' }) },
+    { ref: ref(12), status: { ...ref(12), ok: false as const, reason: 'fetch-failed' as const } },
+    { ref: ref(7), status: makeOkStatus(7) },
+    { ref: ref(6, { priority: 1 }), status: makeOkStatus(6) },
+  ];
+  expect(orderPrStripCards(rows).map((row) => row.ref.prNumber)).toEqual([11, 8, 6, 12, 9, 7, 10]);
+  expect(rows.map((row) => row.ref.prNumber)).toEqual([10, 8, 9, 11, 12, 7, 6]);
+});
 
 describe('ComposerPrButton', () => {
   it('keeps the failure in the ring, with details in the accessible label and sheet', async () => {
@@ -855,6 +871,35 @@ describe('SessionPrStrip', () => {
     expect(capsule()).toBeNull();
     expect(listReads()).toBe(2);
     expect(statusQueries).toHaveLength(1);
+  });
+
+  it('ignores a manager read that answers after the relay route changed', async () => {
+    h.refs = [ref(1)];
+    const invoke = h.invoke!;
+    const pending = Promise.withResolvers<unknown>();
+    h.invoke = vi.fn((deviceId, channel, args) =>
+      channel === 'git-context:pr-refs:manage' ? pending.promise : invoke(deviceId, channel, args));
+    const press = async (label: string) => {
+      const button = [...node.querySelectorAll('button')].find((item) => item.textContent === label);
+      expect(button).toBeDefined();
+      await act(async () => { button!.click(); });
+    };
+    await renderStrip({ manage: true });
+    await press('session.githubPrs.title');
+    const listReadsBefore = vi.mocked(invoke).mock.calls.filter(([, channel]) => channel === 'git-context:pr-refs:list').length;
+    try {
+      act(() => {
+        setActiveSelfHostedRelay({
+          relayId: 'relay-switch', name: 'Switch Relay', baseUrl: 'https://relay.example.invalid', credential: 'cred', signing: null,
+        });
+      });
+      await act(async () => { pending.resolve([ref(7)]); await Promise.resolve(); });
+      expect(node.textContent).not.toContain('#7');
+      const listReadsAfter = vi.mocked(invoke).mock.calls.filter(([, channel]) => channel === 'git-context:pr-refs:list').length;
+      expect(listReadsAfter).toBe(listReadsBefore);
+    } finally {
+      setActiveSelfHostedRelay(null);
+    }
   });
 
   it.each([

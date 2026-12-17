@@ -8,8 +8,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { WebSocketServer } from 'ws';
 import {
   HOOK_FEATURE_PROVIDER_BIND, HOOK_FEATURE_PROVIDER_PREFS,
-  HOOK_FEATURE_SESSION_PICKER, HOOK_FEATURE_PROVIDER_TELEGRAM,
-  makePong, makeProviderBindState, makeProviderBindUpdate, makeWelcome, parseHookMessage, serializeHookMessage,
+  HOOK_FEATURE_SESSION_PICKER, HOOK_FEATURE_PROVIDER_TELEGRAM, HOOK_FEATURE_PROVIDER_WECOM,
+  makePong, makeProviderBindState, makeProviderBindUpdate, makeTaskDispatch, makeWelcome, parseHookMessage, serializeHookMessage,
 } from '../../../packages/slack-hook-protocol/src/index.ts';
 import { readAuthEndpoints } from './auth/endpoints.mjs';
 import { createHostOfficialTelegramConnection } from './official-telegram-connection.ts';
@@ -120,6 +120,7 @@ async function hookRelay(t, options = {}) {
     ...(lease && { admission: lease }),
     ...(options.explicitSettings && { settingsFile }),
     ...(options.dispatcher && { assemble: () => ({ dispatcher: options.dispatcher }) }),
+    ...(options.getWecomUrl && { getWecomUrl: options.getWecomUrl }),
   });
   t.after(async () => {
     host.close();
@@ -344,6 +345,108 @@ test('the Host reads the regional official hook endpoint and refuses a plaintext
   await writeManifest('endpoint.json', 'ws://127.0.0.1/telegram', 'ws://127.0.0.1/discord');
   assert.equal(readAuthEndpoints('cn', root).telegramHookWsUrl, undefined);
   assert.equal(readAuthEndpoints('cn', root).discordHookWsUrl, undefined);
+});
+
+test('the Host reads the WeCom organization hook endpoint only as a published wss URL', async t => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'cindy-host-wecom-manifest-'));
+  t.after(() => rm(root, { force: true, recursive: true }));
+  const writeManifest = (file, extra) => writeFile(path.join(root, file), JSON.stringify({
+    authApiBaseUrl: 'https://auth.invalid', telegramHookWsUrl: 'wss://hook.invalid/telegram', ...extra,
+  }));
+  await writeManifest('endpoint.json', { wecomHookWsUrl: 'wss://feishu-hook.invalid/wecom' });
+  assert.equal(readAuthEndpoints('cn', root).wecomHookWsUrl, 'wss://feishu-hook.invalid/wecom');
+  await writeManifest('endpoint.json', { wecomHookWsUrl: '' });
+  assert.equal(readAuthEndpoints('cn', root).wecomHookWsUrl, undefined);
+  await writeManifest('endpoint.json', {});
+  assert.equal(readAuthEndpoints('cn', root).wecomHookWsUrl, undefined);
+  assert.equal(readAuthEndpoints('cn', root).telegramHookWsUrl, 'wss://hook.invalid/telegram');
+  for (const rejected of ['ws://127.0.0.1/wecom', 'https://feishu-hook.invalid/wecom', 'wss://user:pass@feishu-hook.invalid/wecom']) {
+    await writeManifest('endpoint.json', { wecomHookWsUrl: rejected });
+    assert.equal(readAuthEndpoints('cn', root).wecomHookWsUrl, undefined);
+  }
+});
+
+test('the Host links the official WeCom (organization) lane by code only and accepts only its bound member', { timeout: 8_000 }, async t => {
+  const wecomRelay = new WebSocketServer({ host: '127.0.0.1', port: 0, path: '/wecom' });
+  await once(wecomRelay, 'listening');
+  t.after(async () => {
+    for (const socket of wecomRelay.clients) socket.terminate();
+    await new Promise(resolve => wecomRelay.close(resolve));
+  });
+  const wecomFeatures = [HOOK_FEATURE_PROVIDER_BIND, HOOK_FEATURE_PROVIDER_PREFS, HOOK_FEATURE_PROVIDER_WECOM];
+  const unbound = { ...CURRENT, provider: 'wecom', scopeId: 'aib-fixture-bot', scopeName: 'Fixture org' };
+  const wecomFrames = [];
+  const sendWecom = (socket, frame) => {
+    const payload = serializeHookMessage(frame);
+    assert.equal(parseHookMessage(payload).ok, true, 'the fixture produces a valid WeCom frame');
+    socket.send(payload);
+  };
+  wecomRelay.on('connection', socket => {
+    socket.on('message', data => {
+      const parsed = parseHookMessage(data.toString());
+      assert.equal(parsed.ok, true);
+      const frame = parsed.message;
+      wecomFrames.push(frame);
+      if (frame.type === 'hello') {
+        assert.deepEqual([...frame.payload.features].sort(), [...wecomFeatures].sort());
+        sendWecom(socket, makeWelcome({ serverName: 'Fixture WeCom', features: wecomFeatures }));
+        sendWecom(socket, makeProviderBindState(unbound));
+        wecomRelay.emit('fixture-welcomed', socket);
+      }
+      if (frame.type === 'provider.bind.start') {
+        assert.equal(frame.payload.provider, 'wecom');
+        sendWecom(socket, makeProviderBindUpdate({
+          ...unbound, replyTo: frame.payload.requestId, state: 'pending', attemptId: 'wecom-attempt',
+          bindCode: 'FIXT-WECM', expiresAt: Date.now() + 60_000, actions: ['copy_bind_code', 'cancel'],
+        }));
+      }
+    });
+  });
+  const handled = [];
+  const dispatcher = {
+    onConnected() {}, onDisconnected() {}, activateAccount() {}, async deactivateAccount() {}, dispose() {},
+    setEmojiReactionsMode() {}, settleAckReactions() {}, onMessageOpResult() {},
+    handleDispatch(connectionId, payload) { handled.push([connectionId, payload.externalKey]); },
+  };
+  const { host } = await hookRelay(t, {
+    dispatcher, getWecomUrl: () => `ws://127.0.0.1:${wecomRelay.address().port}/wecom`,
+  });
+  const { store, manager } = host.officialSettings();
+  const welcomed = once(wecomRelay, 'fixture-welcomed');
+  manager.setProviderEnabled('wecom', true);
+  const [socket] = await welcomed;
+  await flushRelayFrames(socket);
+  assert.equal(wecomFrames.some(frame => frame.type === 'provider.bind.start'), false);
+  assert.equal(manager.snapshot().wecom.available, true);
+
+  assert.equal(manager.providerBindStart('wecom'), true);
+  await flushRelayFrames(socket);
+  await flushRelayFrames(socket);
+  assert.deepEqual(
+    (({ state, bindCode, connectUrl, actions }) => ({ state, bindCode, connectUrl, actions }))(manager.snapshot().wecom.binding),
+    { state: 'pending', bindCode: 'FIXT-WECM', connectUrl: null, actions: ['copy_bind_code', 'cancel'] },
+  );
+
+  sendWecom(socket, makeProviderBindState({
+    ...unbound, state: 'confirmed', bindingId: 'wecom-binding', principalId: 'member-1', actions: ['revoke'],
+  }));
+  await flushRelayFrames(socket);
+  assert.equal(store.get().wecomBindingCache?.principalId, 'member-1');
+  assert.equal(store.get().discordBindingCache, null);
+
+  sendWecom(socket, makeTaskDispatch({
+    requestId: 'wecom-stranger', externalKey: 'wecom:dm:aib-fixture-bot:member-2:g0', workspace: 'chat', prompt: 'x',
+    source: { im: 'wecom' },
+  }));
+  sendWecom(socket, makeTaskDispatch({
+    requestId: 'wecom-owner', externalKey: 'wecom:grp:aib-fixture-bot:wrchat-1:member-1:g0', workspace: 'chat',
+    prompt: 'hello', source: { im: 'wecom' },
+  }));
+  await flushRelayFrames(socket);
+  await flushRelayFrames(socket);
+  assert.deepEqual(wecomFrames.filter(frame => frame.type === 'task.ack').map(frame => [frame.payload.requestId, frame.payload.result]),
+    [['wecom-stranger', 'rejected']]);
+  assert.deepEqual(handled, [['slack:host-fixture-account:wecom', 'wecom:grp:aib-fixture-bot:wrchat-1:member-1:g0']]);
 });
 
 test('hello identity rejection retains the stage and code without the close reason', { timeout: 5_000 }, async t => {

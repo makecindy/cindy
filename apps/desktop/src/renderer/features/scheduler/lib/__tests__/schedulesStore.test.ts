@@ -223,6 +223,61 @@ describe('handleSchedulerEvent', () => {
     expect(schedulesStore.getSnapshot()).toEqual([schedule2]);
   });
 
+  it('coalesces changed events during a read into one follow-up after that read', async () => {
+    const oldRead = Promise.withResolvers<Schedule[]>();
+    const freshRead = Promise.withResolvers<Schedule[]>();
+    listMock.mockReturnValueOnce(oldRead.promise).mockReturnValueOnce(freshRead.promise);
+    const first = schedulesStore.ensure();
+
+    for (let i = 0; i < 8; i += 1) {
+      handleSchedulerEvent({ type: 'changed', scheduleId: schedule1.id });
+    }
+    const manualRefresh = schedulesStore.forceRefresh();
+    expect(listMock).toHaveBeenCalledTimes(1);
+    oldRead.resolve([schedule1]);
+    await Promise.all([first, manualRefresh]);
+    expect(listMock).toHaveBeenCalledTimes(2);
+
+    freshRead.resolve([schedule2]);
+    await schedulesStore.pendingRefresh();
+    expect(schedulesStore.getSnapshot()).toEqual([schedule2]);
+  });
+
+  it('replays a queued change after the pending read failed', async () => {
+    const oldRead = Promise.withResolvers<Schedule[]>();
+    const freshRead = Promise.withResolvers<Schedule[]>();
+    listMock.mockReturnValueOnce(oldRead.promise).mockReturnValueOnce(freshRead.promise);
+    const firstError = expect(schedulesStore.ensure()).rejects.toThrow('initial read failed');
+    handleSchedulerEvent({ type: 'changed', scheduleId: schedule2.id });
+
+    oldRead.reject(new Error('initial read failed'));
+    await firstError;
+    expect(listMock).toHaveBeenCalledTimes(2);
+    expect(schedulesStore.getError()).toBe('initial read failed');
+    freshRead.resolve([schedule2]);
+    await schedulesStore.pendingRefresh();
+    expect(schedulesStore.getSnapshot()).toEqual([schedule2]);
+    expect(schedulesStore.getError()).toBeNull();
+  });
+
+  it('drops an old account’s queued refresh and late list result after logout', async () => {
+    const oldRead = Promise.withResolvers<Schedule[]>();
+    listMock.mockReturnValueOnce(oldRead.promise).mockResolvedValueOnce([schedule2]);
+    const first = schedulesStore.ensure();
+    handleSchedulerEvent({ type: 'changed', scheduleId: schedule1.id });
+
+    handleAuthStateChange({ isAuthenticated: false });
+    handleSchedulerEvent({ type: 'ready' });
+    await schedulesStore.pendingRefresh();
+    expect(schedulesStore.getSnapshot()).toEqual([schedule2]);
+
+    oldRead.resolve([schedule1]);
+    await first;
+    expect(schedulesStore.getSnapshot()).toEqual([schedule2]);
+    expect(schedulesStore.pendingRefresh()).toBeNull();
+    expect(listMock).toHaveBeenCalledTimes(2);
+  });
+
   it('"ready" without prior reset is NO-OP (cold-start path)', async () => {
     await schedulesStore.ensure();
     expect(listMock).toHaveBeenCalledTimes(1);

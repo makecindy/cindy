@@ -197,6 +197,7 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
       ensureAssistantSessionsReady?: () => Promise<void>;
       assistantSessions?: () => Record<string, { sessionId: string }>;
       extraRooms?: Room[];
+      extraMembers?: Member[];
       onSnapshot?: (roomId: string) => void;
       onSharePost?: () => void;
       legacySearchOverride?: (roomId: string, url: URL) => Message[];
@@ -404,7 +405,7 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
       if (!room) throw new Error('CONVERSATION_NOT_FOUND');
       return {
         room,
-        members: MEMBERS,
+        members: opts.extraMembers ? [...MEMBERS, ...opts.extraMembers] : MEMBERS,
         messages: messagesByRoom.get(roomId) ?? [],
         cursor: '12',
       };
@@ -1190,6 +1191,40 @@ describe('chatServerAgentTools + groupChatToolCallbacks', () => {
         await client.close();
         await server.close();
       }
+    }
+  });
+
+  it.each([undefined, MSG_MAIN_USER])('distinguishes a posted mention from confirmed teammate execution (quote %s)', async quoteMessageId => {
+    const peerId = '10000000-0000-4000-8000-000000000005';
+    const h = createHarness({ extraMembers: [{
+      ...MEMBERS.find(member => member.id === BOT_ACTOR_ID)!,
+      id: peerId, name: 'Pine', displayName: 'Pine', ownerActorId: PEER_HUMAN_ID, ownerName: 'Alice',
+    }] });
+    const result = await h.callbacks.sendMessage({
+      callerSessionId: 'bot-private', groupId: ROOM_ALPHA, asTeammate: true, text: 'Please review',
+      mentionActorIds: [BOT_ACTOR_ID, PEER_HUMAN_ID, peerId, peerId], quoteMessageId,
+    });
+    expect(result).toMatchObject({
+      ok: true, message_id: expect.any(String), quoted_message_id: quoteMessageId ?? null,
+      mentioned_teammate_actor_ids: [peerId], teammate_execution_status: 'unconfirmed',
+      note: expect.stringContaining('无法确认'),
+    });
+    expect(h.requests.filter(request => request.method === 'POST')).toEqual([
+      expect.objectContaining({ actorId: BOT_ACTOR_ID, body: expect.objectContaining({ mentions: [PEER_HUMAN_ID, peerId] }) }),
+    ]);
+  });
+
+  it('omits teammate execution status for human sends and mentions without another teammate', async () => {
+    const h = createHarness();
+    for (const args of [
+      { asTeammate: false, mentionActorIds: [BOT_ACTOR_ID] },
+      { asTeammate: true, mentionActorIds: [BOT_ACTOR_ID, PEER_HUMAN_ID] },
+      { asTeammate: true },
+    ]) {
+      const result = await h.callbacks.sendMessage({ callerSessionId: 'bot-private', groupId: ROOM_ALPHA, text: 'Update', ...args });
+      expect(result.ok).toBe(true);
+      expect(result).not.toHaveProperty('teammate_execution_status');
+      expect(result).not.toHaveProperty('mentioned_teammate_actor_ids');
     }
   });
 

@@ -600,6 +600,122 @@ describe('group task card refresh', () => {
     expect(post.mock.calls[1]?.[2]).toMatchObject({ mentions: ['human-1', 'bot-b'] });
   });
 
+  it.each(['permanent', 'exhausted'] as const)('falls back to requester mentions and freezes them when mention resolution fails (%s)', async mode => {
+    const task = { taskId: 'child', deviceId: 'desktop', title: 'Fix', state: 'idle' as const, requesterName: 'Owner', botName: 'Alpha' };
+    let stored: Record<string, ChatLiveTaskCardRecord> = { card: {
+      ...task, roomId: 'room', botId: 'bot-a', openerTaskId: 'opener', embedded: true, allowsTaskReturn: true,
+      threadRootId: 'topic-1', requesterId: 'human-1', revision: 1, createdAt: Date.now(),
+    } };
+    const permanentError = new Error('forbidden');
+    const transientError = new Error('temporary roster outage');
+    const resolveTeammateMentions = vi.fn(async () => {
+      throw mode === 'permanent' ? permanentError : transientError;
+    });
+    const post = vi.fn(async (_room: string, _actor: string, _body: unknown) => ({ id: 'posted' }));
+    const warn = vi.fn();
+    const journal = taskCardJournal();
+    const cards = createGroupTaskCards({
+      current: () => true,
+      store: () => ({ ...journal, read: () => ({ ...stored }), save(value) { stored = value; } }),
+      deviceId: () => 'desktop',
+      post,
+      competingMentionLabels: async () => [],
+      resolveTeammateMentions,
+      edit: async () => ({ revision: 2 }),
+      readMessage: async () => ({ authorId: 'bot-a', deleted: false, threadRootId: 'topic-1', content: [cards.cardBlock(task)] }),
+      refusal: error => ({ final: error === permanentError, gone: false }),
+      readTask: async () => task,
+      inputSender: async () => 'opener',
+      storedReply: async () => null,
+      labels: () => ({ task: 'Task', untitled: 'Untitled', states: { running: 'Running', waiting: 'Waiting', idle: 'Idle', failed: 'Failed' } }),
+      changed() {},
+      log: { warn },
+    });
+
+    await cards.noteTurn({ sessionId: 'child', activeInputClientId: 'round-1', resultMessageClientId: 'r1', outcome: 'done', resultText: '@Beta fixed' }, false);
+    if (mode === 'exhausted') {
+      await vi.waitFor(() => expect(stored.card.outbox?.[0]?.attempts).toBe(1));
+      expect(stored.card.outbox?.[0]?.postMentions).toBeUndefined();
+      expect(post).not.toHaveBeenCalled();
+
+      stored.card.outbox![0]!.retryAt = 0;
+      await cards.sync(true);
+      await vi.waitFor(() => expect(stored.card.outbox?.[0]?.attempts).toBe(2));
+      expect(stored.card.outbox?.[0]?.postMentions).toBeUndefined();
+      expect(post).not.toHaveBeenCalled();
+
+      stored.card.outbox![0]!.retryAt = 0;
+      await cards.sync(true);
+    }
+    await vi.waitFor(() => expect(stored.card.outbox).toEqual([]));
+    expect(resolveTeammateMentions).toHaveBeenCalledTimes(mode === 'permanent' ? 1 : 3);
+    expect(post).toHaveBeenCalledExactlyOnceWith('room', 'bot-a', expect.objectContaining({
+      mentions: ['human-1'],
+      threadRootId: 'topic-1',
+      content: [{ type: 'text', text: '@Beta fixed' }],
+    }));
+    expect(warn).toHaveBeenCalledWith('Group task mentions could not be resolved', { error: mode === 'permanent' ? 'forbidden' : 'temporary roster outage' });
+  });
+
+  it('drops teammate mentions and retries with requester mentions when post refuses mentions, keeping fallback frozen on receipt loss', async () => {
+    const task = { taskId: 'child', deviceId: 'desktop', title: 'Fix', state: 'idle' as const, requesterName: 'Owner', botName: 'Alpha' };
+    let stored: Record<string, ChatLiveTaskCardRecord> = { card: {
+      ...task, roomId: 'room', botId: 'bot-a', openerTaskId: 'opener', embedded: true, allowsTaskReturn: true,
+      threadRootId: 'topic-1', requesterId: 'human-1', revision: 1, createdAt: Date.now(),
+    } };
+    const mentionsRefusedError = new Error('INVALID_INPUT');
+    const lostReceiptError = new Error('lost receipt');
+    const resolveTeammateMentions = vi.fn(async () => ['bot-b']);
+    const postBodies: Array<{ operationId: string; mentions: string[]; content: unknown[] }> = [];
+    const post = vi.fn(async (_room: string, _actor: string, body: { operationId: string; mentions: string[]; content: unknown[] }) => {
+      postBodies.push(body);
+      if (postBodies.length === 1) throw mentionsRefusedError;
+      if (postBodies.length === 2) throw lostReceiptError;
+      if (postBodies.length === 4) throw mentionsRefusedError;
+      return { id: `posted-${postBodies.length}` };
+    });
+    const warn = vi.fn();
+    const journal = taskCardJournal();
+    const cards = createGroupTaskCards({
+      current: () => true,
+      store: () => ({ ...journal, read: () => ({ ...stored }), save(value) { stored = value; } }),
+      deviceId: () => 'desktop',
+      post,
+      competingMentionLabels: async () => [],
+      resolveTeammateMentions,
+      edit: async () => ({ revision: 2 }),
+      readMessage: async () => ({ authorId: 'bot-a', deleted: false, threadRootId: 'topic-1', content: [cards.cardBlock(task)] }),
+      refusal: error => ({ final: error === mentionsRefusedError, gone: false, mentionsRefused: error === mentionsRefusedError }),
+      readTask: async () => task,
+      inputSender: async () => 'opener',
+      storedReply: async () => null,
+      labels: () => ({ task: 'Task', untitled: 'Untitled', states: { running: 'Running', waiting: 'Waiting', idle: 'Idle', failed: 'Failed' } }),
+      changed() {},
+      log: { warn },
+    });
+
+    await cards.noteTurn({ sessionId: 'child', activeInputClientId: 'round-1', resultMessageClientId: 'r1', outcome: 'done', resultText: '@Beta round 1' }, false);
+    await vi.waitFor(() => expect(stored.card.outbox?.[0]?.attempts).toBe(1));
+    expect(stored.card.outbox?.[0]).toMatchObject({ postMentions: ['human-1'], attempts: 1 });
+    expect(postBodies.slice(0, 2)).toEqual([
+      expect.objectContaining({ mentions: ['human-1', 'bot-b'] }),
+      expect.objectContaining({ operationId: postBodies[0]!.operationId, mentions: ['human-1'] }),
+    ]);
+
+    stored.card.outbox![0]!.retryAt = 0;
+    await cards.sync(true);
+    await vi.waitFor(() => expect(stored.card.outbox).toEqual([]));
+    expect(postBodies[2]).toEqual(postBodies[1]);
+    expect(resolveTeammateMentions).toHaveBeenCalledTimes(1);
+
+    await cards.noteTurn({ sessionId: 'child', activeInputClientId: 'round-2', resultMessageClientId: 'r2', outcome: 'done', resultText: '@Beta round 2' }, false);
+    await vi.waitFor(() => expect(stored.card.outbox).toEqual([]));
+    expect(postBodies.slice(3)).toEqual([
+      expect.objectContaining({ mentions: ['bot-b'] }),
+      expect.objectContaining({ operationId: postBodies[3]!.operationId, mentions: [] }),
+    ]);
+  });
+
   it('keeps overlapping group tool authorities isolated by clientId without clobbering active runs', () => {
     const registry = createGroupToolAuthorityRegistry(temporary => new GroupToolDenial('denied', temporary));
     const firstTasks: string[] = [];
