@@ -13,16 +13,18 @@ function fixture() {
   let entered;
   const started = new Promise(resolve => { entered = resolve; });
   const pushes = [];
+  const changes = [];
   let logins = 0;
   let cancellations = 0;
-  const service = createHostAgentAuth({ readApiKey: () => null, publish: (...args) => pushes.push(args), maker: {
-    triggerAgentLogin: async () => { logins++; entered(); return new Promise(resolve => { complete = resolve; }); },
-    cancelAgentLogin: async () => { cancellations++; complete({ authenticated: false, errorReason: 'login_cancelled' }); },
-    getAgentAuthState: async () => ({ authenticated: false }),
-    refreshAgentLocalModels: async () => false,
-    logoutAgent: async () => {},
-  } });
-  return { profile, service, pushes, started, get logins() { return logins; }, get cancellations() { return cancellations; },
+  const service = createHostAgentAuth({ nativeModels: { authChanged: (...args) => changes.push(args) },
+    readApiKey: () => null, publish: (...args) => pushes.push(args), maker: {
+      triggerAgentLogin: async () => { logins++; entered(); return new Promise(resolve => { complete = resolve; }); },
+      cancelAgentLogin: async () => { cancellations++; complete({ authenticated: false, errorReason: 'login_cancelled' }); },
+      getAgentAuthState: async () => ({ authenticated: false }),
+      refreshAgentLocalModels: async () => false,
+      logoutAgent: async () => {},
+    } });
+  return { profile, service, pushes, changes, started, get logins() { return logins; }, get cancellations() { return cancellations; },
     complete: state => complete(state),
     close() { service.close(); configureHostOwner({ userDataDir: profile, ownerId: null }); fs.rmSync(profile, { recursive: true, force: true }); },
   };
@@ -55,6 +57,23 @@ test('a login result from the previous account is rejected and never broadcast t
     f.complete({ authenticated: true, authSource: 'oauth' });
     await assert.rejects(pending, /AUTH_OWNER_CHANGED/);
     assert.deepEqual(f.pushes, []);
+    assert.deepEqual(f.changes, []);
     await assert.rejects(f.service.invoke('maker:auth:get-state', ['codex'], 'web:a'), /AUTH_OWNER_CHANGED/);
   } finally { f.close(); }
+});
+
+test('native subscription login and logout reach discovery for the current owner', async () => {
+  for (const kind of ['codex', 'claude-code']) {
+    const f = fixture();
+    try {
+      const login = f.service.invoke('maker:auth:trigger-login', [kind], 'web:a');
+      await f.started;
+      f.complete({ authenticated: true, authSource: 'oauth' });
+      await login;
+      await f.service.invoke('maker:auth:logout', [kind], 'web:a');
+      assert.deepEqual(f.changes, kind === 'codex'
+        ? [['openai', true, false], ['openai', false, false]]
+        : [['anthropic', true], ['anthropic', false]]);
+    } finally { f.close(); }
+  }
 });

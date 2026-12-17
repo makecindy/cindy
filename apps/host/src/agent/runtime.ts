@@ -1,3 +1,4 @@
+import { createHostNativeModelDiscovery } from './native-model-discovery.js';
 import { checkSshDispatch } from '../ssh/task-dispatch.js';
 import { applyProjectDirectoriesForTurn } from '../../../desktop/src/main/projectDirectoryRuntime.js';
 import { ensureBackgroundCheckoutReady } from '../../../desktop/src/main/worktree/WorktreeManager.js';
@@ -154,6 +155,7 @@ export interface HostAgentGraphOptions {
   appVersion?: string;
   reportGatewayKeyRejected?: (key: string) => void;
   readAuthRealm?: () => string | null;
+  onNativeModelsChanged?: () => void;
   onPiPackagesChanged?: () => void;
   assertWritable?: () => void;
   isProfileHeld?: () => boolean;
@@ -698,15 +700,14 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
     createMacosHeadlessChromeShellGuardHooks(LOGGER),
   );
   const readRuntimeDisabledSkillPaths = () => withHostSuppressedSkillPaths(readDisabledSkillPaths());
+  const claudeAuth = createClaudeGatewayAuth(options.gateway, options.resolveProviderRoute, config.claudeNative,
+    options.claudeProxy, config.grok, options.isProfileHeld);
   const agent = options.binaryPath ? new ClaudeCodeAgent(explicitPorts<AgentDeps>({
     ...PORTS_ONLY_CODEX_READS,
     ...PORTS_ONLY_PI_READS,
     resolveLocalMcpDuplicateChoices: options.resolveLocalMcpDuplicateChoices,
     claudeHooks,
-    auth: withClaudeSkillPreparation(
-      createClaudeGatewayAuth(options.gateway, options.resolveProviderRoute, config.claudeNative, options.claudeProxy, config.grok,
-        options.isProfileHeld),
-      options.sharedGlobalSkills),
+    auth: withClaudeSkillPreparation(claudeAuth, options.sharedGlobalSkills),
     runtimeConfig: Object.assign(runtimeConfigs.buildClaudeRuntimeConfig(engineEndpoint, claudeProxy ? () => claudeProxy.resolveAgentEndpoint() : undefined),
       { readNativeMemoryEnabled: nativeMemory('claudeCode') }),
     binaryPath: options.binaryPath,
@@ -1127,7 +1128,20 @@ export function createHostAgentGraph(options: HostAgentGraphOptions) {
       }
     }
   };
-  return { getRipgrepBinaryPath: runtimeConfigs.getRipgrepBinaryPath, maker, agent, codex, pi, gatewayRestart, deferredCodexRestart: codexDeferred.service, refreshNativeMemoryAfterHold,
+  const nativeModels = createHostNativeModelDiscovery({
+    maker,
+    auth: {
+      ...(codex && { openai: () => codexAuth.getState({ credentialMode: 'oauth-bearer' }) }),
+      ...(agent && { anthropic: () => claudeAuth.getState({ credentialMode: 'oauth-bearer' }) }),
+    },
+    current: () => owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending() && !options.isProfileHeld?.(),
+    holdGeneration: () => options.profileHoldGeneration?.() ?? 0,
+    changed() {
+      refreshCatalogDerivedModels(maker, modelContext.getSelectableCatalog());
+      options.onNativeModelsChanged?.();
+    },
+  });
+  return { nativeModels, getRipgrepBinaryPath: runtimeConfigs.getRipgrepBinaryPath, maker, agent, codex, pi, gatewayRestart, deferredCodexRestart: codexDeferred.service, refreshNativeMemoryAfterHold,
     applyCodexSpawnConfigChangeWithRestart: codexDeferred.applyCodexSpawnConfigChangeWithRestart,
     codexCustomProviderHostChange: codexDeferred.customProviderHostChange,
     refreshCodexMcpEnvironment: codexDeferred.refreshMcpEnvironment,
