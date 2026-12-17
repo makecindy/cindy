@@ -92,6 +92,15 @@ export function mergeBotGroupLatestPage(
     .filter((message) => message.sequence > nextCeiling)
     .map((message) => updates.get(message.id) ?? message);
   const nextPage = newerTail.length > 0 ? mergeBotGroupMessages(page, newerTail) : page;
+  const retainedPlanIds = newerTail.length > 0
+    ? new Set(newerTail.map((message) => message.planId).filter((id): id is string => !!id))
+    : null;
+  const nextPlanIds = retainedPlanIds?.size ? new Set(next.plans.map((plan) => plan.id)) : null;
+  const retainedPlans = retainedPlanIds?.size
+    ? mergeBotGroupPlans(previous.olderPlans, previous.group.plans)
+      .filter((plan) => retainedPlanIds.has(plan.id) && !nextPlanIds!.has(plan.id))
+    : [];
+  const nextPlans = retainedPlans.length > 0 ? mergeBotGroupPlans(next.plans, retainedPlans) : next.plans;
   const verifiedCeiling = Math.max(ceiling, nextCeiling);
   const nextPageMax = nextPage.reduce((max, message) => Math.max(max, message.sequence), Number.NEGATIVE_INFINITY);
   const latestPageCeiling = newerTail.length > 0 && (
@@ -101,7 +110,7 @@ export function mergeBotGroupLatestPage(
   if (next.hasMoreBefore && Number.isFinite(floor) && Number.isFinite(ceiling) && floor > ceiling + 1) {
     return {
       group: { ...next, messages: stabilizeById(previous.group.messages, nextPage, previous.older),
-        plans: stabilizeById(previous.group.plans, next.plans, previous.olderPlans) },
+        plans: stabilizeById(previous.group.plans, nextPlans, previous.olderPlans) },
       older: [],
       olderPlans: [],
       olderHasMore: next.hasMoreBefore,
@@ -119,7 +128,7 @@ export function mergeBotGroupLatestPage(
   const olderHasMore = usePreviousPage ? previous.group.hasMoreBefore : previous.olderHasMore;
   const olderBeforeSequence = usePreviousPage ? previous.group.pageOldestSequence : previous.olderBeforeSequence;
   const messages = stabilizeById(previous.group.messages, nextPage, previous.older);
-  const plans = stabilizeById(previous.group.plans, next.plans, previous.olderPlans);
+  const plans = stabilizeById(previous.group.plans, nextPlans, previous.olderPlans);
   const olderPlans = pushedOut.length > 0
     ? stabilizeById(previous.olderPlans, mergeBotGroupPlans(previous.olderPlans, previous.group.plans))
     : previous.olderPlans;

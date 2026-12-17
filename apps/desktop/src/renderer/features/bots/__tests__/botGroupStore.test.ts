@@ -597,4 +597,39 @@ describe('group list mirror', () => {
     beginBotGroupDetailRead(owner, 'g1', false)({ ...baseDetail, historyRevision: 'rev-2' });
     expect(cachedBotGroupDetail('g1', false)?.messages.map(message => message.id)).toEqual(['m1']);
   });
+
+  it('preserves plan records referenced by retained newer-tail messages in detail cache when an older same-revision read commits', () => {
+    const owner = { dataOwnerId: 'owner', generation: 1 };
+    const m1 = {
+      id: 'm1', sequence: 1, kind: 'message' as const, authorKind: 'user' as const, isSelf: true,
+      authorBotId: null, authorName: 'Me', content: 'old', mentions: { all: false, botIds: [] },
+      noticeCode: null, planId: null, files: [], attachments: [], createdAt: 1,
+    };
+    const completedPlan = {
+      id: 'plan-done', status: 'done' as const, organizerBotId: 'mimi', organizerName: '咪咪',
+      currentStep: 0, workDir: null, branch: null, createdAt: 1, updatedAt: 2,
+      steps: [{ position: 0, botId: 'mimi', botName: '咪咪', task: '完成任务', status: 'done' as const }],
+    };
+    const planMessage = { ...m1, id: 'm2', sequence: 2, kind: 'plan' as const, planId: completedPlan.id, content: '', createdAt: 2 };
+    const newerDetail: BotGroupDetail = {
+      ...summary('Group'),
+      historyRevision: 'rev-1',
+      messages: [m1, planMessage],
+      hasMoreBefore: false,
+      round: { status: 'idle', speakers: [], canContinue: false },
+      plans: [completedPlan],
+    };
+    const staleDetail: BotGroupDetail = {
+      ...newerDetail,
+      messages: [m1],
+      plans: [],
+    };
+    beginBotGroupDetailRead(owner, 'g1', false)(newerDetail);
+    beginBotGroupDetailRead(owner, 'g1', false)(staleDetail);
+    expect(cachedBotGroupDetail('g1', false)?.messages.map(message => message.id)).toEqual(['m1', 'm2']);
+    expect(cachedBotGroupDetail('g1', false)?.plans).toEqual([completedPlan]);
+
+    beginBotGroupDetailRead(owner, 'g1', false)({ ...staleDetail, historyRevision: 'rev-2' });
+    expect(cachedBotGroupDetail('g1', false)?.plans).toEqual([]);
+  });
 });
