@@ -86,11 +86,13 @@ describe('fileUrlToAbsPath / isLocalHtmlFileUrl', () => {
 });
 
 describe('openUrlInSidebarBrowser', () => {
+  const closeRemotePreview = vi.fn(async (_url: string) => {});
   beforeEach(() => {
     _resetStore();
     setDataOwnerGeneration('owner-a', 1);
     vi.clearAllMocks();
     vi.mocked(routeSidebarCommand).mockResolvedValue('attached');
+    Object.defineProperty(window, 'electronAPI', { configurable: true, value: { ghosts: { closeRemotePreview } } });
   });
 
   it('adds a fresh web-browser tab with the canonical initial state, then requests visibility', async () => {
@@ -177,6 +179,50 @@ describe('openUrlInSidebarBrowser', () => {
     expect(requestRightSidebarVisibility).not.toHaveBeenCalled();
   });
 
+  it.each([false, true])('releases a task-canceled preview while hydrating its sidebar (forwarded=%s)', async (forwarded) => {
+    const preview = { ...previewOptions().pluginPreview, remoteCard: 'relay' as const };
+    const url = 'http://127.0.0.1:5555/relay/';
+    let current = true;
+    vi.mocked(ensureHydrated).mockImplementationOnce(async () => { current = false; });
+    const result = await openPluginPreviewInSidebar('s1', url, preview, {
+      ...(forwarded ? { forwarded: true } : {}), isCurrent: () => current,
+    });
+    expect(result).toBe('stale-context');
+    expect(addTab).not.toHaveBeenCalled();
+    expect(closeRemotePreview).toHaveBeenCalledExactlyOnceWith(url);
+    expect(requestRightSidebarVisibility).not.toHaveBeenCalled();
+  });
+
+  it('rolls back the newly created tab if the task leaves before delivery completes', async () => {
+    const preview = { ...previewOptions().pluginPreview, remoteCard: 'relay' as const };
+    const url = 'http://127.0.0.1:5555/relay/';
+    let current = true;
+    const createTab = vi.mocked(addTab).getMockImplementation()!;
+    vi.mocked(addTab).mockImplementationOnce(async (...args) => {
+      const tab = await createTab(...args);
+      current = false;
+      return tab;
+    });
+    await expect(openPluginPreviewInSidebar('s1', url, preview, { isCurrent: () => current })).resolves.toBe('stale-context');
+    expect(getBucket('s1').tabs).toEqual([]);
+    expect(closeRemotePreview).toHaveBeenCalledExactlyOnceWith(url);
+    expect(requestRightSidebarVisibility).not.toHaveBeenCalled();
+  });
+
+  it('lets the receiving window settle a forwarded preview even when the sender leaves', async () => {
+    const preview = { ...previewOptions().pluginPreview, remoteCard: 'relay' as const };
+    const url = 'http://127.0.0.1:5555/relay/';
+    let current = true;
+    vi.mocked(routeSidebarCommand).mockImplementationOnce(async () => {
+      current = false;
+      return 'routed';
+    });
+    await expect(openPluginPreviewInSidebar('s1', url, preview, { isCurrent: () => current })).resolves.toBe('routed');
+    expect(addTab).not.toHaveBeenCalled();
+    expect(closeRemotePreview).not.toHaveBeenCalled();
+    expect(requestRightSidebarVisibility).not.toHaveBeenCalled();
+  });
+
   it('does not request visibility when addTab rejects (caller surfaces the error)', async () => {
     vi.mocked(addTab).mockRejectedValueOnce(new Error('boom'));
     await expect(openUrlInSidebarBrowser('s1', 'https://example.com/')).rejects.toThrow('boom');
@@ -188,12 +234,13 @@ describe('openUrlInSidebarBrowser', () => {
     for (let index = 0; index < 20; index++) {
       await addTab('s1', 'web-browser', { url: `https://example.com/${index}` });
     }
-    const pluginPreview = previewOptions().pluginPreview;
+    const pluginPreview = { ...previewOptions().pluginPreview, remoteCard: 'relay' as const };
     const url = 'http://127.0.0.1:5555/preview/';
-    await expect(openPluginPreviewInSidebar('s1', url, pluginPreview)).resolves.toBe('failed');
+    await expect(openPluginPreviewInSidebar('s1', url, pluginPreview, { forwarded: true })).resolves.toBe('failed');
     await expect(openPluginPreviewInSidebar('s1', url, pluginPreview)).resolves.toBe('failed');
 
     expect(getBucket('s1').tabs).toHaveLength(20);
+    expect(closeRemotePreview.mock.calls).toEqual([[url], [url]]);
     expect(requestRightSidebarVisibility).not.toHaveBeenCalled();
     expect(messages.error.mock.calls).toEqual([
       ['ipcError.RIGHT_SIDEBAR_TOO_MANY_TABS'],

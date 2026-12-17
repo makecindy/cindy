@@ -77,7 +77,20 @@ describe('executeSidebarCommand', () => {
   it('passes plugin preview reuse through the detached command executor', async () => {
     const pluginPreview = { instanceId: 'sim', ownerStamp: { dataOwnerId: 'owner', ownerGeneration: 1 }, reuseExisting: true as const };
     await executeSidebarCommand({ type: 'open-web-browser', sessionId: 's1', url: 'https://example.com/', pluginPreview });
-    expect(openPluginPreviewInSidebar).toHaveBeenCalledWith('s1', 'https://example.com/', pluginPreview);
+    expect(openPluginPreviewInSidebar).toHaveBeenCalledWith('s1', 'https://example.com/', pluginPreview, undefined);
+  });
+
+  it('keeps the detached receiver context live through remote preview delivery', async () => {
+    const pluginPreview = { instanceId: 'sim', ownerStamp: { dataOwnerId: 'owner', ownerGeneration: 1 }, remoteCard: 'relay' as const };
+    let activeSession = 's1';
+    const deliver = vi.mocked(openPluginPreviewInSidebar);
+    await executeSidebarCommand({ type: 'open-web-browser', sessionId: 's1', url: 'http://127.0.0.1:5555/relay/', pluginPreview },
+      undefined, (sessionId) => sessionId === activeSession);
+    const delivery = deliver.mock.calls[0][3];
+    expect(delivery?.forwarded).toBe(true);
+    expect(delivery?.isCurrent?.()).toBe(true);
+    activeSession = 's2';
+    expect(delivery?.isCurrent?.()).toBe(false);
   });
 
   it('dispatches every command kind to the current renderer host implementation', async () => {

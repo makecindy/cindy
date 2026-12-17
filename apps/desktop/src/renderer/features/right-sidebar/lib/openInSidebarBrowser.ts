@@ -3,7 +3,7 @@ import { createLogger } from '@/lib/logger';
 import { toast } from '@/lib/toast';
 import { extractIpcError } from '@/utils/ipcError';
 import type { RsbPluginPreview, RsbWindowCommandRouteResult } from '../../../../shared/rightSidebarWindow';
-import { addTab, ensureHydrated, getBucket, setActiveTab } from '../store';
+import { addTab, closeTab, ensureHydrated, getBucket, setActiveTab } from '../store';
 import { requestRightSidebarVisibility } from './sidebarCommands';
 import { routeSidebarCommand } from './detachedSidebarRouting';
 import { resolveEmbeddedSidebarHost } from './embeddedSidebarHost';
@@ -50,12 +50,21 @@ export function isLocalHtmlFileUrl(url: string): boolean {
   return abs !== null && isBrowserOpenablePath(abs);
 }
 
-export interface OpenUrlInSidebarBrowserOptions {
+interface PreviewDelivery {
+  isCurrent?: () => boolean;
+  forwarded?: true;
+}
+
+export interface OpenUrlInSidebarBrowserOptions extends PreviewDelivery {
   userInitiated?: boolean;
   pluginPreview?: RsbPluginPreview;
 }
 
 type SidebarBrowserOpenResult = Exclude<RsbWindowCommandRouteResult, 'attached'> | 'opened';
+
+function canOpenBrowserTab({ pluginPreview, isCurrent }: OpenUrlInSidebarBrowserOptions): boolean {
+  return (!pluginPreview || isDataOwnerPushStampCurrent(pluginPreview.ownerStamp)) && (isCurrent?.() ?? true);
+}
 
 function previewUrlKey(url: string): string | undefined {
   try {
@@ -71,11 +80,11 @@ export async function openUrlInSidebarBrowser(
   options: OpenUrlInSidebarBrowserOptions = {},
 ): Promise<SidebarBrowserOpenResult> {
   const { pluginPreview } = options;
-  const isCurrent = () => !pluginPreview || isDataOwnerPushStampCurrent(pluginPreview.ownerStamp);
+  const isCurrent = () => canOpenBrowserTab(options);
   if (!isCurrent()) return 'stale-context';
-  const hostSessionId = resolveEmbeddedSidebarHost(sessionId);
+  const hostSessionId = options.forwarded ? sessionId : resolveEmbeddedSidebarHost(sessionId);
   const userInitiated = !pluginPreview && options.userInitiated !== false;
-  const routeResult = await routeSidebarCommand(
+  const routeResult = options.forwarded ? 'attached' : await routeSidebarCommand(
     {
       type: 'open-web-browser',
       sessionId: hostSessionId,
@@ -84,6 +93,7 @@ export async function openUrlInSidebarBrowser(
     },
     { userInitiated },
   );
+  if (routeResult === 'routed' && pluginPreview?.remoteCard) return routeResult;
   if (!isCurrent()) return 'stale-context';
   if (routeResult !== 'attached') {
     if (routeResult === 'routed') requestRightSidebarVisibility('open', { sessionId: hostSessionId, userInitiated });
@@ -111,14 +121,18 @@ export async function openUrlInSidebarBrowser(
       return 'opened';
     }
   }
-  await addTab(hostSessionId, 'web-browser', {
+  const tab = await addTab(hostSessionId, 'web-browser', {
     url,
     title: '',
     favicon: null,
     isAudible: false,
     ...(pluginIdentity ? { pluginPreview: pluginIdentity } : {}),
   });
-  if (!isCurrent()) return 'stale-context';
+  if (!isCurrent()) {
+    if (pluginPreview?.remoteCard && isDataOwnerPushStampCurrent(pluginPreview.ownerStamp))
+      await closeTab(hostSessionId, tab.id, { skipBeforeClose: true });
+    return 'stale-context';
+  }
   requestRightSidebarVisibility('open', { sessionId: hostSessionId, userInitiated });
   return 'opened';
 }
@@ -127,11 +141,15 @@ export async function openPluginPreviewInSidebar(
   sessionId: string,
   url: string,
   pluginPreview: RsbPluginPreview,
+  delivery: PreviewDelivery = {},
 ): Promise<SidebarBrowserOpenResult | 'failed'> {
+  const options = { ...delivery, userInitiated: false, pluginPreview };
+  let outcome: SidebarBrowserOpenResult | 'failed' = 'failed';
   try {
-    return await openUrlInSidebarBrowser(sessionId, url, { userInitiated: false, pluginPreview });
+    outcome = await openUrlInSidebarBrowser(sessionId, url, options);
+    return outcome;
   } catch (error) {
-    if (!isDataOwnerPushStampCurrent(pluginPreview.ownerStamp)) return 'stale-context';
+    if (!canOpenBrowserTab(options)) return 'stale-context';
     const code = extractIpcError(error)?.code ?? 'PREVIEW_SIDEBAR_OPEN_FAILED';
     const now = Date.now();
     if (now - (lastPreviewOpenFailure.get(code) ?? -Infinity) >= 60_000) {
@@ -139,10 +157,13 @@ export async function openPluginPreviewInSidebar(
       log.warn('preview open failed', { stage: 'sidebar', code });
     }
     const { i18n } = await import('@/i18n');
-    if (!isDataOwnerPushStampCurrent(pluginPreview.ownerStamp)) return 'stale-context';
+    if (!canOpenBrowserTab(options)) return 'stale-context';
     toast.error(code === 'RIGHT_SIDEBAR_TOO_MANY_TABS'
       ? i18n.t('ipcError.RIGHT_SIDEBAR_TOO_MANY_TABS')
       : i18n.t('chat.remoteFile.previewFailed'));
     return 'failed';
+  } finally {
+    if (pluginPreview.remoteCard === 'relay' && outcome !== 'opened' && outcome !== 'routed')
+      await window.electronAPI.ghosts.closeRemotePreview(url).catch(() => undefined);
   }
 }

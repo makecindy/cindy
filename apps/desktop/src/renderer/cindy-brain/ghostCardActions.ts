@@ -397,15 +397,13 @@ async function openRemoteCardPreview(lease: Lease, intent: PreviewIntent): Promi
     if (destination !== 'external') return;
     url = intent.url;
   }
-  const outcome = isCardInteractionCurrent(lease) ? await openPluginPreviewInSidebar(sessionId, url, {
+  const outcome = await openPluginPreviewInSidebar(sessionId, url, {
     instanceId: lease.pluginId,
     ownerStamp: { dataOwnerId: lease.owner.dataOwnerId, ownerGeneration: lease.owner.generation },
-  }) : 'stale-context';
-  if (destination === 'loopback') {
-    if (outcome === 'failed' || outcome === 'stale-context')
-      void window.electronAPI.ghosts.closeRemotePreview(url).catch(() => undefined);
-    else lease.previewUntil = Date.now() + PREVIEW_KEEPALIVE_MS;
-  }
+    remoteCard: destination === 'loopback' ? 'relay' : 'external',
+  }, { isCurrent: () => isCardInteractionCurrent(lease) });
+  if (destination === 'loopback' && (outcome === 'opened' || outcome === 'routed'))
+    lease.previewUntil = Date.now() + PREVIEW_KEEPALIVE_MS;
   if (outcome !== 'opened' || !isCardInteractionCurrent(lease)) return;
   const identity = await readRemoteCardIdentity(lease.deviceId, sessionId, lease.pluginId, currentDocumentLocale()).catch(() => null);
   if (!isCardInteractionCurrent(lease)) return;

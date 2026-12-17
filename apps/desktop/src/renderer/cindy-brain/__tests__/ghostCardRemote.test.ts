@@ -240,7 +240,8 @@ describe('remote plugin cards', () => {
     expect(sidebar.open).toHaveBeenCalledTimes(1);
     expect(sidebar.open).toHaveBeenCalledWith('session', 'http://127.0.0.1:5555/token/', {
       instanceId: 'cindy-github', ownerStamp: { dataOwnerId: 'preview-owner', ownerGeneration: 3 },
-    });
+      remoteCard: 'relay',
+    }, { isCurrent: expect.any(Function) });
     expect(getToastSnapshot()).toEqual([expect.objectContaining({ variant: 'info', source: { name: 'TapTap Play' } })]);
 
     const polls = poll.mock.calls.length;
@@ -286,7 +287,8 @@ describe('remote plugin cards', () => {
     await vi.advanceTimersByTimeAsync(2_000);
 
     expect(actionPages).toEqual(['page-1', 'page-2']);
-    expect(sidebar.open).toHaveBeenCalledExactlyOnceWith('task-a', url, expect.any(Object));
+    expect(sidebar.open).toHaveBeenCalledExactlyOnceWith('task-a', url,
+      expect.objectContaining({ remoteCard: 'external' }), { isCurrent: expect.any(Function) });
   });
 
   it.each([
@@ -385,21 +387,22 @@ describe('remote plugin cards', () => {
 
     expect(sidebar.open).toHaveBeenCalledWith('session', 'https://demo.example.dev/build', {
       instanceId: 'cindy-github', ownerStamp: { dataOwnerId: 'preview-owner', ownerGeneration: 3 },
-    });
+      remoteCard: 'external',
+    }, { isCurrent: expect.any(Function) });
     expect(sidebar.open).toHaveBeenCalledTimes(1);
     expect(acks).toEqual(['web', 'local']);
     expect(getToastSnapshot()).toEqual(expect.arrayContaining([expect.objectContaining({ variant: 'error' })]));
   });
 
-  it('releases an undelivered relay when the task leaves during open', async () => {
+  it('marks a late relay as canceled for sidebar delivery', async () => {
     vi.useFakeTimers();
     sidebar.open.mockClear();
     const { api } = stubApi();
     const url = 'http://127.0.0.1:5555/token/';
     const pending = Promise.withResolvers<{ url: string }>();
     const openRemotePreview = vi.fn(() => pending.promise);
-    const closeRemotePreview = vi.fn(async () => {});
-    Object.assign(api.ghosts, { openRemotePreview, closeRemotePreview });
+    sidebar.open.mockResolvedValueOnce('stale-context');
+    Object.assign(api.ghosts, { openRemotePreview });
     const invoke = api.deviceLink.invoke.getMockImplementation()!;
     api.deviceLink.invoke.mockImplementation(async (device, channel, args) => {
       const request = args[0] as { actionId: string };
@@ -417,8 +420,9 @@ describe('remote plugin cards', () => {
     release();
     pending.resolve({ url });
     await vi.advanceTimersByTimeAsync(0);
-    expect(closeRemotePreview).toHaveBeenCalledExactlyOnceWith(url);
-    expect(sidebar.open).not.toHaveBeenCalled();
+    expect(sidebar.open).toHaveBeenCalledExactlyOnceWith('session', url,
+      expect.objectContaining({ remoteCard: 'relay' }), { isCurrent: expect.any(Function) });
+    expect(sidebar.open.mock.calls[0][3]?.isCurrent?.()).toBe(false);
     expect(getToastSnapshot()).toEqual([]);
   });
 
@@ -429,8 +433,7 @@ describe('remote plugin cards', () => {
     const { api } = stubApi();
     const intent = { id: 'loopback-1', kind: 'preview', pluginId: 'cindy-github', ghostName: 'Preview', url: 'http://localhost:3000/' };
     const url = 'http://127.0.0.1:5555/token/';
-    const closeRemotePreview = vi.fn(async () => {});
-    Object.assign(api.ghosts, { openRemotePreview: vi.fn(async () => ({ url })), closeRemotePreview });
+    Object.assign(api.ghosts, { openRemotePreview: vi.fn(async () => ({ url })) });
     const invoke = api.deviceLink.invoke.getMockImplementation()!;
     api.deviceLink.invoke.mockImplementation(async (device, channel, args) => {
       const request = args[0] as { actionId: string; input: { intentId?: string } };
@@ -445,7 +448,6 @@ describe('remote plugin cards', () => {
 
     expect(sidebar.open).toHaveBeenCalledTimes(1);
     expect(getToastSnapshot()).toEqual([]);
-    expect(closeRemotePreview.mock.calls).toEqual(outcome === 'routed' ? [] : [[url]]);
   });
 
   it('displays plugin notifications from remote card polls with resolved identity and deduplication', async () => {

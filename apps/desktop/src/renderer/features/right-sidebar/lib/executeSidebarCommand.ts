@@ -21,6 +21,7 @@ import { openPluginPreviewInSidebar, openUrlInSidebarBrowser } from './openInSid
 export async function executeSidebarCommand(
   command: RsbWindowCommand,
   attachedContext?: Pick<RsbWindowContext, 'sessionId' | 'deviceLinkDeviceId'>,
+  isTargetCurrent?: (sessionId: string) => boolean,
 ): Promise<void> {
   if (command.type === 'open-plugin-view') {
     await openPluginUiView(command.instanceId, command.resourceViewId, null, command.resourceInput);
@@ -48,7 +49,9 @@ export async function executeSidebarCommand(
   }
   if (command.type === 'open-web-browser') {
     if (command.pluginPreview) {
-      await openPluginPreviewInSidebar(command.sessionId, command.url, command.pluginPreview);
+      await openPluginPreviewInSidebar(command.sessionId, command.url, command.pluginPreview, command.pluginPreview.remoteCard
+        ? { forwarded: true, isCurrent: () => isTargetCurrent?.(command.sessionId) === true }
+        : undefined);
     } else {
       await openUrlInSidebarBrowser(command.sessionId, command.url);
     }
