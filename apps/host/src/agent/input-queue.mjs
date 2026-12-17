@@ -29,6 +29,7 @@ import { createTurnExecutor } from './turn-executor.mjs';
 import { compactHostAcpSession } from '../assembly/session-history-create.js';
 import { dismissHostErrorMessage } from './history.ts';
 import { prepareLocalQueueMove } from './queue-move.ts';
+import { assertLocalQueueEditAdmitted, prepareLocalQueueEdit } from './wave4/inputQueueEditAdmissionCore.ts';
 import { assertTaskAcceptsInput } from '../../../desktop/src/main/task-migration/moveFence.ts';
 import { assertHostProductTaskSupported, assertHostTaskExecutionSupported, isScheduledDeviceAgentTask } from './send-preflight.ts';
 import { hostCoordinatorDeps } from './coordinator-deps.ts';
@@ -570,7 +571,7 @@ export function createInputQueue(deps) {
         return orcaTerminal ? autoResume.autoResumeBookkeeping.stashOrcaSuppressedTerminal(id, orcaTerminal) : false;
       },
       assertCurrent, isCurrent,
-      prepareUnhealthySession: async (id, _retry, freshInputClientId) => {
+      prepareUnhealthySession: async (id, _retry, freshInputClientId, userInitiatedRecovery) => {
         assertCurrent();
         const refresh = companionResourceRefreshes.get(id);
         if (refresh) {
@@ -579,7 +580,7 @@ export function createInputQueue(deps) {
           assertCurrent();
           if (refreshed && companionResourceRefreshes.get(id) === refresh) companionResourceRefreshes.delete(id);
         }
-        const rebuilt = await rollover?.prepareUnhealthySession(id, freshInputClientId);
+        const rebuilt = await rollover?.prepareUnhealthySession(id, freshInputClientId, userInitiatedRecovery);
         assertCurrent();
         return rebuilt;
       },
@@ -1817,6 +1818,7 @@ export function createInputQueue(deps) {
             assertSshAcceptance();
             if (ssh) sshInputs.set(prepared.item.createOpts, ssh.authority);
             coordinator.enqueue(id, prepared.item, {
+              handoffFirstInput: handoff?.handoffFirstInput === true,
               resumeRestorePausedQueue: !!assertCompanionInput && !schedulerContinuation,
               ...(caller && queued.durableDelivery ? { deferDrain: true } : {}),
             });
@@ -2188,28 +2190,43 @@ export function createInputQueue(deps) {
         const mobile = isMobileControllerInvoke();
         const boundary = parseControlBoundary(id);
         return command(id, async (state, admission) => {
-          const assertEditAdmitted = () => {
+          const assertBoundary = () => {
             checkWriter?.();
             coordinator.assertQueueEditHost(expectedHost);
             assertEditBoundary(id, boundary);
             if (closing || state.closed || state.admission !== admission) throw new Error('input cancelled before acceptance');
           };
+          const assertEditAdmitted = request
+            ? () => assertLocalQueueEditAdmitted(id, assertBoundary)
+            : assertBoundary;
           await awaitPreviousWriterSnapshot(id, state, admission);
           assertEditAdmitted();
+          let stored;
+          if (request) {
+            stored = await prepareLocalQueueEdit(id, deps.readSession, assertBoundary);
+          }
           const old = coordinator.getProjection(id).pendingQueue.find(row => row.clientId === clientId);
           if (!old) return api.projection(id);
-          const stored = await deps.readSession(id);
-          assertEditAdmitted();
+          if (!request) {
+            stored = await deps.readSession(id);
+            assertEditAdmitted();
+          }
           const edited = { ...old, ...item, clientId,
             persistedContent: item.persistedContent ?? item.text ?? old.persistedContent };
           const remoteHostId = stored.remoteHostId || old.createOpts.remoteHostId;
           if (remoteHostId) assertSshInputFields(edited);
           const composed = composeInput(edited, stored);
-          const prepared = await prepareAttachments(id, composed, admission, remoteHostId ? { old, remoteHostId } : undefined, checkWriter);
+          const prepared = await prepareAttachments(
+            id,
+            composed,
+            admission,
+            remoteHostId ? { old, remoteHostId } : undefined,
+            request ? assertEditAdmitted : checkWriter,
+          );
           let accepted = false;
           let pausedBeforeWrite;
           try {
-            await awaitPreviousWriterSnapshot(id, state, admission);
+            await awaitPreviousWriterSnapshot(id, state, admission, request ? assertEditAdmitted : undefined);
             assertEditAdmitted();
             pausedBeforeWrite = pauseForWrite(id);
             const edit = () => coordinator.updateContentWithResult(id, clientId, prepared.item, (updated, previous) => {
@@ -2232,7 +2249,8 @@ export function createInputQueue(deps) {
               }
               return stamped;
             }, item.attachmentEditApproval);
-            const result = request ? applyEdit(id, checkWriter, edit) : edit();
+            const result = request ? applyEdit(id, assertEditAdmitted, edit) : edit();
+            await flushed(id);
             accepted = result.updated;
             if (accepted) {
               const refs = attachments?.collectRefs(prepared.item) ?? new Set();
@@ -2241,7 +2259,6 @@ export function createInputQueue(deps) {
               else attachmentOwnership.restoreCurrentOwner(id, clientId, null);
               afterSnapshot(id, () => attachmentOwnership.discardSuperseded(id, clientId));
             }
-            await flushed(id);
             await attachmentOwnership.markDurable(id, clientId);
             return api.projection(id);
           } finally {
@@ -2531,6 +2548,7 @@ export function createInputQueue(deps) {
       },
       hasRunningTurns: () => [...states.keys()].some(id => executor.isRunning(id) || executor.isRecovering(id)),
       listRunningTurnSessionIds: () => [...states.keys()].filter(id => executor.isRunning(id) || executor.isRecovering(id)),
+      listSessionsPreparingHandoffFirstInput: () => coordinator.listSessionsPreparingHandoffFirstInput(),
       scanIdleRelease: async () => { await idleRelease?.scanNow(); },
       beginStop() {
         closing = true;

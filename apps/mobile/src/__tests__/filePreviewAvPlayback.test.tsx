@@ -7,6 +7,7 @@ import { storeCachedListing } from '@/session/fileBrowserCache';
 
 const state = vi.hoisted(() => ({
   scope: '',
+  focused: true,
   listDir: vi.fn(),
   exportRemoteFile: vi.fn(),
   fetchRemoteAbsFileToMedia: vi.fn(),
@@ -60,7 +61,7 @@ vi.mock('expo-router', () => {
     useLocalSearchParams: () => state.params,
     useRouter: () => router,
     useNavigation: () => router,
-    useIsFocused: () => true,
+    useIsFocused: () => state.focused,
     useFocusEffect: () => {},
   };
 });
@@ -179,6 +180,7 @@ beforeEach(() => {
     return 0;
   });
   state.scope += 'av';
+  state.focused = true;
   state.listDir.mockImplementation(() => new Promise(() => {}));
   state.exportRemoteFile.mockReset();
   state.fetchRemoteAbsFileToMedia.mockReset();
@@ -346,4 +348,27 @@ describe('AvPreviewPage iOS WebM transcoding and retry lifecycle', () => {
     expect(state.exportRemoteFile).toHaveBeenCalledTimes(3);
     expect(state.exportRemoteFile.mock.calls[2]?.[0]).toMatchObject({ skipCache: true });
   });
+});
+
+it('releases adjacent players while a covered file browser retains the selected video', async () => {
+  const release = vi.fn();
+  storeCachedListing(state.scope, '/repo', 'clips', ['drizzle-cross.webm', 'next.webm'].map(name => ({
+    name, relPath: 'clips/' + name, type: 'file', size: 120_000, mtimeMs: 11,
+  })));
+  state.exportRemoteFile.mockImplementation(async () => ({
+    url: 'http://127.0.0.1:41000/stream/' + state.exportRemoteFile.mock.calls.length,
+    mimeType: 'video/mp4', size: 90000, isAvailable: () => true, protectLocalFile: () => release,
+  }));
+  const render = async (focused: boolean) => {
+    state.focused = focused;
+    await act(async () => root.render(<Screen />));
+  };
+  await render(true);
+  expect(state.exportRemoteFile).toHaveBeenCalledTimes(2);
+  await render(false);
+  expect(release).toHaveBeenCalledTimes(1);
+  await render(true);
+  expect(state.exportRemoteFile).toHaveBeenCalledTimes(3);
+  await act(async () => root.render(null));
+  expect(release).toHaveBeenCalledTimes(3);
 });

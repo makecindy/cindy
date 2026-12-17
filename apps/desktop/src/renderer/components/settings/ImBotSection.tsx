@@ -75,7 +75,7 @@ interface AppDef {
 const APPS: readonly AppDef[] = [
   { id: 'wechat', icon: MessageCircle, personal: true },
   { id: 'feishu', icon: Feather, official: 'feishu', personal: true },
-  { id: 'wecom', icon: Briefcase, personal: true },
+  { id: 'wecom', icon: Briefcase, official: 'wecom', personal: true },
   { id: 'dingtalk', icon: Zap, personal: true },
   { id: 'telegram', icon: Send, official: 'telegram', personal: true },
   { id: 'slack', icon: Hash, official: 'slack', personal: false },
@@ -247,7 +247,7 @@ function ImBotPages({
     if (!target) return;
     setNav(target);
     if (targetConnectionId) setPendingConnectionId(targetConnectionId);
-    onConsumeTarget?.();
+    if (onConsumeTarget) queueMicrotask(onConsumeTarget);
   }, [targetApp, targetGroup, targetConnectionId, cindyGroupAvailable, onConsumeTarget, isInitializing, ownerBoundaryPending]);
 
   useEffect(() => {

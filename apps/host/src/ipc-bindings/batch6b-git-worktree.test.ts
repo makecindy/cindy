@@ -1,3 +1,4 @@
+import type { DbClient } from '../../../desktop/src/main/localDb/client/DbClient.js';
 import assert from 'node:assert/strict';
 import childProcess, { execFileSync } from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
@@ -177,7 +178,7 @@ async function fixture(context: TestContext, { nonRepoRoots = 0 } = {}) {
       ? [{ ...(args[0] as object), viewId: 'test-candidates', forceRefresh: true }]
       : [true, false, 'test-overview', repo, { forceRefresh: true }]);
   };
-  return { t, root, profile, repo, linked, idle, foreign, quarantine, outside, nested, otherRepo, db, git, lifecycle, outcomes, invoke, read, priorityCommands,
+  return { t, root, profile, repo, linked, idle, foreign, quarantine, outside, nested, otherRepo, db, client, git, lifecycle, outcomes, invoke, read, priorityCommands,
     switchOwner: () => { owner = { dataOwnerId: 'synthetic-b', ownerGeneration: 2 }; },
   };
 }
@@ -255,6 +256,43 @@ test('Host measures only the registered local session worktree and shares the si
   assert.equal((await invoke('worktree:current-size:v1', [{ sessionId: 'session-a', viewId: 'with-path', path: foreign }])).status, 400);
 });
 
+test('current size shares the registered checkout cache with a local borrower', { timeout: 15_000 }, async t => {
+  const { db, linked, repo, idle, foreign, invoke, profile } = await fixture(t);
+  const update = db.prepare("UPDATE sessions SET status = 'active', worktree_path = NULL, working_dir = ?, project_dir = ? WHERE id = 'session-idle'");
+  const measure = (sessionId: string, viewId: string) => invoke('worktree:current-size:v1', [{ sessionId, viewId }]);
+  update.run(linked, null);
+  worktreeProbeMetrics.reset();
+  const [borrowed, own] = await Promise.all([measure('session-idle', 'borrowed'), measure('session-a', 'own')]);
+  assert.equal(borrowed.status, 200);
+  assert.ok(borrowed.body.result.bytes > 0);
+  assert.deepEqual(borrowed.body.result, own.body.result);
+  for (const projectDir of [repo, linked]) {
+    update.run(linked, projectDir);
+    assert.deepEqual((await measure('session-idle', 'borrowed-with-project')).body.result, own.body.result);
+  }
+  for (const directory of [idle, foreign, path.join(linked, 'subdir')]) {
+    update.run(directory, null);
+    assert.equal((await measure('session-idle', 'borrowed-rejected')).body.result, null);
+  }
+  assert.deepEqual(worktreeProbeMetrics.snapshot().map(({ key, count }) => [key, count]),
+    process.platform === 'win32' ? [] : [['current-size:du', 1]]);
+
+  update.run(linked, null);
+  const registry = JSON.parse(fs.readFileSync(path.join(profile, 'worktrees.json.bak'), 'utf8'));
+  const registration = registry.worktrees['session-a'];
+  fs.writeFileSync(path.join(profile, 'worktrees.json'), JSON.stringify({ worktrees: {
+    'session-a': { ...registration, quarantinePath: linked + '-quarantine' },
+  } }));
+  assert.equal((await measure('session-idle', 'borrowed-quarantined')).body.result, null);
+  fs.writeFileSync(path.join(profile, 'worktrees.json'), JSON.stringify({ worktrees: {
+    'session-a': { ...registration, ownerStamp: { dataOwnerId: 'synthetic-b' } },
+  } }));
+  assert.equal((await measure('session-idle', 'borrowed-cross-owner')).body.result, null);
+  fs.writeFileSync(path.join(profile, 'worktrees.json'), JSON.stringify(registry));
+  db.exec("UPDATE sessions SET status = 'archived' WHERE id = 'session-a'");
+  assert.equal((await measure('session-idle', 'borrowed-from-archived')).body.result, null);
+});
+
 test('current size measures a registered local checkout without a project directory', { timeout: 15_000 }, async t => {
   const { db, invoke } = await fixture(t);
   db.exec("UPDATE sessions SET project_dir = NULL WHERE id = 'session-a'");
@@ -295,19 +333,26 @@ test('current size rejects mismatched checkout metadata without a project direct
   await rejectMeasurement('wrong-common-directory');
 });
 
-test('current size rechecks the session before starting an admitted scan', { timeout: 15_000 }, async t => {
-  const { db, invoke, lifecycle } = await fixture(t);
-  worktreeProbeMetrics.reset();
+function pauseSizeAdmission(t: TestContext, client: DbClient) {
   const ready = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
-  const original = lifecycle.browse.currentSize;
-  lifecycle.browse.currentSize = (sessionId, input, signal, admit) =>
-    original(sessionId, input, signal, async meta => {
+  const query = client.queryOne.bind(client);
+  let reads = 0;
+  t.mock.method(client, 'queryOne', async <T>(sql: string, params?: unknown[]) => {
+    if (params?.[0] === 'session-a' && ++reads === 2) {
       ready.resolve();
       await release.promise;
-      return admit(meta);
-    });
-  t.after(() => { release.resolve(); lifecycle.browse.currentSize = original; });
+    }
+    return query<T>(sql, params);
+  });
+  t.after(() => release.resolve());
+  return { ready, release };
+}
+
+test('current size rechecks the session before starting an admitted scan', { timeout: 15_000 }, async t => {
+  const { db, client, invoke } = await fixture(t);
+  worktreeProbeMetrics.reset();
+  const { ready, release } = pauseSizeAdmission(t, client);
   const read = invoke('worktree:current-size:v1', [{ sessionId: 'session-a', viewId: 'before-spawn' }]);
   await ready.promise;
   db.prepare("UPDATE sessions SET status = 'archived' WHERE id = 'session-a'").run();
@@ -319,19 +364,10 @@ test('current size rechecks the session before starting an admitted scan', { tim
 });
 
 test('current size does not start measuring a checkout replaced during session admission', { timeout: 15_000 }, async t => {
-  const { db, invoke, lifecycle, linked } = await fixture(t);
+  const { db, client, invoke, linked } = await fixture(t);
   db.exec("UPDATE sessions SET project_dir = NULL WHERE id = 'session-a'");
   worktreeProbeMetrics.reset();
-  const ready = Promise.withResolvers<void>();
-  const release = Promise.withResolvers<void>();
-  const original = lifecycle.browse.currentSize;
-  lifecycle.browse.currentSize = (sessionId, input, signal, admit) =>
-    original(sessionId, input, signal, async meta => {
-      ready.resolve();
-      await release.promise;
-      return admit(meta);
-    });
-  t.after(() => { release.resolve(); lifecycle.browse.currentSize = original; });
+  const { ready, release } = pauseSizeAdmission(t, client);
   const read = invoke('worktree:current-size:v1', [{ sessionId: 'session-a', viewId: 'replace-during-admission' }]);
   await ready.promise;
   const originalDirectory = linked + '-original';
@@ -345,9 +381,9 @@ test('current size does not start measuring a checkout replaced during session a
   assert.deepEqual(worktreeProbeMetrics.snapshot(), []);
 });
 
-for (const change of ['commondir', 'registration'] as const) {
+for (const change of ['commondir', 'registration', 'borrower-directory', 'borrower-status'] as const) {
   test(`current size rechecks ${change} changed while queued`, { timeout: 15_000 }, async t => {
-    const { db, invoke, git, profile, repo, linked } = await fixture(t);
+    const { db, invoke, git, profile, repo, linked, idle } = await fixture(t);
     db.exec("UPDATE sessions SET project_dir = NULL WHERE id = 'session-a'");
     const gitDir = git('-C', linked, 'rev-parse', '--absolute-git-dir').trim();
     worktreeProbeMetrics.reset();
@@ -361,10 +397,14 @@ for (const change of ['commondir', 'registration'] as const) {
       queued.resolve();
       return result;
     });
-    const read = invoke('worktree:current-size:v1', [{ sessionId: 'session-a', viewId: 'changed-while-queued' }]);
+    const borrower = change === 'borrower-directory' || change === 'borrower-status';
+    if (borrower) db.prepare("UPDATE sessions SET status = 'active', worktree_path = NULL, working_dir = ?, project_dir = NULL WHERE id = 'session-idle'").run(linked);
+    const read = invoke('worktree:current-size:v1', [{ sessionId: borrower ? 'session-idle' : 'session-a', viewId: 'changed-while-queued' }]);
     await queued.promise;
     if (change === 'commondir') fs.writeFileSync(path.join(gitDir, 'commondir'), path.join(repo, '.git', 'worktrees') + '\n');
-    else fs.writeFileSync(path.join(profile, 'worktrees.json'), JSON.stringify({ worktrees: {} }));
+    else if (change === 'registration') fs.writeFileSync(path.join(profile, 'worktrees.json'), JSON.stringify({ worktrees: {} }));
+    else if (change === 'borrower-directory') db.prepare("UPDATE sessions SET working_dir = ? WHERE id = 'session-idle'").run(idle);
+    else db.exec("UPDATE sessions SET status = 'archived' WHERE id = 'session-idle'");
     release.resolve();
     await blocker;
     const response = await read;
@@ -958,6 +998,12 @@ test('Host cleanup reads never start fsmonitor and trip consecutive timeout circ
       }
     };
     try {
+      const cooled = await read('storage-overview');
+      assert.equal(cooled.unavailableCount, 1);
+      assert.deepEqual(cooled.repos, []);
+      assert.equal(overviewDeadlineCounters.reduce((sum, count) => sum + count(), 0), 0);
+      const realNow = Date.now;
+      t.mock.method(Date, 'now', () => realNow() + 60_000);
       const overview = await read('storage-overview');
       assert.equal(overview.unavailableCount, allOwned.length);
       assert.equal(overview.repos[0].candidateCount, allOwned.length);

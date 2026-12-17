@@ -3,7 +3,7 @@ import {
   isPeerResetRetryableInvoke,
   isPeerResetRetryableReadChannel,
   bypassInvokeScheduling,
-  resolveInvokePriority,
+  isLatestHistoryRead, resolveInvokePriority,
   isViewPackageBlockRequest,
   invokeIntendedHoldMs,
 } from './invokePolicy.js';
@@ -768,8 +768,10 @@ export class DeviceLinkClient {
     return (this.ws?.bufferedAmount ?? 0) > SOCKET_DATA_LOW_WATER_BYTES
       || (peer?.pendingBytes ?? 0) > SOCKET_DATA_LOW_WATER_BYTES
       || (peer?.pending.size ?? 0) >= MAX_TRANSPORT_REASSEMBLIES / 2;
-  }, (dst, reason, snapshot) => {
-    this.stallDiagnostics.record('admission', { dst: diagnosticRef(dst), reason, ...snapshot, transport: this.transportDiagnostic(dst) });
+  }, {
+    report: (dst, reason, snapshot) => this.stallDiagnostics.record('admission', { reason }, () => ({
+      dst: diagnosticRef(dst), ...snapshot(), transport: this.transportDiagnostic(dst),
+    })),
   }, () => this.monotonicNow());
   private readonly opts: DeviceLinkClientOptions;
   private readonly timing: DeviceLinkTiming;
@@ -1992,10 +1994,13 @@ export class DeviceLinkClient {
     options?: { canRerouteBeforeWrite?: () => boolean; preSend?: () => void; preSendAsync?: () => Promise<void>; beforeDispatch?: () => void; noResultCache?: boolean; background?: boolean; diagnosticSource?: 'renderer' | 'main' | 'mobile';
       onRequestWritten?: () => void;
       cancelBeforeWrite?: AbortSignal;
+      cancelWhileQueued?: AbortSignal;
+      cancelWait?: AbortSignal;
       assertScheduledModelCurrent?: () => void;
       skipScheduledModelRetry?: true;
       allowClosedTargetTransport?: boolean },
   ): Promise<InvokeResultPayload> {
+    options?.cancelWait?.throwIfAborted();
     assertViewPackageActive(options?.cancelBeforeWrite);
     if (this.status !== 'online' && !this.hasOfflineDirectPath(dst)) {
       throw new DeviceLinkError('NOT_CONNECTED', 'not connected to relay');
@@ -2154,7 +2159,7 @@ export class DeviceLinkClient {
       }
       throw error;
     };
-    if (!bypassInvokeScheduling(payload) && !options?.preSendAsync && !options?.cancelBeforeWrite) {
+    if (!bypassInvokeScheduling(payload) && !options?.preSendAsync && !options?.cancelBeforeWrite && !options?.cancelWait) {
       const scopeKey = `${this.connEpoch}\u0000${this.opts.frameAuth?.(this.ws)?.peerChallenge ? 'signed' : 'plain'}`;
       const coalesced = this.listingReadCoalescer.run(
         scopeKey,
@@ -2189,16 +2194,35 @@ export class DeviceLinkClient {
       options?.preSend?.();
       options?.beforeDispatch?.();
     };
-    const send = () => executeWire(payload, timeoutMs, {
+    const send = (setUnderlyingControls?: (controls: ListingUnderlyingControls) => void) => executeWire(payload, timeoutMs, {
+      setUnderlyingControls,
       checkBeforeSend: directGuards,
       ...(options?.preSendAsync ? { checkBeforeSendAsync: options.preSendAsync, checkBeforeRetryAsync: options.preSendAsync } : {}),
       checkBeforeRetry: directGuards,
       canRerouteBeforeWrite: options?.canRerouteBeforeWrite,
     });
-    return (bypassInvokeScheduling(payload) ? send() : this.invokeScheduler.run(
+    const signal = options?.cancelWait;
+    const dispatch = !signal ? send : async () => {
+      signal.throwIfAborted();
+      let pending: ListingUnderlyingControls | undefined;
+      const cancel = () => pending?.cancel();
+      signal.addEventListener('abort', cancel, { once: true });
+      try {
+        return await send((controls) => {
+          pending = controls;
+          if (signal.aborted) cancel();
+        });
+      } catch (error) {
+        signal.throwIfAborted();
+        throw error;
+      } finally {
+        signal.removeEventListener('abort', cancel);
+      }
+    };
+    return (bypassInvokeScheduling(payload) ? dispatch() : this.invokeScheduler.run(
       dst, priority,
-      slotBudgetMs, send, { channel: payload.channel, request: createRequestId(), source: options?.diagnosticSource ?? 'client' },
-      options?.cancelBeforeWrite,
+      slotBudgetMs, dispatch, { channel: payload.channel, latestHistory: isLatestHistoryRead(payload), request: createRequestId(), source: options?.diagnosticSource ?? 'client' },
+      options?.cancelBeforeWrite ?? options?.cancelWhileQueued ?? signal,
     ))
       .catch(logAdmissionError)
       .finally(() => {
@@ -2610,7 +2634,7 @@ export class DeviceLinkClient {
         clearTimeout(timer);
         clearLinkOpenRetry();
         if (env.dst) this.settleOutboundRouteAttemptsForId(env.dst, id);
-        if (env.kind === 'invoke' && firstWriteAt === undefined) {
+        if (!cancelled && env.kind === 'invoke' && firstWriteAt === undefined) {
           this.stallDiagnostics.countRelayTraffic(backlogLabel(env), 'beforeWriteTimeouts');
         }
         let retired: { seq: number; gate: string } | undefined;
@@ -2770,6 +2794,7 @@ export class DeviceLinkClient {
         },
         isInFlight: () => firstWriteAt !== undefined,
       });
+      if (this.pending.get(id) !== pendingRequest) return;
       if (
         allowPeerResetRetry
         && this.opts.peerResetReadRetry === true

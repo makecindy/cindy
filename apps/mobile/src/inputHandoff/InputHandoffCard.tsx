@@ -1,5 +1,6 @@
+import { useDeadlineNow } from '@/hooks/useDeadlineNow';
 import { useEffect, useRef, useState } from "react";
-import { ActivityIndicator, Pressable, View, useWindowDimensions } from "react-native";
+import { ActivityIndicator, Platform, Pressable, View, useWindowDimensions } from "react-native";
 import { AppWindow, Globe, Lock, QrCode, SquareTerminal } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
 import type {
@@ -151,7 +152,9 @@ export function InputHandoffCard({
     onError: (kind) => setError(kind ? t(`interaction.inputHandoff.error.${kind}`) : null),
   });
   useEffect(() => setQrNotice(null), [snapshot.revision]);
-  const qrSide = Math.min(260, useWindowDimensions().width - 96);
+  const { width, height } = useWindowDimensions();
+  const qrSideLimit = Platform.OS === "ios" && Platform.isPad ? Math.min(260, Math.floor(height * 0.4)) : 260;
+  const qrSide = Math.max(0, Math.min(qrSideLimit, width - 96));
   const qrSheet: InputHandoffQrSheet | null = qrScan
     ? {
         view: qrView,
@@ -448,12 +451,7 @@ function holderLabel(
 
 function FinishingText({ until, style }: { until?: number; style: object }) {
   const { t } = useTranslation();
-  const [now, setNow] = useState(() => Date.now());
-  useEffect(() => {
-    if (!until) return;
-    const timer = setInterval(() => setNow(Date.now()), 250);
-    return () => clearInterval(timer);
-  }, [until]);
+  const now = useDeadlineNow(until);
   const seconds = until ? Math.max(0, Math.ceil((until - now) / 1000)) : 0;
   return (
     <Text style={style}>

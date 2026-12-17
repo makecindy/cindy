@@ -30,7 +30,7 @@ import { createGitUnavailableCheck, isGitSpawnEnoent } from './gitAvailability';
 import { gitExec, GitExecError } from './gitExec';
 import { GIT_LISTING_MAX_BUFFER } from './gitOutputLimits';
 import { runWithLowPriorityGit } from './gitPriority';
-import { createGitProbeCircuit, type GitProbeCircuit } from './gitProbeBreaker';
+import { createGitProbeCircuit, isGitTimeoutError, type GitProbeCircuit } from './gitProbeBreaker';
 import {
   hasLiveSessionReference,
   loadLiveSessionPathKeys,
@@ -267,7 +267,7 @@ async function resolveMainRepoRoot(
   input: string,
   exec: typeof gitExec,
   realpathFn: (p: string) => Promise<string>,
-  options: { requireGitRepo: true },
+  options: { requireGitRepo: true; deps?: IdleCleanupDeps },
 ): Promise<string | null>;
 async function resolveMainRepoRoot(
   input: string,
@@ -279,13 +279,14 @@ async function resolveMainRepoRoot(
   input: string,
   exec: typeof gitExec,
   realpathFn: (p: string) => Promise<string>,
-  options?: { requireGitRepo?: boolean },
+  options?: { requireGitRepo?: boolean; deps?: IdleCleanupDeps },
 ): Promise<string | null> {
   const physical = await resolveExistingDirectory(input, realpathFn);
   if (!physical) {
     if (options?.requireGitRepo) return null;
     throw Object.assign(new Error(`Repository directory does not exist: ${input}`), { code: 'ENOENT' });
   }
+  if (options?.requireGitRepo) exec = beginRepoScan(physical, options.deps).track(exec);
   let confirmedNotGitOrMissing = false;
   let resolvedCommonDir: string | null = null;
   try {
@@ -300,7 +301,7 @@ async function resolveMainRepoRoot(
       }
     }
   } catch (err) {
-    if (options?.requireGitRepo && isGitSpawnEnoent(err)) throw err;
+    if (options?.requireGitRepo && (isGitSpawnEnoent(err) || isGitTimeoutError(err))) throw err;
     if (
       err instanceof GitExecError &&
       (err.exitCode === 128 || (err.exitCode === null && err.cause?.code === 'ENOENT'))
@@ -496,6 +497,31 @@ const UNAVAILABLE_GIT_FACTS: WorktreeGitFacts = {
 const GIT_PROBE_TTL_MS = 20 * 60_000;
 const GIT_PROBE_RETRY_MS = 60_000;
 const gitProbeCaches = new Map<string, WorktreeProbeCache<WorktreeGitFacts>>();
+const repoRetryAt = new Map<string, number>();
+
+class RepoScanCoolingDown extends Error {}
+
+function beginRepoScan(repo: string, deps?: IdleCleanupDeps) {
+  const key = JSON.stringify([deps?.probeScope ?? currentOverviewOwnerScopeKey(), normalizePathKey(repo)]);
+  const now = deps?.now ?? Date.now;
+  const cooling = () => (repoRetryAt.get(key) ?? 0) > now();
+  if (cooling()) throw new RepoScanCoolingDown('Worktree scan cooling down after Git timeout');
+  const track = (exec: typeof gitExec): typeof gitExec => async (args, cwd, opts) => {
+    try {
+      return await exec(args, cwd, opts);
+    } catch (error) {
+      if (isGitTimeoutError(error)) {
+        const timestamp = now();
+        for (const [scope, until] of repoRetryAt) {
+          if (until <= timestamp) repoRetryAt.delete(scope);
+        }
+        repoRetryAt.set(key, timestamp + GIT_PROBE_RETRY_MS);
+      }
+      throw error;
+    }
+  };
+  return { track, cooling };
+}
 
 function getGitProbeCache(scope: string, queue = worktreeProbeQueue): WorktreeProbeCache<WorktreeGitFacts> {
   let cache = gitProbeCaches.get(scope);
@@ -804,7 +830,7 @@ export async function listWorktreeCleanupCandidates(
     : exec;
   const physicalRepo = deps?.primaryRepoResolved
     ? baseRepo
-    : await resolveMainRepoRoot(baseRepo, requestExec, realpathFn, { requireGitRepo: true });
+    : await resolveMainRepoRoot(baseRepo, requestExec, realpathFn, { requireGitRepo: true, deps });
   if (!physicalRepo) {
     return {
       baseRepo,
@@ -880,13 +906,15 @@ async function inspectCleanupCandidates(
   const targetKey = options?.targetKey;
   const demand = options?.demand;
   const rawExec = options?.gitExecOverride ?? (demand ? deps?.backgroundGitExec : undefined) ?? deps?.gitExec ?? gitExec;
+  const scan = targetKey === undefined ? beginRepoScan(physicalRepo, deps) : undefined;
+  const scanExec = scan ? scan.track(rawExec) : rawExec;
   const exec: typeof gitExec = demand ? (args, cwd, opts) => {
     demand.throwIfAborted();
-    return rawExec(args, cwd, { ...opts, signal: opts?.signal ? AbortSignal.any([opts.signal, demand]) : demand });
-  } : rawExec;
-  const probeCircuit = targetKey === undefined ? createGitProbeCircuit() : undefined;
-  const probeBaseExec = targetKey === undefined
-    ? deps?.backgroundGitExec ?? (demand ? deps?.gitExec ?? gitExec : rawExec)
+    return scanExec(args, cwd, { ...opts, signal: opts?.signal ? AbortSignal.any([opts.signal, demand]) : demand });
+  } : scanExec;
+  const probeCircuit = scan ? createGitProbeCircuit() : undefined;
+  const probeBaseExec = scan
+    ? scan.track(deps?.backgroundGitExec ?? (demand ? deps?.gitExec ?? gitExec : rawExec))
     : rawExec;
   const probeExec = probeCircuit ? probeCircuit.guard(probeBaseExec) : probeBaseExec;
   const historyExec = probeCircuit ? probeCircuit.track(probeBaseExec) : probeBaseExec;
@@ -904,9 +932,12 @@ async function inspectCleanupCandidates(
           ));
   let probesPending = false;
   const onPending = () => { probesPending = true; };
-  const estimateDisk: (directory: string, cacheOnly?: boolean) => ReturnType<typeof estimateDirectoryDiskBytes> | ReturnType<NonNullable<IdleCleanupDeps['estimateDiskBytes']>> = deps?.estimateDiskBytes
-    ?? ((directory: string, cacheOnly = false) => estimateDirectoryDiskBytes(directory,
-      cacheOnly ? 'cache-only' : options?.sizeMode, onPending, demand, !cacheOnly && options?.page?.forceRefresh));
+  const estimateDisk = (directory: string, cacheOnly = false) => {
+    const cooling = scan?.cooling();
+    if (deps?.estimateDiskBytes) return cooling ? null : deps.estimateDiskBytes(directory);
+    return estimateDirectoryDiskBytes(directory,
+      cooling || cacheOnly ? 'cache-only' : options?.sizeMode, onPending, demand, !cooling && !cacheOnly && options?.page?.forceRefresh);
+  };
   const readIndexIdentity = deps?.readProbeIndexIdentity ?? (deps?.gitExec ? undefined : async (directory: string) => {
     const gitDir = await resolveWorktreeGitDirFast(directory);
     const index = gitDir ? await fs.lstat(path.join(gitDir, 'index'), { bigint: true }).catch(() => null) : null;
@@ -2125,25 +2156,28 @@ async function scanStorageOverview(
 
   const uniqueRoots: string[] = [];
   const seenKeys = new Set<string>();
+  let unavailableRoots = 0;
   const isGitUnavailable = createGitUnavailableCheck(limitedExec, GIT_READ_OPTS);
   for (const raw of mode.kind === 'ui' && mode.requestedRepo && !admittedRepos ? [mode.requestedRepo] : rawRepos) {
     if (uniqueRoots.length >= (mode.kind === 'ui' && mode.demand ? 1 : MAX_OVERVIEW_REPOS)) break;
     if (mode.kind === 'ui' && mode.demand?.aborted) break;
     try {
-      const repoRoot = admittedRepos ? raw : await resolveMainRepoRoot(raw, limitedExec, realpathFn, { requireGitRepo: true });
+      const repoRoot = admittedRepos ? raw : await resolveMainRepoRoot(raw, limitedExec, realpathFn, { requireGitRepo: true, deps });
       if (!repoRoot) continue;
       const key = normalizePathKey(repoRoot);
       if (seenKeys.has(key)) continue;
       seenKeys.add(key);
       uniqueRoots.push(repoRoot);
     } catch (err) {
-      if (await isGitUnavailable(err)) break;
+      if (err instanceof RepoScanCoolingDown || isGitTimeoutError(err)) unavailableRoots += 1;
+      else if (await isGitUnavailable(err)) break;
     }
   }
 
   if (uniqueRoots.length === 0) {
     return {
       repos: [],
+      ...(unavailableRoots ? { unavailableCount: unavailableRoots } : {}),
       totalIdleBytes: 0,
       safeReclaimableBytes: 0,
       isMacOs: deps?.isMacOs ?? process.platform === 'darwin',
@@ -2220,7 +2254,8 @@ async function scanStorageOverview(
             safePaths: safeItems.map((i) => i.path),
           },
         };
-      } catch {
+      } catch (error) {
+        if (error instanceof RepoScanCoolingDown || isGitTimeoutError(error)) return { unavailableCount: 1 };
         return null;
       }
     },
@@ -2232,7 +2267,7 @@ async function scanStorageOverview(
 
   const totalIdleBytes = repos.reduce((sum, r) => sum + r.totalIdleBytes, 0);
   const safeReclaimableBytes = repos.reduce((sum, r) => sum + r.safeReclaimableBytes, 0);
-  const unavailableCount = perRepo.reduce((sum, item) => sum + (item?.unavailableCount ?? 0), 0);
+  const unavailableCount = perRepo.reduce((sum, item) => sum + (item?.unavailableCount ?? 0), unavailableRoots);
 
   return {
     repos,

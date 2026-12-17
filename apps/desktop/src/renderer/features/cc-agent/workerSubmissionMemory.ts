@@ -24,6 +24,7 @@ import { extractIpcError } from '@/utils/ipcError';
 import { isExpandedModelGroupId } from '../../../shared/modelGroups';
 import type { OrcaWorkerPermissionMode } from '../../../shared/orca-worker-permission-mode';
 import type { CreateWorkerForm, WorkerDraftValues } from './workerFormDraft';
+import { writeWorkerModelMemoryEdits } from './workerModelMemory';
 import { workerStarterTaskKey } from './workerTemplates';
 
 type MemoryHome = 'host' | 'controller' | 'none';
@@ -101,10 +102,11 @@ export async function rememberWorkerSubmission({
   const pluginEngine = isWorkerPluginEngineSelection(hostRoute) ? {
     providerId: hostRoute.providerId, model: hostRoute.model, agentDeviceId: hostRoute.agentDeviceId,
     ...(hostRoute.effort ? { effort: hostRoute.effort } : {}),
-    ...(hostRoute.modelGroup ? { modelGroup: hostRoute.modelGroup } : {}),
+    ...(hostRoute.modelGroup ? { modelGroup: hostRoute.modelGroup, routeTaskEffort: hostRoute.routeTaskEffort } : {}),
   } : undefined;
   const model = isWorkerBuiltInModelSelection(hostRoute) ? hostRoute : undefined;
-  const modelGroup = isWorkerModelGroupSelection(hostRoute) ? hostRoute.modelGroup : undefined;
+  const customRoute = isWorkerModelGroupSelection(hostRoute)
+    ? { modelGroup: hostRoute.modelGroup, routeTaskEffort: hostRoute.routeTaskEffort } : undefined;
   let choice: OrcaWorkerChoice | undefined;
   if (globalModel) {
     const { builtIn, lastAgent } = globalModel;
@@ -117,8 +119,8 @@ export async function rememberWorkerSubmission({
       };
     } else if (pluginEngine) {
       choice = { agent: lastAgent, route: null, pluginEngine, modelGroup: null };
-    } else if (modelGroup) {
-      choice = { agent: lastAgent, route: null, pluginEngine: null, modelGroup };
+    } else if (customRoute) {
+      choice = { agent: lastAgent, route: null, pluginEngine: null, ...customRoute };
     } else if (permission) {
       choice = { agent: lastAgent };
     }
@@ -129,7 +131,7 @@ export async function rememberWorkerSubmission({
     ...(permission ? { permission } : {}),
     ...(pluginEngine ? { pluginEngine } : {}),
     ...(model ? { model } : {}),
-    ...(modelGroup ? { modelGroup } : {}),
+    ...customRoute,
     ...(choice ? { choice } : {}),
   };
   try {
@@ -155,14 +157,18 @@ function teamModelRoute(form: CreateWorkerForm, values: WorkerDraftValues | unde
       agent: form.agent, model: form.model, providerId: form.providerId,
       agentDeviceId: form.agentDeviceId ?? values.pluginEngine?.deviceId ?? null,
       effort: form.effort, modelGroup: form.modelGroup,
+      ...(form.modelGroup ? { routeTaskEffort: form.routeTaskEffort ?? null } : {}),
     };
   }
-  if (form.modelGroup && !isExpandedModelGroupId(form.modelGroup)) return { kind: 'model-group', modelGroup: form.modelGroup };
+  if (form.modelGroup && !isExpandedModelGroupId(form.modelGroup)) {
+    return { kind: 'model-group', modelGroup: form.modelGroup, routeTaskEffort: form.routeTaskEffort ?? null };
+  }
   if (!form.model) return undefined;
   return {
     agent: form.agent, model: form.model, providerId: form.providerId,
     agentDeviceId: form.agentDeviceId ?? values.agentDeviceId,
     effort: values.effort, fast: values.fast, modelGroup: form.modelGroup,
+    ...(form.modelGroup ? { routeTaskEffort: form.routeTaskEffort ?? null } : {}),
   };
 }
 
@@ -173,13 +179,18 @@ export function createTeamSubmissionRecorder(
 ) {
   let pending = Promise.resolve();
   return (form: CreateWorkerForm, values?: WorkerDraftValues) => {
-    if (form.botId || form.carrySourceContext !== undefined || !isDataOwnerGenerationCurrent(owner)) return;
-    const task = workerSubmittedTask(form.role, values?.initialTask ?? form.initialTask, translate, true);
-    const permission = form.followsWorkerPermissionDefault ? undefined : form.workerPermissionMode;
-    const remember = () => rememberWorkerSubmission({
-      owner, leadDeviceId, executionDeviceId: form.executionDeviceId, role: form.role, ...task,
-      permission, route: teamModelRoute(form, values), memoryHome: 'none',
-    });
+    if (!isDataOwnerGenerationCurrent(owner)) return;
+    const remember = () => {
+      if (!isDataOwnerGenerationCurrent(owner)) return;
+      if (values?.pendingModelMemoryEdits) writeWorkerModelMemoryEdits(values.pendingModelMemoryEdits);
+      if (form.botId || form.carrySourceContext !== undefined) return;
+      const task = workerSubmittedTask(form.role, values?.initialTask ?? form.initialTask, translate, true);
+      const permission = form.followsWorkerPermissionDefault ? undefined : form.workerPermissionMode;
+      return rememberWorkerSubmission({
+        owner, leadDeviceId, executionDeviceId: form.executionDeviceId, role: form.role, ...task,
+        permission, route: teamModelRoute(form, values), memoryHome: 'none',
+      });
+    };
     if (!leadDeviceId) {
       void remember();
       return;

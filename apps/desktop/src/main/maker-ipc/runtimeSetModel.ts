@@ -180,7 +180,8 @@ export async function applyRuntimeSetModelChange(
     : false;
   const needsPiPreview = sess?.agentKind === 'pi' &&
     (sess.model !== model || currentProviderId !== nextProviderId || input.refreshPiConfiguration === true ||
-      input.contextWindowBudget !== undefined);
+      input.contextWindowBudget !== undefined ||
+      (input.forceSessionRebuild !== true && sess.previewModelSwitch !== undefined));
   const piPreview = needsPiPreview
     ? await sess.previewModelSwitch?.(model, targetOptions)
     : undefined;

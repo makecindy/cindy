@@ -5,6 +5,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { promisify } from 'node:util';
+import type { MacStandbyRecovery } from './macStandby.js';
 import { buildRemoteDaemonPaths } from '../paths.js';
 import {
   computeDirectorySha256,
@@ -13,6 +14,8 @@ import {
 import {
   buildPlatformServiceSpec,
   WINDOWS_LAUNCHER,
+  WINDOWS_TASK_LAUNCHER,
+  WINDOWS_TASK_RETRY_EXIT_CODE,
   type PlatformServiceSpec,
 } from './platformService.js';
 
@@ -54,6 +57,7 @@ export interface InstallServiceOptions {
   };
   registerWithOs?: boolean;
   forceRestart?: boolean;
+  macStandby?: { recovery: MacStandbyRecovery; authorized: () => boolean };
   runCommand?: ServiceCommandRunner;
   getUid?: () => number;
 }
@@ -62,6 +66,7 @@ export interface InstallServiceResult {
   spec: PlatformServiceSpec;
   installedVersion: string | null;
   registered: boolean;
+  deferred?: boolean;
 }
 
 export async function installDaemonSupervisor(store: VersionedDaemonStore): Promise<void> {
@@ -97,7 +102,7 @@ export async function installSupervisorRuntime(store: VersionedDaemonStore): Pro
 }
 
 async function installWindowsLauncher(store: VersionedDaemonStore, release?: InstallServiceOptions['release']) {
-  const target = path.join(store.paths.stateDir, WINDOWS_LAUNCHER);
+  const target = path.join(store.paths.stateDir, WINDOWS_TASK_LAUNCHER);
   const installed = await fs.lstat(target).catch((error: NodeJS.ErrnoException) => {
     if (error.code !== 'ENOENT') throw error;
     return null;
@@ -145,7 +150,7 @@ export async function migrateWindowsDaemonTask(options: {
     try {
       await migrate();
     } catch (error) {
-      if (!(error instanceof Error) || !('code' in error) || error.code !== 1) throw error;
+      if (!(error instanceof Error) || !('code' in error) || error.code !== WINDOWS_TASK_RETRY_EXIT_CODE) throw error;
       await new Promise(resolve => setTimeout(resolve, WINDOWS_TASK_RETRY_DELAY_MS));
       if (!options.authorized()) return;
       await migrate();
@@ -154,6 +159,18 @@ export async function migrateWindowsDaemonTask(options: {
   } finally {
     await fs.rm(temporary, { force: true });
   }
+}
+
+async function repairStandbyFiles(store: VersionedDaemonStore, managedNode: string | undefined, authorized: () => boolean) {
+  const inspect = (file: string) => fs.lstat(file).catch((error: NodeJS.ErrnoException) => {
+    if (error.code !== 'ENOENT') throw error;
+    return null;
+  });
+  if (!await inspect(store.paths.supervisorFile) && authorized()) await installDaemonSupervisor(store);
+  if (!managedNode) return;
+  const runtime = await inspect(managedNode);
+  if (runtime?.isFile() && runtime.size > 0 && (runtime.mode & 0o500) === 0o500) return;
+  if (authorized()) await installSupervisorRuntime(store);
 }
 
 export async function installPlatformService(
@@ -168,6 +185,35 @@ export async function installPlatformService(
   const existingActiveVersion = await store.readActiveVersion();
   const alreadyInstalled = existingActiveVersion !== null;
   let installedVersion = existingActiveVersion;
+  const serviceSpec = (nodeExecutable: string) => buildPlatformServiceSpec({
+    platform,
+    homeDir,
+    daemonRoot: options.daemonRoot,
+    nodeExecutable,
+    appBundleExecutable: options.appBundleExecutable,
+    brandSlug: options.brandSlug,
+  });
+
+  const standby = platform === 'darwin' && options.registerWithOs !== false && !options.forceRestart
+    ? options.macStandby : undefined;
+  const domain = platform === 'darwin' ? `gui/${options.getUid?.() ?? process.getuid?.() ?? 501}` : '';
+  const macNode = options.nodeExecutable ?? path.join(store.paths.stateDir, 'node');
+  const job = standby && {
+    spec: serviceSpec(macNode), nodeExecutable: macNode, runCommand, domain,
+    version: installedVersion ?? options.release?.version ?? null,
+  };
+  const plan = standby && job && await standby.recovery.plan(job);
+  if (job && standby) {
+    const { authorized, recovery } = standby;
+    if (!authorized() || plan === 'cooldown') return { spec: job.spec, installedVersion, registered: false, deferred: true };
+    if (plan === 'observe' || plan === 'wait' || plan === 'scheduled') {
+      if (plan !== 'observe' && installedVersion && recovery.shouldCheckFiles(installedVersion)) {
+        await repairStandbyFiles(store, options.nodeExecutable ? undefined : macNode, authorized);
+      }
+      return { spec: job.spec, installedVersion, registered: true, deferred: plan === 'scheduled' || !authorized() };
+    }
+  }
+
   if (options.release && !installedVersion) {
     const sha256 =
       options.release.sha256 ?? (await computeDirectorySha256(options.release.sourceDir));
@@ -184,18 +230,12 @@ export async function installPlatformService(
   await installDaemonSupervisor(store);
 
   const nodeExecutable = options.nodeExecutable ?? await installSupervisorRuntime(store);
-  const spec = buildPlatformServiceSpec({
-    platform,
-    homeDir,
-    daemonRoot: options.daemonRoot,
-    nodeExecutable,
-    appBundleExecutable: options.appBundleExecutable,
-    brandSlug: options.brandSlug,
-  });
+  const spec = job?.spec ?? serviceSpec(nodeExecutable);
 
   if (platform === 'win32') await installWindowsLauncher(store, alreadyInstalled ? options.release : undefined);
   const hostUnitPath = toHostFsPath(spec.unitPath, platform);
   await fs.mkdir(path.dirname(hostUnitPath), { recursive: true });
+  if (standby && !standby.authorized()) return { spec, installedVersion, registered: false, deferred: true };
   await fs.writeFile(hostUnitPath, spec.content, { encoding: 'utf8', mode: 0o644 });
 
   if (options.registerWithOs === false) {
@@ -203,9 +243,16 @@ export async function installPlatformService(
   }
 
   if (platform === 'darwin') {
-    const uid = options.getUid ? options.getUid() : (process.getuid?.() ?? 501);
-    const domain = `gui/${uid}`;
-    if (!alreadyInstalled || options.forceRestart) {
+    if (standby && job) {
+      if (plan === 'migrate') {
+        if (await store.readActiveVersion() !== job.version || !await standby.recovery.stillFailing(job) || !standby.authorized()) {
+          return { spec, installedVersion, registered: false, deferred: true };
+        }
+        await runCommand('launchctl', ['bootout', `${domain}/${spec.serviceName}`]);
+      }
+      if (!standby.authorized()) return { spec, installedVersion, registered: false, deferred: true };
+      await runCommand('launchctl', ['bootstrap', domain, spec.unitPath]);
+    } else if (!alreadyInstalled || options.forceRestart) {
       await runCommand('launchctl', ['bootout', `${domain}/${spec.serviceName}`]).catch(() => {});
       await runCommand('launchctl', ['bootstrap', domain, spec.unitPath]);
     } else {

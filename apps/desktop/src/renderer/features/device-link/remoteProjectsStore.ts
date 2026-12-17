@@ -26,7 +26,7 @@ import { clearCachedMessages } from './mirrorCacheClient';
 import { clearStickySessionOrigin, getStickySessionDeviceId } from './stickySessionOrigin';
 import {
   completePendingRemoteCreation,
-  failPendingRemoteCreation,
+  retainFailedRemoteCreation,
 } from '@/lib/desktopRemoteOutbox';
 
 export type RemoteSessionStatus = Exclude<ListStatusFilter, 'all'>;
@@ -235,7 +235,9 @@ function knownDeviceIds(): Set<string> {
   ]);
 }
 
-let reseedImpl: ((deviceId: string, status: RemoteSessionStatus) => void) | null = null;
+type RemoteReseed = (deviceId: string, status: RemoteSessionStatus) => void;
+let reseedImpl: RemoteReseed | null = null;
+let retryImpl: RemoteReseed | null = null;
 let bootstrapRetryImpl: ((deviceId: string) => void) | null = null;
 
 let mergedSnapshot: Session[] = [];
@@ -825,7 +827,7 @@ const actions = {
     if (!previous && preview.row.deviceLinkDeviceId) explicitlyRemovedDevices.delete(preview.row.deviceLinkDeviceId);
     creationPreviews.set(preview.row.id, preview);
     if (preview.editAfterFailure) {
-      failPendingRemoteCreation(preview.row.id);
+      retainFailedRemoteCreation(preview.row.id, preview.message.clientId);
     }
     if (previous?.row === preview.row) subs.forEach(fn => fn());
     else recompute();
@@ -1784,10 +1786,9 @@ export function subscribeRemoteSessionPatches(fn: RemoteSessionPatchListener): (
   };
 }
 
-export function setRemoteReseedImpl(
-  fn: ((deviceId: string, status: RemoteSessionStatus) => void) | null,
-): void {
+export function setRemoteReseedImpl(fn: RemoteReseed | null, retry = fn): void {
   reseedImpl = fn;
+  retryImpl = retry;
 }
 
 export function setRemoteSessionBootstrapRetryImpl(fn: ((deviceId: string) => void) | null): void {
@@ -1803,14 +1804,17 @@ export function requestRemoteReseed(
 
 export function requestRemoteSessionStatus(deviceId: string, status: RemoteSessionStatus): void {
   if (actions.hasLoadedSessionStatus(deviceId, status)) return;
-  retryRemoteSessionStatus(deviceId, status);
+  startSessionStatusRead(deviceId, status, reseedImpl);
 }
 
 export function retryRemoteSessionStatus(deviceId: string, status: RemoteSessionStatus): void {
-  if (actions.isSessionStatusLoading(deviceId, status)) return;
-  if (!reseedImpl) return;
+  startSessionStatusRead(deviceId, status, retryImpl);
+}
+
+function startSessionStatusRead(deviceId: string, status: RemoteSessionStatus, read: RemoteReseed | null): void {
+  if (!read || actions.isSessionStatusLoading(deviceId, status)) return;
   actions.markSessionStatusLoading(deviceId, status);
-  reseedImpl(deviceId, status);
+  read(deviceId, status);
 }
 
 export function retryRemoteSessionBootstrap(deviceId: string): void {

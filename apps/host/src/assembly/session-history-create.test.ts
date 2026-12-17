@@ -17,6 +17,7 @@ import { createInputQueue } from '../agent/input-queue.mjs';
 import { getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { openForkDatabase, openForkFixture } from '../test-support/fork-receipt-fixture.js';
 import { restoredAcp } from '../test-support/session-history-create-fixture.js';
+import { capToolResultTextForPersist } from '../../../desktop/src/shared/toolResultPersistCap.js';
 
 const testDirectories: string[] = [];
 
@@ -139,12 +140,24 @@ test('original Host admission follows the compact command through the façade to
   assert.equal(fs.readFileSync(fixture.calls, 'utf8'), 'native\n');
   active = undefined;
   fixture.raw.prepare("UPDATE sessions SET agent_kind='acp',sdk_session_id=NULL WHERE id='source'").run();
+  const receipt = capToolResultTextForPersist(JSON.stringify({ content: [
+    { type: 'text', text: 'receipt 42' },
+    { type: 'audio', mimeType: 'audio/wav', transcript: 'spoken receipt', data: 'UklGRgAAAABXQVZF'.repeat(800) },
+  ] }));
+  fixture.raw.prepare("INSERT INTO messages(id,client_id,session_id,role,content,created_at) VALUES (?,?,?,?,?,?)")
+    .run('audio', 'audio', 'source', 'tool_result', JSON.stringify(receipt), Date.now() - 1);
   const rejectCommittedReply = { ...request, assertReply() {
     if (!fixture.raw.inTransaction && fixture.raw.prepare("SELECT 1 FROM messages WHERE role='context_rebuild'").pluck().get()) {
       throw new Error('reply superseded');
     }
   } };
   await assert.rejects(commands.compact('source', undefined, rejectCommittedReply), /reply superseded/);
+  const handoff = fixture.raw.prepare("SELECT json_extract(content,'$.handoff') FROM messages WHERE session_id='source' AND role='context_rebuild'").pluck().get() as string;
+  assert.match(handoff, /receipt 42/);
+  assert.match(handoff, /spoken receipt/);
+  assert.match(handoff, /\[audio omitted\]/);
+  assert.doesNotMatch(handoff, /UklGRgAAAABXQVZF/);
+  assert.equal(fixture.raw.prepare("SELECT content FROM messages WHERE id='audio'").pluck().get(), JSON.stringify(receipt));
   assert.equal(projections, 0);
   assert.equal(handoffs, 1);
   await commands.compact('source', undefined, request);

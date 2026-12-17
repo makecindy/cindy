@@ -1,5 +1,6 @@
 import type { AgentSwitchWriteAdmission } from '../localDb/agentSwitchRows.js';
 import { parseSessionModelChoice, type createSessionModelChoiceStore, type SessionModelChoiceCommit } from '../localDb/sessionModelChoice.js';
+import { clearCodexSourceReselection } from '../subscription-accounts/codexSourceReselection.js';
 import { parseScheduledModelBaseline, type ScheduledBaselinePermissionMode } from '../../shared/scheduledModelBaseline.js';
 import type { AgentInputProjection } from '../../shared/agentInputQueue.js';
 
@@ -53,6 +54,7 @@ import {
   type DbEngineKind,
 } from '../../shared/agentKindConversion.js';
 import {
+  captureSessionRuntimeOverrideCleanup,
   recordSessionRuntimeRouteChange,
   sanitizeRouteChangeReason,
   type SessionRuntimeRouteChangeActor,
@@ -270,7 +272,7 @@ export interface MakerSessionAgentSwitchHandlerDeps {
     beforeMutation?: () => Promise<void>,
     pendingSelectionAccess?: ReturnType<typeof createSharedTaskPendingSelectionGuard>,
     nextInputChars?: number,
-  ): Promise<{ deferred: boolean; superseded?: boolean }>;
+  ): Promise<{ deferred: boolean; superseded?: boolean; commitSubscriptionHandoff?: () => boolean }>;
   withSessionLock?<T>(sessionId: string, task: () => Promise<T>): Promise<T>;
   cancelPendingRemoteStart?(sessionId: string, reason?: Error): void;
   canSwitchCompletedAutomationSession?(sessionId: string, returningToBuiltin: boolean): Promise<boolean>;
@@ -336,6 +338,7 @@ export interface MakerSessionAgentSwitchHandlerDeps {
   listCompanionSessionIds?(sessionId: string): Promise<{ sessionIds: string[]; chatsTruncated: boolean } | undefined>;
   relocateNativeHistory?(input: {
     sessionId: string; kind: 'claude-code' | 'codex' | 'pi'; nativeId: string; workingDir: string;
+    providerId?: string | null;
     fromDevice: string | null; toDevice: string | null; assertCurrent(): void;
     onProgress?: () => void;
   }): Promise<string | null>;
@@ -433,6 +436,7 @@ export interface PendingAgentSwitchIntent {
   rememberLocalSelection?: true;
   blockedLocalInputClientId?: string;
   sameAgentSelection?: boolean;
+  reselectBuiltinCodexSource?: true;
   requiresModelReselection?: true;
   reselectionFailureCode?: 'MODEL_WINDOW_TARGET_CONTEXT_UNKNOWN' | 'MODEL_SELECTION_UNAVAILABLE';
   credentialSelectionAxes?: { effort: boolean; fastMode: boolean };
@@ -566,6 +570,7 @@ export function createPendingAgentSwitchRegistry(
   };
   const forget = (sessionId: string) => {
     const snapshot = state();
+    clearCodexSourceReselection(sessionId);
     snapshot.pending.delete(sessionId);
     snapshot.revisions.set(sessionId, (snapshot.revisions.get(sessionId) ?? 0) + 1);
   };
@@ -600,9 +605,11 @@ export function createPendingAgentSwitchRegistry(
       if (intent) {
         if (isUserPendingAgentSwitchIntent(intent) && !intent.preserveModelGroupBinding && !intent.modelGroupPickedKey) {
           cancelPendingModelGroupAlignment(sessionId);
+          clearCodexSourceReselection(sessionId);
         }
         snapshot.pending.set(sessionId, intent);
       } else {
+        clearCodexSourceReselection(sessionId);
         snapshot.pending.delete(sessionId);
       }
       snapshot.revisions.set(sessionId, revision + 1);
@@ -625,12 +632,21 @@ export function createPendingAgentSwitchRegistry(
           sessionId, { kind: 'manual', intent }, intent.persistedModelChoice ?? previous?.raw ?? null,
         );
       } else if (current?.persistedModelChoice) {
-        const cleared = await persistence.clear(sessionId, current.persistedModelChoice);
+        let cleared = await persistence.clear(sessionId, current.persistedModelChoice);
+        if (!cleared && !intent) {
+          const saved = await persistence.read(sessionId);
+          assertCurrent();
+          if (saved?.choice.kind === 'applied' && saved.choice.codexSourceReselection
+            && saved.revision === parseSessionModelChoice(current.persistedModelChoice)?.revision) {
+            cleared = await persistence.clear(sessionId, saved.raw);
+          }
+        }
         if (!cleared && expectedRevision !== undefined) return null;
       } else if (!intent && expectedRevision === undefined) {
         const saved = await persistence.read(sessionId);
         assertCurrent();
-        if (saved?.choice.kind === 'manual' && !await persistence.clear(sessionId, saved.raw)) {
+        if (saved && (saved.choice.kind === 'manual' || (saved.choice.kind === 'applied' && saved.choice.codexSourceReselection))
+          && !await persistence.clear(sessionId, saved.raw)) {
           throwIpcError('PRECONDITION_FAILED', 'Model selection changed while canceling');
         }
       } else if (intent && !intent.preserveModelGroupBinding && !intent.configStaged &&
@@ -800,7 +816,7 @@ export async function relocateForFreshStart(
   if (dbKind !== 'acp' && !params.sharedRelocation && fromAgentDeviceId !== agentDeviceId && row.sdkSessionId && row.workingDir && deps.relocateNativeHistory) {
     try {
       nativeId = await deps.relocateNativeHistory({ sessionId, kind: dbToMakerAgentKind(dbKind),
-        nativeId: row.sdkSessionId, workingDir: row.workingDir, fromDevice: fromAgentDeviceId, toDevice: agentDeviceId, assertCurrent });
+        nativeId: row.sdkSessionId, workingDir: row.workingDir, providerId, fromDevice: fromAgentDeviceId, toDevice: agentDeviceId, assertCurrent });
     } catch (error) {
       assertCurrent();
       deps.log.warn('agent-switch: native history unavailable on startup relocation', { sessionId, error: String(error) });
@@ -1056,6 +1072,8 @@ export async function performSessionAgentSwitch(
   throwIfAgentSwitchAborted(signal);
   const { sessionId, targetAgentKind, model, providerId, confirmedContextWindow, builtinTarget, agentDeviceId } =
     validateAgentSwitchRequest(params);
+  const clearPreviousOverride = params.modelChoiceCommit?.binding && params.localSubscriptionAccount?.changes
+    ? captureSessionRuntimeOverrideCleanup(sessionId) : undefined;
   if (!params.applyNow || params.supersedePendingSelection) await deps.pendingSwitches?.restore?.(sessionId);
   const supersededSelection = params.supersedePendingSelection ? deps.pendingSwitches?.get(sessionId) : undefined;
   let requestedAgentDeviceId = agentDeviceId;
@@ -1357,6 +1375,9 @@ export async function performSessionAgentSwitch(
         ...((typeof params.fastMode === 'boolean' || params.fastMode === 'ultrafast') ? { fastMode: params.fastMode } : {}),
         ...(typeof thinking === 'boolean' ? { thinking } : {}),
         sameAgentSelection: true,
+        ...(params.localWindowRequest && targetAgentKind === 'codex' && params.providerId === 'openai'
+          && normalizedProviderId === 'openai' && targetAgentDeviceId === null && !row.remoteHostId
+          ? { reselectBuiltinCodexSource: true as const } : {}),
         ...(confirmedContextWindow !== undefined ? { confirmedContextWindow } : {}),
         ...(params.runtimeSource ? { runtimeSource: params.runtimeSource } : {}),
         ...(params.configStaged === true ? { configStaged: true } : {}),
@@ -1750,6 +1771,7 @@ export async function performSessionAgentSwitch(
         try {
           relocatedNativeId = await readBeforeAgentSwitch(deps.relocateNativeHistory({
             sessionId, kind: builtinTarget, nativeId: fresh.sdkSessionId, workingDir: fresh.workingDir,
+            providerId: effectiveProviderId,
             fromDevice: currentAgentDeviceId, toDevice: targetAgentDeviceId, assertCurrent: assertTransferCurrent,
             onProgress: params.onNativeHistoryProgress,
           }), signal);
@@ -1854,6 +1876,7 @@ export async function performSessionAgentSwitch(
       throw error;
     }
     assertSwitchCurrent();
+    if (clearPreviousOverride && deps.readOwnerGeneration?.() === ownerGeneration) clearPreviousOverride();
     if (params.supersedePendingSelection && deps.pendingSwitches) {
       if (deps.pendingSwitches.get(sessionId) === supersededSelection) {
         deps.pendingSwitches.forget?.(sessionId);
@@ -2365,12 +2388,18 @@ export function applyPendingAgentSwitchIfIdle(
           throw new Error('model selection could not be applied before send');
         }
         await noteLandedUserRouteSelection(deps, sessionId, intent);
+        if (result.commitSubscriptionHandoff) assertSelectionCurrent();
         if (deps.pendingSwitches?.get(sessionId) === intent) {
-          await deps.pendingSwitches.clear(sessionId);
+          if (result.commitSubscriptionHandoff && deps.pendingSwitches.forget) deps.pendingSwitches.forget(sessionId);
+          else await deps.pendingSwitches.clear(sessionId);
           deps.onPendingSwitchChanged?.(sessionId, null);
         }
+        if (result.commitSubscriptionHandoff &&
+          (deps.pendingSwitches?.get(sessionId) || !result.commitSubscriptionHandoff())) {
+          throw new Error('The task subscription account changed');
+        }
         throwIfAgentSwitchAborted(opts?.signal);
-        if (opts?.bootstrapAfterSwitch && !deps.getLiveSession(sessionId)) {
+        if (opts?.bootstrapAfterSwitch && !result.commitSubscriptionHandoff && !deps.getLiveSession(sessionId)) {
           await bootstrapSwitchedSessionWithThinking(deps, sessionId, intent.thinking);
         }
         return;

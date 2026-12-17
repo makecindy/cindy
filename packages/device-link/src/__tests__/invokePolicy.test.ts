@@ -356,8 +356,15 @@ describe('remote invoke policy boundaries', () => {
     expect(canCoalesceRemoteListing({ channel: 'maker:list-agent-skills', args: ['claude-code', { workingDir: '/repo', forceReload: true }] })).toBe(false);
     expect(canCoalesceRemoteListing({ channel: 'maker:list-agent-skills', args: ['claude-code', { workingDir: '/repo' }] })).toBe(true);
 
-    expect(normalizeRemoteListingArgsKey('maker:list-agent-commands', ['pi', { sessionId: 's1', allowManagedPiPackagePreview: true }]))
-      .toEqual(normalizeRemoteListingArgsKey('maker:list-agent-commands', ['pi', { allowManagedPiPackagePreview: true, sessionId: 's1' }]));
+    const commandBase = normalizeRemoteListingArgsKey('maker:list-agent-commands', ['pi', { sessionId: 's1', allowManagedPiPackagePreview: true }]);
+    expect(commandBase).toEqual(normalizeRemoteListingArgsKey('maker:list-agent-commands', ['pi', { allowManagedPiPackagePreview: true, sessionId: 's1' }]));
+    expect(normalizeRemoteListingArgsKey('maker:list-agent-commands', ['pi', { forceReload: false }])).toEqual(normalizeRemoteListingArgsKey('maker:list-agent-commands', ['pi', undefined]));
+    expect(normalizeRemoteListingArgsKey('maker:list-agent-commands', ['pi', { forceReload: true }])).toEqual({
+      key: normalizeRemoteListingArgsKey('maker:list-agent-commands', ['pi', undefined])!.key,
+      fresh: true,
+    });
+    expect(canCoalesceRemoteListing({ channel: 'maker:list-agent-commands', args: ['pi', { forceReload: true }] })).toBe(false);
+    expect(canCoalesceRemoteListing({ channel: 'maker:list-agent-commands', args: ['pi', { forceReload: false }] })).toBe(true);
     expect(normalizeRemoteListingArgsKey('maker:list-agent-commands', ['pi', null])).toBeNull();
     expect(normalizeRemoteListingArgsKey('maker:list-agent-commands', ['pi', new Date()])).toBeNull();
     expect(normalizeRemoteListingArgsKey('maker:list-agent-skills', ['claude-code', null])).toBeNull();

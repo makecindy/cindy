@@ -4,7 +4,7 @@ import { listBotDelegationHistory } from '../../../maker-ipc/botDelegationHistor
 import { readBotResponsibilityScope } from '../../../maker-ipc/botTaskCreation';
 import { emitSessionCreated } from '../sessionCreatedBroadcast.js';
 import { createSessionExecutionResolver } from '../../../maker-ipc/sessionExecutionSelection';
-import { setSessionOpeningModelAdmission } from '../../sessionOpening';
+import { setSessionOpeningModelAdmission, type SessionOpenBody } from '../../sessionOpening';
 import { createDrizzleProxy } from '../../client/drizzleProxy';
 import type { DbTransport } from '../../client/DbTransport';
 import { getSelectedNewMakerRoute, setNewMakerDraftCache } from '../../../maker-host/newMakerDefaultsCache';
@@ -383,6 +383,7 @@ function createDb(filename = ':memory:'): void {
       active_turn_started_at INTEGER,
       active_turn_pid INTEGER,
       last_turn_ended_at INTEGER,
+      last_turn_inbox_policy TEXT,
       list_preview TEXT,
       list_preview_role TEXT,
       list_message_count INTEGER
@@ -2836,6 +2837,48 @@ describe('Bot canonical Session lifecycle', () => {
     expect(h.sqlite!.prepare('SELECT model, provider_id, effort FROM sessions WHERE id = ?').get(lane.sessionId))
       .toEqual({ model, provider_id: 'hermes', effort: expected });
     expect(readDefault).not.toHaveBeenCalled();
+  });
+
+  it.each(['profile', 'group'] as const)('rejects unsupported %s effort before creating a topic session and reuses a corrected route', async scope => {
+    const model = 'custom-topic';
+    const providerId = 'topic-source';
+    const botId = 'bot-1';
+    const route = { model, providerId, effort: 'high' as const };
+    const save = (effort: string) => h.sqlite!.prepare('UPDATE bot_profile_versions SET capabilities_json = ? WHERE bot_id = ?')
+      .run(JSON.stringify({ ...route, harness: 'codex', effort }), botId);
+    save(scope === 'profile' ? 'high' : '');
+    h.sqlite!.exec("CREATE TABLE bot_group_members(group_id TEXT, bot_id TEXT); INSERT INTO bot_group_members VALUES ('room','bot-1')");
+    const resolve = createSessionExecutionResolver({
+      captureOwner: () => () => {}, readCaller: vi.fn(), readDefault: vi.fn(),
+      availableAgents: () => ['codex'], availableModels: () => [{ id: model, efforts: ['high'], defaultEffort: 'high' }],
+      readProviderRouting: async () => ({
+        availability: { pi: [], 'claude-code': [], codex: [{ id: providerId, name: 'Custom', models: [model],
+          effortMetaByModel: { [model]: { efforts: [], defaultEffort: null } } }] },
+        resolveDefaultProviderIdForModel: () => null,
+      }),
+      hasCindyAiApiKey: () => false,
+    });
+    const admit = vi.fn(async (body: SessionOpenBody, source?: string | null) => {
+      const selected = await resolve(body, source);
+      return { ...body, agentKind: 'codex' as const, providerId: selected.providerId, effort: selected.effort ?? '' };
+    });
+    setSessionOpeningModelAdmission(admit);
+    const lane = { botId, groupId: 'room', threadRootId: 'root', title: 'Topic', chatAccess: { mode: 'owner' as const, revision: 1 } };
+    const modelRoute = scope === 'group' ? { ...route, agentKind: 'codex' as const } : undefined;
+    const rows = () => h.sqlite!.prepare('SELECT id, model, provider_id, effort FROM sessions WHERE model = ?').all(model);
+    await expect(ensureBotGroupLaneSession({ ...lane, modelRoute })).resolves.toEqual({
+      ok: false, errorCode: 'EFFORT_UNSUPPORTED', message: 'RUNTIME_ERROR',
+    });
+    expect(admit).toHaveBeenCalledExactlyOnceWith(expect.objectContaining(route), null);
+    expect(rows()).toEqual([]);
+    if (scope === 'profile') save('');
+    const corrected = { ...lane, modelRoute: modelRoute && { ...modelRoute, effort: undefined } };
+    const retry = await ensureBotGroupLaneSession(corrected);
+    if (!retry.ok) throw new Error(retry.message);
+    expect(retry.created).toBe(true);
+    await expect(ensureBotGroupLaneSession(corrected)).resolves.toMatchObject({ created: false, sessionId: retry.sessionId });
+    expect(admit).toHaveBeenCalledTimes(2);
+    expect(rows()).toEqual([{ id: retry.sessionId, model, provider_id: providerId, effort: '' }]);
   });
 
   it('continues a group task in its project, rebinds a missing project and isolates a chat grant', async () => {

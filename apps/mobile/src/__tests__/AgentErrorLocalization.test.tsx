@@ -25,7 +25,7 @@ vi.mock('react-native', async () => {
     StyleSheet: { create: (s: unknown) => s, hairlineWidth: 1 } };
 });
 vi.mock('@/components/AppText', async () => ({ Text: (await import('react-native')).Text }));
-vi.mock('lucide-react-native', () => ({ Pause: () => null, Play: () => null, CircleAlert: () => null, Split: () => null, X: () => null, ChevronRight: () => null, ChevronDown: () => null, Stethoscope: () => null, Info: () => null }));
+vi.mock('lucide-react-native', () => ({ Clock3: () => null, Pause: () => null, Play: () => null, CircleAlert: () => null, Split: () => null, X: () => null, ChevronRight: () => null, ChevronDown: () => null, Stethoscope: () => null, Info: () => null }));
 vi.mock('@/session/NoticeExplainSheet', async () => {
   const { createElement, useState } = await import('react');
   const { i18n: mobileI18n } = await import('@/i18n');
@@ -61,6 +61,50 @@ const clickText = (text: string) => {
   const button = [...host.querySelectorAll('button')].find(b => b.textContent === text);
   expect(button).toBeTruthy(); button!.click();
 };
+
+it('keeps the scheduled retry visible, opens the picker without resending and discloses only redacted details', async () => {
+  await i18n.changeLanguage('en');
+  const error = 'Third-party quota reached. Please switch to Gemini models or upgrade. api_key=private-test-value';
+  const wait = { resumeAt: Date.now() + 36 * 3600_000 };
+  const change = vi.fn(), cancel = vi.fn(), retry = vi.fn(), clear = vi.fn(), diagnose = vi.fn();
+  const render = (usageLimitWait: typeof wait | null, readOnlyReason?: string) => act(async () => {
+    root.render(<InlineQueueSection
+      projection={{ error, errorReason: 'acp-usage-limit', errorRetryText: 'original', usageLimitWait } as InputProjection}
+      readOnlyReason={readOnlyReason} onResume={vi.fn()} onChangeModel={change} onCancelUsageLimitWait={cancel}
+      onRetryError={retry} onClearError={clear} onDiagnose={diagnose} />);
+  });
+  const button = (id: string) => host.querySelector<HTMLButtonElement>(`[data-testid="queue.inline.${id}"]`);
+  await render(wait);
+  expect(host.textContent).toContain('Third-party model limit reached');
+  expect(host.textContent).toContain('Auto-retry');
+  expect(host.textContent).not.toContain('Gemini');
+  expect(button('clearErrorButton')).toBeNull();
+  expect(button('retryButton')).toBeNull();
+  await act(async () => button('changeModelButton')!.click());
+  expect(change).toHaveBeenCalledOnce();
+  expect(retry).not.toHaveBeenCalled();
+  expect(cancel).not.toHaveBeenCalled();
+  await act(async () => button('waitDetails')!.click());
+  expect(button('waitDetails')!.getAttribute('aria-expanded')).toBe('true');
+  expect(host.textContent).toContain(i18n.t('session.tail.geminiSwitchSuggestion'));
+  expect(host.textContent).toContain('[REDACTED]');
+  expect(host.textContent).not.toContain('private-test-value');
+  await act(async () => host.querySelector<HTMLButtonElement>('[data-testid="agentError.diagnose"]')!.click());
+  expect(diagnose).toHaveBeenCalledWith(expect.objectContaining({ reason: 'acp-usage-limit' }));
+  await render(wait, 'Syncing');
+  for (const id of ['retryButton', 'changeModelButton', 'cancelUsageLimitWaitButton']) {
+    expect(button(id)!.disabled).toBe(true);
+  }
+  await render(wait);
+  await act(async () => button('cancelUsageLimitWaitButton')!.click());
+  expect(cancel).toHaveBeenCalledOnce();
+  expect(clear).not.toHaveBeenCalled();
+  await render(null);
+  expect(button('waitDetails')).toBeNull();
+  expect(button('cancelUsageLimitWaitButton')).toBeNull();
+  await act(async () => button('retryButton')!.click());
+  expect(retry).toHaveBeenCalledOnce();
+});
 
 it('keeps a legacy snapshot deadline in cold history generic', async () => {
   await i18n.changeLanguage('zh-CN');
@@ -100,6 +144,8 @@ it.each(['openai', 'xd'])('shows confirmed request budget guidance in history an
     projection={{ error: message, errorReason: reason } as InputProjection}
     onRetryError={vi.fn()} onClearError={vi.fn()} onResume={vi.fn()} />));
   expect(host.textContent).toContain(summary);
+  expect(host.querySelector('[data-testid="agentError.explain"]')).toBeNull();
+  await act(async () => clickText(i18n.t('session.tail.showErrorDetails')));
   const explain = host.querySelector<HTMLButtonElement>('[data-testid="agentError.explain"]');
   if (providerId === 'openai') {
     expect(explain).toBeTruthy();
@@ -399,6 +445,16 @@ describe.each(SUPPORTED_LOCALES)('known mobile remote errors in %s', locale => {
     expect(normalized.body).toBe(i18n.t(key));
     expect(normalized.body).not.toContain('technical fallback');
   });
+  it('keeps a wrapped member 30d token limit pause understandable in history and action errors', async () => {
+    await i18n.changeLanguage(locale);
+    const message = '403 proxy: [REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED] technical fallback';
+    const key = 'session.remoteError.REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED';
+    expect(requiresAgentErrorConfigurationChange(message)).toBe(true);
+    expect(remoteActionErrorI18nKey(message)).toBe(key);
+    const [normalized] = normalizeRemoteMessages([row(message)]);
+    expect(normalized.body).toBe(i18n.t(key));
+    expect(normalized.body).not.toContain('technical fallback');
+  });
   it.each(['DEVICE_LIMIT', 'TOTAL_LIMIT'])('recognizes wrapped %s errors from the remote computer', async reason => {
     await i18n.changeLanguage(locale);
     const message = `LAZY_CREATE_FAILED: [REMOTE_AGENT_BUSY] [${reason}] upstream diagnostic`;
@@ -691,6 +747,7 @@ it.each([
   } else {
     expect(host.textContent).not.toContain(i18n.t('session.tail.readableHistoryRecoveryDescription'));
   }
+  await act(async () => clickText(i18n.t('session.tail.showErrorDetails')));
   expect(host.querySelector('[data-testid="agentError.explain"]')).not.toBeNull();
   expect(normalizeRemoteMessages([row(error)])[0].body).toBe(i18n.t('session.tail.streamInterrupted'));
 });

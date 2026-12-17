@@ -173,6 +173,9 @@ func key(_ code: CGKeyCode, _ down: Bool) {
   deliver(makeKeyEvent(code, down))
   usleep(8000)
 }
+func prewarmMouseEventCreation() {
+  _ = CGEvent(mouseEventSource: source, mouseType: .leftMouseDown, mouseCursorPosition: .zero, mouseButton: .left)
+}
 func mouse(_ button: Int, _ down: Bool) {
   let b: CGMouseButton = button == 2 ? .right : button == 1 ? .center : .left
   let type: CGEventType = button == 2 ? (down ? .rightMouseDown : .rightMouseUp) : button == 1 ? (down ? .otherMouseDown : .otherMouseUp) : (down ? .leftMouseDown : .leftMouseUp)
@@ -1907,6 +1910,9 @@ signal(SIGTERM, SIG_IGN)
 let termination = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global())
 termination.setEventHandler { lock.lock(); releaseAll(); lock.unlock(); exit(0) }
 termination.resume()
+if confine == nil && CommandLine.arguments.count == 1 {
+  prewarmMouseEventCreation()
+}
 while let line = readLine() {
   guard inputCaller.code() != nil else { lock.lock(); releaseAll(); lock.unlock(); exit(77) }
   guard line.utf8.count <= 65536, let data = line.data(using: .utf8), let events = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { continue }

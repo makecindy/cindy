@@ -87,6 +87,7 @@ describe('model list pagination', () => {
     ['a missing model', { id: 'other' }, 4, false, ['fast', 'other']],
     ['a repeated batch ID', batch, 3, false, ['fast']],
     ['an ID also listed for chat', { id: batch.id }, 3, false, ['fast', batch.id]],
+    ['a whitespace-only batch ID', { ...batch, id: ' ' }, 3, false, ['fast']],
     ['an invalid record', { endpoints: batch.endpoints }, 3, false, ['fast']],
   ] as const)('checks the OpenRouter total against unique catalog IDs: %s', async (_name, entry, total, complete, ids) => {
     const first = { data: [{ id: 'fast' }, batch], next_cursor: 'page-two' };
@@ -94,6 +95,15 @@ describe('model list pagination', () => {
       new URL(url).searchParams.has('cursor') ? { data: [entry], total_count: total } : { data: [] });
     expect(result.complete).toBe(complete);
     expect(result.models?.map(model => model.id)).toEqual(ids);
+  });
+
+  it('counts a batch-only first page without making its models available', async () => {
+    const mixed = { id: 'chat', endpoints: ['/api/v1/batches', '/api/v1/chat/completions'] };
+    const result = await collectModelDiscoveryPagesWithStatus({ data: [batch], next: '?page=2' },
+      openRouter, async url => url.endsWith('?page=2')
+        ? { data: [mixed, { slug: 'other', endpoints: batch.endpoints }], total_count: 3 }
+        : { data: [] });
+    expect(result).toMatchObject({ complete: true, models: [{ id: 'chat' }] });
   });
 
   it('treats a failed OpenRouter speech catalog as incomplete', async () => {
