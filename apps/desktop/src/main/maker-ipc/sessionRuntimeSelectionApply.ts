@@ -54,6 +54,7 @@ import type { createColdPiRehydrationForWindowVerification } from './coldPiRehyd
 import type { createBotModelRouteReconciler } from './botModelRouteReconciler.js';
 import { markModelGroupSessionTaskEffort, unbindModelGroupSession } from '../model-groups/sessionBindings.js';
 import { applyScheduledBaselineSelection } from './scheduledBaselineSelection.js';
+import { captureCodexSubscriptionSwitch } from '../subscription-accounts/codexSubscriptionSwitchCore.js';
 import { captureCodexSourceReselection, clearCodexSourceReselection, codexSourceReselectionReceipt, readCodexSourceReselection, recordCodexSourceReselection } from '../subscription-accounts/codexSourceReselection.js';
 import type { ReadUsableAgentDeviceProviders } from './sessionRuntimeAxisSettings.js';
 import type { ScheduledModelPreferencePatch } from './scheduledModelSelection.js';
@@ -71,6 +72,7 @@ export type InternalRuntimeSelectionOptions = {
   useStoredRoute?: boolean;
   applyingUserSelectionOnSend?: boolean;
   reselectBuiltinCodexSource?: true;
+  pendingCodexSource?: 'config-sync' | 'user';
   modelChoiceCommit?: SessionModelChoiceCommit;
   requireStoredLocalModel?: true;
   deviceLinkModelSelectionOrigin?: 'owner' | 'scoped';
@@ -115,6 +117,7 @@ export type ApplySessionRuntimeSelection = (
   contextWindowConfirmationRequired?: number;
   contextTokensForConfirmation?: number;
   commitSubscriptionHandoff?: () => boolean;
+  needsSubscriptionHandoff?: true;
 }>;
 
 export interface SessionRuntimeSelectionPorts {
@@ -139,6 +142,7 @@ export interface SessionRuntimeSelectionPorts {
   clearPendingCredentialSwitchForSession: (sessionId: string, opts?: { wake?: boolean }) => void;
   isSessionInTurn: (sessionId: string) => boolean;
   contextOverflowRolloverHolder: ReturnType<typeof createContextOverflowRollover> | null;
+  probeSubscriptionHandoff: typeof import('../subscription-accounts/runtime.js').needsSubscriptionAccountHandoff | null;
   getPendingCredentialSwitchTarget: (sessionId: string) => PendingCredentialSwitchTarget | undefined;
   captureSharedTaskSettingGuard: (sessionId: string) => ReturnType<typeof createSharedTaskSettingGuard>;
   registerPendingCredentialSwitchForSession: (sessionId: string, target: PendingCredentialSwitchTarget) => Promise<void>;
@@ -216,6 +220,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
       clearPendingCredentialSwitchForSession,
       isSessionInTurn,
       contextOverflowRolloverHolder,
+      probeSubscriptionHandoff,
       getPendingCredentialSwitchTarget,
       captureSharedTaskSettingGuard,
       registerPendingCredentialSwitchForSession,
@@ -325,9 +330,11 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
     };
     const runtimeOwnerEpoch = captureSessionRuntimeControlOwnerEpoch();
     const assertSharedTaskCurrent = internalOptions.pendingSelectionAccess ?? captureSharedTaskSettingGuard(sessionId);
+    let assertSubscriptionCurrent: (() => void) | undefined;
     const assertRuntimeOwnerCurrent = (): void => {
       assertSharedTaskCurrent();
       internalOptions.assertSelectionCurrent?.();
+      assertSubscriptionCurrent?.();
       if (!sessionRuntimeControlOwnerEpochMatches(runtimeOwnerEpoch)) {
         throwIpcError(
           'PRECONDITION_FAILED',
@@ -1036,6 +1043,24 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         internalOptions.configStaged === true &&
         (runtimeAgentKind === 'claude-code' || runtimeAgentKind === 'codex');
       const targetRouteProviderId = targetProviderId;
+      const subscription = internalOptions.pendingCodexSource && routeExplicit && runtimeAgentKind === 'codex'
+        && !runtimeStatus.remoteHostId && !runtimeStatus.agentDeviceId && runtimeStatus.sdkSessionId
+        && targetRouteProviderId && !(targetRouteProviderId === 'openai' && currentProviderId === 'openai')
+        ? captureCodexSubscriptionSwitch(sessionId, runtimeStatus.sdkSessionId, targetRouteProviderId) : undefined;
+      if (subscription?.inconsistent || (subscription?.handoff && internalOptions.pendingCodexSource === 'config-sync')) {
+        throwIpcError('MODEL_SELECTION_UNAVAILABLE', 'The Codex thread belongs to another subscription. Select the original source and retry.');
+      }
+      assertSubscriptionCurrent = subscription?.assertCurrent;
+      if (subscription?.handoff) {
+        if (!probeSubscriptionHandoff || !contextOverflowRolloverHolder) {
+          throwIpcError('MODEL_SELECTION_UNAVAILABLE', 'Subscription handoff is unavailable. Select the original source and retry.');
+        }
+        const ready = await probeSubscriptionHandoff(sessionId, {
+          agentKind: 'codex', sdkSessionId: runtimeStatus.sdkSessionId, providerId: targetRouteProviderId, model,
+        });
+        assertRuntimeOwnerCurrent();
+        if (!ready) throw new Error('The task subscription account changed');
+      }
       let currentRuntimeModel = liveSessionBeforeRouteChange?.model ??
         internalOptions.previousPiRoute?.model ?? persistedSessionMeta?.model;
       let runtimeRouteChanged =
@@ -1526,7 +1551,8 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
           ? codexSourceReselectionReceipt(codexReselection) : undefined;
         const modelChoiceCommit = pendingCommit && reselectionReceipt
           ? { ...pendingCommit, codexSourceReselection: reselectionReceipt } : pendingCommit;
-        const canTransferThread = !codexReselection && routeExplicit && runtimeAgentKind === 'codex' &&
+        const needsSubscriptionHandoff = subscription?.handoff === true && !modelWindowRebuilt;
+        const canTransferThread = !needsSubscriptionHandoff && !codexReselection && routeExplicit && runtimeAgentKind === 'codex' &&
           !transferStatus.remoteHostId && !!transferStatus.sdkSessionId;
         const assertTransferOwner = () => {
           assertRuntimeOwnerCurrent();
@@ -1626,6 +1652,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
               model,
               providerId: effectiveProviderId,
               ...(piConfigurationRefresh ? { refreshPiConfiguration: true } : {}),
+              ...(needsSubscriptionHandoff ? { assertAfterClose: assertRuntimeOwnerCurrent } : {}),
               ...(canTransferThread ? {
                 requiresCodexThreadRelink: () => maker.requiresCodexThreadHostTransfer({
                   ...transferTarget, threadId: transferStatus.sdkSessionId!,
@@ -1642,7 +1669,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
                 ? { thinkingEnabled: atomicSelection.thinking }
                 : {}),
               forceSessionRebuild:
-                !!codexReselection || rebuildLiveOrcaWorker ||
+                !!codexReselection || needsSubscriptionHandoff || rebuildLiveOrcaWorker ||
                 (atomicSelection?.effort === null && runtimeAgentKind !== 'pi') ||
                 (runtimeAgentKind !== 'pi' &&
                   sessionContextWindowBudget !== null &&
@@ -1653,7 +1680,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
                 : {}),
               isSessionInTurn,
               registerPendingCredentialSwitch: registerPendingCredentialSwitchForSession,
-              ...(codexReselection || configuredCredentialSelection ? { deferBusyCredentialSwitch: false } : {}),
+              ...(codexReselection || needsSubscriptionHandoff || configuredCredentialSelection ? { deferBusyCredentialSwitch: false } : {}),
               deferredSelection,
               clearPendingCredentialSwitch: internalOptions.applyingPiCredentialPending
                 ? () => {}
@@ -1862,6 +1889,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
             assertRuntimeOwnerCurrent();
             assertSharedTaskCurrent.admit();
             await applyModelChoicePermission();
+            assertSubscriptionCurrent?.();
             await persistSessionFields(sessionId, patch, modelChoiceCommit ? { modelChoiceCommit } : undefined);
             persistedRoute = true;
           } catch (persistenceError) {
@@ -2116,6 +2144,7 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         return Object.assign(response, {
           generation,
           ...(commitSubscriptionHandoff ? { commitSubscriptionHandoff } : {}),
+          ...(needsSubscriptionHandoff ? { needsSubscriptionHandoff: true as const } : {}),
           ...(internalOptions.source === 'fallback' && persistedRoute ? { persistedRoute: true as const } : {}),
           effectiveModelId: model,
           effectiveProviderId: effectiveProviderId === undefined

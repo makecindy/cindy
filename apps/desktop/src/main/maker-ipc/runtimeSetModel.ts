@@ -77,6 +77,7 @@ export interface ApplyRuntimeSetModelChangeInput {
   contextWindowBudget?: number | null;
   refreshPiConfiguration?: boolean;
   assertSessionCloseSupported?: () => void;
+  assertAfterClose?: () => void;
   admit?: () => void;
   beforeMutation?: () => Promise<void>;
   isSessionInTurn?: (sessionId: string) => boolean;
@@ -338,6 +339,7 @@ export async function applyRuntimeSetModelChange(
     }
     let relinkAfterClose = false;
     try {
+      input.assertAfterClose?.();
       relinkAfterClose = requiresCodexThreadRelink ||
         (typeof input.requiresCodexThreadRelink === 'function' && await input.requiresCodexThreadRelink());
       if (relinkAfterClose) {

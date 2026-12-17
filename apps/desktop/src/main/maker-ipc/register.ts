@@ -28239,6 +28239,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     readStoredSessionContextWindowBudget,
     listSshCodexProviders,
     getCodexProxyAuthInjectionState,
+    probeSubscriptionHandoff: needsSubscriptionAccountHandoff,
     recordSessionContextSnapshot,
   }));
   recoverRenamedSessionModelOnSend = createRecoverRenamedSessionModelOnSend({

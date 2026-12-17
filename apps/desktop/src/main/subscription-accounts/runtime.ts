@@ -88,6 +88,7 @@ import {
 } from './store.js';
 import { legacyCodexAccountCanRun, subscriptionRouteAllowsModel } from './legacyAccountAccess.js';
 import { apiKeyEngineModel } from './apiKeyModel.js';
+import { bindingNeedsHandoff } from './codexSubscriptionSwitchCore.js';
 import {
   accountOwnProvider,
   accountProviderId,
@@ -3440,8 +3441,7 @@ export async function needsSubscriptionAccountHandoff(
   const binding = readAccountBinding(`task:${sessionId}`, provider)
     ?? readAccountBinding(`native:${row.sdkSessionId}`, provider);
   if (!binding && provider === 'openai' && !legacyCodexDefault(provider)) return false;
-  if (binding && local && local.providerId !== (binding.via ?? provider)
-    && accountProviderId(provider, binding.accountId) !== local.providerId) {
+  if (binding && local && bindingNeedsHandoff(local, binding, row.agentKind === 'codex')) {
     const candidate = await acquireSubscriptionAccount(local.providerId, row.model ?? undefined, [], false, { resuming: false });
     candidate?.release();
     return true;

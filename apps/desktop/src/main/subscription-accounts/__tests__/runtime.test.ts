@@ -186,6 +186,9 @@ vi.mock('../../maker-host/override-settings-file.js', async importOriginal => {
   return {
     ...actual,
     createOverrideSettingsFile: <T>(options: Parameters<typeof actual.createOverrideSettingsFile<T>>[0]) => {
+      if (options.label === 'channel-shared-sessions') return {
+        read: () => options.normalize({ sessions: [] }), invalidateIfChanged() {}, isUnreadable: () => false,
+      };
       if (options.label !== 'openai-account-health') return actual.createOverrideSettingsFile(options);
       const read = () => options.normalize(h.apiHealth);
       return {
@@ -491,6 +494,9 @@ import {
 } from '../../maker-ipc/sessionAgentSwitchHandler.js';
 import { composeForkOriginHandoff, createAgentHandoffPendingRegistry, extractPlainText, prependHandoffToUserMessage, type HandoffSourceMessage } from '../../maker-ipc/agentHandoff.js';
 import { hostSessionIdFor } from '../../remote-agent/host/sessionIdentity.js';
+import { createHandleSetModel, type SessionRuntimeSelectionPorts } from '../../maker-ipc/sessionRuntimeSelectionApply.js';
+import { createSelectSameAgentModel } from '../../maker-ipc/sessionRuntimeSelectionLanding.js';
+import { createSharedTaskSettingGuard } from '../../maker-ipc/sharedTaskSetting.js';
 import { readAccountBinding } from '../store.js';
 import { legacyApiKeyPoolBinding } from '../apiKeyMembers.js';
 import { BUNDLED_CATALOG, buildUserProvider, type ProviderView } from '@cindy/model-providers';
@@ -1644,6 +1650,161 @@ it.each(['guest-auth', 'guest-credit', 'paired-credit'] as const)(
   },
 );
 describe('accepted subscription route handoff before queued dispatch', () => {
+  it.each([
+    ['sync', true], ['sync', false], ['user', true], ['user', false], ['landed', false], ['alias', false],
+    ['unavailable', true], ['inconsistent', false], ['owner-moved', true], ['no-handoff', false], ['changed-on-close', true],
+  ] as const)('applies a local Codex source before dispatch (%s, live=%s)', async (mode, started) => {
+    const id = 'codex-queued-source';
+    const switching = mode === 'user' || mode === 'landed';
+    const model = 'gpt-6-astra';
+    const target = mode === 'alias' ? 'openai-alias' : 'openai-sub-12345678';
+    h.pools.openai = { strategy: 'order', accounts: [account('default'), account('second')],
+      legacyCodexAccounts: { 'openai-alias': 'default' } };
+    h.created['openai-sub-12345678'] = { kind: 'openai', name: 'Second', account: 'second' };
+    h.placement['openai:second'] = 'openai-sub-12345678';
+    if (mode === 'unavailable') h.pools.openai.accounts[1]!.paused = true;
+    h.bindings.set(`task:${id}`, { providerId: 'openai', accountId: 'default', via: 'openai' });
+    h.bindings.set('native:original', { providerId: 'openai', accountId: mode === 'inconsistent' ? 'second' : 'default', via: 'openai' });
+    const row = { id, status: 'active', source: 'desktop', agentKind: 'codex', providerId: mode === 'landed' ? target : 'openai', model,
+      sdkSessionId: 'original' as string | null, remoteHostId: null, agentDeviceId: null, clearedAt: null,
+      contextWindow: 200_000, contextTokens: 10, effort: 'medium', fastMode: false, workingDir: '/synthetic/work' };
+    const logger: Logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child() { return logger; } };
+    const sent = vi.fn(async () => {});
+    const nativeStart = vi.fn<BaseAgent['startSession']>(async opts => {
+      const events = Promise.withResolvers<void>();
+      return { id: opts.resumeSessionId ?? 'fresh', send: sent, close: async () => events.resolve(), abort: async () => {},
+        events: async function* () { await events.promise; }, setInteractionResolver() {},
+        getUsageSnapshot: () => ({ contextWindow: 200_000, contextTokens: 10 }),
+        setModel: async () => {}, setEffort: async () => {}, setFastMode: async () => {},
+      } as unknown as AgentSessionHandle;
+    });
+    const agent = withSubscriptionAccounts({ kind: 'codex', startSession: nativeStart } as unknown as BaseAgent);
+    const start = async (opts: StartSessionOptions) => new Session({ id, agentKind: 'codex', permissionMode: 'bypassPermissions',
+      workDir: row.workingDir, handle: await agent.startSession({ ...opts, sessionId: id }),
+      capabilities: { switchModel: { supported: true }, effort: { supported: true } } as never, logger });
+    let live = started ? await start({ model, providerId: 'openai', workingDir: row.workingDir, resumeSessionId: 'original' }) : undefined;
+    nativeStart.mockClear();
+    const closeSession = vi.fn(async () => {
+      await live?.close();
+      live = undefined;
+      if (mode === 'changed-on-close') h.bindings.set('native:original', { providerId: 'openai', accountId: 'second' });
+    });
+    const writer = vi.fn(async (options: { providerId: string }) => options.providerId === 'openai-sub-12345678');
+    const pending = createPendingAgentSwitchRegistry();
+    const providers = ['openai', target].map(providerId => ({ id: providerId, connected: true, models: { codex: [
+      { id: model, contextWindow: 200_000, contextWindowVerified: true, efforts: ['medium'], defaultEffort: 'medium' },
+    ] } }));
+    const select = createHandleSetModel(() => ({
+      maker: { getSession: () => live, getSessionMeta: async () => row, closeSession,
+        listActiveSessions: () => live ? [live] : [], requiresCodexThreadHostTransfer: writer,
+        forkSdkSession: (_kind: string, options: Parameters<BaseAgent['forkSdkSession']>[0]) => agent.forkSdkSession(options) },
+      agentSwitchPending: pending, agentSwitchDeps: {}, log: logger, contextOverflowRolloverHolder: rollover,
+      probeSubscriptionHandoff: mode === 'no-handoff' ? null : async (sid: string, state: Parameters<typeof probeSubscriptionAccountHandoff>[1]) => {
+        const needed = await probeSubscriptionAccountHandoff(sid, state);
+        if (mode === 'owner-moved') h.placement['openai:default'] = target;
+        return needed;
+      },
+      captureSharedTaskSettingGuard: () => createSharedTaskSettingGuard(undefined, id, { admitted: false }),
+      assertReviewSettingsUnlocked: vi.fn(), assertModelRouteUsable: vi.fn(), getSessionDbAgentKind: () => 'codex',
+      isSessionInTurn: () => false, getCodexProxyAuthInjectionState: () => null,
+      readStoredSessionContextWindowBudget: async () => null, resolveConfiguredContextWindow: () => 200_000,
+      getDesktopProviderService: () => ({ listProviders: async () => providers }),
+      localModelWindowSwitchErrorCode: (code: string) => code, getPendingCredentialSwitchTarget: vi.fn(),
+      clearPendingCredentialSwitchForSession: vi.fn(), wakeSessionInputAfterCredentialSwitch: vi.fn(),
+      persistSessionFields: async (_id: string, patch: object) => { Object.assign(row, patch); },
+      updateScheduledPreference: vi.fn(), recordSessionContextSnapshot: vi.fn(), broadcastSessionPatched: vi.fn(),
+      broadcastSessionRuntimeProjection: vi.fn(async () => {}), reconcileBotModelRoute: { acceptTaskChoice: vi.fn(async () => {}) },
+    } as unknown as SessionRuntimeSelectionPorts));
+    const bootstrap = vi.fn(async () => { throw new Error('Premature resume'); });
+    const switchDeps = { pendingSwitches: pending, getLiveSession: () => live, log: logger,
+      bootstrapSwitchedSession: bootstrap, selectSameAgentModel: createSelectSameAgentModel({
+        applySessionRuntimeSelection: (sid, name, provider, axes, options) => select(sid, name, provider, undefined, axes, options),
+      }) } as unknown as MakerSessionAgentSwitchHandlerDeps;
+    let handoff: string | null = null;
+    const rollover = createContextOverflowRollover({
+      getSessionRow: async () => ({ ...row }), getLiveSession: () => live, closeSession,
+      needsNativeSessionHandoff: (sid, state) => probeSubscriptionAccountHandoff(sid, state),
+      listMessages: async () => [{ role: 'user', clientId: 'before', content: 'Previous context', createdAt: 1 },
+        { role: 'assistant', content: 'Finished step one', clientId: 'reply', createdAt: 2 }],
+      findLatestRebuildMeta: async () => null, drainPersistQueue: async () => {},
+      commitRebuild: async () => { row.sdkSessionId = null; }, setPendingHandoff: (_id, text) => { handoff = text; },
+      replayUserMessage: async () => { throw new Error('Unexpected replay'); }, withCloseSuppressed: (_id, run) => run(), log: logger,
+    });
+    const persisted = vi.fn(async () => {});
+    const transaction = sharedAccountSendTransaction({
+      ...sharedAccountRegisterWiring({ getSessionRowSnapshotStrict: async () => row,
+        setSdkSessionId: nativeId => { row.sdkSessionId = nativeId; }, applySessionRuntimeOverrideForStart,
+        admitLocalSessionRoute: async () => {}, createSessionWithRuntimePlugins: async (opts: StartSessionOptions) => live = await start(opts) }),
+      getSession: () => live, createDbMessage: persisted,
+      applyPendingAgentSwitch: sid => applyPendingAgentSwitchIfIdle(switchDeps, sid, { bootstrapAfterSwitch: switching }),
+      prepareUnhealthySession: sid => rollover.prepareUnhealthySession(sid),
+      peekPendingHandoff: async () => handoff, consumePendingHandoff: () => { handoff = null; },
+      readScheduledPermissions: async () => ({ permissionMode: 'bypassPermissions', planModeEnabled: false }),
+      reconcileCreateOptsWithDb: async (_id, opts) => { opts.providerId = row.providerId; opts.resumeSessionId = row.sdkSessionId ?? undefined; },
+    });
+    const send = vi.fn<AgentInputCoordinatorDeps['sendToAgent']>(async (...args) => (await transaction.sendToAgentAccepted(...args)).outcome);
+    const coordinator = new AgentInputCoordinator({ sendToAgent: send, steerToAgent: async () => {}, closeSessionForRebuild: closeSession,
+      abortSession: async () => {}, touchUserSend: async () => {}, createUserMessage: async () => { throw new Error('Duplicate persistence'); },
+      isTurnRunning: () => false, hasPendingInteraction: () => false, getAgentKind: () => 'codex',
+      getSdkSessionId: async () => row.sdkSessionId ?? undefined, emitProjection() {},
+    });
+    setCurrentDbClient({ drizzle: { select: () => ({ from: () => ({ where: () => ({ limit: async () => [{ ...row }] }) }) }) } } as never, h.owner);
+    setSessionProvider(id, row.providerId);
+    try {
+      const choice = { sameAgentSelection: true, targetAgentKind: 'codex' as const, model, effort: 'medium', providerId: target };
+      await pending.set(id, { ...choice, configStaged: mode === 'sync' || mode === 'alias',
+        ...(mode === 'sync' && !started ? { routeChangeAttribution: { by: 'config-sync' as const, reason: 'config-sync' } } : {}) });
+      coordinator.enqueue(id, { clientId: 'head', text: 'Continue', persistedContent: 'Continue', model, effort: 'medium',
+        workingDir: row.workingDir, permissionMode: 'bypassPermissions',
+        createOpts: { agentKind: 'codex', model, providerId: 'openai', workingDir: row.workingDir, permissionMode: 'bypassPermissions' },
+        chatMessage: { clientId: 'head', role: 'user', content: 'Continue', isStreaming: false, createdAt: new Date().toISOString() },
+      }, { manualUiSend: true });
+      await vi.waitFor(() => expect(send).toHaveBeenCalledOnce());
+      let result = await send.mock.results[0]!.value.catch((error: Error) => error);
+      if (!switching && mode !== 'alias') {
+        if (mode === 'unavailable') expect(result).toMatchObject({ message: expect.stringContaining('No subscription account') });
+        else if (mode === 'owner-moved' || mode === 'changed-on-close') expect(result).toMatchObject({ message: 'The task subscription account changed' });
+        else expect(result).toMatchObject({ code: 'MODEL_SELECTION_UNAVAILABLE' });
+        expect(coordinator.getProjection(id).pendingQueue.map(item => item.clientId)).toEqual(['head']);
+        expect(row).toMatchObject({ sdkSessionId: 'original', providerId: 'openai' });
+        expect(getSessionProvider(id)).toBe('openai');
+        expect(closeSession).toHaveBeenCalledTimes(mode === 'changed-on-close' ? 1 : 0);
+        expect(h.bindings.get(`task:${id}`)?.accountId).toBe('default');
+        expect(h.bindings.get('native:original')?.accountId).toBe(mode === 'inconsistent' || mode === 'changed-on-close' ? 'second' : 'default');
+        expect(writer).not.toHaveBeenCalled();
+        expect(nativeStart).not.toHaveBeenCalled();
+        expect(persisted).not.toHaveBeenCalled();
+        if (mode !== 'sync') return;
+        expect(pending.get(id)).toBeFalsy();
+        expect(coordinator.getQueueBlock(id)).toMatchObject({ code: 'STARTUP_FAILED', queuedMessageId: 'head' });
+        await pending.set(id, { ...choice, providerId: 'openai' });
+        await coordinator.retryLastError(id);
+        await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(2));
+        result = await send.mock.results[1]!.value;
+      } else if (result instanceof Error) throw result;
+      if (!started || switching) expect(nativeStart, JSON.stringify(result)).toHaveBeenCalledOnce();
+      expect(bootstrap).not.toHaveBeenCalled();
+      if (switching) expect(writer).not.toHaveBeenCalled();
+      else expect(writer).toHaveBeenCalledWith(expect.objectContaining({ providerId: mode === 'sync' ? 'openai' : target }));
+      expect(h.bindings.get('native:original')?.accountId).toBe('default');
+      expect(h.bindings.get(`task:${id}`)?.accountId).toBe(switching ? 'second' : 'default');
+      if (switching) {
+        expect(row.providerId).toBe(target);
+        expect(nativeStart.mock.calls[0]![0].resumeSessionId).toBeUndefined();
+        expect(h.bindings.get('native:fresh')?.accountId).toBe('second');
+        expect(JSON.stringify(sent.mock.calls)).toContain('Previous context');
+      } else if (!started) expect(nativeStart.mock.calls[0]![0].resumeSessionId).toBe('original');
+      expect(sent).toHaveBeenCalledOnce();
+      expect(persisted).toHaveBeenCalledOnce();
+      expect(persisted.mock.calls[0]).toEqual(expect.arrayContaining([id, expect.objectContaining({ clientId: 'head' })]));
+      expect(coordinator.getProjection(id).pendingQueue).toEqual([]);
+    } finally {
+      await live?.close();
+      clearCurrentDbClient();
+      clearSessionProvider(id);
+      clearAllSessionRuntimeControlStates();
+    }
+  });
   it.each(['executor', null])('keeps the remote-group source when execution is on %s', async agentDeviceId => {
     const id = 'remote-assignment';
     clearAllSessionRuntimeControlStates();

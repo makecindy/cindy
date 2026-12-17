@@ -714,6 +714,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     readStoredSessionContextWindowBudget: deps.readStoredSessionContextWindowBudget,
     listSshCodexProviders: async () => throwIpcError('UNSUPPORTED_CAPABILITY', 'Host does not yet support remote execution'),
     getCodexProxyAuthInjectionState: () => deps.codexProxyAuthInjectionState(),
+    probeSubscriptionHandoff: null,
     recordSessionContextSnapshot: recordHostContextSnapshot,
   });
   const handleSetModel = createHandleSetModel(ports);

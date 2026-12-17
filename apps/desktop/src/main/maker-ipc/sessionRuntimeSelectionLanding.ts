@@ -40,6 +40,10 @@ export function createSelectSameAgentModel(ports: {
       ...(applyNow && intent.rememberLocalSelection ? { requireStoredLocalModel: true as const } : {}),
       runtimeSource: intent.runtimeSource, configStaged: intent.configStaged === true,
       reselectBuiltinCodexSource: intent.reselectBuiltinCodexSource,
+      ...(applyNow && intent.targetAgentKind === 'codex' && !intent.runtimeSource && !intent.preserveModelGroupBinding
+        && !intent.modelGroupPickedKey && !intent.cindyAutoRelocation
+        && (!intent.routeChangeAttribution || intent.routeChangeAttribution.by === (intent.configStaged ? 'config-sync' : 'user'))
+        ? { pendingCodexSource: intent.configStaged ? 'config-sync' : 'user' } : {}),
       ...(intent.preserveModelGroupBinding === true ? { preserveModelGroupBinding: true } : {}),
       ...(intent.modelGroupPickedKey ? { modelGroupPickedKey: intent.modelGroupPickedKey } : {}),
       ...(intent.routeChangeAttribution ? { routeChangeAttribution: intent.routeChangeAttribution } : {}),

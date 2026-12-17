@@ -272,7 +272,7 @@ export interface MakerSessionAgentSwitchHandlerDeps {
     beforeMutation?: () => Promise<void>,
     pendingSelectionAccess?: ReturnType<typeof createSharedTaskPendingSelectionGuard>,
     nextInputChars?: number,
-  ): Promise<{ deferred: boolean; superseded?: boolean; commitSubscriptionHandoff?: () => boolean }>;
+  ): Promise<{ deferred: boolean; superseded?: boolean; commitSubscriptionHandoff?: () => boolean; needsSubscriptionHandoff?: true }>;
   withSessionLock?<T>(sessionId: string, task: () => Promise<T>): Promise<T>;
   cancelPendingRemoteStart?(sessionId: string, reason?: Error): void;
   canSwitchCompletedAutomationSession?(sessionId: string, returningToBuiltin: boolean): Promise<boolean>;
@@ -2399,7 +2399,8 @@ export function applyPendingAgentSwitchIfIdle(
           throw new Error('The task subscription account changed');
         }
         throwIfAgentSwitchAborted(opts?.signal);
-        if (opts?.bootstrapAfterSwitch && !result.commitSubscriptionHandoff && !deps.getLiveSession(sessionId)) {
+        if (opts?.bootstrapAfterSwitch && !result.commitSubscriptionHandoff && !result.needsSubscriptionHandoff
+          && !deps.getLiveSession(sessionId)) {
           await bootstrapSwitchedSessionWithThinking(deps, sessionId, intent.thinking);
         }
         return;
