@@ -1139,9 +1139,11 @@ function accountBlocked(view: AccountViewState, engineKey: string, account: Plug
   if (accountCooling(state, engineKey, account.id, model)) return true;
   const key = accountKey(engineKey, account.id);
   const snapshot = state.status.get(key);
+  const requireReport = pluginAccountModelSource(engineKey, model) === 'reported';
+  if (!offersModel(snapshot, model, requireReport)) return true;
   if (snapshot && !snapshot.failed
     && ((!signedInFor(snapshot, account) && !identityUnconfirmed(snapshot, account))
-      || needsVerification(snapshot) || !offersModel(snapshot, model))) return true;
+      || needsVerification(snapshot))) return true;
   return pluginUsageState(state.usage.get(key)?.usage, model, Date.now()).limited;
 }
 
@@ -1197,8 +1199,8 @@ export interface PluginEngineAccountLease {
   accountId: string;
   accountDir: string | undefined;
   pinned: boolean;
-  recheckIdentity(): Promise<void> | undefined;
-  assertDispatchable(): void;
+  recheckDispatch(model: string | undefined): Promise<unknown> | undefined;
+  assertDispatchable(model?: string): void;
   observeFailure(error: unknown, model: string | undefined, phase: 'start' | 'run'): boolean;
   bind(keys: string[], via?: string): Promise<void>;
   reserveForTask(taskId: string): void;
@@ -1289,6 +1291,10 @@ export async function acquirePluginEngineAccount(
   const selectionSuffix = binding ? accountSuffix(pool, binding.accountId) : ref.suffix;
   const selectionProvider = pluginEngineProviderId(engineKey, selectionSuffix);
   const boundConfig = binding && pool.accounts.find(account => account.id === binding!.accountId);
+  if (options.resuming === false && boundConfig && !boundConfig.paused && pluginAccountModelSource(engineKey, model) === 'reported') {
+    await readStatus(state, ref, boundConfig.id);
+    assertOwner(state);
+  }
   const rebind = options.resuming === false && !!binding
     && (!boundConfig || boundConfig.paused || readPluginEngineAccountBlocked(engineKey, binding.accountId, model));
   const pinnedTarget = routedAccountId ?? (binding && !rebind ? binding.accountId : undefined);
@@ -1512,8 +1518,14 @@ export async function acquirePluginEngineAccount(
       rememberPluginHarnessModels(engineKey, []);
       rememberPluginHarnessModels(modelCatalog.key, models);
     },
-    recheckIdentity: () => recheckBoundIdentity(state, ref, selected),
-    assertDispatchable() {
+    recheckDispatch(dispatchModel) {
+      const identity = recheckBoundIdentity(state, ref, selected);
+      if (identity) return identity;
+      if (pluginAccountModelSource(engineKey, dispatchModel) !== 'reported' || isStatusFresh(state.status.get(key), Date.now())) return;
+      assertCurrent();
+      return readStatus(state, ref, selected);
+    },
+    assertDispatchable(dispatchModel = model) {
       assertOwner(state);
       const latestPool = effectivePluginEnginePool(engineKey);
       const account = latestPool.accounts.find(entry => entry.id === selected);
@@ -1525,8 +1537,9 @@ export async function acquirePluginEngineAccount(
         throw new Error('[SUBSCRIPTION_ACCOUNT_SIGNING_IN] The task subscription account is signing in');
       const snapshot = state.status.get(key);
       if (account.reloginIdentity) assertBoundIdentity(snapshot, account);
-      if (options.stayOnProvider && snapshot && !snapshot.failed
-        && (!offersModel(snapshot, model) || needsVerification(snapshot)))
+      const requireReport = pluginAccountModelSource(engineKey, dispatchModel) === 'reported';
+      if ((requireReport || (options.stayOnProvider && snapshot && !snapshot.failed))
+        && (!offersModel(snapshot, dispatchModel, requireReport) || needsVerification(snapshot) || (requireReport && !signedInFor(snapshot, account))))
         throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
     },
     observeFailure(error, failedModel, phase) {

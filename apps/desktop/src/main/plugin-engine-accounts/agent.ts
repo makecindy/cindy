@@ -24,12 +24,12 @@ import {
   type PluginEngineAccountLease,
 } from './runtime.js';
 
-function accountCapability(lease: PluginEngineAccountLease): NativeSubscriptionAccount {
+function accountCapability(lease: PluginEngineAccountLease, model: () => string | undefined): NativeSubscriptionAccount {
   return {
     id: `plugin-engine:${lease.accountId}`,
     configDir: lease.accountDir ?? '',
     defaultProfile: lease.accountDir === undefined,
-    assertCurrent: () => lease.assertDispatchable(),
+    assertCurrent: () => lease.assertDispatchable(model()),
     readState: async () => ({ authenticated: true }),
   };
 }
@@ -66,6 +66,11 @@ function startedWithoutRequestedModel(engineKey: string, options: StartSessionOp
 function wrapHandle(handle: AgentSessionHandle, lease: PluginEngineAccountLease, model: string | undefined): AgentSessionHandle {
   let closing = false;
   let currentModel = model;
+  const prepareDispatch = () => {
+    if (closing) throw new Error('Subscription account runtime is closing');
+    lease.assertDispatchable(handle.model || currentModel);
+    lease.prepareQuotaDispatch();
+  };
   if (handle.negotiatedCapabilities) lease.observeModels(handle.negotiatedCapabilities.availableModels);
   const stopModelUpdates = handle.onCapabilitiesChange?.(capabilities => {
     if (closing) return;
@@ -77,15 +82,14 @@ function wrapHandle(handle: AgentSessionHandle, lease: PluginEngineAccountLease,
       if (property === 'send')
         return async (...args: Parameters<AgentSessionHandle['send']>) => {
           if (closing) throw new Error('Subscription account runtime is closing');
-          const recheck = lease.recheckIdentity();
+          const recheck = lease.recheckDispatch(target.model || currentModel);
           if (recheck) {
             const settled = await recheck.then(() => undefined, (error: unknown) => ({ error }));
             args[1]?.signal?.throwIfAborted();
             if (closing) throw new Error('Subscription account runtime is closing');
             if (settled) throw settled.error;
           }
-          lease.assertDispatchable();
-          lease.prepareQuotaDispatch();
+          prepareDispatch();
           lease.running(true, target.model ?? '');
           try {
             return await target.send(...args);
@@ -99,7 +103,9 @@ function wrapHandle(handle: AgentSessionHandle, lease: PluginEngineAccountLease,
         return (instructions?: string, beforeDispatch?: () => Promise<void>) =>
           target.compactSession!(instructions, async () => {
             await beforeDispatch?.();
-            if (!closing) lease.prepareQuotaDispatch();
+            const refresh = lease.recheckDispatch(target.model || currentModel);
+            if (refresh) await refresh;
+            prepareDispatch();
           });
       if (property === 'setModel' && target.setModel)
         return async (...args: Parameters<NonNullable<AgentSessionHandle['setModel']>>) => {
@@ -193,7 +199,7 @@ export function withPluginEngineAccounts<T extends BaseAgent>(agent: T): T {
             const current = lease;
             let handle: AgentSessionHandle | undefined;
             try {
-              handle = await target.startSession({ ...options, [NATIVE_SUBSCRIPTION_ACCOUNT]: accountCapability(current) });
+              handle = await target.startSession({ ...options, [NATIVE_SUBSCRIPTION_ACCOUNT]: accountCapability(current, () => handle?.model ?? options.model) });
               if (startedWithoutRequestedModel(ref.engineKey, options, handle)) throw new PluginEngineAccountModelUnavailableError();
               await current.bind([...keys, `native:${handle.id}`]);
               return wrapHandle(handle, current, options.model);
