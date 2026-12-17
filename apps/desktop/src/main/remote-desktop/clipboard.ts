@@ -68,16 +68,16 @@ async function tryReadDesktopSelection(portable = false): Promise<string> {
   }
 }
 
-function checkInputAck(result: unknown, check: () => void): void {
+function checkInputAck(result: boolean | void, check: () => void): void {
   check();
-  if (result === false) throw new Error('DESKTOP_INPUT_UNAVAILABLE');
+  if (result !== true) throw new Error('DESKTOP_INPUT_UNAVAILABLE');
 }
 
 export async function transferDesktopClipboard(
   action: 'copy' | 'paste',
   text: string | undefined,
   isCurrent: () => boolean,
-  input: (events: DesktopInput[]) => void | Promise<unknown>,
+  input: (events: DesktopInput[]) => void | Promise<boolean>,
   { transient = false }: { transient?: boolean } = {},
 ): Promise<string | void> {
   const check = () => {
@@ -163,7 +163,7 @@ export async function transferDesktopClipboardContent(
   action: 'copy' | 'paste',
   content: RemoteClipboardContent | undefined,
   isCurrent: () => boolean,
-  input: (events: DesktopInput[]) => void | Promise<unknown>,
+  input: (events: DesktopInput[]) => void | Promise<boolean>,
   options?: { sync?: boolean; version?: string },
 ): Promise<RemoteClipboardContent | { version: string } | void> {
   const check = () => {

@@ -154,7 +154,7 @@ it.each([0, 6001, 0xffffffff])(
         'paste',
         { png: bytes.toString('base64') },
         () => true,
-        vi.fn(),
+        vi.fn().mockResolvedValue(true),
       ),
     ).rejects.toThrow('CLIPBOARD_TOO_LONG');
     expect(mocks.decode).not.toHaveBeenCalled();
@@ -179,7 +179,7 @@ it('also bounds image encoding during post-write synchronization verification', 
 describe('handoff paste', () => {
   let held: string;
   const paste = (transient: boolean) =>
-    transferDesktopClipboard('paste', 'secret', () => true, vi.fn(), { transient });
+    transferDesktopClipboard('paste', 'secret', () => true, vi.fn().mockResolvedValue(true), { transient });
   beforeEach(() => {
     vi.useFakeTimers();
     held = 'earlier copy';
@@ -248,7 +248,7 @@ describe('selection fallback on manual copy', () => {
 });
 
 describe.each(['text', 'content'])('manual %s paste acknowledgements', (kind) => {
-  const paste = (current: () => boolean, input: () => Promise<boolean>) =>
+  const paste = (current: () => boolean, input: () => void | Promise<boolean>) =>
     kind === 'text'
       ? transferDesktopClipboard('paste', 'caption', current, input)
       : transferDesktopClipboardContent('paste', { text: 'caption' }, current, input);
@@ -259,6 +259,15 @@ describe.each(['text', 'content'])('manual %s paste acknowledgements', (kind) =>
     expect(input).toHaveBeenCalledOnce();
     expect(mocks.clipboard.writeText).not.toHaveBeenCalled();
     expect(mocks.clipboard.write).not.toHaveBeenCalled();
+  });
+
+  it.each(['release', 'paste'])('does not accept paused input without a %s acknowledgement', async (step) => {
+    const input = vi.fn();
+    if (step === 'paste') input.mockResolvedValueOnce(true);
+    await expect(paste(() => true, input)).rejects.toThrow('DESKTOP_INPUT_UNAVAILABLE');
+    expect(input).toHaveBeenCalledTimes(step === 'release' ? 1 : 2);
+    const write = kind === 'text' ? mocks.clipboard.writeText : mocks.clipboard.write;
+    expect(write).toHaveBeenCalledTimes(step === 'release' ? 0 : 1);
   });
 
   it('checks the lease after releasing held keys and before writing', async () => {
@@ -314,7 +323,7 @@ describe('clipboard write verification', () => {
 
   it('does not paste a plain text fallback when a requested rich format disappears', async () => {
     mocks.clipboard.readHTML.mockReturnValue('');
-    const input = vi.fn();
+    const input = vi.fn().mockResolvedValue(true);
     await expect(
       transferDesktopClipboardContent('paste', rich, () => true, input),
     ).rejects.toThrow('DESKTOP_CLIPBOARD_WRITE_FAILED');
