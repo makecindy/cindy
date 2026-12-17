@@ -1,4 +1,5 @@
 import { REMOTE_AGENT_PLUGIN_ENGINE_KIND, REMOTE_AGENT_VERSION, type RemoteAgentEngineKind } from '@cindy/device-link';
+import { normalizeTurnUsageSegments, sumTurnUsageSegments } from '../../usage/turnCostCalculator.js';
 
 export interface RemotePluginUsage {
   inputTokens?: number;
@@ -95,7 +96,44 @@ export function remotePluginUsageOf(event: unknown): RemotePluginUsage | undefin
   return projectUsage(data?.usage);
 }
 
+const MAX_CODEX_RECEIPTS_PER_RUN = 4096;
+
+function createCodexUsageReader() {
+  const seen = new Set<string>();
+  return (event: unknown): RemotePluginUsage | undefined => {
+    const source = record(event);
+    const data = record(source?.data);
+    const raw = record(data?.usage);
+    const usage = source?.type === 'account_usage' && data?.type === 'codex/usage_receipt'
+      ? projectUsage(raw) : remotePluginUsageOf(event);
+    if (!usage || !Array.isArray(raw?.segments)) return usage;
+    const segments = normalizeTurnUsageSegments(raw.segments);
+    const total = sumTurnUsageSegments(segments);
+    if (!segments.length || total.inputTokens !== (usage.inputTokens ?? 0)
+      || total.outputTokens !== (usage.outputTokens ?? 0) || total.cacheReadTokens !== (usage.cacheReadTokens ?? 0)
+      || total.cacheCreateTokens !== (usage.cacheCreationTokens ?? 0)) return usage;
+    const fresh = segments.filter(segment => {
+      const id = identifier(segment.id);
+      if (!id) return true;
+      if (seen.has(id)) return false;
+      seen.add(id);
+      if (seen.size > MAX_CODEX_RECEIPTS_PER_RUN) {
+        const oldest = seen.values().next().value;
+        if (oldest !== undefined) seen.delete(oldest);
+      }
+      return true;
+    });
+    if (!fresh.length) return undefined;
+    if (fresh.length === segments.length) return usage;
+    const remaining = sumTurnUsageSegments(fresh);
+    const projected = projectUsage(remaining)!;
+    for (const [key] of USAGE_FIELDS) if (usage[key] === undefined) delete projected[key];
+    return projected;
+  };
+}
+
 export function createRemoteUsageReader(agent: RemoteAgentEngineKind) {
+  if (agent === 'codex') return createCodexUsageReader();
   if (agent !== 'claude-code') return remotePluginUsageOf;
   let previous: RemotePluginUsage | undefined;
   return (event: unknown): RemotePluginUsage | undefined => {

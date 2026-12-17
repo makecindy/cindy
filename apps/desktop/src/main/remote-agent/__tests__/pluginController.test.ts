@@ -96,6 +96,18 @@ describe('remote plugin negotiation', () => {
 });
 
 describe('remote plugin usage delivery', () => {
+  it('deduplicates a Codex receipt that precedes the final total and keeps receipt IDs local to each run', () => {
+    const read = createRemoteUsageReader('codex');
+    const usage = { promptTokens: 10, segments: [{ id: 'request', inputTokens: 10 }] };
+    const receipt = { type: 'account_usage', data: { type: 'codex/usage_receipt', usage } };
+    expect(read({ type: 'account_usage', data: { type: 'pi/request_usage', usage } })).toBeUndefined();
+    expect(createRemoteUsageReader('pi')(receipt)).toBeUndefined();
+    expect(read(receipt)).toEqual({ inputTokens: 10 });
+    expect(read({ type: 'done', data: { usage } })).toBeUndefined();
+    expect(createRemoteUsageReader('codex')(receipt)).toEqual({ inputTokens: 10 });
+    expect(read({ type: 'done', data: { usage: { ...usage, promptTokens: 30 } } })).toEqual({ inputTokens: 30 });
+  });
+
   it('isolates Claude baselines by run and leaves other receipts out of the main total', () => {
     const read = createRemoteUsageReader('claude-code');
     const result = (input: number) => ({ type: 'done', data: { usage: { input_tokens: input } } });

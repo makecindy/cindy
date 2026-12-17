@@ -238,6 +238,38 @@ describe('remote plugins over a real connection', () => {
 });
 
 describe('remote plugin usage over a connection', () => {
+  it('reports a late Codex receipt once and excludes segments already counted by done', async () => {
+    const port = pluginPort();
+    const task = await startTask({ port, kind: 'codex', script: async agent => {
+      const first = { id: 'first', inputTokens: 5, outputTokens: 1 };
+      const late = { id: 'late', inputTokens: 7, outputTokens: 2, cacheReadTokens: 3, cacheCreateTokens: 4 };
+      agent.emit({ type: 'done', data: { usage: { promptTokens: 5, completionTokens: 1, segments: [first] } } });
+      const usage = { promptTokens: 12, completionTokens: 3, cachedTokens: 3, cacheCreationTokens: 4, segments: [first, late] };
+      agent.emit({ type: 'account_usage', data: { type: 'codex/usage_receipt', usage } });
+      agent.emit({ type: 'account_usage', data: { type: 'codex/usage_receipt', usage } });
+    } });
+    await task.turn();
+    await vi.waitFor(() => expect(task.events.filter(event => event.type === 'account_usage')).toHaveLength(2));
+    await settle();
+    expect(port.usage.mock.calls.map(call => call[2])).toEqual([
+      { inputTokens: 5, outputTokens: 1 },
+      { inputTokens: 7, outputTokens: 2, cacheReadTokens: 3, cacheCreationTokens: 4 },
+    ]);
+  });
+
+  it('preserves successive ACP prompt ends after both sends have been accepted', async () => {
+    const port = pluginPort();
+    let accepted = 0;
+    const task = await startTask({ port, script: async agent => {
+      if (++accepted < 2) return;
+      agent.emit({ type: 'error', data: { type: 'acp/prompt_end', isTerminal: true, message: 'refused', usage: { inputTokens: 5 } } });
+      agent.emit({ type: 'done', data: { type: 'acp/prompt_end', usage: { inputTokens: 7 } } });
+    } });
+    await task.handle.send({ type: 'user', content: QUESTION });
+    await task.turn();
+    expect(port.usage.mock.calls.map(call => call[2])).toEqual([{ inputTokens: 5 }, { inputTokens: 7 }]);
+  });
+
   it('reports Claude SDK totals as deltas and restarts all counters when one resets', async () => {
     const port = pluginPort();
     const totals = [

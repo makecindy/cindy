@@ -38,7 +38,8 @@
 { "slots": ["subscribe"], "subscribe": { "topics": ["turn"], "remote": ["usage"] } }
 ```
 
-当另一台电脑在本轮结束时报告用量，宿主通过 `turn` 异步投递 `did-remote-usage`。数据为 `{sessionId, agent, usage}`。
+另一台电脑报告用量时，宿主通过 `turn` 异步投递 `did-remote-usage`。数据为 `{sessionId, agent, usage}`。
+每条事件是一次用量增量。Codex 在轮次结束后补报的用量可单独到达，宿主按可核对的请求明细去重。ACP 拒绝或报错时仍可能报告该次请求的消耗。
 `usage` 只包含本轮实际提供的 `inputTokens`、`outputTokens`、`cacheReadTokens` 和 `cacheCreationTokens`。缺失的计数保持未知，不补零。
 这是同一轮消耗的远端统计，勿与 `did-turn-end` 中的用量重复累加。该订阅不授予[工具审批](plugin-control-points.md)能力。
 

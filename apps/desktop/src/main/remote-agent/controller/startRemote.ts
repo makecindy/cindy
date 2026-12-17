@@ -959,10 +959,12 @@ async function prepareAndStartRemoteAgentSession(
       if (!event || typeof event !== 'object') return;
       const typed = event as AgentEvent;
       const foreground = typed.turnScope !== 'background' && !typed.agentMeta?.parentUuid;
-      if (foreground && reportedTerminalErrorUsage) return;
+      const promptEnd = (typed.data as { type?: unknown } | undefined)?.type === 'acp/prompt_end';
+      if (foreground && promptEnd) reportedTerminalErrorUsage = false;
+      if (foreground && reportedTerminalErrorUsage && typed.type === 'done') return;
       const usage = readUsage(event);
       if (!usage) return;
-      if (remotePlugins.emit(pluginBinding, 'usage', usage) && foreground && typed.type === 'error') {
+      if (remotePlugins.emit(pluginBinding, 'usage', usage) && foreground && !promptEnd && typed.type === 'error') {
         reportedTerminalErrorUsage = true;
       }
     };
