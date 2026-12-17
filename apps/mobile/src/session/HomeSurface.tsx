@@ -1499,6 +1499,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
           );
         }
       });
+      markHomeScheduleIndexDirty(device.deviceId);
       const enrichmentMembershipEpoch = remoteSessionStore.captureDeviceSessionListMembershipEpoch(device.deviceId);
       const enrichmentMutationEpoch = remoteSessionStore.captureDeviceSessionListMutationEpoch(device.deviceId);
       homeListFreshnessRef.current.markFresh(
@@ -1564,7 +1565,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
         superseded: false,
       };
     }
-  }, 'foreground'), [HOME_LIST_SUBSCRIPTION_OWNER, getSubscriptionIdentity, homeCacheUserId, invoke, isCurrentHomeSyncTarget, markDeviceOffline, requestedListFilter, subscribe, triggerOfflineInboxReplayForDevice, updateDeviceConnectionState]);
+  }, 'foreground'), [HOME_LIST_SUBSCRIPTION_OWNER, getSubscriptionIdentity, homeCacheUserId, invoke, isCurrentHomeSyncTarget, markDeviceOffline, markHomeScheduleIndexDirty, requestedListFilter, subscribe, triggerOfflineInboxReplayForDevice, updateDeviceConnectionState]);
 
   const hydrateDeviceSessions = useCallback((
     device: DeviceView,
@@ -1626,7 +1627,6 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
             .map((session) => session.id);
           refreshDeviceScheduleIndex(deviceId, currentSessionIds, { ...scope, explicitRefresh: true });
         } else {
-          markHomeScheduleIndexDirty(deviceId);
           scheduleIndexDeferRegistryRef.current.schedule(deviceId, () => {
             void (async () => {
               while (syncInFlightRef.current) await syncInFlightRef.current;
@@ -1659,7 +1659,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     };
     void promise.then(settle, () => settle());
     return promise;
-  }, [accountGeneration, hydrateDeviceSessionsOnce, isCurrentHomeSyncTarget, markHomeScheduleIndexDirty, refreshDeviceScheduleIndex, requestedListFilter, updateDeviceConnectionState]);
+  }, [accountGeneration, hydrateDeviceSessionsOnce, isCurrentHomeSyncTarget, refreshDeviceScheduleIndex, requestedListFilter, updateDeviceConnectionState]);
   hydrateDeviceSessionsRef.current = hydrateDeviceSessions;
 
   const probeRevokedDeviceAccess = useCallback(async (

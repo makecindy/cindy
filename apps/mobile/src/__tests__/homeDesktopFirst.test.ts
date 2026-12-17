@@ -1258,7 +1258,10 @@ describe('Home list sync wiring', () => {
     const apply = refresh.slice(refresh.indexOf('setScheduleIndex((current) => replaceSessionScheduleIndexEntries('));
     expect(apply).toMatch(/if \(homeScheduleIndexDirtyRef\.current\.get\(deviceId\) === pendingSeq\) \{\s*homeScheduleIndexDirtyRef\.current\.delete\(deviceId\);/);
     const hydrate = source.slice(source.indexOf('const hydrateDeviceSessionsOnce = useCallback('), source.indexOf('const probeRevokedDeviceAccess'));
-    expect(hydrate).toMatch(/markHomeScheduleIndexDirty\(deviceId\);\s*scheduleIndexDeferRegistryRef\.current\.schedule\(deviceId/);
+    const dirty = hydrate.indexOf('markHomeScheduleIndexDirty(device.deviceId);');
+    expect(dirty).toBeGreaterThan(hydrate.indexOf('remoteSessionStore.setDeviceSessions('));
+    expect(dirty).toBeLessThan(hydrate.indexOf('await readTeammateTasks('));
+    expect(hydrate).toContain('scheduleIndexDeferRegistryRef.current.schedule(deviceId');
     expect(hydrate).toContain('const enrichmentMembershipEpoch = remoteSessionStore.captureDeviceSessionListMembershipEpoch(device.deviceId);');
     expect(hydrate).toContain('const enrichmentMutationEpoch = remoteSessionStore.captureDeviceSessionListMutationEpoch(device.deviceId);');
     expect(hydrate).toMatch(/nextSessions\.length >= LIST_LIMIT\s*\? enrichmentMembershipEpoch : null/);
