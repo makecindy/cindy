@@ -21832,6 +21832,8 @@
       "cleanBatch": "このグループをクリーンアップ",
       "retryScanLater": "チェックが進みませんでした。しばらくしてから再試行してください。",
       "measurementProgress": "今回の計測済み {{measured}}/{{total}}",
+      "measuring": "計測中",
+      "measuringTip": "現在の worktree の使用容量を計測中",
       "notCounted": "未計測",
       "notMeasured": "未計測",
       "lastMeasured": "前回の計測 {{time}}",

@@ -21832,6 +21832,8 @@
       "cleanBatch": "清此批",
       "retryScanLater": "此批未查，稍後再試。",
       "measurementProgress": "此批已計 {{measured}}/{{total}}",
+      "measuring": "計度中",
+      "measuringTip": "正量此 worktree 所占",
       "notCounted": "未計",
       "notMeasured": "未計",
       "lastMeasured": "前次計於 {{time}}",

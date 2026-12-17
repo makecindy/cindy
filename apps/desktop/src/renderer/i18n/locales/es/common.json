@@ -22225,6 +22225,8 @@
       "cleanBatch": "Limpiar este lote",
       "retryScanLater": "La comprobación no avanzó. Vuelve a intentarlo más tarde.",
       "measurementProgress": "Medidos en este lote {{measured}}/{{total}}",
+      "measuring": "Midiendo",
+      "measuringTip": "Midiendo el espacio del worktree actual",
       "notCounted": "Sin medir",
       "notMeasured": "Sin estimar",
       "lastMeasured": "Última estimación: {{time}}",
