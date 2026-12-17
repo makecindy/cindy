@@ -206,7 +206,10 @@ test('a read in flight is not delivered after a newer refusal, a list change, a 
       assert.notEqual(f.received.guest.accessEpoch('a'), epoch);
     },
     async 'a setting close'(f) { await f.closeSetting(CLOSES['share setting']); },
-    async 'a scoped close'(f) { await f.scopedClose('a', 'desk', 'peer-closed'); },
+    async 'a scoped close'(f) {
+      await f.scopedClose('a', 'desk', 'peer-closed');
+      await f.drain();
+    },
   };
   for (const [label, event] of Object.entries(events)) {
     await t.test(label, async t => {
@@ -216,11 +219,13 @@ test('a read in flight is not delivered after a newer refusal, a list change, a 
       const hits = f.list.hits;
       f.hosts['a@desk']!.state.behaviour = 'hold';
       const old = f.read('a');
+      const oldRejected = label === 'a newer refusal of the same share'
+        ? assert.rejects(old, UNAVAILABLE)
+        : assert.rejects(old);
       await until(() => f.hosts['a@desk']!.held() === 1);
       await event(f);
       f.hosts['a@desk']!.finish();
-      if (label === 'a newer refusal of the same share') await assert.rejects(old, UNAVAILABLE);
-      else await assert.rejects(old);
+      await oldRejected;
       await f.drain();
       f.hosts['a@desk']!.state.behaviour = 'catalog';
       if (label === 'a setting close') await assert.rejects(f.read('a'), DeviceLinkRevocationError);

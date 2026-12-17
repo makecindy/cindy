@@ -5,7 +5,17 @@ import { EventEmitter } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as pause } from 'node:timers/promises';
 import { build } from 'esbuild';
-import './build-protocol.mjs';
+import { matchesImporter } from './build-protocol.mjs';
+
+test('Harmony protocol overrides match Windows and POSIX importers at the same path boundary', () => {
+  const suffix = '/agent-net/src/portableBytes.ts';
+  assert.equal(matchesImporter('/repo/packages/agent-net/src/portableBytes.ts', suffix), true);
+  assert.equal(matchesImporter(String.raw`D:\repo\packages\agent-net\src\portableBytes.ts`, suffix), true);
+  assert.equal(matchesImporter(String.raw`\\server\repo\packages\agent-net/src\portableBytes.ts`, suffix), true);
+  assert.equal(matchesImporter(String.raw`D:\repo\packages\other-agent-net\src\portableBytes.ts`, suffix), false);
+  assert.equal(matchesImporter('/repo/packages/agent-net/src/portableBytes.tsx', suffix), false);
+  assert.equal(matchesImporter('', suffix), false);
+});
 
 const bundled = await build({
   stdin: { contents: "export { projectHistoryView } from '../../../../../../../packages/maker-shared/src/historyViewProjection'; export { setFeedbackResources } from './interfaceFeedback'; export { Workspace } from './workspace'; export { filterUnifiedOptions, formatContextWindow, providerSectionTitle } from './unifiedModelPicker'; export { homeAvatarNotice, homeConnectionNotice, CONNECTION_NOTICE_DELAY_MS } from './homeConnection'; export { RoomMentionPicker } from './roomMentions'; export { roomMessageBlocks, roomMentionIdentity } from './roomMessageText'; export { serverMessage } from './companionTimeline'; export { hostGroupHistory } from './groupChats'; export {HtmlPreview} from './htmlPreview'; export {TaskTimeline} from './taskTimeline'; export {messageMedia} from './media'; export {messageBlocks, messageSpans, messageFileTarget, taskPage, messageActionRows, redactErrorDetails, userMessageCollapseInfo} from './taskModel'; export { buildTaskError, queueProjection } from './taskInputActions'; export { defaultProjectMark, projectMark } from './taskTools'; export { managementText } from './homeManagement'; export { messageAttachments, galleryItems } from './messageAttachments'; export { Companions } from './companions'; export { receiveWant } from './sso'; export { homeDirectoryState, homeTaskKey, homeTaskSwipe, groupHomeRows, matchingCompanions, homeTask, inboxGroups, readHomeDisplay, matchesHomeDisplay, sortHomeRows, formatDeviceLabel, automationPreviewText, automationViewAllText, collapseAutomationChildren } from './homeList';",
@@ -3322,6 +3332,20 @@ test('compose home filters and keep pinned tasks and teammate-owned work in thei
     { ...teammateTask, id: 'waiting', interrupted: true }, { ...teammateTask, id: 'idle' }], now);
   assert.deepEqual(sections.map(s => [s.key,s.total]), [['pinned',1],['inbox-inbox',1],['inbox-working',1],['inbox-snoozed',0],['inbox-archived',0]]);
   assert.deepEqual(sections.flatMap(section => section.rows.map(row => row.id)), ['one', 'waiting', 'running']);
+});
+
+test('keep a silently completed home task out of Pending from its persisted policy without live activity', async t => {
+  globalThis.harmonyPorts = {};
+  t.after(() => { delete globalThis.harmonyPorts; });
+  const { homeTask, inboxGroups } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64') + '#silent-policy');
+  const now = Date.UTC(2026, 11, 17);
+  const row = (id, lastTurnInboxPolicy) => homeTask({ id, title: id, status: 'active', workingDir: '/repo',
+    updatedAt: new Date(now - 60_000).toISOString(), ...(lastTurnInboxPolicy !== undefined ? { lastTurnInboxPolicy } : {}) });
+  const rows = [row('silent', 'silent'), row('ordinary', null), row('older-host'), row('corrupt', 'loud')];
+  assert.equal(rows[0].lastTurnInboxPolicy, 'silent');
+  assert.equal('lastTurnInboxPolicy' in rows[3], false);
+  const pending = inboxGroups(rows, now).find(section => section.key === 'inbox-inbox').rows.map(item => item.id);
+  assert.deepEqual(pending.sort(), ['corrupt', 'older-host', 'ordinary']);
 });
 
 test('read the voice dictionary from its Host and reject a late reply after switching accounts', async t => {

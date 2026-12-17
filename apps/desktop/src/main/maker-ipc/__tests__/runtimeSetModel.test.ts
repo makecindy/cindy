@@ -1239,6 +1239,36 @@ describe('applyRuntimeSetModelChange', () => {
     expect(getSessionProvider(sessionId)).toBe('xd');
   });
 
+  it('reloads Pi once before resuming queued input on an effort-only change with stale compaction settings', async () => {
+    const sessionId = rememberSession('pi-effort-compaction');
+    setSessionProvider(sessionId, 'xd');
+    const model = 'gpt-6.3-astra';
+    const reason = 'Pi must load the changed native compaction settings before selecting this model';
+    const setModel = vi.fn(async () => { throw new Error(reason); });
+    const order: string[] = [];
+    const maker: RuntimeSetModelMaker = {
+      getSession: () => ({
+        agentKind: 'pi', model, remoteHostId: null, setModel,
+        previewModelSwitch: async () => ({
+          action: 'rebuild', targetContextWindow: 272_000, windowVerified: false, reason,
+        }),
+      }),
+      listActiveSessions: () => [
+        { id: sessionId, agentKind: 'pi', remoteHostId: null, isTurnRunning: () => false },
+      ],
+      closeSession: async () => { order.push('close'); },
+    };
+
+    await expect(applyRuntimeSetModelChange({
+      maker, sessionId, model, providerId: 'xd', effort: 'high',
+      wakeSessionInputQueue: () => { order.push('wake'); },
+    })).resolves.toEqual({ status: 'applied', retiredRuntime: true });
+
+    expect(setModel).not.toHaveBeenCalled();
+    expect(getSessionProvider(sessionId)).toBe('xd');
+    expect(order).toEqual(['close', 'wake']);
+  });
+
   it('retires only a Pi runtime whose preview proves a rebuild is required', async () => {
     const sessionId = rememberSession('runtime-set-model-pi-stop-switch');
     setSessionProvider(sessionId, 'openai');

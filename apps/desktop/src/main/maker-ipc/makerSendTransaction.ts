@@ -230,6 +230,7 @@ type MakerSendOptions = {
   readonly [AUTO_REVIEW_DELEGATED_CONTINUATION]?: true;
   readonly [AUTO_REVIEW_INTERRUPTED_CONTINUATION]?: true;
   retryUserClientId?: string;
+  userInitiatedRecovery?: boolean;
   cleanSafetyRebuild?: true | { retryClientId?: string; refusedTurnClientId?: string };
   toolsDisabled?: boolean;
   readonly [AUTO_REVIEW_SOURCE_CONTENT]?: UserMessage['content'];
@@ -504,6 +505,7 @@ export interface MakerSendTransactionDeps {
     sessionId: string,
     retry?: { userClientId: string; onHandoff(full: string, forRetry: string): void },
     freshInputClientId?: string,
+    userInitiatedRecovery?: boolean,
   ): Promise<boolean | void>;
   prepareExternalInput?(sessionId: string): Promise<void>;
   restoreArchivedSessionForSend?(sessionId: string): Promise<void>;
@@ -1061,6 +1063,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       }
       await deps.reconcileCreateOptsWithDb?.(sessionId, createOpts);
       if (reason === 'workdir') await deps.preflightBotRuntimeResources(createOpts);
+      else createOpts = deps.buildCreateOptsWithStderr(createOpts);
       if (
         fromDeviceLinkClient &&
         createOpts.agentKind === 'codex' &&
@@ -1167,7 +1170,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       Object.entries(sess.hostStartupPreferences ?? {})
         .filter(([key]) => createOpts[key as keyof typeof createOpts] === undefined),
     );
-    const co = deps.buildCreateOptsWithStderr({ ...createOpts, ...startupPreferences, id: sessionId });
+    const co: CreateOpts = { ...createOpts, ...startupPreferences, id: sessionId };
     const shouldHydrateOrcaMcp = await deps.synthesizeOrcaVendorOptionsFromDb(sessionId, co);
     if (!shouldHydrateOrcaMcp) return null;
     if (sess.isTurnRunning()) {
@@ -1358,9 +1361,10 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       const lazy = await lazyCreateSession(sessionId, createOpts);
       return lazy.kind === 'session';
     },
-    async hydrateActiveOrcaSession(sessionId, createOpts) {
+    async hydrateActiveOrcaSession(sessionId, queuedOpts) {
       const sess = deps.getSession(sessionId);
       if (!sess) return false;
+      const createOpts = queuedOpts.orcaRole === 'lead' ? { ...queuedOpts, agentKind: sess.agentKind } : queuedOpts;
       const hydrated = await hydrateActiveOrcaSessionIfNeeded(sess, createOpts, false);
       if (sess.agentKind === 'acp' && hydrated?.kind === 'failure') {
         const outcome = hydrated.result.outcome;
@@ -1491,7 +1495,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         await deps.prepareUnhealthySession?.(sessionId, retrySource ? {
           userClientId: retrySource,
           onHandoff: (full, forRetry) => { retryHandoff = { full, forRetry }; },
-        } : undefined, freshInputClientId);
+        } : undefined, freshInputClientId, requestedSendOpts.userInitiatedRecovery === true && !isAutoResume);
       } catch (error) {
         if (!(error instanceof SharedMemoryScrubBlockedError)) throw error;
         return toCompatibleMakerSendResult(createHostSendFailure('SEND_FAILED', error.message));

@@ -839,6 +839,7 @@ export function sessionQueueOriginForDispatcher(params: {
   message: string;
   explicitOrigin?: AgentInputQueuedMessage['origin'];
   pluginReply?: Extract<NonNullable<AgentInputQueuedMessage['origin']>, { kind: 'session' }>['pluginReply'];
+  dispatchReceipt?: Extract<NonNullable<AgentInputQueuedMessage['origin']>, { kind: 'session' }>['dispatchReceipt'];
 }): AgentInputQueuedMessage['origin'] | undefined {
   if (params.explicitOrigin) return params.explicitOrigin;
   if (!params.dispatcherSessionId) return undefined;
@@ -854,5 +855,8 @@ export function sessionQueueOriginForDispatcher(params: {
       ? { senderBotId: params.dispatcherBot.id, senderBotName: params.dispatcherBot.name }
       : {}),
     ...(params.pluginReply ? { pluginReply: params.pluginReply } : {}),
+    ...(params.dispatchReceipt
+      ? { dispatchReceipt: params.dispatchReceipt.status ? { status: params.dispatchReceipt.status } : {} }
+      : {}),
   };
 }

@@ -1021,6 +1021,67 @@ describe('AcpSession turns', () => {
     }
   });
 
+  const disabledServiceNotice = [
+    '⚠ This service has been disabled in this account for violation of Terms of Service.',
+    'Please submit an appeal to continue using this product.',
+    'Submit Appeal: https://antigravity.google.com/appeal',
+  ].join('\n');
+  const agyProvider = 'acp-plugin:cindy-antigravity-acp:agy';
+
+  it('keeps a split Antigravity service notice out of live and final assistant text across idle flushes', async () => {
+    vi.useFakeTimers();
+    try {
+      const agent = createFakeAgent();
+      const { session, events } = await open(agent, { providerId: agyProvider + ':account:demo' });
+      await session.send({ type: 'user', content: 'hello' });
+      await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+      const notice = disabledServiceNotice.replace('⚠', '⚠️').replaceAll('\n', '\r\n');
+      for (const text of ['⚠', notice.slice(1, 45), notice.slice(45)]) {
+        agent.update({ sessionUpdate: 'agent_message_chunk', messageId: 'reply', content: { type: 'text', text } });
+        await vi.advanceTimersByTimeAsync(ACP_IN_TURN_TEXT_IDLE_MS);
+        expect(events.filter(event => event.type === 'text')).toEqual([]);
+      }
+      agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+      await vi.waitFor(() => expect(events.at(-1)).toMatchObject({
+        type: 'error',
+        data: { isTerminal: true, reason: 'provider_auth_or_access', message: 'The current model source is unavailable.' },
+      }));
+      expect(events.some(event => event.type === 'text' || event.type === 'done')).toBe(false);
+      expect(JSON.stringify(events)).not.toContain('antigravity.google.com/appeal');
+      await session.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['notice only', agyProvider, [[disabledServiceNotice]], 'error'],
+    ['quoted in a reply', agyProvider, [['Example:\n', disabledServiceNotice]], 'done'],
+    ['after a separate answer', agyProvider, [['Example:'], [disabledServiceNotice]], 'done'],
+    ['answer continues', agyProvider, [[disabledServiceNotice, '\nHere is what it means.']], 'done'],
+    ['separate follow-up', agyProvider, [[disabledServiceNotice], ['More context']], 'done'],
+    ['incomplete notice', agyProvider, [[disabledServiceNotice.split('\n')[0]!]], 'done'],
+    ['other engine', 'acp-plugin:demo:other', [[disabledServiceNotice]], 'done'],
+  ] as const)('checks the full response before classifying a disabled service (%s)', async (_label, providerId, messages, terminal) => {
+    const agent = createFakeAgent();
+    const { session, events } = await open(agent, { providerId });
+    await session.send({ type: 'user', content: 'hello' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    for (const [index, chunks] of messages.entries()) {
+      for (const text of chunks) {
+        agent.update({ sessionUpdate: 'agent_message_chunk', messageId: String(index), content: { type: 'text', text } });
+      }
+    }
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe(terminal));
+    const expected = terminal === 'done' ? messages.flat().join('') : '';
+    const textEvents = events.filter(event => event.type === 'text').map(event => event.data as { text: string; isFinal: boolean });
+    for (const isFinal of [false, true]) {
+      expect(textEvents.filter(event => event.isFinal === isFinal).map(event => event.text).join('')).toBe(expected);
+    }
+    await session.close();
+  });
+
   it('refreshes a running tool when only its ACP kind or locations arrive', async () => {
     const agent = createFakeAgent();
     const { session, events } = await open(agent);
@@ -2370,19 +2431,38 @@ describe('AcpSession stop and failure', () => {
     await session.close();
   });
 
+  const inputOverflow = 'INVALID_ARGUMENT (code 400): The input token count exceeds the maximum number of tokens allowed (1048576); input token count: 1110505.';
+
+  const overflow = { reason: 'context-overflow', usageLimit: false };
+  const failed = { reason: 'acp-request-failed' };
+
   it.each([
-    ['The input token count exceeds the maximum number of tokens allowed (1048576); input token count: 1110505.', 'context-overflow'],
-    ['The output token count exceeds the maximum number of tokens allowed (8192).', 'acp-request-failed'],
-    ['The input token count exceeds the maximum number of tokens allowed per minute.', 'acp-request-failed'],
-  ])('classifies ACP prompt rejection: %s', async (detail, reason) => {
+    [inputOverflow, overflow],
+    ['The input token count exceeds the maximum number of tokens allowed (1048576).', overflow],
+    ['upstream: input token count exceeds the maximum number of tokens allowed (1024).', overflow],
+    ['INVALID_ARGUMENT (code 400): invalid tool arguments', failed],
+    ['INVALID_ARGUMENT (code 400): The output token count exceeds the maximum number of tokens allowed (8192).', failed],
+    ['INVALID_ARGUMENT (code 400): The input token count exceeds the maximum number of tokens allowed per minute.', failed],
+    ['The input token count exceeds the maximum number of tokens allowed (1024) per minute.', failed],
+    [inputOverflow.replace('1110505', '1048576'), failed],
+    [inputOverflow.replace('1110505', '1024'), failed],
+    [inputOverflow.replace('1110505', '9007199254740992'), failed],
+    [inputOverflow.replace('(1048576)', '(0)'), failed],
+    [`request inline media budget exceeded: ${inputOverflow}`, { ...failed, sdkError: 'invalid_request', usageLimit: false }],
+  ] as const)('classifies one terminal ACP prompt failure without retrying: %s', async (message, expected) => {
     const agent = createFakeAgent();
     const { session, events } = await open(agent);
     await session.send({ type: 'user', content: 'continue' });
     await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
-    const message = `INVALID_ARGUMENT (code 400): ${detail}`;
     agent.prompts[0]!.settle.reject(Object.assign(new Error(message), { code: -32603 }));
     await vi.waitFor(() => expect(events.at(-1)?.type).toBe('error'));
-    expect(events.at(-1)?.data).toMatchObject({ isTerminal: true, reason });
+    expect(events.at(-1)?.data).toMatchObject({
+      isTerminal: true,
+      ...expected,
+      message: `ACP session/prompt failed (-32603): ${message}`,
+    });
+    expect(events.filter(event => event.type === 'error')).toHaveLength(1);
+    expect(agent.prompts).toHaveLength(1);
     await session.close();
   });
 
@@ -2405,6 +2485,11 @@ describe('AcpSession stop and failure', () => {
   });
 
   it.each([
+    {
+      kind: 'usage-limit',
+      message: inputOverflow,
+      expected: { reason: 'acp-usage-limit', message: inputOverflow, usageLimit: true },
+    },
     {
       kind: 'usage-limit',
       resetsAt: 1_900_000_000_000,
