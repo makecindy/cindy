@@ -14,6 +14,8 @@ import { callCloudManagement } from '../host-settings/managementCalls.js';
 import { startCloudManagementMaintenance } from '../host-settings/managementRuntime.js';
 import { modelVisibilityRevision, setModelVisibility } from '../host-settings/modelPresentationDomains.js';
 import { manageAppPreferences } from '../app-settings/preferences.js';
+import { broadcastModelSettingsChanged } from '../app-settings/models.js';
+import { desktopModelGroupHandlers } from '../model-groups/ipc.js';
 import { commitPersonalization, currentSettingsOwner, readPersonalization } from '../host-settings/personalization.js';
 import { createLogger } from '../logger.js';
 import { getCustomProvider } from '../maker-host/custom-provider-store.js';
@@ -27,6 +29,7 @@ import { createProviderSettingsChannel } from './providerSettingsChannel.js';
 import { createPersonalizationChannel } from './personalizationChannel.js';
 import { createImSettingsChannel } from './imSettingsChannel.js';
 import { createStorageUsageChannel } from './storageUsageChannel.js';
+import { createModelGroupsChannel } from './modelGroupsChannel.js';
 import { createProviderSetup, setProviderSetup } from './providerSetup.js';
 
 export function registerRemoteDeviceSettings(): () => void {
@@ -98,6 +101,15 @@ export function registerRemoteDeviceSettings(): () => void {
       owner: currentSettingsOwner,
       inspect: readPersonalization,
       commit: commitPersonalization,
+    }),
+  );
+  setCloudPrivateInvokeHandler(
+    createModelGroupsChannel({
+      isInstanceOwner,
+      owner: currentSettingsOwner,
+      read: () => desktopModelGroupHandlers.readForSettings(),
+      save: (update, options) => desktopModelGroupHandlers.saveForSettings(update, options),
+      changed: broadcastModelSettingsChanged,
     }),
   );
   setCloudPrivateInvokeHandler(

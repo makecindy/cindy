@@ -22,6 +22,7 @@ import { resolveGhostFsSessionSnapshot } from '../../maker-ipc/ghostFsSessionSna
 import { createIpcError } from '../../../shared/ipc-errors';
 import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
 import type { CindyGhostsHostDeps } from '../ghost.desktop';
+import type { startPluginPublish } from '../../plugin-publisher/host.js';
 import type { GhostInstallConsentPrompt } from '../../cindy-brain/ghostInstallConsent';
 import { createAgentPluginUninstallPreparer, type PrepareAgentPluginUninstall } from '../../cindy-brain/agentPluginUninstall';
 import { beginHeadlessGhostSetupTurn } from '../ghostSetupInteractionSurface';
@@ -37,8 +38,9 @@ const outsideDir = path.join(tmpUserData, 'outside');
 const logWarnMock = vi.fn();
 const logInfoMock = vi.fn();
 const grantAttachmentsMock = vi.fn();
-const { packGhostDirMock, scaffoldGhostDirMock, forgeInstallPackageMock } = vi.hoisted(() => ({
+const { packGhostDirMock, prepareForgePackageMock, scaffoldGhostDirMock, forgeInstallPackageMock } = vi.hoisted(() => ({
   packGhostDirMock: vi.fn(),
+  prepareForgePackageMock: vi.fn(),
   scaffoldGhostDirMock: vi.fn(),
   forgeInstallPackageMock: vi.fn(),
 }));
@@ -59,7 +61,7 @@ const {
 } = vi.hoisted(() => ({
   publishTicketConsumeMock: vi.fn(),
   releaseForgePackStagingMock: vi.fn(),
-  startPluginPublishMock: vi.fn(() => ({ transferId: 'transfer-1', uploadId: null })),
+  startPluginPublishMock: vi.fn<typeof startPluginPublish>(() => ({ transferId: 'transfer-1', uploadId: null })),
   currentPublisherIdentityMock: vi.fn<
     () => { membershipId: string; orgSlug: string; orgName: string } | null
   >(() => ({
@@ -271,6 +273,7 @@ vi.mock('../../cindy-brain/cardService.js', async importOriginal => ({
 vi.mock('../../cindy-brain/forge.js', () => ({
   FORGE_GUIDE: 'guide',
   packGhostDir: packGhostDirMock,
+  prepareForgePackage: prepareForgePackageMock,
   scaffoldGhostDir: scaffoldGhostDirMock,
 }));
 vi.mock('../../cindy-brain/forgePackStaging.js', () => ({
@@ -319,7 +322,7 @@ vi.mock('../../plugin-contributions/prepared.js', () => ({
   getPreparedContribution: (...args: unknown[]) => communityPreparedMock(...args),
 }));
 
-const { authorizeDesktopSessionPath, getCindyGhostsMcpDeps, getGhostRosterPrompt, setPageControlGhostProvider } = await import('../ghost.desktop');
+const { authorizeDesktopSessionPath, getCindyGhostsMcpDeps, getGhostRosterPrompt, setPageControlGhostProvider, isAgentPluginToolAvailableByInstance } = await import('../ghost.desktop');
 const { publishTargetsFromPort } = await import('../ghost');
 const { clearHostMcpPresentationReceipts, recordHostMcpPresentationReceipt, recoverHostMcpPresentationResult } =
   await import('../hostMcpPresentationStore');
@@ -558,6 +561,7 @@ beforeEach(() => {
     remoteHostId: null,
   });
   packGhostDirMock.mockReset();
+  prepareForgePackageMock.mockReset();
   packGhostDirMock.mockResolvedValue({
     ok: false,
     errorCode: 'MANIFEST_INVALID',
@@ -683,6 +687,77 @@ describe('Forge session workdir gate', () => {
     expect(completeForgePackStagingMock).not.toHaveBeenCalled();
   });
 
+  it('checks the declared Desktop composer behavior without writing an artifact', async () => {
+    const workdir = fs.realpathSync.native(tmpUserData);
+    const dir = path.join(workdir, 'authoring-review-source');
+    fs.mkdirSync(dir);
+    const files = {
+      'ghost.json': JSON.stringify({
+        schemaVersion: 3, minCindyVersion: '1.2.3',
+        id: 'entry-review', name: 'Entry review', version: '1.0.0', kind: 'chip', entry: 'main.js',
+        mcpApps: {
+          ui: { resources: [{ uri: 'ui://action', file: 'action.html' }], tools: {} },
+          host: {
+            views: [{ id: 'action', title: 'Action', resourceUri: 'ui://action', scope: 'task' }],
+            contributions: [
+              { id: 'ordinary', title: 'Open', view: 'action', position: 'composer.toolbar', presentation: 'popover', icon: 'sparkles' },
+              { id: 'inline', title: 'Run', view: 'action', position: 'composer.toolbar', composerAction: 'inline', visible: true },
+              { id: 'above', title: 'Review', view: 'action', position: 'composer.header', icon: 'sparkles' },
+            ],
+          },
+        },
+      }),
+      'main.js': '',
+      'action.html': '<p>Action</p>',
+    };
+    for (const [file, content] of Object.entries(files)) fs.writeFileSync(path.join(dir, file), content);
+    const { prepareForgePackage } = await vi.importActual<typeof import('../../cindy-brain/forge.js')>('../../cindy-brain/forge.js');
+    const { isPathInsideDir } = await vi.importActual<typeof import('../../cindy-brain/dirDeposit.js')>('../../cindy-brain/dirDeposit.js');
+    prepareForgePackageMock.mockImplementationOnce(prepareForgePackage);
+    sessionSnapshotMock.mockResolvedValueOnce({ workingDir: workdir, permissionMode: 'auto', planModeEnabled: false, remoteHostId: null });
+
+    const server = createCindyGhostsMcpServer(makeDeps());
+    const client = new Client({ name: 'forge-authoring-review', version: '1' });
+    const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+    try {
+      await server.connect(serverTransport);
+      await client.connect(clientTransport);
+      await isPathInsideDirMock.withImplementation(isPathInsideDir, async () => {
+        const receipt = await client.callTool({ name: 'ghost_forge_pack', arguments: { dir, intent: 'check' } });
+        const content = receipt.content as Array<{ text: string }>;
+        const result = JSON.parse(content[0].text);
+        if (!result.ok) throw new Error(result.message);
+
+        expect(result).toMatchObject({
+          ok: true, checked: true,
+          authoring: {
+            pluginIcon: { source: 'default' },
+            composerButtons: [
+              { id: 'ordinary', placement: 'toolbar-middle', label: 'text', opens: 'popover' },
+              { id: 'inline', placement: 'toolbar-start', label: 'icon', opens: 'inline', initiallyVisible: true },
+              { id: 'above', placement: 'above-composer', label: 'icon', opens: 'sidebar' },
+            ],
+            notes: expect.arrayContaining([
+              expect.stringContaining('已选默认直接沿用'),
+              expect.stringContaining('已选图片核对嵌入结果'),
+              expect.stringContaining('已记录漏选则在本轮处理'),
+              expect.stringContaining('scope:"task"'),
+            ]),
+          },
+        });
+        expect(result).not.toHaveProperty('cindyPath');
+        expect(result).not.toHaveProperty('publishToken');
+      });
+    } finally {
+      await client.close();
+      await server.close();
+    }
+    expect(fs.readdirSync(dir).sort()).toEqual(Object.keys(files).sort());
+    expect(packGhostDirMock).not.toHaveBeenCalled();
+    expect(completeForgePackStagingMock).not.toHaveBeenCalled();
+    expect(forgeInstallPackageMock).not.toHaveBeenCalled();
+  });
+
   it('installs only through the explicit Forge install method and binds the packed bytes', async () => {
     const bytes = Buffer.from('packed');
     const cindyPath = path.join(WORKDIR, 'plugin-src', 'demo-1.0.0.cindy');
@@ -690,11 +765,18 @@ describe('Forge session workdir gate', () => {
       ok: true,
       buf: bytes,
       cindyPath,
-      manifest: { id: 'demo', name: 'Demo', version: '1.0.0' },
+      manifest: {
+        id: 'demo', name: 'Demo', version: '1.0.0', icon: 'assets/original.png',
+        schemaVersion: 3, tools: [{ name: 'refresh' }],
+        mcpApps: { host: { contributions: [
+          { id: 'refresh', title: 'Refresh', tool: 'refresh', position: 'composer.toolbar' },
+        ] } },
+      },
     });
 
     const result = await makeDeps().forgeInstall({
       dir: path.join(WORKDIR, 'plugin-src'),
+      iconSource: 'unavailable-image',
     });
 
     expect(forgeInstallPackageMock).toHaveBeenCalledWith(cindyPath, {
@@ -710,6 +792,11 @@ describe('Forge session workdir gate', () => {
       id: 'demo',
       enabled: true,
       publishTargets: ['organization', 'public'],
+      authoring: {
+        pluginIcon: { source: 'bundled', file: 'assets/original.png' },
+        composerButtons: [{ id: 'refresh', placement: 'toolbar-middle', label: 'text', opens: 'tool' }],
+      },
+      note: expect.stringContaining('包内保留源码原图标'),
     });
     expect(completeForgePackStagingMock).not.toHaveBeenCalled();
   });
@@ -850,7 +937,7 @@ describe('Forge session workdir gate', () => {
     expect(result).toMatchObject({ ok: true, publishToken: 'publish-token-1', publishTargets: ['organization', 'public'] });
   });
 
-  it('consumes the publish token and binds publisher input to ticket id, SHA and cleanup', async () => {
+  it('binds the consumed publish ticket and confirmation to the originating task instance', async () => {
     const audienceHint = { departments: ['技术部'], members: ['王一鸣'] };
     const result = await makeDeps().forgePublish({ token: 'publish-token-1', audienceHint });
     expect(result).toMatchObject({ ok: true, transferId: 'transfer-1', uploadId: null });
@@ -864,15 +951,14 @@ describe('Forge session workdir gate', () => {
         onTerminal: expect.any(Function),
       }),
       audienceHint,
+      { sessionId: 's1', isCurrent: expect.any(Function) },
     );
-    const binding = (
-      startPluginPublishMock.mock.calls as unknown as Array<[
-        string,
-        null,
-        { onTerminal: () => void },
-      ]>
-    )[0]?.[2];
-    binding?.onTerminal();
+    const [, , binding, , task] = startPluginPublishMock.mock.calls[0]!;
+    expect(task?.isCurrent()).toBe(true);
+    expect(liveGrantStateMock).toHaveBeenLastCalledWith('s1', 's1-instance');
+    liveGrantStateMock.mockReturnValue(null);
+    expect(task?.isCurrent()).toBe(false);
+    await binding?.onTerminal?.();
     expect(releaseForgePackStagingMock).toHaveBeenCalledWith('/host/staging/demo.cindy');
   });
 
@@ -2223,6 +2309,23 @@ describe('花名册 / ghost_list 过滤', () => {
   });
 });
 
+describe('exact-instance readback availability', () => {
+  it('requires the installed instance, model-visible tool, workspace permission, and ready setup', () => {
+    const ghost = manualOnlyGhost();
+    ghost.manifest.tools = [{ name: 'read_original', description: 'Read archived output', parameters: { type: 'object', properties: {} } }];
+    listMock.mockReturnValue([ghost]);
+    const instance = installedGhostStoragePart(ghost);
+    expect(isAgentPluginToolAvailableByInstance(instance, 'read_original', WORKDIR)).toBe(true);
+    expect(isAgentPluginToolAvailableByInstance('wrong-instance', 'read_original', WORKDIR)).toBe(false);
+    expect(isAgentPluginToolAvailableByInstance(instance, 'other_tool', WORKDIR)).toBe(false);
+    setGhostDisabledForWorkdir(WORKDIR, instance, true);
+    expect(isAgentPluginToolAvailableByInstance(instance, 'read_original', WORKDIR)).toBe(false);
+    setGhostDisabledForWorkdir(WORKDIR, instance, false);
+    setupAssessmentMock.mockReturnValue({ state: 'required', revision: 0, groups: [] });
+    expect(isAgentPluginToolAvailableByInstance(instance, 'read_original', WORKDIR)).toBe(false);
+  });
+});
+
 describe('Retired plugin discovery', () => {
   it.each(['claude-code', 'codex', 'pi'] as const)('%s hides retired plugins and rejects stale calls without spawning', async (agentKind) => {
     const ghost = manualOnlyGhost();
@@ -2250,13 +2353,15 @@ describe('Manual-only Ghost discovery and read gates', () => {
       const deps = makeDeps(agentKind);
       const roster = deps.getRosterItems?.() ?? [];
       expect(roster.map(({ id }) => id)).toEqual(['workflow-guide', 'art']);
-      expect(roster[0]).toEqual({
+      const { instanceKey, ...rosterItem } = roster[0];
+      expect(instanceKey).toBe('workflow-guide');
+      expect(rosterItem).toEqual({
         id: 'workflow-guide', namespace: null, name: 'Workflow Guide', recall: ghost.manifest.whenToUse,
       });
       const ghosts = await deps.listAwakeGhosts();
       expect(ghosts).toHaveLength(2);
       expect(ghosts[0]).toEqual({
-        ...roster[0],
+        ...rosterItem,
         namespace: null,
         tools: [],
         manual: [{ name: 'workflow-guide', description: 'Build workflow' }],
@@ -2268,7 +2373,7 @@ describe('Manual-only Ghost discovery and read gates', () => {
         _registeredTools: Record<string, { description?: string }>;
       };
       const promptItems = prompt.split('\n').filter((line) => line.startsWith('{')).map((line) => JSON.parse(line));
-      expect(promptItems).toContainEqual({ ...roster[0], command: '' });
+      expect(promptItems).toContainEqual({ ...rosterItem, command: '' });
       expect(server._registeredTools.ghost_list.description).toContain(prompt);
       expect(getGhostRosterPrompt({ workingDir: WORKDIR })).toBe(prompt);
       expect(prompt).not.toContain('Build workflow');
@@ -2867,6 +2972,7 @@ describe('session-context 宿主铸造', () => {
     expect(dispatchMock).toHaveBeenCalledWith(
       expect.objectContaining({
         ghostId: namespace === null ? 'art' : '_ns__acme__art',
+        agentCall: true,
         args: {
           session_context: {
             session_id: 's1',
@@ -4500,6 +4606,7 @@ describe('plugin page audience and shared tool execution', () => {
     expect(await callPage(ghost)).toMatchObject({ ok: true, result: 'done' });
     expect(dispatchMock).toHaveBeenCalledWith(expect.objectContaining({
       ghostId: installedGhostStoragePart(ghost), tool: 'run',
+      agentCall: false,
       args: expect.objectContaining({ session_context: expect.objectContaining({ session_id: 's1' }) }),
     }));
     expect(listInstalledAsyncMock).not.toHaveBeenCalled();

@@ -1,3 +1,4 @@
+import { isHandledImTask } from '@cindy/maker-shared/live-task-priority';
 import { useWallpaper } from '@/theme/wallpaper';
 import { taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
 import {
@@ -133,7 +134,8 @@ function SwipeableSessionRowInner({
   children,
 }: SwipeableSessionRowProps) {
   const { t } = useTranslation();
-  const completeAction = !hideRightActions && inboxMode && session.status !== 'archived' && onComplete !== undefined;
+  const handledIm = inboxMode && isHandledImTask(session);
+  const completeAction = !handledIm && !hideRightActions && inboxMode && session.status !== 'archived' && onComplete !== undefined;
   const onArchive = completeAction && onComplete !== undefined ? onComplete : onArchiveProp;
   const instanceId = useId();
   const rowKey = `${instanceId}:${session.id}`;
@@ -212,7 +214,7 @@ function SwipeableSessionRowInner({
     methodsRef.current?.close();
   }, [releaseDisclosureHold, resetFullSwipeLock]);
 
-  const snoozeAction = !hideRightActions && inboxMode && session.status !== 'archived' && !!onSnooze;
+  const snoozeAction = !handledIm && !hideRightActions && inboxMode && session.status !== 'archived' && !!onSnooze;
 
   const gestureInputs = useRef({
     registry,
@@ -400,14 +402,14 @@ function SwipeableSessionRowInner({
     ],
   );
 
-  const { action: statusAction, label: statusLabel } = statusToggleAction(session.status);
+  const { action: statusAction, label: statusLabel } = statusToggleAction(handledIm ? 'archived' : session.status);
 
   const renderRightActions = useCallback(
     (_progress: SharedValue<number>, translation: SharedValue<number>) => {
       translationRef.current = translation;
       return (
         <RightActionsPanel
-          archiveLabel={completeAction ? t('devices.list.menu.inbox.complete') : statusLabel}
+          archiveLabel={handledIm ? t('devices.list.menu.inbox.wake') : completeAction ? t('devices.list.menu.inbox.complete') : statusLabel}
           complete={completeAction}
           archived={statusAction === "restore"}
           fullSwipeCommitted={leftFullSwipeCommitted}
@@ -418,7 +420,7 @@ function SwipeableSessionRowInner({
           rowWidth={rowWidth}
           secondaryLabel={secondaryLabel}
           snoozeAction={snoozeAction}
-          showSecondary={!inboxMode || session.status !== 'archived'}
+          showSecondary={!inboxMode || (!handledIm && session.status !== 'archived')}
           styles={styles}
           testID={testID}
           translation={translation}
@@ -434,7 +436,7 @@ function SwipeableSessionRowInner({
       acquireDisclosureHold,
       handleOptionsPress,
       rowWidth,
-      secondaryLabel, snoozeAction, inboxMode, session.status, completeAction, t,
+      secondaryLabel, snoozeAction, inboxMode, session.status, completeAction, handledIm, t,
       styles,
       testID,
     ],

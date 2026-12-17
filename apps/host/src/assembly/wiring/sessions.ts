@@ -8,9 +8,12 @@ import { getActiveCatalog } from '../../../../desktop/src/main/maker-host/active
 import { resolveSessionContextWindow } from '../../../../desktop/src/shared/sessionContextWindow.js';
 import type { HostAssemblySources } from '../context.js';
 import type { SharedWiringServices } from './services.js';
+import type { HostGoalRuntime } from '../../agent/goal-runtime.js';
 
-export interface SessionsServices extends Pick<SharedWiringServices, 'agentGraph' | 'inputQueue'> {
+export interface SessionsServices extends Pick<SharedWiringServices, 'agentGraph' | 'inputQueue' | 'admission' | 'sessionControlAdmission'> {
+  readonly applySessionModelPreference: HostAssemblySources['applySessionModelPreference'];
   readonly generatedImages: ReturnType<typeof createHostGeneratedImages>;
+  readonly hostGoal: HostGoalRuntime;
   readonly hostAutoTitle: HostAssemblySources['titlePrompt'];
   readonly hostSessionStop: ReturnType<typeof createHostSessionStop>;
   readonly hostTaskSummary: ReturnType<typeof createHostTaskSummary>;
@@ -21,9 +24,19 @@ export interface SessionsServices extends Pick<SharedWiringServices, 'agentGraph
   readonly startupResume: ReturnType<typeof createStartupResumeCore>;
 }
 
+export function sessionControlPorts(ports: Pick<SessionsServices, 'sessionControlAdmission' | 'hostGoal' | 'admission'>): NonNullable<HostAssemblySources['sessionMount']> {
+  return {
+    admission: () => ports.sessionControlAdmission,
+    writer: () => ports.admission,
+    goal: owner => ports.hostGoal.controls(owner),
+  };
+}
+
 export function wireSessions(ports: SessionsServices) {
   return {
+    sessionMount: sessionControlPorts(ports),
     titlePrompt: ports.hostAutoTitle,
+    applySessionModelPreference: ports.applySessionModelPreference,
     runtimeCreatePorts: ports.runtimeCreatePorts,
     readHostErrorBinding: (id, instance) => ports.inputQueue.readErrorBinding(id, instance),
     waitForSessionError: (sid, cid) => ports.inputQueue.whenTurnErrorPersisted(sid, cid),
@@ -40,6 +53,7 @@ export function wireSessions(ports: SessionsServices) {
       startupResumeSummary: () => ports.startupResume.summary(),
       resolveContextWindow: session => resolveSessionContextWindow(getActiveCatalog(), session),
     },
+    mergeQueuedInputs: (id, ids, opts, check) => ports.inputQueue.mergeLocal(id, ids, opts, check),
     moveQueuedInput: (id, clientId, index, opts, check) => ports.inputQueue.moveLocal(id, clientId, index, opts, check),
     sessionTaskSummary: { setPinnedSectionCardMode: enabled => ports.hostTaskSummary.setPinnedSectionCardMode(enabled) },
     sessionStop: ports.hostSessionStop.ipc,

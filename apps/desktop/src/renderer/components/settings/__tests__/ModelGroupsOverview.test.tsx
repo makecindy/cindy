@@ -1,10 +1,11 @@
 // @vitest-environment jsdom
 
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { createRef } from 'react';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { ProviderView } from '@cindy/model-providers';
+import { resetSharedQuotaReadsForTest } from '@/features/model-groups/providerAccountPools';
 import { resetPluginEnginesStoreForTests } from '@/hooks/usePluginEngines';
 import { beginProvidersRefresh, commitProvidersSnapshot, invalidateProvidersSnapshot } from '@/lib/providersSnapshotStore';
 import { __testing as localGroups } from '@/features/provider-group/useLocalProviderGroups';
@@ -13,7 +14,8 @@ import type { ModelSelectorProps } from '@/components/new-chat/ModelSelector';
 import type { ModelGroupResolveResult, ModelGroupsConfig } from '../../../../shared/modelGroups';
 
 const i18nValue = {
-  t: (key: string, values?: { count?: number }) => key === 'modelGroups.sourceCount' ? `${key}:${values?.count}` : key,
+  t: (key: string, values?: { count?: number; index?: number }) => key === 'modelGroups.sourceCount' ? `${key}:${values?.count}`
+    : values?.index ? `${key}:${values.index}` : key,
   i18n: { language: 'en' },
 };
 vi.mock('react-i18next', async (importOriginal) => ({
@@ -58,14 +60,84 @@ vi.mock('@/features/model-groups/modelGroupsClient', () => ({
   useModelGroups: () => ({ config, loaded: true }),
 }));
 
-import { ModelGroupsOverview } from '../ModelGroupsOverview';
+import type { SourceOption } from '../ModelGroupsAutoRoutes';
+import { ModelGroupsOverview as Overview, useModelGroupsOverviewData } from '../ModelGroupsOverview';
+import { RoutingPrivacy, useRoutingAliases } from '../routingPrivacy';
 import { ModelGroupsSection } from '../ModelGroupsSection';
 import { SettingsEscapeHarness } from './SettingsEscapeHarness';
+
+function ModelGroupsOverview({ hidden = false, ...props }: Omit<React.ComponentProps<typeof Overview>, 'data'> & { hidden?: boolean }) {
+  const data = useModelGroupsOverviewData(props.config);
+  const privacy = useRoutingAliases(hidden, [], props.config, data.graph.pools, data.graph.remotePools);
+  return <RoutingPrivacy.Provider value={privacy}><Overview {...props} data={data} /></RoutingPrivacy.Provider>;
+}
 
 const SOL = { agentKind: 'codex', providerId: 'openai', model: 'sol' } as const;
 const TERRA = { agentKind: 'codex', providerId: 'openai', model: 'terra' } as const;
 let config: ModelGroupsConfig = { routes: [{ id: 'r1', name: 'Dev', strategy: 'order', candidates: [SOL, TERRA] }] } as ModelGroupsConfig;
 const quota = (usedPercent: number) => ({ usedPercent, resetAtMs: Date.now() + 3_600_000, windowMs: 7 * 86_400_000 });
+
+describe('ModelGroupsOverview list visibility and aliases', () => {
+  it('refreshes a received share after returning to the list and retains the reading while the list is hidden', async ({ onTestFinished }) => {
+    const shareId = '718a8782-c7c4-4f03-b453-c0cf01cc685f';
+    const routed: ModelGroupsConfig = { routes: [{
+      id: 'shared-route', name: 'Shared', strategy: 'order', candidates: [{ ...SOL, agentDeviceId: `share:${shareId}` }],
+    }] };
+    const reading = (remainingPercent: number) => ({
+      status: { quota: 'ready' },
+      quota: { group: false, accounts: [{ usage: { plugin: { windows: [{ remainingPercent }] } } }] },
+    });
+    const command = vi.fn().mockResolvedValue(reading(71));
+    const started = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(started);
+    onTestFinished(() => clock.mockRestore());
+    Object.assign(window, { electronAPI: {
+      modelGroups: { resolve: vi.fn().mockResolvedValue(null), decisions: vi.fn().mockResolvedValue([]) },
+      providerShare: { command },
+    } });
+    const { result, rerender } = renderHook(({ visible }) => useModelGroupsOverviewData(routed, undefined, visible),
+      { initialProps: { visible: true } });
+    const readQuota = () => result.current.graph.shareQuota.get(shareId)?.accounts;
+    await waitFor(() => expect(readQuota()).toEqual(reading(71).quota.accounts));
+    expect(command).toHaveBeenCalledTimes(1);
+
+    rerender({ visible: false });
+    clock.mockReturnValue(started + 31_000);
+    command.mockResolvedValue(reading(43));
+    expect(readQuota()).toEqual(reading(71).quota.accounts);
+    expect(command).toHaveBeenCalledTimes(1);
+
+    rerender({ visible: true });
+    await waitFor(() => expect(readQuota()).toEqual(reading(43).quota.accounts));
+    expect(command).toHaveBeenCalledTimes(2);
+  });
+
+  it('uses each automatic route family for both parent and expanded model IDs after sources are reordered', () => {
+    const antigravity = { providerId: 'acp-plugin:antigravity:agy' };
+    const anthropic = { providerId: 'anthropic' };
+    const routed: ModelGroupsConfig = {
+      routes: [{ id: 'expanded-opus', name: 'Opus', strategy: 'order', candidates: [],
+        parent: { id: 'auto:anthropic', name: 'Anthropic · demo@example.com' } }],
+      sourceRoutes: [
+        { id: 'auto:anthropic', name: 'Anthropic · demo@example.com', auto: true, strategy: 'order',
+          sources: [{ ...antigravity, sameModelsOnly: true }, anthropic] },
+        { id: 'auto:antigravity', name: 'Antigravity · demo@example.com', auto: true, strategy: 'order', sources: [antigravity] },
+      ],
+    };
+    const options: SourceOption[] = [{
+      key: antigravity.providerId, providerId: antigravity.providerId, label: 'Antigravity', usable: true,
+      pluginEngine: {
+        key: 'antigravity:agy', providerId: antigravity.providerId, ghostId: 'antigravity', harnessId: 'agy',
+        name: 'Antigravity', availability: { state: 'available' }, models: [], permissionModes: [],
+        defaultPermissionMode: 'ask',
+      },
+    }];
+    const { result } = renderHook(() => useRoutingAliases(true, options, routed, new Map(), new Map()));
+    expect(result.current?.route('auto:anthropic')).toBe('Anthropic');
+    expect(result.current?.route('expanded-opus')).toBe('Anthropic');
+    expect(result.current?.route('auto:antigravity')).toBe('Antigravity');
+  });
+});
 
 describe('ModelGroupsOverview source quota', () => {
   it('shows the current quota on every source, including ones never picked before', async () => {
@@ -237,7 +309,10 @@ describe('ModelGroupsOverview accounts on another computer of the user', () => {
       ? { providerId: 'anthropic', configured: true, strategy: 'expiring', accounts: there[deviceId] }
       : Promise.reject(new Error('not an own computer'))));
     Object.assign(window, { electronAPI: {
-      modelGroups: { resolve: vi.fn().mockResolvedValue(null), decisions: vi.fn().mockResolvedValue([]) },
+      modelGroups: { resolve: vi.fn().mockResolvedValue(null), decisions: vi.fn().mockResolvedValue(['studio', 'mini'].map((device, index) => ({
+        at: Date.now() + index, groupType: 'route', groupId: 'r1', groupName: 'Dev', outcome: 'routed', ...claude(device),
+        accountId: device === 'mini' ? 'default' : 'main', sourceName: 'same@example.com',
+      }))) },
       deviceLink: { invoke, onRemotePush: () => () => {}, onPresenceChanged: () => () => {} },
     } });
     vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
@@ -278,6 +353,15 @@ describe('ModelGroupsOverview accounts on another computer of the user', () => {
     expect(mini.getAttribute('aria-label')).not.toContain('modelGroups.why.off');
     expect(onlyThere?.getAttribute('aria-label')).not.toContain('modelGroups.why.off');
     expect(lineTo(mini, onlyThere!)?.getAttribute('stroke-dasharray')).toBeNull();
+    view.rerender(<ModelGroupsOverview hidden config={routed} onOpenRoute={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: 'modelGroups.overview.recentTitle' }));
+    const hiddenAccount = Array.from(view.container.querySelectorAll('[data-model-group-node^="account:"]'))
+      .find((cell) => cell.getAttribute('data-model-group-node') === sharedAccount.getAttribute('data-model-group-node'));
+    const accountLabel = hiddenAccount?.querySelector('span.truncate')?.textContent;
+    expect(accountLabel).toMatch(/^providerGroup.member.accountFallback:/);
+    const decisions = within(screen.getByTestId('model-groups-recent'));
+    expect(decisions.getAllByText((label) => label.includes(accountLabel!))).toHaveLength(2);
+    expect(view.container.textContent).not.toMatch(/same@example\.com|ops@example\.com/);
   });
 
   it('reads and draws accounts for own remote plugin engines that declare accounts, deduplicates by accountKey, and skips engines without accounts or shares', async () => {
@@ -447,12 +531,174 @@ describe('ModelGroupsOverview accounts on another computer of the user', () => {
         .find((cell) => cell.getAttribute('data-model-group-node') === id);
 
       await waitFor(() => expect(routeButton()?.querySelector('[data-model-group-node-left]')?.textContent).toBe('90%'));
-      expect(accountButton(`account:mini\u0000${AGY}\u0000cherry`)?.querySelector('[data-model-group-node-left]')?.textContent).toBe('0%');
+      expect(accountButton(`account:${AGY}\u0000sub1`)?.querySelector('[data-model-group-node-left]')?.textContent).toBe('84%');
+      expect(accountButton(`account:mini\u0000${AGY}\u0000cherry`)?.querySelector('[data-model-group-node-left]')?.textContent).toBe('96%');
+      expect(accountButton(`account:${AGY}\u0000claude-only`)?.querySelector('[data-model-group-node-left]')?.textContent).toBe('0%');
 
       fireEvent.mouseEnter(routeButton()!);
       expect(accountButton(`account:${AGY}\u0000sub1`)?.querySelector('[data-model-group-node-left]')?.textContent).toBe('84%');
       expect(accountButton(`account:mini\u0000${AGY}\u0000cherry`)?.querySelector('[data-model-group-node-left]')?.textContent).toBe('96%');
       expect(accountButton(`account:${AGY}\u0000claude-only`)?.querySelector('[data-model-group-node-left]')).toBeNull();
+    } finally {
+      view.unmount();
+      resetPluginEnginesStoreForTests();
+    }
+  });
+
+  it('defaults shared and local Antigravity account cards to Gemini weekly at rest and on account hover when Claude weekly is higher', async () => {
+    const AGY = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const SHARE_ID = '99999999-9999-4999-8999-999999999999';
+    const SHARE = `share:${SHARE_ID}`;
+    const now = Date.now();
+    const geminiReset = now + 46 * 3_600_000;
+    const claudeReset = now + 63 * 3_600_000;
+    const shortReset = now + 3 * 3_600_000;
+    const geminiConfig = {
+      sourceRoutes: [
+        {
+          id: 'auto:antigravity',
+          name: 'Google Gemini',
+          strategy: 'expiring',
+          auto: true,
+          sources: [{ providerId: AGY }, { providerId: AGY, agentDeviceId: SHARE }],
+        },
+      ],
+      routes: [
+        {
+          id: 'auto:antigravity:gemini',
+          name: 'Gemini 4 Neon',
+          strategy: 'expiring',
+          parent: { id: 'auto:antigravity', name: 'Google Gemini', model: 'gemini-4-neon' },
+          candidates: [
+            { agentKind: 'acp', providerId: AGY, model: 'gemini-4-neon' },
+            { agentKind: 'acp', providerId: AGY, agentDeviceId: SHARE, model: 'gemini-4-neon' },
+          ],
+        },
+      ],
+    } as unknown as ModelGroupsConfig;
+    const localPool = {
+      providerId: AGY,
+      configured: true,
+      strategy: 'expiring',
+      accounts: [
+        {
+          id: 'sub1',
+          identity: 'sub1@example.com',
+          accountKey: 'plugin:agy:sub1',
+          paused: false,
+          limit: 4,
+          weight: 1,
+          directory: 'sub1',
+          status: 'ready',
+          running: 0,
+          usage: {
+            plugin: {
+              updatedAt: now - 1_000,
+              windows: [
+                { label: 'Gemini Models · weekly', remainingPercent: 21, resetsAt: geminiReset, windowMinutes: 10_080, models: ['gemini-4-neon'] },
+                { label: 'Gemini Models · 5h', remainingPercent: 91, resetsAt: shortReset, windowMinutes: 300, models: ['gemini-4-neon'] },
+                { label: 'Claude and GPT models · weekly', remainingPercent: 84, resetsAt: claudeReset, windowMinutes: 10_080, models: ['claude-opus-4-6-thinking'] },
+                { label: 'Claude and GPT models · 5h', remainingPercent: 100, resetsAt: shortReset, windowMinutes: 300, models: ['claude-opus-4-6-thinking'] },
+              ],
+            },
+          },
+        },
+        {
+          id: 'sub2',
+          identity: 'sub2@example.com',
+          accountKey: 'plugin:agy:sub2',
+          paused: false,
+          limit: 4,
+          weight: 1,
+          directory: 'sub2',
+          status: 'ready',
+          running: 0,
+          usage: {
+            plugin: {
+              updatedAt: now - 1_000,
+              windows: [
+                { label: 'Gemini Models · weekly', remainingPercent: 55, resetsAt: geminiReset, windowMinutes: 10_080, models: ['gemini-4-neon'] },
+                { label: 'Claude and GPT models · weekly', remainingPercent: 90, resetsAt: claudeReset, windowMinutes: 10_080, models: ['claude-opus-4-6-thinking'] },
+              ],
+            },
+          },
+        },
+      ],
+    };
+    const providerShare = {
+      command: vi.fn(async () => ({
+        status: { quota: 'ready' },
+        quota: {
+          group: false,
+          accounts: [
+            {
+              state: 'ready' as const,
+              updatedAt: now - 1_000,
+              balance: null,
+              windows: [
+                { kind: 'week' as const, label: 'Gemini Models · weekly', remainingPercent: 0, resetsAt: geminiReset, windowMinutes: 10_080, models: ['gemini-4-neon'] },
+                { kind: 'week' as const, label: 'Claude and GPT models · weekly', remainingPercent: 0, resetsAt: claudeReset, windowMinutes: 10_080, models: ['claude-opus-4-6-thinking'] },
+              ],
+            },
+            {
+              state: 'ready' as const,
+              updatedAt: now - 1_000,
+              balance: null,
+              windows: [
+                { kind: 'week' as const, label: 'Gemini Models · weekly', remainingPercent: 21, resetsAt: geminiReset, windowMinutes: 10_080, models: ['gemini-4-neon'] },
+                { kind: 'session' as const, label: 'Gemini Models · 5h', remainingPercent: 91, resetsAt: shortReset, windowMinutes: 300, models: ['gemini-4-neon'] },
+                { kind: 'week' as const, label: 'Claude and GPT models · weekly', remainingPercent: 84, resetsAt: claudeReset, windowMinutes: 10_080, models: ['claude-opus-4-6-thinking'] },
+                { kind: 'session' as const, label: 'Claude and GPT models · 5h', remainingPercent: 100, resetsAt: shortReset, windowMinutes: 300, models: ['claude-opus-4-6-thinking'] },
+              ],
+            },
+          ],
+        },
+      })),
+    };
+    resetPluginEnginesStoreForTests();
+    Object.assign(window, {
+      electronAPI: {
+        maker: {
+          listPluginEngines: vi.fn().mockResolvedValue([
+            {
+              key: '_root__cindy-antigravity-acp:agy',
+              providerId: AGY,
+              ghostId: '_root__cindy-antigravity-acp',
+              name: 'Google Gemini',
+              harnessBrand: 'antigravity',
+              models: [],
+              availability: { state: 'available' },
+              accounts: { methods: [{ id: 'oauth', label: 'Sign in' }] },
+            },
+          ]),
+          onPluginEnginesChanged: () => () => {},
+        },
+        modelGroups: { resolve: vi.fn().mockResolvedValue(null), decisions: vi.fn().mockResolvedValue([]) },
+        subscriptionAccounts: {
+          command: vi.fn().mockResolvedValue(localPool),
+          onChanged: () => () => {},
+        },
+        providerShare,
+      },
+    });
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    const view = render(<ModelGroupsOverview config={geminiConfig} onOpenRoute={vi.fn()} />);
+    try {
+      const routeButton = () => document.querySelector<HTMLElement>('[data-model-group-node="route:auto:antigravity"]');
+      const accountButton = (id: string) => [...document.querySelectorAll<HTMLElement>('[data-model-group-node^="account:"]')]
+        .find((cell) => cell.getAttribute('data-model-group-node') === id);
+      const sharedAccountId = `account:${SHARE}\u0000${AGY}\u0000#1`;
+      const localAccountId = `account:${AGY}\u0000sub1`;
+
+      await waitFor(() => expect(accountButton(sharedAccountId)?.querySelector('[data-model-group-node-left]')?.textContent).toBe('21%'));
+      expect(accountButton(localAccountId)?.querySelector('[data-model-group-node-left]')?.textContent).toBe('21%');
+
+      fireEvent.mouseEnter(accountButton(sharedAccountId)!);
+      expect(accountButton(sharedAccountId)?.querySelector('[data-model-group-node-left]')?.textContent).toBe('21%');
+
+      fireEvent.mouseEnter(routeButton()!);
+      expect(accountButton(sharedAccountId)?.querySelector('[data-model-group-node-left]')?.textContent).toBe('21%');
+      expect(accountButton(localAccountId)?.querySelector('[data-model-group-node-left]')?.textContent).toBe('21%');
     } finally {
       view.unmount();
       resetPluginEnginesStoreForTests();
@@ -837,6 +1083,62 @@ describe('ModelGroupsSection route edits', () => {
     }
   });
 
+  it.each([25, 100])('uses the expanded Spark bucket in the merged row and edge with %i%% used', async (sparkUsed) => {
+    const previous = config;
+    const previousApi = window.electronAPI;
+    const spark = { ...SOL, model: 'gpt-5.3-codex-spark' };
+    const merged = { id: 'auto:openai', model: spark.model };
+    config = {
+      routes: [
+        { id: 'merged-spark', name: 'Merged Spark', strategy: 'order', candidates: [{ ...spark, merged }] },
+        { id: 'spark-child', name: 'Spark', strategy: 'order', parent: { ...merged, name: 'OpenAI' }, candidates: [spark] },
+      ],
+      sourceRoutes: [{ id: merged.id, name: 'OpenAI', strategy: 'order', sources: [spark] }],
+    };
+    const token = beginProvidersRefresh();
+    const provider = { id: 'openai', name: 'OpenAI', connected: true, models: {}, subscriptionAccountPool: 'openai' } as ProviderView;
+    commitProvidersSnapshot(token, { dataOwnerId: token.owner.dataOwnerId, ownerGeneration: 1, providers: [provider], providerOrder: [] });
+    const bucket = (limitId: string, limitName: string | null, usedPercent: number) => ({
+      limitId, limitName, updatedAt: Date.now(), secondary: null,
+      primary: { usedPercent, windowMinutes: 300, resetsAt: Math.floor(Date.now() / 1000) + 3_600 },
+    });
+    const command = vi.fn().mockResolvedValue({ providerId: 'openai', configured: true, strategy: 'auto', accounts: [{
+      id: 'spark-account', status: 'limited', paused: false, identity: 'spark@example.com',
+      usage: { codex: { credits: null, buckets: { codex: bucket('codex', null, 100), spark: bucket('spark', 'GPT-5.3-Codex-Spark', sparkUsed) } } },
+    }] });
+    const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return new DOMRect(this.dataset.modelGroupNode === 'route:merged-spark' ? 10 : 0, 0, 0, 0);
+    });
+    try {
+      Object.assign(window, { electronAPI: {
+        modelGroups: { decisions: async () => [], resolve: async () => ({ trace: [] }) },
+        subscriptionAccounts: { command, onChanged: () => () => {} },
+      } });
+      vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+      const view = render(<SettingsEscapeHarness><ModelGroupsSection /></SettingsEscapeHarness>);
+      const exhausted = sparkUsed === 100;
+      const source = () => view.container.querySelector('[data-model-group-kind="model"] [data-model-group-column="sources"] [data-model-group-node]');
+      await waitFor(() => expect(source()?.querySelector('[data-model-group-node-left]')?.textContent)
+        .toMatch(exhausted ? /modelGroups\.settings\.quotaReset/ : `${100 - sparkUsed}%`));
+      const edge = view.container.querySelector('svg path[d^="M10 0 C"]')!;
+      expect(edge).not.toBeNull();
+      expect(edge.getAttribute('stroke-dasharray')).toBe(exhausted ? '3 3' : null);
+      fireEvent.click(view.container.querySelector('[data-model-group-route="merged-spark"]')!);
+      const detail = await screen.findByTestId('model-group-route-detail');
+      await waitFor(() => {
+        const row = detail.querySelector('[data-model-group-candidate="0"]')!;
+        expect(row.className.includes('opacity-60')).toBe(exhausted);
+        expect(row.textContent?.includes('modelGroups.settings.quotaReset')).toBe(exhausted);
+      });
+    } finally {
+      cleanup();
+      bounds.mockRestore();
+      config = previous;
+      Object.assign(window, { electronAPI: previousApi });
+      act(() => invalidateProvidersSnapshot());
+    }
+  });
+
   it('moves the clicked source even when the list has not caught up with the last move', async () => {
     let latest = config;
     saveSpy.mockReset().mockImplementation(async (change) => { latest = change(latest); });
@@ -946,10 +1248,11 @@ describe('local subscription accounts that ran out of quota', () => {
   it('keeps the source usable and shows the remaining credits in the warning tone', async () => {
     const { cell, cleanup } = await renderSpent({ hasCredits: true, unlimited: false, balance: '33804.31' }, { routes: optedInRoutes });
     try {
-      await waitFor(() => expect(cell().querySelector('[data-model-group-node-credits]')?.textContent).toBe('modelGroups.overview.balance.creditsLeft'));
+      await waitFor(() => expect(cell().querySelector('[data-model-group-node-credits]')?.textContent).toBe('0% · modelGroups.overview.balance.creditsAmount'));
       expect(cell().className).not.toContain('opacity-60');
       expect(cell().getAttribute('aria-label')).not.toMatch(/quotaReset/);
-      expect(cell().querySelector('[data-model-group-node-left]')!.className).toContain('--quota-bar-warn');
+      expect(cell().querySelector('[data-source-quota-percent]')!.className).toContain('--quota-bar-crit');
+      expect(cell().querySelector('[data-source-credits-balance]')!.className).toContain('--quota-bar-warn');
       expect(screen.getByTestId('model-groups-map').querySelector('path[stroke-dasharray]')).toBeNull();
       const route = screen.getByTestId('model-groups-map').querySelector('[data-model-group-node^="route:"] [data-model-group-node-left]')!;
       expect(route.textContent).toBe('0%');
@@ -975,12 +1278,13 @@ describe('local subscription accounts that ran out of quota', () => {
       await waitFor(() => {
         const badge = cell().querySelector('[data-model-group-node-credits]');
         expect(badge?.textContent).toBe(mode === 'unapproved'
-          ? 'modelGroups.overview.balance.creditsDisabled' : 'modelGroups.overview.balance.creditsLeft');
-        expect(badge?.className).toContain(mode === 'unapproved' ? '--quota-bar-crit' : '--quota-bar-warn');
+          ? '0% · modelGroups.overview.balance.creditsAmountDisabled' : '0% · modelGroups.overview.balance.creditsAmount');
+        expect(badge?.querySelector('[data-source-quota-percent]')?.className).toContain('--quota-bar-crit');
+        expect(badge?.querySelector('[data-source-credits-balance]')?.className).toContain(mode === 'unapproved' ? '--text-secondary' : '--quota-bar-warn');
         if (mode === 'pool') {
           const accountBadge = screen.getByText('sub@example.com').closest('button')?.querySelector('[data-model-group-node-credits]');
-          expect(accountBadge?.textContent).toBe('modelGroups.overview.balance.creditsLeft');
-          expect(accountBadge?.className).toContain('--quota-bar-warn');
+          expect(accountBadge?.textContent).toBe('0% · modelGroups.overview.balance.creditsAmount');
+          expect(accountBadge?.querySelector('[data-source-credits-balance]')?.className).toContain('--quota-bar-warn');
         }
       });
     } finally {
@@ -996,7 +1300,7 @@ describe('local subscription accounts that ran out of quota', () => {
         expect(balance).not.toBeNull();
         return balance!;
       });
-      const tone = [...mapBalance.classList].find(className => className.includes('--quota-bar-'));
+      const tone = [...mapBalance.querySelector('[data-source-credits-balance]')!.classList].find(className => className.includes('--quota-bar-'));
       expect(tone).toContain('--quota-bar-warn');
       fireEvent.click(screen.getByTestId('model-groups-map').querySelector('button[data-model-group-node^="route:"]')!);
       await waitFor(() => {
@@ -1014,9 +1318,868 @@ describe('local subscription accounts that ran out of quota', () => {
       await waitFor(() => expect(cell().getAttribute('aria-label')).toMatch(/quotaReset/));
       expect(cell().className).toContain('opacity-60');
       expect(cell().querySelector('[data-model-group-node-credits]')).toBeNull();
-      expect(cell().querySelector('[data-model-group-node-left]')!.className).toContain('--quota-bar-crit');
+      expect(cell().querySelector('[data-source-quota-percent]')).toBeNull();
+      expect(cell().querySelector('[data-model-group-node-left]')?.textContent).toMatch(/quotaReset/);
     } finally {
       cleanup();
+    }
+  });
+});
+
+describe('ModelGroupsOverview exhausted share and remote account edges', () => {
+  afterEach(() => {
+    cleanup();
+    resetSharedQuotaReadsForTest();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  const bindLineTracker = () => {
+    let nextY = 10;
+    const ys = new WeakMap<Element, number>();
+    const yOf = (element: Element) => {
+      let y = ys.get(element);
+      if (y === undefined) {
+        y = nextY;
+        nextY += 20;
+        ys.set(element, y);
+      }
+      return y;
+    };
+    const bounds = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+      return this.dataset.modelGroupNode ? new DOMRect(0, yOf(this), 0, 0) : new DOMRect(0, 0, 0, 0);
+    });
+    const lineTo = (container: HTMLElement, from: Element, to: Element) => {
+      const start = yOf(from);
+      const end = yOf(to);
+      return container.querySelector(`svg path[d^="M0 ${start} C"][d$=", 0 ${end}"]`);
+    };
+    return { bounds, lineTo };
+  };
+
+  it.each([false, true])('clears expired share quota edges without another snapshot (hidden account: %s)', async (withHiddenAccount) => {
+    const previousApi = window.electronAPI;
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    const now = Date.now();
+    const shareId = 'f917e67b-9118-4c15-b441-66fae7ac4768';
+    const shared = `share:${shareId}`;
+    const exhausted = (delayMs: number) => ({
+      state: 'ready' as const, updatedAt: now, balance: null,
+      windows: [{ kind: 'week' as const, label: null, remainingPercent: 0, resetsAt: now + delayMs, windowMinutes: 10_080 }],
+    });
+    const accounts = withHiddenAccount ? [...Array.from({ length: 12 }, () => exhausted(2_000)), exhausted(1_000)] : [exhausted(1_000)];
+    const command = vi.fn().mockResolvedValue({ status: { quota: 'ready' }, quota: { group: withHiddenAccount, accounts } });
+    const routed: ModelGroupsConfig = { routes: [{ id: 'reset-share', name: 'Shared Claude', strategy: 'order', candidates: [
+      { agentKind: 'cc', providerId: 'anthropic', model: 'claude-sonnet-4-6', agentDeviceId: shared },
+    ] }] };
+    const { bounds, lineTo } = bindLineTracker();
+    try {
+      Object.assign(window, { electronAPI: {
+        modelGroups: { resolve: vi.fn().mockResolvedValue(null), decisions: vi.fn().mockResolvedValue([]) },
+        providerShare: { command },
+      } });
+      vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+      const view = render(<ModelGroupsOverview config={routed} onOpenRoute={vi.fn()} />);
+      await act(async () => {});
+      const route = view.container.querySelector('[data-model-group-node="route:reset-share"]')!;
+      const source = view.container.querySelector('[data-model-group-node^="source:"]')!;
+      const account = view.container.querySelector('[data-model-group-node^="account:"]');
+      const dash = (from: Element, to: Element) => lineTo(view.container, from, to)!.getAttribute('stroke-dasharray');
+      expect(dash(route, source)).toBe('3 3');
+      expect(source.className).toContain('opacity-60');
+      if (withHiddenAccount) expect(dash(source, account!)).toBe('3 3');
+
+      await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+      expect(dash(route, source)).toBeNull();
+      expect(source.className).not.toContain('opacity-60');
+      if (withHiddenAccount) {
+        expect(dash(source, account!)).toBe('3 3');
+        await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
+        expect(dash(source, account!)).toBeNull();
+      }
+      expect(command).toHaveBeenCalledTimes(1);
+    } finally {
+      cleanup();
+      bounds.mockRestore();
+      vi.useRealTimers();
+      Object.assign(window, { electronAPI: previousApi });
+    }
+  });
+
+  it('dashes exhausted shared accounts individually and dashes the share source when every account is exhausted', async () => {
+    const SHARE_ID = '11111111-1111-4111-8111-111111111111';
+    const SHARE = `share:${SHARE_ID}`;
+    const now = Date.now();
+    const resetSoon = now + 2 * 3_600_000;
+    const resetLater = now + 6 * 3_600_000;
+    const shareAccount = (remainingPercent: number, resetsAt: number) => ({
+      state: 'ready' as const,
+      updatedAt: now - 1_000,
+      balance: null,
+      windows: [{ kind: 'week' as const, label: '7d', remainingPercent, resetsAt, windowMinutes: 10_080 }],
+    });
+    let shareAccounts = [
+      shareAccount(66, resetLater),
+      shareAccount(0, resetSoon),
+      shareAccount(0, resetLater),
+    ];
+    const providerShare = {
+      command: vi.fn(async () => ({ status: { quota: 'ready' }, quota: { group: true, accounts: shareAccounts } })),
+    };
+    Object.assign(window, { electronAPI: {
+      modelGroups: { resolve: vi.fn().mockResolvedValue(null), decisions: vi.fn().mockResolvedValue([]) },
+      providerShare,
+    } });
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    const { bounds, lineTo } = bindLineTracker();
+    const routed = {
+      routes: [{
+        id: 'child:gpt',
+        name: 'GPT',
+        strategy: 'order',
+        parent: { id: 'auto:openai', name: 'OpenAI' },
+        candidates: [{ agentKind: 'codex', providerId: 'openai', model: 'gpt-5', agentDeviceId: SHARE }],
+      }],
+      sourceRoutes: [{
+        id: 'auto:openai',
+        name: 'OpenAI',
+        auto: true,
+        strategy: 'order',
+        sources: [{ providerId: 'openai', agentDeviceId: SHARE }],
+      }],
+    } as unknown as ModelGroupsConfig;
+
+    const findNode = (container: HTMLElement, id: string) =>
+      [...container.querySelectorAll('[data-model-group-node]')].find((el) => el.getAttribute('data-model-group-node') === id) ?? null;
+
+    try {
+      const view = render(<ModelGroupsOverview config={routed} onOpenRoute={vi.fn()} />);
+      const accountNode = (idx: number) => findNode(view.container, `account:${SHARE}\u0000openai\u0000#${idx}`);
+      await waitFor(() => expect(accountNode(2)).not.toBeNull());
+
+      const routeNode = findNode(view.container, 'route:auto:openai')!;
+      const sourceNode = view.container.querySelector('[data-model-group-node^="source:"]')!;
+      const acc0 = accountNode(0)!;
+      const acc1 = accountNode(1)!;
+      const acc2 = accountNode(2)!;
+
+      expect(lineTo(view.container, routeNode, sourceNode)?.getAttribute('stroke-dasharray')).toBeNull();
+      expect(sourceNode.className).not.toContain('opacity-60');
+      expect(lineTo(view.container, sourceNode, acc0)?.getAttribute('stroke-dasharray')).toBeNull();
+      expect(acc0.className).not.toContain('opacity-60');
+      expect(lineTo(view.container, sourceNode, acc1)?.getAttribute('stroke-dasharray')).toBe('3 3');
+      expect(acc1.className).toContain('opacity-60');
+      expect(acc1.getAttribute('aria-label')).toMatch(/quotaReset/);
+      expect(lineTo(view.container, sourceNode, acc2)?.getAttribute('stroke-dasharray')).toBe('3 3');
+      expect(acc2.className).toContain('opacity-60');
+
+      view.unmount();
+      resetSharedQuotaReadsForTest();
+      shareAccounts = [shareAccount(0, resetLater), shareAccount(0, resetSoon)];
+      const allSpent = render(<ModelGroupsOverview config={routed} onOpenRoute={vi.fn()} />);
+      const spentAcc = (idx: number) => findNode(allSpent.container, `account:${SHARE}\u0000openai\u0000#${idx}`);
+      await waitFor(() => expect(spentAcc(1)).not.toBeNull());
+
+      const spentRoute = findNode(allSpent.container, 'route:auto:openai')!;
+      const spentSource = allSpent.container.querySelector('[data-model-group-node^="source:"]')!;
+      expect(lineTo(allSpent.container, spentRoute, spentSource)?.getAttribute('stroke-dasharray')).toBe('3 3');
+      expect(spentSource.className).toContain('opacity-60');
+      expect(spentSource.getAttribute('aria-label')).toMatch(/quotaReset/);
+      expect(lineTo(allSpent.container, spentSource, spentAcc(0)!)?.getAttribute('stroke-dasharray')).toBe('3 3');
+      expect(lineTo(allSpent.container, spentSource, spentAcc(1)!)?.getAttribute('stroke-dasharray')).toBe('3 3');
+    } finally {
+      bounds.mockRestore();
+    }
+  });
+
+  it('dashes remote plugin accounts only when the scoped pool is exhausted with a known reset time', async () => {
+    const AGY = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const now = Date.now();
+    const geminiReset = now + 2 * 3_600_000;
+    const claudeReset = now + 24 * 3_600_000;
+    let geminiLeft = 0;
+    let claudeLeft = 75;
+    const invoke = vi.fn(async () => ({
+      providerId: AGY,
+      configured: true,
+      strategy: 'expiring',
+      accounts: [{
+        id: 'remote-agy',
+        identity: 'remote-agy@gmail.com',
+        accountKey: 'plugin:agy:remote-agy',
+        paused: false,
+        limit: 4,
+        weight: 1,
+        directory: 'remote-agy',
+        status: 'ready',
+        running: 0,
+        usage: {
+          plugin: {
+            updatedAt: now - 1_000,
+            windows: [
+              { label: 'Gemini Models · 5h', remainingPercent: geminiLeft, resetsAt: geminiReset, windowMinutes: 300, models: ['gemini-4-neon'] },
+              { label: 'Claude and GPT models · weekly', remainingPercent: claudeLeft, resetsAt: claudeReset, windowMinutes: 10_080, models: ['claude-opus-4-6-thinking'] },
+            ],
+          },
+        },
+      }],
+    }));
+    Object.assign(window, { electronAPI: {
+      modelGroups: { resolve: vi.fn().mockResolvedValue(null), decisions: vi.fn().mockResolvedValue([]) },
+      deviceLink: { invoke, onRemotePush: () => () => {}, onPresenceChanged: () => () => {} },
+    } });
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    const { bounds, lineTo } = bindLineTracker();
+    const routed = {
+      routes: [{
+        id: 'child:gemini',
+        name: 'Gemini 4 Neon',
+        strategy: 'order',
+        parent: { id: 'auto:google-gemini', name: 'Google Gemini' },
+        candidates: [{ agentKind: 'acp', providerId: AGY, model: 'gemini-4-neon', agentDeviceId: 'mac-remote' }],
+      }],
+      sourceRoutes: [{
+        id: 'auto:google-gemini',
+        name: 'Google Gemini',
+        auto: true,
+        strategy: 'order',
+        sources: [{ providerId: AGY, agentDeviceId: 'mac-remote' }],
+      }],
+    } as unknown as ModelGroupsConfig;
+    const findNode = (container: HTMLElement, id: string) =>
+      [...container.querySelectorAll('[data-model-group-node]')].find((el) => el.getAttribute('data-model-group-node') === id) ?? null;
+
+    try {
+      const exhaustedView = render(<ModelGroupsOverview config={routed} onOpenRoute={vi.fn()} />);
+      const accId = `account:mac-remote\u0000${AGY}\u0000remote-agy`;
+      await waitFor(() => expect(findNode(exhaustedView.container, accId)).not.toBeNull());
+
+      const routeNode = findNode(exhaustedView.container, 'route:auto:google-gemini')!;
+      const sourceNode = exhaustedView.container.querySelector('[data-model-group-node^="source:"]')!;
+      const accountNode = findNode(exhaustedView.container, accId)!;
+      expect(lineTo(exhaustedView.container, routeNode, sourceNode)?.getAttribute('stroke-dasharray')).toBe('3 3');
+      expect(lineTo(exhaustedView.container, sourceNode, accountNode)?.getAttribute('stroke-dasharray')).toBe('3 3');
+      expect(sourceNode.className).toContain('opacity-60');
+      expect(accountNode.className).toContain('opacity-60');
+      expect(accountNode.getAttribute('aria-label')).toMatch(/quotaReset/);
+
+      exhaustedView.unmount();
+      resetSharedQuotaReadsForTest();
+      geminiLeft = 8;
+      claudeLeft = 0;
+
+      const availableView = render(<ModelGroupsOverview config={routed} onOpenRoute={vi.fn()} />);
+      await waitFor(() => expect(findNode(availableView.container, accId)).not.toBeNull());
+      const okRoute = findNode(availableView.container, 'route:auto:google-gemini')!;
+      const okSource = availableView.container.querySelector('[data-model-group-node^="source:"]')!;
+      const okAccount = findNode(availableView.container, accId)!;
+      expect(lineTo(availableView.container, okRoute, okSource)?.getAttribute('stroke-dasharray')).toBeNull();
+      expect(lineTo(availableView.container, okSource, okAccount)?.getAttribute('stroke-dasharray')).toBeNull();
+      expect(okSource.className).not.toContain('opacity-60');
+      expect(okAccount.className).not.toContain('opacity-60');
+    } finally {
+      bounds.mockRestore();
+    }
+  });
+
+  it('keeps a multi-model shared plugin account solid when another scoped model pool still has quota', async () => {
+    const AGY = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const SHARE_ID = '22222222-2222-4222-8222-222222222222';
+    const SHARE = `share:${SHARE_ID}`;
+    const now = Date.now();
+    const proReset = now + 2 * 3_600_000;
+    const flashReset = now + 3 * 3_600_000;
+    const weekReset = now + 41 * 3_600_000;
+    const providerShare = {
+      command: vi.fn(async () => ({
+        status: { quota: 'ready' },
+        quota: {
+          group: true,
+          accounts: [
+            {
+              state: 'ready' as const,
+              updatedAt: now - 1_000,
+              balance: null,
+              windows: [
+                { kind: 'session' as const, label: 'Gemini Models · 5h', remainingPercent: 0, resetsAt: proReset, windowMinutes: 300, models: ['gemini-3.1-pro-high'] },
+                { kind: 'session' as const, label: 'Gemini Models · 5h', remainingPercent: 100, resetsAt: flashReset, windowMinutes: 300, models: ['gemini-3-flash'] },
+                { kind: 'week' as const, label: 'Gemini Models · weekly', remainingPercent: 8, resetsAt: weekReset, windowMinutes: 10_080, models: ['gemini-3.1-pro-high', 'gemini-3-flash'] },
+              ],
+            },
+            {
+              state: 'ready' as const,
+              updatedAt: now - 1_000,
+              balance: null,
+              windows: [
+                { kind: 'session' as const, label: 'Gemini Models · 5h', remainingPercent: 0, resetsAt: proReset, windowMinutes: 300, models: ['gemini-3.1-pro-high'] },
+                { kind: 'session' as const, label: 'Gemini Models · 5h', remainingPercent: 0, resetsAt: flashReset, windowMinutes: 300, models: ['gemini-3-flash'] },
+                { kind: 'week' as const, label: 'Gemini Models · weekly', remainingPercent: 8, resetsAt: weekReset, windowMinutes: 10_080, models: ['gemini-3.1-pro-high', 'gemini-3-flash'] },
+              ],
+            },
+          ],
+        },
+      })),
+    };
+    Object.assign(window, { electronAPI: {
+      modelGroups: { resolve: vi.fn().mockResolvedValue(null), decisions: vi.fn().mockResolvedValue([]) },
+      providerShare,
+    } });
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    const { bounds, lineTo } = bindLineTracker();
+    const routed = {
+      routes: [
+        {
+          id: 'child:pro',
+          name: 'Gemini 3.1 Pro',
+          strategy: 'order',
+          parent: { id: 'auto:google-gemini', name: 'Google Gemini' },
+          candidates: [{ agentKind: 'acp', providerId: AGY, model: 'gemini-3.1-pro-high', agentDeviceId: SHARE }],
+        },
+        {
+          id: 'child:flash',
+          name: 'Gemini 3 Flash',
+          strategy: 'order',
+          parent: { id: 'auto:google-gemini', name: 'Google Gemini' },
+          candidates: [{ agentKind: 'acp', providerId: AGY, model: 'gemini-3-flash', agentDeviceId: SHARE }],
+        },
+      ],
+      sourceRoutes: [{
+        id: 'auto:google-gemini',
+        name: 'Google Gemini',
+        auto: true,
+        strategy: 'order',
+        sources: [{ providerId: AGY, agentDeviceId: SHARE }],
+      }],
+    } as unknown as ModelGroupsConfig;
+    const findNode = (container: HTMLElement, id: string) =>
+      [...container.querySelectorAll('[data-model-group-node]')].find((el) => el.getAttribute('data-model-group-node') === id) ?? null;
+
+    try {
+      const view = render(<ModelGroupsOverview config={routed} onOpenRoute={vi.fn()} />);
+      const acc0Id = `account:${SHARE}\u0000${AGY}\u0000#0`;
+      const acc1Id = `account:${SHARE}\u0000${AGY}\u0000#1`;
+      await waitFor(() => expect(findNode(view.container, acc1Id)).not.toBeNull());
+
+      const routeNode = findNode(view.container, 'route:auto:google-gemini')!;
+      const sourceNode = view.container.querySelector('[data-model-group-node^="source:"]')!;
+      const acc0 = findNode(view.container, acc0Id)!;
+      const acc1 = findNode(view.container, acc1Id)!;
+      expect(lineTo(view.container, routeNode, sourceNode)?.getAttribute('stroke-dasharray')).toBeNull();
+      expect(sourceNode.className).not.toContain('opacity-60');
+      expect(lineTo(view.container, sourceNode, acc0)?.getAttribute('stroke-dasharray')).toBeNull();
+      expect(acc0.className).not.toContain('opacity-60');
+      expect(lineTo(view.container, sourceNode, acc1)?.getAttribute('stroke-dasharray')).toBe('3 3');
+      expect(acc1.className).toContain('opacity-60');
+    } finally {
+      bounds.mockRestore();
+    }
+  });
+
+  it('keeps an unscoped shared Claude provider solid when only the Sonnet sub-window is 0%, while dashing a Sonnet-only route', async () => {
+    const SHARE_ID = '33333333-3333-4333-8333-333333333333';
+    const SHARE = `share:${SHARE_ID}`;
+    const now = Date.now();
+    const shortReset = now + 2 * 3_600_000;
+    const weekReset = now + 48 * 3_600_000;
+    const providerShare = {
+      command: vi.fn(async () => ({
+        status: { quota: 'ready' },
+        quota: {
+          group: false,
+          accounts: [{
+            state: 'ready' as const,
+            updatedAt: now - 1_000,
+            balance: null,
+            windows: [
+              { kind: 'session' as const, label: null, remainingPercent: 90, resetsAt: shortReset, windowMinutes: 300 },
+              { kind: 'week' as const, label: null, remainingPercent: 80, resetsAt: weekReset, windowMinutes: 10_080 },
+              { kind: 'scoped' as const, label: 'Sonnet', remainingPercent: 0, resetsAt: weekReset, windowMinutes: 10_080 },
+            ],
+          }],
+        },
+      })),
+    };
+    Object.assign(window, { electronAPI: {
+      modelGroups: { resolve: vi.fn().mockResolvedValue(null), decisions: vi.fn().mockResolvedValue([]) },
+      providerShare,
+    } });
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    const { bounds, lineTo } = bindLineTracker();
+    const routed = {
+      routes: [
+        {
+          id: 'r:sonnet',
+          name: 'Sonnet Route',
+          strategy: 'order',
+          candidates: [{ agentKind: 'cc', providerId: 'anthropic', model: 'claude-sonnet-4-6', agentDeviceId: SHARE }],
+        },
+        {
+          id: 'child:sonnet',
+          name: 'Claude Sonnet',
+          strategy: 'order',
+          parent: { id: 'auto:anthropic', name: 'Anthropic' },
+          candidates: [{ agentKind: 'cc', providerId: 'anthropic', model: 'claude-sonnet-4-6', agentDeviceId: SHARE }],
+        },
+        {
+          id: 'child:opus',
+          name: 'Claude Opus',
+          strategy: 'order',
+          parent: { id: 'auto:anthropic', name: 'Anthropic' },
+          candidates: [{ agentKind: 'cc', providerId: 'anthropic', model: 'claude-opus-4-6', agentDeviceId: SHARE }],
+        },
+      ],
+      sourceRoutes: [{
+        id: 'auto:anthropic',
+        name: 'Anthropic',
+        auto: true,
+        strategy: 'order',
+        sources: [{ providerId: 'anthropic', agentDeviceId: SHARE }],
+      }],
+    } as unknown as ModelGroupsConfig;
+    const findNode = (container: HTMLElement, id: string) =>
+      [...container.querySelectorAll('[data-model-group-node]')].find((el) => el.getAttribute('data-model-group-node') === id) ?? null;
+
+    try {
+      const view = render(<ModelGroupsOverview config={routed} onOpenRoute={vi.fn()} />);
+      const sonnetRoute = findNode(view.container, 'route:r:sonnet')!;
+      const providerRoute = findNode(view.container, 'route:auto:anthropic')!;
+      const sonnetSource = view.container.querySelector('[data-model-group-kind="model"] [data-model-group-column="sources"] [data-model-group-node]')!;
+      const providerSource = view.container.querySelector('[data-model-group-kind="provider"] [data-model-group-column="sources"] [data-model-group-node]')!;
+      await waitFor(() => expect(sonnetSource.className).toContain('opacity-60'));
+
+      expect(lineTo(view.container, sonnetRoute, sonnetSource)?.getAttribute('stroke-dasharray')).toBe('3 3');
+      expect(sonnetSource.getAttribute('aria-label')).toMatch(/quotaReset/);
+      expect(lineTo(view.container, providerRoute, providerSource)?.getAttribute('stroke-dasharray')).toBeNull();
+      expect(providerSource.className).not.toContain('opacity-60');
+    } finally {
+      bounds.mockRestore();
+    }
+  });
+
+  it('keeps multi-model remote and shared Gemini accounts solid when one model is 0% and another model quota is missing', async () => {
+    const AGY = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const SHARE_ID = '44444444-4444-4444-8444-444444444444';
+    const SHARE = `share:${SHARE_ID}`;
+    const now = Date.now();
+    const proReset = now + 2 * 3_600_000;
+    const invoke = vi.fn(async () => ({
+      providerId: AGY,
+      configured: true,
+      strategy: 'expiring',
+      accounts: [{
+        id: 'remote-partial',
+        identity: 'remote-partial@gmail.com',
+        accountKey: 'plugin:agy:remote-partial',
+        paused: false,
+        limit: 4,
+        weight: 1,
+        directory: 'remote-partial',
+        status: 'ready',
+        running: 0,
+        usage: {
+          plugin: {
+            updatedAt: now - 1_000,
+            windows: [
+              { label: 'Gemini Models · 5h', remainingPercent: 0, resetsAt: proReset, windowMinutes: 300, models: ['gemini-3.1-pro-high'] },
+            ],
+          },
+        },
+      }],
+    }));
+    const providerShare = {
+      command: vi.fn(async () => ({
+        status: { quota: 'ready' },
+        quota: {
+          group: true,
+          accounts: [
+            {
+              state: 'ready' as const,
+              updatedAt: now - 1_000,
+              balance: null,
+              windows: [
+                { kind: 'session' as const, label: 'Gemini Models · 5h', remainingPercent: 0, resetsAt: proReset, windowMinutes: 300, models: ['gemini-3.1-pro-high'] },
+              ],
+            },
+            {
+              state: 'ready' as const,
+              updatedAt: now - 1_000,
+              balance: null,
+              windows: [
+                { kind: 'session' as const, label: 'Gemini Models · 5h', remainingPercent: 0, resetsAt: proReset, windowMinutes: 300, models: ['gemini-3.1-pro-high'] },
+                { kind: 'session' as const, label: 'Gemini Models · 5h', remainingPercent: 0.4, resetsAt: proReset, windowMinutes: 300, models: ['gemini-3-flash'] },
+              ],
+            },
+          ],
+        },
+      })),
+    };
+    Object.assign(window, { electronAPI: {
+      modelGroups: { resolve: vi.fn().mockResolvedValue(null), decisions: vi.fn().mockResolvedValue([]) },
+      deviceLink: { invoke, onRemotePush: () => () => {}, onPresenceChanged: () => () => {} },
+      providerShare,
+    } });
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    const { bounds, lineTo } = bindLineTracker();
+    const routed = {
+      routes: [
+        {
+          id: 'child:pro',
+          name: 'Gemini 3.1 Pro',
+          strategy: 'order',
+          parent: { id: 'auto:google-gemini', name: 'Google Gemini' },
+          candidates: [
+            { agentKind: 'acp', providerId: AGY, model: 'gemini-3.1-pro-high', agentDeviceId: 'mac-remote' },
+            { agentKind: 'acp', providerId: AGY, model: 'gemini-3.1-pro-high', agentDeviceId: SHARE },
+          ],
+        },
+        {
+          id: 'child:flash',
+          name: 'Gemini 3 Flash',
+          strategy: 'order',
+          parent: { id: 'auto:google-gemini', name: 'Google Gemini' },
+          candidates: [
+            { agentKind: 'acp', providerId: AGY, model: 'gemini-3-flash', agentDeviceId: 'mac-remote' },
+            { agentKind: 'acp', providerId: AGY, model: 'gemini-3-flash', agentDeviceId: SHARE },
+          ],
+        },
+      ],
+      sourceRoutes: [{
+        id: 'auto:google-gemini',
+        name: 'Google Gemini',
+        auto: true,
+        strategy: 'order',
+        sources: [
+          { providerId: AGY, agentDeviceId: 'mac-remote' },
+          { providerId: AGY, agentDeviceId: SHARE },
+        ],
+      }],
+    } as unknown as ModelGroupsConfig;
+    const findNode = (container: HTMLElement, id: string) =>
+      [...container.querySelectorAll('[data-model-group-node]')].find((el) => el.getAttribute('data-model-group-node') === id) ?? null;
+
+    try {
+      const view = render(<ModelGroupsOverview config={routed} onOpenRoute={vi.fn()} />);
+      const remoteAccId = `account:mac-remote\u0000${AGY}\u0000remote-partial`;
+      const shareAcc0Id = `account:${SHARE}\u0000${AGY}\u0000#0`;
+      const shareAcc1Id = `account:${SHARE}\u0000${AGY}\u0000#1`;
+      await waitFor(() => expect(findNode(view.container, remoteAccId)).not.toBeNull());
+      await waitFor(() => expect(findNode(view.container, shareAcc1Id)).not.toBeNull());
+
+      const routeNode = findNode(view.container, 'route:auto:google-gemini')!;
+      const sourceNodes = [...view.container.querySelectorAll('[data-model-group-column="sources"] [data-model-group-node]')];
+      expect(sourceNodes).toHaveLength(2);
+      for (const sourceNode of sourceNodes) {
+        expect(lineTo(view.container, routeNode, sourceNode)?.getAttribute('stroke-dasharray')).toBeNull();
+        expect(sourceNode.className).not.toContain('opacity-60');
+      }
+      const remoteAccount = findNode(view.container, remoteAccId)!;
+      const remoteSource = sourceNodes.find((node) => lineTo(view.container, node, remoteAccount))!;
+      expect(lineTo(view.container, remoteSource, remoteAccount)?.getAttribute('stroke-dasharray')).toBeNull();
+      expect(remoteAccount.className).not.toContain('opacity-60');
+
+      const shareAcc0 = findNode(view.container, shareAcc0Id)!;
+      const shareAcc1 = findNode(view.container, shareAcc1Id)!;
+      const shareSource = sourceNodes.find((node) => lineTo(view.container, node, shareAcc0))!;
+      expect(lineTo(view.container, shareSource, shareAcc0)?.getAttribute('stroke-dasharray')).toBeNull();
+      expect(shareAcc0.className).not.toContain('opacity-60');
+      expect(lineTo(view.container, shareSource, shareAcc1)?.getAttribute('stroke-dasharray')).toBeNull();
+      expect(shareAcc1.className).not.toContain('opacity-60');
+    } finally {
+      bounds.mockRestore();
+    }
+  });
+
+  it('keeps partially observed share sources solid for both multi-account and single-account snapshots', async () => {
+    const MULTI_ID = '55555555-5555-4555-8555-555555555555';
+    const SINGLE_ID = '66666666-6666-4666-8666-666666666666';
+    const MULTI = `share:${MULTI_ID}`;
+    const SINGLE = `share:${SINGLE_ID}`;
+    const now = Date.now();
+    const resetAt = now + 2 * 3_600_000;
+    const spent = {
+      state: 'ready' as const,
+      updatedAt: now - 1_000,
+      balance: null,
+      windows: [{ kind: 'session' as const, label: null, remainingPercent: 0, resetsAt: resetAt, windowMinutes: 300 }],
+    };
+    const providerShare = {
+      command: vi.fn(async ({ shareId }: { shareId: string }) => ({
+        status: { quota: 'ready' },
+        quota: shareId === MULTI_ID
+          ? { group: true, partial: true, accounts: [spent, spent] }
+          : { group: true, partial: true, accounts: [spent] },
+      })),
+    };
+    Object.assign(window, { electronAPI: {
+      modelGroups: { resolve: vi.fn().mockResolvedValue(null), decisions: vi.fn().mockResolvedValue([]) },
+      providerShare,
+    } });
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    const { bounds, lineTo } = bindLineTracker();
+    const routed = {
+      routes: [{
+        id: 'child:gpt',
+        name: 'GPT-5.4',
+        strategy: 'order',
+        parent: { id: 'auto:openai', name: 'OpenAI' },
+        candidates: [
+          { agentKind: 'codex', providerId: 'openai', model: 'gpt-5.4', agentDeviceId: MULTI },
+          { agentKind: 'codex', providerId: 'openai', model: 'gpt-5.4', agentDeviceId: SINGLE },
+        ],
+      }],
+      sourceRoutes: [{
+        id: 'auto:openai',
+        name: 'OpenAI',
+        auto: true,
+        strategy: 'order',
+        sources: [
+          { providerId: 'openai', agentDeviceId: MULTI },
+          { providerId: 'openai', agentDeviceId: SINGLE },
+        ],
+      }],
+    } as unknown as ModelGroupsConfig;
+    const findNode = (container: HTMLElement, id: string) =>
+      [...container.querySelectorAll('[data-model-group-node]')].find((el) => el.getAttribute('data-model-group-node') === id) ?? null;
+
+    try {
+      const view = render(<ModelGroupsOverview config={routed} onOpenRoute={vi.fn()} />);
+      const acc0Id = `account:${MULTI}\u0000openai\u0000#0`;
+      const acc1Id = `account:${MULTI}\u0000openai\u0000#1`;
+      await waitFor(() => expect(findNode(view.container, acc1Id)).not.toBeNull());
+      await waitFor(() => expect(providerShare.command).toHaveBeenCalledWith(expect.objectContaining({ shareId: SINGLE_ID })));
+
+      const routeNode = findNode(view.container, 'route:auto:openai')!;
+      const sourceNodes = [...view.container.querySelectorAll('[data-model-group-column="sources"] [data-model-group-node]')];
+      expect(sourceNodes).toHaveLength(2);
+      for (const sourceNode of sourceNodes) {
+        expect(lineTo(view.container, routeNode, sourceNode)?.getAttribute('stroke-dasharray')).toBeNull();
+        expect(sourceNode.className).not.toContain('opacity-60');
+      }
+      const acc0 = findNode(view.container, acc0Id)!;
+      const acc1 = findNode(view.container, acc1Id)!;
+      const multiSource = sourceNodes.find((node) => lineTo(view.container, node, acc0))!;
+      expect(lineTo(view.container, multiSource, acc0)?.getAttribute('stroke-dasharray')).toBe('3 3');
+      expect(acc0.className).toContain('opacity-60');
+      expect(lineTo(view.container, multiSource, acc1)?.getAttribute('stroke-dasharray')).toBe('3 3');
+      expect(acc1.className).toContain('opacity-60');
+    } finally {
+      bounds.mockRestore();
+    }
+  });
+
+  it('requires model-scoped evidence before dashing a model-scoped shared Codex candidate', async () => {
+    const SUMMARY_ID = '77777777-7777-4777-8777-777777777777';
+    const SCOPED_ID = '88888888-8888-4888-8888-888888888888';
+    const XAI_ID = '99999999-9999-4999-8999-999999999999';
+    const SUMMARY = `share:${SUMMARY_ID}`;
+    const SCOPED = `share:${SCOPED_ID}`;
+    const XAI = `share:${XAI_ID}`;
+    const now = Date.now();
+    const resetAt = now + 2 * 3_600_000;
+    const providerShare = {
+      command: vi.fn(async ({ shareId }: { shareId: string }) => ({
+        status: { quota: 'ready' },
+        quota: shareId === SUMMARY_ID
+          ? {
+              group: true,
+              partial: false,
+              accounts: [
+                {
+                  state: 'ready' as const,
+                  updatedAt: now - 1_000,
+                  balance: null,
+                  windows: [{ kind: 'session' as const, label: null, remainingPercent: 0, resetsAt: resetAt, windowMinutes: 300 }],
+                },
+                {
+                  state: 'ready' as const,
+                  updatedAt: now - 1_000,
+                  balance: null,
+                  windows: [{ kind: 'week' as const, label: null, remainingPercent: 0, resetsAt: resetAt, windowMinutes: 10_080 }],
+                },
+              ],
+            }
+          : shareId === XAI_ID
+            ? {
+                group: false,
+                partial: false,
+                accounts: [{
+                  state: 'ready' as const,
+                  updatedAt: now - 1_000,
+                  balance: null,
+                  windows: [{ kind: 'week' as const, label: null, remainingPercent: 0, resetsAt: resetAt, windowMinutes: 10_080 }],
+                }],
+              }
+            : {
+                group: false,
+                partial: false,
+                accounts: [{
+                  state: 'ready' as const,
+                  updatedAt: now - 1_000,
+                  balance: null,
+                  windows: [{ kind: 'session' as const, label: 'Spark', remainingPercent: 0, resetsAt: resetAt, windowMinutes: 300, models: ['gpt-5.3-codex-spark'] }],
+                }],
+              },
+      })),
+    };
+    Object.assign(window, { electronAPI: {
+      modelGroups: { resolve: vi.fn().mockResolvedValue(null), decisions: vi.fn().mockResolvedValue([]) },
+      providerShare,
+    } });
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    const { bounds, lineTo } = bindLineTracker();
+    const routed = {
+      routes: [{
+        id: 'r:spark',
+        name: 'Spark Route',
+        strategy: 'order',
+        candidates: [
+          { agentKind: 'pi', providerId: 'openai-a1b2c3d4', model: 'gpt-5.3-codex-spark', agentDeviceId: SUMMARY },
+          { agentKind: 'codex', providerId: 'openai', model: 'gpt-5.3-codex-spark', agentDeviceId: SCOPED },
+          { agentKind: 'codex', providerId: 'xai', model: 'grok-4', agentDeviceId: XAI },
+        ],
+      }],
+    } as unknown as ModelGroupsConfig;
+    const findNode = (container: HTMLElement, id: string) =>
+      [...container.querySelectorAll('[data-model-group-node]')].find((el) => el.getAttribute('data-model-group-node') === id) ?? null;
+
+    try {
+      const view = render(<ModelGroupsOverview config={routed} onOpenRoute={vi.fn()} />);
+      const summaryAcc0Id = `account:${SUMMARY}\u0000openai-a1b2c3d4\u0000#0`;
+      const summaryAcc1Id = `account:${SUMMARY}\u0000openai-a1b2c3d4\u0000#1`;
+      await waitFor(() => expect(findNode(view.container, summaryAcc1Id)).not.toBeNull());
+
+      const routeNode = findNode(view.container, 'route:r:spark')!;
+      const sourceNodes = [...view.container.querySelectorAll('[data-model-group-column="sources"] [data-model-group-node]')];
+      expect(sourceNodes).toHaveLength(3);
+      const summaryAcc0 = findNode(view.container, summaryAcc0Id)!;
+      const summaryAcc1 = findNode(view.container, summaryAcc1Id)!;
+      const summarySource = sourceNodes.find((node) => lineTo(view.container, node, summaryAcc0))!;
+      const dashedSources = sourceNodes.filter((node) => node !== summarySource);
+      await waitFor(() => expect(dashedSources.every((node) => node.className.includes('opacity-60'))).toBe(true));
+
+      expect(lineTo(view.container, routeNode, summarySource)?.getAttribute('stroke-dasharray')).toBeNull();
+      expect(summarySource.className).not.toContain('opacity-60');
+      expect(lineTo(view.container, summarySource, summaryAcc0)?.getAttribute('stroke-dasharray')).toBeNull();
+      expect(summaryAcc0.className).not.toContain('opacity-60');
+      expect(lineTo(view.container, summarySource, summaryAcc1)?.getAttribute('stroke-dasharray')).toBeNull();
+      expect(summaryAcc1.className).not.toContain('opacity-60');
+      for (const dashedSource of dashedSources) {
+        expect(lineTo(view.container, routeNode, dashedSource)?.getAttribute('stroke-dasharray')).toBe('3 3');
+      }
+    } finally {
+      bounds.mockRestore();
+    }
+  });
+
+  it('dashes exhausted shared OpenAI accounts for standard models while keeping separate-bucket models solid without scoped windows', async () => {
+    const MULTI_ID = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+    const SINGLE_ID = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
+    const MULTI = `share:${MULTI_ID}`;
+    const SINGLE = `share:${SINGLE_ID}`;
+    const now = Date.now();
+    const resetAt = now + 2 * 3_600_000;
+    const providerShare = {
+      command: vi.fn(async ({ shareId }: { shareId: string }) => ({
+        status: { quota: 'ready' },
+        quota: shareId === MULTI_ID
+          ? {
+              group: true,
+              partial: false,
+              accounts: [
+                {
+                  state: 'ready' as const,
+                  updatedAt: now - 1_000,
+                  balance: null,
+                  windows: [{ kind: 'week' as const, label: null, remainingPercent: 0, resetsAt: resetAt, windowMinutes: 10_080 }],
+                },
+                {
+                  state: 'ready' as const,
+                  updatedAt: now - 1_000,
+                  balance: null,
+                  windows: [{ kind: 'week' as const, label: null, remainingPercent: 66, resetsAt: resetAt, windowMinutes: 10_080 }],
+                },
+              ],
+            }
+          : {
+              group: false,
+              partial: false,
+              accounts: [{
+                state: 'ready' as const,
+                updatedAt: now - 1_000,
+                balance: null,
+                windows: [{ kind: 'week' as const, label: null, remainingPercent: 0, resetsAt: resetAt, windowMinutes: 10_080 }],
+              }],
+            },
+      })),
+    };
+    Object.assign(window, { electronAPI: {
+      modelGroups: { resolve: vi.fn().mockResolvedValue(null), decisions: vi.fn().mockResolvedValue([]) },
+      providerShare,
+    } });
+    vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+    const { bounds, lineTo } = bindLineTracker();
+    const routed = {
+      routes: [
+        {
+          id: 'r:win-gpt',
+          name: 'win-gpt',
+          strategy: 'order',
+          candidates: [
+            { agentKind: 'codex', providerId: 'openai', model: 'gpt-6.2-sol', agentDeviceId: MULTI },
+            { agentKind: 'codex', providerId: 'openai', model: 'gpt-5.3-codex-spark', agentDeviceId: MULTI },
+            { agentKind: 'codex', providerId: 'openai', model: 'gpt-6.1-sol', agentDeviceId: SINGLE },
+          ],
+        },
+        {
+          id: 'src:gpt-6.2-sol',
+          name: 'GPT-6.2-Sol',
+          strategy: 'expiring',
+          parent: { id: 'auto:openai', name: 'OpenAI', model: 'gpt-6.2-sol' },
+          candidates: [{ agentKind: 'codex', providerId: 'openai', model: 'gpt-6.2-sol', agentDeviceId: MULTI }],
+        },
+      ],
+      sourceRoutes: [{
+        id: 'auto:openai',
+        name: 'OpenAI',
+        strategy: 'expiring',
+        auto: true,
+        sources: [{ providerId: 'openai', agentDeviceId: MULTI }],
+      }],
+    } as unknown as ModelGroupsConfig;
+    const findNode = (container: HTMLElement, id: string) =>
+      [...container.querySelectorAll('[data-model-group-node]')].find((el) => el.getAttribute('data-model-group-node') === id) ?? null;
+
+    try {
+      const view = render(<ModelGroupsOverview config={routed} onOpenRoute={vi.fn()} />);
+      const acc0Id = `account:${MULTI}\u0000openai\u0000#0`;
+      const acc1Id = `account:${MULTI}\u0000openai\u0000#1`;
+      await waitFor(() => expect(findNode(view.container, acc1Id)).not.toBeNull());
+
+      const userRoute = findNode(view.container, 'route:r:win-gpt')!;
+      const providerRoute = findNode(view.container, 'route:auto:openai')!;
+      const acc0 = findNode(view.container, acc0Id)!;
+      const acc1 = findNode(view.container, acc1Id)!;
+      const sourceNodes = [...view.container.querySelectorAll('[data-model-group-column="sources"] [data-model-group-node]')];
+      const solSource = sourceNodes.find((node) => node.getAttribute('data-model-group-node')?.includes('gpt-6.2-sol'))!;
+      const sparkSource = sourceNodes.find((node) => node.getAttribute('data-model-group-node')?.includes('gpt-5.3-codex-spark'))!;
+      const singleSolSource = sourceNodes.find((node) => node.getAttribute('data-model-group-node')?.includes('gpt-6.1-sol'))!;
+      const providerSource = sourceNodes.find((node) => node.getAttribute('data-model-group-node')?.startsWith('source:provider\u0000'))!;
+
+      await waitFor(() => {
+        expect(lineTo(view.container, solSource, acc0)?.getAttribute('stroke-dasharray')).toBe('3 3');
+        expect(lineTo(view.container, providerSource, acc0)?.getAttribute('stroke-dasharray')).toBe('3 3');
+        expect(lineTo(view.container, userRoute, singleSolSource)?.getAttribute('stroke-dasharray')).toBe('3 3');
+      });
+
+      expect(lineTo(view.container, userRoute, solSource)?.getAttribute('stroke-dasharray')).toBeNull();
+      expect(lineTo(view.container, solSource, acc1)?.getAttribute('stroke-dasharray')).toBeNull();
+      expect(lineTo(view.container, providerRoute, providerSource)?.getAttribute('stroke-dasharray')).toBeNull();
+      expect(lineTo(view.container, providerSource, acc1)?.getAttribute('stroke-dasharray')).toBeNull();
+      expect(lineTo(view.container, sparkSource, acc0)?.getAttribute('stroke-dasharray')).toBeNull();
+      expect(lineTo(view.container, sparkSource, acc1)?.getAttribute('stroke-dasharray')).toBeNull();
+      expect(singleSolSource.className).toContain('opacity-60');
+    } finally {
+      bounds.mockRestore();
     }
   });
 });

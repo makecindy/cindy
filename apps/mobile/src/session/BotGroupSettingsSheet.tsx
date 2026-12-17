@@ -32,6 +32,8 @@ import { useHostTeammates } from './useHostTeammates';
 import { BotGroupMenu } from './BotGroupMenu';
 import { useBotGroupSettingsManagement } from './useBotGroupSettingsManagement';
 import type { GroupPersonalMask } from './useGroupPersonalMask';
+import { homeNavigationOwner } from './useHomeMode';
+import { unpinMobileBotGroup } from './teammatePinStore';
 
 type Busy = 'name' | 'members' | 'replyMode' | 'speakingMode' | 'delete' | null;
 type Act = (actionId: BotGroupRemoteActionId, input?: Record<string, unknown>) => Promise<unknown>;
@@ -101,7 +103,7 @@ function DirectGroupSettings({ cloudOverride, ...props }: SettingsProps & { clou
 
 function BotGroupSettingsContent({ visible, group, host, identityFor, online, act, onClose, onClosed, onDeleted, readOnly = false }: SettingsProps) {
   const { t, i18n } = useTranslation();
-  const { accountGeneration } = useAuth();
+  const { user, accountGeneration } = useAuth();
   const scope = useMemo(() => ({ accountGeneration, groupId: group.id, deviceId: host.deviceId, visible }),
     [accountGeneration, group.id, host.deviceId, visible]);
   const active = useRef<typeof scope | null>(scope); active.current = scope;
@@ -171,7 +173,10 @@ function BotGroupSettingsContent({ visible, group, host, identityFor, online, ac
       destructive: true,
     });
     if (!confirmed) return;
-    if (await run('delete', 'delete', {}, 'groupChat.settings.deleteFailed')) onDeleted();
+    if (await run('delete', 'delete', {}, 'groupChat.settings.deleteFailed')) {
+      void unpinMobileBotGroup(homeNavigationOwner(user), group.id);
+      onDeleted();
+    }
   };
 
   const error = (section: Exclude<Busy, null>) => errors[section]

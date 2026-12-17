@@ -8,6 +8,7 @@ import type { GhostHarnessUsage } from '@cindy/plugin-protocol';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   AcpAccountError,
+  AcpActionRequiredError,
   AgentStartupStoppedError,
   NATIVE_SUBSCRIPTION_ACCOUNT,
   type AgentEvent,
@@ -87,6 +88,8 @@ const {
   checkBoundPluginAccountForNetworkRecovery,
   refreshPluginEngineAccountForSend,
   checkLocalPluginEngineCandidateAvailable,
+  bindSessionPluginEngineAccount,
+  clearSessionPluginEngineAccount,
   listPluginEnginePoolSources,
   probeLocalPluginEngineCandidateAvailable,
   readLocalPluginAccountQuotaModels,
@@ -94,10 +97,12 @@ const {
   readPluginEnginePoolView,
   readPluginEngineTaskUsage,
   readPluginEngineSessionAccount,
+  readSessionBoundPluginEngineAccount,
   runPluginEngineAccountCommand,
   resetPluginEngineAccountsRuntimeForTests,
   onPluginEngineAccountsChanged,
   onLocalPluginAccountQuotaModelsChanged,
+  pluginUsageState,
   warmPluginEnginePoolAccounts,
 } = await import('../runtime.js');
 const pluginHarnesses = await import('../../cindy-brain/pluginHarnesses.js');
@@ -439,6 +444,66 @@ describe('plugin engine account pool', () => {
     } finally {
       read.mockRestore();
     }
+  });
+
+  it('keeps a newer registry snapshot when an account refresh fails and retries after backoff', async () => {
+    const { createPluginHarnessRegistry, PLUGIN_USAGE_WORKER_FAILURE } =
+      await vi.importActual<typeof pluginHarnesses>('../../cindy-brain/pluginHarnesses.js');
+    const { validateGhostManifest } = await import('../../../shared/ghost.js');
+    const manifest = validateGhostManifest({
+      schemaVersion: 3, minCindyVersion: '0.1.61', id: 'dsh-plugin', name: 'DSH', version: '1.0.0', entry: 'main.js',
+      node: { entry: 'worker.js', protocol: 'json-rpc-stdio', entries: ['engine.js'] },
+      harnesses: [{ id: 'dsh', name: 'DSH', protocol: 'acp', entry: 'engine.js' }],
+    });
+    if (!manifest.ok) throw new Error(manifest.reason);
+    h.harnesses[0]!.reportsUsage = true;
+    h.status.set('default', { state: 'signed-in' });
+    const start = Date.now();
+    let now = start;
+    const snapshot = { updatedAt: start, windows: [{ label: 'Weekly', remainingPercent: 70 }] };
+    const depleted = { updatedAt: start + 20_000, windows: [{ label: 'Weekly', remainingPercent: 0 }] };
+    const worker = vi.fn().mockResolvedValueOnce(snapshot).mockResolvedValueOnce(depleted)
+      .mockResolvedValueOnce(PLUGIN_USAGE_WORKER_FAILURE).mockResolvedValueOnce(snapshot);
+    const registry = createPluginHarnessRegistry({
+      listGhosts: () => [{ manifest: manifest.manifest, dir: '/plugins/dsh', enabled: true,
+        approvedHarnesses: ['dsh'], approval: { state: 'approved', revision: '00000000-0000-4000-8000-000000000001' } }],
+      isAvailable: () => true, uiLocale: () => 'en', spawn: vi.fn(),
+      readAvailability: () => ({ harnesses: [{ id: 'dsh', available: true, reportsUsage: true }] }),
+      now: () => now, readUsage: worker,
+    });
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const read = vi.spyOn(pluginHarnesses, 'readPluginHarnessUsage').mockImplementation(registry.readUsage);
+    try {
+      const send = () => refreshPluginEngineAccountForSend(ENGINE, 'default');
+      await send();
+      now += 20_000;
+      expect(await registry.readUsage(ENGINE, undefined, { force: true })).toEqual(depleted);
+      now += 20_000;
+      const view = await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER, refreshUsageAccountId: 'default' });
+      expect(view.accounts.find(account => account.id === 'default')?.usage?.plugin).toEqual(depleted);
+      now = start + 59_999;
+      await send();
+      expect(read).toHaveBeenCalledTimes(2);
+      now++;
+      await send();
+      expect(read).toHaveBeenCalledTimes(3);
+      now = start + 339_999;
+      await send();
+      expect(worker).toHaveBeenCalledTimes(3);
+      now++;
+      await send();
+      expect(worker).toHaveBeenCalledTimes(4);
+    } finally {
+      read.mockRestore();
+      clock.mockRestore();
+    }
+  });
+
+  it('stops applying a depleted quota window at its exact reset time', () => {
+    const resetsAt = 1_000_000;
+    const usage = { updatedAt: resetsAt - 1000, windows: [{ label: 'Weekly', remainingPercent: 0, resetsAt }] };
+    expect(pluginUsageState(usage, undefined, resetsAt - 1)).toMatchObject({ limited: true, resetAtMs: resetsAt });
+    expect(pluginUsageState(usage, undefined, resetsAt)).toMatchObject({ limited: false, resetAtMs: null });
   });
 
   it('returns the selected quota before its model scopes and keeps the last reading on timeout', async () => {
@@ -819,6 +884,44 @@ describe('plugin engine account pool', () => {
     await Promise.all([claude.handle.close(), gemini.handle.close()]);
   });
 
+  it('propagates a plugin action at startup without trying the next account', async () => {
+    const failure = new AgentStartupStoppedError(new AcpActionRequiredError({
+      kind: 'action-required', userMessage: 'Check your quota settings', action: 'open-plugin-settings',
+    }));
+    const startSession = vi.fn(async () => { throw failure; });
+    const agent = withPluginEngineAccounts({ kind: 'acp', startSession } as unknown as BaseAgent);
+    await expect(agent.startSession({
+      providerId: PROVIDER, sessionId: 't1', workingDir: '/w',
+    } as StartSessionOptions)).rejects.toBe(failure);
+    expect(startSession).toHaveBeenCalledOnce();
+    expect(h.cooling).toEqual({});
+  });
+
+  it('keeps the original account available for the next send after a plugin action', async () => {
+    const { handle, emit } = await startQuotaHandle('gemini-neon', 't1');
+    try {
+      await handle.send({ type: 'user', content: 'Check this workspace' });
+      await emit({
+        type: 'error',
+        data: { type: 'acp/prompt_end', isTerminal: true, reason: 'acp-action-required', message: 'Check quota settings' },
+      });
+      expect(h.cooling).toEqual({});
+      const rebuild = vi.fn();
+      expect(await preparePluginEngineAccountForSend('t1', {
+        readSession: async () => ({
+          status: 'active', providerId: PROVIDER, agentKind: 'acp', model: 'gemini-neon', sdkSessionId: handle.id,
+        }),
+        isRunning: () => false,
+        rebuild,
+      })).toBe(false);
+      expect(rebuild).not.toHaveBeenCalled();
+      expect(readPluginEngineBinding(ENGINE, 'task:t1')?.accountId).toBe(A);
+      await handle.send({ type: 'user', content: 'Try again' });
+    } finally {
+      await handle.close();
+    }
+  });
+
   it('moves a new task to the next account when its account refuses to start, and cools that account', async () => {
     await updatePluginEnginePool(ENGINE, pool => ({ ...pool, strategy: 'order' }));
     const starts: Array<string | undefined> = [];
@@ -908,6 +1011,34 @@ describe('plugin engine account pool', () => {
     expect(path.basename(start.mock.calls[0]![0][NATIVE_SUBSCRIPTION_ACCOUNT]!.configDir)).toBe(B);
     expect(readPluginEngineBinding(ENGINE, 'native:native-a')?.accountId).toBe(A);
     expect(handle.id).toBe('native-b');
+    expect(unbindModelGroupSession(sid)).toBe(true);
+  });
+
+  it('starts and resumes a prebound model-group task on the routed account without account-change failure', async () => {
+    await updatePluginEnginePool(ENGINE, pool => ({ ...pool, strategy: 'order' }));
+    const sid = 'remote-prebound-acp';
+    const model = 'dsh-v1';
+    expect(bindModelGroupSession(sid, { type: 'route', id: 'dsh-route' }, modelGroupCandidateKey({
+      agentKind: 'acp', providerId: PROVIDER, model, accountId: B,
+    }))).toBe(true);
+
+    const start = vi.fn(async (options: StartSessionOptions) => ({
+      id: options.resumeSessionId ?? 'native-prebound-b',
+      close: vi.fn(async () => undefined),
+    } as unknown as AgentSessionHandle));
+    const agent = withPluginEngineAccounts({ kind: 'acp', startSession: start } as unknown as BaseAgent);
+    const options = { providerId: PROVIDER, sessionId: sid, model, workingDir: '/w' } as StartSessionOptions;
+
+    const first = await agent.startSession(options);
+    expect(path.basename(start.mock.calls[0]![0][NATIVE_SUBSCRIPTION_ACCOUNT]!.configDir)).toBe(B);
+    expect(readSessionBoundPluginEngineAccount(sid, PROVIDER, first.id)).toBe(B);
+    expect(readSessionBoundPluginEngineAccount('legacy-task', PROVIDER, 'native-legacy-default')).toBe('default');
+    await first.close();
+
+    const resumed = await agent.startSession({ ...options, resumeSessionId: first.id });
+    expect(path.basename(start.mock.calls[1]![0][NATIVE_SUBSCRIPTION_ACCOUNT]!.configDir)).toBe(B);
+    expect(resumed.id).toBe(first.id);
+    await resumed.close();
     expect(unbindModelGroupSession(sid)).toBe(true);
   });
 
@@ -2027,4 +2158,131 @@ it('tags paused and disconnected plugin engine dispatch errors with SUBSCRIPTION
   } finally {
     lease?.release();
   }
+});
+
+it.each([A, B, undefined])('checks the native account before reusing a task pin (%s)', async native => {
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool, accounts: [A, B].map(id => ({ id, paused: false, limit: 4, weight: 1 })),
+  }));
+  await writePluginEngineBindings(ENGINE, ['task:cold'], B, PROVIDER);
+  if (native) await writePluginEngineBindings(ENGINE, ['native:old'], native, PROVIDER);
+  const prepareChange = vi.fn(async () => false);
+  expect(await bindSessionPluginEngineAccount('cold', PROVIDER, B, {
+    replace: true, sdkSessionId: 'old', prepareChange,
+  })).toBe(native !== A);
+  expect(prepareChange).toHaveBeenCalledTimes(Number(native === A));
+  expect(readPluginEngineBinding(ENGINE, 'native:old')?.accountId).toBe(native);
+});
+
+it('keeps the previous pin if the selected account is removed during recovery', async () => {
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool, accounts: [A, B].map(id => ({ id, paused: false, limit: 4, weight: 1 })),
+  }));
+  await writePluginEngineBindings(ENGINE, ['task:retiring'], A, PROVIDER);
+  expect(await bindSessionPluginEngineAccount('retiring', PROVIDER, B, {
+    replace: true, prepareChange: async () => {
+      await updatePluginEnginePool(ENGINE, pool => ({ ...pool, accounts: pool.accounts.filter(item => item.id !== B) }));
+      return true;
+    },
+  })).toBe(false);
+  expect(readSessionBoundPluginEngineAccount('retiring', PROVIDER)).toBe(A);
+});
+
+it.each(['empty', 'existing', 'superseded'])('restores the task pin only if the failed route still owns it (%s)', async mode => {
+  const sessionId = 'restore-pin';
+  const key = `task:${sessionId}`;
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool, accounts: [A, B].map(id => ({ id, paused: false, limit: 4, weight: 1 })),
+  }));
+  if (mode !== 'empty') await writePluginEngineBindings(ENGINE, [key], A, PROVIDER);
+  let restore!: () => Promise<void>;
+  expect(await bindSessionPluginEngineAccount(sessionId, PROVIDER, B, {
+    replace: true, onReplaced: undo => { restore = undo; },
+  })).toBe(true);
+  expect(readSessionBoundPluginEngineAccount(sessionId, PROVIDER)).toBe(B);
+  if (mode === 'superseded') await writePluginEngineBindings(ENGINE, [key], B, 'other');
+  await restore();
+  expect(readPluginEngineBinding(ENGINE, key)).toEqual(mode === 'empty' ? undefined :
+    mode === 'superseded' ? { accountId: B, via: 'other' } : { accountId: A, via: PROVIDER });
+});
+
+it('clears a session plugin-engine account binding without affecting other tasks', async () => {
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool,
+    accounts: [
+      { id: A, paused: false, limit: 4, weight: 1 },
+      { id: B, paused: false, limit: 4, weight: 1 },
+    ],
+  }));
+  expect(await bindSessionPluginEngineAccount('sched-clear-1', PROVIDER, A, { replace: true })).toBe(true);
+  expect(await bindSessionPluginEngineAccount('sched-keep-2', PROVIDER, B, { replace: true })).toBe(true);
+  expect(readSessionBoundPluginEngineAccount('sched-clear-1', PROVIDER)).toBe(A);
+  expect(await clearSessionPluginEngineAccount('sched-clear-1', PROVIDER)).toBe(true);
+  expect(readSessionBoundPluginEngineAccount('sched-clear-1', PROVIDER)).toBeUndefined();
+  expect(await clearSessionPluginEngineAccount('sched-clear-1', PROVIDER)).toBe(false);
+  expect(readSessionBoundPluginEngineAccount('sched-keep-2', PROVIDER)).toBe(B);
+});
+
+it('falls back to group labels in pluginUsageState only when all window model lists are empty', () => {
+  const now = 1_800_000_000_000;
+  const resetsAt = now + 3_600_000;
+  const unresolved: GhostHarnessUsage = {
+    updatedAt: now,
+    windows: [
+      { label: 'Gemini models · 5h', remainingPercent: 0, resetsAt, windowMinutes: 300, models: [] },
+      { label: 'Claude and GPT models · weekly', remainingPercent: 60, resetsAt, windowMinutes: 10_080, models: [] },
+      { label: 'Unused', remainingPercent: 0, resetsAt, windowMinutes: 300, models: [] },
+    ],
+  };
+  expect(pluginUsageState(unresolved, 'gemini-4-neon', now)).toMatchObject({ limited: true, resetAtMs: resetsAt });
+  expect(pluginUsageState(unresolved, 'claude-opus-4-7', now)).toMatchObject({ limited: false, resetAtMs: null });
+  expect(pluginUsageState(unresolved, undefined, now)).toMatchObject({ limited: false, resetAtMs: null });
+
+  const resolved: GhostHarnessUsage = {
+    updatedAt: now,
+    windows: [
+      { label: 'Gemini models · 5h', remainingPercent: 90, resetsAt, windowMinutes: 300, models: ['gemini-4-neon'] },
+      { label: 'Claude and GPT models · weekly', remainingPercent: 0, resetsAt, windowMinutes: 10_080, models: [] },
+    ],
+  };
+  expect(pluginUsageState(resolved, 'claude-opus-4-7', now)).toMatchObject({ limited: false, resetAtMs: null });
+});
+
+it('clears model and claude cooldowns from all-empty models[] windows by group label without clearing from resolved empty windows', async () => {
+  const now = Date.now();
+  h.harnesses = [{ ...h.harnesses[0], reportsUsage: true }];
+  await updatePluginEnginePool(ENGINE, pool => ({ ...pool, strategy: 'order' }));
+  h.cooling = {
+    [ENGINE]: {
+      [A]: { 'model:gemini-4-neon': now + 86_400_000, 'claude:opus': now + 86_400_000 },
+    },
+  };
+  resetPluginEngineAccountsRuntimeForTests();
+  h.usage.set(A, {
+    updatedAt: now + 1_000,
+    windows: [
+      { label: 'Gemini models · 5h', remainingPercent: 100, resetsAt: now + 3_600_000, models: [] },
+      { label: 'Claude and GPT models · weekly', remainingPercent: 90, resetsAt: now + 86_400_000, models: [] },
+      { label: 'Unused', remainingPercent: 0, resetsAt: now + 3_600_000, models: [] },
+    ],
+  });
+  await readPluginEnginePoolView(PROVIDER, undefined, true);
+  expect(h.clearCooling).toHaveBeenCalledWith(ENGINE, A, ['model:gemini-4-neon', 'claude:opus']);
+
+  h.clearCooling.mockClear();
+  h.cooling = {
+    [ENGINE]: {
+      [A]: { 'claude:opus': now + 86_400_000 },
+    },
+  };
+  resetPluginEngineAccountsRuntimeForTests();
+  h.usage.set(A, {
+    updatedAt: now + 2_000,
+    windows: [
+      { label: 'Gemini models · 5h', remainingPercent: 100, resetsAt: now + 3_600_000, models: ['gemini-4-neon'] },
+      { label: 'Claude and GPT models · weekly', remainingPercent: 100, resetsAt: now + 86_400_000, models: [] },
+    ],
+  });
+  await readPluginEnginePoolView(PROVIDER, undefined, true);
+  expect(h.clearCooling).not.toHaveBeenCalled();
 });

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { compareAppUpdateVersions } from '../../../apps/desktop/src/main/updateVersionPolicy.ts';
 import { checkCounts, countReplies } from '../latch.mts';
@@ -174,9 +174,12 @@ export async function verifyRecovery(attempts: readonly RecoveryAttempt[], proce
   const oldEntry = oldWindowEntry(probe.pair);
   const oldExit = await witnessOldExit(probe.pair.old, probe.ports);
   const { next, newEntry, pushSeq } = await newWindow(probe.pair, probe.ports);
-  assert.deepEqual(await probe.readRecovered(next), expected, 'recovered window did not read back original pending, history, queue and model counts');
+  const recovered = await probe.readRecovered(next);
+  assert.deepEqual(recovered, expected, 'recovered window did not read back original pending, history, queue and model counts');
   assert.deepEqual(await probe.ports.host(), expected.host);
-  const continuity = { oldExit, oldPid: probe.pair.old.pid, newPid: next.pid, version: next.version, oldEntry, newEntry, pushSeq,
+  const fingerprint = (s: FailedLaunchState) => createHash('sha256').update(JSON.stringify([s.pending.requestId, s.pending.sessionId, s.pending.kind,
+    s.history.messages.map(m => [m.id, m.clientId]), s.history.queue.pendingQueue.map(q => q.clientId), s.modelRequests, s.modelCommits])).digest('hex');
+  const continuity = { snapshots: [expected, observedAtFailure, recovered].map(fingerprint), oldExit, oldPid: probe.pair.old.pid, newPid: next.pid, version: next.version, oldEntry, newEntry, pushSeq,
     hostPid: expected.host.pid, instance: expected.host.instance, requestId: expected.pending.requestId };
   return { status: last.source === 'user' ? 'manual-reopen' as const : 'updater-retry' as const, attempts, continuity };
 }

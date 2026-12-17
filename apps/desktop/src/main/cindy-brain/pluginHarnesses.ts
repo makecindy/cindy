@@ -114,6 +114,10 @@ export interface PluginHarnessRegistryDeps {
   ): Promise<unknown>;
   accountRoot?(ghostId: string, harnessId: string): string | null;
   ownerScopeKey?(): string;
+  usagePersistence?: {
+    read(cacheKey: string): Promise<{ value: GhostHarnessUsage; savedAt: number } | null>;
+    write(cacheKey: string, value: GhostHarnessUsage | null, isCurrent: () => boolean): Promise<void>;
+  };
   now?(): number;
   usageTiming?: Partial<AdaptiveQuotaRefreshTiming>;
   log?: { warn(message: string, meta?: Record<string, unknown>): void };
@@ -121,6 +125,7 @@ export interface PluginHarnessRegistryDeps {
 
 export interface PluginHarnessUsageReadOptions {
   reportWorkerFailure?: boolean;
+  onWorkerFailure?(): void;
   force?: boolean;
   onTimeout?(): void;
   onPreview?(usage: GhostHarnessUsage): void;
@@ -260,6 +265,7 @@ type UsageFlightOutcome =
 
 function usageFromFlight(outcome: UsageFlightOutcome, startedAtMs: number, options?: PluginHarnessUsageReadOptions): GhostHarnessUsage | null {
   if (outcome.kind === 'worker-failure') {
+    options?.onWorkerFailure?.();
     if (outcome.timedOut) options?.onTimeout?.();
     if (options?.reportWorkerFailure) throw new Error('Plugin usage worker unavailable');
     return outcome.fallbackValue;
@@ -373,11 +379,14 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
       const nextByKey = new Map(next.map((item) => [item.key, item]));
       for (const prev of previous) {
         const after = nextByKey.get(prev.key);
+        const availabilityLost = after
+          && prev.availability.state !== after.availability.state
+          && !(prev.availability.state === 'unknown' && after.availability.state === 'available');
         if (
           !after
           || after.reportsUsage !== prev.reportsUsage
-          || after.availability.state !== prev.availability.state
-          || after.availability.version !== prev.availability.version
+          || availabilityLost
+          || (prev.availability.version !== undefined && after.availability.version !== prev.availability.version)
         ) {
           evictUsageByEngineKey(prev.key);
         }
@@ -465,7 +474,23 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
         return usageFromFlight(outcome, existingFlight.startedAtMs, options);
       }
 
-      const entry = usageCache.get(cacheKey);
+      let entry = usageCache.get(cacheKey);
+      if (!entry && deps.usagePersistence) {
+        const persisted = await deps.usagePersistence.read(cacheKey).catch(() => null);
+        if (!isCurrent()) return null;
+        entry = usageCache.get(cacheKey);
+        if (!entry && persisted) {
+          const parsed = parseGhostHarnessUsage(persisted.value);
+          if (parsed) {
+            const hydrated = getOrCreateUsageEntry(cacheKey);
+            hydrated.hasValue = true;
+            hydrated.value = parsed;
+            hydrated.lastRefreshAt = persisted.savedAt;
+            hydrated.lastAttemptAt = persisted.savedAt;
+            entry = hydrated;
+          }
+        }
+      }
       const now = nowFn();
       const shouldRefresh = options?.force === true
         ? entry?.workerFailure === 'timeout' || shouldAllowManualQuotaRefresh({ now, lastAttemptAt: entry?.lastAttemptAt ?? 0, cooldownMs: manualCooldownMs })
@@ -478,6 +503,7 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
             timing,
           });
       if (!shouldRefresh && entry) {
+        if (entry.workerFailure) options?.onWorkerFailure?.();
         if (entry.workerFailure === 'timeout') options?.onTimeout?.();
         if (entry.workerFailure && options?.reportWorkerFailure) {
           throw new Error('Plugin usage worker unavailable');
@@ -539,6 +565,9 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
         target.refreshedActivitySeq = Math.max(target.refreshedActivitySeq, attemptSeq);
         target.backoffMs = 0;
         target.backoffUntil = 0;
+        if (deps.usagePersistence) {
+          void deps.usagePersistence.write(cacheKey, parsed, isCurrent);
+        }
         return { kind: 'value', value: parsed, probeResult: parsed };
       })();
       const flightRecord: UsageFlightRecord = { startedAtMs: now, generation: startGen, promise: flight, preview: firstReading.promise };

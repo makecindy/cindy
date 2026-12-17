@@ -3,7 +3,7 @@ import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
 import { FolderX, RefreshCw, X } from 'lucide-react-native';
 import { useTranslation } from 'react-i18next';
 import { Text } from '@/components/AppText';
-import { useDeviceLink } from '@/device-link/DeviceLinkContext';
+import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import {
   fontWeight,
   iconSize,
@@ -28,6 +28,7 @@ import {
   worktreeRestoreFailureI18nKey,
   type MobileWorktreeRestoreResult,
   type MobileWorktreeRestoreStatus,
+  type WorktreeAutoRestoreFailureReason,
   type WorktreeRestoreBannerVariant,
 } from './worktreeRestoreBannerModel';
 
@@ -53,12 +54,12 @@ export function WorktreeRestoreBanner({
   const { t } = useTranslation();
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
-  const { invoke } = useDeviceLink();
+  const { invoke } = useDeviceLinkActions();
 
   const [phase, setPhase] = useState<BannerPhase>('hidden');
   const [variant, setVariant] = useState<WorktreeRestoreBannerVariant>('missing');
   const [worktreePath, setWorktreePath] = useState('');
-  const [autoRestoreFailure, setAutoRestoreFailure] = useState<'git-error' | 'references-unverified' | null>(null);
+  const [autoRestoreFailure, setAutoRestoreFailure] = useState<WorktreeAutoRestoreFailureReason | null>(null);
   const [feedback, setFeedback] = useState<string | null>(null);
   const [feedbackIsError, setFeedbackIsError] = useState(false);
   const generationRef = useRef(0);

@@ -77,6 +77,15 @@ describe('Bot remote resource message invalidation', () => {
     );
   });
 
+  it('refreshes the local profile and remote roster when a choice change coalesces with a message', async () => {
+    const notifyProfile = vi.fn();
+    scheduleBotRemoteResourceChangedForSession('session-1');
+    scheduleBotRemoteResourceChangedForSession('session-1', undefined, notifyProfile);
+    await vi.waitFor(() => expect(notifyProfile).toHaveBeenCalledWith('bot-1'));
+    expect(h.limit).toHaveBeenCalledTimes(1);
+    expect(h.tap).toHaveBeenCalledOnce();
+  });
+
   it('refreshes a group when its lane activity changes without a new message', async () => {
     scheduleBotRemoteResourceChangedForSession('group-lane');
     await vi.waitFor(() => expect(h.tap).toHaveBeenCalledOnce());

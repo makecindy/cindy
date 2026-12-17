@@ -215,6 +215,60 @@ function DeviceRow({ row, name, onClose, onWillOpen, ...props }: DeviceManagemen
     action(row.device);
   };
 
+  const trailing = updating ? (
+    <View style={styles.statusTrailing} testID={`deviceManagement.updatingBadge.${device.deviceId}`}>
+      <ActivityIndicator color={colors.textSecondary} size="small" />
+      <Text numberOfLines={1} style={styles.updatingText}>
+        {t('devices.management.peerUpdate.updatingShort')}
+      </Text>
+    </View>
+  ) : updateTarget ? (
+    <Pressable
+      accessibilityLabel={t('devices.management.peerUpdate.listBadgeA11y', { name, version: updateTarget.targetVersion })}
+      accessibilityRole="button"
+      disabled={busy}
+      onPress={() => onRequestPeerUpdate ? onRequestPeerUpdate(updateTarget) : onOpen(device)}
+      style={({ pressed }) => [styles.trailingAction, pressed && mobileInteractionStyles.pressed]}
+      testID={`deviceManagement.updateBadge.${device.deviceId}`}
+    >
+      <View style={styles.actionPill}>
+        <ArrowUpCircle color={colors.textPrimary} size={iconSize.xs} strokeWidth={iconStroke.regular} />
+        <Text numberOfLines={1} style={styles.versionPillText}>{updateTarget.targetVersion}</Text>
+      </View>
+    </Pressable>
+  ) : showWolAction ? (
+    wolPhase !== 'idle' ? (
+      <View style={styles.statusTrailing} testID={`deviceManagement.wolWake.${device.deviceId}`}>
+        <ActivityIndicator color={colors.textSecondary} size="small" />
+        <Text numberOfLines={1} style={styles.updatingText}>
+          {wolPhase === 'waking'
+            ? t('devices.management.wol.wakingShort')
+            : t('devices.management.wol.waitingShort')}
+        </Text>
+      </View>
+    ) : (
+      <Pressable
+        accessibilityLabel={t('devices.management.wol.wakeA11y', { name })}
+        accessibilityRole="button"
+        disabled={busy}
+        onPress={() => {
+          if (wolTarget) {
+            onRequestWolWake?.(device, wolTarget.proxyDeviceIds);
+          }
+        }}
+        style={({ pressed }) => [styles.trailingAction, pressed && mobileInteractionStyles.pressed]}
+        testID={`deviceManagement.wolWake.${device.deviceId}`}
+      >
+        <View style={styles.actionPill}>
+          <Power color={colors.textPrimary} size={iconSize.xs} strokeWidth={iconStroke.regular} />
+          <Text numberOfLines={1} style={styles.actionPillText}>
+            {t('devices.management.wol.wakeButton')}
+          </Text>
+        </View>
+      </Pressable>
+    )
+  ) : null;
+
   return (
     <ClassicSwipeable
       ref={ref}
@@ -259,67 +313,21 @@ function DeviceRow({ row, name, onClose, onWillOpen, ...props }: DeviceManagemen
       }}
     >
       <View onLayout={onRowLayout} style={styles.row}>
-        <Pressable
-          accessibilityLabel={info.label}
-          accessibilityRole="button"
-          onPress={() => onOpen(device)}
-          style={({ pressed }) => pressed && mobileInteractionStyles.pressed}
-          testID={`deviceManagement.open.${device.deviceId}`}
-        >
-          <DeviceConnectionCard info={info} />
-        </Pressable>
-        {updateTarget ? (
+        <View style={styles.rowMain}>
           <Pressable
-            accessibilityLabel={t('devices.management.peerUpdate.listBadgeA11y', { name, version: updateTarget.targetVersion })}
+            accessibilityLabel={info.label}
             accessibilityRole="button"
-            disabled={busy}
-            onPress={() => onRequestPeerUpdate ? onRequestPeerUpdate(updateTarget) : onOpen(device)}
-            style={({ pressed }) => [styles.updateAction, pressed && mobileInteractionStyles.pressed]}
-            testID={`deviceManagement.updateBadge.${device.deviceId}`}
+            onPress={() => onOpen(device)}
+            style={({ pressed }) => [styles.openButton, pressed && mobileInteractionStyles.pressed]}
+            testID={`deviceManagement.open.${device.deviceId}`}
           >
-            <View style={styles.updatePill}>
-              <ArrowUpCircle color={colors.statusReady} size={iconSize.xs} strokeWidth={iconStroke.regular} />
-              <Text numberOfLines={1} style={styles.updatePillText}>{updateTarget.targetVersion}</Text>
-            </View>
+            <DeviceConnectionCard info={info} showChevron={!trailing} />
           </Pressable>
-        ) : updating ? (
-          <View style={styles.updateAction} testID={`deviceManagement.updatingBadge.${device.deviceId}`}>
-            <View style={styles.updatePill}>
-              <ActivityIndicator color={colors.textSecondary} size="small" />
-              <Text numberOfLines={1} style={styles.updatingPillText}>{t('devices.management.peerUpdate.updatingShort')}</Text>
-            </View>
-          </View>
-        ) : showWolAction ? (
-          <Pressable
-            accessibilityLabel={t('devices.management.wol.wakeA11y', { name })}
-            accessibilityRole="button"
-            disabled={busy || wolPhase !== 'idle'}
-            onPress={() => {
-              if (wolTarget && wolPhase === 'idle') {
-                onRequestWolWake?.(device, wolTarget.proxyDeviceIds);
-              }
-            }}
-            style={({ pressed }) => [styles.updateAction, pressed && mobileInteractionStyles.pressed]}
-            testID={`deviceManagement.wolWake.${device.deviceId}`}
-          >
-            <View style={styles.updatePill}>
-              {wolPhase === 'idle' ? (
-                <Power color={colors.statusReady} size={iconSize.xs} strokeWidth={iconStroke.regular} />
-              ) : (
-                <ActivityIndicator color={colors.textSecondary} size="small" />
-              )}
-              <Text numberOfLines={1} style={wolPhase === 'idle' ? styles.updatePillText : styles.updatingPillText}>
-                {wolPhase === 'waking'
-                  ? t('devices.management.wol.wakingShort')
-                  : wolPhase === 'waiting'
-                    ? t('devices.management.wol.waitingShort')
-                    : t('devices.management.wol.wakeButton')}
-              </Text>
-            </View>
-          </Pressable>
-        ) : showWolUpgradeHint ? (
+          {trailing}
+        </View>
+        {showWolUpgradeHint ? (
           <View style={styles.wolHintRow} testID={`deviceManagement.wolUpgradeHint.${device.deviceId}`}>
-            <Text style={styles.wolHintText}>{t('devices.management.wol.proxyUpdateRequired')}</Text>
+            <Text style={styles.wolHintText}>{t('devices.management.wol.feedback.proxyUpdateRequired')}</Text>
           </View>
         ) : null}
       </View>
@@ -343,30 +351,60 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   },
   swipeContainer: { backgroundColor: colors.surfaceChip },
   row: { backgroundColor: colors.surfaceElevated },
-  updateAction: { alignSelf: 'flex-end', justifyContent: 'center', minHeight: 44, marginHorizontal: spacing.lg },
-  updatePill: {
+  rowMain: {
+    alignItems: 'center',
+    flexDirection: 'row',
+    gap: spacing.sm,
+    minHeight: 56,
+    paddingHorizontal: spacing.lg,
+    paddingVertical: spacing.sm,
+  },
+  openButton: {
+    flex: 1,
+    minWidth: 0,
+  },
+  trailingAction: {
+    alignItems: 'center',
+    flexShrink: 0,
+    justifyContent: 'center',
+    minHeight: 44,
+    minWidth: 44,
+  },
+  statusTrailing: {
+    alignItems: 'center',
+    flexDirection: 'row',
+    flexShrink: 0,
+    gap: spacing.xs,
+    minHeight: 44,
+  },
+  actionPill: {
     alignItems: 'center',
     backgroundColor: colors.surfaceChip,
-    borderColor: colors.border,
     borderRadius: radius.pill,
-    borderWidth: StyleSheet.hairlineWidth,
     flexDirection: 'row',
     flexShrink: 0,
     gap: spacing.xs,
     paddingHorizontal: spacing.sm,
     paddingVertical: spacing.xs,
   },
-  updatePillText: {
+  actionPillText: {
     color: colors.textPrimary,
-    fontSize: typeScale.micro,
+    fontSize: typeScale.caption,
     fontWeight: fontWeight.medium,
-    lineHeight: lineHeight.micro,
+    lineHeight: lineHeight.caption,
   },
-  updatingPillText: {
-    color: colors.textSecondary,
-    fontSize: typeScale.micro,
+  versionPillText: {
+    color: colors.textPrimary,
+    fontSize: typeScale.caption,
+    fontVariant: ['tabular-nums'],
     fontWeight: fontWeight.medium,
-    lineHeight: lineHeight.micro,
+    lineHeight: lineHeight.caption,
+  },
+  updatingText: {
+    color: colors.textSecondary,
+    fontSize: typeScale.caption,
+    fontWeight: fontWeight.regular,
+    lineHeight: lineHeight.caption,
   },
   wolHintRow: {
     paddingBottom: spacing.sm,

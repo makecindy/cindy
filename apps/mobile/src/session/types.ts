@@ -1,3 +1,4 @@
+import type { AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import type { OutputLimitDetails } from '@cindy/maker-shared';
 import type { MobileSessionAgentSwitchIntent } from '@cindy/maker-shared/device-link-contract';
 import type { AgentInputReference, AgentInputTailRecovery } from '@cindy/maker-shared/agent-input-projection';
@@ -102,6 +103,7 @@ export interface RemoteSession {
   snoozedAt?: string | null;
   archivedAt?: string | null;
   inboxHandledAt?: string | null;
+  imInboxBound?: boolean;
   userSendAt: string | null;
   lastActivityAt?: string | null;
   createdAt: string;
@@ -128,6 +130,7 @@ export interface RemoteSessionModelGroupBinding {
   pendingSwitch?: true;
   taskEffort?: true;
   taskEffortLevel?: string;
+  currentAccountId?: string;
   deferredEffort?: string;
   deferredFastMode?: boolean | 'ultrafast';
 }
@@ -274,6 +277,7 @@ export interface QueueProjectionSource {
 }
 
 export interface InputProjection {
+  clearBoundary?: { deviceId: string; value: number | null };
   queueReceipt?: QueueProjectionSource & { clientIds: readonly string[] };
   sessionId: string;
   pendingQueue: QueuedRemoteMessage[];
@@ -288,6 +292,9 @@ export interface InputProjection {
   queueAbortPending: boolean;
   error: string | null;
   errorReason?: string | null;
+  actionRequired?: AcpActionRequiredDetails;
+  errorInstanceId?: string | null;
+  errorPersistId?: string | null;
   reconnectHandoff?: 'disabled' | 'exhausted';
   toolLoop?: MobileToolLoopErrorDetails | null;
   outputLimit?: OutputLimitDetails | null;
@@ -295,6 +302,8 @@ export interface InputProjection {
   errorRetryText: string | null;
   errorCanContinue?: boolean;
   tailRecovery?: AgentInputTailRecovery | null;
+  inputDeliveryVersion?: 1;
+  accepted?: boolean;
   autoResumePending?: Record<string, unknown> | null;
   continuationTurnClientId?: string | null;
   continuationInFlightProjectionCapability?: ContinuationInFlightProjectionCapability;

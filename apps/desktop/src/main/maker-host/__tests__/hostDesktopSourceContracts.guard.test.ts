@@ -132,6 +132,21 @@ it('checks account-scoped plugin reads before any other window dispatch', () => 
     + '?null:projectWindowOwnerStamp(),()=>ipcProxy.invoke(entry,args,document));}');
 });
 
+it('wires cindy-media:chat-attachments-clear in host proxy while keeping embedded handler intact', () => {
+  const bootstrap = read(path.join(desktopMain, 'bootstrap-electron.ts'));
+  const proxyStart = bootstrap.indexOf('const routed = registerHostIpcProxies({');
+  const proxyEnd = bootstrap.indexOf('claimProxiedChannels(ipcMain,', proxyStart);
+  assert.ok(proxyStart > 0 && proxyEnd > proxyStart);
+  const proxyBlock = bootstrap.slice(proxyStart, proxyEnd);
+  expect(proxyBlock).toContain("if (entry.channel === 'cindy-media:chat-attachments-clear')");
+  expect(proxyBlock).toContain('runHostChatAttachmentsClear(args, {');
+  expect(proxyBlock).toContain('projectWindowOwnerStamp()');
+  expect(proxyBlock).toContain('ipcProxy.invoke(entry, [], document)');
+  expect(proxyBlock).not.toContain('getActiveAppSession().dataOwnerId');
+  const embeddedStart = bootstrap.indexOf("ipcMain.handle('cindy-media:chat-attachments-clear'");
+  expect(embeddedStart).toBeGreaterThan(proxyEnd);
+});
+
 describe('Host main.ts wiring', () => {
   it('leaves worktree reconciliation to the profile monitor after input release', () => {
     const main = read(path.join(hostSrc, 'main.ts'));
@@ -205,6 +220,7 @@ describe('Host main.ts wiring', () => {
   it('loads boot-env first and boot-settings right after it', () => {
     const imports = read(path.join(hostSrc, 'main.ts')).split('\n').filter(line => line.startsWith('import '));
     assert.deepEqual(imports.slice(0, 2), ["import './boot-env.js';", "import './boot-settings.js';"]);
+    assert.equal(imports[2], "import './boot-cli.js';");
   });
 
   it('builds every Cindy auth client on hostAuthFetch', () => {

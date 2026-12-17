@@ -15,7 +15,8 @@ const load = createGhostProductionCallbacks<{
   resolveMobilePluginMedia: (id: string, url: string, current: () => boolean) => Promise<unknown>;
   setGhostEnabledForUser: (id: string, enabled: boolean, expectedInstalledApproval?: string) => Promise<{ ok: true }>;
 }>({ functions: ['findGhostForInstanceId', 'findGhostForPhysicalStoragePart', 'resolveGhostWebviewAttach',
-  'getGhostCardActionDispatcher', 'resolveMobilePluginMedia', 'setGhostEnabledForUser'],
+  'getGhostCardActionDispatcher', 'resolveMobilePluginMedia', 'setGhostEnabledForUser',
+  'captureGhostMutationOwner', 'isSameGhostMutationOwner', 'isSameAppSession'], variables: ['ghostOwnerScope'],
   initialize: 'let cardActionDispatcherSingleton = null;' });
 
 const loadUsageBinding = createGhostProductionCallbacks<{
@@ -45,6 +46,7 @@ function harness() {
   const stop = vi.fn();
   const cancelModelPicker = vi.fn();
   const revokeConfirmations = vi.fn();
+  const clearCandidates = vi.fn();
   const ghostCanRead = vi.fn(async () => true);
   const preview = new GhostPreviewGate({ ghostCanRead,
     getBlobInfo: async () => ({ mimeType: 'image/png', ext: '.png' }),
@@ -57,6 +59,7 @@ function harness() {
     installedGhostPhysicalKeys,
     modelPickerSingleton: { cancel: cancelModelPicker },
     pluginDownloads: { revokeConfirmations },
+    clearPluginImPairingCandidates: clearCandidates,
     requireGhostAvailableForActiveSession: vi.fn(), getGhostManager: () => ({
       runExclusiveMutation: async (run: (mutation: { setEnabled: typeof setEnabled }) => Promise<unknown>) => run({ setEnabled }),
       setEnabled, readApprovedInstallReceipt: () => ({ enabled: receiptEnabled }),
@@ -84,7 +87,7 @@ function harness() {
     ghostInstallApprovalToken, log: { info: vi.fn(), warn: vi.fn() },
     getGhostPreviewGate: () => preview, prepareMailAttachmentUpload, isPluginModelRouteAvailableNow: async () => false,
   });
-  return { ...api, gate, root, organization, ghosts, send, setEnabled, stop, cancelModelPicker, ghostCanRead,
+  return { ...api, gate, root, organization, ghosts, send, setEnabled, stop, cancelModelPicker, clearCandidates, ghostCanRead,
     reportOperation, recordAcceptedPluginUsage, revokeConfirmations, setStoredId: (id: string) => { storedId = id; } };
 }
 
@@ -119,6 +122,7 @@ describe('production plugin instance boundaries', () => {
     expect(fixture.revokeConfirmations).not.toHaveBeenCalled();
     const currentApproval = ghostInstallApprovalToken(fixture.organization.approval);
     await fixture.setGhostEnabledForUser('helper', false, currentApproval);
+    expect(fixture.clearCandidates).toHaveBeenCalledExactlyOnceWith(installedGhostStoragePart(fixture.organization));
     expect(fixture.setEnabled).toHaveBeenCalledExactlyOnceWith('helper', false, currentApproval, expect.any(Function), expect.any(Function));
     expect(fixture.revokeConfirmations).toHaveBeenCalledExactlyOnceWith(installedGhostStoragePart(fixture.organization));
     expect(fixture.cancelModelPicker).toHaveBeenCalledExactlyOnceWith(installedGhostStoragePart(fixture.organization));

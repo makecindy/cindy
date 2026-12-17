@@ -1,6 +1,9 @@
 import type { Topic } from '@cindy/device-link';
 
 type PendingAckEntry = {
+  deviceId: string;
+  generation: string;
+  topics: ReadonlySet<Topic>;
   promise: Promise<boolean>;
   acknowledged: boolean;
 };
@@ -21,6 +24,7 @@ export async function confirmTrackedSubscription(deps: {
     const topics = deps.missing();
     if (topics.length === 0) return;
     let shared: PendingAckEntry | null = null;
+    let supersetWait = false;
     let task: Promise<boolean>;
     if (deps.share) {
       const { scope, deviceId } = deps.share;
@@ -32,21 +36,38 @@ export async function confirmTrackedSubscription(deps: {
         shared = existing;
         task = existing.promise;
       } else {
-        const entry: PendingAckEntry = {
-          promise: null as unknown as Promise<boolean>,
-          acknowledged: false,
-        };
-        entry.promise = deps.send(topics).finally(() => {
-          if (pending.get(key) === entry) pending.delete(key);
-        });
-        pending.set(key, entry);
-        shared = entry;
-        task = entry.promise;
+        const covering = [...pending.values()].find((entry) =>
+          entry.deviceId === deviceId
+          && entry.generation === generation
+          && topics.every((topic) => entry.topics.has(topic)),
+        );
+        if (covering) {
+          supersetWait = true;
+          task = covering.promise;
+        } else {
+          const entry: PendingAckEntry = {
+            deviceId,
+            generation,
+            topics: new Set(topics),
+            promise: null as unknown as Promise<boolean>,
+            acknowledged: false,
+          };
+          entry.promise = deps.send(topics).finally(() => {
+            if (pending.get(key) === entry) pending.delete(key);
+          });
+          pending.set(key, entry);
+          shared = entry;
+          task = entry.promise;
+        }
       }
     } else task = deps.send(topics);
     const sent = await task;
     if (!deps.isCurrent()) return;
     if (!sent || deps.generation() !== generation) continue;
+    if (supersetWait) {
+      if (deps.missing().length === 0) return;
+      continue;
+    }
     if (shared) {
       if (!shared.acknowledged) {
         shared.acknowledged = true;

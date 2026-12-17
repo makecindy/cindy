@@ -87,6 +87,7 @@ export interface PluginHarnessModelProxyHandle extends HostModelProxyLimits {
   modelId: string;
   profileDir?: string;
   byokRelay?: import('../cindy-brain/pluginHarnesses.js').PluginHarnessHostModelProxyConfig['byokRelay'];
+  byokModelEffort?: import('@cindy/maker-core').AcpLineTransport['byokModelEffort'];
   close: () => Promise<void>;
   onRevoked?: (listener: () => void) => () => void;
 }

@@ -11,12 +11,12 @@ import {
 } from "@/chat/chatServerMediaCache";
 import type { ChatServerMedia, ResolveChatServerMedia } from "@/chat/chatServerClient";
 import { RemoteAttachmentPreview } from "./RemoteAttachmentPreview";
+import { presentNativeInformationalAlert } from "./nativeInformationalAlert";
 import { Text } from "@/components/AppText";
 import { spacing, textStyles, useTheme } from "@/theme";
 import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
-  Alert,
   StyleSheet,
   View,
   useWindowDimensions,
@@ -141,7 +141,7 @@ export function BotGroupMessageAttachments({
   const openDeviceFile = (attachment: BotGroupAttachment | undefined) => {
     if (!attachment) return;
     if (!attachment.url && !attachment.path) {
-      Alert.alert(attachment.name, t("groupChat.files.onComputer"));
+      presentNativeInformationalAlert(attachment.name, t("groupChat.files.onComputer"));
       return;
     }
     setDeviceFile(attachment);
@@ -272,7 +272,7 @@ function PendingAttachment({
         messageKey={attachment.id}
         align={align}
         layout={layout}
-        onOpen={() => Alert.alert(attachment.name, status)}
+        onOpen={() => presentNativeInformationalAlert(attachment.name, status)}
         usePreviewState={useState}
       />
       <View
@@ -571,6 +571,14 @@ function ServerAttachments({
     const attachment = readyAttachments.find((item) => item.id === id);
     if (attachment) setFilePreview({ id, name: attachment.name });
   };
+  const resolveFile = async (id: string, signal: AbortSignal) => {
+    const value = await resolve(id, signal);
+    if (signal.aborted) throw new Error("ABORTED");
+    const url = new URL(value.url ?? "");
+    if (value.id !== id || url.protocol !== "https:" || url.username || url.password)
+      throw new Error("ATTACHMENT_PREVIEW_URL_INVALID");
+    return { ...value, url: url.href };
+  };
   return (
     <>
       {displayRuns.map((run) =>
@@ -651,14 +659,13 @@ function ServerAttachments({
           key={filePreview.id}
           name={filePreview.name}
           onClose={() => setFilePreview(null)}
+          resolveForShare={attachmentPreviewKind(filePreview.name) === "file"
+            ? (signal) => resolveFile(filePreview.id, signal)
+            : undefined}
           resolve={async (signal) => {
             const startEpoch =
               canUseCache && roomId ? chatServerMediaRoomEpoch(roomId) : 0;
-            const value = await resolve(filePreview.id, signal);
-            const url = new URL(value.url ?? "");
-            if (url.protocol !== "https:" || url.username || url.password)
-              throw new Error("ATTACHMENT_PREVIEW_URL_INVALID");
-            if (signal.aborted) throw new Error("ABORTED");
+            const value = await resolveFile(filePreview.id, signal);
             const epochValid =
               !canUseCache ||
               !roomId ||
@@ -697,7 +704,7 @@ function ServerAttachments({
                 }));
               }
             }
-            return { url: url.href, mimeType: value.mimeType };
+            return { url: value.url, mimeType: value.mimeType };
           }}
         />
       ) : null}

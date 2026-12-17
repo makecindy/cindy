@@ -295,6 +295,7 @@
       "networkSecretGhCliDetail": "L'hôte ne lit le jeton de connexion gh local qu'en cas de besoin et ne l'injecte que dans les requêtes vers l'API GitHub ; le code du plugin ne peut ni lire ni stocker le jeton. Si gh n'est pas disponible, vous pouvez configurer un Personal Access Token de secours dans les paramètres du plugin.",
       "networkSecretOrganizationIdentity": "Utilisera l'identité de votre organisation Cindy comme identifiant « {{name}} »",
       "networkSecretOrganizationIdentityDetail": "Cindy émet une assertion d'identité de courte durée en cas de besoin, et l'hôte ne l'envoie qu'aux hôtes de service explicitement listés. Le code du plugin ne peut ni lire ni stocker le jeton.",
+      "networkSecretPublicIdentity": "Utilise votre identité Cindy : fournit au backend du plugin un identifiant fixe propre à ce plugin (sans coordonnées comme l'adresse e-mail ou le numéro de téléphone)",
       "networkSecretOauth": "Vous guidera dans l'autorisation OAuth sur {{host}} ({{name}})",
       "networkSecretOauthDetail": "Le flux d'autorisation et tous les jetons sont gérés par l'hôte et ne peuvent jamais être lus par le code du plugin ; vous fournissez les identifiants client sur la page de détails du plugin. Les portées d'autorisation demandées sont listées telles quelles ci-dessous : vérifiez-les avant d'approuver.",
       "networkConnections": "Peut se connecter aux adresses {{label}} que vous ajoutez",

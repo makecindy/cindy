@@ -314,6 +314,23 @@ describe('message gallery', () => {
     });
   });
 
+  it('includes percent-encoded workspace images in gallery while excluding traversal payloads', () => {
+    const workdir = '/Users/demo/Library/Application Support/Cindy/workspace';
+    const encoded = '/Users/demo/Library/Application%20Support/Cindy/workspace/out/preview.png';
+    const literal = `${workdir}/report%20final.png`;
+    const escape = '/Users/demo/Library/Application%20Support/Cindy/workspace/%2e%2e/secret.png';
+    const gallery = collectMobileMessageGalleryImages([
+      messageItem('m-pct', {
+        body: `![encoded](${encoded})\n\n![literal](<${literal}>)\n\n![escape](${escape})`,
+      }),
+    ], workdir);
+    expect(gallery).toHaveLength(2);
+    expect(new URL(gallery[0].url).searchParams.get('path')).toBe(encoded);
+    expect(new URL(gallery[0].url).searchParams.get('baseDir')).toBe(workdir);
+    expect(new URL(gallery[1].url).searchParams.get('path')).toBe(literal);
+    expect(new URL(gallery[1].url).searchParams.get('baseDir')).toBe(workdir);
+  });
+
   it('versions local markdown image urls by message so later references bypass stale media cache', () => {
     const gallery = collectMobileMessageGalleryImages([
       messageItem('m1', { body: '![构建图](artifacts/plot.png)' }),

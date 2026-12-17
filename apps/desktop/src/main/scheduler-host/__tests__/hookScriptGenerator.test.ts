@@ -795,19 +795,19 @@ describe('hook installation ownership and admission', () => {
   beforeEach(() => { root = mkdtempSync(path.join(tmpdir(), 'hook-ownership-')); });
   afterEach(() => rmSync(root, { recursive: true, force: true }));
 
-  it.runIf(process.platform === 'win32')('uses Windows path casing for pinned hook reads, replacements and creates', { timeout: 30_000 }, () => {
+  it.runIf(process.platform === 'win32')('uses Windows path casing for pinned hook reads, replacements and creates', { timeout: 30_000 }, async () => {
     const directory = path.join(root, 'Project');
     mkdirSync(directory);
     const script = path.join(directory, 'Check.mjs');
     writeFileSync(script, 'process.exit(2)\n');
     const pinned = pinHookDirectory(path.join(root, 'project'));
     try {
-      expect(pinned.access('check.mjs', 'read')).toBe('process.exit(2)\n');
-      expect(pinned.access('check.mjs', 'create', 'process.exit(1)\n')).toBeNull();
+      expect(await pinned.access('check.mjs', 'read')).toBe('process.exit(2)\n');
+      expect(await pinned.access('check.mjs', 'create', 'process.exit(1)\n')).toBeNull();
       expect(readFileSync(script, 'utf8')).toBe('process.exit(2)\n');
-      pinned.access('check.mjs', 'replace', 'process.exit(0)\n');
+      await pinned.access('check.mjs', 'replace', 'process.exit(0)\n');
       expect(readFileSync(script, 'utf8')).toBe('process.exit(0)\n');
-      expect(pinned.access('new.mjs', 'create', 'process.exit(0)\n')).toBe('');
+      expect(await pinned.access('new.mjs', 'create', 'process.exit(0)\n')).toBe('');
       expect(readFileSync(path.join(directory, 'new.mjs'), 'utf8')).toBe('process.exit(0)\n');
     } finally {
       pinned.close();
@@ -826,8 +826,6 @@ describe('hook installation ownership and admission', () => {
     const deps = { maker: fakeMaker, fallbackDir, hasSystemNode: async () => true, requestText };
     const currentCommand = buildHookCommand(previous);
 
-    await expect(generateHookScript(deps, { workingDir, currentCommand, description: 'Edit previous script' }))
-      .rejects.toThrow('outside the approved directory');
     const result = await installHookScript(deps, { workingDir, currentCommand, script: 'process.exit(0)' });
 
     expect(result.filePath).toBe(path.join(workingDir, 'scripts', 'schedule-checks', 'check.mjs'));
@@ -862,6 +860,30 @@ describe('hook installation ownership and admission', () => {
     expect(readFileSync(result.filePath, 'utf8')).toBe('process.exit(0)\n');
     expect(readFileSync(previous, 'utf8')).toBe('process.exit(2)\n');
     expect(requestText).toHaveBeenCalledTimes(mode === 'model edit' ? 1 : 0);
+  });
+
+  it.each(['old project', 'fallback'])('regenerates a model-edited script inside the current project when the previous %s script is outside it', async previousLocation => {
+    const fallbackDir = path.join(root, 'fallback');
+    const previousDir = previousLocation === 'fallback' ? fallbackDir : path.join(root, 'old', 'scripts', 'schedule-checks');
+    const workingDir = path.join(root, 'new');
+    mkdirSync(previousDir, { recursive: true });
+    mkdirSync(workingDir);
+    const previous = path.join(previousDir, 'check.mjs');
+    writeFileSync(previous, 'process.exit(2)\n');
+    const requestText = vi.fn(async () => utilitySuccess('```js\nprocess.exit(0)\n```'));
+    const deps = { maker: fakeMaker, fallbackDir, hasSystemNode: async () => true, requestText };
+
+    const result = await generateHookScript(deps, {
+      workingDir,
+      currentCommand: buildHookCommand(previous),
+      description: 'Edit previous script',
+    });
+
+    expect(path.dirname(result.filePath)).toBe(path.join(workingDir, 'scripts', 'schedule-checks'));
+    expect(result.command).toBe(buildHookCommand(result.filePath));
+    expect(readFileSync(result.filePath, 'utf8')).toBe('process.exit(0)\n');
+    expect(readFileSync(previous, 'utf8')).toBe('process.exit(2)\n');
+    expect(requestText).toHaveBeenCalledTimes(1);
   });
 
   it('still edits a script in place inside the project hooks directory', async () => {

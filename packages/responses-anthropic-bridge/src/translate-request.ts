@@ -902,7 +902,8 @@ function effortBudget(effort: string | undefined): number | null {
     case 'high': return 16384;
     case 'xhigh':
     case 'max':
-    case 'ultra': return 24576;
+    case 'ultra':
+    case 'persistent': return 24576;
     default: return null;
   }
 }
@@ -915,7 +916,8 @@ function normalizedEffort(effort: string | undefined, model: string): string | n
     case 'high': return 'high';
     case 'xhigh': return isOpus55(model) ? 'xhigh' : 'max';
     case 'max':
-    case 'ultra': return 'max';
+    case 'ultra':
+    case 'persistent': return 'max';
     default: return null;
   }
 }

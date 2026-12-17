@@ -23,7 +23,7 @@ export interface RecordOwner {
   accountDirectory: string;
   db: DbClient;
   holdGeneration: number;
-  lease: DomainAdmissionLease | null;
+  lease: (DomainAdmissionLease & { assertDeliveryCurrent?(): void }) | null;
 }
 
 export interface RecordCaller {
@@ -84,23 +84,30 @@ export function assembleAccountRecordOperations(
     const { lease, holdGeneration } = owner();
     const { document, origin } = caller;
     if (!document || (origin !== 'document' && origin !== 'device')) throwIpcError('PERMISSION_DENIED', 'Missing caller identity');
-    const read = () => {
+    const authorize = () => {
       owner();
       if (caller.document !== document || caller.origin !== origin || caller.sharedTask)
         throwIpcError('PERMISSION_DENIED', 'Caller changed');
       caller.assertAuthorized(channel);
     };
-    read();
+    authorize();
+    const delivery = lease?.assertDeliveryCurrent
+      ? { profile: lease.profile, assertCurrent: lease.assertDeliveryCurrent.bind(lease) }
+      : lease;
     let checkLease: (() => void) | undefined;
-    const write = () => {
-      read();
-      const next = owner();
-      if (next.lease !== lease || next.holdGeneration !== holdGeneration)
-        throwIpcError('PRECONDITION_FAILED', 'Write admission changed');
-      checkLease ??= captureDomainAdmission(profile, lease);
+    const read = () => {
+      authorize();
+      if (owner().lease !== lease) throwIpcError('PRECONDITION_FAILED', 'Profile lease changed');
+      checkLease ??= captureDomainAdmission(profile, delivery);
       checkLease();
     };
-    return { document, origin, read, write };
+    const write = () => {
+      read();
+      if (lease && delivery !== lease) lease.assertCurrent();
+      if (owner().holdGeneration !== holdGeneration)
+        throwIpcError('PRECONDITION_FAILED', 'Write admission changed');
+    };
+    return { document, origin, read, write: Object.assign(write, { assertDelivery: read }) };
   }
   function attach(source: RecordCaller) {
     const { document, origin, sharedTask } = source;

@@ -27,7 +27,7 @@ import { execServerActions, execServerCommand } from '../controller/execServerRe
 import { collectProjectInstructionFiles } from '../controller/projectFiles';
 import { approvalActionsFor, createRemoteAgentHandle, innerShellScript, parseStartedInfo } from '../controller/proxyHandle';
 import type { RemoteAgentRunClient } from '../controller/runClient';
-import { credentialConfirmation, takeGroupSwitchState } from '../controller/startRemote';
+import { approvalConfirmation, catastrophicDeleteConfirmation, credentialConfirmation, takeGroupSwitchState } from '../controller/startRemote';
 import { EventLog, LineSplitter } from '../eventLog';
 import { ExecutorGate } from '../executor/gate';
 import { RemoteExecutor, type ExecutorConfirmation } from '../executor/executor';
@@ -103,6 +103,15 @@ beforeEach(() => {
 
 afterEach(() => {
   fs.rmSync(root, { recursive: true, force: true });
+});
+
+it('round-trips a validated optional reserve in hosted start options', () => {
+  const wire = encodeStartOptions({ workingDir: '/repo', model: 'claude-opus', subscriptionReservePercent: 10 });
+  expect(decodeStartOptions(wire).subscriptionReservePercent).toBe(10);
+  for (const invalid of [0, '10', 5.5, 100]) {
+    expect(decodeStartOptions({ ...wire, subscriptionReservePercent: invalid }).subscriptionReservePercent).toBeUndefined();
+  }
+  expect(decodeStartOptions({ model: 'claude-opus' }).subscriptionReservePercent).toBeUndefined();
 });
 
 describe('event log', () => {
@@ -649,6 +658,17 @@ describe('confirmations raised on this computer', () => {
     expect(credentialConfirmation({ kind: 'exec', command: 'cat .env', cwd: root }, 'x')).toMatchObject({
       toolName: 'Bash',
       input: { command: 'cat .env', cwd: root },
+    });
+    expect(catastrophicDeleteConfirmation({ kind: 'exec', command: 'rm -rf ~', cwd: root }, 'dangerous')).toEqual({
+      toolName: 'Bash',
+      input: { command: 'rm -rf ~', cwd: root },
+      description: 'dangerous',
+      metadata: { permissionScope: 'once', hostOwnedConfirmation: 'catastrophic_delete' },
+    });
+    expect(approvalConfirmation({ kind: 'exec', command: 'echo ok', cwd: root })).toEqual({
+      toolName: 'Bash',
+      input: { command: 'echo ok', cwd: root },
+      metadata: { permissionScope: 'once' },
     });
   });
 

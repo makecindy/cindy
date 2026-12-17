@@ -259,6 +259,9 @@
     "handoffCoverageComplete": "Full chat history carried over",
     "handoffCoverageCondensed": "Earlier messages were condensed. The full chat history is still available.",
     "handoffContentTitle": "Handoff content",
+    "resumedComplete": "Session resumed with intervening history",
+    "resumedCondensed": "Session resumed with condensed updates",
+    "workLogSize": "Work log · {{total}}",
     "sessionResumedPill": "Resumed original session",
     "handoffContentDesc": "Handoff — context summary sent to the new engine when switching (not part of the chat transcript; shown only here)",
     "handoffContentDescEnglishSource": "Handoff — context summary sent to the new engine when switching (not part of the chat transcript; shown only here)",
@@ -373,6 +376,8 @@
     "loadingOriginal": "Loading original image…",
     "sourceMissing": "The source image is missing on this computer. Import the original file again.",
     "deviceOffline": "The computer is disconnected. Reconnect and try again.",
+    "agentNetUnavailable": "Make sure Agent-Net is on for both your phone and computer, then reconnect and try again.",
+    "checkAgentNet": "Check Agent-Net settings",
     "cancelAnnotation": "Cancel annotation",
     "cancel": "Cancel",
     "undoLastStroke": "Undo last stroke",
@@ -395,13 +400,14 @@
     "annotateImageUnavailable": "Annotate image (unavailable)"
   },
   "queue": {
+    "savingLocally": "Saving…",
     "continueSystemInstruction": "Continue the unfinished session (system instruction)",
     "systemInstruction": "System instruction",
     "withSource": "{{source}}: {{message}}",
     "retrySend": "Retry Send",
     "clearError": "Clear Error",
-    "usageLimitAutoContinueAt": "Continues automatically at {{time}}",
-    "usageLimitAutoContinueCancel": "Cancel Auto-Continue",
+    "usageLimitAutoContinueAt": "Auto-retry · {{time}}",
+    "usageLimitAutoContinueCancel": "Cancel Auto-Retry",
     "networkRecoveryAutoContinue": "Continues automatically when network returns",
     "networkRecoveryRemoteDeviceAutoContinue": "Continues automatically when device reconnects",
     "noRetryContent": "No content is available to resend. Clear the error and enter your input again.",
@@ -756,8 +762,8 @@
       "summaryWithProvider": "Cindy sent your request as-is, and {{provider}}'s built-in safety or content policy blocked the response. This is not Cindy moderation or a local plugin block.",
       "cause1": "The prompt, an attachment, or earlier conversation context triggered the provider’s safety classifier.",
       "cause2": "An output safety filter stopped the model mid-generation.",
-      "action1": "Retrying the exact same prompt usually hits the same block; rephrase or remove the triggering section before sending again.",
-      "action2": "If earlier context caused the block, start a new session or switch to another model."
+      "action1": "Use Switch model & retry to continue with another model (the same model usually hits the same block), or rephrase before sending again.",
+      "action2": "With Smart routing auto-switch enabled, safety refusals automatically switch to another model while keeping earlier conversation history."
     },
     "overload": {
       "title": "Why the provider is busy",

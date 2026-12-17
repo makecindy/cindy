@@ -34,6 +34,7 @@ import {
   buildRemotePluginSetupPresentation,
   canStartInteractionResolve,
   encodeMultiSelectAnswer,
+  encodeSingleSelectAnswer,
   extractPlanOutline,
   describePermissionAction,
   formatPermissionInput,
@@ -668,6 +669,59 @@ describe('interaction shared model', () => {
     });
   });
 
+  it.each([
+    ['蓝色', '浅一点', '["蓝色","浅一点"]'],
+    ['蓝色', '', '蓝色'],
+    ['', '  浅一点  ', '  浅一点  '],
+    ['', '', ''],
+  ])('encodes the single-select option and supplement (%j, %j)', (label, supplement, expected) => {
+    expect(encodeSingleSelectAnswer(label, supplement)).toBe(expected);
+  });
+
+  it('restores the first item as the single selected option and the second as the supplement', () => {
+    const question = { question: '选什么颜色？', options: [{ label: '蓝色' }, { label: '绿色' }] };
+    expect(selectionFromAnswer(question, '["蓝色","绿色"]', { allowSingleSelectSupplement: true })).toEqual({
+      selectedLabels: new Set(['蓝色']),
+      customInput: '绿色',
+      showCustomInput: true,
+    });
+  });
+
+  it('keeps a matching single-select pair as literal text by default', () => {
+    const question = { question: '选什么颜色？', options: [{ label: '蓝色' }] };
+    const answer = '["蓝色","浅一点"]';
+    expect(selectionFromAnswer(question, answer)).toEqual({
+      selectedLabels: new Set(),
+      customInput: answer,
+      showCustomInput: true,
+    });
+  });
+
+  it.each([
+    '[先试浅色]',
+    '["红色","蓝色"]',
+    '["蓝色"]',
+    '["蓝色","浅一点","谢谢"]',
+    '["其他","浅一点"]',
+  ])('keeps an unmatched single-select answer as literal text (%j)', (answer) => {
+    const question = { question: '选什么颜色？', options: [{ label: '蓝色' }, { label: '其他' }] };
+    expect(selectionFromAnswer(question, answer, { allowSingleSelectSupplement: true })).toEqual({
+      selectedLabels: new Set(),
+      customInput: answer,
+      showCustomInput: true,
+    });
+  });
+
+  it('prioritizes an exact option label over the single-select supplement format', () => {
+    const label = '["蓝色","浅一点"]';
+    const question = { question: '选什么颜色？', options: [{ label: '蓝色' }, { label }] };
+    expect(selectionFromAnswer(question, label, { allowSingleSelectSupplement: true })).toEqual({
+      selectedLabels: new Set([label]),
+      customInput: '',
+      showCustomInput: false,
+    });
+  });
+
   it('flags model-authored free-text answer options but keeps ordinary labels', () => {
     expect(isFreeTextAskOptionLabel('其他（回复说明）')).toBe(true);
     expect(isFreeTextAskOptionLabel('其它（请补充说明）')).toBe(true);
@@ -1296,14 +1350,14 @@ describe('interaction shared model', () => {
         answers: { q1: 'A' },
         answeredBy: { kind: 'owner', displayName: 'Spoof' },
       },
-      { sharedTaskAuthor: { memberId: 'mem-1', displayName: 'Fico' }, isSharedTaskActive: true },
+      { sharedTaskAuthor: { memberId: 'mem-1', displayName: 'Fico' } },
     );
     expect(stamped.answeredBy).toEqual({ kind: 'shared_member', memberId: 'mem-1', displayName: 'Fico' });
     expect(stamped.dismissed).toBeUndefined();
 
     const emptyClose = normalizeAndStampAskUserDecision(
       { kind: 'ask_user_question', answers: {} },
-      { isSharedTaskActive: true },
+      { isVerifiedOwner: true },
     );
     expect(emptyClose.dismissed).toBe(true);
     expect(emptyClose.answeredBy).toBeUndefined();

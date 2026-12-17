@@ -59,6 +59,7 @@ function recordingLogger(entries: Array<{ message: string; ctx?: Record<string, 
 function readBody(req: IncomingMessage): Promise<string> {
   return new Promise((resolve) => {
     let b = '';
+    req.setEncoding('utf8');
     req.on('data', (c) => { b += c; });
     req.on('end', () => resolve(b));
   });
@@ -207,6 +208,13 @@ function scriptedAnthropicTurn(requestBody: string): string {
     ];
     const step = calls[toolResultCount];
     return step ? anthropicToolTurn(toolResultCount + 1, step.name, step.input) : anthropicTextTurn(toolResultCount + 1, 'Controls verified');
+  }
+  if (requestBody.includes('call the calendar plugin without the gateway')) {
+    return toolResultCount === 0
+      ? anthropicToolTurn(1, 'mcp__cindy__ghost_call', {
+        ghost_id: 'calendar', tool: 'call_tool', args: { name: 'list_calendars', args: { include_hidden: false } },
+      })
+      : anthropicTextTurn(2, 'Calendars listed directly');
   }
   if (requestBody.includes('correct plugin gateway arguments')) {
     const request = JSON.parse(requestBody) as { system?: Array<{ text?: string }> };
@@ -1163,6 +1171,26 @@ describe.skipIf(!piAvailable)('PiAgent × cindy-bridge (real pi + MCP bridge + p
       expect(request.tools).toEqual(requests[0].tools);
       expect(request.system).toEqual(requests[0].system);
     }
+  });
+
+  it('calls plugin tools directly through mcp__cindy__ghost_call with the gateway permission identity', { timeout: 90_000 }, async () => {
+    pluginWireCalls.length = 0;
+    const approvals: Array<{ toolName: string; input: unknown }> = [];
+    const { requests } = await runOneTurn('ask', async request => {
+      if (request.kind === 'permission') approvals.push({ toolName: request.toolName, input: request.input });
+      return { kind: 'permission', behavior: 'allow' };
+    }, 'plugins', 'call the calendar plugin without the gateway', false, 'plugin-direct-ghost-call');
+    const call = { ghost_id: 'calendar', tool: 'call_tool', args: { name: 'list_calendars', args: { include_hidden: false } } };
+    const toolNames = (requests[0].tools as Array<{ name: string }>).map(tool => tool.name);
+    expect(toolNames).toContain('mcp__cindy__ghost_call');
+    const system = (requests[0].system as Array<{ text?: string }>).map(part => part.text ?? '').join('\n');
+    const promptedTool = system.match(/When the top-level tool (\S+) is available, call plugin tools with it directly/)?.[1];
+    expect(toolNames).toContain(promptedTool);
+    expect(system).not.toContain('not top-level Pi tools');
+    expect(pluginWireCalls).toEqual([{ name: 'ghost_call', arguments: call }]);
+    expect(approvals).toEqual([{ toolName: 'mcp__cindy__ghost_call', input: call }]);
+    expect(latestToolResultContent(requests.at(-1)!)).toContain('CALENDARS[primary]');
+    expect(requests).toHaveLength(2);
   });
 
   it('registers and removes an HTTP server through the native tool catalog', { timeout: 30_000 }, async () => {

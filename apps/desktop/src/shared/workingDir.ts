@@ -49,10 +49,21 @@ export function normalizeWorkingDirForProjectSettings(
   return getManagedWorktreeBasePath(out) ?? out;
 }
 
+const groupedDirectories = new Map<string, string | null>();
+const maxGroupedDirectories = 512;
+
 export function normalizeWorkingDirForGrouping(raw: string | null | undefined): string | null {
-  const out = normalizeWorkingDirForProjectSettings(raw);
-  if (out == null) return null;
-  return collapseWorktreeDirForGrouping(out);
+  if (raw == null) return null;
+  const path = String(raw);
+  const cached = groupedDirectories.get(path);
+  if (cached !== undefined) return cached;
+  const out = normalizeWorkingDirForProjectSettings(path);
+  const grouped = out == null ? null : collapseWorktreeDirForGrouping(out);
+  if (path.length <= 1024) {
+    if (groupedDirectories.size >= maxGroupedDirectories) groupedDirectories.clear();
+    groupedDirectories.set(path, grouped);
+  }
+  return grouped;
 }
 
 export function normalizeWorkingDirForComparison(raw: string | null | undefined): string | null {

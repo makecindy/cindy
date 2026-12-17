@@ -2,7 +2,7 @@ import CoreImage
 import SwiftUI
 import UIKit
 
-@available(iOS 26.0, *)
+@available(iOS 18.0, *)
 @MainActor
 final class HoldToTalkPresenter {
   static let shared = HoldToTalkPresenter()
@@ -78,7 +78,7 @@ final class HoldToTalkPresenter {
   }
 }
 
-@available(iOS 26.0, *)
+@available(iOS 18.0, *)
 private struct HoldToTalkColors {
   let background: Color
   let raised: Color
@@ -105,7 +105,7 @@ private struct HoldToTalkColors {
   var shadow: Color { .black.opacity(dark ? 0.35 : 0.08) }
 }
 
-@available(iOS 26.0, *)
+@available(iOS 18.0, *)
 struct HoldToTalkOverlay: View {
   let controller: HoldToTalkController
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -113,7 +113,6 @@ struct HoldToTalkOverlay: View {
   @State private var shown = false
 
   var body: some View {
-    let voice = controller.voice
     let zone = controller.zone
     let colors = HoldToTalkColors(controller.palette)
     let strings = controller.strings
@@ -124,10 +123,10 @@ struct HoldToTalkOverlay: View {
         .accessibilityHidden(true)
       VStack(spacing: 0) {
         Spacer(minLength: 80)
-        HoldToTalkBubble(settled: controller.heldText ?? voice.transcript.settled,
-                         pending: controller.heldText == nil ? voice.transcript.pending : "",
-                         level: controller.held ? 0 : voice.level,
-                         preparing: controller.heldText == nil && voice.phase == .preparing,
+        HoldToTalkBubble(settled: controller.displaySettled,
+                         pending: controller.displayPending,
+                         level: controller.displayLevel,
+                         preparing: controller.displayPreparing,
                          cancelling: zone == .cancel,
                          closing: controller.closing,
                          colors: colors, strings: strings)
@@ -155,8 +154,8 @@ struct HoldToTalkOverlay: View {
         .padding(.horizontal, 40)
         .padding(.top, 34)
         .padding(.bottom, 24)
-        HoldToTalkSendArc(active: zone == .send, level: controller.held ? 0 : voice.level, tapMode: interactiveTap,
-                          colors: colors, strings: strings) {
+        HoldToTalkSendArc(active: zone == .send, level: controller.displayLevel, tapMode: controller.tapMode,
+                          interactive: interactiveTap, held: controller.held, colors: colors, strings: strings) {
           controller.choose(.send)
         }
       }
@@ -165,13 +164,14 @@ struct HoldToTalkOverlay: View {
     .animation(.snappy(duration: 0.2), value: zone)
     .animation(.smooth(duration: 0.2), value: controller.closing)
     .sensoryFeedback(.selection, trigger: zone)
+    .sensoryFeedback(.impact(flexibility: .soft), trigger: controller.closing)
     .onAppear { withAnimation(.smooth(duration: 0.22)) { shown = true } }
     .accessibilityElement(children: .contain)
     .accessibilityAddTraits(.isModal)
   }
 }
 
-@available(iOS 26.0, *)
+@available(iOS 18.0, *)
 private struct HoldToTalkSurface<S: InsettableShape>: ViewModifier {
   let shape: S
   let colors: HoldToTalkColors
@@ -185,7 +185,7 @@ private struct HoldToTalkSurface<S: InsettableShape>: ViewModifier {
   }
 }
 
-@available(iOS 26.0, *)
+@available(iOS 18.0, *)
 private struct HoldToTalkBubble: View {
   let settled: String
   let pending: String
@@ -243,7 +243,7 @@ private struct HoldToTalkBubble: View {
   }
 }
 
-@available(iOS 26.0, *)
+@available(iOS 18.0, *)
 private struct HoldToTalkLevelBars: View {
   let level: Float
   let color: Color
@@ -262,7 +262,7 @@ private struct HoldToTalkLevelBars: View {
   }
 }
 
-@available(iOS 26.0, *)
+@available(iOS 18.0, *)
 private struct HoldToTalkZoneButton: View {
   let title: String
   let symbol: String
@@ -293,11 +293,13 @@ private struct HoldToTalkZoneButton: View {
   }
 }
 
-@available(iOS 26.0, *)
+@available(iOS 18.0, *)
 private struct HoldToTalkSendArc: View {
   let active: Bool
   let level: Float
   let tapMode: Bool
+  let interactive: Bool
+  let held: Bool
   let colors: HoldToTalkColors
   let strings: HoldToTalkStrings
   let action: () -> Void
@@ -315,33 +317,38 @@ private struct HoldToTalkSendArc: View {
         .overlay(alignment: .top) {
           Group {
             if tapMode {
-              VStack(spacing: 8) {
-                Image(systemName: "arrow.up")
-                  .font(.system(size: 24, weight: .semibold))
-                Text(strings.send)
-                  .font(.footnote.weight(.medium))
+              VStack(spacing: 10) {
+                if !held {
+                  HoldToTalkWaveform(level: level, color: colors.text)
+                }
+                HStack(spacing: 6) {
+                  Image(systemName: "arrow.up")
+                    .font(.system(size: 18, weight: .semibold))
+                  Text(strings.send)
+                    .font(.subheadline.weight(.semibold))
+                }
+                .foregroundStyle(colors.text)
               }
-              .foregroundStyle(colors.text)
             } else {
               HoldToTalkWaveform(level: level, color: active ? colors.text : colors.tertiary)
             }
           }
-          .padding(.top, 50)
+          .padding(.top, tapMode && !held ? 34 : 50)
         }
     }
     .frame(height: 140)
     .ignoresSafeArea(edges: .bottom)
     .contentShape(Rectangle())
-    .onTapGesture { if tapMode { action() } }
+    .onTapGesture { if interactive { action() } }
     .accessibilityElement()
     .accessibilityLabel(tapMode ? strings.send : strings.releaseToSend)
-    .accessibilityAddTraits(tapMode ? .isButton : [])
-    .accessibilityAction { if tapMode { action() } }
+    .accessibilityAddTraits(interactive ? .isButton : [])
+    .accessibilityAction { if interactive { action() } }
     .accessibilityIdentifier("holdToTalk.send")
   }
 }
 
-@available(iOS 26.0, *)
+@available(iOS 18.0, *)
 private struct HoldToTalkWaveform: View {
   let level: Float
   let color: Color

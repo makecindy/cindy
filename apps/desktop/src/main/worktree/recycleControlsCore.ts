@@ -1,7 +1,10 @@
+import { lstatSync } from 'node:fs';
+import type { WorktreeMeta } from './types';
+import { formatDirectoryIdentity } from './resourceSafety';
 import { isIpcError } from '../../shared/ipc-errors';
 import { createLogger } from '../logger';
 import type { WorktreeRecycleAction, WorktreeRecycleStatus } from '../../shared/worktreeRecycle';
-import { listRecycleRecords, readRecycleRecord, writeRecycleRecord, worktreeGeneration } from './recycleJournal';
+import { listRecycleRecords, readRecycleRecord, recycleJournalRoot, writeRecycleRecord, worktreeGeneration } from './recycleJournal';
 import type { WorktreeRecycleRecord } from './recycleJournal';
 import { loadWorktreeReferenceDiagnostics } from './liveSessionRefs';
 import { isReferenceWaitReason, recyclePolicy } from './recyclePolicy';
@@ -25,16 +28,17 @@ function visibleReason(reason?: string): WorktreeRecycleStatus['reason'] {
   return 'failed';
 }
 
-async function listWorktreeRecycleStatusInner(isWorktreeRecycleRetrySuspended: (record: WorktreeRecycleRecord) => boolean, assertCurrent?: () => void): Promise<WorktreeRecycleStatus[]> {
+async function listWorktreeRecycleStatusInner(isWorktreeRecycleRetrySuspended: (record: WorktreeRecycleRecord) => boolean, assertCurrent?: () => void, registry?: readonly WorktreeMeta[]): Promise<WorktreeRecycleStatus[]> {
   const listed = await listRecycleRecords();
   assertCurrent?.();
+  const registrations = registry && new Map(registry.map(meta => [meta.sessionId, meta]));
   const records = listed.filter((record) => {
     if (['removed', 'restoring', 'restored'].includes(record.phase) || record.meta.ephemeral) return false;
-    const current = store.get(record.meta.sessionId);
+    const current = registrations ? registrations.get(record.meta.sessionId) : store.get(record.meta.sessionId);
     return !current || worktreeGeneration(current) === record.generation;
   });
   const diagnostics = records.some((record) => isReferenceWaitReason(record.reason))
-    ? await loadWorktreeReferenceDiagnostics() : null;
+    ? await loadWorktreeReferenceDiagnostics(registry) : null;
   assertCurrent?.();
   const statuses: WorktreeRecycleStatus[] = [];
   for (const record of records) {
@@ -56,27 +60,57 @@ async function listWorktreeRecycleStatusInner(isWorktreeRecycleRetrySuspended: (
   return statuses;
 }
 
-async function controlWorktreeRecycleInner(value: unknown, assertCurrent?: () => void): Promise<void> {
+interface RecycleControlScope {
+  readRegistry(): readonly WorktreeMeta[];
+  assertDeliveryCurrent(): void;
+  prepareRetry(record: WorktreeRecycleRecord, registry: readonly WorktreeMeta[]): Promise<void>;
+}
+
+async function controlWorktreeRecycleInner(value: unknown, assertCurrent?: () => void, scope?: RecycleControlScope): Promise<void> {
   const input = value as Partial<WorktreeRecycleAction> | null;
   if (!input || typeof input.id !== 'string' || !/^[a-f0-9]{64}$/.test(input.id)
     || typeof input.generation !== 'string' || !input.generation
     || !['retry', 'keep'].includes(input.action ?? '')) throwIpcError('INVALID_PARAMS', 'Invalid or stale worktree recycle request');
+  const journalRoot = scope && recycleJournalRoot();
+  const journal = journalRoot ? lstatSync(journalRoot, { bigint: true, throwIfNoEntry: false }) : undefined;
   const candidate = (await listRecycleRecords()).find((record) => record.id === input!.id);
   if (!candidate) throwIpcError('NOT_FOUND', 'Worktree recycle request not found');
+  const key = await physicalWorktreeKey(candidate.meta.path);
+  const check = () => {
+    assertCurrent?.();
+    if (journalRoot) {
+      const now = lstatSync(journalRoot, { bigint: true, throwIfNoEntry: false });
+      if (!journal?.isDirectory() || !now?.isDirectory() || journal.dev !== now.dev || journal.ino !== now.ino)
+        throwIpcError('PRECONDITION_FAILED', 'Recycle journal directory changed');
+    }
+    if (assertCurrent && candidate.directoryIdentity) {
+      const stat = lstatSync(candidate.meta.path, { bigint: true, throwIfNoEntry: false });
+      if (!stat?.isDirectory() || formatDirectoryIdentity(stat) !== candidate.directoryIdentity)
+        throwIpcError('PRECONDITION_FAILED', 'Worktree directory changed');
+    }
+  };
   await withWorktreeResourceLock(candidate.meta.path, async () => {
+    check();
     const record = await readRecycleRecord(candidate.meta.path);
-    const current = record && store.get(record.meta.sessionId);
-    if (!record || record.id !== input!.id || record.generation !== input!.generation
+    check();
+    const registry = scope?.readRegistry();
+    const current = record && (registry ? registry.find(meta => meta.sessionId === record.meta.sessionId) : store.get(record.meta.sessionId));
+    if (!record || (assertCurrent && record.directoryIdentity !== candidate.directoryIdentity) || record.id !== input!.id || record.generation !== input!.generation
       || (current && worktreeGeneration(current) !== record.generation)
       || ['removed', 'restoring', 'restored'].includes(record.phase)) throwIpcError('INVALID_PARAMS', 'Invalid or stale worktree recycle request');
+    if (scope && registry && input.action === 'retry') {
+      await scope.prepareRetry(record, registry);
+      check();
+    }
     record.retryPolicy = { state: input!.action === 'keep' ? 'kept' : 'retrying', failures: 0, failedWorkMs: 0 };
     record.reason = input!.action === 'keep' ? 'user-kept' : undefined;
     record.attempts = 0;
     record.nextAttemptAt = 0;
     assertCurrent?.();
-    await writeRecycleRecord(record, undefined, assertCurrent);
-  });
-  if (input!.action === 'retry') notifyWorktreeRecycleOpportunity(await physicalWorktreeKey(candidate.meta.path));
+    await writeRecycleRecord(record, undefined, assertCurrent && check, scope?.assertDeliveryCurrent);
+  }, undefined, assertCurrent && check);
+  scope?.assertDeliveryCurrent();
+  if (input!.action === 'retry') notifyWorktreeRecycleOpportunity(key);
 }
 
 const log = createLogger('worktree-recycle-controls');
@@ -89,9 +123,9 @@ async function ipcAction<T>(assertCurrent: (() => void) | undefined, action: (ch
     throwIpcError('INTERNAL', 'Worktree recycle control is unavailable');
   }
 }
-export function listWorktreeRecycleStatus(isSuspended: (record: WorktreeRecycleRecord) => boolean, assertCurrent?: () => void): Promise<WorktreeRecycleStatus[]> {
-  return ipcAction(assertCurrent, checkCurrent => listWorktreeRecycleStatusInner(isSuspended, checkCurrent));
+export function listWorktreeRecycleStatus(isSuspended: (record: WorktreeRecycleRecord) => boolean, assertCurrent?: () => void, registry?: readonly WorktreeMeta[]): Promise<WorktreeRecycleStatus[]> {
+  return ipcAction(assertCurrent, checkCurrent => listWorktreeRecycleStatusInner(isSuspended, checkCurrent, registry));
 }
-export function controlWorktreeRecycle(value: unknown, assertCurrent?: () => void): Promise<void> {
-  return ipcAction(assertCurrent, checkCurrent => controlWorktreeRecycleInner(value, checkCurrent));
+export function controlWorktreeRecycle(value: unknown, assertCurrent?: () => void, scope?: RecycleControlScope): Promise<void> {
+  return ipcAction(assertCurrent, checkCurrent => controlWorktreeRecycleInner(value, checkCurrent, scope));
 }

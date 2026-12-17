@@ -2,7 +2,7 @@
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { i18n } from '@/i18n';
+import { ensureLocaleResources, i18n } from '@/i18n';
 import { SUPPORTED_LOCALES } from '@/i18n/locale';
 import { sharedTaskHostPeer, type DeviceView } from '@cindy/device-link';
 import { deviceDisplayName, knownMobileDeviceName, mergeDeviceNameSources } from '@/device-link/deviceName';
@@ -94,6 +94,7 @@ describe('mobile device name resolution and cache hygiene', () => {
       expect(knownMobileDeviceName('mac-1', label)).toBeUndefined();
     }
     for (const locale of SUPPORTED_LOCALES) {
+      ensureLocaleResources(locale);
       const resource = i18n.getResource(locale, 'common', 'devices.cloudCompanion.unknownDevice');
       expect(typeof resource).toBe('string');
       expect(knownMobileDeviceName('mac-1', resource)).toBeUndefined();

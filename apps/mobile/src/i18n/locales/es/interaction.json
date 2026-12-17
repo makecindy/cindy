@@ -210,6 +210,10 @@
     "input_handoff": {
       "title": "Entrada manual necesaria",
       "label": "Entrada manual"
+    },
+    "plugin_publish_confirm": {
+      "title": "Elegir la visibilidad",
+      "label": "Publicar"
     }
   },
   "rewind": {
@@ -569,5 +573,41 @@
     "attribution": "Por {{name}}",
     "environment": "Entorno incluido",
     "identitySettings": "Nombre y cuenta"
+  },
+  "pluginPublish": {
+    "confirmTitle": "Publicar {{name}}",
+    "cancel": "Cancelar",
+    "confirm": "Publicar",
+    "denied": {
+      "title": "No se puede publicar este complemento",
+      "forbidden": "La publicación por miembros está desactivada en tu organización o no tienes permiso para publicar. Contacta con un administrador.",
+      "archived": "Este complemento está archivado y no admite versiones nuevas.",
+      "commonManaged": "Tus administradores gestionan este complemento y no se puede publicar ni cambiar aquí.",
+      "repositoryManaged": "Este complemento se publica desde su repositorio de código. Publica las nuevas versiones allí."
+    },
+    "all": "Todos los miembros",
+    "specified": "Departamentos y miembros concretos",
+    "keepCurrent": "Mantener la visibilidad actual",
+    "blockedLocked": "No puedes cambiar la visibilidad de este complemento, o no se pudo leer ahora. Cancela y publica sin indicarla, o pide al autor del complemento que la cambie.",
+    "blockedLegacyRoles": "La visibilidad actual de este complemento incluye condiciones de rol antiguas y no se puede cambiar al publicar. Cancela y publica sin indicarla, y luego cámbiala en los detalles del complemento.",
+    "notFound": "No encontrado",
+    "ambiguous": "Varias personas tienen este nombre. Elige en el selector.",
+    "roleLabels": {
+      "owner": "Propietario",
+      "admin": "Administrador",
+      "finance": "Finanzas",
+      "department_manager": "Administrador de departamento",
+      "member": "Miembro"
+    },
+    "tooMany": "{{kind}}: máximo {{max}}, {{count}} seleccionados. Quita algunos primero.",
+    "search": "Busca departamentos, nombres de miembros o correos",
+    "remove": "Quitar {{name}}",
+    "addEmail": "Añadir por correo {{email}}",
+    "loadMore": "Cargar más",
+    "selected": "{{count}} seleccionados",
+    "retry": "Reintentar",
+    "members": "Miembros",
+    "departments": "Departamentos",
+    "loadFailed": "No se pudo cargar"
   }
 }

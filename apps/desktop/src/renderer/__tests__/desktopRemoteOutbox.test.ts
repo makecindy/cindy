@@ -22,6 +22,7 @@ import {
   createRemoteSessionForPreview,
   previewRemoteCreation,
   resumePersistedRemoteCreation,
+  updateRemoteCreationAttachments,
   updateRemoteCreationPrecreatedWorktree,
 } from '@/features/cc-agent/remoteSessionHandoff';
 import {
@@ -93,6 +94,138 @@ describe('desktopRemoteOutbox and offline remote creation', () => {
     delete (window as { electronAPI?: unknown }).electronAPI;
   });
 
+  it('does not publish a remote creation preview when its outbox write fails', async () => {
+    upsertMock.mockRejectedValueOnce(new Error('EACCES'));
+    const id = 'creation-save-failed';
+    await expect(Promise.resolve().then(() => previewRemoteCreation({
+      deviceId: 'mac-mini', deviceName: 'Mac mini', remoteSessionId: id,
+      createArgs: { id, agentKind: 'codex', workspaceKind: 'project', workingDir: '/repo', model: 'fixture', effort: '', permissionMode: 'default', fastMode: false },
+      nowIso: '2026-12-14T00:00:00.000Z', logTag: 'test',
+    }, 'Keep draft', { clientId: 'creation-save-failed-input', role: 'user', content: 'Keep draft' }))).rejects.toThrow();
+    expect(hasPendingRemoteCreation(id)).toBe(false);
+    expect(remoteProjectsStore.getCreationPreview(id)).toBeUndefined();
+    expect(storedRecords).toEqual([]);
+  });
+
+  it('does not publish a late creation write into another account', async () => {
+    let finishWrite!: () => void;
+    upsertMock.mockImplementationOnce(() => new Promise<void>((resolve) => { finishWrite = resolve; }));
+    const id = 'creation-owner-changed';
+    const preview = previewRemoteCreation({
+      deviceId: 'mac-mini', deviceName: 'Mac mini', remoteSessionId: id,
+      createArgs: { id, agentKind: 'codex', workspaceKind: 'project', workingDir: '/repo', model: 'fixture', effort: '', permissionMode: 'default', fastMode: false },
+      nowIso: '2026-12-14T00:00:00.000Z', logTag: 'test',
+    }, 'Private draft', { clientId: 'creation-owner-input', role: 'user', content: 'Private draft' });
+    setDataOwnerGeneration('owner-2');
+    finishWrite();
+    await expect(preview).rejects.toThrow('owner changed');
+    expect(hasPendingRemoteCreation(id)).toBe(false);
+    expect(remoteProjectsStore.getCreationPreview(id)).toBeUndefined();
+  });
+
+  it('restores an already durable creation when new outbox writes fail', async () => {
+    const id = 'creation-restart-disk-full';
+    await recordPendingRemoteCreation({
+      deviceId: 'mac-mini', deviceName: 'Mac mini', sessionId: id, clientId: 'saved-first-input',
+      title: 'Saved task', createArgs: { id, agentKind: 'codex', workingDir: '/repo', model: 'fixture', effort: '', permissionMode: 'default', fastMode: false },
+      firstMessage: { clientId: 'saved-first-input', content: 'Already saved', createdAt: '2026-12-14T00:00:00.000Z' },
+    });
+    resetDesktopRemoteOutboxForTest();
+    upsertMock.mockClear();
+    upsertMock.mockRejectedValue(new Error('ENOSPC'));
+    let finishCreate!: (result: { sessionId: string; workDir: string }) => void;
+    const invoke = vi.fn(() => new Promise<{ sessionId: string; workDir: string }>((resolve) => { finishCreate = resolve; }));
+    Object.assign(window.electronAPI!, { deviceLink: { invoke } });
+    let resumed: Promise<void> | undefined;
+    registerDesktopRemoteOutboxHandlers({ onRehydrateCreation: (record) => {
+      resumed = resumePersistedRemoteCreation(record, async () => true);
+    } });
+    await hydrateDesktopRemoteOutbox('owner-1');
+    expect(resumed).toBeDefined();
+    expect(invoke).toHaveBeenCalled();
+    expect(remoteProjectsStore.getCreationPreview(id)?.message.content).toBe('Already saved');
+    expect(hasPendingRemoteCreation(id)).toBe(true);
+    expect(storedRecords).toHaveLength(1);
+    expect(upsertMock).not.toHaveBeenCalled();
+    finishCreate({ sessionId: id, workDir: '/repo' });
+    await expect(resumed).resolves.toBeUndefined();
+  });
+
+  it('does not let an account switch after preview dispatch an old creation', async () => {
+    const id = 'creation-resume-owner-boundary';
+    const record = await recordPendingRemoteCreation({
+      deviceId: 'mac-mini', deviceName: 'Mac mini', sessionId: id, clientId: 'owner-first-input',
+      title: 'Private task', createArgs: { id, agentKind: 'codex', workingDir: '/repo', model: 'fixture', effort: '', permissionMode: 'default', fastMode: false },
+      firstMessage: { clientId: 'owner-first-input', content: 'Private input', createdAt: '2026-12-14T00:00:00.000Z' },
+    });
+    const invoke = vi.fn(async () => ({ sessionId: id, workDir: '/repo' }));
+    Object.assign(window.electronAPI!, { deviceLink: { invoke } });
+    const unsubscribe = remoteProjectsStore.subscribe(() => {
+      if (remoteProjectsStore.getCreationPreview(id)) {
+        queueMicrotask(() => {
+          setDataOwnerGeneration('owner-2');
+          clearDesktopRemoteOutboxRuntimeState();
+        });
+      }
+    });
+    try {
+      await resumePersistedRemoteCreation(record, async () => true);
+      expect(invoke).not.toHaveBeenCalled();
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it.each(['retry', 'cancel', 'account-switch'] as const)('retains the durable creation after a production send write failure until %s', async (action) => {
+    const id = `recovered-first-message-write-failure-${action}`;
+    const saved = await recordPendingRemoteCreation({
+      deviceId: 'mac-mini', deviceName: 'Mac mini', sessionId: id, clientId: 'durable-first-input',
+      title: 'Saved task', createArgs: { id, agentKind: 'codex', workingDir: '/repo', model: 'fixture', effort: '', permissionMode: 'default', fastMode: false },
+      firstMessage: { clientId: 'durable-first-input', content: 'Keep until transferred', createdAt: '2026-12-14T00:00:00.000Z' },
+    });
+    const write = upsertMock.getMockImplementation()!;
+    upsertMock.mockClear();
+    upsertMock.mockRejectedValue(new Error('ENOSPC'));
+    const invoke = vi.fn(async (_device: string, channel: string) => {
+      if (channel === 'maker:create-session') return { sessionId: id, workDir: '/repo' };
+      throw new Error('[NOT_CONNECTED] offline');
+    });
+    Object.assign(window.electronAPI!, { deviceLink: { invoke } });
+    let finished = false;
+    const resumed = resumePersistedRemoteCreation(saved, dispatchRecoveredRemoteCreationFirstMessage).then(() => { finished = true; });
+    try {
+      await vi.waitFor(() => expect(upsertMock).toHaveBeenCalled());
+      await vi.waitFor(() => expect(makerChatStore.getSnapshot(id).messages).toEqual([]));
+      await Promise.resolve();
+      expect(hasPendingRemoteCreation(id)).toBe(true);
+      expect(storedRecords.some((r) => r.kind === 'creation' && r.sessionId === id)).toBe(true);
+      expect(finished).toBe(false);
+      if (action !== 'retry') {
+        const writesBeforeCancel = upsertMock.mock.calls.length;
+        if (action === 'cancel') completePendingRemoteCreation(id);
+        else {
+          setDataOwnerGeneration('owner-2');
+          clearDesktopRemoteOutboxRuntimeState();
+        }
+        notifyRemoteOutboxReconnect('mac-mini');
+        await resumed;
+        expect(upsertMock).toHaveBeenCalledTimes(writesBeforeCancel);
+        expect(storedRecords.some((r) => r.kind === 'message' && r.sessionId === id)).toBe(false);
+        if (action === 'account-switch') expect(storedRecords.some((r) => r.kind === 'creation' && r.sessionId === id)).toBe(true);
+        return;
+      }
+      upsertMock.mockImplementation(write);
+      notifyRemoteOutboxReconnect('mac-mini');
+      await resumed;
+      expect(storedRecords.some((r) => r.kind === 'message' && r.clientId === saved.clientId)).toBe(true);
+      expect(hasPendingRemoteCreation(id)).toBe(false);
+      expect(invoke.mock.calls.filter((call) => call[1] === 'maker:create-session')).toHaveLength(1);
+    } finally {
+      clearDesktopRemoteOutboxRuntimeState();
+      await resumed;
+    }
+  });
+
   it('keeps remote creation queued on transient offline error and succeeds on reconnect', async () => {
     const createArgs: DeviceLinkCreateArgs = {
       id: 'sess-offline-1',
@@ -104,7 +237,7 @@ describe('desktopRemoteOutbox and offline remote creation', () => {
       permissionMode: 'default',
       fastMode: false,
     };
-    previewRemoteCreation(
+    await previewRemoteCreation(
       {
         deviceId: 'mac-mini',
         deviceName: 'Mac mini',
@@ -172,7 +305,7 @@ describe('desktopRemoteOutbox and offline remote creation', () => {
       permissionMode: 'default',
       fastMode: false,
     };
-    recordPendingRemoteCreation({
+    await recordPendingRemoteCreation({
       deviceId: 'mac-mini',
       deviceName: 'Mac mini',
       sessionId: 'sess-bad-1',
@@ -197,7 +330,7 @@ describe('desktopRemoteOutbox and offline remote creation', () => {
   });
 
   it('hydrates persisted creations before follow-up messages in strict localSeq order on restart', async () => {
-    recordPendingRemoteCreation({
+    await recordPendingRemoteCreation({
       deviceId: 'mac-mini',
       deviceName: 'Mac mini',
       sessionId: 'sess-restart-1',
@@ -251,6 +384,51 @@ describe('desktopRemoteOutbox and offline remote creation', () => {
 
     completePendingRemoteCreation('sess-restart-1');
     expect(hasPendingRemoteCreation('sess-restart-1')).toBe(false);
+  });
+
+  it.each([false, true])('restores the first send ahead of follow-ups after creation is removed (reloaded: %s)', async (reload) => {
+    const deviceId = 'mac-mini';
+    const sessionId = 'sess-first-order';
+    const createdAt = '2026-12-09T00:00:00.000Z';
+    const firstMessage = { clientId: 'first', content: 'first', createdAt };
+    const creation = await recordPendingRemoteCreation({
+      deviceId, deviceName: 'Mac mini', sessionId, clientId: firstMessage.clientId, title: 'Restart test',
+      createArgs: { id: sessionId, agentKind: 'codex', workingDir: '/repo' },
+      firstMessage,
+    });
+    const persist = (clientId: string) => persistRemoteOutboxMessage({
+      deviceId, sessionId, clientId, deliveryMode: 'queue', queued: { clientId, content: clientId, createdAt },
+    });
+    expect(await persist('second')).toBe(true);
+    if (reload) {
+      resetDesktopRemoteOutboxForTest();
+      await hydrateDesktopRemoteOutbox('owner-1');
+    }
+    expect(await persist('third')).toBe(true);
+    expect(await persist('first')).toBe(true);
+    completePendingRemoteCreation(sessionId);
+    expect(storedRecords.map(row => row.kind)).toEqual(['message', 'message', 'message']);
+
+    resetDesktopRemoteOutboxForTest();
+    const restored: string[] = [];
+    registerDesktopRemoteOutboxHandlers({ onRehydrateMessage: row => restored.push(row.clientId) });
+    await hydrateDesktopRemoteOutbox('owner-1');
+    expect(restored).toEqual(['first', 'second', 'third']);
+    expect(storedRecords.find(row => row.clientId === 'first')?.localSeq).toBe(creation.localSeq);
+  });
+
+  it('does not reuse a pending creation sequence for a message on a different device', async () => {
+    const sessionId = 'sess-other-device';
+    const firstMessage = { clientId: 'first', content: 'first', createdAt: '2026-12-09T00:00:00.000Z' };
+    const creation = await recordPendingRemoteCreation({
+      deviceId: 'mac-mini', deviceName: 'Mac mini', sessionId, clientId: firstMessage.clientId, title: 'Restart test',
+      createArgs: { id: sessionId, agentKind: 'codex', workingDir: '/repo' },
+      firstMessage,
+    });
+    expect(await persistRemoteOutboxMessage({
+      deviceId: 'other', sessionId, clientId: firstMessage.clientId, deliveryMode: 'queue', queued: firstMessage,
+    })).toBe(true);
+    expect(storedRecords.find(row => row.kind === 'message')?.localSeq).toBeGreaterThan(creation.localSeq);
   });
 
   it('retains recoverable creation preview with editAfterFailure when resumed creation fails deterministically', async () => {
@@ -326,6 +504,299 @@ describe('desktopRemoteOutbox and offline remote creation', () => {
     expect(onNavigate).toHaveBeenCalledWith('sess-recover-1');
   });
 
+  async function saveFailedPreview(id: string, onAttempt?: () => void) {
+    const clientId = `${id}-first`;
+    const saved = await recordPendingRemoteCreation({
+      deviceId: 'mac-mini', deviceName: 'Mac mini', sessionId: id, clientId, title: 'Missing directory',
+      createArgs: { id, agentKind: 'codex', workingDir: '/missing', workspaceKind: 'project', model: 'fixture', effort: '', permissionMode: 'default', fastMode: false },
+      firstMessage: {
+        clientId, content: 'keep my first message', createdAt: '2026-12-15T05:06:18.000Z',
+        attachments: [{
+          id: 'kept-file', name: 'diagram.png', path: '/tmp/diagram.png', ext: '.png',
+          size: 1024, category: 'image', mimeType: 'image/png', url: `cindy-media://blobs/${'a'.repeat(64)}.png`,
+        }],
+      },
+    });
+    const invoke = vi.fn(async () => {
+      onAttempt?.();
+      throw new Error('[INVALID_ARGS] workingDir does not exist');
+    });
+    const send = vi.fn(async () => true);
+    Object.assign(window.electronAPI!, { deviceLink: { invoke } });
+    await resumePersistedRemoteCreation(saved, send);
+    expect(remoteProjectsStore.getCreationPreview(id)?.editAfterFailure).toBeTypeOf('function');
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(send).not.toHaveBeenCalled();
+    return saved;
+  }
+
+  it('retries the failed state write without deleting the original or retrying creation', async () => {
+    const id = 'retry-state-write';
+    const saved = await saveFailedPreview(id, () => upsertMock.mockRejectedValueOnce(new Error('EIO')));
+    expect(removeMock).not.toHaveBeenCalled();
+    expect(storedRecords).toMatchObject([{ clientId: saved.clientId, state: 'failed', firstMessage: saved.firstMessage }]);
+    expect(upsertMock.mock.calls.filter(([r]) => r.state === 'failed')).toHaveLength(2);
+    remoteProjectsStore.clear();
+  });
+
+  it('keeps the only durable copy and the send barrier on persistent write failure', async () => {
+    const id = 'failure-disk-unavailable';
+    const saved = await saveFailedPreview(id, () => upsertMock.mockRejectedValue(new Error('ENOSPC')));
+    await Promise.resolve();
+    expect(removeMock).not.toHaveBeenCalled();
+    expect(storedRecords).toMatchObject([{ clientId: saved.clientId, firstMessage: saved.firstMessage }]);
+    expect(hasPersistedRemoteOutboxSession(id)).toBe(true);
+    expect(hasPendingRemoteCreation(id)).toBe(false);
+    expect(upsertMock.mock.calls.filter(([r]) => r.state === 'failed')).toHaveLength(2);
+    remoteProjectsStore.clear();
+  });
+
+  it('does not retry a late failed state write after an account change', async () => {
+    const id = 'late-failure';
+    let rejectWrite!: (error: Error) => void;
+    await saveFailedPreview(id, () => upsertMock.mockImplementationOnce(() => new Promise((_, reject) => {
+      rejectWrite = reject;
+    })));
+    setDataOwnerGeneration('owner-2');
+    rejectWrite(new Error('EIO'));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(upsertMock.mock.calls.filter(([r]) => r.state === 'failed')).toHaveLength(1);
+    expect(removeMock).not.toHaveBeenCalled();
+    remoteProjectsStore.clear();
+  });
+
+  it('does not restore an edited failure after retry succeeds despite a failed initial removal', async () => {
+    const id = '5bb3bea0-e9c6-4d09-855d-9dfa4350f7dc';
+    setComposerDraftOwner('owner-1');
+    const saved = await saveFailedPreview(id);
+    removeMock.mockRejectedValueOnce(new Error('EBUSY'));
+    remoteProjectsStore.getCreationPreview(id)!.editAfterFailure!();
+    const next = { ...saved, clientId: 'second', firstMessage: { ...saved.firstMessage, clientId: 'second', content: 'revised' } };
+    await recordPendingRemoteCreation(next);
+    expect(storedRecords).toMatchObject([{ clientId: 'second', state: 'queued' }]);
+    completePendingRemoteCreation(id);
+    expect(storedRecords).toEqual([]);
+    resetDesktopRemoteOutboxForTest();
+    const resume = vi.fn();
+    registerDesktopRemoteOutboxHandlers({ onRehydrateCreation: resume });
+    await hydrateDesktopRemoteOutbox('owner-1');
+    expect(resume).not.toHaveBeenCalled();
+  });
+
+  it('keeps the copied attachment if its new URL arrives after the failure preview', async () => {
+    const id = 'copy-completes-late';
+    const saved = await saveFailedPreview(id);
+    const url = `cindy-media://blobs/${'b'.repeat(64)}.png`;
+    updateRemoteCreationAttachments(id, [{
+      id: 'kept-file', name: 'diagram.png', path: '/repo/diagram.png', ext: '.png',
+      size: 1024, category: 'image', mimeType: 'image/png', url,
+    }]);
+    expect(storedRecords).toMatchObject([{
+      state: 'failed', clientId: saved.clientId, firstMessage: { attachments: [{ url }] },
+    }]);
+    expect(hasPendingRemoteCreation(id)).toBe(false);
+    remoteProjectsStore.clear();
+  });
+
+  it('stops a new attempt if the previous failure cannot be retired', async () => {
+    const id = '4c6b51c0-764f-490b-a5b7-083407989ccd';
+    setComposerDraftOwner('owner-1');
+    const saved = await saveFailedPreview(id);
+    removeMock.mockRejectedValue(new Error('EBUSY'));
+    remoteProjectsStore.getCreationPreview(id)!.editAfterFailure!();
+    upsertMock.mockClear();
+    await expect(recordPendingRemoteCreation({
+      ...saved, clientId: 'next', firstMessage: { ...saved.firstMessage, clientId: 'next' },
+    })).rejects.toThrow('EBUSY');
+    expect(upsertMock).not.toHaveBeenCalled();
+    expect(storedRecords).toMatchObject([{ clientId: saved.clientId, state: 'failed' }]);
+    expect(hasPendingRemoteCreation(id)).toBe(false);
+  });
+
+  it('does not write to a new account when the old creation cleanup returns late', async () => {
+    const id = '1275fe0c-81ea-49b6-85ab-466da1c44087';
+    setComposerDraftOwner('owner-1');
+    const saved = await saveFailedPreview(id);
+    removeMock.mockRejectedValueOnce(new Error('EBUSY'));
+    remoteProjectsStore.getCreationPreview(id)!.editAfterFailure!();
+    let finish!: () => void;
+    removeMock.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+    upsertMock.mockClear();
+    const retry = recordPendingRemoteCreation({
+      ...saved, clientId: 'next', firstMessage: { ...saved.firstMessage, clientId: 'next' },
+    });
+    setDataOwnerGeneration('owner-2');
+    finish();
+    await expect(retry).rejects.toThrow('Remote outbox owner changed');
+    expect(upsertMock).not.toHaveBeenCalled();
+    expect(hasPendingRemoteCreation(id)).toBe(false);
+  });
+
+  it('restores a failed creation for editing across restarts without retrying or sending', async () => {
+    const id = '18f1da7b-0ad5-4015-bf46-fa406beed021';
+    setComposerDraftOwner('owner-1');
+    const saved = await saveFailedPreview(id);
+    expect(storedRecords).toEqual([expect.objectContaining({
+      state: 'failed', clientId: saved.clientId, localSeq: saved.localSeq, firstMessage: saved.firstMessage,
+    })]);
+    const navigate = vi.fn();
+    const completed = vi.fn();
+    const send = vi.fn(async () => true);
+    const invoke = vi.fn();
+    Object.assign(window.electronAPI!, { deviceLink: { invoke } });
+    upsertMock.mockClear();
+    const restart = async () => {
+      resetDesktopRemoteOutboxForTest();
+      remoteProjectsStore.clear();
+      let resumed: Promise<void> | undefined;
+      registerDesktopRemoteOutboxHandlers({
+        onRehydrateCreation: (record) => {
+          resumed = resumePersistedRemoteCreation(record, send, { onEditAfterFailureNavigate: navigate });
+        },
+        onCreationCompleted: completed,
+      });
+      await hydrateDesktopRemoteOutbox('owner-1');
+      await resumed;
+      notifyRemoteOutboxReconnect('mac-mini');
+      return remoteProjectsStore.getCreationPreview(id);
+    };
+    for (let i = 0; i < 2; i += 1) {
+      const preview = await restart();
+      expect(preview?.message.content).toBe(saved.firstMessage.content);
+      expect(preview?.row.deviceLinkDeviceId).toBe(saved.deviceId);
+      expect(preview?.editAfterFailure).toBeTypeOf('function');
+      expect(hasPendingRemoteCreation(id)).toBe(false);
+      expect(navigate).not.toHaveBeenCalled();
+      expect(removeMock).not.toHaveBeenCalled();
+    }
+    remoteProjectsStore.getCreationPreview(id)!.editAfterFailure!();
+    const draft = getComposerDraft(`remote-create-draft-${id}`);
+    expect(composerDocumentToPlainText(draft!.text).trim()).toBe(saved.firstMessage.content);
+    expect(draft?.attachments).toMatchObject([{ id: 'kept-file', url: saved.firstMessage.attachments![0]!.url }]);
+    expect(navigate).toHaveBeenCalledWith(id);
+    expect(removeMock).toHaveBeenCalledWith({ sessionId: id, clientId: saved.clientId, kind: 'creation' });
+    expect(storedRecords).toEqual([]);
+    expect(await restart()).toBeUndefined();
+    expect(completed).not.toHaveBeenCalled();
+    expect(invoke).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
+    expect(upsertMock).not.toHaveBeenCalled();
+  });
+
+  it('keeps a failed creation editable offline but fences an old edit after an account switch', async () => {
+    const id = '4e7b741a-3740-4d21-a847-3c82a0b27081';
+    const saved = await saveFailedPreview(id);
+    resetDesktopRemoteOutboxForTest();
+    remoteProjectsStore.clear();
+    Object.assign(window.electronAPI!, { deviceLink: undefined });
+    const navigate = vi.fn();
+    const send = vi.fn(async () => true);
+    let resumed: Promise<void> | undefined;
+    registerDesktopRemoteOutboxHandlers({ onRehydrateCreation: (record) => {
+      resumed = resumePersistedRemoteCreation(record, send, { onEditAfterFailureNavigate: navigate });
+    } });
+    await hydrateDesktopRemoteOutbox('owner-1');
+    await resumed;
+    const edit = remoteProjectsStore.getCreationPreview(id)?.editAfterFailure;
+    expect(edit).toBeTypeOf('function');
+    setDataOwnerGeneration('owner-2');
+    edit!();
+    expect(navigate).not.toHaveBeenCalled();
+    expect(getComposerDraft(`remote-create-draft-${id}`)).toBeUndefined();
+    expect(send).not.toHaveBeenCalled();
+    expect(removeMock).not.toHaveBeenCalled();
+    expect(storedRecords[0]?.clientId).toBe(saved.clientId);
+    remoteProjectsStore.clear();
+  });
+
+  async function seedRestartedCreation(id: string) {
+    await recordPendingRemoteCreation({
+      deviceId: 'mac-mini', deviceName: 'Mac mini', sessionId: id, clientId: `${id}-input`,
+      title: 'Restarted task',
+      createArgs: { id, agentKind: 'codex', workspaceKind: 'project', workingDir: '/repo', model: 'fixture', effort: '', permissionMode: 'default', fastMode: false },
+      firstMessage: { clientId: `${id}-input`, content: 'deliver once after restart', createdAt: '2026-12-15T05:06:18.000Z', workingDir: '/repo' },
+    });
+    resetDesktopRemoteOutboxForTest();
+    let resumed: Promise<void> | undefined;
+    const dispatched: string[] = [];
+    registerDesktopRemoteOutboxHandlers({ onRehydrateCreation: (record) => {
+      resumed = resumePersistedRemoteCreation(record, async ({ firstMessage }) => {
+        dispatched.push(firstMessage.clientId);
+        return true;
+      });
+    } });
+    await hydrateDesktopRemoteOutbox('owner-1');
+    return { resumed: () => resumed!, dispatched };
+  }
+
+  const STANDBY_ERROR = '[DEVICE_LINK_STANDBY] device-link is owned by another instance on this machine; use that instance for remote control';
+
+  it('keeps a restarted creation until local device-link ownership settles and creates it once', async () => {
+    const id = 'sess-restart-ownership-pending';
+    let ownershipReady = false;
+    const getState = vi.fn(async () => ({ standby: false }));
+    const invoke = vi.fn(async (_device: string, channel: string) => {
+      if (!ownershipReady) throw new Error(STANDBY_ERROR);
+      if (channel === 'local-db:sessions:get') throw new Error('[NOT_FOUND] not created yet');
+      return { sessionId: id, workDir: '/repo' };
+    });
+    Object.assign(window.electronAPI!, { deviceLink: { invoke, getState } });
+
+    const { resumed, dispatched } = await seedRestartedCreation(id);
+    await vi.waitFor(() => expect(getState).toHaveBeenCalled());
+    await vi.waitFor(() => expect(getPendingRemoteCreation(id)?.hostCreateStarted).toBe(true));
+    expect(remoteProjectsStore.getCreationPreview(id)?.editAfterFailure).toBeUndefined();
+    expect(storedRecords.some((r) => r.kind === 'creation' && r.sessionId === id)).toBe(true);
+    expect(dispatched).toEqual([]);
+
+    ownershipReady = true;
+    notifyRemoteOutboxReconnect('mac-mini');
+    await resumed();
+
+    expect(invoke.mock.calls.filter((call) => call[1] === 'maker:create-session')).toHaveLength(2);
+    expect(dispatched).toEqual([`${id}-input`]);
+    expect(hasPendingRemoteCreation(id)).toBe(false);
+    expect(remoteProjectsStore.getCreationPreview(id)).toBeUndefined();
+  });
+
+  it.each(['account-switch', 'cancel'] as const)('stops waiting for ownership after %s', async (action) => {
+    const id = `sess-restart-ownership-${action}`;
+    const getState = vi.fn(async () => ({ standby: false }));
+    const invoke = vi.fn(async () => { throw new Error(STANDBY_ERROR); });
+    Object.assign(window.electronAPI!, { deviceLink: { invoke, getState } });
+    const { resumed, dispatched } = await seedRestartedCreation(id);
+    await vi.waitFor(() => expect(getPendingRemoteCreation(id)?.hostCreateStarted).toBe(true));
+    const attempts = invoke.mock.calls.length;
+    if (action === 'cancel') completePendingRemoteCreation(id);
+    else {
+      setDataOwnerGeneration('owner-2');
+      clearDesktopRemoteOutboxRuntimeState();
+    }
+    notifyRemoteOutboxReconnect('mac-mini');
+    await resumed();
+    expect(invoke).toHaveBeenCalledTimes(attempts);
+    expect(dispatched).toEqual([]);
+    if (action === 'account-switch') {
+      expect(storedRecords.some((r) => r.kind === 'creation' && r.sessionId === id)).toBe(true);
+    }
+  });
+
+  it('does not retry a restarted creation while another local instance really owns device-link', async () => {
+    const id = 'sess-restart-real-standby';
+    const getState = vi.fn(async () => ({ standby: true }));
+    const invoke = vi.fn(async () => { throw new Error(STANDBY_ERROR); });
+    Object.assign(window.electronAPI!, { deviceLink: { invoke, getState } });
+
+    const { resumed, dispatched } = await seedRestartedCreation(id);
+    await resumed();
+
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(getState).toHaveBeenCalledTimes(1);
+    expect(dispatched).toEqual([]);
+    expect(typeof remoteProjectsStore.getCreationPreview(id)?.editAfterFailure).toBe('function');
+  });
+
   it('persists worktree intent and precreated path and never silently creates a worktree task in the base repo on resume', async () => {
     setComposerDraftOwner('owner-1');
     const createArgs: DeviceLinkCreateArgs = {
@@ -338,7 +809,7 @@ describe('desktopRemoteOutbox and offline remote creation', () => {
       permissionMode: 'default',
       fastMode: false,
     };
-    previewRemoteCreation(
+    await previewRemoteCreation(
       {
         deviceId: 'mac-mini',
         deviceName: 'Mac mini',
@@ -437,7 +908,7 @@ describe('desktopRemoteOutbox and offline remote creation', () => {
       permissionMode: 'default',
     };
 
-    previewRemoteCreation(
+    await previewRemoteCreation(
       {
         deviceId: 'mac-mini',
         deviceName: 'Mac mini',
@@ -489,7 +960,7 @@ describe('desktopRemoteOutbox and offline remote creation', () => {
       fastMode: false,
       permissionMode: 'default',
     };
-    previewRemoteCreation(
+    await previewRemoteCreation(
       {
         deviceId: 'mac-mini',
         deviceName: 'Mac mini',
@@ -545,7 +1016,7 @@ describe('desktopRemoteOutbox and offline remote creation', () => {
       fastMode: false,
       permissionMode: 'default',
     };
-    previewRemoteCreation(
+    await previewRemoteCreation(
       {
         deviceId: 'mac-mini',
         deviceName: 'Mac mini',
@@ -898,7 +1369,7 @@ describe('desktopRemoteOutbox and offline remote creation', () => {
       },
     });
     removeRemoteOutboxSession('sess-create-race');
-    recordPendingRemoteCreation({
+    await recordPendingRemoteCreation({
       deviceId: 'mac-mini',
       deviceName: 'Mac mini',
       sessionId: 'sess-create-race',
@@ -1469,7 +1940,7 @@ describe('desktopRemoteOutbox and offline remote creation', () => {
         }),
     );
     const hydrateCreationRetryPromise = hydrateDesktopRemoteOutbox('owner-1');
-    recordPendingRemoteCreation({
+    await recordPendingRemoteCreation({
       deviceId: 'mac-mini',
       deviceName: 'Mac mini',
       sessionId: 'sess-create-reject',

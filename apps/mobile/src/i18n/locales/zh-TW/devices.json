@@ -137,10 +137,30 @@
       "recheckA11y": "重新檢查 Cindy 更新",
       "checkFailed": "暫時無法檢查更新。",
       "listBadgeA11y": "更新「{{name}}」上的 Cindy 到 {{version}}",
+      "noAvailableNow": "目前渠道暫無可安裝更新",
+      "verifiedAt": "核驗時間 {{time}}",
+      "checkAgain": "檢查更新",
+      "unsupported": "這台電腦不支援遠端檢查更新。",
+      "legacyChannel": "這台電腦暫無法核實目前渠道的最新版本。",
+      "downloadedTitle": "已下載 {{version}}",
+      "computerOffline": "電腦離線，重新連線後可再次檢查。",
+      "restartUnverified": "無法核實重啟後的執行版本。電腦重新連線後可再次檢查。",
+      "installUnverified": "無法確認安裝完成。請在目標電腦檢查是否需要系統授權或手動安裝。",
+      "idleInstall": "空閒時自動安裝更新",
+      "windowStart": "開始時間",
+      "anyTime": "空閒時不限時間",
+      "windowDuration": "持續時間",
+      "windowHours_one": "{{count}} 小時",
+      "windowHours_other": "{{count}} 小時",
+      "desktopTimeZone": "依電腦時區 {{zone}}",
+      "savingPolicy": "正在儲存並向電腦回讀…",
+      "policyUnverified": "無法確認設定已儲存。請檢查電腦後重試。",
       "confirm": {
         "title": "更新「{{name}}」上的 Cindy？",
         "description": "將把 Cindy 從 {{from}} 更新到 {{to}}。更新完成後該裝置會重啟 Cindy，遠端連線會短暫中斷。",
         "busyWarning": "該裝置目前有執行中的任務或背景工作。符合條件的對話任務會在更新重啟後自動繼續，背景指令與生成工作會被中止。",
+        "interruptionHint": "重啟可能中斷任務，背景指令與生成工作可能停止。",
+        "localPermissionHint": "如果系統要求授權，需要在目標電腦上確認。",
         "linuxPermissionHint": "Linux 受管安裝可能需要在目標裝置上輸入系統密碼。",
         "windowsPermissionHint": "若安裝在受保護目錄，可能需要在目標裝置上確認系統權限。",
         "action": "立即更新"
@@ -222,6 +242,19 @@
         "handheld": "掌機"
       },
       "defaultDetectedHint": "預設 · 自動辨識為 {{label}}"
+    },
+    "agentNetUpgrade": {
+      "enableTitle": "在這台電腦上啟用 Agent-Net",
+      "enableDescription": "「{{name}}」仍在使用舊版 Device Link，啟用 Agent-Net 可獲得更快更穩的加密連線。",
+      "enableManualDescription": "「{{name}}」仍在使用舊版 Device Link，請在電腦端前往「設定 → 遠端連線」啟用 Agent-Net。",
+      "updateTitle": "更新電腦端以啟用 Agent-Net",
+      "updateDescription": "「{{name}}」版本較舊且仍走舊版 Device Link，請先在該電腦更新 Cindy 後再啟用 Agent-Net。",
+      "openSettings": "在電腦上開啟 Agent-Net 設定",
+      "openSettingsShort": "去開啟",
+      "opening": "正在開啟…",
+      "openedOnComputer": "已在「{{name}}」上開啟遠端連線設定。",
+      "openFailed": "無法自動開啟設定，請在電腦端手動前往「設定 → 遠端連線」。",
+      "dismiss": "關閉提示"
     }
   },
   "common": {
@@ -281,9 +314,12 @@
         "never": "從未上線",
         "unknown": "上次上線時間不明",
         "justNow": "剛剛上線",
-        "minutesAgo": "{{count}} 分鐘前上線",
-        "hoursAgo": "{{count}} 小時前上線",
-        "daysAgo": "{{count}} 天前上線",
+        "minutesAgo_one": "{{count}} 分鐘前上線",
+        "minutesAgo_other": "{{count}} 分鐘前上線",
+        "hoursAgo_one": "{{count}} 小時前上線",
+        "hoursAgo_other": "{{count}} 小時前上線",
+        "daysAgo_one": "{{count}} 天前上線",
+        "daysAgo_other": "{{count}} 天前上線",
         "onDate": "上次上線 {{date}}"
       }
     },
@@ -690,7 +726,9 @@
         "pendingSync": "待同步",
         "pendingArchiveSync": "電腦上線後自動歸檔",
         "offlineCompleteRejectedDirty": "「{{title}}」已退回待處理：worktree 有未提交改動，需確認後再歸檔。",
-        "offlineCompleteRejectedNewActivity": "「{{title}}」已退回待處理：電腦離線期間該任務有新進展。",
+        "offlineCompleteRejectedNewActivity": "「{{title}}」有新進展，已保留。",
+        "offlineNewActivityCount": "{{count}} 個任務有新進展，已保留。",
+        "offlineChangesSkipped": "{{count}} 個任務的離線操作未生效，請查看收件匣。",
         "offlineCompleteRejectedRunning": "「{{title}}」已退回待處理：該任務正在執行中。",
         "offlineCompleteRejectedAttached": "「{{title}}」已退回待處理：該任務正被接管或處於共享狀態，未自動歸檔。",
         "offlineCompleteRejectedPreflight": "「{{title}}」已退回待處理：未能核驗 worktree 狀態，需手動確認後歸檔。"
@@ -1046,7 +1084,11 @@
     "mrCount_one": "{{count}} 個 MR",
     "prMrCount_one": "{{count}} 個 PR",
     "mrCount_other": "{{count}} 個 MR",
-    "prMrCount_other": "{{count}} 個 PR"
+    "prMrCount_other": "{{count}} 個 PR",
+    "pin": "置頂",
+    "unpin": "取消置頂",
+    "pinned": "已置頂",
+    "pinFailed": "未能變更夥伴的置頂狀態"
   },
   "companionProfile": {
     "avatar": "頭像",
@@ -1132,7 +1174,10 @@
       "discord": "Discord"
     },
     "voice": "語音通話",
-    "wallpaper": "桌布"
+    "wallpaper": "桌布",
+    "keepLocalProject": "保留本機專案目錄與自動化",
+    "deleteDescriptionPurge": "刪除 {{name}} 後，將移除夥伴身分、中斷群聊與外部 IM 通道，並徹底清理本機夥伴目錄、自動化、對話記錄與關聯 worktree。此操作無法復原。",
+    "deleteDescriptionKeepProject": "刪除 {{name}} 後，將移除夥伴身分、中斷群聊與外部 IM 通道，但會保留本機專案目錄、檔案與自動化，作為普通專案繼續使用。"
   },
   "companionImport": {
     "title": "匯入夥伴",
@@ -1269,7 +1314,12 @@
     "switchConflict": "{{name}} 的主力電腦已經變了，這次沒有更換",
     "homeOutdated": "主力電腦「{{device}}」上的 Cindy 版本較舊，請先更新它，或在那台電腦上更換",
     "homeUnreachable": "現在連不上「{{device}}」，它需要在線並開啟「允許同帳號裝置控制本機」",
-    "sendUnreachable": "訊息還沒送到主力電腦「{{device}}」，它可能已離線。可以換一台電腦繼續。"
+    "sendUnreachable": "訊息還沒送到主力電腦「{{device}}」，它可能已離線。可以換一台電腦繼續。",
+    "deleteAction": "刪除夥伴",
+    "deleteTitle": "刪除「{{name}}」？",
+    "deleteConfirm": "刪除夥伴",
+    "deleteDescriptionPurge": "將立即移除 {{name}} 的夥伴身分並中斷群聊與外部 IM 通道；原電腦下次上線後，會自動在背景徹底清理本機夥伴目錄、自動化、對話記錄與關聯 worktree。",
+    "deleteDescriptionKeepProject": "將立即移除 {{name}} 的夥伴身分並中斷群聊與外部 IM 通道；原電腦下次上線後，會自動將本機目錄、檔案與自動化保留為普通專案。"
   },
   "sessionImport": {
     "entry": "從其他工具匯入",

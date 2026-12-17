@@ -70,8 +70,8 @@ const signing: Record<string, object> = {
 type Change = { info?: (info: any) => void; sourceCommit?: string; executableMode?: number | null };
 type Fixture = { work: string; output: string; options: Parameters<typeof archiveDesktopPackage>[0] };
 
-async function fixture(platform: string, change: Change = {}): Promise<Fixture> {
-  const arch = platform === 'darwin' ? 'arm64' : 'x64';
+async function fixture(platform: string, change: Change = {}, archOverride?: string): Promise<Fixture> {
+  const arch = archOverride ?? (platform === 'darwin' ? 'arm64' : 'x64');
   const work = await mkdtemp(path.join(await realpath(os.tmpdir()), 'desktop package ci '));
   const packagedDir = path.join(work, 'out', `Cindy-${platform}-${arch}`);
   const layout = packagedDesktopLayout(platform, 'Cindy');
@@ -116,8 +116,8 @@ async function rewriteIndex(f: Fixture, edit: (index: any) => unknown) {
   return index;
 }
 
-async function withFixture(platform: string, change: Change, body: (f: Fixture) => Promise<void>) {
-  const f = await fixture(platform, change);
+async function withFixture(platform: string, change: Change, body: (f: Fixture) => Promise<void>, archOverride?: string) {
+  const f = await fixture(platform, change, archOverride);
   try {
     await body(f);
   } finally {
@@ -126,7 +126,7 @@ async function withFixture(platform: string, change: Change, body: (f: Fixture) 
 }
 
 test('each CI Desktop target archives its runnable layout with the same-build update payloads', async () => {
-  for (const platform of ['darwin', 'linux', 'win32']) {
+  for (const [platform, arch] of [['darwin', 'arm64'], ['linux', 'x64'], ['win32', 'x64'], ['win32', 'arm64']] as const) {
     await withFixture(platform, {}, async f => {
       const index = await archiveDesktopPackage(f.options);
       const target = `${platform}-${f.options.arch}`;
@@ -137,7 +137,7 @@ test('each CI Desktop target archives its runnable layout with the same-build up
       assert.deepEqual(Object.fromEntries(index.payloads.map(p => [p.role, p.name])), expectedPayloads({ platform, arch: f.options.arch, version }));
       const sums = (await readFile(path.join(f.output, 'SHA256SUMS'), 'utf8')).trim().split('\n');
       assert.deepEqual(sums.map(line => line.slice(66)), [index.archive.file, index.buildInfo.file, ...index.payloads.map(p => p.name)]);
-    });
+    }, arch);
   }
 });
 
@@ -227,6 +227,9 @@ test('CI artifact packaging requires an explicit release identity and the unsign
     assert.throws(() => parsePackageArgs(argv, host), /--ci-artifact 需要/, argv.join(' '));
   }
   assert.equal(parsePackageArgs(swap('--version', '0.0.1'), host).versionSpec, '0.0.1');
+  const winArmCi = ['--platform', 'win32', '--arch', 'arm64', '--region', 'global', '--version', '1.2.3', '--vendors', 'pinned', '--skip-smoke', '--no-sign', '--ci-artifact'];
+  assert.deepEqual(parsePackageArgs(winArmCi, { platform: 'win32', arch: 'arm64' }).archs, ['arm64']);
+  assert.equal(desktopPackageName({ version: '1.2.3', platform: 'win32', arch: 'arm64', region: 'global' }), 'cindy-desktop-1.2.3-win32-arm64-global');
   for (const zero of ['0.0.0', '00.0.0', '0.00.0']) {
     assert.throws(() => desktopPackageName({ version: zero, platform: 'linux', arch: 'x64', region: 'global' }), /explicit nonzero version/);
   }

@@ -34,6 +34,16 @@ function makeSession(overrides: Partial<PartnerTaskSessionLike> = {}): PartnerTa
 }
 
 describe('partnerWorkspaceTasks', () => {
+  it('identifies completions by producer, task and completed turn rather than metadata updates', () => {
+    const input = (device: string, endedAt: number, activityAtMs: number) => ({
+      session: makeSession({ id: 'same-task', deviceLinkDeviceId: device, lastTurnEndedAt: endedAt, workingDir: USER_PROJECT, projectDir: USER_PROJECT }),
+      signals: makeSignals({ hasUnreadCompletion: true }), activityAtMs,
+    });
+    const fast = classifyPartnerTaskList([input('fast', 10_000, 12_000)], NOW).unreadDoneKeys;
+    expect(classifyPartnerTaskList([input('fast', 10_000, 14_000)], NOW).unreadDoneKeys).toEqual(fast);
+    expect(classifyPartnerTaskList([input('slow', 500, 500)], NOW).unreadDoneKeys).not.toEqual(fast);
+    expect(classifyPartnerTaskList([input('fast', 11_000, 14_000)], NOW).unreadDoneKeys).not.toEqual(fast);
+  });
   it('aligns buckets 1:1 with Inbox (inbox / working / snoozed / archived) and keeps sidebarTasks strictly to inbox + working', () => {
     const awaitingAndError = classifyPartnerTaskItem(
       {
@@ -125,6 +135,7 @@ describe('partnerWorkspaceTasks', () => {
     expect(summary.awaitingCount).toBe(1);
     expect(summary.errorCount).toBe(0);
     expect(summary.unreadDoneCount).toBe(0);
+    expect(summary.unreadDoneKeys).toEqual([]);
   });
 
   it('does not file muted, silent, background or handled pinned tasks as archived', () => {
@@ -172,7 +183,28 @@ describe('partnerWorkspaceTasks', () => {
     expect(summary.inbox.map((item) => item.session.id)).toEqual(['s-proj-unread']);
     expect(summary.archived.map((item) => item.session.id)).toEqual(['s-old-2']);
     expect(summary.unreadDoneCount).toBe(1);
+    expect(summary.unreadDoneKeys).toEqual([JSON.stringify(['mac-a', 's-proj-unread', NOW - 4000])]);
     expect(partnerSessionIdentityKey({ id: 's1', deviceLinkDeviceId: 'mac-a' })).toBe('mac-a:s1');
     expect(partnerSessionIdentityKey({ id: 's1' })).toBe(':s1');
+  });
+
+  it('orders sidebarTasks by priority (awaiting/error, running, unread done, then idle recency)', () => {
+    const summary = classifyPartnerTaskList(
+      [
+        { session: makeSession({ id: 'idle-newest' }), signals: makeSignals(), activityAtMs: NOW },
+        { session: makeSession({ id: 'unread-old' }), signals: makeSignals({ hasUnreadCompletion: true }), activityAtMs: NOW - 5000 },
+        { session: makeSession({ id: 'running-old' }), signals: makeSignals({ isRunning: true }), activityAtMs: NOW - 8000 },
+        { session: makeSession({ id: 'error-oldest' }), signals: makeSignals({ hasError: true }), activityAtMs: NOW - 10000 },
+        { session: makeSession({ id: 'awaiting-newer' }), signals: makeSignals({ hasPendingInteraction: true }), activityAtMs: NOW - 9000 },
+      ],
+      NOW,
+    );
+    expect(summary.sidebarTasks.map((item) => item.session.id)).toEqual([
+      'awaiting-newer',
+      'error-oldest',
+      'running-old',
+      'unread-old',
+      'idle-newest',
+    ]);
   });
 });

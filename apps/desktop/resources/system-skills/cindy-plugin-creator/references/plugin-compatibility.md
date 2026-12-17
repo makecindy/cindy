@@ -11,6 +11,8 @@
 或其它分发渠道仍可能让不适配客户端安装插件，不能省略上述兼容处理。
 旧客户端已有拒装逻辑无法追改；整体协议格式变化仍受 schemaVersion 校验。
 
+已接入的 Codex 子代理的 `will-model-request` 变换需要通过取回工具检查；旧插件未声明工具时，该子代理的变换不会生效，主线程保持原有行为。字段格式和回退条件见[控制节点说明](plugin-control-points.md)。
+
 - `id` 不合法(大写/下划线/超长)· 声明了 command 但没有 tools · command 与已装插件撞名
   · **未声明 command**:不拒装,但插件页"使用"按钮禁用,用户无法通过插件页一键启用
     或用 $command 点名;AI 工具调用不受影响(见 §2 说明)
@@ -36,6 +38,7 @@
   inject.hosts 不是 hosts 声明条目的子集、
   secret.source 不是 "user"/"login-email"/"oauth"/"gh-cli"/"oidc-token"、
   source:"login-email" 或 source:"oidc-token" 声明了 url 或 exchange、
+  公共插件声明 source:"oidc-token" 却同时声明了 source:"login-email" 或使用共享托管子域作接收域名(personal 范围始终禁止 oidc-token)、
   source:"gh-cli" 注入形态不是 api.github.com 的
   Authorization Bearer、或声明了 exchange、
   声明了 user 凭证但没声明 settingsHtml、遗留 input 字段值不是 "ghost")
