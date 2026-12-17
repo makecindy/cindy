@@ -44,11 +44,13 @@ const keys: Record<BotImChannel, readonly string[]> = {
 };
 
 export interface TeammateRuntime {
+  captureCurrent?(): () => void;
+  captureRollback?(): () => void;
   live: BotImConnectionAddPorts['live'];
   instantiate(record: Parameters<BotImConnectionAddPorts['instantiate']>[0], assertWrite: () => void): ReturnType<BotImConnectionAddPorts['instantiate']>;
   release(id: string, transport: NonNullable<ReturnType<BotImConnectionAddPorts['live']>>): Promise<void>;
   readSecret(key: string): string | null;
-  removeSecret(key: string): void;
+  removeSecret(key: string, assertWritable?: () => void): void;
   broadcast(): void;
   postForm: Parameters<typeof requestFeishuAppRegistration>[0];
   getJson: Parameters<typeof requestWecomAppRegistration>[0];
@@ -136,10 +138,75 @@ export function createTeammateSources(runtime: TeammateRuntime, assertWrite: () 
     isOwnerBoundaryPending: () => !valid(write),
     isCommittedOwner: () => valid(check),
     addConnection: (input: Parameters<typeof core.add>[0], options: Parameters<typeof core.add>[1]) =>
-      serializeTeammateChange(() => core.add(input, { ...options, assertCurrent: write, assertCommittedOwner: check, canRollback: () => valid(assertWriter) })),
-    removeConnection: (id: string) => serializeTeammateChange(() => removeConnection({
-      ...removal, assertCurrent: assertWriter, assertWritable: assertWriter, removeRecord: ledger.removeRecord,
-    }, id)),
+      serializeTeammateChange(() => {
+        write();
+        let committed = false;
+        const live = runtime.captureCurrent?.();
+        const rollback = runtime.captureRollback?.();
+        const postCommit = live ? () => { account.assertOwner(); live(); } : write;
+        const rollbackGuard = rollback && live ? () => { rollback(); postCommit(); } : assertWriter;
+        const add = createBotImConnectionAdd({
+          ...connections,
+          removeRecord: id => removeBotImConnectionRecord(id, rollbackGuard),
+          broadcast: () => { if (valid(committed ? postCommit : rollbackGuard)) runtime.broadcast(); },
+          purgeSecrets(record) {
+            for (const key of keys[record.channel]) {
+              rollbackGuard();
+              runtime.removeSecret(secretKeyPrefixFor(record.id) + key, rollback && live ? rollbackGuard : undefined);
+            }
+          },
+          async release(id) {
+            rollbackGuard();
+            const transport = runtime.live(id);
+            if (transport) await runtime.release(id, transport);
+          },
+          instantiate(record) {
+            write();
+            return runtime.instantiate(record, live ? () => (committed ? postCommit() : write()) : write);
+          },
+        });
+        return add.add(input, {
+          ...options,
+          assertCurrent: write,
+          assertCommittedOwner() { check(); committed = true; },
+          canRollback: () => valid(rollbackGuard),
+        });
+      }),
+    removeConnection: (id: string) => serializeTeammateChange(() => {
+      const rollback = runtime.captureRollback?.();
+      const live = runtime.captureCurrent?.();
+      const guard = rollback && live ? () => { rollback(); account.assertOwner(); live(); } : assertWriter;
+      return removeConnection({
+        ...removal,
+        assertCurrent: guard,
+        assertWritable: guard,
+        assertCommittedOwner: guard,
+        live(target) {
+          guard();
+          const transport = runtime.live(target);
+          return transport && { transport, release: async () => {
+            guard();
+            if (runtime.live(target) === transport) await runtime.release(target, transport);
+          } };
+        },
+        archiveLanes: async routeKeyPrefix => {
+          guard();
+          const result = await account.client.tx<{ archivedSessionIds: string[] }>('bots.archiveChannelLanes', {
+            routeKey: null, routeKeyPrefix, now: Date.now(),
+          }, undefined, guard);
+          guard();
+          return result.archivedSessionIds;
+        },
+        purgeSecrets(record) {
+          for (const key of keys[record.channel]) {
+            guard();
+            runtime.removeSecret(secretKeyPrefixFor(record.id) + key, rollback && live ? guard : undefined);
+          }
+        },
+        broadcastChanged: () => { if (valid(guard)) runtime.broadcast(); },
+        removeRecord: target => removeBotImConnectionRecord(target, guard),
+      }, id);
+    }),
   };
   const personal: HostTeammateConnections = {
     listPayload, removal,

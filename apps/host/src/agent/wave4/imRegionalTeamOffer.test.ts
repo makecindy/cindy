@@ -6,6 +6,7 @@ import { mkdtemp, mkdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
+import { FeishuIM, WecomIM } from '@cindy/im';
 import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
 import { hostIpcFingerprint, type HostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
 import { getActiveDataOwnerPushStamp, commitVolatileAppSession, ownerScopedUserDataPath } from '../../../../desktop/src/main/appSessionState.js';
@@ -32,6 +33,7 @@ import { createHostTelegramRuntime } from '../../telegram-runtime.js';
 import { getScope } from '../../../../../packages/lizi-im/src/feishu/moduleScope.js';
 import { createImRegionalTeamOffer } from './imRegionalTeamOffer.js';
 import { createImRegionalRuntime, type RegionalOffer } from './imRegionalRuntime.js';
+import { serializeTeammateChange } from '../im-teammate-sources.js';
 
 const unused = (): never => assert.fail('unexpected external IM access');
 const commands = ['list', 'adopt', ...['feishu', 'wecom'].flatMap(kind =>
@@ -41,7 +43,12 @@ const entries: HostIpcEntry[] = commands.map(name => ({ channel: 'botImConnectio
   params: name === 'list' ? [] : [{ type: 'json' }], result: { type: 'json' } }));
 const start = { botId: 'bot', service: 'feishu' };
 
-async function fixture(context: TestContext) {
+async function fixture(context: TestContext, options?: {
+  feishuPoll?: () => Response | Promise<Response>;
+  wecomPoll?: () => Response | Promise<Response>;
+  onSocketConnect?: () => void;
+  onConnectionsChanged?: () => void;
+}) {
   const t = lifoCleanup(context);
   const root = realpathSync.native(await mkdtemp(path.join(tmpdir(), 'team-offer-')));
   t.after(() => rm(root, { recursive: true, force: true }));
@@ -77,6 +84,7 @@ async function fixture(context: TestContext) {
     isAvailable: () => true, readOnlyRecovery: true, encrypt: value => disk.encrypt(value), decrypt: value => disk.decrypt(value) }).secrets;
   const polls = { feishu: 0, wecom: 0 }, statuses: string[] = [];
   const waiting = Promise.withResolvers<void>(), scanned = Promise.withResolvers<void>(), late = Promise.withResolvers<void>();
+  const feishuDone = Promise.withResolvers<void>(), wecomDone = Promise.withResolvers<void>();
   const current = () => state.current, admission = () => occupancy.admission, assertWritable = occupancy.admission.assertCurrent;
   const holdGeneration = () => state.generation, readOwnerStamp = getActiveDataOwnerPushStamp;
   const snapshot = getCurrentDbClientSnapshot()!;
@@ -98,6 +106,7 @@ async function fixture(context: TestContext) {
     connect() {
       control.connects++;
       queueMicrotask(() => { this.emit('connected'); this.emit('authenticated'); });
+      options?.onSocketConnect?.();
     }
     async disconnectAndWait() { control.disconnected++; }
     sendMessage = unused;
@@ -107,7 +116,7 @@ async function fixture(context: TestContext) {
     pluginEngineName: () => 'engine', personalFeishuStatus: unused,
     personalChannelCleared: channel => { actions.push('cleared-' + channel); },
     emitChanged: channel => actions.push('channel-' + channel.channel),
-    onConnectionsChanged: () => actions.push('connections'), onWechatSettingsChanged: () => actions.push('wechat'),
+    onConnectionsChanged: () => { actions.push('connections'); options?.onConnectionsChanged?.(); }, onWechatSettingsChanged: () => actions.push('wechat'),
     domesticPersonal(check) {
       return { wecom: { identity: () => 'fixture', isBusy: () => control.busy,
         async stop() { check(); actions.push('stop'); }, async start() { check(); actions.push('start'); },
@@ -125,6 +134,7 @@ async function fixture(context: TestContext) {
       if (init?.method === 'POST') {
         if ((init.body as URLSearchParams).get('action') === 'begin')
           return Response.json({ device_code: 'fixture', user_code: 'test', interval: 1 });
+        if (options?.feishuPoll) return options.feishuPoll();
         if (++polls.feishu === 1) return Response.json({ error: 'authorization_pending' });
         waiting.resolve();
         await late.promise;
@@ -132,13 +142,18 @@ async function fixture(context: TestContext) {
       }
       if (!String(url).includes('query_result'))
         return Response.json({ data: { scode: 'fixture', auth_url: 'https://work.weixin.qq.com/fixture' } });
+      if (options?.wecomPoll) return options.wecomPoll();
       polls.wecom++;
       return Response.json({ data: { status: 'scanned' } });
     },
-    feishuStatus(status) { statuses.push('feishu-' + status.status); },
+    feishuStatus(status) {
+      statuses.push('feishu-' + status.status);
+      if (status.status === 'success' || status.status === 'cancelled' || status.status === 'error') feishuDone.resolve();
+    },
     wecomStatus(_owner, status) {
       statuses.push('wecom-' + status.status);
       if (status.status === 'scanned') scanned.resolve();
+      if (status.status === 'success' || status.status === 'cancelled' || status.status === 'error') wecomDone.resolve();
     },
   });
   assert.throws(team.personal.telegramContextId);
@@ -204,12 +219,14 @@ async function fixture(context: TestContext) {
       if (!response.ok) throw Error(response.status + ' ' + JSON.stringify(body.error));
       return body.result;
     };
-    return { call, connectionId, async request(operation: 'take' | 'active') {
-      const response = await post('im/regional-handover', { documentTicket, operation, operationId: 'move', epoch: 2,
-        preflight: true, profile, realm: 'global', peerInstance: 'desktop' });
-      assert.ok(response.ok, 'control ' + response.status);
-      await response.json();
-    } };
+    return { call, connectionId, stop: stream.stop,
+      retire: () => post('ipc/internal%3Adocument-lifetime', { operation: 'retire', ticket: documentTicket }),
+      async request(operation: 'take' | 'active', operationId = 'move', epoch = 2) {
+        const response = await post('im/regional-handover', { documentTicket, operation, operationId, epoch,
+          preflight: true, profile, realm: 'global', peerInstance: 'desktop' });
+        assert.ok(response.ok, 'control ' + response.status);
+        await response.json();
+      } };
   }
   const a = await connect(), b = await connect(), gate = createRegionalClientGate();
   gate.enable({ identity: { ...owner, dataOwnerId: owner.dataOwnerId!, profile, realm: 'global', instance: 'desktop' },
@@ -238,7 +255,7 @@ async function fixture(context: TestContext) {
     context.diagnostic('slow fs seed=' + slow.seed + ' max observed ms=' + Math.max(...slow.first));
   }
   return { a, b, state, control, team, actions, center, secrets, lose: occupancy.release,
-    statuses, polls, waiting, scanned, late, ambient };
+    statuses, polls, waiting, scanned, late, ambient, feishuDone, wecomDone };
 }
 
 test('both registrations poll after the HTTP reply and only the initiating document can cancel', { timeout: 30000 }, async t => {
@@ -347,5 +364,221 @@ for (const mode of ['hold', 'generation', 'owner', 'lease']) {
     await assert.rejects(adopt({ channel: 'wecom', botId: 'bot' }, ready, ready));
     assert.equal(existsSync(file), false);
     assert.deepEqual(f.actions, []);
+  });
+}
+
+test('committed feishu and wecom registrations survive success cleanup in original and detached callbacks, then refuse hold and epoch handover', { timeout: 30000 }, async t => {
+  const afterSuccess = Promise.withResolvers<void>();
+  const feishuInChain = Promise.withResolvers<string | null>();
+  const wecomInChain = Promise.withResolvers<boolean>();
+  let feishuIm: FeishuIM | undefined;
+  let wecomIm: WecomIM | undefined;
+  let scheduledWecom = false;
+  t.mock.method(FeishuIM.prototype, 'init', async () => {});
+  t.mock.method(FeishuIM.prototype, 'saveCredentials', async function (this: FeishuIM) {
+    feishuIm = this;
+    void afterSuccess.promise.then(() => {
+      try { feishuInChain.resolve(this.cardBindingGeneration(true)); }
+      catch (err) { feishuInChain.reject(err); }
+    });
+    return { verdict: 'connected' as const };
+  });
+  const origSetConfig = WecomIM.prototype.setConfig;
+  t.mock.method(WecomIM.prototype, 'setConfig', function (this: WecomIM, ...args: Parameters<WecomIM['setConfig']>) {
+    wecomIm = this;
+    return origSetConfig.apply(this, args);
+  });
+  let fPolled = false, wPolled = false;
+  const f = await fixture(t, {
+    feishuPoll: () => {
+      if (!fPolled) {
+        fPolled = true;
+        return Response.json({ client_id: 'cli_reg_ok', client_secret: 'sec_reg_ok', user_info: { open_id: 'ou_reg_ok', tenant_brand: 'feishu' } });
+      }
+      return Response.json({ error: 'authorization_pending' });
+    },
+    wecomPoll: () => {
+      if (!wPolled) {
+        wPolled = true;
+        return Response.json({ data: { status: 'success', bot_info: { botid: 'w_reg_ok', secret: 'w_sec_ok' } } });
+      }
+      return Response.json({ data: { status: 'waiting' } });
+    },
+    onSocketConnect() {
+      const currentWecom = wecomIm;
+      if (currentWecom && !scheduledWecom) {
+        scheduledWecom = true;
+        void afterSuccess.promise.then(() => {
+          try { wecomInChain.resolve(currentWecom.presetOwnerUserId('u-in-chain')); }
+          catch (err) { wecomInChain.reject(err); }
+        });
+      }
+    },
+  });
+  t.after(() => { afterSuccess.resolve(); });
+
+  const fRun = await f.b.call('feishu-registration-begin', start);
+  const wRun = await f.b.call('wecom-registration-begin', start);
+  assert.ok(fRun.ok && wRun.ok);
+  await Promise.all([f.feishuDone.promise, f.wecomDone.promise]);
+  assert.ok(f.statuses.includes('feishu-success'));
+  assert.ok(f.statuses.includes('wecom-success'));
+  assert.equal(listBotImConnections().length, 2);
+  assert.ok(feishuIm && wecomIm);
+
+  const nextFeishu = await f.a.call('feishu-registration-begin', start);
+  const nextWecom = await f.a.call('wecom-registration-begin', start);
+  assert.ok(nextFeishu.ok && nextWecom.ok);
+  await f.a.call('feishu-registration-cancel', { runId: nextFeishu.runId });
+  await f.a.call('wecom-registration-cancel', { runId: nextWecom.runId });
+
+  await f.b.retire();
+  f.b.stop();
+  afterSuccess.resolve();
+
+  const [inChainGen, inChainWecom] = await Promise.all([feishuInChain.promise, wecomInChain.promise]);
+  assert.ok(typeof inChainGen === 'string' && inChainGen.length > 0);
+  assert.equal(inChainWecom, true);
+
+  assert.equal(feishuIm.cardBindingGeneration(true), inChainGen);
+  assert.equal(wecomIm.presetOwnerUserId('u-detached'), true);
+
+  f.state.held = true;
+  f.state.generation++;
+  assert.throws(() => feishuIm!.cardBindingGeneration(true));
+  assert.throws(() => wecomIm!.presetOwnerUserId('u-held'));
+
+  await f.center.pause();
+  f.state.held = false;
+  f.center.resume();
+  await f.a.request('take', 'next-epoch', 3);
+  await f.a.request('active', 'next-epoch', 3);
+  await f.center.whenTeammatesReady();
+  assert.throws(() => feishuIm!.cardBindingGeneration(true));
+  assert.throws(() => wecomIm!.presetOwnerUserId('u-old-epoch'));
+});
+
+for (const mode of ['lease', 'owner'] as const) {
+  test('committed feishu and wecom registrations reject delayed callbacks after same-epoch ' + mode + ' revocation', { timeout: 30000 }, async t => {
+    let feishuIm: FeishuIM | undefined;
+    let wecomIm: WecomIM | undefined;
+    t.mock.method(FeishuIM.prototype, 'saveCredentials', async function (this: FeishuIM) {
+      feishuIm = this;
+      return { verdict: 'connected' as const };
+    });
+    const origSetConfig = WecomIM.prototype.setConfig;
+    t.mock.method(WecomIM.prototype, 'setConfig', function (this: WecomIM, ...args: Parameters<WecomIM['setConfig']>) {
+      wecomIm = this;
+      return origSetConfig.apply(this, args);
+    });
+    const f = await fixture(t, {
+      feishuPoll: () => Response.json({ client_id: 'cli_rev_' + mode, client_secret: 'sec_rev_' + mode, user_info: { open_id: 'ou_rev', tenant_brand: 'feishu' } }),
+      wecomPoll: () => Response.json({ data: { status: 'success', bot_info: { botid: 'w_rev_' + mode, secret: 'w_sec_' + mode } } }),
+    });
+    await f.b.call('feishu-registration-begin', start);
+    await f.b.call('wecom-registration-begin', start);
+    await Promise.all([f.feishuDone.promise, f.wecomDone.promise]);
+    assert.ok(feishuIm && wecomIm);
+    assert.ok(feishuIm.cardBindingGeneration(true));
+    assert.equal(wecomIm.presetOwnerUserId('u-before-' + mode), true);
+
+    if (mode === 'lease') await f.lose();
+    else commitVolatileAppSession('cloud', 'other', true);
+    assert.throws(() => feishuIm!.cardBindingGeneration(true));
+    assert.throws(() => wecomIm!.presetOwnerUserId('u-after-' + mode));
+  });
+}
+
+for (const kind of ['feishu', 'wecom'] as const) {
+  test('cancelled ' + kind + ' registration mid-commit leaves zero live instances or credentials and rejects late callbacks', { timeout: 30000 }, async t => {
+    const entered = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+    const rolledBack = Promise.withResolvers<void>();
+    let feishuIm: FeishuIM | undefined;
+    let wecomIm: WecomIM | undefined;
+    let releasing = false;
+    t.mock.method(FeishuIM.prototype, 'saveCredentials', async function (this: FeishuIM) {
+      feishuIm = this;
+      entered.resolve();
+      await resume.promise;
+      return { verdict: 'connected' as const };
+    });
+    const origSetConfig = WecomIM.prototype.setConfig;
+    t.mock.method(WecomIM.prototype, 'setConfig', async function (this: WecomIM, ...args: Parameters<WecomIM['setConfig']>) {
+      wecomIm = this;
+      const res = await origSetConfig.apply(this, args);
+      entered.resolve();
+      await resume.promise;
+      return res;
+    });
+    const f = await fixture(t, {
+      feishuPoll: () => Response.json({ client_id: 'cli_cancel_' + kind, client_secret: 'sec_cancel_' + kind, user_info: { open_id: 'ou_cancel', tenant_brand: 'feishu' } }),
+      wecomPoll: () => Response.json({ data: { status: 'success', bot_info: { botid: 'w_cancel_' + kind, secret: 'w_sec_cancel_' + kind } } }),
+      onConnectionsChanged() {
+        if (releasing && listBotImConnections().length === 0) rolledBack.resolve();
+      },
+    });
+    t.after(() => { resume.resolve(); });
+
+    const run = await f.b.call(kind + '-registration-begin', start);
+    await entered.promise;
+    const cancelledIds = listBotImConnections().map(row => row.id);
+    assert.equal(cancelledIds.length, 1);
+    await f.b.call(kind + '-registration-cancel', { runId: run.runId });
+    releasing = true;
+    resume.resolve();
+    await Promise.all([kind === 'feishu' ? f.feishuDone.promise : f.wecomDone.promise, rolledBack.promise]);
+    assert.deepEqual(listBotImConnections(), []);
+    assert.deepEqual((await f.a.call('list')).connections, []);
+    for (const id of cancelledIds) {
+      assert.equal(f.secrets.read(secretKeyPrefixFor(id) + 'wecom-bot-secret'), null);
+      assert.equal(f.secrets.read(secretKeyPrefixFor(id) + 'feishu_bot_app_secret'), null);
+    }
+    if (kind === 'feishu') {
+      assert.ok(feishuIm);
+      assert.throws(() => feishuIm!.cardBindingGeneration(true));
+    } else {
+      assert.ok(f.control.disconnected >= 1);
+      assert.ok(wecomIm);
+      assert.throws(() => wecomIm!.presetOwnerUserId('u-cancelled'));
+    }
+  });
+}
+
+for (const mode of ['document', 'generation'] as const) {
+  test('mid-commit ' + mode + ' revocation refuses pre-commit writes and blocks unauthorized rollback writes', { timeout: 30000 }, async t => {
+    const entered = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+    let feishuIm: FeishuIM | undefined;
+    let broadcastCount = 0;
+    t.mock.method(FeishuIM.prototype, 'saveCredentials', async function (this: FeishuIM) {
+      feishuIm = this;
+      entered.resolve();
+      await resume.promise;
+      return { verdict: 'connected' as const };
+    });
+    const f = await fixture(t, {
+      feishuPoll: () => Response.json({ client_id: 'cli_rev_mid_' + mode, client_secret: 'sec_rev_mid_' + mode, user_info: { open_id: 'ou_rev_mid', tenant_brand: 'feishu' } }),
+      onConnectionsChanged() { broadcastCount++; },
+    });
+    t.after(() => { resume.resolve(); });
+
+    await f.b.call('feishu-registration-begin', start);
+    await entered.promise;
+    const beforeIds = listBotImConnections().map(row => row.id);
+    assert.equal(beforeIds.length, 1);
+    const beforeBroadcast = broadcastCount;
+    if (mode === 'document') {
+      await f.b.retire();
+      f.b.stop();
+    } else {
+      f.state.generation++;
+    }
+    assert.ok(feishuIm);
+    assert.throws(() => feishuIm!.cardBindingGeneration(true));
+    resume.resolve();
+    await serializeTeammateChange(async () => {});
+    assert.equal(f.statuses.includes('feishu-success'), false);
+    assert.deepEqual(listBotImConnections().map(row => row.id), beforeIds);
+    assert.equal(broadcastCount, beforeBroadcast);
+    assert.throws(() => feishuIm!.cardBindingGeneration(true));
   });
 }

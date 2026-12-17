@@ -738,6 +738,7 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
       listKnownGroups: listTelegramKnownGroupsForStableBinding, userScreenOpener: true }).openAction(payload);
   }
   const publishing = new WeakMap<Wave4Scope, () => () => void>();
+  const rollbackable = new WeakMap<Wave4Scope, () => void>();
   let teammate: Team | undefined;
   const registrations = new Map<string, { runId: number; grant: Wave4Scope; term: RegionalTerm }>();
   let bound: RegionalTerm | undefined, draining: Promise<void> | undefined;
@@ -844,11 +845,24 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
       get authDeps() { return personal().authDeps; },
       pluginEngineName: id => personal().pluginEngineName(id),
       get channel() { return personal().channel; },
+      captureCurrent() {
+        const instance = ensureTeam();
+        return () => {
+          if (teammate !== instance) retired();
+          instance.assertCurrent();
+        };
+      },
+      captureRollback() {
+        const scope = active();
+        const checkRollback = rollbackable.get(scope) ?? (() => scope.assertBeforeCommit());
+        checkRollback();
+        return checkRollback;
+      },
       live: id => ensureTeam().live(id),
       instantiate: (...args) => ensureTeam().instantiate(...args),
       release: (...args) => ensureTeam().release(...args),
       readSecret: key => ensureTeam().readSecret(key),
-      removeSecret: key => { write(); ensureTeam().removeSecret(key); },
+      removeSecret: (key, guard) => { (guard ?? write)(); ensureTeam().removeSecret(key); },
       broadcast: () => ensureTeam().broadcast(),
       postForm: (...args) => ensureTeam().postForm(...args),
       getJson: (...args) => ensureTeam().getJson(...args),
@@ -929,16 +943,21 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
       grant.document.assertCurrent();
       term.assertDeliveryCurrent();
     };
+    const assertRegistrationWritable = () => {
+      if (!registered) return grant.assertBeforeCommit();
+      current();
+      term.assertCurrent();
+      if (holdGeneration() !== generation) retired();
+      writer();
+    };
     const background: Wave4Scope = {
       ...grant, signal, assertCurrent: current,
       assertBeforeCommit() {
-        if (!registered) return grant.assertBeforeCommit();
-        current();
-        term.assertCurrent();
-        if (registrations.get(kind)?.grant !== background || holdGeneration() !== generation) retired();
-        writer();
+        assertRegistrationWritable();
+        if (registered && registrations.get(kind)?.grant !== background) retired();
       },
     };
+    rollbackable.set(background, assertRegistrationWritable);
     const result = await imScope.run(background, run);
     grant.assertCurrent();
     if ((result as { ok?: boolean })?.ok === false) return result;

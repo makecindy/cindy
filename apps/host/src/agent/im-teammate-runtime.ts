@@ -48,6 +48,7 @@ export function createHostTeammateRuntime(ports: BotImRuntimePorts, transports: 
   }
   check();
   const { regionalTerm, personalFeishuIm, ...bots } = transports;
+  const current = () => { check(); regionalTerm?.assertCurrent(); };
   const runtime = createTeammateImRuntime({ ...ports, captureWriter: () => checkOwner }, bots);
   let changes: Promise<void> = Promise.resolve();
   function runChange<T>(operation: (assertCurrent: () => void) => Promise<T>) {
@@ -57,6 +58,7 @@ export function createHostTeammateRuntime(ports: BotImRuntimePorts, transports: 
     return result;
   }
   const team = {
+    assertCurrent: current,
     live(id: string) { check(); return runtime.live(id); },
     instantiate: runtime.instantiate,
     release: runtime.releaseInstance,
@@ -83,7 +85,6 @@ export function createHostTeammateRuntime(ports: BotImRuntimePorts, transports: 
   const bind = bindings.get(registration);
   if (bind) {
     if (!regionalTerm) throw new Error('IM_TERM_UNAVAILABLE');
-    const current = () => { check(); regionalTerm.assertCurrent(); };
     const delivery = () => {
       if (retiring) throw new Error('IM_RETIRED');
       regionalTerm.assertDeliveryCurrent();
