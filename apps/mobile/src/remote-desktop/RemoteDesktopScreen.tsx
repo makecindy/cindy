@@ -104,6 +104,7 @@ import {
   type RemoteDesktopVideoSettings,
   type RemoteDesktopDisplayMode,
   isRemoteDesktopChannelRequest,
+  isRemoteDesktopPrivacyStartUnsupported,
   parseRemoteDesktopChannelReply,
   remoteDesktopChannelTimeoutMs,
 } from "@cindy/device-link";
@@ -491,6 +492,7 @@ export function RemoteDesktopSession({
   const [status, setStatus] = useState("connecting");
   const [appState, setAppState] = useState(AppState.currentState);
   const [error, setError] = useState<string | null>(null);
+  const [privacyStartUnsupported, setPrivacyStartUnsupported] = useState(false);
   const takeoverPromptOpen = useRef(false);
   const takeoverAction = useRef<() => void>(() => {});
   useEffect(() => {
@@ -1258,6 +1260,10 @@ export function RemoteDesktopSession({
         : /DESKTOP_STOPPED/.test(reason)
           ? "hostDisconnected"
           : remoteDesktopFailureKey(reason) ?? (privacy ? "privacyStartFailed" : null);
+      const unsupported =
+        blocked === "privacyStartFailed" &&
+        isRemoteDesktopPrivacyStartUnsupported(cause) &&
+        privacyConfirmedDevice.current !== deviceId;
       if (privacy) setOperations(false);
       stop(
         !blocked,
@@ -1268,6 +1274,7 @@ export function RemoteDesktopSession({
           capsRef.current.value.automaticReconnect === true &&
           idleTimeoutPolicy.current > 0,
       );
+      setPrivacyStartUnsupported(unsupported);
       setError(blocked);
       if (
         blocked === "connectionBusy" &&
@@ -1487,6 +1494,7 @@ export function RemoteDesktopSession({
       timing.current = mark;
       mark("connect");
       setError(null);
+      setPrivacyStartUnsupported(false);
       setStatus(recovery.current.at ? "reconnecting" : "connecting");
       try {
         await linkRef.current.openLink(deviceId);
@@ -1571,6 +1579,8 @@ export function RemoteDesktopSession({
         setPrivacyStarting(false);
         if (privacyRequired.current && next.privacyActive === true)
           privacyConfirmedDevice.current = deviceId;
+        else if (!privacyRequired.current)
+          privacyConfirmedDevice.current = null;
         const display = next.display;
         recovery.current.displayId = display.id;
         mark("capture-started");
@@ -1721,6 +1731,7 @@ export function RemoteDesktopSession({
     if (idleTimeoutPolicy.current > 0 && capsRef.current?.value.idleLock) {
       recovery.current.enabled = false;
       void stopRef.current(false, exiting, true);
+      setPrivacyStartUnsupported(false);
       setError("backgroundDisconnected");
     } else pause(exiting);
   };
@@ -1788,6 +1799,7 @@ export function RemoteDesktopSession({
       recovery.current.enabled = false;
       void stop();
       setOperations(false);
+      setPrivacyStartUnsupported(false);
       setError("privacyReconnect");
     }
     safety.onPrivacy(enabled);
@@ -1799,6 +1811,7 @@ export function RemoteDesktopSession({
     recovery.current.at = Date.now();
     recovery.current.delay = 1000;
     recovery.current.resuming = false;
+    setPrivacyStartUnsupported(false);
     setError(null);
     setStatus("reconnecting");
     if (!ready.current) webview.current?.reload();
@@ -1815,6 +1828,7 @@ export function RemoteDesktopSession({
     recovery.current.at = Date.now();
     recovery.current.delay = 1000;
     recovery.current.resuming = false;
+    setPrivacyStartUnsupported(false);
     setError(null);
     setStatus("reconnecting");
     if (!ready.current) webview.current?.reload();
@@ -2761,6 +2775,7 @@ export function RemoteDesktopSession({
       presentationTimer.current
     )
       return;
+    setPrivacyStartUnsupported(false);
     setError(null);
     const viewOnly = !viewOnlySelected;
     viewOnlyRef.current = viewOnly;
@@ -4460,10 +4475,7 @@ export function RemoteDesktopSession({
                 (error === "privacyStartFailed" || error === "privacyStartTimeout") && (
                   <Text style={styles.waitingLabel}>
                     {t(
-                      error === "privacyStartFailed" &&
-                        caps &&
-                        caps.privacyScreenOnStart !== true &&
-                        privacyConfirmedDevice.current !== deviceId
+                      error === "privacyStartFailed" && privacyStartUnsupported
                         ? "remoteDesktop.privacyStartUnsupportedHint"
                         : "remoteDesktop.privacyConnectWithoutHint",
                     )}

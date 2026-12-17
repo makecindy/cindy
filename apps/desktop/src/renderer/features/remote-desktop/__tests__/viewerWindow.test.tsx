@@ -1156,14 +1156,26 @@ it('explains Windows pre-connect privacy unsupported reason and on-site visibili
     credentialNotice: null,
     fittedDisplay: null,
   };
-  act(() => lifecycle.update?.(base));
+  act(() => lifecycle.update?.({ ...base, privacyStartUnsupported: true }));
   const unsupportedPanel = document.querySelector('.remote-viewer-connection')!;
   expect(unsupportedPanel.textContent).toContain(i18n.t('remoteDesktop.privacyStartUnsupported'));
   expect(unsupportedPanel.textContent).toContain(i18n.t('remoteDesktop.privacyConnectWithoutHint'));
   expect(unsupportedPanel.textContent).not.toContain(i18n.t('remoteDesktop.privacyStartFailed'));
   expect(screen.getByRole('button', { name: i18n.t('remoteDesktop.connectWithoutPrivacy') })).toBeDefined();
 
-  act(() => lifecycle.update?.({ ...base, status: 'stopped' }));
+  act(() => lifecycle.update?.({ ...base, status: 'stopped', privacyStartUnsupported: true }));
+  const stoppedUnsupportedPanel = document.querySelector('.remote-viewer-connection')!;
+  expect(stoppedUnsupportedPanel.textContent).toContain(i18n.t('remoteDesktop.privacyStartUnsupported'));
+  expect(stoppedUnsupportedPanel.textContent).toContain(i18n.t('remoteDesktop.privacyConnectWithoutHint'));
+  expect(stoppedUnsupportedPanel.textContent).not.toContain(i18n.t('remoteDesktop.privacyStartFailed'));
+
+  act(() => lifecycle.update?.({ ...base, status: 'disconnected', privacyStartUnsupported: false }));
+  const strictDisconnectedPanel = document.querySelector('.remote-viewer-connection')!;
+  expect(strictDisconnectedPanel.textContent).toContain(i18n.t('remoteDesktop.privacyStartFailed'));
+  expect(strictDisconnectedPanel.textContent).toContain(i18n.t('remoteDesktop.privacyConnectWithoutHint'));
+  expect(strictDisconnectedPanel.textContent).not.toContain(i18n.t('remoteDesktop.privacyStartUnsupported'));
+
+  act(() => lifecycle.update?.({ ...base, status: 'stopped', privacyStartUnsupported: false }));
   const stoppedPanel = document.querySelector('.remote-viewer-connection')!;
   expect(stoppedPanel.textContent).toContain(i18n.t('remoteDesktop.privacyStartFailed'));
   expect(stoppedPanel.textContent).toContain(i18n.t('remoteDesktop.privacyConnectWithoutHint'));
@@ -1173,6 +1185,7 @@ it('explains Windows pre-connect privacy unsupported reason and on-site visibili
     lifecycle.update?.({
       ...base,
       error: 'privacyStartTimeout',
+      privacyStartUnsupported: false,
       caps: { ...base.caps!, privacyScreenOnStart: true },
     }),
   );

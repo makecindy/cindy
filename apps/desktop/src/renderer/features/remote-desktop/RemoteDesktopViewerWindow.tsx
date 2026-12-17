@@ -253,10 +253,8 @@ export function RemoteDesktopViewerWindow() {
     (state?.error === 'privacyStartFailed' || state?.error === 'privacyStartTimeout');
   const privacyStartUnsupported =
     desktop &&
-    !stopped &&
     state?.error === 'privacyStartFailed' &&
-    state.caps?.platform === 'win32' &&
-    state.caps.privacyScreenOnStart !== true;
+    state.privacyStartUnsupported === true;
   const connectionLabel = state?.error
     ? 'remoteDesktop.disconnected'
     : state?.status === 'privacyStarting'
