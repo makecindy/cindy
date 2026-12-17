@@ -246,3 +246,50 @@ describe('selection fallback on manual copy', () => {
     expect(mocks.clipboard.readText).not.toHaveBeenCalled();
   });
 });
+
+describe.each(['text', 'content'])('manual %s paste acknowledgements', (kind) => {
+  const paste = (current: () => boolean, input: () => Promise<boolean>) =>
+    kind === 'text'
+      ? transferDesktopClipboard('paste', 'caption', current, input)
+      : transferDesktopClipboardContent('paste', { text: 'caption' }, current, input);
+
+  it('does not write or paste after a rejected release', async () => {
+    const input = vi.fn(async () => false);
+    await expect(paste(() => true, input)).rejects.toThrow('DESKTOP_INPUT_UNAVAILABLE');
+    expect(input).toHaveBeenCalledOnce();
+    expect(mocks.clipboard.writeText).not.toHaveBeenCalled();
+    expect(mocks.clipboard.write).not.toHaveBeenCalled();
+  });
+
+  it('checks the lease after releasing held keys and before writing', async () => {
+    let active = true;
+    let release!: (ok: boolean) => void;
+    const input = vi.fn(() => new Promise<boolean>((resolve) => { release = resolve; }));
+    const done = paste(() => active, input);
+    active = false;
+    release(true);
+    await expect(done).rejects.toThrow('DESKTOP_LEASE_EXPIRED');
+    expect(input).toHaveBeenCalledOnce();
+    expect(mocks.clipboard.writeText).not.toHaveBeenCalled();
+    expect(mocks.clipboard.write).not.toHaveBeenCalled();
+  });
+
+  it.each(['success', 'failure', 'revoked'])('waits for the paste acknowledgement on %s', async (outcome) => {
+    let active = true;
+    let acknowledge!: (ok: boolean) => void;
+    const ack = new Promise<boolean>((resolve) => { acknowledge = resolve; });
+    const input = vi.fn(async () => true).mockReturnValueOnce(Promise.resolve(true)).mockReturnValueOnce(ack);
+    const done = paste(() => active, input);
+    let finished = false;
+    void done.then(() => { finished = true; }, () => { finished = true; });
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(input).toHaveBeenCalledTimes(2);
+    expect(finished).toBe(false);
+    active = outcome !== 'revoked';
+    acknowledge(outcome !== 'failure');
+    if (outcome === 'success') await expect(done).resolves.toBeUndefined();
+    else await expect(done).rejects.toThrow(
+      active ? 'DESKTOP_INPUT_UNAVAILABLE' : 'DESKTOP_LEASE_EXPIRED',
+    );
+  });
+});

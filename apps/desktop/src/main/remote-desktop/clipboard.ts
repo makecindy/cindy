@@ -68,6 +68,11 @@ async function tryReadDesktopSelection(portable = false): Promise<string> {
   }
 }
 
+function checkInputAck(result: unknown, check: () => void): void {
+  check();
+  if (result === false) throw new Error('DESKTOP_INPUT_UNAVAILABLE');
+}
+
 export async function transferDesktopClipboard(
   action: 'copy' | 'paste',
   text: string | undefined,
@@ -79,7 +84,7 @@ export async function transferDesktopClipboard(
     if (!isCurrent()) throw new Error('DESKTOP_LEASE_EXPIRED');
   };
   check();
-  input([{ kind: 'release' }]);
+  const released = input([{ kind: 'release' }]);
   if (action === 'copy') {
     const selected = await tryReadDesktopSelection();
     check();
@@ -100,6 +105,7 @@ export async function transferDesktopClipboard(
     if (before !== after) throw new Error('DESKTOP_CLIPBOARD_CHANGED');
     return existing;
   }
+  checkInputAck(await released, check);
   await readDesktopClipboardVersion();
   check();
   if (!text || text.length > REMOTE_DESKTOP_MAX_CLIPBOARD_CHARS)
@@ -121,8 +127,8 @@ export async function transferDesktopClipboard(
     check();
     if (writtenText !== text) throw new Error('DESKTOP_CLIPBOARD_WRITE_FAILED');
     const delivered = input(clipboardPasteShortcut());
+    checkInputAck(await (ended ? Promise.race([delivered, ended]) : delivered), check);
     if (ended) {
-      await Promise.race([delivered, ended]);
       let timer: ReturnType<typeof setTimeout> | undefined;
       await Promise.race([
         new Promise((resolve) => (timer = setTimeout(resolve, TRANSIENT_PASTE_SETTLE_MS))),
@@ -157,14 +163,17 @@ export async function transferDesktopClipboardContent(
   action: 'copy' | 'paste',
   content: RemoteClipboardContent | undefined,
   isCurrent: () => boolean,
-  input: (events: DesktopInput[]) => void,
+  input: (events: DesktopInput[]) => void | Promise<unknown>,
   options?: { sync?: boolean; version?: string },
 ): Promise<RemoteClipboardContent | { version: string } | void> {
   const check = () => {
     if (!isCurrent()) throw new Error('DESKTOP_LEASE_EXPIRED');
   };
   check();
-  if (!options?.sync) input([{ kind: 'release' }]);
+  if (!options?.sync) {
+    const released = input([{ kind: 'release' }]);
+    if (action === 'paste') checkInputAck(await released, check);
+  }
   if (action === 'copy') {
     const selected = options?.sync ? null : await tryReadDesktopSelection(true);
     check();
@@ -267,7 +276,7 @@ export async function transferDesktopClipboardContent(
       return { version };
     }
   }
-  input(clipboardPasteShortcut());
+  checkInputAck(await input(clipboardPasteShortcut()), check);
 }
 
 function clipboardPasteShortcut(): DesktopInput[] {
