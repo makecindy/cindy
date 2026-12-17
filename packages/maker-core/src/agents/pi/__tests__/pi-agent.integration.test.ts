@@ -1081,6 +1081,81 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
     }
   });
 
+  it('keeps a 40-char prefix success on 64-char bounded Chat and across Responses switch when a 44-char call is rejected (pi#12150)', { timeout: 120_000 }, async () => {
+    const root = mkdtempSync(path.join(tmpdir(), 'pi-reject-chat-prefix-12150-'));
+    const fixture = path.join(root, 'validator-log.txt');
+    const echoedLog = 'Validation failed for tool "read":\n  - path: missing\n\nReceived arguments:\n{}';
+    writeFileSync(fixture, echoedLog);
+    const shortId = 'call_' + 'b'.repeat(35);
+    const longId = shortId + '_suf';
+    const deps = buildDeps();
+    deps.resolvePiAgentHome = () => path.join(root, 'agent');
+    deps.preparePiExtraSpawnConfig = async () => ({ mcpEnv: { HOME: root, USERPROFILE: root, PI_OFFLINE: '1' } });
+    deps.resolvePiNativeProviders = async () => ({
+      providers: [{ id: 'chat-prefix-gateway', name: 'Chat prefix gateway', baseUrl: endpoint,
+        api: 'openai-completions', apiKeyEnvVar: 'CINDY_PI_CHAT_PREFIX_KEY',
+        models: [
+          { id: 'gpt-chat-64', name: 'gpt-chat-64', reasoning: false, contextWindow: 200_000,
+            compat: { supportsStore: false, maxToolCallIdLength: 64 } },
+          { id: 'gpt-resp', name: 'gpt-resp', api: 'openai-responses' as const,
+            reasoning: false, contextWindow: 200_000 },
+        ] }],
+      env: { CINDY_PI_CHAT_PREFIX_KEY: 'test-only-key' },
+    });
+    const chatCalls = (calls: Array<{ id: string; args: Record<string, unknown> }>) => [
+      { choices: [{ index: 0, delta: { role: 'assistant', tool_calls: calls.map((call, index) => ({
+        index, id: call.id, type: 'function',
+        function: { name: 'read', arguments: JSON.stringify(call.args) },
+      })) }, finish_reason: null }] },
+      { choices: [{ index: 0, delta: {}, finish_reason: 'tool_calls' }] },
+    ].map(chunk => `data: ${JSON.stringify({ id: 'chat-prefix', object: 'chat.completion.chunk',
+      created: 1, model: 'gpt-chat-64', ...chunk })}\n\n`).join('') + 'data: [DONE]\n\n';
+    let handle: AgentSessionHandle | undefined;
+    const offset = seenRequests.length;
+    try {
+      handle = await new PiAgent(deps).startSession({ sessionId: 'reject-chat-prefix-12150',
+        workingDir: root, model: 'gpt-chat-64', providerId: 'chat-prefix-gateway',
+        permissionMode: 'bypassPermissions' });
+      scriptedResponses.push(
+        chatCalls([{ id: longId, args: {} }]),
+        chatCalls([{ id: shortId, args: { path: fixture } }]),
+        chatCompletionsStreamBody('CHAT_PREFIX_DONE', 'gpt-chat-64'),
+        responsesStreamBody('SWITCH_RESPONSES_DONE', 'gpt-resp'),
+      );
+      const send = async (prompt: string) => {
+        const events: AgentEvent[] = [];
+        const done = (async () => { for await (const event of handle!.events()) {
+          if (event.type === 'error') throw new Error(JSON.stringify(event.data));
+          events.push(event);
+          if (event.type === 'done') return;
+        } })();
+        await handle!.send({ type: 'user', content: prompt });
+        await done;
+        return events;
+      };
+      const turn1 = await send('Read the validator log fixture.');
+      expect(JSON.stringify(turn1)).toContain('CHAT_PREFIX_DONE');
+      await handle.setModel?.('gpt-resp', { providerId: 'chat-prefix-gateway' });
+      const turn2 = await send('Summarize the file.');
+      expect(JSON.stringify(turn2)).toContain('SWITCH_RESPONSES_DONE');
+      const requests = seenRequests.slice(offset).map(request => JSON.parse(request.body));
+      expect(requests).toHaveLength(4);
+      expect(JSON.stringify(requests[1])).not.toContain(longId);
+      expect(JSON.stringify(requests[1])).toContain('The previous read call was rejected');
+      expect(JSON.stringify(requests[2])).not.toContain(longId);
+      expect(JSON.stringify(requests[2])).toContain(shortId);
+      expect(JSON.stringify(requests[2])).toContain('Received arguments:');
+      expect(JSON.stringify(requests[3])).not.toContain(longId);
+      expect(JSON.stringify(requests[3])).toContain(shortId);
+      expect(JSON.stringify(requests[3])).not.toContain('The previous');
+    } finally {
+      await handle?.close();
+      validateRequest = undefined;
+      scriptedResponses.length = 0;
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
   it('preserves Google off capability through native requests and thinking toggles', { timeout: 30_000 }, async () => {
     const deps = buildDeps();
     const model = 'google/gemini-4-argon';

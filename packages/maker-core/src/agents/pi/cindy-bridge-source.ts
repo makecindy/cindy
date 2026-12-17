@@ -5304,12 +5304,15 @@ export default async function cindyBridge(piApi: any) {
 
   const REJECTED_TOOL_CALL_TEXT = 'Validation failed for tool "';
   const GOOGLE_THOUGHT_SIGNATURE_PLACEHOLDER = 'skip_thought_signature_validator';
-  const rejectedToolCallIds = new Set<string>();
-  const rejectedToolCallHashes = new Map<string, Set<string>>();
-  const toolCallStatuses = new Map<string, boolean[]>();
-  let rejectionResolvedByConversation = false;
+  const googleThoughtSignatureRepairIds = new Set<string>();
+  let googleMergeRejectedRecovery = false;
   const substantiveUserEntry = (message: any): boolean => {
-    if (message?.role !== 'user') return false;
+    if (!message || typeof message !== 'object') return false;
+    if (message.role === 'bashExecution') return message.excludeFromContext !== true;
+    if (message.role === 'custom' || message.role === 'branchSummary' || message.role === 'compactionSummary') {
+      return true;
+    }
+    if (message.role !== 'user') return false;
     if (typeof message.content === 'string') return message.content.trim().length > 0;
     if (!Array.isArray(message.content)) return false;
     return message.content.some((block: any) => block?.type === 'image'
@@ -5329,55 +5332,17 @@ export default async function cindyBridge(piApi: any) {
     .map((block: any) => block.text)
     .join('\n')
     .trim();
-  function shortToolCallHash(value: string): string {
-    let h1 = 0xdeadbeef;
-    let h2 = 0x41c6ce57;
-    for (let i = 0; i < value.length; i++) {
-      const ch = value.charCodeAt(i);
-      h1 = Math.imul(h1 ^ ch, 2654435761);
-      h2 = Math.imul(h2 ^ ch, 1597334677);
+  const isValidatorRejectionText = (text: string, toolName: unknown): boolean => {
+    if (typeof text !== 'string' || !text || typeof toolName !== 'string') return false;
+    if (!text.startsWith(REJECTED_TOOL_CALL_TEXT + toolName + '":')) return false;
+    const tailAt = text.indexOf('\n\nReceived arguments:\n');
+    if (tailAt < 0) return false;
+    try {
+      JSON.parse(text.slice(tailAt + '\n\nReceived arguments:\n'.length));
+    } catch {
+      return false;
     }
-    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
-    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
-    return (h2 >>> 0).toString(36) + (h1 >>> 0).toString(36);
-  }
-  const rejectedToolCallIdVariants = (id: string, chatWire: boolean): string[] => {
-    const variants = new Set<string>();
-    const add = (value: string): void => { if (value) variants.add(value); };
-    const sanitize = (value: string): string => value.replace(/[^a-zA-Z0-9_-]/g, '_');
-    add(id);
-    add(sanitize(id));
-    const responsesPart = (value: string): string => sanitize(value).slice(0, 64).replace(/_+$/, '');
-    const googlePart = (value: string): string => sanitize(value).slice(0, 64);
-    const parts = id.split('|');
-    if (!chatWire) {
-      for (const part of parts) {
-        add(part);
-        add(responsesPart(part));
-        add(googlePart(part));
-      }
-      add(sanitize(id).slice(0, 64));
-      add(responsesPart(id));
-      add(googlePart(id));
-    }
-    if (parts.length > 1) {
-      const callId = parts[0];
-      const itemId = parts.slice(1).join('|');
-      const call = sanitize(callId);
-      const item = sanitize(itemId);
-      const combined = call + '_' + item;
-      add(combined);
-      if (combined.length > 40) {
-        const hash = shortToolCallHash(id).slice(0, 8);
-        const prefix = call.slice(0, Math.max(1, 40 - hash.length - 1));
-        add(prefix + '_' + hash);
-      }
-      if (!chatWire) {
-        add(responsesPart(callId) + '|' + responsesPart(itemId));
-        add(responsesPart(callId) + '|fc_' + shortToolCallHash(itemId));
-      }
-    }
-    return [...variants];
+    return true;
   };
   const rejectedToolCallRecoveryText = (name: unknown, detail?: string): string => {
     const label = typeof name === 'string' && name ? 'The previous ' + name + ' call' : 'A previous tool call';
@@ -5389,582 +5354,195 @@ export default async function cindyBridge(piApi: any) {
       + (normalized ? '\n\n' + normalized : '')
       + '\n\nRetry the call with arguments that satisfy the tool schema.';
   };
-  const appendRejectedToolCallRecovery = (payload: any, key: string, note: string): any => {
-    const list = payload[key];
-    if (!Array.isArray(list)) return payload;
-    const last = list[list.length - 1];
-    if (key === 'contents') {
-      if (last?.role === 'user' && Array.isArray(last.parts)) {
-        return { ...payload, [key]: [...list.slice(0, -1), { ...last, parts: [...last.parts, { text: note }] }] };
+  function filterRejectedToolCallsInContext(messages: any[]): {
+    messages: any[];
+    googleThoughtSignatureRepairIds: Set<string>;
+    googleMerge: boolean;
+  } | undefined {
+    if (!Array.isArray(messages) || !messages.length) return undefined;
+    if (!messages.some((message) => message?.role === 'toolResult' && message.isError === true)) return undefined;
+    const pendingCalls = new Map<string, Array<{ msgIndex: number; blockIndex: number; block: any }>>();
+    const removedBlocksByMsg = new Map<number, Set<number>>();
+    const removedResultMsgs = new Set<number>();
+    const rejectedBatches = new Map<number, { notes: Set<string>; lastIndex: number }>();
+    for (let i = 0; i < messages.length; i++) {
+      const message = messages[i];
+      if (!message || typeof message !== 'object') continue;
+      if (message.role === 'user') {
+        pendingCalls.clear();
+        continue;
       }
-      return { ...payload, [key]: [...list, { role: 'user', parts: [{ text: note }] }] };
-    }
-    if (key === 'input') {
-      if (last?.type === 'message' && last.role === 'user') {
-        const content = Array.isArray(last.content)
-          ? [...last.content, { type: 'input_text', text: note }]
-          : [
-            ...(typeof last.content === 'string' && last.content
-              ? [{ type: 'input_text', text: last.content }] : []),
-            { type: 'input_text', text: note },
-          ];
-        return { ...payload, [key]: [...list.slice(0, -1), { ...last, content }] };
+      if (message.role === 'assistant') {
+        pendingCalls.clear();
+        if (message.stopReason === 'error' || message.stopReason === 'aborted' || !Array.isArray(message.content)) {
+          continue;
+        }
+        for (let b = 0; b < message.content.length; b++) {
+          const block = message.content[b];
+          if (block?.type !== 'toolCall' || typeof block.id !== 'string') continue;
+          let queue = pendingCalls.get(block.id);
+          if (!queue) pendingCalls.set(block.id, queue = []);
+          queue.push({ msgIndex: i, blockIndex: b, block });
+        }
+        continue;
       }
-      return { ...payload, [key]: [...list, {
-        type: 'message', role: 'user', content: [{ type: 'input_text', text: note }],
-      }] };
-    }
-    if (last?.role === 'user') {
-      const content = typeof last.content === 'string'
-        ? last.content + '\n\n' + note
-        : Array.isArray(last.content)
-          ? [...last.content, { type: 'text', text: note }]
-          : note;
-      return { ...payload, [key]: [...list.slice(0, -1), { ...last, content }] };
-    }
-    return { ...payload, [key]: [...list, { role: 'user', content: note }] };
-  };
-  const isValidatorRejectionText = (text: string, toolName: unknown): boolean => {
-    if (typeof text !== 'string' || !text || typeof toolName !== 'string') return false;
-    if (!text.startsWith('Validation failed for tool "' + toolName + '":')) return false;
-    const tailAt = text.indexOf('\n\nReceived arguments:\n');
-    if (tailAt < 0) return false;
-    try {
-      JSON.parse(text.slice(tailAt + '\n\nReceived arguments:\n'.length));
-    } catch {
-      return false;
-    }
-    return true;
-  };
-  const rememberToolCallHash = (target: Map<string, Set<string>>, id: unknown, detail?: string): void => {
-    if (typeof id !== 'string' || !id || typeof detail !== 'string' || !detail.trim()) return;
-    let hashes = target.get(id);
-    if (!hashes) target.set(id, hashes = new Set());
-    hashes.add(shortToolCallHash(detail.trim()));
-  };
-  const rememberToolCallOutcome = (id: unknown, rejected: boolean): void => {
-    if (typeof id !== 'string' || !id) return;
-    let statuses = toolCallStatuses.get(id);
-    if (!statuses) toolCallStatuses.set(id, statuses = []);
-    statuses.push(rejected);
-  };
-  const rememberRejectedToolCall = (id: unknown, detail?: string): void => {
-    if (typeof id !== 'string' || !id) return;
-    rejectedToolCallIds.add(id);
-    rememberToolCallHash(rejectedToolCallHashes, id, detail);
-    rejectionResolvedByConversation = false;
-  };
-  const replayRejectedToolCalls = (ctx: any): void => {
-    let entries: any;
-    try { entries = ctx?.sessionManager?.getBranch?.(); } catch { return; }
-    if (!Array.isArray(entries)) return;
-    rejectedToolCallIds.clear();
-    rejectedToolCallHashes.clear();
-    toolCallStatuses.clear();
-    for (const entry of entries) {
-      const message = entry?.message;
-      if (entry?.type !== 'message' || message?.role !== 'toolResult') continue;
+      if (message.role !== 'toolResult') continue;
+      const call = typeof message.toolCallId === 'string'
+        ? pendingCalls.get(message.toolCallId)?.shift()
+        : undefined;
+      if (message.isError !== true) continue;
       const text = rejectedToolCallText(message.content);
-      const rejected = message.isError === true && isValidatorRejectionText(text, message.toolName);
-      rememberToolCallOutcome(message.toolCallId, rejected);
-      if (rejected) rememberRejectedToolCall(message.toolCallId, text);
-    }
-    rejectionResolvedByConversation = false;
-    let lastRejectedIndex = -1;
-    entries.forEach((entry: any, index: number) => {
-      const message = entry?.message;
-      if (entry?.type !== 'message' || message?.role !== 'toolResult') return;
-      const text = rejectedToolCallText(message.content);
-      if (message.isError === true && isValidatorRejectionText(text, message.toolName)) lastRejectedIndex = index;
-    });
-    for (let i = lastRejectedIndex + 1; i < entries.length; i++) {
-      const message = entries[i]?.message;
-      if (entries[i]?.type !== 'message' || !message) continue;
-      if (substantiveUserEntry(message) || substantiveAssistantEntry(message)) {
-        rejectionResolvedByConversation = true;
-        return;
+      if (!isValidatorRejectionText(text, message.toolName)) continue;
+      removedResultMsgs.add(i);
+      const batchKey = call ? call.msgIndex : i;
+      if (call) {
+        let removed = removedBlocksByMsg.get(call.msgIndex);
+        if (!removed) removedBlocksByMsg.set(call.msgIndex, removed = new Set());
+        removed.add(call.blockIndex);
       }
-    }
-  };
-
-  function dropRejectedToolCalls(
-    payload: any,
-    rejectedIds: Set<string>,
-    joinTextBlocks: (content: any) => string,
-    rejectedHashes?: Map<string, Set<string>>,
-    statuses?: Map<string, boolean[]>,
-    resolution?: { resolved?: boolean },
-    model?: any,
-  ): any {
-    if (!rejectedIds || !rejectedIds.size || !payload || typeof payload !== 'object') return payload;
-    const key = Array.isArray(payload.messages) ? 'messages'
-      : Array.isArray(payload.input) ? 'input'
-      : Array.isArray(payload.contents) ? 'contents' : null;
-    if (!key) return payload;
-    const chatWire = key === 'messages';
-    const rejectedRecordedIds: string[] = [];
-    const rejectedComparableIds: string[] = [];
-    const rejectedAliasIndex = new Map<string, Set<string>>();
-    const rejectedAliasHashIndex = new Map<string, Set<string>>();
-    const resultText = (entry: any): { text: string; evidenceField?: boolean } | undefined => {
-      if (typeof entry?.content === 'string') return { text: entry.content };
-      if (typeof entry?.output === 'string') return { text: entry.output };
-      if (Array.isArray(entry?.output)) {
-        const text = entry.output
-          .filter((part: any) => typeof part?.text === 'string')
-          .map((part: any) => part.text)
-          .join('\n');
-        return { text, evidenceField: false };
-      }
-      const response = entry?.functionResponse?.response;
-      if (typeof response === 'string') return { text: response };
-      if (response && typeof response === 'object') {
-        if (typeof response.error === 'string') return { text: response.error, evidenceField: true };
-        if (typeof response.output === 'string') return { text: response.output, evidenceField: false };
-        return undefined;
-      }
-      return Array.isArray(entry?.content) ? { text: joinTextBlocks(entry.content) } : undefined;
-    };
-    const pendingCalls = new Map<string, Array<{
-      array: any[]; index: number; drop: boolean; name?: unknown; topIndex: number; batchKey: number;
-    }>>();
-    const removals = new Map<any[], Set<number>>();
-    const recoveryBatches = new Map<number, {
-      notes: Set<string>; firstCall: number; lastRemoval: number;
-    }>();
-    const markRemoval = (array: any[], index: number): void => {
-      let set = removals.get(array);
-      if (!set) removals.set(array, set = new Set());
-      set.add(index);
-    };
-    const noteRecovery = (batchKey: number, callIndex: number, removalIndex: number, note: string): void => {
-      let batch = recoveryBatches.get(batchKey);
+      let batch = rejectedBatches.get(batchKey);
       if (!batch) {
-        recoveryBatches.set(batchKey, batch = {
-          notes: new Set(), firstCall: callIndex, lastRemoval: removalIndex,
+        rejectedBatches.set(batchKey, batch = { notes: new Set(), lastIndex: i });
+      }
+      batch.notes.add(rejectedToolCallRecoveryText(message.toolName ?? call?.block?.name, text));
+      batch.lastIndex = Math.max(batch.lastIndex, i);
+    }
+    if (!removedResultMsgs.size) return undefined;
+    let latestBatchKey = -1;
+    for (const key of rejectedBatches.keys()) {
+      if (key > latestBatchKey) latestBatchKey = key;
+    }
+    const latestBatch = rejectedBatches.get(latestBatchKey)!;
+    let resolved = false;
+    for (let i = latestBatch.lastIndex + 1; i < messages.length; i++) {
+      if (substantiveUserEntry(messages[i]) || substantiveAssistantEntry(messages[i])) {
+        resolved = true;
+        break;
+      }
+    }
+    const repairSignatureIds = new Set<string>();
+    const rebuilt: any[] = [];
+    const lostToolCallTurns = new Set<number>();
+    for (let i = 0; i < messages.length; i++) {
+      if (removedResultMsgs.has(i)) continue;
+      const message = messages[i];
+      const removed = removedBlocksByMsg.get(i);
+      if (!removed || !Array.isArray(message?.content)) {
+        rebuilt.push(message);
+        continue;
+      }
+      const lostThoughtSignature = [...removed].some((idx) => {
+        const block = message.content[idx];
+        return block?.type === 'toolCall' && typeof block.thoughtSignature === 'string'
+          && block.thoughtSignature.length > 0;
+      });
+      const filtered = message.content.filter((_: unknown, idx: number) => !removed.has(idx));
+      let hasFollowingOutput = false;
+      const keptReversed: any[] = [];
+      for (let idx = filtered.length - 1; idx >= 0; idx--) {
+        const block = filtered[idx];
+        if (block?.type === 'thinking') {
+          if (hasFollowingOutput) keptReversed.push(block);
+          continue;
+        }
+        if (block?.type === 'text') {
+          const substantive = (typeof block.text === 'string' && block.text.trim().length > 0)
+            || Boolean(block.textSignature);
+          if (!substantive) continue;
+          hasFollowingOutput = true;
+          keptReversed.push(block);
+          continue;
+        }
+        if (block?.type === 'toolCall' || (block && typeof block === 'object')) {
+          hasFollowingOutput = true;
+        }
+        keptReversed.push(block);
+      }
+      const keptContent = keptReversed.reverse();
+      if (!keptContent.length) continue;
+      const firstCallIdx = keptContent.findIndex((block: any) => block?.type === 'toolCall');
+      if (lostThoughtSignature && firstCallIdx >= 0 && !keptContent[firstCallIdx].thoughtSignature) {
+        const survivingId = keptContent[firstCallIdx].id;
+        if (typeof survivingId === 'string' && survivingId) {
+          repairSignatureIds.add(survivingId);
+          repairSignatureIds.add(survivingId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64));
+        }
+      }
+      if (firstCallIdx < 0) lostToolCallTurns.add(rebuilt.length);
+      rebuilt.push({ ...message, content: keptContent });
+    }
+    const willAppendRecovery = !resolved && latestBatch.notes.size > 0;
+    const keptMessages = lostToolCallTurns.size
+      ? rebuilt.filter((_entry, index) => {
+        if (!lostToolCallTurns.has(index)) return true;
+        const next = rebuilt[index + 1];
+        return next ? next.role !== 'assistant' : willAppendRecovery;
+      })
+      : rebuilt;
+    if (willAppendRecovery) {
+      const note = [...latestBatch.notes].join('\n\n');
+      const last = keptMessages[keptMessages.length - 1];
+      if (last?.role === 'user') {
+        const nextContent = typeof last.content === 'string'
+          ? (last.content ? last.content + '\n\n' + note : note)
+          : Array.isArray(last.content)
+            ? [...last.content, { type: 'text', text: note }]
+            : note;
+        keptMessages[keptMessages.length - 1] = { ...last, content: nextContent };
+      } else {
+        keptMessages.push({
+          role: 'user',
+          content: [{ type: 'text', text: note }],
+          timestamp: Date.now(),
         });
       }
-      batch.notes.add(note);
-      batch.firstCall = Math.min(batch.firstCall, callIndex);
-      batch.lastRemoval = Math.max(batch.lastRemoval, removalIndex);
-    };
-    const comparableToolCallId = (value: string): string => value.replace(/[^a-zA-Z0-9_-]/g, '_');
-    const truncatedPrefixKey = (comparable: string): string => comparable.length >= 24 ? comparable.slice(0, 24) : '';
-    const isKnownTruncationProjection = (shorter: string, longer: string): boolean =>
-      shorter.length >= 24 && longer.length > shorter.length && longer.startsWith(shorter)
-        && shorter.length === (chatWire ? 40 : 64);
-    const sharesTruncatedComparableId = (left: string, right: string): boolean => {
-      if (left === right) return true;
-      const shorter = left.length <= right.length ? left : right;
-      const longer = left.length <= right.length ? right : left;
-      return isKnownTruncationProjection(shorter, longer);
-    };
-    for (const recorded of rejectedIds) {
-      rejectedRecordedIds.push(recorded);
-      rejectedComparableIds.push(comparableToolCallId(recorded));
-      const recordedHashes = rejectedHashes?.get(recorded);
-      for (const alias of rejectedToolCallIdVariants(recorded, chatWire)) {
-        let owners = rejectedAliasIndex.get(alias);
-        if (!owners) rejectedAliasIndex.set(alias, owners = new Set());
-        owners.add(recorded);
-        if (recordedHashes?.size) {
-          let bucket = rejectedAliasHashIndex.get(alias);
-          if (!bucket) rejectedAliasHashIndex.set(alias, bucket = new Set());
-          for (const hash of recordedHashes) bucket.add(hash);
-        }
-      }
     }
-    const rejectedPrefixBuckets = new Map<string, number[]>();
-    for (let i = 0; i < rejectedComparableIds.length; i++) {
-      const key = truncatedPrefixKey(rejectedComparableIds[i]);
-      if (!key) continue;
-      let bucket = rejectedPrefixBuckets.get(key);
-      if (!bucket) rejectedPrefixBuckets.set(key, bucket = []);
-      bucket.push(i);
+    return {
+      messages: keptMessages,
+      googleThoughtSignatureRepairIds: repairSignatureIds,
+      googleMerge: true,
+    };
+  }
+  function repairGoogleRejectedTurnPayload(
+    payload: any,
+    signatureIds?: Set<string>,
+    mergeSameRole?: boolean,
+  ): any {
+    if (!Array.isArray(payload?.contents)) return payload;
+    let contents = payload.contents;
+    if (signatureIds?.size) {
+      let updated = false;
+      const repaired = contents.map((entry: any) => {
+        if (entry?.role !== 'model' || !Array.isArray(entry.parts)) return entry;
+        const firstCall = entry.parts.findIndex((part: any) => part?.functionCall);
+        if (firstCall < 0 || entry.parts[firstCall].thoughtSignature) return entry;
+        const id = entry.parts[firstCall].functionCall?.id;
+        if (typeof id !== 'string' || !signatureIds.has(id)) return entry;
+        updated = true;
+        const nextParts = entry.parts.slice();
+        nextParts[firstCall] = {
+          ...nextParts[firstCall],
+          thoughtSignature: GOOGLE_THOUGHT_SIGNATURE_PLACEHOLDER,
+        };
+        return { ...entry, parts: nextParts };
+      });
+      if (updated) contents = repaired;
     }
-    const matchesRejectedId = (id: string): boolean => {
-      for (const alias of rejectedToolCallIdVariants(id, chatWire)) if (rejectedAliasIndex.has(alias)) return true;
-      const comparable = comparableToolCallId(id);
-      const key = truncatedPrefixKey(comparable);
-      if (!key) return false;
-      for (const i of rejectedPrefixBuckets.get(key) ?? []) {
-        if (sharesTruncatedComparableId(comparable, rejectedComparableIds[i])) return true;
-      }
-      return false;
-    };
-    const hashesForId = (id: string): Set<string> | undefined => {
-      if (!rejectedHashes || !rejectedHashes.size) return undefined;
-      const hashes = new Set<string>();
-      for (const alias of rejectedToolCallIdVariants(id, chatWire)) {
-        const bucket = rejectedAliasHashIndex.get(alias);
-        if (bucket) for (const hash of bucket) hashes.add(hash);
-      }
-      if (!hashes.size) {
-        const comparable = comparableToolCallId(id);
-        const key = truncatedPrefixKey(comparable);
-        if (key) {
-          for (const i of rejectedPrefixBuckets.get(key) ?? []) {
-            if (!sharesTruncatedComparableId(comparable, rejectedComparableIds[i])) continue;
-            for (const hash of rejectedHashes.get(rejectedRecordedIds[i]) ?? []) hashes.add(hash);
-          }
-        }
-      }
-      return hashes.size ? hashes : undefined;
-    };
-    const responsesItems = new Map<string, string[]>();
-    if (key === 'input') {
-      for (const message of payload.input) {
-        if (!message || typeof message !== 'object') continue;
-        if ((message.type === 'function_call' || message.type === 'custom_tool_call')
-          && typeof message.call_id === 'string') {
-          let items = responsesItems.get(message.call_id);
-          if (!items) responsesItems.set(message.call_id, items = []);
-          items.push(typeof message.id === 'string' ? message.call_id + '|' + message.id : message.call_id);
-        }
-      }
-    }
-    const responsesOutputIdentities: string[] = [];
-    const collectResultIds = (): string[] => {
-      const ids: string[] = [];
-      const responseQueues = new Map([...responsesItems].map(([callId, items]) => [callId, [...items]]));
-      const responseIdentity = (callId: string): string => responseQueues.get(callId)?.shift() ?? callId;
-      for (const message of payload[key]) {
-        if (!message || typeof message !== 'object') continue;
-        if (Array.isArray(message.parts)) {
-          for (const part of message.parts) {
-            if (typeof part?.functionResponse?.id === 'string') ids.push(part.functionResponse.id);
-          }
-          continue;
-        }
-        if (typeof message.tool_call_id === 'string') { ids.push(message.tool_call_id); continue; }
-        if ((message.type === 'function_call_output' || message.type === 'custom_tool_call_output')
-          && typeof message.call_id === 'string') {
-          const identity = responseIdentity(message.call_id);
-          responsesOutputIdentities.push(identity);
-          ids.push(identity);
-          continue;
-        }
-        if (Array.isArray(message.content)) {
-          for (const block of message.content) {
-            if (block?.type === 'tool_result' && typeof block.tool_use_id === 'string') ids.push(block.tool_use_id);
-          }
-        }
-      }
-      return ids;
-    };
-    const statusAliasVariants = (nativeId: string): string[] => {
-      const variants = rejectedToolCallIdVariants(nativeId, chatWire);
-      if (chatWire) {
-        const wire = nativeId.replace(/[^a-zA-Z0-9_-]/g, '_');
-        if (!nativeId.includes('|')) {
-          if (wire.length > 40) variants.push(wire.slice(0, 40));
-          return variants;
-        }
-        const ownParts = new Set(nativeId.split('|'));
-        const wireProjection = (alias: string): boolean =>
-          wire.length > alias.length && wire.startsWith(alias) && alias.length === 40;
-        return variants.filter((alias) =>
-          alias === nativeId || alias.includes('|') || !ownParts.has(alias) || wireProjection(alias));
-      }
-      const wire = nativeId.replace(/[^a-zA-Z0-9_-]/g, '_');
-      if (!nativeId.includes('|')) {
-        return variants;
-      }
-      const ownParts = new Set(nativeId.split('|'));
-      const wireProjection = (alias: string): boolean =>
-        wire.length > alias.length && wire.startsWith(alias) && alias.length === 64;
-      return variants.filter((alias) =>
-        alias === nativeId || alias.includes('|') || !ownParts.has(alias) || wireProjection(alias));
-    };
-    const statusAliasOwners = new Map<string, Set<string>>();
-    for (const nativeId of statuses?.keys() ?? []) {
-      for (const alias of statusAliasVariants(nativeId)) {
-        let owners = statusAliasOwners.get(alias);
-        if (!owners) statusAliasOwners.set(alias, owners = new Set());
-        owners.add(nativeId);
-      }
-    }
-    const statusPrefixOwners = new Map<string, string[]>();
-    for (const nativeId of statuses?.keys() ?? []) {
-      const key = truncatedPrefixKey(comparableToolCallId(nativeId));
-      if (!key) continue;
-      let bucket = statusPrefixOwners.get(key);
-      if (!bucket) statusPrefixOwners.set(key, bucket = []);
-      bucket.push(nativeId);
-    }
-    const statusOwnerCache = new Map<string, string | undefined>();
-    const resolveStatusOwner = (id: string): string | undefined => {
-      const directOwners = statusAliasOwners.get(id);
-      if (directOwners) return directOwners.size === 1 ? [...directOwners][0] : undefined;
-      if (statuses!.has(id)) return id;
-      const head = id.slice(0, Math.max(0, id.indexOf('|')));
-      if (head && head !== id) {
-        const headOwners = statusAliasOwners.get(head);
-        if (headOwners) return headOwners.size === 1 ? [...headOwners][0] : undefined;
-        if (statuses!.has(head)) return head;
-      }
-      const comparable = comparableToolCallId(id);
-      const key = truncatedPrefixKey(comparable);
-      const candidates = key ? (statusPrefixOwners.get(key) ?? []).filter((nativeId) => {
-        const owner = comparableToolCallId(nativeId);
-        const shorter = comparable.length <= owner.length ? comparable : owner;
-        const longer = comparable.length <= owner.length ? owner : comparable;
-        if (longer.length <= shorter.length || !longer.startsWith(shorter)) return false;
-        return isKnownTruncationProjection(shorter, longer);
-      }) : [];
-      return candidates.length === 1 ? candidates[0] : undefined;
-    };
-    const statusOwner = (id: string): string | undefined => {
-      if (!statuses) return undefined;
-      if (statusOwnerCache.has(id)) return statusOwnerCache.get(id);
-      const owner = resolveStatusOwner(id);
-      statusOwnerCache.set(id, owner);
-      return owner;
-    };
-    const resultTotals = new Map<string, number>();
-    for (const id of collectResultIds()) {
-      const owner = statusOwner(id);
-      if (owner) resultTotals.set(owner, (resultTotals.get(owner) ?? 0) + 1);
-    }
-    const resultOrdinals = new Map<string, number>();
-    const nextResultStatus = (id: string): boolean | undefined => {
-      const owner = statusOwner(id);
-      if (!owner || !statuses) return undefined;
-      const queue = statuses.get(owner);
-      if (!queue || !queue.length) return undefined;
-      const ordinal = resultOrdinals.get(owner) ?? 0;
-      resultOrdinals.set(owner, ordinal + 1);
-      const total = resultTotals.get(owner) ?? 0;
-      if (queue.length === total) return queue[ordinal];
-      if (queue.length > total) return queue[queue.length - total + ordinal];
-      return undefined;
-    };
-    const pushCall = (id: string, array: any[], index: number, topIndex: number, batchKey: number, name?: unknown): void => {
-      if (!matchesRejectedId(id)) return;
-      let queue = pendingCalls.get(id);
-      if (!queue) pendingCalls.set(id, queue = []);
-      queue.push({ array, index, drop: false, name, topIndex, batchKey });
-    };
-    let responsesOutputIndex = 0;
-    const consumeResult = (id: string, entry: any, topIndex: number, identity?: string): boolean => {
-      const status = nextResultStatus(identity ?? id);
-      if (!matchesRejectedId(id)) return false;
-      const queue = pendingCalls.get(id);
-      const front = queue && queue.length ? queue.shift() : undefined;
-      if (!front) return true;
-      const info = resultText(entry);
-      let drop = status;
-      if (drop === undefined) {
-        const resultHash = info === undefined ? '' : shortToolCallHash(info.text.trim());
-        const recordedHashes = hashesForId(id);
-        drop = info === undefined
-          || (info.evidenceField === false ? false
-            : recordedHashes ? recordedHashes.has(resultHash)
-            : isValidatorRejectionText(info.text, front.name));
-      }
-      front.drop = drop;
-      if (front.drop) {
-        markRemoval(front.array, front.index);
-        noteRecovery(front.batchKey, front.topIndex, topIndex, rejectedToolCallRecoveryText(front.name, info?.text));
-      }
-      return front.drop;
-    };
-    let responsesBatch = -1;
-    let responsesBatchOpen = false;
-    for (let j = 0; j < payload[key].length; j++) {
-      const message = payload[key][j];
-      if (!message || typeof message !== 'object') continue;
-      let batchKey = j;
-      if (key === 'input') {
-        if (message.type === 'function_call' || message.type === 'custom_tool_call') {
-          if (!responsesBatchOpen) {
-            responsesBatch += 1;
-            responsesBatchOpen = true;
-          }
-          batchKey = responsesBatch;
-        } else if (message.type === 'function_call_output' || message.type === 'custom_tool_call_output') {
-          responsesBatchOpen = false;
-        } else if (message.type === 'message' && message.role !== 'assistant') {
-          responsesBatchOpen = false;
-        }
-      }
-      if (Array.isArray(message.parts)) {
-        for (let i = 0; i < message.parts.length; i++) {
-          const part = message.parts[i];
-          if (!part || typeof part !== 'object') continue;
-          if (part.functionCall && typeof part.functionCall.id === 'string') {
-            pushCall(part.functionCall.id, message.parts, i, j, j, part.functionCall.name);
-          } else if (part.functionResponse && typeof part.functionResponse.id === 'string'
-            && consumeResult(part.functionResponse.id, part, j)) {
-            markRemoval(message.parts, i);
-          }
-        }
-        continue;
-      }
-      if (typeof message.tool_call_id === 'string' && consumeResult(message.tool_call_id, message, j)) {
-        markRemoval(payload[key], j);
-        continue;
-      }
-      if ((message.type === 'function_call_output' || message.type === 'custom_tool_call_output')
-        && typeof message.call_id === 'string' && consumeResult(message.call_id, message, j,
-          responsesOutputIdentities[responsesOutputIndex++])) {
-        markRemoval(payload[key], j);
-        continue;
-      }
-      if ((message.type === 'function_call' || message.type === 'custom_tool_call')
-        && typeof message.call_id === 'string') {
-        pushCall(message.call_id, payload[key], j, j, batchKey, message.name);
-        continue;
-      }
-      if (Array.isArray(message.content)) {
-        for (let i = 0; i < message.content.length; i++) {
-          const block = message.content[i];
-          if (!block || typeof block !== 'object') continue;
-          if (block.type === 'tool_use' || block.type === 'function_call') {
-            const id = block.id ?? block.call_id;
-            if (typeof id === 'string') pushCall(id, message.content, i, j, j, block.name);
-          } else if (block.type === 'tool_result' && typeof block.tool_use_id === 'string'
-            && consumeResult(block.tool_use_id, block, j)) {
-            markRemoval(message.content, i);
-          }
-        }
-      }
-      if (Array.isArray(message.tool_calls)) {
-        for (let i = 0; i < message.tool_calls.length; i++) {
-          const call = message.tool_calls[i];
-          if (call && typeof call === 'object' && typeof call.id === 'string') {
-            pushCall(call.id, message.tool_calls, i, j, j, call.function?.name ?? call.name);
-          }
-        }
-      }
-    }
-    for (const queue of pendingCalls.values()) {
-      for (const call of queue) {
-        markRemoval(call.array, call.index);
-        noteRecovery(call.batchKey, call.topIndex, call.topIndex, rejectedToolCallRecoveryText(call.name));
-      }
-    }
-    if (!removals.size) return payload;
-    const topLevel = removals.get(payload[key]);
-    const latestBatch = [...recoveryBatches.values()].reduce<{
-      notes: Set<string>; firstCall: number; lastRemoval: number;
-    } | undefined>((latest, batch) => {
-      if (!latest) return batch;
-      if (batch.firstCall !== latest.firstCall) return batch.firstCall > latest.firstCall ? batch : latest;
-      return batch.lastRemoval > latest.lastRemoval ? batch : latest;
-    }, undefined);
-    const recoveryNotes = new Set<string>();
-    if (latestBatch && !resolution?.resolved) {
-      for (const note of latestBatch.notes) recoveryNotes.add(note);
-    }
-    const rebuild = (array: any[]): any[] => {
-      const set = removals.get(array);
-      return set ? array.filter((_, i) => !set.has(i)) : array;
-    };
-    const messages: any[] = [];
-    const droppedToolTurns = new Set<number>();
-    for (let j = 0; j < payload[key].length; j++) {
-      if (topLevel?.has(j)) continue;
-      let message: any = payload[key][j];
-      if (!message || typeof message !== 'object') { messages.push(message); continue; }
-      const toolCalls = Array.isArray(message.tool_calls) ? message.tool_calls : undefined;
-      if (toolCalls && removals.get(toolCalls)) {
-        const keptCalls = rebuild(toolCalls);
-        const hasContent = typeof message.content === 'string'
-          ? message.content.trim().length > 0
-          : Array.isArray(message.content) && message.content.length > 0;
-        if (!keptCalls.length) {
-          if (!hasContent) continue;
-          message = { ...message };
-          delete message.tool_calls;
-        } else {
-          message = { ...message, tool_calls: keptCalls };
-        }
-      }
-      let lostToolCallTurn = false;
-      for (const field of ['parts', 'content'] as const) {
-        const array = message?.[field];
-        if (Array.isArray(array) && removals.get(array)) {
-          const hadToolCall = field === 'content' && message.role === 'assistant'
-            && array.some((block: any) =>
-              block && (block.type === 'tool_use' || block.type === 'function_call'));
-          let kept = rebuild(array);
-          if (field === 'parts' && message.role === 'model') {
-            const removedParts = removals.get(array);
-            const lostSignature = removedParts
-              ? [...removedParts].some((index) => typeof array[index]?.thoughtSignature === 'string'
-                && array[index].thoughtSignature.length > 0)
-              : false;
-            const firstCall = kept.findIndex((part: any) => part?.functionCall);
-            if (lostSignature && firstCall >= 0 && !kept[firstCall].thoughtSignature) {
-              kept = kept.slice();
-              kept[firstCall] = { ...kept[firstCall], thoughtSignature: GOOGLE_THOUGHT_SIGNATURE_PLACEHOLDER };
-            }
-          }
-          if (!kept.length) { message = null; break; }
-          message = { ...message, [field]: kept };
-          if (hadToolCall && !kept.some((block: any) =>
-            block && (block.type === 'tool_use' || block.type === 'function_call'))) {
-            lostToolCallTurn = true;
-          }
-        }
-      }
-      if (!message) continue;
-      if (lostToolCallTurn) droppedToolTurns.add(messages.length);
-      messages.push(message);
-    }
-    const keptMessages = droppedToolTurns.size
-      ? messages.filter((entry, index) => {
-        if (!droppedToolTurns.has(index)) return true;
-        const next = messages[index + 1];
-        return Boolean(next) && next.role !== 'assistant';
-      })
-      : messages;
-    const dropOrphanedReasoning = (entries: any[], source: any[]): any[] => {
-      const orphaned = new Set<any>();
-      const isAssistantOutput = (entry: any): boolean => entry?.type === 'reasoning'
-        || entry?.type === 'function_call'
-        || entry?.type === 'custom_tool_call'
-        || (entry?.type === 'message' && entry.role === 'assistant');
-      const removed = removals.get(source);
-      for (let start = 0; start < source.length; ) {
-        if (!isAssistantOutput(source[start])) { start++; continue; }
-        let end = start;
-        while (end < source.length && isAssistantOutput(source[end])) end++;
-        for (let i = start; i < end; ) {
-          if (source[i]?.type !== 'reasoning') { i++; continue; }
-          let runEnd = i;
-          while (runEnd < end && source[runEnd]?.type === 'reasoning') runEnd++;
-          let hasFollowingOutput = false;
-          for (let j = runEnd; j < end; j++) {
-            if (source[j]?.type === 'reasoning') continue;
-            if (!removed?.has(j)) { hasFollowingOutput = true; break; }
-          }
-          if (!hasFollowingOutput) for (let j = i; j < runEnd; j++) orphaned.add(source[j]);
-          i = runEnd;
-        }
-        start = end;
-      }
-      return orphaned.size ? entries.filter((entry) => !orphaned.has(entry)) : entries;
-    };
-    const finalMessages = key === 'input' ? dropOrphanedReasoning(keptMessages, payload[key]) : keptMessages;
-    const withRecovery = (entries: any[]): any => {
-      const nextPayload = { ...payload, [key]: entries };
-      return recoveryNotes.size
-        ? appendRejectedToolCallRecovery(nextPayload, key, [...recoveryNotes].join('\n\n'))
-        : nextPayload;
-    };
-    if (key === 'contents') {
+    if (mergeSameRole) {
       const merged: any[] = [];
-      for (const entry of finalMessages) {
+      let mergedAny = false;
+      for (const entry of contents) {
         const last = merged[merged.length - 1];
         if (last && last?.role === entry?.role && Array.isArray(last.parts) && Array.isArray(entry.parts)) {
           merged[merged.length - 1] = { ...last, parts: [...last.parts, ...entry.parts] };
-        } else merged.push(entry);
+          mergedAny = true;
+        } else {
+          merged.push(entry);
+        }
       }
-      return withRecovery(merged);
+      if (mergedAny) contents = merged;
     }
-    return withRecovery(finalMessages);
+    return contents === payload.contents ? payload : { ...payload, contents };
   }
   pi.on('before_provider_request', async (event, ctx) => {
     const preparationStarted = performance.now();
@@ -5973,8 +5551,15 @@ export default async function cindyBridge(piApi: any) {
     const payload = astraResponsesPayload(event.payload, model) ?? event.payload;
     let next = (await nativeFastPayload(payload, model, ctx, runtimeRequest?.fast)) ?? payload;
     next = reserveLargeCompletionHeadroom(next, model, ctx) ?? next;
-    next = dropRejectedToolCalls(next, rejectedToolCallIds, rejectedToolCallText,
-      rejectedToolCallHashes, toolCallStatuses, { resolved: rejectionResolvedByConversation }, model);
+    const repairSignatureIds = googleThoughtSignatureRepairIds.size
+      ? new Set(googleThoughtSignatureRepairIds)
+      : undefined;
+    const mergeGoogle = googleMergeRejectedRecovery;
+    googleThoughtSignatureRepairIds.clear();
+    googleMergeRejectedRecovery = false;
+    if ((repairSignatureIds || mergeGoogle) && Array.isArray(next?.contents)) {
+      next = repairGoogleRejectedTurnPayload(next, repairSignatureIds, mergeGoogle);
+    }
     if (modelRequestControlActive) {
       const geminiConfig = model.api === 'google-generative-ai' ? next?.config : undefined;
       const request = geminiConfig ? { ...next, config: { ...geminiConfig } } : next;
@@ -6007,26 +5592,15 @@ export default async function cindyBridge(piApi: any) {
     }
     return next;
   });
-  pi.on('tool_execution_end', (evt: any) => {
-    if (!evt) return;
-    const result = evt.result;
-    const content = Array.isArray(result) ? result
-      : result && Array.isArray(result.content) ? result.content : [];
-    const text = rejectedToolCallText(content);
-    const rejected = evt.isError === true && isValidatorRejectionText(text, evt.toolName);
-    rememberToolCallOutcome(evt.toolCallId, rejected);
-    if (rejected) rememberRejectedToolCall(evt.toolCallId, text);
+  pi.on('context', (event: any) => {
+    googleThoughtSignatureRepairIds.clear();
+    googleMergeRejectedRecovery = false;
+    const filtered = filterRejectedToolCallsInContext(event?.messages);
+    if (!filtered) return undefined;
+    for (const id of filtered.googleThoughtSignatureRepairIds) googleThoughtSignatureRepairIds.add(id);
+    googleMergeRejectedRecovery = filtered.googleMerge;
+    return { messages: filtered.messages };
   });
-  pi.on('message_end', (event: any) => {
-    const message = event?.message;
-    if (!message) return;
-    if (substantiveUserEntry(message) || substantiveAssistantEntry(message)) {
-      rejectionResolvedByConversation = true;
-    }
-  });
-  for (const eventName of ['session_start', 'session_switch', 'session_fork', 'session_tree']) {
-    pi.on(eventName, (_event: any, ctx: any) => replayRejectedToolCalls(ctx));
-  }
   let syncMcpGateway: ((payload: { token?: string; servers?: McpServerRef[] }, env?: Record<string, string>) => Promise<{ failedServers: string[] }>) | null = null;
   const mcpGateway = new CindyMcpGateway();
   const cacheRecovery = installCindyCacheRecovery(pi);
@@ -6400,7 +5974,6 @@ export default async function cindyBridge(piApi: any) {
         ...(customInstructions ? { customInstructions } : {}),
         ...(label ? { label } : {}),
       });
-      replayRejectedToolCalls(ctx);
     },
   });
 
