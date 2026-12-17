@@ -28683,7 +28683,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           ...(typeof parsed.customInstructions === 'string'
             ? { customInstructions: parsed.customInstructions }
             : {}),
-        })),
+        }), undefined, wireNoteMemory.markDeviceForReassertion),
       );
       assertSessionTreeOwner(owner);
       if (result.cancelled) return { tree: result.tree, draftText: result.draftText, cancelled: true };

@@ -7214,12 +7214,19 @@ describe('message source notes', () => {
     expect(vi.mocked(session.send).mock.lastCall?.[0]).toBe('next');
   });
 
-  it.each(['phone', 'local', 'observer-veto'] as const)(
+  it.each(['phone', 'local', 'observer-veto', 'stop-after-dispatch'] as const)(
     'only reasserts an injected phone note after a local Codex turn/start failure (%s)', async phase => {
       const { session, deps, transaction } = setup();
       deps.planRepeatableWireNotes = createWireNoteMemory().reserve;
       const failure = new Error('Codex turn/start failed: Error: request timed out');
-      const send = vi.fn().mockRejectedValue(failure);
+      const stop = new AbortController();
+      const send = vi.fn(async () => {
+        if (phase === 'stop-after-dispatch') {
+          stop.abort();
+          throw new Error('Codex send cancelled');
+        }
+        throw failure;
+      });
       const stopped = Promise.withResolvers<void>();
       const runtime = new Session({
         id: session.id, agentKind: 'codex', workDir: session.workDir, turnStallMs: 0,
@@ -7236,13 +7243,18 @@ describe('message source notes', () => {
       vi.mocked(session.send).mockImplementationOnce(runtime.send.bind(runtime));
       const local = stampLocalRendererInput(undefined);
       try {
-        await expect(transaction.sendToAgentAccepted(session.id, 'first', undefined,
-          phase === 'local' ? local : { sourceDevice: phone })).rejects.toBe(failure);
+        const first = transaction.sendToAgentAccepted(session.id, 'first', undefined,
+          phase === 'local' ? local : { sourceDevice: phone, signal: stop.signal });
+        if (phase === 'stop-after-dispatch') {
+          await expect(first).resolves.toMatchObject({ accepted: false, reason: 'cancelled-before-dispatch' });
+        } else await expect(first).rejects.toBe(failure);
         if (phase === 'observer-veto') expect(send).not.toHaveBeenCalled();
-        else expect(send.mock.calls[0][0].content).toBe(phase === 'phone' ? phoneNote + '\n\nfirst' : 'first');
+        else expect(send).toHaveBeenCalledWith(expect.objectContaining({
+          content: phase === 'local' ? 'first' : phoneNote + '\n\nfirst',
+        }), expect.anything());
         await transaction.sendToAgentAccepted(session.id, 'back', undefined, local);
         const back = vi.mocked(session.send).mock.lastCall?.[0];
-        if (phase === 'phone') expect(back).toContain('切回本机');
+        if (phase === 'phone' || phase === 'stop-after-dispatch') expect(back).toContain('切回本机');
         else expect(back).toBe('back');
         await transaction.sendToAgentAccepted(session.id, 'next', undefined, local);
         expect(vi.mocked(session.send).mock.lastCall?.[0]).toBe('next');
@@ -7252,12 +7264,13 @@ describe('message source notes', () => {
     },
   );
 
-  it.each(['before-dispatch', 'unconfirmed', 'rejected'] as const)(
+  it.each(['before-dispatch', 'early-stop', 'unconfirmed', 'rejected'] as const)(
     'only reasserts local for a dispatched unconfirmed provider send (%s)', async phase => {
       const { session, deps, transaction } = setup();
       deps.planRepeatableWireNotes = createWireNoteMemory().reserve;
       const failure = new TurnDispatchUnconfirmedError('no provider acknowledgement');
       vi.mocked(session.send).mockImplementationOnce(async (_message, opts) => {
+        if (phase === 'early-stop') return { accepted: false, reason: 'cancelled-before-dispatch' };
         if (phase !== 'before-dispatch') {
           opts?.onDispatching?.();
           opts?.onProviderDispatch?.();
@@ -7266,7 +7279,7 @@ describe('message source notes', () => {
         throw failure;
       });
       const failed = transaction.sendToAgentAccepted(session.id, 'first', undefined, { sourceDevice: phone });
-      if (phase === 'rejected') await expect(failed).resolves.toMatchObject({ accepted: false });
+      if (phase === 'rejected' || phase === 'early-stop') await expect(failed).resolves.toMatchObject({ accepted: false });
       else await expect(failed).rejects.toBe(failure);
       const local = stampLocalRendererInput(undefined);
       await transaction.sendToAgentAccepted(session.id, 'back', undefined, local);

@@ -16,6 +16,7 @@ export interface WireNoteMemory {
   reserve(...args: Parameters<WireNoteMemory['plan']>): Promise<WireNoteReservation>;
   reset(sessionId: string): void;
   compact(sessionId: string): void;
+  markDeviceForReassertion(sessionId: string): void;
 }
 
 const KINDS: readonly RepeatableWireNoteKind[] = ['ui-language', 'client-environment', 'cindy-make', 'side-chat', 'bot-thread'];
@@ -111,6 +112,10 @@ export function createWireNoteMemory(): WireNoteMemory {
     compact(sessionId) {
       lastSent.delete(sessionId);
       compactEpoch.set(sessionId, compactEpochOf(sessionId) + 1);
+    },
+    markDeviceForReassertion(sessionId) {
+      resetEpoch.set(sessionId, resetEpochOf(sessionId) + 1);
+      uncertainDevice.add(sessionId);
     },
   };
   return memory;

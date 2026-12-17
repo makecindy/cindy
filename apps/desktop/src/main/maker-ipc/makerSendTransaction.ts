@@ -2665,6 +2665,8 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         if (sendResult.accepted) {
           wireNotePlan?.commit();
           rosterNote?.accept();
+        } else if (awaitingSendAck && sendResult.reason === 'cancelled-before-dispatch' && !sendEvidence?.failure) {
+          wireNotePlan?.markDeviceUncertain();
         } else {
           wireNotePlan?.[Symbol.dispose]();
         }

@@ -125,6 +125,21 @@ describe('wireNoteMemory', () => {
     expect(unchanged.notes).toEqual({});
   });
 
+  it('keeps the branch change pending across late ACKs and reasserts even the same phone once', async () => {
+    const memory = createWireNoteMemory();
+    const phone = { 'client-environment': PHONE };
+    memory.plan('same', phone).commit();
+    using stale = await memory.reserve('same', {}, { confirmedLocal: true });
+    const waiting = memory.reserve('same', phone);
+    memory.markDeviceForReassertion('same');
+    stale.commit();
+    expect(memory.plan('same', {}, { confirmedLocal: true }).notes['client-environment']).toContain('切回本机');
+    using returning = await waiting;
+    expect(returning.notes).toEqual(phone);
+    returning.commit();
+    expect(memory.plan('same', phone).notes).toEqual({});
+  });
+
   it('records a phone accepted after native compaction without accepting a reset-stale plan', async () => {
     const memory = createWireNoteMemory();
     using phone = await memory.reserve('same', { 'client-environment': PHONE });
