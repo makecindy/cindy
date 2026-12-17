@@ -8,6 +8,7 @@ import {
   cloudLoginHostChannels,
   type CloudLoginHostOpenResult,
   type CloudLoginHostStepResult,
+  type CloudLoginTarget,
 } from '../agent/wave4/cloudLoginHostCore.js';
 import type { HostIpcBinding, HostIpcHandlerContext, ResultFields } from '../ipc-bindings/index.js';
 import type { HostFamilyAssembly } from './context.js';
@@ -35,6 +36,10 @@ const upgradeOperation = {
   operationId: 'required', phase: 'required', active: 'required', updatedAtMs: 'required',
 } as const satisfies ResultFields<CloudUpgradeOperation>;
 
+const loginTarget = {
+  deviceId: 'required', name: 'required', ordinal: 'required',
+} as const satisfies ResultFields<CloudLoginTarget>;
+
 const loginOpen = {
   generation: 'required', target: 'required', reused: 'required',
 } as const satisfies ResultFields<CloudLoginHostOpenResult>;
@@ -56,11 +61,11 @@ export const wave4CloudWindowsAssembly = {
   family: 'wave4-cloud-windows',
   ports: { captureCloudSettingsOperation: 'lazy' },
   resultFields: {
-    [CLOUD_LOGIN_WINDOW.open]: { result: loginOpen },
-    [CLOUD_LOGIN_WINDOW.ready]: { result: loginWindowState },
+    [CLOUD_LOGIN_WINDOW.open]: { result: loginOpen, 'result.target': loginTarget },
+    [CLOUD_LOGIN_WINDOW.ready]: { result: loginWindowState, 'result.target': loginTarget },
     [CLOUD_LOGIN_WINDOW.start]: { result: loginView },
-    [CLOUD_LOGIN_WINDOW.dispatch]: { result: loginStep },
-    [CLOUD_LOGIN_WINDOW.poll]: { result: loginStep },
+    [CLOUD_LOGIN_WINDOW.dispatch]: { result: loginStep, 'result.view': loginView },
+    [CLOUD_LOGIN_WINDOW.poll]: { result: loginStep, 'result.view': loginView },
     [CLOUD_CLIENT_CHANNELS.open]: { result: opened },
     [CLOUD_CLIENT_CHANNELS.instanceUpgrade]: { result: upgradeOperation },
   },
