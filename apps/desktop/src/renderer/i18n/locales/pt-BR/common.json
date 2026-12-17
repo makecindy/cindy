@@ -19958,6 +19958,7 @@
     },
     "worktreeRestoreBanner": {
       "text": "O worktree “{{name}}” desta tarefa foi removido (diretório ausente).",
+      "textGone": "Não foi possível restaurar o worktree {{name}} automaticamente. Restaure o worktree original no mesmo caminho e tente enviar a mensagem da fila novamente.",
       "textAutoRestoreFailed": "Não foi possível restaurar automaticamente o worktree “{{name}}” ao enviar a mensagem: {{message}}.",
       "textPendingSnapshot": "O worktree “{{name}}” desta tarefa tem um snapshot de alterações não aplicado.",
       "restoreAction": "Restaurar worktree",

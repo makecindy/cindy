@@ -22,6 +22,12 @@ export type WorktreeRestoreStatus =
     }
   | { state: 'gone'; worktreePath: string };
 
+export function registeredToAnotherTask(
+  registry: readonly WorktreeMeta[], sessionId: string, worktreePath: string,
+): boolean {
+  return registry.some(meta => meta.sessionId !== sessionId && path.relative(meta.path, worktreePath) === '');
+}
+
 export type ManagedWorktreeReadiness = 'ready' | 'gone' | 'retry';
 
 export type UnownedWorktreeStatState = 'directory' | 'enoent' | 'other';
