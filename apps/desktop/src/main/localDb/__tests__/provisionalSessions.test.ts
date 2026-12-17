@@ -4,9 +4,11 @@ import path from 'node:path';
 
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { DbClient } from '../client/DbClient.js';
+import { createDrizzleProxy } from '../client/drizzleProxy.js';
+import { dispatch } from '../worker/dispatcher.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../client/current.js';
 import {
   claimOwnedProvisionalSession,
@@ -38,9 +40,11 @@ describe('provisional sessions', () => {
     fs.rmSync(userData, { recursive: true, force: true });
   });
 
-  function openDb(): Database.Database {
-    const db = new Database(':memory:');
+  function openDb(file = ':memory:', beforeSql?: (value: string) => void): Database.Database {
+    const db = new Database(file);
     rawDb = db;
+    db.pragma('foreign_keys = ON');
+    if (file !== ':memory:') db.pragma('journal_mode = WAL');
     db.exec(`
       CREATE TABLE sessions (
         id TEXT PRIMARY KEY,
@@ -48,7 +52,10 @@ describe('provisional sessions', () => {
         working_dir TEXT,
         user_send_at INTEGER
       );
-      CREATE TABLE messages (id TEXT PRIMARY KEY, session_id TEXT NOT NULL);
+      CREATE TABLE messages (
+        id TEXT PRIMARY KEY, session_id TEXT NOT NULL REFERENCES sessions(id) ON DELETE CASCADE
+      );
+      CREATE INDEX idx_messages_session_created ON messages(session_id);
     `);
     const client = {
       query: async () => [],
@@ -57,7 +64,12 @@ describe('provisional sessions', () => {
       tx: async () => {
         throw new Error('unused');
       },
-      drizzle: drizzle(db, { schema }),
+      drizzle: beforeSql ? createDrizzleProxy({
+        async send<R>(op: string, args: unknown): Promise<R> {
+          beforeSql((args as { sql: string }).sql);
+          return await dispatch(op, args, db) as R;
+        },
+      }) : drizzle(db, { schema }),
       vecAvailable: false,
       dispose: async () => {},
     } as DbClient;
@@ -130,9 +142,54 @@ describe('provisional sessions', () => {
     await expect(deleteUnsentSessionRow('empty')).resolves.toMatchObject({ workingDir: '/repo' });
     await expect(deleteUnsentSessionRow('has-message')).resolves.toBeNull();
     await expect(deleteUnsentSessionRow('sent')).resolves.toBeNull();
+    await expect(deleteUnsentSessionRow('missing')).resolves.toBeNull();
     expect(rowExists(db, 'empty')).toBe(false);
     expect(rowExists(db, 'has-message')).toBe(true);
     expect(rowExists(db, 'sent')).toBe(true);
+  });
+
+  it.each(['message', 'send marker'] as const)('does not sweep a draft when a %s is committed before deletion', async (write) => {
+    const onSwept = vi.fn();
+    const dialogueDir = path.join(userData, 'dialogues', 'late-input');
+    configureProvisionalSessions(userData);
+    markProvisionalSession('late-input', 1_000, dialogueDir);
+    resetProvisionalSessionsForTest();
+
+    const file = path.join(userData, 'fixture.sqlite');
+    let beforeDelete = () => {};
+    const db = openDb(file, (statement) => {
+      if (statement.startsWith('delete from "sessions"')) beforeDelete();
+    });
+    fs.mkdirSync(dialogueDir, { recursive: true });
+    db.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?)').run('late-input', 'dialogue', dialogueDir, null);
+    configureProvisionalSessions(userData, { onSwept });
+
+    const writer = new Database(file);
+    try {
+      beforeDelete = () => {
+        if (write === 'message') {
+          writer.prepare('INSERT INTO messages VALUES (?, ?)').run('late-message', 'late-input');
+        } else {
+          writer.prepare('UPDATE sessions SET user_send_at = ? WHERE id = ?').run(2_000, 'late-input');
+        }
+      };
+      const removed = await sweepLeftoverProvisionalSessions(5_000);
+      expect({
+        removed,
+        session: db.prepare('SELECT id, user_send_at FROM sessions WHERE id = ?').get('late-input'),
+        message: db.prepare('SELECT id FROM messages WHERE session_id = ?').get('late-input'),
+        directoryExists: fs.existsSync(dialogueDir),
+        sweptEvents: onSwept.mock.calls,
+      }).toEqual({
+        removed: [],
+        session: { id: 'late-input', user_send_at: write === 'send marker' ? 2_000 : null },
+        message: write === 'message' ? { id: 'late-message' } : undefined,
+        directoryExists: true,
+        sweptEvents: [],
+      });
+    } finally {
+      writer.close();
+    }
   });
 
   it('leaves a dialogue folder alone once something was written into it', async () => {
