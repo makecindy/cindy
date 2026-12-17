@@ -21856,6 +21856,11 @@ describe('CodexAgent MCP thread context hooks', () => {
       });
       expectSample(100, 1_000, true);
       expect(handle.getUsageSnapshot().tokenUsage).toBe(120 - cachedInputTokens);
+      const routeGeneration = handle.readCurrentContext?.()?.routeGeneration;
+      expect(routeGeneration).toEqual(expect.any(String));
+      expect(handle.readCurrentContext?.()).toEqual({
+        routeGeneration, sample: { usedTokens: 10, sampledAt: 10_000, contextWindow: undefined },
+      });
       handlers.tokenUsageUpdated!({
         threadId: 'start-thread-id', turnId: 'turn-1', tokenUsage: {
           total: { totalTokens: 530, inputTokens: 30, outputTokens: 500, cachedInputTokens },
@@ -21866,12 +21871,16 @@ describe('CodexAgent MCP thread context hooks', () => {
       now = 11_000;
       handlers.tokenUsageUpdated!({
         threadId: 'start-thread-id', turnId: 'turn-1', tokenUsage: {
+          modelContextWindow: 8192,
           total: { totalTokens: 540, inputTokens: 40, outputTokens: 500, cachedInputTokens },
           last: { inputTokens: 10, outputTokens: 0, cachedInputTokens: 0 },
         },
       });
       expectSample(500, 5_000, false);
       expect(handle.getUsageSnapshot().tokenUsage).toBe(540 - cachedInputTokens);
+      expect(handle.readCurrentContext?.()).toEqual({
+        routeGeneration, sample: { usedTokens: 10, sampledAt: 11_000, contextWindow: 8192 },
+      });
       handlers.turnCompleted!({ threadId: 'start-thread-id', turn: { id: 'turn-1', status: 'completed' } });
       await waitForExpectation(() => expect(events.some((event) => event.type === 'done')).toBe(true));
       expect(events.find((event) => event.type === 'done')?.data.usage.durationMs).toBe(5_000);
@@ -21880,6 +21889,7 @@ describe('CodexAgent MCP thread context hooks', () => {
         tokenSpeed: { tokens: 500, elapsedMs: 5_000, average: 100, streaming: false },
       });
       await handle.send({ type: 'user', content: 'next turn' });
+      expect(handle.readCurrentContext?.()).toEqual({ routeGeneration });
       expect(handle.getUsageSnapshot().outputTokens).toBe(0);
       expect(handle.getUsageSnapshot()).not.toHaveProperty('generationDurationMs');
     } finally {
@@ -36645,7 +36655,12 @@ describe('CodexAgent context window reporting', () => {
     expect(handle.getUsageSnapshot().contextWindow).toBe(372_000);
 
     if (!handle.setModel) throw new Error('expected setModel support');
+    const previous = handle.readCurrentContext?.();
+    expect(previous?.sample?.usedTokens).toBe(100);
+    expect(previous?.sample?.contextWindow).toBeUndefined();
     await handle.setModel('gpt-5.6-sol', { providerId: 'other' } as never);
+    expect(handle.readCurrentContext?.()?.routeGeneration).not.toBe(previous?.routeGeneration);
+    expect(handle.readCurrentContext?.()?.sample).toBeUndefined();
 
     await handle.send({ type: 'user', content: 'again' });
     handlers.turnStarted?.({ threadId: 'start-thread-id', turn: { id: 'turn-2' } } as never);
@@ -39271,6 +39286,57 @@ describe('unpublished Codex runtime cleanup', () => {
       await peer.close();
     } finally { await agent.dispose(); }
   });
+});
+
+it.each([false, true])('recovers a catalog-observed plugin disconnect on the next turn (resumed: %s)', async resumed => {
+  const agent = new CodexAgent(createDeps());
+  const threadId = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+  let state = 'connected';
+  let turns = 0;
+  let probes = 0;
+  const host = installFakeHost(agent, (method, params) => {
+    if (method === Method.ThreadResume || method === Method.ThreadStart) {
+      state = 'connected';
+      return { thread: { id: threadId }, model: 'gpt-5.4' };
+    }
+    if (method === Method.ThreadBackgroundTerminalsList) return { data: [], nextCursor: null };
+    if (method === Method.McpServerStatusList) {
+      const { serverName } = params as { serverName: string };
+      if (serverName === 'cindy_helper') {
+        return { data: [{ name: serverName, runtimeStatus: 'connected', tools: { list_tools: {}, call_tool: {} } }], nextCursor: null };
+      }
+      probes++;
+      const tools = turns === 0 ? { obsolete: {} } : { ghost_info: {}, ghost_call: {} };
+      return { data: [{ name: serverName, runtimeStatus: state, tools }], nextCursor: null };
+    }
+    if (method === Method.TurnStart) return { turn: { id: `turn-${++turns}` } };
+    return undefined;
+  }, { buildSessionMcpConfig: () => ({ 'mcp_servers.cindy.command': 'fixture', 'mcp_servers.cindy_helper.command': 'helper' }) });
+  try {
+    const handle = await agent.startSession({ sessionId: 'canvas', sessionInstanceId: 'canvas-instance',
+      ...(resumed ? { resumeSessionId: threadId } : {}), model: 'gpt-5.4', workingDir: '/repo' });
+    const catalog = () => handle.readMcpServerTools!('cindy');
+    expect((await catalog())?.tools).toEqual([{ name: 'obsolete' }]);
+    await handle.send({ type: 'user', content: 'first' });
+    host.getThreadHandlers()?.turnCompleted?.({ threadId, turn: { id: 'turn-1', status: 'completed' } });
+    state = 'failed';
+    const failed = { state: 'failed', tools: [] };
+    expect(await Promise.all([catalog(), catalog()])).toEqual([failed, failed]);
+    expect(state).toBe('failed');
+    const before = probes;
+    await handle.send({ type: 'user', content: 'read canvas' });
+    expect(probes - before).toBe(2);
+    expect((await catalog())?.tools).toEqual([{ name: 'ghost_info' }, { name: 'ghost_call' }]);
+    host.getThreadHandlers()?.turnCompleted?.({ threadId, turn: { id: 'turn-2', status: 'completed' } });
+    state = 'disabled';
+    expect(await catalog()).toEqual({ state: 'disabled', tools: [] });
+    const disabled = probes;
+    await handle.send({ type: 'user', content: 'continue' });
+    expect(probes).toBe(disabled);
+    expect(turns).toBe(3);
+    expect(host.request.mock.calls.filter(([method]) => method === Method.ThreadResume)).toHaveLength(resumed ? 2 : 1);
+    await handle.close();
+  } finally { await agent.dispose(); }
 });
 
 describe.each(['cindy_helper', 'cindy'])('failed expected %s recovery', serverName => {

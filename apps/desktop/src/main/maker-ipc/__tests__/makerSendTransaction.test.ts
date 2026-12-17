@@ -3862,15 +3862,26 @@ describe('maker SEND transaction', () => {
     );
     expect(deps.linkPiUserEntry).toHaveBeenCalledTimes(2);
     expect(deps.linkPiUserEntry).toHaveBeenLastCalledWith('session-1', 'plain-client', 'pi-user-entry');
-    expect(deps.prepareUnhealthySession).toHaveBeenLastCalledWith('session-1', undefined, 'plain-client');
+    expect(deps.prepareUnhealthySession).toHaveBeenLastCalledWith('session-1', undefined, 'plain-client', false);
     deps.readPiUserEntry = vi.fn(async () => 'pi-user-entry');
     await transaction.sendToAgentAccepted('session-1', { type: 'user', content: 'Plain text' }, undefined, {
       retryUserClientId: 'plain-client',
       persistUserMessage: { clientId: 'retry-client', content: 'Plain text' },
     });
     expect(deps.readPiUserEntry).toHaveBeenCalledWith('session-1', 'plain-client');
-    expect(deps.prepareUnhealthySession).toHaveBeenLastCalledWith('session-1', undefined, undefined);
+    expect(deps.prepareUnhealthySession).toHaveBeenLastCalledWith('session-1', undefined, undefined, false);
     expect(vi.mocked(session.send).mock.lastCall?.[1]?.retryTranscriptUserEntryId).toBe('pi-user-entry');
+  });
+
+  it.each([false, true])('passes explicit manual recovery separately from automatic resume: %s', async autoResume => {
+    const { deps } = createDeps();
+    deps.prepareUnhealthySession = vi.fn(async () => false);
+    await createMakerSendTransaction(deps).sendToAgentAccepted('session-1', { type: 'user', content: 'Continue' }, undefined, {
+      userInitiatedRecovery: true,
+      retryUserClientId: 'old-user',
+      persistUserMessage: { clientId: 'retry-client', content: 'Continue', autoResume },
+    });
+    expect(deps.prepareUnhealthySession).toHaveBeenCalledWith('session-1', undefined, undefined, !autoResume);
   });
 
   it('relinks the existing user row when cache recovery accepts a replacement native entry', async () => {
@@ -8083,6 +8094,27 @@ describe('session-agent-switch handoff injection', () => {
     expect(consumePendingHandoff).toHaveBeenCalledWith('session-1');
   });
 
+  it('retries a repaired cached handoff until Codex accepts it, then sends only the next input', async () => {
+    const consumed = vi.fn();
+    const pending = createAgentHandoffPendingRegistry(async () => null, consumed);
+    pending.set('session-1', 'full\ud83d', undefined, { userClientId: 'failed', text: 'retry\udd0a 🔊' });
+    const { deps, session } = createDeps({ peekPendingHandoff: pending.peek, consumePendingHandoff: pending.consume });
+    const transaction = createMakerSendTransaction(deps);
+    const retry = (clientId: string) => transaction.sendToAgentAccepted('session-1', 'continue', undefined, {
+      persistUserMessage: { clientId, content: 'continue', handoffRetryClientId: 'failed' },
+    });
+    vi.mocked(session.send).mockResolvedValueOnce({ accepted: false, reason: 'cancelled-before-dispatch' });
+    await expect(retry('one')).resolves.toMatchObject({ accepted: false });
+    expect(consumed).not.toHaveBeenCalled();
+    expect(await pending.peek('session-1')).toBe('full\ufffd');
+    await expect(retry('two')).resolves.toMatchObject({ accepted: true });
+    await transaction.sendToAgentAccepted('session-1', 'next');
+    expect(vi.mocked(session.send).mock.calls.map(([message]) => message)).toEqual([
+      'retry\ufffd 🔊\n\ncontinue', 'retry\ufffd 🔊\n\ncontinue', 'next',
+    ]);
+    expect(consumed).toHaveBeenCalledExactlyOnceWith('session-1');
+  });
+
   it('consumes an empty account replay only after the provider accepts the retry', async () => {
     const history = [{ role: 'user', clientId: 'first', content: 'first request', createdAt: 1 }];
     const options = { fromLabel: 'worker', toLabel: 'local' };
@@ -9376,7 +9408,7 @@ describe('repeatable environment notes are sent only when they change', () => {
     expect(prepareUnhealthySession).toHaveBeenCalledWith('session-1', expect.objectContaining({
       userClientId: 'visible',
       onHandoff: expect.any(Function),
-    }), undefined);
+    }), undefined, false);
     expect(peekPendingHandoff).toHaveBeenCalledWith('session-1', 'failed');
   });
 

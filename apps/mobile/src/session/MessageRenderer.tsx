@@ -476,6 +476,7 @@ import {
   MOBILE_MESSAGE_LIST_BOTTOM_PADDING,
   type MessageScrollMetrics,
   mobileMessageListBottomPadding,
+  mobileMessageListEffectiveContentHeight,
   resolveMobileNearBottomOnScroll,
   shouldAutoLoadEarlier,
   shouldAnchorTurnToQuestion,
@@ -502,6 +503,8 @@ import {
   mobileMessageHistoryOnlyExpandedFirstWorkGroup,
   mobileMessageHistoryRowKeyByIdentity,
 } from '@/session/messageHistoryAnchorIdentity';
+import { observeSessionTail } from '@/debug/sessionOpen';
+import { startMessageMediaOpen, type MessageImageOpen } from '@/session/messageImageOpen';
 import { ImageLightbox, type ImageLightboxAnnotationConfig } from '@/session/ImageLightbox';
 import {
   MermaidDiagramWebView,
@@ -544,6 +547,8 @@ const MESSAGE_LIST_VISIBLE_PERCENT_THRESHOLD = 5;
 const MESSAGE_LIST_VIEWABILITY_CONFIG_ID = 'message-heavy-content';
 
 export const MessageHeavyContentVisibilityContext = createContext(true);
+type HistoryImageFrames = Map<string, AttachmentImageIntrinsicSize | null>;
+const HistoryImageFramesContext = createContext<HistoryImageFrames | null>(null);
 const GeneratedImagesShownOutsideContext = createContext(false);
 const MarkdownRemoteMediaContext = createContext<ResolveRemoteMediaFn | undefined>(undefined);
 const TurnModelProvidersContext = createContext<{ providers?: readonly TurnModelProvider[]; deviceId?: string | null }>({});
@@ -771,6 +776,7 @@ export function MessageRenderer({
   items,
   itemsStructureKey,
   readingTail,
+  historyReceipt,
   readingTailFresh = true,
   onCopyMessageLink,
   onAddMessageToComposer,
@@ -864,6 +870,7 @@ export function MessageRenderer({
   pendingSendGroupKeys?: ReadonlySet<string>;
   itemsStructureKey?: unknown;
   readingTail?: HistoryReadingTail;
+  historyReceipt?: object;
   readingTailFresh?: boolean | (() => boolean);
   loadEarlierProgressKey?: string | null;
   emptyTestID?: string;
@@ -902,6 +909,7 @@ export function MessageRenderer({
   const bookmarkDeviceId = scrollResetKey ? remoteDeviceId : undefined;
   const historyViewportKey = useMemo(() => JSON.stringify([accountGeneration, bookmarkDeviceId, scrollResetKey]),
     [accountGeneration, bookmarkDeviceId, scrollResetKey]);
+  const imageFrames = useMemo<HistoryImageFrames>(() => new Map(), [historyViewportKey]);
   const richContent = useMemo(() => (Platform.OS === 'android' ? new RichContentRuntime() : null),
     [scrollResetKey, remoteDeviceId, accountGeneration]);
   useMessageRichContentLifecycle(richContent, historyActive, companion);
@@ -1093,6 +1101,12 @@ export function MessageRenderer({
     [historyViewportKey],
   );
   const [listRevealed, setListRevealed] = useState(false);
+  const tailKey = items.findLast(item => item.type !== 'pending_send' && item.type !== 'fork_origin')?.key;
+  useEffect(() => {
+    if (historyActive && historyPositioning && listRevealed) {
+      return observeSessionTail(remoteDeviceId, scrollResetKey, tailKey, historyReceipt, messageListVisibility);
+    }
+  }, [historyActive, historyPositioning, listRevealed, remoteDeviceId, scrollResetKey, tailKey, historyReceipt, messageListVisibility]);
   const initialRevealCoverOpacity = useMemo(() => initialRevealProgress.interpolate({
     inputRange: [0, 1], outputRange: [1, 0],
   }), [initialRevealProgress]);
@@ -1243,12 +1257,17 @@ export function MessageRenderer({
     setSubagentDetailTarget(null);
   }, [sessionId, remoteDeviceId, accountGeneration]);
   const [payloadSourceGroupKey, setPayloadSourceGroupKey] = useState<string | null>(null);
+  const imageOpen = useRef<MessageImageOpen | undefined>(undefined);
   const openPayload = useCallback((next: MessagePayload) => {
+    imageOpen.current = next.kind === 'media' && isLightboxMediaKind(next.media.kind)
+      ? startMessageMediaOpen(next.media.kind) : undefined;
     setPayloadSourceGroupKey(null);
     setAttachmentPayloads([]);
     setPayload(next);
   }, []);
   const openPayloadFromItem = useCallback((next: MessagePayload, sourceGroupKey: string) => {
+    imageOpen.current = next.kind === 'media' && isLightboxMediaKind(next.media.kind)
+      ? startMessageMediaOpen(next.media.kind) : undefined;
     setPayloadSourceGroupKey(sourceGroupKey);
       const item = listDataRef.current.find(
         (item) => item.key === sourceGroupKey,
@@ -1339,10 +1358,12 @@ export function MessageRenderer({
   }, [initialRevealProgress]);
 
   const normalizeMessageScrollMetrics = useCallback((metrics: MessageScrollMetrics): MessageScrollMetrics => {
-    const listContentLength = listRef.current?.getState()?.contentLength;
-    return typeof listContentLength === 'number' && Number.isFinite(listContentLength)
-      && listContentLength > metrics.contentHeight + MOBILE_ANCHOR_VERIFY_TOLERANCE
-      ? { ...metrics, contentHeight: listContentLength } : metrics;
+    const listState = listRef.current?.getState();
+    const trailingGap = Platform.OS === 'android' && listState?.data?.length ? spacing.lg : 0;
+    const contentHeight = mobileMessageListEffectiveContentHeight(
+      metrics.contentHeight, listState?.contentLength, trailingGap,
+    );
+    return contentHeight === metrics.contentHeight ? metrics : { ...metrics, contentHeight };
   }, []);
 
   const getTailFollower = useCallback(() => {
@@ -3356,21 +3377,25 @@ export function MessageRenderer({
     if (!saved?.anchor || !shouldRestoreMobileReadingPosition(
       saved, canUseReadingTail() ? readingTailRef.current : undefined,
     )) return 'ineligible';
-    const anchor = saved.anchor;
     const rows = listDataRef.current;
-    const key = anchor.identityKey ? (mobileMessageHistoryRowKeyByIdentity(rows, anchor.identityKey) ?? anchor.key) : anchor.key;
-    const index = rows.findIndex((item) => item.key === key);
-    if (index < 0) return 'waiting-for-row';
-    if (typeof anchoredTurnTopKeyRef !== 'undefined') {
-      anchoredTurnTopKeyRef.current = null;
+    for (const candidate of [saved.anchor, ...(saved.anchor.fallbacks ?? [])]) {
+      const key = candidate.identityKey
+        ? (mobileMessageHistoryRowKeyByIdentity(rows, candidate.identityKey) ?? candidate.key)
+        : candidate.key;
+      const index = rows.findIndex((item) => item.key === key);
+      if (index < 0) continue;
+      if (typeof anchoredTurnTopKeyRef !== 'undefined') {
+        anchoredTurnTopKeyRef.current = null;
+      }
+      reopeningAnchorRef.current = { anchor: { ...candidate, key }, expires: Date.now() + 1500, corrections: 0 };
+      nearBottomRef.current = false;
+      setIsAwayFromBottom(true);
+      markProgrammaticScroll(false);
+      void listRef.current?.scrollToIndex({ animated: false, index, viewPosition: 0, viewOffset: candidate.viewportOffset });
+      reconcileReopeningAnchor();
+      return 'applied';
     }
-    reopeningAnchorRef.current = { anchor, expires: Date.now() + 1500, corrections: 0 };
-    nearBottomRef.current = false;
-    setIsAwayFromBottom(true);
-    markProgrammaticScroll(false);
-    void listRef.current?.scrollToIndex({ animated: false, index, viewPosition: 0, viewOffset: anchor.viewportOffset });
-    reconcileReopeningAnchor();
-    return 'applied';
+    return 'waiting-for-row';
   }, [canUseReadingTail, markProgrammaticScroll, reconcileReopeningAnchor]);
 
   useLayoutEffect(() => {
@@ -3718,6 +3743,7 @@ export function MessageRenderer({
     <ProcessDisclosureViewport.Provider value={inspectDisclosure}>
     <TurnTopAnchorReleaseContext.Provider value={releaseTurnTopAnchor}>
     <RichContentContext.Provider value={richContent}>
+    <HistoryImageFramesContext.Provider value={imageFrames}>
     <MessageListVisibilityContext.Provider value={messageListVisibility}>
     <TableDocumentListContext.Provider value={tableDocuments.context}>
     <MarkdownRemoteMediaContext.Provider value={onResolveRemoteMedia}>
@@ -3843,6 +3869,7 @@ export function MessageRenderer({
                               },
                             ]
                           : lightboxImages}
+          imageOpen={imageOpen.current}
           initialImageKey={initialLightboxImage?.key ?? payload.galleryImageKey}
           initialUrl={initialLightboxImage?.url ?? payload.media.url}
           onClose={closePayload}
@@ -3871,6 +3898,7 @@ export function MessageRenderer({
     </MarkdownRemoteMediaContext.Provider>
     </TableDocumentListContext.Provider>
     </MessageListVisibilityContext.Provider>
+    </HistoryImageFramesContext.Provider>
     </RichContentContext.Provider>
     </TurnTopAnchorReleaseContext.Provider>
     </ProcessDisclosureViewport.Provider>
@@ -4039,6 +4067,7 @@ const RenderItemView = memo(function RenderItemView({
                 selectable pinContentWidth={false}
                 allowIosUITextView={!longMessage || actions.companion === true}
                 boundTextRuns={longMessage && actions.companion === true}
+                onOpenSessionLink={actions.onOpenSessionLink}
                 layout={buildMessageContentLayout({ screenWidth: actions.screenWidth })} />
             )}
             resolveRemoteMedia={actions.onResolveRemoteMedia}
@@ -8338,7 +8367,7 @@ function PluginResultCard({ callId, sessionId, excludedUrls, actions, anchoredCa
       if (kind && typeof url === 'string') {
         const media = { kind, url, previewable: false };
         return (
-            <MediaPreview key={block.id} label={mediaLabel(media)} layout={layout} media={media}
+            <MediaPreview key={`${block.id}:${url}`} label={mediaLabel(media)} layout={layout} media={media}
           onOpen={actions.onOpenPayload ? () => actions.onOpenPayload!(buildMediaPayload(media, mediaLabel(media))) : undefined}
           onOpenAudioPayload={actions.onOpenPayload}
           onResolveRemoteMedia={actions.onResolveRemoteMedia} variant={kind === 'image' ? 'attachment' : 'card'} />
@@ -8465,12 +8494,25 @@ function MediaPreview({
   const [resolveState, setResolveState] = usePreviewState<MediaThumbnailResolveState>({ status: 'idle' });
   const resolvedSourceRef = useRef<string | null>(null);
   const intrinsicSizeKey = media.cacheKey ?? media.url;
+  const historyFrames = useContext(HistoryImageFramesContext);
+  const frames = !tileHeight && variant === 'attachment' && media.kind === 'image' ? historyFrames : null;
   const [intrinsicSize, setIntrinsicSize] = usePreviewState<AttachmentImageIntrinsicSize | null>(
-    () => attachmentIntrinsicSizeCache.get(localPreview?.uri ?? intrinsicSizeKey)
-      ?? attachmentIntrinsicSizeCache.get(localCandidate ?? intrinsicSizeKey)
-      ?? (media.cacheKey ? attachmentIntrinsicSizeCache.get(media.url) : undefined)
-      ?? null,
+    () => {
+      const reserved = frames?.get(intrinsicSizeKey);
+      if (reserved !== undefined) return reserved;
+      if (frames && !media.cacheKey && !/^cindy-media:\/\/blobs\/[0-9a-f]{64}\./.test(media.url)) return null;
+      return attachmentIntrinsicSizeCache.get(localPreview?.uri ?? intrinsicSizeKey)
+        ?? attachmentIntrinsicSizeCache.get(localCandidate ?? intrinsicSizeKey)
+        ?? (media.cacheKey ? attachmentIntrinsicSizeCache.get(media.url) : undefined)
+        ?? null;
+    },
   );
+  useLayoutEffect(() => {
+    if (!frames) return;
+    frames.delete(intrinsicSizeKey);
+    frames.set(intrinsicSizeKey, intrinsicSize);
+    if (frames.size > ATTACHMENT_INTRINSIC_CACHE_MAX) frames.delete(frames.keys().next().value!);
+  }, [frames, intrinsicSizeKey, intrinsicSize]);
   const thumbnailRequest = useRef<{ controller: AbortController; forceRefresh: boolean } | null>(null);
 
   const resolveThumbnail = useCallback((forceRefresh: boolean) => {
@@ -8524,7 +8566,8 @@ function MediaPreview({
     !!onResolveRemoteMedia);
   const { t } = useTranslation();
   const fallbackDetail = phase.kind === 'fallback' && phase.reason === 'error'
-    ? t(mediaLoadFailureKey(resolveState.status === 'error' ? resolveState.error : undefined)) : preview.detail;
+    ? t(mediaLoadFailureKey(resolveState.status === 'error' ? resolveState.error : undefined, 'thumbnail'))
+    : preview.detail;
   const thumbUri = phase.kind === 'direct' ? media.url : phase.kind === 'resolved' ? phase.uri : null;
 
   const handleImageError = useCallback(() => {
@@ -8549,13 +8592,19 @@ function MediaPreview({
   }, [media.previewable, media.url, onImageError, resolveThumbnail, inViewport, resolveState, setResolveState]);
 
   const measuredThumbUri = useRef<string | null>(null);
+  const activeThumb = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    activeThumb.current = thumbUri;
+    return () => { activeThumb.current = null; };
+  }, [thumbUri]);
   const handleImageLoad = useCallback(({ source: { width, height } }: { source: AttachmentImageIntrinsicSize;
     }) => {
-    if (!thumbUri || measuredThumbUri.current === thumbUri || !(width > 0 && height > 0)) return;
+    if (!thumbUri || activeThumb.current !== thumbUri || measuredThumbUri.current === thumbUri
+      || !Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) return;
     measuredThumbUri.current = thumbUri;
     rememberAttachmentIntrinsicSize({ width, height }, intrinsicSizeKey);
-    setIntrinsicSize({ width, height });
-  }, [intrinsicSizeKey, setIntrinsicSize, thumbUri]);
+    if (!frames) setIntrinsicSize({ width, height });
+  }, [frames, intrinsicSizeKey, setIntrinsicSize, thumbUri]);
 
   if (media.kind === 'audio') {
     const card = (
@@ -8623,7 +8672,7 @@ function MediaPreview({
             </View>
           ) : thumbUri ? (
             <MessageLoadingImage
-              contentFit={tile?.contentFit ?? 'contain'}
+              contentFit={tile?.contentFit ?? (frames ? 'scale-down' : 'contain')}
               contentPosition={tile?.contentPosition}
               recyclingKey={media.cacheKey ?? thumbUri}
               source={media.cacheKey ? { uri: thumbUri, cacheKey: media.cacheKey } : { uri: thumbUri }}

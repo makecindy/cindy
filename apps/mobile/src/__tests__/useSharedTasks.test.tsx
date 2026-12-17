@@ -46,6 +46,24 @@ beforeEach(() => {
 });
 const owned = { sharedTaskId: 'owned', sessionId: 'owned-task', ownerAccountId: 'owner', hostDeviceId: 'desktop', title: 'My share', revision: 1 };
 const confirmedOwned = { ...owned, source: 'desktop' };
+it('preserves only the pending guest host already on the phone until the list confirms removal', async () => {
+  const peer = sharedTaskHostPeer('joined', 'desktop');
+  const other = sharedTaskHostPeer('joined', 'old-desktop');
+  const task = { id: 'session', deviceLinkDeviceId: peer, source: 'desktop' } as RemoteSession;
+  state.link.sharedTaskAvailable = true;
+  state.store.getSessions.mockReturnValue([task, { ...task, deviceLinkDeviceId: other }]);
+  state.api.list.mockResolvedValueOnce(Object.assign([], { authorityIncomplete: true, pendingGuestPeers: new Set([peer]) }));
+  await render();
+  expect(state.store.removeDevice).toHaveBeenCalledExactlyOnceWith(other);
+  expect(state.link.closeLink).toHaveBeenCalledExactlyOnceWith(other);
+  expect(state.link.openLink).not.toHaveBeenCalled();
+  expect(state.store.setDeviceSessions).not.toHaveBeenCalled();
+  state.store.getSessions.mockReturnValue([task]);
+  await act(async () => { notifySharedTaskMembershipChanged(); });
+  expect(state.store.removeDevice).toHaveBeenLastCalledWith(peer);
+  expect(state.link.closeLink).toHaveBeenLastCalledWith(peer);
+});
+
 it('discovers owner shares without opening guest links or requiring remote control', async () => {
   state.link.sharedTaskAvailable = true;
   state.api.list.mockResolvedValue([owned]);

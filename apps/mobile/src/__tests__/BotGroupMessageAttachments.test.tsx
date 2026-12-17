@@ -4,7 +4,11 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ResolveRemoteMediaFn } from '@/session/remoteMedia';
 import { openBrowserAsync } from 'expo-web-browser';
+import { shareAsync } from 'expo-sharing';
+import { downloadRemoteMediaShareTemp } from '@/session/remoteMediaDiskCacheExpo';
+import { chatMessageAttachments, type ChatMessage } from '@/chat/chatServerClient';
 import { Alert, Platform } from 'react-native';
+import { motionDuration } from '@/theme/tokens';
 
 vi.mock('react-native-reanimated', async () => ({
   default: { View: (await import('react-native')).View },
@@ -43,7 +47,14 @@ const nativeTextRoots = vi.hoisted(() => new Map<string, {
 vi.mock('expo-web-browser', () => ({ openBrowserAsync: vi.fn(async () => ({})) }));
 vi.mock('react-native', async () => {
   const React = await import('react');
-  const view = ({ children, testID, accessibilityLabel, onPress, onContextMenu, style, paragraphIndent, paragraphFirstLineIndent }: any) => React.createElement('div', { 'data-testid': testID, 'data-paragraph-indent': paragraphIndent, 'data-first-line-indent': paragraphFirstLineIndent, 'aria-label': accessibilityLabel, onClick: onPress, onContextMenu, style: Object.assign({}, ...[style].flat(Infinity).filter(Boolean)) }, children);
+  const view = ({ children, testID, accessibilityLabel, onPress, onContextMenu, style, paragraphIndent, paragraphFirstLineIndent }: any) => {
+    const flat = Object.assign({}, ...[style].flat(Infinity).filter(Boolean));
+    return React.createElement('div', {
+      'data-testid': testID, 'data-transition-duration': flat.transitionDuration,
+      'data-paragraph-indent': paragraphIndent, 'data-first-line-indent': paragraphFirstLineIndent,
+      'aria-label': accessibilityLabel, onClick: onPress, onContextMenu, style: flat,
+    }, children);
+  };
   const pressable = ({ onLongPress, disabled, ...props }: any) => view({
     ...props,
     onPress: disabled ? undefined : props.onPress,
@@ -98,7 +109,10 @@ vi.mock('@/device-link/DeviceLinkContext', () => ({
     invoke: vi.fn(), openLink: vi.fn() }),
   subscribeRemoteBotChanges: () => () => {},
 }));
-vi.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }) }));
+vi.mock('react-native-safe-area-context', () => ({ SafeAreaProvider: ({ children }: { children: unknown }) => children, useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }) }));
+vi.mock('@/session/NativePreviewModal', () => ({ NativePreviewModal: ({ children }: { children: unknown }) => children }));
+vi.mock('@/session/usePreviewChromeFrame', () => ({ usePreviewChromeFrame: () => ({ documentContentTop: 0 }) }));
+vi.mock('@/session/PreviewChrome', () => ({ PreviewFooter: () => null, PreviewHeader: () => null }));
 vi.mock('@/theme', async () => {
   const tokens = await import('@/theme/tokens');
   const colors = new Proxy({}, { get: () => '#777777' });
@@ -109,7 +123,8 @@ const auth = vi.hoisted(() => ({ accountGeneration: 1, user: undefined as { id: 
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => auth }));
 vi.mock('@/session/usePluginResultCard', () => ({ usePluginResultCard: () => ({}), useSessionPluginResource: () => ({ title: 'Art' }) }));
 vi.mock('@/session/remoteMediaDiskCacheExpo', () => ({ downloadRemoteMediaShareTemp: vi.fn() }));
-vi.mock('@/hooks/useReduceMotion', () => ({ useReduceMotionEnabled: () => true }));
+const motion = vi.hoisted(() => ({ reduced: true }));
+vi.mock('@/hooks/useReduceMotion', () => ({ useReduceMotionEnabled: () => motion.reduced }));
 vi.mock('@/session/expandedBlockMemory', () => ({ useFoldableExpandedState: () => [false, vi.fn()] }));
 vi.mock('@/platform/chrome', () => ({ NativePullDownMenu: () => null, showActionMenu: vi.fn(), usesNativePullDownMenu: () => false, usesSystemActionMenu: () => false }));
 vi.mock('@/session/MobileComposerInputRow', () => ({ MobileComposerInputRow: () => null, MOBILE_COMPOSER_VOICE_ANCHOR_RIGHT: 0, MOBILE_COMPOSER_CONTROL_SIZE: 44 }));
@@ -222,6 +237,48 @@ describe('group image attachments outside LegendList (#5278)', () => {
     act(() => attachment.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true })));
     expect(openMenu).toHaveBeenCalledTimes(1);
     expect(openPreview).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['none', false, true],
+    ['disk', false, true],
+    ['memory', false, false],
+    ['none', true, false],
+  ] as const)('uses a single Android fade over the displayed image (cache=%s, reduced=%s)', (cacheType, reduced, fades) => {
+    const previous = Platform.OS;
+    Platform.OS = 'android';
+    motion.reduced = reduced;
+    host = document.createElement('div');
+    root = createRoot(host);
+    const uri = 'https://example.invalid/animated.png';
+    try {
+      act(() => root!.render(createElement(MessageLoadingImage, {
+        source: { uri }, recyclingKey: uri, style: { width: 280, height: 180 },
+      })));
+      const image = imageEvents.get(uri)!;
+      const cover = () => host!.querySelector<HTMLElement>('[data-testid="message.mediaThumbCover"]');
+      const loading = () => host!.querySelector('[data-testid="message.mediaThumbLoading"]');
+      expect(image.transition).toBe(0);
+      expect(loading()).not.toBeNull();
+      const initial = cover();
+      if (fades) expect(initial?.style.opacity).toBe('1');
+      act(() => image.onLoad({ cacheType, source: { width: 280, height: 180 } }));
+      expect(loading()).not.toBeNull();
+      act(() => image.onDisplay());
+      expect(loading()).toBeNull();
+      if (fades) {
+        expect(cover()).toBe(initial);
+        expect(host.querySelector('img')!.nextElementSibling).toBe(initial);
+        expect(initial?.style.opacity).toBe('0');
+        expect(initial?.style.transitionProperty).toBe('opacity');
+        expect(initial?.dataset.transitionDuration).toBe(String(motionDuration.fast));
+      } else {
+        expect(cover()).toBeNull();
+      }
+    } finally {
+      motion.reduced = true;
+      Platform.OS = previous;
+    }
   });
 
   it.each(['displayed', 'error'] as const)('resets the real loading image after %s and ignores late events from the previous image', async (previousState) => {
@@ -474,6 +531,59 @@ describe('group attachments the computer has not fetched yet', () => {
     expect(resolveServerMedia).toHaveBeenLastCalledWith('photo', expect.any(AbortSignal));
     expect(host.querySelector('[data-testid="lightbox"]')?.getAttribute('data-url')).toBe('https://example.invalid/signed/photo');
     expect(openBrowserAsync).not.toHaveBeenCalled();
+  });
+
+  it('exports an unpreviewable group file once by its current media ID after access and download retries', async () => {
+    host = document.createElement('div');
+    document.body.append(host);
+    root = createRoot(host);
+    const message: ChatMessage = {
+      id: 'reply', seq: '1', authorId: 'bot', author: { kind: 'bot', name: 'Writer' },
+      createdAt: '2026-12-16T00:00:00Z', deleted: false, threadRootId: null,
+      content: [{ type: 'text', text: '[Report](sample.xlsx) [Other](../other.xlsx)' }],
+    };
+    expect(chatMessageAttachments(message)).toEqual([]);
+    message.content.push({ type: 'media', mediaId: 'report', caption: 'sample.xlsx' });
+    const attachments = chatMessageAttachments(message);
+    const mimeType = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+    const media = { ...attachments[0]!, mimeType, url: 'https://example.invalid/renewed' };
+    const resolveServerMedia = vi.fn(async (_id: string) => media);
+    const download = vi.mocked(downloadRemoteMediaShareTemp).mockReset();
+    vi.mocked(shareAsync).mockReset();
+    vi.mocked(Alert.alert).mockImplementation((_title, _message, _buttons, options) => options?.onDismiss?.());
+    const render = () => root!.render(createElement(BotGroupMessageAttachments, {
+      messageId: message.id, roomId: 'room', align: 'left', onResolveRemoteMedia: resolveMedia, resolveServerMedia, attachments,
+    }));
+    await act(async () => render());
+    await act(async () => render());
+    const chips = host.querySelectorAll<HTMLElement>('[data-testid^="message.filePreviewButton"]');
+    expect(chips).toHaveLength(1);
+    resolveServerMedia.mockResolvedValueOnce({ ...media, url: 'https://example.invalid/expired' });
+    await act(async () => chips[0]!.click());
+    const action = host.querySelector<HTMLElement>('[data-testid="message.attachmentPreviewShare"]');
+    expect(action).toBeTruthy();
+    resolveServerMedia.mockRejectedValueOnce(new Error('FORBIDDEN'))
+      .mockResolvedValueOnce({ ...media, url: 'file:///other.xlsx' })
+      .mockResolvedValueOnce({ ...media, id: 'other' });
+    await act(async () => action!.click());
+    await act(async () => action!.click());
+    await act(async () => action!.click());
+    expect(download).not.toHaveBeenCalled();
+    download.mockResolvedValueOnce(null).mockResolvedValueOnce('file:///synthetic/sample.xlsx');
+    await act(async () => action!.click());
+    expect(shareAsync).not.toHaveBeenCalled();
+    await act(async () => { action!.click(); action!.click(); });
+    expect(download).toHaveBeenCalledTimes(2);
+    expect(download).toHaveBeenLastCalledWith(media.url, mimeType, 'sample.xlsx', expect.any(AbortSignal));
+    expect(resolveServerMedia.mock.calls.every(([id]) => id === 'report')).toBe(true);
+    expect(shareAsync).toHaveBeenCalledExactlyOnceWith('file:///synthetic/sample.xlsx', { mimeType });
+    expect(Alert.alert).toHaveBeenCalledTimes(4);
+    download.mockResolvedValueOnce('file:///synthetic/second.xlsx');
+    vi.mocked(shareAsync).mockRejectedValueOnce(new Error('unavailable'));
+    await act(async () => action!.click());
+    expect(Alert.alert).toHaveBeenCalledTimes(5);
+    expect(vi.mocked(Alert.alert).mock.calls[4]?.[0]).not.toBe(vi.mocked(Alert.alert).mock.calls[3]?.[0]);
+    expect(resolveMedia).not.toHaveBeenCalled();
   });
 
   it('opens HTML, Markdown and JSON server files in the in-app preview instead of the browser', async () => {

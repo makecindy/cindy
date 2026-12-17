@@ -220,6 +220,7 @@ import {
   assertTaskActionCurrent,
   captureTaskActionSyncGuard,
   captureTaskActionGuard,
+  isTaskActionAdmittedByReceiptRoute,
   TaskActionAuthorizationError,
   taskActionRevocationCode,
 } from '../maker-ipc/taskActionAuthorization.js';
@@ -259,6 +260,7 @@ import { createDesktopCompleteSessionsHandler, createDesktopOpenSessionHandler }
 import { createRemoteSessionsPatcher, createRemoteSessionsSnoozeSetter, createRemoteSessionsStatusSetter, remoteSessionMutationFailure } from './sessionStatusRemote.js';
 import { DeviceLinkError, DL_SESSION_HANDOFF_CHANNEL } from '@cindy/device-link';
 import { createAiVirtualDisplayToolCallbacks } from './aiVirtualDisplayCallbacks.js';
+import { createDesktopTeammateManagementCallbacks } from './teammateManagement.js';
 
 let desktopSendToSessionCreateDeduplicator: ReturnType<typeof createSendToSessionCreateDeduplicator> | null = null;
 function getDesktopSendToSessionCreateDeduplicator() {
@@ -281,7 +283,6 @@ import { HELP_KNOWLEDGE } from '../maker-ipc/helpKnowledge.generated.js';
 import { consumeLearnInvocationGrant } from '../learn-host/invocationGrant.js';
 import { createSkillhubAgentTools } from '../skillhub/agentTools.js';
 import { startGrokDeviceLogin, grokDeviceLoginStatus, cancelGrokDeviceLogin } from '../maker-host/grok-device-login-service.js';
-import { resolveSessionTeammate } from '../maker-ipc/sessionTeammate.js';
 import { refreshAutoModelGroupRoutes } from '../model-groups/desktopResolver.js';
 import { getModelGroupStartBridge } from '../model-groups/startBridge.js';
 
@@ -291,7 +292,8 @@ export interface DesktopMcpProvidersDeps {
   askUserQuestionAsync?: XdtHelperMcpDeps['askUserQuestionAsync'];
   manageUserQuestions?: XdtHelperMcpDeps['manageUserQuestions'];
   runtimeCapabilities?: XdtHelperMcpDeps['runtimeCapabilities'];
-  botCapabilities: Pick<ReturnType<typeof createBotCapabilityService>, 'list' | 'select'> & Partial<Pick<ReturnType<typeof createBotCapabilityService>, 'models' | 'setDefaultModel'>>;
+  botCapabilities: Pick<ReturnType<typeof createBotCapabilityService>, 'list' | 'select'> &
+    Partial<Pick<ReturnType<typeof createBotCapabilityService>, 'models' | 'setDefaultModel' | 'forSettings' | 'validateAdditions'>>;
   createMediaDownloadContext?: CindyGhostsHostDeps['createMediaDownloadContext'];
   isStartupToolSessionCurrent?: CindyGhostsHostDeps['isStartupToolSessionCurrent'];
   getAppVersion?: () => string;
@@ -2188,6 +2190,9 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           if (expiresAtMs !== undefined)
             return { ok: false, errorCode: moved.errorCode, message: `${moved.message} expires_at only applies to tasks on this computer.`,
               movedTo: movedReceipt(moved.movedTo) };
+          if (isTaskActionAdmittedByReceiptRoute())
+            return { ok: false, errorCode: moved.errorCode, message: `${moved.message} This reply was admitted only as a receipt to the dispatching task on this computer, so it was not forwarded to the new location. Send it to the new target_session_id if it should still go there; that send uses the normal task permission.`,
+              movedTo: movedReceipt(moved.movedTo) };
           const delivered = await deliverToMovedTask(moved.movedTo, { message, delivery, dispatcherSessionId, silent });
           const result = withReplyAccessPrompt(delivered, dispatcherSessionId, delivered.movedTo?.deviceId ?? moved.movedTo.deviceId);
           if (!result.ok) return { ok: false, errorCode: result.errorCode, message: result.message,
@@ -2370,7 +2375,17 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         captureRemoteControlTargetAccess: deps.captureRemoteControlTargetAccess,
       }),
       teammateHome: {
-        get: async ({ teammateId }) => {
+        get: async ({ callerSessionId, teammateId }) => {
+          if (isSessionSharedTaskActive(callerSessionId)) {
+            return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'Not available in a shared task' };
+          }
+          const lane = readChannelToolScope({
+            sessionId: callerSessionId,
+            sessionInstanceId: getTaskActionSession(callerSessionId)?.instanceId,
+          });
+          if (lane && !lane.requesterIsOwner) {
+            return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'Not available for non-owner channel input' };
+          }
           const runtime = activeCompanionCloud();
           if (!runtime) return { ok: false, errorCode: 'NOT_ENABLED', message: 'Cloud companions are not available on this server' };
           const choices = await runtime.homeChoices(teammateId);
@@ -2379,7 +2394,26 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
             home: choices.homeDeviceId ? { deviceId: choices.homeDeviceId, name: choices.homeName ?? '', isSelf: choices.mode === 'local' } : null,
             choices: choices.targets.map(target => ({ deviceId: target.deviceId, name: target.name, isSelf: target.isSelf === true })) };
         },
-        move: async ({ teammateId, targetDeviceId, whenBusy }) => {
+        move: async ({ callerSessionId, teammateId, targetDeviceId, whenBusy }) => {
+          if (isSessionSharedTaskActive(callerSessionId)) {
+            return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'Not available in a shared task' };
+          }
+          const lane = readChannelToolScope({
+            sessionId: callerSessionId,
+            sessionInstanceId: getTaskActionSession(callerSessionId)?.instanceId,
+          });
+          if (lane && !lane.requesterIsOwner) {
+            return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'Not available for non-owner channel input' };
+          }
+          const db = tryGetDbClient();
+          if (db) {
+            const [callerLink] = await db.drizzle.select({ botId: botSessionLinks.botId, role: botSessionLinks.role })
+              .from(botSessionLinks).where(eq(botSessionLinks.sessionId, callerSessionId)).limit(1);
+            if (callerLink?.role === 'group') {
+              await authorizeGroupTool(callerSessionId, callerLink.botId, 'owner-action');
+            }
+          }
+          await assertTaskActionCurrent();
           const runtime = activeCompanionCloud();
           if (!runtime) return { ok: false, errorCode: 'NOT_ENABLED', message: 'Cloud companions are not available on this server' };
           const result = await runtime.switchHome(teammateId, targetDeviceId, whenBusy ? { whenBusy } : undefined);
@@ -2395,6 +2429,13 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           return { ok: false, errorCode: result.code, message: `The buddy did not move (${result.code})` };
         },
       },
+      teammateManagement: createDesktopTeammateManagementCallbacks({
+        withAccountDataAccess,
+        isSharedTask: isSessionSharedTaskActive,
+        isCurrentLocalSessionInstance: deps.isCurrentLocalSessionInstance,
+        forSettingsCapabilities: deps.botCapabilities.forSettings,
+        validateCapabilityAdditions: deps.botCapabilities.validateAdditions,
+      }),
       workspaceMigration: {
         run: (request, signal) => withAccountDataAccess(request.callerSessionId, async assertAccess => {
           const db = getDbClient();
@@ -2444,21 +2485,46 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           if (!tryGetDbClient()) {
             return { ok: false, errorCode: 'HOST_NOT_READY', message: 'localDb not ready' };
           }
-          const owned = await resolveSessionTeammate(callerSessionId);
-          if (!owned) {
-            return { ok: false, errorCode: 'NOT_A_BOT_SESSION', message: '当前调用未绑定伙伴主任务' };
+          if (isSessionSharedTaskActive(callerSessionId)) {
+            return { ok: false, errorCode: 'PERMISSION_DENIED', message: '共享任务不支持创建伙伴' };
+          }
+          const lane = readChannelToolScope({
+            sessionId: callerSessionId,
+            ...(callerSessionInstanceId ? { sessionInstanceId: callerSessionInstanceId } : {}),
+          });
+          if (lane && !lane.requesterIsOwner) {
+            return { ok: false, errorCode: 'PERMISSION_DENIED', message: '非账号本人发起的外部渠道会话无权创建伙伴' };
+          }
+          if (
+            callerSessionInstanceId &&
+            deps.isCurrentLocalSessionInstance &&
+            !deps.isCurrentLocalSessionInstance(callerSessionId, callerSessionInstanceId)
+          ) {
+            return { ok: false, errorCode: 'PRECONDITION_FAILED', message: '当前任务实例已切换，请重试' };
           }
           try {
-            const profile = await createBotProfile({
-              name,
-              description,
-              identitySource,
-              prepareInvitation: true,
+            return await withAccountDataAccess(callerSessionId, async (assertCurrent) => {
+              const db = getDbClient();
+              const [callerLink] = await db.drizzle.select({ botId: botSessionLinks.botId, role: botSessionLinks.role })
+                .from(botSessionLinks).where(eq(botSessionLinks.sessionId, callerSessionId)).limit(1);
+              await assertCurrent();
+              if (callerLink?.role === 'group') {
+                await authorizeGroupTool(callerSessionId, callerLink.botId, 'owner-action');
+              }
+              await assertTaskActionCurrent();
+              await assertCurrent();
+              const profile = await createBotProfile({
+                name,
+                description,
+                identitySource,
+                prepareInvitation: true,
+              });
+              await assertCurrent();
+              return {
+                ok: true as const,
+                bot: { id: profile.id, name: profile.name, description: profile.description },
+              };
             });
-            return {
-              ok: true,
-              bot: { id: profile.id, name: profile.name, description: profile.description },
-            };
           } catch (err) {
             return {
               ok: false,
