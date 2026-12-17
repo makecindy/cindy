@@ -51,6 +51,7 @@ import type { GithubReadService } from './githubReadService';
 import type { GithubReadMethod } from '@cindy/maker-shared';
 import { optionalNullableString, requireString, throwIpcError } from '../utils/ipcValidate';
 import { createRepoAccountResolver } from './repoAccountResolver.js';
+import { createRepoAccessProbe } from './repoAccessProbe.js';
 import { registerGithubSetupIpc } from './githubSetupIpc.js';
 import { GitContextService } from './GitContextService.js';
 import { createGitWatchHandlers } from './watchIpc.js';
@@ -149,26 +150,11 @@ async function readGithubToken() {
   return readGithubTokenDetailed();
 }
 
-async function repoAccess(token: string, q: PrStatusQuery): Promise<boolean | 'unknown'> {
-  try {
-    await new GithubClient({
-      token,
-      owner: q.owner,
-      repo: q.repo,
-      fetchImpl: githubStatusFetch(token),
-    }).getRepo();
-    return true;
-  } catch (err) {
-    const { status } = err as { status?: unknown };
-    return status === 404 ? false : 'unknown';
-  }
-}
-
 const repoAccounts = createRepoAccountResolver({
   readToken: readGithubToken,
   listLogins: () => getSharedGhCliTokenSource().listLogins(),
   readTokenForLogin: (login) => getSharedGhCliTokenSource().readTokenForLogin(login),
-  repoAccess,
+  repoAccess: createRepoAccessProbe({ fetchImpl: (token) => githubStatusFetch(token) }),
 });
 
 const ADAPTIVE_LOW_QUOTA_TTL_MS = 5 * 60_000;

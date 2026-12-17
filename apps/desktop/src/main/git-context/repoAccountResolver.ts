@@ -5,11 +5,13 @@ const DEFAULT_TTL_MS = 30 * 60_000;
 const DEFAULT_MISS_TTL_MS = 10 * 60_000;
 const MAX_TRACKED_REPOS = 200;
 
+export type RepoAccessPhase = 'precheck' | 'candidate';
+
 export interface RepoAccountDeps {
   readToken(): Promise<(GhCliTokenReadResult & { source?: 'gh-cli' | 'github-app' | 'plugin-pat' })>;
   listLogins(): Promise<GhCliLoginList | null>;
   readTokenForLogin(login: string): Promise<string | null>;
-  repoAccess(token: string, pr: PrIdentity): Promise<boolean | 'unknown'>;
+  repoAccess(token: string, pr: PrIdentity, phase: RepoAccessPhase): Promise<boolean | 'unknown'>;
   ttlMs?: number;
   missTtlMs?: number;
   now?: () => number;
@@ -87,7 +89,7 @@ export function createRepoAccountResolver(deps: RepoAccountDeps): RepoAccountRes
       }
       if (token === failedToken || (!failedToken && active.ok && active.token === token)) continue;
       tested.add(token);
-      const access = await deps.repoAccess(token, pr);
+      const access = await deps.repoAccess(token, pr, 'candidate');
       if (access === 'unknown') {
         unknown = true;
         continue;
@@ -104,7 +106,7 @@ export function createRepoAccountResolver(deps: RepoAccountDeps): RepoAccountRes
       active.token !== failedToken &&
       !tested.has(active.token)
     ) {
-      const access = await deps.repoAccess(active.token, pr);
+      const access = await deps.repoAccess(active.token, pr, 'candidate');
       if (access === 'unknown') unknown = true;
       else if (access) {
         if (gen !== generation) return UNKNOWN_RECOVERY;
@@ -135,7 +137,7 @@ export function createRepoAccountResolver(deps: RepoAccountDeps): RepoAccountRes
       const p = (async () => {
         if ((missing.get(k) ?? 0) > now()) return null;
         if (failedToken) {
-          const access = await deps.repoAccess(failedToken, pr);
+          const access = await deps.repoAccess(failedToken, pr, 'precheck');
           if (access === 'unknown') return UNKNOWN_RECOVERY;
           if (access !== false) return null;
         }

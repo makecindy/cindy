@@ -47,7 +47,7 @@ describe('repoAccountResolver', () => {
     );
 
     expect(await resolver.recover(PR, 'stale-gh-token')).toEqual({ ok: true, token: 'app-token' });
-    expect(repoAccess).toHaveBeenCalledWith('app-token', PR);
+    expect(repoAccess).toHaveBeenCalledWith('app-token', PR, 'candidate');
   });
 
   it('活跃的 gh 凭证不在过期的账号枚举里时先探测再记未命中', async () => {
@@ -62,7 +62,7 @@ describe('repoAccountResolver', () => {
     );
 
     expect(await resolver.recover(PR, 'c-token')).toEqual({ ok: true, token: 'b-token' });
-    expect(repoAccess).toHaveBeenCalledWith('b-token', PR);
+    expect(repoAccess).toHaveBeenCalledWith('b-token', PR, 'candidate');
   });
 
   it('回退凭证被拒时不认领 gh 活跃账号,该账号仍会被探测', async () => {
@@ -140,7 +140,7 @@ describe('repoAccountResolver', () => {
 
     expect(await resolver.recover(PR, 'active-token')).toBeNull();
     expect(repoAccess).toHaveBeenCalledTimes(1);
-    expect(repoAccess).toHaveBeenCalledWith('active-token', PR);
+    expect(repoAccess).toHaveBeenCalledWith('active-token', PR, 'precheck');
     expect(await resolver.tokenFor(PR)).toEqual({ ok: true, token: 'active-token' });
   });
 
@@ -438,7 +438,7 @@ describe('repoAccountResolver', () => {
     expect(await resolver.recover(PR)).toEqual({ ok: true, token: 'work-token' });
 
     const staleRecovery = resolver.recover({ ...PR, prNumber: 2 }, 'stale-token');
-    await vi.waitFor(() => expect(repoAccess).toHaveBeenCalledWith('stale-token', expect.anything()));
+    await vi.waitFor(() => expect(repoAccess).toHaveBeenCalledWith('stale-token', expect.anything(), 'precheck'));
 
     workReadable = false;
     expect(await resolver.recover({ ...PR, prNumber: 3 }, 'work-token'))
