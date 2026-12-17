@@ -19,6 +19,7 @@ import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
 import { libraryExtraDirSlot } from '../../../desktop/src/main/maker-ipc/extraDirsValidator.js';
 import { createHostSessionDirectories, createLegacyHostExtraDirs } from './session-control.js';
 import { withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.js';
+import { lifoCleanup } from '../test-support/cleanup.mjs';
 
 test('a queued withdrawal cannot consume a new directory grant or a new writer', async t => {
   const root = await realpath(await mkdtemp(path.join(tmpdir(), 'writable-control-')));
@@ -157,7 +158,8 @@ test('session writer rollback cannot restore extra directories to a live worker 
   assert.deepEqual(closed, [session]);
 });
 
-test('setExtraDirs filters effective pending library revocations instead of resurrecting stale slots', async t => {
+test('setExtraDirs filters effective pending library revocations instead of resurrecting stale slots', async context => {
+  const t = lifoCleanup(context);
   const profile = await realpath(await mkdtemp(path.join(tmpdir(), 'directory-revoked-')));
   t.after(() => rm(profile, { recursive: true, force: true }));
   configureUserDataDir(profile);
@@ -200,13 +202,14 @@ test('setExtraDirs filters effective pending library revocations instead of resu
   );
 
   const db = new Database(path.join(ownerBase, 'sessions.sqlite'));
+  t.after(() => db.close());
   db.exec('CREATE TABLE sessions(id TEXT PRIMARY KEY, working_dir TEXT, extra_dirs TEXT, writable_dirs TEXT)');
   db.prepare("INSERT INTO sessions VALUES ('task', NULL, ?, '[]')").run(
     JSON.stringify([userDirA, libraryExtraDirSlot(revokedLibrary)]),
   );
   const client = createDbClientForHandle({ db, drizzle: drizzle(db, { schema }) });
   setCurrentDbClient(client, ownerId);
-  t.after(() => { clearCurrentDbClient(client); db.close(); });
+  t.after(() => clearCurrentDbClient(client));
 
   const lease = { profile, assertCurrent() {} };
   const applied: Array<{ dirs: string[]; library: string | null }> = [];
@@ -279,7 +282,8 @@ test('setExtraDirs filters effective pending library revocations instead of resu
   );
 });
 
-test('setExtraDirs and setWritableDirs refuse writes when revocation proof is unverifiable and preserve active grants', async t => {
+test('setExtraDirs and setWritableDirs refuse writes when revocation proof is unverifiable and preserve active grants', async context => {
+  const t = lifoCleanup(context);
   const profile = await realpath(await mkdtemp(path.join(tmpdir(), 'directory-unverified-')));
   t.after(() => rm(profile, { recursive: true, force: true }));
   configureUserDataDir(profile);
@@ -295,6 +299,7 @@ test('setExtraDirs and setWritableDirs refuse writes when revocation proof is un
   }
 
   const db = new Database(path.join(ownerBase, 'sessions.sqlite'));
+  t.after(() => db.close());
   db.exec('CREATE TABLE sessions(id TEXT PRIMARY KEY, working_dir TEXT, extra_dirs TEXT, writable_dirs TEXT)');
   const activeStored = JSON.stringify([userDirA, libraryExtraDirSlot(activeLibrary)]);
   db.prepare("INSERT INTO sessions VALUES ('active', NULL, ?, '[]')").run(activeStored);
@@ -303,7 +308,7 @@ test('setExtraDirs and setWritableDirs refuse writes when revocation proof is un
   );
   const client = createDbClientForHandle({ db, drizzle: drizzle(db, { schema }) });
   setCurrentDbClient(client, ownerId);
-  t.after(() => { clearCurrentDbClient(client); db.close(); });
+  t.after(() => clearCurrentDbClient(client));
 
   let extraCalls = 0;
   let writableCalls = 0;
@@ -419,94 +424,98 @@ test('setExtraDirs and setWritableDirs refuse writes when revocation proof is un
   await assert.rejects(controls.setWritableDirs('active', [userDirB]), /Library revocation state cannot be verified/);
 });
 
-test('concurrent revocation published before runtime apply or SQLite commit blocks resurrection and closes live session', async t => {
+test('concurrent revocation published before runtime apply or SQLite commit blocks resurrection and closes live session', async context => {
   for (const racePoint of ['before-runtime', 'before-commit'] as const) {
-    const profile = await realpath(await mkdtemp(path.join(tmpdir(), `directory-race-${racePoint}-`)));
-    t.after(() => rm(profile, { recursive: true, force: true }));
-    configureUserDataDir(profile);
-    const ownerId = `race-owner-${racePoint}`;
-    const ownerBase = ownerScopedPath(profile, ownerId);
-    const userDirA = path.join(profile, 'user-a');
-    const userDirB = path.join(profile, 'user-b');
-    const workspaceDir = path.join(profile, 'workspace');
-    const vault = path.join(profile, 'vault');
-    for (const dir of [ownerBase, userDirA, userDirB, workspaceDir, vault]) {
-      await mkdir(dir, { recursive: true });
-    }
+    await context.test(racePoint, async sub => {
+      const t = lifoCleanup(sub);
+      const profile = await realpath(await mkdtemp(path.join(tmpdir(), `directory-race-${racePoint}-`)));
+      t.after(() => rm(profile, { recursive: true, force: true }));
+      configureUserDataDir(profile);
+      const ownerId = `race-owner-${racePoint}`;
+      const ownerBase = ownerScopedPath(profile, ownerId);
+      const userDirA = path.join(profile, 'user-a');
+      const userDirB = path.join(profile, 'user-b');
+      const workspaceDir = path.join(profile, 'workspace');
+      const vault = path.join(profile, 'vault');
+      for (const dir of [ownerBase, userDirA, userDirB, workspaceDir, vault]) {
+        await mkdir(dir, { recursive: true });
+      }
 
-    const db = new Database(path.join(ownerBase, 'sessions.sqlite'));
-    db.exec('CREATE TABLE sessions(id TEXT PRIMARY KEY, working_dir TEXT, extra_dirs TEXT, writable_dirs TEXT)');
-    const initialStored = JSON.stringify([userDirA, libraryExtraDirSlot(vault)]);
-    db.prepare("INSERT INTO sessions VALUES ('task', NULL, ?, '[]')").run(initialStored);
-    const client = createDbClientForHandle({ db, drizzle: drizzle(db, { schema }) });
-    setCurrentDbClient(client, ownerId);
-    t.after(() => { clearCurrentDbClient(client); db.close(); });
+      const db = new Database(path.join(ownerBase, 'sessions.sqlite'));
+      t.after(() => db.close());
+      db.exec('CREATE TABLE sessions(id TEXT PRIMARY KEY, working_dir TEXT, extra_dirs TEXT, writable_dirs TEXT)');
+      const initialStored = JSON.stringify([userDirA, libraryExtraDirSlot(vault)]);
+      db.prepare("INSERT INTO sessions VALUES ('task', NULL, ?, '[]')").run(initialStored);
+      const client = createDbClientForHandle({ db, drizzle: drizzle(db, { schema }) });
+      setCurrentDbClient(client, ownerId);
+      t.after(() => clearCurrentDbClient(client));
 
-    const publishRevocation = async () => {
-      await writeFile(path.join(ownerBase, 'libraries-binding.json'), JSON.stringify({ version: 1, bindings: {} }));
-      await writeFile(
-        path.join(ownerBase, LIBRARY_GRANT_REVOCATIONS_FILE),
-        JSON.stringify({
-          version: LIBRARY_GRANT_REVOCATIONS_VERSION,
-          entries: [{
-            id: `rev-${racePoint}`,
-            ghostId: '_ns__local__sample',
-            ownerId,
-            root: vault,
-            recordedAt: Date.now(),
-            expectedBefore: { bindingGeneration: 1, bindingRealPath: vault, rootPhysicalId: 'stale' },
-            committed: true,
-          }],
-        }),
+      const publishRevocation = async () => {
+        await writeFile(path.join(ownerBase, 'libraries-binding.json'), JSON.stringify({ version: 1, bindings: {} }));
+        await writeFile(
+          path.join(ownerBase, LIBRARY_GRANT_REVOCATIONS_FILE),
+          JSON.stringify({
+            version: LIBRARY_GRANT_REVOCATIONS_VERSION,
+            entries: [{
+              id: `rev-${racePoint}`,
+              ghostId: '_ns__local__sample',
+              ownerId,
+              root: vault,
+              recordedAt: Date.now(),
+              expectedBefore: { bindingGeneration: 1, bindingRealPath: vault, rootPhysicalId: 'stale' },
+              committed: true,
+            }],
+          }),
+        );
+      };
+
+      const lease = { profile, assertCurrent() {} };
+      const applied: Array<{ dirs: string[]; library: string | null }> = [];
+      const closed: unknown[] = [];
+      const session = {
+        workDir: workspaceDir,
+        capabilities: { extraDirs: { supported: true } },
+        async setExtraDirs(dirs: string[], library: string | null, _remote: unknown, options: { assertCurrent(): void }) {
+          if (racePoint === 'before-runtime') await publishRevocation();
+          options.assertCurrent();
+          applied.push({ dirs, library });
+        },
+      };
+      const { setExtraDirs } = createHostSessionDirectories({
+        admission: { profile, current: () => lease },
+        getMaker: () => ({
+          getSession: () => session,
+          closeSessionIfCurrent: async (target: unknown) => { closed.push(target); },
+        }) as unknown as import('@cindy/maker-core').Maker,
+        profileHoldReason: () => null,
+        profileHoldGeneration: () => 0,
+        persistSessionFields: async (id, patch, beforeDirectoryCommit) => {
+          if (racePoint === 'before-commit') await publishRevocation();
+          await persistSessionFieldsWith({
+            captureOwnerScope: () => null, isOwnerScopeCurrent: () => true,
+            broadcastSessionPatched: () => {}, applyContextWindowBudget: () => undefined,
+          }, id, patch, { beforeDirectoryCommit });
+        },
+      });
+
+      await assert.rejects(
+        setExtraDirs('task', [userDirA, userDirB]),
+        racePoint === 'before-runtime'
+          ? /runtime apply and rollback both failed; live session terminated/
+          : /persistence rollback failed; live session terminated/,
       );
-    };
-
-    const lease = { profile, assertCurrent() {} };
-    const applied: Array<{ dirs: string[]; library: string | null }> = [];
-    const closed: unknown[] = [];
-    const session = {
-      workDir: workspaceDir,
-      capabilities: { extraDirs: { supported: true } },
-      async setExtraDirs(dirs: string[], library: string | null, _remote: unknown, options: { assertCurrent(): void }) {
-        if (racePoint === 'before-runtime') await publishRevocation();
-        options.assertCurrent();
-        applied.push({ dirs, library });
-      },
-    };
-    const { setExtraDirs } = createHostSessionDirectories({
-      admission: { profile, current: () => lease },
-      getMaker: () => ({
-        getSession: () => session,
-        closeSessionIfCurrent: async (target: unknown) => { closed.push(target); },
-      }) as unknown as import('@cindy/maker-core').Maker,
-      profileHoldReason: () => null,
-      profileHoldGeneration: () => 0,
-      persistSessionFields: async (id, patch, beforeDirectoryCommit) => {
-        if (racePoint === 'before-commit') await publishRevocation();
-        await persistSessionFieldsWith({
-          captureOwnerScope: () => null, isOwnerScopeCurrent: () => true,
-          broadcastSessionPatched: () => {}, applyContextWindowBudget: () => undefined,
-        }, id, patch, { beforeDirectoryCommit });
-      },
+      if (racePoint === 'before-runtime') {
+        assert.deepEqual(applied, []);
+      } else {
+        assert.equal(applied.length, 1);
+      }
+      assert.deepEqual(closed, [session]);
+      assert.equal(db.prepare("SELECT extra_dirs FROM sessions WHERE id='task'").pluck().get(), initialStored);
     });
-
-    await assert.rejects(
-      setExtraDirs('task', [userDirA, userDirB]),
-      racePoint === 'before-runtime'
-        ? /runtime apply and rollback both failed; live session terminated/
-        : /persistence rollback failed; live session terminated/,
-    );
-    if (racePoint === 'before-runtime') {
-      assert.deepEqual(applied, []);
-    } else {
-      assert.equal(applied.length, 1);
-    }
-    assert.deepEqual(closed, [session]);
-    assert.equal(db.prepare("SELECT extra_dirs FROM sessions WHERE id='task'").pluck().get(), initialStored);
   }
   if (process.env.CINDY_TEST_SLOW_FS === '1') {
     const trace = Reflect.get(globalThis, Symbol.for('cindy.testSlowFs')) as { first: number[] };
     assert.ok(trace.first.some(ms => ms > 0));
-    t.diagnostic('session-control revocation slow-fs max delay ms=' + Math.max(...trace.first));
+    context.diagnostic('session-control revocation slow-fs max delay ms=' + Math.max(...trace.first));
   }
 });
