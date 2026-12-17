@@ -201,6 +201,8 @@ import {
 } from '@cindy/device-link';
 import { createStorageUsageChannel } from '../../desktop/src/main/instance-runtime/storageUsageChannel.js';
 import { createModelGroupsChannel } from '../../desktop/src/main/instance-runtime/modelGroupsChannel.js';
+import type { GitWatchSubscribeFn } from '../../desktop/src/main/git-context/GitContextService.js';
+import { registerHostDeviceLinkGitOps, type HostDeviceLinkGitOpsHandle } from './device-link-git-ops.js';
 
 export const HOST_DISPATCH_PORTS_WHILE_HELD = Object.freeze({
   captureMemberNotification: 'unbound',
@@ -297,6 +299,8 @@ export interface HostDeviceLinkPorts {
   profileDir: string;
   piSubagent: ReturnType<typeof createPiSubagentControl> & Pick<StopAgentTaskHandlerDeps, 'getLiveSession'>;
   worktree: HostWorktreeLifecycle;
+  gitContextWatchSubscribe?: GitWatchSubscribeFn;
+  gitContextUnwatchGraceMs?: number;
   getWorktreeProvisioning?: () => Pick<
     import('../../desktop/src/main/worktree/handoffProvisioning.js').HandoffProvisioningService,
     'beginProvisioning' | 'getSnapshot' | 'enforceLockIfBlocked' | 'reconcileForCurrentOwner' | 'retryProvisioning'
@@ -1820,6 +1824,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
   const remotePlugins = deps.remotePlugins;
   let pluginManagement: ReturnType<typeof createHostRemotePluginManagement> | undefined;
   let packagePeer: ReturnType<typeof createHostPackageFilePeer> | undefined;
+  let gitOps: HostDeviceLinkGitOpsHandle | undefined;
   const dispatchPorts = explicitPorts<InboundDispatchPorts>({
     allowBotGroupViewTopics: !!groupEntry,
     supportsOwnedWorkerWorktree: false,
@@ -1913,6 +1918,8 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     },
     stopFilePeers: peer => {
       packagePeer?.stop(peer);
+      if (peer) gitOps?.releaseController(peer);
+      else gitOps?.releaseAllControllers();
       if (pluginManagement) queueMicrotask(() => pluginManagement?.invalidate());
     },
     sanitizeBotAuthorizationMetaForRemote: interactions.sanitizeBotAuthorizationMetaForRemote,
@@ -2129,6 +2136,22 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       broadcastTap.tapWindowBroadcast(channel, payload, scope.ownerStamp);
     }
   };
+  gitOps = registerHostDeviceLinkGitOps({
+    registry,
+    worktrees,
+    dispatch,
+    access,
+    readDeviceLinkSettings: () => ({
+      remoteControlEnabled: current() && settings.readDeviceLinkSettings().remoteControlEnabled,
+    }),
+    controllerAllowed,
+    profileHoldGeneration: () => deps.profileHoldGeneration?.() ?? 0,
+    assertCurrent,
+    refuseWhileHeld,
+    emitScoped,
+    subscribeFn: deps.gitContextWatchSubscribe,
+    unwatchGraceMs: deps.gitContextUnwatchGraceMs,
+  });
   dispatch.setCloudPrivateInvokeHandler(
     createModelGroupsChannel({
       isInstanceOwner: () => current(),
@@ -2786,7 +2809,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     if (!deviceId || deviceId.length > 256) throw new Error('Invalid controller device ID');
     return settlePublishedMemberPolicy(
       settings.updateDeviceLinkSetting('revokedControllers', ids => [...new Set([...ids, deviceId])], deviceId),
-      () => { access.noteControllerAccessDenied(deviceId); dispatch.purgeRevokedController(deviceId); },
+      () => { access.noteControllerAccessDenied(deviceId); gitOps?.releaseController(deviceId); dispatch.purgeRevokedController(deviceId); },
     );
   }
   let delegatedToDaemon = false;
@@ -3217,7 +3240,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       offlineControllers.clear(); dispatch.setDispatchPresenceOfflineCheck(null);
       dispatch.setSessionsSubscribedListener(null); dispatch.setHistoryToolNameReader(() => ''); activityTracker.dispose();
       dispatch.dropAllControllers(client, 'shutdown', activeRemoteControllers); client.stop(); agentNet?.close(); registry.clear(); clearControllerPlatforms();
-      await Promise.allSettled([releaseApps(), remoteAgentHost?.dispose()]);
+      await Promise.allSettled([releaseApps(), remoteAgentHost?.dispose(), gitOps?.dispose()]);
       remoteAgentHost = null;
       await Promise.allSettled([
         ...pending, ...guardedReads.works(),

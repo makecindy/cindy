@@ -18,18 +18,19 @@ export type GitWatchSubscribeFn = (
   onError: (message: string) => void,
 ) => Promise<WatcherHostSubscription>;
 
-const defaultSubscribeFn: GitWatchSubscribeFn = async (dir, ignore, onEvents, onError) => {
-  const { watcherHostClient } = await import('../watcher-host/index.js');
-  return watcherHostClient.subscribe(dir, ignore, onEvents, onError);
-};
-
 export interface GitContextSnapshot {
   workdir: string;
   head: GitHeadInfo | null;
 }
 
+export type GitWatchAuthorizer = (gitDir: string | null) => Promise<boolean>;
+
+export interface GitWatchOptions {
+  authorizeGitDir?: GitWatchAuthorizer;
+}
+
 interface WatchEntry {
-  consumers: Set<string>;
+  consumers: Map<string, GitWatchAuthorizer | null>;
   subscription: WatcherHostSubscription | null;
   debounce: ReturnType<typeof setTimeout> | null;
   starting: Promise<void> | null;
@@ -47,27 +48,33 @@ export class GitContextService {
   private readonly lastSnapshot = new Map<string, GitHeadInfo | null>();
   private readonly onChanged: (snapshot: GitContextSnapshot) => void;
   private readonly subscribeFn: GitWatchSubscribeFn;
+  private readonly unwatchGraceMs: number;
 
   constructor(opts: {
     onChanged: (snapshot: GitContextSnapshot) => void;
-    subscribeFn?: GitWatchSubscribeFn;
+    subscribeFn: GitWatchSubscribeFn;
+    unwatchGraceMs?: number;
   }) {
     this.onChanged = opts.onChanged;
-    this.subscribeFn = opts.subscribeFn ?? defaultSubscribeFn;
+    this.subscribeFn = opts.subscribeFn;
+    this.unwatchGraceMs = opts.unwatchGraceMs ?? UNWATCH_GRACE_MS;
   }
 
-  async get(workdir: string): Promise<GitContextSnapshot> {
+  async get(workdir: string, options?: GitWatchOptions): Promise<GitContextSnapshot> {
     const key = path.resolve(workdir);
-    const head = await readGitHead(key);
+    const head = await readGitHead(key, options?.authorizeGitDir
+      ? { authorizeGitDir: options.authorizeGitDir }
+      : undefined);
     this.lastSnapshot.set(key, head);
     return { workdir: key, head };
   }
 
-  async watch(workdir: string, consumer: string): Promise<void> {
+  async watch(workdir: string, consumer: string, options?: GitWatchOptions): Promise<void> {
     const key = path.resolve(workdir);
+    const authorize = options?.authorizeGitDir ?? null;
     const existing = this.watches.get(key);
     if (existing) {
-      existing.consumers.add(consumer);
+      existing.consumers.set(consumer, authorize ?? existing.consumers.get(consumer) ?? null);
       if (existing.graceTimer) {
         clearTimeout(existing.graceTimer);
         existing.graceTimer = null;
@@ -77,7 +84,7 @@ export class GitContextService {
       return;
     }
     const entry: WatchEntry = {
-      consumers: new Set([consumer]),
+      consumers: new Map([[consumer, authorize]]),
       subscription: null,
       debounce: null,
       starting: null,
@@ -99,7 +106,7 @@ export class GitContextService {
     entry.graceTimer = setTimeout(() => {
       entry.graceTimer = null;
       void this.teardownIfIdle(key, entry);
-    }, UNWATCH_GRACE_MS);
+    }, this.unwatchGraceMs);
     entry.graceTimer.unref?.();
   }
 
@@ -171,8 +178,49 @@ export class GitContextService {
     }, HEAD_REREAD_DEBOUNCE_MS);
   }
 
+  private async authorizeConsumersForGitDir(key: string, entry: WatchEntry, gitDir: string | null): Promise<boolean> {
+    let allowed = false;
+    for (const [consumer, authorize] of [...entry.consumers]) {
+      if (this.watches.get(key) !== entry) return false;
+      if (!authorize) {
+        allowed = true;
+        continue;
+      }
+      let ok = false;
+      try {
+        ok = (await authorize(gitDir)) === true;
+      } catch {
+        ok = false;
+      }
+      if (this.watches.get(key) !== entry) return false;
+      if (!ok) {
+        entry.consumers.delete(consumer);
+        log.debug('watch authorization revoked', { workdir: key, consumer });
+        continue;
+      }
+      allowed = true;
+    }
+    if (!allowed) {
+      await this.teardownIfIdle(key, entry);
+      return false;
+    }
+    return true;
+  }
+
   private async rereadAndBroadcast(key: string): Promise<void> {
-    const head = await readGitHead(key);
+    const entry = this.watches.get(key);
+    if (!entry) return;
+    const hasAuthorizer = [...entry.consumers.values()].some((authorize) => authorize !== null);
+    let seenGitDir: string | null = null;
+    const authorizeGitDir = hasAuthorizer
+      ? async (gitDir: string): Promise<boolean> => {
+          seenGitDir = gitDir;
+          return this.authorizeConsumersForGitDir(key, entry, gitDir);
+        }
+      : undefined;
+    const head = await readGitHead(key, authorizeGitDir ? { authorizeGitDir } : undefined);
+    if (this.watches.get(key) !== entry) return;
+    if (hasAuthorizer && !(await this.authorizeConsumersForGitDir(key, entry, seenGitDir))) return;
     const prev = this.lastSnapshot.get(key);
     if (prev !== undefined && headEquals(prev, head)) return;
     this.lastSnapshot.set(key, head);

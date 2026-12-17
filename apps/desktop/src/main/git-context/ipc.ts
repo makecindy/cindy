@@ -22,7 +22,16 @@ import { handleGithubReadInvoke } from './githubToolRouting';
 import { manageSessionPrs } from './manageSessionPrs';
 
 import { app, BrowserWindow, ipcMain } from 'electron';
-import { isScopedPeer } from '@cindy/device-link';
+import {
+  GIT_CONTEXT_CHANGED_CHANNEL,
+  GIT_CONTEXT_GET_CHANNEL,
+  GIT_CONTEXT_GET_FOR_SESSION_CHANNEL,
+  GIT_CONTEXT_UNWATCH_CHANNEL,
+  GIT_CONTEXT_WATCH_CHANNEL,
+  PR_REFS_CHANGED_CHANNEL,
+  PR_STATUS_CHANGED_CHANNEL,
+  isScopedPeer,
+} from '@cindy/device-link';
 import { getDeviceId } from '../authManager';
 import { schedulePrTriggers, type Schedule } from '@cindy/maker-scheduler';
 import { GithubClient } from '@cindy/github-client';
@@ -49,20 +58,21 @@ import {
 } from './githubReadHost';
 import type { GithubReadService } from './githubReadService';
 import type { GithubReadMethod } from '@cindy/maker-shared';
-import { optionalNullableString, requireString, throwIpcError } from '../utils/ipcValidate';
+import { requireString, throwIpcError } from '../utils/ipcValidate';
 import { registerGithubSetupIpc } from './githubSetupIpc.js';
-import { GitContextService } from './GitContextService.js';
+import { createGitContextCore, parseGetForSessionPayload } from './gitContextCore.js';
+import {
+  authorizeDeviceGitDir,
+  createDeviceGitRereadAuthorizer,
+  readDeviceGitOwnerScope,
+  requireDeviceOwnedGitDirectory,
+  resolveDeviceOwnedDirectory,
+} from './deviceGitScope.js';
 import { createGitWatchHandlers } from './watchIpc.js';
-import {
-  findLiveLinkedWorktreeLive,
-  getSessionGitTelemetryCandidateLive,
-  resolveSessionGitDirLive,
-} from './sessionDirResolver.js';
-import {
-  resolveAuthoritativeSessionGitTarget,
-  resolveReadyRemoteGitHost,
-  resolveRemoteSessionGitDir,
-} from './remoteSessionDirResolver.js';
+import { watcherHostClient } from '../watcher-host/index.js';
+import { onDeviceLinkControllerReleased } from '../device-link/dispatch.desktop.js';
+import { findLiveLinkedWorktreeLive } from './sessionDirResolver.js';
+import { resolveReadyRemoteGitHost } from './remoteSessionDirResolver.js';
 import { findSshDraftProjectRows } from './sshDraftProjectLookup.js';
 import { ensureRemoteHostReady, getRemoteSshPool } from '../remote-ssh/index.js';
 import { tapWindowBroadcast } from '../device-link/broadcast-tap.js';
@@ -110,12 +120,12 @@ const gitlabSetupSubscriptions: Array<() => void> = [];
 const log = createLogger('git-context/ipc');
 
 export const GIT_CONTEXT_INVOKE = {
-  GET: 'git-context:get',
-  GET_FOR_SESSION: 'git-context:get-for-session',
+  GET: GIT_CONTEXT_GET_CHANNEL,
+  GET_FOR_SESSION: GIT_CONTEXT_GET_FOR_SESSION_CHANNEL,
   GET_FOR_SSH_DRAFT: 'git-context:get-for-ssh-draft',
   FIND_LINKED_WORKTREE: 'git-context:find-linked-worktree',
-  WATCH: 'git-context:watch',
-  UNWATCH: 'git-context:unwatch',
+  WATCH: GIT_CONTEXT_WATCH_CHANNEL,
+  UNWATCH: GIT_CONTEXT_UNWATCH_CHANNEL,
   PR_REFS_LIST: 'git-context:pr-refs:list',
   PR_REFS_LIST_ALL: 'git-context:pr-refs:list-all',
   PR_REFS_MANAGE: 'git-context:pr-refs:manage',
@@ -123,9 +133,9 @@ export const GIT_CONTEXT_INVOKE = {
 } as const;
 
 export const GIT_CONTEXT_PUSH = {
-  CHANGED: 'git-context:changed',
-  PR_REFS_CHANGED: 'git-context:pr-refs-changed',
-  PR_STATUS_CHANGED: 'git-context:pr-status-changed',
+  CHANGED: GIT_CONTEXT_CHANGED_CHANNEL,
+  PR_REFS_CHANGED: PR_REFS_CHANGED_CHANNEL,
+  PR_STATUS_CHANGED: PR_STATUS_CHANGED_CHANNEL,
 } as const;
 
 function broadcastToAllWindows(
@@ -178,7 +188,15 @@ async function fetchPrRemoteBatch(token: string, queries: readonly PrStatusQuery
   });
 }
 
-let gitContextService: GitContextService | null = null;
+let gitContextCore: ReturnType<typeof createGitContextCore> | null = null;
+
+function requireDeviceLinkControllerId(): string {
+  const controllerDeviceId = getDeviceLinkInvokeContext()?.controllerDeviceId;
+  if (typeof controllerDeviceId !== 'string' || controllerDeviceId.length === 0) {
+    throwIpcError('PERMISSION_DENIED', 'Controller context is required');
+  }
+  return controllerDeviceId;
+}
 let prStatusService: PrStatusService | null = null;
 let githubReadService: GithubReadService | null = null;
 const isPrWatchTargetInTurn = (sessionId: string) =>
@@ -400,8 +418,20 @@ export function registerGitContextIpc(deps?: { readGitlabPluginToken?: (host: st
     pluginToken: deps?.readGitlabPluginToken ?? gitlabPluginToken,
     ownerScope: activeOwnerScopeKey,
   });
-  gitContextService = new GitContextService({
-    onChanged: (snapshot) => broadcastToAllWindows(GIT_CONTEXT_PUSH.CHANGED, snapshot),
+  gitContextCore = createGitContextCore({
+    onChanged: (snapshot) => {
+      broadcastToAllWindows(GIT_CONTEXT_PUSH.CHANGED, snapshot);
+      if (isAppSessionBoundaryPending()) return;
+      const ownerStamp = getActiveDataOwnerPushStamp();
+      if (ownerStamp.dataOwnerId === null) return;
+      tapWindowBroadcast(GIT_CONTEXT_PUSH.CHANGED, snapshot, ownerStamp);
+    },
+    subscribeFn: (dir, ignore, onEvents, onError) =>
+      watcherHostClient.subscribe(dir, ignore, onEvents, onError),
+    resolveRemoteGitHost: (remoteHostId) => resolveReadyRemoteGitHost(remoteHostId, {
+      ensureReady: ensureRemoteHostReady,
+      getHost: (hostId) => getRemoteSshPool().get(hostId),
+    }),
   });
   const prStatusBroadcaster = createPrStatusBroadcastGate((status) => {
     if (isAppSessionBoundaryPending()) return;
@@ -444,6 +474,11 @@ export function registerGitContextIpc(deps?: { readGitlabPluginToken?: (host: st
     onAppSessionInvalidated(() => {
       prStatusService?.invalidate();
       githubTransport.invalidate();
+      void gitContextCore?.invalidateOwnerWatches();
+    }),
+    onDeviceLinkControllerReleased((peer) => {
+      if (peer) gitContextCore?.releaseController(peer);
+      else gitContextCore?.releaseAllControllers();
     }),
     onSessionDispatchIdle((sessionId) => {
       setImmediate(() => {
@@ -504,78 +539,35 @@ export function registerGitContextIpc(deps?: { readGitlabPluginToken?: (host: st
   });
 
   ipcMain.handle(GIT_CONTEXT_INVOKE.GET, async (_e, workdir: unknown) => {
-    const dir = requireString(workdir, 'workdir');
-    return gitContextService!.get(dir);
+    if (isDeviceLinkInvoke()) {
+      requireDeviceLinkControllerId();
+      const target = await requireDeviceOwnedGitDirectory(requireString(workdir, 'workdir'));
+      return gitContextCore!.get(target, { authorizeGitDir: createDeviceGitRereadAuthorizer(target) });
+    }
+    return gitContextCore!.get(workdir);
   });
 
   ipcMain.handle(GIT_CONTEXT_INVOKE.GET_FOR_SESSION, async (event, payload: unknown) => {
-    const obj = payload as {
-      sessionId?: unknown;
-      workingDir?: unknown;
-      worktreePath?: unknown;
-      remoteHostId?: unknown;
-    };
-    const sessionId = requireString(obj?.sessionId, 'sessionId');
-    let fallbackWorkingDir =
-      typeof obj?.workingDir === 'string' && obj.workingDir !== '' ? obj.workingDir : null;
-    let fallbackWorktreePath =
-      typeof obj?.worktreePath === 'string' && obj.worktreePath !== '' ? obj.worktreePath : null;
-    const requestedRemoteHostId = optionalNullableString(obj?.remoteHostId) ?? null;
-    let remoteHostId = requestedRemoteHostId;
-
+    const parsed = parseGetForSessionPayload(payload);
+    const requestedRemoteHostId = parsed.requestedRemoteHostId;
     const deviceLinkInvoke = isDeviceLinkInvoke();
+    if (deviceLinkInvoke) requireDeviceLinkControllerId();
     if (requestedRemoteHostId !== null && !deviceLinkInvoke) {
       assertTrustedAppRendererEvent(event);
     }
-    if (deviceLinkInvoke || requestedRemoteHostId) {
-      try {
-        const db = getDbClient().drizzle;
-        const [row] = await db
-          .select({
-            workingDir: sessions.workingDir,
-            worktreePath: sessions.worktreePath,
-            remoteHostId: sessions.remoteHostId,
-          })
-          .from(sessions)
-          .where(eq(sessions.id, sessionId))
-          .limit(1);
-        if (!row) return { workdir: null, head: null, source: null };
-        const target = resolveAuthoritativeSessionGitTarget({
-          stored: row,
-          requestedRemoteHostId,
-          isDeviceLink: deviceLinkInvoke,
-          liveLocalWorktreePath: worktreeStore.get(sessionId)?.path ?? null,
-        });
-        if (!target) return { workdir: null, head: null, source: null };
-        fallbackWorkingDir = target.workingDir;
-        fallbackWorktreePath = target.worktreePath;
-        remoteHostId = target.remoteHostId;
-      } catch (err) {
-        log.warn('remote git context session lookup failed', {
-          sessionId,
-          err: err instanceof Error ? err.message : String(err),
-        });
-        return { workdir: null, head: null, source: null };
-      }
-    }
-    if (remoteHostId) {
-      const host = await resolveReadyRemoteGitHost(remoteHostId, {
-        ensureReady: ensureRemoteHostReady,
-        getHost: (hostId) => getRemoteSshPool().get(hostId),
+    if (deviceLinkInvoke) {
+      const scope = await readDeviceGitOwnerScope();
+      const result = await gitContextCore!.getForSession(payload, {
+        authorizeDir: async (dir) => {
+          scope.assertCurrent();
+          return (await resolveDeviceOwnedDirectory(dir, scope)) !== null;
+        },
+        authorizeGitDir: (gitDir) => authorizeDeviceGitDir(scope, gitDir),
       });
-      if (!host) return { workdir: null, head: null, source: null };
-      const telemetryPath = await getSessionGitTelemetryCandidateLive(
-        sessionId,
-        'linux',
-      );
-      return resolveRemoteSessionGitDir({
-        telemetryPath,
-        fallbackWorktreePath,
-        fallbackWorkingDir,
-        host,
-      });
+      scope.assertCurrent();
+      return result;
     }
-    return resolveSessionGitDirLive({ sessionId, fallbackWorktreePath, fallbackWorkingDir });
+    return gitContextCore!.getForSession(payload);
   });
 
   ipcMain.handle(GIT_CONTEXT_INVOKE.FIND_LINKED_WORKTREE, async (event, payload: unknown) => {
@@ -611,9 +603,25 @@ export function registerGitContextIpc(deps?: { readGitlabPluginToken?: (host: st
     }
   });
 
-  const watchHandlers = createGitWatchHandlers(gitContextService);
-  ipcMain.handle(GIT_CONTEXT_INVOKE.WATCH, watchHandlers.watch);
-  ipcMain.handle(GIT_CONTEXT_INVOKE.UNWATCH, watchHandlers.unwatch);
+  const watchHandlers = createGitWatchHandlers(gitContextCore.service);
+  ipcMain.handle(GIT_CONTEXT_INVOKE.WATCH, async (event, workdir: unknown, consumer: unknown) => {
+    if (isDeviceLinkInvoke()) {
+      const controllerId = requireDeviceLinkControllerId();
+      const target = await requireDeviceOwnedGitDirectory(requireString(workdir, 'workdir'));
+      return gitContextCore!.watchForController(controllerId, target, consumer, {
+        authorizeGitDir: createDeviceGitRereadAuthorizer(target),
+      });
+    }
+    return watchHandlers.watch(event, workdir, consumer);
+  });
+  ipcMain.handle(GIT_CONTEXT_INVOKE.UNWATCH, async (event, workdir: unknown, consumer: unknown) => {
+    if (isDeviceLinkInvoke()) {
+      const controllerId = requireDeviceLinkControllerId();
+      const target = await requireDeviceOwnedGitDirectory(requireString(workdir, 'workdir'));
+      return gitContextCore!.unwatchForController(controllerId, target, consumer);
+    }
+    return watchHandlers.unwatch(event, workdir, consumer);
+  });
 
   ipcMain.handle(GIT_CONTEXT_INVOKE.PR_REFS_LIST, async (_e, sessionId: unknown) => {
     const sid = requireString(sessionId, 'sessionId');
@@ -862,5 +870,5 @@ export async function readSessionPrsAllMerged(
 
 export async function disposeGitContext(): Promise<void> {
   for (const unsubscribe of gitlabSetupSubscriptions.splice(0)) unsubscribe();
-  await gitContextService?.dispose();
+  await gitContextCore?.dispose();
 }

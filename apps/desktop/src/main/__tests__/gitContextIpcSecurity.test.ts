@@ -3,15 +3,17 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 const ipcSource = readFileSync(new URL('../git-context/ipc.ts', import.meta.url), 'utf8');
+const coreSource = readFileSync(new URL('../git-context/gitContextCore.ts', import.meta.url), 'utf8');
 
 describe('git-context remote IPC security contract', () => {
   it('guards local SSH probes before any session lookup or host connection', () => {
     const guard = ipcSource.indexOf('assertTrustedAppRendererEvent(event);');
-    const remoteLookup = ipcSource.indexOf('if (deviceLinkInvoke || requestedRemoteHostId)');
+    const sessionResolution = ipcSource.indexOf('gitContextCore!.getForSession(payload)');
 
     expect(ipcSource).toContain('if (requestedRemoteHostId !== null && !deviceLinkInvoke)');
+    expect(coreSource).toContain('if (deviceLinkInvoke || parsed.requestedRemoteHostId)');
     expect(guard).toBeGreaterThanOrEqual(0);
-    expect(remoteLookup).toBeGreaterThan(guard);
+    expect(sessionResolution).toBeGreaterThan(guard);
   });
 
   it('keeps device-link invokes on their async-context authorization path', () => {
@@ -49,5 +51,26 @@ describe('git-context remote IPC security contract', () => {
     expect(remoteOption).toBeGreaterThan(statusQuery);
     expect(forceRefreshDecl).toBeGreaterThanOrEqual(0);
     expect(forceRefreshGuard).toBeGreaterThan(forceRefreshDecl);
+  });
+
+  it('isolates remote controller watch/unwatch refcounts and hooks permanent controller release', () => {
+    const watchHandler = ipcSource.indexOf('GIT_CONTEXT_INVOKE.WATCH');
+    const unwatchHandler = ipcSource.indexOf('GIT_CONTEXT_INVOKE.UNWATCH');
+    expect(watchHandler).toBeGreaterThanOrEqual(0);
+    expect(unwatchHandler).toBeGreaterThan(watchHandler);
+    expect(ipcSource).toContain('onDeviceLinkControllerReleased');
+    expect(ipcSource).toContain('gitContextCore?.releaseController(peer)');
+    expect(ipcSource).toContain('gitContextCore?.releaseAllControllers()');
+    expect(ipcSource.indexOf('watchForController(controllerId, target, consumer, {', watchHandler)).toBeGreaterThan(watchHandler);
+    expect(ipcSource.indexOf('unwatchForController(controllerId, target, consumer)', unwatchHandler)).toBeGreaterThan(unwatchHandler);
+    expect(ipcSource).not.toContain("?? 'local'");
+  });
+
+  it('requires controller context and owner directory scope for device-link git context calls', () => {
+    expect(ipcSource).toContain('function requireDeviceLinkControllerId(): string');
+    expect(ipcSource).toContain("const target = await requireDeviceOwnedGitDirectory(requireString(workdir, 'workdir'));");
+    expect(ipcSource).toContain('authorizeGitDir: createDeviceGitRereadAuthorizer(target)');
+    expect(ipcSource).toContain('if (deviceLinkInvoke) requireDeviceLinkControllerId();');
+    expect(ipcSource).toContain('authorizeGitDir: (gitDir) => authorizeDeviceGitDir(scope, gitDir)');
   });
 });

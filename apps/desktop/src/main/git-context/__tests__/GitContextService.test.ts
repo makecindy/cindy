@@ -119,4 +119,37 @@ describe('GitContextService unwatch 宽限期', () => {
     await service.dispose();
     expect(unsubscribe).toHaveBeenCalledTimes(1);
   });
+
+  it('revalidates watch authorization on reread and broadcasts only for allowed consumers', async () => {
+    const { service, onChanged } = setup();
+    const authorize = vi.fn(async () => true);
+    await service.watch('/repo', 'consumer', { authorizeGitDir: authorize });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(authorize).toHaveBeenCalledTimes(1);
+    expect(onChanged).toHaveBeenCalledTimes(1);
+  });
+
+  it('drops denied consumers and tears down when none remain', async () => {
+    const { service, unsubscribe, onChanged } = setup();
+    const authorize = vi.fn(async () => false);
+    await service.watch('/repo', 'consumer', { authorizeGitDir: authorize });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(authorize).toHaveBeenCalledTimes(1);
+    expect(onChanged).not.toHaveBeenCalled();
+    expect(unsubscribe).toHaveBeenCalledTimes(1);
+    expect(service['watches'].has(path.resolve('/repo'))).toBe(false);
+  });
+
+  it('keeps allowed consumers when another consumer loses authorization', async () => {
+    const { service, onChanged } = setup();
+    const denied = vi.fn(async () => false);
+    const allowed = vi.fn(async () => true);
+    await service.watch('/repo', 'first', { authorizeGitDir: denied });
+    await service.watch('/repo', 'second', { authorizeGitDir: allowed });
+    await vi.advanceTimersByTimeAsync(100);
+    const entry = service['watches'].get(path.resolve('/repo'));
+    expect(entry?.consumers.has('first')).toBe(false);
+    expect(entry?.consumers.has('second')).toBe(true);
+    expect(onChanged).toHaveBeenCalledTimes(1);
+  });
 });

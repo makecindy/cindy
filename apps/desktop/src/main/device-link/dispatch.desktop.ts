@@ -56,6 +56,14 @@ export function setUsageWidgetSnapshotReader(reader: typeof readUsageWidgetSnaps
   usageWidgetReader = reader;
 }
 
+const controllerReleasedListeners = new Set<(peer?: string) => void>();
+export function onDeviceLinkControllerReleased(listener: (peer?: string) => void): () => void {
+  controllerReleasedListeners.add(listener);
+  return () => {
+    controllerReleasedListeners.delete(listener);
+  };
+}
+
 export const {
   dispatchDaemonBusinessInvoke,
   attachDaemonInboundBridge,
@@ -160,7 +168,10 @@ export const {
   executeTaskTags: (...args) => executeTaskTags(...args),
   TASK_TAG_CHANNEL,
   requestFilePeer: (...args) => requestFilePeer(...args),
-  stopFilePeers: (...args) => stopFilePeers(...args),
+  stopFilePeers: (...args) => {
+    stopFilePeers(...args);
+    for (const listener of controllerReleasedListeners) listener(args[0]);
+  },
   requestTaskMigration: (...args) => requestTaskMigration(...args),
   delegatedProviderShareGuestAccess,
   locallyProvenProviderShareDelegation,
