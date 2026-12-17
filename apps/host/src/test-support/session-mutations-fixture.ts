@@ -9,6 +9,7 @@ import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
 import { HOST_IPC_FAMILIES, hostIpcFingerprint } from '@cindy/maker-shared/host-ipc-registry';
 import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, onAppSessionInvalidated, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
 import { messages, sessions } from '../../../desktop/src/main/localDb/schema.js';
+import { normalizeWorkingDirForStorage } from '../../../desktop/src/shared/workingDir.js';
 import { clearCurrentDbClient, getCurrentDbClientSnapshot, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { configureSqliteVecExtPath } from '../../../desktop/src/main/localDb/sqliteVecLoader.js';
@@ -118,7 +119,9 @@ export async function fixture(context: TestContext) {
   start({ ...source, rotate: async () => assert.fail(), im: { official: () => null },
     third: batchThreeSources(services as never, source as never), second: batchTwoSources(services as never, source as never) });
   t.after(owners.retire);
-  const assembly = createHostAssemblyContext(hostAssemblySources(services as never));
+  const sources = hostAssemblySources(services as never);
+  t.after(() => sources.sessionBranches?.close());
+  const assembly = createHostAssemblyContext(sources);
   const mismatches: unknown[] = [];
   t.after(() => assert.deepEqual(mismatches, []));
   const route = createHostIpcRoute({ entries, instanceId, readOwnerStamp: readOwner,
@@ -165,13 +168,14 @@ export async function fixture(context: TestContext) {
   async function seed(id = 'source', agentKind = 'pi') {
     const workingDir = path.join(root, 'work-' + id);
     await mkdir(workingDir, { recursive: true });
-    await client.drizzle.insert(sessions).values({ id, title: 'Source', workingDir, agentKind, sdkSessionId: id + '-native',
+    const stored = normalizeWorkingDirForStorage(workingDir)!;
+    await client.drizzle.insert(sessions).values({ id, title: 'Source', workingDir: stored, agentKind, sdkSessionId: id + '-native',
       model: 'fixture-model', providerId: 'fixture-provider', status: 'active', createdAt: 1, updatedAt: 1 }).run();
     await client.drizzle.insert(messages).values([
       { id: id + '-q', clientId: id + '-q', sessionId: id, role: 'user', content: '"question"', createdAt: 1 },
       { id: id + '-a', clientId: id + '-reply', sessionId: id, role: 'assistant', content: '"answer"', createdAt: 2 },
     ]).run();
-    return workingDir;
+    return stored;
   }
   const children = () => client.drizzle.select({ id: sessions.id, parent: sessions.parentSessionId, workingDir: sessions.workingDir,
     projectDir: sessions.projectDir, sdk: sessions.sdkSessionId }).from(sessions).all()

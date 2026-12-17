@@ -124,7 +124,12 @@ export function createSessionBranchExecutor(ports: SessionBranchServices) {
     const close = previous.sources.then(sources => sources.close(), () => undefined)
       .finally(() => previous.isolation?.close());
     retiring = retiring.then(() => close).catch(() => undefined);
-    return retiring;
+    return close;
+  }
+
+  function retireInBackground(previous: NonNullable<typeof opened>) {
+    retire(previous).catch((error: unknown) =>
+      ports.hostLog.warn('session history writer close failed', { code: (error as { code?: unknown })?.code }));
   }
 
   function historyDirectory(id: string): string {
@@ -169,7 +174,7 @@ export function createSessionBranchExecutor(ports: SessionBranchServices) {
     opened = next;
     next.sources.catch(() => {
       if (opened === next) opened = undefined;
-      void retire(next);
+      retireInBackground(next);
     });
     return next.sources;
   }
@@ -177,7 +182,7 @@ export function createSessionBranchExecutor(ports: SessionBranchServices) {
   ports.profileHolds?.subscribe?.(() => {
     const previous = opened;
     opened = undefined;
-    if (previous) void retire(previous);
+    if (previous) retireInBackground(previous);
   });
 
   function admitWindow(request: HostIpcHandlerContext) {
@@ -237,6 +242,7 @@ export function createSessionBranchExecutor(ports: SessionBranchServices) {
       const previous = opened;
       opened = undefined;
       if (previous) await retire(previous);
+      await retiring;
     },
   };
 }
