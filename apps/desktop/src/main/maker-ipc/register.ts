@@ -15385,7 +15385,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     quietArchiveOnSilentComplete?: QuietTurnArchiveInput;
     signal?: AbortSignal;
   }, hostDispatch?: 'bot' | 'group' | 'group-assistant', localSessionTool = false, inheritDesktopPrompt = false): Promise<SendToSessionInternalResult> {
+    const assertInboxCurrent = params.peerInbox ? params.assertDispatchCurrent : undefined;
     await assertTaskActionCurrent();
+    assertInboxCurrent?.();
     if (params.sourceFiles && (!params.targetSessionId || !params.dispatcherSessionId))
       return { ok: false, errorCode: 'INVALID_ARGS', message: 'File handoff requires existing local source and target tasks.' };
     if (hasTaskActionAuthorization() || params.peerInbox) params = { ...params, forceQueue: true };
@@ -15525,6 +15527,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
     let deferredBeforeSendUntilIdle = false;
     if (targetSessionId) {
+      assertInboxCurrent?.();
       try {
         await assertReviewExternalInputAllowed(targetSessionId);
       } catch (error) {
@@ -16130,7 +16133,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           }
           return cancelledResult();
         }
+        assertInboxCurrent?.();
         const { row: openedRow, value: { session } } = await openSession({
+          assertCurrent: assertInboxCurrent,
           id: createOpts.id, body: { title: newTitle,
             agentKind: inherited.agentKind === 'claude-code' ? 'cc' : inherited.agentKind,
             model: inherited.model, providerId: inherited.providerId, effort: inherited.effort,
@@ -16213,7 +16218,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               : {}),
           });
         }
-        const clientId = createId();
+        const clientId = (params.peerInbox ? explicitClientId : undefined) ?? createId();
         createdPreviewSessionId = session.id;
         createdPreviewClientId = clientId;
         if (callerSignal?.aborted) {
@@ -16237,6 +16242,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
             persistedContent: persistedContent ?? message, clientId, meta, dbRow,
             origin: queuedOrigin, sourcePlugin, autoReviewUserText: params.autoReviewUserText,
             peerInbox: params.peerInbox,
+            assertDispatchCurrent: assertInboxCurrent,
             ...(params.silent === true
               ? { silent: true, quietArchiveOnSilentComplete: silentCreateArchive }
               : {}),
@@ -16377,6 +16383,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     let admissionLock: string | undefined;
     return withSendToSessionLock(targetSessionId, async () => {
       await assertTaskActionCurrent();
+      assertInboxCurrent?.();
       const rejected = await rejectUnsupportedTarget(targetSessionId);
       if (rejected) return rejected;
       await scheduledModelScope.restoreBeforeSend(targetSessionId);
@@ -17405,6 +17412,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           },
         }),
         message: input.message, clientId: input.clientId, sourcePlugin: input.sourcePlugin, peerInbox: input.peerInbox, forceQueue: true,
+        assertDispatchCurrent: input.assertCurrent,
       });
       return result.ok ? { ok: true, targetSessionId: result.targetSessionId } : { ok: false, errorCode: result.errorCode };
     },
@@ -26095,7 +26103,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       queueMicrotask(() => markQueuedAttachmentDurableAfterSnapshot(id, to, owner));
     },
     onDiscardedQueuedMessage: (sessionId, item, opts) => {
-      if (!opts?.mergedInto && !opts?.admissionFailed) discardPeerInboxQueuedInput(sessionId, item);
+      if (item.peerInbox && !opts?.mergedInto && !opts?.admissionFailed) {
+        discardPeerInboxQueuedInput(sessionId, item.peerInbox.messageId, item.clientId);
+      }
       void settleTaskActionInput(item).catch(() => undefined);
       notePluginTaskLifecycle(service => service.discard(sessionId, item, 'cancelled'));
       const expiry = opts?.expired && item.origin?.kind === 'session' && item.expiresAtMs !== undefined

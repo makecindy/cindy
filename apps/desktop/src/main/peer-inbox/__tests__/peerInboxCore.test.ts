@@ -153,7 +153,7 @@ describe('Cindy message inbox', () => {
     const h = harness({ preferences: now });
     const message = h.add(LIN, 'ping');
     await h.inbox.sync();
-    await h.inbox.settle(message.id, { kind: 'reply', text: 'Friday' });
+    await h.inbox.settle(message.id, { kind: 'reply', text: 'Friday' }, h.local().claims[message.id]?.clientId);
     const reply = h.calls.find(call => call.path === '/inbox/messages');
     expect(reply?.body).toMatchObject({ to: LIN, text: 'Friday', replyToId: message.id, settle: { epoch: 1 } });
     expect(h.rows[0]).toMatchObject({ state: 'handled', outcome: 'replied' });
@@ -164,7 +164,7 @@ describe('Cindy message inbox', () => {
     const h = harness({ preferences: now });
     const first = h.add(LIN, 'one');
     await h.inbox.sync();
-    await h.inbox.settle(first.id, { kind: 'no_reply' });
+    await h.inbox.settle(first.id, { kind: 'no_reply' }, h.local().claims[first.id]?.clientId);
     h.usable.add('task-1');
     h.add(LIN, 'two');
     await h.inbox.sync();
@@ -255,7 +255,7 @@ describe('Cindy message inbox', () => {
     expect(h.deliveries).toEqual([expect.objectContaining({ messageId: answer.id, continuation: true, sessionId: 'origin-task' })]);
     expect(h.local().threads).toEqual({});
 
-    await h.inbox.settle(answer.id, { kind: 'reply', text: 'summary for the user' });
+    await h.inbox.settle(answer.id, { kind: 'reply', text: 'summary for the user' }, h.local().claims[answer.id]?.clientId);
     expect(h.calls.filter(call => call.path === '/inbox/messages')).toHaveLength(1);
     expect(h.rows.find(row => row.id === answer.id)).toMatchObject({ state: 'handled', outcome: 'no_reply' });
   });
@@ -267,7 +267,7 @@ describe('Cindy message inbox', () => {
     expect(h.deliveries).toEqual([expect.objectContaining({ messageId: answer.id, continuation: true, sessionId: null })]);
     expect(h.local().threads[LIN]).toBe('inbound-task');
 
-    await h.inbox.settle(answer.id, { kind: 'reply', text: 'summary for the user' });
+    await h.inbox.settle(answer.id, { kind: 'reply', text: 'summary for the user' }, h.local().claims[answer.id]?.clientId);
     expect(h.posted('/inbox/messages')).toEqual([]);
     expect(answer).toMatchObject({ state: 'handled', outcome: 'no_reply' });
   });
@@ -280,7 +280,7 @@ describe('Cindy message inbox', () => {
     expect(h.deliveries).toEqual([expect.objectContaining({ messageId: answer.id, continuation: true, sessionId: null })]);
     expect(h.local().threads[LIN]).toBe('open-task');
 
-    await h.inbox.settle(answer.id, { kind: 'reply', text: 'summary for the user' });
+    await h.inbox.settle(answer.id, { kind: 'reply', text: 'summary for the user' }, h.local().claims[answer.id]?.clientId);
     expect(h.posted('/inbox/messages')).toHaveLength(1);
     expect(answer).toMatchObject({ state: 'handled', outcome: 'no_reply' });
   });
@@ -309,8 +309,8 @@ describe('Cindy message inbox', () => {
     const second = h.add(KAI, 'two');
     await h.inbox.act({ kind: 'handle', messageId: second.id });
     await Promise.all([
-      h.inbox.settle(first.id, { kind: 'reply', text: 'first answer' }),
-      h.inbox.settle(second.id, { kind: 'no_reply' }),
+      h.inbox.settle(first.id, { kind: 'reply', text: 'first answer' }, h.local().claims[first.id]?.clientId),
+      h.inbox.settle(second.id, { kind: 'no_reply' }, h.local().claims[second.id]?.clientId),
       h.inbox.act({ kind: 'send', to: KAI, text: 'other request', sessionId: 'origin' }),
     ]);
     expect(maxWrites).toBe(1);
@@ -338,7 +338,7 @@ describe('Cindy message inbox', () => {
     } });
     const message = first.add(LIN, 'ping');
     await first.inbox.sync();
-    await first.inbox.settle(message.id, { kind: 'reply', text: 'done' });
+    await first.inbox.settle(message.id, { kind: 'reply', text: 'done' }, first.local().claims[message.id]?.clientId);
     const firstPost = first.posted('/inbox/messages')[0];
     expect(first.local().claims[message.id].settlement).toMatchObject({
       operationId: expect.any(String), outcome: { kind: 'reply', text: 'done' },
@@ -366,7 +366,7 @@ describe('Cindy message inbox', () => {
     const other = harness({ preferences: now });
     const second = other.add(LIN, 'ping');
     await other.inbox.sync();
-    await other.inbox.settle(second.id, { kind: 'failed' });
+    await other.inbox.settle(second.id, { kind: 'failed' }, other.local().claims[second.id]?.clientId);
     expect(other.posted('/release')).toHaveLength(1);
     expect(message.id).toBe(second.id);
   });
@@ -381,7 +381,7 @@ describe('Cindy message inbox', () => {
     const message = h.add(LIN, 'withdraw', { requestedAt: '2026-12-17T00:00:00Z' });
     await h.inbox.sync();
     expect(h.posted('/claim')).toHaveLength(1);
-    await h.inbox.settle(message.id, { kind: 'failed' });
+    await h.inbox.settle(message.id, { kind: 'failed' }, h.local().claims[message.id]?.clientId);
     h.tick(60_000);
     expect(h.posted('/claim')).toHaveLength(1);
     expect(h.local().claims[message.id].settlement?.outcome).toEqual({ kind: 'failed' });
@@ -389,6 +389,37 @@ describe('Cindy message inbox', () => {
     await h.inbox.sync();
     expect(h.rows[0].claimed).toBe(false);
     expect(h.local().claims).toEqual({});
+  });
+
+  it('uses a different input for a new claim and ignores a late result from the previous claim', async () => {
+    const h = harness({ preferences: now, usable: ['task-1'] });
+    const message = h.add(LIN, 'try again');
+    await h.inbox.sync();
+    const first = h.deliveries[0];
+    await h.inbox.settle(message.id, { kind: 'failed' }, first.clientId);
+    await h.inbox.act({ kind: 'handle', messageId: message.id });
+    const second = h.deliveries[1];
+    expect(second.sessionId).toBe('task-1');
+    expect(second.clientId).not.toBe(first.clientId);
+    await h.inbox.settle(message.id, { kind: 'reply', text: 'old result' }, first.clientId);
+    await h.inbox.settle(message.id, { kind: 'failed' });
+    expect(h.posted('/inbox/messages')).toEqual([]);
+    expect(h.posted('/release')).toHaveLength(1);
+    expect(h.local().claims[message.id]).toMatchObject({ clientId: second.clientId, epoch: 2 });
+    await h.inbox.settle(message.id, { kind: 'reply', text: 'current result' }, second.clientId);
+    expect(h.posted('/inbox/messages')).toEqual([expect.objectContaining({
+      body: expect.objectContaining({ text: 'current result', settle: { epoch: 2 } }),
+    })]);
+  });
+
+  it('settles an older queued input against a saved claim without an attempt ID', async () => {
+    const h = harness({ local: { claims: { [id(1)]: { epoch: 1, peerId: LIN, continuation: false } } } });
+    const message = h.add(LIN, 'legacy', { claimed: true });
+    message.epoch = 1;
+    await h.inbox.settle(message.id, { kind: 'reply', text: 'legacy result' });
+    expect(h.posted('/inbox/messages')).toEqual([expect.objectContaining({
+      body: expect.objectContaining({ text: 'legacy result', settle: { epoch: 1 } }),
+    })]);
   });
 
   it('settles after a restart from the claim it saved', async () => {
@@ -400,7 +431,7 @@ describe('Cindy message inbox', () => {
     second.add(LIN, 'ping');
     second.rows[0].claimed = true;
     second.rows[0].epoch = 1;
-    await second.inbox.settle(message.id, { kind: 'reply', text: 'ok' });
+    await second.inbox.settle(message.id, { kind: 'reply', text: 'ok' }, second.local().claims[message.id]?.clientId);
     expect(second.calls.find(call => call.path === '/inbox/messages')?.body).toMatchObject({ replyToId: message.id, settle: { epoch: 1 } });
   });
 

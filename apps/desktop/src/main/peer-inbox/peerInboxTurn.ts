@@ -1,7 +1,6 @@
 import type { AgentEvent, Session, TurnPermissionPolicy } from '@cindy/maker-core';
 import { PLUGIN_REPLY_NO_REPLY } from '@cindy/maker-shared/message-source';
 
-import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
 import { observeHookTurn } from '../hook-control/turnObserver.js';
 import { channelGuestForceConfirmToolCall } from '../im/shared/channelToolPolicy.js';
 import { readImRuntimePorts } from '../im/shared/runtimePorts.js';
@@ -15,7 +14,7 @@ export type PeerInboxTurnOutcome =
   | { kind: 'no_reply' }
   | { kind: 'failed' };
 
-type OutcomeSink = (messageId: string, sessionId: string, outcome: PeerInboxTurnOutcome) => void;
+type OutcomeSink = (messageId: string, sessionId: string, outcome: PeerInboxTurnOutcome, clientId?: string) => void;
 
 let outcomeSink: OutcomeSink | undefined;
 const peerTurns = new WeakMap<Session, (generation: number) => {
@@ -23,8 +22,8 @@ const peerTurns = new WeakMap<Session, (generation: number) => {
   adopt(generation: number): void;
 } | undefined>();
 
-export function discardPeerInboxQueuedInput(sessionId: string, item: AgentInputQueuedMessage): void {
-  if (item.peerInbox) outcomeSink?.(item.peerInbox.messageId, sessionId, { kind: 'failed' });
+export function discardPeerInboxQueuedInput(sessionId: string, messageId: string, clientId: string): void {
+  outcomeSink?.(messageId, sessionId, { kind: 'failed' }, clientId);
 }
 
 export function peerInboxSilentStopContinuation(session: Session, generation: number) {
@@ -56,7 +55,7 @@ function wasStopped(completion: AgentEvent | undefined): boolean {
   return data?.aborted === true || data?.interrupted === true || data?.cancelled === true;
 }
 
-export function observePeerInboxReply(sessionId: string, messageId: string) {
+export function observePeerInboxReply(sessionId: string, messageId: string, clientId?: string) {
   const owner = getCurrentDbClientSnapshot();
   return (instance: object): (() => void) | undefined => {
     const ports = readImRuntimePorts();
@@ -76,7 +75,7 @@ export function observePeerInboxReply(sessionId: string, messageId: string) {
       if (settled) return;
       settled = true;
       if (peerTurns.get(session) === continuation) peerTurns.delete(session);
-      if (owner === getCurrentDbClientSnapshot()) outcomeSink?.(messageId, sessionId, outcome);
+      if (owner === getCurrentDbClientSnapshot()) outcomeSink?.(messageId, sessionId, outcome, clientId);
     };
     const observer = observeHookTurn({
       id: session.id,

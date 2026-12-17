@@ -713,7 +713,7 @@ describe('shared turn files moved out of register.ts', () => {
     const start = silentStopTurnEndSource.indexOf('export async function handleSilentStopTurnEndWithPorts(');
     const continuation = silentStopTurnEndSource.slice(start);
     const first = continuation.indexOf('productTurnWallClockTracker.preserveForContinuation(session.id);');
-    const second = continuation.indexOf('=> session.sendHostTurnContinuation(');
+    const second = continuation.indexOf('await session.sendHostTurnContinuation(');
     expect(first).toBeGreaterThanOrEqual(0);
     expect(second).toBeGreaterThanOrEqual(0);
     expect(first).toBeLessThan(second);

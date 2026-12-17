@@ -41,7 +41,7 @@ async function harness(options: {
   const settled: Array<{ path: string; body: unknown }> = [];
   const warnings: string[] = [];
   let broadcasts = 0;
-  let outcome: ((messageId: string, sessionId: string, outcome: PeerInboxOutcome) => Promise<void> | undefined) | null = null;
+  let outcome: ((messageId: string, sessionId: string, outcome: PeerInboxOutcome, clientId?: string) => Promise<void> | undefined) | null = null;
   let preferenceListener: ((key: string) => void) | null = null;
   const message = {
     id: MESSAGE, seq: '1', threadId: MESSAGE, fromId: LIN, toId: 'me', replyToId: null, text: 'Is the build green?',
@@ -104,7 +104,7 @@ describe('Cindy message inbox holder', () => {
     const h = await harness();
     await h.holder.inbox().sync();
     expect(h.sent).toEqual([{
-      route: ROUTE, title: 'Message from Lin', message: 'Is the build green?', clientId: `peer-inbox:${MESSAGE}`,
+      route: ROUTE, title: 'Message from Lin', message: 'Is the build green?', clientId: `peer-inbox:${MESSAGE}:1`,
       sourcePlugin: { pluginId: `cindy-peer:${LIN}`, name: 'Lin' }, peerInbox: { messageId: MESSAGE },
       assertCurrent: expect.any(Function),
     }]);
@@ -139,7 +139,7 @@ describe('Cindy message inbox holder', () => {
   it('returns the finished turn as the reply to the sender', async () => {
     const h = await harness();
     await h.holder.inbox().sync();
-    await h.outcome()!(MESSAGE, 'task-new', { kind: 'reply', text: 'Green since 14:00.' });
+    await h.outcome()!(MESSAGE, 'task-new', { kind: 'reply', text: 'Green since 14:00.' }, `peer-inbox:${MESSAGE}:1`);
     expect(h.settled).toEqual([expect.objectContaining({
       path: '/inbox/messages',
       body: expect.objectContaining({ to: LIN, replyToId: MESSAGE, text: 'Green since 14:00.', settle: { epoch: 1 } }),

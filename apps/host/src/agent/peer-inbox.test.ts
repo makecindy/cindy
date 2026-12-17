@@ -28,7 +28,7 @@ function host(t: TestContext, options: {
   if (options.local) fs.writeFileSync(file, JSON.stringify(options.local));
   let ready = options.ready ?? true;
   let holdGeneration = 0;
-  let outcome: ((messageId: string, sessionId: string, outcome: PeerInboxOutcome) => Promise<void> | undefined) | null = null;
+  let outcome: ((messageId: string, sessionId: string, outcome: PeerInboxOutcome, clientId?: string) => Promise<void> | undefined) | null = null;
   const paths: string[] = [];
   const posted: Array<{ path: string; body: unknown }> = [];
   const created: Array<Record<string, unknown>> = [];
@@ -97,7 +97,7 @@ test('the Host opens a conversation task for a Cindy message and queues it as a 
   }]);
   assert.deepEqual(h.enqueued, [{
     sessionId: 'task-new',
-    item: { clientId: `peer-inbox:${MESSAGE}`, text: 'Is the build green?' },
+    item: { clientId: `peer-inbox:${MESSAGE}:1`, text: 'Is the build green?' },
     handoff: { sourcePlugin: { pluginId: `cindy-peer:${LIN}`, name: 'Lin' }, peerInbox: { messageId: MESSAGE }, firstInput: true },
   }]);
   assert.deepEqual(h.discarded, []);
@@ -123,7 +123,7 @@ test('a reply from the other person continues the task that asked', async t => {
 test('the finished turn goes back to the sender as the reply', async t => {
   const h = host(t);
   await h.inbox.inbox()!.sync();
-  await h.outcome()!(MESSAGE, 'task-new', { kind: 'reply', text: 'Green since 14:00.' });
+  await h.outcome()!(MESSAGE, 'task-new', { kind: 'reply', text: 'Green since 14:00.' }, `peer-inbox:${MESSAGE}:1`);
   assert.equal(h.posted.length, 1);
   assert.equal(h.posted[0].path, '/inbox/messages');
   assert.deepEqual({ ...(h.posted[0].body as Record<string, unknown>), operationId: undefined },
@@ -158,7 +158,7 @@ test('the Host has no inbox while it is signed out or the desktop app holds the 
   h.setReady(false);
   const before = h.paths.length;
   await assert.rejects(live.thread(MESSAGE), { code: 'UNAVAILABLE' });
-  h.outcome()!(MESSAGE, 'task-new', { kind: 'reply', text: 'late' });
+  h.outcome()!(MESSAGE, 'task-new', { kind: 'reply', text: 'late' }, `peer-inbox:${MESSAGE}:1`);
   assert.equal(h.inbox.inbox(), null);
   await live.sync();
   assert.equal(h.paths.length, before);
@@ -180,7 +180,7 @@ test('a reply prepared before a profile hold cannot dispatch after desktop relea
   });
   const stale = h.inbox.inbox()!;
   await stale.sync();
-  const reply = h.outcome()!(MESSAGE, 'task-new', { kind: 'reply', text: 'Too late' });
+  const reply = h.outcome()!(MESSAGE, 'task-new', { kind: 'reply', text: 'Too late' }, `peer-inbox:${MESSAGE}:1`);
   await started.promise;
   h.setReady(false);
   h.setReady(true);
@@ -207,7 +207,7 @@ test('a local inbox write cannot commit after desktop takes the profile', async 
       await release.promise;
     }
   });
-  const reply = h.outcome()!(MESSAGE, 'task-new', { kind: 'reply', text: 'Too late' });
+  const reply = h.outcome()!(MESSAGE, 'task-new', { kind: 'reply', text: 'Too late' }, `peer-inbox:${MESSAGE}:1`);
   await started.promise;
   h.setReady(false);
   release.resolve();

@@ -43,7 +43,7 @@ export interface PeerInboxHolderPorts {
   request: AccountPreferenceRequest;
   preferences: AccountPreferences;
   subscribePreferenceChanges(listener: (key: string) => void): () => void;
-  bindTurnOutcome(sink: (messageId: string, sessionId: string, outcome: PeerInboxOutcome) => Promise<void> | undefined): () => void;
+  bindTurnOutcome(sink: (messageId: string, sessionId: string, outcome: PeerInboxOutcome, clientId?: string) => Promise<void> | undefined): () => void;
   ownerKey(): string;
   lifetime?(): number | null;
   localStateFile(): string;
@@ -84,7 +84,7 @@ export function createPeerInboxHolder(ports: PeerInboxHolderPorts) {
     const result = await host.send({
       ...(input.sessionId ? { targetSessionId: input.sessionId } : { route, title: host.taskTitle(input.peer.name) }),
       message: input.text,
-      clientId: `peer-inbox:${input.messageId}`,
+      clientId: input.clientId,
       sourcePlugin: peerSourcePlugin(input.peer.id, input.peer.name, input.continuation),
       peerInbox: { messageId: input.messageId },
       assertCurrent,
@@ -144,7 +144,7 @@ export function createPeerInboxHolder(ports: PeerInboxHolderPorts) {
     current = null;
   }
 
-  const stopOutcome = ports.bindTurnOutcome((messageId, _sessionId, outcome) => inbox().settle(messageId, outcome));
+  const stopOutcome = ports.bindTurnOutcome((messageId, _sessionId, outcome, clientId) => inbox().settle(messageId, outcome, clientId));
   const stopPreferences = ports.subscribePreferenceChanges(key => {
     if (key === PEER_INBOX_PREFERENCE_KEY) inbox().noteChanged();
   });

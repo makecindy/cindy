@@ -90,59 +90,62 @@ export async function handleSilentStopTurnEndWithPorts(
       productTurnWallClockTracker.preserveForContinuation(session.id);
       const clientId = randomUUID();
       const peerTurn = peerInboxSilentStopContinuation(session, generation);
-      const send = (permissions: Partial<SessionSendOptions>) => session.sendHostTurnContinuation(
-        { type: 'user', content: SILENT_STOP_RESUME_PROMPT },
-        {
-          ...permissions,
-          origin: turnOrigin,
-          onDispatching: () => advanceRuntimeRecoveryNotice(session),
-          ...(guestTurn && {
-            afterTurnReserved: async () => {
-              guestTurn();
-              blockSharedGuestMemoryForTurn(session);
-              await permissions.afterTurnReserved?.();
-            },
-          }),
-          onTurnReserved: (reserved: number) => {
-            binding.sendOpts.onTurnReserved(reserved);
-            peerTurn?.adopt(reserved);
-            if (startContinuationMarker) reservedGeneration = reserved;
-          },
-          onAccepted: async (signal) => {
-            await createDbMessage(session.id, {
-              clientId,
-              role: 'user',
-              content: SILENT_STOP_RESUME_PROMPT,
-              agentMeta: {
-                delivery: 'turn',
-                autoResume: true,
-                ...(turnOrigin?.kind === 'scheduler' && turnOrigin.scheduleId
-                  ? {
-                      origin: {
-                        kind: 'scheduler' as const,
-                        scheduleId: turnOrigin.scheduleId,
-                        ...(turnOrigin.scheduleName
-                          ? { scheduleName: turnOrigin.scheduleName }
-                          : {}),
-                        ...(turnOrigin.runId ? { runId: turnOrigin.runId } : {}),
-                      },
-                    }
-                  : {}),
+      const send = async (permissions: Partial<SessionSendOptions>) => {
+        const result = await session.sendHostTurnContinuation(
+          { type: 'user', content: SILENT_STOP_RESUME_PROMPT },
+          {
+            ...permissions,
+            origin: turnOrigin,
+            onDispatching: () => advanceRuntimeRecoveryNotice(session),
+            ...(guestTurn && {
+              afterTurnReserved: async () => {
+                guestTurn();
+                blockSharedGuestMemoryForTurn(session);
+                await permissions.afterTurnReserved?.();
               },
-            });
-            if (reservedGeneration !== undefined && !signal?.aborted) {
-              undoMarker = await startContinuationMarker?.(reservedGeneration, signal);
-            }
+            }),
+            onTurnReserved: (reserved: number) => {
+              binding.sendOpts.onTurnReserved(reserved);
+              peerTurn?.adopt(reserved);
+              if (startContinuationMarker) reservedGeneration = reserved;
+            },
+            onAccepted: async (signal) => {
+              await createDbMessage(session.id, {
+                clientId,
+                role: 'user',
+                content: SILENT_STOP_RESUME_PROMPT,
+                agentMeta: {
+                  delivery: 'turn',
+                  autoResume: true,
+                  ...(turnOrigin?.kind === 'scheduler' && turnOrigin.scheduleId
+                    ? {
+                        origin: {
+                          kind: 'scheduler' as const,
+                          scheduleId: turnOrigin.scheduleId,
+                          ...(turnOrigin.scheduleName
+                            ? { scheduleName: turnOrigin.scheduleName }
+                            : {}),
+                          ...(turnOrigin.runId ? { runId: turnOrigin.runId } : {}),
+                        },
+                      }
+                    : {}),
+                },
+              });
+              if (reservedGeneration !== undefined && !signal?.aborted) {
+                undoMarker = await startContinuationMarker?.(reservedGeneration, signal);
+              }
+            },
           },
-        },
-      );
-      const sendResult = peerTurn
+        );
+        const outcome = toDesktopSessionDispatchOutcome(result, {
+          source: 'silent-stop-auto-resume',
+          context: `maker-ipc.silent-stop.auto-resume sessionId=${session.id}`,
+        });
+        return { ...result, outcome };
+      };
+      const { outcome } = peerTurn
         ? await withImTurnPermissions({ session, policy: peerTurn.policy }, send)
         : await send({});
-      const outcome = toDesktopSessionDispatchOutcome(sendResult, {
-        source: 'silent-stop-auto-resume',
-        context: `maker-ipc.silent-stop.auto-resume sessionId=${session.id}`,
-      });
       if (!outcome.dispatched) {
         silentStopAutoResumeGuard.noteResumeSendFailed(session.id);
         binding.rollbackBinding();

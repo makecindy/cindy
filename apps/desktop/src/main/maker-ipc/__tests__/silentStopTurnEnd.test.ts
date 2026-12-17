@@ -168,7 +168,7 @@ describe('silent-stop termination diagnostics', () => {
       maker: () => ({ getSession: () => h.session }),
       sessionControl: { onSilentStopSettled: () => () => {} },
     } as unknown as ReturnType<typeof imRuntimePorts.readImRuntimePorts>);
-    const dispose = observePeerInboxReply('s', 'inbox-message')(h.session);
+    const dispose = observePeerInboxReply('s', 'inbox-message', 'inbox-input')(h.session);
     try {
       h.emit('done', { silentStop: true });
       expect(outcome).not.toHaveBeenCalled();
@@ -182,7 +182,7 @@ describe('silent-stop termination diagnostics', () => {
       h.emit('text', { text: 'Only for the intended recipient' });
       h.finishTurn();
       await vi.waitFor(() => expect(outcome).toHaveBeenCalledExactlyOnceWith('inbox-message', 's',
-        resumed ? { kind: 'reply', text: 'Only for the intended recipient' } : { kind: 'failed' }));
+        resumed ? { kind: 'reply', text: 'Only for the intended recipient' } : { kind: 'failed' }, 'inbox-input'));
     } finally {
       dispose?.();
       unbind();

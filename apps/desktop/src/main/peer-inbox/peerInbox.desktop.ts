@@ -5,7 +5,8 @@ import {
   desktopAccountPreferenceChanges,
   requestDesktopChatAccount,
 } from '../account-preferences/accountPreferences.desktop.js';
-import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../appSessionState.js';
+import { activeOwnerScopeKey, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../appSessionState.js';
+import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { createLogger } from '../logger.js';
 import type { PeerInbox } from './peerInboxCore.js';
 import { createPeerInboxHolder, type PeerInboxHost } from './peerInboxHolderCore.js';
@@ -22,6 +23,7 @@ export function createDesktopPeerInboxHolder(host: PeerInboxHost) {
     subscribePreferenceChanges: listener => desktopAccountPreferenceChanges.subscribe(listener),
     bindTurnOutcome: bindPeerInboxTurnOutcome,
     ownerKey: activeOwnerScopeKey,
+    lifetime: () => isAppSessionBoundaryPending() ? null : getCurrentDbClientSnapshot()?.clientEpoch ?? null,
     localStateFile: () => ownerScopedUserDataPath(PEER_INBOX_LOCAL_STATE_FILE),
     deviceName: () => os.hostname().replace(/\.local$/i, ''),
     warn: message => log.warn(message),
