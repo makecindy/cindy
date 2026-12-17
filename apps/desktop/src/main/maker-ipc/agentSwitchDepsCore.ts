@@ -8,7 +8,7 @@ import { getActiveCatalog } from '../maker-host/active-catalog.js';
 import { setThinkingEnabledInMemory } from '../maker-host/newMakerDefaultsCache.js';
 import { MAKER_PUSH } from './channels.js';
 import { lookupVerifiedContextWindow } from './contextOverflowRollover.js';
-import { describeErrorChain } from '../utils/errorChain.js';
+import { assertWorkingDirReadyForSwitch, type SwitchWorkingDirPreflight } from './workingDirectoryPreflight.js';
 import type { MakerSessionAgentSwitchHandlerDeps } from './sessionAgentSwitchHandler.js';
 
 type SwitchDeps = MakerSessionAgentSwitchHandlerDeps;
@@ -102,12 +102,7 @@ export interface SwitchedSessionBootstrapPorts {
   readSessionExtraDirsFromDb(sessionId: string): Promise<string[]>;
   directoryGrantsForRuntime(dirs: readonly string[]): Partial<CreateOpts>;
   readSessionWritableDirsFromDb(sessionId: string): Promise<string[]>;
-  prepareWorkingDirForStart(
-    sessionId: string,
-    workingDir: CreateOpts['workingDir'],
-    agentKind: CreateOpts['agentKind'],
-    remoteHostId: CreateOpts['remoteHostId'],
-  ): Promise<boolean>;
+  prepareWorkingDirForStart: SwitchWorkingDirPreflight;
   ensureRemoteReadyForSessionStart(params: { createOpts?: unknown }): Promise<unknown>;
   bootstrapSession(opts: CreateOpts, assertAccess?: () => void, nativeHistoryResume?: boolean): Promise<unknown>;
   broadcastSessionCreated(sessionId: string): void;
@@ -171,15 +166,17 @@ export function createSwitchedSessionBootstrap({
         if (writableDirs.length > 0) co.writableDirs = writableDirs;
       }
       assertOwner();
-      const workingDirReady = await prepareWorkingDirForStart(sessionId, co.workingDir, co.agentKind, co.remoteHostId)
-        .catch((err: unknown) => {
-          log.warn('agent-switch bootstrap: working directory check failed', { sessionId, err: describeErrorChain(err) });
-          return null;
-        });
-      assertOwner();
-      if (workingDirReady === false) {
-        log.warn('agent-switch bootstrap: working directory not ready before engine start', { sessionId });
-      }
+      await assertWorkingDirReadyForSwitch({
+        sessionId,
+        workingDir: co.workingDir,
+        agentKind: co.agentKind,
+        remoteHostId: co.remoteHostId,
+        preferFallbackOnMissing: opts?.preferFallbackOnMissing,
+        prepareWorkingDirForStart,
+        assertCurrent: assertOwner,
+        log,
+        logMessage: 'agent-switch bootstrap: working directory check failed',
+      });
       await ensureRemoteReadyForSessionStart({ createOpts: co });
       assertOwner();
       await bootstrapSession(co, assertOwner, opts?.nativeHistoryResume);

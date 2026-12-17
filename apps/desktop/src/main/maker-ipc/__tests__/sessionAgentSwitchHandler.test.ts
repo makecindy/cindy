@@ -35,6 +35,8 @@ import type { SharedTaskPeerCapture } from '../../device-link/sharedTaskDispatch
 import { createSharedTaskSettingGuard } from '../sharedTaskSetting';
 import { isTrustedAppRendererEventForLocation } from '../../security/trustedAppRenderer';
 import { throwIpcError } from '../../utils/ipcValidate';
+import { WorkingDirectoryNotReadyError } from '../workingDirectoryPreflight';
+import { decideProviderGroupFailure, providerGroupFailureSignals } from '../../provider-group/failurePolicy';
 
 function makeRow(overrides: Partial<AgentSwitchSessionRow> = {}): AgentSwitchSessionRow {
   return {
@@ -4287,4 +4289,338 @@ it.each([true, false])('switches a plugin engine to another computer with an exp
   expect(handoff).toContain('"session_ids":["s1"]');
   expect(deps.bootstrapSwitchedSession).not.toHaveBeenCalled();
   expect(clearProviderGroupBinding).toHaveBeenCalledTimes(group ? 0 : 1);
+});
+
+describe('working directory not ready during agent switch', () => {
+  it.each(['codex', 'acp'] as const)(
+    'aborts parked %s switch before closing or mutating DB when working directory is not ready',
+    async (targetAgentKind) => {
+      const prepareWorkingDirForStart = vi.fn(async () => false);
+      const { deps } = makeDeps({
+        getSessionRow: vi.fn(async () => makeRow({
+          source: 'desktop', workingDir: '/project', agentKind: 'cc', model: 'claude-fable-5', providerId: 'xd',
+        })),
+        findParkedEngineSession: vi.fn(async () => ({
+          sdkSessionId: 'parked-sdk-1',
+          watermarkCreatedAt: 1,
+          watermarkRowid: 1,
+        })),
+        admitPluginEngineTarget: targetAgentKind === 'acp'
+          ? vi.fn((target: { providerId: string; model: string; effort?: string; permissionMode?: string | null }) => ({
+            providerId: target.providerId,
+            engineName: 'Example',
+            model: target.model,
+            effort: target.effort ?? '',
+            permissionMode: target.permissionMode ?? 'default',
+          }))
+          : undefined,
+        prepareWorkingDirForStart,
+      });
+
+      const err = await performSessionAgentSwitch(deps, {
+        sessionId: 's1',
+        targetAgentKind,
+        model: targetAgentKind === 'acp' ? 'test' : 'gpt-5.5',
+        providerId: targetAgentKind === 'acp' ? 'acp-plugin:_root__example:ag' : 'openai',
+        applyNow: true,
+      }).catch((error: unknown) => error);
+
+      expect(err).toBeInstanceOf(WorkingDirectoryNotReadyError);
+      expect(prepareWorkingDirForStart).toHaveBeenCalledWith(
+        's1',
+        '/project',
+        targetAgentKind,
+        undefined,
+        { assertWritable: expect.any(Function) },
+      );
+      expect(deps.closeSession).not.toHaveBeenCalled();
+      expect(deps.applyAgentSwitchToDb).not.toHaveBeenCalled();
+      expect(deps.insertBoundaryMessage).not.toHaveBeenCalled();
+      expect(deps.setPendingHandoff).not.toHaveBeenCalled();
+      expect(deps.bootstrapSwitchedSession).not.toHaveBeenCalled();
+      expect(
+        decideProviderGroupFailure(providerGroupFailureSignals(err), 'target'),
+      ).toEqual({ action: 'stay', why: 'task-state' });
+    },
+  );
+
+  it('aborts native-history relocation before closing or transferring when working directory is not ready', async () => {
+    const prepareWorkingDirForStart = vi.fn(async () => false);
+    const { deps } = makeDeps({
+      getSessionRow: vi.fn(async () => makeRow({
+        workingDir: '/project', agentKind: 'codex', model: 'gpt-5.5', providerId: 'openai', agentDeviceId: 'mac-a', sdkSessionId: 'src-sdk',
+      })),
+      relocateNativeHistory: vi.fn(async () => 'relocated-sdk'),
+      prepareWorkingDirForStart,
+    });
+
+    await expect(
+      performSessionAgentSwitch(deps, {
+        sessionId: 's1',
+        targetAgentKind: 'codex',
+        model: 'gpt-5.5',
+        providerId: 'openai',
+        agentDeviceId: 'mac-b',
+        applyNow: true,
+      }),
+    ).rejects.toBeInstanceOf(WorkingDirectoryNotReadyError);
+
+    expect(prepareWorkingDirForStart).toHaveBeenCalledTimes(1);
+    expect(deps.closeSession).not.toHaveBeenCalled();
+    expect(deps.relocateNativeHistory).not.toHaveBeenCalled();
+    expect(deps.applyAgentSwitchToDb).not.toHaveBeenCalled();
+    expect(deps.bootstrapSwitchedSession).not.toHaveBeenCalled();
+  });
+
+  it('retains the pending switch intent and propagates WorkingDirectoryNotReadyError on first send until workdir recovers', async () => {
+    const pending = createPendingAgentSwitchRegistry();
+    const prepareWorkingDirForStart = vi.fn()
+      .mockResolvedValueOnce(false)
+      .mockResolvedValueOnce(true);
+    const { deps } = makeDeps({
+      getSessionRow: vi.fn(async () => makeRow({
+        workingDir: '/project', agentKind: 'cc', model: 'claude-fable-5', providerId: 'xd',
+      })),
+      findParkedEngineSession: vi.fn(async () => ({
+        sdkSessionId: 'parked-sdk-1',
+        watermarkCreatedAt: 1,
+        watermarkRowid: 1,
+      })),
+      pendingSwitches: pending,
+      prepareWorkingDirForStart,
+    });
+
+    await performSessionAgentSwitch(deps, {
+      sessionId: 's1',
+      targetAgentKind: 'codex',
+      model: 'gpt-5.5',
+      providerId: 'openai',
+    });
+    expect(pending.get('s1')).toMatchObject({ targetAgentKind: 'codex', model: 'gpt-5.5' });
+
+    await expect(applyPendingAgentSwitchIfIdle(deps, 's1')).rejects.toBeInstanceOf(WorkingDirectoryNotReadyError);
+    expect(deps.closeSession).not.toHaveBeenCalled();
+    expect(deps.applyAgentSwitchToDb).not.toHaveBeenCalled();
+    expect(pending.get('s1')).toMatchObject({ targetAgentKind: 'codex', model: 'gpt-5.5', preparation: 'failed' });
+
+    await expect(applyPendingAgentSwitchIfIdle(deps, 's1')).resolves.toBeUndefined();
+    expect(deps.applyAgentSwitchToDb).toHaveBeenCalledWith(
+      's1',
+      expect.objectContaining({ agentKind: 'codex', sdkSessionId: 'parked-sdk-1' }),
+    );
+    expect(deps.bootstrapSwitchedSession).toHaveBeenCalledTimes(1);
+    expect(pending.get('s1')).toBeUndefined();
+  });
+
+  it('threads preferFallbackOnMissing for scheduled switches and scheduled pending applies', async () => {
+    const prepareWorkingDirForStart = vi.fn(async () => true);
+    const pending = createPendingAgentSwitchRegistry();
+    const { deps } = makeDeps({
+      getSessionRow: vi.fn(async () => makeRow({
+        workingDir: '/project', agentKind: 'cc', model: 'claude-fable-5', providerId: 'xd',
+      })),
+      findParkedEngineSession: vi.fn(async () => ({
+        sdkSessionId: 'parked-sdk-1',
+        watermarkCreatedAt: 1,
+        watermarkRowid: 1,
+      })),
+      pendingSwitches: pending,
+      prepareWorkingDirForStart,
+    });
+
+    await performSessionAgentSwitch(deps, {
+      sessionId: 's1',
+      targetAgentKind: 'codex',
+      model: 'gpt-5.5',
+      providerId: 'openai',
+      applyNow: true,
+      scheduledModelSwitch: true,
+    });
+    expect(prepareWorkingDirForStart).toHaveBeenNthCalledWith(
+      1,
+      's1',
+      '/project',
+      'codex',
+      undefined,
+      { preferFallbackOnMissing: true, assertWritable: expect.any(Function) },
+    );
+    expect(deps.bootstrapSwitchedSession).toHaveBeenNthCalledWith(
+      1,
+      's1',
+      expect.objectContaining({ preferFallbackOnMissing: true }),
+    );
+
+    await pending.set('s1', {
+      targetAgentKind: 'codex',
+      model: 'gpt-5.5',
+      providerId: 'openai',
+    });
+    await applyPendingAgentSwitchIfIdle(deps, 's1', { bootstrapAfterSwitch: true, scheduled: true });
+    expect(prepareWorkingDirForStart).toHaveBeenNthCalledWith(
+      2,
+      's1',
+      '/project',
+      'codex',
+      undefined,
+      { preferFallbackOnMissing: true, assertWritable: expect.any(Function) },
+    );
+    expect(deps.bootstrapSwitchedSession).toHaveBeenNthCalledWith(
+      2,
+      's1',
+      expect.objectContaining({ preferFallbackOnMissing: true }),
+    );
+  });
+
+  it('preserves owner-change and non-filesystem admission errors during pre-mutation workdir preflight', async () => {
+    const admissionError = new Error('[UNSUPPORTED_CAPABILITY] Host does not yet support provider groups');
+    let owner = 1;
+    const { deps } = makeDeps({
+      getSessionRow: vi.fn(async () => makeRow({
+        workingDir: '/project', agentKind: 'cc', model: 'claude-fable-5', providerId: 'xd',
+      })),
+      findParkedEngineSession: vi.fn(async () => ({
+        sdkSessionId: 'parked-sdk-1',
+        watermarkCreatedAt: 1,
+        watermarkRowid: 1,
+      })),
+      readOwnerGeneration: () => owner,
+      prepareWorkingDirForStart: vi.fn()
+        .mockRejectedValueOnce(admissionError)
+        .mockImplementationOnce(async () => {
+          owner = 2;
+          return false;
+        }),
+    });
+
+    await expect(
+      performSessionAgentSwitch(deps, {
+        sessionId: 's1',
+        targetAgentKind: 'codex',
+        model: 'gpt-5.5',
+        providerId: 'openai',
+        applyNow: true,
+      }),
+    ).rejects.toBe(admissionError);
+
+    await expect(
+      performSessionAgentSwitch(deps, {
+        sessionId: 's1',
+        targetAgentKind: 'codex',
+        model: 'gpt-5.5',
+        providerId: 'openai',
+        applyNow: true,
+      }),
+    ).rejects.toThrow('REMOTE_AGENT_ACCOUNT_CHANGED');
+    expect(deps.closeSession).not.toHaveBeenCalled();
+    expect(deps.applyAgentSwitchToDb).not.toHaveBeenCalled();
+  });
+
+  it('restores source and rethrows on quota-rebalance native probe when workdir disappears before bootstrap', async () => {
+    let row = makeRow({
+      workingDir: '/project', agentKind: 'codex', model: 'gpt-5.5', providerId: 'openai', agentDeviceId: 'mac-a', sdkSessionId: 'src-sdk',
+    });
+    const { deps } = makeDeps({
+      getSessionRow: vi.fn(async () => ({ ...row })),
+      relocateNativeHistory: vi.fn(async () => 'relocated-sdk'),
+      applyAgentSwitchToDb: vi.fn(async (_id, patch) => {
+        row = { ...row, ...patch, providerId: patch.providerId ?? null };
+      }),
+      bootstrapSwitchedSession: vi.fn(async () => {
+        throw new WorkingDirectoryNotReadyError('s1');
+      }),
+    });
+
+    await expect(
+      performSessionAgentSwitch(deps, {
+        sessionId: 's1',
+        targetAgentKind: 'codex',
+        model: 'gpt-5.5',
+        providerId: 'openai',
+        agentDeviceId: 'mac-b',
+        applyNow: true,
+        providerGroupRelocation: true,
+        providerGroupSwitchReason: 'quota-rebalance',
+      }),
+    ).rejects.toBeInstanceOf(WorkingDirectoryNotReadyError);
+
+    expect(deps.bootstrapSwitchedSession).toHaveBeenCalledTimes(1);
+    expect(deps.insertBoundaryMessage).not.toHaveBeenCalled();
+    expect(deps.setPendingHandoff).not.toHaveBeenCalled();
+    expect(row).toMatchObject({
+      agentKind: 'codex',
+      model: 'gpt-5.5',
+      providerId: 'openai',
+      agentDeviceId: 'mac-a',
+      sdkSessionId: 'src-sdk',
+    });
+  });
+
+  it('lets applyPendingAgentSwitchIfIdle absorb workdir-not-ready after same-agent selection lands while rethrowing other errors', async () => {
+    const pending = createPendingAgentSwitchRegistry();
+    await pending.set('s1', {
+      targetAgentKind: 'codex',
+      model: 'gpt-5.5',
+      providerId: 'openai',
+      sameAgentSelection: true,
+    });
+    const selectSameAgentModel = vi.fn(async () => ({ deferred: false, superseded: false }));
+    const { deps } = makeDeps({
+      getLiveSession: vi.fn(() => undefined),
+      pendingSwitches: pending,
+      selectSameAgentModel,
+      bootstrapSwitchedSession: vi.fn(async () => {
+        throw new WorkingDirectoryNotReadyError('s1');
+      }),
+    });
+
+    await expect(
+      applyPendingAgentSwitchIfIdle(deps, 's1', { bootstrapAfterSwitch: true }),
+    ).resolves.toBeUndefined();
+    expect(selectSameAgentModel).toHaveBeenCalledTimes(1);
+    expect(pending.get('s1')).toBeUndefined();
+
+    await pending.set('s1', {
+      targetAgentKind: 'codex',
+      model: 'gpt-5.5',
+      providerId: 'openai',
+      sameAgentSelection: true,
+    });
+    vi.mocked(deps.bootstrapSwitchedSession).mockRejectedValueOnce(new Error('REMOTE_AGENT_ACCOUNT_CHANGED'));
+    await expect(
+      applyPendingAgentSwitchIfIdle(deps, 's1', { bootstrapAfterSwitch: true }),
+    ).rejects.toThrow('REMOTE_AGENT_ACCOUNT_CHANGED');
+  });
+
+  it('preserves committed parked native session without wiping sdkSessionId if workdir disappears before bootstrap', async () => {
+    const { deps } = makeDeps({
+      getSessionRow: vi.fn(async () => makeRow({
+        workingDir: '/project', agentKind: 'cc', model: 'claude-fable-5', providerId: 'xd',
+      })),
+      findParkedEngineSession: vi.fn(async () => ({
+        sdkSessionId: 'parked-sdk-1',
+        watermarkCreatedAt: 1,
+        watermarkRowid: 1,
+      })),
+      prepareWorkingDirForStart: vi.fn(async () => true),
+      bootstrapSwitchedSession: vi.fn(async () => {
+        throw new WorkingDirectoryNotReadyError('s1');
+      }),
+    });
+
+    const result = await performSessionAgentSwitch(deps, {
+      sessionId: 's1',
+      targetAgentKind: 'codex',
+      model: 'gpt-5.5',
+      providerId: 'openai',
+      applyNow: true,
+    });
+
+    expect(result).toMatchObject({ switched: true, engineReady: false });
+    expect(result.bootstrapError).toContain('[WORKDIR_MISSING]');
+    expect(deps.applyResumeFallbackAtomically).not.toHaveBeenCalled();
+    expect(deps.applyAgentSwitchToDb).toHaveBeenCalledWith(
+      's1',
+      expect.objectContaining({ sdkSessionId: 'parked-sdk-1' }),
+    );
+  });
 });

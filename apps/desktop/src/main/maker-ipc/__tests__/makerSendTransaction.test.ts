@@ -1,5 +1,5 @@
 import { DeviceLinkError } from '@cindy/device-link';
-import { createWorkingDirectoryPreflight } from '../workingDirectoryPreflight';
+import { createWorkingDirectoryPreflight, WorkingDirectoryNotReadyError } from '../workingDirectoryPreflight';
 import { PluginEngineAccountModelUnavailableError } from '../../plugin-engine-accounts/accountSelectionFailure.js';
 import { createOrcaTeamRosterNotes, type OrcaRosterMember } from '../orcaTeamRosterNote.js';
 import { RESTRICTED_DIRECTORY_REFRESH } from '../../__tests__/fixtures/acpDirectoryGrants';
@@ -9889,5 +9889,24 @@ describe('Orca roster notes at new turn dispatch', () => {
     expect(prepareCleanSafetyRebuild).toHaveBeenCalledWith('session-1', {
       onlyIfTrailingRefusal: true,
     });
+  });
+
+  it('translates WorkingDirectoryNotReadyError from applyPendingAgentSwitch into standard WORKDIR_MISSING outcome', async () => {
+    const { deps, session } = createDeps({
+      applyPendingAgentSwitch: vi.fn(async () => {
+        throw new WorkingDirectoryNotReadyError('session-1');
+      }),
+    });
+    const transaction = createMakerSendTransaction(deps);
+
+    const result = await transaction.sendToAgentAccepted('session-1', 'retry after switch');
+    expect(result).toMatchObject({
+      accepted: false,
+      reason: 'WORKDIR_MISSING',
+      outcome: expect.objectContaining({
+        code: 'WORKDIR_MISSING',
+      }),
+    });
+    expect(session.send).not.toHaveBeenCalled();
   });
 });
