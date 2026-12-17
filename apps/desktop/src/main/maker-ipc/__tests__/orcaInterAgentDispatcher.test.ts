@@ -227,6 +227,75 @@ describe('sender-chosen steering into an active turn', () => {
     targetSessionId: 'target-session', rawContent: 'Completed work', source: 'worker' as const,
     senderLabel: 'Worker', workerId: 'worker-1', meta: { source: 'orca', context: 'report-test' },
   };
+  const assignment = { ...report, source: 'lead' as const, senderLabel: 'Lead' };
+
+  it.each(['idle', 'replacement', 'closed', 'pending'] as const)('prepares the idle Worker route before dispatch (%s)', async mode => {
+    const replacement = createLiveSession(async (_message, opts) => {
+      await opts?.onAccepted?.();
+      return { accepted: true };
+    }, 'pi');
+    let pending = false;
+    const h = createHarness({
+      hasPendingAgentSwitch: () => pending,
+      prepareLiveModelGroupRoute: async () => {
+        h.order.push('route');
+        if (mode === 'replacement') vi.mocked(h.deps.getLiveSession).mockReturnValue(replacement);
+        if (mode === 'closed') vi.mocked(h.deps.getLiveSession).mockReturnValue(null);
+        pending = mode === 'pending';
+      },
+    });
+    const result = await h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage(assignment);
+    expect(result).toMatchObject({ ok: true, mode: mode === 'pending' ? 'queued' : 'dispatched' });
+    expect(h.order[0]).toBe('route');
+    expect(h.liveSession.send).toHaveBeenCalledTimes(mode === 'idle' ? 1 : 0);
+    expect(replacement.send).toHaveBeenCalledTimes(mode === 'replacement' ? 1 : 0);
+    expect(h.deps.sendToSessionInternal).toHaveBeenCalledTimes(mode === 'closed' ? 1 : 0);
+    expect(h.deps.enqueueQueuedMessage).toHaveBeenCalledTimes(mode === 'pending' ? 1 : 0);
+  });
+
+  it('passes image detection to routing before a direct assignment', async () => {
+    const prepareLiveModelGroupRoute = vi.fn(async () => {});
+    const h = createHarness({ prepareLiveModelGroupRoute, validateImageAttachments: async () => ({
+      ok: true, images: [{ path: '/fixture.png', name: 'fixture.png', ext: 'png', size: 10, mimeType: 'image/png' }],
+    }) });
+    await expect(h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({ ...assignment, imagePaths: ['/fixture.png'] }))
+      .resolves.toMatchObject({ mode: 'dispatched' });
+    expect(prepareLiveModelGroupRoute).toHaveBeenCalledExactlyOnceWith('target-session', true);
+    expect(h.liveSession.send.mock.calls[0]![0].content).toEqual(expect.arrayContaining([expect.objectContaining({ type: 'image' })]));
+  });
+
+  it('keeps a direct report receipt and commits only after routing and accepted send', async () => {
+    const h = createHarness({ hasPendingAgentSwitch: () => false,
+      prepareLiveModelGroupRoute: async () => { h.order.push('route'); },
+    });
+    const onAccepted = vi.fn(() => { h.order.push('accepted'); });
+    const onAcceptedCommit = vi.fn(() => { h.order.push('commit'); });
+    const onAcceptedRollback = vi.fn();
+    const input = { ...report, reportClientId: 'routed-report', onAccepted, onAcceptedCommit, onAcceptedRollback };
+    await expect(h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage(input))
+      .resolves.toMatchObject({ ok: true, mode: 'dispatched', clientId: 'routed-report' });
+    expect(h.order).toEqual(['route', 'send-called', 'db', 'change-set', 'accepted', 'vendor-released', 'commit']);
+    expect(h.deps.createDbMessage).toHaveBeenCalledExactlyOnceWith('target-session', expect.objectContaining({ clientId: 'routed-report' }));
+    expect(onAcceptedRollback).not.toHaveBeenCalled();
+  });
+
+  it('keeps routing pending on a running steer and evaluates it for the next idle turn', async () => {
+    const prepareLiveModelGroupRoute = vi.fn(async () => {});
+    const h = createHarness({ prepareLiveModelGroupRoute, steerControlInput: async () => 'steered' });
+    const live = Object.assign(h.liveSession, {
+      getTurnGeneration: () => 1, capabilities: { sameTurnSteer: { supported: true } },
+    });
+    h.deps.getLiveSession = () => live as ReturnType<typeof h.deps.getLiveSession>;
+    live.isTurnRunning.mockReturnValue(true);
+    await expect(h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage({ ...assignment, delivery: 'steer' }))
+      .resolves.toMatchObject({ ok: true, mode: 'steered' });
+    expect(prepareLiveModelGroupRoute).not.toHaveBeenCalled();
+    live.isTurnRunning.mockReturnValue(false);
+    await expect(h.dispatcher.dispatchOrEnqueueOrcaInterAgentMessage(assignment))
+      .resolves.toMatchObject({ ok: true, mode: 'dispatched' });
+    expect(prepareLiveModelGroupRoute).toHaveBeenCalledExactlyOnceWith('target-session', false);
+  });
+
   it('queues system follow-up events durably without a Worker report receipt or envelope', async () => {
     const h = createHarness();
     const label = '系统转发 · 工程 Worker 的跟进';
