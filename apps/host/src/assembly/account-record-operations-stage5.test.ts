@@ -77,6 +77,10 @@ async function fixture(t: TestContext) {
 
 const boundOpen = !!fs.constants.O_NOFOLLOW || process.platform === 'win32';
 const needsNoFollow = { skip: boundOpen ? false : 'Runtime lacks a no-follow or pinned outbox open' };
+function pinRefusal(error: unknown, codes: readonly string[]) {
+  return process.platform === 'win32' && codes.includes((error as NodeJS.ErrnoException).code ?? '') ? error : undefined;
+}
+const temporaries = async (directory: string) => (await fs.promises.readdir(directory)).filter(name => name.endsWith('.tmp'));
 
 test('outbox rechecks the original lease at atomic replace, including dirty list and unmatched remove', needsNoFollow, async t => {
   const f = await fixture(t), a = f.actions;
@@ -203,20 +207,37 @@ for (const swap of ['file', 'link'] as const) {
     for (const run of [() => f.actions['desktop:remote-outbox:list'](), () => f.actions['desktop:remote-outbox:upsert']({ ...pending, clientId: 'late' })]) {
       const openFile = fs.openSync;
       let swapped = 0;
+      let blocked: unknown;
       const opens = t.mock.method(fs, 'openSync', (...args: Parameters<typeof openFile>) => {
         if (!swapped && path.basename(String(args[0])) === queueFile) {
           swapped++;
-          fs.renameSync(file, file + '.held');
+          try { fs.renameSync(file, file + '.held'); }
+          catch (error) {
+            blocked = pinRefusal(error, ['EBUSY']);
+            throw error;
+          }
           fs.renameSync(file + '.link', file);
         }
         return openFile(...args);
       });
-      await assert.rejects(run(), swap === 'link' && fs.constants.O_NOFOLLOW ? { code: 'ELOOP' } : /outbox identity/i);
+      const refused = await run().then(() => assert.fail('published'), (error: NodeJS.ErrnoException) => error);
       opens.mock.restore();
       assert.equal(swapped, 1);
       assert.equal(await readFile(other, 'utf8'), sentinel);
+      assert.deepEqual(await temporaries(f.a.directory), []);
+      if (blocked) {
+        t.diagnostic('Windows pin refused the queue swap: ' + refused.code);
+        assert.equal(refused, blocked);
+        assert.equal(await readFile(file, 'utf8'), original);
+        assert.equal(fs.existsSync(file + '.held'), false);
+        assert.ok(fs.lstatSync(file + '.link'));
+        fs.renameSync(file, file + '.held');
+        fs.renameSync(file + '.held', file);
+        continue;
+      }
+      if (swap === 'link' && fs.constants.O_NOFOLLOW) assert.equal(refused.code, 'ELOOP');
+      else assert.match(refused.message, /outbox identity/i);
       assert.equal(await readFile(file + '.held', 'utf8'), original);
-      assert.deepEqual((await fs.promises.readdir(f.a.directory)).filter(name => name.endsWith('.tmp')), []);
       fs.renameSync(file, file + '.link');
       fs.renameSync(file + '.held', file);
     }
@@ -300,38 +321,65 @@ test('a changed file after its descriptor read or a redirected directory at publ
   const original = await readFile(file, 'utf8');
   await writeFile(other, 'other account');
   const read = fs.readFileSync;
+  let changedAfterRead = 0;
+  let readBlocked: unknown;
   const hook = t.mock.method(fs, 'readFileSync', (...args: Parameters<typeof read>) => {
     const bytes = read(...args);
-    if (typeof args[0] === 'number') fs.renameSync(file, file + '.old');
+    if (typeof args[0] === 'number') {
+      changedAfterRead++;
+      try { fs.renameSync(file, file + '.old'); }
+      catch (error) {
+        readBlocked = pinRefusal(error, ['EBUSY']);
+        throw error;
+      }
+    }
     return bytes;
   });
-  await assert.rejects(f.actions['desktop:remote-outbox:list'](), /outbox identity/i);
+  const stale = await f.actions['desktop:remote-outbox:list']().then(() => assert.fail('read'), (error: NodeJS.ErrnoException) => error);
   hook.mock.restore();
+  assert.equal(changedAfterRead, 1);
+  if (readBlocked) {
+    t.diagnostic('Windows pin refused the rename after the descriptor read: ' + stale.code);
+    assert.equal(stale, readBlocked);
+    assert.equal(fs.existsSync(file + '.old'), false);
+    assert.equal(await readFile(file, 'utf8'), original);
+    fs.renameSync(file, file + '.old');
+  } else assert.match(stale.message, /outbox identity/i);
   await fs.promises.rename(file + '.old', file);
+  assert.deepEqual((await f.actions['desktop:remote-outbox:list']()).map(record => record.clientId), ['c']);
   const backup = f.a.directory + '-original';
-  let pinned: string | undefined;
+  let redirected = 0;
+  let pinned: unknown;
   const write = fs.writeFileSync;
   const swap = t.mock.method(fs, 'writeFileSync', (...args: Parameters<typeof write>) => {
     write(...args);
     if (typeof args[0] === 'number' && fs.readdirSync(f.a.directory).some(name => name.endsWith('.tmp'))) {
+      redirected++;
       try { fs.renameSync(f.a.directory, backup); }
       catch (error) {
-        if (process.platform === 'win32') pinned = (error as NodeJS.ErrnoException).code ?? 'refused';
+        pinned = pinRefusal(error, ['EBUSY', 'EPERM']);
         throw error;
       }
       fs.symlinkSync(f.b.directory, f.a.directory, 'junction');
     }
   });
-  const refused = await f.actions['desktop:remote-outbox:remove-session']('s').then(() => assert.fail('published'), (error: Error) => error);
+  const refused = await f.actions['desktop:remote-outbox:remove-session']('s').then(() => assert.fail('published'), (error: NodeJS.ErrnoException) => error);
+  swap.mock.restore();
+  assert.equal(redirected, 1);
   if (pinned) {
-    t.diagnostic('Windows pin refused the directory rename: ' + pinned);
-    swap.mock.restore();
+    t.diagnostic('Windows pin refused the directory rename: ' + refused.code);
+    assert.equal(refused, pinned);
     assert.equal(await readFile(file, 'utf8'), original);
     assert.equal(await readFile(other, 'utf8'), 'other account');
+    assert.deepEqual(await fs.promises.readdir(f.a.directory), [queueFile]);
+    assert.deepEqual(await fs.promises.readdir(f.b.directory), [queueFile]);
+    assert.equal(fs.existsSync(backup), false);
+    fs.renameSync(f.a.directory, backup);
+    fs.renameSync(backup, f.a.directory);
+    assert.deepEqual((await f.actions['desktop:remote-outbox:list']()).map(record => record.clientId), ['c']);
     return;
   }
   assert.match(refused.message, /outbox identity/i);
-  swap.mock.restore();
   assert.equal(await readFile(other, 'utf8'), 'other account');
   assert.deepEqual(await fs.promises.readdir(f.b.directory), [queueFile]);
   assert.equal(await readFile(path.join(backup, queueFile), 'utf8'), original);
