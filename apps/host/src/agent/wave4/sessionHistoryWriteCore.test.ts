@@ -220,6 +220,9 @@ function commitChange(repo: string) {
   git('init', '-q');
   git('config', 'user.name', 'Test');
   git('config', 'user.email', 'test@example.invalid');
+  const info = path.join(git('rev-parse', '--absolute-git-dir'), 'info');
+  fs.mkdirSync(info, { recursive: true });
+  fs.writeFileSync(path.join(info, 'attributes'), 'sample.txt text eol=lf\n');
   const file = path.join(repo, 'sample.txt');
   fs.writeFileSync(file, 'initial\n');
   git('add', 'sample.txt');
@@ -412,10 +415,13 @@ test('a rewind with workspace restore reverts the file and history together thro
     sessionId: 'source', label: 'after', meta: { kind: 'after-edit', anchor: 'q', baselineCommit: start.commit },
   });
   const head = git('rev-parse', 'HEAD');
+  const history = git('log', '--format=%H %s');
   assert.equal((await f.rewind({}) as { id: string }).id, 'source');
-  assert.equal(fs.readFileSync(file, 'utf8'), 'initial\n');
+  assert.deepEqual(fs.readFileSync(file), Buffer.from('initial\n'));
   assert.equal(git('rev-parse', 'HEAD'), head);
+  assert.equal(git('log', '--format=%H %s'), history);
   assert.deepEqual([f.state.rewinds, f.rewound()], [1, ['q', 'reply']]);
+  assert.deepEqual(f.events, [{ type: 'message_deleted', sessionId: 'source', clientIds: ['q', 'reply'] }]);
   assert.equal(f.maker.getSession('source'), undefined);
 });
 
