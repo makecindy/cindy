@@ -652,7 +652,7 @@ function toolResultText(content: unknown, mode: 'input' | 'result' | 'acp-recove
       return sanitizeInlineText(mode === 'acp-recovery' ? withoutAudioData(content) : content);
     }
     try { value = JSON.parse(content); } catch {
-      return sanitizeInlineText(mode === 'acp-recovery' ? omitTruncatedAcpAudioData(content) : content);
+      return sanitizeInlineText(mode === 'acp-recovery' ? withoutAudioData(omitTruncatedAcpAudioData(content)) : content);
     }
   }
   let omittedMedia = false;
@@ -691,7 +691,11 @@ function withoutImageData(text: string): string {
 function withoutAudioDataUrls(text: string): string {
   return replaceInlineBase64DataUrls(
     text,
-    { headerPattern: /^audio\/[\w.+-]+$/, payloadMode: 'loose' },
+    {
+      headerPattern: /^audio\/[\w.+-]+(?:;[\w.+-]+=[\w.+-]+)*$/i,
+      payloadMode: 'loose',
+      caseInsensitive: true,
+    },
     () => '[audio omitted]',
   );
 }
@@ -717,7 +721,7 @@ interface TruncatedAudioObjectFrame {
 type TruncatedJsonFrame = TruncatedAudioObjectFrame | { kind: 'array' };
 
 function isTruncatedBase64AudioPayload(raw: string): boolean {
-  return /^data:audio\/[\w.+-]+;base64,/i.test(raw) || /^[A-Za-z0-9+/=_-]{64,}$/.test(raw);
+  return /^data:audio\/[\w.+-]+(?:;[\w.+-]+=[\w.+-]+)*;base64,/i.test(raw) || /^[A-Za-z0-9+/=_-]{64,}$/.test(raw);
 }
 
 function parseJsonStringToken(token: string): string | null {
@@ -733,14 +737,17 @@ function collectTruncatedAudioDataRanges(
   frame: TruncatedAudioObjectFrame,
   text: string,
   out: Array<{ start: number; end: number }>,
+  unclosed: boolean,
 ): void {
-  if (!frame.hasAudioType || frame.dataRanges.length === 0) return;
+  if (frame.dataRanges.length === 0) return;
+  if (frame.hasAudioType && frame.hasAudioMime) {
+    for (const range of frame.dataRanges) out.push({ start: range.start, end: range.end });
+    return;
+  }
+  if (!unclosed || (!frame.hasAudioType && !frame.hasAudioMime)) return;
   for (const range of frame.dataRanges) {
-    if (frame.hasAudioMime) {
-      out.push({ start: range.start, end: range.end });
-      continue;
-    }
-    if (!range.closed && isTruncatedBase64AudioPayload(text.slice(range.start + 1, range.end))) {
+    const raw = text.slice(range.start + 1, range.closed ? range.end - 1 : range.end);
+    if (isTruncatedBase64AudioPayload(raw)) {
       out.push({ start: range.start, end: range.end });
     }
   }
@@ -780,7 +787,7 @@ function omitTruncatedAcpAudioData(text: string): string {
     if (ch === '}') {
       if (top?.kind !== 'object') break;
       stack.pop();
-      collectTruncatedAudioDataRanges(top, text, replacements);
+      collectTruncatedAudioDataRanges(top, text, replacements, false);
       finishContainerValue();
       i += 1;
       continue;
@@ -876,7 +883,7 @@ function omitTruncatedAcpAudioData(text: string): string {
   }
   while (stack.length > 0) {
     const frame = stack.pop()!;
-    if (frame.kind === 'object') collectTruncatedAudioDataRanges(frame, text, replacements);
+    if (frame.kind === 'object') collectTruncatedAudioDataRanges(frame, text, replacements, true);
   }
   if (replacements.length === 0) return text;
   replacements.sort((a, b) => a.start - b.start);

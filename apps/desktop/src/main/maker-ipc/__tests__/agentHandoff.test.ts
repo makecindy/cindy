@@ -1198,6 +1198,43 @@ describe('buildHandoffText', () => {
       ...recovery,
       fromAgentKind: 'codex',
     })).toContain('UklGRk1JWCVE');
+
+    const mimeFirstCapped = capToolResultTextForPersist(JSON.stringify({
+      content: [
+        { type: 'text', text: 'receipt 8' },
+        { mimeType: 'audio/wav', data: dataPrefix + 'IJKL'.repeat(3000), type: 'audio' },
+      ],
+    }, null, 2));
+    const mimeFirstText = buildHandoffText([msg('user', 'Continue'), msg('tool_result', { fullText: mimeFirstCapped })], recovery);
+    expect(mimeFirstText).not.toContain(dataPrefix);
+    expect(mimeFirstText).toContain('[audio omitted]');
+    expect(mimeFirstText).toContain('receipt 8');
+
+    const closedDataCapped = capToolResultTextForPersist(JSON.stringify({
+      content: [
+        {
+          type: 'audio',
+          data: dataPrefix + 'MNOP'.repeat(600),
+          transcript: 'long transcript ' + 't'.repeat(9000),
+          mimeType: 'audio/wav',
+        },
+      ],
+    }, null, 2));
+    const closedDataText = buildHandoffText([msg('user', 'Continue'), msg('tool_result', { fullText: closedDataCapped })], recovery);
+    expect(closedDataText).not.toContain(dataPrefix);
+    expect(closedDataText).toContain('[audio omitted]');
+    expect(closedDataText).toContain('long transcript');
+
+    const bracketPrefixed = '[2026-12-17 10:00:00] result: {"type":"audio","mimeType":"audio/wav","data":"UklGRgAAAABXQVZF"}';
+    const bracketText = buildHandoffText([msg('user', 'Continue'), msg('tool_result', { fullText: bracketPrefixed })], recovery);
+    expect(bracketText).not.toContain('UklGRgAAAABXQVZF');
+    expect(bracketText).toContain('[audio omitted]');
+
+    const codecUrl = 'inline data:audio/ogg;codecs=opus;base64,T2dnUwACAAAA and DATA:AUDIO/WEBM;CODECS=OPUS;BASE64,GkXfo59ChoEB';
+    const codecText = buildHandoffText([msg('user', 'Continue'), msg('tool_result', { fullText: codecUrl })], recovery);
+    expect(codecText).not.toContain('T2dnUwACAAAA');
+    expect(codecText).not.toContain('GkXfo59ChoEB');
+    expect(codecText).toContain('[audio omitted]');
   });
 
   it.each([
