@@ -6,8 +6,9 @@ import { PdfDocumentPreview } from "@/session/PdfDocumentPreview";
 import * as Clipboard from 'expo-clipboard';
 import { useAdaptiveWindow } from '@/platform/AdaptiveWindowContext';
 import { Image } from 'expo-image';
-import { Stack, useFocusEffect, useIsFocused, useLocalSearchParams, useRouter } from 'expo-router';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Stack, useFocusEffect, useIsFocused, useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
+import type { NativeStackNavigationProp } from 'expo-router/native-stack';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { ArrowDownToLine, Database, File as FileIcon, Info } from 'lucide-react-native';
 import {
@@ -172,29 +173,31 @@ function blocksFullScreenPopGesture(pathOrName: string, previewKind?: FileBrowse
     || (previewKind === 'pdf' && PDF_PREVIEWS_INLINE);
 }
 
+type PreviewRouteParams = {
+  sessionId: string;
+  deviceId?: string;
+  deviceName?: string;
+  relPath?: string;
+  absPath?: string;
+  sort?: string;
+  line?: string;
+};
+
 export default function RemoteFilePreviewScreen() {
-  const { sessionId, deviceId } = useLocalSearchParams<{ sessionId: string; deviceId?: string;
-  }>();
+  const params = useLocalSearchParams<PreviewRouteParams>();
+  const { sessionId, deviceId, relPath, absPath } = params;
+  const previewKey = JSON.stringify([sessionId, deviceId, relPath, absPath]);
   return (
     <CindyMakeSessionGate sessionId={String(sessionId ?? '')} deviceId={readRouteString(deviceId) ?? undefined}>
-      <RemoteFilePreviewContent />
+      <RemoteFilePreviewContent key={previewKey} params={params} />
     </CindyMakeSessionGate>
   );
 }
 
-function RemoteFilePreviewContent() {
+function RemoteFilePreviewContent({ params }: { params: PreviewRouteParams }) {
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
   const { t, i18n: i18nInstance } = useTranslation();
-  const params = useLocalSearchParams<{
-    sessionId: string;
-    deviceId?: string;
-    deviceName?: string;
-    relPath?: string;
-    absPath?: string;
-    sort?: string;
-    line?: string;
-  }>();
   const sessionId = String(params.sessionId ?? '');
   const routeDeviceId = readRouteString(params.deviceId);
   const deviceId = routeDeviceId ?? remoteSessionStore.getSessionDeviceId(sessionId) ?? '';
@@ -227,12 +230,41 @@ function RemoteFilePreviewContent() {
       initialSiblings ?? (singleAbsPath ? [absPathItem(singleAbsPath)] : null));
   const [siblingListing, setSiblingListing] = useState<SiblingListing | null>(null);
   const [pageIndex, setPageIndex] = useState(() => Math.max(0, initialSiblings?.findIndex((item) => item.relPath === initialRelPath) ?? 0));
-  const screenFocused = useIsFocused();
+  const navigation = useNavigation<NativeStackNavigationProp<Record<string, object | undefined>>>();
+  const [leaving, setLeaving] = useState(false);
+  useLayoutEffect(() => {
+    if (Platform.OS !== 'android') return;
+    const unsubscribeTransition = navigation.addListener('transitionStart', ({ data }) => setLeaving(data.closing));
+    const unsubscribeFocus = navigation.addListener('focus', () => setLeaving(false));
+    return () => {
+      unsubscribeTransition();
+      unsubscribeFocus();
+    };
+  }, [navigation]);
+  const screenFocused = useIsFocused() && !leaving;
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busyLabel, setBusyLabel] = useState<string | null>(null);
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
   const [markdownLightbox, setMarkdownLightbox] = useState<MarkdownLightboxSession | null>(null);
+
+  const activeCloseRef = useRef<(() => void) | null>(null);
+  const closePreview = useCallback(() => {
+    if (!screenFocused || activeCloseRef.current !== closePreview) return;
+    activeCloseRef.current = null;
+    setLightboxUrl(null);
+    goBackGuarded(router);
+  }, [router, screenFocused]);
+
+  useLayoutEffect(() => {
+    activeCloseRef.current = screenFocused ? closePreview : null;
+    if (!screenFocused) {
+      setLightboxUrl(null);
+      setMarkdownLightbox(null);
+    }
+    return () => { activeCloseRef.current = null; };
+  }, [closePreview, screenFocused]);
+
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const [htmlPanPageKey, setHtmlPanPageKey] = useState<string | null>(null);
@@ -635,6 +667,7 @@ function RemoteFilePreviewContent() {
   );
 
   if (!current || !siblings) {
+    if (!screenFocused) return <Stack.Screen options={previewScreenOptions} />;
     const pendingPath = singleAbsPath ?? initialRelPath;
     if (richTextKindOf(pendingPath) === 'html') {
       const retry = () => { setError(null); setRecoveryEpoch((epoch) => epoch + 1); };
@@ -668,7 +701,7 @@ function RemoteFilePreviewContent() {
             busy
             pending
             loading={!error}
-            onClose={() => goBackGuarded(router)}
+            onClose={closePreview}
             onBack={noop}
             onForward={noop}
             onReload={retry}
@@ -707,7 +740,7 @@ function RemoteFilePreviewContent() {
           bottomRight={chromeFrame.bottomRight}
           busy
           pending
-          onClose={() => goBackGuarded(router)}
+          onClose={closePreview}
           onShare={() => {}}
           onCopyPath={() => {}}
           onAddToTask={() => {}}
@@ -763,7 +796,7 @@ function RemoteFilePreviewContent() {
                 busy: !!busyLabel,
                 notice: busyLabel ?? notice,
                 ...(busyLabel ? { onCancelNotice: cancelExport } : {}),
-                onClose: () => goBackGuarded(router),
+                onClose: closePreview,
                 onShare: () => void downloadAndShare(item),
                 onCopyPath: () => void copyPath(item),
                 onAddToTask: () => sendToSession(item),
@@ -797,19 +830,16 @@ function RemoteFilePreviewContent() {
         windowSize={3}
       />
 
-      {lightboxImages.length > 0 ? (
-          <ImageLightbox
+      {screenFocused && lightboxImages.length > 0 ? (
+        <ImageLightbox
           images={lightboxImages}
           initialUrl={lightboxImages[0].url}
-            onShareImage={() => downloadAndShare(current)}
-            onClose={() => {
-              setLightboxUrl(null);
-              goBackGuarded(router);
-            }}
-          />
+          onShareImage={() => downloadAndShare(current)}
+          onClose={closePreview}
+        />
       ) : null}
 
-      {markdownLightbox ? (
+      {screenFocused && markdownLightbox ? (
         <ImageLightbox
           images={markdownLightbox.images}
           initialUrl={markdownLightbox.initialUrl}

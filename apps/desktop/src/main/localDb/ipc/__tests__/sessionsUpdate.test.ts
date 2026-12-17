@@ -9,7 +9,7 @@ import { MAKER_INVOKE } from '../../../maker-ipc/channels';
 import { hasSendToSessionLock, withSendToSessionLock } from '../../../maker-ipc/sendToSessionLock';
 import { setSessionOpeningModelAdmission, type SessionOpenBody } from '../../sessionOpening';
 import { runSessionImportTransaction } from '../../worker/opHandlers/sessionImportTx';
-import { readNewTaskWorkspaceKind, projectForNewTask } from '../../../mcp-integrations/projectManagementCore';
+import { readNewTaskWorkspaceKind, projectForNewTask, resolveSessionProject } from '../../../mcp-integrations/projectManagementCore';
 import { createUserSession } from '../createUserSession';
 import type { CreateWorktreeReq, CreateWorktreeResp } from '../../../worktree/types';
 import { WORKTREE_PROVISIONING_CHANNELS, type WorktreeProvisioningProgress } from '../../../../shared/worktreeProvisioning';
@@ -2906,6 +2906,12 @@ it.each([
       expect.objectContaining({ id, workingDir, projectDir: workingDir, workspaceKind: 'project' })),
   ]));
   expect(await projectForNewTask(workingDir)).toMatchObject({ projectDir: source === 'cursor' ? parent : null });
+  expect(await resolveSessionProject({ callerSessionId: 'first' })).toEqual({ ok: true, projectDir: workingDir });
+  expect(await resolveSessionProject({ callerSessionId: 'first', projectDir: workingDir }))
+    .toMatchObject({ ok: false, errorCode: 'NOT_FOUND' });
+  expect(await resolveSessionProject({ callerSessionId: 'first', projectDir: null }))
+    .toEqual({ ok: true, projectDir: null });
+  expect(db.prepare('SELECT path FROM recent_workdirs WHERE path = ?').get(workingDir)).toBeUndefined();
   const saved = path.join(parent, 'saved.sqlite');
   await db.backup(saved);
   const reopened = new Database(saved, { readonly: true });
@@ -2954,13 +2960,65 @@ it('only infers visible, ready local imports and respects exact registration and
     .resolves.toMatchObject({ workspaceKind: 'project', projectDir: workingDir });
   expect(db.prepare('SELECT path FROM recent_workdirs').all()).toEqual([{ path: workingDir }]);
   db.prepare('DELETE FROM recent_workdirs').run();
+  expect(await resolveSessionProject({ callerSessionId: 'registered' })).toEqual({ ok: true, projectDir: workingDir });
+  db.prepare("UPDATE sessions SET hidden_at = 1 WHERE id = 'registered'").run();
+  expect(await resolveSessionProject({ callerSessionId: 'registered' })).toMatchObject({ ok: false });
+  db.prepare("UPDATE sessions SET hidden_at = NULL WHERE id = 'registered'").run();
   db.prepare("UPDATE session_imports SET status = 'failed'").run();
+  expect(await resolveSessionProject({ callerSessionId: 'registered' })).toMatchObject({ ok: false });
   expect(await readNewTaskWorkspaceKind(workingDir)).toBe('dialogue');
   db.prepare("UPDATE session_imports SET status = 'ready'").run();
   db.prepare("UPDATE sessions SET hidden_at = 1 WHERE id = 'codex-local'").run();
+  expect(await resolveSessionProject({ callerSessionId: 'registered' })).toMatchObject({ ok: false });
   expect(await readNewTaskWorkspaceKind(workingDir)).toBe('dialogue');
   db.prepare("UPDATE sessions SET hidden_at = NULL, remote_host_id = 'remote' WHERE id = 'codex-local'").run();
+  expect(await resolveSessionProject({ callerSessionId: 'registered' })).toMatchObject({ ok: false });
   expect(await readNewTaskWorkspaceKind(workingDir)).toBe('dialogue');
+});
+
+it('retains separate subprojects after binding worktrees and refreshing the task list', async () => {
+  const repo = normalizeWorkingDirForStorage(realpathSync(h.userDataDir!))!;
+  const db = h.sqlite!;
+  const register = db.prepare('INSERT INTO recent_workdirs VALUES (?, 1)');
+  const expected = [];
+  for (const id of ['first', 'second']) {
+    const projectDir = `${repo}/apps/${id}`;
+    const workingDir = `${repo}/.cindy-worktrees/${id}`;
+    await mkdir(projectDir, { recursive: true });
+    register.run(projectDir);
+    if (id === 'second') register.run(repo);
+    await invokeCreate({ id, agentKind: 'codex', workspaceKind: 'project', workingDir: projectDir });
+    await invokeUpdate(id, { workingDir });
+    expect(db.prepare('SELECT project_dir, working_dir FROM sessions WHERE id = ?').get(id))
+      .toEqual({ project_dir: projectDir, working_dir: workingDir });
+    expected.push(expect.objectContaining({ id, projectDir, workingDir, workspaceKind: 'project' }));
+  }
+  expect(await h.handlers.get('local-db:sessions:list')!({}, 20, 'active')).toEqual(expect.arrayContaining(expected));
+});
+
+it.each(['visible', 'hidden', 'missing', 'unregistered'])('checks the %s local plugin worktree source before assigning a project', async state => {
+  const baseRepo = normalizeWorkingDirForStorage(realpathSync(h.userDataDir!))!;
+  const sourceDir = baseRepo + '/child';
+  const workingDir = baseRepo + '/.cindy-worktrees/task';
+  if (state !== 'missing') await mkdir(sourceDir);
+  if (state !== 'unregistered') h.sqlite!.prepare('INSERT INTO recent_workdirs VALUES (?, 1)').run(sourceDir);
+  if (state === 'hidden') {
+    await writeFile(path.join(baseRepo, 'sidebar-settings.json'), JSON.stringify({ hiddenProjectKeys: [`local:${sourceDir}`] }));
+  }
+  const create = vi.fn(async (request: CreateWorktreeReq) => ({
+    ok: true as const, meta: { ...request, path: workingDir, branch: 'cindy/task', createdAt: '2026-01-01T00:00:00.000Z' },
+  }));
+  registerSessionIpc(undefined, { localPluginWorktrees: { create, discard: vi.fn() } });
+  const row = await invokeCreate({
+    id: 'plugin-child', agentKind: 'acp', providerId: 'acp-plugin:fixture:marker',
+    workspaceKind: 'project', workingDir: baseRepo,
+    localPluginWorktree: { sourceDir, name: 'task', sourceBranch: 'feature/marker' },
+  });
+  expect(create).toHaveBeenCalledWith(expect.objectContaining({ baseRepo, sourceBranch: 'feature/marker' }), expect.any(Function));
+  expect(row).toMatchObject({
+    workingDir, worktreePath: workingDir, projectDir: state === 'visible' ? sourceDir : null,
+    workspaceKind: state === 'visible' ? 'project' : 'dialogue',
+  });
 });
 
 it('opens a normal renderer task through shared model admission', async () => {
@@ -3086,7 +3144,10 @@ it('provisions the local worktree when the plugin engine runs on another compute
     .toEqual({ worktree_path: normalizeWorkingDirForStorage(managedPath), agent_device_id: 'other-computer' });
 });
 
-it.each([{ remoteHostId: 'ssh-host' }, { orcaRole: 'worker' }])(
+it.each([
+  { remoteHostId: 'ssh-host' }, { orcaRole: 'worker' },
+  { localPluginWorktree: { name: 'fixture', sourceBranch: 'main', sourceDir: '../other' } },
+])(
   'rejects local ACP worktree provisioning for %j before any Git or task write',
   async (placement) => {
     const create = vi.fn();

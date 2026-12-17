@@ -66,6 +66,26 @@ export function createPlatformClientBridge(options: {
       if (!isAvailable()) throw Error('PLUGIN_TRANSFER_EXECUTOR_UNAVAILABLE');
       return { result, isAvailable };
     },
+    captureSetupWindow() {
+      const selected = current;
+      const check = () => {
+        options.assertCurrent();
+        if (!selected || selected !== current || selected.socket.readyState !== WebSocket.OPEN ||
+            !gate.status().attached || gate.status().paused) throw Error('PLATFORM_WINDOW_UNAVAILABLE');
+      };
+      check();
+      return {
+        check,
+        async call(payload: Record<string, unknown>, signal: AbortSignal) {
+          check();
+          signal.throwIfAborted();
+          const reply = await gate.call({ ...payload, method: 'setup.window' }, { signal });
+          check();
+          signal.throwIfAborted();
+          return reply;
+        },
+      };
+    },
     async readImTaskDefaults(signal: AbortSignal, register: (check: () => void) => void): Promise<unknown> {
       options.assertCurrent();
       const selected = current;

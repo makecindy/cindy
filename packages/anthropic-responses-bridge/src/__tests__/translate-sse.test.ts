@@ -563,6 +563,60 @@ describe('SseTranslator', () => {
     expect(t.finish()).toHaveLength(0);
   });
 
+  it('streams refusal fragments once and fills in missing text per content part', () => {
+    const t = new SseTranslator('test');
+    const item = { type: 'message', id: 'msg_1' };
+    const part = { item_id: item.id, output_index: 0, content_index: 0 };
+    const out = t.push({ type: 'response.output_item.added', output_index: 0, item });
+    out.push(...t.push({ ...part, type: 'response.refusal.delta', delta: 'I cannot' }));
+    expect(byType(out, 'content_block_delta')[0]?.data.delta).toEqual({ type: 'text_delta', text: 'I cannot' });
+    out.push(...t.push({ ...part, type: 'response.refusal.delta', delta: ' help.' }));
+    out.push(...t.push({ ...part, type: 'response.refusal.done', refusal: 'I cannot help.' }));
+    out.push(...t.push({ ...part, content_index: 1, type: 'response.refusal.done', refusal: ' Try again.' }));
+    out.push(...t.push({ type: 'response.output_item.done', output_index: 0, item }));
+    out.push(...t.push({ type: 'response.completed', response: { status: 'completed' } }));
+    assertSequentialBlocks(out);
+    expect(byType(out, 'content_block_delta').map((event) => event.data.delta)).toEqual([
+      { type: 'text_delta', text: 'I cannot' },
+      { type: 'text_delta', text: ' help.' },
+      { type: 'text_delta', text: ' Try again.' },
+    ]);
+    expect(byType(out, 'message_delta')[0].data.delta).toMatchObject({ stop_reason: 'end_turn' });
+  });
+
+  it('defers a refusal until an in-flight tool block closes', () => {
+    const tool = { type: 'function_call', name: 'lookup', call_id: 'call_1', arguments: '{}' };
+    const out = run([
+      { type: 'response.output_item.added', output_index: 0, item: tool },
+      { type: 'response.output_item.added', output_index: 1, item: { type: 'message' } },
+      { type: 'response.refusal.delta', output_index: 1, content_index: 0, delta: 'Cannot' },
+      { type: 'response.refusal.done', output_index: 1, content_index: 0, refusal: 'Cannot help.' },
+      { type: 'response.output_item.done', output_index: 0, item: tool },
+      { type: 'response.completed', response: { status: 'completed' } },
+    ]);
+    assertSequentialBlocks(out);
+    expect(byType(out, 'content_block_delta').map((event) => event.data.delta)).toEqual([
+      { type: 'input_json_delta', partial_json: '{}' },
+      { type: 'text_delta', text: 'Cannot' },
+      { type: 'text_delta', text: ' help.' },
+    ]);
+  });
+
+  it('preserves JSON refusal text alongside ordinary output in content order', () => {
+    const out = new SseTranslator('test').pushJson({
+      status: 'completed',
+      output: [{ type: 'message', content: [
+        { type: 'output_text', text: 'Sorry. ' },
+        { type: 'refusal', refusal: 'I cannot help.' },
+      ] }],
+    });
+    assertSequentialBlocks(out);
+    expect(byType(out, 'content_block_delta').map((event) => event.data.delta)).toEqual([
+      { type: 'text_delta', text: 'Sorry. ' },
+      { type: 'text_delta', text: 'I cannot help.' },
+    ]);
+  });
+
   it('非流式 Responses JSON 复用状态机翻译 text / tool / usage', () => {
     const t = new SseTranslator('chatgpt/gpt-5.6-sol');
     const out = t.pushJson({
