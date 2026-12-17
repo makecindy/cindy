@@ -91,6 +91,8 @@
   "disconnect": "Desconectar",
   "back": "Voltar",
   "connect": "Conectar",
+  "retrySelectedDisplay": "Tentar tela selecionada novamente",
+  "connectAvailableDisplay": "Conectar a uma tela disponível",
   "connecting": "Conectando…",
   "reconnecting": "Reconectando…",
   "connectionTimeout": "O tempo de conexão esgotou. Verifique sua rede e se o computador está online e reconecte.",

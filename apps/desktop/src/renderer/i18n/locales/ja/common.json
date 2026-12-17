@@ -5342,7 +5342,7 @@
           "not-found": "そのモデルが見つかりません。ライブラリ名かリンクを確認してください。",
           "unauthorized": "このモデルをダウンロードするには Hugging Face へのログインが必要です。",
           "refused": "ローカルモデルサービスに接続できません。Ollama が起動しているか確認してください。",
-          "generic": "モデルをダウンロードできませんでした"
+          "generic": "モデルをダウンロードできませんでした。ネットワーク接続とディスクの空き容量を確認してから、もう一度お試しください。"
         },
         "added": "Cindy に追加しました",
         "status": {
@@ -27921,7 +27921,18 @@
         "off": "設定しない (0%)",
         "option": "{{percent}}% を残す",
         "optionRecommended": "{{percent}}% を残す（推奨）",
-        "summary": "クォータ ≥{{percent}}% 維持"
+        "summary": "クォータ ≥{{percent}}% 維持",
+        "hintOff": "使い切るまで制限しません · 従量課金ソースには適用されません",
+        "hintActive": "残りクォータが {{percent}}% 以下でそのソースを停止 · 従量課金ソースには適用されません",
+        "rangeError": "0〜99 の整数を入力してください（100% は全サブスクリプションソースを停止します）",
+        "presetOff": "設定しない",
+        "presetRecommended": "{{percent}}% 推奨",
+        "customBadge": "カスタム · {{percent}}%",
+        "decrease": "1% 減らす",
+        "increase": "1% 増やす",
+        "sliderAria": "最低保留クォータのスライダー",
+        "presetsAria": "クォータ保留のプリセット",
+        "scaleOff": "0%（設定しない）"
       },
       "newRoute": "ルートを作成",
       "newRouteName": "新しいルート",

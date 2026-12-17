@@ -91,6 +91,8 @@
   "disconnect": "中斷連線",
   "back": "返回",
   "connect": "連線",
+  "retrySelectedDisplay": "重試所選螢幕",
+  "connectAvailableDisplay": "連線至可用螢幕",
   "connecting": "連線中…",
   "reconnecting": "正在重新連線…",
   "connectionTimeout": "連線逾時。請檢查網路及電腦是否在線，然後重新連線。",

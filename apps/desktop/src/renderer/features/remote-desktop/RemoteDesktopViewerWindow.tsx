@@ -369,6 +369,8 @@ export function RemoteDesktopViewerWindow() {
   const exitHintKey = coversOnExit
     ? 'remoteDesktop.lockOnExitHintPrivacy'
     : 'remoteDesktop.lockOnExitHint';
+  const privacyStartUnavailable =
+    state?.caps?.platform === 'win32' && state.caps.privacyScreenOnStart !== true && !state.safety.privacyActive;
   const preference = (key: 'privacyScreen' | 'hostMute' | 'lockOnExit') =>
     state && (
       <div className="remote-viewer-preference" key={key}>
@@ -390,7 +392,7 @@ export function RemoteDesktopViewerWindow() {
           {t(
             !state.ready
               ? 'remoteDesktop.loadingSettings'
-              : !state.caps?.[key]
+              : !state.caps?.[key] || (key === 'privacyScreen' && privacyStartUnavailable)
                 ? 'remoteDesktop.settingUnsupported'
                 : key === 'privacyScreen' && state.safety.privacyActive
                   ? 'remoteDesktop.privacyActive'

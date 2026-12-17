@@ -5342,7 +5342,7 @@
           "not-found": "找不到这个模型，请检查库名或链接。",
           "unauthorized": "这个模型需要登录 Hugging Face 才能下载。",
           "refused": "本机模型服务连不上，请确认 Ollama 已启动。",
-          "generic": "模型下载失败"
+          "generic": "模型下载失败。请检查网络连接和可用磁盘空间后重试。"
         },
         "added": "已加入 Cindy",
         "status": {
@@ -27923,7 +27923,18 @@
         "off": "不保留 (0%)",
         "option": "保留 {{percent}}%",
         "optionRecommended": "保留 {{percent}}%（推荐）",
-        "summary": "保留 ≥{{percent}}%"
+        "summary": "保留 ≥{{percent}}%",
+        "hintOff": "订阅配额用尽前不主动避让 · 按量付费不受影响",
+        "hintActive": "订阅剩余 ≤ {{percent}}% 时停用该来源 · 按量付费不受影响",
+        "rangeError": "输入 0–99 的整数，100% 会停用所有订阅来源",
+        "presetOff": "不保留",
+        "presetRecommended": "{{percent}}% 推荐",
+        "customBadge": "自定义 · {{percent}}%",
+        "decrease": "减少 1%",
+        "increase": "增加 1%",
+        "sliderAria": "最低保留配额滑块",
+        "presetsAria": "快捷保留配额档位",
+        "scaleOff": "0%（不保留）"
       },
       "newRoute": "新建路由",
       "newRouteName": "新路由",

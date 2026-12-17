@@ -8,6 +8,7 @@ import {
 import { useAdaptiveWindow } from "@/platform/AdaptiveWindowContext";
 import { controlRegion } from "@/platform/windowGeometry";
 import { FoldDesktopKeyboard } from "./FoldDesktopKeyboard";
+import { remoteClipboardIntent } from "./remoteKeyInput";
 import { RemoteKeySurface, type SystemKeyAction } from "./RemoteKeySurface";
 import {
   AllWindowsIcon,
@@ -435,6 +436,7 @@ export function RemoteDesktopSession({
     at: 0,
     delay: 1000,
     displayId: undefined as string | undefined,
+    pendingDisplayId: undefined as string | undefined,
     resuming: false,
     returned: false,
   });
@@ -506,6 +508,7 @@ export function RemoteDesktopSession({
   const protectedWindowsDevice = useRef<string | null>(null);
   const privacyConfirmedDevice = useRef<string | null>(null);
   const [privacyStarting, setPrivacyStarting] = useState(false);
+  const [missingDisplayTarget, setMissingDisplayTarget] = useState(false);
   const windowsDesktop = !handoff && !screenPlugin && caps?.platform === "win32";
   const [frameReady, setFrameReady] = useState(false);
   const reduceMotion = useReduceMotionEnabled();
@@ -1255,7 +1258,12 @@ export function RemoteDesktopSession({
       });
       const reason = code ?? message;
       const privacy = privacyRequired.current;
-      const blocked = privacy && /TIMEOUT/.test(reason)
+      const missingTarget = Boolean(
+        recovery.current.pendingDisplayId && code === "DESKTOP_DISPLAY_MISSING",
+      );
+      const blocked = missingTarget
+        ? "disconnected"
+        : privacy && /TIMEOUT/.test(reason)
         ? "privacyStartTimeout"
         : /DESKTOP_STOPPED/.test(reason)
           ? "hostDisconnected"
@@ -1265,6 +1273,7 @@ export function RemoteDesktopSession({
         isRemoteDesktopPrivacyStartUnsupported(cause) &&
         privacyConfirmedDevice.current !== deviceId;
       if (privacy) setOperations(false);
+      setMissingDisplayTarget(missingTarget);
       stop(
         !blocked,
         false,
@@ -1485,6 +1494,7 @@ export function RemoteDesktopSession({
       if (!recovery.current.returned || displayId) recentDirect.current = null;
       stop(!displayId || displayId === recovery.current.displayId);
       if (displayId) {
+        recovery.current.pendingDisplayId = displayId;
         recovery.current.resuming = false;
         videoRoute.restart();
       }
@@ -1495,15 +1505,17 @@ export function RemoteDesktopSession({
       mark("connect");
       setError(null);
       setPrivacyStartUnsupported(false);
+      setMissingDisplayTarget(false);
       setStatus(recovery.current.at ? "reconnecting" : "connecting");
       try {
         await linkRef.current.openLink(deviceId);
         if (current !== generation.current) return;
         mark("link-ready");
         const resuming = displayId ? false : recovery.current.resuming;
+        const targetDisplayId = recovery.current.pendingDisplayId;
         const { caps: result, lease: next } =
           await viewerSession.current!.connect({
-            displayId: displayId ?? recovery.current.displayId,
+            displayId: targetDisplayId ?? recovery.current.displayId,
             resume: resuming,
             takeover,
             ...(handoff ? { handoff } : {}),
@@ -1532,6 +1544,8 @@ export function RemoteDesktopSession({
                 (focusedRef.current && AppState.currentState === "active")),
             onCapabilities: (result) => {
               mark("capabilities");
+              if (targetDisplayId && !result.displays.some((item) => item.id === targetDisplayId))
+                throw new Error("DESKTOP_DISPLAY_MISSING");
               if (
                 !handoff && !screenPlugin &&
                 protectedWindowsDevice.current === deviceId &&
@@ -1582,6 +1596,10 @@ export function RemoteDesktopSession({
         else if (!privacyRequired.current)
           privacyConfirmedDevice.current = null;
         const display = next.display;
+        if (targetDisplayId) {
+          if (display?.id !== targetDisplayId) throw new Error("DESKTOP_DISPLAY_MISSING");
+          viewerMedia.displayChanged();
+        }
         recovery.current.displayId = display.id;
         mark("capture-started");
         prefetchIce(next.lease, "connect");
@@ -1636,7 +1654,7 @@ export function RemoteDesktopSession({
         });
         send({
           type: "mode",
-          mode: inputAllowed(next.controlling) ? inputModeRef.current : "pan",
+          mode: next.controlling && !viewOnlyRef.current ? inputModeRef.current : "pan",
         });
         if (next.controlling)
           send({ type: "control", enabled: inputAllowed(true) });
@@ -1684,6 +1702,7 @@ export function RemoteDesktopSession({
       lockOnExitLoaded,
       idleTimeoutLoaded,
       viewerSession,
+      viewerMedia,
     ],
   );
   const connectRef = useRef(connect);
@@ -1813,6 +1832,7 @@ export function RemoteDesktopSession({
     recovery.current.resuming = false;
     setPrivacyStartUnsupported(false);
     setError(null);
+    setMissingDisplayTarget(false);
     setStatus("reconnecting");
     if (!ready.current) webview.current?.reload();
     else
@@ -1820,6 +1840,11 @@ export function RemoteDesktopSession({
         undefined,
         error === "connectionBusy" && caps?.connectionTakeover === true,
       );
+  };
+  const connectAvailableDisplay = () => {
+    recovery.current.pendingDisplayId = undefined;
+    recovery.current.displayId = undefined;
+    retry();
   };
   takeoverAction.current = () => {
     videoRoute.restart();
@@ -2604,6 +2629,8 @@ export function RemoteDesktopSession({
           timing.current?.("screenshot-presented");
           if (waiting) setStatus("compatibility");
         }
+        recovery.current.pendingDisplayId = undefined;
+        setMissingDisplayTarget(false);
         setFrameReady(true);
         if (waiting && canSwitchDisplay())
           send({ type: "control", enabled: inputAllowed(current.controlling) });
@@ -4004,7 +4031,6 @@ export function RemoteDesktopSession({
       const clipboard = keySurfaceClipboardRef.current;
       let intent: "copy" | "paste" | null = null;
       if (record.type === "events" && Array.isArray(record.events)) {
-        const macHost = clipboard.platform === "darwin";
         for (const event of record.events) {
           if (event.kind === "release") {
             resetKeySurfaceState();
@@ -4012,19 +4038,8 @@ export function RemoteDesktopSession({
           }
           if (event.kind === "key" && typeof event.code === "string") {
             if (event.down === true) {
-              const clipboardModifier = macHost
-                ? heldKeyCodes.current.has("MetaLeft") ||
-                  heldKeyCodes.current.has("MetaRight")
-                : heldKeyCodes.current.has("ControlLeft") ||
-                  heldKeyCodes.current.has("ControlRight");
-              const altHeld =
-                heldKeyCodes.current.has("AltLeft") ||
-                heldKeyCodes.current.has("AltRight");
-              if (clipboard.syncSupported && clipboardModifier && !altHeld) {
-                if (event.code === "KeyV") intent = "paste";
-                else if (event.code === "KeyC" || event.code === "KeyX")
-                  intent = "copy";
-              }
+              if (clipboard.syncSupported)
+                intent = remoteClipboardIntent(clipboard.platform, heldKeyCodes.current, event.code) ?? intent;
               heldKeyCodes.current.add(event.code);
             } else {
               heldKeyCodes.current.delete(event.code);
@@ -4489,9 +4504,17 @@ export function RemoteDesktopSession({
                       ? "remoteDesktop.takeoverConnection"
                       : error === "disabled"
                         ? "remoteDesktop.reconnectAfterPermissions"
-                        : "remoteDesktop.connect",
+                        : missingDisplayTarget
+                          ? "remoteDesktop.retrySelectedDisplay"
+                          : "remoteDesktop.connect",
                   ),
                   retry,
+                )}
+              {error &&
+                missingDisplayTarget &&
+                button(
+                  t("remoteDesktop.connectAvailableDisplay"),
+                  connectAvailableDisplay,
                 )}
               {windowsDesktop &&
                 (error === "privacyStartFailed" || error === "privacyStartTimeout") &&
@@ -4692,6 +4715,7 @@ export function RemoteDesktopSession({
                             privacy: safety.privacy,
                             privacyActive: safety.privacyActive,
                             privacyAvailable: safety.privacyAvailable,
+                            privacyStartUnavailable: windowsDesktop && caps?.privacyScreenOnStart !== true,
                             onPrivacy: changePrivacy,
                             hostMute: safety.hostMute,
                             hostMuteAvailable: safety.hostMuteAvailable,

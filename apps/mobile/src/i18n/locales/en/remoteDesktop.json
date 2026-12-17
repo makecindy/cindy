@@ -91,6 +91,8 @@
   "disconnect": "Disconnect",
   "back": "Back",
   "connect": "Connect",
+  "retrySelectedDisplay": "Retry Selected Display",
+  "connectAvailableDisplay": "Connect to Available Display",
   "connecting": "Connecting…",
   "reconnecting": "Reconnecting…",
   "connectionTimeout": "Connection timed out. Check your network and that the computer is online, then reconnect.",

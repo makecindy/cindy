@@ -91,6 +91,8 @@
   "disconnect": "Déconnecter",
   "back": "Retour",
   "connect": "Se connecter",
+  "retrySelectedDisplay": "Réessayer l’écran sélectionné",
+  "connectAvailableDisplay": "Se connecter à un écran disponible",
   "connecting": "Connexion…",
   "reconnecting": "Reconnexion…",
   "connectionTimeout": "Délai de connexion dépassé. Vérifiez votre réseau et que l'ordinateur est en ligne, puis reconnectez-vous.",

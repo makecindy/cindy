@@ -5481,7 +5481,7 @@
           "not-found": "Modèle introuvable. Vérifiez le nom dans la bibliothèque ou le lien.",
           "unauthorized": "Ce modèle nécessite une connexion à Hugging Face pour être téléchargé.",
           "refused": "Impossible de joindre le service de modèles locaux. Vérifiez qu'Ollama est en cours d'exécution.",
-          "generic": "Impossible de télécharger le modèle"
+          "generic": "Échec du téléchargement du modèle. Vérifiez la connexion et l’espace disque disponible, puis réessayez."
         },
         "added": "Modèle ajouté à Cindy",
         "status": {
@@ -28431,7 +28431,18 @@
         "off": "Aucune réserve (0%)",
         "option": "Réserver {{percent}}%",
         "optionRecommended": "Réserver {{percent}}% (Recommandé)",
-        "summary": "Réserve ≥{{percent}}%"
+        "summary": "Réserve ≥{{percent}}%",
+        "hintOff": "Aucune réserve avant épuisement · Ne s’applique pas aux sources à l’usage",
+        "hintActive": "Arrête la source à ≤{{percent}}% restants · Ne s’applique pas aux sources à l’usage",
+        "rangeError": "Saisissez un entier de 0 à 99 ; 100% désactive toutes les sources par abonnement",
+        "presetOff": "Aucune",
+        "presetRecommended": "{{percent}}% Recommandé",
+        "customBadge": "Personnalisé · {{percent}}%",
+        "decrease": "Diminuer de 1%",
+        "increase": "Augmenter de 1%",
+        "sliderAria": "Curseur de réserve minimale de quota",
+        "presetsAria": "Préréglages de réserve de quota",
+        "scaleOff": "0% (Aucune)"
       },
       "newRoute": "Nouvelle route",
       "newRouteName": "Nouvelle route",

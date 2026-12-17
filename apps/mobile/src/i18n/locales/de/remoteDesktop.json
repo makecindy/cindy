@@ -91,6 +91,8 @@
   "disconnect": "Trennen",
   "back": "Zurück",
   "connect": "Verbinden",
+  "retrySelectedDisplay": "Ausgewählten Bildschirm erneut versuchen",
+  "connectAvailableDisplay": "Mit verfügbarem Bildschirm verbinden",
   "connecting": "Verbindung wird hergestellt…",
   "reconnecting": "Verbindung wird wiederhergestellt…",
   "connectionTimeout": "Zeitüberschreitung bei der Verbindung. Prüfe dein Netzwerk und ob der Computer online ist, und verbinde dich erneut.",

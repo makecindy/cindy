@@ -5404,7 +5404,7 @@
           "not-found": "Modell nicht gefunden. Prüfe den Bibliotheksnamen oder Link.",
           "unauthorized": "Zum Herunterladen dieses Modells musst du dich bei Hugging Face anmelden.",
           "refused": "Der lokale Modelldienst ist nicht erreichbar. Stelle sicher, dass Ollama läuft.",
-          "generic": "Modell konnte nicht heruntergeladen werden"
+          "generic": "Modell konnte nicht heruntergeladen werden. Prüfe die Verbindung und den freien Speicherplatz und versuche es erneut."
         },
         "added": "Modell zu Cindy hinzugefügt",
         "status": {
@@ -28093,7 +28093,18 @@
         "off": "Keine Reserve (0%)",
         "option": "{{percent}}% reservieren",
         "optionRecommended": "{{percent}}% reservieren (Empfohlen)",
-        "summary": "Reserve ≥{{percent}}%"
+        "summary": "Reserve ≥{{percent}}%",
+        "hintOff": "Kein Abo-Kontingent vorab zurückhalten · Nutzungsbasierte Quellen sind nicht betroffen",
+        "hintActive": "Stoppt Abo-Quellen bei ≤{{percent}}% Restkontingent · Nutzungsbasierte Quellen sind nicht betroffen",
+        "rangeError": "Ganze Zahl zwischen 0 und 99 eingeben; 100% deaktiviert alle Abo-Quellen",
+        "presetOff": "Aus",
+        "presetRecommended": "{{percent}}% Empfohlen",
+        "customBadge": "Benutzerdefiniert · {{percent}}%",
+        "decrease": "Um 1% verringern",
+        "increase": "Um 1% erhöhen",
+        "sliderAria": "Schieberegler für Mindest-Kontingentreserve",
+        "presetsAria": "Schnellauswahl für Kontingentreserve",
+        "scaleOff": "0% (Aus)"
       },
       "newRoute": "Neue Route",
       "newRouteName": "Neue Route",

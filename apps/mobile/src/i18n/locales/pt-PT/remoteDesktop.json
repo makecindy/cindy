@@ -91,6 +91,8 @@
   "disconnect": "Desligar",
   "back": "Voltar",
   "connect": "Ligar",
+  "retrySelectedDisplay": "Tentar ecrã selecionado novamente",
+  "connectAvailableDisplay": "Ligar a um ecrã disponível",
   "connecting": "A ligar…",
   "reconnecting": "A restabelecer a ligação…",
   "connectionTimeout": "A ligação excedeu o tempo limite. Verifique a rede e se o computador está online e volte a ligar.",
