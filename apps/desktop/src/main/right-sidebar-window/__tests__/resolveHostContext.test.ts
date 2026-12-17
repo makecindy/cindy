@@ -57,6 +57,12 @@ describe('detached sidebar session recovery', () => {
     await expect(resolve()).resolves.toMatchObject({ subagentsAvailable: false });
   });
 
+  it('keeps unknown engines unavailable without querying ACP runs', async () => {
+    reads.session.mockResolvedValueOnce([{ ...local, agentKind: 'unknown' }]);
+    await expect(resolveRsbHostContextFromSession(local.id)).resolves.toMatchObject({ subagentsAvailable: false });
+    expect(reads.runs).not.toHaveBeenCalled();
+  });
+
   it('skips run discovery for SSH, deleted and mirrored sessions', async () => {
     reads.session.mockResolvedValueOnce([{ ...local, remoteHostId: 'ssh' }])
       .mockResolvedValueOnce([{ ...local, status: 'deleted' }]).mockResolvedValueOnce([]);

@@ -535,6 +535,23 @@ describe('right-sidebar-window IPC', () => {
     expect(controller.routeCommand).toHaveBeenCalledExactlyOnceWith({ command, allowOpen: true, userInitiated: false });
   });
 
+  it('routes ACP child focus once and drops the same request while switching accounts', async () => {
+    const controller = makeController();
+    const { handler, mainWebContents } = registerController(controller);
+    const command = {
+      type: 'open-subagents-tab', sessionId: 'parent', focusRunId: 'child', focusProvider: 'acp', focusTab: true,
+    };
+    const click = () => handler({ sender: mainWebContents }, { command, allowOpen: true });
+    await expect(click()).resolves.toBe('routed');
+    const finish = beginAppSessionBoundary();
+    try {
+      await expect(click()).resolves.toBe('stale-context');
+    } finally {
+      finish();
+    }
+    expect(controller.routeCommand).toHaveBeenCalledExactlyOnceWith({ command, allowOpen: true });
+  });
+
   it.each(['claude-code', 'codex', 'pi', 'acp'])('forwards the %s Subagent focus pair together', async (focusProvider) => {
     const controller = makeController();
     const { handler, mainWebContents } = registerController(controller);
@@ -564,21 +581,6 @@ describe('right-sidebar-window IPC', () => {
     await expect(send({ focusProvider: 'acp', focusRunId: '' })).rejects.toThrow(/focusRunId and command.focusProvider/);
     await expect(send({ focusProvider: 'other-harness', focusRunId: 'child' })).rejects.toThrow(/focusProvider/);
     expect(controller.routeCommand).not.toHaveBeenCalled();
-  });
-
-  it('drops Subagent focus during an account switch', async () => {
-    const controller = makeController();
-    const { handler, mainWebContents } = registerController(controller);
-    const finish = beginAppSessionBoundary();
-    try {
-      await expect(handler({ sender: mainWebContents }, {
-        command: { type: 'open-subagents-tab', sessionId: 's1', focusProvider: 'acp', focusRunId: 'child' },
-        allowOpen: true,
-      })).resolves.toBe('stale-context');
-      expect(controller.routeCommand).not.toHaveBeenCalled();
-    } finally {
-      finish();
-    }
   });
 
   it('open payload:缺省/空 = 用户手势;显式 false 透传;野值拒绝', async () => {

@@ -1,13 +1,13 @@
 import { eq } from 'drizzle-orm';
 
-import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
 import {
   getMirrorCache,
   MAX_CACHED_TEXT_CHARS,
 } from '../device-link/mirrorCacheStore.js';
+import { activeOwnerScopeKey, isAppSessionBoundaryPending } from '../appSessionState.js';
+import { listSubagentRuns } from '../localDb/subagentRuns.js';
 import { getCurrentDbClientSnapshot, getDbClient } from '../localDb/client/current.js';
 import { botSessionLinks, sessions } from '../localDb/schema.js';
-import { listSubagentRuns } from '../localDb/subagentRuns.js';
 import type { RsbWindowContext } from '../../shared/rightSidebarWindow.js';
 
 export function contextFromLocalSessionRow(row: {
@@ -61,11 +61,11 @@ export async function resolveRsbHostContextFromSession(
   sessionId: string,
 ): Promise<RsbWindowContext | null> {
   if (!sessionId || isAppSessionBoundaryPending()) return null;
+  const snapshot = getCurrentDbClientSnapshot();
   const owner = activeOwnerScopeKey();
-  const db = getCurrentDbClientSnapshot();
-  const current = () => !isAppSessionBoundaryPending() && activeOwnerScopeKey() === owner
-    && getCurrentDbClientSnapshot() === db;
-  let row;
+  const current = () => !isAppSessionBoundaryPending()
+    && activeOwnerScopeKey() === owner && getCurrentDbClientSnapshot() === snapshot;
+  let row: Awaited<ReturnType<typeof readLocalSessionRow>>;
   try {
     row = await readLocalSessionRow(sessionId);
   } catch (error) {
@@ -76,14 +76,14 @@ export async function resolveRsbHostContextFromSession(
     throw error;
   }
   if (!current()) return null;
-  if (!row || row.status === 'deleted') {
-    const mirrored = await readDeviceLinkMirrorContext(sessionId);
-    return current() ? mirrored : null;
+  if (row) {
+    const context = contextFromLocalSessionRow(row);
+    if (row.agentKind !== 'acp' || row.remoteHostId) return context;
+    const page = await listSubagentRuns(sessionId, { providers: ['acp'], limit: 1 });
+    return current() ? { ...context, subagentsAvailable: Boolean(page?.runs.length) } : null;
   }
-  const local = contextFromLocalSessionRow(row);
-  if (row.agentKind !== 'acp' || row.remoteHostId) return local;
-  const page = await listSubagentRuns(row.id, { limit: 1, providers: ['acp'] });
-  return current() ? { ...local, subagentsAvailable: Boolean(page?.runs.length) } : null;
+  const mirrored = await readDeviceLinkMirrorContext(sessionId);
+  return current() ? mirrored : null;
 }
 
 async function readLocalSessionRow(sessionId: string) {
@@ -101,7 +101,8 @@ async function readLocalSessionRow(sessionId: string) {
     .leftJoin(botSessionLinks, eq(botSessionLinks.sessionId, sessions.id))
     .where(eq(sessions.id, sessionId))
     .limit(1);
-  return rows[0];
+  const row = rows[0];
+  return row && row.status !== 'deleted' ? row : null;
 }
 
 async function readDeviceLinkMirrorContext(sessionId: string): Promise<RsbWindowContext | null> {

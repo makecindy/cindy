@@ -512,9 +512,7 @@ export function registerRsbWindowIpc(opts: {
       log.warn('RSB_WINDOW_SEND_COMMAND from non-main-window sender, dropped');
       return 'stale-context';
     }
-    if (request.command.type === 'open-subagents-tab' && isAppSessionBoundaryPending()) {
-      return 'stale-context';
-    }
+    if (request.command.type === 'open-subagents-tab' && isAppSessionBoundaryPending()) return 'stale-context';
     if (request.command.type === 'open-web-browser' && request.command.pluginPreview) {
       const { ownerStamp } = request.command.pluginPreview;
       const current = getActiveDataOwnerPushStamp();
