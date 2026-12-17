@@ -266,6 +266,20 @@ it.each([
     expect(halt).toHaveBeenCalled();
   } finally { stop(); }
 });
+it('only retains an unlisted guest peer while its own origin is incomplete and has not confirmed removal', async () => {
+  let incomplete = true;
+  fake.http.mockImplementation(async (url: string) => url.endsWith('/join') ? admitted()
+    : Response.json({ sharedTasks: [], authorityIncomplete: incomplete, unavailableSharedTaskIds: [] }));
+  await joinMobileAgentNetSharedTask(link(), 'Guest', context);
+  const list = () => requestMobileAgentNetSharedTask('/api/device-link/shared-tasks', { method: 'GET' }, context, vi.fn());
+  const peer = sharedTaskHostPeer(receipt.resourceId, receipt.hostDeviceId);
+  await expect(list()).resolves.toMatchObject({ sharedTasks: [], pendingGuestPeers: new Set([peer]) });
+  incomplete = false;
+  await expect(list()).resolves.not.toHaveProperty('pendingGuestPeers');
+  incomplete = true;
+  await expect(list()).resolves.not.toHaveProperty('pendingGuestPeers');
+});
+
 it('keeps a joined guest task listed as unavailable while its origin returns an incomplete list, and parks it once a complete list omits it', async () => {
   const row = { sharedTaskId: receipt.resourceId, sessionId: 'remote-session', hostDeviceId: 'host', ownerAccountId: 'remote-owner', title: 'Partial', revision: 1 };
   let page: Record<string, unknown> = { sharedTasks: [row] };
