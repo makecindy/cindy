@@ -1015,7 +1015,15 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
   const outbox = useBotGroupOutbox(outboxGroupId);
   useLayoutEffect(() => (outboxGroupId ? registerBotGroupTimelineViewer(outboxGroupId) : undefined), [outboxGroupId]);
   useLayoutEffect(() => {
-    if (state.kind === 'ready') noteBotGroupTimeline(outboxGroupId, mergeBotGroupMessages(state.older, state.group.messages), state.readToken);
+    if (state.kind !== 'ready') return;
+    const timeline = mergeBotGroupMessages(state.older, state.group.messages);
+    const beforeSequence = state.olderBeforeSequence !== undefined
+      ? state.olderBeforeSequence
+      : state.older.length ? timeline[0]?.sequence : state.group.pageOldestSequence ?? timeline[0]?.sequence;
+    noteBotGroupTimeline(outboxGroupId, timeline, state.readToken, {
+      hasMoreBefore: timelineHasMoreBefore(state),
+      beforeSequence: beforeSequence ?? undefined,
+    });
   }, [outboxGroupId, state, outbox]);
   const { pending, localAttachments, replacements } = useMemo(
     () => projectBotGroupOutbox(outbox, realMessages, getBotGroupOutboxClaims(outboxGroupId), getBotGroupOutboxPreviews(outboxGroupId)),
