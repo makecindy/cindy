@@ -403,3 +403,14 @@ struct CindyWatchTaskNotice {
     return body == full
   }
 }
+
+enum CindyWatchMessageText {
+  static let maxUTF16Length = 2_000
+  static let maxTitleUTF16Length = 160
+
+  static func validated(_ raw: String, maxUTF16Length: Int = CindyWatchMessageText.maxUTF16Length) -> String? {
+    let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !trimmed.isEmpty, trimmed.utf16.count <= maxUTF16Length else { return nil }
+    return trimmed
+  }
+}
