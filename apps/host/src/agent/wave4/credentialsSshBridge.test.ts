@@ -334,7 +334,7 @@ async function sshFixture(t: TestContext) {
   };
   const bridge = createWave4CredentialsSshBridge({ window: h.window, ssh: ports });
   const edit = { id: 'fixture', hostname: 'edited.invalid', user: 'someuser' };
-  return { h, bridge, hooks, counts, managed, userConfig, configuration, sshDir, edit,
+  return { h, bridge, hooks, counts, ports, managed, userConfig, configuration, sshDir, edit,
     setDevice: (next: SshDeviceAuthority | null) => { device = next; } };
 }
 
@@ -389,9 +389,15 @@ test('SSH device hosts restore requires the same device authority instance until
   } as unknown as Parameters<typeof createSshAccessController>[0]);
   controller.activate();
   f.h.cleanup(() => controller.deactivate());
-  f.setDevice({ accessTarget: null, accessController: controller });
+  const binding = { accessTarget: null, accessController: controller as typeof controller | null };
+  f.setDevice(binding);
   const [item] = await invoke(f.h, f.bridge, 'ssh-device-hosts:request', 'ssh', { operation: 'read' }) as { state: string }[];
   assert.equal(item!.state, 'user-deleted');
+  const replies = f.h.checks.slice();
+  assert.ok(replies.length && replies.every(check => check()));
+  binding.accessController = null;
+  assert.equal(replies.every(check => check()), false);
+  binding.accessController = controller;
   const write = fsp.writeFile.bind(fsp);
   const mock = t.mock.method(fsp, 'writeFile', async (dest: Parameters<typeof fsp.writeFile>[0], ...args: unknown[]) => {
     await (write as (...values: unknown[]) => Promise<void>)(dest, ...args);
@@ -401,6 +407,7 @@ test('SSH device hosts restore requires the same device authority instance until
   await assert.rejects(invoke(f.h, f.bridge, 'ssh-device-hosts:request', 'ssh', { operation: 'restore', deviceId: 'desktop' }));
   mock.mock.restore();
   assert.equal(await fsp.readFile(record, 'utf8'), initial);
+  assert.equal(replies.every(check => check()), false);
   assert.equal(invocations, 0);
 });
 
@@ -773,4 +780,110 @@ test('the bridge module imports in plain Node without Electron modules', async t
     '--input-type=module', '-e', script], { cwd: hostDir, timeout: 60_000, env: { ...process.env, HOME: home, TMPDIR: home } });
   assert.deepEqual(JSON.parse(stdout), { seen: [], electron: null, exports: ['WAVE4_CLOUD_WINDOW_CHANNELS',
     'WAVE4_CREDENTIALS_CHANNELS', 'WAVE4_SSH_CHANNELS', 'createWave4CredentialsSshBridge'] });
+});
+
+test('SSH settings refuse an absent launch fence before reading the user configuration', async t => {
+  const f = await sshFixture(t);
+  delete f.ports.directory.captureLaunchFence;
+  const read = t.mock.method(fsp, 'readFile');
+  const bridge = createWave4CredentialsSshBridge({ window: f.h.window, ssh: f.ports });
+  for (const action of ['add', 'update', 'remove'] as const)
+    await assert.rejects(invoke(f.h, bridge, `maker:remote-ssh:${action}`, 'ssh', f.edit), /disabled/);
+  assert.ok(!read.mock.calls.some(call => String(call.arguments[0]) === f.managed));
+  assert.equal(f.counts.reloads, 0);
+});
+
+test('SSH settings keep a newer preference revision across a committed configuration reload', async t => {
+  const f = await sshFixture(t);
+  const prefs = path.join(f.h.root, 'ssh-host-prefs.json');
+  const successor = JSON.stringify({ fixture: { displayName: 'Successor' } });
+  f.hooks.refresh = async () => fsp.writeFile(prefs, successor);
+  await assert.rejects(invoke(f.h, f.bridge, 'maker:remote-ssh:update', 'ssh',
+    { ...f.edit, displayName: 'Old' }), /SSH_HOST_PREFS_WRITE_FAILED/);
+  assert.equal(fs.readFileSync(prefs, 'utf8'), successor);
+  assert.match(fs.readFileSync(f.managed, 'utf8'), /edited\.invalid/);
+  assert.equal(f.counts.reloads, 1);
+});
+
+test('SSH settings stop a preference-only publication when the original window retires during staging', async t => {
+  const f = await sshFixture(t);
+  const prefs = path.join(f.h.root, 'ssh-host-prefs.json');
+  const chmod = fs.chmodSync;
+  let staged = false;
+  t.mock.method(fs, 'chmodSync', (file: fs.PathLike, mode: fs.Mode) => {
+    chmod(file, mode);
+    if (path.dirname(String(file)) === f.h.root && path.basename(String(file)).startsWith('.cindy-')) {
+      staged = true;
+      f.h.navigate('ssh');
+    }
+  });
+  await assert.rejects(invoke(f.h, f.bridge, 'maker:remote-ssh:update', 'ssh',
+    { ...f.edit, hostname: 'fixture.invalid', displayName: 'New' }));
+  assert.ok(staged);
+  assert.equal(fs.existsSync(prefs), false);
+  assert.equal(fs.readFileSync(f.managed, 'utf8'), f.configuration);
+});
+
+test('SSH settings deliver a committed edit across hold exactly once, retaining the original reply guard', async t => {
+  const f = await sshFixture(t);
+  const prefs = path.join(f.h.root, 'ssh-host-prefs.json');
+  const rename = fs.renameSync;
+  const samples: number[] = [];
+  t.mock.method(fs, 'renameSync', (from: fs.PathLike, to: fs.PathLike) => {
+    const start = performance.now();
+    rename(from, to);
+    if (String(to) === prefs) {
+      samples.push(performance.now() - start);
+      f.h.hold();
+    }
+  });
+  const result = await invoke(f.h, f.bridge, 'maker:remote-ssh:update', 'ssh',
+    { ...f.edit, displayName: 'Saved' }) as { host: { config: { displayName: string } } };
+  assert.equal(samples.length, 1);
+  assert.equal(result.host.config.displayName, 'Saved');
+  assert.equal(JSON.parse(fs.readFileSync(prefs, 'utf8')).fixture.displayName, 'Saved');
+  assert.equal(f.counts.reloads, 1);
+  assert.ok(f.h.checks.length && f.h.checks.every(check => check()));
+  f.h.account();
+  assert.equal(f.h.checks.every(check => check()), false);
+  const mark = Symbol.for('cindy.testSlowFs');
+  const slow = Reflect.get(globalThis, mark);
+  if (slow) {
+    assert.ok(Reflect.has(rename, mark));
+    t.diagnostic(`SSH.settings seed=${slow.seed} pid=${process.pid} preferenceRenameMs=${samples[0]!.toFixed(3)}`);
+  }
+});
+
+test('SSH settings reject an included alias change while preference staging is in progress', async t => {
+  const f = await sshFixture(t);
+  const replacement = f.configuration.replace('fixture.invalid', 'other.invalid');
+  const chmod = fs.chmodSync;
+  t.mock.method(fs, 'chmodSync', (file: fs.PathLike, mode: fs.Mode) => {
+    chmod(file, mode);
+    if (path.dirname(String(file)) === f.h.root && path.basename(String(file)).startsWith('.cindy-'))
+      fs.writeFileSync(f.managed, replacement);
+  });
+  await assert.rejects(invoke(f.h, f.bridge, 'maker:remote-ssh:update', 'ssh',
+    { ...f.edit, hostname: 'fixture.invalid', displayName: 'New' }), /SSH_CONFIG_CONCURRENT_MODIFICATION/);
+  assert.equal(fs.readFileSync(f.managed, 'utf8'), replacement);
+  assert.equal(fs.existsSync(path.join(f.h.root, 'ssh-host-prefs.json')), false);
+});
+
+test('SSH settings bind delayed replies to the original admission, alias and saved preference', async t => {
+  const f = await sshFixture(t);
+  await invoke(f.h, f.bridge, 'maker:remote-ssh:update', 'ssh', { ...f.edit, displayName: 'Saved' });
+  const valid = () => f.h.checks.length > 0 && f.h.checks.every(check => check());
+  assert.ok(valid());
+  f.h.state.released = true;
+  assert.equal(valid(), false);
+  f.h.state.released = false;
+  const prefs = path.join(f.h.root, 'ssh-host-prefs.json');
+  const bytes = fs.readFileSync(prefs);
+  fs.writeFileSync(prefs, '{}');
+  assert.equal(valid(), false);
+  fs.writeFileSync(prefs, bytes);
+  assert.ok(valid());
+  fs.writeFileSync(f.managed, f.configuration);
+  assert.equal(valid(), false);
+  assert.equal(f.counts.reloads, 1);
 });
