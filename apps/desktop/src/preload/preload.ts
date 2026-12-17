@@ -1231,6 +1231,8 @@ function readAuthStartupHints(): DesktopAuthStartupHints | null {
 
 contextBridge.exposeInMainWorld('electronAPI', {
   workerPrefsOwnerScopeKey: (ownerId: string): string => workerPrefsOwnerScopeKey(ownerId),
+  orcaSuggestWorkerLabels: (roles: readonly string[]): Promise<import('../shared/orcaWorkerLabelSuggestion').OrcaWorkerLabelSuggestions> =>
+    ipcRenderer.invoke('orca:suggest-worker-labels', roles),
   orcaSavedTeams: {
     get: (owner: OrcaSavedTeamsOwner): Promise<OrcaSavedTeamsReadResult> =>
       ipcRenderer.invoke('maker:orca-saved-teams:get', owner),
@@ -1603,6 +1605,9 @@ contextBridge.exposeInMainWorld('electronAPI', {
     openRemoteSettings: (target: import('../shared/remotePluginSettings').RemotePluginSettingsTarget): Promise<import('../shared/remotePluginSettings').RemotePluginSettingsView> =>
       ipcRenderer.invoke('device-link:plugin-settings:open', target),
     closeRemoteSettings: (id: string): Promise<void> => ipcRenderer.invoke('device-link:plugin-settings:close', id),
+    openRemotePreview: (target: import('../shared/remotePluginPreview').RemotePluginPreviewTarget): Promise<{ ok: true; url: string }> =>
+      ipcRenderer.invoke('device-link:plugin-preview:open', target),
+    closeRemotePreview: (url: string): Promise<void> => ipcRenderer.invoke('device-link:plugin-preview:close', url),
     onRemoteSettingsDirectory: fanOutRemoteSettingsDirectory,
     onRemoteSettingsStatus: fanOutRemoteSettingsStatus,
     answerRemoteSettingsDirectory: (answer: import('../shared/remotePluginSettings').RemotePluginSettingsDirectoryAnswer): Promise<void> =>

@@ -2282,6 +2282,7 @@
       "footnote": "Only SSH connection management is available for now. Running agents on remote machines is coming in a later update.",
       "viaAuth": "via {{label}}",
       "managedAliasConflict": "This alias is declared in both Cindy-managed and external SSH configuration. Connection details are read-only, and this host can’t be removed here.",
+      "clientModeHint": "You can’t add, edit, or remove hosts in client mode.",
       "readOnlyFromSshConfig": "Connection details come from SSH configuration",
       "importedAgentHint": "Authenticates through the local SSH key agent (ssh-agent). A successful terminal ssh connection does not mean the agent is ready.",
       "agentError": {
@@ -20254,7 +20255,9 @@
       "connectionAdded": "Connection address for “{{label}}” added"
     },
     "ghostPreview": {
-      "opened": "Opened a preview page"
+      "opened": "Opened a preview page",
+      "remoteExpiredTitle": "This preview has expired",
+      "remoteExpiredBody": "Go back to the chat and click the button on the plugin card again."
     },
     "sideChat": {
       "returnMain": "Back to main session",

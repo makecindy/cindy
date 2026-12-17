@@ -2244,6 +2244,7 @@
       "footnote": "Phase A は SSH 接続管理のみ。リモートでのエージェント実行は今後のアップデートで対応します。",
       "viaAuth": "{{label}} で認証",
       "managedAliasConflict": "この SSH エイリアスは、Cindy が管理する設定と外部の設定の両方で定義されています。接続情報は読み取り専用で、この画面からホストを削除できません。",
+      "clientModeHint": "クライアントモードではホストを追加、編集、削除できません。",
       "readOnlyFromSshConfig": "接続情報は SSH 設定から読み込まれています",
       "importedAgentHint": "このコンピューターの SSH 鍵エージェント（ssh-agent）で認証します。ターミナルの ssh で接続できても、エージェントが利用可能とは限りません。",
       "agentError": {
@@ -20145,7 +20146,9 @@
       "connectionAdded": "「{{label}}」の接続先を追加しました"
     },
     "ghostPreview": {
-      "opened": "プレビューページを開きました"
+      "opened": "プレビューページを開きました",
+      "remoteExpiredTitle": "このプレビューは期限切れです",
+      "remoteExpiredBody": "チャットに戻り、プラグインカードのボタンをもう一度クリックしてください。"
     },
     "sideChat": {
       "returnMain": "メインタスクに戻る",

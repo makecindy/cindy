@@ -115,7 +115,7 @@ function Editor(props: WorkerTeamEditorProps) {
   return <WorkerTeamMemberFields {...props} identity={null} permission={null} model={{ selector: null, savedModelUnavailable: false }} moreSettings={null} />;
 }
 
-function Planner({ onSubmit, limits, favoritesContext, devices = [], companions = [], devicesReady, draftMemoryScope, directory, directoryDeviceId, worktreeChecked = false, autoOpenAddMember, initiallyEmpty, initialMembers, activeCreationDeviceIds, leadComputer, leadName = 'Lead', firstMemberValues, engineName, memberStatus, memberPermission, existingMembers, onArchiveExistingMember, submitHint, onOpenLimitSettings, restoreMember = () => createWorkerDraft(false) }: {
+function Planner({ onSubmit, limits, favoritesContext, devices = [], companions = [], devicesReady, draftMemoryScope, directory, directoryDeviceId, worktreeChecked = false, autoOpenAddMember, initiallyEmpty, initialMembers, activeCreationDeviceIds, leadComputer, leadName = 'Lead', firstMemberValues, engineName, memberStatus, memberPermission, memberWarning, memberError, existingMembers, onArchiveExistingMember, submitHint, onOpenLimitSettings, validateMember = () => true, restoreMember = () => createWorkerDraft(false) }: {
   onSubmit: (members: readonly WorkerMemberDraft[]) => void;
   limits: WorkerTeamLimits | null;
   favoritesContext?: WorkerTeamFavoritesContext;
@@ -140,6 +140,9 @@ function Planner({ onSubmit, limits, favoritesContext, devices = [], companions 
   onOpenLimitSettings?: () => void;
   memberStatus?: React.ComponentProps<typeof WorkerTeamView>['memberStatus'];
   memberPermission?: React.ComponentProps<typeof WorkerTeamView>['memberPermission'];
+  memberWarning?: React.ComponentProps<typeof WorkerTeamView>['memberWarning'];
+  validateMember?: React.ComponentProps<typeof WorkerTeamView>['validateMember'];
+  memberError?: React.ComponentProps<typeof WorkerTeamView>['memberError'];
   restoreMember?: React.ComponentProps<typeof WorkerTeamView>['restoreMember'];
 }) {
   const [open, setOpen] = useState(false);
@@ -183,11 +186,13 @@ function Planner({ onSubmit, limits, favoritesContext, devices = [], companions 
         activeCreationDeviceIds={activeCreationDeviceIds}
         restoreMember={restoreMember}
         changeRole={(values) => values}
-        validateMember={() => true}
+        validateMember={validateMember}
         modelLabel={() => undefined}
         engineName={engineName}
         memberStatus={memberStatus}
         memberPermission={memberPermission}
+        memberWarning={memberWarning}
+        memberError={memberError}
         Editor={Editor}
         onSubmit={onSubmit}
       />
@@ -449,6 +454,24 @@ it('keeps the membership indicator in the trailing icon slot when archive is una
   expect(card.queryByRole('button', { name: 'orca.rolePill.archiveWorkerAria' })).toBeNull();
   expect(card.getByRole('img', { name: 'orca.teamView.memberPermissionLabel' })).toBeTruthy();
   expect(card.getByRole('img', { name: 'orca.teamView.alreadyOnTeam' })).toBe(indicator);
+});
+
+it.each([
+  { warning: 'Remote project could not be loaded', error: undefined },
+  { warning: 'Model unavailable', error: 'Permission conflict' },
+])('shows the member warning on hover and preserves the card description', async ({ warning, error }) => {
+  const user = userEvent.setup();
+  render(<Planner onSubmit={vi.fn()} limits={limitsWithRoom}
+    validateMember={(_values, id) => id !== 'first'}
+    memberWarning={id => id === 'first' ? warning : undefined}
+    memberError={id => id === 'first' ? error : undefined} />);
+  await user.click(screen.getByRole('button', { name: 'Open planner' }));
+  const card = screen.getByRole('button', { name: 'orca.createWorker.templates.developer.name' });
+  expect(card.querySelector('button')).toBeNull();
+  expect(card.getAttribute('aria-describedby')?.split(' ')).toContain('first-error');
+  expect(document.getElementById('first-error')?.textContent).toBe(error ?? warning);
+  await user.hover(card.querySelector('.lucide-triangle-alert')!.parentElement!);
+  expect((await screen.findByRole('tooltip')).textContent).toBe(error ?? warning);
 });
 
 it('shows the team membership tooltip on hover', async () => {
@@ -843,7 +866,8 @@ describe('team planner device layout', () => {
           draft={{ members: [developer, invalid], pinnedDevices: [], customRoles: [] }} onDraftChange={vi.fn()}
           devicesReady={ready} devices={ready ? [remote] : []} roles={['developer', 'tester']} companions={[]}
           limits={limitsWithRoom} Editor={Editor} restoreMember={() => createWorkerDraft(false)} changeRole={(values) => values}
-          validateMember={values => ready && values.model !== 'missing'} modelLabel={() => 'Model'} onSubmit={vi.fn()} />
+          validateMember={values => ready && values.model !== 'missing'} modelLabel={() => 'Model'} onSubmit={vi.fn()}
+          memberWarning={id => id === 'dev' && developer.values.model !== 'missing' ? 'Stale preparation warning' : undefined} />
       </Tooltip.Provider>
     );
     const view = render(planner(true));

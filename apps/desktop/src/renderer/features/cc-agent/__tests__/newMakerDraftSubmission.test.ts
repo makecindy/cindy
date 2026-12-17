@@ -21,7 +21,7 @@ import {
 } from '@/components/new-chat/SlashCommandDecoration';
 import { buildUserProvider, chatEligibleSourcesForModel, connectedProvidersForAgent, getModel, isModelSelectableForNewRoute, providerOffersModel, reconcileInvocationEffort, type PiReasoningEffort, type ProviderView } from '@cindy/model-providers';
 import { isDeviceModelVisible } from '@/lib/providerModels';
-import { createWorkerLabel } from '../workerLabel';
+import { createWorkerLabel, requestWorkerLabelSuggestions, workerRoleForLabel } from '../workerLabel';
 import { createWorkerDraft } from '../workerFormDraft';
 import { followNewTaskTeamHost, getNewTaskTeamMembersToRecheck } from '../newTaskTeamDraft';
 import * as draftStore from '@/state/newMakerDraft';
@@ -319,6 +319,7 @@ function provider(id = providerId, efforts: PiReasoningEffort[] = []): ProviderV
 async function submit(options: {
   bindingConfirmed?: boolean;
   entry?: 'send' | 'goal';
+  suggestWorkerLabels?: NonNullable<Window['electronAPI']['orcaSuggestWorkerLabels']>;
   slashCatalog?: UnifiedCommand[];
   hostClientMode?: boolean;
   directoryFails?: boolean;
@@ -531,6 +532,7 @@ async function submit(options: {
   vi.stubGlobal('window', { electronAPI: {
     remoteOutbox: { list: async () => [], upsert: async () => { if (options.outboxWriteFailure) throw new Error('ENOSPC'); }, remove: async () => {}, removeSession: async () => {} },
     hostClientMode: options.hostClientMode,
+    orcaSuggestWorkerLabels: options.suggestWorkerLabels,
     worktreeDetectCwd: detectCwd,
     worktreeListBranches: async () => ({ current: options.currentBranch ?? 'main', branches: [options.currentBranch ?? 'main'], remoteDefaultBranch: 'refs/remotes/origin/main' }),
     worktreeListSparseProfiles: async () => ({ profiles: [] }),
@@ -859,7 +861,8 @@ async function submit(options: {
   }
   if (options.collab) {
     environment.draftEnableOrcaOptions = runInNewContext(collabBuilderCode, {
-      ...environment, connectedProvidersForAgent, isModelSelectableForNewRoute, providerOffersModel, createWorkerLabel,
+      ...environment, connectedProvidersForAgent, isModelSelectableForNewRoute, providerOffersModel,
+      createWorkerLabel, requestWorkerLabelSuggestions, workerRoleForLabel,
     });
   }
   const localDraftEffort = runInNewContext(executable('localDraftEffort'), environment)();
@@ -2372,6 +2375,24 @@ describe('homepage submission to Main admission and first-message handoff', () =
           workerAgent: 'codex', model: 'remote-only', providerId: 'remote-provider',
           executionDeviceId: 'work-pc', workingDir: '/worker', agentDeviceId: 'model-pc',
         }),
+      }),
+    }));
+  });
+
+  it.each(['send', 'goal'] as const)('hands off a suggested label and the original role when creating a remote %s', async entry => {
+    const suggestWorkerLabels = vi.fn().mockResolvedValue({ 'ui设计师': 'ui-designer' });
+    const result = await submit({
+      entry, deviceId: 'host-b', suggestWorkerLabels,
+      collab: { enabled: true, worker: 'codex', workerConfig: {
+        role: 'UI设计师', model: 'remote-only', providerId: 'remote-provider', initialTask: 'private first task',
+      } },
+    });
+    expect(result.errors).toEqual([]);
+    expect(suggestWorkerLabels).toHaveBeenCalledExactlyOnceWith(['UI设计师']);
+    const setPending = entry === 'send' ? result.setPending : result.setPendingGoal;
+    expect(setPending).toHaveBeenCalledWith('remote-created', expect.objectContaining({
+      remoteCollab: expect.objectContaining({
+        options: expect.objectContaining({ label: 'ui-designer', role: 'UI设计师', delegateTask: 'private first task' }),
       }),
     }));
   });

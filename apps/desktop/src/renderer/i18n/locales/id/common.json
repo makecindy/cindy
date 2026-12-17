@@ -2279,6 +2279,7 @@
       "footnote": "Versi pertama hanya mendukung pengelolaan koneksi SSH. Kemampuan menjalankan Agent di komputer jarak jauh akan ditambahkan di versi berikutnya.",
       "viaAuth": "Diautentikasi lewat {{label}}",
       "managedAliasConflict": "Alias ini dideklarasikan di konfigurasi SSH milik Cindy dan di konfigurasi eksternal. Detail koneksi hanya-baca, dan host ini tidak bisa dihapus di sini.",
+      "clientModeHint": "Dalam mode klien, kamu tidak dapat menambah, mengedit, atau menghapus host.",
       "readOnlyFromSshConfig": "Detail koneksi berasal dari konfigurasi SSH",
       "importedAgentHint": "Melakukan autentikasi lewat agen kunci SSH lokal (ssh-Agent). Koneksi ssh di terminal yang berhasil bukan berarti agen sudah siap.",
       "agentError": {
@@ -20238,7 +20239,9 @@
       "connectionAdded": "Alamat koneksi untuk “{{label}}” ditambahkan"
     },
     "ghostPreview": {
-      "opened": "Membuka halaman pratinjau"
+      "opened": "Membuka halaman pratinjau",
+      "remoteExpiredTitle": "Pratinjau ini sudah kedaluwarsa",
+      "remoteExpiredBody": "Kembali ke obrolan dan klik lagi tombol di kartu plugin."
     },
     "sideChat": {
       "returnMain": "Kembali ke tugas utama",
