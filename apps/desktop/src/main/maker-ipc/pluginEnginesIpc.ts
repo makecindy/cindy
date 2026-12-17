@@ -133,6 +133,7 @@ export interface PluginEngineAccountProvidersAccess {
   sources(providerId: string): readonly {
     admissible?: boolean;
     supportedModelIds?: ReadonlySet<string>;
+    inheritsEngineModels?: true;
   }[] | null;
   list(engineKey: string): Array<{ suffix: string; identity?: string }>;
   onChange(listener: () => void): () => void;
@@ -155,10 +156,10 @@ function providerModels(harness: PluginHarness, key: string): PluginEngineView['
   const models = engineModels(harness);
   if (!supportsAccountModels(harness)) return models;
   const accounts = accountProvidersAccess?.sources(pluginEngineProviderId(key))?.filter(account => account.admissible);
-  if (!accounts?.length || accounts.some(account => !account.supportedModelIds)) return models;
+  if (!accounts?.length || accounts.some(account => !account.supportedModelIds && !account.inheritsEngineModels)) return models;
   const listed = new Set(models.map(model => model.id));
   for (const account of accounts) {
-    for (const id of account.supportedModelIds!) {
+    for (const id of account.supportedModelIds ?? []) {
       if (models.length >= GHOST_HARNESS_MODELS_MAX) return models;
       if (id === PLUGIN_ENGINE_DEFAULT_MODEL || listed.has(id)) continue;
       listed.add(id);

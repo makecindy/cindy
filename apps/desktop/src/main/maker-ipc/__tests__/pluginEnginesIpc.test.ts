@@ -473,17 +473,17 @@ describe('plugin engines with accounts', () => {
     expect(readTaskUsage).toHaveBeenCalledTimes(4);
   });
 
-  it('supplements Antigravity models only from confirmed accounts in the selected pool', async () => {
-    const key = '_root__cindy-antigravity-acp:agy';
+  it('supplements a declared catalog alongside fresh inherited accounts only in the selected pool', async () => {
+    const key = 'fixture:agy';
     const hydrogen = 'gemini-4-hydrogen';
     const neon = 'gemini-4-neon';
-    const sources = [
-      { admissible: true, supportedModelIds: new Set([hydrogen]) },
+    const sources: Array<{ admissible: boolean; inheritsEngineModels?: true; supportedModelIds?: Set<string> }> = [
+      { admissible: true, inheritsEngineModels: true },
       { admissible: true, supportedModelIds: new Set([hydrogen, neon]) },
       { admissible: false, supportedModelIds: new Set(['blocked']) },
     ];
     const { list, set } = register([dsh({
-      key, ghostId: '_root__cindy-antigravity-acp', harnessId: 'agy',
+      key, ghostId: 'fixture', harnessId: 'agy',
       models: [{ id: hydrogen, name: 'Hydrogen' }],
       accounts: { methods: [{ id: 'api-key', label: 'API Key', kind: 'secret' }] },
     })], {
@@ -492,6 +492,10 @@ describe('plugin engines with accounts', () => {
       onChange: () => () => {},
     });
     const models = () => list().map(view => view.models.map(model => model.id));
+    expect(models()).toEqual([[hydrogen, neon], [hydrogen]]);
+    sources[0] = { admissible: true };
+    expect(models()).toEqual([[hydrogen], [hydrogen]]);
+    sources[0] = { admissible: true, supportedModelIds: new Set([hydrogen]) };
     expect(models()).toEqual([[hydrogen, neon], [hydrogen]]);
     sources[1]!.admissible = false;
     expect(models()).toEqual([[hydrogen], [hydrogen]]);
