@@ -17,7 +17,7 @@ const SOURCES = [
   'CindyAgentActivityWidget.swift',
   'CindyAgentActivityAttributes.swift',
 ];
-const LOCALIZATIONS = ['en.lproj', 'zh-Hans.lproj', 'zh-Hant.lproj', 'ja.lproj', 'ko.lproj', 'de.lproj', 'es.lproj', 'fr.lproj', 'pt-BR.lproj', 'pt-PT.lproj', 'id.lproj'];
+const LOCALIZATIONS = ['en.lproj', 'zh-Hans.lproj', 'zh-Hant.lproj', 'ja.lproj', 'ko.lproj', 'de.lproj', 'es.lproj', 'fr.lproj', 'pt-BR.lproj', 'pt-PT.lproj', 'id.lproj', 'it.lproj'];
 const FONTS = ['BarlowCondensed-Medium.ttf', 'BarlowCondensed-SemiBold.ttf'];
 const FONT_DIR = '../desktop/native/menubar';
 const APP_GROUPS = 'com.apple.security.application-groups';
@@ -51,6 +51,29 @@ function copyDirectory(from, to) {
   }
 }
 
+function registerWidgetLocalizations(project, targetId) {
+  const references = project.pbxFileReferenceSection();
+  const buildFiles = project.pbxBuildFileSection();
+  const resources = project.pbxResourcesBuildPhaseObj(targetId);
+  for (const folder of LOCALIZATIONS) {
+    const resourcePath = `${TARGET}/${folder}`;
+    const existing = Object.entries(references).find(([key, file]) =>
+      !key.endsWith('_comment') && (file.path === resourcePath || file.path === `"${resourcePath}"`));
+    if (!existing) {
+      const added = project.addResourceFile(resourcePath, { target: targetId, sourceTree: 'SOURCE_ROOT' });
+      references[added.fileRef].lastKnownFileType = 'folder';
+      continue;
+    }
+    const [fileRef, reference] = existing;
+    reference.lastKnownFileType = 'folder';
+    reference.sourceTree = 'SOURCE_ROOT';
+    if (resources.files.some(({ value }) => buildFiles[value]?.fileRef === fileRef)) continue;
+    const file = { uuid: project.generateUuid(), fileRef, basename: folder, group: 'Resources', target: targetId };
+    project.addToPbxBuildFileSection(file);
+    project.addToPbxResourcesBuildPhase(file);
+  }
+}
+
 function configureProject(project, config, platformRoot, projectRoot) {
   const bundleId = `${config.ios.bundleIdentifier}.${TARGET}`;
   const directory = path.join(platformRoot, TARGET);
@@ -78,20 +101,18 @@ function configureProject(project, config, platformRoot, projectRoot) {
     target = [added.uuid, added.pbxNativeTarget];
     project.addBuildPhase(SOURCES.map(file => `${TARGET}/${file}`), 'PBXSourcesBuildPhase', 'Sources', added.uuid);
     project.addBuildPhase([], 'PBXFrameworksBuildPhase', 'Frameworks', added.uuid);
-    project.addBuildPhase(
-      [`${TARGET}/Assets.xcassets`, ...FONTS.map(font => `${TARGET}/${font}`), ...LOCALIZATIONS.map(folder => `${TARGET}/${folder}`)],
-      'PBXResourcesBuildPhase', 'Resources', added.uuid,
-    );
-    for (const [key, file] of Object.entries(project.pbxFileReferenceSection())) {
-      if (!key.endsWith('_comment') && String(file.path ?? '').replaceAll('"', '').endsWith('.lproj')) {
-        file.lastKnownFileType = 'folder';
-      }
-    }
   }
-  const [, nativeTarget] = target;
+  const [targetId, nativeTarget] = target;
+  if (!project.buildPhase('Resources', targetId)) {
+    project.addBuildPhase(
+      [`${TARGET}/Assets.xcassets`, ...FONTS.map(font => `${TARGET}/${font}`)],
+      'PBXResourcesBuildPhase', 'Resources', targetId,
+    );
+  }
+  registerWidgetLocalizations(project, targetId);
   for (const file of SOURCES) {
     const sourcePath = `${TARGET}/${file}`;
-    if (!project.hasFile(sourcePath)) project.addSourceFile(sourcePath, { target: target[0] });
+    if (!project.hasFile(sourcePath)) project.addSourceFile(sourcePath, { target: targetId });
   }
   const configurations = project.pbxXCConfigurationList()[nativeTarget.buildConfigurationList].buildConfigurations;
   for (const item of configurations) {

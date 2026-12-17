@@ -11,6 +11,7 @@ import de from '../../../i18n/locales/de/common.json';
 import es from '../../../i18n/locales/es/common.json';
 import fr from '../../../i18n/locales/fr/common.json';
 import id from '../../../i18n/locales/id/common.json';
+import itLocale from '../../../i18n/locales/it/common.json';
 import ptBR from '../../../i18n/locales/pt-BR/common.json';
 import ptPT from '../../../i18n/locales/pt-PT/common.json';
 import lzhCN from '../../../i18n/locales/zh-Hans-x-lzh/common.json';
@@ -27,19 +28,23 @@ describe('botGroupMentionMember', () => {
   });
 
   it('shares the broadcast vocabulary used by the timeline with task-result prefix matching', () => {
-    const locales = [en, zhCN, zhTW, ja, ko, de, es, fr, id, ptBR, ptPT, lzhCN, lzhTW];
+    const locales = [en, zhCN, zhTW, ja, ko, de, es, fr, id, itLocale, ptBR, ptPT, lzhCN, lzhTW];
     const rendered = [...locales.flatMap(locale => [locale.bots.groupChat.mention.all, locale.bots.groupChat.mention.allBots]),
       ...BOT_GROUP_BOT_BROADCAST_LABELS];
     expect(BOT_GROUP_RENDERED_BROADCAST_LABELS).toEqual(expect.arrayContaining(rendered));
   });
 
-  it.each(['All buddies', 'All teammates'])('keeps a distinct requester card before @%s', (broadcast) => {
-    const roster = [member('a', 'All')];
+  it.each([
+    ['All', 'All buddies'],
+    ['All', 'All teammates'],
+    [itLocale.bots.groupChat.mention.all, itLocale.bots.groupChat.mention.allBots],
+  ])('keeps a distinct requester %s card before @%s', (requester, broadcast) => {
+    const roster = [member('a', requester)];
     const mentions = { all: false, botIds: ['a'] };
-    const text = prependBotGroupMention(`@${broadcast} done`, 'All', BOT_GROUP_RENDERED_BROADCAST_LABELS);
-    const tokens = splitBotGroupMentionSegments(text, ['All', 'Everyone', ...BOT_GROUP_BOT_BROADCAST_LABELS])
+    const text = prependBotGroupMention(`@${broadcast} done`, requester, BOT_GROUP_RENDERED_BROADCAST_LABELS);
+    const tokens = splitBotGroupMentionSegments(text, [requester, 'Everyone', ...BOT_GROUP_BOT_BROADCAST_LABELS])
       .filter(segment => segment.mention).map(segment => segment.text);
-    expect(tokens).toEqual(['@All', `@${broadcast}`]);
+    expect(tokens).toEqual([`@${requester}`, `@${broadcast}`]);
     expect(botGroupMentionMember(tokens[0]!, roster, mentions, 'Everyone', true)?.botId).toBe('a');
     expect(botGroupMentionMember(tokens[1]!, roster, mentions, 'Everyone', true)).toBeUndefined();
   });

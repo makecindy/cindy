@@ -7,6 +7,7 @@ import deCommon from "@/i18n/locales/de";
 import ptPTCommon from "@/i18n/locales/pt-PT";
 import ptBRCommon from "@/i18n/locales/pt-BR";
 import idCommon from "@/i18n/locales/id";
+import itCommon from "@/i18n/locales/it";
 import enCommon from "@/i18n/locales/en";
 import zhCNCommon from "@/i18n/locales/zh-CN";
 import jaCommon from "@/i18n/locales/ja";
@@ -28,6 +29,7 @@ const CATALOGS: Record<string, unknown> = {
   "pt-PT": ptPTCommon,
   "pt-BR": ptBRCommon,
   "id": idCommon,
+  "it": itCommon,
   "zh-CN": zhCNCommon,
   ja: jaCommon,
   ko: koCommon,

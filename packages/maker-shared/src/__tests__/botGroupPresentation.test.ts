@@ -901,6 +901,8 @@ describe('companion labels with collision-only disambiguation', () => {
     ['@Everyone please check', 'please check'],
     ['@All buddies', ''],
     ['@Alle Freunde bitte prüfen', 'bitte prüfen'],
+    ['@Tutti controllate il report', 'controllate il report'],
+    ['@Tutti gli amici controllate il report', 'controllate il report'],
     ['@すべての仲間 確認', '確認'],
     ['@모든 동반자 확인', '확인'],
     ['＠Cindy: review PR', 'review PR'],

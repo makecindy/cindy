@@ -1,7 +1,9 @@
+
 import fs from 'node:fs';
 import { gunzipSync } from 'node:zlib';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
 import {
   defaultClassicalReplyStyleFor,
@@ -96,6 +98,7 @@ const FALLBACK_CHAIN: Record<SupportedLocale, readonly SupportedLocale[]> = {
   'pt-PT': ['pt-PT', 'en'],
   'pt-BR': ['pt-BR', 'en'],
   id: ['id', 'en'],
+  it: ['it', 'en'],
   'zh-Hant-x-lzh': ['zh-Hant-x-lzh', 'zh-TW', 'en'],
   'zh-Hans-x-lzh': ['zh-Hans-x-lzh', 'zh-CN', 'en'],
   'zh-CN': ['zh-CN', 'en'],

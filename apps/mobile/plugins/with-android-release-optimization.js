@@ -20,6 +20,7 @@ const SUPPORTED_ANDROID_RESOURCE_CONFIGS = [
   'b+pt+PT',
   'in',
   'id',
+  'it',
 ];
 
 const PACKAGING_RESOURCE_EXCLUDES = [

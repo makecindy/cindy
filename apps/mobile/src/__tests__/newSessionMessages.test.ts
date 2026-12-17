@@ -12,7 +12,7 @@ import {
   type NewSessionLocale,
 } from "@/session/newSessionMessages";
 
-const LOCALES: NewSessionLocale[] = ["zh-CN", "zh-TW", "en", "ja", "ko", "es", "fr", "de", "pt-PT", "pt-BR", "id", "zh-Hant-x-lzh", "zh-Hans-x-lzh"];
+const LOCALES: NewSessionLocale[] = ["zh-CN", "zh-TW", "en", "ja", "ko", "es", "fr", "de", "pt-PT", "pt-BR", "id", "it", "zh-Hant-x-lzh", "zh-Hans-x-lzh"];
 
 describe("newSessionMessages", () => {
   it("keeps the 5 locale catalogs key-aligned and non-empty", () => {
@@ -32,7 +32,8 @@ describe("newSessionMessages", () => {
     expect(resolveNewSessionLocale("zh-Hant-TW")).toBe("zh-TW");
     expect(resolveNewSessionLocale("ja-JP")).toBe("ja");
     expect(resolveNewSessionLocale("ko-KR")).toBe("ko");
-    expect(resolveNewSessionLocale("it-IT")).toBe("en");
+    expect(resolveNewSessionLocale("it-IT")).toBe("it");
+    expect(resolveNewSessionLocale("nl-NL")).toBe("en");
   });
 
   it("renders the current system language through the catalog", () => {

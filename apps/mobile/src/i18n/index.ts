@@ -4,6 +4,7 @@ import { common as deCommon } from "./locales/de";
 import { common as ptPTCommon } from "./locales/pt-PT";
 import { common as ptBRCommon } from "./locales/pt-BR";
 import { common as idCommon } from "./locales/id";
+import { common as itCommon } from "./locales/it";
 import { common as lzhCommon } from "./locales/zh-Hant-x-lzh";
 import { common as lzhHansCommon } from "./locales/zh-Hans-x-lzh";
 import i18n, { type Resource } from "i18next";
@@ -60,6 +61,8 @@ function loadLocaleResource(locale: SupportedLocale): LocaleResource {
       return ptBRCommon;
     case "id":
       return idCommon;
+    case "it":
+      return itCommon;
     case "zh-Hant-x-lzh":
       return lzhCommon;
     case "zh-Hans-x-lzh":

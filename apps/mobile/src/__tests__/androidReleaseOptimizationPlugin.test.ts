@@ -205,6 +205,7 @@ describe('Android release R8 configuration', () => {
     expect(configured).toContain('resourceConfigurations += [');
     expect(configured).toContain('"zh-rCN"');
     expect(configured).toContain('"b+zh+Hans"');
+    expect(configured).toMatch(/resourceConfigurations \+= \[[^\]]*"it"[^\]]*\]/);
     expect(configured).toContain('org/apache/commons/codec/language/bm/**');
     expect(configured).toContain('META-INF/androidx/**/LICENSE.txt');
     expect(configured).toContain('noCompress += ["cgz"]');

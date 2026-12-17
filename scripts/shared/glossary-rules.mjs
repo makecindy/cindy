@@ -126,7 +126,7 @@ export function makeExemptChecker(list) {
 }
 
 export const HALFWIDTH_PUNCT_LOCALES = new Set(['zh-CN', 'zh-TW', 'zh-Hant-x-lzh', 'zh-Hans-x-lzh']);
-export const ELLIPSIS_LOCALES = new Set(['en', 'zh-CN', 'zh-TW', 'ja', 'ko', 'es', 'fr', 'de', 'pt-PT', 'pt-BR', 'id', 'zh-Hant-x-lzh', 'zh-Hans-x-lzh']);
+export const ELLIPSIS_LOCALES = new Set(['en', 'zh-CN', 'zh-TW', 'ja', 'ko', 'es', 'fr', 'de', 'pt-PT', 'pt-BR', 'id', 'it', 'zh-Hant-x-lzh', 'zh-Hans-x-lzh']);
 
 const HALF_WIDTH_AFTER_HAN = new RegExp(
   `[一-鿿）)」』】》〉”’][,:;!?]|["'\`][,:;!?](?=\\s*[${CJK_CHAR}])|[A-Za-z0-9_-][,:;!?](?=\\s*[${CJK_CHAR}])`,

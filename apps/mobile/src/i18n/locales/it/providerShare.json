@@ -1,0 +1,132 @@
+{
+  "picker": {
+    "shareName": "Condiviso da {{owner}}",
+    "numbered": "{{name}} ({{index}})",
+    "unavailable": "Condivisione non disponibile",
+    "offline": "{{name}} · Al momento offline",
+    "offlineNote": "Il suo computer è offline. Potrai usarlo di nuovo quando tornerà online."
+  },
+  "link": {
+    "title": "Condivisione del fornitore",
+    "heading": "Apri questo link su un computer",
+    "body": "La condivisione del fornitore può essere richiesta e utilizzata solo in {{appName}} su un computer. Invia il link al tuo computer e aprilo lì, oppure incollalo in Impostazioni → Fornitori → Fornitori condivisi con me.",
+    "note": "I link di condivisione scadono 5 minuti dopo la creazione e funzionano una sola volta.",
+    "copy": "Copia link di condivisione",
+    "copied": "Link di condivisione copiato",
+    "copyFailed": "Non è stato possibile copiare il link di condivisione. Riprova tra poco."
+  },
+  "manage": {
+    "loadFailed": "Impossibile caricare i dettagli della condivisione. Riprova tra poco.",
+    "notReady": "La condivisione non è disponibile al momento. Assicurati di aver effettuato l'accesso e di essere online; il tentativo verrà ripetuto automaticamente.",
+    "needsUpdate": "Aggiorna Cindy sul computer del fornitore per gestire questa condivisione dal telefono.",
+    "offline": "Impossibile raggiungere il computer del fornitore al momento. Il tentativo verrà ripetuto quando la connessione sarà ripristinata.",
+    "list": {
+      "title": "Fornitori che condivido",
+      "separator": ", ",
+      "membersCount_one": "Condiviso con {{count}} persona",
+      "membersCount_other": "Condiviso con {{count}} persone",
+      "membersCount_many": "Condiviso con {{count}} persone",
+      "pendingCount_one": "{{count}} richiesta di condivisione in attesa",
+      "pendingCount_other": "{{count}} richieste di condivisione in attesa",
+      "pendingCount_many": "{{count}} richieste di condivisione in attesa",
+      "shareOther": "Condividi un altro fornitore",
+      "emptyTitle": "Nessun computer da gestire",
+      "emptyCopy": "Mantieni Cindy online su un computer che consente il controllo remoto per controllare la quota, creare link di condivisione e gestire le richieste da qui.",
+      "unreachable": "Offline o controllo remoto non consentito: {{devices}}. I computer vengono visualizzati qui quando sono raggiungibili.",
+      "needsUpdate": "Aggiorna Cindy su {{devices}} per gestire la condivisione dal telefono.",
+      "failed": "Impossibile caricare i dettagli della condivisione da {{devices}}. Scorri verso il basso per riprovare.",
+      "note": "Le condivisioni sono memorizzate sul computer del fornitore, che deve essere online mentre le gestisci."
+    },
+    "pick": {
+      "title": "Scegli un fornitore da condividere",
+      "empty": "Nessun fornitore da condividere su questo computer",
+      "footer": "Sono elencati solo i fornitori connessi con “Consenti l'uso da remoto” attivato. Trovi questa opzione in Impostazioni → Fornitori su quel computer."
+    },
+    "link": {
+      "title": "Link di condivisione",
+      "create": "Crea link di condivisione",
+      "regenerate": "Crea nuovo link",
+      "generating": "Creazione del link…",
+      "copy": "Copia link",
+      "copied": "Copiato",
+      "copyFailed": "Impossibile copiare il link. Selezionalo e copialo manualmente.",
+      "send": "Invia link",
+      "oneTime": "Utilizzabile una sola volta",
+      "expiresIn": "Scade tra {{time}}",
+      "expired": "Scaduto",
+      "waiting": "In attesa della richiesta…",
+      "checking": "Verifica del fornitore…",
+      "footer": "Il link è utilizzabile una sola volta e scade 5 minuti dopo la creazione. Dopo averlo inviato, rimani su questa pagina: quando arriva la richiesta, confronta il codice di abbinamento qui sopra prima di approvarla.",
+      "gateInvocation": "“Consenti l'uso da remoto” è disattivato per questo fornitore, quindi le condivisioni esistenti sono sospese e non puoi creare nuovi link.",
+      "gateMissing": "Questo fornitore non è presente su quel computer. Potrebbe essere stato rimosso.",
+      "failed": "Impossibile creare il link di condivisione. Riprova tra poco.",
+      "needsUpdate": "Per creare link dal telefono, è necessario aggiornare Cindy sul computer del fornitore o il servizio di condivisione."
+    },
+    "pending": {
+      "title": "In attesa",
+      "heading": "{{name}} ha richiesto l'accesso a {{provider}}",
+      "requestedAt": "Richiesto {{time}}",
+      "pairingLabel": "Codice di abbinamento",
+      "pairingAria": "Codice di abbinamento {{digits}}",
+      "pairingHint": "Prima di approvare, puoi chiedere alla persona tramite il canale in cui hai inviato il link: “Quale codice di abbinamento vedi?” Approva se corrisponde.",
+      "callout": "Dopo la tua approvazione, {{name}} potrà usare i modelli di {{provider}} nelle proprie sessioni. L'Agent viene eseguito sul computer che ospita questo fornitore e l'utilizzo viene conteggiato sul tuo {{provider}}. Puoi sospendere o revocare l'accesso in qualsiasi momento in “{{provider}} · Accesso remoto e condivisione”.",
+      "calloutGroup": "Dopo la tua approvazione, {{name}} potrà usare i modelli di {{provider}} nelle proprie sessioni. Il gruppo di fornitori sceglie il computer su cui viene eseguito l'Agent e l'utilizzo viene conteggiato sul tuo {{provider}}. Puoi sospendere o revocare l'accesso in qualsiasi momento in “{{provider}} · Accesso remoto e condivisione”.",
+      "calloutClaudeEmail": "Mentre {{name}} lo usa, l'Agent può vedere l'indirizzo email con cui accedi a Claude.",
+      "calloutUnknown": "Se non riconosci questa persona, rifiuta la richiesta; il link smetterà di funzionare.",
+      "approve": "Approva la condivisione",
+      "reject": "Rifiuta la richiesta",
+      "approved": "{{provider}} condiviso con {{name}}",
+      "rejected": "Richiesta di {{name}} rifiutata; il link non funziona più",
+      "gone": "Questa richiesta è già stata gestita altrove, ritirata o è scaduta.",
+      "uncertain": "Quel computer non ha risposto, quindi la richiesta potrebbe essere già stata gestita. Controlla l'elenco aggiornato.",
+      "failed": "L'operazione non è riuscita. Riprova tra poco.",
+      "checking": "Verifica dei dettagli del fornitore in corso. Potrai approvare al termine."
+    },
+    "computers": {
+      "title": "Computer e quota",
+      "footer": "La quota proviene dagli account con cui è stato effettuato l'accesso su ciascun computer e si aggiorna circa una volta al minuto. La quota dei computer condivisi da altri non viene mostrata qui.",
+      "runningCount_one": "{{count}} attività in esecuzione",
+      "runningCount_other": "{{count}} attività in esecuzione",
+      "runningCount_many": "{{count}} attività in esecuzione",
+      "shareComputer": "Computer di {{name}}",
+      "shareComputerUnknown": "Computer condiviso",
+      "status": {
+        "idle": "Inattivo",
+        "full": "Al completo",
+        "paused": "Assegnazioni sospese",
+        "cooling": "In attesa prima di riprovare",
+        "quotaExhausted": "Quota esaurita",
+        "offline": "Offline",
+        "unavailable": {
+          "provider-off": "“Consenti l'uso remoto” è disattivato per questo fornitore su quel computer",
+          "disconnected": "Fornitore non connesso o disattivato",
+          "share-paused": "Condivisione sospesa",
+          "share-removed": "Condivisione rimossa"
+        }
+      },
+      "quota": {
+        "loading": "Lettura della quota…",
+        "unavailable": "Al momento non è possibile leggere la quota di questo computer",
+        "none": "Questo fornitore non dispone di informazioni sulla quota",
+        "offline": "Questo computer è offline, quindi non è possibile leggerne la quota",
+        "needsUpdate": "Aggiorna Cindy su questo computer per visualizzarne la quota",
+        "unsupported": "Non è possibile leggere la quota di questo fornitore",
+        "unlimited": "Nessun limite personale impostato",
+        "session": "Periodo attuale",
+        "week": "Settimanale",
+        "scoped": "Periodo separato",
+        "account": "Account {{number}}"
+      }
+    },
+    "members": {
+      "title": "Persone con cui condividi",
+      "statusActive": "Attivo",
+      "statusRunning_one": "Attivo · {{count}} sessione in esecuzione",
+      "statusRunning_other": "Attivo · {{count}} sessioni in esecuzione",
+      "statusRunning_many": "Attivo · {{count}} sessioni in esecuzione",
+      "statusPaused": "In pausa",
+      "empty": "Non hai ancora condiviso con nessuno. Crea un link di condivisione e invialo; quando le persone richiederanno l’accesso e lo approverai, appariranno qui.",
+      "footer": "Per mettere in pausa o rimuovere una condivisione, o cambiare il gruppo di fornitori, vai su Impostazioni → Fornitori da un computer."
+    }
+  }
+}

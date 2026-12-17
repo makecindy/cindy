@@ -36,6 +36,7 @@ describe("mobile i18n lazy resource loading", () => {
   it("computes minimal startup fallback chains per locale", () => {
     expect(requiredLocalesFor("en")).toEqual(["en"]);
     expect(requiredLocalesFor("zh-CN")).toEqual(["zh-CN", "en"]);
+    expect(requiredLocalesFor("it")).toEqual(["it", "en"]);
     expect(requiredLocalesFor("zh-Hant-x-lzh")).toEqual(["zh-Hant-x-lzh", "zh-TW", "en"]);
     expect(requiredLocalesFor("zh-Hans-x-lzh")).toEqual(["zh-Hans-x-lzh", "zh-CN", "en"]);
   });
@@ -129,6 +130,10 @@ describe("mobile i18n lazy resource loading", () => {
       expect(i18n.hasResourceBundle("pt-PT", "common")).toBe(false);
       expect(i18n.hasResourceBundle("pt-BR", "common")).toBe(false);
       expect(i18n.hasResourceBundle("id", "common")).toBe(false);
+      expect(i18n.hasResourceBundle("it", "common")).toBe(false);
+      await i18n.changeLanguage("it");
+      expect(i18n.hasResourceBundle("it", "common")).toBe(true);
+      expect(i18n.t("session.tail.replyFailed")).toBe("Impossibile completare la risposta");
     } finally {
       await i18n.changeLanguage(original);
     }

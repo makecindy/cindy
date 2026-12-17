@@ -1,0 +1,8 @@
+{
+  "ios": {
+    "NSLocalNetworkUsageDescription": "Cindy trova i tuoi dispositivi associati su questa rete, così possono connettersi direttamente.",
+    "NSMicrophoneUsageDescription": "Cindy ha bisogno di accedere al microfono per l'input vocale nelle sessioni remote.",
+    "NSCameraUsageDescription": "Cindy ha bisogno di accedere alla fotocamera per scattare foto per le sessioni remote e scansionare i codici QR di accesso.",
+    "NSPhotoLibraryUsageDescription": "Cindy ha bisogno di accedere alla libreria foto per mostrarti foto e screenshot recenti da allegare rapidamente."
+  }
+}

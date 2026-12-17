@@ -18,7 +18,8 @@
       "de": "./locales/de.json",
       "pt-PT": "./locales/pt-PT.json",
       "pt-BR": "./locales/pt-BR.json",
-      "id": "./locales/id.json"
+      "id": "./locales/id.json",
+      "it": "./locales/it.json"
     },
     "runtimeVersion": {
       "policy": "fingerprint"

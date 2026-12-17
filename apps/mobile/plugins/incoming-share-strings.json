@@ -141,5 +141,18 @@
     "cancel": "Batal",
     "unreadableMessage": "Konten dari aplikasi asal tidak dapat dibaca. Untuk halaman web, salin tautan dan tempel ke tugas baru.",
     "storageMessage": "Cindy tidak dapat menyimpan konten ke penyimpanan bersama."
+  },
+  "it": {
+    "receivedTitle": "Contenuto ricevuto",
+    "receivedMessage": "Apri Cindy manualmente per continuare.",
+    "failedTitle": "Impossibile ricevere il contenuto condiviso",
+    "failedMessage": "Prova a condividere di nuovo dall’app di origine.",
+    "done": "Chiudi condivisione",
+    "tooManyTitle": "Troppi elementi",
+    "tooManyMessage": "Condividi fino a 20 elementi alla volta. Torna all’app di origine e seleziona meno elementi.",
+    "receiving": "Ricezione del contenuto condiviso…",
+    "cancel": "Annulla",
+    "unreadableMessage": "Impossibile leggere il contenuto dell’app di origine. Per le pagine web, copia il link e incollalo in una nuova attività.",
+    "storageMessage": "Cindy non riesce a salvare il contenuto nello spazio di archiviazione condiviso."
   }
 }

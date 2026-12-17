@@ -35,6 +35,7 @@
       "pt-PT",
       "pt-BR",
       "id",
+      "it",
       "zh-Hant-x-lzh",
       "zh-Hans-x-lzh"
     ]
@@ -422,6 +423,16 @@
           "os": "mac",
           "mode": "light",
           "lang": "id"
+        }
+      },
+      {
+        "id": "global-light-en",
+        "prefs": {
+          "plat": "desk",
+          "region": "global",
+          "os": "mac",
+          "mode": "light",
+          "lang": "it"
         }
       }
     ],
