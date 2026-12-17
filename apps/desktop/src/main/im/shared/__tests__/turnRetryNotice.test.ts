@@ -13,6 +13,7 @@ import {
   quotaFailureNoticePrefix,
   remoteAgentFailureLogReason,
   subscriptionAccountErrorNotice,
+  terminalErrorNotice,
   terminalErrorText,
   turnRetryNotice,
 } from '../turnRetryNotice';
@@ -199,6 +200,17 @@ describe('overloadFailureNotice', () => {
 });
 
 describe('terminalErrorText', () => {
+  it('attributes action-required to the plugin and selects the IM language before transport heuristics', () => {
+    const data = {
+      reason: 'acp-action-required', message: 'HTTP 529. Link an organization.',
+      actionRequired: { userMessages: { zh: '请关联组织。' } },
+    };
+    const engine = { name: 'Example Worker' };
+    expect(terminalErrorNotice(data, undefined, engine)).toBe('Example Worker：请关联组织。');
+    setMainLocale('en');
+    expect(terminalErrorNotice(data, undefined, engine)).toBe('Example Worker: HTTP 529. Link an organization.');
+  });
+
   it.each([
     ['zh-CN', '消息未发送。请减少本次发送的图片数量，或缩小图片后重试。'],
     ['en', 'Your message was not sent. Send fewer images at once or reduce their size and try again.'],

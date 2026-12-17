@@ -3,12 +3,7 @@ import { GitPullRequest, Globe, Link2, PanelRight } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { readLocalSessionInFlight } from '@/lib/localSessionReadFlight';
 
-import {
-  MAX_STATUS_QUERIES,
-  parseSessionPrUrl,
-  prStatusKey,
-  type SessionPrRef,
-} from '@cindy/maker-shared';
+import { MAX_STATUS_QUERIES, parseSessionPrUrl, prStatusKey } from '@cindy/maker-shared';
 import { usePrActions, usePrRefsForSession } from '@/contexts/PrRefsContext';
 import {
   getDataOwnerGeneration,
@@ -27,6 +22,8 @@ import {
   DropdownMenuShortcut,
 } from '@/components/ui/dropdown-menu';
 import { useSidebarTargetSessionId } from '@/features/cc-agent/embeddedSessionNavigation';
+import { usePrLinkAdd } from './PrLinkAddScope';
+import { activePrRefs, resolvePrHeaderPlacement } from './prHeaderPlacement';
 import { linkMenuPosition } from './linkInteraction';
 import { openInSidebar } from './messageLinkActions';
 
@@ -55,13 +52,10 @@ export function useOpenWithMenu({ sessionId }: { sessionId?: string }): UseOpenW
   const sidebarTargetSessionId = useSidebarTargetSessionId(sessionId);
   const triggerRef = useRef<HTMLElement | null>(null);
   const refs = usePrRefsForSession(sessionId ?? '');
-  const { invalidateRemotePrRefs } = usePrActions();
-  const adding = useRef(false);
-  const [busy, setBusy] = useState(false);
+  const { invalidateRemotePrRefs, statusSource } = usePrActions();
   const pr = state ? parseSessionPrUrl(state.url) : null;
-  const activeRefs = refs.filter(
-    (ref) => ref.removedAt == null && ref.associationSource !== 'legacy',
-  );
+  const { busy, begin } = usePrLinkAdd(sessionId, pr ? prStatusKey(pr) : undefined);
+  const activeRefs = activePrRefs(refs);
   const associatedIndex = pr
     ? activeRefs.findIndex((ref) => prStatusKey(ref) === prStatusKey(pr))
     : -1;
@@ -73,7 +67,6 @@ export function useOpenWithMenu({ sessionId }: { sessionId?: string }): UseOpenW
       !sessionId ||
       !pr ||
       alreadyAdded ||
-      adding.current ||
       state?.sessionId !== sessionId ||
       !isDataOwnerGenerationCurrent(state.owner)
     )
@@ -81,8 +74,9 @@ export function useOpenWithMenu({ sessionId }: { sessionId?: string }): UseOpenW
     const requestSessionId = sessionId;
     const owner = state.owner;
     const input = { sessionId: requestSessionId, action: 'add' as const, url: pr.url };
-    adding.current = true;
-    setBusy(true);
+    const request = begin(prStatusKey(pr));
+    if (!request) return;
+    const current = () => !request.signal.aborted && isDataOwnerGenerationCurrent(owner);
     setState(null);
     try {
       let session = sessionsStore.findById(requestSessionId);
@@ -92,7 +86,7 @@ export function useOpenWithMenu({ sessionId }: { sessionId?: string }): UseOpenW
         if (!session) throw new Error('Task unavailable');
         deviceId = session.deviceLinkDeviceId ?? getStickySessionDeviceId(requestSessionId);
       }
-      if (!isDataOwnerGenerationCurrent(owner)) return;
+      if (!current()) return;
       let result: unknown;
       if (deviceId) {
         result = await window.electronAPI.deviceLink.invoke(
@@ -104,18 +98,20 @@ export function useOpenWithMenu({ sessionId }: { sessionId?: string }): UseOpenW
       } else {
         result = await window.electronAPI.gitContext.managePrRefs(input);
       }
-      if (isDataOwnerGenerationCurrent(owner)) {
-        const visible =
-          !Array.isArray(result) ||
-          (result as SessionPrRef[])
-            .filter((ref) => ref.removedAt == null && ref.associationSource !== 'legacy')
-            .slice(0, MAX_STATUS_QUERIES)
-            .some((ref) => prStatusKey(ref) === prStatusKey(pr));
-        if (visible) toast.success(t('chat.markdownRenderer.prAddedToHeader'));
-        else toast.info(t('chat.markdownRenderer.prSavedNotInHeader'));
-      }
+      if (!current()) return;
+      const placement = await resolvePrHeaderPlacement(
+        statusSource,
+        requestSessionId,
+        result,
+        prStatusKey(pr),
+        request.signal,
+      );
+      if (!current()) return;
+      if (placement === 'visible') toast.success(t('chat.markdownRenderer.prAddedToHeader'));
+      else if (placement === 'hidden') toast.info(t('chat.markdownRenderer.prSavedNotInHeader'));
+      else toast.success(t('chat.markdownRenderer.prSaved'));
     } catch (error) {
-      if (!isDataOwnerGenerationCurrent(owner)) return;
+      if (!current()) return;
       const code = extractIpcError(error)?.code;
       const key =
         code === 'ALREADY_EXISTS'
@@ -131,8 +127,7 @@ export function useOpenWithMenu({ sessionId }: { sessionId?: string }): UseOpenW
                   : 'failed';
       toast.error(t(`ccAgent.gitContext.pr.manage.errors.${key}`));
     } finally {
-      adding.current = false;
-      setBusy(false);
+      request.finish();
     }
   }
 

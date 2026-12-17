@@ -32,11 +32,18 @@ export function useRemoteDesktopSafety(
     preSend?: () => void,
   ) => Promise<T>,
   lockOnExit = false,
+  singleWindow = false,
 ) {
-  const [privacy, setPrivacy, privacyLoaded] = useRemoteDesktopPreference(
+  const [privacy, setPrivacy, privacyLoaded, readPrivacy] = useRemoteDesktopPreference(
     deviceId,
     "privacy-screen",
     true,
+  );
+  const protectedDesktop = !singleWindow && caps?.platform === "win32";
+  const requirePrivacy = useCallback(
+    async (host: RemoteDesktopCapabilities) =>
+      !singleWindow && host.platform === "win32" && (await readPrivacy()),
+    [singleWindow, readPrivacy],
   );
   const [hostMute, setHostMute, hostMuteLoaded] = useRemoteDesktopPreference(
     deviceId,
@@ -97,6 +104,7 @@ export function useRemoteDesktopSafety(
   useEffect(() => {
     setPrivacyActive(false);
     setPrivacyNotice(null);
+    if (protectedDesktop) return;
     if (
       !lease?.controlling ||
       !connected ||
@@ -132,6 +140,7 @@ export function useRemoteDesktopSafety(
     connected,
     privacy,
     privacyLoaded,
+    protectedDesktop,
     lockOnExit,
     caps?.privacyScreen,
     request,
@@ -363,7 +372,8 @@ export function useRemoteDesktopSafety(
   );
   return {
     privacy,
-    privacyActive,
+    requirePrivacy,
+    privacyActive: protectedDesktop ? lease?.privacyActive === true : privacyActive,
     privacyAvailable: privacyLoaded && caps?.privacyScreen === true,
     onPrivacy: setPrivacy,
     clipboardSyncSupported: syncSupported,

@@ -53,7 +53,7 @@ import { RemoteExecutor, type ExecutorCaptureHooks, type ExecutorTaskMedia } fro
 import type { PdfTextExtractor } from '../executor/files';
 import { ExecutorGate, executorGateModeFor, type ExecutorAction } from '../executor/gate';
 import { GitCredentialHistory } from '../executor/gitCredentials';
-import type { LocalBackgroundJobReconnectSummary } from '../executor/shell';
+import { resolveExecutorShell, type LocalBackgroundJobReconnectSummary } from '../executor/shell';
 import type { GuardedFetch } from '../executor/webFetch';
 import { ExecutorWorkspace, projectPathText } from '../executor/workspace';
 import {
@@ -378,7 +378,7 @@ function confirmationFor(
 }
 
 function shellName(): string {
-  if (process.platform === 'win32') return 'bash';
+  if (process.platform === 'win32') return resolveExecutorShell().dialect;
   return (process.env.SHELL ?? '/bin/bash').split('/').pop() || 'bash';
 }
 
@@ -859,7 +859,7 @@ async function prepareAndStartRemoteAgentSession(
   async function openRun(
     payload: RemoteAgentOpenPayload,
     reconnect: boolean,
-    onOpened: (started: RemoteStartedInfo) => void,
+    onOpened: (started: RemoteStartedInfo, runId: string) => void,
     reporting: boolean,
     runId: string,
   ): Promise<RemoteAgentRunClient> {
@@ -950,7 +950,7 @@ async function prepareAndStartRemoteAgentSession(
           oneShotPending = false;
           hasHistory = true;
         }
-        if (controller && opened) controller.onEvent(event);
+        if (controller && opened) controller.onEvent(event, runId);
         else early.push({ type: 'event', value: event });
       },
       onState: (incoming) => {
@@ -1182,7 +1182,7 @@ async function prepareAndStartRemoteAgentSession(
       linkState = 'connected';
       idleReclaimedByHost = false;
       lastStarted = started;
-      onOpened(started);
+      onOpened(started, runId);
       replacementTrace?.record('startup', 'started');
       clearInterval(reportingTimer);
       if (reporting && companyExecutionReporting()?.available()) {
@@ -1190,7 +1190,7 @@ async function prepareAndStartRemoteAgentSession(
         reportingTimer.unref();
       }
       for (const item of early.splice(0)) {
-        if (item.type === 'event') controller?.onEvent(item.value);
+        if (item.type === 'event') controller?.onEvent(item.value, runId);
         else controller?.onState(item.value as Record<string, unknown>);
       }
       if (reconnect && expectedResume && isNativeSessionId(started.id) && started.id !== expectedResume && !resumeLost) {
@@ -1222,18 +1222,25 @@ async function prepareAndStartRemoteAgentSession(
       if (reopenEvidence && accountStartupStopped && error instanceof RemoteAgentRemoteError
         && error.info.code === 'SUBSCRIPTION_ACCOUNT_LIMITED' && isCurrent()) {
         const receivedAt = reopenOfferReceivedAt;
+        const isOfferFresh = (at: number) => {
+          const ageMs = Date.now() - at;
+          return ageMs >= 0 && ageMs + QUOTA_REOPEN_OPEN_MARGIN_MS < PROVIDER_GROUP_SWITCH_OFFER_TTL_MS;
+        };
         reopenEvidence.reopenQuotaRejection = {
           error,
           ...(token && deps.groupSwitch && receivedAt !== undefined ? { offer: {
             publish: () => deps.groupSwitch?.offer(token, offeredTrace),
             assertBeforeOpen: (candidate: string | undefined) => {
-              const ageMs = Date.now() - receivedAt;
-              if (candidate !== token || ageMs < 0 || ageMs + QUOTA_REOPEN_OPEN_MARGIN_MS >= PROVIDER_GROUP_SWITCH_OFFER_TTL_MS) {
+              if (candidate !== token || !isOfferFresh(receivedAt)) {
                 throw error;
               }
             },
           } } : {}),
         };
+        if (reopenEvidence.reopenQuotaRejection.offer && receivedAt !== undefined && isOfferFresh(receivedAt)
+          && !reopenEvidence.handedToTransport && reopenEvidence.failure?.kind !== 'unconfirmed') {
+          reopenEvidence.onReopenQuotaOfferCaptured?.();
+        }
       } else if (!quotaProbe && !remoteStarted && token && isCurrent()) {
         const pluginAccountStopped = startupStopped && pluginEngine && (
           error.info.code === 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE'
@@ -1400,7 +1407,7 @@ async function prepareAndStartRemoteAgentSession(
 
   async function connect(
     reconnect: boolean,
-    onOpened: (started: RemoteStartedInfo) => void,
+    onOpened: (started: RemoteStartedInfo, runId: string) => void,
   ): Promise<RemoteAgentRunClient> {
     const timing = reconnect
       ? remoteAgentStartupTiming(deps.log, {
@@ -1541,9 +1548,9 @@ async function prepareAndStartRemoteAgentSession(
         if (!skipAuthorization) await deps.reconnectAuthorization?.(() => stateNow() !== 'closed');
         requireOpen();
         let reconnectedStarted: RemoteStartedInfo | null = null;
-        const client = await connect(true, (started) => {
+        const client = await connect(true, (started, runId) => {
           reconnectedStarted = started;
-          controller?.onReconnected(started);
+          controller?.onReconnected(started, runId);
         });
         if (stateNow() === 'connected' && activeNow() === client) {
           taskGrantReissued = false;
@@ -1660,10 +1667,11 @@ async function prepareAndStartRemoteAgentSession(
   signal.addEventListener('abort', cancelStart, { once: true });
   if (signal.aborted) cancelStart();
   try {
-    await connect(false, (started) => {
+    await connect(false, (started, runId) => {
       firstStarted = started;
       controller = createRemoteAgentHandle({
         link,
+        runId,
         sendDiagnosticHop: deps.sendDiagnosticHop,
         started,
         runtimeSelectionDeviceId: deps.runtimeSelectionDeviceId,

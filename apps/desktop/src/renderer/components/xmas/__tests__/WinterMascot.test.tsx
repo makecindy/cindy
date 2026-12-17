@@ -38,6 +38,29 @@ afterEach(() => {
 });
 
 describe('WinterMascot', () => {
+  it('blinks only at the scheduled boundaries and releases blinking when blurred or unmounted', async () => {
+    const { container, unmount } = render(<div><WinterMascot busy={false} /></div>);
+    const cat = container.querySelector<HTMLElement>('.winter-mascot')!;
+    vi.advanceTimersByTime(4_277);
+    expect(cat.hasAttribute('data-blinking')).toBe(true);
+
+    vi.mocked(document.hasFocus).mockReturnValue(false);
+    window.dispatchEvent(new Event('blur'));
+    await Promise.resolve();
+    expect(cat.hasAttribute('data-blinking')).toBe(false);
+    vi.advanceTimersByTime(10_000);
+    expect(cat.hasAttribute('data-blinking')).toBe(false);
+
+    vi.mocked(document.hasFocus).mockReturnValue(true);
+    window.dispatchEvent(new Event('focus'));
+    await Promise.resolve();
+    vi.advanceTimersByTime(4_277);
+    expect(cat.hasAttribute('data-blinking')).toBe(true);
+    unmount();
+    expect(cat.hasAttribute('data-blinking')).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
   it('interrupts the bored glance on input and waits a full idle cycle before napping', () => {
     const { container } = render(<div><WinterMascot busy={false} /><input /></div>);
     const cat = container.querySelector<HTMLElement>('.winter-mascot')!;

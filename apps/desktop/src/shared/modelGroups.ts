@@ -72,7 +72,7 @@ export interface ModelGroupSessionBindingView {
   pendingSwitch?: boolean;
   currentSelection?: ModelGroupSelection;
   pendingAccountId?: string;
-  alignmentTarget?: Pick<ModelGroupResolvedRoute, 'agentKind' | 'providerId' | 'model' | 'accountId'>;
+  alignmentTarget?: Pick<ModelGroupResolvedRoute, 'agentKind' | 'providerId' | 'model' | 'accountId' | 'agentDeviceId'>;
   currentAccountId?: string;
   taskEffort?: true;
   taskEffortLevel?: string;
@@ -95,7 +95,7 @@ export interface ModelGroupAlignmentPlanView {
   planId: string;
   total: number;
   unassigned: number;
-  sources: { key: string; actual: number; target: number | null; projected: number }[];
+  sources: { key: string; actual: number; target: number | null; projected: number; retiring?: true }[];
   aligned: boolean | null;
   moves: { sessionId: string; title: string; from: string; to: string; targetKey: string }[];
   blocked: ('context' | 'unavailable' | 'engine' | 'running' | 'pending')[];
@@ -113,8 +113,10 @@ export interface ModelGroupAlignmentTaskView {
   activeAt: number;
   running: boolean;
   providerId?: string;
-  destination?: { source: string; model: string; providerId?: string };
+  source?: string;
+  destination?: { source: string; model: string; providerId?: string; agentDeviceId?: string; accountId?: string };
   reasons?: ModelGroupAlignmentMoveReason[];
+  fromDisabledSource?: true;
   stayReason?: ModelGroupAlignmentStayReason;
 }
 
@@ -128,7 +130,7 @@ export interface ModelGroupAlignmentDetails {
   proposed: ModelGroupAlignmentTaskView[];
   unchanged: ModelGroupAlignmentTaskView[];
   unchangedCounts: { reason: ModelGroupAlignmentStayReason; count: number }[];
-  sources: { key: string; actual: number; projected: number; target: number | null }[];
+  sources: ModelGroupAlignmentPlanView['sources'];
 }
 
 export interface ModelGroupAlignmentPendingView {
@@ -643,6 +645,10 @@ const KNOWN_CATALOG_EFFORTS_MAP: Record<CatalogEffort, true> = {
 };
 const KNOWN_CATALOG_EFFORTS: ReadonlySet<string> = new Set(Object.keys(KNOWN_CATALOG_EFFORTS_MAP));
 const CUSTOM_MODEL_GROUP_EFFORTS: ReadonlySet<string> = new Set(MODEL_GROUP_EFFORTS);
+
+export function isModelGroupTaskEffort(value: unknown): value is CatalogEffort {
+  return typeof value === 'string' && KNOWN_CATALOG_EFFORTS.has(value);
+}
 
 export function sanitizeModelGroupRouteEffort(value: string | null | undefined): ModelGroupEffort | null {
   const trimmed = typeof value === 'string' ? value.trim() : '';

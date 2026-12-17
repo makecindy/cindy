@@ -9,30 +9,64 @@ import { createHostSharedTaskApi } from '../shared-tasks.js';
 
 type Check = () => void;
 type Connection = Awaited<ReturnType<SharedTaskResources['connect']>>;
-export interface SharedTaskCutover extends Omit<SharedTaskResources, 'connect' | 'admission'> {
-  client: SharedTaskClientHandoff;
+interface CutoverSources extends Omit<SharedTaskResources, 'connect' | 'admission'> {
   ownerGeneration(): number;
   dbEpoch(): number;
   assertTransfer(): void;
   holdGeneration(): number;
   invitations(): readonly string[];
   connection: Connection;
+}
+export interface SharedTaskCutover extends CutoverSources {
+  mode?: 'exclusive';
+  client: SharedTaskClientHandoff;
   acquire(check: Check): Promise<AdmissionLease>;
 }
 
-export async function cutoverSharedTasks(input: SharedTaskCutover) {
+export interface BorrowedSharedTaskCutover extends CutoverSources {
+  mode: 'borrowed';
+  retirement: {
+    readonly id: string;
+    readonly profile: string;
+    readonly owner: string;
+    readonly deviceId: string;
+    readonly realm: string;
+    assertCurrent(): void;
+  };
+  connection: Connection & {
+    phase(): 'idle' | 'connecting' | 'online' | 'closed';
+    start(beforeHello: Check): Promise<void>;
+  };
+  prepareMembers?(check: Check): Promise<void>;
+  borrow(check: Check): Promise<{ admission: SharedTaskResources['admission']; releaseBorrow(): void }>;
+}
+export type SharingTransfer = SharedTaskCutover | BorrowedSharedTaskCutover;
+
+export async function cutoverSharedTasks(input: SharingTransfer) {
   const r = { ...input };
-  const { client, connection, profile, owner, deviceId, network, db } = r;
-  const { original } = client;
+  const { connection, profile, owner, deviceId, network, db } = r;
+  const borrowed = r.mode === 'borrowed' ? r : undefined;
+  const proof = borrowed?.retirement;
+  const prepareMembers = borrowed?.prepareMembers;
+  const receiptId = proof?.id;
+  const original = r.mode === 'borrowed'
+    ? { profile, owner, deviceId, realm: network.realm, ownerGeneration: r.ownerGeneration(), dbEpoch: r.dbEpoch() }
+    : r.client.original;
   const { realm, serverRoot } = network;
   const physical = fs.realpathSync.native(profile);
   const root = fs.lstatSync(physical, { bigint: true });
-  const generation = connection.generation();
+  let generation = borrowed ? undefined : connection.generation();
   const hold = r.holdGeneration();
   let starting = true;
   let hostLease = false;
   function assertIdentity() {
     r.assertOwner();
+    if (borrowed) {
+      if (input.mode !== 'borrowed' || input.retirement !== proof || !proof || !receiptId?.trim() ||
+          proof.id !== receiptId || proof.owner !== owner || proof.realm !== realm || proof.deviceId !== deviceId ||
+          proof.profile !== physical) throw new Error('SharedTask retirement unavailable');
+      proof.assertCurrent();
+    }
     const dir = fs.lstatSync(physical, { bigint: true });
     if (!Number.isSafeInteger(original.ownerGeneration) || !Number.isSafeInteger(original.dbEpoch) ||
         !dir.isDirectory() || !root.ino || dir.ino !== root.ino || dir.dev !== root.dev ||
@@ -45,19 +79,32 @@ export async function cutoverSharedTasks(input: SharedTaskCutover) {
   }
   function retained() {
     assertIdentity();
-    if (input.connection !== connection || !Number.isSafeInteger(generation) || connection.generation() !== generation ||
-        connection.owner !== owner || connection.deviceId() !== deviceId || connection.realm !== realm ||
-        !connection.hasCapability(SHARED_TASK_CAPABILITY)) throw new Error('SharedTask original authority changed');
+    if (input.connection !== connection || connection.owner !== owner || connection.realm !== realm)
+      throw new Error('SharedTask connection changed');
+    if (!borrowed || generation !== undefined) {
+      if (!Number.isSafeInteger(generation) || connection.generation() !== generation ||
+          connection.deviceId() !== deviceId || !connection.hasCapability(SHARED_TASK_CAPABILITY) ||
+          borrowed && borrowed.connection.phase() !== 'online') throw new Error('SharedTask original authority changed');
+    }
     if (starting) {
       r.assertTransfer();
       if (!Number.isSafeInteger(hold) || hold !== r.holdGeneration()) throw new Error('SharedTask transfer interrupted');
     }
   }
-  async function preflight() {
+  function assertIdle() {
+    if (borrowed && (borrowed.connection.phase() !== 'idle' || typeof borrowed.connection.start !== 'function'))
+      throw new Error('SharedTask transport already started');
+  }
+  function checkStructure() {
+    assertIdle();
     retained();
     if (!db.withMemberDatabase || !r.queue || !r.interaction || !r.credentials?.encrypt || !r.credentials.decrypt ||
-        !connection.close || !connection.scoped?.open || !connection.scoped.session || !connection.scoped.close)
+        !connection.close || !connection.generation || !connection.deviceId || !connection.hasCapability ||
+        !connection.scoped?.open || !connection.scoped.session || !connection.scoped.close)
       throw new Error('SharedTask resources unavailable');
+  }
+  async function preflight() {
+    checkStructure();
     const rows = await createSharedTaskJournal(db).latest();
     retained();
     const { routeFor } = createHostSharedTaskApi(profile, owner, deviceId, r.credentials, network, retained);
@@ -84,41 +131,82 @@ export async function cutoverSharedTasks(input: SharedTaskCutover) {
         throw new Error('SharedTask encrypted invitation unavailable');
     }
     retained();
+    assertIdle();
   }
-  return client.transfer(retained, preflight, async surrendered => {
-    const admission = await r.acquire(surrendered);
+  async function acquire(check: Check) {
+    if (r.mode === 'borrowed') {
+      const loan = await r.borrow(check);
+      if (typeof loan.releaseBorrow !== 'function') throw new Error('SharedTask borrow unavailable');
+      return { admission: loan.admission, release: () => loan.releaseBorrow() };
+    }
+    const lease = await r.acquire(check);
+    return { admission: lease, release: () => lease.release() };
+  }
+  async function start(surrendered: Check) {
+    const claim = await acquire(surrendered);
+    const { admission } = claim;
+    function release() {
+      if (!hostLease) return;
+      claim.release();
+      hostLease = false;
+    }
     hostLease = true;
     let abortStart: (() => Promise<void>) | undefined;
     try {
       surrendered();
+      assertIdle();
       admission.assertCurrent();
       const { stop, rollback, released, ...runtime } = await startHostSharedTasks({
         ...r, admission, assertOwner: () => starting ? surrendered() : retained(),
         async connect(check) {
           surrendered();
+          if (borrowed) await preflight();
           check(connection.owner, deviceId, connection.realm);
           return connection;
         },
-      }, { waitForRollback: true });
+      }, {
+        waitForRollback: true,
+        prepare: prepareMembers && (async check => {
+          assertIdle();
+          await prepareMembers(check);
+          assertIdle();
+        }),
+        activate: borrowed && (async beforeHello => {
+          assertIdle();
+          let epoch: number | undefined;
+          await borrowed.connection.start(() => {
+            beforeHello();
+            const current = connection.generation();
+            if (borrowed.connection.phase() !== 'connecting' || !Number.isSafeInteger(current))
+              throw new Error('SharedTask invalid handshake');
+            epoch = current;
+          });
+          if (epoch === undefined) throw new Error('SharedTask handshake unavailable');
+          generation = epoch;
+          surrendered();
+        }),
+      });
       abortStart = rollback;
       surrendered();
       admission.assertCurrent();
       starting = false;
-      return { ...runtime, async stop() {
-        try { await stop(); } finally {
-          if (released()) {
-            admission.release();
-            hostLease = false;
-          }
-        }
-      } };
+      return { ...runtime, assertRetained: retained,
+        async rollback() { await rollback(); release(); },
+        async stop() {
+          try { await stop(); } finally { if (released()) release(); }
+        },
+      };
     } catch (error) {
       await abortStart?.();
-      admission.release();
-      hostLease = false;
+      release();
       throw error;
     }
-  }, () => {
+  }
+  if (r.mode === 'borrowed') {
+    checkStructure();
+    return start(retained);
+  }
+  return r.client.transfer(retained, preflight, start, () => {
     if (hostLease) throw new Error('SharedTask host lease not released');
     assertIdentity();
   });

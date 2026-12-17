@@ -11,6 +11,7 @@ import { SessionDetailsNative, SessionDetailsNativeActions, type SessionDetailsA
 import { SheetModal } from './SheetModal';
 import { SheetSurface } from './SheetSurface';
 import { computeContextSheetSnapHeights, type ContextSheetSnap } from './contextSheetModel';
+import { sideChatsCache } from './sideChatsCache';
 import type { SideChatCloseOutcome } from './sideChatClose';
 import type { RemoteSession } from './types';
 import { fontWeight, iconSize, iconStroke, lineHeight, radius, spacing, typeScale, useTheme, useThemedStyles, type ThemeColors } from '@/theme';
@@ -35,8 +36,11 @@ export function SideChatsSheet({ visible, session, cachedParent, maker, remoteAv
   const [snap, setSnap] = useState<ContextSheetSnap>('half');
   const heights = useMemo(() => computeContextSheetSnapHeights({ safeAreaTopInset: insets.top, screenHeight: height }), [height, insets.top]);
   const parentId = session.source === 'side-chat' ? session.parentSessionId : session.id;
-  const [rows, setRows] = useState<RemoteSession[]>([]);
-  const [loadedParent, setParent] = useState<RemoteSession | null>(null);
+  const cacheDeviceId = session.canonicalDeviceId || session.deviceLinkDeviceId || '';
+  const swrCache = typeof sideChatsCache !== 'undefined' ? sideChatsCache : null;
+  const initialCached = parentId ? swrCache?.get(cacheDeviceId, parentId) ?? null : null;
+  const [rows, setRows] = useState<RemoteSession[]>(() => initialCached?.rows ?? []);
+  const [loadedParent, setParent] = useState<RemoteSession | null>(() => initialCached?.parent ?? null);
   const parent = session.id === parentId ? (session.status === 'active' ? session : null) : loadedParent;
   const [loading, setLoading] = useState(false);
   const [creating, setCreating] = useState(false);
@@ -48,6 +52,12 @@ export function SideChatsSheet({ visible, session, cachedParent, maker, remoteAv
   const creatingRef = useRef(false);
   const closingRef = useRef(false);
   const generation = useRef(0);
+  const closedRowIdsRef = useRef(new Set<string>());
+  const warmParentIdRef = useRef<string | null>(initialCached ? parentId ?? null : null);
+  const rowsRef = useRef<RemoteSession[]>(rows);
+  rowsRef.current = rows;
+  const loadedParentRef = useRef<RemoteSession | null>(loadedParent);
+  loadedParentRef.current = loadedParent;
 
   const matchingParent = cachedParent && cachedParent.id === parentId ? cachedParent : null;
   const offlineParent = remoteAvailable ? null : matchingParent;
@@ -63,42 +73,108 @@ export function SideChatsSheet({ visible, session, cachedParent, maker, remoteAv
     const epoch = ++generation.current;
     if (!visible || !parentId) return;
     selected.current = null;
+    closedRowIdsRef.current.clear();
     creatingRef.current = false;
     closingRef.current = false;
-    setLoading(true);
     setCreating(false);
     setClosingId(null);
     setError(null);
-    setRows([]);
-    setParent(null);
     setSnap('half');
+    const cacheApi = typeof sideChatsCache !== 'undefined' ? sideChatsCache : null;
+    const cacheScope = cacheApi?.captureScope() ?? null;
+    const cached = cacheApi?.get(cacheDeviceId, parentId) ?? null;
+    const warmLocal = warmParentIdRef.current === parentId
+      && (rowsRef.current.length > 0 || loadedParentRef.current !== null);
+    const warmRows = cached ? cached.rows : (warmLocal ? rowsRef.current : []);
+    if (cached) {
+      warmParentIdRef.current = parentId;
+      setRows(cached.rows);
+      setParent(cached.parent);
+      setLoading(false);
+    } else if (warmLocal) {
+      setLoading(false);
+    } else {
+      warmParentIdRef.current = null;
+      setRows([]);
+      setParent(null);
+      setLoading(true);
+    }
     if (!remoteAvailable) setError(t('session.sideChat.loadFailed'));
-    const fallbackParent = localParentRef.current;
+    const fallbackParent = localParentRef.current ?? cached?.parent ?? (warmLocal ? loadedParentRef.current : null);
+    let listFailed = !remoteAvailable;
     const readParent = session.id === parentId || !remoteAvailable ? Promise.resolve(fallbackParent)
       : maker.getSession(parentId).catch(() => {
         if (generation.current === epoch) setError(t('session.sideChat.loadFailed'));
         return fallbackParent;
       });
+    const isScopeInvalidated = () => Boolean(cacheScope && cacheApi?.isScopeCurrent && !cacheApi.isScopeCurrent(cacheScope));
     void Promise.all([
       readParent.then(main => {
-        if (generation.current === epoch) setParent(main?.status === 'active' ? main : null);
+        const resolvedParent = main?.status === 'active' ? main : null;
+        if (generation.current === epoch && !isScopeInvalidated()) setParent(resolvedParent);
         return main;
       }),
       !remoteAvailable ? Promise.resolve([]) : maker.listSideChats(parentId).then(ids => Promise.all(ids.map(({ id }) => maker.getSession(id)))).catch(() => {
-        if (generation.current === epoch) setError(t('session.sideChat.loadFailed'));
+        listFailed = true;
+        if (generation.current === epoch && !isScopeInvalidated()) setError(t('session.sideChat.loadFailed'));
         return [];
       }),
     ]).then(async ([main, children]) => {
-      if (generation.current !== epoch) return;
+      if (generation.current !== epoch || isScopeInvalidated()) return;
+      const resolvedParent = main?.status === 'active' ? main : null;
+      const canReadPending = Boolean(main && readPending);
       const pending = main && readPending ? await readPending(main, new Set(children.map(row => row?.id))) : [];
-      if (generation.current !== epoch) return;
-      setRows([...children, ...pending].filter(row => (row?.status === 'active' || row?.status === 'archived')
-        && row.source === 'side-chat' && row.parentSessionId === parentId));
+      if (generation.current !== epoch || isScopeInvalidated()) return;
+      const closedIds = closedRowIdsRef.current;
+      const canReadLiveCache = Boolean(cacheScope && (!cacheApi?.isScopeCurrent || cacheApi.isScopeCurrent(cacheScope)));
+      const latestCached = canReadLiveCache ? cacheApi?.get(cacheDeviceId, parentId) ?? null : null;
+      const latestRowsById = new Map((latestCached?.rows ?? []).map(row => [row.id, row]));
+      const confirmedIds = new Set(
+        (latestCached?.confirmedHostIds ?? cached?.confirmedHostIds ?? []).filter(id => !closedIds.has(id)),
+      );
+      const reconciledWarmRows = listFailed
+        ? [
+            ...warmRows
+              .filter(row => !closedIds.has(row.id))
+              .map(row => latestRowsById.get(row.id) ?? row),
+            ...(latestCached?.rows ?? []).filter(
+              row => !row.pendingLocalCreation
+                && !closedIds.has(row.id)
+                && !warmRows.some(existing => existing.id === row.id),
+            ),
+          ]
+        : warmRows;
+      const baseRows = listFailed
+        ? (canReadPending
+          ? reconciledWarmRows
+              .filter(row => !row.pendingLocalCreation || confirmedIds.has(row.id))
+              .map(row => (row.pendingLocalCreation && confirmedIds.has(row.id)
+                ? { ...row, pendingLocalCreation: undefined }
+                : row))
+          : reconciledWarmRows)
+        : children.filter(row => !row?.id || !closedIds.has(row.id));
+      const baseIds = new Set(baseRows.map(row => row?.id).filter((id): id is string => Boolean(id)));
+      const nextRows = [...baseRows, ...pending.filter(row => !baseIds.has(row?.id))].filter(
+        row => !closedIds.has(row?.id)
+          && (row?.status === 'active' || row?.status === 'archived')
+          && row.source === 'side-chat' && row.parentSessionId === parentId,
+      );
+      if (!listFailed || nextRows.length > 0) {
+        warmParentIdRef.current = parentId;
+      }
+      setRows(nextRows);
+      if (!listFailed && remoteAvailable) {
+        cacheApi?.put(cacheScope, cacheDeviceId, parentId, {
+          rows: nextRows,
+          parent: resolvedParent,
+          count: nextRows.length,
+        });
+      }
     }).catch(() => {
       if (generation.current === epoch) setError(t('session.sideChat.loadFailed'));
     }).finally(() => { if (generation.current === epoch) setLoading(false); });
     return () => { ++generation.current; };
-  }, [visible, parentId, session.id, maker, remoteAvailable, offlineParent, attempt, readPending, t]);
+  }, [visible, parentId, cacheDeviceId, session.id, maker, remoteAvailable, offlineParent, attempt, readPending, t]);
 
   const choose = useCallback((row: RemoteSession) => {
     selected.current = row;
@@ -120,18 +196,26 @@ export function SideChatsSheet({ visible, session, cachedParent, maker, remoteAv
     if (creatingRef.current || closingRef.current || selected.current || !parent) return;
     creatingRef.current = true;
     const epoch = generation.current;
+    const cacheScope = typeof sideChatsCache !== 'undefined' ? sideChatsCache.captureScope() : null;
     setCreating(true);
     const row = await onCreate(parent).catch(() => null);
     if (generation.current !== epoch) return;
     creatingRef.current = false;
     setCreating(false);
-    if (row) choose(row);
+    if (row) {
+      if (parentId) {
+        setRows(prev => (prev.some(item => item.id === row.id) ? prev : [...prev, row]));
+        if (typeof sideChatsCache !== 'undefined') sideChatsCache.upsertRow(cacheDeviceId, parentId, row, cacheScope);
+      }
+      choose(row);
+    }
     else setError(t('session.sideChat.createFailed'));
   };
   const closeRow = async (row: RemoteSession) => {
     if (!onCloseSideChat || creatingRef.current || closingRef.current || selected.current) return;
     closingRef.current = true;
     const epoch = generation.current;
+    const cacheScope = typeof sideChatsCache !== 'undefined' ? sideChatsCache.captureScope() : null;
     setClosingId(row.id);
     setError(null);
     const deferred: { commit: (() => void) | null } = { commit: null };
@@ -147,7 +231,11 @@ export function SideChatsSheet({ visible, session, cachedParent, maker, remoteAv
         return;
       }
       if (outcome === 'closed') {
+        closedRowIdsRef.current.add(row.id);
         setRows(prev => prev.filter(item => item.id !== row.id));
+        if (parentId && typeof sideChatsCache !== 'undefined') {
+          sideChatsCache.removeRow(cacheDeviceId, parentId, row.id, cacheScope);
+        }
         if (row.id === session.id) {
           pendingCloseCommit.current = deferred.commit;
           onClose();

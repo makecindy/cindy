@@ -33,7 +33,7 @@ export function createPersistedInboxBinding(
       if (!config) return false;
       const enabled = {
         slack: config.enabled, telegram: config.telegramEnabled, feishu: config.feishuEnabled,
-        discord: config.discordEnabled, x: config.xEnabled,
+        discord: config.discordEnabled, x: config.xEnabled, wecom: config.wecomEnabled,
       };
       const bound = (Object.keys(enabled) as Array<keyof typeof enabled>).some(provider =>
         enabled[provider] && !config?.companionBotIds?.[provider] &&

@@ -39,6 +39,7 @@ import { buildReviewReadGrants, type ReviewReadGrant } from '../shared/review-re
 import { NATIVE_SUBSCRIPTION_ACCOUNT } from '../../interfaces/auth-adapter.js';
 import {
   AcpAccountError,
+  AcpActionRequiredError,
   AcpAuthRequiredError,
   AcpModelCatalogUnavailableError,
   AcpNetworkError,
@@ -653,7 +654,7 @@ export class AcpAgent extends BaseAgent {
           onEnded: disposeBridge,
         });
       } catch (error) {
-        if (!tracked.stopped() && (error instanceof AcpAuthRequiredError || error instanceof AcpAccountError
+        if (!tracked.stopped() && (error instanceof AcpAuthRequiredError || error instanceof AcpAccountError || error instanceof AcpActionRequiredError
           || error instanceof AcpNetworkError || error instanceof AcpModelCatalogUnavailableError)) {
           await tracked.transport.close().catch(() => {});
         }

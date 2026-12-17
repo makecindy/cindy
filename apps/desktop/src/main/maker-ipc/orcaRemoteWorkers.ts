@@ -935,6 +935,7 @@ export function createOrcaRemoteWorkers(deps: OrcaRemoteWorkersDeps) {
             ...(input.hidden === true ? { hidden: true } : {}),
             lead: {
               leadSessionId: input.leadSessionId,
+              ...(input.modelGroup && input.routeTaskEffort !== undefined ? { routeTaskEffort: input.routeTaskEffort } : {}),
               leadTitle: pending?.leadTitle ?? await deps.readLeadTitle(input.leadSessionId).catch(() => ''),
               workerLabel: input.label,
             },

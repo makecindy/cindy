@@ -6,6 +6,12 @@ sidebar:
 sources:
   - "apps/desktop/src/renderer/components/settings/ModelGroupsSection.tsx"
   - "apps/desktop/src/renderer/components/new-chat/UnifiedModelPanel.tsx"
+  - "apps/desktop/src/renderer/components/chat/ErrorBanner.tsx"
+  - "apps/desktop/src/renderer/components/chat/ErrorMessageCard.tsx"
+  - "apps/desktop/src/renderer/components/chat/InterruptedTurnBanner.tsx"
+  - "apps/desktop/src/renderer/lib/makerChatStore.ts"
+  - "apps/desktop/src/main/messagePersistBroadcaster.ts"
+  - "packages/maker-core/src/agents/acp/session.ts"
   - "apps/desktop/src/main/model-groups/pick.ts"
   - "apps/desktop/src/main/model-groups/recoveryPick.ts"
   - "apps/desktop/src/renderer/features/cc-agent/NewMakerDraftRoute.tsx"
@@ -31,3 +37,5 @@ Choose **Auto** and set each source to **Primary**, **Backup** or **Fallback**. 
 Within a tier, routing considers remaining quota, concurrent sessions and recent performance. Messages with images favor available sources that can read them. Automatic switches also take the length of the existing conversation into account.
 
 To use a subscription before a metered connection, set the subscription to **Primary** and the metered connection to **Fallback**.
+
+If a turn hits an account limit after an automatic switch to a plugin source, the notice names the source used for the failed turn. When Cindy cannot confirm the source, the notice still shows the reset time if known.

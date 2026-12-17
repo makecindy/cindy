@@ -23,6 +23,21 @@ function validate(key: Key, value: unknown, current: CollaborationSettings): Col
   return value;
 }
 
+const pendingWrites = new Map<string, Promise<void>>();
+
+async function inWriteOrder<T>(file: string, write: () => Promise<T>): Promise<T> {
+  const previous = pendingWrites.get(file);
+  const { promise, resolve } = Promise.withResolvers<void>();
+  pendingWrites.set(file, promise);
+  try {
+    if (previous) await previous;
+    return await write();
+  } finally {
+    resolve();
+    if (pendingWrites.get(file) === promise) pendingWrites.delete(file);
+  }
+}
+
 export function createCollaborationSettingsCommands(
   profile: string, log: Parameters<typeof createCollaborationSettingsStore>[1],
 ) {
@@ -41,22 +56,24 @@ export function createCollaborationSettingsCommands(
       checkPath();
     };
     check();
-    if (command === 'reset') {
-      if (args.length > 0) throwIpcError('INVALID_PARAMS', 'Unexpected reset arguments');
-      await store.resetAtomic({ assertWritable: check });
-    } else {
-      const input = args[0];
-      if (args.length !== 1 || !input || typeof input !== 'object' || Array.isArray(input)
-        || Object.keys(input).some(key => key !== 'key' && key !== 'value')
-        || !('key' in input) || typeof input.key !== 'string'
-        || (input.key !== 'remoteWorkerModel' && !Object.hasOwn(collaborationSettingsDefaults, input.key)) || !('value' in input))
-        throwIpcError('INVALID_PARAMS', 'Invalid collaboration setting');
-      const key = input.key as Key;
-      await store.updateAtomic(current => ({ [key]: validate(key, input.value, current.value) }), { assertWritable: check });
-    }
-    assertDelivery();
-    checkPath();
-    const { value, isCustomized, customizedKeys, defaults } = store.readState();
-    return { ...value, isCustomized, customizedKeys, defaults };
+    return inWriteOrder(file, async () => {
+      if (command === 'reset') {
+        if (args.length > 0) throwIpcError('INVALID_PARAMS', 'Unexpected reset arguments');
+        await store.resetAtomic({ assertWritable: check });
+      } else {
+        const input = args[0];
+        if (args.length !== 1 || !input || typeof input !== 'object' || Array.isArray(input)
+          || Object.keys(input).some(key => key !== 'key' && key !== 'value')
+          || !('key' in input) || typeof input.key !== 'string'
+          || (input.key !== 'remoteWorkerModel' && !Object.hasOwn(collaborationSettingsDefaults, input.key)) || !('value' in input))
+          throwIpcError('INVALID_PARAMS', 'Invalid collaboration setting');
+        const key = input.key as Key;
+        await store.updateAtomic(current => ({ [key]: validate(key, input.value, current.value) }), { assertWritable: check });
+      }
+      assertDelivery();
+      checkPath();
+      const { value, isCustomized, customizedKeys, defaults } = store.readState();
+      return { ...value, isCustomized, customizedKeys, defaults };
+    });
   };
 }

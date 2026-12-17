@@ -139,7 +139,8 @@ function ensureFreshListingPayload(payload: InvokePayload, requireFresh: boolean
     }
     return { ...payload, args: rawArgs };
   }
-  if (payload.channel === 'maker:list-agent-skills') {
+  if (payload.channel === 'maker:list-agent-skills'
+    || payload.channel === 'maker:list-agent-commands') {
     const rawArgs = payload.args ? [...payload.args] : [];
     if (rawArgs.length < 1) return payload;
     const opts = rawArgs[1];

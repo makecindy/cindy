@@ -10,6 +10,10 @@ import path from 'node:path';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createResponsesChatHandler, translateResponsesRequest } from '@cindy/responses-chat-bridge';
 import { createResponsesAnthropicHandler } from '@cindy/responses-anthropic-bridge';
+
+vi.mock('../../mcp-integrations/codexEnvironment.desktop.js', () => ({ hasAttestedCodexDescendantMcpContext: () => false, canCodexDescendantCallGhost: async () => false, getAttestedCodexDescendantWorkingDir: () => undefined }));
+vi.mock('../../mcp-integrations/ghost.desktop.js', () => ({ isAgentPluginToolAvailableByInstance: () => false }));
+vi.mock('../../maker-ipc/botAuthorizationHost.js', () => ({ isBotAuthorizationSession: async () => false }));
 import { createPiProviderFetch, handlePiProviderRequest } from '../pi-provider-transport.js';
 import { TEST_XD_GATEWAY_BASE_URL as XD_GATEWAY_BASE_URL } from '../../../test/vitest/clientEndpointsFixture';
 
@@ -3946,8 +3950,8 @@ describe('codex proxy host', () => {
       webSocketTransforms: (ctx: { url: string; headers: Readonly<Record<string, string>> }) => { outbound: Transform };
     };
     const { createWebSocketMessageTransform } = await vi.importActual<typeof import('@cindy/anthropic-compat-proxy')>('@cindy/anthropic-compat-proxy');
-    const send = async (input: unknown[], previous_response_id?: string): Promise<Buffer> => {
-      const payload = Buffer.from(JSON.stringify({ ...(previous_response_id ? { previous_response_id } : {}), type: 'response.create', model: 'gpt-5.4', input }));
+    const send = async (input: unknown[], previous_response_id?: string, tools?: unknown[]): Promise<Buffer> => {
+      const payload = Buffer.from(JSON.stringify({ ...(previous_response_id ? { previous_response_id } : {}), type: 'response.create', model: 'gpt-5.4', input, tools }));
       const header = Buffer.alloc(14);
       header[0] = 129; header[1] = 128 | 127; header.writeBigUInt64BE(BigInt(payload.length), 2);
       const { outbound } = proxyOpts.webSocketTransforms({ url: '/backend-api/codex/responses', headers: {} });
@@ -3969,6 +3973,12 @@ describe('codex proxy host', () => {
     expect(replay[0].call_id.length).toBeLessThanOrEqual(64);
     expect(replay[1].call_id).toBe(replay[0].call_id);
     expect(JSON.parse((await send([exchange[1]], 'previous')).toString()).input).toEqual([exchange[1]]);
+
+    const exec = { type: 'custom', name: 'exec', description: 'x'.repeat(1_177_756) };
+    const forwarded = JSON.parse((await send(exchange, undefined, [exec])).toString());
+    expect(forwarded.tools[0].description).toContain('ALL_TOOLS');
+    expect(forwarded.tools[0].description.length).toBeLessThan(1_048_576);
+    expect(forwarded.input).toEqual(replay);
 
     const ordinary = await send([image, image]);
     expect(JSON.parse(ordinary.toString()).input).toEqual([image, image]);
@@ -4635,7 +4645,7 @@ describe('codex proxy host', () => {
     expect(disconnect).toHaveBeenCalledTimes(expected ? 1 : 0);
   });
 
-  it('keeps the parent websocket while observing every subagent over HTTP', async () => {
+  it('keeps the parent websocket while routed and unregistered children use HTTP', async () => {
     const host = await freshCodexProxyHost();
     mockState.createAnthropicCompatProxy.mockResolvedValueOnce({
       url: 'http://127.0.0.1:43210',
@@ -6457,6 +6467,106 @@ describe('codex proxy host', () => {
         server.closeAllConnections();
         await new Promise<void>(resolve => server.close(() => resolve()));
         clearUsagePricing('codex-non-xai-session');
+      }
+    });
+
+    it('captures served model and links request identity on local-handler bridged Codex responses', async () => {
+      const host = await freshCodexProxyHost();
+      const { registerUsagePricing, clearUsagePricing } = await import('../model-usage-pricing.js');
+      const { ModelRequestUsageTurn, bindHttpModelRequest } = await import('../model-request-usage.js');
+      const { createModelRequestIdentity, MODEL_REQUEST_SOURCE } = await import('@cindy/maker-core/tool-lifecycle');
+      const real = await vi.importActual<typeof import('@cindy/anthropic-compat-proxy')>('@cindy/anthropic-compat-proxy');
+      mockState.createAnthropicCompatProxy.mockResolvedValueOnce({ url: 'http://127.0.0.1:43210', dispose: vi.fn() });
+      await host.ensureCodexProxyReady();
+      const options = mockState.createAnthropicCompatProxy.mock.calls[0][0];
+      expect(options.localResponseObserver).toBeTypeOf('function');
+
+      const sessionId = 'codex-local-bridge-session';
+      const threadId = 'codex-local-bridge-thread';
+      host.registerComposed(sessionId, threadId, 'PRODUCT_PROMPT');
+      const resolveObserved = registerUsagePricing(sessionId, true);
+      const turn = new ModelRequestUsageTurn(sessionId);
+      const identity = createModelRequestIdentity();
+      let mode: 'sse' | 'json' | 'error' = 'sse';
+
+      const proxy = await real.createAnthropicCompatProxy({
+        upstream: () => 'http://127.0.0.1:2/v1',
+        localResponseObserver: options.localResponseObserver,
+        routingTransform: (_body, ctx) => ({
+          localHandler: async ({ res }) => {
+            if (mode === 'sse') {
+              bindHttpModelRequest(ctx.headers, sessionId, identity, { threadId, turnId: 'turn-1' });
+              res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' });
+              res.write('event: response.completed\ndata: ' + JSON.stringify({
+                type: 'response.completed',
+                response: {
+                  id: 'resp_local_sse',
+                  model: 'deepseek-chat',
+                  usage: { input_tokens: 120, output_tokens: 34, input_tokens_details: { cached_tokens: 40 } },
+                },
+              }) + '\n\n');
+              res.end();
+              return;
+            }
+            if (mode === 'json') {
+              res.writeHead(200, { 'content-type': 'application/json' });
+              res.end(JSON.stringify({
+                id: 'resp_local_json',
+                model: 'deepseek-reasoner',
+                usage: { input_tokens: 75, output_tokens: 18, input_tokens_details: { cached_tokens: 15 } },
+              }));
+              return;
+            }
+            res.writeHead(403, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({
+              model: 'should-not-capture',
+              usage: { input_tokens: 10, output_tokens: 5, input_tokens_details: { cached_tokens: 0 } },
+            }));
+          },
+        }),
+      });
+      try {
+        const sseRes = await fetch(`${proxy.url}/responses`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'thread-id': threadId },
+          body: JSON.stringify({ model: 'deepseek-chat', stream: true, input: [] }),
+        });
+        expect(sseRes.status).toBe(200);
+        await sseRes.text();
+        expect(resolveObserved({ threadId, inputTokens: 120, outputTokens: 34, cacheReadTokens: 40 }))
+          .toEqual({ model: 'deepseek-chat' });
+
+        const linkedRow: { inputTokens: number; outputTokens: number; cacheReadTokens: number; cacheCreationTokens: number; requestId?: string; requestStartedAt?: number } = {
+          inputTokens: 80, outputTokens: 34, cacheReadTokens: 40, cacheCreationTokens: 0,
+        };
+        turn.project({ [MODEL_REQUEST_SOURCE]: { agent: 'codex', threadId, turnId: 'turn-1' } }, linkedRow);
+        turn.close();
+        expect(linkedRow).toMatchObject({ requestId: identity.requestId, requestStartedAt: identity.requestStartedAt });
+
+        mode = 'json';
+        const jsonRes = await fetch(`${proxy.url}/responses`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'thread-id': threadId },
+          body: JSON.stringify({ model: 'deepseek-reasoner', stream: false, input: [] }),
+        });
+        expect(jsonRes.status).toBe(200);
+        await jsonRes.text();
+        expect(resolveObserved({ threadId, inputTokens: 75, outputTokens: 18, cacheReadTokens: 15 }))
+          .toEqual({ model: 'deepseek-reasoner' });
+
+        mode = 'error';
+        const errRes = await fetch(`${proxy.url}/responses`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'thread-id': threadId },
+          body: JSON.stringify({ model: 'should-not-capture', stream: false, input: [] }),
+        });
+        expect(errRes.status).toBe(403);
+        await errRes.text();
+        expect(resolveObserved({ threadId, inputTokens: 10, outputTokens: 5, cacheReadTokens: 0 })).toBeUndefined();
+      } finally {
+        turn.close();
+        await proxy.dispose();
+        clearUsagePricing(sessionId);
       }
     });
 

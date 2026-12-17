@@ -1,7 +1,9 @@
 import path from 'node:path';
 import { buildRemoteDaemonPaths } from '../paths.js';
 
+export const MAC_RESTART_INTERVAL_SECONDS = 60;
 export const WINDOWS_LAUNCHER = 'cindy-remote-launcher.exe';
+export const WINDOWS_TASK_LAUNCHER = 'cindy-remote-launcher-v2.exe';
 export const WINDOWS_TASK_RETRY_EXIT_CODE = 75;
 
 export interface PlatformServiceSpec {
@@ -93,7 +95,7 @@ ${programArgs}
   <key>KeepAlive</key>
   <true/>
   <key>ThrottleInterval</key>
-  <integer>2</integer>
+  <integer>${MAC_RESTART_INTERVAL_SECONDS}</integer>
   <key>StandardOutPath</key>
   <string>${xmlEscape(stdoutLog)}</string>
   <key>StandardErrorPath</key>
@@ -142,7 +144,8 @@ WantedBy=default.target
   const serviceName = `${slug}-remote-daemon`;
   const unitPath = path.win32.join(paths.stateDir, `${serviceName}-register.ps1`);
   const taskArg = `${psDoubleQuoteArg(paths.supervisorFile, 'entry')} supervise --root ${psDoubleQuoteArg(paths.root, 'daemonRoot')}`;
-  const launcher = path.win32.join(paths.stateDir, WINDOWS_LAUNCHER);
+  const previousLauncher = path.win32.join(paths.stateDir, WINDOWS_LAUNCHER);
+  const launcher = path.win32.join(paths.stateDir, WINDOWS_TASK_LAUNCHER);
   const launcherArgs = `${psDoubleQuoteArg(nodeExecutable, 'nodeExecutable')} ${taskArg}`;
   const content = `\uFEFFparam([switch]$MigrateOnly)
 $ErrorActionPreference = 'Stop'
@@ -150,7 +153,11 @@ $action = New-ScheduledTaskAction -Execute ${psSingleQuote(launcher, 'launcher')
 if ($MigrateOnly) {
   try {
     $task = Get-ScheduledTask -TaskPath '\\' -TaskName ${psSingleQuote(serviceName, 'serviceName')} -ErrorAction Stop
-    if ($task -and @($task.Actions).Count -eq 1 -and $task.Actions[0].Execute -eq ${psSingleQuote(nodeExecutable, 'nodeExecutable')} -and $task.Actions[0].Arguments -eq ${psSingleQuote(taskArg, 'taskArg')}) {
+    if (!$task -or @($task.Actions).Count -ne 1) { return }
+    $current = $task.Actions[0]
+    $directNode = $current.Execute -eq ${psSingleQuote(nodeExecutable, 'nodeExecutable')} -and $current.Arguments -eq ${psSingleQuote(taskArg, 'taskArg')}
+    $previousLauncher = $current.Execute -eq ${psSingleQuote(previousLauncher, 'previousLauncher')} -and $current.Arguments -eq $action.Arguments
+    if ($directNode -or $previousLauncher) {
       Set-ScheduledTask -TaskName $task.TaskName -TaskPath $task.TaskPath -Action $action | Out-Null
     }
   } catch {

@@ -55,7 +55,7 @@ const mocks = vi.hoisted(() => ({
   startVoice: vi.fn(() => false),
   stopVoice: vi.fn(async () => {}),
   t: (key: string, options?: Record<string, unknown>) =>
-    key === 'bots.groupChat.assistant.actingFor' ? `${options?.name} · for ${options?.person}`
+    options && 'person' in options ? `${key}:${String(options.person)}`
       : key === 'bots.groupChat.notice.memberJoinedSummary' ? `${key}:${String(options?.names)}:${String(options?.others)}`
       : key === 'bots.groupChat.notice.memberJoinedList' ? `${key}:${String(options?.names)}`
       : options && 'name' in options ? `${key}:${String(options.name)}`
@@ -90,6 +90,7 @@ const mocks = vi.hoisted(() => ({
   filePaths: new Map<File, string>(),
   cacheImageFromBuffer: vi.fn(),
   cacheImageFromPath: vi.fn(),
+  readImageFromClipboard: vi.fn(),
   controlledPush: null as null | ((payload: { controllers: Array<{ deviceId: string; name: string }> }) => void),
   getControlledState: vi.fn(),
   revoke: vi.fn(),
@@ -419,6 +420,7 @@ beforeEach(() => {
   mocks.filePaths = new Map();
   mocks.cacheImageFromBuffer.mockReset().mockResolvedValue({ url: 'cindy-media://blobs/pasted.png', filename: 'pasted.png' });
   mocks.cacheImageFromPath.mockReset().mockResolvedValue({ url: 'cindy-media://blobs/photo.png', filename: 'photo.png' });
+  mocks.readImageFromClipboard.mockReset().mockResolvedValue(null);
   resetBotReadStateForTests();
   resetBotGroupOutboxForTests();
   mocks.groupId = 'g1';
@@ -482,10 +484,11 @@ beforeEach(() => {
       getFilePath: (file: File) => mocks.filePaths.get(file) ?? '',
       cacheImageFromPath: (...args: unknown[]) => mocks.cacheImageFromPath(...args),
       cacheImageFromBuffer: (...args: unknown[]) => mocks.cacheImageFromBuffer(...args),
+      readImageFromClipboard: (...args: unknown[]) => mocks.readImageFromClipboard(...args),
       cleanupCachedImages: vi.fn(async () => undefined),
       getFileThumbnail: vi.fn(async () => null),
       maker: {
-        chatServer: { createInvite: mocks.createInvite, ownedBots: mocks.ownedBots, thread: mocks.thread, reply: mocks.reply, shareToMain: mocks.shareToMain, reactors: vi.fn(async () => ({ ok: true, reactors: [] })) },
+        chatServer: { createInvite: mocks.createInvite, ownedBots: mocks.ownedBots, thread: mocks.thread, reply: mocks.reply, shareToMain: mocks.shareToMain, reactorsPage: vi.fn(async () => ({ ok: true, reactors: [] })) },
         listBotGroups: vi.fn(async () => ({ ok: true, groups: [] })),
         getBotGroup: (...args: unknown[]) => (args[1] as { cacheOnly?: boolean } | undefined)?.cacheOnly
           ? Promise.resolve(mocks.cachedGroup ? { ok: true, group: mocks.cachedGroup } : { ok: false, errorCode: 'NOT_FOUND' })
@@ -1912,7 +1915,7 @@ describe('BotGroupChatView', () => {
     const reactors = ['Ada', 'Ben', 'Cal', 'Deb'].slice(0, count).map(name => ({
       actorId: name, name, isSelf: false, formerMember: false,
     }));
-    vi.mocked(window.electronAPI.maker.chatServer.reactors).mockResolvedValue({ ok: true, reactors });
+    vi.mocked(window.electronAPI.maker.chatServer.reactorsPage).mockResolvedValue({ ok: true, reactors });
     mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ serverBacked: true, messages: [root] }) });
     mocks.thread.mockResolvedValue({ ok: true, root, replies: [], hasMore: false });
     renderView();
@@ -2589,6 +2592,196 @@ describe('BotGroupChatView', () => {
   });
 
   it.each([
+    ['7. ', '8. ', 'ol'],
+    ['- ', '- ', 'ul'],
+  ])('recognizes %j, continues the list, and sends its original Markdown', async (prefix, next, tag) => {
+    const user = userEvent.setup();
+    renderView();
+    await user.type(await screen.findByRole('textbox'), prefix);
+    const input = screen.getByRole('textbox');
+    expect(document.activeElement).toBe(input);
+    expect(input.querySelectorAll(`${tag} > li`)).toHaveLength(1);
+
+    fireEvent.paste(input, { clipboardData: { items: [], getData: () => '第一项' } });
+    fireEvent.keyDown(input, { key: 'Enter', shiftKey: true });
+    expect(input.querySelectorAll(`${tag} > li`)).toHaveLength(2);
+    expect(mocks.sendBotGroupMessage).not.toHaveBeenCalled();
+
+    fireEvent.paste(input, { clipboardData: { items: [], getData: () => '第二项' } });
+    fireEvent.keyDown(input, { key: 'Enter', shiftKey: true });
+    fireEvent.keyDown(input, { key: 'Enter', shiftKey: true });
+    fireEvent.paste(input, { clipboardData: { items: [], getData: () => '列表之后' } });
+    expect(Array.from(input.querySelectorAll(`${tag} > li`), item => item.textContent)).toEqual(['第一项', '第二项']);
+    expect(input.querySelector(':scope > p')?.textContent).toBe('列表之后');
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => expect(mocks.sendBotGroupMessage.mock.calls[0]?.[0].text)
+      .toBe(`${prefix}第一项\n${next}第二项\n列表之后`));
+  });
+
+  it.each([
+    ['ol', '7. ', '8. ', '8'],
+    ['ul', '- ', '- ', null],
+  ])('copies complete %s items as Markdown, but leaves partial text unmarked', async (tag, first, second, start) => {
+    const draft = `${first}first item\n${second}second item`;
+    saveDraft(botGroupAttachmentScope('g1'), { attachments: [], text: botGroupDraftDoc(draft) });
+    renderView();
+    const input = await screen.findByRole('textbox') as HTMLElement & { editor: Editor };
+    const [firstText, secondText] = Array.from(input.querySelectorAll(`${tag} > li > p`), p => p.firstChild!);
+    const { editor } = input;
+    const firstFrom = editor.view.posAtDOM(firstText, 0);
+    const secondFrom = editor.view.posAtDOM(secondText, 0);
+    const firstTo = firstFrom + 'first item'.length;
+    const secondTo = secondFrom + 'second item'.length;
+    function select(from: number, to: number) {
+      act(() => {
+        input.focus();
+        editor.commands.setTextSelection({ from, to });
+      });
+    }
+    function copy(from: number, to: number) {
+      select(from, to);
+      const formats = new Map<string, string>();
+      fireEvent.copy(input, {
+        clipboardData: { clearData: () => formats.clear(), setData: (type: string, text: string) => formats.set(type, text) },
+      });
+      return formats.get('text/plain');
+    }
+    const paste = (text: string | undefined) => fireEvent.paste(input, {
+      clipboardData: { items: [], getData: (type: string) => type === 'text/plain' ? text : '' },
+    });
+
+    const copiedFirst = copy(firstFrom, firstTo);
+    expect(copiedFirst).toBe(`${first}first item`);
+    paste(copiedFirst);
+    expect(Array.from(input.querySelectorAll(`${tag} > li`), item => item.textContent)).toEqual(['first item', 'second item']);
+    expect(copy(firstFrom, firstTo - 1)).toBe('first ite');
+    expect(copy(firstFrom + 6, firstTo)).toBe('item');
+    expect(copy(firstFrom, secondFrom)).toBe(`${first}first item\n`);
+    expect(copy(firstFrom + 6, secondTo)).toBe(`item\n${second}second item`);
+    expect(copy(firstFrom, secondTo - 1)).toBe(`${first}first item\nsecond ite`);
+    expect(copy(firstFrom, secondTo)).toBe(draft);
+    const copied = copy(secondFrom, secondTo);
+    expect(copied).toBe(`${second}second item`);
+
+    select(firstFrom, secondTo);
+    paste(copied);
+    expect(Array.from(input.querySelectorAll(`${tag} > li`), item => item.textContent)).toEqual(['second item']);
+    expect(input.querySelector(tag)?.getAttribute('start')).toBe(start);
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => expect(mocks.sendBotGroupMessage.mock.calls[0]?.[0].text).toBe(copied));
+  });
+
+  it.each(['hard breaks', 'folded chip'])('roundtrips an indented list continuation from %s', async (kind) => {
+    const pasted = kind === 'hard breaks' ? 'first\n\nsecond' : 'first\n\n' + 'continued\n'.repeat(22) + 'last';
+    const draft = `9. before\n10. ${pasted.replace(/\n/g, '\n    ')}`;
+    saveDraft(botGroupAttachmentScope('g1'), { attachments: [], text: botGroupDraftDoc('9. before\n10. ') });
+    const view = renderView();
+    const input = await screen.findByRole('textbox') as HTMLElement & { editor: Editor };
+    const editor = input.editor;
+    const item = input.querySelector('ol > li:nth-child(2) > p')!;
+    const paste = (text: string) => fireEvent.paste(input, { clipboardData: { items: [], getData: () => text } });
+    act(() => {
+      input.focus();
+      editor.commands.setTextSelection(editor.view.posAtDOM(item, 0));
+    });
+    paste(pasted);
+    expect(Boolean(input.querySelector('[data-pasted-text-chip]'))).toBe(kind === 'folded chip');
+    if (kind === 'hard breaks') {
+      const paragraph = input.querySelector('ol > li:nth-child(2) > p')!;
+      act(() => {
+        editor.commands.setTextSelection({
+          from: editor.view.posAtDOM(paragraph.firstChild!, 1),
+          to: editor.view.posAtDOM(paragraph.lastChild!, 3),
+        });
+      });
+      const partial = new Map<string, string>();
+      fireEvent.copy(input, {
+        clipboardData: { clearData: () => partial.clear(), setData: (type: string, text: string) => partial.set(type, text) },
+      });
+      expect(partial.get('text/plain')).toBe('irst\n\nsec');
+    }
+    act(() => { editor.commands.selectAll(); });
+    const formats = new Map<string, string>();
+    fireEvent.copy(input, {
+      clipboardData: { clearData: () => formats.clear(), setData: (type: string, text: string) => formats.set(type, text) },
+    });
+    expect(formats.get('text/plain')).toBe(draft);
+    paste(formats.get('text/plain')!);
+    expect(input.querySelectorAll('ol > li')).toHaveLength(2);
+    expect(input.querySelectorAll('ol > li:nth-child(2) br')).toHaveLength(pasted.split('\n').length - 1);
+    view.unmount();
+    saveDraft(botGroupAttachmentScope('g1'), { attachments: [], text: botGroupDraftDoc(draft) });
+    renderView();
+    const restored = await screen.findByRole('textbox');
+    expect(restored.querySelectorAll('ol > li:nth-child(2) br')).toHaveLength(pasted.split('\n').length - 1);
+    fireEvent.keyDown(restored, { key: 'Enter' });
+    await waitFor(() => expect(mocks.sendBotGroupMessage.mock.calls[0]?.[0].text).toBe(draft));
+  });
+
+  it('keeps the picked namesake when typing a list after a hard break', async () => {
+    const user = userEvent.setup();
+    const members = ['picked', 'other'].map(botId => ({ ...detail().members[0]!, botId, name: 'Ann' }));
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ members }) });
+    renderView();
+    await user.type(await screen.findByRole('textbox'), '- ');
+    const input = screen.getByRole('textbox') as HTMLElement & { editor: Editor };
+    const newline = () => fireEvent.keyDown(input, { key: 'Enter', shiftKey: true });
+    const paste = (text: string) => fireEvent.paste(input, { clipboardData: { items: [], getData: () => text } });
+    newline();
+    paste('@');
+    fireEvent.click((await screen.findAllByRole('option', { name: /Ann/ }))[0]!);
+    newline();
+    paste('-');
+    act(() => {
+      const { view, state } = input.editor;
+      const { from, to } = state.selection;
+      view.someProp('handleTextInput', handler =>
+        handler(view, from, to, ' ', () => state.tr.insertText(' ', from, to)));
+    });
+    paste('first');
+    expect(input.querySelector('ul > li')?.textContent).toBe('first');
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => expect(mocks.sendBotGroupMessage.mock.calls[0]?.[0]).toMatchObject({
+      text: '@Ann \n- first',
+      mentions: { all: false, botIds: ['picked'] },
+    }));
+  });
+
+  it.each([false, true])('keeps the picked namesake when earlier list items are renumbered (topic %s)', async (inTopic) => {
+    const user = userEvent.setup();
+    const members = [
+      { ...detail().members[0]!, botId: 'picked', name: 'Ann' },
+      { ...detail().members[1]!, botId: 'other', name: 'Ann' },
+    ];
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({
+      members, serverBacked: inTopic, messages: inTopic ? [msg({ id: 'u1', content: 'Topic root' })] : [],
+    }) });
+    renderView();
+    if (inTopic) fireEvent.click(await screen.findByRole('button', { name: 'bots.groupChat.server.startTopic' }));
+    const scope = inTopic ? within(await screen.findByRole('complementary')) : screen;
+    await user.type(await scope.findByRole('textbox'), '8. ');
+    const input = scope.getByRole('textbox') as HTMLElement & { editor: Editor };
+    const paste = (text: string) => fireEvent.paste(input, { clipboardData: { items: [], getData: () => text } });
+    const nextItem = () => fireEvent.keyDown(input, { key: 'Enter', shiftKey: true });
+    paste('first');
+    nextItem();
+    paste('@');
+    fireEvent.click((await scope.findAllByRole('option', { name: /Ann/ }))[0]!);
+    nextItem();
+    paste('last');
+    const first = input.querySelector('ol > li > p')!.firstChild!;
+    act(() => { input.editor.commands.setTextSelection(input.editor.view.posAtDOM(first, 'first'.length)); });
+    nextItem();
+    expect(Array.from(input.querySelectorAll('ol > li'), item => item.textContent)).toEqual(['first', '', '@Ann ', 'last']);
+    fireEvent.keyDown(input, { key: 'Enter' });
+    const sender = inTopic ? mocks.reply : mocks.sendBotGroupMessage;
+    await waitFor(() => expect(sender.mock.calls[0]?.[0]).toMatchObject({
+      text: '8. first\n9. \n10. @Ann \n11. last',
+      mentions: { all: false, botIds: ['picked'] },
+    }));
+  });
+
+  it.each([
     ['long', 'line\n'.repeat(23) + 'last'],
     ['short', 'short text'],
   ])('tells why a %s paste past the topic reply limit does not fit', async (_kind, pasted) => {
@@ -2742,6 +2935,53 @@ describe('BotGroupChatView', () => {
       text: body + ' @Aster please',
       mentions: { botIds: [detail().members[0]!.botId] },
     });
+  });
+
+  it.each(['before', 'after', 'replace', 'delete', 'move'])('keeps only picks in the same recovered paste chip (%s)', async (operation) => {
+    const filler = 'line\n'.repeat(23) + 'last';
+    const draft = operation === 'before' ? `@Ann\n${filler}` : `${filler} @Ann`;
+    const picked = { ...detail().members[0]!, botId: 'picked', name: 'Ann' };
+    const namesake = { ...detail().members[1]!, botId: 'other', name: 'Ann' };
+    mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ members: [picked, namesake] }) });
+    saveDraft(botGroupAttachmentScope('g1'), {
+      attachments: [],
+      text: botGroupDraftDoc(draft),
+      botGroupMentions: [{ botId: picked.botId, label: 'Ann', start: draft.indexOf('@') }],
+    });
+    renderView();
+    const input = await screen.findByRole('textbox') as HTMLElement & { editor: Editor };
+    const { editor } = input;
+    expect(input.querySelector('[data-pasted-text-chip]')?.getAttribute('data-pasted-text')).toBe(draft);
+    act(() => {
+      input.focus();
+      if (operation === 'replace') editor.commands.setNodeSelection(1);
+      else editor.commands.setTextSelection(operation === 'before' ? 1 : 2);
+    });
+    const pasted = operation === 'replace' ? draft
+      : operation === 'before' ? 'intro\n'
+      : operation === 'delete' ? ' @Ann stays' : ' suffix';
+    fireEvent.paste(input, { clipboardData: { items: [], getData: () => pasted } });
+    if (operation === 'move' || operation === 'delete') {
+      act(() => {
+        const chip = editor.state.doc.nodeAt(1)!;
+        const tr = editor.state.tr.delete(1, 1 + chip.nodeSize);
+        editor.view.dispatch(operation === 'move' ? tr.insert(tr.doc.content.size - 1, chip) : tr);
+      });
+    }
+    if (operation === 'delete') {
+      expect(input.querySelector('[data-pasted-text-chip]')).toBeNull();
+      expect(input.textContent).toBe(pasted);
+    }
+    fireEvent.click(screen.getByRole('button', { name: 'bots.send' }));
+    if (operation !== 'before' && operation !== 'after') {
+      expect(mocks.toastError).toHaveBeenCalledWith('bots.groupChat.errors.mentionAmbiguous:Ann');
+      expect(mocks.sendBotGroupMessage).not.toHaveBeenCalled();
+    } else {
+      await waitFor(() => expect(mocks.sendBotGroupMessage.mock.calls[0]?.[0]).toMatchObject({
+        text: operation === 'before' ? pasted + draft : draft + pasted,
+        mentions: { all: false, botIds: [picked.botId] },
+      }));
+    }
   });
 
   it('opens the full text from a long human message without folding bot answers', async () => {
@@ -3697,6 +3937,31 @@ describe('BotGroupChatView', () => {
       renderView();
       expect(((await screen.findByRole('textbox')) as HTMLTextAreaElement).value).toBe('@小满 那就这班');
       expect(screen.queryByTestId('bot-group-quote-preview')).toBeNull();
+    });
+
+    it('keeps indented paste text and the picked namesake after quoting a list and editing again', async () => {
+      const user = userEvent.setup();
+      const group = detail({ serverBacked: true });
+      const namesakes = ['picked', 'other'].map(botId => ({ ...group.members[0]!, botId, name: 'Ann' }));
+      mocks.getBotGroup.mockResolvedValue({ ok: true, group: { ...group, members: [...group.members, ...namesakes] } });
+      renderView();
+      await user.type(await screen.findByRole('textbox'), '1. ');
+      const input = screen.getByRole('textbox') as HTMLElement & { editor: Editor };
+      const paste = (text: string) => fireEvent.paste(input, { clipboardData: { items: [], getData: () => text } });
+      const lines = 'line\n'.repeat(23) + 'last';
+      paste(lines);
+      expect(input.querySelector('li [data-pasted-text-chip]')).not.toBeNull();
+      paste(' @');
+      fireEvent.click((await screen.findAllByRole('option', { name: /Ann/ }))[0]!);
+      await user.click(await quoteButton());
+      act(() => { input.editor.commands.setTextSelection(input.editor.state.doc.content.size - 1); });
+      paste('!');
+      fireEvent.keyDown(input, { key: 'Enter' });
+      await waitFor(() => expect(mocks.sendBotGroupMessage.mock.calls[0]?.[0]).toMatchObject({
+        text: `@小满 1. ${lines.replace(/\n/g, '\n   ')} @Ann !`,
+        quote: { messageId: 'b1' },
+        mentions: { all: false, botIds: ['xiaoman', 'picked'] },
+      }));
     });
 
     it('retargets a reply between namesakes after remounting without replacing the written reply', async () => {
@@ -4685,6 +4950,35 @@ describe('BotGroupChatView', () => {
       });
       fireEvent(input, textPaste);
       expect(textPaste.defaultPrevented).toBe(false);
+      fireEvent.paste(input, { clipboardData: { items: [], getData: () => '' } });
+      expect(mocks.readImageFromClipboard).not.toHaveBeenCalled();
+    });
+
+    it('recovers a 0-byte screenshot paste via native clipboard fallback and blocks empty fallback from entering the tray', async () => {
+      renderView();
+      const input = await screen.findByRole('textbox');
+      const pngBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+      mocks.readImageFromClipboard.mockResolvedValueOnce(pngBytes.buffer);
+      const zeroByteShot = new File([], 'ScreenShot_2026-12-17_140000_123.png', { type: 'image/png' });
+      const recoveredPaste = createEvent.paste(input, {
+        clipboardData: { items: [clipboardFileItem(zeroByteShot)], getData: () => '' },
+      });
+      fireEvent(input, recoveredPaste);
+      expect(recoveredPaste.defaultPrevented).toBe(true);
+      await waitFor(() =>
+        expect(mocks.cacheImageFromBuffer).toHaveBeenCalledWith(
+          expect.objectContaining({ sessionId: 'bot-group:g1', mimeType: 'image/png', buffer: pngBytes }),
+        ),
+      );
+      expect((await screen.findByAltText(/^clipboard-\d+\.png$/)).getAttribute('src')).toBe('cindy-media://blobs/pasted.png');
+
+      mocks.cacheImageFromBuffer.mockClear();
+      mocks.readImageFromClipboard.mockResolvedValueOnce(null);
+      fireEvent.paste(input, { clipboardData: { items: [clipboardFileItem(zeroByteShot)], getData: () => '' } });
+      await waitFor(() => expect(mocks.readImageFromClipboard).toHaveBeenCalledTimes(2));
+      expect(mocks.cacheImageFromBuffer).not.toHaveBeenCalled();
+      expect(await screen.findByText(/logic\.toasts\.attachmentPasteFailed/)).toBeTruthy();
+      expect(screen.getAllByAltText(/^clipboard-\d+\.png$/)).toHaveLength(1);
     });
 
     it('sends the attachments with the text and takes them out of the tray once main has them', async () => {
@@ -7407,8 +7701,12 @@ it('names the requester on each running and queued Cindy execution', async () =>
   mocks.getBotGroup.mockResolvedValue({ ok: true, group });
   renderView();
   const work = await screen.findAllByTestId('bot-group-work');
-  expect(within(work[0]!).getByText('Cindy · for Ann')).toBeTruthy();
-  expect(within(work[1]!).getByText('Cindy · for Chris')).toBeTruthy();
+  for (const [row, requester, status] of [[work[0]!, 'Ann', 'bots.groupChat.progress.replyingTo'], [work[1]!, 'Chris', 'bots.groupChat.progress.replyTo']] as const) {
+    expect(within(within(row).getByTestId('bot-group-work-header')).getByText('Cindy').textContent).toBe('Cindy');
+    expect(within(row).getByTestId('bot-group-work-subtitle').textContent).toContain(`${status}:${requester}`);
+    expect(row.textContent).not.toContain('·');
+  }
+  expect(within(work[1]!).getByTestId('bot-group-work-subtitle').textContent).toContain('bots.groupChat.progress.queued');
 });
 
 it('places live work before later messages and leaves another request read-only', async () => {
