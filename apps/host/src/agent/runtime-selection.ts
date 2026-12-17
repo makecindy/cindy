@@ -1299,7 +1299,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
                     providerId: ref.kind,
                     accountId,
                     ...(ref.providerId !== ref.kind ? { via: ref.providerId } : {}),
-                  } : undefined, () => {});
+                  } : undefined, () => { assertRoute?.(); });
                 } } : {}),
                 commit: async () => {
                   const ref = resolveSubscriptionPoolProvider(providerId);
