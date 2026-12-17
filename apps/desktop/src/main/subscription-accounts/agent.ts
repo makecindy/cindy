@@ -732,7 +732,12 @@ export function withSubscriptionAccounts<T extends BaseAgent>(agent: T, auth?: S
                 }
               } : undefined);
               if (reselection && reselectionTask) await finishCodexSourceReselection(reselectionTask, reselection);
-              if (retryAttempt) retryAttempt.assertDispatchable = current.assertDispatchable;
+              if (retryAttempt && current.revalidateCodexAccountReadRetry) {
+                retryAttempt.admission = {
+                  assertDispatchable: current.assertDispatchable,
+                  revalidate: current.revalidateCodexAccountReadRetry,
+                };
+              }
               return guardAccountSwitch(wrapHandle(handle, current, unregister, options.model,
                 target.kind === 'codex' || target.kind === 'pi' || target.kind === 'claude-code' ? target.kind : undefined,
                 current.apiConnectionId || mixedOpenAiPool ? poolTurn : undefined), target, {

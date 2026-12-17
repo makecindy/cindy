@@ -8,10 +8,15 @@ export interface CodexAccountReadRetryIdentity {
   accountKey: string;
 }
 
+export interface CodexAccountReadRetryAdmission {
+  assertDispatchable(): void;
+  revalidate(): Promise<() => void>;
+}
+
 export const codexAccountReadRetryIdentities = new WeakMap<object, CodexAccountReadRetryIdentity>();
 export const codexAccountReadRetryAttempt = new AsyncLocalStorage<{
   identity: CodexAccountReadRetryIdentity;
-  assertDispatchable?: () => void;
+  admission?: CodexAccountReadRetryAdmission;
 } | undefined>();
 
 export function codexAccountReadRetryIdentityChanged(): Error {

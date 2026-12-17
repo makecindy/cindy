@@ -472,6 +472,7 @@ import type { MessageWriteBody, MessageWriteOptions } from '../../localDb/messag
 import { createContextOverflowRollover } from '../../maker-ipc/contextOverflowRollover.js';
 import { acceptSessionRuntimeMutation, applySessionRuntimeOverrideForStart, clearAllSessionRuntimeControlStates } from '../../maker-ipc/sessionRuntimeControl.js';
 import { AgentInputCoordinator, type AgentInputCoordinatorDeps } from '../../maker-ipc/agent-input-coordinator.js';
+import { buildOrcaQueueDispatchNote } from '../../maker-ipc/orcaQueueNote.js';
 import { mixedPoolRecoveryDisposition, providerGroupSwitchCause } from '../../provider-group/failurePolicy.js';
 import { DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT, DeviceLinkClient, PROTOCOL_VERSION, REMOTE_AGENT_INVOKE_TIMEOUT_MS, providerShareGuestPeer, providerShareHostPeer, type InvokePayload, type Envelope } from '@cindy/device-link';
 import { createServer } from 'node:http';
@@ -10461,22 +10462,26 @@ describe('shared subscription recovery through controller and account allocation
 describe('unreachable account service', () => {
   const unreachable = () => new AccountServiceUnreachableError('Codex account request failed');
 
-  function createCodexAccountRetryHarness(queueStore?: Pick<AgentInputCoordinatorDeps, 'loadQueueSnapshot' | 'persistQueueSnapshot'>) {
+  function createCodexAccountRetryHarness(
+    queueStore?: Pick<AgentInputCoordinatorDeps, 'loadQueueSnapshot' | 'persistQueueSnapshot'>,
+    prepareSendUserMessage?: Parameters<typeof sharedAccountSendTransaction>[0]['prepareSendUserMessage'],
+  ) {
     const sessions = new Map<string, Session>();
     const sent: Array<[string, unknown]> = [];
     const logger: Logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child: () => logger };
     const nativeStart = vi.fn<BaseAgent['startSession']>(async opts => {
       let finish!: () => void;
       const closed = new Promise<void>(resolve => { finish = resolve; });
-      return { id: opts.sessionId!, agentKind: 'codex', model: opts.model!, steer: vi.fn(), getUsageSnapshot: vi.fn(),
+      return { id: opts.resumeSessionId ?? opts.sessionId!, agentKind: 'codex', model: opts.model!, steer: vi.fn(), getUsageSnapshot: vi.fn(),
         send: async message => { sent.push([opts.sessionId!, message]); },
         close: async () => finish(), abort: async () => {}, events: async function* () { await closed; },
         setInteractionResolver() {},
       };
     });
     const agent = withSubscriptionAccounts({ kind: 'codex', startSession: nativeStart } as unknown as BaseAgent);
-    const persisted = vi.fn(async () => {});
+    const persisted = vi.fn<NonNullable<Parameters<typeof sharedAccountSendTransaction>[0]['createDbMessage']>>(async () => {});
     const transaction = sharedAccountSendTransaction({
+      ...(prepareSendUserMessage ? { prepareSendUserMessage } : {}),
       getSession: id => sessions.get(id),
       bootstrapSession: async opts => {
         const id = opts.id!;
@@ -10491,6 +10496,7 @@ describe('unreachable account service', () => {
     });
     const coordinator = new AgentInputCoordinator({
       ...queueStore,
+      describeQueueBehindDispatch: (_id, item, pending) => buildOrcaQueueDispatchNote(item, pending),
       closeSessionForRebuild: async () => {},
       sendToAgent: async (...args) => (await transaction.sendToAgentAccepted(...args)).outcome,
       steerToAgent: async () => {}, abortSession: async () => {}, touchUserSend: async () => {},
@@ -10500,6 +10506,137 @@ describe('unreachable account service', () => {
     });
     return { coordinator, nativeStart, persisted, sent, sessions };
   }
+
+  function enqueueCodexRetryInput(
+    coordinator: AgentInputCoordinator, id: string, clientId: string, originKind?: 'session' | 'orca',
+  ) {
+    coordinator.enqueue(id, { clientId, text: clientId, persistedContent: clientId,
+      model: 'gpt-6', effort: 'medium', workingDir: '/work', permissionMode: 'default',
+      createOpts: { agentKind: 'codex', providerId: 'openai', model: 'gpt-6', workingDir: '/work' },
+      chatMessage: { role: 'user', clientId, content: clientId, isStreaming: false, createdAt: new Date().toISOString() },
+      origin: originKind ? { kind: originKind, senderSessionId: 'common-sender', senderLabel: 'Common sender', displayText: clientId } : undefined,
+    });
+  }
+
+  it.each([
+    { moved: true, kind: 'session' },
+    { moved: false, kind: 'session' },
+    { moved: true, kind: 'orca' },
+  ] as const)('keeps a pinned Codex input out of a queued batch and its notes ($kind, head moved=$moved)', async ({ moved, kind }) => {
+    vi.useFakeTimers();
+    const id = 'target';
+    const original = 'original-account-input';
+    const following = 'following-account-input';
+    const { coordinator, persisted, sent, sessions } = createCodexAccountRetryHarness();
+    let identity = 'first@example.test';
+    let chatgptAccountId = 'first-account';
+    let offline = false;
+    h.pools.openai = { strategy: 'order', accounts: [account('second')] };
+    h.read.mockImplementation(async () => {
+      if (offline) throw unreachable();
+      return { authenticated: true, identity };
+    });
+    h.tokens.mockImplementation(async () => ({ identity, chatgptAccountId, canDispatch: () => true }));
+    h.login.mockImplementation(async () => {
+      identity = 'second@example.test';
+      chatgptAccountId = 'second-account';
+      offline = false;
+    });
+    try {
+      await refreshSubscriptionPool('openai', true);
+      await vi.advanceTimersByTimeAsync(30_001);
+      h.bindings.set('task:' + id, { providerId: 'openai', accountId: 'second' });
+      offline = true;
+      enqueueCodexRetryInput(coordinator, id, original, kind);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(coordinator.getProjection(id).error).toContain('CODEX_ACCOUNT_READ_RETRY');
+
+      enqueueCodexRetryInput(coordinator, id, following, kind);
+      if (moved) {
+        await runSubscriptionAccountCommand({ action: 'login', providerId: 'openai', accountId: 'second', loginKey: 'batch-retry' });
+        coordinator.move(id, following, 0);
+      } else {
+        offline = false;
+      }
+      await vi.advanceTimersByTimeAsync(4_000);
+      const dispatched = moved ? following : original;
+      const retained = moved ? original : following;
+      expect(persisted.mock.calls.map(([, row]) => row.clientId)).toEqual([dispatched]);
+      expect(sent).toHaveLength(1);
+      expect(JSON.stringify(sent[0])).toContain(dispatched);
+      expect(JSON.stringify(sent[0])).not.toContain(retained);
+      expect(coordinator.getProjection(id).pendingQueue.map(item => item.clientId)).toEqual([retained]);
+    } finally {
+      coordinator.clearSession(id);
+      await Promise.all([...sessions.values()].map(session => session.close()));
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([false, true])('revalidates a live Codex retry session after preparation fails (account changed=%s)', async changed => {
+    vi.useFakeTimers();
+    const id = 'target';
+    const clientId = 'original-account-input';
+    type PrepareSend = NonNullable<Parameters<typeof sharedAccountSendTransaction>[0]['prepareSendUserMessage']>;
+    const prepare = vi.fn<PrepareSend>(async (_id, message) => message as Awaited<ReturnType<PrepareSend>>)
+      .mockRejectedValueOnce(new Error('fixture attachment preparation failed'));
+    const { coordinator, nativeStart, persisted, sent, sessions } = createCodexAccountRetryHarness(undefined, prepare);
+    let identity = 'first@example.test';
+    let chatgptAccountId = 'first-account';
+    let fileRevision = 0;
+    let offline = false;
+    h.pools.openai = { strategy: 'order', accounts: [account('second')] };
+    h.read.mockImplementation(async () => {
+      if (offline) throw unreachable();
+      return { authenticated: true, identity };
+    });
+    h.tokens.mockImplementation(async () => {
+      const revision = fileRevision;
+      return { identity, chatgptAccountId, canDispatch: () => fileRevision === revision };
+    });
+    try {
+      await refreshSubscriptionPool('openai', true);
+      await vi.advanceTimersByTimeAsync(30_001);
+      h.bindings.set('task:' + id, { providerId: 'openai', accountId: 'second' });
+      offline = true;
+      enqueueCodexRetryInput(coordinator, id, clientId);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(coordinator.getProjection(id).error).toContain('CODEX_ACCOUNT_READ_RETRY');
+      offline = false;
+      await vi.advanceTimersByTimeAsync(3_001);
+      expect(coordinator.getProjection(id).error).toContain('fixture attachment preparation failed');
+      const live = sessions.get(id);
+      expect(live?.sdkSessionId).toBe('native-' + id);
+      expect(persisted).not.toHaveBeenCalled();
+      expect(sent).toEqual([]);
+
+      fileRevision++;
+      if (changed) {
+        identity = 'second@example.test';
+        chatgptAccountId = 'second-account';
+      }
+      await coordinator.retryLastError(id, clientId);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sessions.get(id)).toBe(live);
+      expect(nativeStart).toHaveBeenCalledTimes(1);
+      if (changed) {
+        expect(coordinator.getProjection(id).error).toContain('SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED');
+        expect(coordinator.getProjection(id).pendingQueue.map(item => item.clientId)).toEqual([clientId]);
+        expect(prepare).toHaveBeenCalledTimes(1);
+        expect(persisted).not.toHaveBeenCalled();
+        expect(sent).toEqual([]);
+      } else {
+        expect(prepare).toHaveBeenCalledTimes(2);
+        expect(persisted.mock.calls.map(([, row]) => row.clientId)).toEqual([clientId]);
+        expect(sent).toEqual([[id, { type: 'user', content: clientId }]]);
+        expect(coordinator.getProjection(id).pendingQueue).toEqual([]);
+      }
+    } finally {
+      coordinator.clearSession(id);
+      await Promise.all([...sessions.values()].map(session => session.close()));
+      vi.useRealTimers();
+    }
+  });
 
   it('coalesces local Codex account retries and dispatches only the surviving original inputs', async () => {
     vi.useFakeTimers();

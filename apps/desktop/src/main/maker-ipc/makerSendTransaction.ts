@@ -9,7 +9,7 @@ import { QUEUED_TURN_BATCH, QUEUED_TURN_BATCH_ATTEMPT, type QueuedTurnBatchAttem
 import { QUEUED_MESSAGE_PROJECTION, type QueuedMessageProjection } from './queuedMessageProjection.js';
 import {
   CodexAccountReadDeferred, codexAccountReadRetryAttempt, codexAccountReadRetryIdentities,
-  codexAccountReadRetryIdentityChanged,
+  codexAccountReadRetryIdentityChanged, type CodexAccountReadRetryAdmission, type CodexAccountReadRetryIdentity,
 } from '../subscription-accounts/accountServiceError.js';
 import { PluginEngineAccountModelUnavailableError } from '../plugin-engine-accounts/accountSelectionFailure.js';
 import { messageContainsImage } from '../model-groups/applyTurnRouting.js';
@@ -868,6 +868,11 @@ export function attachSessionReferenceReadNoteToWireMessage(
 }
 
 export function createMakerSendTransaction(deps: MakerSendTransactionDeps): MakerSendTransaction {
+  const codexRetrySessions = new WeakMap<MakerSendTransactionSession, {
+    identity: CodexAccountReadRetryIdentity;
+    revalidate: CodexAccountReadRetryAdmission['revalidate'];
+  }>();
+
   async function loadExtraDirsIfNeeded(
     sessionId: string,
     opts: CreateOpts,
@@ -1743,8 +1748,35 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       }
 
       const codexReadRetry = codexAccountReadRetryAttempt.getStore();
-      if (codexReadRetry && !codexReadRetry.assertDispatchable) {
-        return toCompatibleMakerSendResult(createHostSendFailure('LAZY_CREATE_FAILED', codexAccountReadRetryIdentityChanged().message));
+      let assertCodexReadRetryDispatchable: (() => void) | undefined;
+      if (codexReadRetry) {
+        const { identity, admission } = codexReadRetry;
+        const current = sess;
+        const assertSessionCurrent = () => {
+          if (deps.getSession(sessionId) !== current || isClosingOrClosedSession(current)
+            || current.agentKind !== 'codex' || current.remoteHostId || current.agentDeviceId
+            || `native:${current.sdkSessionId}` !== identity.nativeKey) throw codexAccountReadRetryIdentityChanged();
+        };
+        try {
+          assertSessionCurrent();
+          let assertAccountDispatchable: () => void;
+          if (admission) {
+            assertAccountDispatchable = admission.assertDispatchable;
+          } else {
+            const admitted = codexRetrySessions.get(current);
+            if (admitted?.identity !== identity) throw codexAccountReadRetryIdentityChanged();
+            assertAccountDispatchable = await admitted.revalidate();
+          }
+          assertCodexReadRetryDispatchable = () => {
+            assertSessionCurrent();
+            assertAccountDispatchable();
+          };
+          assertCodexReadRetryDispatchable();
+          if (admission) codexRetrySessions.set(current, { identity, revalidate: admission.revalidate });
+        } catch (error) {
+          const message = startupFailureMessage(error, codexAccountReadRetryIdentityChanged().message);
+          return toCompatibleMakerSendResult(createHostSendFailure('LAZY_CREATE_FAILED', message));
+        }
       }
       if (!retryCurrent() || (retryGeneration !== undefined && sess.agentKind !== 'acp')) return supersededAcpRetry();
       if (sess.isTurnRunning()) {
@@ -2345,7 +2377,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           ?? (so[PI_CACHE_RECOVERY_EXPECTATION] ? so.retryUserClientId : undefined);
         const assertRetryCurrent = () => {
           if (!retryCurrent()) throw new Error('Session route changed before ACP startup retry');
-          codexReadRetry?.assertDispatchable?.();
+          assertCodexReadRetryDispatchable?.();
         };
         const beforeProviderStart = recovery || deps.beforeProviderStart || retryGeneration !== undefined
           ? async () => {

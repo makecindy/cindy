@@ -6439,12 +6439,13 @@ export class AgentInputCoordinator {
 
   private selectDrainBatch(state: SessionInputState, head: AgentInputQueuedMessage): AgentInputQueuedMessage[] {
     const targets = [head];
+    if (this.codexAccountReadRetries.has(head)) return targets;
     const compact = state.pendingCompacts[0];
     const replay = this.replayBatches.get(head);
     if (replay) {
       for (const [index, item] of state.pendingQueue.slice(1, 1 + replay.followers.length).entries()) {
         if (item !== replay.followers[index] || item.held || this.isQueueItemEditLocked(state, item.clientId)
-          || this.isPendingSessionInputExpired(item)) break;
+          || this.isPendingSessionInputExpired(item) || this.codexAccountReadRetries.has(item)) break;
         if (compact && !compact.waitForClientIds.includes(item.clientId)) break;
         if (state.queuePaused && state.queuePausedByRestore && !this.restoredOrcaReports.has(item)) break;
         targets.push(item);
@@ -6461,7 +6462,7 @@ export class AgentInputCoordinator {
       if (targets.length >= QUEUE_BATCH_MAX_ITEMS || item.held || this.isQueueItemEditLocked(state, item.clientId)
         || this.isPendingSessionInputExpired(item)) break;
       if (compact && !compact.waitForClientIds.includes(item.clientId)) break;
-      if (individuallyDispatched(item)) break;
+      if (individuallyDispatched(item) || this.codexAccountReadRetries.has(item)) break;
       if (queuedTurnBatchSource(item) !== source || !sameQueueBatchDispatchOptions(head, item)) break;
       if (state.queuePaused && state.queuePausedByRestore && !this.restoredOrcaReports.has(item)) break;
       if (queueBatchTextLength([...targets, item], source) > QUEUE_BATCH_MAX_CHARS) break;
@@ -6608,13 +6609,10 @@ export class AgentInputCoordinator {
     head: AgentInputQueuedMessage,
   ): string | null {
     try {
-      return (
-        this.deps.describeQueueBehindDispatch?.(
-          sessionId,
-          head,
-          this.getState(sessionId).pendingQueue,
-        ) ?? null
-      );
+      const { pendingQueue } = this.getState(sessionId);
+      const retryBoundary = pendingQueue.findIndex(item => this.codexAccountReadRetries.has(item));
+      const visibleQueue = retryBoundary < 0 ? pendingQueue : pendingQueue.slice(0, retryBoundary);
+      return this.deps.describeQueueBehindDispatch?.(sessionId, head, visibleQueue) ?? null;
     } catch (error) {
       log.warn('queue note skipped', {
         sessionId,
