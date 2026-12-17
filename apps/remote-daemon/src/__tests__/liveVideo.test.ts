@@ -2,7 +2,7 @@ import { cp, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/pr
 import os from 'node:os';
 import path from 'node:path';
 import { expect, it } from 'vitest';
-import { checkWindow, verifyInstalledRelease, verifyProcesses } from '../../scripts/verify-live-video.mjs';
+import { checkWindow, verifyInstalledRelease, verifyProcesses, verifyWindowsMediaRuntime } from '../../scripts/verify-live-video.mjs';
 import { computeDirectorySha256 } from '../upgrade/versionedStore.js';
 
 it('requires sustained new hardware UHD frames on one foreground HD60 stream', () => {
@@ -71,6 +71,11 @@ it('rejects stale version pointers, changed payloads and media launched outside 
       { ProcessId: 11, ParentProcessId: 10, ExecutablePath: path.join(current, tools, media) },
       { ProcessId: 12, ParentProcessId: 11, ExecutablePath: path.join(current, tools, 'cindy-macos-h264-capture') },
     ];
+    if (win) {
+      const stable = path.join(root, 'state', media);
+      await cp(path.join(current, tools, media), stable);
+      processes[1]!.ExecutablePath = stable;
+    }
     if (mac) {
       const supervisor = path.join(root, 'state', entry);
       await put(supervisor, 'supervisor');
@@ -89,5 +94,25 @@ it('rejects stale version pointers, changed payloads and media launched outside 
     await expect(verify()).rejects.toThrow('PACKAGE_DIGEST');
   } finally {
     await rm(tmp, { recursive: true, force: true });
+  }
+});
+
+it('checks the Windows firewall-stable media path against the active release bytes', async () => {
+  const temp = await mkdtemp(path.join(os.tmpdir(), 'cindy-stable-media-'));
+  try {
+    const root = await realpath(temp);
+    const current = path.join(root, 'versions', '1.2.3');
+    const source = path.join(current, 'native', 'cindy-remote-media.exe');
+    const stable = path.join(root, 'state', 'cindy-remote-media.exe');
+    await mkdir(path.dirname(source), { recursive: true });
+    await mkdir(path.dirname(stable));
+    await writeFile(source, 'current');
+    await writeFile(stable, 'expired');
+    await expect(verifyWindowsMediaRuntime(current, source)).rejects.toThrow('MEDIA_PATH');
+    await expect(verifyWindowsMediaRuntime(current, stable)).rejects.toThrow('MEDIA_DIGEST');
+    await writeFile(stable, 'current');
+    await verifyWindowsMediaRuntime(current, stable);
+  } finally {
+    await rm(temp, { recursive: true, force: true });
   }
 });

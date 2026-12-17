@@ -1,5 +1,7 @@
 import { execFileSync } from 'node:child_process';
-import { readFile, realpath } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { createReadStream } from 'node:fs';
+import { lstat, readFile, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
@@ -58,6 +60,20 @@ function processes(daemon, media) {
     });
 }
 
+export async function verifyWindowsMediaRuntime(current, executable) {
+  const name = 'cindy-remote-media.exe';
+  const runtime = path.resolve(current, '../../state', name);
+  check(samePath(await realpath(executable), runtime), 'MEDIA_PATH');
+  const stat = await lstat(runtime);
+  check(stat.isFile() && stat.nlink === 1 && stat.size > 0, 'MEDIA_FILE');
+  const digest = async file => {
+    const hash = createHash('sha256');
+    for await (const chunk of createReadStream(file)) hash.update(chunk);
+    return hash.digest('hex');
+  };
+  check(await digest(runtime) === await digest(path.join(current, 'native', name)), 'MEDIA_DIGEST');
+}
+
 export async function verifyProcesses(current, daemon, media, list = processes(daemon, media)) {
   const mac = process.platform === 'darwin';
   const contents = path.join(current, 'CindyRemoteDaemon.app', 'Contents');
@@ -72,8 +88,11 @@ export async function verifyProcesses(current, daemon, media, list = processes(d
     const arg = host.CommandLine?.match(/^(?:"[^"]+"|\S+)\s+(?:"([^"]+)"|(\S+))\s+start\b/);
     check(arg && samePath(await realpath(arg[1] || arg[2]), path.join(current, 'daemon.mjs')), 'DAEMON_SCRIPT');
   }
-  check(samePath(await realpath(child.ExecutablePath), path.join(tools,
-    'cindy-remote-media' + suffix)), 'MEDIA_PATH');
+  if (process.platform === 'win32') {
+    await verifyWindowsMediaRuntime(current, child.ExecutablePath);
+  } else {
+    check(samePath(await realpath(child.ExecutablePath), path.join(tools, 'cindy-remote-media')), 'MEDIA_PATH');
+  }
   if (mac) {
     const supervisor = list.find(p => p.ProcessId === host.ParentProcessId);
     const expected = path.resolve(current, '../../state/CindyRemoteDaemon.app/Contents/MacOS/CindyRemoteDaemon');
