@@ -116,7 +116,7 @@ const pluginHarnesses = await import('../../cindy-brain/pluginHarnesses.js');
 const { decideProviderGroupFailure } = await import('../../provider-group/failurePolicy.js');
 const { parseSubscriptionAccountCommand } = await import('../../subscription-accounts/commands.js');
 const { withPluginEngineAccounts } = await import('../agent.js');
-const { canSwitchPluginEngineTaskAccount, preparePluginEngineAccountForSend } = await import('../failover.js');
+const { canSwitchPluginEngineTaskAccount, preparePluginEngineAccountForSend, preparePluginEngineModelSwitch } = await import('../failover.js');
 const { bindModelGroupSession, unbindModelGroupSession } = await import('../../model-groups/sessionBindings.js');
 const { modelGroupCandidateKey } = await import('../../../shared/modelGroups.js');
 const { updatePluginEnginePool, readPluginEngineBinding, readPluginEnginePool, writePluginEngineBindings } = await import('../store.js');
@@ -2203,6 +2203,49 @@ describe('plugin engine account pool', () => {
     }
   });
 
+  it('keeps the original task binding if the selected account disconnects during a model rebuild', async () => {
+    h.harnesses = [{ ...h.harnesses[0], models: [{ id: 'hydrogen', name: 'Hydrogen' }] }];
+    h.status.set(B, { state: 'signed-in', models: ['neon'] });
+    const first = await acquirePluginEngineAccount(PROVIDER, 'hydrogen', [], { routedAccountId: A });
+    await first!.bind(['task:disconnect']);
+    first!.release();
+    const row = { status: 'active', providerId: PROVIDER, agentKind: 'acp', model: 'hydrogen', sdkSessionId: 'old' };
+    const rebuild = vi.fn(async () => {
+      h.status.delete(B);
+      await readPluginEnginePoolView(PROVIDER, undefined, true);
+    });
+    await expect(preparePluginEngineModelSwitch('disconnect', row, 'neon', { isRunning: () => false, rebuild }))
+      .rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+    expect(rebuild).toHaveBeenCalledOnce();
+    expect(readPluginEngineBinding(ENGINE, 'task:disconnect')?.accountId).toBe(A);
+  });
+
+  it('rebuilds a bound task once on the account reporting the extra model and retains the old native binding', async () => {
+    h.harnesses = [{ ...h.harnesses[0], models: [{ id: 'hydrogen', name: 'Hydrogen' }] }];
+    h.status.set('default', { state: 'signed-in' });
+    h.status.set(B, { state: 'signed-in', models: ['neon'] });
+    await readPluginEnginePoolView(PROVIDER, undefined, true);
+    expect(listPluginEnginePoolSources(PROVIDER)?.find(source => source.id === 'default')).toMatchObject({ inheritsEngineModels: true });
+    const first = await acquirePluginEngineAccount(PROVIDER, 'hydrogen', [], { routedAccountId: 'default' });
+    await first!.bind(['task:switch', 'native:old']);
+    first!.release();
+    const row = { status: 'active', providerId: PROVIDER, agentKind: 'acp', model: 'hydrogen', sdkSessionId: 'old' };
+    const rebuild = vi.fn(async (_id: string, assertCurrent: () => void) => { assertCurrent(); });
+    const deps = { isRunning: () => false, rebuild };
+    await expect(preparePluginEngineModelSwitch('switch', row, 'neon', { ...deps, isRunning: () => true })).rejects.toThrow();
+    expect(rebuild).not.toHaveBeenCalled();
+    expect(await preparePluginEngineModelSwitch('switch', row, 'neon', deps)).toBe(true);
+    expect(readPluginEngineBinding(ENGINE, 'task:switch')?.accountId).toBe(B);
+    expect(readPluginEngineBinding(ENGINE, 'native:old')?.accountId).toBe('default');
+    expect(await preparePluginEngineModelSwitch('switch', row, 'neon', deps)).toBe(false);
+    expect(rebuild).toHaveBeenCalledOnce();
+    h.status.delete(B);
+    await readPluginEnginePoolView(PROVIDER, undefined, true);
+    await expect(preparePluginEngineModelSwitch('switch', row, 'neon', deps)).rejects.toThrow();
+    expect(rebuild).toHaveBeenCalledOnce();
+    expect(readPluginEngineBinding(ENGINE, 'task:switch')?.accountId).toBe(B);
+  });
+
   it('never falls back to an unverified default for an account-only Antigravity model', async () => {
     const engine = 'antigravity:agy';
     const providerId = 'acp-plugin:' + engine;
@@ -2817,20 +2860,23 @@ describe('plugin engine account pool', () => {
     }
   });
 
-  it('republishes the complete model pool when unchanged reports become fresh again', async () => {
+  it.each(['explicit', 'inherited'] as const)('republishes the complete model pool when unchanged %s reports become fresh again', async catalog => {
     vi.useFakeTimers();
     const published: boolean[] = [];
     const stop = onPluginEngineAccountsChanged((providerId, change) => {
       if (providerId !== PROVIDER || change) return;
       const sources = listPluginEnginePoolSources(providerId);
-      published.push([A, B].every(id => sources?.find(source => source.id === id)?.supportedModelIds !== undefined));
+      const last = sources?.find(source => source.id === B);
+      published.push(!!sources?.find(source => source.id === A)?.supportedModelIds &&
+        (catalog === 'explicit' ? !!last?.supportedModelIds?.has('gemini-4-neon') : !!last?.inheritsEngineModels));
     });
     try {
       h.status.set(A, { state: 'signed-in', models: [] });
-      h.status.set(B, { state: 'signed-in', models: ['gemini-4-neon'] });
+      h.status.set(B, catalog === 'explicit' ? { state: 'signed-in', models: ['gemini-4-neon'] } : { state: 'signed-in' });
       const read = () => runPluginEngineAccountCommand(parseSubscriptionAccountCommand({ action: 'read', providerId: PROVIDER }, true));
       await read();
       await vi.advanceTimersByTimeAsync(61_000);
+      expect(listPluginEnginePoolSources(PROVIDER)?.find(source => source.id === B)?.inheritsEngineModels).toBeUndefined();
       published.length = 0;
       h.status.set(A, { state: 'signed-in', models: ['gemini-pro'] });
       await read();

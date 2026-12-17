@@ -7,11 +7,13 @@ import {
   acquirePluginEngineAccount,
   anyPluginEngineAccountPool,
   canSwitchPluginEngineAccount,
+  listPluginEnginePoolSources,
   pluginEngineHasAccountPool,
   readPluginEngineAccountBlocked,
   readPluginEngineTaskAccount,
   readRemotePluginEngineAccount,
   refreshPluginEngineAccountForSend,
+  requiresPluginAccountModelReport,
 } from './runtime.js';
 import { effectivePluginEnginePool } from './store.js';
 
@@ -60,16 +62,21 @@ function taskAccount(sessionId: string, row: PluginEngineFailoverSession | null)
   };
 }
 
+function accountReportsModel(providerId: string, accountId: string, model: string): boolean {
+  const account = listPluginEnginePoolSources(providerId, model)?.find(source => source.id === accountId);
+  return !!account?.admissible && !!account.supportedModelIds?.has(model);
+}
+
 async function handOff(
   sessionId: string,
   row: PluginEngineFailoverSession,
   task: TaskAccount,
-  deps: PluginEngineFailoverDeps,
-  reason: 'disabled' | 'blocked',
+  deps: Pick<PluginEngineFailoverDeps, 'isRunning' | 'rebuild' | 'log'>,
+  reason: 'disabled' | 'blocked' | 'model',
 ): Promise<boolean> {
   const owner = activeOwnerScopeKey();
   const lease = await acquirePluginEngineAccount(task.providerId, task.model, [], {
-    resuming: false, exclude: new Set([task.accountId]),
+    resuming: false, exclude: new Set([task.accountId]), stayOnProvider: reason === 'model',
   });
   if (!lease) return false;
   try {
@@ -81,8 +88,10 @@ async function handOff(
         throw new Error('The task subscription account changed');
     };
     assertCurrent();
-    if (row.sdkSessionId) await deps.rebuild(sessionId, assertCurrent);
+    if (row.sdkSessionId || reason === 'model') await deps.rebuild(sessionId, assertCurrent);
     assertCurrent();
+    if (reason === 'model' && (!task.model || !accountReportsModel(task.providerId, lease.accountId, task.model)))
+      throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The selected account no longer offers this model');
     await lease.bind([`task:${sessionId}`], task.routeProviderId);
     lease.reserveForTask(sessionId);
     deps.log?.('plugin engine account: moved task before send', {
@@ -92,6 +101,26 @@ async function handOff(
   } finally {
     lease.release();
   }
+}
+
+export async function preparePluginEngineModelSwitch(
+  sessionId: string,
+  row: PluginEngineFailoverSession,
+  model: string,
+  deps: Pick<PluginEngineFailoverDeps, 'isRunning' | 'rebuild'>,
+): Promise<boolean> {
+  if (row.remoteHostId || row.agentDeviceId || row.model === model) return false;
+  const ref = parsePluginEngineProviderId(row.providerId);
+  if (!ref || !requiresPluginAccountModelReport(ref.engineKey, model)) return false;
+  const task = taskAccount(sessionId, row);
+  if (!task) return false;
+  if (accountReportsModel(ref.providerId, task.accountId, model)) return false;
+  if (task.providerId !== ref.providerId || deps.isRunning(sessionId)
+    || await readModelGroupRoutedAccount(sessionId, ref.providerId))
+    throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] Cannot switch the task subscription account');
+  if (!await handOff(sessionId, row, { ...task, model }, deps, 'model'))
+    throw new Error('No subscription account is available');
+  return true;
 }
 
 export async function preparePluginEngineAccountForSend(sessionId: string, deps: PluginEngineFailoverDeps): Promise<boolean> {

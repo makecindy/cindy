@@ -396,7 +396,8 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
     (sessionId, model, providerId, selection, options) =>
       handleSetModel(sessionId, model, providerId, undefined, selection, options);
   const canApplyAutomaticRuntimeSelection = createCanApplyAutomaticRuntimeSelection(explicitPorts<Parameters<typeof createCanApplyAutomaticRuntimeSelection>[0]>({ agentSwitchPending: pendingSwitches }));
-  const coordinatorRoute: Pick<AgentInputCoordinator, 'refreshQueuedRoute'> = {
+  const coordinatorRoute: Pick<AgentInputCoordinator, 'refreshQueuedRoute' | 'accountSelectionReplay'> = {
+    accountSelectionReplay: (...args) => deps.inputQueue.accountSelectionReplay(...args),
     refreshQueuedRoute: (...args) => deps.inputQueue.refreshQueuedRoute(...args),
   };
   const coordinatorWake: Pick<AgentInputCoordinator, 'wakeSession'> = {

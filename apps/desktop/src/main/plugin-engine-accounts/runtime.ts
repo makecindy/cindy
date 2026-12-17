@@ -311,6 +311,7 @@ export interface LocalPluginEngineAccountSource {
   admissible?: boolean;
   running: number;
   supportedModelIds?: ReadonlySet<string>;
+  inheritsEngineModels?: true;
   coolingScopes?: Record<string, number>;
   usage?: GhostHarnessUsage | null;
 }
@@ -330,9 +331,8 @@ export function listPluginEnginePoolSources(providerId: string, model?: string):
     const fingerprint = snapshot?.status?.state === 'signed-in' && snapshot.status.fingerprint
       ? snapshot.status.fingerprint
       : undefined;
-    const models = isStatusFresh(snapshot, now) && snapshot?.status?.state === 'signed-in' && Array.isArray(snapshot.status.models)
-      ? new Set(snapshot.status.models)
-      : undefined;
+    const report = isStatusFresh(snapshot, now) && snapshot?.status?.state === 'signed-in' ? snapshot.status : undefined;
+    const models = reportedModelSet(report);
     const loggingIn = [...state.logins.values()].some((login) => login.engineKey === ref.engineKey && login.accountId === account.id);
     const admissible = !account.paused && !loggingIn && admissibleFor(snapshot, account)
       && (model === undefined || offersModel(snapshot, model));
@@ -348,6 +348,7 @@ export function listPluginEnginePoolSources(providerId: string, model?: string):
       admissible,
       running: state.running.get(key)?.size ?? 0,
       ...(models ? { supportedModelIds: models } : {}),
+      ...(report && report.models === undefined ? { inheritsEngineModels: true as const } : {}),
       ...(coolingScopes ? { coolingScopes } : {}),
       ...(usage ? { usage } : {}),
     };
@@ -735,7 +736,7 @@ async function readStatus(
       || (previous !== undefined && (previous.status?.state !== snapshot.status?.state || previous.failed !== snapshot.failed))
       || needsVerification(previous) !== needsVerification(snapshot)
       || !sameReportedModels(previous?.status, snapshot.status)
-      || (status?.state === 'signed-in' && Array.isArray(status.models) && !isStatusFresh(previous, snapshot.at))
+      || (status?.state === 'signed-in' && !isStatusFresh(previous, snapshot.at))
     )
       changed(ref.engineKey);
     else if (previous && identityChanged) quotaModelsChanged();
@@ -1088,6 +1089,12 @@ function admissibleFor(snapshot: StatusSnapshot | undefined, account: PluginEngi
   return account.id === 'default' && !account.reloginIdentity && (!snapshot || snapshot.failed);
 }
 
+export function requiresPluginAccountModelReport(engineKey: string, model: string | undefined): boolean {
+  const harness = liveEngine(engineKey);
+  return !!model && model !== PLUGIN_ENGINE_DEFAULT_MODEL && !!harness && supportsAccountModels(harness)
+    && !harness.models?.some(item => item.id === model);
+}
+
 function offersModel(snapshot: StatusSnapshot | undefined, model: string | undefined): boolean {
   const models = snapshot?.status?.models;
   return !model || model === PLUGIN_ENGINE_DEFAULT_MODEL || !models || models.includes(model);
@@ -1304,9 +1311,7 @@ export async function acquirePluginEngineAccount(
       return snap?.status?.state === 'signed-in' && snap.status.fingerprint
         ? `fp:${snap.status.fingerprint}` : `id:${account.id}`;
     })).size;
-    const harness = liveEngine(engineKey);
-    const requireReportedModel = model && model !== PLUGIN_ENGINE_DEFAULT_MODEL && harness && supportsAccountModels(harness)
-      && !harness.models?.some(item => item.id === model);
+    const requireReportedModel = requiresPluginAccountModelReport(engineKey, model);
     const members = group.map((account): SelectionMember => {
       const key = accountKey(engineKey, account.id);
       const snapshot = state.status.get(key);
@@ -1316,7 +1321,7 @@ export async function acquirePluginEngineAccount(
       const admissible = admissibleFor(snapshot, account);
       const eligibleBeforeModel = !loggingIn && admissible && !usage.limited && !cooling;
       const modelSupported = requireReportedModel
-        ? isStatusFresh(snapshot, now) && !!snapshot?.status?.models?.includes(model)
+        ? isStatusFresh(snapshot, now) && !!model && !!snapshot?.status?.models?.includes(model)
         : offersModel(snapshot, model);
       let rejection: PluginPoolRejection | null = null;
       let retryAt: number | null = null;

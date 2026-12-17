@@ -8,6 +8,7 @@ import { normalizeSessionProviderId, getSessionProvider, hasSessionProvider, set
 import { dbToMakerAgentKind } from '../../shared/agentKindConversion.js';
 import { parseScheduledModelBaseline } from '../../shared/scheduledModelBaseline.js';
 import { PLUGIN_ENGINE_DEFAULT_MODEL, isPluginEngineEffort } from '../../shared/pluginEngines.js';
+import { preparePluginEngineModelSwitch } from '../plugin-engine-accounts/failover.js';
 import { getSessionFastMode, getSessionEffort, setSessionEffort, setSessionFastMode } from '../maker-host/session-effort-store.js';
 import { customProviderExists } from '../maker-host/custom-provider-store.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
@@ -166,7 +167,7 @@ export interface SessionRuntimeSelectionPorts {
   getPendingCredentialSwitchTarget: (sessionId: string) => PendingCredentialSwitchTarget | undefined;
   captureSharedTaskSettingGuard: (sessionId: string) => ReturnType<typeof createSharedTaskSettingGuard>;
   registerPendingCredentialSwitchForSession: (sessionId: string, target: PendingCredentialSwitchTarget) => Promise<void>;
-  agentInputCoordinatorHolder: Pick<AgentInputCoordinator, 'refreshQueuedRoute'> | null;
+  agentInputCoordinatorHolder: Pick<AgentInputCoordinator, 'refreshQueuedRoute' | 'accountSelectionReplay'> | null;
   getSessionDbAgentKind: typeof import('../messagePersistBroadcaster.desktop.js').getSessionDbAgentKind;
   broadcastSessionPatched: typeof import('../localDb/ipc/sessions.js').broadcastSessionPatched;
   persistSessionFields: typeof import('../localDb/ipc/sessions.js').persistSessionFields;
@@ -590,7 +591,21 @@ export function createHandleSetModel(bindPorts: () => SessionRuntimeSelectionPor
         const hostRoutedAcpModelChanged =
           Boolean(acpHostProviderIdFromProviderId(runtimeStatus.providerId))
           && target.model !== runtimeStatus.model;
-        if (live && runtimeStatus.status === 'active' && !hostRoutedAcpModelChanged) {
+        const accountChanged = !hostRoutedAcpModelChanged && !!(live || runtimeStatus.sdkSessionId) &&
+          await preparePluginEngineModelSwitch(sessionId, runtimeStatus, target.model, {
+            isRunning: isSessionInTurn,
+            rebuild: async (id, assertCurrent) => {
+              if (!contextOverflowRolloverHolder) throwIpcError('PRECONDITION_FAILED', 'Session recovery is unavailable');
+              await contextOverflowRolloverHolder.prepareNativeSessionRecovery(id, 'retain-route', () => {
+                assertRuntimeOwnerCurrent();
+                assertSharedTaskCurrent.admit();
+                assertCurrent();
+              }, undefined, { accountSelection: true, replay: agentInputCoordinatorHolder?.accountSelectionReplay(id) });
+            },
+          });
+        assertRuntimeOwnerCurrent();
+        assertSharedTaskCurrent.admit();
+        if (live && runtimeStatus.status === 'active' && !hostRoutedAcpModelChanged && !accountChanged) {
           if (target.model === PLUGIN_ENGINE_DEFAULT_MODEL && live.capabilities?.switchModel?.supported === false) {
             if (effort && live.capabilities.effort?.supported) await live.setEffort(effort);
           } else {
