@@ -16148,6 +16148,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
               preparedModelGroup.account.accountId,
             );
           }
+          if (params.peerInbox) {
+            assertCurrent();
+            await noteSharedChannelSession(row.id);
+            assertCurrent();
+          }
           const created = await bootstrapSession({ ...createOpts, id: row.id, model: row.model,
             isNewMakerTask: async () => {
               assertCurrent();

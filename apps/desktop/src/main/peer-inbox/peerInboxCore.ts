@@ -291,7 +291,7 @@ export function createPeerInbox(ports: PeerInboxPorts) {
           createdAt: message.createdAt,
         },
         preferences,
-        isContinuation: Boolean(message.replyToId && (local ?? state).outbound[message.replyToId]),
+        isContinuation: Boolean(message.replyToId),
         autoRuns: (local ?? state).autoRuns[message.fromId],
         scheduleDue,
         now,
@@ -418,7 +418,7 @@ export function createPeerInbox(ports: PeerInboxPorts) {
     }
   }
 
-  async function act(action: PeerInboxAction, assertCurrent?: () => void): Promise<unknown> {
+  async function act(action: PeerInboxAction, options?: { assertCurrent?: () => void; operationId?: string }): Promise<unknown> {
     switch (action.kind) {
       case 'enableHere': {
         const current = settings ?? await ports.request('/inbox/settings', { method: 'GET' }) as PeerInboxServerSettings;
@@ -456,7 +456,8 @@ export function createPeerInbox(ports: PeerInboxPorts) {
         if (!text || text.length > PEER_INBOX_TEXT_MAX || !isPeerInboxActorId(action.to)) throw new PeerInboxError('INVALID_ARGS');
         const sent = await post('/inbox/messages', {
           to: action.to, text, ...(action.replyToId ? { replyToId: action.replyToId } : {}),
-        }, assertCurrent) as { id?: string };
+          ...(options?.operationId ? { operationId: options.operationId } : {}),
+        }, options?.assertCurrent) as { id?: string };
         const id = sent.id;
         const sessionId = action.sessionId;
         if (id && sessionId) {

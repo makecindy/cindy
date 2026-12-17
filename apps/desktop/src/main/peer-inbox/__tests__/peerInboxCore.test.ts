@@ -260,6 +260,18 @@ describe('Cindy message inbox', () => {
     expect(h.rows.find(row => row.id === answer.id)).toMatchObject({ state: 'handled', outcome: 'no_reply' });
   });
 
+  it('handles a reply from another sending device as local even without the original history or task', async () => {
+    const h = harness({ local: { threads: { [LIN]: 'inbound-task' } }, usable: ['inbound-task'] });
+    const answer = h.add(LIN, 'answer sent to the other computer', { replyToId: id(900) });
+    await h.inbox.sync();
+    expect(h.deliveries).toEqual([expect.objectContaining({ messageId: answer.id, continuation: true, sessionId: null })]);
+    expect(h.local().threads[LIN]).toBe('inbound-task');
+
+    await h.inbox.settle(answer.id, { kind: 'reply', text: 'summary for the user' });
+    expect(h.posted('/inbox/messages')).toEqual([]);
+    expect(answer).toMatchObject({ state: 'handled', outcome: 'no_reply' });
+  });
+
   it('delivers a continuation from an archived task in a new task without replying back', async () => {
     const h = harness({ local: { threads: { [LIN]: 'open-task' } }, usable: ['open-task'] });
     const sent = await h.inbox.act({ kind: 'send', to: LIN, text: 'please review', sessionId: 'archived-task' }) as { id: string };
@@ -305,6 +317,19 @@ describe('Cindy message inbox', () => {
     expect(h.local().claims).toEqual({});
     expect(Object.values(h.local().outbound)).toEqual(['origin']);
     expect([first.outcome, second.outcome]).toEqual(['replied', 'no_reply']);
+  });
+
+  it('uses the same server operation for an explicit send retry', async () => {
+    const h = harness();
+    const send = { kind: 'send' as const, to: LIN, text: 'date of the release?' };
+    await h.inbox.act(send, { operationId: 'peer-inbox.same-operation' });
+    await h.inbox.act(send, { operationId: 'peer-inbox.same-operation' });
+    await h.inbox.act(send);
+    expect(h.posted('/inbox/messages').map(call => call.body)).toEqual([
+      { operationId: 'peer-inbox.same-operation', to: LIN, text: send.text },
+      { operationId: 'peer-inbox.same-operation', to: LIN, text: send.text },
+      { operationId: expect.not.stringContaining('same-operation'), to: LIN, text: send.text },
+    ]);
   });
 
   it('keeps the completed reply on disk and retries it with the same operation ID after restart', async () => {

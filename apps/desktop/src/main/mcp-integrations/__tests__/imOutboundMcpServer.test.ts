@@ -653,10 +653,10 @@ describe('cindy_im MCP server (v2 full surface)', () => {
     const official = await h.call('list_targets', { transport: 'official' });
     expect(official.body.targets.map((target: { channel: string }) => target.channel)).toEqual(['telegram']);
 
-    const sent = await h.call('send_message', { target_id: peerTarget, text: '  when is the release?  ' });
+    const sent = await h.call('send_message', { target_id: peerTarget, text: '  when is the release?  ', idempotency_key: 'release-check' });
     expect(sent.isError).toBe(false);
     expect(sent.body).toMatchObject({ ok: true, deliveryState: 'sent', messageId: 'm-1', channel: 'cindy' });
-    expect(peer.send).toHaveBeenCalledWith({ targetId: peerTarget, text: 'when is the release?', sessionId: 'sess-1' }, expect.any(Function));
+    expect(peer.send).toHaveBeenCalledWith({ targetId: peerTarget, text: 'when is the release?', sessionId: 'sess-1', idempotencyKey: 'release-check' }, expect.any(Function));
     expect(h.adapter.sendMessage).not.toHaveBeenCalled();
 
     const read = await h.call('read_messages', { target_id: peerTarget });

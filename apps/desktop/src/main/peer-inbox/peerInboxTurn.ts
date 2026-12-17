@@ -2,7 +2,7 @@ import type { AgentEvent, TurnPermissionPolicy } from '@cindy/maker-core';
 import { PLUGIN_REPLY_NO_REPLY } from '@cindy/maker-shared/message-source';
 
 import { observeHookTurn } from '../hook-control/turnObserver.js';
-import { channelForceConfirmToolCall } from '../im/shared/channelToolPolicy.js';
+import { channelGuestForceConfirmToolCall } from '../im/shared/channelToolPolicy.js';
 import { readImRuntimePorts } from '../im/shared/runtimePorts.js';
 import { getCurrentDbClientSnapshot } from '../localDb/client/current.js';
 import { createLogger } from '../logger.js';
@@ -29,7 +29,7 @@ export function createPeerInboxTurnPermissionPolicy(messageId: string): TurnPerm
     autoReviewContext: { requesterAuthority: 'guest', source: 'direct' },
     confirmationSurface: 'desktop',
     confirmationTimeoutMs: 30 * 60_000,
-    forceConfirmToolCall: channelForceConfirmToolCall,
+    forceConfirmToolCall: channelGuestForceConfirmToolCall,
   };
 }
 

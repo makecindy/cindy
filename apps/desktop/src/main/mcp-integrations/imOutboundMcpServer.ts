@@ -806,7 +806,9 @@ export function createImOutboundMcpServer(deps: ImOutboundMcpDeps): McpServer {
         }
         if (isPeerTargetId(target_id)) {
           if (!deps.peer || !ctx.sessionId) throw new ImOutboundError('CHANNEL_UNAVAILABLE', 'Cindy messages are not available in this task.');
-          return deps.peer.send({ targetId: target_id, text: trimmed, sessionId: ctx.sessionId }, assertCurrent);
+          return deps.peer.send({
+            targetId: target_id, text: trimmed, sessionId: ctx.sessionId, idempotencyKey: idempotency_key?.trim(),
+          }, assertCurrent);
         }
         const target = requireTarget(target_id);
         const effectiveThreadId = thread_id?.trim() || target.threadId;

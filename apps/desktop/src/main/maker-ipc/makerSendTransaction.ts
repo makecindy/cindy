@@ -1478,8 +1478,8 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           ),
         );
       }
-      const sharedTaskGuestTurn = Boolean(requestedSendOpts.persistUserMessage?.sharedTaskAuthor);
-      const isSharedTask = sharedTaskGuestTurn || isSessionSharedTaskActive(sessionId);
+      const isSharedTask = Boolean(requestedSendOpts.peerInbox || requestedSendOpts.persistUserMessage?.sharedTaskAuthor)
+        || isSessionSharedTaskActive(sessionId);
       if (isSharedTask) {
         await noteSharedChannelSession(sessionId);
       }

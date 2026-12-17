@@ -88,8 +88,12 @@ export function createDesktopPeerInboxHolder(host: DesktopPeerInboxHost) {
       request: (path, init) => request(path, {
         ...init, assertCurrent: () => { assertCurrent(); init.assertCurrent?.(); },
       }),
-      readPreference: async key => (await preferences.read(key)).value,
-      updatePreference: (key, update) => preferences.update(key, update),
+      readPreference: async key => {
+        const result = await preferences.read(key, assertCurrent);
+        assertCurrent();
+        return result.value;
+      },
+      updatePreference: (key, update) => preferences.update(key, update, assertCurrent),
       deliver: input => isCurrent() ? deliver(input) : Promise.resolve({ ok: false as const, code: 'OWNER_CHANGED' }),
       isSessionUsable: sessionId => host.isSessionUsable(sessionId),
       readLocal: () => readPeerInboxLocalState(file),

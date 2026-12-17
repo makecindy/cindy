@@ -225,7 +225,7 @@ function AddPerson() {
   const [code, setCode] = useState<string | null>(null);
   const [input, setInput] = useState('');
   const [busy, setBusy] = useState(false);
-  const [found, setFound] = useState<(PeerInboxPerson & { relation: CardRelation }) | null>(null);
+  const [preview, setPreview] = useState<{ token: string; person: PeerInboxPerson & { relation: CardRelation } } | null>(null);
   const [note, setNote] = useState<string | null>(null);
 
   useEffect(() => {
@@ -238,28 +238,29 @@ function AddPerson() {
   }, [code, open]);
 
   const token = parsePeerInboxCardToken(input);
+  const found = preview?.token === token ? preview.person : null;
   const find = async () => {
-    if (!token) return;
+    if (!token || busy) return;
     setBusy(true);
+    setPreview(null);
     setNote(null);
     const result = await runPeerInboxAction<PeerInboxPerson & { relation: CardRelation }>({ kind: 'previewCard', token });
     setBusy(false);
-    if (result.ok) setFound(result.data);
+    if (result.ok) setPreview({ token, person: result.data });
     else {
-      setFound(null);
       setNote(result.code === 'NOT_FOUND' ? t('peerInbox.add.notFound') : t(`peerInbox.error.${result.code}`));
     }
   };
   const request = async () => {
-    if (!token) return;
+    if (!preview || preview.token !== token || preview.person.relation !== 'none' || busy) return;
     setBusy(true);
-    const result = await runPeerInboxAction({ kind: 'requestContact', token });
+    const result = await runPeerInboxAction({ kind: 'requestContact', token: preview.token });
     setBusy(false);
     if (!result.ok) {
       reportPeerInboxError(t, result.code);
       return;
     }
-    setFound(null);
+    setPreview(null);
     setInput('');
     setNote(t('peerInbox.add.requested'));
   };
@@ -298,11 +299,12 @@ function AddPerson() {
               size="md"
               mono
               value={input}
+              disabled={busy}
               ariaLabel={t('peerInbox.add.theirCode')}
               className="min-w-0 flex-1"
               onChange={(value) => {
                 setInput(value);
-                setFound(null);
+                setPreview(null);
                 setNote(null);
               }}
               onKeyDown={(event) => {

@@ -10,6 +10,7 @@ const KAI = '00000000-0000-4000-8000-000000000003';
 
 function stub(options: { available?: boolean; handlesHere?: boolean; fail?: unknown; beforeSync?: () => void } = {}) {
   const acts: PeerInboxAction[] = [];
+  const operationIds: Array<string | undefined> = [];
   const queries: string[] = [];
   let available = options.available ?? true;
   let syncs = 0;
@@ -23,13 +24,14 @@ function stub(options: { available?: boolean; handlesHere?: boolean; fail?: unkn
         { id: KAI, name: 'Kai', receiving: false },
       ];
     },
-    act: async (action: PeerInboxAction) => {
+    act: async (action: PeerInboxAction, sendOptions?: { operationId?: string }) => {
       acts.push(action);
+      operationIds.push(sendOptions?.operationId);
       if (options.fail) throw options.fail;
       return { id: 'message-1' };
     },
   } as unknown as PeerInbox;
-  return { inbox, acts, queries, syncs: () => syncs, goOnline: () => { available = true; } };
+  return { inbox, acts, operationIds, queries, syncs: () => syncs, goOnline: () => { available = true; } };
 }
 
 describe('Cindy message outbound channel', () => {
@@ -65,6 +67,18 @@ describe('Cindy message outbound channel', () => {
     const elsewhere = stub({ handlesHere: false });
     const other = await createPeerOutbound(() => elsewhere.inbox).send({ targetId: `cindy:${LIN}`, text: 'hi', sessionId: 'task-1' }, assertCurrent);
     expect(other.ok && other.note).toContain('under Messages');
+  });
+
+  it('derives a stable server-compatible operation ID per asking task and key', async () => {
+    const h = stub();
+    const port = createPeerOutbound(() => h.inbox);
+    const input = { targetId: `cindy:${LIN}`, text: 'hi', sessionId: 'task-1', idempotencyKey: '第一次 / retry' };
+    await port.send(input, assertCurrent);
+    await port.send(input, assertCurrent);
+    await port.send({ ...input, sessionId: 'task-2' }, assertCurrent);
+    expect(h.operationIds[0]).toMatch(/^peer-inbox\.im\.[0-9a-f]{64}$/);
+    expect(h.operationIds[1]).toBe(h.operationIds[0]);
+    expect(h.operationIds[2]).not.toBe(h.operationIds[0]);
   });
 
   it('checks authorization again after refreshing the transport', async () => {
