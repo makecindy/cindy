@@ -51,6 +51,12 @@ export function TextDocumentPreview({
         : [],
     [lines, query],
   );
+  const anchoredIndex =
+    initialLine != null && Number.isInteger(initialLine) && initialLine > 0 && initialLine <= lines.length
+      ? initialLine - 1
+      : undefined;
+  const highlightedIndex =
+    query && (find || anchoredIndex === undefined) ? hits[match] : anchoredIndex;
   const jump = (index: number) => {
     const next = (index + hits.length) % hits.length;
     if (!hits.length) return;
@@ -63,6 +69,7 @@ export function TextDocumentPreview({
       ref={list}
       testID={testID}
       data={lines}
+      extraData={highlightedIndex}
       keyExtractor={(_, index) => String(index)}
       onLoad={() => {
         if (
@@ -81,7 +88,7 @@ export function TextDocumentPreview({
           style={{
             flexDirection: "row",
             backgroundColor:
-              hits[match] === index ? colors.surfaceChip : undefined,
+              highlightedIndex === index ? colors.surfaceChip : undefined,
           }}
         >
           {numbers ? (
