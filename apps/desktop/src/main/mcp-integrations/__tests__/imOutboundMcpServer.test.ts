@@ -656,7 +656,7 @@ describe('cindy_im MCP server (v2 full surface)', () => {
     const sent = await h.call('send_message', { target_id: peerTarget, text: '  when is the release?  ' });
     expect(sent.isError).toBe(false);
     expect(sent.body).toMatchObject({ ok: true, deliveryState: 'sent', messageId: 'm-1', channel: 'cindy' });
-    expect(peer.send).toHaveBeenCalledWith({ targetId: peerTarget, text: 'when is the release?', sessionId: 'sess-1' });
+    expect(peer.send).toHaveBeenCalledWith({ targetId: peerTarget, text: 'when is the release?', sessionId: 'sess-1' }, expect.any(Function));
     expect(h.adapter.sendMessage).not.toHaveBeenCalled();
 
     const read = await h.call('read_messages', { target_id: peerTarget });

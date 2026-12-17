@@ -53,7 +53,7 @@ export type PeerOutboundSendOutcome =
 
 export interface PeerOutboundPort {
   list(query: string | undefined): Promise<PeerOutboundList>;
-  send(input: { targetId: string; text: string; sessionId: string }): Promise<PeerOutboundSendOutcome>;
+  send(input: { targetId: string; text: string; sessionId: string }, assertCurrent: () => void): Promise<PeerOutboundSendOutcome>;
 }
 
 export function parsePeerTargetId(raw: string): string | null {
@@ -102,7 +102,7 @@ export function createPeerOutbound(read: () => PeerInbox | null): PeerOutboundPo
         },
       };
     },
-    async send({ targetId, text, sessionId }) {
+    async send({ targetId, text, sessionId }, assertCurrent) {
       const to = parsePeerTargetId(targetId);
       if (!to) return { ok: false, errorCode: 'INVALID_TARGET_ID', error: 'target_id is invalid; call list_targets first.' };
       if (text.length > PEER_INBOX_TEXT_MAX) {
@@ -110,8 +110,9 @@ export function createPeerOutbound(read: () => PeerInbox | null): PeerOutboundPo
       }
       const inbox = await ready(read);
       if (!inbox) return { ok: false, errorCode: 'CHANNEL_UNAVAILABLE', error: SEND_ERRORS.OFFLINE, retryable: true };
+      assertCurrent();
       try {
-        const sent = await inbox.act({ kind: 'send', to, text, sessionId }) as { id: string };
+        const sent = await inbox.act({ kind: 'send', to, text, sessionId }, assertCurrent) as { id: string };
         return {
           ok: true, deliveryState: 'sent', messageId: sent.id, target_id: targetId, channel: PEER_OUTBOUND_CHANNEL, transport: 'personal',
           note: inbox.snapshot().handlesHere

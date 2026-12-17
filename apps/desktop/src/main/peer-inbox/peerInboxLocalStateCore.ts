@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
@@ -13,9 +14,16 @@ export async function readPeerInboxLocalState(file: string): Promise<PeerInboxLo
   }
 }
 
-export async function writePeerInboxLocalState(file: string, state: PeerInboxLocalState): Promise<void> {
+export async function writePeerInboxLocalState(file: string, state: PeerInboxLocalState, assertCurrent: () => void): Promise<void> {
+  assertCurrent();
   await fs.mkdir(path.dirname(file), { recursive: true });
-  const temporary = `${file}.${process.pid}.tmp`;
-  await fs.writeFile(temporary, JSON.stringify(normalizePeerInboxLocalState(state)), { mode: 0o600 });
-  await fs.rename(temporary, file);
+  const temporary = `${file}.${randomUUID()}.tmp`;
+  try {
+    await fs.writeFile(temporary, JSON.stringify(state), { mode: 0o600 });
+    assertCurrent();
+    await fs.rename(temporary, file);
+  } catch (error) {
+    await fs.rm(temporary, { force: true }).catch(() => undefined);
+    throw error;
+  }
 }

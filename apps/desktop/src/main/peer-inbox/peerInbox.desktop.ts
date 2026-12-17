@@ -54,7 +54,7 @@ function warnOnce(stage: string, error: unknown): void {
   log.warn(`Cindy message ${stage} failed (${code})`);
 }
 
-async function request(path: string, init: { method: 'GET' | 'POST'; body?: unknown }): Promise<unknown> {
+async function request(path: string, init: Parameters<typeof requestDesktopChatAccount>[1]): Promise<unknown> {
   try {
     return await requestDesktopChatAccount(path, init);
   } catch (error) {
@@ -82,15 +82,18 @@ export function createDesktopPeerInboxHolder(host: DesktopPeerInboxHost) {
 
   function create(owner: string): PeerInbox {
     const file = ownerScopedUserDataPath(PEER_INBOX_LOCAL_STATE_FILE);
-    const isCurrent = () => current?.owner === owner && activeOwnerScopeKey() === owner;
-    return createPeerInbox({
-      request,
+    const isCurrent = () => current?.inbox === instance && activeOwnerScopeKey() === owner;
+    const assertCurrent = () => { if (!isCurrent()) throw new PeerInboxError('OWNER_CHANGED'); };
+    const instance: PeerInbox = createPeerInbox({
+      request: (path, init) => request(path, {
+        ...init, assertCurrent: () => { assertCurrent(); init.assertCurrent?.(); },
+      }),
       readPreference: async key => (await preferences.read(key)).value,
       updatePreference: (key, update) => preferences.update(key, update),
       deliver: input => isCurrent() ? deliver(input) : Promise.resolve({ ok: false as const, code: 'OWNER_CHANGED' }),
       isSessionUsable: sessionId => host.isSessionUsable(sessionId),
       readLocal: () => readPeerInboxLocalState(file),
-      writeLocal: state => isCurrent() ? writePeerInboxLocalState(file, state) : Promise.resolve(),
+      writeLocal: state => writePeerInboxLocalState(file, state, assertCurrent),
       deviceName: () => os.hostname().replace(/\.local$/i, ''),
       now: () => Date.now(),
       createId: () => `peer-inbox.${randomUUID()}`,
@@ -102,6 +105,7 @@ export function createDesktopPeerInboxHolder(host: DesktopPeerInboxHost) {
       notifyChanged: () => { if (isCurrent()) host.broadcast(); },
       warn: warnOnce,
     });
+    return instance;
   }
 
   function inbox(): PeerInbox {

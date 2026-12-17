@@ -30,12 +30,25 @@ const OUTBOUND_LIMIT = 500;
 const CLAIM_LIMIT = 64;
 const SESSION_LIMIT = 500;
 
+interface InboxClaim {
+  epoch: number;
+  peerId: string;
+  continuation: boolean;
+  settlement?: { operationId: string; outcome: PeerInboxOutcome };
+}
+
+interface InboxPage {
+  messages: PeerInboxMessage[];
+  people: Record<string, PeerInboxPerson>;
+  nextBefore?: string | null;
+}
+
 export interface PeerInboxLocalState {
   threads: Record<string, string>;
   sessions: Record<string, string>;
   outbound: Record<string, string>;
   autoRuns: Record<string, number[]>;
-  claims: Record<string, { epoch: number; peerId: string; continuation: boolean }>;
+  claims: Record<string, InboxClaim>;
   lastScheduleAt: number | null;
 }
 
@@ -52,10 +65,20 @@ export function normalizePeerInboxLocalState(value: unknown): PeerInboxLocalStat
     if (isPeerInboxActorId(id) && Array.isArray(runs)) autoRuns[id] = runs.filter((at): at is number => typeof at === 'number' && Number.isFinite(at)).slice(-64);
   }
   const claims: PeerInboxLocalState['claims'] = {};
-  for (const [id, claim] of Object.entries(raw.claims && typeof raw.claims === 'object' && !Array.isArray(raw.claims) ? raw.claims as Record<string, unknown> : {}).slice(-CLAIM_LIMIT)) {
+  for (const [id, claim] of Object.entries(raw.claims && typeof raw.claims === 'object' && !Array.isArray(raw.claims) ? raw.claims as Record<string, unknown> : {})) {
     const entry = claim && typeof claim === 'object' ? claim as Record<string, unknown> : {};
     if (isPeerInboxActorId(id) && isPeerInboxActorId(entry.peerId) && typeof entry.epoch === 'number' && Number.isInteger(entry.epoch) && entry.epoch > 0) {
-      claims[id] = { epoch: entry.epoch, peerId: entry.peerId, continuation: entry.continuation === true };
+      const claim: InboxClaim = { epoch: entry.epoch, peerId: entry.peerId, continuation: entry.continuation === true };
+      const pending = entry.settlement as Partial<NonNullable<InboxClaim['settlement']>> | undefined;
+      if (typeof pending?.operationId === 'string' && pending.operationId.length > 0 && pending.operationId.length <= 128) {
+        const outcome = pending.outcome;
+        if (outcome?.kind === 'failed' || outcome?.kind === 'no_reply') {
+          claim.settlement = { operationId: pending.operationId, outcome: { kind: outcome.kind } };
+        } else if (outcome?.kind === 'reply' && typeof outcome.text === 'string' && outcome.text.trim()) {
+          claim.settlement = { operationId: pending.operationId, outcome: { kind: 'reply', text: outcome.text.slice(0, PEER_INBOX_TEXT_MAX) } };
+        }
+      }
+      claims[id] = claim;
     }
   }
   return {
@@ -87,7 +110,7 @@ export class PeerInboxError extends Error {
 }
 
 export interface PeerInboxPorts {
-  request(path: string, init: { method: 'GET' | 'POST'; body?: unknown }): Promise<unknown>;
+  request(path: string, init: { method: 'GET' | 'POST'; body?: unknown; assertCurrent?: () => void }): Promise<unknown>;
   readPreference(key: string): Promise<unknown>;
   updatePreference(key: string, update: (value: unknown) => unknown): Promise<void>;
   deliver(input: PeerInboxDelivery): Promise<{ ok: true; sessionId: string } | { ok: false; code: string }>;
@@ -102,13 +125,6 @@ export interface PeerInboxPorts {
   warn(stage: string, error: unknown): void;
 }
 
-interface ActiveHandling {
-  epoch: number;
-  peerId: string;
-  continuation: boolean;
-  stopRenew: () => void;
-}
-
 const isUnavailable = (error: unknown): boolean =>
   error instanceof PeerInboxError && (error.status === 404 || error.code === 'UNAVAILABLE' || error.code === 'AUTH_REQUIRED' || error.code === 'HUMAN_REQUIRED');
 
@@ -117,29 +133,48 @@ export function createPeerInbox(ports: PeerInboxPorts) {
   let settings: PeerInboxServerSettings | null = null;
   let preferences = normalizePeerInboxPreferences(null);
   let local: PeerInboxLocalState | null = null;
+  let loadingLocal: Promise<PeerInboxLocalState> | undefined;
+  let localWrite = Promise.resolve();
   let available = true;
   let messages: PeerInboxMessage[] = [];
   let people: Record<string, PeerInboxPerson> = {};
   let contacts: PeerInboxContact[] = [];
   let capped = new Set<string>();
-  const active = new Map<string, ActiveHandling>();
+  const active = new Map<string, () => void>();
+  const settling = new Map<string, Promise<void>>();
   let syncing: Promise<void> | null = null;
   let resync = false;
   let cancelDebounce: (() => void) | null = null;
   let cancelTick: (() => void) | null = null;
 
-  const post = (path: string, body: Record<string, unknown> = {}) =>
-    ports.request(path, { method: 'POST', body: { operationId: ports.createId(), ...body } });
+  const post = (path: string, body: Record<string, unknown> = {}, assertCurrent?: () => void) =>
+    ports.request(path, { method: 'POST', body: { operationId: ports.createId(), ...body }, assertCurrent });
   const plain = (path: string, body: Record<string, unknown> = {}) => ports.request(path, { method: 'POST', body });
 
-  async function localState(): Promise<PeerInboxLocalState> {
-    local ??= normalizePeerInboxLocalState(await ports.readLocal());
-    return local;
+  function localState(): Promise<PeerInboxLocalState> {
+    if (local) return Promise.resolve(local);
+    return loadingLocal ??= ports.readLocal().then(value => local = normalizePeerInboxLocalState(value))
+      .finally(() => { loadingLocal = undefined; });
   }
 
-  async function saveLocal(next: PeerInboxLocalState): Promise<void> {
-    local = next;
-    await ports.writeLocal(next);
+  function updateLocal(update: (state: PeerInboxLocalState) => PeerInboxLocalState): Promise<void> {
+    const write = localWrite.then(async () => {
+      const state = await localState();
+      if (disposed) return;
+      const next = update(state);
+      if (next === state) return;
+      await ports.writeLocal(next);
+      local = next;
+    });
+    localWrite = write.catch(() => undefined);
+    return write;
+  }
+
+  function keepClaim(messageId: string, epoch: number): void {
+    if (disposed || active.has(messageId)) return;
+    active.set(messageId, ports.setTimer(() => {
+      void plain(`/inbox/messages/${messageId}/claim`, { epoch }).catch(error => ports.warn('renew', error));
+    }, CLAIM_RENEW_MS));
   }
 
   const handlesHere = () => Boolean(settings?.enabled && settings.thisDevice && settings.deviceId === settings.thisDevice);
@@ -163,15 +198,26 @@ export function createPeerInbox(ports: PeerInboxPorts) {
     const [nextSettings, preference, inbound, outbound, nextContacts] = await Promise.all([
       ports.request('/inbox/settings', { method: 'GET' }) as Promise<PeerInboxServerSettings>,
       ports.readPreference(PEER_INBOX_PREFERENCE_KEY),
-      ports.request(`/inbox/messages?box=in&limit=${LIST_LIMIT}`, { method: 'GET' }) as Promise<{ messages: PeerInboxMessage[]; people: Record<string, PeerInboxPerson> }>,
-      ports.request(`/inbox/messages?box=out&limit=${LIST_LIMIT}`, { method: 'GET' }) as Promise<{ messages: PeerInboxMessage[]; people: Record<string, PeerInboxPerson> }>,
+      ports.request(`/inbox/messages?box=in&limit=${LIST_LIMIT}`, { method: 'GET' }) as Promise<InboxPage>,
+      ports.request(`/inbox/messages?box=out&limit=${LIST_LIMIT}`, { method: 'GET' }) as Promise<InboxPage>,
       ports.request('/inbox/contacts', { method: 'GET' }) as Promise<PeerInboxContact[]>,
     ]);
+    const inboxMessages = [...inbound.messages];
+    const inboxPeople = { ...outbound.people, ...inbound.people };
+    let before = inbound.nextBefore;
+    while (before && !disposed) {
+      const page = await ports.request(
+        `/inbox/messages?box=in&state=new&limit=${LIST_LIMIT}&before=${encodeURIComponent(before)}`, { method: 'GET' },
+      ) as InboxPage;
+      inboxMessages.push(...page.messages);
+      Object.assign(inboxPeople, page.people);
+      before = page.nextBefore;
+    }
     if (disposed) return;
     settings = nextSettings;
     preferences = normalizePeerInboxPreferences(preference);
-    messages = [...inbound.messages, ...outbound.messages].sort((a, b) => (BigInt(a.seq) < BigInt(b.seq) ? 1 : -1));
-    people = { ...outbound.people, ...inbound.people };
+    messages = [...inboxMessages, ...outbound.messages].sort((a, b) => (BigInt(a.seq) < BigInt(b.seq) ? 1 : -1));
+    people = inboxPeople;
     contacts = nextContacts;
     available = true;
   }
@@ -179,40 +225,51 @@ export function createPeerInbox(ports: PeerInboxPorts) {
   async function startHandling(message: PeerInboxMessage, counted: boolean, continuation: boolean): Promise<void> {
     if (active.has(message.id) || !message.text) return;
     const state = await localState();
-    const claim = await plain(`/inbox/messages/${message.id}/claim`) as { epoch: number };
+    if (state.claims[message.id]?.settlement || disposed) return;
     const usable = async (sessionId: string | undefined) => sessionId && await ports.isSessionUsable(sessionId) ? sessionId : null;
     const origin = continuation && message.replyToId ? await usable(state.outbound[message.replyToId]) : null;
-    const personal = !origin && preferences.receiveMode === 'person';
+    const personal = !continuation && preferences.receiveMode === 'person';
     const sessionId = origin ?? (personal ? await usable(state.threads[message.fromId]) : null);
+    const claim = await plain(`/inbox/messages/${message.id}/claim`) as { epoch: number };
+    const release = () => plain(`/inbox/messages/${message.id}/release`, { epoch: claim.epoch }).catch(error => ports.warn('release', error));
+    try {
+      await updateLocal(latest => {
+        const uncompleted = Object.entries(latest.claims).filter(([id, entry]) => !entry.settlement && !active.has(id) && id !== message.id);
+        const stale = new Set(uncompleted.slice(0, Math.max(0, uncompleted.length - CLAIM_LIMIT)).map(([id]) => id));
+        return {
+          ...latest,
+          claims: {
+            ...Object.fromEntries(Object.entries(latest.claims).filter(([id]) => !stale.has(id))),
+            [message.id]: { epoch: claim.epoch, peerId: message.fromId, continuation },
+          },
+        };
+      });
+    } catch (error) {
+      await release();
+      throw error;
+    }
+    if (disposed) return;
+    keepClaim(message.id, claim.epoch);
     const delivered = await ports.deliver({
       messageId: message.id, peer: people[message.fromId] ?? { id: message.fromId, name: '' }, text: message.text,
-      continuation: Boolean(origin), sessionId, receiveMode: preferences.receiveMode,
+      continuation, sessionId, receiveMode: preferences.receiveMode,
     }).catch((error): { ok: false; code: string } => {
       ports.warn('deliver', error);
       return { ok: false, code: 'DELIVERY_FAILED' };
     });
     if (!delivered.ok) {
-      await plain(`/inbox/messages/${message.id}/release`, { epoch: claim.epoch }).catch(error => ports.warn('release', error));
+      await settle(message.id, { kind: 'failed' });
       return;
     }
-    const stopRenew = ports.setTimer(() => {
-      void plain(`/inbox/messages/${message.id}/claim`, { epoch: claim.epoch }).catch(error => ports.warn('renew', error));
-    }, CLAIM_RENEW_MS);
-    active.set(message.id, { epoch: claim.epoch, peerId: message.fromId, continuation: Boolean(origin), stopRenew });
     const now = ports.now();
-    const latest = local ?? state;
-    await saveLocal({
+    await updateLocal(latest => ({
       ...latest,
       threads: personal ? { ...latest.threads, [message.fromId]: delivered.sessionId } : latest.threads,
       sessions: Object.fromEntries([...Object.entries(latest.sessions), [message.id, delivered.sessionId]].slice(-SESSION_LIMIT)),
       autoRuns: counted
         ? { ...latest.autoRuns, [message.fromId]: [...recentAutoRuns(latest.autoRuns[message.fromId], now), now] }
         : latest.autoRuns,
-      claims: Object.fromEntries([
-        ...Object.entries(latest.claims),
-        [message.id, { epoch: claim.epoch, peerId: message.fromId, continuation: Boolean(origin) }],
-      ].slice(-CLAIM_LIMIT)),
-    });
+    }));
   }
 
   async function pump(): Promise<void> {
@@ -223,7 +280,7 @@ export function createPeerInbox(ports: PeerInboxPorts) {
     const state = await localState();
     const now = ports.now();
     const scheduleDue = isPeerInboxScheduleDue(state.lastScheduleAt, now, preferences.scheduleMinutes);
-    if (scheduleDue) await saveLocal({ ...state, lastScheduleAt: now });
+    if (scheduleDue) await updateLocal(latest => ({ ...latest, lastScheduleAt: now }));
     const nextCapped = new Set<string>();
     for (const message of messages.filter(item => item.state === 'new').reverse()) {
       if (disposed) return;
@@ -234,7 +291,7 @@ export function createPeerInbox(ports: PeerInboxPorts) {
           createdAt: message.createdAt,
         },
         preferences,
-        isContinuation: Boolean(message.replyToId && state.outbound[message.replyToId]),
+        isContinuation: Boolean(message.replyToId && (local ?? state).outbound[message.replyToId]),
         autoRuns: (local ?? state).autoRuns[message.fromId],
         scheduleDue,
         now,
@@ -251,6 +308,11 @@ export function createPeerInbox(ports: PeerInboxPorts) {
   async function runSync(reload: boolean): Promise<void> {
     try {
       if (reload) await load();
+      if (handlesHere() && !disposed) {
+        const state = await localState();
+        await Promise.all(Object.entries(state.claims).filter(([, claim]) => claim.settlement)
+          .map(([id]) => flushSettlement(id)));
+      }
       await pump();
     } catch (error) {
       if (isUnavailable(error)) {
@@ -294,38 +356,69 @@ export function createPeerInbox(ports: PeerInboxPorts) {
 
   function start(): void {
     cancelTick ??= ports.setTimer(() => {
-      if (!handlesHere() || !scheduleWaiting()) return;
-      if (isPeerInboxScheduleDue(local?.lastScheduleAt ?? null, ports.now(), preferences.scheduleMinutes)) void sync(false);
+      if (!handlesHere()) return;
+      if (Object.values(local?.claims ?? {}).some(claim => claim.settlement)) void sync();
+      else if (scheduleWaiting() && isPeerInboxScheduleDue(local?.lastScheduleAt ?? null, ports.now(), preferences.scheduleMinutes)) void sync(false);
     }, SCHEDULE_TICK_MS);
     void sync();
   }
 
-  async function settle(messageId: string, outcome: PeerInboxOutcome): Promise<void> {
-    const live = active.get(messageId);
-    active.delete(messageId);
-    live?.stopRenew();
-    const state = await localState();
-    const entry = live ?? state.claims[messageId];
-    if (state.claims[messageId]) {
-      const { [messageId]: _settled, ...claims } = state.claims;
-      await saveLocal({ ...state, claims });
-    }
-    try {
-      if (!entry) return;
-      if (outcome.kind === 'failed') await plain(`/inbox/messages/${messageId}/release`, { epoch: entry.epoch });
-      else if (outcome.kind === 'reply' && !entry.continuation) {
-        await post('/inbox/messages', {
-          to: entry.peerId, text: outcome.text.slice(0, PEER_INBOX_TEXT_MAX), replyToId: messageId, settle: { epoch: entry.epoch },
+  function flushSettlement(messageId: string): Promise<void> {
+    const existing = settling.get(messageId);
+    if (existing) return existing;
+    const flight = (async () => {
+      const entry = (await localState()).claims[messageId];
+      const pending = entry?.settlement;
+      if (!pending || disposed) return;
+      const { operationId, outcome } = pending;
+      try {
+        if (outcome.kind === 'failed') await plain(`/inbox/messages/${messageId}/release`, { epoch: entry.epoch });
+        else if (outcome.kind === 'reply') {
+          await plain('/inbox/messages', {
+            operationId, to: entry.peerId, text: outcome.text, replyToId: messageId, settle: { epoch: entry.epoch },
+          });
+        } else await plain(`/inbox/messages/${messageId}/state`, {
+          operationId, state: 'handled', outcome: 'no_reply', epoch: entry.epoch,
         });
-      } else await post(`/inbox/messages/${messageId}/state`, { state: 'handled', outcome: 'no_reply', epoch: entry.epoch });
+      } catch (error) {
+        ports.warn('settle', error);
+        if (!(error instanceof PeerInboxError) || !['CLAIM_LOST', 'INBOX_MESSAGE_NOT_FOUND', 'REPLY_TARGET_NOT_FOUND'].includes(error.code)) {
+          if (handlesHere()) keepClaim(messageId, entry.epoch);
+          return;
+        }
+      }
+      await updateLocal(state => {
+        if (state.claims[messageId]?.settlement?.operationId !== operationId) return state;
+        const { [messageId]: _settled, ...claims } = state.claims;
+        return { ...state, claims };
+      });
+      active.get(messageId)?.();
+      active.delete(messageId);
+      noteChanged();
+    })().catch(error => ports.warn('settle', error)).finally(() => { settling.delete(messageId); });
+    settling.set(messageId, flight);
+    return flight;
+  }
+
+  async function settle(messageId: string, outcome: PeerInboxOutcome): Promise<void> {
+    try {
+      await updateLocal(state => {
+        const entry = state.claims[messageId];
+        if (!entry || entry.settlement) return state;
+        const finalOutcome: PeerInboxOutcome = outcome.kind !== 'reply' ? outcome
+          : entry.continuation ? { kind: 'no_reply' } : { kind: 'reply', text: outcome.text.slice(0, PEER_INBOX_TEXT_MAX) };
+        return {
+          ...state,
+          claims: { ...state.claims, [messageId]: { ...entry, settlement: { operationId: ports.createId(), outcome: finalOutcome } } },
+        };
+      });
+      await flushSettlement(messageId);
     } catch (error) {
       ports.warn('settle', error);
-    } finally {
-      noteChanged();
     }
   }
 
-  async function act(action: PeerInboxAction): Promise<unknown> {
+  async function act(action: PeerInboxAction, assertCurrent?: () => void): Promise<unknown> {
     switch (action.kind) {
       case 'enableHere': {
         const current = settings ?? await ports.request('/inbox/settings', { method: 'GET' }) as PeerInboxServerSettings;
@@ -363,11 +456,13 @@ export function createPeerInbox(ports: PeerInboxPorts) {
         if (!text || text.length > PEER_INBOX_TEXT_MAX || !isPeerInboxActorId(action.to)) throw new PeerInboxError('INVALID_ARGS');
         const sent = await post('/inbox/messages', {
           to: action.to, text, ...(action.replyToId ? { replyToId: action.replyToId } : {}),
-        }) as { id?: string };
+        }, assertCurrent) as { id?: string };
         const id = sent.id;
-        if (id && action.sessionId) {
-          const state = await localState();
-          await saveLocal({ ...state, outbound: Object.fromEntries([...Object.entries(state.outbound), [id, action.sessionId]].slice(-OUTBOUND_LIMIT)) });
+        const sessionId = action.sessionId;
+        if (id && sessionId) {
+          await updateLocal(state => ({
+            ...state, outbound: Object.fromEntries([...Object.entries(state.outbound), [id, sessionId]].slice(-OUTBOUND_LIMIT)),
+          })).catch(error => ports.warn('remember-outbound', error));
         }
         await sync();
         return { id: id ?? null };
@@ -412,7 +507,7 @@ export function createPeerInbox(ports: PeerInboxPorts) {
     disposed = true;
     cancelDebounce?.();
     cancelTick?.();
-    for (const entry of active.values()) entry.stopRenew();
+    for (const stop of active.values()) stop();
     active.clear();
   }
 

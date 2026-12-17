@@ -5,16 +5,17 @@ import { createPeerOutbound, isPeerTargetId, parsePeerTargetId } from '../peerIn
 import type { PeerInboxAction } from '../../../shared/peerInbox.js';
 
 const LIN = '00000000-0000-4000-8000-000000000002';
+const assertCurrent = () => {};
 const KAI = '00000000-0000-4000-8000-000000000003';
 
-function stub(options: { available?: boolean; handlesHere?: boolean; fail?: unknown } = {}) {
+function stub(options: { available?: boolean; handlesHere?: boolean; fail?: unknown; beforeSync?: () => void } = {}) {
   const acts: PeerInboxAction[] = [];
   const queries: string[] = [];
   let available = options.available ?? true;
   let syncs = 0;
   const inbox = {
     snapshot: () => ({ available, handlesHere: options.handlesHere ?? true }),
-    sync: async () => { syncs += 1; },
+    sync: async () => { syncs += 1; options.beforeSync?.(); },
     targets: async (query: string) => {
       queries.push(query);
       return [
@@ -50,27 +51,40 @@ describe('Cindy message outbound channel', () => {
     const list = await createPeerOutbound(() => offline.inbox).list(undefined);
     expect(offline.syncs()).toBe(1);
     expect(list).toMatchObject({ targets: [], channel: { available: false } });
-    expect(await createPeerOutbound(() => null).send({ targetId: `cindy:${LIN}`, text: 'hi', sessionId: 'task-1' }))
+    expect(await createPeerOutbound(() => null).send({ targetId: `cindy:${LIN}`, text: 'hi', sessionId: 'task-1' }, assertCurrent))
       .toMatchObject({ ok: false, errorCode: 'CHANNEL_UNAVAILABLE', retryable: true });
   });
 
   it('sends from the asking task and says where the reply will land', async () => {
     const here = stub();
-    const sent = await createPeerOutbound(() => here.inbox).send({ targetId: `cindy:${LIN}`, text: 'when is the release?', sessionId: 'task-1' });
+    const sent = await createPeerOutbound(() => here.inbox).send({ targetId: `cindy:${LIN}`, text: 'when is the release?', sessionId: 'task-1' }, assertCurrent);
     expect(here.acts).toEqual([{ kind: 'send', to: LIN, text: 'when is the release?', sessionId: 'task-1' }]);
     expect(sent).toMatchObject({ ok: true, deliveryState: 'sent', messageId: 'message-1', target_id: `cindy:${LIN}`, channel: 'cindy' });
     expect(sent.ok && sent.note).toContain('comes back into this session');
 
     const elsewhere = stub({ handlesHere: false });
-    const other = await createPeerOutbound(() => elsewhere.inbox).send({ targetId: `cindy:${LIN}`, text: 'hi', sessionId: 'task-1' });
+    const other = await createPeerOutbound(() => elsewhere.inbox).send({ targetId: `cindy:${LIN}`, text: 'hi', sessionId: 'task-1' }, assertCurrent);
     expect(other.ok && other.note).toContain('under Messages');
+  });
+
+  it('checks authorization again after refreshing the transport', async () => {
+    let current = true;
+    const h = stub({ available: false, beforeSync: () => {
+      current = false;
+      h.goOnline();
+    } });
+    const verify = () => { if (!current) throw new Error('CALLER_CHANGED'); };
+    await expect(createPeerOutbound(() => h.inbox).send({
+      targetId: `cindy:${LIN}`, text: 'hi', sessionId: 'task-1',
+    }, verify)).rejects.toThrow('CALLER_CHANGED');
+    expect(h.acts).toEqual([]);
   });
 
   it('rejects malformed targets and oversized text before reaching the server', async () => {
     const h = stub();
     const port = createPeerOutbound(() => h.inbox);
-    expect(await port.send({ targetId: 'cindy:someone', text: 'hi', sessionId: 'task-1' })).toMatchObject({ ok: false, errorCode: 'INVALID_TARGET_ID' });
-    expect(await port.send({ targetId: `cindy:${LIN}`, text: 'x'.repeat(8001), sessionId: 'task-1' })).toMatchObject({ ok: false, errorCode: 'TEXT_TOO_LONG' });
+    expect(await port.send({ targetId: 'cindy:someone', text: 'hi', sessionId: 'task-1' }, assertCurrent)).toMatchObject({ ok: false, errorCode: 'INVALID_TARGET_ID' });
+    expect(await port.send({ targetId: `cindy:${LIN}`, text: 'x'.repeat(8001), sessionId: 'task-1' }, assertCurrent)).toMatchObject({ ok: false, errorCode: 'TEXT_TOO_LONG' });
     expect(h.acts).toEqual([]);
     expect(parsePeerTargetId(` cindy:${LIN} `)).toBe(LIN);
     expect(parsePeerTargetId(`feishu:${LIN}`)).toBeNull();
@@ -80,10 +94,10 @@ describe('Cindy message outbound channel', () => {
 
   it('turns server refusals into errors the model can act on', async () => {
     const limited = stub({ fail: new PeerInboxError('RATE_LIMITED', 429) });
-    expect(await createPeerOutbound(() => limited.inbox).send({ targetId: `cindy:${LIN}`, text: 'hi', sessionId: 'task-1' }))
+    expect(await createPeerOutbound(() => limited.inbox).send({ targetId: `cindy:${LIN}`, text: 'hi', sessionId: 'task-1' }, assertCurrent))
       .toMatchObject({ ok: false, errorCode: 'RATE_LIMITED', retryable: true });
     const closed = stub({ fail: new PeerInboxError('INBOX_UNAVAILABLE', 403) });
-    const refused = await createPeerOutbound(() => closed.inbox).send({ targetId: `cindy:${LIN}`, text: 'hi', sessionId: 'task-1' });
+    const refused = await createPeerOutbound(() => closed.inbox).send({ targetId: `cindy:${LIN}`, text: 'hi', sessionId: 'task-1' }, assertCurrent);
     expect(refused).toMatchObject({ ok: false, errorCode: 'UNAVAILABLE' });
     expect(refused).not.toHaveProperty('retryable');
   });

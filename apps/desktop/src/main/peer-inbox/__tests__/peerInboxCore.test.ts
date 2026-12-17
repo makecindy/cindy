@@ -7,6 +7,7 @@ import {
   PeerInboxError,
   type PeerInboxDelivery,
   type PeerInboxLocalState,
+  type PeerInboxPorts,
 } from '../peerInboxCore.js';
 import { normalizePeerInboxPreferences, PEER_INBOX_PREFERENCE_KEY, type PeerInboxMessage } from '../../../shared/peerInbox.js';
 
@@ -15,7 +16,10 @@ const LIN = '00000000-0000-4000-8000-000000000002';
 const KAI = '00000000-0000-4000-8000-000000000003';
 const id = (n: number) => `10000000-0000-4000-8000-${String(n).padStart(12, '0')}`;
 
-function harness(options: { thisDevice?: string | null; deviceId?: string | null; enabled?: boolean; preferences?: unknown; local?: Partial<PeerInboxLocalState>; usable?: string[] } = {}) {
+function harness(options: { thisDevice?: string | null; deviceId?: string | null; enabled?: boolean; preferences?: unknown; local?: Partial<PeerInboxLocalState>; usable?: string[];
+  beforeRequest?: PeerInboxPorts['request'];
+  writeLocal?: PeerInboxPorts['writeLocal'];
+} = {}) {
   let now = 1_700_000_000_000;
   let seq = 0;
   let preference: unknown = options.preferences ?? null;
@@ -47,7 +51,9 @@ function harness(options: { thisDevice?: string | null; deviceId?: string | null
 
   const inbox = createPeerInbox({
     request: async (path, init) => {
+      init.assertCurrent?.();
       calls.push({ path, body: init.body });
+      await options.beforeRequest?.(path, init);
       const body = (init.body ?? {}) as Record<string, unknown>;
       if (path === '/inbox/settings' && init.method === 'GET') return { ...settings };
       if (path === '/inbox/settings') {
@@ -55,7 +61,16 @@ function harness(options: { thisDevice?: string | null; deviceId?: string | null
         return {};
       }
       if (path.startsWith('/inbox/messages?box=in')) {
-        return { messages: [...rows].filter(row => row.toId === ME).reverse().map(view), people: { [LIN]: { id: LIN, name: 'Lin' }, [KAI]: { id: KAI, name: 'Kai' } } };
+        const query = new URLSearchParams(path.split('?')[1]);
+        const limit = Number(query.get('limit'));
+        const before = query.get('before');
+        const state = query.get('state');
+        const page = [...rows].reverse().filter(row => row.toId === ME
+          && (!before || BigInt(row.seq) < BigInt(before)) && (!state || row.state === state)).slice(0, limit);
+        return {
+          messages: page.map(view), nextBefore: page.length === limit ? page.at(-1)?.seq : null,
+          people: { [LIN]: { id: LIN, name: 'Lin' }, [KAI]: { id: KAI, name: 'Kai' } },
+        };
       }
       if (path.startsWith('/inbox/messages?box=out')) return { messages: [...rows].filter(row => row.fromId === ME).reverse().map(view), people: {} };
       if (path === '/inbox/contacts') return [];
@@ -91,7 +106,10 @@ function harness(options: { thisDevice?: string | null; deviceId?: string | null
     },
     isSessionUsable: async sessionId => usable.has(sessionId),
     readLocal: async () => local,
-    writeLocal: async state => { local = state; },
+    writeLocal: async state => {
+      await options.writeLocal?.(state);
+      local = state;
+    },
     deviceName: () => 'Studio',
     now: () => now,
     createId: () => `op.${seq}.${calls.length}`,
@@ -240,6 +258,76 @@ describe('Cindy message inbox', () => {
     await h.inbox.settle(answer.id, { kind: 'reply', text: 'summary for the user' });
     expect(h.calls.filter(call => call.path === '/inbox/messages')).toHaveLength(1);
     expect(h.rows.find(row => row.id === answer.id)).toMatchObject({ state: 'handled', outcome: 'no_reply' });
+  });
+
+  it('delivers a continuation from an archived task in a new task without replying back', async () => {
+    const h = harness({ local: { threads: { [LIN]: 'open-task' } }, usable: ['open-task'] });
+    const sent = await h.inbox.act({ kind: 'send', to: LIN, text: 'please review', sessionId: 'archived-task' }) as { id: string };
+    const answer = h.add(LIN, 'done', { replyToId: sent.id });
+    await h.inbox.sync();
+    expect(h.deliveries).toEqual([expect.objectContaining({ messageId: answer.id, continuation: true, sessionId: null })]);
+    expect(h.local().threads[LIN]).toBe('open-task');
+
+    await h.inbox.settle(answer.id, { kind: 'reply', text: 'summary for the user' });
+    expect(h.posted('/inbox/messages')).toHaveLength(1);
+    expect(answer).toMatchObject({ state: 'handled', outcome: 'no_reply' });
+  });
+
+  it('shows and processes old pending messages behind multiple pages of recent history', async () => {
+    const h = harness();
+    const oldest = h.add(LIN, 'old request');
+    for (let n = 0; n < 100; n += 1) h.add(KAI, 'waiting');
+    for (let n = 0; n < 100; n += 1) h.add(KAI, 'handled', { state: 'handled' });
+    await h.inbox.sync();
+    expect(h.inbox.snapshot().messages.at(-1)?.id).toBe(oldest.id);
+    await h.inbox.act({ kind: 'handle', messageId: oldest.id });
+    expect(h.deliveries.map(item => item.messageId)).toEqual([oldest.id]);
+  });
+
+  it('serializes concurrent settles and sends without dropping local changes', async () => {
+    let writesInProgress = 0;
+    let maxWrites = 0;
+    const h = harness({ preferences: now, writeLocal: async () => {
+      writesInProgress += 1;
+      maxWrites = Math.max(maxWrites, writesInProgress);
+      await Promise.resolve();
+      writesInProgress -= 1;
+    } });
+    const first = h.add(LIN, 'one');
+    const second = h.add(KAI, 'two');
+    await h.inbox.act({ kind: 'handle', messageId: second.id });
+    await Promise.all([
+      h.inbox.settle(first.id, { kind: 'reply', text: 'first answer' }),
+      h.inbox.settle(second.id, { kind: 'no_reply' }),
+      h.inbox.act({ kind: 'send', to: KAI, text: 'other request', sessionId: 'origin' }),
+    ]);
+    expect(maxWrites).toBe(1);
+    expect(h.local().claims).toEqual({});
+    expect(Object.values(h.local().outbound)).toEqual(['origin']);
+    expect([first.outcome, second.outcome]).toEqual(['replied', 'no_reply']);
+  });
+
+  it('keeps the completed reply on disk and retries it with the same operation ID after restart', async () => {
+    const first = harness({ preferences: now, beforeRequest: async (path, init) => {
+      if (path === '/inbox/messages' && init.method === 'POST') throw new Error('network request interrupted');
+    } });
+    const message = first.add(LIN, 'ping');
+    await first.inbox.sync();
+    await first.inbox.settle(message.id, { kind: 'reply', text: 'done' });
+    const firstPost = first.posted('/inbox/messages')[0];
+    expect(first.local().claims[message.id].settlement).toMatchObject({
+      operationId: expect.any(String), outcome: { kind: 'reply', text: 'done' },
+    });
+    expect(first.inbox.snapshot().processing).toEqual([message.id]);
+
+    const second = harness({ preferences: now, local: first.local() });
+    const recovered = second.add(LIN, 'ping', { claimed: true });
+    recovered.epoch = 1;
+    await second.inbox.sync();
+    expect(second.posted('/inbox/messages')).toEqual([firstPost]);
+    expect(second.deliveries).toEqual([]);
+    expect(recovered.outcome).toBe('replied');
+    expect(second.local().claims).toEqual({});
   });
 
   it('releases the message when the task could not take it or the turn failed', async () => {
