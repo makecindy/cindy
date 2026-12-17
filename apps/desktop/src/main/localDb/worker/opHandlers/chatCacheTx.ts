@@ -3,13 +3,19 @@ import type { ChatHistoryState } from '@cindy/maker-shared/chat-history';
 
 export type ChatCacheTransaction = { namespace: string; room: string } & (
   | { action: 'read' }
+  | { action: 'readVersion' }
   | { action: 'write'; version: number | null; generation: string | null; state: ChatHistoryState | null }
 );
-export interface ChatCacheResult { version: number | null; state?: ChatHistoryState; conflict?: boolean }
+export interface ChatCacheResult { version: number | null; generation?: string; state?: ChatHistoryState; conflict?: boolean }
 
 export function runChatCacheTransaction(db: Database.Database, input: ChatCacheTransaction): ChatCacheResult {
   return db.transaction(() => {
     const args = [input.namespace, input.room];
+    if (input.action === 'readVersion') {
+      const version = db.prepare("SELECT version,json_extract(state,'$.generation') AS generation FROM chat_cache_rooms WHERE namespace=? AND room_id=?")
+        .get(...args) as { version: number; generation: string } | undefined;
+      return version ?? { version: null };
+    }
     const row = db.prepare('SELECT version,state FROM chat_cache_rooms WHERE namespace=? AND room_id=?').get(...args) as
       { version: number; state: string } | undefined;
     if (input.action === 'read') {
