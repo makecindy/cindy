@@ -50,8 +50,8 @@ function favoriteProjectOf(snapshot: OrcaTeamFavoriteMember, directory = snapsho
     ? { directory, projectPath: snapshot.projectPath } : undefined;
 }
 
-function snapshotForProjectCheck({ values, favoriteProject }: WorkerMemberDraft) {
-  const snapshot = snapshotWorkerTeamMember(values);
+function snapshotForProjectCheck({ values, favoriteProject }: WorkerMemberDraft, companion?: { name: string }) {
+  const snapshot = snapshotWorkerTeamMember(values, companion);
   return favoriteProject && !snapshot.executionDeviceId && snapshot.workingDir === favoriteProject.directory
     ? { ...snapshot, projectPath: favoriteProject.projectPath } : snapshot;
 }
@@ -64,7 +64,7 @@ function withoutFavoriteDraft(drafts: ReadonlyMap<string, ParkedFavoriteDraft> |
 }
 
 export function useWorkerTeamFavorites({
-  open, memoryScope, context, members, updateMembers, setupName, deviceAvailable, memberAvailable, validateMember, appending = false,
+  open, memoryScope, context, members, updateMembers, setupName, companionByKey, deviceAvailable, memberAvailable, validateMember, appending = false,
 }: {
   open: boolean;
   memoryScope: WorkerTeamDraftScope | null;
@@ -72,6 +72,7 @@ export function useWorkerTeamFavorites({
   members: Members;
   updateMembers: (update: (members: Members) => Members) => void;
   setupName: (members: Members) => string;
+  companionByKey: ReadonlyMap<string, { name: string }>;
   deviceAvailable: (id: string) => boolean;
   memberAvailable: (member: WorkerMemberDraft) => boolean;
   validateMember: (member: WorkerMemberDraft) => boolean;
@@ -293,7 +294,8 @@ export function useWorkerTeamFavorites({
       }
       const check = createFavoriteProjectCheck(context);
       const checked = await Promise.all(target.map((member) => {
-        const snapshot = snapshotForProjectCheck(member);
+        const { selectedBotKey } = member.values;
+        const snapshot = snapshotForProjectCheck(member, selectedBotKey ? companionByKey.get(selectedBotKey) : undefined);
         return check(snapshot, !snapshot.executionDeviceId || deviceAvailable(snapshot.executionDeviceId), true);
       }));
       if (!transaction.current()) return;

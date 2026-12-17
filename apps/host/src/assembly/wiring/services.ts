@@ -183,6 +183,7 @@ type KeyGrant = { key: string; authorize(key: string, operation: 'read' | 'write
 type Gateway = Pick<ReturnType<typeof createHostPluginGateway>, 'answerPluginCall'>;
 type DeviceLink = ReturnType<typeof createHostDeviceLink>;
 type Link = Pick<DeviceLink, 'captureOrcaCatalogAuthority'> & {
+  captureLocalSshAccess?: DeviceLink['captureLocalSshAccess'];
   captureRemoteAgentAccess(...args: Parameters<DeviceLink['captureRemoteAgentAccess']>): Check & { assertDeliveryCurrent?: Check };
 };
 type Memory = Pick<MakerMemoryManager, 'getStore' | 'resetAll'>;
@@ -269,7 +270,16 @@ export function createLiveRuntimePorts(source: {
       },
     };
   }
+  const captureLocalSshAccess: DeviceLink['captureLocalSshAccess'] = (request, scope, authority) => {
+    const link = capture(source.device, scope.assertCurrent);
+    if (!link?.instance.captureLocalSshAccess) return null;
+    return link.instance.captureLocalSshAccess(request, {
+      ...scope, assertCurrent: link.deliver,
+      assertBeforeCommit() { link.check(); scope.assertBeforeCommit(); },
+    }, authority);
+  };
   return { retire, beginStartup, ports: {
+    captureLocalSshAccess,
     captureOwnerCredentials,
     captureAccountSnapshot(authorize: Check) {
       const c = capture(() => binding?.accountSnapshot ?? null, authorize);
@@ -496,6 +506,7 @@ export function batchOneSources(s: BatchSource, source: {
         return { userId, deviceId, realm: region, accessToken };
       },
     },
+    sshAccess: s.captureLocalSshAccess,
     ssh(request) {
       const { runtime } = ssh.sshManagement(request);
       const management = runtime.management ?? missing();
