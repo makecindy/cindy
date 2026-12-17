@@ -1,6 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
+import {
+  getDataOwnerGeneration,
+  isDataOwnerGenerationCurrent,
+  isDataOwnerIdCurrent,
+  subscribeDataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 import { toast } from '@/lib/toast';
 import { createLogger } from '@/lib/logger';
 import { setFeishuNotificationsEnabled } from '@/hooks/useFeishuNotificationSettings';
@@ -56,6 +62,10 @@ interface FeishuBotCache {
 let cachedState: FeishuBotCache | null = null;
 const cacheListeners = new Set<(next: FeishuBotCache) => void>();
 
+subscribeDataOwnerGeneration(() => {
+  cachedState = null;
+});
+
 function publishCachedState(next: FeishuBotCache): void {
   cachedState = next;
   for (const listener of cacheListeners) {
@@ -65,6 +75,7 @@ function publishCachedState(next: FeishuBotCache): void {
 
 export function useFeishuBot(): UseFeishuBotReturn {
   const { t } = useTranslation();
+  const [owner] = useState(getDataOwnerGeneration);
   const [service, setServiceState] = useState<FeishuBotService>(
     () => cachedState?.service ?? 'feishu',
   );
@@ -99,11 +110,13 @@ export function useFeishuBot(): UseFeishuBotReturn {
   } | null>(null);
 
   const reloadState = useCallback(async (broadcast = false): Promise<FeishuBotStatus | undefined> => {
+    if (!isDataOwnerIdCurrent(owner)) return;
+    const requestOwner = getDataOwnerGeneration();
     const reloadRequestVersion = ++reloadRequestVersionRef.current;
     const statusPushVersion = statusPushVersionRef.current;
     try {
       const state = await window.electronAPI.feishuBot.getState();
-      if (reloadRequestVersion !== reloadRequestVersionRef.current) return;
+      if (!isDataOwnerGenerationCurrent(requestOwner) || reloadRequestVersion !== reloadRequestVersionRef.current) return;
       const nextAppId = state.appId ?? '';
       const nextAppSecret = state.appSecret ?? '';
       const nextService: FeishuBotService = state.service === 'lark' ? 'lark' : 'feishu';
@@ -143,15 +156,17 @@ export function useFeishuBot(): UseFeishuBotReturn {
       }
       return nextStatus;
     } catch (err) {
+      if (!isDataOwnerGenerationCurrent(requestOwner)) return;
       const msg = err instanceof Error ? err.message : String(err);
       log.error('getState failed:', msg);
     } finally {
-      setHasLoadedState(true);
+      if (isDataOwnerIdCurrent(owner)) setHasLoadedState(true);
     }
-  }, []);
+  }, [owner]);
 
   useEffect(() => {
     const syncFromCache = (next: FeishuBotCache) => {
+      if (!isDataOwnerIdCurrent(owner)) return;
       setStatus(next.status);
       setServiceState(next.service);
       setHasSavedCreds(next.hasSavedCreds);
@@ -163,10 +178,11 @@ export function useFeishuBot(): UseFeishuBotReturn {
     return () => {
       cacheListeners.delete(syncFromCache);
     };
-  }, []);
+  }, [owner]);
 
   useEffect(() => {
     const unsub = window.electronAPI.feishuBot.onStatusChange((update) => {
+      if (!isDataOwnerIdCurrent(owner)) return;
       const nextErrorMessage = update.error ?? null;
       statusPushVersionRef.current += 1;
       latestStatusPushRef.current = {
@@ -187,7 +203,7 @@ export function useFeishuBot(): UseFeishuBotReturn {
       }
     });
     return unsub;
-  }, []);
+  }, [owner]);
 
   useEffect(() => {
     void reloadState();
@@ -195,7 +211,7 @@ export function useFeishuBot(): UseFeishuBotReturn {
 
   useEffect(() => {
     const unsub = window.electronAPI.feishuBot.onRegistrationStatus((payload) => {
-      if (payload.status !== 'success') return;
+      if (!isDataOwnerIdCurrent(owner) || payload.status !== 'success') return;
       if (payload.appId) {
         setAppIdState(payload.appId);
       }
@@ -214,7 +230,7 @@ export function useFeishuBot(): UseFeishuBotReturn {
       void reloadState();
     });
     return unsub;
-  }, [reloadState]);
+  }, [owner, reloadState]);
 
   const setAppId = useCallback(
     (v: string) => {
@@ -226,7 +242,7 @@ export function useFeishuBot(): UseFeishuBotReturn {
   );
 
   const save = useCallback(async () => {
-    if (isSaving) return false;
+    if (isSaving || !isDataOwnerIdCurrent(owner)) return false;
     const trimmedAppId = appId.trim();
     const trimmedSecret = appSecret.trim();
 
@@ -241,6 +257,7 @@ export function useFeishuBot(): UseFeishuBotReturn {
 
     setValidationError(null);
     setIsSaving(true);
+    const requestOwner = getDataOwnerGeneration();
 
     try {
       const { verdict } = await window.electronAPI.feishuBot.save({
@@ -249,8 +266,10 @@ export function useFeishuBot(): UseFeishuBotReturn {
         service,
       });
 
+      if (!isDataOwnerGenerationCurrent(requestOwner)) return false;
       if (verdict !== 'connected') {
         await reloadState(true);
+        if (!isDataOwnerGenerationCurrent(requestOwner)) return false;
       }
 
       if (verdict === 'connected') {
@@ -285,6 +304,7 @@ export function useFeishuBot(): UseFeishuBotReturn {
       toast.error(t('logic.toasts.feishuBotConnectFailed'));
       return false;
     } catch (err) {
+      if (!isDataOwnerGenerationCurrent(requestOwner)) return false;
       const msg = err instanceof Error ? err.message : String(err);
       setStatus('error');
       toast.error(t('logic.toasts.feishuBotSaveFailed', { message: msg }));
@@ -292,13 +312,15 @@ export function useFeishuBot(): UseFeishuBotReturn {
     } finally {
       setIsSaving(false);
     }
-  }, [appId, appSecret, isSaving, reloadState, service, t]);
+  }, [appId, appSecret, isSaving, owner, reloadState, service, t]);
 
   const clear = useCallback(async () => {
-    if (isClearing) return;
+    if (isClearing || !isDataOwnerIdCurrent(owner)) return;
+    const requestOwner = getDataOwnerGeneration();
     setIsClearing(true);
     try {
       await window.electronAPI.feishuBot.clear();
+      if (!isDataOwnerGenerationCurrent(requestOwner)) return;
       setHasSavedCreds(false);
       setOwnerOpenId(null);
       setAppIdState('');
@@ -318,20 +340,24 @@ export function useFeishuBot(): UseFeishuBotReturn {
       setFeishuNotificationsEnabled(false);
       toast.success(t('logic.toasts.feishuBotCleared'));
     } catch (err) {
+      if (!isDataOwnerGenerationCurrent(requestOwner)) return;
       const msg = err instanceof Error ? err.message : String(err);
       toast.error(t('logic.toasts.feishuBotClearFailed', { message: msg }));
     } finally {
       setIsClearing(false);
     }
-  }, [isClearing, service, t]);
+  }, [isClearing, owner, service, t]);
 
   const reconnect = useCallback(async () => {
-    if (isReconnecting || isClearing) return false;
+    if (isReconnecting || isClearing || !isDataOwnerIdCurrent(owner)) return false;
+    const requestOwner = getDataOwnerGeneration();
     setIsReconnecting(true);
     const pushVersion = statusPushVersionRef.current;
     try {
       const { verdict } = await window.electronAPI.feishuBot.reconnect();
+      if (!isDataOwnerGenerationCurrent(requestOwner)) return false;
       const refreshedStatus = await reloadState(true);
+      if (!isDataOwnerGenerationCurrent(requestOwner)) return false;
       const liveStatus =
         refreshedStatus ??
         (statusPushVersionRef.current !== pushVersion
@@ -348,6 +374,7 @@ export function useFeishuBot(): UseFeishuBotReturn {
       }
       return false;
     } catch (err) {
+      if (!isDataOwnerGenerationCurrent(requestOwner)) return false;
       const msg = err instanceof Error ? err.message : String(err);
       log.error('reconnect failed:', msg);
       const pushedStatus = latestStatusPushRef.current?.status;
@@ -367,12 +394,14 @@ export function useFeishuBot(): UseFeishuBotReturn {
     } finally {
       setIsReconnecting(false);
     }
-  }, [isClearing, isReconnecting, reloadState, t]);
+  }, [isClearing, isReconnecting, owner, reloadState, t]);
 
   const setLifecycleAnnouncement = useCallback((enabled: boolean) => {
+    if (!isDataOwnerIdCurrent(owner)) return;
+    const requestOwner = getDataOwnerGeneration();
     const version = ++lifecycleWriteVersionRef.current;
     void window.electronAPI.feishuBot.setLifecycleAnnouncement(enabled).then((result) => {
-      if (version !== lifecycleWriteVersionRef.current) return;
+      if (!isDataOwnerGenerationCurrent(requestOwner) || version !== lifecycleWriteVersionRef.current) return;
       if (!result.ok) {
         toast.error(t('ipcError.INTERNAL'));
         return;
@@ -380,12 +409,12 @@ export function useFeishuBot(): UseFeishuBotReturn {
       setLifecycleAnnouncementState(enabled);
       if (cachedState) publishCachedState({ ...cachedState, lifecycleAnnouncement: enabled });
     }).catch((err) => {
-      if (version !== lifecycleWriteVersionRef.current) return;
+      if (!isDataOwnerGenerationCurrent(requestOwner) || version !== lifecycleWriteVersionRef.current) return;
       const msg = err instanceof Error ? err.message : String(err);
       log.error('setLifecycleAnnouncement failed:', msg);
       toast.error(t(mapIpcErrorToI18nKey(err, { fallback: 'ipcError.INTERNAL' })));
     });
-  }, [t]);
+  }, [owner, t]);
 
   const setService = useCallback(
     (nextService: FeishuBotService) => {

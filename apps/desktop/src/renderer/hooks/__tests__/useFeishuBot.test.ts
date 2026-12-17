@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { act, renderHook, waitFor } from '@testing-library/react';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useFeishuBot, type FeishuBotStatus } from '../useFeishuBot';
 import { toast } from '@/lib/toast';
+import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -399,5 +400,196 @@ describe('useFeishuBot', () => {
     expect(formHook.result.current.hasSavedCreds).toBe(false);
     expect(listHook.result.current.hasSavedCreds).toBe(false);
     expect(listHook.result.current.status).toBe('idle');
+  });
+
+  describe('account changes', () => {
+    const empty = {
+      appId: '',
+      appSecret: '',
+      hasSavedCreds: false,
+      ownerOpenId: null,
+      service: 'feishu',
+      status: 'idle',
+    };
+
+    afterEach(() => {
+      setDataOwnerGeneration(null, 0);
+    });
+
+    it('does not publish a late manual save to a different account', async () => {
+      const { api } = installFeishuApi();
+      api.getState.mockResolvedValue({
+        status: 'idle',
+        appId: null,
+        appSecret: null,
+        hasSecret: false,
+        ownerOpenId: null,
+        lifecycleAnnouncement: true,
+        service: 'feishu',
+      });
+      const save = Promise.withResolvers<{ verdict: 'connected' }>();
+      api.save.mockReturnValueOnce(save.promise);
+      setDataOwnerGeneration('owner-before-switch', 1);
+
+      const previousOwnerHook = renderHook(() => useFeishuBot());
+      await waitFor(() => expect(previousOwnerHook.result.current.hasLoadedState).toBe(true));
+      act(() => {
+        previousOwnerHook.result.current.setAppId('cli_0123456789abcdef');
+        previousOwnerHook.result.current.setAppSecret('sec_manual');
+      });
+      let pendingSave!: Promise<boolean>;
+      act(() => {
+        pendingSave = previousOwnerHook.result.current.save();
+      });
+
+      act(() => {
+        setDataOwnerGeneration('owner-after-switch', 2);
+      });
+      previousOwnerHook.unmount();
+      const nextOwnerHook = renderHook(() => useFeishuBot());
+      await waitFor(() => expect(nextOwnerHook.result.current.hasLoadedState).toBe(true));
+
+      await act(async () => {
+        save.resolve({ verdict: 'connected' });
+        expect(await pendingSave).toBe(false);
+      });
+
+      expect(api.save).toHaveBeenCalledTimes(1);
+      expect(nextOwnerHook.result.current).toMatchObject(empty);
+      expect(toast.success).not.toHaveBeenCalled();
+      nextOwnerHook.unmount();
+      const remountedHook = renderHook(() => useFeishuBot());
+      expect(remountedHook.result.current).toMatchObject(empty);
+      remountedHook.unmount();
+    });
+
+    it('isolates cached credentials and late reads until the new account loads', async () => {
+      const { api } = installFeishuApi();
+      const savedA: FeishuState = {
+        status: 'connected',
+        appId: 'cli_aaaaaaaaaaaaaaaa',
+        appSecret: 'qa-secret-owner-a',
+        hasSecret: true,
+        ownerOpenId: 'ou_owner_a',
+        lifecycleAnnouncement: true,
+        service: 'lark',
+      };
+      api.getState.mockResolvedValueOnce(savedA);
+      setDataOwnerGeneration('owner-saved-a', 11);
+      const savedHook = renderHook(() => useFeishuBot());
+      await waitFor(() => expect(savedHook.result.current.appId).toBe('cli_aaaaaaaaaaaaaaaa'));
+      expect(savedHook.result.current.hasSavedCreds).toBe(true);
+
+      const oldState = Promise.withResolvers<FeishuState>();
+      api.getState.mockReturnValueOnce(oldState.promise);
+      const staleHook = renderHook(() => useFeishuBot());
+      await waitFor(() => expect(api.getState).toHaveBeenCalledTimes(2));
+
+      act(() => {
+        setDataOwnerGeneration('owner-fresh-b', 12);
+      });
+      const pendingB = Promise.withResolvers<FeishuState>();
+      api.getState.mockReturnValue(pendingB.promise);
+      const freshHook = renderHook(() => useFeishuBot());
+
+      expect(freshHook.result.current).toMatchObject(empty);
+
+      await act(async () => {
+        oldState.resolve(savedA);
+        await oldState.promise;
+      });
+      expect(freshHook.result.current).toMatchObject(empty);
+
+      freshHook.unmount();
+      const remountedB = renderHook(() => useFeishuBot());
+      expect(remountedB.result.current).toMatchObject(empty);
+      savedHook.unmount();
+      staleHook.unmount();
+      await act(async () => {
+        pendingB.resolve({ ...savedA, appId: 'cli_bbbbbbbbbbbbbbbb', appSecret: null, ownerOpenId: 'ou_owner_b' });
+        await pendingB.promise;
+      });
+      expect(remountedB.result.current).toMatchObject({
+        appId: 'cli_bbbbbbbbbbbbbbbb',
+        appSecret: '',
+        ownerOpenId: 'ou_owner_b',
+        status: 'connected',
+      });
+      remountedB.unmount();
+    });
+
+    it.each([
+      ['clear', undefined],
+      ['reconnect', { verdict: 'connected' }],
+      ['setLifecycleAnnouncement', { ok: true }],
+    ] as const)(
+      'ignores %s completing after the active account changes',
+      async (action, reply) => {
+        const { api } = installFeishuApi();
+        const completion = Promise.withResolvers<unknown>();
+        api[action].mockReturnValueOnce(completion.promise);
+        setDataOwnerGeneration('first');
+        const first = renderHook(() => useFeishuBot());
+        await waitFor(() => expect(first.result.current.hasLoadedState).toBe(true));
+        let operation: Promise<boolean | void> | void;
+        act(() => {
+          operation = action === 'setLifecycleAnnouncement'
+            ? first.result.current.setLifecycleAnnouncement(false)
+            : first.result.current[action]();
+        });
+        expect(api[action]).toHaveBeenCalledTimes(1);
+        first.unmount();
+        setDataOwnerGeneration('next');
+        const next = renderHook(() => useFeishuBot());
+        await waitFor(() => expect(next.result.current.hasLoadedState).toBe(true));
+        await act(async () => {
+          completion.resolve(reply);
+          await operation;
+        });
+        expect(api.getState).toHaveBeenCalledTimes(2);
+        expect(next.result.current.hasSavedCreds).toBe(true);
+        expect(next.result.current.status).toBe('connected');
+        expect(next.result.current.lifecycleAnnouncement).toBe(true);
+        expect(toast.success).not.toHaveBeenCalled();
+        expect(toast.error).not.toHaveBeenCalled();
+        next.unmount();
+      },
+    );
+
+    it('discards a stale refresh during reconnect even after switching back to the original account', async () => {
+      const { api } = installFeishuApi();
+      setDataOwnerGeneration('first');
+      const first = renderHook(() => useFeishuBot());
+      await waitFor(() => expect(first.result.current.hasLoadedState).toBe(true));
+      const state = Promise.withResolvers<FeishuState>();
+      api.reconnect.mockResolvedValueOnce({ verdict: 'connected' });
+      api.getState.mockReturnValueOnce(state.promise);
+      let reconnect!: Promise<boolean>;
+      act(() => {
+        reconnect = first.result.current.reconnect();
+      });
+      await waitFor(() => expect(api.getState).toHaveBeenCalledTimes(2));
+      first.unmount();
+      setDataOwnerGeneration('next');
+      setDataOwnerGeneration('first');
+      const current = renderHook(() => useFeishuBot());
+      await waitFor(() => expect(current.result.current.hasLoadedState).toBe(true));
+      await act(async () => {
+        state.resolve({
+          status: 'idle',
+          appId: null,
+          appSecret: null,
+          hasSecret: false,
+          ownerOpenId: null,
+          lifecycleAnnouncement: false,
+        });
+        expect(await reconnect).toBe(false);
+      });
+      expect(current.result.current.hasSavedCreds).toBe(true);
+      expect(current.result.current.status).toBe('connected');
+      expect(current.result.current.lifecycleAnnouncement).toBe(true);
+      expect(toast.success).not.toHaveBeenCalled();
+      current.unmount();
+    });
   });
 });
