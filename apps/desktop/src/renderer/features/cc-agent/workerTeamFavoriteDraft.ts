@@ -24,9 +24,15 @@ export function canUseWorkerTeamFavorites(context: WorkerTeamFavoritesContext | 
 type ProjectField = WorkerFavoriteProjectIssue['field'];
 export type FavoriteMemberField = 'executionDevice' | 'companion' | 'model' | ProjectField;
 
-export const workerTeamDraftSignature = (members: readonly WorkerMemberDraft[], withTasks = true) => JSON.stringify(members.map(({ values }) => [
-  withTasks ? values.initialTask : '', snapshotWorkerTeamMember(values),
-]));
+export function workerTeamDraftSignature(
+  members: readonly WorkerMemberDraft[],
+  { withTasks = true, companionByKey }: { withTasks?: boolean; companionByKey?: ReadonlyMap<string, { name: string }> } = {},
+): string {
+  return JSON.stringify(members.map(({ values }) => [
+    withTasks ? values.initialTask : '',
+    snapshotWorkerTeamMember(values, values.selectedBotKey ? companionByKey?.get(values.selectedBotKey) : undefined),
+  ]));
+}
 
 export function parkWorkerTeamDraft(
   memory: WorkerTeamDraftMemory,

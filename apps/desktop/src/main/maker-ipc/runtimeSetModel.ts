@@ -178,11 +178,10 @@ export async function applyRuntimeSetModelChange(
         codexAuthInjection: input.codexAuthInjection,
       })
     : false;
-  const needsPiPreview = sess?.agentKind === 'pi' && (
-    sess.model !== model || currentProviderId !== nextProviderId ||
-    input.refreshPiConfiguration === true || input.contextWindowBudget !== undefined ||
-    (input.forceSessionRebuild !== true && !!sess.previewModelSwitch)
-  );
+  const needsPiPreview = sess?.agentKind === 'pi' &&
+    (sess.model !== model || currentProviderId !== nextProviderId || input.refreshPiConfiguration === true ||
+      input.contextWindowBudget !== undefined ||
+      (input.forceSessionRebuild !== true && sess.previewModelSwitch !== undefined));
   const piPreview = needsPiPreview
     ? await sess.previewModelSwitch?.(model, targetOptions)
     : undefined;

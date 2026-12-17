@@ -22,6 +22,7 @@ import {
 import type { HostIpcBinding, HostIpcHandlerContext } from './index.js';
 
 export interface ProviderCustomDeps {
+  admin?: ReturnType<typeof createHostProviderAdmin>;
   providerCustom: Omit<HostProviderAdminDeps, 'enqueueDisableWrite'
     | 'withAvailabilityPolicyMutation' | 'broadcastProviderChanged' | 'broadcastReferenceModelPricingChanged'> & {
     getConfig(): ProviderWriteAdmission['config'] | null;
@@ -53,18 +54,22 @@ export function createProviderSettingsQueues(): ProviderSettingsQueues {
 
 const nullAsAbsent = (value: unknown) => (value === null ? undefined : value);
 
-export function providerCustomIpcBindings(
-  deps: ProviderCustomDeps,
-  queues: ProviderSettingsQueues,
-): Record<string, HostIpcBinding> {
-  const { providerCustom } = deps;
-  const admin = createHostProviderAdmin({
-    ...providerCustom,
+export function providerAdminFor(deps: Omit<ProviderCustomDeps, 'assertWritable'>, queues: ProviderSettingsQueues) {
+  return createHostProviderAdmin({
+    ...deps.providerCustom,
     enqueueDisableWrite: run => queues.enqueueDisableWrite(run),
     withAvailabilityPolicyMutation: (providerId, run) => deps.withAvailabilityPolicyMutation(providerId, run),
     broadcastProviderChanged: () => deps.broadcastProviderChanged(),
     broadcastReferenceModelPricingChanged: () => deps.broadcastReferenceModelPricingChanged(),
   });
+}
+
+export function providerCustomIpcBindings(
+  deps: ProviderCustomDeps,
+  queues: ProviderSettingsQueues,
+): Record<string, HostIpcBinding> {
+  const { providerCustom } = deps;
+  const admin = deps.admin ?? providerAdminFor(deps, queues);
   const admissionRefusals = new WeakSet<object>();
 
   const admissionFor = (owner: HostIpcOwnerStamp): ProviderWriteAdmission => {
