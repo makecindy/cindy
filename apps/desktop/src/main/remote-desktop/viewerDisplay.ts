@@ -10,6 +10,9 @@ import { createLinuxViewerDisplay, supportsLinuxViewerDisplay } from './linuxVie
 const exec = promisify(execFile);
 let build: Promise<string> | undefined;
 
+export const viewerDisplayDeps =
+  process.platform === 'darwin' || process.platform === 'linux' ? { createViewerDisplay } : {};
+
 export async function viewerDisplaySupported(): Promise<boolean> {
   if (process.platform === 'linux') return supportsLinuxViewerDisplay();
   try {

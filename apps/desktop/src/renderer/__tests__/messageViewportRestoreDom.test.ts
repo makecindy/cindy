@@ -619,6 +619,73 @@ describe('MessageStream follow-latest lifecycle', () => {
     }
   });
 
+  const leadReply: ChatMessage = { clientId: 'lead', role: 'assistant', content: 'Report', turnCompleted: true };
+
+  function mountLead(sessionId: string, reply = leadReply) {
+    const view = mountStream(sessionId, undefined, 'raw', [reply]);
+    const { viewport } = view;
+    const row = viewport.querySelector<HTMLElement>(`[data-render-item-key="msg-${reply.clientId}"]`)!;
+    let replyTop = 1050;
+    row.getBoundingClientRect = () => new DOMRect(0, replyTop - viewport.scrollTop, 420, 750);
+    view.notifyResize();
+    fireEvent.scroll(viewport);
+    return { ...view, row, shrinkEarlierRow(pixels: number) {
+      replyTop -= pixels;
+      view.resizeContent(viewport.scrollHeight - pixels);
+    } };
+  }
+
+  it.each(['same', 'new'])('restores the manual bottom only for the previously read reply (%s)', (turn) => {
+    const sessionId = `reopen-lead-at-bottom-${turn}`;
+    const first = mountLead(sessionId);
+    try {
+      const { viewport } = first;
+      expect(first.row.getBoundingClientRect().top).toBe(16);
+      fireEvent.wheel(viewport, { deltaY: 900 });
+      viewport.scrollTop = viewport.scrollHeight;
+      fireEvent.scroll(viewport);
+      act(() => first.root.render(null));
+      expect(readSessionScroll(sessionId)?.isNearBottom).toBe(true);
+
+      const reopened = mountLead(sessionId, turn === 'same' ? leadReply : { ...leadReply, clientId: 'next' });
+      try {
+        const tail = reopened.viewport;
+        if (turn === 'same') {
+          expect(tail.scrollTop).toBe(tail.scrollHeight - tail.clientHeight);
+          reopened.resizeContent(3300);
+          act(() => reopened.renderStream([leadReply, older, { ...leadReply, clientId: 'next' }, recent]));
+          expect(tail.scrollTop).toBe(tail.scrollHeight - tail.clientHeight);
+        } else {
+          expect(reopened.row.getBoundingClientRect().top).toBe(16);
+        }
+      } finally {
+        reopened.dispose();
+      }
+    } finally {
+      first.dispose();
+    }
+  });
+
+  it.each(['layout', 'scroll'] as const)('follows later lead turns only after passive movement (%s)', (cause) => {
+    vi.useFakeTimers();
+    const view = mountLead(`lead-turn-${cause}`);
+    const { viewport } = view;
+    try {
+      act(() => vi.advanceTimersToNextFrame());
+      expect(view.row.getBoundingClientRect().top).toBe(16);
+      if (cause === 'layout') view.shrinkEarlierRow(45);
+      viewport.scrollTop -= 45;
+      fireEvent.scroll(viewport);
+      const readingPosition = viewport.scrollTop;
+      view.resizeContent(3300);
+      act(() => view.renderStream([leadReply, older, { ...leadReply, clientId: 'next' }, recent]));
+      expect(viewport.scrollTop).toBe(cause === 'layout' ? viewport.scrollHeight - viewport.clientHeight : readingPosition);
+    } finally {
+      view.dispose();
+      vi.useRealTimers();
+    }
+  });
+
   it('treats leaving while unpinned near the bottom as following latest instead of saving a history bookmark', () => {
     const sessionId = 'leave-near-bottom-after-micro-unpin';
     const view = mountStream(sessionId);

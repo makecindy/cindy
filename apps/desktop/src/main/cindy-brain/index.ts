@@ -695,7 +695,7 @@ import { GhostConnectionManager, normalizeGhostConnectionHost } from './ghostCon
 import { getResolvedMainLocale, rawMainString, t } from '../i18n.desktop.js';
 import { refreshGhostLocalizationIfChanged } from './ghostLocalizationRefresh.js';
 import type { SupportedLocale } from '../../shared/locale.js';
-import { getDeepLinkMainWindow, openMainWindowPluginEngineSettings, openMainWindowSession } from '../deepLink.js';
+import { getDeepLinkMainWindow, openMainWindowPluginEngineSettings, openMainWindowSession, openMainWindowSettingsNavigation } from '../deepLink.js';
 import { reconcileGhostSkillLinks, removeGhostSkillLinksForRoots, ghostSkillPluginRoot } from './skillSlot.js';
 import { diagnoseScheduleHookPlugin } from './scheduleHookPluginDiagnosis.js';
 import type { PluginSkillProjectionRemapTarget } from '../scheduler-host/hookCommandCore.js';
@@ -1022,6 +1022,7 @@ import { runGhostExternalLinkNavigation } from './ghostExternalLinkNavigation.js
 import { runGhostPreviewNavigation } from './ghostPreviewNavigation.js';
 import { ownerScopedGhostPartitionForInstalledGhost, resolveGhostWebviewPartitionClaim } from './ghostWebviewPartition.js';
 import { createGhostResourceUsageReader } from './ghostResourceUsage.js';
+import { openOrgImSettings, readOrgImStatus, readRegisteredOrgImLane } from './orgImHostRequestCore.js';
 import {
   ghostSecretSaved,
   readGhostOauthManifestForUninstall,
@@ -2532,7 +2533,7 @@ export function getGhostManager(): GhostManager {
       },
       sourcesForInstance: (record, receipt) => {
         try {
-          const snapshot = getPluginMarketLedger().createListingLookup();
+          const snapshot = getPluginMarketLedger().createListingLookup({ trackCurrent: false });
           const lookup = snapshot.lookup({ ghostId: record.ghostId, namespace: record.namespace });
           const subject = resolveDefaultInstallSubject(getActiveAppSession());
           return {
@@ -4608,7 +4609,7 @@ function observePluginUsageForegroundInput(): void {
   sampleEnabledPluginsOnForegroundInput(async current => {
     const ghosts = await listAvailableGhostsAsync();
     if (!current()) return { identities: [], complete: false };
-    const ledger = getPluginMarketLedger().createListingLookup();
+    const ledger = getPluginMarketLedger().createListingLookup({ trackCurrent: false });
     return collectEnabledPluginUsageSample(ghosts, ledger.lookup, pluginUsageServerRoot());
   });
 }
@@ -5029,6 +5030,26 @@ export function resolveWindowGhostInstallConsent(senderId: number, raw: unknown)
     p.confirmed,
     p.deferAfterEngineTurns ? { deferAfterEngineTurns: true } : undefined,
   );
+}
+
+export function tryResolveLocalPluginWindowReply(
+  channel: 'ghosts:model-picker:resolve' | 'ghosts:form:resolve',
+  event: IpcMainInvokeEvent,
+  raw: unknown,
+): Promise<unknown> | null {
+  const id = (raw as { requestId?: unknown } | null)?.requestId;
+  const kind = channel === 'ghosts:model-picker:resolve' ? 'picker' : 'form';
+  if (typeof id !== 'string' || !id || id.length > 128 || !windowReplies.permits(event.senderFrame, kind, id)) {
+    return null;
+  }
+  assertTrustedAppRendererEvent(event);
+  return resolvePluginWindowReply(channel, raw, {
+    document: event.senderFrame,
+    replies: windowReplies,
+    picker: (requestId, route, opts) => getGhostModelPicker().resolve(event.sender.id, requestId, route, opts),
+    form: (requestId, answer) => getGhostFormDialogBridge()?.resolve(event.sender.id, requestId, answer) ?? false,
+    forge: () => false,
+  });
 }
 
 function trackInstallConsentRequester(contents: WebContents): void {
@@ -8988,16 +9009,17 @@ export async function installOrUpdateLocalGhostPackageFromForge(
     });
     const targetStoragePart = existingForForge
       ? installedGhostStoragePart(existingForForge)
-      : pluginStoragePart({ namespace: forgeNamespace, ghostId: inspected.manifest.id });
+      : canonicalSourceDir && allowRecheck ? manager.plannedForgeInstanceKey(inspected.manifest.id, forgeNamespace) : null;
     const autoApproveForge = Boolean(
       canonicalSourceDir &&
       !targetContext.sourceChanged &&
+      targetStoragePart &&
       isApprovedForgeInstallReceiver(manager.readApprovedInstallReceipt?.bind(manager), existingForForge) &&
       hasForgeInstallAutoConsent(targetStoragePart, canonicalSourceDir),
     );
     const allowAlwaysForForge = Boolean(canonicalSourceDir && !targetContext.sourceChanged && !autoApproveForge);
     const recheckController = allowRecheck && allowAlwaysForForge ? new AbortController() : null;
-    const unsubscribeRecheck = recheckController && canonicalSourceDir
+    const unsubscribeRecheck = recheckController && targetStoragePart && canonicalSourceDir
       ? subscribeForgeInstallAutoConsentGrant(targetStoragePart, canonicalSourceDir, () => {
         recheckController.abort(FORGE_ALWAYS_ALLOW_RECHECK_ABORT_REASON);
       })
@@ -10903,6 +10925,17 @@ export function registerGhostIpc(
         });
       }
       if (kind === 'control-points') return { ok: true, points: ghostControlPointInfo(id) };
+      if (kind === 'org-im-status') return readOrgImStatus(payload, readRegisteredOrgImLane);
+      if (kind === 'open-org-im-settings') return openOrgImSettings(id, payload, {
+        getGhost: findGhostForInstanceId,
+        isOfficialTrust: trust => isCindyOfficialTrustInfo(trust as InstalledGhost['trust']),
+        consumeUserGesture: ghostId => getGhostErrandSlot().consumeUserGesture(ghostId),
+        open: (section, connect) => openMainWindowSettingsNavigation(
+          { deviceId: getDeviceId(), tab: 'im-bot', section },
+          captureDataOwnerBroadcastScope(),
+          connect ? { orgImConnect: connect } : undefined,
+        ),
+      });
       if (kind === 'cindy-preference') {
         return getGhostConfiguredMediaModel(
           id,

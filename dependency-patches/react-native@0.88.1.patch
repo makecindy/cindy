@@ -337,6 +337,423 @@ index 1761214fc3bd7a85165bdc0118ce458a3023a7fb..b394352f0868fabb8ad4c84e936bcd02
    [self invalidateCachedConstants];
    NSDictionary *nextInterfaceDimensions = _constants[@"Dimensions"];
  
+diff --git a/React/Fabric/Mounting/ComponentViews/Modal/RCTModalHostViewComponentView.mm b/React/Fabric/Mounting/ComponentViews/Modal/RCTModalHostViewComponentView.mm
+index 5333370ec079d4978d6eeb2a79de7cdb1ddad610..57f2aa01bbbd169285e2706a8072ba9fbd3fa856 100644
+--- a/React/Fabric/Mounting/ComponentViews/Modal/RCTModalHostViewComponentView.mm
++++ b/React/Fabric/Mounting/ComponentViews/Modal/RCTModalHostViewComponentView.mm
+@@ -24,6 +24,97 @@ - (void)captureStatusBarAppearance;
+ 
+ using namespace facebook::react;
+ 
++static const NSUInteger kRCTModalMaxTransitionRetries = 20;
++static const int64_t kRCTModalRetryDelayNsec = (int64_t)(50 * NSEC_PER_MSEC);
++
++static void RCTDismissOrphanedModalViewController(UIViewController *viewController, NSUInteger remainingAttempts)
++{
++  if (!viewController) {
++    return;
++  }
++  void (^attempt)(void) = ^{
++    if ([viewController isKindOfClass:[RCTFabricModalHostViewController class]]) {
++      ((RCTFabricModalHostViewController *)viewController).delegate = nil;
++    }
++    viewController.presentationController.delegate = nil;
++
++    UIViewController *presenter = viewController.presentingViewController;
++    if (!presenter) {
++      if (viewController.isBeingPresented && remainingAttempts > 0) {
++        id<UIViewControllerTransitionCoordinator> coordinator = viewController.transitionCoordinator;
++        if (coordinator) {
++          [coordinator animateAlongsideTransition:nil
++                                       completion:^(__unused id<UIViewControllerTransitionCoordinatorContext> context) {
++                                         dispatch_async(dispatch_get_main_queue(), ^{
++                                           RCTDismissOrphanedModalViewController(
++                                               viewController, remainingAttempts - 1);
++                                         });
++                                       }];
++          return;
++        }
++        dispatch_after(
++            dispatch_time(DISPATCH_TIME_NOW, kRCTModalRetryDelayNsec),
++            dispatch_get_main_queue(),
++            ^{
++              RCTDismissOrphanedModalViewController(viewController, remainingAttempts - 1);
++            });
++      }
++      return;
++    }
++
++    if (viewController.isBeingDismissed || presenter.isBeingDismissed) {
++      return;
++    }
++
++    UIViewController *presentedChild = viewController.presentedViewController;
++    if (viewController.isBeingPresented || presenter.isBeingPresented || presentedChild.isBeingPresented ||
++        presentedChild.isBeingDismissed) {
++      id<UIViewControllerTransitionCoordinator> coordinator =
++          viewController.transitionCoordinator ?: presenter.transitionCoordinator
++          ?: presentedChild.transitionCoordinator;
++      if (coordinator) {
++        [coordinator animateAlongsideTransition:nil
++                                     completion:^(__unused id<UIViewControllerTransitionCoordinatorContext> context) {
++                                       dispatch_async(dispatch_get_main_queue(), ^{
++                                         RCTDismissOrphanedModalViewController(
++                                             viewController, remainingAttempts > 0 ? remainingAttempts - 1 : 0);
++                                       });
++                                     }];
++        return;
++      }
++      if (remainingAttempts > 0) {
++        dispatch_after(
++            dispatch_time(DISPATCH_TIME_NOW, kRCTModalRetryDelayNsec),
++            dispatch_get_main_queue(),
++            ^{
++              RCTDismissOrphanedModalViewController(viewController, remainingAttempts - 1);
++            });
++      }
++      return;
++    }
++
++    __block BOOL completed = NO;
++    [presenter dismissViewControllerAnimated:NO
++                                  completion:^{
++                                    completed = YES;
++                                  }];
++    if (!completed && viewController.presentingViewController != nil && !viewController.isBeingDismissed &&
++        !presenter.isBeingDismissed && remainingAttempts > 0) {
++      dispatch_after(
++          dispatch_time(DISPATCH_TIME_NOW, kRCTModalRetryDelayNsec),
++          dispatch_get_main_queue(),
++          ^{
++            RCTDismissOrphanedModalViewController(viewController, remainingAttempts - 1);
++          });
++    }
++  };
++  if ([NSThread isMainThread]) {
++    attempt();
++  } else {
++    dispatch_async(dispatch_get_main_queue(), attempt);
++  }
++}
++
+ #if !TARGET_OS_TV
+ static UIInterfaceOrientationMask supportedOrientationsMask(ModalHostViewSupportedOrientationsMask mask)
+ {
+@@ -123,6 +214,11 @@ @implementation RCTModalHostViewComponentView {
+   BOOL _shouldAnimatePresentation;
+   BOOL _shouldPresent;
+   BOOL _isPresented;
++  BOOL _isPresenting;
++  BOOL _isDismissing;
++  BOOL _retryScheduled;
++  NSUInteger _presentationRetryCount;
++  NSUInteger _presentationEpoch;
+   BOOL _modalInPresentation;
+ }
+ 
+@@ -133,12 +229,26 @@ - (instancetype)initWithFrame:(CGRect)frame
+     _shouldAnimatePresentation = YES;
+ 
+     _isPresented = NO;
++    _isPresenting = NO;
++    _isDismissing = NO;
++    _retryScheduled = NO;
++    _presentationRetryCount = 0;
++    _presentationEpoch = 0;
+     _modalInPresentation = YES;
+   }
+ 
+   return self;
+ }
+ 
++- (void)dealloc
++{
++  RCTFabricModalHostViewController *orphanedViewController = _viewController;
++  _viewController = nil;
++  if (orphanedViewController) {
++    RCTDismissOrphanedModalViewController(orphanedViewController, kRCTModalMaxTransitionRetries);
++  }
++}
++
+ - (RCTFabricModalHostViewController *)viewController
+ {
+   if (!_viewController) {
+@@ -162,50 +272,191 @@ - (void)dismissViewController:(UIViewController *)modalViewController
+                      animated:(BOOL)animated
+                    completion:(void (^)(void))completion
+ {
+-  [modalViewController dismissViewControllerAnimated:animated completion:completion];
++  UIViewController *presenter = modalViewController.presentingViewController;
++  if (presenter) {
++    [presenter dismissViewControllerAnimated:animated completion:completion];
++  } else {
++    [modalViewController dismissViewControllerAnimated:animated completion:completion];
++  }
++}
++
++- (void)scheduleEnsurePresentedRetryWithCoordinator:(id<UIViewControllerTransitionCoordinator>)coordinator
++{
++  if (_retryScheduled || _presentationRetryCount >= kRCTModalMaxTransitionRetries) {
++    return;
++  }
++  _retryScheduled = YES;
++  _presentationRetryCount += 1;
++  NSUInteger epoch = _presentationEpoch;
++  __weak typeof(self) weakSelf = self;
++  void (^retry)(void) = ^{
++    __strong typeof(weakSelf) strongSelf = weakSelf;
++    if (!strongSelf || strongSelf->_presentationEpoch != epoch) {
++      return;
++    }
++    strongSelf->_retryScheduled = NO;
++    [strongSelf ensurePresentedOnlyIfNeeded];
++  };
++  if (coordinator) {
++    [coordinator animateAlongsideTransition:nil
++                                 completion:^(__unused id<UIViewControllerTransitionCoordinatorContext> context) {
++                                   dispatch_async(dispatch_get_main_queue(), retry);
++                                 }];
++    return;
++  }
++  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, kRCTModalRetryDelayNsec), dispatch_get_main_queue(), retry);
+ }
+ 
+ - (void)ensurePresentedOnlyIfNeeded
+ {
+-  BOOL shouldBePresented = !_isPresented && _shouldPresent && self.window;
++  if (_isPresenting || _isDismissing) {
++    return;
++  }
++
++  if (_viewController == nil && !_shouldPresent) {
++    _isPresented = NO;
++    return;
++  }
++
++  BOOL actuallyPresented = _viewController != nil && _viewController.presentingViewController != nil;
++  _isPresented = actuallyPresented;
++
++  BOOL shouldBePresented = !_isPresented && _shouldPresent && self.window != nil;
+   if (shouldBePresented) {
++    RCTFabricModalHostViewController *modalViewController = self.viewController;
++    UIViewController *controller = [self reactViewController];
++    if (!controller) {
++      [self scheduleEnsurePresentedRetryWithCoordinator:nil];
++      return;
++    }
++    if (controller.presentedViewController == modalViewController) {
++      _isPresented = YES;
++      _presentationRetryCount = 0;
++      return;
++    }
++    if (controller.presentedViewController != nil || controller.isBeingPresented || controller.isBeingDismissed ||
++        modalViewController.isBeingPresented || modalViewController.isBeingDismissed) {
++      id<UIViewControllerTransitionCoordinator> coordinator =
++          controller.presentedViewController.transitionCoordinator ?: controller.transitionCoordinator
++          ?: modalViewController.transitionCoordinator;
++      [self scheduleEnsurePresentedRetryWithCoordinator:coordinator];
++      return;
++    }
++
+     [self saveAccessibilityFocusedView];
+-    self.viewController.presentationController.delegate = self;
+-    self.viewController.modalInPresentation = _modalInPresentation;
+-    [self.viewController captureStatusBarAppearance];
++    modalViewController.presentationController.delegate = self;
++    modalViewController.modalInPresentation = _modalInPresentation;
++    [modalViewController captureStatusBarAppearance];
+ 
++    _isPresenting = YES;
+     _isPresented = YES;
+-    [self presentViewController:self.viewController
++    NSUInteger epoch = _presentationEpoch;
++    __weak typeof(self) weakSelf = self;
++    __block BOOL completionCalled = NO;
++    [self presentViewController:modalViewController
+                        animated:_shouldAnimatePresentation
+                      completion:^{
+-                       auto eventEmitter = [self modalEventEmitter];
+-                       if (eventEmitter) {
+-                         eventEmitter->onShow(ModalHostViewEventEmitter::OnShow{});
++                       completionCalled = YES;
++                       __strong typeof(weakSelf) strongSelf = weakSelf;
++                       if (!strongSelf || strongSelf->_presentationEpoch != epoch ||
++                           strongSelf->_viewController != modalViewController) {
++                         if (modalViewController.presentingViewController != nil) {
++                           RCTDismissOrphanedModalViewController(modalViewController, kRCTModalMaxTransitionRetries);
++                         }
++                         return;
++                       }
++                       strongSelf->_isPresenting = NO;
++                       strongSelf->_isPresented = modalViewController.presentingViewController != nil;
++                       strongSelf->_presentationRetryCount = 0;
++                       if (strongSelf->_isPresented) {
++                         auto eventEmitter = [strongSelf modalEventEmitter];
++                         if (eventEmitter) {
++                           eventEmitter->onShow(ModalHostViewEventEmitter::OnShow{});
++                         }
+                        }
++                       [strongSelf ensurePresentedOnlyIfNeeded];
+                      }];
++    if (!completionCalled && modalViewController.presentingViewController == nil &&
++        !modalViewController.isBeingPresented) {
++      _isPresenting = NO;
++      _isPresented = NO;
++      if (_shouldPresent && self.window != nil) {
++        id<UIViewControllerTransitionCoordinator> coordinator =
++            controller.presentedViewController.transitionCoordinator ?: controller.transitionCoordinator;
++        [self scheduleEnsurePresentedRetryWithCoordinator:coordinator];
++      }
++    }
++    return;
+   }
+ 
+-  BOOL shouldBeHidden = _isPresented && (!_shouldPresent || !self.superview);
++  BOOL shouldBeHidden = _isPresented && (!_shouldPresent || self.superview == nil);
+   if (shouldBeHidden) {
++    RCTFabricModalHostViewController *modalViewController = _viewController;
++    UIViewController *presenter = modalViewController.presentingViewController;
++    if (!modalViewController || !presenter) {
++      _isPresented = NO;
++      _presentationRetryCount = 0;
++      return;
++    }
++    UIViewController *presentedChild = modalViewController.presentedViewController;
++    if (modalViewController.isBeingPresented || modalViewController.isBeingDismissed ||
++        presenter.isBeingPresented || presenter.isBeingDismissed ||
++        presentedChild.isBeingPresented || presentedChild.isBeingDismissed) {
++      id<UIViewControllerTransitionCoordinator> coordinator =
++          modalViewController.transitionCoordinator ?: presenter.transitionCoordinator
++          ?: presentedChild.transitionCoordinator;
++      [self scheduleEnsurePresentedRetryWithCoordinator:coordinator];
++      return;
++    }
++
++    _isDismissing = YES;
+     _isPresented = NO;
+     // To animate dismissal of view controller, snapshot of
+     // view hierarchy needs to be added to the UIViewController.
+-    UIView *snapshot = [self.viewController.view snapshotViewAfterScreenUpdates:NO];
+-    if (_shouldPresent) {
+-      [self.viewController.view addSubview:snapshot];
++    UIView *snapshot = _shouldPresent ? [modalViewController.view snapshotViewAfterScreenUpdates:NO] : nil;
++    if (snapshot) {
++      [modalViewController.view addSubview:snapshot];
+     }
+ 
+-    [self dismissViewController:self.viewController
++    NSUInteger epoch = _presentationEpoch;
++    __weak typeof(self) weakSelf = self;
++    __block BOOL completionCalled = NO;
++    [self dismissViewController:modalViewController
+                        animated:_shouldAnimatePresentation
+                      completion:^{
++                       completionCalled = YES;
+                        [snapshot removeFromSuperview];
+-                       auto eventEmitter = [self modalEventEmitter];
+-                       if (eventEmitter) {
+-                         eventEmitter->onDismiss(ModalHostViewEventEmitter::OnDismiss{});
++                       __strong typeof(weakSelf) strongSelf = weakSelf;
++                       if (!strongSelf || strongSelf->_presentationEpoch != epoch ||
++                           strongSelf->_viewController != modalViewController) {
++                         if (modalViewController.presentingViewController != nil) {
++                           RCTDismissOrphanedModalViewController(modalViewController, kRCTModalMaxTransitionRetries);
++                         }
++                         return;
+                        }
+-
+-                       [self restoreAccessibilityFocusedView];
++                       strongSelf->_isDismissing = NO;
++                       strongSelf->_isPresented = modalViewController.presentingViewController != nil;
++                       strongSelf->_presentationRetryCount = 0;
++                       if (!strongSelf->_isPresented) {
++                         auto eventEmitter = [strongSelf modalEventEmitter];
++                         if (eventEmitter) {
++                           eventEmitter->onDismiss(ModalHostViewEventEmitter::OnDismiss{});
++                         }
++
++                         [strongSelf restoreAccessibilityFocusedView];
++                       }
++                       [strongSelf ensurePresentedOnlyIfNeeded];
+                      }];
++    if (!completionCalled && modalViewController.presentingViewController != nil &&
++        !modalViewController.isBeingDismissed && !presenter.isBeingDismissed) {
++      [snapshot removeFromSuperview];
++      _isDismissing = NO;
++      _isPresented = YES;
++      id<UIViewControllerTransitionCoordinator> coordinator =
++          presentedChild.transitionCoordinator ?: modalViewController.transitionCoordinator
++          ?: presenter.transitionCoordinator;
++      [self scheduleEnsurePresentedRetryWithCoordinator:coordinator];
++    }
+   }
+ }
+ 
+@@ -224,12 +475,18 @@ - (void)ensurePresentedOnlyIfNeeded
+ - (void)didMoveToWindow
+ {
+   [super didMoveToWindow];
++  if (self.window != nil) {
++    _presentationRetryCount = 0;
++  }
+   [self ensurePresentedOnlyIfNeeded];
+ }
+ 
+ - (void)didMoveToSuperview
+ {
+   [super didMoveToSuperview];
++  if (self.superview == nil) {
++    _presentationRetryCount = 0;
++  }
+   [self ensurePresentedOnlyIfNeeded];
+ }
+ 
+@@ -275,10 +532,23 @@ + (ComponentDescriptorProvider)componentDescriptorProvider
+ - (void)prepareForRecycle
+ {
+   [super prepareForRecycle];
++  _presentationEpoch += 1;
++  RCTFabricModalHostViewController *orphanedViewController = _viewController;
+   _state.reset();
+   _viewController = nil;
+   _isPresented = NO;
++  _isPresenting = NO;
++  _isDismissing = NO;
++  _retryScheduled = NO;
++  _presentationRetryCount = 0;
+   _shouldPresent = NO;
++  if (orphanedViewController) {
++    orphanedViewController.delegate = nil;
++    orphanedViewController.presentationController.delegate = nil;
++    if (orphanedViewController.presentingViewController != nil || orphanedViewController.isBeingPresented) {
++      RCTDismissOrphanedModalViewController(orphanedViewController, kRCTModalMaxTransitionRetries);
++    }
++  }
+ }
+ 
+ - (void)updateProps:(const Props::Shared &)props oldProps:(const Props::Shared &)oldProps
+@@ -301,6 +571,9 @@ - (void)updateProps:(const Props::Shared &)props oldProps:(const Props::Shared &
+     self.viewController.modalInPresentation = _modalInPresentation;
+   }
+ 
++  if (oldViewProps.visible != newProps.visible) {
++    _presentationRetryCount = 0;
++  }
+   _shouldPresent = newProps.visible;
+   [self ensurePresentedOnlyIfNeeded];
+ 
+@@ -335,6 +608,11 @@ - (void)presentationControllerDidAttemptToDismiss:(UIPresentationController *)co
+ 
+ - (void)presentationControllerDidDismiss:(UIPresentationController *)presentationController
+ {
++  _isPresenting = NO;
++  _isDismissing = NO;
++  _isPresented = NO;
++  _presentationRetryCount = 0;
++
+   auto eventEmitter = [self modalEventEmitter];
+   const auto &props = static_cast<const ModalHostViewProps &>(*_props);
+ 
 diff --git a/ReactCommon/react/renderer/scheduler/Scheduler.cpp b/ReactCommon/react/renderer/scheduler/Scheduler.cpp
 index e74e8025c267022145beca65dbb525b8fc1c7836..bfb9c49023cdad834bbe5d45ff7cafaabd01eb1d 100644
 --- a/ReactCommon/react/renderer/scheduler/Scheduler.cpp

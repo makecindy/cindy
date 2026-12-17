@@ -1,4 +1,5 @@
 import { createCardDelivery } from '../agent/wave4/plugin43/cardDelivery.js';
+import { bindPluginRuntimeWindowPrompts, type HostPluginWindowPrompts } from '../agent/wave4/pluginConfirmationsCore.js';
 import { createMarketDeferredInstalls, MarketEngineBusy } from './market-deferred-install.js';
 import { projectGhostRoster } from './roster-changed.js';
 import { maintenanceRetryMessage, type MaintenanceDrain } from '../maintenance-drain.js';
@@ -149,6 +150,7 @@ interface PluginRuntimeOptions {
   getSession(id: string): Session | undefined;
   requestFileConfirmation: GhostGrantConfirmBridge['request'];
   invalidateFileConfirmations: GhostGrantConfirmBridge['invalidate'];
+  pluginWindowPrompts?: HostPluginWindowPrompts;
   publish(channel: string, payload: unknown, ownerStamp: HostIpcOwnerStamp): void;
   hostToolRequest?: GhostNodeRuntimeBrokerDeps['hostToolRequest'];
   onPluginStopped?(id: string): void;
@@ -496,9 +498,21 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     scopeOwner: () => current() ? owner : null,
     identity: id => { const ghost = getGhost(id); return current() && !pausedReason() && !suspended.has(id) && ghost?.approval.state === 'approved'
       ? { owner, revision: ghost.approval.revision } : null; },
-    invalidate: id => options.invalidateFileConfirmations(id),
+    invalidate: id => {
+      options.invalidateFileConfirmations(id);
+      options.pluginWindowPrompts?.invalidatePlugin(id);
+    },
     revoke: async (id, reason) => { runtime.stop(id); await node.stopAndWait(id, reason); },
   });
+  const unbindWindowPrompts = options.pluginWindowPrompts
+    ? bindPluginRuntimeWindowPrompts(options.pluginWindowPrompts, {
+        beginOperation: id => retirement.begin(id),
+        getGhost,
+        modelRouteSources: options.modelRouteSources,
+        ownerScopeKey: () => current() ? owner : null,
+        isAvailable: () => canWritePluginProjection(),
+      })
+    : undefined;
   const disposeRuntimeHostServices = (id: string) => {
     network.disposeGhost(id); fsSlot.disposePlugin(id);
     if (!desktopPause || closed) options.onPluginStopped?.(id);
@@ -644,7 +658,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
             mcpApps: true,
             nativeUi: false,
             pick: false,
-            form: false,
+            form: Boolean(options.pluginWindowPrompts),
             mobileRelay: true,
           },
           features: {
@@ -669,6 +683,12 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
       }
       if (request?.type === 'notify') return Promise.resolve(notify.handleNotify(id, payload));
       if (request?.type === 'badge') return Promise.resolve(badge.handleBadge(id, payload));
+      if (request?.type === 'form-request' && options.pluginWindowPrompts) {
+        return track(options.pluginWindowPrompts.handleFormRequest(id, payload));
+      }
+      if (request?.type === 'model-picker-request' && options.pluginWindowPrompts) {
+        return track(options.pluginWindowPrompts.handleModelPickerRequest(id, payload, () => !signal.aborted && isCurrent(ghost)));
+      }
       if (request?.type === 'recommendations-update') {
         const liveGhost = getGhost(id);
         if (!liveGhost || !liveGhost.enabled) return Promise.resolve({ ok: false, errorCode: 'GHOST_ASLEEP' });
@@ -724,7 +744,10 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
           confirmAddHost: async (label, host) => options.confirmConnectionHost?.(input.ghostId, label, host) ?? false,
           onChanged: key => authorization.changed(input.ghostId, 'connection', key), log });
       },
-      ghostModelPickerProvider: null,
+      ghostModelPickerProvider: options.pluginWindowPrompts
+        ? (id, pickerOptions, pageCurrent, pageSignal) => options.pluginWindowPrompts!.handleModelPickerRequest(
+            id, pickerOptions, () => !pausedReason() && pageCurrent(), pageSignal)
+        : null,
       ghostAgentModelsProvider: null, ghostModelPreferencesProvider: null, ghostMediaModelsProvider: null,
       serveGhostMedia: (id, file, range) => files.read(id, `cindy-media://blobs/${file}`, new Request(origin, { headers: range ? { range } : {} })),
       serveGhostLibraryFile: (id, file, range) => files.read(id, `library:${file}`, new Request(origin, { headers: range ? { range } : {} })),
@@ -1038,6 +1061,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     track(marketInstalls.clear());
     clearDeferredRestarts();
     delivery.abort();
+    options.pluginWindowPrompts?.invalidateAll();
     for (const id of ids) runtime.stop(id);
     pause.cleanup = cleanPausedPlugins([
       { id: 'profile', kind: 'retirement', run: () => retirement.retireAllForAccountBoundary() },
@@ -1523,6 +1547,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   }
   async function dispose() {
     closed = true;
+    unbindWindowPrompts?.();
     cardDelivery.close();
     stopSignal.abort();
     const marketCleanup = marketInstalls.clear();

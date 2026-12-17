@@ -1,10 +1,41 @@
 import { describe, expect, it } from 'vitest';
 import { buildUserProvider } from '../user-provider.js';
-import { alignModelApiRoute, providerInterfaceModelRoute } from '../providerInterfaceRoutes.js';
+import { alignModelApiRoute, modelWithInterface, providerInterfaceModelRoute } from '../providerInterfaceRoutes.js';
 import { bindDetectedProvider } from '../providerDetection.js';
 import { BUNDLED_CATALOG, parseCatalog } from '../catalog.js';
+import type { CatalogModel, ModelInterfaceSnapshot } from '../types.js';
 
 describe('documented supplier interfaces', () => {
+  it('keeps local reasoning settings separate from pinned defaults and interface restrictions', () => {
+    const model = buildUserProvider({ id: 'local', name: 'Local', runtimes: { pi: {
+      baseUrl: 'https://example.com/v1', wireProtocol: 'openai-chat', models: [{ id: 'unknown', name: 'Unknown' }],
+    } } }).models.pi![0];
+    const selected: ModelInterfaceSnapshot = {
+      profileId: 'chat', providerId: 'local', revision: '1', api: 'openai-completions',
+      wireModelId: model.id, preferred: true, compatibility: [],
+      route: { baseUrl: 'https://example.com/v1', wireProtocol: 'openai-chat' },
+      defaults: { efforts: [], defaultEffort: null, contextWindow: 8192, reasoningRequired: true },
+    };
+    const manual: CatalogModel = {
+      ...model, reasoningOverride: 'low-high', efforts: ['low', 'high'], defaultEffort: 'low', supportsReasoning: true,
+    };
+    expect(modelWithInterface(manual, selected)).toMatchObject({
+      efforts: ['low', 'high'], defaultEffort: 'low', supportsReasoning: true, reasoningRequired: true,
+      contextWindow: 8192, route: selected.route,
+    });
+    expect(modelWithInterface(manual, { ...selected, defaults: { supportsReasoning: false } })).toMatchObject({
+      efforts: [], displayEfforts: [], defaultEffort: null, supportsReasoning: false,
+    });
+    const known: ModelInterfaceSnapshot = {
+      ...selected, defaults: { efforts: ['high'], defaultEffort: 'high', supportsReasoning: true },
+    };
+    expect(modelWithInterface({ ...model, reasoningOverride: 'omit', supportsReasoning: false }, known)).toMatchObject({
+      efforts: [], defaultEffort: null, supportsReasoning: false,
+    });
+    expect(modelWithInterface(model, known)).toMatchObject({ efforts: ['high'], defaultEffort: 'high', supportsReasoning: true });
+    expect(selected.defaults.efforts).toEqual([]);
+  });
+
   it('retains the public Magpie preset only while its actual runtime endpoint matches or Magpie protocol discovery verified it', () => {
     const preset = BUNDLED_CATALOG.presets!.find(p => p.id === 'magpie')!;
     const runtime = { ...preset.runtimes.pi!, catalogPresetId: preset.id, models: [] };
