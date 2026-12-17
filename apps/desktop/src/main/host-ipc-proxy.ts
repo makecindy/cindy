@@ -1,3 +1,4 @@
+import { createPrivacyDispatch } from './privacyConsentCore.js';
 import { stripWindowMetadata, type HostWindowRoles } from './hostWindowRoleCore.js';
 import {
   createHostMarketShareProxyGuard,
@@ -1076,6 +1077,7 @@ export function registerHostIpcProxies(input: {
     const { id, abort } = currentDocument(sender);
     return { id, signal: abort.signal };
   });
+  const privacyDispatch = createPrivacyDispatch();
   const registered: string[] = [];
   for (const entry of entries) {
     const admit = input.admit[entry.sender];
@@ -1163,7 +1165,7 @@ export function registerHostIpcProxies(input: {
           dispatch,
         });
       }
-      return dispatch();
+      return privacyDispatch(entry.channel, args, dispatch);
     });
     registered.push(entry.channel);
   }
