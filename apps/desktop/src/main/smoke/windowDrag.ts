@@ -13,6 +13,7 @@ type SmokeCall = (name: string, args: Record<string, unknown>) => Promise<{
     screenshot_width?: number;
     screenshot_height?: number;
     effect?: string;
+    hint?: string;
   };
 }>;
 
@@ -22,7 +23,7 @@ export async function verifyWindowDrag(
   call: SmokeCall,
   screen: Pick<Screen, 'dipToScreenRect' | 'getDisplayMatching'>,
   platform: NodeJS.Platform,
-  mac: { mode: 'default' | 'foreground'; screenshot: string },
+  options: { mode: 'default' | 'foreground'; screenshot: string },
 ) {
   const windows = platform === 'win32';
   if (!windows && platform !== 'darwin') return { skipped: true } as const;
@@ -46,9 +47,9 @@ export async function verifyWindowDrag(
   const state = await call('get_window_state', {
     ...target,
     include_screenshot: true,
-    ...(!windows ? { screenshot_out_file: mac.screenshot } : {}),
+    ...(!windows ? { screenshot_out_file: options.screenshot } : {}),
   });
-  if (!state.ok || (!windows && !(await stat(mac.screenshot)).size)) throw new Error('Window drag observation failed');
+  if (!state.ok || (!windows && !(await stat(options.screenshot)).size)) throw new Error('Window drag observation failed');
   checkTarget();
   const rect: Rectangle | null = await window.webContents.executeJavaScript(
     '(()=>{const e=document.getElementById("message");return document.activeElement===e&&e.selectionStart===0&&e.selectionEnd===0?e.getBoundingClientRect().toJSON():null})()',
@@ -90,10 +91,12 @@ export async function verifyWindowDrag(
     to_x: toX,
     to_y: fromY,
     duration_ms: 400,
-    ...(windows ? { delivery_mode: 'background' } : mac.mode === 'foreground' ? { delivery_mode: 'foreground' } : {}),
+    ...(options.mode === 'foreground'
+      ? { delivery_mode: 'foreground' }
+      : windows ? { delivery_mode: 'background' } : {}),
   });
   checkTarget();
-  if (!windows && mac.mode === 'default') {
+  if (!windows && options.mode === 'default') {
     const unchanged = await window.webContents.executeJavaScript(
       '(()=>{const e=document.getElementById("message");return e.selectionStart===0&&e.selectionEnd===0})()',
     );
@@ -102,8 +105,11 @@ export async function verifyWindowDrag(
   const selected = await window.webContents.executeJavaScript(
     '(()=>{const e=document.getElementById("message");return document.activeElement===e&&e.value==="abcdefghijklmno"&&e.selectionEnd>e.selectionStart})()',
   );
+  const delivered = drag.ok === true && drag.data?.effect !== 'refused';
   return {
-    passed: drag.ok === true && drag.data?.effect !== 'refused' && selected === true,
+    passed: delivered && selected === true,
+    advised: options.mode === 'default' && delivered && selected !== true
+      && drag.data?.hint?.includes('delivery_mode:"foreground"') === true,
     effect: drag.data?.effect,
     outcome: drag.outcome,
   };

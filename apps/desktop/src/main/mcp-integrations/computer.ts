@@ -2270,6 +2270,8 @@ function splitTypeTextChunks(text: string, chunkChars = TYPE_TEXT_CHUNK_CHARS): 
   return chunks;
 }
 
+const MISSING_APP_RE = /^(?:No installed macOS app found (?:for |with )?name\b|App "[^\n]*" was not found in shell:AppsFolder\b)/i;
+const MISSING_WINDOW_RE = /^No window with window_id \d+ exists\./;
 const STALE_CUA_SESSION_MARKER_RE =
   /session(?:\s+['"`][^'"`\r\n]+['"`])?\s+(?:has\s+)?ended\b|not connected/i;
 
@@ -2608,9 +2610,11 @@ async function callCuaMcpTool(
     throw new ComputerDriverError(
       failure.message,
       name === 'launch_app' && reportedCode !== 'APP_NOT_INSTALLED'
-        && /^No installed macOS app found (?:for |with )?name\b/i.test(message)
+        && MISSING_APP_RE.test(message)
         ? 'APP_NOT_INSTALLED'
-        : reportedCode,
+        : reportedCode === 'tool_invocation_failed' && MISSING_WINDOW_RE.test(message)
+          ? 'window_id_not_found'
+          : reportedCode,
       getComputerTool(name)?.readOnly !== true && (
         details?.effect === 'partial' || details?.effect === 'unverifiable' ||
         details?.code === 'type_text_incomplete' ||
