@@ -1378,9 +1378,15 @@ describe('session runtime control wiring', () => {
     expect(body).toContain('confirmedTargetPressure:');
     expect(body).toContain('internalOptions.applyingUnattendedSelection === true && localWindowRebuild');
     expect(body.match(/\| unattendedWindowRebuild \|\|/g)).toHaveLength(2);
-    expect(hostRuntimeSelectionSource).toContain(
+    const lockedOptions = handlerBody(runtimeSelectionApplySource, 'export function piModelSelectionUnderLockOptions(', '\n}');
+    expect(lockedOptions).toContain(
       "...(options?.applyingUnattendedSelection ? { applyingUnattendedSelection: true } : {}),",
     );
+    expect(lockedOptions).toContain('...(options?.routeChangeAttribution ? { routeChangeAttribution: options.routeChangeAttribution } : {}),');
+    expect(handlerBody(registerSource, 'applyPiImModelSelectionHolder = async (', 'if (result.superseded)'))
+      .toContain('piModelSelectionUnderLockOptions(previousRoute, options)');
+    expect(handlerBody(hostRuntimeSelectionSource, 'async applyPiImModelSelectionUnderLock(', 'if (result.superseded'))
+      .toContain('...piModelSelectionUnderLockOptions(previousRoute, options)');
     expect(body).toContain('internalOptions.applyingUserSelectionOnSend === true');
     expect(body).toContain('if (atomicSelection.effort !== null)');
     expect(runtimeSelectionLandingSource).toContain(

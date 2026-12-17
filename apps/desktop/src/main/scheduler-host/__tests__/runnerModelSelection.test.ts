@@ -2014,7 +2014,8 @@ describe('MakerScheduleRunner model selection', () => {
     await fireToCompletion(harness, h, baseSchedule({ agentKind: 'pi', model: h.session.model }));
     expect(transaction).toHaveBeenCalledWith('scheduler-session', h.session.model, 'byom-b',
       { model: h.session.model, providerId: null },
-      { refreshPiConfiguration: true, source: 'agent', applyingUnattendedSelection: true });
+      { refreshPiConfiguration: true, source: 'agent', applyingUnattendedSelection: true,
+        routeChangeAttribution: { by: 'scheduler', reason: 'scheduled' } });
     expect(transaction.mock.invocationCallOrder[0]).toBeLessThan(listener.mock.invocationCallOrder[0]);
     expect(transaction.mock.invocationCallOrder[0]).toBeLessThan(h.send.mock.invocationCallOrder[0]);
     expect(harness.closeSession).not.toHaveBeenCalledWith('scheduler-session', 'runtime-refresh');
@@ -2931,7 +2932,8 @@ describe('MakerScheduleRunner model selection', () => {
       }));
       expect(transaction).toHaveBeenCalledWith('scheduler-session', 'new-model', 'byom-b',
         { model: 'old-model', providerId: 'byom-a' },
-        { refreshPiConfiguration: true, source: 'agent', applyingUnattendedSelection: true });
+        { refreshPiConfiguration: true, source: 'agent', applyingUnattendedSelection: true,
+          routeChangeAttribution: { by: 'scheduler', reason: 'scheduled' } });
       expect(transaction.mock.invocationCallOrder[0]).toBeLessThan(
         harness.createSession.mock.invocationCallOrder[0]);
       expect(harness.createSession).toHaveBeenCalledWith(expect.objectContaining({
@@ -3162,7 +3164,8 @@ describe('MakerScheduleRunner model selection', () => {
       expect(applyPiModelSelectionUnderLock).toHaveBeenCalledWith(
         'scheduler-session', 'gpt-5.6-sol', 'byom-a',
         expect.anything(),
-        expect.objectContaining({ applyingUnattendedSelection: consented }),
+        { refreshPiConfiguration: true, source: 'agent', applyingUnattendedSelection: consented,
+          routeChangeAttribution: { by: 'scheduler', reason: 'scheduled' } },
       );
     });
 

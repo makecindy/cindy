@@ -76,7 +76,7 @@ export interface ApplyRuntimeSetModelChangeInput {
   forceSessionRebuild?: boolean;
   contextWindowBudget?: number | null;
   refreshPiConfiguration?: boolean;
-  assertSessionCloseSupported?: () => void;
+  assertSessionCloseSupported?: (piTargetWindow?: number | null) => void;
   assertAfterClose?: () => void;
   admit?: () => void;
   beforeMutation?: () => Promise<void>;
@@ -272,7 +272,7 @@ export async function applyRuntimeSetModelChange(
   }
 
   if (sess && (shouldCloseSession || requiresCodexThreadRelink)) {
-    input.assertSessionCloseSupported?.();
+    input.assertSessionCloseSupported?.(piPreview?.targetContextWindow);
     if (input.beforeMutation) await input.beforeMutation();
     input.admit?.();
     const busy = isSelfBusy();
