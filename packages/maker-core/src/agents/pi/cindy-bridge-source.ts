@@ -5543,13 +5543,15 @@ export default async function cindyBridge(piApi: any) {
       batch.lastRemoval = Math.max(batch.lastRemoval, removalIndex);
     };
     const comparableToolCallId = (value: string): string => value.replace(/[^a-zA-Z0-9_-]/g, '_');
-    const sharesTruncatedId = (left: string, right: string): boolean => {
-      const a = comparableToolCallId(left);
-      const b = comparableToolCallId(right);
-      if (a === b) return true;
-      const shorter = a.length <= b.length ? a : b;
-      const longer = a.length <= b.length ? b : a;
-      return shorter.length >= 24 && longer.startsWith(shorter);
+    const truncatedPrefixKey = (comparable: string): string => comparable.length >= 24 ? comparable.slice(0, 24) : '';
+    const isKnownTruncationProjection = (shorter: string, longer: string): boolean =>
+      shorter.length >= 24 && longer.length > shorter.length && longer.startsWith(shorter)
+        && (shorter.length === 40 || shorter.length === 64);
+    const sharesTruncatedComparableId = (left: string, right: string): boolean => {
+      if (left === right) return true;
+      const shorter = left.length <= right.length ? left : right;
+      const longer = left.length <= right.length ? right : left;
+      return isKnownTruncationProjection(shorter, longer);
     };
     for (const recorded of rejectedIds) {
       rejectedRecordedIds.push(recorded);
@@ -5566,17 +5568,21 @@ export default async function cindyBridge(piApi: any) {
         }
       }
     }
-    const sharesTruncatedComparableId = (left: string, right: string): boolean => {
-      if (left === right) return true;
-      const shorter = left.length <= right.length ? left : right;
-      const longer = left.length <= right.length ? right : left;
-      return shorter.length >= 24 && longer.startsWith(shorter);
-    };
+    const rejectedPrefixBuckets = new Map<string, number[]>();
+    for (let i = 0; i < rejectedComparableIds.length; i++) {
+      const key = truncatedPrefixKey(rejectedComparableIds[i]);
+      if (!key) continue;
+      let bucket = rejectedPrefixBuckets.get(key);
+      if (!bucket) rejectedPrefixBuckets.set(key, bucket = []);
+      bucket.push(i);
+    }
     const matchesRejectedId = (id: string): boolean => {
       for (const alias of rejectedToolCallIdVariants(id)) if (rejectedAliasIndex.has(alias)) return true;
       const comparable = comparableToolCallId(id);
-      for (const recordedComparable of rejectedComparableIds) {
-        if (sharesTruncatedComparableId(comparable, recordedComparable)) return true;
+      const key = truncatedPrefixKey(comparable);
+      if (!key) return false;
+      for (const i of rejectedPrefixBuckets.get(key) ?? []) {
+        if (sharesTruncatedComparableId(comparable, rejectedComparableIds[i])) return true;
       }
       return false;
     };
@@ -5589,9 +5595,12 @@ export default async function cindyBridge(piApi: any) {
       }
       if (!hashes.size) {
         const comparable = comparableToolCallId(id);
-        for (let recordedIndex = 0; recordedIndex < rejectedComparableIds.length; recordedIndex++) {
-          if (!sharesTruncatedComparableId(comparable, rejectedComparableIds[recordedIndex])) continue;
-          for (const hash of rejectedHashes.get(rejectedRecordedIds[recordedIndex]) ?? []) hashes.add(hash);
+        const key = truncatedPrefixKey(comparable);
+        if (key) {
+          for (const i of rejectedPrefixBuckets.get(key) ?? []) {
+            if (!sharesTruncatedComparableId(comparable, rejectedComparableIds[i])) continue;
+            for (const hash of rejectedHashes.get(rejectedRecordedIds[i]) ?? []) hashes.add(hash);
+          }
         }
       }
       return hashes.size ? hashes : undefined;
@@ -5657,8 +5666,8 @@ export default async function cindyBridge(piApi: any) {
     }
     const statusPrefixOwners = new Map<string, string[]>();
     for (const nativeId of statuses?.keys() ?? []) {
-      const key = comparableToolCallId(nativeId).slice(0, 24);
-      if (key.length < 24) continue;
+      const key = truncatedPrefixKey(comparableToolCallId(nativeId));
+      if (!key) continue;
       let bucket = statusPrefixOwners.get(key);
       if (!bucket) statusPrefixOwners.set(key, bucket = []);
       bucket.push(nativeId);
@@ -5674,14 +5683,14 @@ export default async function cindyBridge(piApi: any) {
         if (headOwners) return headOwners.size === 1 ? [...headOwners][0] : undefined;
         if (statuses!.has(head)) return head;
       }
-      const wire = comparableToolCallId(id);
-      const bucket = wire.length >= 24 ? statusPrefixOwners.get(wire.slice(0, 24)) : undefined;
-      const candidates = bucket ? bucket.filter((nativeId) => {
+      const comparable = comparableToolCallId(id);
+      const key = truncatedPrefixKey(comparable);
+      const candidates = key ? (statusPrefixOwners.get(key) ?? []).filter((nativeId) => {
         const owner = comparableToolCallId(nativeId);
-        const shorter = wire.length <= owner.length ? wire : owner;
-        const longer = wire.length <= owner.length ? owner : wire;
+        const shorter = comparable.length <= owner.length ? comparable : owner;
+        const longer = comparable.length <= owner.length ? owner : comparable;
         if (longer.length <= shorter.length || !longer.startsWith(shorter)) return false;
-        return shorter.length === 40 || shorter.length === 64;
+        return isKnownTruncationProjection(shorter, longer);
       }) : [];
       return candidates.length === 1 ? candidates[0] : undefined;
     };

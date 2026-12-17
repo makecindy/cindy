@@ -293,29 +293,27 @@ it('drops a rejected pair before plugin payload rewrite folds the later same-id 
   expect(wire).not.toContain('"tool_call_id":"call_x"');
 });
 
-it('keeps a short-id success when another rejected id extends the same prefix (codex P2)', async () => {
-  const rejection = 'Validation failed for tool "read": bad\n\nReceived arguments:\n{}';
-  const successId = 'call_read_success_24char';
-  const rejectedId = 'call_read_success_24char_bad01';
+it('keeps an unknown-status tool result when only a 24-char prefix overlaps a rejected id (codex P2)', async () => {
+  const rejection = 'Validation failed for tool "codemode": bad\n\nReceived arguments:\n{}';
+  const rejectedId = 'tool_call_prefix_collision_longer';
+  const unknownId = 'tool_call_prefix_collision_lo';
   const ctx = { model: { api: 'openai-completions', compat: { maxToolCallIdLength: 64 } },
     ui: { notify: vi.fn() } };
   const live = await loadRejectedRequestHooks();
-  await live.fire('tool_execution_end', { isError: true, toolCallId: rejectedId, toolName: 'read',
-    result: { content: [{ type: 'text', text: rejection }] } }, ctx);
-  await live.fire('tool_execution_end', { isError: false, toolCallId: successId, toolName: 'read',
+  await live.fire('tool_execution_end', { isError: true, toolCallId: rejectedId, toolName: 'codemode',
     result: { content: [{ type: 'text', text: rejection }] } }, ctx);
   const out = await live.fire('before_provider_request', { payload: { messages: [
     { role: 'user', content: 'go' },
     { role: 'assistant', content: null, tool_calls: [
-      { id: successId, type: 'function', function: { name: 'read', arguments: '{}' } },
+      { id: unknownId, type: 'function', function: { name: 'codemode', arguments: '{}' } },
     ] },
-    { role: 'tool', tool_call_id: successId, content: rejection },
+    { role: 'tool', tool_call_id: unknownId, content: rejection },
   ] } }, ctx);
   const wire = JSON.stringify(out);
-  expect(wire).toContain(`"tool_call_id":"${successId}"`);
-  expect(wire).toContain('Validation failed for tool');
+  expect(wire).toContain(`"tool_call_id":"${unknownId}"`);
   expect(wire).not.toContain('The previous');
 });
+
 
 it('replays rejection tracking after native session fork (codex P2)', async () => {
   const rejection = 'Validation failed for tool "codemode": bad\n\nReceived arguments:\n{}';
