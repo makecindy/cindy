@@ -6,6 +6,7 @@ import { mergeTeammateTaskStatus, type TeammateStatus } from '@cindy/maker-share
 
 import { cn } from '@/lib/utils';
 import { useAuth } from '@/contexts/AuthContext';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { CountBadge } from '@/components/ui/badge';
 import { Spinner } from '@/components/ui/spinner';
 import { useAgentIslandActivityMap } from '@/state/agentIslandActivity';
@@ -22,7 +23,7 @@ import { BotConnectionStatus } from '@/features/bots/BotConnectionStatus';
 import { BotGroupSidebarAvatar } from '@/features/bots/BotGroupAvatars';
 import { BotGroupExternalBadge } from '@/features/bots/BotGroupExternalBadge';
 import { BotRosterLoadError } from '@/features/bots/BotRosterLoadError';
-import { TeammateStatusDot } from '@/features/bots/TeammateStatusDot';
+import { TeammateRowStatus, TeammateStatusDot } from '@/features/bots/TeammateStatusDot';
 import { preloadBotGroupDetail } from '@/features/bots/botGroupDetailCache';
 import { useBotGroupList } from '@/features/bots/botGroupStore';
 import { botOpenRoute } from '@/features/bots/botNavigation';
@@ -47,7 +48,12 @@ import {
   useBotUnreadCounts,
   type BotProfile,
 } from '@/features/bots/botStore';
-import { cindyDeviceOptions } from '@/features/bots/cindyDeviceRoster';
+import { cindyDeviceOptions, taskCreatorFilterKey } from '@/features/bots/cindyDeviceRoster';
+import {
+  acknowledgePartnerTaskDone,
+  usePartnerTaskDoneAckMap,
+} from '@/features/bots/partnerTaskDoneAckStore';
+import { partnerTaskDoneVisitRoute } from '@/features/bots/PartnerTaskDoneVisit';
 import {
   cloudRemoteBots,
   isCloudCompanionRemote,
@@ -72,10 +78,10 @@ import {
   readHiddenRemoteBotKeys,
   readPinnedBotGroups,
 } from '@/features/bots/teammatesSectionPrefs';
-import { useRemoteBots } from '@/features/bots/useRemoteBots';
+import { useRemoteBots, useRemoteCindyIds } from '@/features/bots/useRemoteBots';
 import { resetBotGlanceToOverview } from '@/features/right-sidebar/lib/openBotGlanceTab';
 import { botRosterLabel } from '../../../../shared/botCreation';
-import type { BotGroupSummary } from '../../../../shared/botGroupChat';
+import type { BotGroupSummary, ChatGroupNotificationMode } from '../../../../shared/botGroupChat';
 import { SIDEBAR_LIST_ROW_ACTIVE_CLASS } from './listRowStyle';
 
 const readRevision = () => JSON.stringify(getBotLastReadAtMap());
@@ -114,6 +120,7 @@ type RailBotRow =
       status: TeammateStatus;
       unreadCount: number;
       mentioned: boolean;
+      notificationMode?: ChatGroupNotificationMode;
       isExternal: boolean;
     };
 
@@ -122,13 +129,26 @@ function RailBotStatusIndicator({
   unreadCount = 0,
   mentioned = false,
   group = false,
+  notificationMode,
 }: {
   status: TeammateStatus;
   unreadCount?: number;
   mentioned?: boolean;
   group?: boolean;
+  notificationMode?: ChatGroupNotificationMode;
 }) {
   const { t } = useTranslation();
+  if (group) {
+    return (
+      <TeammateRowStatus
+        status={status}
+        groupUnread={unreadCount}
+        mentioned={mentioned}
+        notificationMode={notificationMode}
+        inline
+      />
+    );
+  }
   const hasUrgentOrRunning = status === 'running' || status === 'awaiting' || status === 'error';
   const badgeLabel = [
     t('sidebar.teammateUnreadCount', { count: unreadCount }),
@@ -234,6 +254,16 @@ export function RailBotsPanel({
 
   const cloud = useCompanionCloud();
   const rosterRemoteBots = useRemoteBots();
+  const cindyIds = useRemoteCindyIds();
+  const taskDoneAckByKey = usePartnerTaskDoneAckMap(dataOwnerId);
+  const ackKeyForBot = (bot: { id: string; deviceId?: string; templateId?: string }) => {
+    const normalized = cindyIds.has(bot.id) ? { ...bot, templateId: 'cindy' } : bot;
+    return taskCreatorFilterKey(normalized, cloud);
+  };
+  const taskDoneAckForBot = (bot: { id: string; deviceId?: string; templateId?: string }) => {
+    const key = ackKeyForBot(bot);
+    return key ? { partnerKey: key, acknowledgements: taskDoneAckByKey } : undefined;
+  };
   const remoteBots = useMemo(
     () => cloudRemoteBots(cloud, rosterRemoteBots),
     [rosterRemoteBots, cloud],
@@ -373,6 +403,7 @@ export function RailBotsPanel({
             remoteTeammateStatus(bot, isRemoteBotUnread(bot), quietOffline),
             nestedTasksByPartner.get(key),
             'bot',
+            { taskDoneAck: taskDoneAckForBot(bot) },
           ),
         });
         return;
@@ -391,6 +422,7 @@ export function RailBotsPanel({
           localTeammateStatus(bot, islandActivity, unreadCount > 0),
           nestedTasksByPartner.get(key),
           'bot',
+          { taskDoneAck: taskDoneAckForBot(bot) },
         ),
         unreadCount,
       });
@@ -400,7 +432,22 @@ export function RailBotsPanel({
       if (entry.kind === 'group') {
         const unread = isBotGroupUnread(entry.group);
         const unreadCount = botGroupUnreadCount(entry.group);
-        const mentioned = unread && entry.group.serverUnread?.mentioned === true;
+        const notificationMode = entry.group.notificationMode ?? 'all';
+        const rawMentioned = unread && entry.group.serverUnread?.mentioned === true;
+        const mergedStatus = mergeTeammateTaskStatus(
+          groupTeammateStatus(entry.group, bots, islandActivity, unread),
+          nestedTasksByGroup.get(entry.group.id),
+          'group',
+        );
+        const status: TeammateStatus =
+          notificationMode === 'none'
+            ? 'idle'
+            : notificationMode === 'mentions'
+              ? unread && rawMentioned
+                ? 'unread'
+                : 'idle'
+              : mergedStatus;
+        const mentioned = notificationMode === 'none' ? false : rawMentioned;
         result.push({
           kind: 'group',
           key: `group:${entry.group.id}`,
@@ -408,13 +455,10 @@ export function RailBotsPanel({
           name: entry.group.name,
           pinned: Boolean(pinnedGroups[entry.group.id]),
           selected: entry.group.id === selectedGroupId,
-          status: mergeTeammateTaskStatus(
-            groupTeammateStatus(entry.group, bots, islandActivity, unread),
-            nestedTasksByGroup.get(entry.group.id),
-            'group',
-          ),
+          status,
           unreadCount,
           mentioned,
+          notificationMode: entry.group.notificationMode,
           isExternal: entry.group.conversationKind !== 'direct' && entry.group.external === true,
         });
         continue;
@@ -444,6 +488,8 @@ export function RailBotsPanel({
     botReadRevision,
     nestedTasksByPartner,
     nestedTasksByGroup,
+    cindyIds,
+    taskDoneAckByKey,
   ]);
 
   const isPlainPrimaryPointerDown = (event: PointerEvent) =>
@@ -496,10 +542,34 @@ export function RailBotsPanel({
     return `/bots/${encodeURIComponent(row.bot.id)}`;
   };
 
+  const acknowledgeRowTaskDone = (row: Extract<RailBotRow, { kind: 'local' | 'remote' }>) => {
+    const summary = nestedTasksByPartner.get(row.key);
+    if (!summary) return false;
+    const ackKey = ackKeyForBot(row.bot);
+    if (!ackKey) return false;
+    acknowledgePartnerTaskDone(dataOwnerId, ackKey, summary.unreadDoneKeys);
+    return summary.initialSnapshotReady === true;
+  };
+
   const handleRowOpen = (row: RailBotRow, openInNewWindow: boolean) => {
     onClose();
     if (openInNewWindow) {
-      void openTargetInNewWindow(routeForNewWindow(row));
+      const route = routeForNewWindow(row);
+      if (row.kind === 'group') {
+        void openTargetInNewWindow(route);
+        return;
+      }
+      const owner = getDataOwnerGeneration();
+      const ackKey = ackKeyForBot(row.bot);
+      const summary = nestedTasksByPartner.get(row.key);
+      const completions = summary?.unreadDoneKeys;
+      const target =
+        summary?.initialSnapshotReady === true ? partnerTaskDoneVisitRoute(route, dataOwnerId) : route;
+      void openTargetInNewWindow(target)?.then(() => {
+        if (ackKey && completions && isDataOwnerGenerationCurrent(owner)) {
+          acknowledgePartnerTaskDone(dataOwnerId, ackKey, completions);
+        }
+      });
       return;
     }
     if (row.kind === 'group') {
@@ -509,16 +579,16 @@ export function RailBotsPanel({
     if (row.kind === 'remote') {
       const remoteSessionId = row.bot.sessionId ?? null;
       if (remoteSessionId) void resetBotGlanceToOverview(remoteSessionId);
-      navigate(
-        `/bots/remote/${encodeURIComponent(row.bot.deviceId)}/${encodeURIComponent(row.bot.id)}`,
-      );
+      const route = `/bots/remote/${encodeURIComponent(row.bot.deviceId)}/${encodeURIComponent(row.bot.id)}`;
+      navigate(acknowledgeRowTaskDone(row) ? partnerTaskDoneVisitRoute(route, dataOwnerId) : route);
       return;
     }
     const localSessionId = canonicalBotSessionId(row.bot) ?? null;
     if (localSessionId) void resetBotGlanceToOverview(localSessionId);
     const { to, state } = botOpenRoute(row.bot);
-    if (state) navigate(to, { state });
-    else navigate(to);
+    const target = acknowledgeRowTaskDone(row) ? partnerTaskDoneVisitRoute(to, dataOwnerId) : to;
+    if (state) navigate(target, { state });
+    else navigate(target);
   };
 
   const handleOpenBotsHome = () => {
@@ -648,6 +718,7 @@ export function RailBotsPanel({
                     unreadCount={row.kind === 'remote' ? 0 : row.unreadCount}
                     mentioned={row.kind === 'group' ? row.mentioned : false}
                     group={row.kind === 'group'}
+                    notificationMode={row.kind === 'group' ? row.notificationMode : undefined}
                   />
                 </button>
               );

@@ -129,7 +129,7 @@ export default {
       export const hasLoadedBotProfiles = () => !${data}.loadState || ${data}.loadState === 'ready';`,
     },
     'src/renderer/features/bots/useRemoteBots': {
-      partial: `export const useRemoteBots = () => ${data}.remoteBots || [];`,
+      partial: `export const useRemoteBots = () => ${data}.remoteBots || []; export const useRemoteCindyIds = () => new Set();`,
     },
     'src/renderer/features/bots/companionCloudStore': {
       partial: 'const snapshot = { enabled: false, selfDeviceId: null, humanActorId: null, actors: [], demotedBotIds: [] }; export const useCompanionCloud = () => snapshot;',

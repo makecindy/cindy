@@ -22,6 +22,7 @@ const mocks = vi.hoisted(() => ({
   profileLoadState: 'ready' as 'idle' | 'pending' | 'ready' | 'error',
   profilesLoaded: true,
   remoteBots: [] as import('@/features/bots/remoteBotRoster').RemoteBot[],
+  remoteCindyIds: new Set<string>(),
   devices: [] as Array<{ deviceId: string; name: string; isSelf: boolean }>,
   groups: [] as import('../../../../../shared/botGroupChat').BotGroupSummary[],
   unread: {} as Record<string, number>,
@@ -98,6 +99,7 @@ vi.mock('@/features/bots/companionCloudStore', () => ({
 
 vi.mock('@/features/bots/useRemoteBots', () => ({
   useRemoteBots: () => mocks.remoteBots,
+  useRemoteCindyIds: () => mocks.remoteCindyIds,
 }));
 
 vi.mock('@/features/bots/botGroupStore', () => ({
@@ -134,6 +136,11 @@ import {
   resetBotReadStateForTests,
   setBotReadStateOwner,
 } from '@/features/bots/botReadState';
+import {
+  acknowledgePartnerTaskDone,
+  resetPartnerTaskDoneAckForTests,
+} from '@/features/bots/partnerTaskDoneAckStore';
+import { taskCreatorFilterKey } from '@/features/bots/cindyDeviceRoster';
 import { writePinnedBotGroups } from '@/features/bots/teammatesSectionPrefs';
 import { SidebarIconButton } from '@/components/sidebar/SidebarIconButton';
 import { resolveSidebarPlatform } from '@/lib/sidebarNewWindowActivation';
@@ -276,6 +283,7 @@ beforeEach(() => {
   setDataOwnerGeneration('owner-1', 1);
   resetBotReadStateForTests();
   setBotReadStateOwner('owner-1');
+  resetPartnerTaskDoneAckForTests();
   railPanelStore.closeAll();
   railPanelStore.setLampScope(null);
   mocks.dataOwnerId = 'owner-1';
@@ -292,6 +300,7 @@ beforeEach(() => {
   mocks.profileLoadState = 'ready';
   mocks.profilesLoaded = true;
   mocks.remoteBots = [];
+  mocks.remoteCindyIds = new Set();
   mocks.devices = [{ deviceId: 'self-1', name: 'Mac Studio', isSelf: true }];
   mocks.groups = [];
   mocks.unread = {};
@@ -583,6 +592,121 @@ describe('RailBotsPanel', () => {
     expect(items[0]?.textContent).toContain('Pinned Remote');
     expect(items[1]?.textContent).toContain('Local Active');
     expect(items[0]?.querySelector('[aria-label="bots.list.pinned"]')).not.toBeNull();
+  });
+
+  it('honors partner task-completion acknowledgements for local and remote buddies', () => {
+    const localBot = makeLocalBot({ id: 'bot-a', name: 'Alpha', lastMessageAt: 3_000 });
+    const remoteBot = makeRemoteBot({
+      id: 'bot-r1',
+      deviceId: 'dev-mini',
+      deviceName: 'Mac mini',
+      name: 'Remote Helper',
+      activityAt: 2_500,
+    });
+    mocks.profiles = [localBot];
+    mocks.remoteBots = [remoteBot];
+
+    const makeDoneSummary = (doneKey: string) =>
+      ({
+        allTasks: [],
+        sidebarTasks: [{} as import('@/features/bots/useBotWorkspaceData').BotWorkspaceTaskItem],
+        inbox: [],
+        working: [],
+        snoozed: [],
+        archived: [],
+        inboxCount: 1,
+        workingCount: 0,
+        snoozedCount: 0,
+        archivedCount: 0,
+        awaitingCount: 0,
+        errorCount: 0,
+        unreadDoneCount: 1,
+        unreadDoneKeys: [doneKey],
+      }) as import('@/features/bots/useBotWorkspaceData').BotWorkspaceTasksSummary;
+
+    mocks.nestedTasksByPartner = new Map([
+      ['local:bot-a', makeDoneSummary('done-local-1')],
+      ['dev-mini:bot-r1', makeDoneSummary('done-remote-1')],
+    ]);
+
+    render(<RailBotsPanel onClose={vi.fn()} />);
+
+    expect(
+      screen.getByRole('menuitem', { name: /Alpha/ }).querySelector('[data-teammate-status="done"]'),
+    ).not.toBeNull();
+    expect(
+      screen
+        .getByRole('menuitem', { name: /Remote Helper/ })
+        .querySelector('[data-teammate-status="done"]'),
+    ).not.toBeNull();
+
+    const localAckKey = taskCreatorFilterKey(localBot, mocks.cloud)!;
+    act(() => {
+      acknowledgePartnerTaskDone('owner-1', localAckKey, ['done-local-1']);
+    });
+
+    expect(
+      screen.getByRole('menuitem', { name: /Alpha/ }).querySelector('[data-teammate-status="done"]'),
+    ).toBeNull();
+    expect(
+      screen
+        .getByRole('menuitem', { name: /Remote Helper/ })
+        .querySelector('[data-teammate-status="done"]'),
+    ).not.toBeNull();
+
+    fireEvent.click(screen.getByRole('menuitem', { name: /Remote Helper/ }));
+
+    expect(
+      screen
+        .getByRole('menuitem', { name: /Remote Helper/ })
+        .querySelector('[data-teammate-status="done"]'),
+    ).toBeNull();
+  });
+
+  it('respects group notificationMode none and mentions preferences in the rail panel', () => {
+    mocks.groups = [
+      makeGroup({
+        id: 'grp-muted',
+        name: 'Muted Room',
+        notificationMode: 'none',
+        serverBacked: true,
+        serverUnread: { count: 4, mentioned: true },
+        updatedAt: 3_000,
+      }),
+      makeGroup({
+        id: 'grp-mentions-quiet',
+        name: 'Mentions Quiet',
+        notificationMode: 'mentions',
+        serverBacked: true,
+        serverUnread: { count: 2, mentioned: false },
+        updatedAt: 2_500,
+      }),
+      makeGroup({
+        id: 'grp-mentions-ping',
+        name: 'Mentions Ping',
+        notificationMode: 'mentions',
+        serverBacked: true,
+        serverUnread: { count: 3, mentioned: true },
+        updatedAt: 2_000,
+      }),
+    ];
+
+    render(<RailBotsPanel onClose={vi.fn()} />);
+
+    const mutedItem = screen.getByRole('menuitem', { name: /Muted Room/ });
+    expect(mutedItem.querySelector('[data-teammate-muted="none"]')).not.toBeNull();
+    expect(mutedItem.querySelector('[data-teammate-mention]')).toBeNull();
+    expect(mutedItem.textContent).not.toContain('4');
+
+    const quietItem = screen.getByRole('menuitem', { name: /Mentions Quiet/ });
+    expect(quietItem.querySelector('[data-teammate-muted="mentions"]')).not.toBeNull();
+    expect(quietItem.querySelector('[data-teammate-unread-count]')).toBeNull();
+    expect(quietItem.textContent).not.toContain('2');
+
+    const pingItem = screen.getByRole('menuitem', { name: /Mentions Ping/ });
+    expect(pingItem.querySelector('[data-teammate-mention]')).not.toBeNull();
+    expect(pingItem.querySelector('[data-teammate-muted]')).toBeNull();
+    expect(pingItem.textContent).toContain('3');
   });
 
   it('forwards the snooze-aware inboxNow clock to useGroupNestedTasksMap', () => {
