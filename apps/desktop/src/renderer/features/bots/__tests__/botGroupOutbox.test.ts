@@ -1979,3 +1979,78 @@ it('reconciles historical sent receipts outside the viewer latest page without s
     vi.useRealTimers();
   }
 });
+
+it('reconciles a locally retained historical sent receipt without issuing a redundant durable remove', async () => {
+  vi.useFakeTimers();
+  const bridge = coordinatedBridge();
+  mocks.send.mockResolvedValueOnce({ ok: true, messageId: 'server-old-retained' });
+  await enqueueBotGroupSend(draft({ clientId: 'c-old-retained', text: '另一窗口已对账的历史回执' }));
+  await vi.advanceTimersByTimeAsync(0);
+  const saved = (await bridge.snapshot()).entries[0]!;
+
+  resetBotGroupOutboxForTests();
+  const commands: string[] = [];
+  mocks.storage = request => bridge.main.access(request);
+  mocks.command = request => {
+    commands.push(request.action);
+    return bridge.main.command(bridge.sender, request);
+  };
+  mocks.mainSend = (input, execution) => bridge.main.send(bridge.sender, input, execution, mocks.send);
+  mocks.getBotGroup.mockImplementation(async (_groupId, options) => {
+    if (options?.beforeSequence === 101) {
+      return {
+        ok: true,
+        group: {
+          hasMoreBefore: false,
+          pageOldestSequence: 50,
+          messages: [msg({ id: 'server-old-retained', sequence: 50, content: '另一窗口已对账的历史回执', isSelf: true })],
+        },
+      };
+    }
+    return {
+      ok: true,
+      group: {
+        hasMoreBefore: true,
+        pageOldestSequence: 101,
+        messages: [msg({ id: 'server-latest', sequence: 101, content: '最新消息', isSelf: false })],
+      },
+    };
+  });
+  vi.stubGlobal('window', new EventTarget());
+  const stopViewer = registerBotGroupTimelineViewer('g1');
+  const stopOutbox = startBotGroupOutbox();
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    expect(visible('g1', [])).toEqual(['c-old-retained:sent']);
+
+    const otherWindow = Object.assign(new EventEmitter(), { isDestroyed: () => false }) as unknown as WebContents;
+    await bridge.main.command(otherWindow, {
+      action: 'remove',
+      owner: bridge.owner(),
+      groupId: 'g1',
+      clientId: 'c-old-retained',
+      entryRevision: saved.entryRevision!,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(visible('g1', [])).toEqual(['c-old-retained:sent']);
+
+    commands.length = 0;
+    noteBotGroupTimeline(
+      'g1',
+      [msg({ id: 'server-latest', sequence: 101, content: '最新消息', isSelf: false })],
+      beginBotGroupTimelineRead(),
+      { hasMoreBefore: true, beforeSequence: 101 },
+    );
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(mocks.getBotGroup).toHaveBeenCalledTimes(1);
+    expect(mocks.getBotGroup).toHaveBeenCalledWith('g1', { beforeSequence: 101 });
+    expect(visible('g1', [])).toEqual([]);
+    expect(commands).not.toContain('remove');
+  } finally {
+    stopViewer();
+    stopOutbox();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  }
+});

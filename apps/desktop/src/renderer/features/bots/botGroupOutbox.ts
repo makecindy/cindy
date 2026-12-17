@@ -149,19 +149,15 @@ const timelineViewers = new Map<string, Set<symbol>>();
 const viewerPagination = new Map<string, TimelineViewerPagination>();
 const locallyRetained = new Set<string>();
 
-function hasHistoricalSentReceipt(group: GroupOutbox, groupId: string, readToken: number): boolean {
-  return group.entries.some(
-    entry => entry.status === 'sent'
-      && !locallyRetained.has(entryKey(groupId, entry.input.clientId))
-      && (entry.receiptTick ?? 0) < readToken,
-  );
+function hasHistoricalSentReceipt(group: GroupOutbox, readToken: number): boolean {
+  return group.entries.some(entry => entry.status === 'sent' && (entry.receiptTick ?? 0) < readToken);
 }
 
 function hasPendingReceiptReconciliation(): boolean {
   for (const [groupId, group] of groups) {
     if (timelineViewers.has(groupId)) {
       const paging = viewerPagination.get(groupId);
-      if (paging?.hasMoreBefore && hasHistoricalSentReceipt(group, groupId, paging.readToken)) return true;
+      if (paging?.hasMoreBefore && hasHistoricalSentReceipt(group, paging.readToken)) return true;
     } else if (group.entries.some(entry => entry.status === 'sent')) {
       return true;
     }
@@ -362,11 +358,11 @@ export function startBotGroupOutbox(): () => void {
         ? { conversationKind: 'direct' as const } : undefined;
       if (timelineViewers.has(groupId)) {
         const paging = viewerPagination.get(groupId);
-        if (!paging || !paging.hasMoreBefore || !hasHistoricalSentReceipt(group, groupId, paging.readToken)) continue;
+        if (!paging || !paging.hasMoreBefore || !hasHistoricalSentReceipt(group, paging.readToken)) continue;
         const requestAuthEpoch = authRecoveryEpoch;
         let before = paging.beforeSequence;
         let hasMore: boolean = paging.hasMoreBefore;
-        while (hasMore && Number.isFinite(before) && hasHistoricalSentReceipt(group, groupId, paging.readToken)) {
+        while (hasMore && Number.isFinite(before) && hasHistoricalSentReceipt(group, paging.readToken)) {
           if (!current() || authPaused) return;
           const result = await botGroupApi()!.getBotGroup(groupId, { ...options, beforeSequence: before });
           if (!current()) return;
@@ -904,7 +900,7 @@ export function noteBotGroupTimeline(
       existing.hasMoreBefore = false;
     }
     const currentPaging = viewerPagination.get(groupId);
-    if (currentPaging?.hasMoreBefore && timelineViewers.has(groupId) && hasHistoricalSentReceipt(group, groupId, currentPaging.readToken)) {
+    if (currentPaging?.hasMoreBefore && timelineViewers.has(groupId) && hasHistoricalSentReceipt(group, currentPaging.readToken)) {
       wakeCoordinator();
     }
   }
