@@ -61,6 +61,7 @@ import { isOwnerOwnMessage } from '../input-handoff/ownerMessage.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
 import { isHiddenPendingQueueClientId, visibleSessionQueueBlock, QUEUE_MOVE_ANCHOR_STALE, type QueueMoveAnchor } from '@cindy/maker-shared/queue';
 import { throwIpcError } from '../utils/ipcValidate.js';
+import { WORKTREE_PROVISIONING_LOCK_ID } from '../../shared/worktreeProvisioning.js';
 
 import {
   ACP_BYOK_MODEL_RELAY_REVOKED_REASON,
@@ -717,6 +718,7 @@ interface SessionInputState {
   lastUserActionAt: number | null;
   queuedRoute: Pick<AgentInputCreateOpts, 'model' | 'providerId' | 'effort' | 'fastMode'> | null;
   pendingQueue: AgentInputQueuedMessage[];
+  handoffFirstInputClientId?: string;
   unsentInputs: Map<string, RetainedUnsentInput>;
   pendingCompacts: PendingCompactRequest[];
   steeringQueueClientIds: string[];
@@ -1108,6 +1110,7 @@ function tailRecoveryKey(tail: AgentInputTailRecovery | undefined): string {
 
 function requiresTailRecoveryChange(error: string): boolean {
   return requiresAgentErrorConfigurationChange(error) || error.includes('[REMOTE_AGENT_MEMBER_BUDGET_PAUSED]')
+    || error.includes('[REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED]')
     || isImageInputUnsupportedError(error);
 }
 
@@ -2129,6 +2132,21 @@ export class AgentInputCoordinator {
     return state.pendingQueue.length > 0 || state.pendingCompacts.length > 0;
   }
 
+  *listSessionsPreparingHandoffFirstInput(): Iterable<string> {
+    for (const [sessionId, state] of this.states) {
+      const clientId = state.handoffFirstInputClientId;
+      if (clientId === undefined) continue;
+      const active = state.activeTurn;
+      if (active?.item?.clientId === clientId || active?.batchItems?.some(item => item.clientId === clientId)) {
+        yield sessionId;
+      } else if (!state.queuePaused && !state.executionPausedByOwner && !state.recovery
+        && !state.queueInteractionLocks.includes(WORKTREE_PROVISIONING_LOCK_ID)
+        && state.pendingQueue.some(item => item.clientId === clientId && item.held !== true)) {
+        yield sessionId;
+      }
+    }
+  }
+
   hasQueuedItemWhere(
     sessionId: string,
     predicate: (item: AgentInputQueuedMessage) => boolean,
@@ -2358,6 +2376,7 @@ export class AgentInputCoordinator {
     item: AgentInputQueuedMessage,
     opts?: {
       wasFirst?: boolean;
+      handoffFirstInput?: boolean;
       sendAtMs?: number;
       resumeRestorePausedQueue?: boolean;
       manualUiSend?: boolean;
@@ -2402,6 +2421,7 @@ export class AgentInputCoordinator {
       }
     }
     this.rememberEnqueuedClientId(state, item.clientId);
+    if (opts?.handoffFirstInput) state.handoffFirstInputClientId = item.clientId;
     const schedulerOrigin = isSchedulerOriginItem(item) && !isManualSchedulerContinuation(item);
     const liveQuotaSendPending = state.activeTurn?.liveQuotaSendPending === true;
     const automaticOrigin = isAutomaticOriginItem(item)

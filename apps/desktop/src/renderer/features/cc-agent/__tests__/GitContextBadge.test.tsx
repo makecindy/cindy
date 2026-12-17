@@ -1196,6 +1196,13 @@ describe('SessionPrManager', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
+  it('enables spill reversion on both pinned and unpinned PR lists', async () => {
+    const f = fixture();
+    await f.open();
+    const groups = managerMocks.sortables.filter(({ element }) => element.isConnected);
+    expect(groups.map(({ options }) => options.revertOnSpill)).toEqual([true, true]);
+  });
+
   it('reorders only by dragging within a group and excludes removed rows', async () => {
     const f = fixture();
     await f.open();

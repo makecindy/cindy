@@ -1,3 +1,4 @@
+import { createWave4PluginConfirmationsCore } from '../../agent/wave4/pluginConfirmationsCore.js';
 import { createWave4PluginInteractionCore } from '../../agent/wave4/pluginInteractionCore.js';
 import { readAuthEndpoints } from '../../auth/endpoints.mjs';
 import type { HostIpcHandlerContext } from '../../ipc-bindings/index.js';
@@ -5,15 +6,32 @@ import { resolveHostRegion } from '../../profile-path.mjs';
 import type { PluginsServices } from './plugins.js';
 import type { SharedWiringServices } from './services.js';
 
-export type Wave4PluginInteractionServices = Pick<SharedWiringServices,
-  'account' | 'admission' | 'agentGraph' | 'capturePluginAnswer' | 'captureWave4' | 'currentGateway'
-  | 'hostLog' | 'hostWriteRefusal' | 'listProviders' | 'profileDir' | 'readPluginInteractionSources'
-  | 'runtime' | 'sessionControlAdmission' | 'taskWriteAdmission'
+export type Wave4PluginInteractionServices = Pick<
+  SharedWiringServices,
+  | 'account'
+  | 'admission'
+  | 'agentGraph'
+  | 'capturePluginAnswer'
+  | 'captureWave4'
+  | 'currentGateway'
+  | 'eventHub'
+  | 'hostLog'
+  | 'hostWriteRefusal'
+  | 'listProviders'
+  | 'pluginWindowPrompts'
+  | 'profileDir'
+  | 'readPluginInteractionSources'
+  | 'readSessionOwnerStamp'
+  | 'runtime'
+  | 'sessionControlAdmission'
+  | 'targetedConfirmations'
+  | 'taskWriteAdmission'
 > & Pick<PluginsServices, 'layout' | 'plugins'>;
 
 export function wireWave4PluginInteraction(ports: Wave4PluginInteractionServices) {
-  let core: ReturnType<typeof createWave4PluginInteractionCore> | undefined;
-  const runtime = () => core ??= createWave4PluginInteractionCore({
+  let confirmationsCore: ReturnType<typeof createWave4PluginConfirmationsCore> | undefined;
+  let interactionCore: ReturnType<typeof createWave4PluginInteractionCore> | undefined;
+  const runtime = () => interactionCore ??= createWave4PluginInteractionCore({
     profileDir: ports.profileDir,
     admission: ports.taskWriteAdmission,
     lease: () => ports.sessionControlAdmission ? ports.sessionControlAdmission.current() : ports.admission,
@@ -32,6 +50,19 @@ export function wireWave4PluginInteraction(ports: Wave4PluginInteractionServices
     warn: (message, fields) => ports.hostLog.warn(message, fields),
   });
   return {
+    wave4PluginConfirmations() {
+      return confirmationsCore ??= createWave4PluginConfirmationsCore({
+        admission: ports.taskWriteAdmission,
+        lease: () => ports.sessionControlAdmission?.current() ?? ports.admission,
+        plugins: () => ports.plugins,
+        confirmations: () => ports.targetedConfirmations,
+        windowPrompts: () => ports.pluginWindowPrompts ?? null,
+        readOwnerStamp: () => ports.readSessionOwnerStamp(),
+        publishPush: (channel, payload, ownerStamp) => {
+          ports.eventHub.publish({ type: 'plugin_push', channel, payload, ownerStamp });
+        },
+      });
+    },
     captureLibraryOverview(request: HostIpcHandlerContext) {
       return ports.captureWave4(request)?.operation('plugins', 'ghosts:library-overview');
     },

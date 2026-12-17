@@ -297,6 +297,12 @@ export function isAcpAccountLicenseRequiredError(message: string, reason?: unkno
   return reason === 'acp-auth-required' && message.trim() === ACP_ACCOUNT_LICENSE_REQUIRED_MESSAGE;
 }
 
+export const ACP_SOURCE_UNAVAILABLE_MESSAGE = 'The current model source is unavailable.';
+
+export function isAcpSourceUnavailableError(message: string, reason?: unknown): boolean {
+  return reason === 'provider_auth_or_access' && message.trim() === ACP_SOURCE_UNAVAILABLE_MESSAGE;
+}
+
 export const ACP_BYOK_MODEL_RELAY_REVOKED_REASON = 'acp-byok-model-relay-revoked';
 export const ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE =
   'Authorization to use enterprise BYOK models is no longer valid. Check that you still have access before starting a new task.';

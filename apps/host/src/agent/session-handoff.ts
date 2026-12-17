@@ -312,9 +312,7 @@ export function createHostSessionHandoff(ports: {
         if (outcome.state === 'failed') return { state: 'failed' as const, message: outcome.message, ...(outcome.cancelled ? { cancelled: true as const } : {}) };
         return { state: 'provisioning' as const };
       },
-      rollbackUnsentSession: async (id: string) => {
-        await deleteUnsentSessionRow(id);
-      },
+      rollbackUnsentSession: async (id: string) => Boolean(await deleteUnsentSessionRow(id)),
     } : {}),
     openSessionCommit: async (row, assertCurrent) => {
       const db = getDbClient();
