@@ -23,6 +23,12 @@ describe('documented supplier interfaces', () => {
       efforts: ['low', 'high'], defaultEffort: 'low', supportsReasoning: true, reasoningRequired: true,
       contextWindow: 8192, route: selected.route,
     });
+    const threeLevels: CatalogModel = {
+      ...manual, reasoningOverride: 'low-medium-high', efforts: ['low', 'medium', 'high'], defaultEffort: 'medium',
+    };
+    expect(modelWithInterface(threeLevels, selected)).toMatchObject({
+      efforts: threeLevels.efforts, displayEfforts: threeLevels.efforts, defaultEffort: 'medium', supportsReasoning: true,
+    });
     expect(modelWithInterface(manual, { ...selected, defaults: { supportsReasoning: false } })).toMatchObject({
       efforts: [], displayEfforts: [], defaultEffort: null, supportsReasoning: false,
     });
