@@ -40,6 +40,7 @@ function isSoftwareKeyboardEvent(event?: KeyboardEventPayload): boolean {
 
 export interface IosKeyboardFocusRecoveryOptions {
   enabled: boolean;
+  nativeHandlesHide?: boolean;
   editable: boolean;
   blur(): void;
   focus(): void;
@@ -67,6 +68,7 @@ export function useIosKeyboardFocusRecovery(
 
   const focusedRef = useRef(false);
   const softwareKeyboardVisibleRef = useRef(false);
+  const softwareKeyboardExpectedRef = useRef(false);
   const keyboardHiddenWhileFocusedRef = useRef(false);
   const recoveryPhaseRef = useRef<RecoveryPhase>('idle');
   const recoveryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -123,6 +125,7 @@ export function useIosKeyboardFocusRecovery(
       : null;
     if (!keyboard) {
       softwareKeyboardVisibleRef.current = false;
+      softwareKeyboardExpectedRef.current = false;
       keyboardHiddenWhileFocusedRef.current = false;
       touchOriginRef.current = null;
       return undefined;
@@ -130,19 +133,28 @@ export function useIosKeyboardFocusRecovery(
     softwareKeyboardVisibleRef.current = typeof keyboard.isVisible === 'function'
       ? Boolean(keyboard.isVisible())
       : false;
+    softwareKeyboardExpectedRef.current = false;
     const handleWillShow = (event?: KeyboardEventPayload) => {
       if (!isSoftwareKeyboardEvent(event)) return;
+      if (focusedRef.current) softwareKeyboardExpectedRef.current = true;
       keyboardHiddenWhileFocusedRef.current = false;
     };
     const handleDidShow = (event?: KeyboardEventPayload) => {
-      if (!isSoftwareKeyboardEvent(event)) return;
+      if (!isSoftwareKeyboardEvent(event)) {
+        softwareKeyboardVisibleRef.current = false;
+        if (event?.endCoordinates?.height !== 0) softwareKeyboardExpectedRef.current = false;
+        keyboardHiddenWhileFocusedRef.current = softwareKeyboardExpectedRef.current
+          && focusedRef.current && recoveryPhaseRef.current === 'idle';
+        return;
+      }
+      if (focusedRef.current) softwareKeyboardExpectedRef.current = true;
       softwareKeyboardVisibleRef.current = true;
       keyboardHiddenWhileFocusedRef.current = false;
     };
     const handleHide = () => {
       const wasVisible = softwareKeyboardVisibleRef.current;
       softwareKeyboardVisibleRef.current = false;
-      if (wasVisible && focusedRef.current && recoveryPhaseRef.current === 'idle') {
+      if (!options.nativeHandlesHide && wasVisible && focusedRef.current && recoveryPhaseRef.current === 'idle') {
         keyboardHiddenWhileFocusedRef.current = true;
       }
     };
@@ -153,8 +165,9 @@ export function useIosKeyboardFocusRecovery(
     ];
     return () => {
       for (const subscription of subscriptions) subscription.remove();
+      softwareKeyboardExpectedRef.current = false;
     };
-  }, [options.enabled, options.keyboard]);
+  }, [options.enabled, options.keyboard, options.nativeHandlesHide]);
 
   useEffect(() => () => {
     clearPendingRecovery();
@@ -164,6 +177,7 @@ export function useIosKeyboardFocusRecovery(
 
   const onFocus = useCallback(() => {
     focusedRef.current = true;
+    softwareKeyboardExpectedRef.current = false;
     keyboardHiddenWhileFocusedRef.current = false;
     if (recoveryPhaseRef.current !== 'idle') {
       recoveryPhaseRef.current = 'idle';
@@ -181,6 +195,7 @@ export function useIosKeyboardFocusRecovery(
       return true;
     }
     focusedRef.current = false;
+    softwareKeyboardExpectedRef.current = false;
     keyboardHiddenWhileFocusedRef.current = false;
     touchOriginRef.current = null;
     return false;
@@ -189,6 +204,7 @@ export function useIosKeyboardFocusRecovery(
   const reset = useCallback(() => {
     clearPendingRecovery();
     recoveryPhaseRef.current = 'idle';
+    softwareKeyboardExpectedRef.current = false;
     keyboardHiddenWhileFocusedRef.current = false;
     touchOriginRef.current = null;
   }, [clearPendingRecovery]);
