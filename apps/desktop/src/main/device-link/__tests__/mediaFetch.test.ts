@@ -1117,16 +1117,6 @@ describe('fetchLocalMediaToOss — baseDir / maxBytes 服务端强制约束', ()
   });
 });
 
-describe('__testing.isInsideRealDir', () => {
-  it('子树内 / 相等 → true;越界 / 兄弟前缀 → false', () => {
-    const inside = __testing.isInsideRealDir;
-    expect(inside(path.resolve('/a/b/c.png'), path.resolve('/a/b'))).toBe(true);
-    expect(inside(path.resolve('/a/b'), path.resolve('/a/b'))).toBe(true);
-    expect(inside(path.resolve('/a/c.png'), path.resolve('/a/b'))).toBe(false);
-    expect(inside(path.resolve('/a/bb/c.png'), path.resolve('/a/b'))).toBe(false);
-  });
-});
-
 describe('local reads for a requester without an encrypted relay recipient', () => {
   const url = 'xdt-image://sess/chat.png';
   const thumb = Buffer.from('RIFF\u0000\u0000\u0000\u0000WEBPVP8 tiny');
@@ -1210,5 +1200,15 @@ describe('local reads for a requester without an encrypted relay recipient', () 
     await expect(invoke({ url: sensitive, prepareOnly: true })).rejects.toThrow(/敏感目录/);
     expect(openMock).not.toHaveBeenCalled();
     expect(uploadLocalFile).not.toHaveBeenCalled();
+  });
+});
+
+describe('__testing.isInsideRealDir', () => {
+  it('子树内 / 相等 → true;越界 / 兄弟前缀 → false', () => {
+    const inside = __testing.isInsideRealDir;
+    expect(inside(path.resolve('/a/b/c.png'), path.resolve('/a/b'))).toBe(true);
+    expect(inside(path.resolve('/a/b'), path.resolve('/a/b'))).toBe(true);
+    expect(inside(path.resolve('/a/c.png'), path.resolve('/a/b'))).toBe(false);
+    expect(inside(path.resolve('/a/bb/c.png'), path.resolve('/a/b'))).toBe(false);
   });
 });
