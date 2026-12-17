@@ -4,6 +4,8 @@ description: "选择文件夹、使用隔离副本，并在同一任务中继续
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/renderer/features/cc-agent/NewMakerDraftRoute.tsx"
+  - "apps/desktop/src/renderer/state/newMakerDraft.ts"
   - "apps/desktop/src/main/worktree/projectCheckoutCore.ts"
   - "apps/desktop/src/main/worktree/checkoutAdviceCore.ts"
   - "apps/desktop/src/main/worktree/hibernateWorktreeCore.ts"
@@ -41,8 +43,8 @@ sources:
   - "apps/mobile/src/session/WorktreeRestoreBanner.tsx"
   - "docs/faq.md"
   - "packages/maker-core/src/agents/claude-code/translator.ts"
-verified: 2026-12-16
-verifiedRevision: 1434a6752accbf2ad436aef62ab354654d1a5e1a
+verified: 2026-12-17
+verifiedRevision: c82d63f5d81798dabf895d599e24f151f7d2d646
 ---
 
 1. 新建任务，选择包含文件的项目目录。告诉 Cindy 要改哪个文件、希望得到什么结果。
@@ -56,7 +58,9 @@ verifiedRevision: 1434a6752accbf2ad436aef62ab354654d1a5e1a
 - **按需创建** 适合先查代码。Cindy 会记住任务开始时所选分支的提交，只读查询这次提交。让 Cindy 编辑、编译或测试时，它会把同一版代码检出到独立工作区，在原任务里继续。主目录里的未提交修改不会带进来。
 - **立即创建** 适合一开始就要开发，或要在输入框中用 `@` 挑选副本里的文件。选择稀疏检出配置后，创建副本时仍会使用这份配置。
 
-桌面和手机会在当前客户端记住项目选择。远程操作时，不同电脑上的同名项目分别保存。没有设置过的远程项目沿用执行电脑的默认值。仓库以往准备较慢时，菜单会推荐按需创建。按需查询支持执行电脑上的 Claude Code、Codex 和 Pi。使用其他引擎或执行端不支持时，开启隔离的任务会先准备副本。准备失败时，检查磁盘空间和项目目录后重新发送消息。
+在桌面端选择 Git 仓库里的子目录时，Cindy 默认直接在所选目录工作。若这个目录包含多个独立仓库，想隔离修改，请先选择要修改的仓库根目录，再打开 **新建独立副本**。在子目录上主动打开这个开关，会为所属仓库创建副本，副本里只包含所选提交中的内容。
+
+桌面和手机会在当前客户端记住项目选择。远程操作时，不同电脑上的同名项目分别保存。选择远程仓库根目录且未设置过该项目时，沿用执行电脑的默认值。仓库以往准备较慢时，菜单会推荐按需创建。按需查询支持执行电脑上的 Claude Code、Codex 和 Pi。使用其他引擎或执行端不支持时，开启隔离的任务会先准备副本。准备失败时，检查磁盘空间和项目目录后重新发送消息。
 
 打开自动清理后，符合闲置期限的独占副本可以休眠。Cindy 会保留未提交改动、运行中、排队中、等待回复、被自动化或其他任务使用的工作区。需要备份大文件但预计腾不出多少空间时，也会保留副本。下次发送消息会自动恢复。
 
