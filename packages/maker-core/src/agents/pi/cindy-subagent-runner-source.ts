@@ -579,6 +579,7 @@ function main() {
       state.heartbeatTimer = undefined;
       if (state.terminal) return;
       writeHeartbeatNow();
+      if (state.transcriptRemainder) flushTranscriptNow(state, state.transcriptTruncated);
       armHeartbeat();
     }, HEARTBEAT_MS);
     if (state.heartbeatTimer && typeof state.heartbeatTimer.unref === 'function') state.heartbeatTimer.unref();

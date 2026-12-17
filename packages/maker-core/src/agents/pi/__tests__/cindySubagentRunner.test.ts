@@ -191,7 +191,7 @@ async function makeFixture(options: {
   legacyBridge?: boolean;
   bridgeFileMissing?: boolean;
   instrumentFs?: boolean;
-  transcriptWriteFault?: 'partial' | 'zero' | 'open' | 'control' | 'partial-control';
+  transcriptWriteFault?: 'partial' | 'zero' | 'open' | 'control' | 'partial-control' | 'idle-result';
   burstToolWaves?: { waves: number; perWave: number; intervalMs: number; toolNamePrefix?: string };
   sigtermBufferedBurst?: number;
   maxTranscriptBytesOverride?: number;
@@ -287,6 +287,7 @@ injectedFs.readFileSync = function (file, ...rest) {
   const oAppend = r.appendFileSync.bind(r), oFsync = r.fsyncSync.bind(r), oRename = r.renameSync.bind(r), oClose = r.closeSync.bind(r);
   const fds = new Map();
   const log = (entry) => oAppend(mf, JSON.stringify(entry) + '\\n', 'utf8');
+  let failedResultWrites = 0;
   let failedControlWrites = 0;
   let fault = ${JSON.stringify(options.transcriptWriteFault ?? '')};
   r.openSync = function (t, ...a) {
@@ -305,6 +306,10 @@ injectedFs.readFileSync = function (file, ...rest) {
     const p = fds.get(fd);
     if (!p || !p.endsWith('transcript.jsonl')) return oWrite(fd, ...a);
     log({ op: 'transcript_write', target: p });
+    if (fault === 'idle-result' && a[0].includes('tool_execution_end') && failedResultWrites++ < 2) {
+      log({ op: 'fault_result' });
+      throw Object.assign(new Error('tool result unavailable'), { code: 'EIO' });
+    }
     if (fault === 'partial-control' && a[0].includes('cindy.subagent.control')) {
       const [buffer, offset] = a;
       fault = 'control';
@@ -392,6 +397,18 @@ setTimeout(() => process.exit(0), 60000).unref();
   const approvalIds = options.approvalIds ?? (options.approval ? ['approval-1'] : []);
   const fixtureLifecycle = options.commentaryThenHang
     ? `process.stdout.write(JSON.stringify({ type: 'message_end', message: { role: 'assistant', stopReason: 'toolUse', content: [{ type: 'text', text: 'Inspecting the files now' }, { type: 'toolCall', id: 'inspect', name: 'read', arguments: { path: 'a.txt' } }] } }) + '\\n');`
+    : options.transcriptWriteFault === 'idle-result'
+    ? `const statusPath = path.join(subagentRunDir, 'status.json');
+      const finishFirstTool = () => {
+        if (JSON.parse(fs.readFileSync(statusPath, 'utf8')).tasks[0]?.toolUses !== 2) return;
+        fs.unwatchFile(statusPath, finishFirstTool);
+        process.stdout.write(JSON.stringify({
+          type: 'tool_execution_end', toolName: 'burst-tool-1',
+          result: { content: [{ type: 'text', text: 'first result' }] },
+        }) + '\\n');
+      };
+      fs.watchFile(statusPath, { interval: 50 }, finishFirstTool);
+      finishFirstTool();`
     : options.outputThenHang
     ? `process.stdout.write(JSON.stringify({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: ${fixtureOutput} }], usage: { input: 3, output: 2, cost: { total: 0.01 } } } }) + '\\n');`
     : options.hang
@@ -2516,6 +2533,32 @@ describe('Cindy durable PI Subagent runner', () => {
           .filter(type => type === 'cindy.subagent.control')).toHaveLength(1);
       }
       expect(metrics.filter((entry) => entry.op === 'fault_control')).toHaveLength(2);
+    });
+
+    it('retries a failed transcript flush while a parallel tool stays idle', async () => {
+      const fixture = await makeFixture({
+        burstToolWaves: { waves: 1, perWave: 2, intervalMs: 0 },
+        instrumentFs: true,
+        transcriptWriteFault: 'idle-result',
+        heartbeatMsOverride: 250,
+      });
+      await waitFor(async () => {
+        const [run] = await listPiSubagentRuns(fixture.root);
+        return run?.tasks[0]?.toolUses === 2 ? run : null;
+      });
+      const metrics = await waitFor(async () => {
+        const entries = await readFsMetrics(fixture.fsMetricsFile);
+        const fault = entries.findIndex(entry => entry.op === 'fault_result');
+        return fault >= 0 && entries.slice(fault).filter(entry => entry.op === 'heartbeat_write').length >= 3
+          ? entries : null;
+      }, undefined, 'idle heartbeats after a failed result write');
+      expect(metrics.filter(entry => entry.op === 'fault_result')).toHaveLength(2);
+      const [run] = await listPiSubagentRuns(fixture.root);
+      expect(run.state).toBe('running');
+      const page = await readPiSubagentTranscriptPage(fixture.root, fixture.runId, { limit: 20 });
+      expect(page.entries.filter(entry => entry.toolPhase === 'end').map(entry => entry.content)).toEqual(['first result']);
+      await expect(controlPiSubagentRuns(fixture.root, fixture.runId, 'stop')).resolves.toBe(1);
+      await waitForClose(fixture.child, fixture.stderr);
     });
 
     it('decouples idle heartbeats from status.json while advancing projected updatedAt', async () => {
