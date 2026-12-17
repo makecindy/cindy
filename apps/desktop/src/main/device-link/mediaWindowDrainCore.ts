@@ -16,7 +16,7 @@ interface Document {
 
 export type DrainRequest = Pick<Document, 'instanceId' | 'streamId' | 'connectionGeneration' | 'documentId' | 'owner'> & {
   method: 'media.drain';
-  phase: 'drain' | 'confirm';
+  phase: 'drain' | 'hold' | 'release';
   channel: string;
   operation: string;
   sequence: number;
@@ -24,9 +24,9 @@ export type DrainRequest = Pick<Document, 'instanceId' | 'streamId' | 'connectio
 };
 
 export function drainReceiptBytes(request: DrainRequest) {
-  return Buffer.from(JSON.stringify(['cindy-media-drained', 1, request.phase, request.channel, request.sequence, request.operation,
+  return Buffer.from(JSON.stringify(['cindy-media-drained', 2, request.phase, request.channel, request.sequence, request.operation,
     request.instanceId, request.streamId, request.connectionGeneration, request.documentId,
-    request.owner.dataOwnerId, request.owner.ownerGeneration, request.documents, 0, 0, 'released']));
+    request.owner.dataOwnerId, request.owner.ownerGeneration, request.documents, 0, 0, request.phase === 'hold' ? 'paused' : 'released']));
 }
 
 function changed(): never { throw Error('REMOTE_MEDIA_PARTICIPANTS_CHANGED'); }
@@ -58,16 +58,38 @@ export function createMediaWindows(key: KeyObject) {
       const channel = randomUUID();
       let sequence = 0;
       let pending: { bytes: Buffer; check: Check } | undefined;
+      let held: { release: Check; bytes: Buffer } | undefined;
+      let closed = false;
+      function finish() {
+        if (!held) return;
+        held.release();
+        held = undefined;
+        busy = false;
+      }
       async function drain(request: DrainRequest, signal: AbortSignal) {
-        if (request.phase === 'confirm') {
+        if (closed || request.method !== 'media.drain') changed();
+        if (request.phase === 'release') {
+          const bytes = drainReceiptBytes(request);
+          if (!held?.bytes.equals(bytes)) changed();
+          finish();
+          return sign(null, bytes, key).toString('base64url');
+        }
+        if (request.phase === 'hold') {
           const proof = pending;
           if (!proof || busy || !proof.bytes.equals(drainReceiptBytes(request))) changed();
           pending = undefined;
+          const bytes = drainReceiptBytes({ ...request, phase: 'release' });
+          busy = true;
+          const release = remoteMediaTraffic.pause();
+          held = { bytes, release };
+          await release.drain();
           signal.throwIfAborted();
+          if (held?.release !== release) changed();
+          release.assertDrained();
           proof.check();
           return sign(null, proof.bytes, key).toString('base64url');
         }
-        if (busy || request.phase !== 'drain' || request.method !== 'media.drain' || request.channel !== channel ||
+        if (busy || request.phase !== 'drain' || request.channel !== channel ||
             !Number.isSafeInteger(request.sequence) || request.sequence <= sequence ||
             typeof request.operation !== 'string' || !/^[a-f0-9-]{36}$/.test(request.operation) ||
             request.instanceId !== ports.instanceId || !Array.isArray(request.documents)) changed();
@@ -80,7 +102,7 @@ export function createMediaWindows(key: KeyObject) {
           ports.check();
           signal.throwIfAborted();
           const frames = ports.frames();
-          if (initial !== revision || !matchesHostIpcOwnerStamp(ports.owner(), request.owner) ||
+          if (closed || initial !== revision || !matchesHostIpcOwnerStamp(ports.owner(), request.owner) ||
               !names.length || names.length !== frames.length || names.length !== request.documents.length ||
               new Set(frames).size !== frames.length || new Set(names).size !== names.length ||
               frames.some(frame => !live.has(frame)) || names.some((name, i) => name !== request.documents[i]) ||
@@ -117,17 +139,17 @@ export function createMediaWindows(key: KeyObject) {
           assertCurrent();
           empty();
           const activity = remoteMediaTraffic.activity();
-          const check = () => {
+          const check = (offset = 2) => {
             assertCurrent();
             empty();
-            if (remoteMediaTraffic.generation() !== epoch + 1 || remoteMediaTraffic.activity() !== activity) changed();
+            if (remoteMediaTraffic.generation() !== epoch + offset || remoteMediaTraffic.activity() !== activity) changed();
           };
-          check();
-          pending = { bytes: drainReceiptBytes({ ...request, phase: 'confirm' }), check };
+          check(1);
+          pending = { bytes: drainReceiptBytes({ ...request, phase: 'hold' }), check };
           return sign(null, drainReceiptBytes(request), key).toString('base64url');
         } finally { busy = false; }
       }
-      return { channel, drain };
+      return { channel, drain, close() { closed = true; pending = undefined; finish(); } };
     },
   };
 }

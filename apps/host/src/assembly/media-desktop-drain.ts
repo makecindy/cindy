@@ -19,14 +19,28 @@ export async function drainMediaDesktop(ctx: HostIpcHandlerContext, documents: R
   };
   const check = () => { signal.throwIfAborted(); client.check(); window.check(); };
   async function exchange(input: DrainRequest) {
-    check();
-    const proof = await bridge!.call(input, { signal });
-    check();
+    const releasing = input.phase === 'release';
+    const verifyClient = releasing ? client.check : check;
+    verifyClient();
+    const proof = await bridge!.call(input, { signal: releasing ? AbortSignal.timeout(5000) : signal });
+    verifyClient();
     if (typeof proof !== 'string' || !/^[a-zA-Z0-9_-]{86}$/.test(proof) ||
         Buffer.from(proof, 'base64url').toString('base64url') !== proof ||
         !verify(null, drainReceiptBytes(input), window.key, Buffer.from(proof, 'base64url')))
       throw Error('MEDIA_DRAIN_UNCONFIRMED');
   }
   await exchange(request);
-  return { check, confirm: () => exchange({ ...request, phase: 'confirm' }) };
+  let requested = false;
+  return {
+    check,
+    async confirm() {
+      check();
+      if (requested) throw Error('MEDIA_DRAIN_ALREADY_REQUESTED');
+      requested = true;
+      await exchange({ ...request, phase: 'hold' });
+    },
+    async release() {
+      if (requested) await exchange({ ...request, phase: 'release' });
+    },
+  };
 }

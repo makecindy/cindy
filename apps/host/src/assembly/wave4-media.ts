@@ -8,6 +8,7 @@ import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/cl
 import { createLogger } from '../../../desktop/src/main/logger.js';
 import { getUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+import { includeStoredMediaReferences } from '../agent/wave4/mediaStoredReferencesCore.js';
 import { getHostProtectedDraftMediaUrlsSync } from '../agent/composer-drafts.js';
 import { assertHostTaskOwner, captureHostTaskWriteAdmission } from '../agent/provisional-session-commit.js';
 import { captureSenderOutbox, createMediaDraftProtector, type MediaDraftPorts } from '../agent/wave4/mediaDraftProtector.js';
@@ -86,6 +87,8 @@ function bindMedia(ctx: HostAssemblyContext): Record<string, HostIpcBinding> {
           current();
           const drafts = getHostProtectedDraftMediaUrlsSync(ownerId);
           const live = new Set(hostChatAttachments.collectCindyMediaHashes([...urls, ...queued, ...drafts]));
+          includeStoredMediaReferences(snapshot.client, live);
+          current();
           loaded = true;
           return { live, complete: false, assertCurrent: current };
         },

@@ -207,6 +207,7 @@ export function connectHostPlatformClient(config: HostDelegationConfig, getMainW
     const peer = rpc = createHostPlatformRpc(socket, { assertCurrent: check, execute: (op, signal) => execute(op, signal, media) });
     socket.on('error', () => { });
     socket.once('close', () => {
+      media.close();
       void peer.whenDrained().then(() => {
         if (closed) return;
         try { check(); } catch { return; }

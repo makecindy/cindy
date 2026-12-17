@@ -70,6 +70,7 @@ async function handle(input: Command) {
           return verify;
         },
       });
+      socket.once('close', media.close);
       createHostPlatformRpc(socket, {
         assertCurrent() {},
         async execute(value, signal) {
@@ -79,6 +80,22 @@ async function handle(input: Command) {
           const result = media.drain(request, signal);
           entered.resolve();
           prior = await result;
+          if (request.phase === 'hold') {
+            if (mode === 'disconnect') socket.terminate();
+            if (mode === 'drop-hold') return null;
+            if (mode === 'in-flight') {
+              await assert.rejects(media.drain({ ...request, phase: 'release', operation: randomUUID() }, signal));
+              await assert.rejects(access().get(4096), /REMOTE_MEDIA_CACHE_CLEARED/);
+              await assert.rejects(access().put(bytes, 'image/png'), /REMOTE_MEDIA_CACHE_CLEARED/);
+              assert.throws(() => store.recordLocal('device', 'late', bytes, 'image/png'), /REMOTE_MEDIA_CACHE_CLEARED/);
+              mode = 'excluded';
+            }
+            if (mode === 'new-reference') {
+              const url = db.prepare('SELECT hash FROM media_blobs WHERE bytes=6').pluck().get();
+              assert.equal(typeof url, 'string');
+              db.prepare('INSERT INTO messages(content) VALUES (?)').run('cindy-media://blobs/' + url + '.png');
+            }
+          }
           if (mode === 'late') {
             signal.addEventListener('abort', () => cancelled.resolve(), { once: true });
             delayed.resolve();
@@ -122,6 +139,11 @@ async function handle(input: Command) {
       mock.restoreAll();
       return { hash, pid: process.pid, seed: process.env.CINDY_TEST_SLOW_FS_SEED, writeMs };
     }
+    case 'after-disconnect':
+      if (socket.readyState !== WebSocket.CLOSED) await new Promise<void>(resolve => socket.once('close', () => resolve()));
+      store.recordLocal('device', 'after-close', bytes, 'image/png');
+      return count();
+    case 'excluded': return mode === 'excluded';
     case 'waiting': await delayed.promise; return true;
     case 'resume': await cancelled.promise; resumed.resolve(); return true;
     case 'entered': await entered.promise; return count();

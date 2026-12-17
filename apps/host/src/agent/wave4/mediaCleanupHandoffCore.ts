@@ -28,6 +28,7 @@ export interface MediaWindowPause {
 }
 
 export interface CleanupParticipants {
+  captureWindowSet(expected: ReadonlySet<DocumentRegistration>): Check;
   captureProfiles(): {
     assertExclusive: Check;
     complete: boolean;
@@ -116,7 +117,7 @@ export function captureSingleMediaLedger(
   let history: string | undefined;
   function inspect() {
     const entries = fs.readdirSync(profile);
-    if (!entries.includes(name)) unavailable();
+    if (!entries.includes(name) || entries.some(entry => entry.toLowerCase() === 'profiles')) unavailable();
     for (const entry of entries) {
       if (entry === historyFile) continue;
       if (entry === name || entry === name + '.model-defaults-origin.v1.json') continue;
@@ -171,8 +172,10 @@ export async function withMediaCleanupHandoff<T>(
   if (!Number.isSafeInteger(revision) || revision < 0 || initial.complete !== true ||
       !windows.has(registration) || initial.documents.length !== windows.size) unavailable();
 
+  const checkWindows = participants.captureWindowSet(windows);
   const roster = () => {
     check();
+    checkWindows();
     signal.throwIfAborted();
     const now = participants.capture();
     if (now.complete !== true || now.revision !== revision || now.documents.length !== windows.size ||
@@ -231,7 +234,7 @@ export async function withMediaCleanupHandoff<T>(
       roster();
     };
     verify();
-    return await work(verify, async () => {
+    const confirm = async () => {
       verify();
       const expiry = setTimeout(() => stop.abort(), 5000);
       const aborted = Promise.withResolvers<never>();
@@ -244,7 +247,9 @@ export async function withMediaCleanupHandoff<T>(
         cancelled.removeEventListener('abort', interrupt);
         clearTimeout(expiry);
       }
-    });
+    };
+    try { return await work(verify, confirm); }
+    finally { await desktop.release(); }
   } finally {
     clearTimeout(deadline);
     stop.abort();

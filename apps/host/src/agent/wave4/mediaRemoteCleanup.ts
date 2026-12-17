@@ -1,3 +1,4 @@
+import { assertNoPendingMediaRecovery, captureStoredMediaReferences } from './mediaStoredReferencesCore.js';
 import { captureSingleMediaLedger, withMediaCleanupHandoff, type CleanupParticipants } from './mediaCleanupHandoffCore.js';
 import { lstatSync, realpathSync } from 'node:fs';
 import type { AdmissionLease } from '@cindy/maker-core/handover-gate';
@@ -72,6 +73,7 @@ export function createMediaRemoteCleanup(ports: Ports) {
     authorized();
     const dbFile = db.client.withMemberDatabase?.(handle => handle.name);
     if (!dbFile || !owner.dataOwnerId) changed();
+    const ownerId = owner.dataOwnerId;
     const ledger = captureSingleMediaLedger(ports.participants, profile, owner, dbFile);
     const pin = pinDirectory(profile, profile, { allowChildChanges: true });
     try {
@@ -97,11 +99,13 @@ export function createMediaRemoteCleanup(ports: Ports) {
             check();
             const snapshot = await ports.captureProtection(profile, owner);
             check();
+            assertNoPendingMediaRecovery(profile, ownerId);
+            const stored = captureStoredMediaReferences(db.client);
             await confirm();
             check();
             const complete = saved.complete === true && snapshot.complete === true &&
               typeof saved.assertCurrent === 'function' && typeof snapshot.assertCurrent === 'function';
-            const live = new Set(saved.live);
+            const live = new Set([...saved.live, ...stored.hashes]);
             if ('hashes' in snapshot) {
               for (const hash of snapshot.hashes) {
                 if (!/^[0-9a-f]{64}$/.test(hash)) changed();
@@ -121,6 +125,8 @@ export function createMediaRemoteCleanup(ports: Ports) {
                 if (remote) cacheOwner();
                 snapshot.assertCurrent();
                 saved.assertCurrent?.();
+                assertNoPendingMediaRecovery(profile, ownerId);
+                stored.assertCurrent();
                 check();
               } catch (error) { incomplete = true; throw error; }
             };
@@ -138,7 +144,7 @@ export function createMediaRemoteCleanup(ports: Ports) {
         };
         const remove = (hashes: string[], live: Set<string>, mode: { cutoff: number } | { integration?: string }) =>
           removeMediaCandidates({
-            database, records,
+            database: db.client.drizzleWithPreSend?.(() => verify()) ?? database, records,
             async withUnprotected(items, consume) {
               let skipped = 0;
               for (const hash of items) {

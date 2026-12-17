@@ -82,6 +82,13 @@ async function fixture(t: TestContext, separate = false) {
   cleanup.push(() => db.close());
   db.exec(migration);
   db.exec('ALTER TABLE media_refs ADD COLUMN label text');
+  db.exec(`
+    CREATE TABLE sessions(title TEXT DEFAULT '', summary TEXT);
+    CREATE TABLE messages(content TEXT NOT NULL, agent_meta TEXT);
+    CREATE TABLE agent_input_queue_snapshots(payload TEXT NOT NULL);
+    CREATE TABLE bot_group_messages(content TEXT DEFAULT '', files_json TEXT DEFAULT '[]', attachments_json TEXT DEFAULT '[]');
+    CREATE TABLE bot_group_plans(request_text TEXT DEFAULT '', attachments_json TEXT DEFAULT '[]');
+  `);
   const lock = path.join(profile, '.outbox-media.lock');
   db.function('observe_delete', () => {
     events.push(fs.existsSync(lock) ? 'delete' : 'unlocked');
@@ -153,6 +160,7 @@ async function fixture(t: TestContext, separate = false) {
   });
   const run = createMediaRemoteCleanup({ authority, admission: () => lease, captureDocument: controllers.captureDocument,
     participants: {
+      captureWindowSet: controllers.captureWindowSet,
       captureProfiles() {
         const source = { root: profile, owner: { ...state.owner }, ledger: db.name,
           openedLedger: witnesses.invalid === 'inode' ? { ...openedLedger, ino: openedLedger.ino + 1n } : openedLedger };
@@ -170,6 +178,7 @@ async function fixture(t: TestContext, separate = false) {
         const documents = Array.from(participants);
         if (witnesses.invalid === 'duplicate') documents.push(documents[0]);
         if (witnesses.invalid === 'omit') documents.shift();
+        if (witnesses.invalid === 'omit-other') documents.pop();
         return { documents, revision: witnesses.revision, complete: witnesses.invalid !== 'incomplete' };
       },
       pause(document, operation, signal) {
@@ -400,7 +409,7 @@ async function fixture(t: TestContext, separate = false) {
       assert.equal(fs.existsSync(tmp), expected);
     } };
   }
-  return { send, profile, witnesses, a, b, item, params, seed, change, state, events, staleFiles, draft, saved, queue, db, memory };
+  return { send, profile, controllers, witnesses, a, b, item, params, seed, change, state, events, staleFiles, draft, saved, queue, db, memory };
 }
 
 const cycle = ['begin', 'clear', 'finish', 'clear', 'delete'];
@@ -584,7 +593,7 @@ test('full cleanup stops all physical removal after a saved revision changes und
 
 test('every participant must acknowledge this operation and release its own pause', async t => {
   const f = await fixture(t);
-  for (const failure of ['unknown', 'unfenced', 'extra', 'path', 'foreign', 'ledger', 'inode', 'incomplete', 'duplicate', 'omit',
+  for (const failure of ['unknown', 'unfenced', 'extra', 'path', 'foreign', 'ledger', 'inode', 'incomplete', 'duplicate', 'omit', 'omit-other',
     'partial', 'release', 'replay', 'other', 'writer', 'memory']) {
     f.witnesses.invalid = failure;
     f.witnesses.released = f.witnesses.pauses = 0;
@@ -608,6 +617,12 @@ test('foreign accounts, recovery copies and a changed profile inventory veto phy
     assert.equal(fs.readFileSync(foreign, 'utf8'), 'unclassified');
     fs.unlinkSync(foreign);
   }
+  const nested = path.join(f.profile, 'profiles', 'other');
+  fs.mkdirSync(nested, { recursive: true });
+  assert.notEqual((await f.a.call()).status, 200);
+  f.item.exists(true);
+  fs.rmdirSync(nested);
+  fs.rmdirSync(path.dirname(nested));
   f.state.afterSnapshot = () => { f.witnesses.invalid = 'expired'; };
   assert.notEqual((await f.a.call()).status, 200);
   f.item.exists(true);
@@ -700,6 +715,77 @@ test('history isolation must be an idle, unchanged history database, not a disgu
   } finally { db.close(); }
 });
 
+test('stored references protect current, planned and queued media independently under the publication lock', async t => {
+  const f = await fixture(t);
+  const { url, file, hash } = f.item;
+  for (const [table, column, value] of [
+    ['sessions', 'summary', url],
+    ['messages', 'content', JSON.stringify({ url })],
+    ['bot_group_messages', 'content', url],
+    ['bot_group_messages', 'attachments_json', JSON.stringify([{ path: file }])],
+    ['bot_group_messages', 'files_json', JSON.stringify([file])],
+    ['bot_group_plans', 'attachments_json', JSON.stringify([{ mediaUrl: url }])],
+    ['agent_input_queue_snapshots', 'payload', JSON.stringify([{ url }])],
+  ]) {
+    f.db.prepare('INSERT INTO ' + table + '(' + column + ') VALUES (?)').run(value);
+    const reply = await f.a.call();
+    assert.equal(reply.body.result.cacheEvicted.skipped, 1, column);
+    assert.equal(reply.body.result.protectionComplete, true);
+    f.item.exists(true);
+    f.db.exec('DELETE FROM ' + table);
+  }
+  f.db.prepare('INSERT INTO messages(content,agent_meta) VALUES (?,?)').run('', hash.replace(/^./, ch =>
+    '%' + ch.charCodeAt(0).toString(16)));
+  assert.equal((await f.b.call()).body.result.cacheEvicted.skipped, 1);
+  f.db.exec('DELETE FROM messages');
+  f.db.prepare('INSERT INTO bot_group_messages(files_json) VALUES (?)').run('broken');
+  assert.equal((await f.a.call()).body.result.protectionComplete, false);
+  f.item.exists(true);
+  f.db.exec('DELETE FROM bot_group_messages');
+  f.state.afterFinish = () => { f.db.prepare('INSERT INTO messages(content) VALUES (?)').run(url); };
+  assert.equal((await f.a.call()).body.result.cacheEvicted.deleted, 0);
+  f.item.exists(true);
+  assert.ok(!f.events.includes('delete'));
+  f.state.afterFinish = () => {};
+  f.db.exec('DELETE FROM messages');
+  assert.equal((await f.a.call()).body.result.cacheEvicted.deleted, 1);
+  f.item.exists(false);
+});
+
+test('recovery copies, late send intents and unbound event streams invalidate the cleanup', async t => {
+  const f = await fixture(t);
+  const disconnect = f.controllers.connect('pending-native', () => true);
+  try {
+    assert.notEqual((await f.a.call()).status, 200);
+    f.item.exists(true);
+  } finally { disconnect(); }
+  for (const name of ['desktop-remote-outbox.json.bak', 'composer-drafts.json.bak',
+    'bot-group-outbox/' + 'a'.repeat(64) + '.json.bak', 'chat-send-journal/' + 'b'.repeat(64) + '.json']) {
+    const target = path.join(path.dirname(f.queue), name);
+    const contents = JSON.stringify({ status: 'sending', files: [{ path: f.item.file }] });
+    fs.mkdirSync(path.dirname(target), { recursive: true });
+    f.state.afterFinish = () => fs.writeFileSync(target, contents, { flag: 'wx' });
+    const result = (await f.a.call()).body.result;
+    assert.equal(result.cacheEvicted.deleted, 0, name);
+    assert.equal(result.protectionComplete, false);
+    assert.equal(fs.readFileSync(target, 'utf8'), contents);
+    f.item.exists(true);
+    fs.unlinkSync(target);
+  }
+  f.state.afterFinish = () => {};
+  assert.equal((await f.a.call()).body.result.cacheEvicted.deleted, 1);
+  f.item.exists(false);
+});
+
+test('Desktop process disconnect during pause preserves the ledger and unblocks local caching', async t => {
+  const f = await fixture(t, true);
+  await f.send('mode', { mode: 'disconnect' });
+  assert.notEqual((await f.a.call()).status, 200);
+  f.item.exists(true);
+  assert.equal(await f.send('after-disconnect'), 1);
+  assert.ok(!f.events.includes('delete'));
+});
+
 test('Desktop process drains both windows and the persistent cache before a fresh signed retry', async t => {
   const f = await fixture(t, true);
   const sample = await f.send<{ hash: string; pid: number; seed?: string; writeMs: number }>('write');
@@ -742,7 +828,18 @@ test('Desktop process drains both windows and the persistent cache before a fres
     f.item.exists(true);
   }
   f.state.afterSnapshot = () => {};
+  await f.send('mode', { mode: 'drop-hold' });
+  assert.equal((await f.a.call()).body.result.protectionComplete, false);
+  assert.equal(await f.send('read'), true);
+  f.item.exists(true);
+  await f.send('mode', { mode: 'new-reference' });
+  assert.equal((await f.a.call()).body.result.cacheEvicted.deleted, 0);
+  assert.equal(f.db.prepare('SELECT content FROM messages').pluck().get(), 'cindy-media://blobs/' + f.item.hash + '.png');
+  f.item.exists(true);
+  f.db.exec('DELETE FROM messages');
+  await f.send('mode', { mode: 'in-flight' });
   assert.equal((await f.a.call()).body.result.cacheEvicted.deleted, 1);
+  assert.equal(await f.send('excluded'), true);
   f.item.exists(false);
   assert.equal(row(), hash);
   assert.equal(await f.send('read'), true);
