@@ -17,7 +17,7 @@ import {
   runPlan,
   sweepScratch,
 } from './run.mjs';
-import { adhocPage } from './registry.mjs';
+import { adhocPage, loadPages } from './registry.mjs';
 import { parseOptions, variantsFor } from './options.mjs';
 import { scanPage, buildPage, inputsChanged } from './build.mjs';
 import { prShots } from './pr.mjs';
@@ -120,6 +120,14 @@ const worker = new SampleWorker();`));
 
 test('bundles a real worker from a static module URL and tracks its transitive sources', () =>
   checkWorker(`const worker = new Worker(new URL('./sample.worker.ts', import.meta.url), { type: 'module' });`));
+
+test('Chromium settings search script fits the 100 MiB DevTools pipe after base64 encoding', async () => {
+  const pages = await loadPages();
+  const bundle = await buildPage(pages['settings-search'], undefined, 'chromium');
+  const bytes = bundle.files.get('/page.js').body.byteLength;
+  const encodedBytes = 4 * Math.ceil(bytes / 3);
+  assert.ok(encodedBytes < 100 * 1024 * 1024, `page.js needs ${encodedBytes} bytes before protocol headers`);
+});
 
 test('ignores worker-like text and non-module or unrelated URLs', async () => {
   const ignored = path.join(dir, 'ignored.worker.ts');
