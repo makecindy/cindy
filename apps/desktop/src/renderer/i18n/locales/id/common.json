@@ -17445,6 +17445,8 @@
       }
     },
     "addRemoteProject": {
+      "allowDirectory": "Izinkan jendela ini menelusuri dan membuat folder di proyek jarak jauh ini?",
+      "allowWindow": "Izinkan akses",
       "title": "Tambahkan proyek jarak jauh",
       "hint": "Pilih host jarak jauh atau perangkat terhubung, lalu pilih folder proyek ini.",
       "host": "Host jarak jauh / perangkat",

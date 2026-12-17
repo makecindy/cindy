@@ -17377,6 +17377,8 @@
       }
     },
     "addRemoteProject": {
+      "allowDirectory": "許此窗於遠端此專案中瀏覽、新建資料夾乎？",
+      "allowWindow": "准許",
       "title": "增遠端之案",
       "hint": "擇一已連之遠端主機或遠端裝置，並擇此案之卷匣。",
       "host": "遠端主機 / 裝置",
