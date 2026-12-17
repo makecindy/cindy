@@ -632,4 +632,37 @@ describe('group list mirror', () => {
     beginBotGroupDetailRead(owner, 'g1', false)({ ...staleDetail, historyRevision: 'rev-2' });
     expect(cachedBotGroupDetail('g1', false)?.plans).toEqual([]);
   });
+
+  it('preserves the previous coherent page in detail cache instead of joining disjoint stale ranges', () => {
+    const owner = { dataOwnerId: 'owner', generation: 1 };
+    const makeMsg = (seq: number) => ({
+      id: `m${seq}`, sequence: seq, kind: 'message' as const, authorKind: 'user' as const, isSelf: true,
+      authorBotId: null, authorName: 'Me', content: `msg ${seq}`, mentions: { all: false, botIds: [] },
+      noticeCode: null, planId: null, files: [], attachments: [], createdAt: seq,
+    });
+    const newerDetail: BotGroupDetail = {
+      ...summary('Group'),
+      historyRevision: 'rev-1',
+      messages: [makeMsg(201), makeMsg(202), makeMsg(203)],
+      hasMoreBefore: true,
+      pageOldestSequence: 201,
+      pageNewestSequence: 203,
+      round: { status: 'idle', speakers: [], canContinue: false },
+      plans: [],
+    };
+    const disjointStale: BotGroupDetail = {
+      ...newerDetail,
+      messages: [makeMsg(1), makeMsg(2), makeMsg(3)],
+      hasMoreBefore: false,
+      pageOldestSequence: 1,
+      pageNewestSequence: 3,
+    };
+    beginBotGroupDetailRead(owner, 'g1', false)(newerDetail);
+    beginBotGroupDetailRead(owner, 'g1', false)(disjointStale);
+    const cached = cachedBotGroupDetail('g1', false);
+    expect(cached?.messages.map(message => message.id)).toEqual(['m201', 'm202', 'm203']);
+    expect(cached?.hasMoreBefore).toBe(true);
+    expect(cached?.pageOldestSequence).toBe(201);
+    expect(cached?.pageNewestSequence).toBe(203);
+  });
 });

@@ -203,27 +203,49 @@ export function beginBotGroupDetailRead(owner: DataOwnerGeneration, groupId: str
           .filter(message => message.sequence > nextCeiling)
           .map(message => updates?.get(message.id) ?? message);
         if (newerTail.length > 0) {
-          const merged = mergeBotGroupMessages(group.messages, newerTail);
-          const page = merged.slice(-100);
-          const retainedPlanIds = new Set(
-            page.filter(message => message.sequence > nextCeiling)
-              .map(message => message.planId)
-              .filter((id): id is string => !!id),
-          );
-          const groupPlanIds = retainedPlanIds.size > 0 ? new Set(group.plans.map(plan => plan.id)) : null;
-          const retainedPlans = retainedPlanIds.size > 0
-            ? entry.group.plans.filter(plan => retainedPlanIds.has(plan.id) && !groupPlanIds!.has(plan.id))
-            : [];
-          cached = {
-            ...group,
-            messages: page,
-            plans: retainedPlans.length > 0 ? mergeBotGroupPlans(group.plans, retainedPlans) : group.plans,
-            hasMoreBefore: group.hasMoreBefore || merged.length > page.length,
-            pageOldestSequence: merged.length > page.length ? page[0]?.sequence : group.pageOldestSequence,
-            pageNewestSequence: group.pageNewestSequence !== undefined
-              ? Math.max(group.pageNewestSequence, page.at(-1)?.sequence ?? group.pageNewestSequence)
-              : undefined,
-          };
+          const previousFloor = entry.group.pageOldestSequence
+            ?? entry.group.messages.reduce((min, message) => Math.min(min, message.sequence), Infinity);
+          const disjointStalePage = (Number.isFinite(previousFloor) && Number.isFinite(nextCeiling) && nextCeiling + 1 < previousFloor)
+            || (group.messages.length === 0 && group.pageNewestSequence === undefined);
+          if (disjointStalePage) {
+            const messages = updates?.size
+              ? entry.group.messages.map(message => updates.get(message.id) ?? message)
+              : entry.group.messages;
+            const openPlanId = group.openPlan?.id;
+            const openPlan = openPlanId && !entry.group.plans.some(plan => plan.id === openPlanId)
+              ? group.plans.find(plan => plan.id === openPlanId)
+              : undefined;
+            cached = {
+              ...group,
+              messages,
+              plans: openPlan ? [...entry.group.plans, openPlan] : entry.group.plans,
+              hasMoreBefore: entry.group.hasMoreBefore,
+              pageOldestSequence: entry.group.pageOldestSequence,
+              pageNewestSequence: entry.group.pageNewestSequence,
+            };
+          } else {
+            const merged = mergeBotGroupMessages(group.messages, newerTail);
+            const page = merged.slice(-100);
+            const retainedPlanIds = new Set(
+              page.filter(message => message.sequence > nextCeiling)
+                .map(message => message.planId)
+                .filter((id): id is string => !!id),
+            );
+            const groupPlanIds = retainedPlanIds.size > 0 ? new Set(group.plans.map(plan => plan.id)) : null;
+            const retainedPlans = retainedPlanIds.size > 0
+              ? entry.group.plans.filter(plan => retainedPlanIds.has(plan.id) && !groupPlanIds!.has(plan.id))
+              : [];
+            cached = {
+              ...group,
+              messages: page,
+              plans: retainedPlans.length > 0 ? mergeBotGroupPlans(group.plans, retainedPlans) : group.plans,
+              hasMoreBefore: group.hasMoreBefore || merged.length > page.length,
+              pageOldestSequence: merged.length > page.length ? page[0]?.sequence : group.pageOldestSequence,
+              pageNewestSequence: group.pageNewestSequence !== undefined
+                ? Math.max(group.pageNewestSequence, page.at(-1)?.sequence ?? group.pageNewestSequence)
+                : undefined,
+            };
+          }
         }
       }
       entry.group = cached;

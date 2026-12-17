@@ -83,6 +83,8 @@ export function mergeBotGroupLatestPage(
   }
   const page = next.messages;
   const floor = next.pageOldestSequence ?? page.reduce((min, message) => Math.min(min, message.sequence), Infinity);
+  const previousFloor = previous.group.pageOldestSequence
+    ?? previous.group.messages.reduce((min, message) => Math.min(min, message.sequence), Infinity);
   const nextCeiling = next.pageNewestSequence
     ?? page.reduce((max, message) => Math.max(max, message.sequence), Number.NEGATIVE_INFINITY);
   const ceiling = previous.latestPageCeiling ?? previous.group.pageNewestSequence
@@ -91,6 +93,43 @@ export function mergeBotGroupLatestPage(
   const newerTail = previous.group.messages
     .filter((message) => message.sequence > nextCeiling)
     .map((message) => updates.get(message.id) ?? message);
+  const disjointStalePage = newerTail.length > 0 && (
+    (Number.isFinite(previousFloor) && Number.isFinite(nextCeiling) && nextCeiling + 1 < previousFloor)
+    || (page.length === 0 && next.pageNewestSequence === undefined)
+  );
+  if (disjointStalePage) {
+    const messages = updates.size
+      ? stabilizeById(previous.group.messages, previous.group.messages.map((message) => updates.get(message.id) ?? message), previous.older)
+      : previous.group.messages;
+    const refreshedOlder = updates.size
+      ? stabilizeById(previous.older, previous.older.map((message) => updates.get(message.id) ?? message))
+      : previous.older;
+    const older = withThreadUnread(refreshedOlder, next.threads);
+    const openPlanId = next.openPlan?.id;
+    const openPlan = openPlanId && !previous.group.plans.some((plan) => plan.id === openPlanId)
+      ? next.plans.find((plan) => plan.id === openPlanId)
+      : undefined;
+    const plans = openPlan
+      ? stabilizeById(previous.group.plans, [...previous.group.plans, openPlan], previous.olderPlans)
+      : previous.group.plans;
+    const group: BotGroupDetail = {
+      ...next,
+      messages,
+      plans,
+      hasMoreBefore: previous.group.hasMoreBefore,
+      pageOldestSequence: previous.group.pageOldestSequence,
+      pageNewestSequence: previous.group.pageNewestSequence,
+    };
+    if (messages === previous.group.messages && plans === previous.group.plans && older === previous.older
+      && signature({ ...group, messages: null, plans: null }) === signature({ ...previous.group, messages: null, plans: null })) {
+      return previous;
+    }
+    return {
+      ...previous,
+      group,
+      older,
+    };
+  }
   const nextPage = newerTail.length > 0 ? mergeBotGroupMessages(page, newerTail) : page;
   const retainedPlanIds = newerTail.length > 0
     ? new Set(newerTail.map((message) => message.planId).filter((id): id is string => !!id))

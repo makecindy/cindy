@@ -191,6 +191,45 @@ describe('push refresh merge', () => {
     const reset = mergeBotGroupLatestPage(merged, { ...staleRefresh, historyRevision: 'rev-2' });
     expect(reset.group.plans).toEqual([updatedEarlierPlan]);
   });
+
+  it('preserves the previous coherent page instead of concatenating disjoint stale ranges', () => {
+    const loaded: BotGroupLoadedTimeline = {
+      group: {
+        ...detail(page(201, 205), true),
+        historyRevision: 'rev-1',
+        pageOldestSequence: 201,
+        pageNewestSequence: 205,
+      },
+      older: [],
+      olderPlans: [],
+      olderHasMore: true,
+    };
+    const disjointStale = {
+      ...detail(page(1, 5), false),
+      historyRevision: 'rev-1',
+      pageOldestSequence: 1,
+      pageNewestSequence: 5,
+    };
+    const afterStale = mergeBotGroupLatestPage(loaded, disjointStale);
+    expect(afterStale.group.messages.map((message) => message.id)).toEqual(['m201', 'm202', 'm203', 'm204', 'm205']);
+    expect(afterStale.group.hasMoreBefore).toBe(true);
+    expect(afterStale.group.pageOldestSequence).toBe(201);
+    expect(afterStale.group.pageNewestSequence).toBe(205);
+    expect(afterStale.older).toEqual([]);
+    expect(afterStale.olderHasMore).toBe(true);
+
+    const freshNext = {
+      ...detail(page(202, 206), true),
+      historyRevision: 'rev-1',
+      pageOldestSequence: 202,
+      pageNewestSequence: 206,
+    };
+    const afterFresh = mergeBotGroupLatestPage(afterStale, freshNext);
+    expect(afterFresh.group.messages.map((message) => message.id)).toEqual(['m202', 'm203', 'm204', 'm205', 'm206']);
+    expect(afterFresh.older.map((message) => message.id)).toEqual(['m201']);
+    expect(afterFresh.olderHasMore).toBe(true);
+    expect(afterFresh.olderBeforeSequence).toBe(201);
+  });
 });
 
 describe('optimistic sends', () => {
