@@ -209,7 +209,7 @@ export default {
       assert.equal(await allCards.count(), 4);
       assert.deepEqual(await existingNameNodes.allTextContents(), existingNames);
       if (ui.case === 'append-plan' || ui.case === 'append-favorite') {
-        for (const key of ['save', 'saveNew', 'saved', 'saveChanges']) {
+        for (const key of ['save', 'saveNew', 'saved', 'update']) {
           const name = await ui.t(`orca.teamView.favorites.${key}`);
           assert.equal(await dialog.getByRole('button', { name, exact: true, includeHidden: true }).count(), 0);
         }

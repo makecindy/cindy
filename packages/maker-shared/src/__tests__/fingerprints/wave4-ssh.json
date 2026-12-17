@@ -8,5 +8,6 @@
   "maker:remote-ssh:mkdir-p-remote": "ef6846e1ff7a5a5a",
   "maker:remote-ssh:read-pubkey": "8e8ed120529e40e0",
   "maker:remote-ssh:stat-remote-path": "398b1437a2f59d37",
+  "ssh-access:request": "25b88cf88f3e667c",
   "worktree:generate-name": "ac1b6645ecc1ff7a"
 }
