@@ -13,4 +13,5 @@ export const WAVE4_INPUT_QUEUE_IPC: readonly HostIpcEntry[] = [
   { ...native, channel: 'maker:input:set-edit-lock', params: [id, id, flag, opts] },
   { ...native, channel: 'maker:input:set-interaction-lock', params: [id, id, flag, opts] },
   { ...native, channel: 'maker:input:update-content', params: [id, id, { type: 'json' }, opts] },
+  { ...native, channel: 'maker:input:update-text', params: [id, id, { type: 'string' }, opts, opts, opts] },
 ];

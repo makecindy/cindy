@@ -403,6 +403,88 @@ test('cancel usage-limit wait rechecks its original window before taking the sto
   }
 });
 
+test('update text keeps the message reference device, ignores local trusted contexts and stamps a local edit', { timeout: 30_000 }, async t => {
+  const f = await fixture(t);
+  const id = 'text-refs';
+  await f.session(id);
+  const message = { sessionId: 's2', messageClientId: 'm1', deviceId: 'dev-B' };
+  await f.queue.enqueue(id, { clientId: 'row', text: 'see cindy://session/s2?message=m1', sessionRefs: [message],
+    fromMobileClient: true, sourceDevice: { id: 'phone', name: 'Phone' } });
+  const a = await f.window('main');
+  const text = 'edited: see cindy://session/s2?message=m1 and cindy://session/s3';
+  const forged = [{ sessionId: 's2', messageClientId: 'm1', deviceId: 'dev-B', forged: 'trusted-context-marker' }];
+  ok(await a.call('maker:input:update-text', id, 'row', text, [message], forged, { sessionRefDevices: { s3: 'dev-C' } }));
+  const [row] = await loadAgentInputQueueSnapshot(id);
+  assert.equal(row?.text, text);
+  assert.deepEqual(row?.sessionRefs, [message]);
+  assert.deepEqual(row?.sessionRefDevices, { s3: 'dev-C' });
+  assert.equal(row?.fromMobileClient, undefined);
+  assert.equal(row?.sourceDevice, undefined);
+  assert.ok(!JSON.stringify(row).includes('trusted-context-marker'));
+  ok(await a.call('maker:input:update-text', id, 'row', 'legacy edit cindy://session/s2?message=m1'));
+  const [legacy] = await loadAgentInputQueueSnapshot(id);
+  assert.equal(legacy?.text, 'legacy edit cindy://session/s2?message=m1');
+  assert.deepEqual(legacy?.sessionRefs, [message]);
+  ok(await a.call('maker:input:update-text', id, 'row', '   '));
+  assert.deepEqual(await f.stored(id), ['legacy edit cindy://session/s2?message=m1']);
+});
+
+test('update text refuses malformed references and unknown rows without persisting', { timeout: 30_000 }, async t => {
+  const f = await fixture(t);
+  const id = 'text-params';
+  await f.session(id, ['row']);
+  const a = await f.window('main');
+  const many = Array.from({ length: 9 }, (_, index) => ({ sessionId: 's' + index }));
+  for (const args of [
+    [id, 'row', 1], [id, 'row', 'x', null], [id, 'row', 'x', many], [id, 'row', 'x', [{ sessionId: 's' }, { sessionId: 's' }]],
+    [id, 'row', 'x', [{ sessionId: 's', deviceId: '' }]], [id, 'row', 'x', [{ sessionId: 's', messageClientId: 7 }]],
+    ['', 'row', 'x'], [id, '', 'x'],
+  ]) {
+    const reply = await a.call('maker:input:update-text', ...args);
+    refused(reply);
+    assert.equal(reply.body.error?.code, 'INVALID_PARAMS', JSON.stringify(args));
+  }
+  assert.deepEqual(ok(await a.call('maker:input:update-text', id, 'missing', 'ghost')).pendingQueue.map(row => row.text), ['row']);
+  assert.deepEqual(await f.stored(id), ['row']);
+});
+
+test('update text commits only while its window, writer and owner stay current and two windows serialize', { timeout: 30_000 }, async t => {
+  const f = await fixture(t);
+  const id = 'text-loss';
+  await f.session(id, ['row', 'other']);
+  const a = await f.window('main'), b = await f.window('secondary');
+  (await Promise.all([a.call('maker:input:update-text', id, 'row', 'from-a'), b.call('maker:input:update-text', id, 'row', 'from-b')])).forEach(ok);
+  assert.deepEqual(await f.stored(id), ['from-b', 'other']);
+  for (const loss of ['window', 'hold', 'owner'] as const) {
+    const g = gate();
+    f.hooks.readSession = g.wait;
+    const page = loss === 'window' ? a : b;
+    const ahead = page.call('maker:input:update-content', id, 'other', { clientId: 'other', text: 'ahead-' + loss });
+    await g.entered;
+    const admitted = Promise.withResolvers<void>();
+    f.hooks.admitted = admitted.resolve;
+    const pending = page.call('maker:input:update-text', id, 'row', 'lost-' + loss, [{ sessionId: 's2', messageClientId: 'm1', deviceId: 'dev-B' }]);
+    try {
+      assert.equal(await Promise.race([admitted.promise.then(() => 'admitted' as const),
+        pending.then(() => 'settled' as const, () => 'settled' as const)]), 'admitted', loss);
+    } catch (error) {
+      g.release();
+      await Promise.allSettled([ahead, pending]);
+      throw error;
+    } finally {
+      f.hooks.admitted = () => {};
+    }
+    if (loss === 'window') ok(await a.retire());
+    if (loss === 'hold') f.state.generation++;
+    if (loss === 'owner') commitVolatileAppSession('cloud', 'successor');
+    g.release();
+    refused(await ahead);
+    refused(await pending);
+    assert.deepEqual(await f.stored(id), ['from-b', 'other'], loss);
+    f.hooks.readSession = async () => {};
+  }
+});
+
 test('input queue controls refuse device-link callers before reading the queue', async () => {
   const bindings = bindInputQueue(() => assert.fail('owner captured'));
   const req = { owner: { dataOwnerId: 'fixture', ownerGeneration: 1 } } as unknown as HostIpcHandlerContext;
