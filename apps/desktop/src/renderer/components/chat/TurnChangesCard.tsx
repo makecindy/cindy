@@ -52,6 +52,7 @@ function TurnChangeFileRow({
   const contextMenu = useFileChipContextMenu({
     fileName: absolutePath,
     getAbsPath: () => absolutePath,
+    location: { absPath: absolutePath },
     canOpenInBrowser: isBrowserOpenablePath(absolutePath),
     sidebarOpenSessionId: htmlWithSession,
     onViewSource: htmlWithSession
