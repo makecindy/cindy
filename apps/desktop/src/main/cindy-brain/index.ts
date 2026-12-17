@@ -760,6 +760,7 @@ import {
 } from '../../shared/ghost.js';
 import { GhostPipeDispatcher } from './pipeDispatcher.js';
 import { GhostCardService, parseCardHeightReport } from './cardService.js';
+import { handleCardUpdateRequest } from './cardUpdateRequestCore.js';
 import { MailCardService } from './mailCards.js';
 import { createMailDraftRecordStore } from './mailRecordStore.js';
 import { prepareMailAttachmentSelection, prepareMailAttachmentUpload } from './mailAttachmentUpload.js';
@@ -11017,17 +11018,17 @@ export function registerGhostIpc(
       return getMailCardService().handle(id, payload, current);
     }
     if (type === 'card-update') {
-      const card = payload as { callId?: unknown; sourceCallId?: unknown };
-      if (card.sourceCallId !== undefined) {
-        if (typeof card.sourceCallId !== 'string' || typeof card.callId !== 'string') return { ok: true };
-        const scope = captureDataOwnerBroadcastScope();
-        const service = getGhostCardService();
-        const target = service.callInfoOf(card.callId) ?? await getGhostCard(card.callId);
-        if (!target || !isDataOwnerBroadcastScopeCurrent(scope) || ghostIdForLogicWebContents(event.sender.id) !== id ||
-            !service.reopenForTool(id, card.callId, card.sourceCallId, { ghostId: target.ghostId, sessionId: target.sessionId ?? null })) return { ok: true };
-      }
-      getGhostCardService().handleCardUpdate(id, payload);
-      return { ok: true };
+      return handleCardUpdateRequest(id, payload, {
+        cards: getGhostCardService(),
+        getGhost: () => findGhostForInstanceId(id),
+        captureBinding: () => {
+          const scope = captureDataOwnerBroadcastScope();
+          return () => isDataOwnerBroadcastScopeCurrent(scope) && !event.sender.isDestroyed() &&
+            ghostIdForLogicWebContents(event.sender.id) === id;
+        },
+        readCard: getGhostCard,
+        readSessionStatus: async (sessionId) => (await readGhostSessionStateRows(getDbClient(), [sessionId]))[0]?.status ?? null,
+      });
     }
     if (type === GHOST_CARD_ACTION_ACK_TYPE) {
       return { ok: !isAppSessionBoundaryPending() && cardReplies.acknowledge(payload,

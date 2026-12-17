@@ -631,7 +631,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
               : mailCards.handle(id, payload, isMailCurrent),
         );
       }
-      if (request?.type === 'card-update') { cards.handleCardUpdate(id, payload); return Promise.resolve({ ok: true }); }
+      if (request?.type === 'card-update') return Promise.resolve({ ok: true, ...cards.handleCardUpdate(id, payload) });
       if (request?.type === 'host-request' && request.kind === 'app-context') return Promise.resolve(options.appContext());
       if (request?.type === 'host-request' && request.kind === 'capabilities') {
         if (options.hostCapabilities) return Promise.resolve(options.hostCapabilities(ghost));

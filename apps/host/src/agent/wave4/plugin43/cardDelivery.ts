@@ -94,14 +94,16 @@ export function createCardDelivery(host: Host) {
     const id = installedGhostStoragePart(ghost);
     const run = runs.get(id);
     if (!run?.generation || run.source !== ghost || run.signal.aborted || !host.isCurrent(ghost) ||
-        !writable() || run.signal !== host.signal() || runs.get(id) !== run || target !== receiver) return { ok: false };
+        !writable() || run.signal !== host.signal() || runs.get(id) !== run || target !== receiver) {
+      return type === 'card-update' ? { ok: false, accepted: false, reason: 'unavailable' } : { ok: false };
+    }
     if (type === GHOST_CARD_ACTION_ACK_TYPE) return { ok: target.acknowledge(id, run.generation, payload) };
-    const { accepted } = host.cards.handleCardUpdate(id, payload);
-    if (accepted && target === receiver && live(id) === run.generation) {
+    const result = host.cards.handleCardUpdate(id, payload);
+    if (result.accepted && target === receiver && live(id) === run.generation) {
       const { callId, html } = payload as { callId: string; html: string };
       target.updated(id, run.generation, callId, html);
     }
-    return { ok: accepted };
+    return { ok: result.accepted, ...result };
   }
 
   function mount<T extends CardReceiver>(create: (ports: CardDeliveryPorts) => T) {

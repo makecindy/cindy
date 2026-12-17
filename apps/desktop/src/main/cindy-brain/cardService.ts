@@ -72,7 +72,15 @@ export interface GhostCardPush {
   animatedHtml: string | null;
   height: number;
   state: 'working' | 'done' | null;
+  turnCard?: boolean;
 }
+
+export interface GhostCardUpdateResult {
+  accepted: boolean;
+  reason?: string;
+}
+
+export type GhostCardLookupBucket = 'background' | 'source';
 
 export interface GhostCardServiceDeps {
   hasCardSlot(ghostId: string): boolean;
@@ -94,6 +102,15 @@ export interface GhostCardServiceDeps {
 
 const GRACE_MS = 10_000;
 const SWEEP_MIN_INTERVAL_MS = 30_000;
+const REJECT_LOG_WINDOW_MS = 600_000;
+const REJECT_LOG_MAX_KEYS = 512;
+const LOOKUP_WINDOW_MS = 60_000;
+const LOOKUP_BUDGET_PER_WINDOW = 60;
+const BACKGROUND_STAMP_MAX = 512;
+const CARD_AGNOSTIC_REJECTS = new Set([
+  'bad-shape', 'bad-call-id', 'bad-html', 'bad-version', 'bad-state', 'no-card-slot',
+  'background-budget', 'source-budget',
+]);
 
 interface CallEntry {
   ghostId: string;
@@ -118,6 +135,9 @@ interface CallEntry {
 export class GhostCardService {
   private readonly calls = new Map<string, CallEntry>();
   private readonly pendingWrites = new Map<Promise<void>, string>();
+  private readonly rejectLog = new Map<string, { at: number; suppressed: number }>();
+  private readonly lookupWindows = new Map<string, { start: number; used: number }>();
+  private readonly backgroundStamps = new Map<string, number>();
   private lastSweepAt = 0;
 
   constructor(private readonly deps: GhostCardServiceDeps) {}
@@ -128,6 +148,63 @@ export class GhostCardService {
 
   private isWorkingActive(entry: CallEntry, now: number): boolean {
     return entry.workingSince !== null && now - entry.workingSince <= GHOST_CARD_WORKING_WINDOW_MS;
+  }
+
+  private isPastGrace(entry: CallEntry, now: number): boolean {
+    return !this.isWorkingActive(entry, now) && entry.settledAt !== null && now - entry.settledAt > GRACE_MS;
+  }
+
+  acceptsUpdate(callId: string): boolean {
+    this.sweep();
+    const entry = this.calls.get(callId);
+    return entry !== undefined && !this.isPastGrace(entry, this.now());
+  }
+
+  isSessionCallOf(sender: string, callId: string): boolean {
+    const source = this.inFlightCallInfoOf(callId);
+    return !!source && source.ghostId === sender && source.channel === 'session' && !!source.sessionId;
+  }
+
+  takeLookupBudget(sender: string, bucket: GhostCardLookupBucket): boolean {
+    const now = this.now();
+    const key = `${bucket}\u0000${sender}`;
+    const window = this.lookupWindows.get(key);
+    if (!window || now - window.start >= LOOKUP_WINDOW_MS) {
+      for (const [other, value] of this.lookupWindows) {
+        if (now - value.start >= LOOKUP_WINDOW_MS) this.lookupWindows.delete(other);
+      }
+      this.lookupWindows.set(key, { start: now, used: 1 });
+      return true;
+    }
+    if (window.used >= LOOKUP_BUDGET_PER_WINDOW) return false;
+    window.used += 1;
+    return true;
+  }
+
+  updatedInBackgroundRecently(callId: string): boolean {
+    const last = this.backgroundStamps.get(callId);
+    return last !== undefined && this.now() - last < GHOST_CARD_MIN_INTERVAL_MS;
+  }
+
+  refuse(senderGhostId: string, reason: string, meta: Record<string, unknown> = {}): GhostCardUpdateResult {
+    const callKey = CARD_AGNOSTIC_REJECTS.has(reason) || typeof meta.callId !== 'string' ? '*' : meta.callId;
+    const key = `${senderGhostId}\u0000${callKey}\u0000${reason}`;
+    const now = this.now();
+    const seen = this.rejectLog.get(key);
+    this.rejectLog.delete(key);
+    if (seen && now - seen.at < REJECT_LOG_WINDOW_MS) {
+      seen.suppressed += 1;
+      this.rejectLog.set(key, seen);
+      return { accepted: false, reason };
+    }
+    this.rejectLog.set(key, { at: now, suppressed: 0 });
+    if (this.rejectLog.size > REJECT_LOG_MAX_KEYS) this.rejectLog.delete(this.rejectLog.keys().next().value!);
+    this.deps.log?.warn(`ghost card-update rejected: ${reason}`, {
+      senderGhostId,
+      ...meta,
+      ...(seen?.suppressed ? { suppressed: seen.suppressed } : {}),
+    });
+    return { accepted: false, reason };
   }
 
   private sweep(): void {
@@ -264,15 +341,24 @@ export class GhostCardService {
     senderGhostId: string,
     payload: unknown,
     hostMail = false,
-  ): { accepted: boolean; reason?: string } {
+  ): GhostCardUpdateResult {
     this.sweep();
-    const reject = (reason: string, meta?: Record<string, unknown>) => {
-      this.deps.log?.warn(`ghost card-update rejected: ${reason}`, {
-        senderGhostId,
-        ...meta,
-      });
-      return { accepted: false, reason };
-    };
+    return this.applyCardUpdate(senderGhostId, payload, hostMail, null);
+  }
+
+  handleBackgroundCardUpdate(senderGhostId: string, payload: unknown, sessionId: string): GhostCardUpdateResult {
+    this.sweep();
+    return this.applyCardUpdate(senderGhostId, payload, false, sessionId);
+  }
+
+  private applyCardUpdate(
+    senderGhostId: string,
+    payload: unknown,
+    hostMail: boolean,
+    backgroundSessionId: string | null,
+  ): GhostCardUpdateResult {
+    const background = backgroundSessionId !== null;
+    const reject = (reason: string, meta?: Record<string, unknown>) => this.refuse(senderGhostId, reason, meta);
 
     if (typeof payload !== 'object' || payload === null) return reject('bad-shape');
     const p = payload as Record<string, unknown>;
@@ -287,13 +373,17 @@ export class GhostCardService {
       return reject('bad-state');
     }
     const activityState = p.state === 'working' || p.state === 'done' ? p.state : null;
+    if (background && activityState === 'working') return reject('background-working', { callId: p.callId });
     if (p.supersededBy !== undefined && (hostMail || typeof p.supersededBy !== 'string' ||
         p.supersededBy !== p.sourceCallId || p.supersededBy === p.callId || !/^[A-Za-z0-9_:.-]{1,128}$/.test(p.supersededBy))) {
       return reject('bad-superseded-by', { callId: p.callId });
     }
     const supersededBy = typeof p.supersededBy === 'string' ? p.supersededBy : undefined;
 
-    const entry = this.calls.get(p.callId);
+    const now = this.now();
+    const entry = background
+      ? this.backgroundEntry(senderGhostId, backgroundSessionId)
+      : this.calls.get(p.callId);
     if (!entry) return reject('unknown-call', { callId: p.callId });
     if (entry.ghostId !== senderGhostId) {
       return reject('not-owner', { callId: p.callId, owner: entry.ghostId });
@@ -301,18 +391,13 @@ export class GhostCardService {
     if (entry.channel === 'script') return reject('script-call-no-card', { callId: p.callId });
     if (!hostMail && !this.deps.hasCardSlot(senderGhostId)) return reject('no-card-slot');
 
-    const now = this.now();
-    if (
-      !this.isWorkingActive(entry, now) &&
-      entry.settledAt !== null &&
-      now - entry.settledAt > GRACE_MS
-    ) {
+    if (!background && this.isPastGrace(entry, now)) {
       return reject('too-late', { callId: p.callId });
     }
-    if (
+    if (background ? this.updatedInBackgroundRecently(p.callId) : (
       entry.lastAcceptedAt !== null &&
       now - entry.lastAcceptedAt < GHOST_CARD_MIN_INTERVAL_MS && !hostMail
-    ) {
+    )) {
       return reject('rate-limited', { callId: p.callId });
     }
 
@@ -327,6 +412,7 @@ export class GhostCardService {
     entry.hasCard = true;
     entry.turnEnd = isTurnEndGhostCardHtml(sanitized.html);
     entry.lastAcceptedAt = now;
+    if (background) this.stampBackgroundUpdate(p.callId, now);
     if (activityState === 'working') {
       if (entry.workingSince === null) entry.workingSince = now;
     } else if (activityState === 'done') {
@@ -363,8 +449,9 @@ export class GhostCardService {
       animatedHtml: supersededBy ? null : sanitized.animatedHtml ?? null,
       height,
       state: activityState,
+      ...(background ? { turnCard: true } : {}),
     });
-    if (entry.reopenedAt !== null || activityState !== null) {
+    if (!background && (entry.reopenedAt !== null || activityState !== null)) {
       this.deps.onActivity?.({
         callId: p.callId,
         ghostId: senderGhostId,
@@ -372,7 +459,32 @@ export class GhostCardService {
         state: activityState,
       });
     }
-    this.deps.log?.debug('ghost card accepted', { callId: p.callId, height });
+    this.deps.log?.debug('ghost card accepted', { callId: p.callId, height, ...(background ? { background } : {}) });
     return { accepted: true };
+  }
+
+  private backgroundEntry(ghostId: string, sessionId: string): CallEntry {
+    return {
+      ghostId,
+      toolUseId: null,
+      sessionId,
+      remoteHostId: undefined,
+      channel: 'session',
+      scriptWorkdir: null,
+      scriptWritePath: null,
+      hasCard: true,
+      lastAcceptedAt: null,
+      settledAt: null,
+      reopenedAt: null,
+      workingSince: null,
+    };
+  }
+
+  private stampBackgroundUpdate(callId: string, now: number): void {
+    this.backgroundStamps.delete(callId);
+    this.backgroundStamps.set(callId, now);
+    if (this.backgroundStamps.size > BACKGROUND_STAMP_MAX) {
+      this.backgroundStamps.delete(this.backgroundStamps.keys().next().value!);
+    }
   }
 }

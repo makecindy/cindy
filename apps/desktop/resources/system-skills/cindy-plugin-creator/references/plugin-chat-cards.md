@@ -91,6 +91,10 @@ cindy.onHostMessage(async function (msg) {
   新版 Host 给旧卡打宿主标记，桌面和新手机整张隐去（插件 html 伪造不了标记）；旧 Host 和旧手机忽略它，显示这次更新的 html，
   所以仍要给旧卡一段指向新位置的简短文字（如「最新状态在下方」）。
   表单动作活动归原 callId，完成后原地更新；不用额外画空的 spawnCallId 卡片。
+  同时声明 `card` 与 `routineEvents` 的插件，可在后台例行检查里不带 sourceCallId 原地刷新自己已结算的旧卡（如监控卡的状态、轮数）：
+  卡必须属于本插件、所在任务未删除、未被替换且不是宿主邮件卡；后台更新不能带 `state:'working'` 或 supersededBy，
+  同卡间隔 ≥1s，并受每插件查库次数上限约束。目前只有桌面端放行这类后台刷新，Headless Host 如实回 `unknown-call`。
+  新版宿主对 card-update 回 `{ ok, accepted, reason }`，按 accepted 判断是否生效；稳态无变化时不要重发，旧版只回 `{ ok }`。
 - **卡片内打开已有任务**：声明 `card.externalLinks` 后可写
   `<a href="cindy://session/<任务ID>">打开原任务</a>`，或跨电脑时写
   `<a href="cindy://session/<任务ID>?device=<设备ID>">打开原任务</a>`。任务 ID 与可选的 `device`

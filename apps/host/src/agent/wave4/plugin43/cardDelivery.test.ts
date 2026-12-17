@@ -163,9 +163,9 @@ test('real dispatch locks the persisted card, ACK and validated updates release 
     [{ sessionId: session, busy: true }, { sessionId: session, busy: false }]);
   assert.ok((await dispatch()).ok);
   const card = update(sent[1].spawnCallId);
-  assert.deepEqual(await pages[0].send({ ...card, v: 9 }), { ok: false });
+  assert.deepEqual(await pages[0].send({ ...card, v: 9 }), { ok: false, accepted: false, reason: 'bad-version' });
   assert.ok(pending.isLocked(call));
-  assert.deepEqual(await pages[0].send(card), { ok: true });
+  assert.deepEqual(await pages[0].send(card), { ok: true, accepted: true });
   assert.deepEqual(pending.snapshot(), {});
   await runtime.cards.flushWrites();
   assert.equal((await getGhostCard(card.callId))?.html, card.html);
@@ -189,7 +189,7 @@ test('crash and stop retire before another page can answer the same card', async
   assert.equal(ports.consumeUserActionToken(sent[0].userActionToken!, id, session), false);
   assert.deepEqual(await old.send(ack(sent[1].clickId)), { ok: false });
   assert.ok(pending.isLocked(call));
-  assert.deepEqual(await old.send(update(sent[1].spawnCallId)), { ok: false });
+  assert.deepEqual(await old.send(update(sent[1].spawnCallId)), { ok: false, accepted: false, reason: 'unavailable' });
   assert.equal(await getGhostCard(sent[1].spawnCallId), null);
   assert.ok(pending.isLocked(call));
   const stopping = runtime.builtinChanges.stop(id);
@@ -220,7 +220,7 @@ test('replacement installation invalidates a live page even before the next spaw
   const first = ports.generation(id)!;
   const next = await install('2.0.0', ghostInstallApprovalToken(ghost.approval));
   assert.equal(installedGhostStoragePart(next), id);
-  assert.deepEqual(await pages[0].send(update(sent[0].spawnCallId)), { ok: false });
+  assert.deepEqual(await pages[0].send(update(sent[0].spawnCallId)), { ok: false, accepted: false, reason: 'unavailable' });
   assert.deepEqual(await pages[0].send(ack(sent[0].clickId)), { ok: false });
   assert.equal(await getGhostCard(sent[0].spawnCallId), null);
   assert.equal(ports.send(id, first, sent[0]), false);
@@ -264,7 +264,8 @@ test('wake checks both sides of loading and delivery rejects a held lease and a 
   assert.equal(next.receiver.ports.consumeUserActionToken(sent[0].userActionToken!, id, session), false);
   assert.equal(sent.length, 1);
   next.close();
-  assert.deepEqual(await pages[0].send(update(sent[0].spawnCallId)), { ok: true });
+  assert.deepEqual(await pages[0].send(update(sent[0].spawnCallId)), { ok: true, accepted: true });
+  assert.deepEqual(await pages[0].send(update('never-registered')), { ok: true, accepted: false, reason: 'unknown-call' });
   await runtime.cards.flushWrites();
   assert.equal((await getGhostCard(sent[0].spawnCallId))?.html, '<p>Done</p>');
 });
