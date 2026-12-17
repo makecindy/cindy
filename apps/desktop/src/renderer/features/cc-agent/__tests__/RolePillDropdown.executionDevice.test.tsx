@@ -148,6 +148,33 @@ describe('RolePillDropdown worker on another computer', () => {
     })));
   });
 
+  it('keeps the built-in role name from shrinking beside a long identifier', () => {
+    localStorage.setItem('orca-worker-list-layout-v1', 'tabs');
+    onTestFinished(() => { localStorage.removeItem('orca-worker-list-layout-v1'); });
+    const label = 'frontend-component-documentation';
+    const developer = worker({ role: 'developer', label });
+    const first = worker({ workerId: 'custom-a', sessionId: 'custom-a', role: '前端开发', label: 'frontend', focused: false });
+    const second = worker({ workerId: 'custom-b', sessionId: 'custom-b', role: '前端开发', label: 'frontend-2', focused: false });
+    render(<WorkerListToolbar
+      worker={developer}
+      workers={[developer, first, second]}
+      selectedWorkerId={developer.workerId}
+      activeWorkerCount={3}
+      softLimit={4}
+      hardLimit={8}
+      onSwitchFocus={vi.fn()}
+      onOpenCreate={vi.fn()}
+      onArchiveWorker={vi.fn()}
+    />);
+    const builtin = within(screen.getByRole('button', { name: `开发 #${label}` }));
+    expect(builtin.getByText('开发').classList.contains('shrink-0')).toBe(true);
+    expect(Array.from(builtin.getByText(label).classList)).toEqual(expect.arrayContaining(['min-w-0', 'truncate']));
+    for (const name of ['前端开发 #frontend', '前端开发 #frontend-2']) {
+      const role = within(screen.getByRole('button', { name })).getByText('前端开发');
+      expect(role.classList.contains('shrink-0')).toBe(false);
+    }
+  });
+
   it('shows the short pill label and one full identifier in the details, and copies the raw value', async () => {
     localStorage.setItem('orca-worker-list-layout-v1', 'tabs');
     onTestFinished(() => { localStorage.removeItem('orca-worker-list-layout-v1'); });

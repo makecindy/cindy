@@ -1101,7 +1101,7 @@ function WorkerPillName({ identity, builtinLabel, selected, className, title }: 
         <>
           <span className="sr-only">{identity.name}</span>
           <span aria-hidden className="flex min-w-0 items-baseline gap-1">
-            <span className="min-w-0 truncate">{identity.displayName}</span>
+            <span className={builtinLabel ? 'shrink-0' : 'min-w-0 truncate'}>{identity.displayName}</span>
             <span className={cn(
               'truncate',
               builtinLabel
