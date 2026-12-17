@@ -31,9 +31,18 @@ import { localAgentRegistration, relayLocalAgentConfirmations } from '../../../d
 import { assembleLocalAgent } from './local-agent.js';
 import type { LocalAgentHostPorts } from '../agent/wave4/localAgentHostCore.js';
 
+import type { Session } from '@cindy/maker-core';
+import { configureMigrationRuntime } from '../../../desktop/src/main/localDb/migrationRuntime.js';
+import { configureSqliteVecExtPath, loadSqliteVec } from '../../../desktop/src/main/localDb/sqliteVecLoader.js';
+import { runMigrations } from '../../../desktop/src/main/localDb/migrate.js';
+import { persistSessionFieldsWith } from '../../../desktop/src/main/localDb/sessionFieldPersistence.js';
+import { localAppToolPolicy, takeOverLocalAgentVisibleSession } from '../../../desktop/src/main/local-agent/visibleSessions.js';
+import { createHostMessageStore } from '../message-store.js';
+import { createHostAgentHandoffPending } from '../agent/handoff-pending.js';
+
 const [list, dev, revoke, preference, control] = LOCAL_AGENT_IPC;
 type Doc = { id: string; signal: AbortSignal };
-async function fixture(t: TestContext, packaged = false) {
+async function fixture(t: TestContext, packaged = false, visible = false) {
   const root = fs.realpathSync.native(await fs.promises.mkdtemp(path.join(os.tmpdir(), 'agent-read-')));
   const profile = join(root, 'CindyHost', resolveHostRegion());
   const importSource = join(root, 'source');
@@ -67,16 +76,55 @@ async function fixture(t: TestContext, packaged = false) {
   setCurrentDbClient(client, 'A');
   cleanup.push(() => { clearCurrentDbClient(client); db.close(); });
 
+  if (visible) {
+    const drizzleDir = path.resolve(import.meta.dirname, '../../../desktop/drizzle');
+    const ext = process.platform === 'darwin' ? 'dylib' : process.platform === 'win32' ? 'dll' : 'so';
+    configureSqliteVecExtPath(path.resolve(drizzleDir, `../native/sqlite-vec/${process.platform}-${process.arch}/vec0.${ext}`));
+    configureMigrationRuntime({ drizzleDir, isPackaged: false });
+    loadSqliteVec(db);
+    await runMigrations(db, db.name);
+  }
+  const secret = randomUUID();
   const file = join(dir, 'local-agent', 'grants.json');
   fs.mkdirSync(path.dirname(file));
   fs.writeFileSync(file, JSON.stringify({ version: 2, grants: [{
-    id: 'one', client: { name: 'Synthetic', id: 'demo' }, hash: '0'.repeat(64),
+    id: 'one', client: { name: 'Synthetic', id: 'demo' }, hash: createHash('sha256').update(secret).digest('hex'),
     scope: createHash('sha256').update('cloud:A').digest('hex'),
   }] }));
   const read = () => JSON.parse(fs.readFileSync(file, 'utf8')).grants;
   const discovery = join(profile, 'local-agent', 'discovery.json');
   const stop = new AbortController();
+  const observed: unknown[] = [];
+  const publish = (event: unknown) => { observed.push(event); };
+  const store = { getOwner: getCurrentDbClientSnapshot, publish };
+  const pending = createHostAgentHandoffPending({ ...store, log: { warn: () => assert.fail() } });
+  let live: Session | undefined;
+  const accepted = Promise.withResolvers<() => Promise<void>>();
+  const ready = { created: () => {}, window: () => {} };
   const maker: NonNullable<ReturnType<LocalAgentHostPorts['graph']>>['maker'] = {
+    getSession: id => live?.id === id ? live : undefined,
+    async createSession(options) {
+      const { id } = options;
+      assert.ok(id && visible && !live);
+      const now = Date.now();
+      await client.drizzle.insert(schema.sessions).values({
+        id, title: 'Visible', agentKind: 'codex', workingDir: root, projectDir: root,
+        status: 'active', createdAt: now, updatedAt: now, sdkSessionId: 'native',
+      });
+      ready.created();
+      const session = {
+        id, sdkSessionId: 'native', agentKind: 'codex',
+        setInteractionListener() {}, onEvent: () => () => {}, onStatusChange: () => () => {},
+        hasRecyclableProjectResourceDrift: () => false,
+        async send(_message: unknown, opts: { onAccepted(): Promise<void> }) {
+          accepted.resolve(opts.onAccepted);
+          return { accepted: true };
+        },
+        async close() { if (live?.id === id) live = undefined; },
+      } as unknown as Session;
+      live = session;
+      return session;
+    },
     listAvailableAgents: () => [], startLocalAgentSession: async () => assert.fail(), recyclePiRuntimeIfResourcesDrifted: async () => assert.fail(),
   };
   let graph = { maker };
@@ -85,9 +133,22 @@ async function fixture(t: TestContext, packaged = false) {
   const ports: LocalAgentHostPorts = {
     graph: () => graph, signal: stop.signal, holdGeneration: () => state.generation, admission: () => lease,
     captureDocument: (ctx, delivery) => controllers.captureDocument(ctx, getActiveDataOwnerPushStamp, delivery),
-    visible: { open: async () => assert.fail(), close: async () => assert.fail(), released: () => assert.fail(), persistInput: async () => assert.fail() },
+    visible: {
+      persistFields: (...args) => persistSessionFieldsWith({
+        captureOwnerScope: () => null, isOwnerScopeCurrent: current,
+        broadcastSessionPatched: id => publish({ type: 'fields', id }), applyContextWindowBudget: () => undefined,
+      }, ...args),
+      insert: createHostMessageStore(store), pending,
+      wire: session => assert.equal(session, live), publish, drain: async () => {},
+      window: async () => { ready.window(); return null; },
+    },
     environment: {
-      providers: async () => [], remoteModels: async () => [], routing: async () => assert.fail(),
+      providers: async () => [],
+      remoteModels: async () => visible ? [{
+        id: 'test', label: 'Test', engine: 'codex', provider: 'test', model: 'demo',
+        images: true, isDefault: true, efforts: [],
+      }] : [],
+      routing: async () => ({ resolve: async route => route, track: () => () => {} }),
       version: 'test', t: key => key, warn: () => {},
     },
     instance: { info: { kind: 'development', region: 'dev' }, packaged, personalRuntime: false },
@@ -223,7 +284,17 @@ async function fixture(t: TestContext, packaged = false) {
     return { main: openWindow('main'), secondary: openWindow('secondary'), disconnect: () => sse.stop() };
   }
   return {
-    ...await connect(), discovery, waiting, read, state, stop, agent, replace() { graph = { maker }; },
+    ...await connect(), observed, db, ready, bindings: () => JSON.parse(fs.readFileSync(file, 'utf8')).bindings, accepted: accepted.promise, live: () => live,
+    async rpc(method: string, params: Record<string, unknown> = {}) {
+      const { port } = JSON.parse(fs.readFileSync(discovery, 'utf8'));
+      const response = await fetch(`http://127.0.0.1:${port}/rpc`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + secret },
+        body: JSON.stringify({ version: 1, id: randomUUID() + ':1', method,
+          params: { sessionId: 'task', cwd: root, model: 'test', tools: [], access: 'none', ...params } }),
+      });
+      return response.json();
+    },
+    discovery, waiting, read, state, stop, agent, replace() { graph = { maker }; },
     profile, restart: () => assembleLocalAgent({ ...ports, signal: new AbortController().signal }),
   };
 }
@@ -401,4 +472,91 @@ test('a failed revocation flush quarantines the original process instead of tran
   await promisify(execFile)(process.execPath, [
     '--import', 'tsx', '--import', './src/loaders/register-raw.mjs', '--input-type=module', '-e', child, directory,
   ], { timeout: 30_000 });
+});
+
+async function openVisible(t: TestContext) {
+  const f = await fixture(t, false, true);
+  assert.equal(await f.main.send(preference.channel, ['one', true]), true);
+  const opened = await f.rpc('session/open');
+  assert.equal(opened.error, undefined);
+  const id = opened.result.cindySessionId;
+  assert.ok(id);
+  assert.equal(f.live()?.id, id);
+  assert.equal(localAppToolPolicy(id), 'client-only');
+  assert.deepEqual(f.db.prepare('SELECT permission_mode, provider_id FROM sessions WHERE id = ?').get(id),
+    { permission_mode: 'ask', provider_id: 'test' });
+  assert.equal((await f.rpc('send', { parts: [{ type: 'text', text: 'task input' }] })).error, undefined);
+  return { f, id, publish: await f.accepted };
+}
+
+test('the installed Maker owns visible input and hands the same session back once', async t => {
+  const { f, id, publish } = await openVisible(t);
+  await publish();
+  const rows = (role: string) => f.db.prepare('SELECT content FROM messages WHERE session_id = ? AND role = ?').all(id, role);
+  assert.equal(rows('user').length, 1);
+  await takeOverLocalAgentVisibleSession(id);
+  await takeOverLocalAgentVisibleSession(id);
+  assert.equal(localAppToolPolicy(id), null);
+  assert.equal(f.live(), undefined);
+  assert.equal(rows('context_rebuild').length, 1);
+  await assert.rejects(publish());
+  assert.equal(rows('user').length, 1);
+});
+
+test('a hold cycle fences an already accepted client before the visible message is stored', async t => {
+  const { f, id, publish } = await openVisible(t);
+  f.state.generation++;
+  await assert.rejects(publish());
+  assert.deepEqual(f.db.prepare('SELECT id FROM messages').all(), []);
+  await takeOverLocalAgentVisibleSession(id);
+});
+
+test('the original Maker cannot publish a session after its graph is replaced during open', async t => {
+  const f = await fixture(t, false, true);
+  assert.equal(await f.main.send(preference.channel, ['one', true]), true);
+  f.ready.created = f.replace;
+  assert.ok((await f.rpc('session/open')).error);
+  assert.equal(f.live(), undefined);
+  assert.deepEqual(f.observed, []);
+});
+
+test('closing the installation drains the original visible handle before a successor opens', async t => {
+  const { f, id, publish } = await openVisible(t);
+  await f.agent.close();
+  await assert.rejects(publish());
+  assert.equal(localAppToolPolicy(id), null);
+  assert.equal(f.live(), undefined);
+  assert.deepEqual(f.db.prepare('SELECT role FROM messages').all(), [{ role: 'context_rebuild' }]);
+  const next = await f.restart();
+  await next.close();
+});
+
+test('changing the handoff generation before commit blocks takeover until a fresh close', async t => {
+  const { f, id } = await openVisible(t);
+  f.ready.window = () => { f.state.generation++; };
+  await assert.rejects(takeOverLocalAgentVisibleSession(id));
+  assert.equal(localAppToolPolicy(id), 'client-only');
+  assert.deepEqual(f.db.prepare('SELECT role FROM messages').all(), []);
+  f.ready.window = () => {};
+  await takeOverLocalAgentVisibleSession(id);
+  assert.equal(localAppToolPolicy(id), null);
+  assert.deepEqual(f.db.prepare('SELECT role FROM messages').all(), [{ role: 'context_rebuild' }]);
+});
+
+test('confirmed revoke-all invalidates the visible runtime, stored resume and late acceptance together', async t => {
+  const { f, id, publish } = await openVisible(t);
+  assert.equal(await f.main.control({ wait: true }), true);
+  const waiting = f.waiting();
+  const decision = f.main.control({ wait: true });
+  await Promise.race([waiting, decision.then(() => assert.fail())]);
+  assert.equal(Object.keys(f.bindings()).length, 1);
+  const operation = f.main.send(revoke.channel, []);
+  const { ticket } = await decision as { ticket: string };
+  assert.equal(await f.main.control({ ticket, accepted: true }), true);
+  assert.equal(await operation, true);
+  assert.deepEqual(f.read(), []);
+  assert.deepEqual(f.bindings(), {});
+  assert.equal(localAppToolPolicy(id), null);
+  await assert.rejects(publish());
+  assert.deepEqual(f.db.prepare('SELECT role FROM messages').all(), [{ role: 'context_rebuild' }]);
 });

@@ -12,6 +12,7 @@ export interface LocalAgentVisibleSessionHost {
     clientId: string,
     assertCurrent: () => void,
     source: { pluginId: string; name: string },
+    originalImage?: (block: object) => Buffer | undefined,
   ): Promise<void>;
   close(sessionId: string, session: Session): Promise<void>;
 }

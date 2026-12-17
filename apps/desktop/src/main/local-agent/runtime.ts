@@ -218,6 +218,7 @@ export async function openLocalAgentRuntime(
   resolveRoute?: LocalAgentRouteResolver,
   trackLoad?: LocalAgentLoadTracker,
   visible?: import('./visibleSessions.js').LocalAgentVisibleSessionHost,
+  assertRun?: () => void,
 ): Promise<LocalAgentRuntime> {
   let resumeBinding: ReturnType<typeof readLocalAgentResumeId>;
   try { resumeBinding = input.ephemeral ? {} : readLocalAgentResumeId(input.resume); }
@@ -257,7 +258,9 @@ export async function openLocalAgentRuntime(
     appliedInstructions = 0;
   let epoch = 0,
     turn = 0;
+  const images = new WeakMap<object, Buffer>();
   const assertCurrent = (expected: number) => {
+    assertRun?.();
     if (closed) throw new LocalAgentError('SESSION_UNAVAILABLE', 'Cindy 会话已关闭。');
     if (epoch !== expected)
       throw new LocalAgentError('INTERRUPTED', '本次发送已停止，未继续提交消息。');
@@ -386,6 +389,12 @@ export async function openLocalAgentRuntime(
     notifyLoad = trackLoad?.(sessionId, route, next) ?? (() => {});
     next.setInteractionListener(async (request) => {
       if (request.kind === 'permission') {
+        try {
+          if (handle !== next || closed) throw new Error('Inactive session');
+          assertRun?.();
+        } catch {
+          return { kind: 'permission', behavior: 'deny', reason: 'host_interaction_unavailable' };
+        }
         if (typeof request.metadata?.hostOwnedConfirmation === 'string') {
           const message = request.metadata.hostOwnedConfirmation === 'shared_provider_credential'
             ? '分享供应商的凭据访问需要本人确认，当前应用无法接收。'
@@ -508,6 +517,7 @@ export async function openLocalAgentRuntime(
           mimeType: string(part.mimeType),
           pathOrigin: 'desktop-host',
         });
+        if (visible) images.set(blocks[blocks.length - 1], bytes);
         await fs.writeFile(file, bytes, { mode: 0o600 });
       } else throw new LocalAgentError('INVALID_INPUT', '所选 Cindy 模型不支持这类输入。');
     }
@@ -522,6 +532,7 @@ export async function openLocalAgentRuntime(
     },
     async call(method, params) {
       if (closed) throw new LocalAgentError('SESSION_UNAVAILABLE', 'Cindy 会话已关闭。');
+      assertRun?.();
       if (method === 'interrupt') {
         const interrupted = ++epoch;
         busy = true;
@@ -563,6 +574,7 @@ export async function openLocalAgentRuntime(
                 randomUUID(),
                 () => assertCurrent(current),
                 source!,
+                block => images.get(block),
               ),
           } : undefined);
           turnInputs.push(content);
@@ -630,6 +642,7 @@ export async function openLocalAgentRuntime(
                     signal?.throwIfAborted();
                   },
                   source!,
+                  block => images.get(block),
                 ),
             } : undefined);
             if (!result.accepted) await discard(sending);

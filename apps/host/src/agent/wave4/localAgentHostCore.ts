@@ -18,10 +18,13 @@ import { captureSessionRequest } from './helpAskRuntime.js';
 import { createLocalAgentConsent } from './localAgentConsentCore.js';
 import { createLocalAgentReadOwner, type LocalAgentReadPorts } from './localAgentReadOwner.js';
 
+import type { Maker } from '@cindy/maker-core';
+import { createLocalAgentVisibleHost, type LocalAgentVisiblePorts } from './localAgentVisibleCore.js';
+
 export interface LocalAgentHostPorts extends Omit<LocalAgentReadPorts, 'current'> {
-  graph(): { maker: LocalAgentEnvironment['maker'] } | null;
+  graph(): { maker: LocalAgentEnvironment['maker'] & Pick<Maker, 'createSession' | 'getSession'> } | null;
   environment: Pick<LocalAgentEnvironment, 'providers' | 'remoteModels' | 'routing' | 'message' | 'warn' | 't' | 'version'>;
-  visible: LocalAgentEnvironment['visible'];
+  visible: LocalAgentVisiblePorts | undefined;
   instance: { info: LocalAgentInstanceInfo; packaged: boolean; personalRuntime: boolean };
   signal: AbortSignal;
 }
@@ -43,19 +46,24 @@ export async function startHostLocalAgent(ports: LocalAgentHostPorts) {
   const { profile } = lease;
   const { visible, environment, instance } = ports;
   if (!dataOwnerId || db.userId !== dataOwnerId || !maker || !visible ||
-      !visible.open || !visible.persistInput || !visible.close || !visible.released ||
+      !maker.createSession || !maker.getSession || !visible.persistFields || !visible.insert ||
+      !visible.pending || !visible.wire || !visible.publish || !visible.drain || !visible.window ||
       !environment.providers || !environment.remoteModels || !environment.routing) deny();
   const scope = createHash('sha256').update(`${session.mode}:${dataOwnerId}`).digest('hex');
   const abort = new AbortController();
   const signal = AbortSignal.any([ports.signal, abort.signal]);
   const installation = Object.freeze({ owner, serviceInstance: randomUUID(), serviceGeneration: ++epoch, signal });
-  const assertLive = () => {
-    if (signal.aborted || isAppSessionBoundaryPending() || owner !== activeOwnerScopeKey() ||
+  const assertInstalled = () => {
+    if (ports.signal.aborted || isAppSessionBoundaryPending() || owner !== activeOwnerScopeKey() ||
         ports.graph() !== graph || graph.maker !== maker || ports.visible !== visible ||
         ports.admission() !== lease || profile !== lease.profile || realpathSync.native(getUserDataDir()) !== profile ||
         db !== getCurrentDbClientSnapshot()) deny();
     if (lease.assertDeliveryCurrent) lease.assertDeliveryCurrent();
     else lease.assertCurrent();
+  };
+  const assertLive = () => {
+    if (signal.aborted) deny();
+    assertInstalled();
   };
   const valid = () => {
     try { assertLive(); lease.assertCurrent(); return true; } catch { return false; }
@@ -66,7 +74,11 @@ export async function startHostLocalAgent(ports: LocalAgentHostPorts) {
   const initial = ports.holdGeneration();
   let ready = false;
   const server = startLocalAgentService({
-    ...environment, maker, visible,
+    ...environment, maker,
+    visible: assertRun => createLocalAgentVisibleHost(visible, maker, db, assertRun, () => {
+      assertInstalled();
+      lease.assertCurrent();
+    }, () => ports.holdGeneration()),
     instanceInfo: Object.freeze({ ...instance.info }),
     directory: ownerScopedUserDataPath('local-agent'), discoveryDirectory: path.join(profile, 'local-agent'),
     scope: () => valid() && (ready || initial === ports.holdGeneration()) ? scope : '',
@@ -106,13 +118,20 @@ export async function startHostLocalAgent(ports: LocalAgentHostPorts) {
     checkWindow(ctx, scope.registration);
     return scope;
   };
-  const settings = (confirm: Parameters<typeof createInstalledLocalAgentSettings>[0]['confirm']) =>
-    createInstalledLocalAgentSettings({
+  const settings = (confirm: Parameters<typeof createInstalledLocalAgentSettings>[0]['confirm'], check: () => void = deny) => {
+    const authorized = Promise.resolve({
+      connections: active.connections,
+      setCreateVisibleSessions: active.setCreateVisibleSessions,
+      revoke: (id: string) => active.revokeConfirmed(id, check),
+      revokeAll: async () => { if (!await active.revokeConfirmed(undefined, check)) deny(); },
+    });
+    return createInstalledLocalAgentSettings({
       installation: () => signal.aborted ? undefined : installation,
-      revision: () => ports.holdGeneration(), current: () => server, owner: activeOwnerScopeKey,
+      revision: () => ports.holdGeneration(), current: () => authorized, owner: activeOwnerScopeKey,
       startupFailure: () => undefined, boundaryPending: () => !valid(), t: environment.t,
       confirm, operation: action => action(),
     });
+  };
   const reads = {
     connections: settings(deny).localAgentConnections,
     async developerConnection(check: () => void) {
@@ -169,11 +188,14 @@ export async function startHostLocalAgent(ports: LocalAgentHostPorts) {
     async revoke(ctx: HostIpcHandlerContext, id: unknown) {
       const access = request(ctx, true);
       let approved: (() => boolean) | undefined;
-      const command = settings(copy => consent.confirm(copy, access.signal, check => { approved = check; }, access.origin.registration));
-      const result = await command.revokeLocalAgentConnections(id, () => {
+      const current = () => {
         access.write();
-        if (approved && !approved()) deny();
-      });
+        if (!approved?.()) deny();
+      };
+      const command = settings(copy => consent.confirm(copy, access.signal, check => {
+        approved = check;
+      }, access.origin.registration), current);
+      const result = await command.revokeLocalAgentConnections(id, access.write);
       access.deliver();
       return result;
     },

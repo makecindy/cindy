@@ -65,7 +65,7 @@ export function createLocalAgentConsent() {
     },
     answer(registration: DocumentRegistration, ticket: string, accepted: boolean) {
       const target = pending;
-      if (!target || target.origin.registration !== registration || target.ticket !== ticket ||
+      if (!ticket || !target || target.origin.registration !== registration || target.ticket !== ticket ||
           typeof accepted !== 'boolean') return false;
       const active = target.origin.current();
       target.ticket = '';

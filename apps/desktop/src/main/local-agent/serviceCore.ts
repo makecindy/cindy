@@ -18,7 +18,7 @@ export interface LocalAgentEnvironment extends Omit<LocalAgentServerDeps, 'model
   providers(): Promise<Parameters<typeof localAgentModels>[0]>;
   remoteModels(current: () => boolean, local: LocalAgentModel[]): Promise<LocalAgentModel[]>;
   routing(check: () => void): Promise<{ resolve: LocalAgentRouteResolver; track: LocalAgentLoadTracker }>;
-  visible?: LocalAgentVisibleSessionHost;
+  visible?(check: () => void): LocalAgentVisibleSessionHost;
   confirm(copy: LocalAgentPrompt, signal: AbortSignal, register: (current: () => boolean) => void): Promise<boolean>;
 }
 
@@ -45,7 +45,7 @@ export async function startLocalAgentService(env: LocalAgentEnvironment, signal:
       check();
       const server = await createLocalAgentServer({
         directory, discoveryDirectory: discovery, scope: env.scope, version: env.version, assertStartup: check,
-        instanceInfo: env.instanceInfo, changed: env.changed, warn: env.warn, message: env.message,
+        instanceInfo: env.instanceInfo, revision: () => env.revision(), changed: env.changed, warn: env.warn, message: env.message,
         async models() {
           check();
           const providers = await env.providers();
@@ -76,9 +76,17 @@ export async function startLocalAgentService(env: LocalAgentEnvironment, signal:
         },
         async open(input, bridge) {
           check();
-          const { resolve, track } = await env.routing(check);
-          check();
-          return openLocalAgentRuntime(maker, directory, input, bridge, env.message, resolve, track, env.visible);
+          const revision = env.revision();
+          const assertRun = () => {
+            check();
+            bridge.assertRun();
+            if (env.revision() !== revision) throw new LocalAgentError('UNAUTHORIZED', '本机应用授权范围已更改。');
+          };
+          assertRun();
+          const { resolve, track } = await env.routing(assertRun);
+          assertRun();
+          const visible = input.visibleSession ? env.visible?.(assertRun) : undefined;
+          return openLocalAgentRuntime(maker, directory, input, bridge, env.message, resolve, track, visible, assertRun);
         },
       });
       try {
