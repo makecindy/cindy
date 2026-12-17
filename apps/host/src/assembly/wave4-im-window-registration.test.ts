@@ -674,6 +674,8 @@ async function createProductionFixture(context: TestContext) {
     official,
     bindings,
     feishuSim,
+    holdListenerCount: () => holdListeners.size,
+    ownerStopListenerCount: () => ownerStopListeners.size,
     pushes,
     frames,
     connectWindowStream,
@@ -714,6 +716,8 @@ test('Feishu registration flows through real production Host->SSE->Desktop->fram
   }
 
   const f = await createProductionFixture(t);
+  assert.equal(f.holdListenerCount(), 0);
+  assert.equal(f.ownerStopListenerCount(), 0);
   const streamA = await f.connectWindowStream();
   const streamB = await f.connectWindowStream();
   const docA = await streamA.openDocument('feishu-doc-a');
@@ -769,6 +773,12 @@ test('Feishu registration flows through real production Host->SSE->Desktop->fram
   );
   assert.equal(begun.ok, true);
   assert.equal(begun.runId, 1);
+  assert.equal(f.holdListenerCount(), 1);
+  assert.equal(f.ownerStopListenerCount(), 1);
+
+  await docA.run(HOOK_CONTROL_INVOKE.SHARED_PREFS_GET);
+  assert.equal(f.holdListenerCount(), 1);
+  assert.equal(f.ownerStopListenerCount(), 1);
 
   f.feishuSim.emitStatus(1, { status: 'pending', runId: 1 });
   await until(() => streamA.receivedEvents.some(e => e.type === 'plugin_push' && e.channel === 'feishuBot:registration-status'));
@@ -838,6 +848,8 @@ test('Feishu registration flows through real production Host->SSE->Desktop->fram
 
 test('provider-open-action resolves strict allowlisted URLs and opens only via trusted original-window Desktop adapter', async t => {
   const f = await createProductionFixture(t);
+  assert.equal(f.holdListenerCount(), 0);
+  assert.equal(f.ownerStopListenerCount(), 0);
   const streamA = await f.connectWindowStream();
   const docA = await streamA.openDocument('official-action-doc');
 
@@ -900,6 +912,8 @@ test('provider-open-action resolves strict allowlisted URLs and opens only via t
 
 test('all remaining official hook-control settings, behavior, shared prefs, and provider sources enforce atomic writes, hold, and recovery', async t => {
   const f = await createProductionFixture(t);
+  assert.equal(f.holdListenerCount(), 0);
+  assert.equal(f.ownerStopListenerCount(), 0);
   const streamA = await f.connectWindowStream();
   const docA = await streamA.openDocument('official-settings-doc');
 

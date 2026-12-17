@@ -1,12 +1,12 @@
-import { isCompanionShadowed } from '../../../../desktop/src/main/companion-cloud/homes.js';
+import { isCompanionShadowed } from '../../../desktop/src/main/companion-cloud/homes.js';
 import {
   createImWindowRegistrationCore,
   type ImWindowRegistrationChannel,
   type ImWindowRegistrationCore,
-} from '../../agent/wave4/imWindowRegistrationCore.js';
-import type { HostIpcHandlerContext } from '../../ipc-bindings/index.js';
-import type { ImServices } from './im.js';
-import type { SharedWiringServices } from './services.js';
+} from '../agent/wave4/imWindowRegistrationCore.js';
+import type { HostIpcHandlerContext } from '../ipc-bindings/index.js';
+import type { ImServices } from './wiring/im.js';
+import type { SharedWiringServices } from './wiring/services.js';
 
 export type Wave4ImWindowRegistrationServices = Pick<
   SharedWiringServices,
@@ -24,7 +24,7 @@ export type Wave4ImWindowRegistrationServices = Pick<
   | 'taskWriteAdmission'
 > & Pick<ImServices, 'telegram'>;
 
-export function wireWave4ImWindowRegistration(ports: Wave4ImWindowRegistrationServices) {
+export function createWave4ImWindowRegistrationSource(ports: Wave4ImWindowRegistrationServices) {
   let core: ImWindowRegistrationCore | undefined;
   function ensureCore(): ImWindowRegistrationCore {
     return core ??= createImWindowRegistrationCore({
