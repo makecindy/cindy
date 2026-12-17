@@ -4,6 +4,9 @@ description: "Control another computer from a phone or desktop, or start a task 
 sidebar:
   order: 2
 sources:
+  - "apps/desktop/src/main/remote-daemon-bridge/standby.ts"
+  - "apps/desktop/src/main/remote-desktop-viewer/windows.ts"
+  - "apps/remote-daemon/src/service/windowsStandby.ts"
   - "apps/desktop/src/renderer/components/settings/RemoteControlSection.tsx"
   - "apps/desktop/src/renderer/components/settings/MyDevicesPanel.tsx"
   - "apps/desktop/src/renderer/components/settings/ComputerUseSection.tsx"
@@ -16,9 +19,14 @@ sources:
   - "apps/mobile/src/remote-desktop/RemoteDesktopControls.tsx"
   - "apps/mobile/src/remote-desktop/RemoteDesktopScreen.tsx"
   - "apps/desktop/src/main/remote-desktop/privacyScreen.ts"
+  - "apps/desktop/src/main/remote-desktop/controller.ts"
+  - "apps/desktop/src/main/remote-desktop/index.ts"
+  - "apps/desktop/src/main/remote-desktop/awayGuardService.ts"
+  - "apps/remote-daemon/src/platform/defaultAdapter.ts"
+  - "packages/device-link/src/remoteDesktopViewerSession.ts"
   - "docs/faq.md"
-verified: 2026-12-12
-verifiedRevision: ad94fa7c5bef0409db137056b2bf73416ab06024
+verified: 2026-12-17
+verifiedRevision: 8edc53f55a1f2ecbaf942c90d7e87f36661a2ba7
 ---
 
 Open **Remote Desktop** to see the screen, click or type yourself. To have Cindy build a project or run tests on another computer, start a task on that computer. Remote Desktop can stay off.
@@ -31,6 +39,19 @@ Open **Remote Desktop** to see the screen, click or type yourself. To have Cindy
 4. Select **Disconnect** when finished. To revoke the device's access, go to **Settings → Remote Connection → My devices** on the computer you controlled. Find the phone or computer you connected from and turn off **Control this device** in its **It can** row.
 
 If tasks open but the screen does not appear, check the remote desktop switch and screen permission on the host. If the screen appears but clicks do nothing, check the input permission.
+
+When you connect from another computer, the viewer may show the last frame while it says **Reconnecting**. Mouse and keyboard input pause until the connection recovers. If the host ends the session, another device takes over, or reconnection fails, the viewer clears the screen and shows **Disconnected** with the reason. To connect again, first close the window that says **Disconnected**. Then select the computer in the devices list and open **Remote Desktop**.
+
+On Windows, if you stop the standby service and disable or delete its scheduled task, Cindy leaves it stopped for the current account. To restore it, turn **Allow remote desktop** off and back on under **Settings → Remote Connection**.
+
+## When a Windows PC cannot confirm the privacy screen
+
+If **Privacy screen while connected** is selected, Cindy first checks whether the PC can cover all displays before connecting. If the PC lacks this feature, the connection stops. If you see **Turning on the privacy screen**, wait for the PC to confirm coverage. Only then will the viewer show video and accept input. The connection stops if confirmation takes too long. Cindy checks again on reconnect.
+
+Windows hosts in this release do not yet support this protection at connection time. If you need privacy, stay disconnected. Proceed only if people at the PC may see the screen.
+
+- From a computer, select **Turn off the privacy screen and connect**.
+- From a phone, select **Turn off the privacy screen option**, then **Connect**.
 
 ## Find a window on a Mac with multiple displays
 

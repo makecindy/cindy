@@ -1,5 +1,6 @@
 import { app } from 'electron';
 import path from 'node:path';
+import { resolveAttachedServiceProfile } from './attachedClientDataCore.js';
 
 import { supportsBetaUpdateChannel } from '../shared/updateChannelCapability';
 import { desktopMakerLogger } from './maker-host/logger-adapter.js';
@@ -37,7 +38,7 @@ const DEFAULTS: UpdateChannelSettings = {
 };
 
 function settingsFilePath(): string {
-  return path.join(app.getPath('userData'), 'update-channel-settings.json');
+  return path.join(resolveAttachedServiceProfile(app.getPath('userData')), 'update-channel-settings.json');
 }
 
 function normalize(raw: unknown): UpdateChannelSettings {

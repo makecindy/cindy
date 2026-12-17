@@ -1,4 +1,4 @@
-import { useLayoutEffect, useState, type RefObject } from 'react';
+import { useEffect, useLayoutEffect, useState, type RefObject } from 'react';
 import { INBOX_CLEARED_MOODS } from '@cindy/maker-shared/inbox-cleared-mood';
 import { Image } from 'expo-image';
 import Animated, { FadeInDown } from 'react-native-reanimated';
@@ -18,6 +18,8 @@ import {
 
 export { INBOX_CLEARED_MOODS, randomClearedMood, type InboxClearedMoodId } from '@cindy/maker-shared/inbox-cleared-mood';
 
+const ENTRY_DURATION_MS = 3850;
+
 export function TaskInboxClearedState({ moodId, entryPlayed }: { moodId: string; entryPlayed?: RefObject<boolean> }) {
   const { t } = useTranslation();
   const { mode } = useTheme();
@@ -32,11 +34,23 @@ export function TaskInboxClearedState({ moodId, entryPlayed }: { moodId: string;
   useLayoutEffect(() => {
     if (!animate) setEntryTheme(null);
   }, [animate]);
+  const [entryDisplayed, setEntryDisplayed] = useState(false);
+  useEffect(() => {
+    if (!animate || !entryDisplayed) return;
+    const timer = setTimeout(() => setEntryTheme(null), ENTRY_DURATION_MS);
+    return () => clearTimeout(timer);
+  }, [animate, entryDisplayed]);
   const art = inboxArt[mood.id][mode];
   return (
     <View style={styles.container} testID={`home.inboxCleared.${mood.id}`}>
       <View style={styles.iconBadge} accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
-        <Image source={animate ? art.entry : art.still} style={styles.art} useAppleWebpCodec={false} />
+        <Image
+          source={animate ? art.entry : art.still}
+          style={styles.art}
+          useAppleWebpCodec={false}
+          onDisplay={animate ? () => setEntryDisplayed(true) : undefined}
+          onError={animate ? () => setEntryTheme(null) : undefined}
+        />
       </View>
       <Animated.View entering={animate ? FadeInDown.duration(460).delay(300).withInitialValues({ transform: [{ translateY: 8 }] }) : undefined}>
         <Text style={styles.title}>{t(`devices.list.menu.inbox.cleared.${mood.id}.title`)}</Text>

@@ -38,10 +38,14 @@ export class RemoteViewerConnection {
   generation = 0;
   private owner = '';
   private lease: string | null = null;
+  private windowsDesktop = false;
+  private protectedLease = false;
+  private leaseRetired = false;
   private starting: { lockScreen: boolean } | null = null;
   private pending = 0;
   private attempted = false;
   private mediaAttempt: string | null = null;
+  private readonly pendingReads = new Map<AbortController, RemoteDesktopRequest['op']>();
   private controlling = false;
   private wantsControl = false;
   private controlGeneration = 0;
@@ -58,7 +62,12 @@ export class RemoteViewerConnection {
   constructor(
     private readonly deps: {
       owner(): string;
-      request(deviceId: string, request: RemoteDesktopRequest, check: () => void): Promise<unknown>;
+      request(
+        deviceId: string,
+        request: RemoteDesktopRequest,
+        check: () => void,
+        cancelWait?: AbortSignal,
+      ): Promise<unknown>;
       readClipboard(): string;
       writeClipboard(value: string): void;
       clipboard?: ViewerClipboard;
@@ -82,7 +91,10 @@ export class RemoteViewerConnection {
     const owner = this.deps.owner();
     const samePeer = this.owner === owner && this.target?.deviceId === target.deviceId;
     this.deactivate();
-    if (!samePeer) this.lifecycle = null;
+    if (!samePeer) {
+      this.lifecycle = null;
+      this.windowsDesktop = false;
+    }
     this.owner = owner;
     this.target = target;
     this.attempted = false;
@@ -131,11 +143,23 @@ export class RemoteViewerConnection {
     this.check(generation);
     return this.target!.deviceId;
   }
+  private get windows() {
+    return this.windowsDesktop && !this.target?.screen && !this.target?.handoff;
+  }
+  private retireWindowsLease(): void {
+    if (!this.windows || !this.lease) return;
+    this.leaseRetired = true;
+    this.mediaAttempt = null;
+    this.controlling = false;
+    this.safetyState.invalidate();
+    this.cancelReads();
+  }
   beginMedia(generation: number, attempt: unknown): string {
     this.check(generation);
     const target = this.target;
-    if (!target || !this.lease || !isDesktopAttemptId(attempt))
+    if (!target || !this.lease || this.leaseRetired || !isDesktopAttemptId(attempt))
       throw new Error('DESKTOP_VIDEO_STOPPED');
+    if (this.mediaAttempt !== attempt) this.cancelReads(true);
     this.mediaAttempt = attempt;
     return target.deviceId;
   }
@@ -158,6 +182,13 @@ export class RemoteViewerConnection {
     this.lifecycle = tail;
     return pending;
   }
+  private cancelReads(mediaOnly = false): void {
+    for (const [controller, op] of this.pendingReads) {
+      if (mediaOnly && op !== 'offer') continue;
+      this.pendingReads.delete(controller);
+      controller.abort();
+    }
+  }
   deactivate(lockScreen = false): void {
     this.safetyState.invalidate();
     this.clipboardProgress = null;
@@ -168,7 +199,10 @@ export class RemoteViewerConnection {
       target = this.target,
       owner = this.owner;
     this.lease = null;
+    this.leaseRetired = false;
+    this.protectedLease = false;
     this.mediaAttempt = null;
+    this.cancelReads();
     this.controlling = false;
     this.wantsControl = false;
     this.controlPending = false;
@@ -196,10 +230,12 @@ export class RemoteViewerConnection {
     try {
       this.check(generation);
       const request = parseRemoteDesktopRequest(value);
-      const check = () =>
-        request.op === 'offer' || request.op === 'ice'
-          ? this.checkMedia(generation, mediaAttempt)
-          : this.check(generation);
+      const check = () => {
+        if (request.op === 'offer' || request.op === 'ice') this.checkMedia(generation, mediaAttempt);
+        else this.check(generation);
+        if ('lease' in request && request.op !== 'stop' && this.leaseRetired)
+          throw new Error('DESKTOP_LEASE_EXPIRED');
+      };
       check();
       if ('lease' in request && request.lease !== this.lease)
         throw new Error('DESKTOP_LEASE_EXPIRED');
@@ -224,6 +260,16 @@ export class RemoteViewerConnection {
       const target = this.target!,
         owner = this.owner;
       const isStart = request.op === 'start';
+      const windows = this.windows;
+      const protectedStart = isStart && request.privacyScreenOnStart === true;
+      if (isStart && (
+        protectedStart !== (windows && this.preferencesValue.privacyScreen) ||
+        (protectedStart && (this.caps?.platform !== 'win32' ||
+          this.caps.privacyScreen !== true || this.caps.privacyScreenOnStart !== true ||
+          this.caps.canControl !== true || this.caps.autoControl !== true))
+      )) throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
+      if (windows && request.op === 'privacyScreen') throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
+      if (isStart || request.op === 'stop') this.retireWindowsLease();
       const isControl = request.op === 'control';
       const grantsControl = 'control' in request && request.control === true;
       const confirmsControl = isControl || grantsControl;
@@ -262,6 +308,7 @@ export class RemoteViewerConnection {
           if (request.op === 'capabilities') {
             check();
             const caps = result as RemoteDesktopCapabilities;
+            if (caps?.platform === 'win32') this.windowsDesktop = true;
             this.caps =
               target.handoff && caps?.handoffWindow
                 ? handoffWindowCapabilities(caps)
@@ -272,7 +319,11 @@ export class RemoteViewerConnection {
           if (isStart) {
             const lease = result as RemoteDesktopLease;
             if (!lease || typeof lease.lease !== 'string') throw new Error('DESKTOP_UNAVAILABLE');
-            if (!this.active || generation !== this.generation || owner !== this.deps.owner()) {
+            const invalidPrivacy =
+              (windows && protectedStart !== this.preferencesValue.privacyScreen) ||
+              (protectedStart && (lease.privacyActive !== true || lease.controlling !== true ||
+                !!lease.window || !!lease.screen || !lease.lease));
+            if (invalidPrivacy || !this.active || generation !== this.generation || owner !== this.deps.owner()) {
               if (owner === this.deps.owner())
                 await this.deps
                   .request(
@@ -287,9 +338,14 @@ export class RemoteViewerConnection {
                     },
                   )
                   .catch(() => {});
-              throw new Error('DESKTOP_STOPPED');
+              throw new Error(invalidPrivacy ? 'DESKTOP_PRIVACY_UNAVAILABLE' : 'DESKTOP_STOPPED');
             }
-            if (this.lease !== lease.lease) this.mediaAttempt = null;
+            this.leaseRetired = false;
+            this.protectedLease = protectedStart;
+            if (this.lease !== lease.lease) {
+              this.mediaAttempt = null;
+              this.cancelReads();
+            }
             this.lease = lease.lease;
           }
           this.check(generation);
@@ -305,11 +361,16 @@ export class RemoteViewerConnection {
               typeof result === 'object' &&
               'controlling' in result &&
               result.controlling === true;
-            if (wasControlling && !this.controlling) this.safetyState.invalidate();
+            if (wasControlling && !this.controlling) {
+              this.safetyState.invalidate();
+              if (this.protectedLease) this.retireWindowsLease();
+            }
           }
           if (request.op === 'stop' && this.lease === request.lease) {
             this.lease = null;
+            this.protectedLease = false;
             this.mediaAttempt = null;
+            this.cancelReads();
           }
           return result;
         };
@@ -416,6 +477,8 @@ export class RemoteViewerConnection {
     this.check(generation);
     if (patch !== undefined) {
       if (!this.deps.savePreferences) throw new Error('DESKTOP_UNAVAILABLE');
+      if (patch.privacyScreen !== undefined && patch.privacyScreen !== this.preferencesValue.privacyScreen)
+        this.retireWindowsLease();
       const value = await this.deps.savePreferences(this.target!.deviceId, patch);
       this.check(generation);
       const safetyChanged =
@@ -434,6 +497,27 @@ export class RemoteViewerConnection {
   }
   private async send(request: RemoteDesktopRequest, check: () => void): Promise<unknown> {
     const deviceId = this.target!.deviceId;
+    const relay = async () => {
+      check();
+      if (request.op !== 'offer' && request.op !== 'frame' && request.op !== 'heartbeat')
+        return this.deps.request(deviceId, request, check);
+      if (request.lease !== this.lease) throw new Error('DESKTOP_LEASE_EXPIRED');
+      const controller = new AbortController();
+      this.pendingReads.set(controller, request.op);
+      try {
+        const result = await this.deps.request(deviceId, request, check, controller.signal);
+        controller.signal.throwIfAborted();
+        return result;
+      } catch (error) {
+        if (controller.signal.aborted) {
+          check();
+          throw new Error('DESKTOP_LEASE_EXPIRED');
+        }
+        throw error;
+      } finally {
+        this.pendingReads.delete(controller);
+      }
+    };
     if (
       !this.deps.channel ||
       this.caps?.channelRequests !== true ||
@@ -442,7 +526,7 @@ export class RemoteViewerConnection {
       request.lease !== this.lease ||
       !isRemoteDesktopChannelRequest(request)
     )
-      return this.deps.request(deviceId, request, check);
+      return relay();
     check();
     const generation = this.generation;
     const id = `${generation}-${++this.channelRequestId}`;
@@ -462,7 +546,7 @@ export class RemoteViewerConnection {
     });
     if (outcome.kind === 'result') return outcome.value;
     if (outcome.kind === 'error') throw new Error(outcome.code);
-    return this.deps.request(deviceId, request, check);
+    return relay();
   }
   channelReply(generation: number, id: unknown, outcome: unknown): void {
     this.check(generation);
@@ -538,7 +622,9 @@ export class RemoteViewerConnection {
       lease && this.caps
         ? await this.safetyState.tick({
             lease,
-            caps: this.caps,
+            caps: this.windows
+              ? { ...this.caps, privacyScreen: false }
+              : this.caps,
             preferences: { ...this.preferencesValue },
             current,
             clipboardCurrent: () => current() && !this.clipboardPending && clipboardAllowed,
@@ -553,7 +639,11 @@ export class RemoteViewerConnection {
           })
         : this.safetyState.snapshot();
     this.check(generation);
-    return { ...value, clipboardProgress: this.clipboardProgress };
+    return {
+      ...value,
+      privacyActive: this.protectedLease ? current() : value.privacyActive,
+      clipboardProgress: this.clipboardProgress,
+    };
   }
   async credential(generation: number, action: unknown, enabled: unknown) {
     this.check(generation);

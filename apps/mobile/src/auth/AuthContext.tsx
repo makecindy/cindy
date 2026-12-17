@@ -140,8 +140,15 @@ import { resetComposerPaletteCache } from '@/session/composerPaletteCache';
 import { clearMobileMarkdownDocumentCache } from '@/session/messageMarkdown';
 import { clearPluginResultCardCache, hydratePluginResultCardCache } from '@/session/pluginResultCardCache';
 import { clearRemoteResourceCache } from '@/device-link/remoteResourceCache';
+import { clearPersistedDeviceDirectoryCache } from '@/device-link/deviceDirectoryCache';
+import { clearCloudComputerEntryCache } from '@/device-link/cloudComputerEntry';
 import { isSelfHostedRelayBaseUrl, getSelfHostedRelayRouteGeneration } from '@/device-link/selfHostedRelayRouting';
+import { clearPersistedAutomationsCache } from '@/scheduler/automationsCacheStore';
+import { clearFileBrowserCache } from '@/session/fileBrowserCache';
 import { clearCachedHomeListSnapshot } from '@/session/mobileHomeListCache';
+import { clearMobileModelQuotaCache } from '@/session/mobileModelQuotaCache';
+import { clearPersistedRegisteredProjectsCache } from '@/session/registeredProjectsCache';
+import { clearWorktreeRepoCache } from '@/session/worktreeRepoCache';
 import { clearProjectIconDiskCache } from '@/session/projectIconDiskCacheExpo';
 import { clearAllMobileOfflineInboxIntents } from '@/session/offlineInboxIntents';
 import { clearHomeSessionPrCache } from '@/session/homeSessionPrStore';
@@ -888,14 +895,21 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       clearHistoryDisk(),
       clearPersistedMessageReadingPositions().catch(() => undefined),
       clearRemoteResourceCache().catch(() => undefined),
+      clearPersistedDeviceDirectoryCache().catch(() => undefined),
+      clearPersistedAutomationsCache().catch(() => undefined),
+      clearFileBrowserCache().catch(() => undefined),
+      clearMobileModelQuotaCache().catch(() => undefined),
+      clearPersistedRegisteredProjectsCache().catch(() => undefined),
       clearCachedHomeListSnapshot().catch(() => undefined),
       clearProjectIconDiskCache().catch(() => undefined),
       clearAllMobileOfflineInboxIntents().catch(() => undefined),
       clearHomeSessionPrCache().catch(() => undefined),
       clearPluginResultCardCache().catch(() => undefined),
+      clearCloudComputerEntryCache().catch(() => undefined),
     ]);
     resetComposerPaletteCache();
     resetAgentCapabilitiesCache();
+    clearWorktreeRepoCache();
     clearMobileMarkdownDocumentCache();
     clearChatServerMediaCache({ clearNativeImageCache: true });
   }, []);
@@ -3149,6 +3163,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     pendingAccountDeletionRestoredRef.current = false;
     resetComposerPaletteCache();
     resetAgentCapabilitiesCache();
+    clearWorktreeRepoCache();
     clearMobileMarkdownDocumentCache();
     clearChatServerMediaCache({ clearNativeImageCache: true });
     mobileDebugLog('info', 'auth', 'session cleared', {
@@ -3181,11 +3196,17 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         clearHistoryDisk(),
         clearPersistedMessageReadingPositions().catch(() => undefined),
         clearRemoteResourceCache().catch(() => undefined),
+        clearPersistedDeviceDirectoryCache().catch(() => undefined),
+        clearPersistedAutomationsCache().catch(() => undefined),
+        clearFileBrowserCache().catch(() => undefined),
+        clearMobileModelQuotaCache().catch(() => undefined),
+        clearPersistedRegisteredProjectsCache().catch(() => undefined),
         clearCachedHomeListSnapshot().catch(() => undefined),
         clearProjectIconDiskCache().catch(() => undefined),
         clearAllMobileOfflineInboxIntents().catch(() => undefined),
         clearHomeSessionPrCache().catch(() => undefined),
         clearPluginResultCardCache().catch(() => undefined),
+        clearCloudComputerEntryCache().catch(() => undefined),
         clearCanaryChannel().catch(() => undefined),
         analyticsCleanup,
       ]);

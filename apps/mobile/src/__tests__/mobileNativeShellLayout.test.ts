@@ -49,6 +49,8 @@ describe('mobileNativeShellLayout', () => {
     expect(layout.composerMaxHeight).toBeGreaterThan(300);
     expect(layout.pendingSurfaceMaxHeight).toBe(layout.sheetMaxHeight + 34);
     expect(layout.pendingSurfaceExpandedHeight).toBe(layout.sheetMaxHeight + 34);
+    expect(layout.pendingAskHalfMaxHeight).toBeLessThan(932 * 0.48);
+    expect(layout.pendingAskHalfMaxHeight).toBeGreaterThanOrEqual(256 + 34);
     expect(layout.sheetMaxHeight).toBe(Math.round(932 * 0.88));
     expect(layout.wideViewport).toBe(false);
     expect(layout.contentMaxWidth).toBe(390);

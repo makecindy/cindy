@@ -6,6 +6,7 @@ import {
   deviceLinkProjectKey,
   extractDisplayName,
   filterPersistentLocalProjectsByLastActivity,
+  filterSidebarProjectNodes,
   groupSessions,
   normalizeProjectKey,
   normalizeWorkingDir,
@@ -55,11 +56,11 @@ function s(partial: Partial<Session>): Session {
     agentKind: partial.agentKind ?? 'cc',
     orcaRole: partial.orcaRole,
     source: partial.source,
-    createdBySession: partial.createdBySession,
     remoteHostId: partial.remoteHostId ?? null,
     deviceLinkDeviceId: partial.deviceLinkDeviceId,
     deviceLinkDeviceName: partial.deviceLinkDeviceName,
     deviceLinkConnectionStatus: partial.deviceLinkConnectionStatus,
+    createdBySession: partial.createdBySession,
     extraDirs: partial.extraDirs ?? [],
     createdAt: partial.createdAt ?? '2026-01-01T00:00:00.000Z',
     updatedAt,
@@ -957,6 +958,47 @@ describe('groupSessions', () => {
     expect(r.projects[0].sessions[0]).toBe(real);
   });
 
+  it.each(['local', 'remote'])('groups a %s dedicated project session before its first message and leaves manual drafts outside', (scope) => {
+    const folder = { workingDir: '/p/repo', lastUsedAt: '2026-01-01T00:00:00.000Z', knownAgentKinds: ['cc'] };
+    const device = {
+      deviceLinkDeviceId: 'host-a',
+      deviceLinkDeviceName: 'Host A',
+      deviceLinkConnectionStatus: 'connected' as const,
+    };
+    const empty = {
+      source: 'desktop' as const, workspaceKind: 'project' as const, userSendAt: null, _count: { messages: 0 },
+      workingDir: folder.workingDir, projectDir: folder.workingDir, ...(scope === 'remote' ? device : {}),
+    };
+    const draft = s(empty);
+    const dedicated = s({
+      ...empty,
+      createdBySession: { kind: 'session', sessionId: 'buddy-source', botId: 'buddy', messageClientId: 'message-1' },
+    });
+    const result = groupSessions([draft, dedicated], scope === 'remote'
+      ? { persistentRemoteProjects: [{ ...folder, ...device }] }
+      : { persistentLocalProjects: [folder] });
+
+    expect(result.unclassified).toEqual([draft]);
+    expect(result.projects).toHaveLength(1);
+    expect(result.projects[0]).toMatchObject({
+      projectKey: scope === 'remote' ? 'device:host-a:/p/repo' : 'local:/p/repo',
+      sessions: [dedicated],
+    });
+  });
+
+  it('keeps origin-linked empty sessions without a project in their original sections', () => {
+    const createdBySession = { kind: 'session' as const, sessionId: 'buddy-source' };
+    const empty = { createdBySession, userSendAt: null, _count: { messages: 0 } };
+    const unbound = s({ ...empty, workspaceKind: 'project' });
+    const dialogue = s({ ...empty, workspaceKind: 'dialogue', workingDir: '/dialogues/dedicated' });
+
+    const result = groupSessions([unbound, dialogue]);
+
+    expect(result.unclassified).toEqual([unbound]);
+    expect(result.dialogues).toEqual([dialogue]);
+    expect(result.projects).toEqual([]);
+  });
+
   it('places the new-task page\'s unsent task under its chosen project', () => {
     const unsent = s({ workingDir: '/p/foo', userSendAt: null });
     const otherDraft = s({ workingDir: '/p/foo', userSendAt: null });
@@ -985,35 +1027,6 @@ describe('groupSessions', () => {
     expect(r.unclassified).toHaveLength(0);
     expect(r.projects).toHaveLength(1);
     expect(r.projects[0].sessions).toHaveLength(2);
-  });
-
-  it.each([undefined, 'dev-B'])('groups a dedicated schedule session before its first run (%s)', deviceLinkDeviceId => {
-    const scheduled = s({
-      source: 'desktop',
-      workspaceKind: 'project',
-      workingDir: '/p/auto',
-      projectDir: '/p/auto',
-      createdBySession: { kind: 'session', sessionId: 'buddy-chat', botId: 'buddy' },
-      deviceLinkDeviceId,
-      userSendAt: null,
-      _count: { messages: 0 },
-    });
-    const result = groupSessions([scheduled]);
-    expect(result.unclassified).toEqual([]);
-    expect(result.projects).toHaveLength(1);
-    expect(result.projects[0].projectKey).toBe(deviceLinkDeviceId ? 'device:dev-B:/p/auto' : 'local:/p/auto');
-    expect(result.projects[0].sessions).toEqual([scheduled]);
-  });
-
-  it('preserves manual drafts, implicit working directories and dialogues before the first message', () => {
-    const draft = s({ source: 'desktop', workingDir: '/p/auto', projectDir: '/p/auto', userSendAt: null });
-    const origin = { kind: 'session' as const, sessionId: 'parent' };
-    const implicit = s({ ...draft, id: 'implicit', projectDir: null, createdBySession: origin });
-    const dialogue = s({ ...draft, id: 'dialogue', workspaceKind: 'dialogue', createdBySession: origin });
-    const result = groupSessions([draft, implicit, dialogue]);
-    expect(result.unclassified).toEqual([draft, implicit]);
-    expect(result.dialogues).toEqual([dialogue]);
-    expect(result.projects).toEqual([]);
   });
 
   it('allows manually imported external sessions to create standalone projects', () => {
@@ -1451,4 +1464,64 @@ it('attaches archived Orca worker IDs to existing local projects for scoped sear
   expect(searchable).toHaveLength(1);
   expect(searchable[0].sessions.map(item => item.id)).toEqual(['lead-1']);
   expect(projectSearchSessionIds(searchable[0])).toEqual(['lead-1', 'worker-archived-in-project']);
+});
+
+describe('hideEmptyProjects view filtering', () => {
+  it('hides empty local projects while preserving custom display name across status switches, restore, and new tasks', () => {
+    const workingDir = '/repos/custom-app';
+    const projectKey = 'local:/repos/custom-app';
+    const aliases = new Map([[projectKey, 'Custom App']]);
+    const persistent = [{ workingDir, lastUsedAt: '2026-10-01T00:00:00Z', knownAgentKinds: ['cc'] }];
+    const archivedTask = s({ id: 'archived-1', workingDir, status: 'archived' });
+
+    const defaultActive = groupSessions([], { projectAliases: aliases, persistentLocalProjects: persistent });
+    expect(filterSidebarProjectNodes(defaultActive.projects, { hideEmptyProjects: false }).map((p) => [p.projectKey, p.displayName, p.sessions.length])).toEqual([
+      [projectKey, 'Custom App', 0],
+    ]);
+
+    const hiddenActive = groupSessions([], {
+      projectAliases: aliases,
+      persistentLocalProjects: persistent,
+      includeEmptyLocalProjects: false,
+    });
+    expect(filterSidebarProjectNodes(hiddenActive.projects, { hideEmptyProjects: true })).toEqual([]);
+
+    const archivedView = groupSessions([archivedTask], {
+      projectAliases: aliases,
+      persistentLocalProjects: persistent,
+      includeEmptyLocalProjects: false,
+    });
+    expect(filterSidebarProjectNodes(archivedView.projects, { hideEmptyProjects: true }).map((p) => [p.projectKey, p.displayName, p.sessions.map((row) => row.id)])).toEqual([
+      [projectKey, 'Custom App', ['archived-1']],
+    ]);
+
+    const restoredTask = s({ id: 'archived-1', workingDir, status: 'active' });
+    const restoredView = groupSessions([restoredTask], {
+      projectAliases: aliases,
+      persistentLocalProjects: persistent,
+      includeEmptyLocalProjects: false,
+    });
+    const restoredProjects = filterSidebarProjectNodes(restoredView.projects, { hideEmptyProjects: true });
+    expect(restoredProjects.map((p) => [p.projectKey, p.displayName, p.isPersistentLocal, p.sessions.map((row) => row.id)])).toEqual([
+      [projectKey, 'Custom App', true, ['archived-1']],
+    ]);
+
+    const pinnedOnly = groupSessions([s({ id: 'pinned-1', workingDir, pinnedAt: '2026-10-02T00:00:00Z' })], {
+      projectAliases: aliases,
+      includePinnedInProjects: true,
+      persistentLocalProjects: persistent,
+      includeEmptyLocalProjects: false,
+    });
+    expect(filterSidebarProjectNodes(pinnedOnly.projects, { hideEmptyProjects: true })).toEqual([]);
+    expect(filterSidebarProjectNodes(pinnedOnly.projects, { hideEmptyProjects: false }).map((p) => p.sessions)).toEqual([[]]);
+
+    const codexOnly = groupSessions([s({ id: 'codex-1', workingDir, agentKind: 'codex' })], {
+      projectAliases: aliases,
+      persistentLocalProjects: persistent,
+      includeEmptyLocalProjects: false,
+    });
+    const ccOnly = (row: { agentKind?: string | null }) => (row.agentKind ?? 'cc') === 'cc';
+    expect(filterSidebarProjectNodes(codexOnly.projects, { vendorPredicate: ccOnly, hideEmptyProjects: true })).toEqual([]);
+    expect(filterSidebarProjectNodes(codexOnly.projects, { vendorPredicate: ccOnly, hideEmptyProjects: false })).toHaveLength(1);
+  });
 });

@@ -72,10 +72,12 @@ const h = vi.hoisted(() => ({
   setExcludedWindows: vi.fn(),
   preparePrivacy: vi.fn(async () => {}),
   getSources: vi.fn(),
+  macCaptureServicesReady: vi.fn(async () => true),
   handoff: null as null | { windowId: number; pid: number },
   input: vi.fn(),
   viewHeartbeat: vi.fn(),
   controllerState: null as null | { peer: string; controlling: boolean },
+  privacyFailed: vi.fn(async (_terminate: boolean) => {}),
   controllerRequest: vi.fn(async (..._args: any[]): Promise<unknown> => ({})),
   hostInput: vi.fn(),
   startInput: vi.fn(async () => {}),
@@ -201,8 +203,8 @@ vi.mock('electron', () => ({
   },
   systemPreferences: { getMediaAccessStatus: () => h.screenPermission },
   desktopCapturer: {
-    getSources: () => {
-      h.getSources();
+    getSources: (options: unknown) => {
+      h.getSources(options);
       return h.source ?? Promise.resolve([{ id: 'screen:1', display_id: '1' }]);
     },
   },
@@ -275,6 +277,7 @@ vi.mock('../controller', () => ({
       return h.controllerState;
     }
     request = h.controllerRequest;
+    privacyFailed = h.privacyFailed;
     displayId = '1';
     changingDisplay = false;
     displayGeometryMatches = h.geometryMatches;
@@ -311,6 +314,7 @@ vi.mock('../nativeCapture', async (original) => {
   const actual = await original<typeof import('../nativeCapture')>();
   return {
     ...actual,
+    macCaptureServicesReady: h.macCaptureServicesReady,
     NativeDesktopCapture: class {
       stop = h.nativeStop;
       frame = h.nativeFrame;
@@ -333,6 +337,7 @@ vi.mock('../inputHost', () => ({
     constructor(onFailure: () => void) {
       h.inputFailure = onFailure;
     }
+    windowsEditable = { editableAvailable: async () => false, editableAt: async () => false };
     stop = vi.fn();
     release = vi.fn(async () => {});
     input = h.hostInput;
@@ -379,6 +384,8 @@ vi.mock('../permissions', () => ({
 vi.mock('../windowsHost', () => ({
   readWindowsDesktopSupport: h.windowsSupport,
   configureWindowsDesktopSupport: vi.fn(),
+  openWindowsGpuCapture: vi.fn(),
+  prepareWindowsGpuCapture: vi.fn(),
 }));
 vi.mock('../clipboard', () => ({
   transferDesktopClipboard: vi.fn(),
@@ -421,6 +428,7 @@ import {
   registerRemoteDesktopIpc,
   requestRemoteDesktop,
   setAwayCaptureExcludedWindows,
+  syncControlledOverlay,
 } from '../index';
 import { deviceLinkApiFetch } from '../../device-link/deviceLinkApi.desktop.js';
 import { LinuxPrivacyScreen } from '../linuxPrivacy';
@@ -489,6 +497,7 @@ beforeEach(() => {
   h.setExcludedWindows.mockClear();
   h.preparePrivacy.mockReset().mockResolvedValue(undefined);
   h.getSources.mockClear();
+  h.macCaptureServicesReady.mockReset().mockResolvedValue(true);
   h.handoff = null;
   h.input.mockReset();
   h.viewHeartbeat.mockClear();
@@ -511,6 +520,42 @@ afterEach(() => {
   vi.clearAllTimers();
   vi.useRealTimers();
   vi.unstubAllGlobals();
+});
+
+it.each(['display-added', 'display-removed', 'display-metrics-changed'])(
+  'terminates a protected Windows session without a lock on %s', async (event) => {
+    vi.stubGlobal('process', { ...process, platform: 'win32' });
+    h.privacyFailed.mockClear();
+    vi.spyOn(PrivacyScreen.prototype, 'active', 'get').mockReturnValue(true);
+    const extend = vi.spyOn(PrivacyScreen.prototype, 'extend');
+    h.screenHandlers.get(event)({}, { id: 1 }, ['bounds']);
+    expect(h.privacyFailed).toHaveBeenCalledExactlyOnceWith(true);
+    expect(extend).not.toHaveBeenCalled();
+    expect(h.stop).not.toHaveBeenCalled();
+    await flush();
+  },
+);
+
+it('binds the Windows mute helper for dictation without an active remote session', async () => {
+  vi.stubGlobal('process', { ...process, platform: 'win32' });
+  const { WindowsHostMute } = await import('../../../../../remote-daemon/src/platform/windowsMute.js');
+  const { systemAudioMuteGuard } = await import('../../voice-input/SystemAudioMuteGuard.js');
+  const taskbar = await import('../../windowsTaskbarNative.js');
+  const fallback = vi.spyOn(taskbar, 'muteSystemOutputAndReadPrevious').mockResolvedValue(false);
+  vi.spyOn(taskbar, 'setSystemOutputMuted').mockResolvedValue(undefined);
+  let muted = false;
+  vi.spyOn(WindowsHostMute.prototype, 'muteState', 'get')
+    .mockImplementation(() => muted ? 'requested' : 'idle');
+  const set = vi.spyOn(WindowsHostMute.prototype, 'set').mockImplementation(async enabled => {
+    muted = enabled;
+  });
+  const { resolveDesktopInputBinary } = await import('../inputHost');
+  vi.mocked(resolveDesktopInputBinary).mockClear();
+  await systemAudioMuteGuard.mute(71);
+  await systemAudioMuteGuard.restore(71);
+  expect(resolveDesktopInputBinary).toHaveBeenCalledOnce();
+  expect(set.mock.calls).toEqual([[true], [false]]);
+  expect(fallback).not.toHaveBeenCalled();
 });
 
 it('holds one display blocker while active and releases its exact ID on retirement', async () => {
@@ -671,7 +716,8 @@ it('reports standby daemon permissions as granted on macOS without falling back 
   });
 });
 
-it('keeps Input Handoff window starts on embedded desktop even when standby daemon is ready', async () => {
+it('keeps Input Handoff, live screens, permissions, and merged capabilities available when standby daemon is ready', async () => {
+  vi.stubGlobal('process', { ...process, platform: 'darwin' });
   const settings = await import('../../device-link/settings-store.desktop');
   vi.spyOn(settings, 'readDeviceLinkSettings').mockReturnValue({
     remoteDesktopEnabled: true,
@@ -682,7 +728,13 @@ it('keeps Input Handoff window starts on embedded desktop even when standby daem
     lastKnownDeviceNames: {},
   });
   const desktopPermissions = vi.fn().mockResolvedValue({ capture: true, control: true });
-  const requestDesktop = vi.fn().mockResolvedValue({ lease: 'daemon-lease' });
+  const requestDesktop = vi.fn().mockResolvedValue({
+    version: 1,
+    enabled: true,
+    canControl: true,
+    platform: 'darwin',
+    displays: [{ id: '1', name: 'Main', width: 1920, height: 1080 }],
+  });
   h.daemonBridge.mockReturnValue({
     isDesktopStandby: true,
     currentRemoteDesktop: null,
@@ -690,17 +742,78 @@ it('keeps Input Handoff window starts on embedded desktop even when standby daem
     requestDesktop,
   });
   h.controllerState = null;
-  h.controllerRequest.mockResolvedValueOnce({ lease: 'embedded-handoff' });
   try {
     await expect(
-      requestRemoteDesktop('phone', { op: 'start', handoffRequestId: 'handoff-1' }),
+      requestRemoteDesktop('phone', { op: 'capabilities' }),
+    ).resolves.toMatchObject({
+      version: 1,
+      enabled: true,
+      handoffWindow: true,
+      liveScreens: true,
+    });
+    expect(requestDesktop).toHaveBeenCalledWith('phone', { op: 'capabilities' });
+
+    requestDesktop.mockClear();
+    h.controllerRequest.mockResolvedValueOnce({ screens: [{ plugin: 'sim', id: 'UDID-1', name: 'iPhone', state: 'running' }] });
+    await expect(
+      requestRemoteDesktop('phone', { op: 'screens' }),
+    ).resolves.toEqual({ screens: [{ plugin: 'sim', id: 'UDID-1', name: 'iPhone', state: 'running' }] });
+    expect(requestDesktop).not.toHaveBeenCalled();
+
+    h.controllerRequest.mockResolvedValueOnce({ screenRecording: 'granted', accessibility: 'granted' });
+    await expect(
+      requestRemoteDesktop('phone', { op: 'permissions', action: 'check' }),
+    ).resolves.toEqual({ screenRecording: 'granted', accessibility: 'granted' });
+    expect(requestDesktop).not.toHaveBeenCalled();
+
+    h.controllerRequest.mockResolvedValueOnce({ lease: 'embedded-handoff' });
+    await expect(
+      requestRemoteDesktop('phone', { op: 'start', displayId: '1', handoff: 'handoff-1' }),
     ).resolves.toEqual({ lease: 'embedded-handoff' });
     expect(requestDesktop).not.toHaveBeenCalled();
     expect(h.controllerRequest).toHaveBeenLastCalledWith(
       'phone',
-      { op: 'start', handoffRequestId: 'handoff-1' },
+      { op: 'start', displayId: '1', handoff: 'handoff-1' },
       'relay',
     );
+
+    h.controllerRequest.mockResolvedValueOnce({ lease: 'embedded-screen' });
+    await expect(
+      requestRemoteDesktop('phone', { op: 'start', displayId: 'live-screen', screen: { plugin: 'sim', id: 'UDID-1' } }),
+    ).resolves.toEqual({ lease: 'embedded-screen' });
+    expect(requestDesktop).not.toHaveBeenCalled();
+    expect(h.controllerRequest).toHaveBeenLastCalledWith(
+      'phone',
+      { op: 'start', displayId: 'live-screen', screen: { plugin: 'sim', id: 'UDID-1' } },
+      'relay',
+    );
+  } finally {
+    h.daemonBridge.mockReset();
+  }
+});
+
+it('clears embedded session activity notification when returning to connected standby bridge', async () => {
+  const notifyRemoteDesktopSessionChanged = vi.fn();
+  registerRemoteDesktopIpc(undefined, {
+    name: () => 'Phone',
+    revoke: vi.fn(async () => {}),
+    notifyRemoteDesktopSessionChanged,
+  });
+  h.daemonBridge.mockReturnValue({
+    isConnected: true,
+    isDesktopStandby: true,
+    currentRemoteDesktop: null,
+  });
+  try {
+    h.controllerState = { peer: 'phone', controlling: true };
+    syncControlledOverlay();
+    expect(notifyRemoteDesktopSessionChanged).toHaveBeenLastCalledWith({
+      peer: 'phone',
+      controlling: true,
+    });
+    h.controllerState = null;
+    syncControlledOverlay();
+    expect(notifyRemoteDesktopSessionChanged).toHaveBeenLastCalledWith(null);
   } finally {
     h.daemonBridge.mockReset();
   }
@@ -1159,46 +1272,177 @@ it('routes native input failure to control release rather than capture teardown'
   expect(h.dispose).not.toHaveBeenCalled();
 });
 
-it.each(['darwin', 'win32'])(
-  'negotiates cursor-free capture on %s only when requested',
-  async (platform) => {
-    vi.stubGlobal('process', { ...process, platform });
-    expect((await h.deps.capabilities()).cursorOverlay).toBe(true);
-    for (const overlay of [false, true]) {
-      const pending = h.deps.offer(
-        { lease: h.lease, display: { id: '1' } },
-        'sdp',
-        undefined,
-        overlay,
-        'attempt',
-      );
-      h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
-      await flush();
-      const command = h.owner.send.mock.calls[0][1];
-      expect(command.cursorOverlay).toBe(overlay);
-      expect(command.nativeCapture).toBe(true);
-      h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), command.id, 'answer');
-      await pending;
-      await h.handlers.get(DESKTOP_LOCAL.NATIVE_FRAME)(event(), h.lease);
-      expect(h.nativeFrame).toHaveBeenLastCalledWith('1', overlay, undefined);
-      await h.handlers.get(DESKTOP_LOCAL.NATIVE_FRAME)(event(), h.lease, false);
-      expect(h.nativeFrame).toHaveBeenLastCalledWith('1', overlay, undefined, {
-        unchanged: true,
-        keyframe: false,
-      });
-      await h.handlers.get(DESKTOP_LOCAL.NATIVE_FRAME)(event(), h.lease, true);
-      expect(h.nativeFrame).toHaveBeenLastCalledWith('1', overlay, undefined, {
-        unchanged: true,
-        keyframe: true,
-      });
-      await h.deps.frame('1', overlay);
-      expect(h.nativeFrame).toHaveBeenLastCalledWith('1', overlay, undefined);
-    }
-    h.powerHandlers.get('unlock-screen')!();
-    if (platform === 'darwin') expect(h.deferRestart).toHaveBeenCalledWith(expect.any(Number));
-    else expect(h.deferRestart).not.toHaveBeenCalled();
-  },
-);
+it('skips Chromium enumeration for native Mac video without weakening the screen permission check', async () => {
+  const offer = () => h.deps.offer(
+    { lease: h.lease, display: { id: '1' } },
+    'sdp',
+    { fps: 60, quality: 'auto', audio: false },
+    true,
+    'attempt',
+  );
+  h.screenPermission = 'denied';
+  const denied = offer();
+  h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
+  await expect(denied).rejects.toThrow('DESKTOP_SCREEN_PERMISSION_REQUIRED');
+  h.screenPermission = 'granted';
+  const pending = offer();
+  h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
+  await waitForHostOffer();
+  const command = h.owner.send.mock.calls[0][1];
+  expect(command).toMatchObject({ nativeCapture: true, cursorOverlay: true });
+  expect(command.sourceId).toBeUndefined();
+  expect(h.macCaptureServicesReady).not.toHaveBeenCalled();
+  expect(h.getSources).not.toHaveBeenCalled();
+  h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), command.id, 'answer');
+  await pending;
+});
+
+it('keeps the Mac host off Chromium enumeration when the isolated CoreAudio probe times out', async () => {
+  h.macCaptureServicesReady.mockResolvedValueOnce(false);
+  const pending = h.deps.offer(
+    { lease: h.lease, display: { id: '1' } },
+    'sdp',
+    { fps: 60, quality: 'auto', audio: true },
+    true,
+    'attempt',
+  );
+  h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
+  await waitForHostOffer();
+  expect(h.macCaptureServicesReady).toHaveBeenCalledOnce();
+  expect(h.getSources).not.toHaveBeenCalled();
+  const command = h.owner.send.mock.calls[0][1];
+  expect(command).toMatchObject({ nativeCapture: true, cursorOverlay: true });
+  expect(command.sourceId).toBeUndefined();
+  h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), command.id, 'answer');
+  await pending;
+});
+
+it('negotiates cursor-free capture on darwin only when requested', async () => {
+  vi.stubGlobal('process', { ...process, platform: 'darwin' });
+  expect((await h.deps.capabilities()).cursorOverlay).toBe(true);
+  for (const overlay of [false, true]) {
+    const pending = h.deps.offer(
+      { lease: h.lease, display: { id: '1' } },
+      'sdp',
+      undefined,
+      overlay,
+      'attempt',
+    );
+    h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
+    await flush();
+    const command = h.owner.send.mock.calls[0][1];
+    expect(command.cursorOverlay).toBe(overlay);
+    expect(command.nativeCapture).toBe(true);
+    h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), command.id, 'answer');
+    await pending;
+    await h.handlers.get(DESKTOP_LOCAL.NATIVE_FRAME)(event(), h.lease);
+    expect(h.nativeFrame).toHaveBeenLastCalledWith('1', overlay, undefined);
+    await h.handlers.get(DESKTOP_LOCAL.NATIVE_FRAME)(event(), h.lease, false);
+    expect(h.nativeFrame).toHaveBeenLastCalledWith('1', overlay, undefined, {
+      unchanged: true,
+      keyframe: false,
+    });
+    await h.handlers.get(DESKTOP_LOCAL.NATIVE_FRAME)(event(), h.lease, true);
+    expect(h.nativeFrame).toHaveBeenLastCalledWith('1', overlay, undefined, {
+      unchanged: true,
+      keyframe: true,
+    });
+    await h.deps.frame('1', overlay);
+    expect(h.nativeFrame).toHaveBeenLastCalledWith('1', overlay, undefined);
+  }
+  h.powerHandlers.get('unlock-screen')!();
+  expect(h.deferRestart).toHaveBeenCalledWith(expect.any(Number));
+});
+
+it('keeps protected startup disabled on the Windows host until the release gate opens', async () => {
+  vi.stubGlobal('process', { ...process, platform: 'win32' });
+  const caps = await h.deps.capabilities();
+  expect(caps.privacyScreenOnStart).toBe(false);
+});
+
+it('prefers Chromium GPU capture on unlocked Windows and restores it after lock-screen fallback', async () => {
+  vi.stubGlobal('process', { ...process, platform: 'win32' });
+  const caps = await h.deps.capabilities();
+  expect(caps.cursorOverlay).toBe(false);
+  expect(caps.liveDisplaySwitch).toBe(false);
+
+  const unlocked = h.deps.offer(
+    { lease: h.lease, display: { id: '1' } },
+    'sdp',
+    { fps: 60, quality: 'auto', audio: true },
+    true,
+    'attempt',
+  );
+  h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
+  await flush();
+  const command = h.owner.send.mock.calls[0][1];
+  expect(command).toMatchObject({
+    op: 'offer',
+    sourceId: 'screen:1',
+    nativeCapture: true,
+    cursorOverlay: false,
+  });
+  h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), command.id, 'answer');
+  await unlocked;
+
+  h.powerHandlers.get('lock-screen')!();
+  expect(h.owner.send.mock.calls.at(-1)[1]).toMatchObject({
+    op: 'capture-reset',
+    lease: h.lease,
+  });
+  expect(h.owner.send.mock.calls.at(-1)[1].restoreDisplayCapture).toBeUndefined();
+
+  h.getSources.mockClear();
+  h.powerHandlers.get('unlock-screen')!();
+  await flush();
+  expect(h.deferRestart).not.toHaveBeenCalled();
+  expect(h.getSources).toHaveBeenCalledOnce();
+  expect(h.owner.send.mock.calls.at(-1)[1]).toMatchObject({
+    op: 'capture-reset',
+    lease: h.lease,
+    restoreDisplayCapture: true,
+    sourceId: 'screen:1',
+  });
+  const displayMediaHandler =
+    h.owner.session.setDisplayMediaRequestHandler.mock.calls[0][0];
+  const granted = vi.fn();
+  displayMediaHandler(
+    { frame: h.owner.mainFrame, videoRequested: true, audioRequested: true },
+    granted,
+  );
+  expect(granted).toHaveBeenCalledWith({
+    video: expect.objectContaining({ id: 'screen:1' }),
+    audio: 'loopback',
+  });
+  const second = vi.fn();
+  displayMediaHandler(
+    { frame: h.owner.mainFrame, videoRequested: true, audioRequested: false },
+    second,
+  );
+  expect(second).toHaveBeenCalledWith({});
+
+  h.idleState = 'locked';
+  h.getSources.mockClear();
+  const locked = h.deps.offer(
+    { lease: h.lease, display: { id: '1' } },
+    'sdp',
+    undefined,
+    true,
+    'attempt-locked',
+  );
+  h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
+  await flush();
+  const lockedCommand = h.owner.send.mock.calls[0][1];
+  expect(h.getSources).not.toHaveBeenCalled();
+  expect(lockedCommand).toMatchObject({
+    op: 'offer',
+    nativeCapture: true,
+    cursorOverlay: false,
+  });
+  expect(lockedCommand.sourceId).toBeUndefined();
+  h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), lockedCommand.id, 'answer');
+  await locked;
+});
 
 it('holds native video across a display change and resumes it on the new display', async () => {
   vi.stubGlobal('process', { ...process, platform: 'darwin' });
@@ -1696,7 +1940,7 @@ it.each([true, false])(
       'attempt',
     );
     h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
-    await flush();
+    await waitForHostOffer();
     const owner = h.owner;
     const grant = owner.session.setDisplayMediaRequestHandler.mock.calls[0][0];
     const callback = vi.fn();
@@ -1740,7 +1984,7 @@ it('revokes audio recovery with the lease and never grants it to an audio-off re
     'attempt',
   );
   h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
-  await flush();
+  await waitForHostOffer();
   const oldOwner = h.owner;
   const oldGrant = oldOwner.session.setDisplayMediaRequestHandler.mock.calls[0][0];
   h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), oldOwner.send.mock.calls[0][1].id, 'answer');
@@ -1752,7 +1996,7 @@ it('revokes audio recovery with the lease and never grants it to an audio-off re
   expect(callback).toHaveBeenLastCalledWith({});
   const replacement = offer();
   h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
-  await flush();
+  await waitForHostOffer();
   const owner = h.owner;
   const grant = owner.session.setDisplayMediaRequestHandler.mock.calls[0][0];
   oldGrant(oldRequest, callback);
@@ -2712,6 +2956,24 @@ const connectHostPeer = async () => {
   return h.owner;
 };
 
+it('drops trailing input only from the retiring main frame for its own lease', async () => {
+  h.gracefulClose = true;
+  const old = await connectHostPeer();
+  const retiring = event(old);
+  const input = h.handlers.get(DESKTOP_LOCAL.INPUT);
+  const events = [{ kind: 'move', x: 0.2, y: 0.5 }];
+  h.deps.stopVideo();
+  expect(input(retiring, 'lease', 1, events, true)).toBeUndefined();
+  expect(input(retiring, 'lease', 2, [{ kind: 'release' }])).toBeUndefined();
+  expect(() => input(retiring, 'other', 3, events)).toThrow('PERMISSION_DENIED');
+  expect(() => input({ ...retiring, senderFrame: {} }, 'lease', 4, events)).toThrow('PERMISSION_DENIED');
+  expect(() => input(event({ mainFrame: {} }), 'lease', 5, events)).toThrow('PERMISSION_DENIED');
+  expect(h.input).not.toHaveBeenCalled();
+  await vi.advanceTimersByTimeAsync(250);
+  expect(() => input(retiring, 'lease', 6, events)).toThrow('PERMISSION_DENIED');
+  expect(h.input).not.toHaveBeenCalled();
+});
+
 it('lets the stopping capture process drain in-flight reads during the close grace while privileged calls and other senders stay denied', async () => {
   h.gracefulClose = true;
   const old = await connectHostPeer();
@@ -3053,7 +3315,7 @@ it('reports DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED on locked Windows offer and fra
   h.source = Promise.resolve([]);
   const expiredOffer = offer();
   h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
-  await flush();
+  await vi.waitFor(() => expect(resolveLock).toBeTypeOf('function'));
   h.lease = 'other-lease';
   resolveLock('locked');
   await expect(expiredOffer).rejects.toThrow('DESKTOP_LEASE_EXPIRED');
@@ -3169,6 +3431,88 @@ it('reports DESKTOP_LOCK_SCREEN_SERVICE_REQUIRED on locked Windows offer and fra
   expect(h.lockState).toHaveBeenCalledTimes(1);
 });
 
+it('accepts GPU teardown only for the current host, lease and offer', async () => {
+  vi.stubGlobal('process', { ...process, platform: 'win32', env: {} });
+  h.windowsSupport.mockResolvedValue('missing');
+  h.lockState.mockResolvedValue('unlocked');
+  const pending = h.deps.offer(
+    { lease: h.lease, display: { id: '1' } }, 'sdp',
+    { fps: 30, quality: 'auto', audio: false }, false, 'attempt',
+  );
+  h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
+  await waitForHostOffer();
+  const cmd = h.owner.send.mock.lastCall[1];
+  h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), cmd.id, 'answer');
+  await expect(pending).resolves.toBe('answer');
+  const gpu = h.handlers.get(DESKTOP_LOCAL.GPU_CAPTURE);
+  const { WindowsGpuCapture } = await import('../gpuCapture');
+  const stop = vi.spyOn(WindowsGpuCapture.prototype, 'stop');
+  try {
+    await expect(gpu(event(), 'wrong', 'stop', cmd.id)).rejects.toThrow();
+    await expect(gpu(event(), h.lease, 'stop', 'earlier')).resolves.toBe(false);
+    expect(stop).not.toHaveBeenCalled();
+    await expect(gpu(event(), h.lease, 'stop', cmd.id)).resolves.toBe(true);
+    expect(stop).toHaveBeenCalledOnce();
+    await expect(gpu(event(), h.lease, true)).rejects.toThrow();
+  } finally {
+    stop.mockRestore();
+  }
+});
+
+it('defaults to GPU and refreshes only the leased display for fallback', async () => {
+  vi.stubGlobal('process', { ...process, platform: 'win32', env: {} });
+  h.windowsSupport.mockResolvedValue('missing');
+  h.lockState.mockResolvedValue('unlocked');
+  const pending = h.deps.offer(
+    { lease: h.lease, display: { id: '1' } }, 'sdp',
+    { fps: 30, quality: 'auto', audio: true }, false, 'attempt',
+  );
+  h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
+  await waitForHostOffer();
+  const cmd = h.owner.send.mock.lastCall[1];
+  expect(cmd.gpuCapture).toBe(true);
+  const fallback = h.handlers.get(DESKTOP_LOCAL.GPU_CAPTURE);
+  await expect(fallback(event(), 'wrong-lease', true)).rejects.toThrow();
+  h.source = Promise.resolve([
+    { id: 'screen:other', display_id: '2' },
+    { id: 'screen:replacement', display_id: '1' },
+  ]);
+  await expect(fallback(event(), h.lease, true)).resolves.toBe('screen:replacement');
+  const grant = h.owner.session.setDisplayMediaRequestHandler.mock.calls[0][0];
+  const respond = vi.fn();
+  grant({ frame: h.owner.mainFrame, videoRequested: true, audioRequested: true }, respond);
+  expect(respond).toHaveBeenCalledWith({
+    video: { id: 'screen:replacement', display_id: '1' }, audio: 'loopback',
+  });
+  h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), cmd.id, 'answer');
+  await expect(pending).resolves.toBe('answer');
+});
+
+it('binds GPU video by display and grants only host-frame loopback for a missing Windows ID', async () => {
+  vi.stubGlobal('process', {
+    ...process, platform: 'win32', env: { ...process.env, XDT_REMOTE_DESKTOP_GPU_CAPTURE: '1' },
+  });
+  h.windowsSupport.mockResolvedValue('missing');
+  h.lockState.mockResolvedValue('unlocked');
+  h.source = Promise.resolve([{ id: 'screen:0:0', display_id: '' }]);
+  const pending = h.deps.offer(
+    { lease: h.lease, display: { id: '1' } }, 'sdp',
+    { fps: 30, quality: 'auto', audio: true }, false, 'attempt',
+  );
+  h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
+  await waitForHostOffer();
+  const cmd = h.owner.send.mock.lastCall[1];
+  expect(cmd).toMatchObject({ gpuCapture: true, sourceId: undefined, nativeCapture: false });
+  const grant = h.owner.session.setDisplayMediaRequestHandler.mock.calls[0][0];
+  const respond = vi.fn();
+  grant({ frame: h.owner.mainFrame, videoRequested: true, audioRequested: false }, respond);
+  expect(respond).toHaveBeenLastCalledWith({});
+  grant({ frame: h.owner.mainFrame, videoRequested: true, audioRequested: true }, respond);
+  expect(respond).toHaveBeenLastCalledWith({ video: h.owner.mainFrame, audio: 'loopback' });
+  h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), cmd.id, 'answer');
+  await expect(pending).resolves.toBe('answer');
+});
+
 it('does not misclassify unlocked Windows capture or ready lock-screen service', async () => {
   vi.stubGlobal('process', { ...process, platform: 'win32' });
   h.windowsSupport.mockResolvedValue('missing');
@@ -3207,6 +3551,28 @@ it('does not misclassify unlocked Windows capture or ready lock-screen service',
     { id: 'screen:1', display_id: '1', thumbnail: { isEmpty: () => true } },
   ]);
   await expect(h.deps.frame('1', false, 'lease')).resolves.toBeNull();
+
+  h.source = Promise.resolve([{ id: 'screen:0:0', display_id: '' }]);
+  h.getSources.mockClear();
+  h.getSources.mockImplementationOnce(() => {}).mockImplementationOnce(() => {
+    h.source = Promise.resolve([
+      { id: 'screen:2', display_id: '2' },
+      { id: 'screen:1', display_id: '1' },
+    ]);
+  });
+  const resumedOffer = offer();
+  h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
+  await vi.advanceTimersByTimeAsync(249);
+  expect(h.getSources).toHaveBeenCalledOnce();
+  await vi.advanceTimersByTimeAsync(1);
+  await waitForHostOffer();
+  const resumedCmd = h.owner.send.mock.lastCall[1];
+  expect(resumedCmd.sourceId).toBe('screen:1');
+  expect(h.getSources).toHaveBeenLastCalledWith(
+    expect.objectContaining({ thumbnailSize: { width: 1, height: 1 } }),
+  );
+  h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), resumedCmd.id, 'answer');
+  await expect(resumedOffer).resolves.toBe('answer');
 
   h.source = Promise.resolve([]);
   const noSourceOffer = offer();
@@ -3554,4 +3920,88 @@ it('uses native capture on macOS when exclusions exist before offer or appear mi
       configurable: true,
     });
   }
+});
+
+it('pauses NATIVE_FRAME while macOS privacy screen prepares and logs structured failure codes', async () => {
+  const platform = process.platform;
+  const getSystemVersion = process.getSystemVersion;
+  const maskSetSpy = vi.spyOn(PrivacyScreen.prototype, 'set').mockResolvedValue(undefined);
+  const maskStopSpy = vi.spyOn(PrivacyScreen.prototype, 'stop').mockImplementation(() => {});
+  Object.defineProperty(process, 'platform', { value: 'darwin' });
+  Object.defineProperty(process, 'getSystemVersion', {
+    value: () => '26.0',
+    configurable: true,
+  });
+  try {
+    h.nativeFrame.mockClear();
+    h.logWarn.mockClear();
+    const offer = h.deps.offer(
+      { lease: h.lease, display: { id: '1' } },
+      'sdp',
+      { fps: 30, quality: 'auto', audio: false },
+      true,
+      'privacy-frame-pause',
+    );
+    h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
+    await vi.waitFor(() =>
+      expect(h.owner.send.mock.calls.some(([, cmd]: [unknown, { op?: string } | undefined]) => cmd?.op === 'offer')).toBe(true),
+    );
+    const offerCmd = h.owner.send.mock.calls.at(-1)[1];
+    h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), offerCmd.id, 'answer');
+    await offer;
+
+    let releasePrepare!: () => void;
+    h.preparePrivacy.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          releasePrepare = resolve;
+        }),
+    );
+    const toggling = h.deps.privacyScreen(true, () => true);
+    await vi.waitFor(() => expect(h.preparePrivacy).toHaveBeenCalledTimes(1));
+
+    await expect(h.handlers.get(DESKTOP_LOCAL.NATIVE_FRAME)(event(), h.lease)).resolves.toBeNull();
+    expect(h.nativeFrame).not.toHaveBeenCalled();
+
+    releasePrepare();
+    await toggling;
+
+    await expect(h.handlers.get(DESKTOP_LOCAL.NATIVE_FRAME)(event(), h.lease)).resolves.toBe('frame');
+    expect(h.nativeFrame).toHaveBeenCalledTimes(1);
+
+    h.preparePrivacy.mockRejectedValueOnce(new Error('DESKTOP_VIDEO_UNAVAILABLE'));
+    await expect(h.deps.privacyScreen(true, () => true)).rejects.toThrow('DESKTOP_VIDEO_UNAVAILABLE');
+    expect(h.logWarn).toHaveBeenCalledWith('Failed to toggle privacy screen', {
+      enabled: true,
+      code: 'DESKTOP_VIDEO_UNAVAILABLE',
+    });
+  } finally {
+    h.deps.stopPrivacyScreen();
+    h.deps.stopVideo();
+    maskSetSpy.mockRestore();
+    maskStopSpy.mockRestore();
+    Object.defineProperty(process, 'platform', { value: platform });
+    Object.defineProperty(process, 'getSystemVersion', {
+      value: getSystemVersion,
+      configurable: true,
+    });
+  }
+});
+
+it('starts Windows source selection while the GPU capture page loads, then waits for registration', async () => {
+  vi.stubGlobal('process', { ...process, platform: 'win32', env: {} });
+  h.windowsSupport.mockResolvedValue('missing');
+  h.lockState.mockResolvedValue('unlocked');
+  const pending = h.deps.offer(
+    { lease: h.lease, display: { id: '1' } }, 'sdp',
+    { fps: 30, quality: 'auto', audio: true }, false, 'attempt',
+  );
+  await vi.waitFor(() => expect(h.getSources).toHaveBeenCalledOnce());
+  expect(h.owner.send).not.toHaveBeenCalled();
+  h.handlers.get(DESKTOP_LOCAL.REGISTER)(event());
+  await waitForHostOffer();
+  const cmd = h.owner.send.mock.lastCall[1];
+  expect(cmd).toMatchObject({ gpuCapture: true, sourceId: 'screen:1' });
+  h.handlers.get(DESKTOP_LOCAL.REPLY)(event(), cmd.id, 'answer');
+  await expect(pending).resolves.toBe('answer');
 });

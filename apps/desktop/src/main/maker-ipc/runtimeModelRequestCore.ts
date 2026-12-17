@@ -58,6 +58,8 @@ export interface ModelRequestPayloadRunInput {
   failure?: 'request-too-large';
   companionPayloadTargets?: readonly CompanionPayloadTarget[];
   explicitTaskSelection?: boolean;
+  independentTurnBudget?: boolean;
+  isReadbackAvailable?(pluginInstance: string, tool: string): Promise<boolean>;
   onCompanionDispatch?(): void;
   onCompanionRewrite?(isCurrent: () => Promise<boolean>): void;
   signal?: AbortSignal;
@@ -86,6 +88,28 @@ function isModelRequestSelectionChanged(error: unknown): boolean {
   return error instanceof RuntimePluginControlError && error.failure && error.reason === 'selection-changed';
 }
 
+const activeModelPayloads = new WeakMap<ToolResultRetention, Map<string, Set<ReadonlySet<string>>>>();
+
+function retainActiveModelPayload(retention: ToolResultRetention, sessionId: string, tokens: ReadonlySet<string>) {
+  let sessions = activeModelPayloads.get(retention);
+  if (!sessions) { sessions = new Map(); activeModelPayloads.set(retention, sessions); }
+  let requests = sessions.get(sessionId);
+  if (!requests) { requests = new Set(); sessions.set(sessionId, requests); }
+  requests.add(tokens);
+  return () => {
+    requests.delete(tokens);
+    if (!requests.size) sessions.delete(sessionId);
+  };
+}
+
+function activeModelPayloadTokens(retention: ToolResultRetention, sessionId: string): Set<string> {
+  const keep = new Set<string>();
+  for (const tokens of activeModelPayloads.get(retention)?.get(sessionId) ?? []) {
+    for (const token of tokens) keep.add(token);
+  }
+  return keep;
+}
+
 export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerDeps) {
   const retention = deps.retention ?? getToolResultRetention();
   const resolveRoot = () => deps.rootDir ?? defaultRetentionRoot();
@@ -93,6 +117,12 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
   const tokenSecret = deps.tokenSecret ?? PROCESS_RETENTION_TOKEN_SECRET;
 
   async function runPayload(input: ModelRequestPayloadRunInput): Promise<ModelRequestPayloadRunResult> {
+    const activeTokens = new Set<string>();
+    const releaseActive = retainActiveModelPayload(retention, input.sessionId, activeTokens);
+    try { return await runPayloadWithLease(input, activeTokens); } finally { releaseActive(); }
+  }
+
+  async function runPayloadWithLease(input: ModelRequestPayloadRunInput, activeTokens: Set<string>): Promise<ModelRequestPayloadRunResult> {
     const readSettings = input.explicitTaskSelection && deps.readTaskSettings ? deps.readTaskSettings : deps.readSettings;
     const targets = readSettings(input.sessionId)?.['will-model-request'];
     if (!targets?.length && !input.companionPayloadTargets?.length) return { kind: 'unchanged' };
@@ -127,7 +157,8 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
           if (trustedFile) keepTokens.add(item.token);
           parsedItems.push({ token: item.token, preview, declaredChars, trustedFile });
         }
-        retention.pruneSessionPoint(input.sessionId, 'will-model-request', keepTokens);
+        for (const token of keepTokens) activeTokens.add(token);
+        retention.pruneSessionPoint(input.sessionId, 'will-model-request', activeModelPayloadTokens(retention, input.sessionId));
         const publicItems: ModelRequestRetainedItem[] = [];
         for (const { token, preview, declaredChars, trustedFile } of parsedItems) {
           if (trustedFile) {
@@ -176,7 +207,8 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
           );
           pluginRequest = compacted.request;
           const keepTokens = new Set<string>(compacted.retained?.map((item) => item.token) ?? []);
-          retention.pruneSessionPoint(input.sessionId, 'will-model-request', keepTokens);
+          for (const token of keepTokens) activeTokens.add(token);
+          retention.pruneSessionPoint(input.sessionId, 'will-model-request', activeModelPayloadTokens(retention, input.sessionId));
           if (compacted.retained?.length) {
             retainedForPlugin = compacted.retained;
             localKeptTexts = compacted.keptTexts;
@@ -272,6 +304,8 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
       async () => initialData,
       async (verdict, data) => {
         if (verdict.action === 'transform') {
+          if (input.isReadbackAvailable && (!verdict.readbackTool ||
+            !await input.isReadbackAvailable(verdict.ghostId, verdict.readbackTool).catch(() => false))) return;
           assertRuntimeRequestShape(data.request!, verdict.request);
           deps.changed?.(input.sessionId, verdict.ghostId, 'payload');
           return { ...data, request: verdict.request };
@@ -283,6 +317,7 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
       {
         companionPayloadTargets,
         explicitTaskSelection: input.explicitTaskSelection,
+        independentTurnBudget: input.independentTurnBudget,
         onCompanionRewrite: onCompanionRewrite && (check => onCompanionRewrite(async () => {
           try {
             return await check();
@@ -356,10 +391,13 @@ interface RuntimeModelRequestCompanionScope {
 }
 
 export interface RuntimeModelRequestProxyIdentity extends RuntimeModelRequestCompanionScope {
+  requestEligible?(): boolean;
+  isReadbackAvailable?(pluginInstance: string, tool: string): Promise<boolean>;
   onRequestIdentity?: ModelRequestPayloadRunInput['onRequestIdentity'];
   sessionId?: string | null;
   agentKind: 'cc' | 'codex';
   providerId?: string | null;
+  independentTurnBudget?: boolean;
 }
 
 export function createRuntimeModelRequestProxyPolicy(deps: ModelRequestPayloadRunnerDeps & {
@@ -416,7 +454,7 @@ export function createRuntimeModelRequestProxyPolicy(deps: ModelRequestPayloadRu
     companionPayloadTargets?: readonly CompanionPayloadTarget[],
     onCompanionRewrite?: ModelRequestPayloadRunInput['onCompanionRewrite'],
   ): Promise<Record<string, unknown> | null> {
-    if (!identity.sessionId || !parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
+    if (!identity.sessionId || identity.requestEligible?.() === false || !parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return null;
     const bodyObj = parsed as Record<string, unknown>;
     const model = typeof bodyObj.model === 'string' ? bodyObj.model : '';
     const outcome = await runner.runPayload({
@@ -428,10 +466,13 @@ export function createRuntimeModelRequestProxyPolicy(deps: ModelRequestPayloadRu
         model,
       },
       request: bodyObj,
+      independentTurnBudget: identity.independentTurnBudget,
+      isReadbackAvailable: identity.isReadbackAvailable,
       signal,
       companionPayloadTargets,
       onCompanionRewrite,
     });
+    if (identity.requestEligible?.() === false) return null;
     if (outcome.kind === 'transformed') return outcome.request;
     if (outcome.kind === 'skip' || outcome.kind === 'block') {
       throw new ProxyPluginAbortError(outcome.kind, outcome.reason);
@@ -533,6 +574,7 @@ export function createRuntimeModelRequestProxyPolicy(deps: ModelRequestPayloadRu
           try {
             const encoded = await reencode(bytes);
             if (companionRewriteCurrent && !await companionRewriteCurrent()) return upstream;
+            if (identity.requestEligible?.() === false) return upstream;
             return { ...upstream, body: encoded };
           } catch { }
           return upstream;

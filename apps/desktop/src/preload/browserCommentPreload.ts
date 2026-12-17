@@ -1,4 +1,5 @@
 import { ipcRenderer } from 'electron';
+import { installBrowserPopupIntent } from './browserPopupIntent';
 import { installHtmlPreviewFit } from './fitHtmlPreview';
 import { installGuestSwipeNavigation } from './guestSwipeNavigation';
 
@@ -985,5 +986,6 @@ ipcRenderer.on(BROWSER_COMMENT_DESIGN_RESET_CHANNEL, () => {
   }
 });
 
+if (process.isMainFrame) installBrowserPopupIntent();
 installHtmlPreviewFit();
 installGuestSwipeNavigation({ isDisabled: () => state !== null });

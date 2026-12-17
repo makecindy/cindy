@@ -43,6 +43,40 @@ const compiledGroupFallback = transpileModule(
   { compilerOptions: { target: ScriptTarget.ES2022 } },
 ).outputText;
 
+export function createSchedulerDispatchRecoveryHarness() {
+  const segment = (start: string, end: string) => {
+    const from = source.indexOf(start);
+    const to = source.indexOf(end, from + start.length);
+    if (from < 0 || to < 0) throw new Error('Missing scheduler dispatch wiring: ' + start);
+    return source.slice(from, to);
+  };
+  const pending = new Map<string, { runId: string; attemptToken: number; retryClientId?: string; usageLimitToken?: number; networkRecoveryToken?: number }>();
+  const bindings = {
+    pendingSchedulerAutoResumeRunBySession: pending,
+    schedulerFailureDetail: (message: string) => message,
+    settleTaskActionInput: async () => {}, welcomeDispatchReceipts: { settle() {} },
+    autoResumeAttemptToken: (item: AgentInputQueuedMessage) => item.autoResume ? item.autoResumeInfo?.sessionTotal ?? null : null,
+  };
+  const body = [
+    segment('function beginSchedulerAutoResume(', 'function notifySchedulerAutoResumeFailed('),
+    segment('function isSchedulerAutoResumePending(', 'export function isSchedulerSharedReconnectPending('),
+    'return {beginSchedulerAutoResume, isSchedulerAutoResumePending, bindSchedulerRetryDispatch,',
+    segment('    onDispatchedUserTurn: async', '    noteSessionClearBoundary,'),
+    segment('    onSchedulerQueueHeadRetryClaim:', '    onUiRetry:'),
+    '};',
+  ].join('\n');
+  type Ports = ConstructorParameters<typeof AgentInputCoordinator>[0];
+  const compiled = transpileModule(body, { compilerOptions: { target: ScriptTarget.ES2022 } }).outputText;
+  const wired = new Function(...Object.keys(bindings), compiled)(...Object.values(bindings)) as {
+    beginSchedulerAutoResume(id: string, runId: string, token: number, error?: string): void;
+    bindSchedulerRetryDispatch: NonNullable<Ports['bindSchedulerRetryDispatch']>;
+    isSchedulerAutoResumePending(id: string, runId: string, turn?: { sessionInstanceId?: string; turnGeneration?: number }): boolean;
+    onDispatchedUserTurn: NonNullable<Ports['onDispatchedUserTurn']>;
+    onSchedulerQueueHeadRetryClaim: NonNullable<Ports['onSchedulerQueueHeadRetryClaim']>;
+  };
+  return { ...wired, pending };
+}
+
 export function createUsageLimitedTurnErrorHarness(bindings: Record<string, unknown>) {
   const fallbackPorts = { classifyNetworkRecoveryReason, isHardOfflineFailure, isHostLocallyOffline: () => false, ...bindings };
   const fallback = new Function(...Object.keys(fallbackPorts), compiledGroupFallback)(...Object.values(fallbackPorts)) as UsageLimitAutoResume['onTurnError'];

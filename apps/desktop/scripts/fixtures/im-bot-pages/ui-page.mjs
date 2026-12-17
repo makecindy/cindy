@@ -29,7 +29,6 @@ export default {
     'src/renderer/contexts/AuthContext': { partial: `export const useAuth = () => ({ mode: 'local', dataOwnerId: 'fixture-account', user: null });` },
     'src/renderer/features/bots/botStore': { partial: `const fallback = ${JSON.stringify(BUDDIES.few)}; export const useBotProfiles = () => globalThis.__imBotFixtureBuddies ?? fallback;` },
     'src/renderer/components/settings/TelegramRemoteDevices': 'export const TelegramRemoteDevices = () => null;',
-    'src/renderer/components/settings/ImPluginEntrances': `export const useImEntrancePlugins = () => []; export const ImPluginEntrancesCard = () => null; export const isImEntrancePlugin = () => false;`,
   },
   cases: {
     default: { about: 'List: connected apps first with who replies, the rest under 还可以连接', data: { telegramCompanion: 'bot-mei' } },

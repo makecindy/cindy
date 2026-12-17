@@ -6,6 +6,11 @@
       "file": "apps/desktop/src/main/localDb/nativeAbiProbe.ts",
       "check": "sqlite",
       "reason": "打包后的原生模块 ABI 探针在隔离临时库执行写入，验证 SQLite 和向量扩展能正常工作。"
+    },
+    {
+      "file": "apps/desktop/src/main/linux-wayland-shortcuts/WaylandGlobalShortcutsService.ts",
+      "check": "profile",
+      "reason": "Linux Wayland 桌面专属全局快捷键门户（xdg-desktop-portal GlobalShortcuts）本地绑定标记，仅用于本机桌面重启与重连时静默恢复已绑定的系统快捷键，与无头 Host 无关。"
     }
   ],
   "adoptable": [

@@ -1,4 +1,5 @@
 import { taskSnoozeUntil } from '@cindy/maker-shared/live-task-priority';
+import { matchesPluginSessionSource, type PluginSessionFilter } from '@cindy/maker-shared/mcp-apps';
 import {
   isSessionRightStatusWaitingOrError,
   type SessionRightStatus,
@@ -18,6 +19,7 @@ import { sessionTaskProjectDirectory } from '@cindy/maker-shared/worktree-paths'
 import { matchesTaskCreators } from '@/features/bots/botFollowScopes';
 import type { TaskListMode } from '@/hooks/useTaskListMode';
 import type { Session } from '@/lib/ccAgent.types';
+import { isOrcaLeadSession } from '@/lib/orcaSessionIdentity';
 import type { AttentionKind } from '@/lib/sessionAttentionStore';
 import type { ProjectKeyComparisonScope } from '../../../../shared/projectKeys';
 import {
@@ -37,7 +39,7 @@ import {
   type SidebarRightStatusInput,
 } from '../sidebar/sidebarRightStatus';
 import { sessionActivityMs } from './dateSessionGrouping';
-import { isUnclassifiedProjectDraft, normalizeWorkingDir, projectIdentityKeyForSession } from './projectGrouping';
+import { normalizeWorkingDir, projectIdentityKeyForSession } from './projectGrouping';
 import {
   buildProjectKeyComparisonSet,
   projectKeyComparisonSetHas,
@@ -57,6 +59,7 @@ export interface SidebarDisplayFilterRules {
   projects: FilterProjects;
   vendor: FilterVendor;
   lastActivity: FilterLastActivity;
+  pluginSources?: PluginSessionFilter;
 }
 
 export type SidebarTaskLiveActivity = Omit<NonNullable<SidebarRightStatusInput['liveActivity']>, 'phase'> & {
@@ -265,12 +268,33 @@ function isSessionHiddenWithPrepared(
   if (cutoff !== null && sessionActivityMs(normalized) < cutoff) return true;
   if (!matchesTaskCreators(normalized, rules.creators, taskCreatorIndex)) return true;
   if (vendorPredicate && !vendorPredicate(normalized)) return true;
+  if (
+    rules.pluginSources !== undefined
+    && rules.pluginSources !== 'all'
+    && !matchesPluginSessionSource(normalized, rules.pluginSources)
+  ) {
+    return true;
+  }
 
   if (projectsSet !== null) {
     if (isDialogue) {
       if (!projectsSet.has(DIALOGUE_FILTER_KEY)) return true;
     } else {
-      if (dir == null || isUnclassifiedProjectDraft(normalized)) return true;
+      const isAutoPlaced = Boolean(
+        normalized.companion?.taskProjectDir
+        || (normalized.workspaceKind === 'project' && !!normalized.createdBySession?.sessionId)
+        || normalized.source === 'scheduler'
+        || normalized.source === 'plugin',
+      );
+      const isUnclassified =
+        dir == null
+        || (
+          !isAutoPlaced
+          && !isOrcaLeadSession(normalized)
+          && normalized.userSendAt == null
+          && (normalized._count?.messages ?? 0) === 0
+        );
+      if (isUnclassified) return true;
       if (!isTeammateProjectPath(dir)) {
         const normalizedProjectKey = projectIdentityKeyForSession(normalized);
         if (

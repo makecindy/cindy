@@ -31,6 +31,7 @@ export default {
       about: 'Inline 30-second visual guide for branches and worktrees',
     },
     'cleanup-branches': { about: '20 local branches and no linked worktrees, from the reminder to direct cleanup' },
+    'cleanup-retry': { about: 'A refused scan can be retried without reopening the direct cleanup pane' },
     'cleanup-urgent': {
       about: 'L2 severe clutter red dot on capsule, AI cleanup confirmation pane, and 7-day snooze',
     },
@@ -66,6 +67,20 @@ export default {
       await page.getByTestId('create-agent-worktree-chip').click();
       await lazy.click();
       assert.equal(await lazy.getAttribute('aria-checked'), 'true');
+      return;
+    }
+
+    if (ui.case === 'cleanup-retry') {
+      await trigger.click();
+      await page.getByTestId('workspace-cleanup-entry').click();
+      const pane = page.getByTestId('workspace-cleanup-pane');
+      await pane.getByText(await ui.t('ccAgent.worktreeStorage.shortUnavailable'), { exact: true }).waitFor();
+      assert.equal(await pane.getByTestId('run-direct-cleanup-btn').count(), 0);
+      await ui.capture('scan-unavailable');
+      await pane.getByRole('button', { name: await ui.t('settings.worktreeStorage.rescan'), exact: true }).click();
+      await pane.getByText(await ui.t('newChat.workspaceCleanup.noSafeItems'), { exact: true }).waitFor();
+      assert.equal(await pane.getByTestId('run-direct-cleanup-btn').isDisabled(), true);
+      await ui.capture('scan-empty');
       return;
     }
 

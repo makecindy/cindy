@@ -356,6 +356,38 @@ describe('WorktreeManager.createWorktree with sparseProfile', () => {
     multiboxSpy.mockRestore();
   });
 
+  it.each(['profile', 'inherited'])('checks out long paths within the %s sparse scope', async (mode) => {
+    const baseRepo = path.join(root, mode);
+    git(root, 'clone', '--quiet', repoDir, baseRepo);
+    const padding = 'x'.repeat(Math.max(1, 245 - path.join(baseRepo, 'docs', 'x', 'marker.txt').length));
+    const marker = path.join('docs', padding, 'marker.txt');
+    await fs.mkdir(path.join(baseRepo, 'docs', padding));
+    await fs.writeFile(path.join(baseRepo, marker), 'long path');
+    git(baseRepo, 'add', 'docs');
+    git(baseRepo, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-m', 'long path');
+    if (mode === 'profile') {
+      await fs.mkdir(path.join(baseRepo, '.cindy'));
+      await fs.writeFile(path.join(baseRepo, '.cindy', 'worktree-profiles.json'), JSON.stringify({
+        schema_version: 1,
+        profiles: { docs: { sparse_paths: ['docs'] } },
+      }));
+    } else {
+      git(baseRepo, 'sparse-checkout', 'set', '--cone', 'docs');
+    }
+
+    const created = await worktreeManager.createWorktree({
+      sessionId: mode, baseRepo, name: 'long-sparse-path', sourceBranch: 'main',
+      sparseProfile: mode === 'profile' ? 'docs' : undefined,
+    });
+    if (!created.ok) throw new Error(created.error.message);
+    const wt = created.meta.path;
+    expect(path.join(wt, marker).length).toBeGreaterThan(260);
+    expect(await fs.readFile(path.join(wt, marker), 'utf8')).toBe('long path');
+    expect(await exists(path.join(wt, 'scripts', 'build.mjs'))).toBe(false);
+    expect(gitOrNull(wt, 'config', '--get', 'core.longpaths')).toBeNull();
+    expect(gitOrNull(baseRepo, 'config', '--get', 'core.longpaths')).toBeNull();
+  });
+
   it('rejects unknown sparseProfile cleanly without creating a worktree or branch', async () => {
     const failed = await worktreeManager.createWorktree(
       {
