@@ -7,7 +7,7 @@ import {
   hasPendingSchedulerTargetInput,
   isSchedulerTargetSessionBusy,
 } from '../maker-ipc/register.js';
-import { createQuietRunArchive, shouldKeepSilentDispatchOpen } from './quietRunArchiveCore.js';
+import { createQuietRunArchive, shouldKeepSilentDispatchOpen, type QuietRunArchivePorts } from './quietRunArchiveCore.js';
 
 let inflightScheduledRunProbe: ((sessionId: string, excludeRunId?: string) => boolean) | null = null;
 
@@ -20,7 +20,7 @@ export function setInflightScheduledRunProbe(
 const hasInflightScheduledRun = (id: string, excludeRunId?: string): boolean =>
   inflightScheduledRunProbe?.(id, excludeRunId) ?? false;
 
-const quietArchivePorts = {
+const quietArchivePorts: QuietRunArchivePorts = {
   lastUserActionAt: (id: string) => getSessionLastUserActionAt(id),
   isBusy: (id: string) => isSchedulerTargetSessionBusy(id),
   hasPendingInput: (id: string) => hasPendingSchedulerTargetInput(id),
@@ -36,10 +36,10 @@ const quietArchivePorts = {
     }
   },
   flushQueueSnapshots: (id: string) => awaitAgentInputQueueSnapshotPersistence(id).catch(() => undefined),
-  async writeArchive(id: string, { beforeWrite, archivedAt }: { beforeWrite(): void; archivedAt: number | null }) {
-    await patchSessionMetaInDb(id, { status: 'archived' }, { routeLockHeld: true, beforeWrite, archivedAt });
+  async writeArchive(id, { beforeWrite, beforeCleanup, archivedAt }) {
+    await patchSessionMetaInDb(id, { status: 'archived' }, { routeLockHeld: true, beforeWrite, beforeCleanup, archivedAt });
   },
-  async writeDeleteUnused(id: string, { beforeWrite }: { beforeWrite(): void }) {
+  async writeDeleteUnused(id, { beforeWrite }) {
     await patchSessionMetaInDb(id, { status: 'deleted' }, { routeLockHeld: true, beforeWrite, unusedOnly: true });
   },
 };

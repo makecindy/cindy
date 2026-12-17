@@ -75,7 +75,11 @@ export interface QuietRunArchivePorts {
   waitForSettlement?(sessionId: string, isUnattended: () => boolean, excludeRunId?: string): Promise<void>;
   flushQueueSnapshots?(sessionId: string): Promise<void>;
   shouldKeepOpen?(row: ArchiveCandidateRow): Promise<QuietArchiveVeto> | QuietArchiveVeto;
-  writeArchive(sessionId: string, options: { beforeWrite(): void; archivedAt: number | null }): Promise<void>;
+  writeArchive(sessionId: string, options: {
+    beforeWrite(): void;
+    beforeCleanup(): void;
+    archivedAt: number | null;
+  }): Promise<void>;
   writeDeleteUnused?(sessionId: string, options: { beforeWrite(): void }): Promise<void>;
   afterDeleteUnused?(sessionId: string): Promise<void> | void;
 }
@@ -95,8 +99,8 @@ export function createQuietRunArchive(ports: QuietRunArchivePorts) {
       excludeRunId?: string,
       attempt?: QuietArchiveAttempt,
     ): Promise<void> {
-      const isUnattended = () => (!attempt || attempt.isCurrent()) &&
-        (attempt?.userActionsUnchanged?.() ?? noUserActionSince(id, since));
+      const userActionsUnchanged = () => attempt?.userActionsUnchanged?.() ?? noUserActionSince(id, since);
+      const isUnattended = () => (!attempt || attempt.isCurrent()) && userActionsUnchanged();
       const currentAndIdle = () => isUnattended() && isIdle(id, excludeRunId);
       ports.assertOwner?.();
       if (ports.waitForSettlement) {
@@ -136,8 +140,12 @@ export function createQuietRunArchive(ports: QuietRunArchivePorts) {
           ports.assertOwner?.();
           if (!currentAndIdle()) throw superseded;
         };
+        const beforeCleanup = () => {
+          ports.assertOwner?.();
+          if (!userActionsUnchanged() || !isIdle(id, excludeRunId)) throw superseded;
+        };
         try {
-          await ports.writeArchive(id, { beforeWrite, archivedAt });
+          await ports.writeArchive(id, { beforeWrite, beforeCleanup, archivedAt });
           attempt?.finish('archived');
         } catch (error) {
           if (error !== superseded) throw error;
