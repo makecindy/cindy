@@ -183,7 +183,11 @@ it.each(['choose', 'update', 'copy', 'cancel', 'changed'] as const)('Forge insta
   }
 });
 
-it.each([undefined, null] as const)('persists Forge %s always-allow per storagePart+sourceDir, rechecks concurrent cards, and rejects other dirs or manual receipts', async namespace => {
+it.each([
+  { namespace: undefined, key: '_ns__local__dev-tool', relId: '_ns/local/dev-tool' },
+  { namespace: null, key: '_root__dev-tool', relId: '_ns/_root/dev-tool' },
+  { namespace: null, key: 'dev-tool', relId: 'dev-tool' },
+] as const)('persists Forge $key always-allow per storagePart+sourceDir, rechecks concurrent cards, and rejects other dirs or manual receipts', async ({ namespace, key, relId }) => {
   const baseManifest: InstalledGhost['manifest'] = {
     schemaVersion: 3, minCindyVersion: '0.0.0', id: 'dev-tool', name: 'Dev Tool', version: '1.0.0', kind: 'chip', entry: 'main.js',
   };
@@ -203,6 +207,10 @@ it.each([undefined, null] as const)('persists Forge %s always-allow per storageP
   const entry = forgeCallbacks({
     getGhostManager: () => ({
       pendingLegacyForgeUpdateTarget: () => null,
+      plannedForgeInstanceKey: (id: string, scope: string | null) => {
+        expect([id, scope]).toEqual(['dev-tool', namespace === null ? null : 'local']);
+        return key;
+      },
       list: () => (installedGhost ? [installedGhost] : []),
       inspect: async () => ({ manifest: currentManifest, canonicalManifest: currentManifest, packageSha256: currentDigest, trust: { level: 'unverified' } }),
       readApprovedInstallReceipt: () => (installedGhost ? { installOrigin: installedReceiptOrigin } : null),
@@ -217,8 +225,8 @@ it.each([undefined, null] as const)('persists Forge %s always-allow per storageP
     installAndDock: async () => {
       installedGhost = {
         manifest: currentManifest, namespace: namespace === null ? null : 'local',
-        instanceKey: namespace === null ? '_root__dev-tool' : '_ns__local__dev-tool',
-        dir: namespace === null ? '/plugins/_ns/_root/dev-tool' : '/plugins/_ns/local/dev-tool',
+        instanceKey: key,
+        dir: '/plugins/' + relId,
         enabled: true, approval: { state: 'approved', revision: '11111111-1111-4111-8111-111111111111' },
       };
       return installedGhost;
@@ -272,7 +280,7 @@ it.each([undefined, null] as const)('persists Forge %s always-allow per storageP
   await Promise.resolve();
   expect(promptCalls).toHaveLength(2);
   expect(promptCalls[0]?.allowAlwaysForForge).toBe(true);
-  expect(listeners.has(namespace === null ? '_root__dev-tool::/work/dev-tool' : '_ns__local__dev-tool::/work/dev-tool')).toBe(true);
+  expect(listeners.has(key + '::/work/dev-tool')).toBe(true);
   resolveCard1({ approved: true, alwaysAllowForge: true });
   expect((await first).action).toBe('installed');
   expect((await second).action).toBe('updated');

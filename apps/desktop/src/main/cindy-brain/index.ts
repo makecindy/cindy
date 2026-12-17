@@ -8988,16 +8988,17 @@ export async function installOrUpdateLocalGhostPackageFromForge(
     });
     const targetStoragePart = existingForForge
       ? installedGhostStoragePart(existingForForge)
-      : pluginInstallStoragePart(pluginNewInstallRelId({ namespace: forgeNamespace, ghostId: inspected.manifest.id }));
+      : canonicalSourceDir && allowRecheck ? manager.plannedForgeInstanceKey(inspected.manifest.id, forgeNamespace) : null;
     const autoApproveForge = Boolean(
       canonicalSourceDir &&
       !targetContext.sourceChanged &&
+      targetStoragePart &&
       isApprovedForgeInstallReceiver(manager.readApprovedInstallReceipt?.bind(manager), existingForForge) &&
       hasForgeInstallAutoConsent(targetStoragePart, canonicalSourceDir),
     );
     const allowAlwaysForForge = Boolean(canonicalSourceDir && !targetContext.sourceChanged && !autoApproveForge);
     const recheckController = allowRecheck && allowAlwaysForForge ? new AbortController() : null;
-    const unsubscribeRecheck = recheckController && canonicalSourceDir
+    const unsubscribeRecheck = recheckController && targetStoragePart && canonicalSourceDir
       ? subscribeForgeInstallAutoConsentGrant(targetStoragePart, canonicalSourceDir, () => {
         recheckController.abort(FORGE_ALWAYS_ALLOW_RECHECK_ABORT_REASON);
       })
