@@ -111,9 +111,12 @@ type RichTextKind = 'markdown' | 'html' | "diagram";
 type HtmlBrowserActions = Pick<HtmlBrowserChromeProps,
   | 'meta' | 'busy' | 'notice' | 'onCancelNotice' | 'onClose' | 'onShare' | 'onCopyPath' | 'onAddToTask'>;
 
+interface ImagePreviewScope { key: string }
+type ImageAvailability = 'available' | 'waiting' | 'missing' | 'failed';
 interface SiblingListing {
   key: string;
   entries: FileBrowserRemoteOpEntry[];
+  imageScope: ImagePreviewScope;
 }
 
 interface ExportToUrlOptions {
@@ -163,6 +166,17 @@ function avKindFor(pathOrName: string): 'video' | 'audio' | null {
   if (/\.(mp4|mov|m4v|webm)$/i.test(pathOrName)) return 'video';
   if (/\.(mp3|m4a|wav|aac|ogg|flac)$/i.test(pathOrName)) return 'audio';
   return null;
+}
+
+type FileImagePreviewSource = { scope: ImagePreviewScope; relPath: string; mtimeMs: number; url: string };
+
+function knownImageRevisionChanged(from: number, to: number): boolean {
+  return Number.isFinite(from) && Number.isFinite(to) && from > 0 && to > 0 && from !== to;
+}
+
+function matchesFileImageSource(source: FileImagePreviewSource, scope: ImagePreviewScope, item: FileBrowserGridItem): boolean {
+  return source.scope === scope && source.relPath === item.relPath
+    && !knownImageRevisionChanged(source.mtimeMs, item.mtimeMs);
 }
 
 function blocksFullScreenPopGesture(pathOrName: string, previewKind?: FileBrowserGridItem['previewKind']): boolean {
@@ -219,6 +233,20 @@ function RemoteFilePreviewContent() {
   );
   const [session, setSession] = useState<RemoteSession | null>(knownSession);
   const workdir = session?.workingDir ?? '';
+  const cacheScope = maker.fileBrowser.cacheScope;
+  const remotePreviewHost = session?.remoteHostId;
+  const imageScope = useMemo((): ImagePreviewScope => ({
+    key: JSON.stringify([cacheScope, sessionId, deviceId, workdir, remotePreviewHost]),
+  }), [cacheScope, sessionId, deviceId, workdir, remotePreviewHost]);
+  const imageScopeRef = useRef(imageScope);
+  imageScopeRef.current = imageScope;
+  const initialImageScopeRef = useRef<ImagePreviewScope | null>(null);
+  if (workdir && !initialImageScopeRef.current) initialImageScopeRef.current = imageScope;
+  const [listedImage, setListedImage] = useState<{
+    scope: ImagePreviewScope;
+    item: FileBrowserGridItem | null;
+    failed?: true;
+  } | null>(null);
 
   const [initialSiblings] = useState(() => initialRelPath && workdir
     ? previewSiblings(getCachedListingSync(maker.fileBrowser.cacheScope, workdir, parentRelPath(initialRelPath) ?? '') ?? [], sortMode, initialRelPath)
@@ -231,7 +259,7 @@ function RemoteFilePreviewContent() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busyLabel, setBusyLabel] = useState<string | null>(null);
-  const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
+  const [lightboxSource, setLightboxSource] = useState<FileImagePreviewSource | null>(null);
   const [markdownLightbox, setMarkdownLightbox] = useState<MarkdownLightboxSession | null>(null);
   const noticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -308,6 +336,7 @@ function RemoteFilePreviewContent() {
     let cancelled = false;
     const dirRel = parentRelPath(initialRelPath) ?? '';
     const listingKey = `${deviceId}\u0000${workdir}\u0000${dirRel}`;
+    const listingImageScope = imageScopeRef.current;
     void withTransientRemoteRetry(async () => {
       await openLink(deviceId);
       return maker.fileBrowser.listDir(workdir, dirRel);
@@ -316,9 +345,13 @@ function RemoteFilePreviewContent() {
         if (cancelled) return;
         const entries = normalizeRemoteOpDirEntries(raw);
         storeCachedListing(maker.fileBrowser.cacheScope, workdir, dirRel, entries);
-        setSiblingListing({ key: listingKey, entries });
+        setSiblingListing({ key: listingKey, entries, imageScope: listingImageScope });
       })
-      .catch(() => undefined);
+      .catch(() => {
+        if (cancelled || imageScopeRef.current !== listingImageScope) return;
+        setListedImage(previous => previous?.scope === listingImageScope && previous.item
+          ? previous : { scope: listingImageScope, item: null, failed: true });
+      });
     return () => {
       cancelled = true;
     };
@@ -345,9 +378,13 @@ function RemoteFilePreviewContent() {
     if (index < 0) index = files.findIndex((item) => item.relPath === initialRelPath);
     if (files.length === 0 || index < 0) {
       setSiblings([fallbackItem(initialRelPath)]);
+      setListedImage({ scope: siblingListing.imageScope, item: null });
       anchorTo(0);
     } else {
       setSiblings(files);
+      const image = files.find(file => file.relPath === initialRelPath && file.thumb === 'image');
+      const listed = image && siblingListing.entries.some(entry => entry.relPath === image.relPath && entry.type === 'file');
+      setListedImage({ scope: siblingListing.imageScope, item: listed ? image : null });
       anchorTo(index);
     }
     return () => {
@@ -607,17 +644,32 @@ function RemoteFilePreviewContent() {
     });
   }, [deviceId, router, sessionId]);
 
+  const imageAvailability = (item: FileBrowserGridItem): ImageAvailability => {
+    if (!initialRelPath || imageScope === initialImageScopeRef.current) return 'available';
+    if (listedImage?.scope !== imageScope) return 'waiting';
+    if (listedImage.item === item) return 'available';
+    return listedImage.failed ? 'failed' : 'missing';
+  };
+  const currentLightboxSource = lightboxSource && current && imageAvailability(current) === 'available'
+    && matchesFileImageSource(lightboxSource, imageScope, current) ? lightboxSource : null;
+  useEffect(() => {
+    if (lightboxSource && !currentLightboxSource) {
+      setLightboxSource(source => source === lightboxSource ? null : source);
+    }
+  }, [currentLightboxSource, lightboxSource]);
+
   const lightboxImages = useMemo((): readonly MobileMessageGalleryImage[] => {
-    if (!lightboxUrl || !current) return [];
-    const payload = buildMediaPayload({ kind: 'image', url: lightboxUrl, previewable: true }, current.name);
+    if (!currentLightboxSource || !current) return [];
+    const { url } = currentLightboxSource;
+    const payload = buildMediaPayload({ kind: 'image', url, previewable: true }, current.name);
     if (payload.kind !== 'media') return [];
     return [{
       key: `file:${current.relPath}`,
       title: current.name,
-      url: lightboxUrl,
+      url,
       payload,
     }];
-  }, [current, lightboxUrl]);
+  }, [current, currentLightboxSource]);
 
   const disableFullScreenPopGesture = current
     ? blocksFullScreenPopGesture(current.relPath, current.previewKind)
@@ -783,7 +835,10 @@ function RemoteFilePreviewContent() {
                 });
               }}
               readTextFile={readTextFile}
-              onOpenLightbox={setLightboxUrl}
+              imageScope={imageScope}
+              relativeImage={!!initialRelPath}
+              imageAvailability={imageAvailability(item)}
+              onOpenLightbox={setLightboxSource}
               onOpenMarkdownLightbox={setMarkdownLightbox}
               recoveryEpoch={recoveryEpoch}
               targetLine={item.relPath === (singleAbsPath ?? initialRelPath) ? targetLine : null}
@@ -803,7 +858,7 @@ function RemoteFilePreviewContent() {
           initialUrl={lightboxImages[0].url}
             onShareImage={() => downloadAndShare(current)}
             onClose={() => {
-              setLightboxUrl(null);
+              setLightboxSource(null);
               goBackGuarded(router);
             }}
           />
@@ -842,6 +897,9 @@ function FilePreviewPage({
   onHtmlPanChange,
   onMarkdownPagerChange,
   onMarkdownPageSwipe,
+  imageScope,
+  relativeImage,
+  imageAvailability,
   onOpenLightbox,
   onOpenMarkdownLightbox,
   onQuoteSelection,
@@ -869,7 +927,10 @@ function FilePreviewPage({
   onHtmlPanChange?: (key: string, wants: boolean) => void;
   onMarkdownPagerChange?: (key: string, wants: boolean) => void;
   onMarkdownPageSwipe?: (key: string, direction: 'previous' | 'next') => void;
-  onOpenLightbox(url: string): void;
+  imageScope: ImagePreviewScope;
+  relativeImage: boolean;
+  imageAvailability: ImageAvailability;
+  onOpenLightbox(source: FileImagePreviewSource): void;
   onOpenMarkdownLightbox(session: MarkdownLightboxSession): void;
   onQuoteSelection?: (text: string) => void;
   readTextFile(relPath: string, signal?: AbortSignal): Promise<FileBrowserReadFileResult>;
@@ -889,15 +950,24 @@ function FilePreviewPage({
     paddingRight: insets.right,
   };
   const avKind = avKindFor(item.relPath);
+  const imageUnavailable = item.thumb === 'image' && imageAvailability !== 'available';
   let content;
   if (item.thumb === 'image') {
-    content = (
+    content = imageAvailability === 'missing' || imageAvailability === 'failed' ? (
+      <View style={styles.imageStateWrap} testID="filePreview.imageError">
+        <GenericGlyph name={item.name} />
+        <Text style={styles.hintText}>{t(imageAvailability === 'missing'
+          ? 'files.presentation.preview.failure.notFound' : 'files.preview.readFailed')}</Text>
+      </View>
+    ) : (
       <ImagePreviewPage
-        visible={visible}
-        active={active}
+        key={relativeImage ? imageScope.key : undefined}
+        visible={visible && !imageUnavailable}
+        active={active && !imageUnavailable}
         exportToUrl={exportToUrl}
         item={item}
         maker={maker}
+        imageScope={imageScope}
         onOpenLightbox={onOpenLightbox}
         workdir={workdir}
       />
@@ -958,6 +1028,8 @@ function FilePreviewPage({
         <HtmlBrowserChrome
         document
         {...htmlBrowserActions}
+        busy={htmlBrowserActions.busy || imageUnavailable}
+        pending={imageUnavailable}
         title={item.name}
         path={absolutePathOf(item.relPath)}
         top={chromeFrame.top}
@@ -1643,6 +1715,7 @@ function ImagePreviewPage({
   exportToUrl,
   item,
   maker,
+  imageScope,
   onOpenLightbox,
   workdir,
 }: {
@@ -1651,7 +1724,8 @@ function ImagePreviewPage({
   exportToUrl(relPath: string, mtimeMs: number, options?: ExportToUrlOptions): Promise<string>;
   item: FileBrowserGridItem;
   maker: Pick<MobileMakerTransport, 'fileBrowser'>;
-  onOpenLightbox(url: string): void;
+  imageScope: ImagePreviewScope;
+  onOpenLightbox(source: FileImagePreviewSource): void;
   workdir: string;
 }) {
   const styles = useThemedStyles(makeStyles);
@@ -1664,7 +1738,8 @@ function ImagePreviewPage({
     item.mtimeMs,
     active && !isAbsolutePathShape(item.relPath),
   );
-  const [fullUrl, setFullUrl] = useState<string | null>(null);
+  const [original, setOriginal] = useState<FileImagePreviewSource | null>(null);
+  const settledSourceRef = useRef<FileImagePreviewSource | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
   const requestedRef = useRef(false);
@@ -1672,7 +1747,16 @@ function ImagePreviewPage({
   useEffect(() => () => releaseSourceRef.current?.(), []);
 
   useEffect(() => {
-    if (!active || requestedRef.current || !workdir) return undefined;
+    const previous = settledSourceRef.current;
+    const revisionChanged = previous?.scope === imageScope && previous.relPath === item.relPath
+      && knownImageRevisionChanged(previous.mtimeMs, item.mtimeMs);
+    if (!active || !workdir || (requestedRef.current && !revisionChanged)) return undefined;
+    if (revisionChanged) {
+      settledSourceRef.current = null;
+      releaseSourceRef.current?.();
+      releaseSourceRef.current = undefined;
+      setOriginal(null);
+    }
     requestedRef.current = true;
     let cancelled = false;
     let completed = false;
@@ -1684,7 +1768,9 @@ function ImagePreviewPage({
         completed = true;
         releaseSourceRef.current?.();
         releaseSourceRef.current = source.release;
-        setFullUrl(source.uri);
+        const ready = { scope: imageScope, relPath: item.relPath, mtimeMs: item.mtimeMs, url: source.uri };
+        settledSourceRef.current = ready;
+        setOriginal(ready);
       })
       .catch((err) => {
         if (cancelled) return;
@@ -1695,14 +1781,16 @@ function ImagePreviewPage({
       cancelled = true;
       if (!completed) requestedRef.current = false;
     };
-  }, [active, attempt, exportToUrl, item.mtimeMs, item.name, item.relPath, workdir,
+  }, [active, attempt, exportToUrl, imageScope, item.mtimeMs, item.name, item.relPath, workdir,
   ]);
 
+  const fullSource = original && matchesFileImageSource(original, imageScope, item) ? original : null;
   useEffect(() => {
-    if (visible && fullUrl) onOpenLightbox(fullUrl);
-  }, [visible, fullUrl, onOpenLightbox]);
+    if (visible && fullSource) onOpenLightbox(fullSource);
+  }, [visible, fullSource, onOpenLightbox]);
 
-  const displayUri = fullUrl ?? thumbUri;
+  const displaySource = fullSource ?? (thumbUri
+    ? { scope: imageScope, relPath: item.relPath, mtimeMs: item.mtimeMs, url: thumbUri } : null);
   const retryAction = {
     accessibilityLabel: t('files.preview.a11yRetryOriginal'),
     label: t('files.preview.retry'),
@@ -1714,14 +1802,14 @@ function ImagePreviewPage({
   };
   return (
     <View style={styles.imagePage} testID="filePreview.imagePage">
-      {displayUri ? (
+      {displaySource ? (
         <Pressable
           accessibilityLabel={t('files.preview.a11yViewImage', { name: item.name })}
           accessibilityRole="button"
-          onPress={() => onOpenLightbox(displayUri)}
+          onPress={() => onOpenLightbox(displaySource)}
           style={styles.imageFull}
         >
-          <Image contentFit="contain" recyclingKey={displayUri} source={{ uri: displayUri }} style={styles.imageFull} />
+          <Image contentFit="contain" recyclingKey={displaySource.url} source={{ uri: displaySource.url }} style={styles.imageFull} />
         </Pressable>
       ) : failure ? (
         <View style={styles.imageStateWrap} testID="filePreview.imageError">
@@ -1735,7 +1823,7 @@ function ImagePreviewPage({
           <Text style={styles.hintText}>{t('files.preview.fetchingOriginal')}</Text>
         </View>
       )}
-      {displayUri && !fullUrl ? (
+      {displaySource && !fullSource ? (
         <View pointerEvents="box-none" style={styles.imageUpgradeNotice}>
           <View pointerEvents="none">
             <Text style={styles.imageUpgradeHint}>

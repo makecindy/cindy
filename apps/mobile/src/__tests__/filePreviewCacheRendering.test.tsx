@@ -15,6 +15,12 @@ const state = vi.hoisted(() => ({
   focused: true,
   screenOptions: null as Record<string, unknown> | null,
   thumbUri: null as string | null,
+  versionedThumbs: {} as Record<number, string>,
+  imageExport: vi.fn(),
+  retainImage: vi.fn(),
+  leavePreview: vi.fn(),
+  platform: 'ios' as 'ios' | 'android',
+  renderNeighbors: false,
   sessions: [{ id: 'task', workingDir: '/repo' }] as Array<{ id: string; workingDir: string }>,
   params: { sessionId: 'task', deviceId: 'device', relPath: 'README.md' },
 }));
@@ -23,7 +29,7 @@ vi.mock('react-native', async () => {
   const View = ({ children, testID }: { children?: ReactNode; testID?: string }) =>
     createElement('div', { 'data-testid': testID }, children);
   return {
-    View, Text: View, ActivityIndicator: () => null, Alert: {}, Platform: { OS: 'ios' },
+    View, Text: View, ActivityIndicator: () => null, Alert: {}, Platform: { get OS() { return state.platform; } },
     Pressable: ({ children, disabled, onPress, accessibilityLabel, testID }: {
       children?: ReactNode; disabled?: boolean; onPress?: () => void; accessibilityLabel?: string; testID?: string;
     }) => createElement('div', { 'aria-label': accessibilityLabel, 'data-testid': testID,
@@ -35,8 +41,9 @@ vi.mock('react-native', async () => {
       useImperativeHandle(ref, () => ({ scrollToOffset: state.scroll }), []);
       if (!state.renderCurrent) return null;
       const index = props.initialScrollIndex;
-      const item = props.data[index];
-      return createElement(View, { key: item.key }, props.renderItem({ item, index }));
+      const renderRow = (item: any, row: number) =>
+        createElement(View, { key: props.keyExtractor(item) }, props.renderItem({ item, index: row }));
+      return state.renderNeighbors ? props.data.map(renderRow) : renderRow(props.data[index], index);
     }),
   };
 });
@@ -95,13 +102,15 @@ vi.mock('react-native-webview', () => ({ WebView: () => null }));
 vi.mock('@/debug/mobileDebugLog', () => ({ mobileDebugLog: () => {} }));
 vi.mock('@/session/remoteAbsFileFetch', () => ({}));
 vi.mock('@/session/pdfPreviewSource', () => ({}));
-vi.mock('@/session/fileBrowserExport', () => ({}));
+vi.mock('@/session/fileBrowserExport', () => ({ exportRemoteFileToUrl: state.imageExport }));
 vi.mock('@/session/FileTransferBusyNotice', () => ({ FileTransferBusyNotice: () => null }));
 vi.mock('@/session/HtmlFileReader', () => ({}));
 vi.mock('@/session/HtmlPreviewLoading', () => ({}));
 vi.mock('@/session/HtmlBrowserChrome', () => ({
-  HtmlBrowserChrome: ({ onToggleSource }: { onToggleSource?: () => void }) =>
-    onToggleSource ? <button data-toggle-source onClick={onToggleSource} /> : null,
+  HtmlBrowserChrome: ({ onToggleSource, onShare, busy }: {
+    onToggleSource?: () => void; onShare(): void; busy?: boolean;
+  }) => onToggleSource ? <button data-toggle-source onClick={onToggleSource} />
+    : state.platform === 'android' ? <button data-test-image-share disabled={busy} onClick={onShare} /> : null,
 }));
 vi.mock('@/session/HtmlWebsiteBrowser', () => ({}));
 vi.mock('@/session/mobileHtmlPreview', () => ({}));
@@ -126,10 +135,14 @@ vi.mock('@/session/MarkdownFileReader', () => ({
 }));
 vi.mock('@/session/mediaPlayerWebView', () => ({}));
 vi.mock('@/session/NativeVideoPlayer', () => ({}));
-vi.mock('@/session/fileThumbnails', () => ({ useFileThumbnail: () => state.thumbUri }));
-vi.mock('@/session/ImageLightbox', () => ({}));
+vi.mock('@/session/fileThumbnails', () => ({ useFileThumbnail: (_maker: unknown, _working: string, _path: string, mtime: number) => state.versionedThumbs[mtime] ?? state.thumbUri }));
+vi.mock('@/session/ImageLightbox', () => ({
+  ImageLightbox: ({ initialUrl, onClose }: { initialUrl: string; onClose(): void }) =>
+    <button data-full-image={initialUrl} onClick={onClose} />,
+}));
+vi.mock('@/utils/backGuard', () => ({ goBackGuarded: state.leavePreview }));
 vi.mock('@/session/remoteMediaDiskCacheExpo', () => ({
-  retainRemoteFilePreview: async (uri: string) => ({ uri, release() {} }),
+  retainRemoteFilePreview: state.retainImage,
 }));
 
 const entries = ['a.txt', 'b.txt', 'README.md', 's.txt', 't.txt', 'z.txt'].map(name => ({
@@ -151,6 +164,12 @@ beforeEach(() => {
   state.focused = true;
   state.screenOptions = null;
   state.thumbUri = 'file:///thumb.png';
+  state.versionedThumbs = {};
+  state.imageExport.mockReset();
+  state.retainImage.mockReset().mockImplementation(async (uri: string) => ({ uri, release() {} }));
+  state.leavePreview.mockClear();
+  state.platform = 'ios';
+  state.renderNeighbors = false;
   state.scroll.mockClear();
   state.readFile.mockReset().mockResolvedValue({ ok: true, data: { content: '# Example', mtimeMs: 1 } });
   state.listDir.mockImplementation(() => new Promise((resolve, reject) => { resolveListing = resolve; rejectListing = reject; }));
@@ -288,7 +307,7 @@ describe('cached file preview presentation', () => {
         const openImage = thumb.parentElement!;
         expect(openImage.contains(retry)).toBe(false);
         act(() => openImage.click());
-        expect(onOpenLightbox).toHaveBeenCalledExactlyOnceWith(state.thumbUri);
+        expect(onOpenLightbox).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ relPath: 'sample.png', mtimeMs: 1, url: state.thumbUri }));
         onOpenLightbox.mockClear();
       }
       expect(exportToUrl).toHaveBeenCalledTimes(1);
@@ -306,7 +325,7 @@ describe('cached file preview presentation', () => {
 
       await act(async () => { transfers[1]!.resolve('file:///original.png'); });
       expect(pageHost.querySelector('img')?.getAttribute('src')).toBe('file:///original.png');
-      expect(onOpenLightbox).toHaveBeenCalledExactlyOnceWith('file:///original.png');
+      expect(onOpenLightbox).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ relPath: 'sample.png', mtimeMs: 1, url: 'file:///original.png' }));
       expect(retryButton()).toBeNull();
     } finally {
       act(() => pageRoot.unmount());
@@ -338,7 +357,7 @@ describe('cached file preview presentation', () => {
       expect(exportToUrl).toHaveBeenCalledTimes(2);
       await act(async () => { resolvers[1]('file:///original.svg'); });
       expect(pageHost.querySelector('img')?.getAttribute('src')).toBe('file:///original.svg');
-      expect(onOpenLightbox).toHaveBeenLastCalledWith('file:///original.svg');
+      expect(onOpenLightbox).toHaveBeenLastCalledWith(expect.objectContaining({ relPath: 'sample.svg', mtimeMs: 1, url: 'file:///original.svg' }));
       await act(async () => { resolvers[0]('file:///stale.svg'); });
       expect(pageHost.querySelector('img')?.getAttribute('src')).toBe('file:///original.svg');
       await renderPage(false);
@@ -477,3 +496,169 @@ vi.mock('@/session/TextDocumentPreview', () => ({ TextDocumentPreview: ({ text }
 vi.mock('@/session/PdfDocumentPreview', () => ({ PdfDocumentPreview: () => null }));
 vi.mock('@/session/ModelDocumentPreview', () => ({ ModelDocumentPreview: () => null }));
 vi.mock('@/session/DiagramDocumentPreview', () => ({ DiagramDocumentPreview: () => null }));
+
+describe('workspace image versions on Android', () => {
+  const name = 'diagram.png';
+  const original = 'file:///fixture/diagram-11.png';
+  const updated = 'file:///fixture/diagram-22.png';
+  const file = (mtimeMs: number, path = name) => ({ name: path, relPath: path, type: 'file' as const, size: 400, mtimeMs });
+  const visibleOriginal = () => host.querySelector('[data-full-image]')?.getAttribute('data-full-image');
+  const requestedVersions = () => state.imageExport.mock.calls.map(call => call[3]);
+  async function showImage(mtime: number, neighbor = false) {
+    state.platform = 'android';
+    state.renderCurrent = true;
+    state.renderNeighbors = neighbor;
+    state.params.relPath = name;
+    storeCachedListing(state.scope, '/repo', '', neighbor ? [file(mtime), file(12, 'notes.bin')] : [file(mtime)]);
+    await open(false);
+  }
+
+  it('hides the replaced original while the listed revision loads, then opens the new original', async () => {
+    let resolveNew!: (uri: string) => void;
+    const releaseOld = vi.fn(), releaseNew = vi.fn();
+    state.imageExport
+      .mockResolvedValueOnce(original)
+      .mockImplementationOnce(() => new Promise(resolve => { resolveNew = resolve; }));
+    state.retainImage.mockImplementation(async (uri: string) => ({ uri, release: uri === original ? releaseOld : releaseNew }));
+    state.versionedThumbs = { 11: 'file:///fixture/thumb-11.png', 22: 'file:///fixture/thumb-22.png' };
+    await showImage(11);
+    expect(visibleOriginal()).toBe(original);
+    await act(async () => resolveListing([file(22)]));
+    expect(requestedVersions()).toEqual([11, 22]);
+    expect(releaseOld).toHaveBeenCalledOnce();
+    expect(visibleOriginal()).toBeUndefined();
+    expect(host.querySelector('img')?.getAttribute('src')).toBe(state.versionedThumbs[22]);
+    await act(async () => resolveNew(updated));
+    expect(visibleOriginal()).toBe(updated);
+    expect(releaseNew).not.toHaveBeenCalled();
+    await act(async () => host.querySelector<HTMLButtonElement>('[data-full-image]')!.click());
+    expect(visibleOriginal()).toBeUndefined();
+    expect(state.leavePreview).toHaveBeenCalledOnce();
+    expect(requestedVersions()).toEqual([11, 22]);
+  });
+
+  it.each([[11, 11], [11, 0], [0, 22]])('does not reload a settled original without two different known revisions (%s to %s)', async (from, to) => {
+    const release = vi.fn();
+    state.retainImage.mockImplementation(async (uri: string) => ({ uri, release }));
+    state.imageExport.mockResolvedValueOnce(original);
+    await showImage(from);
+    expect(visibleOriginal()).toBe(original);
+    await act(async () => resolveListing([file(to)]));
+    expect(requestedVersions()).toEqual([from]);
+    expect(visibleOriginal()).toBe(original);
+    expect(release).not.toHaveBeenCalled();
+  });
+
+  it('keeps the current thumbnail when the new export fails and retries only that revision', async () => {
+    state.versionedThumbs = { 22: 'file:///fixture/thumb-22.png' };
+    state.imageExport.mockResolvedValueOnce(original).mockRejectedValueOnce(new Error('ordinary transfer failed')).mockResolvedValueOnce(updated);
+    await showImage(11);
+    expect(visibleOriginal()).toBe(original);
+    await act(async () => resolveListing([file(22)]));
+    expect(visibleOriginal()).toBeUndefined();
+    expect(host.querySelector('img')?.getAttribute('src')).toBe(state.versionedThumbs[22]);
+    const retry = host.querySelector<HTMLButtonElement>('[data-testid="filePreview.imageRetry"]');
+    expect(retry).not.toBeNull();
+    await act(async () => retry!.click());
+    expect(requestedVersions()).toEqual([11, 22, 22]);
+    expect(visibleOriginal()).toBe(updated);
+  });
+
+  it('does not reopen another file when a still-active neighboring image finishes', async () => {
+    let resolveOriginal!: (uri: string) => void;
+    state.imageExport.mockImplementationOnce(() => new Promise(resolve => { resolveOriginal = resolve; }));
+    await showImage(11, true);
+    await act(async () => state.pager.onMomentumScrollEnd({ nativeEvent: { contentOffset: { x: 390 } } }));
+    await act(async () => resolveOriginal(original));
+    expect(visibleOriginal()).toBeUndefined();
+    await act(async () => state.pager.onMomentumScrollEnd({ nativeEvent: { contentOffset: { x: 0 } } }));
+    expect(visibleOriginal()).toBe(original);
+    expect(requestedVersions()).toEqual([11]);
+  });
+  function workdirListings() {
+    const reads: Array<{ workdir: string; resolve(entries: ReturnType<typeof file>[]): void; reject(error: Error): void }> = [];
+    state.listDir.mockImplementation((workdir: string) => new Promise((resolve, reject) => { reads.push({ workdir, resolve, reject }); }));
+    const switchWorkdir = async (workdir: string) => {
+      state.sessions = [{ id: state.params.sessionId, workingDir: workdir }];
+      await act(async () => root.render(<Screen />));
+    };
+    const exportWorkdirs = () => state.imageExport.mock.calls.map(call => call[1]);
+    return { reads, switchWorkdir, exportWorkdirs };
+  }
+
+  it('waits for the same task to list the file in its new workdir even when its mtime is identical', async () => {
+    const released = vi.fn();
+    state.retainImage.mockImplementation(async (uri: string) => ({ uri, release: uri === original ? released : () => {} }));
+    state.imageExport.mockResolvedValueOnce(original).mockResolvedValueOnce(updated);
+    const { reads, switchWorkdir, exportWorkdirs } = workdirListings();
+    await showImage(11);
+    await act(async () => reads[0].resolve([file(11)]));
+    expect(visibleOriginal()).toBe(original);
+    await switchWorkdir('/repo/relocated');
+    expect(reads.map(read => read.workdir)).toEqual(['/repo', '/repo/relocated']);
+    expect(visibleOriginal()).toBeUndefined();
+    expect(exportWorkdirs()).toEqual(['/repo']);
+    await act(async () => reads[1].resolve([file(11)]));
+    expect(exportWorkdirs()).toEqual(['/repo', '/repo/relocated']);
+    expect(requestedVersions()).toEqual([11, 11]);
+    expect(visibleOriginal()).toBe(updated);
+    expect(released).toHaveBeenCalledOnce();
+  });
+
+  it('does not display a late original or reuse an earlier directory listing when returning to the first workdir', async () => {
+    const obsolete = 'file:///fixture/inactive-original.png';
+    const returned = 'file:///fixture/returned-original.png';
+    const releaseObsolete = vi.fn();
+    state.retainImage.mockImplementation(async (uri: string) => ({ uri, release: uri === obsolete ? releaseObsolete : () => {} }));
+    let finishObsolete!: (uri: string) => void;
+    state.imageExport.mockImplementationOnce(() => new Promise(resolve => { finishObsolete = resolve; }))
+      .mockResolvedValueOnce(updated).mockResolvedValueOnce(returned);
+    const { reads, switchWorkdir, exportWorkdirs } = workdirListings();
+    await showImage(11);
+    await switchWorkdir('/repo/relocated');
+    expect(exportWorkdirs()).toEqual(['/repo']);
+    await act(async () => reads[1].resolve([file(0)]));
+    expect(visibleOriginal()).toBe(updated);
+    await act(async () => finishObsolete(obsolete));
+    expect(visibleOriginal()).toBe(updated);
+    expect(releaseObsolete).toHaveBeenCalledOnce();
+    await switchWorkdir('/repo');
+    expect(visibleOriginal()).toBeUndefined();
+    expect(exportWorkdirs()).toEqual(['/repo', '/repo/relocated']);
+    await act(async () => reads[0].resolve([file(11)]));
+    expect(exportWorkdirs()).toEqual(['/repo', '/repo/relocated']);
+    await act(async () => reads[2].resolve([file(11)]));
+    expect(visibleOriginal()).toBe(returned);
+    expect(exportWorkdirs()).toEqual(['/repo', '/repo/relocated', '/repo']);
+    expect(requestedVersions()).toEqual([11, 0, 11]);
+  });
+
+  it('does not request a retained row if the new workdir listing does not contain the image', async () => {
+    state.imageExport.mockResolvedValueOnce(original);
+    const { reads, switchWorkdir, exportWorkdirs } = workdirListings();
+    await showImage(11);
+    await act(async () => reads[0].resolve([file(11)]));
+    await switchWorkdir('/repo/relocated');
+    await act(async () => reads[1].resolve([file(11, 'other.png')]));
+    expect(visibleOriginal()).toBeUndefined();
+    expect(exportWorkdirs()).toEqual(['/repo']);
+    expect(host.querySelector('[data-testid="filePreview.imageError"]')).not.toBeNull();
+    expect(host.querySelector<HTMLButtonElement>('[data-test-image-share]')?.disabled).toBe(true);
+  });
+
+  it('shows a read failure after the relocated listing rejects without exposing a stale share action', async () => {
+    state.imageExport.mockResolvedValueOnce(original);
+    const { reads, switchWorkdir, exportWorkdirs } = workdirListings();
+    await showImage(11);
+    await act(async () => reads[0].resolve([file(11)]));
+    await switchWorkdir('/repo/relocated');
+    const share = () => host.querySelector<HTMLButtonElement>('[data-test-image-share]');
+    expect(share()?.disabled).toBe(true);
+    await act(async () => reads[1].reject(new Error('ordinary listing unavailable')));
+    expect(visibleOriginal()).toBeUndefined();
+    expect(host.querySelector('[data-testid="filePreview.imageError"]')).not.toBeNull();
+    expect(host.querySelector('[data-testid="filePreview.imageLoading"]')).toBeNull();
+    expect(share()?.disabled).toBe(true);
+    expect(exportWorkdirs()).toEqual(['/repo']);
+  });
+});
