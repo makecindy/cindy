@@ -5899,7 +5899,6 @@ export class AgentInputCoordinator {
     const heldAccountRetry = (item: AgentInputQueuedMessage) => this.codexAccountReadRetries.has(item)
       && items.some(saved => saved.clientId === item.clientId);
     const activeItem = state.activeTurn?.item;
-    // A restored queue cannot revalidate an in-memory account pin. Keep that head paused on startup.
     const accountRetryPausedOnRestore = (activeItem != null && heldAccountRetry(activeItem))
       || state.pendingQueue.some(heldAccountRetry);
     const queuePausedByUser = items.length > 0
