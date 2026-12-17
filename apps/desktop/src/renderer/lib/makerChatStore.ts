@@ -10445,6 +10445,8 @@ function hasQueuedInput(sessionId: string): boolean {
   const state = sessions.get(sessionId);
   if (!state) return false;
   return hasUnpausedQueuedInput({
+    queueHeadFailed: !!state.error && state.inputRecovery?.kind === 'queue-head'
+      && state.pendingQueue[0]?.clientId === state.inputRecovery.clientId,
     queuedCount: state.pendingQueue.filter((item) => !isHiddenPendingQueueClientId(item.clientId)).length,
     queuePaused: state.queuePaused,
     queueInteractionLocks: state.queueInteractionLocks,

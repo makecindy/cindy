@@ -1,11 +1,12 @@
 import { isQueueEffectivelyPaused } from '@cindy/maker-shared/queue';
 
 export function hasUnpausedQueuedInput(input: {
+  queueHeadFailed?: boolean;
   queuedCount: number;
   queuePaused: boolean;
   queueInteractionLocks?: readonly string[];
 }): boolean {
-  return input.queuedCount > 0 && !isQueueEffectivelyPaused(input);
+  return !input.queueHeadFailed && input.queuedCount > 0 && !isQueueEffectivelyPaused(input);
 }
 
 type ComposerRuntimeInput = {

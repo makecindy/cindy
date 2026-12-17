@@ -208,6 +208,9 @@ it.each(['cc', 'codex', 'pi', 'acp'] as const)('uses dispatch state for an unsen
 });
 const remoteFailure = 'LAZY_CREATE_FAILED: [REMOTE_AGENT_UNAVAILABLE] not online within 1500ms';
 it.each([
+  ['[REMOTE_AGENT_TIMEOUT] startup timed out', 'other-computer', true],
+  ['[REMOTE_AGENT_OFFLINE] offline', 'other-computer', true],
+  ['[REMOTE_AGENT_UNRESPONSIVE] unavailable', 'other-computer', true],
   [remoteFailure, 'other-computer', true],
   [remoteFailure, 'other-computer', false],
   [cleanupFailure, undefined, true],
@@ -223,6 +226,9 @@ it.each([
   </I18nextProvider>);
   const hint = screen.queryByText('Your message wasn’t sent. Select Retry to send it as is. Sending a new message will replace it.');
   expect(Boolean(hint)).toBe(queuedSendRecovery);
+  if (error.startsWith('[REMOTE_AGENT_TIMEOUT]')) {
+    expect(screen.getByText(en.remoteDesktop.connectionTimeout)).toBeTruthy();
+  }
   if (error === cleanupFailure) {
     expect(screen.getByText(queuedSendRecovery ? en.newChat.pendingQueue.queued : en.chat.errorBanner.replyFailed)).toBeTruthy();
   }

@@ -476,8 +476,11 @@ export function ErrorBanner({
   const safeRetryText = !hideRetry && retryText ? retryText : null;
   const switchRetryText = !hideRetryBase && retryText ? retryText : null;
   const canRetryQueueHead = queuedSendRecovery && Boolean(safeRetryText) && !isRecoverable;
-  let showQueuedSendRecovery = canRetryQueueHead && remoteErrorCode === 'REMOTE_AGENT_UNAVAILABLE'
-    && Boolean(agentDeviceId && !isProviderShareAgentDeviceId(agentDeviceId));
+  const remoteStartupTimeout = canRetryQueueHead && remoteErrorCode === 'REMOTE_AGENT_TIMEOUT';
+  let showQueuedSendRecovery = canRetryQueueHead && (
+    remoteStartupTimeout || remoteErrorCode === 'REMOTE_AGENT_OFFLINE' || remoteErrorCode === 'REMOTE_AGENT_UNRESPONSIVE'
+    || (remoteErrorCode === 'REMOTE_AGENT_UNAVAILABLE' && Boolean(agentDeviceId && !isProviderShareAgentDeviceId(agentDeviceId)))
+  );
   const continueFallbackAllowed =
     !isRecoverable && errorReasonI18nKey !== 'chat.errorBanner.contextOverflow' && !requiresAgentErrorConfigurationChange(error);
   const retryAction = safeRetryText
@@ -613,7 +616,7 @@ export function ErrorBanner({
   } else if (isResponsesLiteParallelToolCallsError(error)) {
     displayError = t('chat.errorBanner.requestFormatError');
   } else if (remoteGuidance && !localizedReasonError) {
-    displayError = remoteGuidance;
+    displayError = remoteStartupTimeout ? t('remoteDesktop.connectionTimeout') : remoteGuidance;
     hasSpecialGuidance = false;
   } else if (isCodexResumeNotReadyProjectionError(error)) {
     displayError = t('chat.errorBanner.codexResumeNotReady');

@@ -128,6 +128,23 @@ describe('PendingQueueBubble in a companion conversation', () => {
   });
 });
 
+it('replaces the queued label with not sent when the queue head fails', () => {
+  const props = {
+    pluginUi: EMPTY_PLUGIN_UI_MESSAGE_CANDIDATES, entry: queuedMessage(), index: 0, count: 2,
+    editingClientId: null, steeringClientIds: [], editLocks: [], interactionLocks: [],
+    onEdit: vi.fn(), onRemove: vi.fn(), onMove: vi.fn(),
+  };
+  const view = render(createElement(PendingQueueBubble, props), {
+    wrapper: ({ children }: PropsWithChildren) =>
+      createElement(MemoryRouter, null, createElement(ConfirmDialogProvider, { children })),
+  });
+  expect(view.getByRole('button', { name: i18n.t('newChat.pendingQueue.queued') })).toBeTruthy();
+  view.rerender(createElement(PendingQueueBubble, { ...props, sendFailed: true }));
+  expect(view.getByRole('button', { name: i18n.t('newChat.remoteOutbox.notSent') })).toBeTruthy();
+  expect(view.queryByText(i18n.t('newChat.pendingQueue.queued'))).toBeNull();
+  view.unmount();
+});
+
 describe('PendingQueueBubble after a plugin edit', () => {
   it.each([
     ['edited text', false],
