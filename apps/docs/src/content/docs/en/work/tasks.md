@@ -4,7 +4,6 @@ description: "Choose a folder, isolate changes and continue in the same task."
 sidebar:
   order: 1
 sources:
-  - "apps/desktop/src/renderer/components/chat/useFileChipContextMenu.tsx"
   - "apps/desktop/src/main/worktree/projectCheckoutCore.ts"
   - "apps/desktop/src/main/worktree/checkoutAdviceCore.ts"
   - "apps/desktop/src/main/worktree/hibernateWorktreeCore.ts"
@@ -25,6 +24,7 @@ sources:
   - "apps/mobile/src/session/offlineInboxIntents.ts"
   - "apps/mobile/src/session/useOfflineInboxReplayNotice.ts"
   - "apps/desktop/src/renderer/components/chat/MessageStream.tsx"
+  - "apps/desktop/src/renderer/components/chat/useFileChipContextMenu.tsx"
   - "apps/desktop/src/renderer/components/new-chat/WorktreeChipsRow.tsx"
   - "apps/desktop/src/renderer/components/new-chat/BranchWorkspaceSubpanes.tsx"
   - "apps/desktop/src/renderer/components/status/WorktreeStorageChip.tsx"
