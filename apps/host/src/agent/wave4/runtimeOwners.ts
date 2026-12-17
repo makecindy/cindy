@@ -40,6 +40,7 @@ import { assembleAccountRecordOperations } from '../../assembly/account-record-o
 import type { createHostWorktreeLifecycle } from '../worktree-lifecycle.js';
 import { createSessionRecordExecutionRuntime, type SessionRecordRuntimePorts } from './sessionRecordExecutionRuntime.js';
 import type { ProviderAndPreferenceSources } from '../m7/providerAndPreferenceSources.js';
+import { createSetupMigrationHost, type SetupLink } from './setupMigrationCore.js';
 import { createDeviceSetupSummary, createNodeHookGenerator, createNodeLibraryOverview,
   createNodeRewindCommit, bindProviderAndPreferenceSources } from './nodeAdaptersRuntime.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -651,6 +652,7 @@ export interface BatchTwoPorts {
   android: Params<typeof createDeviceLocalRuntime>['android'];
   members: Pick<Params<typeof createMemberControlRuntime>, 'getMaker' | 'getOrca' | 'persistSessionFields' | 'profileHoldReason'>;
   setup: Omit<Setup, 'current'>;
+  setupLink?(): SetupLink | null;
   plugins: Params<typeof createNodeLibraryOverview>['plugins'];
   engine: Params<typeof createNodeRewindCommit>['engine'];
   scripts: Pick<Scripts, 'model' | 'resolveSessionWorkDir' | 'getSessionProvider' | 'listProviders' | 'fallbackDir' | 'pluginSkillProjection'>;
@@ -875,10 +877,15 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
   }
   let number = 0;
   const senders = new WeakMap<DocumentRegistration, number>();
-  function setup(grant: Wave4Scope, ctx: Request) {
-    const document = grant.registration;
+  const migration = createSetupMigrationHost({ profile, holdGeneration, device: input.device, link: input.setupLink });
+  function senderFor(document: DocumentRegistration) {
     const senderId = senders.get(document) ?? ++number;
     senders.set(document, senderId);
+    return senderId;
+  }
+  function setup(grant: Wave4Scope, ctx: Request) {
+    const document = grant.registration;
+    const senderId = senderFor(document);
     const actions = createDeviceSetupSummary({ ...input.setup, current(id) {
       grant.assertCurrent();
       if (id !== senderId) return null;
@@ -909,6 +916,8 @@ function batchTwo(input: BatchTwoPorts, native: BatchTwoNative, ports: OwnerPort
         case 'maker:android:set-adb-path': return value => device().setAdbPath(req, args(value)[0]);
         case 'maker:android:set-default-device': return value => device().setDefaultDevice(req, args(value)[0]);
         case 'task-export-directory:reset': return () => device().resetExportDirectory(req);
+        case 'setup-migration:first-run-guide':
+        case 'setup-migration:preview': return value => migration(name, args(value), req, grant, senderFor(grant.registration));
         case 'setup-migration:sources': return () => {
           const { actions, caller } = setup(grant, req);
           return actions.sources(caller);

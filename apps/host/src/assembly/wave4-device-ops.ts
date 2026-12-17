@@ -1,6 +1,7 @@
 import { matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import type { AndroidAdbPreparationState, AndroidConnectedDevice, AndroidStatusSummary } from '@cindy/mcps';
-import type { SetupMigrationChecklistItem, SetupMigrationSource, SetupMigrationState } from '../../../desktop/src/shared/setupMigration.js';
+import type { SetupMigrationChecklistItem, SetupMigrationFirstRunGuide, SetupMigrationPlan,
+  SetupMigrationPreviewSummary, SetupMigrationSource, SetupMigrationState } from '../../../desktop/src/shared/setupMigration.js';
 import type { TaskExportDirectoryState } from '../../../desktop/src/shared/taskExportDirectory.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import type { CindyPackageReceipt } from '../agent/wave4/cindyFileImportCore.js';
@@ -18,12 +19,16 @@ declare module './family-ports.js' {
 const channels = [
   'cindy-files:open',
   'maker:android:prepare-adb', 'maker:android:set-adb-path', 'maker:android:set-default-device', 'maker:android:status',
-  'setup-migration:dismiss', 'setup-migration:sources', 'task-export-directory:reset',
+  'setup-migration:dismiss', 'setup-migration:first-run-guide', 'setup-migration:preview', 'setup-migration:sources', 'task-export-directory:reset',
 ] as const;
 const settings = savedSettingsFamily.resultFields['maker:android:get-config'];
 const preparation = {
   supported: 'required', ready: 'required', platform: 'required', path: 'required', source: 'required', error: 'optional',
 } satisfies ResultFields<AndroidAdbPreparationState>;
+
+const source = {
+  deviceId: 'required', name: 'required', platform: 'required', online: 'required', lastSeenAt: 'required', unavailable: 'optional',
+} satisfies ResultFields<SetupMigrationSource>;
 
 export const wave4DeviceOpsFamily = {
   family: 'wave4-device-ops',
@@ -76,11 +81,19 @@ export const wave4DeviceOpsFamily = {
         mcpCredentialsCopied: 'optional', providerConnectionCopied: 'optional', sshAddedUnverified: 'optional',
       } satisfies ResultFields<SetupMigrationChecklistItem>,
     },
-    'setup-migration:sources': {
-      'result[]': {
-        deviceId: 'required', name: 'required', platform: 'required', online: 'required', lastSeenAt: 'required', unavailable: 'optional',
-      } satisfies ResultFields<SetupMigrationSource>,
+    'setup-migration:first-run-guide': {
+      result: {
+        show: 'required', migration: 'required', legacyMigrated: 'required', hasOtherDesktops: 'optional',
+        recommendedSource: 'optional', otherDesktops: 'optional',
+      } satisfies ResultFields<SetupMigrationFirstRunGuide>,
+      'result.otherDesktops[]': source,
+      'result.recommendedSource': {
+        deviceId: 'required', name: 'required', platform: 'required', plugins: 'required', skills: 'required',
+        providers: 'required', mcpServers: 'required', sshHosts: 'required', settings: 'required',
+      } satisfies ResultFields<SetupMigrationPreviewSummary>,
     },
+    'setup-migration:preview': { result: { planId: 'required' } satisfies ResultFields<Pick<SetupMigrationPlan, 'planId'>> },
+    'setup-migration:sources': { 'result[]': source },
     'task-export-directory:reset': {
       result: { path: 'required', exists: 'required', unreadable: 'required' } satisfies ResultFields<TaskExportDirectoryState>,
     },

@@ -8,6 +8,7 @@ import { onceWebContentsEvent, onWebContentsEvent } from './webContentsEventHubC
 import { request as requestHttp } from 'undici';
 import { invokeCindyFileWindow } from './cindy-files/cindyFileWindowCore.js';
 import { invokeProviderOAuth } from './provider-import/providerOAuthWindowCore.js';
+import { invokeSetupWindow } from './setup-migration/setupWindowCore.js';
 import { invokeProviderImport } from './provider-import/providerImportWindowCore.js';
 import { withAtResourceRequest } from './maker-ipc/atResourceRequests.js';
 import { createModelPageConnection } from './plugin-market/modelPageConnection.js';
@@ -1146,6 +1147,9 @@ export function registerHostIpcProxies(input: {
       if (entry.channel === 'cindy-files:open') {
         return invokeCindyFileWindow(event, document, args, input.proxy.captureShareGrantScope?.(document.signal),
           ticket => input.proxy.invoke(entry, [{ ticket }], document));
+      }
+      if (entry.channel === 'setup-migration:first-run-guide' || entry.channel === 'setup-migration:preview') {
+        return invokeSetupWindow(event, document, entry.channel, args, body => input.proxy.invoke(entry, [body], document));
       }
       if (entry.channel.startsWith('maker:provider:oauth:')) {
         return invokeProviderOAuth(event, document, entry.channel, args, (key, body) =>
