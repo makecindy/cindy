@@ -453,6 +453,15 @@ describe('turnRunner thread = session 路由(slack threadScoped)', () => {
     expect(harnesses.get('slack_T1_U1_100_1')!.send).toHaveBeenCalledTimes(1);
   });
 
+  it('hasActiveWorkFor 只按会话判忙: 有排队消息的会话忙，其它会话与无状态会话不忙', async () => {
+    expect(runner.hasActiveWorkFor?.('slack_T1_U1_100_1')).toBe(false);
+    await runTurn('100.1');
+    await runTurn('100.1', 'queued message');
+    expect(runner.hasActiveWorkFor?.('slack_T1_U1_100_1')).toBe(true);
+    expect(runner.hasActiveWorkFor?.('slack_T1_U1_200_2')).toBe(false);
+    expect(runner.hasActiveWorkFor?.('missing-session')).toBe(false);
+  });
+
   it('binding(identity+scopeKey)命中 → attached 路由到 desktop session', async () => {
     mocks.bindingGet.mockImplementation(
       (id: { scopeKey?: string }) => (id.scopeKey === '300.3' ? 'desktop-sess-1' : null),

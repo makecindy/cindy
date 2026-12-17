@@ -6,7 +6,7 @@ import { Maker, type AgentSessionHandle, type BaseAgent, type SessionMeta, type 
 import { createRehydrateCloseSuppression } from '../../maker-host/rehydrateCloseSuppression';
 import { defaultIdleResidentWatermarks } from '../../remote-agent/host/idleReclaimPolicy';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { createClaudeIdleReleaseWatcher, createIdleReleaseRuntimeClose, createOrdinaryIdleReleaseTaskCheck, DEFAULT_PLUGIN_ENGINE_IDLE_RELEASE_MINUTES, ORDINARY_CLAUDE_TASK_SQL, ORDINARY_CODEX_TASK_SQL, ORDINARY_PLUGIN_ENGINE_TASK_SQL, type IdleClaudeSession, type IdleReleaseAgentKind } from '../claudeIdleReleaseWatcher';
+import { createClaudeIdleReleaseWatcher, BOT_IM_LANE_CLAUDE_TASK_SQL, createIdleReleaseRuntimeClose, createOrdinaryIdleReleaseTaskCheck, createOrdinaryOrBotLaneIdleReleaseTaskCheck, DEFAULT_PLUGIN_ENGINE_IDLE_RELEASE_MINUTES, ORDINARY_CLAUDE_TASK_SQL, ORDINARY_CODEX_TASK_SQL, ORDINARY_PLUGIN_ENGINE_TASK_SQL, type IdleClaudeSession, type IdleReleaseAgentKind } from '../claudeIdleReleaseWatcher';
 import { AgentInputCoordinator } from '../agent-input-coordinator';
 import { hasIdleReleaseQueuedWork, hasPendingIdleReleaseInput, hasScheduledIdleReleaseAutoResume } from '../idleReleaseInputGates';
 import type { AgentInputQueuedMessage } from '../../../shared/agentInputQueue';
@@ -512,6 +512,88 @@ describe('ordinary Claude task eligibility in SQLite', () => {
       expect(db.prepare('SELECT * FROM sessions').all()).toEqual(before);
       db.exec("UPDATE sessions SET sdk_session_id = '<pending>'");
       expect(eligible.get('task', '<pending>')).toBeUndefined();
+    } finally { db.close(); }
+  });
+});
+
+
+describe('bot IM lane Claude task eligibility in SQLite', () => {
+  function botDatabase() {
+    const db = new Database(':memory:');
+    db.exec(`
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT, source TEXT,
+        agent_kind TEXT, remote_host_id TEXT, orca_role TEXT, sdk_session_id TEXT,
+        hidden_at INTEGER, agent_device_id TEXT);
+      CREATE TABLE bot_session_links (session_id TEXT, role TEXT, archived_at INTEGER);
+      CREATE TABLE orca_workers (session_id TEXT);
+      CREATE TABLE orca_teams (lead_session_id TEXT, status TEXT);
+      CREATE TABLE session_goals (session_id TEXT, status TEXT);
+      INSERT INTO sessions VALUES ('task', 'active', 'bot', '${makerToDbEngineKind('claude-code')}', NULL, NULL, 'native-history', NULL, NULL);
+      INSERT INTO bot_session_links VALUES ('task', 'canonical', NULL);
+    `);
+    return db;
+  }
+  const botEligible = (db: Database.Database, sdkSessionId = 'native-history') =>
+    db.prepare(BOT_IM_LANE_CLAUDE_TASK_SQL).get('task', sdkSessionId);
+
+  it.each(['canonical', 'channel'])('accepts an active bot session linked as %s', role => {
+    const db = botDatabase();
+    try {
+      db.exec(`UPDATE bot_session_links SET role = '${role}'`);
+      expect(botEligible(db)).toEqual({ id: 'task' });
+    } finally { db.close(); }
+  });
+  it('accepts a bot session whose goal is complete', () => {
+    const db = botDatabase();
+    try {
+      db.exec("INSERT INTO session_goals VALUES ('task', 'complete')");
+      expect(botEligible(db)).toEqual({ id: 'task' });
+    } finally { db.close(); }
+  });
+  it.each([
+    ['archived link', "UPDATE bot_session_links SET archived_at = 1"],
+    ['thread role', "UPDATE bot_session_links SET role = 'thread'"],
+    ['group role', "UPDATE bot_session_links SET role = 'group'"],
+    ['no link', "DELETE FROM bot_session_links"],
+    ['incomplete goal', "INSERT INTO session_goals VALUES ('task', 'active')"],
+    ['orca worker', "INSERT INTO orca_workers VALUES ('task')"],
+    ['orca lead', "UPDATE sessions SET orca_role = 'lead'"],
+    ['active orca team lead', "INSERT INTO orca_teams VALUES ('task', 'active')"],
+    ['remote host', "UPDATE sessions SET remote_host_id = 'remote-1'"],
+    ['other device', "UPDATE sessions SET agent_device_id = 'another-computer'"],
+    ['archived session', "UPDATE sessions SET status = 'archived'"],
+    ['desktop source', "UPDATE sessions SET source = 'desktop'"],
+    ['other engine', "UPDATE sessions SET agent_kind = 'codex'"],
+  ])('rejects a bot session with %s', (_name, change) => {
+    const db = botDatabase();
+    try {
+      db.exec(change);
+      expect(botEligible(db)).toBeUndefined();
+    } finally { db.close(); }
+  });
+  it('rejects a pending or mismatched native session id', () => {
+    const db = botDatabase();
+    try {
+      expect(botEligible(db, 'other-native')).toBeUndefined();
+      db.exec("UPDATE sessions SET sdk_session_id = '<pending>'");
+      expect(botEligible(db, '<pending>')).toBeUndefined();
+    } finally { db.close(); }
+  });
+  it('keeps bot sessions out of the ordinary SQL while the combined check accepts both lanes', async () => {
+    const db = botDatabase();
+    try {
+      expect(db.prepare(ORDINARY_CLAUDE_TASK_SQL).get('task', 'native-history')).toBeUndefined();
+      const client = {
+        queryOne: async (sql: string, params: unknown[]) => db.prepare(sql).get(...params) as unknown,
+      };
+      const check = createOrdinaryOrBotLaneIdleReleaseTaskCheck(
+        () => client as never, ORDINARY_CLAUDE_TASK_SQL, BOT_IM_LANE_CLAUDE_TASK_SQL,
+      );
+      await expect(check('task', 'native-history')).resolves.toBe(true);
+      db.exec("UPDATE bot_session_links SET archived_at = 1");
+      await expect(check('task', 'native-history')).resolves.toBe(false);
+      db.exec("DELETE FROM bot_session_links; UPDATE sessions SET source = 'desktop'");
+      await expect(check('task', 'native-history')).resolves.toBe(true);
     } finally { db.close(); }
   });
 });
