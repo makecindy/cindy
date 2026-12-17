@@ -470,16 +470,27 @@ export function createPeerInbox(ports: PeerInboxPorts) {
       && peerInboxArrivalFor(preferences, message.fromId) === 'scheduled');
   }
 
+  function capReady(now: number): boolean {
+    if (!local || capped.size === 0) return false;
+    for (const actorId of capped) {
+      if (!isPeerInboxCapReached(local.autoRuns[actorId], now, preferences.hourlyCap)) return true;
+    }
+    return false;
+  }
+
   function start(): void {
     cancelTick ??= ports.setTimer(() => {
-      if (loadRetryAt !== null && ports.now() >= loadRetryAt) {
+      if (disposed) return;
+      const now = ports.now();
+      if (loadRetryAt !== null && now >= loadRetryAt) {
         void sync();
         return;
       }
       if (!handlesHere()) return;
       if (Object.values(local?.claims ?? {}).some(claim => claim.settlement)) void sync(loadRetryAt === null);
+      else if (loadRetryAt === null && capReady(now)) void sync();
       else if (loadRetryAt === null && scheduleWaiting()
-        && isPeerInboxScheduleDue(local?.lastScheduleAt ?? null, ports.now(), preferences.scheduleMinutes)) void sync(false);
+        && isPeerInboxScheduleDue(local?.lastScheduleAt ?? null, now, preferences.scheduleMinutes)) void sync(false);
     }, SCHEDULE_TICK_MS);
     void sync();
   }

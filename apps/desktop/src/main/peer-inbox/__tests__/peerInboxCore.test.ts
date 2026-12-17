@@ -314,6 +314,189 @@ describe('Cindy message inbox', () => {
     expect(hDispose.inbox.snapshot().capped).toEqual([]);
   });
 
+  it('resumes capped immediate messages on the periodic tick once the hourly window expires', async () => {
+    const h = harness({ preferences: { ...now, hourlyCap: 1 } });
+    const first = h.add(LIN, 'one');
+    const second = h.add(LIN, 'two');
+    h.add(LIN, 'three');
+    h.inbox.start();
+    await vi.waitFor(() => expect(h.deliveries.map(item => item.text)).toEqual(['one']));
+    expect(h.inbox.snapshot().capped).toEqual([LIN]);
+
+    await h.inbox.settle(first.id, { kind: 'no_reply' }, h.local().claims[first.id]?.clientId);
+    const changesAfterFirstSettle = h.changed();
+    h.tick(250);
+    await vi.waitFor(() => expect(h.changed()).toBeGreaterThan(changesAfterFirstSettle));
+    expect(h.inbox.snapshot().processing).toEqual([]);
+    expect(h.inbox.snapshot().capped).toEqual([LIN]);
+
+    const reloadsBeforeExpiry = h.calls.filter(call => call.path === '/inbox/settings').length;
+    h.advance(60 * 60_000 - 1);
+    h.tick(60_000);
+    expect(h.calls.filter(call => call.path === '/inbox/settings')).toHaveLength(reloadsBeforeExpiry);
+    expect(h.deliveries.map(item => item.text)).toEqual(['one']);
+
+    h.advance(1);
+    h.tick(60_000);
+    await vi.waitFor(() => expect(h.deliveries.map(item => item.text)).toEqual(['one', 'two']));
+    expect(h.inbox.snapshot().capped).toEqual([LIN]);
+
+    await h.inbox.settle(second.id, { kind: 'no_reply' }, h.local().claims[second.id]?.clientId);
+    const changesAfterSecondSettle = h.changed();
+    h.tick(250);
+    await vi.waitFor(() => expect(h.changed()).toBeGreaterThan(changesAfterSecondSettle));
+
+    const reloadsWhileRecapped = h.calls.filter(call => call.path === '/inbox/settings').length;
+    h.advance(60_000);
+    h.tick(60_000);
+    expect(h.calls.filter(call => call.path === '/inbox/settings')).toHaveLength(reloadsWhileRecapped);
+    expect(h.deliveries.map(item => item.text)).toEqual(['one', 'two']);
+
+    h.advance(59 * 60_000);
+    h.tick(60_000);
+    await vi.waitFor(() => expect(h.deliveries.map(item => item.text)).toEqual(['one', 'two', 'three']));
+    expect(h.inbox.snapshot().capped).toEqual([]);
+
+    const reloadsAfterDrain = h.calls.filter(call => call.path === '/inbox/settings').length;
+    h.advance(60 * 60_000);
+    h.tick(60_000);
+    expect(h.calls.filter(call => call.path === '/inbox/settings')).toHaveLength(reloadsAfterDrain);
+    h.inbox.dispose();
+  });
+
+  it('resumes capped continuations under ask arrival and clears stale scheduled caps without premature dispatch', async () => {
+    const hCont = harness({ preferences: { arrival: 'ask', hourlyCap: 1 } });
+    const firstReply = hCont.add(LIN, 'reply-1', { replyToId: id(900) });
+    hCont.add(LIN, 'reply-2', { replyToId: id(901) });
+    hCont.inbox.start();
+    await vi.waitFor(() => expect(hCont.deliveries.map(item => item.text)).toEqual(['reply-1']));
+    expect(hCont.inbox.snapshot().capped).toEqual([LIN]);
+    await hCont.inbox.settle(firstReply.id, { kind: 'no_reply' }, hCont.local().claims[firstReply.id]?.clientId);
+    const contChanges = hCont.changed();
+    hCont.tick(250);
+    await vi.waitFor(() => expect(hCont.changed()).toBeGreaterThan(contChanges));
+
+    hCont.advance(60 * 60_000);
+    hCont.tick(60_000);
+    await vi.waitFor(() => expect(hCont.deliveries.map(item => item.text)).toEqual(['reply-1', 'reply-2']));
+    expect(hCont.inbox.snapshot().capped).toEqual([]);
+    hCont.inbox.dispose();
+
+    const hSched = harness({ preferences: { arrival: 'scheduled', scheduleMinutes: 120, hourlyCap: 1 } });
+    const firstSched = hSched.add(LIN, 'sched-1');
+    hSched.add(LIN, 'sched-2');
+    hSched.inbox.start();
+    await vi.waitFor(() => expect(hSched.deliveries.map(item => item.text)).toEqual(['sched-1']));
+    expect(hSched.inbox.snapshot().capped).toEqual([LIN]);
+    await hSched.inbox.settle(firstSched.id, { kind: 'no_reply' }, hSched.local().claims[firstSched.id]?.clientId);
+    const schedChanges = hSched.changed();
+    hSched.tick(250);
+    await vi.waitFor(() => expect(hSched.changed()).toBeGreaterThan(schedChanges));
+
+    hSched.advance(60 * 60_000);
+    hSched.tick(60_000);
+    await vi.waitFor(() => expect(hSched.inbox.snapshot().capped).toEqual([]));
+    expect(hSched.deliveries.map(item => item.text)).toEqual(['sched-1']);
+
+    const reloadsBeforeSchedule = hSched.calls.filter(call => call.path === '/inbox/settings').length;
+    hSched.advance(60_000);
+    hSched.tick(60_000);
+    expect(hSched.calls.filter(call => call.path === '/inbox/settings')).toHaveLength(reloadsBeforeSchedule);
+
+    hSched.advance(59 * 60_000);
+    hSched.tick(60_000);
+    await vi.waitFor(() => expect(hSched.deliveries.map(item => item.text)).toEqual(['sched-1', 'sched-2']));
+    hSched.inbox.dispose();
+  });
+
+  it('recovers capped messages after an offline tick and avoids spinning when capped messages are gone or fail claim', async () => {
+    let failSettingsOnce = false;
+    const hOffline = harness({
+      preferences: { ...now, hourlyCap: 1 },
+      beforeRequest: async path => {
+        if (path === '/inbox/settings' && failSettingsOnce) {
+          failSettingsOnce = false;
+          throw new Error('offline');
+        }
+      },
+    });
+    const first = hOffline.add(LIN, 'one');
+    hOffline.add(LIN, 'two');
+    hOffline.inbox.start();
+    await vi.waitFor(() => expect(hOffline.deliveries.map(item => item.text)).toEqual(['one']));
+    await hOffline.inbox.settle(first.id, { kind: 'no_reply' }, hOffline.local().claims[first.id]?.clientId);
+    const offlineChanges = hOffline.changed();
+    hOffline.tick(250);
+    await vi.waitFor(() => expect(hOffline.changed()).toBeGreaterThan(offlineChanges));
+
+    failSettingsOnce = true;
+    const changesBeforeOffline = hOffline.changed();
+    hOffline.advance(60 * 60_000);
+    hOffline.tick(60_000);
+    await vi.waitFor(() => expect(hOffline.changed()).toBeGreaterThan(changesBeforeOffline));
+    expect(hOffline.inbox.snapshot().capped).toEqual([LIN]);
+    expect(hOffline.deliveries.map(item => item.text)).toEqual(['one']);
+
+    hOffline.advance(60_000);
+    hOffline.tick(60_000);
+    await vi.waitFor(() => expect(hOffline.deliveries.map(item => item.text)).toEqual(['one', 'two']));
+    expect(hOffline.inbox.snapshot().capped).toEqual([]);
+    hOffline.inbox.dispose();
+
+    const hGone = harness({ preferences: { arrival: 'now', hourlyCap: 1 } });
+    const lin1 = hGone.add(LIN, 'lin-1');
+    const lin2 = hGone.add(LIN, 'lin-2');
+    const kai1 = hGone.add(KAI, 'kai-1');
+    const kai2 = hGone.add(KAI, 'kai-2');
+    hGone.inbox.start();
+    await vi.waitFor(() => expect(hGone.deliveries.map(item => item.text)).toEqual(['lin-1', 'kai-1']));
+    await hGone.inbox.settle(lin1.id, { kind: 'no_reply' }, hGone.local().claims[lin1.id]?.clientId);
+    await hGone.inbox.settle(kai1.id, { kind: 'no_reply' }, hGone.local().claims[kai1.id]?.clientId);
+    const goneChanges = hGone.changed();
+    hGone.tick(250);
+    await vi.waitFor(() => expect(hGone.changed()).toBeGreaterThan(goneChanges));
+    expect(hGone.inbox.snapshot().capped).toEqual([LIN, KAI]);
+
+    lin2.recalled = true;
+    kai2.claimed = true;
+    const claimsBeforeGone = hGone.posted('/claim').length;
+    hGone.advance(60 * 60_000);
+    hGone.tick(60_000);
+    await vi.waitFor(() => expect(hGone.inbox.snapshot().capped).toEqual([]));
+    expect(hGone.posted('/claim')).toHaveLength(claimsBeforeGone);
+    const reloadsAfterGone = hGone.calls.filter(call => call.path === '/inbox/settings').length;
+    hGone.advance(60_000);
+    hGone.tick(60_000);
+    expect(hGone.calls.filter(call => call.path === '/inbox/settings')).toHaveLength(reloadsAfterGone);
+    hGone.inbox.dispose();
+
+    let failSecondClaim = false;
+    const hClaimFail = harness({
+      preferences: { ...now, hourlyCap: 1 },
+      beforeRequest: async path => {
+        if (failSecondClaim && path.endsWith('/claim')) throw new Error('temporary claim error');
+      },
+    });
+    const c1 = hClaimFail.add(LIN, 'c1');
+    hClaimFail.add(LIN, 'c2');
+    hClaimFail.inbox.start();
+    await vi.waitFor(() => expect(hClaimFail.deliveries.map(item => item.text)).toEqual(['c1']));
+    await hClaimFail.inbox.settle(c1.id, { kind: 'no_reply' }, hClaimFail.local().claims[c1.id]?.clientId);
+    const claimChanges = hClaimFail.changed();
+    hClaimFail.tick(250);
+    await vi.waitFor(() => expect(hClaimFail.changed()).toBeGreaterThan(claimChanges));
+
+    failSecondClaim = true;
+    hClaimFail.advance(60 * 60_000);
+    hClaimFail.tick(60_000);
+    await vi.waitFor(() => expect(hClaimFail.inbox.snapshot().capped).toEqual([]));
+    const reloadsAfterClaimFail = hClaimFail.calls.filter(call => call.path === '/inbox/settings').length;
+    hClaimFail.advance(60_000);
+    hClaimFail.tick(60_000);
+    expect(hClaimFail.calls.filter(call => call.path === '/inbox/settings')).toHaveLength(reloadsAfterClaimFail);
+    hClaimFail.inbox.dispose();
+  });
+
   it('never handles on a computer that is not the chosen one', async () => {
     const h = harness({ preferences: now, thisDevice: 'laptop' });
     h.add(LIN, 'ping');
