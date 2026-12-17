@@ -50,6 +50,7 @@ export interface SortableListProps<T> {
   onDragActiveChange?: (active: boolean) => void;
   filter?: string;
   forceFallback?: boolean;
+  requireDropInside?: boolean;
   fallbackTolerance?: number;
   className?: string;
   rowClassName?: string;
@@ -60,6 +61,12 @@ export interface SortableListProps<T> {
 const DEFAULT_FILTER = 'button, input, textarea, select, a, [data-no-drag]';
 
 const SORTING_BODY_CLASS = 'xdt-sorting';
+
+function isFallbackDropInside(list: HTMLElement, event?: MouseEvent | TouchEvent): boolean {
+  if (!event || !['pointerup', 'mouseup', 'touchend'].includes(event.type)) return false;
+  const point = 'changedTouches' in event ? event.changedTouches[0] : event;
+  return !!point && list.contains(list.ownerDocument.elementFromPoint(point.clientX, point.clientY));
+}
 
 export function SortableList<T>({
   items,
@@ -74,6 +81,7 @@ export function SortableList<T>({
   onDragActiveChange,
   filter,
   forceFallback = true,
+  requireDropInside = false,
   fallbackTolerance = 4,
   className,
   rowClassName,
@@ -127,7 +135,7 @@ export function SortableList<T>({
         document.body.classList.add(SORTING_BODY_CLASS);
         onDragActiveChangeRef.current?.(true);
       },
-      onEnd: (evt: SortableEvent) => {
+      onEnd: (evt: SortableEvent & { originalEvent?: MouseEvent | TouchEvent }) => {
         lastSortEndedAt = performance.now();
         document.body.classList.remove(SORTING_BODY_CLASS);
         onDragActiveChangeRef.current?.(false);
@@ -139,6 +147,9 @@ export function SortableList<T>({
 
         const oldIndex = evt.oldIndex;
         const newIndex = evt.newIndex;
+        const validDrop = forceFallback
+          ? !requireDropInside || isFallbackDropInside(el, evt.originalEvent)
+          : dropDisposition === 'internal';
 
         const parent = evt.from;
         if (parent && evt.item && oldIndex != null) {
@@ -147,7 +158,7 @@ export function SortableList<T>({
           parent.insertBefore(evt.item, refNode);
         }
 
-        if (aborted || (!forceFallback && dropDisposition !== 'internal')) return;
+        if (aborted || !validDrop) return;
         if (oldIndex == null || newIndex == null || oldIndex === newIndex) return;
 
         const currentItems = itemsRef.current;
@@ -199,7 +210,7 @@ export function SortableList<T>({
       instance.destroy();
       sortableRef.current = null;
     };
-  }, []);
+  }, [requireDropInside]);
 
   useEffect(() => {
     const sortable = sortableRef.current;

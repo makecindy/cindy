@@ -57,6 +57,35 @@ afterEach(() => {
   sortableMock.MockSortable.active = null;
 });
 
+it('cancels on blur and accepts the next fallback reorder without a drop target by default', () => {
+  const onReorder = vi.fn();
+  render(
+    <SortableList
+      items={['a', 'b']}
+      getId={(id) => id}
+      onReorder={onReorder}
+      renderItem={(id) => <span>{id}</span>}
+    />,
+  );
+  const instance = sortableMock.MockSortable.instances[0];
+  const list = instance.el;
+  const item = list.children[0] as HTMLElement;
+  sortableMock.MockSortable.active = instance;
+  const start = callback<() => void>(instance.options, 'onStart');
+  const end = callback<(event: SortableEvent) => void>(instance.options, 'onEnd');
+  start();
+  list.append(item);
+  window.dispatchEvent(new Event('blur'));
+  end({ item, from: list, oldIndex: 0, newIndex: 1 });
+  expect(rowIds(list)).toEqual(['a', 'b']);
+  expect(onReorder).not.toHaveBeenCalled();
+
+  start();
+  list.append(item);
+  end({ item, from: list, oldIndex: 0, newIndex: 1 });
+  expect(onReorder).toHaveBeenCalledExactlyOnceWith(['b', 'a']);
+});
+
 describe('SortableList native drop disposition', () => {
   it('restores the DOM and skips reorder when the final drop is external', () => {
     const onReorder = vi.fn();

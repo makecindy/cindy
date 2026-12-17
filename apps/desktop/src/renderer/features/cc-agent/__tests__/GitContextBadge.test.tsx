@@ -810,15 +810,45 @@ describe('GitContextBadge', () => {
   });
 });
 
-function dropManagerRow(id: string, oldIndex: number, newIndex: number) {
+function dropManagerRow(
+  id: string,
+  oldIndex: number,
+  newIndex: number,
+  target?: Element | null,
+  type: 'pointerup' | 'touchend' | 'pointercancel' = 'pointerup',
+) {
   const list = managerMocks.sortables.find(({ element }) =>
     element.querySelector(`[data-sortable-id="${id}"]`),
   )!;
   return act(async () => {
     const item = list.element.children[oldIndex]!;
+    expect(item.getAttribute('data-sortable-id')).toBe(id);
     const siblings = [...list.element.children].filter((child) => child !== item);
     list.element.insertBefore(item, siblings[newIndex] ?? null);
-    (list.options.onEnd as (event: unknown) => void)({ item, from: list.element, oldIndex, newIndex });
+    const point = { clientX: 35, clientY: 72 };
+    const originalEvent =
+      type === 'touchend'
+        ? { type, changedTouches: [point], target: item }
+        : new MouseEvent(type, point);
+    const hitTest = Object.getOwnPropertyDescriptor(document, 'elementFromPoint');
+    Object.defineProperty(document, 'elementFromPoint', {
+      configurable: true,
+      value: (x: number, y: number) =>
+        x === point.clientX && y === point.clientY ? (target === undefined ? item : target) : null,
+    });
+    try {
+      (list.options.onEnd as (event: unknown) => void)({
+        item,
+        from: list.element,
+        to: list.element,
+        oldIndex,
+        newIndex,
+        originalEvent,
+      });
+    } finally {
+      if (hitTest) Object.defineProperty(document, 'elementFromPoint', hitTest);
+      else Reflect.deleteProperty(document, 'elementFromPoint');
+    }
   });
 }
 
@@ -1167,19 +1197,7 @@ describe('SessionPrManager', () => {
     expect(f.statuses).toHaveBeenCalledTimes(2);
     expect(screen.getByRole('link', { name: 'repo #26' })).toBeTruthy();
 
-    const list = managerMocks.sortables.find((item) =>
-      item.element.querySelector('[data-sortable-id="manager-26"]'),
-    )!;
-    await act(async () => {
-      const moved = list.element.lastElementChild as HTMLElement;
-      list.element.prepend(moved);
-      (list.options.onEnd as (event: unknown) => void)({
-        item: moved,
-        from: list.element,
-        oldIndex: 24,
-        newIndex: 0,
-      });
-    });
+    await dropManagerRow('manager-26', 24, 0);
     expect(f.statuses.mock.calls[2][0].map((q) => q.prNumber)).toEqual([26]);
     expect(screen.getByRole('link', { name: 'Title 26' })).toBeTruthy();
     expect(screen.getByRole('link', { name: 'repo #20' })).toBeTruthy();
@@ -1222,6 +1240,37 @@ describe('SessionPrManager', () => {
     expect(f.statuses).toHaveBeenCalledTimes(1);
   });
 
+  it('discards transient moves released outside either pin group before sending a remote reorder', async () => {
+    const f = fixture('device-2');
+    f.refs[1].pinned = true;
+    await f.open();
+    const dialog = screen.getByRole('dialog');
+    const order = () =>
+      Array.from(dialog.querySelectorAll('[data-sortable-id]'), (row) =>
+        row.getAttribute('data-sortable-id'),
+      );
+    const original = order();
+    const handle = (n: number) =>
+      dialog.querySelector(`[data-sortable-id="manager-${n}"] [data-pr-drag-handle]`)!;
+    await dropManagerRow('manager-1', 0, 1, handle(3));
+    expect(order()).toEqual(original);
+    await dropManagerRow('manager-4', 1, 0, handle(2), 'touchend');
+    expect(order()).toEqual(original);
+    dialog.querySelector('details')!.open = true;
+    await dropManagerRow('manager-3', 0, 1, screen.getByRole('link', { name: 'repo #5' }));
+    await dropManagerRow('manager-1', 0, 1, null);
+    await dropManagerRow('manager-1', 0, 1, handle(2), 'pointercancel');
+    expect(order()).toEqual(original);
+    expect(f.manage.mock.calls.map(([op]) => op.action)).toEqual(['list']);
+    expect(managerMocks.invalidate).not.toHaveBeenCalled();
+
+    await dropManagerRow('manager-1', 0, 1, handle(2), 'touchend');
+    expect(f.invoke).toHaveBeenLastCalledWith('device-2', 'git-context:pr-refs:manage', [
+      { sessionId: dialogueSession.id, action: 'reorder', ids: ['manager-2', 'manager-1'] },
+    ]);
+    expect(managerMocks.invalidate).toHaveBeenCalledExactlyOnceWith(dialogueSession.id);
+  });
+
   it('keeps the saved order on failure and explains reorder, add and pin errors separately', async () => {
     const f = fixture();
     await f.open();
@@ -1231,20 +1280,8 @@ describe('SessionPrManager', () => {
         row.getAttribute('data-sortable-id'),
       );
     const original = order();
-    const list = managerMocks.sortables.find((item) =>
-      item.element.querySelector('[data-sortable-id="manager-2"]'),
-    )!;
     f.manage.mockRejectedValueOnce(failure());
-    await act(async () => {
-      const moved = list.element.children[0] as HTMLElement;
-      list.element.append(moved);
-      (list.options.onEnd as (event: unknown) => void)({
-        item: moved,
-        from: list.element,
-        oldIndex: 0,
-        newIndex: 2,
-      });
-    });
+    await dropManagerRow('manager-2', 0, 2);
     expect(screen.getByRole('alert').textContent).toBe(
       'ccAgent.gitContext.pr.manage.errors.reorderFailed',
     );
