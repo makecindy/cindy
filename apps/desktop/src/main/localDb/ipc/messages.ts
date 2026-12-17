@@ -33,6 +33,7 @@ import { projectMcpAppHistory } from '../../mcp-apps/history.js';
 import { getDbClient } from '../client/current';
 import type { DbClient } from '../client/DbClient';
 import { latestVisiblePreviewRow } from '../latestMessageText';
+import { readSessionNavIndex } from '../messageNavIndex';
 import { finishMessageEdit, publishMessagePreview } from './messageEditExecutionCore.js';
 import { dailySessionUsage, messages, sessions } from '../schema';
 import { messageRowid, supersedeRetriedUserTurnWithPorts } from '../retriedUserTurnSupersede.js';
@@ -379,6 +380,11 @@ export function registerMessageIpc(
       return capReferenceMessageRows(rows, contentCharLimit);
     },
   );
+
+  ipcMain.handle('local-db:messages:nav-index', async (_e, sessionId: unknown) => {
+    const sid = requireString(sessionId, 'sessionId');
+    return readSessionNavIndex(sid);
+  });
 
   ipcMain.handle('local-db:messages:estimatedSessionValue', async (_e, sessionId: unknown, options?: { includeBreakdown?: boolean; clientId?: unknown }) => {
     const sid = requireString(sessionId, 'sessionId');

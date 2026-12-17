@@ -371,12 +371,19 @@ import { PrevMessageJumpChipHost } from './PrevMessageJumpChip';
 import { useTopRightChipSlot } from './TopRightChipStack';
 import { JumpToBottomChip } from './JumpToBottomChip';
 import { SCROLL_DIRECTION_DEAD_ZONE_PX, useJumpToBottomVisibility } from './useJumpToBottomVisibility';
+import { aroundMessagesByClientIdFor, navIndexBatchFor, type NavIndexBatchResult } from '@/lib/makerTransport';
+import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
 import { MessageNavRail } from './MessageNavRail';
 import {
+  appendDroppedNavRailEntries,
+  collectDroppedUnindexedNavRailEntries,
   collectPrevUserMessageTargets,
+  mergeNavRailEntries,
   NAV_RAIL_BACKFILL_MAX_ROUNDS,
   NAV_RAIL_JUMP_TOP_OFFSET_PX,
   shouldBackfillForNavRail,
+  shouldFetchFullNavIndex,
+  type NavRailEntry,
 } from './messageNavRailModel';
 import { createMessageNavigationProjection } from './messageNavigationProjection';
 import { detectScrollAnchoringApplied } from './scrollAnchoringDetect';
@@ -436,6 +443,7 @@ interface MessageStreamProps {
   footer?: ReactNode;
   readingLocation?: { section: HistoryViewController<HistoryChatMessage>; tail: HistoryViewController<HistoryChatMessage> } | null;
   onResumeTimeline?: (anchor?: ChatMessage) => Promise<void>;
+  onExitReadingLocation?: () => void;
   historyVisibleAfter?: number;
   onAskInSideChat?: (quote: string) => Promise<boolean>;
   sessionId?: string;
@@ -469,6 +477,7 @@ interface MessageStreamProps {
   historyLoaded: boolean;
   historyReadSource?: HistoryReadSource;
   historyCleared?: boolean;
+  historyClearedAtMs?: number | null;
   taskUpdates?: ReadonlyMap<string, AgentTaskUpdate>;
   subagentRunStatuses?: SubagentRunStatusIndex;
   isSessionStreaming?: boolean;
@@ -2995,6 +3004,7 @@ export function MessageStream({
   historyVisibleAfter,
   readingLocation,
   onResumeTimeline,
+  onExitReadingLocation,
   sessionId,
   quoteDraftKey,
   sessionTitle,
@@ -3026,6 +3036,7 @@ export function MessageStream({
   historyLoaded,
   historyReadSource,
   historyCleared = false,
+  historyClearedAtMs = null,
   taskUpdates,
   subagentRunStatuses,
   isSessionStreaming: tailStreaming = false,
@@ -3930,6 +3941,24 @@ export function MessageStream({
     },
     [finishProgrammaticScroll, refreshViewportAnchor],
   );
+  const railJumpSeqRef = useRef(0);
+  const [railJumpRequest, setRailJumpRequest] = useState<{
+    id: string;
+    seq: number;
+    loading: boolean;
+    awaitingReadingExit?: boolean;
+  } | null>(null);
+  const lastAppliedRailJumpRef = useRef(0);
+  const cancelRailJump = useCallback(() => {
+    railJumpSeqRef.current += 1;
+    lastAppliedRailJumpRef.current = railJumpSeqRef.current;
+    setRailJumpRequest((prev) => (prev === null ? prev : null));
+  }, []);
+  const cancelRailJumpRef = useRef(cancelRailJump);
+  cancelRailJumpRef.current = cancelRailJump;
+  useLayoutEffect(() => {
+    cancelRailJump();
+  }, [sessionId, cancelRailJump]);
   const settleFocusJump = useCallback(() => {
     const jump = focusJumpRef.current;
     if (!jump || jump.settling) return;
@@ -4044,6 +4073,7 @@ export function MessageStream({
     if (!root) return;
     const onUserInput = () => {
       cancelFocusJump();
+      if (typeof cancelRailJumpRef !== 'undefined') cancelRailJumpRef.current();
     };
     const onNavigationKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return;
@@ -4086,6 +4116,7 @@ export function MessageStream({
       cancelFocusJump({ refreshAnchor: true });
     }
     if (lastAppliedFocusRef.current === focusRequestKey) return;
+    if (typeof cancelRailJumpRef !== 'undefined') cancelRailJumpRef.current();
     setHighlightMessageClientId(null);
     const lastItemKey = allRenderItems.at(-1)?.key ?? null;
     const missingFocus = lastMissingFocusRef.current;
@@ -4917,6 +4948,7 @@ export function MessageStream({
     [finishProgrammaticScroll, refreshViewportAnchor],
   );
   const clearChipJumpSuppression = useCallback(() => {
+    if (typeof cancelRailJumpRef !== 'undefined') cancelRailJumpRef.current();
     restoringRef.current = false;
     suppressHeightCompensationUntilRef.current = 0;
     disclosureAnchorRef.current = null;
@@ -5475,6 +5507,7 @@ export function MessageStream({
       setIsTurnTopAnchored(false);
     }
     cancelFocusJump({ consumeDeferredDelete: true });
+    if (typeof cancelRailJumpRef !== 'undefined') cancelRailJumpRef.current();
     const chipJumpGeneration = chipJumpGenerationRef.current;
     if (chipJumpGeneration !== null) {
       finishChipJump(chipJumpGeneration, { consumeDeferredDelete: true });
@@ -5518,6 +5551,7 @@ export function MessageStream({
     if (contentRef.current) contentRef.current.style.minHeight = '';
     restoringRef.current = false;
     cancelFocusJump({ consumeDeferredDelete: true });
+    if (typeof cancelRailJumpRef !== 'undefined') cancelRailJumpRef.current();
     const chipJumpGeneration = chipJumpGenerationRef.current;
     if (chipJumpGeneration !== null) {
       finishChipJump(chipJumpGeneration, { consumeDeferredDelete: true });
@@ -5561,6 +5595,7 @@ export function MessageStream({
       }
       if (!ownsHardwareScrollActions) return false;
       if (action.type === 'scroll') {
+        if (typeof cancelRailJumpRef !== 'undefined') cancelRailJumpRef.current();
         joystickScrollRef.current = { direction: action.direction, intensity: action.intensity };
         if (joystickScrollFrameRef.current !== null) return true;
         let lastAt = performance.now();
@@ -5597,6 +5632,7 @@ export function MessageStream({
       const el = scrollRef.current;
       if (!el) return false;
       const direction = action.commandId === 'conversation.scrollUp' ? -1 : 1;
+      if (typeof cancelRailJumpRef !== 'undefined') cancelRailJumpRef.current();
       if (direction < 0) unpinAutoFollowForUserUpIntent();
       el.scrollBy({
         top: direction * Math.max(160, el.clientHeight * 0.7),
@@ -6348,6 +6384,7 @@ export function MessageStream({
     ) as HTMLElement | null;
     if (!el) return;
     cancelFocusJump({ consumeDeferredDelete: true });
+    if (typeof cancelRailJumpRef !== 'undefined') cancelRailJumpRef.current();
     beginChipJump({
       clientId,
       selector: 'user-message',
@@ -6356,15 +6393,224 @@ export function MessageStream({
     el.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }, [beginChipJump, cancelFocusJump]);
 
-  const navRailEntries = useMemo(
+  const navIndexEnabled = navRailEnabled && !simplifiedBotConversation;
+  const loadedNavRailEntries = useMemo(
     () => navigationProjection(visibleMessages, navRailEnabled),
     [navigationProjection, visibleMessages, navRailEnabled],
+  );
+  const loadedNavEntryIds = useMemo(
+    () => new Set(loadedNavRailEntries.map((entry) => entry.id)),
+    [loadedNavRailEntries],
+  );
+  const [indexedNavRailEntries, setIndexedNavRailEntries] = useState<NavRailEntry[] | null>(null);
+  const indexedNavRailEntriesRef = useRef<NavRailEntry[] | null>(indexedNavRailEntries);
+  indexedNavRailEntriesRef.current = indexedNavRailEntries;
+  const [navIndexStatus, setNavIndexStatus] = useState<'idle' | 'ready' | 'unavailable'>('idle');
+  const navIndexStatusRef = useRef(navIndexStatus);
+  navIndexStatusRef.current = navIndexStatus;
+  const [navIndexRefreshTick, setNavIndexRefreshTick] = useState(0);
+  const prevHistoryStaleForNavRef = useRef<boolean | undefined>(historySnapshot?.stale);
+  const prevLoadedNavEntriesRef = useRef<{
+    scopeKey: string;
+    entries: readonly NavRailEntry[];
+  } | null>(null);
+  const removedNavEntryIdsRef = useRef<Set<string>>(new Set());
+  const hasUnloadedHistory = Boolean(hasMoreMessages) || Boolean(historyWindowHasIsland) || Boolean(section);
+
+  useEffect(() => {
+    const prevStale = prevHistoryStaleForNavRef.current;
+    const currentStale = historySnapshot?.stale;
+    prevHistoryStaleForNavRef.current = currentStale;
+    if (prevStale === true && currentStale === false && navIndexStatusRef.current === 'unavailable') {
+      setNavIndexRefreshTick((n) => n + 1);
+    }
+  }, [historySnapshot?.stale]);
+
+  useEffect(() => {
+    if (!navIndexEnabled || !ownerDeviceId) return;
+    const isConnected = () => remoteProjectsStore.getDeviceIds().includes(ownerDeviceId);
+    let wasConnected = isConnected();
+    let prevEpoch = remoteProjectsStore.getDeviceLifecycleEpoch(ownerDeviceId);
+    return remoteProjectsStore.subscribe(() => {
+      const connected = isConnected();
+      const epoch = remoteProjectsStore.getDeviceLifecycleEpoch(ownerDeviceId);
+      const reconnected = connected && (!wasConnected || epoch !== prevEpoch);
+      wasConnected = connected;
+      prevEpoch = epoch;
+      if (reconnected && navIndexStatusRef.current === 'unavailable') {
+        setNavIndexRefreshTick((n) => n + 1);
+      }
+    });
+  }, [navIndexEnabled, ownerDeviceId]);
+
+  useEffect(() => {
+    if (!navIndexEnabled || !sessionId) return;
+    if (typeof makerChatStore.subscribeToMessageRemovals !== 'function') return;
+    return makerChatStore.subscribeToMessageRemovals(sessionId, (removedClientIds) => {
+      const removed = new Set(removedClientIds);
+      if (removed.size > 0) {
+        for (const id of removed) {
+          removedNavEntryIdsRef.current.add(id);
+        }
+        setIndexedNavRailEntries((prev) =>
+          prev ? prev.filter((entry) => !removed.has(entry.id)) : prev,
+        );
+      }
+      setNavIndexRefreshTick((n) => n + 1);
+    });
+  }, [navIndexEnabled, sessionId]);
+
+  useEffect(() => {
+    if (
+      !shouldFetchFullNavIndex({
+        navRailEnabled,
+        simplifiedBotConversation,
+        sessionId,
+        historyLoaded,
+      })
+    ) {
+      prevLoadedNavEntriesRef.current = null;
+      removedNavEntryIdsRef.current.clear();
+      return;
+    }
+    const scopeKey = `${sessionId}\0${historyCleared ? '1' : '0'}\0${historyClearedAtMs ?? ''}\0${historyVisibleAfter ?? ''}`;
+    const prev = prevLoadedNavEntriesRef.current;
+    if (!prev || prev.scopeKey !== scopeKey) {
+      removedNavEntryIdsRef.current.clear();
+      prevLoadedNavEntriesRef.current = { scopeKey, entries: loadedNavRailEntries };
+      return;
+    }
+    if (removedNavEntryIdsRef.current.size > 0) {
+      for (const entry of loadedNavRailEntries) {
+        removedNavEntryIdsRef.current.delete(entry.id);
+      }
+    }
+    prevLoadedNavEntriesRef.current = { scopeKey, entries: loadedNavRailEntries };
+    if (!hasUnloadedHistory) return;
+    const dropped = collectDroppedUnindexedNavRailEntries(
+      indexedNavRailEntriesRef.current,
+      prev.entries,
+      loadedNavRailEntries,
+      removedNavEntryIdsRef.current,
+    );
+    if (dropped.length === 0) return;
+    setIndexedNavRailEntries((current) => appendDroppedNavRailEntries(current, dropped));
+    if (navIndexStatusRef.current !== 'unavailable') {
+      setNavIndexRefreshTick((n) => n + 1);
+    }
+  }, [
+    navRailEnabled,
+    simplifiedBotConversation,
+    sessionId,
+    historyLoaded,
+    historyCleared,
+    historyClearedAtMs,
+    historyVisibleAfter,
+    hasUnloadedHistory,
+    loadedNavRailEntries,
+  ]);
+
+  useEffect(() => {
+    if (
+      !shouldFetchFullNavIndex({
+        navRailEnabled,
+        simplifiedBotConversation,
+        sessionId,
+        historyLoaded,
+      })
+    ) {
+      setIndexedNavRailEntries(null);
+      setNavIndexStatus('idle');
+      return;
+    }
+    const activeSessionId = sessionId!;
+    const abortController = new AbortController();
+    let cancelled = false;
+    let cancelScheduled: (() => void) | null = null;
+    const filterVisibleRows = (rows: readonly NavRailEntry[]): NavRailEntry[] =>
+      historyVisibleAfter !== undefined
+        ? rows.filter((entry) => {
+            const ms = entry.sender.createdAt ? Date.parse(entry.sender.createdAt) : Number.NaN;
+            return Number.isNaN(ms) || ms >= historyVisibleAfter;
+          })
+        : [...rows];
+    const scheduleNext = (run: () => void) => {
+      if (typeof window.requestIdleCallback === 'function') {
+        const id = window.requestIdleCallback(run, { timeout: 500 });
+        cancelScheduled = () => window.cancelIdleCallback(id);
+        return;
+      }
+      const id = window.setTimeout(run, 50);
+      cancelScheduled = () => window.clearTimeout(id);
+    };
+    setNavIndexStatus('idle');
+    const handleBatch = (batch: NavIndexBatchResult, isContinuation: boolean) => {
+      if (cancelled) return;
+      if (!batch || !Array.isArray(batch.entries)) {
+        if (!isContinuation) setIndexedNavRailEntries(null);
+        setNavIndexStatus('unavailable');
+        return;
+      }
+      setIndexedNavRailEntries(filterVisibleRows(batch.entries));
+      if (!batch.hasMore) {
+        setNavIndexStatus('ready');
+        return;
+      }
+      if (!batch.continueFetch) {
+        setNavIndexStatus('unavailable');
+        return;
+      }
+      const nextFetch = batch.continueFetch;
+      scheduleNext(() => {
+        cancelScheduled = null;
+        if (cancelled) return;
+        void nextFetch().then(
+          (nextBatch) => handleBatch(nextBatch, true),
+          () => {
+            if (cancelled) return;
+            setNavIndexStatus('unavailable');
+          },
+        );
+      });
+    };
+    void navIndexBatchFor(activeSessionId, {
+      clearedAtMs: historyClearedAtMs,
+      signal: abortController.signal,
+    }).then(
+      (batch) => handleBatch(batch, false),
+      () => {
+        if (cancelled) return;
+        setIndexedNavRailEntries(null);
+        setNavIndexStatus('unavailable');
+      },
+    );
+    return () => {
+      cancelled = true;
+      abortController.abort();
+      cancelScheduled?.();
+      cancelScheduled = null;
+    };
+  }, [
+    navRailEnabled,
+    simplifiedBotConversation,
+    sessionId,
+    historyLoaded,
+    historyCleared,
+    historyClearedAtMs,
+    historyVisibleAfter,
+    navIndexRefreshTick,
+  ]);
+
+  const navRailEntries = useMemo(
+    () => mergeNavRailEntries(indexedNavRailEntries, loadedNavRailEntries, hasUnloadedHistory),
+    [indexedNavRailEntries, loadedNavRailEntries, hasUnloadedHistory],
   );
 
   const [navRailCoversNav, setNavRailCoversNav] = useState(false);
 
   useEffect(() => {
     if (!navRailEnabled || simplifiedBotConversation || !onLoadMore) return;
+    if (navIndexStatus !== 'unavailable') return;
     if (
       !shouldBackfillForNavRail({
         entryCount: navRailEntries.length,
@@ -6393,6 +6639,7 @@ export function MessageStream({
     sessionId,
     navRailEnabled,
     simplifiedBotConversation,
+    navIndexStatus,
     navRailEntries.length,
     hasMoreMessages,
     isLoadingMore,
@@ -6400,9 +6647,9 @@ export function MessageStream({
     runAutomaticLoad,
   ]);
 
-  const railJumpSeqRef = useRef(0);
-  const [railJumpRequest, setRailJumpRequest] = useState<{ id: string; seq: number } | null>(null);
-  const lastAppliedRailJumpRef = useRef(0);
+  const tailMessagesRef = useRef(tailMessages);
+  tailMessagesRef.current = tailMessages;
+
   const handleNavRailJump = useCallback(
     (clientId: string) => {
       cancelFocusJump();
@@ -6416,17 +6663,85 @@ export function MessageStream({
         setIsTurnTopAnchored(false);
       }
       railJumpSeqRef.current += 1;
-      setRailJumpRequest({ id: clientId, seq: railJumpSeqRef.current });
+      const seq = railJumpSeqRef.current;
+      const alreadyLoaded = Boolean(renderItemKeyForClientId(allRenderItemsRef.current, clientId));
+      if (!alreadyLoaded && sessionId) {
+        const isCurrent = () => railJumpSeqRef.current === seq;
+        const finishLoading = () => {
+          if (!isCurrent()) return;
+          setRailJumpRequest((prev) =>
+            prev && prev.seq === seq ? { ...prev, loading: false } : prev,
+          );
+        };
+        if (section) {
+          if (onExitReadingLocation) {
+            const tailSnapshot = tailView?.getSnapshot();
+            const targetInTail = tailSnapshot?.ready
+              ? historyViewLeaves(tailSnapshot.items).some(
+                  (item) =>
+                    item.type === 'messages' &&
+                    item.messages.some((row) => row.clientId === clientId),
+                )
+              : tailMessagesRef.current.some((row) => row.clientId === clientId);
+            if (targetInTail) {
+              onExitReadingLocation();
+              setRailJumpRequest({
+                id: clientId,
+                seq,
+                loading: false,
+                awaitingReadingExit: true,
+              });
+              return;
+            }
+            setRailJumpRequest({ id: clientId, seq, loading: true });
+            void makerChatStore
+              .loadAroundMessageClientId(sessionId, clientId, { radius: 60 }, isCurrent)
+              .then((row) => {
+                if (!isCurrent()) return;
+                if (row) {
+                  onExitReadingLocation();
+                  setRailJumpRequest((prev) =>
+                    prev && prev.seq === seq
+                      ? { ...prev, loading: false, awaitingReadingExit: true }
+                      : prev,
+                  );
+                  return;
+                }
+                finishLoading();
+              }, finishLoading);
+            return;
+          }
+          setRailJumpRequest({ id: clientId, seq, loading: true });
+          void aroundMessagesByClientIdFor(sessionId, clientId, { radius: 0 })
+            .then((rows) => {
+              if (!isCurrent()) return null;
+              const target = rows.find((row) => row.clientId === clientId);
+              return target ? section.locate(clientId, target.createdAt, isCurrent) : null;
+            })
+            .then(finishLoading, finishLoading);
+          return;
+        }
+        setRailJumpRequest({ id: clientId, seq, loading: true });
+        void makerChatStore
+          .loadAroundMessageClientId(sessionId, clientId, { radius: 60 }, isCurrent)
+          .then(finishLoading, finishLoading);
+        return;
+      }
+      setRailJumpRequest({ id: clientId, seq, loading: false });
     },
-    [cancelFocusJump],
+    [cancelFocusJump, sessionId, section, tailView, onExitReadingLocation],
   );
 
   useLayoutEffect(() => {
     if (!railJumpRequest) return;
     if (lastAppliedRailJumpRef.current === railJumpRequest.seq) return;
+    if (railJumpRequest.awaitingReadingExit && section) return;
     const targetKey = renderItemKeyForClientId(allRenderItems, railJumpRequest.id);
     if (!targetKey) {
-      lastAppliedRailJumpRef.current = railJumpRequest.seq;
+      if (!railJumpRequest.loading) {
+        lastAppliedRailJumpRef.current = railJumpRequest.seq;
+        setRailJumpRequest((prev) => (prev && prev.seq === railJumpRequest.seq ? null : prev));
+      }
       return;
     }
     if (!visibleRenderItems.some((item) => item.key === targetKey)) {
@@ -6447,6 +6762,7 @@ export function MessageStream({
     ) as HTMLElement | null;
     if (!el) return;
     lastAppliedRailJumpRef.current = railJumpRequest.seq;
+    setRailJumpRequest((prev) => (prev && prev.seq === railJumpRequest.seq ? null : prev));
     if (typeof turnTopAnchoredKeyRef !== 'undefined') {
       turnTopAnchoredKeyRef.current = null;
     }
@@ -6463,7 +6779,7 @@ export function MessageStream({
       (el.getBoundingClientRect().top - root.getBoundingClientRect().top) -
       NAV_RAIL_JUMP_TOP_OFFSET_PX;
     root.scrollTo({ top: Math.max(0, targetTop), behavior: 'smooth' });
-  }, [railJumpRequest, allRenderItems, visibleRenderItems, beginChipJump]);
+  }, [railJumpRequest, section, allRenderItems, visibleRenderItems, beginChipJump]);
 
   const firstUserMessageClientId = useMemo(
     () => findFirstUserMessageClientId(metadataMessages, Boolean(hasMoreMessages)),
@@ -7085,6 +7401,7 @@ export function MessageStream({
             {navRailEnabled && (
               <MessageNavRail
                 entries={navRailEntries}
+                loadedEntryIds={loadedNavEntryIds}
                 scrollRef={scrollRef}
                 contentMaxWidth={getContentWidth?.() || 880}
                 getContentMaxWidth={getContentWidth}

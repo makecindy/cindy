@@ -45,6 +45,11 @@ export function useSessionMessageNavigation(
       readingRef.current = null;
     };
   }, [sessionId, clearedAt, searchBoundary, isBotSearch, changeReadingLocation]);
+  const exitReadingLocation = useCallback(() => {
+    searchGeneration.current++;
+    setFocusedMessageTarget(null);
+    changeReadingLocation(null);
+  }, [changeReadingLocation]);
   const resumeTimeline = useCallback(async (anchor?: ChatMessage) => {
     const reading = readingRef.current;
     if (!reading) return;
@@ -147,5 +152,12 @@ export function useSessionMessageNavigation(
     return () => { cancelled = true; };
   }, [sessionId, changeReadingLocation, requestFocusMessage, t]);
 
-  return { focusedMessageTarget, requestFocusMessage, readingLocation, resumeTimeline, jumpToSearchHit };
+  return {
+    focusedMessageTarget,
+    requestFocusMessage,
+    readingLocation,
+    resumeTimeline,
+    exitReadingLocation,
+    jumpToSearchHit,
+  };
 }

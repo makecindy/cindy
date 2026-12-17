@@ -117,3 +117,15 @@ it('does not let a superseded route overwrite a newer history result or consume 
   expect(error).not.toHaveBeenCalled();
   expect(result.current.readingLocation).toBe(location);
 });
+
+it('exits the reading section without focusing the latest message and invalidates pending lookups', async () => {
+  const { result, location, locate } = await readingSession();
+  await act(async () => {
+    requestChatTaskFocus(sessionId, 'pending-old', 'history-search');
+    result.current.exitReadingLocation();
+  });
+  expect(locate.mock.calls.at(-1)?.[5]()).toBe(false);
+  expect(result.current.readingLocation).toBeNull();
+  expect(result.current.focusedMessageTarget).toBeNull();
+  expect(location.section.isActive()).toBe(false);
+});

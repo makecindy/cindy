@@ -3328,3 +3328,442 @@ describe('media user-round costs', () => {
       .toBe(original ? JSON.stringify(original) : null);
   });
 });
+
+describe('local-db:messages:nav-index', () => {
+  it('按 cleared_at 与回滚状态投影全量导航索引并过滤工具/插话/自动续跑/子代理行', async () => {
+    const sqlite = createDb();
+    sqlite.prepare('INSERT INTO sessions (id, cleared_at) VALUES (?, ?)').run('s-nav', 1500);
+    const insert = sqlite.prepare(`
+      INSERT INTO messages (
+        id, client_id, session_id, role, content, tool_use_id, agent_meta, created_at, rewind_at
+      ) VALUES (?, ?, 's-nav', ?, ?, NULL, ?, ?, ?)
+    `);
+    insert.run('m0', 'u-before-clear', 'user', JSON.stringify('清空前'), null, 1000, null);
+    insert.run('m1', 'u-first', 'user', JSON.stringify('第一问\n补充'), null, 2000, null);
+    insert.run('m2', 't-1', 'tool_use', JSON.stringify('{}'), null, 2050, null);
+    insert.run(
+      'm3',
+      'u-steer',
+      'user',
+      JSON.stringify('运行中插话'),
+      JSON.stringify({ delivery: 'steer' }),
+      2100,
+      null,
+    );
+    insert.run(
+      'm4',
+      'a-1',
+      'assistant',
+      JSON.stringify('最终回答'),
+      JSON.stringify({ turnCompleted: true }),
+      2200,
+      null,
+    );
+    insert.run(
+      'm5',
+      'u-auto-resume',
+      'user',
+      JSON.stringify('自动续跑'),
+      JSON.stringify({ autoResume: true }),
+      2300,
+      null,
+    );
+    insert.run(
+      'm6',
+      'u-subagent',
+      'user',
+      JSON.stringify('子代理消息'),
+      JSON.stringify({ parentToolUseId: 'tool-99' }),
+      2400,
+      null,
+    );
+    insert.run('m7', 'u-rewound', 'user', JSON.stringify('已回滚'), null, 2500, 2600);
+    insert.run(
+      'm8',
+      'u-scheduled',
+      'user',
+      JSON.stringify('定时巡检'),
+      JSON.stringify({ origin: { kind: 'scheduler', scheduleId: 'sched-1' } }),
+      2700,
+      null,
+    );
+    insert.run(
+      'm9',
+      'u-img',
+      'user',
+      JSON.stringify({ text: '', images: [{ mediaId: 'img-1' }] }),
+      null,
+      2800,
+      null,
+    );
+    insert.run(
+      'm10',
+      'u-orca',
+      'user',
+      JSON.stringify({ orcaSource: 'worker', content: '桌面端检查完成' }),
+      null,
+      2900,
+      null,
+    );
+    insert.run(
+      'm11',
+      'u-json-obj',
+      'user',
+      JSON.stringify({ foo: 'bar' }),
+      null,
+      3000,
+      null,
+    );
+
+    registerMessageIpc();
+    const handler = h.handlers.get('local-db:messages:nav-index')!;
+    expect(handler).toBeTypeOf('function');
+
+    const rows = (await handler({}, 's-nav')) as Array<Record<string, unknown>>;
+    expect(rows).toEqual([
+      {
+        id: 'u-first',
+        preview: '第一问 补充',
+        sender: { createdAt: new Date(2000).toISOString() },
+        isOwn: true,
+        answerExcerpt: '最终回答',
+      },
+      {
+        id: 'u-img',
+        preview: '',
+        attachmentsOnly: 1,
+        sender: { createdAt: new Date(2800).toISOString() },
+        isOwn: true,
+      },
+      {
+        id: 'u-orca',
+        preview: '桌面端检查完成',
+        orcaSource: 'worker',
+        sender: { createdAt: new Date(2900).toISOString() },
+        isOwn: false,
+      },
+      {
+        id: 'u-json-obj',
+        preview: '{"foo":"bar"}',
+        sender: { createdAt: new Date(3000).toISOString() },
+        isOwn: true,
+      },
+    ]);
+
+    expect(await handler({}, 'missing-session')).toEqual([]);
+  });
+
+  it('trims IM context fields out of nav-index sender.hookSource while preserving preview and heading', async () => {
+    const sqlite = createDb();
+    sqlite.prepare('INSERT INTO sessions (id, cleared_at) VALUES (?, NULL)').run('s-im-nav');
+    sqlite
+      .prepare(
+        'INSERT INTO messages (id, client_id, session_id, role, content, tool_use_id, agent_meta, created_at, rewind_at) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, NULL)',
+      )
+      .run(
+        'm-im-1',
+        'u-im-1',
+        's-im-nav',
+        'user',
+        JSON.stringify('[群聊上下文]\n很长的上下文\n\n原始消息'),
+        JSON.stringify({
+          imSource: {
+            im: 'feishu',
+            channelName: '产品研发群',
+            userText: '帮我看下飞书里的这个报错',
+            contentFormat: 'user-text',
+            threadContext: [{ author: 'Alice', text: '很长的历史回复'.repeat(100) }],
+            contextSnapshot: {
+              groupContext: '群消息快照'.repeat(4000),
+              replyContext: '引用消息'.repeat(1000),
+              groupMessageCount: 50,
+            },
+            origin: {
+              chat: { kind: 'group', name: '产品研发群' },
+              sender: { id: 'ou_123', name: 'Alice', isOwner: false },
+            },
+            feishuReply: {
+              botContextId: 'bot-1',
+              ownerId: 'owner-1',
+              scopeKey: 'scope-1',
+              parentMessageId: 'om_1',
+            },
+          },
+        }),
+        4000,
+      );
+
+    registerMessageIpc();
+    const handler = h.handlers.get('local-db:messages:nav-index')!;
+    const rows = (await handler({}, 's-im-nav')) as Array<{
+      id: string;
+      preview: string;
+      isOwn: boolean;
+      sender: { hookSource?: Record<string, unknown>; createdAt?: string };
+    }>;
+
+    expect(rows).toHaveLength(1);
+    expect(rows[0]).toEqual({
+      id: 'u-im-1',
+      preview: '帮我看下飞书里的这个报错',
+      isOwn: false,
+      sender: {
+        createdAt: new Date(4000).toISOString(),
+        hookSource: {
+          im: 'feishu',
+          origin: {
+            chat: { kind: 'group', name: '产品研发群' },
+            sender: { id: 'ou_123', name: 'Alice', isOwner: false },
+          },
+        },
+      },
+    });
+    expect(rows[0].sender.hookSource).not.toHaveProperty('userText');
+    expect(rows[0].sender.hookSource).not.toHaveProperty('threadContext');
+    expect(rows[0].sender.hookSource).not.toHaveProperty('contextSnapshot');
+    expect(rows[0].sender.hookSource).not.toHaveProperty('feishuReply');
+  });
+
+  it('includes answered ask_user cards with async placement and queued reply deduplication in nav-index', async () => {
+    const sqlite = createDb();
+    sqlite.prepare('INSERT INTO sessions (id, cleared_at) VALUES (?, NULL)').run('s-ask-nav');
+    const insert = sqlite.prepare(
+      'INSERT INTO messages (id, client_id, session_id, role, content, tool_use_id, agent_meta, created_at, rewind_at) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, NULL)',
+    );
+    insert.run('m1', 'u-1', 's-ask-nav', 'user', JSON.stringify('先问第一题'), null, 1000);
+    insert.run(
+      'm2',
+      'ask-async',
+      's-ask-nav',
+      'ask_user',
+      JSON.stringify({
+        status: 'answered',
+        requestId: 'req-async',
+        questions: [{ id: 'q1', question: '部署到哪个环境？' }],
+        answers: { q1: '预发环境' },
+        answeredBy: { kind: 'shared_member', displayName: 'Alice' },
+      }),
+      null,
+      1100,
+    );
+    insert.run('m3', 'u-2', 's-ask-nav', 'user', JSON.stringify('中间插一句'), null, 1200);
+    insert.run(
+      'm4',
+      'question-reply:answered:req-async:1300',
+      's-ask-nav',
+      'user',
+      JSON.stringify('已回答'),
+      null,
+      1300,
+    );
+    insert.run(
+      'm5',
+      'a-after-async',
+      's-ask-nav',
+      'assistant',
+      JSON.stringify('收到，开始部署预发'),
+      JSON.stringify({ turnCompleted: true }),
+      1400,
+    );
+    insert.run(
+      'm6',
+      'ask-queued',
+      's-ask-nav',
+      'ask_user',
+      JSON.stringify({
+        status: 'answered',
+        requestId: 'req-queued',
+        questions: [{ id: 'q2', question: '发图确认吗？' }],
+        images: [{ url: 'https://example.com/a.png', mimeType: 'image/png' }],
+      }),
+      null,
+      1500,
+    );
+    insert.run(
+      'm7',
+      'question-reply:req-queued:1600',
+      's-ask-nav',
+      'user',
+      JSON.stringify('队列里的回答'),
+      null,
+      1600,
+    );
+    insert.run(
+      'm8',
+      'ask-img-only',
+      's-ask-nav',
+      'ask_user',
+      JSON.stringify({
+        status: 'answered',
+        requestId: 'req-img',
+        questions: [{ id: 'q3', question: '贴一下截图' }],
+        images: [{ url: 'https://example.com/b.png', mimeType: 'image/png' }],
+      }),
+      null,
+      1700,
+    );
+    insert.run(
+      'm9',
+      'ask-pending',
+      's-ask-nav',
+      'ask_user',
+      JSON.stringify({
+        status: 'pending',
+        requestId: 'req-pending',
+        questions: [{ id: 'q4', question: '未回答的问题' }],
+      }),
+      null,
+      1800,
+    );
+
+    registerMessageIpc();
+    const handler = h.handlers.get('local-db:messages:nav-index')!;
+    const rows = (await handler({}, 's-ask-nav')) as Array<Record<string, unknown>>;
+    expect(rows).toEqual([
+      {
+        id: 'u-1',
+        preview: '先问第一题',
+        sender: { createdAt: new Date(1000).toISOString() },
+        isOwn: true,
+      },
+      {
+        id: 'u-2',
+        preview: '中间插一句',
+        sender: { createdAt: new Date(1200).toISOString() },
+        isOwn: true,
+      },
+      {
+        id: 'ask-async',
+        preview: '预发环境',
+        sender: { createdAt: new Date(1300).toISOString() },
+        isOwn: false,
+        isAnswer: true,
+        answerRequestId: 'req-async',
+        responderName: 'Alice',
+        answerExcerpt: '收到，开始部署预发',
+      },
+      {
+        id: 'question-reply:req-queued:1600',
+        preview: '队列里的回答',
+        sender: { createdAt: new Date(1600).toISOString() },
+        isOwn: true,
+        isAnswer: true,
+        answerRequestId: 'req-queued',
+      },
+      {
+        id: 'ask-img-only',
+        preview: '',
+        attachmentsOnly: 1,
+        sender: { createdAt: new Date(1700).toISOString() },
+        isOwn: true,
+        isAnswer: true,
+        answerRequestId: 'req-img',
+      },
+    ]);
+  });
+
+  it('preserves pre-reply answer excerpts across streaming snapshots when ask cards relocate or are superseded', async () => {
+    const { createNavRailDbRowFolder, deriveNavRailEntriesFromDbRows } = await import(
+      '../../../../shared/messageNavIndex.js'
+    );
+    const makeRow = (
+      clientId: string,
+      role: 'user' | 'assistant' | 'ask_user',
+      content: unknown,
+      createdAt: number,
+    ) => ({
+      clientId,
+      role,
+      content: JSON.stringify(content),
+      agentMeta: null,
+      sessionId: 's-stream-parity',
+      createdAt,
+    });
+
+    const hiddenReplyRows = [
+      makeRow('u1', 'user', '第一问', 1000),
+      makeRow(
+        'ask-1',
+        'ask_user',
+        {
+          status: 'answered',
+          requestId: 'req-hidden',
+          questions: [{ id: 'q1', question: '环境？' }],
+          answers: { q1: '预发' },
+        },
+        1100,
+      ),
+      makeRow('a1', 'assistant', '第一问的回复', 1200),
+      makeRow('u2', 'user', '第二问', 1300),
+      makeRow('question-reply:answered:req-hidden:1400', 'user', '', 1400),
+      makeRow('a2', 'assistant', '确认切预发', 1500),
+    ];
+
+    const hiddenFolder = createNavRailDbRowFolder();
+    for (const row of hiddenReplyRows.slice(0, 4)) hiddenFolder.push(row);
+    hiddenFolder.snapshot();
+    for (const row of hiddenReplyRows.slice(4)) hiddenFolder.push(row);
+    const streamedHidden = hiddenFolder.snapshot();
+    const directHidden = deriveNavRailEntriesFromDbRows(hiddenReplyRows);
+    expect(streamedHidden).toEqual(directHidden);
+    expect(streamedHidden.map((e) => ({ id: e.id, excerpt: e.answerExcerpt }))).toEqual([
+      { id: 'u1', excerpt: '第一问的回复' },
+      { id: 'u2', excerpt: undefined },
+      { id: 'ask-1', excerpt: '确认切预发' },
+    ]);
+
+    const visibleReplyRows = [
+      makeRow('u1', 'user', '第一问', 1000),
+      makeRow(
+        'ask-2',
+        'ask_user',
+        {
+          status: 'answered',
+          requestId: 'req-visible',
+          questions: [{ id: 'q2', question: '端口？' }],
+          answers: { q2: '8080' },
+        },
+        1100,
+      ),
+      makeRow('a1', 'assistant', '第一问的回复', 1200),
+      makeRow('u2', 'user', '第二问', 1300),
+      makeRow('question-reply:req-visible:1400', 'user', '8080', 1400),
+      makeRow('a2', 'assistant', '使用 8080 端口', 1500),
+    ];
+
+    const visibleFolder = createNavRailDbRowFolder();
+    for (const row of visibleReplyRows.slice(0, 4)) visibleFolder.push(row);
+    visibleFolder.snapshot();
+    for (const row of visibleReplyRows.slice(4)) visibleFolder.push(row);
+    const streamedVisible = visibleFolder.snapshot();
+    const directVisible = deriveNavRailEntriesFromDbRows(visibleReplyRows);
+    expect(streamedVisible).toEqual(directVisible);
+    expect(streamedVisible.map((e) => ({ id: e.id, excerpt: e.answerExcerpt }))).toEqual([
+      { id: 'u1', excerpt: '第一问的回复' },
+      { id: 'u2', excerpt: undefined },
+      { id: 'question-reply:req-visible:1400', excerpt: '使用 8080 端口' },
+    ]);
+  });
+
+  it('projects imported Codex native question replies to readable previews in nav-index', async () => {
+    const sqlite = createDb();
+    sqlite.prepare('INSERT INTO sessions (id, cleared_at) VALUES (?, NULL)').run('s-codex-import');
+    const insert = sqlite.prepare(
+      'INSERT INTO messages (id, client_id, session_id, role, content, tool_use_id, agent_meta, created_at, rewind_at) VALUES (?, ?, ?, ?, ?, NULL, NULL, ?, NULL)',
+    );
+    const wireReply =
+      '<send_user_message_question_reply>\n' +
+      JSON.stringify([{ questionItemId: '["request_user_input_async","q1"]', question: 'Target env?', answer: 'Staging' }]) +
+      '\n</send_user_message_question_reply>';
+    insert.run('m1', 'import:imp-codex-session:1', 's-codex-import', 'user', JSON.stringify(wireReply), 1000);
+    insert.run('m2', 'codex-import:turn-2', 's-codex-import', 'user', JSON.stringify({ text: wireReply }), 2000);
+
+    registerMessageIpc();
+    const handler = h.handlers.get('local-db:messages:nav-index')!;
+    const rows = (await handler({}, 's-codex-import')) as Array<{ id: string; preview: string }>;
+    expect(rows.map((r) => ({ id: r.id, preview: r.preview }))).toEqual([
+      { id: 'import:imp-codex-session:1', preview: 'Staging' },
+      { id: 'codex-import:turn-2', preview: 'Staging' },
+    ]);
+  });
+});

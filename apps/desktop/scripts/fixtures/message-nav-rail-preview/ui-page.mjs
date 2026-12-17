@@ -9,8 +9,8 @@ export default {
   cases: {
     default: { about: '悬停本人的提问：首行写「你」，问题在与用户气泡同色的圆角框里' },
     filter: { about: '混合导航的过滤：固定位置、淡化和吸附' },
-    earlier: { about: '长对话的较早占位：过滤后只显示较早的本人提问计数' },
-    'earlier-none': { about: '较早占位没有本人提问：原位变淡、不弹提示' },
+    earlier: { about: '长对话可滚动导轨（70% 限高、无折叠省略号）：过滤后保持刻度对齐' },
+    'earlier-none': { about: '长对话可滚动导轨（前半段无本人提问）：过滤后保持刻度对齐与淡化' },
     single: { about: '单人任务不预留过滤入口' },
     worker: { about: '悬停 Orca Worker 的回报：首行写聊天同款来源，正文次级色，不加框' },
   },
@@ -27,30 +27,19 @@ export default {
       return;
     }
     if (ui.case === 'earlier' || ui.case === 'earlier-none') {
-      const marker = page.locator('nav').getByText('⋯', { exact: true });
-      await marker.waitFor();
-      const row = marker.locator('..');
-      const markerBefore = await row.boundingBox();
+      const list = page.locator('[data-testid="message-nav-rail-list"]');
+      await list.waitFor();
+      assert.equal(await list.getAttribute('data-scrollable'), 'true');
+      assert.equal(await page.locator('nav').getByText('⋯', { exact: true }).count(), 0);
+      assert.equal(await ticks.count(), 60);
+      const listBox = await list.boundingBox();
+      assert.ok(listBox && listBox.height < 420 * 0.8);
       const ticksBefore = await positions();
-      const earlier = Number(await ticks.first().getAttribute('data-message-nav-index'));
-      assert.ok(earlier > 2);
-      await marker.hover();
-      const card = page.locator('[data-radix-popper-content-wrapper]');
-      await card.getByText(await ui.t('chat.messageNavRail.hiddenEarlier', { count: earlier }), { exact: true }).first().waitFor();
       await ui.capture('earlier-all');
+      await list.hover();
       await toggle.click();
       assert.equal(await toggle.getAttribute('aria-pressed'), 'true');
-      assert.deepEqual(await row.boundingBox(), markerBefore);
       assert.deepEqual(await positions(), ticksBefore);
-      await marker.hover();
-      if (ui.case === 'earlier') {
-        await card.getByText(await ui.t('chat.messageNavRail.hiddenEarlierOwn', { count: 2 }), { exact: true }).first().waitFor();
-        assert.equal(await marker.evaluate(el => getComputedStyle(el).opacity), '1');
-      } else {
-        assert.equal(await marker.evaluate(el => getComputedStyle(el).opacity), '0.4');
-        await page.waitForTimeout(200);
-        assert.equal(await card.count(), 0);
-      }
       await ui.capture('earlier-filtered');
       return;
     }
