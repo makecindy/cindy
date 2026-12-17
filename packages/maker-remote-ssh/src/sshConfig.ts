@@ -1103,11 +1103,12 @@ export async function addManagedHostWithInclude(
   managedConfigPath: string,
   assertCurrent?: () => void,
   assertRollbackCurrent: (() => void) | undefined = assertCurrent,
+  preparePublication?: (staged: string, content: string) => () => void,
 ): Promise<ManagedHostAddReceipt> {
   const existing = await readRawConfig(managedConfigPath);
   assertManagedConfigOwnership(existing);
   const next = prepareManagedHostAdd(host, existing);
-  await writeAtomicPreservingTarget(managedConfigPath, next, existing, assertCurrent);
+  await writeAtomicPreservingTarget(managedConfigPath, next, existing, assertCurrent, preparePublication);
   try {
     await ensureManagedConfigInclude(mainConfigPath, managedConfigPath, assertCurrent);
   } catch (includeError) {
@@ -1534,6 +1535,7 @@ async function writeAtomicPreservingTarget(
   content: string,
   expectedContent: string,
   assertCurrent?: () => void,
+  preparePublication?: (staged: string, content: string) => () => void,
 ): Promise<void> {
   const requested = path.resolve(filePath);
   let target = requested;
@@ -1577,8 +1579,11 @@ async function writeAtomicPreservingTarget(
       conflict.code = MANAGED_CONFIG_CONCURRENT_MODIFICATION_CODE;
       throw conflict;
     }
+    const acceptPublication = preparePublication?.(tempPath, content);
     assertCurrent?.();
     await fs.rename(tempPath, target);
+    created = false;
+    acceptPublication?.();
   } catch (error) {
     if (created) await fs.unlink(tempPath).catch(() => undefined);
     throw error;
