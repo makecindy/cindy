@@ -583,6 +583,26 @@ export class GhostNodeRuntimeBroker {
     return false;
   }
 
+  maintenanceActiveCount(): number {
+    let count = this.startingWorkers.size + this.secretInputCalls.size;
+    for (const children of this.startingChildren.values()) {
+      count += children.size;
+    }
+    const idleWorkerProcs = new Set<NodeWorkerProcess>();
+    for (const entry of this.workers.values()) {
+      const busy = entry.pending.size + entry.hostToolRequests + entry.networkRequests
+        + (entry.startupPhase ? 1 : 0) + (entry.stopping || entry.stoppingStartedAt !== undefined ? 1 : 0);
+      count += busy;
+      if (busy === 0) idleWorkerProcs.add(entry.child);
+    }
+    for (const processes of this.liveProcesses.values()) {
+      for (const proc of processes) {
+        if (!idleWorkerProcs.has(proc)) count += 1;
+      }
+    }
+    return count;
+  }
+
   private hasDifferentWorkerInstall(ghostId: string, identity: string): boolean {
     return [...this.workers.values()].some(entry =>
       GhostNodeRuntimeBroker.instanceId(entry.ghost) === ghostId && entry.installIdentity !== identity);

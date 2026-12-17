@@ -34,6 +34,10 @@ export class HostNetworkConnections {
     return [...this.entries.values()].filter(entry => entry.owner === owner).length;
   }
 
+  totalCount(): number {
+    return this.entries.size + this.pending.size;
+  }
+
   private create(owner: string, assertCurrent: () => void, signal?: AbortSignal): Connection {
     assertCurrent();
     signal?.throwIfAborted();
