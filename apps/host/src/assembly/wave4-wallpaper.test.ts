@@ -47,7 +47,7 @@ function asset(kind: 'image' | 'video') {
 const image = asset('image');
 const video = asset('video');
 
-async function fixture(context: TestContext) {
+async function fixture(context: TestContext, profilePath: 'direct' | 'alias' = 'direct') {
   const t = lifoCleanup(context);
   const root = realpathSync.native(await fs.mkdtemp(path.join(os.tmpdir(), 'wave4-wallpaper-')));
   const previous = process.env.CINDY_HOST_APP_DATA_DIR;
@@ -57,8 +57,14 @@ async function fixture(context: TestContext) {
     else process.env.CINDY_HOST_APP_DATA_DIR = previous;
     await fs.rm(root, { recursive: true, force: true });
   });
-  const profile = path.join(root, 'CindyHost', process.env.CINDY_HOST_REGION || 'global');
+  const parent = path.join(root, 'CindyHost');
+  const alias = path.join(root, 'host-alias');
+  const profile = path.join(profilePath === 'alias' ? alias : parent, process.env.CINDY_HOST_REGION || 'global');
   const importSource = path.join(root, 'previous');
+  if (profilePath === 'alias') {
+    await fs.mkdir(parent);
+    await fs.symlink(parent, alias, 'junction');
+  }
   await fs.mkdir(profile, { recursive: true });
   await fs.mkdir(importSource);
   const state = { held: false, generation: 0, cutover: true, pending: false,
@@ -149,7 +155,7 @@ async function fixture(context: TestContext) {
       const invoke = () => route.handle(transport.abort ? { ...request, signal: AbortSignal.abort() } : request);
       const response = await (transport.remote
         ? runDeviceLinkInvokeContext({ controllerDeviceId: 'peer', channel: request.channel }, invoke) : invoke());
-      if (!response.prepareReply || request.channel === control) return response;
+      if (!response.prepareReply || !response.body.ok || request.channel === control) return response;
       const finalize = await response.prepareReply();
       return { ...response, prepareReply: async () => { await state.beforeSend(); return finalize; } };
     } },
@@ -280,6 +286,52 @@ test('native main and secondary requests publish manifest assets and re-open bot
       assert.ok(w.received.some(v => v.wallpaperId === id && v.kind === item.kind && v.total === item.bytes));
     }
   }
+});
+
+test('an admitted profile alias delivers both wallpapers and reuses their physical cache', async t => {
+  const f = await fixture(t, 'alias');
+  const a = await f.open();
+  assert.notEqual(realpathSync.native(f.profile), f.profile);
+  for (const item of [image, video]) {
+    assert.equal(await a.ensure(item), item.url);
+    assert.deepEqual(await fs.readFile(item.file()), await fs.readFile(item.sample));
+    assert.equal(await a.ensure(item), item.url);
+  }
+  assert.deepEqual(f.requests, [image.source, video.source]);
+});
+
+test('redirecting the media profile alias invalidates the reply even when the lease stays current', async t => {
+  const f = await fixture(t);
+  const a = await f.open();
+  const alias = f.profile + '-alias';
+  const other = f.profile + '-other';
+  await fs.mkdir(other);
+  await fs.symlink(f.profile, alias, 'junction');
+  configureUserDataDir(alias);
+  f.state.beforeSend = async () => {
+    await fs.unlink(alias);
+    await fs.symlink(other, alias, 'junction');
+  };
+  await assert.rejects(a.ensure());
+  assert.equal(realpathSync.native(alias), other);
+  f.state.beforeSend = async () => {};
+  configureUserDataDir(f.profile);
+  assert.equal(await a.ensure(), image.url);
+  assert.deepEqual(f.requests, [image.source]);
+});
+
+test('a redirected cache shard cannot deliver even the original file through a profile alias', async t => {
+  const f = await fixture(t, 'alias');
+  const a = await f.open();
+  const shard = path.dirname(image.file());
+  const moved = path.join(f.profile, 'moved-shard');
+  f.state.beforeSend = async () => {
+    await fs.rename(shard, moved);
+    await fs.symlink(moved, shard, 'junction');
+  };
+  await assert.rejects(a.ensure());
+  assert.ok((await fs.lstat(shard)).isSymbolicLink());
+  assert.deepEqual(await fs.readFile(image.file()), await fs.readFile(image.sample));
 });
 
 test('wallpaper IPC denies renderer paths, arbitrary downloads, unsigned roles, devices and aborted writes', async t => {

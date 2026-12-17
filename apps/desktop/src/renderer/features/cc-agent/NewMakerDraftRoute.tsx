@@ -6094,6 +6094,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   localPluginWorktree: {
                     name,
                     sourceBranch,
+                    ...(selectedWorkingDir !== baseRepo ? { sourceDir: selectedWorkingDir } : {}),
                     ...(selectedWorktree.sparseProfile ? { sparseProfile: selectedWorktree.sparseProfile } : {}),
                   }, extraDirs: effectiveExtraDirs, writableDirs: effectiveWritableDirs,
                 }, error => { createSessionErrorRef.current = error; });
@@ -7617,7 +7618,6 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           const workingDir = selectedWorkingDir;
           const wt = selectedWorktree;
           const isLocalWorktreeSend = !isRemoteProjectDraft && wt.enabled && !!wt.baseRepo;
-          const localWorkingDir = isLocalWorktreeSend ? wt.baseRepo! : workingDir;
           const sessionId = prepareProvisionalDraftForSend(
             {
               id: localDraftSessionIdRef.current,
@@ -7627,11 +7627,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               permissionMode,
               fastMode: effectiveFastMode,
               planModeEnabled: effectivePlanMode,
-              workingDir: localWorkingDir ?? undefined,
-              workspaceKind: localWorkingDir ? 'project' : 'dialogue',
+              workingDir,
+              workspaceKind: workingDir ? 'project' : 'dialogue',
               extraDirs: effectiveExtraDirs,
               writableDirs: effectiveWritableDirs,
-              remoteHostId: localWorkingDir ? (effectiveRemoteHostId ?? undefined) : undefined,
+              remoteHostId: workingDir ? (effectiveRemoteHostId ?? undefined) : undefined,
               agentDeviceId: routeAgentDeviceId ?? undefined,
               providerId,
             },
@@ -7669,7 +7669,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               permissionMode,
               fastMode: effectiveFastMode,
               planModeEnabled: effectivePlanMode,
-              workingDir: baseRepo,
+              workingDir: workingDir ?? baseRepo,
               workspaceKind: 'project',
               extraDirs: effectiveExtraDirs,
               writableDirs: effectiveWritableDirs,
@@ -9217,7 +9217,6 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         goalSessionId = localDraftSessionIdRef.current;
         optimisticGoalTitle = normalizeAutoTitle(objective);
         if (optimisticGoalTitle) emitAutoTitlePreview(goalSessionId, optimisticGoalTitle);
-        let goalWorkingDir = selectedWorkingDir;
         let goalWorktreeName = '';
         let goalWorktreeBranchName = '';
         if (useLocalGoalWorktree) {
@@ -9228,7 +9227,6 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             goalWorktreeName = (suggestResp.name ?? '').trim();
           }
           if (!goalWorktreeName) goalWorktreeName = `auto-${Date.now().toString(36).slice(-6)}`;
-          goalWorkingDir = baseRepo;
           const startedAt = Date.now();
           setWtCreatingInfo({
             branch: getWorktreeModelNamingEnabled() ? '' : getBranchName(goalWorktreeName),
@@ -9247,9 +9245,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           effort: draftInitialEffort ?? '',
           permissionMode: chatInitialPermissionMode,
           fastMode: effectiveFastMode,
-          workingDir: goalWorkingDir,
-          workspaceKind: goalWorkingDir ? 'project' : 'dialogue',
-          remoteHostId: goalWorkingDir ? (effectiveRemoteHostId ?? undefined) : undefined,
+          workingDir: selectedWorkingDir,
+          workspaceKind: selectedWorkingDir ? 'project' : 'dialogue',
+          remoteHostId: selectedWorkingDir ? (effectiveRemoteHostId ?? undefined) : undefined,
           ...(routeAgentDeviceId ? { agentDeviceId: routeAgentDeviceId } : {}),
           extraDirs: effectiveExtraDirs,
           writableDirs: effectiveWritableDirs,

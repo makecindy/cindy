@@ -465,6 +465,7 @@ import { and, asc, desc, eq, gte, inArray, isNull, like, lt, ne, or, sql } from 
 import {
   applyScheduledModelSelection,
   createScheduledModelScope,
+  clearNoopScheduledModelBaseline,
   createScheduledModelSelectionResolver,
   reconcileResolvedSelectionRoute,
   reconcileScheduledModelRouteBeforeBaseline,
@@ -1864,6 +1865,7 @@ import {
   peekModelGroupSessionBinding,
   projectModelGroupSessionListBinding,
   readActiveModelGroupBindingForDispatch,
+  readModelGroupBindingForDispatch,
   readModelGroupSessionBinding,
   readScheduledBaselineModelGroupState,
   subscribeModelGroupSessionBindings,
@@ -14579,6 +14581,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       await broadcastSessionRuntimeProjection(sessionId, undefined, { publishRowRoute: true });
       return true;
     },
+    clearNoop: async (sessionId, raw, baseline) => {
+      const owner = captureSessionRuntimeControlOwnerEpoch();
+      const cleared = await clearNoopScheduledModelBaseline(getDbClient(), sessionId, raw, baseline);
+      if (!sessionRuntimeControlOwnerEpochMatches(owner)) throw new Error('Account changed during scheduled model selection');
+      if (cleared) await broadcastSessionRuntimeProjection(sessionId, undefined, { publishRowRoute: true });
+      return cleared;
+    },
     isBusy: (sessionId) => isSessionInTurn(sessionId) || !!maker.getSession(sessionId)?.isTurnRunning() ||
       isUserPendingAgentSwitchIntent(agentSwitchPending.get(sessionId)),
     resolveRestoreProfile: resolveScheduledBaselineRestoreProfile,
@@ -18023,6 +18032,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     return documents.room(event, input?.groupId, async chat =>
       chat ? chat.reactors(input) : { ok: false, errorCode: 'HOST_NOT_READY' });
   });
+  ipcMain.handle(MAKER_INVOKE.CHAT_SERVER_REACTORS_PAGE, async (event, input) => {
+    return documents.room(event, input?.groupId, async chat =>
+      chat ? chat.reactorsPage(input) : { ok: false, errorCode: 'HOST_NOT_READY' });
+  });
   ipcMain.handle(MAKER_INVOKE.CHAT_SERVER_CREATEINVITE, async (event, input) => {
     return documents.room(event, input?.groupId, async chat =>
       chat ? chat.createInvite(input) : { ok: false, errorCode: 'HOST_NOT_READY' });
@@ -20278,6 +20291,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     applyPendingAgentSwitch: (sessionId) =>
       applyPendingAgentSwitchIfIdle(agentSwitchDeps, sessionId, { bootstrapAfterSwitch: true }),
     hasPendingAgentSwitch: (sessionId) => !!agentSwitchPending.get(sessionId),
+    hasLiveModelGroupRoute: async (sessionId) =>
+      !!(await readModelGroupBindingForDispatch(sessionId)) ||
+      ((await readSessionSource(sessionId)) === 'bot' && !(await isModelGroupSessionDetachedForDispatch(sessionId))),
+    prepareLiveModelGroupRoute: (sessionId, hasImages) =>
+      runDesktopModelGroupBeforeSend(sessionId, { bootstrapAfterSwitch: true, hasImages }),
     peekPendingHandoff: (sessionId) => agentHandoffPending.peek(sessionId),
     consumePendingHandoff: (sessionId) => agentHandoffPending.consume(sessionId),
     shouldQueueNewTurn: (sessionId, orcaReport): boolean => inputCoordinator.shouldQueueNewTurn(sessionId, orcaReport),

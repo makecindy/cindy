@@ -91,6 +91,7 @@ const mocks = vi.hoisted(() => ({
   filePaths: new Map<File, string>(),
   cacheImageFromBuffer: vi.fn(),
   cacheImageFromPath: vi.fn(),
+  readImageFromClipboard: vi.fn(),
   controlledPush: null as null | ((payload: { controllers: Array<{ deviceId: string; name: string }> }) => void),
   getControlledState: vi.fn(),
   revoke: vi.fn(),
@@ -428,6 +429,7 @@ beforeEach(() => {
   mocks.filePaths = new Map();
   mocks.cacheImageFromBuffer.mockReset().mockResolvedValue({ url: 'cindy-media://blobs/pasted.png', filename: 'pasted.png' });
   mocks.cacheImageFromPath.mockReset().mockResolvedValue({ url: 'cindy-media://blobs/photo.png', filename: 'photo.png' });
+  mocks.readImageFromClipboard.mockReset().mockResolvedValue(null);
   resetBotReadStateForTests();
   resetBotGroupOutboxForTests();
   mocks.groupId = 'g1';
@@ -491,10 +493,11 @@ beforeEach(() => {
       getFilePath: (file: File) => mocks.filePaths.get(file) ?? '',
       cacheImageFromPath: (...args: unknown[]) => mocks.cacheImageFromPath(...args),
       cacheImageFromBuffer: (...args: unknown[]) => mocks.cacheImageFromBuffer(...args),
+      readImageFromClipboard: (...args: unknown[]) => mocks.readImageFromClipboard(...args),
       cleanupCachedImages: vi.fn(async () => undefined),
       getFileThumbnail: vi.fn(async () => null),
       maker: {
-        chatServer: { createInvite: mocks.createInvite, ownedBots: mocks.ownedBots, thread: mocks.thread, reply: mocks.reply, shareToMain: mocks.shareToMain, reactors: vi.fn(async () => ({ ok: true, reactors: [] })) },
+        chatServer: { createInvite: mocks.createInvite, ownedBots: mocks.ownedBots, thread: mocks.thread, reply: mocks.reply, shareToMain: mocks.shareToMain, reactorsPage: vi.fn(async () => ({ ok: true, reactors: [] })) },
         listBotGroups: vi.fn(async () => ({ ok: true, groups: [] })),
         getBotGroup: (...args: unknown[]) => (args[1] as { cacheOnly?: boolean } | undefined)?.cacheOnly
           ? Promise.resolve(mocks.cachedGroup ? { ok: true, group: mocks.cachedGroup } : { ok: false, errorCode: 'NOT_FOUND' })
@@ -1921,7 +1924,7 @@ describe('BotGroupChatView', () => {
     const reactors = ['Ada', 'Ben', 'Cal', 'Deb'].slice(0, count).map(name => ({
       actorId: name, name, isSelf: false, formerMember: false,
     }));
-    vi.mocked(window.electronAPI.maker.chatServer.reactors).mockResolvedValue({ ok: true, reactors });
+    vi.mocked(window.electronAPI.maker.chatServer.reactorsPage).mockResolvedValue({ ok: true, reactors });
     mocks.getBotGroup.mockResolvedValue({ ok: true, group: detail({ serverBacked: true, messages: [root] }) });
     mocks.thread.mockResolvedValue({ ok: true, root, replies: [], hasMore: false });
     renderView();
@@ -4956,6 +4959,35 @@ describe('BotGroupChatView', () => {
       });
       fireEvent(input, textPaste);
       expect(textPaste.defaultPrevented).toBe(false);
+      fireEvent.paste(input, { clipboardData: { items: [], getData: () => '' } });
+      expect(mocks.readImageFromClipboard).not.toHaveBeenCalled();
+    });
+
+    it('recovers a 0-byte screenshot paste via native clipboard fallback and blocks empty fallback from entering the tray', async () => {
+      renderView();
+      const input = await screen.findByRole('textbox');
+      const pngBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+      mocks.readImageFromClipboard.mockResolvedValueOnce(pngBytes.buffer);
+      const zeroByteShot = new File([], 'ScreenShot_2026-12-17_140000_123.png', { type: 'image/png' });
+      const recoveredPaste = createEvent.paste(input, {
+        clipboardData: { items: [clipboardFileItem(zeroByteShot)], getData: () => '' },
+      });
+      fireEvent(input, recoveredPaste);
+      expect(recoveredPaste.defaultPrevented).toBe(true);
+      await waitFor(() =>
+        expect(mocks.cacheImageFromBuffer).toHaveBeenCalledWith(
+          expect.objectContaining({ sessionId: 'bot-group:g1', mimeType: 'image/png', buffer: pngBytes }),
+        ),
+      );
+      expect((await screen.findByAltText(/^clipboard-\d+\.png$/)).getAttribute('src')).toBe('cindy-media://blobs/pasted.png');
+
+      mocks.cacheImageFromBuffer.mockClear();
+      mocks.readImageFromClipboard.mockResolvedValueOnce(null);
+      fireEvent.paste(input, { clipboardData: { items: [clipboardFileItem(zeroByteShot)], getData: () => '' } });
+      await waitFor(() => expect(mocks.readImageFromClipboard).toHaveBeenCalledTimes(2));
+      expect(mocks.cacheImageFromBuffer).not.toHaveBeenCalled();
+      expect(await screen.findByText(/logic\.toasts\.attachmentPasteFailed/)).toBeTruthy();
+      expect(screen.getAllByAltText(/^clipboard-\d+\.png$/)).toHaveLength(1);
     });
 
     it('sends the attachments with the text and takes them out of the tray once main has them', async () => {

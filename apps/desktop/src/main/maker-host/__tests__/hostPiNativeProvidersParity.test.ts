@@ -4,6 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { AgentDeps } from '@cindy/maker-core';
+import { getSupportedThinkingLevels, type Model } from '@earendil-works/pi-ai';
+import { streamSimple } from '@earendil-works/pi-ai/api/openai-completions';
 
 vi.setConfig({ testTimeout: 60_000, hookTimeout: 60_000 });
 
@@ -74,10 +76,12 @@ vi.mock('../../local-model-runtime/preflight.js', () => ({
 
 import { desktopClaudeAuthAdapter } from '../auth-adapters.js';
 import { resolvePiNativeProviders, resolvePiCindyGatewayModelApi, resolvePiCindyGatewayModelSpec } from '../pi-host.js';
-import { getActiveCatalog, setActiveCatalog } from '../active-catalog.js';
+import { getActiveCatalog, getBaseOfficialCatalog, setActiveCatalog, setCustomProviderConfigs, setLocalCatalogOverrides } from '../active-catalog.js';
+import { EMPTY_MODEL_CATALOG_OVERRIDES } from '../model-plane/localCatalogOverrides.js';
 import { configureSessionModelInterfaceStorage } from '../session-model-interface.js';
 import { MANAGED_OLLAMA_PROVIDER_ID } from '../../../shared/localModelRuntime.js';
 import { MANAGED_LLAMACPP_PROVIDER_ID } from '../../../shared/llamaCpp.js';
+import type { ReasoningOverride } from '../../../shared/modelReasoningOverride.js';
 
 type Resolve = NonNullable<AgentDeps['resolvePiNativeProviders']>;
 type HostPiDeps = Pick<AgentDeps, 'resolvePiNativeProviders' | 'resolvePiGatewayModelApi' | 'resolvePiGatewayModelSpec'>;
@@ -266,6 +270,84 @@ describe('Host and desktop Pi native providers', () => {
     expect(differences).toEqual(ALLOWED_DIFFERENCES);
     expect(shapes).toEqual(EXPECTED_SHAPES);
     if (fakePiRuns) expect(probes().filter(line => line === '--list-models')).toHaveLength(2);
+  });
+
+  it('applies current reasoning settings to new and resumed Pi sessions on both launchers', async () => {
+    const model = 'fixture-unknown';
+    const cfg = {
+      id: 'token-plan', name: 'Token Plan', auth: { method: 'none' as const },
+      runtimes: { pi: {
+        catalogPresetId: 'aliyun-bailian-token-plan-cn', wireProtocol: 'openai-chat' as const,
+        baseUrl: 'https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1',
+        models: [{ id: model, name: model, discoveredMetadata: {} }],
+      } },
+    };
+    const previous = h.customs;
+    const base = getBaseOfficialCatalog();
+    const resolve = async (sessionId: string, resumeSessionId?: string, remoteHostId?: string) => {
+      const ctx = { workingDir: workingDir(), sessionId, resumeSessionId, remoteHostId, providerId: cfg.id, model };
+      const desktop = await resolvePiNativeProviders(ctx);
+      const hostResult = await host.resolvePiNativeProviders!(ctx);
+      const native = desktop.providers.find(p => p.id === cfg.id)!.models[0];
+      expect(hostResult?.providers.find(p => p.id === cfg.id)?.models[0]).toEqual(native);
+      return native;
+    };
+    const override = (reasoningOverride: ReasoningOverride) =>
+      setLocalCatalogOverrides({ ...EMPTY_MODEL_CATALOG_OVERRIDES, patches: {
+        [cfg.id + ':' + model]: { perAgent: { pi: { reasoningOverride } } },
+      } });
+    try {
+      h.customs = [cfg];
+      setCustomProviderConfigs([cfg]);
+      const automatic = await resolve('existing');
+      expect(automatic.reasoning).toBe(false);
+      override('low-medium-high');
+      const catalog = getActiveCatalog().providers.find(p => p.id === cfg.id)!.models.pi![0];
+      expect(catalog.selectedInterface?.defaults.efforts).toEqual([]);
+      expect(catalog).toMatchObject({ efforts: ['low', 'medium', 'high'], defaultEffort: 'medium' });
+      configureSessionModelInterfaceStorage(() => path.join(h.userDataDir, 'model-interface-snapshots'));
+      const resumed = await resolve('existing', 'native-resume');
+      expect(await resolve('new')).toEqual(resumed);
+      expect(await resolve('remote', undefined, 'ssh-host')).toEqual(resumed);
+      const piModel: Model<'openai-completions'> = {
+        ...resumed, api: 'openai-completions', provider: cfg.id, name: model, baseUrl: cfg.runtimes.pi.baseUrl,
+        reasoning: resumed.reasoning!, contextWindow: resumed.contextWindow!, input: ['text'], maxTokens: 4096,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+      };
+      expect(getSupportedThinkingLevels(piModel)).toEqual(['off', ...catalog.efforts]);
+      const requests: unknown[] = [];
+      await streamSimple(piModel, { messages: [{ role: 'user', content: 'Hello', timestamp: 0 }] }, {
+        reasoning: 'medium', apiKey: 'fixture', fetch: async (input, init) => {
+          requests.push(await new Request(input, init).json());
+          return new Response('data: [DONE]\n\n', { headers: { 'Content-Type': 'text/event-stream' } });
+        },
+      }).result();
+      expect(requests).toMatchObject([{ model, reasoning_effort: 'medium' }]);
+      override('low-high');
+      expect(await resolve('existing', 'native-resume')).toMatchObject({
+        reasoning: true, thinkingLevelMap: { low: 'low', medium: null, high: 'high' },
+      });
+      override('omit');
+      expect((await resolve('existing', 'native-resume')).reasoning).toBe(false);
+      setLocalCatalogOverrides(EMPTY_MODEL_CATALOG_OVERRIDES);
+      expect(await resolve('new', 'native-resume')).toEqual(automatic);
+      override('low-medium-high');
+      setCustomProviderConfigs([{ ...cfg, runtimes: { pi: { ...cfg.runtimes.pi, models: [
+        { id: model, name: model, discoveredMetadata: { supportsReasoning: false, efforts: [] } },
+      ] } } }]);
+      expect((await resolve('existing', 'native-resume')).reasoning).toBe(false);
+      const registry = structuredClone(base.modelRegistry!);
+      registry.interfaceProfiles!.find(p => p.id === catalog.selectedInterface!.profileId)!.retired = true;
+      setActiveCatalog({ ...base, modelRegistry: registry });
+      const ctx = { workingDir: workingDir(), providerId: cfg.id, model, sessionId: 'existing', resumeSessionId: 'native-resume' };
+      await expect(resolvePiNativeProviders(ctx)).rejects.toThrow('MODEL_INTERFACE_RETIRED');
+      await expect(host.resolvePiNativeProviders!(ctx)).rejects.toThrow('MODEL_INTERFACE_RETIRED');
+    } finally {
+      h.customs = previous;
+      setLocalCatalogOverrides(EMPTY_MODEL_CATALOG_OVERRIDES);
+      setCustomProviderConfigs([]);
+      setActiveCatalog(base);
+    }
   });
 
   it('refuse SuperGrok without the proxy before probing, on both sides', async () => {

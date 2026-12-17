@@ -1,5 +1,6 @@
 import { WECHAT_DEFAULTS as DEFAULTS, WECHAT_SETTINGS_VERSION as SETTINGS_VERSION, normalizeWechatSettings as normalizeSettings, type WechatChannelSettings, type WechatChannelSettingsState } from '../../savedSettingsProjections.js';
 import fs from 'node:fs';
+import { resolveApprovedUserDataRoot } from '../../utils/approvedUserDataRoot.js';
 import { pinDirectory } from '../../utils/pinnedDirectory.js';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
@@ -74,17 +75,29 @@ export function captureWechatSettings(rootPath?: string) {
     anchor = path.dirname(anchor);
   }
   const physical = fs.realpathSync.native(anchor);
-  if (path.relative(anchor, physical) &&
-    !(process.platform === 'darwin' && /^\/(tmp|var)\//.test(anchor) && physical === '/private' + anchor)) changed();
+  const resolution = resolveApprovedUserDataRoot(dir);
+  if (resolution.status === 'invalidated') changed();
+  const approved = resolution.status === 'approved' && anchor === dir;
   const original = directoryIdentity(anchor);
-  const version = revision(file);
-  const state = readWechatChannelSettings(dir, 'write');
+  if (approved && (path.relative(resolution.physicalPath, physical)
+    || identity(resolution.physicalStat) !== original)) changed();
+  if (!approved && path.relative(anchor, physical) &&
+    !(process.platform === 'darwin' && /^\/(tmp|var)\//.test(anchor) && physical === '/private' + anchor)) changed();
+  const target = approved ? physical : dir;
+  const targetFile = settingsFilePath(target);
+  const version = revision(targetFile);
+  const state = readWechatChannelSettings(target, 'write');
   function check() {
+    if (approved) {
+      const current = resolveApprovedUserDataRoot(dir);
+      if (current.status !== 'approved' || current.physicalPath !== resolution.physicalPath
+        || identity(current.physicalStat) !== original) changed();
+    }
     if (directoryIdentity(anchor) !== original || fs.realpathSync.native(anchor) !== physical
-      || revision(file) !== version) changed();
+      || revision(targetFile) !== version) changed();
   }
   check();
-  return { file, dir, anchor, check, state };
+  return { file, dir, anchor, check, state, target };
 }
 
 type Snapshot = ReturnType<typeof captureWechatSettings>;
@@ -131,7 +144,7 @@ function updateSettings(rootPath: string | undefined, assertCurrent: (() => void
       throw error;
     }
     check();
-    const current = readWechatChannelSettings(dir, 'write');
+    const current = readWechatChannelSettings(snapshot.target, 'write');
     if (current.companionBotId !== snapshot.state.companionBotId || current.workingDir !== snapshot.state.workingDir) changed();
     const settings = update(current);
     check();
@@ -147,7 +160,7 @@ function updateSettings(rootPath: string | undefined, assertCurrent: (() => void
     const staged = revision(tmp);
     check();
     if (!staged || revision(tmp) !== staged || !staged.startsWith(tempId + ':')) changed();
-    fs.renameSync(tmp, file);
+    fs.renameSync(tmp, snapshot.target === dir ? file : path.join(pin.path, path.basename(file)));
     tempId = undefined;
     return { ...settings, workingDirAvailable: !settings.workingDir || isAccessibleDirectory(settings.workingDir) };
   } finally {
