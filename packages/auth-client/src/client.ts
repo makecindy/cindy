@@ -251,7 +251,7 @@ export class CindyAuthClient {
   async requestCode(
     kind: VerificationKind,
     identifier: string,
-    options: { captchaToken?: string } = {},
+    options: { captchaToken?: string; signal?: AbortSignal } = {},
   ): Promise<void> {
     const body = {
       ...(kind === "email" ? { email: identifier } : { phone: identifier }),
@@ -262,6 +262,7 @@ export class CindyAuthClient {
       `/api/auth/${kind}/request-code`,
       z.object({ status: z.literal("sent") }),
       body,
+      { signal: options.signal },
     );
   }
 

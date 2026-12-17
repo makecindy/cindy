@@ -41,7 +41,10 @@ function fixture(answers = [number, digits]) {
 test('SMS preserves leading zeros, avoids browser authorization and restores terminal echo', async () => {
   const f = fixture();
   assert.deepEqual(await f.login(), { authenticated: true, realm: 'cn', method: 'phone' });
-  assert.deepEqual(f.calls, [['phone', number], ['phone', number, digits]]);
+  const signal = f.calls[0][2].signal;
+  assert.ok(signal instanceof AbortSignal);
+  assert.equal(signal.aborted, false);
+  assert.deepEqual(f.calls, [['phone', number, { signal }], ['phone', number, digits]]);
   assert.equal(f.input.isRaw, false);
   assert.match(f.transcript(), /cindy\.cn\/privacy/);
   assert.doesNotMatch(f.transcript(), /13800000000|038429|fixture-/);
@@ -81,6 +84,43 @@ test('SMS refuses pipes and aborts cleanly on EOF, interrupt or invalid input', 
     f[stream].isTTY = false;
     await assert.rejects(f.login(), /interactive terminal/);
     assert.equal(f.calls.length, 0);
+  }
+});
+
+test('Ctrl+C restores echo before a pending SMS request settles and ignores its late reply', async () => {
+  const f = fixture();
+  const started = Promise.withResolvers();
+  const pending = Promise.withResolvers();
+  f.client.requestCode = (_kind, _phone, { signal }) => {
+    started.resolve(signal);
+    return pending.promise;
+  };
+  const login = f.login();
+  const signal = await started.promise;
+  assert.equal(f.input.isRaw, true);
+  f.input.write('\x03');
+  await assert.rejects(login, /cancelled/);
+  assert.equal(signal.aborted, true);
+  assert.equal(f.input.isRaw, false);
+  pending.resolve();
+  await pending.promise;
+  assert.doesNotMatch(f.transcript(), /SMS code|13800000000/);
+  assert.equal(f.saved.size + f.calls.length, 0);
+});
+
+test('provider discovery warns once with a controlled code and never exposes the cause', async () => {
+  for (const code of ['REGION_MISMATCH', 'INVALID_RESPONSE', 'NETWORK_ERROR', 'untrusted-' + number]) {
+    const f = fixture();
+    const warnings = [];
+    f.client.getProviders = async () => { throw Object.assign(new Error(number), { code }); };
+    await assert.rejects(f.login({ warn: line => warnings.push(line) }), error => {
+      assert.match(error.message, /Cannot load sign-in methods/);
+      assert.doesNotMatch(error.message, /13800000000/);
+      assert.equal(error.cause, undefined);
+      return true;
+    });
+    const expected = code.startsWith('untrusted') ? 'AUTH_REQUEST_FAILED' : code;
+    assert.deepEqual(warnings, [`cindy-host login: provider discovery failed [${expected}]`]);
   }
 });
 

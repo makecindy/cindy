@@ -21,10 +21,20 @@ function pkce() {
   return { verifier, challenge: crypto.createHash('sha256').update(verifier).digest('base64url') };
 }
 
-async function pickMethod({ client, method: requested, choosePersonalMethod, phoneLogin, region, packageRegion }) {
+const PROVIDER_DIAGNOSTICS = new Set([
+  'REGION_MISMATCH', 'INVALID_RESPONSE', 'NETWORK_ERROR', 'REQUEST_TIMEOUT', 'RATE_LIMITED', 'AUTH_SERVICE_UNAVAILABLE',
+]);
+
+async function pickMethod({ client, method: requested, choosePersonalMethod, phoneLogin, region, packageRegion, warn = console.warn }) {
   let providers;
   try { providers = await client.getProviders(); }
-  catch { throw new Error('Cannot load sign-in methods. Check your network and try again.'); }
+  catch (error) {
+    const code = error?.code;
+    const diagnostic = PROVIDER_DIAGNOSTICS.has(code) ? code : 'AUTH_REQUEST_FAILED';
+    warn(`cindy-host login: provider discovery failed [${diagnostic}]`);
+    if (diagnostic === 'REGION_MISMATCH') throw new Error('Cannot load sign-in methods. Check the Host region and auth deployment.');
+    throw new Error('Cannot load sign-in methods. Try again later.');
+  }
   const social = providers.social ?? [];
   const supported = social.map((provider) => ({ type: 'social', providerOrConnectionId: provider }));
   if (providers.phone && phoneLogin && region === (packageRegion ?? hostPackageRegion())) {
