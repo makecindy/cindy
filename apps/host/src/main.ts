@@ -6207,6 +6207,7 @@ function startDeviceLink(): void {
     },
   });
   deviceLink = createHostDeviceLink({
+    providerDirectory: { services: hostWiringServices, link: () => deviceLink, realm },
     dispatchHistoryQuery: productionOwner?.dispatchHistoryQuery,
     invokeLearn: (channel, args, assertAuthorized) =>
       invokeHostLearnFromDevice(ipcRoute, instanceId, getActiveDataOwnerPushStamp(), channel, args, assertAuthorized),

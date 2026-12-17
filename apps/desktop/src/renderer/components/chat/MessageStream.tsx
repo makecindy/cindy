@@ -3629,6 +3629,8 @@ export function MessageStream({
   const focusedRenderItemKey = useMemo(() => focusAnchorClientId
     ? renderItemKeyForClientId(renderMetadataItems, focusAnchorClientId)
     : null, [renderMetadataItems, focusAnchorClientId]);
+  const focusNeedsWindow = Boolean(pendingFocusRequestKey && focusedRenderItemKey &&
+    !visibleRenderItems.some((item) => item.key === focusedRenderItemKey));
   const prevViewportEntriesRef = useRef<Array<{ key: string; retain: boolean }>>([]);
   const viewportEntries = useMemo(() => {
     const next = visibleMetadataItems.map((item, index) => ({
@@ -4097,6 +4099,7 @@ export function MessageStream({
     const lastItemKey = allRenderItems.at(-1)?.key ?? null;
     const missingFocus = lastMissingFocusRef.current;
     if (
+      !focusedRenderItemKey &&
       missingFocus?.clientId === focusMessageClientId &&
       missingFocus.requestKey === focusRequestKey &&
       missingFocus.itemCount === allRenderItems.length &&
@@ -4125,7 +4128,7 @@ export function MessageStream({
     if (typeof setIsTurnTopAnchored !== 'undefined') {
       setIsTurnTopAnchored(false);
     }
-    if (!visibleRenderItems.some((item) => item.key === targetKey)) {
+    if (focusNeedsWindow) {
       setFirstVisibleItemKey(targetKey);
       setAnchoredForwardItems(RENDER_WINDOW_FIRST_PAINT_ITEMS);
       return;
@@ -4174,6 +4177,7 @@ export function MessageStream({
     focusMessageClientId,
     focusRequestKey,
     focusedRenderItemKey,
+    focusNeedsWindow,
     visibleRenderItems,
     beginProgrammaticScroll,
     cancelFocusJump,
@@ -6704,6 +6708,7 @@ export function MessageStream({
                 <MessageViewport apiRef={messageViewportRef} options={{
                   entries: viewportEntries, scrollRef, itemsRef, followRef: isNearBottomRef,
                   prioritizeViewport,
+                  ownerPositionsEntry: focusNeedsWindow,
                   initialAnchor: restoringRef.current ? restoreSnapshotRef.current?.viewportTopKey : undefined,
                   initialHeights: restoringRef.current ? restoreSnapshotRef.current?.itemHeights?.byKey : undefined,
                   disabled: shareSelectionActive,
