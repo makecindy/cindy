@@ -29,10 +29,10 @@ const worktreeMetaFields = {
   sourceBranch: 'required', createdAt: 'required', generation: 'optional', recoveryKey: 'optional',
   quarantinePath: 'optional', backgroundCheckoutPending: 'optional', ephemeral: 'optional', pendingCommit: 'optional', creationMs: 'optional', sparseProfile: 'optional', multibox: 'optional',
   multiboxEnv: 'optional', multiboxWarnings: 'optional', pendingSessionTransfer: 'optional', ownerStamp: 'optional',
-} as const satisfies ResultFields<Omit<WorktreeMeta, 'activatingBranch'>>;
+} as const satisfies ResultFields<Omit<WorktreeMeta, 'activatingBranch' | 'projectSubdir'>>;
 
-function sanitizeCreatedWorktreeMeta(meta: WorktreeMeta): Omit<WorktreeMeta, 'activatingBranch'> {
-  const { activatingBranch: _activatingBranch, ...wire } = meta;
+function sanitizeCreatedWorktreeMeta(meta: WorktreeMeta): Omit<WorktreeMeta, 'activatingBranch' | 'projectSubdir'> {
+  const { activatingBranch: _activatingBranch, projectSubdir: _projectSubdir, ...wire } = meta;
   return wire;
 }
 const pendingSessionTransferFields = { sessionId: 'required', delegationId: 'required', requestingBotId: 'required' } as const;
@@ -122,6 +122,7 @@ export function worktreeLifecycleIpcBindings(deps: { writes?: HostWorktreeWriteP
         const result = await lifecycle.createWorktree({ ...request, baseRepo: repo.root }, {
           awaitFullCheckout: true,
           refreshDefaultSource: true,
+          projectDir: repo.physical,
           signal: ctx.signal,
           assertWriteAllowed: scope.assertWriteAllowed,
           ...(document && publish ? { onProgress(progress: WorktreeProvisioningProgress) {

@@ -134,7 +134,7 @@ export async function scopeAuthorizesDirectory(scope: OwnerWorktreeScope, dir: s
   return (await resolveOwnedDirectory(dir, scope)) !== null;
 }
 
-export type HostWorktreeMeta = Omit<WorktreeMeta, 'multiboxWarnings' | 'activatingBranch'>;
+export type HostWorktreeMeta = Omit<WorktreeMeta, 'multiboxWarnings' | 'activatingBranch' | 'projectSubdir'>;
 
 const WORKTREE_META_KEYS = [
   'sessionId', 'name', 'path', 'baseRepo', 'branch', 'sourceBranch', 'createdAt', 'generation',

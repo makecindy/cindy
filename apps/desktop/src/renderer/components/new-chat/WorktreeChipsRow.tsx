@@ -66,6 +66,7 @@ import {
   resolveEffectiveSparseProfile,
   writeWorktreeSparseProfilePref,
 } from '@/lib/worktreeSparseProfilePref';
+import { draftProjectSuffix } from '@/features/cc-agent/draftWorktreeReadiness';
 import type { DetectCwdResp } from '@/lib/worktree.types';
 import type { WorktreeSparseProfileOption } from '../../../shared/worktreeSparseProfile';
 
@@ -521,7 +522,9 @@ export function WorktreeChipsRow({
 
   const defaultSourceBranch = branches.loading
     ? ''
-    : branches.remoteDefaultBranch ||
+    : !deviceLinkDeviceId && baseRepo && cwd && draftProjectSuffix(baseRepo, cwd)
+      ? actualBranch
+      : branches.remoteDefaultBranch ||
       (branches.branches.includes('main')
         ? 'main'
         : branches.branches.includes('master')
