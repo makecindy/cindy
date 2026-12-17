@@ -2,13 +2,16 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { HOST_MIGRATION_PROGRESS as route } from '@cindy/maker-shared/host-channel-contract';
+import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.js';
 import { captureDbMigrationStartupReader, subscribeDbMigrationStartupProgress } from '../../../desktop/src/main/localDb/dbMigrationStartupState.js';
+import { createWorkspaceStartupProgress } from '../agent/wave4/workspaceStartupProgressCore.js';
 
-interface Scope { owner: string; realm: string; generation: number }
+interface Scope { owner: string; realm: string | null; generation: number; ownerRoot?: string; userDataDir?: string }
 interface Binding { challenge: string; response?: ServerResponse }
 
 export function createMigrationProgress() {
-  let opener: { scope: Scope; current: () => boolean } | undefined;
+  const workspace = createWorkspaceStartupProgress();
+  let opener: { scope: { owner: string; realm: string; generation: number }; current: () => boolean } | undefined;
   const producer = new AsyncLocalStorage<object>();
   let read: ReturnType<typeof captureDbMigrationStartupReader> = () => null;
   let settled = false;
@@ -24,7 +27,7 @@ export function createMigrationProgress() {
       binding.response?.write('data: ' + JSON.stringify(frame(done)) + '\n\n');
     }
   }
-  function finish(notify = true) {
+  function finishMigration(notify = true) {
     settled = true;
     unsubscribe?.();
     unsubscribe = undefined;
@@ -35,25 +38,42 @@ export function createMigrationProgress() {
     bindings.clear();
     if (notify) wake();
   }
+  function finish(notify = true) {
+    finishMigration(notify);
+    workspace.finish(notify);
+  }
   return {
     finish,
     async open<T>(scope: Scope, current: () => boolean, openDb: () => Promise<T>) {
-      finish(false);
-      const active = { scope, current };
+      const workspaceScope = {
+        ...scope,
+        ownerRoot: scope.ownerRoot ?? (scope.userDataDir ? ownerScopedPath(scope.userDataDir, scope.owner) : undefined),
+      };
+      const runWorkspace = () => workspace.open(workspaceScope, current, openDb);
+      if (scope.realm === null) {
+        finishMigration();
+        return runWorkspace();
+      }
+      finishMigration(false);
+      const active = { scope: { owner: scope.owner, realm: scope.realm, generation: scope.generation }, current };
       opener = active;
       settled = false;
       wake();
       unsubscribe = subscribeDbMigrationStartupProgress(() => {
         if (producer.getStore() !== active) return;
-        if (!current()) { finish(); return; }
+        if (!current()) { finishMigration(); return; }
         read = captureDbMigrationStartupReader();
         publish(false);
       });
-      try { return await producer.run(active, openDb); }
-      finally { if (opener === active) finish(); }
+      try { return await producer.run(active, runWorkspace); }
+      finally { if (opener === active) finishMigration(); }
     },
     get bindingCount() { return bindings.size; },
+    get workspaceBindingCount() { return workspace.bindingCount; },
     async serve(req: IncomingMessage, res: ServerResponse, path: string, startupSettled: () => boolean) {
+      if (workspace.matches(path, req.headers)) {
+        return workspace.serve(req, res, path, startupSettled);
+      }
       const reply = (status: number, body?: unknown) => {
         res.writeHead(status, { 'cache-control': 'no-store', 'content-type': 'application/json' });
         res.end(JSON.stringify(body));
