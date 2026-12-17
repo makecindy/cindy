@@ -4,7 +4,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
+import Database from 'better-sqlite3';
 import { runDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.js';
+import { ghostInstallApprovalToken } from '../../../desktop/src/shared/ghost.js';
+import { installedGhostStoragePart } from '../../../desktop/src/shared/pluginIdentity.js';
 import { writeTestCindyPackage } from '../../../desktop/src/main/cindy-brain/__tests__/cindyPackageFixture.js';
 import { configureGhostSnapshotProcess } from '../../../desktop/src/main/cindy-brain/ghostSnapshotCapability.js';
 import { PluginMarketService } from '../../../desktop/src/main/plugin-market/service.js';
@@ -47,6 +50,11 @@ const entry = entries.find(item => item.channel === channel)!;
 const id = 'c' + 'a'.repeat(24);
 const releaseId = 'c' + '1'.repeat(24);
 const serverRoot = 'https://plugins.invalid';
+const shareRoot = 'https://share.invalid';
+const objectRoot = 'https://objects.invalid';
+const snapshotId = 'S'.repeat(32);
+const shareId = 's'.repeat(32);
+const shareOperationId = 'wave4-share-op-' + '1'.repeat(16);
 const ghostId = 'shared-tool';
 const version = '1.0.0';
 const manifest = { schemaVersion: 3, minCindyVersion: '0.1.61', id: ghostId, name: 'Shared tool',
@@ -69,7 +77,9 @@ async function prepareMarket(t: TestContext, cleanup: ReturnType<typeof lifoClea
   });
   process.env.CINDY_HOST_ENDPOINT_DIR = base;
   for (const file of ['endpoint.json', 'endpoint.global.json']) {
-    fs.writeFileSync(path.join(base, file), JSON.stringify({ authApiBaseUrl: 'https://auth.invalid', pluginApiBaseUrl: serverRoot }));
+    fs.writeFileSync(path.join(base, file), JSON.stringify({
+      authApiBaseUrl: 'https://auth.invalid', pluginApiBaseUrl: serverRoot, shareBaseUrl: shareRoot,
+    }));
   }
   configureGhostSnapshotProcess(createSnapshotProcess);
   const manager = createHostGhostManager({ userDataDir: profile, ownerId: owner, trustedSeedRoots: [] });
@@ -110,6 +120,15 @@ async function prepareMarket(t: TestContext, cleanup: ReturnType<typeof lifoClea
     await lifecycle.installMarket(id, { expectedReleaseId: releaseId, allowSourceReplacement: false }, async () => true, access);
     assert.equal(ledger.installationForPlugin({ ghostId, namespace: null })?.releaseId, releaseId);
   }
+  const localPkg = await writeTestCindyPackage(path.join(base, 'local-share-tool.cindy'), {
+    ...manifest, id: 'local-share-tool', name: 'Local share tool',
+  }, { 'main.js': 'export {}' });
+  const localInstalled = await manager.install(localPkg, { namespace: 'local', uiCapabilityApproved: true });
+  assert.ok(!('rejection' in localInstalled));
+  const localShareTarget = {
+    instanceId: installedGhostStoragePart(localInstalled.ghost),
+    expected: { version: localInstalled.ghost.manifest.version, approvalToken: ghostInstallApprovalToken(localInstalled.ghost.approval) },
+  };
   manager.list();
   assert.ok(manager.readUninstallRoster());
   const sent: Hop[] = [];
@@ -120,18 +139,60 @@ async function prepareMarket(t: TestContext, cleanup: ReturnType<typeof lifoClea
     async invalidate() { assert.fail('unexpected invalidation'); },
   });
   const page = { schemaVersion: 2, plugins: [plugin], nextCursor: null, counts: null };
+  const localShareSnapshot = {
+    schemaVersion: 1 as const, snapshotId, ghostId: 'local-share-tool', version, name: 'Local share tool',
+    description: null, author: null, icon: null, createdAt: '2026-12-17T00:00:00.000Z',
+    sizeBytes: 1, sha256: 'a'.repeat(64), contentSha256: 'b'.repeat(64),
+  };
   t.mock.method(hostOutbound, 'outboundFetch', async (url: string, init: RequestInit, check: () => void) => {
     const dest = new URL(url);
-    assert.equal(dest.origin, serverRoot);
+    assert.ok([serverRoot, shareRoot, objectRoot].includes(dest.origin), dest.origin);
     assert.equal(init.redirect, 'error');
     const headers = new Headers(init.headers);
-    const hop: Hop = { path: dest.pathname, method: init.method!, body: init.body ? JSON.parse(String(init.body)) : null,
+    const bodyText = typeof init.body === 'string' ? init.body : '';
+    const hop: Hop = { path: dest.pathname, method: init.method!, body: bodyText ? JSON.parse(bodyText) : null,
       authorization: headers.get('authorization'), version: headers.get('x-cindy-version') };
     await state.before?.(hop);
     check();
     sent.push(hop);
     const override = await state.after?.(hop);
     if (override) return override;
+    if (dest.origin === objectRoot && hop.path === '/upload') {
+      assert.equal(hop.method, 'PUT');
+      assert.equal(hop.authorization, null);
+      if (init.body && typeof init.body !== 'string') {
+        for await (const _chunk of init.body as AsyncIterable<Uint8Array>) void _chunk;
+      }
+      return Response.json({});
+    }
+    if (hop.path === `/api/local-plugin-shares/${snapshotId}`) return Response.json(localShareSnapshot);
+    if (hop.path === '/api/local-plugin-shares/check') {
+      const input = hop.body as { contentSha256: string };
+      return Response.json({ status: 'upload_required', contentSha256: input.contentSha256 });
+    }
+    if (hop.path === '/api/local-plugin-shares/uploads') {
+      const input = hop.body as { sha256: string; contentSha256: string; sizeBytes: number };
+      Object.assign(localShareSnapshot, { sha256: input.sha256, contentSha256: input.contentSha256, sizeBytes: input.sizeBytes });
+      return Response.json({
+        status: 'uploading', snapshotId, expiresAt: new Date(Date.now() + 60_000).toISOString(),
+        putUrl: `${objectRoot}/upload`,
+        headers: { 'Content-Type': 'application/octet-stream', 'x-oss-forbid-overwrite': 'true' },
+      });
+    }
+    if (hop.path === `/api/local-plugin-shares/uploads/${snapshotId}/commit`) {
+      return Response.json({
+        status: 'ready', snapshotId, expiresAt: new Date(Date.now() + 60_000).toISOString(), snapshot: localShareSnapshot,
+      });
+    }
+    if (hop.path === '/api/shares') {
+      const input = hop.body as { kind: string; includeAttribution: boolean };
+      return Response.json({
+        schemaVersion: 1, kind: input.kind, shareId, includeAttribution: input.includeAttribution,
+        url: `${shareRoot}/s/${shareId}`, imageSvg: '<svg />', snapshot: localShareSnapshot,
+        plugin: { schemaVersion: 1, pluginId: id, name: manifest.name, description: null, author: null, version, publishedAt: '2026-07-23T00:00:00.000Z' },
+        ...(input.includeAttribution ? { attribution: { displayName: 'Dash' } } : {}),
+      });
+    }
     if (hop.path === mine) return Response.json(hop.method === 'PUT' ? reviews.created : reviews.unrated);
     if (hop.path.endsWith('/reviews')) return Response.json(reviews.page);
     if (hop.path.endsWith('/resolve')) {
@@ -147,7 +208,7 @@ async function prepareMarket(t: TestContext, cleanup: ReturnType<typeof lifoClea
     if (['/api/plugins', '/api/plugins/catalog', '/api/plugins/defaults'].includes(hop.path)) return Response.json(page);
     throw new Error('Unexpected market path');
   });
-  return { runtime, serverApi, sent, hooks: state };
+  return { runtime, serverApi, sent, hooks: state, localShareTarget };
 }
 
 function seed(root: string, label: string) {
@@ -241,17 +302,42 @@ async function fixture(context: TestContext, { legacy, install }: { legacy?: boo
   const confirmations = owners.bindConfirmations(original);
   const prepared = install === undefined ? null : await prepareMarket(context, t, root, profile, real, install);
   if (prepared) {
+    const vaultDb = new Database(path.join(root, 'vault.db'));
+    t.after(() => vaultDb.close());
+    vaultDb.exec('CREATE TABLE vault (id TEXT PRIMARY KEY, value TEXT NOT NULL)');
+    const vaultStore = {
+      read: (key: string) => (vaultDb.prepare('SELECT value FROM vault WHERE id = ?').pluck().get(key) as string | undefined) ?? null,
+      write: (key: string, val: string) => { vaultDb.prepare('INSERT OR REPLACE INTO vault VALUES (?, ?)').run(key, val); },
+      remove: (key: string) => { vaultDb.prepare('DELETE FROM vault WHERE id = ?').run(key); },
+      decrypt: (val: string) => val,
+      revision: () => 'rev-1',
+    };
     (await owners.beginStartup())({
       current: () => state.active, im: { official: () => null }, rotate: () => assert.fail(),
-      batch: { realm: () => 'global', market: {
-        profileDir: profile, admission, sessionControlAdmission, plugins: prepared.runtime,
-        serverApi: prepared.serverApi, layout: { version: '1.2.3', configDir: root, packaged: true },
-        get currentSessionToken() { return prepared.hooks.token; },
-        account: { authenticated: true, realm: 'global' },
-        accountUser: { id: 'owner-a', membershipKind: 'personal', orgId: null, orgSlug: null },
-        hostWriteRefusal: writable.reason,
-        inputQueue: { profileHoldGeneration: () => state.generation, profileHoldReason: writable.reason },
-      } },
+      batch: {
+        realm: () => 'global',
+        account: {
+          store: vaultStore, buildRegion: 'global', configDir: root,
+          deviceId: () => 'device-fixture', deviceName: () => 'fixture',
+          authFetch: () => assert.fail('unexpected auth fetch'),
+          withRefreshFlight: (_account, renew) => renew(),
+          logWarn: message => assert.fail(message),
+          owner() {
+            const stamp = getActiveDataOwnerPushStamp();
+            return { id: stamp.dataOwnerId, epoch: stamp.ownerGeneration, realm: 'global', passportId: stamp.dataOwnerId && 'passport-' + stamp.dataOwnerId };
+          },
+          accessToken: () => prepared.hooks.token,
+        },
+        market: {
+          profileDir: profile, admission, sessionControlAdmission, plugins: prepared.runtime,
+          serverApi: prepared.serverApi, layout: { version: '1.2.3', configDir: root, packaged: true },
+          get currentSessionToken() { return prepared.hooks.token; },
+          account: { authenticated: true, realm: 'global' },
+          accountUser: { id: 'owner-a', membershipKind: 'personal', orgId: null, orgSlug: null },
+          hostWriteRefusal: writable.reason,
+          inputQueue: { profileHoldGeneration: () => state.generation, profileHoldReason: writable.reason },
+        },
+      },
     });
     t.after(owners.retire);
   }
@@ -278,7 +364,7 @@ async function fixture(context: TestContext, { legacy, install }: { legacy?: boo
   const manifest = HOST_FAMILY_ASSEMBLY.filter(item => item.family === family);
   assert.equal(manifest.length, 1);
   const bindings = assembleHostFamilies(manifest, assembly)[family];
-  assert.equal(entries.length, 11);
+  assert.equal(entries.length, 15);
   assert.deepEqual(Object.keys(bindings).sort(), entries.map(entry => entry.channel).sort());
   const token = randomUUID();
   const mismatches: string[] = [];
@@ -483,7 +569,10 @@ test('the account catalog, installation and reviews round trip across native doc
   const { sent } = f.prepared!;
   await listed(await first.list(), f.expected);
   const before = f.snapshot();
-  assert.equal(entries.filter(item => item.access === 'write').map(item => item.channel).join(), 'plugin-market:put-my-review');
+  assert.equal(
+    entries.filter(item => item.access === 'write').map(item => item.channel).join(),
+    'plugin-market:prepare-local-share,plugin-market:prepare-share,plugin-market:put-my-review,plugin-market:release-local-share',
+  );
   for (const [name, args] of [['snapshot', []], ['query', [{ counts: false }]], ['lookup', [[ghostId]]]] as const) {
     const page = await result(first, name, [...args]);
     assert.ok(page.items.some((item: { pluginId: string }) => item.pluginId === id), name);
@@ -609,7 +698,10 @@ test('a Device Link execution cannot borrow a registered native window', async t
   for (const [suffix, args] of Object.entries({
     'list-sources': [], snapshot: [], query: [{}], lookup: [[ghostId]], recommendations: [], detail: [id],
     'review-target': [{ pluginId: id }], reviews: [target], 'my-review': [target],
-    'put-my-review': [target, draft], 'local-icons': [[]],
+    'put-my-review': [target, draft], 'local-icons': [[]], 'local-share-detail': [snapshotId],
+    'prepare-share': [id, { includeAttribution: false }],
+    'prepare-local-share': [f.prepared!.localShareTarget.instanceId, shareOperationId, { includeAttribution: false }, f.prepared!.localShareTarget.expected, false],
+    'release-local-share': [shareOperationId],
   })) await denied(await page.call(suffix, args));
   assert.equal(f.prepared!.sent.length, prior);
 });
@@ -633,3 +725,50 @@ for (const mode of ['release', 'switch', 'generation', 'navigation', 'abort', 'r
     assert.ok(f.prepared!.sent.some(hop => hop.path.endsWith('/' + id)));
   });
 }
+
+test('sharing channels round-trip over HTTP with document isolation, hold protection, and cleanup', async t => {
+  const f = await fixture(t, { install: false });
+  const first = await f.openWindow();
+  const second = await f.openWindow();
+  const { instanceId, expected } = f.prepared!.localShareTarget;
+
+  const prepared = await result(first, 'prepare-share', [id, { includeAttribution: true }]);
+  assert.deepEqual(prepared, {
+    title: manifest.name, url: `${shareRoot}/s/${shareId}`, imageSvg: '<svg />', attribution: { displayName: 'Dash' },
+  });
+
+  const detail = await result(first, 'local-share-detail', [snapshotId]);
+  assert.equal(detail.snapshotId, snapshotId);
+
+  const confirm = await result(first, 'prepare-local-share', [
+    instanceId, shareOperationId, { includeAttribution: false }, expected, false,
+  ]);
+  assert.deepEqual(confirm, { confirmationRequired: true });
+
+  await denied(await second.call('release-local-share', [shareOperationId]));
+
+  const published = await result(first, 'prepare-local-share', [
+    instanceId, shareOperationId, { includeAttribution: false }, expected, true,
+  ]);
+  assert.deepEqual(published, { title: 'Local share tool', url: `${shareRoot}/s/${shareId}`, imageSvg: '<svg />' });
+
+  const released = await first.call('release-local-share', [shareOperationId]);
+  assert.equal(released.status, 200);
+  assert.deepEqual(await released.json(), { ok: true });
+  await denied(await first.call('release-local-share', [shareOperationId]));
+
+  f.state.held = true;
+  f.state.generation++;
+  const beforeHold = f.prepared!.sent.length;
+  await denied(await first.call('prepare-share', [id, { includeAttribution: false }]));
+  assert.equal(f.prepared!.sent.length, beforeHold);
+  f.state.held = false;
+
+  f.beforeReply(() => { f.state.held = true; f.state.generation++; });
+  const afterHold = await result(first, 'prepare-share', [id, { includeAttribution: false }]);
+  assert.equal(afterHold.url, `${shareRoot}/s/${shareId}`);
+  f.state.held = false;
+
+  f.beforeReply(first.retire);
+  await denied(await first.call('prepare-share', [id, { includeAttribution: false }]));
+});

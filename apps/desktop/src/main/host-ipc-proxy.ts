@@ -1,4 +1,8 @@
 import { stripWindowMetadata, type HostWindowRoles } from './hostWindowRoleCore.js';
+import {
+  isMarketSharePrepareChannel,
+  recordHostIssuedShareUrl,
+} from './host-window-adapters/hostShareClipboardCore.js';
 import { DOCUMENT_LIFETIME_CONTROL, DOCUMENT_LIFETIME_MS, takeClientDirectorySelections } from './maker-ipc/writableDirectoryPickerGrant.js';
 import { onceWebContentsEvent, onWebContentsEvent } from './webContentsEventHubCore.js';
 import { request as requestHttp } from 'undici';
@@ -99,6 +103,7 @@ interface RegionalLink {
 
 export interface HostIpcProxy {
   captureWindow?: HostWindowRoles['capture'];
+  captureShareGrantScope?(documentSignal: AbortSignal): (() => boolean) | null;
   openRegional?(document: CallerDocument, target: RegionalPushDocumentTarget): Promise<RegionalLink>;
   receiveRegional?(channel: string, envelope: unknown, stamp: unknown): boolean;
   retireDocument?(document: string): void;
@@ -746,6 +751,19 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
   });
   return {
     captureWindow: deps.windows?.capture,
+    captureShareGrantScope(documentSignal) {
+      const generation = connectionGeneration;
+      const owner = { ...deps.readOwner() };
+      if (documentSignal.aborted || deps.isOwnerBoundaryPending?.() || !owner.canEnterApp) return null;
+      let pinnedInstance = instanceId;
+      return () => {
+        if (documentSignal.aborted || connectionGeneration !== generation || deps.isOwnerBoundaryPending?.()) return false;
+        if (pinnedInstance === null && instanceId !== null) pinnedInstance = instanceId;
+        if (pinnedInstance !== null && instanceId !== pinnedInstance) return false;
+        const current = deps.readOwner();
+        return current.canEnterApp && matchesHostIpcOwnerStamp(owner, current);
+      };
+    },
     receiveRegional(channel, envelope, ownerStamp) {
       const stream = deps.modelConnection?.();
       const value = envelope as { document?: unknown; streamId?: unknown; value?: unknown } | null;
@@ -983,7 +1001,7 @@ export function registerHostIpcProxies(input: {
     on?: RawOn;
     removeAllListeners?: (channel: string) => void;
   };
-  readonly proxy: Pick<HostIpcProxy, 'invoke' | 'captureEvent' | 'invalidate' | 'retireDocument' | 'captureWindow'>;
+  readonly proxy: Pick<HostIpcProxy, 'invoke' | 'captureEvent' | 'invalidate' | 'retireDocument' | 'captureWindow' | 'captureShareGrantScope'>;
   readonly admit: Readonly<Record<HostIpcSenderKind, (event: IpcMainInvokeEvent | IpcMainEvent) => void>>;
   readonly entries?: readonly HostIpcEntry[];
   readonly observeEvent?: (channel: string, event: IpcMainEvent, args: readonly unknown[]) => void;
@@ -1120,7 +1138,15 @@ export function registerHostIpcProxies(input: {
           return input.invoke ? input.invoke(event, entry, params, caller) : input.proxy.invoke(entry, params, caller);
         });
       }
-      return input.invoke ? input.invoke(event, entry, args, document) : input.proxy.invoke(entry, args, document);
+      const sharePrepare = isMarketSharePrepareChannel(entry.channel);
+      const shareScope = sharePrepare ? input.proxy.captureShareGrantScope?.(document.signal) ?? null : null;
+      const run = input.invoke ? input.invoke(event, entry, args, document) : input.proxy.invoke(entry, args, document);
+      if (!sharePrepare) return run;
+      const result = await run;
+      if (result && typeof result === 'object' && 'url' in result && typeof (result as { url?: unknown }).url === 'string' && shareScope?.()) {
+        recordHostIssuedShareUrl(event, (result as { url: string }).url, { signal: document.signal, isCurrent: shareScope });
+      }
+      return result;
     });
     registered.push(entry.channel);
   }
