@@ -284,6 +284,25 @@ describe('isSessionHiddenBySidebarRules', () => {
     expect([...hidden].sort()).toEqual(['auto', 'child', 'teammate-routine']);
   });
 
+  it.each([
+    { projectKey: 'local:/repo', deviceLinkDeviceId: undefined },
+    { projectKey: 'device:dev-B:/repo', deviceLinkDeviceId: 'dev-B' },
+  ])('keeps a task created in $projectKey visible before its first run', ({ projectKey, deviceLinkDeviceId }) => {
+    const task = makeSession({
+      id: 'scheduled',
+      workingDir: '/tmp/worktree',
+      createdBySession: { kind: 'session', sessionId: 'parent' },
+      deviceLinkDeviceId,
+      userSendAt: null,
+      _count: { messages: 0 },
+    });
+    const context = baseContext({ rules: { ...baseContext().rules, projects: [projectKey] } });
+    expect(isSessionHiddenBySidebarRules(task, context)).toBe(false);
+    expect(isSessionHiddenBySidebarRules({ ...task, projectDir: '/other' }, context)).toBe(true);
+    expect(isSessionHiddenBySidebarRules({ ...task, createdBySession: null }, context)).toBe(true);
+    expect(isSessionHiddenBySidebarRules({ ...task, workspaceKind: 'dialogue' }, context)).toBe(true);
+  });
+
   it('applies project, dialogue, hidden-project, vendor, lastActivity, and inbox snooze rules', () => {
     const sessions: Session[] = [
       makeSession({ id: 'repo-a-cc', workingDir: '/repo-a', projectDir: '/repo-a', agentKind: 'cc', updatedAt: '2026-11-30T11:00:00.000Z', userSendAt: '2026-11-30T11:00:00.000Z' }),

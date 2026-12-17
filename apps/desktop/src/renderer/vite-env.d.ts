@@ -1680,7 +1680,10 @@ interface ElectronAPI {
     ) => Promise<{ disabled: string[] }>;
     peekPendingInstall: () => Promise<import('../shared/cindyFile').PendingCindyFileInstall | null>;
     onChanged: (
-      callback: (payload: { ghosts: import('../shared/ghost').InstalledGhost[] }) => void,
+      callback: (payload: {
+        ghosts: import('../shared/ghost').InstalledGhost[];
+        rosterChanged?: boolean;
+      }) => void,
     ) => () => void;
     /** Host 校验 setup action 后请求打开固定的本地配置入口。 */
     onSetupNavigate: (
@@ -5166,6 +5169,7 @@ interface ElectronAPI {
     statRemotePath: (
       id: string,
       path: string,
+      intent?: 'select-project',
     ) => Promise<{ kind: 'dir' | 'file' | 'missing'; resolvedPath: string }>;
     mkdirPRemote: (id: string, path: string) => Promise<{ resolvedPath: string }>;
     setAutoConnect: (

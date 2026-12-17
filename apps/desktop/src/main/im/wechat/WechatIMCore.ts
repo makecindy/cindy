@@ -1442,8 +1442,8 @@ export class WechatIM extends BaseIM implements RichChannelIM {
             senderId: task.peerId, senderIsOwner: requesterIsOwner,
           } : {}),
         },
+        requesterIsOwner,
         ...(companion ? {
-          requesterIsOwner,
           messageOrigin: { chat: { kind: 'direct' as const }, sender: { id: task.peerId, isOwner: requesterIsOwner } },
         } : {}),
         ...(peerChatId ? {

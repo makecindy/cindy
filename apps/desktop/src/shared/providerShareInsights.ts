@@ -1,5 +1,8 @@
 import { z } from 'zod';
-import type { ProviderShareBudgetStatus } from './providerShareBudget';
+import type {
+  ProviderShareBudgetStatus,
+  ProviderShareMemberTokenLimitStatus,
+} from './providerShareBudget';
 import type { ProviderUsageDayView } from './providerShare';
 
 export const PROVIDER_SHARE_INSIGHTS_CHANNEL = 'provider-share:insights:v1';
@@ -59,6 +62,7 @@ export interface ProviderShareUsageDetails {
 export interface ProviderShareInsights {
   version: 1;
   memberBudget?: ProviderShareBudgetStatus | null;
+  memberTokenLimit?: ProviderShareMemberTokenLimitStatus | null;
   capabilities: ProviderShareVisibility;
   status: {
     quota: 'disabled' | 'ready' | 'unavailable';
@@ -122,6 +126,17 @@ const schema = z.object({
       tokens: number.min(0).nullable(), usedPercent: number.min(0).max(100).nullable(),
       limitPercent: number.positive().max(100), wouldBlock: z.boolean(), blocked: z.boolean(),
     })).max(32),
+  }).nullable().optional(),
+  memberTokenLimit: z.object({
+    state: z.enum(['recorded', 'empty', 'unavailable']),
+    enabled: z.boolean(),
+    windowStart: z.iso.date(),
+    windowEnd: z.iso.date(),
+    nextWindowAt: timestamp,
+    usedTokens: number.min(0).nullable(),
+    limitTokens: number.positive().nullable(),
+    wouldBlock: z.boolean(),
+    blocked: z.boolean(),
   }).nullable().optional(),
   capabilities: z.object({ quota: z.boolean(), usage: z.boolean() }),
   status: z.object({
