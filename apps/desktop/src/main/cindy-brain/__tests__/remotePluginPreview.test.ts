@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { request } from 'node:http';
+import { request, Server } from 'node:http';
 import {
   closeRemotePluginPreviews,
   openRemotePluginPreview,
@@ -83,9 +83,11 @@ afterEach(async () => {
 });
 
 describe('remote plugin preview relay', () => {
-  it('accepts only loopback http preview targets with valid ids', () => {
+  it('accepts HTTP and HTTPS loopback preview targets with valid ids', () => {
     expect(parseRemotePluginPreviewTarget(target).url).toBe(target.url);
-    for (const url of ['https://127.0.0.1:4310/', 'http://example.com/', 'http://user:pw@127.0.0.1/', 'file:///etc/passwd'])
+    for (const url of ['https://127.0.0.1:4310/', 'https://localhost.:4310/', 'https://[::1]:4310/'])
+      expect(parseRemotePluginPreviewTarget({ ...target, url }).url).toBe(url);
+    for (const url of ['https://example.com/', 'http://example.com/', 'http://user:pw@127.0.0.1/', 'file:///etc/passwd'])
       expect(() => parseRemotePluginPreviewTarget({ ...target, url })).toThrow('INVALID_PREVIEW_TARGET');
     expect(() => parseRemotePluginPreviewTarget({ ...target, pageId: 'bad id' })).toThrow('INVALID_PREVIEW_TARGET');
   });
@@ -184,6 +186,49 @@ describe('remote plugin preview relay', () => {
     await openRemotePluginPreview(deps, { ...target, intentId: 'intent-2' });
     expect(calls).toContainEqual({ actionId: 'intent:ack', input: { pageId: 'page-1', intentId: 'intent-1' } });
     await expect(get(first.url)).rejects.toThrow();
+  });
+
+  it('keeps one service when multiple opens replace a preview and releases every intent', async () => {
+    const { deps, calls } = makeDeps({});
+    const first = await openRemotePluginPreview(deps, target);
+    const [middle, last] = await Promise.all([
+      openRemotePluginPreview(deps, { ...target, intentId: 'intent-2' }),
+      openRemotePluginPreview(deps, { ...target, intentId: 'intent-3' }),
+    ]);
+    await expect(get(first.url)).rejects.toThrow();
+    await expect(get(middle.url)).rejects.toThrow();
+    expect((await get(last.url)).status).toBe(302);
+    await closeRemotePluginPreviews();
+    await expect(get(last.url)).rejects.toThrow();
+    expect(calls.filter(({ actionId }) => actionId === 'intent:ack').map(({ input }) => input.intentId))
+      .toEqual(['intent-1', 'intent-2', 'intent-3']);
+  });
+
+  it('keeps the global service limit when different plugins open together', async () => {
+    const { deps } = makeDeps({});
+    const [oldest, ...active] = await Promise.all(Array.from({ length: 5 }, (_, index) =>
+      openRemotePluginPreview(deps, { ...target, pluginId: `plugin-${index}` })));
+    await expect(get(oldest.url)).rejects.toThrow();
+    await expect(Promise.all(active.map(async ({ url }) => (await get(url)).status))).resolves.toEqual([302, 302, 302, 302]);
+  });
+
+  it('logs a throttled, controlled diagnostic if the local listener fails to start', async () => {
+    const listen = vi.spyOn(Server.prototype, 'listen');
+    function rejectListen(this: Server) {
+      queueMicrotask(() => this.emit('error', new Error('private-preview-data')));
+      return this;
+    }
+    listen.mockImplementationOnce(rejectListen).mockImplementationOnce(rejectListen);
+    try {
+      const { deps } = makeDeps({});
+      await expect(openRemotePluginPreview(deps, target)).rejects.toThrow('PREVIEW_LISTEN_FAILED');
+      await expect(openRemotePluginPreview(deps, target)).rejects.toThrow('PREVIEW_LISTEN_FAILED');
+      expect(warn.mock.calls).toEqual([['preview open failed', { stage: 'listen', code: 'PREVIEW_LISTEN_FAILED' }]]);
+      const { url } = await openRemotePluginPreview(deps, target);
+      expect((await get(url)).status).toBe(302);
+    } finally {
+      listen.mockRestore();
+    }
   });
 
   it('stops serving after the signed-in account changes', async () => {

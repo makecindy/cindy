@@ -1,4 +1,4 @@
-import { createServer, type Server } from 'node:http';
+import { createServer } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import {
   PLUGIN_COLLECTION,
@@ -8,7 +8,7 @@ import {
   type PluginPageFetchResult,
 } from '@cindy/device-link';
 import {
-  isRemotePluginLoopbackPreviewUrl,
+  classifyRemotePluginPreviewUrl,
   type RemotePluginPreviewTarget,
 } from '../../shared/remotePluginPreview.js';
 import { createLogger } from '../logger.js';
@@ -39,6 +39,7 @@ const IDLE_CLOSE_MS = 30 * 60 * 1000;
 const MAX_LIFETIME_MS = 2 * 60 * 60 * 1000;
 const MAX_PREVIEWS = 4;
 const BUSY_RETRIES = 4;
+const OPEN_FAILURE_LOG_INTERVAL_MS = 60_000;
 const TEXT_MIME = /^(text\/|application\/(javascript|json|xml|xhtml\+xml)|image\/svg\+xml)/i;
 
 type InvokeResult = { ok: true; result: unknown } | { ok: false; error?: { code: string; message?: string } };
@@ -52,13 +53,31 @@ export interface RemotePluginPreviewDeps {
   wait?(ms: number): Promise<void>;
 }
 
-interface Preview {
-  key: string;
-  target: RemotePluginPreviewTarget;
-  close(): Promise<void>;
+const previews = new Map<string, () => Promise<void>>();
+let previewLifecycleTail = Promise.resolve();
+const openFailureStages = new Map([
+  ['INVALID_PREVIEW_TARGET', 'validate'],
+  ['PREVIEW_UNAVAILABLE', 'authorize'],
+  ['PREVIEW_CLOSED', 'authorize'],
+  ['PREVIEW_LISTEN_FAILED', 'listen'],
+]);
+const lastOpenFailure = new Map<string, number>();
+
+function runPreviewLifecycle<T>(work: () => Promise<T>): Promise<T> {
+  const result = previewLifecycleTail.then(work);
+  previewLifecycleTail = result.then(() => undefined, () => undefined);
+  return result;
 }
 
-const previews = new Map<string, Preview>();
+function logOpenFailure(error: unknown): void {
+  const message = error instanceof Error ? error.message : '';
+  const stage = openFailureStages.get(message);
+  const code = stage ? message : 'PREVIEW_OPEN_FAILED';
+  const now = Date.now();
+  if (now - (lastOpenFailure.get(code) ?? -Infinity) < OPEN_FAILURE_LOG_INTERVAL_MS) return;
+  lastOpenFailure.set(code, now);
+  log.warn('preview open failed', { stage: stage ?? 'open', code });
+}
 
 export function parseRemotePluginPreviewTarget(raw: unknown): RemotePluginPreviewTarget {
   const value = raw as Partial<RemotePluginPreviewTarget> | null;
@@ -67,7 +86,7 @@ export function parseRemotePluginPreviewTarget(raw: unknown): RemotePluginPrevie
     typeof value !== 'object' ||
     !['deviceId', 'pluginId', 'pageId', 'intentId'].every((key) => typeof value[key as keyof RemotePluginPreviewTarget] === 'string'
       && ID_RE.test(value[key as keyof RemotePluginPreviewTarget] as string)) ||
-    !isRemotePluginLoopbackPreviewUrl(value.url)
+    classifyRemotePluginPreviewUrl(value.url) !== 'loopback'
   )
     throw new Error('INVALID_PREVIEW_TARGET');
   return {
@@ -183,13 +202,31 @@ export async function openRemotePluginPreview(
   deps: RemotePluginPreviewDeps,
   raw: unknown,
 ): Promise<{ ok: true; url: string }> {
-  const target = parseRemotePluginPreviewTarget(raw);
-  const owner = deps.owner();
-  if (!owner) throw new Error('PREVIEW_UNAVAILABLE');
-  deps.assertTarget(target.deviceId);
+  try {
+    const target = parseRemotePluginPreviewTarget(raw);
+    const owner = deps.owner();
+    if (!owner) throw new Error('PREVIEW_UNAVAILABLE');
+    return await runPreviewLifecycle(() => startRemotePluginPreview(deps, target, owner));
+  } catch (error) {
+    logOpenFailure(error);
+    throw error;
+  }
+}
+
+async function startRemotePluginPreview(
+  deps: RemotePluginPreviewDeps,
+  target: RemotePluginPreviewTarget,
+  owner: string,
+): Promise<{ ok: true; url: string }> {
+  const assertOwnerAndTarget = () => {
+    if (deps.owner() !== owner) throw new Error('PREVIEW_CLOSED');
+    deps.assertTarget(target.deviceId);
+  };
+  assertOwnerAndTarget();
   const key = `${target.deviceId}\n${target.pluginId}`;
-  await previews.get(key)?.close();
-  while (previews.size >= MAX_PREVIEWS) await previews.values().next().value?.close();
+  await previews.get(key)?.();
+  while (previews.size >= MAX_PREVIEWS) await previews.values().next().value?.();
+  assertOwnerAndTarget();
   const now = deps.now ?? Date.now;
   const remote = new URL(target.url);
   const token = randomBytes(24).toString('hex');
@@ -200,31 +237,27 @@ export async function openRemotePluginPreview(
   let lastUsed = openedAt;
   let closed = false;
   let origin = '';
-  let server: Server | undefined;
+  let sweep: ReturnType<typeof setInterval> | undefined;
+  let closing: Promise<void> | undefined;
   const current = () => !closed && deps.owner() === owner && now() - openedAt < MAX_LIFETIME_MS;
   const assertCurrent = () => {
     if (!current()) throw new Error('PREVIEW_CLOSED');
     deps.assertTarget(target.deviceId);
   };
-  const close = async () => {
-    if (closed) return;
+  const close = () => closing ??= closePreview();
+  const closePreview = async (acknowledge = true) => {
     closed = true;
     clearInterval(sweep);
-    if (previews.get(key)?.close === close) previews.delete(key);
-    if (server?.listening) {
+    if (server.listening) {
+      const stopped = new Promise<void>((resolve) => server.close(() => resolve()));
       server.closeAllConnections();
-      await new Promise<void>((resolve) => server!.close(() => resolve()));
+      await stopped;
     }
-    if (deps.owner() === owner)
-      await pluginInvoke(deps, target, 'intent:ack', {}).catch(() => undefined);
+    if (previews.get(key) === close) previews.delete(key);
+    if (acknowledge && deps.owner() === owner)
+      void pluginInvoke(deps, target, 'intent:ack', {}).catch(() => undefined);
   };
-  const sweep = setInterval(() => {
-    if (!current() || now() - lastUsed > IDLE_CLOSE_MS) void close();
-  }, 60_000);
-  sweep.unref?.();
-  const preview: Preview = { key, target, close };
-  previews.set(key, preview);
-  server = createServer((req, res) => {
+  const server = createServer((req, res) => {
     res.setHeader('Content-Security-Policy', REMOTE_PLUGIN_PREVIEW_CSP);
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), display-capture=()');
     res.setHeader('Cache-Control', 'no-store');
@@ -298,24 +331,33 @@ export async function openRemotePluginPreview(
         deny(502);
       });
   });
+  let listening = false;
   try {
     await new Promise<void>((resolve, reject) => {
-      server!.once('error', reject);
-      server!.listen(0, '127.0.0.1', () => {
-        server!.off('error', reject);
+      server.once('error', reject);
+      server.listen(0, '127.0.0.1', () => {
+        server.off('error', reject);
         resolve();
       });
     });
+    listening = true;
     server.unref();
     origin = `http://127.0.0.1:${(server.address() as { port: number }).port}`;
     assertCurrent();
+    previews.set(key, close);
+    sweep = setInterval(() => {
+      if (!current() || now() - lastUsed > IDLE_CLOSE_MS) void close();
+    }, 60_000);
+    sweep.unref?.();
     return { ok: true, url: `${origin}/${token}/` };
   } catch (error) {
-    await close();
-    throw error;
+    await closePreview(false);
+    throw listening ? error : new Error('PREVIEW_LISTEN_FAILED');
   }
 }
 
-export async function closeRemotePluginPreviews(): Promise<void> {
-  await Promise.allSettled([...previews.values()].map((preview) => preview.close()));
+export function closeRemotePluginPreviews(): Promise<void> {
+  return runPreviewLifecycle(async () => {
+    await Promise.allSettled([...previews.values()].map((close) => close()));
+  });
 }

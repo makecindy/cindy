@@ -154,6 +154,15 @@ describe('openUrlInSidebarBrowser', () => {
     expect(getBucket('s2').tabs).toHaveLength(1);
   });
 
+  it('does not write a tab when the account changes while its sidebar is loading', async () => {
+    vi.mocked(ensureHydrated).mockImplementationOnce(async () => {
+      setDataOwnerGeneration('owner-b', 2);
+    });
+    await openUrlInSidebarBrowser('s1', 'https://example.com/', previewOptions());
+    expect(addTab).not.toHaveBeenCalled();
+    expect(requestRightSidebarVisibility).not.toHaveBeenCalled();
+  });
+
   it('does not request visibility when addTab rejects (caller surfaces the error)', async () => {
     vi.mocked(addTab).mockRejectedValueOnce(new Error('boom'));
     await expect(openUrlInSidebarBrowser('s1', 'https://example.com/')).rejects.toThrow('boom');

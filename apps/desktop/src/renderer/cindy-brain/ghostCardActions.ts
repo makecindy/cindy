@@ -14,7 +14,7 @@ import { openUrlInSidebarBrowser } from '@/features/right-sidebar/lib/openInSide
 import { i18n } from '@/i18n';
 import { isWindowHidden } from '@/lib/hiddenAnimationGate';
 import { toast } from '@/lib/toast';
-import { isRemotePluginLoopbackPreviewUrl } from '../../shared/remotePluginPreview';
+import { classifyRemotePluginPreviewUrl } from '../../shared/remotePluginPreview';
 import type { GhostCardModelSelection } from '../../shared/ghost';
 import { parsePluginInstanceId } from '../../shared/pluginIdentity';
 import { getGhostCardEntry, isRemoteCardSessionRetained, isUnloadedRemoteCard, refreshRemoteCard, type GhostRemoteCardSource } from './ghostCardStore';
@@ -355,37 +355,37 @@ function startPolling(key: string, lease: Lease, callId: string, sessionId: stri
 
 type PreviewIntent = Extract<PluginNativeIntent, { kind: 'preview' }>;
 
-function isHttpsUrl(value: string): boolean {
-  try {
-    const url = new URL(value);
-    return url.protocol === 'https:' && !url.username && !url.password;
-  } catch {
-    return false;
-  }
-}
-
 async function openRemoteCardPreview(lease: Lease, sessionId: string, intent: PreviewIntent): Promise<void> {
   const ack = () => invokePlugin(lease.deviceId, lease.pluginId, 'intent:ack', { pageId: lease.pageId, intentId: intent.id }).catch(() => undefined);
   if (!isCardInteractionCurrent(lease, sessionId)) return;
+  const destination = classifyRemotePluginPreviewUrl(intent.url);
   let url: string;
-  if (isRemotePluginLoopbackPreviewUrl(intent.url)) {
+  if (destination === 'loopback') {
     try {
       url = (await window.electronAPI.ghosts.openRemotePreview({
         deviceId: lease.deviceId, pluginId: lease.pluginId, pageId: lease.pageId, intentId: intent.id, url: intent.url,
       })).url;
     } catch {
-      void ack();
-      if (isCardInteractionCurrent(lease, sessionId)) toast.error(i18n.t('chat.remoteFile.previewFailed'));
+      if (isCardInteractionCurrent(lease, sessionId)) {
+        void ack();
+        toast.error(i18n.t('chat.remoteFile.previewFailed'));
+      }
       return;
     }
     lease.previewUntil = Date.now() + PREVIEW_KEEPALIVE_MS;
   } else {
     void ack();
-    if (!isHttpsUrl(intent.url)) return;
+    if (destination !== 'external') return;
     url = intent.url;
   }
   if (!isCardInteractionCurrent(lease, sessionId)) return;
-  await openUrlInSidebarBrowser(sessionId, url, { userInitiated: false }).catch(() => undefined);
+  await openUrlInSidebarBrowser(sessionId, url, {
+    userInitiated: false,
+    pluginPreview: {
+      instanceId: lease.pluginId,
+      ownerStamp: { dataOwnerId: lease.owner.dataOwnerId, ownerGeneration: lease.owner.generation },
+    },
+  }).catch(() => undefined);
   const identity = await readRemoteCardIdentity(lease.deviceId, sessionId, lease.pluginId, currentDocumentLocale()).catch(() => null);
   if (!isCardInteractionCurrent(lease, sessionId)) return;
   toast.info(i18n.t('chat.ghostPreview.opened'), {

@@ -206,11 +206,15 @@ describe('remote plugin cards', () => {
     expect(api.deviceLink.invoke).not.toHaveBeenCalled();
   });
 
-  it('opens a plugin preview from the task computer in this task\'s sidebar and keeps its page alive', async () => {
+  it.each([
+    'http://127.0.0.1:4310/_mv/wall.html#/game',
+    'https://localhost:4310/_mv/wall.html#/game',
+  ])('opens %s from the task computer in its sidebar and keeps the page alive', async (url) => {
     vi.useFakeTimers();
     sidebar.open.mockClear();
+    setDataOwnerGeneration('preview-owner', 3);
     const { api } = stubApi();
-    const intent = { id: 'intent-1', kind: 'preview', pluginId: 'taptap-play', ghostName: 'TapTap Play', url: 'http://127.0.0.1:4310/_mv/wall.html#/game' };
+    const intent = { id: 'intent-1', kind: 'preview', pluginId: 'taptap-play', ghostName: 'TapTap Play', url };
     const poll = vi.fn(() => ({ effects: [], result: { events: [], confirms: [], notifications: [], intents: [intent] } }));
     const openRemotePreview = vi.fn(async () => ({ ok: true as const, url: 'http://127.0.0.1:5555/token/' }));
     Object.assign(api.ghosts, { openRemotePreview });
@@ -231,7 +235,10 @@ describe('remote plugin cards', () => {
     expect(openRemotePreview).toHaveBeenCalledTimes(1);
     expect(openRemotePreview).toHaveBeenCalledWith({ deviceId: 'host', pluginId: 'cindy-github', pageId: 'page-1', intentId: 'intent-1', url: intent.url });
     expect(sidebar.open).toHaveBeenCalledTimes(1);
-    expect(sidebar.open).toHaveBeenCalledWith('session', 'http://127.0.0.1:5555/token/', { userInitiated: false });
+    expect(sidebar.open).toHaveBeenCalledWith('session', 'http://127.0.0.1:5555/token/', {
+      userInitiated: false,
+      pluginPreview: { instanceId: 'cindy-github', ownerStamp: { dataOwnerId: 'preview-owner', ownerGeneration: 3 } },
+    });
     expect(getToastSnapshot()).toEqual([expect.objectContaining({ variant: 'info', source: { name: 'TapTap Play' } })]);
 
     const polls = poll.mock.calls.length;
@@ -240,13 +247,14 @@ describe('remote plugin cards', () => {
     expect(openRemotePreview).toHaveBeenCalledTimes(1);
   });
 
-  it('opens an https plugin preview directly and acknowledges it; a failed relay is acknowledged too', async () => {
+  it('acknowledges a public HTTPS preview and surfaces a failed HTTPS loopback relay without opening it locally', async () => {
     vi.useFakeTimers();
     sidebar.open.mockClear();
+    setDataOwnerGeneration('preview-owner', 3);
     const { api } = stubApi();
     const intents = [
       { id: 'web', kind: 'preview', pluginId: 'p', ghostName: 'Deploy', url: 'https://demo.example.dev/build' },
-      { id: 'local', kind: 'preview', pluginId: 'p', ghostName: 'Deploy', url: 'http://localhost:3000/' },
+      { id: 'local', kind: 'preview', pluginId: 'p', ghostName: 'Deploy', url: 'https://localhost:3000/' },
       { id: 'other', kind: 'task', pluginId: 'p', ghostName: 'Deploy', taskId: 't' },
     ];
     const acks: string[] = [];
@@ -271,7 +279,10 @@ describe('remote plugin cards', () => {
     await dispatchGhostCardAction('deploy-card', 'open');
     await vi.advanceTimersByTimeAsync(4_000);
 
-    expect(sidebar.open).toHaveBeenCalledWith('session', 'https://demo.example.dev/build', { userInitiated: false });
+    expect(sidebar.open).toHaveBeenCalledWith('session', 'https://demo.example.dev/build', {
+      userInitiated: false,
+      pluginPreview: { instanceId: 'cindy-github', ownerStamp: { dataOwnerId: 'preview-owner', ownerGeneration: 3 } },
+    });
     expect(sidebar.open).toHaveBeenCalledTimes(1);
     expect(acks).toEqual(['web', 'local']);
     expect(getToastSnapshot()).toEqual(expect.arrayContaining([expect.objectContaining({ variant: 'error' })]));

@@ -8,14 +8,17 @@ export interface RemotePluginPreviewTarget {
   url: string;
 }
 
-const REMOTE_PREVIEW_HOSTS = new Set(['127.0.0.1', 'localhost']);
+const REMOTE_PREVIEW_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
 
-export function isRemotePluginLoopbackPreviewUrl(value: unknown): value is string {
-  if (typeof value !== 'string' || value.length > 4096) return false;
+export function classifyRemotePluginPreviewUrl(value: unknown): 'loopback' | 'external' | null {
+  if (typeof value !== 'string' || value.length > 4096) return null;
   try {
     const url = new URL(value);
-    return url.protocol === 'http:' && REMOTE_PREVIEW_HOSTS.has(url.hostname) && !url.username && !url.password;
+    if (url.username || url.password) return null;
+    const loopback = REMOTE_PREVIEW_HOSTS.has(url.hostname.replace(/\.$/, ''));
+    if (loopback && (url.protocol === 'http:' || url.protocol === 'https:')) return 'loopback';
+    return url.protocol === 'https:' ? 'external' : null;
   } catch {
-    return false;
+    return null;
   }
 }
