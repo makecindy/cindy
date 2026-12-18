@@ -10498,7 +10498,7 @@
         "hostTools_terminal": "Terminal und Befehle",
         "codeDetailFiles": "Die Plugin-Seite bleibt isoliert. Cindy führt genehmigte Dateiaktionen in den von dir ausgewählten Verzeichnissen aus.",
         "hostTools_discovery": "Host-Fähigkeiten anzeigen",
-        "hostTools_discoveryDetail": "Dienste des ausführenden Computers sowie deklarierte und genehmigte Werkzeuggruppen dieses Plugins lesen. Andere Plugins werden damit weder installiert noch deaktiviert oder widerrufen.",
+        "hostTools_discoveryDetail": "Dienste des ausführenden Computers, die Verfügbarkeit von Computern im selben Konto sowie deklarierte und genehmigte Werkzeuggruppen dieses Plugins lesen. Andere Plugins werden damit weder installiert noch deaktiviert oder widerrufen.",
         "hostTools_browser": "Browser bedienen",
         "hostTools_browserDetail": "Seiten im von Cindy gewählten Browser lesen und bedienen. Kann zu Mein Browser wechseln, Webseiten mit deinen angemeldeten Konten bedienen und Dateien hochladen.",
         "hostTools_computer": "Computer bedienen",

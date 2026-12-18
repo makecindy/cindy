@@ -10497,7 +10497,7 @@
         "hostTools_terminal": "Terminal and Commands",
         "codeDetailFiles": "The plugin page stays isolated. Cindy performs approved file operations within the directories you select.",
         "hostTools_discovery": "View Host Capabilities",
-        "hostTools_discoveryDetail": "Read the services provided by the execution computer and this plugin’s declared and approved tool groups. Cannot install, disable or revoke other plugins.",
+        "hostTools_discoveryDetail": "Read the services provided by the execution computer, the availability of same-account computers, and this plugin’s declared and approved tool groups. Cannot install, disable or revoke other plugins.",
         "hostTools_browser": "Browser Control",
         "hostTools_browserDetail": "Read and operate pages in Cindy’s selected browser. Can switch to My Browser, access signed-in pages and upload files.",
         "hostTools_computer": "Computer Control",
