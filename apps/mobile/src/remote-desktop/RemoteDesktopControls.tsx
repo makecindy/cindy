@@ -12,6 +12,7 @@ import {
   LogOut,
   Monitor,
   Shield,
+  Terminal,
   type LucideIcon,
 } from "lucide-react-native";
 import { useTranslation } from "react-i18next";
@@ -66,6 +67,7 @@ export function RemoteDesktopControls({
   presentation,
   video,
   security,
+  onOpenRemoteTerminal,
   page,
   onPage,
   device,
@@ -75,6 +77,7 @@ export function RemoteDesktopControls({
   onPage(page: "controls" | "display" | "security"): void;
   connected: boolean;
   security?: RemoteDesktopSecuritySettingsProps;
+  onOpenRemoteTerminal?: () => void;
   controlling: boolean;
   viewOnly?: boolean;
   controlDisabled: boolean;
@@ -517,6 +520,32 @@ export function RemoteDesktopControls({
                 />
                 <Text style={[styles.rowTitle, styles.expand]}>
                   {t("remoteDesktop.security")}
+                </Text>
+                <ChevronRight
+                  size={iconSize.lg}
+                  strokeWidth={iconStroke.regular}
+                  color={colors.textTertiary}
+                />
+              </Pressable>
+            </>
+          )}
+          {!device && onOpenRemoteTerminal && (
+            <>
+              <View style={styles.divider} />
+              <Pressable
+                onPress={onOpenRemoteTerminal}
+                style={({ pressed }) => [styles.row, pressed && styles.pressed]}
+                testID="remoteDesktop.remoteTerminal"
+                accessibilityRole="button"
+                accessibilityLabel={t("remoteTerminal.title")}
+              >
+                <Terminal
+                  size={iconSize.action}
+                  strokeWidth={iconStroke.regular}
+                  color={colors.textPrimary}
+                />
+                <Text style={[styles.rowTitle, styles.expand]}>
+                  {t("remoteTerminal.title")}
                 </Text>
                 <ChevronRight
                   size={iconSize.lg}

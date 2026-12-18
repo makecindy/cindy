@@ -3,6 +3,7 @@ import { StyleSheet, View } from "react-native";
 import { useNavigationContainerRef, useRouter } from "expo-router";
 import { useNavigationState } from "expo-router/react-navigation";
 import { useAuth } from "@/auth/AuthContext";
+import { isScopedPeer } from "@cindy/device-link";
 import {
   removeDesktopHistory,
   activeDesktopRoute,
@@ -213,6 +214,30 @@ export function RemoteDesktopHost({ children }: { children: ReactNode }) {
               });
               setSession((owner) => (owner === current ? null : owner));
             }}
+            onOpenRemoteTerminal={
+              !current.handoff &&
+              !current.screen &&
+              !isScopedPeer(current.deviceId)
+                ? () => {
+                    const state = navigation.getRootState();
+                    const active = state ? activeDesktopRoute(state) : undefined;
+                    if (
+                      owner.current !== current ||
+                      active?.name !== REMOTE_DESKTOP_ROUTE ||
+                      (active.params as { deviceId?: string } | undefined)
+                        ?.deviceId !== current.deviceId
+                    )
+                      return;
+                    router.push({
+                      pathname: "/devices/terminal/[deviceId]",
+                      params: {
+                        deviceId: current.deviceId,
+                        deviceName: current.deviceName,
+                      },
+                    });
+                  }
+                : undefined
+            }
           />
         </View>
       )}

@@ -28,6 +28,7 @@ import { resolveMobileInvokeTimeoutMs } from "@/device-link/invokeTimeouts";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { withTiming } from "react-native-reanimated";
 import { darkColors, lightColors, motionDuration } from "@/theme/tokens";
+import { sharedTaskHostPeer } from "@cindy/device-link";
 
 const storage = vi.hoisted(() => {
   const items = new Map<string, string>();
@@ -181,6 +182,7 @@ const fixture = vi.hoisted(() => ({
   maybeUnlock: vi.fn(async (_beforeAuthentication?: () => Promise<void>) => {}),
   hostPlatform: "darwin" as string | undefined,
   deviceId: "computer",
+  routerPush: vi.fn(),
   liveScreen: undefined as string | undefined,
   getHost: (() => undefined) as () => string | undefined,
   platform: "ios",
@@ -304,7 +306,7 @@ vi.mock("@/components/AppText", () => ({
 vi.mock("expo-router", () => ({
   Stack: { Screen: () => null },
   useIsFocused: () => fixture.focused,
-  useRouter: () => ({}),
+  useRouter: () => ({ push: fixture.routerPush }),
   useLocalSearchParams: () => ({
     deviceId: fixture.deviceId,
     deviceName: "My Mac",
@@ -428,6 +430,7 @@ vi.mock("lucide-react-native", () => ({
   PanelsTopLeft: () => null,
   Monitor: () => null,
   Shield: () => null,
+  Terminal: () => null,
   LockKeyhole: () => null,
   ScanFace: () => null,
   Keyboard: () => null,
@@ -7122,6 +7125,80 @@ describe("remote desktop controls", () => {
     act(() => button("operations").click());
     expect(
       host.querySelector('[data-testid="remoteDesktop.quickDisplay"]'),
+    ).toBeNull();
+  });
+  it("opens remote terminal from operations menu for full desktop sessions after releasing input", async () => {
+    fixture.hostPlatform = "win32";
+    await connect();
+    act(() => button("operations").click());
+    const entry = host.querySelector<HTMLButtonElement>(
+      '[data-testid="remoteDesktop.remoteTerminal"]',
+    );
+    expect(entry).not.toBeNull();
+    expect(entry!.textContent).toContain("remoteTerminal.title");
+    fixture.post.mockClear();
+    await act(async () => entry!.click());
+    expect(sent()).toContainEqual({
+      type: "events",
+      events: [{ kind: "release" }],
+    });
+    expect(fixture.routerPush).toHaveBeenCalledWith({
+      pathname: "/devices/terminal/[deviceId]",
+      params: { deviceId: "computer", deviceName: "My Mac" },
+    });
+  });
+  it("stops and locks before opening remote terminal when lockOnExit is enabled", async () => {
+    fixture.lockOnExit = true;
+    await connect();
+    act(() => button("operations").click());
+    const entry = host.querySelector<HTMLButtonElement>(
+      '[data-testid="remoteDesktop.remoteTerminal"]',
+    );
+    expect(entry).not.toBeNull();
+    await act(async () => entry!.click());
+    expect(requests().filter((r) => r.op === "stop")).toContainEqual({
+      op: "stop",
+      lease: "lease",
+      lockScreen: true,
+    });
+    expect(fixture.routerPush).toHaveBeenCalledWith({
+      pathname: "/devices/terminal/[deviceId]",
+      params: { deviceId: "computer", deviceName: "My Mac" },
+    });
+  });
+  it("hides remote terminal entry for scoped peers and handoff sessions", async () => {
+    const scopedPeer = sharedTaskHostPeer("task-1", "computer");
+    storage.items.set(
+      `cindy.mobile.remote-desktop.privacy-screen.v1.${scopedPeer}`,
+      "false",
+    );
+    fixture.deviceId = scopedPeer;
+    try {
+      act(() => root.render(<RemoteDesktopScreen />));
+      await connect();
+      act(() => button("operations").click());
+      expect(
+        host.querySelector('[data-testid="remoteDesktop.remoteTerminal"]'),
+      ).toBeNull();
+    } finally {
+      fixture.deviceId = "computer";
+    }
+    act(() =>
+      root.render(
+        <RemoteDesktopSession
+          deviceId="computer"
+          deviceName="My Mac"
+          handoff="req1"
+          focused
+          onBack={vi.fn()}
+          onOpenRemoteTerminal={vi.fn()}
+        />,
+      ),
+    );
+    await connect();
+    act(() => button("operations").click());
+    expect(
+      host.querySelector('[data-testid="remoteDesktop.remoteTerminal"]'),
     ).toBeNull();
   });
   it.each([false, true])(

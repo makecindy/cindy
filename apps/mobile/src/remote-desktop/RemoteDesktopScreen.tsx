@@ -107,6 +107,7 @@ import {
   type RemoteDesktopDisplayMode,
   isRemoteDesktopChannelRequest,
   isRemoteDesktopPrivacyStartUnsupported,
+  isScopedPeer,
   parseRemoteDesktopChannelReply,
   remoteDesktopChannelTimeoutMs,
 } from "@cindy/device-link";
@@ -281,6 +282,15 @@ export default function RemoteDesktopScreen() {
         screen={typeof rawScreen === "string" ? rawScreen : undefined}
         focused={focused}
         onBack={() => goBackGuarded(router)}
+        onOpenRemoteTerminal={
+          !handoff && !rawScreen && deviceId && !isScopedPeer(deviceId)
+            ? () =>
+                router.push({
+                  pathname: "/devices/terminal/[deviceId]",
+                  params: { deviceId, deviceName },
+                })
+            : undefined
+        }
       />
     </>
   );
@@ -296,6 +306,7 @@ export function RemoteDesktopSession({
   onRestore,
   onVisibility,
   onEnded,
+  onOpenRemoteTerminal,
 }: {
   deviceId: string;
   deviceName: string;
@@ -306,13 +317,26 @@ export function RemoteDesktopSession({
   onRestore?(): void;
   onVisibility?(visible: boolean): void;
   onEnded?(): void;
+  onOpenRemoteTerminal?(): void;
 }) {
   const auth = useAuth();
   const screenTarget = parseLiveScreenParam(screenParam);
   const screenPlugin = screenTarget?.plugin;
   const screenId = screenTarget?.id;
-  const navigation = useRef({ onBack, onRestore, onVisibility, onEnded });
-  navigation.current = { onBack, onRestore, onVisibility, onEnded };
+  const navigation = useRef({
+    onBack,
+    onRestore,
+    onVisibility,
+    onEnded,
+    onOpenRemoteTerminal,
+  });
+  navigation.current = {
+    onBack,
+    onRestore,
+    onVisibility,
+    onEnded,
+    onOpenRemoteTerminal,
+  };
   const focusedRef = useRef(focused);
   focusedRef.current = focused;
   const link = useDeviceLink();
@@ -4788,6 +4812,30 @@ export function RemoteDesktopSession({
                             hostIdle: caps?.hostIdle === true,
                             exitProtection: caps?.exitProtection,
                           }
+                    }
+                    onOpenRemoteTerminal={
+                      !handoff &&
+                      !screenPlugin &&
+                      !liveScreen &&
+                      !isScopedPeer(deviceId) &&
+                      onOpenRemoteTerminal
+                        ? () => {
+                            const open = navigation.current.onOpenRemoteTerminal;
+                            if (!open) return;
+                            setOperations(false);
+                            setKeyboard(false);
+                            Keyboard.dismiss();
+                            send({
+                              type: "events",
+                              events: [{ kind: "release" }],
+                            });
+                            if (active.current?.privacyActive || exitLock.current) {
+                              void leave(open);
+                              return;
+                            }
+                            open();
+                          }
+                        : undefined
                     }
                     connected={Boolean(lease) && !connectionPending}
                     controlling={Boolean(lease?.controlling)}
