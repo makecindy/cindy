@@ -128,11 +128,11 @@ async function fixture(t: TestContext, options: { runtime?: boolean } = {}) {
     const lifetime = new AbortController();
     const registration = { connection: Symbol(name), document: name, owner: { ...owner }, signal: lifetime.signal };
     let authorized = true;
-    const request = () => {
+    const request = (replyChecks: Array<() => boolean> = []) => {
       const ctx: HostIpcHandlerContext = {
         caller: 'local', callerDocument: name, owner: { ...registration.owner }, signal: new AbortController().signal,
         assertCallerAuthorized() { if (!authorized) throw Object.assign(new Error('caller revoked'), { code: 'PERMISSION_DENIED' }); },
-        registerReplyCheck() {}, onReplyFinished() {},
+        registerReplyCheck(check: () => boolean) { replyChecks.push(check); }, onReplyFinished() {},
       } as HostIpcHandlerContext;
       registry.bindAuthenticatedRequest(ctx, registration);
       return ctx;
@@ -367,3 +367,35 @@ test('the change feed publishes owner-stamped state once per change and drops st
   feed.dispose();
   assert.equal(f.watchers.size, 0);
 });
+
+const replyIsCurrent = (checks: Array<() => boolean>) => checks.every(check => { try { return check(); } catch { return false; } });
+
+for (const change of ['no change', 'window closed', 'same account new generation', 'brief hold', 'runtime retired',
+  'runtime replaced', 'changed store'] as const) {
+  test('the final reply writeout is withheld after ' + change + ' and a new request still reads', async t => {
+    const f = await fixture(t);
+    f.writeConfig(relayConfig({ active: null }));
+    const win = f.window('settings');
+    const checks: Array<() => boolean> = [];
+    const { state } = await f.relay.invoke(win.request(checks), { type: 'state' });
+    assert.equal(state.host.running, false);
+    assert.ok(checks.length >= 2, 'document and relay lease reply checks are both registered');
+    assert.equal(replyIsCurrent(checks), true);
+    switch (change) {
+      case 'window closed': win.close(); break;
+      case 'same account new generation': f.bumpGeneration(); break;
+      case 'brief hold': f.hold(); f.unhold(); break;
+      case 'runtime retired': f.runtime()!.controller.abort(); break;
+      case 'runtime replaced': f.runtimes.set('owner-a', new TestRuntime('owner-a')); break;
+      case 'changed store': f.replaceCredentials(); break;
+    }
+    assert.equal(replyIsCurrent(checks), change === 'no change');
+    if (change === 'runtime retired') f.runtimes.set('owner-a', new TestRuntime('owner-a'));
+    const fresh: Array<() => boolean> = [];
+    const next = await f.relay.invoke(f.window('fresh').request(fresh), { type: 'state' });
+    assert.equal(next.state.mode, 'official');
+    assert.equal(replyIsCurrent(fresh), true);
+    await rejects(f.relay.invoke(f.window('fresh-command').request(), { type: 'use-official' }), 'PRECONDITION_FAILED',
+      /still served by Desktop/);
+  });
+}

@@ -216,6 +216,14 @@ export function createHostSelfHostedRelayState(ports: HostRelayStatePorts) {
       assertLease(lease);
     };
     assertCurrent();
+    ctx.registerReplyCheck!(() => {
+      try {
+        assertCurrent();
+        return true;
+      } catch {
+        return false;
+      }
+    });
     return {
       document: document.registration.document,
       owner: { ...lease.owner },
