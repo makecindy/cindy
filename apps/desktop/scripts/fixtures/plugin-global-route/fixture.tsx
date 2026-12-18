@@ -1,19 +1,50 @@
-import { useEffect } from 'react';
+import { useEffect, useLayoutEffect, useState } from 'react';
 import { Route, Routes, useOutletContext } from 'react-router-dom';
 import { ctx, mountPage } from '../../ui-page/harness';
 import { MainLayout } from '../../../src/renderer/components/layout/MainLayout';
 import { openPluginUiView } from '../../../src/renderer/features/right-sidebar/lib/openPluginUiView';
-import { removeGlobalTab, useGlobalTabs } from '../../../src/renderer/features/right-sidebar/globalTabs';
+import { useTabGroupHost } from '../../../src/renderer/features/right-sidebar/tabGroupHost';
+import { SessionRightSidebarRegistration } from '../../../src/renderer/features/cc-agent/SessionRightSidebarRegistration';
+import { addGlobalPluginTab, removeGlobalTab, useGlobalTabs } from '../../../src/renderer/features/right-sidebar/globalTabs';
 import { createDefaultLayout } from '../../../src/shared/layoutTree';
 import type { InstalledGhost } from '../../../src/shared/ghost';
 
 const ghost = { enabled: true, dir: '/fixture/board', approval: { state: 'approved', revision: 'one' },
-  manifest: { id: 'board', name: 'Board', version: '1', mcpApps: {
-    ui: { resources: [{ uri: 'ui://board', file: 'board.html' }], tools: {} },
-    host: { views: [{ id: 'board', title: 'Board', resourceUri: 'ui://board', scope: 'global' }] },
-  } } } as InstalledGhost;
+  manifest: { id: 'board', name: 'Board', version: '1',
+    ...(ctx.case === 'companion-switch' ? { mainView: { html: 'index.html', open: 'sidebar', side: 'left' } } : {}),
+    mcpApps: {
+      ui: { resources: [{ uri: 'ui://board', file: 'board.html' }], tools: {} },
+      host: { views: [{ id: 'board', title: 'Board', resourceUri: 'ui://board', scope: 'global' }] },
+    },
+  },
+} as InstalledGhost;
 let layout = createDefaultLayout();
 const layoutListeners = new Set<(state: { layout: typeof layout }) => void>();
+
+function CompanionSwitch() {
+  const [stage, setStage] = useState<'first' | 'pending' | 'second' | 'away'>('first');
+  const { setRightSidebarAvailable, setRightSidebarSessionId } = useOutletContext<{
+    setRightSidebarAvailable: (available: boolean) => void;
+    setRightSidebarSessionId: (id: string | null) => void;
+  }>();
+  const declare = useTabGroupHost()?.setCompanionVerificationPending;
+  useLayoutEffect(() => {
+    if (stage !== 'pending' || !declare) return;
+    declare(true);
+    return () => declare(false);
+  }, [declare, stage]);
+  return <div className="p-6">
+    <SessionRightSidebarRegistration key={stage} ownsRoute={stage !== 'away'} readOnly={stage === 'pending'}
+      sessionId={stage} workdir="" remoteHostId={null} setAvailable={setRightSidebarAvailable}
+      setSessionId={setRightSidebarSessionId} />
+    <p className="text-12 text-[var(--text-secondary)]">隔离验收场景，非产品默认界面</p>
+    <p>{({ first: '伙伴 A', pending: '伙伴 B · 正在核验，只读', second: '伙伴 B', away: '离开聊天' })[stage]}</p>
+    <button data-ui-page-control onClick={() => addGlobalPluginTab('board', { ghost, view: 'main' })}>打开全局页</button>
+    <button data-ui-page-control onClick={() => setStage('pending')}>切换伙伴</button>
+    <button data-ui-page-control onClick={() => setStage('second')}>完成核验</button>
+    <button data-ui-page-control onClick={() => setStage('away')}>离开对话</button>
+  </div>;
+}
 
 function Scene() {
   const tabs = useGlobalTabs();
@@ -35,7 +66,7 @@ function Scene() {
 }
 
 const noopSubscription = () => () => {};
-void mountPage({ route: ctx.case === 'task' ? '/cc-agent/fixture' : '/plugins', host: {
+void mountPage({ route: ctx.case === 'companion-switch' ? '/bots/a/session/first' : ctx.case === 'task' ? '/cc-agent/fixture' : '/plugins', host: {
   ghosts: { listSync: () => ({ ghosts: [ghost] }), onChanged: noopSubscription,
     onRetirementOpen: noopSubscription },
   layout: { getStateSync: () => ({ layout }), onChanged: listener => {
@@ -53,4 +84,4 @@ void mountPage({ route: ctx.case === 'task' ? '/cc-agent/fixture' : '/plugins', 
   agentIsland: {}, takePendingDeepLink: async () => null,
   onNotificationFocusSession: noopSubscription, onDeepLinkNavigate: noopSubscription,
   onApplicationMenuCommand: noopSubscription,
-}, render: () => <Routes><Route element={<MainLayout />}><Route path="*" element={<Scene />} /></Route></Routes> });
+}, render: () => <Routes><Route element={<MainLayout />}><Route path="*" element={ctx.case === 'companion-switch' ? <CompanionSwitch /> : <Scene />} /></Route></Routes> });
