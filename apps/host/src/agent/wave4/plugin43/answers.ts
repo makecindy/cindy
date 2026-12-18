@@ -21,6 +21,8 @@ type Owner = Pick<PluginOpsPorts, 'profileDir' | 'lease' | 'readOwnerStamp' | 'i
 
 export interface PluginAnswerPorts extends Owner, Pick<SharedWiringServices, 'capturePluginAnswer'> {
   session(id: string): (Session & { id: string }) | null;
+  captureTaskSource?(request: HostIpcHandlerContext, registration: DocumentRegistration, sessionId: string):
+    { lease: object; assertCurrent(): void } | null;
   captureDocument: NonNullable<PluginOpsPorts['captureDocument']>;
   gateway: NonNullable<PluginOpsPorts['gateway']>;
   device: NonNullable<PluginOpsPorts['device']>;
@@ -83,7 +85,7 @@ export function createPluginAnswerSource(ports: PluginAnswerPorts) {
   }
 
   async function local(request: HostIpcHandlerContext, id: string, raw: unknown) {
-    const document = request.callerDocument;
+    const { callerDocument: document, nativeHostInstance } = request;
     if (request.caller !== 'local' || !document || getDeviceLinkInvokeContext()) changed();
     const input = parse(id, raw);
     const lease = ports.lease() ?? changed();
@@ -105,11 +107,12 @@ export function createPluginAnswerSource(ports: PluginAnswerPorts) {
     const key = installedGhostStoragePart(ghost);
     if (ghost.approval.state !== 'approved' || !ghost.approval.revision) changed();
     const revision = ghost.approval.revision;
+    const taskSource = nativeHostInstance ? ports.captureTaskSource?.(request, registration, id) : null;
     const deliver = (confirmed?: Parameters<Guard>[0]) => {
       signal.throwIfAborted();
       registration.signal.throwIfAborted();
       scope.assertCurrent();
-      if (getDeviceLinkInvokeContext() || request.callerDocument !== document || registration.document !== document ||
+      if (getDeviceLinkInvokeContext() || request.nativeHostInstance !== nativeHostInstance || request.callerDocument !== document || registration.document !== document ||
           scope.registration !== registration || registration.connection !== connection ||
           !matchesHostIpcOwnerStamp(stamp, registration.owner) || ports.lease() !== lease ||
           ports.gateway() !== gateway || ports.plugins() !== plugins || plugins.ownerId !== stamp.dataOwnerId ||
@@ -127,10 +130,15 @@ export function createPluginAnswerSource(ports: PluginAnswerPorts) {
     const write = (confirmed?: Parameters<Guard>[0]) => {
       deliver(confirmed);
       if (ports.isHeldForDesktop() || ports.profileHoldGeneration() !== generation) changed();
+      taskSource?.assertCurrent();
       admitted();
       plugins.assertPluginAvailable();
     };
     const receipt: NonNullable<Guard['receipt']> = {
+      taskOrigin: taskSource ? {
+        request, scope, dispatcher, sessionId: id, plugin: key, lease: taskSource.lease, revision,
+        check: write,
+      } : undefined,
       committed: false,
       assertTarget(instance, approval) {
         if (instance !== key || approval !== revision) changed();

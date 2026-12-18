@@ -97,19 +97,23 @@ function chartBuckets(usage: Snapshot['usage'], colors: ThemeColors, other: stri
     { label: 'Pi', color: colors.taskTagTeal, index: 2 },
     { label: pluginEngine, color: colors.taskTagPurple, index: 4 },
     { label: other, color: colors.taskTagGray, index: 3 }].map(bucket => ({
-    ...bucket, rest: false, value: (day: Snapshot['usage']['daily'][number]) => (day.tokens[bucket.index] ?? 0),
+    ...bucket, rest: bucket.index === 3, value: (day: Snapshot['usage']['daily'][number]) => (day.tokens[bucket.index] ?? 0),
   }));
 }
+
+type ModelTotal = { name: string; tokens: number };
 
 function usageSeries(usage: Snapshot['usage'], colors: ThemeColors, other: string, pluginEngine: string) {
   const buckets = chartBuckets(usage, colors, other, pluginEngine).map(bucket => ({ ...bucket,
     tokens: usage.daily.reduce((total, day) => total + bucket.value(day), 0) })).filter(bucket => bucket.tokens > 0);
-  if (buckets.length <= 4) return buckets;
+  if (buckets.length <= 4) return { series: buckets, hidden: [] as ModelTotal[] };
   const kept = new Set(buckets.filter(bucket => !bucket.rest).sort((a, b) => b.tokens - a.tokens).slice(0, 3));
   const merged = buckets.filter(bucket => !kept.has(bucket));
-  return [...buckets.filter(bucket => kept.has(bucket)), { label: other, color: colors.taskTagGray, index: -1, rest: true,
+  const hidden = merged.filter(bucket => !bucket.rest).map(bucket => ({ name: bucket.label, tokens: bucket.tokens }));
+  const series = [...buckets.filter(bucket => kept.has(bucket)), { label: other, color: colors.taskTagGray, index: -1, rest: true,
     tokens: sum(merged.map(bucket => bucket.tokens)),
     value: (day: Snapshot['usage']['daily'][number]) => sum(merged.map(bucket => bucket.value(day))) }];
+  return { series, hidden };
 }
 
 function HistoryBars({ snapshot, small = false }: { snapshot: Snapshot; small?: boolean }) {
@@ -117,7 +121,7 @@ function HistoryBars({ snapshot, small = false }: { snapshot: Snapshot; small?: 
   const days = snapshot.usage.daily.slice(-30);
   const max = Math.max(1, ...days.map(day => sum(day.tokens)));
   const { t } = useTranslation();
-  const series = usageSeries(snapshot.usage, colors, t('devices.usageOther'), t('models.pluginEngines.genericName'));
+  const { series } = usageSeries(snapshot.usage, colors, t('devices.usageOther'), t('models.pluginEngines.genericName'));
   const height = small ? 28 : 108;
   const average = days.length ? days.reduce((total, day) => total + sum(day.tokens), 0) / days.length : 0;
   return <View style={{ flexDirection: 'row', gap: small ? 2 : 3, height, alignItems: 'flex-end' }}>
@@ -194,6 +198,42 @@ function dailyEstimateLabel(
   return missing ? formatted + ' · ' + t('session.menu.usage.partialEstimate') : formatted;
 }
 
+function OtherModels({ total, hidden, tail, children }: {
+  total: number; hidden: ModelTotal[]; tail?: ModelTotal[]; children: React.ReactNode;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const { t, i18n } = useTranslation();
+  const { colors } = useTheme();
+  const s = useThemedStyles(styles);
+  const rows = [...hidden];
+  if (expanded) {
+    let missing = total - sum(hidden.map(row => row.tokens));
+    if (Array.isArray(tail) && tail.every(row => typeof row?.name === 'string' && row.name.trim()
+      && Number.isFinite(row.tokens) && row.tokens > 0)) {
+      const reported = sum(tail.map(row => row.tokens));
+      if (reported <= missing) {
+        rows.push(...tail);
+        missing -= reported;
+      }
+    }
+    rows.sort((a, b) => b.tokens - a.tokens);
+    if (missing > 0) rows.push({ name: t('message.usageCost.unavailable'), tokens: missing });
+  }
+  return <View>
+    <Pressable accessibilityRole="button" accessibilityState={{ expanded }} onPress={() => setExpanded(value => !value)}
+      style={[s.between, s.otherToggle]}>
+      {children}
+      <ChevronRight size={iconSize.sm} color={colors.textSecondary} style={expanded ? s.expanded : undefined} />
+    </Pressable>
+    {expanded && <View style={s.details}>
+      {rows.map(({ name, tokens }, index) => <View key={index} style={s.between}>
+        <Text style={[s.meta, s.modelName]}>{name}</Text>
+        <Text style={s.meta}>{compact(tokens, i18n.language)}</Text>
+      </View>)}
+    </View>}
+  </View>;
+}
+
 function UsageTokenCard({ snapshot, name }: { snapshot: Snapshot; name?: string }) {
   const { t, i18n } = useTranslation();
   const { colors } = useTheme();
@@ -201,7 +241,7 @@ function UsageTokenCard({ snapshot, name }: { snapshot: Snapshot; name?: string 
   const { usage, strings } = snapshot;
   const day = usage.daily.at(-1);
   const money = (amount: number) => snapshot.moneySymbol + amount.toLocaleString(i18n.language, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-  const grouped = usageSeries(usage, colors, t('devices.usageOther'), t('models.pluginEngines.genericName'));
+  const { series: grouped, hidden } = usageSeries(usage, colors, t('devices.usageOther'), t('models.pluginEngines.genericName'));
   const series = [...grouped].sort((a, b) => (a.index < 0 ? 1 : b.index < 0 ? -1 : b.tokens - a.tokens));
   const periodTotal = usage.daily.reduce((total, item) => total + sum(item.tokens), 0);
   return <View style={s.card}>
@@ -217,11 +257,16 @@ function UsageTokenCard({ snapshot, name }: { snapshot: Snapshot; name?: string 
       <View style={s.breakdown}>
         <View style={s.between}><Text style={s.section}>{t('session.menu.usage.totalTokens')}</Text>
           <Text style={s.section}>{compact(periodTotal, i18n.language)}</Text></View>
-        {series.map((item, index) => <View key={index} style={s.between}>
-          <View style={s.legendItem}><View style={{ width: 8, height: 8, borderRadius: radius.pill, backgroundColor: item.color }} />
-            <Text style={s.meta}>{item.label}</Text></View>
-          <Text style={s.meta}>{Math.round(item.tokens / periodTotal * 100)}% · {compact(item.tokens, i18n.language)}</Text>
-        </View>)}
+        {series.map(item => {
+          const label = <>
+            <View style={[s.legendItem, s.modelName]}><View style={{ width: 8, height: 8, borderRadius: radius.pill, backgroundColor: item.color }} />
+              <Text style={[s.meta, s.modelName]}>{item.label}</Text></View>
+            <Text style={s.meta}>{Math.round(item.tokens / periodTotal * 100)}% · {compact(item.tokens, i18n.language)}</Text>
+          </>;
+          return item.rest
+            ? <OtherModels key={item.index} total={item.tokens} hidden={hidden} tail={usage.otherModelTokens}>{label}</OtherModels>
+            : <View key={item.index} style={s.between}>{label}</View>;
+        })}
       </View>
     </> : <Text style={s.meta}>{t('session.menu.usage.unavailable')}</Text>}
   </View>;
@@ -386,4 +431,8 @@ const styles = (c: ThemeColors) => StyleSheet.create({
   hero: { fontSize: typeScale.largeTitle, lineHeight: lineHeight.largeTitle, fontWeight: fontWeight.semibold, color: c.textPrimary, fontVariant: ['tabular-nums'] },
   breakdown: { gap: spacing.sm, borderTopWidth: StyleSheet.hairlineWidth, borderColor: c.borderTranslucent, paddingTop: spacing.md },
   legendItem: { flexDirection: 'row', alignItems: 'center', gap: spacing.xs },
+  modelName: { flex: 1 },
+  otherToggle: { minHeight: 44 },
+  expanded: { transform: [{ rotate: '90deg' }] },
+  details: { paddingLeft: spacing.md, gap: spacing.sm },
 });

@@ -65,6 +65,30 @@ function readSnapshotItem(value: unknown): AgentInputQueueSnapshotItem | undefin
   return isRestorableQueuedMessage(value) ? withoutSnapshotMetadata(value) : undefined;
 }
 
+function isQueuedMessageShape(value: unknown): value is AgentInputQueuedMessage {
+  if (!value || typeof value !== 'object') return false;
+  const msg = value as AgentInputQueuedMessage;
+  return (
+    typeof msg.clientId === 'string' && msg.clientId.length > 0 &&
+    typeof msg.text === 'string' &&
+    typeof msg.persistedContent === 'string' &&
+    !!msg.chatMessage && typeof msg.chatMessage === 'object' &&
+    !!msg.createOpts && typeof msg.createOpts === 'object'
+  );
+}
+
+function isAcpQueuedSnapshotItem(value: unknown): boolean {
+  return isQueuedMessageShape(value) && value.createOpts.agentKind === 'acp';
+}
+
+function readDeliveryReceiptPendingItem(value: unknown): AgentInputQueueSnapshotItem | undefined {
+  const item = readSnapshotItem(value);
+  if (item) return item;
+  return isAcpQueuedSnapshotItem(value)
+    ? withoutSnapshotMetadata(value as AgentInputQueueSnapshotItem) as AgentInputQueueSnapshotItem
+    : undefined;
+}
+
 function withoutSnapshotMetadata(value: AgentInputQueueSnapshotItem): AgentInputQueuedMessage {
   if (
     !('unsentGeneration' in value)
@@ -258,7 +282,7 @@ export async function readInputDeliveryReceipts(
   const unsent = new Set<string>();
   const provisional = new Set<string>();
   for (const value of raw) {
-    const item = readSnapshotItem(value);
+    const item = readDeliveryReceiptPendingItem(value);
     if (!item) continue;
     const ids = item.unsentGeneration ? unsent : pending;
     ids.add(item.clientId);
@@ -586,18 +610,12 @@ export async function loadAgentInputQueueSnapshotCounts(
 }
 
 export function isRestorableQueuedMessage(value: unknown, scope?: 'network-recovery'): value is AgentInputQueuedMessage {
-  if (!value || typeof value !== 'object') return false;
-  const msg = value as AgentInputQueuedMessage;
+  if (!isQueuedMessageShape(value)) return false;
   return (
-    typeof msg.clientId === 'string' && msg.clientId.length > 0 &&
-    typeof msg.text === 'string' &&
-    typeof msg.persistedContent === 'string' &&
-    !!msg.chatMessage && typeof msg.chatMessage === 'object' &&
-    !!msg.createOpts && typeof msg.createOpts === 'object' &&
-    (msg.createOpts.agentKind === 'claude-code' ||
-      msg.createOpts.agentKind === 'codex' ||
-      msg.createOpts.agentKind === 'pi' ||
-      (scope === 'network-recovery' && msg.createOpts.agentKind === 'acp'))
+    value.createOpts.agentKind === 'claude-code' ||
+    value.createOpts.agentKind === 'codex' ||
+    value.createOpts.agentKind === 'pi' ||
+    (scope === 'network-recovery' && value.createOpts.agentKind === 'acp')
   );
 }
 
@@ -750,6 +768,8 @@ export async function loadAgentInputQueueSnapshotState(
       : item;
   });
   const queuePausedByUser = items.length > 0 && userPausedMarkers > 0;
+  const droppedAcpItems = parsed.filter(value =>
+    !readSnapshotItem(value) && isAcpQueuedSnapshotItem(value)).length;
   const malformedCount = parsed.length - validItems.length - attachmentMarkers - peerGrantMarkers - replayMarkers - localTaskActionAuthMarkers - pendingEdits.size
     - parsed.filter(isOrcaReportStopSnapshotMarker).length
     - userPausedMarkers;
@@ -760,11 +780,20 @@ export async function loadAgentInputQueueSnapshotState(
       dropped: malformedCount,
     });
   }
-  if (sanitized.some((item, index) => item !== validItems[index])) {
+  const strippedLegacyBodies = sanitized.some((item, index) => item !== validItems[index]);
+  if (strippedLegacyBodies) {
     log.warn('stripped trusted session reference bodies from legacy queue snapshot', {
       sessionId,
       items: items.length,
     });
+  }
+  if (droppedAcpItems > 0) {
+    log.info('dropped non-restorable ACP queue items from restored snapshot', {
+      sessionId,
+      dropped: droppedAcpItems,
+    });
+  }
+  if (strippedLegacyBodies || droppedAcpItems > 0) {
     if (repair) void saveAgentInputQueueSnapshot(sessionId, items, orcaReportsStopped, queuePausedByUser).catch(() => undefined);
   }
   return attachDbClient(
