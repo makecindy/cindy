@@ -90,6 +90,29 @@ it('restores the selected message after visiting its task without adding a histo
   await screen.findByText('Previous');
 });
 
+it('keeps the inbox and people header actions outside the window drag region', () => {
+  vi.stubGlobal('electronAPI', { getPeerInboxThread: async () => ({ ok: false }) });
+  render(
+    <MemoryRouter>
+      <PeerInboxFeatureLayout />
+    </MemoryRouter>,
+  );
+
+  const people = screen.getByRole('button', { name: 'peerInbox.people.title' });
+  const settings = screen.getByRole('button', { name: 'peerInbox.settings.title' });
+  expect(people).toHaveProperty('style.WebkitAppRegion', 'no-drag');
+  expect(settings).toHaveProperty('style.WebkitAppRegion', 'no-drag');
+
+  fireEvent.click(people);
+  const back = screen.getByRole('button', { name: 'peerInbox.people.back' });
+  const add = screen.getByRole('button', { name: 'peerInbox.people.add' });
+  expect(back).toHaveProperty('style.WebkitAppRegion', 'no-drag');
+  expect(add).toHaveProperty('style.WebkitAppRegion', 'no-drag');
+
+  fireEvent.click(back);
+  expect(screen.getByRole('heading', { name: 'peerInbox.title' })).toBeTruthy();
+});
+
 it('omits the page drag strip when ContentHeader is visible and keeps header controls clickable above it when hidden', () => {
   vi.stubGlobal('electronAPI', { getPeerInboxThread: async () => ({ ok: false }) });
   currentSnapshot = {

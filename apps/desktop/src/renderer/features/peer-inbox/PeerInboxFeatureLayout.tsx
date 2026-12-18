@@ -104,12 +104,12 @@ function Inbox({ snapshot }: { snapshot: PeerInboxSnapshot }) {
         <header className="flex shrink-0 items-center gap-1 pb-2 pl-4 pr-2 pt-8">
           <h1 className="min-w-0 flex-1 truncate text-15 font-medium text-[var(--text-primary)]">{t('peerInbox.title')}</h1>
           <div className="relative z-page-float flex shrink-0 items-center gap-1" style={WINDOW_NO_DRAG_STYLE}>
-            <ChromeIconButton aria-label={t('peerInbox.people.title')} tooltipSide="bottom" onClick={() => setView('people')}>
+            <ChromeIconButton style={WINDOW_NO_DRAG_STYLE} aria-label={t('peerInbox.people.title')} tooltipSide="bottom" onClick={() => setView('people')}>
               <Users size={15} aria-hidden="true" />
             </ChromeIconButton>
             <Popover open={settingsOpen} onOpenChange={setSettingsOpen}>
               <PopoverTrigger asChild>
-                <ChromeIconButton aria-label={t('peerInbox.settings.title')} tooltipSide="bottom">
+                <ChromeIconButton style={WINDOW_NO_DRAG_STYLE} aria-label={t('peerInbox.settings.title')} tooltipSide="bottom">
                   <SlidersHorizontal size={15} aria-hidden="true" />
                 </ChromeIconButton>
               </PopoverTrigger>

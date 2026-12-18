@@ -8842,55 +8842,59 @@ export function registerTaskWriteRecovery(
 ) {
   const pluginWriteAccessFromHost = async (event: Electron.IpcMainInvokeEvent, taskId: unknown, retry: boolean,
     checkWindow: ReturnType<typeof documents.taskWindow>) => {
-    if (isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'Local task UI required');
-    assertTrustedAppRendererEvent(event);
-    if (typeof taskId !== 'string' || !taskId || taskId.length > 128) throwIpcError('INVALID_PARAMS', 'taskId required');
-    const owner = getCurrentDbClientSnapshot();
-    if (!owner) throwIpcError('INTERNAL', 'Task storage unavailable');
-    const frame = event.senderFrame;
-    const assertCallerCurrent = () => {
-      checkWindow();
-      if (owner !== getCurrentDbClientSnapshot() || event.sender.isDestroyed() || event.senderFrame !== frame) throwIpcError('PERMISSION_DENIED', 'Task UI changed');
-      assertTrustedAppRendererEvent(event);
-    };
-    assertCallerCurrent();
-    const store = createPluginTaskStore(owner.client);
-    const receipt = await store.get(taskId);
-    assertCallerCurrent();
-    if (!receipt || receipt.operation !== 'create') return { granted: false, available: false };
+    const leaveWriter = pluginWriteAccessGate.writer.enter();
     try {
-      const identity = pluginWriteAccessIdentity(receipt.pluginId);
-      const original = { ...receipt };
-      const check = () => {
-        assertCallerCurrent();
-        if (identity !== pluginWriteAccessIdentity(receipt.pluginId)) throwIpcError('PERMISSION_DENIED', 'Plugin installation changed');
+      if (isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'Local task UI required');
+      assertTrustedAppRendererEvent(event);
+      if (typeof taskId !== 'string' || !taskId || taskId.length > 128) throwIpcError('INVALID_PARAMS', 'taskId required');
+      const owner = getCurrentDbClientSnapshot();
+      if (!owner) throwIpcError('INTERNAL', 'Task storage unavailable');
+      const frame = event.senderFrame;
+      const assertCallerCurrent = () => {
+        pluginWriteAccessGate.writer.assertOpen();
+        checkWindow();
+        if (owner !== getCurrentDbClientSnapshot() || event.sender.isDestroyed() || event.senderFrame !== frame) throwIpcError('PERMISSION_DENIED', 'Task UI changed');
+        assertTrustedAppRendererEvent(event);
       };
-      const task = await pluginTaskServiceForCurrentOwner().get(receipt.pluginId, taskId);
-      check();
-      const verifyReceipt = async (revision: number) => {
+      assertCallerCurrent();
+      const store = createPluginTaskStore(owner.client);
+      const receipt = await store.get(taskId);
+      assertCallerCurrent();
+      if (!receipt || receipt.operation !== 'create') return { granted: false, available: false };
+      try {
+        const identity = pluginWriteAccessIdentity(receipt.pluginId);
+        const original = { ...receipt };
+        const check = () => {
+          assertCallerCurrent();
+          if (identity !== pluginWriteAccessIdentity(receipt.pluginId)) throwIpcError('PERMISSION_DENIED', 'Plugin installation changed');
+        };
+        const task = await pluginTaskServiceForCurrentOwner().get(receipt.pluginId, taskId);
         check();
-        const latest = await store.get(taskId);
+        const verifyReceipt = async (revision: number) => {
+          check();
+          const latest = await store.get(taskId);
+          check();
+          if (revision !== task.revision || !latest || latest.id !== original.id || latest.pluginId !== original.pluginId ||
+            latest.operation !== original.operation || latest.revision !== original.revision || latest.fingerprint !== original.fingerprint ||
+            latest.createdAt !== original.createdAt || latest.payload !== original.payload || latest.requestKey !== original.requestKey ||
+            latest.targetId !== original.targetId) throwIpcError('PERMISSION_DENIED', 'Task changed');
+        };
+        await verifyReceipt(task.revision);
         check();
-        if (revision !== task.revision || !latest || latest.id !== original.id || latest.pluginId !== original.pluginId ||
-          latest.operation !== original.operation || latest.revision !== original.revision || latest.fingerprint !== original.fingerprint ||
-          latest.createdAt !== original.createdAt || latest.payload !== original.payload || latest.requestKey !== original.requestKey ||
-          latest.targetId !== original.targetId) throwIpcError('PERMISSION_DENIED', 'Task changed');
-      };
-      await verifyReceipt(task.revision);
-      check();
-      const recovery = pluginWriteAccessGate.windowRecovery(JSON.stringify([receipt.pluginId, taskId]), identity, {
-        document: checkWindow.document, bindings: [owner, checkWindow.target], receipt: original,
-        revision: task.revision, generation: [task.permissionMode, task.status, Number(task.planModeEnabled)],
-      }, retry);
-      if (!retry || !recovery) return { granted: false, available: !!recovery };
-      const { mode, beforeRequest } = recovery;
-      const result = await handlePluginTask(receipt.pluginId, {type:'tasks-request', kind:'requestWriteAccess', taskId, mode},
-        true, Object.assign(check, { verifyReceipt, beforeRequest, confirmWindow: checkWindow.document.win })) as {granted: boolean};
-      check();
-      return { granted: result.granted, available: !result.granted, mode };
-    } catch {
-      throwIpcError('PERMISSION_DENIED', 'Plugin write permission could not be confirmed');
-    }
+        const recovery = pluginWriteAccessGate.windowRecovery(JSON.stringify([receipt.pluginId, taskId]), identity, {
+          document: checkWindow.document, bindings: [owner, checkWindow.target], receipt: original,
+          revision: task.revision, generation: [task.permissionMode, task.status, Number(task.planModeEnabled)],
+        }, retry);
+        if (!retry || !recovery) return { granted: false, available: !!recovery };
+        const { mode, beforeRequest } = recovery;
+        const result = await handlePluginTask(receipt.pluginId, {type:'tasks-request', kind:'requestWriteAccess', taskId, mode},
+          true, Object.assign(check, { verifyReceipt, beforeRequest, confirmWindow: checkWindow.document.win })) as {granted: boolean};
+        check();
+        return { granted: result.granted, available: !result.granted, mode };
+      } catch {
+        throwIpcError('PERMISSION_DENIED', 'Plugin write permission could not be confirmed');
+      }
+    } finally { leaveWriter(); }
   };
   ipcMain.handle('maker:get-plugin-write-access-recovery', (event, taskId: unknown) => pluginWriteAccessFromHost(event, taskId, false, documents.taskWindow(event)));
   ipcMain.handle('maker:retry-plugin-write-access', (event, taskId: unknown) => pluginWriteAccessFromHost(event, taskId, true, documents.taskWindow(event)));
@@ -19376,119 +19380,133 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       case 'createPage': return service.createPage(pluginId, request);
       case 'updatePage': return service.updatePage(pluginId, request);
       case 'requestWriteAccess': {
-        const snapshot = getCurrentDbClientSnapshot();
-        const task = await service.get(pluginId, request.taskId);
-        if (explicitWriteAccess) await assertCallerCurrent.verifyReceipt?.(task.revision);
-        if (task.status !== 'active') throw new PluginTaskError('TASK_BUSY', 'Archived tasks cannot request write access');
-        const assertPlanInactive = () => {
-          const live = maker.getSession(task.taskId);
-          const plan = live?.stablePlanModeState;
-          if (live && (!plan || plan.enabled)) throw new PluginTaskError('PERMISSION_DENIED', 'Plan Mode is active or changing');
-        };
-        assertPlanInactive();
-        if (task.planModeEnabled) throw new PluginTaskError('PERMISSION_DENIED', 'Exit Plan Mode before requesting write access');
-        const mode = request.mode ?? 'acceptEdits';
-        const cfg = getPluginTaskDefaults(pluginId);
-        assertCallerCurrent();
-        if ((!cfg || isPluginTaskPermissionAllowed(task.permissionMode, cfg.permissionMode)) && isPluginTaskPermissionAllowed(mode, task.permissionMode)) return { granted: true, task };
-        if (pluginPermissionRequests.size) throw new PluginTaskError('TASK_BUSY', 'A permission request is already open');
-        const identity = pluginWriteAccessIdentity(pluginId);
-        const assertRequestCurrent = () => {
-          assertCallerCurrent();
-          if (snapshot !== getCurrentDbClientSnapshot() || identity !== pluginWriteAccessIdentity(pluginId)) throw new PluginTaskError('PERMISSION_DENIED', 'Permission request identity changed');
-        };
-        const before = JSON.stringify(cfg);
-        const assertIdle = async () => {
-          await inputCoordinator.ensureQueueRestored(task.taskId);
-          assertRequestCurrent();
-          if (!inputCoordinator.isQueueRestored(task.taskId)) throw new PluginTaskError('HOST_NOT_READY', 'Task queue is restoring', true);
-          if (mode === 'acceptEdits') {
-            if ((await service.listRuns(pluginId, task.taskId)).items.length) throw new PluginTaskError('TASK_BUSY', 'Only an unstarted task can request write access');
-            await drainPersistQueue();
-            if (!snapshot || snapshot !== getCurrentDbClientSnapshot()) throw new PluginTaskError('PERMISSION_DENIED', 'Account changed');
-            const [input] = await snapshot.client.drizzle.select({id: messages.id}).from(messages)
-              .where(and(eq(messages.sessionId, task.taskId), eq(messages.role, 'user'))).limit(1);
-            const [row] = await snapshot.client.drizzle.select({startedAt: sessions.activeTurnStartedAt, endedAt: sessions.lastTurnEndedAt}).from(sessions)
-              .where(eq(sessions.id, task.taskId)).limit(1);
-            if (snapshot !== getCurrentDbClientSnapshot()) throw new PluginTaskError('PERMISSION_DENIED', 'Account changed');
-            if (input || row?.startedAt != null || row?.endedAt != null) throw new PluginTaskError('TASK_BUSY', 'Only an unstarted task can request write access');
-          }
-          const live = maker.getSession(task.taskId);
-          if (live?.isTurnRunning() || live?.getTurnControlSnapshot().pendingInteractionCount || inputCoordinator.getQueueControlSnapshot(task.taskId).pendingQueue.length) throw new PluginTaskError('TASK_BUSY', 'Wait for the current turn before changing permission');
-        };
-        pluginPermissionRequests.add(pluginId);
+        const leaveWriter = pluginWriteAccessGate.writer.enter();
         try {
-          await withSessionRestartLock(task.taskId, assertIdle);
-          assertRequestCurrent();
-          if (explicitWriteAccess) assertCallerCurrent.beforeRequest?.();
-          return await pluginWriteAccessGate.request(JSON.stringify([pluginId, task.taskId]), identity, mode, explicitWriteAccess, async () => {
-          assertRequestCurrent();
-          const copy = mode === 'bypassPermissions'
-            ? { title: 'pluginTaskWriteAccess.fullTitle', message: 'pluginTaskWriteAccess.fullMessage', detail: cfg ? 'pluginTaskWriteAccess.fullDetail' : 'pluginTaskWriteAccess.fullTaskDetail' }
-            : mode === 'auto'
-              ? { title: 'pluginTaskWriteAccess.autoTitle', message: 'pluginTaskWriteAccess.autoMessage', detail: cfg ? 'pluginTaskWriteAccess.autoDetail' : 'pluginTaskWriteAccess.autoTaskDetail' }
-              : { title: 'pluginTaskWriteAccess.title', message: 'pluginTaskWriteAccess.message', detail: cfg ? 'pluginTaskWriteAccess.detail' : 'pluginTaskWriteAccess.taskDetail' };
-          const approved = request.mobilePageId
-            ? await showMobilePluginTaskPermission(pluginId, request.mobilePageId, {
-                title: t(copy.title),
-                message: t(copy.message).replace('{{name}}', getInstalledGhostName(pluginId) ?? pluginId),
-                detail: `${task.title}\n\n${t(copy.detail)}`,
-                allow: t('pluginTaskWriteAccess.allow'),
-                cancel: t('pluginTaskWriteAccess.cancel'),
-              })
-            : await confirmInWindow(assertCallerCurrent.confirmWindow ?? getDeepLinkMainWindow(), {
-                title: t(copy.title),
-                message: t(copy.message).replace('{{name}}', getInstalledGhostName(pluginId) ?? pluginId),
-                detail: t(copy.detail),
-                confirmText: t('pluginTaskWriteAccess.allow'),
-                cancelText: t('pluginTaskWriteAccess.cancel'),
-                confirmVariant: mode === 'bypassPermissions' ? 'destructive' : 'default',
-                bringToFront: true,
-              });
-          if (!approved) return { granted: false };
-          return await withBotPermissionChange(task.taskId, () => withSessionPermissionChange(task.taskId, () => service.completeOperation(() => withSessionRestartLock(task.taskId, async () => {
-            assertRequestCurrent();
-            if (snapshot !== getCurrentDbClientSnapshot() || before !== JSON.stringify(getPluginTaskDefaults(pluginId))) throw new PluginTaskError('PERMISSION_DENIED', 'Account or permission settings changed');
-            const fresh = await service.get(pluginId, task.taskId);
-            if (fresh.status !== 'active') throw new PluginTaskError('TASK_BUSY', 'Archived tasks cannot request write access');
-            if (fresh.planModeEnabled) throw new PluginTaskError('PERMISSION_DENIED', 'Exit Plan Mode before requesting write access');
-            if (fresh.revision !== task.revision) throw new PluginTaskError('TASK_BUSY', 'Task changed while awaiting permission');
-            await assertIdle();
-            if (explicitWriteAccess) await assertCallerCurrent.verifyReceipt?.(fresh.revision);
-            assertRequestCurrent();
-            assertPlanInactive();
+          const snapshot = getCurrentDbClientSnapshot();
+          const task = await service.get(pluginId, request.taskId);
+          if (explicitWriteAccess) await assertCallerCurrent.verifyReceipt?.(task.revision);
+          if (task.status !== 'active') throw new PluginTaskError('TASK_BUSY', 'Archived tasks cannot request write access');
+          const assertPlanInactive = () => {
             const live = maker.getSession(task.taskId);
-            let persisted = false;
-            try {
-              if (live && explicitWriteAccess) await live.setPermissionMode(mode, assertRequestCurrent);
-              else if (live) await live.setPermissionMode(mode);
-              assertRequestCurrent();
+            const plan = live?.stablePlanModeState;
+            if (live && (!plan || plan.enabled)) throw new PluginTaskError('PERMISSION_DENIED', 'Plan Mode is active or changing');
+          };
+          assertPlanInactive();
+          if (task.planModeEnabled) throw new PluginTaskError('PERMISSION_DENIED', 'Exit Plan Mode before requesting write access');
+          const mode = request.mode ?? 'acceptEdits';
+          pluginWriteAccessGate.writer.assertOpen();
+          const cfg = getPluginTaskDefaults(pluginId);
+          assertCallerCurrent();
+          if ((!cfg || isPluginTaskPermissionAllowed(task.permissionMode, cfg.permissionMode)) && isPluginTaskPermissionAllowed(mode, task.permissionMode)) return { granted: true, task };
+          if (pluginPermissionRequests.size) throw new PluginTaskError('TASK_BUSY', 'A permission request is already open');
+          const identity = pluginWriteAccessIdentity(pluginId);
+          const assertRequestCurrent = () => {
+            pluginWriteAccessGate.writer.assertOpen();
+            assertCallerCurrent();
+            if (snapshot !== getCurrentDbClientSnapshot() || identity !== pluginWriteAccessIdentity(pluginId)) throw new PluginTaskError('PERMISSION_DENIED', 'Permission request identity changed');
+          };
+          const before = JSON.stringify(cfg);
+          const assertIdle = async () => {
+            await inputCoordinator.ensureQueueRestored(task.taskId);
+            assertRequestCurrent();
+            if (!inputCoordinator.isQueueRestored(task.taskId)) throw new PluginTaskError('HOST_NOT_READY', 'Task queue is restoring', true);
+            if (mode === 'acceptEdits') {
+              if ((await service.listRuns(pluginId, task.taskId)).items.length) throw new PluginTaskError('TASK_BUSY', 'Only an unstarted task can request write access');
+              await drainPersistQueue();
+              if (!snapshot || snapshot !== getCurrentDbClientSnapshot()) throw new PluginTaskError('PERMISSION_DENIED', 'Account changed');
+              const [input] = await snapshot.client.drizzle.select({id: messages.id}).from(messages)
+                .where(and(eq(messages.sessionId, task.taskId), eq(messages.role, 'user'))).limit(1);
+              const [row] = await snapshot.client.drizzle.select({startedAt: sessions.activeTurnStartedAt, endedAt: sessions.lastTurnEndedAt}).from(sessions)
+                .where(eq(sessions.id, task.taskId)).limit(1);
               if (snapshot !== getCurrentDbClientSnapshot()) throw new PluginTaskError('PERMISSION_DENIED', 'Account changed');
-              const args = {sessionId: task.taskId, mode};
-              const saved = explicitWriteAccess
-                ? await snapshot!.client.tx('bots.persistSessionPermission', args, undefined, assertRequestCurrent)
-                : await snapshot!.client.tx('bots.persistSessionPermission', args);
-              persisted = saved.updated;
-              if (!saved.updated) throw new PluginTaskError('TASK_NOT_FOUND', 'Task not found');
-              if (snapshot !== getCurrentDbClientSnapshot()) throw new PluginTaskError('PERMISSION_DENIED', 'Account changed');
-              const updatedTask = await service.get(pluginId, task.taskId);
-              if (updatedTask.planModeEnabled) throw new PluginTaskError('PERMISSION_DENIED', 'Plan Mode changed during permission confirmation');
-              assertRequestCurrent();
-              if (snapshot !== getCurrentDbClientSnapshot()) throw new PluginTaskError('PERMISSION_DENIED', 'Account changed');
-              assertPlanInactive();
-              const currentConfig = getPluginTaskDefaults(pluginId);
-              if (currentConfig?.permissionMode !== cfg?.permissionMode) throw new PluginTaskError('PERMISSION_DENIED', 'Permission settings changed');
-              if (currentConfig && !isPluginTaskPermissionAllowed(mode, clampPluginTaskPermissionMode(currentConfig.permissionMode))) writePluginTaskConfig(pluginId, {...currentConfig, permissionMode: mode});
-              broadcastSessionPatched(task.taskId, {permissionMode: mode});
-              return { granted: true, task: updatedTask };
-            } catch (error) {
-              if (live) await live.setPermissionMode(task.permissionMode as Parameters<typeof live.setPermissionMode>[0]).catch(() => undefined);
-              if (persisted) await snapshot!.client.tx('bots.persistSessionPermission', {sessionId: task.taskId, mode: task.permissionMode});
-              throw error;
+              if (input || row?.startedAt != null || row?.endedAt != null) throw new PluginTaskError('TASK_BUSY', 'Only an unstarted task can request write access');
             }
-          }))));
-          });
-        } finally { pluginPermissionRequests.delete(pluginId); }
+            const live = maker.getSession(task.taskId);
+            if (live?.isTurnRunning() || live?.getTurnControlSnapshot().pendingInteractionCount || inputCoordinator.getQueueControlSnapshot(task.taskId).pendingQueue.length) throw new PluginTaskError('TASK_BUSY', 'Wait for the current turn before changing permission');
+          };
+          pluginPermissionRequests.add(pluginId);
+          try {
+            await withSessionRestartLock(task.taskId, assertIdle);
+            assertRequestCurrent();
+            if (explicitWriteAccess) assertCallerCurrent.beforeRequest?.();
+            return await pluginWriteAccessGate.request(JSON.stringify([pluginId, task.taskId]), identity, mode, explicitWriteAccess, async () => {
+            assertRequestCurrent();
+            const copy = mode === 'bypassPermissions'
+              ? { title: 'pluginTaskWriteAccess.fullTitle', message: 'pluginTaskWriteAccess.fullMessage', detail: cfg ? 'pluginTaskWriteAccess.fullDetail' : 'pluginTaskWriteAccess.fullTaskDetail' }
+              : mode === 'auto'
+                ? { title: 'pluginTaskWriteAccess.autoTitle', message: 'pluginTaskWriteAccess.autoMessage', detail: cfg ? 'pluginTaskWriteAccess.autoDetail' : 'pluginTaskWriteAccess.autoTaskDetail' }
+                : { title: 'pluginTaskWriteAccess.title', message: 'pluginTaskWriteAccess.message', detail: cfg ? 'pluginTaskWriteAccess.detail' : 'pluginTaskWriteAccess.taskDetail' };
+            const approved = request.mobilePageId
+              ? await showMobilePluginTaskPermission(pluginId, request.mobilePageId, {
+                  title: t(copy.title),
+                  message: t(copy.message).replace('{{name}}', getInstalledGhostName(pluginId) ?? pluginId),
+                  detail: `${task.title}\n\n${t(copy.detail)}`,
+                  allow: t('pluginTaskWriteAccess.allow'),
+                  cancel: t('pluginTaskWriteAccess.cancel'),
+                })
+              : await confirmInWindow(assertCallerCurrent.confirmWindow ?? getDeepLinkMainWindow(), {
+                  title: t(copy.title),
+                  message: t(copy.message).replace('{{name}}', getInstalledGhostName(pluginId) ?? pluginId),
+                  detail: t(copy.detail),
+                  confirmText: t('pluginTaskWriteAccess.allow'),
+                  cancelText: t('pluginTaskWriteAccess.cancel'),
+                  confirmVariant: mode === 'bypassPermissions' ? 'destructive' : 'default',
+                  bringToFront: true,
+                });
+            pluginWriteAccessGate.writer.assertOpen();
+            if (!approved) return { granted: false };
+            return await withBotPermissionChange(task.taskId, () => withSessionPermissionChange(task.taskId, () => service.completeOperation(() => withSessionRestartLock(task.taskId, async () => {
+              assertRequestCurrent();
+              if (snapshot !== getCurrentDbClientSnapshot() || before !== JSON.stringify(getPluginTaskDefaults(pluginId))) throw new PluginTaskError('PERMISSION_DENIED', 'Account or permission settings changed');
+              const fresh = await service.get(pluginId, task.taskId);
+              if (fresh.status !== 'active') throw new PluginTaskError('TASK_BUSY', 'Archived tasks cannot request write access');
+              if (fresh.planModeEnabled) throw new PluginTaskError('PERMISSION_DENIED', 'Exit Plan Mode before requesting write access');
+              if (fresh.revision !== task.revision) throw new PluginTaskError('TASK_BUSY', 'Task changed while awaiting permission');
+              await assertIdle();
+              if (explicitWriteAccess) await assertCallerCurrent.verifyReceipt?.(fresh.revision);
+              assertRequestCurrent();
+              assertPlanInactive();
+              const live = maker.getSession(task.taskId);
+              let persisted = false;
+              try {
+                if (live) await live.setPermissionMode(mode, assertRequestCurrent);
+                assertRequestCurrent();
+                if (snapshot !== getCurrentDbClientSnapshot()) throw new PluginTaskError('PERMISSION_DENIED', 'Account changed');
+                const args = {sessionId: task.taskId, mode};
+                const saved = await pluginWriteAccessGate.writer.persistPermission(assertRequestCurrent, preSend =>
+                  snapshot!.client.tx('bots.persistSessionPermission', args, undefined, preSend));
+                persisted = saved.updated;
+                if (!saved.updated) throw new PluginTaskError('TASK_NOT_FOUND', 'Task not found');
+                if (snapshot !== getCurrentDbClientSnapshot()) throw new PluginTaskError('PERMISSION_DENIED', 'Account changed');
+                const updatedTask = await service.get(pluginId, task.taskId);
+                if (updatedTask.planModeEnabled) throw new PluginTaskError('PERMISSION_DENIED', 'Plan Mode changed during permission confirmation');
+                assertRequestCurrent();
+                if (snapshot !== getCurrentDbClientSnapshot()) throw new PluginTaskError('PERMISSION_DENIED', 'Account changed');
+                assertPlanInactive();
+                const currentConfig = getPluginTaskDefaults(pluginId);
+                if (currentConfig?.permissionMode !== cfg?.permissionMode) throw new PluginTaskError('PERMISSION_DENIED', 'Permission settings changed');
+                if (currentConfig && !isPluginTaskPermissionAllowed(mode, clampPluginTaskPermissionMode(currentConfig.permissionMode))) writePluginTaskConfig(pluginId, {...currentConfig, permissionMode: mode});
+                broadcastSessionPatched(task.taskId, {permissionMode: mode});
+                return { granted: true, task: updatedTask };
+              } catch (error) {
+                if (live) await live.setPermissionMode(task.permissionMode as Parameters<typeof live.setPermissionMode>[0])
+                  .catch(() => pluginWriteAccessGate.writer.markUncertain());
+                if (persisted) {
+                  try {
+                    const undo = await snapshot!.client.tx('bots.persistSessionPermission', {sessionId: task.taskId, mode: task.permissionMode});
+                    if (!undo || typeof undo !== 'object' || !('updated' in undo)) throw error;
+                    if (!undo.updated) pluginWriteAccessGate.writer.markUncertain();
+                  } catch (failure) {
+                    pluginWriteAccessGate.writer.markUncertain();
+                    throw failure;
+                  }
+                }
+                throw error;
+              }
+            }))));
+            });
+          } finally { pluginPermissionRequests.delete(pluginId); }
+        } finally { leaveWriter(); }
       }
       case 'startTeam': {
         const epoch = getCurrentDbClientSnapshot();

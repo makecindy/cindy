@@ -256,6 +256,10 @@ export class GhostOauthAccountManager {
   private readonly refreshInflight = new Map<string, Promise<GhostOauthAccessTokenResult>>();
   private readonly ghostGenerations = new Map<string, number>();
 
+  activeCount(): number {
+    return this.refreshInflight.size;
+  }
+
   constructor(deps: GhostOauthAccountManagerDeps) {
     this.deps = deps;
   }

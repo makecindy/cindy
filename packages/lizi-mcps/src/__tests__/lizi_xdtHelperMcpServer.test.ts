@@ -208,10 +208,60 @@ it('discovers Host services through the common validated registry', async () => 
   const server = createXdtHelperMcpServer({ hostServices: { list } }, { agentKind: 'codex', workingDir: '' });
   try {
     expect(server.hostTools.describe('host_services')).toMatchObject({ category: 'discovery' });
+    expect(server.hostTools.describe('host_devices')).toBeUndefined();
     expect(parsePayload(await server.hostTools.call('host_services', {}))).toMatchObject({ ok: true, services: [{ available: false }] });
     expect(parsePayload(await server.hostTools.call('host_services', { pluginId: 'someone-else' }))).toMatchObject({ errorCode: 'INVALID_ARGS' });
     expect(list).toHaveBeenCalledOnce();
   } finally { await server.close(); }
+});
+
+it('discovers same-account Host devices under discovery with caller and error guards', async () => {
+  const listDevices = vi.fn(async () => ({
+    devices: [
+      { deviceId: 'local', deviceName: 'MacBook', local: true, online: true, available: true },
+      { deviceId: 'studio-1', deviceName: 'Studio', local: false, online: false, available: false, unavailableReason: 'REMOTE_DEVICE_OFFLINE' as const },
+    ],
+    crossDeviceAvailable: true,
+  }));
+  const hostCaller = { kind: 'plugin' as const, pluginId: 'board', dataOwnerId: 'owner', ownerGeneration: 1 };
+  const pluginServer = createXdtHelperMcpServer(
+    { hostServices: { list: () => ({ scope: 'local', services: [] }), listDevices } },
+    { agentKind: 'codex', workingDir: '', hostCaller },
+  );
+  try {
+    expect(pluginServer.hostTools.describe('host_devices')).toMatchObject({ category: 'discovery' });
+    expect(parsePayload(await pluginServer.hostTools.call('host_devices', {}))).toMatchObject({
+      ok: true,
+      crossDeviceAvailable: true,
+      devices: [
+        { deviceId: 'local', local: true, online: true, available: true },
+        { deviceId: 'studio-1', local: false, online: false, available: false, unavailableReason: 'REMOTE_DEVICE_OFFLINE' },
+      ],
+    });
+    expect(parsePayload(await pluginServer.hostTools.call('host_devices', { device: 'studio-1' }))).toMatchObject({ errorCode: 'INVALID_ARGS' });
+    listDevices.mockRejectedValueOnce(new Error('PERMISSION_DENIED'));
+    expect(parsePayload(await pluginServer.hostTools.call('host_devices', {}))).toMatchObject({ ok: false, errorCode: 'PERMISSION_DENIED' });
+    listDevices.mockRejectedValueOnce(new Error('internal relay url'));
+    const failed = await pluginServer.hostTools.call('host_devices', {});
+    expect(parsePayload(failed)).toMatchObject({ ok: false, errorCode: 'DEVICE_DISCOVERY_FAILED' });
+    expect(JSON.stringify(failed)).not.toContain('internal relay url');
+  } finally { await pluginServer.close(); }
+
+  const remoteServer = createXdtHelperMcpServer(
+    { hostServices: { list: () => ({ scope: 'local', services: [] }), listDevices } },
+    { agentKind: 'codex', workingDir: '', sessionId: 's-remote', remoteHostId: 'peer-1' },
+  );
+  try {
+    expect(parsePayload(await remoteServer.hostTools.call('host_devices', {}))).toMatchObject({ ok: false, errorCode: 'CAPABILITY_NOT_AVAILABLE' });
+  } finally { await remoteServer.close(); }
+
+  const anonymousServer = createXdtHelperMcpServer(
+    { hostServices: { list: () => ({ scope: 'local', services: [] }), listDevices } },
+    { agentKind: 'codex', workingDir: '' },
+  );
+  try {
+    expect(parsePayload(await anonymousServer.hostTools.call('host_devices', {}))).toMatchObject({ ok: false, errorCode: 'CAPABILITY_NOT_AVAILABLE' });
+  } finally { await anonymousServer.close(); }
 });
 
 it('registers read-only host diagnostics tools under cindy category and forwards arguments', async () => {
