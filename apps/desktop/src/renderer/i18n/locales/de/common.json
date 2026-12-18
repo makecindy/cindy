@@ -1575,6 +1575,7 @@
     },
     "lockOnExitHintPrivacy": "Zeigt beim Beenden den Sichtschutz, damit die KI weiterarbeiten kann; eine Berührung am Computer sperrt ihn.",
     "lockedEnablePrivacyHint": "Damit die KI diesen Computer weiter nutzen kann, während du weg bist, aktiviere auf ihm den Sichtschutz unter Einstellungen → Allgemein → Wenn du weg bist.",
+    "standbyDragHint": "Fehlt {{app}}? Ziehe die App aus dem Hinweisfenster oder dem Finder in die Berechtigungsliste der Systemeinstellungen und aktiviere sie.",
     "revealCurrentApp": "{{app}} im Finder zeigen",
     "openPermissionInNewWindow": "In neuem Fenster öffnen"
   },

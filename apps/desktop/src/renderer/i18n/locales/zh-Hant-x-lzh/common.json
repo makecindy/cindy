@@ -1562,6 +1562,7 @@
     },
     "lockOnExitHintPrivacy": "退出遠端桌面後覆以隱私畫面，AI 可續作；有人觸機即鎖屏。",
     "lockedEnablePrivacyHint": "欲令 AI 於君離座時續用此機，可於其「規制 → 通則 → 離座之時」中啟隱私畫面。",
+    "standbyDragHint": "若未見「{{app}}」，自浮窗或 Finder 拖入系統權限之列，啟其開關。",
     "revealCurrentApp": "於 Finder 中顯示 {{app}}",
     "openPermissionInNewWindow": "另啟一窗"
   },

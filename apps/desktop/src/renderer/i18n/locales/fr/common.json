@@ -1594,6 +1594,7 @@
     },
     "lockOnExitHintPrivacy": "Affiche l'écran de confidentialité à la sortie pour que l'IA continue de travailler ; toucher l'ordinateur le verrouille.",
     "lockedEnablePrivacyHint": "Pour que l'IA continue d'utiliser cet ordinateur en votre absence, activez l'écran de confidentialité dans ses Paramètres → Général → En votre absence.",
+    "standbyDragHint": "Si {{app}} est absente, faites-la glisser du guide flottant ou du Finder vers la liste des autorisations des Réglages Système, puis activez-la.",
     "revealCurrentApp": "Afficher {{app}} dans le Finder",
     "openPermissionInNewWindow": "Ouvrir dans une autre fenêtre"
   },

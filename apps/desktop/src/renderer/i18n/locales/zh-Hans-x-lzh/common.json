@@ -1562,6 +1562,7 @@
     },
     "lockOnExitHintPrivacy": "退出远程桌面后覆以隐私画面，AI 可续作；有人触机即锁屏。",
     "lockedEnablePrivacyHint": "欲令 AI 于君离座时续用此机，可于其「规制 → 通则 → 离座之时」中启隐私画面。",
+    "standbyDragHint": "若未见「{{app}}」，自浮窗或访达拖入系统权限之列，启其开关。",
     "revealCurrentApp": "于访达中显示 {{app}}",
     "openPermissionInNewWindow": "另启一窗"
   },
