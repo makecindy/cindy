@@ -63,7 +63,6 @@ export function captureCompanionLiveRead(services: CompanionLiveServices, checkD
   let registry: Awaited<ReturnType<typeof entry.readRegistry>>;
   function check() {
     checkDevice();
-    checkLease();
     const account = getActiveAppSession();
     if (!owner || !currentDeviceId || !userId || isAppSessionBoundaryPending() || account.mode !== 'cloud' ||
         account.dataOwnerId !== userId || activeOwnerScopeKey() !== owner || lifetime !== getDataOwnerLifetime() ||
@@ -73,6 +72,7 @@ export function captureCompanionLiveRead(services: CompanionLiveServices, checkD
         services.sessionControlAdmission !== sessionControlAdmission || services.profileDir !== profileDir ||
         services.entry !== entry || services.homes() !== homes || homes.snapshot() !== view ||
         view.selfDeviceId !== currentDeviceId) changed();
+    checkLease();
     registry?.assertCurrent();
     if (registry && !registry.isFresh()) changed();
   }

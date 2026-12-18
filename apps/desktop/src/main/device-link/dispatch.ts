@@ -123,6 +123,7 @@ import {
   type RemoteTerminalCloseReason,
   type RemoteTerminalPushPayload,
   PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL,
+  COMPANION_LIVE_CHANNEL,
   type OutboundSendGuard,
   type WsWireEpochCheck,
   DL_TELEGRAM_STATUS_CHANNEL,
@@ -489,6 +490,7 @@ export interface InboundDispatchPorts {
   syncRemoteControlAccessGeneration: typeof syncRemoteControlAccessGeneration;
   requestPluginOauth?: typeof requestPluginOauth;
   invalidatePluginOauth?: typeof invalidatePluginOauth;
+  companionLiveGuard?(controller: string, result: unknown): (OutboundSendGuard & { revokedPayload: InvokeResultPayload }) | undefined;
   receivedCatalogGuard?(controller: string, result: unknown): OutboundSendGuard & { revokedPayload: InvokeResultPayload };
   hasLocalChannel?: (channel: string, args?: readonly unknown[]) => boolean | undefined;
   captureMessageDeleteAccess?(peer: string): () => void;
@@ -4449,6 +4451,7 @@ async function handleInvoke(
       return;
     }
     if (inFlight.linkEpoch !== invokeLinkEpoch || (inFlight.memberGuard && !inFlight.memberGuard.isLinkCurrent())) return;
+    if (payload?.channel === COMPANION_LIVE_CHANNEL) return;
     const rawResult = await inFlight.promise;
     if (inFlight.memberGuard && !inFlight.memberGuard.isLinkCurrent()) return;
     const inFlightControlVer = inFlight.admittedControlRevocationVersion ?? admittedControlRevocationVersion;
@@ -5451,6 +5454,7 @@ function sendInvokeResultSafe(
     && channel !== SSH_TUNNEL_CHANNEL
     && channel !== PROVIDER_SHARE_INSIGHTS_CHANNEL
     && channel !== PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL
+    && channel !== COMPANION_LIVE_CHANNEL
     && !isMcpAppPackageInvoke(channel, args)
     && !isFilePeerStreamTransfer({ channel, args })
     && !(
@@ -5560,6 +5564,13 @@ function trySendInvokeResult(
   }
   const catalogGuard = candidate.ok && channel === PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL
     ? ports.receivedCatalogGuard?.(src, candidate.result) : undefined;
+  const companionGuard = candidate.ok && channel === COMPANION_LIVE_CHANNEL && ports.companionLiveGuard
+    ? ports.companionLiveGuard(src, candidate.result) : undefined;
+  if (candidate.ok && channel === COMPANION_LIVE_CHANNEL && ports.companionLiveGuard) {
+    if (!companionGuard) return { sent: false, dropped: true, result: candidate };
+    if (!companionGuard.isAuthorized()) candidate = companionGuard.revokedPayload;
+    else sendGuard = companionGuard;
+  }
   if (catalogGuard) {
     if (!catalogGuard.isAuthorized()) candidate = catalogGuard.revokedPayload;
     else sendGuard = catalogGuard;
@@ -5591,6 +5602,7 @@ function trySendInvokeResult(
     if (logFailure) {
       log.warn(`invoke-result send failed for ${channel ?? '?'} from ${shortId(src)}: ${message}`);
     }
+    if (companionGuard) return { sent: false, result: companionGuard.revokedPayload };
     if (catalogGuard) return { sent: false, result: catalogGuard.revokedPayload };
     if (code === 'PAYLOAD_TOO_LARGE') {
       if (memberGuard && !memberGuard.isLinkCurrent()) {
@@ -7806,6 +7818,7 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
     const memberNotification = isOrcaMemberWrite(payload.channel) ? ports.captureMemberNotification?.() : undefined;
     const assertMessageDeleteAccess = payload.channel === 'maker:message:delete'
       ? ports.captureMessageDeleteAccess?.(src) : undefined;
+    const companionLink = payload.channel === COMPANION_LIVE_CHANNEL ? captureInboundController(src) : undefined;
     const workerPreferenceLink = payload.channel === ORCA_WORKER_PERMISSION_PREFERENCE ||
       payload.channel === ORCA_WORKER_ROLES_GET || payload.channel === ORCA_WORKER_ROLES_APPLY
       ? captureInboundController(src) : undefined;
@@ -7883,6 +7896,12 @@ async function executeRemoteInvoke(src: string, payload: InvokePayload | undefin
       && typeof args[0] === 'string' ? subscriptions.prepareHistoryView(src, args[0]) : undefined;
     if (payload.channel === 'local-db:messages:list' && typeof args[0] === 'string') subscriptions.forgetFoldedAcrossLink(src, args[0]);
     if (hasRemoteBotSessionLookup()) await timing.measure('authorizeBefore', () => assertRemoteBotInvocationAllowed(args, payload.channel));
+    if (companionLink && (!companionLink() || !isSameAccountController(src) || isScopedPeer(src) ||
+        !broadcastTap.isDataOwnerBroadcastScopeCurrent(invocationOwner) ||
+        !readDeviceLinkSettings().remoteControlEnabled || isControllerRevoked(src) ||
+        isExistingLinkStaleForSettings(src, readDeviceLinkSettings()))) {
+      return { ok: false, error: { code: 'ACCESS_REVOKED', message: 'Companion controller changed' } };
+    }
     const isTurnChangeAction = payload.channel === 'maker:turn-change-set:apply';
     const isTaskTagsAction = payload.channel === TASK_TAG_CHANNEL;
     if (!isTurnChangeAction && !isTaskTagsAction && hasLocalChannel?.(payload.channel, args) === false) {

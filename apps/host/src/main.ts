@@ -6212,6 +6212,7 @@ function startDeviceLink(): void {
     invokeLearn: (channel, args, assertAuthorized) =>
       invokeHostLearnFromDevice(ipcRoute, instanceId, getActiveDataOwnerPushStamp(), channel, args, assertAuthorized),
     companionEntry,
+    companionLive: { services: hostWiringServices, entry: companionEntry, pending: interactions.pending },
     groupEntry: (captureAccess, hasViewer) => (groupEntry = createHostGroupEntry({
       captureAccess,
       hasViewer,

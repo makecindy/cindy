@@ -1,4 +1,4 @@
-import { COMPANION_LIVE_CHANNEL, DeviceLinkClient, PROTOCOL_VERSION } from '@cindy/device-link';
+import { COMPANION_CLOUD_CAPS_CHANNEL, COMPANION_LIVE_CHANNEL, DeviceLinkClient, PROTOCOL_VERSION } from '@cindy/device-link';
 import WebSocket from 'ws';
 
 const url = new URL(process.argv[2]!);
@@ -14,14 +14,23 @@ controller.start();
 await controller.waitUntilOnline(8000);
 await open();
 process.on('disconnect', () => controller.stop());
-process.on('message', async request => {
+process.on('message', async (operation: { id: number; request: { kind: string } }) => {
+  const { id, request } = operation;
+  const respond = (payload: object) => { if (process.connected) process.send?.({ id, ...payload }); };
   try {
+    if (request.kind === 'reconnect') {
+      controller.closeLink('host', 'user', 'outbound');
+      await open();
+      respond({ reconnected: true });
+      return;
+    }
+    const caps = request.kind === 'caps';
     const result = await controller.invoke('host', {
-      channel: COMPANION_LIVE_CHANNEL, args: [request],
+      channel: caps ? COMPANION_CLOUD_CAPS_CHANNEL : COMPANION_LIVE_CHANNEL, args: caps ? [] : [request],
     }, 8000);
-    process.send?.(result.ok ? { result: result.result } : { error: result.error.message });
+    respond(result.ok ? { result: result.result } : { error: result.error.message });
   } catch (error) {
-    process.send?.({ error: error instanceof Error ? error.message : 'unexpected' });
+    respond({ error: error instanceof Error ? error.message : 'unexpected' });
   }
 });
 process.send({ ready: process.pid });

@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { setImmediate as nextTurn } from 'node:timers/promises';
+import { createHostDeviceLink } from '../device-link.js';
+import { createHostWorktreeLifecycle } from '../agent/worktree-lifecycle.js';
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
 import fs from 'node:fs';
@@ -7,7 +10,7 @@ import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import WebSocket from 'ws';
 import {
-  COMPANION_LIVE_CHANNEL, COMPANION_LIVE_VERSION, DeviceLinkClient, sharedTaskGuestPeer,
+  COMPANION_LIVE_CHANNEL, COMPANION_LIVE_VERSION, DeviceLinkClient, DeviceLinkError, sharedTaskGuestPeer,
   type InvokePayload, type OutboundSendGuard,
 } from '@cindy/device-link';
 import { commitVolatileAppSession } from '../../../desktop/src/main/appSessionState.js';
@@ -41,7 +44,7 @@ const list = { version, kind: 'list' };
 const reply = { version, kind: 'reply', companionId: 'ada' };
 const history = { ...reply, kind: 'history', limit: 1 };
 
-async function fixture(context: TestContext) {
+async function resources(context: TestContext) {
   const t = lifoCleanup(context);
   const tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'host-buddy-live-')));
   const prior = process.env.CINDY_HOST_APP_DATA_DIR;
@@ -126,6 +129,48 @@ async function fixture(context: TestContext) {
   const relayOptions = { devices: ['host', 'phone'], duplicateInvoke: () => false as const };
   const relay = await startClassicDeviceLinkRelay(relayOptions);
   t.after(() => relay.close());
+  const services = {
+    profileDir: profile, currentDeviceId: 'host', account: { authenticated: true, realm: 'global' }, accountUser: { id: ownerId, passportId: 'passport' },
+    sessionControlAdmission: { profile, current: () => occupancy.admission },
+    inputQueue: {
+      isHeldForDesktop: () => state.held, profileHoldGeneration: () => state.generation,
+      async drainHistories() { state.drains++; await state.duringDrain(); }, isTurnRunning: () => false,
+    },
+    entry, companionAssembly: { local: () => ({ host: { homes } }) }, pending: broker.pending,
+  };
+  const mount = { services, entry, pending: broker.pending };
+  return { t, profile, mount, request, relay, access, services, state, homes, settings, tracker, entry, replaceDatabase, db, client, write };
+}
+
+async function connect(t: ReturnType<typeof lifoCleanup>, url: string) {
+  const child = fork(new URL('./companion-live.fixture.ts', import.meta.url), [url], { execArgv: ['--import', 'tsx'] });
+  const exit = once(child, 'exit');
+  t.after(async () => { if (child.connected) child.disconnect(); await exit; });
+  async function receive() {
+    const [message] = await Promise.race([once(child, 'message'), exit.then(() => assert.fail('Controller exited early'))]);
+    return message;
+  }
+  const { ready } = await receive();
+  assert.equal(ready, child.pid);
+  assert.notEqual(ready, process.pid);
+  let sequence = 0;
+  async function invoke(request: Record<string, string | number>) {
+    const id = ++sequence;
+    const delivery = Promise.withResolvers<Awaited<ReturnType<typeof receive>>>();
+    const accept = (message: Awaited<ReturnType<typeof receive>>) => {
+      if (message.id === id) delivery.resolve(message);
+    };
+    child.on('message', accept);
+    try {
+      child.send({ id, request });
+      return await Promise.race([delivery.promise, exit.then(() => assert.fail('Controller stopped during invoke'))]);
+    } finally { child.off('message', accept); }
+  }
+  return { invoke, controller: child.pid };
+}
+
+async function fixture(context: TestContext) {
+  const { t, mount, relay, access, services, state, homes, settings, tracker, entry, replaceDatabase, db, client, write } = await resources(context);
   const device = new DeviceLinkClient({
     getWsUrl: () => relay.url, getToken: async () => 'synthetic-host',
     getHello: () => ({ deviceName: 'host', platform: 'darwin', appVersion: 'fixture', remoteControlEnabled: true, busy: false }),
@@ -134,7 +179,7 @@ async function fixture(context: TestContext) {
   t.after(() => device.stop());
   const registry = createInvokeRegistry();
   const transport = {
-    registry, connectionFor: () => device, inboundEpoch: () => state.inbound, closeEpoch: () => state.close,
+    registry, captureInboundController: () => () => !state.stop, connectionFor: () => device, inboundEpoch: () => state.inbound, closeEpoch: () => state.close,
     isOffline: () => state.offline, scrubPending: () => device.scrubUnauthorizedPending(),
     captureResourceAccess(peer: string) {
       const generation = access.remoteControlAccessGeneration();
@@ -146,16 +191,7 @@ async function fixture(context: TestContext) {
       };
     },
   };
-  const services = {
-    profileDir: profile, currentDeviceId: 'host', account: { authenticated: true, realm: 'global' }, accountUser: { id: ownerId, passportId: 'passport' },
-    sessionControlAdmission: { profile, current: () => occupancy.admission },
-    inputQueue: {
-      isHeldForDesktop: () => state.held, profileHoldGeneration: () => state.generation,
-      async drainHistories() { state.drains++; await state.duringDrain(); }, isTurnRunning: () => false,
-    },
-    entry, companionAssembly: { local: () => ({ host: { homes } }) }, pending: broker.pending,
-  };
-  const scope = assembleCompanionLiveReader(transport, services, tracker);
+  const scope = assembleCompanionLiveReader(transport, mount, tracker);
   t.after(() => scope.dispose());
   const call = (peer: string, args: unknown[]) => runDeviceLinkInvokeContext({
     controllerDeviceId: peer, channel: COMPANION_LIVE_CHANNEL,
@@ -182,23 +218,9 @@ async function fixture(context: TestContext) {
   });
   device.start();
   await device.waitUntilOnline(8000);
-  const child = fork(new URL('./companion-live.fixture.ts', import.meta.url), [relay.url], { execArgv: ['--import', 'tsx'] });
-  const exit = once(child, 'exit');
-  t.after(async () => { if (child.connected) child.disconnect(); await exit; });
-  async function receive() {
-    const [message] = await Promise.race([once(child, 'message'), exit.then(() => assert.fail('Controller exited early'))]);
-    return message;
-  }
-  const { ready } = await receive();
-  assert.equal(ready, child.pid);
-  assert.notEqual(ready, process.pid);
-  async function invoke(raw: Record<string, string | number>) {
-    const response = receive();
-    child.send(raw);
-    return response;
-  }
+  const { invoke, controller } = await connect(t, relay.url);
   return { invoke, call, registry, guard: () => guard, scope, homes, settings, client, state, services, device, tracker,
-    transport, db, entry, controller: child.pid, access, replaceDatabase, write };
+    transport, mount, db, entry, controller, access, replaceDatabase, write };
 }
 
 test('controlled companion device reads only local visible profiles, pending activity and persisted Unicode text', { timeout: 30000 }, async t => {
@@ -242,13 +264,12 @@ test('controlled companion device reads only local visible profiles, pending act
   await assert.rejects(f.registry.dispatch(COMPANION_LIVE_CHANNEL, [list]), { code: 'PERMISSION_DENIED' });
   await assert.rejects(f.call(sharedTaskGuestPeer('t', 'person', 'phone'), [reply]), { code: 'PERMISSION_DENIED' });
   await assert.rejects(f.call('unknown', [list]), { code: 'PERMISSION_DENIED' });
-  assert.throws(() => assembleCompanionLiveReader(f.transport, f.services, f.tracker), /already registered/);
+  assert.throws(() => assembleCompanionLiveReader(f.transport, f.mount, f.tracker), /already registered/);
   f.scope.dispose();
   assert.ok(!f.registry.has(COMPANION_LIVE_CHANNEL));
 });
 
-test('companion hold, controller revocation and link rotation invalidate reads before delivery', { timeout: 30000 }, async t => {
-  const f = await fixture(t);
+function monitorSettings(t: TestContext) {
   const waits: number[] = [];
   if (process.env.CINDY_TEST_SLOW_FS === '1') {
     const wait = Atomics.wait;
@@ -261,6 +282,12 @@ test('companion hold, controller revocation and link rotation invalidate reads b
       return result;
     });
   }
+  return waits;
+}
+
+test('companion hold, controller revocation and link rotation invalidate reads before delivery', { timeout: 30000 }, async t => {
+  const f = await fixture(t);
+  const waits = monitorSettings(t);
   f.state.held = true;
   assert.match((await f.invoke(history)).error, /PRECONDITION_FAILED|WRITER_STILL_RUNNING/);
   assert.equal(f.state.drains, 0);
@@ -314,4 +341,125 @@ test('companion home changes, hidden profiles and retired leases cannot deliver 
   f.state.duringDrain = async () => { f.scope.dispose(); };
   assert.match((await f.invoke(reply)).error, /PERMISSION_DENIED/);
   assert.equal(f.registry.has(COMPANION_LIVE_CHANNEL), false);
+});
+
+async function productionFixture(context: TestContext) {
+  const data = await resources(context);
+  const { t, profile, relay, entry, mount, request, settings, state } = data;
+  await settings.writeDeviceLinkSetting('agentNetEnabled', false);
+  const noWrite = () => assert.fail('Unexpected mutation during companion read');
+  let publish: (event: unknown) => void = noWrite;
+  const host = createHostDeviceLink({
+    profileDir: profile, worktree: createHostWorktreeLifecycle(profile), version: 'fixture',
+    getWsUrl: () => relay.url, getToken: async () => 'synthetic-host', canRegister: () => !state.stop,
+    invoke: async () => ({ status: 404, body: {} }), subscribe(listener) { publish = listener; return () => { publish = noWrite; }; },
+    disableShareAvailability: noWrite, send: noWrite, preparePiSkillRuntime: noWrite, createRuntimeSession: noWrite,
+    closeRuntimeSession: noWrite, atContext: noWrite, abortRuntimeSession: noWrite, onProjectTaskStatus: noWrite,
+    assertRemoteInputControlBoundary: noWrite, setExtraDirs: noWrite,
+    piSubagent: { control: noWrite, stopDetachedTask: noWrite, getLiveSession: () => undefined },
+    isBusyForProjectArchive: () => false, sessionInTurn: () => false, hasPendingInteraction: () => false,
+    isSessionClaimed: async () => false, companionEntry: entry, companionLive: mount,
+    companionControl: { receiveVersion: () => 1, active: () => null, directory: async () => [], holdGeneration: () => state.generation },
+  });
+  t.after(() => host.stop());
+  const deadline = performance.now() + 8000;
+  while (host.state().status !== 'online') {
+    if (performance.now() > deadline) assert.fail('Host did not reach the isolated relay');
+    await nextTurn();
+  }
+  const phone = await connect(t, relay.url);
+  publish({ type: 'session_changed', sessionId: 'ada-main', patch: { title: 'ada', agentKind: 'cc' } });
+  publish({ sessionId: 'ada-main', event: { type: 'status', data: { isRunning: true } } });
+  publish({ type: 'interaction_request', sessionId: 'ada-main', request });
+  return { ...data, ...phone, host };
+}
+
+test('default Host serves same-account companion calls through its private Device Link registry', { timeout: 30000 }, async t => {
+  const f = await productionFixture(t);
+  assert.deepEqual((await f.invoke({ kind: 'caps' })).result, { companionCloud: 2, companionCloudReceive: 1 });
+  const view = await f.invoke(list);
+  assert.equal(view.error, undefined);
+  assert.equal(view.result.companions[0].status, 'awaiting');
+  assert.deepEqual(view.result.conversations, { ada: 'ada-main' });
+  assert.equal((await f.invoke(reply)).result.reply.text, '🐝'.repeat(8000));
+  assert.equal((await f.invoke(history)).result.history.messages[0].text, '🐝'.repeat(2000));
+  assert.match((await f.invoke({ ...reply, companionId: 'away' })).error, /TARGET_UNAVAILABLE/);
+  f.state.duringDrain = async () => { throw new Error('private-source-sentinel'); };
+  assert.equal((await f.invoke(reply)).error, '[INTERNAL] Companion read unavailable');
+  f.state.duringDrain = async () => { f.services.accountUser.passportId += '-changed'; };
+  assert.match((await f.invoke(reply)).error, /PRECONDITION_FAILED/);
+});
+
+test('default Host rechecks the actual WS send and removes the sensitive payload under backpressure', { timeout: 30000 }, async t => {
+  const f = await productionFixture(t);
+  const send = DeviceLinkClient.prototype.sendInvokeResult;
+  const captures: OutboundSendGuard[] = [];
+  let fail = true;
+  t.mock.method(DeviceLinkClient.prototype, 'sendInvokeResult', function (this: DeviceLinkClient, ...args: Parameters<typeof send>) {
+    const [peer, , payload, guard] = args;
+    if (peer === 'phone' && payload.ok) {
+      assert.ok(guard && guard.isAuthorized());
+      captures.push(guard);
+      if (fail) {
+        f.state.generation++;
+        assert.equal(guard.isAuthorized(), false);
+        if (captures.length === 2) throw new DeviceLinkError('BACKPRESSURE', 'synthetic pressure');
+      }
+    }
+    return send.apply(this, args);
+  });
+  for (const request of [reply, history]) {
+    const outcome = await f.invoke(request);
+    assert.equal(outcome.result, undefined);
+    assert.match(outcome.error, /PERMISSION_DENIED/);
+  }
+  fail = false;
+  assert.equal((await f.invoke(reply)).result.reply.truncated, true);
+  assert.equal(captures.length, 3);
+  assert.ok(captures.every(guard => !guard.isAuthorized()));
+});
+
+test('default Host does not deliver pending companion history across reconnect, hold or database replacement', { timeout: 30000 }, async t => {
+  const f = await productionFixture(t);
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  f.state.duringDrain = () => { entered.resolve(); return release.promise; };
+  const old = f.invoke(history);
+  await entered.promise;
+  try {
+    assert.equal((await f.invoke({ kind: 'reconnect' })).reconnected, true);
+  } finally { release.resolve(); }
+  const lost = await old;
+  assert.equal(lost.result, undefined);
+  assert.ok(lost.error);
+  f.state.duringDrain = async () => {};
+  assert.equal((await f.invoke(history)).result.history.more, true);
+  f.state.duringDrain = async () => { f.state.held = true; };
+  assert.match((await f.invoke(reply)).error, /PRECONDITION_FAILED|WRITER_STILL_RUNNING/);
+  f.state.held = false;
+  f.state.duringDrain = f.replaceDatabase;
+  assert.match((await f.invoke(history)).error, /PRECONDITION_FAILED/);
+});
+
+test('default Host revokes the admitted controller during a real read and persists the denial', { timeout: 30000 }, async t => {
+  const f = await productionFixture(t);
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  f.state.duringDrain = () => { entered.resolve(); return release.promise; };
+  const read = f.invoke(reply);
+  await entered.promise;
+  try {
+    const waits = monitorSettings(t);
+    await f.host.revoke('phone');
+    if (process.env.CINDY_TEST_SLOW_FS === '1') {
+      assert.ok(waits.length && waits.every(n => n > 0), JSON.stringify(waits));
+      t.diagnostic(JSON.stringify({ op: 'default-host-revoke', seed: process.env.CINDY_TEST_SLOW_FS_SEED,
+        host: process.pid, controller: f.controller, waits }));
+    }
+    assert.ok(f.settings.readDeviceLinkSettings(true).revokedControllers.includes('phone'));
+  } finally { release.resolve(); }
+  const lost = await read;
+  assert.equal(lost.result, undefined);
+  assert.ok(lost.error);
+  assert.equal(f.state.drains, 1);
 });
