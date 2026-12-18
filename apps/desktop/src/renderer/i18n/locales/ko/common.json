@@ -2602,6 +2602,18 @@
       },
       "title": "외관",
       "modeLabel": "표시 모드",
+      "tarara": {
+        "title": "채팅 친구 Tarara",
+        "hint": "입력창 위에 Tarara와 친구들을 표시합니다. 활성화된 펫 플러그인이 우선합니다.",
+        "peek": "살짝 빼꼼",
+        "chin": "턱 괴기",
+        "pat": "머리 쓰다듬기",
+        "scarf": "눈 오는 날 몸 녹이기",
+        "bump": "고양이와 주먹 인사",
+        "snow": "화나서 눈덩이 던지기",
+        "friends": "실뭉치 쫓기",
+        "nap": "눈 비비고 낮잠 자기"
+      },
       "limitedAppearance": {
         "label": "화면 효과",
         "mascot": "홀리데이 고양이",

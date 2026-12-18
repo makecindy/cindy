@@ -2602,6 +2602,18 @@
       },
       "title": "儀容",
       "modeLabel": "顯示之式",
+      "tarara": {
+        "title": "伴書 Tarara",
+        "hint": "示 Tarara 與諸友於輸入欄上。若啟寵物外掛，則先顯之。",
+        "peek": "探首",
+        "chin": "托腮",
+        "pat": "撫首",
+        "scarf": "雪中取暖",
+        "bump": "與貓碰拳",
+        "snow": "嗔擲雪球",
+        "friends": "逐線團",
+        "nap": "揉目小憩"
+      },
       "limitedAppearance": {
         "label": "界面之效",
         "mascot": "節慶之貓",

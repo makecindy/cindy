@@ -2688,6 +2688,18 @@
       },
       "title": "Apparence",
       "modeLabel": "Mode d'apparence",
+      "tarara": {
+        "title": "Tarara dans le chat",
+        "hint": "Afficher Tarara et ses amis au-dessus de la zone de saisie. Les extensions de mascottes actives sont prioritaires.",
+        "peek": "Montrer le bout du nez",
+        "chin": "Poser le menton sur les mains",
+        "pat": "Caresser la tête",
+        "scarf": "Se réchauffer sous la neige",
+        "bump": "Saluer le chat du poing",
+        "snow": "Lancer une boule de neige",
+        "friends": "Suivre la pelote",
+        "nap": "Se frotter les yeux et somnoler"
+      },
       "limitedAppearance": {
         "label": "Effets d’interface",
         "mascot": "Chat festif",

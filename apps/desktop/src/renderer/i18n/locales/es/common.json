@@ -2688,6 +2688,18 @@
       },
       "title": "Apariencia",
       "modeLabel": "Modo de apariencia",
+      "tarara": {
+        "title": "Tarara en el chat",
+        "hint": "Muestra a Tarara y sus amigos sobre el cuadro de texto. Los complementos de mascotas activos tienen prioridad.",
+        "peek": "Asomarse",
+        "chin": "Apoyar la barbilla",
+        "pat": "Acariciar la cabeza",
+        "scarf": "Entrar en calor",
+        "bump": "Chocar el puño con el gato",
+        "snow": "Lanzar una bola de nieve",
+        "friends": "Perseguir el ovillo",
+        "nap": "Frotarse los ojos y dormir"
+      },
       "limitedAppearance": {
         "label": "Efectos de la interfaz",
         "mascot": "Gato festivo",
