@@ -108,8 +108,6 @@ export function runPruneCompanionHotWindow(db: Database.Database, rawArgs: unkno
     }
     return false;
   };
-  // Keep aligned with mirrorMessageText in ../companion-cloud/mirror.js: only rows that the cloud
-  // mirror would actually upload have a remote copy and may be physically deleted without backup.
   const isMirroredCompanionRow = (row: { clientId: string; role: string; content: string; agentMeta: string | null }): boolean => {
     if (row.role !== 'user' && row.role !== 'assistant') return false;
     if (row.clientId.startsWith(COMPANION_DIRECT_CLIENT_PREFIX) || row.clientId.startsWith(COMPANION_HISTORY_CLIENT_PREFIX)) return false;
@@ -136,7 +134,6 @@ export function runPruneCompanionHotWindow(db: Database.Database, rawArgs: unkno
       return hasAttachmentNames(content);
     }
     const typed = assistantVisibleText(content);
-    // Stripping internal web citations / standalone stop tokens can empty the mirrored text; stay conservative.
     if (typed.includes('\uE200') || typed.includes('<|')) return false;
     return typed.trim().length > 0;
   };
