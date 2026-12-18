@@ -369,8 +369,6 @@ object CrashDiagnosticsLogic {
       classifiedSnapshots.add(ClassifiedExitSnapshot(snapshot, reason))
     }
 
-    // Each java_crash exit snapshot belongs to at most one pending exception (same PID, closest
-    // exception time); one pending exception may match several exit summaries of the same crash.
     val snapshotsByPending = LinkedHashMap<Int, MutableList<HistoricalExitSnapshot>>()
     val unclaimedSnapshots = ArrayList<ClassifiedExitSnapshot>()
     for (item in classifiedSnapshots) {
@@ -449,7 +447,6 @@ object CrashDiagnosticsLogic {
         null
       }
       if (matchedPreviousJava != null && matchedPreviousJava.source == "exit_info") {
-        // A duplicate system exit summary for a crash that already carries Java exception details.
         val memoryBucket = bucketMemoryKb(if (snapshot.pssKb > 0L) snapshot.pssKb else snapshot.rssKb)
         if (existing != null && existing.id != matchedPreviousJava.id) byId.remove(existing.id)
         byId[matchedPreviousJava.id] = matchedPreviousJava.copy(
