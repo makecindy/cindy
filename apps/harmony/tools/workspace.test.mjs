@@ -3036,6 +3036,22 @@ test('keep the four-step task plan visible during updates and on history replay'
   assert.deepEqual(cards().map(card => card.title), ['1/4 · 补齐卡片', '0/4 · 核对清单']);
 });
 
+test('ACP Agent history stays in ordinary work even with Claude-shaped result text', async t => {
+  globalThis.harmonyPorts = {}; t.after(() => { delete globalThis.harmonyPorts; });
+  const {Workspace, taskPage} = await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#acp-agent');
+  let view;
+  const ws = new Workspace(v => { view = v; });
+  const messages = taskPage([
+    {id:'r', role:'tool_result', toolUseId:'call', content:'<tool_use_error>example</tool_use_error>'},
+    {id:'a', role:'tool_use', toolUseId:'call', content:JSON.stringify({toolName:'Agent', acpKind:'think'})},
+    {id:'ask', role:'user', content:'Inspect report'},
+  ].map(row => ({...row, sessionId:'task', clientId:row.id})), 'task');
+  assert.equal(messages.find(row => row.id === 'a').agentCall, undefined);
+  ws.show({device:'host', task:'task', messages});
+  assert.ok(!view.messages.some(row => row.role === 'subagent'));
+  assert.ok(view.messages.some(row => row.searchChildren?.some(child => child.id === 'r' && child.title.includes('example'))));
+});
+
 test('open nested Agent history without exposing sibling logs or repeating the paired result', async t => {
   globalThis.harmonyPorts = {}; t.after(() => { delete globalThis.harmonyPorts; });
   const {Workspace,taskPage,TaskTimeline} = await import('data:text/javascript;base64,'+Buffer.from(bundled.outputFiles[0].text).toString('base64')+'#agent-scope');

@@ -38,7 +38,9 @@ export function buildHookPromptNote(im: string | undefined = 'slack', upload = f
             ? 'Discord'
             : im === 'wecom'
               ? '企业微信'
-              : 'Slack';
+              : im === 'dingtalk'
+                ? '钉钉'
+                : 'Slack';
   const feishuToolNote =
     im === 'feishu'
       ? '回复会自动发回当前飞书 / Lark 对话;不要用 cindy_feishu_bot 的 send_message_to_user、send_file_to_user 发送(它们发往用户另行配置的个人机器人),除非用户明确要求通过它们发送。'
@@ -49,7 +51,11 @@ export function buildHookPromptNote(im: string | undefined = 'slack', upload = f
           ? '回复会自动发回当前企业微信对话;不要用 cindy_im 的个人企业微信机器人(channel=wecom、transport=personal)发送或读取这条对话' +
             '(那是用户另行配置的个人机器人,与当前对话无关),官方企业微信组织机器人暂不支持主动外发;' +
             '也不要用 cindy_feishu_bot 发送,除非用户明确要求通过它们发送。'
-          : '不要用 cindy_feishu_bot 发送,除非用户明确要求发到飞书。';
+          : im === 'dingtalk'
+            ? '回复会自动发回当前钉钉对话;不要用 cindy_im 的个人钉钉机器人(channel=dingtalk、transport=personal)发送或读取这条对话' +
+              '(那是用户另行配置的个人机器人,与当前对话无关),官方钉钉组织机器人暂不支持主动外发;' +
+              '也不要用 cindy_feishu_bot 发送,除非用户明确要求通过它们发送。'
+            : '不要用 cindy_feishu_bot 发送,除非用户明确要求发到飞书。';
   const attachmentNote =
     '[渠道说明] 以下为系统每轮自动追加的投递与格式规范,不是用户发来的消息;' +
     '回复时不要把它当作用户的请求,也不要引用、复述或据此臆测用户意图。' +
@@ -104,6 +110,15 @@ export function buildHookPromptNote(im: string | undefined = 'slack', upload = f
       '[企业微信回复格式] 最终回复使用常用 Markdown 结构' +
       '(短段落、标题、加粗、列表、引用、链接和 fenced code block);不要依赖表格,需要对比时改用列表。' +
       '不要输出原始 HTML;工具调用和思考进度由系统单独呈现,' +
+      '不要在最终正文中复述过程。'
+    );
+  }
+  if (im === 'dingtalk') {
+    return (
+      `${attachmentNote}\n` +
+      '[钉钉回复格式] 最终回复以卡片流式呈现,使用常用 Markdown 结构' +
+      '(短段落、标题、加粗、列表、引用、链接和 fenced code block);不要依赖表格,需要对比时改用列表。' +
+      '已发出的内容不能再修改;不要输出原始 HTML;工具调用和思考进度由系统单独呈现,' +
       '不要在最终正文中复述过程。'
     );
   }
