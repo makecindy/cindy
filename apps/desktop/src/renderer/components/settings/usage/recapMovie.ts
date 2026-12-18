@@ -1,4 +1,4 @@
-import { drawStory } from '@/assets/recapStoryArt';
+import { buildStoryChart, drawStory } from '@/assets/recapStoryArt';
 import { createEdition, editions } from '@/assets/recapEditions';
 import type { RecapTheme } from './recapThemes';
 import lightLogo from '@/assets/cindy-logo-light.png';
@@ -29,6 +29,7 @@ export async function createRecapMovie(
     }),
   );
   if (theme === 'story') {
+    const chart = !thumbnail && data.story ? buildStoryChart(data.story.timeline, w) : undefined;
     const landscape = createEdition('train', data, w);
     const panorama = createEdition('train', data, w / 0.6);
     return {
@@ -38,7 +39,7 @@ export async function createRecapMovie(
           canvas.height = h * scale;
         }
         c.setTransform(scale, 0, 0, scale, 0, 0);
-        drawStory(c, data, scene, page, ms, source, w, logos[1], landscape, panorama, thumbnail);
+        drawStory(c, data, scene, page, ms, source, w, logos[1], landscape, panorama, thumbnail, chart);
       },
       dispose: undefined,
     };

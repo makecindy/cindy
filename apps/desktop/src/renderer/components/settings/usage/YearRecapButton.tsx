@@ -145,7 +145,7 @@ function Player({
   const [periodIndex, setPeriodIndex] = useState(0);
   const last = page === scenes.length - 1;
   const scene = scenes[page];
-  const timeline = scene.chapter?.kind === 'timeline' ? data.story?.periods : undefined;
+  const timeline = scene.chapter?.kind === 'timeline' ? data.story?.timeline : undefined;
   const selectedPeriod = timeline?.[periodIndex];
   const periodLabel = selectedPeriod
     ? [
@@ -254,7 +254,13 @@ function Player({
         setPaused(true);
       }
     };
-    draw((reduced && !timeline) || ended ? sceneDuration(scene) / 2 : time.current);
+    const drawCurrent = () => {
+      if (timeline && scene.chapter && (paused || reduced)) {
+        const index = cursorPosition(timeline.length, scene.chapter, time.current);
+        draw(seekPeriod(timeline.length, scene.chapter, index));
+      } else draw(reduced || ended ? sceneDuration(scene) / 2 : time.current);
+    };
+    drawCurrent();
     if (ended || paused) return;
     let frame = 0;
     let before = performance.now();
@@ -276,7 +282,7 @@ function Player({
             cursorPosition(timeline.length, scene.chapter, time.current) !==
               cursorPosition(timeline.length, scene.chapter, time.current - delta))
         )
-          draw(time.current);
+          drawCurrent();
       }
       frame = requestAnimationFrame(update);
     };
@@ -289,7 +295,7 @@ function Player({
     time.current = play
       ? 0
       : scenes[to].chapter?.kind === 'timeline'
-        ? seekPeriod(data.story!.periods.length, scenes[to].chapter!, 0)
+        ? seekPeriod(data.story!.timeline.length, scenes[to].chapter!, 0)
         : sceneDuration(scenes[to]) / 2;
     setEnded(false);
     setCopied('ready');

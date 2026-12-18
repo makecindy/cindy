@@ -12642,7 +12642,7 @@
       "models": "Penggunaan model",
       "engines": "Penggunaan harness",
       "daily": "3 teratas harian",
-      "weekly": "3 teratas mingguan",
+      "weekly": "3 teratas · 7 hari terakhir",
       "pair": "Pasangan teratas",
       "setup": "Perangkat saya",
       "computers": "Komputer aktif",

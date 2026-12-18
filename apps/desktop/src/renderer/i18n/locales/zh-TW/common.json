@@ -12595,7 +12595,7 @@
       "models": "模型用量分布",
       "engines": "Harness 用量分布",
       "daily": "每日模型前三",
-      "weekly": "每週模型前三",
+      "weekly": "近 7 天模型前三",
       "pair": "最常用的組合",
       "setup": "我的工作站",
       "computers": "有用量記錄的電腦",

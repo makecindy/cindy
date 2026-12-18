@@ -1,4 +1,4 @@
-import { cursorPosition } from '../components/settings/usage/recapStory';
+import { timelinePosition, type Story } from '../components/settings/usage/recapStory';
 import type { YearRecap, RecapScene } from '../components/settings/usage/yearRecap';
 import { formatRecapTokens } from '../components/settings/usage/yearRecap';
 
@@ -26,6 +26,28 @@ const day = (s: string) => s.slice(5).replace('-', '.');
 const tau = 2 * Math.PI;
 type Landscape = (c: CanvasRenderingContext2D, t: number, scarf: string) => void;
 
+export function buildStoryChart(periods: Story['timeline'], w: number) {
+  const margin = w > 400 ? 44 : 22;
+  const left = margin + 34;
+  const span = w - margin * 2 - 39;
+  const x = (i: number) => left + (span * i) / Math.max(1, periods.length - 1);
+  const y = (n: number) => 334 - 78 * n;
+  const series = [...new Set(periods.flatMap((period) => period.top.map((v) => v.model)))].map((id) => {
+    const path = new Path2D();
+    periods.forEach((period, i) => {
+      if (!period.tokens) return;
+      const height = y(period.shares[id]),
+        prev = periods[i - 1];
+      if (!prev?.tokens || (!prev.shares[id] && !period.shares[id])) {
+        path.moveTo(x(i), height);
+        if (period.shares[id]) path.lineTo(x(i) + 0.01, height);
+      } else path.lineTo(x(i), height);
+    });
+    return { id, path };
+  });
+  return { left, span, x, y, series };
+}
+
 export function drawStory(
   c: CanvasRenderingContext2D,
   data: YearRecap,
@@ -38,6 +60,7 @@ export function drawStory(
   landscape: Landscape,
   panorama: Landscape,
   thumbnail: boolean,
+  chart: ReturnType<typeof buildStoryChart> | undefined,
 ) {
   const story = data.story;
   if (!story) return;
@@ -81,8 +104,11 @@ export function drawStory(
     c.fill();
   };
   c.save();
-  const station = chapter?.kind === 'timeline' ? cursorPosition(periods.length, chapter, ms) : 0;
-  const leaders = periods[station].leaders;
+  const timeline = story.timeline;
+  const position = chapter?.kind === 'timeline' ? timelinePosition(timeline.length, chapter, ms) : 0;
+  const station = Math.round(position);
+  const selected = timeline[station];
+  const leaders = selected.leaders;
   const scarf = kind === 'timeline' && leaders.length === 1 ? trackColor(leaders[0]) : '#ff3249';
   const full = thumbnail || kind === 'intro' || kind === 'pair' || kind === 'end';
   if (full) {
@@ -108,7 +134,7 @@ export function drawStory(
   if (logo.naturalWidth) c.drawImage(logo, margin, 17, 62, 21);
   type(words.report + '   /   ' + data.year, right, 33, 12, 620, muted, width - 78, 'right');
 
-  const railProgress = kind === 'timeline' ? station / (periods.length - 1) : ease(ms / 1850);
+  const railProgress = kind === 'timeline' ? position / Math.max(1, timeline.length - 1) : ease(ms / 1850);
   rect(margin, 49, width, 1.5, line);
   rect(margin, 49, width * railProgress, 1.5, colors[0]);
   for (let i = 0; i <= 6; i++)
@@ -159,23 +185,30 @@ export function drawStory(
       rect(margin, y + 9, width, 5, line, 3);
       rect(margin, y + 9, Math.max(1, width * share * progress), 5, fill, 3);
     });
-  } else if (kind === 'timeline') {
-    const selected = periods[station];
+  } else if (kind === 'timeline' && chart) {
+    const { left, span, x, y, series } = chart;
+    const start = Math.floor(position);
+    const a = timeline[start],
+      b = timeline[Math.ceil(position)];
+    const mix = position - start;
+    const shareAt = (id: number) =>
+      a.tokens && b.tokens ? a.shares[id] + (b.shares[id] - a.shares[id]) * mix : selected.shares[id];
+    const highlight = (id: number) =>
+      (a.top.some((v) => v.model === id) ? 1 - mix : 0) + (b.top.some((v) => v.model === id) ? mix : 0);
     const date = day(selected.from) + (selected.from === selected.to ? '' : ' — ' + day(selected.to));
     type(scene.title, margin, 84, 20, 760, paper, width * 0.52);
     type(date, right, 84, 18, 680, colors[0], width * 0.47, 'right');
     if (!selected.tokens) type(words.empty, w / 2, 164, 20, 650, muted, width, 'center');
-    const phase = (ms * periods.length) / chapter.durationMs! - station;
     selected.top.forEach(({ model, rank, tokens, tied }, j) => {
       const color = trackColor(model);
       const y = 120 + j * 39;
       const share = selected.shares[model];
-      const prev = periods[station - 1];
+      const prev = timeline[station - 1];
       const old = prev?.top.find((v) => v.model === model);
-      const motion = ease(phase * 5);
       const delta = old ? old.rank - rank : prev?.tokens ? 1 : 0;
-      const offset = delta * 2.6;
-      const shift = offset * (1 - motion);
+      const changing = a.top[j]?.model !== b.top[j]?.model;
+      c.save();
+      if (changing) c.globalAlpha = 0.62 + 0.38 * Math.abs(2 * mix - 1);
       rect(margin, y - 18, 25, 22, color, 5);
       type((tied ? '=' : '0') + rank, margin + 12.5, y - 2, 13, 820, ink, 22, 'center');
       if (delta) {
@@ -190,70 +223,50 @@ export function drawStory(
         c.fill();
         c.restore();
       }
-      type(models[model].name, margin + 44, y + shift, wide ? 22 : 18, 735, paper, width * 0.425);
+      type(models[model].name, margin + 44, y, wide ? 22 : 18, 735, paper, width * 0.425);
       type(money(tokens), right - width * 0.208, y, 13, 560, muted, width * 0.22, 'right');
       type(pct(share), right, y, 19, 790, color, width * 0.193, 'right');
+      c.restore();
       rect(margin + 35, y + 8, width - 35, 3, line, 2);
-      rect(margin + 35, y + 8, Math.max(1, (width - 35) * share), 3, color, 2);
+      rect(margin + 35, y + 8, Math.max(1, (width - 35) * shareAt(model)), 3, color, 2);
     });
     type(words.share, margin, 239, 13, 600, muted, width * 0.46);
     type(words.changes + '   ' + selected.changes, right, 239, 13, 600, muted, width * 0.52, 'right');
-    const left = margin + 34,
-      span = width - 39;
-    const x = (i: number) => left + (span * i) / (periods.length - 1);
-    const y = (n: number) => 334 - 78 * n;
     for (const share of [0, 0.5, 1]) {
       rect(left, y(share), span, 1, line);
       type(100 * share + '%', left - 7, y(share) + 4, 11, 560, muted, 31, 'right');
     }
-    const visible = selected.top.map((v) => v.model);
-    const series = [...new Set(periods.flatMap((p) => p.top.map((v) => v.model)))].sort(
-      (a, b) => visible.indexOf(a) - visible.indexOf(b),
-    );
-    rect(x(station) - 0.5, 251, 1, 89, paper);
+    const cursor = x(position);
+    rect(cursor - 0.5, 251, 1, 89, paper);
     const played = new Path2D();
-    played.rect(left - 2, 249, x(station) - left + 4, 92);
-    series.forEach((id) => {
+    played.rect(left - 2, 249, cursor - left + 2, 92);
+    const tracks = series
+      .map(({ id, path }) => ({ id, path, weight: highlight(id) }))
+      .sort((a, b) => a.weight - b.weight);
+    for (const { id, path, weight } of tracks) {
       const color = trackColor(id);
-      const j = visible.indexOf(id);
       c.save();
-      c.beginPath();
-      periods.forEach((period, i) => {
-        if (!period.tokens) return;
-        const height = y(period.shares[id]),
-          prev = periods[i - 1];
-        if (!prev?.tokens || (!prev.shares[id] && !period.shares[id])) {
-          c.moveTo(x(i), height);
-          if (period.shares[id]) c.lineTo(x(i) + 0.2, height);
-          return;
-        }
-        const mid = x(i - 0.5);
-        c.bezierCurveTo(mid, y(prev.shares[id]), mid, height, x(i), height);
-      });
       c.lineCap = 'round';
-      c.lineWidth = j < 0 ? 1.25 : 2.4;
+      c.lineJoin = 'round';
+      c.lineWidth = 1.1 + weight * 1.3;
       c.strokeStyle = color;
-      c.globalAlpha = j < 0 ? 0.1 : 0.35;
-      c.stroke();
+      c.globalAlpha = 0.08 + weight * 0.24;
+      c.stroke(path);
       c.clip(played);
-      c.globalAlpha = j < 0 ? 0.18 : 1;
-      c.stroke();
+      c.globalAlpha = 0.16 + weight * 0.84;
+      c.stroke(path);
       c.restore();
-      if (j < 0) return;
-      dot(x(station), y(selected.shares[id]), 4.6, ink);
-      dot(x(station), y(selected.shares[id]), 3.4, color);
-    });
-    for (const i of [0, periods.length - 1]) {
-      type(
-        day(i === 0 ? periods[i].from : periods[i].to),
-        x(i),
-        353,
-        12,
-        620,
-        paper,
-        70,
-        i === 0 ? 'left' : 'right',
-      );
+    }
+    for (const { id, weight } of tracks) {
+      if (!weight || !selected.tokens) continue;
+      c.save();
+      c.globalAlpha = weight;
+      dot(cursor, y(shareAt(id)), 4.6, ink);
+      dot(cursor, y(shareAt(id)), 3.4, trackColor(id));
+      c.restore();
+    }
+    for (const i of [0, timeline.length - 1]) {
+      type(day(timeline[i].to), x(i), 353, 12, 620, paper, 70, i === 0 ? 'left' : 'right');
     }
   } else if (kind === 'lead') {
     const { length, index, model } = story.longest;

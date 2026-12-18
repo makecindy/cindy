@@ -12658,7 +12658,7 @@
       "models": "Modellnutzung",
       "engines": "Harness-Nutzung",
       "daily": "Top 3 pro Tag",
-      "weekly": "Top 3 pro Woche",
+      "weekly": "Top 3 der letzten 7 Tage",
       "pair": "Top-Kombination",
       "setup": "Mein Setup",
       "computers": "Aktive Computer",

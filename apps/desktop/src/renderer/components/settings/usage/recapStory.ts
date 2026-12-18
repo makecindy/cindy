@@ -53,12 +53,8 @@ export function analyzeYear(
     last = Date.parse(data.through);
   const days = new Set(data.days.map((d) => d.day));
   const daily = last - first < 28 * dayMs;
-  const size = dayMs * (daily ? 1 : 7);
-  const start = daily ? first : first - ((new Date(first).getUTCDay() + 6) % 7) * dayMs;
-  const slots = Array.from({ length: Math.floor((last - start) / size) + 1 }, (_, i) => ({
-    from: iso(Math.max(first, start + i * size)),
-    to: iso(Math.min(last, start + (i + 1) * size - dayMs)),
-    tokens: 0,
+  const dates = Array.from({ length: (last - first) / dayMs + 1 }, (_, i) => ({
+    date: iso(first + i * dayMs),
     models: new Map<string, number>(),
   }));
   for (const row of history.modelDaily ?? []) {
@@ -84,9 +80,7 @@ export function analyzeYear(
     const label = publicName(row.modelLabel);
     const model = label ? 'label/' + label.toLowerCase() : 'id/' + row.model;
     if (label) names.set(model, label);
-    const period = slots[Math.floor((Date.parse(row.day) - start) / size)];
-    period.tokens += row.tokens;
-    add(period.models, model, row.tokens);
+    add(dates[(Date.parse(row.day) - first) / dayMs].models, model, row.tokens);
     add(totals, row.day, row.tokens);
     add(models, model, row.tokens);
     if (row.agentKind !== 'auxiliary' && row.agentKind !== 'media') {
@@ -103,31 +97,47 @@ export function analyzeYear(
     seen.add(unique);
     return unique;
   });
-  const periods = slots.map((slot) => {
-    const sorted = rank(slot.models);
-    const top = sorted.length ? sorted[0][1] : 0;
-    const leaders = sorted.filter(([, n]) => n === top).map(([id]) => id);
+  const indices = new Map(ranked.map(([id], index) => [id, index]));
+  function snapshot(from: number, to: number) {
+    const sums: Rollup = new Map();
+    let total = 0;
+    for (let i = from; i <= to; i++) {
+      for (const [id, n] of dates[i].models) {
+        add(sums, id, n);
+        total += n;
+      }
+    }
+    const sorted = rank(sums);
+    const top = sorted[0]?.[1];
     return {
-      from: slot.from,
-      to: slot.to,
-      tokens: slot.tokens,
+      from: dates[from].date,
+      to: dates[to].date,
+      tokens: total,
       changes: 0,
       top: sorted.slice(0, 3).map(([id, tokens], i) => ({
-        model: ranked.findIndex(([key]) => key === id),
+        model: indices.get(id)!,
         tokens,
         rank: sorted.findIndex(([, value]) => value === tokens) + 1,
         tied: sorted[i - 1]?.[1] === tokens || sorted[i + 1]?.[1] === tokens,
       })),
-      shares: ranked.map(([id]) => (slot.tokens ? (slot.models.get(id) ?? 0) / slot.tokens : 0)),
-      leaders: leaders.map((id) => ranked.findIndex(([key]) => key === id)),
+      shares: ranked.map(([id]) => (total ? (sums.get(id) ?? 0) / total : 0)),
+      leaders: sorted.filter(([, n]) => n === top).map(([id]) => indices.get(id)!),
     };
-  });
+  }
+  const timeline = dates.map((_, i) => snapshot(daily ? i : Math.max(0, i - 6), i));
+  const offset = (new Date(first).getUTCDay() + 6) % 7;
+  const periods = daily
+    ? timeline
+    : Array.from({ length: Math.ceil((dates.length + offset) / 7) }, (_, i) => {
+        const monday = i * 7 - offset;
+        return snapshot(Math.max(0, monday), Math.min(dates.length - 1, monday + 6));
+      });
   let changes = 0;
-  for (let i = 1; i < periods.length; i++) {
-    const prev = periods[i - 1].leaders,
-      next = periods[i].leaders;
+  for (let i = 1; i < timeline.length; i++) {
+    const prev = timeline[i - 1].leaders,
+      next = timeline[i].leaders;
     if (prev.length === 1 && next.length === 1 && prev[0] !== next[0]) changes++;
-    periods[i].changes = changes;
+    timeline[i].changes = changes;
   }
   let run = 0,
     longest = { length: 0, index: 0, model: 0 };
@@ -151,6 +161,7 @@ export function analyzeYear(
       tokens: comboTokens,
     },
     periods,
+    timeline,
     daily,
     changes,
     longest,
@@ -159,14 +170,15 @@ export function analyzeYear(
   };
 }
 export type Story = NonNullable<ReturnType<typeof analyzeYear>>;
+export function timelinePosition(count: number, chapter: StoryPage, elapsed: number) {
+  const end = count - 1;
+  return Math.max(0, Math.min(end, (elapsed * end) / (chapter.durationMs ?? RECAP_PAGE_MS)));
+}
 export function cursorPosition(count: number, chapter: StoryPage, elapsed: number) {
-  return Math.max(
-    0,
-    Math.min(count - 1, Math.floor((elapsed * count) / (chapter.durationMs ?? RECAP_PAGE_MS))),
-  );
+  return Math.round(timelinePosition(count, chapter, elapsed));
 }
 export function seekPeriod(count: number, chapter: StoryPage, index: number) {
-  return ((index + 0.5) * (chapter.durationMs ?? RECAP_PAGE_MS)) / count;
+  return (index * (chapter.durationMs ?? RECAP_PAGE_MS)) / Math.max(1, count - 1);
 }
 export const storyKeys = [
   'lead',

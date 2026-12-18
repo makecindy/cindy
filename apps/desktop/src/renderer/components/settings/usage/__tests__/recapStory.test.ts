@@ -3,6 +3,7 @@ import {
   analyzeYear,
   currentConnections,
   cursorPosition,
+  timelinePosition,
   seekPeriod,
   storyFrames,
   storyWords,
@@ -90,7 +91,19 @@ describe('Cindy usage story', () => {
       shares: [0.75, 0.25],
     });
     expect(story.periods.at(-1)?.to).toBe('2026-02-06');
-    expect(story.changes).toBe(1);
+    expect(story.timeline).toHaveLength(37);
+    expect(story.timeline[0]).toMatchObject({ from: '2026-01-01', to: '2026-01-01', tokens: 10 });
+    expect(story.timeline[6]).toMatchObject({ from: '2026-01-01', to: '2026-01-07', tokens: 49 });
+    expect(story.timeline[7]).toMatchObject({
+      from: '2026-01-02',
+      to: '2026-01-08',
+      tokens: 39,
+      shares: [30 / 39, 9 / 39],
+    });
+    expect(story.timeline[9].leaders).toEqual([1]);
+    expect(story.timeline[11].top).toEqual([]);
+    expect(story.timeline.at(-1)).toMatchObject({ from: '2026-01-31', to: '2026-02-06', tokens: 1 });
+    expect(story.changes).toBe(2);
   });
   it('uses the top three for each period with exact totals, competition ranks and no filler', () => {
     const { story } = sample([
@@ -123,7 +136,35 @@ describe('Cindy usage story', () => {
     ]);
     expect(story.periods[0].shares[story.periods[0].top[1].model]).toBeCloseTo(21 / 85);
   });
-  it('gives each period readable time and keeps scrubbing aligned with the export', () => {
+  it('moves every frame without expanding the weekly timeline or changing calendar streaks', () => {
+    const { year, story } = sample(
+      [row('2026-06-11', 'A', 1), row('2026-06-18', 'A', 2), row('2026-12-18', 'B', 3)],
+      '2026-12-18',
+    );
+    expect(story.periods).toHaveLength(28);
+    expect(story.timeline).toHaveLength(191);
+    expect(story.longest.length).toBe(2);
+    const base = recapScenes(year, 'en', {
+      title: 'year',
+      first: 'start',
+      active: 'active',
+      cache: 'cache',
+      streak: 'streak',
+      peak: 'peak',
+    });
+    const frames = storyFrames({ ...year, story }, base, storyWords(String), 'en');
+    const chapter = frames.find((s) => s.chapter?.kind === 'timeline')!.chapter!;
+    expect(chapter.durationMs).toBe(48000);
+    expect(frames.reduce((sum, s) => sum + sceneDuration(s), 0)).toBe(76000);
+    const count = story.timeline.length;
+    const points = Array.from({ length: 48 * 24 }, (_, i) =>
+      timelinePosition(count, chapter, (i * 1000) / 24),
+    );
+    expect(points.every((p, i) => !i || p > points[i - 1])).toBe(true);
+    expect(new Set(points.map(Math.round)).size).toBe(count);
+    expect(timelinePosition(count, chapter, 24000)).toBe(95);
+  });
+  it('keeps day-level scrubbing aligned with the export', () => {
     const { year, story } = sample([row('2026-01-01', 'A', 1), row('2026-12-31', 'B', 1)], '2026-12-31');
     const base = recapScenes(year, 'en', {
       title: 'year',
@@ -139,7 +180,7 @@ describe('Cindy usage story', () => {
     expect(frames.at(-1)?.chapter?.startMs).toBe(
       frames.slice(0, -1).reduce((sum, s) => sum + sceneDuration(s), 0),
     );
-    for (const count of [2, 7, 19, 28, 53]) {
+    for (const count of [2, 7, 19, 28, 53, 191, 365, 366]) {
       for (let i = 0; i < count; i++) {
         const ms = seekPeriod(count, chart.chapter!, i);
         expect(cursorPosition(count, chart.chapter!, ms)).toBe(i);
