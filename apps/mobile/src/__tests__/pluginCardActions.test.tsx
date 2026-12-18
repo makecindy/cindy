@@ -1469,7 +1469,12 @@ it('keeps a card preview through notification center and acknowledges it after r
   await act(async () => h.appStateChange('active'));
   expect(h.preview.reconnecting).toBe(true);
   await expect(h.preview.readPreview(intent.url, 0)).rejects.toThrow('PLUGIN_PAGE_CLOSED');
+  const receipt = Promise.withResolvers<unknown>();
+  h.invoke.mockImplementationOnce(() => receipt.promise);
   await act(async () => { h.status = 'online'; render(); });
+  expect(h.preview.reconnecting).toBe(true);
+  await expect(h.preview.readPreview(intent.url, 0)).rejects.toThrow('PLUGIN_PAGE_CLOSED');
+  await act(async () => receipt.resolve({ result: { confirms: [], intents: [intent] } }));
   expect(h.preview.reconnecting).toBe(false);
   expect(container.querySelector('[data-testid="plugin-preview"]')).toBe(preview);
   await h.preview.readPreview(intent.url, 49152, 'revision');

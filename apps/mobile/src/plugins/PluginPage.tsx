@@ -106,10 +106,10 @@ export function PluginPage({
   const [error, setError] = useState(false);
   const [nativeIntent, setNativeIntent] = useState<NativeIntent>();
   const hasPreview = useEffectEvent(() => nativeIntent?.kind === "preview");
-  const { onAppState, reconnecting } = usePluginPreviewResume(
-    focused && nativeIntent?.kind === "preview" ? nativeIntent.id : undefined, status === "online",
+  const { onAppState, onReceipt, reconnecting } = usePluginPreviewResume(
+    focused && nativeIntent?.kind === "preview" ? nativeIntent.id : undefined, () => setNativeIntent(undefined),
   );
-  const waitingForPreview = useEffectEvent(() => reconnecting);
+  const waitingForPreview = useEffectEvent(() => reconnecting && status !== "online");
   const taskIntent = useRef<string | undefined>(undefined);
   const [directoryRequest, setDirectoryRequest] =
     useState<PluginDirectoryRequest>();
@@ -145,8 +145,9 @@ export function PluginPage({
     let started = false;
     let disposed = false,
       timer: ReturnType<typeof setTimeout> | undefined;
-    let page: PluginPageDocument | undefined,
-      polling = false;
+    let page: PluginPageDocument | undefined;
+    let generation = 0;
+    let polling: number | undefined;
     const current = () => !disposed && isMobileAuthOwnerCurrent(owner);
     const visible = () =>
       current() && focusedRef.current && AppState.currentState === "active";
@@ -201,17 +202,18 @@ export function PluginPage({
     completedModelPickers.current.clear();
     setNativeIntent(undefined);
     const poll = async () => {
-      if (!visible() || !page || !rendered.current || polling) return;
+      if (!visible() || !page || !rendered.current || polling === generation) return;
       if (waitingForPreview()) {
         timer = setTimeout(() => void poll(), 1_000);
         return;
       }
-      polling = true;
+      const startedIn = generation;
+      polling = startedIn;
       try {
         const result = await call<PluginPagePoll>("poll", {
           after: cursor.current,
         });
-        if (!visible()) return;
+        if (!visible() || generation !== startedIn) return;
         if (
           !result ||
           !Array.isArray(result.events) ||
@@ -230,15 +232,18 @@ export function PluginPage({
         setConfirm(result.confirms[0]);
         setDirectoryRequest(result.directories?.[0]);
         setModelPicker(result.modelPickers?.find(value => !completedModelPickers.current.has(value.requestId)));
+        onReceipt();
         setNativeIntent(result.intents?.[0]);
         if (result.notifications?.length)
           setNotice(result.notifications.at(-1)!.text);
         setError(false);
       } catch {
-        if (visible()) setError(true);
+        if (generation === startedIn && visible()) setError(true);
       } finally {
-        polling = false;
-        if (visible()) timer = setTimeout(() => void poll(), 1_000);
+        if (generation === startedIn) {
+          polling = undefined;
+          if (visible()) timer = setTimeout(() => void poll(), 1_000);
+        }
       }
     };
     const load = async () => {
@@ -266,6 +271,7 @@ export function PluginPage({
       if (!current()) return;
       if (timer) clearTimeout(timer);
       if (!visible()) {
+        generation++;
         setConfirm(undefined);
         setDirectoryRequest(undefined);
         setModelPicker(undefined);

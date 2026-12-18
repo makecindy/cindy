@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 import native from '../../modules/cindy-html-preview/src/CindyHtmlPreviewModule';
 import type { WebViewNavigation } from 'react-native-webview/lib/WebViewTypes';
@@ -15,10 +15,12 @@ export function useHtmlSnapshot(absPath: string, enabled: boolean, prepare: Prep
     preview?: MobileHtmlPreview; error?: unknown; path?: string; prepare?: PrepareMobileHtmlPreview; epoch?: number;
     progress?: HtmlPreviewProgress;
   }>({});
+  const painted = useRef<MobileHtmlPreview | undefined>(undefined);
+  const canResume = useEffectEvent(() => !!result.preview && painted.current === result.preview);
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (state) => {
       if (state === 'inactive') return;
-      if (state === 'background' && native?.retainsPreviewOnBackground && navigation.current) return;
+      if (state === 'background' && native?.retainsPreviewOnBackground && canResume()) return;
       setForeground(state === 'active');
     });
     return () => subscription.remove();
@@ -65,6 +67,7 @@ export function useHtmlSnapshot(absPath: string, enabled: boolean, prepare: Prep
     });
     return () => {
       controller.abort();
+      painted.current = undefined;
       if (navigation.current?.preview === preview) navigation.current = null;
       void preview?.close().catch(() => {});
     };
@@ -80,6 +83,7 @@ export function useHtmlSnapshot(absPath: string, enabled: boolean, prepare: Prep
   }, [token]);
   return {
     preview: current ? result.preview : undefined,
+    onReady: () => { painted.current = result.preview; },
     error: current ? result.error : undefined,
     progress: current ? result.progress : undefined,
     onNavigationStateChange: (preview: MobileHtmlPreview, state: Pick<WebViewNavigation, 'url'>) => {

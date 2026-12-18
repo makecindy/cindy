@@ -384,10 +384,11 @@ it('keeps an iOS document across a full notification shade and rebuilds only a l
   const close = vi.fn(async () => {});
   const prepare = vi.fn(async () => ({ url: 'http://127.0.0.1:1234/a/', serverToken: 'a', documents: [], close }));
   function Harness() {
-    const { preview } = useHtmlSnapshot('/a.html', true, prepare);
-    return createElement(HtmlSnapshotReader, { preview, onError() {} });
+    const { preview, onReady } = useHtmlSnapshot('/a.html', true, prepare);
+    return createElement(HtmlSnapshotReader, { preview, onReady, onError() {} });
   }
   await act(async () => root!.render(createElement(Harness)));
+  act(() => state.props.onLoadEnd());
   for (const value of ['inactive', 'background', 'inactive', 'active']) {
     await act(async () => {
       state.app = value;
@@ -401,10 +402,14 @@ it('keeps an iOS document across a full notification shade and rebuilds only a l
   await act(async () => state.lost.forEach(listener => listener({ token: 'a' })));
   expect(prepare).toHaveBeenCalledTimes(2);
   expect(close).toHaveBeenCalledOnce();
+  await act(async () => state.appStateListeners.forEach(listener => listener('background')));
+  expect(close).toHaveBeenCalledTimes(2);
+  await act(async () => state.appStateListeners.forEach(listener => listener('active')));
+  expect(prepare).toHaveBeenCalledTimes(3);
   await act(async () => root!.unmount());
   root = undefined;
   expect(state.lost.size).toBe(0);
-  expect(close).toHaveBeenCalledTimes(2);
+  expect(close).toHaveBeenCalledTimes(3);
 });
 
 it('hides each snapshot until its first document loads, then reveals it', () => {

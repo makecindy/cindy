@@ -51,7 +51,7 @@ export function PluginWebPreview({ intent, deviceId, read, onClose, cover }: {
       },
     });
   }, [deviceId, intent.pluginId]);
-  const snapshot = useHtmlSnapshot(intent.url, true, prepare);
+  const snapshot = useHtmlSnapshot(intent.url, !cover || ready, prepare);
   const failed = !!snapshot.error || failure !== undefined;
   const params = new URL(intent.url).searchParams;
   const immersive = params.get('cindyView') === 'immersive';
@@ -90,7 +90,7 @@ export function PluginWebPreview({ intent, deviceId, read, onClose, cover }: {
       </View> : <View style={styles.fill} onTouchStart={immersive && ready && !compact && !screenReader
         ? () => setMenu('collapsed') : undefined}>
         <HtmlSnapshotReader preview={snapshot.preview}
-          onError={() => setFailure(old => old ?? '')} onReady={() => setReady(true)}
+          onError={() => setFailure(old => old ?? '')} onReady={() => { snapshot.onReady(); setReady(true); }}
           viewportInsets={immersive ? insets : undefined} onNavigationStateChange={snapshot.onNavigationStateChange}
           loading={<HtmlPreviewLoading title={title} poster={poster} progress={snapshot.progress} />} />
       </View>}

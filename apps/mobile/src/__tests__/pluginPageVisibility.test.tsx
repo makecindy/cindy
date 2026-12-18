@@ -106,11 +106,18 @@ it('preserves a covered plugin preview without polling under notification center
   expect(actions).toEqual(['poll']);
   expect(container.querySelector('article')).toBe(preview);
   expect(h.post.mock.calls.map(([data]) => JSON.parse(data)).filter(value => value.type === 'lifecycle').at(-1)?.active).toBe(false);
+  const stale = Promise.withResolvers<unknown>();
+  h.invoke.mockImplementationOnce(() => stale.promise);
+  await act(async () => vi.advanceTimersByTimeAsync(1000));
   await changeAppState('inactive');
   await changeAppState('background');
   expect(container.querySelector('article')).toBe(preview);
+  await changeAppState('active');
+  await act(async () => stale.reject(new Error('Disconnected')));
+  expect(container.querySelector('article')).toBe(preview);
+  await changeAppState('background');
   await show(false);
-  expect(actions).toEqual(['poll', 'suspend']);
+  expect(actions).toEqual(['poll', 'poll', 'suspend']);
   expect(container.querySelector('article')).toBeNull();
 });
 

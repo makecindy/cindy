@@ -1591,6 +1591,7 @@ function TextPreviewPage({
             </View>
           ) : (
             <HtmlSnapshotReader preview={htmlSnapshot.preview} onError={() => setHtmlLoadError(true)}
+              onReady={htmlSnapshot.onReady}
               loading={<HtmlPreviewLoading progress={htmlSnapshot.progress} />}
               webViewRef={browserRef}
               viewportInsets={{ ...browserContentInset, left: insets.left, right: insets.right }}

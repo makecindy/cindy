@@ -442,8 +442,11 @@ function CardControls({
   const [modelRequest, setModelRequest] = useState<PluginModelPickerRequest>();
   const lastAnsweredModel = useRef<string | undefined>(undefined);
   const [previewIntent, setPreviewIntent] = useState<Extract<NativeIntent, { kind: 'preview' }>>();
-  const { onAppState, reconnecting } = usePluginPreviewResume(focused ? previewIntent?.id : undefined, status === 'online');
-  const holdingPreview = reconnecting || (!!previewIntent && focused && status === 'online' && canPausePreview(appState));
+  const { onAppState, onReceipt, reconnecting } = usePluginPreviewResume(
+    focused ? previewIntent?.id : undefined, () => setPreviewIntent(undefined),
+  );
+  const holdingPreview = (reconnecting && status !== 'online') ||
+    (!!previewIntent && focused && status === 'online' && canPausePreview(appState));
   const dismissedPreviews = useRef(new Set<string>());
   const [localClick, setLocalClick] = useState<GhostCardLocalClick | null>(null),
     [unknown, setUnknown] = useState(false),
@@ -539,6 +542,7 @@ function CardControls({
           if (latestNotice) setPluginNotice(latestNotice);
         }
         if (!disposed && current()) {
+          onReceipt();
           setConfirm(result.confirms[0]);
           setModelRequest(result.modelPickers?.find(request => request.requestId !== lastAnsweredModel.current));
           setPreviewIntent(result.intents?.find(
