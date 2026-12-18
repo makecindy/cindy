@@ -5,7 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { palettes, type ThemeMode } from '@/theme/tokens';
 import { ReadingScaleContext } from '@/theme/ReadingScaleContext';
 
-const viewport = vi.hoisted(() => ({ size: { width: 360, height: 800, fontScale: 1, scale: 3 }, listeners: new Set<() => void>() }));
+const viewport = vi.hoisted(() => ({ os: 'ios', size: { width: 360, height: 800, fontScale: 1, scale: 3 }, listeners: new Set<() => void>(), layouts: [] as (number | undefined)[] }));
 
 const theme = vi.hoisted(() => ({ mode: 'light' as 'light' | 'dark' }));
 
@@ -37,7 +37,7 @@ vi.mock('react-native', async () => {
     Dimensions: { get: () => viewport.size, addEventListener: (_: string, listener: () => void) => { viewport.listeners.add(listener); return { remove: () => viewport.listeners.delete(listener) }; } },
     useWindowDimensions: () => React.useSyncExternalStore(listener => { viewport.listeners.add(listener); return () => viewport.listeners.delete(listener); }, () => viewport.size),
     StyleSheet: { create: (s: any) => s, flatten: flat, hairlineWidth: 1 },
-    Platform: { OS: 'ios', select: (s: any) => s.ios ?? s.default },
+    Platform: { get OS() { return viewport.os; }, set OS(os: string) { viewport.os = os; }, select: (s: any) => s[viewport.os] ?? s.default },
   };
 });
 vi.mock('expo-modules-core', () => ({ requireOptionalNativeModule: () => null }));
@@ -60,11 +60,18 @@ vi.mock('@/session/ImageLightbox', () => ({ ImageLightbox: () => null }));
 vi.mock('@/session/PreviewChrome', () => ({ PreviewHeader: () => null, PreviewFooter: ({ children }: any) => createElement('footer', {}, children), PreviewIconButton: () => null }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ user: { id: 'group-rich-test' } }) }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
+vi.mock('@/session/messageContentLayout', async (original) => {
+  const actual = await original<typeof import('@/session/messageContentLayout')>();
+  return { ...actual, buildMessageContentLayout: (input: Parameters<typeof actual.buildMessageContentLayout>[0]) => {
+    viewport.layouts.push(input.screenWidth);
+    return actual.buildMessageContentLayout(input);
+  } };
+});
 vi.mock('@/session/MessageRenderer', async () => {
   const { RichAnswer } = await import('@/session/RichAnswer');
   const { splitRichAnswer } = await import('@cindy/maker-shared/rich-answer');
   const { createContext } = await import('react');
-  return { MessageHeavyContentVisibilityContext: createContext(true), MarkdownBody: ({ text, richStateKey, publicMediaOnly, codeCopyEnabled }: any) => createElement('div', { 'data-public-media-only': publicMediaOnly },
+  return { MessageHeavyContentVisibilityContext: createContext(true), MarkdownBody: ({ text, richStateKey, publicMediaOnly, codeCopyEnabled, layout }: any) => createElement('div', { 'data-public-media-only': publicMediaOnly, 'data-rich-compact': layout?.compact, 'data-rich-table-width': layout?.markdownTableCellMinWidth },
     splitRichAnswer(text).map(part => part.kind === 'rich'
       ? createElement(RichAnswer, { key: part.key, source: part.source, complete: true, stateKey: `${richStateKey}:${part.key}`,
         renderMedia: (node: any) => createElement('span', {}, /^https?:/.test(node.props.src) ? node.props.src : node.props.alt),
@@ -94,7 +101,9 @@ import { botGroupMentionMember, splitMobileBotGroupMentionSegments } from '@/ses
 let root: Root;
 let node: HTMLDivElement;
 beforeEach(() => {
+  viewport.os = 'ios';
   viewport.size = { width: 360, height: 800, fontScale: 1, scale: 3 };
+  viewport.layouts.length = 0;
   actions.textRenders = 0;
   theme.mode = 'light';
   actions.open.mockClear();
@@ -633,6 +642,64 @@ it('keeps rendered group text untouched for height-only changes and follows live
   expect(node.textContent).toBe(text);
   resize({ width: 640 });
   expect(node.textContent).toBe(text);
+});
+
+it.each([5, 60])('does not rebuild width layouts for %s plain messages on Android tablet resize', async (count) => {
+  viewport.os = 'android';
+  viewport.size = { ...viewport.size, width: 1024 };
+  const content = (index: number) => 'Row ' + index + ' with **formatted text** and a [link](https://example.com).';
+  await act(async () => root.render(createElement('section', {}, Array.from({ length: count }, (_, index) =>
+    createElement(BotGroupMarkdownText, { key: index, authorKind: 'bot', content: content(index) })))));
+  const initialText = node.textContent;
+  const selectable = () => node.querySelectorAll('[data-selectable="true"]').length;
+  expect(selectable()).toBe(count);
+  expect(initialText).toContain('Row ' + (count - 1) + ' with formatted text');
+  viewport.layouts.length = 0;
+  for (const width of [942, 810, 697, 558, 424, 348, 332, 904]) {
+    act(() => {
+      viewport.size = { ...viewport.size, width };
+      viewport.listeners.forEach(listener => listener());
+    });
+    expect(node.textContent).toBe(initialText);
+    expect(selectable()).toBe(count);
+  }
+  const repeatedLayouts = viewport.layouts.length;
+  act(() => {
+    viewport.size = { ...viewport.size, fontScale: 1.2 };
+    viewport.listeners.forEach(listener => listener());
+  });
+  expect(node.textContent).toBe(initialText);
+  expect(selectable()).toBe(count);
+  expect(repeatedLayouts).toBe(0);
+});
+
+it('keeps live width geometry for Android rich answers and ordinary group tables', async () => {
+  viewport.os = 'android';
+  viewport.size = { ...viewport.size, width: 1000 };
+  const table = '| A | B | C |\n| --- | --- | --- |\n| a | b | c |';
+  const rich = '```cindy-ui\n' + JSON.stringify({ version: 1, seq: 1, op: 'create', id: 'inside', kind: 'markdown', props: { text: 'Responsive rich body' } }) + '\n```';
+  await act(async () => root.render(createElement('article', {},
+    createElement(BotGroupMarkdownText, { content: table, authorKind: 'bot' }),
+    createElement(BotGroupMarkdownText, { content: rich, authorKind: 'bot', messageKey: 'resize-fixture:rich' }),
+  )));
+  const cellWidths = () => [...node.querySelector('section[data-horizontal="true"]')!.firstElementChild!.firstElementChild!.children]
+    .map(cell => JSON.parse(cell.getAttribute('data-style')!).width);
+  const richFlags = () => {
+    const render = node.querySelector('[data-public-media-only="true"]')!;
+    return [render.getAttribute('data-rich-compact'), render.getAttribute('data-rich-table-width')];
+  };
+  expect(richFlags()).toEqual(['false', '112']);
+  const wideCells = cellWidths();
+  viewport.layouts.length = 0;
+  act(() => {
+    viewport.size = { ...viewport.size, width: 344 };
+    viewport.listeners.forEach(listener => listener());
+  });
+  expect(richFlags()).toEqual(['true', '96']);
+  expect(cellWidths()).toEqual([96, 96, 96]);
+  expect(cellWidths()).not.toEqual(wideCells);
+  expect(node.textContent).toContain('Responsive rich body');
+  expect(viewport.layouts).toEqual([344, 344]);
 });
 
 it('keeps nested plain group lists indented in both themes', async () => {

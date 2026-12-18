@@ -2,7 +2,7 @@ import { useWindowFontScale, useWindowWidth } from '@/platform/windowDimension';
 import type { ViewInstance } from 'react-native';
 import { botGroupBodyParts } from '@cindy/maker-shared/botGroupPresentation';
 import type { BotGroupAuthorKind } from '@cindy/maker-shared/botGroupChat';
-import { memo, useContext, useId, useCallback, useMemo, useRef, useState, type ReactNode } from 'react';
+import { memo, useContext, useId, useCallback, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { Alert, Linking, Pressable, Platform, ScrollView, StyleSheet, View, type GestureResponderEvent, type LayoutChangeEvent, type StyleProp, type TextStyle } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { tokenizeInlineMath } from '@cindy/maker-shared/math-markdown';
@@ -394,6 +394,12 @@ function parseHumanGroupBody(content: string): MobileMarkdownBlock[] {
   return body;
 }
 
+function ResponsiveGroupRichAnswer(props: Omit<ComponentProps<typeof MarkdownBody>, 'layout'>) {
+  const screenWidth = useWindowWidth();
+  const layout = useMemo(() => buildMessageContentLayout({ screenWidth }), [screenWidth]);
+  return <MarkdownBody {...props} layout={layout} />;
+}
+
 export function BotGroupMarkdownText({ content, authorKind, mentionContext, richContent = false, interactive = true, active = true, selectable = true, onOpenDiagram, messageKey, messageId, readOnly = false }: {
   content: string; authorKind?: BotGroupAuthorKind; mentionContext?: BotGroupMentionContext;
   messageKey?: string; messageId?: string; readOnly?: boolean;
@@ -447,13 +453,11 @@ export function BotGroupMarkdownText({ content, authorKind, mentionContext, rich
     else present(() => {});
   }, []);
   const touch = useMentionTouchContext(content.includes('@') ? mentionContext : undefined);
-  const width = useWindowWidth();
   const instanceKey = useId();
   const sender = useSessionQuickSend();
   const visibility = useContext(MessageListVisibilityContext);
   const visible = useMessageListItemVisible(messageId ?? instanceKey);
   const [payload, setPayload] = useState<MessagePayload | null>(null);
-  const layout = useMemo(() => buildMessageContentLayout({ screenWidth: width }), [width]);
   const rich = authorKind === 'bot' && hasRichAnswer(content);
   const blocks = useMemo(() => rich ? [] : authorKind === 'user' ? parseHumanGroupBody(content) : botGroupBodyParts(content, authorKind).flatMap((part, index): MobileMarkdownBlock[] => part.kind === 'markdown'
     ? parseMobileMarkdown(part.content).map(block => ({ ...block, key: `${index}:${block.key}` }))
@@ -472,10 +476,10 @@ export function BotGroupMarkdownText({ content, authorKind, mentionContext, rich
       <SessionQuickSendProvider value={readOnly || !interactive ? null : sender}>
         <MessageHeavyContentVisibilityContext.Provider value={active && !payload && (!visibility || visible)}>
           <ChatFilePathContext.Provider value={null}>
-            <MarkdownBody renderRichAnswers publicMediaOnly richStateKey={messageKey ?? instanceKey}
+            <ResponsiveGroupRichAnswer renderRichAnswers publicMediaOnly richStateKey={messageKey ?? instanceKey}
               groupExternalLinks={richContent ? (interactive ? 'interactive' : 'static') : undefined}
               codeCopyEnabled={interactive}
-              markdownImageCacheKey={messageKey ?? instanceKey} layout={layout} text={content} selectable={selectable} allowIosUITextView={selectable}
+              markdownImageCacheKey={messageKey ?? instanceKey} text={content} selectable={selectable} allowIosUITextView={selectable}
               onOpenPayload={next => {
                 if (next.kind === 'mermaid' || (next.kind === 'media' && /^https?:\/\//i.test(next.media.url))) setPayload(next);
               }} />
