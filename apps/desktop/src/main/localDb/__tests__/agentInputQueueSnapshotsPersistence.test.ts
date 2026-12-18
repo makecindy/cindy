@@ -215,6 +215,46 @@ describe('agent input queue snapshot durability boundary', () => {
     } finally { sqlite.close(); }
   });
 
+  it('round-trips the codex account read retry mark as a separate record and ignores an inline mark', async () => {
+    const sqlite = new Database(':memory:');
+    sqlite.exec(`
+      CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);
+      CREATE TABLE messages (session_id TEXT, client_id TEXT, role TEXT, rewind_at INTEGER, created_at INTEGER DEFAULT 1);
+      CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER);
+    `);
+    mocks.getDbClient.mockReturnValue({ drizzle: drizzle(sqlite) });
+    const sid = 'codex-account-read-retry';
+    const guarded = queued('two', 'guarded'), next = queued('three', 'next'), retired = queued('four', 'retired');
+    const payload = () => JSON.parse((sqlite.prepare('SELECT payload FROM agent_input_queue_snapshots').get() as { payload: string }).payload);
+    try {
+      await saveAgentInputQueueSnapshot(sid, [
+        { ...guarded, codexAccountReadRetry: true },
+        next,
+        { ...retired, unsentGeneration: 'gen-1', codexAccountReadRetry: true },
+      ], false, true);
+      expect(payload()).toEqual([
+        guarded,
+        { type: 'codex-account-read-retry', clientId: 'guarded' },
+        next,
+        { type: 'unsent-input', generation: 'gen-1', item: retired },
+        { type: 'codex-account-read-retry', clientId: 'retired' },
+        { type: 'queue-user-paused', version: 1 },
+      ]);
+      expect(await loadAgentInputQueueSnapshotState(sid)).toEqual({
+        items: [
+          { ...guarded, codexAccountReadRetry: true },
+          next,
+          { ...retired, unsentGeneration: 'gen-1', codexAccountReadRetry: true },
+        ],
+        orcaReportsStopped: false,
+        queuePausedByUser: true,
+      });
+      sqlite.prepare('UPDATE agent_input_queue_snapshots SET payload = ?')
+        .run(JSON.stringify([{ ...guarded, codexAccountReadRetry: true }, next]));
+      expect((await loadAgentInputQueueSnapshotState(sid)).items).toEqual([guarded, next]);
+    } finally { sqlite.close(); }
+  });
+
   it('discovers only eligible report snapshots for startup restoration', async () => {
     const sqlite = new Database(':memory:');
     sqlite.exec('CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER)');

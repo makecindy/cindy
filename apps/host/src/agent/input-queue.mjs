@@ -2001,7 +2001,7 @@ export function createInputQueue(deps) {
           if (state.admission !== admission) throw new Error('input cancelled before acceptance');
           checkWriter?.();
           state.persistenceError = null;
-          coordinator.resume(id);
+          coordinator.resume(id, options?.resumeExecution === false ? { approveUnverifiedCodexRetry: false } : undefined);
           if (options?.resumeExecution !== false) unpause(id);
           return api.projection(id);
         });
