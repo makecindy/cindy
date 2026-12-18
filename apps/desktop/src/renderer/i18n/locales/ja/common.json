@@ -24538,6 +24538,7 @@
         "readOnly": "読み取り専用",
         "readOnlyHint": "メンバーのコンピューターを特定できないか、その Cindy のバージョンでは編集できません。",
         "companionHint": "変更はチームの記録に反映されます。仲間のプロフィール名とメインの会話は変わりません。",
+        "unsavedMember": "「{{name}}」への変更はまだ保存されていません。",
         "finishBeforeAdding": "メンバーを追加する前に、{{name}} の変更を保存または破棄してください。",
         "leaveHint": "{{name}} の未保存の変更をどうしますか？",
         "continue": "編集を続ける",
@@ -24549,7 +24550,7 @@
         "editAction": "メンバーを編集"
       },
       "returnToCanvas": "キャンバスに戻る",
-      "appendTitle": "チームメンバーを追加",
+      "appendTitle": "チームメンバー",
       "alreadyOnTeam": "チームに参加済み",
       "existingCount_other": "参加済み {{count}} 人",
       "appendCount_other": "追加予定 {{count}} 人",

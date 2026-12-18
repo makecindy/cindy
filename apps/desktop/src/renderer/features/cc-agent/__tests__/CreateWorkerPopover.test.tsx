@@ -6046,8 +6046,8 @@ describe('CreateWorkerPopover', () => {
     />);
 
     await user.click(screen.getByRole('radio', { name: 'orca.teamMode.team' }));
-    const append = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.appendMembers' });
-    expect(append.disabled).toBe(true);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamProgress.done' }).disabled).toBe(false);
+    expect(screen.queryByRole('button', { name: 'orca.teamView.appendMembers' })).toBeNull();
     const existing = screen.getByText('Existing member').closest('[data-existing-team-member]') as HTMLElement;
     expect(within(existing).getByText('Catalog model · effortLevels.high')).toBeTruthy();
     expect(within(existing).getByText('repo').title).toBe('/projects/repo');
@@ -6063,6 +6063,7 @@ describe('CreateWorkerPopover', () => {
       await user.click(selector);
       expect(selector.dataset.mode).toBe('bypassPermissions');
     }
+    const append = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.appendMembers' });
     await waitFor(() => expect(append.disabled).toBe(false));
     await user.click(append);
     await waitFor(() => expect(onSubmit).toHaveBeenCalledOnce());

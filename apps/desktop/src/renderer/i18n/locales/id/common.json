@@ -24638,6 +24638,7 @@
         "readOnly": "Hanya baca",
         "readOnlyHint": "Komputer anggota tidak dapat dikenali atau versi Cindy di komputer tersebut belum mendukung pengeditan.",
         "companionHint": "Perubahan berlaku pada catatan tim. Nama profil dan percakapan utama rekan tetap sama.",
+        "unsavedMember": "Perubahan pada “{{name}}” belum disimpan.",
         "finishBeforeAdding": "Simpan atau buang perubahan pada {{name}} sebelum menambah anggota baru.",
         "leaveHint": "Apa yang ingin Anda lakukan dengan perubahan pada {{name}} yang belum disimpan?",
         "continue": "Lanjutkan pengeditan",
@@ -24649,7 +24650,7 @@
         "editAction": "Edit anggota"
       },
       "returnToCanvas": "Kembali ke kanvas",
-      "appendTitle": "Tambahkan anggota tim",
+      "appendTitle": "Anggota tim",
       "alreadyOnTeam": "Sudah di tim",
       "existingCount_other": "{{count}} di tim",
       "appendCount_other": "{{count}} akan ditambahkan",

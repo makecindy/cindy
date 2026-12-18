@@ -353,7 +353,7 @@ it.each([8, 9])('offers a resolution when %i active members already fill the tea
   await user.click(screen.getByRole('button', { name: 'Open planner' }));
   expect(screen.getByRole('status').textContent).toBe(`The team has reached its limit of 8. The current team size is ${activeCount}. Archive a member or raise the limit in Settings.`);
   expect(screen.getByRole('button', { name: 'orca.rolePill.settingsCollaboration' })).toBeTruthy();
-  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.appendMembers 0' }).disabled).toBe(true);
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamProgress.done' }).disabled).toBe(false);
 });
 
 it.each([8, 9])('preserves both draft members when %i active members already fill the team', async (activeCount) => {
@@ -412,6 +412,43 @@ const editingMember: WorkerTeamExistingMember = {
   status: 'running',
   worktreeBranch: 'demo-worktree',
 };
+
+it('finishes viewing the team and confirms unsaved edits before closing', async () => {
+  const user = userEvent.setup();
+  const submit = vi.fn();
+  render(<Planner initiallyEmpty onSubmit={submit} limits={limitsWithRoom} existingMembers={[editingMember]}
+    onSaveExistingMember={vi.fn().mockResolvedValue(true)} />);
+  const open = () => user.click(screen.getByRole('button', { name: 'Open planner' }));
+  await open();
+  const done = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamProgress.done' });
+  const footer = within(done.closest('footer')!);
+  expect(done.disabled).toBe(false);
+  expect(footer.queryByRole('button', { name: 'orca.teamView.appendMembers 0' })).toBeNull();
+  expect(footer.queryByText('orca.teamView.waitForLead')).toBeNull();
+
+  const member = within(screen.getByRole('group', { name: 'Demo companion' })).getByRole('button', { name: 'Demo companion' });
+  await user.click(member);
+  const editor = within(screen.getByRole('complementary', { name: 'orca.teamView.memberSettings' }));
+  const discard = 'orca.teamView.existingEdit.discard';
+  expect(editor.queryByRole('button', { name: discard })).toBeNull();
+  fireEvent.change(editor.getByRole('textbox', { name: 'orca.editWorker.labelLabel' }), { target: { value: 'demo-next' } });
+  expect(editor.getByRole('button', { name: discard })).toBeTruthy();
+  expect(footer.getByText('orca.teamView.existingEdit.unsavedMember')).toBeTruthy();
+  expect(footer.queryByText('orca.teamView.existingEdit.finishBeforeAdding')).toBeNull();
+  await user.click(done);
+  const confirm = within(screen.getByRole('alertdialog', { name: 'orca.teamView.existingEdit.unsaved' }));
+  await user.click(confirm.getByRole('button', { name: discard }));
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(submit).not.toHaveBeenCalled();
+
+  await open();
+  const settings = within(screen.getByRole('complementary', { name: 'orca.teamView.memberSettings' }));
+  await user.click(settings.getByRole('button', { name: 'orca.teamView.addMember' }));
+  const picker = within(screen.getByRole('dialog', { name: 'orca.teamView.addMember' }));
+  await user.click(picker.getByRole('radio', { name: 'orca.createWorker.templates.developer.name' }));
+  expect(screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.appendMembers 1' }).disabled).toBe(false);
+  expect(screen.queryByRole('button', { name: 'orca.teamProgress.done' })).toBeNull();
+});
 
 it('keeps a running companion edit and the append draft separate, including a duplicate label error', async () => {
   const onSave = vi.fn<NonNullable<React.ComponentProps<typeof WorkerTeamView>['onSaveExistingMember']>>()
@@ -817,7 +854,7 @@ describe('narrow team planner navigation', () => {
       fireEvent.click(settings.getByRole('button', { name: 'orca.teamView.addMember' }));
       expect(screen.getByRole('dialog', { name: 'orca.teamView.addMember' })).toBeTruthy();
       act(() => vi.advanceTimersByTime(300));
-      const footer = within(screen.getByRole('button', { name: 'orca.teamView.appendMembers 0' }).closest('footer')!);
+      const footer = within(screen.getByRole('button', { name: 'orca.teamProgress.done' }).closest('footer')!);
       expect(footer.queryByRole('status')).toBeNull();
     } finally {
       vi.useRealTimers();
@@ -1134,8 +1171,7 @@ describe('team planner device layout', () => {
 
     const settings = within(screen.getByRole('complementary', { name: 'orca.teamView.memberSettings' }));
     const grid = within(screen.getByTestId('worker-team-local-device'));
-    expect(settings.getByText('orca.teamView.addMemberToEdit')).toBeTruthy();
-    expect(settings.queryByText('orca.teamView.selectMember')).toBeNull();
+    expect(settings.getByText('orca.teamView.selectMember')).toBeTruthy();
     expect(grid.getByRole('button', { name: 'Existing reviewer' }).getAttribute('aria-pressed')).toBe('false');
 
     const shortcut = settings.getByRole('button', { name: 'orca.teamView.addMember' });
@@ -1143,7 +1179,7 @@ describe('team planner device layout', () => {
     expect(grid.getByRole('button', { name: 'orca.teamView.addMember' }).getAttribute('aria-expanded')).toBe('true');
     const picker = within(screen.getByRole('dialog', { name: 'orca.teamView.addMember' }));
     await user.click(picker.getByRole('radio', { name: 'orca.createWorker.templates.developer.name' }));
-    expect(settings.queryByText('orca.teamView.addMemberToEdit')).toBeNull();
+    expect(settings.queryByText('orca.teamView.selectMember')).toBeNull();
     expect(settings.getByRole('button', { name: 'orca.teamView.changeRole' })).toBeTruthy();
   });
 
@@ -1689,7 +1725,7 @@ describe('team favorites', () => {
     expect(screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.appendMembers 2' }).disabled).toBe(false);
     await user.click(screen.getByRole('button', { name: 'orca.teamView.favorites.blank' }));
     expect(screen.getByRole('button', { name: 'orca.teamView.favorites.blank', pressed: true })).toBeTruthy();
-    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.appendMembers 0' }).disabled).toBe(true);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamProgress.done' }).disabled).toBe(false);
     expect(canvas.queryByRole('button', { name: 'orca.createWorker.templates.developer.name' })).toBeNull();
     expect(canvas.queryByRole('button', { name: 'orca.createWorker.templates.reviewer.name' })).toBeNull();
     expect(canvas.getByText('Existing worker')).toBeTruthy();

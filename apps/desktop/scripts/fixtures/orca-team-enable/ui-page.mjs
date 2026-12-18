@@ -45,6 +45,12 @@ export default {
   async check(page, ui) {
     if (ui.case === 'worker-role-names') return checkWorkerRoleNames(page, ui, true);
     const viewTeamLabel = await ui.t(ui.role === 'before' ? 'orca.teamChatCard.viewProgress' : 'orca.teamChatCard.viewTeam');
+    const checkEmptyAppendAction = async (dialog) => {
+      const name = ui.role === 'before'
+        ? await ui.t('orca.teamView.appendMembers', { count: 0 })
+        : await ui.t('orca.teamProgress.done');
+      assert.equal(await dialog.getByRole('button', { name, exact: true }).isDisabled(), ui.role === 'before');
+    };
     const composerPermission = ui.case === 'append-composer-permission';
     if (ui.case.startsWith('append-composer') && !composerPermission) {
       const hasSidebar = ui.case === 'append-composer-open';
@@ -61,9 +67,7 @@ export default {
       await roster.last().waitFor();
       assert.equal(await roster.count(), 2);
       assert.equal(await roster.getByRole('button').count(), ui.role === 'before' ? 2 : 4);
-      assert.equal(await dialog.getByRole('button', {
-        name: await ui.t('orca.teamView.appendMembers', { count: 0 }), exact: true,
-      }).isDisabled(), true);
+      await checkEmptyAppendAction(dialog);
       if (atLimit) {
         assert.equal(await dialog.getByRole('button', {
           name: await ui.t('orca.teamView.developmentReview'), exact: true,
@@ -152,7 +156,7 @@ export default {
       assert.equal(await dialog.getByRole('dialog', { name: await ui.t('orca.teamView.addMember') }).count(), 0);
       assert.equal(await canvas.getByRole('button', { name: '开发 2', exact: true }).count(), 0);
       assert.equal(await dialog.getByRole('button', { name: templateLabel, exact: true }).getAttribute('aria-pressed'), 'false');
-      assert.equal(await dialog.getByRole('button', { name: await ui.t('orca.teamView.appendMembers', { count: 0 }), exact: true }).isDisabled(), true);
+      await checkEmptyAppendAction(dialog);
       assert.equal(await canvas.locator('.worker-team-device span[aria-hidden][class*="bg-[var(--status-success)]"]').count(), 2);
       const folder = existing.getByText('design-system', { exact: true });
       assert.equal(await folder.getAttribute('title'), '/projects/design-system');
@@ -194,7 +198,7 @@ export default {
         await ui.capture('comparison');
         if (ui.role === 'before') return;
         assert.equal(await allCards.count(), 2);
-        assert.equal(await dialog.getByRole('button', { name: await ui.t('orca.teamView.appendMembers', { count: 0 }), exact: true }).isDisabled(), true);
+        await checkEmptyAppendAction(dialog);
         await dialog.getByRole('button', { name: await ui.t('orca.teamView.favorites.restoreDraft'), exact: true }).click();
         assert.equal(await allCards.count(), 3);
         await reviewer.click();
@@ -314,7 +318,7 @@ export default {
         await existing.nth(3).waitFor();
         assert.equal(await existing.count(), 4);
         assert.equal(await allCards.count(), 4);
-        assert.equal(await dialog.getByRole('button', { name: await ui.t('orca.teamView.appendMembers', { count: 0 }), exact: true }).isDisabled(), true);
+        await checkEmptyAppendAction(dialog);
       }
       return;
     }

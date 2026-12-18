@@ -24957,6 +24957,7 @@
         "readOnly": "Solo lectura",
         "readOnlyHint": "No se pudo identificar el equipo del miembro o su versión de Cindy no admite la edición.",
         "companionHint": "Los cambios se aplican al registro del equipo. El nombre de perfil y la conversación principal del Amigo se mantienen.",
+        "unsavedMember": "Los cambios en «{{name}}» aún no se han guardado.",
         "finishBeforeAdding": "Guarda o descarta los cambios en {{name}} antes de añadir miembros.",
         "leaveHint": "¿Qué quieres hacer con los cambios sin guardar en {{name}}?",
         "continue": "Seguir editando",
@@ -24968,7 +24969,7 @@
         "editAction": "Editar miembro"
       },
       "returnToCanvas": "Volver al lienzo",
-      "appendTitle": "Añadir miembros al equipo",
+      "appendTitle": "Miembros del equipo",
       "alreadyOnTeam": "Ya está en el equipo",
       "existingCount_one": "{{count}} en el equipo",
       "appendCount_one": "{{count}} por añadir",
