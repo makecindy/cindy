@@ -28,10 +28,22 @@ const HOST_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..
 const CHILD = path.join(HOST_ROOT, 'src/test-support/self-hosted-relay-host-child.ts');
 const FAKE_CHILD = path.join(HOST_ROOT, 'src/test-support/self-hosted-relay-fake-stand-in.ts');
 
-async function profile(t: TestContext) {
+const profiles: string[] = [];
+
+async function profile() {
   const profileDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'host-relay-runner-'));
-  t.after(() => fs.promises.rm(profileDir, { recursive: true, force: true }));
+  profiles.push(profileDir);
   return profileDir;
+}
+
+async function removeProfile(profileDir: string) {
+  try {
+    await fs.promises.rm(profileDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (process.platform !== 'win32' || (code !== 'EBUSY' && code !== 'EPERM')) throw error;
+    diag(`left ${path.basename(profileDir)} in place: a lock this process still holds keeps it ${code}`);
+  }
 }
 
 async function setUpRelay(profileDir: string, owner: string) {
@@ -80,6 +92,9 @@ function phase(name: string) {
 diag('module loaded');
 beforeEach(t => phase(`start ${t.name}`));
 afterEach(t => phase(`end ${t.name}`));
+after(async () => {
+  for (const profileDir of profiles.splice(0)) await removeProfile(profileDir);
+});
 after(() => phase(`file done; resources ${process.getActiveResourcesInfo().join(',')}; stand-ins ${standInSummary()}`));
 
 async function relayInfo(port: number) {
@@ -259,7 +274,7 @@ function lockAvailable(file: string) {
 }
 
 test('Host stays out while Desktop runs the relay and takes over only after Desktop confirms its stop', async t => {
-  const profileDir = await profile(t);
+  const profileDir = await profile();
   const owner = 'synthetic-owner-a';
   const relayId = await setUpRelay(profileDir, owner);
   const desk = desktop(t, profileDir, owner);
@@ -295,7 +310,7 @@ test('Host stays out while Desktop runs the relay and takes over only after Desk
 });
 
 test('an unconfirmed Desktop stop keeps Host out until the Desktop process has exited', async t => {
-  const profileDir = await profile(t);
+  const profileDir = await profile();
   const owner = 'synthetic-owner-b';
   const relayId = await setUpRelay(profileDir, owner);
   const desk = desktop(t, profileDir, owner, 'hang-close');
@@ -359,7 +374,7 @@ function gated(profileDir: string, owner: string, overrides: { closeFails?: bool
 }
 
 test('a start that finishes after a stop is closed and never becomes the running relay', async t => {
-  const profileDir = await profile(t);
+  const profileDir = await profile();
   const owner = 'synthetic-owner-c';
   const relayId = await setUpRelay(profileDir, owner);
   const g = gated(profileDir, owner);
@@ -383,7 +398,7 @@ test('a start that finishes after a stop is closed and never becomes the running
 });
 
 test('a late start never replaces the newer start that superseded it', async t => {
-  const profileDir = await profile(t);
+  const profileDir = await profile();
   const owner = 'synthetic-owner-d';
   const relayId = await setUpRelay(profileDir, owner);
   const g = gated(profileDir, owner);
@@ -407,7 +422,7 @@ test('a late start never replaces the newer start that superseded it', async t =
 });
 
 test('a repeated stop returns at once but the lock is released only when the close is confirmed', async t => {
-  const profileDir = await profile(t);
+  const profileDir = await profile();
   const owner = 'synthetic-owner-e';
   await setUpRelay(profileDir, owner);
   const g = gated(profileDir, owner);
@@ -427,7 +442,7 @@ test('a repeated stop returns at once but the lock is released only when the clo
 });
 
 test('a stop that is never confirmed keeps the relay data locked and refuses every later start', async t => {
-  const profileDir = await profile(t);
+  const profileDir = await profile();
   const owner = 'synthetic-owner-f';
   const relayId = await setUpRelay(profileDir, owner);
   const g = gated(profileDir, owner, { closeFails: true });
@@ -445,7 +460,7 @@ test('a stop that is never confirmed keeps the relay data locked and refuses eve
 });
 
 test('Host never sets up a relay itself: a missing data directory fails without writing relay data', async t => {
-  const profileDir = await profile(t);
+  const profileDir = await profile();
   const owner = 'synthetic-owner-g';
   const host = assembleHostRelayHost({ profileDir, owner });
   const result = await host.start({ port: 0 });
@@ -460,7 +475,7 @@ test('Host never sets up a relay itself: a missing data directory fails without 
 });
 
 test('the shared runner itself closes a late server even when a launch skips its own check', async t => {
-  const profileDir = await profile(t);
+  const profileDir = await profile();
   const owner = 'synthetic-owner-h';
   const relayId = await setUpRelay(profileDir, owner);
   const lockFile = relayHostLockFile(profileDir, owner);
@@ -496,7 +511,7 @@ test('the shared runner itself closes a late server even when a launch skips its
 
 for (const action of ['stop','replace'] as const) {
   test('keeps the writer while a superseded late launch cannot confirm close: ' + action, { timeout: 15000 }, async t => {
-    const profileDir = await profile(t);
+    const profileDir = await profile();
     const owner = 'synthetic-owner-late-' + action;
     const relayId = await setUpRelay(profileDir, owner);
     const g = gated(profileDir, owner, { closeFails: true });
@@ -525,7 +540,7 @@ for (const action of ['stop','replace'] as const) {
 }
 
 test('across processes a late Desktop start that cannot confirm its close keeps Host out and leaves one live relay', async t => {
-  const profileDir = await profile(t);
+  const profileDir = await profile();
   const owner = 'synthetic-owner-late-process';
   const relayId = await setUpRelay(profileDir, owner);
   const desk = desktop(t, profileDir, owner, 'late-close-fails');
@@ -545,7 +560,7 @@ test('across processes a late Desktop start that cannot confirm its close keeps 
 });
 
 test('Desktop hands the relay to Host only after a confirmed stop and Host retires its lease when it hands it back', async t => {
-  const profileDir = await profile(t);
+  const profileDir = await profile();
   const owner = 'synthetic-owner-handover';
   const relayId = await setUpRelay(profileDir, owner);
   const desk = desktop(t, profileDir, owner);
@@ -586,7 +601,7 @@ test('Desktop hands the relay to Host only after a confirmed stop and Host retir
 });
 
 test('an unconfirmed Desktop handover gives Host nothing, even with a forged release proof', async t => {
-  const profileDir = await profile(t);
+  const profileDir = await profile();
   const owner = 'synthetic-owner-unconfirmed-handover';
   const relayId = await setUpRelay(profileDir, owner);
   const desk = desktop(t, profileDir, owner, 'close-fails');
@@ -604,7 +619,7 @@ test('an unconfirmed Desktop handover gives Host nothing, even with a forged rel
 });
 
 test('a partial start whose cleanup fails keeps the lock while a fully failed or fully closed start releases it', async t => {
-  const profileDir = await profile(t);
+  const profileDir = await profile();
   const owner = 'synthetic-owner-partial';
   const relayId = await setUpRelay(profileDir, owner);
   const lockFile = relayHostLockFile(profileDir, owner);
@@ -655,7 +670,7 @@ test('a partial start whose cleanup fails keeps the lock while a fully failed or
 });
 
 test('a takeover that a stop overtakes after the launch returned never hands out a lease for the closed relay', async t => {
-  const profileDir = await profile(t);
+  const profileDir = await profile();
   const owner = 'synthetic-owner-overtaken';
   const relayId = await setUpRelay(profileDir, owner);
   const outcomes: string[] = [];
@@ -740,7 +755,7 @@ test('the stand-in helper fails within its bound and reaps the child on exit, un
 });
 
 test('a real Desktop stand-in that finds Host holding the lock answers start busy and a wait for running fails at once', async t => {
-  const profileDir = await profile(t);
+  const profileDir = await profile();
   const owner = 'synthetic-owner-busy-answer';
   await setUpRelay(profileDir, owner);
   const host = assembleHostRelayHost({ profileDir, owner });
