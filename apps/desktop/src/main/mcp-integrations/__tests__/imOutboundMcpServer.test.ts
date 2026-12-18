@@ -6,8 +6,9 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { registerImOutboundBridge, unregisterImOutboundBridge, type ImOutboundBridge } from '../../hook-control/imOutboundBridge.js';
 import type { SlackToolBridge } from '../../hook-control/slackToolBridge.js';
-import { dingtalkIm, telegramIm } from '../../im/index.js';
+import { dingtalkIm, telegramIm, wechatIm } from '../../im/index.js';
 import type { PeerOutboundPort } from '../../peer-inbox/peerInboxOutboundCore.js';
 import { createDesktopImOutboundAdapter, hashPayload, PersonalIdempotencyCache, withTempFile } from '../imOutboundAdapters.js';
 import {
@@ -522,6 +523,9 @@ describe('cindy_im MCP server (v2 full surface)', () => {
             { channel: 'telegram', transport: 'official', available: true, formatting: officialChannelFormatting('telegram', true) },
             { channel: 'discord', transport: 'official', available: true, formatting: officialChannelFormatting('discord', true) },
             { channel: 'discord', transport: 'personal', available: true },
+            { channel: 'discord', transport: 'official', available: true, formatting: officialChannelFormatting('discord', true, 25 * 1024 ** 2 - 1) },
+            { channel: 'wecom', transport: 'personal', available: true },
+            { channel: 'wechat', transport: 'personal', available: true },
             { channel: 'slack', transport: 'official', available: true },
             { channel: 'slack', transport: 'personal', available: true },
           ],
@@ -530,7 +534,7 @@ describe('cindy_im MCP server (v2 full surface)', () => {
     });
     const { body } = await h.call('list_targets');
     expect(body.channels.map((entry: { formatting: { max_file_mb: number } }) => entry.formatting.max_file_mb))
-      .toEqual([30, 20, 20, 8, 30, 50, 20, 20, 1_000_000_000 / (1024 * 1024), 20]);
+      .toEqual([30, 20, 20, 8, 30, 50, 20, 25, 25, 50, null, 1_000_000_000 / (1024 * 1024), 20]);
   });
 
   it('registers all 9 tools, attaches per-channel formatting guidance, and handles v2 operations', async () => {
@@ -648,6 +652,74 @@ describe('cindy_im MCP server (v2 full surface)', () => {
     expect(revoked.body.errorCode).toBe('CALLER_CHANGED');
   });
 
+  it('sends a large WeChat snapshot once and removes it after delivery', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'im-wechat-'));
+    cleanups.push(() => fs.rm(root, { recursive: true, force: true }));
+    const file = path.join(root, 'large.bin');
+    const length = 20 * 1024 ** 2 + 1;
+    await fs.writeFile(file, 'start');
+    await fs.truncate(file, length);
+    const connected = vi.spyOn(wechatIm, 'getStatus').mockReturnValue({ kind: 'connected', appId: 'wx' });
+    const peer = vi.spyOn(wechatIm, 'getMostRecentPeerId').mockResolvedValue('peer');
+    let snapshot = '';
+    const send = vi.spyOn(wechatIm, 'sendFile').mockImplementation(async (_, temp) => {
+      snapshot = temp;
+      expect((await fs.stat(temp)).size).toBe(length);
+      return { ok: true, messageId: 'file' };
+    });
+    try {
+      const h = await createHarness({ workingDir: root, adapter: createDesktopImOutboundAdapter(fetch) });
+      const args = { path: file, target_id: 'personal:wechat:default:dm:peer', idempotency_key: 'wechat-file' };
+      expect((await h.call('send_file', args)).body).toMatchObject({ ok: true, messageId: 'file' });
+      expect(snapshot).not.toBe(file);
+      await expect(fs.stat(snapshot)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect((await h.call('send_file', args)).body.ok).toBe(true);
+      expect(send).toHaveBeenCalledTimes(1);
+    } finally {
+      send.mockRestore();
+      peer.mockRestore();
+      connected.mockRestore();
+    }
+  });
+
+  it('accepts the WeCom boundary and rejects files beyond the channel request limit before sending', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'im-limit-'));
+    cleanups.push(() => fs.rm(root, { recursive: true, force: true }));
+    const file = path.join(root, 'test.bin');
+    await fs.writeFile(file, 'x');
+    const h = await createHarness({ workingDir: root });
+    const args = { path: file, target_id: 'personal:wecom:bot:dm:peer' };
+    await fs.truncate(file, 50 * 1024 ** 2);
+    expect((await h.call('send_file', args)).body.ok).toBe(true);
+    await fs.truncate(file, 50 * 1024 ** 2 + 1);
+    expect((await h.call('send_file', args)).body.errorCode).toBe('FILE_EMPTY_OR_TOO_LARGE');
+    await fs.truncate(file, 25 * 1024 ** 2);
+    expect((await h.call('send_file', { ...args, target_id: 'personal:discord:bot:dm:123' })).body.errorCode).toBe('FILE_EMPTY_OR_TOO_LARGE');
+    expect(h.adapter.sendFile).toHaveBeenCalledTimes(1);
+  });
+
+  it('applies the official connection limit negotiated for Discord before reading the file', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'im-official-limit-'));
+    cleanups.push(() => fs.rm(root, { recursive: true, force: true }));
+    const file = path.join(root, 'test.bin');
+    await fs.writeFile(file, 'x');
+    const avail = { connected: true, serverSupportsAttachmentUpload: true, attachmentMaxBytes: 20 * 1024 ** 2 };
+    registerImOutboundBridge({ availability: () => ({ discord: avail }) } as unknown as ImOutboundBridge);
+    cleanups.push(async () => unregisterImOutboundBridge());
+    const h = await createHarness({ workingDir: root });
+    h.adapter.maxFileBytes = createDesktopImOutboundAdapter(fetch).maxFileBytes;
+    const args = { path: file, target_id: 'official:discord:bind:dm:123' };
+
+    await fs.truncate(file, 20 * 1024 ** 2 + 1);
+    expect((await h.call('send_file', args)).body.errorCode).toBe('FILE_EMPTY_OR_TOO_LARGE');
+    avail.serverSupportsAttachmentUpload = false;
+    await fs.truncate(file, 8 * 1024 ** 2 + 1);
+    expect((await h.call('send_file', args)).body.errorCode).toBe('FILE_EMPTY_OR_TOO_LARGE');
+    expect(h.adapter.sendFile).not.toHaveBeenCalled();
+    await fs.truncate(file, 8 * 1024 ** 2);
+    expect((await h.call('send_file', args)).body.ok).toBe(true);
+  });
+
   it('streams large Slack files from the authorized handle and rejects changed content before sharing', async () => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'im-stream-'));
     cleanups.push(() => fs.rm(root, { recursive: true, force: true }));
@@ -661,7 +733,7 @@ describe('cindy_im MCP server (v2 full surface)', () => {
     const h = await createHarness({ workingDir: root, adapter: {
       async sendFile(target, params) {
         if (lost) throw new Error('no acknowledgement');
-        const stream = params.slackStream!;
+        const stream = params.fileStream!;
         if (mutate) {
           const writable = await fs.open(file, 'r+');
           try { await writable.write('other', 0); } finally { await writable.close(); }
