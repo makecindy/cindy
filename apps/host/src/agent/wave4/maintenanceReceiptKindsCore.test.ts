@@ -15,6 +15,12 @@ import {
 } from '../../../../desktop/src/main/localDb/maintenanceStore.js';
 import type { MaintenanceTarget } from '../../maintenance-restart.js';
 import {
+  advanceDbSlimmingReceipt,
+  createDbSlimmingReceipt,
+  dbSlimmingRequestDigest,
+  type DbSlimmingReceiptRecord,
+} from './dbSlimmingReceiptJournalCore.js';
+import {
   DB_SLIMMING_MAINTENANCE_BOT_ID,
   DEFAULT_MAINTENANCE_RECEIPT_KINDS,
   MANAGED_MAINTENANCE_TOKEN_PREFIX,
@@ -83,6 +89,25 @@ function dbRequest(receiptId: string, phase: DbSlimmingRequestRecord['phase'] = 
   };
 }
 
+function journalFor(profileDir: string, request: DbSlimmingRequestRecord, processToken = TOKEN): DbSlimmingReceiptRecord {
+  return createDbSlimmingReceipt(profileDir, {
+    id: request.id,
+    ownerId: OWNER,
+    botId: DB_SLIMMING_MAINTENANCE_BOT_ID,
+    pid: REGISTRAR.pid,
+    processToken,
+    processIdentity: { startedAtMs: REGISTRAR.startedAtMs, executablePath: REGISTRAR.executablePath },
+    requestDigest: dbSlimmingRequestDigest(request),
+    databaseIdentity: 'synthetic-database',
+  });
+}
+
+function scheduleDb(profileDir: string, receiptId: string, phase?: DbSlimmingRequestRecord['phase']) {
+  const request = dbRequest(receiptId, phase);
+  writeDbSlimmingRequest(profileDir, request);
+  return { request, record: journalFor(profileDir, request) };
+}
+
 function resolveIn(kinds: readonly MaintenanceReceiptKind[], botId: string): MaintenanceReceiptKind {
   const kind = resolveMaintenanceReceiptKind(kinds, botId);
   assert.ok(kind, `no receipt kind resolved for ${botId}`);
@@ -135,7 +160,7 @@ test('an ordinary workspace receipt and a scheduled database receipt each classi
     const workspaceId = randomUUID();
     const dbId = randomUUID();
     writeWorkspaceJournal(profileDir, 'bot-a', workspaceId);
-    writeDbSlimmingRequest(profileDir, dbRequest(dbId));
+    const { record } = scheduleDb(profileDir, dbId);
     assert.deepEqual(await observe(resolveIn(kinds, 'bot-a'), profileDir, 'bot-a', workspaceId), {
       kind: 'workspace',
       pending: false,
@@ -146,21 +171,8 @@ test('an ordinary workspace receipt and a scheduled database receipt each classi
       await observe(resolveIn(kinds, DB_SLIMMING_MAINTENANCE_BOT_ID), profileDir, DB_SLIMMING_MAINTENANCE_BOT_ID, dbId),
       { kind: 'db-slimming', pending: true, disk: { state: 'pending' }, absent: false },
     );
+    advanceDbSlimmingReceipt(profileDir, advanceDbSlimmingReceipt(profileDir, record, 'running'), 'completed');
     clearDbSlimmingRequest(profileDir);
-    writeDbSlimmingResult(profileDir, {
-      id: dbId,
-      ownerId: OWNER,
-      status: 'completed',
-      finishedAt: 3_000,
-      archiveAgeMonths: 3,
-      deletedTaskCount: 0,
-      archivedTaskCount: 0,
-      messageCount: 0,
-      beforeBytes: 8,
-      afterBytes: 8,
-      reclaimedBytes: 0,
-      backupCreated: false,
-    });
     assert.deepEqual(
       await observe(resolveIn(kinds, DB_SLIMMING_MAINTENANCE_BOT_ID), profileDir, DB_SLIMMING_MAINTENANCE_BOT_ID, dbId),
       {
@@ -186,7 +198,7 @@ test('a workspace journal left by a teammate folder named like the database id n
       absent: false,
     });
     const otherId = randomUUID();
-    writeDbSlimmingRequest(profileDir, dbRequest(otherId));
+    scheduleDb(profileDir, otherId);
     assert.deepEqual(await observe(kind, profileDir, DB_SLIMMING_MAINTENANCE_BOT_ID, otherId), {
       kind: 'db-slimming',
       pending: true,
@@ -217,28 +229,54 @@ test('a receipt id recorded by both kinds is refused for stop, discard and succe
   }
 });
 
-test('a database receipt with no marker, a foreign marker or a non-scheduled marker never reads as pending', async (t) => {
-  const profileDir = tempProfile(t);
+test('a database receipt without its journal, with a foreign or changed marker, or past scheduling never reads as pending', async (t) => {
   const kind = resolveIn(DEFAULT_MAINTENANCE_RECEIPT_KINDS, DB_SLIMMING_MAINTENANCE_BOT_ID);
+  const bare = tempProfile(t);
+  const bareId = randomUUID();
+  writeDbSlimmingRequest(bare, dbRequest(bareId));
+  assert.deepEqual(await observe(kind, bare, DB_SLIMMING_MAINTENANCE_BOT_ID, bareId), {
+    kind: 'db-slimming',
+    pending: false,
+    disk: { state: 'unknown', reason: 'DB slimming receipt journal missing' },
+    absent: false,
+  });
+
+  const profileDir = tempProfile(t);
   const receiptId = randomUUID();
+  const { request } = scheduleDb(profileDir, receiptId);
+  clearDbSlimmingRequest(profileDir);
+  const unrecorded = { state: 'unknown', reason: 'DB slimming receipt outcome unrecorded' };
   assert.deepEqual(await observe(kind, profileDir, DB_SLIMMING_MAINTENANCE_BOT_ID, receiptId), {
     kind: 'db-slimming',
     pending: false,
-    disk: { state: 'unknown', reason: 'DB slimming terminal state unverified' },
-    absent: true,
+    disk: unrecorded,
+    absent: false,
   });
   writeDbSlimmingRequest(profileDir, dbRequest(randomUUID()));
+  assert.deepEqual((await observe(kind, profileDir, DB_SLIMMING_MAINTENANCE_BOT_ID, receiptId)).disk, unrecorded);
+  writeDbSlimmingRequest(profileDir, { ...request, includeActiveTasks: true });
   assert.deepEqual(await observe(kind, profileDir, DB_SLIMMING_MAINTENANCE_BOT_ID, receiptId), {
     kind: 'db-slimming',
     pending: false,
     disk: { state: 'unknown', reason: 'DB slimming request marker identity mismatch' },
-    absent: true,
+    absent: false,
   });
-  writeDbSlimmingRequest(profileDir, dbRequest(receiptId, 'swap-prepared'));
+  writeDbSlimmingRequest(profileDir, { ...request, phase: 'swap-prepared' });
   assert.deepEqual(await observe(kind, profileDir, DB_SLIMMING_MAINTENANCE_BOT_ID, receiptId), {
     kind: 'db-slimming',
     pending: false,
     disk: { state: 'pending' },
+    absent: false,
+  });
+  const foreignToken = tempProfile(t);
+  const foreignId = randomUUID();
+  const foreign = dbRequest(foreignId);
+  writeDbSlimmingRequest(foreignToken, foreign);
+  journalFor(foreignToken, foreign, `${MANAGED_MAINTENANCE_TOKEN_PREFIX}another-registrar`);
+  assert.deepEqual(await observe(kind, foreignToken, DB_SLIMMING_MAINTENANCE_BOT_ID, foreignId), {
+    kind: 'db-slimming',
+    pending: true,
+    disk: { state: 'unknown', reason: 'DB slimming receipt journal registrar token mismatch' },
     absent: false,
   });
 });

@@ -1,0 +1,350 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { createDbMaintenanceCommands } from '../../../../desktop/src/main/localDb/ipc/maintenance.js';
+import {
+  readDbSlimmingRequest,
+  readDbSlimmingResult,
+  writeDbSlimmingRequest,
+  writeDbSlimmingResult,
+  type DbSlimmingRequestRecord,
+} from '../../../../desktop/src/main/localDb/maintenanceStore.js';
+import { openOwnerDatabase } from '../../../../desktop/src/main/localDb/startupCore.js';
+import type { WorkspaceMaintenanceCheck } from '../../../../desktop/src/main/workspace-migration/service.js';
+import type { BoundReceipt } from '../../maintenance-launch.js';
+import type { MaintenanceGeneration } from '../../maintenance-exit-proof.js';
+import type { MaintenanceTarget } from '../../maintenance-restart.js';
+import { hostRuntimeLayout } from '../../runtime-layout.mjs';
+import { lifoCleanup } from '../../test-support/cleanup.mjs';
+import {
+  createHostDbSlimmingStartupController,
+  runHostDbSlimmingInWorker,
+} from './databaseSlimmingStartupCore.js';
+import {
+  advanceDbSlimmingReceipt,
+  createDbSlimmingReceipt,
+  dbSlimmingRequestDigest,
+  readDatabaseFileIdentity,
+  readDbSlimmingReceipt,
+  type DbSlimmingReceiptRecord,
+} from './dbSlimmingReceiptJournalCore.js';
+import { createDbSlimmingStartupHandoverGate } from './dbSlimmingStartupHandoverCore.js';
+import {
+  DB_SLIMMING_MAINTENANCE_BOT_ID,
+  DEFAULT_MAINTENANCE_RECEIPT_KINDS,
+  MANAGED_MAINTENANCE_TOKEN_PREFIX,
+  resolveMaintenanceReceiptKind,
+} from './maintenanceReceiptKindsCore.js';
+
+const layout = hostRuntimeLayout();
+const REGISTRAR = { pid: 4242, startedAtMs: 1_700_000_000_000, executablePath: '/synthetic/cindy-host' };
+const dbKind = resolveMaintenanceReceiptKind(DEFAULT_MAINTENANCE_RECEIPT_KINDS, DB_SLIMMING_MAINTENANCE_BOT_ID)!;
+
+async function seededProfile(t: ReturnType<typeof lifoCleanup>, ownerId: string) {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'host-db-handover-')));
+  const profile = path.join(root, 'profile');
+  fs.mkdirSync(profile, { recursive: true });
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const opened = await openOwnerDatabase({
+    userDataDir: profile,
+    ownerId,
+    isPackaged: false,
+    drizzleDir: layout.drizzleDir,
+    sqliteVecExtPath: layout.sqliteVecPath,
+  });
+  const oldTs = Date.now() - 45 * 24 * 60 * 60 * 1000;
+  const recentTs = Date.now() - 60_000;
+  const session = opened.db.prepare(`INSERT INTO sessions (id, title, status, created_at, updated_at) VALUES (?, ?, ?, ?, ?)`);
+  session.run('sess-old', 'Old', 'active', oldTs, oldTs);
+  session.run('sess-recent', 'Recent', 'active', recentTs, recentTs);
+  const message = opened.db.prepare(
+    `INSERT INTO messages (id, client_id, session_id, role, content, created_at) VALUES (?, ?, ?, 'user', ?, ?)`,
+  );
+  for (let i = 0; i < 4; i += 1) message.run(`msg-old-${i}`, `cid-old-${i}`, 'sess-old', 'x'.repeat(16_384), oldTs + i);
+  message.run('msg-recent', 'cid-recent', 'sess-recent', 'keep-me-intact', recentTs);
+  opened.db.prepare(`UPDATE sessions SET status = 'archived', updated_at = ? WHERE id = ?`).run(oldTs, 'sess-old');
+  opened.db.pragma('wal_checkpoint(TRUNCATE)');
+  const dbPath = opened.dbPath;
+  opened.db.close();
+  return { profile, ownerId, dbPath, beforeBytes: fs.statSync(dbPath).size };
+}
+
+function schedule(f: Awaited<ReturnType<typeof seededProfile>>, overrides: Partial<DbSlimmingRequestRecord> = {}) {
+  const now = Date.now();
+  const request: DbSlimmingRequestRecord = {
+    version: 1,
+    id: randomUUID(),
+    ownerId: f.ownerId,
+    createdAt: now,
+    scannedAt: now,
+    archivedBeforeMs: now - 30 * 24 * 60 * 60 * 1000,
+    archiveAgeMonths: 1,
+    includeActiveTasks: false,
+    deletedTaskCount: 0,
+    archivedTaskCount: 1,
+    messageCount: 4,
+    beforeBytes: f.beforeBytes,
+    backupEnabled: false,
+    phase: 'scheduled',
+    ...overrides,
+  };
+  writeDbSlimmingRequest(f.profile, request);
+  const record = createDbSlimmingReceipt(f.profile, {
+    id: request.id,
+    ownerId: f.ownerId,
+    botId: DB_SLIMMING_MAINTENANCE_BOT_ID,
+    pid: REGISTRAR.pid,
+    processToken: `${MANAGED_MAINTENANCE_TOKEN_PREFIX}${randomUUID()}`,
+    processIdentity: { startedAtMs: REGISTRAR.startedAtMs, executablePath: REGISTRAR.executablePath },
+    requestDigest: dbSlimmingRequestDigest(request),
+    databaseIdentity: readDatabaseFileIdentity(f.dbPath),
+  });
+  return { request, record };
+}
+
+function targetFor(ownerId: string, receiptId: string, botId = DB_SLIMMING_MAINTENANCE_BOT_ID): MaintenanceTarget {
+  return {
+    host: { ...REGISTRAR, instanceId: 'host-synthetic' },
+    ownerGeneration: 1,
+    receipt: { profileIdentity: 'profile-synthetic', ownerId, botId, receiptId, registrar: REGISTRAR },
+  };
+}
+
+function successor(ownerId: string, record: DbSlimmingReceiptRecord, options: { bound?: boolean; botId?: string } = {}) {
+  const writerChecks: string[] = [];
+  const bound: BoundReceipt = {
+    target: targetFor(ownerId, record.id, options.botId),
+    stamp: { receipt: record.id } as unknown as MaintenanceGeneration,
+  };
+  return {
+    writerChecks,
+    resolveSuccessor: async (owner: string, receiptId: string) =>
+      options.bound === false || owner !== ownerId || receiptId !== record.id ? undefined : bound,
+    writerCheck: (resolve: (id: string) => BoundReceipt | undefined): WorkspaceMaintenanceCheck =>
+      async (receipt) => {
+        const live = resolve(receipt.id);
+        if (!live) throw new Error('Missing writer handover');
+        if (receipt.processToken !== record.processToken || receipt.pid !== live.target.receipt.registrar.pid) {
+          throw new Error('Writer handover registrar mismatch');
+        }
+        writerChecks.push(receipt.id);
+      },
+  };
+}
+
+async function openWith(
+  f: Awaited<ReturnType<typeof seededProfile>>,
+  gate: ReturnType<typeof createDbSlimmingStartupHandoverGate>,
+) {
+  const opened = await openOwnerDatabase({
+    userDataDir: f.profile,
+    ownerId: f.ownerId,
+    isPackaged: false,
+    drizzleDir: layout.drizzleDir,
+    sqliteVecExtPath: layout.sqliteVecPath,
+    runStartupSlimming: gate,
+  });
+  const messages = (opened.db.prepare('SELECT COUNT(*) AS c FROM messages').get() as { c: number }).c;
+  opened.db.close();
+  return messages;
+}
+
+function gateFor(
+  f: Awaited<ReturnType<typeof seededProfile>>,
+  record: DbSlimmingReceiptRecord,
+  options: Parameters<typeof successor>[2] & {
+    controller?: ReturnType<typeof createHostDbSlimmingStartupController>;
+  } = {},
+) {
+  const handover = successor(f.ownerId, record, options);
+  const controller = options.controller ?? createHostDbSlimmingStartupController({ generation: 1, ownerId: f.ownerId });
+  let runs = 0;
+  const gate = createDbSlimmingStartupHandoverGate({
+    resolveSuccessor: handover.resolveSuccessor,
+    writerCheck: handover.writerCheck,
+    run: (args) => {
+      runs += 1;
+      return controller.runStartupSlimming(args) as ReturnType<Parameters<typeof createDbSlimmingStartupHandoverGate>[0]['run']>;
+    },
+  });
+  return { gate, handover, runs: () => runs };
+}
+
+async function classify(profileDir: string, ownerId: string, receiptId: string, token?: string) {
+  return dbKind.classifyOnDisk({ profileDir, target: targetFor(ownerId, receiptId), registrarToken: token });
+}
+
+function readResultThroughDesktopCommand(profileDir: string, ownerId: string) {
+  const commands = createDbMaintenanceCommands({
+    captureOwner: () => ({ ownerId, scopeKey: 'synthetic' }),
+    getDbClientOwnerId: () => ownerId,
+    getUserDataDir: () => profileDir,
+  } as Parameters<typeof createDbMaintenanceCommands>[0]);
+  return commands.getLastResult();
+}
+
+test('a verified successor completes once and the receipt stays completed after the desktop reads and clears the result', async (context) => {
+  const t = lifoCleanup(context);
+  const f = await seededProfile(t, 'owner-complete');
+  const { request, record } = schedule(f);
+  assert.deepEqual(await classify(f.profile, f.ownerId, request.id, record.processToken), { state: 'pending' });
+  const { gate, handover, runs } = gateFor(f, record);
+
+  assert.equal(await openWith(f, gate), 1);
+  assert.equal(readDbSlimmingRequest(f.profile), null);
+  assert.equal(readDbSlimmingResult(f.profile)?.status, 'completed');
+  const completed = { state: 'terminal', terminal: 'completed', backupRemaining: false };
+  assert.deepEqual(await classify(f.profile, f.ownerId, request.id, record.processToken), completed);
+
+  assert.equal(readResultThroughDesktopCommand(f.profile, 'another-owner'), null);
+  assert.equal(readResultThroughDesktopCommand(f.profile, f.ownerId)?.status, 'completed');
+  assert.equal(readDbSlimmingResult(f.profile), null);
+  assert.deepEqual(await classify(f.profile, f.ownerId, request.id, record.processToken), completed);
+
+  assert.equal(await openWith(f, gate), 1);
+  assert.deepEqual({ runs: runs(), writerChecks: handover.writerChecks.length }, { runs: 1, writerChecks: 1 });
+  const journal = readDbSlimmingReceipt(f.profile, request.id);
+  assert.equal(journal.state === 'present' && journal.record.phase, 'completed');
+});
+
+test('cancelling the startup job before replacement keeps the original database and records a cancelled receipt', async (context) => {
+  const t = lifoCleanup(context);
+  const f = await seededProfile(t, 'owner-cancel');
+  const { request, record } = schedule(f);
+  let cancelled: Promise<boolean> | undefined;
+  const controller = createHostDbSlimmingStartupController({
+    generation: 3,
+    ownerId: f.ownerId,
+    runMaintenance: (options) =>
+      runHostDbSlimmingInWorker({
+        ...options,
+        onWorkerProgress: (progress) => {
+          if (cancelled || !progress.cancellable) return;
+          const port = controller.startupPort();
+          cancelled = port.cancel(port.origin, () => {});
+        },
+      }),
+  });
+  const { gate } = gateFor(f, record, { controller });
+
+  assert.equal(await openWith(f, gate), 5);
+  assert.equal(await cancelled, true);
+  assert.equal(readDbSlimmingRequest(f.profile), null);
+  assert.equal(readDbSlimmingResult(f.profile), null);
+  assert.equal(fs.existsSync(`${f.dbPath}.slimming-${request.id}.work`), false);
+  assert.deepEqual(await classify(f.profile, f.ownerId, request.id, record.processToken), {
+    state: 'terminal',
+    terminal: 'cancelled',
+    backupRemaining: false,
+  });
+});
+
+test('a receipt that is not bound to this successor, has the wrong kind, a changed request or a finished journal never runs and keeps the database', async (context) => {
+  const t = lifoCleanup(context);
+  const cases: Array<{ label: string; setup: (f: Awaited<ReturnType<typeof seededProfile>>) => { record: DbSlimmingReceiptRecord; options?: Parameters<typeof gateFor>[2] } }> = [
+    { label: 'unbound', setup: (f) => ({ record: schedule(f).record, options: { bound: false } }) },
+    { label: 'wrong kind', setup: (f) => ({ record: schedule(f).record, options: { botId: 'bot-a' } }) },
+    {
+      label: 'request replaced',
+      setup: (f) => {
+        const { request, record } = schedule(f);
+        writeDbSlimmingRequest(f.profile, { ...request, includeActiveTasks: true });
+        return { record };
+      },
+    },
+    {
+      label: 'finished journal',
+      setup: (f) => {
+        const { record } = schedule(f);
+        advanceDbSlimmingReceipt(f.profile, record, 'completed');
+        return { record };
+      },
+    },
+    {
+      label: 'database replaced',
+      setup: (f) => {
+        const { record } = schedule(f);
+        const bytes = fs.readFileSync(f.dbPath);
+        fs.rmSync(f.dbPath);
+        fs.writeFileSync(f.dbPath, bytes);
+        return { record };
+      },
+    },
+  ];
+  for (const scenario of cases) {
+    const f = await seededProfile(t, `owner-${scenario.label.replace(/ /g, '-')}`);
+    const { record, options } = scenario.setup(f);
+    const { gate, runs } = gateFor(f, record, options);
+    assert.equal(await openWith(f, gate), 5, scenario.label);
+    assert.equal(runs(), 0, scenario.label);
+    assert.equal(readDbSlimmingRequest(f.profile)?.id, record.id, scenario.label);
+    const journal = readDbSlimmingReceipt(f.profile, record.id);
+    const expectedPhase = scenario.label === 'finished journal' ? 'completed' : 'scheduled';
+    assert.equal(journal.state === 'present' && journal.record.phase, expectedPhase, scenario.label);
+  }
+});
+
+test('an outcome without a final journal entry stays unverified, and a later start settles it only from matching evidence', async (context) => {
+  const t = lifoCleanup(context);
+  const f = await seededProfile(t, 'owner-missing');
+  const { request, record } = schedule(f);
+  const crashedAfterRun = createDbSlimmingStartupHandoverGate({
+    ...successor(f.ownerId, record),
+    run: async (args) => {
+      const outcome = await createHostDbSlimmingStartupController({ generation: 4, ownerId: f.ownerId }).runStartupSlimming(args);
+      throw Object.assign(new Error('synthetic crash after slimming'), { outcome });
+    },
+  });
+  await assert.rejects(openWith(f, crashedAfterRun), /synthetic crash after slimming|DB_INIT_FAILED|MIGRATE_FAILED/);
+  assert.equal(readDbSlimmingRequest(f.profile), null);
+  const result = readDbSlimmingResult(f.profile);
+  assert.equal(result?.id, request.id);
+  writeDbSlimmingResult(f.profile, { ...result!, id: randomUUID() });
+  assert.deepEqual(await classify(f.profile, f.ownerId, request.id, record.processToken), {
+    state: 'unknown',
+    reason: 'DB slimming receipt outcome unrecorded',
+  });
+  const { gate } = gateFor(f, record);
+  assert.equal(await openWith(f, gate), 1);
+  assert.deepEqual(await classify(f.profile, f.ownerId, request.id, record.processToken), {
+    state: 'unknown',
+    reason: 'DB slimming receipt outcome unrecorded',
+  });
+  writeDbSlimmingResult(f.profile, result!);
+  assert.equal(await openWith(f, gate), 1);
+  assert.deepEqual(await classify(f.profile, f.ownerId, request.id, record.processToken), {
+    state: 'terminal',
+    terminal: 'completed',
+    backupRemaining: false,
+  });
+});
+
+test('a recorded cancel intent survives a crash: the next start discards the request, keeps the database and records cancelled', async (context) => {
+  const t = lifoCleanup(context);
+  const f = await seededProfile(t, 'owner-intent');
+  const { request, record } = schedule(f);
+  const running = createDbSlimmingStartupHandoverGate({
+    ...successor(f.ownerId, record),
+    run: async (args) => {
+      args.beforeDiscardCancelled(request);
+      throw new Error('synthetic crash after cancel intent');
+    },
+  });
+  await assert.rejects(openWith(f, running));
+  const intent = readDbSlimmingReceipt(f.profile, request.id);
+  assert.equal(intent.state === 'present' && intent.record.phase, 'cancel-requested');
+  assert.deepEqual(await classify(f.profile, f.ownerId, request.id, record.processToken), { state: 'pending' });
+
+  const { gate, runs } = gateFor(f, record);
+  assert.equal(await openWith(f, gate), 5);
+  assert.equal(runs(), 0);
+  assert.equal(readDbSlimmingRequest(f.profile), null);
+  assert.deepEqual(await classify(f.profile, f.ownerId, request.id, record.processToken), {
+    state: 'terminal',
+    terminal: 'cancelled',
+    backupRemaining: false,
+  });
+});

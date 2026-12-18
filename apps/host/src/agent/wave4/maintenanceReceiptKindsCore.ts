@@ -8,6 +8,13 @@ import {
   readDbSlimmingResult,
 } from '../../../../desktop/src/main/localDb/maintenanceStore.js';
 import { ownerDatabasePath } from '../../../../desktop/src/main/localDb/modelDefaultsProfile.js';
+import {
+  dbSlimmingReceiptProvablyAbsent,
+  dbSlimmingRequestDigest,
+  isTerminalDbSlimmingReceiptPhase,
+  readDbSlimmingReceipt,
+  type DbSlimmingReceiptRecord,
+} from './dbSlimmingReceiptJournalCore.js';
 import { openMaintenanceDirectory } from '../../../../desktop/src/main/utils/maintenanceDirectory.js';
 import { readBoundedFileNoFollow } from '../../../../desktop/src/main/utils/readBoundedFile.js';
 import { withWorkspaceMaintenanceReceipt } from '../../../../desktop/src/main/workspace-migration/service.js';
@@ -258,18 +265,10 @@ function readDbSlimmingResultQuietly(profileDir: string): ReturnType<typeof read
   }
 }
 
-function dbSlimmingHoldsRecord({ profileDir, ownerId, receiptId }: ReceiptRecordQuery): boolean {
+function dbSlimmingMarkerHoldsRecord({ profileDir, ownerId, receiptId }: ReceiptRecordQuery): boolean {
   if (readDbSlimmingRequestQuietly(profileDir)?.id === receiptId) return true;
   if (hasDbSlimmingArtifactForReceipt(profileDir, ownerId, receiptId)) return true;
   return readDbSlimmingResultQuietly(profileDir)?.id === receiptId;
-}
-
-function dbSlimmingReceiptAbsent(query: ReceiptRecordQuery): boolean {
-  if (dbSlimmingHoldsRecord(query)) return false;
-  if (readDbSlimmingResultQuietly(query.profileDir) === undefined) return false;
-  const markerPath = dbSlimmingRequestPath(query.profileDir);
-  if (fileProvablyAbsentSync(markerPath) && fileProvablyAbsentSync(`${markerPath}.bak`)) return true;
-  return readDbSlimmingRequestQuietly(query.profileDir) !== undefined;
 }
 
 function hasDbSlimmingArtifactForReceipt(profileDir: string, ownerId: string, receiptId: string): boolean {
@@ -284,8 +283,42 @@ function hasDbSlimmingArtifactForReceipt(profileDir: string, ownerId: string, re
   return entries.some((name) => name.startsWith(prefix));
 }
 
-function classifyDbSlimmingReceiptOnDisk(profileDir: string, target: MaintenanceTarget): ReceiptDiskState {
+function dbJournalIdentityMismatch(
+  record: DbSlimmingReceiptRecord,
+  target: MaintenanceTarget,
+  registrarToken: string | undefined,
+): string | null {
+  const { receipt } = target;
+  if (
+    record.id.toLowerCase() !== receipt.receiptId.toLowerCase() ||
+    record.botId !== receipt.botId ||
+    record.ownerId !== receipt.ownerId ||
+    record.pid !== receipt.registrar.pid ||
+    record.processIdentity.startedAtMs !== receipt.registrar.startedAtMs ||
+    record.processIdentity.executablePath !== receipt.registrar.executablePath ||
+    !record.processToken.startsWith(MANAGED_MAINTENANCE_TOKEN_PREFIX)
+  ) {
+    return 'DB slimming receipt journal identity mismatch';
+  }
+  if (registrarToken !== undefined && record.processToken !== registrarToken) {
+    return 'DB slimming receipt journal registrar token mismatch';
+  }
+  return null;
+}
+
+function classifyDbSlimmingReceiptOnDisk(
+  profileDir: string,
+  target: MaintenanceTarget,
+  registrarToken: string | undefined,
+): ReceiptDiskState {
   const { receiptId, ownerId } = target.receipt;
+  const journal = readDbSlimmingReceipt(profileDir, receiptId);
+  if (journal.state === 'absent') return { state: 'unknown', reason: 'DB slimming receipt journal missing' };
+  if (journal.state === 'unreadable') {
+    return { state: 'unknown', reason: `DB slimming receipt journal unreadable: ${journal.reason}` };
+  }
+  const mismatch = dbJournalIdentityMismatch(journal.record, target, registrarToken);
+  if (mismatch) return { state: 'unknown', reason: mismatch };
   let request: ReturnType<typeof readDbSlimmingRequest>;
   try {
     request = readDbSlimmingRequest(profileDir, false);
@@ -293,51 +326,52 @@ function classifyDbSlimmingReceiptOnDisk(profileDir: string, target: Maintenance
     const message = error instanceof Error ? error.message : String(error);
     return { state: 'unknown', reason: `DB slimming request marker unreadable: ${message}` };
   }
-  if (request !== null) {
-    if (request.id !== receiptId || request.ownerId !== ownerId) {
-      return { state: 'unknown', reason: 'DB slimming request marker identity mismatch' };
-    }
-    return { state: 'pending' };
+  const requestIsThisReceipt = request?.id === receiptId;
+  const { phase } = journal.record;
+  if (isTerminalDbSlimmingReceiptPhase(phase)) {
+    if (requestIsThisReceipt) return { state: 'unknown', reason: 'DB slimming receipt finished while its request remains' };
+    return { state: 'terminal', terminal: phase, backupRemaining: false };
   }
-  const markerPath = dbSlimmingRequestPath(profileDir);
-  if (!fileProvablyAbsentSync(markerPath) || !fileProvablyAbsentSync(`${markerPath}.bak`)) {
-    return { state: 'unknown', reason: 'DB slimming request marker partially present' };
+  if (!request || !requestIsThisReceipt) {
+    return { state: 'unknown', reason: 'DB slimming receipt outcome unrecorded' };
   }
-  if (hasDbSlimmingArtifactForReceipt(profileDir, ownerId, receiptId)) {
-    return { state: 'unknown', reason: 'DB slimming working artifacts still present' };
+  if (request.ownerId !== ownerId || dbSlimmingRequestDigest(request) !== journal.record.requestDigest) {
+    return { state: 'unknown', reason: 'DB slimming request marker identity mismatch' };
   }
-  let result: ReturnType<typeof readDbSlimmingResult>;
-  try {
-    result = readDbSlimmingResult(profileDir, false);
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    return { state: 'unknown', reason: `DB slimming result unreadable: ${message}` };
-  }
-  if (
-    result &&
-    result.id === receiptId &&
-    result.ownerId === ownerId &&
-    (result.status === 'completed' || result.status === 'failed')
-  ) {
-    return { state: 'terminal', terminal: result.status, backupRemaining: false };
-  }
-  return { state: 'unknown', reason: 'DB slimming terminal state unverified' };
+  return { state: 'pending' };
+}
+
+function dbSlimmingHoldsRecord(query: ReceiptRecordQuery): boolean {
+  if (!dbSlimmingReceiptProvablyAbsent(query.profileDir, query.receiptId)) return true;
+  return dbSlimmingMarkerHoldsRecord(query);
+}
+
+function dbSlimmingReceiptAbsent(query: ReceiptRecordQuery): boolean {
+  if (dbSlimmingHoldsRecord(query)) return false;
+  if (readDbSlimmingResultQuietly(query.profileDir) === undefined) return false;
+  const markerPath = dbSlimmingRequestPath(query.profileDir);
+  if (fileProvablyAbsentSync(markerPath) && fileProvablyAbsentSync(`${markerPath}.bak`)) return true;
+  return readDbSlimmingRequestQuietly(query.profileDir) !== undefined;
 }
 
 export const dbSlimmingMaintenanceReceiptKind: MaintenanceReceiptKind = {
   kind: 'db-slimming',
   claims: (botId) => botId === DB_SLIMMING_MAINTENANCE_BOT_ID,
   async isPendingLive({ profileDir, target }) {
+    const journal = readDbSlimmingReceipt(profileDir, target.receipt.receiptId);
+    if (journal.state !== 'present' || journal.record.phase !== 'scheduled') return false;
+    if (dbJournalIdentityMismatch(journal.record, target, undefined)) return false;
     const request = readDbSlimmingRequestQuietly(profileDir);
     return Boolean(
       request &&
         request.id === target.receipt.receiptId &&
         request.ownerId === target.receipt.ownerId &&
-        request.phase === 'scheduled',
+        request.phase === 'scheduled' &&
+        dbSlimmingRequestDigest(request) === journal.record.requestDigest,
     );
   },
-  classifyOnDisk({ profileDir, target }) {
-    return classifyDbSlimmingReceiptOnDisk(profileDir, target);
+  classifyOnDisk({ profileDir, target, registrarToken }) {
+    return classifyDbSlimmingReceiptOnDisk(profileDir, target, registrarToken);
   },
   isAbsentSync: dbSlimmingReceiptAbsent,
   holdsRecordSync: dbSlimmingHoldsRecord,

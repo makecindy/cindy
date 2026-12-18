@@ -35,6 +35,7 @@ import {
   InvalidDbSlimmingRequestMarkerError,
   readDbSlimmingRequest,
   writeDbSlimmingResult,
+  type DbSlimmingRequestRecord,
   type DbSlimmingResultRecord,
 } from '../../../../desktop/src/main/localDb/maintenanceStore.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
@@ -626,6 +627,7 @@ export interface HostDbSlimmingStartupOptions {
   authoritySignal?: AbortSignal;
   onJobLifecycle?: (jobId: string | null) => void;
   onStageChange?: (stage: HostDbSlimmingStartupStage | null) => void;
+  beforeDiscardCancelled?: (request: DbSlimmingRequestRecord) => void;
 }
 
 export type HostDbSlimmingStartupOutcome =
@@ -794,6 +796,7 @@ export async function runHostPendingDbSlimmingAtStartup(
       const recoveryRequired = durableStage === 'crash-recovery';
       if (error instanceof HostDbSlimmingCancelledError && !recoveryRequired) {
         assertAuthority();
+        options.beforeDiscardCancelled?.(durable);
         discardCancelledDbSlimmingMaintenance(options.userDataDir, options.dbFilePath, durable);
         log.info('host database cleanup cancelled before replacement', { requestId: durable.id });
         return { handled: false, originalDatabaseReady: true };
@@ -927,6 +930,7 @@ export function createHostDbSlimmingStartupController(
       leaseKind: 'reader' | 'writer';
       sqliteVecExtPath?: string;
       assertAdmission?: () => void;
+      beforeDiscardCancelled?: (request: DbSlimmingRequestRecord) => void;
     }) => {
       const expectedRun = ++runSequence;
       const expectedProfile = fs.realpathSync.native(args.userDataDir);
