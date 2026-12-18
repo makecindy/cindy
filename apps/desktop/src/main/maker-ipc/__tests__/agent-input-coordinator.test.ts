@@ -1203,7 +1203,7 @@ describe('INPUT_ENQUEUE crash-restored remote Worker pause', () => {
     const sid = 'shared-plugin-receipt';
     const sqlite = new Database(':memory:');
     sqlite.exec([
-      'CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);',
+      'CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER, source TEXT, message_id TEXT, authority TEXT, phase TEXT, target_session_id TEXT, target_client_id TEXT);',
       'CREATE TABLE messages (id TEXT, session_id TEXT, client_id TEXT, role TEXT, rewind_at INTEGER, created_at INTEGER);',
       'CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER);',
     ].join('\n'));
