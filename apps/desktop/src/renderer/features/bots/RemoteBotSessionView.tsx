@@ -1,4 +1,6 @@
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { NetworkProtocolCard } from '../remote-connection-v2/NetworkProtocolCard';
+import { useRemoteConnectionV2 } from '../remote-connection-v2/useRemoteConnectionV2';
 import { Button } from '@/components/ui/button';
 import { REMOTE_RESOURCE_GET_CHANNEL, type RemoteResourceGetRequest } from '@cindy/device-link';
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -12,7 +14,7 @@ import { Spinner } from '@/components/ui/spinner';
 import { useBotPluginFocusedSession } from './useBotPluginFocusedSession';
 import { BotAvatar } from './BotAvatar';
 import { parseRemoteBots, type RemoteBot } from './remoteBotRoster';
-import { markRemoteBotRead, readRemoteBots, retryRemoteBotRoster, useRemoteBots } from './useRemoteBots';
+import { markRemoteBotRead, readRemoteBots, retryRemoteBotRoster, useRemoteBotRosterRecovery, useRemoteBots } from './useRemoteBots';
 import { CANONICAL_COMPANION_ROUTE_PARAM } from './botSessionOwners';
 import { companionCloudApi, useCompanionCloud } from './companionCloudStore';
 import { cloudCompanionAt, homeControlOff, localCompanionNeedsRecovery } from './companionCloudPresentation';
@@ -108,6 +110,7 @@ function RemoteBotSessionGate() {
     const owner = getDataOwnerGeneration();
     setFailed(false);
     setOriginalTask(false);
+    if (bot?.connectionKnown === false) setValidatedSessionId(null);
     if (!deviceId || !bot?.online || (!requestedSessionId && recoveringHere.current && homeActor?.homeDeviceId === cloud.selfDeviceId)) return;
     setValidatedSessionId(null);
     const request: RemoteResourceGetRequest = {
@@ -218,7 +221,7 @@ function RemoteBotSessionGate() {
     return () => {
       disposed = true;
     };
-  }, [deviceId, botId, sessionId, bot?.online, bot?.deviceName, retry, requestedSessionId, canonicalEntry, recoveryHere, homeActor?.id, homeActor?.homeDeviceId, cloud.enabled, cloud.humanActorId, cloud.selfDeviceId]);
+  }, [deviceId, botId, sessionId, bot?.online, bot?.connectionKnown, bot?.deviceName, retry, requestedSessionId, canonicalEntry, recoveryHere, homeActor?.id, homeActor?.homeDeviceId, cloud.enabled, cloud.humanActorId, cloud.selfDeviceId]);
 
   useEffect(() => {
     if (!failed || !bot?.online || !ready) return;
@@ -262,19 +265,27 @@ function RemoteBotSessionGate() {
   );
   const controlOff = !bot && homeControlOff(cloudActor ?? undefined, deviceList);
   const homeAwayLong = useDelayedFlag(homeAway && liveChat, CLOUD_HOME_GRACE_MS);
-  const waitingForRoster = !requestedSessionId && !liveChat && !bot?.online
+  const rosterRecovery = useRemoteBotRosterRecovery(deviceId);
+  const waitingForRoster = (!requestedSessionId || liveChat) && !bot?.online
     && !recoveryHere && !recoveryHydrationPending && !controlOff && !homeOffline
-    && (homeConfirmedOnline || (!connecting && (!bot || bot.connectionKnown === false)));
+    && (rosterRecovery !== undefined || homeConfirmedOnline || (!connecting && (!bot || bot.connectionKnown === false)));
+  const network = useRemoteConnectionV2();
+  const identityBlocked = Boolean(network.localCredentialsUnreadable?.identity
+    || network.identityRefused || (!network.enabled && network.removed));
+  const recovery = identityBlocked ? <NetworkProtocolCard v2={network} recoveryOnly /> : null;
   const [rosterTimedOut, setRosterTimedOut] = useState(false);
   useEffect(() => {
     setRosterTimedOut(false);
-    if (!waitingForRoster) return;
+    if (!waitingForRoster || identityBlocked || rosterRecovery) return;
     const timer = window.setTimeout(() => setRosterTimedOut(true), ROSTER_WAIT_MS);
     return () => window.clearTimeout(timer);
-  }, [waitingForRoster, retry]);
-  const showFailure = failed || (waitingForRoster && rosterTimedOut);
+  }, [waitingForRoster, identityBlocked, rosterRecovery, retry]);
+  const rosterFailed = waitingForRoster && (rosterRecovery === 'failed' || (!rosterRecovery && rosterTimedOut));
+  const showFailure = failed || rosterFailed;
+  const showLoading = !showFailure && !identityBlocked && (bot?.online ? sessionId : waitingForRoster || (connecting && !homeConfirmedOnline));
+  const unconfirmedChat = liveChat && bot?.connectionKnown === false;
   const redirectToTask = requestedSessionId && deviceId
-    && (originalTask || failed || !bot?.online || bot.sessionId !== requestedSessionId);
+    && (originalTask || failed || (!bot?.online && !unconfirmedChat) || bot?.sessionId !== requestedSessionId);
   const redirectToLocal = !requestedSessionId && recoveringHere.current && homeActor?.homeDeviceId === cloud.selfDeviceId
     && !recoveryHere && !cloud.demotedBotIds.includes(botId!) && profileLoadState === 'ready';
   const offlineActor = !requestedSessionId && (recoveryHere || recoveryHydrationPending) ? homeActor : cloudActor;
@@ -304,27 +315,58 @@ function RemoteBotSessionGate() {
         avatarColor={bot?.avatarColor}
         deviceName={bot?.deviceName || offlineActor.homeDevice?.name || ''}
         controlOff={controlOff}
+        connectionRecovery={recovery}
         profileFailure={offlineActor.profileFailure}
       />
       </Suspense>
     );
   }
+  const retryButton = showFailure && !identityBlocked ? (
+    <Button
+      variant="secondary"
+      size="md"
+      compact
+      type="button"
+      onClick={() => {
+        if (waitingForRoster && deviceId) {
+          if (deviceList?.some(device => device.deviceId === deviceId && device.online && device.remoteControlEnabled && device.controlEnabled)) {
+            retryRemoteBotRoster(deviceId);
+          } else {
+            retryDeviceLinkDeviceList();
+          }
+        }
+        setRetry(n => n + 1);
+      }}
+    >
+      {t('bots.retry')}
+    </Button>
+  ) : null;
   if (liveChat && bot && ready) {
     return (
-      <CCAgentSessionView
-        key={`${deviceId}:${ready.sessionId}`}
-        sessionIdProp={ready.sessionId}
-        routeOwner
-        botIdentity={identity!}
-        onBotReadThrough={acknowledge}
-        readOnly={readOnly}
-      />
+      <div className="flex h-full min-h-0 flex-col">
+        {!bot.online && recovery ? <div className="mx-4 mt-3">{recovery}</div> : waitingForRoster && (rosterFailed || rosterRecovery === 'retrying') ? (
+          <div role="status" className="flex shrink-0 items-center justify-center gap-3 border-b border-[var(--border-default)] px-4 py-2 text-13 text-[var(--text-secondary)]">
+            {rosterFailed ? t('bots.sessionLoadFailedDescription') : t('bots.remote.preparing')}
+            {rosterFailed ? retryButton : <Spinner size={16} />}
+          </div>
+        ) : null}
+        <div className="min-h-0 flex-1">
+          <CCAgentSessionView
+            key={`${deviceId}:${ready.sessionId}`}
+            sessionIdProp={ready.sessionId}
+            routeOwner
+            botIdentity={identity!}
+            onBotReadThrough={acknowledge}
+            readOnly={readOnly}
+          />
+        </div>
+      </div>
     );
   }
   return (
     <main className="flex h-full flex-col items-center justify-center gap-3 bg-[var(--surface)] px-6 text-center">
       {bot ? <BotAvatar bot={bot} size="lg" /> : null}
-      <p className="text-14 text-[var(--text-secondary)]">
+      {identityBlocked ? null : <p className="text-14 text-[var(--text-secondary)]">
         {showFailure
           ? t('bots.sessionLoadFailedDescription')
           : connecting && !bot?.online && !homeConfirmedOnline
@@ -334,28 +376,10 @@ function RemoteBotSessionGate() {
               : !bot?.online || !sessionId
                 ? t('bots.remote.preparing')
                 : t('ccAgent.common.loading')}
-      </p>
-      {!showFailure && (bot?.online ? sessionId : connecting && !homeConfirmedOnline) ? <Spinner size={18} /> : null}
-      {showFailure ? (
-        <Button
-          variant="secondary"
-          size="md"
-          compact
-          type="button"
-          onClick={() => {
-            if (waitingForRoster && deviceId) {
-              if (deviceList?.some(device => device.deviceId === deviceId && device.online && device.remoteControlEnabled && device.controlEnabled)) {
-                retryRemoteBotRoster(deviceId);
-              } else {
-                retryDeviceLinkDeviceList();
-              }
-            }
-            setRetry((n) => n + 1);
-          }}
-        >
-          {t('bots.retry')}
-        </Button>
-      ) : null}
+      </p>}
+      {recovery}
+      {showLoading ? <Spinner size={18} /> : null}
+      {retryButton}
     </main>
   );
 }

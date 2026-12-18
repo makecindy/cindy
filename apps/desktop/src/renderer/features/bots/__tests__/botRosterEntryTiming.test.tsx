@@ -26,7 +26,7 @@ vi.mock('@/features/cc-agent/CCAgentSessionView', () => ({
   CCAgentSessionView: ({ readOnly }: { readOnly?: boolean }) => <div data-testid="chat" data-readonly={String(!!readOnly)} />,
 }));
 vi.mock('../CloudCompanionOfflineView', () => ({ CloudCompanionOfflineView: () => <div>recovery-view</div> }));
-vi.mock('../useRemoteBots', () => ({ markRemoteBotRead: vi.fn(), useRemoteBots: () => [] }));
+vi.mock('../useRemoteBots', () => ({ markRemoteBotRead: vi.fn(), useRemoteBots: () => [], useRemoteBotRosterRecovery: () => undefined }));
 vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
   useDeviceLinkDeviceList: () => null,
   useDeviceLinkDeviceListRequestState: () => ({ status: 'ready', error: null }),

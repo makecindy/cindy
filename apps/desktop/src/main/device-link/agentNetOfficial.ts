@@ -1,5 +1,5 @@
 import fs from 'node:fs/promises';
-import { existsSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { createHash, createPrivateKey, randomBytes } from 'node:crypto';
 import { openLinkWebSocket } from './linkWebSocket.desktop.js';
@@ -57,6 +57,26 @@ export function officialAgentNetStatementIdentity(): Identity | null {
   const base = officialAgentNetBase(); if (!base) return null;
   const slot = officialAgentNetSlot(base), secrets = readRelaySecrets(slot);
   return secrets && currentEnrollment(secrets) ? identity(slot, secrets) : null;
+}
+let identityFileCheck: { path: string; mtimeMs: number; ctimeMs: number; size: number; unreadable: boolean } | null = null;
+export function officialAgentNetIdentityFileUnreadable(): boolean {
+  if (isAppSessionBoundaryPending() || activeSelfHostedRelay() || !getCurrentUserId() || !secureStorageAvailable()) return false;
+  const base = officialAgentNetBase();
+  if (!base) return false;
+  const slot = officialAgentNetSlot(base);
+  const file = relayDataPath('secrets', slot + '.enc');
+  try {
+    const stat = statSync(file, { throwIfNoEntry: false });
+    if (!stat) { identityFileCheck = null; return false; }
+    if (identityFileCheck?.path === file && identityFileCheck.mtimeMs === stat.mtimeMs
+      && identityFileCheck.ctimeMs === stat.ctimeMs && identityFileCheck.size === stat.size) return identityFileCheck.unreadable;
+    const unreadable = !readRelaySecrets(slot, { fresh: true });
+    identityFileCheck = { path: file, mtimeMs: stat.mtimeMs, ctimeMs: stat.ctimeMs, size: stat.size, unreadable };
+    return unreadable;
+  } catch {
+    identityFileCheck = null;
+    return true;
+  }
 }
 export function currentOfficialAgentNetClient(): AgentNetClient | null {
   return isAppSessionBoundaryPending() || activeSelfHostedRelay() ? null : outgoingOfficialAgentNetClient();

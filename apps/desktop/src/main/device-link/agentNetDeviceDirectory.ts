@@ -197,10 +197,10 @@ export async function readCurrentDeviceDirectory(
   if (onlyEncrypted) return { ...withoutRefused(await readEncrypted()), encryptedOnly: true };
   const readDirectoryGen = providerDirectoryGeneration();
   const readMutationGen = deviceDirectoryMutationGeneration();
-  const startedAt = runtime.agentNetStartDeviceLinkRead();
+  const deviceListRead = runtime.agentNetStartDeviceLinkRead();
   const [legacy, encrypted] = await Promise.allSettled([readLegacy(), readEncrypted()]);
   assertCurrent();
-  if (legacy.status === 'fulfilled') runtime.agentNetNoteDeviceLinkDevices(legacy.value.devices.map(device => ({ deviceId: device.deviceId, platform: device.platform })), startedAt);
+  if (legacy.status === 'fulfilled') runtime.agentNetNoteDeviceLinkDevices(legacy.value.devices.map(device => ({ deviceId: device.deviceId, platform: device.platform })), deviceListRead);
   if (encrypted.status === 'fulfilled') encrypted.value.devices = withoutRefused(encrypted.value).devices;
   const legIsTemporary = (reason: unknown): boolean => {
     const known = knownRejectionStatus(reason);

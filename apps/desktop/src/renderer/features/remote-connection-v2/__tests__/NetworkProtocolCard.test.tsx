@@ -30,7 +30,7 @@ describe('NetworkProtocolCard identity refusal visibility', () => {
     delete (window as unknown as { electronAPI?: unknown }).electronAPI;
   });
 
-  it('shows reenrollment-approval reason and rejoins cleanly when server accepts', async () => {
+  it.each([true, false])('shows reenrollment approval and rejoins with transport enabled=%s', async enabled => {
     const rejoin = vi.fn(async () => ({ agentNet: 'rejoined' as const }));
     (window as unknown as { electronAPI: unknown }).electronAPI = {
       deviceLink: { rejoin },
@@ -39,7 +39,7 @@ describe('NetworkProtocolCard identity refusal visibility', () => {
     render(
       <NetworkProtocolCard
         v2={{
-          enabled: true,
+          enabled,
           setEnabled: vi.fn(),
           changedBy: null,
           removed: false,
@@ -55,6 +55,15 @@ describe('NetworkProtocolCard identity refusal visibility', () => {
 
     await waitFor(() => expect(rejoin).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(toastMock.success).toHaveBeenCalledWith('settings.devices.rejoin.done'));
+  });
+
+  it('offers only the relevant recovery action in chat and leaves protocol switching in settings', () => {
+    const setEnabled = vi.fn();
+    render(<NetworkProtocolCard recoveryOnly v2={{ enabled: false, removed: true, changedBy: null, setEnabled }} />);
+    expect(screen.queryByText('settings.remoteControl.v2.protocol.deviceLink')).toBeNull();
+    expect(screen.getByText('settings.remoteControl.v2.removedOff')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: 'settings.remoteControl.v2.refusedRejoin' }));
+    expect(setEnabled).toHaveBeenCalledExactlyOnceWith(true);
   });
 
   it('guides the user to remove the stale device first when rejoin returns requires-approval', async () => {

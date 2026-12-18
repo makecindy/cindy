@@ -10,7 +10,7 @@ const mocks = vi.hoisted(() => ({
   hasV2: false,
   v2Active: false, onlyEncrypted: false, selection: 'route-a',
   scope: 'owner-a',
-  v2Directory: vi.fn(), v2Request: vi.fn(),
+  removalClient: vi.fn(), v2Directory: vi.fn(), v2Request: vi.fn(),
   readV2Secrets: vi.fn(),
   noteRemoved: vi.fn(),
 }));
@@ -34,6 +34,7 @@ vi.mock('../selfHostedRelayConfig.js', () => ({ readRelaySecrets: mocks.readV2Se
 vi.mock('../agentNetRuntime.js', () => ({ agentNetClientForRelay: () => ({
   rootPublicKey: 'A'.repeat(43), directory: mocks.v2Directory, request: mocks.v2Request,
 }), currentAgentNetClient: () => mocks.v2Active ? { certificate: { deviceId: 'pc' }, directory: mocks.v2Directory, request: mocks.v2Request } : null,
+officialDeviceRemovalClient: mocks.removalClient,
 agentNetRequiresEncryption: () => mocks.onlyEncrypted, agentNetSelectionKey: () => mocks.selection,
 useDeviceLinkDeviceList: () => {}, agentNetStartDeviceLinkRead: () => Date.now(), agentNetNoteDeviceLinkDevices: () => {}, agentNetDeviceAccepted: () => true,
 agentNetNoteDeviceRemoved: mocks.noteRemoved }));
@@ -57,6 +58,7 @@ function lastRequest(): { url: string; authorization: string | undefined } {
 describe('deviceLinkApiFetch', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    mocks.removalClient.mockResolvedValue({ directory: mocks.v2Directory, request: mocks.v2Request });
     mocks.relay = null;
     mocks.officialBase = 'https://device-link.official.invalid';
     mocks.hasV2 = false; mocks.scope = 'owner-a';
@@ -87,6 +89,7 @@ describe('deviceLinkApiFetch', () => {
     expect(mocks.getAccessToken).not.toHaveBeenCalled();
   });
   it('reports an official removal to Agent-Net only after the server accepted it', async () => {
+    mocks.v2Directory.mockResolvedValue([]);
     mocks.netFetch.mockResolvedValueOnce(new Response(JSON.stringify({ error: { code: 'NOT_FOUND' } }), { status: 404 }));
     await expect(deviceLinkApiFetch('/api/device-link/devices/peer', { method: 'DELETE' })).rejects.toBeTruthy();
     expect(mocks.noteRemoved).not.toHaveBeenCalled();
@@ -553,6 +556,20 @@ describe('deviceLinkApiFetch', () => {
     if (method === 'PATCH') expect(mocks.v2Request.mock.invocationCallOrder[0]).toBeLessThan(mocks.netFetch.mock.invocationCallOrder[0]);
     else expect(mocks.v2Request.mock.invocationCallOrder[0]).toBeGreaterThan(mocks.netFetch.mock.invocationCallOrder[0]);
     expect(lastRequest().authorization).toBe('Bearer account-access-token');
+  });
+
+  it('revokes a member with the management identity while the local transport is disabled', async () => {
+    mocks.v2Directory.mockResolvedValue([v2Peer('peer')]);
+    mocks.netFetch.mockResolvedValue(Response.json({ deviceId: 'peer', deleted: true }));
+    await deviceLinkApiFetch('/api/device-link/devices/peer', { method: 'DELETE' });
+    expect(mocks.v2Request).toHaveBeenCalledExactlyOnceWith('DELETE', '/devices/peer', undefined);
+    expect(mocks.v2Active).toBe(false);
+  });
+
+  it('keeps the legacy device when the management identity cannot be loaded', async () => {
+    mocks.removalClient.mockRejectedValue(new Error('AGENT_NET_IDENTITY_UNREADABLE'));
+    await expect(deviceLinkApiFetch('/api/device-link/devices/peer', { method: 'DELETE' })).rejects.toThrow('AGENT_NET_IDENTITY_UNREADABLE');
+    expect(mocks.netFetch).not.toHaveBeenCalled();
   });
 
   it.each(['disabled', 'missing'] as const)('preserves legacy management when V2 is %s', async state => {

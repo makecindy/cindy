@@ -23,7 +23,7 @@ vi.mock('@/features/device-link/useDeviceLinkDeviceList', () => ({
   useDeviceLinkDeviceList: () => h.devices,
 }));
 vi.mock('@/lib/remoteDataOwnerPushFence', () => ({ isDeviceLinkRemotePushCurrent: () => true }));
-import { useRemoteBotSync, useRemoteBots, useRemoteCindyIds, markRemoteBotRead, retryRemoteBotRoster, setRemoteBotPinned } from '../useRemoteBots';
+import { useRemoteBotRosterRecovery, useRemoteBotSync, useRemoteBots, useRemoteCindyIds, markRemoteBotRead, retryRemoteBotRoster, setRemoteBotPinned } from '../useRemoteBots';
 import { parseRemoteCollectionListRequest, REMOTE_RESOURCE_INVOKE_CHANNEL, REMOTE_RESOURCE_LIST_CHANNEL, REMOTE_RESOURCE_CHANGED_CHANNEL } from '@cindy/device-link';
 import { parseRemoteBots, remoteBotKey, isRemoteBotUnread } from '../remoteBotRoster';
 import { setDataOwnerGeneration, getDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
@@ -258,15 +258,19 @@ it('requires fresh choice evidence after reconnect even if the first roster read
   act(() => h.status({ status: 'reconnecting' }));
   expect(result.current[0]).toMatchObject({ online: false });
   expect(result.current[0].hasPendingChoice).toBeFalsy();
+  const recovery = renderHook(() => useRemoteBotRosterRecovery('a'));
   h.invoke.mockRejectedValue(new Error('roster temporarily unavailable'));
   act(() => h.status({ status: 'online' }));
-  await waitFor(() => expect(result.current[0].online).toBe(true));
+  await waitFor(() => expect(recovery.result.current).toBe('failed'));
+  expect(result.current[0]).toMatchObject({ online: false, connectionKnown: false });
   expect(result.current[0].hasPendingChoice).toBeFalsy();
   expect(result.current[0].teammateActivity).toBeUndefined();
 
   h.invoke.mockResolvedValue(collection());
   act(() => h.status({ status: 'online' }));
   await waitFor(() => expect(result.current[0].hasPendingChoice).toBe(false));
+  expect(result.current[0]).toMatchObject({ online: true, connectionKnown: true });
+  expect(recovery.result.current).toBeUndefined();
   h.invoke.mockResolvedValue(pending);
   act(() => h.status({ status: 'online' }));
   await waitFor(() => expect(result.current[0].hasPendingChoice).toBe(true));
@@ -319,7 +323,7 @@ it('re-sends a read position the home computer has not acknowledged, on the next
   expect(reads().every(call => call[0] === 'a')).toBe(true);
 });
 
-it('does not reinterpret a resource read error as device disconnection', async () => {
+it('marks cached companions unconfirmed after a roster read fails', async () => {
   h.devices = [host('reachable')];
   h.invoke.mockResolvedValue(collection());
   const { result } = renderHook(useRoster);
@@ -328,10 +332,82 @@ it('does not reinterpret a resource read error as device disconnection', async (
   h.invoke.mockRejectedValue(new Error('model/resource failure'));
   act(() => h.status({ status: 'online' }));
   await waitFor(() => expect(h.invoke.mock.calls.filter(call => call[1] === REMOTE_RESOURCE_LIST_CHANNEL)).toHaveLength(2));
-  expect(result.current[0].online).toBe(true);
+  await waitFor(() => expect(result.current[0]).toMatchObject({ online: false, connectionKnown: false }));
   act(() => h.status({ status: 'stopped' }));
   expect(result.current[0].online).toBe(false);
   expect(result.current[0].connectionKnown).toBe(true);
+});
+
+it('coalesces retries for the failed device and keeps cached chats unconfirmed until a valid roster arrives', async () => {
+  const { result } = renderHook(() => ({
+    bots: useRoster(),
+    a: useRemoteBotRosterRecovery('a'),
+    b: useRemoteBotRosterRecovery('b'),
+  }));
+  await waitFor(() => expect(result.current.bots).toHaveLength(2));
+  h.invoke.mockRejectedValueOnce(new Error('roster unavailable'));
+  await act(async () => retryRemoteBotRoster('a'));
+  expect(result.current.a).toBe('failed');
+  expect(result.current.b).toBeUndefined();
+  expect(result.current.bots.find(bot => bot.deviceId === 'b')?.online).toBe(true);
+  h.invoke.mockResolvedValueOnce({ collectionId: 'teammates', items: null });
+  await act(async () => retryRemoteBotRoster('a'));
+  expect(result.current.a).toBe('failed');
+  let finish!: (value: unknown) => void;
+  h.invoke.mockClear().mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  await act(async () => retryRemoteBotRoster('a'));
+  await act(async () => retryRemoteBotRoster('a'));
+  expect(result.current.a).toBe('retrying');
+  expect(result.current.bots.find(bot => bot.deviceId === 'a')).toMatchObject({
+    name: 'Writer', sessionId: 'canonical', online: false, connectionKnown: false,
+  });
+  await act(async () => finish(collection('Recovered')));
+  expect(rosterReads()).toBe(1);
+  expect(result.current.a).toBeUndefined();
+  expect(result.current.bots.find(bot => bot.deviceId === 'a')).toMatchObject({
+    name: 'Recovered', sessionId: 'canonical', online: true, connectionKnown: true,
+  });
+});
+
+it('releases a stalled roster retry and ignores its reply after a later attempt succeeds', async () => {
+  h.devices = [host('a')];
+  h.invoke.mockRejectedValueOnce(new Error('read failed'));
+  vi.useFakeTimers();
+  try {
+    const { result } = renderHook(() => ({ bots: useRoster(), recovery: useRemoteBotRosterRecovery('a') }));
+    await act(async () => { await vi.advanceTimersByTimeAsync(0); });
+    expect(result.current.recovery).toBe('failed');
+    let finish!: (value: unknown) => void;
+    h.invoke.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    await act(async () => retryRemoteBotRoster('a'));
+    expect(result.current.recovery).toBe('retrying');
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000); });
+    expect(result.current.recovery).toBe('failed');
+    await act(async () => retryRemoteBotRoster('a'));
+    expect(result.current.bots[0]).toMatchObject({ name: 'Writer', online: true });
+    await act(async () => finish(collection('Stale')));
+    expect(result.current.bots[0]).toMatchObject({ name: 'Writer', online: true });
+    expect(result.current.recovery).toBeUndefined();
+    expect(rosterReads()).toBe(3);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('discards a late roster retry when the relay stops and never restores stale chat access', async () => {
+  h.devices = [host('a')];
+  const { result } = renderHook(() => ({ bots: useRoster(), recovery: useRemoteBotRosterRecovery('a') }));
+  await waitFor(() => expect(result.current.bots[0]?.online).toBe(true));
+  h.invoke.mockRejectedValueOnce(new Error('read failed'));
+  await act(async () => retryRemoteBotRoster('a'));
+  expect(result.current.recovery).toBe('failed');
+  let finish!: (value: unknown) => void;
+  h.invoke.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+  await act(async () => retryRemoteBotRoster('a'));
+  act(() => h.status({ status: 'stopped' }));
+  await act(async () => finish(collection('Stale')));
+  expect(result.current.recovery).toBeUndefined();
+  expect(result.current.bots[0]).toMatchObject({ name: 'Writer', online: false, connectionKnown: true });
 });
 
 it('parses exact following links without confusing them with the canonical conversation', () => {
