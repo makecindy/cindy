@@ -8,6 +8,10 @@ import { fileURLToPath } from 'node:url';
 const root = fileURLToPath(new URL('../', import.meta.url));
 const mobile = join(root, 'apps/mobile');
 const sourceSets = { main: 'Debug', test: 'DebugUnitTest', androidTest: 'DebugAndroidTest' };
+export const kotlinCompiler = {
+  version: '2.2.0',
+  sha256: '1adb6f1a5845ba0aa5a59e412e44c8e405236b957de1a9683619f1dca3b16932',
+};
 const fixtureDependencies = new Map([
   ['agent-activity-android', 'modules/cindy-agent-activity/android/src/main/java/app/cindy/agentactivity/AgentActivityStateModel.kt'],
   ['task-badge-android', 'modules/cindy-chat-notifications/android/src/main/java/app/cindy/notifications/TaskBadgeDelivery.kt'],
@@ -44,16 +48,20 @@ export function compilationPlan(files) {
   return { tasks: [...tasks], fixtures, java };
 }
 
+export function kotlinCompilerUrl({ version } = kotlinCompiler) {
+  return `https://github.com/JetBrains/kotlin/releases/download/v${version}/kotlin-compiler-${version}.zip`;
+}
+
+export function verifyKotlinCompiler(archive, { sha256 } = kotlinCompiler) {
+  const actual = createHash('sha256').update(archive).digest('hex');
+  if (actual !== sha256) throw new Error(`Kotlin compiler checksum mismatch: ${actual}`);
+}
+
 export function compileKotlinFixtures({ fixtures, androidJar, output, run }) {
-  const version = '2.3.21';
-  const sha256 = 'a8cfc1d62cd4d0de4d04f42575e40135bd620588c17d568a20eb9c7c259af14f';
   const archive = join(output, 'kotlin-compiler.zip');
-  const url = `https://github.com/JetBrains/kotlin/releases/download/v${version}/kotlin-compiler-${version}.zip`;
   run('curl', ['--disable', '--fail', '--silent', '--show-error', '--location', '--proto', '=https',
-    '--retry', '2', '--max-time', '180', '--output', archive, url]);
-  if (createHash('sha256').update(readFileSync(archive)).digest('hex') !== sha256) {
-    throw new Error('Kotlin compiler SHA-256 mismatch');
-  }
+    '--retry', '3', '--max-time', '180', '--output', archive, kotlinCompilerUrl()]);
+  verifyKotlinCompiler(readFileSync(archive));
   run('unzip', ['-q', archive, '-d', output]);
   const compiler = join(output, 'kotlinc', 'bin', 'kotlinc');
   for (const [name, files] of fixtures) {

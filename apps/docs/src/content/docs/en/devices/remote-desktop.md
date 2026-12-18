@@ -10,6 +10,7 @@ sources:
   - "apps/remote-daemon/src/service/macStandby.ts"
   - "apps/desktop/src/renderer/components/settings/RemoteDesktopPermissions.tsx"
   - "apps/remote-daemon/src/service/windowsMediaRuntime.ts"
+  - "apps/remote-daemon/src/service/windowsNodeRuntime.ts"
   - "apps/desktop/src/renderer/components/settings/RemoteControlSection.tsx"
   - "apps/desktop/src/renderer/components/settings/MyDevicesPanel.tsx"
   - "apps/desktop/src/renderer/components/settings/ComputerUseSection.tsx"
@@ -51,7 +52,7 @@ On Windows, if you stop the standby service and disable or delete its scheduled 
 
 ## If Windows asks for network access after an update
 
-Windows Firewall matches app rules by the full path to the program. The remote desktop standby service now runs `cindy-remote-media.exe` from a fixed location across updates. Windows may still prompt you the first time you use it or when you upgrade from an older version. Follow the security requirements for your network. Cindy leaves your firewall rules unchanged.
+Windows Firewall matches app rules by the full path to the program. The remote desktop standby service now runs `daemon-node.exe` and `cindy-remote-media.exe` from fixed locations across updates. Windows may still prompt you the first time you use it or when you upgrade from an older version (existing installations switch to the fixed Node path on the next standby service restart). Follow the security requirements for your network. Cindy leaves your firewall rules unchanged.
 
 ## When a Windows PC cannot confirm the privacy screen
 

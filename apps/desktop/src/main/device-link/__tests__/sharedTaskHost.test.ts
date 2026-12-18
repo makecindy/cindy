@@ -884,6 +884,86 @@ describe('task host sharedTask lifecycle', () => {
     expect(restored.capturePeer(sharedTaskGuestPeer('sharedTask', 'member-a', 'phone-a'))).toBeNull();
   });
 
+  it('retries failed revocation but never repeats an acknowledged revocation on the same entry', async () => {
+    await host.open('session');
+    const revoke = vi.fn(() => {}).mockImplementationOnce(() => { throw new Error('revoke failed'); });
+    options.revoke = revoke;
+    await expect(host.closeLocallyForBoundary('session')).rejects.toThrow('revoke failed');
+    expect(canRead()).toBe(false);
+    await expect(host.open('session')).rejects.toThrow('revoke failed');
+    expect(api.create).toHaveBeenCalledTimes(1);
+    await host.closeLocallyForBoundary('session');
+    expect(revoke).toHaveBeenCalledTimes(2);
+    await host.closeLocallyForBoundary('session');
+    expect(revoke).toHaveBeenCalledTimes(2);
+    expect(records.get('sharedTask')?.terminal).toBe(true);
+  });
+
+  it('a disk retry persists the terminal receipt without a second successful revocation', async () => {
+    await host.open('session');
+    const persist = options.journal.close;
+    const revoke = vi.fn();
+    options.revoke = revoke;
+    options.journal.close = vi.fn().mockRejectedValueOnce(new Error('disk failed')).mockImplementation(persist);
+    await expect(host.closeLocallyForBoundary('session')).rejects.toThrow('disk failed');
+    await expect(host.open('session')).rejects.toThrow('disk failed');
+    expect(api.create).toHaveBeenCalledTimes(1);
+    await host.closeLocallyForBoundary('session');
+    expect(revoke).toHaveBeenCalledTimes(1);
+    expect(records.get('sharedTask')?.terminal).toBe(true);
+    expect(canRead()).toBe(false);
+  });
+
+  it('waits for both closes and preserves the late failure for the first caller', async () => {
+    await host.open('session');
+    const persist = options.journal.close;
+    const pending = Promise.withResolvers<void>();
+    const firstWrite = Promise.withResolvers<void>();
+    const secondWrite = Promise.withResolvers<void>();
+    let writes = 0;
+    options.journal.close = async identity => {
+      if (++writes === 1) {
+        firstWrite.resolve();
+        return pending.promise;
+      }
+      await persist(identity);
+      secondWrite.resolve();
+    };
+    const first = expect(host.closeLocallyForBoundary('session')).rejects.toThrow('late disk failure');
+    await firstWrite.promise;
+    let released = false;
+    const second = host.closeLocallyForBoundary('session').finally(() => { released = true; });
+    await secondWrite.promise;
+    expect(released).toBe(false);
+    expect(canRead()).toBe(false);
+    pending.reject(new Error('late disk failure'));
+    await first;
+    await expect(second).resolves.toEqual(['sharedTask']);
+    expect(records.get('sharedTask')?.terminal).toBe(true);
+    expect(options.revoke).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not let a successor bypass a pending or failed closure from its predecessor', async () => {
+    options.creationState = { pending: new Map(), identities: new Map() };
+    host = new SharedTaskHost(options);
+    await host.open('session');
+    const pending = Promise.withResolvers<void>();
+    const entered = Promise.withResolvers<void>();
+    options.journal.close = vi.fn().mockImplementationOnce(() => {
+      entered.resolve();
+      return pending.promise;
+    }).mockImplementation(options.journal.close);
+    const first = expect(host.closeLocallyForBoundary('session')).rejects.toThrow('prior disk failed');
+    await entered.promise;
+    const successor = new SharedTaskHost(options);
+    const overlapping = expect(successor.closeLocallyForBoundary('session')).rejects.toThrow('prior disk failed');
+    pending.reject(new Error('prior disk failed'));
+    await Promise.all([first, overlapping]);
+    await expect(successor.closeLocallyForBoundary('session')).rejects.toThrow('prior disk failed');
+    await expect(successor.open('session')).rejects.toThrow('prior disk failed');
+    expect(api.create).toHaveBeenCalledTimes(1);
+  });
+
   it('closes only the archived task and propagates a journal failure', async () => {
     await host.open('session');
     await host.closeLocallyForBoundary('another-task');

@@ -40,7 +40,7 @@
 
 Default Setup 检测到 Kotlin 后会自动寻找构建入口。[codeql/build.xml](../../codeql/build.xml) 供 GitHub 的 Java/Kotlin 自动构建调用。只在全新的 Linux CI 检出上执行 `ant -f codeql/build.xml`，需要 Node.js、JDK 17、curl、unzip 和 Android SDK。脚本会安装锁定的移动端依赖并用 Expo 生成 Android 工程，已有 Android 工程时会停止。
 
-独立样例使用从 JetBrains 发布页下载的固定版本 Kotlin 编译器，校验 SHA-256 后才解压。升级时在 [构建脚本](../../codeql/build-jvm.mjs) 同步更新版本和摘要，并确认 CodeQL 支持该版本。Android 模块仍使用项目的 Gradle 配置。
+Kotlin 测试样例用脚本里锁定版本和 SHA-256 的官方 Kotlin 编译器编译，不用运行器自带的 `kotlinc`。运行器镜像升级后自带版本可能超出 CodeQL 支持的范围，自动构建会报 `kotlin-version-too-new` 并失败。升级编译器时同时修改版本和校验和，版本须低于 CodeQL 当前支持的上限（CodeQL 2.27.7 为 2.4.30），并与移动端 Gradle 使用的 Kotlin 版本保持一致。
 
 入口编译独立的 Java 测试、三组 Kotlin 测试样例，以及各 Android 模块的调试源码和测试源码。它不打包 APK，也不为打包构建 JNI 动态库。Rust 仍由独立的 Rust 分析任务检查。新增 JVM 源码目录时需核对 [编译任务映射](../../codeql/build-jvm.mjs)。
 

@@ -64,7 +64,7 @@ import { startNewTaskTeam } from './startNewTaskTeam';
 import { followNewTaskTeamHost, getNewTaskTeamMembersToRecheck, hasWorkerPermissionSnapshot } from './newTaskTeamDraft';
 import { newTaskWorkerTeamDraftScope, useWorkerTeamDraftMemory } from './workerTeamDraftMemory';
 import { leadDefaultFromDraft } from '@/state/workerCreationPrefs';
-import { createWorkerLabel } from './workerLabel';
+import { createWorkerLabel, requestWorkerLabelSuggestions, workerRoleForLabel } from './workerLabel';
 import { useLocation, useNavigate, useOutletContext } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
@@ -556,19 +556,22 @@ function optimisticFirstMessageTitle(
   return title || null;
 }
 
-function draftEnableOrcaOptions(
+async function draftEnableOrcaOptions(
   collab: CollabDraft,
   providers: ProviderView[],
   providersReady: boolean,
   deferDelegateTask = false,
   providersAgentDeviceId: string | null = null,
-): Parameters<typeof window.electronAPI.maker.enableOrca>[1] {
+): Promise<Parameters<typeof window.electronAPI.maker.enableOrca>[1]> {
   const cfg = collab.workerConfig;
+  const suggestionRequest = cfg && requestWorkerLabelSuggestions([cfg.role]);
+  const suggestions = suggestionRequest ? await suggestionRequest : undefined;
+  const label = cfg && createWorkerLabel(workerRoleForLabel(cfg.role, suggestions), []);
   if (collab.worker === 'acp') {
     return {
       workerAgent: 'acp',
       role: cfg?.role,
-      label: cfg && createWorkerLabel(cfg.role, []),
+      label,
       ...(cfg?.botId ? { botId: cfg.botId } : {}),
       providerId: cfg?.providerId ?? undefined,
       model: cfg?.model,
@@ -600,7 +603,7 @@ function draftEnableOrcaOptions(
     return {
       workerAgent: preferredAgent,
       role: cfg.role,
-      label: createWorkerLabel(cfg.role, []),
+      label,
       ...(cfg.botId ? { botId: cfg.botId } : {}),
       model: cfg.model,
       modelGroup: cfg.modelGroup,
@@ -622,7 +625,7 @@ function draftEnableOrcaOptions(
     return {
       workerAgent: preferredAgent,
       role: cfg.role,
-      label: createWorkerLabel(cfg.role, []),
+      label,
       model: cfg.model,
       effort: cfg.effort as 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | undefined,
       fast: cfg.fast,
@@ -637,7 +640,7 @@ function draftEnableOrcaOptions(
     return {
       workerAgent: preferredAgent,
       role: cfg.role,
-      label: createWorkerLabel(cfg.role, []),
+      label,
       ...(cfg.botId ? { botId: cfg.botId } : {}),
       model: cfg.model,
       effort: cfg.effort as 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | undefined,
@@ -655,7 +658,7 @@ function draftEnableOrcaOptions(
     return {
       workerAgent,
       role: cfg.role,
-      label: createWorkerLabel(cfg.role, []),
+      label,
       ...(cfg.botId ? { botId: cfg.botId } : {}),
       delegateTask: cfg.initialTask,
       ...(deferDelegateTask ? { deferDelegateTask: true } : {}),
@@ -679,7 +682,7 @@ function draftEnableOrcaOptions(
   return {
     workerAgent,
     role: cfg.role,
-    label: createWorkerLabel(cfg.role, []),
+    label,
     ...(cfg.botId ? { botId: cfg.botId } : {}),
     model: cfg.model,
     effort: cfg.effort as 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | undefined,
@@ -4375,10 +4378,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         let orcaWorkersRevealState: { focusWorkerSessionId: string } | null = null;
         if (effectiveCollab.enabled && effectiveCollab.worker !== 'acp') {
           try {
-            const result = await window.electronAPI.maker.enableOrca(
-              newSession.id,
-              draftEnableOrcaOptions(effectiveCollab, localProviders, !localProvidersLoading),
-            );
+            const orcaOptions = await draftEnableOrcaOptions(effectiveCollab, localProviders, !localProvidersLoading);
+            if (!isDataOwnerGenerationCurrent(sshOwner)) return;
+            const result = await window.electronAPI.maker.enableOrca(newSession.id, orcaOptions);
             orcaWorkersRevealState = { focusWorkerSessionId: result.workerSessionId };
           } catch (err) {
             log.error('[add remote project] enableOrca failed (continuing as single session)', err);
@@ -6092,6 +6094,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   localPluginWorktree: {
                     name,
                     sourceBranch,
+                    ...(selectedWorkingDir !== baseRepo ? { sourceDir: selectedWorkingDir } : {}),
                     ...(selectedWorktree.sparseProfile ? { sparseProfile: selectedWorktree.sparseProfile } : {}),
                   }, extraDirs: effectiveExtraDirs, writableDirs: effectiveWritableDirs,
                 }, error => { createSessionErrorRef.current = error; });
@@ -7229,7 +7232,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             };
             if (!isCurrentDataOwner()) return;
             const remoteCollabOptions = shouldEnableCollab && !effectiveCollab.team
-              ? draftEnableOrcaOptions(
+              ? await draftEnableOrcaOptions(
                   effectiveCollab,
                   agentCatalogProviders,
                   !deviceProvidersLoading,
@@ -7237,6 +7240,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   effectiveAgentDeviceId ?? null,
                 )
               : undefined;
+            if (!isCurrentDataOwner()) return;
             const remoteSeedMatchesDraftCatalog =
               (routeAgentDeviceId ?? null) === (effectiveAgentDeviceId ?? null);
             const remoteSeedCatalogDeviceId = !isRoutedPluginEngine && createArgs.model
@@ -7614,7 +7618,6 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           const workingDir = selectedWorkingDir;
           const wt = selectedWorktree;
           const isLocalWorktreeSend = !isRemoteProjectDraft && wt.enabled && !!wt.baseRepo;
-          const localWorkingDir = isLocalWorktreeSend ? wt.baseRepo! : workingDir;
           const sessionId = prepareProvisionalDraftForSend(
             {
               id: localDraftSessionIdRef.current,
@@ -7624,11 +7627,11 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               permissionMode,
               fastMode: effectiveFastMode,
               planModeEnabled: effectivePlanMode,
-              workingDir: localWorkingDir ?? undefined,
-              workspaceKind: localWorkingDir ? 'project' : 'dialogue',
+              workingDir,
+              workspaceKind: workingDir ? 'project' : 'dialogue',
               extraDirs: effectiveExtraDirs,
               writableDirs: effectiveWritableDirs,
-              remoteHostId: localWorkingDir ? (effectiveRemoteHostId ?? undefined) : undefined,
+              remoteHostId: workingDir ? (effectiveRemoteHostId ?? undefined) : undefined,
               agentDeviceId: routeAgentDeviceId ?? undefined,
               providerId,
             },
@@ -7666,7 +7669,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
               permissionMode,
               fastMode: effectiveFastMode,
               planModeEnabled: effectivePlanMode,
-              workingDir: baseRepo,
+              workingDir: workingDir ?? baseRepo,
               workspaceKind: 'project',
               extraDirs: effectiveExtraDirs,
               writableDirs: effectiveWritableDirs,
@@ -7843,12 +7846,13 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   }
                 } else if (shouldEnableCollab) {
                   try {
-                    const orcaOptions = draftEnableOrcaOptions(
+                    const orcaOptions = await draftEnableOrcaOptions(
                       effectiveCollab,
                       localProviders,
                       !localProvidersLoading,
                       true,
                     );
+                    if (!isCurrentDataOwner()) return;
                     const result = await window.electronAPI.maker.enableOrca(
                       newSession.id,
                       orcaOptions,
@@ -8273,12 +8277,13 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             ? { clientId: makeDraftSessionId(), createdAt: new Date().toISOString() } : undefined;
           if (shouldEnableCollab && !newTaskTeam) {
             try {
-              const orcaOptions = draftEnableOrcaOptions(
+              const orcaOptions = await draftEnableOrcaOptions(
                 effectiveCollab,
                 localProviders,
                 !localProvidersLoading,
                 true,
               );
+              if (!isCurrentDataOwner()) return;
               const result = await window.electronAPI.maker.enableOrca(newSession.id, orcaOptions);
               deferredUiAssignment = createDeferredUiAssignment({
                 options: orcaOptions,
@@ -9112,6 +9117,13 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             }
             remoteProjectsStore.setPendingTitlePreview(remoteSessionId, remoteGoalTitle, true);
           }
+          const remoteCollabTarget = !shouldEnableCollab ? undefined
+            : effectiveCollab.team ? { team: effectiveCollab.team } : {
+                options: await draftEnableOrcaOptions(
+                  effectiveCollab, agentCatalogProviders, !deviceProvidersLoading, true, effectiveAgentDeviceId ?? null,
+                ),
+              };
+          if (!isCurrentDataOwner()) return;
           remoteGoalTitlePreviewId = null;
           commitRemoteSessionHandoff({
             deviceId,
@@ -9133,23 +9145,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           setPendingGoal(remoteSessionId, {
             objective,
             limits,
-            ...(shouldEnableCollab
-              ? {
-                  remoteCollab: {
-                    deviceId,
-                    pendingLeadInput: objective,
-                    ...(effectiveCollab.team ? { team: effectiveCollab.team } : {
-                      options: draftEnableOrcaOptions(
-                        effectiveCollab,
-                        agentCatalogProviders,
-                        !deviceProvidersLoading,
-                        true,
-                        effectiveAgentDeviceId ?? null,
-                      ),
-                    }),
-                  },
-                }
-              : {}),
+            ...(remoteCollabTarget ? {
+              remoteCollab: { deviceId, pendingLeadInput: objective, ...remoteCollabTarget },
+            } : {}),
           });
           rememberRecoverableHandoff(remoteSessionId, 'goal', objective);
           const titleAgentKind = isRoutedPluginEngine
@@ -9219,7 +9217,6 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         goalSessionId = localDraftSessionIdRef.current;
         optimisticGoalTitle = normalizeAutoTitle(objective);
         if (optimisticGoalTitle) emitAutoTitlePreview(goalSessionId, optimisticGoalTitle);
-        let goalWorkingDir = selectedWorkingDir;
         let goalWorktreeName = '';
         let goalWorktreeBranchName = '';
         if (useLocalGoalWorktree) {
@@ -9230,7 +9227,6 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
             goalWorktreeName = (suggestResp.name ?? '').trim();
           }
           if (!goalWorktreeName) goalWorktreeName = `auto-${Date.now().toString(36).slice(-6)}`;
-          goalWorkingDir = baseRepo;
           const startedAt = Date.now();
           setWtCreatingInfo({
             branch: getWorktreeModelNamingEnabled() ? '' : getBranchName(goalWorktreeName),
@@ -9249,9 +9245,9 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           effort: draftInitialEffort ?? '',
           permissionMode: chatInitialPermissionMode,
           fastMode: effectiveFastMode,
-          workingDir: goalWorkingDir,
-          workspaceKind: goalWorkingDir ? 'project' : 'dialogue',
-          remoteHostId: goalWorkingDir ? (effectiveRemoteHostId ?? undefined) : undefined,
+          workingDir: selectedWorkingDir,
+          workspaceKind: selectedWorkingDir ? 'project' : 'dialogue',
+          remoteHostId: selectedWorkingDir ? (effectiveRemoteHostId ?? undefined) : undefined,
           ...(routeAgentDeviceId ? { agentDeviceId: routeAgentDeviceId } : {}),
           extraDirs: effectiveExtraDirs,
           writableDirs: effectiveWritableDirs,
@@ -9325,12 +9321,13 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         const newTaskTeam = shouldEnableCollab ? effectiveCollab.team : undefined;
         if (shouldEnableCollab && !newTaskTeam) {
           try {
-            const orcaOptions = draftEnableOrcaOptions(
+            const orcaOptions = await draftEnableOrcaOptions(
               effectiveCollab,
               localProviders,
               !localProvidersLoading,
               true,
             );
+            if (!isCurrentDataOwner()) return;
             const result = await window.electronAPI.maker.enableOrca(newSession.id, orcaOptions);
             deferredUiAssignment = createDeferredUiAssignment({
               options: orcaOptions,
