@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useEffectEvent, useRef, useState } from 'react';
-import type { AppState, AppStateStatus } from 'react-native';
+import { AppState, type AppStateStatus } from 'react-native';
 import native from '../../modules/cindy-html-preview/src/CindyHtmlPreviewModule';
 
 const RESUME_TIMEOUT_MS = 10_000;
@@ -26,6 +26,7 @@ export function usePluginPreviewResume(id: string | undefined, expire: () => voi
   });
   const onAppState = useEffectEvent((state: AppStateStatus) => {
     if (state === 'background' && native?.retainsPreviewOnBackground && id) {
+      pending.current = true;
       setSuspended(id);
       setResuming(false);
     } else if (state === 'active' && id) {
@@ -47,10 +48,24 @@ export function usePluginPreviewResume(id: string | undefined, expire: () => voi
   }, [reconnecting]);
   useEffect(() => () => settle(new Error('PLUGIN_PAGE_CLOSED')), []);
   const onReceipt = useEffectEvent(() => setSuspended(undefined));
-  // Reads issued while the desktop is still confirming the retained page wait for that receipt
-  // (or the resume timeout) instead of failing the live preview.
-  const confirmed = useCallback(() => pending.current
-    ? new Promise<void>((resolve, reject) => { waiters.current.push({ resolve, reject }); })
-    : Promise.resolve(), []);
-  return { onAppState, onReceipt, reconnecting, confirmed };
+  const confirmed = useCallback(async (signal?: AbortSignal) => {
+    const closed = () => new Error('PLUGIN_PAGE_CLOSED');
+    if (signal?.aborted) throw closed();
+    if (!pending.current) return;
+    await new Promise<void>((resolve, reject) => {
+      const waiter = {
+        resolve: () => { signal?.removeEventListener('abort', abort); resolve(); },
+        reject: (error: Error) => { signal?.removeEventListener('abort', abort); reject(error); },
+      };
+      const abort = () => {
+        waiters.current = waiters.current.filter(item => item !== waiter);
+        reject(closed());
+      };
+      signal?.addEventListener('abort', abort, { once: true });
+      waiters.current.push(waiter);
+    });
+    if (signal?.aborted) throw closed();
+  }, []);
+  const retaining = useCallback(() => pending.current || canPausePreview(AppState.currentState), []);
+  return { onAppState, onReceipt, reconnecting, confirmed, retaining };
 }

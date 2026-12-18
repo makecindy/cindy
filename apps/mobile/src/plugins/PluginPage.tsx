@@ -106,11 +106,10 @@ export function PluginPage({
   const [error, setError] = useState(false);
   const [nativeIntent, setNativeIntent] = useState<NativeIntent>();
   const hasPreview = useEffectEvent(() => nativeIntent?.kind === "preview");
-  const { onAppState, onReceipt, reconnecting, confirmed } = usePluginPreviewResume(
+  const { onAppState, onReceipt, reconnecting, confirmed, retaining } = usePluginPreviewResume(
     focused && nativeIntent?.kind === "preview" ? nativeIntent.id : undefined, () => setNativeIntent(undefined),
   );
   const waitingForPreview = useEffectEvent(() => reconnecting && status !== "online");
-  const retainingPreview = useEffectEvent(() => reconnecting);
   const taskIntent = useRef<string | undefined>(undefined);
   const [directoryRequest, setDirectoryRequest] =
     useState<PluginDirectoryRequest>();
@@ -239,8 +238,7 @@ export function PluginPage({
           setNotice(result.notifications.at(-1)!.text);
         setError(false);
       } catch {
-        // A retained preview survives failed confirmation polls until the resume timeout expires it.
-        if (generation === startedIn && visible() && !retainingPreview()) setError(true);
+        if (generation === startedIn && visible() && !retaining()) setError(true);
       } finally {
         if (generation === startedIn) {
           polling = undefined;
@@ -669,8 +667,8 @@ export function PluginPage({
               method: "GET",
             });
           }}
-          readPreview={async (url, offset, revision, options) => {
-            await confirmed();
+          readPreview={async (url, offset, revision, options, signal) => {
+            await confirmed(signal);
             const call = request.current;
             if (!call || !focusedRef.current || AppState.currentState !== "active")
               throw new Error("PLUGIN_PAGE_CLOSED");

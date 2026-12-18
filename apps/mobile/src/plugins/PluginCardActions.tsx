@@ -1,7 +1,7 @@
 import { useDeadlineNow } from '@/hooks/useDeadlineNow';
 import { cardPrLinkKey } from '@cindy/maker-shared';
 import { ghostCardSessionLinkId } from '@cindy/maker-shared/ghost-card-form';
-import { useCallback, useEffect, useEffectEvent, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { prStatusItemKeys, type PrStatusKind, type PrStatusResult } from "@cindy/maker-shared";
 import {
   parseGhostCardForm,
@@ -442,10 +442,9 @@ function CardControls({
   const [modelRequest, setModelRequest] = useState<PluginModelPickerRequest>();
   const lastAnsweredModel = useRef<string | undefined>(undefined);
   const [previewIntent, setPreviewIntent] = useState<Extract<NativeIntent, { kind: 'preview' }>>();
-  const { onAppState, onReceipt, reconnecting, confirmed } = usePluginPreviewResume(
+  const { onAppState, onReceipt, reconnecting, confirmed, retaining } = usePluginPreviewResume(
     focused ? previewIntent?.id : undefined, () => setPreviewIntent(undefined),
   );
-  const retainingPreview = useEffectEvent(() => reconnecting);
   const holdingPreview = (reconnecting && status !== 'online') ||
     (!!previewIntent && focused && status === 'online' && canPausePreview(appState));
   const dismissedPreviews = useRef(new Set<string>());
@@ -555,8 +554,7 @@ function CardControls({
         if (!disposed && current()) {
           setConfirm(undefined);
           setModelRequest(undefined);
-          // A retained preview survives failed confirmation polls until the resume timeout expires it.
-          if (!retainingPreview()) setPreviewIntent(undefined);
+          if (!retaining()) setPreviewIntent(undefined);
           if (error instanceof Error && error.message.startsWith('[NOT_FOUND] ')
             && page.current === lease) {
             page.current = undefined;
@@ -893,8 +891,8 @@ function CardControls({
             void invokePlugin(invoke, deviceId, pluginId, 'intent:ack', { pageId: lease, intentId })
               .catch(() => { if (lifetime.current === token && current()) setUnknown(true); });
           }}
-          readPreview={async (url, offset, revision, options) => {
-            await confirmed();
+          readPreview={async (url, offset, revision, options, signal) => {
+            await confirmed(signal);
             if (!current() || !focusedRef.current || AppState.currentState !== 'active')
               throw new Error('PLUGIN_PAGE_CLOSED');
             return invokePlugin<PluginPageFetchResult>(invoke, deviceId, pluginId, 'preview:fetch', {

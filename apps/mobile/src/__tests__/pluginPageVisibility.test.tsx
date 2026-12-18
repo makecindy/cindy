@@ -147,6 +147,35 @@ it('keeps a retained plugin preview when its resume confirmation poll fails once
   expect(container.querySelector('article')).toBe(preview);
 });
 
+it('keeps a plugin preview when an in-flight poll fails as the app goes to the background', async () => {
+  const intent = { id: 'preview', kind: 'preview', url: 'https://example.test/' };
+  const stale = Promise.withResolvers<unknown>();
+  let holdPoll = false;
+  h.invoke.mockImplementation(async (_device, _channel, [action], options) => {
+    options?.preSend?.();
+    if (action.actionId === 'open:panel') return { result: page };
+    if (action.actionId === 'asset') return { result: { mime: file.mime, base64: btoa(html) } };
+    if (action.actionId === 'poll') {
+      if (holdPoll) { holdPoll = false; return stale.promise; }
+      return { result: { events: [], confirms: [], intents: [intent] } };
+    }
+    return { result: {} };
+  });
+  await show(true);
+  await ready(page.pageId);
+  const preview = container.querySelector('article');
+  expect(preview).not.toBeNull();
+  holdPoll = true;
+  await act(async () => vi.advanceTimersByTimeAsync(1000));
+  await act(async () => {
+    h.state = 'background';
+    h.listeners.forEach(listener => listener('background'));
+    stale.reject(new Error('Disconnected'));
+    await stale.promise.catch(() => undefined);
+  });
+  expect(container.querySelector('article')).toBe(preview);
+});
+
 it('reopens after 121 seconds in the background before the first asset request', async () => {
   const opening = Promise.withResolvers<void>();
   const opened = new Map<string, number>();
