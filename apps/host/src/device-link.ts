@@ -341,6 +341,7 @@ export interface HostDeviceLinkPorts {
   authRealm?(): 'cn' | 'global';
   receivedCatalogTimeoutMs?: number;
   schedules?: ReturnType<typeof createScheduleOperations>;
+  botProfiles?: ReturnType<typeof import('./ipc-bindings/bot-profiles.js').createBotProfilesDeviceLinkBindings>;
   inboxCompletion?: HostInboxCompletionPorts;
   readMachineStatus?(): Promise<MachineStatus>;
   releaseAuthCaller?(caller: string): void;
@@ -1301,6 +1302,21 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     };
   }
   const captureResourceAccess = (peer: string, write: boolean) => captureControllerAccess(peer, write, assertResourceAccess);
+  if (deps.botProfiles) {
+    const profiles = deps.botProfiles;
+    const bindProfile = (channel: keyof typeof profiles, write: boolean) => async (args: unknown[]) => {
+      const { controllerDeviceId } = remoteResourceContext(channel);
+      const check = captureResourceAccess(controllerDeviceId, write);
+      check();
+      const result = await profiles[channel](args, check);
+      check();
+      return result;
+    };
+    registry.register('local-db:bots:get', bindProfile('local-db:bots:get', false));
+    registry.register('local-db:bots:list', bindProfile('local-db:bots:list', false));
+    registry.register('local-db:bots:dm-thread:ensure', bindProfile('local-db:bots:dm-thread:ensure', true));
+    registry.register('local-db:bots:dm-thread:list', bindProfile('local-db:bots:dm-thread:list', false));
+  }
   const groupEntry = deps.groupEntry?.(captureResourceAccess, groupId => {
     const topic = botGroupViewTopic(groupId);
     return getControllersForTopic(topic).some(peer =>

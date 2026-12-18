@@ -152,13 +152,19 @@ test('malformed modelOverride values are projected as null', async t => {
 test('directory IPC preserves valid private-chat topic roots and omits other roots', async t => {
   const h = await fixture(t);
   const root = { rootSessionId: 'private-chat', rootClientId: 'message:opening' };
-  for (const sessionId of [root.rootSessionId, 'private-topic', 'archived-topic', 'topic-without-root']) await addTask(h, sessionId);
+  for (const sessionId of [root.rootSessionId, 'private-topic', 'archived-topic', 'topic-without-root', 'topic-with-failed-root']) await addTask(h, sessionId);
+  await h.db.update(sessions).set({ status: 'archived' }).where(eq(sessions.id, 'archived-topic')).run();
+  for (const [clientId, agentMeta] of [[root.rootClientId, null], ['older', null], ['failed', JSON.stringify({ failedSamplingAttempt: { threadId: 't', turnId: 'turn', attempt: 1, itemId: 'failed' } })]]) {
+    await h.db.insert(messages).values({ id: clientId, clientId, sessionId: root.rootSessionId,
+      role: 'assistant', content: JSON.stringify(clientId), createdAt: 1, agentMeta }).run();
+  }
   await addProfile(h, 'existing', { canonicalSessionId: root.rootSessionId });
   for (const [sessionId, role, routeKey, archivedAt] of [
     [root.rootSessionId, 'canonical', null],
     ['private-topic', 'thread', 'dm-thread:private-chat:message:opening'],
     ['archived-topic', 'thread', 'dm-thread:private-chat:older', 2],
     ['topic-without-root', 'thread', 'dm-thread:private-chat:'],
+    ['topic-with-failed-root', 'thread', 'dm-thread:private-chat:failed'],
   ]) {
     await h.db.insert(botSessionLinks).values({
       id: sessionId, botId: 'existing', sessionId, role, routeKey, archivedAt, createdAt: 1,
@@ -171,10 +177,12 @@ test('directory IPC preserves valid private-chat topic roots and omits other roo
   const byId = new Map(profile.sessions.map(session => [session.id, session]));
   assert.deepEqual(byId.get('private-topic').threadRoot, root);
   assert.deepEqual(byId.get('archived-topic').threadRoot, { ...root, rootClientId: 'older' });
+  assert.equal(byId.get('archived-topic').status, 'archived');
+  assert.equal(byId.has('topic-with-failed-root'), false);
   assert.equal(Object.hasOwn(byId.get('archived-topic'), 'threadLinkArchived'), false);
   assert.equal(Object.hasOwn(byId.get('private-topic'), 'threadLinkArchived'), false);
   assert.equal(Object.hasOwn(byId.get(root.rootSessionId), 'threadRoot'), false);
-  assert.equal(Object.hasOwn(byId.get('topic-without-root'), 'threadRoot'), false);
+  assert.equal(byId.has('topic-without-root'), false);
   h.assertShape();
 });
 
