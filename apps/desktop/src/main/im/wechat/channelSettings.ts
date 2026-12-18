@@ -63,8 +63,10 @@ function settingsDirectory(dir: string) {
   const resolution = resolveApprovedUserDataRoot(dir);
   if (resolution.status === 'invalidated') changed();
   if (resolution.status === 'approved') {
-    if (path.relative(resolution.physicalPath, fs.realpathSync.native(dir))) changed();
-    return { id: identity(resolution.physicalStat), physical: resolution.physicalPath, approved: true };
+    const id = identity(resolution.physicalStat);
+    if (path.relative(resolution.physicalPath, fs.realpathSync.native(dir))
+      || identity(fs.statSync(dir, { bigint: true })) !== id) changed();
+    return { id, physical: resolution.physicalPath, approved: true };
   }
   const entry = fs.lstatSync(dir, { bigint: true, throwIfNoEntry: false });
   if (!entry) return;
@@ -86,17 +88,17 @@ export function captureWechatSettings(rootPath?: string) {
     directory = settingsDirectory(anchor);
   }
   const { id, physical, approved } = directory;
-  const readDir = approved ? path.join(physical, path.relative(anchor, dir)) : dir;
-  const readFile = settingsFilePath(readDir);
-  const version = revision(readFile);
-  const state = readWechatChannelSettings(readDir, 'write');
+  const target = approved ? path.join(physical, path.relative(anchor, dir)) : dir;
+  const targetFile = settingsFilePath(target);
+  const version = revision(targetFile);
+  const state = readWechatChannelSettings(target, 'write');
   function check() {
     const live = settingsDirectory(anchor);
     if (live?.id !== id || live.physical !== physical || live.approved !== approved
-      || revision(readFile) !== version) changed();
+      || revision(targetFile) !== version) changed();
   }
   check();
-  return { file, dir, anchor, id, approved, check, state };
+  return { file, dir, anchor, id, approved, check, state, target };
 }
 
 type Snapshot = ReturnType<typeof captureWechatSettings>;
@@ -150,7 +152,7 @@ function updateSettings(rootPath: string | undefined, assertCurrent: (() => void
       throw error;
     }
     check();
-    const current = readWechatChannelSettings(snapshot.approved ? pin.path : dir, 'write');
+    const current = readWechatChannelSettings(snapshot.approved ? pin.path : snapshot.target, 'write');
     if (current.companionBotId !== snapshot.state.companionBotId || current.workingDir !== snapshot.state.workingDir) changed();
     const settings = update(current);
     check();

@@ -8,8 +8,9 @@ import { drizzle } from 'drizzle-orm/better-sqlite3';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { createDbClientForHandle } from '../../../localDb/client/createDbClientForHandle.js';
 import * as schema from '../../../localDb/schema.js';
-import { withBotProfileLocks } from '../../../maker-ipc/botProfileLock.js';
+import { ownerScopedPath } from '../../../dataOwnerPath.js';
 import { configureUserDataDir, getUserDataDir } from '../../../userDataPath.js';
+import { withBotProfileLocks } from '../../../maker-ipc/botProfileLock.js';
 import { captureDomesticImOwnership } from '../../domesticImOwnershipCore.js';
 import {
   captureWechatSettings, readWechatChannelSettings, resetWechatWorkingDir,
@@ -80,6 +81,44 @@ it('serializes two process writers, rejects a busy set and preserves both change
   expect(readWechatChannelSettings(root)).toMatchObject({ workingDir: null, companionBotId: 'new' });
   expect(fs.readdirSync(root).sort()).toEqual(['busy', 'done', 'staged', 'wechat-channel.json']);
 }, 25000);
+
+it('binds through the configured profile alias and rejects a changed target or revision', () => {
+  const previous = getUserDataDir();
+  const profile = fs.realpathSync.native(root);
+  const alias = path.join(profile, 'alias');
+  const physical = path.join(profile, 'physical');
+  const replacement = path.join(profile, 'replacement');
+  const owner = ownerScopedPath(alias, 'first');
+  const direct = ownerScopedPath(physical, 'first');
+  const other = ownerScopedPath(physical, 'second');
+  const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+  fs.mkdirSync(direct, { recursive: true });
+  fs.mkdirSync(other);
+  fs.mkdirSync(ownerScopedPath(replacement, 'first'), { recursive: true });
+  fs.symlinkSync(physical, alias, linkType);
+  expect(() => captureWechatSettings(owner)).toThrow('WECHAT_SETTINGS_CHANGED');
+  try {
+    configureUserDataDir(alias);
+    const linkedOwner = ownerScopedPath(alias, 'linked');
+    fs.symlinkSync(other, linkedOwner, linkType);
+    expect(() => captureWechatSettings(linkedOwner)).toThrow('WECHAT_SETTINGS_CHANGED');
+    writeWechatCompanionBinding('buddy', owner);
+    expect(readWechatChannelSettings(direct).companionBotId).toBe('buddy');
+    const stale = captureWechatSettings(owner);
+    writeWechatCompanionBinding('new', direct);
+    expect(() => writeWechatCompanionBinding('lost', owner, undefined, stale)).toThrow('WECHAT_SETTINGS_CHANGED');
+    const snapshot = captureWechatSettings(owner);
+    fs.renameSync(alias, alias + '-old');
+    fs.symlinkSync(replacement, alias, linkType);
+    expect(() => writeWechatCompanionBinding('lost', owner, undefined, snapshot)).toThrow('WECHAT_SETTINGS_CHANGED');
+    expect(() => captureWechatSettings(owner)).toThrow('WECHAT_SETTINGS_CHANGED');
+    expect(readWechatChannelSettings(direct).companionBotId).toBe('new');
+    expect(fs.readdirSync(owner)).toEqual([]);
+    expect(fs.readdirSync(other)).toEqual([]);
+  } finally {
+    configureUserDataDir(previous);
+  }
+});
 
 it('rejects locked read EIO, damaged settings, and a stale directory selection', () => {
   const before = fs.readFileSync(file);

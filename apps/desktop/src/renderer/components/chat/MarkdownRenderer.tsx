@@ -19,6 +19,7 @@ import { createElement, memo, useId, useCallback, useEffect, useLayoutEffect, us
 import ReactMarkdown, { defaultUrlTransform } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { remarkGroupMessageLines } from './remarkGroupMessageLines';
+import { withMessageSnapshot } from './remarkMessageSnapshot';
 import { remarkUnicodeListMarkers } from './remarkUnicodeListMarkers';
 import remarkCjkFriendly from 'remark-cjk-friendly';
 import remarkMath from 'remark-math';
@@ -42,6 +43,7 @@ import { replySectionId, type GalleryOccurrence } from './ImageGalleryContext';
 import { markdownImageOccurrence } from './markdownImageTargets';
 import remarkSessionLinks from './remarkSessionLinks';
 import { rehypeMathBlockMarker } from './rehypeMathBlockMarker';
+import { rehypeBotGroupMentions, type BotGroupMentionSegments } from './rehypeBotGroupMentions';
 import { FENCED_CODE_PROP, rehypeFencedCodeMarker } from './rehypeFencedCodeMarker';
 import {
   getOrCreateWordFadeState,
@@ -282,6 +284,8 @@ const allowlistedImageUrlTransform: UrlTransform = (url, key) => {
 };
 
 interface MarkdownRendererProps {
+  messageSnapshot?: object;
+  groupMentionSegments?: BotGroupMentionSegments;
   preserveGroupMessageLines?: boolean;
   renderRichAnswers?: boolean;
   galleryMessageKey?: string;
@@ -1495,6 +1499,8 @@ function InlineCodeWithTarget({
 }
 
 const MarkdownRendererBase = memo(function MarkdownRendererBase({
+  messageSnapshot,
+  groupMentionSegments,
   preserveGroupMessageLines,
   workingDir,
   content,
@@ -1526,8 +1532,12 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
   const svgFenceOpen = unclosedSvgBodies.length > 0;
   const remarkPlugins = useMemo(() => {
     const plugins = allowPrivilegedLinks ? REMARK_PLUGINS_PRIVILEGED : REMARK_PLUGINS;
-    return preserveGroupMessageLines ? [...plugins, remarkGroupMessageLines] : plugins;
-  }, [allowPrivilegedLinks, preserveGroupMessageLines]);
+    if (preserveGroupMessageLines) return [...plugins, remarkGroupMessageLines];
+    return messageSnapshot && !isStreaming ? withMessageSnapshot(plugins, messageSnapshot) : plugins;
+  }, [allowPrivilegedLinks, preserveGroupMessageLines, isStreaming, messageSnapshot]);
+  const rehypePlugins = useMemo<PluggableList>(() => groupMentionSegments
+    ? [...REHYPE_PLUGINS, [rehypeBotGroupMentions, groupMentionSegments]]
+    : REHYPE_PLUGINS, [groupMentionSegments]);
   const reducedMotion = useReducedMotion();
   const streamFadeEnabled = useStreamFadeEnabled();
   const streamFade = isStreaming && !reducedMotion && streamFadeEnabled;
@@ -1904,7 +1914,7 @@ const MarkdownRendererBase = memo(function MarkdownRendererBase({
       ) : (
         <ReactMarkdown
           remarkPlugins={remarkPlugins}
-          rehypePlugins={REHYPE_PLUGINS}
+          rehypePlugins={rehypePlugins}
           components={components}
           urlTransform={urlTransform}
           skipHtml

@@ -10,6 +10,8 @@ import {
   HOOK_FEATURE_PROVIDER_TELEGRAM,
   HOOK_FEATURE_PROVIDER_WECOM,
   HOOK_FEATURE_SESSION_PICKER,
+  TELEGRAM_UPLOAD_FEATURE,
+  IM_OUTBOUND_TOOL_SEND_FILE,
   IM_OUTBOUND_TOOL_EDIT_MESSAGE,
   IM_OUTBOUND_TOOL_LIST_TARGETS,
   IM_OUTBOUND_TOOL_READ_MESSAGES,
@@ -136,6 +138,11 @@ describe('HookControlManager official IM outbound (im-outbound-v1)', () => {
         const frames: HookMessage[] = [];
         byUrl.set(opts.url, { opts, frames });
         return {
+          sendBinary: frame => {
+            const replyTo = frame.toString('utf8', 4, 40);
+            queueMicrotask(() => opts.onMessage(makeToolResponse({ replyTo, ok: true, result: {} }), () => true));
+            return true;
+          },
           send: (msg) => {
             frames.push(msg);
             return true;
@@ -150,6 +157,86 @@ describe('HookControlManager official IM outbound (im-outbound-v1)', () => {
     manager.sync();
     return { manager, byUrl };
   }
+
+  it.each([true, false])('negotiates Telegram file transfer and preserves legacy compatibility (%s)', async (enabled) => {
+    const { manager, byUrl } = setup({ telegramEnabled: true });
+    const tg = byUrl.get('wss://telegram.test')!;
+    expect(tg.opts.buildHello().features).toContain(TELEGRAM_UPLOAD_FEATURE);
+    tg.opts.onWelcome?.({ serverName: 'telegram', features: [
+      HOOK_FEATURE_PROVIDER_BIND, HOOK_FEATURE_PROVIDER_PREFS, HOOK_FEATURE_SESSION_PICKER,
+      HOOK_FEATURE_PROVIDER_TELEGRAM, HOOK_FEATURE_IM_OUTBOUND, ...(enabled ? [TELEGRAM_UPLOAD_FEATURE] : []),
+    ] });
+    tg.opts.onStatus('connected', null);
+    tg.opts.onMessage(
+      makeProviderBindState({
+        provider: 'telegram',
+        replyTo: null,
+        state: 'confirmed',
+        attemptId: null,
+        bindingId: 'tg-b1',
+        principalId: '1001',
+        principalName: 'Dash',
+        scopeId: 'bot-1',
+        scopeName: 'cindy_bot',
+        connectUrl: null,
+        expiresAt: null,
+        reason: null,
+        remediationUrl: null,
+        actions: ['revoke'],
+      }),
+      () => true,
+    );
+    const pending = manager.callOfficialImTool('telegram', IM_OUTBOUND_TOOL_SEND_FILE, {
+      attachmentBytes: Buffer.from('test'), fileName: 'clip.mp4', checkUpload: vi.fn(),
+    });
+    await vi.waitFor(() => expect(tg.frames.some(f => f.type === 'tool.request')).toBe(true));
+    const request = tg.frames.find(f => f.type === 'tool.request')!;
+    expect(request.payload.args).toEqual({ fileName: 'clip.mp4',
+      ...(enabled ? { telegramUploadId: expect.any(String) } : { dataBase64: 'dGVzdA==' }) });
+    tg.opts.onMessage(makeToolResponse({ replyTo: request.payload.requestId, ok: true, result: {} }), () => true);
+    expect((await pending).ok).toBe(true);
+  });
+
+  it.each(['feishu', 'discord'] as const)('negotiates chunked %s tool delivery and uses an upload reference', async provider => {
+    const { manager, byUrl } = setup({ feishuEnabled: true, discordEnabled: true });
+    const lane = byUrl.get('wss://' + provider + '.test')!;
+    expect(lane.opts.buildHello().features).toContain('attachment-upload-v1');
+    lane.opts.onWelcome?.({ serverName: provider, features: [
+      HOOK_FEATURE_PROVIDER_BIND, HOOK_FEATURE_PROVIDER_PREFS,
+      provider === 'feishu' ? HOOK_FEATURE_PROVIDER_FEISHU : HOOK_FEATURE_PROVIDER_DISCORD,
+      HOOK_FEATURE_IM_OUTBOUND, 'attachment-upload-v1',
+    ] });
+    lane.opts.onStatus('connected', null);
+    expect(manager.getOfficialImAvailability()[provider].serverSupportsAttachmentUpload).toBe(true);
+    lane.opts.onMessage(
+      makeProviderBindState({
+        provider,
+        replyTo: null,
+        state: 'confirmed',
+        attemptId: null,
+        bindingId: 'binding-1',
+        principalId: '1001',
+        principalName: 'Test',
+        scopeId: 'bot-1',
+        scopeName: 'cindy_bot',
+        connectUrl: null,
+        expiresAt: null,
+        reason: null,
+        remediationUrl: null,
+        actions: ['revoke'],
+      }),
+      () => true,
+    );
+    const pending = manager.callOfficialImTool(provider, IM_OUTBOUND_TOOL_SEND_FILE, {
+      attachmentBytes: Buffer.from('test'), fileName: 'clip.mp4', checkUpload: vi.fn(),
+    });
+    await vi.waitFor(() => expect(lane.frames.some(f => f.type === 'tool.request')).toBe(true));
+    const request = lane.frames.find(f => f.type === 'tool.request')!;
+    expect(request.payload.args).toEqual({ fileName: 'clip.mp4',
+      attachmentUploadId: expect.any(String) });
+    lane.opts.onMessage(makeToolResponse({ replyTo: request.payload.requestId, ok: true, result: {} }), () => true);
+    expect((await pending).ok).toBe(true);
+  });
 
   it('announces im-outbound-v1 in hello, short-circuits old servers cleanly, and routes tool round-trips', async () => {
     const { manager, byUrl } = setup({
@@ -203,6 +290,7 @@ describe('HookControlManager official IM outbound (im-outbound-v1)', () => {
       bound: true,
       serverSupportsOutbound: false,
       serverSupportsOutboundV2: false,
+      serverSupportsAttachmentUpload: false,
     });
     const oldRes = await manager.callOfficialImTool('telegram', IM_OUTBOUND_TOOL_LIST_TARGETS);
     expect(oldRes.ok).toBe(false);
@@ -238,6 +326,7 @@ describe('HookControlManager official IM outbound (im-outbound-v1)', () => {
       }),
       () => true,
     );
+    expect(manager.getOfficialImAvailability().feishu.serverSupportsAttachmentUpload).toBe(false);
     expect(manager.getOfficialImAvailability().feishu.serverSupportsOutbound).toBe(true);
     expect(manager.getOfficialImAvailability().feishu.serverSupportsOutboundV2).toBe(false);
 
@@ -300,6 +389,7 @@ describe('HookControlManager official IM outbound (im-outbound-v1)', () => {
       }),
       () => true,
     );
+    expect(manager.getOfficialImAvailability().discord.serverSupportsAttachmentUpload).toBe(false);
     expect(manager.getOfficialImAvailability().discord.serverSupportsOutboundV2).toBe(true);
     const readP = manager.callOfficialImTool('discord', IM_OUTBOUND_TOOL_READ_MESSAGES, {
       bindingId: 'dc-b1',
