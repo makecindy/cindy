@@ -43,8 +43,9 @@ import { randomUUID } from 'node:crypto';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createSchedulerQueueBridge } from '../../../desktop/src/main/maker-ipc/schedulerQueueBridge.ts';
 import { createQueuedAcceptedCallbacks } from '../../../desktop/src/main/maker-ipc/queuedAcceptedCallbacks.ts';
-import { attemptHandoffSteer } from '../../../desktop/src/main/maker-ipc/sessionHandoffCore.ts';
-import { bindTaskActionInput, preserveLocalTaskActionDeliveryGuard, taskActionInputEditGuard } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.ts';
+import { matchesPeerInboxClaim } from '../../../desktop/src/main/peer-inbox/peerInboxTurn.ts';
+import { attemptHandoffSteer, AUTHORIZED_QUIET_SESSION_HANDOFF } from '../../../desktop/src/main/maker-ipc/sessionHandoffCore.ts';
+import { bindTaskActionInput, preserveLocalTaskActionDeliveryGuard, taskActionInputEditGuard, TASK_ACTION_INPUT_GUARD } from '../../../desktop/src/main/maker-ipc/taskActionAuthorization.ts';
 import { readTaskActionInput } from '../../../desktop/src/main/maker-ipc/taskActionInput.ts';
 import { QueuedAttachmentOwnershipRegistry } from '../../../desktop/src/main/maker-ipc/queuedAttachmentOwnership.ts';
 import { directoryGrantsForRuntime } from '../../../desktop/src/main/maker-ipc/extraDirsValidator.ts';
@@ -98,7 +99,7 @@ function requireTailRecoveryGuard(opts) {
 }
 
 function canSteerStoredRow(row) {
-  if (row.origin?.kind === 'scheduler' || row.silent || row.feishuCardReply || row.feishuGuestScope) return false;
+  if (row.origin?.kind === 'scheduler' || row.silent || row.feishuCardReply || row.feishuGuestScope || row.peerInbox) return false;
   if (row.origin?.kind !== 'orca' && row.sourcePlugin?.pluginId) return false;
   return !row.text.startsWith(UI_ACTION_TRIGGER_PREFIX) && !isHiddenPendingQueueClientId(row.clientId);
 }
@@ -155,6 +156,7 @@ function composeInput(item, stored, handoff, remoteAssignment) {
     result.autoReviewUserText = handoff.autoReviewUserText;
     if (handoff.feishuCardReply) result.feishuCardReply = handoff.feishuCardReply;
     if (handoff.feishuGuestScope) result.feishuGuestScope = handoff.feishuGuestScope;
+    if (handoff.peerInbox) result.peerInbox = handoff.peerInbox;
     result.origin = handoff.origin;
     result.sourcePlugin = handoff.sourcePlugin;
     if (handoff.silent === true) result.silent = true;
@@ -215,6 +217,7 @@ export function createInputQueue(deps) {
     const routeStartup = new AbortController();
     if (profileHold) routeStartup.abort(holdError(profileHold.reason));
     const states = new Map();
+    const quietHandoffInputs = new WeakMap();
     const companionResourceRefreshes = new Map();
     const schedulePreparations = new Map();
     const scheduleDiscardWatchers = new Map();
@@ -369,8 +372,21 @@ export function createInputQueue(deps) {
     }
     function stateFor(id) {
       if (!states.has(id)) states.set(id, { commands: Promise.resolve(), writing: Promise.resolve(),
-        admission: 0, removalHolds: 0, closed: false, deleted: false, snapshot: [], persistenceError: null });
+        admission: 0, removalHolds: 0, closed: false, deleted: false, snapshot: [], persistenceError: null,
+        quietArchiveUserActionSequence: 0 });
       return states.get(id);
+    }
+    function noteQuietArchiveUserAction(id) {
+      const state = states.get(id);
+      if (state) state.quietArchiveUserActionSequence += 1;
+      turnNotificationRegistry.cancelDeferredQuietArchive(id);
+    }
+    function takeQuietHandoff(id, item) {
+      const guard = item[TASK_ACTION_INPUT_GUARD];
+      const proof = quietHandoffInputs.get(guard);
+      if (!proof || proof.sessionId !== id || proof.clientId !== item.clientId) return undefined;
+      quietHandoffInputs.delete(guard);
+      return proof.userActionsUnchanged;
     }
     function assertTaskNotBeingRemoved(id) {
       if (states.get(id)?.removalHolds) throwIpcError('PRECONDITION_FAILED', 'Session is not active');
@@ -669,7 +685,7 @@ export function createInputQueue(deps) {
       },
       workerInputs,
       remoteStartupRecovery,
-      turnNotificationRegistry,
+      turnNotificationRegistry, noteQuietArchiveUserAction, takeQuietHandoff,
     });
     const coordinator = new AgentInputCoordinator(coordinatorDeps);
     const idleRelease = deps.readClaudeIdleMinutes ? createHostIdleRelease({
@@ -860,9 +876,12 @@ export function createInputQueue(deps) {
     }
     async function stop(id, options = { keepQueue: true, pauseQueue: true }, lifecycle, assertAuthority, stopRuntime) {
       assertAuthority?.();
-      if (lifecycle !== 'service-shutdown') turnNotificationRegistry.onUserAction(id);
-      if (lifecycle !== 'service-shutdown' && isKnownOrcaWorkerSession(id)) markManualInterrupt(id, 'input_stop');
       const state = stateFor(id);
+      if (lifecycle !== 'service-shutdown') {
+        noteQuietArchiveUserAction(id);
+        turnNotificationRegistry.onUserAction(id);
+        if (isKnownOrcaWorkerSession(id)) markManualInterrupt(id, 'input_stop');
+      }
       state.admission += 1;
       const goalPause = lifecycle !== 'service-shutdown' && !profileHold
         ? deps.beforeGoalStop?.(id)
@@ -900,7 +919,10 @@ export function createInputQueue(deps) {
       reconcileIdle: id => executor.reconcileIdle(id),
     });
     const abortSession = createHostSessionAbort({
-      markManualInterrupt: (id, reason) => { if (isKnownOrcaWorkerSession(id)) markManualInterrupt(id, reason); },
+      markManualInterrupt: (id, reason) => {
+        noteQuietArchiveUserAction(id);
+        if (isKnownOrcaWorkerSession(id)) markManualInterrupt(id, reason);
+      },
       pauseGoal: pauseGoalForStop,
       resetAutoResume: id => autoResume.resetForExplicitStop(id),
       isLive: id => executor.isRunning(id) || Boolean(deps.getMaker()?.getSession(id)),
@@ -1451,6 +1473,36 @@ export function createInputQueue(deps) {
         });
         if (!target?.ok) throw new Error('CARD_TARGET_GONE');
       },
+      hasPendingPeerInboxInput(id, messageId, clientId, assertInboxCurrent) {
+        return command(id, () => {
+          assertInboxCurrent();
+          if (!coordinator.isQueueRestored(id)) throw new Error('Peer inbox queue is unavailable');
+          return coordinator.hasQueuedItemWhere(id, item => matchesPeerInboxClaim(item, messageId, clientId),
+            { includeRecovery: true });
+        }, { checkRestore: assertInboxCurrent });
+      },
+      async enqueuePeerInbox(id, item, handoff, assertInboxCurrent) {
+        let started = false;
+        try {
+          const target = await api.enqueue(id, item, {
+            peerInbox: handoff.peerInbox, sourcePlugin: handoff.sourcePlugin,
+            handoffFirstInput: handoff.firstInput === true,
+            validateTarget: async () => {
+              const stored = await deps.readSession(id, { forHandoff: true });
+              assertCurrent();
+              assertInboxCurrent();
+              return stored && !stored.remoteHostId ? { ok: true } : { ok: false, errorCode: 'NOT_FOUND' };
+            },
+            taskActionDeliveryGuard: async () => { assertCurrent(); assertInboxCurrent(); },
+            onQueueAcceptanceStarted: () => { started = true; },
+            requireDurable: true,
+          });
+          return target?.ok ? { ok: true } : { ok: false, errorCode: target?.errorCode ?? 'DELIVERY_FAILED' };
+        } catch (error) {
+          if (started) return { ok: true };
+          throw error;
+        }
+      },
       async enqueueCompanion(id, item, assertHome) {
         if (getDeviceLinkInvokeContext()?.sharedTask)
           throwIpcError('PERMISSION_DENIED', 'Companion input requires a same-account device');
@@ -1621,6 +1673,8 @@ export function createInputQueue(deps) {
           ssh?.authority.assertCurrent();
         };
         const ordinaryInput = !handoff && userInputOptions !== undefined && !caller?.sharedTask;
+        const authorizedQuietHandoff = handoff?.[AUTHORIZED_QUIET_SESSION_HANDOFF] === true && handoff.silent === true
+          && handoff.targetSessionId === id && handoff.clientId === item?.clientId && handoff.companion === false;
         const claimsRemoteAssignment = !handoff && item?.origin?.kind === 'orca';
         const generation = ordinaryInput || handoff ? coordinator.getGeneration(id) : undefined;
         const expectedClearBoundary = readExpectedClearBoundary(userInputOptions);
@@ -1758,6 +1812,8 @@ export function createInputQueue(deps) {
             await awaitPreviousWriterSnapshot(id, state, admission, check);
             checkNew?.();
             state.lastUserActionAt = Date.now();
+            const workerReport = prepared.item.origin?.kind === 'orca' && Boolean(prepared.item.orcaReportDelivery);
+            if (!authorizedQuietHandoff && !workerReport) noteQuietArchiveUserAction(id);
             let handoffSteerFallbackReason;
             if (handoff?.delivery === 'steer') {
               const steerOutcome = await attemptHandoffSteer({
@@ -1817,6 +1873,22 @@ export function createInputQueue(deps) {
             }
             assertSshAcceptance();
             if (ssh) sshInputs.set(prepared.item.createOpts, ssh.authority);
+            const guard = prepared.item[TASK_ACTION_INPUT_GUARD];
+            const sequence = state.quietArchiveUserActionSequence;
+            const initialQuietDispatch = handoff?.quietArchiveOnSilentComplete?.createdForSilentDispatch === true;
+            if (authorizedQuietHandoff && guard && (!initialQuietDispatch || sequence === 0)) {
+              const holdGeneration = profileHoldGeneration;
+              const ownerStamp = deps.readOwnerStamp?.();
+              quietHandoffInputs.set(guard, {
+                sessionId: id,
+                clientId: item.clientId,
+                userActionsUnchanged: () => !closing && !ownerStopping && !profileHold && isCurrent()
+                  && (ownerStamp === undefined || matchesHostIpcOwnerStamp(deps.readOwnerStamp?.(), ownerStamp))
+                  && holdGeneration === profileHoldGeneration && states.get(id) === state && !state.closed
+                  && state.admission === admission && coordinator.isGenerationCurrent(id, generation)
+                  && state.quietArchiveUserActionSequence === sequence,
+              });
+            }
             coordinator.enqueue(id, prepared.item, {
               handoffFirstInput: handoff?.handoffFirstInput === true,
               resumeRestorePausedQueue: !!assertCompanionInput && !schedulerContinuation,
@@ -2058,6 +2130,7 @@ export function createInputQueue(deps) {
               if (!rowSteerable()) return storedRow() ? false : await missingRowDelivered();
             }
             checkNew?.();
+            noteQuietArchiveUserAction(id);
             accepted = await coordinator.steer(id, prepared.item, control?.expectedTurn ? {
               expectedTurnSession: control.expectedTurn.session,
               expectedTurnGeneration: control.expectedTurn.turnGeneration,
@@ -2416,6 +2489,7 @@ export function createInputQueue(deps) {
           }
           const pausedBeforeWrite = pauseForWrite(id);
           try {
+            noteQuietArchiveUserAction(id);
             turnNotificationRegistry.onUserAction(id);
             await abortSession(id, () => { assertAdmission(); assertClearAuthority(); });
             await flushed(id);
@@ -2656,11 +2730,14 @@ export function createInputQueue(deps) {
           if (mode === 'silent') scheduler.silenceRun(inflightRunId);
           else scheduler.notifyRun(inflightRunId, { overrideProjectMute: true });
         }
+        if (mode === 'notify') noteQuietArchiveUserAction(sessionId);
         turnNotificationRegistry.setMode(sessionId, mode);
         return { ok: true, sessionId, mode };
       },
+      cancelDeferredQuietArchive: noteQuietArchiveUserAction,
       wakePresetSilentTurnForInteraction(sessionId) {
         if (turnNotificationRegistry.noteUserInteraction(sessionId)) {
+          noteQuietArchiveUserAction(sessionId);
           void deps.touchUserSend?.(sessionId)?.catch(() => undefined);
         }
       },

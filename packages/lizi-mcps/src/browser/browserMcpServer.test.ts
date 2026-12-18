@@ -1413,6 +1413,31 @@ describe('createBrowserMcpServer', () => {
     await h.cleanup();
   });
 
+  it('keeps an over-limit capture distinct from an invalid one and points to JPEG', async () => {
+    const h = await makeHarness(
+      {
+        resolveScreenshot: async () => {
+          throw Object.assign(new Error('Browser screenshot exceeds the inline decode limit'), {
+            code: 'BROWSER_SCREENSHOT_TOO_LARGE',
+          });
+        },
+      },
+      () => ({ data: 'AAAA', targetId: 'tab-1' }),
+    );
+
+    const result = await h.client.callTool({
+      name: 'call_tool',
+      arguments: { name: 'browser', args: { action: 'screenshot', targetId: 'tab-1' } },
+    });
+
+    expect(result.isError).toBe(true);
+    const blocks = result.content as Array<{ type: string; text?: string }>;
+    const payload = JSON.parse(blocks[0].text ?? '{}') as { errorCode?: string; message?: string };
+    expect(payload.errorCode).toBe('BROWSER_SCREENSHOT_TOO_LARGE');
+    expect(payload.message).toContain('jpeg');
+    await h.cleanup();
+  });
+
   it('keeps the complete screenshot tool result below the stream-json atomic-write budget', async () => {
     const screenshot = Buffer.alloc(INLINE_IMAGE_TARGET_BYTES, 0xab);
     const annotationMarker = 'must-not-enter-result';

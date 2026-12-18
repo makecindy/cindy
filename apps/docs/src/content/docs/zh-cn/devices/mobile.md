@@ -21,13 +21,15 @@ sources:
   - "apps/mobile/src/session/HomeSurface.tsx"
   - "apps/mobile/src/session/BotGroupMessageAttachments.tsx"
   - "apps/mobile/src/session/RemoteAttachmentPreview.tsx"
+  - "apps/mobile/src/plugins/PluginWebPreview.tsx"
+  - "apps/mobile/src/plugins/pluginLocalPreview.ts"
   - "apps/mobile/src/session/ComposerPrButton.tsx"
   - "apps/mobile/src/session/PromptRecommendation.tsx"
   - "apps/mobile/src/session/usePromptRecommendationVisibility.ts"
   - "apps/mobile/plugins/watch-voice/**"
   - "apps/mobile/src/watch-voice/**"
-verified: 2026-12-16
-verifiedRevision: 0d9685bd50db3e5050e6de056c9913c79a881475
+verified: 2026-12-17
+verifiedRevision: af938d86577a269ce9c0b439277808a9d8918e87
 ---
 
 1. 在电脑上登录 Cindy。打开 **设置** → **通用**，点账号卡片右侧的二维码图标 **我的二维码**，打开 **远程控制 Cindy**。
@@ -48,6 +50,12 @@ verifiedRevision: 0d9685bd50db3e5050e6de056c9913c79a881475
 有草稿时，建议会暂时隐藏。清空草稿并收起键盘后，原建议会再次出现。想跳过这条建议，在文字上向左或向右滑动即可。本轮再打开输入框时，它会保持隐藏。
 
 如果任务关联了拉取请求（PR），点输入框上方的圆环可以查看列表，再点其中一项查看详情。圆环里的红叉表示检查失败。
+
+## 在手机上试玩电脑里的游戏
+
+保持电脑在线，在手机上打开对应任务，点 TapTap Play 预览卡片上的 **在手机上试玩**。如果游戏使用沉浸式预览，加载时会显示游戏名，有封面时还会显示封面。
+
+开始试玩后，点屏幕右侧的 **⋮** 展开菜单。电脑上的代码改好后，点圆形箭头重新加载游戏。点 **×** 返回卡片。如果加载失败，确认电脑上的 Cindy 仍在运行，再点 **重新加载网页**。旧版本没有刷新按钮时，返回卡片再点一次 **在手机上试玩**。
 
 ## 在手机上保存群聊附件
 

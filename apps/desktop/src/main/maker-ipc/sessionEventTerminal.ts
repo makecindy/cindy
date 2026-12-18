@@ -57,6 +57,7 @@ import { isSuccessfulAssistantReplyDoneData } from '../cindy-brain/assistantRepl
 import { hasEnabledGhostAssistantHook, runGhostAssistantReplyHook } from '../cindy-brain/index.js';
 import { withGhostAssistantHookModel } from '../cindy-brain/subscriptionGateway.js';
 import { wasSharedGuestTurn, withSharedGuestInput } from '../maker-host/sharedGuestTurnRegistry.js';
+import type { QuietArchiveAttempt } from '../scheduler-host/quietRunArchiveCore.js';
 import type { PreparedSessionEvent } from './sessionEventPreparation.js';
 import type { SessionDeliveryResult } from './sessionEventDelivery.js';
 import { isSessionErrorSuppressed } from './sessionErrorSuppression.js';
@@ -158,6 +159,7 @@ export interface FinishSessionTerminalEventDeps {
     policy: QuietTurnArchivePolicy,
     turnToken: string,
     excludeRunId?: string,
+    attempt?: QuietArchiveAttempt,
   ) => void;
   readonly onPresetSilentTurnNotified?: (sessionId: string) => void;
   readonly onSilentTurnSettled?: (sessionId: string, turnToken: string) => void;
@@ -488,10 +490,13 @@ export function finishSessionTerminalEvent(
             isSuccessfulDone ? 'done' : 'error',
             event.sessionTurnGeneration,
           );
-          if (settled.silenced && settled.quietArchive && settled.turnToken) {
+          if (settled.silenced && settled.quietArchive && settled.turnToken && deps.onQuietSilentTurnArchive) {
             const excludeRunId = event.turnOrigin?.kind === 'scheduler' ? event.turnOrigin.runId : undefined;
-            deps.onQuietSilentTurnArchive?.(session.id, settled.quietArchive, settled.turnToken, excludeRunId);
+            deps.onQuietSilentTurnArchive(
+              session.id, settled.quietArchive, settled.turnToken, excludeRunId, settled.quietArchiveAttempt,
+            );
           } else {
+            settled.quietArchiveAttempt?.finish();
             if (!settled.silenced && settled.presetSilent) {
               deps.onPresetSilentTurnNotified?.(session.id);
             }
