@@ -57,15 +57,14 @@ export function InlineVideoPlayer({ url, label, width, visible, resolve, onOpen 
       pending.current?.abort(); pending.current = null; setLoading(false);
       if (!source || started || streaming.current) timing.current?.record('left');
       if (!source) setStarted(false);
-      if (streaming.current && (!started || !focused || !historyActive || !foreground)) {
-        setStarted(false);
+      if (streaming.current && !started) {
         releaseSource.current?.();
         releaseSource.current = undefined;
         streaming.current = false;
         setSource(null);
       }
     }
-  }, [active, covered, source, started, focused, historyActive, foreground]);
+  }, [active, covered, source, started]);
 
   const prepare = useCallback(async (front = false) => {
     if (pending.current) return;

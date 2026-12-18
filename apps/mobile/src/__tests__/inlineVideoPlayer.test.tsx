@@ -4,7 +4,7 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { InlinePreviewCovered } from '@/session/messageHistoryActivity';
 import { InlineVideoPlayer } from '@/session/InlineVideoPlayer';
-const h = vi.hoisted(() => ({ platform: '', player: null as any, download: null as any }));
+const h = vi.hoisted(() => ({ platform: '', focused: true, state: null as null | ((value: string) => void), player: null as any, download: null as any }));
 vi.mock('@/session/VideoDownloadButton', () => ({ VideoDownloadButton: (props: any) => { h.download = props; return null; } }));
 vi.mock('react-native', () => ({
   get Platform() { return { OS: h.platform }; },
@@ -12,9 +12,12 @@ vi.mock('react-native', () => ({
   Pressable: ({ children, onPress, disabled, testID }: any) => el('button', { onClick: onPress, disabled, 'data-testid': testID }, children),
   ActivityIndicator: () => el('span', null, 'loading'),
   StyleSheet: { absoluteFill: {} },
-  AppState: { currentState: 'active', addEventListener: () => ({ remove() {} }) },
+  AppState: { currentState: 'active', addEventListener: (_event: string, handler: (value: string) => void) => {
+    h.state = handler;
+    return { remove() { h.state = null; } };
+  } },
 }));
-vi.mock('expo-router', () => ({ useIsFocused: () => true }));
+vi.mock('expo-router', () => ({ useIsFocused: () => h.focused }));
 vi.mock('@/session/NativeVideoPlayer', () => ({ NativeVideoPlayer: (props: any) => { h.player = props; return el('video', { src: props.url, style: Object.assign({}, ...props.style) }); } }));
 vi.mock('@/session/remoteMedia', () => ({ isDirectPreviewableMediaUrl: (url: string) => /^https:/.test(url) }));
 vi.mock('@/components/AppText', () => ({ Text: ({ children }: any) => el('span', null, children) }));
@@ -30,7 +33,7 @@ function render(resolve: any, visible = true, source = url, width = 300) {
   act(() => root.render(el(InlineVideoPlayer, { url: source, label: 'Clip', width, visible, resolve, onOpen })));
 }
 async function click() { await act(async () => container.querySelector('button')!.click()); }
-beforeEach(() => { Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true }); container = document.createElement('div'); root = createRoot(container); h.platform = ''; h.player = null; h.download = null; onOpen.mockClear(); });
+beforeEach(() => { Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true }); container = document.createElement('div'); root = createRoot(container); h.platform = ''; h.focused = true; h.player = null; h.download = null; onOpen.mockClear(); });
 afterEach(() => act(() => root.unmount()));
 
 it('starts playback in the message and offers export without opening the gallery', async () => {
@@ -180,6 +183,27 @@ it.each(['manual', 'error'])('falls back to original only once and releases the 
   expect(h.player).toMatchObject({ url: result.url, autoPlay: true });
   expect(container.querySelector('[data-testid="message.originalQuality"]')).toBeNull();
   expect(h.download.resolveOriginal).toBeUndefined();
+});
+
+it.each(['focus', 'background'])('keeps a started stream paused across %s changes', async mode => {
+  const release = vi.fn();
+  const resolve = vi.fn().mockResolvedValue({ ...result, isAvailable: () => true, protectLocalFile: () => release });
+  await act(async () => render(resolve));
+  await click();
+  const player = container.querySelector('video');
+  const setActive = (active: boolean) => {
+    if (mode === 'background') act(() => h.state!(active ? 'active' : 'background'));
+    else { h.focused = active; render(resolve); }
+  };
+  setActive(false);
+  expect(h.player.visible).toBe(false);
+  expect(release).not.toHaveBeenCalled();
+  setActive(true);
+  expect(container.querySelector('video')).toBe(player);
+  expect(h.player.nativeControls).toBe(true);
+  expect(resolve).toHaveBeenCalledOnce();
+  act(() => root.render(null));
+  expect(release).toHaveBeenCalledOnce();
 });
 
 it('keeps the active fullscreen video and its stream when rotation moves the message out of view', async () => {

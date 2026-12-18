@@ -6,6 +6,8 @@ use crate::{bytes, crypto::NativeCrypto, encoded, text};
 const BLOCK: u64 = 1024 * 1024;
 const CLIENT_LIMIT: usize = 4;
 const DISCONNECT_POLL: Duration = Duration::from_millis(250);
+const SEEK_RECHECK: Duration = Duration::from_millis(25);
+const CLIENT_WAIT: Duration = Duration::from_millis(500);
 const INACTIVITY: Duration = Duration::from_secs(60);
 struct Ticket {
     length: usize, sender: SyncSender<Result<Vec<u8>, ()>>,
@@ -33,7 +35,7 @@ impl Ticket {
 struct Request { id: u64, start: u64, end: u64 }
 struct Shared {
     stopped: AtomicBool, sequence: AtomicU64, last_poll: Mutex<Instant>,
-    clients: Mutex<BTreeMap<u64, TcpStream>>, client_released: Condvar,
+    clients: Mutex<BTreeMap<u64, TcpStream>>, client_released: Condvar, waiting_for_slot: AtomicBool,
     requests: Mutex<VecDeque<Request>>, tickets: Mutex<BTreeMap<u64, Ticket>>,
 }
 impl Shared {
@@ -68,7 +70,8 @@ impl MediaHttp {
         let path = format!("/{token}");
         let url = format!("http://127.0.0.1:{port}{path}");
         let shared = Arc::new(Shared { stopped: AtomicBool::new(false), sequence: AtomicU64::new(1), last_poll: Mutex::new(Instant::now()),
-            clients: Mutex::new(BTreeMap::new()), client_released: Condvar::new(), requests: Mutex::new(VecDeque::new()), tickets: Mutex::new(BTreeMap::new()) });
+            clients: Mutex::new(BTreeMap::new()), client_released: Condvar::new(), waiting_for_slot: AtomicBool::new(false),
+            requests: Mutex::new(VecDeque::new()), tickets: Mutex::new(BTreeMap::new()) });
         let worker = shared.clone(); let content_type = content_type.to_owned();
         thread::spawn(move || {
             while !worker.stopped.load(Ordering::Acquire) {
@@ -76,10 +79,15 @@ impl MediaHttp {
                     Ok((mut stream, source)) => {
                         if worker.stopped.load(Ordering::Acquire) { break; }
                         if !source.ip().is_loopback() { continue; }
-                        let (mut clients, _) = worker.client_released.wait_timeout_while(
-                            worker.clients.lock().unwrap(), DISCONNECT_POLL + Duration::from_millis(50),
-                            |open| open.len() >= CLIENT_LIMIT && !worker.stopped.load(Ordering::Acquire),
-                        ).unwrap();
+                        let mut clients = worker.clients.lock().unwrap();
+                        if clients.len() >= CLIENT_LIMIT {
+                            worker.waiting_for_slot.store(true, Ordering::Release);
+                            (clients, _) = worker.client_released.wait_timeout_while(
+                                clients, CLIENT_WAIT,
+                                |open| open.len() >= CLIENT_LIMIT && !worker.stopped.load(Ordering::Acquire),
+                            ).unwrap();
+                            worker.waiting_for_slot.store(false, Ordering::Release);
+                        }
                         if worker.stopped.load(Ordering::Acquire) { break; }
                         if clients.len() >= CLIENT_LIMIT {
                             drop(clients);
@@ -113,7 +121,7 @@ impl MediaHttp {
                     ticket.queued = false; ticket.last_progress = now;
                 } }
                 if let Some(updates) = command.get("updates") {
-                    let updates = updates.as_array().filter(|u| u.len() <= 4).ok_or("INVALID_MEDIA_PROGRESS")?;
+                    let updates = updates.as_array().filter(|u| u.len() <= CLIENT_LIMIT).ok_or("INVALID_MEDIA_PROGRESS")?;
                     for update in updates {
                         let id = update["id"].as_u64().ok_or("INVALID_MEDIA_REQUEST")?;
                         let loaded = update["loaded"].as_u64().ok_or("INVALID_MEDIA_PROGRESS")?;
@@ -193,7 +201,8 @@ fn serve(stream: &mut TcpStream, state: &Shared, size: u64, kind: &str, path: &s
         state.tickets.lock().unwrap().insert(id, Ticket { length: (to - start + 1) as usize, sender, queued: true, loaded: 0, last_progress: Instant::now() });
         state.requests.lock().unwrap().push_back(Request { id, start, end: to });
         let result = loop {
-            match receiver.recv_timeout(DISCONNECT_POLL) {
+            let poll = if state.waiting_for_slot.load(Ordering::Acquire) { SEEK_RECHECK } else { DISCONNECT_POLL };
+            match receiver.recv_timeout(poll) {
                 Ok(result) => break Some(result),
                 Err(mpsc::RecvTimeoutError::Disconnected) => break None,
                 Err(mpsc::RecvTimeoutError::Timeout) => {}
@@ -240,6 +249,15 @@ mod tests {
 
     #[test]
     fn seek_can_reuse_a_disconnecting_client_without_exceeding_the_read_limit() {
+        check_seek_replaces_client(3, Duration::from_millis(20));
+    }
+
+    #[test]
+    fn seek_rechecks_when_the_oldest_client_disconnects_after_the_first_poll() {
+        check_seek_replaces_client(0, DISCONNECT_POLL + Duration::from_millis(15));
+    }
+
+    fn check_seek_replaces_client(index: usize, delay: Duration) {
         let (server, info) = MediaHttp::start(&json!({"size":1048576,"contentType":"video/mp4"})).unwrap();
         let path = info["url"].as_str().unwrap().rsplit('/').next().unwrap();
         let mut open: Vec<_> = (0..4).map(|i| {
@@ -248,8 +266,8 @@ mod tests {
             socket
         }).collect();
         let mut next = open_range(&server, path, 8192);
-        thread::sleep(Duration::from_millis(20));
-        drop(open.pop());
+        thread::sleep(delay);
+        drop(open.remove(index));
         assert_eq!(status(&mut next), 206);
         assert!(server.shared.clients.lock().unwrap().len() <= 4);
         let mut busy = open_range(&server, path, 16384);
@@ -291,7 +309,8 @@ mod tests {
     fn reply_handoff_is_not_mistaken_for_ticket_expiry() {
         let now = Instant::now(); let (sender, receiver) = mpsc::sync_channel(1);
         let state = Shared { stopped: AtomicBool::new(false), sequence: AtomicU64::new(1),
-            last_poll: Mutex::new(now), clients: Mutex::new(BTreeMap::new()), client_released: Condvar::new(), requests: Mutex::new(VecDeque::new()),
+            last_poll: Mutex::new(now), clients: Mutex::new(BTreeMap::new()), client_released: Condvar::new(), waiting_for_slot: AtomicBool::new(false),
+            requests: Mutex::new(VecDeque::new()),
             tickets: Mutex::new(BTreeMap::from([(1, Ticket { length: 1, sender, queued: false, loaded: 0, last_progress: now })])) };
         assert!(state.expired(1, now + INACTIVITY));
         let reply = state.tickets.lock().unwrap().remove(&1).unwrap();
