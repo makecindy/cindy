@@ -829,14 +829,18 @@ export function createComputerMcpServer(
           tool: name,
           ...(snapshotId ? { snapshot_id: snapshotId } : {}),
           data: withAttachedReadAdvice(
-            normalizeBatchAdvice(
-              withReturnedRefusalHint(
+            withReturnedRefusalHint(
+              name,
+              parsedData,
+              outcome.ok ? undefined : outcome.errorCode,
+              normalizeInputFailureAdvice(
                 name,
-                parsedData,
                 outcome.ok ? undefined : outcome.errorCode,
-                normalizeInputFailureAdvice(name, outcome.ok ? undefined : outcome.errorCode, normalizePointerAdvice(name, withoutDuplicateElements(name, data))),
+                normalizePointerAdvice(name, normalizeBatchAdvice(
+                  withoutDuplicateElements(name, data),
+                  dispatchOptions?.batchStep ? 'in_batch' : parsedData,
+                )),
               ),
-              dispatchOptions?.batchStep ? 'in_batch' : parsedData,
             ),
             observation?.ok === true
               ? 'observation'

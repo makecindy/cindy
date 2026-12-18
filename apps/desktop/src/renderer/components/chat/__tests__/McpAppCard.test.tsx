@@ -2182,6 +2182,8 @@ it('accepts the legacy proxy handshake only from the mounted frame and sends res
 
 it('keeps a saved manual sidebar height and restores the plugin’s one-time measurement on reset', async () => {
   vi.useFakeTimers();
+  vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(360);
+  const clientHeight = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(280);
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
   vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
   vi.stubGlobal('matchMedia', () => ({ matches: false }));
@@ -2207,6 +2209,7 @@ it('keeps a saved manual sidebar height and restores the plugin’s one-time mea
     expect(viewportRef.current).toBe(wrapper());
     await act(async () => state.intersections.get(dialog())!([{ isIntersecting: true }]));
     const controller = state.controllers.at(-1)!;
+    expect(controller.open).toHaveBeenCalledWith(expect.objectContaining({ containerDimensions: { width: 360, height: 280 } }), expect.any(Function));
     await act(async () => {
       controller.message({ method: 'ui/notifications/initialized' });
       controller.message({ method: 'ui/notifications/size-changed', params: { height: 132 } });
@@ -2214,8 +2217,10 @@ it('keeps a saved manual sidebar height and restores the plugin’s one-time mea
     expect(wrapper().style.height).toBe('280px');
     expect(dialog().classList).toContain('h-full');
     expect(dialog().classList).toContain('flex-1');
+    clientHeight.mockReturnValue(360);
     await act(async () => root.render(section(360)));
     expect(wrapper().style.height).toBe('360px');
+    expect(controller.context).toHaveBeenLastCalledWith(expect.objectContaining({ containerDimensions: { width: 360, height: 360 } }));
     Object.defineProperties(dialog(), { close: { value: () => dialog().removeAttribute('open') }, showModal: { value: () => dialog().setAttribute('open', '') } });
     await act(async () => controller.message({ method: 'ui/notifications/host-context-changed', params: { displayMode: 'fullscreen' } }));
     expect(wrapper().classList).toContain('min-h-0');
@@ -2226,6 +2231,7 @@ it('keeps a saved manual sidebar height and restores the plugin’s one-time mea
     expect(wrapper().style.height).toBe('360px');
     await act(async () => root.render(section()));
     expect(wrapper().style.height).toBe('132px');
+    expect(controller.context).toHaveBeenLastCalledWith(expect.objectContaining({ containerDimensions: { width: 360, maxHeight: 5000 } }));
     await act(async () => controller.message({ method: 'ui/notifications/size-changed', params: { height: 170 } }));
     expect(wrapper().style.height).toBe('170px');
   } finally {
