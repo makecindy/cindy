@@ -103,6 +103,50 @@ describe('appForegroundState reconciliation', () => {
     f.controller.dispose();
   });
 
+  it('requires a foreground scene for guarded recovery and reports its loss only once', async () => {
+    const f = createFixture();
+    const states: AppStateStatus[] = [];
+    const sub = f.controller.subscribeScene((state) => states.push(state));
+    const snapshot: NativeForegroundState = {
+      appState: 'active', windowSceneState: 'none', hasVisibleWindow: false, hasKeyWindow: false,
+    };
+    f.readNativeForegroundState.mockResolvedValue(snapshot);
+    expect(await f.controller.reconcileFromNative('device-link-init')).toBe(true);
+    expect(f.controller.getEffectiveState()).toBe('active');
+    expect(f.controller.getSceneState()).toBe('background');
+    expect(states).toEqual([]);
+    for (const windowSceneState of ['foregroundActive', 'foregroundActive', 'foregroundInactive', 'background'] as const) {
+      f.readNativeForegroundState.mockResolvedValue({ ...snapshot, windowSceneState });
+      await vi.advanceTimersByTimeAsync(RECONCILED_WATCHDOG_INTERVAL_MS);
+    }
+    expect(states).toEqual(['active', 'inactive', 'background']);
+    expect(f.controller.getSceneState()).toBe('background');
+    sub.remove();
+    f.emitRaw('active');
+    expect(states).toHaveLength(3);
+    f.controller.dispose();
+  });
+
+  it.each(['touch', 'network'])('discards late scene proof after another background event during %s recovery', async (source) => {
+    const f = createFixture();
+    const seen: AppStateStatus[] = [];
+    const sub = f.controller.subscribeScene((state) => seen.push(state));
+    const pending = Promise.withResolvers<NativeForegroundState | null>();
+    f.readNativeForegroundState.mockReturnValueOnce(pending.promise);
+    if (source === 'touch') expect(f.controller.noteUserForegroundInteraction('touch')).toBe(true);
+    else void f.controller.reconcileFromNative('network-path');
+    expect(f.controller.getSceneState()).toBe('background');
+    f.emitRaw('background');
+    pending.resolve({
+      appState: 'background', windowSceneState: 'foregroundActive', hasVisibleWindow: true, hasKeyWindow: true,
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(seen).toEqual(['background']);
+    expect(f.controller.getSceneState()).toBe('background');
+    sub.remove();
+    f.controller.dispose();
+  });
+
   it('does not falsely wake a real background launch and throttles repeated passive probes', async () => {
     const f = createFixture('background');
     const seen: AppStateStatus[] = [];

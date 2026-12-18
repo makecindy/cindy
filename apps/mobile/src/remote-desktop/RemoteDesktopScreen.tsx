@@ -6,6 +6,7 @@ import {
   foldDesktopRegion,
 } from "./foldDesktopLayout";
 import { useAdaptiveWindow } from "@/platform/AdaptiveWindowContext";
+import { getSceneAppState, subscribeSceneAppState } from "@/platform/appForegroundState";
 import { controlRegion } from "@/platform/windowGeometry";
 import { FoldDesktopKeyboard } from "./FoldDesktopKeyboard";
 import { remoteClipboardIntent } from "./remoteKeyInput";
@@ -38,7 +39,6 @@ import {
   type ComponentRef,
 } from "react";
 import {
-  AppState,
   Alert,
   ActivityIndicator,
   Dimensions,
@@ -492,7 +492,7 @@ export function RemoteDesktopSession({
   const exitLockPolicy = useRef(false);
   exitLockPolicy.current = lockOnExitLoaded && lockOnExit;
   const [status, setStatus] = useState("connecting");
-  const [appState, setAppState] = useState(AppState.currentState);
+  const [appState, setAppState] = useState(getSceneAppState);
   const [error, setError] = useState<string | null>(null);
   const [privacyStartUnsupported, setPrivacyStartUnsupported] = useState(false);
   const takeoverPromptOpen = useRef(false);
@@ -863,7 +863,7 @@ export function RemoteDesktopSession({
         .then((result) => {
           if (valid && result?.editable === true && active.current === current &&
               current.controlling && !viewOnlyRef.current && focusedRef.current &&
-              AppState.currentState === "active") {
+              getSceneAppState() === "active") {
             setFullKeys(false);
             setKeyboard(true);
           }
@@ -1070,7 +1070,7 @@ export function RemoteDesktopSession({
         generation.current !== epoch ||
         active.current !== current ||
         !current?.controlling ||
-        AppState.currentState !== "active"
+        getSceneAppState() !== "active"
       )
         throw new Error("DESKTOP_LEASE_EXPIRED");
     };
@@ -1418,7 +1418,7 @@ export function RemoteDesktopSession({
       actualPresentation.current ||
       !focusedRef.current ||
       linkRef.current.status !== "online" ||
-      AppState.currentState !== "active"
+      getSceneAppState() !== "active"
     )
       return;
     if (
@@ -1488,7 +1488,7 @@ export function RemoteDesktopSession({
         !lockOnExitLoaded ||
         !idleTimeoutLoaded ||
         !deviceId ||
-        AppState.currentState !== "active"
+        getSceneAppState() !== "active"
       )
         return;
       if (!recovery.current.returned || displayId) recentDirect.current = null;
@@ -1541,7 +1541,7 @@ export function RemoteDesktopSession({
               current === generation.current &&
               alive.current &&
               (!privacyRequired.current ||
-                (focusedRef.current && AppState.currentState === "active")),
+                (focusedRef.current && getSceneAppState() === "active")),
             onCapabilities: (result) => {
               mark("capabilities");
               if (targetDisplayId && !result.displays.some((item) => item.id === targetDisplayId))
@@ -1716,7 +1716,7 @@ export function RemoteDesktopSession({
         if (
           alive.current &&
           focusedRef.current &&
-          AppState.currentState === "active"
+          getSceneAppState() === "active"
         )
           fail(new Error("DESKTOP_CONNECTION_TIMEOUT"));
       },
@@ -1755,7 +1755,7 @@ export function RemoteDesktopSession({
     } else pause(exiting);
   };
   const pausePresentation = (exiting = false) => {
-    if (AppState.currentState === "background") endBackground(exiting);
+    if (getSceneAppState() === "background") endBackground(exiting);
     else pause(exiting);
   };
   const leave = async (returnToSource = navigation.current.onBack) => {
@@ -1877,7 +1877,7 @@ export function RemoteDesktopSession({
 
   useEffect(() => {
     alive.current = true;
-    const subscription = AppState.addEventListener("change", (state) => {
+    const subscription = subscribeSceneAppState((state) => {
       setAppState(state);
       send({ type: "statsVisibility", hidden: state !== "active" });
       if (state !== "active" && privacyRequired.current && connecting.current) {
@@ -1915,6 +1915,7 @@ export function RemoteDesktopSession({
       )
         void connectRef.current();
     });
+    setAppState(getSceneAppState());
     let heartbeatBusy: string | null = null;
     const heartbeat = setInterval(() => {
       const current = active.current;
@@ -1925,7 +1926,7 @@ export function RemoteDesktopSession({
       ) {
         if (
           !focusedRef.current ||
-          AppState.currentState !== "active" ||
+          getSceneAppState() !== "active" ||
           linkRef.current.status !== "online"
         )
           return;
@@ -1945,7 +1946,7 @@ export function RemoteDesktopSession({
           pipPrepared.current &&
           linkRef.current.status !== "online" &&
           !canRetainMedia()) ||
-        (presentation.current && AppState.currentState !== "active")
+        (presentation.current && getSceneAppState() !== "active")
       )
         return;
       heartbeatBusy = current.lease;
@@ -1962,7 +1963,7 @@ export function RemoteDesktopSession({
             presentation.current ||
             actualPresentation.current ||
             !focusedRef.current ||
-            AppState.currentState !== "active"
+            getSceneAppState() !== "active"
           )
             return;
           if (current.privacyActive && result.controlling !== true) {
@@ -2481,7 +2482,7 @@ export function RemoteDesktopSession({
             previousActive: actualPresentation.current,
             preparing: presentationTimer.current !== null,
             focused: focusedRef.current,
-            appState: AppState.currentState,
+            appState: getSceneAppState(),
           },
         );
         const authorized = !NativeRemoteDesktopView || pipPrepared.current;
@@ -2492,7 +2493,7 @@ export function RemoteDesktopSession({
           !pipPrepared.current &&
           presentationTimer.current !== null &&
           settingInFlight.current &&
-          (AppState.currentState !== "active" || !focusedRef.current)
+          (getSceneAppState() !== "active" || !focusedRef.current)
         ) {
           pausePresentation(!focusedRef.current);
           if (!focusedRef.current) navigation.current.onEnded?.();
@@ -2520,7 +2521,7 @@ export function RemoteDesktopSession({
           !restoringPresentation.current
         ) {
           recovery.current.enabled = false;
-          if (AppState.currentState === "background") endBackground(true);
+          if (getSceneAppState() === "background") endBackground(true);
           else void stop(false, true);
           navigation.current.onEnded?.();
         } else if (!presentation.current) {
@@ -2529,7 +2530,7 @@ export function RemoteDesktopSession({
             void remotePresentation?.playback(false).catch(() => {});
           if (
             !NativeRemoteDesktopView &&
-            AppState.currentState === "background"
+            getSceneAppState() === "background"
           )
             endBackground();
         }
@@ -2563,7 +2564,7 @@ export function RemoteDesktopSession({
           "remote desktop presentation failed",
           {
             focused: focusedRef.current,
-            appState: AppState.currentState,
+            appState: getSceneAppState(),
             reason: message.reason,
             description: message.description,
             failureReason: message.failureReason,
@@ -2602,7 +2603,7 @@ export function RemoteDesktopSession({
         setSettingNotice(t("remoteDesktop.pipUnavailable"));
         setControlPage("controls");
         setOperations(true);
-        if (AppState.currentState === "background")
+        if (getSceneAppState() === "background")
           endBackground(!focusedRef.current);
         else if (!focusedRef.current) void stop(false, true);
         if (!focusedRef.current) navigation.current.onEnded?.();
@@ -2648,7 +2649,7 @@ export function RemoteDesktopSession({
         recordRemoteDesktopMediaFallbackDiagnostic(message.reason);
         mobileDebugLog("warn", "lifecycle", "remote desktop media fallback", {
           pipActive: actualPresentation.current,
-          appState: AppState.currentState,
+          appState: getSceneAppState(),
           retry: message.retry !== false,
           reason: [
             "background",
@@ -2689,7 +2690,7 @@ export function RemoteDesktopSession({
       case "network": {
         const transport = message.transport;
         if (
-          !streaming.current || status === "reconnecting" || AppState.currentState !== "active" ||
+          !streaming.current || status === "reconnecting" || getSceneAppState() !== "active" ||
           (message.attemptId !== undefined && !viewerMedia.matches(message.attemptId)) ||
           (transport !== "video" && transport !== "direct" && transport !== "relay")
         )
@@ -3045,7 +3046,7 @@ export function RemoteDesktopSession({
           elapsedMs: Math.round(performance.now() - startedAt),
           enter,
           reused: alreadyAuthorized,
-          appState: AppState.currentState,
+          appState: getSceneAppState(),
         },
       );
       send({ type: "control", enabled: false });
@@ -3067,7 +3068,7 @@ export function RemoteDesktopSession({
       if (
         !enter &&
         presentationReturnedToActive.current &&
-        AppState.currentState === "active" &&
+        getSceneAppState() === "active" &&
         !actualPresentation.current
       ) {
         presentation.current = actualPresentation.current;
@@ -3214,7 +3215,7 @@ export function RemoteDesktopSession({
   const canSwitchDisplay = () =>
     !viewerMedia.waitingForDisplay &&
     focusedRef.current &&
-    AppState.currentState === "active" &&
+    getSceneAppState() === "active" &&
     !presentation.current &&
     !actualPresentation.current &&
     !connecting.current &&
@@ -3286,7 +3287,7 @@ export function RemoteDesktopSession({
     const hint = viewerSession.current.takeWindowDisplay(raw);
     if (
       !hint || !canInput || !focusedRef.current ||
-      AppState.currentState !== "active" || presentation.current ||
+      getSceneAppState() !== "active" || presentation.current ||
       actualPresentation.current
     )
       return;
