@@ -110,6 +110,7 @@ async function resolveBinary(): Promise<string> {
       digest.update(await fs.readFile(path.join(sourceRoot, 'windows-input', 'src', 'privacy.rs')));
       digest.update(await fs.readFile(path.join(sourceRoot, 'windows-input', 'src', 'standby.rs')));
       digest.update(await fs.readFile(path.join(sourceRoot, 'windows-input', 'src', 'verify.rs')));
+      digest.update(await fs.readFile(path.join(sourceRoot, 'windows-input', 'src', 'scroll.rs')));
       digest.update(
         await fs.readFile(path.join(sourceRoot, 'windows-input', 'src', 'selection.rs')),
       );

@@ -36,6 +36,7 @@ import {
   HOOK_FEATURE_PROVIDER_PREFS,
   HOOK_FEATURE_PROVIDER_TELEGRAM,
   HOOK_FEATURE_PROVIDER_WECOM,
+  HOOK_FEATURE_PROVIDER_DINGTALK,
   HOOK_FEATURE_PROVIDER_X,
   HOOK_FEATURE_SESSION_PICKER,
   HOOK_FEATURE_SESSION_NEW,
@@ -129,6 +130,7 @@ import {
 } from './discordDeepLink.js';
 import type { HookIdentityRejection, HookTransport, HookTransportOpts, HookTransportStatus } from './transport.js';
 import {
+  dingtalkLaneIdentityOf,
   discordLaneIdentityOf,
   feishuLaneIdentityOf,
   providerForExternalKey,
@@ -172,6 +174,8 @@ export interface HookControlManagerDeps {
   explicitDiscordBinding?: boolean;
   getWecomUrl?: () => string;
   explicitWecomBinding?: boolean;
+  getDingtalkUrl?: () => string;
+  explicitDingtalkBinding?: boolean;
   getAuthToken: () => Promise<string | null>;
   refreshAuthToken: () => Promise<boolean>;
   deviceInfo: () => { deviceId: string; deviceName: string };
@@ -287,7 +291,7 @@ export interface HookSlackToolAvailability {
   bindings: Array<{ teamId: string; teamName: string | null }>;
 }
 
-export type OfficialImProvider = 'telegram' | 'feishu' | 'discord' | 'wecom';
+export type OfficialImProvider = 'telegram' | 'feishu' | 'discord' | 'wecom' | 'dingtalk';
 
 export interface OfficialImProviderAvailability {
   provider: OfficialImProvider;
@@ -320,6 +324,8 @@ export class HookNotConnectedError extends Error {
             ? 'discord provider connection is not connected'
             : provider === 'wecom'
             ? 'wecom provider connection is not connected'
+            : provider === 'dingtalk'
+            ? 'dingtalk provider connection is not connected'
             : provider === 'slack'
             ? 'slack hook connection is not connected'
             : 'hook connection is not connected',
@@ -340,6 +346,8 @@ export function hookNotConnectedIpcMessage(provider: HookProvider | null): strin
         ? 'Discord provider is not connected'
         : provider === 'wecom'
         ? 'WeCom provider is not connected'
+        : provider === 'dingtalk'
+        ? 'DingTalk provider is not connected'
         : provider === 'slack'
         ? 'slack hook is not connected'
         : 'hook is not connected';
@@ -397,6 +405,7 @@ function defaultWorkspaceOf(
     | 'feishuDefaultWorkspace'
     | 'discordDefaultWorkspace'
     | 'wecomDefaultWorkspace'
+    | 'dingtalkDefaultWorkspace'
   >,
   provider: HookProvider | undefined,
 ): string | null {
@@ -405,6 +414,7 @@ function defaultWorkspaceOf(
   if (provider === 'feishu') return config.feishuDefaultWorkspace;
   if (provider === 'discord') return config.discordDefaultWorkspace;
   if (provider === 'wecom') return config.wecomDefaultWorkspace;
+  if (provider === 'dingtalk') return config.dingtalkDefaultWorkspace;
   return null;
 }
 
@@ -526,6 +536,8 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     explicitDiscordBinding = false,
     getWecomUrl = () => '',
     explicitWecomBinding = false,
+    getDingtalkUrl = () => '',
+    explicitDingtalkBinding = false,
     getAuthToken,
     refreshAuthToken,
     deviceInfo,
@@ -874,14 +886,14 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
     HOOK_FEATURE_PROVIDER_WECOM,
   ] as const;
 
-  const wecomLinkActions = new Set(['open_connect_url', 'copy_connect_url', 'open_provider', 'add_to_group']);
+  const bindCodeOnlyLinkActions = new Set(['open_connect_url', 'copy_connect_url', 'open_provider', 'add_to_group']);
 
-  function withoutWecomLinks(payload: ProviderBindStatusPayload): ProviderBindStatusPayload {
+  function withoutBindCodeOnlyLinks(payload: ProviderBindStatusPayload): ProviderBindStatusPayload {
     return {
       ...payload,
       connectUrl: null,
       remediationUrl: null,
-      actions: payload.actions.filter((action) => !wecomLinkActions.has(action)),
+      actions: payload.actions.filter((action) => !bindCodeOnlyLinkActions.has(action)),
     };
   }
 
@@ -923,9 +935,60 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       if (payload.bindCode === null || payload.bindCode === undefined) {
         throw new Error('WeCom binding attempt carries no bind code');
       }
-      return withoutWecomLinks(payload);
+      return withoutBindCodeOnlyLinks(payload);
     },
-    normalizeBindingPayload: withoutWecomLinks,
+    normalizeBindingPayload: withoutBindCodeOnlyLinks,
+    actionUrl: () => null,
+    autoOpenConnectUrl: false,
+  };
+
+  const dingtalkProviderFeatures = [
+    HOOK_FEATURE_PROVIDER_BIND,
+    HOOK_FEATURE_PROVIDER_PREFS,
+    HOOK_FEATURE_PROVIDER_DINGTALK,
+  ] as const;
+
+  const dingtalkConfig: NeutralProviderConfig = {
+    provider: 'dingtalk',
+    label: 'DingTalk',
+    getUrl: getDingtalkUrl,
+    notConfiguredError: 'DingTalk service endpoint is not configured',
+    requiredFeatures: dingtalkProviderFeatures,
+    helloFeatures: dingtalkProviderFeatures,
+    isEnabled: () => store.get().dingtalkEnabled,
+    setEnabled: (enabled) => {
+      store.setProviderEnabled('dingtalk', enabled);
+    },
+    restoreCachedBinding: () => {
+      const cached = store.get().dingtalkBindingCache;
+      if (cached === null) return null;
+      return {
+        provider: 'dingtalk',
+        state: 'confirmed',
+        attemptId: null,
+        bindingId: cached.bindingId,
+        principalId: cached.principalId,
+        principalName: cached.principalName,
+        scopeId: cached.scopeId,
+        scopeName: cached.scopeName,
+        connectUrl: null,
+        bindCode: null,
+        expiresAt: null,
+        reason: null,
+        remediationUrl: null,
+        actions: ['revoke'],
+      };
+    },
+    writeBindingCache: (entry) => {
+      store.setProviderBindingCache('dingtalk', entry);
+    },
+    normalizePendingPayload: (payload) => {
+      if (payload.bindCode === null || payload.bindCode === undefined) {
+        throw new Error('DingTalk binding attempt carries no bind code');
+      }
+      return withoutBindCodeOnlyLinks(payload);
+    },
+    normalizeBindingPayload: withoutBindCodeOnlyLinks,
     actionUrl: () => null,
     autoOpenConnectUrl: false,
   };
@@ -962,8 +1025,9 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
   const feishuLane = createNeutralLane(feishuConfig);
   const discordLane = createNeutralLane(discordConfig);
   const wecomLane = createNeutralLane(wecomConfig);
+  const dingtalkLane = createNeutralLane(dingtalkConfig);
   restoreFeishuBindings();
-  const lanes: readonly NeutralProviderLane[] = [telegramLane, xLane, feishuLane, discordLane, wecomLane];
+  const lanes: readonly NeutralProviderLane[] = [telegramLane, xLane, feishuLane, discordLane, wecomLane, dingtalkLane];
   const laneByProvider = new Map<NeutralHookProvider, NeutralProviderLane>(
     lanes.map((lane) => [lane.config.provider, lane]),
   );
@@ -1011,7 +1075,8 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
   }
 
   function usesBindCodeOnlyBinding(provider: NeutralHookProvider): boolean {
-    return (provider === 'discord' && explicitDiscordBinding) || (provider === 'wecom' && explicitWecomBinding);
+    return (provider === 'discord' && explicitDiscordBinding) || (provider === 'wecom' && explicitWecomBinding) ||
+      (provider === 'dingtalk' && explicitDingtalkBinding);
   }
 
   function usesExplicitBinding(provider: NeutralHookProvider): boolean {
@@ -1414,7 +1479,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       defaultWorkspace: defaultWorkspaceOf(store.get(), lane.config.provider),
       companionBotId: lane.config.provider === 'x'
         ? store.get().xCompanionBotId ?? null
-        : store.get().companionBotIds?.[lane.config.provider as 'telegram' | 'feishu' | 'discord' | 'wecom'] ?? null,
+        : store.get().companionBotIds?.[lane.config.provider as 'telegram' | 'feishu' | 'discord' | 'wecom' | 'dingtalk'] ?? null,
     };
   }
 
@@ -1439,6 +1504,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
       feishu: laneView(feishuLane),
       discord: laneView(discordLane),
       wecom: laneView(wecomLane),
+      dingtalk: laneView(dingtalkLane),
     };
   }
 
@@ -1571,7 +1637,8 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         view.bindingId &&
         view.principalId &&
         view.scopeId &&
-        (view.scopeName || lane.config.provider === 'discord' || lane.config.provider === 'wecom')
+        (view.scopeName || lane.config.provider === 'discord' || lane.config.provider === 'wecom' ||
+          lane.config.provider === 'dingtalk')
       ) {
         lane.config.writeBindingCache({
           bindingId: view.bindingId,
@@ -2851,6 +2918,16 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
           lane.binding?.state !== 'confirmed' ||
           lane.binding.scopeId !== wecomIdentity.botId ||
           lane.binding.principalId !== wecomIdentity.userId);
+      const dingtalkIdentity =
+        provider === 'dingtalk' ? dingtalkLaneIdentityOf(msg.payload.externalKey) : null;
+      const dingtalkBindingMismatch =
+        provider === 'dingtalk' &&
+        (dingtalkIdentity === null ||
+          lane === null ||
+          lane.awaitingStateSnapshot ||
+          lane.binding?.state !== 'confirmed' ||
+          lane.binding.scopeId !== dingtalkIdentity.scopeId ||
+          lane.binding.principalId !== dingtalkIdentity.staffId);
       log.info(
         `task.dispatch received: requestId=${msg.payload.requestId} provider=${provider ?? 'unknown'} sessionId=${msg.payload.sessionId ?? '(new/bound)'}`,
       );
@@ -2860,7 +2937,8 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         telegramGroupPrincipalMismatch ||
         feishuBindingMismatch ||
         discordBindingMismatch ||
-        wecomBindingMismatch
+        wecomBindingMismatch ||
+        dingtalkBindingMismatch
       ) {
         log.warn(
           `task.dispatch rejected for unsupported or mismatched provider: requestId=${msg.payload.requestId}`,
@@ -3512,6 +3590,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
         feishu: describe('feishu'),
         discord: describe('discord'),
         wecom: describe('wecom'),
+        dingtalk: describe('dingtalk'),
       };
     },
     getWorkspacePrefs() {

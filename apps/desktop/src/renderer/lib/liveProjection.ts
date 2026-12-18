@@ -25,6 +25,85 @@ html, body, #root, [data-plugin-ui-element="workspace"] { height: 100vh !importa
   [data-scroll-container] pre { overflow-wrap: anywhere; white-space: pre-wrap; }
 }`;
 
+function mirrorBrowserPanels(host: Document, view: Document) {
+  const selector = '[data-pool-tab-id][data-pool-presentation="visible"] > webview';
+  const panels = new Map<HTMLElement, { canvas: HTMLCanvasElement; busy: boolean }>();
+
+  async function paint(source: HTMLElement, panel: { canvas: HTMLCanvasElement; busy: boolean }) {
+    if (panel.busy) return;
+    panel.busy = true;
+    const { canvas } = panel;
+    const current = () =>
+      panels.get(source) === panel &&
+      canvas.isConnected &&
+      source.isConnected &&
+      source.matches(selector) &&
+      source.parentElement?.dataset.poolTabId === canvas.parentElement?.dataset.browserTabSlot;
+    try {
+      const tabId = source.parentElement?.dataset.poolTabId;
+      if (!tabId) return;
+      const { data } = await host.defaultView!.electronAPI.rsbBrowserBridge.captureScreenshotData({
+        tabId,
+      });
+      if (!current()) return;
+      const bytes = new Uint8Array(data);
+      const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
+      try {
+        if (!current()) return;
+        if (canvas.width !== bitmap.width) canvas.width = bitmap.width;
+        if (canvas.height !== bitmap.height) canvas.height = bitmap.height;
+        canvas.getContext('2d')?.drawImage(bitmap, 0, 0);
+      } finally {
+        bitmap.close();
+      }
+    } catch {
+      canvas.remove();
+    } finally {
+      panel.busy = false;
+    }
+  }
+
+  function sync() {
+    for (const [source, panel] of panels) {
+      if (
+        !source.isConnected ||
+        !source.matches(selector) ||
+        !panel.canvas.isConnected ||
+        source.parentElement?.dataset.poolTabId !==
+          panel.canvas.parentElement?.dataset.browserTabSlot
+      ) {
+        panel.canvas.remove();
+        panels.delete(source);
+      }
+    }
+    for (const source of host.querySelectorAll<HTMLElement>(selector)) {
+      const id = source.parentElement?.dataset.poolTabId;
+      if (!id || !host.defaultView?.electronAPI?.rsbBrowserBridge?.captureScreenshotData) continue;
+      let panel = panels.get(source);
+      if (!panel) {
+        const slot = Array.from(view.querySelectorAll<HTMLElement>('[data-browser-tab-slot]')).find(
+          (el) => el.dataset.browserTabSlot === id,
+        );
+        if (!slot) continue;
+        const canvas = view.createElement('canvas');
+        canvas.style.cssText =
+          'position:absolute;inset:0;width:100%;height:100%;object-fit:contain;pointer-events:none';
+        slot.prepend(canvas);
+        panel = { canvas, busy: false };
+        panels.set(source, panel);
+      }
+      void paint(source, panel);
+    }
+  }
+  sync();
+  const timer = window.setInterval(sync, 300);
+  return () => {
+    window.clearInterval(timer);
+    for (const panel of panels.values()) panel.canvas.remove();
+    panels.clear();
+  };
+}
+
 export function projectLiveView(host: Document, view: Document) {
   let stopped = false;
   const nodes = new WeakMap<Node, Node>([
@@ -219,6 +298,7 @@ export function projectLiveView(host: Document, view: Document) {
   });
   host.addEventListener('scroll', onScroll, true);
   host.addEventListener('input', onInput, true);
+  const stopPanels = mirrorBrowserPanels(host, view);
   const tick = window.setInterval(() => {
     for (const canvas of canvases) {
       if (!canvas.isConnected) {
@@ -234,6 +314,7 @@ export function projectLiveView(host: Document, view: Document) {
   void view.fonts?.ready.then(queue);
   return () => {
     stopped = true;
+    stopPanels();
     observer.disconnect();
     host.removeEventListener('scroll', onScroll, true);
     host.removeEventListener('input', onInput, true);

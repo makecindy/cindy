@@ -4338,6 +4338,7 @@ export async function runSubscriptionAccountCommand(
   assertCanMerge?: () => void,
   reviewedDefault?: import('../../shared/subscriptionAccounts.js').LinkedLogin,
 ): Promise<SubscriptionPoolView> {
+  if (command.action === 'accept-sign-in') throw new Error('Account not found');
   const state = currentRuntime();
   assertOwner(state);
   const ref = resolveSubscriptionPoolProvider(command.providerId);

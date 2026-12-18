@@ -395,10 +395,10 @@ export function createDefaultPlatformAdapter(
     async releaseInput() {
       await nativeInput.release();
     },
-    ...(platform === 'win32' && !options.onInput
+    ...((platform === 'win32' || platform === 'darwin') && !options.onInput
       ? {
-          editableAvailable: nativeInput.windowsEditable.editableAvailable,
-          editableAt: nativeInput.windowsEditable.editableAt,
+          editableAvailable: nativeInput.editableClick.editableAvailable,
+          editableAt: nativeInput.editableClick.editableAt,
         }
       : {}),
     ...(nativeInput.getBinaryPath() && platform !== 'linux'

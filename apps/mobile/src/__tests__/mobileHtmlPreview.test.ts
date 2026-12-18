@@ -37,7 +37,8 @@ vi.mock("@/session/remoteAbsFileFetch", () => ({
 vi.mock("@/device-link/remoteRetry", () => ({
   withTransientRemoteRetry: (operation: () => unknown) => operation(),
 }));
-vi.mock("@/device-link/peerFileRegistry", () => ({
+vi.mock("@/device-link/peerFileRegistry", async (original) => ({
+  ...await original<typeof import("@/device-link/peerFileRegistry")>(),
   releasePeerMedia: (uri: string) => {
     mocks.released.push(uri);
     mocks.contents.delete(uri);
@@ -503,6 +504,32 @@ describe("on-demand mobile HTML previews", () => {
   const token = "01".repeat(24);
   const request = (id: string, path: string) => mocks.listeners.get("resourceRequest")!({ token, id, path });
   beforeEach(() => { mocks.demand = true; });
+
+  it('checks cached resources against the host without forcing another download, but reload bypasses cache', async () => {
+    const { deps } = setup();
+    const { saved } = previewCache();
+    const remote = await vi.importActual<typeof import('@/session/remoteAbsFileFetch')>('@/session/remoteAbsFileFetch');
+    mocks.remote.mockImplementation(remote.fetchRemoteAbsFileOnce);
+    const fetch = vi.fn(async () => ({
+      ossKey: '', mimeType: 'application/octet-stream', size: 3, inlineBase64: 'bmV3',
+    }));
+    deps.maker.fetchRemoteMedia = fetch;
+    saved.set('a.bin', new TextEncoder().encode('old'));
+    const open = (preferCache: boolean) =>
+      prepareMobileHtmlPreview('/site/index.html', deps, new AbortController().signal, undefined, preferCache);
+    const preview = await open(true);
+    request('cached', 'a.bin');
+    await vi.waitFor(() => expect(new TextDecoder().decode(saved.get('a.bin'))).toBe('new'));
+    const url = expect.stringContaining('path=%2Fsite%2Fa.bin&baseDir=%2Fsite&maxBytes=');
+    expect(fetch).toHaveBeenLastCalledWith(url, expect.objectContaining({ revalidate: true, stream: false }));
+    expect(fetch).not.toHaveBeenCalledWith(url, expect.objectContaining({ skipCache: true }));
+    expect(new TextDecoder().decode(mocks.contents.get('file:///cache/html-previews/' + token + '/1'))).toBe('old');
+    await preview.close();
+    const reload = await open(false);
+    mocks.listeners.get('resourceRequest')!({ token: '02'.repeat(24), id: 'manual', path: 'a.bin' });
+    await vi.waitFor(() => expect(fetch).toHaveBeenLastCalledWith(url, expect.objectContaining({ skipCache: true })));
+    await reload.close();
+  });
 
   it("keeps a slow entry in preparation, reports bytes, then serves it without another download", async () => {
     vi.useFakeTimers();

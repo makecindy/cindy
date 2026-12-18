@@ -70,6 +70,8 @@ const names = new Set([
   'initialize',
   'receiveHostAuthState',
   'getCurrentUserId',
+  'getDeviceId',
+  'getRetiredDeviceIds',
   'invalidateSession',
   'refresh',
   'scheduleRefresh',
@@ -181,7 +183,7 @@ return {
   clearRuntimeAuth: () => clearAuth({ preservePersistedRefreshToken: true }),
   renewPassport: (client) => productionRefreshPassportSessionSingleFlight(client, 'global', 'passport-original'),
   hostAuth: (reader) => { authRefreshOverride = reader; },
-  getCurrentUserId, receiveHostAuthState,
+  getCurrentUserId, getDeviceId, getRetiredDeviceIds, receiveHostAuthState,
   seedStalePerAccountState: () => {
     currentUser = { id: 'stale-a' };
     accessToken = 'stale-token-a';
@@ -1275,6 +1277,17 @@ describe('delegated Host owner state', () => {
     expect(h.deps.commitVolatileAppSession).toHaveBeenLastCalledWith('signed-out');
     expect(h.saved).toEqual(original);
   });
+  it('reports the connected Host device without importing the desktop identity into its history', async () => {
+    const h = setup();
+    expect(h.getDeviceId()).toBe('test-device');
+    h.hostAuth(async () => ({ isAuthenticated: true, user: { id: 'host-owner' }, deviceId: 'service-device' }));
+    await h.start();
+    expect(h.getDeviceId()).toBe('service-device');
+    expect(h.getRetiredDeviceIds()).toEqual([]);
+    h.receiveHostAuthState({ isAuthenticated: false, user: null, deviceId: null });
+    expect(h.getDeviceId()).toBe('test-device');
+  });
+
   it('commits the remote owner at startup and clears it on a logout event', async () => {
     const h = setup();
     const state = { isAuthenticated: true, user: { id: 'host-owner' } };

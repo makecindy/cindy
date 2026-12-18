@@ -98,7 +98,13 @@ export function AwayFromComputerSection() {
   const modernPermissions = usesMacProtectionOverride(platform, window.electronAPI?.osRelease);
   const openPermission = async () => {
     try {
-      await window.electronAPI.remoteDesktop.openPermission('accessibility');
+      const opened = await window.electronAPI.openExternal(
+        'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility',
+      );
+      if (!opened.success) {
+        toast.error(t('settings.computerUse.directControl.toast.openPermissionSettingsFailed'));
+        return;
+      }
       await awayGuard.refresh();
     } catch {
       toast.error(t('settings.computerUse.directControl.toast.openPermissionSettingsFailed'));
