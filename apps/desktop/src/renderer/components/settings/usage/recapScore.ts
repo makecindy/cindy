@@ -1,6 +1,7 @@
 import type { RecapTheme } from './recapThemes';
 
 const tones = {
+  story: [38, 35, 31, 33, 35, 31, 33, 38, 35, 38],
   pulse: [33, 29, 36, 31, 33],
   prism: [42, 38, 35, 37, 42],
   lanterns: [38, 33, 35, 31, 38],
@@ -54,7 +55,8 @@ export function renderScore(theme: RecapTheme, duration: number) {
           : theme === 'orbit'
             ? [12, 19, 24, 26, 31, 26, 19, 24]
             : [12, 19, 24, 28, 26, 24, 19, 28];
-  for (const [i, root] of tones[theme].entries()) {
+  const bars = tones[theme].slice(0, Math.ceil(duration / 4));
+  for (const [i, root] of bars.entries()) {
     const at = 4 * i;
     const third =
       theme === 'train'
@@ -64,7 +66,7 @@ export function renderScore(theme: RecapTheme, duration: number) {
     for (const [index, interval] of [0, 7, 28, 19].entries()) {
       voice(at, chord(interval), index === 0 ? 0.154 : 0.056, 0.32, 6.5, index * 0.24 - 0.31);
     }
-    for (let j = 0; j < (i === 4 ? 4 : 8); j++) {
+    for (let j = 0; j < (i === bars.length - 1 ? 4 : 8); j++) {
       if (theme === 'lanterns' && (j === 1 || j === 5 || j === 7)) continue;
       const time = at + j * 0.5 + (j % 2 === 1 && theme === 'vinyl' ? 0.068 : 0);
       const note = chord(notes[j]);
@@ -95,8 +97,8 @@ export function renderScore(theme: RecapTheme, duration: number) {
     for (const [j, n] of [31, 33, 31, 26, 24].entries()) {
       if (theme === 'lanterns' && (j === 1 || j === 5 || j === 7)) continue;
       const time = at + [0.04, 0.84, 1.53, 2.03, 3.03][j];
-      if (i === 4 && j > 2) break;
-      const key = i === 4 ? root + [24, 31, 36][j] : root + n;
+      if (i === bars.length - 1 && j > 2) break;
+      const key = i === bars.length - 1 ? root + [24, 31, 36][j] : root + n;
       voice(time, key, 0.091, 0.025, 2.32, -0.11);
       voice(time, key + 12, 0.019, 0.007, 0.89, 0.13);
     }

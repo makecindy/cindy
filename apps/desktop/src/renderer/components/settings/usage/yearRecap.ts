@@ -1,7 +1,9 @@
+import type { Story, StoryPage } from './recapStory';
 import type { UsageHistoryPayload } from '@/hooks/useUsageHistory';
 
 export interface YearRecap {
   year: number;
+  story?: Story;
   first: string;
   through: string;
   days: { day: string; tokens: number; ordinal: number }[];
@@ -162,4 +164,4 @@ export function formatRecapTokens(value: number, language: string) {
   return compact + ' tokens';
 }
 
-export type RecapScene = ReturnType<typeof recapScenes>[number];
+export type RecapScene = ReturnType<typeof recapScenes>[number] & { chapter?: StoryPage };

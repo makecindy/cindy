@@ -86,6 +86,7 @@ export interface UsageHistoryPayload {
   };
   anomaly: { isAnomalous: boolean; trailing7DayAvg: RegionalMoney | null };
   devices?: UsageHistoryDevice[];
+  activeComputersByYear?: Record<string, number>;
   devicesSyncing?: boolean;
   taskDaily?: Array<{ day: string; taskKey: string; tokens: number; auxiliaryTokens?: number }>;
   tasks?: UsageHistoryTask[];
@@ -181,6 +182,7 @@ interface StoredUsageHistoryPayload {
   totals?: unknown;
   anomaly?: unknown;
   devices?: unknown;
+  activeComputersByYear?: Record<string, number>;
 }
 
 function finiteNumber(value: unknown, fallback = 0): number {
@@ -344,6 +346,7 @@ function readSnapshot(scopeKey: string): UsageHistoryPayload | null {
     return {
       ...(Array.isArray(parsed.currencies) ? { currencies: parsed.currencies.filter((v): v is MoneyCurrency => v === 'USD' || v === 'CNY') } : {}),
       ...(devices ? { devices } : {}),
+      ...(parsed.activeComputersByYear ? { activeComputersByYear: parsed.activeComputersByYear } : {}),
       generatedAt: finiteNumber(parsed.generatedAt, Date.now()),
       todayKey: typeof parsed.todayKey === 'string' ? parsed.todayKey : '',
       stale: parsed.stale === true,

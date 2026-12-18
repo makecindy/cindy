@@ -18,13 +18,23 @@ import {
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
+import { Slider } from '@/components/ui/slider';
 import { Select } from '@/components/ui/select';
 import { useReducedMotion } from '@/hooks/useReducedMotion';
 import { useWindowShown } from '@/hooks/useWindowVisible';
 import type { UsageHistoryPayload } from '@/hooks/useUsageHistory';
 import { USAGE_DEVICE_ALL, USAGE_DEVICE_LOCAL } from './UsageDeviceSelect';
-import { buildYearRecaps, recapScenes, RECAP_PAGE_MS, type YearRecap } from './yearRecap';
+import { buildYearRecaps, recapScenes, RECAP_PAGE_MS, type YearRecap, type RecapScene } from './yearRecap';
 import { recapThemes, type RecapTheme } from './recapThemes';
+import { getCachedProvidersSnapshot, hasProvidersSnapshotLoadFailed } from '@/lib/providersSnapshotStore';
+import {
+  analyzeYear,
+  currentConnections,
+  cursorPosition,
+  seekPeriod,
+  storyFrames,
+  storyWords,
+} from './recapStory';
 import { createRecapMovie } from './recapMovie';
 
 function Cover({
@@ -115,7 +125,8 @@ function Player({
   const [page, setPage] = useState(0);
   const [paused, setPaused] = useState(reduced);
   const [copied, setCopied] = useState<'ready' | 'pending' | 'done' | 'failed'>('ready');
-  const scenes = useMemo(
+  const [theme, setTheme] = useState<RecapTheme>(data.story ? 'story' : 'mountains');
+  const baseScenes = useMemo(
     () =>
       recapScenes(data, i18n.language, {
         title: t('usageHistory.recap.title'),
@@ -127,12 +138,29 @@ function Player({
       }),
     [data, i18n.language, t],
   );
+  const scenes: RecapScene[] = useMemo(
+    () => (theme === 'story' ? storyFrames(data, baseScenes, storyWords(t), i18n.language) : baseScenes),
+    [data, baseScenes, theme, t, i18n.language],
+  );
+  const [periodIndex, setPeriodIndex] = useState(0);
+  const [scrubbed, setScrubbed] = useState(false);
   const last = page === scenes.length - 1;
   const scene = scenes[page];
+  const timeline = scene.chapter?.kind === 'timeline' ? data.story?.periods : undefined;
+  const selectedPeriod = timeline?.[periodIndex];
+  const periodLabel = selectedPeriod
+    ? [
+        selectedPeriod.from,
+        selectedPeriod.to,
+        ...selectedPeriod.top.map(
+          (i) => data.story!.models[i].name + ' ' + (selectedPeriod.shares[i] * 100).toFixed(1) + '%',
+        ),
+      ].join(' · ')
+    : '';
   const spoken = [scene.title, scene.value, scene.note, ...(scene.stats?.flat() ?? [])];
   if (scene.exact && !spoken.includes(scene.exact)) spoken.push(scene.exact);
   const [narrow, setNarrow] = useState(true);
-  const [theme, setTheme] = useState<RecapTheme>('mountains');
+
   const [music, setMusic] = useState(true);
   const [progress, setProgress] = useState<number | null>(null);
   const [failed, setFailed] = useState(false);
@@ -199,7 +227,10 @@ function Player({
         setMovie(next);
       })
       .catch(() => {
-        if (active) setTheme('mountains');
+        if (active) {
+          setTheme('mountains');
+          setPage(0);
+        }
       });
     return () => {
       active = false;
@@ -210,13 +241,16 @@ function Player({
     if (!movie || !shown) return;
     const draw = (ms: number) => {
       try {
+        if (timeline && scene.chapter)
+          setPeriodIndex(Math.floor(cursorPosition(timeline.length, scene.chapter, ms)));
         movie.draw(scene, page, ms, source);
       } catch {
         setTheme('mountains');
+        setPage(0);
         setPaused(true);
       }
     };
-    draw(reduced || ended ? RECAP_PAGE_MS / 2 : time.current);
+    draw((reduced && !scrubbed) || ended ? RECAP_PAGE_MS / 2 : time.current);
     if (ended || paused) return;
     let frame = 0;
     let before = performance.now();
@@ -236,15 +270,28 @@ function Player({
     };
     frame = requestAnimationFrame(update);
     return () => cancelAnimationFrame(frame);
-  }, [scene, page, last, shown, paused, reduced, movie, source, ended]);
+  }, [scene, page, last, shown, paused, reduced, movie, source, ended, scrubbed, timeline]);
 
   function seek(to: number, play = false) {
     if (to < 0 || to >= scenes.length) return;
+    setScrubbed(false);
     time.current = play ? 0 : RECAP_PAGE_MS / 2;
     setEnded(false);
     setCopied('ready');
     setPage(to);
     setPaused(!play);
+  }
+
+  function inspectPeriod(i: number) {
+    if (!timeline || !scene.chapter) return;
+    const { part, elapsed } = seekPeriod(timeline.length, scene.chapter.parts ?? 1, i);
+    const nextPage = page - (scene.chapter.part ?? 0) + part;
+    time.current = elapsed;
+    setPage(nextPage);
+    setPaused(true);
+    setScrubbed(true);
+    setPeriodIndex(i);
+    if (movie && nextPage === page) movie.draw(scene, page, elapsed, source);
   }
 
   async function copyPoster() {
@@ -280,23 +327,25 @@ function Player({
 
   return (
     <div>
-      <div className="mx-auto grid max-w-[644px] grid-cols-4 gap-2.5 px-1 pb-3 sm:grid-cols-7">
-        {recapThemes.map((item) => (
-          <Cover
-            key={item}
-            theme={item}
-            data={data}
-            selected={item === theme}
-            disabled={busy}
-            choose={() => {
-              if (theme !== item) {
-                setTheme(item);
-                setFailed(false);
-                seek(0, !reduced);
-              }
-            }}
-          />
-        ))}
+      <div className="mx-auto grid max-w-[644px] grid-cols-4 gap-2.5 px-1 pb-3 sm:grid-cols-[repeat(auto-fit,minmax(69px,1fr))]">
+        {recapThemes
+          .filter((item) => item !== 'story' || data.story)
+          .map((item) => (
+            <Cover
+              key={item}
+              theme={item}
+              data={data}
+              selected={item === theme}
+              disabled={busy}
+              choose={() => {
+                if (theme !== item) {
+                  setTheme(item);
+                  setFailed(false);
+                  seek(0, !reduced);
+                }
+              }}
+            />
+          ))}
       </div>
       <div onKeyDown={move} className={narrow ? 'mx-auto max-w-[492px]' : undefined}>
         <canvas
@@ -309,6 +358,25 @@ function Player({
         <div className="sr-only" aria-live="polite" aria-atomic="true">
           {spoken.join(' · ')}
         </div>
+        {timeline && (
+          <div
+            className="mx-auto flex max-w-[420px] items-center gap-3 pt-2 text-12 text-[var(--text-secondary)]"
+            onKeyDown={(e) => e.stopPropagation()}
+          >
+            <span>{timeline[0].from.slice(5)}</span>
+            <Slider
+              aria-label={scene.title}
+              aria-valuetext={periodLabel}
+              className="flex-1"
+              min={0}
+              max={timeline.length - 1}
+              step={1}
+              value={[periodIndex]}
+              onValueChange={([i]) => inspectPeriod(i)}
+            />
+            <span>{timeline[timeline.length - 1].to.slice(5)}</span>
+          </div>
+        )}
         <div className="flex gap-1">
           {scenes.map((item, index) => (
             <button
@@ -479,7 +547,20 @@ export function YearRecapButton({
     <Dialog.Root
       open={!!snapshot}
       onOpenChange={(open) => {
-        setSnapshot(open ? { years, partial } : null);
+        if (open) {
+          const connections =
+            deviceKind === 'remote' || hasProvidersSnapshotLoadFailed()
+              ? undefined
+              : currentConnections(getCachedProvidersSnapshot());
+          setSnapshot({
+            years: years.map((data) => {
+              const story = analyzeYear(data, history, connections);
+              if (story && deviceKind !== 'all') story.computers = 1;
+              return { ...data, story };
+            }),
+            partial,
+          });
+        } else setSnapshot(null);
         setIndex(open ? initialIndex : 0);
         if (open) gift?.remember();
         else {

@@ -31,7 +31,12 @@ export async function encodeRecap(options: {
     movie.draw(scenes[0], 0, 0, source);
     const fps = 24;
     const duration = (scenes.length * RECAP_PAGE_MS) / 1000;
-    const videoOptions = { width: canvas.width, height: canvas.height, bitrate: 2_350_000, frameRate: fps };
+    const videoOptions = {
+      width: canvas.width,
+      height: canvas.height,
+      bitrate: theme === 'story' ? 1_550_000 : 2_350_000,
+      frameRate: fps,
+    };
     const audioOptions = { sampleRate: 48000, numberOfChannels: 2, bitrate: 128000 };
     const mp4 =
       (await canEncodeVideo('avc', videoOptions)) && (!music || (await canEncodeAudio('aac', audioOptions)));

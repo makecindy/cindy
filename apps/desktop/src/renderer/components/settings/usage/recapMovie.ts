@@ -1,3 +1,4 @@
+import { drawStory } from '@/assets/recapStoryArt';
 import { createEdition, editions } from '@/assets/recapEditions';
 import type { RecapTheme } from './recapThemes';
 import lightLogo from '@/assets/cindy-logo-light.png';
@@ -27,6 +28,29 @@ export async function createRecapMovie(
       return image;
     }),
   );
+  if (theme === 'story') {
+    return {
+      draw: (scene: RecapScene, page: number, ms: number, source: string) => {
+        if (canvas.width !== w * scale || canvas.height !== h * scale) {
+          canvas.width = w * scale;
+          canvas.height = h * scale;
+        }
+        c.setTransform(scale, 0, 0, scale, 0, 0);
+        drawStory(
+          c,
+          data,
+          scene,
+          page,
+          ms,
+          source,
+          w,
+          logos[scene.chapter?.kind === 'timeline' || scene.chapter?.kind === 'pair' ? 1 : 0],
+          thumbnail,
+        );
+      },
+      dispose: undefined,
+    };
+  }
   if (theme === 'pulse' || theme === 'prism' || theme === 'lanterns') {
     const { createThreeMovie } = await import('@/assets/recap3d/stage');
     return createThreeMovie(theme, data, canvas, narrow, logos[theme === 'prism' ? 0 : 1], thumbnail);
