@@ -1,10 +1,16 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+
+const loggerWarn = vi.hoisted(() => vi.fn());
+vi.mock('../../logger.js', () => ({
+  createLogger: () => ({ warn: loggerWarn, debug: vi.fn(), info: vi.fn(), error: vi.fn() }),
+}));
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { ToolListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js';
 import { canonicalStdioEnvironment } from '../../../shared/stdioMcp.js';
 import {
   AppConnection,
   localMcpEnvironment,
+  stdioStartDiagnostic,
   sharedPluginConnection,
   sharedPluginConnectionCount,
   type AppServerConfig,
@@ -114,12 +120,26 @@ describe.each(['http', 'sse'] as const)('MCP App %s discovery cancellation', (tr
 });
 
 it('reports local startup failures without command arguments or environment values', async () => {
+  loggerWarn.mockClear();
   vi.spyOn(Client.prototype, 'connect').mockRejectedValue(new Error('spawn fixture-secret'));
   vi.spyOn(Client.prototype, 'close').mockResolvedValue(undefined);
   const connection = new AppConnection({ id: 'local', url: '', transport: 'stdio',
     stdio: { command: 'node', args: ['fixture-secret'], env: {} } });
   await expect(connection.tools()).rejects.toThrow(/^MCP_STDIO_START_FAILED$/);
+  expect(loggerWarn).toHaveBeenCalledWith('stdio mcp start failed', {
+    stage: 'connect', reason: 'start_failed', stderr: false,
+  });
+  expect(JSON.stringify(loggerWarn.mock.calls[0])).not.toContain('fixture-secret');
   await connection.close();
+});
+
+it('classifies safe stdio startup diagnostics from error codes', () => {
+  const enoent = Object.assign(new Error('spawn node ENOENT /secret'), { code: 'ENOENT' });
+  expect(stdioStartDiagnostic(enoent, true)).toEqual({ stage: 'connect', reason: 'executable_missing', stderr: true });
+  const denied = Object.assign(new Error('spawn node EACCES'), { code: 'EACCES' });
+  expect(stdioStartDiagnostic(denied, false)).toEqual({ stage: 'connect', reason: 'permission_denied', stderr: false });
+  expect(stdioStartDiagnostic(new Error('Connection timed out after 60000ms'), false))
+    .toEqual({ stage: 'connect', reason: 'init_timeout', stderr: false });
 });
 
 it('preserves explicit environment overrides under Windows and POSIX semantics', () => {

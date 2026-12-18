@@ -22,7 +22,30 @@ import {
 
 type AppServerNotification = Notification;
 import { RESOURCE_MIME_TYPE } from '@modelcontextprotocol/ext-apps/server';
+import { createLogger } from '../logger.js';
 import { MCP_APPS_EXTENSION } from './protocol.js';
+
+const log = createLogger('mcp-apps');
+const STDIO_START_LOG_INTERVAL_MS = 60_000;
+const stdioStartLogAt = new Map<string, number>();
+
+export function stdioStartDiagnostic(error: unknown, stderr: boolean): { stage: 'connect'; reason: string; stderr: boolean } {
+  const reasons = new Set<string>();
+  let current: unknown = error;
+  for (let depth = 0; depth < 4 && current && typeof current === 'object'; depth += 1) {
+    const { code, name, message } = current as { code?: unknown; name?: unknown; message?: unknown };
+    if (typeof code === 'string') reasons.add(code);
+    if (typeof name === 'string') reasons.add(name);
+    if (typeof message === 'string' && /timed?\s*out/i.test(message)) reasons.add('timeout');
+    current = (current as { cause?: unknown }).cause;
+  }
+  const reason = reasons.has('ENOENT') ? 'executable_missing'
+    : reasons.has('EACCES') || reasons.has('EPERM') ? 'permission_denied'
+    : reasons.has('timeout') || reasons.has('TimeoutError') || reasons.has('AbortError') || reasons.has('ETIMEDOUT') ? 'init_timeout'
+    : reasons.has('ConnectionClosed') ? 'connection_closed'
+    : 'start_failed';
+  return { stage: 'connect', reason, stderr };
+}
 
 export function localMcpEnvironment(overrides: Record<string, string>, platform = process.platform): Record<string, string> {
   const defaults = getDefaultEnvironment();
@@ -167,7 +190,7 @@ export class AppConnection {
               ...this.config.stdio!,
               env: localMcpEnvironment(this.config.stdio!.env),
               cwd: homedir(),
-              stderr: 'ignore',
+              stderr: 'pipe',
             })
           : this.config.transport === 'sse'
           ? new SSEClientTransport(url!, {
@@ -178,6 +201,10 @@ export class AppConnection {
               },
             })
           : new StreamableHTTPClientTransport(url!, { requestInit });
+      let stdioStderr = false;
+      if (local && transport instanceof StdioClientTransport) {
+        transport.stderr?.on('data', () => { stdioStderr = true; });
+      }
       const retire = () => {
         if (this.client !== client) return;
         this.client = undefined;
@@ -209,7 +236,15 @@ export class AppConnection {
       }).catch(async (error) => {
         retire();
         await client.close().catch(() => {});
-        if (local) throw new Error('MCP_STDIO_START_FAILED');
+        if (local) {
+          const now = Date.now();
+          const last = stdioStartLogAt.get(this.config.id) ?? 0;
+          if (now - last >= STDIO_START_LOG_INTERVAL_MS) {
+            stdioStartLogAt.set(this.config.id, now);
+            log.warn('stdio mcp start failed', stdioStartDiagnostic(error, stdioStderr));
+          }
+          throw new Error('MCP_STDIO_START_FAILED');
+        }
         throw error;
       });
     }
