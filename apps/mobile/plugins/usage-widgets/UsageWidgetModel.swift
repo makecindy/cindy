@@ -37,6 +37,11 @@ struct WidgetSource: Decodable, Identifiable {
   var stale: Bool? = nil
   var unusedAtReset: Bool? = nil
   var detail: WidgetDetail? = nil
+  var accountCount: Int? = nil
+  var countLabel: String? {
+    guard let count = accountCount, count > 1 else { return nil }
+    return "×\(count)"
+  }
 }
 
 struct WidgetRing: Decodable {
@@ -108,6 +113,16 @@ func lowestQuotaSource(_ sources: [WidgetSource]) -> WidgetSource? {
   inlineQuotaSources(sources).first
 }
 
+struct WidgetRouting: Decodable {
+  struct Scope: Decodable {
+    let id: String
+    let sources: [WidgetSource]
+  }
+
+  let defaultScope: String
+  let scopes: [Scope]
+}
+
 struct WidgetSnapshot: Decodable {
   let version: Int
   let generatedAtMs: Double
@@ -115,6 +130,7 @@ struct WidgetSnapshot: Decodable {
   let locale: String
   let moneySymbol: String
   var sources: [WidgetSource]
+  var routing: WidgetRouting? = nil
   let usage: WidgetUsage
   let strings: [String: String]
 }
@@ -155,6 +171,12 @@ enum WidgetState: Decodable {
 
   func arranged(pinned: [String]?, hidden: [String]?) -> (state: WidgetState, pinnedCount: Int)? {
     guard case .snapshot(let receivedAtMs, let deviceName, var snapshot) = self else { return nil }
+    if pinned?.isEmpty != false, hidden?.isEmpty != false,
+       let routing = snapshot.routing,
+       let overview = routing.scopes.first(where: { $0.id == routing.defaultScope }), !overview.sources.isEmpty {
+      snapshot.sources = overview.sources
+      return (.snapshot(receivedAtMs: receivedAtMs, deviceName: deviceName, snapshot: snapshot), 0)
+    }
     let sources = snapshot.sources
     var hiddenIDs = Set(Self.matching(hidden ?? [], in: sources).map(\.id))
     var first = Self.matching(pinned ?? [], in: sources).filter { !hiddenIDs.contains($0.id) }

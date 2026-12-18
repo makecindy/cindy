@@ -663,7 +663,7 @@
         "removeAria": "Hapus berbagi dengan {{name}}",
         "expandAria": "Bentangkan penggunaan model {{name}}",
         "collapseAria": "Ciutkan penggunaan model {{name}}",
-        "empty": "Kamu belum berbagi dengan siapa pun. Buat tautan berbagi dan kirimkan; setelah mereka meminta akses dan kamu setujui, mereka akan muncul di sini.",
+        "empty": "Belum dibagikan kepada siapa pun. Buat tautan berbagi lalu kirimkan; begitu mereka membukanya, mereka akan muncul di sini dan Anda dapat menjeda atau menghapus akses kapan saja.",
         "table": {
           "turns": "Pesan",
           "input": "Input",
@@ -709,6 +709,11 @@
         "save": "Simpan catatan",
         "saving": "Menyimpan catatan…",
         "saveFailed": "Catatan tidak bisa disimpan"
+      },
+      "unusedLinks": {
+        "title": "Tautan Berbagi Belum Dipakai",
+        "createdAt": "Dibuat {{time}}",
+        "revoke": "Cabut"
       }
     },
     "toast": {
@@ -716,11 +721,12 @@
       "rejected": "Permintaan {{name}} ditolak; tautan sudah tidak berlaku",
       "paused": "Berbagi dengan {{name}} dimatikan; tugas yang berjalan sudah dihentikan",
       "resumed": "Berbagi dengan {{name}} dilanjutkan",
-      "removed": "Berbagi dengan {{name}} dihapus"
+      "removed": "Berbagi dengan {{name}} dihapus",
+      "linkRevoked": "Tautan berbagi dicabut dan tidak berlaku lagi"
     },
     "link": {
       "title": "Tautan berbagi {{provider}} sudah dibuat",
-      "description": "Kirim tautannya. Berbagi mulai berlaku setelah kamu menerima dan menyetujui permintaannya.",
+      "description": "Kirim tautan ini lalu tutup jendela kapan saja—mereka dapat membukanya untuk langsung bergabung. Anda dapat menjeda atau menghapus anggota kapan saja di halaman Berbagi.",
       "fieldLabel": "Tautan berbagi",
       "copy": "Salin tautan",
       "copied": "Disalin",
@@ -729,10 +735,15 @@
       "expired": "Kedaluwarsa",
       "regenerateHint": "Setelah kedaluwarsa bisa dibuat ulang",
       "generating": "Membuat tautan…",
-      "back": "Kembali ke halaman berbagi",
+      "back": "Selesai",
       "regenerate": "Buat tautan baru",
       "regenerated": "Tautan baru sudah dibuat",
-      "copyFailed": "Gagal menyalin tautan, pilih lalu salin secara manual"
+      "copyFailed": "Gagal menyalin tautan, pilih lalu salin secara manual",
+      "validFor24Hours": "Berlaku 24 jam",
+      "expiresInHours": "Kedaluwarsa dalam {{hours}} jam",
+      "expiresInHoursMinutes": "Kedaluwarsa dalam {{hours}} jam {{minutes}} mnt",
+      "revokedStatus": "Dicabut · tidak berlaku lagi",
+      "currentBadge": "Saat ini"
     },
     "pairing": {
       "label": "Kode pemasangan",
@@ -761,9 +772,9 @@
       "factFilesDetail": "Izin tugasmu tetap berlaku",
       "factPrivacy": "Isi obrolan dan berkas yang dibaca Agent melewati komputer {{name}} dan disimpan di komputer yang menjalankan tugas",
       "factPrivacyDetail": "{{name}} dan pemilik komputer lain yang perlu menyetujui hanya melihat nama panggilan dan avatarmu",
-      "factApproval": "Setelah permintaan dikirim, baru berlaku setelah {{name}} menyetujuinya",
-      "factApprovalDetail": "{{name}} bisa menonaktifkan atau menghapus berbagi ini kapan saja",
-      "send": "Kirim permintaan",
+      "factApproval": "Terima untuk langsung bergabung tanpa menunggu persetujuan",
+      "factApprovalDetail": "{{name}} dapat menjeda atau menghapus berbagi ini kapan saja",
+      "send": "Terima Berbagi",
       "cancel": "Batal",
       "waitTitle": "Menunggu persetujuan {{name}}…",
       "waitTitleGeneric": "Menunggu persetujuan…",
@@ -772,15 +783,15 @@
       "close": "Tutup jendela",
       "withdraw": "Tarik permintaan",
       "withdrawn": "Permintaan ditarik; tautan sudah tidak berlaku",
-      "doneTitle": "{{name}} membagikan {{provider}} kepadamu",
-      "doneTitleGeneric": "Permintaanmu disetujui",
+      "doneTitle": "Bergabung ke {{provider}} milik {{name}}",
+      "doneTitleGeneric": "Berbagi Ditambahkan",
       "doneDescription": "Temukan “{{label}}” di antara penyedia jarak jauh pada daftar model.",
       "doneDescriptionGeneric": "Temukan di antara penyedia jarak jauh pada daftar model.",
       "newTask": "Tugas baru",
       "later": "Nanti saja",
       "usedTitle": "Tautan berbagi ini tidak berlaku lagi",
-      "usedDescription": "Tautan hanya bisa dipakai sekali dan berlaku 5 menit setelah dibuat. Tautan ini sudah dipakai atau kedaluwarsa; minta {{name}} membuat tautan baru.",
-      "usedDescriptionGeneric": "Tautan hanya bisa dipakai sekali dan berlaku 5 menit setelah dibuat. Tautan ini sudah dipakai atau kedaluwarsa; minta orang yang membagikannya membuat tautan baru.",
+      "usedDescription": "Tautan berbagi hanya berlaku sekali dan kedaluwarsa 24 jam setelah dibuat. Tautan ini mungkin sudah dipakai, dicabut, atau kedaluwarsa; minta tautan baru ke {{name}}.",
+      "usedDescriptionGeneric": "Tautan berbagi hanya berlaku sekali dan kedaluwarsa 24 jam setelah dibuat. Tautan ini mungkin sudah dipakai, dicabut, atau kedaluwarsa; minta tautan baru ke yang membagikannya.",
       "selfTitle": "Ini penyedia milikmu sendiri",
       "selfDescription": "Komputer lain milikmu bisa langsung memakainya; tidak perlu permintaan.",
       "memberTitle": "Kamu sudah memakai berbagi ini",
@@ -821,7 +832,7 @@
       "left": "Keluar dari {{provider}} yang dibagikan {{name}}",
       "pasteDialog": {
         "title": "Masukkan tautan berbagi",
-        "description": "Tempel tautan berbagi penyedia yang kamu terima di sini. Lihat detailnya dulu sebelum memutuskan apakah akan mengirim permintaan.",
+        "description": "Tempel tautan berbagi penyedia yang Anda terima. Anda akan melihat detailnya sebelum memutuskan untuk menerima.",
         "label": "Tautan berbagi",
         "placeholder": "Tempel tautan di sini",
         "empty": "Tempel tautan berbagi dulu",
@@ -1618,7 +1629,7 @@
     "REMOTE_AGENT_DEVICE_UNREACHABLE": "Model tidak diganti: komputer yang akan menjalankan Agent tidak bisa dihubungi. Pastikan online dan mengizinkan kontrol jarak jauh, lalu coba lagi.",
     "REMOTE_AGENT_MODEL_UNAVAILABLE": "Model tidak diganti: komputer itu tidak punya model ini, atau belum mengaktifkan “Izinkan dipakai dari jarak jauh” untuk penyedia ini. Pilih model lain.",
     "PROVIDER_SHARE_LINK_USED": "Tautan berbagi ini sudah dipakai. Tautan hanya berlaku sekali; minta orang yang membagikannya membuat yang baru.",
-    "PROVIDER_SHARE_LINK_EXPIRED": "Tautan berbagi ini sudah kedaluwarsa. Tautan berlaku 5 menit setelah dibuat; minta orang yang membagikannya membuat yang baru.",
+    "PROVIDER_SHARE_LINK_EXPIRED": "Tautan berbagi ini sudah kedaluwarsa. Tautan berlaku 24 jam setelah dibuat; minta orang yang membagikannya membuat yang baru.",
     "PROVIDER_SHARE_SELF": "Ini penyedia milikmu sendiri. Komputer lain milikmu bisa langsung memakainya.",
     "PROVIDER_SHARE_ALREADY_MEMBER": "Kamu sudah memakai pembagian ini, tidak perlu meminta lagi.",
     "PROVIDER_SHARE_IDENTITY_INVALID": "Identitas akun tidak bisa diverifikasi. Masuk lagi lalu coba.",
@@ -2624,6 +2635,10 @@
           "mark": "Simbol Cindy"
         }
       },
+      "liveView": {
+        "label": "Jendela siaran langsung",
+        "hint": "Jendela hanya baca menampilkan tampilan saat ini, termasuk bilah sisi dan draf yang belum dikirim. Periksa apakah ada informasi pribadi sebelum memulai siaran."
+      },
       "sidebarAndPanels": "Sidebar dan panel",
       "themeLabel": "Tema",
       "createTheme": {
@@ -3261,6 +3276,18 @@
       "description": "Versi runtime aplikasi dan Agent terintegrasi.",
       "appVersionLabel": "Versi aplikasi",
       "desktopClientVersionLabel": "Versi klien desktop",
+      "checkForUpdates": {
+        "button": "Periksa pembaruan",
+        "checking": "Memeriksa…",
+        "downloading": "Mengunduh",
+        "downloadingProgress": "Mengunduh {{progress}}%",
+        "ready": "Pembaruan siap",
+        "tooltip": "Periksa apakah ada versi baru sekarang",
+        "downloadingTooltip": "Mengunduh di latar belakang — mulai ulang dari jendela utama setelah selesai",
+        "downloadingTooltipVersion": "Mengunduh {{version}} di latar belakang — mulai ulang dari jendela utama setelah selesai",
+        "readyTooltip": "Pembaruan siap — mulai ulang dari jendela utama untuk menerapkan",
+        "readyTooltipVersion": "Pembaruan {{version}} siap — mulai ulang dari jendela utama untuk menerapkan"
+      },
       "hostVersionLabel": "Versi {{name}} di layanan latar belakang",
       "hostHarnessUpdateUnavailable": "Layanan latar belakang Cindy mengelola pembaruan mesin. Versi ini belum mendukung pembaruan dari klien desktop.",
       "claudeCodeVersionLabel": "Versi Claude Code",
@@ -12797,8 +12824,10 @@
     },
     "updateCheckToast": {
       "alreadyLatest": "Kamu sudah memakai versi terbaru",
-      "downloading": "Mengunduh versi baru, tunggu sebentar…",
-      "ready": "Versi baru sudah siap — klik panel samping untuk menerapkan",
+      "downloading": "Versi baru ditemukan — sedang diunduh di latar belakang. Mulai ulang dari jendela utama setelah selesai.",
+      "downloadingVersion": "Versi {{version}} ditemukan — sedang diunduh di latar belakang. Mulai ulang dari jendela utama setelah selesai.",
+      "ready": "Pembaruan siap — mulai ulang dari jendela utama untuk menerapkan.",
+      "readyVersion": "Pembaruan {{version}} siap — mulai ulang dari jendela utama untuk menerapkan.",
       "manifestFailed": "Pemeriksaan pembaruan gagal. Periksa jaringanmu.",
       "downloadFailed": "Unduhan versi baru gagal. Coba lagi nanti.",
       "manualDownload": "Unduh di dalam aplikasi, lalu pilih kapan memulai ulang. Hanya pemasangan .deb sistem yang memerlukan kata sandi sistem."
@@ -17976,7 +18005,9 @@
       "holdAction": "Jeda pengiriman",
       "releaseHoldAction": "Lanjutkan pengiriman",
       "heldRowLabel": "Dijeda mulai pesan ini",
-      "heldHint": "Pesan ini dan pesan setelahnya tetap dalam antrean untuk sementara; tugas saat ini tetap diselesaikan."
+      "heldHint": "Pesan ini dan pesan setelahnya tetap dalam antrean untuk sementara; tugas saat ini tetap diselesaikan.",
+      "heldStatus": "Dijeda",
+      "heldMessageHint": "Hanya pesan ini yang ditahan; pesan lain tetap dikirim berurutan."
     },
     "newChatView": {
       "missing": {
@@ -18946,11 +18977,7 @@
       "aria": "Navigasi pertanyaan",
       "jumpAria": "Lompat ke pertanyaan {{index}}: {{preview}}",
       "attachmentOnly_one": "{{count}} lampiran",
-      "attachmentOnly_other": "{{count}} lampiran",
-      "hiddenEarlierOwn_one": "Masih ada {{count}} pertanyaan Anda yang lebih awal",
-      "hiddenEarlierOwn_other": "Masih ada {{count}} pertanyaan Anda yang lebih awal",
-      "hiddenEarlier_one": "Masih ada {{count}} pertanyaan lebih awal",
-      "hiddenEarlier_other": "Masih ada {{count}} pertanyaan lebih awal"
+      "attachmentOnly_other": "{{count}} lampiran"
     },
     "messageActionBar": {
       "copy": "Salin pesan",
@@ -19130,6 +19157,7 @@
       "gatewayProxyTokenInvalid": "Kredensial Cindy AI sudah tidak berlaku. Klik “Coba lagi”. Jika masih gagal, keluar lalu masuk lagi",
       "gatewayProxyTokenInvalidNoRetry": "Kredensial Cindy AI sudah tidak berlaku. Jika nanti masih gagal, keluar lalu masuk lagi",
       "modelAccessDenied": "Akun upstream saat ini tidak punya akses ke model ini. Ganti model, atau konfirmasi akses model ke penyedia",
+      "claudeRefusalFallbackUnavailable": "Kebijakan keamanan memblokir balasan model awal. Claude Code mencoba lagi, tetapi model cadangan tidak tersedia dari penyedia ini.",
       "providerSafetyRefusal": "Kebijakan keamanan penyedia model memblokir balasan ini. Sesuaikan permintaanmu, atau ganti ke model lain lalu coba lagi.",
       "switchModelAndRetry": "Ganti model & coba lagi",
       "switchModelAndRetryTitle": "Pilih model lain lalu coba lagi giliran ini",

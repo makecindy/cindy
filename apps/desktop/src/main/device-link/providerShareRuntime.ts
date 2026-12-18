@@ -43,7 +43,6 @@ import { showLocalDesktopNotification } from '../localDesktopNotification.js';
 import { PROVIDER_MEDIA_FIELDS } from '@cindy/model-providers';
 
 import {
-  PROVIDER_SHARE_LINK_TTL_MS,
   PROVIDER_SHARE_NEUTRAL_DEVICE_NAME,
   PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL,
   MAX_FRAME_BYTES,
@@ -159,6 +158,7 @@ import {
 } from './providerShareGuestPrefs.js';
 import { setProviderShareCredentialConsentFromIpc } from './providerShareGuestPrefsIpc.js';
 import {
+  applyLocalLinkRevocation,
   applyLocalMemberChange,
   applyLocalRequestDecision,
   clearProviderShareRequestQuiet,
@@ -751,6 +751,11 @@ export function parseProviderShareCommand(raw: unknown): ProviderShareCommand {
       return { action: 'usage-history', providerId: text(value.providerId, 'providerId') };
     case 'create-link':
       return { action: 'create-link', providerId: text(value.providerId, 'providerId') };
+    case 'revoke-link': {
+      const linkId = text(value.linkId, 'linkId', 64);
+      if (!/^[a-f0-9]{64}$/.test(linkId)) throwIpcError('INVALID_PARAMS', 'Invalid linkId');
+      return { action: 'revoke-link', linkId };
+    }
     case 'approve':
     case 'reject':
       return { action: value.action, requestId: text(value.requestId, 'requestId', 128) };
@@ -923,6 +928,7 @@ async function ownerState(range: ProviderShareUsageRange, includeUsage = true): 
       providerLabel: share.providerLabel,
       createdAt: share.createdAt,
       requests: share.requests,
+      ...(share.links !== undefined ? { links: share.links } : {}),
       members: await Promise.all(share.members.map(async (member): Promise<ProviderShareMemberView> => {
         const record = usage.find((item) => item.shareId === share.shareId && item.memberId === member.memberId);
         const tokenLimit = readOwnedMemberTokenLimitStatus(share.providerId, member.memberId, {
@@ -1176,9 +1182,8 @@ async function createLink(
   }
   markProviderShareHostActive();
   void refreshProviderShareHost('link');
-  const expiresAt = new Date(Date.now() + PROVIDER_SHARE_LINK_TTL_MS - LINK_TTL_SAFETY_MS).toISOString();
   const link = providerShareLinkFor(created.invitation);
-  return { link, expiresAt, ...(created.linkId ? { linkId: created.linkId } : {}) };
+  return { link, expiresAt: created.expiresAt, ...(created.linkId ? { linkId: created.linkId } : {}) };
 }
 
 function insightsFailureCode(error: { code: unknown; message?: string }): IpcErrorCode {
@@ -1455,6 +1460,13 @@ async function execute(command: ProviderShareCommand, assertCurrent: () => void 
       rememberIssuedClipboardText(created.link, created.expiresAt);
       return created;
     }
+    case 'revoke-link':
+      requireRunning();
+      await providerShareApi.revokeLink(command.linkId);
+      assertCurrent();
+      applyLocalLinkRevocation(command.linkId);
+      void refreshProviderShareHost('revoke-link');
+      return { ok: true };
     case 'approve':
     case 'reject':
       requireRunning();
@@ -1561,7 +1573,7 @@ export async function executeProviderShareManagementCommand(command: ProviderSha
     rememberIssuedClipboardText(created.link, created.expiresAt);
     return created;
   }
-  const committedCleanup = command.action === 'approve' || command.action === 'reject' || command.action === 'set-member';
+  const committedCleanup = command.action === 'approve' || command.action === 'reject' || command.action === 'set-member' || command.action === 'revoke-link';
   const result = await execute(command, committedCleanup ? assertOwner : assertCurrent, committedCleanup);
   assertCurrent();
   if (command.action === 'owned') {
@@ -1570,8 +1582,6 @@ export async function executeProviderShareManagementCommand(command: ProviderSha
   }
   return result;
 }
-
-const LINK_TTL_SAFETY_MS = 5_000;
 
 function receivedNoteCaller(event: Electron.IpcMainInvokeEvent, owner: unknown) {
   if (getDeviceLinkInvokeContext()) throwIpcError('PERMISSION_DENIED', 'Received notes are local only');

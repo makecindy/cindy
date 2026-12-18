@@ -186,6 +186,7 @@ export function BotImConnectionDialog({
   const remove = async () => {
     if (removing) return;
     const ok = await confirm({
+      layer: 'modal-nested',
       title: t('bots.channels.removeConfirm.title', { platform }),
       description: t('bots.channels.removeConfirm.description', { name: botName }),
       confirmText: t('bots.channels.removeConfirm.confirm'),
@@ -200,6 +201,7 @@ export function BotImConnectionDialog({
       onOpenChange?.(false);
     } catch {
       await confirm({
+        layer: 'modal-nested',
         title: t('bots.channels.removeConfirm.failed'),
         confirmText: t('bots.channels.removeConfirm.ok'),
         showCancel: false,
