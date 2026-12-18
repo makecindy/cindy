@@ -14134,12 +14134,13 @@ async function loadAroundMessage(
 async function loadAroundMessageClientId(
   sessionId: string,
   clientId: string,
-  opts?: { radius?: number },
+  opts?: { radius?: number; skipBackfill?: boolean },
   isCurrent?: () => boolean,
 ): Promise<ChatMessage | null> {
   const epochAtStart = _messagesEpoch.get(sessionId) ?? 0;
   const view = getRemoteHistoryView(sessionId);
-  const rows = await aroundMessagesByClientIdFor(sessionId, clientId, view?.getSnapshot().ready ? { radius: 0 } : opts);
+  const aroundOpts = opts?.radius !== undefined ? { radius: opts.radius } : undefined;
+  const rows = await aroundMessagesByClientIdFor(sessionId, clientId, view?.getSnapshot().ready ? { radius: 0 } : aroundOpts);
   if (isCurrent && !isCurrent()) return null;
   if (view?.getSnapshot().ready) {
     const target = rows.find((row) => row.clientId === clientId);
@@ -14160,7 +14161,12 @@ async function loadAroundMessageClientId(
     (message) => message.clientId === clientId,
   );
 
-  const { outcome, ownsPagingLock } = await backfillHistoryUntil(sessionId, clientId, epochAtStart, isCurrent);
+  const { outcome, ownsPagingLock } = opts?.skipBackfill
+    ? {
+        outcome: (targetRowBeforeBackfill ? 'covered' : 'unavailable') as JumpBackfillOutcome,
+        ownsPagingLock: false,
+      }
+    : await backfillHistoryUntil(sessionId, clientId, epochAtStart, isCurrent);
 
   if (isCurrent && !isCurrent()) {
     if (ownsPagingLock && (_messagesEpoch.get(sessionId) ?? 0) === epochAtStart) {

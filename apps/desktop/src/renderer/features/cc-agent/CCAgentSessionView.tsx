@@ -1554,7 +1554,15 @@ function CCAgentSessionContent({
   const sideChatCreatedAt = session?.source === 'side-chat' || session?.sideChatPromoted ? session.createdAt : undefined;
   const searchBoundary = sideChatCreatedAt ? Date.parse(sideChatCreatedAt) : undefined;
   const isBotSearch = Boolean(botChatIdentity);
-  const { focusedMessageTarget, requestFocusMessage, readingLocation, resumeTimeline, jumpToSearchHit } =
+  const {
+    focusedMessageTarget,
+    requestFocusMessage,
+    readingLocation,
+    resumeTimeline,
+    exitReadingLocation,
+    locateNavRailTarget,
+    jumpToSearchHit,
+  } =
     useSessionMessageNavigation(sessionId, session?.clearedAt, searchBoundary, isBotSearch);
 
   useEffect(() => {
@@ -6939,6 +6947,8 @@ function CCAgentSessionContent({
         : undefined}
       readingLocation={readingLocation?.sessionId === sessionId ? readingLocation : null}
       onResumeTimeline={resumeTimeline}
+      onExitReadingLocation={exitReadingLocation}
+      onLocateNavTarget={locateNavRailTarget}
       liveSessionId={confirmedSessionId}
       liveChatRealtime={chatRealtime}
       sideChatCreatedAt={sideChatCreatedAt}
@@ -7004,6 +7014,7 @@ function CCAgentSessionContent({
       historyLoaded={historyLoaded || !!firstMessagePreview || awaitingSessionCreation || creationFailed}
       historyReadSource={historyReadSource}
       historyCleared={Boolean(session?.clearedAt)}
+      historyClearedAtMs={session?.clearedAt ? Date.parse(session.clearedAt) : null}
       taskUpdates={taskUpdates}
       subagentRunStatuses={subagentRunStatuses}
       isSessionStreaming={isStreaming || pluginEngineBackgroundWork}
