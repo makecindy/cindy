@@ -227,13 +227,13 @@ export function DeviceInformationNativeList({
                 {updateEntry?.kind !== 'updating' && !update.submitting ? (
                   showingChecking ? (
                     <ProgressView modifiers={[controlSize('small'), frame({ width: 44, height: 28 })]} />
-                  ) : (
+                  ) : update.onCheckAgain ? (
                     <Button
                       label={updateIssue ? t('devices.management.retry') : t('devices.management.liveStatus.refreshShort')}
                       systemImage="arrow.clockwise"
                       onPress={() => {
                         setPolicyFailed(false);
-                        update.onCheckAgain();
+                        update.onCheckAgain?.();
                       }}
                       modifiers={[
                         buttonStyle('borderless'),
@@ -245,7 +245,7 @@ export function DeviceInformationNativeList({
                       ]}
                       testID="deviceInformation.peerUpdate.checkAgain"
                     />
-                  )
+                  ) : null
                 ) : null}
               </HStack>
             )}
@@ -329,36 +329,9 @@ export function DeviceInformationNativeList({
         ) : null}
 
         {liveStatus ? (
-          <Section
-            header={(
-              <HStack alignment="center">
-                <Text>{t('devices.management.liveStatus.sectionTitle')}</Text>
-                <Spacer />
-                {liveStatus.canRefresh ? (
-                  liveStatus.refreshing ? (
-                    <ProgressView modifiers={[controlSize('small'), frame({ width: 44, height: 28 })]} />
-                  ) : (
-                    <Button
-                      label={t('devices.management.liveStatus.refreshShort')}
-                      systemImage="arrow.clockwise"
-                      onPress={liveStatus.onRefresh}
-                      modifiers={[
-                        buttonStyle('borderless'),
-                        controlSize('small'),
-                        tint(colors.textSecondary),
-                        font({ textStyle: 'footnote', weight: 'medium' }),
-                        frame({ minHeight: 28 }),
-                        accessibilityLabel(t('devices.management.liveStatus.refreshA11y')),
-                      ]}
-                      testID="deviceInformation.liveStatus.refresh"
-                    />
-                  )
-                ) : null}
-              </HStack>
-            )}
-          >
+          <Section title={t('devices.management.liveStatus.sectionTitle')}>
             <VStack modifiers={clearRow}>
-              <RNHostView matchContents={{ vertical: true }}>{liveStatus.content}</RNHostView>
+              <RNHostView matchContents={{ vertical: true }}>{liveStatus}</RNHostView>
             </VStack>
           </Section>
         ) : null}
@@ -525,7 +498,6 @@ function AppVersionRow({
   value,
   eligible,
   entry,
-  onCheckAgain,
   onRequestUpdate,
 }: DeviceInformationNativeListProps['appVersion']) {
   const { t } = useTranslation();
@@ -534,23 +506,16 @@ function AppVersionRow({
   const label = t('devices.management.fields.appVersion');
   const live = eligible && entry && entry.kind !== 'unsupported' ? entry : null;
 
-  const trailing = !live ? (
-    <Text modifiers={[secondary, monospacedDigit(), lineLimit(1)]}>{value}</Text>
-  ) : live.kind === 'checking' ? (
+  const trailing = !live || live.kind === 'unavailable' || live.kind === 'checking' ? (
     <Text modifiers={[secondary, monospacedDigit(), lineLimit(1)]}>{value}</Text>
   ) : live.kind === 'updating' || live.kind === 'up-to-date' ? (
     <Text modifiers={[secondary, monospacedDigit(), lineLimit(1)]}>{live.currentVersion}</Text>
-  ) : live.kind === 'available' ? (
+  ) : (
     <HStack spacing={spacing.xs} alignment="center">
       <Image systemName="arrow.up.circle.fill" size={iconSize.sm} color={colors.textSecondary} />
       <Text modifiers={[foregroundStyle(colors.textPrimary), monospacedDigit(), lineLimit(1)]}>
         {`${live.currentVersion} → ${live.targetVersion}`}
       </Text>
-    </HStack>
-  ) : (
-    <HStack spacing={spacing.xs} alignment="center" testID="deviceInformation.peerUpdate.unavailable">
-      <Text modifiers={[secondary, monospacedDigit(), lineLimit(1)]}>{value}</Text>
-      <Image systemName="arrow.clockwise" size={iconSize.sm} color={colors.textSecondary} />
     </HStack>
   );
 
@@ -560,25 +525,16 @@ function AppVersionRow({
     </LabeledContent>
   );
 
-  const onPress = live?.kind === 'available'
-    ? onRequestUpdate
-    : live?.kind === 'up-to-date' || live?.kind === 'unavailable'
-      ? onCheckAgain
-      : null;
-  if (!onPress) {
+  if (live?.kind !== 'available') {
     return <VStack testID="deviceInformation.field.appVersion">{row}</VStack>;
   }
   return (
     <Button
-      onPress={onPress}
+      onPress={onRequestUpdate}
       modifiers={[
         buttonStyle('plain'),
         contentShape(shapes.rectangle()),
-        accessibilityLabel(
-          live?.kind === 'available'
-            ? t('devices.management.peerUpdate.actionA11y', { version: live.targetVersion })
-            : t('devices.management.peerUpdate.recheckA11y'),
-        ),
+        accessibilityLabel(t('devices.management.peerUpdate.actionA11y', { version: live.targetVersion })),
       ]}
       testID="deviceInformation.field.appVersion"
     >
