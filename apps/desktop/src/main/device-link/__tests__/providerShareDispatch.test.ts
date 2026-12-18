@@ -550,6 +550,130 @@ describe('provider share invoke', () => {
           defaultModelAllowed: false,
         }],
       });
+
+      const separateId = 'acp-plugin:dsh-acp:dsh~abcd1234';
+      const siblingId = 'acp-plugin:dsh-acp:dsh~ef56gh78';
+      let separateName = 'DeepSeek Harness · Alice Smith';
+      listEngines.mockImplementation(async () => [
+        {
+          key: 'dsh-acp:dsh',
+          providerId: engineId,
+          ghostId: 'dsh-acp',
+          harnessId: 'dsh',
+          name: 'DeepSeek Harness',
+          availability: { state: 'available' },
+          reportsUsage: true,
+          remoteUse: { supported: true, shareSupported: true, enabled: true },
+          models: [{ id: 'deepseek-v4', displayName: 'DeepSeek V4' }],
+          permissionModes: [],
+          defaultPermissionMode: 'default',
+        },
+        {
+          key: 'dsh-acp:dsh~abcd1234',
+          providerId: separateId,
+          ghostId: 'dsh-acp',
+          harnessId: 'dsh',
+          accountProviderOf: 'dsh-acp:dsh',
+          name: separateName,
+          availability: { state: 'available' },
+          reportsUsage: true,
+          remoteUse: { supported: true, shareSupported: true, enabled: true },
+          models: [{ id: 'deepseek-v4', displayName: 'DeepSeek V4' }],
+          permissionModes: [],
+          defaultPermissionMode: 'default',
+        },
+        {
+          key: 'dsh-acp:dsh~ef56gh78',
+          providerId: siblingId,
+          ghostId: 'dsh-acp',
+          harnessId: 'dsh',
+          accountProviderOf: 'dsh-acp:dsh',
+          name: 'DeepSeek Harness · Bob Jones',
+          availability: { state: 'available' },
+          remoteUse: { supported: true, shareSupported: true, enabled: true },
+          models: [{ id: 'deepseek-v4', displayName: 'DeepSeek V4' }],
+          permissionModes: [],
+          defaultPermissionMode: 'default',
+        },
+      ]);
+      setProviderShareAccess({
+        guestAccess: () => ({ shareId: 'share-1', memberId: 'member-1', providerId: separateId }),
+        ensureKnown: async () => undefined,
+        hasShares: () => true,
+        modelAllowed: () => true,
+        pluginEngineIdentities: (id) => (id === separateId ? ['Alice Smith'] : []),
+      });
+      const separateRes = await runInvoke(GUEST, { channel: 'maker:list-plugin-engines', args: [] });
+      expect(separateRes).toMatchObject({
+        ok: true,
+        result: [{ providerId: separateId, name: 'DeepSeek Harness' }],
+      });
+      expect(JSON.stringify(separateRes)).not.toContain('Alice');
+      expect(JSON.stringify(separateRes)).not.toContain('Bob');
+
+      separateName = 'Work Gemini';
+      const customRes = await runInvoke(GUEST, { channel: 'maker:list-plugin-engines', args: [] });
+      expect(customRes).toMatchObject({
+        ok: true,
+        result: [{ providerId: separateId, name: 'Work Gemini' }],
+      });
+
+      separateName = 'Work - Alice Smith';
+      const namedRes = await runInvoke(GUEST, { channel: 'maker:list-plugin-engines', args: [] });
+      expect(namedRes).toMatchObject({
+        ok: true,
+        result: [{ providerId: separateId, name: 'Work' }],
+      });
+
+      let customName = false;
+      setProviderShareAccess({
+        guestAccess: () => ({ shareId: 'share-1', memberId: 'member-1', providerId: separateId }),
+        ensureKnown: async () => undefined,
+        hasShares: () => true,
+        modelAllowed: () => true,
+        pluginEngineIdentities: () => [],
+        isPluginEngineCustomName: () => customName,
+      });
+      separateName = 'Team · EU';
+      expect(await runInvoke(GUEST, { channel: 'maker:list-plugin-engines', args: [] })).toMatchObject({
+        ok: true,
+        result: [{ providerId: separateId, name: 'Team' }],
+      });
+      customName = true;
+      expect(await runInvoke(GUEST, { channel: 'maker:list-plugin-engines', args: [] })).toMatchObject({
+        ok: true,
+        result: [{ providerId: separateId, name: 'Team · EU' }],
+      });
+      customName = false;
+      separateName = 'Work /home/sample/private';
+      expect(await runInvoke(GUEST, { channel: 'maker:list-plugin-engines', args: [] })).toMatchObject({
+        ok: true,
+        result: [{ providerId: separateId, name: 'Work' }],
+      });
+      separateName = 'Antigravity · Alice Smith';
+      expect(await runInvoke(GUEST, { channel: 'maker:list-plugin-engines', args: [] })).toMatchObject({
+        ok: true,
+        result: [{ providerId: separateId, name: 'Antigravity' }],
+      });
+      separateName = 'Demo Engine · Alice Smith';
+      expect(await runInvoke(GUEST, { channel: 'maker:list-plugin-engines', args: [] })).toMatchObject({
+        ok: true,
+        result: [{ providerId: separateId, name: 'Demo Engine' }],
+      });
+
+      let identityReads = 0;
+      separateName = 'DeepSeek Harness · Alice Smith';
+      setProviderShareAccess({
+        guestAccess: () => ({ shareId: 'share-1', memberId: 'member-1', providerId: separateId }),
+        ensureKnown: async () => undefined,
+        hasShares: () => true,
+        modelAllowed: () => true,
+        pluginEngineIdentities: () => (++identityReads === 1 ? ['Alice Smith'] : []),
+      });
+      expect(await runInvoke(GUEST, { channel: 'maker:list-plugin-engines', args: [] })).toMatchObject({
+        ok: true,
+        result: [{ providerId: separateId, name: 'DeepSeek Harness' }],
+      });
     } finally {
       registry.reset();
     }

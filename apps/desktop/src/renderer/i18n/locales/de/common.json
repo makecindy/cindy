@@ -28387,7 +28387,15 @@
       "signInSeparateHint": "Wähle ihn für eine neue Aufgabe, um immer dieses Konto zu nutzen.",
       "signInInto": "Zu {{name}} hinzufügen",
       "signInContinue": "Weiter zur Anmeldung",
-      "signInBack": "Zurück"
+      "signInBack": "Zurück",
+      "moveRemoteDescription": "Nur der Anbieter, zu dem dieses Konto gehört, ändert sich. {{target}} erlaubt die Fernnutzung von deinen anderen Computern, sodass neue Aufgaben von dort dieses Konto nutzen können. Anmeldung und Verlauf bleiben auf diesem Computer, und bestehende lokale Aufgaben nutzen weiter dieses Konto.",
+      "moveSharedDescription": "Nur der Anbieter, zu dem dieses Konto gehört, ändert sich. {{target}} erlaubt Fernnutzung und Freigabe, sodass deine anderen Computer oder freigegebene Personen dieses Konto für neue Aufgaben nutzen können. Anmeldung und Verlauf bleiben auf diesem Computer, und bestehende lokale Aufgaben nutzen weiter dieses Konto.",
+      "mergeRemoteDescription": "Alle Konten dieses Anbieters wechseln zu {{target}}, und dieser Anbieter erscheint nicht mehr in der Anbieterliste oder für neue Aufgaben. {{target}} erlaubt die Fernnutzung von deinen anderen Computern, sodass neue Aufgaben von dort diese Konten nutzen können. Bestehende lokale Aufgaben behalten ihre Konten.",
+      "mergeSharedDescription": "Alle Konten dieses Anbieters wechseln zu {{target}}, und dieser Anbieter erscheint nicht mehr in der Anbieterliste oder für neue Aufgaben. {{target}} erlaubt Fernnutzung und Freigabe, sodass deine anderen Computer oder freigegebene Personen diese Konten für neue Aufgaben nutzen können. Bestehende lokale Aufgaben behalten ihre Konten.",
+      "remoteExposureRequired": "Der Zielanbieter erlaubt Fernnutzung oder Freigabe. Bestätige zuerst den Hinweis, bevor du Konten hinzufügst oder dorthin verschiebst.",
+      "addTitle": "Konto zu {{target}} hinzufügen?",
+      "addRemoteDescription": "{{target}} erlaubt die Fernnutzung von deinen anderen Computern, sodass neue Aufgaben von dort dieses Konto nutzen können. Anmeldung und Verlauf bleiben auf diesem Computer.",
+      "addSharedDescription": "{{target}} erlaubt Fernnutzung und Freigabe, sodass deine anderen Computer oder freigegebene Personen dieses Konto für neue Aufgaben nutzen können. Anmeldung und Verlauf bleiben auf diesem Computer."
     },
     "loginIdentityUnknown": "Die ursprüngliche Identität dieses Kontos ist unbekannt. Verbinde über „Konto hinzufügen“ ein neues Konto.",
     "loginExpiresInDays": "Anmeldung läuft in etwa {{days}} Tagen ab",

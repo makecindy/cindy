@@ -23,11 +23,20 @@ const log = createLogger('usage:subscription-capacity');
 
 const SAVE_DEBOUNCE_MS = 500;
 
+type PendingCapacityMutation =
+  | { kind: 'recordTurn'; input: RecordCapacityTurnInput }
+  | { kind: 'observeQuota'; input: ObserveCapacityQuotaInput; canWrite?: () => boolean }
+  | { kind: 'reconcileGooglePlan'; accountScopeKey: string; fingerprint: string; atMs: number; canWrite?: () => boolean }
+  | { kind: 'codexFingerprint'; accountScopeKey: string; fingerprint: string }
+  | { kind: 'clearAccount'; accountScopeKey: string };
+
 export class SubscriptionCapacityStore {
   private cache: SubscriptionCapacityFile | null = null;
   private cachePath: string | null = null;
+  private committed: SubscriptionCapacityFile | null = null;
   private saveTimer: ReturnType<typeof setTimeout> | null = null;
   private dirty = false;
+  private pendingOps: PendingCapacityMutation[] = [];
   private listeners = new Set<() => void>();
 
   constructor(
@@ -50,12 +59,14 @@ export class SubscriptionCapacityStore {
     const existing = file.pools[key];
     const next = recordCapacityTurn(existing, input);
     if (!next || next === existing) return false;
+    this.snapshotCommitted(target, file);
     file.pools[key] = next;
-    this.scheduleSave(target);
+    this.scheduleSave(target, { kind: 'recordTurn', input });
     return true;
   }
 
-  observeQuota(input: ObserveCapacityQuotaInput): { sampleEmitted: boolean } {
+  observeQuota(input: ObserveCapacityQuotaInput, canWrite?: () => boolean): { sampleEmitted: boolean } {
+    if (canWrite && !canWrite()) return { sampleEmitted: false };
     const target = this.filePath();
     const file = this.load(target);
     const key = capacityRecordStorageKey(input.accountScopeKey, input.poolKey);
@@ -70,9 +81,10 @@ export class SubscriptionCapacityStore {
       });
     }
     const changed = !existing || sampleEmitted || didRecordChange(existing, record);
+    if (changed) this.snapshotCommitted(target, file);
     file.pools[key] = record;
     if (changed) {
-      this.scheduleSave(target);
+      this.scheduleSave(target, { kind: 'observeQuota', input, canWrite });
       if (sampleEmitted || (existing && existing.samples.length !== record.samples.length)) this.notify();
     }
     return { sampleEmitted };
@@ -114,8 +126,9 @@ export class SubscriptionCapacityStore {
     const fingerprint = createHash('sha256').update(accountId).digest('hex');
     if (previous === fingerprint && (!cachedAccountId || cachedAccountId === accountId)) return true;
     if (previous || accountId !== cachedAccountId) this.clearAccount(accountScopeKey, 'codex-account-changed');
+    this.snapshotCommitted(target, file);
     (file.codexAccountFingerprints ??= {})[accountScopeKey] = fingerprint;
-    this.scheduleSave(target);
+    this.scheduleSave(target, { kind: 'codexFingerprint', accountScopeKey, fingerprint });
     return true;
   }
 
@@ -123,16 +136,24 @@ export class SubscriptionCapacityStore {
     return this.load(this.filePath()).googlePlans?.[accountScopeKey];
   }
 
-  reconcileGooglePlan(accountScopeKey: string, email: string, tier: string, atMs: number): GoogleCapacityPlan {
+  reconcileGooglePlan(
+    accountScopeKey: string,
+    email: string,
+    tier: string,
+    atMs: number,
+    canWrite?: () => boolean,
+  ): GoogleCapacityPlan {
     const target = this.filePath();
     const file = this.load(target);
     const fingerprint = createHash('sha256').update(JSON.stringify([email.trim().toLowerCase(), tier])).digest('hex');
     const previous = file.googlePlans?.[accountScopeKey];
     if (previous?.fingerprint === fingerprint) return previous;
+    if (canWrite && !canWrite()) return previous ?? { fingerprint, changedAtMs: 0 };
+    this.snapshotCommitted(target, file);
     const plan = { fingerprint, changedAtMs: previous ? atMs : 0 };
     (file.googlePlans ??= {})[accountScopeKey] = plan;
     const removed = previous && removePools(file, accountScopeKey);
-    this.scheduleSave(target);
+    this.scheduleSave(target, { kind: 'reconcileGooglePlan', accountScopeKey, fingerprint, atMs, canWrite });
     if (removed) this.notify();
     return plan;
   }
@@ -156,14 +177,79 @@ export class SubscriptionCapacityStore {
       });
     }
     const bound = Boolean(file.codexAccountFingerprints?.[accountScopeKey] || file.googlePlans?.[accountScopeKey]);
+    if (bound || cleared.length > 0) this.snapshotCommitted(target, file);
     delete file.codexAccountFingerprints?.[accountScopeKey];
     delete file.googlePlans?.[accountScopeKey];
     const removed = removePools(file, accountScopeKey) || bound;
     if (removed) {
-      this.scheduleSave(target);
+      this.scheduleSave(target, { kind: 'clearAccount', accountScopeKey });
       this.notify();
+    } else if (!this.dirty) {
+      this.committed = null;
     }
     return removed;
+  }
+
+  private snapshotCommitted(target: string, file: SubscriptionCapacityFile): void {
+    const normalizedTarget = typeof target === 'string' ? target : '';
+    if (!this.dirty && normalizedTarget && path.isAbsolute(normalizedTarget)) {
+      this.committed = structuredClone(file);
+    }
+  }
+
+  private applyMutation(file: SubscriptionCapacityFile, op: PendingCapacityMutation): void {
+    if (op.kind === 'recordTurn') {
+      const key = capacityRecordStorageKey(op.input.accountScopeKey, op.input.poolKey);
+      const next = recordCapacityTurn(file.pools[key], op.input);
+      if (next) file.pools[key] = next;
+      return;
+    }
+    if (op.kind === 'observeQuota') {
+      const key = capacityRecordStorageKey(op.input.accountScopeKey, op.input.poolKey);
+      file.pools[key] = observeCapacityQuota(file.pools[key], op.input).record;
+      return;
+    }
+    if (op.kind === 'reconcileGooglePlan') {
+      const previous = file.googlePlans?.[op.accountScopeKey];
+      if (previous?.fingerprint !== op.fingerprint) {
+        (file.googlePlans ??= {})[op.accountScopeKey] = { fingerprint: op.fingerprint, changedAtMs: previous ? op.atMs : 0 };
+        if (previous) removePools(file, op.accountScopeKey);
+      }
+      return;
+    }
+    if (op.kind === 'codexFingerprint') {
+      (file.codexAccountFingerprints ??= {})[op.accountScopeKey] = op.fingerprint;
+      return;
+    }
+    delete file.codexAccountFingerprints?.[op.accountScopeKey];
+    delete file.googlePlans?.[op.accountScopeKey];
+    removePools(file, op.accountScopeKey);
+  }
+
+  private pruneInvalidPending(): void {
+    if (!this.pendingOps.some((op) => 'canWrite' in op && op.canWrite && !op.canWrite())) return;
+    const valid = this.pendingOps.filter((op) => !('canWrite' in op && op.canWrite) || op.canWrite());
+    if (valid.length === 0) {
+      this.discardDirty();
+      return;
+    }
+    const rebuilt: SubscriptionCapacityFile = this.committed ? structuredClone(this.committed) : { version: 1, pools: {} };
+    for (const op of valid) this.applyMutation(rebuilt, op);
+    this.cache = rebuilt;
+    this.pendingOps = valid;
+    this.dirty = true;
+  }
+
+  private discardDirty(): void {
+    if (this.saveTimer) {
+      clearTimeout(this.saveTimer);
+      this.saveTimer = null;
+    }
+    this.dirty = false;
+    this.pendingOps = [];
+    this.committed = null;
+    this.cache = null;
+    this.cachePath = null;
   }
 
   flush(): void {
@@ -171,8 +257,16 @@ export class SubscriptionCapacityStore {
       clearTimeout(this.saveTimer);
       this.saveTimer = null;
     }
+    if (!this.dirty || !this.cache || !this.cachePath) {
+      this.pendingOps = [];
+      this.committed = null;
+      return;
+    }
+    this.pruneInvalidPending();
     if (!this.dirty || !this.cache || !this.cachePath) return;
     this.dirty = false;
+    this.pendingOps = [];
+    this.committed = null;
     this.saveSync(this.cachePath, this.cache);
   }
 
@@ -180,15 +274,20 @@ export class SubscriptionCapacityStore {
     this.flush();
     this.cache = null;
     this.cachePath = null;
+    this.committed = null;
+    this.pendingOps = [];
   }
 
   private load(target: string): SubscriptionCapacityFile {
     const normalizedTarget = typeof target === 'string' ? target : '';
+    if (this.dirty) this.pruneInvalidPending();
     if (this.cache && this.cachePath === normalizedTarget) return this.cache;
     if (this.dirty && this.cache && this.cachePath && this.cachePath !== normalizedTarget) {
       this.flush();
     }
     this.cachePath = normalizedTarget;
+    this.committed = null;
+    this.pendingOps = [];
     if (!normalizedTarget || !path.isAbsolute(normalizedTarget)) {
       this.cache = { version: 1, pools: {} };
       return this.cache;
@@ -202,9 +301,18 @@ export class SubscriptionCapacityStore {
     return this.cache;
   }
 
-  private scheduleSave(target: string): void {
+  private scheduleSave(target: string, op: PendingCapacityMutation): void {
     const normalizedTarget = typeof target === 'string' ? target : '';
-    if (!normalizedTarget || !path.isAbsolute(normalizedTarget)) return;
+    if (!normalizedTarget || !path.isAbsolute(normalizedTarget)) {
+      if (!this.dirty) this.committed = null;
+      return;
+    }
+    if ('canWrite' in op && op.canWrite && !op.canWrite()) {
+      if (this.dirty) this.pruneInvalidPending();
+      else this.discardDirty();
+      return;
+    }
+    this.pendingOps.push(op);
     this.dirty = true;
     if (this.debounceMs <= 0) {
       this.flush();
@@ -214,8 +322,7 @@ export class SubscriptionCapacityStore {
     this.saveTimer = setTimeout(() => {
       this.saveTimer = null;
       if (!this.dirty || !this.cache || this.cachePath !== normalizedTarget) return;
-      this.dirty = false;
-      this.saveSync(normalizedTarget, this.cache);
+      this.flush();
     }, this.debounceMs);
     this.saveTimer.unref?.();
   }

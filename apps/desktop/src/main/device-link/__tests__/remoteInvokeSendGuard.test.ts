@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import ts from 'typescript';
 import { expect, it, vi } from 'vitest';
-import { DL_REMOTE_TERMINAL_CHANNEL, DL_VOICE_CALL_CHANNEL, DeviceLinkClient, DeviceLinkError, FILE_PEER_CHANNEL, ORCA_REMOTE_WORKER_WORKTREE_CHANNEL, ProviderShareScopeChangedError, SSH_TUNNEL_CHANNEL, isBestEffortTeardownInvoke, isSshTunnelOpenInvoke, parseProviderSharePeer, providerShareHostPeer, type InvokeResultPayload } from '@cindy/device-link';
+import { DL_REMOTE_TERMINAL_CHANNEL, DL_VOICE_CALL_CHANNEL, DeviceLinkClient, DeviceLinkError, FILE_PEER_CHANNEL, ORCA_REMOTE_WORKER_WORKTREE_CHANNEL, ProviderShareScopeChangedError, SSH_TUNNEL_CHANNEL, isBestEffortTeardownInvoke, isSshTunnelOpenInvoke, parseProviderSharePeer, providerShareHostPeer, scrubSharedPluginEngineLabel, type InvokeResultPayload } from '@cindy/device-link';
 import { routeSessionPeers, type AgentNetSessionLinks } from '@cindy/agent-net';
 import { ServerApiError } from '../../serverApiClient';
 import { ensureInvokeLinkReady, invokeWithClosedLinkRecovery, isMemberLinkInvoke, recoverMemberInboundLink, MEMBER_LINK_NOT_OPEN_MESSAGE } from '../linkRecovery';
@@ -12,7 +12,7 @@ import { LIVE_SHARE_CATALOG_REQUEST, isLiveShareCatalogRead } from '../../../sha
 import { isShareAvailabilityRead, projectShareAvailabilityRead } from '../providerShareAvailabilityModels';
 import { createOrcaCatalogAuthority } from '../orcaCatalogAuthority.js';
 import { DEVICE_LINK_PUSH } from '../../../shared/deviceLinkIpc';
-import { PLUGIN_ENGINES_INVOKE } from '../../../shared/pluginEngines';
+import { PLUGIN_ENGINES_INVOKE, parseOfferedPluginEngines } from '../../../shared/pluginEngines';
 
 vi.mock('../../appSessionState.js', () => ({ activeOwnerScopeKey: () => 'owner', isAppSessionBoundaryPending: () => false }));
 vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://example.invalid' }));
@@ -33,8 +33,8 @@ function loadAdapters(overrides: Record<string, unknown>) {
   const dependencies = {
     DeviceLinkError, ServerApiError, ORCA_REMOTE_WORKER_WORKTREE_CHANNEL, isBestEffortTeardownInvoke, isSshTunnelOpenInvoke, ensureInvokeLinkReady, invokeWithClosedLinkRecovery, isMemberLinkInvoke, recoverMemberInboundLink,
     acceptedHandshakeByPeer: new Map(),
-    parseProviderSharePeer, providerShareHostPeer,
-    isLiveShareCatalogRead, PLUGIN_ENGINES_INVOKE,
+    parseProviderSharePeer, providerShareHostPeer, scrubSharedPluginEngineLabel,
+    isLiveShareCatalogRead, PLUGIN_ENGINES_INVOKE, parseOfferedPluginEngines,
     parseProviderShareAgentDeviceId: (id: string) => id.startsWith('share:') ? id.slice(6) : null,
     findReceivedShare: () => null, canCancelCrossRegionInvokeBeforeWrite: () => false,
     findReceivedShareForExecution: () => null,
@@ -1480,4 +1480,37 @@ it('opens a control link before SSH tunnel open on an unowned session so subsequ
   ).resolves.toEqual({ ok: true, result: { closed: true } });
   expect(openRemoteLink).toHaveBeenCalledTimes(1);
   expect(invoke).toHaveBeenCalledTimes(2);
+});
+
+it('scrubs shared plugin engine labels and strips reportsUsage in remoteBackgroundInvoke without altering own-device reads', async () => {
+  const rawEngine = {
+    key: 'demo:eng~abcd1234',
+    providerId: 'acp-plugin:demo:eng~abcd1234',
+    ghostId: 'demo',
+    harnessId: 'eng',
+    name: 'Demo Engine · /home/alice smith/key',
+    availability: { state: 'available' },
+    models: [],
+    permissionModes: [],
+    defaultPermissionMode: 'default',
+    reportsUsage: true,
+    accountProviderOf: 'demo:eng',
+    remoteUse: { supported: true, enabled: true, shareSupported: true },
+  };
+  const remoteBackgroundInvoke = loadBackgroundInvoke({
+    getReceivedShares: () => [receivedShare],
+    client: { invoke: async () => ({ ok: true, result: [rawEngine] }) },
+  });
+  const shared = await remoteBackgroundInvoke(sharePeer, PLUGIN_ENGINES_INVOKE.LIST, []);
+  expect(shared).toMatchObject({
+    ok: true,
+    result: [{ providerId: 'acp-plugin:demo:eng~abcd1234', name: 'Demo Engine' }],
+  });
+  expect((shared.ok ? (shared.result as Array<Record<string, unknown>>)[0] : undefined)?.reportsUsage).toBeUndefined();
+
+  const own = await remoteBackgroundInvoke('host', PLUGIN_ENGINES_INVOKE.LIST, []);
+  expect(own).toMatchObject({
+    ok: true,
+    result: [{ name: 'Demo Engine · /home/alice smith/key', reportsUsage: true }],
+  });
 });

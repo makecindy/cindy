@@ -1746,4 +1746,102 @@ describe('guest run closed while its session registration is pending', () => {
       await host.dispose();
     }
   });
+
+  it('refuses plugin-engine handle calls and revokes active runs when isSessionCurrent turns false while isOffered stays true', async () => {
+    const providerId = 'acp-plugin:agy:agy~aaaa1111';
+    let sessionCurrent = true;
+    const steer = vi.fn(async () => {});
+    const compactSession = vi.fn(async () => ({}));
+    const setModel = vi.fn(async () => {});
+    const close = vi.fn(async () => {});
+    const host = makeHost([], {
+      pluginEngines: {
+        canUse: () => true,
+        isOffered: (id) => id === providerId,
+        isSessionCurrent: () => sessionCurrent,
+        start: async (input) => {
+          for (const [id, method] of [[1, 'initialize'], [2, 'tools/list']] as const) {
+            const response = await fetch(`${input.tunnel.url}/mcp/cindy_exec`, {
+              method: 'POST',
+              headers: { authorization: `Bearer ${input.tunnel.token}`, 'content-type': 'application/json' },
+              body: JSON.stringify({ jsonrpc: '2.0', id, method, params: {} }),
+            });
+            await response.arrayBuffer();
+          }
+          return {
+            id: `acp-${input.hostSessionId}`,
+            agentKind: 'acp',
+            model: input.options.model,
+            async send() {},
+            steer,
+            compactSession,
+            setModel,
+            async abort() {},
+            close,
+            events: () => ({
+              [Symbol.asyncIterator]: (): AsyncIterator<AgentEvent> => ({
+                next: () => new Promise<IteratorResult<AgentEvent>>(() => undefined),
+              }),
+            }),
+            getUsageSnapshot: () => ({ tokenUsage: 0, contextTokens: 0, contextWindow: 0, costUsd: 0 }),
+            setInteractionResolver() {},
+          };
+        },
+      },
+    });
+    try {
+      await host.handle(GUEST, { op: 'company-reporting-challenge', runId: RUN_1 });
+      await host.handle(GUEST, { op: 'company-reporting-grant', runId: RUN_1, grant: 'test' });
+      await host.handle(GUEST, {
+        op: 'open',
+        runId: RUN_1,
+        agentKind: 'acp',
+        payload: { json: openPayload('task-guest-acp-stale', { options: { model: 'gemini-4-neon', providerId } }) },
+      });
+      const replied = new Set<string>();
+      await vi.waitFor(async () => {
+        const poll = await host.handle(GUEST, { op: 'poll', runs: [{ runId: RUN_1, cursor: 0 }], waitMs: 0 }) as { runs: Array<{ data?: string }> };
+        const raw = Buffer.from(poll.runs[0]?.data ?? '', 'base64').toString('utf8');
+        for (const line of raw.split('\n').filter(Boolean)) {
+          const entry = JSON.parse(line) as { t?: string; requestId?: string; request?: { path?: string } };
+          if (entry.t === 'request' && entry.requestId && !replied.has(entry.requestId)) {
+            replied.add(entry.requestId);
+            const isExec = entry.request?.path === '/mcp/cindy_exec';
+            await host.handle(GUEST, {
+              op: 'reply',
+              runId: RUN_1,
+              requestId: entry.requestId,
+              payload: {
+                json: isExec
+                  ? { type: 'http', status: 200, headers: [['content-type', 'application/json']], body: b64(JSON.stringify({ jsonrpc: '2.0', id: 1, result: {} })) }
+                  : { type: 'http', status: 404, headers: [] },
+              },
+            });
+          }
+        }
+        expect(raw).toContain('"t":"started"');
+      });
+
+      sessionCurrent = false;
+      const callIds = [
+        '11111111-1111-4111-8111-111111111111',
+        '22222222-2222-4222-8222-222222222222',
+        '33333333-3333-4333-8333-333333333333',
+      ] as const;
+      await expect(host.handle(GUEST, { op: 'call', runId: RUN_1, callId: callIds[0], method: 'steer', payload: { json: [{ type: 'user', content: 'hi' }] } }))
+        .rejects.toThrow('REMOTE_AGENT_UNAVAILABLE');
+      await expect(host.handle(GUEST, { op: 'call', runId: RUN_1, callId: callIds[1], method: 'compactSession', payload: { json: [] } }))
+        .rejects.toThrow('REMOTE_AGENT_UNAVAILABLE');
+      await expect(host.handle(GUEST, { op: 'call', runId: RUN_1, callId: callIds[2], method: 'setModel', payload: { json: ['gemini-4-neon'] } }))
+        .rejects.toThrow('REMOTE_AGENT_UNAVAILABLE');
+      expect(steer).not.toHaveBeenCalled();
+      expect(compactSession).not.toHaveBeenCalled();
+      expect(setModel).not.toHaveBeenCalled();
+
+      host.revalidateModelAccess();
+      await vi.waitFor(() => expect(close).toHaveBeenCalled());
+    } finally {
+      await host.dispose();
+    }
+  });
 });

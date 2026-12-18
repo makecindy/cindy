@@ -1,5 +1,5 @@
 import type { ProviderView } from '@cindy/model-providers';
-import { MetadataContinuityReader } from '@cindy/device-link';
+import { isSafeSharedModelId, MetadataContinuityReader, scrubSharedQuotaLabel } from '@cindy/device-link';
 import { effectivePluginWindowMinutes } from '@cindy/maker-shared/plugin-engine-quota';
 import { hasResolvedPluginWindowModels } from '@cindy/maker-shared/mixed-balance';
 import { capacityPlanTierKey } from '@cindy/maker-shared/subscription-capacity';
@@ -42,6 +42,7 @@ export interface ProviderShareQuotaAccountPorts {
   listProviders(): Promise<readonly ProviderView[]>;
   pluginEngineSuspended(key: string): boolean;
   pluginEnginePoolUsages: typeof readPluginEnginePoolAccountUsages;
+  pluginEngineIdentities?(providerId: string): readonly (string | undefined)[];
   subscriptionPoolUsages: typeof readSubscriptionPoolAccountUsages;
   claudeSubscriptionUsage: typeof readClaudeSubscriptionUsageSnapshotForDeviceLink;
   xaiSubscriptionUsage: typeof readXaiSubscriptionUsageSnapshotForDeviceLink;
@@ -72,13 +73,16 @@ function validTimestamp(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && Number.isFinite(new Date(value).getTime());
 }
 
-export function sanitizeProviderShareQuotaWindowModels(raw: unknown): string[] | undefined {
+export function sanitizeProviderShareQuotaWindowModels(
+  raw: unknown,
+  identities: readonly (string | undefined)[] = [],
+): string[] | undefined {
   if (!Array.isArray(raw)) return undefined;
   const models: string[] = [];
   for (const item of raw) {
     if (typeof item !== 'string') continue;
     const trimmed = item.trim();
-    if (!trimmed || trimmed.length > MAX_WINDOW_MODEL_ID_CHARS) continue;
+    if (!trimmed || trimmed.length > MAX_WINDOW_MODEL_ID_CHARS || !isSafeSharedModelId(trimmed, identities)) continue;
     if (!models.includes(trimmed)) models.push(trimmed);
     if (models.length >= MAX_WINDOW_MODELS) break;
   }
@@ -100,6 +104,7 @@ function pluginWindowKind(label: string, windowMinutes?: number): 'session' | 'w
 function pluginEngineQuotaAccount(
   usage: GhostHarnessUsage | null,
   now: number,
+  identities: readonly (string | undefined)[] = [],
 ): ProviderShareQuotaAccount {
   if (!usage) return empty('unavailable');
   const hasResolvedModelScopes = hasResolvedPluginWindowModels(usage.windows);
@@ -113,10 +118,11 @@ function pluginEngineQuotaAccount(
     )
     .slice(0, 32)
     .map((row) => {
-      const models = sanitizeProviderShareQuotaWindowModels(row.models);
+      const models = sanitizeProviderShareQuotaWindowModels(row.models, identities);
+      const label = scrubSharedQuotaLabel(row.label, identities);
       return {
-        kind: pluginWindowKind(row.label, row.windowMinutes),
-        label: typeof row.label === 'string' && row.label.trim() ? row.label.slice(0, 128) : null,
+        kind: pluginWindowKind(label ?? '', row.windowMinutes),
+        label,
         remainingPercent: Math.min(100, Math.max(0, row.remainingPercent)),
         resetsAt: validTimestamp(row.resetsAt) ? row.resetsAt : null,
         windowMinutes:
@@ -202,22 +208,21 @@ export function createProviderShareQuotaAccounts(ports: ProviderShareQuotaAccoun
 
   function pluginEngineSuspended(providerId: string): boolean {
     const key = pluginEngineKeyFromProviderId(providerId);
-    if (!key) return false;
-    if (ports.pluginEngineSuspended(key)) return true;
-    const tilde = key.indexOf('~');
-    return tilde > 0 && ports.pluginEngineSuspended(key.slice(0, tilde));
+    return !!key && ports.pluginEngineSuspended(key);
   }
 
   async function readPluginEngineQuotaAccounts(providerId: string): Promise<ProviderShareQuotaAccount[]> {
     const assertCurrent = ports.captureManagement();
     if (pluginEngineSuspended(providerId)) return [empty('unavailable')];
+    const identitiesBefore = ports.pluginEngineIdentities?.(providerId) ?? [];
     const entries = await ports.pluginEnginePoolUsages(providerId);
     assertCurrent();
     if (pluginEngineSuspended(providerId)) return [empty('unavailable')];
     if (entries === 'unsupported') return [empty('unsupported')];
     if (!entries || entries.length === 0) return [empty('unavailable')];
+    const identities = [...new Set([...identitiesBefore, ...(ports.pluginEngineIdentities?.(providerId) ?? [])])];
     const now = ports.now();
-    const accounts = entries.map((entry) => pluginEngineQuotaAccount(entry.usage, now));
+    const accounts = entries.map((entry) => pluginEngineQuotaAccount(entry.usage, now, identities));
     if (!isAntigravityProviderId(providerId)) return accounts;
     const models = [...new Set(accounts.flatMap(account => account.windows.flatMap(window => window.models ?? [])))];
     if (models.length > MAX_WINDOW_MODELS) return accounts;

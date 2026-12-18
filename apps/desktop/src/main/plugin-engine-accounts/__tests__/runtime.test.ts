@@ -1,6 +1,6 @@
 import { hostSessionIdFor } from '../../remote-agent/host/sessionIdentity.js';
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import type { GhostHarnessUsage } from '@cindy/plugin-protocol';
@@ -10,6 +10,7 @@ import {
   AcpAgent,
   AcpAccountError,
   AcpActionRequiredError,
+  AgentStartupCleanupPendingError,
   AgentStartupStoppedError,
   NATIVE_SUBSCRIPTION_ACCOUNT,
   type AgentEvent,
@@ -22,11 +23,18 @@ import {
 const h = vi.hoisted(() => ({
   root: '',
   lifetime: 0,
+  ownerScope: 'owner-a:1',
+  ownerId: 'owner-a',
+  boundaryPending: false,
+  onUpdateAtomic: null as null | (() => void | Promise<void>),
   files: new Map<string, unknown>(),
   cooling: {} as Record<string, Record<string, unknown>>,
-  status: new Map<string, { state: 'signed-in' | 'signed-out'; plan?: string; identity?: { email?: string }; fingerprint?: string; models?: string[]; verification?: { url: string } }>(),
+  status: new Map<string, { state: 'signed-in' | 'signed-out'; plan?: string; identity?: { email?: string; name?: string; detail?: string }; fingerprint?: string; models?: string[]; verification?: { url: string } }>(),
   usage: new Map<string, GhostHarnessUsage | null>(),
   usageFallback: new Map<string, GhostHarnessUsage>(),
+  onReadUsage: null as null | ((id: string) => Promise<void> | void),
+  onReadStatus: null as null | ((id: string) => Promise<void> | void),
+  warns: [] as Array<{ message: string; meta?: unknown }>,
   login: vi.fn(),
   invalidateUsage: vi.fn(),
   clearCooling: vi.fn(async () => undefined),
@@ -34,18 +42,24 @@ const h = vi.hoisted(() => ({
 }));
 
 vi.mock('../../appSessionState.js', () => ({
-  activeOwnerScopeKey: () => 'owner-a:1',
+  activeOwnerScopeKey: () => h.ownerScope,
   getDataOwnerLifetime: () => h.lifetime,
-  isAppSessionBoundaryPending: () => false,
-  getActiveAppSession: () => ({ dataOwnerId: 'owner-a' }),
-  ownerScopedUserDataPath: (...parts: string[]) => path.join(h.root, ...parts),
+  isAppSessionBoundaryPending: () => h.boundaryPending,
+  getActiveAppSession: () => ({ dataOwnerId: h.ownerId }),
+  ownerScopedUserDataPath: (...parts: string[]) => path.join(h.root, h.ownerId === 'owner-a' ? '' : h.ownerId, ...parts),
 }));
 vi.mock('../../ownerContext.js', () => ({
-  activeDataOwnerId: () => 'owner-a',
-  ownerScopedPath: (...parts: string[]) => path.join(h.root, ...parts),
+  activeDataOwnerId: () => h.ownerId,
+  ownerScopedPath: (...parts: string[]) => path.join(h.root, h.ownerId === 'owner-a' ? '' : h.ownerId, ...parts),
 }));
 vi.mock('../../maker-host/logger-adapter.js', () => {
-  const logger = { info() {}, warn() {}, error() {}, debug() {}, child: () => logger };
+  const logger = {
+    info() {},
+    warn(message: string, meta?: unknown) { h.warns.push({ message, meta }); },
+    error() {},
+    debug() {},
+    child: () => logger,
+  };
   return { desktopMakerLogger: logger };
 });
 vi.mock('../../maker-host/override-settings-file.js', async importOriginal => ({
@@ -55,9 +69,16 @@ vi.mock('../../maker-host/override-settings-file.js', async importOriginal => ({
     return {
       read,
       invalidateIfChanged() {},
-      async updateAtomic(updater: (state: { value: T }) => Partial<T> | null) {
+      async updateAtomic(
+        updater: (state: { value: T }) => Partial<T> | null,
+        writeOptions?: { assertWritable?: () => void },
+      ) {
+        writeOptions?.assertWritable?.();
         const value = read();
         const patch = updater({ value });
+        const hook = h.onUpdateAtomic?.();
+        if (hook) await hook;
+        writeOptions?.assertWritable?.();
         if (patch) h.files.set(options.filePath(), options.normalize({ ...value, ...patch }));
         return read();
       },
@@ -73,9 +94,14 @@ vi.mock('../../provider-group/coolingStore.js', () => ({
 }));
 vi.mock('../../cindy-brain/pluginHarnesses.js', () => ({
   getPluginHarnessRegistry: () => ({ list: () => h.harnesses, onChange: () => () => {} }),
-  readPluginHarnessAccountStatus: vi.fn(async (_key: string, dir?: string) => h.status.get(dir ? path.basename(dir) : 'default') ?? null),
+  readPluginHarnessAccountStatus: vi.fn(async (_key: string, dir?: string) => {
+    const id = dir ? path.basename(dir) : 'default';
+    if (h.onReadStatus) await h.onReadStatus(id);
+    return h.status.get(id) ?? null;
+  }),
   readPluginHarnessUsage: async (_key: string, dir?: string, options?: { onProbeResult?(usage: GhostHarnessUsage | null, startedAtMs: number): void }) => {
     const id = dir ? path.basename(dir) : 'default';
+    if (h.onReadUsage) await h.onReadUsage(id);
     const usage = h.usage.get(id);
     const fallback = h.usageFallback.get(id);
     if (usage !== undefined || !fallback) options?.onProbeResult?.(usage ?? null, Date.now());
@@ -95,6 +121,9 @@ const {
   checkLocalPluginEngineCandidateAvailable,
   bindSessionPluginEngineAccount,
   clearSessionPluginEngineAccount,
+  isPluginEngineDefaultAccountOnBase,
+  isPluginEngineQuotaCacheKeyCompatible,
+  listPluginEngineAccountIdentities,
   listPluginEnginePoolSources,
   listPluginEngineSeparateProviders,
   readPluginEnginePoolModels,
@@ -102,6 +131,7 @@ const {
   readLocalPluginAccountQuotaModels,
   readPluginEnginePoolAccountUsages,
   readPluginEnginePoolView,
+  readPluginEngineQuotaCacheKey,
   readPluginEngineTaskUsage,
   readPluginEngineSessionAccount,
   readSessionBoundPluginEngineAccount,
@@ -115,11 +145,17 @@ const {
 const pluginHarnesses = await import('../../cindy-brain/pluginHarnesses.js');
 const { decideProviderGroupFailure } = await import('../../provider-group/failurePolicy.js');
 const { parseSubscriptionAccountCommand } = await import('../../subscription-accounts/commands.js');
-const { withPluginEngineAccounts } = await import('../agent.js');
+const { isHostedPluginEngineSessionDispatchable, withPluginEngineAccounts } = await import('../agent.js');
 const { canSwitchPluginEngineTaskAccount, preparePluginEngineAccountForSend } = await import('../failover.js');
 const { bindModelGroupSession, unbindModelGroupSession } = await import('../../model-groups/sessionBindings.js');
 const { modelGroupCandidateKey } = await import('../../../shared/modelGroups.js');
-const { updatePluginEnginePool, readPluginEngineBinding, readPluginEnginePool, writePluginEngineBindings } = await import('../store.js');
+const {
+  readPendingPluginEngineRemoteRevocations,
+  readPluginEngineBinding,
+  readPluginEnginePool,
+  updatePluginEnginePool,
+  writePluginEngineBindings,
+} = await import('../store.js');
 const { getSubscriptionCapacityStore, pluginCapacityAccountKey, observePluginEngineCapacityQuota } = await import('../../usage/subscriptionCapacityQuota.js');
 
 const ENGINE = 'dsh-plugin:dsh';
@@ -136,11 +172,18 @@ afterAll(() => {
 beforeEach(async () => {
   if (!suiteRoot) suiteRoot = mkdtempSync(path.join(tmpdir(), 'plugin-engine-accounts-'));
   h.root = path.join(suiteRoot, String(++h.lifetime));
+  h.ownerScope = 'owner-a:1';
+  h.ownerId = 'owner-a';
+  h.boundaryPending = false;
+  h.onUpdateAtomic = null;
   h.files.clear();
   h.cooling = {};
   h.status.clear();
   h.usage.clear();
   h.usageFallback.clear();
+  h.onReadUsage = null;
+  h.onReadStatus = null;
+  h.warns.length = 0;
   h.login.mockReset();
   h.invalidateUsage.mockReset();
   h.clearCooling.mockReset();
@@ -1673,7 +1716,7 @@ describe('plugin engine account pool', () => {
     expect(readPluginEngineBinding(ENGINE, 'task:host-task')).toBeUndefined();
   });
 
-  it('moves a new task to an account whose session offers the chosen model instead of starting it on another model', async () => {
+  it.each([false, true])('moves a new task to an account offering the chosen model before binding (hosted: %s)', async (hosted) => {
     await updatePluginEnginePool(ENGINE, pool => ({ ...pool, strategy: 'order' }));
     h.harnesses = [{ ...h.harnesses[0], models: [{ id: 'base', name: 'Base' }, { id: 'pro-model', name: 'Pro' }] }];
     const offered: Record<string, string[]> = { [A]: ['base'], [B]: ['base', 'pro-model'] };
@@ -1693,7 +1736,10 @@ describe('plugin engine account pool', () => {
       },
     } as unknown as BaseAgent;
     const start = (sessionId: string, model: string) => withPluginEngineAccounts(agent)
-      .startSession({ providerId: PROVIDER, sessionId, model, workingDir: '/w' } as StartSessionOptions);
+      .startSession({
+        providerId: PROVIDER, sessionId, model, workingDir: '/w',
+        ...(hosted ? { deviceHosted: { guest: true } } : {}),
+      } as StartSessionOptions);
 
     const handle = await start('pro-task', 'pro-model');
     expect(handle.id).toBe(`native-${B}`);
@@ -2346,6 +2392,11 @@ describe('plugin engine account pool', () => {
     expect(JSON.stringify(pooled)).not.toContain('example.com');
 
     h.harnesses = [{ ...h.harnesses[0], reportsUsage: true, accounts: undefined }];
+    expect(await readPluginEnginePoolAccountUsages(PROVIDER)).toEqual([]);
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      accounts: pool.accounts.map(account => account.id === 'default' ? { ...account, paused: false } : account),
+    }));
     expect(await readPluginEnginePoolAccountUsages(PROVIDER)).toEqual([{ usage: h.usage.get('default') }]);
 
     h.harnesses = [{ ...h.harnesses[0], reportsUsage: undefined }];
@@ -2407,7 +2458,17 @@ describe('plugin engine account pool', () => {
     geminiLease?.release();
     await expect(acquirePluginEngineAccount(PROVIDER, opus, ['task:opus'])).rejects.toThrow('No subscription account is available');
 
+    await vi.waitFor(() => {
+      expect(readPluginEnginePool(ENGINE)?.accounts.find(account => account.id === B)?.lastConfirmedAccountKey).toBeTruthy();
+    });
     h.status.set(B, { state: 'signed-in', models: [gemini, opus], fingerprint: 'private-a' });
+    resetPluginEngineAccountsRuntimeForTests();
+    expect(await readPluginEnginePoolAccountUsages(PROVIDER)).toHaveLength(1);
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      accounts: pool.accounts.map(account => account.id === B
+        ? { ...account, lastConfirmedAccountKey: undefined, reloginAccountKey: undefined } : account),
+    }));
     resetPluginEngineAccountsRuntimeForTests();
     const duplicateReadings = await readPluginEnginePoolAccountUsages(PROVIDER);
     expect(duplicateReadings).toMatchObject([
@@ -2527,13 +2588,15 @@ describe('plugin engine account pool', () => {
     const keys = { sessionId: 'remote-t1', model: 'gemini-4-neon' };
     const options = { remote: true, ownComputer: true, isRemoteOffered: () => true };
     const isolated = await readPluginEngineSessionAccount(PROVIDER, keys, options);
-    expect(isolated).toMatchObject({ state: 'bound', account: { paused: true, switchAvailable: false } });
+    expect(isolated).toEqual({ providerId: PROVIDER, state: 'unavailable' });
+    expect(await readPluginEngineSessionAccount(PROVIDER, keys))
+      .toMatchObject({ state: 'bound', account: { paused: true, switchAvailable: false } });
     await expect(acquirePluginEngineAccount(PROVIDER, keys.model, ['task:remote-t1'], { resuming: false }))
       .rejects.toThrow('No subscription account is available');
 
     await updatePluginEnginePool(ENGINE, pool => ({ ...pool, placement: { [A]: 'ab12cd34', [B]: 'ab12cd34' } }));
     expect(await readPluginEngineSessionAccount(PROVIDER, keys, options))
-      .toMatchObject({ state: 'bound', account: { paused: true, switchAvailable: false } });
+      .toEqual({ providerId: PROVIDER, state: 'unavailable' });
 
     await updatePluginEnginePool(ENGINE, pool => ({ ...pool, placement: {} }));
     const available = await readPluginEngineSessionAccount(PROVIDER, keys, options);
@@ -2956,6 +3019,169 @@ describe('plugin engine account pool', () => {
       loginKey: 'create-key-2',
       methodId: 'api-key',
     })).rejects.toThrow('Account not found');
+  });
+
+  it('prunes empty separate providers, invokes retirement callback, rejects add into retired suffix, and lists scoped identities', async () => {
+    const retired: string[] = [];
+    const onSeparateProviderRetired = vi.fn(async (providerId: string, assertCurrent: () => void) => {
+      assertCurrent();
+      retired.push(providerId);
+    });
+    const suffixA = 'aaaa1111';
+    const suffixB = 'bbbb2222';
+    const sepA = `${PROVIDER}~${suffixA}`;
+    const sepB = `${PROVIDER}~${suffixB}`;
+    const C = `cindy-${OWNER_PREFIX}-00000000-0000-4000-8000-00000000000c`;
+    h.status.set(C, { state: 'signed-in', identity: { email: 'c@example.com' } });
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      accounts: [
+        { id: 'default', paused: false, limit: 4, weight: 1, lastConfirmedIdentity: 'default@example.com' },
+        { id: A, paused: false, limit: 4, weight: 1, lastConfirmedIdentity: 'a-saved@example.com', reloginIdentity: 'a-relogin@example.com' },
+        { id: B, paused: false, limit: 4, weight: 1, lastConfirmedIdentity: 'b-saved@example.com' },
+        { id: C, paused: false, limit: 4, weight: 1, lastConfirmedIdentity: 'c-saved@example.com' },
+      ],
+      providers: {
+        [suffixA]: { strategy: 'rotate' },
+        [suffixB]: { strategy: 'rotate' },
+      },
+      placement: { [A]: suffixA, [B]: suffixA, [C]: suffixB },
+    }));
+
+    expect(new Set(listPluginEngineAccountIdentities(sepA))).toEqual(
+      new Set(['a-saved@example.com', 'a-relogin@example.com', 'b-saved@example.com']),
+    );
+    expect(listPluginEngineAccountIdentities(`${PROVIDER}~missing1`)).toEqual([]);
+    expect(listPluginEngineAccountIdentities(`${sepA}@openai`)).toEqual([]);
+
+    const afterFirstRemove = await runPluginEngineAccountCommand(
+      { action: 'remove', providerId: sepA, accountId: B },
+      { onSeparateProviderRetired },
+    );
+    expect(afterFirstRemove.providerId).toBe(sepA);
+    expect(retired).toEqual([]);
+    expect(readPluginEnginePool(ENGINE)?.providers?.[suffixA]).toBeDefined();
+
+    const afterLastRemove = await runPluginEngineAccountCommand(
+      { action: 'remove', providerId: sepA, accountId: A },
+      { onSeparateProviderRetired },
+    );
+    expect(afterLastRemove.providerId).toBe(PROVIDER);
+    expect(retired).toEqual([sepA]);
+    expect(readPluginEnginePool(ENGINE)?.providers?.[suffixA]).toBeUndefined();
+
+    const movedToNew = await runPluginEngineAccountCommand(
+      { action: 'place', providerId: sepB, accountId: C, target: null },
+      { onSeparateProviderRetired },
+    );
+    expect(movedToNew.providerId).toMatch(new RegExp(`^${PROVIDER}~[a-z0-9]{8}$`));
+    expect(movedToNew.providerId).not.toBe(sepB);
+    expect(retired).toEqual([sepA, sepB]);
+    expect(readPluginEnginePool(ENGINE)?.providers?.[suffixB]).toBeUndefined();
+
+    const newSuffix = movedToNew.providerId.slice(PROVIDER.length + 1);
+    await runPluginEngineAccountCommand(
+      { action: 'merge', providerId: movedToNew.providerId, target: PROVIDER },
+      { onSeparateProviderRetired },
+    );
+    expect(retired).toEqual([sepA, sepB, movedToNew.providerId]);
+    expect(readPluginEnginePool(ENGINE)?.providers?.[newSuffix]).toBeUndefined();
+
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      providers: { cccc3333: { strategy: 'rotate' } },
+      placement: { [C]: 'cccc3333' },
+    }));
+    const sepC = `${PROVIDER}~cccc3333`;
+    let addedDir = '';
+    h.login.mockImplementationOnce(async (_key: string, dir: string) => {
+      addedDir = dir;
+      mkdirSync(dir, { recursive: true });
+      h.status.set(path.basename(dir), { state: 'signed-in', identity: { email: 'd@example.com' } });
+      await runPluginEngineAccountCommand(
+        { action: 'remove-provider', providerId: sepC },
+        { onSeparateProviderRetired },
+      );
+      return { ok: true };
+    });
+    await expect(runPluginEngineAccountCommand({
+      action: 'add',
+      providerId: sepC,
+      loginKey: 'race-add',
+      methodId: 'api-key',
+    })).rejects.toThrow('Account not found');
+    expect(existsSync(addedDir)).toBe(false);
+    expect(retired).toEqual([sepA, sepB, movedToNew.providerId, sepC]);
+    expect(readPluginEnginePool(ENGINE)?.providers?.cccc3333).toBeUndefined();
+  });
+
+  it('scopes hosted switching, remote session lookup, task usage, and unpooled usages strictly to each separate provider', async () => {
+    const suffixA = 'aaaa1111';
+    const suffixB = 'bbbb2222';
+    const sepA = `${PROVIDER}~${suffixA}`;
+    const sepB = `${PROVIDER}~${suffixB}`;
+    const C = `cindy-${OWNER_PREFIX}-00000000-0000-4000-8000-00000000000c`;
+    h.status.set(C, { state: 'signed-in', identity: { email: 'c@example.com' } });
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      accounts: [
+        { id: A, paused: false, limit: 4, weight: 1 },
+        { id: B, paused: false, limit: 4, weight: 1 },
+        { id: C, paused: false, limit: 4, weight: 1 },
+      ],
+      providers: {
+        [suffixA]: { strategy: 'rotate' },
+        [suffixB]: { strategy: 'rotate' },
+      },
+      placement: { [A]: suffixA, [C]: suffixB },
+    }));
+
+    await writePluginEngineBindings(ENGINE, ['native:sep-only'], A, sepA);
+    expect(await canSwitchHostedPluginEngineAccount(sepA, 's-sep', undefined, 'sep-only')).toBe(false);
+    expect(await canSwitchHostedPluginEngineAccount(sepA, 's-unbound', undefined, 'unbound')).toBe(false);
+
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      placement: { [A]: suffixA, [B]: suffixA, [C]: suffixB },
+    }));
+    expect(await canSwitchHostedPluginEngineAccount(sepA, 's-sep', undefined, 'sep-only')).toBe(true);
+    expect(await canSwitchHostedPluginEngineAccount(sepB, 's-b', undefined, 'b-unbound')).toBe(false);
+
+    expect(await readPluginEngineSessionAccount(sepA, { nativeSessionId: 'sep-only' }, {
+      remote: true,
+      ownComputer: true,
+      isRemoteOffered: (id) => id === sepA,
+    })).toMatchObject({ providerId: sepA, state: 'bound' });
+    expect(await readPluginEngineSessionAccount(sepA, { nativeSessionId: 'sep-only' }, {
+      remote: true,
+      ownComputer: true,
+      isRemoteOffered: (id) => id === PROVIDER,
+    })).toEqual({ providerId: sepA, state: 'unavailable' });
+    expect(await readPluginEngineSessionAccount(sepA, { nativeSessionId: 'unbound' }, {
+      remote: true,
+      ownComputer: true,
+      isRemoteOffered: () => true,
+    })).toEqual({ providerId: sepA, state: 'unassigned' });
+    expect(await readPluginEngineSessionAccount(`${PROVIDER}~retired1`, { nativeSessionId: 'sep-only' }, {
+      remote: true,
+      ownComputer: true,
+      isRemoteOffered: () => true,
+    })).toEqual({ providerId: `${PROVIDER}~retired1`, state: 'unavailable' });
+
+    h.usage.set('default', { updatedAt: 1, balances: [{ currency: 'USD', amount: '5.00' }] });
+    expect(await readPluginEngineTaskUsage(`${ENGINE}~${suffixA}`, 'missing-session', { fallbackToOriginal: true })).toBeNull();
+    expect(await readPluginEngineTaskUsage(ENGINE, 'missing-session', { fallbackToOriginal: true })).toMatchObject({
+      balances: [{ currency: 'USD', amount: '5.00' }],
+    });
+
+    h.harnesses = [{ ...h.harnesses[0], reportsUsage: true, accounts: { methods: [] } }];
+    expect(await readPluginEnginePoolAccountUsages(sepA)).toEqual([]);
+    expect(await readPluginEnginePoolAccountUsages(PROVIDER)).toEqual([]);
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      accounts: [{ id: 'default', paused: false, limit: 4, weight: 1 }, ...pool.accounts],
+    }));
+    expect(await readPluginEnginePoolAccountUsages(PROVIDER)).toMatchObject([{ usage: { updatedAt: 1 } }]);
   });
 });
 
@@ -3432,5 +3658,3000 @@ describe('legacy Antigravity quota pools named only by label', () => {
     await expect(acquirePluginEngineAccount(AGY_PROVIDER, OPAQUE, ['task:agy-opaque-resume'], { resuming: true, stayOnProvider: true }))
       .rejects.toThrow(`[SUBSCRIPTION_ACCOUNT_LIMITED] The task subscription account is waiting for its usage window to reset\nresetAtMs=${weeklyReset}`);
     expect(start).not.toHaveBeenCalled();
+  });
+});
+
+it('blocks send, steer, compactSession, setModel, and guarded setters on hosted handles after move or pause even when a sibling remains', async () => {
+  const C = `cindy-${OWNER_PREFIX}-00000000-0000-4000-8000-00000000000c`;
+  const sepA = `${PROVIDER}~aaaa1111`;
+  const sepC = `${PROVIDER}~cccc3333`;
+  h.status.set(C, { state: 'signed-in', identity: { email: 'c@example.com' } });
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool,
+    strategy: 'order',
+    accounts: [
+      { id: 'default', paused: false, limit: 4, weight: 1 },
+      { id: A, paused: false, limit: 4, weight: 1 },
+      { id: B, paused: false, limit: 4, weight: 1 },
+      { id: C, paused: false, limit: 4, weight: 1 },
+    ],
+    providers: { aaaa1111: { strategy: 'order' }, cccc3333: { strategy: 'order' } },
+    placement: { [A]: 'aaaa1111', [B]: 'aaaa1111', [C]: 'cccc3333' },
+  }));
+
+  const raw = {
+    id: 'native-a',
+    agentKind: 'acp' as const,
+    model: 'gemini-4-neon',
+    send: vi.fn(async () => {}),
+    steer: vi.fn(async () => {}),
+    compactSession: vi.fn(async () => ({})),
+    setModel: vi.fn(async () => {}),
+    setEffort: vi.fn(async () => {}),
+    abort: vi.fn(async () => {}),
+    close: vi.fn(async () => {}),
+    events: async function* () {},
+    getUsageSnapshot: () => ({ tokenUsage: 0, contextTokens: 0, contextWindow: 0, costUsd: 0 }),
+    setInteractionResolver() {},
+  };
+  const agent = withPluginEngineAccounts({
+    kind: 'acp',
+    startSession: vi.fn(async () => raw),
+  } as unknown as BaseAgent);
+  const handle = await agent.startSession({
+    providerId: sepA,
+    sessionId: 'hosted-move-1',
+    model: 'gemini-4-neon',
+    workingDir: '/w',
+    deviceHosted: { guest: true },
+  } as unknown as StartSessionOptions);
+  expect(isHostedPluginEngineSessionDispatchable(sepA, 'hosted-move-1')).toBe(true);
+
+  await runPluginEngineAccountCommand({ action: 'configure', providerId: sepA, accountId: A, paused: true });
+  expect(isHostedPluginEngineSessionDispatchable(sepA, 'hosted-move-1')).toBe(false);
+  await expect(handle.send({ type: 'user', content: 'hi' })).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]');
+  await expect(handle.steer!({ type: 'user', content: 'hi' })).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]');
+  await expect(handle.compactSession!()).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]');
+  await expect(handle.setModel!('gemini-4-neon')).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]');
+  expect(() => handle.setEffort!('high' as never)).toThrow('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]');
+
+  await runPluginEngineAccountCommand({ action: 'configure', providerId: sepA, accountId: A, paused: false });
+  expect(isHostedPluginEngineSessionDispatchable(sepA, 'hosted-move-1')).toBe(true);
+  await runPluginEngineAccountCommand({ action: 'place', providerId: sepA, accountId: A, target: sepC });
+  expect(isHostedPluginEngineSessionDispatchable(sepA, 'hosted-move-1')).toBe(false);
+  await expect(handle.send({ type: 'user', content: 'hi' })).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]');
+  await expect(handle.steer!({ type: 'user', content: 'hi' })).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]');
+  await expect(handle.compactSession!()).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]');
+  await expect(handle.setModel!('gemini-4-neon')).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]');
+  expect(() => handle.setEffort!('high' as never)).toThrow('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]');
+  expect(raw.send).not.toHaveBeenCalled();
+  expect(raw.steer).not.toHaveBeenCalled();
+  expect(raw.compactSession).not.toHaveBeenCalled();
+  expect(raw.setModel).not.toHaveBeenCalled();
+  expect(raw.setEffort).not.toHaveBeenCalled();
+  await handle.close();
+  expect(isHostedPluginEngineSessionDispatchable(sepA, 'hosted-move-1')).toBe(true);
+});
+
+it('rejects unbound or cross-pool same-account deviceHosted resumes without writing default', async () => {
+  const C = `cindy-${OWNER_PREFIX}-00000000-0000-4000-8000-00000000000c`;
+  const sepA = `${PROVIDER}~aaaa1111`;
+  const sepB = `${PROVIDER}~bbbb2222`;
+  h.status.set('default', { state: 'signed-in', identity: { email: 'default@example.com' } });
+  h.status.set(C, { state: 'signed-in', identity: { email: 'c@example.com' } });
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool,
+    strategy: 'order',
+    accounts: [
+      { id: 'default', paused: false, limit: 4, weight: 1 },
+      { id: A, paused: false, limit: 4, weight: 1 },
+      { id: B, paused: false, limit: 4, weight: 1 },
+      { id: C, paused: false, limit: 4, weight: 1 },
+    ],
+    providers: { aaaa1111: { strategy: 'order' }, bbbb2222: { strategy: 'order' } },
+    placement: { [A]: 'aaaa1111', [B]: 'aaaa1111', [C]: 'bbbb2222' },
+  }));
+  const start = vi.fn(async (options: StartSessionOptions) => ({ id: options.resumeSessionId ?? 'n1' } as AgentSessionHandle));
+  const agent = withPluginEngineAccounts({ kind: 'acp', startSession: start } as unknown as BaseAgent);
+
+  await expect(agent.startSession({
+    providerId: sepA, sessionId: 'own-s1', resumeSessionId: 'unbound-sep', workingDir: '/w', deviceHosted: {},
+  } as unknown as StartSessionOptions)).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]');
+  expect(readPluginEngineBinding(ENGINE, 'task:own-s1')).toBeUndefined();
+  expect(readPluginEngineBinding(ENGINE, 'native:unbound-sep')).toBeUndefined();
+
+  await expect(agent.startSession({
+    providerId: PROVIDER, sessionId: 'guest-base-s1', resumeSessionId: 'unbound-guest-base', workingDir: '/w', deviceHosted: { guest: true },
+  } as unknown as StartSessionOptions)).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]');
+  expect(readPluginEngineBinding(ENGINE, 'native:unbound-guest-base')).toBeUndefined();
+
+  await writePluginEngineBindings(ENGINE, ['task:own-moved', 'native:own-moved'], A, sepA);
+  await runPluginEngineAccountCommand({ action: 'place', providerId: sepA, accountId: A, target: sepB });
+  const statusCallsBefore = vi.mocked(pluginHarnesses.readPluginHarnessAccountStatus).mock.calls.length;
+  await expect(agent.startSession({
+    providerId: sepA, sessionId: 'own-moved', resumeSessionId: 'own-moved', workingDir: '/w', deviceHosted: {},
+  } as unknown as StartSessionOptions)).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]');
+  expect(vi.mocked(pluginHarnesses.readPluginHarnessAccountStatus).mock.calls.length).toBe(statusCallsBefore);
+
+  await runPluginEngineAccountCommand({ action: 'place', providerId: PROVIDER, accountId: 'default', target: sepB });
+  await expect(agent.startSession({
+    providerId: PROVIDER, sessionId: 'own-base-after-move', resumeSessionId: 'unbound-base', workingDir: '/w', deviceHosted: {},
+  } as unknown as StartSessionOptions)).rejects.toThrow('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE]');
+  expect(readPluginEngineBinding(ENGINE, 'native:unbound-base')).toBeUndefined();
+  expect(start).not.toHaveBeenCalled();
+});
+
+it('requires allowRemoteExposure confirmation inside the access lock for place and merge into remote-enabled targets without holding lock during retirement', async () => {
+  const sepA = `${PROVIDER}~aaaa1111`;
+  const sepB = `${PROVIDER}~bbbb2222`;
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool,
+    accounts: [
+      { id: 'default', paused: false, limit: 4, weight: 1 },
+      { id: A, paused: false, limit: 4, weight: 1 },
+      { id: B, paused: false, limit: 4, weight: 1 },
+    ],
+    providers: { aaaa1111: { strategy: 'rotate' }, bbbb2222: { strategy: 'rotate' } },
+    placement: { [A]: 'aaaa1111', [B]: 'bbbb2222' },
+  }));
+  const remoteOpen = new Set<string>([sepA, PROVIDER]);
+  let inLock = false;
+  const retiredInsideLock: boolean[] = [];
+  const options = {
+    isTargetRemotelyAccessible: (id: string) => remoteOpen.has(id),
+    withProviderAccessLock: async <T,>(_id: string, work: () => Promise<T>) => {
+      inLock = true;
+      try { return await work(); } finally { inLock = false; }
+    },
+    onSeparateProviderRetired: async () => { retiredInsideLock.push(inLock); },
+  };
+
+  await expect(runPluginEngineAccountCommand({ action: 'place', providerId: sepB, accountId: B, target: sepA }, options))
+    .rejects.toThrow('target_remote_access_confirmation_required');
+  await expect(runPluginEngineAccountCommand({ action: 'place', providerId: sepB, accountId: B, target: sepA, allowRemoteExposure: false }, options))
+    .rejects.toThrow('target_remote_access_confirmation_required');
+  await expect(runPluginEngineAccountCommand({ action: 'place', providerId: sepB, accountId: B, target: PROVIDER }, options))
+    .rejects.toThrow('target_remote_access_confirmation_required');
+  await expect(runPluginEngineAccountCommand({ action: 'merge', providerId: sepB, target: sepA }, options))
+    .rejects.toThrow('target_remote_access_confirmation_required');
+
+  let releaseGate!: () => void;
+  const gate = new Promise<void>(resolve => { releaseGate = resolve; });
+  remoteOpen.delete(sepA);
+  const concurrentPlace = runPluginEngineAccountCommand({ action: 'place', providerId: sepB, accountId: B, target: sepA }, {
+    ...options,
+    withProviderAccessLock: async <T,>(_id: string, work: () => Promise<T>) => {
+      await gate;
+      return options.withProviderAccessLock(_id, work);
+    },
+  });
+  await Promise.resolve();
+  remoteOpen.add(sepA);
+  releaseGate();
+  await expect(concurrentPlace).rejects.toThrow('target_remote_access_confirmation_required');
+
+  await runPluginEngineAccountCommand({ action: 'merge', providerId: sepB, target: sepA, allowRemoteExposure: true }, options);
+  expect(readPluginEnginePool(ENGINE)?.providers?.bbbb2222).toBeUndefined();
+  expect(readPluginEnginePool(ENGINE)?.placement?.[B]).toBe('aaaa1111');
+  expect(retiredInsideLock).toEqual([false]);
+});
+
+it('rejects concurrent reorder and configure mutations inside the pool lock without losing accounts or mutating another pool', async () => {
+  const C = `cindy-${OWNER_PREFIX}-00000000-0000-4000-8000-00000000000c`;
+  const sepA = `${PROVIDER}~aaaa1111`;
+  const sepB = `${PROVIDER}~bbbb2222`;
+  h.status.set(C, { state: 'signed-in', identity: { email: 'c@example.com' } });
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool,
+    accounts: [
+      { id: A, paused: false, limit: 4, weight: 1 },
+      { id: B, paused: false, limit: 4, weight: 1 },
+      { id: C, paused: false, limit: 4, weight: 1 },
+    ],
+    providers: { aaaa1111: { strategy: 'order' }, bbbb2222: { strategy: 'order' } },
+    placement: { [A]: 'aaaa1111', [B]: 'aaaa1111', [C]: 'bbbb2222' },
+  }));
+
+  await expect(runPluginEngineAccountCommand({
+    action: 'reorder', providerId: sepA, accountIds: [A, A],
+  })).rejects.toThrow('Account not found');
+
+  const origFilesSet = h.files.set.bind(h.files);
+  const origFilesGet = h.files.get.bind(h.files);
+  const poolPath = path.join(h.root, 'plugin-engine-accounts.json');
+  let interceptReorder = true;
+  let reorderIntercepted = false;
+  let readCount = 0;
+  h.files.get = ((key: string) => {
+    const val = origFilesGet(key);
+    if (key === poolPath && interceptReorder) {
+      readCount += 1;
+      if (readCount === 2 && val && typeof val === 'object') {
+        interceptReorder = false;
+        reorderIntercepted = true;
+        const copy = structuredClone(val) as { engines: Record<string, { accounts: Array<{ id: string }>; placement?: Record<string, string> }> };
+        copy.engines[ENGINE]!.accounts = copy.engines[ENGINE]!.accounts.filter(e => e.id !== A);
+        delete copy.engines[ENGINE]!.placement?.[A];
+        origFilesSet(poolPath, copy);
+        return copy;
+      }
+    }
+    return val;
+  }) as typeof h.files.get;
+  try {
+    await expect(runPluginEngineAccountCommand({
+      action: 'reorder', providerId: sepA, accountIds: [B, A],
+    })).rejects.toThrow('Account not found');
+    expect(reorderIntercepted).toBe(true);
+    expect(readPluginEnginePool(ENGINE)?.accounts.map(e => e.id)).toEqual([B, C]);
+
+    readCount = 0;
+    let interceptConfigure = true;
+    let configureIntercepted = false;
+    h.files.get = ((key: string) => {
+      const val = origFilesGet(key);
+      if (key === poolPath && interceptConfigure) {
+        readCount += 1;
+        if (readCount === 2 && val && typeof val === 'object') {
+          interceptConfigure = false;
+          configureIntercepted = true;
+          const copy = structuredClone(val) as { engines: Record<string, { placement?: Record<string, string> }> };
+          copy.engines[ENGINE]!.placement = { ...copy.engines[ENGINE]!.placement, [B]: 'bbbb2222' };
+          origFilesSet(poolPath, copy);
+          return copy;
+        }
+      }
+      return val;
+    }) as typeof h.files.get;
+    await expect(runPluginEngineAccountCommand({
+      action: 'configure', providerId: sepA, accountId: B, weight: 7,
+    })).rejects.toThrow('Account not found');
+    expect(configureIntercepted).toBe(true);
+    expect(readPluginEnginePool(ENGINE)?.accounts.find(e => e.id === B)?.weight).toBe(1);
+  } finally {
+    h.files.get = origFilesGet;
+  }
+});
+
+it('rejects cross-provider remote session and task usage lookups before and after async reads while keeping local lookup', async () => {
+  const sepA = `${PROVIDER}~aaaa1111`;
+  const sepB = `${PROVIDER}~bbbb2222`;
+  h.harnesses = [{ ...h.harnesses[0], reportsUsage: true }];
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool,
+    accounts: [
+      { id: A, paused: false, limit: 4, weight: 1 },
+      { id: B, paused: false, limit: 4, weight: 1 },
+    ],
+    providers: { aaaa1111: { strategy: 'rotate' }, bbbb2222: { strategy: 'rotate' } },
+    placement: { [A]: 'aaaa1111', [B]: 'bbbb2222' },
+  }));
+  h.usage.set(A, { updatedAt: 11, balances: [{ currency: 'USD', amount: '1.00' }] });
+  h.usage.set(B, { updatedAt: 22, balances: [{ currency: 'USD', amount: '9.00' }] });
+  await writePluginEngineBindings(ENGINE, ['task:probe-b', 'native:probe-b'], B, sepB);
+
+  expect(await readPluginEngineSessionAccount(sepA, { sessionId: 'probe-b', nativeSessionId: 'probe-b' }, {
+    remote: true, ownComputer: true, isRemoteOffered: (id) => id === sepA,
+  })).toEqual({ providerId: sepA, state: 'unavailable' });
+  expect(await readPluginEngineTaskUsage(`${ENGINE}~aaaa1111`, 'probe-b', { requireProviderMatch: true })).toBeNull();
+  expect(await readPluginEngineTaskUsage(`${ENGINE}~aaaa1111`, 'probe-b', { fallbackToOriginal: false })).toMatchObject({ updatedAt: 22 });
+
+  await writePluginEngineBindings(ENGINE, ['task:probe-move', 'native:probe-move'], A, sepA);
+  h.onReadUsage = async () => {
+    await runPluginEngineAccountCommand({ action: 'place', providerId: sepA, accountId: A, target: sepB });
+  };
+  expect(await readPluginEngineTaskUsage(`${ENGINE}~aaaa1111`, 'probe-move', { requireProviderMatch: true })).toBeNull();
+  h.onReadUsage = null;
+
+  const C = `cindy-${OWNER_PREFIX}-00000000-0000-4000-8000-00000000000c`;
+  h.status.set(C, { state: 'signed-in', identity: { email: 'c@example.com' } });
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool,
+    accounts: [
+      { id: A, paused: false, limit: 4, weight: 1 },
+      { id: B, paused: false, limit: 4, weight: 1 },
+      { id: C, paused: false, limit: 4, weight: 1 },
+    ],
+    providers: { aaaa1111: { strategy: 'rotate' }, bbbb2222: { strategy: 'rotate' } },
+    placement: { [A]: 'aaaa1111', [C]: 'aaaa1111', [B]: 'bbbb2222' },
+  }));
+  resetPluginEngineAccountsRuntimeForTests();
+  let statusHookRan = false;
+  h.onReadStatus = async () => {
+    statusHookRan = true;
+    await runPluginEngineAccountCommand({ action: 'place', providerId: sepA, accountId: A, target: sepB });
+  };
+  expect(await readPluginEngineSessionAccount(sepA, { sessionId: 'probe-move', nativeSessionId: 'probe-move' }, {
+    remote: true, ownComputer: true, isRemoteOffered: () => true,
+  })).toEqual({ providerId: sepA, state: 'unavailable' });
+  expect(statusHookRan).toBe(true);
+});
+
+it('logs only controlled code on failed retirement revocation, drains on next non-read command, and collects all identity fields', async () => {
+  const sepA = `${PROVIDER}~aaaa1111`;
+  h.status.set(A, {
+    state: 'signed-in',
+    identity: { email: 'alice@example.com', name: 'Alice Smith', detail: 'Acme Org' },
+  });
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool,
+    accounts: [
+      { id: A, paused: false, limit: 4, weight: 1, lastConfirmedIdentity: 'confirmed@example.com', reloginIdentity: 'relogin@example.com' },
+      { id: B, paused: false, limit: 4, weight: 1 },
+    ],
+    providers: { aaaa1111: { strategy: 'rotate' } },
+    placement: { [A]: 'aaaa1111' },
+  }));
+  await readPluginEnginePoolView(sepA, undefined, true);
+  expect(listPluginEngineAccountIdentities(sepA).sort()).toEqual([
+    'Acme Org', 'Alice Smith', 'alice@example.com', 'confirmed@example.com', 'relogin@example.com',
+  ]);
+
+  let failRevoke = true;
+  const revoked: string[] = [];
+  const onSeparateProviderRetired = vi.fn(async (providerId: string) => {
+    if (failRevoke) throw new Error('EACCES /Users/secret/private-prefs.json');
+    revoked.push(providerId);
+  });
+  await expect(runPluginEngineAccountCommand({ action: 'remove-provider', providerId: sepA }, { onSeparateProviderRetired }))
+    .rejects.toThrow('remote_access_revoke_failed');
+  expect(JSON.stringify(h.warns)).not.toContain('EACCES');
+  expect(JSON.stringify(h.warns)).not.toContain('/Users/secret');
+  expect(h.warns.at(-1)?.meta).toEqual({
+    operation: 'retire_separate_provider',
+    phase: 'revoke_remote_access',
+    code: 'revoke_failed',
+  });
+
+  failRevoke = false;
+  await runPluginEngineAccountCommand({ action: 'read', providerId: PROVIDER }, { onSeparateProviderRetired });
+  expect(revoked).toEqual([]);
+  await runPluginEngineAccountCommand({ action: 'configure', providerId: PROVIDER, accountId: B, weight: 2 }, { onSeparateProviderRetired });
+  expect(revoked).toEqual([sepA]);
+});
+
+it('rejects pool mutations after an owner switch during async drain or login without writing the new owner pool', async () => {
+  const sepA = `${PROVIDER}~aaaa1111`;
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool,
+    accounts: [
+      { id: 'default', paused: false, limit: 4, weight: 1 },
+      { id: A, paused: false, limit: 4, weight: 1 },
+    ],
+    providers: { aaaa1111: { strategy: 'rotate' } },
+    placement: { [A]: 'aaaa1111' },
+  }));
+  await expect(runPluginEngineAccountCommand({ action: 'remove-provider', providerId: sepA }, {
+    onSeparateProviderRetired: async () => { throw new Error('boom'); },
+  })).rejects.toThrow('remote_access_revoke_failed');
+
+  h.ownerScope = 'owner-b:1';
+  h.ownerId = 'owner-b';
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool,
+    accounts: [{ id: 'default', paused: false, limit: 4, weight: 1 }],
+  }));
+  h.ownerScope = 'owner-a:1';
+  h.ownerId = 'owner-a';
+
+  await expect(runPluginEngineAccountCommand({ action: 'configure', providerId: PROVIDER, accountId: 'default', paused: true }, {
+    onSeparateProviderRetired: async () => {
+      h.ownerScope = 'owner-b:1';
+      h.ownerId = 'owner-b';
+    },
+  })).rejects.toThrow(/Subscription accounts changed/i);
+  expect(readPluginEnginePool(ENGINE)?.accounts.find(e => e.id === 'default')?.paused).toBe(false);
+
+  h.login.mockImplementationOnce(async () => {
+    h.ownerScope = 'owner-a:1';
+    h.ownerId = 'owner-a';
+    return { ok: true };
+  });
+  await expect(runPluginEngineAccountCommand({
+    action: 'add', providerId: PROVIDER, loginKey: 'k-switch', methodId: 'api-key', secret: 'sk-1',
+  })).rejects.toThrow(/Subscription accounts changed/i);
+  expect(readPluginEnginePool(ENGINE)?.accounts.map(e => e.id)).toEqual(['default']);
+});
+
+it('requires allowRemoteExposure for add both before login and inside the access lock after concurrent enable', async () => {
+  const sepA = `${PROVIDER}~aaaa1111`;
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool,
+    accounts: [
+      { id: 'default', paused: false, limit: 4, weight: 1 },
+      { id: A, paused: false, limit: 4, weight: 1 },
+    ],
+    providers: { aaaa1111: { strategy: 'rotate' } },
+    placement: { [A]: 'aaaa1111' },
+  }));
+  const remoteOpen = new Set<string>([sepA, PROVIDER]);
+  const options = {
+    isTargetRemotelyAccessible: (id: string) => remoteOpen.has(id),
+    withProviderAccessLock: async <T,>(_id: string, work: () => Promise<T>) => work(),
+  };
+
+  await expect(runPluginEngineAccountCommand({
+    action: 'add', providerId: sepA, loginKey: 'k-deny-1', methodId: 'api-key', secret: 'sk-1',
+  }, options)).rejects.toThrow('target_remote_access_confirmation_required');
+  await expect(runPluginEngineAccountCommand({
+    action: 'add', providerId: PROVIDER, loginKey: 'k-deny-2', methodId: 'api-key', secret: 'sk-1',
+  }, options)).rejects.toThrow('target_remote_access_confirmation_required');
+  expect(h.login).not.toHaveBeenCalled();
+
+  remoteOpen.delete(sepA);
+  h.login.mockImplementationOnce(async (_key: string, dir: string) => {
+    remoteOpen.add(sepA);
+    h.status.set(path.basename(dir), { state: 'signed-in', identity: { email: 'race@example.com' } });
+    return { ok: true };
+  });
+  await expect(runPluginEngineAccountCommand({
+    action: 'add', providerId: sepA, loginKey: 'k-race', methodId: 'api-key', secret: 'sk-1',
+  }, options)).rejects.toThrow('target_remote_access_confirmation_required');
+  expect(readPluginEnginePool(ENGINE)?.accounts).toHaveLength(2);
+
+  h.login.mockImplementationOnce(async (_key: string, dir: string) => {
+    h.status.set(path.basename(dir), { state: 'signed-in', identity: { email: 'ok@example.com' } });
+    return { ok: true };
+  });
+  await runPluginEngineAccountCommand({
+    action: 'add', providerId: sepA, loginKey: 'k-ok', methodId: 'api-key', secret: 'sk-1', allowRemoteExposure: true,
+  }, options);
+  expect(readPluginEnginePool(ENGINE)?.accounts).toHaveLength(3);
+});
+
+it('guards listPluginEngineSeparateProviders across owner switch without currentRuntime and during boundary pending', async () => {
+  h.status.set('default', { state: 'signed-in', identity: { name: 'Alice Private' } });
+  await readPluginEnginePoolView(PROVIDER);
+
+  h.ownerScope = 'owner-b:1';
+  h.ownerId = 'owner-b';
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool,
+    accounts: [{ id: 'default', paused: false, limit: 4, weight: 1 }],
+    providers: { '12345678': { strategy: 'rotate' } },
+    placement: { default: '12345678' },
+  }));
+  expect(listPluginEngineSeparateProviders(ENGINE)).toEqual([{ suffix: '12345678' }]);
+
+  h.boundaryPending = true;
+  expect(listPluginEngineSeparateProviders(ENGINE)).toEqual([]);
+});
+
+it('requires allowRemoteExposure for unconfirmed login, pauses across lock wait, and recovers on confirmation', async () => {
+  const sepA = `${PROVIDER}~aaaa1111`;
+  h.harnesses = [{ ...h.harnesses[0], reportsUsage: true }];
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool,
+    accounts: [
+      { id: 'default', paused: false, limit: 4, weight: 1 },
+      { id: A, paused: false, limit: 4, weight: 1, lastConfirmedIdentity: 'a@example.com' },
+      { id: B, paused: true, limit: 4, weight: 1 },
+    ],
+    providers: { aaaa1111: { strategy: 'rotate' } },
+    placement: { [A]: 'aaaa1111' },
+  }));
+  h.status.set('default', { state: 'signed-out' });
+  h.status.set(B, { state: 'signed-out' });
+  const remoteOpen = new Set<string>([PROVIDER]);
+  let holdLock = false;
+  let failLock = false;
+  let onLockEntered: (() => void) | undefined;
+  let releaseLock: (() => void) | undefined;
+  const options = {
+    isTargetRemotelyAccessible: (id: string) => remoteOpen.has(id),
+    withProviderAccessLock: async <T,>(_id: string, work: () => Promise<T>) => {
+      if (holdLock) {
+        onLockEntered?.();
+        await new Promise<void>(resolve => { releaseLock = resolve; });
+      }
+      if (failLock) throw new Error('lock_timeout');
+      return work();
+    },
+  };
+
+  await expect(runPluginEngineAccountCommand({
+    action: 'login', providerId: PROVIDER, accountId: 'default', loginKey: 'l-deny', methodId: 'api-key', secret: 'sk-1',
+  }, options)).rejects.toThrow('target_remote_access_confirmation_required');
+  expect(h.login).not.toHaveBeenCalled();
+
+  remoteOpen.delete(PROVIDER);
+  holdLock = true;
+  const lockEntered = new Promise<void>(resolve => { onLockEntered = resolve; });
+  h.login.mockImplementationOnce(async () => {
+    await expect(runPluginEngineAccountCommand({
+      action: 'place', providerId: PROVIDER, accountId: 'default', target: sepA,
+    }, options)).rejects.toThrow('Account is in use');
+    remoteOpen.add(PROVIDER);
+    h.status.set('default', { state: 'signed-in', identity: { email: 'new@example.com' } });
+    return { ok: true };
+  });
+  const racePromise = runPluginEngineAccountCommand({
+    action: 'login', providerId: PROVIDER, accountId: 'default', loginKey: 'l-race', methodId: 'api-key', secret: 'sk-1',
+  }, options);
+  await lockEntered;
+  await expect(acquirePluginEngineAccount(PROVIDER, undefined, ['task:during-lock'], { stayOnProvider: true }))
+    .rejects.toThrow('No subscription account is available');
+  expect(await readPluginEnginePoolAccountUsages(PROVIDER)).toEqual([]);
+  holdLock = false;
+  releaseLock?.();
+  await expect(racePromise).rejects.toThrow('target_remote_access_confirmation_required');
+
+  const pausedDefault = readPluginEnginePool(ENGINE)?.accounts.find(e => e.id === 'default');
+  expect(pausedDefault?.paused).toBe(true);
+  expect(pausedDefault?.pendingRemoteExposureConfirmation).toBe(true);
+  expect(pausedDefault?.lastConfirmedIdentity).toBeUndefined();
+
+  await readPluginEnginePoolView(PROVIDER, undefined, { retryStatus: 'default' });
+  expect(readPluginEnginePool(ENGINE)?.accounts.find(e => e.id === 'default')?.lastConfirmedIdentity).toBeUndefined();
+
+  h.login.mockClear();
+  await expect(runPluginEngineAccountCommand({
+    action: 'login', providerId: PROVIDER, accountId: 'default', loginKey: 'l-still-denied', methodId: 'api-key', secret: 'sk-1',
+  }, options)).rejects.toThrow('target_remote_access_confirmation_required');
+  expect(h.login).not.toHaveBeenCalled();
+
+  await expect(runPluginEngineAccountCommand({
+    action: 'configure', providerId: PROVIDER, accountId: 'default', paused: false,
+  }, options)).rejects.toThrow('target_remote_access_confirmation_required');
+
+  h.login.mockImplementationOnce(async () => {
+    h.status.set('default', { state: 'signed-in', identity: { email: 'confirmed@example.com' } });
+    return { ok: true };
+  });
+  await runPluginEngineAccountCommand({
+    action: 'login', providerId: PROVIDER, accountId: 'default', loginKey: 'l-ok', methodId: 'api-key', secret: 'sk-1', allowRemoteExposure: true,
+  }, options);
+  const restoredDefault = readPluginEnginePool(ENGINE)?.accounts.find(e => e.id === 'default');
+  expect(restoredDefault?.paused).toBe(false);
+  expect(restoredDefault?.pendingRemoteExposureConfirmation).toBeUndefined();
+  expect(restoredDefault?.lastConfirmedIdentity).toBe('confirmed@example.com');
+
+  h.login.mockImplementationOnce(async (_k: string, dir: string) => {
+    h.status.set(path.basename(dir), { state: 'signed-in', identity: { email: 'manual@example.com' } });
+    return { ok: true };
+  });
+  await runPluginEngineAccountCommand({
+    action: 'login', providerId: PROVIDER, accountId: B, loginKey: 'l-manual', methodId: 'api-key', secret: 'sk-1', allowRemoteExposure: true,
+  }, options);
+  expect(readPluginEnginePool(ENGINE)?.accounts.find(e => e.id === B)?.paused).toBe(true);
+
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool,
+    accounts: pool.accounts.map(e => (e.id === 'default'
+      ? { id: 'default', paused: false, limit: 4, weight: 1 } : e)),
+  }));
+  h.status.set('default', { state: 'signed-out' });
+  remoteOpen.delete(PROVIDER);
+  resetPluginEngineAccountsRuntimeForTests();
+  h.login.mockResolvedValueOnce({ ok: false, error: 'cancelled' });
+  await expect(runPluginEngineAccountCommand({
+    action: 'login', providerId: PROVIDER, accountId: 'default', loginKey: 'l-cancel', methodId: 'api-key', secret: 'sk-1',
+  }, options)).rejects.toThrow('login_cancelled');
+  expect(readPluginEnginePool(ENGINE)?.accounts.find(e => e.id === 'default')?.paused).toBe(false);
+  expect(readPluginEnginePool(ENGINE)?.accounts.find(e => e.id === 'default')?.pendingRemoteExposureConfirmation).toBeUndefined();
+
+  failLock = true;
+  h.login.mockImplementationOnce(async () => {
+    h.status.set('default', { state: 'signed-in', identity: { email: 'lockfail@example.com' } });
+    return { ok: true };
+  });
+  await expect(runPluginEngineAccountCommand({
+    action: 'login', providerId: PROVIDER, accountId: 'default', loginKey: 'l-lockfail', methodId: 'api-key', secret: 'sk-1',
+  }, options)).rejects.toThrow('lock_timeout');
+  failLock = false;
+  expect(readPluginEnginePool(ENGINE)?.accounts.find(e => e.id === 'default')?.paused).toBe(true);
+  expect(readPluginEnginePool(ENGINE)?.accounts.find(e => e.id === 'default')?.pendingRemoteExposureConfirmation).toBe(true);
+
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool,
+    accounts: pool.accounts.map(e => (e.id === 'default'
+      ? { id: 'default', paused: false, limit: 4, weight: 1 }
+      : e)),
+  }));
+  h.status.set('default', { state: 'signed-out' });
+  resetPluginEngineAccountsRuntimeForTests();
+  h.login.mockImplementationOnce(async () => {
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      placement: { ...pool.placement, default: 'aaaa1111' },
+    }));
+    h.status.set('default', { state: 'signed-in', identity: { email: 'moved@example.com' } });
+    return { ok: true };
+  });
+  await expect(runPluginEngineAccountCommand({
+    action: 'login', providerId: PROVIDER, accountId: 'default', loginKey: 'l-moved', methodId: 'api-key', secret: 'sk-1',
+  }, options)).rejects.toThrow('Account not found');
+  expect(readPluginEnginePool(ENGINE)?.accounts.find(e => e.id === 'default')?.paused).toBe(true);
+  expect(readPluginEnginePool(ENGINE)?.accounts.find(e => e.id === 'default')?.pendingRemoteExposureConfirmation).toBe(true);
+
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool,
+    accounts: pool.accounts.map(e => (e.id === A ? { id: A, paused: false, limit: 4, weight: 1 } : e)),
+    placement: { [A]: 'aaaa1111' },
+  }));
+  h.status.set(A, { state: 'signed-out' });
+  resetPluginEngineAccountsRuntimeForTests();
+  h.login.mockImplementationOnce(async (_k: string, dir: string) => {
+    await expect(runPluginEngineAccountCommand({
+      action: 'merge', providerId: sepA, target: PROVIDER,
+    }, options)).rejects.toThrow('Account is in use');
+    h.status.set(path.basename(dir), { state: 'signed-in', identity: { email: 'a@example.com' } });
+    return { ok: true };
+  });
+  await runPluginEngineAccountCommand({
+    action: 'login', providerId: sepA, accountId: A, loginKey: 'l-merge-block', methodId: 'api-key', secret: 'sk-1',
+  }, options);
+
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool,
+    accounts: pool.accounts.map(e => (e.id === 'default'
+      ? { id: 'default', paused: false, limit: 4, weight: 1 } : e)),
+    placement: { [A]: 'aaaa1111' },
+  }));
+  h.status.set('default', { state: 'signed-out' });
+  remoteOpen.delete(PROVIDER);
+  resetPluginEngineAccountsRuntimeForTests();
+  let rollbackProbeEntered: (() => void) | undefined;
+  let releaseRollbackProbe: (() => void) | undefined;
+  const probeEntered = new Promise<void>(resolve => { rollbackProbeEntered = resolve; });
+  h.onReadStatus = async (id) => {
+    if (id === 'default' && rollbackProbeEntered) {
+      const notify = rollbackProbeEntered;
+      rollbackProbeEntered = undefined;
+      notify();
+      await new Promise<void>(resolve => { releaseRollbackProbe = resolve; });
+    }
+  };
+  h.login.mockReset().mockResolvedValueOnce({ ok: false, error: 'cancelled' });
+  try {
+    const first = runPluginEngineAccountCommand({
+      action: 'login', providerId: PROVIDER, accountId: 'default', loginKey: 'l-aba-1', methodId: 'api-key', secret: 'sk-1',
+    }, options);
+    await probeEntered;
+    await expect(runPluginEngineAccountCommand({
+      action: 'login', providerId: PROVIDER, accountId: 'default', loginKey: 'l-aba-2', methodId: 'api-key', secret: 'sk-1',
+    }, options)).rejects.toThrow('login_in_progress');
+    expect(h.login).toHaveBeenCalledTimes(1);
+    releaseRollbackProbe?.();
+    await expect(first).rejects.toThrow('login_cancelled');
+  } finally {
+    h.onReadStatus = null;
+  }
+  expect(readPluginEnginePool(ENGINE)?.accounts.find(e => e.id === 'default')?.paused).toBe(false);
+  expect(readPluginEnginePool(ENGINE)?.accounts.find(e => e.id === 'default')?.pendingRemoteExposureConfirmation).toBeUndefined();
+
+  h.login.mockImplementationOnce(async () => {
+    remoteOpen.add(PROVIDER);
+    h.status.set('default', { state: 'signed-in', identity: { email: 'after-aba@example.com' } });
+    return { ok: true };
+  });
+  await expect(runPluginEngineAccountCommand({
+    action: 'login', providerId: PROVIDER, accountId: 'default', loginKey: 'l-aba-3', methodId: 'api-key', secret: 'sk-1',
+  }, options)).rejects.toThrow('target_remote_access_confirmation_required');
+  expect(readPluginEnginePool(ENGINE)?.accounts.find(e => e.id === 'default')?.paused).toBe(true);
+  expect(readPluginEnginePool(ENGINE)?.accounts.find(e => e.id === 'default')?.pendingRemoteExposureConfirmation).toBe(true);
+});
+
+it('re-checks remote task and pool usage after async probes and rejects deleted bindings and host-routed pool ids', async () => {
+  const sepA = `${PROVIDER}~aaaa1111`;
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool,
+    accounts: [
+      { id: 'default', paused: false, limit: 4, weight: 1 },
+      { id: A, paused: false, limit: 4, weight: 1 },
+    ],
+    providers: { aaaa1111: { strategy: 'rotate' } },
+    placement: { [A]: 'aaaa1111' },
+  }));
+  const sampleUsage: GhostHarnessUsage = { updatedAt: 1, windows: [] };
+  h.usage.set('default', sampleUsage);
+  h.usage.set(A, sampleUsage);
+  h.onReadUsage = async (id) => {
+    if (id === 'default') {
+      await updatePluginEnginePool(ENGINE, pool => ({
+        ...pool,
+        placement: { ...pool.placement, default: 'aaaa1111' },
+      }));
+    }
+  };
+  expect(await readPluginEngineTaskUsage(ENGINE, 'task-unbound', { fallbackToOriginal: true, requireProviderMatch: true })).toBeNull();
+  h.onReadUsage = null;
+
+  await writePluginEngineBindings(ENGINE, ['task:task-deleted'], B, sepA);
+  h.usage.set(B, sampleUsage);
+  expect(await readPluginEngineTaskUsage(`${ENGINE}~aaaa1111`, 'task-deleted', { requireProviderMatch: true })).toBeNull();
+
+  expect(await readPluginEnginePoolAccountUsages(`${PROVIDER}@openai`)).toEqual([]);
+
+  h.harnesses = [{ ...h.harnesses[0], reportsUsage: true }];
+  h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' } });
+  h.onReadUsage = () => {
+    h.harnesses = [{ ...h.harnesses[0], reportsUsage: true, accounts: { methods: [] } }];
+  };
+  expect(await readPluginEnginePoolAccountUsages(sepA)).toEqual([]);
+});
+
+it('rejects cross-pool routedAccountId and deleted cross-pool bindings before probing when stayOnProvider is set', async () => {
+  const sepA = `${PROVIDER}~aaaa1111`;
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool,
+    accounts: [
+      { id: 'default', paused: false, limit: 4, weight: 1 },
+      { id: A, paused: false, limit: 4, weight: 1 },
+    ],
+    providers: { aaaa1111: { strategy: 'rotate' } },
+    placement: { [A]: 'aaaa1111' },
+  }));
+  const readStatusSpy = vi.mocked(pluginHarnesses.readPluginHarnessAccountStatus);
+  readStatusSpy.mockClear();
+
+  await expect(acquirePluginEngineAccount(PROVIDER, undefined, ['task:t-routed'], {
+    stayOnProvider: true, routedAccountId: A,
+  })).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+  expect(readStatusSpy).not.toHaveBeenCalled();
+
+  await writePluginEngineBindings(ENGINE, ['task:t-del'], B, sepA);
+  await expect(acquirePluginEngineAccount(PROVIDER, undefined, ['task:t-del'], {
+    stayOnProvider: true, resuming: true,
+  })).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+  expect(readStatusSpy).not.toHaveBeenCalled();
+});
+
+it('guards default resume binding write with assertCurrent and releases lease when handle.close throws', async () => {
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool,
+    accounts: [{ id: 'default', paused: false, limit: 4, weight: 1 }],
+  }));
+  h.onUpdateAtomic = () => { h.boundaryPending = true; };
+  const fakeAgent = {
+    startSession: vi.fn(),
+  } as unknown as BaseAgent;
+  const wrapped = withPluginEngineAccounts(fakeAgent);
+  await expect(wrapped.startSession({
+    providerId: PROVIDER, sessionId: 's-boundary', resumeSessionId: 'native-1', workingDir: '/tmp', model: 'm1',
+  } as StartSessionOptions)).rejects.toBeInstanceOf(AgentStartupStoppedError);
+  expect(readPluginEngineBinding(ENGINE, 'task:s-boundary')).toBeUndefined();
+
+  h.onUpdateAtomic = null;
+  h.boundaryPending = false;
+  h.status.set('default', { state: 'signed-in', identity: { email: 'a@example.com' } });
+  h.status.set(A, { state: 'signed-in', identity: { email: 'b@example.com' } });
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool,
+    accounts: [
+      { id: 'default', paused: false, limit: 4, weight: 1 },
+      { id: A, paused: false, limit: 4, weight: 1 },
+    ],
+    providers: { aaaa1111: { strategy: 'rotate' } },
+    placement: { [A]: 'aaaa1111' },
+  }));
+  const sepWrapped = withPluginEngineAccounts({
+    startSession: vi.fn(async () => {
+      await updatePluginEnginePool(ENGINE, pool => ({
+        ...pool,
+        accounts: pool.accounts.map(e => (e.id === A ? { ...e, paused: true } : e)),
+      }));
+      return {
+        id: 'native-close-fail',
+        send: async () => {},
+        abort: async () => {},
+        close: async () => { throw new Error('close exploded'); },
+      } as unknown as AgentSessionHandle;
+    }),
+  } as unknown as BaseAgent);
+  await expect(sepWrapped.startSession({
+    providerId: `${PROVIDER}~aaaa1111`, sessionId: 's-close', workingDir: '/tmp', model: 'm1',
+  } as StartSessionOptions)).rejects.toThrow('close exploded');
+  await runPluginEngineAccountCommand({ action: 'remove', providerId: `${PROVIDER}~aaaa1111`, accountId: A });
+  expect(readPluginEnginePool(ENGINE)?.accounts.map(e => e.id)).toEqual(['default']);
+});
+
+it('persists pendingRemoteRevocations across restarts and owner switches without blocking cancel', async () => {
+  const sepA = `${PROVIDER}~aaaa1111`;
+  const sepB = `${PROVIDER}~bbbb2222`;
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool,
+    accounts: [
+      { id: 'default', paused: false, limit: 4, weight: 1 },
+      { id: A, paused: false, limit: 4, weight: 1 },
+      { id: B, paused: false, limit: 4, weight: 1 },
+    ],
+    providers: { aaaa1111: { strategy: 'rotate' }, bbbb2222: { strategy: 'rotate' } },
+    placement: { [A]: 'aaaa1111', [B]: 'bbbb2222' },
+  }));
+  await expect(runPluginEngineAccountCommand({ action: 'remove-provider', providerId: sepA }, {
+    onSeparateProviderRetired: async () => { throw new Error('offline'); },
+  })).rejects.toThrow('remote_access_revoke_failed');
+  expect(readPendingPluginEngineRemoteRevocations()).toEqual([sepA]);
+
+  resetPluginEngineAccountsRuntimeForTests();
+  const drained: string[] = [];
+  await runPluginEngineAccountCommand({ action: 'cancel', providerId: PROVIDER, loginKey: 'missing' }, {
+    onSeparateProviderRetired: async (id) => { drained.push(id); },
+  });
+  expect(drained).toEqual([]);
+  expect(readPendingPluginEngineRemoteRevocations()).toEqual([sepA]);
+
+  await runPluginEngineAccountCommand({ action: 'configure', providerId: PROVIDER, accountId: 'default', weight: 2 }, {
+    onSeparateProviderRetired: async (id) => { drained.push(id); },
+  });
+  expect(drained).toEqual([sepA]);
+  expect(readPendingPluginEngineRemoteRevocations()).toEqual([]);
+
+  await expect(runPluginEngineAccountCommand({ action: 'remove-provider', providerId: sepB }, {
+    onSeparateProviderRetired: async () => {
+      h.ownerScope = 'owner-b:1';
+      h.ownerId = 'owner-b';
+    },
+  })).rejects.toThrow(/Subscription accounts changed/i);
+  h.ownerScope = 'owner-a:1';
+  h.ownerId = 'owner-a';
+  expect(readPendingPluginEngineRemoteRevocations()).toEqual([sepB]);
+  await runPluginEngineAccountCommand({ action: 'configure', providerId: PROVIDER, accountId: 'default', weight: 3 }, {
+    onSeparateProviderRetired: async (id) => { drained.push(id); },
+  });
+  expect(drained).toEqual([sepA, sepB]);
+  expect(readPendingPluginEngineRemoteRevocations()).toEqual([]);
+});
+
+it('blocks hosted fallback and usage when accounts capability drops on a persisted pool and wraps open unpooled sessions', async () => {
+  const methods = [{ id: 'api-key', label: 'API key', kind: 'secret' as const }];
+  h.harnesses = [{ ...h.harnesses[0], reportsUsage: true, accounts: { methods: [] } }];
+  h.usage.set('default', { updatedAt: Date.now(), balances: [{ amount: '27.00', currency: 'USD' }] });
+  const neverPooledStart = vi.fn(async () => ({
+    id: 'n-never',
+    send: vi.fn(async () => {}),
+    close: vi.fn(async () => {}),
+    events: async function* () {},
+  }) as unknown as AgentSessionHandle);
+  const agent = withPluginEngineAccounts({ kind: 'acp', startSession: neverPooledStart } as unknown as BaseAgent);
+  expect(isPluginEngineDefaultAccountOnBase(ENGINE)).toBe(true);
+  const legacyHandle = await agent.startSession({
+    providerId: PROVIDER, model: 'default', sessionId: 'hosted-legacy', workingDir: '/w',
+    deviceHosted: { guest: true },
+  } as unknown as StartSessionOptions);
+  expect(neverPooledStart).toHaveBeenCalledTimes(1);
+  expect(isHostedPluginEngineSessionDispatchable(PROVIDER, 'hosted-legacy')).toBe(true);
+  await legacyHandle.close?.();
+
+  h.harnesses = [{ ...h.harnesses[0], reportsUsage: true, accounts: { methods } }];
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool,
+    accounts: [
+      { id: 'default', paused: false, limit: 4, weight: 1 },
+      { id: A, paused: false, limit: 4, weight: 1 },
+      { id: B, paused: false, limit: 4, weight: 1 },
+    ],
+  }));
+  h.status.set('default', { state: 'signed-in', identity: { email: 'def@example.com' } });
+  h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' } });
+  h.status.set(B, { state: 'signed-in', identity: { email: 'b@example.com' } });
+
+  const openHandle = await (async () => {
+    h.harnesses = [{ ...h.harnesses[0], reportsUsage: true, accounts: { methods: [] } }];
+    return agent.startSession({
+      providerId: PROVIDER, model: 'default', sessionId: 'hosted-open-default', workingDir: '/w',
+      deviceHosted: { guest: true },
+    } as unknown as StartSessionOptions);
+  })();
+  expect(isHostedPluginEngineSessionDispatchable(PROVIDER, 'hosted-open-default')).toBe(true);
+
+  h.harnesses = [{ ...h.harnesses[0], reportsUsage: true, accounts: { methods } }];
+  await runPluginEngineAccountCommand({ action: 'place', providerId: PROVIDER, accountId: 'default', target: null });
+  expect(isHostedPluginEngineSessionDispatchable(PROVIDER, 'hosted-open-default')).toBe(false);
+  await expect(openHandle.send({ type: 'user', content: 'hi' } as never)).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+  await openHandle.close?.();
+
+  h.harnesses = [{ ...h.harnesses[0], reportsUsage: true, accounts: { methods: [] } }];
+  neverPooledStart.mockClear();
+  expect(isPluginEngineDefaultAccountOnBase(ENGINE)).toBe(false);
+  await expect(agent.startSession({
+    providerId: PROVIDER, model: 'default', sessionId: 'hosted-after-drop', workingDir: '/w',
+    deviceHosted: { guest: true },
+  } as unknown as StartSessionOptions)).rejects.toThrow(AgentStartupStoppedError);
+  expect(neverPooledStart).not.toHaveBeenCalled();
+  expect(await readPluginEnginePoolAccountUsages(PROVIDER)).toEqual([]);
+});
+
+it('rejects same-name fingerprint changes on relogin and requires confirmation for non-unique display names', async () => {
+  const sepA = `${PROVIDER}~aaaa1111`;
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool,
+    accounts: [
+      { id: 'default', paused: false, limit: 4, weight: 1 },
+      { id: A, paused: false, limit: 4, weight: 1 },
+      { id: B, paused: false, limit: 4, weight: 1 },
+    ],
+    providers: { aaaa1111: { strategy: 'rotate' } },
+    placement: { [A]: 'aaaa1111', [B]: 'aaaa1111' },
+  }));
+  h.status.set(A, { state: 'signed-in', identity: { name: 'Team' }, fingerprint: 'fp-demo-one' });
+  h.status.set(B, { state: 'signed-in', identity: { name: 'Team' } });
+  await readPluginEnginePoolView(sepA, undefined, true);
+  await vi.waitFor(() => {
+    expect(readPluginEnginePool(ENGINE)?.accounts.find(row => row.id === A)?.lastConfirmedAccountKey)
+      .toMatch(/^plugin:[a-f0-9]{64}$/);
+  });
+
+  const lockCalls: string[] = [];
+  const options = {
+    isTargetRemotelyAccessible: (id: string) => id === sepA,
+    withProviderAccessLock: async <T,>(id: string, work: () => Promise<T>) => {
+      lockCalls.push(id);
+      return work();
+    },
+  };
+
+  h.login.mockImplementationOnce(async () => {
+    h.status.set(A, { state: 'signed-in', identity: { name: 'Team' }, fingerprint: 'fp-demo-two' });
+    return { ok: true };
+  });
+  await expect(runPluginEngineAccountCommand({
+    action: 'login', providerId: sepA, accountId: A, loginKey: 'fp-swap', methodId: 'api-key', secret: 'sk-2',
+  }, options)).rejects.toThrow('account_mismatch');
+  await expect(acquirePluginEngineAccount(sepA, undefined, ['task:fp'], { stayOnProvider: true, routedAccountId: A }))
+    .rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+  const viewAfterSwap = await readPluginEnginePoolView(sepA, undefined, true);
+  const viewA = viewAfterSwap.accounts.find(row => row.id === A);
+  expect(viewA?.authIssue).toBe('account-mismatch');
+  expect(viewA?.accountKey).toBeUndefined();
+
+  await expect(runPluginEngineAccountCommand({
+    action: 'login', providerId: sepA, accountId: B, loginKey: 'name-only-deny', methodId: 'api-key', secret: 'sk-3',
+  }, options)).rejects.toThrow('target_remote_access_confirmation_required');
+
+  h.login.mockImplementationOnce(async () => {
+    h.status.set(B, { state: 'signed-in', identity: { name: 'Team' } });
+    return { ok: true };
+  });
+  await runPluginEngineAccountCommand({
+    action: 'login', providerId: sepA, accountId: B, loginKey: 'name-only-ok', methodId: 'api-key', secret: 'sk-3',
+    allowRemoteExposure: true,
+  }, options);
+  expect(lockCalls).toContain(sepA);
+});
+
+it('aborts add and login commits when cancelled while waiting on the provider access lock', async () => {
+  const sepA = `${PROVIDER}~aaaa1111`;
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool,
+    accounts: [
+      { id: 'default', paused: false, limit: 4, weight: 1 },
+      { id: A, paused: false, limit: 4, weight: 1, lastConfirmedIdentity: 'a@example.com' },
+    ],
+    providers: { aaaa1111: { strategy: 'rotate' } },
+    placement: { [A]: 'aaaa1111' },
+  }));
+  h.status.set('default', { state: 'signed-out' });
+
+  let onEnter!: () => void;
+  let release!: () => void;
+  const resetGate = () => new Promise<void>(resolve => { onEnter = resolve; });
+  const options = {
+    isTargetRemotelyAccessible: (id: string) => id === sepA || id === PROVIDER,
+    withProviderAccessLock: async <T,>(_id: string, work: () => Promise<T>) => {
+      onEnter();
+      await new Promise<void>(resolve => { release = resolve; });
+      return work();
+    },
+  };
+
+  let createdDir = '';
+  const addEntered = resetGate();
+  h.login.mockImplementationOnce(async (_engine, dir) => {
+    createdDir = dir ?? '';
+    if (createdDir) mkdirSync(createdDir, { recursive: true });
+    h.status.set(path.basename(createdDir), { state: 'signed-in', identity: { email: 'cancelled@example.com' } });
+    return { ok: true };
+  });
+  const addPromise = runPluginEngineAccountCommand({
+    action: 'add', providerId: sepA, loginKey: 'cancel-add', methodId: 'api-key', secret: 'sk-1', allowRemoteExposure: true,
+  }, options);
+  await addEntered;
+  await runPluginEngineAccountCommand({ action: 'cancel', providerId: sepA, loginKey: 'cancel-add' });
+  release();
+  await expect(addPromise).rejects.toThrow('login_cancelled');
+  expect(readPluginEnginePool(ENGINE)?.accounts).toHaveLength(2);
+  expect(createdDir && existsSync(createdDir)).toBe(false);
+
+  const loginEntered = resetGate();
+  h.login.mockImplementationOnce(async () => {
+    h.status.set('default', { state: 'signed-in', identity: { email: 'cancelled-login@example.com' } });
+    return { ok: true };
+  });
+  const loginPromise = runPluginEngineAccountCommand({
+    action: 'login', providerId: PROVIDER, accountId: 'default', loginKey: 'cancel-login', methodId: 'api-key', secret: 'sk-1',
+    allowRemoteExposure: true,
+  }, options);
+  await loginEntered;
+  await runPluginEngineAccountCommand({ action: 'cancel', providerId: PROVIDER, loginKey: 'cancel-login' });
+  release();
+  await expect(loginPromise).rejects.toThrow('login_cancelled');
+  const def = readPluginEnginePool(ENGINE)?.accounts.find(entry => entry.id === 'default');
+  expect(def?.paused).toBe(true);
+  expect(def?.pendingRemoteExposureConfirmation).toBe(true);
+  expect(def?.lastConfirmedIdentity).toBeUndefined();
+});
+
+it('hides pending remote exposure task balance from remote queries while keeping local reads', async () => {
+  h.harnesses = [{ ...h.harnesses[0], reportsUsage: true }];
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool,
+    accounts: [{ id: 'default', paused: true, limit: 4, weight: 1, pendingRemoteExposureConfirmation: true }],
+  }));
+  await writePluginEngineBindings(ENGINE, ['task:old-pending'], 'default', PROVIDER);
+  const balance: GhostHarnessUsage = { updatedAt: Date.now(), balances: [{ amount: '35.00', currency: 'USD' }] };
+  h.usage.set('default', balance);
+
+  expect(await readPluginEngineTaskUsage(ENGINE, 'old-pending', { requireProviderMatch: true, fallbackToOriginal: true })).toBeNull();
+  expect(await readPluginEngineTaskUsage(ENGINE, 'unbound-pending', { requireProviderMatch: true, fallbackToOriginal: true })).toBeNull();
+  expect(isPluginEngineDefaultAccountOnBase(ENGINE)).toBe(false);
+  expect(await readPluginEngineTaskUsage(ENGINE, 'old-pending')).toEqual(balance);
+});
+
+it('rejects deleted base-pool bindings before probing when resuming and rebinds for new tasks', async () => {
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool,
+    accounts: [{ id: B, paused: false, limit: 4, weight: 1 }],
+  }));
+  h.status.set(A, { state: 'signed-in', identity: { email: 'gone@example.com' } });
+  h.status.set(B, { state: 'signed-in', identity: { email: 'stay@example.com' } });
+  await writePluginEngineBindings(ENGINE, ['native:old'], A, PROVIDER);
+  resetPluginEngineAccountsRuntimeForTests();
+
+  const probed: string[] = [];
+  h.onReadStatus = (id) => { probed.push(`status:${id}`); };
+  h.onReadUsage = (id) => { probed.push(`usage:${id}`); };
+  await expect(acquirePluginEngineAccount(PROVIDER, undefined, ['native:old'], { stayOnProvider: true, resuming: true }))
+    .rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+  expect(probed).toEqual([]);
+
+  const lease = await acquirePluginEngineAccount(PROVIDER, undefined, ['native:old'], { stayOnProvider: true, resuming: false });
+  expect(lease?.accountId).toBe(B);
+  expect(probed.some(entry => entry.endsWith(`:${A}`))).toBe(false);
+  lease?.release();
+});
+
+it('changes plugin quota cache key across structural, pause, identity, and runtime reset changes while permitting cold fill', async () => {
+  const sepA = `${PROVIDER}~aaaa1111`;
+  h.harnesses = [{ ...h.harnesses[0], reportsUsage: true }];
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool,
+    accounts: [
+      { id: 'default', paused: false, limit: 4, weight: 1 },
+      { id: A, paused: false, limit: 4, weight: 1 },
+      { id: B, paused: false, limit: 4, weight: 1 },
+    ],
+    providers: { aaaa1111: { strategy: 'rotate' } },
+    placement: { [A]: 'aaaa1111', [B]: 'aaaa1111' },
+  }));
+  h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' }, fingerprint: 'fp-a' });
+  h.status.set(B, { state: 'signed-in', identity: { email: 'b@example.com' }, fingerprint: 'fp-b' });
+
+  const cold = readPluginEngineQuotaCacheKey(sepA);
+  expect(cold).not.toContain('a@example.com');
+  expect(cold).not.toContain('fp-a');
+  await readPluginEnginePoolAccountUsages(sepA);
+  const warm = readPluginEngineQuotaCacheKey(sepA);
+  expect(warm).not.toBe(cold);
+  expect(isPluginEngineQuotaCacheKeyCompatible(cold, warm)).toBe(true);
+
+  await runPluginEngineAccountCommand({ action: 'configure', providerId: sepA, accountId: A, paused: true });
+  const paused = readPluginEngineQuotaCacheKey(sepA);
+  expect(isPluginEngineQuotaCacheKeyCompatible(warm, paused)).toBe(false);
+
+  await runPluginEngineAccountCommand({ action: 'configure', providerId: sepA, accountId: A, paused: false });
+  h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' }, fingerprint: 'fp-a2' });
+  await readPluginEnginePoolView(sepA, undefined, true);
+  const changedFp = readPluginEngineQuotaCacheKey(sepA);
+  expect(isPluginEngineQuotaCacheKeyCompatible(warm, changedFp)).toBe(false);
+
+  await runPluginEngineAccountCommand({ action: 'remove', providerId: sepA, accountId: A });
+  const removed = readPluginEngineQuotaCacheKey(sepA);
+  expect(isPluginEngineQuotaCacheKeyCompatible(changedFp, removed)).toBe(false);
+});
+
+it('passes unpooled defaultProfile assertCurrent into ACP and checks all resume bindings', async () => {
+  const sepA = `${PROVIDER}~aaaa1111`;
+  const methods = [{ id: 'api-key', label: 'API Key', kind: 'secret' }];
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool,
+    accounts: [
+      { id: 'default', paused: false, limit: 4, weight: 1 },
+      { id: A, paused: false, limit: 4, weight: 1 },
+    ],
+    providers: { aaaa1111: { strategy: 'rotate' } },
+    placement: { [A]: 'aaaa1111' },
+  }));
+  h.harnesses = [{ ...h.harnesses[0], accounts: { methods: [] }, reportsUsage: true }];
+
+  type NativeCapability = { defaultProfile?: boolean; configDir?: string; assertCurrent(): void };
+  let firstEntered!: () => void;
+  const firstEnteredPromise = new Promise<void>(resolve => { firstEntered = resolve; });
+  let releaseFirst!: () => void;
+  const firstClose = vi.fn(async () => undefined);
+  const capabilities: Array<NativeCapability | undefined> = [];
+  const start = vi.fn(async (options: StartSessionOptions) => {
+    const cap = (options as unknown as Record<symbol, NativeCapability | undefined>)[NATIVE_SUBSCRIPTION_ACCOUNT];
+    capabilities.push(cap);
+    if (options.sessionId === 'unpooled-1') {
+      firstEntered();
+      await new Promise<void>(resolve => { releaseFirst = resolve; });
+      return { close: firstClose, send: vi.fn(), interrupt: vi.fn(), events: (async function* () {})() } as unknown as AgentSessionHandle;
+    }
+    return { close: vi.fn(async () => undefined), send: vi.fn(), interrupt: vi.fn(), events: (async function* () {})() } as unknown as AgentSessionHandle;
+  });
+  const wrapped = withPluginEngineAccounts({ kind: 'acp', startSession: start } as unknown as BaseAgent);
+
+  const firstPromise = wrapped.startSession({
+    providerId: PROVIDER, sessionId: 'unpooled-1', workingDir: '/w', deviceHosted: { guest: true },
+  } as unknown as StartSessionOptions);
+  await firstEnteredPromise;
+  expect(capabilities[0]?.defaultProfile).toBe(true);
+  expect(capabilities[0]?.configDir).toBe('');
+  expect(() => capabilities[0]?.assertCurrent()).not.toThrow();
+
+  h.harnesses = [{ ...h.harnesses[0], accounts: { methods }, reportsUsage: true }];
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool,
+    placement: { default: 'aaaa1111' },
+  }));
+  expect(() => capabilities[0]?.assertCurrent()).toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+  releaseFirst();
+  await expect(firstPromise).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+  expect(firstClose).toHaveBeenCalledTimes(1);
+
+  await updatePluginEnginePool(ENGINE, pool => ({ ...pool, placement: { [A]: 'aaaa1111' } }));
+  h.harnesses = [{ ...h.harnesses[0], accounts: { methods: [] }, reportsUsage: true }];
+  const secondHandle = await wrapped.startSession({
+    providerId: PROVIDER, sessionId: 'unpooled-2', workingDir: '/w', deviceHosted: { guest: true },
+  } as unknown as StartSessionOptions);
+  expect(isHostedPluginEngineSessionDispatchable(PROVIDER, 'unpooled-2')).toBe(true);
+  expect(() => capabilities[1]?.assertCurrent()).not.toThrow();
+
+  h.harnesses = [{ ...h.harnesses[0], accounts: { methods }, reportsUsage: true }];
+  await updatePluginEnginePool(ENGINE, pool => ({ ...pool, placement: { default: 'aaaa1111' } }));
+  expect(isHostedPluginEngineSessionDispatchable(PROVIDER, 'unpooled-2')).toBe(false);
+  expect(() => capabilities[1]?.assertCurrent()).toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+  await secondHandle.close?.();
+
+  await updatePluginEnginePool(ENGINE, pool => ({ ...pool, placement: { [A]: 'aaaa1111' } }));
+  h.harnesses = [{ ...h.harnesses[0], accounts: { methods: [] }, reportsUsage: true }];
+  await writePluginEngineBindings(ENGINE, ['task:prior'], 'default', PROVIDER);
+  await writePluginEngineBindings(ENGINE, ['native:split'], A, sepA);
+  expect(isPluginEngineDefaultAccountOnBase(ENGINE, 'prior')).toBe(true);
+  start.mockClear();
+  await expect(wrapped.startSession({
+    providerId: PROVIDER, sessionId: 'prior', resumeSessionId: 'split', workingDir: '/w', deviceHosted: { guest: true },
+  } as unknown as StartSessionOptions)).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+  expect(start).not.toHaveBeenCalled();
+
+  const okHandle = await wrapped.startSession({
+    providerId: PROVIDER, sessionId: 'prior', resumeSessionId: 'unseen-native', workingDir: '/w', deviceHosted: { guest: true },
+  } as unknown as StartSessionOptions);
+  expect(start).toHaveBeenCalledTimes(1);
+  await okHandle.close?.();
+});
+
+it('blocks external fingerprint swaps and email-to-name relogin downgrades without clearing isolation', async () => {
+  const sepA = `${PROVIDER}~aaaa1111`;
+  const sepB = `${PROVIDER}~bbbb2222`;
+  h.harnesses = [{ ...h.harnesses[0], reportsUsage: true }];
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool,
+    accounts: [
+      { id: 'default', paused: false, limit: 4, weight: 1 },
+      { id: A, paused: false, limit: 4, weight: 1 },
+      { id: B, paused: false, limit: 4, weight: 1 },
+    ],
+    providers: { aaaa1111: { strategy: 'rotate' }, bbbb2222: { strategy: 'rotate' } },
+    placement: { [A]: 'aaaa1111', [B]: 'bbbb2222' },
+  }));
+  h.status.set('default', { state: 'signed-in', identity: { name: 'Base' }, fingerprint: 'fp-def-1' });
+  h.status.set(A, { state: 'signed-in', identity: { name: 'Team' }, fingerprint: 'fp-1' });
+  h.status.set(B, { state: 'signed-in', identity: { email: 'me@example.com' } });
+  await readPluginEnginePoolView(PROVIDER, undefined, true);
+  await readPluginEnginePoolView(sepA, undefined, true);
+  await readPluginEnginePoolView(sepB, undefined, true);
+  await vi.waitFor(() => {
+    const accounts = readPluginEnginePool(ENGINE)?.accounts ?? [];
+    expect(accounts.find(row => row.id === 'default')?.lastConfirmedAccountKey).toBeTruthy();
+    expect(accounts.find(row => row.id === A)?.lastConfirmedAccountKey).toBeTruthy();
+    expect(accounts.find(row => row.id === B)?.lastConfirmedIdentity).toBe('me@example.com');
+  });
+
+  const leaseA = await acquirePluginEngineAccount(sepA, undefined, ['task:stay-a'], { stayOnProvider: true });
+  expect(() => leaseA?.assertDispatchable()).not.toThrow();
+
+  h.status.set(A, { state: 'signed-in', identity: { name: 'Team' }, fingerprint: 'fp-2' });
+  h.usage.set(A, { updatedAt: Date.now(), balances: [{ amount: '99.00', currency: 'USD' }] });
+  const swappedView = await readPluginEnginePoolView(sepA, undefined, true);
+  const viewA = swappedView.accounts.find(row => row.id === A);
+  expect(viewA?.authIssue).toBe('account-mismatch');
+  expect(viewA?.status).toBe('signed-out');
+  expect(viewA?.accountKey).toBeUndefined();
+  expect(viewA?.usage).toBeUndefined();
+  expect(() => leaseA?.assertDispatchable()).toThrow('SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED');
+  leaseA?.release();
+  await expect(acquirePluginEngineAccount(sepA, undefined, ['task:stay-a-2'], { stayOnProvider: true }))
+    .rejects.toThrow('[PLUGIN_ENGINE_POOL_UNAVAILABLE] login');
+  expect(await readPluginEnginePoolAccountUsages(sepA)).toEqual([]);
+
+  h.status.set('default', { state: 'signed-in', identity: { name: 'Base' }, fingerprint: 'fp-def-2' });
+  await readPluginEnginePoolView(PROVIDER, undefined, true);
+  expect(isPluginEngineDefaultAccountOnBase(ENGINE)).toBe(false);
+
+  h.status.set(B, { state: 'signed-out' });
+  h.login.mockImplementationOnce(async () => {
+    h.status.set(B, { state: 'signed-in', identity: { name: 'me@example.com' } });
+    return { ok: true };
+  });
+  await expect(runPluginEngineAccountCommand({
+    action: 'login', providerId: sepB, accountId: B, loginKey: 'email-downgrade', methodId: 'api-key', secret: 'sk-1',
+  })).rejects.toThrow('account_mismatch');
+  expect(readPluginEnginePool(ENGINE)?.accounts.find(row => row.id === B)).toMatchObject({
+    reloginIdentity: 'me@example.com',
+    reloginRequireEmail: true,
+  });
+  await expect(acquirePluginEngineAccount(sepB, undefined, ['task:b-stay'], { stayOnProvider: true }))
+    .rejects.toThrow('[PLUGIN_ENGINE_POOL_UNAVAILABLE] login');
+  await expect(acquirePluginEngineAccount(sepB, undefined, ['task:b-local']))
+    .rejects.toThrow('[PLUGIN_ENGINE_POOL_UNAVAILABLE] login');
+  expect(await readPluginEnginePoolAccountUsages(sepB)).toEqual([]);
+  const downgradeView = await readPluginEnginePoolView(sepB, undefined, true);
+  expect(downgradeView.accounts.find(row => row.id === B)).toMatchObject({
+    authIssue: 'account-mismatch',
+    status: 'signed-out',
+  });
+  expect(readPluginEnginePool(ENGINE)?.accounts.find(row => row.id === B)).toMatchObject({
+    reloginIdentity: 'me@example.com',
+    reloginRequireEmail: true,
+  });
+  await expect(runPluginEngineAccountCommand({
+    action: 'login', providerId: sepB, accountId: B, loginKey: 'email-downgrade-retry', methodId: 'api-key', secret: 'sk-2',
+  })).rejects.toThrow('account_signed_in_elsewhere');
+
+  h.status.set(B, { state: 'signed-in', identity: { email: 'me@example.com' } });
+  await readPluginEnginePoolView(sepB, undefined, true);
+  await vi.waitFor(() => {
+    const row = readPluginEnginePool(ENGINE)?.accounts.find(entry => entry.id === B);
+    expect(row?.reloginIdentity).toBeUndefined();
+    expect(row?.reloginRequireEmail).toBeUndefined();
+  });
+});
+
+it('isolates cached and in-flight usage across identity switches within the freshness window', async () => {
+  const sepA = `${PROVIDER}~aaaa1111`;
+  h.harnesses = [{ ...h.harnesses[0], reportsUsage: true }];
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool,
+    accounts: [{ id: A, paused: false, limit: 4, weight: 1 }],
+    providers: { aaaa1111: { strategy: 'rotate' } },
+    placement: { [A]: 'aaaa1111' },
+  }));
+  h.status.set(A, { state: 'signed-in', identity: { email: 'old@example.com', name: 'OldDisplay' } });
+  h.usage.set(A, { updatedAt: Date.now(), windows: [{ label: 'Weekly · OldDisplay', remainingPercent: 17 }] });
+  expect(await readPluginEnginePoolAccountUsages(sepA)).toMatchObject([
+    { usage: { windows: [{ label: 'Weekly · OldDisplay', remainingPercent: 17 }] } },
+  ]);
+
+  h.status.set(A, { state: 'signed-in', identity: { email: 'new@example.com', name: 'NewDisplay' } });
+  h.usage.set(A, { updatedAt: Date.now(), windows: [{ label: 'Weekly · NewDisplay', remainingPercent: 89 }] });
+  h.invalidateUsage.mockClear();
+  await readPluginEnginePoolView(sepA, undefined, { retryStatus: true });
+  expect(h.invalidateUsage).toHaveBeenCalled();
+  const afterSwitch = await readPluginEnginePoolAccountUsages(sepA);
+  expect(afterSwitch).toMatchObject([
+    { usage: { windows: [{ label: 'Weekly · NewDisplay', remainingPercent: 89 }] } },
+  ]);
+
+  let usageEntered!: () => void;
+  const usageEnteredPromise = new Promise<void>(resolve => { usageEntered = resolve; });
+  let releaseUsage!: () => void;
+  let blockOnce = true;
+  h.onReadUsage = async (id) => {
+    if (id !== A || !blockOnce) return;
+    blockOnce = false;
+    usageEntered();
+    await new Promise<void>(resolve => { releaseUsage = resolve; });
+  };
+  const inflightView = readPluginEnginePoolView(sepA, undefined, true);
+  await usageEnteredPromise;
+  h.status.set(A, { state: 'signed-in', identity: { email: 'third@example.com', name: 'ThirdDisplay' } });
+  h.usage.set(A, { updatedAt: Date.now(), windows: [{ label: 'Weekly · ThirdDisplay', remainingPercent: 42 }] });
+  const thirdView = readPluginEnginePoolView(sepA, undefined, true);
+  await vi.waitFor(() => {
+    expect(readPluginEnginePool(ENGINE)?.accounts.find(entry => entry.id === A)?.lastConfirmedIdentity).toBe('third@example.com');
+  });
+  expect(await readPluginEnginePoolAccountUsages(sepA)).toMatchObject([
+    { usage: { windows: [{ label: 'Weekly · ThirdDisplay', remainingPercent: 42 }] } },
+  ]);
+  h.usage.set(A, { updatedAt: Date.now(), windows: [{ label: 'Weekly · StaleNew', remainingPercent: 89 }] });
+  releaseUsage();
+  await Promise.all([inflightView, thirdView]);
+  expect(await readPluginEnginePoolAccountUsages(sepA)).toMatchObject([
+    { usage: { windows: [{ label: 'Weekly · ThirdDisplay', remainingPercent: 42 }] } },
+  ]);
+});
+
+it('pauses an unverified open slot when login is cancelled before the plugin returns credentials', async () => {
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool,
+    accounts: [{ id: 'default', paused: false, limit: 4, weight: 1 }],
+  }));
+  h.status.set('default', { state: 'signed-out' });
+  const options = {
+    isTargetRemotelyAccessible: (id: string) => id === PROVIDER,
+    withProviderAccessLock: async <T,>(_id: string, work: () => Promise<T>) => work(),
+  };
+
+  let entered!: () => void;
+  const enteredPromise = new Promise<void>(resolve => { entered = resolve; });
+  let finishLogin!: (value: { ok: true }) => void;
+  h.login.mockImplementationOnce(async () => {
+    entered();
+    return new Promise<{ ok: true }>(resolve => { finishLogin = resolve; });
+  });
+  const loginPromise = runPluginEngineAccountCommand({
+    action: 'login', providerId: PROVIDER, accountId: 'default', loginKey: 'early-cancel', methodId: 'api-key', secret: 'sk-1',
+    allowRemoteExposure: true,
+  }, options);
+  await enteredPromise;
+  await runPluginEngineAccountCommand({ action: 'cancel', providerId: PROVIDER, loginKey: 'early-cancel' });
+  h.status.set('default', { state: 'signed-in', identity: { email: 'late@example.com' } });
+  finishLogin({ ok: true });
+  await expect(loginPromise).rejects.toThrow('login_cancelled');
+  expect(readPluginEnginePool(ENGINE)?.accounts.find(entry => entry.id === 'default')).toMatchObject({
+    paused: true,
+    pendingRemoteExposureConfirmation: true,
+    autoPausedForRemoteExposure: true,
+  });
+  await expect(acquirePluginEngineAccount(PROVIDER, undefined, ['task:late'], { stayOnProvider: true }))
+    .rejects.toThrow('No subscription account is available');
+
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool,
+    accounts: [{ id: 'default', paused: false, limit: 4, weight: 1 }],
+  }));
+  h.status.set('default', { state: 'signed-out' });
+  let entered2!: () => void;
+  const enteredPromise2 = new Promise<void>(resolve => { entered2 = resolve; });
+  let finishLogin2!: (value: { ok: false; error: 'cancelled' }) => void;
+  h.login.mockImplementationOnce(async () => {
+    entered2();
+    return new Promise<{ ok: false; error: 'cancelled' }>(resolve => { finishLogin2 = resolve; });
+  });
+  const loginPromise2 = runPluginEngineAccountCommand({
+    action: 'login', providerId: PROVIDER, accountId: 'default', loginKey: 'early-cancel-out', methodId: 'api-key', secret: 'sk-2',
+    allowRemoteExposure: true,
+  }, options);
+  await enteredPromise2;
+  await runPluginEngineAccountCommand({ action: 'cancel', providerId: PROVIDER, loginKey: 'early-cancel-out' });
+  finishLogin2({ ok: false, error: 'cancelled' });
+  await expect(loginPromise2).rejects.toThrow('login_cancelled');
+  const def = readPluginEnginePool(ENGINE)?.accounts.find(entry => entry.id === 'default');
+  expect(def?.paused).toBe(false);
+  expect(def?.pendingRemoteExposureConfirmation).toBeUndefined();
+});
+
+it('preserves committed add, create, and login results when cancelled during lock release', async () => {
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool,
+    accounts: [{ id: 'default', paused: false, limit: 4, weight: 1 }],
+  }));
+  h.status.set('default', { state: 'signed-out' });
+
+  let afterWork!: () => void;
+  let releaseLock!: () => void;
+  const resetGate = () => new Promise<void>(resolve => { afterWork = resolve; });
+  const options = {
+    isTargetRemotelyAccessible: (id: string) => id === PROVIDER,
+    withProviderAccessLock: async <T,>(_id: string, work: () => Promise<T>) => {
+      const result = await work();
+      afterWork();
+      await new Promise<void>(resolve => { releaseLock = resolve; });
+      return result;
+    },
+  };
+
+  let addedDir = '';
+  const addCommitted = resetGate();
+  h.login.mockImplementationOnce(async (_engine, dir) => {
+    addedDir = dir ?? '';
+    if (addedDir) mkdirSync(addedDir, { recursive: true });
+    h.status.set(path.basename(addedDir), { state: 'signed-in', identity: { email: 'added@example.com' } });
+    return { ok: true };
+  });
+  const addPromise = runPluginEngineAccountCommand({
+    action: 'add', providerId: PROVIDER, loginKey: 'add-late-cancel', methodId: 'api-key', secret: 'sk-1',
+    allowRemoteExposure: true,
+  }, options);
+  await addCommitted;
+  await runPluginEngineAccountCommand({ action: 'cancel', providerId: PROVIDER, loginKey: 'add-late-cancel' });
+  releaseLock();
+  await expect(addPromise).resolves.toBeDefined();
+  expect(readPluginEnginePool(ENGINE)?.accounts.some(entry => entry.id === path.basename(addedDir))).toBe(true);
+  expect(addedDir && existsSync(addedDir)).toBe(true);
+
+  const loginCommitted = resetGate();
+  h.login.mockImplementationOnce(async () => {
+    h.status.set('default', { state: 'signed-in', identity: { email: 'def@example.com' } });
+    return { ok: true };
+  });
+  const loginPromise = runPluginEngineAccountCommand({
+    action: 'login', providerId: PROVIDER, accountId: 'default', loginKey: 'login-late-cancel', methodId: 'api-key', secret: 'sk-2',
+    allowRemoteExposure: true,
+  }, options);
+  await loginCommitted;
+  await runPluginEngineAccountCommand({ action: 'cancel', providerId: PROVIDER, loginKey: 'login-late-cancel' });
+  releaseLock();
+  await expect(loginPromise).resolves.toBeDefined();
+  expect(readPluginEnginePool(ENGINE)?.accounts.find(entry => entry.id === 'default')).toMatchObject({
+    paused: false,
+    lastConfirmedIdentity: 'def@example.com',
+  });
+
+  let createdDir = '';
+  h.login.mockImplementationOnce(async (_engine, dir) => {
+    createdDir = dir ?? '';
+    if (createdDir) mkdirSync(createdDir, { recursive: true });
+    h.status.set(path.basename(createdDir), { state: 'signed-in', identity: { email: 'created@example.com' } });
+    h.onUpdateAtomic = () => {
+      h.onUpdateAtomic = null;
+      void runPluginEngineAccountCommand({ action: 'cancel', providerId: PROVIDER, loginKey: 'create-late-cancel' });
+    };
+    return { ok: true };
+  });
+  await expect(runPluginEngineAccountCommand({
+    action: 'create', providerId: PROVIDER, loginKey: 'create-late-cancel', methodId: 'api-key', secret: 'sk-3',
+  })).resolves.toBeDefined();
+  expect(readPluginEnginePool(ENGINE)?.accounts.some(entry => entry.id === path.basename(createdDir))).toBe(true);
+  expect(createdDir && existsSync(createdDir)).toBe(true);
+});
+
+it('reflects persisted identity mutations in quota cache keys when runtime status is warm', async () => {
+  const sepA = `${PROVIDER}~aaaa1111`;
+  h.harnesses = [{ ...h.harnesses[0], reportsUsage: true }];
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool,
+    accounts: [{ id: A, paused: false, limit: 4, weight: 1 }],
+    providers: { aaaa1111: { strategy: 'rotate' } },
+    placement: { [A]: 'aaaa1111' },
+  }));
+  h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' }, fingerprint: 'fp-a' });
+  await readPluginEnginePoolAccountUsages(sepA);
+  await vi.waitFor(() => {
+    expect(readPluginEnginePool(ENGINE)?.accounts.find(entry => entry.id === A)?.lastConfirmedAccountKey).toBeTruthy();
+  });
+  const key1 = readPluginEngineQuotaCacheKey(sepA);
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool,
+    accounts: pool.accounts.map(entry => entry.id === A
+      ? { ...entry, lastConfirmedAccountKey: `plugin:${'b'.repeat(64)}`, lastConfirmedIdentity: 'other@example.com' }
+      : entry),
+  }));
+  const key2 = readPluginEngineQuotaCacheKey(sepA);
+  expect(key2).not.toBe(key1);
+  expect(isPluginEngineQuotaCacheKeyCompatible(key1, key2)).toBe(false);
+});
+
+it('keeps confirmed identity conflicts blocked across status failure, auth failure, restart, and cold budget', async () => {
+  const sepA = `${PROVIDER}~aaaa1111`;
+  h.harnesses = [{ ...h.harnesses[0], reportsUsage: true }];
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool,
+    accounts: [
+      { id: 'default', paused: false, limit: 4, weight: 1 },
+      { id: A, paused: false, limit: 4, weight: 1 },
+    ],
+    providers: { aaaa1111: { strategy: 'rotate' } },
+    placement: { [A]: 'aaaa1111' },
+  }));
+  await writePluginEngineBindings(ENGINE, ['task:a-1'], A, sepA);
+  h.status.set('default', { state: 'signed-in', identity: { email: 'alice@example.com' }, fingerprint: 'fp-def-1' });
+  h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' }, fingerprint: 'fp-a-1' });
+  await readPluginEnginePoolView(PROVIDER, undefined, true);
+  await readPluginEnginePoolView(sepA, undefined, true);
+  await vi.waitFor(() => {
+    const accounts = readPluginEnginePool(ENGINE)?.accounts ?? [];
+    expect(accounts.find(entry => entry.id === 'default')?.lastConfirmedAccountKey).toBeTruthy();
+    expect(accounts.find(entry => entry.id === A)?.lastConfirmedAccountKey).toBeTruthy();
+  });
+
+  const leaseDef = await acquirePluginEngineAccount(PROVIDER, undefined, ['task:def-1'], { stayOnProvider: true });
+  const leaseA = await acquirePluginEngineAccount(sepA, undefined, ['task:a-1'], { stayOnProvider: true, resuming: true });
+  h.status.set('default', { state: 'signed-in', identity: { name: 'BobPrivate' }, fingerprint: 'fp-def-2' });
+  h.status.set(A, { state: 'signed-in', identity: { name: 'OtherA' }, fingerprint: 'fp-a-2' });
+  h.usage.set('default', { updatedAt: Date.now(), windows: [{ label: 'Weekly · BobPrivate', remainingPercent: 91 }] });
+  h.usage.set(A, { updatedAt: Date.now(), windows: [{ label: 'Weekly · OtherA', remainingPercent: 88 }] });
+  await readPluginEnginePoolView(PROVIDER, undefined, true);
+  await readPluginEnginePoolView(sepA, undefined, true);
+  expect(isPluginEngineDefaultAccountOnBase(ENGINE)).toBe(false);
+  expect(await readPluginEngineSessionAccount(sepA, { sessionId: 'a-1' }))
+    .toMatchObject({ state: 'bound', account: { blocked: true, status: 'signed-out' } });
+
+  await vi.waitFor(() => {
+    const accounts = readPluginEnginePool(ENGINE)?.accounts ?? [];
+    expect(accounts.find(entry => entry.id === 'default')?.reloginAccountKey).toBeTruthy();
+    expect(accounts.find(entry => entry.id === A)?.reloginAccountKey).toBeTruthy();
+  });
+
+  h.status.delete('default');
+  h.status.delete(A);
+  const failedDefView = await readPluginEnginePoolView(PROVIDER, undefined, true);
+  const failedAView = await readPluginEnginePoolView(sepA, undefined, true);
+  expect(failedDefView.accounts.find(entry => entry.id === 'default')).toMatchObject({
+    authIssue: 'account-mismatch', status: 'signed-out',
+  });
+  expect(failedAView.accounts.find(entry => entry.id === A)).toMatchObject({
+    authIssue: 'account-mismatch', status: 'signed-out',
+  });
+  expect(failedAView.accounts.find(entry => entry.id === A)?.usage).toBeUndefined();
+  expect(isPluginEngineDefaultAccountOnBase(ENGINE)).toBe(false);
+  expect(() => leaseDef?.assertDispatchable()).toThrow('SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED');
+  expect(() => leaseA?.assertDispatchable()).toThrow('SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED');
+  await expect(acquirePluginEngineAccount(PROVIDER, undefined, ['task:def-2'], { stayOnProvider: true }))
+    .rejects.toThrow('[PLUGIN_ENGINE_POOL_UNAVAILABLE] login');
+  await expect(acquirePluginEngineAccount(sepA, undefined, ['task:a-1'], { stayOnProvider: true, resuming: true }))
+    .rejects.toThrow('SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED');
+  expect(await readPluginEnginePoolAccountUsages(PROVIDER)).toEqual([]);
+  expect(await readPluginEngineTaskUsage(ENGINE, 'def-1', { requireProviderMatch: true })).toBeNull();
+  expect(await readPluginEngineTaskUsage(`${ENGINE}~aaaa1111`, 'a-1', { requireProviderMatch: true })).toBeNull();
+
+  const authError = Object.assign(new Error('Auth required'), { name: 'AcpAuthRequiredError' });
+  expect(leaseDef?.observeFailure(authError, undefined, 'run')).toBe(true);
+  expect(isPluginEngineDefaultAccountOnBase(ENGINE)).toBe(false);
+  leaseDef?.release();
+  leaseA?.release();
+
+  resetPluginEngineAccountsRuntimeForTests();
+  expect(isPluginEngineDefaultAccountOnBase(ENGINE)).toBe(false);
+  await expect(acquirePluginEngineAccount(PROVIDER, undefined, ['task:def-3'], { stayOnProvider: true }))
+    .rejects.toThrow('[PLUGIN_ENGINE_POOL_UNAVAILABLE] login');
+  await expect(acquirePluginEngineAccount(sepA, undefined, ['task:a-1'], { stayOnProvider: true, resuming: true }))
+    .rejects.toThrow('SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED');
+
+  const savedHarnesses = h.harnesses;
+  h.harnesses = [{ ...h.harnesses[0], accounts: { methods: [] }, reportsUsage: true }];
+  expect(await readPluginEnginePoolAccountUsages(PROVIDER)).toEqual([]);
+  h.harnesses = savedHarnesses;
+
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool,
+    accounts: pool.accounts.map(entry => ({
+      ...entry,
+      reloginAccountKey: undefined,
+      reloginIdentity: undefined,
+      reloginRequireEmail: undefined,
+    })),
+  }));
+  resetPluginEngineAccountsRuntimeForTests();
+  await expect(acquirePluginEngineAccount(PROVIDER, undefined, ['task:def-4'], { stayOnProvider: true }))
+    .rejects.toThrow('No subscription account is available');
+  await expect(acquirePluginEngineAccount(sepA, undefined, ['task:a-1'], { stayOnProvider: true, resuming: true }))
+    .rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+});
+
+it('withholds shared usage and retains name and detail when default status read fails', async () => {
+  h.harnesses = [{ ...h.harnesses[0], reportsUsage: true }];
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool,
+    accounts: [{ id: 'default', paused: false, limit: 4, weight: 1 }],
+  }));
+  h.status.set('default', {
+    state: 'signed-in',
+    identity: { email: 'alice@example.com', name: 'AliceSecretName', detail: 'SecretOrg' },
+  });
+  h.usage.set('default', {
+    updatedAt: Date.now(),
+    windows: [{ label: 'Weekly · AliceSecretName · SecretOrg', remainingPercent: 55 }],
+  });
+  expect(await readPluginEnginePoolAccountUsages(PROVIDER)).toMatchObject([
+    { usage: { windows: [{ label: 'Weekly · AliceSecretName · SecretOrg', remainingPercent: 55 }] } },
+  ]);
+
+  h.status.delete('default');
+  await readPluginEnginePoolView(PROVIDER, undefined, true);
+  expect(listPluginEngineAccountIdentities(PROVIDER)).toEqual(
+    expect.arrayContaining(['alice@example.com', 'AliceSecretName', 'SecretOrg']),
+  );
+  expect(await readPluginEnginePoolAccountUsages(PROVIDER)).toEqual([]);
+
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool,
+    accounts: [{ id: 'default', paused: false, limit: 4, weight: 1 }],
+  }));
+  resetPluginEngineAccountsRuntimeForTests();
+  expect(await readPluginEnginePoolAccountUsages(PROVIDER)).toEqual([{
+    usage: null,
+    routing: { admissible: true, supportedModels: undefined, coolingScopes: {} },
+  }]);
+});
+
+it('does not share or promote unknown-identity usage reads across cold start and signed-out transitions', async () => {
+  const sepA = `${PROVIDER}~aaaa1111`;
+  h.harnesses = [{ ...h.harnesses[0], reportsUsage: true }];
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool,
+    accounts: [{ id: A, paused: false, limit: 4, weight: 1 }],
+    providers: { aaaa1111: { strategy: 'rotate' } },
+    placement: { [A]: 'aaaa1111' },
+  }));
+  await writePluginEngineBindings(ENGINE, ['task:cold-a'], A, sepA);
+  h.usage.set(A, { updatedAt: Date.now(), windows: [{ label: 'Weekly · OldUserName', remainingPercent: 17 }] });
+  expect(await readPluginEngineTaskUsage(`${ENGINE}~aaaa1111`, 'cold-a')).toMatchObject({
+    windows: [{ label: 'Weekly · OldUserName', remainingPercent: 17 }],
+  });
+
+  h.status.set(A, { state: 'signed-in', identity: { email: 'new@example.com', name: 'NewUserName' } });
+  h.usage.set(A, { updatedAt: Date.now(), windows: [{ label: 'Weekly · NewUserName', remainingPercent: 89 }] });
+  h.invalidateUsage.mockClear();
+  const view = await readPluginEnginePoolView(sepA);
+  expect(h.invalidateUsage).toHaveBeenCalled();
+  expect(view.accounts.find(entry => entry.id === A)?.usage).toMatchObject({
+    plugin: { windows: [{ label: 'Weekly · NewUserName', remainingPercent: 89 }] },
+  });
+  expect(await readPluginEnginePoolAccountUsages(sepA)).toMatchObject([
+    { usage: { windows: [{ label: 'Weekly · NewUserName', remainingPercent: 89 }] } },
+  ]);
+
+  let usageEntered!: () => void;
+  const usageEnteredPromise = new Promise<void>(resolve => { usageEntered = resolve; });
+  let releaseUsage!: () => void;
+  let blockOnce = true;
+  h.onReadUsage = async (id) => {
+    if (id !== A || !blockOnce) return;
+    blockOnce = false;
+    usageEntered();
+    await new Promise<void>(resolve => { releaseUsage = resolve; });
+  };
+  resetPluginEngineAccountsRuntimeForTests();
+  h.status.set(A, { state: 'signed-out' });
+  await readPluginEnginePoolView(sepA, undefined, true);
+  const directTaskUsage = readPluginEngineTaskUsage(`${ENGINE}~aaaa1111`, 'cold-a');
+  await usageEnteredPromise;
+
+  h.status.set(A, { state: 'signed-in', identity: { email: 'after@example.com', name: 'AfterOut' } });
+  h.usage.set(A, { updatedAt: Date.now(), windows: [{ label: 'Weekly · AfterOut', remainingPercent: 73 }] });
+  h.invalidateUsage.mockClear();
+  await readPluginEnginePoolView(sepA, undefined, true);
+  const guestRead = await readPluginEnginePoolAccountUsages(sepA);
+  expect(h.invalidateUsage).toHaveBeenCalled();
+  expect(guestRead).toMatchObject([
+    { usage: { windows: [{ label: 'Weekly · AfterOut', remainingPercent: 73 }] } },
+  ]);
+
+  h.usage.set(A, { updatedAt: Date.now(), windows: [{ label: 'Weekly · StaleBrief', remainingPercent: 23 }] });
+  releaseUsage();
+  expect(await directTaskUsage).toBeNull();
+  expect(await readPluginEnginePoolAccountUsages(sepA)).toMatchObject([
+    { usage: { windows: [{ label: 'Weekly · AfterOut', remainingPercent: 73 }] } },
+  ]);
+});
+
+it('rejects mismatched cold fills, warm fingerprint additions, and same-email name changes in quota cache keys', async () => {
+  const sepA = `${PROVIDER}~aaaa1111`;
+  h.harnesses = [{ ...h.harnesses[0], reportsUsage: true }];
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool,
+    accounts: [{ id: A, paused: false, limit: 4, weight: 1 }],
+    providers: { aaaa1111: { strategy: 'rotate' } },
+    placement: { [A]: 'aaaa1111' },
+  }));
+  const cold = readPluginEngineQuotaCacheKey(sepA);
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool,
+    accounts: [{ id: A, paused: false, limit: 4, weight: 1, lastConfirmedAccountKey: `plugin:${'f'.repeat(64)}` }],
+  }));
+  const coldWithForeignPersisted = readPluginEngineQuotaCacheKey(sepA);
+  expect(isPluginEngineQuotaCacheKeyCompatible(cold, coldWithForeignPersisted)).toBe(false);
+
+  h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com', name: 'Name1' }, fingerprint: 'fp-1' });
+  await readPluginEnginePoolView(sepA, undefined, true);
+  expect(isPluginEngineQuotaCacheKeyCompatible(cold, readPluginEngineQuotaCacheKey(sepA))).toBe(false);
+
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool,
+    accounts: [{ id: A, paused: false, limit: 4, weight: 1 }],
+  }));
+  resetPluginEngineAccountsRuntimeForTests();
+  h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com', name: 'Name1' } });
+  await readPluginEnginePoolView(sepA, undefined, true);
+  const warmNoFp = readPluginEngineQuotaCacheKey(sepA);
+  h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com', name: 'Name2' } });
+  const changed = vi.fn();
+  const stop = onPluginEngineAccountsChanged(changed);
+  try {
+    await readPluginEnginePoolView(sepA, undefined, true);
+  } finally {
+    stop();
+  }
+  const warmRenamed = readPluginEngineQuotaCacheKey(sepA);
+  expect(warmRenamed).not.toBe(warmNoFp);
+  expect(isPluginEngineQuotaCacheKeyCompatible(warmNoFp, warmRenamed)).toBe(false);
+  expect(changed.mock.calls.some(([, kind]) => kind === undefined)).toBe(true);
+
+  h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com', name: 'Name2' }, fingerprint: 'fp-new' });
+  await readPluginEnginePoolView(sepA, undefined, true);
+  expect(isPluginEngineQuotaCacheKeyCompatible(warmRenamed, readPluginEngineQuotaCacheKey(sepA))).toBe(false);
+});
+
+it('rejects remote task usage when an active binding requires relogin', async () => {
+  const sepA = `${PROVIDER}~aaaa1111`;
+  h.harnesses = [{ ...h.harnesses[0], reportsUsage: true }];
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool,
+    accounts: [{ id: A, paused: false, limit: 4, weight: 1, reloginIdentity: 'TeamExpected' }],
+    providers: { aaaa1111: { strategy: 'rotate' } },
+    placement: { [A]: 'aaaa1111' },
+  }));
+  await writePluginEngineBindings(ENGINE, ['task:t-rel'], A, sepA);
+  h.status.set(A, { state: 'signed-in', identity: { name: 'OtherActual' } });
+  h.usage.set(A, { updatedAt: Date.now(), windows: [{ label: 'Weekly · OtherActual', remainingPercent: 77 }] });
+  expect(await readPluginEngineTaskUsage(`${ENGINE}~aaaa1111`, 't-rel', { requireProviderMatch: true })).toBeNull();
+
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool,
+    accounts: [{ id: A, paused: false, limit: 4, weight: 1, reloginIdentity: 'me@example.com', reloginRequireEmail: true }],
+  }));
+  h.status.delete(A);
+  await readPluginEnginePoolView(sepA, undefined, true);
+  h.usage.set(A, { updatedAt: Date.now(), windows: [{ label: 'Weekly', remainingPercent: 66 }] });
+  expect(await readPluginEngineTaskUsage(`${ENGINE}~aaaa1111`, 't-rel', { requireProviderMatch: true })).toBeNull();
+});
+
+it('invalidates in-flight and completed unknown-identity usage when failed status recovers to the same identity', async () => {
+  const sepA = `${PROVIDER}~aaaa1111`;
+  h.harnesses = [{ ...h.harnesses[0], reportsUsage: true }];
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool,
+    accounts: [
+      { id: 'default', paused: false, limit: 4, weight: 1 },
+      { id: A, paused: false, limit: 4, weight: 1 },
+    ],
+    providers: { aaaa1111: { strategy: 'rotate' } },
+    placement: { [A]: 'aaaa1111' },
+  }));
+  await writePluginEngineBindings(ENGINE, ['task:local-a'], A, sepA);
+
+  const alice = { state: 'signed-in' as const, identity: { email: 'alice@example.com', name: 'Alice' } };
+  h.status.set('default', alice);
+  h.usage.set('default', { updatedAt: Date.now(), windows: [{ label: 'Weekly · Alice', remainingPercent: 80 }] });
+  await readPluginEnginePoolView(PROVIDER, undefined, true);
+
+  let entered!: () => void;
+  let release!: () => void;
+  const enteredPromise = new Promise<void>(resolve => { entered = resolve; });
+  let blockDefault = true;
+  h.onReadUsage = async (id) => {
+    if (id !== 'default' || !blockDefault) return;
+    blockDefault = false;
+    entered();
+    await new Promise<void>(resolve => { release = resolve; });
+  };
+  h.status.delete('default');
+  h.usage.set('default', { updatedAt: Date.now(), windows: [{ label: 'Weekly · OtherSecret', remainingPercent: 11 }] });
+  const failedView = readPluginEnginePoolView(PROVIDER, undefined, true);
+  await enteredPromise;
+
+  h.status.set('default', alice);
+  h.usage.set('default', { updatedAt: Date.now(), windows: [{ label: 'Weekly · Alice', remainingPercent: 95 }] });
+  h.invalidateUsage.mockClear();
+  await readPluginEnginePoolView(PROVIDER, undefined, true);
+  expect(h.invalidateUsage).toHaveBeenCalled();
+  release();
+  await failedView;
+  expect(await readPluginEnginePoolAccountUsages(PROVIDER)).toMatchObject([
+    { usage: { windows: [{ label: 'Weekly · Alice', remainingPercent: 95 }] } },
+  ]);
+
+  h.onReadUsage = null;
+  h.status.delete('default');
+  h.usage.set('default', { updatedAt: Date.now(), windows: [{ label: 'Weekly · OtherPost', remainingPercent: 13 }] });
+  await readPluginEnginePoolView(PROVIDER, undefined, true);
+  h.status.set('default', alice);
+  h.usage.set('default', { updatedAt: Date.now(), windows: [{ label: 'Weekly · Alice', remainingPercent: 94 }] });
+  h.invalidateUsage.mockClear();
+  await readPluginEnginePoolView(PROVIDER, undefined, true);
+  expect(h.invalidateUsage).toHaveBeenCalled();
+
+  const lease = await acquirePluginEngineAccount(PROVIDER, undefined, ['task:auth-rec']);
+  expect(lease).not.toBeNull();
+  let authEntered!: () => void;
+  let authRelease!: () => void;
+  const authEnteredPromise = new Promise<void>(resolve => { authEntered = resolve; });
+  let blockAuth = true;
+  h.onReadUsage = async (id) => {
+    if (id !== 'default' || !blockAuth) return;
+    blockAuth = false;
+    authEntered();
+    await new Promise<void>(resolve => { authRelease = resolve; });
+  };
+  const inFlightAuth = readPluginEnginePoolView(PROVIDER, undefined, { refreshUsageAccountId: 'default' });
+  await authEnteredPromise;
+  lease!.observeFailure(Object.assign(new Error('Auth required'), { name: 'AcpAuthRequiredError' }), undefined, 'run');
+  lease!.release();
+  h.status.set('default', alice);
+  h.invalidateUsage.mockClear();
+  await readPluginEnginePoolView(PROVIDER, undefined, true);
+  expect(h.invalidateUsage).toHaveBeenCalled();
+  authRelease();
+  await inFlightAuth;
+
+  h.onReadUsage = null;
+  h.status.set(A, alice);
+  h.usage.set(A, { updatedAt: Date.now(), windows: [{ label: 'Weekly · Alice', remainingPercent: 80 }] });
+  await readPluginEnginePoolView(sepA, undefined, true);
+  let sepUsageCalls = 0;
+  h.onReadUsage = (id) => { if (id === A) sepUsageCalls += 1; };
+  h.status.delete(A);
+  await readPluginEnginePoolView(sepA, undefined, true);
+  sepUsageCalls = 0;
+  await readPluginEnginePoolView(sepA, undefined, { refreshUsageAccountId: A });
+  expect(sepUsageCalls).toBe(0);
+  await readPluginEngineTaskUsage(`${ENGINE}~aaaa1111`, 'local-a');
+  expect(sepUsageCalls).toBe(1);
+  h.status.set(A, alice);
+  h.usage.set(A, { updatedAt: Date.now(), windows: [{ label: 'Weekly · Alice', remainingPercent: 92 }] });
+  h.invalidateUsage.mockClear();
+  await readPluginEnginePoolView(sepA, undefined, { refreshUsageAccountId: A });
+  expect(h.invalidateUsage).toHaveBeenCalled();
+});
+
+it('rejects remote task usage and base fallback when bound or default slot is cold, failed, or signed out', async () => {
+  const sepA = `${PROVIDER}~aaaa1111`;
+  h.harnesses = [{ ...h.harnesses[0], reportsUsage: true }];
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool,
+    accounts: [
+      { id: 'default', paused: false, limit: 4, weight: 1 },
+      { id: A, paused: false, limit: 4, weight: 1 },
+      { id: B, paused: false, limit: 4, weight: 1 },
+    ],
+    providers: { aaaa1111: { strategy: 'rotate' } },
+    placement: { [A]: 'aaaa1111', [B]: 'aaaa1111' },
+  }));
+  await writePluginEngineBindings(ENGINE, ['task:tb-d'], 'default', PROVIDER);
+  await writePluginEngineBindings(ENGINE, ['task:tb-a'], A, sepA);
+  await writePluginEngineBindings(ENGINE, ['task:tb-email'], B, sepA);
+  h.status.set('default', { state: 'signed-in', identity: { email: 'd@example.com' }, fingerprint: 'fp-d' });
+  h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' }, fingerprint: 'fp-a' });
+  h.status.set(B, { state: 'signed-in', identity: { email: 'b@example.com' } });
+  await readPluginEnginePoolView(PROVIDER, undefined, true);
+  await readPluginEnginePoolView(sepA, undefined, true);
+
+  let usageCalls = 0;
+  h.onReadUsage = () => { usageCalls += 1; };
+  const otherUsage = { updatedAt: Date.now(), windows: [{ label: 'Weekly · OtherPriv', remainingPercent: 33 }] };
+  h.usage.set('default', otherUsage);
+  h.usage.set(A, otherUsage);
+  h.usage.set(B, otherUsage);
+
+  resetPluginEngineAccountsRuntimeForTests();
+  h.status.set('default', { state: 'signed-in', identity: { email: 'other@example.com' }, fingerprint: 'fp-other' });
+  h.status.set(A, { state: 'signed-in', identity: { email: 'other@example.com' }, fingerprint: 'fp-other' });
+  h.status.set(B, { state: 'signed-in', identity: { name: 'OtherNameOnly' } });
+  usageCalls = 0;
+  expect(await readPluginEngineTaskUsage(`${ENGINE}~aaaa1111`, 'tb-a', { requireProviderMatch: true })).toBeNull();
+  expect(await readPluginEngineTaskUsage(ENGINE, 'tb-d', { requireProviderMatch: true })).toBeNull();
+  expect(await readPluginEngineTaskUsage(`${ENGINE}~aaaa1111`, 'tb-email', { requireProviderMatch: true })).toBeNull();
+  expect(await readPluginEngineTaskUsage(ENGINE, 'tb-unbound', { requireProviderMatch: true, fallbackToOriginal: true })).toBeNull();
+  expect(usageCalls).toBe(0);
+
+  resetPluginEngineAccountsRuntimeForTests();
+  h.status.delete('default');
+  h.status.delete(A);
+  usageCalls = 0;
+  expect(await readPluginEngineTaskUsage(`${ENGINE}~aaaa1111`, 'tb-a', { requireProviderMatch: true })).toBeNull();
+  expect(await readPluginEngineTaskUsage(ENGINE, 'tb-d', { requireProviderMatch: true })).toBeNull();
+  expect(usageCalls).toBe(0);
+
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool,
+    accounts: pool.accounts.map(entry => ({
+      ...entry,
+      reloginAccountKey: undefined,
+      reloginIdentity: undefined,
+      reloginRequireEmail: undefined,
+    })),
+  }));
+  h.status.set('default', { state: 'signed-in', identity: { email: 'd@example.com' }, fingerprint: 'fp-d' });
+  h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' }, fingerprint: 'fp-a' });
+  resetPluginEngineAccountsRuntimeForTests();
+  expect(await readPluginEngineTaskUsage(`${ENGINE}~aaaa1111`, 'tb-a', { requireProviderMatch: true })).toMatchObject(otherUsage);
+  expect(await readPluginEngineTaskUsage(ENGINE, 'tb-unbound', { requireProviderMatch: true, fallbackToOriginal: true })).toMatchObject(otherUsage);
+
+  h.status.delete(A);
+  await readPluginEnginePoolView(sepA, undefined, true);
+  usageCalls = 0;
+  expect(await readPluginEngineTaskUsage(`${ENGINE}~aaaa1111`, 'tb-a', { requireProviderMatch: true })).toBeNull();
+  expect(usageCalls).toBe(0);
+
+  h.status.set(A, { state: 'signed-out' });
+  await readPluginEnginePoolView(sepA, undefined, true);
+  usageCalls = 0;
+  expect(await readPluginEngineTaskUsage(`${ENGINE}~aaaa1111`, 'tb-a', { requireProviderMatch: true })).toBeNull();
+  expect(usageCalls).toBe(0);
+
+  h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' }, fingerprint: 'fp-a' });
+  await readPluginEnginePoolView(sepA, undefined, true);
+  expect(await readPluginEngineTaskUsage(`${ENGINE}~aaaa1111`, 'tb-a', { requireProviderMatch: true })).toMatchObject(otherUsage);
+
+  await readPluginEnginePoolView(PROVIDER, undefined, true);
+  expect(isPluginEngineDefaultAccountOnBase(ENGINE)).toBe(true);
+  h.status.set('default', { state: 'signed-out' });
+  await readPluginEnginePoolView(PROVIDER, undefined, true);
+  expect(isPluginEngineDefaultAccountOnBase(ENGINE)).toBe(false);
+  usageCalls = 0;
+  expect(await readPluginEngineTaskUsage(ENGINE, 'old-unbound', { requireProviderMatch: true, fallbackToOriginal: true })).toBeNull();
+  expect(usageCalls).toBe(0);
+});
+
+it('probes default on cold start before resuming an unbound legacy hosted session', async () => {
+  h.harnesses = [{ ...h.harnesses[0], reportsUsage: true }];
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool,
+    accounts: [{ id: 'default', paused: false, limit: 4, weight: 1 }],
+  }));
+  h.status.set('default', { state: 'signed-in', identity: { email: 'alice@example.com' }, fingerprint: 'fp-1' });
+  await readPluginEnginePoolView(PROVIDER, undefined, true);
+
+  let statusCalls = 0;
+  let usageCalls = 0;
+  h.onReadStatus = (id) => { if (id === 'default') statusCalls += 1; };
+  h.onReadUsage = (id) => { if (id === 'default') usageCalls += 1; };
+  const start = vi.fn(async () => ({
+    close: vi.fn(async () => undefined),
+    send: vi.fn(async () => undefined),
+    interrupt: vi.fn(async () => undefined),
+    events: (async function* () {})(),
+  } as unknown as AgentSessionHandle));
+  const wrapped = withPluginEngineAccounts({ kind: 'acp', startSession: start } as unknown as BaseAgent);
+
+  resetPluginEngineAccountsRuntimeForTests();
+  const handle = await wrapped.startSession({
+    providerId: PROVIDER, sessionId: 's-cold-ok', resumeSessionId: 'nat-cold-ok', workingDir: '/w', deviceHosted: {},
+  } as unknown as StartSessionOptions);
+  expect(statusCalls).toBeGreaterThan(0);
+  expect(start).toHaveBeenCalledTimes(1);
+  await handle.close?.();
+
+  resetPluginEngineAccountsRuntimeForTests();
+  usageCalls = 0;
+  h.status.set('default', { state: 'signed-in', identity: { email: 'bob@example.com' }, fingerprint: 'fp-2' });
+  await expect(wrapped.startSession({
+    providerId: PROVIDER, sessionId: 's-cold-swap', resumeSessionId: 'nat-cold-swap', workingDir: '/w', deviceHosted: {},
+  } as unknown as StartSessionOptions)).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+  expect(usageCalls).toBe(0);
+  expect(start).toHaveBeenCalledTimes(1);
+
+  resetPluginEngineAccountsRuntimeForTests();
+  usageCalls = 0;
+  h.status.set('default', { state: 'signed-out' });
+  await expect(wrapped.startSession({
+    providerId: PROVIDER, sessionId: 's-cold-out', resumeSessionId: 'nat-cold-out', workingDir: '/w', deviceHosted: {},
+  } as unknown as StartSessionOptions)).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+  expect(usageCalls).toBe(0);
+  expect(start).toHaveBeenCalledTimes(1);
+});
+
+it('rejects cold-to-switched quota cache keys for a fingerprint-less account via identityChangeSeq', async () => {
+  const sepA = `${PROVIDER}~aaaa1111`;
+  h.harnesses = [{ ...h.harnesses[0], reportsUsage: true }];
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool,
+    accounts: [{ id: A, paused: false, limit: 4, weight: 1 }],
+    providers: { aaaa1111: { strategy: 'rotate' } },
+    placement: { [A]: 'aaaa1111' },
+  }));
+  const cold = readPluginEngineQuotaCacheKey(sepA);
+  h.status.set(A, { state: 'signed-in', identity: { email: 'alice@example.com', name: 'Alice' } });
+  await readPluginEnginePoolView(sepA, undefined, true);
+  const warmAlice = readPluginEngineQuotaCacheKey(sepA);
+  expect(isPluginEngineQuotaCacheKeyCompatible(cold, warmAlice)).toBe(true);
+
+  h.status.delete(A);
+  await readPluginEnginePoolView(sepA, undefined, true);
+  h.status.set(A, { state: 'signed-in', identity: { email: 'alice@example.com', name: 'Alice' } });
+  await readPluginEnginePoolView(sepA, undefined, true);
+  expect(isPluginEngineQuotaCacheKeyCompatible(warmAlice, readPluginEngineQuotaCacheKey(sepA))).toBe(true);
+
+  h.status.set(A, { state: 'signed-in', identity: { email: 'bob@example.com', name: 'Bob' } });
+  await readPluginEnginePoolView(sepA, undefined, true);
+  const warmBob = readPluginEngineQuotaCacheKey(sepA);
+  expect(isPluginEngineQuotaCacheKeyCompatible(warmAlice, warmBob)).toBe(false);
+  expect(isPluginEngineQuotaCacheKeyCompatible(cold, warmBob)).toBe(false);
+});
+
+it('blocks an existing hosted session from dispatching after its bound slot explicitly signs out', async () => {
+  const sepA = `${PROVIDER}~aaaa1111`;
+  h.harnesses = [{ ...h.harnesses[0], reportsUsage: true }];
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool,
+    accounts: [
+      { id: A, paused: false, limit: 4, weight: 1 },
+      { id: B, paused: false, limit: 4, weight: 1 },
+    ],
+    providers: { aaaa1111: { strategy: 'rotate' } },
+    placement: { [A]: 'aaaa1111', [B]: 'aaaa1111' },
+  }));
+  h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' }, fingerprint: 'fp-a' });
+  h.status.set(B, { state: 'signed-in', identity: { email: 'b@example.com' }, fingerprint: 'fp-b' });
+  await readPluginEnginePoolView(sepA, undefined, true);
+
+  const send = vi.fn(async () => undefined);
+  const wrapped = withPluginEngineAccounts({
+    kind: 'acp',
+    startSession: vi.fn(async () => ({
+      close: vi.fn(async () => undefined),
+      send,
+      interrupt: vi.fn(async () => undefined),
+      events: (async function* () {})(),
+    } as unknown as AgentSessionHandle)),
+  } as unknown as BaseAgent);
+  const handle = await wrapped.startSession({
+    providerId: sepA, sessionId: 'guest-out', workingDir: '/w', deviceHosted: { guest: true },
+  } as unknown as StartSessionOptions);
+  const bound = readPluginEngineBinding(ENGINE, 'task:guest-out');
+  expect(bound?.accountId).toBe(A);
+  expect(isHostedPluginEngineSessionDispatchable(sepA, 'guest-out')).toBe(true);
+
+  h.status.set(A, { state: 'signed-out' });
+  await readPluginEnginePoolView(sepA, undefined, true);
+  expect(isHostedPluginEngineSessionDispatchable(sepA, 'guest-out')).toBe(false);
+  await expect(handle.send({ type: 'user', content: 'hi' })).rejects.toThrow('SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED');
+  expect(send).not.toHaveBeenCalled();
+  await handle.close?.();
+});
+
+it('tracks sessionless pooled default usage reads as dirty when status is cold, failed, or default moved', async () => {
+  const sepA = `${PROVIDER}~aaaa1111`;
+  h.harnesses = [{ ...h.harnesses[0], reportsUsage: true }];
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool,
+    accounts: [{ id: 'default', paused: false, limit: 4, weight: 1 }],
+    providers: { aaaa1111: { strategy: 'rotate' } },
+    placement: { default: 'aaaa1111' },
+  }));
+  h.usage.set('default', { updatedAt: Date.now(), windows: [{ label: 'Weekly · PreviousTeam', remainingPercent: 11 }] });
+  expect(await readPluginEngineTaskUsage(ENGINE, '', { fallbackToOriginal: true })).toMatchObject({
+    windows: [{ label: 'Weekly · PreviousTeam', remainingPercent: 11 }],
+  });
+  h.status.set('default', { state: 'signed-in', identity: { email: 'alice@example.com' }, fingerprint: 'fp-a' });
+  h.usage.set('default', { updatedAt: Date.now(), windows: [{ label: 'Weekly · Alice', remainingPercent: 95 }] });
+  h.invalidateUsage.mockClear();
+  expect(await readPluginEnginePoolAccountUsages(sepA)).toMatchObject([
+    { usage: { windows: [{ label: 'Weekly · Alice', remainingPercent: 95 }] } },
+  ]);
+  expect(h.invalidateUsage).toHaveBeenCalled();
+
+  const lease = await acquirePluginEngineAccount(sepA, undefined, ['task:def-auth'], { stayOnProvider: true });
+  lease!.observeFailure(Object.assign(new Error('Auth required'), { name: 'AcpAuthRequiredError' }), undefined, 'run');
+  lease!.release();
+  await readPluginEngineTaskUsage(ENGINE, '', { fallbackToOriginal: true });
+  h.invalidateUsage.mockClear();
+  await readPluginEnginePoolView(sepA, undefined, true);
+  expect(h.invalidateUsage).toHaveBeenCalled();
+});
+
+it('rechecks stale status before manual refresh and local bound usage while keeping fresh manual refresh zero-probe', async () => {
+  const sepA = `${PROVIDER}~aaaa1111`;
+  let now = Date.now();
+  const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+  try {
+    h.harnesses = [{ ...h.harnesses[0], reportsUsage: true }];
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      accounts: [{ id: A, paused: false, limit: 4, weight: 1 }],
+      providers: { aaaa1111: { strategy: 'rotate' } },
+      placement: { [A]: 'aaaa1111' },
+    }));
+    await writePluginEngineBindings(ENGINE, ['task:bound-stale'], A, sepA);
+    h.status.set(A, { state: 'signed-in', identity: { email: 'alice@example.com' }, fingerprint: 'fp-alice' });
+    h.usage.set(A, { updatedAt: now, windows: [{ label: 'Weekly · Alice', remainingPercent: 95 }] });
+    await readPluginEnginePoolView(sepA, undefined, true);
+
+    let statusCalls = 0;
+    let usageCalls = 0;
+    h.onReadStatus = (id) => { if (id === A) statusCalls += 1; };
+    h.onReadUsage = (id) => { if (id === A) usageCalls += 1; };
+    await readPluginEnginePoolView(sepA, undefined, { refreshUsageAccountId: A });
+    expect(statusCalls).toBe(0);
+    expect(usageCalls).toBe(1);
+
+    now += 61_000;
+    statusCalls = 0;
+    usageCalls = 0;
+    h.status.set(A, { state: 'signed-in', identity: { email: 'bob@example.com' }, fingerprint: 'fp-bob' });
+    h.usage.set(A, { updatedAt: now, windows: [{ label: 'Weekly · Bob', remainingPercent: 11 }] });
+    await readPluginEnginePoolView(sepA, undefined, { refreshUsageAccountId: A });
+    expect(statusCalls).toBe(1);
+    expect(usageCalls).toBe(0);
+
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      accounts: [{ id: A, paused: false, limit: 4, weight: 1 }],
+    }));
+    resetPluginEngineAccountsRuntimeForTests();
+    h.status.set(A, { state: 'signed-in', identity: { email: 'alice@example.com' }, fingerprint: 'fp-alice' });
+    await readPluginEnginePoolView(sepA, undefined, true);
+    now += 61_000;
+    statusCalls = 0;
+    usageCalls = 0;
+    h.status.set(A, { state: 'signed-in', identity: { email: 'bob@example.com' }, fingerprint: 'fp-bob' });
+    expect(await readPluginEngineTaskUsage(`${ENGINE}~aaaa1111`, 'bound-stale')).toBeNull();
+    expect(statusCalls).toBe(1);
+    expect(usageCalls).toBe(0);
+
+    statusCalls = 0;
+    usageCalls = 0;
+    await readPluginEnginePoolView(sepA);
+    expect(usageCalls).toBe(0);
+  } finally {
+    nowSpy.mockRestore();
+  }
+});
+
+it('recovers remote task usage after signed-out expires and blocks unpersisted signed-out default fallback', async () => {
+  const sepA = `${PROVIDER}~aaaa1111`;
+  let now = Date.now();
+  const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+  try {
+    h.harnesses = [{ ...h.harnesses[0], reportsUsage: true }];
+    h.status.set('default', { state: 'signed-out' });
+    h.usage.set('default', { updatedAt: now, windows: [{ label: 'Weekly', remainingPercent: 39 }] });
+    let usageCalls = 0;
+    h.onReadUsage = () => { usageCalls += 1; };
+    expect(await readPluginEngineTaskUsage(ENGINE, 'unpersisted-1', { requireProviderMatch: true, fallbackToOriginal: true })).toBeNull();
+    expect(isPluginEngineDefaultAccountOnBase(ENGINE)).toBe(false);
+    expect(usageCalls).toBe(0);
+
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      accounts: [{ id: A, paused: false, limit: 4, weight: 1 }],
+      providers: { aaaa1111: { strategy: 'rotate' } },
+      placement: { [A]: 'aaaa1111' },
+    }));
+    await writePluginEngineBindings(ENGINE, ['task:rec-a'], A, sepA);
+    h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' }, fingerprint: 'fp-a' });
+    await readPluginEnginePoolView(sepA, undefined, true);
+    h.status.set(A, { state: 'signed-out' });
+    await readPluginEnginePoolView(sepA, undefined, true);
+
+    h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' }, fingerprint: 'fp-a' });
+    h.usage.set(A, { updatedAt: now, windows: [{ label: 'Weekly', remainingPercent: 77 }] });
+    let statusCalls = 0;
+    h.onReadStatus = (id) => { if (id === A) statusCalls += 1; };
+    expect(await readPluginEngineTaskUsage(`${ENGINE}~aaaa1111`, 'rec-a', { requireProviderMatch: true })).toBeNull();
+    expect(statusCalls).toBe(0);
+
+    now += 120_000;
+    expect(await readPluginEngineTaskUsage(`${ENGINE}~aaaa1111`, 'rec-a', { requireProviderMatch: true })).toMatchObject({
+      windows: [{ label: 'Weekly', remainingPercent: 77 }],
+    });
+    expect(statusCalls).toBe(1);
+  } finally {
+    nowSpy.mockRestore();
+  }
+});
+
+it('keeps fingerprint-less hosted sessions blocked across signed-out followed by failed status', async () => {
+  const sepA = `${PROVIDER}~aaaa1111`;
+  h.harnesses = [{ ...h.harnesses[0], reportsUsage: true }];
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool,
+    accounts: [{ id: A, paused: false, limit: 4, weight: 1 }],
+    providers: { aaaa1111: { strategy: 'rotate' } },
+    placement: { [A]: 'aaaa1111' },
+  }));
+  h.status.set(A, { state: 'signed-in', identity: { name: 'NameOnly' } });
+  await readPluginEnginePoolView(sepA, undefined, true);
+
+  const send = vi.fn(async () => undefined);
+  const wrapped = withPluginEngineAccounts({
+    kind: 'acp',
+    startSession: vi.fn(async () => ({
+      close: vi.fn(async () => undefined),
+      send,
+      interrupt: vi.fn(async () => undefined),
+      events: (async function* () {})(),
+    } as unknown as AgentSessionHandle)),
+  } as unknown as BaseAgent);
+  const handle = await wrapped.startSession({
+    providerId: sepA, sessionId: 'guest-out-fail', workingDir: '/w', deviceHosted: { guest: true },
+  } as unknown as StartSessionOptions);
+  h.status.set(A, { state: 'signed-out' });
+  await readPluginEnginePoolView(sepA, undefined, true);
+  h.status.delete(A);
+  await readPluginEnginePoolView(sepA, undefined, true);
+
+  expect(isHostedPluginEngineSessionDispatchable(sepA, 'guest-out-fail')).toBe(false);
+  await expect(handle.send({ type: 'user', content: 'hi' })).rejects.toThrow('SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED');
+  expect(send).not.toHaveBeenCalled();
+  await handle.close?.();
+  await expect(acquirePluginEngineAccount(sepA, undefined, ['task:guest-out-fail'], { stayOnProvider: true, resuming: true }))
+    .rejects.toThrow('SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED');
+});
+
+it('rejects onlyIfUnbound binding write and skips identity persistence when canWrite flips false', async () => {
+  const sepA = `${PROVIDER}~aaaa1111`;
+  h.harnesses = [{ ...h.harnesses[0], reportsUsage: true }];
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool,
+    accounts: [
+      { id: 'default', paused: false, limit: 4, weight: 1 },
+      { id: A, paused: false, limit: 4, weight: 1 },
+    ],
+    providers: { aaaa1111: { strategy: 'rotate' } },
+    placement: { [A]: 'aaaa1111' },
+  }));
+  await writePluginEngineBindings(ENGINE, ['native:nat-lock'], A, sepA);
+  await expect(writePluginEngineBindings(ENGINE, ['task:t-lock', 'native:nat-lock'], 'default', PROVIDER, { onlyIfUnbound: true }))
+    .rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+  expect(readPluginEngineBinding(ENGINE, 'native:nat-lock')).toEqual({ accountId: A, via: sepA });
+  expect(readPluginEngineBinding(ENGINE, 'task:t-lock')).toBeUndefined();
+
+  await writePluginEngineBindings(ENGINE, ['task:ro-a'], A, sepA);
+  let writable = true;
+  h.onReadStatus = (id) => { if (id === A) writable = false; };
+  h.status.set(A, { state: 'signed-in', identity: { email: 'ro@example.com' }, fingerprint: 'fp-ro' });
+  h.usage.set(A, { updatedAt: Date.now(), windows: [{ label: 'Weekly', remainingPercent: 50 }] });
+  expect(await readPluginEngineTaskUsage(`${ENGINE}~aaaa1111`, 'ro-a', {
+    requireProviderMatch: true,
+    canWrite: () => writable,
+  })).toMatchObject({ windows: [{ label: 'Weekly', remainingPercent: 50 }] });
+  const poolAfter = (await import('../store.js')).readPluginEnginePool(ENGINE);
+  expect(poolAfter?.accounts.find(entry => entry.id === A)?.lastConfirmedAccountKey).toBeUndefined();
+});
+
+it('withholds remote and shared usage when an in-flight read crosses STATUS_FRESH_MS and status changes', async () => {
+  const sepA = `${PROVIDER}~aaaa1111`;
+  let now = Date.now();
+  const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+  try {
+    h.harnesses = [{ ...h.harnesses[0], reportsUsage: true }];
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      accounts: [
+        { id: 'default', paused: false, limit: 4, weight: 1 },
+        { id: A, paused: false, limit: 4, weight: 1 },
+      ],
+      providers: { aaaa1111: { strategy: 'rotate' } },
+      placement: { [A]: 'aaaa1111' },
+    }));
+    await writePluginEngineBindings(ENGINE, ['task:cross-a'], A, sepA);
+    h.status.set(A, { state: 'signed-in', identity: { email: 'alice@example.com' }, fingerprint: 'fp-alice' });
+    h.status.set('default', { state: 'signed-in', identity: { email: 'd@example.com' }, fingerprint: 'fp-d' });
+    const warmStatusOnly = async (accountId: string) => {
+      await refreshPluginEngineAccountForSend(ENGINE, accountId, false);
+    };
+    await warmStatusOnly(A);
+    await warmStatusOnly('default');
+
+    const runCrossing = async <T,>(
+      targetId: string,
+      nextStatus: { state: 'signed-in'; identity: { email: string }; fingerprint: string },
+      nextUsage: { updatedAt: number; windows: Array<{ label: string; remainingPercent: number }> },
+      work: () => Promise<T>,
+    ): Promise<T> => {
+      let entered!: () => void;
+      let release!: () => void;
+      const enteredPromise = new Promise<void>(resolve => { entered = resolve; });
+      let blocked = true;
+      h.onReadUsage = async (id) => {
+        if (id !== targetId || !blocked) return;
+        blocked = false;
+        entered();
+        await new Promise<void>(resolve => { release = resolve; });
+      };
+      const pending = work();
+      await enteredPromise;
+      now += 1_000;
+      h.status.set(targetId, nextStatus);
+      h.usage.set(targetId, { ...nextUsage, updatedAt: now });
+      release();
+      h.onReadUsage = null;
+      return pending;
+    };
+
+    now += 59_500;
+    const sameResult = await runCrossing(
+      A,
+      { state: 'signed-in', identity: { email: 'alice@example.com' }, fingerprint: 'fp-alice' },
+      { updatedAt: now, windows: [{ label: 'Weekly · Alice', remainingPercent: 88 }] },
+      () => readPluginEngineTaskUsage(`${ENGINE}~aaaa1111`, 'cross-a', { requireProviderMatch: true }),
+    );
+    expect(sameResult).toMatchObject({ windows: [{ label: 'Weekly · Alice', remainingPercent: 88 }] });
+
+    now += 59_500;
+    const sharedSwap = await runCrossing(
+      A,
+      { state: 'signed-in', identity: { email: 'bob@example.com' }, fingerprint: 'fp-bob' },
+      { updatedAt: now, windows: [{ label: 'Weekly · Bob', remainingPercent: 11 }] },
+      () => readPluginEnginePoolAccountUsages(sepA),
+    );
+    expect(sharedSwap).toEqual([]);
+
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      accounts: pool.accounts.map(entry => ({
+        ...entry,
+        reloginAccountKey: undefined,
+        reloginIdentity: undefined,
+        reloginRequireEmail: undefined,
+      })),
+    }));
+    resetPluginEngineAccountsRuntimeForTests();
+    h.status.set(A, { state: 'signed-in', identity: { email: 'alice@example.com' }, fingerprint: 'fp-alice' });
+    h.status.set('default', { state: 'signed-in', identity: { email: 'd@example.com' }, fingerprint: 'fp-d' });
+    await warmStatusOnly(A);
+    await warmStatusOnly('default');
+
+    now += 59_500;
+    expect(await runCrossing(
+      A,
+      { state: 'signed-in', identity: { email: 'bob@example.com' }, fingerprint: 'fp-bob' },
+      { updatedAt: now, windows: [{ label: 'Weekly · Bob', remainingPercent: 11 }] },
+      () => readPluginEngineTaskUsage(`${ENGINE}~aaaa1111`, 'cross-a', { requireProviderMatch: true }),
+    )).toBeNull();
+
+    await warmStatusOnly('default');
+    now += 59_500;
+    expect(await runCrossing(
+      'default',
+      { state: 'signed-in', identity: { email: 'bob@example.com' }, fingerprint: 'fp-bob' },
+      { updatedAt: now, windows: [{ label: 'Weekly · Bob', remainingPercent: 11 }] },
+      () => readPluginEngineTaskUsage(ENGINE, 'cross-unbound', { requireProviderMatch: true, fallbackToOriginal: true }),
+    )).toBeNull();
+  } finally {
+    nowSpy.mockRestore();
+  }
+});
+
+it('rejects remote bound task usage on fresh failed status, paused slots, and active logins', async () => {
+  const sepA = `${PROVIDER}~aaaa1111`;
+  let now = Date.now();
+  const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+  try {
+    h.harnesses = [{ ...h.harnesses[0], reportsUsage: true }];
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      accounts: [
+        { id: 'default', paused: false, limit: 4, weight: 1 },
+        { id: A, paused: false, limit: 4, weight: 1 },
+      ],
+      providers: { aaaa1111: { strategy: 'rotate' } },
+      placement: { [A]: 'aaaa1111' },
+    }));
+    await writePluginEngineBindings(ENGINE, ['task:bound-fail'], A, sepA);
+    await writePluginEngineBindings(ENGINE, ['task:bound-def'], 'default', PROVIDER);
+    h.usage.set(A, { updatedAt: now, windows: [{ label: 'Weekly', remainingPercent: 94 }] });
+    h.usage.set('default', { updatedAt: now, windows: [{ label: 'Weekly', remainingPercent: 95 }] });
+    let usageCalls = 0;
+    h.onReadUsage = () => { usageCalls += 1; };
+    h.status.delete(A);
+
+    for (const delta of [0, 1, 4_998, 2, 1]) {
+      now += delta;
+      expect(await readPluginEngineTaskUsage(`${ENGINE}~aaaa1111`, 'bound-fail', { requireProviderMatch: true })).toBeNull();
+    }
+    expect(usageCalls).toBe(0);
+
+    h.status.set(A, { state: 'signed-in', identity: { name: 'OnlyName' } });
+    h.status.set('default', { state: 'signed-in', identity: { name: 'DefName' } });
+    await readPluginEnginePoolView(sepA, undefined, true);
+    await readPluginEnginePoolView(PROVIDER, undefined, true);
+
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      accounts: pool.accounts.map(entry => ({ ...entry, paused: true })),
+    }));
+    usageCalls = 0;
+    expect(await readPluginEngineTaskUsage(`${ENGINE}~aaaa1111`, 'bound-fail', { requireProviderMatch: true })).toBeNull();
+    expect(await readPluginEngineTaskUsage(ENGINE, 'bound-def', { requireProviderMatch: true })).toBeNull();
+    expect(usageCalls).toBe(0);
+
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      accounts: pool.accounts.map(entry => ({ ...entry, paused: false })),
+    }));
+    h.harnesses = [{ ...h.harnesses[0], accounts: { methods: [{ id: 'oauth', label: 'OAuth', kind: 'browser' }] } }];
+    let loginEntered!: () => void;
+    let releaseLogin!: (value: { ok: false; error: 'cancelled' }) => void;
+    const loginEnteredPromise = new Promise<void>(resolve => { loginEntered = resolve; });
+    h.login.mockImplementationOnce(async () => {
+      loginEntered();
+      return new Promise(resolve => { releaseLogin = resolve; });
+    });
+    const loginPromise = runPluginEngineAccountCommand({
+      action: 'login',
+      providerId: sepA,
+      accountId: A,
+      loginKey: 'k-active-login',
+      methodId: 'oauth',
+      allowRemoteExposure: true,
+    } as Parameters<typeof runPluginEngineAccountCommand>[0], {
+      isTargetRemotelyAccessible: () => true,
+    });
+    await loginEnteredPromise;
+    usageCalls = 0;
+    expect(await readPluginEngineTaskUsage(`${ENGINE}~aaaa1111`, 'bound-fail', { requireProviderMatch: true })).toBeNull();
+    expect(usageCalls).toBe(0);
+    releaseLogin({ ok: false, error: 'cancelled' });
+    await expect(loginPromise).rejects.toThrow('login_cancelled');
+  } finally {
+    nowSpy.mockRestore();
+  }
+});
+
+it('keeps fingerprint-less hosted sessions blocked across verification then failed status and skips conflicting recovery usage', async () => {
+  const sepA = `${PROVIDER}~aaaa1111`;
+  h.harnesses = [{ ...h.harnesses[0], reportsUsage: true }];
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool,
+    accounts: [{ id: A, paused: false, limit: 4, weight: 1 }],
+    providers: { aaaa1111: { strategy: 'rotate' } },
+    placement: { [A]: 'aaaa1111' },
+  }));
+  h.status.set(A, { state: 'signed-in', identity: { name: 'NameOnly' } });
+  await readPluginEnginePoolView(sepA, undefined, true);
+  const send = vi.fn(async () => undefined);
+  const wrapped = withPluginEngineAccounts({
+    kind: 'acp',
+    startSession: vi.fn(async () => ({
+      close: vi.fn(async () => undefined),
+      send,
+      interrupt: vi.fn(async () => undefined),
+      events: (async function* () {})(),
+    } as unknown as AgentSessionHandle)),
+  } as unknown as BaseAgent);
+  const handle = await wrapped.startSession({
+    providerId: sepA, sessionId: 'guest-ver-fail', workingDir: '/w', deviceHosted: { guest: true },
+  } as unknown as StartSessionOptions);
+
+  h.status.set(A, { state: 'signed-in', identity: { name: 'NameOnly' }, verification: { url: 'https://example.com/v' } });
+  await readPluginEnginePoolView(sepA, undefined, true);
+  expect(isHostedPluginEngineSessionDispatchable(sepA, 'guest-ver-fail')).toBe(false);
+  h.status.delete(A);
+  await readPluginEnginePoolView(sepA, undefined, true);
+  expect(isHostedPluginEngineSessionDispatchable(sepA, 'guest-ver-fail')).toBe(false);
+  await expect(handle.send({ type: 'user', content: 'hi' })).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+  expect(send).not.toHaveBeenCalled();
+  await handle.close?.();
+  await expect(acquirePluginEngineAccount(sepA, undefined, ['task:guest-ver-fail'], { stayOnProvider: true, resuming: true }))
+    .rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+
+  await updatePluginEnginePool(ENGINE, pool => ({
+    ...pool,
+    accounts: [{ id: A, paused: false, limit: 4, weight: 1 }],
+  }));
+  resetPluginEngineAccountsRuntimeForTests();
+  h.status.set(A, { state: 'signed-in', identity: { email: 'alice@example.com' }, fingerprint: 'fp-alice' });
+  await readPluginEnginePoolView(sepA, undefined, true);
+  h.status.set(A, { state: 'signed-in', identity: { email: 'alice@example.com' }, fingerprint: 'fp-alice', verification: { url: 'https://example.com/v' } });
+  await readPluginEnginePoolView(sepA, undefined, true);
+  let usageCalls = 0;
+  h.onReadUsage = (id) => { if (id === A) usageCalls += 1; };
+  h.status.set(A, { state: 'signed-in', identity: { email: 'bob@example.com' }, fingerprint: 'fp-bob' });
+  await readPluginEnginePoolView(sepA, undefined, true);
+  await Promise.resolve();
+  expect(usageCalls).toBe(0);
+});
+
+it('forwards canWrite on command read and refreshes expired signed-out before refreshUsageAccountId', async () => {
+  const sepA = `${PROVIDER}~aaaa1111`;
+  let now = Date.now();
+  const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+  try {
+    h.harnesses = [{ ...h.harnesses[0], reportsUsage: true }];
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      accounts: [{ id: A, paused: false, limit: 4, weight: 1 }],
+      providers: { aaaa1111: { strategy: 'rotate' } },
+      placement: { [A]: 'aaaa1111' },
+    }));
+    let writable = true;
+    h.onReadStatus = (id) => { if (id === A) writable = false; };
+    h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' }, fingerprint: 'fp-a' });
+    await runPluginEngineAccountCommand({ action: 'read', providerId: sepA }, { canWrite: () => writable });
+    const store = await import('../store.js');
+    expect(store.readPluginEnginePool(ENGINE)?.accounts.find(entry => entry.id === A)?.lastConfirmedAccountKey).toBeUndefined();
+
+    h.onReadStatus = null;
+    h.status.set(A, { state: 'signed-out' });
+    await readPluginEnginePoolView(sepA, undefined, true);
+    let statusCalls = 0;
+    h.onReadStatus = (id) => { if (id === A) statusCalls += 1; };
+    await expect(readPluginEnginePoolView(sepA, undefined, { refreshUsageAccountId: A })).rejects.toThrow('Account not found');
+    expect(statusCalls).toBe(0);
+
+    now += 120_000;
+    h.status.set(A, { state: 'signed-in', identity: { email: 'a@example.com' }, fingerprint: 'fp-a' });
+    h.usage.set(A, { updatedAt: now, windows: [{ label: 'Weekly', remainingPercent: 77 }] });
+    const view = await readPluginEnginePoolView(sepA, undefined, { refreshUsageAccountId: A });
+    expect(statusCalls).toBe(1);
+    expect(view.accounts.find(entry => entry.id === A)?.usage).toMatchObject({
+      plugin: { windows: [{ label: 'Weekly', remainingPercent: 77 }] },
+    });
+  } finally {
+    nowSpy.mockRestore();
+  }
+});
+
+it('invalidates cached status, quota cache key, hosted leases, and in-flight persisted usage reads when accounts capability changes', async () => {
+  const sepA = `${PROVIDER}~aaaa1111`;
+  const { setCurrentDbClient, clearCurrentDbClient } = await import('../../localDb/client/current.js');
+  type HarnessList = ReturnType<ReturnType<typeof pluginHarnesses.getPluginHarnessRegistry>['list']>;
+  const changeListeners = new Set<(list: HarnessList) => void>();
+  let gen = 0;
+  const regSpy = vi.spyOn(pluginHarnesses, 'getPluginHarnessRegistry').mockReturnValue({
+    list: () => h.harnesses as unknown as HarnessList,
+    onChange: (listener) => {
+      changeListeners.add(listener);
+      return () => { changeListeners.delete(listener); };
+    },
+    spawn: vi.fn(),
+    engineGeneration: () => gen,
+  });
+  const bump = () => {
+    gen += 1;
+    for (const listener of [...changeListeners]) listener(h.harnesses as unknown as HarnessList);
+  };
+  const dbWrites: unknown[][] = [];
+  let releaseQuery: (() => void) | null = null;
+  let queryEntered!: () => void;
+  const queryEnteredPromise = new Promise<void>(resolve => { queryEntered = resolve; });
+  const fakeDb = {
+    queryOne: async () => {
+      if (releaseQuery === null) {
+        queryEntered();
+        await new Promise<void>(resolve => { releaseQuery = resolve; });
+      }
+      return undefined;
+    },
+    execute: async (...args: unknown[]) => {
+      dbWrites.push(args);
+      return { changes: 1 };
+    },
+  };
+  try {
+    resetPluginEngineAccountsRuntimeForTests();
+    const methods = [{ id: 'oauth', label: 'OAuth', kind: 'browser' as const }];
+    h.harnesses = [{ ...h.harnesses[0], reportsUsage: true, accounts: { methods } }];
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      accounts: [{ id: A, paused: false, limit: 4, weight: 1 }],
+      providers: { aaaa1111: { strategy: 'rotate' } },
+      placement: { [A]: 'aaaa1111' },
+    }));
+    h.status.set(A, { state: 'signed-in', identity: { email: 'alice@example.com' }, fingerprint: 'fp-alice' });
+    let statusCalls = 0;
+    let usageCalls = 0;
+    h.onReadStatus = (id) => { if (id === A) statusCalls += 1; };
+    h.onReadUsage = (id) => { if (id === A) usageCalls += 1; };
+    await refreshPluginEngineAccountForSend(ENGINE, A, false);
+    await vi.waitFor(() => expect(readPluginEnginePool(ENGINE)?.accounts.find(e => e.id === A)?.lastConfirmedAccountKey).toBeTruthy());
+    expect(statusCalls).toBe(1);
+
+    const startSession = vi.fn(async () => ({
+      id: 'native-cycle',
+      close: vi.fn(async () => undefined),
+      send: vi.fn(async () => undefined),
+      interrupt: vi.fn(async () => undefined),
+      events: (async function* () {})(),
+    } as unknown as AgentSessionHandle));
+    const wrapped = withPluginEngineAccounts({ kind: 'acp', startSession } as unknown as BaseAgent);
+    const handle = await wrapped.startSession({
+      providerId: sepA, sessionId: 'guest-cycle-1', workingDir: '/w', deviceHosted: { guest: true },
+    } as unknown as StartSessionOptions);
+    const keyBefore = readPluginEngineQuotaCacheKey(sepA);
+
+    h.harnesses = [{ ...h.harnesses[0], accounts: { methods: [] } }];
+    bump();
+    h.status.set(A, { state: 'signed-in', identity: { email: 'bob@example.com' }, fingerprint: 'fp-bob' });
+    h.usage.set(A, { updatedAt: Date.now(), windows: [{ label: 'Weekly · Bob', remainingPercent: 22 }] });
+    h.harnesses = [{ ...h.harnesses[0], accounts: { methods } }];
+    bump();
+
+    expect(isPluginEngineQuotaCacheKeyCompatible(keyBefore, readPluginEngineQuotaCacheKey(sepA))).toBe(false);
+    expect(isHostedPluginEngineSessionDispatchable(sepA, 'guest-cycle-1')).toBe(false);
+    await expect(handle.send({ type: 'user', content: 'hi' })).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+    await handle.close?.();
+
+    statusCalls = 0;
+    usageCalls = 0;
+    expect(await readPluginEnginePoolAccountUsages(sepA)).toEqual([]);
+    expect(statusCalls).toBe(1);
+    expect(usageCalls).toBe(0);
+    await expect(wrapped.startSession({
+      providerId: sepA, sessionId: 'guest-cycle-2', workingDir: '/w', deviceHosted: { guest: true },
+    } as unknown as StartSessionOptions)).rejects.toThrow();
+    expect(startSession).toHaveBeenCalledTimes(1);
+
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      accounts: [{ id: 'default', paused: false, limit: 4, weight: 1 }],
+      providers: { aaaa1111: { strategy: 'rotate' } },
+      placement: { default: 'aaaa1111' },
+    }));
+    await writePluginEngineBindings(ENGINE, ['task:bound-sqlite'], 'default', sepA);
+    resetPluginEngineAccountsRuntimeForTests();
+    h.status.set('default', { state: 'signed-in', identity: { email: 'alice@example.com' }, fingerprint: 'fp-alice' });
+    await refreshPluginEngineAccountForSend(ENGINE, 'default', false);
+    usageCalls = 0;
+    h.onReadUsage = (id) => { if (id === 'default') usageCalls += 1; };
+    setCurrentDbClient(fakeDb as unknown as Parameters<typeof setCurrentDbClient>[0], h.ownerId);
+    const pendingTask = readPluginEngineTaskUsage(`${ENGINE}~aaaa1111`, 'bound-sqlite', { requireProviderMatch: true });
+    await queryEnteredPromise;
+    h.harnesses = [{ ...h.harnesses[0], accounts: { methods: [] } }];
+    bump();
+    h.usage.set('default', { updatedAt: Date.now(), windows: [{ label: 'Weekly · Bob', remainingPercent: 22 }] });
+    h.harnesses = [{ ...h.harnesses[0], accounts: { methods } }];
+    bump();
+    (releaseQuery as (() => void) | null)?.();
+    expect(await pendingTask).toBeNull();
+    expect(usageCalls).toBe(0);
+    expect(dbWrites).toHaveLength(0);
+
+    clearCurrentDbClient();
+    const until = Date.now() + 3_600_000;
+    h.cooling[ENGINE] = { default: { 'model:demo': until } };
+    resetPluginEngineAccountsRuntimeForTests();
+    h.status.set('default', { state: 'signed-in', identity: { email: 'alice@example.com' }, fingerprint: 'fp-alice' });
+    h.usage.set('default', { updatedAt: Date.now() + 1_000, windows: [{ label: 'Weekly', remainingPercent: 94 }] });
+    const canWrite = () => true;
+    await readPluginEngineTaskUsage(`${ENGINE}~aaaa1111`, 'bound-sqlite', { requireProviderMatch: true, canWrite });
+    expect(h.clearCooling).toHaveBeenCalledWith(ENGINE, 'default', ['model:demo'], canWrite);
+
+    resetPluginEngineAccountsRuntimeForTests();
+    h.cooling = {};
+    h.status.set(A, { state: 'signed-in', identity: { email: 'alice@example.com' }, fingerprint: 'fp-alice' });
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      accounts: [{ id: A, paused: false, limit: 4, weight: 1 }],
+      providers: { aaaa1111: { strategy: 'rotate' } },
+      placement: { [A]: 'aaaa1111' },
+    }));
+    await refreshPluginEngineAccountForSend(ENGINE, A, false);
+    const closeSpy = vi.fn(async () => undefined);
+    const startSpy = vi.fn(async () => ({
+      id: 'new-session-1',
+      close: closeSpy,
+      send: vi.fn(async () => undefined),
+      interrupt: vi.fn(async () => undefined),
+      events: (async function* () {})(),
+    } as unknown as AgentSessionHandle));
+    const wrappedBind = withPluginEngineAccounts({ kind: 'acp', startSession: startSpy } as unknown as BaseAgent);
+    let armed = true;
+    h.onUpdateAtomic = () => {
+      if (!armed) return;
+      armed = false;
+      h.harnesses = [{ ...h.harnesses[0], accounts: { methods: [] } }];
+      bump();
+      h.harnesses = [{ ...h.harnesses[0], accounts: { methods } }];
+      bump();
+    };
+    await expect(wrappedBind.startSession({
+      providerId: sepA, sessionId: 'new-task', workingDir: '/w', deviceHosted: { guest: true },
+    } as unknown as StartSessionOptions)).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+    h.onUpdateAtomic = null;
+    expect(startSpy).toHaveBeenCalledTimes(1);
+    expect(closeSpy).toHaveBeenCalledTimes(1);
+    expect(readPluginEngineBinding(ENGINE, 'task:new-task')).toBeUndefined();
+    expect(readPluginEngineBinding(ENGINE, 'native:new-session-1')).toBeUndefined();
+    expect(h.cooling[ENGINE]).toBeUndefined();
+  } finally {
+    h.onUpdateAtomic = null;
+    clearCurrentDbClient();
+    regSpy.mockRestore();
+  }
+});
+
+it('stops hosted startup without retry or cooling on same-generation status changes while keeping real plugin failover', async () => {
+  const sepA = `${PROVIDER}~aaaa1111`;
+  const setupPool = async (withBackup: boolean) => {
+    resetPluginEngineAccountsRuntimeForTests();
+    h.onUpdateAtomic = null;
+    h.files.clear();
+    h.cooling = {};
+    h.status.clear();
+    h.usage.clear();
+    h.status.set(A, { state: 'signed-in', identity: { email: 'alice@example.com' }, fingerprint: 'fp-alice' });
+    if (withBackup) {
+      h.status.set(B, { state: 'signed-in', identity: { email: 'bob@example.com' }, fingerprint: 'fp-bob' });
+    }
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      accounts: [
+        { id: A, paused: false, limit: 4, weight: 1 },
+        ...(withBackup ? [{ id: B, paused: false, limit: 4, weight: 1 }] : []),
+      ],
+      providers: { aaaa1111: { strategy: 'order' } },
+      placement: { [A]: 'aaaa1111', ...(withBackup ? { [B]: 'aaaa1111' } : {}) },
+    }));
+    await readPluginEnginePoolView(sepA, undefined, true);
+    await vi.waitFor(() => {
+      const accounts = readPluginEnginePool(ENGINE)?.accounts ?? [];
+      expect(accounts.find(entry => entry.id === A)?.lastConfirmedAccountKey).toBeTruthy();
+      if (withBackup) expect(accounts.find(entry => entry.id === B)?.lastConfirmedAccountKey).toBeTruthy();
+    });
+  };
+
+  try {
+    const cases: Array<{
+      withBackup: boolean;
+      nextStatus: { state: 'signed-in'; identity: { email: string }; fingerprint: string; verification?: { url: string } } | { state: 'signed-out' };
+      expectedCode: string;
+    }> = [
+      { withBackup: false, nextStatus: { state: 'signed-in', identity: { email: 'eve@example.com' }, fingerprint: 'fp-eve' }, expectedCode: 'SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED' },
+      { withBackup: false, nextStatus: { state: 'signed-out' }, expectedCode: 'SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED' },
+      { withBackup: true, nextStatus: { state: 'signed-in', identity: { email: 'eve@example.com' }, fingerprint: 'fp-eve' }, expectedCode: 'SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED' },
+      { withBackup: true, nextStatus: { state: 'signed-out' }, expectedCode: 'SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED' },
+      { withBackup: true, nextStatus: { state: 'signed-in', identity: { email: 'alice@example.com' }, fingerprint: 'fp-alice', verification: { url: 'https://example.com/verify' } }, expectedCode: 'SUBSCRIPTION_ACCOUNT_UNAVAILABLE' },
+    ];
+    for (const scenario of cases) {
+      await setupPool(scenario.withBackup);
+      let seq = 0;
+      const closeSpy = vi.fn(async () => undefined);
+      const startSpy = vi.fn(async () => ({
+        id: `new-session-${++seq}`,
+        close: closeSpy,
+        send: vi.fn(async () => undefined),
+        interrupt: vi.fn(async () => undefined),
+        events: (async function* () {})(),
+      } as unknown as AgentSessionHandle));
+      const wrapped = withPluginEngineAccounts({ kind: 'acp', startSession: startSpy } as unknown as BaseAgent);
+      h.onUpdateAtomic = async () => {
+        h.onUpdateAtomic = null;
+        h.status.set(A, scenario.nextStatus);
+        await readPluginEnginePoolView(sepA, undefined, true);
+      };
+      await expect(wrapped.startSession({
+        providerId: sepA, sessionId: 'new-task', workingDir: '/w', deviceHosted: { guest: true },
+      } as unknown as StartSessionOptions)).rejects.toThrow(scenario.expectedCode);
+      expect(startSpy).toHaveBeenCalledTimes(1);
+      expect(closeSpy).toHaveBeenCalledTimes(1);
+      expect(readPluginEngineBinding(ENGINE, 'task:new-task')).toBeUndefined();
+      expect(readPluginEngineBinding(ENGINE, 'native:new-session-1')).toBeUndefined();
+      expect(readPluginEngineBinding(ENGINE, 'native:new-session-2')).toBeUndefined();
+      expect(h.cooling[ENGINE]).toBeUndefined();
+    }
+
+    await setupPool(true);
+    const guardStart = vi.fn(async (options: StartSessionOptions) => {
+      h.status.set(A, { state: 'signed-out' });
+      await readPluginEnginePoolView(sepA, undefined, true);
+      try {
+        options[NATIVE_SUBSCRIPTION_ACCOUNT]?.assertCurrent();
+      } catch (error) {
+        throw new AgentStartupStoppedError(error);
+      }
+      throw new Error('expected guard rejection');
+    });
+    const guardWrapped = withPluginEngineAccounts({ kind: 'acp', startSession: guardStart } as unknown as BaseAgent);
+    await expect(guardWrapped.startSession({
+      providerId: sepA, sessionId: 'guard-task', workingDir: '/w', deviceHosted: { guest: true },
+    } as unknown as StartSessionOptions)).rejects.toThrow('SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED');
+    expect(guardStart).toHaveBeenCalledTimes(1);
+    expect(readPluginEngineBinding(ENGINE, 'task:guard-task')).toBeUndefined();
+    expect(h.cooling[ENGINE]).toBeUndefined();
+
+    await setupPool(true);
+    let capturedAssert: (() => void) | undefined;
+    const sendWrapped = withPluginEngineAccounts({
+      kind: 'acp',
+      startSession: vi.fn(async (options: StartSessionOptions) => {
+        capturedAssert = () => options[NATIVE_SUBSCRIPTION_ACCOUNT]?.assertCurrent();
+        return {
+          id: 'send-session-1',
+          close: vi.fn(async () => undefined),
+          send: async () => {
+            h.status.set(A, { state: 'signed-out' });
+            await readPluginEnginePoolView(sepA, undefined, true);
+            capturedAssert?.();
+          },
+          interrupt: vi.fn(async () => undefined),
+          events: (async function* () {})(),
+        } as unknown as AgentSessionHandle;
+      }),
+    } as unknown as BaseAgent);
+    const sendHandle = await sendWrapped.startSession({
+      providerId: sepA, sessionId: 'send-guard-task', workingDir: '/w', deviceHosted: { guest: true },
+    } as unknown as StartSessionOptions);
+    await expect(sendHandle.send({ type: 'user', content: 'hi' })).rejects.toThrow('SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED');
+    expect(h.cooling[ENGINE]).toBeUndefined();
+    await sendHandle.close?.();
+
+    await setupPool(true);
+    const failoverStart = vi.fn(async (options: StartSessionOptions) => {
+      if (options[NATIVE_SUBSCRIPTION_ACCOUNT]?.configDir.endsWith(A)) {
+        throw new AgentStartupStoppedError(new AcpAccountError({ kind: 'usage-limit', resetsAt: Date.now() + 3_600_000 }));
+      }
+      return {
+        id: 'failover-session-2',
+        close: vi.fn(async () => undefined),
+        send: vi.fn(async () => undefined),
+        interrupt: vi.fn(async () => undefined),
+        events: (async function* () {})(),
+      } as unknown as AgentSessionHandle;
+    });
+    const failoverWrapped = withPluginEngineAccounts({ kind: 'acp', startSession: failoverStart } as unknown as BaseAgent);
+    const failoverHandle = await failoverWrapped.startSession({
+      providerId: sepA, sessionId: 'failover-task', workingDir: '/w', deviceHosted: { guest: true },
+    } as unknown as StartSessionOptions);
+    expect(failoverStart).toHaveBeenCalledTimes(2);
+    expect(readPluginEngineBinding(ENGINE, 'task:failover-task')?.accountId).toBe(B);
+    expect(h.cooling[ENGINE]?.[A]).toBeDefined();
+    await failoverHandle.close?.();
+  } finally {
+    h.onUpdateAtomic = null;
+  }
+});
+
+it('skips cooling for hosted queued/recovery guard events, sessionless hosted sends, and releases direct raw guard rejections', async () => {
+  const sepA = `${PROVIDER}~aaaa1111`;
+  const setup = async () => {
+    resetPluginEngineAccountsRuntimeForTests();
+    h.files.clear();
+    h.cooling = {};
+    h.status.clear();
+    h.usage.clear();
+    h.status.set(A, { state: 'signed-in', identity: { email: 'alice@example.com' }, fingerprint: 'fp-alice' });
+    h.status.set(B, { state: 'signed-in', identity: { email: 'bob@example.com' }, fingerprint: 'fp-bob' });
+    await updatePluginEnginePool(ENGINE, pool => ({
+      ...pool,
+      accounts: [
+        { id: A, paused: false, limit: 4, weight: 1 },
+        { id: B, paused: false, limit: 4, weight: 1 },
+      ],
+      providers: { aaaa1111: { strategy: 'order' } },
+      placement: { [A]: 'aaaa1111', [B]: 'aaaa1111' },
+    }));
+    await readPluginEnginePoolView(sepA, undefined, true);
+    await vi.waitFor(() => {
+      const accounts = readPluginEnginePool(ENGINE)?.accounts ?? [];
+      expect(accounts.find(entry => entry.id === A)?.lastConfirmedAccountKey).toBeTruthy();
+      expect(accounts.find(entry => entry.id === B)?.lastConfirmedAccountKey).toBeTruthy();
+    });
+  };
+
+  for (const deviceHosted of [{ guest: true }, {}] as const) {
+    for (const nextStatus of [
+      { state: 'signed-out' as const },
+      { state: 'signed-in' as const, identity: { email: 'eve@example.com' }, fingerprint: 'fp-eve' },
+    ]) {
+      await setup();
+      const emitted: AgentEvent[] = [];
+      let assertCurrent: (() => void) | undefined;
+      const wrapped = withPluginEngineAccounts({
+        kind: 'acp',
+        startSession: vi.fn(async (options: StartSessionOptions) => {
+          assertCurrent = () => options[NATIVE_SUBSCRIPTION_ACCOUNT]?.assertCurrent();
+          return {
+            id: 'queued-session',
+            close: vi.fn(async () => undefined),
+            send: vi.fn(async () => undefined),
+            interrupt: vi.fn(async () => undefined),
+            events: async function* () {
+              h.status.set(A, nextStatus);
+              await readPluginEnginePoolView(sepA, undefined, true);
+              let message = '';
+              try {
+                assertCurrent?.();
+              } catch (error) {
+                message = error instanceof Error ? error.message : String(error);
+              }
+              yield { type: 'error', data: { message, isTerminal: true, reason: 'acp-prompt-not-sent' } } as AgentEvent;
+              let recoveryMessage = '';
+              try {
+                assertCurrent?.();
+              } catch (error) {
+                recoveryMessage = error instanceof Error ? error.message : String(error);
+              }
+              yield { type: 'error', data: { message: recoveryMessage, isTerminal: true, reason: 'acp-request-failed' } } as AgentEvent;
+            },
+          } as unknown as AgentSessionHandle;
+        }),
+      } as unknown as BaseAgent);
+      const handle = await wrapped.startSession({
+        providerId: sepA, sessionId: 'queued-task', workingDir: '/w', deviceHosted,
+      } as unknown as StartSessionOptions);
+      await handle.send({ type: 'user', content: 'first' });
+      for await (const event of handle.events()) emitted.push(event);
+      expect(emitted).toHaveLength(2);
+      expect(h.cooling[ENGINE]).toBeUndefined();
+      expect((await readPluginEnginePoolView(sepA)).accounts.find(entry => entry.id === A)?.running).toBe(0);
+      await handle.close?.();
+    }
+  }
+
+  await setup();
+  const realAuthWrapped = withPluginEngineAccounts({
+    kind: 'acp',
+    startSession: vi.fn(async () => ({
+      id: 'real-auth-session',
+      close: vi.fn(async () => undefined),
+      send: vi.fn(async () => undefined),
+      interrupt: vi.fn(async () => undefined),
+      events: async function* () {
+        yield { type: 'error', data: { message: 'The agent needs you to sign in again.', isTerminal: true, reason: 'acp-auth-required' } } as AgentEvent;
+      },
+    } as unknown as AgentSessionHandle)),
+  } as unknown as BaseAgent);
+  const realAuthHandle = await realAuthWrapped.startSession({
+    providerId: sepA, sessionId: 'real-auth-task', workingDir: '/w', deviceHosted: { guest: true },
+  } as unknown as StartSessionOptions);
+  for await (const _ of realAuthHandle.events()) {}
+  expect(h.cooling[ENGINE]?.[A]).toBeDefined();
+  await realAuthHandle.close?.();
+
+  await setup();
+  let sessionlessAssert: (() => void) | undefined;
+  const sessionlessWrapped = withPluginEngineAccounts({
+    kind: 'acp',
+    startSession: vi.fn(async (options: StartSessionOptions) => {
+      sessionlessAssert = () => options[NATIVE_SUBSCRIPTION_ACCOUNT]?.assertCurrent();
+      return {
+        id: 'sessionless-1',
+        close: vi.fn(async () => undefined),
+        send: async () => {
+          h.status.set(A, { state: 'signed-out' });
+          await readPluginEnginePoolView(sepA, undefined, true);
+          sessionlessAssert?.();
+        },
+        interrupt: vi.fn(async () => undefined),
+        events: (async function* () {})(),
+      } as unknown as AgentSessionHandle;
+    }),
+  } as unknown as BaseAgent);
+  const sessionlessHandle = await sessionlessWrapped.startSession({
+    providerId: sepA, workingDir: '/w', deviceHosted: { guest: true },
+  } as unknown as StartSessionOptions);
+  await expect(sessionlessHandle.send({ type: 'user', content: 'hi' })).rejects.toThrow('SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED');
+  expect(h.cooling[ENGINE]).toBeUndefined();
+  await sessionlessHandle.close?.();
+
+  await setup();
+  const rawGuardWrapped = withPluginEngineAccounts({
+    kind: 'acp',
+    startSession: vi.fn(async (options: StartSessionOptions) => {
+      h.status.set(A, { state: 'signed-out' });
+      await readPluginEnginePoolView(sepA, undefined, true);
+      options[NATIVE_SUBSCRIPTION_ACCOUNT]?.assertCurrent();
+      throw new Error('expected raw guard rejection');
+    }),
+  } as unknown as BaseAgent);
+  await expect(rawGuardWrapped.startSession({
+    providerId: sepA, sessionId: 'raw-guard-task', workingDir: '/w', deviceHosted: { guest: true },
+  } as unknown as StartSessionOptions)).rejects.toThrow('SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED');
+  expect(h.cooling[ENGINE]).toBeUndefined();
+  expect((await readPluginEnginePoolView(sepA)).accounts.find(entry => entry.id === A)?.running).toBe(0);
+
+  await setup();
+  const cleanup = Promise.withResolvers<void>();
+  const pendingWrapped = withPluginEngineAccounts({
+    kind: 'acp',
+    startSession: vi.fn(async (options: StartSessionOptions) => {
+      h.status.set(A, { state: 'signed-out' });
+      await readPluginEnginePoolView(sepA, undefined, true);
+      try {
+        options[NATIVE_SUBSCRIPTION_ACCOUNT]?.assertCurrent();
+      } catch (error) {
+        throw new AgentStartupCleanupPendingError(error instanceof Error ? error.message : String(error), {
+          cause: error,
+          whenStopped: cleanup.promise,
+        });
+      }
+      throw new Error('expected pending guard rejection');
+    }),
+  } as unknown as BaseAgent);
+  await expect(pendingWrapped.startSession({
+    providerId: sepA, sessionId: 'pending-guard-task', workingDir: '/w', deviceHosted: { guest: true },
+  } as unknown as StartSessionOptions)).rejects.toThrow('SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED');
+  expect(h.cooling[ENGINE]).toBeUndefined();
+  expect((await readPluginEnginePoolView(sepA)).accounts.find(entry => entry.id === A)?.running).toBe(1);
+  cleanup.resolve();
+  await vi.waitFor(async () => {
+    expect((await readPluginEnginePoolView(sepA)).accounts.find(entry => entry.id === A)?.running).toBe(0);
   });
 });

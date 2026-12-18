@@ -9,6 +9,19 @@ const h = vi.hoisted(() => ({
   binding: vi.fn(),
   migrate: vi.fn(),
   place: vi.fn(),
+  runPlugin: vi.fn(),
+  allowedRemote: new Set<string>(),
+  isRemoteAllowed: vi.fn(),
+  setRemoteEnabled: vi.fn(),
+  withPolicyLock: vi.fn(async <T,>(work: () => Promise<T>) => work()),
+}));
+vi.mock('../../plugin-engine-accounts/runtime.js', () => ({ runPluginEngineAccountCommand: h.runPlugin }));
+vi.mock('../../device-link/providerShareAvailabilityPolicy.js', () => ({
+  withAvailabilityPolicyLock: <T,>(work: () => Promise<T>) => h.withPolicyLock(work),
+}));
+vi.mock('../../maker-host/remote-provider-access-store.js', () => ({
+  isRemoteProviderInvocationAllowed: (providerId: string, options?: { fresh?: boolean }) => h.isRemoteAllowed(providerId, options),
+  setRemoteProviderInvocationEnabled: h.setRemoteEnabled,
 }));
 vi.mock('../../subscription-accounts/quotaWriterCore.js', () => ({
   withDesktopSubscriptionWriter: <T>(work: () => Promise<T>) => work(),
@@ -52,6 +65,14 @@ beforeEach(() => {
   h.readPool.mockReset().mockResolvedValue({ configured: true, boundAccountId: 'original', accounts: [{ id: 'original' }] });
   h.migrate.mockReset().mockResolvedValue(undefined);
   h.place.mockReset().mockResolvedValue(undefined);
+  h.runPlugin.mockReset().mockResolvedValue({ configured: true, boundAccountId: null, accounts: [] });
+  h.allowedRemote.clear();
+  h.isRemoteAllowed.mockReset().mockImplementation((providerId: string) => h.allowedRemote.has(providerId));
+  h.withPolicyLock.mockClear();
+  h.setRemoteEnabled.mockReset().mockImplementation(async (providerId: string, enabled: boolean, options?: { onlyIfAllowed?: boolean }) => {
+    if (enabled) h.allowedRemote.add(providerId);
+    else if (!options?.onlyIfAllowed || h.allowedRemote.has(providerId)) h.allowedRemote.delete(providerId);
+  });
 });
 const read = () =>
   executeSubscriptionAccountCommand({ action: 'read', providerId: 'anthropic', taskId: 'task-a' });
@@ -95,4 +116,38 @@ it('stops legacy placement after the owner changes during registration', async (
     .rejects.toThrow('Subscription accounts changed');
   expect(h.place).not.toHaveBeenCalled();
   expect(h.run).not.toHaveBeenCalled();
+});
+
+it('forwards fresh remote-access checks, policy lock, and onlyIfAllowed retirement revocation for plugin engines', async () => {
+  const retiredId = 'acp-plugin:agy:agy~abcd1234';
+  const targetId = 'acp-plugin:agy:agy~ef56gh78';
+  h.allowedRemote.add(targetId);
+  h.runPlugin.mockImplementation(async (_command, options) => {
+    const allowed = options?.isTargetRemotelyAccessible?.(targetId);
+    expect(allowed).toBe(true);
+    await options?.withProviderAccessLock?.(targetId, async () => undefined);
+    await options?.onSeparateProviderRetired?.(retiredId, () => {});
+    return { configured: true, boundAccountId: null, accounts: [] };
+  });
+
+  await executeSubscriptionAccountCommand({ action: 'remove-provider', providerId: retiredId });
+  expect(h.isRemoteAllowed).toHaveBeenCalledWith(targetId, { fresh: true });
+  expect(h.withPolicyLock).toHaveBeenCalledTimes(1);
+  expect(h.setRemoteEnabled).toHaveBeenCalledWith(retiredId, false, { onlyIfAllowed: true });
+
+  h.setRemoteEnabled.mockClear();
+  h.allowedRemote.add(retiredId);
+  await executeSubscriptionAccountCommand({ action: 'remove-provider', providerId: retiredId });
+  expect(h.setRemoteEnabled).toHaveBeenCalledExactlyOnceWith(retiredId, false, { onlyIfAllowed: true });
+  expect(h.allowedRemote.has(retiredId)).toBe(false);
+
+  h.allowedRemote.add(retiredId);
+  h.runPlugin.mockImplementationOnce(async (_command, options) => {
+    h.owner = 'owner-b';
+    await options?.onSeparateProviderRetired?.(retiredId, () => {});
+    return { configured: true, boundAccountId: null, accounts: [] };
+  });
+  await expect(executeSubscriptionAccountCommand({ action: 'remove-provider', providerId: retiredId }))
+    .rejects.toThrow('Subscription accounts changed');
+  expect(h.allowedRemote.has(retiredId)).toBe(true);
 });

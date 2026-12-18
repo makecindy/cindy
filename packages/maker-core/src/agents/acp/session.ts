@@ -309,6 +309,7 @@ export interface OpenAcpSessionOptions {
   skillCommandNames?: readonly string[];
   expandSlashInvocation?: (text: string) => Promise<string | null>;
   observeContextWindow?: (modelId: string, size: number) => void;
+  assertAccountCurrent?: () => void;
   onPromptSent?: (
     origin?: NonNullable<SendOptions['origin']>['kind'],
     channel?: TurnPermissionPolicy['origin']['kind'],
@@ -596,6 +597,7 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
     onRequest: (method, params, signal) => router.request(method, params, signal),
   });
   try {
+    opts.assertAccountCurrent?.();
     const snapshotSource = opts.reviewMode || opts.hostToolsOnly ? undefined : opts.contextSnapshot;
     const initializeResult = await connection.request('initialize', {
       protocolVersion: ACP_PROTOCOL_VERSION,
@@ -671,6 +673,7 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
     let sessionId: string;
     let outcome: AcpResumeOutcome;
     let result: AcpRecord;
+    opts.assertAccountCurrent?.();
     const onSessionOpened = (): void => router.markSessionOpened();
     if (opts.resumeSessionId && !opts.reviewMode) {
       const method = init.agentCapabilities.sessionCapabilities.resume
@@ -748,6 +751,7 @@ export async function openAcpSession(opts: OpenAcpSessionOptions): Promise<AcpSe
       opts.reviewMode ? false : opts.planMode,
     );
     if (connection.closed) throw new AcpConnectionClosedError(connection.closed);
+    opts.assertAccountCurrent?.();
     if (snapshot) snapshotSource?.onApplied(sessionId, snapshot);
     return session;
   } catch (error) {
@@ -1038,6 +1042,7 @@ export class AcpSession {
   private contextSelectionPending = 0;
   private modelDetailsListener?: (details: AcpReportedModelDetails | undefined) => void;
   private readonly observeContextWindow?: OpenAcpSessionOptions['observeContextWindow'];
+  private readonly assertAccountCurrent?: () => void;
   private readonly onPromptSent?: OpenAcpSessionOptions['onPromptSent'];
   private readonly requireSelectedModel: boolean;
   private readonly initialModel: string;
@@ -1128,6 +1133,7 @@ export class AcpSession {
     this.cancelGraceMs = init.options.cancelGraceMs ?? DEFAULT_CANCEL_GRACE_MS;
     this.onVendorOptionsChange = init.options.onVendorOptionsChange;
     this.observeContextWindow = init.options.observeContextWindow;
+    this.assertAccountCurrent = init.options.assertAccountCurrent;
     this.onPromptSent = init.options.onPromptSent;
     this.recoverVerification = init.options.recoverVerification;
     this.onEnded = init.options.onEnded;
@@ -1392,6 +1398,7 @@ export class AcpSession {
 
   async send(message: UserMessage, opts?: SendOptions): Promise<void> {
     if (this.ended || this.closing) throw new Error('ACP session is closed');
+    this.assertAccountCurrent?.();
     this.assertOrcaTools();
     const gate = this.turnGate(opts);
     const generation = this.stopGeneration;
@@ -1407,6 +1414,7 @@ export class AcpSession {
         await this.prefetchDurableBriefingRefresh();
         if (this.ended || this.closing || generation !== this.stopGeneration) return;
       }
+      this.assertAccountCurrent?.();
       this.assertOrcaTools();
       const queued: QueuedPrompt = {
         blocks: prompt,
@@ -1428,6 +1436,7 @@ export class AcpSession {
   }
 
   async steer(message: UserMessage, opts?: SendOptions): Promise<void> {
+    this.assertAccountCurrent?.();
     if (!this.steeringOffered) {
       await this.send(message, opts);
       return;
@@ -1450,6 +1459,7 @@ export class AcpSession {
     if (this.readRoleBriefing?.() || requiredOrcaMcpServers(this.getOrcaRole?.()).some(name => !this.acceptedMcpServers.includes(name))) {
       throw new Error(NO_ACTIVE_TURN_TO_STEER);
     }
+    this.assertAccountCurrent?.();
     const params = {
       sessionId: this.id,
       prompt,
@@ -1763,8 +1773,10 @@ export class AcpSession {
 
   async compactSession(instructions?: string, beforeDispatch?: (() => Promise<void>) & { assertCurrent?: () => void }): Promise<ManualCompactResult> {
     this.assertOpenForCompaction();
+    this.assertAccountCurrent?.();
     await this.awaitAgentCommands();
     this.assertOpenForCompaction();
+    this.assertAccountCurrent?.();
     if (!this.agentCommands.has(ACP_COMPACT_COMMAND)) {
       throw new NotSupportedError('manualCompact', {
         supported: false,
@@ -1783,7 +1795,14 @@ export class AcpSession {
     await beforeDispatch?.();
     this.assertOpenForCompaction();
     this.assertIdleForCompaction();
-    const assertCurrent = beforeDispatch?.assertCurrent;
+    const callerAssert = beforeDispatch?.assertCurrent;
+    const accountAssert = this.assertAccountCurrent;
+    const assertCurrent = callerAssert || accountAssert
+      ? () => {
+          accountAssert?.();
+          callerAssert?.();
+        }
+      : undefined;
     assertCurrent?.();
     return this.runCompaction(assertCurrent);
   }
@@ -2288,6 +2307,7 @@ export class AcpSession {
     let next: QueuedPrompt | undefined;
     while ((next = this.pendingPrompts.shift())) {
       try {
+        this.assertAccountCurrent?.();
         this.assertOrcaTools();
         break;
       } catch (err) {
@@ -2549,6 +2569,7 @@ export class AcpSession {
     delete turn.verification;
     if (outcome === 'ready') {
       try {
+        this.assertAccountCurrent?.();
         this.assertOrcaTools();
       } catch (error) {
         this.finishTurn(turn.token, this.errorOutcome(error));
@@ -3951,6 +3972,7 @@ export class AcpSession {
   }
 
   private async setConfigValue(configId: string, value: string): Promise<void> {
+    this.assertAccountCurrent?.();
     let pending = configId === findModelOption(this.configOptions)?.id
       || configId === findEffortOption(this.configOptions)?.id;
     if (pending) this.contextSelectionPending++;

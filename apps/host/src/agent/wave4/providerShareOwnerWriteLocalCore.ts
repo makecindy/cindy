@@ -80,7 +80,7 @@ export interface ProviderShareOwnerLinkRoutes {
 }
 
 export type ProviderShareOwnerLinkSources = Pick<ProviderShareCreateLinkPorts,
-  'remoteControlEnabled' | 'remoteInvocationAllowed' | 'pluginEngineOffered' | 'pluginEngineView' | 'listProviders' | 'deviceId' | 'linkFor'>;
+  'remoteControlEnabled' | 'remoteInvocationAllowed' | 'pluginEngineOffered' | 'pluginEngineView' | 'pluginEngineIdentities' | 'listProviders' | 'deviceId' | 'linkFor'>;
 
 export interface ProviderShareOwnerWriteLocalSources {
   owner?(): ProviderShareOwnerWriteRuntime | null;
@@ -233,6 +233,7 @@ export function createProviderShareOwnerWriteLocal(sources: ProviderShareOwnerWr
         remoteInvocationAllowed: providerId => link.remoteInvocationAllowed(providerId),
         pluginEngineOffered: providerId => link.pluginEngineOffered(providerId),
         pluginEngineView: providerId => link.pluginEngineView(providerId),
+        pluginEngineIdentities: providerId => link.pluginEngineIdentities?.(providerId) ?? [],
         listProviders: () => link.listProviders(),
         deviceId: () => link.deviceId(),
         createLink: (input, check) => {

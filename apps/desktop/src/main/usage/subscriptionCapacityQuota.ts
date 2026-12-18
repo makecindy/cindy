@@ -742,8 +742,9 @@ function observeLiveWindows(
   atMs: number,
   store: SubscriptionCapacityStore = defaultStore,
   family: string | null = null,
+  canWrite?: () => boolean,
 ): void {
-  if (isAppSessionBoundaryPending() || windows.length === 0) return;
+  if (isAppSessionBoundaryPending() || windows.length === 0 || (canWrite && !canWrite())) return;
   currentInFlightTurns();
   const turnTrackerId = inFlightTurnTrackerId;
   const unbookedSinceMs = localCapacityTurnsUnbookedSinceMs(family, accountScopeKey);
@@ -760,7 +761,7 @@ function observeLiveWindows(
       ...(w.percentPrecision ? { percentPrecision: w.percentPrecision } : {}),
       localTurnTrackerId: turnTrackerId,
       ...(unbookedSinceMs !== null ? { localTurnInFlight: true, localTurnsUnbookedSinceMs: unbookedSinceMs } : {}),
-    });
+    }, canWrite);
   }
 }
 
@@ -836,13 +837,15 @@ export function clearCodexProviderCapacityQuota(
 
 export function reconcilePluginCapacityPlan(
   engineKey: string, accountId: string, email: string, label: string, atMs: number,
+  canWrite?: () => boolean,
 ): GoogleCapacityPlan | undefined {
   if (!isAntigravityProviderId(`acp-plugin:${engineKey}`) || isAppSessionBoundaryPending()) return;
   const tier = /^(?:google\s+(?:ai\s+)?)?(pro|ultra)$/i.exec(label.trim())?.[1]?.toLowerCase();
   if (!tier) return;
   const scope = pluginCapacityAccountKey(engineKey, accountId);
   const previous = defaultStore.googlePlan(scope);
-  const plan = defaultStore.reconcileGooglePlan(scope, email, tier, atMs);
+  if (canWrite && !canWrite()) return previous;
+  const plan = defaultStore.reconcileGooglePlan(scope, email, tier, atMs, canWrite);
   if (previous && previous !== plan) {
     ensurePluginWindowsOwner();
     latestPluginWindowsByAccount.delete(scope);
@@ -857,8 +860,9 @@ export function observePluginEngineCapacityQuota(
   nowMs = Date.now(),
   store: SubscriptionCapacityStore = defaultStore,
   observedPlan?: GoogleCapacityPlan,
+  canWrite?: () => boolean,
 ): void {
-  if (isAppSessionBoundaryPending() || !usage) return;
+  if (isAppSessionBoundaryPending() || !usage || (canWrite && !canWrite())) return;
   const scopeKey = pluginCapacityAccountKey(baseEngineKey, accountId);
   if (isAntigravityProviderId(`acp-plugin:${baseEngineKey}`)) {
     const plan = store.googlePlan(scopeKey);
@@ -874,6 +878,7 @@ export function observePluginEngineCapacityQuota(
     observedPlan ? usage.updatedAt : pluginUsageObservedAtMs(usage, nowMs),
     store,
     `plugin:${baseEngineKey}`,
+    canWrite,
   );
 }
 

@@ -23,7 +23,7 @@ vi.mock('@/components/ui/confirm-dialog-provider', () => ({
 
 import { SubscriptionAccountsSection, SubscriptionPoolViewCache } from '../SubscriptionAccountsSection';
 import { ExistingSubscriptionLogins } from '../ExistingSubscriptionLogins';
-import { MergeProviderButton, placementErrorKey } from '../SubscriptionPlacement';
+import { MergeProviderButton, placementErrorKey, useMoveSubscriptionAccount, type PlacementTarget } from '../SubscriptionPlacement';
 import { createIpcError } from '../../../../shared/ipc-errors';
 import { computeSettingsAccountsPool, PoolQuotaSummaryBanner, settingsAccountQuotaModel } from '../SubscriptionCapacityStrip';
 import { extractAccountQuotaState } from '@cindy/maker-shared/quota-pool-math';
@@ -323,6 +323,95 @@ it.each(['anthropic', 'openai'] as const)('offers separation for an implicit %s 
   await waitFor(() => expect(command).toHaveBeenCalledWith({
     action: 'place', providerId: provider, accountId: 'default', target: null,
   }));
+});
+
+it('warns and sends allowRemoteExposure when moving or merging into a remote-enabled plugin engine, and retries on concurrent toggle', async () => {
+  const src = 'acp-plugin:agy:agy~aaaa1111';
+  const dst = 'acp-plugin:agy:agy~bbbb2222';
+  const command = vi.mocked(window.electronAPI.subscriptionAccounts.command);
+  const emptyPool: SubscriptionPoolView = { providerId: dst, configured: true, strategy: 'rotate', boundAccountId: null, accounts: [] };
+  command.mockResolvedValue(emptyPool);
+  const onDone = vi.fn();
+  const sharedTarget: PlacementTarget = { id: dst, name: 'Shared Pool', remoteEnabled: true, shareSupported: true };
+  const { unmount } = render(
+    <MergeProviderButton targets={[sharedTarget]} providerId={src} providerName="Private Pool" onDone={onDone} />,
+  );
+  await act(async () => {
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'subscriptionAccounts.placement.mergeInto' }), { button: 0, pointerType: 'mouse' });
+  });
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Shared Pool' }));
+  await waitFor(() => expect(command).toHaveBeenCalledWith({
+    action: 'merge', providerId: src, target: dst, allowRemoteExposure: true,
+  }));
+  expect(confirmPlacement).toHaveBeenLastCalledWith(expect.objectContaining({
+    description: 'subscriptionAccounts.placement.mergeSharedDescription',
+  }));
+  expect(onDone).toHaveBeenCalledTimes(1);
+  unmount();
+
+  command.mockClear();
+  confirmPlacement.mockClear();
+  confirmPlacement.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+  command.mockRejectedValueOnce(new Error('[PRECONDITION_FAILED] target_remote_access_confirmation_required'));
+  const staleTarget: PlacementTarget = { id: dst, name: 'Remote Only', remoteEnabled: false, shareSupported: false };
+  render(<MergeProviderButton targets={[staleTarget]} providerId={src} providerName="Private Pool" onDone={onDone} />);
+  await act(async () => {
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'subscriptionAccounts.placement.mergeInto' }), { button: 0, pointerType: 'mouse' });
+  });
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Remote Only' }));
+  await waitFor(() => expect(confirmPlacement).toHaveBeenCalledTimes(2));
+  expect(confirmPlacement).toHaveBeenNthCalledWith(1, expect.objectContaining({
+    description: 'subscriptionAccounts.placement.mergeDescription',
+  }));
+  expect(confirmPlacement).toHaveBeenNthCalledWith(2, expect.objectContaining({
+    description: 'subscriptionAccounts.placement.mergeRemoteDescription',
+  }));
+  expect(command).toHaveBeenCalledTimes(1);
+
+  command.mockClear();
+  confirmPlacement.mockClear();
+  confirmPlacement.mockResolvedValue(true);
+  command.mockRejectedValueOnce(new Error('[PRECONDITION_FAILED] target_remote_access_confirmation_required'))
+    .mockResolvedValueOnce(emptyPool);
+  function MoveHarness() {
+    const move = useMoveSubscriptionAccount(src, onDone);
+    return (
+      <button
+        type="button"
+        onClick={() => void move({ id: 'acc-1', name: 'Acc 1' }, { id: dst, name: 'Now Shared', remoteEnabled: false, shareSupported: true })}
+      >
+        move-now
+      </button>
+    );
+  }
+  render(<MoveHarness />);
+  fireEvent.click(screen.getByRole('button', { name: 'move-now' }));
+  await waitFor(() => expect(command).toHaveBeenCalledTimes(2));
+  expect(command).toHaveBeenNthCalledWith(1, { action: 'place', providerId: src, accountId: 'acc-1', target: dst });
+  expect(command).toHaveBeenNthCalledWith(2, { action: 'place', providerId: src, accountId: 'acc-1', target: dst, allowRemoteExposure: true });
+  expect(confirmPlacement).toHaveBeenNthCalledWith(2, expect.objectContaining({
+    description: 'subscriptionAccounts.placement.moveSharedDescription',
+  }));
+  expect(onDone).toHaveBeenCalledTimes(2);
+});
+
+it('confirms remote exposure before adding an account via helper and maps concurrent PRECONDITION_FAILED in subscriptionAccountErrorKey', async () => {
+  const { confirmRemoteExposureAdd } = await import('../SubscriptionPlacement');
+  const { subscriptionAccountErrorKey } = await import('../subscriptionAccountErrors');
+  confirmPlacement.mockReset().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+  const t = ((key: string) => key) as never;
+  expect(await confirmRemoteExposureAdd(confirmPlacement, t, { name: 'Shared', shareSupported: true })).toBe(false);
+  expect(confirmPlacement).toHaveBeenNthCalledWith(1, expect.objectContaining({
+    title: 'subscriptionAccounts.placement.addTitle',
+    description: 'subscriptionAccounts.placement.addSharedDescription',
+    confirmText: 'subscriptionAccounts.placement.signInContinue',
+  }));
+  expect(await confirmRemoteExposureAdd(confirmPlacement, t, { name: 'Remote', shareSupported: false })).toBe(true);
+  expect(confirmPlacement).toHaveBeenNthCalledWith(2, expect.objectContaining({
+    description: 'subscriptionAccounts.placement.addRemoteDescription',
+  }));
+  expect(subscriptionAccountErrorKey(new Error('[PRECONDITION_FAILED] target_remote_access_confirmation_required')))
+    .toBe('subscriptionAccounts.placement.remoteExposureRequired');
 });
 
 describe('SubscriptionAccountsSection usage', () => {
@@ -843,6 +932,193 @@ describe('SubscriptionAccountsSection for plugin engines', () => {
     })));
   });
 
+  it('asks for confirmation before adding a plugin account into a remote-enabled provider and forwards allowRemoteExposure', async () => {
+    const { resetPluginEnginesStoreForTests } = await import('@/hooks/usePluginEngines');
+    resetPluginEnginesStoreForTests();
+    const prevMaker = window.electronAPI.maker;
+    Object.assign(window.electronAPI, {
+      maker: {
+        ...prevMaker,
+        listPluginEngines: vi.fn(async () => [{
+          key: providerId.replace(/^acp-plugin:/, ''),
+          providerId,
+          ghostId: 'z',
+          harnessId: 'z',
+          name: 'Shared Plugin',
+          availability: { state: 'available' as const },
+          remoteUse: { supported: true, enabled: true, shareSupported: true },
+          models: [],
+          permissionModes: [],
+          defaultPermissionMode: 'default',
+        }]),
+        onPluginEnginesChanged: () => () => undefined,
+      },
+    });
+    const command = vi.fn(async () => pluginView([{ id: 'zai', label: 'Z.ai', kind: 'browser' }]));
+    (window.electronAPI.subscriptionAccounts as { command: unknown }).command = command;
+    confirmPlacement.mockReset().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    try {
+      render(<SubscriptionAccountsSection providerId={providerId} />);
+      await screen.findByTestId('subscription-account');
+      await waitFor(() => expect(window.electronAPI.maker.listPluginEngines).toHaveBeenCalled());
+      const addBtn = screen.getByRole('button', { name: 'subscriptionAccounts.add' });
+      fireEvent.click(addBtn);
+      await waitFor(() => expect(confirmPlacement).toHaveBeenCalledTimes(1));
+      expect(confirmPlacement).toHaveBeenLastCalledWith(expect.objectContaining({
+        description: 'subscriptionAccounts.placement.addSharedDescription',
+      }));
+      expect(command).not.toHaveBeenCalledWith(expect.objectContaining({ action: 'add' }));
+
+      fireEvent.click(addBtn);
+      await waitFor(() => expect(command).toHaveBeenCalledWith(expect.objectContaining({
+        action: 'add', providerId, methodId: 'zai', allowRemoteExposure: true,
+      })));
+    } finally {
+      Object.assign(window.electronAPI, { maker: prevMaker });
+      resetPluginEnginesStoreForTests();
+    }
+  });
+
+  it('retries plugin add after PRECONDITION_FAILED and confirms unconfirmed login on remote-enabled provider', async () => {
+    const { resetPluginEnginesStoreForTests } = await import('@/hooks/usePluginEngines');
+    resetPluginEnginesStoreForTests();
+    const prevMaker = window.electronAPI.maker;
+    let remoteEnabled = false;
+    Object.assign(window.electronAPI, {
+      maker: {
+        ...prevMaker,
+        listPluginEngines: vi.fn(async () => [{
+          key: providerId.replace(/^acp-plugin:/, ''),
+          providerId,
+          ghostId: 'z',
+          harnessId: 'z',
+          name: 'Shared Plugin',
+          availability: { state: 'available' as const },
+          remoteUse: { supported: true, enabled: remoteEnabled, shareSupported: false },
+          models: [],
+          permissionModes: [],
+          defaultPermissionMode: 'default',
+        }]),
+        onPluginEnginesChanged: () => () => undefined,
+      },
+    });
+    const base = pluginView([{ id: 'zai', label: 'Z.ai', kind: 'browser' }]);
+    const poolWithSignedOut: SubscriptionPoolView = {
+      ...base,
+      accounts: [
+        base.accounts[0]!,
+        { ...base.accounts[0]!, id: 'acct-empty', identity: undefined, label: undefined, status: 'signed-out', usage: undefined },
+      ],
+    };
+    let addAttempts = 0;
+    const command = vi.fn(async (request: { action: string; allowRemoteExposure?: boolean }) => {
+      if (request.action === 'add' && !request.allowRemoteExposure && ++addAttempts === 1) {
+        throw new Error('[PRECONDITION_FAILED] target_remote_access_confirmation_required');
+      }
+      return poolWithSignedOut;
+    });
+    (window.electronAPI.subscriptionAccounts as { command: unknown }).command = command;
+    const error = vi.spyOn(toast, 'error').mockImplementation(() => '');
+    confirmPlacement.mockReset().mockResolvedValue(true);
+    try {
+      const first = render(<SubscriptionAccountsSection providerId={providerId} />);
+      await screen.findAllByTestId('subscription-account');
+      await waitFor(() => expect(window.electronAPI.maker.listPluginEngines).toHaveBeenCalled());
+      fireEvent.click(screen.getByRole('button', { name: 'subscriptionAccounts.add' }));
+      await waitFor(() => expect(command).toHaveBeenCalledWith(expect.objectContaining({
+        action: 'add', providerId, methodId: 'zai', allowRemoteExposure: true,
+      })));
+      expect(confirmPlacement).toHaveBeenCalledTimes(1);
+      expect(error).not.toHaveBeenCalled();
+      first.unmount();
+
+      resetPluginEnginesStoreForTests();
+      remoteEnabled = true;
+      confirmPlacement.mockReset().mockResolvedValue(true);
+      command.mockClear();
+      render(<SubscriptionAccountsSection providerId={providerId} />);
+      const rows = await screen.findAllByTestId('subscription-account');
+      await waitFor(() => expect(window.electronAPI.maker.listPluginEngines).toHaveBeenCalledTimes(2));
+      fireEvent.click(within(rows[1]!).getByRole('button', { name: /Sign in again/i }));
+      await waitFor(() => expect(command).toHaveBeenCalledWith(expect.objectContaining({
+        action: 'login', providerId, accountId: 'acct-empty', allowRemoteExposure: true,
+      })));
+      expect(confirmPlacement).toHaveBeenCalledTimes(1);
+    } finally {
+      Object.assign(window.electronAPI, { maker: prevMaker });
+      resetPluginEnginesStoreForTests();
+    }
+  });
+
+  it('skips stale retry confirmation after providerId switch or unmount and blocks re-entrant prompts', async () => {
+    const { resetPluginEnginesStoreForTests } = await import('@/hooks/usePluginEngines');
+    resetPluginEnginesStoreForTests();
+    const prevMaker = window.electronAPI.maker;
+    const otherProviderId = `${providerId}~bbbb2222`;
+    let remoteEnabled = false;
+    Object.assign(window.electronAPI, {
+      maker: {
+        ...prevMaker,
+        listPluginEngines: vi.fn(async () => [{
+          key: providerId.replace(/^acp-plugin:/, ''),
+          providerId,
+          ghostId: 'z',
+          harnessId: 'z',
+          name: 'Shared Plugin',
+          availability: { state: 'available' as const },
+          remoteUse: { supported: true, enabled: remoteEnabled, shareSupported: false },
+          models: [],
+          permissionModes: [],
+          defaultPermissionMode: 'default',
+        }]),
+        onPluginEnginesChanged: () => () => undefined,
+      },
+    });
+    const base = pluginView([{ id: 'zai', label: 'Z.ai', kind: 'browser' }]);
+    let rejectAdd: ((err: Error) => void) | undefined;
+    const command = vi.fn(async (request: { action: string; providerId: string }) => {
+      if (request.action === 'add' && request.providerId === providerId && !rejectAdd) {
+        return await new Promise<SubscriptionPoolView>((_resolve, reject) => { rejectAdd = reject; });
+      }
+      return { ...base, providerId: request.providerId };
+    });
+    (window.electronAPI.subscriptionAccounts as { command: unknown }).command = command;
+    confirmPlacement.mockReset().mockResolvedValue(true);
+    try {
+      const rendered = render(<SubscriptionAccountsSection providerId={providerId} />);
+      await screen.findByTestId('subscription-account');
+      await waitFor(() => expect(window.electronAPI.maker.listPluginEngines).toHaveBeenCalled());
+      fireEvent.click(screen.getByRole('button', { name: 'subscriptionAccounts.add' }));
+      await waitFor(() => expect(rejectAdd).toBeDefined());
+      rendered.rerender(<SubscriptionAccountsSection providerId={otherProviderId} />);
+      rejectAdd?.(new Error('[PRECONDITION_FAILED] target_remote_access_confirmation_required'));
+      await act(async () => { await Promise.resolve(); });
+      expect(confirmPlacement).not.toHaveBeenCalled();
+      expect(command.mock.calls.filter(([req]) => req.action === 'add')).toHaveLength(1);
+      rendered.unmount();
+
+      resetPluginEnginesStoreForTests();
+      remoteEnabled = true;
+      let resolveConfirm: ((ok: boolean) => void) | undefined;
+      confirmPlacement.mockReset().mockImplementation(() => new Promise<boolean>(resolve => { resolveConfirm = resolve; }));
+      command.mockClear().mockResolvedValue(base);
+      const second = render(<SubscriptionAccountsSection providerId={providerId} />);
+      await screen.findByTestId('subscription-account');
+      await waitFor(() => expect(window.electronAPI.maker.listPluginEngines).toHaveBeenCalledTimes(2));
+      const addBtn = screen.getByRole('button', { name: 'subscriptionAccounts.add' });
+      fireEvent.click(addBtn);
+      fireEvent.click(addBtn);
+      await waitFor(() => expect(confirmPlacement).toHaveBeenCalledTimes(1));
+      second.unmount();
+      resolveConfirm?.(true);
+      await act(async () => { await Promise.resolve(); });
+      expect(command.mock.calls.filter(([req]) => req.action === 'add')).toHaveLength(0);
+    } finally {
+      Object.assign(window.electronAPI, { maker: prevMaker });
+      resetPluginEnginesStoreForTests();
+    }
+  });
+
   it('names the expected account beside the signed-in one and explains a sign-in that cannot switch', async () => {
     const error = vi.spyOn(toast, 'error').mockImplementation(() => '');
     const mismatch = pluginView([{ id: 'zai', label: 'Z.ai', kind: 'browser' }]);
@@ -933,6 +1209,61 @@ describe('SubscriptionAccountsSection for plugin engines', () => {
     expect(within(row).getByText('me@z.ai')).toBeTruthy();
     expect(screen.queryByRole('button', { name: 'subscriptionAccounts.add' })).toBeNull();
     expect(within(row).queryByRole('button', { name: 'providerGroup.member.moreAria' })).toBeNull();
+  });
+
+  it('prompts remote exposure confirmation before signing into a name-only plugin account on a shared provider', async () => {
+    const api = window.electronAPI as unknown as { maker?: Record<string, unknown> };
+    const previousMaker = api.maker;
+    const listeners = new Set<(engines: unknown[]) => void>();
+    const engine = {
+      key: 'zcode-plugin:zcode',
+      providerId,
+      name: 'ZCode',
+      models: [],
+      remoteUse: { supported: true, enabled: true, shareSupported: true },
+    };
+    api.maker = {
+      ...(previousMaker ?? {}),
+      listPluginEngines: vi.fn(async () => [engine]),
+      onPluginEnginesChanged: (cb: (engines: unknown[]) => void) => {
+        listeners.add(cb);
+        return () => { listeners.delete(cb); };
+      },
+    };
+    const base = pluginView([{ id: 'google', label: 'Google', kind: 'browser' }]);
+    const nameOnly: SubscriptionPoolView = {
+      ...base,
+      accounts: [{ ...base.accounts[0]!, id: 'acct-team', identity: 'Team', accountKey: undefined, status: 'ready' }],
+    };
+    const command = vi.fn(async () => nameOnly);
+    (window.electronAPI.subscriptionAccounts as { command: unknown }).command = command;
+    confirmPlacement.mockReset().mockResolvedValueOnce(true);
+    try {
+      render(<SubscriptionAccountsSection providerId={providerId} />);
+      const row = await screen.findByTestId('subscription-account');
+      await act(async () => {
+        for (const cb of listeners) cb([engine]);
+      });
+      fireEvent.pointerDown(within(row).getByRole('button', { name: 'providerGroup.member.moreAria' }),
+        { button: 0, ctrlKey: false, pointerType: 'mouse' });
+      fireEvent.click(await screen.findByRole('menuitem', { name: 'subscriptionAccounts.loginAgain' }));
+      await waitFor(() => expect(command).toHaveBeenCalledWith(expect.objectContaining({
+        action: 'login',
+        providerId,
+        accountId: 'acct-team',
+        methodId: 'google',
+        allowRemoteExposure: true,
+      })));
+      expect(confirmPlacement).toHaveBeenCalledTimes(1);
+      expect(confirmPlacement).toHaveBeenCalledWith(expect.objectContaining({
+        description: 'subscriptionAccounts.placement.addSharedDescription',
+      }));
+    } finally {
+      await act(async () => {
+        for (const cb of listeners) cb([]);
+      });
+      api.maker = previousMaker;
+    }
   });
 });
 

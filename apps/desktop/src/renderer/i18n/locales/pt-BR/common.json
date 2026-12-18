@@ -28718,7 +28718,15 @@
       "signInSeparateHint": "Escolha-o em uma nova tarefa para sempre usar esta conta.",
       "signInInto": "Adicionar a {{name}}",
       "signInContinue": "Continuar para o login",
-      "signInBack": "Voltar"
+      "signInBack": "Voltar",
+      "moveRemoteDescription": "Só muda o provedor ao qual esta conta pertence. {{target}} permite uso remoto a partir dos seus outros computadores, então novas tarefas feitas neles podem usar esta conta. O acesso e o histórico continuam neste computador, e as tarefas locais existentes continuam usando esta conta.",
+      "moveSharedDescription": "Só muda o provedor ao qual esta conta pertence. {{target}} permite uso remoto e compartilhamento, então seus outros computadores ou pessoas com quem ele está compartilhado podem usar esta conta em novas tarefas. O acesso e o histórico continuam neste computador, e as tarefas locais existentes continuam usando esta conta.",
+      "mergeRemoteDescription": "Todas as contas deste provedor vão para {{target}}, e este provedor deixa de aparecer na lista de provedores e em novas tarefas. {{target}} permite uso remoto a partir dos seus outros computadores, então novas tarefas feitas neles podem usar essas contas. As tarefas locais existentes mantêm suas contas.",
+      "mergeSharedDescription": "Todas as contas deste provedor vão para {{target}}, e este provedor deixa de aparecer na lista de provedores e em novas tarefas. {{target}} permite uso remoto e compartilhamento, então seus outros computadores ou pessoas com quem ele está compartilhado podem usar essas contas em novas tarefas. As tarefas locais existentes mantêm suas contas.",
+      "remoteExposureRequired": "O provedor de destino permite uso remoto ou compartilhamento. Confirme o aviso antes de adicionar ou mover contas para ele.",
+      "addTitle": "Adicionar uma conta a {{target}}?",
+      "addRemoteDescription": "{{target}} permite uso remoto a partir dos seus outros computadores, então novas tarefas feitas neles podem usar esta conta. O acesso e o histórico continuam neste computador.",
+      "addSharedDescription": "{{target}} permite uso remoto e compartilhamento, então seus outros computadores ou pessoas com quem ele está compartilhado podem usar esta conta em novas tarefas. O acesso e o histórico continuam neste computador."
     },
     "loginIdentityUnknown": "Não foi possível confirmar a identidade original desta conta. Use Adicionar conta para conectar uma nova conta.",
     "loginExpiresInDays": "O login expira em cerca de {{days}} dias",

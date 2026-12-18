@@ -9,6 +9,8 @@ const state = vi.hoisted(() => ({
   pool: undefined as unknown,
   pluginPool: undefined as unknown,
   pluginPrefs: {} as Record<string, { suspended?: true }>,
+  pluginQuotaKey: 'v1',
+  pluginIdentities: [] as string[],
   endpoint: 'region-a',
 }));
 const remote = vi.hoisted(() => vi.fn());
@@ -31,7 +33,10 @@ vi.mock('../../maker-host/plugin-engine-prefs-store.js', () => ({
   readPluginEnginePrefs: (key: string) => state.pluginPrefs[key] ?? {},
 }));
 vi.mock('../../plugin-engine-accounts/runtime.js', () => ({
+  isPluginEngineQuotaCacheKeyCompatible: (before: string, after: string) => before === after,
+  listPluginEngineAccountIdentities: () => state.pluginIdentities,
   readPluginEnginePoolAccountUsages: (...args: unknown[]) => readers.plugin(...args),
+  readPluginEngineQuotaCacheKey: () => state.pluginQuotaKey,
 }));
 vi.mock('../../maker-ipc/usage.js', () => ({
   readClaudeSubscriptionUsageSnapshotForDeviceLink: readers.claude,
@@ -52,6 +57,7 @@ vi.mock('../../subscription-accounts/runtime.js', () => ({
   readSubscriptionPoolAccountUsages: async () => state.pool,
 }));
 import {
+  invalidateProviderShareQuotaCache,
   readProviderShareQuota,
   readProviderShareQuotaAccount,
   readProviderShareQuotaAccountResult,
@@ -71,6 +77,8 @@ beforeEach(() => {
   state.pool = undefined;
   state.pluginPool = undefined;
   state.pluginPrefs = {};
+  state.pluginQuotaKey = 'v1';
+  state.pluginIdentities = [];
   state.endpoint = 'region-a';
   readers.plugin.mockReset().mockImplementation(async () => state.pluginPool);
   remote.mockReset().mockResolvedValue(ready);
@@ -610,11 +618,32 @@ describe('shared plugin engine quota & Claude cold/unavailable recovery', () => 
     state.owner++;
     readers.plugin.mockClear();
     state.pluginPrefs['antigravity:agy'] = { suspended: true };
+    expect(await readProviderShareQuota('acp-plugin:antigravity:agy')).toMatchObject({
+      group: false,
+      accounts: [{ state: 'unavailable', windows: [], balance: null }],
+    });
+    expect(readers.plugin).not.toHaveBeenCalled();
+
+    state.pluginPool = [{ usage: { updatedAt: 100, balances: [{ currency: 'USD', amount: '9.00' }] } }];
+    expect(await readProviderShareQuota('acp-plugin:antigravity:agy~abcd1234')).toMatchObject({
+      group: false,
+      accounts: [{ state: 'ready', balance: { currency: 'USD', remaining: 9 } }],
+    });
+    expect(readers.plugin).toHaveBeenCalledWith('acp-plugin:antigravity:agy~abcd1234');
+
+    state.owner++;
+    readers.plugin.mockClear();
+    state.pluginPrefs['antigravity:agy'] = {};
+    state.pluginPrefs['antigravity:agy~abcd1234'] = { suspended: true };
     expect(await readProviderShareQuota('acp-plugin:antigravity:agy~abcd1234')).toMatchObject({
       group: false,
       accounts: [{ state: 'unavailable', windows: [], balance: null }],
     });
     expect(readers.plugin).not.toHaveBeenCalled();
+    expect(await readProviderShareQuota('acp-plugin:antigravity:agy')).toMatchObject({
+      group: false,
+      accounts: [{ state: 'ready', balance: { currency: 'USD', remaining: 9 } }],
+    });
   });
 
   it('awaits a fresh Claude read when the cached snapshot is empty/expired and does not stall unavailable for 15-30s', async () => {
@@ -644,5 +673,70 @@ describe('shared plugin engine quota & Claude cold/unavailable recovery', () => 
       state: 'ready',
       windows: [{ kind: 'week', remainingPercent: 60 }],
     });
+  });
+
+  it('scrubs sensitive emails, identities, and paths from plugin quota window labels and models', async () => {
+    const now = Date.now();
+    state.pluginIdentities = ['qa-account@example.test', 'Alice Smith'];
+    state.pluginPool = [{
+      usage: {
+        updatedAt: now,
+        windows: [{
+          label: 'Weekly · qa-account@example.test · Alice Smith · /home/demo/quota',
+          remainingPercent: 55,
+          resetsAt: now + 86_400_000,
+          models: ['gemini-3-pro', 'qa-account@example.test', '/home/demo/quota', 'Alice', 'model · /home/demo/x'],
+        }],
+      },
+    }];
+    const quota = await readProviderShareQuota('acp-plugin:antigravity:agy~abcd1234');
+    expect(quota.accounts[0]?.windows).toEqual([{
+      kind: 'week',
+      label: 'Weekly',
+      remainingPercent: 55,
+      resetsAt: now + 86_400_000,
+      windowMinutes: null,
+      models: ['gemini-3-pro'],
+    }]);
+    const serialized = JSON.stringify(quota);
+    expect(serialized).not.toContain('qa-account');
+    expect(serialized).not.toContain('Alice');
+    expect(serialized).not.toContain('/home/demo');
+    const parsed = parseProviderShareInsights({
+      version: 1,
+      capabilities: { quota: true, usage: false },
+      status: { quota: 'ready', usage: 'disabled' },
+      quota,
+      usage: null,
+    });
+    expect(parsed?.quota?.accounts[0]?.windows[0]?.label).toBe('Weekly');
+  });
+
+  it('invalidates cached and in-flight plugin quota reads when pool cache key changes', async () => {
+    const now = Date.now();
+    const makeAccount = (remainingPercent: number) => ({
+      usage: { updatedAt: now, windows: [{ label: 'Weekly', remainingPercent, resetsAt: now + 86_400_000 }] },
+    });
+    state.pluginPool = [makeAccount(16), makeAccount(86)];
+    const first = await readProviderShareQuota('acp-plugin:antigravity:agy~abcd1234');
+    expect(first.accounts.map(a => a.windows[0]?.remainingPercent)).toEqual([16, 86]);
+    expect(readers.plugin).toHaveBeenCalledTimes(1);
+
+    state.pluginPool = [makeAccount(86)];
+    state.pluginQuotaKey = 'v2';
+    const second = await readProviderShareQuota('acp-plugin:antigravity:agy~abcd1234');
+    expect(second.accounts.map(a => a.windows[0]?.remainingPercent)).toEqual([86]);
+    expect(readers.plugin).toHaveBeenCalledTimes(2);
+
+    invalidateProviderShareQuotaCache();
+    await readProviderShareQuota('acp-plugin:antigravity:agy~abcd1234');
+    expect(readers.plugin).toHaveBeenCalledTimes(3);
+
+    invalidateProviderShareQuotaCache();
+    readers.plugin.mockImplementationOnce(async () => {
+      state.pluginQuotaKey = 'v3';
+      return [makeAccount(86)];
+    });
+    await expect(readProviderShareQuota('acp-plugin:antigravity:agy~abcd1234')).rejects.toThrow('Provider group changed');
   });
 });

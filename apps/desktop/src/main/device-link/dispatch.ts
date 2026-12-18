@@ -69,6 +69,7 @@ import {
   MESSAGE_BODY_FORMAT,
   PROVIDER_METADATA_TRUST_MS,
   readProviderMetadataContinuity,
+  scrubSharedPluginEngineLabel,
 } from '@cindy/device-link';
 import type { requestFilePeer, stopFilePeers } from './filePeer';
 import type { requestTaskMigration } from '../task-migration/service';
@@ -272,6 +273,8 @@ type RemoteReviewInputGuard = (sessionId: string) => void | Promise<void>;
 export interface ProviderShareAccessPort {
   remoteModels?(providerId: string): string[] | null;
   modelAllowed?(controller: string, providerId: string, model: string): boolean;
+  pluginEngineIdentities?(providerId: string): readonly string[];
+  isPluginEngineCustomName?(providerId: string): boolean;
   refreshPluginEngine?(providerId: string): void;
   insights?(controller: string, request: unknown): Promise<unknown>;
   insightsCurrent?(controller: string, result: unknown): boolean;
@@ -7238,12 +7241,20 @@ async function sharedProviderView(
 
 async function projectProviderShareRead(
   src: string, channel: string, args: unknown[], result: unknown, providerId: string,
+  extraPluginEngineIdentities: readonly string[] = [],
+  pluginEngineCustomNameBefore = false,
 ): Promise<{ ok: true; value: unknown } | Extract<InvokeResultPayload, { ok: false }>> {
   if (channel === PLUGIN_ENGINES_INVOKE.REFRESH) {
     return { ok: true, value: undefined };
   }
   if (channel === PLUGIN_ENGINES_INVOKE.LIST) {
     if (!pluginEngineKeyFromProviderId(providerId)) return { ok: true, value: [] };
+    const identities = [...new Set([
+      ...extraPluginEngineIdentities,
+      ...(providerShareAccess?.pluginEngineIdentities?.(providerId) ?? []),
+    ])];
+    const customName = pluginEngineCustomNameBefore
+      && providerShareAccess?.isPluginEngineCustomName?.(providerId) === true;
     const engines = parseOfferedPluginEngines(result)
       .filter((engine) => engine.providerId === providerId && engine.remoteUse?.shareSupported === true)
       .map(({ reportsUsage: _reportsUsage, ...engine }) => {
@@ -7255,6 +7266,13 @@ async function projectProviderShareRead(
           : true;
         return {
           ...engine,
+          name: scrubSharedPluginEngineLabel(
+            engine.name,
+            identities,
+            engine.providerId,
+            Boolean(engine.accountProviderOf || engine.key.includes('~')),
+            customName,
+          ),
           models,
           ...(defaultModelAllowed ? {} : { defaultModelAllowed: false }),
         };
@@ -7414,10 +7432,15 @@ async function runProviderShareInvoke(
   if (payload.channel === PLUGIN_ENGINES_INVOKE.LIST && !pluginEngineKeyFromProviderId(access.providerId)) {
     return { ok: true, result: [] };
   }
+  const identitiesBefore = payload.channel === PLUGIN_ENGINES_INVOKE.LIST
+    ? [...(providerShareAccess?.pluginEngineIdentities?.(access.providerId) ?? [])]
+    : [];
+  const customNameBefore = payload.channel === PLUGIN_ENGINES_INVOKE.LIST
+    && providerShareAccess?.isPluginEngineCustomName?.(access.providerId) === true;
   const result = await runAuthorizedInvoke(src, payload, timing);
   if (!providerShareGuestAccess(src)) return providerShareInvokeAccessFailure(src);
   if (payload.channel === REMOTE_AGENT_CHANNEL || !result.ok) return result;
-  const projected = await projectProviderShareRead(src, payload.channel, args, result.result, access.providerId);
+  const projected = await projectProviderShareRead(src, payload.channel, args, result.result, access.providerId, identitiesBefore, customNameBefore);
   if (!providerShareGuestAccess(src)) return providerShareInvokeAccessFailure(src);
   return projected.ok ? { ...result, result: projected.value } : projected;
 }

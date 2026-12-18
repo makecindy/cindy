@@ -95,6 +95,7 @@ export interface PluginHarnessRegistry {
   list(): PluginHarness[];
   onChange(listener: (list: PluginHarness[]) => void): () => void;
   spawn(key: string, options?: PluginHarnessSpawnOptions): Promise<NodeWorkerProcess>;
+  engineGeneration?(key: string): number;
 }
 
 export interface PluginHarnessRegistryDeps {
@@ -283,8 +284,46 @@ interface UsageFlightRecord {
   preview: Promise<GhostHarnessUsage>;
 }
 
-function usageCacheKey(key: string, accountDir?: string): string {
-  return `${key}\0${accountDir ? path.resolve(accountDir) : ''}`;
+function usageCacheKey(key: string, accountDir?: string, hasAccounts = false): string {
+  if (accountDir) return `${key}\0${path.resolve(accountDir)}`;
+  return hasAccounts ? `${key}\0accounts` : `${key}\0`;
+}
+
+function setBoundedMap<K, V>(map: Map<K, V>, key: K, value: V, max: number): void {
+  map.delete(key);
+  map.set(key, value);
+  if (map.size > max) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) map.delete(oldest);
+  }
+}
+
+function createEngineGenerationCounter(max: number) {
+  let next = 0;
+  let floor = 0;
+  const entries = new Map<string, number>();
+  return {
+    get: (key: string): number => entries.get(key) ?? floor,
+    bump: (key: string): number => {
+      next += 1;
+      entries.delete(key);
+      entries.set(key, next);
+      if (entries.size > max) {
+        const oldest = entries.entries().next().value;
+        if (oldest) {
+          floor = Math.max(floor, oldest[1]);
+          entries.delete(oldest[0]);
+        }
+      }
+      return next;
+    },
+    bumpAll: (): number => {
+      next += 1;
+      floor = next;
+      entries.clear();
+      return next;
+    },
+  };
 }
 
 function harnessUsageResetTimesMs(usage: GhostHarnessUsage | null | undefined): number[] {
@@ -312,7 +351,31 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
   const usageCache = new Map<string, UsageCacheEntry>();
   const usageInFlight = new Map<string, UsageFlightRecord>();
   const usageGenerations = new Map<string, number>();
+  const invalidatedUsageKeys = new Set<string>();
+  const engineGenerations = createEngineGenerationCounter(MAX_USAGE_CACHE_ENTRIES);
+  const usageEngineGenerations = createEngineGenerationCounter(MAX_USAGE_CACHE_ENTRIES);
+  const evictedEngineGenerations = new Map<string, number>();
+  let evictedEngineFloor = 0;
+  const freshCacheKeyGenerations = new Map<string, number>();
   let usageOwnerScope = deps.ownerScopeKey?.() ?? '';
+
+  const recordEvictedEngineGeneration = (key: string, generation: number): void => {
+    evictedEngineGenerations.delete(key);
+    evictedEngineGenerations.set(key, generation);
+    if (evictedEngineGenerations.size > MAX_USAGE_CACHE_ENTRIES) {
+      const oldest = evictedEngineGenerations.entries().next().value;
+      if (oldest) {
+        evictedEngineFloor = Math.max(evictedEngineFloor, oldest[1]);
+        evictedEngineGenerations.delete(oldest[0]);
+      }
+    }
+  };
+  const canHydratePersistence = (key: string, cacheKey: string): boolean => {
+    if (invalidatedUsageKeys.has(cacheKey)) return false;
+    const evictedAt = evictedEngineGenerations.get(key) ?? evictedEngineFloor;
+    if (evictedAt > 0 && (freshCacheKeyGenerations.get(cacheKey) ?? 0) < evictedAt) return false;
+    return true;
+  };
 
   const bumpUsageGeneration = (cacheKey: string): void => {
     const next = (usageGenerations.get(cacheKey) ?? 0) + 1;
@@ -327,6 +390,20 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
     bumpUsageGeneration(cacheKey);
     usageCache.delete(cacheKey);
     usageInFlight.delete(cacheKey);
+    invalidatedUsageKeys.delete(cacheKey);
+    invalidatedUsageKeys.add(cacheKey);
+    if (invalidatedUsageKeys.size > MAX_USAGE_CACHE_ENTRIES) {
+      const oldest = invalidatedUsageKeys.keys().next().value;
+      if (oldest !== undefined) invalidatedUsageKeys.delete(oldest);
+    }
+  };
+  const invalidateUsageTarget = (key: string, accountDir?: string): void => {
+    if (accountDir === undefined) {
+      invalidateUsageCacheKey(usageCacheKey(key, undefined, false));
+      invalidateUsageCacheKey(usageCacheKey(key, undefined, true));
+      return;
+    }
+    invalidateUsageCacheKey(usageCacheKey(key, accountDir));
   };
   const syncUsageOwnerScope = (): string => {
     const scope = deps.ownerScopeKey?.() ?? '';
@@ -337,6 +414,12 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
       }
       usageCache.clear();
       usageInFlight.clear();
+      invalidatedUsageKeys.clear();
+      evictedEngineGenerations.clear();
+      evictedEngineFloor = 0;
+      freshCacheKeyGenerations.clear();
+      engineGenerations.bumpAll();
+      usageEngineGenerations.bumpAll();
     }
     return scope;
   };
@@ -366,32 +449,62 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
     return created;
   };
   const evictUsageByEngineKey = (key: string): void => {
+    const nextGen = usageEngineGenerations.bump(key);
+    recordEvictedEngineGeneration(key, nextGen);
     const prefix = `${key}\0`;
+    invalidateUsageTarget(key);
     for (const cacheKey of new Set([...usageCache.keys(), ...usageInFlight.keys()])) {
       if (cacheKey.startsWith(prefix)) invalidateUsageCacheKey(cacheKey);
     }
   };
   const compute = (ghosts?: InstalledGhost[]): PluginHarness[] => projectHarnesses(deps, ghosts ?? deps.listGhosts());
   const snapshot = (list: PluginHarness[]) => list.map((item) => ({ ...item, availability: { ...item.availability } }));
+  const accountsCapabilitySignature = (harness: PluginHarness): string => (
+    harness.accounts
+      ? harness.accounts.methods.map((method) => `${method.id}:${method.kind}`).join(',')
+      : 'none'
+  );
   const reconcile = (ghosts?: InstalledGhost[]): PluginHarness[] => {
     const previous = current;
-    const scope = deps.ownerScopeKey?.() ?? '';
+    const scope = syncUsageOwnerScope();
     const next = compute(ghosts);
     if (previous) {
+      const prevByKey = new Map(previous.map((item) => [item.key, item]));
       const nextByKey = new Map(next.map((item) => [item.key, item]));
       for (const prev of previous) {
         const after = nextByKey.get(prev.key);
         const availabilityLost = after
           && prev.availability.state !== after.availability.state
           && !(prev.availability.state === 'unknown' && after.availability.state === 'available');
-        if (
-          !after
-          || after.reportsUsage !== prev.reportsUsage
+        const versionChanged = Boolean(
+          after
+          && prev.availability.version !== after.availability.version
+          && (prev.availability.version !== undefined || prev.availability.state === 'available'),
+        );
+        const reportsUsageChanged = Boolean(after && Boolean(prev.reportsUsage) !== Boolean(after.reportsUsage));
+        const accountsCapabilityChanged = Boolean(
+          after && accountsCapabilitySignature(prev) !== accountsCapabilitySignature(after),
+        );
+        const workspaceCapabilityChanged = Boolean(
+          after && (
+            Boolean(prev.remoteWorkspace) !== Boolean(after.remoteWorkspace)
+            || Boolean(prev.guestWorkspace) !== Boolean(after.guestWorkspace)
+            || Boolean(prev.hostToolsOnly) !== Boolean(after.hostToolsOnly)
+          ),
+        );
+        const lifecycleChanged = !after
           || availabilityLost
-          || (prev.availability.version !== undefined && after.availability.version !== prev.availability.version)
-        ) {
+          || versionChanged
+          || reportsUsageChanged
+          || accountsCapabilityChanged
+          || workspaceCapabilityChanged;
+        if (lifecycleChanged) {
           evictUsageByEngineKey(prev.key);
+          engineGenerations.bump(prev.key);
         }
+      }
+      for (const after of next) {
+        if (!prevByKey.has(after.key)) engineGenerations.bump(after.key);
       }
     }
     const nextFingerprint = JSON.stringify(next);
@@ -443,12 +556,13 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
     recordActivity(key, accountDir) {
       if (!key) return;
       syncUsageOwnerScope();
-      const entry = getOrCreateUsageEntry(usageCacheKey(key, accountDir));
+      const hasAccounts = accountDir === undefined && Boolean(findLive(key, (item) => !!item.accounts?.methods.length));
+      const entry = getOrCreateUsageEntry(usageCacheKey(key, accountDir, hasAccounts));
       entry.activitySeq += 1;
     },
     invalidateUsage(key, accountDir) {
       syncUsageOwnerScope();
-      invalidateUsageCacheKey(usageCacheKey(key, accountDir));
+      invalidateUsageTarget(key, accountDir);
     },
     async readUsage(key, accountDir, options) {
       const read = deps.readUsage;
@@ -457,15 +571,24 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
       const find = () => findLive(key, (item) => !!item.reportsUsage
         && (accountDir === undefined || (!!item.accounts?.methods.length && isAccountDir(item, accountDir))));
       const harness = find();
-      const cacheKey = usageCacheKey(key, accountDir);
       if (!harness) {
-        invalidateUsageCacheKey(cacheKey);
+        invalidateUsageTarget(key, accountDir);
         return null;
       }
+      const hasAccounts = Boolean(harness.accounts?.methods.length);
+      const cacheKey = usageCacheKey(key, accountDir, hasAccounts);
+      const startEngineGen = engineGenerations.get(key);
+      const startUsageEngineGen = usageEngineGenerations.get(key);
+      const matchesLive = () => {
+        const latest = find();
+        return Boolean(latest && Boolean(latest.accounts?.methods.length) === hasAccounts);
+      };
+      const engineUnchanged = () => engineGenerations.get(key) === startEngineGen
+        && usageEngineGenerations.get(key) === startUsageEngineGen;
 
       const currentGen = usageGenerations.get(cacheKey) ?? 0;
       const isCurrent = () => (deps.ownerScopeKey?.() ?? '') === scope
-        && (usageGenerations.get(cacheKey) ?? 0) === currentGen && !!find();
+        && (usageGenerations.get(cacheKey) ?? 0) === currentGen && engineUnchanged() && matchesLive();
       const existingFlight = usageInFlight.get(cacheKey);
       if (existingFlight && existingFlight.generation === currentGen) {
         if (options?.onPreview) void existingFlight.preview.then(value => {
@@ -477,7 +600,7 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
       }
 
       let entry = usageCache.get(cacheKey);
-      if (!entry && deps.usagePersistence) {
+      if (!entry && deps.usagePersistence && canHydratePersistence(key, cacheKey)) {
         const persisted = await deps.usagePersistence.read(cacheKey).catch(() => null);
         if (!isCurrent()) return null;
         entry = usageCache.get(cacheKey);
@@ -533,7 +656,7 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
         };
         const raw = await read(harness.ghostId, harness.harnessId, accountDir, feedback);
         const settledAt = nowFn();
-        if ((deps.ownerScopeKey?.() ?? '') !== scope || (usageGenerations.get(cacheKey) ?? 0) !== startGen || !find()) {
+        if ((deps.ownerScopeKey?.() ?? '') !== scope || (usageGenerations.get(cacheKey) ?? 0) !== startGen || !engineUnchanged() || !matchesLive()) {
           if ((usageGenerations.get(cacheKey) ?? 0) === startGen) usageCache.delete(cacheKey);
           return { kind: 'value', value: null };
         }
@@ -555,6 +678,8 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
             target.value = null;
             target.lastRefreshAt = settledAt;
             target.refreshedActivitySeq = Math.max(target.refreshedActivitySeq, attemptSeq);
+            invalidatedUsageKeys.delete(cacheKey);
+            setBoundedMap(freshCacheKeyGenerations, cacheKey, startUsageEngineGen, MAX_USAGE_CACHE_ENTRIES);
             return { kind: 'value', value: null, probeResult: null };
           }
           return { kind: 'value', value: target.value, probeResult: null };
@@ -568,6 +693,8 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
         target.refreshedActivitySeq = Math.max(target.refreshedActivitySeq, attemptSeq);
         target.backoffMs = 0;
         target.backoffUntil = 0;
+        invalidatedUsageKeys.delete(cacheKey);
+        setBoundedMap(freshCacheKeyGenerations, cacheKey, startUsageEngineGen, MAX_USAGE_CACHE_ENTRIES);
         if (deps.usagePersistence) {
           void deps.usagePersistence.write(cacheKey, parsed, isCurrent);
         }
@@ -577,14 +704,14 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
       usageInFlight.set(cacheKey, flightRecord);
       try {
         const outcome = await flight;
-        if ((deps.ownerScopeKey?.() ?? '') !== scope || (usageGenerations.get(cacheKey) ?? 0) !== startGen || !find()) {
+        if ((deps.ownerScopeKey?.() ?? '') !== scope || (usageGenerations.get(cacheKey) ?? 0) !== startGen || !engineUnchanged() || !matchesLive()) {
           return null;
         }
         return usageFromFlight(outcome, now, options);
       } catch (err) {
         if (err instanceof Error && err.message === 'Plugin usage worker unavailable') throw err;
         const failedAt = nowFn();
-        if ((deps.ownerScopeKey?.() ?? '') === scope && (usageGenerations.get(cacheKey) ?? 0) === startGen) {
+        if ((deps.ownerScopeKey?.() ?? '') === scope && (usageGenerations.get(cacheKey) ?? 0) === startGen && engineUnchanged()) {
           target.lastAttemptAt = failedAt;
           target.workerFailure = true;
           target.backoffMs = nextExponentialBackoffMs(target.backoffMs, timing);
@@ -618,13 +745,12 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
         || (secret !== undefined && (!secret.trim() || secret.length > GHOST_HARNESS_ACCOUNT_SECRET_MAX))) {
         return { ok: false, error: 'invalid-secret' };
       }
-      const cacheKey = usageCacheKey(key, accountDir);
-      invalidateUsageCacheKey(cacheKey);
+      invalidateUsageTarget(key, accountDir);
       const raw = await call(harness.ghostId, 'accountLogin', {
         harnessId: harness.harnessId, ...(accountDir !== undefined ? { accountDir } : {}), methodId,
         ...(secret !== undefined ? { secret } : {}),
       }, PLUGIN_HARNESS_ACCOUNT_LOGIN_TIMING);
-      invalidateUsageCacheKey(cacheKey);
+      invalidateUsageTarget(key, accountDir);
       return parseGhostHarnessAccountLoginResult(raw);
     },
     async cancelAccountLogin(key, accountDir) {
@@ -686,6 +812,10 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
         ? deps.spawn(harness.ghostId, harness.harnessId, spawnOptions)
         : deps.spawn(harness.ghostId, harness.harnessId);
     },
+    engineGeneration(key) {
+      syncUsageOwnerScope();
+      return engineGenerations.get(key);
+    },
     reconcile(ghosts) {
       reconcile(ghosts);
     },
@@ -697,6 +827,12 @@ export function createPluginHarnessRegistry(deps: PluginHarnessRegistryDeps): Re
       }
       usageCache.clear();
       usageInFlight.clear();
+      invalidatedUsageKeys.clear();
+      evictedEngineGenerations.clear();
+      evictedEngineFloor = 0;
+      freshCacheKeyGenerations.clear();
+      engineGenerations.bumpAll();
+      usageEngineGenerations.bumpAll();
     },
   };
 }

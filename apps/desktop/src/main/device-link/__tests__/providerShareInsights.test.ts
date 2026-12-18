@@ -565,4 +565,90 @@ describe('provider share insights', () => {
     });
     expect(parsed).not.toHaveProperty('secret');
   });
+
+  it('tracks quotaVersion across cold fills, post-read invalidation, and incompatible mid-flight changes', async () => {
+    let version = 'cold';
+    let quotaCalls = 0;
+    const access = { shareId: 'share', memberId: 'member', providerId: 'acp-plugin:g:h~ab12cd34' };
+    const read = createProviderShareInsightsReader({
+      captureScope: () => () => {},
+      scopeKey: () => 'a',
+      access: () => access,
+      revision: () => 0,
+      visibility: () => ({ quota: true, usage: false, revision: 0 }),
+      shares: () => [{
+        shareId: 'share',
+        providerId: access.providerId,
+        hostDeviceId: 'host',
+        providerLabel: 'Provider',
+        createdAt: '',
+        requests: [],
+        members: [],
+      }],
+      owner: () => ({ displayName: 'Owner', avatarUrl: null }),
+      history: async () => ({ self: { days: [] }, members: [] } as unknown as ProviderUsageHistoryView),
+      quota: async () => {
+        quotaCalls += 1;
+        if (quotaCalls === 1) version = 'warm';
+        if (quotaCalls === 2) version = 'removed';
+        return { group: false, partial: false, accounts: [] };
+      },
+      quotaVersion: () => version,
+      isQuotaVersionCompatible: (before, after) => before === after || (before === 'cold' && after === 'warm'),
+    });
+
+    const first = await read('peer', { version: 1, includeUsage: false });
+    expect(read.isCurrent('peer', first)).toBe(true);
+
+    version = 'warm-changed';
+    expect(read.isCurrent('peer', first)).toBe(false);
+
+    await expect(read('peer', { version: 1, includeUsage: false })).rejects.toThrow('Provider share access changed');
+  });
+
+  it('rejects a cold quota read when identity changes between quota settlement and parallel batch completion', async () => {
+    const access = { shareId: 'share', memberId: 'member', providerId: 'acp-plugin:demo:eng~aaaa1111' };
+    let version = 'cold';
+    let quotaSettled!: () => void;
+    const quotaSettledPromise = new Promise<void>((resolve) => { quotaSettled = resolve; });
+    let releaseBudget!: () => void;
+    const budgetGate = new Promise<void>((resolve) => { releaseBudget = resolve; });
+    const read = createProviderShareInsightsReader({
+      captureScope: () => () => {},
+      scopeKey: () => 'a',
+      access: () => access,
+      revision: () => 0,
+      visibility: () => ({ quota: true, usage: false, revision: 0 }),
+      shares: () => [{
+        shareId: 'share',
+        providerId: access.providerId,
+        hostDeviceId: 'host',
+        providerLabel: 'Provider',
+        createdAt: '',
+        requests: [],
+        members: [],
+      }],
+      owner: () => ({ displayName: 'Owner', avatarUrl: null }),
+      history: async () => ({ self: { days: [] }, members: [] } as unknown as ProviderUsageHistoryView),
+      quota: async () => {
+        version = 'warm-alice';
+        quotaSettled();
+        return { group: false, partial: false, accounts: [] };
+      },
+      budget: async () => {
+        await budgetGate;
+        return null;
+      },
+      quotaVersion: () => version,
+      isQuotaVersionCompatible: (before, after) => before === after
+        || (before === 'cold' && (after === 'warm-alice' || after === 'warm-bob')),
+    });
+
+    const pending = read('peer', { version: 1, includeUsage: false });
+    await quotaSettledPromise;
+    await Promise.resolve();
+    version = 'warm-bob';
+    releaseBudget();
+    await expect(pending).rejects.toThrow('Provider share access changed');
+  });
 });

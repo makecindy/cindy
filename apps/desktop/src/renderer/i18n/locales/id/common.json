@@ -28340,7 +28340,15 @@
       "signInSeparateHint": "Pilih ini saat membuat tugas baru untuk selalu memakai akun ini.",
       "signInInto": "Gabungkan ke {{name}}",
       "signInContinue": "Lanjutkan login",
-      "signInBack": "Kembali"
+      "signInBack": "Kembali",
+      "moveRemoteDescription": "Hanya penyedia tempat akun ini berada yang berubah. {{target}} mengizinkan penggunaan jarak jauh dari komputer lain milikmu, sehingga tugas baru dari sana dapat memakai akun ini. Login dan riwayat tetap di komputer ini, dan tugas lokal yang ada tetap memakainya.",
+      "moveSharedDescription": "Hanya penyedia tempat akun ini berada yang berubah. {{target}} mengizinkan penggunaan jarak jauh dan berbagi, sehingga komputer lain milikmu atau orang yang dibagikan dapat memakai akun ini untuk tugas baru. Login dan riwayat tetap di komputer ini, dan tugas lokal yang ada tetap memakainya.",
+      "mergeRemoteDescription": "Semua akun penyedia ini dipindahkan ke {{target}}, dan penyedia ini tidak lagi muncul di daftar penyedia atau untuk tugas baru. {{target}} mengizinkan penggunaan jarak jauh dari komputer lain milikmu, sehingga tugas baru dari sana dapat memakai akun-akun ini. Tugas lokal yang ada tetap memakai akunnya.",
+      "mergeSharedDescription": "Semua akun penyedia ini dipindahkan ke {{target}}, dan penyedia ini tidak lagi muncul di daftar penyedia atau untuk tugas baru. {{target}} mengizinkan penggunaan jarak jauh dan berbagi, sehingga komputer lain milikmu atau orang yang dibagikan dapat memakai akun-akun ini untuk tugas baru. Tugas lokal yang ada tetap memakai akunnya.",
+      "remoteExposureRequired": "Penyedia tujuan mengizinkan penggunaan jarak jauh atau berbagi. Konfirmasi peringatan sebelum menambahkan atau memindahkan akun ke dalamnya.",
+      "addTitle": "Tambahkan akun ke {{target}}?",
+      "addRemoteDescription": "{{target}} mengizinkan penggunaan jarak jauh dari komputer lain milikmu, sehingga tugas baru dari sana dapat memakai akun ini. Login dan riwayat tetap di komputer ini.",
+      "addSharedDescription": "{{target}} mengizinkan penggunaan jarak jauh dan berbagi, sehingga komputer lain milikmu atau orang yang dibagikan dapat memakai akun ini untuk tugas baru. Login dan riwayat tetap di komputer ini."
     },
     "loginIdentityUnknown": "Identitas asli akun ini tidak bisa dipastikan. Sambungkan ulang lewat “Tambah akun”.",
     "loginExpiresInDays": "Login kedaluwarsa dalam sekitar {{days}} hari",

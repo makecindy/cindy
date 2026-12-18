@@ -21,6 +21,13 @@ const host = vi.hoisted(() => ({
     defaultEffort?: string;
   }>>(),
   modelListeners: new Set<() => void>(),
+  separateProviders: [] as Array<{ suffix: string; identity?: string }>,
+  readUsage: vi.fn<(...args: unknown[]) => unknown>(() => null),
+}));
+
+vi.mock('../../plugin-engine-accounts/runtime.js', () => ({
+  isPluginEngineDefaultAccountOnBase: () => true,
+  listPluginEngineSeparateProviders: () => host.separateProviders,
 }));
 
 vi.mock('electron', () => ({ app: { getPath: () => path.join(tmpDir, 'never-used-here') } }));
@@ -34,7 +41,7 @@ vi.mock('../../ownerContext.js', () => ({
 vi.mock('../../cindy-brain/pluginHarnesses.js', () => ({
   getPluginHarnessRegistry: () => ({ list: () => host.harnesses, onChange: () => () => {} }),
   requestPluginHarnessRefresh: () => {},
-  readPluginHarnessUsage: () => null,
+  readPluginHarnessUsage: (...args: unknown[]) => host.readUsage(...args),
 }));
 vi.mock('../../maker-host/pluginEngineModelCache.js', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../maker-host/pluginEngineModelCache.js')>();
@@ -152,6 +159,7 @@ afterEach(() => {
   remoteAccess.allowed.clear();
   host.cachedModels.clear();
   host.modelListeners.clear();
+  host.separateProviders = [];
 });
 afterAll(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
 
@@ -509,9 +517,18 @@ describe('plugin engines with the settings from Settings → Model providers', (
 });
 
 describe('plugin engines with accounts', () => {
-  it('lists a provider taken out of an engine on its own, closed to other computers, and reads a task account usage', async () => {
+  it('lists a provider taken out of an engine with independent default-off remote use, projects hostToolsOnly, and reads task account usage', async () => {
     host.owner = `account-${caseIndex += 1}`;
-    host.harnesses = [dsh({ accounts: { methods: [{ id: 'api-key', label: 'API Key', kind: 'secret' }] } })];
+    host.harnesses = [dsh({
+      guestWorkspace: true,
+      hostToolsOnly: true,
+      accounts: { methods: [{ id: 'api-key', label: 'API Key', kind: 'secret' }] },
+    })];
+    host.separateProviders = [{ suffix: 'ab12cd34', identity: 'b@example.com' }];
+    const listedSeparate = [
+      { suffix: 'ab12cd34', identity: 'b@example.com' },
+      { suffix: 'ef56gh78', identity: 'c@example.com' },
+    ];
     const handlers = new Map<string, (event: unknown, ...input: unknown[]) => unknown>();
     const readTaskUsage = vi.fn(async () => ({ updatedAt: 1, balances: [{ currency: 'CNY', amount: '1.00' }] }));
     let deviceLink = false;
@@ -522,22 +539,37 @@ describe('plugin engines with accounts', () => {
       isDeviceLinkInvoke: () => deviceLink,
       remoteUse: { read: pluginEngineRemoteUse, set: setPluginEngineRemoteUse, onChange: () => () => {} },
       settings: { read: readPluginEnginePrefs, update: updatePluginEnginePrefs, onChange: onPluginEnginePrefsChanged },
-      accountProviders: { list: () => [{ suffix: 'ab12cd34', identity: 'b@example.com' }], models: () => [], onChange: () => () => {} },
+      accountProviders: { list: () => listedSeparate, models: () => [], onChange: () => () => {} },
       readTaskUsage,
     }));
     await setPluginEngineRemoteUse(KEY, true);
     const list = () => handlers.get(PLUGIN_ENGINES_INVOKE.LIST)!({}) as PluginEngineView[];
-    const [engine, separate] = list();
-    expect(engine).toMatchObject({ key: KEY, remoteUse: { enabled: true } });
+    const [engine, separate, stale] = list();
+    expect(engine).toMatchObject({ key: KEY, remoteUse: { supported: true, enabled: true, shareSupported: true }, hostToolsOnly: true });
     expect(engine).not.toHaveProperty('accountProviderOf');
     expect(separate).toMatchObject({
       key: `${KEY}~ab12cd34`, providerId: `acp-plugin:${KEY}~ab12cd34`, name: 'DeepSeek Harness · b@example.com',
-      accountProviderOf: KEY, remoteUse: { supported: false, enabled: false }, models: engine!.models,
+      accountProviderOf: KEY, hostToolsOnly: true,
+      remoteUse: { supported: true, enabled: false, shareSupported: true }, models: engine!.models,
     });
+    expect(stale?.remoteUse).toEqual({ supported: false, enabled: false, shareSupported: false });
     expect(isPluginEngineOfferedRemotely(separate!.providerId)).toBe(false);
+    expect(isPluginEngineOfferedToGuests(separate!.providerId)).toBe(false);
+
+    host.separateProviders = listedSeparate;
+    await expect(handlers.get(PLUGIN_ENGINES_INVOKE.SET_REMOTE_USE)!({}, { key: `${KEY}~ab12cd34`, enabled: true }))
+      .resolves.toEqual({ supported: true, enabled: true, shareSupported: true });
+    expect(isPluginEngineOfferedRemotely(separate!.providerId)).toBe(true);
+    expect(isPluginEngineOfferedToGuests(separate!.providerId)).toBe(true);
+    expect(isPluginEngineOfferedRemotely(stale!.providerId)).toBe(false);
+
+    await handlers.get(PLUGIN_ENGINES_INVOKE.SET_PREFS)!({}, { key: KEY, suspended: true });
+    expect(isPluginEngineOfferedRemotely(`acp-plugin:${KEY}`)).toBe(false);
+    expect(isPluginEngineOfferedRemotely(separate!.providerId)).toBe(true);
+    await handlers.get(PLUGIN_ENGINES_INVOKE.SET_PREFS)!({}, { key: KEY, suspended: false });
 
     await handlers.get(PLUGIN_ENGINES_INVOKE.SET_PREFS)!({}, { key: `${KEY}~ab12cd34`, name: 'Work key' });
-    expect(list().map(view => view.name)).toEqual(['DeepSeek Harness', 'Work key']);
+    expect(list().map(view => view.name)).toEqual(['DeepSeek Harness', 'Work key', 'DeepSeek Harness · c@example.com']);
 
     await handlers.get(PLUGIN_ENGINES_INVOKE.SET_PREFS)!({}, { key: KEY, models: { ids: ['deepseek-lite'], disabled: true } });
     await handlers.get(PLUGIN_ENGINES_INVOKE.SET_PREFS)!({}, { key: `${KEY}~ab12cd34`, models: { ids: ['deepseek-v4'], disabled: true } });
@@ -549,23 +581,31 @@ describe('plugin engines with accounts', () => {
     [base, own] = list();
     expect(base!.availability.state).toBe('available');
     expect(own).toMatchObject({ suspended: true, availability: { state: 'unavailable', reason: 'suspended' } });
+    expect(isPluginEngineOfferedRemotely(`acp-plugin:${KEY}`)).toBe(true);
+    expect(isPluginEngineOfferedRemotely(separate!.providerId)).toBe(false);
 
     const usage = handlers.get(PLUGIN_ENGINES_INVOKE.USAGE)!;
     await usage({}, KEY, { sessionId: 's1' });
     expect(readTaskUsage).toHaveBeenLastCalledWith(KEY, 's1', { fallbackToOriginal: false });
     deviceLink = true;
     await usage({}, KEY, { sessionId: 's1' });
-    expect(readTaskUsage).toHaveBeenLastCalledWith(KEY, 's1', { fallbackToOriginal: true });
+    expect(readTaskUsage).toHaveBeenLastCalledWith(KEY, 's1', { fallbackToOriginal: true, requireProviderMatch: true });
     await runDeviceLinkInvokeContext({ controllerDeviceId: 'desk', channel: PLUGIN_ENGINES_INVOKE.USAGE },
       () => usage({}, KEY, { sessionId: 's1', hosted: true, controllerDeviceId: 'other', hostedForDeviceId: 'other' }));
-    expect(readTaskUsage).toHaveBeenLastCalledWith(KEY, hostSessionIdFor('desk', 's1'), { fallbackToOriginal: true });
+    expect(readTaskUsage).toHaveBeenLastCalledWith(KEY, hostSessionIdFor('desk', 's1'), { fallbackToOriginal: true, requireProviderMatch: true });
     deviceLink = false;
     await usage({}, KEY, { sessionId: 's1', hosted: true, hostedForDeviceId: 'desk' });
-    expect(readTaskUsage).toHaveBeenLastCalledWith(KEY, hostSessionIdFor('desk', 's1'), { fallbackToOriginal: false });
+    expect(readTaskUsage).toHaveBeenLastCalledWith(KEY, hostSessionIdFor('desk', 's1'), { fallbackToOriginal: false, requireProviderMatch: true });
     expect(await usage({}, KEY, { sessionId: 's1', hosted: true })).toBeNull();
     expect(await usage({}, KEY, { sessionId: 's1', hosted: true, hostedForDeviceId: 'share:other' })).toBeNull();
-    expect(await usage({}, KEY)).toBeNull();
-    expect(readTaskUsage).toHaveBeenCalledTimes(4);
+    expect(await usage({}, KEY, { hosted: true })).toBeNull();
+    await usage({}, KEY);
+    expect(readTaskUsage).toHaveBeenLastCalledWith(KEY, '', { fallbackToOriginal: true });
+    deviceLink = true;
+    await usage({}, KEY);
+    expect(readTaskUsage).toHaveBeenLastCalledWith(KEY, '', { fallbackToOriginal: true, requireProviderMatch: true, reportWorkerFailure: true });
+    expect(await usage({}, `${KEY}~ab12cd34`)).toBeNull();
+    expect(readTaskUsage).toHaveBeenCalledTimes(6);
   });
 
   it('presents the Antigravity plugin engine as Google Gemini with the Gemini icon on provider views and extracted providers', async () => {
@@ -697,5 +737,114 @@ describe('plugin engines with accounts', () => {
         { id: 'deepseek-lite', efforts: ['medium', 'high'], defaultEffort: 'medium', declaredDefaultEffort: 'high' },
       ],
     });
+  });
+
+  it('blocks remote sessionless usage for pooled plugin engines on separate keys or when default left base', async () => {
+    const key = 'pool:eng';
+    host.harnesses = [{
+      key,
+      ghostId: 'pool',
+      harnessId: 'eng',
+      protocol: 'acp',
+      name: 'Pool Engine',
+      availability: { state: 'available' },
+      models: [],
+      reportsUsage: true,
+      accounts: { methods: [{ id: 'oauth', label: 'Sign in', kind: 'browser' }] },
+      remoteWorkspace: true,
+    } satisfies PluginHarness];
+    const sample = { plan: 'Pro', windows: [] };
+    let defaultOnBase = false;
+    let deviceLink = true;
+    const handlers = new Map<string, (...args: unknown[]) => unknown>();
+    disposers.push(registerPluginEnginesIpc({
+      handle: (channel, fn) => { handlers.set(channel, fn as (...args: unknown[]) => unknown); },
+      assertTrusted: () => {},
+      broadcast: () => {},
+      isDeviceLinkInvoke: () => deviceLink,
+      accountProviders: {
+        list: () => [{ suffix: 'ab12cd34' }],
+        models: () => [],
+        onChange: () => () => {},
+        isDefaultOnBase: () => defaultOnBase,
+      },
+    }));
+    const usage = handlers.get(PLUGIN_ENGINES_INVOKE.USAGE)!;
+    host.readUsage.mockReset().mockResolvedValue(sample);
+    try {
+      expect(await usage({}, `${key}~ab12cd34`)).toBeNull();
+      expect(await usage({}, key)).toBeNull();
+      expect(host.readUsage).not.toHaveBeenCalled();
+
+      defaultOnBase = true;
+      expect(await usage({}, key)).toEqual(sample);
+
+      host.readUsage.mockImplementationOnce(async () => {
+        defaultOnBase = false;
+        return sample;
+      });
+      expect(await usage({}, key)).toBeNull();
+
+      deviceLink = false;
+      expect(await usage({}, key)).toEqual(sample);
+
+      deviceLink = true;
+      host.harnesses = [{ ...(host.harnesses[0] as PluginHarness), accounts: { methods: [] } }];
+      host.readUsage.mockClear();
+      expect(await usage({}, key)).toBeNull();
+      expect(await usage({}, key, { sessionId: 'sess-1' })).toBeNull();
+      expect(await usage({}, `${key}~ab12cd34`)).toBeNull();
+      expect(host.readUsage).not.toHaveBeenCalled();
+
+      defaultOnBase = true;
+      host.harnesses = [{ ...(host.harnesses[0] as PluginHarness), accounts: undefined }];
+      host.readUsage.mockImplementationOnce(async () => {
+        host.harnesses = [{ ...(host.harnesses[0] as PluginHarness), accounts: { methods: [{ id: 'oauth', label: 'Sign in', kind: 'browser' }] } }];
+        defaultOnBase = false;
+        return sample;
+      });
+      expect(await usage({}, key)).toBeNull();
+    } finally {
+      host.readUsage.mockReset().mockReturnValue(null);
+    }
+  });
+
+  it('accepts a valid 200-char base key plus separate suffix while rejecting malformed suffixes and hostProviderId', async () => {
+    const longBase = `${'a'.repeat(167)}:${'b'.repeat(32)}`;
+    const longSeparate = `${longBase}~ab12cd34`;
+    expect(longBase).toHaveLength(200);
+    expect(longSeparate).toHaveLength(209);
+    host.harnesses = [{ ...(host.harnesses[0] as PluginHarness), key: longBase, accounts: { methods: [{ id: 'oauth', label: 'Sign in', kind: 'browser' }] } }];
+    const saved = vi.fn(async (_key: string, enabled: boolean) => ({ supported: true, enabled, shareSupported: true }));
+    const handlers = new Map<string, (...args: unknown[]) => unknown>();
+    disposers.push(registerPluginEnginesIpc({
+      handle: (channel, fn) => { handlers.set(channel, fn as (...args: unknown[]) => unknown); },
+      assertTrusted: () => {},
+      broadcast: () => {},
+      remoteUse: {
+        read: () => ({ supported: true, enabled: false, shareSupported: true }),
+        set: saved,
+        onChange: () => () => {},
+      },
+      settings: { read: readPluginEnginePrefs, update: updatePluginEnginePrefs, onChange: onPluginEnginePrefsChanged },
+      accountProviders: {
+        list: (engineKey) => (engineKey === longBase ? [{ suffix: 'ab12cd34' }] : []),
+        models: () => [],
+        onChange: () => () => {},
+      },
+    }));
+    const setRemoteUse = handlers.get(PLUGIN_ENGINES_INVOKE.SET_REMOTE_USE)!;
+    const setPrefs = handlers.get(PLUGIN_ENGINES_INVOKE.SET_PREFS)!;
+
+    await setRemoteUse({}, { key: longSeparate, enabled: true });
+    expect(saved).toHaveBeenCalledWith(longSeparate, true);
+    await expect(setRemoteUse({}, { key: `${longBase}~bad`, enabled: true })).rejects.toThrow('Invalid plugin engine remote use request');
+    await expect(setRemoteUse({}, { key: `${longBase}~ABCD1234`, enabled: true })).rejects.toThrow('Invalid plugin engine remote use request');
+    await expect(setRemoteUse({}, { key: `${longBase}@openai`, enabled: true })).rejects.toThrow('Invalid plugin engine remote use request');
+
+    await setPrefs({}, { key: longSeparate, name: 'Team Separate' });
+    expect(readPluginEnginePrefs(longSeparate)).toEqual({ name: 'Team Separate' });
+    await expect(setPrefs({}, { key: `${longBase}~bad`, hidden: true })).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
+    await expect(setPrefs({}, { key: `${longBase}@openai`, hidden: true })).rejects.toMatchObject({ code: 'INVALID_PARAMS' });
   });
 });

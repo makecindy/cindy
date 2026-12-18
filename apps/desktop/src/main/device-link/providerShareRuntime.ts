@@ -75,6 +75,12 @@ import { onPluginHarnessModelsChanged } from '../maker-host/pluginEngineModelCac
 import { isPluginEngineOfferedToGuests } from '../maker-host/pluginEngineRemoteUse.js';
 import { onPluginEnginePrefsChanged } from '../maker-host/plugin-engine-prefs-store.js';
 import { listPluginEngineViews } from '../maker-ipc/pluginEnginesIpc.js';
+import {
+  isPluginEngineQuotaCacheKeyCompatible,
+  listPluginEngineAccountIdentities,
+  onPluginEngineAccountsChanged,
+  readPluginEngineQuotaCacheKey,
+} from '../plugin-engine-accounts/runtime.js';
 import { providerShareVisibility } from './providerShareVisibility.js';
 import { remoteModelAccess } from './remoteModelAccess.js';
 import { createProviderShareOwnerViews, parseProviderShareOwnerViewCommand, trimProviderUsageHistory } from './providerShareOwnerViewCore.js';
@@ -84,7 +90,11 @@ import {
 } from './providerShareOwnerWriteCore.js';
 import { executeProviderShareFastPolicyCommand, parseProviderShareFastPolicyCommand, type ProviderShareFastPolicyPorts } from './providerShareFastPolicyCore.js';
 import { createProviderShareInsightsReader } from './providerShareInsights.js';
-import { readProviderShareQuota, readProviderShareQuotaAccountResult } from './providerShareQuota.js';
+import {
+  invalidateProviderShareQuotaCache,
+  readProviderShareQuota,
+  readProviderShareQuotaAccountResult,
+} from './providerShareQuota.js';
 import { isDataOwnerPushStamp } from '../../shared/dataOwnerPush.js';
 import { t } from '../i18n.desktop.js';
 import { createLogger } from '../logger.js';
@@ -472,9 +482,23 @@ export function startProviderShareRuntime(broadcast: Broadcast, options: { invok
     queuePolicyChangePublish(providerId);
     syncSharedPluginCatalogs();
   });
-  const stopPluginRegistry = getPluginHarnessRegistry().onChange(() => syncSharedPluginCatalogs());
+  const stopPluginRegistry = getPluginHarnessRegistry().onChange(() => {
+    invalidateProviderShareQuotaCache();
+    syncSharedPluginCatalogs();
+  });
   const stopPluginModels = onPluginHarnessModelsChanged(() => syncSharedPluginCatalogs());
-  const stopPluginSettings = onPluginEnginePrefsChanged(() => syncSharedPluginCatalogs());
+  const stopPluginSettings = onPluginEnginePrefsChanged(() => {
+    invalidateProviderShareQuotaCache();
+    syncSharedPluginCatalogs();
+  });
+  const stopPluginAccounts = onPluginEngineAccountsChanged((_providerId, change) => {
+    if (change) return;
+    invalidateProviderShareQuotaCache();
+    invalidateSharedProviderCatalogCache();
+    queuePolicyChangePublish();
+    syncSharedPluginCatalogs();
+    void revalidateRemoteModelAccess();
+  });
   const stopSettings = onDeviceLinkSettingChanged(key => {
     if (key === 'remoteControlEnabled' || key === 'disabledControlDeviceIds' || key === 'revokedControllers') {
       queuePolicyChangePublish();
@@ -497,7 +521,7 @@ export function startProviderShareRuntime(broadcast: Broadcast, options: { invok
     availabilityShareSnapshots = new Map();
     pluginCatalogSnapshots.clear();
     receivedStandbyOnline.clear();
-    clearInterval(timer); stopGroup(); stopModels(); stopAccess(); stopPluginRegistry(); stopPluginModels(); stopPluginSettings(); stopSettings();
+    clearInterval(timer); stopGroup(); stopModels(); stopAccess(); stopPluginRegistry(); stopPluginModels(); stopPluginSettings(); stopPluginAccounts(); stopSettings();
   };
 
   configureProviderShareApprovalWindows({
@@ -796,6 +820,7 @@ const createLinkPorts: ProviderShareCreateLinkPorts = {
   remoteInvocationAllowed: providerId => isRemoteProviderInvocationAllowed(providerId),
   pluginEngineOffered: providerId => isPluginEngineOfferedToGuests(providerId),
   pluginEngineView: providerId => listPluginEngineViews().find((item) => item.providerId === providerId),
+  pluginEngineIdentities: providerId => listPluginEngineAccountIdentities(providerId),
   listProviders: () => getDesktopProviderService().listProviders({ allowSideEffects: false }),
   deviceId: () => getDeviceId(),
   createLink: (input, assertCurrent) => providerShareApi.createLink(input, assertCurrent),
@@ -1112,6 +1137,8 @@ export function registerProviderShareIpc(options: { hostClientMode?: boolean } =
     owner: () => ({ displayName: getAuthState().user?.name ?? '', avatarUrl: getAuthState().user?.avatar ?? null }),
     history: usageHistory,
     quota: readProviderShareQuota,
+    quotaVersion: (providerId) => (pluginEngineKeyFromProviderId(providerId) ? readPluginEngineQuotaCacheKey(providerId) : ''),
+    isQuotaVersionCompatible: (before, after) => isPluginEngineQuotaCacheKeyCompatible(before, after),
     budget: async (providerId, memberId) => {
       return readMemberBudgetStatus(providerId, memberId);
     },
@@ -1128,6 +1155,10 @@ export function registerProviderShareIpc(options: { hostClientMode?: boolean } =
       const access = providerShareGuestAccess(controller);
       return access?.providerId === providerId && remoteModelAccess.allows(providerId, model, access.memberId);
     },
+    pluginEngineIdentities: (providerId) => listPluginEngineAccountIdentities(providerId),
+    isPluginEngineCustomName: (providerId) => Boolean(
+      listPluginEngineViews().find((entry) => entry.providerId === providerId)?.declaredName,
+    ),
     refreshPluginEngine: (providerId) => {
       if (!isPluginEngineOfferedToGuests(providerId)) return;
       const view = listPluginEngineViews().find((entry) => entry.providerId === providerId);

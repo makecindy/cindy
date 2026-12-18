@@ -120,14 +120,35 @@ export function parseSubscriptionAccountCommand(raw: unknown, localSettings = fa
   if (value.action === 'create' && (isSubscriptionProvider(providerId) || isPluginEngineProviderIdShape(providerId)) && validLoginKey)
     return { action: 'create', providerId, loginKey, ...pluginLoginFields(value, providerId) };
   if (value.action === 'place' && accountIdValid(accountId)
-    && (value.target === null || isAccountProviderIdShape(value.target)))
-    return { action: 'place', providerId, accountId, target: value.target };
-  if (value.action === 'merge' && isAccountProviderIdShape(value.target) && value.target !== providerId)
-    return { action: 'merge', providerId, target: value.target };
+    && (value.target === null || isAccountProviderIdShape(value.target))) {
+    if (value.allowRemoteExposure !== undefined && typeof value.allowRemoteExposure !== 'boolean') {
+      throwIpcError('INVALID_PARAMS', 'Invalid remote exposure confirmation');
+    }
+    return {
+      action: 'place', providerId, accountId, target: value.target,
+      ...(value.allowRemoteExposure === true ? { allowRemoteExposure: true } : {}),
+    };
+  }
+  if (value.action === 'merge' && isAccountProviderIdShape(value.target) && value.target !== providerId) {
+    if (value.allowRemoteExposure !== undefined && typeof value.allowRemoteExposure !== 'boolean') {
+      throwIpcError('INVALID_PARAMS', 'Invalid remote exposure confirmation');
+    }
+    return {
+      action: 'merge', providerId, target: value.target,
+      ...(value.allowRemoteExposure === true ? { allowRemoteExposure: true } : {}),
+    };
+  }
   if (value.action === 'remove-provider' && !isSubscriptionProvider(providerId))
     return { action: 'remove-provider', providerId };
-  if (value.action === 'add' && validLoginKey)
-    return { action: 'add', providerId, loginKey, ...pluginLoginFields(value, providerId) };
+  if (value.action === 'add' && validLoginKey) {
+    if (value.allowRemoteExposure !== undefined && typeof value.allowRemoteExposure !== 'boolean') {
+      throwIpcError('INVALID_PARAMS', 'Invalid remote exposure confirmation');
+    }
+    return {
+      action: 'add', providerId, loginKey, ...pluginLoginFields(value, providerId),
+      ...(value.allowRemoteExposure === true ? { allowRemoteExposure: true } : {}),
+    };
+  }
   if (value.action === 'cancel' && validLoginKey)
     return { action: 'cancel', providerId, loginKey };
   if (value.action === 'accept-sign-in' && localSettings && isPluginEngineProviderIdShape(providerId)
@@ -138,8 +159,15 @@ export function parseSubscriptionAccountCommand(raw: unknown, localSettings = fa
       throwIpcError('INVALID_PARAMS', 'Invalid account switch');
     return { action: 'accept-sign-in', providerId, accountId, previousIdentity, signedInIdentity };
   }
-  if (value.action === 'login' && accountIdValid(accountId) && validLoginKey)
-    return { action: 'login', providerId, accountId, loginKey, ...pluginLoginFields(value, providerId) };
+  if (value.action === 'login' && accountIdValid(accountId) && validLoginKey) {
+    if (value.allowRemoteExposure !== undefined && typeof value.allowRemoteExposure !== 'boolean') {
+      throwIpcError('INVALID_PARAMS', 'Invalid remote exposure confirmation');
+    }
+    return {
+      action: 'login', providerId, accountId, loginKey, ...pluginLoginFields(value, providerId),
+      ...(value.allowRemoteExposure === true ? { allowRemoteExposure: true } : {}),
+    };
+  }
   if (value.action === 'token-login' && accountIdValid(accountId) && validLoginKey)
     return { action: 'token-login', providerId, accountId, loginKey };
   if (value.action === 'token-remove' && accountIdValid(accountId))
