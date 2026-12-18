@@ -337,6 +337,87 @@ describe.each(['desktop', 'host'] as const)('canonical history through %s', (lau
       },
     );
 
+    it.each(['target', 'source', 'indexed'] as const)(
+      'rejects a new conflicting indexed ancestor copy before returning (%s)', async home => {
+        const f = await fixture('valid');
+        const directory = home === 'target' ? path.dirname(f.localParent)
+          : home === 'source' ? path.join(f.sourceHome, 'sessions') : path.dirname(f.parent.file);
+        const conflict = path.join(directory, path.basename(f.parent.file).replace('T00-00-00-', 'T00-00-01-'));
+        const contents = f.parent.contents.replace('synthetic', 'different');
+        const link = fsp.link;
+        const publish = vi.spyOn(fsp, 'link').mockImplementation(async (source, dest) => {
+          await link(source, dest);
+          if (dest === f.localParent) fs.writeFileSync(conflict, contents);
+        });
+        try {
+          await expect(binding().prepareCodexResumeSession(id)).rejects.toThrow();
+        } finally { publish.mockRestore(); }
+        expect(fs.readFileSync(conflict, 'utf8')).toBe(contents);
+        expect(fs.readFileSync(f.localParent, 'utf8')).toBe(f.parent.contents);
+        const pending = path.join(f.target, `.cindy-indexed-ancestor-${parentId}.pending`);
+        expect(fs.statSync(pending).isDirectory()).toBe(true);
+        await expect(binding().prepareCodexResumeSession(id)).rejects.toThrow();
+        fs.unlinkSync(conflict);
+        expect(await binding().prepareCodexResumeSession(id)).toBe(f.child.file);
+        expect(fs.existsSync(pending)).toBe(false);
+      },
+    );
+
+    it('rejects a conflicting indexed ancestor copy created while staging the publication', async () => {
+      const f = await fixture('valid');
+      const conflict = f.localParent.replace('T00-00-00-', 'T00-00-01-');
+      const contents = f.parent.contents.replace('synthetic', 'different');
+      const copy = fsp.copyFile;
+      const stage = vi.spyOn(fsp, 'copyFile').mockImplementation(async (source, dest, flags) => {
+        await copy(source, dest, flags);
+        if (source === f.parent.file) fs.writeFileSync(conflict, contents);
+      });
+      try {
+        await expect(binding().prepareCodexResumeSession(id)).rejects.toThrow();
+      } finally { stage.mockRestore(); }
+      expect(fs.existsSync(f.localParent)).toBe(false);
+      expect(fs.readFileSync(conflict, 'utf8')).toBe(contents);
+      fs.unlinkSync(conflict);
+      expect(await binding().prepareCodexResumeSession(id)).toBe(f.child.file);
+    });
+
+    it.each(['append', 'truncate source', 'truncate local', 'replace prefix', 'truncate tail', 'replace tail'] as const)(
+      'revalidates a pending indexed ancestor against its complete local prefix (%s)', async change => {
+        const f = await fixture('valid');
+        const tail = JSON.stringify({ ordinal: 2, type: 'response_item', payload: { text: 'unreferenced synthetic history' } }) + '\n';
+        const original = f.parent.contents + tail;
+        fs.appendFileSync(f.parent.file, tail);
+        const appended = JSON.stringify({ ordinal: 3, type: 'response_item', payload: { text: 'new synthetic history' } }) + '\n';
+        const link = fsp.link;
+        const publish = vi.spyOn(fsp, 'link').mockImplementation(async (source, dest) => {
+          await link(source, dest);
+          if (dest === f.localParent) fs.appendFileSync(f.parent.file, appended);
+        });
+        try {
+          await expect(binding().prepareCodexResumeSession(id)).rejects.toThrow();
+        } finally { publish.mockRestore(); }
+        expect(fs.readFileSync(f.localParent, 'utf8')).toBe(original);
+        expect(fs.readFileSync(f.parent.file, 'utf8')).toBe(original + appended);
+        if (change === 'truncate source') fs.writeFileSync(f.parent.file, f.parent.contents.slice(0, -1));
+        if (change === 'truncate local') fs.writeFileSync(f.localParent, f.parent.contents.slice(0, -1));
+        if (change === 'replace prefix') fs.writeFileSync(f.parent.file, original.replace('synthetic', 'different') + appended);
+        if (change === 'truncate tail') fs.writeFileSync(f.parent.file, original.slice(0, -1));
+        if (change === 'replace tail') fs.writeFileSync(f.parent.file, f.parent.contents + tail.replace('synthetic', 'different') + appended);
+        const before = snapshot(root);
+        if (change !== 'append') {
+          await expect(binding().prepareCodexResumeSession(id)).rejects.toThrow();
+          expect(snapshot(root)).toEqual(before);
+          return;
+        }
+        expect(await binding().prepareCodexResumeSession(id)).toBe(f.child.file);
+        expect(fs.readFileSync(f.localParent, 'utf8')).toBe(original);
+        expect(fs.readFileSync(f.parent.file, 'utf8')).toBe(original + appended);
+        const recovered = snapshot(root);
+        expect(await binding().prepareCodexResumeSession(id)).toBe(f.child.file);
+        expect(snapshot(root)).toEqual(recovered);
+      },
+    );
+
     it('keeps an established local ancestor chain usable without its cross-directory index', async () => {
       const f = await fixture('missing-index');
       fs.copyFileSync(f.parent.file, f.localParent);
