@@ -1,0 +1,16 @@
+export const recapPalette = {
+  night: '#06070b',
+  back: '#10101c',
+  haze: '#364364',
+  redGlow: '#da002d8c',
+  red: '#f70121',
+  scarlet: '#ff4659',
+  clear: '#07091300',
+  veil: '#070914dd',
+  edge: '#0809173b',
+  white: '#ffffff',
+  paper: '#e2e5ee',
+  grid: '#c2c9ff19',
+  rule: '#ffffff44',
+  muted: '#adb3c8',
+};

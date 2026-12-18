@@ -30,7 +30,7 @@ vi.mock('@/hooks/useUsageHistory', () => ({
     return { history: state.history, refreshing: false };
   },
 }));
-vi.mock('../recapMovie', () => ({ createRecapMovie: () => vi.fn() }));
+vi.mock('../recapMovie', () => ({ createRecapMovie: async () => ({ draw: vi.fn(), dispose: vi.fn() }) }));
 vi.mock('../UsageTaskTable', () => ({
   buildUsageTaskRows: () => state.taskRows,
   usageTaskCoverageStart: () => null,

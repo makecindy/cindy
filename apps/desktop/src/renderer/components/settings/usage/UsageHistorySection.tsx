@@ -170,11 +170,12 @@ export function UsageHistorySection(): React.JSX.Element {
           <YearRecapButton
             key={JSON.stringify([accountKey, dataOwnerGeneration, device])}
             history={history}
+            deviceKind={device === USAGE_DEVICE_ALL ? 'all' : device === USAGE_DEVICE_LOCAL ? 'self' : 'remote'}
             scope={device === USAGE_DEVICE_ALL ? t('usageHistory.device.all')
               : device === USAGE_DEVICE_LOCAL ? t('usageHistory.device.self')
               : devices?.find(item => item.deviceId === device)?.name ?? t('usageHistory.device.label')}
             partial={!!history.stale || !!history.devicesSyncing || (device === USAGE_DEVICE_ALL
-              ? hasIncompleteUsageDevices(devices) : !!devices?.some(item => item.deviceId === device && item.status !== 'ok'))}
+              ? !!devices?.some(item => item.status !== 'ok') : !!devices?.some(item => item.deviceId === device && item.status !== 'ok'))}
           />
         )}
       </div>

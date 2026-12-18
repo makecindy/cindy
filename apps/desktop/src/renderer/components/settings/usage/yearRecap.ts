@@ -6,11 +6,16 @@ export interface YearRecap {
   through: string;
   days: { day: string; tokens: number; ordinal: number }[];
   total: number;
+  cacheRead?: number;
   peak: { day: string; tokens: number };
   streak: { start: string; end: string; length: number };
 }
 
-export function buildYearRecaps(history: Pick<UsageHistoryPayload, 'days' | 'todayKey'>): YearRecap[] {
+export function buildYearRecaps(
+  history: Pick<UsageHistoryPayload, 'days' | 'todayKey'> & {
+    modelDaily?: Pick<UsageHistoryPayload['modelDaily'][number], 'day' | 'tokens' | 'cacheReadTokens'>[];
+  },
+): YearRecap[] {
   const totals = new Map<string, number>();
   for (const { day, tokens } of history.days) {
     if (!tokens || tokens < 0 || !Number.isSafeInteger(tokens) || day > history.todayKey) continue;
@@ -28,9 +33,13 @@ export function buildYearRecaps(history: Pick<UsageHistoryPayload, 'days' | 'tod
     let recap = recaps.get(year);
     if (!recap) {
       recap = {
-        year, first: day,
+        year,
+        first: day,
         through: history.todayKey.startsWith(year + '-') ? history.todayKey : year + '-12-31',
-        days: [], total: 0, peak: { day, tokens }, streak: { start: day, end: day, length: 1 },
+        days: [],
+        total: 0,
+        peak: { day, tokens },
+        streak: { start: day, end: day, length: 1 },
       };
       recaps.set(year, recap);
     }
@@ -43,28 +52,76 @@ export function buildYearRecaps(history: Pick<UsageHistoryPayload, 'days' | 'tod
     if (tokens > recap.peak.tokens) recap.peak = { day, tokens };
     recap.total += tokens;
   }
+  const breakdown = new Map<string, { total: number; read: number }>();
+  for (const { day, tokens, cacheReadTokens } of history.modelDaily ?? []) {
+    if (!totals.has(day) || !tokens) continue;
+    const sum = breakdown.get(day) ?? { total: 0, read: 0 };
+    sum.total += tokens;
+    sum.read +=
+      cacheReadTokens !== undefined &&
+      Number.isSafeInteger(cacheReadTokens) &&
+      cacheReadTokens >= 0 &&
+      cacheReadTokens <= tokens
+        ? cacheReadTokens
+        : NaN;
+    breakdown.set(day, sum);
+  }
+  for (const recap of recaps.values()) {
+    if (
+      recap.days.every(
+        (d) => breakdown.get(d.day)?.total === d.tokens && Number.isFinite(breakdown.get(d.day)?.read),
+      )
+    ) {
+      recap.cacheRead = recap.days.reduce((n, d) => n + breakdown.get(d.day)!.read, 0);
+    }
+  }
   return [...recaps.values()].reverse();
 }
 
-export const RECAP_PAGE_MS = 4200;
+export const RECAP_PAGE_MS = 4000;
 
-export function recapScenes(data: YearRecap, language: string, labels: {
-  title: string; first: string; active: string; stars: string; streak: string; peak: string;
-}) {
+export function recapScenes(
+  data: YearRecap,
+  language: string,
+  labels: {
+    title: string;
+    first: string;
+    active: string;
+    cache: string;
+    streak: string;
+    peak: string;
+  },
+) {
   const calendar = new Intl.DateTimeFormat(language, { month: 'short', day: 'numeric', timeZone: 'UTC' });
   const date = (day: string) => calendar.format(new Date(day));
-  const span = (start: string, end: string) => start === end ? date(start) : date(start) + ' – ' + date(end);
+  const span = (start: string, end: string) =>
+    start === end ? date(start) : date(start) + ' – ' + date(end);
   const number = new Intl.NumberFormat(language);
   const tokens = (value: number) => number.format(value) + ' tokens';
   const active = number.format(data.days.length);
   const run = number.format(data.streak.length);
+  const share = new Intl.NumberFormat(language, { style: 'percent', maximumFractionDigits: 2 });
   return [
     { title: labels.title, value: String(data.year), note: labels.first + ' · ' + date(data.first) },
-    { title: labels.active, value: active, note: labels.stars },
-    { title: labels.streak, value: run, note: span(data.streak.start, data.streak.end) },
+    { title: labels.active, value: active, note: labels.streak + ' · ' + run },
+    data.cacheRead === undefined
+      ? { title: labels.streak, value: run, note: span(data.streak.start, data.streak.end) }
+      : {
+          title: labels.cache,
+          value: share.format(data.cacheRead / data.total),
+          note: tokens(data.cacheRead),
+        },
     { title: labels.peak, value: date(data.peak.day), note: tokens(data.peak.tokens) },
-    { title: labels.title, value: tokens(data.total), note: span(data.first, data.through),
-      stats: [[labels.active, active], [labels.streak, run], [labels.peak, date(data.peak.day)]] },
+    {
+      title: labels.title,
+      value: tokens(data.total),
+      note: span(data.first, data.through),
+      stats: [
+        [labels.active, active],
+        [labels.streak, run],
+        [labels.peak, date(data.peak.day)],
+      ],
+    },
   ];
 }
 

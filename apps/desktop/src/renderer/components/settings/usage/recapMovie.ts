@@ -1,112 +1,165 @@
-import { createRecapLandscape, noise, recapInk } from '@/assets/recapLandscape';
+import logoUrl from '@/assets/cindy-logo-dark.png';
 import { RECAP_PAGE_MS, type YearRecap, type RecapScene } from './yearRecap';
+import { recapPalette as ink } from '@/assets/recapPalette';
 
-const clamp = (n: number) => Math.min(1, Math.max(0, n));
-const smooth = (n: number) => clamp(n) ** 2 * (3 - 2 * clamp(n));
-const mix = (a: number, b: number, t: number) => a + (b - a) * t;
+function ease(t: number) {
+  const x = Math.max(0, Math.min(1, t));
+  return x * x * (3 - 2 * x);
+}
 
-export function createRecapMovie(canvas: HTMLCanvasElement, data: YearRecap, narrow: boolean) {
-  const w = narrow ? 320 : 480;
-  const h = narrow ? 400 : 300;
+export async function createRecapMovie(canvas: HTMLCanvasElement, data: YearRecap, narrow: boolean) {
+  const w = narrow ? 400 : 800;
+  const h = 500;
+  const logo = new Image();
+  logo.src = logoUrl;
+  const scale = narrow ? 2.4 : 1.6;
+  const width = Math.round(w * scale);
+  const height = Math.round(h * scale);
   const c = canvas.getContext('2d')!;
-  canvas.width = w * 3;
-  canvas.height = h * 3;
-  c.scale(3, 3);
-  c.imageSmoothingEnabled = false;
-  const paint = createRecapLandscape(w, h);
-  const left = narrow ? 22 : 32;
-  const startIndex = data.days.findIndex(d => d.day === data.streak.start);
-  const offset = (new Date(data.year + '-01-01').getUTCDay() + 6) % 7;
-  const stars = data.days.map(({ ordinal, tokens, day }, i) => ({
-    x: (i % 22 + noise(ordinal + 12)) / 22 * (w - 18) + 9,
-    y: 4 + noise(ordinal + 68) * (narrow ? 217 : 137),
-    calendarX: (narrow ? 27 : 249) + Math.floor((ordinal + offset) / 7) * (narrow ? 5 : 3.9),
-    calendarY: (narrow ? 161 : 62) + ((ordinal + offset) % 7) * 6,
-    peak: data.peak.day === day,
-    streak: day >= data.streak.start && day <= data.streak.end,
-    size: Math.sqrt(tokens / data.peak.tokens),
-  }));
-  function sparkle(x: number, y: number, size: number, ink: string) {
-    c.fillStyle = ink;
-    c.fillRect(x - size, y, size * 2 + 1, 1);
-    c.fillRect(x, y - size, 1, size * 2 + 1);
-    if (size >= 3) c.fillRect(x - 1, y - 1, 3, 3);
-  }
-  function label(content: string, x: number, y: number, size: number, width: number, weight: number, ink: string) {
-    const font = 'system-ui, sans-serif';
+  const [stage] = await Promise.all([
+    import('@/assets/recapStage').then((m) => m.createStage(data, width, height)).catch(() => null),
+    logo.decode().catch(() => null),
+  ]);
+  const left = narrow ? 22 : 42;
+  const cx = narrow ? 200 : 563;
+  const cy = narrow ? 316 : 250;
+  const box = narrow ? 356 : 316;
+  const micro = 'Menlo, Consolas, monospace';
+  const sans = 'Inter, system-ui, sans-serif';
+  function label(
+    s: string,
+    x: number,
+    y: number,
+    size: number,
+    color: string,
+    max: number,
+    weight = 600,
+    font = sans,
+  ) {
     c.font = weight + ' ' + size + 'px ' + font;
-    const ratio = Math.min(1, width / c.measureText(content).width);
-    c.font = weight + ' ' + (ratio * size) + 'px ' + font;
-    c.fillStyle = ink;
-    c.fillText(content, x, y);
+    const ratio = Math.min(1, max / Math.max(1, c.measureText(s).width));
+    c.font = weight + ' ' + size * ratio + 'px ' + font;
+    c.fillStyle = color;
+    c.fillText(s, x, y);
   }
-  return (scene: RecapScene, page: number, ms: number) => {
-    const t = (page * RECAP_PAGE_MS + ms) / 1000;
-    paint(c, t);
-    const progress = ms / RECAP_PAGE_MS;
-    const phase = page + progress;
-    const pose = (index: number) => smooth((phase - index) * 4) * (1 - smooth((phase - index - .94) * 4));
-    const calendar = pose(1);
-    const band = pose(2);
-    const arc = pose(3);
-    const fly = (t * .21 + .09) % 1;
-    if (calendar < .2 && fly < .7) {
-      for (let j = 0; j < 52; j++) {
-        c.globalAlpha = (1 - j / 52) * Math.sin(fly / .7 * Math.PI);
-        c.fillStyle = recapInk.light;
-        c.fillRect(Math.round(w * (.94 - fly * .58) + j), Math.round(8 + fly * 114 - j * .4), 2, 1);
+  function line(x: number, y: number, u: number, v: number, color: string, thickness = 1) {
+    c.beginPath();
+    c.moveTo(x, y);
+    c.lineTo(u, v);
+    c.lineWidth = thickness;
+    c.strokeStyle = color;
+    c.stroke();
+  }
+  function draw(scene: RecapScene, page: number, ms: number, source: string) {
+    if (canvas.width !== width || canvas.height !== height) {
+      canvas.width = width;
+      canvas.height = height;
+    }
+    c.setTransform(scale, 0, 0, scale, 0, 0);
+    const p = ms / RECAP_PAGE_MS;
+    const t = ((page + p) * RECAP_PAGE_MS) / 1000;
+    const exit = scene.stats ? 0 : ease((p - 0.84) / 0.16);
+    const enter = page === 0 ? 1 : ease(p / 0.175);
+    const pulse = 1 - enter + exit;
+    const sky = c.createRadialGradient(cx, cy, 0, cx, cy, 458);
+    sky.addColorStop(0, ink.haze);
+    sky.addColorStop(0.55, ink.back);
+    sky.addColorStop(1, ink.night);
+    c.fillStyle = sky;
+    c.fillRect(0, 0, w, h);
+    const heat = c.createRadialGradient(cx + 124, cy + 36, 0, cx + 124, cy + 36, 290);
+    heat.addColorStop(0, ink.redGlow);
+    heat.addColorStop(1, ink.clear);
+    c.fillStyle = heat;
+    c.fillRect(0, 0, w, h);
+    for (let i = 0; i < 18; i++) {
+      const x = (i * 53 + 17 * t) % 900;
+      line(x, 0, x - 132, h, ink.grid, 0.55);
+    }
+    for (let i = -1; i <= 11; i++) line(0, i * 50 + (t % 50), w, i * 50 + (t % 50), ink.grid, 0.5);
+    for (let i = 0; i < 4; i++) {
+      const y = cy - 133 + i * 82;
+      for (const side of [-1, 1]) {
+        const x = cx + side * (narrow ? 162 : 194);
+        line(x - 3, y, x + 3, y, ink.muted);
+        line(x, y - 3, x, y + 3, ink.muted);
       }
     }
-    for (const [i, star] of stars.entries()) {
-      const u = (i - startIndex + .5) / data.streak.length;
-      const stride = star.streak ? band : 0;
-      const peak = star.peak ? arc : 0;
-      const base = narrow ? 184 : 89;
-      const sx = mix(star.x, star.calendarX, calendar);
-      const sy = mix(star.y + Math.cos(t + i), star.calendarY, calendar);
-      const x = Math.round(mix(mix(sx, (narrow ? 29 : 250) + u * (narrow ? 260 : 190), stride), w * .74, peak));
-      const y = Math.round(mix(mix(sy, base + 10 * Math.sin(u * 6) - u * 30, stride), base - 13, peak));
-      const reveal = smooth((t - i / stars.length * 1.7) * 2);
-      const dim = (x < (narrow ? 288 : 245) && y > 12 && y < (narrow ? 155 : 163)) ? .18 : 1;
-      const brightness = Math.max(.27 + .16 * Math.sin(t * 2.5 + i) + star.size * .5, calendar * (.45 + .55 * star.size));
-      c.globalAlpha = reveal * Math.max(dim * brightness * (1 - .75 * Math.max(band, arc)), stride, peak);
-      const size = Math.round(mix(star.size * 2, star.size * .8, calendar) + stride * (data.streak.length > 60 ? 0 : 1) + peak * (5 + Math.sin(t * 5)));
-      if (peak > .7) {
-        c.fillStyle = recapInk.sun;
-        c.globalAlpha = (peak - .7) * .45;
-        c.beginPath();
-        c.arc(x, y, 14 + Math.sin(t * 4) * 3, 0, 2 * Math.PI);
-        c.fill();
-        c.globalAlpha = 1;
-      }
-      sparkle(x, y, size, star.peak || stride > .2 ? recapInk.sun : recapInk.frost);
-    }
-    c.globalAlpha = 1;
-    sparkle(left + 4, 24, 4, recapInk.sun);
-    sparkle(left + 10, 19, 1, recapInk.sun);
-    label('Cindy', left + 16, 28, 12, 46, 700, recapInk.light);
-    if (page) label(String(data.year), left + 58, 28, 10, 42, 500, recapInk.frost);
-    const enter = page === 0 ? 1 : smooth(ms / 520);
-    c.globalAlpha = enter * (scene.stats ? 1 : 1 - smooth((progress - .91) / .09));
+    const live = stage?.render(page, p, t);
+    if (live) c.drawImage(live, 0, 0, w, h);
+    else if (logo.naturalWidth) c.drawImage(logo, cx - 110, cy - 37, 220, 75);
+    const shade = narrow ? c.createLinearGradient(0, 0, 0, h) : c.createLinearGradient(0, 0, w, 0);
+    shade.addColorStop(0, ink.night);
+    shade.addColorStop(narrow ? 0.26 : 0.33, ink.veil);
+    shade.addColorStop(narrow ? 0.43 : 0.585, ink.clear);
+    shade.addColorStop(0.86, ink.clear);
+    shade.addColorStop(1, narrow ? ink.night : ink.edge);
+    c.fillStyle = shade;
+    c.fillRect(0, 0, w, h);
+    if (logo.naturalWidth) c.drawImage(logo, left, narrow ? 20 : 30, narrow ? 69 : 94, narrow ? 23.5 : 32);
+    label('CONSIDER IT DONE', left + (narrow ? 86 : 115), narrow ? 36 : 51, 10, ink.muted, 117, 600, micro);
+    const right = w - left;
+    label('0' + (page + 1) + '  /  05', right - 66, narrow ? 36 : 51, 11, ink.white, 66, 700, micro);
+    line(right - 80, narrow ? 27 : 42, right - 80, narrow ? 37 : 52, ink.red, 4);
     c.save();
-    c.translate(0, (1 - enter) * 7);
-    const max = narrow ? w - 2 * left : 220;
-    label(scene.title, left, 58, 13, max, 550, recapInk.frost);
-    if (scene.stats) {
-      label(scene.value, left, 90, 29, narrow ? max : 275, 750, recapInk.light);
-      label(scene.note, left, 107, 10, max, 500, recapInk.frost);
-      const span = narrow ? 94 : 98;
-      scene.stats.forEach(([name, value], i) => {
-        label(value, left + i * span, 133, 17, span - 8, 720, recapInk.sun);
-        label(name, left + i * span, 147, 10, span - 8, 500, recapInk.light);
-      });
+    c.globalAlpha = enter * (1 - exit);
+    c.translate((1 - enter) * -38 + exit * 32, 0);
+    const titleY = narrow ? 75 : scene.stats ? 136 : 153;
+    const valueY = narrow ? 127 : scene.stats ? 211 : 263;
+    const noteY = narrow ? 151 : scene.stats ? 244 : 312;
+    const isPoster = !!scene.stats;
+    const value = isPoster ? scene.value.replace(/ tokens$/, '') : scene.value;
+    label(scene.title, left, titleY, narrow ? 16 : 22, ink.paper, box, 700);
+    const fontSize = narrow ? 54 : isPoster ? 58 : 112;
+    c.save();
+    c.translate(left, valueY);
+    c.transform(1, 0, -0.055, 1, 0, 0);
+    label(value, 0, 0, fontSize, ink.white, box, 900);
+    c.restore();
+    if (isPoster) {
+      label('TOKENS', left, noteY, 14, ink.scarlet, 76, 800, micro);
+      label(scene.note, left + 78, noteY, 14, ink.paper, box - 78);
     } else {
-      const count = page === 1 ? stars.length : page === 2 ? data.streak.length : 0;
-      const value = count && progress < .36 ? String(Math.max(1, Math.round(count * smooth(progress / .36)))) : scene.value;
-      label(value, left - 1, 108, 48, max, 750, recapInk.light);
-      label(scene.note, left, 131, 11.5, max, 500, recapInk.sun);
+      line(left, noteY - 6, left + 19, noteY - 6, ink.red, 3);
+      label(scene.note, left + 30, noteY, narrow ? 14 : 18, ink.white, box - 32, 560);
+    }
+    if (scene.stats) {
+      const pos = narrow ? 392 : 278;
+      if (narrow) {
+        c.fillStyle = ink.veil;
+        c.fillRect(0, pos - 9, w, 65);
+      }
+      for (const [i, [key, v]] of scene.stats.entries()) {
+        const x = left + box * (i === 2 ? 0.58 : i * 0.249);
+        const max = box * (i === 0 ? 0.216 : i === 1 ? 0.3 : 0.42);
+        label(v, x, pos + 24, 25, ink.white, max, 800);
+        label(key, x, pos + 43, 11, ink.muted, max, 570);
+      }
     }
     c.restore();
-    c.globalAlpha = 1;
-  };
+    if (!narrow) {
+      label('PROJECT CINDY', left, 392, 11, ink.muted, 105, 600, micro);
+      line(left + 108, 388, left + 127, 388, ink.red, 2);
+      label('RECAP  /  ' + data.year, left + 142, 392, 11, ink.paper, 130, 700, micro);
+    }
+    line(left, h - 51, right, h - 51, ink.rule);
+    line(left, h - 51, left + ((right - left) * (page + (isPoster ? 1 : p))) / 5, h - 51, ink.red, 2);
+    label(source, left, h - 22, 12, ink.paper, w - 2 * left - 80, 560);
+    for (let j = 0; j < 24; j++) {
+      c.fillStyle = j > 20 ? ink.red : ink.muted;
+      c.fillRect(right - 66 + j * 2.8, h - 33, j % 4 === 0 ? 2 : 1, j % 3 === 0 ? 14 : 10);
+    }
+    if (pulse > 0) {
+      const phase = exit > 0 ? exit : 1 + enter;
+      c.save();
+      c.translate((w + h * 0.44) * phase - w * 0.12, 0);
+      c.transform(1, 0, -0.32, 1, 0, 0);
+      c.fillStyle = ink.red;
+      c.fillRect(-w - h * 0.4, 0, w + h * 0.32, h);
+      c.fillStyle = ink.white;
+      c.fillRect(-w * 0.065, 0, w * 0.025, h);
+      c.restore();
+    }
+  }
+  return { draw, is3D: !!stage, dispose: () => stage?.dispose() };
 }
