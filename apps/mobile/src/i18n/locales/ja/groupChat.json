@@ -835,6 +835,7 @@
     "unknownMember": "メンバー",
     "you": "あなた",
     "formerMember": "退出済み",
+    "remaining_one": "ほか {{count}} 人",
     "remaining_other": "ほか {{count}} 人"
   },
   "failureHint": {

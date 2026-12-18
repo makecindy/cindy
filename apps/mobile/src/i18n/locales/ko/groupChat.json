@@ -835,6 +835,7 @@
     "unknownMember": "멤버",
     "you": "나",
     "formerMember": "나간 멤버",
+    "remaining_one": "외 {{count}}명",
     "remaining_other": "외 {{count}}명"
   },
   "failureHint": {

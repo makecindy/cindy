@@ -835,6 +835,7 @@
     "unknownMember": "Anggota",
     "you": "Kamu",
     "formerMember": "Mantan anggota",
+    "remaining_one": "dan {{count}} orang lainnya",
     "remaining_other": "dan {{count}} orang lainnya"
   },
   "failureHint": {

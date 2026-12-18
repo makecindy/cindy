@@ -835,6 +835,7 @@
     "unknownMember": "群中人",
     "you": "君",
     "formerMember": "已去",
+    "remaining_one": "另有 {{count}} 人",
     "remaining_other": "另有 {{count}} 人"
   },
   "failureHint": {
