@@ -280,6 +280,39 @@ describe('sidebar-embedded session navigation boundary', () => {
     }
   });
 
+  it('waits for the latest focus confirmation before navigating from an Orca receipt', async () => {
+    const first = Promise.withResolvers<void>();
+    const latest = Promise.withResolvers<void>();
+    workerProjection.workers = [
+      { workerId: 'worker-a', sessionId: 'session-a', role: 'test', label: 'alpha' },
+      { workerId: 'worker-b', sessionId: 'session-b', role: 'test', label: 'beta' },
+    ];
+    hostSwitchFocus.mockReturnValueOnce(first.promise).mockReturnValueOnce(latest.promise);
+    refreshProjection.mockResolvedValueOnce({
+      status: 'applied',
+      workers: workerProjection.workers.map(worker => ({ ...worker, focused: worker.workerId === 'worker-b' })),
+    });
+    try {
+      render(<BotStartedTasksFooter hostSessionId="receipt-lead" tasks={workerProjection.workers.map(worker => ({
+        sessionId: worker.workerId, title: worker.label, created: false, orcaDispatch: true, orcaWorkerRef: true,
+      }))} />);
+      fireEvent.click(screen.getByText('alpha'));
+      fireEvent.click(screen.getByText('beta'));
+      expect(hostSwitchFocus).toHaveBeenCalledTimes(1);
+      expect(mocks.navigate).not.toHaveBeenCalled();
+      await act(async () => first.reject(new Error('superseded')));
+      expect(hostSwitchFocus).toHaveBeenCalledTimes(2);
+      expect(mocks.navigate).not.toHaveBeenCalled();
+      expect(mocks.error).not.toHaveBeenCalled();
+      expect(refreshProjection).not.toHaveBeenCalled();
+      await act(async () => latest.resolve());
+      expect(refreshProjection).toHaveBeenCalledExactlyOnceWith('receipt-lead');
+      expect(mocks.navigate).toHaveBeenCalledTimes(1);
+    } finally {
+      workerProjection.workers = [];
+    }
+  });
+
   it('renders archived and missing Workers as text without changing team focus or navigating', async () => {
     workerProjection.workers = [{ workerId: 'current-a', sessionId: 'session-a', role: 'test', label: 'A', focused: true }];
     mocks.listSessions.mockResolvedValueOnce([{ id: 'archived-b', title: 'B', status: 'archived', source: 'desktop', orcaRole: 'worker' }]);

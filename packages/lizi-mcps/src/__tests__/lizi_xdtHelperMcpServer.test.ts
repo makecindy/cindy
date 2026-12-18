@@ -222,6 +222,8 @@ it('discovers same-account Host devices under discovery with caller and error gu
       { deviceId: 'studio-1', deviceName: 'Studio', local: false, online: false, available: false, unavailableReason: 'REMOTE_DEVICE_OFFLINE' as const },
     ],
     crossDeviceAvailable: true,
+    stale: true,
+    partial: true,
   }));
   const hostCaller = { kind: 'plugin' as const, pluginId: 'board', dataOwnerId: 'owner', ownerGeneration: 1 };
   const pluginServer = createXdtHelperMcpServer(
@@ -233,6 +235,8 @@ it('discovers same-account Host devices under discovery with caller and error gu
     expect(parsePayload(await pluginServer.hostTools.call('host_devices', {}))).toMatchObject({
       ok: true,
       crossDeviceAvailable: true,
+      stale: true,
+      partial: true,
       devices: [
         { deviceId: 'local', local: true, online: true, available: true },
         { deviceId: 'studio-1', local: false, online: false, available: false, unavailableReason: 'REMOTE_DEVICE_OFFLINE' },
