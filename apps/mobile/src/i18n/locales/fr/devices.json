@@ -11,6 +11,7 @@
   "widgetGuideDismiss": "Compris",
   "usageOther": "Autres",
   "usageTitle": "Aperçu de l’utilisation",
+  "usageAutomatic": "Automatique",
   "usageAllComputers": "Tous les ordinateurs",
   "usageAllWaitingNotice": "En attente de données : {{names}}",
   "usageAllOutdatedNotice": "Mise à jour de Cindy requise : {{names}}",
