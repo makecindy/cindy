@@ -10,6 +10,54 @@ private let switchTargetGap: CGFloat = 28
 private let remoteDesktopBundle = "CindyRemoteDaemon.app"
 private let trackingInterval: TimeInterval = 0.16
 private let settingsPaneSettleInterval: TimeInterval = 3
+private let accessibilityPaneTitles: Set<String> = [
+    "Accessibility",
+    "辅助功能",
+    "輔助使用",
+    "アクセシビリティ",
+    "손쉬운 사용",
+    "Accesibilidad",
+    "Accessibilité",
+    "Bedienungshilfen",
+    "Acessibilidade",
+    "Aksesibilitas",
+    "System & App Protection Override",
+]
+private let screenRecordingPaneTitles: Set<String> = [
+    "Screen Recording",
+    "Screen & System Audio Recording",
+    "屏幕录制",
+    "录屏与系统录音",
+    "螢幕錄製",
+    "螢幕與系統音訊錄製",
+    "画面収録",
+    "画面収録とシステムオーディオ録音",
+    "화면 기록",
+    "화면 및 시스템 오디오 녹음",
+    "Grabación de pantalla",
+    "Grabación de pantalla y audio del sistema",
+    "Enregistrement de l’écran",
+    "Enregistrement de l’écran et des sons du système",
+    "Bildschirmaufnahme",
+    "Aufnahme von Bildschirm & Systemaudio",
+    "Gravação do ecrã",
+    "Gravação do ecrã e áudio do sistema",
+    "Gravação de Tela",
+    "Gravação da Tela e Áudio do Sistema",
+    "Rekam Layar",
+    "Perekaman Layar",
+]
+
+private func normalizedPaneTitle(_ title: String) -> String {
+    title
+        .replacingOccurrences(of: "\u{2019}", with: "'")
+        .replacingOccurrences(of: "\u{2018}", with: "'")
+        .replacingOccurrences(of: "\u{00A0}", with: " ")
+        .replacingOccurrences(of: "\u{202F}", with: " ")
+        .split(whereSeparator: { $0.isWhitespace })
+        .joined(separator: " ")
+        .lowercased()
+}
 
 private enum GuideLocale: String {
     case zhCN = "zh-CN"
@@ -875,6 +923,7 @@ private final class PermissionGuideCoordinator {
     private var isDragging = false
     private var presentation: Presentation = .hidden
     private var target = SettingsTarget()
+    private var guidedPaneTitles: Set<String> = []
     private var switchTarget: NSPoint?
     private var switchWindowSize: NSSize?
     private var authSheetVisible = false
@@ -997,10 +1046,13 @@ private final class PermissionGuideCoordinator {
         }
         if update.accessibilityGranted != true {
             presentation = update.draggedAccessibility == true ? .switchGuide : .drag
+            guidedPaneTitles = accessibilityPaneTitles
         } else if update.screenRecordingGranted != true {
             presentation = update.draggedScreenRecording == true ? .switchGuide : .drag
+            guidedPaneTitles = screenRecordingPaneTitles
         } else {
             presentation = .complete
+            guidedPaneTitles = []
         }
         cardController.update(
             accessibilityGranted: update.accessibilityGranted == true,
@@ -1082,7 +1134,12 @@ private final class PermissionGuideCoordinator {
         }
 
         if remoteDesktop && !isDragging && presentation != .hidden &&
-            !target.accepts(pid: settingsApp.processIdentifier, window: settingsInfo.windowNumber, title: settingsInfo.title) {
+            !target.accepts(
+                pid: settingsApp.processIdentifier,
+                window: settingsInfo.windowNumber,
+                title: settingsInfo.title,
+                targetTitles: guidedPaneTitles
+            ) {
             panel.orderOut(nil)
             switchPanel.orderOut(nil)
             return
@@ -1245,8 +1302,15 @@ private struct SettingsTarget {
     private var number: Int?
     private var page: String?
     private var startedAt: Date?
+    private var reachedTarget = false
 
-    mutating func accepts(pid: pid_t, window: Int, title: String?, at now: Date = Date()) -> Bool {
+    mutating func accepts(
+        pid: pid_t,
+        window: Int,
+        title: String?,
+        targetTitles: Set<String>,
+        at now: Date = Date()
+    ) -> Bool {
         if let process, process != pid || number != window { return false }
         if process == nil {
             process = pid
@@ -1254,10 +1318,24 @@ private struct SettingsTarget {
             startedAt = now
         }
         guard let title, !title.isEmpty else { return true }
-        if let page, page != title {
-            guard let startedAt, now.timeIntervalSince(startedAt) < settingsPaneSettleInterval else {
-                return false
+        let targets = Set(targetTitles.map(normalizedPaneTitle))
+        guard !targets.isEmpty else {
+            if let page, page != title {
+                guard let startedAt, now.timeIntervalSince(startedAt) < settingsPaneSettleInterval else {
+                    return false
+                }
             }
+            page = title
+            return true
+        }
+        if targets.contains(where: { normalizedPaneTitle(title).contains($0) }) {
+            page = title
+            reachedTarget = true
+            return true
+        }
+        if reachedTarget { return false }
+        guard let startedAt, now.timeIntervalSince(startedAt) < settingsPaneSettleInterval else {
+            return false
         }
         page = title
         return true
