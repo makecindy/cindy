@@ -4364,7 +4364,7 @@ function runGhostPrPublishFallback(sessionId: string, prs: readonly PrRef[]): vo
 
 export function notifyGhostSessionEvent(
   kind: 'created' | 'archived' | 'switched' | 'updated',
-  data: { sessionId: string; workdir?: string; changes?: { title?: string | null } },
+  data: { sessionId: string; workdir?: string; changes?: { title?: string } },
   shouldPublish: () => boolean | Promise<boolean> = () => true,
   onRetry: (resetPrimary?: boolean) => void = () => {},
 ): void {

@@ -7271,7 +7271,7 @@ export interface GhostEventSessionData {
 
 export interface GhostEventSessionUpdatedData extends GhostEventSessionData {
   changes: {
-    title?: string | null;
+    title?: string;
   };
 }
 
