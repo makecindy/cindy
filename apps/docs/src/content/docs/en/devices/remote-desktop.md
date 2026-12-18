@@ -32,8 +32,8 @@ sources:
   - "apps/remote-daemon/src/platform/defaultAdapter.ts"
   - "packages/device-link/src/remoteDesktopViewerSession.ts"
   - "docs/faq.md"
-verified: 2026-12-17
-verifiedRevision: 4c1ff46a6dc2fd004ef8e022730f2ce812310825
+verified: 2026-12-18
+verifiedRevision: 848dfbb37cbff4b002895672c6b29f17ba52b736
 ---
 
 Open **Remote Desktop** to see the screen, click or type yourself. To have Cindy build a project or run tests on another computer, start a task on that computer. Remote Desktop can stay off.
@@ -52,6 +52,10 @@ If tasks open but the screen does not appear, check the remote desktop switch an
 When you connect from another computer, the viewer may show the last frame while it says **Reconnecting**. Mouse and keyboard input pause until the connection recovers. If the host ends the session, another device takes over, or reconnection fails, the viewer clears the screen and shows **Disconnected** with the reason. To connect again, first close the window that says **Disconnected**. Then select the computer in the devices list and open **Remote Desktop**.
 
 On Windows, if you stop the standby service and disable or delete its scheduled task, Cindy leaves it stopped for the current account. To restore it, turn **Allow remote desktop** off and back on under **Settings → Remote Connection**.
+
+## Open a submenu that requires hovering on a phone
+
+If tapping a menu item doesn’t open its submenu, go to **Controls → Input mode → Trackpad**. Slide your finger to move the pointer onto the item and pause without tapping. When the submenu opens, slide the pointer to the option you want and tap once.
 
 ## If Windows asks for network access after an update
 
