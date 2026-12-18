@@ -30,6 +30,7 @@
     "title": "Gestión de dispositivos",
     "openDevice": "Ver detalles de {{name}}",
     "details": "Detalles del dispositivo",
+    "savedDetails": "Datos guardados",
     "retry": "Reintentar",
     "unknown": "No disponible",
     "notFound": "Este dispositivo ya no está en tu cuenta.",

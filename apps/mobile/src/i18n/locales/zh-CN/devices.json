@@ -30,6 +30,7 @@
     "title": "设备管理",
     "openDevice": "查看 {{name}} 的设备详情",
     "details": "设备详情",
+    "savedDetails": "上次获取的信息",
     "retry": "重试",
     "unknown": "暂无信息",
     "notFound": "该设备已不在你的账号中。",
