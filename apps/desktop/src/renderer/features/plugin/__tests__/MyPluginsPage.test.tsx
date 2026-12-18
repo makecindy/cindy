@@ -1792,4 +1792,55 @@ describe('installation state and published content', () => {
     expect(notes.isConnected).toBe(true);
     expect(within(published).queryByText(`${prefix}.loading`)).toBeNull();
   });
+
+  it('keeps the loaded icon URL when navigating into detail and back to the list with rotated signed URLs', async () => {
+    const api = reader();
+    const initialIconUrl = 'https://oss.example.test/my-plugin.png?sig=initial';
+    const detailIconUrl = 'https://oss.example.test/my-plugin.png?sig=detail';
+    const returnedIconUrl = 'https://oss.example.test/my-plugin.png?sig=returned';
+    const freshAt = new Date().toISOString();
+    let listCall = 0;
+    vi.mocked(api.list).mockImplementation(async () => {
+      listCall += 1;
+      return {
+        plugins: [{ ...detail.plugin, iconUrl: listCall === 1 ? initialIconUrl : returnedIconUrl }],
+        nextCursor: null,
+        queriedAt: freshAt,
+      };
+    });
+    vi.mocked(api.detail).mockResolvedValue({
+      ...detail,
+      plugin: { ...detail.plugin, iconUrl: detailIconUrl },
+      queriedAt: freshAt,
+    });
+    const { container } = render(
+      <MemoryRouter initialEntries={['/plugins?myPlugins=1']}>
+        <MyPluginsPage
+          reader={api}
+          localPlugins={[]}
+          installedPluginCount={0}
+          cache={{}}
+          onSubmitUpdate={vi.fn()}
+          onViewLocal={vi.fn()}
+        />
+      </MemoryRouter>,
+    );
+
+    const rowButton = await screen.findByRole('button', { name: /My Plugin/ });
+    const listImg = rowButton.querySelector('img');
+    expect(listImg?.getAttribute('src')).toBe(initialIconUrl);
+    fireEvent.load(listImg!);
+
+    fireEvent.click(rowButton);
+    await waitForManagement();
+    const detailImg = container.querySelector('.plugin-detail-identity-icon img');
+    expect(detailImg?.getAttribute('src')).toBe(initialIconUrl);
+
+    fireEvent.click(screen.getByRole('button', { name: `${prefix}.backToPublish` }));
+    await waitFor(() => expect(listCall).toBeGreaterThanOrEqual(2));
+    const returnedRow = await screen.findByRole('button', { name: /My Plugin/ });
+    const returnedImg = returnedRow.querySelector('img');
+    expect(returnedImg?.getAttribute('src')).toBe(initialIconUrl);
+    expect(returnedImg?.className).not.toContain('opacity-0');
+  });
 });

@@ -60,6 +60,56 @@ import './plugin-detail-layout.css';
 import './plugin-publish-list.css';
 
 const copy = 'settings.ghosts.contribution';
+const REUSE_SIGNED_ICON_MAX_AGE_MS = 4 * 60_000;
+
+function reuseContributionIconUrl(
+  previous: MyPluginView | null | undefined,
+  next: MyPluginView,
+  previousQueriedAt?: string,
+): MyPluginView {
+  if (!previous?.iconUrl || !next.iconUrl || previous.iconUrl === next.iconUrl) return next;
+  const queriedAtMs = previousQueriedAt ? Date.parse(previousQueriedAt) : Number.NaN;
+  if (Number.isFinite(queriedAtMs) && Date.now() - queriedAtMs >= REUSE_SIGNED_ICON_MAX_AGE_MS) {
+    return next;
+  }
+  const sameRevision =
+    previous.updatedAt === next.updatedAt &&
+    previous.market.releaseId === next.market.releaseId &&
+    previous.latestSubmission?.releaseId === next.latestSubmission?.releaseId;
+  return sameRevision ? { ...next, iconUrl: previous.iconUrl } : next;
+}
+
+function mergeMyPluginPage(
+  previous: MyPluginPageView | null,
+  next: MyPluginPageView,
+): MyPluginPageView {
+  if (!previous?.plugins.length) return next;
+  const byId = new Map(previous.plugins.map((item) => [item.pluginId, item]));
+  let reused = false;
+  const plugins = next.plugins.map((item) => {
+    const merged = reuseContributionIconUrl(byId.get(item.pluginId), item, previous.queriedAt);
+    if (merged !== item) reused = true;
+    return merged;
+  });
+  return reused ? { ...next, plugins } : next;
+}
+
+function MyPluginRowIcon({
+  entry,
+  localIconDataUrl,
+}: {
+  entry: Pick<MyPluginView, 'pluginId' | 'name' | 'iconUrl'>;
+  localIconDataUrl?: string;
+}) {
+  return (
+    <GhostPluginIcon
+      iconDataUrl={entry.iconUrl ?? undefined}
+      placeholderIconDataUrl={localIconDataUrl}
+      iconId={entry.pluginId}
+      iconName={entry.name}
+    />
+  );
+}
 
 export interface MyPluginsPageCache {
   ownerKey?: string;
@@ -315,17 +365,29 @@ export function MyPluginsPage({
           setInstallationRead({ owner, pluginId: selectedId, revision: installedRevision });
           setWriteRead(JSON.stringify([owner, selectedId, installedRevision]));
           setLocalRead(JSON.stringify([owner, selectedId, installedRevision]));
-          setDetail((previous) =>
-            cursor && previous?.plugin.pluginId === selectedId
+          setDetail((previous) => {
+            const listedMatch = publicListPage.current?.plugins.find((entry) => entry.pluginId === selectedId);
+            const fallbackPrevious =
+              previous?.plugin.pluginId === selectedId ? previous.plugin : listedMatch;
+            const fallbackQueriedAt =
+              previous?.plugin.pluginId === selectedId ? previous.queriedAt : publicListPage.current?.queriedAt;
+            const pluginWithReusedIcon = reuseContributionIconUrl(
+              fallbackPrevious,
+              result.plugin,
+              fallbackQueriedAt,
+            );
+            const nextResult =
+              pluginWithReusedIcon === result.plugin ? result : { ...result, plugin: pluginWithReusedIcon };
+            return cursor && previous?.plugin.pluginId === selectedId
               ? {
-                  ...result,
-                  history: [...previous.history, ...result.history].filter(
+                  ...nextResult,
+                  history: [...previous.history, ...nextResult.history].filter(
                     (item, index, all) =>
                       all.findIndex((entry) => entry.eventId === item.eventId) === index,
                   ),
                 }
-              : result,
-          );
+              : nextResult;
+          });
         } else {
           const result = await reader.list({ query, filter, ...(cursor ? { cursor } : {}) });
           if (!mounted.current || request.current !== id || currentOwner.current !== owner) return;
@@ -339,7 +401,7 @@ export function MyPluginsPage({
                       all.findIndex((entry) => entry.pluginId === item.pluginId) === index,
                   ),
                 }
-              : result,
+              : mergeMyPluginPage(previous, result),
           );
         }
         lastRefresh.current = Date.now();
@@ -466,7 +528,12 @@ export function MyPluginsPage({
     window.addEventListener('offline', offline);
     return () => { window.removeEventListener('online', online); window.removeEventListener('offline', offline); };
   }, [refreshAll]);
+  const scrollRestoredView = useRef<string | null>(null);
   useLayoutEffect(() => {
+    const viewKey = selectedId ? `detail:${selectedId}` : teamPluginId ? `team:${teamPluginId}` : 'list';
+    if (!selectedId && !teamPluginId && !page) return;
+    if (scrollRestoredView.current === viewKey) return;
+    scrollRestoredView.current = viewKey;
     if (scrollFrame.current)
       scrollFrame.current.scrollTop = selectedId ? 0 : listScroll.current;
   }, [selectedId, page, teamPluginId]);
@@ -539,6 +606,29 @@ export function MyPluginsPage({
 
   const currentDetail = detail?.plugin.pluginId === selectedId ? detail : null;
   const plugin = currentDetail?.plugin;
+  const localIconByInstanceId = useMemo(
+    () =>
+      new Map(
+        localPlugins
+          .filter((item) => Boolean(item.iconDataUrl))
+          .map((item) => [item.id, item.iconDataUrl!] as const),
+      ),
+    [localPlugins],
+  );
+  const detailLocalIconDataUrl = plugin?.localInstanceId
+    ? localIconByInstanceId.get(plugin.localInstanceId)
+    : undefined;
+  const sortedPublicPlugins = useMemo(
+    () =>
+      page?.plugins.length
+        ? [...page.plugins].sort(
+            (a, b) =>
+              Number(b.latestSubmission?.reviewStatus === 'rejected') -
+              Number(a.latestSubmission?.reviewStatus === 'rejected'),
+          )
+        : [],
+    [page?.plugins],
+  );
   const installationIsCurrent = installedRevision === undefined ||
     (installationRead?.owner === ownerKey && installationRead.pluginId === selectedId &&
       installationRead.revision === installedRevision);
@@ -954,7 +1044,9 @@ export function MyPluginsPage({
           {isDetail ? (
             <header>
               {plugin ? (
-                <PluginDetailHero id={plugin.pluginId} name={plugin.name} iconDataUrl={plugin.iconUrl ?? undefined}
+                <PluginDetailHero id={plugin.pluginId} name={plugin.name}
+                  iconDataUrl={plugin.iconUrl ?? undefined}
+                  placeholderIconDataUrl={detailLocalIconDataUrl}
                   author={plugin.displayAuthor} publisherKind={plugin.publisherKind}
                   status={plugin.market.state === 'available' ? undefined : marketStatus}
                   marketItem={listedDetail} version={listedVersion} versionLabel="listed" actions={submitVersionAction} />
@@ -1052,11 +1144,9 @@ export function MyPluginsPage({
                   {showTeamGroup && !listEmpty && publicEmpty ? (
                     <p className="pb-2 text-14 leading-[1.714] text-[var(--text-tertiary)]">{t(`${copy}.${query || filter !== 'all' ? 'noMatches' : 'empty'}`)}</p>
                   ) : null}
-                  {page?.plugins.length ? (
+                  {sortedPublicPlugins.length ? (
                     <ul className="-mx-3 grid gap-0.5">
-                      {[...page.plugins].sort((a, b) =>
-                        Number(b.latestSubmission?.reviewStatus === 'rejected') - Number(a.latestSubmission?.reviewStatus === 'rejected'),
-                      ).map((entry) => {
+                      {sortedPublicPlugins.map((entry) => {
                         const local = listInstallationRead === JSON.stringify([ownerKey, installedRevision]) && navigator.onLine
                           ? entry.localInstallation : undefined;
                         const review = reviewUpdates.updates.find(item => item.pluginId === entry.pluginId && item.unread);
@@ -1081,7 +1171,14 @@ export function MyPluginsPage({
                               onClick={() => openDetail(entry.pluginId)}
                             >
                               <span className="plugin-publish-list-icon flex">
-                                <GhostPluginIcon iconDataUrl={entry.iconUrl ?? undefined} iconId={entry.pluginId} iconName={entry.name} />
+                                <MyPluginRowIcon
+                                  entry={entry}
+                                  localIconDataUrl={
+                                    entry.localInstanceId
+                                      ? localIconByInstanceId.get(entry.localInstanceId)
+                                      : undefined
+                                  }
+                                />
                               </span>
                               <span className="plugin-publish-list-info grid min-w-0 gap-px">
                                 <span className="flex flex-wrap items-center gap-x-2 gap-y-1 text-15 font-medium leading-[1.4] text-[var(--text-primary)]">
