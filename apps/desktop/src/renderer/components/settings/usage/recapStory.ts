@@ -149,6 +149,7 @@ export function analyzeYear(
     run = periods[i - 1]?.leaders[0] === period.leaders[0] ? run + 1 : 1;
     if (run > longest.length) longest = { length: run, index: i, model: period.leaders[0] };
   }
+  const modelRoll = planModelRoll(ranked.length);
   const [combo, comboTokens] = rank(pairs)[0];
   const [model, engine] = JSON.parse(combo) as [string, string];
   const computers = history.activeComputersByYear?.[data.year];
@@ -162,7 +163,8 @@ export function analyzeYear(
     },
     periods,
     timeline,
-    dayTimes: planDayTimes(timeline),
+    modelRoll,
+    dayTimes: planDayTimes(timeline, modelRoll.durationMs),
     daily,
     changes,
     longest,
@@ -173,7 +175,24 @@ export function analyzeYear(
 export type Story = NonNullable<ReturnType<typeof analyzeYear>>;
 type RankedDay = { tokens: number; top: { model: number; rank: number }[] };
 
-function planDayTimes(days: RankedDay[]) {
+export const MODEL_ROWS = 8;
+
+function planModelRoll(count: number) {
+  const travel = count - MODEL_ROWS;
+  if (travel <= 0) return { durationMs: count <= 3 ? 3000 : 4000, times: undefined };
+  const durationMs = Math.min(10000, 4000 + 500 * Math.ceil(travel / 4));
+  const start = 1500,
+    end = durationMs - 950;
+  const ramp = Math.min(4, travel / 2);
+  const edgeTime = (distance: number) => (distance < ramp ? 2 * Math.sqrt(distance * ramp) : distance + ramp);
+  const times = Array.from({ length: travel + 1 }, (_, i) => {
+    const t = edgeTime(Math.min(i, travel - i)) / (travel + 2 * ramp);
+    return start + (end - start) * (i <= travel / 2 ? t : 1 - t);
+  });
+  return { durationMs, times };
+}
+
+function planDayTimes(days: RankedDay[], modelDurationMs: number) {
   if (days.length < 2) return [0];
   const weights = days.slice(1).map((day, i) => {
     const prev = days[i];
@@ -185,7 +204,8 @@ function planDayTimes(days: RankedDay[]) {
     return 70 + (leadChanged ? 180 : ranksChanged ? 70 : 0);
   });
   const sum = (values: number[]) => values.reduce((a, b) => a + b, 0);
-  const duration = Math.min(28000, 4000 + Math.round(sum(weights) / 1000) * 1000);
+  const timelineBudget = 28000 - Math.max(0, modelDurationMs - RECAP_PAGE_MS);
+  const duration = Math.min(timelineBudget, 4000 + Math.round(sum(weights) / 1000) * 1000);
   const smooth = weights.map(
     (weight, i) => ((weights[i - 1] ?? weight) + 2 * weight + (weights[i + 1] ?? weight)) / 4,
   );
@@ -205,7 +225,7 @@ function planDayTimes(days: RankedDay[]) {
 export function timelinePosition(times: number[], elapsed: number) {
   let left = 0,
     right = times.length - 1;
-  if (elapsed <= 0) return 0;
+  if (elapsed <= times[0]) return 0;
   if (elapsed >= times[right]) return right;
   while (right - left > 1) {
     const mid = Math.floor((left + right) / 2);
@@ -270,7 +290,7 @@ export function storyFrames(
     startMs += durationMs;
   }
   push('intro', base[0].title, base[0].value, base[4].note, 2500);
-  push('models', words.models, models[0].name, format(models[0].tokens), models.length > 3 ? 4000 : 3000);
+  push('models', words.models, models[0].name, format(models[0].tokens), story.modelRoll.durationMs);
   if (dayTimes.length > 1) {
     push(
       'timeline',

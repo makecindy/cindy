@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  MODEL_ROWS,
   analyzeYear,
   currentConnections,
   cursorPosition,
@@ -153,6 +154,38 @@ describe('Cindy usage story', () => {
       date(count - 1),
     );
   }
+  it('holds the first and last ranks, and includes every model during the scroll', () => {
+    for (const count of [1, 8, 9, 15, 57, 120]) {
+      const record = historyOf(count, (i) => 'M' + i);
+      const { times, durationMs } = record.story.modelRoll;
+      const list = yearFrames(record).find((scene) => scene.chapter?.kind === 'models')!;
+      expect(sceneDuration(list)).toBe(durationMs);
+      if (count <= MODEL_ROWS) {
+        expect(times).toBeUndefined();
+        continue;
+      }
+      expect(times).toHaveLength(count - MODEL_ROWS + 1);
+      expect(timelinePosition(times!, 1400)).toBe(0);
+      expect(timelinePosition(times!, durationMs - 850)).toBe(count - MODEL_ROWS);
+      const visible = new Set<number>();
+      for (let frame = 0; frame < (durationMs * 24) / 1000; frame++) {
+        const start = timelinePosition(times!, (frame * 1000) / 24);
+        for (let i = Math.ceil(start); i < Math.floor(start) + MODEL_ROWS; i++) visible.add(i);
+      }
+      expect(visible.size).toBe(count);
+      times!.forEach((ms, i) => expect(cursorPosition(times!, ms)).toBe(i));
+    }
+  });
+  it('budgets a long ranking within the full recap without dropping active days', () => {
+    const record = historyOf(366, (i) => 'Model ' + (i % 57));
+    const frames = yearFrames(record);
+    expect(frames.reduce((sum, s) => sum + sceneDuration(s), 0)).toBeLessThanOrEqual(52000);
+    const times = record.story.dayTimes;
+    const shown = new Set(
+      Array.from({ length: (times.at(-1)! * 24) / 1000 }, (_, i) => cursorPosition(times, (i * 1000) / 24)),
+    );
+    expect(shown.size).toBe(366);
+  });
   it('moves continuously over long idle stretches without losing calendar weeks or active dates', () => {
     const record = sample(
       [row('2026-06-11', 'A', 1), row('2026-06-18', 'A', 2), row('2026-12-18', 'B', 3)],

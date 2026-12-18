@@ -1,4 +1,4 @@
-import { timelinePosition, type Story } from '../components/settings/usage/recapStory';
+import { MODEL_ROWS, timelinePosition, type Story } from '../components/settings/usage/recapStory';
 import type { YearRecap, RecapScene } from '../components/settings/usage/yearRecap';
 import { formatRecapTokens } from '../components/settings/usage/yearRecap';
 
@@ -20,7 +20,7 @@ const colors = [
   '#f799ed',
   '#e2c292',
 ];
-const trackColor = (i: number) => colors[i] ?? 'hsl(' + ((i * 137.5) % 360) + ' 76% 68%)';
+const trackColor = (i: number) => colors[i] ?? 'hsl(' + ((i * 137.5) % 360) + ' 76% 77%)';
 const ease = (x: number) => 1 - (1 - Math.max(0, Math.min(1, x))) ** 3;
 const day = (s: string) => s.slice(5).replace('-', '.');
 const tau = 2 * Math.PI;
@@ -134,7 +134,13 @@ export function drawStory(
   if (logo.naturalWidth) c.drawImage(logo, margin, 17, 62, 21);
   type(words.report + '   /   ' + data.year, right, 33, 12, 620, muted, width - 78, 'right');
 
-  const railProgress = kind === 'timeline' ? position / Math.max(1, timeline.length - 1) : ease(ms / 1850);
+  const scroll = kind === 'models' ? story.modelRoll.times : undefined;
+  const offset = scroll ? timelinePosition(scroll, ms) : 0;
+  const railProgress = scroll
+    ? offset / (scroll.length - 1)
+    : kind === 'timeline'
+      ? position / Math.max(1, timeline.length - 1)
+      : ease(ms / 1850);
   rect(margin, 49, width, 1.5, line);
   rect(margin, 49, width * railProgress, 1.5, colors[0]);
   for (let i = 0; i <= 6; i++)
@@ -168,23 +174,39 @@ export function drawStory(
     type(scene.title + '  (' + list.length + ')', margin, 91, 25, 790, paper, width * 0.7);
     type(words.share, right, 90, 14, 600, muted, width * 0.28, 'right');
     const rows =
-      list.length > 6
+      !isModel && list.length > 6
         ? [...list.slice(0, 5), { name: words.rest, tokens: list.slice(5).reduce((a, v) => a + v.tokens, 0) }]
         : list;
-    const step = Math.min(58, 242 / rows.length);
-    rows.forEach(({ name, tokens }, i) => {
-      const y = 126 + i * step,
-        fill = colors[i],
-        share = tokens / total;
-      const progress = ease((ms - 95 * i) / 970);
-      if (isModel) type(String(i + 1).padStart(2, '0'), margin, y, 13, 760, fill);
+    const visible = Math.min(MODEL_ROWS, rows.length);
+    const compact = visible > 6;
+    const step = Math.min(58, 244 / visible);
+    const first = Math.floor(offset);
+    const top = 103;
+    const bottom = top + visible * step;
+    c.save();
+    c.beginPath();
+    c.rect(margin, top, width, bottom - top);
+    c.clip();
+    for (let i = first; i < Math.min(rows.length, first + visible + 1); i++) {
+      const { name, tokens } = rows[i];
+      const y = top + (compact ? 18 : 23) + (i - offset) * step;
+      const fill = trackColor(i);
+      const share = tokens / total;
+      const progress = ease((ms - 70 * Math.min(i, visible - 1)) / 900);
+      c.save();
+      if (scroll) c.globalAlpha *= Math.min(1, Math.max(0, (y - top) / 15), Math.max(0, (bottom - y) / 12));
+      if (isModel) type(String(i + 1).padStart(2, '0'), margin, y, 13, 760, fill, 22);
       else dot(margin + 7, y - 5, 5, fill);
-      type(name, margin + 25, y, 17, 715, paper, width * 0.44);
+      type(name, margin + 26, y, compact ? 16 : 17, 715, paper, width * 0.44);
       type(money(tokens), right - width * 0.195, y, 13, 550, muted, width * 0.265, 'right');
-      type(pct(share), right, y, 17, 760, fill, width * 0.18, 'right');
-      rect(margin, y + 9, width, 5, line, 3);
-      rect(margin, y + 9, Math.max(1, width * share * progress), 5, fill, 3);
-    });
+      type(pct(share), right, y, compact ? 16 : 17, 760, fill, width * 0.18, 'right');
+      const barY = y + (compact ? 7 : 9);
+      const height = compact ? 2 : 5;
+      rect(margin, barY, width, height, line, 3);
+      rect(margin, barY, Math.max(1, width * share * progress), height, fill, 3);
+      c.restore();
+    }
+    c.restore();
   } else if (kind === 'timeline' && chart) {
     const { left, span, x, y, series } = chart;
     const start = Math.floor(position);

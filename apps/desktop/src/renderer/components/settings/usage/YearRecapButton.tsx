@@ -27,7 +27,14 @@ import { USAGE_DEVICE_ALL, USAGE_DEVICE_LOCAL } from './UsageDeviceSelect';
 import { buildYearRecaps, recapScenes, sceneDuration, type YearRecap, type RecapScene } from './yearRecap';
 import { recapThemes, type RecapTheme } from './recapThemes';
 import { getCachedProvidersSnapshot, hasProvidersSnapshotLoadFailed } from '@/lib/providersSnapshotStore';
-import { analyzeYear, currentConnections, cursorPosition, storyFrames, storyWords } from './recapStory';
+import {
+  MODEL_ROWS,
+  analyzeYear,
+  currentConnections,
+  cursorPosition,
+  storyFrames,
+  storyWords,
+} from './recapStory';
 import { createRecapMovie } from './recapMovie';
 
 function Cover({
@@ -135,13 +142,16 @@ function Player({
     () => (theme === 'story' ? storyFrames(data, baseScenes, storyWords(t), i18n.language) : baseScenes),
     [data, baseScenes, theme, t, i18n.language],
   );
-  const [periodIndex, setPeriodIndex] = useState(0);
+  const [positionIndex, setPositionIndex] = useState(0);
   const last = page === scenes.length - 1;
   const scene = scenes[page];
   const timeline = scene.chapter?.kind === 'timeline' ? data.story?.timeline : undefined;
-  const dayTimes = timeline && data.story?.dayTimes;
-  const selectedPeriod = timeline?.[periodIndex];
-  const periodLabel = selectedPeriod
+  const roll = scene.chapter?.kind === 'models' ? data.story?.modelRoll.times : undefined;
+  const seekTimes = roll ?? (timeline && data.story?.dayTimes);
+  const index = Math.min(positionIndex, (seekTimes?.length ?? 1) - 1);
+  const selectedPeriod = timeline?.[index];
+  const visibleModels = roll ? data.story?.models.slice(index, index + MODEL_ROWS) : undefined;
+  const positionLabel = selectedPeriod
     ? [
         selectedPeriod.from,
         selectedPeriod.to,
@@ -155,7 +165,12 @@ function Player({
             '%',
         ),
       ].join(' · ')
-    : '';
+    : (visibleModels
+        ?.map(
+          (m, i) =>
+            index + i + 1 + ' · ' + m.name + ' · ' + m.tokens.toLocaleString(i18n.language) + ' tokens',
+        )
+        .join(' / ') ?? '');
   const spoken = [scene.title, scene.value, scene.note, ...(scene.stats?.flat() ?? [])];
   if (scene.exact && !spoken.includes(scene.exact)) spoken.push(scene.exact);
   const [narrow, setNarrow] = useState(true);
@@ -240,7 +255,7 @@ function Player({
     if (!movie || !shown) return;
     const draw = (ms: number) => {
       try {
-        if (dayTimes) setPeriodIndex(cursorPosition(dayTimes, ms));
+        if (seekTimes) setPositionIndex(cursorPosition(seekTimes, ms));
         movie.draw(scene, page, ms, source);
       } catch {
         setTheme('mountains');
@@ -248,10 +263,15 @@ function Player({
         setPaused(true);
       }
     };
+    const pageAt = (ms: number) =>
+      roll ? Math.floor((ms / sceneDuration(scene)) * (Math.ceil((roll.length - 1) / MODEL_ROWS) + 1)) : 0;
     const drawCurrent = () => {
-      if (dayTimes && (paused || reduced)) {
-        const index = cursorPosition(dayTimes, time.current);
-        draw(dayTimes[index]);
+      if (roll && reduced && !paused) {
+        const pageIndex = pageAt(time.current);
+        draw(roll[Math.min(roll.length - 1, pageIndex * MODEL_ROWS)]);
+      } else if (seekTimes && (paused || reduced)) {
+        const index = cursorPosition(seekTimes, time.current);
+        draw(seekTimes[index]);
       } else draw(reduced || ended ? sceneDuration(scene) / 2 : time.current);
     };
     drawCurrent();
@@ -271,8 +291,10 @@ function Player({
         }
         if (
           !reduced ||
-          (dayTimes &&
-            cursorPosition(dayTimes, time.current) !== cursorPosition(dayTimes, time.current - delta))
+          pageAt(time.current) !== pageAt(time.current - delta) ||
+          (timeline &&
+            seekTimes &&
+            cursorPosition(seekTimes, time.current) !== cursorPosition(seekTimes, time.current - delta))
         )
           drawCurrent();
       }
@@ -280,23 +302,25 @@ function Player({
     };
     frame = requestAnimationFrame(update);
     return () => cancelAnimationFrame(frame);
-  }, [scene, page, last, shown, paused, reduced, movie, source, ended, dayTimes]);
+  }, [scene, page, last, shown, paused, reduced, movie, source, ended, seekTimes, roll, timeline]);
 
   function seek(to: number, play = false) {
     if (to < 0 || to >= scenes.length) return;
-    time.current = play || scenes[to].chapter?.kind === 'timeline' ? 0 : sceneDuration(scenes[to]) / 2;
+    const target = scenes[to].chapter?.kind;
+    const modelStart = target === 'models' ? data.story?.modelRoll.times?.[0] : undefined;
+    time.current = play || target === 'timeline' ? 0 : (modelStart ?? sceneDuration(scenes[to]) / 2);
     setEnded(false);
     setCopied('ready');
     setPage(to);
     setPaused(!play);
   }
 
-  function inspectPeriod(i: number) {
-    if (!dayTimes) return;
-    const elapsed = dayTimes[i];
+  function inspectPosition(i: number) {
+    if (!seekTimes) return;
+    const elapsed = seekTimes[i];
     time.current = elapsed;
     setPaused(true);
-    setPeriodIndex(i);
+    setPositionIndex(i);
     if (movie) movie.draw(scene, page, elapsed, source);
   }
 
@@ -364,23 +388,23 @@ function Player({
         <div className="sr-only" aria-live="polite" aria-atomic="true">
           {spoken.join(' · ')}
         </div>
-        {timeline && (
+        {seekTimes && (
           <div
             className="mx-auto flex max-w-[420px] items-center gap-3 pt-2 text-12 text-[var(--text-secondary)]"
             onKeyDown={(e) => e.stopPropagation()}
           >
-            <span>{timeline[0].from.slice(5)}</span>
+            <span>{timeline ? timeline[0].from.slice(5) : '#' + (index + 1)}</span>
             <Slider
               aria-label={scene.title}
-              aria-valuetext={periodLabel}
+              aria-valuetext={positionLabel}
               className="flex-1"
               min={0}
-              max={timeline.length - 1}
+              max={seekTimes.length - 1}
               step={1}
-              value={[periodIndex]}
-              onValueChange={([i]) => inspectPeriod(i)}
+              value={[index]}
+              onValueChange={([i]) => inspectPosition(i)}
             />
-            <span>{timeline[timeline.length - 1].to.slice(5)}</span>
+            <span>{timeline ? timeline[timeline.length - 1].to.slice(5) : '#' + (index + MODEL_ROWS)}</span>
           </div>
         )}
         <div className="flex gap-1">
