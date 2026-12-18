@@ -1764,7 +1764,26 @@ export function createTurnExecutor(deps) {
     isRecovering(id) { return recovery?.isRecovering(id) === true; },
     reconcileIdle(id) {
       const turn = turns.get(id);
-      if (!turn?.abortRequested || turn.terminal || turn.session?.isTurnRunning?.() !== false) return false;
+      if (!turn || turn.terminal || turn.session?.isTurnRunning?.() !== false) return false;
+      if (!turn.abortRequested) {
+        const session = turn.session;
+        if (!turn.running || !deps.isCurrent() || deps.isStoppingRuntime() || deps.isProfileHeld?.()
+          || turn.assertMarkerCurrent || turn.exclusiveReservation || turn.silentStopPending
+          || recovery?.isRecovering(id) || deps.isAutoResumeHeld?.(id)
+          || deps.getMaker()?.getSession(id) !== session || bindings.get(id)?.session !== session
+          || session.hasStartedClosing?.() || typeof turn.generation !== 'number'
+          || session.getTurnGeneration() !== turn.generation) return false;
+        const observed = session.getObservedCurrentTurnTerminal?.();
+        if (observed?.kind !== 'done' || observed.generation !== turn.generation) return false;
+        try { turn.check(); } catch { return false; }
+        turn.terminalMeta = { sessionInstanceId: session.instanceId, sessionTurnGeneration: turn.generation };
+        settleGitBaseline(id, turn, 'end');
+        noteClaudeSessionTurnState(id, false);
+        deps.usage?.noteTurnEnded(id);
+        listActivityInTurn.delete(id);
+        deps.productTurn?.listActivity.deleteSession(id);
+        deps.turnNotificationRegistry?.clearSession(id);
+      }
       void finish(id, turn);
       return false;
     },
