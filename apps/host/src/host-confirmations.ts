@@ -245,6 +245,10 @@ export function createHostConfirmations(options: {
     sendToDocument,
     sendPromptToDocument,
     documentConnectionId,
+    assertEndorsed(registration: DocumentRegistration) {
+      const id = documentConnectionId(registration);
+      if (id === null || !connections.get(id)?.windowRole) throw new Error('PERMISSION_DENIED');
+    },
     selectPromptDocument,
     captureDocument: documents.capture,
     confirmDocument: (

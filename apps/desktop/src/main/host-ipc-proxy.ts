@@ -1,5 +1,5 @@
 import { createPrivacyDispatch } from './privacyConsentCore.js';
-import { stripWindowMetadata, type CaptureTrafficWindowInput, type HostWindowRoles } from './hostWindowRoleCore.js';
+import { stripWindowMetadata, nativeWindowPublicKeySpki, type CaptureTrafficWindowInput, type HostWindowRoles } from './hostWindowRoleCore.js';
 import {
   createHostMarketShareProxyGuard,
   isMarketShareGuardedChannel,
@@ -26,6 +26,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import type { IpcMainEvent, IpcMainInvokeEvent } from 'electron';
 import {
   HOST_INSTANCE_HEADER,
+  HOST_WINDOW_KEY_HEADER,
   HOST_IPC_CONTRACT_HEADER,
   HOST_IPC_CALLER_DOCUMENT_HEADER,
   HOST_IPC_FOCUS_CHANNEL,
@@ -206,7 +207,7 @@ export function createHostIpcProxy(deps: HostIpcProxyDeps): HostIpcProxy {
           'content-type': 'application/json',
           authorization: `Bearer ${deps.token}`,
           ...(options.uiLocale ? { 'accept-language': options.uiLocale } : {}),
-          ...(options.instance ? { [HOST_INSTANCE_HEADER]: options.instance } : {}),
+          ...(options.instance ? { [HOST_INSTANCE_HEADER]: options.instance, [HOST_WINDOW_KEY_HEADER]: nativeWindowPublicKeySpki } : {}),
           ...(document?.id !== undefined ? { [HOST_IPC_CALLER_DOCUMENT_HEADER]: document.id } : {}),
           ...(options.streamId ? { [MODEL_CONNECTION_HEADER]: options.streamId } : {}),
           ...(document?.paging ? { [MODEL_CONNECTION_HEADER]: document.paging.connection,

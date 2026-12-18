@@ -749,6 +749,7 @@ export function createChatHistory(input: {
     },
     cursor(room: string) { return states.get(room)?.cursor; },
     generation(room: string) { return states.get(room)?.generation; },
+    cachedRooms: (): string[] => [...states.keys()],
     cachedMessages: <M extends ChatHistoryMessage>(room: string): M[] => {
       assertCurrent();
       const state = states.get(room);

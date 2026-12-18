@@ -3827,6 +3827,24 @@ describe('nodeRuntimeBroker · 任务执行引擎进程(harnesses)', () => {
     return { broker, spawned, warn };
   }
 
+  it('counts a task engine for maintenance while it starts or stops, but not while its started session waits between turns', async () => {
+    const { broker, spawned } = setupHarness(harnessGhost(), false);
+    try {
+      expect(broker.maintenanceActiveCount()).toBe(0);
+      const starting = broker.spawnHarness('node-ghost', 'dsh');
+      await vi.waitFor(() => expect(spawned).toHaveLength(1));
+      expect(broker.maintenanceActiveCount()).toBe(1);
+      spawned[0]!.proc.emit('spawn');
+      await starting;
+      expect(broker.maintenanceActiveCount()).toBe(0);
+      spawned[0]!.proc.kill = () => true;
+      broker.stop('node-ghost');
+      expect(broker.maintenanceActiveCount()).toBe(1);
+      spawned[0]!.proc.emit('exit', 0, null);
+      expect(broker.maintenanceActiveCount()).toBe(0);
+    } finally { broker.destroyAll(); }
+  });
+
   it.each(['retiring', 'unknown'] as const)('reports %s admission as stopped before allocating harness resources', async state => {
     const gate = new PluginRetirement({ identity: () => ({ owner: 'anonymous', revision: 'r1' }),
       invalidate() {}, revoke: async () => { if (state === 'unknown') throw new Error('revocation failed'); } });
