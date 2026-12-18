@@ -58,6 +58,7 @@ import {
   encodeImTargetId,
   DINGTALK_OFFICIAL_FORMATTING,
   IM_CHANNEL_FORMATTING,
+  officialAttachmentLimit,
   officialChannelFormatting,
   type OutboundFileStream,
   type ImOutboundAdapter,
@@ -2392,6 +2393,15 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
   }
 
   return {
+    maxFileBytes(target) {
+      const { channel, transport } = target;
+      if (transport !== 'official' || (channel !== 'telegram' && channel !== 'feishu' && channel !== 'discord')) return undefined;
+      const avail = getImOutboundBridge()?.availability()[channel];
+      // Offline connections keep the channel default so the send reports the connection error, not a size error.
+      if (!avail?.connected) return undefined;
+      return officialAttachmentLimit(channel, !!avail.serverSupportsAttachmentUpload, avail.attachmentMaxBytes);
+    },
+
     async listTargets(filter, assertCurrent): Promise<ImOutboundListResult> {
       const targets: ImOutboundTargetEntry[] = [];
       const channels: ImOutboundChannelStatus[] = [];

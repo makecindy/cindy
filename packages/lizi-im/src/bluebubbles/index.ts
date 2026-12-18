@@ -1,5 +1,6 @@
 import { openAsBlob } from 'node:fs';
 import fs from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { lookup } from 'node:dns/promises';
@@ -1104,20 +1105,32 @@ export class BlueBubblesIM extends BaseIM implements TextChannelIM {
   sendMarkdownText(chatId: string, text: string): Promise<{ messageId: string }> { return this.sendText(chatId, text); }
   async sendFile(chatId: string, absPath: string, displayName?: string): Promise<SendFileResult & { deliveryError?: typeof AUTOMATION_DENIED | 'BLUEBUBBLES_SEND_UNKNOWN' }> {
     const { generation } = this.target(chatId);
-    let file: Blob;
     try {
       const stat = await fs.stat(absPath);
       if (!stat.isFile()) return { ok: false, reason: 'NOT_FOUND' };
-      file = await openAsBlob(absPath);
-      if (!file.size) return { ok: false, reason: 'EMPTY' };
+      if (!stat.size) return { ok: false, reason: 'EMPTY' };
     } catch { return { ok: false, reason: 'NOT_FOUND' }; }
-    this.assertLive(generation);
-    const name = path.basename(displayName ?? absPath);
-    try { return { ok: true, ...await this.send(chatId, null, (api, id) => api.sendFile(chatId, file, name, id)) }; }
-    catch (error) {
-      const deliveryError = error instanceof BlueBubblesApiError && error.code === AUTOMATION_DENIED
-        ? AUTOMATION_DENIED : 'BLUEBUBBLES_SEND_UNKNOWN';
-      return { ok: false, reason: 'SEND_FAIL', deliveryError };
+    // A file-backed Blob fails outside the request promise if its file changes, so stream a private copy.
+    let snapshot: string | undefined;
+    try {
+      let file: Blob;
+      try {
+        snapshot = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-bb-send-'));
+        const copy = path.join(snapshot, 'attachment');
+        await fs.copyFile(absPath, copy, fs.constants.COPYFILE_FICLONE);
+        file = await openAsBlob(copy);
+      } catch { return { ok: false, reason: 'SEND_FAIL' }; }
+      if (!file.size) return { ok: false, reason: 'EMPTY' };
+      this.assertLive(generation);
+      const name = path.basename(displayName ?? absPath);
+      try { return { ok: true, ...await this.send(chatId, null, (api, id) => api.sendFile(chatId, file, name, id)) }; }
+      catch (error) {
+        const deliveryError = error instanceof BlueBubblesApiError && error.code === AUTOMATION_DENIED
+          ? AUTOMATION_DENIED : 'BLUEBUBBLES_SEND_UNKNOWN';
+        return { ok: false, reason: 'SEND_FAIL', deliveryError };
+      }
+    } finally {
+      if (snapshot) await fs.rm(snapshot, { recursive: true, force: true }).catch(() => {});
     }
   }
   async commitFinal(output: ImFinalOutput): Promise<void> {

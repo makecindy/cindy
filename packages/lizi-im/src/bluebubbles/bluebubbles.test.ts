@@ -1780,6 +1780,24 @@ it('streams a local attachment above the inbound preview limit through the conne
   } finally { await fs.rm(dir, { recursive: true, force: true }); }
 });
 
+it('uploads the original bytes when the source file is rewritten during the send', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-bb-send-rewrite-'));
+  try {
+    const file = path.join(dir, 'report.bin');
+    await fs.writeFile(file, 'before');
+    const uploaded: string[] = [];
+    const fetcher = vi.fn<typeof fetch>().mockImplementation(async (_, init) => {
+      await fs.writeFile(file, 'after!');
+      uploaded.push(await ((init!.body as FormData).get('attachment') as File).text());
+      return Response.json({ status: 200, data: { guid: 'snapshot-upload' } });
+    });
+    const api = new BlueBubblesApi('http://127.0.0.1:1234', 'test-only', fetcher);
+    const f = await fixture(null, undefined, false, undefined, false, api);
+    await expect(f.im.sendFile(f.chat.guid, file)).resolves.toEqual({ ok: true, messageId: 'snapshot-upload' });
+    expect(uploaded).toEqual(['before']);
+  } finally { await fs.rm(dir, { recursive: true, force: true }); }
+});
+
 it('registers and removes only its exact callback while preserving an existing bridge', async () => {
   const rows = [{ id: 1, url: 'http://bridge.local/production', events: ['new-message'] }];
   const fetcher = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {

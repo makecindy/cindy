@@ -843,11 +843,12 @@ export function createHookDispatcher(deps: HookDispatcherDeps): HookDispatcher {
   }
   const uploads = new Map<string, AttachmentUpload>();
   const liveUpload = (connectionId: string): AttachmentUpload | undefined => uploads.has(connectionId)
-    ? Object.assign(async (...args: Parameters<AttachmentUpload>) => {
+    // A task keeps this wrapper across reconnects, so the limit must follow the live uploader too.
+    ? Object.defineProperty(async (...args: Parameters<AttachmentUpload>) => {
       const current = uploads.get(connectionId);
       if (!current) throw new Error('UPLOAD_FAILED');
       return current(...args);
-    }, { maxBytes: uploads.get(connectionId)?.maxBytes })
+    }, 'maxBytes', { get: () => uploads.get(connectionId)?.maxBytes }) as AttachmentUpload
     : undefined;
   const sendFns = new Map<string, (m: HookMessage) => boolean>();
   const xMediaRelay = createXMediaRelay();

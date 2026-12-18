@@ -6,6 +6,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { registerImOutboundBridge, unregisterImOutboundBridge, type ImOutboundBridge } from '../../hook-control/imOutboundBridge.js';
 import type { SlackToolBridge } from '../../hook-control/slackToolBridge.js';
 import { dingtalkIm, telegramIm, wechatIm } from '../../im/index.js';
 import type { PeerOutboundPort } from '../../peer-inbox/peerInboxOutboundCore.js';
@@ -695,6 +696,28 @@ describe('cindy_im MCP server (v2 full surface)', () => {
     await fs.truncate(file, 25 * 1024 ** 2);
     expect((await h.call('send_file', { ...args, target_id: 'personal:discord:bot:dm:123' })).body.errorCode).toBe('FILE_EMPTY_OR_TOO_LARGE');
     expect(h.adapter.sendFile).toHaveBeenCalledTimes(1);
+  });
+
+  it('applies the official connection limit negotiated for Discord before reading the file', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'im-official-limit-'));
+    cleanups.push(() => fs.rm(root, { recursive: true, force: true }));
+    const file = path.join(root, 'test.bin');
+    await fs.writeFile(file, 'x');
+    const avail = { connected: true, serverSupportsAttachmentUpload: true, attachmentMaxBytes: 20 * 1024 ** 2 };
+    registerImOutboundBridge({ availability: () => ({ discord: avail }) } as unknown as ImOutboundBridge);
+    cleanups.push(async () => unregisterImOutboundBridge());
+    const h = await createHarness({ workingDir: root });
+    h.adapter.maxFileBytes = createDesktopImOutboundAdapter(fetch).maxFileBytes;
+    const args = { path: file, target_id: 'official:discord:bind:dm:123' };
+
+    await fs.truncate(file, 20 * 1024 ** 2 + 1);
+    expect((await h.call('send_file', args)).body.errorCode).toBe('FILE_EMPTY_OR_TOO_LARGE');
+    avail.serverSupportsAttachmentUpload = false;
+    await fs.truncate(file, 8 * 1024 ** 2 + 1);
+    expect((await h.call('send_file', args)).body.errorCode).toBe('FILE_EMPTY_OR_TOO_LARGE');
+    expect(h.adapter.sendFile).not.toHaveBeenCalled();
+    await fs.truncate(file, 8 * 1024 ** 2);
+    expect((await h.call('send_file', args)).body.ok).toBe(true);
   });
 
   it('streams large Slack files from the authorized handle and rejects changed content before sharing', async () => {

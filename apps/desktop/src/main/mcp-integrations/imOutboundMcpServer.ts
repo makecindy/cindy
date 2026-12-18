@@ -130,13 +130,20 @@ export const DINGTALK_OFFICIAL_FORMATTING: ImOutboundChannelFormatting = {
     'The official DingTalk organization bot replies with a streaming AI card that renders basic Markdown (headings, bold, links, lists, quotes, fenced code blocks). Tables are not reliably rendered; use bullet lists instead. Sent messages cannot be edited, and in group chats the bot only receives messages that @-mention it.',
 };
 
+/** Largest proactive attachment the current official connection accepts. */
+export function officialAttachmentLimit(
+  channel: 'telegram' | 'feishu' | 'discord', supportsUpload: boolean, attachmentMaxBytes?: number,
+): number {
+  if (!supportsUpload) return (channel === 'discord' ? 8 : 20) * 1024 * 1024;
+  return attachmentMaxBytes ?? (channel === 'discord' ? DISCORD_STANDARD_UPLOAD_LIMIT : ATTACHMENT_LIMITS[channel]);
+}
+
 export function officialChannelFormatting(channel: ImOutboundChannel, supportsUpload = false, attachmentMaxBytes?: number): ImOutboundChannelFormatting {
   const formatting = IM_CHANNEL_FORMATTING[channel];
-  if (channel === 'discord') {
-    const limit = attachmentMaxBytes ?? DISCORD_STANDARD_UPLOAD_LIMIT;
-    return { ...formatting, max_file_mb: supportsUpload ? Math.ceil(limit / 1024 ** 2) : 8 };
+  if (channel === 'telegram' || channel === 'feishu' || channel === 'discord') {
+    return { ...formatting, max_file_mb: Math.ceil(officialAttachmentLimit(channel, supportsUpload, attachmentMaxBytes) / 1024 ** 2) };
   }
-  if (channel === 'wechat' || (!supportsUpload && (channel === 'telegram' || channel === 'feishu' || channel === 'wecom'))) {
+  if (channel === 'wechat' || (!supportsUpload && channel === 'wecom')) {
     return { ...formatting, max_file_mb: 20 };
   }
   return formatting;
@@ -512,6 +519,8 @@ export function createImOutboundCallerAuthorizer<TDb>(
 }
 
 export interface ImOutboundAdapter {
+  /** Limit negotiated by the live connection; undefined falls back to the channel default. */
+  maxFileBytes?(target: ParsedImTargetId): number | undefined;
   listTargets(
     filter: {
       channel?: ImOutboundChannel;
@@ -947,7 +956,7 @@ export function createImOutboundMcpServer(deps: ImOutboundMcpDeps): McpServer {
         }
         assertCurrent();
 
-        const maxBytes = maxFileBytesFor(target);
+        const maxBytes = deps.adapter.maxFileBytes?.(target) ?? maxFileBytesFor(target);
         const displayLimit = maxBytes === ATTACHMENT_LIMITS.slack ? '1 GB' : maxBytes === null ? null : (maxBytes / (1024 * 1024)) + ' MiB';
         const maxBytesBig = BigInt(maxBytes ?? Number.MAX_SAFE_INTEGER);
         const sizeError = target.channel === 'discord'
