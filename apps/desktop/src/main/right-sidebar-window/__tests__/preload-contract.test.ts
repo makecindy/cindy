@@ -51,6 +51,19 @@ it('routes detached file previews and thumbnails through their dedicated IPCs', 
   ]);
 });
 
+it('lists last-turn changes in detached reviews without exposing mutations', async () => {
+  await import('../../../preload/sidebarWindowPreload');
+  const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];
+  expect(api.maker.listTurnChangeSets).toBeTypeOf('function');
+  const rows = [{ id: 'turn-1', anchorClientId: 'user-1' }];
+  bridge.invoke.mockClear().mockResolvedValueOnce(rows);
+  await expect(api.maker.listTurnChangeSets('session-1')).resolves.toBe(rows);
+  expect(bridge.invoke).toHaveBeenCalledExactlyOnceWith('maker:turn-change-sets:list', 'session-1');
+  expect(api.maker.applyTurnChangeSet).toBeUndefined();
+  bridge.invoke.mockRejectedValueOnce(new Error('read failed'));
+  await expect(api.maker.listTurnChangeSets('session-1')).rejects.toThrow('read failed');
+});
+
 it('reads indexed thread pages through the detached sidebar preload', async () => {
   await import('../../../preload/sidebarWindowPreload');
   const api = bridge.expose.mock.calls.find(([name]) => name === 'electronAPI')![1];
@@ -382,7 +395,7 @@ describe('sidebar nested namespace contract', () => {
   });
   it('maker capability contract', () => {
     expect(makerKeys).toEqual(expect.arrayContaining([
-      'getTurnChangeSets', 'getWorkflowProgress', 'listSessionBackgroundTasks', 'stopAgentTask',
+      'listTurnChangeSets', 'getTurnChangeSets', 'getWorkflowProgress', 'listSessionBackgroundTasks', 'stopAgentTask',
       'getPendingInteractions', 'listBotGroups', 'getBotGroup', 'stopBotGroupRound',
       'onBotGroupChanged', 'chatServer', 'send', 'input',
     ]));

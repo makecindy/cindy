@@ -1,5 +1,6 @@
 import { useRef } from "react";
 import {
+  ActivityIndicator,
   Modal,
   Pressable,
   StyleSheet,
@@ -33,12 +34,14 @@ export function PluginNativeIntent({
   onClose,
   readPreview,
   readMedia,
+  reconnecting = false,
   pushRefreshActive = true,
 }: {
   intent: Intent;
   deviceId: string;
   onClose(): void;
   readPreview: PreviewReader;
+  reconnecting?: boolean;
   readMedia(path: string, offset: number): Promise<PluginPageFetchResult>;
   pushRefreshActive?: boolean;
 }) {
@@ -78,8 +81,9 @@ export function PluginNativeIntent({
         </View>
       </SheetModal>
     );
+  const cover = reconnecting ? <View style={styles.cover} accessibilityViewIsModal><ActivityIndicator /></View> : null;
   if (local) return (
-    <PluginWebPreview key={intent.id} intent={intent} deviceId={deviceId} read={readPreview} onClose={onClose} />
+    <PluginWebPreview key={intent.id} intent={intent} deviceId={deviceId} read={readPreview} onClose={onClose} cover={cover} />
   );
   return (
     <Modal visible animationType="slide" onRequestClose={onClose}>
@@ -110,12 +114,14 @@ export function PluginNativeIntent({
           chrome={{ top: 0, bottom: 0, left: 0, right: 0, standalone: true, onClose }}
           onReturn={onClose}
         />
+        {cover}
       </View>
     </Modal>
   );
 }
 const makeStyles = (colors: ThemeColors) =>
   StyleSheet.create({
+    cover: { ...StyleSheet.absoluteFill, backgroundColor: colors.surface, justifyContent: 'center' },
     fallback: { padding: spacing.lg, backgroundColor: colors.surfaceElevated },
     root: { flex: 1, backgroundColor: colors.surface },
     header: {

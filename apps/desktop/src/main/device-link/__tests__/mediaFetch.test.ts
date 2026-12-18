@@ -3,6 +3,8 @@ import { sharedTaskHostPeer } from '@cindy/device-link';
 import path from 'node:path';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
+const previewEncoder = vi.hoisted(() => vi.fn());
+vi.mock('../mobileVideoPreview.js', () => ({ mobileVideoPreview: previewEncoder }));
 const imageResolve = vi.hoisted(() => vi.fn());
 const ownerScope = vi.hoisted(() => ({ value: 'owner-a' }));
 vi.mock('../../appSessionState.js', () => ({ activeOwnerScopeKey: () => ownerScope.value }));
@@ -64,6 +66,7 @@ async function codeOf(fn: () => Promise<unknown>): Promise<string> {
 beforeEach(() => {
   ownerScope.value = 'owner-a';
   access.revoked = false;
+  previewEncoder.mockReset();
   vi.clearAllMocks();
   assertSharedTaskMedia.mockReset();
   __testing.uploadCache.clear();
@@ -1222,6 +1225,32 @@ describe('same-account media first response and versioned playback', () => {
     statMock.mockResolvedValue({ isFile: () => true, size, mtimeMs: 1000 });
   });
 
+  it('isolates playback renditions from the original version, sharing, and normal exports', async () => {
+    const version = 'f'.repeat(64);
+    const bytes = Buffer.alloc(256 * 1024, 12);
+    const quality = 'mobile';
+    previewEncoder.mockResolvedValue({ version, quality, bytes });
+    const first = await invoke({ mediaStart: 'video', playbackPreview: quality });
+    expect(first).toMatchObject({ version, playbackPreview: quality, size: bytes.length, transferRequired: true });
+    const playbackRange = { version, start: bytes.length - 11, end: bytes.length - 1 };
+    const tail = await invoke({ playbackRange, playbackPreview: quality });
+    expect(Buffer.from(tail.playbackBase64!, 'base64')).toEqual(bytes.subarray(-11));
+    await expect(invoke({ playbackRange })).rejects.toThrow('FILE_PEER_CHANGED');
+    expect((await invoke({ mediaStart: 'video' })).size).toBe(size);
+    expect((await invoke({ playbackPreview: quality })).size).toBe(size);
+    const shared = await invoke({ mediaStart: 'video', playbackPreview: quality }, sharedTaskHostPeer('task', 'phone'));
+    expect(shared.playbackBase64).toBeUndefined();
+    expect(previewEncoder).toHaveBeenCalledTimes(2);
+    previewEncoder.mockResolvedValue(undefined);
+    await expect(invoke({ playbackRange, playbackPreview: quality })).rejects.toThrow('FILE_PEER_CHANGED');
+    expect((await invoke({ mediaStart: 'video', playbackPreview: quality })).size).toBe(size);
+  });
+
+  it('checks controller access again after conversion', async () => {
+    previewEncoder.mockImplementationOnce(async () => { access.revoked = true; });
+    await expect(invoke({ mediaStart: 'video', playbackPreview: 'compact' })).rejects.toThrow('ACCESS_REVOKED');
+  });
+
   it('piggybacks only the requested prefix and honors the exact byte interval', async () => {
     const read = vi.fn(async (bytes: Buffer, offset: number, length: number, start: number) => {
       bytes.fill(start % 251, offset, offset + length);
@@ -1255,6 +1284,17 @@ describe('same-account media first response and versioned playback', () => {
       read: async () => ({ bytesRead: 12 }), close: vi.fn(),
     }));
     await expect(invoke({ playbackRange: { start: 0, end: 11, version } })).rejects.toThrow('FILE_PEER_CHANGED');
+  });
+
+  it('allows an explicitly requested original up to the mobile Base64 limit only on same-account reads', async () => {
+    const request = { url: url.replace('mp4', 'png'), mediaStart: 'image', inlineOriginal: true };
+    const size = 768 * 1024;
+    statMock.mockResolvedValue({ isFile: () => true, size, mtimeMs: 1000 });
+    expect((await invoke(request)).inlineBase64).toHaveLength(1024 * 1024);
+    expect((await invoke(request, sharedTaskHostPeer('task', 'peer'))).inlineBase64).toBeUndefined();
+    expect((await invoke({ ...request, inlineOriginal: 'true' })).inlineBase64).toBeUndefined();
+    statMock.mockResolvedValue({ isFile: () => true, size: size + 1, mtimeMs: 1000 });
+    expect(await invoke(request)).toMatchObject({ transferRequired: true });
   });
 
   it.each([112997, 152225, 386181, 508321, 524288])('sends a %i-byte image once and keeps validation and shared scope metadata-only', async bytes => {

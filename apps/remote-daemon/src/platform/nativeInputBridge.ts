@@ -4,7 +4,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import type { DesktopInput } from '@cindy/device-link';
-import { WindowsEditableClick, type WindowsEditableFailure } from '../../../desktop/src/main/remote-desktop/windowsEditable.js';
+import { WindowsEditableClick as NativeEditableClick, type WindowsEditableFailure } from '../../../desktop/src/main/remote-desktop/windowsEditable.js';
 import { resolveBundledNativePath } from '../paths.js';
 
 const execFileAsync = promisify(execFile);
@@ -74,7 +74,7 @@ export interface NativeInputBridgeOptions {
 }
 
 export class NativeInputBridge {
-  readonly windowsEditable: WindowsEditableClick;
+  readonly editableClick: NativeEditableClick;
   private readonly platform: NodeJS.Platform;
   private readonly env: NodeJS.ProcessEnv;
   private readonly explicitBinaryPath?: string;
@@ -92,18 +92,24 @@ export class NativeInputBridge {
   private queuedBytes = 0;
   private writing: Promise<void> = Promise.resolve();
   private stopping: Promise<void> = Promise.resolve();
-  private acknowledge: ((err?: Error, normalDesktop?: boolean) => void) | null = null;
+  private acknowledge: ((err?: Error, clickEligible?: boolean) => void) | null = null;
   private cancelStart: ((err: Error) => void) | null = null;
   private failActive: (() => void) | null = null;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(options: NativeInputBridgeOptions) {
-    this.windowsEditable = new WindowsEditableClick(
-      async () => this.getBinaryPath(), undefined, undefined, options.reportEditableFailure,
-    );
     this.platform = options.platform ?? process.platform;
     this.env = options.env ?? process.env;
     this.explicitBinaryPath = options.binaryPath;
+    this.editableClick = new NativeEditableClick(
+      async () => this.getBinaryPath(),
+      this.platform === 'darwin' ? async (bin, args) => {
+        const { stdout } = await execFileAsync(bin, args, { env: this.env, timeout: 1200, maxBuffer: 128 });
+        return stdout.trim();
+      } : undefined,
+      undefined,
+      options.reportEditableFailure,
+    );
     this.serveArgs = options.serveArgs ? [...options.serveArgs] : [];
     this.resolveServeArgs = options.resolveServeArgs;
     this.resolveCheckArgs = options.resolveCheckArgs;
@@ -201,7 +207,8 @@ export class NativeInputBridge {
       this.activeDisplay = null;
       throw new Error('DESKTOP_INPUT_UNAVAILABLE');
     }
-    const reportDesktop = this.platform === 'win32' && !spawnArgs.length && this.windowsEditable.supports(bin);
+    const checkClicks = !spawnArgs.length && this.editableClick.supports(bin);
+    const reportDesktop = this.platform === 'win32' && checkClicks;
     const child = spawn(bin, reportDesktop ? ['--editable-input'] : spawnArgs, {
       stdio: ['pipe', 'pipe', 'pipe'],
       env: this.env,
@@ -268,7 +275,7 @@ export class NativeInputBridge {
         if (line === 'ok' || normalDesktop) {
           if (ack) {
             this.acknowledge = null;
-            ack(undefined, normalDesktop);
+            ack(undefined, normalDesktop || (this.platform === 'darwin' && checkClicks));
           }
           continue;
         }
@@ -344,8 +351,8 @@ export class NativeInputBridge {
     }
 
     let eligible = false;
-    if (this.platform === 'win32') {
-      this.windowsEditable.record(display.id, events, mapped, () => eligible);
+    if (this.platform === 'win32' || this.platform === 'darwin') {
+      this.editableClick.record(display.id, events, mapped, () => eligible);
     }
     const line = `${JSON.stringify(mapped)}\n`;
     const bytes = Buffer.byteLength(line);
@@ -374,8 +381,8 @@ export class NativeInputBridge {
             this.ackTimeoutMs,
           );
           timer.unref?.();
-          const finish = (err?: Error, normalDesktop = false) => {
-            eligible = !err && normalDesktop;
+          const finish = (err?: Error, clickEligible = false) => {
+            eligible = !err && clickEligible;
             clearTimeout(timer);
             if (this.acknowledge === finish) this.acknowledge = null;
             if (err) reject(err);
@@ -410,7 +417,7 @@ export class NativeInputBridge {
   }
 
   stop(): void {
-    this.windowsEditable.reset();
+    this.editableClick.reset();
     this.generation += 1;
     this.activeDisplay = null;
     this.queuedBytes = 0;
