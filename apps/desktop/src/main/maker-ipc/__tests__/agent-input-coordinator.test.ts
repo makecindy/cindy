@@ -1147,6 +1147,59 @@ describe('INPUT_ENQUEUE crash-restored remote Worker pause', () => {
     ]);
   });
 
+  it('returns pending for a shared ACP input right after enqueue and drops it after restart', async () => {
+    const sid = 'shared-plugin-receipt';
+    const sqlite = new Database(':memory:');
+    sqlite.exec([
+      'CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT NOT NULL, updated_at INTEGER);',
+      'CREATE TABLE messages (id TEXT, session_id TEXT, client_id TEXT, role TEXT, rewind_at INTEGER, created_at INTEGER);',
+      'CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER);',
+    ].join('\n'));
+    sqlite.prepare('INSERT INTO sessions (id) VALUES (?)').run(sid);
+    setCurrentDbClient({
+      drizzle: drizzle(sqlite),
+      query: async (sql: string, args: unknown[] = []) => sqlite.prepare(sql).all(...args),
+    } as unknown as DbClient, 'shared-acp-receipt-test');
+    try {
+      const live = createHarness();
+      live.persistQueueSnapshot.mockImplementation(saveAgentInputQueueSnapshot);
+      live.setRunning(true);
+      const author = { sharedTaskId: 'share', sessionId: sid, memberId: 'member', accountId: 'guest', displayName: 'Guest' };
+      const item = makeItem('guest-acp', 'Do the task');
+      item.createOpts = {
+        ...item.createOpts, agentKind: 'acp', model: 'guest-model',
+        providerId: 'acp-plugin:guest:engine', permissionMode: 'bypassPermissions',
+      };
+      const task: AgentInputCreateOpts = {
+        ...item.createOpts, model: 'host-model', providerId: 'acp-plugin:host:engine',
+        workingDir: '/host', permissionMode: 'ask',
+      };
+      const { enqueue } = createInputEnqueueHarness(live.coordinator, {
+        controllerDeviceId: 'guest-computer',
+        awaitQueuePersistence: awaitAgentInputQueueSnapshotPersistence,
+        sharedTask: { capture: { author, isCurrent: () => true, authorize: () => true }, task },
+        getInputSessionRow: async () => ({ clearedAt: null, agentKind: 'acp' }),
+      });
+
+      await enqueue({}, sid, item);
+      expect(live.coordinator.getProjection(sid).pendingQueue.map(input => input.clientId)).toEqual([item.clientId]);
+      await expect(readInputDeliveryReceipts(sid, [item.clientId])).resolves.toEqual([
+        { clientId: item.clientId, state: 'pending' },
+      ]);
+
+      const restarted = createHarness();
+      restarted.setLoadQueueSnapshot(loadAgentInputQueueSnapshot);
+      await restarted.coordinator.ensureQueueRestored(sid);
+      expect(restarted.coordinator.getProjection(sid).pendingQueue).toEqual([]);
+      await expect(readInputDeliveryReceipts(sid, [item.clientId])).resolves.toEqual([
+        { clientId: item.clientId, state: 'unknown' },
+      ]);
+    } finally {
+      clearCurrentDbClient();
+      sqlite.close();
+    }
+  });
+
   it('admits a phone compact request on a locally executing BYOK relay task', async () => {
     const h = createHarness();
     const providerId = 'acp-plugin:host:droid@byok-claude-code';
