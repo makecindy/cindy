@@ -1,25 +1,48 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, renderHook } from '@testing-library/react';
+import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { ChatMessage } from '@/lib/makerChatStore';
+import type { TurnChangeSetSummary } from '../../../../../../shared/turnChangeSet';
 
 const chat = vi.hoisted(() => {
   const listeners = new Set<() => void>();
   return {
     listeners,
+    ensureInitialMessages: vi.fn(),
+    historyLoaded: false,
+    fetching: false,
+    retryList: vi.fn(),
+    status: 'ready',
+    getTurnChangeSets: vi.fn(),
+    readApi: vi.fn(),
     snapshot: { messages: [] as ChatMessage[] },
+    changeSets: [] as TurnChangeSetSummary[],
+    useTurnChangeSetsCalls: [] as Array<{ sessionId: string | undefined; remoteHostId: string | null | undefined }>,
   };
 });
 
+vi.mock('@/lib/gitReviewTransport', () => ({
+  turnChangeReadApiFor: chat.readApi,
+}));
+
 vi.mock('@/lib/makerChatStore', () => ({
   makerChatStore: {
-    getSnapshot: () => chat.snapshot,
+    getSnapshot: () => ({ ...chat.snapshot, historyLoaded: chat.historyLoaded }),
+    ensureInitialMessages: chat.ensureInitialMessages,
+    isInitialHistoryLoading: () => chat.fetching,
     subscribe: (_sessionId: string, listener: () => void) => {
       chat.listeners.add(listener);
       return () => chat.listeners.delete(listener);
     },
+  },
+}));
+
+vi.mock('@/components/chat/useTurnChangeSets', () => ({
+  useTurnChangeSetList: (sessionId: string | undefined, remoteHostId: string | null | undefined) => {
+    chat.useTurnChangeSetsCalls.push({ sessionId, remoteHostId });
+    return { summaries: sessionId ? chat.changeSets : [], status: chat.status, retry: chat.retryList };
   },
 }));
 
@@ -40,6 +63,40 @@ function msg(partial: Partial<ChatMessage>): ChatMessage {
   } as ChatMessage;
 }
 
+const mkChangeSet = (
+  id: string,
+  anchorClientId: string,
+  cwd: string,
+  files: TurnChangeSetSummary['files'],
+): TurnChangeSetSummary => ({
+  id,
+  sessionId: 'session-1',
+  anchorClientId,
+  provider: 'codex',
+  providerTurnId: null,
+  cwd,
+  state: 'complete',
+  workspaceState: 'applied',
+  isReversible: true,
+  incompleteReasons: [],
+  createdAt: 1,
+  completedAt: 2,
+  files,
+  fileCount: files.length,
+  additions: 1,
+  deletions: 1,
+});
+
+function truncatedSet(id = 'large', cwd = '/repo/pkg') {
+  const files = Array.from({ length: 55 }, (_, i) => ({
+    id: String(i), path: 'file-' + i, oldPath: i === 54 ? 'original' : null,
+    status: i === 54 ? 'renamed' as const : 'modified' as const, additions: 1, deletions: 0,
+  }));
+  const full = mkChangeSet(id, 'u1', cwd, files);
+  const summary = { ...full, files: files.slice(0, 50) };
+  return { summary, detail: { ...summary, diffs: files } };
+}
+
 function publish(messages: ChatMessage[]): void {
   chat.snapshot = { messages };
   act(() => {
@@ -49,7 +106,19 @@ function publish(messages: ChatMessage[]): void {
 
 beforeEach(() => {
   chat.listeners.clear();
+  chat.historyLoaded = false;
+  chat.fetching = false;
+  chat.ensureInitialMessages.mockReset().mockImplementation(() => {
+    chat.fetching = true;
+    for (const listener of chat.listeners) listener();
+  });
+  chat.retryList.mockReset();
+  chat.status = 'ready';
+  chat.getTurnChangeSets.mockReset();
+  chat.readApi.mockReset().mockReturnValue({ getTurnChangeSets: chat.getTurnChangeSets });
   chat.snapshot = { messages: [] };
+  chat.changeSets = [];
+  chat.useTurnChangeSetsCalls = [];
 });
 
 afterEach(() => {
@@ -145,6 +214,59 @@ describe('useLastTurnFilter path collection', () => {
   });
 });
 
+describe('detached last-turn history', () => {
+  afterEach(() => {
+    window.history.replaceState(null, '', '/');
+  });
+
+  it.each(['sidebarWindow', 'sidebarTabWindow'])('loads the latest anchor for %s', (mode) => {
+    window.history.replaceState(null, '', '/?' + mode + '=1');
+    const file = { id: '1', path: 'current.ts', oldPath: null, status: 'modified' as const, additions: 1, deletions: 0 };
+    chat.changeSets = [
+      mkChangeSet('old', 'old-user', '/repo', [{ ...file, path: 'old.ts' }]),
+      mkChangeSet('current', 'user', '/repo', [file]),
+    ];
+    const { result } = renderHook(() => useLastTurnFilter('session-1', '/repo'));
+    expect(chat.ensureInitialMessages).toHaveBeenCalledExactlyOnceWith('session-1');
+    expect(result.current).toMatchObject({ loading: true, partial: false });
+    chat.fetching = false;
+    chat.historyLoaded = true;
+    publish([msg({ role: 'user', clientId: 'old-user' }), msg({ role: 'user', clientId: 'user' })]);
+    expect(result.current).toMatchObject({ loading: false, partial: false });
+    expect([...result.current.paths]).toEqual(['current.ts']);
+    publish([msg({ role: 'user', clientId: 'no-edits' })]);
+    expect(result.current.paths.size).toBe(0);
+    expect(result.current.partial).toBe(false);
+  });
+
+  it('distinguishes a failed history read from an empty turn and retries on refresh', () => {
+    window.history.replaceState(null, '', '/?sidebarTabWindow=1');
+    const { result } = renderHook(() => useLastTurnFilter('session-1', '/repo'));
+    chat.fetching = false;
+    publish([]);
+    expect(result.current).toMatchObject({ loading: false, partial: true });
+    act(() => result.current.refresh());
+    expect(chat.ensureInitialMessages).toHaveBeenCalledTimes(2);
+    expect(result.current).toMatchObject({ loading: true, partial: false });
+    chat.fetching = false;
+    chat.historyLoaded = true;
+    publish([]);
+    expect(result.current).toMatchObject({ loading: false, partial: false });
+    expect(result.current.paths.size).toBe(0);
+  });
+
+  it('leaves main, inactive, remote and already loaded sessions alone', () => {
+    renderHook(() => useLastTurnFilter('main', '/repo'));
+    window.history.replaceState(null, '', '/?sidebarWindow=1');
+    renderHook(() => useLastTurnFilter('inactive', '/repo', null, false));
+    renderHook(() => useLastTurnFilter('ssh', '/repo', 'host'));
+    renderHook(() => useLastTurnFilter('remote', '/repo', null, true, 'device'));
+    chat.historyLoaded = true;
+    renderHook(() => useLastTurnFilter('loaded', '/repo'));
+    expect(chat.ensureInitialMessages).not.toHaveBeenCalled();
+  });
+});
+
 describe('useLastTurnFilter subscriptions', () => {
   it('does not render again when streaming text changes but the last-turn paths stay the same', () => {
     const messages = [
@@ -162,7 +284,7 @@ describe('useLastTurnFilter subscriptions', () => {
       renders += 1;
       return useLastTurnFilter('session-1', '/repo');
     });
-    const initialResult = view.result.current;
+    const initialResult = view.result.current.paths;
 
     publish([
       ...messages.slice(0, -1),
@@ -170,8 +292,8 @@ describe('useLastTurnFilter subscriptions', () => {
     ]);
 
     expect(renders).toBe(1);
-    expect(view.result.current).toBe(initialResult);
-    expect([...view.result.current]).toEqual(['src/app.ts']);
+    expect(view.result.current.paths).toBe(initialResult);
+    expect([...view.result.current.paths]).toEqual(['src/app.ts']);
   });
 
   it('renders again when the last-turn path set changes', () => {
@@ -189,7 +311,7 @@ describe('useLastTurnFilter subscriptions', () => {
       renders += 1;
       return useLastTurnFilter('session-1', '/repo');
     });
-    const initialResult = view.result.current;
+    const initialResult = view.result.current.paths;
 
     publish([
       ...messages,
@@ -201,7 +323,187 @@ describe('useLastTurnFilter subscriptions', () => {
     ]);
 
     expect(renders).toBe(2);
-    expect(view.result.current).not.toBe(initialResult);
-    expect([...view.result.current].sort()).toEqual(['src/app.ts', 'src/new.ts']);
+    expect(view.result.current.paths).not.toBe(initialResult);
+    expect([...view.result.current.paths].sort()).toEqual(['src/app.ts', 'src/new.ts']);
+  });
+
+  it('merges captured turn change-set paths for the latest real user anchor including renames and subdirs', () => {
+    const firstUser = msg({ clientId: 'u1', role: 'user', content: 'old turn' });
+    const realUser = msg({ clientId: 'u2', role: 'user', content: 'run script' });
+    const steerUser = msg({ clientId: 'u3', role: 'user', content: 'steer', delivery: 'steer' });
+    const continuation = msg({ clientId: 'u4', role: 'user', isSyntheticTrigger: true, isContinuationTrigger: true });
+    const edit = msg({
+      role: 'tool_use',
+      toolName: 'Write',
+      toolInput: { file_path: '/repo/tool-only.ts' },
+    });
+    chat.snapshot = { messages: [firstUser, realUser, edit, steerUser, continuation] };
+    chat.changeSets = [
+      mkChangeSet('cs-old', 'u1', '/repo', [
+        { id: 'f0', path: 'ignored-old.ts', oldPath: null, status: 'modified', additions: 1, deletions: 0 },
+      ]),
+      mkChangeSet('cs-continued', 'u4', '/repo', [
+        { id: 'f2', path: 'continued.ts', oldPath: null, status: 'added', additions: 1, deletions: 0 },
+      ]),
+      mkChangeSet('cs-current', 'u2', '/repo/packages/app', [
+        { id: 'f1', path: 'src/renamed.ts', oldPath: 'src/original.ts', status: 'renamed', additions: 1, deletions: 1 },
+      ]),
+    ];
+
+    const view = renderHook(() => useLastTurnFilter('session-1', '/repo'));
+
+    expect(chat.getTurnChangeSets).not.toHaveBeenCalled();
+    expect([...view.result.current.paths].sort()).toEqual([
+      'continued.ts',
+      'packages/app/src/original.ts',
+      'packages/app/src/renamed.ts',
+      'tool-only.ts',
+    ]);
+  });
+
+  const edit = (path: string) => msg({ role: 'tool_use', toolName: 'Write', toolInput: { file_path: path } });
+  const captured = (id: string) => mkChangeSet(id, id, '/repo', [
+    { id, path: id + '.ts', oldPath: null, status: 'modified', additions: 1, deletions: 0 },
+  ]);
+
+  it('starts each routine with its own edits and captures while keeping its continuations', () => {
+    const routine = (clientId: string) => msg({
+      role: 'user', clientId, isSyntheticTrigger: true, isContinuationTrigger: false,
+    });
+    const messages = [
+      msg({ role: 'user', clientId: 'manual' }), edit('manual-tool.ts'),
+      routine('first'), edit('first-tool.ts'),
+      routine('second'), edit('second-tool.ts'),
+      msg({ role: 'user', clientId: 'resume', systemCardType: 'auto-resume', isSyntheticTrigger: true }),
+    ];
+    chat.changeSets = ['manual', 'first', 'second', 'resume'].map(captured);
+    chat.snapshot = { messages };
+    const view = renderHook(() => useLastTurnFilter('session-1', '/repo'));
+    expect([...view.result.current.paths].sort()).toEqual(['resume.ts', 'second-tool.ts', 'second.ts']);
+    expect(wasFileChangedInLastTurn(messages, '/repo', '/repo/first-tool.ts')).toBe(false);
+    publish([...messages, routine('third')]);
+    expect(view.result.current.paths.size).toBe(0);
+  });
+
+  it.each([true, false])('keeps queued batch paths with the head loaded: %s', (headLoaded) => {
+    const row = (clientId: string) => msg({
+      role: 'user', delivery: 'turn', clientId, queuedBatchHeadClientId: 'head',
+    });
+    chat.changeSets = [captured('old'), captured('head'), captured('resume')];
+    const messages = [
+      msg({ role: 'user', clientId: 'old' }), edit('old-tool.ts'),
+      ...(headLoaded ? [row('head')] : []),
+      row('second'), edit('batch-tool.ts'), row('third'),
+      msg({ role: 'user', isSyntheticTrigger: true, isContinuationTrigger: true, clientId: 'resume' }),
+    ];
+    chat.snapshot = { messages };
+    const view = renderHook(() => useLastTurnFilter('session-1', '/repo'));
+    expect([...view.result.current.paths].sort()).toEqual(['batch-tool.ts', 'head.ts', 'resume.ts']);
+    publish([...messages, msg({ role: 'user', clientId: 'next' })]);
+    expect(view.result.current.paths.size).toBe(0);
+  });
+
+  it('includes paths beyond the summary limit without reloading on streaming updates', async () => {
+    const { summary, detail } = truncatedSet();
+    const user = msg({ clientId: 'u1', role: 'user' });
+    chat.snapshot = { messages: [user] };
+    chat.changeSets = [summary, { ...summary, id: 'older', anchorClientId: 'old' }];
+    chat.getTurnChangeSets.mockResolvedValue([detail]);
+    const view = renderHook(() => useLastTurnFilter('session-1', '/repo'));
+
+    await waitFor(() => expect(view.result.current.paths.has('pkg/file-54')).toBe(true));
+    expect(view.result.current.paths.has('pkg/original')).toBe(true);
+    publish([user, msg({ content: 'streaming' })]);
+    expect(chat.getTurnChangeSets).toHaveBeenCalledExactlyOnceWith('session-1', ['large']);
+  });
+
+  it('retains tool paths and retries an unavailable list even without any captured IDs', () => {
+    chat.status = 'failed';
+    chat.snapshot = { messages: [
+      msg({ clientId: 'u1', role: 'user' }),
+      msg({ role: 'tool_use', toolName: 'Write', toolInput: { file_path: '/repo/tool.ts' } }),
+    ] };
+    const view = renderHook(() => useLastTurnFilter('session-1', '/repo'));
+    expect(view.result.current.partial).toBe(true);
+    expect([...view.result.current.paths]).toEqual(['tool.ts']);
+    act(() => view.result.current.refresh());
+    expect(chat.retryList).toHaveBeenCalledTimes(1);
+    chat.status = 'loading';
+    view.rerender();
+    expect(view.result.current.loading).toBe(true);
+    chat.status = 'ready';
+    chat.changeSets = [mkChangeSet('cs', 'u1', '/repo', [
+      { id: 'f', path: 'captured.ts', oldPath: null, status: 'added', additions: 1, deletions: 0 },
+    ])];
+    view.rerender();
+    expect(view.result.current.partial).toBe(false);
+    expect(view.result.current.paths.has('captured.ts')).toBe(true);
+    expect(chat.getTurnChangeSets).not.toHaveBeenCalled();
+  });
+
+  it('keeps known paths on a failed device read and supports retry', async () => {
+    const { summary, detail } = truncatedSet();
+    chat.snapshot = { messages: [msg({ clientId: 'u1', role: 'user' })] };
+    chat.changeSets = [summary];
+    chat.getTurnChangeSets.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce([detail]);
+    const view = renderHook(() => useLastTurnFilter('session-1', '/repo', null, true, 'device'));
+
+    await waitFor(() => expect(view.result.current.partial).toBe(true));
+    expect(view.result.current.paths.size).toBe(50);
+    expect(chat.readApi).toHaveBeenCalledExactlyOnceWith('device');
+    act(() => view.result.current.refresh());
+    await waitFor(() => expect(view.result.current.paths.has('pkg/file-54')).toBe(true));
+    expect(view.result.current.partial).toBe(false);
+    expect(chat.retryList).not.toHaveBeenCalled();
+  });
+
+  it('retains resolved paths while retrying only the missing set in the same turn', async () => {
+    const first = truncatedSet();
+    const second = truncatedSet('second', '/repo/other');
+    chat.snapshot = { messages: [msg({ role: 'user', clientId: 'u1' })] };
+    chat.changeSets = [first.summary, second.summary];
+    let finish!: (details: unknown) => void;
+    chat.getTurnChangeSets
+      .mockResolvedValueOnce([first.detail])
+      .mockRejectedValueOnce(new Error('offline'))
+      .mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    const view = renderHook(() => useLastTurnFilter('session-1', '/repo'));
+    await waitFor(() => expect(view.result.current.partial).toBe(true));
+    expect(view.result.current.paths.has('pkg/file-54')).toBe(true);
+
+    act(() => view.result.current.refresh());
+    expect(view.result.current.loading).toBe(true);
+    expect(view.result.current.paths.has('pkg/file-54')).toBe(true);
+    expect(view.result.current.paths.has('pkg/original')).toBe(true);
+    await act(async () => finish([second.detail]));
+    expect(view.result.current.partial).toBe(false);
+    expect(view.result.current.paths.has('other/file-54')).toBe(true);
+    expect(view.result.current.paths.has('pkg/file-54')).toBe(true);
+    expect(chat.getTurnChangeSets.mock.calls.map(([, ids]) => ids)).toEqual([['large'], ['second'], ['second']]);
+  });
+
+  it('drops late details after a new turn and stops reading remaining summaries', async () => {
+    const { summary, detail } = truncatedSet();
+    const user = msg({ clientId: 'u1', role: 'user' });
+    chat.snapshot = { messages: [user] };
+    chat.changeSets = [summary, { ...summary, id: 'next' }];
+    let finish!: (value: unknown) => void;
+    chat.getTurnChangeSets.mockImplementation(() => new Promise((resolve) => { finish = resolve; }));
+    const view = renderHook(() => useLastTurnFilter('session-1', '/repo'));
+    expect(view.result.current.loading).toBe(true);
+
+    publish([user, msg({ role: 'user', clientId: 'u2' })]);
+    await act(async () => finish([detail]));
+    expect(view.result.current.loading).toBe(false);
+    expect(view.result.current.paths.size).toBe(0);
+    expect(chat.getTurnChangeSets).toHaveBeenCalledTimes(1);
+  });
+
+  it('skips subscribing to turn change sets when disabled', () => {
+    chat.snapshot = { messages: [msg({ clientId: 'u1', role: 'user', content: 'check' })] };
+
+    renderHook(() => useLastTurnFilter('session-1', '/repo', 'ssh-host', false));
+
+    expect(chat.useTurnChangeSetsCalls).toEqual([{ sessionId: undefined, remoteHostId: 'ssh-host' }]);
   });
 });
