@@ -445,6 +445,7 @@ export interface MakerSendTransactionDeps {
     cleanupAfterAcceptance?: () => void;
     cleanupBeforeAcceptance?: () => void | Promise<void>;
     cleanupLocalMaterialization?: () => void | Promise<void>;
+    assertQueuedAttachmentsCurrent?: () => void;
   }>;
   createDbMessage(
     sessionId: string,
@@ -1819,6 +1820,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       let cleanupAfterAcceptance: (() => void) | undefined;
       let cleanupBeforeAcceptance: (() => void | Promise<void>) | undefined;
       let cleanupLocalMaterialization: (() => void | Promise<void>) | undefined;
+      let assertQueuedAttachmentsCurrent: (() => void) | undefined;
       let userMessagePersisted = !!recovery || alreadyPersistedUserMessage;
       let providerDispatchStarted = false;
       let awaitingSendAck = false;
@@ -1838,6 +1840,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         cleanupAfterAcceptance = materialized.cleanupAfterAcceptance;
         cleanupBeforeAcceptance = materialized.cleanupBeforeAcceptance;
         cleanupLocalMaterialization = materialized.cleanupLocalMaterialization;
+        assertQueuedAttachmentsCurrent = materialized.assertQueuedAttachmentsCurrent;
       }
       const cleanupRejectedMaterialization = async (): Promise<void> => {
         if (userMessagePersisted) {
@@ -2544,6 +2547,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           onAccepted: persistUserMessage
             ? async (signal) => {
               assertRetryCurrent();
+              assertQueuedAttachmentsCurrent?.();
               for (const row of [persistUserMessage, ...additionalPersistRows]) {
                 const persistUserMessage = row;
                 const rowAuthoredText = Object.hasOwn(row, AUTO_REVIEW_SOURCE_CONTENT)
@@ -2659,6 +2663,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
               } : undefined,
           onDispatching: () => {
             assertRetryCurrent();
+            assertQueuedAttachmentsCurrent?.();
             recovery?.assertCurrent();
             if (resolveScheduledIntent) assertScheduledModes();
             const original = so.directSessionRecovery;

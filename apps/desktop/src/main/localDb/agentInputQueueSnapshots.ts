@@ -10,6 +10,7 @@ import {
   type AgentInputQueuedMessage,
 } from '../../shared/agentInputQueue.js';
 import type { QueuedAttachmentReceipt } from '../maker-ipc/queuedAttachmentOwnership.js';
+import { readPersistedQueuedPeerAttachmentGrants, queuedPeerAttachmentRefs, type QueuedPeerAttachmentGrant } from '../maker-ipc/queuedPeerAttachmentAuthorization.js';
 
 import { isQueueEditConfirmation, type QueueEditConfirmation } from '../maker-ipc/queueEditConfirmation.js';
 import {
@@ -33,6 +34,7 @@ export type AgentInputQueueSnapshotItem = AgentInputQueuedMessage & {
   orcaBatchDispatch?: 'preparing' | 'unconfirmed';
   unsentGeneration?: string;
   ownedAttachmentReceipts?: QueuedAttachmentReceipt[];
+  queuedPeerAttachmentGrants?: QueuedPeerAttachmentGrant[];
   acceptedReplay?: true;
   pendingEdit?: QueueEditConfirmation;
   localTaskActionAuth?: PersistedLocalTaskActionAuth;
@@ -40,6 +42,7 @@ export type AgentInputQueueSnapshotItem = AgentInputQueuedMessage & {
 
 const UNSENT_INPUT_TYPE = 'unsent-input';
 const ATTACHMENT_RECEIPTS_TYPE = 'queue-attachment-receipts';
+const PEER_ATTACHMENT_GRANTS_TYPE = 'queue-peer-attachment-grants';
 const ACCEPTED_REPLAY_TYPE = 'accepted-history-replay';
 const LOCAL_TASK_ACTION_AUTH_TYPE = 'local-task-action-auth';
 function readAttachmentReceipts(value: unknown): QueuedAttachmentReceipt[] {
@@ -66,6 +69,7 @@ function withoutSnapshotMetadata(value: AgentInputQueueSnapshotItem): AgentInput
   if (
     !('unsentGeneration' in value)
     && !('ownedAttachmentReceipts' in value)
+    && !('queuedPeerAttachmentGrants' in value)
     && !('acceptedReplay' in value)
     && !('pendingEdit' in value)
     && !('localTaskActionAuth' in value)
@@ -73,6 +77,7 @@ function withoutSnapshotMetadata(value: AgentInputQueueSnapshotItem): AgentInput
   const {
     unsentGeneration: _ignored,
     ownedAttachmentReceipts: _untrusted,
+    queuedPeerAttachmentGrants: _untrustedPeerGrants,
     localTaskActionAuth: _untrustedAuth,
     ...item
   } = value;
@@ -328,6 +333,7 @@ export function saveAgentInputQueueSnapshot(
           const {
             unsentGeneration: generation,
             ownedAttachmentReceipts: receipts,
+            queuedPeerAttachmentGrants: peerGrants,
             acceptedReplay,
             pendingEdit,
             localTaskActionAuth,
@@ -337,6 +343,10 @@ export function saveAgentInputQueueSnapshot(
             generation ? { type: UNSENT_INPUT_TYPE, generation, item } : item,
             ...(pendingEdit ? [{ type: 'queue-edit-pending', version: 1, clientId: item.clientId, confirmation: pendingEdit }] : []),
             ...(receipts?.length ? [{ type: ATTACHMENT_RECEIPTS_TYPE, clientId: item.clientId, receipts }] : []),
+            ...(peerGrants?.length && !generation ? [{
+              type: PEER_ATTACHMENT_GRANTS_TYPE, sessionId, clientId: item.clientId,
+              grants: peerGrants.filter(grant => queuedPeerAttachmentRefs(item).has(grant.ref)),
+            }] : []),
             ...(acceptedReplay && !generation ? [{ type: ACCEPTED_REPLAY_TYPE, clientId: item.clientId }] : []),
             ...(localTaskActionAuth
               && !generation
@@ -644,6 +654,17 @@ export async function loadAgentInputQueueSnapshotState(
     attachmentMarkers++;
     attachmentReceipts.set(value.clientId, readAttachmentReceipts(value.receipts));
   }
+  const peerGrants = new Map<string, QueuedPeerAttachmentGrant[]>();
+  const peerGrantClientIds = new Set<string>();
+  let peerGrantMarkers = 0;
+  for (const value of parsed) {
+    if (value?.type !== PEER_ATTACHMENT_GRANTS_TYPE || Object.keys(value).length !== 4
+      || value.sessionId !== sessionId || typeof value.clientId !== 'string') continue;
+    peerGrantMarkers++;
+    if (peerGrantClientIds.has(value.clientId)) peerGrants.delete(value.clientId);
+    else peerGrants.set(value.clientId, readPersistedQueuedPeerAttachmentGrants(value.grants));
+    peerGrantClientIds.add(value.clientId);
+  }
   const acceptedReplays = new Set<string>();
   let replayMarkers = 0;
   for (const value of parsed) {
@@ -679,6 +700,11 @@ export async function loadAgentInputQueueSnapshotState(
     return item ? [item] : [];
   });
   const sanitized = validItems.map(item => sanitizeQueuedMessageForPersistence(item) as AgentInputQueueSnapshotItem);
+  const seenPeerGrantClientIds = new Set<string>();
+  for (const item of sanitized) {
+    if (seenPeerGrantClientIds.has(item.clientId)) peerGrants.delete(item.clientId);
+    seenPeerGrantClientIds.add(item.clientId);
+  }
   if (localTaskActionAuths.size) {
     const seenAuthClientIds = new Set<string>();
     for (const item of sanitized) {
@@ -702,6 +728,9 @@ export async function loadAgentInputQueueSnapshotState(
   const items = sanitized.map(item => {
     const pendingEdit = pendingEdits.get(item.clientId);
     const receipts = attachmentReceipts.get(item.clientId);
+    const refs = queuedPeerAttachmentRefs(item);
+    const queuedPeerAttachmentGrants = !item.unsentGeneration
+      ? peerGrants.get(item.clientId)?.filter(grant => refs.has(grant.ref)) : undefined;
     const acceptedReplay = !item.unsentGeneration && acceptedReplays.has(item.clientId);
     const candidateAuth = !item.unsentGeneration ? localTaskActionAuths.get(item.clientId) : undefined;
     const localTaskActionAuth = candidateAuth
@@ -709,18 +738,19 @@ export async function loadAgentInputQueueSnapshotState(
       && candidateAuth.textDigest === localTaskActionAuthDigest(sessionId, item, candidateAuth)
       ? candidateAuth
       : undefined;
-    return receipts?.length || acceptedReplay || pendingEdit || localTaskActionAuth
+    return receipts?.length || queuedPeerAttachmentGrants?.length || acceptedReplay || pendingEdit || localTaskActionAuth
       ? {
           ...item,
           ...(pendingEdit ? { pendingEdit } : {}),
           ...(receipts?.length ? { ownedAttachmentReceipts: receipts } : {}),
+          ...(queuedPeerAttachmentGrants?.length ? { queuedPeerAttachmentGrants } : {}),
           ...(acceptedReplay ? { acceptedReplay: true as const } : {}),
           ...(localTaskActionAuth ? { localTaskActionAuth } : {}),
         }
       : item;
   });
   const queuePausedByUser = items.length > 0 && userPausedMarkers > 0;
-  const malformedCount = parsed.length - validItems.length - attachmentMarkers - replayMarkers - localTaskActionAuthMarkers - pendingEdits.size
+  const malformedCount = parsed.length - validItems.length - attachmentMarkers - peerGrantMarkers - replayMarkers - localTaskActionAuthMarkers - pendingEdits.size
     - parsed.filter(isOrcaReportStopSnapshotMarker).length
     - userPausedMarkers;
   if (malformedCount > 0) {

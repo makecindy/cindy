@@ -17,6 +17,7 @@ import { MAKER_INVOKE } from '../channels.js';
 import { pluginEngineHostProviderIdFromProviderId } from '../../../shared/pluginEngines.js';
 import { parseOrcaRemoteLead } from '../../../shared/orcaRemoteWorker.js';
 import { stampSharedTaskInput } from '../sharedTaskInput.js';
+import { bindQueuedPeerAttachmentGrants } from '../queuedPeerAttachmentAuthorization.js';
 import { applySessionExecutionPause } from '../sessionExecutionActions.js';
 import type { SharedTaskPeerCapture } from '../../device-link/sharedTaskDispatch.js';
 
@@ -291,6 +292,11 @@ export function createInputEnqueueHarness(coordinator: AgentInputCoordinator, op
         ? stampSharedTaskInput(item, options.sharedTask.capture, options.sharedTask.task)
         : item,
     getCurrentDbClientSnapshot: () => owner,
+    bindQueuedPeerAttachmentGrants,
+    captureQueuedPeerIdentity: () => remote && mobile && !options.sharedTask ? {
+      ownerId: "fixture-owner", accountId: "fixture-account", deviceId: options.controllerDeviceId ?? "phone",
+      controlVersion: 0, deviceVersion: 0,
+    } : undefined,
     isDeviceLinkInvoke: () => remote,
     getDeviceLinkInvokeContext: () => remote ? {
       controllerDeviceId: options.controllerDeviceId ?? 'lead-computer',
