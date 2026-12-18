@@ -15,7 +15,7 @@ import {
   type SetupMigrationChecklistItem,
   type SetupMigrationPlan,
 } from '../../shared/setupMigration.js';
-import type { SetupExecution, SetupWriter } from './setupExecutionCore.js';
+import type { SetupExecution, SetupStep, SetupWriter } from './setupExecutionCore.js';
 import type { SetupTransferOutcome } from './transfer.js';
 
 export interface SetupTransferApplyDeps {
@@ -45,6 +45,12 @@ type CurrentSetupTransferApplyDeps = SetupTransferApplyDeps & { assertCurrent():
 async function guarded<T>(deps: CurrentSetupTransferApplyDeps, key: string, task: (...writer: [] | [SetupWriter]) => T | Promise<T>): Promise<T> {
   if (!deps.execution) return task();
   return deps.execution.effect(key, task);
+}
+
+async function guardedStep<T>(deps: CurrentSetupTransferApplyDeps, name: SetupStep, items: readonly string[],
+  task: () => T | Promise<T>): Promise<T> {
+  if (!deps.execution) return task();
+  return deps.execution.step(name, items, task);
 }
 
 type Run = (key: string, task: () => Promise<'done' | 'skipped'>) => Promise<{ outcome: string; code?: string }>;
@@ -185,7 +191,7 @@ export async function prepareSetupTransferStep(
   if (hosts.length > 0) {
     try {
       deps.assertCurrent();
-      sshKey = await guarded(deps, 'ssh-key', () => deps.generateSshKey());
+      sshKey = await guardedStep(deps, 'ssh-key', hosts.map(item => item.key), () => deps.generateSshKey());
     } catch (error) {
       sshKeyError = codeOf(error, 'SSH_KEYGEN_FAILED');
     }
@@ -205,7 +211,12 @@ export async function prepareSetupTransferStep(
           if (codeKey) input.onCode(codeKey, code, (input.now?.() ?? Date.now()) + SETUP_TRANSFER_CONFIRM_MS);
         },
       });
-      await guarded(deps, 'transfer', async () => { resource.value = await transfer(); });
+      const requested = [
+        ...localSkills.map(item => item.key),
+        ...(sshKey ? hosts.map(item => item.key) : []),
+        ...(secretsRequest ? [SETUP_MIGRATION_SECRETS_KEY, ...providers.map(item => item.key), ...mcpServers.map(item => item.key)] : []),
+      ];
+      await guardedStep(deps, 'transfer', requested, async () => { resource.value = await transfer(); });
     } catch (error) {
       transferError = codeOf(error, 'SETUP_SOURCE_UNAVAILABLE');
     }

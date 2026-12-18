@@ -13,11 +13,15 @@ export type SetupWriter = {
   publishLocked: LockedPublication;
 };
 
+export type SetupStep = 'ssh-key' | 'transfer';
+const steps: readonly SetupStep[] = ['ssh-key', 'transfer'];
+
 export type SetupExecution = {
   check(): Promise<void>;
   pending(key: string): boolean;
   reconcile(key: string, target: string, readBack: () => Promise<boolean> | boolean): Promise<boolean>;
   effect<T>(key: string, work: (writer: SetupWriter) => T | Promise<T>, target?: string): Promise<T>;
+  step<T>(name: SetupStep, items: readonly string[], work: (writer: SetupWriter) => T | Promise<T>): Promise<T>;
   finishSummary(save: (publishLocked: LockedPublication, receipt: string) => Promise<unknown>): Promise<void>;
 };
 type Receipt = {
@@ -180,6 +184,13 @@ export async function captureSetupExecution(root: () => string, current: () => v
         return history.filter(old => old.source === run.source).flatMap(old =>
           old.effects.filter(entry => keys.has(entry.key)));
       };
+      const stepKey = (name: SetupStep, item: string) => name + '|' + item;
+      const unconfirmed = (key: string) => {
+        const id = digest(key);
+        return history.filter(old => old.source === run.source).flatMap(old =>
+          old.effects.filter(entry => entry.key === id && (!old.settled || entry.result !== 'returned')));
+      };
+      const unconfirmedSteps = (item: string) => steps.flatMap(name => unconfirmed(stepKey(name, item)));
       let merging = !!previous[1];
       const publish = () => {
         if (invalid) stale();
@@ -217,15 +228,66 @@ export async function captureSetupExecution(root: () => string, current: () => v
       publish();
       let open = true;
       let finished = false;
-      const reserve = async (key: string, target?: string) => {
+      const reserve = async (keys: readonly string[], previous: (key: string) => unknown[], target?: string) => {
         await execution.check();
-        const id = digest(key);
-        if (run.effects.some(entry => entry.key === id) || (key !== 'summary' && matches(key).length)) blocked();
-        const entry: Receipt['effects'][number] = { key: id, result: 'pending' };
-        if (target !== undefined) entry.target = digest(target);
-        run.effects.push(entry);
+        const ids = keys.map(digest);
+        if (!ids.length || new Set(ids).size !== ids.length || keys.some(key => previous(key).length) ||
+            run.effects.some(entry => ids.includes(entry.key))) blocked();
+        const entries = ids.map(id => {
+          const entry: Receipt['effects'][number] = { key: id, result: 'pending' };
+          if (target !== undefined) entry.target = digest(target);
+          return entry;
+        });
+        run.effects.push(...entries);
         publish();
-        return entry;
+        return entries;
+      };
+      const perform = async <T>(entries: Receipt['effects'], task: (writer: SetupWriter) => T | Promise<T>) => {
+        await execution.check();
+        unchanged();
+        let active = true;
+        let published = false;
+        const assertCurrent = () => {
+          if (!active || !open || invalid || finished) stale();
+          guard();
+        };
+        const recheck = async () => {
+          assertCurrent();
+          await execution.check();
+          assertCurrent();
+          unchanged();
+        };
+        const settle = async (result: 'returned' | 'unknown') => {
+          active = false;
+          await execution.check();
+          for (const entry of entries) entry.result = result;
+          publish();
+        };
+        try {
+          const value = await task({
+            assertCurrent,
+            check: recheck,
+            async publishLocked(commit) {
+              assertCurrent();
+              if (published) stale();
+              published = true;
+              let completed = false;
+              await check(() => {
+                assertCurrent();
+                if (completed) stale();
+                unchanged();
+                commit();
+                completed = true;
+              }, 'item');
+              if (!completed) stale();
+            },
+          });
+          await settle('returned');
+          return value;
+        } catch (error) {
+          await settle('unknown');
+          throw error;
+        }
       };
       const execution: SetupExecution = {
         check: async () => {
@@ -233,9 +295,9 @@ export async function captureSetupExecution(root: () => string, current: () => v
           await check();
           if (!open || finished) stale();
         },
-        pending: key => matches(key).length > 0,
+        pending: key => matches(key).length > 0 || unconfirmedSteps(key).length > 0,
         async reconcile(key, target, readBack) {
-          const pending = new Set(matches(key));
+          const pending = new Set([...matches(key), ...unconfirmedSteps(key)]);
           if (!pending.size) return false;
           const expected = digest(target);
           if ([...pending].some(entry => entry.target !== undefined && entry.target !== expected)) blocked();
@@ -248,7 +310,7 @@ export async function captureSetupExecution(root: () => string, current: () => v
           return true;
         },
         async finishSummary(save) {
-          const entry = await reserve('summary', run.run);
+          const [entry] = await reserve(['summary'], () => [], run.run);
           let available = true;
           try {
             await save(async commit => {
@@ -270,52 +332,10 @@ export async function captureSetupExecution(root: () => string, current: () => v
           }
         },
         async effect(key, task, target) {
-          const entry = await reserve(key, target);
-          await execution.check();
-          unchanged();
-          let active = true;
-          let published = false;
-          const assertCurrent = () => {
-            if (!active || !open || invalid || finished) stale();
-            guard();
-          };
-          const recheck = async () => {
-            assertCurrent();
-            await execution.check();
-            assertCurrent();
-            unchanged();
-          };
-          try {
-            const value = await task({
-              assertCurrent,
-              check: recheck,
-              async publishLocked(commit) {
-                assertCurrent();
-                if (published) stale();
-                published = true;
-                let completed = false;
-                await check(() => {
-                  assertCurrent();
-                  if (completed) stale();
-                  unchanged();
-                  commit();
-                  completed = true;
-                }, 'item');
-                if (!completed) stale();
-              },
-            });
-            active = false;
-            await execution.check();
-            entry.result = 'returned';
-            publish();
-            return value;
-          } catch (error) {
-            active = false;
-            await execution.check();
-            entry.result = 'unknown';
-            publish();
-            throw error;
-          }
+          return perform(await reserve([key], matches, target), task);
+        },
+        async step(name, items, task) {
+          return perform(await reserve(items.map(item => stepKey(name, item)), unconfirmed), task);
         },
       };
       let result: T;
