@@ -661,7 +661,7 @@
         "removeAria": "删对 {{name}} 之分享",
         "expandAria": "展 {{name}} 之模型耗用",
         "collapseAria": "收 {{name}} 之模型耗用",
-        "empty": "尚未与人分享。生分享链接遣之，待彼来请、君颔首许之，其名自见于此。",
+        "empty": "尚未分享予人。生链接传之，彼启之即入，汝可随时暂止或除名。",
         "table": {
           "turns": "讯",
           "input": "入",
@@ -705,6 +705,11 @@
         "save": "存备注",
         "saving": "方存备注…",
         "saveFailed": "备注未能存"
+      },
+      "unusedLinks": {
+        "title": "未用之分享链接",
+        "createdAt": "{{time}}所生",
+        "revoke": "撤销"
       }
     },
     "toast": {
@@ -712,11 +717,12 @@
       "rejected": "已拒 {{name}} 之请，链接已废",
       "paused": "已闭对 {{name}} 之分享，方行之差事已止",
       "resumed": "已复对 {{name}} 之分享",
-      "removed": "已删对 {{name}} 之分享"
+      "removed": "已删对 {{name}} 之分享",
+      "linkRevoked": "已撤销分享链接，此链接已废"
     },
     "link": {
       "title": "{{provider}} 分享链接已生",
-      "description": "遣链接予彼，得其请而君许之，分享乃生效",
+      "description": "传此链接予彼，即可阖窗他往；彼启之即入，汝可随时于管理页暂止或除名。",
       "fieldLabel": "分享之链",
       "copy": "录链接",
       "copied": "已录",
@@ -725,10 +731,15 @@
       "expired": "已逾期",
       "regenerateHint": "逾期后可重生",
       "generating": "方生链接…",
-      "back": "归管理页",
+      "back": "毕",
       "regenerate": "重生链接",
       "regenerated": "新链接已生",
-      "copyFailed": "未能录链接，请手选而录之"
+      "copyFailed": "未能录链接，请手选而录之",
+      "validFor24Hours": "二十四时内有效",
+      "expiresInHours": "{{hours}} 时后失效",
+      "expiresInHoursMinutes": "{{hours}} 时 {{minutes}} 分后失效",
+      "revokedStatus": "已撤销，不可复用",
+      "currentBadge": "今链"
     },
     "pairing": {
       "label": "合符码",
@@ -757,9 +768,9 @@
       "factFilesDetail": "由君之差事权柄把关",
       "factPrivacy": "言谈内容与 Agent 所读之文件内容，将经 {{name}} 之机，并存于实际运行差事之机",
       "factPrivacyDetail": "{{name}} 及须许君使用之他机拥有者，仅见君之昵称与头像",
-      "factApproval": "遣请之后，须 {{name}} 许之乃生效",
-      "factApprovalDetail": "{{name}} 可随时闭之或删此分享",
-      "send": "遣请",
+      "factApproval": "受之即入，无需候准",
+      "factApprovalDetail": "{{name}} 可随时暂止或撤此分享",
+      "send": "接受分享",
       "cancel": "罢",
       "waitTitle": "方候 {{name}} 许之…",
       "waitTitleGeneric": "方候彼许之…",
@@ -768,15 +779,15 @@
       "close": "阖窗口",
       "withdraw": "撤其请",
       "withdrawn": "请已撤，链接已废",
-      "doneTitle": "{{name}} 已慨然分享 {{provider}}",
-      "doneTitleGeneric": "彼已慨然应允",
+      "doneTitle": "已入 {{name}} 所享之 {{provider}}",
+      "doneTitleGeneric": "已入此分享",
       "doneDescription": "于模型列表之远程供方中，可寻得「{{label}}」。",
       "doneDescriptionGeneric": "于模型列表之远程供方中，可寻得之。",
       "newTask": "新开差事",
       "later": "容后再览",
       "usedTitle": "此分享链接已失效",
-      "usedDescription": "链接仅可用一次，生后 5 分钟内有效。此链接已用或已逾期，请联系 {{name}} 重生链接。",
-      "usedDescriptionGeneric": "链接仅可用一次，生后 5 分钟内有效。此链接已用或已逾期，请联系分享者重生链接。",
+      "usedDescription": "链接仅可用一次，且生后二十四时内有效。恐已用、已撤或已逾期，请联系 {{name}} 另生新链接。",
+      "usedDescriptionGeneric": "链接仅可用一次，且生后二十四时内有效。恐已用、已撤或已逾期，请联系分享者另生新链接。",
       "selfTitle": "此乃君自家之供方",
       "selfDescription": "君之他机可径用之，无须申请。",
       "memberTitle": "君已在用此分享",
@@ -817,7 +828,7 @@
       "left": "已退 {{name}} 所分享之 {{provider}}",
       "pasteDialog": {
         "title": "入分享链接",
-        "description": "将彼所遣之供方分享链接贴于此，览其说明而后定是否申请。",
+        "description": "将所获供应商分享链接粘贴于此，览明之后再定受否。",
         "label": "分享之链",
         "placeholder": "贴链接于此",
         "empty": "请先贴分享链接",
@@ -1605,7 +1616,7 @@
     "REMOTE_AGENT_DEVICE_UNREACHABLE": "模型未易：当运行 Agent 之机暂连不上。确认其在线并许远程控制，而后再试。",
     "REMOTE_AGENT_MODEL_UNAVAILABLE": "模型未易：彼机无此模型，或未对此供方启「许远程调用」。请易一模型。",
     "PROVIDER_SHARE_LINK_USED": "此分享链接已用。链接仅可用一次，请联系分享者另生新链接。",
-    "PROVIDER_SHARE_LINK_EXPIRED": "此分享链接已逾期。链接生后 5 分钟内有效，请联系分享者另生新链接。",
+    "PROVIDER_SHARE_LINK_EXPIRED": "此分享链接已逾期。链接生后二十四时内有效，请联系分享者另生新链接。",
     "PROVIDER_SHARE_SELF": "此乃君自家之供方，君之他机可径用之。",
     "PROVIDER_SHARE_ALREADY_MEMBER": "君已在用此分享，无须再请。",
     "PROVIDER_SHARE_IDENTITY_INVALID": "不能核实名籍身分。请重新登门而后再试。",
@@ -2589,6 +2600,10 @@
           "mark": "Cindy 符记"
         }
       },
+      "liveView": {
+        "label": "直播之窗",
+        "hint": "另启一窗，惟可阅览。侧栏及未发之稿皆随之而显，开播前宜察有无私隐。"
+      },
       "sidebarAndPanels": "侧栏与面板",
       "themeLabel": "主题",
       "createTheme": {
@@ -3226,6 +3241,18 @@
       "description": "此应用与所纳 Agent 之运行版本。",
       "appVersionLabel": "应用版号",
       "desktopClientVersionLabel": "桌面端版本",
+      "checkForUpdates": {
+        "button": "察新版",
+        "checking": "察验中…",
+        "downloading": "后台取新中",
+        "downloadingProgress": "后台取新中 {{progress}}%",
+        "ready": "新版已就",
+        "tooltip": "即刻察验可有新版",
+        "downloadingTooltip": "新版方于后台取之，毕后可于主界面重启更新",
+        "downloadingTooltipVersion": "新版 {{version}} 方于后台取之，毕后可于主界面重启更新",
+        "readyTooltip": "新版已就，可于主界面重启以竟更新",
+        "readyTooltipVersion": "新版 {{version}} 已就，可于主界面重启以竟更新"
+      },
       "hostVersionLabel": "后台服务的 {{name}} 版本",
       "hostHarnessUpdateUnavailable": "引擎由 Cindy 后台服务更新，此版暂不能经窗口更新。",
       "claudeCodeVersionLabel": "Claude Code 版号",
@@ -12755,8 +12782,10 @@
     },
     "updateCheckToast": {
       "alreadyLatest": "哼，已是新版矣。",
-      "downloading": "方取新版，请稍候…",
-      "ready": "新版已就，点侧边栏以竟更新，乘风而上。",
+      "downloading": "已得新版，方于后台取之，毕后可于主界面重启更新",
+      "downloadingVersion": "已得新版 {{version}}，方于后台取之，毕后可于主界面重启更新",
+      "ready": "新版已就，可于主界面重启以竟更新",
+      "readyVersion": "新版 {{version}} 已就，可于主界面重启以竟更新",
       "manifestFailed": "查更新未成，请检查网络",
       "downloadFailed": "新版下载未成，稍后再试",
       "manualDownload": "于应用程序内下载，再择重新启动之时。唯系统 .deb 安装需系统密码。"
@@ -17913,7 +17942,9 @@
       "holdAction": "暂止发送",
       "releaseHoldAction": "续发送",
       "heldRowLabel": "自此暂止",
-      "heldHint": "此条及后续暂不发送，当前任务照常完成"
+      "heldHint": "此条及后续暂不发送，当前任务照常完成",
+      "heldStatus": "已暂止",
+      "heldMessageHint": "唯此条暂不发送，余者依序照发"
     },
     "newChatView": {
       "missing": {
@@ -18862,11 +18893,7 @@
       "aria": "问目导览",
       "jumpAria": "至第 {{index}} 问：{{preview}}",
       "attachmentOnly_one": "附卷 {{count}} 件",
-      "attachmentOnly_other": "附卷 {{count}} 件",
-      "hiddenEarlierOwn_one": "其前尚有汝 {{count}} 问",
-      "hiddenEarlierOwn_other": "其前尚有汝 {{count}} 问",
-      "hiddenEarlier_one": "其前尚有 {{count}} 问",
-      "hiddenEarlier_other": "其前尚有 {{count}} 问"
+      "attachmentOnly_other": "附卷 {{count}} 件"
     },
     "messageActionBar": {
       "copy": "录此讯",
@@ -19042,6 +19069,7 @@
       "gatewayProxyTokenInvalid": "Cindy AI 凭据已失效。请点「再试」。若仍未成，请辞出后重新登录",
       "gatewayProxyTokenInvalidNoRetry": "Cindy AI 凭据已失效。若此后仍未成，请辞出后重新登录",
       "modelAccessDenied": "今所用模型供方账号无权用此型。请更他型，或向供方核权",
+      "claudeRefusalFallbackUnavailable": "原模型之答为安全之策所阻。Claude Code 自动复试，供方无备用模型可用。",
       "providerSafetyRefusal": "模型供方之安策阻此覆。可修所请，或易他模型复试",
       "switchModelAndRetry": "易模型复试",
       "switchModelAndRetryTitle": "择他模型复试此轮",

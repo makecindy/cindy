@@ -138,3 +138,27 @@ it.each(['opencode', 'opencode-go', 'google'])('updates only unique same-origin 
     providers[source] = previous;
   }
 });
+
+it('indexes unrelated routes once and observes in-place changes on the next preset expansion', () => {
+  const registry = BUNDLED_CATALOG.modelRegistry!;
+  const original = registry.models;
+  const profile = registry.interfaceProfiles![0];
+  const routes = [{ providerId: profile.providerId, modelId: 'fixture-model', agents: [], interfaces: [] }];
+  let reads = 0;
+  const unrelated = { id: 'other', name: 'Other', get routes() { reads += 1; return []; } };
+  const expand = () => appendPiProviderPresets([{
+    id: profile.providerId, name: 'Fixture', runtimes: {
+      pi: { baseUrl: profile.baseUrl, models: [{ id: 'fixture-model', name: 'Fixture' }] },
+    },
+  }])[0].runtimes.pi!.models[0];
+  try {
+    registry.models = [unrelated, { id: 'fixture', name: 'Fixture', routes }];
+    expect(expand().interfaceUnavailable).toBe(true);
+    expect(reads).toBe(1);
+    routes.pop();
+    expect(expand().interfaceUnavailable).toBeUndefined();
+    expect(reads).toBe(2);
+  } finally {
+    registry.models = original;
+  }
+});

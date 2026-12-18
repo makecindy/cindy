@@ -144,9 +144,9 @@ export class RemoteDesktopService {
       new NativeMediaClient({
         binaryPath: options.mediaBinaryPath,
         callbacks: {
-          onInput: (lease, sequence, events) => {
+          onInput: (lease, sequence, events, unordered) => {
             try {
-              this.controller.input(lease, sequence, events);
+              this.controller.input(lease, sequence, events, unordered);
             } catch {
             }
           },

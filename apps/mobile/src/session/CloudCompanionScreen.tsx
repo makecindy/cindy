@@ -36,6 +36,7 @@ import { ChatMediaTintColor } from './ChatMediaTint';
 import { BotGroupMarkdownText, BotGroupUserText } from './BotGroupMessageText';
 import { hasRichAnswer } from '@cindy/maker-shared/rich-answer';
 import { MarkdownBody } from './MessageRenderer';
+import { InlinePreviewCovered } from './messageHistoryActivity';
 import { ImageLightbox } from './ImageLightbox';
 import { lightboxImagesForPayload } from './messageGallery';
 import type { MessagePayload } from './messagePayload';
@@ -363,7 +364,8 @@ export function CloudCompanionScreen({ actorId, botId, deviceId, deviceName, tit
           {continued ? <View style={styles.avatarSpacer} /> : <View style={styles.avatarSlot}>{avatar(BOT_GROUP_MESSAGE_AVATAR_SIZE)}</View>}
           <View style={styles.replyColumn}>
             {!message.text ? null : hasRichAnswer(message.text)
-              ? <MarkdownBody renderRichAnswers markdownImageCacheKey={`cloud:${actorId}:${message.id}`} layout={answerLayout} text={message.text} selectable onOpenPayload={openPayload} />
+              ? <InlinePreviewCovered.Provider value={!!openMedia}><MarkdownBody renderRichAnswers publicMediaOnly
+                  markdownImageCacheKey={`cloud:${actorId}:${message.id}`} layout={answerLayout} text={message.text} selectable onOpenPayload={openPayload} /></InlinePreviewCovered.Provider>
               : <BotGroupMarkdownText content={message.text} />}
             {attachments}
           </View>

@@ -128,6 +128,7 @@ import { runProjectArchive } from '../../desktop/src/main/localDb/projectArchive
 import { getCurrentDbClientSnapshot, getDbClient } from '../../desktop/src/main/localDb/client/current.js';
 import { getSessionRowSnapshotStrict } from '../../desktop/src/main/localDb/sessionDispatchSnapshot.js';
 import { readMessagesAround } from '../../desktop/src/main/localDb/messagesAroundRead.js';
+import { parseNavIndexPageOptions, readSessionNavIndex } from '../../desktop/src/main/localDb/messageNavIndex.js';
 import { readBotDirectMessageThread, requireBotDirectMessageThreadArgs } from '../../desktop/src/main/maker-ipc/botDirectMessageThreadRead.js';
 import { attachRemoteWorkerModelIdentities } from '../../desktop/src/main/localDb/orcaTeamStore.js';
 import { readRemoteSessionDeletionStatus } from '../../desktop/src/main/localDb/remoteSessionDeletionStatus.js';
@@ -771,6 +772,14 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
       const visibility = await readRemoteBotSessionAccess(sid, 'session');
       if (visibility === 'missing' || visibility === 'hidden') throwIpcError('NOT_FOUND', 'Session does not exist');
     }, client => readMessagesAround(client, sid, mid, opts));
+  });
+  registry.register('local-db:messages:nav-index', ([sessionId, opts]) => {
+    const sid = requireString(sessionId, 'sessionId');
+    const parsedOpts = parseNavIndexPageOptions(opts);
+    return withSameAccountHistoryRead(async () => {
+      const visibility = await readRemoteBotSessionAccess(sid, 'session');
+      if (visibility === 'missing' || visibility === 'hidden') throwIpcError('NOT_FOUND', 'Session does not exist');
+    }, client => readSessionNavIndex(sid, parsedOpts, client, { isCurrent: current }));
   });
   registry.register('maker:bot-direct-message-thread:get', ([threadId, viewerBotId]) => {
     const [thread, viewer] = requireBotDirectMessageThreadArgs(threadId, viewerBotId);
