@@ -66,18 +66,23 @@ function desktop(t: TestContext, profileDir: string, owner: string, mode = 'norm
   let stderr = '';
   child.stderr.on('data', chunk => { stderr += chunk; });
   const events: Array<Record<string, unknown>> = [];
+  const consumed = new Set<Record<string, unknown>>();
   const waiters: Array<{ event: string; resolve: (value: Record<string, unknown>) => void }> = [];
   readline.createInterface({ input: child.stdout }).on('line', line => {
     const event = JSON.parse(line) as Record<string, unknown>;
     events.push(event);
-    for (const waiter of waiters.splice(0)) {
-      if (waiter.event === event.event) waiter.resolve(event);
-      else waiters.push(waiter);
+    const index = waiters.findIndex(waiter => waiter.event === event.event);
+    if (index >= 0) {
+      consumed.add(event);
+      waiters.splice(index, 1)[0]!.resolve(event);
     }
   });
   const next = (event: string) => {
-    const seen = events.find(item => item.event === event);
-    if (seen) return Promise.resolve(seen);
+    const seen = events.find(item => item.event === event && !consumed.has(item));
+    if (seen) {
+      consumed.add(seen);
+      return Promise.resolve(seen);
+    }
     return Promise.race([
       new Promise<Record<string, unknown>>(resolve => waiters.push({ event, resolve })),
       once(child, 'exit').then(() => { throw new Error(`Desktop stand-in exited before ${event}: ${stderr}`); }),
@@ -121,7 +126,7 @@ test('Host stays out while Desktop runs the relay and takes over only after Desk
   const host = assembleHostRelayHost({ profileDir, owner });
   t.after(() => host.stop());
   assert.deepEqual(await host.start({ port: 0 }), { status: 'busy' });
-  assert.deepEqual(host.state(), { status: 'idle' });
+  assert.deepEqual(host.state(), { status: 'idle', held: false });
   assert.equal(host.holdsLock(), false);
   assert.equal(host.server(), null);
   assert.equal((await relayInfo(deskPort)).relayId, relayId);
@@ -137,7 +142,7 @@ test('Host stays out while Desktop runs the relay and takes over only after Desk
   assert.equal(host.holdsLock(), true);
 
   const second = desktop(t, profileDir, owner);
-  assert.deepEqual(await second.next('busy'), { event: 'busy' });
+  assert.deepEqual(await second.next('start'), { event: 'start', status: 'busy' });
   assert.equal((await relayInfo(hostPort)).relayId, relayId);
 
   assert.equal(await host.stop(), 'stopped');
@@ -225,7 +230,7 @@ test('a start that finishes after a stop is closed and never becomes the running
   assert.deepEqual(await starting, { status: 'superseded' });
   assert.equal(await stopping, 'idle');
   await refused(g.servers[0]!.port);
-  assert.deepEqual(g.host.state(), { status: 'idle' });
+  assert.deepEqual(g.host.state(), { status: 'idle', held: false });
   assert.equal(g.host.holdsLock(), false);
 
   const other = assembleHostRelayHost({ profileDir, owner });
@@ -344,4 +349,164 @@ test('the shared runner itself closes a late server even when a launch skips its
   assert.equal((await relayInfo(started[1]!.port)).relayId, relayId);
   assert.equal(await runner.stop(), 'stopped');
   assert.equal(lockAvailable(lockFile), true);
+});
+
+for (const action of ['stop','replace'] as const) {
+  test('keeps the writer while a superseded late launch cannot confirm close: ' + action, { timeout: 15000 }, async t => {
+    const profileDir = await profile(t);
+    const owner = 'synthetic-owner-late-' + action;
+    const relayId = await setUpRelay(profileDir, owner);
+    const g = gated(profileDir, owner, { closeFails: true });
+    const other = assembleHostRelayHost({ profileDir, owner });
+    t.after(async () => { await other.stop(); await g.closeAll(); });
+    g.gate(true);
+    const starting = g.host.start({port:0});
+    while (!g.launches.length) await new Promise(resolve => setImmediate(resolve));
+    g.gate(false);
+    const next = action === 'stop' ? g.host.stop() : g.host.start({port:0});
+    g.launches[0]!.release();
+    const initial = await starting;
+    const status = await next;
+    const original = g.servers[0]!;
+    const oldLive = (await relayInfo(original.port)).relayId === relayId;
+    const held = g.host.holdsLock();
+    const competitor = await other.start({port:0});
+    const ports = [...g.servers, ...(other.server() ? [other.server()!] : [])].map(s => s.port);
+    const count = (await Promise.all(ports.map(async p => (await relayInfo(p)).relayId === relayId))).filter(Boolean).length;
+    t.diagnostic(JSON.stringify({action, initial:initial.status, oldLive, held, status:typeof status === 'string' ? status : status.status, state:g.host.state().status, competitor:competitor.status, distinctPorts:new Set(ports).size, liveSameRelay:count}));
+    assert.equal(count, 1);
+    assert.equal(held, true);
+    assert.equal(competitor.status, 'busy');
+    assert.equal(g.host.state().status, 'stop-unconfirmed');
+  });
+}
+
+test('across processes a late Desktop start that cannot confirm its close keeps Host out and leaves one live relay', async t => {
+  const profileDir = await profile(t);
+  const owner = 'synthetic-owner-late-process';
+  const relayId = await setUpRelay(profileDir, owner);
+  const desk = desktop(t, profileDir, owner, 'late-close-fails');
+  const late = await desk.next('late') as { port: number };
+  assert.deepEqual({ ...late, port: undefined }, { event: 'late', port: undefined, start: 'stop-unconfirmed', stop: 'unconfirmed',
+    state: 'stop-unconfirmed', holdsLock: true, drained: 'unconfirmed' });
+  assert.equal((await relayInfo(late.port)).relayId, relayId);
+  const host = assembleHostRelayHost({ profileDir, owner });
+  t.after(() => host.stop());
+  for (let attempt = 0; attempt < 3; attempt++) assert.deepEqual(await host.start({ port: 0 }), { status: 'busy' });
+  assert.equal(host.server(), null);
+  assert.equal(lockAvailable(host.lockFile), false);
+  await desk.kill();
+  await refused(late.port);
+  assert.equal((await host.start({ port: 0 })).status, 'running');
+  assert.equal((await relayInfo(host.server()!.port)).relayId, relayId);
+});
+
+test('Desktop hands the relay to Host only after a confirmed stop and Host retires its lease when it hands it back', async t => {
+  const profileDir = await profile(t);
+  const owner = 'synthetic-owner-handover';
+  const relayId = await setUpRelay(profileDir, owner);
+  const desk = desktop(t, profileDir, owner);
+  const { port: deskPort } = await desk.next('running') as { port: number };
+  const host = assembleHostRelayHost({ profileDir, owner });
+  t.after(() => host.stop());
+  assert.deepEqual(await host.takeOver(null, { port: 0 }), { status: 'not-released' });
+  assert.deepEqual(await host.takeOver({ status: 'released', lockFile: relayHostLockFile(profileDir, 'someone-else'), releasedAt: 1 },
+    { port: 0 }), { status: 'not-released' });
+  assert.deepEqual(await host.takeOver({ status: 'released', lockFile: host.lockFile, releasedAt: 1 }, { port: 0 }), { status: 'busy' });
+  assert.equal((await relayInfo(deskPort)).relayId, relayId);
+
+  desk.send('handover');
+  const handed = await desk.next('handed-over') as { proof: { status: 'released'; lockFile: string; releasedAt: number }; holdsLock: boolean };
+  assert.equal(handed.proof.status, 'released');
+  assert.equal(handed.proof.lockFile, host.lockFile);
+  assert.equal(handed.holdsLock, false);
+  await refused(deskPort);
+  desk.send('start');
+  assert.deepEqual(await desk.next('start'), { event: 'start', status: 'held' });
+
+  const taken = await host.takeOver(handed.proof, { port: 0 });
+  assert.equal(taken.status, 'running');
+  assert.ok(taken.status === 'running');
+  assert.equal(taken.lease.signal.aborted, false);
+  assert.equal((await relayInfo(taken.server.port)).relayId, relayId);
+  desk.send('resume');
+  assert.deepEqual(await desk.next('start'), { event: 'start', status: 'busy' });
+
+  const back = await host.handBack();
+  assert.equal(back.status, 'released');
+  assert.equal(taken.lease.signal.aborted, true);
+  await refused(taken.server.port);
+  assert.deepEqual(await host.start({ port: 0 }), { status: 'held' });
+  desk.send('start');
+  const { port: again } = await desk.next('running') as { port: number };
+  assert.equal((await relayInfo(again)).relayId, relayId);
+});
+
+test('an unconfirmed Desktop handover gives Host nothing, even with a forged release proof', async t => {
+  const profileDir = await profile(t);
+  const owner = 'synthetic-owner-unconfirmed-handover';
+  const relayId = await setUpRelay(profileDir, owner);
+  const desk = desktop(t, profileDir, owner, 'close-fails');
+  const { port: deskPort } = await desk.next('running') as { port: number };
+  desk.send('handover');
+  assert.deepEqual(await desk.next('handed-over'), { event: 'handed-over', proof: { status: 'unconfirmed' }, holdsLock: true });
+  const host = assembleHostRelayHost({ profileDir, owner });
+  t.after(() => host.stop());
+  assert.deepEqual(await host.takeOver({ status: 'unconfirmed' }, { port: 0 }), { status: 'not-released' });
+  assert.deepEqual(await host.takeOver({ status: 'released', lockFile: host.lockFile, releasedAt: Date.now() }, { port: 0 }), { status: 'busy' });
+  assert.equal(host.server(), null);
+  assert.equal((await relayInfo(deskPort)).relayId, relayId);
+  desk.send('resume');
+  assert.deepEqual(await desk.next('start'), { event: 'start', status: 'stop-unconfirmed' });
+});
+
+test('a partial start whose cleanup fails keeps the lock while a fully failed or fully closed start releases it', async t => {
+  const profileDir = await profile(t);
+  const owner = 'synthetic-owner-partial';
+  const relayId = await setUpRelay(profileDir, owner);
+  const lockFile = relayHostLockFile(profileDir, owner);
+  const opened: RelayServerHandle[] = [];
+  t.after(() => Promise.all(opened.map(server => server.close().catch(() => {}))));
+  const runner = () => createRelayHostRunner<RelayServerHandle>({
+    lock: () => createSqliteExclusiveFileLock(lockFile, name => new Database(name, { timeout: 0 })),
+  });
+  const startReal = async () => {
+    const server = await startRelayServer({ dataDir: relayHostDataDir(profileDir, owner), host: '127.0.0.1', port: 0 });
+    opened.push(server);
+    return server;
+  };
+
+  const nothing = runner();
+  assert.deepEqual(await nothing.start('a', async () => { throw new Error('failed before opening anything'); }),
+    { status: 'failed', error: new Error('failed before opening anything') });
+  assert.equal(lockAvailable(lockFile), true);
+
+  const closed = runner();
+  const closedResult = await closed.start('a', async (_check, _signal, adopt) => {
+    adopt(await startReal());
+    throw new Error('gateway failed');
+  });
+  assert.equal(closedResult.status, 'failed');
+  await refused(opened.at(-1)!.port);
+  assert.equal(await closed.drained(), 'released');
+  assert.equal(lockAvailable(lockFile), true);
+
+  const stuck = runner();
+  const stuckResult = await stuck.start('a', async (_check, _signal, adopt) => {
+    const legacy = await startReal();
+    adopt({ port: legacy.port, close: async () => { throw new Error('legacy close was not confirmed'); } });
+    adopt(await startReal());
+    throw new Error('gateway failed');
+  });
+  assert.deepEqual(stuckResult, { status: 'stop-unconfirmed' });
+  const [legacy, second] = opened.slice(-2);
+  assert.equal((await relayInfo(legacy!.port)).relayId, relayId);
+  await refused(second!.port);
+  assert.equal(stuck.holdsLock(), true);
+  assert.equal(await stuck.stop(), 'unconfirmed');
+  assert.equal(await stuck.drained(), 'unconfirmed');
+  assert.equal(await stuck.handOver(), 'unconfirmed');
+  assert.deepEqual(await stuck.start('b', startReal), { status: 'stop-unconfirmed' });
+  assert.equal(lockAvailable(lockFile), false);
+  assert.deepEqual(await assembleHostRelayHost({ profileDir, owner }).start({ port: 0 }), { status: 'busy' });
 });
