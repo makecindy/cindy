@@ -17997,7 +17997,9 @@
       "holdAction": "Senden pausieren",
       "releaseHoldAction": "Senden fortsetzen",
       "heldRowLabel": "Ab dieser Nachricht pausiert",
-      "heldHint": "Diese und die folgenden Nachrichten werden vorerst nicht gesendet; die laufende Aufgabe wird weiter ausgeführt."
+      "heldHint": "Diese und die folgenden Nachrichten werden vorerst nicht gesendet; die laufende Aufgabe wird weiter ausgeführt.",
+      "heldStatus": "Pausiert",
+      "heldMessageHint": "Nur diese Nachricht wird vorerst nicht gesendet; die übrigen werden weiter der Reihe nach gesendet."
     },
     "newChatView": {
       "missing": {
@@ -18930,11 +18932,7 @@
       "aria": "Prompt-Navigation",
       "jumpAria": "Zu Prompt {{index}} springen: {{preview}}",
       "attachmentOnly_one": "{{count}} Anhang",
-      "attachmentOnly_other": "{{count}} Anhänge",
-      "hiddenEarlierOwn_one": "{{count}} frühere Frage von dir nicht angezeigt",
-      "hiddenEarlierOwn_other": "{{count}} frühere Fragen von dir nicht angezeigt",
-      "hiddenEarlier_one": "{{count}} früherer Prompt nicht angezeigt",
-      "hiddenEarlier_other": "{{count}} frühere Prompts nicht angezeigt"
+      "attachmentOnly_other": "{{count}} Anhänge"
     },
     "messageActionBar": {
       "copy": "Nachricht kopieren",

@@ -3924,8 +3924,13 @@ function createTransformRequestChain(
     const gatewayDialect = providerId === 'xd' && isXdGatewayUpstream(upstreamBase) &&
       (isXdGrokWireModel(requestModel) || /^(?:deepseek\/|bytedance-seed\/|doubao-seed-)/.test(requestModel));
     const lowerNamespaces = knownEndpoint || gatewayDialect;
-    const adapted = execAdapter.adaptRequest(lowerNamespaces ? prepareCodexPlaintextCollaborationRequest(body) : body, ctx.reqId,
-      { harness: 'codex', protocol: 'openai-responses', upstreamBase, model }, lowerNamespaces);
+    const adapted = execAdapter.adaptRequest(
+      lowerNamespaces ? prepareCodexPlaintextCollaborationRequest(body) : body,
+      ctx.reqId,
+      { harness: 'codex', protocol: 'openai-responses', upstreamBase, model },
+      lowerNamespaces,
+      { customTools: 'functions' },
+    );
     if (adapted && lowerNamespaces) onPlaintextResponse?.(ctx);
     return adapted;
   };

@@ -17976,7 +17976,9 @@
       "holdAction": "Jeda pengiriman",
       "releaseHoldAction": "Lanjutkan pengiriman",
       "heldRowLabel": "Dijeda mulai pesan ini",
-      "heldHint": "Pesan ini dan pesan setelahnya tetap dalam antrean untuk sementara; tugas saat ini tetap diselesaikan."
+      "heldHint": "Pesan ini dan pesan setelahnya tetap dalam antrean untuk sementara; tugas saat ini tetap diselesaikan.",
+      "heldStatus": "Dijeda",
+      "heldMessageHint": "Hanya pesan ini yang ditahan; pesan lain tetap dikirim berurutan."
     },
     "newChatView": {
       "missing": {
@@ -18946,11 +18948,7 @@
       "aria": "Navigasi pertanyaan",
       "jumpAria": "Lompat ke pertanyaan {{index}}: {{preview}}",
       "attachmentOnly_one": "{{count}} lampiran",
-      "attachmentOnly_other": "{{count}} lampiran",
-      "hiddenEarlierOwn_one": "Masih ada {{count}} pertanyaan Anda yang lebih awal",
-      "hiddenEarlierOwn_other": "Masih ada {{count}} pertanyaan Anda yang lebih awal",
-      "hiddenEarlier_one": "Masih ada {{count}} pertanyaan lebih awal",
-      "hiddenEarlier_other": "Masih ada {{count}} pertanyaan lebih awal"
+      "attachmentOnly_other": "{{count}} lampiran"
     },
     "messageActionBar": {
       "copy": "Salin pesan",

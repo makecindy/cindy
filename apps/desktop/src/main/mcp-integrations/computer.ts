@@ -286,6 +286,7 @@ const DRIVER_SESSION_ARG_TOOL_NAMES = new Set<ComputerMcpToolName>([
   'get_desktop_state',
   'list_windows',
   'get_window_state',
+  'zoom',
   'verify_state',
   'click',
   'double_click',

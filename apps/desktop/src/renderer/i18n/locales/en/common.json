@@ -17995,7 +17995,9 @@
       "holdAction": "Pause sending",
       "releaseHoldAction": "Resume sending",
       "heldRowLabel": "Paused from this message on",
-      "heldHint": "This message and the ones after it stay queued for now; the current task still finishes."
+      "heldHint": "This message and the ones after it stay queued for now; the current task still finishes.",
+      "heldStatus": "Paused",
+      "heldMessageHint": "Only this message is held back; the others still send in order."
     },
     "newChatView": {
       "missing": {
@@ -18965,11 +18967,7 @@
       "aria": "Prompt navigation",
       "jumpAria": "Jump to prompt {{index}}: {{preview}}",
       "attachmentOnly_one": "{{count}} attachment",
-      "attachmentOnly_other": "{{count}} attachments",
-      "hiddenEarlierOwn_one": "{{count}} earlier question of yours not shown",
-      "hiddenEarlierOwn_other": "{{count}} earlier questions of yours not shown",
-      "hiddenEarlier_one": "{{count}} earlier prompt not shown",
-      "hiddenEarlier_other": "{{count}} earlier prompts not shown"
+      "attachmentOnly_other": "{{count}} attachments"
     },
     "messageActionBar": {
       "copy": "Copy message",

@@ -139,7 +139,11 @@ it('replaces the queued label with not sent when the queue head fails', () => {
       createElement(MemoryRouter, null, createElement(ConfirmDialogProvider, { children })),
   });
   expect(view.getByRole('button', { name: i18n.t('newChat.pendingQueue.queued') })).toBeTruthy();
-  view.rerender(createElement(PendingQueueBubble, { ...props, sendFailed: true }));
+  view.rerender(createElement(PendingQueueBubble, {
+    ...props, holdPerMessage: true, entry: { ...props.entry, held: true },
+  }));
+  expect(view.getByRole('button', { name: i18n.t('newChat.pendingQueue.heldStatus') })).toBeTruthy();
+  view.rerender(createElement(PendingQueueBubble, { ...props, index: 1, holdPerMessage: true, sendFailed: true }));
   expect(view.getByRole('button', { name: i18n.t('newChat.remoteOutbox.notSent') })).toBeTruthy();
   expect(view.queryByText(i18n.t('newChat.pendingQueue.queued'))).toBeNull();
   view.unmount();

@@ -581,6 +581,13 @@ describe('applyInputProjection 自愈进行中提示', () => {
     expect(makerChatStore.getLightSnapshot(SID)).toMatchObject({ inputNotDispatched: true, queueHeadRetry: true });
     expect(present('error')).toEqual({ ...idle, sidebar: 'error' });
     expect(makerChatStore.hasQueuedInput(SID)).toBe(false);
+    inputProjectionCb!(projection({
+      pendingQueue: [{ clientId: 'queued-1', held: true }, { clientId: 'queued-2' }],
+      queueHoldPerMessage: true, error: '[REMOTE_AGENT_TIMEOUT] startup timed out',
+      recovery: { kind: 'queue-head', clientId: 'queued-2' }, errorRetryText: 'second',
+    }));
+    expect(makerChatStore.getLightSnapshot(SID)).toMatchObject({ queueHeadRetry: true, queueHeadClientId: 'queued-2' });
+    expect(makerChatStore.hasQueuedInput(SID)).toBe(false);
     inputProjectionCb!(projection({ pendingQueue: twoInputs.slice(1) }));
     expect(present()).toEqual({ sidebar: 'queued', composer: { visible: true, queuedWaiting: true } });
 

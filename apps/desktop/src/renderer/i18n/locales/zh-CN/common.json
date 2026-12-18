@@ -17908,7 +17908,9 @@
       "holdAction": "暂停发送",
       "releaseHoldAction": "继续发送",
       "heldRowLabel": "从这条开始暂停",
-      "heldHint": "这条和后面的消息先不发，当前任务会照常完成"
+      "heldHint": "这条和后面的消息先不发，当前任务会照常完成",
+      "heldStatus": "已暂停",
+      "heldMessageHint": "只有这条先不发，其他消息照常按顺序发送"
     },
     "newChatView": {
       "missing": {
@@ -18866,11 +18868,7 @@
       "aria": "提问导航",
       "jumpAria": "跳转到第 {{index}} 条提问：{{preview}}",
       "attachmentOnly_one": "附件 {{count}} 件",
-      "attachmentOnly_other": "附件 {{count}} 件",
-      "hiddenEarlierOwn_one": "更早还有 {{count}} 条你的提问",
-      "hiddenEarlierOwn_other": "更早还有 {{count}} 条你的提问",
-      "hiddenEarlier_one": "更早还有 {{count}} 条提问",
-      "hiddenEarlier_other": "更早还有 {{count}} 条提问"
+      "attachmentOnly_other": "附件 {{count}} 件"
     },
     "messageActionBar": {
       "copy": "复制消息",

@@ -116,3 +116,11 @@ it('uses component prose instead of internal operation JSON in answer previews',
   expect(result).toContain('☐ 附加服务');
   expect(result).not.toContain('false');
 });
+
+it('extracts a 140-character preview from an oversized single-paragraph log without stalling', () => {
+  const line = '2026-12-18 10:34:08,541 | INFO | func=createPlan | https://example.com/a_b | ok';
+  const oversized = Array.from({ length: 6_000 }, (_, index) => `${line}_${index}`).join('\n');
+  const expected = `${line}_0 ${line}_1`.slice(0, 140);
+  expect(finalizePlainPreview(oversized, 'user')).toBe(expected);
+  expect(extractMessagePreview(JSON.stringify({ text: oversized }), 'user')).toBe(expected);
+});

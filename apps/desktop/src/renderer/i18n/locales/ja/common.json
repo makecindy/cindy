@@ -17908,7 +17908,9 @@
       "holdAction": "送信を一時停止",
       "releaseHoldAction": "送信を再開",
       "heldRowLabel": "このメッセージから一時停止",
-      "heldHint": "このメッセージ以降は送信せず、実行中のタスクはそのまま完了します。"
+      "heldHint": "このメッセージ以降は送信せず、実行中のタスクはそのまま完了します。",
+      "heldStatus": "一時停止中",
+      "heldMessageHint": "このメッセージだけ送信を保留し、ほかは順番どおりに送信します。"
     },
     "newChatView": {
       "missing": {
@@ -18866,11 +18868,7 @@
       "aria": "質問ナビゲーション",
       "jumpAria": "{{index}} 番目の質問へ移動：{{preview}}",
       "attachmentOnly_one": "添付ファイル {{count}} 件",
-      "attachmentOnly_other": "添付ファイル {{count}} 件",
-      "hiddenEarlierOwn_one": "これより前にあなたの質問が {{count}} 件",
-      "hiddenEarlierOwn_other": "これより前にあなたの質問が {{count}} 件",
-      "hiddenEarlier_one": "これより前に {{count}} 件の質問",
-      "hiddenEarlier_other": "これより前に {{count}} 件の質問"
+      "attachmentOnly_other": "添付ファイル {{count}} 件"
     },
     "messageActionBar": {
       "copy": "メッセージをコピー",

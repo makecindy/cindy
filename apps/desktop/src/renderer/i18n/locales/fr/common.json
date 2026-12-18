@@ -18162,7 +18162,9 @@
       "holdAction": "Mettre en pause l’envoi",
       "releaseHoldAction": "Reprendre l’envoi",
       "heldRowLabel": "En pause à partir de ce message",
-      "heldHint": "Ce message et les suivants ne sont pas envoyés pour le moment ; la tâche en cours se termine normalement."
+      "heldHint": "Ce message et les suivants ne sont pas envoyés pour le moment ; la tâche en cours se termine normalement.",
+      "heldStatus": "En pause",
+      "heldMessageHint": "Seul ce message est retenu ; les autres sont envoyés dans l’ordre."
     },
     "newChatView": {
       "missing": {
@@ -19114,13 +19116,7 @@
       "jumpAria": "Aller au prompt {{index}} : {{preview}}",
       "attachmentOnly_one": "{{count}} pièce jointe",
       "attachmentOnly_other": "{{count}} pièces jointes",
-      "hiddenEarlierOwn_one": "{{count}} question précédente de votre part non affichée",
-      "hiddenEarlierOwn_other": "{{count}} questions précédentes de votre part non affichées",
-      "hiddenEarlierOwn_many": "{{count}} questions précédentes de votre part non affichées",
-      "hiddenEarlier_one": "{{count}} prompt précédent non affiché",
-      "hiddenEarlier_other": "{{count}} prompts précédents non affichés",
-      "attachmentOnly_many": "{{count}} pièces jointes",
-      "hiddenEarlier_many": "{{count}} prompts précédents non affichés"
+      "attachmentOnly_many": "{{count}} pièces jointes"
     },
     "messageActionBar": {
       "copy": "Copier le message",

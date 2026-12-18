@@ -12,6 +12,7 @@ import {
   type OfflineInboxSessionSnapshot,
 } from '@cindy/maker-shared/offline-inbox-intent';
 import {
+  formatRemoteError,
   isDeviceUnresponsiveRemoteError,
   isTaskBusyArchiveBlockedError,
   isTransientRemoteError,
@@ -310,6 +311,10 @@ export interface MobileOfflineInboxReplayDeps {
 
 const inFlightByDevice = new Map<string, Promise<void>>();
 
+export function isInboxActivityConflict(error: unknown): boolean {
+  return formatRemoteError(error).includes('[PRECONDITION_FAILED] Inbox activity changed before completion');
+}
+
 export function isOfflineInboxTransientError(err: unknown): boolean {
   if (isTransientRemoteError(err) || isDeviceUnresponsiveRemoteError(err)) return true;
   const message = err instanceof Error ? err.message : String(err);
@@ -440,22 +445,27 @@ export function replayMobileOfflineInboxIntentsForDevice(
       }
       if (automationStatus === 'active') {
         try {
-          await (intent.expectedCompletionToken
-            ? deps.markAutomationTaskRead(deviceId, freshSession, intent.expectedCompletionToken)
-            : deps.markAutomationTaskRead(deviceId, freshSession));
-          if (freshSession.inboxHandledAt !== undefined && isIntentCurrent(intent)) {
+          if (freshSession.inboxHandledAt !== undefined) {
             const updated = await deps.patchMeta(deviceId, intent.sessionId, {
               inboxHandled: freshSession.lastActivityAt ?? freshSession.userSendAt ?? null,
             });
+            if (!isIntentCurrent(intent)) continue;
             if (typeof updated?.inboxHandledAt !== 'string') throw new Error('UNSUPPORTED_CAPABILITY');
             deps.applyPatchedSession(deviceId, intent.sessionId, { inboxHandledAt: updated.inboxHandledAt });
           }
+          await (intent.expectedCompletionToken
+            ? deps.markAutomationTaskRead(deviceId, freshSession, intent.expectedCompletionToken)
+            : deps.markAutomationTaskRead(deviceId, freshSession));
           if (isIntentCurrent(intent)) {
             await safeRemoveIntent(intent.sessionId);
           }
         } catch (err) {
           if (!isIntentCurrent(intent) || isTransientReplayError(err)) continue;
-          await reject(intent, 'complete-failed');
+          if (isInboxActivityConflict(err)) {
+            if (await reject(intent, 'new-activity')) needsReseed = true;
+          } else {
+            await reject(intent, 'complete-failed');
+          }
         }
         continue;
       }

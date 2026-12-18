@@ -816,6 +816,7 @@ let instanceBinariesReady = false;
 import {
   isLinuxAwayCoverUp,
   registerRemoteDesktopIpc,
+  showMacStandbyPermissions,
   syncControlledOverlay,
   requestRemoteDesktop,
   setAwayCaptureExcludedWindows,
@@ -11315,6 +11316,7 @@ async function initializeReadyDesktop(): Promise<void> {
       disableDesktop,
       loadIce: peer => loadDesktopVideoIceConfig(peer.startsWith('web:') ? undefined : peer),
       onActivity: syncControlledOverlay,
+      onMacStandbyReady: () => { void showMacStandbyPermissions(); },
       onChange: changed => {
         const unregister = [
           onDeviceLinkSettingChanged(key => {

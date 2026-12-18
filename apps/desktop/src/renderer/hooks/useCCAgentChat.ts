@@ -85,13 +85,14 @@ interface UseCCAgentChatReturn {
   unsentInputs?: SessionChatState['unsentInputs'];
   steeringQueueClientIds: string[];
   steerUnsupported: boolean;
+  queueHoldPerMessage: boolean;
   queuePaused: boolean;
   queueEditLocks: string[];
   queueInteractionLocks: string[];
   queueAbortPending: boolean;
   queueExpanded: boolean;
   setQueueExpanded: (expanded: boolean) => void;
-  setQueueHold: (clientId: string | null) => void;
+  setQueueHold: (clientId: string | null, releaseClientId?: string) => void;
   resumeQueue: () => void;
   moveQueueItem: (clientId: string, targetIndex: number) => void;
   setQueueInteractionLock: (lockId: string, locked: boolean) => void;
@@ -175,6 +176,7 @@ interface UseCCAgentChatReturn {
   errorIsRecoverable: boolean;
   errorRetryText: string | null;
   queueHeadRetry: boolean;
+  queueHeadClientId?: string;
   inputNotDispatched: boolean;
   failedLocalCodexProviderId?: string;
   worktreeRestoreRecheckKey: string | null;
@@ -827,9 +829,9 @@ export function useCCAgentChat(
   }, [sessionId]);
 
   const setQueueHold = useCallback(
-    (clientId: string | null) => {
+    (clientId: string | null, releaseClientId?: string) => {
       if (!sessionId) return;
-      makerChatStore.setQueueHold(sessionId, clientId);
+      makerChatStore.setQueueHold(sessionId, clientId, releaseClientId);
     },
     [sessionId],
   );
@@ -840,10 +842,10 @@ export function useCCAgentChat(
       makerChatStore.moveQueueItem(
         sessionId,
         clientId,
-        clampReorderAcrossStop(lightState.pendingQueue, clientId, targetIndex),
+        clampReorderAcrossStop(lightState.pendingQueue, clientId, targetIndex, lightState.queueHoldPerMessage),
       );
     },
-    [sessionId, lightState.pendingQueue],
+    [sessionId, lightState.pendingQueue, lightState.queueHoldPerMessage],
   );
 
   const setQueueInteractionLock = useCallback(
@@ -890,6 +892,7 @@ export function useCCAgentChat(
     unsentInputs: lightState.unsentInputs,
     steeringQueueClientIds: lightState.steeringQueueClientIds,
     steerUnsupported: lightState.steerUnsupported,
+    queueHoldPerMessage: lightState.queueHoldPerMessage,
     queuePaused: lightState.queuePaused,
     queueEditLocks: lightState.queueEditLocks,
     queueInteractionLocks: lightState.queueInteractionLocks,
@@ -932,6 +935,7 @@ export function useCCAgentChat(
     errorIsRecoverable: !lightState.error && lightState.recoverableError != null,
     errorRetryText: lightState.errorRetryText,
     queueHeadRetry: lightState.queueHeadRetry,
+    queueHeadClientId: lightState.queueHeadClientId,
     inputNotDispatched: lightState.inputNotDispatched,
     failedLocalCodexProviderId: lightState.failedLocalCodexProviderId,
     worktreeRestoreRecheckKey: lightState.worktreeRestoreRecheckKey,

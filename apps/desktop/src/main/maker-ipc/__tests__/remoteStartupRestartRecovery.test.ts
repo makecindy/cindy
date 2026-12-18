@@ -168,7 +168,7 @@ describe('remoteStartupRestartRecovery (coordinator-owned queue-head lease)', ()
       .mockResolvedValueOnce(createHostSendFailure('LAZY_CREATE_FAILED', '[REMOTE_AGENT_OFFLINE] offline',
         { remoteAgentDeviceId: 'peer' }))
       .mockResolvedValue({ kind: 'session-dispatch', source: 'test', dispatched: true });
-    const onPeerRecovered = vi.fn((_device: string, _wake: () => void) => () => {});
+    const onPeerRecovered = vi.fn<NonNullable<HarnessOptions['onPeerRecovered']>>(() => () => {});
     const { coordinator } = createHarness({ sendToAgent, onPeerRecovered });
     coordinator.enqueue('scheduled', { ...remoteItem('job', 'peer'),
       origin: { kind: 'scheduler', scheduleId: 'schedule', scheduleName: 'nightly', runId: 'run' } }, { manualUiSend: true });
@@ -204,8 +204,9 @@ describe('remoteStartupRestartRecovery (coordinator-owned queue-head lease)', ()
     expect(sendToAgent).toHaveBeenCalledTimes(1);
   });
 
-  it.each(['confirmed', 'rejected', 'stopped', 'expired', 'manual', 'orca', 'unrelated'])(
-    'fences recovery on remote startup cleanup: %s', async mode => {
+  it.each(['confirmed', 'rejected', 'stopped', 'expired', 'manual', 'orca', 'unrelated', 'held-rejected', 'held-confirmed'])(
+    'fences recovery on remote startup cleanup: %s', async scenario => {
+      const mode = scenario.replace(/^held-/, '');
       vi.useFakeTimers();
       const cleanup = Promise.withResolvers<void>();
       const failure = createHostSendFailure('LAZY_CREATE_FAILED', '[REMOTE_AGENT_TIMEOUT] deadline',
@@ -217,6 +218,10 @@ describe('remoteStartupRestartRecovery (coordinator-owned queue-head lease)', ()
       const onPeerRecovered = vi.fn(() => () => {});
       const onScheduledStartupRejected = vi.fn();
       const { coordinator } = createHarness({ sendToAgent, onPeerRecovered, onScheduledStartupRejected, delayMs: () => 100 });
+      if (scenario.startsWith('held-')) {
+        coordinator.enqueue('task', remoteItem('paused', 'peer'), { deferDrain: true });
+        coordinator.hold('task', 'paused');
+      }
       const input = remoteItem('input', 'peer');
       coordinator.enqueue('task', mode === 'manual' ? input : {
         ...input, origin: mode === 'orca' ? { kind: 'orca', senderLabel: 'lead' }
@@ -235,7 +240,10 @@ describe('remoteStartupRestartRecovery (coordinator-owned queue-head lease)', ()
       const projection = coordinator.getProjection('task');
       expect(projection.autoResumePending).toBeUndefined();
       expect(onScheduledStartupRejected).toHaveBeenCalledTimes(['rejected', 'expired', 'unrelated'].includes(mode) ? 1 : 0);
-      if (resumed) expect(projection.pendingQueue).toEqual([]);
+      if (scenario.startsWith('held-')) {
+        expect(projection.pendingQueue.at(-1)).toMatchObject({ clientId: 'paused', held: true });
+        expect(projection.pendingQueue.map(row => row.clientId)).toEqual(resumed ? ['paused'] : ['input', 'paused']);
+      } else if (resumed) expect(projection.pendingQueue).toEqual([]);
       if (['manual', 'rejected', 'expired'].includes(mode)) expect(projection.error).toContain('REMOTE_AGENT_TIMEOUT');
     },
   );
