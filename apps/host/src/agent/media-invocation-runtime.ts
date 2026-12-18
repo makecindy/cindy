@@ -32,12 +32,17 @@ export interface HostMediaInvocationPorts {
   modelAccessApiBaseUrl(): string;
   billingCurrency(): Promise<MoneyCurrency | null>;
   assertProfileWritable(): void;
+  holdGeneration(): number;
 }
 
-function captureCurrentStore(): () => void {
+function captureWriter(holdGeneration: () => number): () => void {
   const captured = getCurrentDbClientSnapshot();
   if (!captured) throw new MediaDownloadError('CONNECTION_UNAVAILABLE', '当前账号的本地数据尚未就绪');
+  const hold = holdGeneration();
   return () => {
+    if (holdGeneration() !== hold) {
+      throw new MediaDownloadError('PROFILE_HELD', '媒体调用期间本机资料曾交给桌面端处理，本次结果不再写入');
+    }
     const current = getCurrentDbClientSnapshot();
     if (current?.client !== captured.client || current.clientEpoch !== captured.clientEpoch || current.userId !== captured.userId) {
       throw new MediaDownloadError('ACCOUNT_CHANGED', '媒体调用期间本机账号数据已切换');
@@ -103,6 +108,6 @@ export function installHostMediaInvocationRuntime(ports: HostMediaInvocationPort
   });
   return createHostImageMediaGate({
     invoke: (request: CindyMediaToolRequest, context) => callCindyMedia(request, context),
-    captureStore: captureCurrentStore,
+    captureWriter: () => captureWriter(() => ports.holdGeneration()),
   });
 }

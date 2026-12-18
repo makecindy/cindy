@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test, { type TestContext } from 'node:test';
 import { commitVolatileAppSession, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
+import type { DbClient } from '../../../desktop/src/main/localDb/client/DbClient.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { openOwnerDatabase } from '../../../desktop/src/main/localDb/startupCore.js';
@@ -63,6 +64,7 @@ function catalog(withImage: boolean) {
 }
 
 type GatewayMode = 'ok' | 'fail' | 'drop' | 'held';
+type GatewayReply = 'ok' | 'fail' | 'drop' | 'garbled';
 
 async function fixture(t: TestContext, options: { withImage?: boolean } = {}) {
   const cleanup = lifoCleanup(t);
@@ -78,12 +80,36 @@ async function fixture(t: TestContext, options: { withImage?: boolean } = {}) {
   const layout = hostRuntimeLayout();
   const opened = await openOwnerDatabase({ userDataDir: profileDir, ownerId, isPackaged: false,
     drizzleDir: layout.drizzleDir, sqliteVecExtPath: layout.sqliteVecPath });
-  const client = createDbClientForHandle({ db: opened.db, drizzle: opened.drizzle, dispose: async () => { opened.db.close(); } });
+  const raw = createDbClientForHandle({ db: opened.db, drizzle: opened.drizzle, dispose: async () => { opened.db.close(); } });
+  const writes = { pause: null as null | { match: RegExp; queued: ReturnType<typeof gate>; release: ReturnType<typeof gate> }, queued: 0 };
+  const waitIfPaused = async (statement: string) => {
+    const pause = writes.pause;
+    if (!pause || !pause.match.test(statement)) return;
+    writes.pause = null;
+    writes.queued += 1;
+    pause.queued.open();
+    await pause.release.opened;
+  };
+  const client: DbClient = Object.assign(Object.create(raw) as DbClient, {
+    exec: async (sql: string, params?: unknown[], preSend?: () => void) => {
+      await waitIfPaused(sql);
+      return raw.exec(sql, params, preSend);
+    },
+    tx: async (name: string, args: unknown, transferList?: unknown[], preSend?: () => void) => {
+      await waitIfPaused(name);
+      return raw.tx(name, args, transferList, preSend);
+    },
+  });
+  const pauseWrite = (match: RegExp) => {
+    const pause = { match, queued: gate(), release: gate() };
+    writes.pause = pause;
+    return pause;
+  };
   setCurrentDbClient(client, ownerId);
-  cleanup.after(async () => { clearCurrentDbClient(client); await client.dispose(); });
+  cleanup.after(async () => { clearCurrentDbClient(client); await raw.dispose(); });
 
   const png = await getSharp()({ create: { width: 8, height: 8, channels: 3, background: '#3366ff' } }).png().toBuffer();
-  const state = { mode: 'ok' as GatewayMode, posts: 0, modelReads: 0, held: gate(), received: gate(), unauthorized: 0 };
+  const state = { mode: 'ok' as GatewayMode, reply: 'ok' as GatewayReply, posts: 0, modelReads: 0, held: gate(), received: gate(), unauthorized: 0 };
   const server = http.createServer((req, res) => {
     const url = new URL(req.url ?? '/', 'http://fixture');
     const json = (status: number, body: unknown, headers: Record<string, string> = {}) => {
@@ -114,7 +140,12 @@ async function fixture(t: TestContext, options: { withImage?: boolean } = {}) {
         state.received.open();
         if (state.mode === 'drop') { req.socket.destroy(); return; }
         if (state.mode === 'held') await state.held.opened;
-        if (state.mode === 'fail') return json(500, { error: 'upstream failed' });
+        if (state.mode === 'fail' || state.reply === 'fail') return json(500, { error: 'upstream failed' });
+        if (state.reply === 'drop') { req.socket.destroy(); return; }
+        if (state.reply === 'garbled') {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          return res.end('{"image": ');
+        }
         const billing = Buffer.from(JSON.stringify({ cost: 0.25, model: imageModel })).toString('base64url');
         json(200, { image: png.toString('base64') }, { 'X-Nova-AIGateway-Billing': billing });
       });
@@ -126,7 +157,9 @@ async function fixture(t: TestContext, options: { withImage?: boolean } = {}) {
   cleanup.after(() => new Promise<void>(resolve => { server.closeAllConnections(); server.close(() => resolve()); }));
   const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
 
-  const holds = { held: false };
+  const holds = { held: false, generation: 0 };
+  const hold = () => { if (!holds.held) holds.generation += 1; holds.held = true; };
+  const release = () => { holds.held = false; };
   const rejected: string[] = [];
   const serverApi = createHostServerApi({
     token: () => accessToken, refresh: async () => false, invalidate: async () => {}, locale: () => 'zh-CN',
@@ -139,6 +172,7 @@ async function fixture(t: TestContext, options: { withImage?: boolean } = {}) {
     modelAccessApiBaseUrl: () => base,
     billingCurrency: async () => 'CNY',
     assertProfileWritable: () => { if (holds.held) throw new Error('PROFILE_HELD'); },
+    holdGeneration: () => holds.generation,
   });
   const assertWritable = () => { if (holds.held) throw new Error('PROFILE_HELD'); };
   const call = media.bind(assertWritable);
@@ -152,7 +186,20 @@ async function fixture(t: TestContext, options: { withImage?: boolean } = {}) {
     assert.equal(prepared.ok, true, JSON.stringify(prepared));
     return prepared.invocation_id as string;
   };
-  return { state, holds, rejected, call, media, prepare, blobs, spend, client, opened, profileDir };
+  const ledger = () => opened.db.prepare('SELECT state, length(response_json) AS bytes FROM media_invocations').all() as
+    Array<{ state: string; bytes: number | null }>;
+  const audit = () => {
+    opened.db.exec(`CREATE TEMP TABLE IF NOT EXISTS fixture_ledger_audit(was TEXT, now TEXT, bytes INTEGER);
+      CREATE TEMP TRIGGER IF NOT EXISTS fixture_ledger_update AFTER UPDATE ON media_invocations BEGIN
+        INSERT INTO fixture_ledger_audit VALUES (old.state, new.state, length(new.response_json));
+      END;
+      CREATE TEMP TRIGGER IF NOT EXISTS fixture_ledger_insert AFTER INSERT ON media_invocations BEGIN
+        INSERT INTO fixture_ledger_audit VALUES (NULL, new.state, length(new.response_json));
+      END;
+      DELETE FROM fixture_ledger_audit;`);
+    return () => opened.db.prepare('SELECT * FROM fixture_ledger_audit').all() as Array<{ was: string | null; now: string; bytes: number | null }>;
+  };
+  return { state, holds, hold, release, rejected, call, media, prepare, blobs, spend, client, opened, profileDir, ledger, audit, pauseWrite, writes };
 }
 
 test('Host image generation runs list, prepare and request through the account gateway and stores the image once', async t => {
@@ -234,7 +281,7 @@ test('a profile hold during the paid request keeps Host from writing the result 
   const pending = f.call({ action: 'request', invocationId, body: { prompt: 'x' } }).then(
     value => ({ value }), error => ({ error: error as Error }));
   await f.state.received.opened;
-  f.holds.held = true;
+  f.hold();
   f.state.held.open();
   const settled = await pending;
   assert.ok('error' in settled ? settled.error.message === 'PROFILE_HELD' : settled.value.ok === false, JSON.stringify(settled));
@@ -269,7 +316,7 @@ test('reopening the owner database while the request is in flight delivers nothi
   assert.ok('error' in settled ? settled.error.code === 'ACCOUNT_CHANGED'
     : settled.value.ok === false && settled.value.errorCode === 'ACCOUNT_CHANGED', JSON.stringify(settled));
   assert.deepEqual(f.blobs(), []);
-  assert.equal(f.spend().length, 1, 'the paid response still settles in the same owner database');
+  assert.equal(f.spend().length, 0, 'the replaced database writer settles nothing for the old request');
 });
 
 test('the Host gate refuses every media action outside partner avatar image generation', async t => {
@@ -296,4 +343,89 @@ test('the Host gate refuses every media action outside partner avatar image gene
   }
   assert.equal(f.state.posts, 0);
   assert.equal(f.state.unauthorized, 0);
+});
+
+type Fixture = Awaited<ReturnType<typeof fixture>>;
+
+const interruptions: ReadonlyArray<{ name: string; apply(f: Fixture): void; regain(f: Fixture): void; settles: boolean }> = [
+  { name: 'a profile hold', apply: f => f.hold(), regain: f => f.release(), settles: false },
+  { name: 'a short hold that is already released', apply: f => { f.hold(); f.release(); }, regain: () => {}, settles: false },
+  { name: 'an account switch', apply: () => { commitVolatileAppSession('cloud', 'fixture-other-owner', true); },
+    regain: () => { commitVolatileAppSession('cloud', ownerId, true); }, settles: true },
+  { name: 'a reopened owner database', apply: f => { setCurrentDbClient(f.client, ownerId); }, regain: () => {}, settles: false },
+];
+
+for (const interruption of interruptions) {
+  for (const reply of ['ok', 'fail', 'drop', 'garbled'] as const) {
+    test(`${interruption.name} after the paid request reaches the gateway leaves the ledger untouched for a ${reply} reply`, async t => {
+      const f = await fixture(t);
+      const invocationId = await f.prepare();
+      f.state.mode = 'held';
+      f.state.reply = reply;
+      const started = performance.now();
+      const pending = f.call({ action: 'request', invocationId, body: { prompt: 'x' } }).then(value => value.ok, () => false);
+      await f.state.received.opened;
+      const writes = f.audit();
+      interruption.apply(f);
+      f.state.held.open();
+      assert.equal(await pending, false);
+      const waitedMs = Math.round(performance.now() - started);
+      assert.deepEqual(writes(), []);
+      assert.deepEqual(f.ledger(), [{ state: 'submitting', bytes: null }]);
+      assert.deepEqual(f.blobs(), []);
+      assert.equal(f.spend().length, interruption.settles && reply === 'ok' ? 1 : 0,
+        'only the unheld original database settles a charged reply');
+
+      interruption.regain(f);
+      const again = await f.call({ action: 'request', invocationId, body: { prompt: 'x' } });
+      assert.equal(again.errorCode, 'INVOCATION_ALREADY_USED', JSON.stringify(again));
+      const polled = await f.call({ action: 'poll', invocationId });
+      assert.equal(polled.ok, false, JSON.stringify(polled));
+      assert.deepEqual(writes(), []);
+      assert.deepEqual(f.ledger(), [{ state: 'submitting', bytes: null }]);
+      assert.equal(f.state.posts, 1);
+      t.diagnostic(`ledger-fence ${interruption.name}/${reply} waitedMs=${waitedMs} posts=${f.state.posts} ledgerWrites=${writes().length} spend=${f.spend().length} blobs=${f.blobs().length}`);
+    });
+  }
+}
+
+for (const interruption of interruptions.filter(item => item.name !== 'a short hold that is already released')) {
+  test(`${interruption.name} while the result write waits in the database queue stores nothing`, async t => {
+    const f = await fixture(t);
+    const invocationId = await f.prepare();
+    const writes = f.audit();
+    const pause = f.pauseWrite(/SET state = \?, response_json = \?/);
+    const started = performance.now();
+    const pending = f.call({ action: 'request', invocationId, body: { prompt: 'x' } }).then(value => value.ok, () => false);
+    await pause.queued.opened;
+    const queuedMs = Math.round(performance.now() - started);
+    interruption.apply(f);
+    pause.release.open();
+    assert.equal(await pending, false);
+    assert.deepEqual(writes(), [{ was: 'prepared', now: 'submitting', bytes: null }]);
+    assert.deepEqual(f.ledger(), [{ state: 'submitting', bytes: null }]);
+    assert.deepEqual(f.blobs(), []);
+    assert.equal(f.spend().length, 1, 'the charge settled while the original database was still writable');
+    assert.equal(f.writes.queued, 1);
+    assert.equal(f.state.posts, 1);
+    t.diagnostic(`ledger-queue ${interruption.name} queuedMs=${queuedMs} ledgerWrites=${writes().length} spend=${f.spend().length}`);
+  });
+}
+
+test('a profile hold while the spend write waits in the database queue settles nothing and stores no result', async t => {
+  const f = await fixture(t);
+  const invocationId = await f.prepare();
+  const writes = f.audit();
+  const pause = f.pauseWrite(/^usage\.recordMediaSpend$/);
+  const pending = f.call({ action: 'request', invocationId, body: { prompt: 'x' } }).then(value => value.ok, () => false);
+  await pause.queued.opened;
+  f.hold();
+  pause.release.open();
+  assert.equal(await pending, false);
+  assert.equal(f.spend().length, 0);
+  assert.deepEqual(writes(), [{ was: 'prepared', now: 'submitting', bytes: null }]);
+  assert.deepEqual(f.ledger(), [{ state: 'submitting', bytes: null }]);
+  assert.deepEqual(f.blobs(), []);
+  assert.equal(f.state.posts, 1);
+  t.diagnostic(`spend-queue hold ledgerWrites=${writes().length} spend=${f.spend().length}`);
 });

@@ -206,6 +206,28 @@ function assertAuthScope(scope: MediaAuthScope, expectedOwner = scope.owner): vo
   }
 }
 
+function ledgerFence(scope: MediaAuthScope, owner = scope.owner): () => void {
+  return () => assertAuthScope(scope, owner);
+}
+
+function ledgerAuthorityLost(scope: MediaAuthScope, owner = scope.owner): boolean {
+  try {
+    assertAuthScope(scope, owner);
+    return false;
+  } catch {
+    return true;
+  }
+}
+
+function ledgerAuthorityLostResult(invocationId: string): Record<string, unknown> {
+  return failure(
+    'ACCOUNT_CHANGED',
+    '媒体请求已发出，但账号、本地数据或资料写权在结果返回前已变化；本地未保存结果，请在原账号下查询，不要重提',
+    false,
+    { outcomeKnown: false, invocation_id: invocationId },
+  );
+}
+
 function captureMediaDb(scope: MediaAuthScope): DbClient {
   assertAuthScope(scope);
   const dbOwnerId = getCurrentDbClientUserId();
@@ -224,7 +246,7 @@ async function ensureOwnerRecovered(scope: MediaAuthScope, db: DbClient): Promis
   if (recoveredDatabases.has(db)) return;
   recoveredDatabases.add(db);
   try {
-    await recoverInterruptedMediaInvocations(scope.owner, db);
+    await recoverInterruptedMediaInvocations(scope.owner, db, ledgerFence(scope));
     assertAuthScope(scope);
   } catch (error) {
     recoveredDatabases.delete(db);
@@ -232,15 +254,16 @@ async function ensureOwnerRecovered(scope: MediaAuthScope, db: DbClient): Promis
   }
 }
 
-async function pruneInvocations(owner: string, db: DbClient): Promise<void> {
+async function pruneInvocations(scope: MediaAuthScope, db: DbClient): Promise<void> {
   const now = Date.now();
   await pruneMediaInvocations(
     {
-      owner,
+      owner: scope.owner,
       preparedBefore: now - PREPARED_INVOCATION_TTL_MS,
       terminalBefore: now - INVOCATION_TTL_MS,
     },
     db,
+    ledgerFence(scope),
   );
 }
 
@@ -1095,6 +1118,7 @@ async function persistCompletedInvocation(
       responseJson,
     },
     db,
+    ledgerFence(scope, invocation.owner),
   );
   assertAuthScope(scope, invocation.owner);
   if (persisted) {
@@ -1149,6 +1173,7 @@ async function submitProviderInvocation(
       to: 'submitting',
     },
     db,
+    ledgerFence(scope, invocation.owner),
   );
   if (!claimed) {
     const current = await getMediaInvocation(invocation.id, invocation.owner, db);
@@ -1219,6 +1244,7 @@ async function submitProviderInvocation(
       const persisted = await transitionMediaInvocation(
         { id: invocation.id, owner: invocation.owner, from: 'submitting', to: 'pending', responseJson },
         db,
+        ledgerFence(scope, invocation.owner),
       );
       assertAuthScope(scope, invocation.owner);
       if (!persisted) {
@@ -1257,6 +1283,7 @@ async function submitProviderInvocation(
         responseJson,
       },
       db,
+      ledgerFence(scope, invocation.owner),
     );
     assertAuthScope(scope, invocation.owner);
     if (!persisted) {
@@ -1268,6 +1295,7 @@ async function submitProviderInvocation(
           to: 'unknown',
         },
         db,
+        ledgerFence(scope, invocation.owner),
       ).catch(() => false);
       return submissionOutcomeUnknown('第三方媒体已生成，但本地未能保存调用结果；不要自动重提');
     }
@@ -1278,6 +1306,7 @@ async function submitProviderInvocation(
       db,
     );
   } catch (error) {
+    if (ledgerAuthorityLost(scope, invocation.owner)) return ledgerAuthorityLostResult(invocation.id);
     await transitionMediaInvocation(
       {
         id: invocation.id,
@@ -1286,6 +1315,7 @@ async function submitProviderInvocation(
         to: dispatchBlocked ? 'failed' : 'unknown',
       },
       db,
+      ledgerFence(scope, invocation.owner),
     ).catch(() => false);
     if (dispatchBlocked) return failure(dispatchBlocked.code, dispatchBlocked.message, false, { outcomeKnown: true });
     log.warn('provider media submission failed after claim', {
@@ -1528,7 +1558,7 @@ async function prepareInvocation(
     ...operation,
     binding,
   };
-  await pruneInvocations(owner, db);
+  await pruneInvocations(scope, db);
   assertAuthScope(scope);
   const receipt = sourceInvocationId ? await preparePaidReceipt(preparedGuide, sourceInvocationId, scope, db) : undefined;
   if ((await countMediaInvocations(owner, db, receipt !== undefined)) >= MAX_INVOCATIONS) {
@@ -1546,6 +1576,7 @@ async function prepareInvocation(
       receipt,
     },
     db,
+    ledgerFence(scope),
   );
   assertAuthScope(scope);
   return {
@@ -1570,13 +1601,13 @@ async function prepareInvocation(
   };
 }
 
-async function requireInvocation(id: string): Promise<StoredMediaInvocation> {
-  const scope = currentAuthScope();
+async function requireInvocation(id: string, context?: MediaDownloadContext): Promise<StoredMediaInvocation> {
+  const scope = currentAuthScope(context);
   const owner = scope.owner;
   const db = captureMediaDb(scope);
   await ensureOwnerRecovered(scope, db);
   assertAuthScope(scope);
-  await pruneInvocations(owner, db);
+  await pruneInvocations(scope, db);
   assertAuthScope(scope);
   const invocation = await getMediaInvocation(id, owner, db);
   assertAuthScope(scope);
@@ -1683,6 +1714,7 @@ async function submitInvocation(
         to: 'failed',
       },
       db,
+      ledgerFence(scope, invocation.owner),
     );
     assertAuthScope(scope, invocation.owner);
     return failure('INVOCATION_EXPIRED', '调用准备已超过 5 分钟，请重新查询模型并 prepare');
@@ -1732,6 +1764,8 @@ async function submitInvocation(
   const finalBilling: { projection?: GatewayVideoBillingProjection; target?: GatewayVideoBillingTarget } = {};
   const recordBilling = invocation.guide.binding.providerId === 'xd'
     ? await runtime().prepareGatewayMediaBilling({ model: invocation.modelId, sessionId, db,
+        ...(scope.downloadContext?.assertProfileWritable
+          ? { preSend: () => scope.downloadContext?.assertProfileWritable?.() } : {}),
         ...(trackSettlement ? { onVideoFinal: async (projection, target) => {
           finalBilling.projection = projection;
           finalBilling.target = target;
@@ -1748,6 +1782,7 @@ async function submitInvocation(
         to: 'submitting',
       },
       db,
+      ledgerFence(scope, invocation.owner),
     );
     if (!claimed) {
       const current = await getMediaInvocation(invocation.id, invocation.owner, db);
@@ -1790,8 +1825,10 @@ async function submitInvocation(
               responseJson,
             },
             db,
+            ledgerFence(scope, invocation.owner),
           );
         } catch (error) {
+          if (ledgerAuthorityLost(scope, invocation.owner)) return ledgerAuthorityLostResult(invocation.id);
           log.warn('persist sync media response failed', {
             error: error instanceof Error ? error.message : String(error),
           });
@@ -1803,6 +1840,7 @@ async function submitInvocation(
               to: 'unknown',
             },
             db,
+            ledgerFence(scope, invocation.owner),
           ).catch(() => false);
           return submissionOutcomeUnknown(
             '上游结果已生成，但本地未能保存结果；不要自动重提',
@@ -1839,6 +1877,7 @@ async function submitInvocation(
             responseJson: providerReceipt,
           },
           db,
+          ledgerFence(scope, invocation.owner),
         );
         return submissionOutcomeUnknown(
           '上游响应没有任务 id，无法确认任务状态；不要自动重提',
@@ -1875,8 +1914,10 @@ async function submitInvocation(
             responseJson,
           },
           db,
+          ledgerFence(scope, invocation.owner),
         );
       } catch (error) {
+        if (ledgerAuthorityLost(scope, invocation.owner)) return ledgerAuthorityLostResult(invocation.id);
         log.warn('persist async media task id failed', {
           error: error instanceof Error ? error.message : String(error),
         });
@@ -1889,6 +1930,7 @@ async function submitInvocation(
             responseJson,
           },
           db,
+          ledgerFence(scope, invocation.owner),
         ).catch(() => false);
         return submissionOutcomeUnknown(
           '上游任务已创建，但本地未能保存任务 id；不要自动重提',
@@ -1908,6 +1950,7 @@ async function submitInvocation(
         recommended_poll_after_ms: invocation.guide.response.poll.recommendedIntervalMs,
       };
     } catch (error) {
+      if (ledgerAuthorityLost(scope, invocation.owner)) return ledgerAuthorityLostResult(invocation.id);
       const expected = error instanceof MediaInvocationError ? error : null;
       const notSubmitted = expected?.code === 'REQUEST_BUILD_FAILED' || expected?.code === 'MODEL_NOT_AVAILABLE' || expected?.code === 'CONNECTION_CHANGED';
       const restored = await transitionMediaInvocation(
@@ -1918,6 +1961,7 @@ async function submitInvocation(
           to: notSubmitted ? 'prepared' : expected?.outcomeUnknown ? 'unknown' : 'failed',
         },
         db,
+        ledgerFence(scope, invocation.owner),
       ).catch(() => false);
       if (expected) {
         if (expected.outcomeUnknown) return submissionOutcomeUnknown(expected.message, expected.httpStatus);
@@ -2057,6 +2101,7 @@ async function pollInvocation(
         to: 'pending',
       },
       db,
+      ledgerFence(scope, invocation.owner),
     );
     assertAuthScope(scope, invocation.owner);
     const restored = await materializeAsyncInvocation(invocation, persistedResponse(invocation), scope, db);
@@ -2120,6 +2165,7 @@ async function pollInvocation(
           responseJson,
         },
         db,
+        ledgerFence(scope, invocation.owner),
       );
       assertAuthScope(scope, invocation.owner);
       if (!persisted) {
@@ -2166,13 +2212,14 @@ async function pollInvocation(
           responseJson,
         },
         db,
+        ledgerFence(scope, invocation.owner),
       );
       assertAuthScope(scope, invocation.owner);
       return failure('UPSTREAM_TASK_FAILED', `上游媒体任务失败，状态: ${status || 'unknown'}`);
     }
     if (responseJson !== undefined && responseJson !== invocation.responseJson) {
       const saved = await transitionMediaInvocation({ id: invocation.id, owner: invocation.owner,
-        from: 'pending', to: 'pending', responseJson }, db);
+        from: 'pending', to: 'pending', responseJson }, db, ledgerFence(scope, invocation.owner));
       assertAuthScope(scope, invocation.owner);
       if (!saved) return failure('POLL_UNAVAILABLE', '原任务回执未能保存，请继续查询原调用', true);
     }
@@ -2303,7 +2350,7 @@ export async function callCindyMedia(
         context,
       );
     }
-    const invocation = await requireInvocation(request.invocationId);
+    const invocation = await requireInvocation(request.invocationId, context);
     const operationKey = `${invocation.owner}:${invocation.id}`;
     if (activeInvocations.has(operationKey)) {
       return failure('MEDIA_INVOCATION_BUSY', '此媒体操作正在进行，请等待当前下载或确认完成', false);

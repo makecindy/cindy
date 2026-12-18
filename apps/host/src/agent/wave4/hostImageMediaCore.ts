@@ -30,7 +30,7 @@ function isScalarRequestBody(body: unknown): body is Record<string, string | num
 
 export function createHostImageMediaGate(ports: {
   invoke: HostMediaInvoke;
-  captureStore(): () => void;
+  captureWriter(): () => void;
   now?: () => number;
 }) {
   const now = ports.now ?? Date.now;
@@ -48,13 +48,14 @@ export function createHostImageMediaGate(ports: {
 
   async function call(request: Record<string, unknown>, assertWritable: () => void): Promise<HostImageMediaResult> {
     assertWritable();
-    const assertStore = ports.captureStore();
+    const assertWriter = ports.captureWriter();
     const assertCurrent = () => {
       assertWritable();
-      assertStore();
+      assertWriter();
     };
     const context: MediaDownloadContext = {
       assertActive: assertCurrent,
+      assertProfileWritable: assertCurrent,
       confirm: async () => {
         throw new MediaDownloadError('MEDIA_DOWNLOAD_CONFIRMATION_REQUIRED', '本次下载需要用户确认，Host 图片生成没有审批通道');
       },

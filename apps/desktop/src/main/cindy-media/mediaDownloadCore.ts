@@ -20,6 +20,7 @@ export interface MediaDownloadContext {
   approvals?: Set<string>;
   dispose?(): void;
   assertActive(): void;
+  assertProfileWritable?(): void;
   confirm(input: { source: string; reasons: MediaDownloadReason[] }): Promise<boolean>;
 }
 

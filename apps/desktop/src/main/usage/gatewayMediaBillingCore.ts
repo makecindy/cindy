@@ -55,6 +55,7 @@ export type GatewayMediaBillingInput = {
   model: string;
   sessionId?: string;
   db?: DbClient;
+  preSend?: () => void;
   estimatedBilling?: () => { amount: number; currency: 'USD' | 'CNY' } | null;
   onVideoFinal?: (projection: Extract<GatewayVideoBillingProjection, { mode: 'final' }>, target: GatewayVideoBillingTarget) => Promise<void>;
 };
@@ -112,7 +113,7 @@ export async function prepareGatewayMediaBillingWith(
     try {
       const now = Date.now();
       const { session, turnCost } = await enqueueDurableWrite('media-billing', async () => {
-        const session = await db.tx('usage.recordMediaSpend', {
+        const spend = {
           day: localDayKey(now),
           model: billing.model ?? input.model,
           ...(providerName ? { providerName } : {}),
@@ -122,7 +123,10 @@ export async function prepareGatewayMediaBillingWith(
           sessionId: input.sessionId,
           userClientId: userTurn?.clientId,
           now,
-        });
+        };
+        const session = input.preSend
+          ? await db.tx('usage.recordMediaSpend', spend, undefined, input.preSend)
+          : await db.tx('usage.recordMediaSpend', spend);
         const turnCost =
           input.sessionId && userTurn && sessionTurn
             ? await sessionTurn.refreshMediaUserTurnCost(db, input.sessionId, userTurn.clientId).catch(
