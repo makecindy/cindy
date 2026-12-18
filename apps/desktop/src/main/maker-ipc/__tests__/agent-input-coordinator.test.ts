@@ -25450,6 +25450,21 @@ describe('queue message hold (single message)', () => {
     expect(heldIds(h, sid)).toEqual(['held']);
   });
 
+  it('sends the new first unpaused message when a reorder changes it behind a paused head', async () => {
+    const { h, sid } = await withQueued(['held', 'editing', 'next']);
+    h.coordinator.hold(sid, 'held');
+    h.coordinator.setEditLock(sid, 'editing', true);
+    finishTurn(h, sid);
+    await flush();
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+
+    h.coordinator.move(sid, 'next', 1);
+    await flush();
+
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+    expect(queuedIds(h, sid)).toEqual(['held', 'editing']);
+  });
+
   it('keeps an automatic report delivery credential across hold and release', async () => {
     const h = createHarness();
     const sid = 'hold-report-credential';

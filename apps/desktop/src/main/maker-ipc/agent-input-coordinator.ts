@@ -4868,6 +4868,7 @@ export class AgentInputCoordinator {
     if (fromIndex === insertIndex) return this.getProjection(sessionId);
     next.splice(insertIndex, 0, entry);
     const previousHead = state.pendingQueue[0];
+    const previousDispatchHead = this.queueDispatchHead(state);
     state.pendingQueue = next;
     if (this.clearDisplacedQueueHeadWait(state)) {
       this.scheduleDrain(sessionId, 'account-wait-head-moved');
@@ -4888,6 +4889,9 @@ export class AgentInputCoordinator {
         this.botCapabilityRefreshWaits.has(previousHead) || this.botRouteIdleWaits.has(previousHead)
           ? 'bot-capability-refresh-head-moved'
           : 'queue-moved');
+    } else if (previousDispatchHead !== this.queueDispatchHead(state)) {
+      // Paused rows are skipped, so the next row to send can change while row 0 stays put.
+      this.scheduleDrain(sessionId, 'queue-moved');
     }
     if (
       state.credentialSwitchWait &&
