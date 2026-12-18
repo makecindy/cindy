@@ -430,7 +430,7 @@ export function WorkerTeamView({
     }
   };
   const requestLeaveExisting = (action: () => void) => {
-    if (identityRequest.current) return;
+    if (identityRequest.current || archivingExistingMember) return;
     if (identityDirty) setLeaveExisting(() => action);
     else action();
   };
@@ -1064,8 +1064,8 @@ export function WorkerTeamView({
               {archiveLabel && <Tip text={archiveLabel}>
                 <Button type="button" size="xs" variant="secondary" tone="quiet"
                   className="relative z-raised -me-1.5 size-6 shrink-0 px-0"
-                  aria-label={archiveLabel} disabled={archivingExistingMember}
-                  onClick={() => onArchiveExistingMember?.(member.id)}>
+                  aria-label={archiveLabel} disabled={archivingExistingMember || identitySaving}
+                  onClick={() => requestLeaveExisting(() => onArchiveExistingMember?.(member.id))}>
                   <Archive size={13} aria-hidden />
                 </Button>
               </Tip>}
@@ -1526,7 +1526,7 @@ export function WorkerTeamView({
                 </div>}
                 {cancelEmpty ? <Button type="button" size="md" variant="secondary" disabled={settlingVoice || favorites.pending}
                   onClick={cancelEmpty}>{t('orca.newTaskTeam.cancelTeam')}</Button> : canFinish
-                  ? <Button type="button" size="md" variant="secondary" disabled={identitySaving || settlingVoice} onClick={close}>
+                  ? <Button type="button" size="md" variant="secondary" disabled={identitySaving || archivingExistingMember || settlingVoice} onClick={close}>
                     {t('orca.teamProgress.done')}
                   </Button> : <DisabledTeamActionTip label={submitText} reason={submitBlockedReason}>
                   <Button size="md" variant="cta" palette="confirmation" className="disabled:pointer-events-none" disabled={!canSubmit || settlingVoice || favorites.pending} onClick={() => {

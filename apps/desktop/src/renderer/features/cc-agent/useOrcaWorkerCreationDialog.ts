@@ -224,7 +224,7 @@ export function useOrcaWorkerCreationDialog({
     }
   };
   const archiveExistingMember = async (workerId: string, confirm: WorkerArchiveConfirm) => {
-    if (!appendTeam || !currentEntry || viewing || archivePending.current) return;
+    if (!appendTeam || !currentEntry || viewing || archivePending.current || identityPending.current) return;
     const existingWorkers = currentEntry.workers.filter(worker => isActiveWorkerStatus(worker.status));
     const target = existingWorkers.find(worker => worker.workerId === workerId);
     const isCurrent = isCurrentAppend;
