@@ -7,6 +7,8 @@ import { fileURLToPath } from 'node:url';
 import { javaRuntimeDetail, resolveJavaRuntimeEnv } from './java-runtime-env.mjs';
 import { resolveMobileE2eProfile } from './mobile-e2e-profile.mjs';
 import { resolvePnpmInvocation, usablePnpmExecPath } from '../../../scripts/shared/pnpm-invocation.mjs';
+import { extractSimWhoamiUdidArgs } from './lib/sim-whoami.mjs';
+import { checkBootedTarget, pinnedIosPlatform } from './lib/maestro-ios-target.mjs';
 
 const scriptDir = resolve(fileURLToPath(import.meta.url), '..');
 const mobileRoot = resolve(scriptDir, '..');
@@ -17,7 +19,8 @@ loadEnvFile(resolve(mobileRoot, '.env'));
 
 const options = parseArgs(process.argv.slice(2));
 const profile = resolveMobileE2eProfile(options.profile ?? process.env.XDT_MOBILE_E2E_PROFILE);
-const platform = options.platform ?? process.env.XDT_MOBILE_E2E_PLATFORM ?? profile?.platform ?? 'auto';
+const requestedPlatform = options.platform ?? process.env.XDT_MOBILE_E2E_PLATFORM ?? profile?.platform ?? 'auto';
+const platform = options.simulatorUdid ? pinnedIosPlatform(requestedPlatform) : requestedPlatform;
 const appId = options.appId ?? process.env.XDT_MOBILE_E2E_APP_ID ?? profile?.appId ?? defaultAppId;
 const expoUrl = options.expoUrl ?? process.env.XDT_MOBILE_E2E_EXPO_URL ?? profile?.expoUrl;
 const apiBase = normalizeBaseUrl(
@@ -57,7 +60,7 @@ if (options.dryRun) {
 const checks = [];
 const maestro = checkMaestro();
 const ios = checkIosSimulator();
-const android = checkAndroidDevice();
+const android = options.simulatorUdid ? null : checkAndroidDevice();
 const expo = checkExpoCli();
 
 addCheck({
@@ -188,6 +191,7 @@ function checkExpoCli() {
 
 function checkIosSimulator() {
   if (process.platform !== 'darwin') return { ok: false, detail: 'iOS Simulator is only available on macOS' };
+  if (options.simulatorUdid) return { ok: true, detail: checkBootedTarget(options.simulatorUdid) };
   const xcrun = spawnSync('xcrun', ['simctl', 'list', 'devices', 'booted'], { encoding: 'utf8' });
   if (xcrun.error) return { ok: false, detail: 'xcrun command not found' };
   if (xcrun.status !== 0) {
@@ -242,8 +246,10 @@ function printChecks(items) {
   }
 }
 
-function parseArgs(args) {
+function parseArgs(argv) {
+  const { simulatorUdid, passthrough: args } = extractSimWhoamiUdidArgs(argv);
   const parsed = {
+    simulatorUdid,
     apiBase: undefined,
     appId: undefined,
     dryRun: false,
