@@ -597,6 +597,28 @@ describe('pi translator', () => {
     disposePiTranslateContext(ctx);
   });
 
+  it.each([
+    [404, { code: 'item_not_found', message: "Item with id 'rs_fixture' not found" }, 'item_not_found'],
+    [404, { code: 'route_not_found', message: 'No route found' }, 'route_not_found'],
+    [422, { code: 'untrusted_fixture_code', message: 'Invalid input' }, 'upstream-http-error'],
+    [502, { message: 'Bad Gateway' }, 'upstream-http-error'],
+  ])('keeps status %i and the safe reason on settled Cindy API errors', (status, body, reason) => {
+    const ctx = createPiTranslateContext(noopLogger);
+    const { queue, events } = makeQueue();
+    translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
+    translatePiEvent(ev({ type: 'message_end', message: {
+      role: 'assistant', content: [], stopReason: 'error',
+      errorMessage: `cindy API error (${status}): ${JSON.stringify({ ...body, message: body.message + '; Authorization: Bearer fixture-token' })}`,
+      usage: { input: 0, output: 0 },
+    } }), queue, ctx);
+    translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
+    const errors = events.filter(event => event.type === 'error');
+    expect(errors).toHaveLength(1);
+    expect(errors[0]?.data).toMatchObject({ errorStatus: status, reason, isTerminal: true });
+    expect(JSON.stringify(errors)).not.toContain('fixture-token');
+    disposePiTranslateContext(ctx);
+  });
+
   it('surfaces a terminal provider error after Pi settles instead of staying in Working', () => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();
