@@ -2627,6 +2627,10 @@
           "mark": "Cindy symbol"
         }
       },
+      "liveView": {
+        "label": "Livestream window",
+        "hint": "A read-only window mirrors the current view, including the sidebar and unsent drafts. Check for private information before going live."
+      },
       "sidebarAndPanels": "Sidebar & panels",
       "themeLabel": "Theme",
       "createTheme": {

@@ -2675,6 +2675,10 @@
           "mark": "Símbolo da Cindy"
         }
       },
+      "liveView": {
+        "label": "Janela de transmissão em direto",
+        "hint": "Uma janela só de leitura mostra a vista atual, incluindo a barra lateral e os rascunhos não enviados. Verifique se há informações privadas antes de iniciar a transmissão."
+      },
       "sidebarAndPanels": "Barra lateral e painéis",
       "themeLabel": "Tema",
       "createTheme": {

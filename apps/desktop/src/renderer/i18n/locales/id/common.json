@@ -2624,6 +2624,10 @@
           "mark": "Simbol Cindy"
         }
       },
+      "liveView": {
+        "label": "Jendela siaran langsung",
+        "hint": "Jendela hanya baca menampilkan tampilan saat ini, termasuk bilah sisi dan draf yang belum dikirim. Periksa apakah ada informasi pribadi sebelum memulai siaran."
+      },
       "sidebarAndPanels": "Sidebar dan panel",
       "themeLabel": "Tema",
       "createTheme": {

@@ -2675,6 +2675,10 @@
           "mark": "Símbolo de Cindy"
         }
       },
+      "liveView": {
+        "label": "Ventana de transmisión",
+        "hint": "Una ventana de solo lectura muestra la vista actual, incluidos la barra lateral y los borradores sin enviar. Comprueba si hay información privada antes de transmitir."
+      },
       "sidebarAndPanels": "Barra lateral y paneles",
       "themeLabel": "Tema",
       "createTheme": {

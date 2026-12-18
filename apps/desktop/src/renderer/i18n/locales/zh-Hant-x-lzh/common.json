@@ -2589,6 +2589,10 @@
           "mark": "Cindy 符記"
         }
       },
+      "liveView": {
+        "label": "直播之窗",
+        "hint": "另啟一窗，惟可閱覽。側欄及未發之稿皆隨之而顯，開播前宜察有無私隱。"
+      },
       "sidebarAndPanels": "側欄與面板",
       "themeLabel": "主題",
       "createTheme": {

@@ -2589,6 +2589,10 @@
           "mark": "Cindy 심볼"
         }
       },
+      "liveView": {
+        "label": "라이브 방송 창",
+        "hint": "읽기 전용 창에 사이드바와 보내지 않은 초안을 포함한 현재 화면이 그대로 표시됩니다. 방송 전에 개인 정보가 보이지 않는지 확인하세요."
+      },
       "sidebarAndPanels": "사이드바 및 패널",
       "themeLabel": "테마",
       "createTheme": {
