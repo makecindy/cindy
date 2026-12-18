@@ -192,7 +192,7 @@ export function textChoicePrompt(spec: InteractiveCardSpec): string {
 }
 
 export function matchTextChoice(spec: InteractiveCardSpec, text: string): number | null {
-  const normalized = singleLine(text).replace(/^[[(（【]?\s*|\s*[\])）】.。、]?$/g, "").toLowerCase();
+  const normalized = stripChoiceMarks(singleLine(text)).toLowerCase();
   if (!normalized) return null;
   if (/^\d{1,2}$/.test(normalized)) {
     const index = Number.parseInt(normalized, 10) - 1;
@@ -265,6 +265,16 @@ function nonEmptyString(value: unknown): string | null {
 
 function singleLine(text: string): string {
   return text.replace(/\s+/g, " ").trim();
+}
+
+const CHOICE_OPENERS = new Set(["[", "(", "（", "【"]);
+const CHOICE_CLOSERS = new Set(["]", ")", "）", "】", ".", "。", "、"]);
+
+function stripChoiceMarks(text: string): string {
+  let out = text;
+  if (out.length > 0 && CHOICE_OPENERS.has(out[0]!)) out = out.slice(1).trimStart();
+  if (out.length > 0 && CHOICE_CLOSERS.has(out[out.length - 1]!)) out = out.slice(0, -1).trimEnd();
+  return out;
 }
 
 function truncate(text: string, max: number): string {

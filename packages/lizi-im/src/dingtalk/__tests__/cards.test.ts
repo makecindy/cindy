@@ -164,6 +164,19 @@ describe("dingtalk text fallback", () => {
     expect(matchTextChoice(SPEC, "0")).toBeNull();
     expect(matchTextChoice(SPEC, "allow it")).toBeNull();
     expect(matchTextChoice(SPEC, "")).toBeNull();
+    expect(matchTextChoice(SPEC, "【1】")).toBe(0);
+    expect(matchTextChoice(SPEC, "[ 2 ]")).toBe(1);
+    expect(matchTextChoice(SPEC, "1 )")).toBe(0);
+    expect(matchTextChoice(SPEC, "2、")).toBe(1);
+    expect(matchTextChoice(SPEC, "Deny。")).toBe(1);
+    expect(matchTextChoice(SPEC, ")")).toBeNull();
+    expect(matchTextChoice(SPEC, "(")).toBeNull();
+  });
+
+  it("handles long replies in linear time", () => {
+    const started = performance.now();
+    expect(matchTextChoice(SPEC, `(${" \t".repeat(50_000)}x${" ".repeat(50_000)})`)).toBeNull();
+    expect(performance.now() - started).toBeLessThan(1_000);
   });
 
   it("separates plain lines for the card renderer without touching code or tables", () => {
