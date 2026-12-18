@@ -4,7 +4,7 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
 import type { PeerInboxArrival, PeerInboxMessage, PeerInboxSnapshot, PeerInboxThread } from '@/../shared/peerInbox';
-import { InvisibleWindowDragStrip } from '@/components/layout/windowDrag';
+import { InvisibleWindowDragStrip, WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { AttentionDot } from '@/components/sidebar/AttentionDot';
 import { ChromeIconButton } from '@/components/title-bar/ChromeIconButton';
 import { Button } from '@/components/ui/button';
@@ -98,12 +98,12 @@ function Inbox({ snapshot }: { snapshot: PeerInboxSnapshot }) {
       <section className="flex w-[300px] shrink-0 flex-col border-r border-[var(--border-default)]">
         <header className="flex shrink-0 items-center gap-1 pb-2 pl-4 pr-2 pt-8">
           <h1 className="min-w-0 flex-1 truncate text-15 font-medium text-[var(--text-primary)]">{t('peerInbox.title')}</h1>
-          <ChromeIconButton aria-label={t('peerInbox.people.title')} tooltipSide="bottom" onClick={() => setView('people')}>
+          <ChromeIconButton style={WINDOW_NO_DRAG_STYLE} aria-label={t('peerInbox.people.title')} tooltipSide="bottom" onClick={() => setView('people')}>
             <Users size={15} aria-hidden="true" />
           </ChromeIconButton>
           <Popover open={settingsOpen} onOpenChange={setSettingsOpen}>
             <PopoverTrigger asChild>
-              <ChromeIconButton aria-label={t('peerInbox.settings.title')} tooltipSide="bottom">
+              <ChromeIconButton style={WINDOW_NO_DRAG_STYLE} aria-label={t('peerInbox.settings.title')} tooltipSide="bottom">
                 <SlidersHorizontal size={15} aria-hidden="true" />
               </ChromeIconButton>
             </PopoverTrigger>

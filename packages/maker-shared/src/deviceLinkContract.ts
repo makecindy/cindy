@@ -37,7 +37,7 @@ export interface MobileUsageWidgetSource {
   id: string;
   kind: 'subscription' | 'balance';
   name: string;
-  logo: 'claude' | 'codex' | 'grok' | 'kimi' | 'cindy' | null;
+  logo: 'claude' | 'codex' | 'grok' | 'kimi' | 'cindy' | 'google' | 'route' | null;
   monogram: string;
   value: string | null;
   unit: string | null;
@@ -52,6 +52,19 @@ export interface MobileUsageWidgetSource {
   stale?: boolean;
   unusedAtReset?: boolean;
   detail?: MobileUsageWidgetDetail;
+  accountCount?: number;
+}
+
+export interface MobileUsageWidgetRoute extends MobileUsageWidgetSource {
+  sourceId?: string;
+  title?: string;
+  children?: MobileUsageWidgetRoute[];
+}
+
+export interface MobileUsageWidgetRouting {
+  defaultScope: string;
+  scopes: { id: string; label: string; sources: MobileUsageWidgetRoute[] }[];
+  allModelsLabel?: string;
 }
 
 export interface MobileUsageWidgetDetail {
@@ -83,6 +96,7 @@ export interface MobileUsageWidgetSnapshot {
   locale: string;
   moneySymbol: string;
   sources: MobileUsageWidgetSource[];
+  routing?: MobileUsageWidgetRouting;
   usage: {
     scope: 'local' | 'all';
     days: string[];

@@ -255,7 +255,10 @@ export function MachineSwitcherMenu(): ReactNode {
                   onToggle={rejected ? undefined : () => applyToggle(device.deviceId)}
                   onOpenRemoteDesktop={
                     canOpenRemoteDesktop
-                      ? () => openRemoteDesktopForDevice(device.deviceId, device.name)
+                      ? () => openRemoteDesktopForDevice(
+                          device.deviceId,
+                          formatDeviceInstanceName(identity.name, identity.suffix, identity.development),
+                        )
                       : undefined
                   }
                 />

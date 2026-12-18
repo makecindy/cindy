@@ -11,6 +11,7 @@
   "widgetGuideDismiss": "Mengerti",
   "usageOther": "Lainnya",
   "usageTitle": "Ringkasan pemakaian",
+  "usageAutomatic": "Otomatis",
   "usageAllComputers": "Semua komputer",
   "usageAllWaitingNotice": "Menunggu data: {{names}}",
   "usageAllOutdatedNotice": "Perbarui Cindy di: {{names}}",

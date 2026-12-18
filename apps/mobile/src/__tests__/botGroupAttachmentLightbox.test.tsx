@@ -737,3 +737,30 @@ describe('computer-hosted group image attachments', () => {
     },
   );
 });
+
+it('authorizes the selected attachment only, skips unavailable items and keeps duplicate names distinct', async () => {
+  const attachments = [
+    { ...serverAttachment, id: 'first', name: 'same.png' },
+    { ...serverAttachment, id: 'blocked', name: 'busy.png', state: 'unavailable' as const },
+    { ...serverAttachment, id: 'report', name: 'report.pdf' },
+    { ...serverAttachment, id: 'last', name: 'same.png' },
+  ];
+  const resolveServerMedia = vi.fn(async (id: string) => ({
+    ...attachments.find(item => item.id === id)!, url: 'https://chat.example.invalid/' + id,
+    category: id === 'report' ? 'file' as const : 'image' as const, mimeType: id === 'report' ? 'application/pdf' : 'image/png',
+  }));
+  const container = await render({ attachments, resolveServerMedia, previewServerImages: false });
+  const viewer = () => container.querySelector('[data-testid="message.imageLightbox"]')!;
+  const title = () => viewer().querySelector('[data-testid="preview.position"]')?.textContent;
+  const move = (direction: string) => click(viewer().querySelector('[data-testid="preview.' + direction + '"]'));
+  await click(container.querySelector('[data-testid="message.filePreviewButton.pdf"]'));
+  expect(title()).toBe('2 / 3');
+  expect(resolveServerMedia.mock.calls.map(([id]) => id)).toEqual(['report']);
+  await move('next');
+  expect(title()).toBe('3 / 3');
+  expect(viewer().querySelector('img')?.getAttribute('src')).toBe('https://chat.example.invalid/last');
+  await move('previous');
+  await move('previous');
+  expect(title()).toBe('1 / 3');
+  expect(resolveServerMedia.mock.calls.map(([id]) => id)).toEqual(['report', 'last', 'report', 'first']);
+});

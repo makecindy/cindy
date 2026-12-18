@@ -670,7 +670,7 @@
         "removeAria": "Remover partilha com {{name}}",
         "expandAria": "Expandir utilização de modelos de {{name}}",
         "collapseAria": "Recolher utilização de modelos de {{name}}",
-        "empty": "Ainda não partilhou com ninguém. Crie uma ligação de partilha e envie-a; quando pedirem acesso e aprovar, aparecerão aqui.",
+        "empty": "Ainda não partilhou com ninguém. Crie uma ligação de partilha e envie-a; assim que a abrirem, aparecerão aqui e pode pausar ou remover o acesso a qualquer momento.",
         "table": {
           "turns": "Mensagens",
           "input": "Entrada",
@@ -719,6 +719,11 @@
         "save": "Guardar nota",
         "saving": "A guardar nota…",
         "saveFailed": "Não foi possível guardar a nota"
+      },
+      "unusedLinks": {
+        "title": "Ligações de partilha não utilizadas",
+        "createdAt": "Criada {{time}}",
+        "revoke": "Revogar"
       }
     },
     "toast": {
@@ -726,11 +731,12 @@
       "rejected": "Pedido de {{name}} recusado; a ligação deixou de funcionar",
       "paused": "Partilha com {{name}} em pausa; as tarefas em execução foram interrompidas",
       "resumed": "Partilha com {{name}} retomada",
-      "removed": "Partilha com {{name}} removida"
+      "removed": "Partilha com {{name}} removida",
+      "linkRevoked": "Ligação de partilha revogada; deixou de funcionar"
     },
     "link": {
       "title": "Ligação de partilha de {{provider}} criada",
-      "description": "Envie a ligação. A partilha começa depois de receber e aprovar o pedido.",
+      "description": "Envie esta ligação e feche esta janela quando quiser — podem abri-la para aderir diretamente. Pode pausar ou remover membros a qualquer momento em Partilha.",
       "fieldLabel": "Ligação de partilha",
       "copy": "Copiar ligação",
       "copied": "Copiado",
@@ -739,10 +745,15 @@
       "expired": "Expirada",
       "regenerateHint": "Pode criar uma nova depois de esta expirar",
       "generating": "A criar ligação…",
-      "back": "Voltar à partilha",
+      "back": "Concluir",
       "regenerate": "Criar nova ligação",
       "regenerated": "Nova ligação criada",
-      "copyFailed": "Não foi possível copiar a ligação. Selecione-a e copie-a manualmente."
+      "copyFailed": "Não foi possível copiar a ligação. Selecione-a e copie-a manualmente.",
+      "validFor24Hours": "Válida por 24 horas",
+      "expiresInHours": "Expira em {{hours}} h",
+      "expiresInHoursMinutes": "Expira em {{hours}} h {{minutes}} min",
+      "revokedStatus": "Revogada · deixou de funcionar",
+      "currentBadge": "Atual"
     },
     "pairing": {
       "label": "Código de emparelhamento",
@@ -771,9 +782,9 @@
       "factFilesDetail": "As permissões da sua tarefa continuam a aplicar-se",
       "factPrivacy": "O conteúdo da conversa e os ficheiros que o Agent lê passam pelo computador de {{name}} e são guardados no computador que executa a tarefa",
       "factPrivacyDetail": "{{name}} e os proprietários de outros computadores cujo consentimento seja necessário veem apenas a sua alcunha e o seu avatar",
-      "factApproval": "Depois de enviar o pedido, este só produz efeitos quando {{name}} o aprovar",
-      "factApprovalDetail": "{{name}} pode colocar esta partilha em pausa ou removê-la a qualquer momento",
-      "send": "Enviar pedido",
+      "factApproval": "Aceite para aderir diretamente, sem esperar por aprovação",
+      "factApprovalDetail": "{{name}} pode pausar ou remover esta partilha a qualquer momento",
+      "send": "Aceitar partilha",
       "cancel": "Cancelar",
       "waitTitle": "A aguardar aprovação de {{name}}…",
       "waitTitleGeneric": "A aguardar aprovação…",
@@ -782,15 +793,15 @@
       "close": "Fechar janela",
       "withdraw": "Retirar pedido",
       "withdrawn": "Pedido retirado; a ligação deixou de funcionar",
-      "doneTitle": "{{name}} partilhou {{provider}} consigo",
-      "doneTitleGeneric": "O seu pedido foi aprovado",
+      "doneTitle": "Aderiu a {{provider}} de {{name}}",
+      "doneTitleGeneric": "Partilha adicionada",
       "doneDescription": "Encontre «{{label}}» entre os fornecedores remotos na lista de modelos.",
       "doneDescriptionGeneric": "Encontre-o entre os fornecedores remotos na lista de modelos.",
       "newTask": "Nova tarefa",
       "later": "Talvez mais tarde",
       "usedTitle": "Esta ligação de partilha já não funciona",
-      "usedDescription": "As ligações de partilha são de utilização única e expiram 5 minutos após a criação. Esta já foi utilizada ou expirou; peça uma nova ligação a {{name}}.",
-      "usedDescriptionGeneric": "As ligações de partilha são de utilização única e expiram 5 minutos após a criação. Esta já foi utilizada ou expirou; peça uma nova ligação à pessoa que a partilhou.",
+      "usedDescription": "As ligações funcionam uma única vez e expiram 24 horas após a criação. Esta pode já ter sido utilizada, revogada ou expirada; peça uma nova ligação a {{name}}.",
+      "usedDescriptionGeneric": "As ligações funcionam uma única vez e expiram 24 horas após a criação. Esta pode já ter sido utilizada, revogada ou expirada; peça uma nova ligação à pessoa que a partilhou.",
       "selfTitle": "Este fornecedor é seu",
       "selfDescription": "Os seus outros computadores podem utilizá-lo diretamente; não é necessário fazer um pedido.",
       "memberTitle": "Já tem acesso a esta partilha",
@@ -831,7 +842,7 @@
       "left": "Abandonou {{provider}} partilhado por {{name}}",
       "pasteDialog": {
         "title": "Introduzir ligação de partilha",
-        "description": "Cole a ligação de partilha do fornecedor que recebeu. Verá os detalhes antes de decidir se pretende enviar um pedido.",
+        "description": "Cole aqui a ligação de partilha de fornecedor que recebeu. Verá os detalhes antes de decidir se aceita.",
         "label": "Ligação de partilha",
         "placeholder": "Cole a ligação aqui",
         "empty": "Cole primeiro uma ligação de partilha",
@@ -1637,7 +1648,7 @@
     "REMOTE_AGENT_DEVICE_UNREACHABLE": "Modelo não alterado: não é possível contactar o computador que executaria o Agent. Certifique-se de que está online e permite controlo remoto e tente novamente.",
     "REMOTE_AGENT_MODEL_UNAVAILABLE": "Modelo não alterado: esse computador não tem este modelo ou não ativou «Permitir utilização remota» para este fornecedor. Escolha outro modelo.",
     "PROVIDER_SHARE_LINK_USED": "Esta ligação de partilha já foi utilizada. As ligações só funcionam uma vez; peça uma nova à pessoa que a partilhou.",
-    "PROVIDER_SHARE_LINK_EXPIRED": "Esta ligação de partilha expirou. As ligações são válidas durante 5 minutos; peça uma nova à pessoa que a partilhou.",
+    "PROVIDER_SHARE_LINK_EXPIRED": "Esta ligação de partilha expirou. As ligações são válidas durante 24 horas; peça uma nova à pessoa que a partilhou.",
     "PROVIDER_SHARE_SELF": "Este fornecedor é seu. Os seus outros computadores podem utilizá-lo diretamente.",
     "PROVIDER_SHARE_ALREADY_MEMBER": "Já tem esta partilha; não precisa de a pedir novamente.",
     "PROVIDER_SHARE_IDENTITY_INVALID": "Não foi possível verificar a sua conta. Volte a iniciar sessão e tente novamente.",
@@ -2674,6 +2685,10 @@
           "wordmark": "Logótipo da Cindy",
           "mark": "Símbolo da Cindy"
         }
+      },
+      "liveView": {
+        "label": "Janela de transmissão em direto",
+        "hint": "Uma janela só de leitura mostra a vista atual, incluindo a barra lateral e os rascunhos não enviados. Verifique se há informações privadas antes de iniciar a transmissão."
       },
       "sidebarAndPanels": "Barra lateral e painéis",
       "themeLabel": "Tema",
@@ -10598,7 +10613,7 @@
         "hostTools_terminal": "Terminal e comandos",
         "codeDetailFiles": "A página do plugin mantém-se isolada. A Cindy executa as operações de ficheiros autorizadas nos diretórios que selecionares.",
         "hostTools_discovery": "Ver capacidades do anfitrião",
-        "hostTools_discoveryDetail": "Consultar os serviços do computador executor e os grupos declarados e aprovados deste plugin. Não permite instalar, desativar nem revogar outros plugins.",
+        "hostTools_discoveryDetail": "Consultar os serviços do computador executor, a disponibilidade dos computadores da mesma conta e os grupos declarados e aprovados deste plugin. Não permite instalar, desativar nem revogar outros plugins.",
         "hostTools_browser": "Controlo do navegador",
         "hostTools_browserDetail": "Ler e operar páginas no navegador selecionado na Cindy. Pode mudar para O meu navegador, aceder a páginas com sessão iniciada e enviar ficheiros.",
         "hostTools_computer": "Controlo do computador",

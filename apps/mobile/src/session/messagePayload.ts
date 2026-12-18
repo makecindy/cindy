@@ -47,6 +47,7 @@ import type { ResolvedPreviewFile } from './RemoteAttachmentPreview';
 export type AudioAttachmentPhase = 'idle' | 'loading' | 'ready' | 'error';
 
 export type MessagePayload = SharedMessagePayload<NormalizedToolDiff, NormalizedToolMedia> & {
+  galleryMedia?: readonly NormalizedToolMedia[];
   galleryImageKey?: string;
   galleryImageSlot?: number;
   onAudioPhaseChange?: (phase: AudioAttachmentPhase) => void;

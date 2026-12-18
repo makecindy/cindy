@@ -661,7 +661,7 @@
         "removeAria": "刪對 {{name}} 之分享",
         "expandAria": "展 {{name}} 之模型耗用",
         "collapseAria": "收 {{name}} 之模型耗用",
-        "empty": "尚未與人分享。生分享連結遣之，待彼來請、君頷首許之，其名自見於此。",
+        "empty": "尚未分享予人。生連結傳之，彼啟之即入，汝可隨時暫止或除名。",
         "table": {
           "turns": "訊",
           "input": "入",
@@ -705,6 +705,11 @@
         "save": "存備註",
         "saving": "方存備註…",
         "saveFailed": "備註未能存"
+      },
+      "unusedLinks": {
+        "title": "未用之分享連結",
+        "createdAt": "{{time}}所生",
+        "revoke": "撤銷"
       }
     },
     "toast": {
@@ -712,11 +717,12 @@
       "rejected": "已拒 {{name}} 之請，連結已廢",
       "paused": "已閉對 {{name}} 之分享，方行之差事已止",
       "resumed": "已復對 {{name}} 之分享",
-      "removed": "已刪對 {{name}} 之分享"
+      "removed": "已刪對 {{name}} 之分享",
+      "linkRevoked": "已撤銷分享連結，此連結已廢"
     },
     "link": {
       "title": "{{provider}} 分享連結已生",
-      "description": "遣連結予彼，得其請而君許之，分享乃生效",
+      "description": "傳此連結予彼，即可闔窗他往；彼啟之即入，汝可隨時於管理頁暫止或除名。",
       "fieldLabel": "分享之鏈",
       "copy": "錄連結",
       "copied": "已錄",
@@ -725,10 +731,15 @@
       "expired": "已逾期",
       "regenerateHint": "逾期後可重生",
       "generating": "方生連結…",
-      "back": "歸管理頁",
+      "back": "畢",
       "regenerate": "重生連結",
       "regenerated": "新連結已生",
-      "copyFailed": "未能錄連結，請手選而錄之"
+      "copyFailed": "未能錄連結，請手選而錄之",
+      "validFor24Hours": "二十四時內有效",
+      "expiresInHours": "{{hours}} 時後失效",
+      "expiresInHoursMinutes": "{{hours}} 時 {{minutes}} 分後失效",
+      "revokedStatus": "已撤銷，不可復用",
+      "currentBadge": "今鏈"
     },
     "pairing": {
       "label": "合符碼",
@@ -757,9 +768,9 @@
       "factFilesDetail": "由君之差事權柄把關",
       "factPrivacy": "言談內容與 Agent 所讀之檔案內容，將經 {{name}} 之機，並存於實際執行差事之機",
       "factPrivacyDetail": "{{name}} 及須許君使用之他機擁有者，僅見君之暱稱與頭像",
-      "factApproval": "遣請之後，須 {{name}} 許之乃生效",
-      "factApprovalDetail": "{{name}} 可隨時閉之或刪此分享",
-      "send": "遣請",
+      "factApproval": "受之即入，無需候准",
+      "factApprovalDetail": "{{name}} 可隨時暫止或撤此分享",
+      "send": "接受分享",
       "cancel": "罷",
       "waitTitle": "方候 {{name}} 許之…",
       "waitTitleGeneric": "方候彼許之…",
@@ -768,15 +779,15 @@
       "close": "闔視窗",
       "withdraw": "撤其請",
       "withdrawn": "請已撤，連結已廢",
-      "doneTitle": "{{name}} 已慨然分享 {{provider}}",
-      "doneTitleGeneric": "彼已慨然應允",
+      "doneTitle": "已入 {{name}} 所享之 {{provider}}",
+      "doneTitleGeneric": "已入此分享",
       "doneDescription": "於模型列表之遠端供方中，可尋得「{{label}}」。",
       "doneDescriptionGeneric": "於模型列表之遠端供方中，可尋得之。",
       "newTask": "新開差事",
       "later": "容後再覽",
       "usedTitle": "此分享連結已失效",
-      "usedDescription": "連結僅可用一次，生後 5 分鐘內有效。此連結已用或已逾期，請聯絡 {{name}} 重生連結。",
-      "usedDescriptionGeneric": "連結僅可用一次，生後 5 分鐘內有效。此連結已用或已逾期，請聯絡分享者重生連結。",
+      "usedDescription": "連結僅可用一次，且生後二十四時內有效。恐已用、已撤或已逾期，請聯絡 {{name}} 另生新連結。",
+      "usedDescriptionGeneric": "連結僅可用一次，且生後二十四時內有效。恐已用、已撤或已逾期，請聯絡分享者另生新連結。",
       "selfTitle": "此乃君自家之供方",
       "selfDescription": "君之他機可逕用之，無須申請。",
       "memberTitle": "君已在用此分享",
@@ -817,7 +828,7 @@
       "left": "已退 {{name}} 所分享之 {{provider}}",
       "pasteDialog": {
         "title": "入分享連結",
-        "description": "將彼所遣之供方分享連結貼於此，覽其說明而後定是否申請。",
+        "description": "將所獲供應商分享連結貼於此，覽明之後再定受否。",
         "label": "分享之鏈",
         "placeholder": "貼連結於此",
         "empty": "請先貼分享連結",
@@ -1605,7 +1616,7 @@
     "REMOTE_AGENT_DEVICE_UNREACHABLE": "模型未易：當執行 Agent 之機暫連不上。確認其在線並許遠端控制，而後再試。",
     "REMOTE_AGENT_MODEL_UNAVAILABLE": "模型未易：彼機無此模型，或未對此供方啟「許遠端呼叫」。請易一模型。",
     "PROVIDER_SHARE_LINK_USED": "此分享連結已用。連結僅可用一次，請聯絡分享者另生新連結。",
-    "PROVIDER_SHARE_LINK_EXPIRED": "此分享連結已逾期。連結生後 5 分鐘內有效，請聯絡分享者另生新連結。",
+    "PROVIDER_SHARE_LINK_EXPIRED": "此分享連結已逾期。連結生後二十四時內有效，請聯絡分享者另生新連結。",
     "PROVIDER_SHARE_SELF": "此乃君自家之供方，君之他機可逕用之。",
     "PROVIDER_SHARE_ALREADY_MEMBER": "君已在用此分享，無須再請。",
     "PROVIDER_SHARE_IDENTITY_INVALID": "不能核實名籍身分。請重新登門而後再試。",
@@ -2588,6 +2599,10 @@
           "wordmark": "Cindy 字標",
           "mark": "Cindy 符記"
         }
+      },
+      "liveView": {
+        "label": "直播之窗",
+        "hint": "另啟一窗，惟可閱覽。側欄及未發之稿皆隨之而顯，開播前宜察有無私隱。"
       },
       "sidebarAndPanels": "側欄與面板",
       "themeLabel": "主題",
@@ -10422,7 +10437,7 @@
         "hostTools_terminal": "終端與命令",
         "codeDetailFiles": "法器頁面仍隔離；所許檔案之操作，由 Cindy 於君親擇目錄內行之。",
         "hostTools_discovery": "察宿主之能",
-        "hostTools_discoveryDetail": "惟得察執行之機所供服務，及本法器所聲明、所獲准之工具組。不得借此裝卸、停用他法器，亦不得奪其所許。",
+        "hostTools_discoveryDetail": "惟得察執行之機所供服務、同帳諸機之在線及遠控可否，及本法器所聲明、所獲准之工具組。不得借此裝卸、停用他法器，亦不得奪其所許。",
         "hostTools_browser": "御瀏覽器",
         "hostTools_browserDetail": "得讀寫 Cindy 所擇瀏覽器之網頁。亦得改用「吾之瀏覽器」，訪其中已登入之頁，並上傳檔案。",
         "hostTools_computer": "御本機",
