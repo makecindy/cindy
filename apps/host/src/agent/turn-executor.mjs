@@ -429,6 +429,11 @@ export function createTurnExecutor(deps) {
           ...(error ? { failureCode: botGroupRuntimeFailureCode(failure),
             failureDiagnostic: buildBotGroupLocalFailureDiagnostic(failure, 'runtime', sessionId) } : {}),
         } : undefined;
+        if (turn.session?.instanceId && typeof turn.generation === 'number' && deps.isCurrent()
+          && !recoveryOwnsError && !turn.interruptedByShutdown && (event || turn.abortRequested)) {
+          deps.onPluginTerminal?.(sessionId, { instanceId: turn.session.instanceId, generation: turn.generation },
+            event, error, consumed ?? undefined);
+        }
         deps.onTerminal(sessionId, error ? 'error' : 'done', error, turn.terminalMeta, turn.direct === true,
           turn.terminalHandedOver === true, groupTerminal);
       }
