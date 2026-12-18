@@ -14,6 +14,7 @@ interface DirectoryOptions {
   createTail?: number;
   parent?: MaintenanceDirectory;
   expectedIdentity?: string;
+  resolveApprovedRoot?: boolean;
 }
 
 interface ApprovedMaintenanceTarget {
@@ -23,7 +24,8 @@ interface ApprovedMaintenanceTarget {
   verify: () => void;
 }
 
-function approvedMaintenanceTarget(directory: string): ApprovedMaintenanceTarget {
+function approvedMaintenanceTarget(directory: string, resolveApprovedRoot: boolean): ApprovedMaintenanceTarget {
+  if (!resolveApprovedRoot) return { target: path.resolve(directory), verify: () => undefined };
   const approved = resolveApprovedUserDataDirectory(directory);
   if (approved.status === 'invalidated') throw Error('Directory changed');
   if (approved.status !== 'approved') return { target: path.resolve(directory), verify: () => undefined };
@@ -58,7 +60,7 @@ export function openMaintenanceDirectory(directory: string, options: DirectoryOp
     }
     return openPosixMaintenanceDirectory(path.resolve(directory), createTail, parent);
   }
-  const approved = approvedMaintenanceTarget(directory);
+  const approved = approvedMaintenanceTarget(directory, options.resolveApprovedRoot !== false);
   const opened = process.platform === 'win32'
     ? openWindowsMaintenanceDirectory(approved.target, createTail ?? 0, createTail !== undefined || expectedIdentity !== undefined, expectedIdentity)
     : openPosixMaintenanceDirectory(approved.target, createTail, undefined, approved.identity, approved.identityPath);
