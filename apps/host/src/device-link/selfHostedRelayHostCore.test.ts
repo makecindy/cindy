@@ -36,14 +36,68 @@ async function profile() {
   return profileDir;
 }
 
-async function removeProfile(profileDir: string) {
-  try {
-    await fs.promises.rm(profileDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
-  } catch (error) {
-    const code = (error as NodeJS.ErrnoException).code;
-    if (process.platform !== 'win32' || (code !== 'EBUSY' && code !== 'EPERM')) throw error;
-    diag(`left ${path.basename(profileDir)} in place: a lock this process still holds keeps it ${code}`);
+const REMOVE_ATTEMPTS = 5;
+const REMOVE_RETRY_MS = 200;
+const lockHandles = new Map<Database.Database, string>();
+
+function openLockDatabase(file: string) {
+  const handle = new Database(file, { timeout: 0 });
+  lockHandles.set(handle, file);
+  return handle;
+}
+
+function lockLabel(file: string) {
+  const profileDir = profiles.find(dir => file.startsWith(dir + path.sep));
+  return profileDir ? `${path.basename(profileDir)}/${path.relative(profileDir, file).split(path.sep).slice(1).join('/')}` : path.basename(file);
+}
+
+function exitLockHolders(within?: string) {
+  const exited: string[] = [];
+  for (const [handle, file] of lockHandles) {
+    if (within && !file.startsWith(within + path.sep)) continue;
+    lockHandles.delete(handle);
+    if (!handle.open) continue;
+    if (handle.inTransaction) handle.exec('ROLLBACK');
+    handle.close();
+    exited.push(lockLabel(file));
   }
+  if (exited.length) diag(`closed locks the tests kept on purpose: ${exited.join(', ')}`);
+  return exited;
+}
+
+function profileLocks(profileDir: string) {
+  const owners = path.join(profileDir, 'owners');
+  if (!fs.existsSync(owners)) return [];
+  return fs.readdirSync(owners).map(owner => path.join(owners, owner, 'device-link-relay', 'host-runner.lock.db'))
+    .filter(file => fs.existsSync(file))
+    .map(file => `${lockLabel(file)}=${lockAvailable(file) ? 'free' : 'held'}`);
+}
+
+async function removeProfile(profileDir: string, rm = fs.promises.rm) {
+  const name = path.basename(profileDir);
+  if (diagnose) diag(`remove ${name}: ${profileLocks(profileDir).join(', ') || 'no lock files'}`);
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await rm(profileDir, { recursive: true, force: true });
+      diag(`removed ${name} on attempt ${attempt}`);
+      return attempt;
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      diag(`remove ${name} attempt ${attempt} failed ${code ?? 'without a code'}`);
+      if (process.platform !== 'win32' || (code !== 'EBUSY' && code !== 'EPERM') || attempt >= REMOVE_ATTEMPTS) {
+        throw new Error(`could not remove relay test profile ${name} after ${attempt} attempt(s): ${code ?? String(error)}`, { cause: error });
+      }
+      // real-wait: Windows releases a file a moment after its last handle closes, so one bounded whole-tree retry follows
+      await delay(REMOVE_RETRY_MS);
+    }
+  }
+}
+
+async function stopped(label: string, host: { stop(): Promise<string> }) {
+  diag(`stop ${label}`);
+  const result = await host.stop();
+  diag(`stop ${label} -> ${result}`);
+  return result;
 }
 
 async function setUpRelay(profileDir: string, owner: string) {
@@ -93,7 +147,11 @@ diag('module loaded');
 beforeEach(t => phase(`start ${t.name}`));
 afterEach(t => phase(`end ${t.name}`));
 after(async () => {
-  for (const profileDir of profiles.splice(0)) await removeProfile(profileDir);
+  exitLockHolders();
+  const failures: unknown[] = [];
+  for (const profileDir of [...profiles]) await removeProfile(profileDir).catch(error => failures.push(error));
+  profiles.length = 0;
+  if (failures.length) throw new AggregateError(failures, `${failures.length} relay test profile(s) could not be removed`);
 });
 after(() => phase(`file done; resources ${process.getActiveResourcesInfo().join(',')}; stand-ins ${standInSummary()}`));
 
@@ -267,7 +325,7 @@ async function freePort() {
 }
 
 function lockAvailable(file: string) {
-  const probe = createSqliteExclusiveFileLock(file, name => new Database(name, { timeout: 0 }));
+  const probe = createSqliteExclusiveFileLock(file, openLockDatabase);
   const free = probe.tryAcquire();
   probe.release();
   return free;
@@ -282,7 +340,7 @@ test('Host stays out while Desktop runs the relay and takes over only after Desk
   assert.equal((await relayInfo(deskPort)).relayId, relayId);
 
   const host = assembleHostRelayHost({ profileDir, owner });
-  t.after(() => host.stop());
+  t.after(() => stopped(owner, host));
   assert.deepEqual(await host.start({ port: 0 }), { status: 'busy' });
   assert.deepEqual(host.state(), { status: 'idle', held: false });
   assert.equal(host.holdsLock(), false);
@@ -318,7 +376,7 @@ test('an unconfirmed Desktop stop keeps Host out until the Desktop process has e
   desk.send('stop');
   await desk.next('stopping');
   const host = assembleHostRelayHost({ profileDir, owner });
-  t.after(() => host.stop());
+  t.after(() => stopped(owner, host));
   for (let attempt = 0; attempt < 3; attempt++) {
     assert.deepEqual(await host.start({ port: 0 }), { status: 'busy' });
     assert.equal((await relayInfo(deskPort)).relayId, relayId);
@@ -340,7 +398,7 @@ function gated(profileDir: string, owner: string, overrides: { closeFails?: bool
     owner,
     lock(file) {
       fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-      return createSqliteExclusiveFileLock(file, name => new Database(name, { timeout: 0 }));
+      return createSqliteExclusiveFileLock(file, openLockDatabase);
     },
     isInitialized: dataDir => fs.existsSync(path.join(dataDir, 'relay-state.json')),
     async startServer(options) {
@@ -392,7 +450,7 @@ test('a start that finishes after a stop is closed and never becomes the running
   assert.equal(g.host.holdsLock(), false);
 
   const other = assembleHostRelayHost({ profileDir, owner });
-  t.after(() => other.stop());
+  t.after(() => stopped(`${owner} other`, other));
   assert.equal((await other.start({ port: 0 })).status, 'running');
   assert.equal((await relayInfo(other.server()!.port)).relayId, relayId);
 });
@@ -403,7 +461,7 @@ test('a late start never replaces the newer start that superseded it', async t =
   const relayId = await setUpRelay(profileDir, owner);
   const g = gated(profileDir, owner);
   t.after(() => g.closeAll());
-  t.after(() => g.host.stop());
+  t.after(() => stopped(`${owner} gated`, g.host));
   g.gate(true);
   const first = g.host.start({ port: 0 });
   while (g.launches.length === 0) await new Promise(resolve => setImmediate(resolve));
@@ -432,7 +490,7 @@ test('a repeated stop returns at once but the lock is released only when the clo
   const first = g.host.stop();
   assert.equal(await g.host.stop(), 'idle');
   const other = assembleHostRelayHost({ profileDir, owner });
-  t.after(() => other.stop());
+  t.after(() => stopped(`${owner} other`, other));
   assert.deepEqual(await other.start({ port: 0 }), { status: 'busy' });
   assert.equal(g.host.holdsLock(), true);
   closing.resolve();
@@ -480,7 +538,7 @@ test('the shared runner itself closes a late server even when a launch skips its
   const relayId = await setUpRelay(profileDir, owner);
   const lockFile = relayHostLockFile(profileDir, owner);
   const runner = createRelayHostRunner<RelayServerHandle>({
-    lock: () => createSqliteExclusiveFileLock(lockFile, name => new Database(name, { timeout: 0 })),
+    lock: () => createSqliteExclusiveFileLock(lockFile, openLockDatabase),
   });
   const started: RelayServerHandle[] = [];
   t.after(() => Promise.all(started.map(server => server.close().catch(() => {}))));
@@ -516,7 +574,7 @@ for (const action of ['stop','replace'] as const) {
     const relayId = await setUpRelay(profileDir, owner);
     const g = gated(profileDir, owner, { closeFails: true });
     const other = assembleHostRelayHost({ profileDir, owner });
-    t.after(async () => { await other.stop(); await g.closeAll(); });
+    t.after(async () => { await stopped(`${owner} other`, other); await g.closeAll(); });
     g.gate(true);
     const starting = g.host.start({port:0});
     while (!g.launches.length) await new Promise(resolve => setImmediate(resolve));
@@ -549,7 +607,7 @@ test('across processes a late Desktop start that cannot confirm its close keeps 
     state: 'stop-unconfirmed', holdsLock: true, drained: 'unconfirmed' });
   assert.equal((await relayInfo(late.port)).relayId, relayId);
   const host = assembleHostRelayHost({ profileDir, owner });
-  t.after(() => host.stop());
+  t.after(() => stopped(owner, host));
   for (let attempt = 0; attempt < 3; attempt++) assert.deepEqual(await host.start({ port: 0 }), { status: 'busy' });
   assert.equal(host.server(), null);
   assert.equal(lockAvailable(host.lockFile), false);
@@ -566,7 +624,7 @@ test('Desktop hands the relay to Host only after a confirmed stop and Host retir
   const desk = desktop(t, profileDir, owner);
   const { port: deskPort } = await desk.next('running') as { port: number };
   const host = assembleHostRelayHost({ profileDir, owner });
-  t.after(() => host.stop());
+  t.after(() => stopped(owner, host));
   assert.deepEqual(await host.takeOver(null, { port: 0 }), { status: 'not-released' });
   assert.deepEqual(await host.takeOver({ status: 'released', lockFile: relayHostLockFile(profileDir, 'someone-else'), releasedAt: 1 },
     { port: 0 }), { status: 'not-released' });
@@ -609,7 +667,7 @@ test('an unconfirmed Desktop handover gives Host nothing, even with a forged rel
   desk.send('handover');
   assert.deepEqual(await desk.next('handed-over'), { event: 'handed-over', proof: { status: 'unconfirmed' }, holdsLock: true });
   const host = assembleHostRelayHost({ profileDir, owner });
-  t.after(() => host.stop());
+  t.after(() => stopped(owner, host));
   assert.deepEqual(await host.takeOver({ status: 'unconfirmed' }, { port: 0 }), { status: 'not-released' });
   assert.deepEqual(await host.takeOver({ status: 'released', lockFile: host.lockFile, releasedAt: Date.now() }, { port: 0 }), { status: 'busy' });
   assert.equal(host.server(), null);
@@ -626,7 +684,7 @@ test('a partial start whose cleanup fails keeps the lock while a fully failed or
   const opened: RelayServerHandle[] = [];
   t.after(() => Promise.all(opened.map(server => server.close().catch(() => {}))));
   const runner = () => createRelayHostRunner<RelayServerHandle>({
-    lock: () => createSqliteExclusiveFileLock(lockFile, name => new Database(name, { timeout: 0 })),
+    lock: () => createSqliteExclusiveFileLock(lockFile, openLockDatabase),
   });
   const startReal = async () => {
     const server = await startRelayServer({ dataDir: relayHostDataDir(profileDir, owner), host: '127.0.0.1', port: 0 });
@@ -681,7 +739,7 @@ test('a takeover that a stop overtakes after the launch returned never hands out
     const host = createHostRelayHost<RelayServerHandle>({
       profileDir,
       owner,
-      lock: file => createSqliteExclusiveFileLock(file, name => new Database(name, { timeout: 0 })),
+      lock: file => createSqliteExclusiveFileLock(file, openLockDatabase),
       isInitialized: () => true,
       async startServer(options) {
         started = await startRelayServer(options);
@@ -706,6 +764,53 @@ test('a takeover that a stop overtakes after the launch returned never hands out
     assert.equal(liveLease && host.server() === null, false, `a live lease survived a stop: ${outcomes.at(-1)}`);
   }
   assert.ok(outcomes.length === 13, outcomes.join(' '));
+});
+
+test('a lock a test keeps on purpose is reclaimed once its holder exits, and the profile then goes in one pass', async t => {
+  const profileDir = await profile();
+  const owner = 'synthetic-owner-reclaim';
+  const relayId = await setUpRelay(profileDir, owner);
+  const g = gated(profileDir, owner, { closeFails: true });
+  t.after(() => g.closeAll());
+  assert.equal((await g.host.start({ port: 0 })).status, 'running');
+  assert.equal(await g.host.stop(), 'unconfirmed');
+  assert.equal(g.host.holdsLock(), true);
+  const lockFile = relayHostLockFile(profileDir, owner);
+  assert.equal(lockAvailable(lockFile), false);
+  assert.equal((await relayInfo(g.host.server()?.port ?? g.servers[0]!.port)).relayId, relayId);
+  assert.deepEqual(profileLocks(profileDir), [`${path.basename(profileDir)}/${path.relative(profileDir, lockFile).split(path.sep).slice(1).join('/')}=held`]);
+  await g.closeAll();
+  assert.equal(exitLockHolders(profileDir).length, 1);
+  assert.equal(lockAvailable(lockFile), true);
+  assert.equal(exitLockHolders(profileDir).length, 0);
+  assert.equal(await removeProfile(profileDir), 1);
+  assert.equal(fs.existsSync(profileDir), false);
+  profiles.splice(profiles.indexOf(profileDir), 1);
+});
+
+test('profile removal makes a bounded number of whole-tree attempts and surfaces every failure it cannot explain', async () => {
+  const calls: Array<{ recursive?: boolean; force?: boolean; maxRetries?: number; retryDelay?: number }> = [];
+  const failing = (code: string) => async (_dir: fs.PathLike, options?: fs.RmOptions) => {
+    calls.push({ ...options });
+    throw Object.assign(new Error(`synthetic ${code}`), { code });
+  };
+  const busy = process.platform === 'win32' ? REMOVE_ATTEMPTS : 1;
+  const started = Date.now();
+  await assert.rejects(removeProfile('synthetic-profile-busy', failing('EBUSY')),
+    new RegExp(`could not remove relay test profile synthetic-profile-busy after ${busy} attempt\\(s\\): EBUSY`));
+  assert.equal(calls.length, busy);
+  assert.ok(Date.now() - started < REMOVE_ATTEMPTS * REMOVE_RETRY_MS + 5000);
+  assert.deepEqual(calls[0], { recursive: true, force: true });
+  calls.length = 0;
+  await assert.rejects(removeProfile('synthetic-profile-denied', failing('EACCES')), /after 1 attempt\(s\): EACCES/);
+  assert.equal(calls.length, 1);
+  let left = process.platform === 'win32' ? 2 : 0;
+  const settles = async (dir: fs.PathLike, options?: fs.RmOptions) => {
+    if (left-- > 0) return failing('EBUSY')(dir, options);
+    calls.push({ ...options });
+  };
+  calls.length = 0;
+  assert.equal(await removeProfile('synthetic-profile-settles', settles), process.platform === 'win32' ? 3 : 1);
 });
 
 test('the stand-in helper refuses a start answer that does not match, whether it came before or after the wait', async t => {
@@ -759,7 +864,7 @@ test('a real Desktop stand-in that finds Host holding the lock answers start bus
   const owner = 'synthetic-owner-busy-answer';
   await setUpRelay(profileDir, owner);
   const host = assembleHostRelayHost({ profileDir, owner });
-  t.after(() => host.stop());
+  t.after(() => stopped(owner, host));
   assert.equal((await host.start({ port: 0 })).status, 'running');
   const desk = desktop(t, profileDir, owner);
   await assert.rejects(desk.next('running'), /expected running but the stand-in answered start\/busy/);
