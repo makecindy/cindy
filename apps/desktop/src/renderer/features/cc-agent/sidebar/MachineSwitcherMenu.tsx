@@ -17,6 +17,11 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Tip } from '@/components/ui/tooltip';
 import { useDeviceLinkDeviceList } from '@/features/device-link/useDeviceLinkDeviceList';
+import {
+  deviceInstanceSuffixes,
+  formatDeviceInstanceName,
+  isDevelopmentDevice,
+} from '@/features/device-link/deviceInstanceIdentity';
 import { isMobilePlatform } from '@cindy/maker-shared/device-list';
 import {
   isMachineSelected,
@@ -28,6 +33,7 @@ import {
   useRemoteSessionBootstrapLoading,
 } from '@/features/device-link/useMachineSwitcher';
 import { DeviceIcon } from '@/features/remote-device/DeviceIcon';
+import { DeviceInstanceLabel } from '@/features/remote-device/DeviceInstanceLabel';
 import { recordKnownCloudDeviceIds } from '@/features/remote-device/deviceIconStore';
 import { openDeviceStatusModal } from '@/features/remote-device/deviceStatusModalStore';
 import { MENU_ITEM_CLASS } from './menuStyles';
@@ -56,6 +62,17 @@ export function MachineSwitcherMenu(): ReactNode {
   const deviceDirectoryById = new Map(
     deviceDirectory.map((device) => [device.deviceId, device] as const),
   );
+  const instanceSuffixes = deviceInstanceSuffixes(deviceDirectory);
+  const identityOf = (deviceId: string, fallbackName: string) => {
+    const directoryDevice = deviceDirectoryById.get(deviceId);
+    const suffix = instanceSuffixes.get(deviceId);
+    return {
+      name: suffix ? directoryDevice?.name.trim() || fallbackName : fallbackName,
+      suffix,
+      development: isDevelopmentDevice(directoryDevice ?? { deviceId, name: fallbackName }),
+    };
+  };
+  const localIdentity = selfDevice ? identityOf(selfDevice.deviceId, '') : undefined;
   const showDeviceList = devices.length > 0;
   useEffect(() => {
     if (!menuOpen || !showDeviceList) return;
@@ -118,13 +135,17 @@ export function MachineSwitcherMenu(): ReactNode {
   );
 
   let triggerText = t('ccAgent.sidebar.allSessions');
+  let triggerIdentity: ReturnType<typeof identityOf> | undefined;
   if (showDeviceList && selectedDeviceId !== MACHINE_ALL) {
     if (selectedDeviceId.length === 1) {
       const only = selectedDeviceId[0];
-      triggerText =
-        only === MACHINE_LOCAL
-          ? t('ccAgent.sidebar.scopeLocalSessions')
-          : (devices.find((device) => device.deviceId === only)?.name ?? triggerLabel);
+      if (only === MACHINE_LOCAL) {
+        triggerText = t('ccAgent.sidebar.scopeLocalSessions');
+        triggerIdentity = localIdentity;
+      } else {
+        triggerIdentity = identityOf(only, devices.find((device) => device.deviceId === only)?.name ?? triggerLabel);
+        triggerText = triggerIdentity.name;
+      }
     } else {
       triggerText = t('ccAgent.sidebar.machineSwitcher.selectedCount', {
         count: selectedDeviceId.length,
@@ -137,7 +158,7 @@ export function MachineSwitcherMenu(): ReactNode {
       <DropdownMenuTrigger asChild>
         <button
           type="button"
-          aria-label={`${triggerLabel}: ${triggerText}`}
+          aria-label={`${triggerLabel}: ${[triggerText, triggerIdentity?.suffix, triggerIdentity?.development ? 'DEV' : undefined].filter(Boolean).join(' · ')}`}
           aria-busy={remoteSessionBootstrapLoading}
           className={cn(
             'flex min-w-0 items-center gap-1 focus:outline-none',
@@ -145,7 +166,7 @@ export function MachineSwitcherMenu(): ReactNode {
             'data-[state=open]:text-[var(--sidebar-nav-text)]',
           )}
         >
-          <span className="truncate">{triggerText}</span>
+          <DeviceInstanceLabel name={triggerText} suffix={triggerIdentity?.suffix} development={triggerIdentity?.development} />
           <ChevronDown size={13} strokeWidth={2} className="shrink-0" />
           {remoteSessionBootstrapLoading && (
             <span
@@ -184,6 +205,8 @@ export function MachineSwitcherMenu(): ReactNode {
                 />
               }
               label={t('ccAgent.sidebar.machineSwitcher.localMachine')}
+              suffix={localIdentity?.suffix}
+              development={localIdentity?.development}
               selected={isMachineSelected(selectedDeviceId, MACHINE_LOCAL)}
               onSelect={() => applySelect([MACHINE_LOCAL])}
               onToggle={() => applyToggle(MACHINE_LOCAL)}
@@ -192,6 +215,7 @@ export function MachineSwitcherMenu(): ReactNode {
               const rejected = device.status === 'rejected';
               const connecting = device.status === 'connecting';
               const directoryDevice = deviceDirectoryById.get(device.deviceId);
+              const identity = identityOf(device.deviceId, device.name);
               const isMobile = isMobilePlatform(directoryDevice?.platform ?? null);
               const canOpenRemoteDesktop =
                 !rejected &&
@@ -217,7 +241,9 @@ export function MachineSwitcherMenu(): ReactNode {
                       size={14}
                     />
                   }
-                  label={device.name}
+                  label={identity.name}
+                  suffix={identity.suffix}
+                  development={identity.development}
                   selected={isMachineSelected(selectedDeviceId, device.deviceId)}
                   shimmer={connecting}
                   rejected={rejected}
@@ -247,6 +273,8 @@ export function MachineSwitcherMenu(): ReactNode {
 function MachineMenuItem({
   icon,
   label,
+  suffix,
+  development,
   selected,
   onSelect,
   onToggle,
@@ -256,6 +284,8 @@ function MachineMenuItem({
 }: {
   icon?: ReactNode;
   label: string;
+  suffix?: string;
+  development?: boolean;
   selected: boolean;
   onSelect: () => void;
   onToggle?: () => void;
@@ -401,7 +431,7 @@ function MachineMenuItem({
           {rejected && <Ban size={13} strokeWidth={2} className="absolute inset-0 m-auto" />}
         </span>
       )}
-      <span className="min-w-0 flex-1 truncate">{label}</span>
+      <DeviceInstanceLabel name={label} suffix={suffix} development={development} className="flex-1" />
       {onOpenRemoteDesktop && (
         <Tip text={t('remoteDesktop.shortcut.open')} shortcut="→">
           <button
@@ -409,7 +439,7 @@ function MachineMenuItem({
             type="button"
             tabIndex={-1}
             data-machine-remote-desktop="true"
-            aria-label={`${t('remoteDesktop.shortcut.open')}: ${label}`}
+            aria-label={`${t('remoteDesktop.shortcut.open')}: ${formatDeviceInstanceName(label, suffix, development)}`}
             onKeyDown={(event) => {
               if (event.key === 'ArrowLeft') {
                 event.preventDefault();
