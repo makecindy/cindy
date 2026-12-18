@@ -35,7 +35,12 @@ export function useOrcaTeamEnableRun(sessionId: string | undefined, viewId: stri
     : [];
   const blockingRun = matching.find(isTeamEnableRunBlocking);
   const viewedRun = viewing?.viewId === viewId && matching.includes(viewing.run) ? viewing.run : undefined;
-  return { run: viewedRun ?? blockingRun ?? matching.at(-1), blockingRun, viewing: viewedRun !== undefined };
+  return {
+    run: viewedRun ?? blockingRun ?? matching.at(-1),
+    blockingRun,
+    viewing: viewedRun !== undefined,
+    suppressPassiveReveal: matching.some(orcaTeamEnableRuns.suppressesPassiveReveal),
+  };
 }
 
 export type OrcaTeamFirstRequest = NonNullable<OrcaMemberCreationQueueInput['enableFirst']>;
@@ -114,7 +119,9 @@ export function OrcaTeamEnableDialog({
   const teamProgress = useOrcaTeamCanvasProgress(viewVisible && viewing ? run : undefined, {
     leadTitle: taskTitle,
     appending: !!run?.appendTeam,
-    onBackground: background,
+    onBackground: () => {
+      if (run) orcaTeamEnableRuns.continueInBackground(run, viewId);
+    },
     onSwitchToSingle: () => {
       if (!run) return;
       const current = run.queue.getSnapshot();

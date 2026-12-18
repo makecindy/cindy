@@ -302,6 +302,7 @@ interface PeerRtcState {
 
 export class AgentNetWebRtcOverlay {
   private readonly peers = new Map<string, PeerRtcState>();
+  private readonly detachedRetries = new Map<string, { failures: number; negotiationFailures: number; retryAt: number }>();
   private readonly rttHysteresisMs: number;
   private readonly negotiationTimeoutMs: number;
   private readonly pingIntervalMs: number;
@@ -357,7 +358,13 @@ export class AgentNetWebRtcOverlay {
   attachPeer(deviceId: string, port: AgentNetRtcPeerPort): void {
     if (this.closed) return;
     const existing = this.peers.get(deviceId);
-    if (existing) this.cleanupPeer(existing, true);
+    if (existing) {
+      this.rememberRetry(existing);
+      this.cleanupPeer(existing, true);
+    }
+    const saved = this.detachedRetries.get(deviceId);
+    this.detachedRetries.delete(deviceId);
+    const retry = saved && saved.retryAt > this.now() ? saved : undefined;
     const peer: PeerRtcState = {
       deviceId,
       port,
@@ -368,9 +375,9 @@ export class AgentNetWebRtcOverlay {
       active: false,
       route: null,
       rttMs: null,
-      failures: 0,
-      negotiationFailures: 0,
-      retryAt: null,
+      failures: retry?.failures ?? 0,
+      negotiationFailures: retry?.negotiationFailures ?? 0,
+      retryAt: retry?.retryAt ?? null,
       responderCooldownUntil: 0,
       attempt: null,
       retryTimer: null,
@@ -387,7 +394,18 @@ export class AgentNetWebRtcOverlay {
     if (!peer) return;
     if (port && peer.port !== port) return;
     this.peers.delete(deviceId);
+    this.rememberRetry(peer);
     this.cleanupPeer(peer, false);
+  }
+
+  private rememberRetry(peer: PeerRtcState): void {
+    const { deviceId, failures, negotiationFailures, retryAt } = peer;
+    if (this.options.role !== 'initiator' || !failures || retryAt === null || retryAt <= this.now()) return;
+    if (this.detachedRetries.size >= 128) {
+      const oldest = this.detachedRetries.keys().next().value;
+      if (oldest !== undefined) this.detachedRetries.delete(oldest);
+    }
+    this.detachedRetries.set(deviceId, { failures, negotiationFailures, retryAt });
   }
 
   setRelayPreferred(deviceId: string, preferred: boolean, port?: AgentNetRtcPeerPort): void {
@@ -516,7 +534,7 @@ export class AgentNetWebRtcOverlay {
       peer.capable = true;
       if (peerResponds) peer.peerResponds = true;
       if (newlyEligible && this.options.role === 'initiator' && peer.peerResponds && !peer.attempt) {
-        this.startOffer(peer);
+        this.resumeOffer(peer);
       }
     }
 
@@ -540,6 +558,7 @@ export class AgentNetWebRtcOverlay {
     if (this.closed) return;
     const resetBackoff = options?.resetBackoff !== false;
     if (resetBackoff) {
+      this.detachedRetries.clear();
       this.nextOfferSlotAt = 0;
     }
     for (const peer of this.peers.values()) {
@@ -617,6 +636,7 @@ export class AgentNetWebRtcOverlay {
     if (this.closed) return;
     this.closed = true;
     this.offAvailability?.();
+    this.detachedRetries.clear();
     for (const peer of this.peers.values()) {
       this.cleanupPeer(peer, false);
     }

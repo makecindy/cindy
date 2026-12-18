@@ -641,6 +641,33 @@ describe('PtyManager.dispose', () => {
     expect(workerDispose).toHaveBeenCalledTimes(1);
   });
 
+  it('Windows dispose that waits for the exit still releases ConPTY and counts the PTY until it exits', () => {
+    const outDestroy = vi.fn();
+    const workerDispose = vi.fn();
+    const pty = Object.assign(makeFakePty({ command: 'shell', args: [] }), {
+      _agent: {
+        _useConpty: true,
+        _useConptyDll: true,
+        inSocket: { destroy: vi.fn() },
+        outSocket: { destroy: outDestroy },
+        _conoutSocketWorker: { dispose: workerDispose },
+      },
+    });
+    const manager = new PtyManager({
+      platform: 'win32', observeDisposedExit: true, spawn: () => pty,
+      sink: { emitData: vi.fn(), emitExit: vi.fn() },
+    });
+    manager.create({ id: 'observed', owner: makeFakeWebContents(), cwd: tmpdir() });
+    expect(manager.unexitedCount()).toBe(1);
+    manager.dispose('observed');
+    expect(pty.kill).toHaveBeenCalledTimes(1);
+    expect(outDestroy).toHaveBeenCalledTimes(1);
+    expect(workerDispose).toHaveBeenCalledTimes(1);
+    expect(manager.unexitedCount()).toBe(1);
+    pty.__triggerExit({ exitCode: 1 });
+    expect(manager.unexitedCount()).toBe(0);
+  });
+
   it('未知 id dispose 是 no-op', () => {
     const mgr = makeManager();
     expect(() => mgr.dispose('nope')).not.toThrow();

@@ -112,7 +112,7 @@ export function createHostToolService(options: Options) {
       });
     },
   });
-  const terminal = options.terminal ?? new HostTerminalService({ assertNewWork: options.assertNewWork });
+  const terminal = options.terminal ?? new HostTerminalService({ assertNewWork: options.assertNewWork, trackDisposedExits: true });
   let closed = false;
   const current = () => !closed && options.current();
   const authorizeTaskCall = createTaskToolCallAuthorizer({

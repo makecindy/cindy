@@ -53,7 +53,7 @@ const item = {
     usageCountLast7Days: optional(text) })),
   downloadStatistics: optional(object({ requestCount: text, last7DaysRequestCount: optional(text) })),
   sortValue: optional(oneOf(count, text)), pluginId: text, ghostId: text, namespace: optional(nullable),
-  name: text, description: nullable, author: nullable, marketCategory: optional(text),
+  name: text, description: nullable, whenToUse: optional(nullable), author: nullable, marketCategory: optional(text),
   publisherKind: optional({ ...choice('official', 'personal'), nullable: true }), installedAuthor: optional(nullable),
   scope: choice('public', 'organization', 'personal'), organizationId: nullable, defaultInstall: flag,
   organizationAdopted: yes, releaseId: text, version: text, sizeBytes: optional(count), publishedAt: text,
@@ -63,7 +63,7 @@ const item = {
   sourceIdentity: optional(oneOf(object({ kind: choice('git'), repository: text, ref: optional(text), sourceId: text }),
     object({ kind: choice('local'), sourceId: text }))),
   installedSourceId: optional(text), installedOperationId: optional(text),
-  installedOperationAttribution: optional(choice('self', 'unattributed')), updateRequiresConsent: yes, updateScheduled: yes,
+  installedOperationAttribution: optional(choice('self', 'unattributed')), updateRequiresConsent: yes, automaticUpdateRequiresConsent: yes, updateScheduled: yes,
 };
 const snapshot = {
   items: array(object(item)), unavailableReason: nullable, customSourceNames: array(text),

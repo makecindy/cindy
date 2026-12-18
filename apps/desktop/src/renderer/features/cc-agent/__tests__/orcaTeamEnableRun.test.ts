@@ -1,5 +1,7 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
+import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore';
+import { clearStickySessionOrigin } from '@/features/device-link/stickySessionOrigin';
 import { i18n } from '@/i18n';
 import { readWorkerCreationPrefs, readWorkerRolePrefs, workerPermissionOverride } from '@/state/workerCreationPrefs';
 import { dataOwnerStorageKey } from '../../../../main/dataOwnerPath';
@@ -10,6 +12,7 @@ import { createOrcaMemberCreationQueue, type OrcaActiveTeamCreationState, type O
 import { getTeamEnableDisplay, isTeamEnableRunBlocking, orcaTeamEnableRuns } from '../orcaTeamEnableRun';
 import * as creationState from '../orcaMemberCreationState';
 import type { WorkerInfo } from '../hooks/workerProjectionStore';
+import { shouldRevealOrcaWorkersAfterPaint, shouldRevealOrcaWorkersBeforeFirstPaint } from '../lib/orcaPassiveReveal';
 import { getWorkerDisplayOrder, parseWorkerOrder, workerOrderKey, writeWorkerOrder } from '../lib/workerOrderStore';
 import { startNewTaskTeam } from '../startNewTaskTeam';
 import { createWorkerDraft, type CreateWorkerForm } from '../workerFormDraft';
@@ -114,6 +117,75 @@ describe('Team member display effort', () => {
 });
 
 describe('Orca team enable progress', () => {
+  it.each(['close', 'continue'] as const)('keeps passive reveal intent scoped to the remote first run after %s', async action => {
+    hostCreation();
+    setDataOwnerGeneration('first-owner');
+    const leadSessionId = 'remote-first-lead';
+    const leadDeviceId = 'remote-first-device';
+    remoteProjectsStore.pinSessionOrigin(leadDeviceId, leadSessionId);
+    onTestFinished(() => {
+      remoteProjectsStore.__resetPinnedOriginsForTest();
+      clearStickySessionOrigin(leadSessionId);
+    });
+    const receipt = Promise.withResolvers<OrcaMemberCreationResult>();
+    const enableFirst = vi.fn(() => receipt.promise);
+    const input = {
+      translate: (key: string) => key,
+      leadSessionId, leadDeviceId, remoteFirstTeam: true,
+      members: members.slice(0, 1), enableFirst,
+      append: async () => firstCreated(leadSessionId),
+      readActiveTeamState: async () => noTeam,
+    };
+    const run = orcaTeamEnableRuns.start(input, draft, undefined, { viewId })!;
+    await vi.waitFor(() => expect(enableFirst).toHaveBeenCalledOnce());
+
+    orcaTeamEnableRuns.continueInBackground(run, 'another-view');
+    orcaTeamEnableRuns.continueInBackground({ ...run, id: 'another-run' }, viewId);
+    expect(orcaTeamEnableRuns.suppressesPassiveReveal(run)).toBe(false);
+    expect(orcaTeamEnableRuns.getSnapshot().viewing).toEqual({ run, viewId });
+    if (action === 'continue') orcaTeamEnableRuns.continueInBackground(run, viewId);
+    else orcaTeamEnableRuns.background(viewId);
+    expect(orcaTeamEnableRuns.getSnapshot().viewing).toBeNull();
+    expect(orcaTeamEnableRuns.suppressesPassiveReveal(run)).toBe(action === 'continue');
+
+    receipt.resolve(firstCreated(leadSessionId));
+    await run.queue.start();
+    orcaTeamEnableRuns.view(run, 'chat');
+    expect(orcaTeamEnableRuns.getSnapshot().viewing).toEqual({ run, viewId: 'chat' });
+    expect(orcaTeamEnableRuns.suppressesPassiveReveal(run)).toBe(action === 'continue');
+    orcaTeamEnableRuns.confirmTeamEnd(leadSessionId, 'another-device');
+    expect(orcaTeamEnableRuns.suppressesPassiveReveal(run)).toBe(action === 'continue');
+    const acknowledgeStop = orcaTeamEnableRuns.captureTeamEnd(leadSessionId, leadDeviceId);
+    acknowledgeStop();
+    expect(orcaTeamEnableRuns.tracksRemoteFirstEnable(leadSessionId, leadDeviceId)).toBe(false);
+    const staleLead = {
+      collabEnabled: true,
+      suppressPassiveReveal: orcaTeamEnableRuns.suppressesPassiveReveal(run),
+      ownsRoute: true,
+      isCompactRail: false,
+      hasExplicitReveal: false,
+      collapsedRecord: null,
+    };
+    expect(shouldRevealOrcaWorkersBeforeFirstPaint({
+      ...staleLead, hasSynchronousSessionIdentity: true,
+    })).toBe(action === 'close');
+    expect(shouldRevealOrcaWorkersAfterPaint(staleLead)).toBe(action === 'close');
+
+    orcaTeamEnableRuns.acknowledgeRemoteTeamEndProjection('other-lead', leadDeviceId);
+    orcaTeamEnableRuns.acknowledgeRemoteTeamEndProjection(leadSessionId, 'another-device');
+    expect(orcaTeamEnableRuns.suppressesPassiveReveal(run)).toBe(action === 'continue');
+    orcaTeamEnableRuns.acknowledgeRemoteTeamEndProjection(leadSessionId, leadDeviceId);
+    expect(orcaTeamEnableRuns.suppressesPassiveReveal(run)).toBe(false);
+
+    const next = orcaTeamEnableRuns.start(input, draft, undefined, { viewId })!;
+    await next.queue.start();
+    acknowledgeStop();
+    expect(orcaTeamEnableRuns.tracksRemoteFirstEnable(leadSessionId, leadDeviceId)).toBe(true);
+    expect(orcaTeamEnableRuns.suppressesPassiveReveal(next)).toBe(false);
+    setDataOwnerGeneration('second-owner');
+    expect(orcaTeamEnableRuns.getSnapshot().runs).toEqual([]);
+  });
+
   it.each([true, false])('attempts to save a new team in panel order once when storage succeeds: %s', async storageAvailable => {
     hostCreation();
     const leadSessionId = 'new-team-order';
