@@ -5,17 +5,120 @@ import UIKit.UIGestureRecognizerSubclass
 public final class CindyHoldToTalkModule: Module {
   public func definition() -> ModuleDefinition {
     Name("CindyHoldToTalk")
+    Events("onPcmTranscript", "onPcmError", "onOverlayAction")
     Constant("supported") { () -> Bool in
       if #available(iOS 26.0, *) { return true }
+      return false
+    }
+    Constant("pcmSpeechSupported") { () -> Bool in
+      if #available(iOS 26.0, *) { return true }
+      return false
+    }
+    Constant("externalOverlaySupported") { () -> Bool in
+      if #available(iOS 18.0, *) { return true }
+      return false
+    }
+    Constant("tapOverlaySupported") { () -> Bool in
+      if #available(iOS 18.0, *) { return true }
       return false
     }
     AsyncFunction("availability") { (locale: String) async -> String in
       guard #available(iOS 26.0, *) else { return HoldToTalkAvailability.unsupported.rawValue }
       return await HoldToTalkRecognizer.availability(locale: CindyHoldToTalkTarget.resolveLocale(locale)).rawValue
     }
+    AsyncFunction("prepareAssets") { (locale: String) async -> Bool in
+      guard #available(iOS 26.0, *) else { return false }
+      return await HoldToTalkPcmSessionManager.shared.prepareAssets(locale: CindyHoldToTalkTarget.resolveLocale(locale))
+    }
+    AsyncFunction("startPcmTranscription") { [weak self] (sessionId: String, locale: String, sampleRate: Double, allowDownload: Bool) async -> Bool in
+      guard #available(iOS 26.0, *) else { return false }
+      return await HoldToTalkPcmSessionManager.shared.start(
+        sessionId: sessionId,
+        locale: CindyHoldToTalkTarget.resolveLocale(locale),
+        sampleRate: sampleRate,
+        allowDownload: allowDownload,
+        onUpdate: { [weak self] id, transcript, isFinal in
+          self?.sendEvent("onPcmTranscript", [
+            "sessionId": id,
+            "settled": transcript.settled,
+            "pending": transcript.pending,
+            "text": transcript.text,
+            "isFinal": isFinal,
+          ])
+        },
+        onError: { [weak self] id, failure in
+          self?.sendEvent("onPcmError", [
+            "sessionId": id,
+            "reason": failure.code,
+          ])
+        }
+      )
+    }
+    Function("appendPcm16") { (sessionId: String, base64Pcm16: String) in
+      guard #available(iOS 26.0, *) else { return }
+      DispatchQueue.main.async {
+        MainActor.assumeIsolated {
+          HoldToTalkPcmSessionManager.shared.append(sessionId: sessionId, base64Pcm16: base64Pcm16)
+        }
+      }
+    }
+    AsyncFunction("finishPcmTranscription") { (sessionId: String, timeoutMs: Double) async -> String in
+      guard #available(iOS 26.0, *) else { return "" }
+      return await HoldToTalkPcmSessionManager.shared.finish(sessionId: sessionId, timeoutMs: timeoutMs)
+    }
+    Function("cancelPcmTranscription") { (sessionId: String) in
+      guard #available(iOS 26.0, *) else { return }
+      DispatchQueue.main.async {
+        MainActor.assumeIsolated {
+          HoldToTalkPcmSessionManager.shared.cancel(sessionId: sessionId)
+        }
+      }
+    }
+    AsyncFunction("presentExternalTapOverlay") { [weak self] (sessionId: String, limitSeconds: Double, strings: HoldToTalkStrings, palette: HoldToTalkPalette) async -> Bool in
+      guard #available(iOS 18.0, *) else { return false }
+      return await MainActor.run {
+        let limit = limitSeconds > 0 ? limitSeconds : HoldToTalkLimit.configured
+        let started = HoldToTalkDriver.shared.beginExternalStandalone(
+          sessionId: sessionId,
+          limit: limit,
+          strings: strings,
+          palette: palette
+        ) { [weak self] action in
+          self?.sendEvent("onOverlayAction", action.payload(sessionId: sessionId))
+        }
+        if started {
+          UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        }
+        return started
+      }
+    }
+    Function("updateExternalOverlay") { (settled: String, pending: String, level: Double, phase: String, sessionId: String?) in
+      guard #available(iOS 18.0, *) else { return }
+      DispatchQueue.main.async {
+        MainActor.assumeIsolated {
+          HoldToTalkDriver.shared.updateExternal(
+            settled: settled,
+            pending: pending,
+            level: Float(level),
+            phase: phase,
+            sessionId: sessionId
+          )
+        }
+      }
+    }
+    Function("dismissExternalOverlay") { (sessionId: String?) in
+      guard #available(iOS 18.0, *) else { return }
+      DispatchQueue.main.async {
+        MainActor.assumeIsolated {
+          HoldToTalkDriver.shared.dismissExternal(sessionId: sessionId)
+        }
+      }
+    }
     View(CindyHoldToTalkTarget.self) {
-      Events("onHoldStart", "onOutcome")
+      Events("onHoldStart", "onOutcome", "onExternalAction")
       Prop("enabled") { (view: CindyHoldToTalkTarget, value: Bool) in view.enabled = value }
+      Prop("externalEngine") { (view: CindyHoldToTalkTarget, value: Bool) in view.externalEngine = value }
+      Prop("limitSeconds") { (view: CindyHoldToTalkTarget, value: Double) in view.limitSeconds = value }
       Prop("locale") { (view: CindyHoldToTalkTarget, value: String) in view.localeIdentifier = value }
       Prop("strings") { (view: CindyHoldToTalkTarget, value: HoldToTalkStrings) in view.strings = value }
       Prop("palette") { (view: CindyHoldToTalkTarget, value: HoldToTalkPalette) in view.palette = value }
@@ -26,7 +129,10 @@ public final class CindyHoldToTalkModule: Module {
 final class CindyHoldToTalkTarget: ExpoView {
   let onHoldStart = EventDispatcher()
   let onOutcome = EventDispatcher()
+  let onExternalAction = EventDispatcher()
   var enabled = false { didSet { if enabled != oldValue { refreshAccessibilityAction() } } }
+  var externalEngine = false { didSet { if externalEngine != oldValue { refreshAccessibilityAction() } } }
+  var limitSeconds: Double = HoldToTalkLimit.seconds
   var localeIdentifier = ""
   var strings = HoldToTalkStrings() { didSet { refreshAccessibilityAction() } }
   var palette = HoldToTalkPalette()
@@ -60,7 +166,6 @@ final class CindyHoldToTalkTarget: ExpoView {
 
   override func didMoveToWindow() {
     super.didMoveToWindow()
-    if window == nil, #available(iOS 26.0, *) { HoldToTalkDriver.shared.interrupt(owner: self) }
     attach()
   }
 
@@ -70,18 +175,40 @@ final class CindyHoldToTalkTarget: ExpoView {
   }
 
   private func attach() {
+    if window == nil, press.view != nil {
+      DispatchQueue.main.async { [self] in
+        if window == nil { bind(to: nil) }
+      }
+      return
+    }
+    bind(to: window)
+  }
+
+  private func bind(to window: UIWindow?) {
     let next = window == nil ? nil : superview
+    if press.view !== window {
+      if #available(iOS 18.0, *) { HoldToTalkDriver.shared.interrupt(owner: self) }
+      press.view?.removeGestureRecognizer(press)
+      window?.addGestureRecognizer(press)
+    }
     guard next !== host else { return }
     if let host { Self.setAccessibilityAction(nil, in: host) }
-    host?.removeGestureRecognizer(press)
     host = next
-    next?.addGestureRecognizer(press)
     refreshAccessibilityAction()
+  }
+
+  private var runtimeSupported: Bool {
+    if externalEngine {
+      if #available(iOS 18.0, *) { return true }
+      return false
+    }
+    if #available(iOS 26.0, *) { return true }
+    return false
   }
 
   private func refreshAccessibilityAction() {
     guard let host else { return }
-    guard #available(iOS 26.0, *), enabled else {
+    guard runtimeSupported, enabled else {
       Self.setAccessibilityAction(nil, in: host)
       return
     }
@@ -104,7 +231,8 @@ final class CindyHoldToTalkTarget: ExpoView {
   }
 
   fileprivate var engageable: Bool {
-    guard #available(iOS 26.0, *), enabled, let host, window != nil, !HoldToTalkDriver.shared.active else { return false }
+    guard runtimeSupported, enabled, let host, window != nil else { return false }
+    if #available(iOS 18.0, *), HoldToTalkDriver.shared.active { return false }
     return Self.textInputsAreEmpty(in: host)
   }
 
@@ -128,8 +256,12 @@ final class CindyHoldToTalkTarget: ExpoView {
   }
 
   @objc private func handle(_ gesture: HoldToTalkGesture) {
-    guard #available(iOS 26.0, *) else { return }
+    guard #available(iOS 18.0, *) else { return }
     let point = gesture.location(in: nil)
+    if window == nil, gesture.state == .ended {
+      HoldToTalkDriver.shared.interrupt(owner: self)
+      return
+    }
     switch gesture.state {
     case .began:
       UIImpactFeedbackGenerator(style: .medium).impactOccurred()
@@ -142,16 +274,36 @@ final class CindyHoldToTalkTarget: ExpoView {
   }
 
   func startTapMode() -> Bool {
-    guard #available(iOS 26.0, *), engageable else { return false }
+    guard runtimeSupported, engageable else { return false }
     return begin(tapMode: true)
   }
 
-  @available(iOS 26.0, *)
   private func begin(tapMode: Bool) -> Bool {
     guard let window else { return false }
     window.endEditing(true)
     cancelReactTouches()
-    onHoldStart([:])
+    if externalEngine {
+      guard #available(iOS 18.0, *) else { return false }
+      let limit = limitSeconds > 0 ? limitSeconds : HoldToTalkLimit.configured
+      let sessionId = UUID().uuidString
+      let started = HoldToTalkDriver.shared.beginExternal(
+        owner: self,
+        window: window,
+        tapMode: tapMode,
+        limit: limit,
+        strings: strings,
+        palette: palette,
+        sessionId: sessionId
+      ) { [weak self] action in
+        self?.onExternalAction(action.payload(sessionId: sessionId))
+      }
+      if started {
+        onHoldStart(["tapMode": tapMode, "sessionId": sessionId])
+      }
+      return started
+    }
+    guard #available(iOS 26.0, *) else { return false }
+    onHoldStart(["tapMode": tapMode])
     return HoldToTalkDriver.shared.begin(owner: self, window: window, tapMode: tapMode,
                                          locale: Self.resolveLocale(localeIdentifier),
                                          strings: strings, palette: palette) { [weak self] outcome in
@@ -178,6 +330,12 @@ private final class HoldToTalkPressDelegate: NSObject, UIGestureRecognizerDelega
   private weak var owner: CindyHoldToTalkTarget?
 
   init(owner: CindyHoldToTalkTarget) { self.owner = owner }
+
+  func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+    guard let owner, owner.owns(gesture), let host = owner.hostView,
+          let view = touch.view, owner.window === gesture.view else { return false }
+    return view.isDescendant(of: host)
+  }
 
   func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
     guard let owner, owner.owns(gesture) else { return false }

@@ -59,7 +59,7 @@ function remoteSessions(): Session[] {
 
 function props(groupDevice: boolean): ProjectsSectionProps {
   return {
-    unclassified: [], projects: [], dialogues: [], allKnownProjects: [], allProjectKeysForOrder: ['local:known-project'],
+    unclassified: [], projects: [], allProjectSessions: [], dialogues: [], allKnownProjects: [], allProjectKeysForOrder: ['local:known-project'],
     filter: {
       creators: 'all', creatorOptions: [], toggleCreator: vi.fn(), setCreatorsAll: vi.fn(), setCreatorsNone: vi.fn(),
       hideAutomations: false, setHideAutomations: vi.fn(),
@@ -169,6 +169,22 @@ describe('Sidebar group context menus', () => {
     expect(header.getAttribute('aria-expanded')).toBe('false');
     fireEvent.keyDown(document.activeElement!, { key: ' ' });
     expect(header.getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('leaves the inline search edit menu to the system without opening the sidebar menu', () => {
+    const onSidebarContextMenu = vi.fn();
+    function SidebarWithSearch() {
+      const search = useConversationSearch({ enabled: true, navigate: vi.fn(), allKnownProjects: [] });
+      return <div onContextMenu={onSidebarContextMenu}>
+        <SidebarInlineSearch search={search} allKnownProjects={[]} openSignal={1} />
+      </div>;
+    }
+    render(<SidebarWithSearch />);
+    const input = screen.getByRole('textbox', { name: 'ccAgent.search.placeholder' });
+    expect(fireEvent.contextMenu(input)).toBe(true);
+    expect(onSidebarContextMenu).not.toHaveBeenCalled();
+    fireEvent.contextMenu(input.parentElement!);
+    expect(onSidebarContextMenu).toHaveBeenCalledOnce();
   });
 
   it('keeps focus in the search field opened by a dialogue menu action', async () => {

@@ -13,13 +13,29 @@ import { listPluginEngineViews } from '../../../../desktop/src/main/maker-ipc/pl
 import { isCindyLearnSkillEnabled } from '../../../../desktop/src/main/skillhub/activationPreferences.js';
 import { readAuthEndpoints } from '../../auth/endpoints.mjs';
 import { resolveHostRegion } from '../../profile-path.mjs';
+import type { PluginTransferReader } from '../../agent/wave4/plugin43/transfers.js';
 import type { HostAssemblySources } from '../context.js';
 import type { SharedWiringServices } from './services.js';
+
+const pluginTransferSlots = new WeakMap<object, { current?: PluginTransferReader }>();
+
+function transferSlotFor(services: object) {
+  let slot = pluginTransferSlots.get(services);
+  if (!slot) {
+    slot = {};
+    pluginTransferSlots.set(services, slot);
+  }
+  return slot;
+}
+
+export function setPluginTransferRoutes(services: object, transfers: PluginTransferReader | null): void {
+  transferSlotFor(services).current = transfers ?? undefined;
+}
 
 export interface PluginsServices extends Pick<SharedWiringServices,
   'account' | 'accountUser' | 'agentGraph' | 'currentGateway'
   | 'inputQueue' | 'insertSessionMessage' | 'listProviders'
-  | 'hostLog' | 'runtime' | 'serverApi' | 'taskWriteAdmission'
+  | 'hostLog' | 'runtime' | 'serverApi' | 'taskWriteAdmission' | 'captureWave4'
 >, Pick<WorktreesServices, 'plugins'> {
   readonly canPublishSkillhub: () => boolean;
   readonly ghostsIpcService: ReturnType<typeof createHostGhostsIpcService>;
@@ -46,9 +62,12 @@ export function pluginLifecycleEnvironment(ports: Pick<PluginsServices, 'plugins
 }
 
 export function wirePlugins(ports: PluginsServices) {
+  const transferSlot = transferSlotFor(ports);
   return {
     pluginLifecycleEnvironment: pluginLifecycleEnvironment(ports),
     canPublishSkillhub: ports.canPublishSkillhub,
+    captureCachedServerIconOperation: (request: Parameters<PluginsServices['captureWave4']>[0]) =>
+      ports.captureWave4(request)?.operation('accountMarket', 'plugin-market:cached-server-icon') ?? null,
     learn: {
       readOwnerStamp: ports.taskWriteAdmission.readOwnerStamp, isOwnerBoundaryPending: ports.taskWriteAdmission.isOwnerBoundaryPending,
       profileHoldGeneration: ports.taskWriteAdmission.profileHoldGeneration,
@@ -71,6 +90,9 @@ export function wirePlugins(ports: PluginsServices) {
         const user = ports.account.authenticated ? ports.accountUser : null;
         if (!user || user.membershipKind !== 'org' || !user.orgId) return null;
         return JSON.stringify([activeOwnerScopeKey(), ports.account.realm ?? resolveHostRegion(), user.id, user.orgId]);
+      },
+      get transfers() {
+        return transferSlot.current;
       },
     },
     getGhostsIpcService: () => ports.ghostsIpcService,

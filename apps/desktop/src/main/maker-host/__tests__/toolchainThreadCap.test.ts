@@ -57,6 +57,8 @@ describe('computeToolchainThreadCapEnv', () => {
       VITEST_MAX_THREADS: '4',
       MAKEFLAGS: '-j4',
       CARGO_BUILD_JOBS: '4',
+      GOMAXPROCS: '4',
+      RAYON_NUM_THREADS: '4',
     });
   });
 
@@ -70,18 +72,21 @@ describe('computeToolchainThreadCapEnv', () => {
     expect(out.MAKEFLAGS).toBeUndefined();
     expect(out.VITEST_MAX_FORKS).toBe('4');
     expect(out.CARGO_BUILD_JOBS).toBe('4');
+    expect(out.GOMAXPROCS).toBe('4');
+    expect(out.RAYON_NUM_THREADS).toBe('4');
   });
 
   it('never overrides variables the user already has in the base env', () => {
     const out = computeToolchainThreadCapEnv(
       { capToolchainThreads: true, processPriority: 'normal' },
-      { MAKEFLAGS: '-j16', VITEST_MAX_FORKS: '9' },
+      { MAKEFLAGS: '-j16', VITEST_MAX_FORKS: '9', GOMAXPROCS: '12' },
       8,
       'darwin',
     );
     expect(out).toEqual({
       VITEST_MAX_THREADS: '4',
       CARGO_BUILD_JOBS: '4',
+      RAYON_NUM_THREADS: '4',
     });
   });
 
@@ -94,5 +99,7 @@ describe('computeToolchainThreadCapEnv', () => {
     );
     expect(out.VITEST_MAX_FORKS).toBe('2');
     expect(out.MAKEFLAGS).toBe('-j2');
+    expect(out.GOMAXPROCS).toBe('2');
+    expect(out.RAYON_NUM_THREADS).toBe('2');
   });
 });

@@ -1,4 +1,4 @@
-import { AdmissionError } from '@cindy/maker-core/handover-gate';
+import { AdmissionError } from '@cindy/maker-core/handover-error';
 import { isProfileReleaseFailure } from '../../desktop/src/shared/ipc-errors.ts';
 import { releaseFailure } from './agent/profile-hold.ts';
 
@@ -11,6 +11,8 @@ export const STATUS_BY_CODE = Object.freeze({
   HOOK_ENDPOINT_UNAVAILABLE: 503,
   PRECONDITION_FAILED: 409,
   WORKTREE_REFERENCES_UNVERIFIED: 409,
+  WORKTREE_IN_USE: 409,
+  WORKTREE_STATE_CHANGED: 409,
   CLOUD_COMPUTER_STATE_CHANGED: 409,
   OWNER_CHANGED: 409,
   LEARN_BUSY: 409,

@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 
+import { resolveApprovedUserDataRoot } from '../../../desktop/src/main/utils/approvedUserDataRoot.js';
 import { pinDirectory, publishPinnedSibling, replacePinnedSibling } from '../../../desktop/src/main/utils/pinnedDirectory.js';
 
 export interface AsyncJsonSettings<T> {
@@ -42,7 +43,10 @@ function bindDirectory(file: string, assertCurrent?: () => void) {
   let pin = pinDirectory(logical, logical, { allowChildChanges: true });
   const check = () => {
     assertCurrent?.();
-    if (!sameFile(inspect(logical), pin.stat)) changed();
+    const resolution = resolveApprovedUserDataRoot(logical);
+    if (resolution.status === 'invalidated' || resolution.status === 'missing') changed();
+    const current = resolution.status === 'approved' ? resolution.physicalStat : inspect(logical);
+    if (!sameFile(current, pin.stat)) changed();
   };
   const descend = (segment: string) => {
     const next = path.join(logical, segment);

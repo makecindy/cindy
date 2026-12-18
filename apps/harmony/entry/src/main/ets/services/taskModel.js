@@ -7,7 +7,7 @@ import { readChatReplyQuote, normalizeAskQuestions, normalizeAskSkippedKeys, cla
   asyncQuestionReplyDisplayText, questionToolImageRefs, answerKey, askQuestionOptions, askAnswerError, encodeMultiSelectAnswer,
   selectionFromAnswer, buildPermissionReviewPresentation, readVoiceCallRecord, formatCompactTokens, resolveSessionTotalMoney, messageCostParts, isSyntheticTriggerText, isAnsweredAsyncQuestionClientId } from './protocol.generated';
 
-import { normalizeAgentTaskTerminalStatus, isAgentPlanToolName, isPlanUserBoundary } from './protocol.generated';
+import { isAgentTaskToolCall, normalizeAgentTaskTerminalStatus, isAgentPlanToolName, isPlanUserBoundary } from './protocol.generated';
 import { historyFileReference } from './messageAttachments';
 
 import { splitRichAnswer, classifyChatPathLinkTarget, classifyInlineCodePathCandidate, findBareFilePathMatch, resolveChatAbsPath, toWorkdirRel } from './protocol.generated';
@@ -270,7 +270,7 @@ export function taskPage(rows, task, viewer = {}) {
       ...(['tool_use','tool_result'].includes(row.role) ? { toolKey } : {}),
       ...(planSource ? { planSource } : {}),
       ...(row.role === 'user' && !isPlanUserBoundary(row) ? { planBoundary: false } : {}),
-      ...(row.role === 'tool_use' && title === 'Agent' ? { agentCall:true, agentType:content?.input?.subagent_type,
+      ...(row.role === 'tool_use' && title === 'Agent' && isAgentTaskToolCall(title, { acp:row.acp, mcpToolName:row.mcpToolName, content }) ? { agentCall:true, agentType:content?.input?.subagent_type,
         agentDescription:content?.input?.description, agentStatus:normalizeAgentTaskTerminalStatus(row.agentMeta?.agentTaskStatus) } : {}),
       ...(row.agentMeta?.parentUuid ? { nested: true, parentTool: row.agentMeta.parentUuid } : {}),
       ...(row.role === 'thinking' && Number.isFinite(content?.durationMs) ? { thinkingMs: Math.max(0, content.durationMs) } : {}),

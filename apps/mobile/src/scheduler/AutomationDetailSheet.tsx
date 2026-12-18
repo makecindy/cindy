@@ -106,6 +106,7 @@ export interface AutomationDetailProps {
   runsLoadingMore?: boolean;
   hasMoreRuns?: boolean;
   runsError: string | null;
+  runNotice?: string;
   busy: boolean;
   hideHeaderTitle?: boolean;
   onRunNow(): void;
@@ -245,6 +246,7 @@ function AutomationDetailList({
   runsLoadingMore = false,
   hasMoreRuns = false,
   runsError,
+  runNotice,
   busy,
   hideHeaderTitle,
   onRunNow,
@@ -381,6 +383,7 @@ function AutomationDetailList({
               </Text>
             </View>
             <Text style={styles.summaryText}>{summary.subtitle}</Text>
+            {runNotice ? <Text accessibilityLiveRegion="polite" style={styles.summaryText}>{runNotice}</Text> : null}
             {summary.detail ? <Text style={styles.metaText}>{summary.detail}</Text> : null}
           </View>
           {isProjectManaged ? (
@@ -643,6 +646,7 @@ function AutomationDetailList({
       promptExpanded,
       runNowDisabled,
       runsError,
+      runNotice,
       schedule.groupDelivery,
       schedule.prompt,
       schedule.status,

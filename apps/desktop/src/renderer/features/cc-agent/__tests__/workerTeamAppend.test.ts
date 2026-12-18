@@ -60,11 +60,11 @@ it('uses known dialogue workspace metadata and keeps full paths for project and 
   }));
   const result = snapshotWorkerTeamAppend('team', workers, null, t);
   expect(result.existingMembers.map(({ projectLabel, projectPath }) => [projectLabel, projectPath])).toEqual([
-    ['orca.teamView.taskDirectory', taskPath],
+    ['newChat.folderPicker.dialogue', taskPath],
     ['lead', leadPath],
     ['worker-project', sessions.project.workingDir],
     ['remote-project', remotePath],
-    ['orca.teamView.taskDirectory', 'C:/data/worker-task'],
+    ['newChat.folderPicker.dialogue', 'C:/data/worker-task'],
   ]);
   expect(result.existingMembers[0]).toMatchObject({ modelId: 'provider/model', providerId: 'provider', effort: 'high' });
   expect(result.existingMembers.map(member => member.permissionMode)).toEqual(['auto', undefined, undefined, undefined, 'bypassPermissions']);
@@ -98,8 +98,8 @@ it.each([null, 'lead-device'])('labels members sharing a dialogue Lead directory
   expect(existingMembers.map(({ projectLabel, projectPath }) => [projectLabel, projectPath])).toEqual([
     ['orca.teamView.followLeadProject', leadPath],
     ['orca.teamView.followLeadProject', leadPath],
-    ['orca.teamView.taskDirectory', ownPath],
-    ['orca.teamView.taskDirectory', leadPath],
+    ['newChat.folderPicker.dialogue', ownPath],
+    ['newChat.folderPicker.dialogue', leadPath],
   ]);
 });
 

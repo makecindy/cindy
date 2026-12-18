@@ -1,6 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useSyncExternalStore } from 'react';
 import {
+  captureSessionActivityAnchor,
   createOfflineCompleteIntent,
   evaluateOfflineInboxIntentReplay,
   normalizeOfflineInboxIntents,
@@ -11,6 +12,7 @@ import {
   type OfflineInboxSessionSnapshot,
 } from '@cindy/maker-shared/offline-inbox-intent';
 import {
+  formatRemoteError,
   isDeviceUnresponsiveRemoteError,
   isTaskBusyArchiveBlockedError,
   isTransientRemoteError,
@@ -233,8 +235,10 @@ export async function clearMobileOfflineInboxIntentsForDevice(
   let changed = false;
   const next = new Map<string, OfflineInboxIntent>();
   for (const [key, intent] of intentsByKey) {
-    if (intent.deviceId === trimmedDevice) changed = true;
-    else next.set(key, intent);
+    if (intent.deviceId === trimmedDevice) {
+      keyWrites.set(key, { seq: ++writeSeq });
+      changed = true;
+    } else next.set(key, intent);
   }
   if (changed) {
     intentsByKey = next;
@@ -320,12 +324,17 @@ export interface MobileOfflineInboxReplayDeps {
     session: RemoteSession,
     expectedCompletionToken?: string,
   ): Promise<void>;
+  requestReseed?(deviceId: string): void;
   notifyRejected(intent: OfflineInboxIntent, reason: OfflineInboxReplayRejectReason): void;
   notifySnoozeFailed(intent: OfflineInboxIntent): void;
   nowMs?: () => number;
 }
 
 const inFlightByDevice = new Map<string, Promise<void>>();
+
+export function isInboxActivityConflict(error: unknown): boolean {
+  return formatRemoteError(error).includes('[PRECONDITION_FAILED] Inbox activity changed before completion');
+}
 
 export function isOfflineInboxTransientError(err: unknown): boolean {
   if (isTransientRemoteError(err) || isDeviceUnresponsiveRemoteError(err)) return true;
@@ -359,6 +368,19 @@ export function replayMobileOfflineInboxIntentsForDevice(
       return Boolean(current && current.createdAt === intent.createdAt && current.kind === intent.kind);
     };
 
+    let needsReseed = false;
+    const reject = async (
+      intent: OfflineInboxIntent,
+      reason: OfflineInboxReplayRejectReason | 'snooze-failed',
+    ): Promise<boolean> => {
+      if (!isIntentCurrent(intent)) return false;
+      await safeRemoveIntent(intent.sessionId);
+      if (!deps.isStillCurrent() || deps.getCurrentIntent(deviceId, intent.sessionId)) return false;
+      if (reason === 'snooze-failed') deps.notifySnoozeFailed(intent);
+      else deps.notifyRejected(intent, reason);
+      return true;
+    };
+
     for (const intent of intents) {
       if (!isIntentCurrent(intent)) continue;
 
@@ -377,8 +399,7 @@ export function replayMobileOfflineInboxIntentsForDevice(
           } else {
             if (!isIntentCurrent(intent)) continue;
             if (intent.kind === 'complete') {
-              await safeRemoveIntent(intent.sessionId);
-              deps.notifyRejected(intent, 'preflight-unknown');
+              await reject(intent, 'preflight-unknown');
             }
             continue;
           }
@@ -397,8 +418,14 @@ export function replayMobileOfflineInboxIntentsForDevice(
       }
 
       if (decision.action === 'reject') {
-        await safeRemoveIntent(intent.sessionId);
-        deps.notifyRejected(intent, decision.reason);
+        const removed = await reject(intent, decision.reason);
+        if (removed && decision.reason === 'new-activity' && freshSession && !needsReseed) {
+          const cached = deps.getCachedFreshSession(deviceId, intent.sessionId);
+          const current = cached && captureSessionActivityAnchor(cached);
+          const fresh = captureSessionActivityAnchor(freshSession);
+          needsReseed = !current || fresh.basedOnActivityAt !== current.basedOnActivityAt
+            || fresh.basedOnUserSendAt !== current.basedOnUserSendAt;
+        }
         continue;
       }
 
@@ -409,8 +436,7 @@ export function replayMobileOfflineInboxIntentsForDevice(
           });
           if (!isIntentCurrent(intent)) continue;
           if ((updated?.snoozedUntil ?? null) !== decision.snoozedUntil) {
-            await safeRemoveIntent(intent.sessionId);
-            deps.notifySnoozeFailed(intent);
+            await reject(intent, 'snooze-failed');
             continue;
           }
           deps.applyPatchedSession(deviceId, intent.sessionId, {
@@ -420,8 +446,9 @@ export function replayMobileOfflineInboxIntentsForDevice(
           await safeRemoveIntent(intent.sessionId);
         } catch (err) {
           if (isTransientReplayError(err)) continue;
-          await safeRemoveIntent(intent.sessionId);
-          if (!isExplicitRemoteNotFoundError(err)) deps.notifySnoozeFailed(intent);
+          if (!isIntentCurrent(intent)) continue;
+          if (isExplicitRemoteNotFoundError(err)) await safeRemoveIntent(intent.sessionId);
+          else await reject(intent, 'snooze-failed');
         }
         continue;
       }
@@ -434,29 +461,32 @@ export function replayMobileOfflineInboxIntentsForDevice(
       if (!isIntentCurrent(intent)) continue;
       if (automationStatus === 'transient') continue;
       if (automationStatus === 'unknown') {
-        await safeRemoveIntent(intent.sessionId);
-        deps.notifyRejected(intent, 'preflight-unknown');
+        await reject(intent, 'preflight-unknown');
         continue;
       }
       if (automationStatus === 'active') {
         try {
-          await (intent.expectedCompletionToken
-            ? deps.markAutomationTaskRead(deviceId, freshSession, intent.expectedCompletionToken)
-            : deps.markAutomationTaskRead(deviceId, freshSession));
-          if (freshSession.inboxHandledAt !== undefined && isIntentCurrent(intent)) {
+          if (freshSession.inboxHandledAt !== undefined) {
             const updated = await deps.patchMeta(deviceId, intent.sessionId, {
               inboxHandled: freshSession.lastActivityAt ?? freshSession.userSendAt ?? null,
             });
+            if (!isIntentCurrent(intent)) continue;
             if (typeof updated?.inboxHandledAt !== 'string') throw new Error('UNSUPPORTED_CAPABILITY');
             deps.applyPatchedSession(deviceId, intent.sessionId, { inboxHandledAt: updated.inboxHandledAt });
           }
+          await (intent.expectedCompletionToken
+            ? deps.markAutomationTaskRead(deviceId, freshSession, intent.expectedCompletionToken)
+            : deps.markAutomationTaskRead(deviceId, freshSession));
           if (isIntentCurrent(intent)) {
             await safeRemoveIntent(intent.sessionId);
           }
         } catch (err) {
           if (!isIntentCurrent(intent) || isTransientReplayError(err)) continue;
-          await safeRemoveIntent(intent.sessionId);
-          deps.notifyRejected(intent, 'complete-failed');
+          if (isInboxActivityConflict(err)) {
+            if (await reject(intent, 'new-activity')) needsReseed = true;
+          } else {
+            await reject(intent, 'complete-failed');
+          }
         }
         continue;
       }
@@ -465,13 +495,11 @@ export function replayMobileOfflineInboxIntentsForDevice(
       if (!isIntentCurrent(intent)) continue;
       if (sharedTaskStatus === 'transient') continue;
       if (sharedTaskStatus === 'active') {
-        await safeRemoveIntent(intent.sessionId);
-        deps.notifyRejected(intent, 'attached');
+        await reject(intent, 'attached');
         continue;
       }
       if (sharedTaskStatus === 'unknown') {
-        await safeRemoveIntent(intent.sessionId);
-        deps.notifyRejected(intent, 'preflight-unknown');
+        await reject(intent, 'preflight-unknown');
         continue;
       }
 
@@ -479,13 +507,11 @@ export function replayMobileOfflineInboxIntentsForDevice(
       if (!isIntentCurrent(intent)) continue;
       if (preflight === 'transient') continue;
       if (preflight === 'dirty') {
-        await safeRemoveIntent(intent.sessionId);
-        deps.notifyRejected(intent, 'dirty-worktree');
+        await reject(intent, 'dirty-worktree');
         continue;
       }
       if (preflight !== 'clean') {
-        await safeRemoveIntent(intent.sessionId);
-        deps.notifyRejected(intent, 'preflight-unknown');
+        await reject(intent, 'preflight-unknown');
         continue;
       }
 
@@ -502,12 +528,12 @@ export function replayMobileOfflineInboxIntentsForDevice(
         await safeRemoveIntent(intent.sessionId);
       } catch (err) {
         if (isTransientReplayError(err)) continue;
-        await safeRemoveIntent(intent.sessionId);
-        if (!isExplicitRemoteNotFoundError(err)) {
-          deps.notifyRejected(intent, isTaskBusyArchiveBlockedError(err) ? 'running' : 'preflight-unknown');
-        }
+        if (!isIntentCurrent(intent)) continue;
+        if (isExplicitRemoteNotFoundError(err)) await safeRemoveIntent(intent.sessionId);
+        else await reject(intent, isTaskBusyArchiveBlockedError(err) ? 'running' : 'preflight-unknown');
       }
     }
+    if (needsReseed && deps.isStillCurrent()) deps.requestReseed?.(deviceId);
   })();
   inFlightByDevice.set(deviceId, run);
   void run.finally(() => {

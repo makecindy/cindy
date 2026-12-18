@@ -95,6 +95,19 @@ async function registerCindyNativeProviderAdapters(pi: any, cacheRecovery?: any)
   const registered = new Set<string>();
   let cacheRuntime: any;
   let wrappedPrepare: any;
+  let requestRoute: AbortController | undefined;
+  function invalidateRequestRoute() {
+    requestRoute?.abort();
+    requestRoute = undefined;
+  }
+  function responsesRoute(model: any) {
+    if (!CINDY_HOSTED && model?.api === 'openai-responses') {
+      return (requestRoute ??= new AbortController()).signal;
+    }
+  }
+  for (const event of ['model_select', 'session_switch', 'session_shutdown']) {
+    pi.on(event, invalidateRequestRoute);
+  }
   let apis: { lazyStream: any; envApiKeyAuth: any; getApiProvider: any } | undefined;
   async function loadApis() {
     if (!apis) {
@@ -132,10 +145,84 @@ async function registerCindyNativeProviderAdapters(pi: any, cacheRecovery?: any)
     });
     return changed ? { ...context, messages } : context;
   }
-  function responsesOptions(model: any, options: any) {
+  async function missingReasoningId(response: Response): Promise<string | undefined> {
+    if (!/^application\/json(?:\s*;|$)/i.test(response.headers.get('content-type') ?? '')) return;
+    let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
+    try {
+      reader = response.clone().body?.getReader();
+      if (!reader) return;
+      const decoder = new TextDecoder();
+      let bytes = 0;
+      let text = '';
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        bytes += value.byteLength;
+        if (bytes > 16 * 1024) return;
+        text += decoder.decode(value, { stream: true });
+      }
+      const body = JSON.parse(text + decoder.decode());
+      const error = body?.error ?? body;
+      if (typeof error?.message !== 'string') return;
+      const match = /^Item with id '(rs_[a-z0-9_-]+)' not found(?:\.(?:\s+(Items are not persisted when \x60store\x60 is set to false\.))?)?$/i.exec(error.message.trim());
+      const genericType = error.type == null || ['error', 'invalid_request_error', 'not_found_error', 'item_not_found'].includes(error.type);
+      if (match && (error.code === 'item_not_found' || (error.code == null && genericType && match[2]))) return match[1];
+    } catch {
+      return;
+    } finally {
+      void reader?.cancel().catch(() => {});
+    }
+  }
+  function withMissingReasoningRecovery(options: any, routeSignal: AbortSignal) {
+    const fetchRequest: typeof fetch = options?.fetch ?? globalThis.fetch;
+    let attempted = false;
+    let accepted = false;
+    return { ...options, fetch: async (url: string | URL, init?: RequestInit) => {
+      const response = await fetchRequest(url, init);
+      accepted ||= response.ok;
+      if (accepted || attempted || response.status !== 404 || response.redirected || init?.method !== 'POST'
+        || typeof init.body !== 'string' || !init.signal || routeSignal.aborted || init.signal.aborted
+        || !/\/responses(?:\?[^#]*)?$/.test(String(url)) || (response.url && response.url !== String(url))) return response;
+      let body: any;
+      try { body = JSON.parse(init.body); } catch { return response; }
+      if (body?.store !== false || !Array.isArray(body.input)) return response;
+      const id = await missingReasoningId(response);
+      if (!id || attempted || accepted || routeSignal.aborted || init.signal.aborted) return response;
+      const matches = body.input.filter((item: any) => item?.type === 'reasoning' && item.id === id);
+      if (matches.length !== 1 || (matches[0].encrypted_content != null && matches[0].encrypted_content !== '')) return response;
+      const headers = new Headers(init.headers);
+      headers.delete('content-length');
+      const routeCancellation = new AbortController();
+      const abortOnRouteChange = () => routeCancellation.abort(routeSignal.reason);
+      routeSignal.addEventListener('abort', abortOnRouteChange, { once: true });
+      const signal = AbortSignal.any([routeCancellation.signal, init.signal]);
+      attempted = true;
+      let retry: Response | undefined;
+      try {
+        retry = await fetchRequest(url, { ...init, signal, headers, redirect: 'error',
+          body: JSON.stringify({ ...body, input: body.input.filter((item: any) => item !== matches[0]) }) });
+      } catch { }
+      finally {
+        routeSignal.removeEventListener('abort', abortOnRouteChange);
+      }
+      if (retry?.ok && !signal.aborted && !retry.redirected && (!retry.url || retry.url === String(url))) {
+        void response.body?.cancel().catch(() => {});
+        return retry;
+      }
+      void retry?.body?.cancel().catch(() => {});
+      if (response.headers.get('x-should-retry') === 'true') {
+        const terminalHeaders = new Headers(response.headers);
+        terminalHeaders.set('x-should-retry', 'false');
+        return new Response(response.body, { status: response.status, statusText: response.statusText, headers: terminalHeaders });
+      }
+      return response;
+    } };
+  }
+  function responsesOptions(model: any, options: any, routeSignal?: AbortSignal) {
     if (model.api !== 'openai-responses') return options;
     const functionCalls = new Set<unknown>();
-    return { ...options, onProviderStreamEvent: async (event: any, requestModel: any) => {
+    const transportOptions = routeSignal ? withMissingReasoningRecovery(options, routeSignal) : options;
+    return { ...transportOptions, onProviderStreamEvent: async (event: any, requestModel: any) => {
       // Pi awaits this native hook before normalizing the event. Diagnose the
       // actual field here, without guessing from an unrelated parser TypeError
       // or repairing arguments that could then execute a different tool call.
@@ -158,7 +245,8 @@ async function registerCindyNativeProviderAdapters(pi: any, cacheRecovery?: any)
       const providerModels = models.filter((model: any) => model.provider === alias.id
         && (!alias.models || alias.models.some(allowed => allowed.id === model.id)));
       if (providerModels.length === 0 && !alias.models) continue;
-      const stream = (model: any, context: any, options: any, simple: boolean) => lazyStream(model, async () => {
+      const stream = (model: any, context: any, options: any, simple: boolean,
+        routeSignal = responsesRoute(model)) => lazyStream(model, async () => {
         if (alias.models || alias.remoteProviderId) {
           const grant = alias.models ? alias.models.find(allowed => allowed.id === model.id)?.grant : model.id;
           if (!grant || !CINDY_HOSTED || (CINDY_HOSTED.guest && !alias.models)) throw new Error('The model is not authorized for this remote task');
@@ -169,6 +257,8 @@ async function registerCindyNativeProviderAdapters(pi: any, cacheRecovery?: any)
           });
           const decision = response.ok ? await response.json() : null;
           if (decision?.allowed !== true) {
+            if (decision?.code === 'REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED')
+              throw new Error('[REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED] This shared provider has reached the 30-day token usage limit set by the owner.');
             if (decision?.code === 'REMOTE_AGENT_MEMBER_BUDGET_PAUSED')
               throw new Error('[REMOTE_AGENT_MEMBER_BUDGET_PAUSED] This model has reached your shared-provider model limit.');
             throw new Error('The model is not authorized for this remote task');
@@ -200,8 +290,8 @@ async function registerCindyNativeProviderAdapters(pi: any, cacheRecovery?: any)
           };
         }
         const invoke = (requestOptions: any) => simple
-          ? api.streamSimple(nativeModel, nativeContext, responsesOptions(nativeModel, requestOptions))
-          : api.stream(nativeModel, nativeContext, responsesOptions(nativeModel, requestOptions));
+          ? api.streamSimple(nativeModel, nativeContext, responsesOptions(nativeModel, requestOptions, routeSignal))
+          : api.stream(nativeModel, nativeContext, responsesOptions(nativeModel, requestOptions, routeSignal));
         const events = cacheRecovery ? cacheRecovery.wrap(model, nativeOptions, invoke, nativeModel.provider) : invoke(nativeOptions);
         return (async function* () {
           for await (const event of events) yield { ...event,
@@ -270,6 +360,7 @@ async function registerCindyNativeProviderAdapters(pi: any, cacheRecovery?: any)
     if (cacheRuntime === runtime && runtime.prepareRequest === wrappedPrepare) return;
     const prepare = runtime.prepareRequest;
     wrappedPrepare = async function(this: any, ...args: any[]) {
+      const routeSignal = !registered.has(args[0]?.provider) ? responsesRoute(args[0]) : undefined;
       const prepared = await prepare.apply(this, args);
       const wrapCache = cacheRecovery?.accepts(prepared.model)
         && !aliases.some(alias => alias.id === prepared.model.provider);
@@ -283,7 +374,8 @@ async function registerCindyNativeProviderAdapters(pi: any, cacheRecovery?: any)
       const provider = new Proxy({}, { get(_target, property) {
         if (property === 'stream' || property === 'streamSimple') {
           return (model: any, context: any, options: any) => {
-            const invoke = (next: any) => original[property].call(original, model, grokImageContext(model, context), responsesOptions(model, next));
+            const invoke = (next: any) => original[property].call(original, model, grokImageContext(model, context),
+              responsesOptions(model, next, routeSignal));
             const request = (next: any) => observeResponses ? observeResponsesRequest(model, next, invoke, ctx) : invoke(next);
             return wrapCache ? apis!.lazyStream(model, async () =>
               cacheRecovery.wrap(model, options, request, original.id)) : request(options);
@@ -310,6 +402,7 @@ async function registerCindyNativeProviderAdapters(pi: any, cacheRecovery?: any)
   });
   return {
     async refresh(snapshot: CindyProviderRefreshSnapshot, ctx: any, secretEnvNames: Set<string>) {
+      invalidateRequestRoute();
       if (snapshot.aliases.length) await loadApis();
       // The host supplies the entire current dynamic-key snapshot, so deleted
       // provider/header keys disappear from both Pi and future bash children.

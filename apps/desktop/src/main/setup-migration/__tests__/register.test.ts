@@ -31,6 +31,7 @@ const h = vi.hoisted(() => {
     deps: undefined as SetupMigrationServiceDeps | undefined,
     normalize: undefined as ((raw: unknown) => PersistedSetupMigrationState) | undefined,
     disk: '',
+    cache: null as { disk: string; value: PersistedSetupMigrationState } | null,
     instance: null as object | null,
     mainContents: {},
     appSession: { dataOwnerId: 'owner-a' as string | null, generation: 12 },
@@ -44,11 +45,16 @@ vi.mock('../../maker-host/override-settings-file.js', () => ({
   createOverrideSettingsFile: (options: { label: string; defaults: PersistedSetupMigrationState; normalize(raw: unknown): PersistedSetupMigrationState }) => {
     if (options.label !== 'setup-migration') throw new Error('unexpected settings store');
     h.normalize = options.normalize;
-    const read = () => options.normalize(JSON.parse(h.disk || JSON.stringify(options.defaults)));
+    const load = () => options.normalize(JSON.parse(h.disk || JSON.stringify(options.defaults)));
+    const read = () => (h.cache ??= { disk: h.disk, value: load() }).value;
     return {
       read,
+      invalidateIfChanged: () => {
+        if (h.cache && h.cache.disk !== h.disk) h.cache = null;
+      },
       writePatchAtomic: async (patch: Partial<PersistedSetupMigrationState>) => {
         h.disk = JSON.stringify(options.normalize({ ...read(), ...patch }));
+        h.cache = { disk: h.disk, value: load() };
       },
     };
   },
@@ -163,6 +169,7 @@ beforeAll(async () => {
 });
 beforeEach(() => {
   h.disk = '';
+  h.cache = null;
   h.oldBearer.mockClear();
   h.blocked.mockClear();
 });
@@ -234,6 +241,19 @@ describe('real setup-migration registration callbacks', () => {
     expect(deps().checklistItemDone(second.lastRun!.checklist[0])).toBe(true);
     expect(h.oldBearer).not.toHaveBeenCalled();
     expect(h.blocked).not.toHaveBeenCalled();
+  });
+
+  it('reads checklist completion and dismissal written to the state file by the Host process', async () => {
+    const computer = item({ id: 'computer-use:computer', kind: 'computer-use', label: 'Computer', ref: 'computer' });
+    const remote = item({ id: 'remote-desktop', kind: 'remote-desktop', label: 'Remote desktop', ref: undefined });
+    await deps().writeState(normalize(stateWith([computer, remote])));
+    expect(deps().readState().lastRun!.checklist.map((entry) => entry.done === true)).toEqual([false, false]);
+
+    h.disk = JSON.stringify(stateWith([{ ...computer, done: true }, remote]));
+    expect(deps().readState().lastRun!.checklist.map((entry) => entry.done === true)).toEqual([true, false]);
+
+    h.disk = JSON.stringify({ lastRun: null, suggestionDismissed: true, pendingMigrationOffer: false });
+    expect(deps().readState()).toEqual({ lastRun: null, suggestionDismissed: true });
   });
 
   it.each([undefined, false, 'true', 1, null])('drops malformed copy flags without inventing completion: %j', (flag) => {

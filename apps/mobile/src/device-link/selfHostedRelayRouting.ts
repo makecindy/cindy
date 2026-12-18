@@ -1,5 +1,6 @@
 import { isSharedTaskMediaKey } from '@cindy/device-link';
 import { DEVICE_LINK_API_BASE_URL, getOfficialDeviceLinkApiBaseUrl, setDeviceLinkApiBaseOverride } from '@/config/env';
+import { coldStartRelayKey, setColdStartRelayRoute } from '../session/mobileColdStartCache';
 
 export interface SelfHostedRelayRoute {
   relayId: string;
@@ -84,6 +85,7 @@ export function setActiveSelfHostedRelay(next: SelfHostedRelayRoute | null): voi
   if (baseChanged) setDeviceLinkApiBaseOverride(normalized?.baseUrl ?? null);
   if (!changed) return;
   generation += 1;
+  setColdStartRelayRoute(coldStartRelayKey(active), generation);
   notify();
 }
 

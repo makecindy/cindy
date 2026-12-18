@@ -130,6 +130,7 @@ export function createHostCompanionEntry(ports: {
     options: { confirmName?: string; keepLocalProject?: boolean },
     assertAccess: () => void,
   ): Promise<{ cleanupPending: boolean }>;
+  setPinned?(botId: string, pinned: boolean, assertAccess: () => void): Promise<number | null>;
 }): RemoteResourceProvider & {
   verifyLocalHome(botId: string): Promise<HostCompanionHome | null>;
   readRegistry(maxAgeMs?: number, signal?: AbortSignal): Promise<(HomeSnapshot & { assertCurrent(): void; ageMs(): number; isFresh(): boolean }) | null>;
@@ -271,6 +272,7 @@ export function createHostCompanionEntry(ports: {
         activityAt: profile.updatedAt, currentVersion: profile.currentVersion, updatedAt: profile.updatedAt,
       } satisfies BotRemoteResourceSource & { actorId: string }];
     }).sort((left, right) => Number(Boolean(right.pinnedAt)) - Number(Boolean(left.pinnedAt))
+      || (right.pinnedAt ?? 0) - (left.pinnedAt ?? 0)
       || right.activityAt - left.activityAt || left.id.localeCompare(right.id));
   }
   async function projectAutomationBlock(
@@ -383,6 +385,30 @@ export function createHostCompanionEntry(ports: {
       });
     },
     async invokeSettingsAction(context, request, assertAccess) {
+      if (request.actionId === 'pin') {
+        const botId = request.resourceRef?.id;
+        const pinned = request.input?.pinned;
+        if (request.resourceRef?.collectionId !== TEAMMATES_REMOTE_COLLECTION_ID
+          || request.resourceRef.kind !== BOT_REMOTE_RESOURCE_KIND
+          || typeof botId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(botId) || typeof pinned !== 'boolean') {
+          throw new RemoteResourceRegistryError('INVALID_PARAMS', 'Invalid pin request');
+        }
+        const setPinned = ports.setPinned;
+        if (!setPinned) throw new RemoteResourceRegistryError('UNSUPPORTED_CAPABILITY', 'Buddy pin is unavailable');
+        assertAccess();
+        const scope = readScope();
+        const source = (await localSources()).find(row => row.id === botId);
+        if (!source || !sameScope(scope, readScope())) throw new RemoteResourceRegistryError('NOT_FOUND', 'Buddy unavailable');
+        let pinnedAt: number | null = source.pinnedAt ?? null;
+        if (Boolean(source.pinnedAt) !== pinned) {
+          pinnedAt = await setPinned(botId, pinned, () => {
+            assertAccess();
+            if (!sameScope(scope, readScope())) throwIpcError('PRECONDITION_FAILED', 'Companion owner changed');
+          });
+          if (!sameScope(scope, readScope())) throw new RemoteResourceRegistryError('NOT_FOUND', 'Companion identity changed');
+        }
+        return { effects: [{ kind: 'refresh-collection', collectionId: TEAMMATES_REMOTE_COLLECTION_ID }], pinned, pinnedAt };
+      }
       const result = await actions.invoke(context, request, assertAccess);
       if (!result) throwIpcError('PRECONDITION_FAILED', 'Refresh buddy settings before retrying');
       return result;

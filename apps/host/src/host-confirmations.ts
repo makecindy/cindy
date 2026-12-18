@@ -1,3 +1,4 @@
+import type { HostWallpaperProgressFrame } from '@cindy/maker-shared/host-event-stream';
 import type { HostIpcHandlerContext, HostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { createRequestDocumentRegistry, type DocumentRegistration, type RequestDocumentScope } from './assembly/request-document.js';
 import { WindowConfirmationBridge } from '../../desktop/src/main/windowConfirmationBridge.js';
@@ -9,10 +10,36 @@ type Confirm = Omit<GhostConfirmPush, 'requestId'>;
 type Install = Omit<GhostInstallConsentRequest, 'requestId'>;
 interface Event { type: 'plugin_push'; channel: string; payload: unknown }
 
-export function createHostConfirmations(options: { current(): boolean }) {
+export interface HostWindowEndorsement {
+  readonly windowRole: 'main' | 'secondary';
+  readonly connectionGeneration: number;
+  readonly sendWallpaperProgress?: (payload: Pick<HostWallpaperProgressFrame, 'downloadId' | 'progress'>) => boolean;
+}
+
+interface DocumentSender {
+  (event: Event): boolean;
+  bindWindow?(registration: DocumentRegistration, active: () => boolean): HostWindowEndorsement;
+  retireWindow?(): void;
+}
+
+export interface HostPromptDocumentTarget {
+  readonly id: number;
+  readonly registration: DocumentRegistration;
+  send(channel: string, payload: unknown): boolean;
+}
+
+export function createHostConfirmations(options: {
+  current(): boolean;
+  onRegistered?(registration: DocumentRegistration, endorsement: HostWindowEndorsement): void;
+}) {
   const confirms = new WindowConfirmationBridge<Confirm>();
   const installs = new WindowConfirmationBridge<Install>();
-  const connections = new Map<number, { caller: string; document?: DocumentRegistration; send(event: Event): boolean }>();
+  const connections = new Map<number, {
+    caller: string;
+    document?: DocumentRegistration;
+    windowRole?: HostWindowEndorsement['windowRole'];
+    send(event: Event): boolean;
+  }>();
   const documents = createRequestDocumentRegistry();
   const targets = new Map<DocumentRegistration, { id: number; cancel(): void }>();
   const requests = new Map<string, Set<AbortController>>();
@@ -20,7 +47,13 @@ export function createHostConfirmations(options: { current(): boolean }) {
   let closed = false;
   const current = () => !closed && options.current();
 
-  async function request(pluginId: string, kind: 'confirm' | 'install', payload: Confirm | Install, scope?: RequestDocumentScope): Promise<boolean> {
+  async function request(
+    pluginId: string,
+    kind: 'confirm' | 'install',
+    payload: Confirm | Install,
+    scope?: RequestDocumentScope,
+    onDecision?: (registration: DocumentRegistration, confirmed: boolean) => void,
+  ): Promise<boolean> {
     if (!current()) return false;
     const scoped = scope && targets.get(scope.registration);
     if (scope && (!scoped || scope.signal.aborted)) return false;
@@ -42,9 +75,15 @@ export function createHostConfirmations(options: { current(): boolean }) {
     try {
       scope?.assertCurrent();
       const signal = scope ? AbortSignal.any([scope.signal, abort.signal]) : abort.signal;
+      const installKey = kind === 'install'
+        ? `${(payload as Install).purpose ?? 'task-capability'}:${pluginId}`
+        : undefined;
+      const decisionCallback = scope && onDecision
+        ? (confirmed: boolean) => onDecision(scope.registration, confirmed)
+        : undefined;
       const answer = kind === 'confirm'
-        ? await confirms.request(window, payload as Confirm, { signal })
-        : await installs.request(window, payload as Install, { signal, key: `task-capability:${pluginId}` });
+        ? await confirms.request(window, payload as Confirm, { signal, ...(decisionCallback ? { onDecision: decisionCallback } : {}) })
+        : await installs.request(window, payload as Install, { signal, key: installKey, ...(decisionCallback ? { onDecision: decisionCallback } : {}) });
       scope?.assertCurrent();
       return answer && current();
     } catch { return false; }
@@ -62,16 +101,19 @@ export function createHostConfirmations(options: { current(): boolean }) {
     }
   }
 
-  function connectDocument(caller: string, document: string, owner: HostIpcOwnerStamp, send: (event: Event) => boolean, parent: AbortSignal) {
+  function connectDocument(caller: string, document: string, owner: HostIpcOwnerStamp, send: DocumentSender, parent: AbortSignal) {
     if (parent.aborted || !caller || !document || !owner.dataOwnerId || !current()) return null;
     const id = ++sequence;
     const lifetime = new AbortController();
-    const registration = { connection: Symbol(), document, owner: { ...owner }, signal: lifetime.signal };
+    const registration = Object.freeze({ connection: Symbol(), document, owner: Object.freeze({ ...owner }), signal: lifetime.signal });
+    let state = send.bindWindow ? 'pending' : 'bound';
     const cancel = () => {
+      if (lifetime.signal.aborted) return;
       parent.removeEventListener('abort', cancel);
       targets.delete(registration);
       connections.delete(id);
       lifetime.abort();
+      send.retireWindow?.();
       confirms.cancelRequester(id);
       installs.cancelRequester(id);
     };
@@ -81,12 +123,43 @@ export function createHostConfirmations(options: { current(): boolean }) {
     return {
       bindAuthenticatedRequest(context: HostIpcHandlerContext) {
         if (!current() || lifetime.signal.aborted) return false;
+        if (state === 'binding') return false;
         documents.bindAuthenticatedRequest(context, registration);
+        if (state === 'pending') {
+          state = 'binding';
+          try {
+            if (!options.onRegistered || !send.bindWindow || context.caller !== 'local' || !context.assertCallerAuthorized
+              || context.callerDocument !== document || context.owner.dataOwnerId !== registration.owner.dataOwnerId
+              || context.owner.ownerGeneration !== registration.owner.ownerGeneration) throw new Error('Invalid window binding');
+            context.signal.throwIfAborted();
+            context.assertCallerAuthorized();
+            const endorsement = send.bindWindow(registration, () => state === 'bound' && current()
+              && targets.get(registration)?.id === id && connections.get(id)?.document === registration);
+            const activeConnection = connections.get(id);
+            if (activeConnection) activeConnection.windowRole = endorsement.windowRole;
+            const result: unknown = options.onRegistered(registration, endorsement);
+            if (result !== undefined) {
+              void Promise.resolve(result).catch(() => undefined);
+              throw new Error('Expected synchronous window registration');
+            }
+            context.signal.throwIfAborted();
+            context.assertCallerAuthorized();
+            if (!current() || lifetime.signal.aborted) throw new Error('Window retired');
+            state = 'bound';
+          } catch {
+            cancel();
+            return false;
+          }
+        }
         return true;
       },
       resolve(kind: 'confirm' | 'install', requestId: string, confirmed: unknown) {
         if (!current() || lifetime.signal.aborted) return false;
         return (kind === 'confirm' ? confirms : installs).resolve(id, requestId, confirmed);
+      },
+      cancel(kind: 'confirm' | 'install', requestId: string) {
+        if (!current() || lifetime.signal.aborted) return false;
+        return (kind === 'confirm' ? confirms : installs).cancelRequest(id, requestId);
       },
       retire: cancel,
     };
@@ -103,11 +176,60 @@ export function createHostConfirmations(options: { current(): boolean }) {
     return send.regional?.(frame) === true;
   };
 
+  function sendPromptToDocument(registration: DocumentRegistration, channel: string, payload: unknown): boolean {
+    const target = targets.get(registration);
+    if (!target || !current() || registration.signal.aborted) return false;
+    const connection = connections.get(target.id);
+    if (!connection || connection.document !== registration) return false;
+    return connection.send({ type: 'plugin_push', channel, payload });
+  }
+
+  function documentConnectionId(registration: DocumentRegistration): number | null {
+    const target = targets.get(registration);
+    if (!target || !current() || registration.signal.aborted) return null;
+    const connection = connections.get(target.id);
+    return connection?.document === registration ? target.id : null;
+  }
+
+  function selectPromptDocument(): HostPromptDocumentTarget | null {
+    if (!current()) return null;
+    let fallback: HostPromptDocumentTarget | null = null;
+    let preferredMain: HostPromptDocumentTarget | null = null;
+    for (const [id, connection] of connections) {
+      const registration = connection.document;
+      if (!registration || registration.signal.aborted) continue;
+      if (targets.get(registration)?.id !== id) continue;
+      const candidate: HostPromptDocumentTarget = {
+        id,
+        registration,
+        send: (channel, payload) => sendPromptToDocument(registration, channel, payload),
+      };
+      fallback = candidate;
+      if (connection.windowRole === 'main') preferredMain = candidate;
+    }
+    return preferredMain ?? fallback;
+  }
+
   return {
     sendToDocument,
+    sendPromptToDocument,
+    documentConnectionId,
+    assertEndorsed(registration: DocumentRegistration) {
+      const id = documentConnectionId(registration);
+      if (id === null || !connections.get(id)?.windowRole) throw new Error('PERMISSION_DENIED');
+    },
+    selectPromptDocument,
     captureDocument: documents.capture,
-    confirmDocument: (scope: RequestDocumentScope, payload: Confirm) => request(payload.ghostId, 'confirm', payload, scope),
-    installDocument: (scope: RequestDocumentScope, payload: Install) => request(payload.facts.ghostId, 'install', payload, scope),
+    confirmDocument: (
+      scope: RequestDocumentScope,
+      payload: Confirm,
+      onDecision?: (registration: DocumentRegistration, confirmed: boolean) => void,
+    ) => request(payload.ghostId, 'confirm', payload, scope, onDecision),
+    installDocument: (
+      scope: RequestDocumentScope,
+      payload: Install,
+      onDecision?: (registration: DocumentRegistration, confirmed: boolean) => void,
+    ) => request(payload.facts.ghostId, 'install', payload, scope, onDecision),
     connect(caller: string, send: (event: Event) => boolean) {
       const lifetime = new AbortController();
       const id = ++sequence;

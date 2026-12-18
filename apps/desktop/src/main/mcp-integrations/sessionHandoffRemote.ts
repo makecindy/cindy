@@ -216,7 +216,7 @@ export function createRemoteSessionHandoff(deps: {
     let replyAccess: ReplyAccessBlock | undefined;
     let supportsRemoteSteer = false;
     let mutationStarted = false;
-    let actionExpiredBeforeSend = false;
+    let preSendRejection: 'account' | 'action' | undefined;
     let requestWritten = false;
     let continuedAfterWrite = false;
     const assertActionSync = captureTaskActionSyncGuard();
@@ -232,13 +232,16 @@ export function createRemoteSessionHandoff(deps: {
     };
     const capabilityProbeFailure = (code: string, message: string) => {
       const failure = transportFailure(code, message);
-      return creation && failure.errorCode === 'DELIVERY_UNKNOWN'
+      if (failure.errorCode !== 'DELIVERY_UNKNOWN') return failure;
+      return creation
         ? { ok: false as const, errorCode: 'REMOTE_UNAVAILABLE' as const, message: 'Could not check the destination capability. No creation request was sent.' }
-        : failure;
+        : transportFailure('NOT_CONNECTED', '');
     };
+    let checkingCapability = true;
     try {
       const support = await deps.invoke(target.deviceId, DL_SESSION_HANDOFF_CHANNEL,
         [{ action: 'task-action-capability', sessionId: target.sessionId }], { preSend: assertCurrent });
+      checkingCapability = false;
       if (!support.ok) return capabilityProbeFailure(support.error.code, support.error.message);
       const capability = support.result as {
         taskActionVersion?: unknown; plainRequestBody?: unknown; ordinaryCreateVersion?: unknown;
@@ -267,7 +270,11 @@ export function createRemoteSessionHandoff(deps: {
       if (!lease && replyAccess)
         return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: LEGACY_TARGET_NEEDS_INBOUND_MESSAGE, replyAccess };
       if (replyAccess && 'sessionId' in sender) sender = { ...sender, replyUnavailable: true };
-      assertCurrent();
+      try {
+        assertCurrent();
+      } catch {
+        return notSent();
+      }
       const delivered = capability.plainRequestBody === 1 || !captured?.legacy ? captured : { ...captured, ...captured.legacy };
       const body = delivered?.message ?? request.message;
       const source = delivered?.autoReviewUserText.request;
@@ -302,11 +309,16 @@ export function createRemoteSessionHandoff(deps: {
         onRequestWritten: () => { requestWritten = true; },
         preSend: () => {
           if (requestWritten) continuedAfterWrite = true;
-          assertCurrent();
+          try {
+            assertCurrent();
+          } catch (error) {
+            preSendRejection = 'account';
+            throw error;
+          }
           try {
             assertActionSync?.();
           } catch (error) {
-            actionExpiredBeforeSend = true;
+            preSendRejection = 'action';
             throw error;
           }
         },
@@ -315,11 +327,12 @@ export function createRemoteSessionHandoff(deps: {
       if (mutationStarted && (requestWritten || (error instanceof DeviceLinkError && error.inFlight === true))) {
         return transportFailure('UNKNOWN', '');
       }
-      if (actionExpiredBeforeSend) {
+      if (preSendRejection) {
         releaseReceipt();
+        if (preSendRejection === 'account') return notSent();
         return { ok: false, errorCode: 'UNSUPPORTED_CAPABILITY', message: 'Task action authorization expired; no message was sent.' };
       }
-      if (creation && !mutationStarted) {
+      if (checkingCapability || (creation && !mutationStarted)) {
         return error instanceof DeviceLinkError ? capabilityProbeFailure(error.code, error.message)
           : capabilityProbeFailure('IPC_ERROR', error instanceof Error ? error.message : '');
       }

@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { setImmediate } from 'node:timers/promises';
 import type { WorktreeRecycleRecord } from '../worktree/recycleJournal';
+import * as reservation from '../worktree/checkoutReservationCore';
 import { formatDirectoryIdentity, isSameDirectoryIdentity } from '../worktree/resourceSafety';
 import type { LocalWorktreeReference } from '../localDb/worker/worktreeReferences';
 import { createLinkedWorktreeMetadata } from './fixtures/linkedWorktree';
@@ -11,6 +12,7 @@ import { createLinkedWorktreeMetadata } from './fixtures/linkedWorktree';
 const state = vi.hoisted(() => ({
   rows: [] as Array<{ id: string; status: string; source: string; currentDatabase: boolean }>,
   records: [] as WorktreeRecycleRecord[],
+  registered: null as WorktreeRecycleRecord['meta'] | null,
   changed: () => {},
   watchError: vi.fn<(error: unknown) => void>(),
 }));
@@ -25,7 +27,7 @@ vi.mock('../worktree/gitExec', () => ({ gitExec: git }));
 vi.mock('../worktree/runtimeLeases', () => ({ retryPendingWorktreeRuntimeLeaseReleases: vi.fn(async () => 0) }));
 vi.mock('../localDb/client/current', () => ({ getDbClient: () => client }));
 vi.mock('../worktree/managedRecycle', () => ({ recycleManagedWorktree: remove }));
-vi.mock('../worktree/worktreeStore', () => ({ get: () => null, getAll: () => [] }));
+vi.mock('../worktree/worktreeStore', () => ({ get: (id: string) => state.registered?.sessionId === id ? state.registered : null, getAll: () => [] }));
 vi.mock('../worktree/liveSessionRefs', () => ({ loadLiveSessionPathKeys: async () => new Set(), hasLiveSessionReference: () => false, pathKey: (value: string) => value }));
 const presentArchives = vi.hoisted(() => new Set<string>());
 const fullJournal = vi.hoisted(() => vi.fn(async () => [...state.records]));
@@ -329,6 +331,7 @@ describe('durable worktree maintenance', () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-09-08T00:00:00Z'));
     ready = true;
+    state.registered = null;
     state.records = [record()];
     state.rows = [{ id: 'owner', status: 'archived', source: 'desktop', currentDatabase: true }];
     closeAndRecycle.mockReset().mockResolvedValue(undefined);
@@ -648,6 +651,8 @@ describe('durable worktree maintenance', () => {
   });
 
   it.each([{ legacyFlagsUsed: true }, { legacyFlagsUsed: false }])('preserves Git-lock pauses before historical retries and ignores spoofed gitdirs (legacy flags used: $legacyFlagsUsed)', async ({ legacyFlagsUsed }) => {
+    const onWorktreeChanged = vi.fn();
+    maintenance.options.onWorktreeChanged = onWorktreeChanged;
     const tmp = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-git-lock-relabel-')));
     try {
       const repoDir = path.join(tmp, 'repo');
@@ -708,6 +713,7 @@ describe('durable worktree maintenance', () => {
         stdout: cwd === lockedPath && args[0] === 'config' && args.includes('core.sparseCheckout') ? 'true\n' : '',
       }), () => maintenance.start());
       expect(closeAndRecycle).not.toHaveBeenCalled();
+      expect(onWorktreeChanged).toHaveBeenCalledExactlyOnceWith('locked-wt');
       expect(state.records[0]).toMatchObject({
         reason: 'git-locked',
         attempts: 3,
@@ -794,6 +800,55 @@ describe('durable worktree maintenance', () => {
     await vi.advanceTimersByTimeAsync(80_000);
     expect(closeAndRecycle).toHaveBeenCalledExactlyOnceWith('owner', 'archived');
     expect(vi.getTimerCount()).toBe(0);
+  });
+  it.each(['deleted', 'checked out'] as const)('keeps an archived checkout reservation out of the failure budget until %s', async (transition) => {
+    const request = state.records[0];
+    request.meta.pendingCommit = 'a'.repeat(40);
+    state.registered = { ...request.meta };
+    await maintenance.start();
+    await vi.advanceTimersByTimeAsync(70_000);
+    expect(maintenance.isRetrySuspended(request)).toBe(false);
+    expect(closeAndRecycle).not.toHaveBeenCalled();
+    expect(remove).not.toHaveBeenCalled();
+    expect(write).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
+
+    if (transition === 'deleted') state.rows[0].status = 'deleted';
+    else delete state.registered.pendingCommit;
+    notifyWorktreeRecycleOpportunity(request.meta.path);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(closeAndRecycle).toHaveBeenCalledExactlyOnceWith('owner', state.rows[0].status);
+  });
+  it('notifies once when a deleted reservation stops retrying and again when it is released', async () => {
+    const request = state.records[0];
+    request.meta.pendingCommit = 'a'.repeat(40);
+    request.meta.generation = request.generation;
+    state.rows[0].status = 'deleted';
+    const released = vi.spyOn(reservation, 'isReservationReleased').mockResolvedValue(false);
+    const completed = vi.fn(async () => {});
+    maintenance.options.onAttemptComplete = completed;
+    try {
+      await maintenance.start();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(maintenance.isRetrySuspended(request)).toBe(false);
+      expect(completed).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(20_000);
+      expect(maintenance.isRetrySuspended(request)).toBe(true);
+      expect(completed).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(40_000);
+      expect(released).toHaveBeenCalledTimes(3);
+      expect(completed).toHaveBeenCalledTimes(1);
+      expect(write).not.toHaveBeenCalled();
+      released.mockResolvedValue(true);
+      notifyWorktreeRecycleOpportunity(request.meta.path);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(state.records[0].phase).toBe('removed');
+      expect(maintenance.isRetrySuspended(request)).toBe(false);
+      expect(completed).toHaveBeenCalledTimes(2);
+      expect(closeAndRecycle).not.toHaveBeenCalled();
+    } finally {
+      released.mockRestore();
+    }
   });
   it('bounds genuine prerequisite failures without executing the removal core', async () => {
     read.mockRejectedValue(new Error('journal unavailable'));

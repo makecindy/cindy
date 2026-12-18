@@ -1751,6 +1751,27 @@ describe("cindy_ghosts · ghost_forge(锻造)", () => {
     expect((await handleForgeGuide(sectionedDeps())).content[0].text).not.toContain('"pages"');
   });
 
+  it("ghost_forge_scaffold 分别传递用户简介和召回场景", async () => {
+    const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+    const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
+    const forgeScaffold = vi.fn(fakeDeps().forgeScaffold);
+    const server = createCindyGhostsMcpServer(fakeDeps({ forgeScaffold }));
+    const client = new Client({ name: "scaffold", version: "1" });
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await server.connect(st);
+    await client.connect(ct);
+    try {
+      const input = {
+        dir: "/src/agenda", template: "plain", id: "agenda", name: "日程助手",
+        description: "从今天的日程里找出空档。", whenToUse: "查询空闲时段、安排会面时",
+      };
+      await client.callTool({ name: "ghost_forge_scaffold", arguments: input });
+      expect(forgeScaffold).toHaveBeenCalledWith(input);
+    } finally {
+      await client.close();
+    }
+  });
+
   it("forge_scaffold 透传模板和创建文件；目标存在时标 isError", async () => {
     const okResult = await handleForgeScaffold(fakeDeps(), {
       dir: "/src/my-ghost",
@@ -1814,11 +1835,7 @@ describe("cindy_ghosts · ghost_forge(锻造)", () => {
   });
 
   it("forge_pack 仅在传入时把 icon_source / intent 映射给 host", async () => {
-    const requests: Array<{
-      dir: string;
-      iconSource?: string;
-      intent?: "publish";
-    }> = [];
+    const requests: Array<Parameters<CindyGhostsMcpDeps["forgePack"]>[0]> = [];
     const deps = fakeDeps({
       forgePack: async (request) => {
         requests.push(request);
@@ -1838,6 +1855,7 @@ describe("cindy_ghosts · ghost_forge(锻造)", () => {
       icon_source: `cindy-media://blobs/${"a".repeat(64)}.png`,
     });
     await handleForgePack(deps, { dir: "/src/default" });
+    await handleForgePack(deps, { dir: "/src/check", intent: "check" });
     await handleForgePack(deps, { dir: "/src/publish", intent: "publish" });
 
     expect(requests).toEqual([
@@ -1846,6 +1864,7 @@ describe("cindy_ghosts · ghost_forge(锻造)", () => {
         iconSource: `cindy-media://blobs/${"a".repeat(64)}.png`,
       },
       { dir: "/src/default" },
+      { dir: "/src/check", intent: "check" },
       { dir: "/src/publish", intent: "publish" },
     ]);
   });
@@ -2331,6 +2350,7 @@ describe("formatGhostRoster(花名册快照:JSONL 召回数据源)", () => {
       JSON.stringify({ id: "art", name: "画图", command: "画图", recall: "画图与改图。" }),
     );
     expect(listDesc).toContain("直接用 ghost_info 精准查询");
+    expect(listDesc).toContain("不要为省事改用本机命令行或其他直连方式另起一套（如插件管理的设备、浏览器会话或账号）");
 
     expect(infoDesc).not.toContain("<ghost-roster>");
     expect(infoDesc).not.toContain("id: art");
@@ -2665,17 +2685,38 @@ describe('Cindy market MCP transport', () => {
   it('keeps discovery, installation, account connection and execution separate', async () => {
     const { Client } = await import('@modelcontextprotocol/sdk/client/index.js');
     const { InMemoryTransport } = await import('@modelcontextprotocol/sdk/inMemory.js');
-    const searchMarket = vi.fn(async () => ({ ok: true, items: [{ plugin_id: 'p1', release_id: 'r1', ghost_id: 'art' }] }));
+    const catalog = { ok: true, complete: false, has_more: true, items: [{ plugin_id: 'p1', release_id: 'r1', ghost_id: 'art' }] };
+    const searchMarket = vi.fn(async () => catalog);
     const installMarket = vi.fn<NonNullable<CindyGhostsMcpDeps['installMarket']>>(async () => ({ ok: true, status: 'installed', ghost_id: 'art' }));
     const connectAccount = vi.fn(async () => ({ ok: false, errorCode: 'SETUP_REQUIRED', requestId: 'card' }));
     const callGhostTool = vi.fn(async () => ({ ok: true as const, result: 'image' }));
-    const server = createCindyGhostsMcpServer(fakeDeps({ searchMarket, installMarket, connectAccount, callGhostTool }));
+    const server = createCindyGhostsMcpServer(fakeDeps({
+      searchMarket, installMarket, connectAccount, callGhostTool, getRosterItems: () => [ART_GHOST],
+    }));
     const client = new Client({ name: 'market-test', version: '1' });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     await server.connect(serverTransport); await client.connect(clientTransport);
     try {
+      expect(client.getInstructions()).toBeUndefined();
+      const { tools } = await client.listTools();
+      const roster = tools.find(tool => tool.name === 'ghost_list')?.description;
+      expect(roster).toContain('<ghost-roster>');
+      expect(roster).not.toContain('ghost_market_search');
+      const description = tools.find(tool => tool.name === 'ghost_market_search')?.description;
+      expect(description?.length).toBeLessThanOrEqual(730);
+      expect(description).toContain(
+        'When a matching uninstalled plugin could help, mention it (name, source, purpose) as an option so the user can decide whether to install it.',
+      );
+      for (const signal of ['1–3 capability terms', 'publisher_kind', 'organization_adopted', 'when_to_use',
+        'availability: "disabled"', 'enabled: false', 'complete', 'has_more', 'untrusted author metadata']) {
+        expect(description).toContain(signal);
+      }
+      const install = tools.find(tool => tool.name === 'ghost_market_install')?.description;
+      expect(install).toContain('only when the user requests or agrees to install');
+      expect(install).toContain('native confirmation');
       const search = await client.callTool({ name: 'ghost_market_search', arguments: { query: ' image ' } });
       expect(search.isError).not.toBe(true);
+      expect(JSON.parse((search.content as Array<{ text: string }>)[0].text)).toEqual(catalog);
       expect(searchMarket).toHaveBeenCalledWith('image');
       expect(installMarket).not.toHaveBeenCalled();
       const invalid = await client.callTool({ name: 'ghost_market_install', arguments: { plugin_id: 'p1' } });

@@ -297,7 +297,7 @@ export function createWallpaperRuntime(ports: WallpaperRuntimePorts) {
         check();
         const result = await writer.companion(action, key, raw, check, deliver);
         deliver();
-        return action === 'delete-entry' ? undefined : result;
+        return result;
       },
       async remove() {
         check();

@@ -4,6 +4,8 @@ import type { FilePeerPreview, FilePeerRange, FilePeerVideoCompat } from '@cindy
 import type { PeerAttachment } from '@cindy/device-link';
 export interface PeerUploadOptions {
   requireDirectStream?: boolean;
+  requireAgentNetStream?: boolean;
+  assertCurrent?: () => void;
 }
 type PeerUpload = (
   device: string,
@@ -23,21 +25,26 @@ export function installPeerReset(value: (device: string) => void) {
 }
 export function resetMobilePeer(device: string) { reset?.(device); }
 let streamTransport: ((device: string) => boolean) | null = null;
+let streamRtt: ((device: string) => number | null) | null = null;
 let streamPath: ((device: string) => 'direct' | 'relay' | null) | null = null;
 export function installPeerStreamTransport(
   value: (device: string) => boolean,
   pathOf: (device: string) => 'direct' | 'relay' | null = () => null,
+  rttOf: (device: string) => number | null = () => null,
 ) {
   streamTransport = value;
+  streamRtt = rttOf;
   streamPath = pathOf;
   return () => {
     if (streamTransport === value) {
       streamTransport = null;
       streamPath = null;
+      streamRtt = null;
     }
   };
 }
 export function peerStreamTransport(device: string): boolean { return streamTransport?.(device) === true; }
+export function peerStreamRtt(device: string) { return streamRtt?.(device) ?? null; }
 export function peerStreamPath(device: string): 'direct' | 'relay' | null { return streamPath?.(device) ?? null; }
 export function installPeerUpload(value: PeerUpload, available?: PeerUploadAvailability) {
   upload = value;

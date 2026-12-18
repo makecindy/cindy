@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const h = vi.hoisted(() => ({
   records: [] as unknown[],
+  historyActive: false,
   outboxListeners: new Set<() => void>(),
   deliveryRun: vi.fn(async () => {}),
   deliveryWake: vi.fn(),
@@ -88,6 +89,10 @@ vi.mock('@/session/durableOutboxFiles', () => ({
   initializeComposerAttachmentStage: vi.fn(async () => {}),
   initializeOutboxFiles: vi.fn(async () => {}),
 }));
+vi.mock('@/session/remoteHistoryViews', async importOriginal => ({
+  ...await importOriginal<typeof import('@/session/remoteHistoryViews')>(),
+  findRemoteHistoryView: () => ({ isActive: () => h.historyActive }),
+}));
 vi.mock('@/session/newSessionCreation', () => ({
   dismissRecoveredPrecreatedSession: vi.fn(),
   getNewSessionCreationTask: () => null,
@@ -125,6 +130,7 @@ vi.mock('@/i18n', () => ({
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 import { setMobileAuthOwner } from '@/auth/authOwnerGeneration';
+import { notifyPeerDeliveryRecovery } from '@/device-link/peerDeliveryRecovery';
 import { MobileOutboxBridge } from '@/session/MobileOutboxBridge';
 import { remoteSessionStore } from '@/session/remoteSessionStore';
 
@@ -136,6 +142,7 @@ beforeEach(() => {
   setMobileAuthOwner('u-outbox');
   remoteSessionStore.clear();
   h.records = [];
+  h.historyActive = false;
   h.outboxListeners.clear();
   h.deliveryRun.mockClear();
   h.deliveryWake.mockClear();
@@ -151,6 +158,82 @@ afterEach(async () => {
 });
 
 describe('MobileOutboxBridge idle streaming guard', () => {
+  it('wakes pending input on peer recovery even when connection epoch and presence did not change', async () => {
+    await act(async () => root.render(createElement(MobileOutboxBridge)));
+    h.records = [{ deviceId: 'pc', state: 'queued', item: { sessionId: 's', clientId: 'c' } }];
+    h.deliveryWake.mockClear();
+    h.deliveryRun.mockClear();
+    await act(async () => notifyPeerDeliveryRecovery('other'));
+    expect(h.deliveryWake).not.toHaveBeenCalled();
+    await act(async () => notifyPeerDeliveryRecovery('pc'));
+    expect(h.deliveryWake.mock.calls).toEqual([['pc']]);
+    expect(h.deliveryRun).toHaveBeenCalledOnce();
+    await act(async () => root.render(null));
+    notifyPeerDeliveryRecovery('pc');
+    expect(h.deliveryWake).toHaveBeenCalledOnce();
+  });
+
+  it('defers inactive history checks and wakes accepted messages on active peer recovery', async () => {
+    h.records = [{ accountId: 'fixture-account', deviceId: 'pc', state: 'host-owned', retrySafe: true, item: { sessionId: 's', clientId: 'c' } }];
+    await act(async () => root.render(createElement(MobileOutboxBridge)));
+    h.deliveryWake.mockClear();
+    h.deliveryRun.mockClear();
+    await act(async () => notifyPeerDeliveryRecovery('pc'));
+    expect(h.deliveryWake).not.toHaveBeenCalled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
+    expect(h.deliveryRun).not.toHaveBeenCalled();
+    h.historyActive = true;
+    await act(async () => notifyPeerDeliveryRecovery('pc'));
+    expect(h.deliveryWake.mock.calls).toEqual([['pc']]);
+    expect(h.deliveryRun).toHaveBeenCalledOnce();
+  });
+
+  it('parks unsent failed and suspended records but resumes for retries and settlement', async () => {
+    await act(async () => root.render(createElement(MobileOutboxBridge)));
+    const run = async (options: Record<string, unknown>) => {
+      await act(async () => {
+        h.records = [{ id: 'r', accountId: 'fixture-account', deviceId: 'd', item: { sessionId: 's' }, state: 'queued', ...options }];
+        h.outboxListeners.forEach(listener => listener());
+      });
+      h.deliveryRun.mockClear();
+      await act(async () => { await vi.advanceTimersByTimeAsync(4000); });
+      return h.deliveryRun.mock.calls.length;
+    };
+    expect(await run({ state: 'failed', enqueueStarted: false })).toBe(0);
+    expect(await run({ suspended: true })).toBe(0);
+    expect(await run({})).toBe(2);
+    expect(await run({ state: 'failed', enqueueStarted: true })).toBe(2);
+    expect(await run({ state: 'failed', cancelRequested: true })).toBe(2);
+    expect(await run({ state: 'failed', cleanupOutcome: 'cancelled' })).toBe(2);
+  });
+
+  it('parks the watchdog when empty, restarts on enqueue and stops after drain', async () => {
+    await act(async () => root.render(createElement(MobileOutboxBridge)));
+    h.deliveryRun.mockClear();
+    const advance = (ms: number) => act(async () => { await vi.advanceTimersByTimeAsync(ms); });
+    const publish = (records: unknown[]) => act(async () => {
+      h.records = records;
+      h.outboxListeners.forEach(listener => listener());
+    });
+    await advance(60_000);
+    expect(h.deliveryRun).not.toHaveBeenCalled();
+    await publish([{ id: 'chat', state: 'queued', chat: { roomId: 'room' }, item: { sessionId: 'room' } }]);
+    await advance(60_000);
+    expect(h.deliveryRun).not.toHaveBeenCalled();
+    for (let cycle = 0; cycle < 2; cycle++) {
+      const row = { id: 'r', deviceId: 'd', state: 'queued', item: { sessionId: 's' } };
+      await publish([row]);
+      expect(h.deliveryRun).toHaveBeenCalledOnce();
+      await publish([row]);
+      await advance(4_000);
+      expect(h.deliveryRun).toHaveBeenCalledTimes(3);
+      await publish([]);
+      h.deliveryRun.mockClear();
+      await advance(60_000);
+      expect(h.deliveryRun).not.toHaveBeenCalled();
+    }
+  });
+
   it('skips delivery.run() during streaming when outbox and leases are empty, and wakes immediately when non-empty', async () => {
     remoteSessionStore.setDeviceSessions('dev-1', 'Host', [
       {
