@@ -764,8 +764,6 @@ interface TranslateContext {
   onCompactBoundary?: () => void;
 }
 
-// A resumed handle starts without a context sample. Omitting the placeholder
-// from Done lets persistence retain the last measured context across restarts.
 export function claudeDoneUsageSnapshot(
   tracker: UsageTracker,
   preserveUnmeasuredContext?: boolean,
