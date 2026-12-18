@@ -4,6 +4,7 @@ import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { AgentNetSessionLinks, type SessionHandle } from "@cindy/agent-net/portable";
 import { PeerFileTransport } from "@/device-link/peerFileTransport";
+import { createMediaReadWindow } from "@/device-link/peerReadWindow";
 import { DirectLinkTransport } from "@/device-link/DirectLinkTransport";
 import { createDirectRuntimeBridge, parseFilePeerRequest, readDeviceFile } from "@cindy/device-link";
 import { setMobileAuthOwner } from "@/auth/authOwnerGeneration";
@@ -827,12 +828,23 @@ it.each([
   }
 });
 
-it.each([["image/jpeg", 4], ["application/pdf", 2]] as const)(
-  "grows the relay window for large originals only and preserves ordered writes (%s)",
-  async (mimeType, peak) => {
+it("ramps large relay downloads only after full pairs, starting over after a slow block", () => {
+  const window = createMediaReadWindow("relay", true);
+  expect(window.limit).toBe(2);
+  const limits = [1400, 1400, 1350, 1550, 1200, 1800, 1300, 2100, 1300, 1400]
+    .map(ms => { window.observe(ms); return window.limit; });
+  expect(limits).toEqual([2, 3, 3, 3, 3, 2, 2, 2, 2, 3]);
+  const unknown = createMediaReadWindow(null, true);
+  for (let i = 0; i < 8; i++) unknown.observe(300);
+  expect(unknown.limit).toBe(2);
+});
+
+it.each([["image/jpeg", 4, 12], ["application/pdf", 2, 12], ["application/pdf", 3, 21]] as const)(
+  "bounds relay reads by file type and size and preserves ordered writes (%s, peak %i, %i blocks)",
+  async (mimeType, peak, count) => {
     const off = installPeerStreamTransport(() => true, () => "relay");
     const block = 256 * 1024;
-    const size = 12 * block + 23;
+    const size = count * block + 23;
     const offsets: number[] = [];
     let active = 0, max = 0;
     state.rpc.mockImplementation(async (_device, _channel, [request]) => {
@@ -841,6 +853,7 @@ it.each([["image/jpeg", 4], ["application/pdf", 2]] as const)(
       if (request.action === "open") return { ticket: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", size, mimeType, version: "a".repeat(64) };
       if (request.action !== "stream-read") return { ok: true };
       offsets.push(request.offset);
+      if (request.offset === size) return "";
       max = Math.max(max, ++active);
       await new Promise(resolve => setTimeout(resolve, request.offset % (block * 2) ? 80 : 120));
       active--;
@@ -853,11 +866,36 @@ it.each([["image/jpeg", 4], ["application/pdf", 2]] as const)(
       await vi.advanceTimersByTimeAsync(1500);
       expect(await pending).toMatchObject({ size, mimeType });
       expect(max).toBe(peak);
-      expect(offsets).toEqual([...Array.from({ length: 13 }, (_, i) => i * block), size]);
-      expect(state.written).toEqual([...Array(12).fill(block), 23]);
+      expect(offsets).toEqual([...Array.from({ length: count + 1 }, (_, i) => i * block), size]);
+      expect(state.written).toEqual([...Array(count).fill(block), 23]);
     } finally { off(); }
   },
 );
+
+it.each(["", "AQ=="])("overlaps the EOF check with the last large relay blocks and validates its response %j", async eof => {
+  const off = installPeerStreamTransport(() => true, () => "relay");
+  const block = 256 * 1024;
+  const size = 16 * block;
+  const body = Buffer.alloc(block).toString("base64");
+  const eofAt: number[] = [];
+  state.rpc.mockImplementation(async (_device, _channel, [request]) => {
+    if (request.action === "caps") return { version: 1, streaming: true, idleMs: 300_000, sessionBound: true, streamTransport: true };
+    if (request.action === "stream-open") return { connection: "cccccccc-cccc-cccc-cccc-cccccccccccc" };
+    if (request.action === "open") return { ticket: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb", size, mimeType: "application/octet-stream", version: "a".repeat(64) };
+    if (request.action !== "stream-read") return { ok: true };
+    if (request.offset < size) return body;
+    eofAt.push(state.written.length);
+    return eof;
+  });
+  try {
+    const pending = state.download("device", "cindy-file://unit/binary");
+    await vi.advanceTimersByTimeAsync(100);
+    if (eof) expect(await pending).toBeNull();
+    else expect(await pending).toMatchObject({ size });
+    expect(eofAt).toEqual([13]);
+    expect(state.written).toEqual(Array(16).fill(block));
+  } finally { off(); }
+});
 
 it("adjusts mobile stream-read pipelining dynamically when route switches between direct and relay", async () => {
   let routePath: "direct" | "relay" = "direct";

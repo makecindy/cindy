@@ -14,7 +14,7 @@ import { markProviderGroupReleased } from '../provider-group/bindings.desktop.js
 import { readProviderGroup } from '../provider-group/store.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
 import { bindSessionSubscriptionAccount } from '../subscription-accounts/runtime.js';
-import { desktopModelGroupRuntime, readDesktopModelGroupTaskAccount, warmDesktopAutoUsageProfile } from './desktopResolver.js';
+import { desktopModelGroupRuntime, readDesktopModelGroupTaskAccount, readSharedRouteQuota, warmDesktopAutoUsageProfile } from './desktopResolver.js';
 import { createModelGroupHandlers, type ModelGroupAccountRecovery, type ModelGroupHandlersPorts } from './handlersCore.js';
 import type { ModelGroupRouteNotePorts } from './routeNote.js';
 
@@ -106,7 +106,7 @@ export function registerModelGroupsIpc(): void {
   ipcMain.handle(MODEL_GROUPS_IPC.SET, (event, raw: unknown) =>
     desktopModelGroupHandlers.set(raw, () => assertTrustedAppRendererEvent(event)));
   ipcMain.handle(MODEL_GROUPS_IPC.RESOLVE, (event, raw: unknown) =>
-    desktopModelGroupHandlers.resolve(raw, () => assertTrustedAppRendererEvent(event)));
+    desktopModelGroupHandlers.resolve(raw, () => assertTrustedAppRendererEvent(event), readSharedRouteQuota));
   ipcMain.handle(MODEL_GROUPS_IPC.COMMIT, (event, decisionId: unknown) =>
     desktopModelGroupHandlers.commit(decisionId, () => assertTrustedAppRendererEvent(event)));
   ipcMain.handle(MODEL_GROUPS_IPC.BIND_SESSION, (event, raw: unknown) =>

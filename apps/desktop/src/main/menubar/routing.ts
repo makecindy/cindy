@@ -295,6 +295,7 @@ export interface MenubarRoutingHost {
     backed: boolean;
     shortWindowBlocked?: boolean;
     poolMember?: QuotaPoolMemberInput;
+    sharedPoolMembers?: QuotaPoolMemberInput[];
     cycleExpiring?: { remaining: number; resetsAtMs: number; level: Exclude<MenubarLevel, 'normal'> };
     detailGroupId?: string;
   };
@@ -478,6 +479,7 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
       backed,
       shortWindowBlocked,
       poolMember,
+      sharedPoolMembers,
       cycleExpiring,
       detailGroupId: readDetailGroupId,
     } = host.read(source, models);
@@ -539,8 +541,9 @@ export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: 
       detailId: source.id,
       ...(nodeDetailGroupId ? { detailGroupId: nodeDetailGroupId } : {}),
     };
-    const accountIds = new Set<string>(value !== null && source.kind === 'subscription' ? [source.id] : []);
-    const poolMembers = poolMember ? [poolMember] : [];
+    const accountIds = new Set<string>(sharedPoolMembers?.map(member => member.id)
+      ?? (value !== null && source.kind === 'subscription' ? [source.id] : []));
+    const poolMembers = sharedPoolMembers ?? (poolMember ? [poolMember] : []);
     const ownPoolMembers = poolMember && !isShared ? [poolMember] : [];
     return keep({ node, value, backed, ...(shortWindowBlocked ? { shortWindowBlocked: true } : {}), accountIds, poolMembers, ownPoolMembers, expiring, nextResetAtMs: liveReset, order: orderOf.get(source.id) ?? Number.MAX_SAFE_INTEGER, source });
   };

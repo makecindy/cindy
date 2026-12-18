@@ -24,6 +24,9 @@ sources:
   - "apps/mobile/src/session/ImageLightbox.tsx"
   - "apps/mobile/src/session/PreviewChrome.tsx"
   - "apps/mobile/src/session/InlineVideoPlayer.tsx"
+  - "apps/mobile/src/session/VideoDownloadButton.tsx"
+  - "apps/mobile/src/device-link/peerVideoQuality.ts"
+  - "apps/desktop/src/main/device-link/mobileVideoPreview.ts"
   - "apps/mobile/src/device-link/videoRangeCache.ts"
   - "apps/mobile/src/plugins/PluginWebPreview.tsx"
   - "apps/mobile/src/plugins/pluginLocalPreview.ts"
@@ -33,7 +36,7 @@ sources:
   - "apps/mobile/plugins/watch-voice/**"
   - "apps/mobile/src/watch-voice/**"
 verified: 2026-12-18
-verifiedRevision: 466a885dd2420332acae20bfdfa37cb9f46916b9
+verifiedRevision: 44dfa5752b35106f8b9f542aa79833186c92c0a6
 ---
 
 1. Sign in on the computer. Open **Settings** → **General** and click the QR code icon **My QR code** on the right of your account card to open **Control Cindy Remotely**.
@@ -66,6 +69,8 @@ Tap **⋮** on the right edge to open the menu. After editing the game on your c
 Tap an attachment in a message or in the message field. For a video playing in a message, tap **Open preview** below it. When you see a page count at the top, swipe left for the next item or right for the previous one. You can also tap the arrows beside the filename. Tap the image or video to bring the controls back.
 
 When you zoom in, dragging pans the image. Zoom back out or finish annotating before swiping to another item. For PDFs and 3D models, swipe across the filename at the top so you can still drag the document or model.
+
+When you play a video from your Mac in a message on iPhone over a slow connection, Cindy may play a smaller copy of the MP4 first. Tap **Preview · Play original** below the video to load the original from the beginning. This can take longer. To save the original, tap **Download video** without switching quality first.
 
 Rotating your phone during a video preview keeps your playback position. When you reopen a video from your computer, the phone reuses cached sections when possible. Keep the computer online so the phone can check the file version and load any missing sections.
 

@@ -16,10 +16,11 @@ import type { PrepareMobileHtmlPreview } from '@/session/mobileHtmlPreview';
 import { iconSize, iconStroke, lineHeight, radius, spacing, typeScale, useTheme } from '@/theme';
 import type { PreviewReader } from './pluginPreviewTransfer';
 
-export function PluginWebPreview({ intent, deviceId, read, onClose }: {
+export function PluginWebPreview({ intent, deviceId, read, onClose, cover }: {
   intent: Extract<PluginNativeIntent, { kind: 'preview' }>;
   deviceId: string;
   read: PreviewReader;
+  cover?: React.ReactNode;
   onClose(): void;
 }) {
   const { t } = useTranslation();
@@ -50,7 +51,7 @@ export function PluginWebPreview({ intent, deviceId, read, onClose }: {
       },
     });
   }, [deviceId, intent.pluginId]);
-  const snapshot = useHtmlSnapshot(intent.url, true, prepare);
+  const snapshot = useHtmlSnapshot(intent.url, !cover || ready, prepare);
   const failed = !!snapshot.error || failure !== undefined;
   const params = new URL(intent.url).searchParams;
   const immersive = params.get('cindyView') === 'immersive';
@@ -89,7 +90,7 @@ export function PluginWebPreview({ intent, deviceId, read, onClose }: {
       </View> : <View style={styles.fill} onTouchStart={immersive && ready && !compact && !screenReader
         ? () => setMenu('collapsed') : undefined}>
         <HtmlSnapshotReader preview={snapshot.preview}
-          onError={() => setFailure(old => old ?? '')} onReady={() => setReady(true)}
+          onError={() => setFailure(old => old ?? '')} onReady={() => { snapshot.onReady(); setReady(true); }}
           viewportInsets={immersive ? insets : undefined} onNavigationStateChange={snapshot.onNavigationStateChange}
           loading={<HtmlPreviewLoading title={title} poster={poster} progress={snapshot.progress} />} />
       </View>}
@@ -107,6 +108,7 @@ export function PluginWebPreview({ intent, deviceId, read, onClose }: {
       }, !compact && { backgroundColor: colors.surfaceElevated, borderColor: colors.borderTranslucent, borderWidth: StyleSheet.hairlineWidth }]}>
         {compact ? button(EllipsisVertical, t('files.preview.browserMore'), () => setMenu('expanded')) : actions}
       </View>}
+      {cover}
     </View>
   </NativePreviewModal>;
 }

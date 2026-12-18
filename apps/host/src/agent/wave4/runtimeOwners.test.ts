@@ -4,7 +4,7 @@ import { runDeviceLinkInvokeContext } from '../../../../desktop/src/main/device-
 import { bindTaskRestoreRetention } from '../task-restore.js';
 import { subscribeHostComposerDraftChanges } from '../composer-drafts.js';
 import assert from 'node:assert/strict';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { createPublicKey, randomBytes, randomUUID, generateKeyPairSync } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { realpathSync } from 'node:fs';
 import { readFile, writeFile, mkdir, mkdtemp, rm } from 'node:fs/promises';
@@ -64,7 +64,7 @@ import { once } from 'node:events';
 import { announceHostWindowKey } from '../../../../desktop/src/main/host-delegation.js';
 import { createHostIpcProxy } from '../../../../desktop/src/main/host-ipc-proxy.js';
 import { createHostWindowRoles, nativeWindowPublicKey } from '../../../../desktop/src/main/hostWindowRoleCore.js';
-import { createWave4RuntimeOwners, createWave4WindowRegistrar, receiveHostWindowKey, type Wave4OwnerSources } from './runtimeOwners.js';
+import { createWave4RuntimeOwners, createWave4WindowRegistrar, createHostWindowKeyBinding, receiveHostWindowKey, type Wave4OwnerSources } from './runtimeOwners.js';
 
 const entry: HostIpcEntry = { channel: 'fixture:rotate', contractVersion: 1, documentScope: 'connection',
   nativeOnly: true, audience: ['local'], access: 'write', sender: 'trusted-app-renderer', params: [], result: { type: 'json' } };
@@ -725,6 +725,22 @@ test('managed window startup pins only the matching process key once', async () 
   delete ordinary.env.CINDY_HOST_WINDOW_IPC;
   ordinary.on('packet', () => assert.fail('unsolicited key exchange'));
   assert.equal(await receiveHostWindowKey(id, ordinary), undefined);
+});
+
+test('managed window keys stay pinned while unmanaged attachments can announce and keep one key instance', () => {
+  const other = generateKeyPairSync('ed25519').publicKey;
+  const managed = createHostWindowKeyBinding(nativeWindowPublicKey);
+  assert.equal(managed.bind(other), false);
+  assert.equal(managed.bind(nativeWindowPublicKey), true);
+  assert.equal(managed.read(), nativeWindowPublicKey);
+  const attached = createHostWindowKeyBinding();
+  assert.equal(attached.read(), undefined);
+  assert.equal(attached.bind(other), true);
+  assert.equal(attached.read(), other);
+  const copy = createPublicKey(other.export({ type: 'spki', format: 'pem' }));
+  assert.equal(attached.bind(copy), true);
+  assert.equal(attached.read(), other);
+  assert.equal(createHostWindowKeyBinding(other).bind(generateKeyPairSync('ed25519').publicKey), false);
 });
 
 async function roomKey(instanceId: string) {
@@ -1557,6 +1573,7 @@ async function thirdFixture(t: TestContext) {
   type Entry = NonNullable<ReturnType<NonNullable<Wave4OwnerSources['third']>['groupEntry']>>;
   const entry: Entry = {
     captureConnectionLifetime: () => ({ identity: signal, signal, assertCurrent: () => signal.throwIfAborted() }),
+    readGroupDetail: async () => deny(),
     nativeGroupCommands(grant) {
       return { assertReceipt: grant.checkReceipt, hasReceipt: () => true, async stopRound(id: unknown) {
         grant.check();
