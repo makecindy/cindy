@@ -21,6 +21,7 @@ import type {
 } from '../../../shared/providerShareInsights';
 import { quotaWindowLabel } from '@/components/status/usageCardModel';
 import { ProviderUsageSection } from './ProviderUsageSection';
+import { formatShareTokens } from './providerShareFormat';
 import { useShareTimeFormat } from './useShareTimeFormat';
 import { useProviderShareSource } from './providerShareSource';
 
@@ -226,6 +227,21 @@ function InsightsView({
       className="shrink-0 border-t border-[var(--border-default)] px-5 py-4"
       data-testid="provider-share-insights"
     >
+      {view?.memberTokenLimit?.enabled && view.memberTokenLimit.limitTokens !== null && <div className="mb-5 space-y-1.5">
+        <h3 className="text-13 font-medium text-[var(--text-primary)]">{t('providerShare.memberTokenLimit.yourLimit')}</h3>
+        <div className="text-12 tabular-nums text-[var(--text-secondary)]">
+          {view.memberTokenLimit.usedTokens === null
+            ? t('providerShare.memberTokenLimit.progressUnavailable', { limit: formatShareTokens(view.memberTokenLimit.limitTokens) })
+            : t('providerShare.memberTokenLimit.progress', {
+                used: formatShareTokens(view.memberTokenLimit.usedTokens),
+                limit: formatShareTokens(view.memberTokenLimit.limitTokens),
+              })}
+        </div>
+        {view.memberTokenLimit.blocked && <div className="text-12 text-[var(--text-secondary)]">{t('providerShare.memberTokenLimit.paused')}</div>}
+        <p className="text-12 text-[var(--text-tertiary)]">
+          {t('providerShare.memberTokenLimit.window', { start: view.memberTokenLimit.windowStart, end: view.memberTokenLimit.windowEnd })}
+        </p>
+      </div>}
       {view?.memberBudget?.enabled && <div className="mb-5 space-y-3">
         <h3 className="text-13 font-medium text-[var(--text-primary)]">{t('providerShare.memberBudget.yourBudget')}</h3>
         {view.memberBudget.rules.map(rule => <div key={rule.id} className="space-y-1">

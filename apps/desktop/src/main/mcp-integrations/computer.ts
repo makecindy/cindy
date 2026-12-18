@@ -25,6 +25,8 @@ import { createDownloadProgressReporter } from '../downloader/progressReporter.j
 import type { DownloadProgress } from '../../shared/downloadProgress.js';
 import {
   adaptComputerDriverArgs,
+  ComputerContractError,
+  HostWindowInputRefusal,
   selectAdvertisedComputerDriverArgs,
   type ComputerDriverToolSchema,
 } from './computer-contract.js';
@@ -284,6 +286,7 @@ const DRIVER_SESSION_ARG_TOOL_NAMES = new Set<ComputerMcpToolName>([
   'get_desktop_state',
   'list_windows',
   'get_window_state',
+  'zoom',
   'verify_state',
   'click',
   'double_click',
@@ -2245,6 +2248,9 @@ function applyDriverSessionArgs(
   if (!DRIVER_SESSION_ARG_TOOL_NAMES.has(name)) return args;
   const result = { ...args };
   const schema = schemas.get(name);
+  if (name === 'drag' && isMacHostWindow(args) && !Object.hasOwn(schema?.properties ?? {}, 'delivery_mode')) {
+    throw new ComputerContractError('The driver cannot guarantee foreground delivery for a host window drag. No input was sent.');
+  }
   const keys = name === 'get_agent_cursor_state'
     ? ['cursor_id', ...(schema?.properties && 'session' in schema.properties ? ['session'] : [])]
     : name === 'move_cursor' ? ['cursor_id', 'session'] : ['session'];
@@ -2265,6 +2271,8 @@ function splitTypeTextChunks(text: string, chunkChars = TYPE_TEXT_CHUNK_CHARS): 
   return chunks;
 }
 
+const MISSING_APP_RE = /^(?:No installed macOS app found (?:for |with )?name\b|App "[^\n]*" was not found in shell:AppsFolder\b)/i;
+const MISSING_WINDOW_RE = /^No window with window_id \d+ exists\./;
 const STALE_CUA_SESSION_MARKER_RE =
   /session(?:\s+['"`][^'"`\r\n]+['"`])?\s+(?:has\s+)?ended\b|not connected/i;
 
@@ -2603,9 +2611,11 @@ async function callCuaMcpTool(
     throw new ComputerDriverError(
       failure.message,
       name === 'launch_app' && reportedCode !== 'APP_NOT_INSTALLED'
-        && /^No installed macOS app found (?:for |with )?name\b/i.test(message)
+        && MISSING_APP_RE.test(message)
         ? 'APP_NOT_INSTALLED'
-        : reportedCode,
+        : reportedCode === 'tool_invocation_failed' && MISSING_WINDOW_RE.test(message)
+          ? 'window_id_not_found'
+          : reportedCode,
       getComputerTool(name)?.readOnly !== true && (
         details?.effect === 'partial' || details?.effect === 'unverifiable' ||
         details?.code === 'type_text_incomplete' ||
@@ -3967,6 +3977,10 @@ function assertNoRecentUserInput(name: ComputerMcpToolName, args: Record<string,
   );
 }
 
+function isMacHostWindow(args: Record<string, unknown>): boolean {
+  return process.platform === 'darwin' && args.pid === process.pid;
+}
+
 function hasNoInputSinceDesktopCapture(startedAt: number): boolean {
   try {
     const idleSeconds = powerMonitor.getSystemIdleTime();
@@ -3986,6 +4000,12 @@ async function callComputerDriverTool(
   const targetError = computerPointerTargetError(name, args);
   if (targetError) throw new ComputerDriverError(targetError, 'INVALID_ARGS');
   if (getComputerTool(name)?.readOnly !== true) ports.assertInputAvailable?.();
+  if (isMacHostWindow(args) && (
+    (name === 'drag' && args.delivery_mode !== 'foreground') ||
+    (name === 'move_cursor' && args.window_id !== undefined)
+  )) {
+    throw new HostWindowInputRefusal();
+  }
   const sessionId = readSessionIdFromContext(context);
   const revision = desktopInputRevision();
   let observations = sessionId ? inputObservations.get(sessionId) : undefined;

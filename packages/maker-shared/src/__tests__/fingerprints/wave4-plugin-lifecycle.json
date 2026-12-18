@@ -1,4 +1,13 @@
 {
+  "ghosts:acquire-panel-slot": "6c33ebb85256f31a",
+  "ghosts:handoff-list": "f77db2c79279266a",
+  "ghosts:inspect": "1bc985631a6e6820",
+  "ghosts:install": "d6ec29db70a9683d",
+  "ghosts:open-retirement": "8be21b9fea606326",
+  "ghosts:release-panel-slot": "cf62352bf0db3836",
+  "ghosts:resolve-panel-media": "165b3f68b71756cc",
+  "ghosts:reuse-account": "3ee0fb249c8f4408",
+  "ghosts:update": "96834e6ba32afa28",
   "plugin-contributions:cancel-review": "3516ae55173cc4e9",
   "plugin-contributions:detail": "60364fb6d31d917a",
   "plugin-contributions:list": "c64ffbc1751af661",

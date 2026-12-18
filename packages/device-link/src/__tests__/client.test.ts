@@ -52,7 +52,7 @@ import {
 import { BACKLOG_WARN_MESSAGES, summarizeBacklog } from '../transportBacklog.js';
 import { diagnosticRef } from '../stallDiagnostics.js';
 import { sharedTaskGuestPeer } from '../sharedTaskPeer.js';
-import { DIRECT_LINK_SIGNAL, type DirectRuntime, type DirectRuntimeEvents } from '../directNegotiation.js';
+import { DIRECT_LINK_CAPABILITY, DIRECT_LINK_SIGNAL, type DirectRuntime, type DirectRuntimeEvents } from '../directNegotiation.js';
 import { providerShareGuestPeer, providerShareHostPeer } from '../providerSharePeer.js';
 import { createDirectRuntimeBridge, createDirectRuntimeHost } from '../directRuntimeBridge.js';
 import { resolveRemoteInvokeTimeoutMs } from '../invokePolicy.js';
@@ -66,6 +66,7 @@ import { nodeRelayAuthCrypto } from '../nodeRelayCrypto.js';
 import { createRelaySigningKey, issueRelayDeviceCert, RELAY_AUTH_CHANNEL, RelayFrameAuthenticator } from '../selfHostedRelayAuth.js';
 import {
   DIRECT_PATH_HIGH_WATER_BYTES,
+  DIRECT_PATH_SIGNALING_GRACE_MS,
   type DeviceLinkDirectChannel,
   type DeviceLinkDirectPathHandle,
   type DeviceLinkPeerPathChanged,
@@ -128,6 +129,8 @@ function makeHarness(opts?: {
   invokeMetrics?: ConstructorParameters<typeof DeviceLinkClient>[0]['invokeMetrics'];
   frameAuth?: ConstructorParameters<typeof DeviceLinkClient>[0]['frameAuth'];
   transportAllowed?: () => boolean;
+  retainDirectPathsOnRelayLoss?: boolean;
+  directRuntime?: DirectRuntime;
   beforeSocket?: () => void;
 }): Harness {
   const sockets: FakeWs[] = [];
@@ -155,6 +158,8 @@ function makeHarness(opts?: {
     invokeMetrics: opts?.invokeMetrics,
     frameAuth: opts?.frameAuth,
     transportAllowed: opts?.transportAllowed,
+    retainDirectPathsOnRelayLoss: opts?.retainDirectPathsOnRelayLoss,
+    directRuntime: opts?.directRuntime,
     timing: {
       reconnectBaseMs: 5,
       reconnectMaxMs: 40,
@@ -15313,9 +15318,71 @@ describe('bounded ordinary direct continuity', () => {
   const timing = { reconnectBaseMs: 1_000_000_000, reconnectMaxMs: 1_000_000_000,
     pingIntervalMs: 1_000_000_000, requestTimeoutMs: 2_000 };
   const continuity = { retainDirectPathsOnRelayLoss: true };
-  const presence = (deviceId: string, online: boolean, remoteControlEnabled = true) => ({ v: PROTOCOL_VERSION,
+  const presence = (deviceId: string, online: boolean, remoteControlEnabled = true): Envelope => ({ v: PROTOCOL_VERSION,
     kind: 'presence-changed', payload: { deviceId, online, remoteControlEnabled,
       deviceName: deviceId, platform: 'darwin', appVersion: '1', lastSeenAt: 0, busy: false } });
+
+  it.each(['presence', 'reverse capability handshake', 'token lookup'] as const)(
+    'cannot restore an expired inbound session when %s runs before the grace timer', async event => {
+      vi.useFakeTimers();
+      const h = makeHarness({ timing, ...continuity, directRuntime: new MemoryDirectRuntime().createRuntime() });
+      const peer = 'viewer';
+      const streamId = 'viewer-stream';
+      const caps = [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT, DIRECT_LINK_CAPABILITY];
+      const tokensAtClose: (symbol | undefined)[] = [];
+      const closePath = vi.fn(() => { tokensAtClose.push(h.client.getInboundSessionToken(peer)); });
+      try {
+        h.client.start();
+        await vi.advanceTimersByTimeAsync(1);
+        h.current().ack();
+        const inbound = establishInboundReliableLink(h, streamId, 1, peer, caps);
+        await vi.advanceTimersByTimeAsync(1);
+        await inbound;
+        const original = h.client.getInboundSessionToken(peer)!;
+        expect(typeof original).toBe('symbol');
+        h.client.attachDirectPath(peer, { send() {}, close: closePath });
+        h.current().emit('close', 1012, 'service restart');
+        expect(h.client.hasOfflineDirectPath(peer)).toBe(true);
+        h.client.connectNow('relay restored', { overrideCongestionCooldown: true });
+        await vi.advanceTimersByTimeAsync(1);
+        h.current().ack();
+        expect(h.client.getInboundSessionToken(peer)).toBe(original);
+
+        const reverse = event === 'reverse capability handshake'
+          ? h.client.openLink(peer, { controllerName: 'host', protocolVersion: 1, appVersion: '1' })
+          : undefined;
+        const reverseId = h.current().sent.find(env => env.kind === 'link-open')?.id;
+        const beforeExpiry = Date.now();
+        vi.setSystemTime(beforeExpiry + DIRECT_PATH_SIGNALING_GRACE_MS + 1);
+        expect(closePath).not.toHaveBeenCalled();
+
+        if (reverse) {
+          expect(reverseId).toBeDefined();
+          h.current().push({ v: PROTOCOL_VERSION, kind: 'link-accept', src: peer, id: reverseId,
+            payload: { appVersion: '1', allowlistHash: 'hash', transportStreamId: streamId, transportBaseSeq: 1, capabilities: caps } });
+          await reverse;
+        } else if (event === 'presence') h.current().push(presence(peer, true));
+        else expect(h.client.getInboundSessionToken(peer)).toBeUndefined();
+
+        expect(closePath).toHaveBeenCalledExactlyOnceWith('link-closed');
+        expect(tokensAtClose).toEqual([undefined]);
+        vi.setSystemTime(beforeExpiry);
+        h.current().push(presence(peer, true));
+        expect(h.client.getInboundSessionToken(peer)).toBeUndefined();
+        expect(h.client.hasDetachedInboundSession(peer, original)).toBe(true);
+        const reopened = establishInboundReliableLink(h, streamId, 1, peer, caps);
+        await vi.advanceTimersByTimeAsync(1);
+        await reopened;
+        const replacement = h.client.getInboundSessionToken(peer);
+        expect(typeof replacement).toBe('symbol');
+        expect(replacement).not.toBe(original);
+        expect(h.client.hasDetachedInboundSession(peer, original)).toBe(false);
+      } finally {
+        h.client.stop();
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it.each(['after deadline', 'before deadline', 'offline', 'revoked', 'idle'] as const)(
     'rechecks the original history reply when presence returns (%s)', async mode => {
@@ -16592,6 +16659,43 @@ describe('listing read coalescing and stale read invoke-result retirement', () =
       release();
       await expect(long).resolves.toEqual({ ok: true, result: 'new list' });
       expect(send).toHaveBeenCalledTimes(1);
+    } finally {
+      release();
+      await Promise.all(running);
+      vi.useRealTimers();
+    }
+  });
+
+  it('upgrades a queued command listing payload with forceReload when a forced caller joins before dispatch', async () => {
+    vi.useFakeTimers();
+    let release!: () => void;
+    const blocker = new Promise<void>((resolve) => { release = resolve; });
+    const scheduler = new InvokeScheduler();
+    const coalescer = new RemoteListingReadCoalescer(Date.now);
+    const plainPayload: InvokePayload = { channel: 'maker:list-agent-commands', args: ['pi'] };
+    const forcedPayload: InvokePayload = { channel: 'maker:list-agent-commands', args: ['pi', { forceReload: true }] };
+    const send = vi.fn(async (ctx?: { payload: InvokePayload }) => {
+      await blocker;
+      void ctx;
+      return { ok: true as const, result: [] };
+    });
+    const running = Array.from({ length: 12 }, () =>
+      scheduler.run('desktop', 'foreground', 2_000, () => blocker));
+    const submit = (payload: InvokePayload, budget: number) => coalescer.run(
+      'scope', 'desktop', payload, 'foreground', budget, undefined,
+      (priority, wait, execute) => scheduler.run('desktop', priority, wait, execute),
+      send,
+    ) ?? scheduler.run('desktop', 'foreground', budget, send);
+    try {
+      const plain = submit(plainPayload, 1_500).catch((error) => error);
+      await vi.advanceTimersByTimeAsync(20);
+      const forced = submit(forcedPayload, 1_500).catch((error) => error);
+      await vi.advanceTimersByTimeAsync(20);
+      release();
+      await Promise.all([plain, forced]);
+      expect(send).toHaveBeenCalledTimes(1);
+      const wireCtx = send.mock.calls[0]?.[0] as { payload: InvokePayload } | undefined;
+      expect(wireCtx?.payload.args?.[1]).toMatchObject({ forceReload: true });
     } finally {
       release();
       await Promise.all(running);

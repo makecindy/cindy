@@ -1016,25 +1016,48 @@ func handoffSnapshot(_ request: [String: Any]) -> [String: Any] {
   }
   return result
 }
+func handoffSecureResult(
+  _ element: AXUIElement?,
+  read: (AXUIElement, String) -> (AXError, CFTypeRef?) = { target, attribute in
+    var value: CFTypeRef?
+    let status = AXUIElementCopyAttributeValue(target, attribute as CFString, &value)
+    return (status, value)
+  }
+) -> [String: Any] {
+  guard var candidate = element else { return ["error": "unavailable"] }
+  for depth in 0..<3 {
+    let (status, value) = read(candidate, kAXSubroleAttribute)
+    switch status {
+    case .success:
+      guard let subrole = value as? String else { return ["error": "unavailable"] }
+      if subrole == "AXSecureTextField" { return ["secure": true] }
+    case .attributeUnsupported, .noValue: break
+    default: return ["error": "unavailable"]
+    }
+    if depth == 2 { break }
+    let (parentStatus, parent) = read(candidate, kAXParentAttribute)
+    if parentStatus == .attributeUnsupported || parentStatus == .noValue { break }
+    guard parentStatus == .success, let next = handoffElement(parent) else { return ["error": "unavailable"] }
+    candidate = next
+  }
+  return ["secure": false]
+}
 func handoffSecureTarget(_ request: [String: Any]) -> [String: Any] {
-  guard let pid = request["pid"] as? Int32 ?? (request["pid"] as? Int).map({ Int32($0) }),
+  let point = request["point"] as? [Double]
+  if request["point"] != nil {
+    guard let point, point.count == 2, point.allSatisfy({ Float($0).isFinite }) else { return ["error": "unavailable"] }
+  }
+  guard let pid = request["pid"] as? Int32 ?? (request["pid"] as? Int).flatMap({ Int32(exactly: $0) }),
     NSRunningApplication(processIdentifier: pid) != nil else { return ["error": "target_gone"] }
   let app = AXUIElementCreateApplication(pid)
   AXUIElementSetMessagingTimeout(app, 0.5)
-  var element: AXUIElement?
-  if let point = request["point"] as? [Double], point.count == 2 {
+  if let point {
     var hit: AXUIElement?
-    if AXUIElementCopyElementAtPosition(app, Float(point[0]), Float(point[1]), &hit) == .success { element = hit }
-  } else {
-    element = handoffElement(handoffAttr(app, kAXFocusedUIElementAttribute))
+    guard AXUIElementCopyElementAtPosition(app, Float(point[0]), Float(point[1]), &hit) == .success
+      else { return ["error": "unavailable"] }
+    return handoffSecureResult(hit)
   }
-  var current = element
-  for _ in 0..<3 {
-    guard let candidate = current else { break }
-    if handoffIsSecure(candidate) { return ["secure": true] }
-    current = handoffElement(handoffAttr(candidate, kAXParentAttribute))
-  }
-  return ["secure": false]
+  return handoffSecureResult(handoffElement(handoffAttr(app, kAXFocusedUIElementAttribute)))
 }
 func handoffWindowList(_ request: [String: Any] = [:]) -> [String: Any] {
   var pids = Set<Int32>()

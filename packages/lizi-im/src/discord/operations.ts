@@ -1,5 +1,6 @@
 import { decodeMessageId } from './codec.js';
-import { ChannelType, type Channel, type Client } from 'discord.js';
+import { loadDiscord } from './sdk.js';
+import type { Channel, Client } from 'discord.js';
 import { decodeDiscordLaneUserId, discordLaneOfChannel, discordLaneTargetChannelId, encodeDiscordLaneUserId, type DiscordLane } from './lane.js';
 
 export interface DiscordHistoryMessage {
@@ -32,6 +33,7 @@ export function discordHistoryMessage(raw: unknown): DiscordHistoryMessage {
 }
 
 function guildTextLane(client: Client, channel: Channel): DiscordLane | null {
+  const { ChannelType } = loadDiscord();
   if (!('guildId' in channel)) return null;
   const lane = discordLaneOfChannel(channel.guildId, channel.id, channel);
   if (!lane) return null;
