@@ -76,6 +76,7 @@ import {
   estimateGitMove,
   snapshotGitMove,
 } from './gitMove';
+import { captureExistingProject, verifyProjectPlacement } from './existingProjectCore.js';
 import {
   memoryBudget,
   memoryBudgetDetail,
@@ -599,7 +600,7 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
       fallback,
     ];
   }
-  async function createWorkingDir(places: Placement[]): Promise<{ dir: string; place: Placement }> {
+  async function createWorkingDir(places: Placement[], selected?: ReturnType<typeof captureExistingProject>): Promise<{ dir: string; place: Placement }> {
     let failure: unknown = new Error('MIGRATION_TARGET_UNKNOWN');
     for (const place of places) {
       try {
@@ -607,7 +608,8 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
         for (let n = 1; ; n++) {
           const dir = path.join(place.parent, n === 1 ? place.name : `${place.name} ${n}`);
           try {
-            await fs.mkdir(dir);
+            if (selected) selected.create(dir);
+            else await fs.mkdir(dir);
             return { dir, place };
           } catch (error) {
             if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
@@ -1443,11 +1445,14 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
         const committed = await committedImport(scope, request.id, record);
         if (committed) return activate(scope, committed);
         if (record?.commitPending === true) throw new Error('MIGRATION_CANNOT_CANCEL');
+        if (record?.selectedProject && !request.targetProject) throw new Error('MIGRATION_TARGET_UNKNOWN');
+        const selected = request.targetProject
+          ? captureExistingProject(scope, request.targetProject, record?.selectedProject)
+          : undefined;
         const knownProjects = await projects(scope);
         if (request.targetProject && !knownProjects.includes(request.targetProject))
           throw new Error('MIGRATION_TARGET_UNKNOWN');
-        if (request.targetProject && !(await fs.stat(request.targetProject)).isDirectory())
-          throw new Error('MIGRATION_TARGET_UNKNOWN');
+        selected?.check();
         scope.assertCurrent();
         const previous = record;
         const placed = { worktree: null as { path: string; branch: string } | null };
@@ -1456,6 +1461,7 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
           await fs.mkdir(directory, { recursive: true, mode: 0o700 });
           assertMemoryCapacity(request.files.manifest.size);
           await receiveFile(scope, request.files.manifest, path.join(directory, 'workspace.json'));
+          selected?.check();
           const workspace = JSON.parse(
             await fs.readFile(path.join(directory, 'workspace.json'), 'utf8'),
           ) as WorkspaceBundle;
@@ -1568,16 +1574,19 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
             await fs.mkdir(dir, { recursive: true });
             await receiveFile(scope, request.files.workspace, path.join(dir, workspace.archive.file));
             await receiveFile(scope, request.files.repository!, path.join(dir, 'repository.bundle'));
+            selected?.check();
             await discardUnusedWorktree(scope, request.id);
+            selected?.check();
             scope.assertCurrent();
             await restoreIntoRepository(
               workspace,
               dir,
               repository,
               async (baseRepo, name, head) => {
+                selected?.check();
                 const created = await createWorktree(
                   { sessionId: request.id, baseRepo, name, sourceBranch: head },
-                  { awaitFullCheckout: true, assertCurrent: scope.assertCurrent },
+                  { awaitFullCheckout: true, assertCurrent: selected?.check ?? scope.assertCurrent },
                 );
                 if (!created.ok) {
                   log.warn('task move could not create a worktree', {
@@ -1594,22 +1603,24 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
             scope.assertCurrent();
           }
           const worktree = placed.worktree;
+          selected?.check();
           const places = placements(scope, request, workspace.destination);
           const own = previous
             ? places.find((place) => place.parent === path.dirname(previous.workingDir))
             : undefined;
           const reused =
-            own &&
+            !worktree && own &&
             previous &&
             (await fs.readdir(previous.workingDir).then(
               (entries) => entries.length === 0,
               () => false,
-            ))
+            )) && (!selected || selected.reuse(previous.workingDir))
               ? { dir: previous.workingDir, place: own }
               : null;
           const { dir: workingDir, place } = worktree
             ? { dir: worktree.path, place: null }
-            : (reused ?? (await createWorkingDir(places)));
+            : (reused ?? (await createWorkingDir(places, selected)));
+          selected?.check();
           scope.assertCurrent();
           const retainedWorkingDirs = previous
             ? [
@@ -1629,6 +1640,7 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
             stage: 'receiving',
             commitPending: mayHavePendingImport(previous),
             workingDir,
+            ...(selected && { selectedProject: selected.proof }),
             ...(place?.project ? { newProject: true } : {}),
             ...(retainedWorkingDirs.length ? { retainedWorkingDirs } : {}),
             ...(move
@@ -1655,7 +1667,7 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
             );
           const targetDirs = [workingDir];
           const workerParent = request.targetProject ?? path.join(scope.root, 'projects');
-          if (snapshots.length > 1) await fs.mkdir(workerParent, { recursive: true, mode: 0o700 });
+          if (!selected && snapshots.length > 1) await fs.mkdir(workerParent, { recursive: true, mode: 0o700 });
           for (let index = 1; index < snapshots.length; index++) {
             const dir = path.join(workerParent, `cindy-${request.id.slice(0, 8)}-${randomUUID()}`);
             record = {
@@ -1663,7 +1675,8 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
               retainedWorkingDirs: [...(record.retainedWorkingDirs ?? []), dir],
             };
             scope.save(record);
-            await fs.mkdir(dir);
+            if (selected) selected.create(dir);
+            else await fs.mkdir(dir);
             targetDirs.push(dir);
           }
           record = {
@@ -1689,8 +1702,11 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
               if (!files.repository) throw new Error('MIGRATION_INVALID_MANIFEST');
               await receiveFile(scope, files.repository, path.join(dir, 'repository.bundle'));
             }
-            if (workspace.gitMove) await restoreByCloning(entry, dir, targetDirs[index]);
-            else await restoreWorkspace(entry, dir, targetDirs[index]);
+            const restore = (target: string) => workspace.gitMove
+              ? restoreByCloning(entry, dir, target, selected ? { projectDirectory: targetDirs[index] } : undefined)
+              : restoreWorkspace(entry, dir, target);
+            if (selected) await selected.restore(targetDirs[index], restore);
+            else await restore(targetDirs[index]);
           }
           await receiveFile(scope, request.files.session, path.join(directory, 'session.cshare'));
           const externalTranscripts = new Map<string, string>();
@@ -1809,6 +1825,7 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
                 if (resolved) memberPrefs.set(worker.sessionId, resolved.prefs);
               }
             }
+            selected?.check();
             const result = await commitShareImport(
               {
                 draftId: inspected.draftId,
@@ -1830,6 +1847,7 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
                   externalTranscripts,
                   beforeCommit: () => {
                     scope.assertCurrent();
+                    selected?.check();
                     record = { ...record!, commitPending: true, commitWriter: importWriter };
                     scope.save(record);
                     importing = true;
@@ -1847,6 +1865,13 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
           }
         } catch (error) {
           const outcomeUnknown = importing && isDbTransportOutcomeUnknown(error);
+          if (selected && !importing) {
+            try {
+              selected.rollbackEmpty();
+            } catch {
+              log.warn('task move preserved an unverified project directory', { moveId: request.id });
+            }
+          }
           if (placed.worktree && !outcomeUnknown)
             await discardUnusedWorktree(scope, request.id).catch((cleanup: unknown) =>
               log.warn('task move left an unused worktree', {
@@ -1893,6 +1918,7 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
   }
 
   async function activate(scope: Scope, record: IncomingMigration) {
+    verifyProjectPlacement(scope, record.selectedProject);
     if (record.newProject)
       await upsertRecentWorkdir(record.workingDir, Date.now(), undefined, scope.db);
     scope.assertCurrent();
@@ -1914,6 +1940,7 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
       const bundle = active.move.bindings;
       const restored = await withDeviceOperation(scope.assertCurrent, () => bindings.restore(bundle, members));
       scope.assertCurrent();
+      verifyProjectPlacement(scope, record.selectedProject);
       active = { ...active, move: { ...active.move, restored } };
     }
     scope.save(active);

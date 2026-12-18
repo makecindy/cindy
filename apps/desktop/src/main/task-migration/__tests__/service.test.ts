@@ -1,6 +1,7 @@
 vi.mock('../../mcp-integrations/moveSession', () => ({ moveSessionProjectFromHost: vi.fn() }));
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import fs from 'node:fs/promises';
+import Database from 'better-sqlite3';
 import syncFs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
@@ -705,6 +706,144 @@ describe('resumable cross-computer copy', () => {
     });
     expect(await fs.readFile(path.join(state.root, 'shared', 'draft'), 'utf8')).toBe('original');
   });
+  async function registerProject() {
+    const parent = path.join(state.root, 'selected');
+    await fs.mkdir(parent);
+    await fs.writeFile(path.join(parent, 'keep'), 'previous');
+    const db = new Database(path.join(state.root, 'target.db'));
+    db.exec('CREATE TABLE recent_workdirs(path TEXT PRIMARY KEY, last_used_at INTEGER NOT NULL)');
+    db.prepare('INSERT INTO recent_workdirs VALUES (?, 1)').run(parent);
+    const target = state.dbs.get('B')!;
+    const query = target.query.getMockImplementation()!;
+    target.query.mockImplementation(async (sql: string, params: unknown[] = []) =>
+      sql.includes('recent_workdirs') ? db.prepare(sql).all(...params) : query(sql, params));
+    Object.assign(target, { withMemberDatabase: (read: (handle: Database.Database) => unknown) => read(db) });
+    return { db, parent };
+  }
+
+  describe('explicit project', () => {
+    let db: Database.Database;
+    let parent: string;
+    const send = () => requestTaskMigration({
+      action: 'start', sessionId: 'fork', targetDeviceId: 'B', targetProject: parent,
+    });
+    const received = () => migrationScope().readIncoming((state.lastReceive as { id: string }).id)!;
+
+    beforeEach(async () => {
+      ({ db, parent } = await registerProject());
+    });
+    afterEach(() => { db?.close(); });
+
+    it.each(['registration', 'parent', 'child', 'occupied'])('rejects a changed %s during download', async edge => {
+      let child = '';
+      state.archiveDownloadGate = async () => {
+        child = received().workingDir;
+        if (edge === 'registration') db.exec('UPDATE recent_workdirs SET last_used_at = 2');
+        if (edge === 'parent') {
+          await fs.rename(parent, parent + '-old');
+          await fs.mkdir(parent);
+          await fs.mkdir(child);
+        }
+        if (edge === 'child') {
+          await fs.rename(child, child + '-old');
+          await fs.mkdir(child);
+        }
+        if (edge === 'occupied') await fs.writeFile(path.join(child, 'draft'), 'another writer');
+      };
+      await send();
+      expect((await settled()).stage).toBe('transferring');
+      expect(path.dirname(child)).toBe(parent);
+      expect(state.imports).not.toHaveBeenCalled();
+      expect(state.created).not.toHaveBeenCalled();
+      if (edge === 'occupied') expect(await fs.readFile(path.join(child, 'draft'), 'utf8')).toBe('another writer');
+      else if (edge !== 'registration') expect(await fs.readdir(child)).toEqual([]);
+      expect(await fs.readFile(path.join(edge === 'parent' ? parent + '-old' : parent, 'keep'), 'utf8')).toBe('previous');
+    });
+
+    it('keeps the concurrent winner and uses the next managed name', async () => {
+      const mkdir = syncFs.mkdirSync;
+      let taken = '';
+      const spy = vi.spyOn(syncFs, 'mkdirSync').mockImplementation((file, options) => {
+        const name = path.basename(String(file));
+        if (!taken && name.startsWith('cindy-') && name.includes((state.lastReceive as { id: string })?.id.slice(0, 8))) {
+          taken = path.join(parent, name);
+          mkdir(taken);
+          syncFs.writeFileSync(path.join(taken, 'mine'), 'keep');
+        }
+        return mkdir(file, options);
+      });
+      try {
+        await send();
+        expect((await settled()).stage).toBe('complete');
+      } finally {
+        spy.mockRestore();
+      }
+      const record = state.context.run({ device: 'B' }, received);
+      expect(record.workingDir).toBe(taken + ' 2');
+      expect(await fs.readFile(path.join(taken, 'mine'), 'utf8')).toBe('keep');
+      expect(await fs.readdir(taken)).toEqual(['mine']);
+      expect(await fs.readFile(path.join(record.workingDir, 'draft'), 'utf8')).toBe('original');
+    });
+
+    it('rechecks the registered project in the import commit hook', async () => {
+      state.imports.mockImplementationOnce(() => db.exec('DELETE FROM recent_workdirs'));
+      await send();
+      const status = await settled();
+      expect(status.stage).toBe('transferring');
+      expect(state.imports).toHaveBeenCalledOnce();
+      expect(state.rows.get('B')!.has(status.targetSessionId!)).toBe(false);
+      expect(state.created).not.toHaveBeenCalled();
+    });
+
+    it('leaves a partially restored folder intact when the transfer is cancelled', async () => {
+      state.restoresFail = true;
+      await send();
+      const status = await settled();
+      expect(status.stage).toBe('transferring');
+      const child = state.context.run({ device: 'B' }, received).workingDir;
+      await expect(state.context.run({ device: 'B', peer: 'A' }, () =>
+        requestTaskMigration({ action: 'cancel-receive', id: status.targetSessionId, sourceSessionId: 'fork' }),
+      )).resolves.toMatchObject({ stage: 'cancelled' });
+      expect(await fs.readFile(path.join(child, 'draft'), 'utf8')).toBe('original');
+      expect(await fs.readFile(path.join(parent, 'keep'), 'utf8')).toBe('previous');
+      expect(state.imports).not.toHaveBeenCalled();
+    });
+
+    it('requires the original directory to reconcile a lost import reply', async () => {
+      state.importsFail = true;
+      await send();
+      expect((await settled()).stage).toBe('transferring');
+      const child = state.context.run({ device: 'B' }, received).workingDir;
+      await fs.rename(child, child + '-old');
+      await fs.mkdir(child);
+      await requestTaskMigration({ action: 'retry', sessionId: 'fork' });
+      expect((await settled()).stage).toBe('transferring');
+      expect(state.created).not.toHaveBeenCalled();
+      await fs.rmdir(child);
+      await fs.rename(child + '-old', child);
+      await requestTaskMigration({ action: 'retry', sessionId: 'fork' });
+      expect((await settled()).stage).toBe('complete');
+      expect(state.imports).toHaveBeenCalledOnce();
+      expect(state.created).toHaveBeenCalledOnce();
+    });
+
+    it('rolls back only the new empty directory and retries once under the original registration', async () => {
+      state.archiveDownloadFails = true;
+      await send();
+      const interrupted = await settled();
+      expect(interrupted.stage).toBe('transferring');
+      expect(await fs.readdir(parent)).toEqual(['keep']);
+      await requestTaskMigration({ action: 'retry', sessionId: 'fork' });
+      expect((await settled()).stage).toBe('complete');
+      const record = state.context.run({ device: 'B' }, received);
+      expect(record.id).toBe(interrupted.targetSessionId);
+      expect(path.dirname(record.workingDir)).toBe(parent);
+      expect(await fs.readFile(path.join(record.workingDir, 'draft'), 'utf8')).toBe('original');
+      expect(state.imports).toHaveBeenCalledOnce();
+      expect(await fs.readFile(path.join(parent, 'keep'), 'utf8')).toBe('previous');
+    });
+  });
+
   it('filters stale project history and rechecks a directory removed after listing', async () => {
     const existing = path.join(state.root, 'shared');
     const missing = path.join(state.root, 'missing');
@@ -1704,6 +1843,38 @@ describe('resumable cross-computer copy', () => {
       );
       return requestTaskMigration({ action: 'status', sessionId: 'fork' });
     }
+
+    it.each([false, true])('guards explicit project move finalization with replacement=%s', async replace => {
+      const { db, parent } = await registerProject();
+      try {
+        if (replace) state.archiveDownloadGate = async () => {
+          await fs.rename(parent, parent + '-old');
+          await fs.mkdir(parent);
+        };
+        await requestTaskMigration({
+          action: 'start', sessionId: 'fork', targetDeviceId: 'B', targetProject: parent,
+          move: { autoContinue: false },
+        });
+        if (replace) {
+          expect((await settled()).stage).toBe('transferring');
+          expect(host.closeRuntime).not.toHaveBeenCalled();
+          expect(state.imports).not.toHaveBeenCalled();
+          expect(await fs.readdir(parent)).toEqual([]);
+          await expect(requestTaskMigration({ action: 'cancel', sessionId: 'fork' }))
+            .resolves.toMatchObject({ stage: 'cancelled' });
+          expect(readTaskMoveState('fork')).toBeNull();
+        } else {
+          const done = await moved();
+          const child = state.rows.get('B')!.get(done.targetSessionId!)!.workingDir as string;
+          expect(path.dirname(child)).toBe(parent);
+          expect(await fs.readFile(path.join(child, 'draft'), 'utf8')).toBe('original');
+          expect(host.closeRuntime).toHaveBeenCalledExactlyOnceWith('fork');
+        }
+        expect(await fs.readFile(path.join(replace ? parent + '-old' : parent, 'keep'), 'utf8')).toBe('previous');
+      } finally {
+        db.close();
+      }
+    });
 
     it('moves the task, locks this copy for good and continues it on arrival', async () => {
       const goal = {
