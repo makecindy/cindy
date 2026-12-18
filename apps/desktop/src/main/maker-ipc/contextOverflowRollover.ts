@@ -675,6 +675,10 @@ export function createContextOverflowRollover(deps: ContextOverflowRolloverDeps)
     else deps.onRebuilt?.(sessionId);
   }
 
+  const readReplay = async (sessionId: string, fallback?: OverflowSourceMessage[]) => deps.listReplayMessages
+    ? deps.listReplayMessages(sessionId)
+    : { messages: fallback ?? await deps.listMessages(sessionId), complete: false, overflowCursor: undefined };
+
   const companionRecall = async (
     sessionId: string,
     companion: boolean,
