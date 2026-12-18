@@ -7713,7 +7713,7 @@
           "defaultWorkspaceChip": "Default: {{name}}",
           "defaultWorkspaceAria": "Pilih proyek default untuk tugas yang dikirim",
           "defaultWorkspaceRadioAria": "Jadikan “{{name}}” proyek default",
-          "defaultWorkspaceRowHint": "Yang dipilih adalah proyek default: di Telegram, Feishu / Lark, X, Discord, dan WeCom, obrolan pribadi maupun grup yang belum memilih proyek menjalankan tugasnya di sana.",
+          "defaultWorkspaceRowHint": "Yang dipilih adalah proyek default: di Telegram, Feishu / Lark, X, Discord, WeCom, dan DingTalk, obrolan pribadi maupun grup yang belum memilih proyek menjalankan tugasnya di sana.",
           "defaultProjectTag": "Default",
           "defaultProjectFullAccessWarning": "Proyek default “{{name}}” berizin Akses penuh: @mention dari grup mana pun dijalankan dengan akses penuh di dalamnya.",
           "sharedSettingsPointer": "Proyek, model, dan izin dipakai bersama oleh semua bot resmi.",
@@ -8023,6 +8023,41 @@
             "copy": "Salin kode",
             "copied": "Kode tautan disalin",
             "hint": "Kirim kode ini ke bot {{appName}} organisasimu lewat pesan langsung WeCom, atau kirim /bind diikuti kode tersebut."
+          }
+        },
+        "dingtalk": {
+          "description": "Tautkan akun DingTalk-mu dan kirim tugas ke {{appName}} lewat bot DingTalk organisasimu, di pesan langsung atau obrolan grup.",
+          "disabledHint": "Aktifkan sakelar untuk mendapat kode tautan, lalu kirim ke bot {{appName}} organisasimu di DingTalk.",
+          "toggleAria": "Aktifkan atau matikan koneksi DingTalk (Organisasi)",
+          "connect": "Tautkan DingTalk",
+          "cancel": "Batalkan Penautan",
+          "retry": "Coba Tautkan Lagi",
+          "unlink": "Putuskan DingTalk",
+          "unlinkConfirmTitle": "Putuskan DingTalk (Organisasi)?",
+          "unlinkConfirmDescription": "DingTalk tidak lagi mengirim pesan ke perangkat ini. Proyek lokal dan kanal lainmu tidak terpengaruh.",
+          "pluginLabel": "Dokumen dan kalender saya · Plugin DingTalk",
+          "pluginOpen": "Buka",
+          "status": {
+            "checking": "Memeriksa dukungan server…",
+            "unavailable": "Tidak tersedia di server ini",
+            "disabled": "Nonaktif",
+            "none": "Belum tertaut",
+            "pending": "Kirim kode tautan ke bot {{appName}}",
+            "awaiting_confirmation": "Konfirmasi tautan di DingTalk",
+            "confirmed": "Tertaut sebagai {{user}}",
+            "denied": "Penautan ditolak",
+            "expired": "Kode tautan kedaluwarsa",
+            "failed": "Penautan gagal",
+            "revoked": "Tautan dihapus",
+            "superseded": "Tertaut ke perangkat lain",
+            "botNotConfigured": "Organisasimu belum menyiapkan bot DingTalk. Hubungi admin organisasimu.",
+            "personalAccount": "Hanya tersedia untuk akun organisasi. Masuk dengan akun organisasi untuk menggunakannya."
+          },
+          "bindCode": {
+            "label": "Kode tautan",
+            "copy": "Salin kode",
+            "copied": "Kode tautan disalin",
+            "hint": "Kirim kode ini ke bot {{appName}} organisasimu lewat pesan langsung DingTalk, atau kirim /bind diikuti kode tersebut."
           }
         }
       },
@@ -8510,6 +8545,7 @@
         "providerFeishu": "Feishu / Lark",
         "providerDiscord": "Discord",
         "providerWecom": "WeCom (Organisasi)",
+        "providerDingtalk": "DingTalk (Organisasi)",
         "requireConnected": "Bisa diubah setelah {{provider}} terhubung (aktifkan dulu sakelarnya di atas dan tunggu koneksi berhasil).",
         "offlineLocal": "{{provider}} sementara tidak bisa dihubungi; perubahan disimpan di komputer ini dan disinkronkan ke kartu model di obrolan setelah tersambung.",
         "requireBinding": "Selesaikan dulu penautan akun {{provider}} agar bisa diedit.",

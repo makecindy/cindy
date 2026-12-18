@@ -2377,6 +2377,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
         getFeishuUrl: () => readOfficialEndpoints().feishuHookWsUrl ?? '',
         getDiscordUrl: () => readOfficialEndpoints().discordHookWsUrl ?? '',
         getWecomUrl: () => readOfficialEndpoints().wecomHookWsUrl ?? '',
+        getDingtalkUrl: () => readOfficialEndpoints().dingtalkHookWsUrl ?? '',
         getAuthToken: async () => officialCurrent() ? currentSessionToken : null,
         refreshAuthToken: async () => officialCurrent() && await refreshAuthSession({ serverRejectedToken: true }) && officialCurrent(),
         deviceInfo: () => ({ deviceId: officialIdentity, deviceName: readHostDeviceName() }),

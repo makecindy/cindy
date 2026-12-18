@@ -7666,7 +7666,7 @@
           "defaultWorkspaceChip": "デフォルト: {{name}}",
           "defaultWorkspaceAria": "タスク発行時に使う既定のプロジェクトを選択",
           "defaultWorkspaceRadioAria": "「{{name}}」を既定のプロジェクトに設定",
-          "defaultWorkspaceRowHint": "選択中が既定のプロジェクトです。Telegram・Feishu / Lark・X・Discord・WeCom でプロジェクトを個別に選んでいない会話のタスクはここで実行されます。",
+          "defaultWorkspaceRowHint": "選択中が既定のプロジェクトです。Telegram・Feishu / Lark・X・Discord・WeCom・DingTalk でプロジェクトを個別に選んでいない会話のタスクはここで実行されます。",
           "defaultProjectTag": "既定",
           "defaultProjectFullAccessWarning": "既定のプロジェクト「{{name}}」の権限はフルアクセスです。どのグループから @ で呼ばれても、この中でフルアクセスで実行されます。",
           "sharedSettingsPointer": "プロジェクト・モデル・権限はすべての公式ボットで共通です。",
@@ -7976,6 +7976,41 @@
             "copy": "コードをコピー",
             "copied": "連携コードをコピーしました",
             "hint": "WeCom の DM でこのコードを組織の {{appName}} bot に送信するか、/bind に続けてコードを送信してください。"
+          }
+        },
+        "dingtalk": {
+          "description": "DingTalk アカウントを連携し、組織の DingTalk bot の DM やグループチャットで {{appName}} にタスクを依頼できます。",
+          "disabledHint": "スイッチをオンにすると連携コードが発行されます。DingTalk で組織の {{appName}} bot に送信して連携を完了してください。",
+          "toggleAria": "DingTalk（組織）接続を切り替える",
+          "connect": "DingTalk と連携",
+          "cancel": "連携をキャンセル",
+          "retry": "連携を再試行",
+          "unlink": "DingTalk の連携を解除",
+          "unlinkConfirmTitle": "DingTalk（組織）の連携を解除しますか？",
+          "unlinkConfirmDescription": "DingTalk からこのデバイスへメッセージを送れなくなります。ローカルプロジェクトとほかのチャネルには影響しません。",
+          "pluginLabel": "自分のドキュメント・カレンダー · DingTalk プラグイン",
+          "pluginOpen": "開く",
+          "status": {
+            "checking": "サーバーの対応状況を確認中…",
+            "unavailable": "このサーバーでは利用できません",
+            "disabled": "無効",
+            "none": "未連携",
+            "pending": "連携コードを {{appName}} bot に送信してください",
+            "awaiting_confirmation": "DingTalk で連携を確認してください",
+            "confirmed": "{{user}} と連携済み",
+            "denied": "連携が拒否されました",
+            "expired": "連携コードの期限が切れました",
+            "failed": "連携に失敗しました",
+            "revoked": "連携を解除しました",
+            "superseded": "別のデバイスに連携されています",
+            "botNotConfigured": "組織で DingTalk bot がまだ設定されていません。組織の管理者にお問い合わせください。",
+            "personalAccount": "組織アカウントでのみ利用できます。組織アカウントでサインインしてください。"
+          },
+          "bindCode": {
+            "label": "連携コード",
+            "copy": "コードをコピー",
+            "copied": "連携コードをコピーしました",
+            "hint": "DingTalk の DM でこのコードを組織の {{appName}} bot に送信するか、/bind に続けてコードを送信してください。"
           }
         }
       },
@@ -8463,6 +8498,7 @@
         "providerFeishu": "Feishu / Lark",
         "providerDiscord": "Discord",
         "providerWecom": "WeCom（組織）",
+        "providerDingtalk": "DingTalk（組織）",
         "requireConnected": "{{provider}} 接続後に編集できます（上のスイッチをオンにして接続をお待ちください）。",
         "offlineLocal": "{{provider}} に接続できない間、変更はこのコンピューターに保存されます。再接続後にチャットのモデルカードへ同期します。",
         "requireBinding": "先に {{provider}} アカウントの連携を完了してください。",

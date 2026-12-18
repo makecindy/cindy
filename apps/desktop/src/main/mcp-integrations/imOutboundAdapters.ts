@@ -56,6 +56,7 @@ import {
 } from '../im/telegram/groupWindow.js';
 import {
   encodeImTargetId,
+  DINGTALK_OFFICIAL_FORMATTING,
   IM_CHANNEL_FORMATTING,
   officialChannelFormatting,
   type ImOutboundAdapter,
@@ -1082,6 +1083,19 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
       reason: 'unsupported',
       formatting: IM_CHANNEL_FORMATTING.wecom,
       note: 'The official WeCom organization bot does not support proactive outbound messages yet; replies to the current WeCom conversation are delivered automatically.',
+    });
+  }
+
+  function listOfficialDingtalk(channels: ImOutboundChannelStatus[], explicitFilter: boolean): void {
+    const avail = getImOutboundBridge()?.availability().dingtalk;
+    if (!avail?.enabled && !explicitFilter) return;
+    channels.push({
+      channel: 'dingtalk',
+      transport: 'official',
+      available: false,
+      reason: 'unsupported',
+      formatting: DINGTALK_OFFICIAL_FORMATTING,
+      note: 'The official DingTalk organization bot does not support proactive outbound messages yet; replies to the current DingTalk conversation are delivered automatically as a streaming card, and files from the reply are sent as attachments. Ordinary messages cannot be edited, and group chats only reach the bot when it is @-mentioned.',
     });
   }
 
@@ -2338,6 +2352,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
         jobs.push(listOfficialProvider(provider, targets, channels, filter, explicitFilter));
       }
       if (shouldInclude('wecom', 'official', filter)) listOfficialWecom(channels, explicitFilter);
+      if (shouldInclude('dingtalk', 'official', filter)) listOfficialDingtalk(channels, explicitFilter);
       if (shouldInclude('slack', 'official', filter)) {
         jobs.push(slackHelper.listTargets(targets, channels, filter, explicitFilter, assertCurrent));
       }

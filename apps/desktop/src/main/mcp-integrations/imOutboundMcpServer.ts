@@ -53,6 +53,7 @@ export interface ImOutboundChannelFormatting {
     | 'discord_markdown'
     | 'slack_mrkdwn'
     | 'wecom_markdown'
+    | 'dingtalk_markdown'
     | 'plain_text';
   supports_tables: boolean;
   max_chars_per_message: number;
@@ -117,6 +118,15 @@ export const IM_CHANNEL_FORMATTING: Record<ImOutboundChannel, ImOutboundChannelF
     guidance:
       'WeChat sends plain text (raw Markdown symbols render literally). Avoid Markdown syntax and use clean line breaks and indentation.',
   },
+};
+
+export const DINGTALK_OFFICIAL_FORMATTING: ImOutboundChannelFormatting = {
+  format: 'dingtalk_markdown',
+  supports_tables: false,
+  max_chars_per_message: 5000,
+  max_file_mb: 20,
+  guidance:
+    'The official DingTalk organization bot replies with a streaming AI card that renders basic Markdown (headings, bold, links, lists, quotes, fenced code blocks). Tables are not reliably rendered; use bullet lists instead. Sent messages cannot be edited, and in group chats the bot only receives messages that @-mention it.',
 };
 
 export function officialChannelFormatting(channel: ImOutboundChannel, supportsUpload = false): ImOutboundChannelFormatting {
@@ -366,6 +376,7 @@ const ALLOWED_USER_SOURCES = new Set([
   'slack',
   'wecom',
   'wecom-hook',
+  'dingtalk-hook',
   'dingtalk',
   'wechat',
   'imessage',

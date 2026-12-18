@@ -7728,7 +7728,7 @@
           "defaultWorkspaceChip": "Standard: {{name}}",
           "defaultWorkspaceAria": "Wähle das Standardprojekt für übermittelte Aufgaben",
           "defaultWorkspaceRadioAria": "„{{name}}“ als Standardprojekt festlegen",
-          "defaultWorkspaceRowHint": "Das ausgewählte Projekt ist das Standardprojekt: Unterhaltungen in Telegram, Feishu / Lark, X, Discord und WeCom ohne eigenes Projekt führen ihre Aufgaben dort aus.",
+          "defaultWorkspaceRowHint": "Das ausgewählte Projekt ist das Standardprojekt: Unterhaltungen in Telegram, Feishu / Lark, X, Discord, WeCom und DingTalk ohne eigenes Projekt führen ihre Aufgaben dort aus.",
           "defaultProjectTag": "Standard",
           "defaultProjectFullAccessWarning": "Das Standardprojekt „{{name}}“ hat Vollzugriff: Eine @Erwähnung aus jeder beliebigen Gruppe wird darin mit vollem Zugriff ausgeführt.",
           "sharedSettingsPointer": "Projekte, Modelle und Berechtigungen gelten für alle offiziellen Bots gemeinsam.",
@@ -8038,6 +8038,41 @@
             "copy": "Code kopieren",
             "copied": "Verknüpfungscode kopiert",
             "hint": "Sende diesen Code per Direktnachricht in WeCom an den {{appName}}-Bot deiner Organisation oder sende /bind gefolgt vom Code."
+          }
+        },
+        "dingtalk": {
+          "description": "Verknüpfe dein DingTalk-Konto und weise {{appName}} über den DingTalk-Bot deiner Organisation Aufgaben zu – per Direktnachricht oder in Gruppenchats.",
+          "disabledHint": "Aktiviere den Schalter, um einen Verknüpfungscode zu erhalten, und sende ihn in DingTalk an den {{appName}}-Bot deiner Organisation.",
+          "toggleAria": "DingTalk-Verbindung (Organisation) umschalten",
+          "connect": "DingTalk verknüpfen",
+          "cancel": "Verknüpfung abbrechen",
+          "retry": "Verknüpfung erneut versuchen",
+          "unlink": "DingTalk-Verknüpfung aufheben",
+          "unlinkConfirmTitle": "DingTalk-Verknüpfung (Organisation) aufheben?",
+          "unlinkConfirmDescription": "DingTalk leitet keine Nachrichten mehr an dieses Gerät weiter. Deine lokalen Projekte und andere Kanäle sind nicht betroffen.",
+          "pluginLabel": "Meine Dokumente und Termine · DingTalk-Plugin",
+          "pluginOpen": "Öffnen",
+          "status": {
+            "checking": "Serverunterstützung wird geprüft…",
+            "unavailable": "Auf diesem Server nicht verfügbar",
+            "disabled": "Deaktiviert",
+            "none": "Nicht verknüpft",
+            "pending": "Code an den {{appName}}-Bot senden",
+            "awaiting_confirmation": "Verknüpfung in DingTalk bestätigen",
+            "confirmed": "Verknüpft als {{user}}",
+            "denied": "Verknüpfung wurde abgelehnt",
+            "expired": "Verknüpfungscode abgelaufen",
+            "failed": "Verknüpfung fehlgeschlagen",
+            "revoked": "Verknüpfung entfernt",
+            "superseded": "Mit einem anderen Gerät verknüpft",
+            "botNotConfigured": "Deine Organisation hat noch keinen DingTalk-Bot eingerichtet. Wende dich an die Verwaltung deiner Organisation.",
+            "personalAccount": "Nur für Organisationskonten verfügbar. Melde dich mit einem Organisationskonto an, um es zu nutzen."
+          },
+          "bindCode": {
+            "label": "Verknüpfungscode",
+            "copy": "Code kopieren",
+            "copied": "Verknüpfungscode kopiert",
+            "hint": "Sende diesen Code per Direktnachricht in DingTalk an den {{appName}}-Bot deiner Organisation oder sende /bind gefolgt vom Code."
           }
         }
       },
@@ -8525,6 +8560,7 @@
         "providerFeishu": "Feishu / Lark",
         "providerDiscord": "Discord",
         "providerWecom": "WeCom (Organisation)",
+        "providerDingtalk": "DingTalk (Organisation)",
         "requireConnected": "Bearbeitbar, sobald {{provider}} verbunden ist (aktiviere den Schalter oben und warte auf die Verbindung).",
         "offlineLocal": "{{provider}} ist offline. Änderungen werden auf diesem Computer gespeichert und bei erneuter Verbindung mit der Chat-Modellkarte synchronisiert.",
         "requireBinding": "Schließe zuerst die Kontoverknüpfung mit {{provider}} ab.",

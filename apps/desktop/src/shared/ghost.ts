@@ -6102,7 +6102,7 @@ export type GhostPipeHostRequest =
       intent?: 'connect';
     };
 
-export const GHOST_ORG_IM_PROVIDERS = ['wecom'] as const;
+export const GHOST_ORG_IM_PROVIDERS = ['wecom', 'dingtalk'] as const;
 export type GhostOrgImProvider = (typeof GHOST_ORG_IM_PROVIDERS)[number];
 
 export type GhostOrgImStatusResult =
