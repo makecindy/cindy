@@ -1,7 +1,6 @@
 import type { RemoteAgentCatalog } from './remoteAgentCatalogs';
 import { isProviderShareAgentDeviceId } from './providerShareAgentDevice';
 
-/** Display the configured route, not where an individual tool actually ran. */
 export function sharedModelSessionContext({
   catalogs,
   agentDeviceId,
@@ -19,8 +18,6 @@ export function sharedModelSessionContext({
   const computer = sessionComputerName?.trim();
   if (!computer || computer === sessionComputerId || isProviderShareAgentDeviceId(computer)) return null;
   const entry = catalogs.find((candidate) => candidate.deviceId === agentDeviceId);
-  // A placeholder for a removed share has no shareSource. A paused share has
-  // offline on the row, but is not the offline host continuity case.
   if (!entry?.shareSource || entry.shareSource.providerId !== providerId
     || (entry.offline && !entry.shareSource.offline)) return null;
   const source = entry.name.trim();
