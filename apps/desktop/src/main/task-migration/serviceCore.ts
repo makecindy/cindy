@@ -76,7 +76,7 @@ import {
   estimateGitMove,
   snapshotGitMove,
 } from './gitMove';
-import { captureExistingProject, verifyActiveProject, verifyProjectPlacement } from './existingProjectCore.js';
+import { captureExistingProject, verifyActiveProject } from './existingProjectCore.js';
 import {
   memoryBudget,
   memoryBudgetDetail,
@@ -1392,7 +1392,8 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
   }
 
   function settleStoppedImport(scope: Scope, record: IncomingMigration | null) {
-    if (record?.commitPending !== true || !importWriterStopped(record.commitWriter)) return record;
+    if (record?.selectedProject || record?.commitPending !== true || !importWriterStopped(record.commitWriter))
+      return record;
     const settled: IncomingMigration = { ...record, commitPending: false, commitWriter: undefined };
     scope.assertCurrent();
     scope.save(settled);
@@ -1433,11 +1434,9 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
       async () => {
         let record = incomingRecord(scope, request, peer);
         if (record?.stage === 'cancelled') return view(scope, record);
-        if (record?.stage === 'active') {
-          if (record.selectedProject && record.selectedProject.project !== request.targetProject)
-            throw new Error('MIGRATION_ID_CONFLICT');
-          return view(scope, record);
-        }
+        if (record?.selectedProject && record.selectedProject.project !== request.targetProject)
+          throw new Error('MIGRATION_ID_CONFLICT');
+        if (record?.stage === 'active') return view(scope, record);
         const directory = path.join(scope.root, 'incoming', request.id);
         await fs.rm(directory, { recursive: true, force: true });
         scope.assertCurrent();
@@ -1445,7 +1444,6 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
         const committed = await committedImport(scope, request.id, record);
         if (committed) return activate(scope, committed);
         if (record?.commitPending === true) throw new Error('MIGRATION_CANNOT_CANCEL');
-        if (record?.selectedProject && !request.targetProject) throw new Error('MIGRATION_TARGET_UNKNOWN');
         const selected = request.targetProject
           ? captureExistingProject(scope, request.targetProject, record?.selectedProject)
           : undefined;
@@ -1937,10 +1935,9 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
   }
 
   async function activate(scope: Scope, record: IncomingMigration) {
-    const check = () => {
-      verifyProjectPlacement(scope, record.selectedProject);
-      checkTarget(scope, record);
-    };
+    if (record.selectedProject && (!record.commitWriter || record.id !== record.sessionId))
+      throw new Error('MIGRATION_ID_CONFLICT');
+    const check = () => checkTarget(scope, record);
     check();
     if (record.newProject)
       await upsertRecentWorkdir(record.workingDir, Date.now(), undefined, scope.db);
@@ -2330,6 +2327,17 @@ export function createTaskMigrationService(ports: TaskMigrationPorts) {
         return receive(scope, request, peer).catch(logTargetFailure('receive', request.id));
       if (request.action === 'cancel-receive') return cancelReceive(scope, request, peer);
       const record = incomingRecord(scope, request, peer);
+      if (record?.stage === 'receiving' && record.selectedProject && record.commitWriter) {
+        return withIncomingLock(scope, request.id, async () => {
+          const current = incomingRecord(scope, request, peer);
+          if (current?.stage !== 'receiving' || !current.selectedProject || !current.commitWriter)
+            return view(scope, current);
+          const committed = await committedImport(scope, request.id, current);
+          if (committed) return activate(scope, committed);
+          if (current.commitPending) throw new Error('MIGRATION_CANNOT_CANCEL');
+          return view(scope, current);
+        });
+      }
       return view(scope, record);
     }
     if (request.action === 'move-info') return moveInfo(scope, request.sessionId);

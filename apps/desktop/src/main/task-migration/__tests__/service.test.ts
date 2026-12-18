@@ -36,6 +36,8 @@ const state = vi.hoisted(() => ({
   stallUpload: undefined as undefined | (() => void),
   loseReply: '' as string,
   importsFail: false,
+  afterImport: undefined as (() => void) | undefined,
+  revoked: false,
   importRejects: null as string | null,
   siblingRunning: false,
   noSpace: false,
@@ -152,7 +154,7 @@ vi.mock('../../device-link/invoke-context', () => ({
   },
 }));
 vi.mock('../../device-link/settings-store.desktop', () => ({
-  readDeviceLinkSettings: () => ({ remoteControlEnabled: true, revokedControllers: [] }),
+  readDeviceLinkSettings: () => ({ remoteControlEnabled: true, revokedControllers: state.revoked ? ['A'] : [] }),
 }));
 vi.mock('../../device-link', () => ({
   getSelfDeviceId: device,
@@ -403,6 +405,7 @@ vi.mock('../../session-share/sessionShareImport', () => ({
         orcaRole: 'worker',
       });
     }
+    state.afterImport?.();
     if (state.importsFail) {
       state.importsFail = false;
       throw new Error('DB committed but acknowledgement lost');
@@ -545,6 +548,8 @@ describe('resumable cross-computer copy', () => {
     state.remove.mockReset();
     state.loseReply = '';
     state.importsFail = false;
+    state.afterImport = undefined;
+    state.revoked = false;
     state.importRejects = null;
     state.siblingRunning = false;
     state.noSpace = false;
@@ -707,18 +712,20 @@ describe('resumable cross-computer copy', () => {
     });
     expect(await fs.readFile(path.join(state.root, 'shared', 'draft'), 'utf8')).toBe('original');
   });
-  async function registerProject() {
+  async function registerProject(durable = false) {
     const parent = path.join(state.root, 'selected');
     await fs.mkdir(parent);
     await fs.writeFile(path.join(parent, 'keep'), 'previous');
     const db = new Database(path.join(state.root, 'target.db'));
     db.exec('CREATE TABLE recent_workdirs(path TEXT PRIMARY KEY, last_used_at INTEGER NOT NULL)');
     db.prepare('INSERT INTO recent_workdirs VALUES (?, 1)').run(parent);
-    db.table('sessions', {
-      columns: ['id', 'working_dir', 'remote_host_id', 'agent_device_id', 'status'],
+    if (durable) {
+      db.exec('CREATE TABLE sessions(id TEXT PRIMARY KEY, working_dir TEXT, remote_host_id TEXT, agent_device_id TEXT, status TEXT, source TEXT)');
+    } else db.table('sessions', {
+      columns: ['id', 'working_dir', 'remote_host_id', 'agent_device_id', 'status', 'source'],
       rows: function* () {
         for (const row of state.rows.get('B')!.values()) {
-          yield [row.id, row.workingDir, row.remoteHostId ?? null, row.agentDeviceId ?? null, row.status];
+          yield [row.id, row.workingDir, row.remoteHostId ?? null, row.agentDeviceId ?? null, row.status, row.source];
         }
       },
     });
@@ -834,6 +841,29 @@ describe('resumable cross-computer copy', () => {
       expect((await settled()).stage).toBe('complete');
       expect(state.imports).toHaveBeenCalledOnce();
       expect(state.created).toHaveBeenCalledOnce();
+    });
+
+    it('keeps an unknown commit pending across writer retirement, retry and cancellation', async () => {
+      state.importRejects = 'DB_TRANSPORT_OUTCOME_UNKNOWN';
+      await send();
+      expect((await settled()).stage).toBe('transferring');
+      const pending = state.context.run({ device: 'B', peer: 'A' }, () => {
+        const record = { ...received(), commitWriter: { pid: process.pid, nonce: 'prior-run' } };
+        migrationScope().save(record);
+        return record;
+      });
+      expect(pending.commitPending).toBe(true);
+      await requestTaskMigration({ action: 'retry', sessionId: 'fork' });
+      expect((await settled()).stage).toBe('transferring');
+      await state.context.run({ device: 'B', peer: 'A' }, async () => {
+        for (const request of [
+          state.lastReceive,
+          { action: 'cancel-receive', id: pending.id, sourceSessionId: 'fork' },
+        ]) await expect(requestTaskMigration(request)).rejects.toThrow('MIGRATION_CANNOT_CANCEL');
+        expect(received()).toEqual(pending);
+      });
+      expect(state.imports).toHaveBeenCalledOnce();
+      expect(state.created).not.toHaveBeenCalled();
     });
 
     it('rolls back only the new empty directory and retries once under the original registration', async () => {
@@ -1873,6 +1903,14 @@ describe('resumable cross-computer copy', () => {
             expect(receipt.stage).toBe('active');
             expect(receipt.move?.continued).toBeUndefined();
             expect(receipt.move?.divided).toBe(true);
+            if (edge === 'unchanged') {
+              state.revoked = true;
+              host.continueTask.mockClear();
+              await recoverTaskMoveArrivals();
+              expect(host.continueTask).not.toHaveBeenCalled();
+              expect(migrationScope().readIncoming(target)).toEqual(receipt);
+              state.revoked = false;
+            }
             const child = receipt.workingDir;
             expect(await fs.readFile(path.join(child, 'draft'), 'utf8')).toBe('original');
             const replace = async () => {
@@ -1922,6 +1960,91 @@ describe('resumable cross-computer copy', () => {
           });
         } finally {
           db.close();
+        }
+      },
+    );
+
+    it.each(['opened', 'evicted', 'restart', 'member', 'revoked', 'database'] as const)(
+      'explicit project first activation after SQLite commit: %s',
+      async edge => {
+        const project = await registerProject(true);
+        const { parent } = project;
+        let db = project.db;
+        const target = state.dbs.get('B')!;
+        Object.assign(target, { withMemberDatabase: (read: (handle: Database.Database) => unknown) => read(db) });
+        target.query.mockImplementation(async (sql: string) => sql.includes('recent_workdirs') ? db.prepare(sql).all() : []);
+        target.queryOne.mockImplementation(async (sql: string, args: string[]) => db.prepare(sql).get(...args));
+        const restart = edge !== 'opened' && edge !== 'evicted';
+        try {
+          if (edge === 'member') await team();
+          state.afterImport = () => {
+            const insert = db.prepare('INSERT INTO sessions VALUES (?, ?, NULL, NULL, ?, ?)');
+            db.transaction(() => {
+              for (const row of state.rows.get('B')!.values())
+                insert.run(row.id, row.workingDir, row.status, row.source);
+            })();
+            db.exec('UPDATE recent_workdirs SET last_used_at = 2');
+            if (edge !== 'opened') {
+              const add = db.prepare('INSERT INTO recent_workdirs VALUES (?, 3)');
+              for (let i = 0; i < 101; i++) add.run(path.join(parent, String(i)));
+            }
+            if (restart) throw Object.assign(new Error('lost commit'), { code: 'DB_TRANSPORT_OUTCOME_UNKNOWN' });
+          };
+          await requestTaskMigration({
+            action: 'start', sessionId: 'fork', targetDeviceId: 'B', targetProject: parent,
+            move: { autoContinue: false },
+          });
+          const result = await settled();
+          const id = result.targetSessionId!;
+          const read = () => state.context.run({ device: 'B' }, () => migrationScope().readIncoming(id)!);
+          expect(state.imports).toHaveBeenCalledOnce();
+          const count = () => db.prepare('SELECT COUNT(*) AS n FROM sessions').get();
+          expect(count()).toEqual({ n: edge === 'member' ? 3 : 1 });
+          if (restart) {
+            expect(result.stage).toBe('transferring');
+            const pending = read();
+            expect(pending).toMatchObject({ stage: 'receiving', commitPending: true });
+            const file = db.name;
+            db.close();
+            if (edge === 'database') {
+              await fs.rename(file, file + '.saved');
+              await fs.copyFile(file + '.saved', file);
+            }
+            db = new Database(file, { fileMustExist: true });
+            state.context.run({ device: 'B' }, () => migrationScope().save({
+              ...pending, commitWriter: { pid: process.pid, nonce: 'prior-run' },
+            }));
+            const original = read();
+            const uploads = state.uploadDestinations.length;
+            if (edge !== 'restart') {
+              state.revoked = edge === 'revoked';
+              if (edge === 'member')
+                db.prepare("UPDATE sessions SET agent_device_id = 'other' WHERE id = ?").run(pending.workers![0].sessionId);
+              await requestTaskMigration({ action: 'retry', sessionId: 'fork' });
+              expect((await settled()).stage).toBe('transferring');
+              expect(read()).toEqual(original);
+              expect(host.closeRuntime).not.toHaveBeenCalled();
+              expect(state.created).not.toHaveBeenCalled();
+              state.revoked = false;
+              if (edge === 'member') db.exec('UPDATE sessions SET agent_device_id = NULL');
+              if (edge === 'database') {
+                db.close();
+                await fs.rename(file, file + '.other');
+                await fs.rename(file + '.saved', file);
+                db = new Database(file, { fileMustExist: true });
+              }
+            }
+            await requestTaskMigration({ action: 'retry', sessionId: 'fork' });
+            expect((await settled()).stage).toBe('complete');
+            expect(state.uploadDestinations).toHaveLength(uploads);
+          } else expect(result.stage).toBe('complete');
+          await moved();
+          expect(read().stage).toBe('active');
+          expect(state.imports).toHaveBeenCalledOnce();
+          expect(state.created).toHaveBeenCalledTimes(edge === 'member' ? 3 : 1);
+          expect(host.closeRuntime).toHaveBeenCalledTimes(edge === 'member' ? 3 : 1);
+        } finally {
+          if (db.open) db.close();
         }
       },
     );

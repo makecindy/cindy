@@ -137,12 +137,6 @@ export function captureExistingProject(scope: Scope, project: string, previous?:
   return { proof, check, create, reuse, restore, rollbackEmpty, trackWorktree };
 }
 
-export function verifyProjectPlacement(scope: Scope, proof?: ProjectPlacement) {
-  if (!proof) return;
-  captureExistingProject(scope, proof.project, proof);
-  verifyProjectChildren(proof);
-}
-
 export function verifyActiveProject(scope: Scope, record: IncomingMigration) {
   const proof = record.selectedProject;
   if (!proof) return;

@@ -14,7 +14,7 @@ export function taskProjectRegistration(client: Pick<DbClient, 'withMemberDataba
     if (!row || !Number.isSafeInteger(row.id) || !Number.isSafeInteger(row.used)) return;
     if (activeMembers) {
       const session = db.prepare(
-        "SELECT 1 FROM sessions WHERE id = ? AND working_dir = ? AND remote_host_id IS NULL AND agent_device_id IS NULL AND status IN ('active', 'archived')",
+        "SELECT 1 FROM sessions WHERE id = ? AND working_dir = ? AND source = 'shared' AND remote_host_id IS NULL AND agent_device_id IS NULL AND status IN ('active', 'archived')",
       );
       for (const member of activeMembers) {
         if (!session.get(member.sessionId, member.workingDir)) return;
