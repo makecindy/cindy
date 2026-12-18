@@ -25686,6 +25686,58 @@ describe('queue message hold (single message)', () => {
     expect(h.sendToAgent.mock.calls[1]![3].persistUserMessage?.clientId).toBe('a');
   });
 
+  it('reports and retries a failed message that sits behind a paused one', async () => {
+    const { h, sid } = await withQueued(['a', 'b', 'c']);
+    h.coordinator.hold(sid, 'a');
+    h.sendToAgent.mockResolvedValueOnce(hostSendFailure('WORKDIR_MISSING', 'private fixture path'));
+
+    finishTurn(h, sid);
+    await flush();
+
+    h.coordinator.move(sid, 'a', 0);
+    expect(queuedIds(h, sid)).toEqual(['a', 'b', 'c']);
+    expect(h.coordinator.getProjection(sid)).toMatchObject({
+      recovery: { kind: 'queue-head', clientId: 'b' },
+      errorRetryText: 'message b',
+    });
+    expect(h.coordinator.getQueueBlock(sid)).toMatchObject({ code: 'WORKDIR_MISSING', queuedMessageId: 'b' });
+
+    await h.coordinator.retryLastError(sid);
+    await flush();
+
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    expect(h.sendToAgent.mock.calls[1]![3].persistUserMessage?.clientId).toBe('b');
+    expect(heldIds(h, sid)).toEqual(['a']);
+  });
+
+  it('resumes an automatic account wait for a message behind a paused one', async () => {
+    const { h, sid } = await withQueued(['a', 'b']);
+    h.coordinator.hold(sid, 'a');
+    vi.useFakeTimers();
+    try {
+      h.sendToAgent.mockResolvedValueOnce({
+        ...hostSendFailure('LAZY_CREATE_FAILED', 'account read pending'),
+        accountReadRetryAt: Date.now() + 1_000,
+      } as AgentInputSendResult);
+
+      finishTurn(h, sid);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.sendToAgent).toHaveBeenCalledOnce();
+      h.coordinator.move(sid, 'a', 0);
+      expect(queuedIds(h, sid)).toEqual(['a', 'b']);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.sendToAgent).toHaveBeenCalledOnce();
+
+      await vi.advanceTimersByTimeAsync(1_000);
+
+      expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+      expect(h.sendToAgent.mock.calls[1]![3].persistUserMessage?.clientId).toBe('b');
+      expect(heldIds(h, sid)).toEqual(['a']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('keeps a paused message paused behind a reserved head insertion', async () => {
     const { h, sid } = await withQueued(['a', 'b']);
     h.coordinator.hold(sid, 'a');

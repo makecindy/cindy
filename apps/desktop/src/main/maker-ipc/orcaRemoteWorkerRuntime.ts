@@ -13,6 +13,7 @@ import type {
   AgentInputProjection,
   AgentInputQueuedMessage,
 } from '../../shared/agentInputQueue.js';
+import { queueRowAtFront } from '../../shared/agentInputQueue.js';
 import type { HistoryCursor, HistoryMessage, HistoryPage } from '../localDb/chatHistoryReader.js';
 import { isVisibleSenderAnchorRow } from './senderMessageAnchor.js';
 
@@ -381,7 +382,7 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
     const pendingResume = pendingQueue.some(item => item?.autoResume === true && ownsInput(item));
     return {
       states,
-      blockedHead: recovery?.kind === 'queue-head' && pendingQueue[0]?.clientId === recovery.clientId
+      blockedHead: recovery?.kind === 'queue-head' && queueRowAtFront(pendingQueue, recovery.clientId)
         && /^(?:LAZY_CREATE_FAILED|REHYDRATE_FAILED): \[SUBSCRIPTION_ACCOUNT_UNAVAILABLE\]/.test(projection?.error ?? '')
         && states[clientIds.indexOf(recovery.clientId)] === 'pending' ? recovery.clientId : undefined,
       dispatchedInput: projection?.dispatchedInput,

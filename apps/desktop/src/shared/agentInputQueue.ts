@@ -509,14 +509,25 @@ export function sanitizeQueuedMessageForPersistence(
   return sanitized;
 }
 
+export function queueRowAtFront<Row extends { clientId: string; held?: boolean }>(
+  queue: readonly Row[],
+  clientId: string | undefined,
+): Row | undefined {
+  for (const row of queue) {
+    if (row.clientId === clientId) return row;
+    if (row.held !== true) return undefined;
+  }
+  return undefined;
+}
+
 export function projectionRetryText(
   pendingQueue: AgentInputQueuedMessage[],
   recovery: AgentInputRecovery,
 ): string | null {
   if (!recovery) return null;
   if (recovery.kind === 'queue-head') {
-    const head = pendingQueue[0];
-    return head && head.clientId === recovery.clientId ? queuedMessageRetryToken(head) : null;
+    const head = queueRowAtFront(pendingQueue, recovery.clientId);
+    return head ? queuedMessageRetryToken(head) : null;
   }
   return queuedMessageRetryToken(recovery.item);
 }
