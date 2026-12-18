@@ -100,10 +100,11 @@ interface PiPendingAssistantError {
   message: string;
   sdkError: string;
   piCacheCompatibility?: import('./cache-compatibility.js').PiCacheCompatibility;
-  errorStatus?: NonSecretErrorSignals['errorStatus'] | 400;
+  errorStatus?: number;
   usageLimit?: true;
   refusalCategory?: string;
   reason?:
+    | NonSecretErrorSignals['reason']
     | typeof UPSTREAM_OVERLOAD_REASON
     | typeof CONTEXT_OVERFLOW_REASON
     | typeof UPSTREAM_STREAM_INTERRUPTED_REASON
@@ -822,7 +823,7 @@ function piAssistantErrorOf(rawError: string): PiPendingAssistantError {
           ? { reason: UNSUPPORTED_REQUEST_OPTION_REASON }
           : isStreamInterruptedErrorMessage(redactedError) || isPiAbortedRequest(redactedError)
             ? { reason: UPSTREAM_STREAM_INTERRUPTED_REASON }
-            : {}),
+            : signals.reason ? { reason: signals.reason } : {}),
   };
 }
 

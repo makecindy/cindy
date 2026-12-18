@@ -464,7 +464,8 @@ export function redactSensitiveTextDeep(input: unknown): unknown {
 }
 
 export interface NonSecretErrorSignals {
-  errorStatus?: 400 | 401 | 402 | 403 | 404 | 429 | 529;
+  errorStatus?: number;
+  reason?: 'item_not_found' | 'route_not_found' | 'upstream-http-error';
   usageLimit: boolean;
 }
 
@@ -548,9 +549,24 @@ export function isAccountUsageLimitReachedText(input: string): boolean {
   return ACCOUNT_USAGE_LIMIT_REACHED_PATTERNS.some((pattern) => pattern.test(input));
 }
 
+function cindyApiErrorReason(status: number, body: string): NonSecretErrorSignals['reason'] {
+  if (status === 404) {
+    try {
+      const error = JSON.parse(body);
+      const code = error?.error?.code ?? error?.code;
+      if (code === 'item_not_found' || code === 'route_not_found') return code;
+    } catch {
+      return 'upstream-http-error';
+    }
+  }
+  return 'upstream-http-error';
+}
+
 export function extractNonSecretErrorSignals(input: string): NonSecretErrorSignals {
+  const cindyApiStatus = /^cindy API error \(([45]\d{2})\):\s*/.exec(input);
   const statusMatch =
-    /^\s*API Error:\s*(400)(?=$|[\s:{])/i.exec(input)
+    cindyApiStatus
+    ?? /^\s*API Error:\s*(400)(?=$|[\s:{])/i.exec(input)
     ?? /^OpenAI API error \((401)\):/.exec(input)
     ?? /(?:^|[\s,{;(])["']?(?:status(?:[-_ ]?code)?|http(?:[-_ ]?status)?|code)["']?\s*(?:[:=]\s*)?["']?(401|402|403|404|429|529)["']?(?=$|[\s,;:}\])])/i.exec(
       input,
@@ -562,11 +578,13 @@ export function extractNonSecretErrorSignals(input: string): NonSecretErrorSigna
     );
 
   const errorStatus = statusMatch
-    && !(statusMatch[1] === '403' && /permission denied/i.test(input))
-    ? Number(statusMatch[1]) as NonSecretErrorSignals['errorStatus']
+    && (cindyApiStatus || !(statusMatch[1] === '403' && /permission denied/i.test(input)))
+    ? Number(statusMatch[1])
     : undefined;
   return {
     ...(errorStatus !== undefined ? { errorStatus } : {}),
+    ...(cindyApiStatus && errorStatus !== undefined
+      ? { reason: cindyApiErrorReason(errorStatus, input.slice(cindyApiStatus[0].length)) } : {}),
     usageLimit,
   };
 }
