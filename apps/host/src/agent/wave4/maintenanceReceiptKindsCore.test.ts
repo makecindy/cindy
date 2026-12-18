@@ -5,8 +5,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { test, type TestContext } from 'node:test';
 import { ownerScopedPath } from '../../../../desktop/src/main/dataOwnerPath.js';
+import { ownerDatabasePath } from '../../../../desktop/src/main/localDb/modelDefaultsProfile.js';
 import {
   clearDbSlimmingRequest,
+  dbSlimmingResultPath,
   writeDbSlimmingRequest,
   writeDbSlimmingResult,
   type DbSlimmingRequestRecord,
@@ -165,7 +167,7 @@ test('an ordinary workspace receipt and a scheduled database receipt each classi
         kind: 'db-slimming',
         pending: false,
         disk: { state: 'terminal', terminal: 'completed', backupRemaining: false },
-        absent: true,
+        absent: false,
       },
     );
   }
@@ -239,4 +241,36 @@ test('a database receipt with no marker, a foreign marker or a non-scheduled mar
     disk: { state: 'pending' },
     absent: false,
   });
+});
+
+test('a database receipt with a result marker, leftover working files or an unreadable result is never discardable as absent', async (t) => {
+  const kind = resolveIn(DEFAULT_MAINTENANCE_RECEIPT_KINDS, DB_SLIMMING_MAINTENANCE_BOT_ID);
+  const absentFor = (profileDir: string, receiptId: string) =>
+    kind.isAbsentSync({ profileDir, ownerId: OWNER, receiptId, botId: DB_SLIMMING_MAINTENANCE_BOT_ID });
+  const withResult = tempProfile(t);
+  const finished = randomUUID();
+  writeDbSlimmingResult(withResult, {
+    id: finished,
+    ownerId: OWNER,
+    status: 'failed',
+    finishedAt: 3_000,
+    archiveAgeMonths: 3,
+    reason: 'backup-failed',
+    originalDatabaseRestored: true,
+  });
+  assert.equal(absentFor(withResult, finished), false);
+  assert.equal(absentFor(withResult, randomUUID()), true);
+
+  const withLeftovers = tempProfile(t);
+  const leftover = randomUUID();
+  writeDbSlimmingRequest(withLeftovers, dbRequest(randomUUID()));
+  const dbPath = ownerDatabasePath(withLeftovers, OWNER);
+  fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+  fs.writeFileSync(`${dbPath}.slimming-${leftover}.rollback`, '');
+  assert.equal(absentFor(withLeftovers, leftover), false);
+  assert.equal(absentFor(withLeftovers, randomUUID()), true);
+
+  const unreadable = tempProfile(t);
+  fs.writeFileSync(dbSlimmingResultPath(unreadable), '{');
+  assert.equal(absentFor(unreadable, randomUUID()), false);
 });

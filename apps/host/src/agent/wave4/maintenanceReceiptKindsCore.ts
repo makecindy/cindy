@@ -250,6 +250,28 @@ function readDbSlimmingRequestQuietly(profileDir: string): ReturnType<typeof rea
   }
 }
 
+function readDbSlimmingResultQuietly(profileDir: string): ReturnType<typeof readDbSlimmingResult> | undefined {
+  try {
+    return readDbSlimmingResult(profileDir, false);
+  } catch {
+    return undefined;
+  }
+}
+
+function dbSlimmingHoldsRecord({ profileDir, ownerId, receiptId }: ReceiptRecordQuery): boolean {
+  if (readDbSlimmingRequestQuietly(profileDir)?.id === receiptId) return true;
+  if (hasDbSlimmingArtifactForReceipt(profileDir, ownerId, receiptId)) return true;
+  return readDbSlimmingResultQuietly(profileDir)?.id === receiptId;
+}
+
+function dbSlimmingReceiptAbsent(query: ReceiptRecordQuery): boolean {
+  if (dbSlimmingHoldsRecord(query)) return false;
+  if (readDbSlimmingResultQuietly(query.profileDir) === undefined) return false;
+  const markerPath = dbSlimmingRequestPath(query.profileDir);
+  if (fileProvablyAbsentSync(markerPath) && fileProvablyAbsentSync(`${markerPath}.bak`)) return true;
+  return readDbSlimmingRequestQuietly(query.profileDir) !== undefined;
+}
+
 function hasDbSlimmingArtifactForReceipt(profileDir: string, ownerId: string, receiptId: string): boolean {
   const dbPath = ownerDatabasePath(profileDir, ownerId);
   const prefix = `${path.basename(dbPath)}.slimming-${receiptId}.`;
@@ -286,7 +308,7 @@ function classifyDbSlimmingReceiptOnDisk(profileDir: string, target: Maintenance
   }
   let result: ReturnType<typeof readDbSlimmingResult>;
   try {
-    result = readDbSlimmingResult(profileDir);
+    result = readDbSlimmingResult(profileDir, false);
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     return { state: 'unknown', reason: `DB slimming result unreadable: ${message}` };
@@ -317,24 +339,8 @@ export const dbSlimmingMaintenanceReceiptKind: MaintenanceReceiptKind = {
   classifyOnDisk({ profileDir, target }) {
     return classifyDbSlimmingReceiptOnDisk(profileDir, target);
   },
-  isAbsentSync({ profileDir, ownerId, receiptId }) {
-    const markerPath = dbSlimmingRequestPath(profileDir);
-    if (fileProvablyAbsentSync(markerPath) && fileProvablyAbsentSync(`${markerPath}.bak`)) {
-      return !hasDbSlimmingArtifactForReceipt(profileDir, ownerId, receiptId);
-    }
-    const request = readDbSlimmingRequestQuietly(profileDir);
-    return request !== undefined && (request === null || request.id !== receiptId);
-  },
-  holdsRecordSync({ profileDir, ownerId, receiptId }) {
-    const request = readDbSlimmingRequestQuietly(profileDir);
-    if (request?.id === receiptId) return true;
-    if (hasDbSlimmingArtifactForReceipt(profileDir, ownerId, receiptId)) return true;
-    try {
-      return readDbSlimmingResult(profileDir)?.id === receiptId;
-    } catch {
-      return false;
-    }
-  },
+  isAbsentSync: dbSlimmingReceiptAbsent,
+  holdsRecordSync: dbSlimmingHoldsRecord,
 };
 
 function otherKindHoldsRecord(others: readonly MaintenanceReceiptKind[], query: ReceiptRecordQuery): boolean {
