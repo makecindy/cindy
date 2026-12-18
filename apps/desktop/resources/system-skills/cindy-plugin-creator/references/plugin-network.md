@@ -352,51 +352,6 @@ const r = await cindy.fetch({
 文件名由主机消毒(只留文件名本体、剥路径与控制字符),你从头到尾拿不到
 绝对路径与文件字节;伪造/过期/写满的票据统一"票据无效"。
 
-**多连接(connections,可选)**:对接**自建实例**类服务(GitLab 私服、自托管
-API 等"每个用户地址都不一样"的场景)时用——静态 hosts 白名单写不出用户的
-域名,改声明"连接类型",地址与凭证由用户在你的 settingsHtml 里**成对多条**
-添加。声明形态见 §2 样例(`network.connections`,0–2 条声明;每条 1–64 字
-label + inject 注入形态 + 可选 maxConnections);声明了 connections 时 hosts
-可缺省(静态域名与动态连接至少有其一),声明 connections 必须同时声明
-settingsHtml。语义要点:
-
-- **动态白名单**:用户添加的每条地址并入本插件的放行域(精确匹配裸域,
-  不吃通配;https + 默认端口限制照旧)。**每次新增地址,主机都会弹一个
-  受信确认弹窗**(系统模态,不是你的页面)向用户摊牌"该插件请求添加连接
-  地址 xxx"——用户拒绝则添加失败(CONFIRM_DENIED),你的设置页如实提示即可;
-  同一地址更新 token/label 不再弹(放行面没变)。
-- **凭证只注入对应地址**:每条连接的 token 只会注入到那条连接自己的域名
-  请求(按声明的 inject.header/format);跳转到另一个连接地址时注入的是
-  那个地址自己的 token。inject 不允许声明 hosts(校验拒装)。
-- **cindy.fetch 无新参数**:照常发请求即可,URL 命中哪个连接就注入哪个
-  连接的凭证;地址没添加过 → 结构化"白名单外"错误(message 带"去设置页
-  添加连接"指引),token 缺失 → 结构化"凭证未配置"错误,原样转告用户。
-
-settingsHtml 里经 `/connections` 协议通道完成收单(token 只写不读,与
-/secrets 同纪律;tail = 主机截存的尾 4 位指纹,仅够用户回忆):
-
-```js
-// 状态回查(每条声明:上限 + 已添加的连接;零 token 字节):
-const list = await (await fetch('/connections')).json();
-// → [{ key:'gitlab', label:'GitLab 实例', maxConnections:4,
-//      connections:[{ id, host:'gitlab.example.com', label, isDefault, tail }] }]
-// 添加/更新一条连接(host = 小写裸域;新地址会触发主机受信确认弹窗,给用户等待提示):
-const r = await (await fetch('/connections/gitlab', {
-  method: 'POST',
-  body: JSON.stringify({ host: 'gitlab.example.com', token: 'glpat-xxx', label: '公司主库' }),
-})).json();
-// → { ok:true, connection } 或 { ok:false, error:
-//    'INVALID_HOST'|'INVALID_TOKEN'|'CONFIRM_DENIED'|'LIMIT'|'VAULT_WRITE_FAILED' }
-// 同 host 再 POST = 更新语义:只换 token/label,连接 id 稳定不变。
-// 删除 / 设默认连接:
-await fetch('/connections/gitlab/<connectionId>', { method: 'DELETE' });      // 204(幂等)
-await fetch('/connections/gitlab/default', { method: 'POST', body: JSON.stringify({ connectionId }) });  // 204
-```
-
-上限:connections 声明 ≤2 条;每条声明下用户可添加 ≤8 条连接(作者可用
-maxConnections 收紧到 1–8);token ≤4096 字符。新连接添加成功时主机会自动
-弹「连接地址已添加」的系统提示(带你的身份头,无需声明 notify)。
-
 其它硬边界:每个插件同时在途 4 个请求;媒体取件/上传共用全局串行闸,同时只
 处理一单(忙时返回结构化"正忙",稍后重试即可);重定向最多 3 跳且逐跳重验
 白名单。长任务可用下面的流式连接，或用"提交 + 轮询"两个工具拆开做;在一次
@@ -733,3 +688,50 @@ func Verify(token string) (userKey, release, kind string, err error) {
 ```
 
 示例里的插件 id 是占位符,换成你自己的;国内区把签发方换成 `https://auth.cindy.com.cn/api/auth/plugin-identity`,并分别配置。
+
+## 4.7.5 多连接(connections)
+
+**多连接(connections,可选)**:对接**自建实例**类服务(GitLab 私服、自托管
+API 等"每个用户地址都不一样"的场景)时用——静态 hosts 白名单写不出用户的
+域名,改声明"连接类型",地址与凭证由用户在你的 settingsHtml 里**成对多条**
+添加。声明形态见 §2 样例(`network.connections`,0–2 条声明;每条 1–64 字
+label + inject 注入形态 + 可选 maxConnections);声明了 connections 时 hosts
+可缺省(静态域名与动态连接至少有其一),声明 connections 必须同时声明
+settingsHtml。语义要点:
+
+- **动态白名单**:用户添加的每条地址并入本插件的放行域(精确匹配裸域,
+  不吃通配;https + 默认端口限制照旧)。**每次新增地址,主机都会弹一个
+  受信确认弹窗**(系统模态,不是你的页面)向用户摊牌"该插件请求添加连接
+  地址 xxx"——用户拒绝则添加失败(CONFIRM_DENIED),你的设置页如实提示即可;
+  同一地址更新 token/label 不再弹(放行面没变)。
+- **凭证只注入对应地址**:每条连接的 token 只会注入到那条连接自己的域名
+  请求(按声明的 inject.header/format);跳转到另一个连接地址时注入的是
+  那个地址自己的 token。inject 不允许声明 hosts(校验拒装)。
+- **cindy.fetch 无新参数**:照常发请求即可,URL 命中哪个连接就注入哪个
+  连接的凭证;地址没添加过 → 结构化"白名单外"错误(message 带"去设置页
+  添加连接"指引),token 缺失 → 结构化"凭证未配置"错误,原样转告用户。
+
+settingsHtml 里经 `/connections` 协议通道完成收单(token 只写不读,与
+/secrets 同纪律;tail = 主机截存的尾 4 位指纹,仅够用户回忆):
+
+```js
+// 状态回查(每条声明:上限 + 已添加的连接;零 token 字节):
+const list = await (await fetch('/connections')).json();
+// → [{ key:'gitlab', label:'GitLab 实例', maxConnections:4,
+//      connections:[{ id, host:'gitlab.example.com', label, isDefault, tail }] }]
+// 添加/更新一条连接(host = 小写裸域;新地址会触发主机受信确认弹窗,给用户等待提示):
+const r = await (await fetch('/connections/gitlab', {
+  method: 'POST',
+  body: JSON.stringify({ host: 'gitlab.example.com', token: 'glpat-xxx', label: '公司主库' }),
+})).json();
+// → { ok:true, connection } 或 { ok:false, error:
+//    'INVALID_HOST'|'INVALID_TOKEN'|'CONFIRM_DENIED'|'LIMIT'|'VAULT_WRITE_FAILED' }
+// 同 host 再 POST = 更新语义:只换 token/label,连接 id 稳定不变。
+// 删除 / 设默认连接:
+await fetch('/connections/gitlab/<connectionId>', { method: 'DELETE' });      // 204(幂等)
+await fetch('/connections/gitlab/default', { method: 'POST', body: JSON.stringify({ connectionId }) });  // 204
+```
+
+上限:connections 声明 ≤2 条;每条声明下用户可添加 ≤8 条连接(作者可用
+maxConnections 收紧到 1–8);token ≤4096 字符。新连接添加成功时主机会自动
+弹「连接地址已添加」的系统提示(带你的身份头,无需声明 notify)。
