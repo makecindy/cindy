@@ -82,6 +82,7 @@ function isSvgIconSrc(src: string): boolean {
 export function GhostPluginIcon({
   iconDataUrl,
   placeholderIconDataUrl,
+  iconAbsent = false,
   iconId,
   iconName,
   officialCatalog = false,
@@ -94,6 +95,7 @@ export function GhostPluginIcon({
 }: {
   iconDataUrl?: string;
   placeholderIconDataUrl?: string;
+  iconAbsent?: boolean;
   iconId: string;
   iconName: string;
   officialCatalog?: boolean;
@@ -119,16 +121,17 @@ export function GhostPluginIcon({
   const antigravity = isAntigravityPluginId(iconId) || (officialCatalog && isAntigravityPluginName(iconName));
   const primarySource = !antigravity ? ghostPluginIconSource(iconDataUrl) : undefined;
   const suppressedPrimary = !antigravity && Boolean(iconDataUrl) && !primarySource;
+  const unavailablePrimary = suppressedPrimary || iconAbsent;
   const resolvedIconDataUrl = primarySource && !failed ? primarySource : undefined;
   const ready = resolvedIconDataUrl ? isInstantIconSrc(resolvedIconDataUrl) || loadedSource === resolvedIconDataUrl : false;
   if (resolvedIconDataUrl && ready && (retainedLoaded?.iconId !== iconId || retainedLoaded.src !== resolvedIconDataUrl)) {
     setRetainedLoaded({ iconId, src: resolvedIconDataUrl });
-  } else if ((antigravity || suppressedPrimary) && retainedLoaded?.iconId === iconId) {
+  } else if ((antigravity || unavailablePrimary) && retainedLoaded?.iconId === iconId) {
     setRetainedLoaded(undefined);
   }
   const normalizedPlaceholder = !antigravity && !placeholderFailed ? ghostPluginIconSource(placeholderIconDataUrl) : undefined;
   const retainedPlaceholder =
-    !antigravity && !suppressedPrimary && retainedLoaded?.iconId === iconId && retainedLoaded.src !== primarySource
+    !antigravity && !unavailablePrimary && retainedLoaded?.iconId === iconId && retainedLoaded.src !== primarySource
       ? retainedLoaded.src
       : undefined;
   const candidatePlaceholder =
@@ -136,7 +139,7 @@ export function GhostPluginIcon({
       ? normalizedPlaceholder
       : retainedPlaceholder;
   const resolvedPlaceholder =
-    !suppressedPrimary && (!resolvedIconDataUrl || !ready) && candidatePlaceholder
+    !unavailablePrimary && (!resolvedIconDataUrl || !ready) && candidatePlaceholder
       ? candidatePlaceholder
       : undefined;
   const usingExplicitPlaceholder = Boolean(resolvedPlaceholder && resolvedPlaceholder === normalizedPlaceholder);
