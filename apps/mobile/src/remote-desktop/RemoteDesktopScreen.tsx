@@ -379,6 +379,7 @@ export function RemoteDesktopSession({
   idleTimeoutPolicy.current = idleTimeoutMinutes;
   const exitLock = useRef(false);
   const leaving = useRef(false);
+  const leaveAttempt = useRef(0);
   const [isLeaving, setIsLeaving] = useState(false);
   const [exitLockPending, setExitLockPending] = useState(false);
   const linkRef = useRef(link);
@@ -1829,6 +1830,7 @@ export function RemoteDesktopSession({
     options?: { requireStopConfirmed?: boolean },
   ) => {
     if (leaving.current) return;
+    const attempt = ++leaveAttempt.current;
     leaving.current = true;
     setIsLeaving(true);
     recovery.current.enabled = false;
@@ -1841,32 +1843,39 @@ export function RemoteDesktopSession({
     if (waitForStop) {
       const result = await ending;
       if (options?.requireStopConfirmed) {
-        if (
-          !alive.current ||
+        if (!alive.current) return;
+        const cancelled =
           !focusedRef.current ||
-          generation.current !== stopGeneration
-        )
-          return;
-        if (!result.ok) {
-          leaving.current = false;
-          setIsLeaving(false);
-          setExitLockPending(false);
-          setPrivacyStartUnsupported(false);
-          const reason =
-            remoteDesktopErrorCode(result.cause) ??
-            (result.cause instanceof Error
-              ? result.cause.message
-              : String(result.cause));
-          const mapped = remoteDesktopFailureKey(reason);
-          setError(
-            result.lockScreen
-              ? "lockOnExitFailed"
-              : mapped &&
-                  mapped !== "permissionHint" &&
-                  mapped !== "disconnected"
-                ? mapped
-                : "connectionError",
-          );
+          generation.current !== stopGeneration ||
+          getSceneAppState() !== "active";
+        if (!result.ok || cancelled) {
+          if (leaveAttempt.current === attempt) {
+            leaving.current = false;
+            setIsLeaving(false);
+            setExitLockPending(false);
+            if (!active.current && !connecting.current) {
+              if (!result.ok) {
+                setPrivacyStartUnsupported(false);
+                const reason =
+                  remoteDesktopErrorCode(result.cause) ??
+                  (result.cause instanceof Error
+                    ? result.cause.message
+                    : String(result.cause));
+                const mapped = remoteDesktopFailureKey(reason);
+                setError(
+                  result.lockScreen
+                    ? "lockOnExitFailed"
+                    : mapped &&
+                        mapped !== "permissionHint" &&
+                        mapped !== "disconnected"
+                      ? mapped
+                      : "connectionError",
+                );
+              } else if (focusedRef.current) {
+                setError((current) => current ?? "disconnected");
+              }
+            }
+          }
           return;
         }
       }
@@ -2232,6 +2241,7 @@ export function RemoteDesktopSession({
     ) {
       if (!presentation.current) void startPresentationRef.current();
     } else if (!focused) {
+      leaveAttempt.current++;
       leaving.current = true;
       setIsLeaving(true);
       if (active.current) {
@@ -2248,6 +2258,7 @@ export function RemoteDesktopSession({
       } else if (presentation.current) {
         send({ type: "presentation", enabled: false });
       }
+      leaveAttempt.current++;
       leaving.current = false;
       setIsLeaving(false);
       setExitLockPending(false);
@@ -3089,6 +3100,7 @@ export function RemoteDesktopSession({
         !presentation.current &&
         !actualPresentation.current
       ) {
+        leaveAttempt.current++;
         leaving.current = true;
         setIsLeaving(true);
         pausePresentation(true);

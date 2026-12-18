@@ -7379,6 +7379,45 @@ describe("remote desktop controls", () => {
     await act(async () => finishStop({ ok: true }));
     expect(fixture.routerPush).not.toHaveBeenCalled();
   });
+  it("cancels delayed remote terminal navigation on background and restores back and reconnect on foreground", async () => {
+    fixture.lockOnExit = true;
+    await connect();
+    let finishStop!: (value: unknown) => void;
+    let firstStop = true;
+    const original = fixture.invoke.getMockImplementation()!;
+    fixture.invoke.mockImplementation((...args) => {
+      if (args[2][0].op === "stop" && firstStop) {
+        firstStop = false;
+        return new Promise((resolve) => {
+          finishStop = resolve;
+        });
+      }
+      return original(...args);
+    });
+    act(() => button("operations").click());
+    const entry = host.querySelector<HTMLButtonElement>(
+      '[data-testid="remoteDesktop.remoteTerminal"]',
+    );
+    expect(entry).not.toBeNull();
+    await act(async () => entry!.click());
+    expect(fixture.routerPush).not.toHaveBeenCalled();
+    await act(async () => {
+      AppState.currentState = "background";
+      fixture.appState!("background");
+    });
+    await act(async () => finishStop({ ok: true }));
+    await act(async () => {
+      AppState.currentState = "active";
+      fixture.appState!("active");
+    });
+    expect(fixture.routerPush).not.toHaveBeenCalled();
+    expect(host.textContent).toContain("remoteDesktop.disconnected");
+    expect(button("connect")).not.toBeNull();
+    await act(async () => button("connect").click());
+    expect(requests().filter((r) => r.op === "start")).toHaveLength(2);
+    await act(async () => button("back").click());
+    expect(goBackGuarded).toHaveBeenCalledTimes(1);
+  });
   it.each([
     [true, "DESKTOP_LOCK_FAILED", "remoteDesktop.lockOnExitFailed"],
     [false, "DESKTOP_STOP_FAILED", "remoteDesktop.connectionError"],
