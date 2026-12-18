@@ -105,7 +105,7 @@ export function drawStory(
   };
   c.save();
   const timeline = story.timeline;
-  const position = chapter?.kind === 'timeline' ? timelinePosition(timeline.length, chapter, ms) : 0;
+  const position = chapter?.kind === 'timeline' ? timelinePosition(story.dayTimes, ms) : 0;
   const station = Math.round(position);
   const selected = timeline[station];
   const leaders = selected.leaders;

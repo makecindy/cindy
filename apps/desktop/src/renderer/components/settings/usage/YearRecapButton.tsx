@@ -27,14 +27,7 @@ import { USAGE_DEVICE_ALL, USAGE_DEVICE_LOCAL } from './UsageDeviceSelect';
 import { buildYearRecaps, recapScenes, sceneDuration, type YearRecap, type RecapScene } from './yearRecap';
 import { recapThemes, type RecapTheme } from './recapThemes';
 import { getCachedProvidersSnapshot, hasProvidersSnapshotLoadFailed } from '@/lib/providersSnapshotStore';
-import {
-  analyzeYear,
-  currentConnections,
-  cursorPosition,
-  seekPeriod,
-  storyFrames,
-  storyWords,
-} from './recapStory';
+import { analyzeYear, currentConnections, cursorPosition, storyFrames, storyWords } from './recapStory';
 import { createRecapMovie } from './recapMovie';
 
 function Cover({
@@ -146,6 +139,7 @@ function Player({
   const last = page === scenes.length - 1;
   const scene = scenes[page];
   const timeline = scene.chapter?.kind === 'timeline' ? data.story?.timeline : undefined;
+  const dayTimes = timeline && data.story?.dayTimes;
   const selectedPeriod = timeline?.[periodIndex];
   const periodLabel = selectedPeriod
     ? [
@@ -246,7 +240,7 @@ function Player({
     if (!movie || !shown) return;
     const draw = (ms: number) => {
       try {
-        if (timeline && scene.chapter) setPeriodIndex(cursorPosition(timeline.length, scene.chapter, ms));
+        if (dayTimes) setPeriodIndex(cursorPosition(dayTimes, ms));
         movie.draw(scene, page, ms, source);
       } catch {
         setTheme('mountains');
@@ -255,9 +249,9 @@ function Player({
       }
     };
     const drawCurrent = () => {
-      if (timeline && scene.chapter && (paused || reduced)) {
-        const index = cursorPosition(timeline.length, scene.chapter, time.current);
-        draw(seekPeriod(timeline.length, scene.chapter, index));
+      if (dayTimes && (paused || reduced)) {
+        const index = cursorPosition(dayTimes, time.current);
+        draw(dayTimes[index]);
       } else draw(reduced || ended ? sceneDuration(scene) / 2 : time.current);
     };
     drawCurrent();
@@ -277,10 +271,8 @@ function Player({
         }
         if (
           !reduced ||
-          (timeline &&
-            scene.chapter &&
-            cursorPosition(timeline.length, scene.chapter, time.current) !==
-              cursorPosition(timeline.length, scene.chapter, time.current - delta))
+          (dayTimes &&
+            cursorPosition(dayTimes, time.current) !== cursorPosition(dayTimes, time.current - delta))
         )
           drawCurrent();
       }
@@ -288,15 +280,11 @@ function Player({
     };
     frame = requestAnimationFrame(update);
     return () => cancelAnimationFrame(frame);
-  }, [scene, page, last, shown, paused, reduced, movie, source, ended, timeline]);
+  }, [scene, page, last, shown, paused, reduced, movie, source, ended, dayTimes]);
 
   function seek(to: number, play = false) {
     if (to < 0 || to >= scenes.length) return;
-    time.current = play
-      ? 0
-      : scenes[to].chapter?.kind === 'timeline'
-        ? seekPeriod(data.story!.timeline.length, scenes[to].chapter!, 0)
-        : sceneDuration(scenes[to]) / 2;
+    time.current = play || scenes[to].chapter?.kind === 'timeline' ? 0 : sceneDuration(scenes[to]) / 2;
     setEnded(false);
     setCopied('ready');
     setPage(to);
@@ -304,8 +292,8 @@ function Player({
   }
 
   function inspectPeriod(i: number) {
-    if (!timeline || !scene.chapter) return;
-    const elapsed = seekPeriod(timeline.length, scene.chapter, i);
+    if (!dayTimes) return;
+    const elapsed = dayTimes[i];
     time.current = elapsed;
     setPaused(true);
     setPeriodIndex(i);

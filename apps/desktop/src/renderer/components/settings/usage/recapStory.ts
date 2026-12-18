@@ -162,6 +162,7 @@ export function analyzeYear(
     },
     periods,
     timeline,
+    dayTimes: planDayTimes(timeline),
     daily,
     changes,
     longest,
@@ -170,15 +171,51 @@ export function analyzeYear(
   };
 }
 export type Story = NonNullable<ReturnType<typeof analyzeYear>>;
-export function timelinePosition(count: number, chapter: StoryPage, elapsed: number) {
-  const end = count - 1;
-  return Math.max(0, Math.min(end, (elapsed * end) / (chapter.durationMs ?? RECAP_PAGE_MS)));
+type RankedDay = { tokens: number; top: { model: number; rank: number }[] };
+
+function planDayTimes(days: RankedDay[]) {
+  if (days.length < 2) return [0];
+  const weights = days.slice(1).map((day, i) => {
+    const prev = days[i];
+    if (!day.tokens && !prev.tokens) return 8;
+    const leadChanged = day.top[0]?.model !== prev.top[0]?.model;
+    const ranksChanged =
+      day.top.length !== prev.top.length ||
+      day.top.some(({ model, rank }, j) => prev.top[j]?.model !== model || prev.top[j]?.rank !== rank);
+    return 70 + (leadChanged ? 180 : ranksChanged ? 70 : 0);
+  });
+  const sum = (values: number[]) => values.reduce((a, b) => a + b, 0);
+  const duration = Math.min(28000, 4000 + Math.round(sum(weights) / 1000) * 1000);
+  const smooth = weights.map(
+    (weight, i) => ((weights[i - 1] ?? weight) + 2 * weight + (weights[i + 1] ?? weight)) / 4,
+  );
+  const minimum = weights.map((_, i) => {
+    if (i === 0 || i === weights.length - 1) return 160;
+    return days[i].tokens || days[i + 1].tokens ? 48 : 4;
+  });
+  const scale = (duration - sum(minimum)) / sum(smooth);
+  const times = [0];
+  for (const [i, weight] of smooth.entries()) {
+    times.push(times[i] + minimum[i] + weight * scale);
+  }
+  times[times.length - 1] = duration;
+  return times;
 }
-export function cursorPosition(count: number, chapter: StoryPage, elapsed: number) {
-  return Math.round(timelinePosition(count, chapter, elapsed));
+
+export function timelinePosition(times: number[], elapsed: number) {
+  let left = 0,
+    right = times.length - 1;
+  if (elapsed <= 0) return 0;
+  if (elapsed >= times[right]) return right;
+  while (right - left > 1) {
+    const mid = Math.floor((left + right) / 2);
+    if (times[mid] <= elapsed) left = mid;
+    else right = mid;
+  }
+  return left + (elapsed - times[left]) / (times[right] - times[left]);
 }
-export function seekPeriod(count: number, chapter: StoryPage, index: number) {
-  return (index * (chapter.durationMs ?? RECAP_PAGE_MS)) / Math.max(1, count - 1);
+export function cursorPosition(times: number[], elapsed: number) {
+  return Math.round(timelinePosition(times, elapsed));
 }
 export const storyKeys = [
   'lead',
@@ -218,7 +255,7 @@ export function storyFrames(
 ): RecapScene[] {
   const story = data.story;
   if (!story) return base;
-  const { models, engines, combo, periods, daily, computers, connections } = story;
+  const { models, engines, combo, dayTimes, daily, computers, connections } = story;
   const format = (n: number) => formatRecapTokens(n, language);
   const pages: RecapScene[] = [];
   let startMs = 0;
@@ -232,16 +269,15 @@ export function storyFrames(
     pages.push({ title, value, note, chapter: { kind, language, words, startMs, durationMs } });
     startMs += durationMs;
   }
-  push('intro', base[0].title, base[0].value, base[4].note);
-  push('models', words.models, models[0].name, format(models[0].tokens));
-  if (periods.length > 1) {
-    const bars = Math.ceil((periods.length * 1700) / RECAP_PAGE_MS);
+  push('intro', base[0].title, base[0].value, base[4].note, 2500);
+  push('models', words.models, models[0].name, format(models[0].tokens), models.length > 3 ? 4000 : 3000);
+  if (dayTimes.length > 1) {
     push(
       'timeline',
       daily ? words.daily : words.weekly,
       words.share,
       words.changes + ' · ' + story.changes,
-      bars * RECAP_PAGE_MS,
+      dayTimes[dayTimes.length - 1],
     );
   }
   const { longest } = story;
@@ -251,10 +287,16 @@ export function storyFrames(
           longest.length,
         )
       : longest.length + ' ' + words.weeks;
-    push('lead', words.lead, models[longest.model].name, duration);
+    push('lead', words.lead, models[longest.model].name, duration, 3500);
   }
-  push('engines', words.engines, engines[0].name, format(engines[0].tokens));
-  push('pair', words.pair, combo.model, combo.engine + ' · ' + format(combo.tokens));
+  push(
+    'engines',
+    words.engines,
+    engines[0].name,
+    format(engines[0].tokens),
+    engines.length > 3 ? 4000 : 3000,
+  );
+  push('pair', words.pair, combo.model, combo.engine + ' · ' + format(combo.tokens), 2500);
   if (computers || connections?.providers)
     push(
       'setup',
@@ -268,6 +310,7 @@ export function storyFrames(
             connections.providers +
             (connections.accounts ? ' · ' + words.accounts + ' ' + connections.accounts : '')
         : '',
+      3500,
     );
   pages.push({ ...base[4], chapter: { kind: 'end', language, words, startMs } });
   return pages;

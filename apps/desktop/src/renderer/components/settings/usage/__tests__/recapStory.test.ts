@@ -4,7 +4,6 @@ import {
   currentConnections,
   cursorPosition,
   timelinePosition,
-  seekPeriod,
   storyFrames,
   storyWords,
 } from '../recapStory';
@@ -136,56 +135,87 @@ describe('Cindy usage story', () => {
     ]);
     expect(story.periods[0].shares[story.periods[0].top[1].model]).toBeCloseTo(21 / 85);
   });
-  it('moves every frame without expanding the weekly timeline or changing calendar streaks', () => {
-    const { year, story } = sample(
+  function yearFrames({ year, story }: ReturnType<typeof sample>) {
+    const base = recapScenes(year, 'en', {
+      title: 'year',
+      first: 'start',
+      active: 'active',
+      cache: 'cache',
+      streak: 'streak',
+      peak: 'peak',
+    });
+    return storyFrames({ ...year, story }, base, storyWords(String), 'en');
+  }
+  const date = (i: number) => new Date(Date.UTC(2024, 0, 1 + i)).toISOString().slice(0, 10);
+  function historyOf(count: number, model: (i: number) => string) {
+    return sample(
+      Array.from({ length: count }, (_, i) => row(date(i), model(i), 1)),
+      date(count - 1),
+    );
+  }
+  it('moves continuously over long idle stretches without losing calendar weeks or active dates', () => {
+    const record = sample(
       [row('2026-06-11', 'A', 1), row('2026-06-18', 'A', 2), row('2026-12-18', 'B', 3)],
       '2026-12-18',
     );
+    const { story } = record;
     expect(story.periods).toHaveLength(28);
     expect(story.timeline).toHaveLength(191);
     expect(story.longest.length).toBe(2);
-    const base = recapScenes(year, 'en', {
-      title: 'year',
-      first: 'start',
-      active: 'active',
-      cache: 'cache',
-      streak: 'streak',
-      peak: 'peak',
-    });
-    const frames = storyFrames({ ...year, story }, base, storyWords(String), 'en');
-    const chapter = frames.find((s) => s.chapter?.kind === 'timeline')!.chapter!;
-    expect(chapter.durationMs).toBe(48000);
-    expect(frames.reduce((sum, s) => sum + sceneDuration(s), 0)).toBe(76000);
-    const count = story.timeline.length;
-    const points = Array.from({ length: 48 * 24 }, (_, i) =>
-      timelinePosition(count, chapter, (i * 1000) / 24),
+    const frames = yearFrames(record);
+    const duration = sceneDuration(frames.find((s) => s.chapter?.kind === 'timeline')!);
+    expect(duration).toBe(story.dayTimes.at(-1));
+    expect(duration).toBeLessThan(historyOf(191, () => 'A').story.dayTimes.at(-1)!);
+    const points = Array.from({ length: (duration * 24) / 1000 }, (_, i) =>
+      timelinePosition(story.dayTimes, (i * 1000) / 24),
     );
     expect(points.every((p, i) => !i || p > points[i - 1])).toBe(true);
-    expect(new Set(points.map(Math.round)).size).toBe(count);
-    expect(timelinePosition(count, chapter, 24000)).toBe(95);
+    const shown = new Set(points.map(Math.round));
+    expect(story.timeline.every((day, i) => !day.tokens || shown.has(i))).toBe(true);
   });
-  it('keeps day-level scrubbing aligned with the export', () => {
-    const { year, story } = sample([row('2026-01-01', 'A', 1), row('2026-12-31', 'B', 1)], '2026-12-31');
-    const base = recapScenes(year, 'en', {
-      title: 'year',
-      first: 'start',
-      active: 'active',
-      cache: 'cache',
-      streak: 'streak',
-      peak: 'peak',
-    });
-    const frames = storyFrames({ ...year, story }, base, storyWords(String), 'en');
-    const chart = frames.find((s) => s.chapter?.kind === 'timeline')!;
-    expect(sceneDuration(chart)).toBeGreaterThanOrEqual(1700 * story.periods.length);
-    expect(frames.at(-1)?.chapter?.startMs).toBe(
-      frames.slice(0, -1).reduce((sum, s) => sum + sceneDuration(s), 0),
-    );
+  it('slows down around a lead change and allocates more time for a busy year', () => {
+    const stable = historyOf(90, () => 'A').story;
+    const changing = historyOf(90, (i) => (i < 40 ? 'A' : 'B')).story;
+    const busy = historyOf(90, (i) => (i % 2 ? 'A' : 'B')).story;
+    const t = changing.dayTimes;
+    expect(t[43] - t[42]).toBeGreaterThan(t[23] - t[22]);
+    expect(busy.dayTimes.at(-1)!).toBeGreaterThan(stable.dayTimes.at(-1)!);
+    const reorder = sample([
+      row('2026-01-01', 'A', 10),
+      row('2026-01-01', 'B', 5),
+      row('2026-01-03', 'A', 10),
+      row('2026-01-03', 'B', 4),
+      row('2026-01-03', 'C', 2),
+      row('2026-01-04', 'A', 10),
+      row('2026-01-04', 'C', 4),
+      row('2026-01-04', 'B', 2),
+      row('2026-01-05', 'A', 10),
+      row('2026-01-05', 'C', 4),
+      row('2026-01-05', 'B', 2),
+      row('2026-01-06', 'A', 10),
+      row('2026-01-06', 'C', 4),
+      row('2026-01-06', 'B', 2),
+    ]);
+    const marks = reorder.story.dayTimes;
+    expect(marks[3] - marks[2]).toBeGreaterThan(marks[5] - marks[4]);
+  });
+  it('keeps scrubbing aligned with export and shows every active day even in a busy leap year', () => {
     for (const count of [2, 7, 19, 28, 53, 191, 365, 366]) {
-      for (let i = 0; i < count; i++) {
-        const ms = seekPeriod(count, chart.chapter!, i);
-        expect(cursorPosition(count, chart.chapter!, ms)).toBe(i);
-      }
-      expect(cursorPosition(count, chart.chapter!, sceneDuration(chart))).toBe(count - 1);
+      const record = historyOf(count, (i) => (i % 2 ? 'A' : 'B'));
+      const frames = yearFrames(record);
+      const times = record.story.dayTimes;
+      const duration = times[count - 1];
+      expect(duration).toBe(sceneDuration(frames.find((s) => s.chapter?.kind === 'timeline')!));
+      expect(frames.at(-1)?.chapter?.startMs).toBe(
+        frames.slice(0, -1).reduce((sum, s) => sum + sceneDuration(s), 0),
+      );
+      expect(frames.reduce((sum, s) => sum + sceneDuration(s), 0)).toBeLessThanOrEqual(52000);
+      const rendered = new Set(
+        Array.from({ length: (duration * 24) / 1000 }, (_, i) => cursorPosition(times, (i * 1000) / 24)),
+      );
+      expect(rendered.size).toBe(count);
+      for (const [index, ms] of times.entries()) expect(cursorPosition(times, ms)).toBe(index);
+      expect(cursorPosition(times, duration + 50)).toBe(count - 1);
     }
   });
   it('omits the edition if daily totals do not reconcile and hides unknown identifiers', () => {
