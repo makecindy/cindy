@@ -2,13 +2,17 @@ import type { TFunction } from 'i18next';
 import { CONTEXT_OVERFLOW_REASON, PROVIDER_CONTEXT_LENGTH_EXCEEDED_REASON, isContextOverflowErrorMessage, isContextOverflowReason } from '@cindy/maker-shared/context-overflow-error';
 import type { ReconnectHandoff } from '../../../shared/agentInputQueue';
 import {
+  CLAUDE_SESSION_LOGIN_MISMATCH_REASON,
   UPSTREAM_SERVER_ERROR_REASON,
   ACP_BYOK_MODEL_RELAY_REVOKED_REASON,
   ACP_BYOK_PLUGIN_BINDING_REMOVED_REASON,
   GATEWAY_PROXY_TOKEN_INVALID_REASON,
   isAcpAccountLicenseRequiredError,
+  isAcpSourceUnavailableError,
   isAcpPluginUpdateInterruption,
+  isAcpTransientExecutorStepErrorMessage,
   isAcpAccountVerificationRequiredError,
+  isClaudeSessionOwnerRefusedError,
   isProviderSafetyRefusalError,
   isRemoteCompactEncryptedContentError,
   PROVIDER_SAFETY_REFUSAL_REASON,
@@ -22,6 +26,7 @@ import { UPSTREAM_OVERLOAD_REASON } from '@/utils/overloadError';
 import { UPSTREAM_STREAM_INTERRUPTED_REASON } from '@/utils/streamInterruptError';
 
 export const ERROR_REASON_I18N_KEYS: Record<string, string> = {
+  [CLAUDE_SESSION_LOGIN_MISMATCH_REASON]: 'chat.errorBanner.claudeSessionLoginMismatch',
   request_budget_exceeded: 'chat.errorBanner.requestBudgetExceeded',
   user_model_access_denied: 'chat.errorBanner.modelAccessDenied',
   'malformed-tool-markup': 'logic.errors.malformedToolMarkup',
@@ -83,6 +88,7 @@ export function errorReasonI18nKey(reason: string | null | undefined, message: s
     return 'newChat.sourceDisconnected.description';
   }
   if (isAcpPluginUpdateInterruption(message, reason)) return 'chat.errorBanner.acpPluginUpdateInterrupted';
+  if (isAcpTransientExecutorStepErrorMessage(message, reason)) return 'chat.errorBanner.acpExecutorStepInterrupted';
   if (message.startsWith('provider-rejected-before-dispatch: [ACP_IMAGE_PROMPT_TOO_LARGE] ')) {
     return 'chat.errorBanner.acpImagePromptTooLarge';
   }
@@ -107,11 +113,17 @@ export function errorReasonI18nKey(reason: string | null | undefined, message: s
   if (isProviderSafetyRefusalError(message, reason)) {
     return 'chat.errorBanner.providerSafetyRefusal';
   }
+  if (isClaudeSessionOwnerRefusedError(message, reason)) {
+    return 'chat.errorBanner.claudeSessionLoginMismatch';
+  }
   if (isAcpAccountVerificationRequiredError(message, reason)) {
     return 'chat.subscriptionAccountError.verificationRequired';
   }
   if (isAcpAccountLicenseRequiredError(message, reason)) {
     return 'chat.subscriptionAccountError.licenseRequired';
+  }
+  if (isAcpSourceUnavailableError(message, reason)) {
+    return 'chat.subscriptionAccountError.sourceUnavailable';
   }
   if (!reason && isContextOverflowErrorMessage(message)) return 'chat.errorBanner.contextOverflow';
   return reason ? ERROR_REASON_I18N_KEYS[reason] : undefined;

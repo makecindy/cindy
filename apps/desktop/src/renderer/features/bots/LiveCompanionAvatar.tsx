@@ -1,15 +1,22 @@
-import { useMemo } from 'react';
-import { mergeTeammateTaskStatus, resolveTeammateStatus } from '@cindy/maker-shared/teammate-status';
+import { useMemo, useSyncExternalStore } from 'react';
+import { resolveTeammateStatus } from '@cindy/maker-shared/teammate-status';
+import {
+  getDataOwnerGeneration,
+  subscribeDataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 import { useAgentIslandActivityMap } from '@/state/agentIslandActivity';
 import { useBotProfiles, useBotUnreadCounts, type BotProfile } from './botStore';
 import { withoutBotHiddenLanes } from './botGroupLane';
 import { useCompanionCloud } from './companionCloudStore';
 import { cloudRemoteBots } from './companionCloudPresentation';
-import { useRemoteBots } from './useRemoteBots';
+import { useRemoteBots, useRemoteCindyIds } from './useRemoteBots';
 import { useBotGroupList } from './botGroupStore';
 import { useCompanionNestedTasks } from './useCompanionNestedTasks';
+import { taskCreatorFilterKey } from './cindyDeviceRoster';
+import { usePartnerTaskDoneAckMap } from './partnerTaskDoneAckStore';
 import { isRemoteBotUnread } from './remoteBotRoster';
 import { resolveCompanionCatState, type CompanionCatState } from './companionCatState';
+import { companionCatTaskStatus } from './companionCatTaskStatus';
 import {
   isCompanionTypingActive,
   isCompanionVoiceActive,
@@ -39,13 +46,23 @@ function resolveLocalRunningActivity(
   return delegatedRunning ?? canonicalActivity;
 }
 
+const subscribeDataOwner = (listener: () => void) =>
+  typeof subscribeDataOwnerGeneration === 'function'
+    ? subscribeDataOwnerGeneration(listener)
+    : () => {};
+
+const readDataOwnerId = () => getDataOwnerGeneration()?.dataOwnerId ?? null;
+
 function useCompanionLiveCatState(bot: BotChatIdentity): CompanionCatState {
+  const dataOwnerId = useSyncExternalStore(subscribeDataOwner, readDataOwnerId);
+  const taskDoneAckByKey = usePartnerTaskDoneAckMap(dataOwnerId);
   const islandActivity = useAgentIslandActivityMap();
   const voiceActiveIds = useCompanionVoiceActiveIds();
   const typingActiveIds = useCompanionTypingActiveIds();
   const localBots = useBotProfiles();
   const unreadByBotId = useBotUnreadCounts();
   const cloud = useCompanionCloud();
+  const cindyIds = useRemoteCindyIds();
   const rosterRemoteBots = useRemoteBots();
   const remoteBots = useMemo(
     () => cloudRemoteBots(cloud, rosterRemoteBots),
@@ -58,6 +75,11 @@ function useCompanionLiveCatState(bot: BotChatIdentity): CompanionCatState {
   const sessionId = bot.sessionId ?? canonicalSession ?? null;
   const partnerSessionId = canonicalSession ?? sessionId;
   const templateId = localBot?.templateId ?? remote?.templateId ?? bot.templateId;
+  const normalizedTemplateId = cindyIds.has(bot.id) ? 'cindy' : templateId;
+  const taskDoneAck = {
+    acknowledgements: taskDoneAckByKey,
+    partnerKey: taskCreatorFilterKey({ id: bot.id, deviceId: bot.deviceId, templateId: normalizedTemplateId }, cloud),
+  };
   const partners = useMemo(() => [{
     rowKey: bot.id,
     bot: { id: bot.id, deviceId: bot.deviceId, sessionId: partnerSessionId, templateId },
@@ -81,7 +103,7 @@ function useCompanionLiveCatState(bot: BotChatIdentity): CompanionCatState {
     const online = remote ? remote.online : true;
     return resolveCompanionCatState({
       hasPendingChoice: remote?.hasPendingChoice,
-      status: mergeTeammateTaskStatus(status ?? 'idle', nestedSummary),
+      status: companionCatTaskStatus(status ?? 'idle', nestedSummary, { taskDoneAck }),
       activity: directActivity ?? remote?.teammateActivity,
       workingPhase: directActivity?.workingPhase ?? remote?.generation?.phase,
       online,
@@ -111,7 +133,7 @@ function useCompanionLiveCatState(bot: BotChatIdentity): CompanionCatState {
 
   return resolveCompanionCatState({
     hasPendingChoice: localBot?.hasPendingChoice,
-    status: mergeTeammateTaskStatus(status ?? 'idle', nestedSummary),
+    status: companionCatTaskStatus(status ?? 'idle', nestedSummary, { taskDoneAck }),
     activity,
     workingPhase: activity?.workingPhase,
     online: true,

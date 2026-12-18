@@ -1,4 +1,5 @@
 import { ipcRenderer } from 'electron';
+import { installBrowserPopupIntent } from './browserPopupIntent';
 import { installHtmlPreviewFit } from './fitHtmlPreview';
 import { installGuestSwipeNavigation } from './guestSwipeNavigation';
 
@@ -792,7 +793,19 @@ function enterMode(payload: BrowserCommentEnterModePayload): void {
     selectElement(el, e.clientX, e.clientY, e.metaKey || e.ctrlKey);
   };
   const onKeyDown = (e: KeyboardEvent) => {
-    if (e.key !== 'Escape') return;
+    if (
+      e.key !== 'Escape' ||
+      e.defaultPrevented ||
+      e.repeat ||
+      e.isComposing ||
+      e.keyCode === 229 ||
+      e.altKey ||
+      e.ctrlKey ||
+      e.metaKey ||
+      e.shiftKey
+    ) {
+      return;
+    }
     if (s.pending) return;
     e.preventDefault();
     e.stopPropagation();
@@ -973,5 +986,6 @@ ipcRenderer.on(BROWSER_COMMENT_DESIGN_RESET_CHANNEL, () => {
   }
 });
 
+if (process.isMainFrame) installBrowserPopupIntent();
 installHtmlPreviewFit();
 installGuestSwipeNavigation({ isDisabled: () => state !== null });

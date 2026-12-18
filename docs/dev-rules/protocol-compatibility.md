@@ -71,10 +71,24 @@ try {
 - 执行端在启动原生会话之前确认所有可用订阅账号均不支持请求模型时，启动失败回包可带错误码 `PLUGIN_ENGINE_ACCOUNT_MODEL_UNAVAILABLE`。新发起端只对未启动且收到该明确拒绝的组任务尝试其他成员；旧端仍使用原错误消息，不根据未知错误码重发。
 - 只有 Desktop 发起本机插件引擎组任务。已有原生会话不自动跨电脑迁移。组的任务切换建议可返回 `kind: 'plugin-switch'`、`memberKey` 和 `label`；不认识此建议的旧界面忽略它。用户确认后执行既有任务交接，使用同账号的目标引擎；不转移插件原生会话 ID。
 
+## Node Host 为同账号电脑运行内置引擎
+
+- Node Host 沿用 `maker:remote-agent:v1` 的 `caps`、`open` 与 `fork` 结构，不新增通道或能力位。`caps.agents` 按 Host 已登记的引擎如实声明 `claude-code`、`codex`、`pi` 是否可用，并声明 `nativeFork: true`；旧 Host 对三者一律返回 `available: false`。
+- 只接受同账号控制端。来源须开启远程调用并通过远程模型范围，否则返回 `REMOTE_AGENT_PROVIDER_NOT_ALLOWED`；分享来宾和供应商组任务返回 `REMOTE_AGENT_UNSUPPORTED`。Host 仍不声明 `guestRelay`、`directGuestExecution`、`runtimeSelectionReceipt` 和 `nativeHistoryTransfer`。
+- 同账号控制端不变，照旧直接发起 `open`：旧 Host 仍以 `REMOTE_AGENT_UNSUPPORTED` 拒绝，新 Host 正常启动。
+
 ## Orca Worker 归档原因
 
 - `maker:remote-agent:v1` 的 `worker-archive` 请求追加可选 `acceptsArchiveReasons: true`。供应端只对带此声明的执行设备在本轮仍有未确认关闭的实例、停机标记或不可确认的中转运行时返回 `REMOTE_AGENT_WORKER_UNCLOSED`；未声明时照旧返回 `REMOTE_AGENT_UNAVAILABLE`。它不是停机回执，Worker 保留。旧供应端忽略该字段。
 - `maker:orca:remote-worker:caps` 追加 `archiveReasons: true`。执行设备归档失败且缺少该位时，Lead 在原提示后补充更新 Worker 所在电脑的建议；探测失败时不补充，不改变保留结论。
+
+## 同账号远程 Worker 自有 worktree
+
+- 设备能力 `maker:orca:remote-worker:caps` 追加可选 `ownedWorktree: 1`。目前只由 Desktop 执行端声明。新 Lead 仅向声明能力的目标发送 `maker:orca:remote-worker:worktree:v1`，不会退回普通 open、本机创建或其他设备。旧执行端在写入前拒绝新通道，Node Host 明确返回不支持。旧 Lead 与新端继续使用原 open、archive 和 release 载荷。
+- 新通道通过同账号远程控制调用，`open` 必须指定执行电脑上已授权的项目。四个动作 `open`、`status`、`archive`、`abandon` 都按 Lead 会话、团队、Worker 与目标会话四个 ID 关联。只有 `status` 是只读并可重试的设备请求；写请求结果未知时保留原 ID，禁止换 ID 或回退旧通道。确认完整检出、任务绑定和启动后才返回 `ready`。归档结算后保留普通任务的恢复入口。
+- 本机 Host 的执行设备列表、合同指纹、移动端和中转帧保持原协议。新旧版本组合验证时，尤其覆盖「能力探测成功后连接改接到旧端」，并核实旧端零工作树、零任务写入。
+- 执行电脑确认创建失败且没有遗留检出、分支或会话时，保存终态，并在原有 `abandoned` 结果追加可选的 `creationFailure`。同一编号重放返回相同失败。新 Lead 核对四个编号后释放待创建占位。旧 Lead 忽略附加字段，仍可用原编号归档来确认已清理。缺失回执或清理未确认时继续保留原编号。
+- 未创建会话的请求也可按原编号归档或放弃。执行端先封住迟到的创建，只有预备记录和创建时保存的物理身份都能核对时才回收。确认无会话和运行时后，如果必须保留目录，可返回终态 `abandoned` 并追加可选的 `retainedWorktreePath`，无法确认路径时为 `null`。Lead 核对四个编号后释放占位，旧 Lead 忽略附加字段。目录路径仅供显示。
 
 ## 消息来源定位
 
@@ -86,6 +100,14 @@ try {
 - 可选 ACP v1 扩展，不增加 ACP 方法、不改主协议、`ghost.json`、作者清单或 `PUT /harnesses`。普通任务的宿主在 `initialize` 请求的 `_meta.cindy.contextSnapshot` 追加 `{version:1}`；理解的引擎可在回包同字段回复 `{version:1,maxUtf8Bytes}`，上限需为正安全整数。
 - 双方同意且文本不大于两方预算（宿主最多 32 KiB UTF-8）时，`session/new|load|resume` 的同字段带 `{version:1,snapshotId,text}`。插件在系统级仅装入一次，成功结果同字段回 `{snapshotId}`；未确认不派发用户轮次。本次不同时发送旧 `systemPrompt` 或在消息重复附加快照。缺声明、未知版本或超预算按旧流程；在旧宿主上运行的新插件也须保留旧流程。快照 ID 仅用于关联回执，不授予权限。
 - 不持久化正文，不锁定旧会话的方式，不新增 Device Link 载荷。同次 Cindy 运行且授权范围相同的缓存命中可复用，降级补一次；缓存淘汰后再次打开或冷恢复时按启动时数据重建，不记忆前一次协商方式。短路回退不改原有工具、撤权或派发规则。压缩沿用 `session/update` 中 `usage_update._meta.cindy.compacted: true`，使用快照时只恢复需要的动态提示。
+
+## ACP 插件需要用户处理的错误
+
+插件在 `session/new` 或 `session/prompt` 失败时可用 JSON-RPC 错误码 `-32603`，在现有 `error.data._meta.cindy` 放入 `{ kind: "action-required", userMessage, userMessages?, action? }`。有效的 `action-required` 优先于旧登录错误码 `-32000`。`session/load` 与 `session/resume` 暂不使用此类别，旧 Cindy 可能把非账号错误当成历史会话无法恢复。
+
+`userMessage` 是必填纯文本。宿主清除控制字符和敏感内容后保留最多 300 个 Unicode 字符，清洗后为空时仍按旧规则处理错误。`userMessages` 可提供最多 16 条相同长度上限的翻译，键用语言标签，忽略无效项。显示端按自己的界面语言选择完整标签或基础语言，最后回退到 `userMessage`。首版唯一支持的 `action` 为 `open-plugin-settings`，插件有设置页且任务允许打开本机设置时才提供入口。未知动作被忽略。IM 展示同一提示，无自动重试或账号切换。
+
+任务错误照旧携带回退 `message`，新增 `reason: "acp-action-required"` 和可选 `actionRequired: { userMessages?, action? }`。原任务事件、消息内容和输入投影均可传递该对象，旧客户端可忽略它并使用 `message`。不新增通道或能力位，中转继续透传现有载荷。宿主日志只记录分类、已识别动作和是否提供翻译。
 
 ## 本机企业 BYOK 模型转发
 
@@ -101,6 +123,12 @@ BYOK 只开放 `POST /v1/messages`，保持查询参数，直接将 `model` 改�
 
 
 仅当前企业目录明确绑定的 Anthropic Messages 模型使用目录思考档位。ACP `session/new`、`session/load`、`session/resume`、`session/prompt` 可附带 `_meta.cindy.byokModelEffort: { efforts, effort }`，其中 `efforts` 是目录声明的有效档位，`effort` 是当前任务档位，未指定时为 `null`。未声明有效档位时省略此扩展。插件可以忽略它，宿主不要求回执，也不为这条路径调用 `session/set_config_option`。本机转发向缺少 `output_config.effort` 的请求补入当前档位，保留插件提交的字段；其他 ACP 任务和非绑定转发沿用原来的请求和配置协商。
+
+### 手机控制任务所在电脑时的企业 BYOK 选模
+
+手机在现有 `maker:provider:list` 的 `capabilities` 和控制链路已有的能力列表声明 `mobile-bound-byok-picker-v1`。同账号 Desktop 在该目录响应附上 `mobileBoundByok: { version: 1, routes }`。每条路线包含供应商 ID、模型 ID 和名称、带供应商后缀的 ACP 路线 ID、引擎名称、管理员开放的思考档位、默认档位、权限选项及插件是否自行管理登录。空路线列表表示已支持但当前没有可选绑定。无确认位、未知版本、旧手机、共享任务访客、供应商分享或 Node Host 沿用原目录。
+
+选择后继续使用已有任务创建、设置模型和切换引擎入口。Desktop 按当前同账号手机连接、任务执行位置、绑定目录和模型档位复核。无效路线返回既有 `MODEL_SELECTION_UNAVAILABLE`，手机保留草稿并提示重新选择。已配置任务的消息操作沿用原授权和转发检查。目录能力不会改变帧格式、通道、订阅频率、重连或重试逻辑。
 
 ## 插件下载确认
 
@@ -144,6 +172,11 @@ BYOK 只开放 `POST /v1/messages`，保持查询参数，直接将 `model` 改�
 - 插件资源的 `management:snapshot` 能力回包追加 `agentPluginUninstall: true`。能力缺失时，控制端返回 `REMOTE_UNSUPPORTED`，不会发送卸载。
 - 支持的宿主复用 `management:begin` 的 `agent-write`。请求的 `agentRequest` 带 `kind: 'uninstall'` 和逻辑目标。宿主解析安装实例并暂存确认时的实例快照，确认阶段随原 `writeConfirmationId` 提供 `uninstallTarget`。调用端用原 `management:answer` 应答。确认前和提交时都需有当前账号、目标电脑与调用任务的权限。
 - 提交沿用宿主的卸载锁和清理链路。失去可信回包时，用同一目标电脑和操作号经 `management:operation` 查询回执。手动卸载继续使用原 `uninstall` 操作。
+
+## 手机取回同账号本地绝对路径文件
+
+- 桌面在 `device-link:media:fetch` 准备大文件时可返回 `supportsFileExport: true`（`videoCompat` 兼容转码请求不申报该能力并拒绝 `fileExport`）。手机仅在下载或分享完整文件、直传未命中且拿到该标识和版本时发起异步导出。旧宿主沿用单次完整请求，旧手机忽略新增字段。播放、共享任务、SSH、相对路径导出不变。
+- 同一通道的 `fileExport` 字段以 `action: start` 和准备阶段的 `version` 启动一次上传，后续 `status`、`accept`、`cancel` 仅凭原控制端的 `transferId` 操作该任务。每次状态查询最多等上传 5 秒，完成时重新核验授权路径、大小和版本。手机确认接管后负责对象清理。撤权、无人查询满 60 秒、无进展满 90 秒或总计 30 分钟时宿主取消未交付任务。沿用原有 30 秒请求超时，不新增中转帧或持久化状态。
 
 ## filePeer 图片预览缩略图
 
@@ -228,6 +261,12 @@ Host 在 `/control/attachment` 声明 `ghosts-roster-sync`。客户端提交插�
 ### 本机插件交接目录
 
 `ghosts:handoff-folder` v1 仅向可信本机窗口确认当前列表的物理目录。Desktop 列举时记录目录身份与原窗口回执；Host 核对当前账号、安装和目录后，Desktop 在原生派发前复核回执，使用列举时的路径。连接旧 Host、两个 profile 指向不同物理根或无法确认时，窗口保留已读取的文件，禁用打开目录。列表清理和删除仍由 Desktop 执行。
+
+## 远程插件预览的同源跳转
+
+`preview:fetch` 可在跟随同源跳转后附带 `redirectedUrl`。桌面控制端再次校验来源，并把跳转映射到本机预览地址，使页面和样式的相对路径按最终地址解析。旧控制端忽略该字段，旧被控端省略字段时维持原资源响应。请求权限、跳转上限和跨源限制沿用现有规则。
+
+手机在首块请求可附加 `revalidate`、`acceptGzip` 和已有原始内容的 `ifSha256`。电脑复核当前页面与同源权限、重读本地资源后，才可返回 `notModified`、`sha256`、`transferSize` 或 `encoding: gzip`。分块按传输字节偏移，每块仍为 48 KiB，后续请求携带同一 revision。手机只在声明长度时并发取后续块，最多同时读取三块。解压仍受单文件 8 MiB 限制。旧电脑忽略附加参数，手机沿用串行分块。旧手机未声明压缩时只返回原文。中转帧和插件许可保持不变。
 
 ## 插件交互视图代码包
 
@@ -332,3 +371,17 @@ Host 在 `/control/attachment` 声明 `ghosts-roster-sync`。客户端提交插�
 ## 普通任务的跨电脑模型目录快照
 
 工具发现沿用 `maker:orca:remote-worker:caps` 和 `maker:orca:remote-worker:models`。执行端声明 `modelCatalogSnapshot: true` 后，发起端可传 `snapshotOnly: true` 避免主动发现供应商及刷新路由，可传 `omitLocations: true` 跳过供应商位置枚举。两个字段省略时沿用完整目录语义。旧执行端和未实现快照的 Host 不声明能力，工具发现省略该电脑的候选，普通任务创建和显式完整目录查询仍可用。每次显式跨电脑发现最多一次能力查询和一次目录查询，沿用原有同账号控制权限与通道。
+
+## 同账号手机媒体首包和视频分块
+
+同账号 Agent-Net 手机预览在 `device-link:media:fetch` 的 `prepareOnly: true, metadataOnly: true` 请求上可追加 `mediaStart: 'image' | 'video'`。仅在显式请求时，电脑可随元数据带回不超过 512 KiB 的完整图片，或在 `transferRequired: true` 的视频上带回 `playbackOffset: 0` 和 `playbackBase64`（开头最多 128 KiB）。缓存复核、缩略图、普通文件导出与共享任务沿用原路径。仅收到元数据的手机继续用原文件通道。未发送新字段的旧手机行为不变。
+
+视频首块验证通过后，后续读在同一通道、相同准备标志之上使用 `playbackRange: { start, end, version }`（闭区间，每次最多 256 KiB）。每次重新授权和检查文件版本，响应的 `size` 是完整文件大小，`playbackOffset` 是此次起点。缺失能力且版本一致时切回旧分块，版本、大小、偏移或内容长度不匹配时终止。分块沿用文件并发限额、后台数据传输和不缓存重放结果的策略。视频顺读和手机端原图文件流共用同一套窗口规则，按单次传输独立计数，含当前块。直连四块，未知线路两块。中继从两块开始，观察至少四个完整块且最近两个均短于 1.2 秒后增加到三块，再连续两块短于 1.1 秒增加到四块。单块达到 1.8 秒、读取出错或切换线路时重置到对应初始值，缩小窗口时保留相邻已请求的块。无需新增服务端通道或更改 relay 帧。
+
+手机本机 HTTP 播放代理的 `httpMediaStart` 追加可选 `prefixBytes`、`blockBytes`。旧原生包按原有 1 MiB 读取，JS 拼接已验证的开头和缺失部分。新版原生包可先交付开头，再按块边界交付。完整收益需要更新电脑和手机原生包。
+
+## Worktree 恢复失败原因细分
+
+- Desktop 被控端的 `worktree:restore-for-session` 回包 `reason` 与 `worktree:restore-status` 的 `autoRestoreFailureReason` 追加 `in-use`（另一个任务仍在使用）和 `state-changed`（目录在快照后有变化，拒绝覆盖）。抛出的 Git 异常仍为 `git-error`，核查受阻仍为 `references-unverified`。
+- Node Host 不改 `worktree:restore-for-session` 的结果合同与指纹，沿用 `WORKTREE_REFERENCES_UNVERIFIED` 的做法改抛受控错误码 `WORKTREE_IN_USE`、`WORKTREE_STATE_CHANGED`（409）。
+- 新控制端按回包原因或错误码显示对应文案。旧控制端遇到未知原因或错误码时显示通用的「未知错误」，仍可从原按钮重试，无需新增通道、能力位或中转帧改动。旧被控端照旧只回 `git-error`。

@@ -21,8 +21,10 @@ import { bindingStore } from '../../desktop/src/main/im/binding.js';
 import { createHostOwnerImDefaultSettingsStore } from '../../desktop/src/main/im/defaultSettingsStoreCore.js';
 import { createImUserMessagePersistence } from '../../desktop/src/main/im/messagePersistenceCore.js';
 import { createAmbientReplyJudge } from '../../desktop/src/main/im/shared/ambientReplyJudge.js';
+import { hasCustomProviderKey } from '../../desktop/src/main/maker-host/provider-route.js';
+import type { ImAuthCheckDeps } from '../../desktop/src/main/im/shared/authCheck.js';
 import { createImMediaCache } from '../../desktop/src/main/im/shared/imMediaCache.js';
-import { inboundFileStaging } from '../../desktop/src/main/im/shared/inboundFileStaging.js';
+import { stageInboundFile } from '../../desktop/src/main/im/shared/inboundFileStaging.js';
 import { clearPersonalChannelChoice, readPersonalChannelChoice } from '../../desktop/src/main/im/shared/personalChannelStore.js';
 import { bindImRuntimePorts, type ImRuntimePorts } from '../../desktop/src/main/im/shared/runtimePorts.js';
 import { TELEGRAM_ORCHESTRATOR_CONFIG, wireTelegramOrchestrator } from '../../desktop/src/main/im/telegram/index.js';
@@ -37,7 +39,7 @@ import { createDiscordUiText } from '../../desktop/src/main/im/discord/uiTextCor
 import { getImOrchestrator, type ImOrchestrator } from '../../desktop/src/main/im/shared/orchestrator.js';
 import { imText } from '../../desktop/src/main/im/shared/imText.js';
 import '../../desktop/src/main/im/transportText.js';
-import type { CurrentDbClientSnapshot } from '../../desktop/src/main/localDb/client/current.js';
+import { getCurrentDbClientSnapshot, type CurrentDbClientSnapshot } from '../../desktop/src/main/localDb/client/current.js';
 import { patchMessageAgentMetaWithResultRow } from '../../desktop/src/main/localDb/messageMutations.js';
 import { messageToCamel } from '../../desktop/src/main/localDb/mapper.js';
 import { imBindings, messages } from '../../desktop/src/main/localDb/schema.js';
@@ -177,6 +179,21 @@ export async function initializeHostTelegramRuntime(
     logger.warn('Telegram runtime initialization failed', { type: safeInitializationFailure(error) });
     return null;
   }
+}
+
+export function regionalInboundFiles(check: () => void): NonNullable<HostTelegramPorts['files']> {
+  return {
+    async stage(params) {
+      const staged = await stageInboundFile(params, check);
+      try {
+        check();
+        return staged;
+      } catch (error) {
+        await staged.discard();
+        throw error;
+      }
+    },
+  };
 }
 
 export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts) {
@@ -395,20 +412,14 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
     officialPause ??= official?.pause().catch(() => log.warn('Official Telegram could not drain')) ?? null;
   };
   try {
-    const imMedia = createImMediaCache({
-      put: params => mediaCache.integrationCachePut({ ...params, assertStillValid: assertCurrent }, owner.client.drizzle),
-      get: async key => { assertCurrent(); return mediaCache.integrationCacheGet(key, owner.client.drizzle); },
-      pin: hash => { assertCurrent(); return pinBlob(hash, owner.client.drizzle); },
-      resolveImage,
+    const makeMedia = (check: () => void, readOnly: boolean) => createImMediaCache({
+      put: params => mediaCache.integrationCachePut({ ...params, assertStillValid: check }, owner.client.drizzle),
+      get: async key => { check(); return mediaCache.integrationCacheGet(key, owner.client.drizzle, check, { readOnly }); },
+      pin: hash => { check(); return pinBlob(hash, owner.client.drizzle); },
+      resolveImage: url => { check(); return resolveImage(url); },
     });
-    const imFiles = {
-      async stage(params: Parameters<typeof inboundFileStaging.stage>[0]) {
-        assertCurrent();
-        const staged = await inboundFileStaging.stage(params);
-        try { assertCurrent(); return staged; }
-        catch (error) { await staged.discard(); throw error; }
-      },
-    };
+    const imMedia = makeMedia(assertCurrent, false);
+    const imFiles = regionalInboundFiles(assertCurrent);
     const telegram = createHostTelegram({
       ...ports,
       onStatusInvalidated: ports.onStatusInvalidated && (() => ports.onStatusInvalidated?.('telegram')),
@@ -504,7 +515,79 @@ export async function createHostTelegramRuntime(ports: HostTelegramRuntimePorts)
       cleanup: (identity, previous) => getImOrchestrator(identity.channel)?.detachFromSession(previous),
     });
     return {
-      ...telegram,
+      source: telegram.source,
+      captureRegionalResources(checkRound: () => void) {
+        const original = boundary;
+        const hold = input.profileHoldGeneration();
+        const check = () => {
+          if (!original || original !== boundary || closed || hold !== input.profileHoldGeneration() || getCurrentDbClientSnapshot() !== owner)
+            throwIpcError('PRECONDITION_FAILED', 'Regional IM runtime retired');
+          assertCurrent();
+          checkRound();
+        };
+        check();
+        const forOperation = (validate: () => void) => () => { check(); validate(); };
+        const busy = (channel: 'telegram' | 'discord' | 'feishu') => () => {
+          const orchestrator = getImOrchestrator(channel);
+          if (!orchestrator) throwIpcError('PRECONDITION_FAILED', 'Personal IM is unavailable');
+          return orchestrator.turnRunner.hasActiveWork();
+        };
+        const auth: ImAuthCheckDeps = {
+          readXdGatewayApiKey: ports.readGatewayKey,
+          hasCustomProviderKey,
+          getAgentAuthState: agent => maker.getAgentAuthState(agent),
+          listProviders: () => ports.listProviders(true),
+          warn: message => log.warn(message),
+        };
+        return {
+          media(validate: () => void) {
+            const guard = forOperation(validate);
+            guard();
+            const cache = makeMedia(guard, true);
+            const deliver = async <T extends { discard?: () => Promise<void> }>(pending: Promise<T>) => {
+              const staged = await pending;
+              try { guard(); return staged; }
+              catch (error) { await staged.discard?.(); throw error; }
+            };
+            return {
+              ...cache,
+              cacheImage(params: Parameters<typeof cache.cacheImage>[0]) { guard(); return deliver(cache.cacheImage(params)); },
+              cacheMedia(params: Parameters<NonNullable<typeof cache.cacheMedia>>[0]) { guard(); return deliver(cache.cacheMedia!(params)); },
+              async getCachedImage(...args: Parameters<typeof cache.getCachedImage>) {
+                guard();
+                const result = await cache.getCachedImage(...args);
+                guard();
+                return result;
+              },
+              resolveMediaUrl(url: string) { guard(); return cache.resolveMediaUrl(url); },
+            };
+          },
+          files(validate: () => void) { check(); return regionalInboundFiles(forOperation(validate)); },
+          async reportDeliveryFailure(id: string, text: string, validate: () => void) {
+            const guard = forOperation(validate);
+            guard();
+            await writeBehind(id, 'im-delivery-unconfirmed', async () => {
+              guard();
+              await ports.createMessage(id, { clientId: createId(), role: 'assistant', content: text,
+                agentMeta: { imDelivery: { state: 'unconfirmed', channel: 'feishu' } } },
+              { assertCommit: guard, shouldBroadcast: () => { guard(); return true; } });
+            });
+            guard();
+          },
+          telegramContextId: () => telegram.telegramContextId(check),
+          authDeps: checkedMethods(auth, check),
+          personal: {
+            telegram: telegram.regionalPersonal(check, busy('telegram')),
+            discord: discord?.regionalPersonal(check, busy('discord')),
+            feishu: feishu?.regionalPersonal(check, busy('feishu')),
+          },
+          personalFeishuIm() { check(); return feishu?.personalFeishuIm(check) ?? null; },
+          feishuRegistration(status: (payload: unknown) => void) {
+            check();
+            return feishu?.regionalRegistration(check, status) ?? null;
+          },
+        };
+      },
       captureOfficialConnection: officialProjection.connection,
       bindingWrites,
       hasFeishuConnection: () => ports.isCurrent() && (feishu?.isConnected() === true || official?.hasFeishuConnection() === true),

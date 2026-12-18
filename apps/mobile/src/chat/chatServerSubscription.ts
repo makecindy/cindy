@@ -92,22 +92,31 @@ export function subscribeChatServer(options: {
           } else if (value.type === 'scope_error' && scopes.has(value.scope)) {
             if (value.error?.code === 'RESET_REQUIRED' && value.error?.details?.head) {
               await options.changed(value.changes);
+              if (!current(ws)) return;
               const head = chatCursor(value.error.details.head);
               await options.reset?.();
               cursors.set(value.scope, head);
               if (current(ws) && ws.readyState === 1) ws.send(JSON.stringify({ type: 'subscribe', scope: value.scope, after: head }));
             } else {
               try { await options.changed(value.changes); }
-              finally { stopped = true; options.unavailable(); ws.close(); }
+              finally {
+                if (current(ws)) { stopped = true; options.unavailable(); ws.close(); }
+              }
             }
           } else if (value.type === 'error') ws.close();
         }).catch(error => {
+          if (!current(ws)) return;
           noteRetryAt(error);
-          if (current(ws)) ws.close();
+          ws.close();
         });
       };
       ws.onerror = () => { if (current(ws)) ws.close(); };
-      ws.onclose = () => { if (current(ws)) { clearTimeout(deadline); schedule(); } };
+      ws.onclose = () => {
+        if (!current(ws)) return;
+        socket = undefined;
+        clearTimeout(deadline);
+        schedule();
+      };
     } catch (error) {
       noteRetryAt(error);
       if (!stopped && options.current()) schedule();

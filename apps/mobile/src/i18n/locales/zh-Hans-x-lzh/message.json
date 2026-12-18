@@ -156,6 +156,8 @@
     "remoteStopUnreachable": "远方之机暂无回应，后台差事未止，请稍后再试"
   },
   "renderer": {
+    "sourcePeer": "{{name}} 之 Cindy 所致",
+    "sourcePeerUnnamed": "Cindy 之讯一则",
     "sourceLocalApp": "此机应用程序「{{name}}」所遣",
     "sourceLocalAppId": "应用 ID：{{id}}",
     "failedSamplingAttempt": "此答未竟，所言仅供参酌。",
@@ -376,6 +378,8 @@
     "loadingOriginal": "方载原图…",
     "sourceMissing": "原图已不在此机，请重纳原卷。",
     "deviceOffline": "机尚未连接，请复连后再试。",
+    "agentNetUnavailable": "请查手机与电脑是否皆已启用 Agent-Net，复连后再试。",
+    "checkAgentNet": "请查 Agent-Net 设置",
     "cancelAnnotation": "罢标注",
     "cancel": "罢",
     "undoLastStroke": "撤上一笔",
@@ -398,6 +402,7 @@
     "annotateImageUnavailable": "标注此图（暂不可用）"
   },
   "queue": {
+    "savingLocally": "方存…",
     "continueSystemInstruction": "续未竟之差事（系统指令）",
     "systemInstruction": "系统之令",
     "withSource": "{{source}}：{{message}}",

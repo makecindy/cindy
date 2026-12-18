@@ -8,7 +8,7 @@ import type { McpAppSandboxView } from '../../shared/mcpApps.js';
 import { isMcpAppLinkAuthorizationCurrent } from '../../shared/mcpApps.js';
 import { MCP_APPS_MAX_BYTES, MCP_APPS_MAX_REMOTE_BYTES, safeAppLink } from './protocol.js';
 import { mcpAppOperationSchema } from './operations.js';
-import { assertMcpAppDocumentCaller, mountRemoteAppDocument, unmountRemoteAppDocument } from './sandboxProtocol.js';
+import { assertMcpAppCarrierLive, assertMcpAppDocumentCaller, mountRemoteAppDocument, unmountRemoteAppDocument, type McpAppDisplayOptions } from './sandboxProtocol.js';
 import type { openMcpAppCindyLink, parseMcpAppCindyLink } from './cindyLinks.js';
 import { RemoteViewPackageCache } from './remoteViewPackage.js';
 import { assetPrefix, createPageAssets } from './pluginAssets.js';
@@ -90,20 +90,23 @@ export class RemoteMcpAppViews {
       throw new Error('MCP_APP_VIEW_UNAVAILABLE');
     assertMcpAppDocumentCaller(view.localId, view.caller);
   }
-  private async forward(view: RemoteView, input: Record<string, unknown>): Promise<unknown> {
+  private async forward(view: RemoteView, input: Record<string, unknown>, assertDisplayCurrent?: () => void): Promise<unknown> {
     this.assertView(view);
-    try { return await this.call(view, { ...input, viewId: view.remoteId }, () => this.assertView(view)); }
+    try { return await this.call(view, { ...input, viewId: view.remoteId }, () => {
+      this.assertView(view);
+      assertDisplayCurrent?.();
+    }); }
     catch (error) {
       if (view.stopPackageWatch && /\b(?:ACCESS_REVOKED|PERMISSION_DENIED|MCP_PLUGIN_UNAVAILABLE|MCP_APP_(?:VIEW_UNAVAILABLE|SERVER_CHANGED|CARD_UNAVAILABLE|DOCUMENT_CHANGED))\b/.test(String(error)) &&
           this.views.get(view.localId) === view) unmountRemoteAppDocument(view.localId, view.caller);
       throw error;
     }
   }
-  private async poll(view: RemoteView, input: Record<string, unknown>): Promise<unknown> {
+  private async poll(view: RemoteView, input: Record<string, unknown>, assertDisplayCurrent?: () => void): Promise<unknown> {
     let failedAt: number | undefined;
     let delay = 500;
     while (true) {
-      try { return await this.forward(view, input); }
+      try { return await this.forward(view, input, assertDisplayCurrent); }
       catch (error) {
         this.assertView(view);
         failedAt ??= Date.now();
@@ -115,7 +118,7 @@ export class RemoteMcpAppViews {
     }
   }
 
-  async control(caller: string, deviceId: unknown, sessionId: string, raw: unknown, allocated?: (limit?: 'pending') => void): Promise<unknown> {
+  async control(caller: string, deviceId: unknown, sessionId: string, raw: unknown, allocated?: (limit?: 'pending') => void, display?: McpAppDisplayOptions): Promise<unknown> {
     if (!id.safeParse(deviceId).success || !id.safeParse(sessionId).success ||
         !raw || Buffer.byteLength(JSON.stringify(raw)) > MCP_APPS_MAX_BYTES)
       throw new Error('MCP_APP_INVALID_REQUEST');
@@ -126,7 +129,7 @@ export class RemoteMcpAppViews {
     const input = parsed.data;
     if (isSharedTaskPeer(device) && ['open', 'open-resource'].includes(input.op)) throw new Error('MCP_APP_OWNER_ONLY');
     if (input.op === 'open' || input.op === 'open-session')
-      return this.open(caller, device, sessionId, input, allocated);
+      return this.open(caller, device, sessionId, input, allocated, display);
     if (input.op === 'cancel-open') {
       await Promise.all([...this.opening].filter((entry) => entry.caller === caller &&
         entry.deviceId === device && entry.sessionId === sessionId && entry.openId === input.openId &&
@@ -152,7 +155,7 @@ export class RemoteMcpAppViews {
   private async open(
     caller: string, deviceId: string, sessionId: string,
     input: Extract<z.infer<typeof mcpAppOperationSchema>, { op: 'open' | 'open-session' }>,
-    allocated?: (limit?: 'pending') => void,
+    allocated?: (limit?: 'pending') => void, display?: McpAppDisplayOptions,
   ): Promise<McpAppSandboxView> {
     const owner = this.deps.owner();
     if (!owner) throw new Error('MCP_APP_OWNER_UNAVAILABLE');
@@ -171,6 +174,7 @@ export class RemoteMcpAppViews {
         this.assertLink(entry);
         if (entry.cancelled || this.deps.owner() !== owner) throw new Error('MCP_APP_OPEN_CANCELLED');
         entry.packageAbort.signal.throwIfAborted();
+        if (display?.carrier) assertMcpAppCarrierLive(display.carrier);
       };
       const packages = this.deps.viewPackages;
       const usePackage = packages && !isSharedTaskPeer(deviceId) && await packages.prepare(deviceId, assertCurrent);
@@ -223,11 +227,11 @@ export class RemoteMcpAppViews {
             if (bytes) reserve(bytes.length);
             return bytes;
           });
-        view.localId = mountRemoteAppDocument({ ...document, html: content.html, readyWhen }, caller, (raw) => this.frame(view, raw),
-          () => this.dispose(view), input.context, assets);
+        view.localId = mountRemoteAppDocument({ ...document, html: content.html, readyWhen }, caller, (raw, assertDisplayCurrent) => this.frame(view, raw, assertDisplayCurrent),
+          () => this.dispose(view), input.context, assets, display);
       } else {
-        view.localId = mountRemoteAppDocument({ ...document, readyWhen }, caller, (raw) => this.frame(view, raw),
-          () => this.dispose(view), input.context);
+        view.localId = mountRemoteAppDocument({ ...document, readyWhen }, caller, (raw, assertDisplayCurrent) => this.frame(view, raw, assertDisplayCurrent),
+          () => this.dispose(view), input.context, undefined, display);
       }
       this.views.set(view.localId, view);
       mounted = view;
@@ -250,7 +254,7 @@ export class RemoteMcpAppViews {
     }
   }
 
-  private async frame(view: RemoteView, raw: unknown): Promise<unknown> {
+  private async frame(view: RemoteView, raw: unknown, assertDisplayCurrent: () => void): Promise<unknown> {
     this.assertView(view);
     if (!raw || typeof raw !== 'object' || Array.isArray(raw) ||
         Buffer.byteLength(JSON.stringify(raw)) > MCP_APPS_MAX_BYTES) throw new Error('MCP_APP_INVALID_REQUEST');
@@ -265,8 +269,9 @@ export class RemoteMcpAppViews {
       view.links.delete(value.linkId);
       const linkEpoch = view.linkEpoch;
       const requestedAt = performance.now();
-      const authorization = await this.forward(view, { op: 'authorize-link', linkId: value.linkId });
+      const authorization = await this.forward(view, { op: 'authorize-link', linkId: value.linkId }, assertDisplayCurrent);
       this.assertView(view);
+      assertDisplayCurrent();
       if (view.closing) throw new Error('MCP_APP_VIEW_UNAVAILABLE');
       if (view.linkEpoch !== linkEpoch) throw new Error('MCP_APP_DOCUMENT_CHANGED');
       if (!isMcpAppLinkAuthorizationCurrent(authorization, performance.now() - requestedAt))
@@ -284,8 +289,9 @@ export class RemoteMcpAppViews {
       view.linkEpoch++;
       view.links.clear();
     }
-    const result = await (input.op === 'poll' ? this.poll(view, input) : this.forward(view, input));
+    const result = await (input.op === 'poll' ? this.poll(view, input, assertDisplayCurrent) : this.forward(view, input, assertDisplayCurrent));
     this.assertView(view);
+    assertDisplayCurrent();
     if (input.op === 'poll') {
       if (!Array.isArray(result) || result.length > 256 || Buffer.byteLength(JSON.stringify(result)) > MCP_APPS_MAX_REMOTE_BYTES)
         throw new Error('MCP_APP_INVALID_POLL');

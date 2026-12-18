@@ -48,6 +48,10 @@ function cardErrorMessage(code: string, op: FeishuCardToolInput['op'], error: un
       if (op === 'create' && error instanceof Error && error.cause === 'NO_SCHEDULED_FEISHU_TARGET') return '请告诉用户：本次计划没有可用于发卡的飞书对话。请在目标飞书对话里让机器人创建计划，或在桌面编辑计划，选择「绑定已有任务」并选中该飞书对话对应的任务。';
       if (op !== 'create') return '请用文字补充最新结果，不要重试这次卡片操作。';
       return '只有正在进行的飞书 / Lark 对话可以新建交互卡片。本轮无法执行这次卡片操作，请直接用文字回复。';
+    case 'CARD_GROUP_PERMISSION_MISSING_STORE_APP':
+      return '卡片没有发出。请用文字完成这次回复，并告诉用户：机器人缺少查询群成员的权限，请联系 Cindy。';
+    case 'CARD_GROUP_PERMISSION_MISSING_ORG_APP':
+      return '卡片没有发出。请用文字完成这次回复，并告诉用户：机器人缺少查询群成员的权限。开通候选权限中的一项即可，建议管理员在 Cindy 企业后台的飞书机器人配置中，按指引开通「获取群组信息」（im:chat:readonly），并按飞书提示发布应用版本。';
     case 'CARD_PERMISSION_MISSING_STORE_APP':
       notice = '这个机器人暂时还不能发卡片（缺少卡片权限）。';
       break;

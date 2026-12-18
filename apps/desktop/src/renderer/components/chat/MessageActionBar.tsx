@@ -59,7 +59,6 @@ interface MessageActionBarProps {
   copyLinkText?: string;
   align: 'left' | 'right';
   messageRole?: 'user' | 'assistant';
-  hovered: boolean;
   simplifiedBotConversation?: boolean;
   readAloudMessage?: { sessionId: string; messageId: string; text: string };
   compact?: boolean;
@@ -86,7 +85,7 @@ interface MessageActionBarProps {
   turnUsageDetails?: TurnUsageDetails;
 }
 
-const LEAVE_DEBOUNCE_MS = 250;
+const COPIED_RESET_MS = 2000;
 
 const actionButtonClass = cn(
   CHAT_ICON_BUTTON_CLASS,
@@ -105,7 +104,6 @@ export function MessageActionBar({
   copyLinkText,
   align,
   messageRole = align === 'right' ? 'user' : 'assistant',
-  hovered,
   simplifiedBotConversation = false,
   readAloudMessage,
   compact = false,
@@ -147,47 +145,47 @@ export function MessageActionBar({
   const menuInteractionFromPointerRef = useRef(false);
   const inFlight = forking || menuActionPending || rewindInFlight;
   const moreInFlight = menuActionPending || rewindInFlight;
-  const [visible, setVisible] = useState(hovered);
   const [focusWithin, setFocusWithin] = useState(false);
-  const barVisible = simplifiedBotConversation || visible || menuOpen || forking || reactionAction?.open;
-  const leaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const [rowHovered, setRowHovered] = useState(false);
+  const barRootRef = useRef<HTMLDivElement | null>(null);
+  const barVisible = simplifiedBotConversation || menuOpen || forking || reactionAction?.open;
+  const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const copyMountedRef = useRef(false);
 
   useEffect(() => {
-    if (hovered) {
-      if (leaveTimerRef.current) {
-        clearTimeout(leaveTimerRef.current);
-        leaveTimerRef.current = null;
-      }
-      setVisible(true);
-      return;
-    }
-    if (leaveTimerRef.current) clearTimeout(leaveTimerRef.current);
-    leaveTimerRef.current = setTimeout(() => {
-      setVisible(false);
-      leaveTimerRef.current = null;
-    }, LEAVE_DEBOUNCE_MS);
+    copyMountedRef.current = true;
     return () => {
-      if (leaveTimerRef.current) {
-        clearTimeout(leaveTimerRef.current);
-        leaveTimerRef.current = null;
-      }
+      copyMountedRef.current = false;
+      if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
+      copiedTimerRef.current = null;
     };
-  }, [hovered]);
+  }, []);
 
-  const prevHoveredRef = useRef(hovered);
   useEffect(() => {
-    if (hovered && !prevHoveredRef.current && copied) {
-      setCopied(false);
-    }
-    prevHoveredRef.current = hovered;
-  }, [hovered, copied]);
+    const row = barRootRef.current?.closest('[class*="group/message"]') ?? barRootRef.current;
+    if (!row) return;
+    const enter = () => setRowHovered(true);
+    const leave = () => setRowHovered(false);
+    row.addEventListener('pointerenter', enter);
+    row.addEventListener('pointerleave', leave);
+    return () => {
+      row.removeEventListener('pointerenter', enter);
+      row.removeEventListener('pointerleave', leave);
+    };
+  }, []);
 
   const handleCopy = useCallback(
     async (e: React.MouseEvent) => {
       e.stopPropagation();
       try {
         await navigator.clipboard.writeText(copyText);
+        if (!copyMountedRef.current) return;
         setCopied(true);
+        if (copiedTimerRef.current) clearTimeout(copiedTimerRef.current);
+        copiedTimerRef.current = setTimeout(() => {
+          copiedTimerRef.current = null;
+          setCopied(false);
+        }, COPIED_RESET_MS);
       } catch {
       }
     },
@@ -434,7 +432,7 @@ export function MessageActionBar({
             'text-[var(--settings-section-desc)] cursor-default',
           )}
         >
-          <MessageRelativeTimeText createdAt={createdAt} live={!!barVisible || focusWithin} />
+          <MessageRelativeTimeText createdAt={createdAt} live={!!barVisible || rowHovered || focusWithin} />
         </time>
       </Tooltip.Trigger>
       {absText && (
@@ -819,6 +817,7 @@ export function MessageActionBar({
 
   return (
     <div
+      ref={barRootRef}
       {...{ [SHARE_EXCLUDE_ATTR]: '' }}
       data-chat-copy-exclude
       onFocus={(event) => {
@@ -835,7 +834,7 @@ export function MessageActionBar({
         'transition-opacity duration-[var(--motion-enter)] ease-[var(--motion-ease-out)] motion-reduce:transition-none',
         barVisible
           ? 'opacity-100'
-          : 'opacity-0 pointer-events-none focus-within:opacity-100 focus-within:pointer-events-auto',
+          : 'opacity-0 pointer-events-none focus-within:opacity-100 focus-within:pointer-events-auto group-hover/message:opacity-100 group-hover/message:pointer-events-auto',
         moreInFlight && 'opacity-60 pointer-events-none',
       )}
     >

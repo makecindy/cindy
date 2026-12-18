@@ -156,6 +156,8 @@
     "remoteStopUnreachable": "O computador remoto não está respondendo agora, então a tarefa em segundo plano não foi interrompida. Tente novamente mais tarde"
   },
   "renderer": {
+    "sourcePeer": "Do Cindy de {{name}}",
+    "sourcePeerUnnamed": "Uma mensagem do Cindy",
     "sourceLocalApp": "Enviado pelo aplicativo local “{{name}}”",
     "sourceLocalAppId": "ID do aplicativo: {{id}}",
     "failedSamplingAttempt": "Esta resposta não foi concluída. Seu conteúdo serve apenas como referência.",
@@ -376,6 +378,8 @@
     "loadingOriginal": "Carregando imagem original…",
     "sourceMissing": "A imagem de origem não está neste computador. Importe o arquivo original novamente.",
     "deviceOffline": "O computador está desconectado. Reconecte e tente novamente.",
+    "agentNetUnavailable": "Confira se o Agent-Net está ativado no celular e no computador. Reconecte os dois e tente novamente.",
+    "checkAgentNet": "Confira o Agent-Net",
     "cancelAnnotation": "Cancelar anotação",
     "cancel": "Cancelar",
     "undoLastStroke": "Desfazer último traço",
@@ -398,12 +402,13 @@
     "annotateImageUnavailable": "Anotar imagem (indisponível)"
   },
   "queue": {
+    "savingLocally": "Salvando…",
     "continueSystemInstruction": "Continuar a tarefa inacabada (instrução do sistema)",
     "systemInstruction": "Instrução do sistema",
     "withSource": "{{source}}: {{message}}",
     "retrySend": "Tentar enviar novamente",
     "clearError": "Limpar erro",
-    "usageLimitAutoContinueAt": "Continua automaticamente às {{time}}",
+    "usageLimitAutoContinueAt": "Retomada automática · {{time}}",
     "usageLimitAutoContinueCancel": "Cancelar continuação automática",
     "networkRecoveryAutoContinue": "Continua automaticamente quando a rede voltar",
     "networkRecoveryRemoteDeviceAutoContinue": "Continua automaticamente quando o dispositivo reconectar",

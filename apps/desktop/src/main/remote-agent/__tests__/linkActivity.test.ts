@@ -65,5 +65,13 @@ describe('tunnel link activity', () => {
     activity.httpFinished();
     activity.httpFinished();
     expect(activity.snapshot().httpInFlight).toBe(0);
+
+    now += 500;
+    activity.execProgress();
+    expect(activity.snapshot()).toMatchObject({
+      lastActivityAt: 3_000,
+      execRequests: 2,
+      execResponses: 1,
+    });
   });
 });

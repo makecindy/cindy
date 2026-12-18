@@ -19,9 +19,18 @@ import { normalizeBotModelChain, parseRemoteBotModelChain, type BotModelRoute } 
 import type { ModelGroupsConfig } from '../../../shared/modelGroups.js';
 import type { BotLifecycleActionRequest } from '../../../shared/botLifecycle.js';
 import type { BotMemoryDeleteInput, BotMemoryUpdateInput } from '../../../shared/botMemory.js';
-import type { BotCoreSkill, BotSkillDetail, BotSkillSaveInput, BotSkillSummary } from '../../../shared/botSkill.js';
+import type { BotCoreSkill, BotSkillDetail, BotSkillSaveInput, BotSkillListItem } from '../../../shared/botSkill.js';
+import type { GroupBotSettingsEntry, GroupBotSettingsPatch, GroupBotSettingsView } from '../../../shared/groupBotSettings.js';
+import { groupBotGroupIdSchema, groupBotSettingsPatchSchema } from '../../maker-ipc/groupBotSettingsStore.js';
 import { throwIpcError } from '../../utils/ipcValidate.js';
 import type { BotSettingsCall, BotSettingsOpHandler } from './botRemoteSettingsHost.js';
+
+export interface BotGroupSettingsOpsDeps {
+  list(groupId: string, assertCurrent: () => void): Promise<Record<string, GroupBotSettingsEntry>>;
+  get(groupId: string, botId: string, assertCurrent: () => void): Promise<GroupBotSettingsView>;
+  set(groupId: string, botId: string, patch: GroupBotSettingsPatch, assertCurrent: () => void): Promise<GroupBotSettingsView>;
+  resumeGuests(groupId: string, botId: string, assertCurrent: () => void): Promise<GroupBotSettingsView>;
+}
 
 type Kind = 'skill' | 'mcp' | 'toolset';
 export interface BotCapabilityCatalogEntry {
@@ -51,7 +60,7 @@ export interface BotSettingsOpsDeps {
   };
   canonicalSessionId(botId: string): Promise<string | null>;
   capabilities(callerSessionId: string, kind: Kind): Promise<BotCapabilityCatalogEntry[]>;
-  personalSkills(botId: string): Promise<BotSkillSummary[]>;
+  personalSkills(botId: string, options?: { forConfigSync?: boolean }): Promise<BotSkillListItem[]>;
   skills: {
     core(): BotCoreSkill;
     read(botId: string, slug: string): Promise<BotSkillDetail | null>;
@@ -91,6 +100,7 @@ export interface BotSettingsOpsDeps {
     preference(botId: string): Promise<unknown>;
     setPreference(botId: string, selection: unknown, sentencePlayback: unknown): Promise<unknown>;
   };
+  groupSettings?: BotGroupSettingsOpsDeps;
 }
 
 const fail = (message = 'Invalid settings arguments'): never => throwIpcError('INVALID_PARAMS', message);
@@ -189,8 +199,32 @@ export function createBotImDiscoveryOps(listAdoptable: BotSettingsOpsDeps['chann
   return { 'channels.im.listAdoptable': async () => listAdoptable() };
 }
 
+function parseGroupIdArg(raw: unknown): string {
+  const parsed = groupBotGroupIdSchema.safeParse(raw);
+  return parsed.success ? parsed.data : fail('groupId is invalid');
+}
+
+export function createBotGroupSettingsOps(
+  groupSettings: BotGroupSettingsOpsDeps,
+): Partial<Record<BotSettingsOp, BotSettingsOpHandler>> {
+  return {
+    'groupSettings.list': async call => groupSettings.list(parseGroupIdArg(call.args.groupId), call.assertCurrent),
+    'groupSettings.get': async call => groupSettings.get(parseGroupIdArg(call.args.groupId), botOf(call), call.assertCurrent),
+    'groupSettings.set': async call => {
+      const botId = botOf(call);
+      const groupId = parseGroupIdArg(call.args.groupId);
+      const parsedPatch = groupBotSettingsPatchSchema.safeParse(call.args.patch);
+      if (!parsedPatch.success) return fail('patch is invalid');
+      return groupSettings.set(groupId, botId, parsedPatch.data, call.assertCurrent);
+    },
+    'groupSettings.resumeGuests': async call =>
+      groupSettings.resumeGuests(parseGroupIdArg(call.args.groupId), botOf(call), call.assertCurrent),
+  };
+}
+
 export function createBotRemoteSettingsOps(deps: BotSettingsOpsDeps): Partial<Record<BotSettingsOp, BotSettingsOpHandler>> {
   return {
+    ...(deps.groupSettings ? createBotGroupSettingsOps(deps.groupSettings) : {}),
     ...(deps.projectRepository ? {
       'project.repository': (call: BotSettingsCall) => deps.projectRepository!(botOf(call), false, call.assertCurrent),
       'project.retryRepository': (call: BotSettingsCall) => deps.projectRepository!(botOf(call), true, call.assertCurrent),
@@ -258,13 +292,15 @@ export function createBotRemoteSettingsOps(deps: BotSettingsOpsDeps): Partial<Re
       return null;
     },
     'capabilities.catalog': async call => {
+      if (call.args.forConfigSync !== undefined && typeof call.args.forConfigSync !== 'boolean') fail('forConfigSync must be a boolean');
+      const forConfigSync = call.args.forConfigSync === true;
       const botId = botOf(call);
       const callerSessionId = await deps.canonicalSessionId(botId);
       call.assertCurrent();
       if (!callerSessionId) throwIpcError('PRECONDITION_FAILED', 'Missing canonical task');
-      const personal = await deps.personalSkills(botId);
+      const personal = forConfigSync ? await deps.personalSkills(botId, { forConfigSync: true }) : await deps.personalSkills(botId);
       const entries = await Promise.all(KINDS.map(async kind => [kind, await deps.capabilities(callerSessionId, kind)] as const));
-      return { personal, entries: Object.fromEntries(entries) };
+      return { personal, entries: Object.fromEntries(entries), ...(forConfigSync ? { personalComplete: !personal.some(skill => skill.unreadable) } : {}) };
     },
     'skills.core': async call => {
       botOf(call);

@@ -169,6 +169,8 @@ async function registerCindyNativeProviderAdapters(pi: any, cacheRecovery?: any)
           });
           const decision = response.ok ? await response.json() : null;
           if (decision?.allowed !== true) {
+            if (decision?.code === 'REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED')
+              throw new Error('[REMOTE_AGENT_MEMBER_TOKEN_LIMIT_PAUSED] This shared provider has reached the 30-day token usage limit set by the owner.');
             if (decision?.code === 'REMOTE_AGENT_MEMBER_BUDGET_PAUSED')
               throw new Error('[REMOTE_AGENT_MEMBER_BUDGET_PAUSED] This model has reached your shared-provider model limit.');
             throw new Error('The model is not authorized for this remote task');

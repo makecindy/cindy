@@ -40,6 +40,9 @@ import {
   matchesPluginEngineFavoriteQuery,
   setCachedPluginEngines,
   type MobilePluginEngine,
+  boundByokPickerEngines,
+  pluginEngineModelRows,
+  isBoundByokSelectionAvailable,
 } from '@/session/pluginEngines';
 import { sessionAgentSwitchIntentPatch } from '@/session/sessionAgentSwitch';
 
@@ -1126,4 +1129,47 @@ it('preserves google-generative-ai hostModelRouting on hybrid Antigravity engine
       { source: 'user', auth: { native: null } },
     ),
   ).toEqual([]);
+});
+
+
+describe('enterprise BYOK model choices from the task computer', () => {
+  const providerId = 'byok-fixture';
+  const routeProviderId = 'acp-plugin:mock-engine:droid@byok-fixture';
+  const catalog = {
+    version: 1 as const,
+    routes: ['plugin-only', 'mixed'].map(modelId => ({
+      providerId, routeProviderId, modelId, modelName: modelId, engineName: 'Fixture Engine',
+      efforts: ['low', 'high', 'max'], defaultEffort: 'high', permissionModes: [{ id: 'ask', displayName: 'Ask' }],
+      defaultPermissionMode: 'ask', pluginOwnLogin: true,
+    })),
+  };
+
+  it('uses only models and efforts confirmed by the computer, with the routed provider kept on selection', () => {
+    expect(boundByokPickerEngines('computer', undefined)).toEqual([]);
+    const engines = boundByokPickerEngines('computer', catalog);
+    expect(engines).toHaveLength(1);
+    expect(pluginEngineModelRows(engines[0]!)).toMatchObject([
+      { id: 'plugin-only', efforts: ['low', 'high', 'max'], defaultEffort: 'high' },
+      { id: 'mixed', efforts: ['low', 'high', 'max'], defaultEffort: 'high' },
+    ]);
+    expect(resolveNewSessionPluginEngineSelection(engines, {
+      providerId: routeProviderId, modelId: 'plugin-only',
+    }, null)).toMatchObject({ providerId: routeProviderId, modelId: 'plugin-only', effort: 'high' });
+    expect(resolveNewSessionPluginEngineSelection(engines, {
+      providerId: routeProviderId, modelId: 'mixed', effort: 'max',
+    }, null)).toMatchObject({ providerId: routeProviderId, modelId: 'mixed', effort: 'max' });
+  });
+
+  it('keeps a revoked route or effort invalid without substituting an engine default', () => {
+    const selection = { providerId: routeProviderId, modelId: 'mixed', effort: 'max' as const };
+    expect(resolveNewSessionPluginEngineSelection([], selection, null)).toBeNull();
+    const engines = boundByokPickerEngines('computer', {
+      ...catalog, routes: catalog.routes.map(route => ({ ...route, efforts: ['high'] })),
+    });
+    expect(isBoundByokSelectionAvailable(engines[0], 'mixed', 'max')).toBe(false);
+    expect(resolveNewSessionPluginEngineSelection(engines, selection, null)).toBeNull();
+    expect(resolveNewSessionPluginEngineSelection(engines, {
+      ...selection, effort: 'high', deviceId: 'another-computer',
+    }, null)).toBeNull();
+  });
 });

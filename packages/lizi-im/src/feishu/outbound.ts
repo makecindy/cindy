@@ -8,7 +8,8 @@ import { open as openFile, type FileHandle } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import * as Lark from '@larksuiteoapi/node-sdk';
+import type * as Lark from '@larksuiteoapi/node-sdk';
+import { getFeishuSdk } from './sdk.js';
 
 import { getHost, getLog, getScope, scopeSlot } from './moduleScope.js';
 import { createFeishuRestHttp, createFeishuTenantRest, missingFeishuPermissions } from './restHttp.js';
@@ -18,6 +19,9 @@ import * as ownerGuard from './ownerGuard.js';
 import { parseIncoming } from './incomingContent.js';
 import type { AttachmentRef } from './incomingContent.js';
 import { messages as transportMessages } from './messages.js';
+import {
+  completeLegacyTopicLookup, initializeTopicRoots, legacyTopicLookupBinding, readTopicAnchor, rememberTopicRoot,
+} from './storage.js';
 import type {
   IMMessageEvent,
   InteractiveCardSpec,
@@ -318,6 +322,7 @@ function createOutState() {
     lastBoundCreds: null as BotCredentials | null,
     accountEpoch: 0,
     laneAnchors: new Map<string, LaneAnchorState>(),
+    legacyTopicLookups: new Set<string>(),
     threadReplyUnsupported: new Set<string>(),
     patchableOpeners: new Map<string, string>(),
     openerTriggers: new Map<string, string>(),
@@ -355,28 +360,31 @@ export function getAccountEpoch(): number {
 }
 
 export function bindClient(c: BotCredentials): void {
+  const sdk = getFeishuSdk();
+  if (!sdk) throw new Error('[feishu/outbound] SDK not loaded');
   if (!sameBoundAccount(c)) clearAccountScopedOutboundState();
   S().lastBoundCreds = c;
   S().creds = c;
   const scope = getScope();
   const redact = scope.redactRestErrors;
   const createHttp = () => createFeishuRestHttp(
-    Lark.defaultHttpInstance as unknown as Lark.HttpInstance,
+    sdk.defaultHttpInstance as unknown as Lark.HttpInstance,
     { redactRestErrors: redact, requestGuard: scope.requestGuard },
   );
-  const rest = createFeishuTenantRest(createHttp, async () => {
+  const rest = createFeishuTenantRest(sdk, createHttp, async () => {
     if (S().client !== client) return undefined;
     const token = await client.tokenManager.getTenantAccessToken({});
     return S().client === client ? token : undefined;
   });
-  const client = new Lark.Client({
+  const client = new sdk.Client({
     ...rest,
     appId: c.appId,
     appSecret: c.appSecret,
-    domain: c.service === 'lark' ? Lark.Domain.Lark : Lark.Domain.Feishu,
+    domain: c.service === 'lark' ? sdk.Domain.Lark : sdk.Domain.Feishu,
     ...(redact && { logger: getLog() }),
   });
   S().client = client;
+  if (scope.scheduledTopicUpgrade) initializeTopicRoots();
 }
 
 export function unbindClient(): void {
@@ -395,7 +403,7 @@ interface LaneAnchorState {
 }
 
 
-export function pushReplyAnchor(laneUserId: string, messageId: string): void {
+export function pushReplyAnchor(laneUserId: string, messageId: string, topicRootId?: string): void {
   const state = S().laneAnchors.get(laneUserId) ?? {
     queue: [],
     held: null,
@@ -404,6 +412,7 @@ export function pushReplyAnchor(laneUserId: string, messageId: string): void {
   };
   state.queue.push(messageId);
   S().laneAnchors.set(laneUserId, state);
+  if (topicRootId) rememberTopicRoot(laneUserId, topicRootId);
 }
 
 export function pushPatchableOpener(
@@ -517,7 +526,7 @@ export type ReplyPin =
 type SendTarget =
   | { kind: 'open_id'; id: string }
   | { kind: 'chat_id'; id: string }
-  | { kind: 'reply'; messageId: string; replyInThread?: boolean; requireThread?: boolean; expectedThread?: { chatId: string; threadId: string } };
+  | { kind: 'reply'; messageId: string; replyInThread?: boolean; requireThread?: boolean; receiptContent?: string; expectedThread?: { chatId: string; threadId: string } };
 
 function replyTarget(messageId: string, wantInThread: boolean, requireThread = false): SendTarget {
   const inThread = wantInThread === true && (requireThread || threadReplyAllowed(messageId));
@@ -616,6 +625,29 @@ export function advanceRoundAnchor(userId: string): ReplyPin | null {
 
 const REPLY_IN_THREAD_UNSUPPORTED_CODE = 230072;
 
+async function resolveExplicitReplyTarget(
+  userId: string,
+  messageId: string,
+  opts?: { threadTs?: string },
+): Promise<SendTarget> {
+  const lane = decodeLaneUserId(userId);
+  const topic = userId.startsWith('feishu-topic:') || opts?.threadTs?.startsWith('feishu-topic:')
+    ? resolveSendTarget(userId, opts) : undefined;
+  const expectedThread = lane?.threadId
+    ? { chatId: lane.chatId, threadId: lane.threadId }
+    : topic?.kind === 'reply' ? topic.expectedThread : undefined;
+  if (!expectedThread) return { kind: 'reply', messageId };
+
+  const res = await ensureClient().im.v1.message.get({ path: { message_id: messageId } });
+  ensureClient();
+  const message = res.data?.items?.find(item => item.message_id === messageId && !item.deleted);
+  if ((res.code && res.code !== 0) || message?.chat_id !== expectedThread.chatId ||
+      message.thread_id !== expectedThread.threadId) {
+    throw new Error('[feishu/outbound] reply message does not belong to the requested topic');
+  }
+  return { kind: 'reply', messageId, replyInThread: true, requireThread: true, expectedThread };
+}
+
 function responseBusinessCode(res: { code?: number }): number | undefined {
   return typeof res.code === 'number' ? res.code : undefined;
 }
@@ -649,6 +681,54 @@ class UnverifiedMessageReceipt extends Error {
   }
 }
 
+function topicReceiptKeys(target: Extract<SendTarget, { kind: 'reply' }>, msgType: string, content: string, uuid?: string) {
+  const topicKey = target.expectedThread ? target.messageId + ':' + target.expectedThread.threadId + ':' + target.expectedThread.chatId : undefined;
+  const digest = createHash('sha256').update(JSON.stringify([msgType, target.receiptContent ?? content, uuid])).digest('hex');
+  const contentDigest = createHash('sha256').update(JSON.stringify([msgType, content, uuid])).digest('hex');
+  const legacyDigest = createHash('sha256').update(JSON.stringify([msgType, content])).digest('hex');
+  const legacyKey = topicKey ? createHash('sha256').update(JSON.stringify([replyFileIdentity(), topicKey])).digest('hex') : undefined;
+  const receiptKey = legacyKey ? createHash('sha256').update(JSON.stringify([legacyKey, digest])).digest('hex') : undefined;
+  const contentReceiptKey = legacyKey ? createHash('sha256').update(JSON.stringify([legacyKey, contentDigest])).digest('hex') : undefined;
+  return { topicKey, digest, contentDigest, contentReceiptKey, legacyDigest, legacyKey, receiptKey };
+}
+
+function reconcileTopicReceipt(
+  target: Extract<SendTarget, { kind: 'reply' }>,
+  keys: ReturnType<typeof topicReceiptKeys>,
+  assertCurrent?: () => void | Promise<void>,
+): Promise<{ messageId: string } | undefined> | undefined {
+  if (!target.expectedThread || !keys.receiptKey || !keys.legacyKey) return;
+  const receiptKey = keys.receiptKey;
+  const legacyKey = keys.legacyKey;
+  const receipts = unknownTopicReceipts();
+  const legacy = receipts.get(legacyKey);
+  const contentReceiptKey = keys.contentReceiptKey;
+  const previousContent = contentReceiptKey && contentReceiptKey !== receiptKey
+    ? receipts.get(contentReceiptKey) : undefined;
+  const previous = previousContent ?? receipts.get(receiptKey) ?? (legacy?.digest === keys.legacyDigest ? legacy : undefined);
+  if (!previous) return;
+  const expectedThread = target.expectedThread;
+  return (async () => {
+    if (!previous.messageId) throw new UnverifiedMessageReceipt('');
+    try {
+      const read = await ensureClient().im.v1.message.get({ path: { message_id: previous.messageId } });
+      ensureClient();
+      const message = read.data?.items?.find(item => item.message_id === previous.messageId && !item.deleted);
+      if ((read.code && read.code !== 0) || message?.chat_id !== expectedThread.chatId ||
+          message.thread_id !== expectedThread.threadId) throw new UnverifiedMessageReceipt(previous.messageId);
+      const validation = assertCurrent?.();
+      if (validation) await validation;
+      ensureClient();
+      receipts.remove(previous.key, receiptKey);
+      if (previous.digest === keys.digest || previous.digest === keys.contentDigest || previous.digest === keys.legacyDigest)
+        return { messageId: previous.messageId };
+    } catch {
+      ensureClient();
+      throw new UnverifiedMessageReceipt(previous.messageId);
+    }
+  })();
+}
+
 async function createMessage(
   target: SendTarget,
   msgType: string,
@@ -677,30 +757,15 @@ async function createMessage(
         },
       }),
     );
-    const topicKey = target.expectedThread ? target.messageId + ':' + target.expectedThread.threadId + ':' + target.expectedThread.chatId : undefined;
+    const keys = topicReceiptKeys(target, msgType, content, uuid);
+    const { topicKey, digest, receiptKey } = keys;
     const topicReceipts = topicKey ? unknownTopicReceipts() : undefined;
-    const digest = createHash("sha256").update(JSON.stringify([msgType, content, uuid])).digest("hex");
-    const legacyDigest = createHash("sha256").update(JSON.stringify([msgType, content])).digest("hex");
-    const legacyKey = topicKey ? createHash("sha256").update(JSON.stringify([replyFileIdentity(), topicKey])).digest("hex") : undefined;
-    const receiptKey = legacyKey ? createHash("sha256").update(JSON.stringify([legacyKey, digest])).digest("hex") : undefined;
     if (topicReceipts && receiptKey && target.expectedThread) {
       try {
-        const legacy = topicReceipts.get(legacyKey!);
-        const previous = topicReceipts.get(receiptKey) ?? (legacy?.digest === legacyDigest ? legacy : undefined);
-        if (previous) {
-          if (!previous.messageId) throw new UnverifiedMessageReceipt('');
-          try {
-            const read = await ensureClient().im.v1.message.get({ path: { message_id: previous.messageId } });
-            ensureClient();
-            const message = read.data?.items?.find(item => item.message_id === previous.messageId && !item.deleted);
-            if ((read.code && read.code !== 0) || message?.chat_id !== target.expectedThread.chatId ||
-                message.thread_id !== target.expectedThread.threadId) throw new UnverifiedMessageReceipt(previous.messageId);
-            topicReceipts.remove(previous.key);
-            if (previous.digest === digest || previous.digest === legacyDigest) return { messageId: previous.messageId };
-          } catch {
-            ensureClient();
-            throw new UnverifiedMessageReceipt(previous.messageId);
-          }
+        const reconciliation = reconcileTopicReceipt(target, keys, assertCurrent);
+        if (reconciliation) {
+          const previous = await reconciliation;
+          if (previous) return previous;
         }
         topicReceipts.put({ key: receiptKey, digest });
       } catch (err) {
@@ -781,6 +846,8 @@ export async function sendNotification(userId: string, markdown: string): Promis
   return createMessage({ kind: 'open_id', id: userId }, 'interactive', JSON.stringify(buildInteractiveCardV1({ body: markdown, buttons: [] })));
 }
 
+const FEISHU_MESSAGE_DELETED_CODE = 230110;
+
 interface GroupTopicMessage {
   message_id?: string;
   chat_id?: string;
@@ -789,66 +856,14 @@ interface GroupTopicMessage {
   deleted?: boolean;
 }
 
-function matchesGroupTopic(message: GroupTopicMessage, chatId: string, threadId?: string): boolean {
-  return !message.deleted && message.chat_id === chatId && isFeishuMessageId(message.message_id) &&
-    isFeishuTopicId(message.thread_id) && (threadId === undefined || message.thread_id === threadId);
-}
-
-export async function readGroupTopicThreadId(
-  chatId: string, messageId: string, reply?: { rootId?: string; parentId?: string },
-): Promise<string | undefined> {
-  const hintId = reply?.rootId ?? reply?.parentId;
-  if (!isFeishuMessageId(messageId) || (reply && !isFeishuMessageId(hintId))) return;
-  const client = ensureClient();
-  const epoch = S().accountEpoch;
-  const deadline = new AbortController();
-  const current = () => !deadline.signal.aborted && client === S().client && epoch === S().accountEpoch;
-  const matches = (item: GroupTopicMessage, id: string) =>
-    !item.deleted && item.message_id === id && item.chat_id === chatId;
-  const get = async (id: string) => {
-    if (!current()) return;
-    const res = await client.request<{ code?: number; data?: { items?: GroupTopicMessage[] } }>({
-      method: 'GET', url: 'open-apis/im/v1/messages/' + encodeURIComponent(id), signal: deadline.signal,
-    });
-    return current() && res.code === 0 ? res.data?.items?.[0] : undefined;
-  };
-  const lookup = async () => {
-    const message = await get(messageId).catch(() => undefined);
-    if (!current() || (message && !matches(message, messageId))) return;
-    if (message?.root_id && reply?.rootId && message.root_id !== reply.rootId) return;
-    if (isFeishuTopicId(message?.thread_id)) return message.thread_id;
-    if (!reply) return;
-    const rootId = message?.root_id || reply?.rootId;
-    const candidate = rootId || hintId;
-    if (!isFeishuMessageId(candidate) || candidate === messageId) return;
-    const hint = await get(candidate);
-    if (!current() || !hint || !matches(hint, candidate) || !isFeishuTopicId(hint.thread_id)) return;
-    const threadId = hint.thread_id;
-    if (message?.thread_id && message.thread_id !== threadId) return;
-    const listed = await client.request<{ code?: number; data?: { items?: GroupTopicMessage[] } }>({
-      method: 'GET', url: 'open-apis/im/v1/messages',
-      params: { container_id_type: 'thread', container_id: threadId, page_size: 50, sort_type: 'ByCreateTimeDesc' },
-      signal: deadline.signal,
-    });
-    if (!current() || listed.code !== 0) return;
-    const match = listed.data?.items?.find(item => matches(item, messageId) &&
-      (!item.thread_id || item.thread_id === threadId) && (!rootId || !item.root_id || item.root_id === rootId));
-    return match ? threadId : undefined;
-  };
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const timeout = new Promise<undefined>(resolve => {
-    timer = setTimeout(() => { deadline.abort(); resolve(undefined); }, 3000);
-  });
-  try {
-    return await Promise.race([lookup().catch(() => undefined), timeout]);
-  } finally { clearTimeout(timer); }
-}
-
 export async function resolveGroupTopicReplyAnchor(
   userId: string, assertCurrent?: () => void | Promise<void>,
+  readBindingCreatedAt?: () => Promise<number | undefined>,
 ): Promise<string | undefined> {
   const lane = decodeLaneUserId(userId);
   if (!lane || !isFeishuTopicId(lane.threadId)) return;
+  const anchor = readTopicAnchor(userId);
+  if (anchor === null || (!anchor && !readBindingCreatedAt)) return;
   const client = ensureClient();
   const epoch = S().accountEpoch;
   const current = async () => {
@@ -856,22 +871,59 @@ export async function resolveGroupTopicReplyAnchor(
     await assertCurrent?.();
     if (client !== S().client || epoch !== S().accountEpoch) throw new Error('CARD_ROUTE_CHANGED');
   };
-  const anchors = S().laneAnchors.get(userId);
-  const candidate = anchors?.queue.at(-1) ?? anchors?.held;
-  if (candidate && isFeishuMessageId(candidate)) {
-    await current();
-    const threadId = await readGroupTopicThreadId(lane.chatId, candidate).catch(() => undefined);
-    await current();
-    if (threadId === lane.threadId) return candidate;
-  }
-
   await current();
-  const res = await client.im.v1.message.list({
-    params: { container_id_type: 'thread', container_id: lane.threadId, sort_type: 'ByCreateTimeDesc', page_size: 50 },
+  if (!anchor) {
+    const createdAt = await readBindingCreatedAt?.();
+    await current();
+    if (createdAt === undefined) return;
+    const binding = legacyTopicLookupBinding(userId, createdAt);
+    if (!binding) return;
+    const key = JSON.stringify([binding, userId]);
+    const lookups = S().legacyTopicLookups;
+    if (lookups.has(key)) return;
+    lookups.add(key);
+    try {
+      const signal = AbortSignal.timeout(3000);
+      const request = {
+        method: 'GET', url: 'open-apis/im/v1/messages',
+        params: { container_id_type: 'thread', container_id: lane.threadId, page_size: 1 },
+        signal, retryHistoryToken: false,
+      };
+      const result = await client.request<{
+        code?: number; data?: { items?: GroupTopicMessage[]; has_more?: boolean };
+      }>(request).catch((error: unknown) => ({ code: thrownBusinessCode(error), data: undefined }));
+      await current();
+      if (signal.aborted) return;
+      if (result?.code === FEISHU_MESSAGE_DELETED_CODE) {
+        completeLegacyTopicLookup(userId, binding);
+        return;
+      }
+      if (result?.code !== 0) return;
+      const item = result.data?.items?.[0];
+      if (!item) {
+        if (result.data?.has_more === false) completeLegacyTopicLookup(userId, binding);
+        return;
+      }
+      if (item.chat_id !== lane.chatId || item.thread_id !== lane.threadId || !isFeishuMessageId(item.message_id)) return;
+      if (item.deleted) {
+        if (item.root_id === item.message_id || result.data?.has_more === false) completeLegacyTopicLookup(userId, binding);
+        return;
+      }
+      if (completeLegacyTopicLookup(userId, binding, item.message_id)) return item.message_id;
+    } finally {
+      lookups.delete(key);
+    }
+    return;
+  }
+  const signal = AbortSignal.timeout(3000);
+  const res = await client.request<{ code?: number; data?: { items?: GroupTopicMessage[] } }>({
+    method: 'GET', url: 'open-apis/im/v1/messages/' + encodeURIComponent(anchor.id), signal,
   }).catch(() => undefined);
   await current();
-  if (res?.code !== 0) return;
-  return res.data?.items?.find(message => matchesGroupTopic(message, lane.chatId, lane.threadId))?.message_id;
+  if (signal.aborted || res?.code !== 0) return;
+  const item = res.data?.items?.[0];
+  if (item && !item.deleted && item.message_id === anchor.id && item.chat_id === lane.chatId &&
+    item.thread_id === lane.threadId && (!anchor.isRoot || !item.root_id || item.root_id === anchor.id)) return anchor.id;
 }
 
 async function requireSendTarget(userId: string, opts?: { advanceRound?: boolean; threadTs?: string; replyTo?: ReplyPin }): Promise<SendTarget> {
@@ -995,8 +1047,8 @@ export async function sendProactiveText(
   const send = (target: SendTarget) => createMessage(target, msgType, content, undefined, opts.assertCurrent);
   const replyToMessageId = opts.replyToMessageId;
   if (replyToMessageId) {
-    return runWithPinnedAccount({ client: ensureClient(), epoch: S().accountEpoch }, () =>
-      send({ kind: 'reply', messageId: replyToMessageId }),
+    return runWithPinnedAccount({ client: ensureClient(), epoch: S().accountEpoch }, async () =>
+      send(await resolveExplicitReplyTarget(userId, replyToMessageId)),
     );
   }
   return withSendTarget(userId, undefined, async (target) => {
@@ -1613,8 +1665,8 @@ export async function sendFile(
       sendFileToTarget(target, absPath, displayName, opts?.asDocument === true, opts?.assertCurrent);
     const replyToMessageId = opts?.replyToMessageId;
     if (replyToMessageId) {
-      return await runWithPinnedAccount({ client: ensureClient(), epoch: S().accountEpoch }, () =>
-        send({ kind: 'reply', messageId: replyToMessageId }),
+      return await runWithPinnedAccount({ client: ensureClient(), epoch: S().accountEpoch }, async () =>
+        send(await resolveExplicitReplyTarget(userId, replyToMessageId, opts)),
       );
     }
     return await withSendTarget(userId, opts, send);
@@ -2228,13 +2280,36 @@ async function sendFileToTarget(
     const realPath = await attestedRealPath(handle.fd, identity);
     assertCurrent?.();
     ensureClient();
+    let bytes: Buffer | undefined;
+    if (target.kind === 'reply' && target.expectedThread) {
+      if (!stat.size) return { ok: false, reason: 'EMPTY' };
+      if (!stat.isFile() || stat.size > FEISHU_FILE_SIZE_LIMIT) return { ok: false, reason: 'TOO_LARGE' };
+      bytes = Buffer.alloc(Number(stat.size));
+      let read = 0;
+      while (read < bytes.length) {
+        const part = await handle.read(bytes, read, bytes.length - read, read);
+        if (!part.bytesRead) return { ok: false, reason: 'UPLOAD_FAIL' };
+        read += part.bytesRead;
+      }
+      assertCurrent?.();
+      ensureClient();
+      const msgType = !asDocument && isFeishuImageExt(absPath) && bytes.length <= FEISHU_IMAGE_MAX_BYTES ? 'image' : 'file';
+      target = { ...target, receiptContent: JSON.stringify([
+        'attachment', displayName || path.basename(absPath), inferFeishuFileType(absPath),
+        createHash('sha256').update(bytes).digest('hex'),
+      ]) };
+      const previous = await reconcileTopicReceipt(target, topicReceiptKeys(target, msgType, '', undefined), assertCurrent);
+      assertCurrent?.();
+      ensureClient();
+      if (previous) return { ok: true, messageId: previous.messageId };
+    }
     const result = await sendFileSourceToTarget(
       c,
       target,
       {
         absPath,
         size: Number(stat.size),
-        createReadStream: () => handle.createReadStream({ autoClose: false }),
+        createReadStream: () => bytes ?? handle.createReadStream({ autoClose: false }),
         ...(assertCurrent ? { assertCurrent } : {}),
       },
       displayName,

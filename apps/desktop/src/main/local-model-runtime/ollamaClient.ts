@@ -1,6 +1,6 @@
 import http from 'node:http';
 
-import { OLLAMA_LOOPBACK_ORIGIN } from '../../shared/localModelRuntime.js';
+import { classifyOllamaPullError, OLLAMA_LOOPBACK_ORIGIN } from '../../shared/localModelRuntime.js';
 
 export const OLLAMA_PROBE_TIMEOUT_MS = 1_500;
 
@@ -14,7 +14,29 @@ export interface OllamaTag {
   digest?: string;
 }
 
+type OllamaEffort = 'low' | 'medium' | 'high';
+
+export type OllamaThinking =
+  | { kind: 'levels'; efforts: OllamaEffort[]; defaultEffort?: OllamaEffort }
+  | { kind: 'toggle' | 'unsupported' };
+
+function parseThinking(raw: unknown): OllamaThinking | undefined {
+  if (!raw || typeof raw !== 'object') return;
+  const { values, default: preferred } = raw as { values?: unknown; default?: unknown };
+  if (!Array.isArray(values) || !values.length || new Set(values).size !== values.length) return;
+  if (values.length === 1 && values[0] === false) return { kind: 'unsupported' };
+  if (values.length === 2 && values.includes(true) && values.includes(false)) return { kind: 'toggle' };
+  const isEffort = (value: unknown): value is OllamaEffort =>
+    value === 'low' || value === 'medium' || value === 'high';
+  if (!values.every(isEffort)) return;
+  return {
+    kind: 'levels', efforts: values,
+    ...(isEffort(preferred) && values.includes(preferred) ? { defaultEffort: preferred } : {}),
+  };
+}
+
 export interface OllamaShowInfo {
+  thinking?: OllamaThinking;
   contextLength?: number;
   capabilities?: string[];
   requires?: string;
@@ -177,9 +199,11 @@ export async function fetchOllamaShow(
   const body = (await response.json()) as {
     model_info?: Record<string, unknown>;
     details?: { context_length?: number };
+    thinking?: unknown;
     capabilities?: unknown;
     requires?: unknown;
   };
+  const thinking = parseThinking(body.thinking);
   const capabilities = Array.isArray(body.capabilities)
     ? body.capabilities.filter((value): value is string => typeof value === 'string')
     : undefined;
@@ -198,6 +222,7 @@ export async function fetchOllamaShow(
   }
   return {
     ...(contextLength ? { contextLength } : {}),
+    ...(thinking ? { thinking } : {}),
     ...(capabilities ? { capabilities } : {}),
     ...(requires ? { requires } : {}),
   };
@@ -211,6 +236,32 @@ export function parseOllamaPullLine(line: string): OllamaPullEvent | null {
   } catch {
     return null;
   }
+}
+
+function readPullFailure(response: http.IncomingMessage, finish: (error: Error) => void) {
+  const fallback = `ollama /api/pull failed (${response.statusCode ?? 0})`;
+  let body = '';
+  let bytes = 0;
+  const stop = () => {
+    clearTimeout(deadline);
+    finish(new OllamaHttpError('http', fallback));
+    response.destroy();
+  };
+  const deadline = setTimeout(stop, 5_000);
+  response.setEncoding('utf8');
+  response.on('error', stop);
+  response.on('data', (chunk: string) => {
+    bytes += Buffer.byteLength(chunk);
+    if (bytes > 4096) return stop();
+    body += chunk;
+  });
+  response.on('end', () => {
+    clearTimeout(deadline);
+    const detail = parseOllamaPullLine(body)?.error;
+    const kind = typeof detail === 'string' ? classifyOllamaPullError(detail) : 'generic';
+    const message = kind === 'generic' ? fallback : `${fallback}: ${kind}`;
+    finish(new OllamaHttpError('http', message));
+  });
 }
 
 export function streamOllamaPull(
@@ -239,11 +290,8 @@ export function streamOllamaPull(
         headers: { 'content-type': 'application/json' },
       },
       (response) => {
-        if (!response.statusCode || response.statusCode >= 300) {
-          finish(
-            new OllamaHttpError('http', `ollama /api/pull failed (${response.statusCode ?? 0})`),
-          );
-          response.resume();
+        if (!response.statusCode || response.statusCode < 200 || response.statusCode >= 300) {
+          readPullFailure(response, finish);
           return;
         }
         response.setEncoding('utf8');

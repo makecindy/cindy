@@ -6,6 +6,7 @@ const LOW_PRIORITY_READ_CHANNELS: ReadonlySet<string> = new Set([
   'git-context:mr-status',
   'maker:remote-resources:manifest',
   'maker:remote-resources:list',
+  'maker:schedule:list',
   'maker:schedule:list-sidebar-index-runs',
   'sidebar-settings:get-project-order',
   'sidebar-settings:get-project-auto-icon',

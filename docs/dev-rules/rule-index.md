@@ -25,7 +25,7 @@
 | [开发工作流与文档治理](development-workflow.md) | 新建 worktree（含对照检出）、worktree 会话开发、准备提交/直推或修改规则文档之前 | 路径 |
 | [Electron 进程边界与 Renderer 安全](electron-security-and-process-boundaries.md) | 修改 Renderer、preload、BrowserWindow、WebView、IPC 授权、外链或新增独立辅助窗口之前 | 路径 |
 | [通用工程规范（不可约简判断）](engineering-conventions.md) | 新增测试、设计 IPC 风格、优化读取/缓存/轮询性能或落地 i18n 术语之前 | 主题 |
-| [开发环境与依赖准备](environment-setup.md) | 首次克隆、新 worktree 安装依赖或修改依赖配置之前 | 路径 |
+| [开发环境与依赖准备](environment-setup.md) | 首次克隆、新 worktree 安装依赖、配置隔离测试环境或修改依赖配置之前 | 路径 |
 | [原生鸿蒙手机开发与验收](harmony-development.md) | 开发、构建或验收原生鸿蒙手机端，修改供该端使用的跨端契约，或准备发布 HAP 时。 | 路径 |
 | [IM 轮次与续接回传](im-turn-flow.md) | 修改 IM 任务派发、插话、轮次回传或宿主续接之前 | 路径 |
 | [交互视图工程规则](interactive-views.md) | 改动交互视图隔离、授权、跨端兼容、作者契约或共享消息投影、设备通道、安装批准、权限展示前 | 路径 |
@@ -64,7 +64,7 @@
 | [Desktop 开发与验证](desktop-development.md) | `scripts/restart-desktop-remote.mjs`<br>`scripts/desktop-dev-runner.mjs`<br>`scripts/dev-terminal.mjs`<br>`apps/desktop/scripts/ui-page/**` |
 | [开发工作流与文档治理](development-workflow.md) | `AGENTS.md`<br>`{apps,packages}/**/AGENTS.md`<br>`REVIEW.md`<br>`docs/dev-rules/**`<br>`scripts/rule-index.mjs` |
 | [Electron 进程边界与 Renderer 安全](electron-security-and-process-boundaries.md) | `apps/desktop/src/preload/**`<br>`apps/desktop/src/main/security/**`<br>`apps/desktop/src/main/webview-security.ts`<br>`apps/desktop/src/main/bootstrap-electron.ts`<br>`apps/desktop/src/main/secondary-windows.ts`<br>`apps/desktop/src/main/*-window/**`<br>`apps/desktop/src/main/**/window.ts`<br>`apps/desktop/src/main/**/*Ipc.ts`<br>`apps/desktop/src/main/maker-ipc/{register,channels}.ts` |
-| [开发环境与依赖准备](environment-setup.md) | `pnpm-workspace.yaml`<br>`.npmrc`<br>`.nvmrc`<br>`scripts/ensure-deps.mjs` |
+| [开发环境与依赖准备](environment-setup.md) | `pnpm-workspace.yaml`<br>`.npmrc`<br>`.nvmrc`<br>`scripts/ensure-deps.mjs`<br>`scripts/run-isolated-test.mjs` |
 | [原生鸿蒙手机开发与验收](harmony-development.md) | `apps/harmony/**` |
 | [IM 轮次与续接回传](im-turn-flow.md) | `apps/desktop/src/main/im/**`<br>`apps/desktop/src/main/hook-control/**`<br>`apps/desktop/src/main/maker-ipc/channelTurnSignal.ts`<br>`apps/desktop/src/main/input-handoff/**` |
 | [交互视图工程规则](interactive-views.md) | `apps/desktop/src/main/mcp-apps/**`<br>`apps/desktop/src/main/mcp-integrations/pluginAppRegistryCore.ts`<br>`apps/desktop/src/main/device-link/{sharedTaskDispatch,sharedTaskMessageOrigin}.ts`<br>`apps/desktop/src/renderer/components/chat/McpAppCard.tsx`<br>`apps/desktop/src/renderer/cindy-brain/PluginUiView.tsx`<br>`apps/mobile/src/session/{McpAppCard,McpAppViews,NativeMcpAppSurface}.tsx`<br>`apps/mobile/src/session/{mcpAppView,mcpAppNativeDocument}.ts`<br>`apps/mobile/modules/cindy-html-preview/**`<br>`apps/host/src/plugins/gateway.ts`<br>`packages/maker-shared/src/{mcpApps,mcpAppSdk,mcpAppSdkCache,mcpAppController}.ts`<br>`packages/plugin-protocol/src/{toolUi,appCsp,hostUi,manifest}.ts`<br>`packages/plugin-protocol/scripts/authorManifest.mjs`<br>`packages/plugin-protocol/author/**` |

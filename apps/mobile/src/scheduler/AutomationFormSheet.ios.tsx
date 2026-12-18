@@ -46,6 +46,7 @@ import { NativeErrorNotice } from '@/components/NativeErrorNotice.ios';
 import { formatRemoteError } from '@/device-link/remoteStatus';
 import { useNativeGlassButtonStyle } from '@/platform/chrome/nativeGlassButtonStyle.ios';
 import { ComposerNativeSection as Section } from '@/session/ComposerNativeSection';
+import { useNativeSheetPresentation } from '@/session/nativeModalPresentation';
 import { useNativeTextDraft } from '@/session/nativeTextDraft';
 import { iconSize, useTheme } from '@/theme';
 import { automationsPresentationLocalizer } from './automationsLocalizer';
@@ -132,6 +133,13 @@ export function AutomationFormSheet({
   const [saving, setSaving] = useState(false);
   const [modelPickerStage, setModelPickerStage] = useState<'closed' | 'opening' | 'open' | 'closing'>('closed');
   const [modelDisplay, setModelDisplay] = useState<AutomationModelDisplayOverride | null>(null);
+  const sheetPresented = visible && modelPickerStage === 'closed';
+  const presentation = useNativeSheetPresentation({
+    kind: 'form-sheet',
+    name: 'automation-form',
+    visible: sheetPresented,
+    awaitDismiss: true,
+  });
 
   const onlineTargetsRef = useRef(onlineTargets);
   onlineTargetsRef.current = onlineTargets;
@@ -313,9 +321,13 @@ export function AutomationFormSheet({
       style={{ position: 'absolute' }}
     >
       <BottomSheet
-        isPresented={visible && modelPickerStage === 'closed'}
+        isPresented={sheetPresented}
+        onDismiss={presentation.markDismissed}
         onIsPresentedChange={(presented) => {
-          if (!presented && visible && !saving && modelPickerStage === 'closed') onClose();
+          if (!presented && visible && !saving && modelPickerStage === 'closed') {
+            presentation.markCloseRequested();
+            onClose();
+          }
         }}
       >
         <Group

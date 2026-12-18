@@ -1,9 +1,16 @@
 import { inspect } from 'node:util';
 import { defaultHttpInstance } from '@larksuiteoapi/node-sdk';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, expect, it, vi } from 'vitest';
+import { loadFeishuSdk } from '../sdk.js';
+
 import { createFeishuIM } from '../index.js';
 import { runInScope } from '../moduleScope.js';
 import { bindClient, openThread } from '../outbound.js';
+import { rememberTopicRoot } from '../storage.js';
+
+beforeAll(async () => {
+  await loadFeishuSdk();
+});
 
 it('keeps the App Secret and bearer out of SDK logs and errors returned by the Host transport', async () => {
   const secret = 'synthetic_rest_app_secret_canary';
@@ -96,9 +103,14 @@ it('keeps the App Secret and bearer out of SDK logs and errors returned by the H
 });
 
 
-function createRestTestIM(redactRestErrors: boolean, log = vi.fn()) {
+function createRestTestIM(redactRestErrors: boolean, log = vi.fn(), stored?: Map<string, string>) {
   return createFeishuIM({
-    secrets: { read: () => null, write: () => false, remove() {}, isAvailable: () => true },
+    secrets: {
+      read: key => stored?.get(key) ?? null,
+      write: (key, value) => Boolean(stored?.set(key, value)),
+      remove: key => { stored?.delete(key); },
+      isAvailable: () => true,
+    },
     ipc: { handle() {}, broadcast() {}, throwIpcError: () => { throw new Error('Unexpected IPC'); } },
     paths: { feishuMediaDir: '' },
     httpPostForm: async () => { throw new Error('Unexpected form request'); },
@@ -200,6 +212,73 @@ it.each([
     rejectThrough = 0;
     await read();
     expect(exchanges).toBe(4);
+  } finally {
+    await im.dispose();
+  }
+});
+
+it('retries a rejected token only at the next legacy topic delivery', async () => {
+  const im = createRestTestIM(true, vi.fn(), new Map());
+  im.enableScheduledTopicUpgrade();
+  const lookup = vi.fn();
+  defaultHttpInstance.defaults.adapter = async config => {
+    const url = new URL(config.url!);
+    const ok = (data: object) => ({ config, data, status: 200, statusText: 'OK', headers: {} });
+    if (url.pathname.endsWith('/tenant_access_token/internal'))
+      return ok({ code: 0, tenant_access_token: 'fixture-token', expire: 3600 });
+    expect(url.pathname).toBe('/open-apis/im/v1/messages');
+    lookup(config.params);
+    if (lookup.mock.calls.length === 1) return ok({ code: 99991663 });
+    return ok({ code: 0, data: { items: [{ message_id: 'om_reply', thread_id: 'omt_topic', chat_id: 'oc_fixture' }] } });
+  };
+  try {
+    runInScope(im.scope, () => bindClient(credentials));
+    const resolve = () => im.resolveGroupTopicReplyAnchor('g/oc_fixture/omt_topic', undefined, async () => 1);
+    await expect(resolve()).resolves.toBeUndefined();
+    expect(lookup).toHaveBeenCalledTimes(1);
+    await expect(resolve()).resolves.toBe('om_reply');
+    expect(lookup).toHaveBeenCalledTimes(2);
+    expect(lookup).toHaveBeenNthCalledWith(2, {
+      container_id_type: 'thread', container_id: 'omt_topic', page_size: 1,
+    });
+  } finally {
+    await im.dispose();
+  }
+});
+
+it.each([200, 401])('discards a rejected topic detail token for the next delivery (HTTP %s)', async status => {
+  const im = createRestTestIM(true, vi.fn(), new Map());
+  const lane = 'g/oc_fixture/omt_topic';
+  const message = { message_id: 'om_root', thread_id: 'omt_topic', chat_id: 'oc_fixture' };
+  const used: string[] = [];
+  let exchanges = 0;
+  defaultHttpInstance.defaults.adapter = async config => {
+    const url = new URL(config.url!);
+    const ok = (data: object) => ({ config, data, status: 200, statusText: 'OK', headers: {} });
+    if (url.pathname.endsWith('/tenant_access_token/internal'))
+      return ok({ code: 0, tenant_access_token: 'fixture-token-' + ++exchanges, expire: 3600 });
+    expect(config.method).toBe('get');
+    expect(url.pathname).toBe('/open-apis/im/v1/messages/om_root');
+    const bearer = String(config.headers.get('Authorization'));
+    used.push(bearer);
+    if (bearer === 'Bearer fixture-token-1') {
+      const data = { code: 99991663 };
+      if (status === 200) return ok(data);
+      throw Object.assign(new Error('token rejected'), { response: { status, data } });
+    }
+    return ok({ code: 0, data: { items: [message] } });
+  };
+  try {
+    runInScope(im.scope, () => {
+      bindClient(credentials);
+      rememberTopicRoot(lane, message.message_id);
+    });
+    await expect(im.resolveGroupTopicReplyAnchor(lane)).resolves.toBeUndefined();
+    expect(used).toEqual(['Bearer fixture-token-1']);
+    expect(exchanges).toBe(1);
+    await expect(im.resolveGroupTopicReplyAnchor(lane)).resolves.toBe(message.message_id);
+    expect(used).toEqual(['Bearer fixture-token-1', 'Bearer fixture-token-2']);
+    expect(exchanges).toBe(2);
   } finally {
     await im.dispose();
   }

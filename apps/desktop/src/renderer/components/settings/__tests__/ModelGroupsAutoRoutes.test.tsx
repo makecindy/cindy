@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, useLocation } from 'react-router-dom';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { ProviderView } from '@cindy/model-providers';
 import type { ReactNode } from 'react';
 import type { Session } from '@/lib/ccAgent.types';
@@ -30,7 +30,7 @@ const h = vi.hoisted(() => ({
   ] as Array<Record<string, unknown>>,
 }));
 
-vi.mock('../../../../main/ownerContext.js', () => ({ ownerScopedPath: () => h.file }));
+vi.mock(import('../../../../main/ownerContext.js'), async original => ({ ...await original(), ownerScopedPath: () => h.file }));
 vi.mock('../../../../main/maker-host/logger-adapter.js', () => ({
   desktopMakerLogger: { child: () => ({ info: vi.fn(), warn: vi.fn() }) },
 }));
@@ -40,7 +40,7 @@ vi.mock('react-i18next', async (importOriginal) => ({
   useTranslation: () => ({
     t: (key: string, args?: { count?: number; time?: string; target?: string }) => {
       if (args?.target) return `${key}:${args.target}`;
-      return args?.time ?? (args?.count !== undefined ? `${key}:${args.count}` : key);
+      return args?.time ? `${key}:${args.time}` : (args?.count !== undefined ? `${key}:${args.count}` : key);
     },
     i18n: { language: 'zh-CN' },
   }),
@@ -106,7 +106,14 @@ import { createModelGroupHandlers } from '../../../../main/model-groups/handlers
 import { readModelGroupsConfig, setModelGroupSourceCatalog, writeModelGroupsConfig } from '../../../../main/model-groups/store';
 import { refreshModelGroups, useModelGroups } from '@/features/model-groups/modelGroupsClient';
 
-afterEach(() => cleanup());
+beforeEach(() => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+});
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 
 it('reads the routes again when plugin engines or account pools change, coalesces in-flight refreshes, and stops once unmounted', async () => {
   let resolveSlowGet!: (value: ModelGroupsConfig) => void;
@@ -920,6 +927,37 @@ it.each([true, false])('shows the pool credits note only while an account has cr
   expect(Boolean(screen.queryByText('modelGroups.settings.poolCreditsNote'))).toBe(hasCredits);
 });
 
+it.each([
+  { used: 34, balance: '29000', left: 66, tone: '--text-secondary' },
+  { used: 69, balance: null, left: 31, tone: '--text-secondary' },
+  { used: 70, balance: null, left: 30, tone: '--quota-bar-warn' },
+  { used: 90, balance: '0', left: 10, tone: '--quota-bar-crit' },
+])('colors the subscription percentage by quota at $left%', ({ used, balance, left, tone }) => {
+  const source = { providerId: 'openai' };
+  const options: SourceOption[] = [{
+    ...source, key: modelGroupSourceKey(source), label: 'OpenAI', usable: true,
+    pool: { providerId: 'openai', kind: 'openai', configured: true, strategy: 'order', accounts: [
+      { id: 'sub', status: 'ready', weight: 1, limit: 1, paused: false, running: 0, directory: '',
+        usage: { codex: {
+          buckets: { codex: { limitId: 'codex', limitName: null, updatedAt: Date.now(),
+            primary: { usedPercent: used, resetsAt: null, windowMinutes: 300 },
+            secondary: { usedPercent: 20, resetsAt: null, windowMinutes: 10_080 } } },
+          credits: balance === null ? null : { hasCredits: true, unlimited: false, balance },
+        } } },
+    ] },
+  }];
+  const { container } = render(<SourceRouteDetail config={{ routes: [] }}
+    route={{ id: 'auto:openai', name: 'OpenAI', strategy: 'order', sources: [source] }}
+    options={options} save={async () => true} onBack={() => {}} />);
+  const percent = container.querySelector('[data-source-quota-percent]');
+  expect(percent?.textContent).toBe(`${left}%`);
+  expect(percent?.className).toContain(tone);
+  const credits = container.querySelector('[data-source-credits-balance]');
+  if (left === 66) expect(credits?.className).toContain('--text-secondary');
+  else expect(credits).toBeNull();
+  expect(!!screen.queryByRole('checkbox')).toBe(left === 66);
+});
+
 it('shows the quota reset until the subscription recovers', () => {
   const source = { providerId: 'pool', accountId: 'sub' };
   const ready = { providerId: 'other' };
@@ -961,6 +999,8 @@ it('shows the quota reset until the subscription recovers', () => {
   expect(member().className).not.toContain('opacity-60');
   view.rerender(renderDetail('limited', 'unknown'));
   expect(screen.getByText(shown)).toBeTruthy();
+  expect(member().querySelector('[data-source-quota-percent]')).toBeNull();
+  expect(member().textContent?.trimEnd().endsWith('·')).toBe(false);
   expect(screen.queryByText('modelGroups.settings.temporarilyUnavailable')).toBeNull();
   view.rerender(renderDetail('limited', null, null));
   expect(member().className).not.toContain('opacity-60');

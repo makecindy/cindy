@@ -37,6 +37,7 @@ export default {
     'option-preview': { about: 'Option preview renders readable markdown outside the option button', viewport: { width: 760, height: 760 }, data: { question: '发出预览这条现状说明，要发吗？', preview: true } },
     'option-preview-narrow': { about: 'Option preview remains readable and scrollable at 320 px', viewport: { width: 320, height: 640 }, data: { question: '发出预览这条现状说明，要发吗？', preview: true } },
     'async-image-compose': { about: 'Async question supports single-select option, note, image thumbnails, and removal', viewport: { width: 800, height: 700 }, data: { question: '你希望按哪一版调整？', asyncImages: true } },
+    'async-remote-compose': { about: 'Remote async question submits a single-select option and note together without image controls', data: { question: '你希望按哪一版调整？', asyncRemote: true } },
     'answered-images': { about: 'Answered bubbles show pure-image answers without Skipped and combined option + note + image', viewport: { width: 800, height: 640 }, data: { question: '' } },
     'multi-step-unlabeled': { about: 'Multi-question unlabeled step pills share the header row as uniform 28px circles flush with options and input', viewport: { width: 840, height: 560 }, data: { question: '' } },
     'async-queue-multi': { about: 'Multi-card async queue overview and labeled step pills stay pinned above scroll without duplicate headers', viewport: { width: 820, height: 640 }, data: { question: '' } },
@@ -153,13 +154,50 @@ export default {
       radius: parseFloat(getComputedStyle(node).borderTopLeftRadius),
       width: node.getBoundingClientRect().width, height: node.getBoundingClientRect().height,
     }));
+    if (ui.case === 'async-remote-compose') {
+      const label = '可以，按这版实现';
+      const note = '按钮保留在右下角';
+      const addImage = page.getByTestId('ask-user-add-image');
+      const receipt = page.getByTestId('mcp-form-receipt');
+      const option = page.getByRole('button', { name: new RegExp(label) });
+      assert.equal(await addImage.count(), 0);
+      await page.getByRole('button', { name: await ui.t('chat.askUserQuestion.customAnswer') }).click();
+      assert.equal(await addImage.count(), 0);
+      const input = page.getByPlaceholder(await ui.t('chat.askUserQuestion.answerPlaceholder'));
+      await input.fill(note);
+      await option.click();
+      assert.equal(await receipt.count(), 0);
+      assert.equal(await option.getAttribute('aria-pressed'), 'true');
+      await option.click();
+      assert.equal(await receipt.count(), 0);
+      assert.equal(await option.getAttribute('aria-pressed'), 'false');
+      assert.equal(await input.inputValue(), note);
+      await option.click();
+      assert.equal(await option.getAttribute('aria-pressed'), 'true');
+      assert.equal(await receipt.count(), 0);
+      await ui.capture('selected');
+      await page.getByRole('button', { name: await ui.t('chat.askUserQuestion.submit'), exact: true }).click();
+      await receipt.waitFor();
+      assert.deepEqual(JSON.parse(await receipt.textContent()), {
+        answers: { '你希望按哪一版调整？': JSON.stringify([label, note]) },
+      });
+      return;
+    }
     if (ui.case === 'async-image-compose') {
-      await page.getByTestId('ask-user-image-strip').waitFor();
-      assert.equal(await page.getByAltText('layout-a.png').count(), 1);
-      assert.equal(await page.getByAltText('layout-b.png').count(), 1);
-      await page.getByRole('button', { name: 'Remove layout-a.png' }).click();
-      assert.equal(await page.getByAltText('layout-a.png').count(), 0);
-      assert.equal(await page.getByAltText('layout-b.png').count(), 1);
+      const strip = page.getByTestId('ask-user-image-strip');
+      const firstThumbnail = strip.getByAltText('layout-a.png', { exact: true });
+      const remainingThumbnail = strip.getByAltText('layout-b.png', { exact: true });
+      const remainingHoverPreview = page.locator('img[alt="layout-b.png"]:not([data-testid="ask-user-image-strip"] img)');
+      await strip.waitFor();
+      assert.equal(await firstThumbnail.count(), 1);
+      assert.equal(await remainingThumbnail.count(), 1);
+      assert.equal(await remainingHoverPreview.count(), 0);
+      await strip.getByRole('button', { name: 'Remove layout-a.png', exact: true }).click();
+      assert.equal(await page.getByAltText('layout-a.png', { exact: true }).count(), 0);
+      await remainingThumbnail.hover();
+      await remainingHoverPreview.waitFor({ state: 'visible' });
+      assert.equal(await remainingHoverPreview.count(), 1);
+      assert.equal(await remainingThumbnail.count(), 1);
       await page.getByRole('button', { name: await ui.t('chat.askUserQuestion.submit'), exact: true }).click();
       await page.getByTestId('mcp-form-receipt').waitFor();
       const parsed = JSON.parse(await page.getByTestId('mcp-form-receipt').textContent());

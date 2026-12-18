@@ -1,0 +1,15 @@
+{
+  "nativeOwnerPush": [
+    "companion-wallpapers:changed"
+  ],
+  "replyChannels": [
+    "appearance-settings:remove-wallpaper",
+    "cindy-media:chat-attachments-clear",
+    "cindy-media:report-draft-urls",
+    "cindy-media:storage-scan",
+    "companion-wallpapers:delete-entry",
+    "companion-wallpapers:remove-wallpaper",
+    "companion-wallpapers:reset",
+    "companion-wallpapers:set-patch"
+  ]
+}
