@@ -1,6 +1,9 @@
 import type { AgentInputQueuedMessage } from '../../shared/agentInputQueue.js';
 import type { ControlSteerOutcome } from './agent-input-coordinator.desktop.js';
 import { isAnsweredAsyncQuestionClientId } from '@cindy/maker-shared/interaction';
+import { createLogger } from '../logger.js';
+
+const log = createLogger('maker-ipc:session-queue-control');
 
 export type SessionQueueControlFailureCode =
   | 'QUEUED_MESSAGE_NOT_FOUND'
@@ -290,7 +293,7 @@ export function createQueueReorderAdapter(deps: {
       }
     | null
     | undefined;
-  hasSendToSessionLock(sessionId: string): boolean;
+  hasSendToSessionLock(sessionId: string): false | Promise<unknown>;
   getCoordinator(): QueueReorderCoordinator;
 }): {
   steerStoredControlMessage(sessionId: string, clientId: string): Promise<QueuedSteerOutcome>;
@@ -305,8 +308,24 @@ export function createQueueReorderAdapter(deps: {
     async steerStoredControlMessage(sessionId, clientId) {
       const live = deps.getLiveSession(sessionId);
       if (!live?.isTurnRunning()) {
-        if (!deps.hasSendToSessionLock(sessionId)) {
+        const lock = deps.hasSendToSessionLock(sessionId);
+        if (!lock) {
           deps.getCoordinator().retryStaleQueueBoundary(sessionId, clientId);
+        } else if (live) {
+          const coordinator = deps.getCoordinator();
+          const generation = live.getTurnGeneration();
+          const target = coordinator.getQueueControlSnapshot(sessionId).pendingQueue.find(item => item.clientId === clientId);
+          const retryAfterUnlock = async (item: AgentInputQueuedMessage) => {
+            let current: Promise<unknown> | false = lock;
+            while (current) {
+              await current;
+              current = deps.hasSendToSessionLock(sessionId);
+            }
+            if (deps.getLiveSession(sessionId) !== live || live.getTurnGeneration() !== generation || live.isTurnRunning()) return;
+            if (!coordinator.getQueueControlSnapshot(sessionId).pendingQueue.includes(item)) return;
+            coordinator.retryStaleQueueBoundary(sessionId, clientId);
+          };
+          if (target) void retryAfterUnlock(target).catch(() => log.warn('queue wake after send lock failed', { sessionId }));
         }
         return { kind: 'queued', reason: 'NO_ACTIVE_TURN' };
       }
