@@ -1059,3 +1059,50 @@ test('dead-window unconfirmed commit reconciles from same-account replacement wi
   assert.equal(f.commits(), 1);
   await f.waitTempEmpty();
 });
+
+test('a submission stopped during upload, before commit, frees the plugin for the next window while a lost commit receipt still blocks a resend', async t => {
+  for (const stop of ['hold', 'drain', 'retire'] as const) {
+    const f = await createHarness(t);
+    const a = await f.openWindow();
+    const first = (await a.exec('plugin-contributions:prepare', { instanceId: f.instanceId })).body.result.preparedId as string;
+    const uploading = Promise.withResolvers<void>(), uploaded = Promise.withResolvers<unknown>();
+    f.backend.hooks.set('PUT /dev-local/member-upload', () => uploading.resolve());
+    f.backend.replies.set('PUT /dev-local/member-upload', uploaded.promise);
+    assert.equal((await a.exec('plugin-contributions:submit', first)).status, 200);
+    await uploading.promise;
+    if (stop === 'hold') f.hold();
+    if (stop === 'drain') f.state.drained = false;
+    if (stop === 'retire') assert.equal((await a.retire()).status, 200);
+    uploaded.resolve({});
+    await f.waitTempEmpty();
+    f.backend.hooks.delete('PUT /dev-local/member-upload');
+    f.backend.replies.delete('PUT /dev-local/member-upload');
+    f.state.held = false;
+    f.state.drained = true;
+    assert.equal(f.commits(), 0, `${stop}: the stopped run never commits`);
+
+    const b = await f.openWindow();
+    const next = (await b.exec('plugin-contributions:prepare', { instanceId: f.instanceId })).body.result.preparedId as string;
+    const submitted = await b.exec('plugin-contributions:submit', next);
+    assert.equal(submitted.status, 200, `${stop}: ${JSON.stringify(submitted.body)}`);
+    assert.equal((await f.waitComplete(b, next)).operation?.status, 'succeeded');
+    assert.equal(f.prepares(), 2);
+    assert.equal(f.commits(), 1, `${stop}: only the next window commits`);
+  }
+
+  const f = await createHarness(t);
+  const a = await f.openWindow();
+  const first = (await a.exec('plugin-contributions:prepare', { instanceId: f.instanceId })).body.result.preparedId as string;
+  f.state.afterFetch = async route => { if (route.endsWith('/commit')) throw new Error('receipt lost'); };
+  assert.equal((await a.exec('plugin-contributions:submit', first)).status, 200);
+  await f.waitTempEmpty();
+  f.state.afterFetch = async () => {};
+  assert.equal((await a.retire()).status, 200);
+  const b = await f.openWindow();
+  const next = (await b.exec('plugin-contributions:prepare', { instanceId: f.instanceId })).body.result.preparedId as string;
+  await b.exec('plugin-contributions:submit', next);
+  await f.waitTempEmpty();
+  assert.equal(f.prepares(), 1, 'a commit whose receipt was lost is reconciled, never prepared again');
+  assert.equal(f.backend.uploads.length, 1);
+  assert.equal(f.commits(), 1);
+});

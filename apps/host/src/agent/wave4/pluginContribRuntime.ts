@@ -174,7 +174,7 @@ export function createHostPluginContribRuntime(ports: HostPluginContribPorts) {
   const reviewing = new AsyncLocalStorage<AuthorReviewContext>();
   const held = new AsyncLocalStorage<HeldRequest>();
   const submissionSignals = new AsyncLocalStorage<AbortSignal>();
-  const submissionDispatchHooks = new AsyncLocalStorage<() => void>();
+  const submissionDispatchHooks = new AsyncLocalStorage<{ prepare(): void; commit(): void }>();
   const flights = new Map<string, AuthorReviewFlight>();
   const reviewFlights = new Map<string, { request: HeldRequest; task: Promise<PluginReviewUpdate[]> }>();
   const pending = new Set<Promise<unknown>>();
@@ -199,9 +199,9 @@ export function createHostPluginContribRuntime(ports: HostPluginContribPorts) {
       if (method === 'POST') {
         const urlStr = typeof input === 'string' || input instanceof URL ? String(input) : input.url;
         try {
-          if (new URL(urlStr).pathname.endsWith('/api/plugin-contributions/prepare')) {
-            submissionDispatchHooks.getStore()?.();
-          }
+          const pathname = new URL(urlStr).pathname;
+          if (pathname.endsWith('/api/plugin-contributions/prepare')) submissionDispatchHooks.getStore()?.prepare();
+          if (/\/api\/plugin-contributions\/operations\/[^/]+\/commit$/.test(pathname)) submissionDispatchHooks.getStore()?.commit();
         } catch {}
       }
       return ports.fetch(input, signal ? { ...init, signal } : init);
@@ -605,7 +605,7 @@ export function createHostPluginContribRuntime(ports: HostPluginContribPorts) {
     preparedId: string,
     assertCaller?: () => Promise<void>,
     scope?: ContributionRuntimeScope,
-    hooks?: { onAdmitted?: () => void; onPreAdmissionReject?: () => void; onPrepareDispatch?: () => void },
+    hooks?: { onAdmitted?: () => void; onPreAdmissionReject?: () => void; onPrepareDispatch?: () => void; onCommitDispatch?: () => void },
   ) {
     if (closed) throwIpcError('PRECONDITION_FAILED', 'Contribution runtime disposed');
     if (activeSubmissions.has(preparedId)) {
@@ -623,10 +623,10 @@ export function createHostPluginContribRuntime(ports: HostPluginContribPorts) {
       prepared.assertContributionOwner(owner);
       if (controller.signal.aborted) throwIpcError('MUTATION_CANCELLED', 'Submission stopped');
     };
-    const onPrepareDispatch = hooks?.onPrepareDispatch ?? (() => {});
+    const dispatchHooks = { prepare: hooks?.onPrepareDispatch ?? (() => {}), commit: hooks?.onCommitDispatch ?? (() => {}) };
     try {
       const view = await submissionSignals.run(controller.signal, () =>
-        submissionDispatchHooks.run(onPrepareDispatch, () =>
+        submissionDispatchHooks.run(dispatchHooks, () =>
           contributions.submitContribution(preparedId, guardedCaller, scope)));
       if (view.localId !== preparedId) settleSubmission(preparedId);
       else hooks?.onAdmitted?.();

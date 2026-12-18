@@ -52,6 +52,7 @@ interface Claim {
   writer: Writer;
   admitted: boolean;
   prepareDispatched: boolean;
+  commitDispatched: boolean;
 }
 const submissions = new WeakMap<HostPluginContribRuntime, Map<string, Claim>>();
 const startingGhosts = new WeakMap<HostPluginContribRuntime, Set<string>>();
@@ -74,15 +75,17 @@ function recoveryCheck(previous: Claim | undefined, connection: symbol, writer: 
   }
   if (terminal(prior.operation.status)) return;
   if (previous.owner !== entry.owner) unavailable();
-  if (previous.connection !== connection && !previous.registrationSignal.aborted) unavailable();
   const { operationId } = prior.operation;
   const account = createHash('sha256').update(prepared.contributionAccountKey()).digest('hex');
   const file = path.join(writer.ownerDataDir(), 'plugin-contributions', 'pending-' + account + '.v1.json');
   const journal = createContributionJournal({ file: () => file, writable: unavailable });
+  const pending = () => journal.pendingCommits(entry.owner).filter(row => row.request.target.ghostId === entry.summary.ghostId);
+  if (prior.operation.status === 'awaiting_upload' && !previous.commitDispatched && pending().length === 0) return;
+  if (previous.connection !== connection && !previous.registrationSignal.aborted) unavailable();
   function checkPending() {
     grant.assertCurrent();
     prepared.assertContributionOwner(entry.owner);
-    const rows = journal.pendingCommits(entry.owner).filter(row => row.request.target.ghostId === entry.summary.ghostId);
+    const rows = pending();
     const [row] = rows;
     if (rows.length !== 1 || row.operationId !== operationId || row.instanceId !== entry.summary.instanceId ||
         row.installationDir !== entry.installationDir || row.approvalToken !== entry.approvalToken ||
@@ -290,6 +293,7 @@ export function createContributionOwnerCore(ports: {
               writer,
               admitted: false,
               prepareDispatched: Boolean(reconcile),
+              commitDispatched: Boolean(reconcile),
             };
             stop = () => {
               if (cancelled) return;
@@ -358,6 +362,7 @@ export function createContributionOwnerCore(ports: {
               onAdmitted() { claim.admitted = true; },
               onPreAdmissionReject() { preAdmissionRejected = true; },
               onPrepareDispatch() { claim.prepareDispatched = true; },
+              onCommitDispatch() { claim.commitDispatched = true; },
             });
             if (started.localId !== id) unavailable();
           } catch (error) {
