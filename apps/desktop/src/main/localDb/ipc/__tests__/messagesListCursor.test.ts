@@ -3330,6 +3330,28 @@ describe('media user-round costs', () => {
 });
 
 describe('local-db:messages:nav-index', () => {
+  const invokeNavIndex = (
+    handler: (...args: unknown[]) => unknown,
+    sessionId: string,
+    opts?: unknown,
+  ) =>
+    runDeviceLinkInvokeContext({ controllerDeviceId: 'fixture', channel: 'local-db:messages:nav-index' }, () =>
+      opts === undefined ? handler({}, sessionId) : handler({}, sessionId, opts),
+    ) as Promise<{
+      entries: Array<Record<string, unknown>>;
+      hasMore: boolean;
+      nextCursor: { createdAt: number; rowid: number } | null;
+      clearedAtMs: number | null;
+    }>;
+
+  it('rejects untrusted renderer sender frames on local-db:messages:nav-index', async () => {
+    const sqlite = createDb();
+    sqlite.prepare('INSERT INTO sessions (id, cleared_at) VALUES (?, NULL)').run('s-sec');
+    registerMessageIpc();
+    const handler = h.handlers.get('local-db:messages:nav-index')!;
+    await expect(handler({ senderFrame: { url: 'https://evil.example/' } }, 's-sec')).rejects.toThrow();
+  });
+
   it('按 cleared_at 与回滚状态投影全量导航索引并过滤工具/插话/自动续跑/子代理行', async () => {
     const sqlite = createDb();
     sqlite.prepare('INSERT INTO sessions (id, cleared_at) VALUES (?, ?)').run('s-nav', 1500);
@@ -3419,8 +3441,11 @@ describe('local-db:messages:nav-index', () => {
     const handler = h.handlers.get('local-db:messages:nav-index')!;
     expect(handler).toBeTypeOf('function');
 
-    const rows = (await handler({}, 's-nav')) as Array<Record<string, unknown>>;
-    expect(rows).toEqual([
+    const page = await invokeNavIndex(handler, 's-nav');
+    expect(page.hasMore).toBe(false);
+    expect(page.nextCursor).toBeNull();
+    expect(page.clearedAtMs).toBe(1500);
+    expect(page.entries).toEqual([
       {
         id: 'u-first',
         preview: '第一问 补充',
@@ -3450,7 +3475,73 @@ describe('local-db:messages:nav-index', () => {
       },
     ]);
 
-    expect(await handler({}, 'missing-session')).toEqual([]);
+    expect(await invokeNavIndex(handler, 'missing-session')).toEqual({
+      entries: [],
+      hasMore: false,
+      nextCursor: null,
+      clearedAtMs: null,
+    });
+  });
+
+  it('supports reverse cursor pagination, bounded byte-budget batching with yields, empty sealed assistant boundaries, and clear-boundary consistency', async () => {
+    const { readSessionNavIndex } = await import('../../messageNavIndex');
+    const sqlite = createDb();
+    sqlite.prepare('INSERT INTO sessions (id, cleared_at) VALUES (?, NULL)').run('s-page');
+    const insert = sqlite.prepare(
+      'INSERT INTO messages (id, client_id, session_id, role, content, tool_use_id, agent_meta, created_at, rewind_at) VALUES (?, ?, ?, ?, ?, NULL, ?, ?, NULL)',
+    );
+    insert.run('m1', 'u1', 's-page', 'user', JSON.stringify('第 1 问 ' + '甲'.repeat(800)), null, 1000);
+    insert.run('m2', 'a1-seal', 's-page', 'assistant', JSON.stringify(''), JSON.stringify({ turnCompleted: true }), 1100);
+    insert.run('m3', 'a1-unsealed', 's-page', 'assistant', JSON.stringify('不该盖过空封口'), null, 1200);
+    insert.run('m4', 'u2', 's-page', 'user', JSON.stringify('第 2 问 ' + '乙'.repeat(800)), null, 2000);
+    insert.run('m5', 'a2', 's-page', 'assistant', JSON.stringify('第二问回复'), JSON.stringify({ turnCompleted: true }), 2100);
+    insert.run('m6', 'u3', 's-page', 'user', JSON.stringify('第 3 问 ' + '丙'.repeat(800)), null, 3000);
+    insert.run('m7', 'a3', 's-page', 'assistant', JSON.stringify('第三问回复'), JSON.stringify({ turnCompleted: true }), 3100);
+
+    let yields = 0;
+    const dbClient = { drizzle: h.db, query: h.query, tx: h.tx } as unknown as DbClient;
+    const page1 = await readSessionNavIndex('s-page', { limit: 2 }, dbClient, {
+      batchRows: 2,
+      batchBytes: 1024,
+      yieldBatch: async () => {
+        yields += 1;
+      },
+    });
+    expect(yields).toBeGreaterThan(0);
+    expect(page1.hasMore).toBe(true);
+    expect(page1.nextCursor).not.toBeNull();
+    expect(page1.entries.map((e) => [e.id, e.answerExcerpt])).toEqual([
+      ['u2', '第二问回复'],
+      ['u3', '第三问回复'],
+    ]);
+
+    const page2 = await readSessionNavIndex(
+      's-page',
+      { limit: 2, before: page1.nextCursor, clearedAtMs: page1.clearedAtMs },
+      dbClient,
+      { batchRows: 2, batchBytes: 1024 },
+    );
+    expect(page2.hasMore).toBe(false);
+    expect(page2.nextCursor).toBeNull();
+    expect(page2.entries.map((e) => [e.id, e.answerExcerpt])).toEqual([['u1', undefined]]);
+
+    sqlite.prepare('UPDATE sessions SET cleared_at = ? WHERE id = ?').run(2500, 's-page');
+    const staleContinuation = await readSessionNavIndex(
+      's-page',
+      { limit: 2, before: page1.nextCursor, clearedAtMs: page1.clearedAtMs },
+      dbClient,
+    );
+    expect(staleContinuation).toEqual({
+      entries: [],
+      hasMore: false,
+      nextCursor: null,
+      clearedAtMs: 2500,
+    });
+
+    registerMessageIpc();
+    const handler = h.handlers.get('local-db:messages:nav-index')!;
+    await expect(invokeNavIndex(handler, 's-page', { limit: 0 })).rejects.toThrow('INVALID_PARAMS');
+    await expect(invokeNavIndex(handler, 's-page', { before: { createdAt: 1, rowid: 0 } })).rejects.toThrow('INVALID_PARAMS');
   });
 
   it('trims IM context fields out of nav-index sender.hookSource while preserving preview and heading', async () => {
@@ -3495,7 +3586,7 @@ describe('local-db:messages:nav-index', () => {
 
     registerMessageIpc();
     const handler = h.handlers.get('local-db:messages:nav-index')!;
-    const rows = (await handler({}, 's-im-nav')) as Array<{
+    const rows = (await invokeNavIndex(handler, 's-im-nav')).entries as Array<{
       id: string;
       preview: string;
       isOwn: boolean;
@@ -3618,7 +3709,7 @@ describe('local-db:messages:nav-index', () => {
 
     registerMessageIpc();
     const handler = h.handlers.get('local-db:messages:nav-index')!;
-    const rows = (await handler({}, 's-ask-nav')) as Array<Record<string, unknown>>;
+    const rows = (await invokeNavIndex(handler, 's-ask-nav')).entries;
     expect(rows).toEqual([
       {
         id: 'u-1',
@@ -3760,7 +3851,7 @@ describe('local-db:messages:nav-index', () => {
 
     registerMessageIpc();
     const handler = h.handlers.get('local-db:messages:nav-index')!;
-    const rows = (await handler({}, 's-codex-import')) as Array<{ id: string; preview: string }>;
+    const rows = (await invokeNavIndex(handler, 's-codex-import')).entries as Array<{ id: string; preview: string }>;
     expect(rows.map((r) => ({ id: r.id, preview: r.preview }))).toEqual([
       { id: 'import:imp-codex-session:1', preview: 'Staging' },
       { id: 'codex-import:turn-2', preview: 'Staging' },

@@ -1553,6 +1553,7 @@ function CCAgentSessionContent({
     readingLocation,
     resumeTimeline,
     exitReadingLocation,
+    locateNavRailTarget,
     jumpToSearchHit,
   } =
     useSessionMessageNavigation(sessionId, session?.clearedAt, searchBoundary, isBotSearch);
@@ -6898,6 +6899,7 @@ function CCAgentSessionContent({
       readingLocation={readingLocation?.sessionId === sessionId ? readingLocation : null}
       onResumeTimeline={resumeTimeline}
       onExitReadingLocation={exitReadingLocation}
+      onLocateNavTarget={locateNavRailTarget}
       liveSessionId={confirmedSessionId}
       liveChatRealtime={chatRealtime}
       sideChatCreatedAt={sideChatCreatedAt}

@@ -6,7 +6,12 @@ import { createLogger } from '@/lib/logger';
 import { makerChatStore, type ChatMessage } from '@/lib/makerChatStore';
 import { canFocusWithoutJumpLoad } from '@/lib/searchJumpTargeting';
 import { toast } from '@/lib/toast';
-import { extendSessionHistoryLocation, locateSessionHistoryHit, type SessionHistoryLocation } from '../lib/sessionHistoryLocation';
+import {
+  extendSessionHistoryLocation,
+  locateSessionHistoryHit,
+  locateSessionNavTarget,
+  type SessionHistoryLocation,
+} from '../lib/sessionHistoryLocation';
 
 const log = createLogger('CCAgentSessionView');
 
@@ -50,6 +55,37 @@ export function useSessionMessageNavigation(
     setFocusedMessageTarget(null);
     changeReadingLocation(null);
   }, [changeReadingLocation]);
+  const locateNavRailTarget = useCallback(
+    async (clientId: string, isCurrent?: () => boolean): Promise<boolean> => {
+      if (!sessionId) return false;
+      const generation = ++searchGeneration.current;
+      const current = () =>
+        generation === searchGeneration.current && (isCurrent ? isCurrent() : true);
+      try {
+        const result = await locateSessionNavTarget(
+          sessionId,
+          clientId,
+          searchBoundary,
+          readingRef.current,
+          current,
+        );
+        if (!current()) return false;
+        if (!result) {
+          toast.error(t('ccAgent.search.jumpFailed'));
+          return false;
+        }
+        changeReadingLocation(result.location);
+        return true;
+      } catch (error) {
+        if (current()) {
+          log.warn('Failed to locate nav rail target:', error);
+          toast.error(t('ccAgent.search.jumpFailed'));
+        }
+        return false;
+      }
+    },
+    [sessionId, searchBoundary, changeReadingLocation, t],
+  );
   const resumeTimeline = useCallback(async (anchor?: ChatMessage) => {
     const reading = readingRef.current;
     if (!reading) return;
@@ -158,6 +194,7 @@ export function useSessionMessageNavigation(
     readingLocation,
     resumeTimeline,
     exitReadingLocation,
+    locateNavRailTarget,
     jumpToSearchHit,
   };
 }

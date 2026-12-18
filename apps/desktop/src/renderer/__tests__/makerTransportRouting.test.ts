@@ -42,7 +42,7 @@ function stubElectron() {
   };
   const localMessages = {
     estimatedSessionValue: vi.fn().mockResolvedValue({ totalValueUsd: 0, entries: [] }),
-    navIndex: vi.fn().mockResolvedValue([]),
+    navIndex: vi.fn().mockResolvedValue({ entries: [], hasMore: false, nextCursor: null, clearedAtMs: null }),
   };
   const localSessions = {
     resolveReferences: vi.fn(async ([sessionId]: string[]) => [{ sessionId, state: 'missing' }]),
@@ -676,22 +676,41 @@ describe('makerApiFor 路由(完整对等会话级操作)', () => {
     expect(makerSpies.plugins.getState).toHaveBeenCalledWith('collab', undefined);
   });
 
-  it('navIndexFor:本机走 localDb.messages.navIndex，远程优先隧道新接口，旧被控端按通道拒绝码回退历史分页', async () => {
+  it('navIndexPageFor:本机与新远端走分页通道，旧被控端仅在 CHANNEL_NOT_ALLOWED 时按倒序与有界截断回退', async () => {
     const { localMessages, invoke } = stubElectron();
-    const localEntries = [{ id: 'l1', preview: '本地问题', sender: {}, isOwn: true }];
-    localMessages.navIndex.mockResolvedValue(localEntries);
-    const { navIndexFor } = await import('@/lib/makerTransport');
+    const localPage = {
+      entries: [{ id: 'l1', preview: '本地问题', sender: {}, isOwn: true }],
+      hasMore: true,
+      nextCursor: { createdAt: 1000, rowid: 1 },
+      clearedAtMs: null,
+    };
+    localMessages.navIndex.mockResolvedValue(localPage);
+    const { navIndexPageFor } = await import('@/lib/makerTransport');
     const { remoteProjectsStore } = await import('@/features/device-link/remoteProjectsStore');
 
-    await expect(navIndexFor('local-s')).resolves.toEqual(localEntries);
-    expect(localMessages.navIndex).toHaveBeenCalledWith('local-s');
+    await expect(navIndexPageFor('local-s')).resolves.toMatchObject({
+      ...localPage,
+      source: 'native',
+    });
+    expect(localMessages.navIndex).toHaveBeenCalledWith('local-s', undefined);
     expect(invoke).not.toHaveBeenCalled();
 
     remoteProjectsStore.setDeviceSessions('dev-new', 'NewMac', [sess('remote-new')]);
-    const remoteEntries = [{ id: 'r1', preview: '远程问题', sender: {}, isOwn: true }];
-    invoke.mockResolvedValueOnce(remoteEntries);
-    await expect(navIndexFor('remote-new')).resolves.toEqual(remoteEntries);
-    expect(invoke).toHaveBeenCalledWith('dev-new', 'local-db:messages:nav-index', ['remote-new']);
+    const remotePage = {
+      entries: [{ id: 'r1', preview: '远程问题', sender: {}, isOwn: true }],
+      hasMore: false,
+      nextCursor: null,
+      clearedAtMs: null,
+    };
+    invoke.mockResolvedValueOnce(remotePage);
+    await expect(navIndexPageFor('remote-new', { limit: 100 })).resolves.toMatchObject({
+      ...remotePage,
+      source: 'native',
+    });
+    expect(invoke).toHaveBeenCalledWith('dev-new', 'local-db:messages:nav-index', [
+      'remote-new',
+      { limit: 100 },
+    ]);
 
     remoteProjectsStore.setDeviceSessions('dev-old', 'OldMac', [sess('remote-old')]);
     const channelErr = new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] not allowed');
@@ -699,25 +718,11 @@ describe('makerApiFor 路由(完整对等会话级操作)', () => {
     invoke.mockResolvedValueOnce({
       items: [
         {
-          clientId: 'after-clear',
+          clientId: 'img-only',
           role: 'user',
-          content: '清空后提问',
+          content: { text: '', images: [{ url: 'xdt-image://1', mimeType: 'image/png' }] },
           agentMeta: null,
-          createdAt: 2000,
-        },
-        {
-          clientId: 'after-answer',
-          role: 'assistant',
-          content: '清空后回答',
-          agentMeta: { turnCompleted: true },
-          createdAt: 2600,
-        },
-        {
-          clientId: 'num-prompt',
-          role: 'user',
-          content: '123',
-          agentMeta: null,
-          createdAt: 2600,
+          createdAt: 2800,
         },
         {
           clientId: 'json-prompt',
@@ -727,18 +732,34 @@ describe('makerApiFor 路由(完整对等会话级操作)', () => {
           createdAt: 2700,
         },
         {
-          clientId: 'img-only',
+          clientId: 'num-prompt',
           role: 'user',
-          content: { text: '', images: [{ url: 'xdt-image://1', mimeType: 'image/png' }] },
+          content: '123',
           agentMeta: null,
-          createdAt: 2800,
+          createdAt: 2600,
+        },
+        {
+          clientId: 'after-answer',
+          role: 'assistant',
+          content: '清空后回答',
+          agentMeta: { turnCompleted: true },
+          createdAt: 2600,
+        },
+        {
+          clientId: 'after-clear',
+          role: 'user',
+          content: '清空后提问',
+          agentMeta: null,
+          createdAt: 2000,
         },
       ],
       hasMore: false,
       nextCursor: null,
     });
-    const fallbackEntries = await navIndexFor('remote-old', { clearedAtMs: 1500 });
-    expect(fallbackEntries).toEqual([
+    const fallbackPage = await navIndexPageFor('remote-old', { clearedAtMs: 1500 });
+    expect(fallbackPage.source).toBe('legacy');
+    expect(fallbackPage.hasMore).toBe(false);
+    expect(fallbackPage.entries).toEqual([
       {
         id: 'after-clear',
         preview: '清空后提问',
@@ -772,95 +793,75 @@ describe('makerApiFor 路由(完整对等会话级操作)', () => {
         fromMs: 1501,
         roles: ['user', 'assistant', 'ask_user'],
         includeRewound: false,
-        order: 'asc',
-        contentCharLimit: null,
+        order: 'desc',
+        contentCharLimit: 4000,
       }),
     ]);
 
     invoke.mockClear();
     invoke.mockResolvedValueOnce({ items: [], hasMore: false, nextCursor: null });
-    await navIndexFor('remote-old', { clearedAtMs: 1500 });
+    await navIndexPageFor('remote-old', { clearedAtMs: 1500 });
     expect(invoke).toHaveBeenCalledTimes(1);
     expect(invoke).toHaveBeenCalledWith(
       'dev-old',
       'local-db:history:messages',
-      [expect.objectContaining({ roles: ['user', 'assistant', 'ask_user'], contentCharLimit: null })],
+      [expect.objectContaining({ roles: ['user', 'assistant', 'ask_user'], order: 'desc', contentCharLimit: 4000 })],
     );
   });
 
-  it('navIndexBatchFor:旧被控端超过单批 12 页时保留续拉游标并跨批保留同时间戳顺序与回答摘要', async () => {
+  it('navIndexPageFor:旧被控端硬上限 12 页/2MiB 预算后立即收口，共享任务访客不请求 history:messages', async () => {
     const { invoke } = stubElectron();
-    const { navIndexBatchFor } = await import('@/lib/makerTransport');
+    const { navIndexPageFor } = await import('@/lib/makerTransport');
     const { remoteProjectsStore } = await import('@/features/device-link/remoteProjectsStore');
+    const { sharedTaskHostPeer } = await import('@cindy/device-link');
 
     remoteProjectsStore.setDeviceSessions('dev-paged', 'PagedOldMac', [sess('remote-paged')]);
     invoke.mockRejectedValueOnce(new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] not allowed'));
 
-    for (let i = 1; i <= 15; i += 1) {
-      const items: Array<Record<string, unknown>> = [];
-      if (i === 13) {
-        items.push({
-          clientId: 'a-boundary-12',
-          role: 'assistant',
-          content: '第十二问跨批回答',
-          agentMeta: { turnCompleted: true },
-          createdAt: 13_000,
-        });
-      }
-      items.push({
-        clientId: `u-${i}`,
-        role: 'user',
-        content: `第 ${i} 问`,
-        agentMeta: null,
-        createdAt: i * 1_000,
-      });
+    for (let i = 15; i >= 1; i -= 1) {
       invoke.mockResolvedValueOnce({
-        items,
-        hasMore: i < 15,
-        nextCursor: i < 15 ? { createdAt: i * 1_000, id: `row-${i}`, rowid: i } : null,
+        items: [
+          {
+            clientId: `u-${i}`,
+            role: 'user',
+            content: `第 ${i} 问`,
+            agentMeta: null,
+            createdAt: i * 1_000,
+          },
+        ],
+        hasMore: i > 1,
+        nextCursor: i > 1 ? { createdAt: i * 1_000, id: `row-${i}`, rowid: i } : null,
       });
     }
 
-    const batch1 = await navIndexBatchFor('remote-paged');
-    expect(batch1.entries).toHaveLength(12);
-    expect(batch1.hasMore).toBe(true);
-    expect(typeof batch1.continueFetch).toBe('function');
+    const capped = await navIndexPageFor('remote-paged');
+    expect(capped.source).toBe('legacy');
+    expect(capped.hasMore).toBe(false);
+    expect(capped.budgetExhausted).toBe(true);
+    expect(capped.entries).toHaveLength(12);
+    expect(capped.entries[0].id).toBe('u-4');
+    expect(capped.entries[11].id).toBe('u-15');
+    expect(invoke).toHaveBeenCalledTimes(13);
 
-    const batch2 = await batch1.continueFetch!();
-    expect(batch2.hasMore).toBe(false);
-    expect(batch2.continueFetch).toBeUndefined();
-    expect(batch2.entries).toHaveLength(15);
-    expect(batch2.entries[11]).toMatchObject({
-      id: 'u-12',
-      answerExcerpt: '第十二问跨批回答',
+    invoke.mockReset();
+    const sharedPeer = sharedTaskHostPeer('host-old', 'shared-s1');
+    remoteProjectsStore.setDeviceSessions(sharedPeer, 'SharedHost', [sess('shared-s1')]);
+    invoke.mockRejectedValueOnce(new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] not allowed'));
+    const guestResult = await navIndexPageFor('shared-s1');
+    expect(guestResult).toMatchObject({
+      entries: [],
+      hasMore: false,
+      nextCursor: null,
+      source: 'legacy',
+      budgetExhausted: true,
     });
-    expect(batch2.entries[12]).toMatchObject({
-      id: 'u-13',
-      preview: '第 13 问',
-    });
-    expect(batch2.entries[12].answerExcerpt).toBeUndefined();
-
-    invoke.mockClear();
-    const stalledCursor = { createdAt: 1000, id: 'stuck', rowid: 1 };
-    invoke.mockResolvedValueOnce({
-      items: [{ clientId: 's-1', role: 'user', content: '卡住的游标', agentMeta: null, createdAt: 1000 }],
-      hasMore: true,
-      nextCursor: stalledCursor,
-    });
-    invoke.mockResolvedValueOnce({
-      items: [],
-      hasMore: true,
-      nextCursor: stalledCursor,
-    });
-    const stalled = await navIndexBatchFor('remote-paged');
-    expect(stalled.entries.map((e) => e.id)).toEqual(['s-1']);
-    expect(stalled.hasMore).toBe(true);
-    expect(stalled.continueFetch).toBeUndefined();
+    expect(invoke).toHaveBeenCalledTimes(1);
+    expect(invoke).not.toHaveBeenCalledWith(sharedPeer, 'local-db:history:messages', expect.anything());
   });
 
-  it('navIndexBatchFor:消费端取消 AbortSignal 后立刻中止旧端分页扫描，不再发出后续页请求', async () => {
+  it('navIndexPageFor:消费端取消 AbortSignal 后立刻中止旧端分页扫描，不再发出后续页请求', async () => {
     const { invoke } = stubElectron();
-    const { navIndexBatchFor } = await import('@/lib/makerTransport');
+    const { navIndexPageFor } = await import('@/lib/makerTransport');
     const { remoteProjectsStore } = await import('@/features/device-link/remoteProjectsStore');
 
     remoteProjectsStore.setDeviceSessions('dev-abort', 'AbortOldMac', [sess('remote-abort')]);
@@ -875,7 +876,7 @@ describe('makerApiFor 路由(完整对等会话级操作)', () => {
     });
 
     const controller = new AbortController();
-    const pending = navIndexBatchFor('remote-abort', { signal: controller.signal });
+    const pending = navIndexPageFor('remote-abort', { signal: controller.signal });
     await vi.waitFor(() => expect(invoke).toHaveBeenCalledTimes(2));
 
     controller.abort();
@@ -886,14 +887,14 @@ describe('makerApiFor 路由(完整对等会话级操作)', () => {
     });
 
     const result = await pending;
+    expect(result.source).toBe('aborted');
     expect(result.hasMore).toBe(false);
-    expect(result.continueFetch).toBeUndefined();
     expect(invoke).toHaveBeenCalledTimes(2);
   });
 
-  it('navIndexBatchFor:远端全量索引超出传输帧预算时回退分页扫描，且不把整台设备标为不支持', async () => {
+  it('navIndexPageFor:REMOTE_NAV_INDEX_TOO_LARGE 不再转拉全正文 history:messages，也不污染整台设备', async () => {
     const { invoke } = stubElectron();
-    const { navIndexBatchFor } = await import('@/lib/makerTransport');
+    const { navIndexPageFor } = await import('@/lib/makerTransport');
     const { remoteProjectsStore } = await import('@/features/device-link/remoteProjectsStore');
 
     remoteProjectsStore.setDeviceSessions('dev-oversized', 'HugeMac', [
@@ -901,31 +902,19 @@ describe('makerApiFor 路由(完整对等会话级操作)', () => {
       sess('remote-normal'),
     ]);
     invoke.mockRejectedValueOnce(new Error('[PRECONDITION_FAILED] REMOTE_NAV_INDEX_TOO_LARGE'));
-    invoke.mockResolvedValueOnce({
-      items: [
-        { clientId: 'u-1', role: 'user', content: '超大历史第一问', agentMeta: null, createdAt: 1000 },
-        { clientId: 'a-1', role: 'assistant', content: '第一问回答', agentMeta: null, createdAt: 1001 },
-      ],
-      hasMore: false,
-      nextCursor: null,
-    });
 
-    const hugeResult = await navIndexBatchFor('remote-huge');
-    expect(hugeResult.hasMore).toBe(false);
-    expect(hugeResult.entries.map((entry) => ({ id: entry.id, answerExcerpt: entry.answerExcerpt }))).toEqual([
-      { id: 'u-1', answerExcerpt: '第一问回答' },
-    ]);
+    await expect(navIndexPageFor('remote-huge')).rejects.toThrow('REMOTE_NAV_INDEX_TOO_LARGE');
+    expect(invoke).toHaveBeenCalledTimes(1);
     expect(invoke).toHaveBeenNthCalledWith(1, 'dev-oversized', 'local-db:messages:nav-index', ['remote-huge']);
-    expect(invoke).toHaveBeenNthCalledWith(
-      2,
-      'dev-oversized',
-      'local-db:history:messages',
-      [expect.objectContaining({ sessionId: 'remote-huge', order: 'asc' })],
-    );
 
     invoke.mockClear();
-    invoke.mockResolvedValueOnce([{ id: 'u-normal', preview: '普通会话提问', isOwn: true, sender: {} }]);
-    const normalResult = await navIndexBatchFor('remote-normal');
+    invoke.mockResolvedValueOnce({
+      entries: [{ id: 'u-normal', preview: '普通会话提问', isOwn: true, sender: {} }],
+      hasMore: false,
+      nextCursor: null,
+      clearedAtMs: null,
+    });
+    const normalResult = await navIndexPageFor('remote-normal');
     expect(normalResult.entries.map((entry) => entry.id)).toEqual(['u-normal']);
     expect(invoke).toHaveBeenCalledTimes(1);
     expect(invoke).toHaveBeenCalledWith('dev-oversized', 'local-db:messages:nav-index', ['remote-normal']);

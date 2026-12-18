@@ -43,12 +43,14 @@ export function shouldFetchFullNavIndex(input: {
   simplifiedBotConversation: boolean;
   sessionId?: string;
   historyLoaded: boolean;
+  hasUnloadedHistory: boolean;
 }): boolean {
   return (
     input.navRailEnabled &&
     !input.simplifiedBotConversation &&
     Boolean(input.sessionId) &&
-    input.historyLoaded
+    input.historyLoaded &&
+    input.hasUnloadedHistory
   );
 }
 
@@ -97,6 +99,118 @@ function navEntryAnswerRequestId(entry: NavRailEntry): string | undefined {
   return entry.answerRequestId ?? queuedAsyncQuestionReplyRequestId(entry.id) ?? undefined;
 }
 
+function navEntryTimestampMs(entry: NavRailEntry): number {
+  const raw = entry.sender.createdAt;
+  if (!raw) return Number.NaN;
+  return Date.parse(raw);
+}
+
+interface PositionedNavEntry {
+  entry: NavRailEntry;
+  timestampMs: number;
+  anchorBeforePrimaryIdx: number;
+}
+
+function mergeChronologicalNavEntries(
+  primary: readonly NavRailEntry[],
+  secondary: readonly NavRailEntry[],
+  preferSecondaryOnMatch: boolean,
+): NavRailEntry[] {
+  const secondaryById = new Map<string, NavRailEntry>();
+  const secondaryVisibleReplyRequestIds = new Set<string>();
+  for (const entry of secondary) {
+    secondaryById.set(entry.id, entry);
+    const queuedRequestId = queuedAsyncQuestionReplyRequestId(entry.id);
+    if (queuedRequestId) secondaryVisibleReplyRequestIds.add(queuedRequestId);
+  }
+
+  const base: NavRailEntry[] = [];
+  const baseIndexById = new Map<string, number>();
+  const seenIds = new Set<string>();
+  const seenAnswerRequestIds = new Set<string>();
+  for (const entry of primary) {
+    const answerRequestId = navEntryAnswerRequestId(entry);
+    if (
+      answerRequestId &&
+      !queuedAsyncQuestionReplyRequestId(entry.id) &&
+      secondaryVisibleReplyRequestIds.has(answerRequestId)
+    ) {
+      continue;
+    }
+    const resolved = preferSecondaryOnMatch ? (secondaryById.get(entry.id) ?? entry) : entry;
+    baseIndexById.set(entry.id, base.length);
+    seenIds.add(entry.id);
+    if (answerRequestId) seenAnswerRequestIds.add(answerRequestId);
+    base.push(resolved);
+  }
+
+  const nextMatchedBaseIdx = new Array<number>(secondary.length).fill(base.length);
+  let nextAnchor = base.length;
+  for (let i = secondary.length - 1; i >= 0; i--) {
+    const matched = baseIndexById.get(secondary[i].id);
+    if (matched !== undefined) {
+      nextAnchor = matched;
+    }
+    nextMatchedBaseIdx[i] = nextAnchor;
+  }
+
+  const additions: PositionedNavEntry[] = [];
+  for (let i = 0; i < secondary.length; i++) {
+    const entry = secondary[i];
+    const answerRequestId = navEntryAnswerRequestId(entry);
+    if (seenIds.has(entry.id)) continue;
+    if (answerRequestId && seenAnswerRequestIds.has(answerRequestId)) continue;
+    seenIds.add(entry.id);
+    if (answerRequestId) seenAnswerRequestIds.add(answerRequestId);
+    additions.push({
+      entry,
+      timestampMs: navEntryTimestampMs(entry),
+      anchorBeforePrimaryIdx: nextMatchedBaseIdx[i],
+    });
+  }
+
+  if (additions.length === 0) return base;
+  if (base.length === 0) return additions.map((item) => item.entry);
+
+  const baseTimestamps = base.map(navEntryTimestampMs);
+  const merged: NavRailEntry[] = [];
+  let i = 0;
+  let j = 0;
+  while (i < base.length && j < additions.length) {
+    const baseMs = baseTimestamps[i];
+    const add = additions[j];
+    const takeAddition =
+      !Number.isNaN(add.timestampMs) && !Number.isNaN(baseMs)
+        ? add.timestampMs < baseMs
+        : i >= add.anchorBeforePrimaryIdx;
+    if (takeAddition) {
+      merged.push(add.entry);
+      j += 1;
+    } else {
+      merged.push(base[i]);
+      i += 1;
+    }
+  }
+  while (i < base.length) {
+    merged.push(base[i]);
+    i += 1;
+  }
+  while (j < additions.length) {
+    merged.push(additions[j].entry);
+    j += 1;
+  }
+  return merged;
+}
+
+export function prependOlderNavIndexPage(
+  olderEntries: readonly NavRailEntry[],
+  existingEntries: readonly NavRailEntry[] | null,
+): NavRailEntry[] {
+  if (!existingEntries || existingEntries.length === 0) return [...olderEntries];
+  if (olderEntries.length === 0) return [...existingEntries];
+  return mergeChronologicalNavEntries(olderEntries, existingEntries, true);
+}
+
 export function mergeNavRailEntries(
   indexedEntries: readonly NavRailEntry[] | null,
   loadedEntries: readonly NavRailEntry[],
@@ -105,39 +219,7 @@ export function mergeNavRailEntries(
   if (!indexedEntries) return loadedEntries as NavRailEntry[];
   if (!hasUnloadedHistory) return loadedEntries as NavRailEntry[];
   if (indexedEntries.length === 0) return loadedEntries as NavRailEntry[];
-
-  const loadedById = new Map<string, NavRailEntry>();
-  const loadedVisibleReplyRequestIds = new Set<string>();
-  for (const entry of loadedEntries) {
-    loadedById.set(entry.id, entry);
-    const queuedRequestId = queuedAsyncQuestionReplyRequestId(entry.id);
-    if (queuedRequestId) loadedVisibleReplyRequestIds.add(queuedRequestId);
-  }
-  const merged: NavRailEntry[] = [];
-  const seenIds = new Set<string>();
-  const seenAnswerRequestIds = new Set<string>();
-  for (const entry of indexedEntries) {
-    const answerRequestId = navEntryAnswerRequestId(entry);
-    if (
-      answerRequestId &&
-      !queuedAsyncQuestionReplyRequestId(entry.id) &&
-      loadedVisibleReplyRequestIds.has(answerRequestId)
-    ) {
-      continue;
-    }
-    seenIds.add(entry.id);
-    if (answerRequestId) seenAnswerRequestIds.add(answerRequestId);
-    merged.push(loadedById.get(entry.id) ?? entry);
-  }
-  for (const entry of loadedEntries) {
-    const answerRequestId = navEntryAnswerRequestId(entry);
-    if (seenIds.has(entry.id)) continue;
-    if (answerRequestId && seenAnswerRequestIds.has(answerRequestId)) continue;
-    seenIds.add(entry.id);
-    if (answerRequestId) seenAnswerRequestIds.add(answerRequestId);
-    merged.push(entry);
-  }
-  return merged;
+  return mergeChronologicalNavEntries(indexedEntries, loadedEntries, true);
 }
 
 export function collectDroppedUnindexedNavRailEntries(
@@ -188,40 +270,14 @@ export function appendDroppedNavRailEntries(
   if (!indexedEntries || droppedEntries.length === 0) {
     return indexedEntries as NavRailEntry[] | null;
   }
-  const droppedVisibleReplyRequestIds = new Set<string>();
-  for (const entry of droppedEntries) {
-    const queuedRequestId = queuedAsyncQuestionReplyRequestId(entry.id);
-    if (queuedRequestId) droppedVisibleReplyRequestIds.add(queuedRequestId);
+  const next = mergeChronologicalNavEntries(indexedEntries, droppedEntries, false);
+  if (
+    next.length === indexedEntries.length &&
+    next.every((entry, idx) => entry === indexedEntries[idx])
+  ) {
+    return indexedEntries as NavRailEntry[];
   }
-  let baseRemoved = false;
-  const base: NavRailEntry[] = [];
-  const seenIds = new Set<string>();
-  const seenAnswerRequestIds = new Set<string>();
-  for (const entry of indexedEntries) {
-    const answerRequestId = navEntryAnswerRequestId(entry);
-    if (
-      answerRequestId &&
-      !queuedAsyncQuestionReplyRequestId(entry.id) &&
-      droppedVisibleReplyRequestIds.has(answerRequestId)
-    ) {
-      baseRemoved = true;
-      continue;
-    }
-    base.push(entry);
-    seenIds.add(entry.id);
-    if (answerRequestId) seenAnswerRequestIds.add(answerRequestId);
-  }
-  const additions: NavRailEntry[] = [];
-  for (const entry of droppedEntries) {
-    const answerRequestId = navEntryAnswerRequestId(entry);
-    if (seenIds.has(entry.id)) continue;
-    if (answerRequestId && seenAnswerRequestIds.has(answerRequestId)) continue;
-    seenIds.add(entry.id);
-    if (answerRequestId) seenAnswerRequestIds.add(answerRequestId);
-    additions.push(entry);
-  }
-  if (!baseRemoved && additions.length === 0) return indexedEntries as NavRailEntry[];
-  return [...base, ...additions];
+  return next;
 }
 
 export interface MountedNavAnchor {

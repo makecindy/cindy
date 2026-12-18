@@ -26,12 +26,13 @@ import {
   pickVisibleNavRange,
   pickVisibleNavRangeFromMounted,
   planNavRailScrollLayout,
-  planNavRailWindow,
-  planNavRailTickWidth,
   planNavRailTickProgress,
+  planNavRailTickWidth,
+  planNavRailWindow,
+  prependOlderNavIndexPage,
+  previousOwnNavIndex,
   promptPreviewLine,
   nearestOwnNavIndex,
-  previousOwnNavIndex,
   shouldBackfillForNavRail,
   shouldFetchFullNavIndex,
   stepNavRailWindow,
@@ -1030,12 +1031,12 @@ describe('planNavRailScrollLayout', () => {
 describe('mergeNavRailEntries', () => {
   it('合并全量索引与已加载窗口并保留已加载项的实时摘要', () => {
     const indexed = [
-      { id: 'u1', preview: '第一问', sender: {}, isOwn: true, answerExcerpt: '旧摘要' },
-      { id: 'u2', preview: '第二问', sender: {}, isOwn: true, answerExcerpt: '二旧' },
+      { id: 'u1', preview: '第一问', sender: { createdAt: '2026-01-01T00:00:01.000Z' }, isOwn: true, answerExcerpt: '旧摘要' },
+      { id: 'u2', preview: '第二问', sender: { createdAt: '2026-01-01T00:00:02.000Z' }, isOwn: true, answerExcerpt: '二旧' },
     ];
     const loaded = [
-      { id: 'u2', preview: '第二问', sender: {}, isOwn: true, answerExcerpt: '二新' },
-      { id: 'u3', preview: '第三问', sender: {}, isOwn: true },
+      { id: 'u2', preview: '第二问', sender: { createdAt: '2026-01-01T00:00:02.000Z' }, isOwn: true, answerExcerpt: '二新' },
+      { id: 'u3', preview: '第三问', sender: { createdAt: '2026-01-01T00:00:03.000Z' }, isOwn: true },
     ];
     expect(mergeNavRailEntries(indexed, loaded, true).map((e) => [e.id, e.answerExcerpt])).toEqual([
       ['u1', '旧摘要'],
@@ -1044,6 +1045,42 @@ describe('mergeNavRailEntries', () => {
     ]);
     expect(mergeNavRailEntries(null, loaded, true).map((e) => e.id)).toEqual(['u2', 'u3']);
     expect(mergeNavRailEntries(indexed, loaded, false).map((e) => e.id)).toEqual(['u2', 'u3']);
+  });
+
+  it('部分快照与更早阅读孤岛或中间缺口合并时严格保持时间顺序，避免 measure 提前 break 误判当前位置', () => {
+    const entry = (id: string, sec: number) => ({
+      id,
+      preview: id,
+      isOwn: true,
+      sender: { createdAt: new Date(sec * 1000).toISOString() },
+    });
+    const newestPage = [entry('u5', 5), entry('u6', 6)];
+    const olderIsland = [entry('u1', 1), entry('u2', 2)];
+    const mergedIsland = mergeNavRailEntries(newestPage, olderIsland, true);
+    expect(mergedIsland.map((e) => e.id)).toEqual(['u1', 'u2', 'u5', 'u6']);
+    expect(
+      pickActiveNavIdFromMounted(
+        mergedIsland.map((e) => e.id),
+        40,
+        [
+          { index: 0, top: -100 },
+          { index: 1, top: 20 },
+        ],
+      ),
+    ).toBe('u2');
+
+    const withGap = mergeNavRailEntries([entry('u1', 1), entry('u5', 5)], [entry('u3', 3)], true);
+    expect(withGap.map((e) => e.id)).toEqual(['u1', 'u3', 'u5']);
+
+    const withOptimisticTail = mergeNavRailEntries(
+      [entry('u1', 1), entry('u2', 2)],
+      [entry('u2', 2), { id: 'u-opt', preview: '乐观提问', isOwn: true, sender: {} }],
+      true,
+    );
+    expect(withOptimisticTail.map((e) => e.id)).toEqual(['u1', 'u2', 'u-opt']);
+
+    const prepended = prependOlderNavIndexPage([entry('u1', 1), entry('u2', 2)], [entry('u3', 3), entry('u4', 4)]);
+    expect(prepended.map((e) => e.id)).toEqual(['u1', 'u2', 'u3', 'u4']);
   });
 });
 
@@ -1067,21 +1104,32 @@ describe('pickActiveNavIdFromMounted / pickVisibleNavRangeFromMounted', () => {
 });
 
 describe('shouldFetchFullNavIndex', () => {
-  it('普通任务开启导航且历史就绪时才拉取全量索引，伙伴私聊不额外读取全量历史', () => {
+  it('仅在普通任务、导航开启、历史就绪且存在未加载历史时才拉取分页索引', () => {
     expect(
       shouldFetchFullNavIndex({
         navRailEnabled: true,
         simplifiedBotConversation: false,
         sessionId: 'task-1',
         historyLoaded: true,
+        hasUnloadedHistory: true,
       }),
     ).toBe(true);
+    expect(
+      shouldFetchFullNavIndex({
+        navRailEnabled: true,
+        simplifiedBotConversation: false,
+        sessionId: 'task-1',
+        historyLoaded: true,
+        hasUnloadedHistory: false,
+      }),
+    ).toBe(false);
     expect(
       shouldFetchFullNavIndex({
         navRailEnabled: true,
         simplifiedBotConversation: true,
         sessionId: 'buddy-dm-1',
         historyLoaded: true,
+        hasUnloadedHistory: true,
       }),
     ).toBe(false);
     expect(
@@ -1090,6 +1138,7 @@ describe('shouldFetchFullNavIndex', () => {
         simplifiedBotConversation: false,
         sessionId: 'task-1',
         historyLoaded: true,
+        hasUnloadedHistory: true,
       }),
     ).toBe(false);
     expect(
@@ -1098,6 +1147,7 @@ describe('shouldFetchFullNavIndex', () => {
         simplifiedBotConversation: false,
         sessionId: undefined,
         historyLoaded: true,
+        hasUnloadedHistory: true,
       }),
     ).toBe(false);
     expect(
@@ -1106,25 +1156,26 @@ describe('shouldFetchFullNavIndex', () => {
         simplifiedBotConversation: false,
         sessionId: 'task-1',
         historyLoaded: false,
+        hasUnloadedHistory: true,
       }),
     ).toBe(false);
   });
 });
 
 describe('collectDroppedUnindexedNavRailEntries & appendDroppedNavRailEntries', () => {
-  const mkEntry = (id: string) => ({
+  const mkEntry = (id: string, sec?: number) => ({
     id,
     preview: `prompt-${id}`,
     isOwn: true,
-    sender: {},
+    sender: sec !== undefined ? { createdAt: new Date(sec * 1000).toISOString() } : {},
   });
 
   it('只收集从已载入窗口裁剪且不在索引与显式删除集合中的条目', () => {
-    const e1 = mkEntry('u1');
-    const e2 = mkEntry('u2');
-    const e3 = mkEntry('u3');
-    const e4 = mkEntry('u4');
-    const e5 = mkEntry('u5');
+    const e1 = mkEntry('u1', 1);
+    const e2 = mkEntry('u2', 2);
+    const e3 = mkEntry('u3', 3);
+    const e4 = mkEntry('u4', 4);
+    const e5 = mkEntry('u5', 5);
 
     const dropped = collectDroppedUnindexedNavRailEntries(
       [e1, e2],
@@ -1135,18 +1186,19 @@ describe('collectDroppedUnindexedNavRailEntries & appendDroppedNavRailEntries', 
     expect(dropped.map((entry) => entry.id)).toEqual(['u3']);
   });
 
-  it('appendDroppedNavRailEntries 去重追加并在无变更或索引为空时保持原引用', () => {
-    const e1 = mkEntry('u1');
-    const e2 = mkEntry('u2');
-    const e3 = mkEntry('u3');
-    const indexed = [e1, e2];
+  it('appendDroppedNavRailEntries 按时间序插入裁剪项并在无变更或索引为空时保持原引用', () => {
+    const e1 = mkEntry('u1', 1);
+    const e2 = mkEntry('u2', 2);
+    const e3 = mkEntry('u3', 3);
+    const e4 = mkEntry('u4', 4);
+    const indexed = [e1, e4];
 
     expect(appendDroppedNavRailEntries(null, [e3])).toBeNull();
     expect(appendDroppedNavRailEntries(indexed, [])).toBe(indexed);
-    expect(appendDroppedNavRailEntries(indexed, [e2])).toBe(indexed);
+    expect(appendDroppedNavRailEntries(indexed, [e4])).toBe(indexed);
 
     const next = appendDroppedNavRailEntries(indexed, [e2, e3]);
-    expect(next?.map((entry) => entry.id)).toEqual(['u1', 'u2', 'u3']);
+    expect(next?.map((entry) => entry.id)).toEqual(['u1', 'u2', 'u3', 'u4']);
   });
 
   it('跨全量索引与已载入窗口按 answerRequestId 去重 ask_user 卡片与可见回复，避免底部重复条目', () => {

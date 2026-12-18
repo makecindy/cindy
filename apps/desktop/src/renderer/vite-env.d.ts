@@ -6298,7 +6298,8 @@ interface ElectronAPI {
       ) => Promise<import('@/lib/ccAgent.types').Message[]>;
       navIndex: (
         sessionId: string,
-      ) => Promise<import('../shared/messageNavIndex').NavRailEntry[]>;
+        opts?: import('../shared/messageNavIndex').NavIndexPageOptions,
+      ) => Promise<import('../shared/messageNavIndex').NavIndexPageResult>;
       estimatedSessionValue: (sessionId: string, options?: { includeBreakdown?: boolean; clientId?: string }) => Promise<{
         costBreakdown?: import('@cindy/maker-shared/usage-cost-details').UsageCostRow[];
         totalValueMoney?: import('../shared/regionalMoney').RegionalMoney | null;

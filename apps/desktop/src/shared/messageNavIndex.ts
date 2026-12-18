@@ -61,6 +61,27 @@ export interface NavRailEntry {
   answerExcerpt?: string;
 }
 
+export interface NavIndexCursor {
+  createdAt: number;
+  rowid: number;
+}
+
+export interface NavIndexPageOptions {
+  limit?: number;
+  before?: NavIndexCursor | null;
+  clearedAtMs?: number | null;
+}
+
+export interface NavIndexPageResult {
+  entries: NavRailEntry[];
+  hasMore: boolean;
+  nextCursor: NavIndexCursor | null;
+  clearedAtMs: number | null;
+}
+
+export const NAV_INDEX_DEFAULT_PAGE_LIMIT = 200;
+export const NAV_INDEX_MAX_PAGE_LIMIT = 500;
+export const NAV_INDEX_MAX_PAGE_BYTES = 512 * 1024;
 export const NAV_RAIL_EXCERPT_MAX_CHARS = 200;
 export const NAV_RAIL_NON_OWN_PREVIEW_MAX_CHARS = 300;
 
@@ -502,7 +523,7 @@ function parseAskUserNavRow(parsedContent: unknown): ParsedAskUserNavRow | null 
   };
 }
 
-type NavFoldEvent =
+export type NavFoldEvent =
   | {
       kind: 'ask_user';
       requestId?: string;
@@ -534,6 +555,230 @@ function classifyNavFoldEventPlacement(event: NavFoldEvent): AsyncQuestionPlacem
   return null;
 }
 
+const navEntryEncoder = new TextEncoder();
+
+export function estimateNavRailEntryBytes(entry: NavRailEntry): number {
+  return navEntryEncoder.encode(JSON.stringify(entry)).length;
+}
+
+export function projectNavIndexDbRow(row: NavIndexDbRow): NavFoldEvent | null {
+  const meta = asRecord(safeParseJson(row.agentMeta));
+  if (isSubagentRow(meta)) return null;
+
+  if (row.role === 'ask_user') {
+    const parsed = parseAskUserNavRow(safeParseJson(row.content));
+    if (!parsed) return null;
+    const createdAt =
+      typeof row.createdAt === 'number' && Number.isFinite(row.createdAt)
+        ? new Date(row.createdAt).toISOString()
+        : undefined;
+    return {
+      kind: 'ask_user',
+      requestId: parsed.requestId,
+      entry: {
+        id: row.clientId,
+        sender: createdAt ? { createdAt } : {},
+        isOwn: parsed.isOwn,
+        isAnswer: true,
+        ...(parsed.requestId ? { answerRequestId: parsed.requestId } : {}),
+        ...(parsed.responderName ? { responderName: parsed.responderName } : {}),
+        preview: parsed.preview,
+        ...(parsed.attachmentsOnly !== undefined
+          ? { attachmentsOnly: parsed.attachmentsOnly }
+          : {}),
+      },
+    };
+  }
+
+  if (row.role === 'user') {
+    if (meta?.delivery === 'steer') return null;
+    const parsedContent = safeParseJson(row.content);
+    const createdAt =
+      typeof row.createdAt === 'number' && Number.isFinite(row.createdAt)
+        ? new Date(row.createdAt).toISOString()
+        : undefined;
+    if (meta?.autoResume === true || isSyntheticTriggerRaw(row.clientId, parsedContent)) {
+      return {
+        kind: 'boundary',
+        answeredRequestId: answeredAsyncQuestionRequestId(row.clientId) ?? undefined,
+        createdAt,
+      };
+    }
+
+    const parsed = parseStoredUserContent(
+      codexImportUserContentForDisplay(row.clientId, parsedContent),
+    );
+    const userText = isAsyncQuestionReplyClientId(row.clientId)
+      ? asyncQuestionReplyDisplayText(parsed.text)
+      : parsed.text;
+
+    if (isVoiceCallTaskMessage(row.clientId, row.sessionId, userText, meta?.autoReviewUserText)) {
+      return { kind: 'boundary' };
+    }
+
+    const sourceDevice = readMessageSourceDevice(meta);
+    const sourcePlugin = readMessageSourcePlugin(meta);
+    const automationOrigin = toAutomationOrigin(meta?.origin);
+    const sharedAuthorName = sharedTaskAuthorName(meta);
+    const sharedAuthorAccountId = sharedTaskAuthorAccountId(meta);
+    const rawHookSource = (asRecord(meta?.imSource) ?? asRecord(meta?.hookSource)) as
+      | ImMessageSource
+      | null;
+    const hookSource: ImMessageSource | undefined =
+      rawHookSource ??
+      (sourcePlugin?.relay
+        ? createPluginRelayImSource(
+            sourcePlugin.relay,
+            splitPluginMessage(userText, parsed.pastedTextRanges),
+          )
+        : undefined);
+    const senderHookSource = compactHookSource(hookSource);
+    const sender: NavRailEntrySender = {
+      ...(sourceDevice ? { sourceDevice } : {}),
+      ...(sourcePlugin ? { sourcePlugin } : {}),
+      ...(automationOrigin ? { automationOrigin } : {}),
+      ...(senderHookSource ? { hookSource: senderHookSource } : {}),
+      ...(sharedAuthorName ? { sharedAuthorName } : {}),
+      ...(sharedAuthorAccountId ? { sharedAuthorAccountId } : {}),
+      ...(createdAt ? { createdAt } : {}),
+    };
+
+    const orca = parseOrcaCommunicationContent(userText);
+    if (isRealAutomation(automationOrigin) && !hookSource && !orca) {
+      return { kind: 'boundary' };
+    }
+    const isOwn = isOwnQuestion(sender, orca);
+    let preview = promptPreviewLine(
+      resolveUserDisplayText({ content: userText, hookSource, automationOrigin }, orca),
+      isOwn,
+    );
+    if (!preview && parsed.attachmentNames.length > 0) {
+      preview = parsed.attachmentNames.join(' · ');
+    }
+    preview = preview.slice(
+      0,
+      isOwn ? NAV_RAIL_PROMPT_MAX_CHARS : NAV_RAIL_NON_OWN_PREVIEW_MAX_CHARS,
+    );
+
+    const queuedRequestId = queuedAsyncQuestionReplyRequestId(row.clientId) ?? undefined;
+    if (preview || parsed.attachmentCount > 0) {
+      return {
+        kind: 'user',
+        queuedRequestId,
+        entry: {
+          id: row.clientId,
+          sender,
+          ...(orca ? { orcaSource: orca.orcaSource } : {}),
+          isOwn,
+          ...(queuedRequestId
+            ? { isAnswer: true, answerRequestId: queuedRequestId }
+            : {}),
+          preview,
+          ...(!preview && parsed.attachmentCount > 0
+            ? { attachmentsOnly: parsed.attachmentCount }
+            : {}),
+        },
+      };
+    }
+    return { kind: 'boundary' };
+  }
+
+  if (row.role !== 'assistant') return null;
+  const parsedContent = safeParseJson(row.content);
+  if (isAssistantSystemCardRow(parsedContent, meta)) return null;
+
+  const excerpt = normalizeExcerpt(extractAssistantText(parsedContent));
+  const sealed = isSealedAssistantMeta(meta);
+  if (excerpt || sealed) {
+    return { kind: 'assistant', excerpt, sealed };
+  }
+  return null;
+}
+
+export function foldNavFoldEvents(events: readonly NavFoldEvent[]): NavRailEntry[] {
+  if (events.length === 0) return [];
+  const orderedEvents = placeAnsweredAsyncQuestionsAtReplies(
+    events,
+    classifyNavFoldEventPlacement,
+    (askEvent, replyEvent) =>
+      askEvent.kind === 'ask_user' && replyEvent?.kind === 'boundary' && replyEvent.createdAt
+        ? {
+            ...askEvent,
+            entry: {
+              ...askEvent.entry,
+              sender: { ...askEvent.entry.sender, createdAt: replyEvent.createdAt },
+            },
+          }
+        : askEvent,
+  );
+
+  const visibleReplies = new Map<string, string>();
+  for (const event of orderedEvents) {
+    if (event.kind === 'user' && event.queuedRequestId && !visibleReplies.has(event.queuedRequestId)) {
+      visibleReplies.set(event.queuedRequestId, event.entry.id);
+    }
+  }
+
+  const entries: NavRailEntry[] = [];
+  const addedCards = new Set<string>();
+  let lastOwnsAnswers = false;
+  let lastExcerptSealed = false;
+  let pendingExcerpt: string | null = null;
+  let committedExcerpt: string | null = null;
+
+  const applyToLastEntry = () => {
+    const last = entries[entries.length - 1];
+    if (last) {
+      const live = lastExcerptSealed ? null : pendingExcerpt;
+      const excerpt = live ?? committedExcerpt;
+      if (excerpt) last.answerExcerpt = excerpt;
+    }
+    pendingExcerpt = null;
+    committedExcerpt = null;
+  };
+
+  const closeAnswerTurn = () => {
+    applyToLastEntry();
+    lastOwnsAnswers = false;
+    lastExcerptSealed = false;
+  };
+
+  for (const event of orderedEvents) {
+    if (event.kind === 'ask_user') {
+      if (event.requestId && (visibleReplies.has(event.requestId) || addedCards.has(event.requestId))) {
+        continue;
+      }
+      closeAnswerTurn();
+      entries.push({ ...event.entry });
+      if (event.requestId) addedCards.add(event.requestId);
+      lastOwnsAnswers = true;
+      continue;
+    }
+    if (event.kind === 'boundary') {
+      closeAnswerTurn();
+      continue;
+    }
+    if (event.kind === 'user') {
+      closeAnswerTurn();
+      if (event.queuedRequestId && visibleReplies.get(event.queuedRequestId) !== event.entry.id) {
+        continue;
+      }
+      entries.push({ ...event.entry });
+      lastOwnsAnswers = true;
+      continue;
+    }
+    if (!lastOwnsAnswers) continue;
+    if (event.excerpt) pendingExcerpt = event.excerpt;
+    if (event.sealed) {
+      if (pendingExcerpt) committedExcerpt = pendingExcerpt;
+      pendingExcerpt = null;
+      lastExcerptSealed = true;
+    }
+  }
+  applyToLastEntry();
+  return entries;
+}
+
 export interface NavRailDbRowFolder {
   push(row: NavIndexDbRow): void;
   snapshot(): NavRailEntry[];
@@ -543,227 +788,11 @@ export function createNavRailDbRowFolder(): NavRailDbRowFolder {
   const events: NavFoldEvent[] = [];
 
   const push = (row: NavIndexDbRow): void => {
-    const meta = asRecord(safeParseJson(row.agentMeta));
-    if (isSubagentRow(meta)) return;
-
-    if (row.role === 'ask_user') {
-      const parsed = parseAskUserNavRow(safeParseJson(row.content));
-      if (!parsed) return;
-      const createdAt =
-        typeof row.createdAt === 'number' && Number.isFinite(row.createdAt)
-          ? new Date(row.createdAt).toISOString()
-          : undefined;
-      events.push({
-        kind: 'ask_user',
-        requestId: parsed.requestId,
-        entry: {
-          id: row.clientId,
-          sender: createdAt ? { createdAt } : {},
-          isOwn: parsed.isOwn,
-          isAnswer: true,
-          ...(parsed.requestId ? { answerRequestId: parsed.requestId } : {}),
-          ...(parsed.responderName ? { responderName: parsed.responderName } : {}),
-          preview: parsed.preview,
-          ...(parsed.attachmentsOnly !== undefined
-            ? { attachmentsOnly: parsed.attachmentsOnly }
-            : {}),
-        },
-      });
-      return;
-    }
-
-    if (row.role === 'user') {
-      if (meta?.delivery === 'steer') return;
-      const parsedContent = safeParseJson(row.content);
-      const createdAt =
-        typeof row.createdAt === 'number' && Number.isFinite(row.createdAt)
-          ? new Date(row.createdAt).toISOString()
-          : undefined;
-      if (meta?.autoResume === true || isSyntheticTriggerRaw(row.clientId, parsedContent)) {
-        events.push({
-          kind: 'boundary',
-          answeredRequestId: answeredAsyncQuestionRequestId(row.clientId) ?? undefined,
-          createdAt,
-        });
-        return;
-      }
-
-      const parsed = parseStoredUserContent(
-        codexImportUserContentForDisplay(row.clientId, parsedContent),
-      );
-      const userText = isAsyncQuestionReplyClientId(row.clientId)
-        ? asyncQuestionReplyDisplayText(parsed.text)
-        : parsed.text;
-
-      if (isVoiceCallTaskMessage(row.clientId, row.sessionId, userText, meta?.autoReviewUserText)) {
-        events.push({ kind: 'boundary' });
-        return;
-      }
-
-      const sourceDevice = readMessageSourceDevice(meta);
-      const sourcePlugin = readMessageSourcePlugin(meta);
-      const automationOrigin = toAutomationOrigin(meta?.origin);
-      const sharedAuthorName = sharedTaskAuthorName(meta);
-      const sharedAuthorAccountId = sharedTaskAuthorAccountId(meta);
-      const rawHookSource = (asRecord(meta?.imSource) ?? asRecord(meta?.hookSource)) as
-        | ImMessageSource
-        | null;
-      const hookSource: ImMessageSource | undefined =
-        rawHookSource ??
-        (sourcePlugin?.relay
-          ? createPluginRelayImSource(
-              sourcePlugin.relay,
-              splitPluginMessage(userText, parsed.pastedTextRanges),
-            )
-          : undefined);
-      const senderHookSource = compactHookSource(hookSource);
-      const sender: NavRailEntrySender = {
-        ...(sourceDevice ? { sourceDevice } : {}),
-        ...(sourcePlugin ? { sourcePlugin } : {}),
-        ...(automationOrigin ? { automationOrigin } : {}),
-        ...(senderHookSource ? { hookSource: senderHookSource } : {}),
-        ...(sharedAuthorName ? { sharedAuthorName } : {}),
-        ...(sharedAuthorAccountId ? { sharedAuthorAccountId } : {}),
-        ...(createdAt ? { createdAt } : {}),
-      };
-
-      const orca = parseOrcaCommunicationContent(userText);
-      if (isRealAutomation(automationOrigin) && !hookSource && !orca) {
-        events.push({ kind: 'boundary' });
-        return;
-      }
-      const isOwn = isOwnQuestion(sender, orca);
-      let preview = promptPreviewLine(
-        resolveUserDisplayText({ content: userText, hookSource, automationOrigin }, orca),
-        isOwn,
-      );
-      if (!preview && parsed.attachmentNames.length > 0) {
-        preview = parsed.attachmentNames.join(' · ');
-      }
-      preview = preview.slice(
-        0,
-        isOwn ? NAV_RAIL_PROMPT_MAX_CHARS : NAV_RAIL_NON_OWN_PREVIEW_MAX_CHARS,
-      );
-
-      const queuedRequestId = queuedAsyncQuestionReplyRequestId(row.clientId) ?? undefined;
-      if (preview || parsed.attachmentCount > 0) {
-        events.push({
-          kind: 'user',
-          queuedRequestId,
-          entry: {
-            id: row.clientId,
-            sender,
-            ...(orca ? { orcaSource: orca.orcaSource } : {}),
-            isOwn,
-            ...(queuedRequestId
-              ? { isAnswer: true, answerRequestId: queuedRequestId }
-              : {}),
-            preview,
-            ...(!preview && parsed.attachmentCount > 0
-              ? { attachmentsOnly: parsed.attachmentCount }
-              : {}),
-          },
-        });
-      } else {
-        events.push({ kind: 'boundary' });
-      }
-      return;
-    }
-
-    if (row.role !== 'assistant') return;
-    const parsedContent = safeParseJson(row.content);
-    if (isAssistantSystemCardRow(parsedContent, meta)) return;
-
-    const excerpt = normalizeExcerpt(extractAssistantText(parsedContent));
-    const sealed = isSealedAssistantMeta(meta);
-    if (excerpt || sealed) {
-      events.push({ kind: 'assistant', excerpt, sealed });
-    }
+    const event = projectNavIndexDbRow(row);
+    if (event) events.push(event);
   };
 
-  const snapshot = (): NavRailEntry[] => {
-    if (events.length === 0) return [];
-    const orderedEvents = placeAnsweredAsyncQuestionsAtReplies(
-      events,
-      classifyNavFoldEventPlacement,
-      (askEvent, replyEvent) =>
-        askEvent.kind === 'ask_user' && replyEvent?.kind === 'boundary' && replyEvent.createdAt
-          ? {
-              ...askEvent,
-              entry: {
-                ...askEvent.entry,
-                sender: { ...askEvent.entry.sender, createdAt: replyEvent.createdAt },
-              },
-            }
-          : askEvent,
-    );
-
-    const visibleReplies = new Map<string, string>();
-    for (const event of orderedEvents) {
-      if (event.kind === 'user' && event.queuedRequestId && !visibleReplies.has(event.queuedRequestId)) {
-        visibleReplies.set(event.queuedRequestId, event.entry.id);
-      }
-    }
-
-    const entries: NavRailEntry[] = [];
-    const addedCards = new Set<string>();
-    let lastOwnsAnswers = false;
-    let lastExcerptSealed = false;
-    let pendingExcerpt: string | null = null;
-    let committedExcerpt: string | null = null;
-
-    const applyToLastEntry = () => {
-      const last = entries[entries.length - 1];
-      if (last) {
-        const live = lastExcerptSealed ? null : pendingExcerpt;
-        const excerpt = live ?? committedExcerpt;
-        if (excerpt) last.answerExcerpt = excerpt;
-      }
-      pendingExcerpt = null;
-      committedExcerpt = null;
-    };
-
-    const closeAnswerTurn = () => {
-      applyToLastEntry();
-      lastOwnsAnswers = false;
-      lastExcerptSealed = false;
-    };
-
-    for (const event of orderedEvents) {
-      if (event.kind === 'ask_user') {
-        if (event.requestId && (visibleReplies.has(event.requestId) || addedCards.has(event.requestId))) {
-          continue;
-        }
-        closeAnswerTurn();
-        entries.push({ ...event.entry });
-        if (event.requestId) addedCards.add(event.requestId);
-        lastOwnsAnswers = true;
-        continue;
-      }
-      if (event.kind === 'boundary') {
-        closeAnswerTurn();
-        continue;
-      }
-      if (event.kind === 'user') {
-        closeAnswerTurn();
-        if (event.queuedRequestId && visibleReplies.get(event.queuedRequestId) !== event.entry.id) {
-          continue;
-        }
-        entries.push({ ...event.entry });
-        lastOwnsAnswers = true;
-        continue;
-      }
-      if (!lastOwnsAnswers) continue;
-      if (event.excerpt) pendingExcerpt = event.excerpt;
-      if (event.sealed) {
-        if (pendingExcerpt) committedExcerpt = pendingExcerpt;
-        pendingExcerpt = null;
-        lastExcerptSealed = true;
-      }
-    }
-    applyToLastEntry();
-    return entries;
-  };
+  const snapshot = (): NavRailEntry[] => foldNavFoldEvents(events);
 
   return { push, snapshot };
 }

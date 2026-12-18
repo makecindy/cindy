@@ -842,9 +842,10 @@ describe('MessageStream buddy DM nav-index scope', () => {
     sessionId: string;
     simplifiedBotConversation: boolean;
     remoteDeviceId?: string;
+    hasMoreMessages?: boolean;
   }) {
-    const navIndex = vi.fn().mockResolvedValue([]);
-    const invoke = vi.fn().mockResolvedValue([]);
+    const navIndex = vi.fn().mockResolvedValue({ entries: [], hasMore: false, nextCursor: null, clearedAtMs: null });
+    const invoke = vi.fn().mockResolvedValue({ entries: [], hasMore: false, nextCursor: null, clearedAtMs: null });
     const onLoadMore = vi.fn().mockResolvedValue(false);
     const container = document.body.appendChild(document.createElement('div'));
     const root = createRoot(container);
@@ -905,7 +906,7 @@ describe('MessageStream buddy DM nav-index scope', () => {
           messages: buddyMessages,
           workingDir: '',
           historyLoaded: true,
-          hasMoreMessages: true,
+          hasMoreMessages: opts.hasMoreMessages ?? true,
           onLoadMore,
         });
         root.render(
@@ -966,12 +967,21 @@ describe('MessageStream buddy DM nav-index scope', () => {
     expect(result.onLoadMore).not.toHaveBeenCalled();
   });
 
-  it('普通任务保持拉取全量导航索引', async () => {
-    const result = await runCase({
+  it('普通任务存在未加载历史时拉取分页索引，已完整加载的任务直接复用已有刻度不发起索引请求', async () => {
+    const loadedResult = await runCase({
+      sessionId: 'ordinary-task-fully-loaded',
+      simplifiedBotConversation: false,
+      hasMoreMessages: false,
+    });
+    expect(loadedResult.tickCount).toBe(5);
+    expect(loadedResult.navIndex).not.toHaveBeenCalled();
+
+    const unloadedResult = await runCase({
       sessionId: 'ordinary-task-nav',
       simplifiedBotConversation: false,
+      hasMoreMessages: true,
     });
-    expect(result.navIndex).toHaveBeenCalledWith('ordinary-task-nav');
+    expect(unloadedResult.navIndex).toHaveBeenCalledWith('ordinary-task-nav', { clearedAtMs: null });
   });
 
   it('点击未加载刻度后若用户滚动正文，历史加载完成不得再把视口拉回旧目标', async () => {
@@ -1003,7 +1013,12 @@ describe('MessageStream buddy DM nav-index scope', () => {
 
     const container = document.body.appendChild(document.createElement('div'));
     const root = createRoot(container);
-    const navIndex = vi.fn().mockResolvedValue(indexedEntries);
+    const navIndex = vi.fn().mockResolvedValue({
+      entries: indexedEntries,
+      hasMore: false,
+      nextCursor: null,
+      clearedAtMs: null,
+    });
     vi.stubGlobal('electronAPI', {
       onSelectionContextMenuAddToChat: () => () => {},
       localDb: {
@@ -1096,7 +1111,12 @@ describe('MessageStream buddy DM nav-index scope', () => {
         fireEvent.click(firstTick);
         await Promise.resolve();
       });
-      expect(loadAroundSpy).toHaveBeenCalledWith('rail-jump-cancel-session', 'idx-u1', { radius: 60 }, expect.any(Function));
+      expect(loadAroundSpy).toHaveBeenCalledWith(
+        'rail-jump-cancel-session',
+        'idx-u1',
+        { radius: 60, skipBackfill: true },
+        expect.any(Function),
+      );
       const isCurrent = loadAroundSpy.mock.calls[0]?.[3];
       expect(isCurrent?.()).toBe(true);
 
@@ -1156,7 +1176,12 @@ describe('MessageStream buddy DM nav-index scope', () => {
 
     const invoke = vi.fn()
       .mockRejectedValueOnce(new Error('[DEVICE_LINK_NOT_CONNECTED] offline'))
-      .mockResolvedValueOnce(fullEntries);
+      .mockResolvedValueOnce({
+        entries: fullEntries,
+        hasMore: false,
+        nextCursor: null,
+        clearedAtMs: null,
+      });
 
     const container = document.body.appendChild(document.createElement('div'));
     const root = createRoot(container);
@@ -1200,6 +1225,7 @@ describe('MessageStream buddy DM nav-index scope', () => {
     };
 
     try {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
       await act(async () => {
         root.render(
           createElement(
@@ -1235,14 +1261,14 @@ describe('MessageStream buddy DM nav-index scope', () => {
 
       await act(async () => {
         remoteProjectsStore.setDeviceSessions(remoteDeviceId, 'ReconnectMac', [remoteSession]);
-        await Promise.resolve();
-        await Promise.resolve();
+        await vi.advanceTimersByTimeAsync(160);
       });
       await flushRaf();
 
       expect(invoke).toHaveBeenCalledTimes(2);
       expect(container.querySelectorAll('[data-message-nav-index]')).toHaveLength(5);
     } finally {
+      vi.useRealTimers();
       act(() => root.unmount());
       container.remove();
       geometry.mockRestore();
@@ -1271,16 +1297,20 @@ describe('MessageStream buddy DM nav-index scope', () => {
     const u6 = makeUser(6);
     const u7 = makeUser(7);
 
-    let resolveRefresh: ((rows: ReturnType<typeof toEntry>[]) => void) | null = null;
+    let resolveRefresh: ((rows: { entries: ReturnType<typeof toEntry>[]; hasMore: boolean; nextCursor: null; clearedAtMs: null }) => void) | null = null;
     const navIndex = vi.fn()
-      .mockResolvedValueOnce(initialMessages.map(toEntry))
       .mockImplementationOnce(
         () =>
-          new Promise<ReturnType<typeof toEntry>[]>((resolve) => {
+          new Promise<{ entries: ReturnType<typeof toEntry>[]; hasMore: boolean; nextCursor: null; clearedAtMs: null }>((resolve) => {
             resolveRefresh = resolve;
           }),
       )
-      .mockResolvedValueOnce([...initialMessages, u5, u6].map(toEntry));
+      .mockResolvedValueOnce({
+        entries: [...initialMessages, u5, u6].map(toEntry),
+        hasMore: false,
+        nextCursor: null,
+        clearedAtMs: null,
+      });
 
     const container = document.body.appendChild(document.createElement('div'));
     const root = createRoot(container);
@@ -1347,23 +1377,28 @@ describe('MessageStream buddy DM nav-index scope', () => {
       });
 
     try {
+      vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
       await renderStream(initialMessages, false);
       await flushRaf();
-      expect(navIndex).toHaveBeenCalledTimes(1);
+      expect(navIndex).toHaveBeenCalledTimes(0);
       expect(container.querySelectorAll('[data-message-nav-index]')).toHaveLength(4);
 
       await renderStream([...initialMessages, u5, u6], false);
       await flushRaf();
-      expect(navIndex).toHaveBeenCalledTimes(1);
+      expect(navIndex).toHaveBeenCalledTimes(0);
       expect(container.querySelectorAll('[data-message-nav-index]')).toHaveLength(6);
 
       await renderStream([u6], true);
       await flushRaf();
-      expect(container.querySelectorAll('[data-message-nav-index]')).toHaveLength(6);
-      expect(navIndex).toHaveBeenCalledTimes(2);
+      expect(navIndex).toHaveBeenCalledTimes(1);
 
       await act(async () => {
-        resolveRefresh?.([...initialMessages, u5, u6].map(toEntry));
+        resolveRefresh?.({
+          entries: [...initialMessages, u5, u6].map(toEntry),
+          hasMore: false,
+          nextCursor: null,
+          clearedAtMs: null,
+        });
         await Promise.resolve();
       });
       await flushRaf();
@@ -1375,13 +1410,14 @@ describe('MessageStream buddy DM nav-index scope', () => {
 
       await act(async () => {
         makerChatStore.removeMessageByClientId(sessionId, u7.clientId);
-        await Promise.resolve();
+        await vi.advanceTimersByTimeAsync(160);
       });
       await renderStream([u6], true);
       await flushRaf();
       expect(container.querySelectorAll('[data-message-nav-index]')).toHaveLength(6);
-      expect(navIndex).toHaveBeenCalledTimes(3);
+      expect(navIndex).toHaveBeenCalledTimes(2);
     } finally {
+      vi.useRealTimers();
       act(() => root.unmount());
       container.remove();
       geometry.mockRestore();
@@ -1411,9 +1447,12 @@ describe('MessageStream buddy DM nav-index scope', () => {
       },
     });
     const navEntries = [u1, u2, u3, u4].map(toEntry);
-    vi.spyOn(transport, 'navIndexBatchFor').mockResolvedValue({
+    vi.spyOn(transport, 'navIndexPageFor').mockResolvedValue({
       entries: navEntries,
       hasMore: false,
+      nextCursor: null,
+      clearedAtMs: null,
+      source: 'native',
     });
 
     const tail = new HistoryViewController<HistoryChatMessage>({
@@ -1550,7 +1589,12 @@ describe('MessageStream buddy DM nav-index scope', () => {
         fireEvent.click(u1Tick);
         await Promise.resolve();
       });
-      expect(loadAroundSpy).toHaveBeenCalledWith(sessionId, 'u1', { radius: 60 }, expect.any(Function));
+      expect(loadAroundSpy).toHaveBeenCalledWith(
+        sessionId,
+        'u1',
+        { radius: 60, skipBackfill: true },
+        expect.any(Function),
+      );
       expect(exitReading).not.toHaveBeenCalled();
 
       const u4Tick = container.querySelector('[data-message-nav-index="3"]') as HTMLButtonElement;
