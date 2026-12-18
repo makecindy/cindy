@@ -338,7 +338,7 @@ index 1761214fc3bd7a85165bdc0118ce458a3023a7fb..b394352f0868fabb8ad4c84e936bcd02
    NSDictionary *nextInterfaceDimensions = _constants[@"Dimensions"];
  
 diff --git a/React/Fabric/Mounting/ComponentViews/Modal/RCTModalHostViewComponentView.mm b/React/Fabric/Mounting/ComponentViews/Modal/RCTModalHostViewComponentView.mm
-index 5333370ec079d4978d6eeb2a79de7cdb1ddad610..57f2aa01bbbd169285e2706a8072ba9fbd3fa856 100644
+index 5333370ec079d4978d6eeb2a79de7cdb1ddad610..d7b614e1e7ab6546daa218d3b5bd9059d3d0d26e 100644
 --- a/React/Fabric/Mounting/ComponentViews/Modal/RCTModalHostViewComponentView.mm
 +++ b/React/Fabric/Mounting/ComponentViews/Modal/RCTModalHostViewComponentView.mm
 @@ -24,6 +24,97 @@ - (void)captureStatusBarAppearance;
@@ -499,9 +499,9 @@ index 5333370ec079d4978d6eeb2a79de7cdb1ddad610..57f2aa01bbbd169285e2706a8072ba9f
 +  _retryScheduled = YES;
 +  _presentationRetryCount += 1;
 +  NSUInteger epoch = _presentationEpoch;
-+  __weak typeof(self) weakSelf = self;
++  __weak __typeof(self) weakSelf = self;
 +  void (^retry)(void) = ^{
-+    __strong typeof(weakSelf) strongSelf = weakSelf;
++    __strong __typeof(weakSelf) strongSelf = weakSelf;
 +    if (!strongSelf || strongSelf->_presentationEpoch != epoch) {
 +      return;
 +    }
@@ -567,7 +567,7 @@ index 5333370ec079d4978d6eeb2a79de7cdb1ddad610..57f2aa01bbbd169285e2706a8072ba9f
      _isPresented = YES;
 -    [self presentViewController:self.viewController
 +    NSUInteger epoch = _presentationEpoch;
-+    __weak typeof(self) weakSelf = self;
++    __weak __typeof(self) weakSelf = self;
 +    __block BOOL completionCalled = NO;
 +    [self presentViewController:modalViewController
                         animated:_shouldAnimatePresentation
@@ -576,7 +576,7 @@ index 5333370ec079d4978d6eeb2a79de7cdb1ddad610..57f2aa01bbbd169285e2706a8072ba9f
 -                       if (eventEmitter) {
 -                         eventEmitter->onShow(ModalHostViewEventEmitter::OnShow{});
 +                       completionCalled = YES;
-+                       __strong typeof(weakSelf) strongSelf = weakSelf;
++                       __strong __typeof(weakSelf) strongSelf = weakSelf;
 +                       if (!strongSelf || strongSelf->_presentationEpoch != epoch ||
 +                           strongSelf->_viewController != modalViewController) {
 +                         if (modalViewController.presentingViewController != nil) {
@@ -643,7 +643,7 @@ index 5333370ec079d4978d6eeb2a79de7cdb1ddad610..57f2aa01bbbd169285e2706a8072ba9f
  
 -    [self dismissViewController:self.viewController
 +    NSUInteger epoch = _presentationEpoch;
-+    __weak typeof(self) weakSelf = self;
++    __weak __typeof(self) weakSelf = self;
 +    __block BOOL completionCalled = NO;
 +    [self dismissViewController:modalViewController
                         animated:_shouldAnimatePresentation
@@ -653,7 +653,7 @@ index 5333370ec079d4978d6eeb2a79de7cdb1ddad610..57f2aa01bbbd169285e2706a8072ba9f
 -                       auto eventEmitter = [self modalEventEmitter];
 -                       if (eventEmitter) {
 -                         eventEmitter->onDismiss(ModalHostViewEventEmitter::OnDismiss{});
-+                       __strong typeof(weakSelf) strongSelf = weakSelf;
++                       __strong __typeof(weakSelf) strongSelf = weakSelf;
 +                       if (!strongSelf || strongSelf->_presentationEpoch != epoch ||
 +                           strongSelf->_viewController != modalViewController) {
 +                         if (modalViewController.presentingViewController != nil) {

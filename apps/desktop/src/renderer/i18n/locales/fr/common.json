@@ -670,7 +670,7 @@
         "removeAria": "Retirer le partage avec {{name}}",
         "expandAria": "Développer la consommation de modèles de {{name}}",
         "collapseAria": "Réduire la consommation de modèles de {{name}}",
-        "empty": "Vous n'avez encore partagé avec personne. Créez un lien de partage et envoyez-le ; une fois que la personne aura demandé l'accès et que vous l'aurez approuvé, elle apparaîtra ici.",
+        "empty": "Vous n’avez encore partagé ce fournisseur avec personne. Créez un lien et envoyez-le ; dès qu’il est ouvert, la personne apparaît ici et vous pouvez suspendre ou retirer son accès à tout moment.",
         "table": {
           "turns": "Messages",
           "input": "Entrée",
@@ -719,6 +719,11 @@
         "save": "Enregistrer la note",
         "saving": "Enregistrement de la note…",
         "saveFailed": "Impossible d'enregistrer la note"
+      },
+      "unusedLinks": {
+        "title": "Liens de partage non utilisés",
+        "createdAt": "Créé {{time}}",
+        "revoke": "Révoquer"
       }
     },
     "toast": {
@@ -726,11 +731,12 @@
       "rejected": "Demande de {{name}} refusée ; le lien ne fonctionne plus",
       "paused": "Partage avec {{name}} mis en pause ; les tâches en cours d'exécution ont été arrêtées",
       "resumed": "Partage avec {{name}} repris",
-      "removed": "Partage avec {{name}} retiré"
+      "removed": "Partage avec {{name}} retiré",
+      "linkRevoked": "Lien de partage révoqué ; il ne fonctionne plus"
     },
     "link": {
       "title": "Lien de partage {{provider}} créé",
-      "description": "Envoyez le lien. Le partage commence une fois que vous avez reçu et approuvé la demande.",
+      "description": "Envoyez ce lien puis fermez cette fenêtre quand vous voulez : la personne peut l’ouvrir pour rejoindre directement. Vous pouvez suspendre ou retirer des membres à tout moment dans Partage.",
       "fieldLabel": "Lien de partage",
       "copy": "Copier le lien",
       "copied": "Copié",
@@ -739,10 +745,15 @@
       "expired": "Expiré",
       "regenerateHint": "Vous pourrez en créer un nouveau après son expiration",
       "generating": "Création du lien…",
-      "back": "Retour au partage",
+      "back": "Terminé",
       "regenerate": "Créer un nouveau lien",
       "regenerated": "Nouveau lien créé",
-      "copyFailed": "Impossible de copier le lien. Sélectionnez-le et copiez-le manuellement."
+      "copyFailed": "Impossible de copier le lien. Sélectionnez-le et copiez-le manuellement.",
+      "validFor24Hours": "Valable 24 heures",
+      "expiresInHours": "Expire dans {{hours}} h",
+      "expiresInHoursMinutes": "Expire dans {{hours}} h {{minutes}} min",
+      "revokedStatus": "Révoqué · ne fonctionne plus",
+      "currentBadge": "Actuel"
     },
     "pairing": {
       "label": "Code d'appairage",
@@ -771,9 +782,9 @@
       "factFilesDetail": "Les autorisations de votre tâche restent applicables",
       "factPrivacy": "Le contenu des conversations et les fichiers lus par l'Agent transitent par l'ordinateur de {{name}} et sont enregistrés sur l'ordinateur qui exécute la tâche",
       "factPrivacyDetail": "{{name}} et les propriétaires d'autres ordinateurs dont l'accord est nécessaire ne voient que votre pseudo et votre avatar",
-      "factApproval": "Une fois envoyée, votre demande ne prend effet qu'après approbation par {{name}}",
+      "factApproval": "Acceptez pour rejoindre directement, sans attendre d’approbation",
       "factApprovalDetail": "{{name}} peut suspendre ou retirer ce partage à tout moment",
-      "send": "Envoyer la demande",
+      "send": "Accepter le partage",
       "cancel": "Annuler",
       "waitTitle": "En attente de l'approbation de {{name}}…",
       "waitTitleGeneric": "En attente d'approbation…",
@@ -782,15 +793,15 @@
       "close": "Fermer la fenêtre",
       "withdraw": "Retirer la demande",
       "withdrawn": "Demande retirée ; le lien ne fonctionne plus",
-      "doneTitle": "{{name}} a partagé {{provider}} avec vous",
-      "doneTitleGeneric": "Votre demande a été approuvée",
+      "doneTitle": "Vous avez rejoint {{provider}} de {{name}}",
+      "doneTitleGeneric": "Partage ajouté",
       "doneDescription": "Retrouvez « {{label}} » parmi les fournisseurs distants dans la liste des modèles.",
       "doneDescriptionGeneric": "Retrouvez-le parmi les fournisseurs distants dans la liste des modèles.",
       "newTask": "Nouvelle tâche",
       "later": "Plus tard",
       "usedTitle": "Ce lien de partage ne fonctionne plus",
-      "usedDescription": "Les liens de partage ne fonctionnent qu'une fois et expirent 5 minutes après leur création. Celui-ci a déjà été utilisé ou a expiré ; demandez un nouveau lien à {{name}}.",
-      "usedDescriptionGeneric": "Les liens de partage ne fonctionnent qu'une fois et expirent 5 minutes après leur création. Celui-ci a déjà été utilisé ou a expiré ; demandez un nouveau lien à la personne qui l'a partagé.",
+      "usedDescription": "Les liens ne fonctionnent qu’une fois et expirent 24 heures après leur création. Celui-ci a peut-être été utilisé, révoqué ou expiré ; demandez un nouveau lien à {{name}}.",
+      "usedDescriptionGeneric": "Les liens ne fonctionnent qu’une fois et expirent 24 heures après leur création. Celui-ci a peut-être été utilisé, révoqué ou expiré ; demandez un nouveau lien à la personne qui l’a partagé.",
       "selfTitle": "Il s'agit de votre propre fournisseur",
       "selfDescription": "Vos autres ordinateurs peuvent l'utiliser directement ; aucune demande n'est nécessaire.",
       "memberTitle": "Vous disposez déjà de ce partage",
@@ -831,7 +842,7 @@
       "left": "Vous avez quitté {{provider}} partagé par {{name}}",
       "pasteDialog": {
         "title": "Saisir un lien de partage",
-        "description": "Collez le lien de partage de fournisseur que vous avez reçu. Vous verrez les détails avant de décider d'envoyer ou non une demande.",
+        "description": "Collez ici le lien de partage de fournisseur reçu. Vous verrez les détails avant de décider d’accepter.",
         "label": "Lien de partage",
         "placeholder": "Collez le lien ici",
         "empty": "Collez d'abord un lien de partage",
@@ -1514,6 +1525,8 @@
     "privacyActive": "L'écran de confidentialité est activé. Si quelqu'un clique ou appuie sur une touche devant l'ordinateur, une confirmation est demandée avant de se déconnecter.",
     "privacyStarting": "Activation de l’écran de confidentialité",
     "privacyStartFailed": "La protection de tous les écrans n’a pas pu être confirmée. Connexion interrompue. Vérifiez la version et les autorisations de l’ordinateur distant.",
+    "privacyStartUnsupported": "Cet ordinateur ne prend pas encore en charge l’activation de l’écran de confidentialité avant la connexion. Connexion interrompue.",
+    "privacyConnectWithoutHint": "Restez déconnecté si la confidentialité sur place est nécessaire. Sans écran de confidentialité, l’écran de l’ordinateur distant reste visible sur place.",
     "privacyStartTimeout": "Le délai de confirmation de l’écran de confidentialité a expiré. Connexion interrompue.",
     "connectWithoutPrivacy": "Désactiver l’écran de confidentialité et se connecter",
     "privacyFailed": "Impossible d'activer l'écran de confidentialité. L'écran de l'ordinateur est peut-être encore visible.",
@@ -1635,7 +1648,7 @@
     "REMOTE_AGENT_DEVICE_UNREACHABLE": "Modèle non changé : l'ordinateur qui exécuterait l'Agent est injoignable. Assurez-vous qu'il est en ligne et qu'il autorise le contrôle à distance, puis réessayez.",
     "REMOTE_AGENT_MODEL_UNAVAILABLE": "Modèle non changé : cet ordinateur ne dispose pas de ce modèle, ou n'a pas activé « Autoriser l'utilisation à distance » pour ce fournisseur. Choisissez un autre modèle.",
     "PROVIDER_SHARE_LINK_USED": "Ce lien de partage a déjà été utilisé. Les liens ne fonctionnent qu'une fois ; demandez-en un nouveau à la personne qui l'a partagé.",
-    "PROVIDER_SHARE_LINK_EXPIRED": "Ce lien de partage a expiré. Les liens sont valables 5 minutes ; demandez-en un nouveau à la personne qui l'a partagé.",
+    "PROVIDER_SHARE_LINK_EXPIRED": "Ce lien de partage a expiré. Les liens sont valables 24 heures ; demandez-en un nouveau à la personne qui l’a partagé.",
     "PROVIDER_SHARE_SELF": "Il s'agit de votre propre fournisseur. Vos autres ordinateurs peuvent l'utiliser directement.",
     "PROVIDER_SHARE_ALREADY_MEMBER": "Vous disposez déjà de ce partage ; inutile de le demander à nouveau.",
     "PROVIDER_SHARE_IDENTITY_INVALID": "Impossible de vérifier votre compte. Reconnectez-vous, puis réessayez.",
@@ -2673,6 +2686,10 @@
           "mark": "Symbole Cindy"
         }
       },
+      "liveView": {
+        "label": "Fenêtre de diffusion",
+        "hint": "Une fenêtre en lecture seule affiche la vue actuelle, y compris la barre latérale et les brouillons non envoyés. Vérifiez qu’aucune information privée n’est visible avant de lancer le direct."
+      },
       "sidebarAndPanels": "Barre latérale et panneaux",
       "themeLabel": "Thème",
       "createTheme": {
@@ -3310,6 +3327,18 @@
       "description": "Versions d'exécution de l'application et des Agents intégrés.",
       "appVersionLabel": "Version de l'application",
       "desktopClientVersionLabel": "Version du client de bureau",
+      "checkForUpdates": {
+        "button": "Rechercher des mises à jour",
+        "checking": "Vérification…",
+        "downloading": "Téléchargement",
+        "downloadingProgress": "Téléchargement {{progress}}%",
+        "ready": "Mise à jour prête",
+        "tooltip": "Vérifier maintenant si une nouvelle version est disponible",
+        "downloadingTooltip": "Téléchargement en arrière-plan — redémarrez depuis la fenêtre principale une fois terminé",
+        "downloadingTooltipVersion": "Téléchargement de {{version}} en arrière-plan — redémarrez depuis la fenêtre principale une fois terminé",
+        "readyTooltip": "Mise à jour prête — redémarrez depuis la fenêtre principale pour l’appliquer",
+        "readyTooltipVersion": "Mise à jour {{version}} prête — redémarrez depuis la fenêtre principale pour l’appliquer"
+      },
       "hostVersionLabel": "Version de {{name}} dans le service d’arrière-plan",
       "hostHarnessUpdateUnavailable": "Le service d’arrière-plan de Cindy gère les mises à jour des moteurs. Cette version ne permet pas de les lancer depuis le client de bureau.",
       "claudeCodeVersionLabel": "Version de Claude Code",
@@ -5479,7 +5508,7 @@
           "not-found": "Modèle introuvable. Vérifiez le nom dans la bibliothèque ou le lien.",
           "unauthorized": "Ce modèle nécessite une connexion à Hugging Face pour être téléchargé.",
           "refused": "Impossible de joindre le service de modèles locaux. Vérifiez qu'Ollama est en cours d'exécution.",
-          "generic": "Impossible de télécharger le modèle"
+          "generic": "Échec du téléchargement du modèle. Vérifiez la connexion et l’espace disque disponible, puis réessayez."
         },
         "added": "Modèle ajouté à Cindy",
         "status": {
@@ -12914,8 +12943,10 @@
     },
     "updateCheckToast": {
       "alreadyLatest": "Vous utilisez la dernière version",
-      "downloading": "Téléchargement de la nouvelle version, veuillez patienter…",
-      "ready": "Nouvelle version prête : cliquez dans la barre latérale pour l'appliquer",
+      "downloading": "Nouvelle version détectée — téléchargement en arrière-plan. Redémarrez depuis la fenêtre principale une fois terminé.",
+      "downloadingVersion": "Version {{version}} détectée — téléchargement en arrière-plan. Redémarrez depuis la fenêtre principale une fois terminé.",
+      "ready": "Mise à jour prête — redémarrez depuis la fenêtre principale pour l’appliquer.",
+      "readyVersion": "Mise à jour {{version}} prête — redémarrez depuis la fenêtre principale pour l’appliquer.",
       "manifestFailed": "Échec de la recherche de mises à jour, vérifiez votre réseau",
       "downloadFailed": "Échec du téléchargement de la nouvelle version, réessayez plus tard",
       "manualDownload": "Téléchargez dans l'application, puis choisissez quand redémarrer. Seules les installations système .deb nécessitent un mot de passe système."
@@ -18160,7 +18191,9 @@
       "holdAction": "Mettre en pause l’envoi",
       "releaseHoldAction": "Reprendre l’envoi",
       "heldRowLabel": "En pause à partir de ce message",
-      "heldHint": "Ce message et les suivants ne sont pas envoyés pour le moment ; la tâche en cours se termine normalement."
+      "heldHint": "Ce message et les suivants ne sont pas envoyés pour le moment ; la tâche en cours se termine normalement.",
+      "heldStatus": "En pause",
+      "heldMessageHint": "Seul ce message est retenu ; les autres sont envoyés dans l’ordre."
     },
     "newChatView": {
       "missing": {
@@ -19112,13 +19145,7 @@
       "jumpAria": "Aller au prompt {{index}} : {{preview}}",
       "attachmentOnly_one": "{{count}} pièce jointe",
       "attachmentOnly_other": "{{count}} pièces jointes",
-      "hiddenEarlierOwn_one": "{{count}} question précédente de votre part non affichée",
-      "hiddenEarlierOwn_other": "{{count}} questions précédentes de votre part non affichées",
-      "hiddenEarlierOwn_many": "{{count}} questions précédentes de votre part non affichées",
-      "hiddenEarlier_one": "{{count}} prompt précédent non affiché",
-      "hiddenEarlier_other": "{{count}} prompts précédents non affichés",
-      "attachmentOnly_many": "{{count}} pièces jointes",
-      "hiddenEarlier_many": "{{count}} prompts précédents non affichés"
+      "attachmentOnly_many": "{{count}} pièces jointes"
     },
     "messageActionBar": {
       "copy": "Copier le message",
@@ -19302,6 +19329,7 @@
       "gatewayProxyTokenInvalid": "Les identifiants Cindy AI ne sont plus valides. Cliquez sur Réessayer. Si le problème se reproduit, déconnectez-vous puis reconnectez-vous",
       "gatewayProxyTokenInvalidNoRetry": "Les identifiants Cindy AI ne sont plus valides. Si le problème se reproduit, déconnectez-vous puis reconnectez-vous",
       "modelAccessDenied": "Votre compte actuel chez le fournisseur de modèles n’a pas accès à ce modèle. Changez de modèle ou vérifiez les droits d’accès.",
+      "claudeRefusalFallbackUnavailable": "Une règle de sécurité a bloqué la réponse du modèle initial. Claude Code a réessayé, mais le modèle de secours était indisponible chez ce fournisseur.",
       "providerSafetyRefusal": "La politique de sécurité du fournisseur de modèles a bloqué cette réponse. Modifiez votre demande ou changez de modèle pour réessayer.",
       "switchModelAndRetry": "Changer de modèle et réessayer",
       "switchModelAndRetryTitle": "Choisir un autre modèle et réessayer ce tour",
@@ -28429,7 +28457,18 @@
         "off": "Aucune réserve (0%)",
         "option": "Réserver {{percent}}%",
         "optionRecommended": "Réserver {{percent}}% (Recommandé)",
-        "summary": "Réserve ≥{{percent}}%"
+        "summary": "Réserve ≥{{percent}}%",
+        "hintOff": "Aucune réserve avant épuisement · Ne s’applique pas aux sources à l’usage",
+        "hintActive": "Arrête la source à ≤{{percent}}% restants · Ne s’applique pas aux sources à l’usage",
+        "rangeError": "Saisissez un entier de 0 à 99 ; 100% désactive toutes les sources par abonnement",
+        "presetOff": "Aucune",
+        "presetRecommended": "{{percent}}% Recommandé",
+        "customBadge": "Personnalisé · {{percent}}%",
+        "decrease": "Diminuer de 1%",
+        "increase": "Augmenter de 1%",
+        "sliderAria": "Curseur de réserve minimale de quota",
+        "presetsAria": "Préréglages de réserve de quota",
+        "scaleOff": "0% (Aucune)"
       },
       "newRoute": "Nouvelle route",
       "newRouteName": "Nouvelle route",

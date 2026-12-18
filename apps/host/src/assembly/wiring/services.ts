@@ -49,6 +49,8 @@ import type { BotReadStateChanged } from '../../../../desktop/src/shared/botRead
 import { MakerMemoryManager, type McpProvider } from '@cindy/maker-core';
 import { getOrCreateHostDeviceId } from '../../auth/device-identity.mjs';
 import type { BotProfileUpdateCorePorts, HostCustomMcpCatalogPort } from '../../agent/wave4/botProfileUpdateCore.js';
+import { setPluginTransferRoutes } from './plugins.js';
+import { PLUGIN_PUBLISHER_PROGRESS_CHANNEL } from '../../../../desktop/src/main/plugin-publisher/publisherRuntimeCore.js';
 import { parseAnswerPluginCall } from '../../../../desktop/src/main/mcp-apps/answerPluginCall.js';
 import { getDeviceLinkInvokeContext } from '../../../../desktop/src/main/device-link/invoke-context.js';
 import type { createCredentialStore } from '../../credentials/store.mjs';
@@ -977,10 +979,15 @@ export function batchThreeSources(s: BatchSource, source: {
       tokenProvider: () => (source.plugins() ?? missing()).authorization.connectionTokens,
       marketApi: () => source.market, isReservedSlug: isReservedConnectionPluginSlug, log: s.hostLog,
       broadcast(channel, payload) {
-        if (life.aborted || !source.current() || s.hostWriteRefusal()) return 0;
+        if (channel === PLUGIN_PUBLISHER_PROGRESS_CHANNEL || life.aborted || !source.current() || s.hostWriteRefusal()) return 0;
         return s.eventHub.publish({ type: 'plugin_push', channel, payload, ownerStamp: getActiveDataOwnerPushStamp() }) ? 1 : 0;
       },
     }),
+    publisherTransfers: {
+      onTransfers(transfers) {
+        setPluginTransferRoutes(s, transfers);
+      },
+    },
     help: { maker, autoReview: () => s.agentGraph?.autoReview ?? null },
     ssh: wireRemoteSsh(s),
     issues: {

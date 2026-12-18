@@ -663,7 +663,7 @@
         "removeAria": "Freigabe für {{name}} entfernen",
         "expandAria": "Modellnutzung von {{name}} aufklappen",
         "collapseAria": "Modellnutzung von {{name}} einklappen",
-        "empty": "Du hast noch mit niemandem geteilt. Erstelle einen Freigabelink und versende ihn. Sobald jemand Zugriff anfragt und du zustimmst, erscheint die Person hier.",
+        "empty": "Noch mit niemandem geteilt. Erstelle einen Freigabelink und sende ihn weiter; sobald die Person ihn öffnet, erscheint sie hier und du kannst den Zugriff jederzeit pausieren oder entfernen.",
         "table": {
           "turns": "Nachrichten",
           "input": "Eingabe",
@@ -709,6 +709,11 @@
         "save": "Notiz speichern",
         "saving": "Notiz wird gespeichert…",
         "saveFailed": "Notiz konnte nicht gespeichert werden"
+      },
+      "unusedLinks": {
+        "title": "Ungenutzte Freigabelinks",
+        "createdAt": "Erstellt {{time}}",
+        "revoke": "Widerrufen"
       }
     },
     "toast": {
@@ -716,11 +721,12 @@
       "rejected": "Anfrage von {{name}} abgelehnt; der Link funktioniert nicht mehr",
       "paused": "Freigabe für {{name}} pausiert; laufende Aufgaben wurden gestoppt",
       "resumed": "Freigabe für {{name}} fortgesetzt",
-      "removed": "Freigabe für {{name}} entfernt"
+      "removed": "Freigabe für {{name}} entfernt",
+      "linkRevoked": "Freigabelink widerrufen; er funktioniert nicht mehr"
     },
     "link": {
       "title": "Freigabelink für {{provider}} erstellt",
-      "description": "Sende den Link. Die Freigabe beginnt, sobald du die Anfrage erhalten und genehmigt hast.",
+      "description": "Sende den Link und schließe dieses Fenster jederzeit – die Person kann ihn öffnen und direkt beitreten. Mitglieder lassen sich jederzeit unter Freigabe pausieren oder entfernen.",
       "fieldLabel": "Freigabelink",
       "copy": "Link kopieren",
       "copied": "Kopiert",
@@ -729,10 +735,15 @@
       "expired": "Abgelaufen",
       "regenerateHint": "Nach Ablauf kannst du einen neuen erstellen.",
       "generating": "Link wird erstellt…",
-      "back": "Zurück zur Freigabe",
+      "back": "Fertig",
       "regenerate": "Neuen Link erstellen",
       "regenerated": "Neuer Link erstellt",
-      "copyFailed": "Der Link konnte nicht kopiert werden. Markiere ihn und kopiere ihn manuell."
+      "copyFailed": "Der Link konnte nicht kopiert werden. Markiere ihn und kopiere ihn manuell.",
+      "validFor24Hours": "24 Stunden gültig",
+      "expiresInHours": "Läuft in {{hours}} Std. ab",
+      "expiresInHoursMinutes": "Läuft in {{hours}} Std. {{minutes}} Min. ab",
+      "revokedStatus": "Widerrufen · nicht mehr gültig",
+      "currentBadge": "Aktuell"
     },
     "pairing": {
       "label": "Kopplungscode",
@@ -761,9 +772,9 @@
       "factFilesDetail": "Deine Aufgabenberechtigungen gelten weiterhin",
       "factPrivacy": "Chatinhalte und Dateien, die der Agent liest, werden über den Computer von {{name}} übertragen und auf dem Computer gespeichert, auf dem die Aufgabe läuft",
       "factPrivacyDetail": "{{name}} und die Eigentümer anderer Computer, die zustimmen müssen, sehen nur deinen Spitznamen und Avatar",
-      "factApproval": "Nachdem du die Anfrage gesendet hast, wird sie erst mit der Zustimmung von {{name}} wirksam",
+      "factApproval": "Mit dem Annehmen trittst du direkt bei – ohne Warten auf Bestätigung",
       "factApprovalDetail": "{{name}} kann diese Freigabe jederzeit pausieren oder entfernen",
-      "send": "Anfrage senden",
+      "send": "Freigabe annehmen",
       "cancel": "Abbrechen",
       "waitTitle": "Warten auf Genehmigung von {{name}}…",
       "waitTitleGeneric": "Warten auf Genehmigung…",
@@ -772,15 +783,15 @@
       "close": "Fenster schließen",
       "withdraw": "Anfrage zurückziehen",
       "withdrawn": "Anfrage zurückgezogen; der Link funktioniert nicht mehr",
-      "doneTitle": "{{name}} hat {{provider}} mit dir geteilt",
-      "doneTitleGeneric": "Deine Anfrage wurde genehmigt",
+      "doneTitle": "{{provider}} von {{name}} beigetreten",
+      "doneTitleGeneric": "Freigabe hinzugefügt",
       "doneDescription": "Du findest „{{label}}“ unter den Remote-Anbietern in der Modellliste.",
       "doneDescriptionGeneric": "Du findest den Anbieter unter den Remote-Anbietern in der Modellliste.",
       "newTask": "Neue Aufgabe",
       "later": "Vielleicht später",
       "usedTitle": "Dieser Freigabelink funktioniert nicht mehr",
-      "usedDescription": "Freigabelinks funktionieren nur einmal und verfallen 5 Minuten nach ihrer Erstellung. Dieser Link wurde bereits verwendet oder ist abgelaufen. Bitte {{name}} um einen neuen Link.",
-      "usedDescriptionGeneric": "Freigabelinks funktionieren nur einmal und verfallen 5 Minuten nach ihrer Erstellung. Dieser Link wurde bereits verwendet oder ist abgelaufen. Bitte die Person, die ihn geteilt hat, um einen neuen Link.",
+      "usedDescription": "Freigabelinks funktionieren einmal und sind 24 Stunden gültig. Dieser wurde möglicherweise bereits genutzt, widerrufen oder ist abgelaufen; bitte {{name}} um einen neuen Link.",
+      "usedDescriptionGeneric": "Freigabelinks funktionieren einmal und sind 24 Stunden gültig. Dieser wurde möglicherweise bereits genutzt, widerrufen oder ist abgelaufen; bitte die Person um einen neuen Link.",
       "selfTitle": "Das ist dein eigener Anbieter",
       "selfDescription": "Deine anderen Computer können ihn direkt nutzen. Eine Anfrage ist nicht nötig.",
       "memberTitle": "Du hast diese Freigabe bereits",
@@ -821,7 +832,7 @@
       "left": "Freigabe von {{provider}} durch {{name}} verlassen",
       "pasteDialog": {
         "title": "Freigabelink eingeben",
-        "description": "Füge den Freigabelink für den Anbieter ein, den du erhalten hast. Du siehst die Details, bevor du entscheidest, ob du eine Anfrage senden möchtest.",
+        "description": "Füge den erhaltenen Anbieter-Freigabelink hier ein. Du siehst zuerst die Details, bevor du entscheidest, ob du annimmst.",
         "label": "Freigabelink",
         "placeholder": "Link hier einfügen",
         "empty": "Zuerst einen Freigabelink einfügen",
@@ -1496,6 +1507,8 @@
     "privacyActive": "Der Sichtschutz ist aktiv. Klickt jemand am Computer oder drückt eine Taste, wird zuerst gefragt, ob die Verbindung getrennt werden soll.",
     "privacyStarting": "Sichtschutz wird aktiviert",
     "privacyStartFailed": "Die Abdeckung aller Bildschirme wurde nicht bestätigt. Die Verbindung wurde beendet. Prüfe Version und Berechtigungen des entfernten Computers.",
+    "privacyStartUnsupported": "Dieser Computer unterstützt das Aktivieren des Sichtschutzes vor der Verbindung noch nicht. Verbindung beendet.",
+    "privacyConnectWithoutHint": "Trenne die Verbindung, wenn der Bildschirm vor Ort verdeckt bleiben soll. Ohne Sichtschutz bleibt der Bildschirm des entfernten Computers vor Ort sichtbar.",
     "privacyStartTimeout": "Zeitüberschreitung beim Bestätigen des Sichtschutzes. Die Verbindung wurde beendet.",
     "connectWithoutPrivacy": "Sichtschutz ausschalten und verbinden",
     "privacyFailed": "Der Sichtschutz konnte nicht aktiviert werden. Der Bildschirm des Computers ist möglicherweise noch sichtbar.",
@@ -1616,7 +1629,7 @@
     "REMOTE_AGENT_DEVICE_UNREACHABLE": "Modell nicht geändert: Der Computer, auf dem der Agent laufen würde, ist nicht erreichbar. Stelle sicher, dass er online ist und Fernsteuerung zulässt, und versuch es dann erneut.",
     "REMOTE_AGENT_MODEL_UNAVAILABLE": "Modell nicht geändert: Auf diesem Computer ist dieses Modell nicht verfügbar oder „Remote-Nutzung erlauben“ ist für diesen Anbieter nicht aktiviert. Wähle ein anderes Modell.",
     "PROVIDER_SHARE_LINK_USED": "Dieser Freigabelink wurde bereits verwendet. Links funktionieren nur einmal. Bitte die Person, die ihn geteilt hat, um einen neuen.",
-    "PROVIDER_SHARE_LINK_EXPIRED": "Dieser Freigabelink ist abgelaufen. Links sind 5 Minuten gültig. Bitte die Person, die ihn geteilt hat, um einen neuen.",
+    "PROVIDER_SHARE_LINK_EXPIRED": "Dieser Freigabelink ist abgelaufen. Links sind 24 Stunden gültig. Bitte die Person, die ihn geteilt hat, um einen neuen.",
     "PROVIDER_SHARE_SELF": "Das ist dein eigener Anbieter. Deine anderen Computer können ihn direkt nutzen.",
     "PROVIDER_SHARE_ALREADY_MEMBER": "Du hast diese Freigabe bereits und musst sie nicht erneut anfordern.",
     "PROVIDER_SHARE_IDENTITY_INVALID": "Dein Konto konnte nicht überprüft werden. Melde dich erneut an und versuch es dann noch einmal.",
@@ -2625,6 +2638,10 @@
           "mark": "Cindy-Symbol"
         }
       },
+      "liveView": {
+        "label": "Livestream-Fenster",
+        "hint": "Ein schreibgeschütztes Fenster zeigt die aktuelle Ansicht samt Seitenleiste und ungesendeten Entwürfen. Prüfe vor dem Stream, ob private Informationen sichtbar sind."
+      },
       "sidebarAndPanels": "Seitenleiste und Bereiche",
       "themeLabel": "Design",
       "createTheme": {
@@ -3262,6 +3279,18 @@
       "description": "Laufzeitversionen der App und der integrierten Agents.",
       "appVersionLabel": "App-Version",
       "desktopClientVersionLabel": "Version des Desktop-Clients",
+      "checkForUpdates": {
+        "button": "Nach Updates suchen",
+        "checking": "Wird geprüft…",
+        "downloading": "Wird heruntergeladen",
+        "downloadingProgress": "Download {{progress}}%",
+        "ready": "Update bereit",
+        "tooltip": "Jetzt nach einer neueren Version suchen",
+        "downloadingTooltip": "Wird im Hintergrund heruntergeladen — nach Abschluss im Hauptfenster neu starten",
+        "downloadingTooltipVersion": "Version {{version}} wird im Hintergrund heruntergeladen — nach Abschluss im Hauptfenster neu starten",
+        "readyTooltip": "Update ist bereit — im Hauptfenster neu starten, um es anzuwenden",
+        "readyTooltipVersion": "Update {{version}} ist bereit — im Hauptfenster neu starten, um es anzuwenden"
+      },
       "hostVersionLabel": "{{name}}-Version im Hintergrunddienst",
       "hostHarnessUpdateUnavailable": "Der Cindy-Hintergrunddienst verwaltet Engine-Updates. Diese Version unterstützt keine Updates über den Desktop-Client.",
       "claudeCodeVersionLabel": "Claude Code-Version",
@@ -5402,7 +5431,7 @@
           "not-found": "Modell nicht gefunden. Prüfe den Bibliotheksnamen oder Link.",
           "unauthorized": "Zum Herunterladen dieses Modells musst du dich bei Hugging Face anmelden.",
           "refused": "Der lokale Modelldienst ist nicht erreichbar. Stelle sicher, dass Ollama läuft.",
-          "generic": "Modell konnte nicht heruntergeladen werden"
+          "generic": "Modell konnte nicht heruntergeladen werden. Prüfe die Verbindung und den freien Speicherplatz und versuche es erneut."
         },
         "added": "Modell zu Cindy hinzugefügt",
         "status": {
@@ -12811,8 +12840,10 @@
     },
     "updateCheckToast": {
       "alreadyLatest": "Du verwendest die neueste Version",
-      "downloading": "Neue Version wird heruntergeladen, bitte warten…",
-      "ready": "Neue Version bereit — zum Anwenden auf die Seitenleiste klicken",
+      "downloading": "Neue Version gefunden — Download läuft im Hintergrund. Nach Abschluss im Hauptfenster neu starten.",
+      "downloadingVersion": "Version {{version}} gefunden — Download läuft im Hintergrund. Nach Abschluss im Hauptfenster neu starten.",
+      "ready": "Update ist bereit — im Hauptfenster neu starten, um es anzuwenden.",
+      "readyVersion": "Update {{version}} ist bereit — im Hauptfenster neu starten, um es anzuwenden.",
       "manifestFailed": "Update-Prüfung fehlgeschlagen. Prüfe deine Netzwerkverbindung",
       "downloadFailed": "Download der neuen Version fehlgeschlagen. Versuche es später erneut",
       "manualDownload": "Lade das Update in der App herunter und wähle selbst, wann du neu startest. Nur systemweite .deb-Installationen erfordern ein Systempasswort."
@@ -17995,7 +18026,9 @@
       "holdAction": "Senden pausieren",
       "releaseHoldAction": "Senden fortsetzen",
       "heldRowLabel": "Ab dieser Nachricht pausiert",
-      "heldHint": "Diese und die folgenden Nachrichten werden vorerst nicht gesendet; die laufende Aufgabe wird weiter ausgeführt."
+      "heldHint": "Diese und die folgenden Nachrichten werden vorerst nicht gesendet; die laufende Aufgabe wird weiter ausgeführt.",
+      "heldStatus": "Pausiert",
+      "heldMessageHint": "Nur diese Nachricht wird vorerst nicht gesendet; die übrigen werden weiter der Reihe nach gesendet."
     },
     "newChatView": {
       "missing": {
@@ -18928,11 +18961,7 @@
       "aria": "Prompt-Navigation",
       "jumpAria": "Zu Prompt {{index}} springen: {{preview}}",
       "attachmentOnly_one": "{{count}} Anhang",
-      "attachmentOnly_other": "{{count}} Anhänge",
-      "hiddenEarlierOwn_one": "{{count}} frühere Frage von dir nicht angezeigt",
-      "hiddenEarlierOwn_other": "{{count}} frühere Fragen von dir nicht angezeigt",
-      "hiddenEarlier_one": "{{count}} früherer Prompt nicht angezeigt",
-      "hiddenEarlier_other": "{{count}} frühere Prompts nicht angezeigt"
+      "attachmentOnly_other": "{{count}} Anhänge"
     },
     "messageActionBar": {
       "copy": "Nachricht kopieren",
@@ -19112,6 +19141,7 @@
       "gatewayProxyTokenInvalid": "Die Zugangsdaten für Cindy AI sind nicht mehr gültig. Klicke auf „Erneut versuchen“. Falls es erneut passiert, melde dich ab und wieder an",
       "gatewayProxyTokenInvalidNoRetry": "Die Zugangsdaten für Cindy AI sind nicht mehr gültig. Falls es erneut passiert, melde dich ab und wieder an",
       "modelAccessDenied": "Dein aktuelles Modellanbieter-Konto hat keinen Zugriff auf dieses Modell. Wechsle das Modell oder prüfe die Zugriffsrechte.",
+      "claudeRefusalFallbackUnavailable": "Eine Sicherheitsrichtlinie hat die Antwort des ursprünglichen Modells blockiert. Beim erneuten Versuch mit Claude Code war das Ersatzmodell bei diesem Anbieter nicht verfügbar.",
       "providerSafetyRefusal": "Die Sicherheitsrichtlinie des Modellanbieters hat diese Antwort blockiert. Passe deine Anfrage an oder wechsle das Modell und versuche es erneut.",
       "switchModelAndRetry": "Modell wechseln & wiederholen",
       "switchModelAndRetryTitle": "Anderes Modell wählen und diesen Zug wiederholen",
@@ -28091,7 +28121,18 @@
         "off": "Keine Reserve (0%)",
         "option": "{{percent}}% reservieren",
         "optionRecommended": "{{percent}}% reservieren (Empfohlen)",
-        "summary": "Reserve ≥{{percent}}%"
+        "summary": "Reserve ≥{{percent}}%",
+        "hintOff": "Kein Abo-Kontingent vorab zurückhalten · Nutzungsbasierte Quellen sind nicht betroffen",
+        "hintActive": "Stoppt Abo-Quellen bei ≤{{percent}}% Restkontingent · Nutzungsbasierte Quellen sind nicht betroffen",
+        "rangeError": "Ganze Zahl zwischen 0 und 99 eingeben; 100% deaktiviert alle Abo-Quellen",
+        "presetOff": "Aus",
+        "presetRecommended": "{{percent}}% Empfohlen",
+        "customBadge": "Benutzerdefiniert · {{percent}}%",
+        "decrease": "Um 1% verringern",
+        "increase": "Um 1% erhöhen",
+        "sliderAria": "Schieberegler für Mindest-Kontingentreserve",
+        "presetsAria": "Schnellauswahl für Kontingentreserve",
+        "scaleOff": "0% (Aus)"
       },
       "newRoute": "Neue Route",
       "newRouteName": "Neue Route",

@@ -7,14 +7,16 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { SlackToolBridge } from '../../hook-control/slackToolBridge.js';
+import { telegramIm } from '../../im/index.js';
 import type { PeerOutboundPort } from '../../peer-inbox/peerInboxOutboundCore.js';
-import { hashPayload, PersonalIdempotencyCache, withTempFile } from '../imOutboundAdapters.js';
+import { createDesktopImOutboundAdapter, hashPayload, PersonalIdempotencyCache, withTempFile } from '../imOutboundAdapters.js';
 import {
   createImOutboundCallerAuthorizer,
   createImOutboundMcpServer,
   encodeImTargetId,
   evaluateImOutboundCallerPolicy,
   IM_CHANNEL_FORMATTING,
+  officialChannelFormatting,
   ImOutboundError,
   inferMimeType,
   parseImTargetId,
@@ -505,6 +507,31 @@ describe('cindy_im MCP server (v2 full surface)', () => {
     return { call, client, adapter, authorizeFile, invalidate: () => { valid = false; } };
   }
 
+  it('reports send_file limits in MiB for adapter and fallback formatting', async () => {
+    const h = await createHarness({
+      adapter: {
+        listTargets: async () => ({
+          targets: [],
+          channels: [
+            { channel: 'feishu', transport: 'personal', available: true, formatting: IM_CHANNEL_FORMATTING.feishu },
+            { channel: 'feishu', transport: 'official', available: true },
+            { channel: 'telegram', transport: 'official', available: true },
+            { channel: 'discord', transport: 'official', available: true },
+            { channel: 'feishu', transport: 'official', available: true, formatting: officialChannelFormatting('feishu', true) },
+            { channel: 'telegram', transport: 'official', available: true, formatting: officialChannelFormatting('telegram', true) },
+            { channel: 'discord', transport: 'official', available: true, formatting: officialChannelFormatting('discord', true) },
+            { channel: 'discord', transport: 'personal', available: true },
+            { channel: 'slack', transport: 'official', available: true },
+            { channel: 'slack', transport: 'personal', available: true },
+          ],
+        }),
+      },
+    });
+    const { body } = await h.call('list_targets');
+    expect(body.channels.map((entry: { formatting: { max_file_mb: number } }) => entry.formatting.max_file_mb))
+      .toEqual([30, 20, 20, 8, 30, 50, 20, 20, 1_000_000_000 / (1024 * 1024), 20]);
+  });
+
   it('registers all 9 tools, attaches per-channel formatting guidance, and handles v2 operations', async () => {
     const h = await createHarness();
     const { tools } = await h.client.listTools();
@@ -524,7 +551,7 @@ describe('cindy_im MCP server (v2 full surface)', () => {
     expect(listed.isError).toBe(false);
     expect(listed.body.targets).toHaveLength(1);
     expect(listed.body.targets[0].capabilities.sendPoll).toBe(true);
-    expect(listed.body.channels[0].formatting).toEqual(IM_CHANNEL_FORMATTING.telegram);
+    expect(listed.body.channels[0].formatting).toEqual({ ...IM_CHANNEL_FORMATTING.telegram, max_file_mb: 20 });
     expect(listed.body.channels[0].formatting.supports_tables).toBe(true);
 
     const targetId = 'official:telegram:bind-1:group:-100888';
@@ -618,6 +645,44 @@ describe('cindy_im MCP server (v2 full surface)', () => {
     const revoked = await h.call('list_targets');
     expect(revoked.isError).toBe(true);
     expect(revoked.body.errorCode).toBe('CALLER_CHANGED');
+  });
+
+  it('streams large Slack files from the authorized handle and rejects changed content before sharing', async () => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'im-stream-'));
+    cleanups.push(() => fs.rm(root, { recursive: true, force: true }));
+    const file = path.join(root, 'large.bin');
+    const length = 20 * 1024 * 1024 + 1;
+    await fs.writeFile(file, 'start');
+    await fs.truncate(file, length);
+    let mutate = false;
+    let lost = false;
+    let received = 0;
+    const h = await createHarness({ workingDir: root, adapter: {
+      async sendFile(target, params) {
+        if (lost) throw new Error('no acknowledgement');
+        const stream = params.slackStream!;
+        if (mutate) {
+          const writable = await fs.open(file, 'r+');
+          try { await writable.write('other', 0); } finally { await writable.close(); }
+        }
+        const reader = stream.open().getReader();
+        for (;;) {
+          const chunk = await reader.read();
+          if (chunk.done) break;
+          received += chunk.value.byteLength;
+        }
+        stream.verify();
+        return { ok: true, deliveryState: 'sent', channel: target.channel, transport: target.transport,
+          messageId: 'file', target_id: encodeImTargetId(target) };
+      },
+    } });
+    const args = { path: file, target_id: 'official:slack:T01:channel:C01234567' };
+    expect((await h.call('send_file', args)).isError).toBe(false);
+    expect(received).toBe(length);
+    mutate = true;
+    expect((await h.call('send_file', args)).body.errorCode).toBe('FILE_READ_FAILED');
+    lost = true;
+    expect((await h.call('send_file', args)).body.errorCode).toBe('DELIVERY_UNKNOWN');
   });
 
   it('lists the Cindy channel next to IM targets and sends cindy targets through it only', async () => {
@@ -958,6 +1023,38 @@ describe('Slack adapter for cindy_im', () => {
     expect(fakeFetch).toHaveBeenCalledTimes(2);
     expect(fakeFetch).toHaveBeenLastCalledWith(uploadUrl, expect.objectContaining({
       method: 'POST', redirect: 'error', credentials: 'omit', body: new Uint8Array(Buffer.from('abc')),
+    }));
+  });
+});
+
+describe('personal Telegram MP4 delivery', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  it.each([
+    { asDocument: false, kind: 'video', fileName: 'clip.mp4', mimeType: 'video/mp4' },
+    { asDocument: true, kind: 'document', fileName: 'clip.mp4', mimeType: 'video/mp4' },
+    { asDocument: undefined, kind: 'document', fileName: 'notes.txt', mimeType: 'text/plain' },
+  ])('uses $kind for $fileName and rechecks the topic before posting', async ({ asDocument, kind, fileName, mimeType }) => {
+    vi.spyOn(telegramIm, 'getStatus').mockReturnValue({ kind: 'connected', appId: '123' });
+    vi.spyOn(telegramIm, 'botContextId', 'get').mockReturnValue('123');
+    vi.spyOn(telegramIm, 'getOwnerUserId').mockReturnValue('111');
+    const send = vi.spyOn(telegramIm, 'sendMedia').mockResolvedValue({ messageId: '7' });
+    const adapter = createDesktopImOutboundAdapter(fetch);
+    const target = {
+      transport: 'personal' as const, channel: 'telegram' as const, scopeId: '123',
+      kind: 'group' as const, chatId: '-100888', threadId: '42',
+    };
+    const params = {
+      bytes: Buffer.from('video'), fileName, mimeType,
+      threadId: '42', idempotencyKey: 'clip', asDocument,
+    };
+    expect(await adapter.sendFile(target, params, vi.fn())).toMatchObject({ ok: true, messageId: '7' });
+    expect(send).toHaveBeenCalledExactlyOnceWith('g/-100888/42', expect.objectContaining({ kind, assertCurrent: expect.any(Function) }));
+    await adapter.sendFile(target, {
+      ...params, caption: '成片', replyToMessageId: '6', silent: true, idempotencyKey: 'clip-with-caption',
+    }, vi.fn());
+    expect(send).toHaveBeenLastCalledWith('g/-100888/42', expect.objectContaining({
+      kind, caption: '成片', replyToMessageId: '6', disableNotification: true,
     }));
   });
 });

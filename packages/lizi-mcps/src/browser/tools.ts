@@ -551,6 +551,12 @@ async function screenshotToolResult(
     deps.logger?.warn('browser screenshot resolve failed', {
       error: err instanceof Error ? err.message : String(err),
     });
+    if ((err as { code?: unknown } | null)?.code === 'BROWSER_SCREENSHOT_TOO_LARGE') {
+      return browserScreenshotError(
+        'BROWSER_SCREENSHOT_TOO_LARGE',
+        '浏览器截图超过可处理的大小上限。请改用 type="jpeg"、去掉 fullPage 或缩小窗口后重试。',
+      );
+    }
     return browserScreenshotError(
       'BROWSER_SCREENSHOT_INVALID',
       '浏览器截图内容校验失败，无法作为模型图片输入。',

@@ -1,6 +1,7 @@
 import type { Session } from '@cindy/maker-core';
 import { dbToMakerEngineKind } from '../../../../desktop/src/shared/agentKindConversion.js';
 import { PLUGIN_TASK_RECEIPT_MAX_JSON_CHARS } from '../../../../desktop/src/shared/pluginTasks.js';
+import type { PluginTaskReceipt } from '../../../../desktop/src/main/maker-ipc/pluginTaskService.js';
 import type { DbClient } from '../../../../desktop/src/main/localDb/client/DbClient.js';
 import { withBotPermissionChange } from '../../../../desktop/src/main/maker-ipc/botPermissionDispatch.js';
 import { withSessionPermissionChange } from '../../../../desktop/src/main/maker-ipc/sessionPermissionChange.js';
@@ -69,8 +70,11 @@ export function createTaskRecoveryOwner(ports: TaskRecoveryOwnerPorts) {
       const revision = runtime.approvedInstallRevision(plugin);
       return revision ? JSON.stringify([userId, clientEpoch, revision]) : null;
     };
-    let approved: { plugin: string; identity: string; receipt: number } | undefined;
-    const sameRuntime = () => ports.runtime() === runtime && runtime.client === client &&
+    const hold = ports.profileHoldGeneration();
+    const lease = ports.admission();
+    if (!lease) deny();
+    let approved: { plugin: string; identity: string; receipt: PluginTaskReceipt } | undefined;
+    const sameRuntime = () => ports.admission() === lease && ports.runtime() === runtime && runtime.client === client &&
       runtime.clientEpoch === clientEpoch && runtime.userId === userId;
     const assertCompensationWritable = () => {
       scope.assertStorageWritable();
@@ -92,16 +96,20 @@ export function createTaskRecoveryOwner(ports: TaskRecoveryOwnerPorts) {
     });
     const read = async (plugin: string) => {
       check();
+      if (!approved) deny();
+      const { receipt } = approved;
       const [row] = await client.query<TaskRow>(
         `SELECT s.permission_mode AS permissionMode, s.status, s.agent_kind AS agent, s.updated_at AS revision, s.plan_mode_enabled AS plan,
           s.active_turn_started_at AS started, s.last_turn_ended_at AS ended
          FROM sessions s JOIN plugin_task_requests p ON p.id = s.id
          WHERE s.id = ? AND p.plugin_id = ? AND p.operation = 'create' AND p.revision = ?
+           AND p.fingerprint = ? AND p.request_key = ? AND p.created_at = ? AND p.target_id = ? AND p.payload = ?
            AND s.source = 'plugin' AND s.remote_host_id IS NULL AND (s.orca_role IS NULL OR s.orca_role = 'lead')
            AND s.agent_kind IN ('cc','codex','pi','acp') AND length(p.payload) <= ?
            AND CASE WHEN json_valid(p.payload) THEN json_type(p.payload) = 'object'
              AND json_extract(p.payload, '$.ownershipRevoked') IS NOT 1 ELSE 0 END`,
-        [id, plugin, approved?.receipt, PLUGIN_TASK_RECEIPT_MAX_JSON_CHARS]);
+        [id, plugin, receipt.revision, receipt.fingerprint, receipt.requestKey, receipt.createdAt,
+          receipt.targetId, receipt.payload, PLUGIN_TASK_RECEIPT_MAX_JSON_CHARS]);
       check();
       if (!row || !rank.has(row.permissionMode) || (original && original.agentKind !== dbToMakerEngineKind(row.agent))) deny();
       if (original && initialPermission) {
@@ -159,14 +167,27 @@ export function createTaskRecoveryOwner(ports: TaskRecoveryOwnerPorts) {
     const task = createTaskWriteRecovery({
       gate, database: () => sameRuntime() ? database : null,
       async receipt(taskId) {
-        const [item] = await client.query<{ pluginId: string; revision: number }>(
-          "SELECT plugin_id AS pluginId, revision FROM plugin_task_requests WHERE id = ? AND operation = 'create'", [taskId]);
+        const [item] = await client.query<PluginTaskReceipt>(
+          `SELECT id, plugin_id AS pluginId, operation, target_id AS targetId, request_key AS requestKey,
+             fingerprint, created_at AS createdAt, revision,
+             CASE WHEN length(payload) <= ? THEN payload END AS payload
+           FROM plugin_task_requests WHERE id = ? AND operation = 'create'`,
+          [PLUGIN_TASK_RECEIPT_MAX_JSON_CHARS, taskId]);
         check();
         if (!item) return null;
+        if (typeof item.payload !== 'string' || item.payload.length > PLUGIN_TASK_RECEIPT_MAX_JSON_CHARS) deny();
         const identity = installation(item.pluginId);
         if (!identity) deny();
-        approved = { plugin: item.pluginId, identity, receipt: item.revision };
+        approved = { plugin: item.pluginId, identity, receipt: item };
         return { operation: 'create', pluginId: item.pluginId };
+      },
+      observation(task) {
+        if (!approved || !original || !initialPermission || ports.profileHoldGeneration() !== hold) deny();
+        return {
+          document: scope.document, bindings: [client, original, runtime, lease],
+          receipt: approved.receipt, revision: task.revision,
+          generation: [ctx.nativeHostInstance, ctx.callerDocument, ctx.owner.ownerGeneration, hold, initialPermission.generation],
+        };
       },
       task: read,
       installation,

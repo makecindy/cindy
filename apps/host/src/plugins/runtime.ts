@@ -676,7 +676,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     mailCards,
     cards,
     readCard: callId => activeOwnerScopeKey() === owner ? getGhostCard(callId) : Promise.resolve(null),
-    boundCallSession: (id, callId) => dispatcher.getPendingCallSessionId(id, callId) ?? null,
+    boundCallSession: (id, callId) => dispatcher.pendingCallSessionIdFor(id, callId),
     getSession: sessionId => options.getSession(sessionId),
     readDbSessionRows: readSessionStateRows,
     isDbOwnerCurrent: () => getCurrentDbClientUserId() === options.ownerId,

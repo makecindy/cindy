@@ -1,0 +1,245 @@
+const layout = `
+html,body,#root{margin:0;overflow:hidden}
+body{pointer-events:none!important}
+*{scroll-behavior:auto!important;overflow-anchor:none!important}
+[data-radix-popper-content-wrapper]{max-width:100vw;max-height:100vh}
+html, body, #root, [data-plugin-ui-element="workspace"] { height: 100vh !important; width: 100vw !important; }
+[data-plugin-ui-element="workspace"] { --docked-sidebar-max-width: min(calc(100vw * 0.18), 220px) !important; }
+[data-scroll-container] :is(p, li, code, pre, td) { text-rendering: optimizeLegibility; }
+.absolute:has(> .wallpaper-composer-zone) { inset-inline: 20px !important; min-width: 0 !important; }
+.wallpaper-composer-zone { min-width: 0 !important; max-width: 100% !important; }
+.wallpaper-composer-zone > *, [data-chat-composer-stack], [data-composer-status-row], [data-chat-input-root] {
+  min-width: 0 !important; max-width: 100% !important; box-sizing: border-box !important;
+}
+.wallpaper-composer-zone > [style*="width"], [data-chat-composer-stack], [data-composer-status-row] {
+  width: min(100%, 880px) !important;
+}
+[data-scroll-container] > div { max-width: 920px !important; }
+[data-scroll-container] :is(p, li, td) { overflow-wrap: anywhere; }
+[data-chat-input-root] [contenteditable] { overflow-wrap: anywhere; min-width: 0; }
+[data-scroll-container] pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+[data-panel-drag-root="chat-main"] { min-width: 0 !important; }
+[data-scroll-container] > div { padding-inline: 20px !important; box-sizing: border-box; }
+@media (max-width: 1080px) {
+  [data-scroll-container] > div { padding-inline: 12px !important; }
+  [data-scroll-container] pre { overflow-wrap: anywhere; white-space: pre-wrap; }
+}`;
+
+export function projectLiveView(host: Document, view: Document) {
+  let stopped = false;
+  const nodes = new WeakMap<Node, Node>([
+    [host.body, view.body],
+    [host.documentElement, view.documentElement],
+  ]);
+  const scrollers = new Set<Element>();
+  const canvases = new Set<HTMLCanvasElement>();
+  const ignored =
+    /^(script|noscript|iframe|object|embed|webview|audio|video|animate|animateTransform|set|link|base|meta|style|template|foreignobject)$/i;
+  const forbidden = /^(on|srcdoc|autoplay|autofocus|formaction|action|nonce|integrity|value$)/i;
+  function attrs(src: Element, dest: Element) {
+    for (const attr of Array.from(dest.attributes)) {
+      if (!src.hasAttribute(attr.name)) dest.removeAttribute(attr.name);
+    }
+    for (const attr of Array.from(src.attributes)) {
+      const { name, value } = attr;
+      if (
+        forbidden.test(name) ||
+        name === 'srcset' ||
+        name === 'is' ||
+        (name.endsWith('href') && !value.startsWith('#'))
+      )
+        continue;
+      if (name === 'src' && src.localName !== 'img') continue;
+      if (dest.getAttribute(name) !== value) {
+        try {
+          dest.setAttributeNS(attr.namespaceURI, name, value);
+        } catch {
+          continue;
+        }
+      }
+    }
+    if (src.localName === 'input') {
+      const input = src as HTMLInputElement;
+      (dest as HTMLInputElement).checked = input.checked;
+      (dest as HTMLInputElement).value = ['password', 'file', 'hidden'].includes(input.type)
+        ? ''
+        : input.value;
+    }
+    if (src === host.body) (dest as HTMLElement).inert = true;
+    if (src.localName === 'textarea')
+      (dest as HTMLTextAreaElement).value = (src as HTMLTextAreaElement).value;
+  }
+  function create(n: Node): Node | undefined {
+    if (n.nodeType === Node.TEXT_NODE) {
+      const text = view.createTextNode(n.nodeValue ?? '');
+      nodes.set(n, text);
+      return text;
+    }
+    if (n.nodeType !== Node.ELEMENT_NODE) return;
+    const src = n as Element;
+    if (ignored.test(src.localName) || src.localName.includes('-')) return;
+    const dest = view.createElementNS(src.namespaceURI, src.localName);
+    nodes.set(n, dest);
+    attrs(src, dest);
+    if (src.hasAttribute('data-scroll-container') || src.scrollTop || src.scrollLeft)
+      scrollers.add(src);
+    if (src.localName === 'canvas') canvases.add(src as HTMLCanvasElement);
+    reconcile(n, dest);
+    return dest;
+  }
+  function reconcile(src: Node, dest: Node) {
+    let next = dest.firstChild;
+    for (const child of Array.from(src.childNodes)) {
+      const item = nodes.get(child) ?? create(child);
+      if (!item) continue;
+      if (item !== next) dest.insertBefore(item, next);
+      next = item.nextSibling;
+    }
+    while (next) {
+      const after = next.nextSibling;
+      dest.removeChild(next);
+      next = after;
+    }
+  }
+  function styles() {
+    const rules = view.createElement('style');
+    rules.textContent = layout;
+    const sheets = Array.from(
+      host.head.querySelectorAll('style,link[rel="stylesheet"]'),
+      (sheet) => {
+        const copy = view.createElement(sheet.localName);
+        if (sheet.localName === 'link') {
+          copy.setAttribute('rel', 'stylesheet');
+          copy.setAttribute('href', (sheet as HTMLLinkElement).href);
+        } else copy.textContent = sheet.textContent;
+        if (sheet.hasAttribute('media')) copy.setAttribute('media', sheet.getAttribute('media')!);
+        return copy;
+      },
+    );
+    view.head.replaceChildren(...sheets, rules);
+  }
+  function scroll() {
+    for (const src of scrollers) {
+      const dest = nodes.get(src) as HTMLElement | undefined;
+      if (!src.isConnected || !dest?.isConnected) {
+        scrollers.delete(src);
+        continue;
+      }
+      dest.scrollLeft = src.scrollLeft;
+      const range = src.scrollHeight - src.clientHeight;
+      const max = dest.scrollHeight - dest.clientHeight;
+      const chat = src.hasAttribute('data-scroll-container');
+      if (chat && range - src.scrollTop < 12) {
+        dest.scrollTop = max;
+        continue;
+      }
+      if (chat) {
+        const top = src.getBoundingClientRect().top;
+        const row = Array.from(
+          src.querySelectorAll('[data-render-item-key]:not([data-message-placeholder])'),
+        ).find((e) => e.getBoundingClientRect().bottom > top);
+        const copy = row && (nodes.get(row) as HTMLElement | undefined);
+        if (row && copy) {
+          const rect = row.getBoundingClientRect();
+          dest.scrollTop +=
+            copy.getBoundingClientRect().top -
+            dest.getBoundingClientRect().top -
+            ((rect.top - top) * copy.offsetHeight) / Math.max(1, rect.height);
+          continue;
+        }
+      }
+      dest.scrollTop = range > 0 ? (max * src.scrollTop) / range : 0;
+    }
+    view.querySelectorAll<HTMLElement>('[data-radix-popper-content-wrapper]').forEach((el) => {
+      const r = el.getBoundingClientRect();
+      const dx = Math.min(0, view.documentElement.clientWidth - r.right - 4);
+      const dy = Math.min(0, view.documentElement.clientHeight - r.bottom - 4);
+      if (dx || dy)
+        el.style.transform =
+          'translate(' + Math.max(0, r.x + dx) + 'px,' + Math.max(0, r.y + dy) + 'px)';
+    });
+  }
+  let dirty = false;
+  let scheduled = 0;
+  const changes = new Map<Node, Set<string>>();
+  function flush() {
+    scheduled = 0;
+    if (stopped || !host.body?.isConnected) return;
+    if (dirty) {
+      styles();
+      dirty = false;
+    }
+    for (const [node, types] of changes) {
+      const dest = nodes.get(node);
+      if (!dest || !node.isConnected) continue;
+      if (types.has('characterData')) dest.nodeValue = node.nodeValue;
+      if (types.has('attributes')) attrs(node as Element, dest as Element);
+      if (types.has('childList')) reconcile(node, dest);
+    }
+    changes.clear();
+    scroll();
+  }
+  function queue() {
+    if (!stopped && !scheduled) scheduled = window.setTimeout(flush, 48);
+  }
+  const observer = new MutationObserver((records) => {
+    for (const r of records) {
+      if (host.head.contains(r.target)) {
+        dirty = true;
+        continue;
+      }
+      const set = changes.get(r.target) ?? new Set<string>();
+      set.add(r.type);
+      changes.set(r.target, set);
+    }
+    queue();
+  });
+  function onScroll(e: Event) {
+    if ((e.target as Node)?.nodeType === 1) scrollers.add(e.target as Element);
+    queue();
+  }
+  function onInput(e: Event) {
+    if (e.target) {
+      changes.set(e.target as Node, new Set(['attributes']));
+      queue();
+    }
+  }
+  view.addEventListener('load', queue, true);
+  styles();
+  attrs(host.documentElement, view.documentElement);
+  attrs(host.body, view.body);
+  reconcile(host.body, view.body);
+
+  scroll();
+  observer.observe(host.documentElement, {
+    subtree: true,
+    childList: true,
+    attributes: true,
+    characterData: true,
+  });
+  host.addEventListener('scroll', onScroll, true);
+  host.addEventListener('input', onInput, true);
+  const tick = window.setInterval(() => {
+    for (const canvas of canvases) {
+      if (!canvas.isConnected) {
+        canvases.delete(canvas);
+        continue;
+      }
+      const copy = nodes.get(canvas) as HTMLCanvasElement;
+      if (canvas.width && canvas.height && copy?.isConnected)
+        copy.getContext('2d')?.drawImage(canvas, 0, 0);
+    }
+  }, 120);
+  view.defaultView?.addEventListener('resize', queue);
+  void view.fonts?.ready.then(queue);
+  return () => {
+    stopped = true;
+    observer.disconnect();
+    host.removeEventListener('scroll', onScroll, true);
+    host.removeEventListener('input', onInput, true);
+    view.removeEventListener('load', queue, true);
+    view.defaultView?.removeEventListener('resize', queue);
+    window.clearInterval(tick);
+    window.clearTimeout(scheduled);
+  };
+}

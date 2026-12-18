@@ -39,7 +39,7 @@ vi.mock('@/cindy-brain/GhostMediaLightboxHost', () => ({ GhostMediaLightboxHost:
 vi.mock('@/features/right-sidebar/lib/executeSidebarCommand', () => ({ executeSidebarCommand: vi.fn() }));
 import { SidebarTabWindowLayout } from '../SidebarTabWindowLayout';
 import { SidebarWindowLayout } from '../SidebarWindowLayout';
-import { importTabSnapshot } from '@/features/right-sidebar/store';
+import { getBucket, importTabSnapshot, patchTabState } from '@/features/right-sidebar/store';
 import type { SecondaryWindowYieldRightSidebarPayload } from '../../../../shared/secondaryWindow';
 
 afterEach(cleanup);
@@ -161,4 +161,36 @@ it('unmounts SidebarTabWindowLayout shell before replying teardown-done', async 
   } finally {
     h.onShellUnmount = undefined;
   }
+});
+
+it('applies the latest popup selection once when the subagent tab arrives late', async () => {
+  const sessionId = 'late-popup';
+  const tabId = 'late-subagents';
+  const assignment = (selectedRunId: string) => ({
+    windowId: 'popup', sessionId, tabs: [{ sessionId, tabId }], handoff: null,
+    revealTabId: tabId, revealStatePatch: { selectedRunId, selectedProvider: 'acp' },
+  });
+  let assign!: (payload: ReturnType<typeof assignment>) => void;
+  const subscribe = () => () => {};
+  window.electronAPI = {
+    platform: 'darwin',
+    sidebarTabWindow: {
+      getAssignment: async () => assignment('first'),
+      onAssigned: (listener: typeof assign) => { assign = listener; return () => {}; },
+      onStateChanged: subscribe, onVisibilityChanged: subscribe, onLocaleChanged: subscribe,
+      onCloseRequested: subscribe, onTeardown: subscribe,
+      rendererReady: async () => {}, presentationReady: async () => {},
+    },
+  } as unknown as Window['electronAPI'];
+  await act(async () => { render(<SidebarTabWindowLayout />); });
+  await act(async () => { assign(assignment('second')); });
+  await act(async () => {
+    importTabSnapshot({
+      sessionId, activeTabId: tabId, persistable: false,
+      tabs: [{ id: tabId, kind: 'subagents', state: { selectedRunId: 'old' } }],
+    });
+  });
+  expect(getBucket(sessionId).tabs[0].state).toMatchObject({ selectedRunId: 'second', selectedProvider: 'acp' });
+  await act(async () => { await patchTabState(sessionId, tabId, () => ({ selectedRunId: 'manual' })); });
+  expect(getBucket(sessionId).tabs[0].state).toMatchObject({ selectedRunId: 'manual' });
 });

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ChevronRight, SlidersHorizontal, Users } from 'lucide-react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
 import type { PeerInboxArrival, PeerInboxMessage, PeerInboxSnapshot, PeerInboxThread } from '@/../shared/peerInbox';
@@ -67,7 +67,12 @@ function Inbox({ snapshot }: { snapshot: PeerInboxSnapshot }) {
   const { t } = useTranslation();
   const { act } = usePeerInbox();
   const [view, setView] = useState<'messages' | 'people'>('messages');
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const location = useLocation();
+  const navigate = useNavigate();
+  const selectedId = location.state?.peerInboxEntryId;
+  const selectEntry = (id: string) => {
+    void navigate(location, { replace: true, state: { ...location.state, peerInboxEntryId: id } });
+  };
   const [settingsOpen, setSettingsOpen] = useState(false);
   const entries = useMemo(() => peerInboxEntries(snapshot), [snapshot]);
   const all = useMemo(() => [...entries.open, ...entries.done], [entries]);
@@ -126,8 +131,8 @@ function Inbox({ snapshot }: { snapshot: PeerInboxSnapshot }) {
             </div>
           ) : (
             <>
-              <EntryGroup label={t('peerInbox.list.open')} entries={entries.open} selected={selected} snapshot={snapshot} onSelect={setSelectedId} />
-              <EntryGroup label={t('peerInbox.list.done')} entries={entries.done} selected={selected} snapshot={snapshot} onSelect={setSelectedId} />
+              <EntryGroup label={t('peerInbox.list.open')} entries={entries.open} selected={selected} snapshot={snapshot} onSelect={selectEntry} />
+              <EntryGroup label={t('peerInbox.list.done')} entries={entries.done} selected={selected} snapshot={snapshot} onSelect={selectEntry} />
             </>
           )}
         </div>

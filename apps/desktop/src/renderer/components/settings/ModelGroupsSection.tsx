@@ -64,7 +64,7 @@ import {
   type ModelGroupStrategy,
 } from '../../../shared/modelGroups';
 import { modelGroupHarnessLabel } from '../../../shared/modelGroupRouteNoteText';
-import { ModelGroupAlignment } from './ModelGroupAlignment';
+import { alignmentSourceDisplay, ModelGroupAlignment } from './ModelGroupAlignment';
 import { ModelGroupRouteExceptions } from './ModelGroupRouteExceptions';
 import { ModelGroupRoutePreview } from './ModelGroupRoutePreview';
 import {
@@ -627,6 +627,7 @@ function ModelGroupsSectionBody({ hideAccounts, scrollRef, focusProvider, focusR
       const source = recordedProviderTaskSource(taskRouteIndex, { ...candidate, deviceId }, target, fallback);
       return typeof source === 'string' ? source : source ? providerDisplayName(source, t) : fallback;
     };
+    const alignmentLabels = new Map(route.candidates.map(candidate => [modelGroupCandidateRowKey(candidate), alignmentSourceLabel(candidate)]));
     const move = (key: string, delta: number) => updateRoute(route.id, (current) => {
       const index = current.candidates.findIndex((item) => modelGroupCandidateKey(item) === key);
       const to = index + delta;
@@ -824,8 +825,9 @@ function ModelGroupsSectionBody({ hideAccounts, scrollRef, focusProvider, focusR
                   }
                 />
                 <ReservePercentRow
+                  key={route.id}
                   value={route.reservePercent}
-                  onChange={(next) => void updateRoute(route.id, (current) => {
+                  onChange={(next) => updateRoute(route.id, (current) => {
                     const { reservePercent: _was, ...rest } = current;
                     void _was;
                     return next !== undefined ? { ...rest, reservePercent: next } : rest;
@@ -838,7 +840,12 @@ function ModelGroupsSectionBody({ hideAccounts, scrollRef, focusProvider, focusR
               title={t('modelGroups.settings.sources')}
               wrapHeader={modelGroupUsesAlignment(route.strategy)}
               action={<ModelGroupAlignment taskRouteIndex={taskRouteIndex} routeId={route.id} strategy={route.strategy} revision={route}
-                sourceLabels={new Map(route.candidates.map(candidate => [modelGroupCandidateRowKey(candidate), alignmentSourceLabel(candidate)]))} />}
+                sourceLabels={alignmentLabels}
+                sourceDisplay={new Map(route.candidates.map(candidate => {
+                  const key = modelGroupCandidateRowKey(candidate);
+                  const deviceName = candidate.agentDeviceId ? taskRouteIndex?.deviceNames?.get(candidate.agentDeviceId) : undefined;
+                  return [key, alignmentSourceDisplay(alignmentLabels.get(key) ?? candidate.providerId, deviceName)];
+                }))} />}
               description={route.strategy === 'weighted'
                 ? t('modelGroups.settings.weightHint')
                 : route.strategy === 'expiring'

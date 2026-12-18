@@ -661,7 +661,7 @@
         "removeAria": "删除对 {{name}} 的分享",
         "expandAria": "展开 {{name}} 的模型用量",
         "collapseAria": "收起 {{name}} 的模型用量",
-        "empty": "还没有分享给任何人。生成分享链接发给对方，对方申请、你同意后会出现在这里。",
+        "empty": "还没有分享给任何人。生成分享链接发给对方，对方点开链接后会自动加入，你可以随时暂停或移除。",
         "table": {
           "turns": "消息",
           "input": "输入",
@@ -705,6 +705,11 @@
         "save": "保存备注",
         "saving": "正在保存备注…",
         "saveFailed": "未能保存备注"
+      },
+      "unusedLinks": {
+        "title": "未使用的分享链接",
+        "createdAt": "{{time}}生成",
+        "revoke": "撤销"
       }
     },
     "toast": {
@@ -712,11 +717,12 @@
       "rejected": "已拒绝 {{name}} 的申请，链接已作废",
       "paused": "已关闭对 {{name}} 的分享，正在运行的任务已停止",
       "resumed": "已恢复对 {{name}} 的分享",
-      "removed": "已删除对 {{name}} 的分享"
+      "removed": "已删除对 {{name}} 的分享",
+      "linkRevoked": "已撤销分享链接，该链接已失效"
     },
     "link": {
       "title": "分享 {{provider}} 的链接已生成",
-      "description": "将链接发给对方，收到申请并同意后分享生效",
+      "description": "将链接发给对方后即可关闭此窗口，对方点开链接即可直接加入；你可以随时在管理页暂停或移除成员。",
       "fieldLabel": "分享链接",
       "copy": "复制链接",
       "copied": "已复制",
@@ -725,10 +731,15 @@
       "expired": "已过期",
       "regenerateHint": "过期后可以重新生成",
       "generating": "正在生成链接…",
-      "back": "返回管理页",
+      "back": "完成",
       "regenerate": "重新生成链接",
       "regenerated": "已生成新链接",
-      "copyFailed": "没能复制链接，请手动选中后复制"
+      "copyFailed": "没能复制链接，请手动选中后复制",
+      "validFor24Hours": "24 小时内有效",
+      "expiresInHours": "{{hours}} 小时后过期",
+      "expiresInHoursMinutes": "{{hours}} 小时 {{minutes}} 分钟后过期",
+      "revokedStatus": "已撤销，无法再使用",
+      "currentBadge": "当前"
     },
     "pairing": {
       "label": "配对码",
@@ -757,9 +768,9 @@
       "factFilesDetail": "由你的任务权限把关",
       "factPrivacy": "对话内容和 Agent 读取的文件内容会经过 {{name}} 的电脑，并保存在实际运行任务的那台电脑上",
       "factPrivacyDetail": "{{name}} 和需要同意你使用的其他电脑拥有者只会看到你的昵称和头像",
-      "factApproval": "发送申请后，需要 {{name}} 同意才会生效",
-      "factApprovalDetail": "{{name}} 可以随时关闭或删除这个分享",
-      "send": "发送申请",
+      "factApproval": "点接受即可直接加入使用",
+      "factApprovalDetail": "{{name}} 可以随时暂停或移除这个分享",
+      "send": "接受分享",
       "cancel": "取消",
       "waitTitle": "正在等待 {{name}} 同意…",
       "waitTitleGeneric": "正在等待对方同意…",
@@ -768,15 +779,15 @@
       "close": "关闭窗口",
       "withdraw": "撤回申请",
       "withdrawn": "申请已撤回，链接已作废",
-      "doneTitle": "{{name}} 已同意分享 {{provider}}",
-      "doneTitleGeneric": "对方已同意分享",
+      "doneTitle": "已加入 {{name}} 分享的 {{provider}}",
+      "doneTitleGeneric": "已加入这个分享",
       "doneDescription": "在模型列表的远程供应商里可以找到「{{label}}」。",
       "doneDescriptionGeneric": "在模型列表的远程供应商里可以找到它。",
       "newTask": "新建任务",
       "later": "稍后再看",
       "usedTitle": "这个分享链接已失效",
-      "usedDescription": "链接只能使用一次，并且生成后 5 分钟内有效。它已经被使用或已经过期，请联系 {{name}} 重新生成链接。",
-      "usedDescriptionGeneric": "链接只能使用一次，并且生成后 5 分钟内有效。它已经被使用或已经过期，请联系分享者重新生成链接。",
+      "usedDescription": "链接只能使用一次，且生成后 24 小时内有效。它可能已被使用、撤销或过期，请联系 {{name}} 重新生成链接。",
+      "usedDescriptionGeneric": "链接只能使用一次，且生成后 24 小时内有效。它可能已被使用、撤销或过期，请联系分享者重新生成链接。",
       "selfTitle": "这是你自己的供应商",
       "selfDescription": "你的其他电脑可以直接使用它，不需要申请。",
       "memberTitle": "你已经在使用这个分享",
@@ -817,7 +828,7 @@
       "left": "已退出 {{name}} 分享的 {{provider}}",
       "pasteDialog": {
         "title": "输入分享链接",
-        "description": "把对方发给你的供应商分享链接粘贴到这里，看过说明后再决定是否申请。",
+        "description": "把对方发给你的供应商分享链接粘贴到这里，看过说明后再决定是否接受。",
         "label": "分享链接",
         "placeholder": "在这里粘贴链接",
         "empty": "请先粘贴分享链接",
@@ -1484,6 +1495,8 @@
     "privacyActive": "隐私屏已打开。有人在电脑前点按或按键时，会先询问是否断开连接。",
     "privacyStarting": "正在开启隐私屏",
     "privacyStartFailed": "无法确认所有屏幕都已遮住，连接已停止。请检查远程电脑的版本和权限。",
+    "privacyStartUnsupported": "当前电脑端暂不支持连接前自动开启隐私屏，连接已停止。",
+    "privacyConnectWithoutHint": "需要现场保密时请保持断开；关闭隐私屏并连接后，远程电脑屏幕将在现场可见。",
     "privacyStartTimeout": "等待隐私屏确认超时，连接已停止。",
     "connectWithoutPrivacy": "关闭隐私屏并连接",
     "privacyFailed": "未能打开隐私屏，电脑屏幕可能仍可见。",
@@ -1603,7 +1616,7 @@
     "REMOTE_AGENT_DEVICE_UNREACHABLE": "模型未切换：要运行 Agent 的那台电脑暂时连不上。确认它在线并允许远程控制后重试。",
     "REMOTE_AGENT_MODEL_UNAVAILABLE": "模型未切换：那台电脑上没有这个模型，或没有对这个供应商打开「允许被远程调用」。请换一个模型。",
     "PROVIDER_SHARE_LINK_USED": "这个分享链接已被使用。链接只能用一次，请联系分享者重新生成。",
-    "PROVIDER_SHARE_LINK_EXPIRED": "这个分享链接已过期。链接生成后 5 分钟内有效，请联系分享者重新生成。",
+    "PROVIDER_SHARE_LINK_EXPIRED": "这个分享链接已过期。链接生成后 24 小时内有效，请联系分享者重新生成。",
     "PROVIDER_SHARE_SELF": "这是你自己的供应商，你的其他电脑可以直接使用。",
     "PROVIDER_SHARE_ALREADY_MEMBER": "你已经在使用这个分享，不需要再次申请。",
     "PROVIDER_SHARE_IDENTITY_INVALID": "无法核实账号身份。请重新登录后再试。",
@@ -2587,6 +2600,10 @@
           "mark": "Cindy 符号"
         }
       },
+      "liveView": {
+        "label": "直播窗口",
+        "hint": "在只读窗口中同步显示当前界面，包括侧边栏和未发送的草稿。开播前请检查隐私信息。"
+      },
       "sidebarAndPanels": "侧边栏与面板",
       "themeLabel": "主题",
       "createTheme": {
@@ -3224,6 +3241,18 @@
       "description": "应用与已集成 Agent 的运行时版本。",
       "appVersionLabel": "应用版本号",
       "desktopClientVersionLabel": "桌面客户端版本",
+      "checkForUpdates": {
+        "button": "检查更新",
+        "checking": "检查中…",
+        "downloading": "后台下载中",
+        "downloadingProgress": "后台下载中 {{progress}}%",
+        "ready": "新版本已就绪",
+        "tooltip": "立即检查是否有新版本",
+        "downloadingTooltip": "新版本正在后台下载，完成后可在主界面重启更新",
+        "downloadingTooltipVersion": "新版本 {{version}} 正在后台下载，完成后可在主界面重启更新",
+        "readyTooltip": "新版本已就绪，可在主界面重启以应用更新",
+        "readyTooltipVersion": "新版本 {{version}} 已就绪，可在主界面重启以应用更新"
+      },
       "hostVersionLabel": "后台服务的 {{name}} 版本",
       "hostHarnessUpdateUnavailable": "引擎由 Cindy 后台服务更新，本版本暂不支持从窗口更新。",
       "claudeCodeVersionLabel": "Claude Code 版本号",
@@ -5340,7 +5369,7 @@
           "not-found": "找不到这个模型，请检查库名或链接。",
           "unauthorized": "这个模型需要登录 Hugging Face 才能下载。",
           "refused": "本机模型服务连不上，请确认 Ollama 已启动。",
-          "generic": "模型下载失败"
+          "generic": "模型下载失败。请检查网络连接和可用磁盘空间后重试。"
         },
         "added": "已加入 Cindy",
         "status": {
@@ -12748,8 +12777,10 @@
     },
     "updateCheckToast": {
       "alreadyLatest": "已经是最新版本了",
-      "downloading": "正在下载新版本，请稍候…",
-      "ready": "新版本已就绪，点击侧边栏完成更新",
+      "downloading": "发现新版本，正在后台下载，完成后可在主界面重启更新",
+      "downloadingVersion": "发现新版本 {{version}}，正在后台下载，完成后可在主界面重启更新",
+      "ready": "新版本已就绪，可在主界面重启以应用更新",
+      "readyVersion": "新版本 {{version}} 已就绪，可在主界面重启以应用更新",
       "manifestFailed": "检查更新失败，请检查网络",
       "downloadFailed": "新版本下载失败，稍后再试",
       "manualDownload": "在应用内下载，再选择重启时间。只有系统 .deb 安装需要系统密码。"
@@ -17906,7 +17937,9 @@
       "holdAction": "暂停发送",
       "releaseHoldAction": "继续发送",
       "heldRowLabel": "从这条开始暂停",
-      "heldHint": "这条和后面的消息先不发，当前任务会照常完成"
+      "heldHint": "这条和后面的消息先不发，当前任务会照常完成",
+      "heldStatus": "已暂停",
+      "heldMessageHint": "只有这条先不发，其他消息照常按顺序发送"
     },
     "newChatView": {
       "missing": {
@@ -18864,11 +18897,7 @@
       "aria": "提问导航",
       "jumpAria": "跳转到第 {{index}} 条提问：{{preview}}",
       "attachmentOnly_one": "附件 {{count}} 件",
-      "attachmentOnly_other": "附件 {{count}} 件",
-      "hiddenEarlierOwn_one": "更早还有 {{count}} 条你的提问",
-      "hiddenEarlierOwn_other": "更早还有 {{count}} 条你的提问",
-      "hiddenEarlier_one": "更早还有 {{count}} 条提问",
-      "hiddenEarlier_other": "更早还有 {{count}} 条提问"
+      "attachmentOnly_other": "附件 {{count}} 件"
     },
     "messageActionBar": {
       "copy": "复制消息",
@@ -19044,6 +19073,7 @@
       "gatewayProxyTokenInvalid": "Cindy AI 凭据已失效。请点击「重试」。若仍失败，请退出后重新登录",
       "gatewayProxyTokenInvalidNoRetry": "Cindy AI 凭据已失效。若后续仍失败，请退出后重新登录",
       "modelAccessDenied": "当前模型供应商账号无权访问此模型。请切换模型，或向供应商确认模型访问权限",
+      "claudeRefusalFallbackUnavailable": "安全策略拦截了原模型的回复。Claude Code 自动重试时，供应商无法提供备用模型。",
       "providerSafetyRefusal": "模型供应商的安全策略拦截了本次回复。请调整请求内容，或换其他模型重试",
       "switchModelAndRetry": "换模型重试",
       "switchModelAndRetryTitle": "选择其他模型并重试本轮",
@@ -27921,7 +27951,18 @@
         "off": "不保留 (0%)",
         "option": "保留 {{percent}}%",
         "optionRecommended": "保留 {{percent}}%（推荐）",
-        "summary": "保留 ≥{{percent}}%"
+        "summary": "保留 ≥{{percent}}%",
+        "hintOff": "订阅配额用尽前不主动避让 · 按量付费不受影响",
+        "hintActive": "订阅剩余 ≤ {{percent}}% 时停用该来源 · 按量付费不受影响",
+        "rangeError": "输入 0–99 的整数，100% 会停用所有订阅来源",
+        "presetOff": "不保留",
+        "presetRecommended": "{{percent}}% 推荐",
+        "customBadge": "自定义 · {{percent}}%",
+        "decrease": "减少 1%",
+        "increase": "增加 1%",
+        "sliderAria": "最低保留配额滑块",
+        "presetsAria": "快捷保留配额档位",
+        "scaleOff": "0%（不保留）"
       },
       "newRoute": "新建路由",
       "newRouteName": "新路由",
