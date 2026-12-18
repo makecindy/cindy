@@ -77,7 +77,7 @@ vi.mock('node:fs', () => ({ default: {
     h.files.delete(from);
   },
   watch: (directory: string, listener: (event: string, name: string | null) => void) => {
-    const entry = { directory, listener };
+    const entry = { directory, listener: AsyncLocalStorage.bind(listener) };
     h.watchers.add(entry);
     const watcher = { on: () => watcher, close: () => { h.watchers.delete(entry); } };
     return watcher;
@@ -1878,3 +1878,19 @@ it.each(supersededStartOrders.flatMap(order => supersededStartOutcomes.map(outco
     expect(handoverPhase()).toBe('none');
     await command({ type: 'disable-host' });
   });
+
+it('a return watch started by a relay settings command still resumes the relay once Host gives it back after the command ends', async () => {
+  const { calls } = await restartDuringHandover('host-running');
+  const event = { senderFrame: {} };
+  const result = await h.handlers.get('self-hosted-relay:command')!(event, { type: 'set-agent-net', enabled: true });
+  expect(result.error).toBe('START_FAILED');
+  expect(h.watchers.size).toBe(1);
+  event.senderFrame = {};
+  hostReturns();
+  h.relayLock.held = false;
+  handoverChanged();
+  await vi.runAllTimersAsync();
+  expect({ starts: h.startServer.mock.calls.length - calls, phase: handoverPhase(), watching: h.watchers.size, locked: h.relayLock.held })
+    .toEqual({ starts: 1, phase: 'none', watching: 0, locked: true });
+  await command({ type: 'disable-host' });
+});

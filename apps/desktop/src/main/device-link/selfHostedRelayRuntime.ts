@@ -560,11 +560,11 @@ function watchReturn(handoverId: string): void {
     const result = await resumeSelfHostedRelayHost(handoverId);
     if (result !== 'resumed') log.warn('relay returned by Host could not be resumed', { result });
   };
-  const stop = watchRelayHandoverReturn(relayDataPath(RELAY_HANDOVER_FILE), handoverId, () => {
+  const stop = withoutDeviceOperation(() => watchRelayHandoverReturn(relayDataPath(RELAY_HANDOVER_FILE), handoverId, () => {
     void resume().catch((error: unknown) => {
       if (!(error instanceof RelayOperationExpired)) log.warn('relay returned by Host could not be resumed');
     });
-  }, { lockFree: () => relayLockFree(lockFile) });
+  }, { lockFree: () => relayLockFree(lockFile) }));
   stopReturnWatch = stop;
   pendingReturn = handoverId;
 }
