@@ -98,7 +98,7 @@ const handoffListResult: HostIpcSchema = {
 const read = { contractVersion: 1, audience: ['local'], sender: 'trusted-app-renderer', nativeOnly: true,
   documentScope: 'connection', access: 'read' } as const;
 const write = { ...read, access: 'write', awaitsAcceptedWork: true } as const;
-const interactiveWrite = { ...write, timeoutMs: 180_000 } as const;
+const interactiveWrite = { ...write, timeoutMs: 9 * 60_000 + 30_000 } as const;
 const localPackagePath: HostIpcSchema = { ...text, nonBlank: true, maxLength: 8192 };
 const packageSha256: HostIpcSchema = { ...text, nonBlank: true, maxLength: 64 };
 const installedGhostResult = object({ ghost: { type: 'record', values: { type: 'json' } } });
