@@ -12637,6 +12637,17 @@
   },
   "usageHistory": {
     "recap": {
+      "invite": "Buat kilas balik {{year}}",
+      "mountains": "Gunung",
+      "orbit": "Surat bintang",
+      "train": "Kereta senja",
+      "vinyl": "Pesta vinil",
+      "portrait": "Potret",
+      "landscape": "Lanskap",
+      "music": "Sertakan musik",
+      "save": "Simpan video",
+      "cancel": "Batalkan",
+      "exportFailed": "Video gagal dibuat. Coba lagi.",
       "watch": "Kilas balik {{year}}",
       "title": "Setahun bersama Cindy",
       "first": "Aktivitas pertama tercatat",

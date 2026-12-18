@@ -12755,6 +12755,17 @@
   },
   "usageHistory": {
     "recap": {
+      "invite": "Crea tu resumen de {{year}}",
+      "mountains": "Montañas",
+      "orbit": "Carta estelar",
+      "train": "Tren al ocaso",
+      "vinyl": "Vinilo",
+      "portrait": "Vertical",
+      "landscape": "Horizontal",
+      "music": "Con música",
+      "save": "Guardar vídeo",
+      "cancel": "Cancelar",
+      "exportFailed": "No se pudo crear el vídeo. Inténtalo de nuevo.",
       "watch": "Resumen de {{year}}",
       "title": "Tu año con Cindy",
       "first": "Primera actividad registrada",

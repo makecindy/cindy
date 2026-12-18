@@ -1,6 +1,21 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import * as Dialog from '@radix-ui/react-dialog';
-import { ChevronLeft, ChevronRight, Copy, Pause, Play, RotateCcw, Sparkles, X } from 'lucide-react';
+import {
+  ChevronLeft,
+  ChevronRight,
+  Copy,
+  Pause,
+  Play,
+  RotateCcw,
+  Sparkles,
+  X,
+  Gift,
+  Download,
+  Music,
+  Monitor,
+  Smartphone,
+  Check,
+} from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
 import { Select } from '@/components/ui/select';
@@ -8,9 +23,75 @@ import { useReducedMotion } from '@/hooks/useReducedMotion';
 import { useWindowShown } from '@/hooks/useWindowVisible';
 import type { UsageHistoryPayload } from '@/hooks/useUsageHistory';
 import { buildYearRecaps, recapScenes, RECAP_PAGE_MS, type YearRecap } from './yearRecap';
+import { recapThemes, type RecapTheme } from './recapThemes';
 import { createRecapMovie } from './recapMovie';
 
-function Player({ data, source }: { data: YearRecap; source: string }) {
+function Cover({
+  theme,
+  data,
+  selected,
+  choose,
+  disabled,
+}: {
+  theme: RecapTheme;
+  data: YearRecap;
+  selected: boolean;
+  choose: () => void;
+  disabled: boolean;
+}) {
+  const { t } = useTranslation();
+  const ref = useRef<HTMLCanvasElement>(null);
+  useEffect(() => {
+    const canvas = ref.current!;
+    let live = true;
+    const temp = document.createElement('canvas');
+    void createRecapMovie(temp, data, true, theme).then((movie) => {
+      if (!live) return;
+      movie.draw({ title: '', value: '', note: '' }, 0, 1950, '');
+      canvas.getContext('2d')?.drawImage(temp, 0, 498, 960, 563, 0, 0, 240, 141);
+      temp.width = temp.height = 1;
+    });
+    return () => {
+      live = false;
+    };
+  }, [theme, data]);
+  return (
+    <button
+      type="button"
+      aria-pressed={selected}
+      disabled={disabled}
+      onClick={choose}
+      className="relative min-w-0 rounded-lg text-center text-12 font-medium disabled:opacity-60"
+    >
+      <canvas
+        ref={ref}
+        width={240}
+        height={141}
+        aria-hidden="true"
+        className={
+          'block w-full rounded-lg ring-offset-2 ring-offset-[var(--surface)] ' +
+          (selected ? 'ring-2 ring-[var(--text-primary)]' : 'opacity-80 hover:opacity-100')
+        }
+      />
+      <span className="mt-1.5 block truncate">{t('usageHistory.recap.' + theme)}</span>
+      {selected && (
+        <span className="absolute right-1 top-1 rounded-full bg-[var(--surface)] p-0.5 text-[var(--text-primary)]">
+          <Check size={13} />
+        </span>
+      )}
+    </button>
+  );
+}
+
+function Player({
+  data,
+  source,
+  exporting,
+}: {
+  data: YearRecap;
+  source: string;
+  exporting: (busy: boolean) => void;
+}) {
   const { t, i18n } = useTranslation();
   const reduced = useReducedMotion();
   const shown = useWindowShown();
@@ -35,15 +116,56 @@ function Player({ data, source }: { data: YearRecap; source: string }) {
   const scene = scenes[page];
   const spoken = [scene.title, scene.value, scene.note, ...(scene.stats?.flat() ?? [])];
   if (scene.exact && !spoken.includes(scene.exact)) spoken.push(scene.exact);
-  const [narrow, setNarrow] = useState(() => window.innerWidth < 560 && window.innerHeight > 515);
+  const [narrow, setNarrow] = useState(true);
+  const [theme, setTheme] = useState<RecapTheme>('mountains');
+  const [music, setMusic] = useState(true);
+  const [progress, setProgress] = useState<number | null>(null);
+  const [failed, setFailed] = useState(false);
+  const job = useRef<AbortController | null>(null);
+  const busy = progress !== null;
+  useEffect(
+    () => () => {
+      job.current?.abort();
+      job.current = null;
+    },
+    [],
+  );
+  async function save() {
+    if (job.current) return;
+    const control = new AbortController();
+    job.current = control;
+    exporting(true);
+    setPaused(true);
+    setFailed(false);
+    setProgress(0);
+    try {
+      const { encodeRecap, downloadRecap } = await import('./recapExport');
+      const file = await encodeRecap({
+        data,
+        scenes,
+        source,
+        theme,
+        portrait: narrow,
+        music,
+        signal: control.signal,
+        progress: (n) => {
+          if (job.current === control) setProgress(n);
+        },
+      });
+      if (!control.signal.aborted) downloadRecap(file);
+    } catch {
+      if (!control.signal.aborted) setFailed(true);
+    } finally {
+      if (job.current === control) {
+        setProgress(null);
+        exporting(false);
+        job.current = null;
+      }
+    }
+  }
   const [movie, setMovie] = useState<Awaited<ReturnType<typeof createRecapMovie>> | null>(null);
   const [ended, setEnded] = useState(false);
 
-  useEffect(() => {
-    const resize = () => setNarrow(window.innerWidth < 560 && window.innerHeight > 515);
-    window.addEventListener('resize', resize);
-    return () => window.removeEventListener('resize', resize);
-  }, []);
   useEffect(() => {
     if (reduced) setPaused(true);
   }, [reduced]);
@@ -51,13 +173,13 @@ function Player({ data, source }: { data: YearRecap; source: string }) {
     let active = true;
 
     setMovie(null);
-    void createRecapMovie(canvas.current!, data, narrow).then((next) => {
+    void createRecapMovie(canvas.current!, data, narrow, theme).then((next) => {
       if (active) setMovie(next);
     });
     return () => {
       active = false;
     };
-  }, [data, narrow]);
+  }, [data, narrow, theme]);
   useEffect(() => {
     if (!movie || !shown) return;
     const draw = (ms: number) => movie.draw(scene, page, ms, source);
@@ -124,76 +246,159 @@ function Player({ data, source }: { data: YearRecap; source: string }) {
   }
 
   return (
-    <div onKeyDown={move}>
-      <canvas
-        title={scene.exact}
-        ref={canvas}
-        aria-hidden="true"
-        className="mx-auto block max-h-[calc(100vh-214px)] w-full rounded-xl object-contain"
-        style={{ aspectRatio: narrow ? '4/5' : '8/5' }}
-      />
-      <div className="sr-only" aria-live="polite" aria-atomic="true">
-        {spoken.join(' · ')}
-      </div>
-      <div className="flex gap-1">
-        {scenes.map((item, index) => (
-          <button
-            type="button"
-            key={index}
-            className="flex h-7 flex-1 items-center"
-            aria-label={index + 1 + ' · ' + item.title}
-            aria-current={index === page ? 'step' : undefined}
-            onClick={() => seek(index)}
-          >
-            <span
-              className={
-                index <= page
-                  ? 'h-1 w-full rounded-full bg-[var(--text-primary)]'
-                  : 'h-1 w-full rounded-full bg-[var(--border-default)]'
+    <div>
+      <div className="grid grid-cols-4 gap-3 px-1 pb-3 sm:mx-auto sm:max-w-[492px]">
+        {recapThemes.map((item) => (
+          <Cover
+            key={item}
+            theme={item}
+            data={data}
+            selected={item === theme}
+            disabled={busy}
+            choose={() => {
+              if (theme !== item) {
+                setTheme(item);
+                setFailed(false);
+                seek(0, !reduced);
               }
-            />
-          </button>
+            }}
+          />
         ))}
       </div>
-      <div className="flex flex-wrap items-center justify-center gap-2">
-        <Button
-          tone="quiet"
-          aria-label={t('usageHistory.recap.prev')}
-          disabled={!page}
-          onClick={() => seek(page - 1)}
-        >
-          <ChevronLeft size={17} />
-        </Button>
-        <Button
-          autoFocus
-          aria-label={toggle}
-          title={toggle}
-          onClick={() => (last ? seek(0, true) : setPaused(!paused))}
-        >
-          <Icon size={15} />
-        </Button>
-        <Button
-          tone="quiet"
-          aria-label={t('usageHistory.recap.next')}
-          disabled={last}
-          onClick={() => seek(page + 1)}
-        >
-          <ChevronRight size={17} />
-        </Button>
-        {last && (
+      <div onKeyDown={move} className={narrow ? 'mx-auto max-w-[492px]' : undefined}>
+        <canvas
+          title={scene.exact}
+          ref={canvas}
+          aria-hidden="true"
+          className="mx-auto block max-h-[max(180px,calc(100vh-394px))] w-auto max-w-full rounded-xl object-contain"
+          style={{ aspectRatio: narrow ? '4/5' : '8/5' }}
+        />
+        <div className="sr-only" aria-live="polite" aria-atomic="true">
+          {spoken.join(' · ')}
+        </div>
+        <div className="flex gap-1">
+          {scenes.map((item, index) => (
+            <button
+              type="button"
+              key={index}
+              className="flex h-7 flex-1 items-center"
+              aria-label={index + 1 + ' · ' + item.title}
+              aria-current={index === page ? 'step' : undefined}
+              onClick={() => seek(index)}
+            >
+              <span
+                className={
+                  index <= page
+                    ? 'h-1 w-full rounded-full bg-[var(--text-primary)]'
+                    : 'h-1 w-full rounded-full bg-[var(--border-default)]'
+                }
+              />
+            </button>
+          ))}
+        </div>
+        <div className="flex flex-wrap items-center justify-center gap-2">
           <Button
-            variant="cta"
-            disabled={!movie}
-            onClick={() => void copyPoster()}
-            loading={copied === 'pending'}
+            tone="quiet"
+            aria-label={t('usageHistory.recap.prev')}
+            disabled={!page}
+            onClick={() => seek(page - 1)}
           >
-            <Copy size={14} />
-            <span aria-live="polite">
-              {copied === 'done' ? t('chat.shareImage.copied') : t('chat.shareImage.copy')}
-            </span>
+            <ChevronLeft size={17} />
+          </Button>
+          <Button
+            autoFocus
+            aria-label={toggle}
+            title={toggle}
+            onClick={() => (last ? seek(0, true) : setPaused(!paused))}
+          >
+            <Icon size={15} />
+          </Button>
+          <Button
+            tone="quiet"
+            aria-label={t('usageHistory.recap.next')}
+            disabled={last}
+            onClick={() => seek(page + 1)}
+          >
+            <ChevronRight size={17} />
+          </Button>
+          {last && (
+            <Button
+              variant="cta"
+              disabled={!movie}
+              onClick={() => void copyPoster()}
+              loading={copied === 'pending'}
+            >
+              <Copy size={14} />
+              <span aria-live="polite">
+                {copied === 'done' ? t('chat.shareImage.copied') : t('chat.shareImage.copy')}
+              </span>
+            </Button>
+          )}
+        </div>
+      </div>
+      <div className="mt-3 flex flex-wrap items-center justify-center gap-2 border-t border-[var(--border-default)] pt-3">
+        <Button
+          size="sm"
+          aria-pressed={narrow}
+          disabled={busy}
+          tone={narrow ? 'default' : 'quiet'}
+          onClick={() => {
+            setNarrow(true);
+            setCopied('ready');
+          }}
+        >
+          <Smartphone size={14} />
+          {t('usageHistory.recap.portrait')}
+        </Button>
+        <Button
+          size="sm"
+          aria-pressed={!narrow}
+          disabled={busy}
+          tone={!narrow ? 'default' : 'quiet'}
+          onClick={() => {
+            setNarrow(false);
+            setCopied('ready');
+          }}
+        >
+          <Monitor size={14} />
+          {t('usageHistory.recap.landscape')}
+        </Button>
+        <Button
+          size="sm"
+          aria-pressed={music}
+          disabled={busy}
+          tone={music ? 'default' : 'quiet'}
+          onClick={() => setMusic(!music)}
+        >
+          <Music size={14} />
+          {t('usageHistory.recap.music')}
+          {music && <Check size={12} />}
+        </Button>
+        {busy ? (
+          <Button onClick={() => job.current?.abort()}>
+            <X size={13} />
+            {t('usageHistory.recap.cancel')} {progress}%
+          </Button>
+        ) : (
+          <Button variant="cta" disabled={!movie} onClick={() => void save()}>
+            <Download size={15} />
+            {t('usageHistory.recap.save')}
           </Button>
         )}
       </div>
+      {busy && (
+        <progress
+          className="mt-2 block h-1 w-full"
+          max={100}
+          value={progress}
+          aria-label={t('usageHistory.recap.save')}
+        />
+      )}
+      {failed && (
+        <p role="alert" className="mt-2 text-center text-13 text-[var(--text-danger)]">
+          {t('usageHistory.recap.exportFailed')}
+        </p>
+      )}
       {copied === 'failed' && (
         <p role="alert" className="text-13 text-[var(--text-danger)]">
           {t('usageHistory.recap.copyFailed')}
@@ -208,35 +413,71 @@ export function YearRecapButton({
   scope,
   partial,
   deviceKind,
+  gift,
 }: {
   history: UsageHistoryPayload;
   scope: string;
   deviceKind: 'self' | 'all' | 'remote';
   partial: boolean;
+  gift?: { year: number; remember: () => void; hide: () => void };
 }) {
   const { t } = useTranslation();
   const years = useMemo(() => buildYearRecaps(history), [history]);
   const [snapshot, setSnapshot] = useState<{ years: YearRecap[]; partial: boolean } | null>(null);
   const [index, setIndex] = useState(0);
-  const current = snapshot?.years[index] ?? years[0];
+  const [busy, setBusy] = useState(false);
+  const initialIndex = gift ? years.findIndex((item) => item.year === gift.year) : 0;
+  const current = snapshot?.years[index] ?? years[initialIndex];
   if (!current) return null;
   return (
     <Dialog.Root
       open={!!snapshot}
       onOpenChange={(open) => {
         setSnapshot(open ? { years, partial } : null);
-        setIndex(0);
+        setIndex(open ? initialIndex : 0);
+        if (open) gift?.remember();
+        else {
+          setBusy(false);
+          gift?.hide();
+        }
       }}
     >
-      <Dialog.Trigger asChild>
-        <Button data-settings-search-action="Play a year in review for the selected devices" size="md">
-          <Sparkles size={15} />
-          {t('usageHistory.recap.watch', { year: years[0]?.year ?? current.year })}
-        </Button>
-      </Dialog.Trigger>
+      {gift ? (
+        <div className="mt-3 flex max-w-full items-center gap-1 self-center rounded-xl border border-[var(--border-default)] bg-[var(--surface-chip)] p-1">
+          <Dialog.Trigger asChild>
+            <Button tone="quiet" size="md">
+              <Gift size={16} />
+              <span className="truncate">{t('usageHistory.recap.invite', { year: gift.year })}</span>
+            </Button>
+          </Dialog.Trigger>
+          <Button
+            size="sm"
+            tone="quiet"
+            aria-label={t('titleBar.close')}
+            onClick={() => {
+              gift.remember();
+              gift.hide();
+            }}
+          >
+            <X size={14} />
+          </Button>
+        </div>
+      ) : (
+        <Dialog.Trigger asChild>
+          <Button data-settings-search-action="Play a year in review for the selected devices" size="md">
+            <Sparkles size={15} />
+            {t('usageHistory.recap.watch', { year: years[0]?.year ?? current.year })}
+          </Button>
+        </Dialog.Trigger>
+      )}
       <Dialog.Portal>
         <Dialog.Overlay className="modal-scrim fixed inset-0 z-modal grid place-items-center p-3">
-          <Dialog.Content className="modal-panel max-h-full w-full max-w-[820px] overflow-auto p-4">
+          <Dialog.Content
+            onPointerDownOutside={(e) => {
+              if (busy) e.preventDefault();
+            }}
+            className="modal-panel max-h-full w-full max-w-[736px] overflow-auto p-4"
+          >
             <div className="mb-3 flex items-center gap-2">
               <div className="min-w-0 flex-1">
                 <Dialog.Title className="text-16 font-medium text-[var(--text-primary)]">
@@ -250,6 +491,7 @@ export function YearRecapButton({
               {snapshot && snapshot.years.length > 1 && (
                 <Select
                   label={t('usageHistory.recap.year')}
+                  disabled={busy}
                   width="xs"
                   size="compact"
                   value={String(index)}
@@ -265,6 +507,7 @@ export function YearRecapButton({
             </div>
             <Player
               key={current.year}
+              exporting={setBusy}
               data={current}
               source={[
                 deviceKind === 'remote'

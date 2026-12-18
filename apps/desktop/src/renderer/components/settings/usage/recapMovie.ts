@@ -1,14 +1,22 @@
+import { createEdition, editions } from '@/assets/recapEditions';
+import type { RecapTheme } from './recapThemes';
 import lightLogo from '@/assets/cindy-logo-light.png';
 import darkLogo from '@/assets/cindy-logo-dark.png';
 import { RECAP_PAGE_MS, type YearRecap, type RecapScene } from './yearRecap';
 import { ease, ink, nightAt, palette } from '@/assets/recapPalette';
 import { createStage } from '@/assets/recapStage';
 
-export async function createRecapMovie(canvas: HTMLCanvasElement, data: YearRecap, narrow: boolean) {
+export async function createRecapMovie(
+  canvas: HTMLCanvasElement,
+  data: YearRecap,
+  narrow: boolean,
+  theme: RecapTheme = 'mountains',
+) {
   const w = narrow ? 400 : 800;
   const h = 500;
   const scale = narrow ? 2.4 : 1.6;
-  const sky = createStage(data, w, h);
+  const sky = theme === 'mountains' ? createStage(data, w, h) : createEdition(theme, data, w);
+  const style = theme === 'mountains' ? null : editions[theme];
   const c = canvas.getContext('2d')!;
   const left = narrow ? 25 : 46;
   const sans = 'Inter, system-ui, sans-serif';
@@ -37,8 +45,10 @@ export async function createRecapMovie(canvas: HTMLCanvasElement, data: YearReca
     const p = ms / RECAP_PAGE_MS;
     const t = ((page + p) * RECAP_PAGE_MS) / 1000;
     sky(c, t);
-    const colors = palette(t);
-    const logo = logos[nightAt(t) > 0.46 ? 1 : 0];
+    const original = palette(t);
+    const colors = (name: 'type' | 'sub' | 'accent') => style?.[name] ?? original(name);
+    const dark = theme === 'mountains' ? nightAt(t) > 0.46 : theme !== 'vinyl';
+    const logo = logos[dark ? 1 : 0];
     const logoWidth = narrow ? 68 : 86;
     if (logo.naturalWidth) c.drawImage(logo, left, narrow ? 24 : 34, logoWidth, logoWidth * 0.342);
     else label('Cindy', left, 48, 24, 750, colors('type'), 95);
@@ -46,8 +56,9 @@ export async function createRecapMovie(canvas: HTMLCanvasElement, data: YearReca
     const exit = scene.stats ? 0 : ease((p - 0.88) / 0.12);
     c.save();
     c.globalAlpha = enter * (1 - exit);
-    c.translate(0, 11 * (1 - enter) - exit * 9);
-    const box = narrow ? 348 : 395;
+    const step = 1 - enter;
+    c.translate(theme === 'train' ? (exit - step) * 32 : 0, theme === 'train' ? 0 : 11 * step - exit * 9);
+    const box = narrow ? 348 : theme === 'mountains' ? 395 : 351;
     const titleY = narrow ? 85 : 111;
     const valueY = narrow ? 148 : 192;
     const noteY = narrow ? 180 : 224;
@@ -72,13 +83,13 @@ export async function createRecapMovie(canvas: HTMLCanvasElement, data: YearReca
     }
     c.restore();
     c.save();
-    c.fillStyle = ink.paper;
+    c.fillStyle = style?.footer ?? ink.paper;
     for (let i = 0; i < 5; i++) {
       c.globalAlpha = i === page ? 1 : 0.37;
       c.fillRect(w - left - 50 + 11 * i, 473, 7, 2);
     }
     c.globalAlpha = 0.93;
-    label(source, left, 478, narrow ? 11.5 : 13, 520, ink.paper, w - left * 2 - 66);
+    label(source, left, 478, narrow ? 11.5 : 13, 520, style?.footer ?? ink.paper, w - left * 2 - 66);
     c.restore();
   }
   return { draw };

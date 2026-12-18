@@ -12590,6 +12590,17 @@
   },
   "usageHistory": {
     "recap": {
+      "invite": "制君 {{year}} 岁记",
+      "mountains": "山海",
+      "orbit": "星书",
+      "train": "暮车",
+      "vinyl": "唱片",
+      "portrait": "纵",
+      "landscape": "横",
+      "music": "附乐",
+      "save": "存影",
+      "cancel": "止制",
+      "exportFailed": "未能成影，请再试。",
       "watch": "{{year}} 年回顾",
       "title": "与 Cindy 共度此岁",
       "first": "初有用量之日",

@@ -12590,6 +12590,17 @@
   },
   "usageHistory": {
     "recap": {
+      "invite": "生成你的 {{year}} 年度回顾",
+      "mountains": "山海",
+      "orbit": "星际来信",
+      "train": "晚霞列车",
+      "vinyl": "黑胶派对",
+      "portrait": "竖版",
+      "landscape": "横版",
+      "music": "导出配乐",
+      "save": "保存视频",
+      "cancel": "取消导出",
+      "exportFailed": "视频生成失败，请重试或关闭配乐后再试。",
       "watch": "{{year}} 年度回顾",
       "title": "和 Cindy 的这一年",
       "first": "本年首条用量记录",

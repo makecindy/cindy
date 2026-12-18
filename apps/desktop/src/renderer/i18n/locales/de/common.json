@@ -12653,6 +12653,17 @@
   },
   "usageHistory": {
     "recap": {
+      "invite": "Deinen Jahresrückblick {{year}} erstellen",
+      "mountains": "Berge",
+      "orbit": "Sternenpost",
+      "train": "Abendzug",
+      "vinyl": "Vinylparty",
+      "portrait": "Hochformat",
+      "landscape": "Querformat",
+      "music": "Mit Musik",
+      "save": "Video speichern",
+      "cancel": "Abbrechen",
+      "exportFailed": "Video konnte nicht erstellt werden. Versuche es erneut.",
       "watch": "Jahresrückblick {{year}}",
       "title": "Dein Jahr mit Cindy",
       "first": "Erste erfasste Aktivität",

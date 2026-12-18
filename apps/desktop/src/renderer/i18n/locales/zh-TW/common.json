@@ -12590,6 +12590,17 @@
   },
   "usageHistory": {
     "recap": {
+      "invite": "製作你的 {{year}} 年度回顧",
+      "mountains": "山海",
+      "orbit": "星際來信",
+      "train": "晚霞列車",
+      "vinyl": "黑膠派對",
+      "portrait": "直式",
+      "landscape": "橫式",
+      "music": "匯出配樂",
+      "save": "儲存影片",
+      "cancel": "取消匯出",
+      "exportFailed": "無法製作影片，請重試或關閉配樂後再試。",
       "watch": "{{year}} 年度回顧",
       "title": "和 Cindy 的這一年",
       "first": "第一筆用量紀錄",

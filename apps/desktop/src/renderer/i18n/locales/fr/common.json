@@ -12755,6 +12755,17 @@
   },
   "usageHistory": {
     "recap": {
+      "invite": "Créer votre rétrospective {{year}}",
+      "mountains": "Montagnes",
+      "orbit": "Lettre astrale",
+      "train": "Train du soir",
+      "vinyl": "Vinyle",
+      "portrait": "Portrait",
+      "landscape": "Paysage",
+      "music": "Avec musique",
+      "save": "Enregistrer la vidéo",
+      "cancel": "Annuler",
+      "exportFailed": "Création impossible. Veuillez réessayer.",
       "watch": "Bilan {{year}}",
       "title": "Votre année avec Cindy",
       "first": "Première activité enregistrée",

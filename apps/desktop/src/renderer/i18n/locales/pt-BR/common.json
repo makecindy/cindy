@@ -12755,6 +12755,17 @@
   },
   "usageHistory": {
     "recap": {
+      "invite": "Crie sua retrospectiva de {{year}}",
+      "mountains": "Montanhas",
+      "orbit": "Carta estelar",
+      "train": "Trem ao pôr do sol",
+      "vinyl": "Vinil",
+      "portrait": "Vertical",
+      "landscape": "Horizontal",
+      "music": "Com música",
+      "save": "Salvar vídeo",
+      "cancel": "Cancelar",
+      "exportFailed": "Não foi possível criar o vídeo. Tente novamente.",
       "watch": "Retrospectiva de {{year}}",
       "title": "Seu ano com a Cindy",
       "first": "Primeira atividade registrada",

@@ -12590,6 +12590,17 @@
   },
   "usageHistory": {
     "recap": {
+      "invite": "{{year}}년 결산 영상 만들기",
+      "mountains": "산과 바다",
+      "orbit": "별빛 편지",
+      "train": "노을 열차",
+      "vinyl": "레코드 파티",
+      "portrait": "세로",
+      "landscape": "가로",
+      "music": "음악 포함",
+      "save": "영상 저장",
+      "cancel": "내보내기 취소",
+      "exportFailed": "영상을 만들 수 없습니다. 다시 시도하세요.",
       "watch": "{{year}}년 돌아보기",
       "title": "Cindy와 함께한 한 해",
       "first": "첫 사용 기록",

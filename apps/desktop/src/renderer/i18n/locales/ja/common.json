@@ -12590,6 +12590,17 @@
   },
   "usageHistory": {
     "recap": {
+      "invite": "{{year}} 年の振り返り動画を作る",
+      "mountains": "山と海",
+      "orbit": "星の便り",
+      "train": "夕焼け列車",
+      "vinyl": "レコード",
+      "portrait": "縦向き",
+      "landscape": "横向き",
+      "music": "音楽を付ける",
+      "save": "動画を保存",
+      "cancel": "書き出しを中止",
+      "exportFailed": "動画を作成できませんでした。もう一度お試しください。",
       "watch": "{{year}} 年の振り返り",
       "title": "Cindy と過ごした一年",
       "first": "最初の利用記録",

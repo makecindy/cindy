@@ -12652,6 +12652,17 @@
   },
   "usageHistory": {
     "recap": {
+      "invite": "Make your {{year}} recap",
+      "mountains": "Mountains",
+      "orbit": "Star mail",
+      "train": "Sunset rail",
+      "vinyl": "Vinyl party",
+      "portrait": "Portrait",
+      "landscape": "Landscape",
+      "music": "Include music",
+      "save": "Save video",
+      "cancel": "Cancel export",
+      "exportFailed": "Couldn’t create the video. Retry or try without music.",
       "watch": "{{year}} in review",
       "title": "Your year with Cindy",
       "first": "First recorded activity",
