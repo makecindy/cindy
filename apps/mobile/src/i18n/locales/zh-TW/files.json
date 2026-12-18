@@ -53,9 +53,11 @@
       "today": "今天 {{time}}",
       "yesterday": "昨天 {{time}}",
       "empty": "資料夾是空的",
-      "summaryMixed": "{{dirs}} 個資料夾、{{files}} 個檔案",
-      "summaryDirs": "{{count}} 個資料夾",
-      "summaryFiles": "{{count}} 個檔案",
+      "summaryMixed": "{{dirs}}、{{files}}",
+      "summaryDirs_one": "{{count}} 個資料夾",
+      "summaryDirs_other": "{{count}} 個資料夾",
+      "summaryFiles_one": "{{count}} 個檔案",
+      "summaryFiles_other": "{{count}} 個檔案",
       "workdir": "工作目錄"
     },
     "preview": {

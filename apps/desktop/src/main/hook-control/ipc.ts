@@ -26,6 +26,7 @@ import { getResolvedMainLocale, t } from '../i18n.desktop.js';
 import { slackFileConsentDescription } from '../../shared/slackFileConsentCopy.js';
 import { SlackUploadAuthorizer } from './slackUploadConsent.js';
 import { getGhostSetupInteractionBridge } from '../cindy-brain/ghostSetupInteractionBridge.js';
+import { setOrgImLaneSource } from '../cindy-brain/orgImHostRequestCore.js';
 import { openDeviceAuthorizationCard } from '../plugin-oauth/deviceCard.js';
 import { buildOfficialBotCommandMenus } from '../im/shared/botCommands.js';
 import { stopSessionTurnExplicitly } from '../maker-ipc/register.js';
@@ -152,6 +153,7 @@ import {
 import { resolveGroupHistoryImageFile } from '../im/shared/groupHistoryImages.desktop.js';
 import { collectOfficialGroupHistoryImages } from './groupHistoryImages.js';
 import { createHookDispatcher } from './dispatcher.js';
+import { resolveOfficialFeishuBackgroundTarget } from './feishuBackgroundTarget.js';
 import { resolveOfficialOwnerDisplayName } from './providerRouting.js';
 import { projectOfficialTelegramStatus } from './officialTelegramStatus.js';
 import { setOfficialTelegramRemoteStatus } from '../device-link/telegramRemoteControl.js';
@@ -211,6 +213,7 @@ export function readConfiguredOfficialImChannelsForSetup(): string[] {
   if (cfg.telegramEnabled) channels.push('telegram');
   if (cfg.feishuEnabled) channels.push('feishu');
   if (cfg.discordEnabled) channels.push('discord');
+  if (cfg.wecomEnabled) channels.push('wecom');
   if (cfg.xEnabled) channels.push('x');
   return channels;
 }
@@ -278,6 +281,16 @@ function disabledHookView(): SlackHookView {
     discord: {
       enabled: false,
       url: getClientEndpoint('discordHookWsUrl'),
+      status: 'disabled',
+      lastError: null,
+      available: false,
+      capabilityPending: false,
+      binding: null,
+      defaultWorkspace: null,
+    },
+    wecom: {
+      enabled: false,
+      url: getClientEndpoint('wecomHookWsUrl'),
       status: 'disabled',
       lastError: null,
       available: false,
@@ -644,6 +657,11 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
             url: getClientEndpoint('discordHookWsUrl'),
             enabled: config.discordEnabled,
           },
+          wecom: {
+            name: `${BRAND_NAME} WeCom`,
+            url: getClientEndpoint('wecomHookWsUrl'),
+            enabled: config.wecomEnabled,
+          },
           slack: {
             name: `${BRAND_NAME} Slack`,
             url: store!.effectiveUrl(),
@@ -756,6 +774,7 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
       resolveInteraction: resolveHookInteraction,
       subscribeUiContinuation: onUiContinuation,
       subscribeChannelTurn: (listener) => onChannelTurn((session, phase, source) => listener(session.id, session.workDir, phase, source)),
+      resolveFeishuBackgroundTarget: resolveOfficialFeishuBackgroundTarget,
       subscribeUiSessionIntervention: onUiSessionIntervention,
       subscribeUiTurnDispatching: onUiTurnDispatching,
       subscribeUiTurnUndispatched: onUiTurnUndispatched,
@@ -788,6 +807,7 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
       getXUrl: () => getClientEndpoint('xHookWsUrl'),
       getFeishuUrl: () => getClientEndpoint('feishuHookWsUrl'),
       getDiscordUrl: () => getClientEndpoint('discordHookWsUrl'),
+      getWecomUrl: () => getClientEndpoint('wecomHookWsUrl'),
       getAuthToken: async () => {
         if (!hookControlAvailable()) return null;
         const token = authManager.getAccessToken();
@@ -811,11 +831,11 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
         persistUnsolicitedServerPrefs('slack', view.prefs);
       },
       notifyProviderPrefs: (view) => {
-        if (view.provider === 'slack' || view.provider === 'discord') return;
+        if (view.provider === 'slack' || view.provider === 'discord' || view.provider === 'wecom') return;
         persistUnsolicitedServerPrefs(view.provider, view.prefs);
       },
       onHookReadyForPrefsMirror: (provider) => {
-        if (provider === 'discord') return;
+        if (provider === 'discord' || provider === 'wecom') return;
         void mirrorWorkspacePrefs(provider);
       },
       notifyTelegramBehavior: broadcastTelegramBehavior,
@@ -901,6 +921,7 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
               telegram: { provider: 'telegram', enabled: false, connected: false, bound: false, serverSupportsOutbound: false, serverSupportsOutboundV2: false, bindings: [] },
               feishu: { provider: 'feishu', enabled: false, connected: false, bound: false, serverSupportsOutbound: false, serverSupportsOutboundV2: false, bindings: [] },
               discord: { provider: 'discord', enabled: false, connected: false, bound: false, serverSupportsOutbound: false, serverSupportsOutboundV2: false, bindings: [] },
+              wecom: { provider: 'wecom', enabled: false, connected: false, bound: false, serverSupportsOutbound: false, serverSupportsOutboundV2: false, bindings: [] },
             },
       callTool: (provider, tool, args) =>
         hookControlAvailable()
@@ -974,7 +995,7 @@ export function clearOfficialCompanionAssignments(botId: string): void {
     const current = store.get().companionBotIds;
     if (!current) return;
     let changed = false;
-    for (const provider of ['slack', 'telegram', 'feishu', 'discord', 'x'] as const) {
+    for (const provider of ['slack', 'telegram', 'feishu', 'discord', 'x', 'wecom'] as const) {
       if (current[provider] === botId) {
         store.setCompanionBotId(provider, null);
         changed = true;
@@ -1012,6 +1033,7 @@ export function registerHookControlIpc(): void {
   if (isHostClientMode()) return;
   setOfficialTelegramRemoteStatus(() => manager && hookControlAvailable()
     ? projectOfficialTelegramStatus(manager.snapshot().telegram) : undefined);
+  setOrgImLaneSource('wecom', () => manager && hookControlAvailable() ? manager.snapshot().wecom : null);
   configureCloudHookManagement(() => { requireHookControl(); return ensureInstances().manager; });
   registerTrustedHookControlHandler(HOOK_CONTROL_INVOKE.GET, async () => {
     if (!hookControlAvailable()) {

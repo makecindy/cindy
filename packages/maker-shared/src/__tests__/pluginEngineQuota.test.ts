@@ -403,4 +403,69 @@ describe('pluginEngineQuota', () => {
       label: 'Gemini', remaining: 75, overview: { limited: true, liveWindows: [proOnly, weekly] },
     });
   });
+
+  it('keeps account-wide caps shared when empty model scopes fall back to group labels', () => {
+    const shared: PluginQuotaWindow = { label: 'Account · weekly', remainingPercent: 0, resetsAt: SEVEN_DAYS_LATER, windowMinutes: 10080 };
+    const gemini: PluginQuotaWindow = { label: 'Gemini models · 5h', remainingPercent: 90, resetsAt: FIVE_HOURS_LATER, windowMinutes: 300, models: [] };
+    const windows = [shared, gemini];
+    const matched = selectPluginWindowsForModel(windows, { id: 'gemini-4-neon' }, NOW, { strictModelMatch: true });
+    expect(matched.windows).toEqual([gemini, shared]);
+    expect(matched.groupName).toBe('Gemini models');
+    const unmatched = selectPluginWindowsForModel(windows, { id: 'claude-opus-4-7' }, NOW, { strictModelMatch: true });
+    expect(unmatched.windows).toEqual([shared]);
+    expect(unmatched.matchedModel).toBe(false);
+  });
+
+  it('falls back to group-name matching when all plugin windows carry unresolved empty models[] arrays', () => {
+    const unresolvedWindows: PluginQuotaWindow[] = [
+      { label: 'Gemini models · weekly', remainingPercent: 82, resetsAt: SEVEN_DAYS_LATER, windowMinutes: 10080, models: [] },
+      { label: 'Gemini models · 5h', remainingPercent: 45, resetsAt: FIVE_HOURS_LATER, windowMinutes: 300, models: [] },
+      { label: 'Claude and GPT models · weekly', remainingPercent: 0, resetsAt: SEVEN_DAYS_LATER, windowMinutes: 10080, models: [] },
+      { label: 'Unused', remainingPercent: 0, resetsAt: FIVE_HOURS_LATER, windowMinutes: 300, models: [] },
+    ];
+    const gemini = selectPluginWindowsForModel(
+      unresolvedWindows,
+      { id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' },
+      NOW,
+      { strictModelMatch: true, includeExpired: false, knownMultiPool: true },
+    );
+    expect(gemini.matchedModel).toBe(true);
+    expect(gemini.groupName).toBe('Gemini models');
+    expect(gemini.windows.map((w) => w.label)).toEqual(['Gemini models · 5h', 'Gemini models · weekly']);
+
+    const claude = selectPluginWindowsForModel(
+      unresolvedWindows,
+      { id: 'claude-opus-5-5', displayName: 'Claude Opus 5.5' },
+      NOW,
+      { strictModelMatch: true, includeExpired: false, knownMultiPool: true },
+    );
+    expect(claude.matchedModel).toBe(true);
+    expect(claude.windows.map((w) => w.label)).toEqual(['Claude and GPT models · weekly']);
+
+    const ungroupedEmptyOnly = selectPluginWindowsForModel(
+      [{ label: 'Unused', remainingPercent: 0, resetsAt: FIVE_HOURS_LATER, windowMinutes: 300, models: [] }],
+      { id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' },
+      NOW,
+    );
+    expect(ungroupedEmptyOnly.windows).toEqual([]);
+
+    const singleGroupEmpty = selectPluginWindowsForModel(
+      [{ label: 'Claude and GPT models · weekly', remainingPercent: 0, resetsAt: SEVEN_DAYS_LATER, windowMinutes: 10080, models: [] }],
+      { id: 'gemini-4-neon', displayName: 'Gemini 4 Neon' },
+      NOW,
+      { strictModelMatch: true },
+    );
+    expect(singleGroupEmpty.windows).toEqual([]);
+
+    const mixedResolved = selectPluginWindowsForModel(
+      [
+        { label: 'Gemini models · 5h', remainingPercent: 80, resetsAt: FIVE_HOURS_LATER, windowMinutes: 300, models: ['gemini-4-neon'] },
+        { label: 'Claude and GPT models · weekly', remainingPercent: 0, resetsAt: SEVEN_DAYS_LATER, windowMinutes: 10080, models: [] },
+      ],
+      { id: 'claude-opus-5-5', displayName: 'Claude Opus 5.5' },
+      NOW,
+      { strictModelMatch: true },
+    );
+    expect(mixedResolved.windows).toEqual([]);
+  });
 });

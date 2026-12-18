@@ -2,8 +2,11 @@ export { parseGeminiInputRateLimit } from './geminiInputRateLimit.js';
 
 export const UPSTREAM_SERVER_ERROR_REASON = 'upstream-server-error';
 export const REQUEST_BUDGET_EXCEEDED_REASON = 'request_budget_exceeded';
+export const CLAUDE_SESSION_LOGIN_MISMATCH_REASON = 'claude-session-login-mismatch';
 export const REMOTE_COMPACT_ENCRYPTED_CONTENT_REASON = 'remote-compact-encrypted-content';
 export const PROVIDER_SAFETY_REFUSAL_REASON = 'provider-safety-refusal';
+export const CLAUDE_REFUSAL_FALLBACK_UNAVAILABLE_MESSAGE =
+  'The safety policy blocked the original response. Claude Code tried a fallback model, but the provider could not serve it (model_not_found).';
 
 const SAFETY_REFUSAL_CODES = new Set([
   'content_policy_violation',
@@ -123,6 +126,14 @@ export function unwrapUpstreamErrorBody(sample: string): string {
   }
 }
 
+const CLAUDE_SESSION_OWNER_REFUSED_TEXT_RE =
+  /^Nothing was sent: this session can(?:'|’)t continue on your current sign-in\b/i;
+
+export function isClaudeSessionOwnerRefusedError(message: string, reason?: unknown): boolean {
+  return reason === CLAUDE_SESSION_LOGIN_MISMATCH_REASON
+    || CLAUDE_SESSION_OWNER_REFUSED_TEXT_RE.test(unwrapUpstreamErrorBody(message));
+}
+
 function hasFilteredAzureContentResult(value: unknown): boolean {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
   for (const entry of Object.values(value as Record<string, unknown>)) {
@@ -207,7 +218,7 @@ function isParsedSafetyEnvelope(value: unknown, depth = 0): boolean {
 const SAFE_REFUSAL_CATEGORY_RE = /^[a-z0-9_.-]{1,64}$/i;
 const DETAILS_BRACKET_CATEGORY_RE = /\bDetails:\s*`?\[([a-z0-9_.-]{1,64})\]`?/i;
 
-function normalizeRefusalCategory(raw: unknown): string | undefined {
+export function normalizeRefusalCategory(raw: unknown): string | undefined {
   if (typeof raw !== 'string') return undefined;
   const trimmed = raw.trim().toLowerCase();
   return SAFE_REFUSAL_CATEGORY_RE.test(trimmed) ? trimmed : undefined;
@@ -288,6 +299,12 @@ export function isAcpAccountLicenseRequiredError(message: string, reason?: unkno
   return reason === 'acp-auth-required' && message.trim() === ACP_ACCOUNT_LICENSE_REQUIRED_MESSAGE;
 }
 
+export const ACP_SOURCE_UNAVAILABLE_MESSAGE = 'The current model source is unavailable.';
+
+export function isAcpSourceUnavailableError(message: string, reason?: unknown): boolean {
+  return reason === 'provider_auth_or_access' && message.trim() === ACP_SOURCE_UNAVAILABLE_MESSAGE;
+}
+
 export const ACP_BYOK_MODEL_RELAY_REVOKED_REASON = 'acp-byok-model-relay-revoked';
 export const ACP_BYOK_MODEL_RELAY_REVOKED_MESSAGE =
   'Authorization to use enterprise BYOK models is no longer valid. Check that you still have access before starting a new task.';
@@ -317,6 +334,16 @@ export function isAcpPluginUpdateInterruption(message: string, reason?: unknown)
     && message === ACP_PLUGIN_UPDATE_INTERRUPTION_MESSAGE;
 }
 
+const ACP_TRANSIENT_EXECUTOR_STEP_ERROR_RE =
+  /\bagent executor error:\s*expected tool step at index \d+,\s*got CORTEX_STEP_TYPE_UNSPECIFIED\b/;
+
+export function isAcpTransientExecutorStepErrorMessage(message: string, reason?: unknown): boolean {
+  if (typeof reason === 'string' && reason.length > 0 && reason !== 'acp-request-failed') {
+    return false;
+  }
+  return ACP_TRANSIENT_EXECUTOR_STEP_ERROR_RE.test(message);
+}
+
 export const ACP_SIGN_IN_REQUIRED_MESSAGE = 'The agent needs you to sign in before it can start a session';
 
 export const ACP_MODEL_NOT_OFFERED_MESSAGE = '[ACP_MODEL_NOT_OFFERED] The agent does not offer the selected model for this session.';
@@ -331,7 +358,8 @@ export function isAcpSignInRequiredStartupError(message: string): boolean {
 }
 
 export function isProviderSafetyRefusalError(message: string, reason?: unknown): boolean {
-  if (reason === PROVIDER_SAFETY_REFUSAL_REASON) return true;
+  if (reason === ACP_ACTION_REQUIRED_REASON) return false;
+  if (reason === PROVIDER_SAFETY_REFUSAL_REASON || message === CLAUDE_REFUSAL_FALLBACK_UNAVAILABLE_MESSAGE) return true;
   if (!message) return false;
   const sample = message.length > 64_000 ? message.slice(0, 64_000) : message;
   return isParsedSafetyEnvelope(sample, 0);
@@ -364,6 +392,64 @@ export function redactSensitiveText(input: string): string {
   );
   output = output.replace(/\baigw:(?!\[REDACTED\])[^\s"'`,;)\]}]+/gi, 'aigw:[REDACTED]');
   return output;
+}
+
+export const ACP_ACTION_REQUIRED_REASON = 'acp-action-required';
+
+export interface AcpActionRequiredDetails {
+  userMessages?: Record<string, string>;
+  action?: 'open-plugin-settings';
+}
+
+export function sanitizeAcpActionRequiredText(value: unknown): string {
+  if (typeof value !== 'string') return '';
+  const plainText = value
+    .replace(/\p{Bidi_Control}/gu, '')
+    .replace(/[\s\p{Cc}]+/gu, ' ')
+    .trim();
+  return Array.from(redactSensitiveText(plainText)).slice(0, 300).join('').trimEnd();
+}
+
+function canonicalAcpLanguageTag(value: string): string | undefined {
+  if (!/^[a-z]{2,8}(?:-[a-z0-9]{1,8}){0,4}$/i.test(value)) return undefined;
+  try {
+    return Intl.getCanonicalLocales(value)[0];
+  } catch {
+    return undefined;
+  }
+}
+
+export function readAcpActionRequiredDetails(value: unknown): AcpActionRequiredDetails {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
+  const { action, userMessages } = value as { action?: unknown; userMessages?: unknown };
+  const messages = new Map<string, string>();
+  if (userMessages && typeof userMessages === 'object' && !Array.isArray(userMessages)) {
+    for (const [tag, rawText] of Object.entries(userMessages)) {
+      const language = canonicalAcpLanguageTag(tag);
+      if (!language || messages.has(language)) continue;
+      const text = sanitizeAcpActionRequiredText(rawText);
+      if (text) messages.set(language, text);
+      if (messages.size === 16) break;
+    }
+  }
+  return {
+    ...(messages.size ? { userMessages: Object.fromEntries(messages) } : {}),
+    ...(action === 'open-plugin-settings' ? { action } : {}),
+  };
+}
+
+export function formatAcpActionRequiredMessage(
+  message: string,
+  details: AcpActionRequiredDetails | undefined,
+  locale: string,
+  engineName?: string | null,
+): string {
+  const language = canonicalAcpLanguageTag(locale);
+  const localized = language && (details?.userMessages?.[language] ?? details?.userMessages?.[language.split('-')[0]]);
+  const text = redactSensitiveText(localized || message);
+  if (!engineName) return text;
+  const separator = /^(?:zh|ja)(?:-|$)/i.test(locale) ? '：' : ': ';
+  return `${engineName}${separator}${text}`;
 }
 
 export function redactSensitiveTextDeep(input: unknown): unknown {
@@ -474,7 +560,7 @@ export function extractNonSecretErrorSignals(input: string): NonSecretErrorSigna
   const usageLimit =
     !isProviderSafetyRefusalError(input) &&
     /(?:^|[\s,{;])(?:rate\s+limit(?:ed|s|ing)?|usage\s+limit(?:ed|s|ing)?|too\s+many\s+requests|quota(?:["']?\s*[:=]\s*["']?|\s+)(?:exhausted|exceeded|reached)|(?:["']?(?:code|type|error|message)["']?\s*[:=]\s*["']?)?(?:rate_limit_exceeded|insufficient_quota|exceeded[-_ ]?budget|budget[-_ ]?exceeded))\b/i.test(
-      input,
+      input.replace(/\brequest inline media budget exceeded\b/gi, ' '),
     );
 
   const errorStatus = statusMatch
@@ -814,4 +900,40 @@ export function localizeSubscriptionAccountError(
     return translate('chat.subscriptionAccountError.legacy');
   if (isAcpSignInRequiredStartupError(message)) return translate('chat.subscriptionAccountError.loginRequired');
   return null;
+}
+
+const CODEX_TRAILER_PREFIXES = [
+  ', url: ',
+  ', cf-ray: ',
+  ', request id: ',
+  ', auth error: ',
+  ', auth error code: ',
+];
+
+export function stripCodexHttpDiagnosticTrailer(body: string): string {
+  for (let i = 0; i < body.length; i += 1) {
+    const ch = body[i];
+    if (ch === '"') {
+      let j = i + 1;
+      let closed = false;
+      while (j < body.length) {
+        const c = body[j];
+        if (c === '\\') {
+          if (j + 1 >= body.length || body[j + 1] === '\n' || body[j + 1] === '\r') break;
+          j += 2;
+          continue;
+        }
+        if (c === '"') {
+          i = j;
+          closed = true;
+          break;
+        }
+        j += 1;
+      }
+      if (!closed) return body;
+    } else if (ch === ',' && CODEX_TRAILER_PREFIXES.some((prefix) => body.startsWith(prefix, i))) {
+      return body.slice(0, i);
+    }
+  }
+  return body;
 }

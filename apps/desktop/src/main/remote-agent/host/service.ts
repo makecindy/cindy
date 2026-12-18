@@ -1,6 +1,12 @@
 import { recordStandbyUsage, flushStandbyUsage } from '../../device-link/providerShareAvailabilityUsage.js';
 import { prepareShareAvailability, acceptShareAvailability, beginShareAvailabilityTurn } from '../../device-link/providerShareAvailability.js';
-import { assertMemberBudget, memberBudgetDenial, memberBudgetAllows } from '../../device-link/providerShareBudgetRuntime.js';
+import {
+  assertMemberBudget,
+  assertMemberTokenLimit,
+  memberBudgetAllows,
+  memberBudgetDenial,
+} from '../../device-link/providerShareBudgetRuntime.js';
+import { hasActiveMemberBudgetRestriction } from '../../../shared/providerShareBudget.js';
 import { generateSharedSubscriptionImage } from '../../cindy-media/providerMediaRuntime.js';
 import { listHostedDecisionModels, runHostedDecision } from '../../cindy-evaluate/remoteDecisionHost.js';
 import { listRemoteHostedDecisions, type RemoteHostedDecisionModel } from '../../cindy-evaluate/remoteDecisionClient.js';
@@ -1033,6 +1039,11 @@ export function installRemoteAgentHost(options: {
         return isPluginEngineOfferedRemotely(providerId)
           && (model === undefined || remoteModelAccess.allows(providerId, model));
       },
+      assertBudget: (providerId, controller) => {
+        if (!isProviderSharePeer(controller)) return;
+        const access = ownedProviderShareGuestAccess(controller);
+        if (access?.providerId === providerId) assertMemberTokenLimit(providerId, access.memberId);
+      },
       start: (input) => options.getMaker().startHostedAgentSession(REMOTE_AGENT_PLUGIN_ENGINE_KIND,
         hostedStartOptions(input)),
     },
@@ -1068,7 +1079,7 @@ export function installRemoteAgentHost(options: {
           if (delegatedProviderShareGuestAccess(controller)) return true;
           const access = isProviderSharePeer(controller) ? guestAccessForTask(controller, sessionId) : null;
           const rule = remoteModelAccess.read(providerId, access?.memberId);
-          return rule.models !== null || rule.providerModels !== null || !!(rule.memberBudget?.enabled && rule.memberBudget.rules.length);
+          return rule.models !== null || rule.providerModels !== null || hasActiveMemberBudgetRestriction(rule);
         } catch { return true; }
       },
       resolve: async (kind, model, providerId, controller, sessionId, context) => {

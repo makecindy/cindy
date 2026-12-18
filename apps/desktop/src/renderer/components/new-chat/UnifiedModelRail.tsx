@@ -16,7 +16,7 @@ import {
 import { subscriptionQuotaOverview } from '@cindy/maker-shared/subscription-selection';
 import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
-import { readPluginEngineUsage } from '@/hooks/pluginEngineUsage';
+import { peekPluginEngineUsage, readPluginEngineUsage } from '@/hooks/pluginEngineUsage';
 import { ModelPickerAccountBoundary, ModelPickerAccountProvider, useAccountPoolPreview, useModelPickerAccount, usePluginAccountPreview } from './ModelPickerAccount';
 import { ModelPoolQuotaDetails, useModelPoolQuota, type ModelPoolQuota } from './ModelPoolQuota';
 import { MixedBalanceDetails, mixedBalanceDescription, useMixedBalanceLookup } from './MixedBalance';
@@ -361,10 +361,14 @@ function PluginEngineQuotaButtonContent(props: RailButtonProps & { pluginEngine:
   const usageDeviceId = props.pluginEngine.deviceId && props.pluginEngine.deviceId === selfDeviceId
     ? null
     : props.pluginEngine.deviceId;
-  const targetKey = `${usageDeviceId ?? ''}:${props.pluginEngine.key}`;
+  const ownerForPeek = getDataOwnerGeneration();
+  const targetKey = `${ownerForPeek.dataOwnerId ?? ''}:${ownerForPeek.generation}:${usageDeviceId ?? ''}:${props.pluginEngine.key}`;
   const localAccount = useAccountPoolPreview(props.pluginEngine.providerId, usageDeviceId);
   const account = props.sharedAccount === undefined ? localAccount : props.sharedAccount;
-  const [reading, setReading] = useState<{ targetKey: string; usage: GhostHarnessUsage } | null>(null);
+  const [reading, setReading] = useState<{ targetKey: string; usage: GhostHarnessUsage } | null>(() => {
+    const cached = peekPluginEngineUsage(ownerForPeek, usageDeviceId, props.pluginEngine.key);
+    return cached ? { targetKey, usage: cached } : null;
+  });
   const contextNow = useModelSourceNow();
   const now = contextNow || Date.now();
   useEffect(() => {
@@ -380,7 +384,9 @@ function PluginEngineQuotaButtonContent(props: RailButtonProps & { pluginEngine:
   const members = account?.members;
   const usage = props.pluginEngine.accountPool && account
     ? (members ? (members.length === 1 ? members[0].usage?.plugin ?? null : null) : account.usage?.plugin ?? null)
-    : reading?.targetKey === targetKey ? reading.usage : null;
+    : reading?.targetKey === targetKey
+      ? reading.usage
+      : peekPluginEngineUsage(ownerForPeek, usageDeviceId, props.pluginEngine.key);
   const pools = pickPluginEngineQuotaPools(usage, now);
   const availablePools = pools ? pools.filter((pool) => !pool.overview.limited) : null;
   const barPool = pools

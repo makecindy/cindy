@@ -128,10 +128,11 @@ export function createHistoryDiskIO(
     async write(name, text) {
       const useDocument = documentDirectory !== null && await ensureDocumentBackupExcluded();
       const targetDirectory = useDocument ? documentDirectory! : cacheDirectory;
-      const digest = writeDigest(text);
-      const previous = writtenDigests.get(name);
+      const trackDigest = !name.startsWith('view-');
+      const digest = trackDigest ? writeDigest(text) : null;
+      const previous = trackDigest ? writtenDigests.get(name) : undefined;
       const targetFile = new File(targetDirectory, name);
-      if (previous && previous.dirUri === targetDirectory.uri && previous.digest === digest && targetFile.exists) {
+      if (digest !== null && previous && previous.dirUri === targetDirectory.uri && previous.digest === digest && targetFile.exists) {
         const shadowDirectory = useDocument ? cacheDirectory : documentDirectory;
         if (shadowDirectory) {
           try {
@@ -149,7 +150,9 @@ export function createHistoryDiskIO(
         const fs = await import('expo-file-system/legacy');
         await fs.writeAsStringAsync(temporary.uri, text);
         temporary.moveSync(targetFile, { overwrite: true });
-        writtenDigests.set(name, { dirUri: targetDirectory.uri, digest });
+        if (digest !== null) {
+          writtenDigests.set(name, { dirUri: targetDirectory.uri, digest });
+        }
       } catch (error) {
         writtenDigests.delete(name);
         throw error;

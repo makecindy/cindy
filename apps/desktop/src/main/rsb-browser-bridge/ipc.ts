@@ -1,3 +1,4 @@
+import { onceWebContentsEvent } from '../webContentsEventHubCore.js';
 import {
   app,
   clipboard,
@@ -227,7 +228,7 @@ export function registerRsbBrowserBridgeIpc(opts: RegisterRsbBrowserBridgeOption
     if (!foregroundCleanupAttached.has(event.sender.id)) {
       foregroundCleanupAttached.add(event.sender.id);
       const senderId = event.sender.id;
-      event.sender.once('destroyed', () => {
+      onceWebContentsEvent(event.sender, 'destroyed', () => {
         foregroundTracker.drop(senderId);
         foregroundCleanupAttached.delete(senderId);
       });

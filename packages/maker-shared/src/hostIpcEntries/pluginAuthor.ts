@@ -266,5 +266,5 @@ export const PLUGIN_AUTHOR_IPC: readonly HostIpcEntry[] = [
     result: pluginDetail,
   },
   { ...transferRead, channel: 'plugin-contributions:status', result: contribution },
-  { ...transferRead, channel: 'plugin-publisher:status', result: publishing },
+  { ...transferRead, documentScope: 'connection', channel: 'plugin-publisher:status', result: publishing },
 ];

@@ -77,7 +77,7 @@ describe('Windows remote-desktop input dev build', () => {
       await fs.writeFile(path.join(nativeRoot, '.cargo', 'config.toml'), '');
       await fs.writeFile(path.join(nativeRoot, 'windows-input', 'Cargo.toml'), '[package]\n');
       await fs.writeFile(path.join(nativeRoot, 'windows-input', 'Cargo.lock'), '');
-      for (const file of ['main.rs', 'desktop.rs', 'privacy.rs', 'verify.rs', 'selection.rs']) {
+      for (const file of ['main.rs', 'clipboard.rs', 'desktop.rs', 'mute.rs', 'editable.rs', 'privacy.rs', 'standby.rs', 'verify.rs', 'selection.rs']) {
         await fs.writeFile(path.join(nativeRoot, 'windows-input', 'src', file), '');
       }
 
@@ -134,7 +134,7 @@ describe('Windows remote-desktop input dev build', () => {
     await fs.writeFile(path.join(nativeRoot, '.cargo', 'config.toml'), '');
     await fs.writeFile(path.join(nativeRoot, 'windows-input', 'Cargo.toml'), '[package]\n');
     await fs.writeFile(path.join(nativeRoot, 'windows-input', 'Cargo.lock'), '');
-    for (const file of ['main.rs', 'desktop.rs', 'privacy.rs', 'verify.rs', 'selection.rs']) {
+    for (const file of ['main.rs', 'clipboard.rs', 'desktop.rs', 'mute.rs', 'editable.rs', 'privacy.rs', 'standby.rs', 'verify.rs', 'selection.rs']) {
       await fs.writeFile(path.join(nativeRoot, 'windows-input', 'src', file), '');
     }
 

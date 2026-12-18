@@ -1751,6 +1751,27 @@ describe("cindy_ghosts · ghost_forge(锻造)", () => {
     expect((await handleForgeGuide(sectionedDeps())).content[0].text).not.toContain('"pages"');
   });
 
+  it("ghost_forge_scaffold 分别传递用户简介和召回场景", async () => {
+    const { Client } = await import("@modelcontextprotocol/sdk/client/index.js");
+    const { InMemoryTransport } = await import("@modelcontextprotocol/sdk/inMemory.js");
+    const forgeScaffold = vi.fn(fakeDeps().forgeScaffold);
+    const server = createCindyGhostsMcpServer(fakeDeps({ forgeScaffold }));
+    const client = new Client({ name: "scaffold", version: "1" });
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await server.connect(st);
+    await client.connect(ct);
+    try {
+      const input = {
+        dir: "/src/agenda", template: "plain", id: "agenda", name: "日程助手",
+        description: "从今天的日程里找出空档。", whenToUse: "查询空闲时段、安排会面时",
+      };
+      await client.callTool({ name: "ghost_forge_scaffold", arguments: input });
+      expect(forgeScaffold).toHaveBeenCalledWith(input);
+    } finally {
+      await client.close();
+    }
+  });
+
   it("forge_scaffold 透传模板和创建文件；目标存在时标 isError", async () => {
     const okResult = await handleForgeScaffold(fakeDeps(), {
       dir: "/src/my-ghost",
@@ -1814,11 +1835,7 @@ describe("cindy_ghosts · ghost_forge(锻造)", () => {
   });
 
   it("forge_pack 仅在传入时把 icon_source / intent 映射给 host", async () => {
-    const requests: Array<{
-      dir: string;
-      iconSource?: string;
-      intent?: "publish";
-    }> = [];
+    const requests: Array<Parameters<CindyGhostsMcpDeps["forgePack"]>[0]> = [];
     const deps = fakeDeps({
       forgePack: async (request) => {
         requests.push(request);
@@ -1838,6 +1855,7 @@ describe("cindy_ghosts · ghost_forge(锻造)", () => {
       icon_source: `cindy-media://blobs/${"a".repeat(64)}.png`,
     });
     await handleForgePack(deps, { dir: "/src/default" });
+    await handleForgePack(deps, { dir: "/src/check", intent: "check" });
     await handleForgePack(deps, { dir: "/src/publish", intent: "publish" });
 
     expect(requests).toEqual([
@@ -1846,6 +1864,7 @@ describe("cindy_ghosts · ghost_forge(锻造)", () => {
         iconSource: `cindy-media://blobs/${"a".repeat(64)}.png`,
       },
       { dir: "/src/default" },
+      { dir: "/src/check", intent: "check" },
       { dir: "/src/publish", intent: "publish" },
     ]);
   });

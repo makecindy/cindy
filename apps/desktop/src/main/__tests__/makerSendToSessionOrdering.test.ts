@@ -48,6 +48,10 @@ const preloadSourcePath = resolve(__dirname, '..', '..', 'preload', 'preload.ts'
 const preloadSource = readFileSync(preloadSourcePath, 'utf8').replace(/\r\n?/g, '\n');
 const useOrcaWorkerSelectionSourcePath = resolve(__dirname, '..', '..', 'renderer', 'features', 'cc-agent', 'hooks', 'useOrcaWorkerSelection.ts');
 const useOrcaWorkerSelectionSource = readFileSync(useOrcaWorkerSelectionSourcePath, 'utf8').replace(/\r\n?/g, '\n');
+const workerArchiveSource = readFileSync(
+  resolve(__dirname, '..', '..', 'renderer', 'features', 'cc-agent', 'workerArchive.ts'),
+  'utf8',
+).replace(/\r\n?/g, '\n');
 
 describe('sendToSession ordering', () => {
   it('guards Cindy Make direct sends without reentering the session send lock', () => {
@@ -275,6 +279,7 @@ describe('sendToSession ordering', () => {
       'dispatchOrEnqueueOrcaInterAgentMessage: OrcaInterAgentDispatcher',
     );
     expect(dispatcherWiring).not.toContain('useHostSendTransaction');
+    expect(dispatcherWiring).toMatch(/prepareLiveModelGroupRoute: \(sessionId, hasImages\) =>\s*runDesktopModelGroupBeforeSend\(sessionId, \{[^}]*bootstrapAfterSwitch: true[^}]*hasImages/);
     expectOrder(dispatcherWiring, 'hasSendToSessionLock: (sessionId) => sendToSessionLocks.has(sessionId),', 'withSendToSessionLock,');
     expectOrder(dispatcherWiring, 'withSendToSessionLock,', 'prepareUnhealthySession: (sessionId) =>');
 
@@ -434,7 +439,8 @@ describe('sendToSession ordering', () => {
       'async function bootstrapSession(',
       'installLocalAgentVisibleSessionHost((localMaker) => {',
     );
-    expect(bootstrapBlock).toContain('createSessionWithRuntimePlugins(o, creationSignal, assertAccess)');
+    expect(bootstrapBlock).toContain('assertStartCurrent() { assertAccess?.(); }');
+    expect(bootstrapBlock).toContain('createSessionWithRuntimePlugins(o, creationSignal, creationObserver)');
     const runtimePluginBindingsSource = readFileSync(
       resolve(__dirname, '..', 'maker-ipc', 'runtimePluginTaskBindings.ts'),
       'utf8',
@@ -631,7 +637,10 @@ describe('sendToSession ordering', () => {
     );
     expect(setModelBlock).toContain('patch.effort = atomicSelection.effort;');
     expect(setModelBlock).toContain('patch.fastMode = atomicSelection.fastMode;');
-    expect(setModelBlock).toContain('await persistSessionFields(sessionId, patch, internalOptions.modelChoiceCommit');
+    const persistModelChoice = 'await persistSessionFields(sessionId, patch, modelChoiceCommit ? { modelChoiceCommit } : undefined)';
+    expect(setModelBlock).toContain(persistModelChoice);
+    expect(setModelBlock).toContain('const pendingCommit = internalOptions.modelChoiceCommit;');
+    expect(setModelBlock).toContain('{ ...pendingCommit, codexSourceReselection: reselectionReceipt } : pendingCommit');
     expect(setModelBlock).toContain('markRemoteSettingPersistedInsideHandler(response);');
     expect(setModelBlock).toContain('return Object.assign(response, {');
     expect(setModelBlock).not.toContain('return {\n          ...response,');
@@ -643,15 +652,15 @@ describe('sendToSession ordering', () => {
     expectOrder(
       setModelBlock,
       'applyRuntimeSelectionAxesWithRecovery({',
-      'await persistSessionFields(sessionId, patch, internalOptions.modelChoiceCommit',
+      persistModelChoice,
     );
     expectOrder(
       setModelBlock,
       'setSessionFastMode(sessionId, selectionToCommit.fastMode);',
-      'await persistSessionFields(sessionId, patch, internalOptions.modelChoiceCommit',
+      persistModelChoice,
     );
     expect(setModelBlock.lastIndexOf('agentSwitchPending.clear(sessionId);')).toBeGreaterThan(
-      setModelBlock.indexOf('await persistSessionFields(sessionId, patch, internalOptions.modelChoiceCommit'),
+      setModelBlock.indexOf(persistModelChoice),
     );
     expectOrder(
       setModelBlock,
@@ -1029,11 +1038,17 @@ describe('sendToSession ordering', () => {
   });
 
   it('clears pending auto-bridge state before archive and end-team abort paths', () => {
+    const archiveCleanup = extractBetween(
+      orcaTeamServiceSource,
+      'function clearArchiveState(',
+      'async function reportWorkerArchived(',
+    );
     const serviceArchiveBlock = extractBetween(
       orcaTeamServiceSource,
       'async function archiveWorker(params: {',
       'function queuedMessageSource(',
     );
+    const localArchive = extractBetween(serviceArchiveBlock, 'if (!remote) {', '\n    try {');
 
     const desktopEndBinding = extractDesktopOrcaTeamEndBindingSource();
     expect(desktopEndBinding).toContain('clearAutoBridgeState: id => orcaTeamService.clearAutoBridgeState(id),');
@@ -1041,16 +1056,17 @@ describe('sendToSession ordering', () => {
     expect(orcaTeamEndSource).not.toContain('clearWorkerAutoBridgeState');
     expectOrder(orcaTeamEndSource, 'clearAutoBridgeState(w.sessionId);', 'await sess.abort();');
     expect(source).toContain('archiveWorker: (params) => orcaTeamService.archiveWorker(params),');
-    expect(serviceArchiveBlock).toContain('clearRuntimeState(worker.sessionId);');
+    expect(archiveCleanup).toContain('clearRuntimeState(link.workerSessionId);');
     expect(serviceArchiveBlock).toContain("await closeWorkerSessionBestEffort(worker.sessionId, 'archiveWorker', params.beforeArchive);");
     expect(serviceArchiveBlock).toContain('const archiveSession = () => deps.archiveWorkerSession(worker.sessionId, params.beforeArchive);');
     expect(serviceArchiveBlock).toContain('if (params.writer) await params.writer.archive(worker, archiveSession);');
     expect(serviceArchiveBlock).toContain('else await archiveSession();');
     expect(serviceArchiveBlock).toContain("await deps.updateWorkerStatus(worker.id, 'done');");
-    expectOrder(serviceArchiveBlock, 'clearRuntimeState(worker.sessionId);', "await closeWorkerSessionBestEffort(worker.sessionId, 'archiveWorker', params.beforeArchive);");
+    expectOrder(localArchive, 'clearArchiveState(link);', "await closeWorkerSessionBestEffort(worker.sessionId, 'archiveWorker', params.beforeArchive);");
     expectOrder(serviceArchiveBlock, "await closeWorkerSessionBestEffort(worker.sessionId, 'archiveWorker', params.beforeArchive);", 'const archiveSession = () => deps.archiveWorkerSession(worker.sessionId, params.beforeArchive);');
     expectOrder(serviceArchiveBlock, 'const archiveSession = () => deps.archiveWorkerSession(worker.sessionId, params.beforeArchive);', 'if (params.writer) await params.writer.archive(worker, archiveSession);');
     expectOrder(serviceArchiveBlock, 'else await archiveSession();', "await deps.updateWorkerStatus(worker.id, 'done');");
+    expectOrder(serviceArchiveBlock, 'else await archiveSession();', 'if (remote) clearArchiveState(link);');
   });
 
   it('keeps worker idle/archive adapters passing the caller lead session id', () => {
@@ -1062,7 +1078,8 @@ describe('sendToSession ordering', () => {
     expect(workerAdapterBlock).toContain("ipcRenderer.invoke('maker:worker:acknowledge-done', {");
     expect(workerAdapterBlock).toContain('archiveWorker: (leadSessionId: string, workerId: string)');
     expect(workerAdapterBlock).toContain("ipcRenderer.invoke('maker:worker:archive', { leadSessionId, workerId })");
-    expect(useOrcaWorkerSelectionSource).toMatch(
+    expect(useOrcaWorkerSelectionSource).toContain('archiveOrcaWorker(leadSessionId, workerId, refresh)');
+    expect(workerArchiveSource).toMatch(
       /orcaWorkflowsFor\(leadSessionId\)\s*\.archiveWorker\(leadSessionId, workerId\)/,
     );
   });

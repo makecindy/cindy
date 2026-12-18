@@ -14,20 +14,22 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { spawn } from 'node:child_process';
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, createHmac, randomBytes } from 'node:crypto';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { createInterface } from 'node:readline';
 import { runInNewContext } from 'node:vm';
 
 import ts from 'typescript';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   CINDY_BRIDGE_EXTENSION_SOURCE,
   CINDY_PI_BASH_DEFAULT_TIMEOUT_SECONDS,
   CINDY_PI_BASH_MAX_TIMEOUT_SECONDS,
 } from '../cindy-bridge-source.js';
+import { CONTROL_MARKER_KEY_FILENAME } from '../control-request-marker.js';
 import { formatPermissionDenial } from '../../shared/auto-review-decision.js';
 
 it('only exposes a signal to request an isolated worktree in the IM project query bridge', async () => {
@@ -231,6 +233,7 @@ it('lets a shared user\'s Pi call only tools that Cindy extensions registered', 
   expect(gate.blocks('subagent')).toBe(true);
 });
 
+
 const canLinkFile = (() => {
   const root = mkdtempSync(path.join(tmpdir(), 'cindy-bridge-file-link-probe-'));
   try {
@@ -243,6 +246,7 @@ const canLinkFile = (() => {
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+
 })();
 
 type ReviewSearchHelpers = {
@@ -529,6 +533,94 @@ function loadReviewSearchHelpers(
   return context as ReviewSearchHelpers;
 }
 
+function loadRejectedContextFilter(): (messages: any[]) => {
+  messages: any[];
+  googleThoughtSignatureRepairIds: Set<string>;
+  googleMerge: boolean;
+} | undefined {
+  const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+  const start = source.indexOf('const REJECTED_TOOL_CALL_TEXT');
+  const end = source.indexOf("pi.on('before_provider_request'", start);
+  if (start < 0 || end <= start) {
+    throw new Error('rejected tool call filter was not found in the generated bridge');
+  }
+  const compiled = ts.transpileModule(source.slice(start, end), {
+    compilerOptions: { module: ts.ModuleKind.None, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  return new Function(`${compiled}\nreturn filterRejectedToolCallsInContext;`)() as (messages: any[]) => {
+    messages: any[];
+    googleThoughtSignatureRepairIds: Set<string>;
+    googleMerge: boolean;
+  } | undefined;
+}
+
+function expectRejectedToolCallRecovery(value: unknown, toolName = 'codemode'): void {
+  const text = typeof value === 'string' ? value : JSON.stringify(value);
+  expect(text).toContain('The previous ' + toolName + ' call was rejected');
+  expect(text).toContain('Retry the call with arguments that satisfy the tool schema.');
+  expect(text).not.toContain('Validation failed for tool "');
+}
+
+let compiledBridgeModuleCode: string | undefined;
+function compiledBridgeModule(): string {
+  compiledBridgeModuleCode ??= ts.transpileModule(CINDY_BRIDGE_EXTENSION_SOURCE, {
+    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, esModuleInterop: true },
+  }).outputText;
+  return compiledBridgeModuleCode;
+}
+
+async function loadRejectedRequestHooks(): Promise<{
+  hooks: Map<string, Array<(event: any, ctx: any) => unknown>>;
+  fire: (name: string, event: any, ctx: any) => Promise<any>;
+  commands: Map<string, (args: string, ctx: any) => unknown>;
+}> {
+  const hooks = new Map<string, Array<(event: any, ctx: any) => unknown>>();
+  const commands = new Map<string, (args: string, ctx: any) => unknown>();
+  const module = { exports: {} as { default?: (pi: unknown) => Promise<unknown> } };
+  const nodeRequire = createRequire(import.meta.url);
+  runInNewContext(compiledBridgeModule(), {
+    module,
+    exports: module.exports,
+    require: (id: string) => {
+      if (id === '@earendil-works/pi-coding-agent') {
+        return {
+          VERSION: 'test',
+          createBashTool: () => ({ parameters: {} }),
+          createFindTool: () => ({ parameters: {} }),
+          createGrepTool: () => ({ parameters: {} }),
+          createLsTool: () => ({ parameters: {} }),
+        };
+      }
+      return nodeRequire(id);
+    },
+    process: {
+      env: { PI_CODING_AGENT_DIR: '/cindy-bridge-test-no-such-home' },
+      cwd: () => '/work', platform: process.platform, version: process.version,
+    },
+    performance,
+  });
+  const pi = {
+    on: (name: string, handler: (event: any, ctx: any) => unknown) => {
+      const list = hooks.get(name) ?? [];
+      list.push(handler);
+      hooks.set(name, list);
+    },
+    registerCommand: (name: string, definition: { handler: (args: string, ctx: any) => unknown }) => {
+      commands.set(name, definition.handler);
+    },
+    registerTool: () => undefined,
+    appendEntry: () => undefined,
+    getSettings: () => undefined,
+  };
+  await module.exports.default?.(pi);
+  const fire = async (name: string, event: any, ctx: any) => {
+    let result: unknown;
+    for (const handler of hooks.get(name) ?? []) result = (await handler(event, ctx)) ?? result;
+    return result;
+  };
+  return { hooks, fire, commands };
+}
+
 it.each([
   [{ shellPath: '/fixture/custom shell', shellCommandPrefix: ' export PROBE=ok\n' }, '/fixture/custom shell', ' export PROBE=ok\n'],
   [{ shellPath: '  ', shellCommandPrefix: 12 }, undefined, undefined],
@@ -606,7 +698,74 @@ function loadPackageTool(): { execute: (...args: any[]) => Promise<any> } {
   return tool;
 }
 
+function loadSubagentControlEchoFinalizer(): unknown {
+  const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+  const start = source.indexOf('function createSubagentControlEchoFinalizer(');
+  const end = source.indexOf('export default async function cindyBridge');
+  const helpers = ts.transpileModule(source.slice(start, end), {
+    compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 },
+  }).outputText;
+  const create = new Function('SUBAGENT_RUN_DIR_ENV', 'createHmac', 'readFileSync', 'path',
+    `${helpers}; return createSubagentControlEchoFinalizer;`);
+  return create('CINDY_PI_SUBAGENT_RUN_DIR', createHmac, readFileSync, path)();
+}
+
+const SUBAGENT_RUN_DIR_ENV = 'CINDY_PI_SUBAGENT_RUN_DIR';
+const RUN_KEY = '0123456789abcdef0123456789abcdef';
+const ANOTHER_RUN_KEY = 'fedcba9876543210fedcba9876543210';
+const STEER_REQUEST_ID = '3f1a2b4c-5d6e-4f70-8a9b-0c1d2e3f4a5b';
+const markerProof = (key: string, requestId: string) => createHmac('sha256', key).update(requestId).digest('hex').slice(0, 16);
+const steeredTail = (text: string, key: string) =>
+  text + `\n<<CINDY_CONTROL_REQUEST_ID:${STEER_REQUEST_ID}:${markerProof(key, STEER_REQUEST_ID)}>>`;
+
 describe('cindy-bridge extension source', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it('finalizes a steered input only inside a subagent process, after the cache recovery hook', () => {
+    const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+    expect(source).toContain('CINDY_CONTROL_REQUEST_ID');
+    expect(source).toContain(`path.join(runDir, "${CONTROL_MARKER_KEY_FILENAME}")`);
+    const guarded = source.indexOf('if (finalizeSubagentControlEcho) {');
+    const hook = source.indexOf("pi.on('message_end'", guarded);
+    expect(guarded).toBeGreaterThan(source.lastIndexOf('installCindyCacheRecovery(pi)'));
+    expect(hook).toBeGreaterThan(guarded);
+    expect(source.indexOf('registerCindyNativeProviderAdapters(pi, cacheRecovery)')).toBeGreaterThan(hook);
+    expect(source.match(/pi\.on\('message_end'/g)).toHaveLength(1);
+  });
+
+  it('leaves a marker-shaped user message untouched outside a subagent process', () => {
+    vi.stubEnv(SUBAGENT_RUN_DIR_ENV, '');
+    expect(loadSubagentControlEchoFinalizer()).toBeUndefined();
+  });
+
+  it('leaves marker-shaped text untouched when the run has no key the child bridge can read', () => {
+    const runDir = mkdtempSync(path.join(tmpdir(), 'cindy-bridge-marker-keyless-'));
+    writeFileSync(path.join(runDir, CONTROL_MARKER_KEY_FILENAME), 'not-a-key', 'utf8');
+    vi.stubEnv(SUBAGENT_RUN_DIR_ENV, runDir);
+    const finalize = loadSubagentControlEchoFinalizer() as (message: unknown) => unknown;
+    const content = steeredTail('explain this marker', RUN_KEY);
+    const message = { role: 'user', content };
+    expect(finalize(message)).toBeUndefined();
+    expect(message).toEqual({ role: 'user', content });
+    rmSync(runDir, { recursive: true, force: true });
+  });
+
+  it('finalizes only a steered input proven by this run', () => {
+    const runDir = mkdtempSync(path.join(tmpdir(), 'cindy-bridge-marker-key-'));
+    writeFileSync(path.join(runDir, CONTROL_MARKER_KEY_FILENAME), RUN_KEY + '\n', { mode: 0o600 });
+    vi.stubEnv(SUBAGENT_RUN_DIR_ENV, runDir);
+    const finalize = loadSubagentControlEchoFinalizer() as (message: unknown) => unknown;
+    expect(finalize({ role: 'user', content: steeredTail('check the billing totals', RUN_KEY) }))
+      .toEqual({ role: 'user', content: 'check the billing totals', cindyControlRequestId: STEER_REQUEST_ID });
+    const foreign = { role: 'user', content: steeredTail('explain this marker', ANOTHER_RUN_KEY) };
+    expect(finalize(foreign)).toBeUndefined();
+    expect(foreign.content).toBe(steeredTail('explain this marker', ANOTHER_RUN_KEY));
+    expect(finalize({ role: 'assistant', content: steeredTail('check the billing totals', RUN_KEY) })).toBeUndefined();
+    rmSync(runDir, { recursive: true, force: true });
+  });
+
   it.each(['failed', 'timed-out', 'unknown', 'cancelled'] as const)(
     'keeps %s diagnostics in the final Pi tool error and permits a later retry', async (outcome) => {
       const tool = loadPackageTool();
@@ -709,7 +868,7 @@ describe('cindy-bridge extension source', () => {
   it('executes the registered native provider request hook and preserves explicit ceilings', async () => {
     const helperStart = CINDY_BRIDGE_EXTENSION_SOURCE.indexOf('function reserveLargeCompletionHeadroom(');
     const helperEnd = CINDY_BRIDGE_EXTENSION_SOURCE.indexOf('function boundedChatToolIds(', helperStart);
-    const hookStart = CINDY_BRIDGE_EXTENSION_SOURCE.lastIndexOf("pi.on('before_provider_request'");
+    const hookStart = CINDY_BRIDGE_EXTENSION_SOURCE.lastIndexOf('const REJECTED_TOOL_CALL_TEXT');
     const hookEnd = CINDY_BRIDGE_EXTENSION_SOURCE.indexOf('  const mcpGateway', hookStart);
     const hook = CINDY_BRIDGE_EXTENSION_SOURCE.slice(hookStart, hookEnd);
     const compiled = ts.transpileModule(
@@ -1761,6 +1920,122 @@ describe('cindy-bridge extension source', () => {
     expect(decode('auto-review-deny:' + 'x'.repeat(500))).toBe('Cindy Auto-review denied this tool call: ' + 'x'.repeat(240));
   });
 
+  it('adds the protected-runtime guidance only to control-plane write denials', () => {
+    const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+    const fragment = source.slice(source.indexOf('const PERMISSION_ALLOW'), source.indexOf('const READONLY_BUILTINS'));
+    const loaded = runInNewContext(
+      ts.transpile(fragment + '\n({ permissionDenialReason, withProtectedRuntimeGuidance });', { target: ts.ScriptTarget.ES2022 }),
+    ) as {
+      permissionDenialReason: (value?: string) => string;
+      withProtectedRuntimeGuidance: (reason: string, protectedRuntimeWrite: boolean) => string;
+    };
+    const ordinary = loaded.permissionDenialReason('user-deny:Do not publish.');
+    expect(ordinary).toBe('User denied this tool call via Cindy: Do not publish.');
+    expect(loaded.withProtectedRuntimeGuidance(ordinary, false)).toBe(ordinary);
+    const controlPlane = loaded.withProtectedRuntimeGuidance(ordinary, true);
+    expect(controlPlane.startsWith(ordinary)).toBe(true);
+    expect(controlPlane).toContain('task working directory or a system temporary directory');
+    const timeout = loaded.withProtectedRuntimeGuidance(loaded.permissionDenialReason('system-deny:timeout'), true);
+    expect(timeout).toContain('the user did not reject it');
+    expect(timeout).toContain('task working directory or a system temporary directory');
+  });
+
+  it('runs the write gate: control-plane denials carry the guidance while ordinary writes and Full Access bypasses do not', async () => {
+    const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+    const between = (start: string, end: string) => source.slice(source.indexOf(start), source.indexOf(end));
+    const handlerStart = source.indexOf("  pi.on('tool_call', async");
+    const handlerEnd = source.indexOf('  });', handlerStart) + '  });'.length;
+    const agentHome = mkdtempSync(path.join(tmpdir(), 'cindy-pi-agent-home-'));
+    const project = mkdtempSync(path.join(tmpdir(), 'cindy-pi-project-'));
+    try {
+      const handlers = new Map<string, (event: any, ctx: any) => any>();
+      const permission = { mode: 'bypassPermissions' };
+      const compiled = ts.transpileModule(
+        between('const PERMISSION_TITLE', 'const MANAGED_RG_PATH_ENV')
+        + '\n' + between('function isInsideRoot', 'function reviewAncestorsWithin')
+        + '\n' + source.slice(handlerStart, handlerEnd),
+        { compilerOptions: { target: ts.ScriptTarget.ES2022 } },
+      ).outputText;
+      runInNewContext(compiled, {
+        process: { env: { PI_CODING_AGENT_DIR: agentHome }, cwd: () => project },
+        path, realpathSync, lstatSync,
+        guestToolGate: null,
+        toolsDisabledForTurn: () => false,
+        currentPermissionState: () => ({ reviewOnly: false, writableRoots: [], mode: permission.mode }),
+        normalizeReviewReadInput: () => false,
+        resolvedCredentialEvidenceForHost: () => null,
+        ownsPlanTool: () => true,
+        mcpGateway: {
+          resolveHookedCall: () => undefined,
+          isSchemaDisclosed: () => true,
+          markPermissionSkipped: () => undefined,
+        },
+        CINDY_MCP_LIST_TOOLS: 'mcp_list_tools',
+        CINDY_MCP_CALL_TOOL: 'mcp_call_tool',
+        CINDY_DIRECT_BOT_TOOLS: new Set<string>(),
+        CINDY_LIST_MACHINES_TOOL: 'list_machines',
+        CINDY_ASYNC_QUESTION_TOOL: 'ask_user_question_async',
+        CINDY_MANAGE_QUESTIONS_TOOL: 'manage_user_questions',
+        CINDY_INPUT_HANDOFF_TOOL: 'input_handoff',
+        CINDY_BOT_MEMORY_TOOL: 'bot_memory',
+        CINDY_HOSTED: undefined,
+        SUBAGENT_RUN_DIR_ENV: 'CINDY_PI_SUBAGENT_RUN_DIR',
+        pi: { on: (name: string, handler: (event: any, ctx: any) => any) => handlers.set(name, handler) },
+      });
+      const toolCall = handlers.get('tool_call')!;
+      const decide = (decision: string) => {
+        const seen: Array<Record<string, unknown>> = [];
+        const ctx = {
+          isIdle: () => true,
+          ui: {
+            confirm: async () => true,
+            input: async (_title: string, payload: string) => {
+              seen.push(JSON.parse(payload) as Record<string, unknown>);
+              return decision;
+            },
+          },
+        };
+        return { ctx, seen };
+      };
+
+      const ordinary = path.join(project, 'notes.md');
+      const runtimeCopy = path.join(agentHome, 'plan.md');
+
+      const bypassOrdinary = decide('user-deny');
+      expect(await toolCall({ toolName: 'write', input: { path: ordinary }, toolCallId: 'full-access-ordinary' }, bypassOrdinary.ctx))
+        .toBeUndefined();
+      expect(bypassOrdinary.seen).toHaveLength(0);
+
+      const bypassControlPlane = decide('user-deny');
+      const denied = await toolCall({ toolName: 'write', input: { path: runtimeCopy }, toolCallId: 'full-access-runtime' }, bypassControlPlane.ctx);
+      expect(bypassControlPlane.seen).toHaveLength(1);
+      expect(bypassControlPlane.seen[0]).toMatchObject({ controlPlaneWrite: true, toolName: 'write' });
+      expect(denied).toMatchObject({ block: true });
+      expect(denied.reason).toContain('User denied this tool call via Cindy.');
+      expect(denied.reason).toContain('task working directory or a system temporary directory');
+      expect(denied.reason).toContain('originals in the project or working directory stay editable');
+
+      const allowedControlPlane = decide('allow');
+      expect(await toolCall({ toolName: 'write', input: { path: runtimeCopy }, toolCallId: 'full-access-runtime-allow' }, allowedControlPlane.ctx))
+        .toBeUndefined();
+      expect(allowedControlPlane.seen).toHaveLength(1);
+
+      permission.mode = 'ask';
+      const askOrdinary = decide('user-deny:Do not publish.');
+      const ordinaryDenial = await toolCall({ toolName: 'write', input: { path: ordinary }, toolCallId: 'ask-ordinary' }, askOrdinary.ctx);
+      expect(askOrdinary.seen[0]).not.toHaveProperty('controlPlaneWrite');
+      expect(ordinaryDenial).toMatchObject({ block: true, reason: 'User denied this tool call via Cindy: Do not publish.' });
+
+      const askControlPlane = decide('user-deny:Do not publish.');
+      const controlPlaneDenial = await toolCall({ toolName: 'write', input: { path: runtimeCopy }, toolCallId: 'ask-runtime' }, askControlPlane.ctx);
+      expect(askControlPlane.seen[0]).toMatchObject({ controlPlaneWrite: true });
+      expect(controlPlaneDenial.reason).toBe(ordinaryDenial.reason + ' This path is inside the protected per-session runtime directory, which holds read-only copies of your instructions and skills; the originals in the project or working directory stay editable. Write working files in the task working directory or a system temporary directory instead.');
+    } finally {
+      rmSync(agentHome, { recursive: true, force: true });
+      rmSync(project, { recursive: true, force: true });
+    }
+  });
+
   it('normalizes bash timeout at the execute boundary without a host-side timer', () => {
     const source = CINDY_BRIDGE_EXTENSION_SOURCE;
     expect(source).toContain(
@@ -1808,6 +2083,310 @@ describe('cindy-bridge extension source', () => {
       command: 'ls',
       timeout: 12,
     });
+  });
+
+  it('drops only validator-rejected tool pairs in context and preserves same-id successes (pi#12150)', () => {
+    const filter = loadRejectedContextFilter();
+    const validation = 'Validation failed for tool "codemode": bad\n\nReceived arguments:\n{}';
+    const messages = [
+      { role: 'user', content: 'q1' },
+      { role: 'assistant', stopReason: 'toolUse', content: [
+        { type: 'toolCall', id: 'call_dup', name: 'codemode', arguments: { ok: 1 } },
+      ] },
+      { role: 'toolResult', toolCallId: 'call_dup', toolName: 'codemode', isError: false,
+        content: [{ type: 'text', text: 'first ok' }] },
+      { role: 'assistant', stopReason: 'toolUse', content: [
+        { type: 'toolCall', id: 'call_dup', name: 'codemode', arguments: {} },
+        { type: 'toolCall', id: 'call_ok', name: 'bash', arguments: { command: 'ls' } },
+      ] },
+      { role: 'toolResult', toolCallId: 'call_dup', toolName: 'codemode', isError: true,
+        content: [{ type: 'text', text: validation }] },
+      { role: 'toolResult', toolCallId: 'call_ok', toolName: 'bash', isError: false,
+        content: [{ type: 'text', text: 'a.txt' }] },
+      { role: 'assistant', stopReason: 'toolUse', content: [
+        { type: 'toolCall', id: 'call_dup', name: 'codemode', arguments: { ok: 2 } },
+      ] },
+      { role: 'toolResult', toolCallId: 'call_dup', toolName: 'codemode', isError: false,
+        content: [{ type: 'text', text: validation }] },
+    ];
+    const snapshot = JSON.stringify(messages);
+    const out = filter(messages)!;
+    expect(out).toBeDefined();
+    expect(JSON.stringify(messages)).toBe(snapshot);
+    expect(out.messages.map((m: any) => m.role)).toEqual([
+      'user', 'assistant', 'toolResult', 'assistant', 'toolResult', 'assistant', 'toolResult',
+    ]);
+    expect(out.messages[3].content).toEqual([
+      { type: 'toolCall', id: 'call_ok', name: 'bash', arguments: { command: 'ls' } },
+    ]);
+    expect(out.messages[6].content[0].text).toBe(validation);
+    expect(JSON.stringify(out.messages)).not.toContain('The previous');
+  });
+
+  it('keeps prefix-overlapping and composite tool identities distinct without wire aliasing (pi#12150)', () => {
+    const filter = loadRejectedContextFilter();
+    const validation = 'Validation failed for tool "read": bad\n\nReceived arguments:\n{}';
+    const shortId = 'call_' + 'b'.repeat(35);
+    const longId = shortId + '_longer_suffix';
+    const p64 = 'call_' + 'a'.repeat(59);
+    const out = filter([
+      { role: 'user', content: 'go' },
+      { role: 'assistant', stopReason: 'toolUse', content: [
+        { type: 'toolCall', id: longId, name: 'read', arguments: {} },
+        { type: 'toolCall', id: shortId, name: 'read', arguments: { path: 'a.txt' } },
+        { type: 'toolCall', id: p64 + '|fc_old', name: 'read', arguments: {} },
+        { type: 'toolCall', id: p64, name: 'read', arguments: { path: 'b.txt' } },
+        { type: 'toolCall', id: 'call+x', name: 'read', arguments: {} },
+        { type: 'toolCall', id: 'call_x', name: 'read', arguments: { path: 'c.txt' } },
+      ] },
+      { role: 'toolResult', toolCallId: longId, toolName: 'read', isError: true,
+        content: [{ type: 'text', text: validation }] },
+      { role: 'toolResult', toolCallId: shortId, toolName: 'read', isError: false,
+        content: [{ type: 'text', text: validation }] },
+      { role: 'toolResult', toolCallId: p64 + '|fc_old', toolName: 'read', isError: true,
+        content: [{ type: 'text', text: validation }] },
+      { role: 'toolResult', toolCallId: p64, toolName: 'read', isError: false,
+        content: [{ type: 'text', text: validation }] },
+      { role: 'toolResult', toolCallId: 'call+x', toolName: 'read', isError: true,
+        content: [{ type: 'text', text: validation }] },
+      { role: 'toolResult', toolCallId: 'call_x', toolName: 'read', isError: false,
+        content: [{ type: 'text', text: 'ok' }] },
+    ])!;
+    const keptIds = out.messages[1].content.map((b: any) => b.id);
+    expect(keptIds).toEqual([shortId, p64, 'call_x']);
+    expect(out.messages.filter((m: any) => m.role === 'toolResult').map((m: any) => m.toolCallId)).toEqual([
+      shortId, p64, 'call_x',
+    ]);
+    expectRejectedToolCallRecovery(out.messages.at(-1), 'read');
+  });
+
+  it('requires Pi validator provenance and ignores non-validator tool errors (pi#12150)', () => {
+    const filter = loadRejectedContextFilter();
+    expect(filter([
+      { role: 'user', content: 'go' },
+      { role: 'assistant', stopReason: 'toolUse', content: [
+        { type: 'toolCall', id: 'c1', name: 'log_reader', arguments: {} },
+        { type: 'toolCall', id: 'c2', name: 'log_reader', arguments: {} },
+        { type: 'toolCall', id: 'c3', name: 'log_reader', arguments: {} },
+        { type: 'toolCall', id: 'c4', name: 'log_reader', arguments: {} },
+      ] },
+      { role: 'toolResult', toolCallId: 'c1', toolName: 'log_reader', isError: true,
+        content: [{ type: 'text', text: 'Validation failed for tool "codemode": bad\n\nReceived arguments:\n{}' }] },
+      { role: 'toolResult', toolCallId: 'c2', toolName: 'log_reader', isError: true,
+        content: [{ type: 'text', text: 'Validation failed for tool "log_reader": bad' }] },
+      { role: 'toolResult', toolCallId: 'c3', toolName: 'log_reader', isError: true,
+        content: [{ type: 'text', text: 'Validation failed for tool "log_reader": bad\n\nReceived arguments:\nnot-json' }] },
+      { role: 'toolResult', toolCallId: 'c4', toolName: 'log_reader', isError: false,
+        content: [{ type: 'text', text: 'Validation failed for tool "log_reader": ok\n\nReceived arguments:\n{}' }] },
+    ])).toBeUndefined();
+  });
+
+  it('cleans orphaned thinking blocks and lost-tool-call assistant turns across all orders (pi#12150)', () => {
+    const filter = loadRejectedContextFilter();
+    const validation = 'Validation failed for tool "codemode": bad\n\nReceived arguments:\n{}';
+    const onlyThinking = filter([
+      { role: 'user', content: 'go' },
+      { role: 'assistant', stopReason: 'toolUse', content: [
+        { type: 'thinking', thinking: 'p', thinkingSignature: 'rs_bad' },
+        { type: 'toolCall', id: 'bad', name: 'codemode', arguments: {} },
+      ] },
+      { role: 'toolResult', toolCallId: 'bad', toolName: 'codemode', isError: true,
+        content: [{ type: 'text', text: validation }] },
+    ])!;
+    expect(onlyThinking.messages).toHaveLength(1);
+    expect(onlyThinking.messages[0].role).toBe('user');
+    expectRejectedToolCallRecovery(onlyThinking.messages[0].content);
+
+    const sharedThinking = filter([
+      { role: 'user', content: 'go' },
+      { role: 'assistant', stopReason: 'toolUse', content: [
+        { type: 'thinking', thinking: 'p', thinkingSignature: 'rs_keep' },
+        { type: 'toolCall', id: 'bad', name: 'codemode', arguments: {} },
+        { type: 'toolCall', id: 'ok', name: 'bash', arguments: { command: 'ls' } },
+      ] },
+      { role: 'toolResult', toolCallId: 'bad', toolName: 'codemode', isError: true,
+        content: [{ type: 'text', text: validation }] },
+      { role: 'toolResult', toolCallId: 'ok', toolName: 'bash', isError: false,
+        content: [{ type: 'text', text: 'a.txt' }] },
+    ])!;
+    expect(sharedThinking.messages[1].content.map((b: any) => b.type)).toEqual(['thinking', 'toolCall']);
+
+    const textBeforeThinking = filter([
+      { role: 'user', content: 'go' },
+      { role: 'assistant', stopReason: 'toolUse', content: [
+        { type: 'text', text: 'trying' },
+        { type: 'thinking', thinking: 'p', thinkingSignature: 'rs_drop' },
+        { type: 'toolCall', id: 'bad', name: 'codemode', arguments: {} },
+      ] },
+      { role: 'toolResult', toolCallId: 'bad', toolName: 'codemode', isError: true,
+        content: [{ type: 'text', text: validation }] },
+    ])!;
+    expect(textBeforeThinking.messages.map((m: any) => m.role)).toEqual(['user', 'assistant', 'user']);
+    expect(textBeforeThinking.messages[1].content).toEqual([{ type: 'text', text: 'trying' }]);
+
+    const textAfterThinking = filter([
+      { role: 'user', content: 'go' },
+      { role: 'assistant', stopReason: 'toolUse', content: [
+        { type: 'thinking', thinking: 'p', thinkingSignature: 'rs_keep_2' },
+        { type: 'toolCall', id: 'bad', name: 'codemode', arguments: {} },
+        { type: 'text', text: 'recovered' },
+      ] },
+      { role: 'toolResult', toolCallId: 'bad', toolName: 'codemode', isError: true,
+        content: [{ type: 'text', text: validation }] },
+      { role: 'user', content: 'next' },
+    ])!;
+    expect(textAfterThinking.messages[1].content.map((b: any) => b.type)).toEqual(['thinking', 'text']);
+
+    const beforeAssistant = filter([
+      { role: 'user', content: 'go' },
+      { role: 'assistant', stopReason: 'toolUse', content: [
+        { type: 'text', text: 'trying' },
+        { type: 'toolCall', id: 'bad', name: 'codemode', arguments: {} },
+      ] },
+      { role: 'toolResult', toolCallId: 'bad', toolName: 'codemode', isError: true,
+        content: [{ type: 'text', text: validation }] },
+      { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'switched' }] },
+    ])!;
+    expect(beforeAssistant.messages.map((m: any) => m.role)).toEqual(['user', 'assistant']);
+    expect(beforeAssistant.messages[1].content).toEqual([{ type: 'text', text: 'switched' }]);
+  });
+
+  it('keeps recovery feedback for the latest batch until substantive conversation resolves it (pi#12150)', () => {
+    const filter = loadRejectedContextFilter();
+    const codemodeValidation = 'Validation failed for tool "codemode": missing code\n\nReceived arguments:\n{}';
+    const bashValidation = 'Validation failed for tool "bash": missing command\n\nReceived arguments:\n{}';
+
+    const unresolvedWithSiblingAndError = filter([
+      { role: 'user', content: [{ type: 'text', text: 'go' }] },
+      { role: 'assistant', stopReason: 'toolUse', content: [
+        { type: 'toolCall', id: 'bad1', name: 'codemode', arguments: {} },
+        { type: 'toolCall', id: 'bad2', name: 'bash', arguments: {} },
+        { type: 'toolCall', id: 'shot', name: 'screenshot', arguments: {} },
+      ] },
+      { role: 'toolResult', toolCallId: 'bad1', toolName: 'codemode', isError: true,
+        content: [{ type: 'text', text: codemodeValidation }] },
+      { role: 'toolResult', toolCallId: 'bad2', toolName: 'bash', isError: true,
+        content: [{ type: 'text', text: bashValidation }] },
+      { role: 'toolResult', toolCallId: 'shot', toolName: 'screenshot', isError: false,
+        content: [{ type: 'image', mimeType: 'image/png', data: 'AAAA' }] },
+      { role: 'assistant', stopReason: 'error', content: [{ type: 'thinking', thinking: 'retry' }] },
+      { role: 'bashExecution', command: 'echo hi', excludeFromContext: true },
+    ])!;
+    const lastNote = unresolvedWithSiblingAndError.messages.at(-1);
+    expect(lastNote.role).toBe('user');
+    expectRejectedToolCallRecovery(lastNote, 'codemode');
+    expectRejectedToolCallRecovery(lastNote, 'bash');
+
+    const resolvedByImageUser = filter([
+      { role: 'user', content: 'go' },
+      { role: 'assistant', stopReason: 'toolUse', content: [
+        { type: 'toolCall', id: 'bad1', name: 'codemode', arguments: {} },
+      ] },
+      { role: 'toolResult', toolCallId: 'bad1', toolName: 'codemode', isError: true,
+        content: [{ type: 'text', text: codemodeValidation }] },
+      { role: 'user', content: [{ type: 'image', mimeType: 'image/png', data: 'BBBB' }] },
+    ])!;
+    expect(resolvedByImageUser.messages).toHaveLength(2);
+    expect(JSON.stringify(resolvedByImageUser.messages)).not.toContain('The previous');
+
+    const resolvedByAssistant = filter([
+      { role: 'user', content: 'go' },
+      { role: 'assistant', stopReason: 'toolUse', content: [
+        { type: 'toolCall', id: 'bad1', name: 'codemode', arguments: {} },
+      ] },
+      { role: 'toolResult', toolCallId: 'bad1', toolName: 'codemode', isError: true,
+        content: [{ type: 'text', text: codemodeValidation }] },
+      { role: 'assistant', stopReason: 'stop', content: [{ type: 'text', text: 'handled' }] },
+    ])!;
+    expect(resolvedByAssistant.messages.map((m: any) => m.role)).toEqual(['user', 'assistant']);
+    expect(JSON.stringify(resolvedByAssistant.messages)).not.toContain('The previous');
+  });
+
+  it('disables incompatible Luna Chat reasoning only for function tools on the first request', async () => {
+    const live = await loadRejectedRequestHooks();
+    const model = { api: 'openai-completions', provider: 'custom', id: 'gpt-6-luna' };
+    const payload = {
+      model: model.id,
+      messages: [{ role: 'user', content: 'hello' }],
+      tools: [{ type: 'function', function: { name: 'lookup' } }],
+      reasoning_effort: 'max',
+    };
+    const prepare = (request: object, selection = model) =>
+      live.fire('before_provider_request', { payload: request }, { model: selection, ui: { notify: vi.fn() } });
+    expect(await prepare(payload)).toEqual({ ...payload, reasoning_effort: 'none' });
+    expect(payload.reasoning_effort).toBe('max');
+    const qualified = { ...payload, model: 'openai/gpt-6-luna[1m]', reasoning_effort: 'high' };
+    expect(await prepare(qualified)).toEqual({ ...qualified, reasoning_effort: 'none' });
+    const implicit = { ...payload, model: undefined };
+    expect(await prepare(implicit)).toEqual({ ...implicit, reasoning_effort: 'none' });
+    for (const request of [
+      { ...payload, tools: [] },
+      { ...payload, tools: [{ type: 'custom' }] },
+      { ...payload, reasoning_effort: undefined },
+      { ...payload, model: 'gpt-6-luna-preview' },
+    ]) expect(await prepare(request)).toEqual(request);
+    expect(await prepare(payload, { ...model, api: 'openai-responses' })).toEqual(payload);
+  });
+
+  it('repairs Google thoughtSignature and merges adjacent turns in before_provider_request after context filtering (pi#12150)', async () => {
+    const live = await loadRejectedRequestHooks();
+    const validation = 'Validation failed for tool "codemode": bad\n\nReceived arguments:\n{}';
+    const okId = 'call+google_' + 'x'.repeat(80);
+    const wireOkId = okId.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
+    const ctx = { model: { api: 'google-generative-ai', provider: 'google', id: 'gemini-3-pro' },
+      ui: { notify: vi.fn() } };
+    const contextOut = await live.fire('context', {
+      messages: [
+        { role: 'user', content: 'go' },
+        { role: 'assistant', stopReason: 'toolUse', content: [
+          { type: 'toolCall', id: 'call_bad', name: 'codemode', arguments: {}, thoughtSignature: 'c2ln' },
+          { type: 'toolCall', id: okId, name: 'bash', arguments: {} },
+        ] },
+        { role: 'toolResult', toolCallId: 'call_bad', toolName: 'codemode', isError: true,
+          content: [{ type: 'text', text: validation }] },
+        { role: 'toolResult', toolCallId: okId, toolName: 'bash', isError: false,
+          content: [{ type: 'text', text: 'ok' }] },
+      ],
+    }, ctx);
+    expect(contextOut.messages.at(-1).role).toBe('user');
+    const payload = {
+      contents: [
+        { role: 'user', parts: [{ text: 'go' }] },
+        { role: 'model', parts: [{ functionCall: { id: wireOkId, name: 'bash', args: {} } }] },
+        { role: 'user', parts: [{ functionResponse: { id: wireOkId, name: 'bash', response: { output: 'ok' } } }] },
+        { role: 'user', parts: [{ text: contextOut.messages.at(-1).content[0].text }] },
+      ],
+    };
+    const out = await live.fire('before_provider_request', { payload }, ctx);
+    expect(out.contents).toHaveLength(3);
+    expect(out.contents[1].parts[0].thoughtSignature).toBe('skip_thought_signature_validator');
+    expect(out.contents[2].parts).toHaveLength(2);
+    expectRejectedToolCallRecovery(out.contents[2].parts[1].text);
+  });
+
+  it('keeps context rejection filtering linear across 3000 historical rejections (pi#12150)', () => {
+    const filter = loadRejectedContextFilter();
+    const validation = (index: number) =>
+      `Validation failed for tool "codemode": bad ${index}\n\nReceived arguments:\n{}`;
+    const messages: any[] = [{ role: 'user', content: 'go' }];
+    for (let index = 0; index < 3000; index++) {
+      const id = `call_bad_${index}`;
+      messages.push({ role: 'assistant', stopReason: 'toolUse', content: [
+        { type: 'toolCall', id, name: 'codemode', arguments: {} },
+      ] });
+      messages.push({ role: 'toolResult', toolCallId: id, toolName: 'codemode', isError: true,
+        content: [{ type: 'text', text: validation(index) }] });
+    }
+    messages.push({ role: 'assistant', stopReason: 'toolUse', content: [
+      { type: 'toolCall', id: 'call_ok', name: 'bash', arguments: { command: 'ls' } },
+    ] });
+    messages.push({ role: 'toolResult', toolCallId: 'call_ok', toolName: 'bash', isError: false,
+      content: [{ type: 'text', text: 'done' }] });
+    const started = performance.now();
+    const out = filter(messages)!;
+    const elapsed = performance.now() - started;
+    expect(out.messages.map((m: any) => m.role)).toEqual(['user', 'assistant', 'toolResult']);
+    expect(elapsed).toBeLessThan(500);
   });
 
   it('registers the native PowerShell overlay on Windows when Pi exports its factory', () => {

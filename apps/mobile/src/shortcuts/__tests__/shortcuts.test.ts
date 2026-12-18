@@ -549,6 +549,23 @@ describe('iOS Shortcuts & Action Button', () => {
         lowestRemainingPercent: 18,
         summary: 'Mac Studio: Claude 62%, Codex 18%',
       });
+
+      const state = store.states['mac-1'];
+      if (state?.kind !== 'snapshot') throw new Error('Missing usage snapshot');
+      state.snapshot.routing = {
+        defaultScope: 'routes',
+        scopes: [{ id: 'routes', label: 'Smart routing', sources: [
+          { ...state.snapshot.sources[0]!, id: 'r:daily', name: 'Daily', value: '40', fill: 0.4, accountCount: 2 },
+        ] }],
+      };
+      expect(await executeShortcutBackgroundRequest(
+        { id: 'q-route', kind: 'get_quota_summary' },
+        makeDeps({ readUsageWidgetStore: () => store, now }),
+        { untilMs: now() + 20_000 },
+      )).toMatchObject({
+        lowestRemainingPercent: 40,
+        summary: 'Mac Studio: Daily 40% · 2.4M tokens',
+      });
     });
   });
 

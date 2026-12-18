@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   uploadImage: vi.fn(),
   claimPatchableOpener: vi.fn((): string | null => null),
   advanceRoundAnchor: vi.fn(),
+  resolveGroupTopicReplyAnchor: vi.fn(),
   resolveMediaUrl: vi.fn((): string | null => null),
 }));
 
@@ -605,6 +606,30 @@ describe('feishu streaming text', () => {
     expect(mocks.sendCardRaw.mock.calls[0][0]).toBe('g/oc_chat');
     expect(mocks.sendCardRaw.mock.calls[0][2]).toMatchObject({ advanceRound: false });
     expect(mocks.patchCardRaw).not.toHaveBeenCalled();
+  });
+
+  it('sends only the scheduled final answer to its verified group topic', async () => {
+    mocks.resolveGroupTopicReplyAnchor.mockResolvedValueOnce('om_verified');
+    const verifyGroupTopic = vi.fn();
+    const lane = 'g/oc_chat/omt_topic';
+    const readTopicBindingCreatedAt = async () => 1;
+    const handle = await start(lane, 'working', { verifyGroupTopic, readTopicBindingCreatedAt }, { resultOnly: true });
+    expect(mocks.resolveGroupTopicReplyAnchor).toHaveBeenCalledExactlyOnceWith(lane, verifyGroupTopic, readTopicBindingCreatedAt);
+    expect(mocks.advanceRoundAnchor).not.toHaveBeenCalled();
+    handle.append('draft');
+    expect(mocks.sendCardRaw).not.toHaveBeenCalled();
+    await handle.finalize('answer');
+    expect(mocks.sendCardRaw).toHaveBeenCalledExactlyOnceWith(lane, expect.anything(), {
+      threadTs: 'feishu-topic:om_verified:omt_topic:oc_chat', assertCurrent: verifyGroupTopic, advanceRound: false,
+    });
+    expect(cardMarkdown(mocks.sendCardRaw.mock.calls[0][1])).toContain('answer');
+  });
+
+  it('does not start a result-only topic reply without a verified anchor', async () => {
+    await expect(start('g/oc_chat/omt_topic', 'working', { verifyGroupTopic: vi.fn() }, { resultOnly: true }))
+      .rejects.toThrow('CARD_SCHEDULE_TOPIC_UNAVAILABLE');
+    expect(mocks.advanceRoundAnchor).not.toHaveBeenCalled();
+    expect(mocks.sendCardRaw).not.toHaveBeenCalled();
   });
 
   it('answers a result-only topic as a new message and wraps up its opener card', async () => {

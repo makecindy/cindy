@@ -43,7 +43,7 @@ function unrefTimer(timer: number | { unref(): void }): void {
   if (typeof timer !== 'number') timer.unref();
 }
 const GRACEFUL_CLOSE_TIMEOUT_MS = 1_500;
-function closeWebSocketGracefully(ws: WebSocket, code = 1000, reason = 'client_close', timeoutMs = GRACEFUL_CLOSE_TIMEOUT_MS): void {
+function closeWebSocketGracefully(ws: WebSocket, onFailure: (error: unknown) => void, code = 1000, reason = 'client_close', timeoutMs = GRACEFUL_CLOSE_TIMEOUT_MS): void {
   if (ws.readyState === WebSocket.OPEN && typeof ws.close === 'function') {
     let settled = false;
     const finish = () => {
@@ -56,7 +56,7 @@ function closeWebSocketGracefully(ws: WebSocket, code = 1000, reason = 'client_c
     const timer = setTimeout(() => {
       if (settled) return;
       finish();
-      try { ws.terminate(); } catch { }
+      try { ws.terminate(); } catch (error) { onFailure(error); }
     }, timeoutMs);
     unrefTimer(timer);
     ws.once?.('close', finish);
@@ -64,11 +64,12 @@ function closeWebSocketGracefully(ws: WebSocket, code = 1000, reason = 'client_c
     try {
       ws.close(code, reason);
       return;
-    } catch {
+    } catch (error) {
+      onFailure(error);
       finish();
     }
   }
-  ws.terminate();
+  try { ws.terminate(); } catch (error) { onFailure(error); throw error; }
 }
 export interface AgentNetClientTransport {
   ownerPinnedHttp?: boolean;
@@ -111,12 +112,12 @@ function checkBase(base: string, transport: AgentNetClientTransport = {}): strin
   if (url.username || url.password || url.search || url.hash || (url.protocol !== 'https:' && !(url.protocol === 'http:' && (transport.ownerPinnedHttp || ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname))))) throw new Error('SECURE_AGENT_NET_URL_REQUIRED');
   return stripTrailingSlashes(base);
 }
-export function authorization(identity: Identity, certificate: DeviceCertificate, method: string, path: string, body: string | Uint8Array = ''): string {
-  return 'AgentNet ' + Buffer.from(JSON.stringify({ certificate, proof: createRequestProof(identity, method, path, body) })).toString('base64url');
+export function authorization(identity: Identity, certificate: DeviceCertificate, method: string, path: string, body: string | Uint8Array = '', now = Date.now()): string {
+  return 'AgentNet ' + Buffer.from(JSON.stringify({ certificate, proof: createRequestProof(identity, method, path, body, now) })).toString('base64url');
 }
-export function guestAuthorization(identity: Identity, delegation: Delegation, method: string, path: string, body: string | Uint8Array = ''): string {
+export function guestAuthorization(identity: Identity, delegation: Delegation, method: string, path: string, body: string | Uint8Array = '', now = Date.now()): string {
   return 'AgentNetGuest ' + Buffer.from(JSON.stringify({ networkId: delegation.networkId, delegationId: delegation.id,
-    proof: createRequestProof(identity, method, guestRequestPath(path, delegation.networkId, delegation.id), body) })).toString('base64url');
+    proof: createRequestProof(identity, method, guestRequestPath(path, delegation.networkId, delegation.id), body, now) })).toString('base64url');
 }
 async function responseBody(response: Response): Promise<unknown> {
   const result = await response.json() as { error?: { code?: string } };
@@ -193,6 +194,7 @@ export class AgentNetClient {
   private readonly mediaRoute: DirectMediaRouteState;
   private seenRouteGeneration: number;
   private directUnreachableUntil = 0;
+  private clockOffsetMs = 0;
   constructor(base: string, readonly identity: Identity, readonly certificate: DeviceCertificate, readonly rootPublicKey: string, readonly delegation?: Delegation, readonly transport: AgentNetClientTransport = {}) {
     this.base = checkBase(base, transport);
     this.mediaRoute = transport.mediaRoute ?? new DirectMediaRouteState(transport.now ?? Date.now);
@@ -202,11 +204,26 @@ export class AgentNetClient {
       || delegation.guestSigningKey !== identity.signingKey || delegation.guestTransportKey !== identity.transportKey
       || delegation.issuerCertificate.signature !== certificate.signature)) throw new Error('IDENTITY_DELEGATION_MISMATCH');
   }
+  private syncClockOffset(response: Response): boolean {
+    const rawDate = response.headers?.get?.('date');
+    if (!rawDate) return false;
+    const serverMs = Date.parse(rawDate);
+    if (!Number.isFinite(serverMs)) return false;
+    const delta = serverMs - Date.now();
+    const nextOffset = Math.abs(delta) > 30_000 ? delta : Math.abs(delta) <= 15_000 ? 0 : this.clockOffsetMs;
+    const changed = Math.abs(nextOffset - this.clockOffsetMs) > 15_000;
+    this.clockOffsetMs = nextOffset;
+    return changed;
+  }
   path(resource: string): string { return API + (this.delegation ? '/guest' : '') + resource; }
   header(method: string, path: string, body: string | Uint8Array = ''): string {
-    return this.delegation ? guestAuthorization(this.identity, this.delegation, method, path, body) : authorization(this.identity, this.certificate, method, path, body);
+    const now = Date.now() + this.clockOffsetMs;
+    return this.delegation ? guestAuthorization(this.identity, this.delegation, method, path, body, now) : authorization(this.identity, this.certificate, method, path, body, now);
   }
   async request<T = Record<string, unknown>>(method: string, resource: string, input?: unknown, options?: { signal?: AbortSignal }): Promise<T> {
+    return this.requestWithClockRetry<T>(method, resource, input, options, false);
+  }
+  private async requestWithClockRetry<T = Record<string, unknown>>(method: string, resource: string, input: unknown, options: { signal?: AbortSignal } | undefined, retriedClockSkew: boolean): Promise<T> {
     const path = this.path(resource);
     const body = input === undefined ? '' : JSON.stringify(input);
     const authorization = this.header(method, path, body);
@@ -227,16 +244,30 @@ export class AgentNetClient {
         throw error;
       }
     };
+    let shouldRetryClockSkew = false;
     try {
       const response = await readTransport(() => (this.transport.fetch ?? fetch)(this.base + path, {
         method, headers: { authorization, ...(body ? { 'content-type': 'application/json' } : {}) },
         ...(body ? { body } : {}), redirect: 'error', signal: controller.signal,
       }));
+      const clockAdjusted = this.syncClockOffset(response);
       const retryAt = response.status === 429 || response.status === 503 ? retryDeadline(response.headers) : undefined;
       const result = await readTransport(() => response.json(), response.status, retryAt) as { error?: { code?: string } };
-      if (!response.ok) throw new AgentNetClientError(response.status, result.error?.code ?? 'AGENT_NET_REQUEST_FAILED', retryAt);
-      return result as T;
+      if (!response.ok) {
+        const code = result.error?.code ?? 'AGENT_NET_REQUEST_FAILED';
+        if (!retriedClockSkew && response.status === 401 && code === 'PROOF_INVALID' && clockAdjusted) {
+          shouldRetryClockSkew = true;
+        } else {
+          throw new AgentNetClientError(response.status, code, retryAt);
+        }
+      } else {
+        return result as T;
+      }
     } finally { clearTimeout(timer); options?.signal?.removeEventListener('abort', abort); }
+    if (shouldRetryClockSkew) {
+      return this.requestWithClockRetry<T>(method, resource, input, options, true);
+    }
+    throw new AgentNetClientError(401, 'PROOF_INVALID');
   }
   async directory(signal?: AbortSignal): Promise<DeviceView[]> {
     const result = await this.request<{ rootPublicKey: string; devices: DeviceView[] }>('GET', '/directory', undefined, signal ? { signal } : undefined);
@@ -904,7 +935,21 @@ export class AgentNetUplink extends EventEmitter {
   private queuedBytes = 0;
   private scheduled = false;
   private closing = false;
-  private constructor(private readonly ws: WebSocket) { super(); }
+  readonly executorClosed?: Promise<void>;
+  private rejectClose: (error: unknown) => void = () => {};
+  private constructor(private readonly ws: WebSocket) {
+    super();
+    if (Object.getPrototypeOf(ws) === WebSocket.prototype) {
+      this.executorClosed = new Promise<void>((resolve, reject) => {
+        this.rejectClose = reject;
+        ws.once('close', () => {
+          if (ws.readyState !== WebSocket.CLOSED) reject(new Error('AGENT_NET_CLOSE_UNVERIFIED'));
+          else queueMicrotask(resolve);
+        });
+      });
+      void this.executorClosed.catch(() => {});
+    }
+  }
   static async open(url: string, header: string, verifyDirectory: (devices: DeviceView[], delegations: Delegation[], requests: DelegationRequest[]) => void, factory?: AgentNetClientTransport['createWebSocket']): Promise<AgentNetUplink> {
     const askUdp = udpCredentialsAllowed(url);
     const socketOptions = { headers: { authorization: header, ...(askUdp ? { [UDP_RELAY_HEADER]: UDP_RELAY_VERSION } : {}) },
@@ -912,15 +957,19 @@ export class AgentNetUplink extends EventEmitter {
     const ws = factory ? await factory(url, socketOptions) : new WebSocket(url, socketOptions);
     const uplink = new AgentNetUplink(ws);
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { ws.terminate(); reject(new Error('AGENT_NET_HANDSHAKE_TIMEOUT')); }, 10_000);
+      const terminate = () => {
+        try { ws.terminate(); } catch (error) { uplink.rejectClose(error); reject(error); }
+      };
+      const timer = setTimeout(() => { terminate(); reject(new Error('AGENT_NET_HANDSHAKE_TIMEOUT')); }, 10_000);
       unrefTimer(timer);
       let established = false;
       let ended: string | undefined;
       const fail = (error: Error) => {
         clearTimeout(timer);
+        uplink.rejectClose(error);
         if (!established) reject(error);
         else ended ??= /^[A-Z0-9_]{1,80}$/.test(error.message) ? error.message : 'AGENT_NET_UPLINK_FAILED';
-        ws.terminate();
+        terminate();
       };
       ws.on('error', fail);
       ws.once('unexpected-response', (_request, response) => { response.resume(); fail(new Error('AGENT_NET_UPGRADE_' + response.statusCode)); });
@@ -1004,7 +1053,7 @@ export class AgentNetUplink extends EventEmitter {
     this.queuedBytes = 0;
     if (this.closing) return;
     this.closing = true;
-    closeWebSocketGracefully(this.ws);
+    closeWebSocketGracefully(this.ws, this.rejectClose);
   }
 }
 export function encryptMedia(recipientTransportKey: string, plaintext: Uint8Array): Uint8Array {

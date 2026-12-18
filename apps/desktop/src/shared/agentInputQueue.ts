@@ -1,3 +1,4 @@
+import type { AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { followingQueueSeparator, manualQueueEditApproval, resolveManualQueueEdit, type ManualQueueSection } from './manualQueueEdit.js';
 import { isWindowsPathLike } from './workingDir.js';
 import type { AgentRequestReceipt } from './forwardedRequest.js';
@@ -256,6 +257,7 @@ export interface AgentInputQueuedMessage {
   toolsDisabled?: boolean;
   feishuCardReply?: { cardId: string; inputDigest: string };
   feishuGuestScope?: 'mutating' | 'destructive';
+  peerInbox?: { messageId: string; claimClientId?: string };
   channelGuestInput?: true;
   clientId: string;
   durableDelivery?: true;
@@ -296,6 +298,7 @@ export interface AgentInputQueuedMessage {
         senderSessionId?: string;
         senderMessageClientId?: string;
         autoBridge?: true;
+        followUpEvent?: true;
         autoBridgeBatchCount?: number;
         reportSummary?: string;
         reportOutcome?: 'done' | 'failed' | 'blocked';
@@ -314,6 +317,7 @@ export interface AgentInputQueuedMessage {
         displayText: string;
         senderSessionTitle?: string;
         replyUnavailable?: true;
+        dispatchReceipt?: { status?: 'done' | 'failed' | 'blocked' };
         senderBotId?: string;
         senderBotName?: string;
         groupThread?: MessageSourceGroupThread;
@@ -324,6 +328,7 @@ export interface AgentInputQueuedMessage {
   uiLanguage?: string;
   classicalStyle?: string;
   fromDeviceLinkClient?: boolean;
+  localRendererInput?: true;
   voiceDictation?: true;
   sourceDevice?: MessageSourceDevice;
   sourcePlugin?: MessageSourcePlugin;
@@ -334,6 +339,12 @@ export interface AgentInputQueuedMessage {
   recoveryCheckpoint?: RecoveryCheckpoint;
   supersedesUserClientId?: string;
   retrySourceClientId?: string;
+  replayOf?: {
+    clientId: string;
+    visibleClientId: string;
+    earlierVisibleClientIds?: readonly string[];
+    pendingDispatch?: true;
+  };
 }
 
 export type AgentInputDelivery = 'turn' | 'steer';
@@ -373,6 +384,7 @@ export interface AgentInputProjection extends InputDeliveryProjection {
   steerUnsupported?: boolean;
   steeringQueueClientIds: string[];
   queuePaused: boolean;
+  queueHoldPerMessage?: true;
   queueExpanded: boolean;
   queueInteractionLocks: string[];
   queueEditLocks: string[];
@@ -384,6 +396,7 @@ export interface AgentInputProjection extends InputDeliveryProjection {
   reconnectHandoff?: ReconnectHandoff;
   toolLoop?: AgentInputToolLoopDetails | null;
   outputLimit?: OutputLimitDetails | null;
+  actionRequired?: AcpActionRequiredDetails;
   recovery: AgentInputRecovery;
   errorRetryText: string | null;
   errorCanContinue?: boolean;
@@ -497,14 +510,34 @@ export function sanitizeQueuedMessageForPersistence(
   return sanitized;
 }
 
+export function queueDispatchRow<Row extends { held?: boolean }>(
+  queue: readonly Row[],
+  holdPerMessage: boolean | undefined,
+): Row | undefined {
+  return holdPerMessage ? queue.find((row) => row.held !== true) : queue[0];
+}
+
+export function queueRowAtFront<Row extends { clientId: string; held?: boolean }>(
+  queue: readonly Row[],
+  clientId: string | undefined,
+  holdPerMessage = true,
+): Row | undefined {
+  if (!holdPerMessage) return queue[0]?.clientId === clientId ? queue[0] : undefined;
+  for (const row of queue) {
+    if (row.clientId === clientId) return row;
+    if (row.held !== true) return undefined;
+  }
+  return undefined;
+}
+
 export function projectionRetryText(
   pendingQueue: AgentInputQueuedMessage[],
   recovery: AgentInputRecovery,
 ): string | null {
   if (!recovery) return null;
   if (recovery.kind === 'queue-head') {
-    const head = pendingQueue[0];
-    return head && head.clientId === recovery.clientId ? queuedMessageRetryToken(head) : null;
+    const head = queueRowAtFront(pendingQueue, recovery.clientId);
+    return head ? queuedMessageRetryToken(head) : null;
   }
   return queuedMessageRetryToken(recovery.item);
 }

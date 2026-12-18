@@ -1,4 +1,10 @@
-import { PI_SUBAGENT_RUNTIME_TOOL_NAME, PI_SUBAGENT_TOOL_NAME } from './agentTask.js';
+import {
+  isAgentTaskToolName,
+  isClaudeSubagentToolName,
+  PI_SUBAGENT_RUNTIME_TOOL_NAME,
+  PI_SUBAGENT_TOOL_NAME,
+  type AgentTaskUpdate,
+} from './agentTask.js';
 
 export interface MessageNormalizeSourceMessageLike {
   id?: string | null;
@@ -36,6 +42,17 @@ export function readAcpToolPresentation(content: unknown): AcpToolPresentation |
 interface ToolPresentation {
   acp?: AcpToolPresentation;
   mcpToolName?: string;
+}
+
+export function isAgentTaskToolCall(
+  toolName: string,
+  message: ToolPresentation & { content?: unknown },
+  update?: AgentTaskUpdate,
+): boolean {
+  if (!isAgentTaskToolName(toolName)) return false;
+  if (update || !isClaudeSubagentToolName(toolName)) return true;
+  return !message.acp && !message.mcpToolName
+    && !readAcpToolPresentation(message.content) && !readNonEmptyString(readRecord(message.content)?.mcpToolName);
 }
 
 export function mergeTruncatedToolPresentation(preferred: ToolPresentation, other: ToolPresentation): ToolPresentation {

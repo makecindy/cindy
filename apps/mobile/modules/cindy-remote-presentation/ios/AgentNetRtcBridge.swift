@@ -279,7 +279,18 @@ private final class AgentNetRtcPeer: NSObject, RTCPeerConnectionDelegate, RTCDat
       syncWritableEvent()
       return
     }
-    guard channel.sendData(RTCDataBuffer(data: frame, isBinary: true)) else { finish(); return }
+    if !channel.sendData(RTCDataBuffer(data: frame, isBinary: true)) {
+      if channel.readyState != .open {
+        finish()
+        return
+      }
+      sendLock.lock()
+      reportedBufferedBytes = channel.bufferedAmount
+      congested = true
+      sendLock.unlock()
+      syncWritableEvent()
+      return
+    }
     let afterBuffered = channel.bufferedAmount
     sendLock.lock()
     reportedBufferedBytes = afterBuffered
@@ -359,6 +370,7 @@ private final class AgentNetRtcPeer: NSObject, RTCPeerConnectionDelegate, RTCDat
       switch dataChannel.readyState {
       case .open:
         if let route = self.selectedRoute { self.reportOpen(route); return }
+        self.reportOpen("direct")
         connection.statistics { [weak self] report in
           self?.withPeer(connection) { session in
             let rows = report.statistics
@@ -369,7 +381,7 @@ private final class AgentNetRtcPeer: NSObject, RTCPeerConnectionDelegate, RTCDat
             let turn = ["localCandidateId", "remoteCandidateId"].contains { key in
               (pair?.values[key] as? String).flatMap { rows[$0] }?.values["candidateType"] as? String == "relay"
             }
-            session.reportOpen(session.selectedRoute ?? (turn ? "turn" : "direct"))
+            session.reportRoute(turn ? "turn" : "direct")
           }
         }
       case .closing, .closed: self.finish()
@@ -424,7 +436,7 @@ private final class AgentNetRtcPeer: NSObject, RTCPeerConnectionDelegate, RTCDat
           session.finish()
         }
         session.disconnectTimer = timer
-        session.queue.asyncAfter(deadline: .now() + 2.5, execute: timer)
+        session.queue.asyncAfter(deadline: .now() + 5.0, execute: timer)
       case .connected:
         session.disconnectTimer?.cancel()
         session.disconnectTimer = nil

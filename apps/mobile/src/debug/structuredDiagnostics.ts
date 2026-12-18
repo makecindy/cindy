@@ -25,7 +25,7 @@ import {
   type AutoDiagnosticsPreferenceStorage,
   type MobileAutoDiagnosticsChannel,
 } from './autoDiagnosticsSettingsStore';
-import { buildJsStallDiagnostic } from './structuredDiagnosticEvents';
+import { buildJsStallDiagnostic, resetMobileHealthThrottle } from './structuredDiagnosticEvents';
 
 export const STRUCTURED_DIAGNOSTIC_FETCH_TIMEOUT_MS = 20_000;
 const MAX_REMEMBERED_UPLOAD_CODES = 8;
@@ -146,6 +146,7 @@ export interface MobileStructuredDiagnosticsDeps {
   region: string;
   platform: string;
   appVersion: string;
+  nativeBuildVersion?: string | null;
   osVersion: string;
   fetch: DiagnosticFetch;
   randomBytes(size: number): Uint8Array;
@@ -189,8 +190,23 @@ function mapFlushResult(
   }
 }
 
+export function formatMobileDiagnosticBuildVersion(
+  appVersion: string,
+  nativeBuildVersion?: string | null,
+): string {
+  const version = typeof appVersion === 'string' ? appVersion.trim() : '';
+  const build = typeof nativeBuildVersion === 'string' ? nativeBuildVersion.trim() : '';
+  if (!version) return build.slice(0, 80) || 'unknown';
+  if (!build || build === version) return version.slice(0, 80);
+  const combined = `${version} (${build})`;
+  if (combined.length <= 80) return combined;
+  const maxVersion = Math.max(0, 80 - build.length - 3);
+  return maxVersion > 0 ? `${version.slice(0, maxVersion)} (${build})` : build.slice(0, 80);
+}
+
 export function createMobileStructuredDiagnostics(deps: MobileStructuredDiagnosticsDeps) {
   const target = parseSlsUploadTarget(deps.rawTarget, deps.region);
+  const buildVersion = formatMobileDiagnosticBuildVersion(deps.appVersion, deps.nativeBuildVersion);
   const uploadCodes = new Map<string, string>();
   const listeners = new Set<() => void>();
   let reporter: StructuredDiagnosticsReporter | null = null;
@@ -305,7 +321,7 @@ export function createMobileStructuredDiagnostics(deps: MobileStructuredDiagnost
       sendBatch,
       getAuthScope: () => authScope,
       getOnline: () => online,
-      getBuildVersion: () => deps.appVersion,
+      getBuildVersion: () => buildVersion,
       getRoute: deps.getRoute,
       getLocale: deps.getLocale,
       getPlatformMeta: platformMeta,
@@ -350,6 +366,7 @@ export function createMobileStructuredDiagnostics(deps: MobileStructuredDiagnost
     if (!ready || disposed) return;
     const enabled = effectiveEnabled();
     const current = ensureReporter();
+    if (!enabled) resetMobileHealthThrottle();
     if (current && !enabled) abortInFlight();
     current?.setEnabled(enabled);
     syncStallMonitor(enabled && current !== null);
@@ -399,7 +416,7 @@ export function createMobileStructuredDiagnostics(deps: MobileStructuredDiagnost
       const batch: StructuredDiagnosticBatch = {
         batchId,
         reason: 'manual',
-        buildVersion: deps.appVersion.trim().slice(0, 80) || 'unknown',
+        buildVersion,
         clientSessionId: String(deps.randomId()).slice(0, 64),
         accountScope: ANONYMOUS_DIAGNOSTIC_SCOPE,
         entryIds: [String(deps.randomId())],
@@ -491,6 +508,11 @@ export function createMobileStructuredDiagnostics(deps: MobileStructuredDiagnost
       const previous = authScope;
       authScope = next;
       if (previous === next) return;
+      resetMobileHealthThrottle();
+      if (previous !== undefined && stopStallMonitor) {
+        syncStallMonitor(false);
+        syncStallMonitor(effectiveEnabled());
+      }
       if (typeof previous === 'string') {
         abortInFlight();
         reporter?.clearOnSignOut();

@@ -11,9 +11,12 @@
 或其它分发渠道仍可能让不适配客户端安装插件，不能省略上述兼容处理。
 旧客户端已有拒装逻辑无法追改；整体协议格式变化仍受 schemaVersion 校验。
 
+已接入的 Codex 子代理的 `will-model-request` 变换需要通过取回工具检查；旧插件未声明工具时，该子代理的变换不会生效，主线程保持原有行为。字段格式和回退条件见[控制节点说明](plugin-control-points.md)。
+
+**未声明 `command` 不会拒装**。排查「找不到入口」时，先区分插件页内面板、对话和其它入口，
+见[§2 桌面端首次使用](plugin-manifest.md)。仅靠面板或订阅工作的插件无需添加虚假工具来声明命令。
+
 - `id` 不合法(大写/下划线/超长)· 声明了 command 但没有 tools · command 与已装插件撞名
-  · **未声明 command**:不拒装,但插件页"使用"按钮禁用,用户无法通过插件页一键启用
-    或用 $command 点名;AI 工具调用不受影响(见 §2 说明)
 - `tools` 为空 · panel 详单缺少实际形态(既没有 html，也不是有效的 tab/停靠配置)
 - mainView.html 文件缺失/路径不安全、icon 不在系统图标白名单（可选 `preferredIcon` 供新版宿主识别，不认识时自动回退 `icon`）、open 不是 page / sidebar /
   window、side 不是四条边之一或在 open 非 sidebar 时声明、multiple 不是字面量 true

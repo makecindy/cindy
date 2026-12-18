@@ -170,7 +170,10 @@ struct UsageAccessoryView: View {
       source.displayLogo.map { Image("inline-logo-\($0)").renderingMode(.template) }
         ?? Image(systemName: "person.crop.circle")
     }
-    return Text("\(icon(first)) \(label(first)) · \(icon(second)) \(label(second))")
+    let mark: (WidgetSource) -> Text = { source in
+      source.displayLogo == "route" ? Text(source.monogram) : Text(icon(source))
+    }
+    return Text("\(mark(first)) \(label(first)) · \(mark(second)) \(label(second))")
       .fixedSize(horizontal: true, vertical: false)
       .opacity(format.staleLabel(minimumHours: 1) != nil || sources.contains(where: {
         $0.stale == true || ($0.resetsAtMs.map { $0 <= now.timeIntervalSince1970 * 1000 } ?? false)
@@ -186,9 +189,11 @@ struct UsageAccessoryView: View {
     let unit = source.value == nil ? "" : source.unit ?? ""
     let label = "\(value)\(unit == "%" ? "" : " ")\(unit)"
     return Label {
-      Text(label)
+      Text(source.displayLogo == "route" ? "\(source.name) \(label)" : label)
     } icon: {
-      if let logo = source.displayLogo {
+      if source.displayLogo == "route" {
+        Image(systemName: "sparkles")
+      } else if let logo = source.displayLogo {
         Image("logo-\(logo)").renderingMode(.template)
       } else {
         Image(systemName: "person.crop.circle")
@@ -377,7 +382,15 @@ struct QuotaAccessoryStrip: View {
     return VStack(spacing: 4) {
       Group {
         if stale || expired { Image(systemName: "clock").font(.system(size: logoSize)) }
-        else { LogoMark(source: source, size: logoSize) }
+        else if source.displayLogo == "route" {
+          Text(source.name).font(.system(size: 10, weight: .medium)).lineLimit(1).minimumScaleFactor(0.75)
+        } else if let count = source.countLabel {
+          HStack(spacing: 1) {
+            LogoMark(source: source, size: logoSize - 2)
+            Text(count).font(.system(size: 9, weight: .medium)).monospacedDigit()
+              .lineLimit(1).minimumScaleFactor(0.7)
+          }
+        } else { LogoMark(source: source, size: logoSize) }
       }.frame(height: logoSize)
       HStack(alignment: .firstTextBaseline, spacing: 0) {
         Text(source.value ?? source.label ?? "—")
@@ -392,7 +405,7 @@ struct QuotaAccessoryStrip: View {
     }
     .frame(maxWidth: .infinity)
     .accessibilityElement(children: .ignore)
-    .accessibilityLabel("\(source.name), \(source.value ?? source.label ?? "—") \(source.unit ?? ""), \(when)")
+    .accessibilityLabel("\(source.name) \(source.countLabel ?? ""), \(source.value ?? source.label ?? "—") \(source.unit ?? ""), \(when)")
   }
 
 }

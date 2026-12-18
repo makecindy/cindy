@@ -57,6 +57,7 @@ import {
 import {
   encodeImTargetId,
   IM_CHANNEL_FORMATTING,
+  officialChannelFormatting,
   type ImOutboundAdapter,
   type ImOutboundChannel,
   type ImOutboundChannelStatus,
@@ -926,25 +927,27 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
     explicitFilter: boolean,
   ): Promise<void> {
     const bridge = getImOutboundBridge();
-    if (!bridge) {
+    const avail = bridge?.availability()[provider];
+    const formatting = officialChannelFormatting(provider, avail?.serverSupportsAttachmentUpload);
+    if (!bridge || !avail) {
       if (explicitFilter) {
-        channels.push({ channel: provider, transport: 'official', available: false, reason: 'not_initialized', formatting: IM_CHANNEL_FORMATTING[provider] });
+        channels.push({ channel: provider, transport: 'official', available: false, reason: 'not_initialized', formatting });
       }
       return;
     }
-    const avail = bridge.availability()[provider];
+
     if (!avail.enabled) {
       if (explicitFilter) {
-        channels.push({ channel: provider, transport: 'official', available: false, reason: 'not_enabled', formatting: IM_CHANNEL_FORMATTING[provider] });
+        channels.push({ channel: provider, transport: 'official', available: false, reason: 'not_enabled', formatting });
       }
       return;
     }
     if (!avail.connected) {
-      channels.push({ channel: provider, transport: 'official', available: false, reason: 'not_connected', formatting: IM_CHANNEL_FORMATTING[provider] });
+      channels.push({ channel: provider, transport: 'official', available: false, reason: 'not_connected', formatting });
       return;
     }
     if (!avail.bound) {
-      channels.push({ channel: provider, transport: 'official', available: false, reason: 'not_bound', formatting: IM_CHANNEL_FORMATTING[provider] });
+      channels.push({ channel: provider, transport: 'official', available: false, reason: 'not_bound', formatting });
       return;
     }
     if (!avail.serverSupportsOutbound) {
@@ -953,7 +956,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
         transport: 'official',
         available: false,
         reason: 'server_too_old',
-        formatting: IM_CHANNEL_FORMATTING[provider],
+        formatting,
         note: `Official ${provider} server does not yet advertise im-outbound-v1.`,
       });
       return;
@@ -986,7 +989,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
     const note = [...notes].join(' ');
     if (!succeeded) {
       channels.push({ channel: provider, transport: 'official', available: false, reason: unavailableReason,
-        formatting: IM_CHANNEL_FORMATTING[provider], ...(note ? { note } : {}) });
+        formatting, ...(note ? { note } : {}) });
       return;
     }
 
@@ -1059,13 +1062,26 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
       channel: provider,
       transport: 'official',
       available: true,
-      formatting: IM_CHANNEL_FORMATTING[provider],
+      formatting,
       ...(incomplete ? { incomplete: true } : {}),
       ...(note
         ? { note }
         : !v2
           ? { note: `Official ${provider} server supports im-outbound-v1 only; edit/delete/react/pin/poll require server upgrade to im-outbound-v2.` }
           : {}),
+    });
+  }
+
+  function listOfficialWecom(channels: ImOutboundChannelStatus[], explicitFilter: boolean): void {
+    const avail = getImOutboundBridge()?.availability().wecom;
+    if (!avail?.enabled && !explicitFilter) return;
+    channels.push({
+      channel: 'wecom',
+      transport: 'official',
+      available: false,
+      reason: 'unsupported',
+      formatting: IM_CHANNEL_FORMATTING.wecom,
+      note: 'The official WeCom organization bot does not support proactive outbound messages yet; replies to the current WeCom conversation are delivered automatically.',
     });
   }
 
@@ -1394,25 +1410,21 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
           case 'telegram': {
             const resolved = resolvePersonalTelegramLane(target, params.threadId, assertCurrent);
             if (!resolved.ok) return resolved;
-            const usePhoto = !params.asDocument && isSendPhotoMime(params.mimeType);
+            const kind = params.asDocument ? 'document'
+              : params.mimeType === 'video/mp4' ? 'video'
+              : isSendPhotoMime(params.mimeType) ? 'photo' : 'document';
             const sent = await withTempFile(
               params.bytes,
               params.fileName,
               resolved.assertTargetCurrent,
-              async (tempPath) => {
-                if (usePhoto || params.caption || params.replyToMessageId || params.silent) {
-                  return telegramIm.sendMedia(resolved.lane, {
-                    kind: usePhoto ? 'photo' : 'document',
-                    absPath: tempPath,
-                    ...(params.caption ? { caption: params.caption } : {}),
-                    ...(params.replyToMessageId ? { replyToMessageId: params.replyToMessageId } : {}),
-                    ...(params.silent !== undefined ? { disableNotification: params.silent } : {}),
-                  });
-                }
-                const res = await telegramIm.sendFile(resolved.lane, tempPath, params.fileName);
-                if (!res.ok) throw new Error(res.reason ?? 'SEND_FAIL');
-                return { messageId: res.messageId ?? 'sent' };
-              },
+              (tempPath) => telegramIm.sendMedia(resolved.lane, {
+                assertCurrent: resolved.assertTargetCurrent,
+                kind,
+                absPath: tempPath,
+                ...(params.caption ? { caption: params.caption } : {}),
+                ...(params.replyToMessageId ? { replyToMessageId: params.replyToMessageId } : {}),
+                ...(params.silent !== undefined ? { disableNotification: params.silent } : {}),
+              }),
             );
             assertCurrent();
             return {
@@ -2325,6 +2337,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
         if (!shouldInclude(provider, 'official', filter)) continue;
         jobs.push(listOfficialProvider(provider, targets, channels, filter, explicitFilter));
       }
+      if (shouldInclude('wecom', 'official', filter)) listOfficialWecom(channels, explicitFilter);
       if (shouldInclude('slack', 'official', filter)) {
         jobs.push(slackHelper.listTargets(targets, channels, filter, explicitFilter, assertCurrent));
       }
@@ -2378,7 +2391,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
         if (target.channel === 'slack') {
           const targetId = encodeImTargetId(target);
           const cacheKey = `official:slack:${target.scopeId}:send_file:${params.idempotencyKey}`;
-          const bytesHash = createHash('sha256').update(params.bytes).digest('hex');
+          const bytesHash = params.slackStream?.digest ?? createHash('sha256').update(params.bytes).digest('hex');
           const fingerprint = hashPayload({
             targetId,
             fileName: params.fileName,
@@ -2406,7 +2419,9 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
             ...(params.silent !== undefined ? { silent: params.silent } : {}),
             fileName: params.fileName,
             mimeType: params.mimeType,
-            dataBase64: params.bytes.toString('base64'),
+            ...(target.channel === 'telegram' || target.channel === 'feishu' || target.channel === 'discord'
+              ? { attachmentBytes: params.bytes, checkUpload: assertCurrent }
+              : { dataBase64: params.bytes.toString('base64') }),
             ...(params.caption ? { caption: params.caption } : {}),
             idempotencyKey: params.idempotencyKey,
           },

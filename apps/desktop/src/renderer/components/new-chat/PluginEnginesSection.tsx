@@ -34,7 +34,7 @@ import { isSourceRouteProviderId } from '@/features/model-groups/sourceRouteProv
 import { Tip } from '@/components/ui/tooltip';
 import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
-import { readPluginEngineUsage } from '@/hooks/pluginEngineUsage';
+import { peekPluginEngineUsage, readPluginEngineUsage } from '@/hooks/pluginEngineUsage';
 import { ModelPickerAccountProvider, useAccountPoolPreview, usePluginAccountPreview } from './ModelPickerAccount';
 import { requestPluginEnginesRefresh, retainActivePluginEnginePicker } from '@/hooks/usePluginEngines';
 import { formatCompactTimeUntilReset } from '@/lib/compactQuotaCountdown';
@@ -236,8 +236,13 @@ function usePluginEngineUsage(
     !!engine.reportsUsage &&
     usageScope !== null &&
     !isProviderShareAgentDeviceId(targetDeviceId);
-  const targetKey = enabled ? `${targetDeviceId ?? ''}:${engine.key}` : '';
-  const [reading, setReading] = useState<{ targetKey: string; usage: GhostHarnessUsage } | null>(null);
+  const ownerForPeek = getDataOwnerGeneration();
+  const targetKey = enabled ? `${ownerForPeek.dataOwnerId ?? ''}:${ownerForPeek.generation}:${targetDeviceId ?? ''}:${engine.key}` : '';
+  const [reading, setReading] = useState<{ targetKey: string; usage: GhostHarnessUsage } | null>(() => {
+    if (!enabled) return null;
+    const cached = peekPluginEngineUsage(ownerForPeek, targetDeviceId, engine.key);
+    return cached ? { targetKey, usage: cached } : null;
+  });
   const [localNow, setLocalNow] = useState(() => Date.now());
   useEffect(() => {
     if (!enabled) return;
@@ -250,7 +255,11 @@ function usePluginEngineUsage(
     });
     return () => { active = false; };
   }, [enabled, engine.key, targetDeviceId, targetKey]);
-  const usage = enabled && reading?.targetKey === targetKey ? reading.usage : null;
+  const usage = enabled
+    ? (reading?.targetKey === targetKey
+        ? reading.usage
+        : peekPluginEngineUsage(ownerForPeek, targetDeviceId, engine.key))
+    : null;
   const now = contextNow || localNow;
   const hasTimedWindow = !!usage?.windows?.some(
     (row) => typeof row.resetsAt === 'number' && row.resetsAt > now,
