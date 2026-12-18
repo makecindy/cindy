@@ -615,9 +615,21 @@ describe("cindy_helper MCP server", () => {
     const [ct, st] = InMemoryTransport.createLinkedPair();
     await Promise.all([server.connect(st), client.connect(ct)]);
     try {
+      const topTool = (await client.listTools()).tools.find(tool => tool.name === 'run_command_background');
+      expect(topTool?.inputSchema).toMatchObject({
+        required: ['command'],
+        properties: { command: { type: 'string' }, shell: { enum: ['bash', 'powershell'] } },
+      });
+      const callDirect = () => client.callTool({
+        name: 'run_command_background',
+        arguments: { command: 'pnpm test', timeout_seconds: 600 },
+      });
       const call = () => client.callTool({
         name: 'call_tool',
         arguments: { name: 'run_command_background', args: { command: 'pnpm test', timeout_seconds: 600 } },
+      });
+      expect(parsePayload(await callDirect())).toMatchObject({
+        ok: true, run_id: 'bg-1', log_path: '/tmp/bg-1.log', pid: 4321,
       });
       expect(parsePayload(await call())).toMatchObject({
         ok: true, run_id: 'bg-1', log_path: '/tmp/bg-1.log', pid: 4321,
@@ -638,7 +650,41 @@ describe("cindy_helper MCP server", () => {
       expect(parsePayload(await call())).toMatchObject({ ok: false, errorCode: 'REMOTE_SESSION_NOT_SUPPORTED' });
       context = undefined;
       expect(parsePayload(await call())).toMatchObject({ ok: false, errorCode: 'NO_SESSION_CONTEXT' });
-      expect(start).toHaveBeenCalledTimes(2);
+      expect(parsePayload(await callDirect())).toMatchObject({ ok: false, errorCode: 'NO_SESSION_CONTEXT' });
+      expect(start).toHaveBeenCalledTimes(3);
+    } finally { await client.close(); await server.close(); }
+  });
+
+  it.each((['codex', 'claude-code', 'pi'] as const).flatMap(agentKind => [
+    { agentKind, state: 'local', remoteHostId: undefined, surface: 'default' as const, available: true },
+    { agentKind, state: 'remote', remoteHostId: 'ssh-host', surface: 'default' as const, available: false },
+    { agentKind, state: 'restricted', remoteHostId: undefined, surface: 'restricted' as const, available: false },
+  ]))('lists run_command_background at top level only when local and permitted ($agentKind, $state)', async ({ agentKind, remoteHostId, surface, available }) => {
+    const start = vi.fn(async () => ({ ok: true as const, runId: 'bg-top', logPath: '/tmp/bg-top.log', pid: 42 }));
+    const context: LiziMcpSessionContext = {
+      agentKind, workingDir: '/repo', sessionId: 'task', sessionInstanceId: 'instance', remoteHostId,
+    };
+    const server = createXdtHelperMcpServer({
+      backgroundCommands: start, resolveSurface: async () => surface,
+    }, { agentKind, workingDir: '/repo', getSessionContext: () => context });
+    const client = new Client({ name: 'bg-surface-test', version: '1' });
+    const [ct, st] = InMemoryTransport.createLinkedPair();
+    await Promise.all([server.connect(st), client.connect(ct)]);
+    try {
+      const listing = await client.listTools();
+      expect(listing.tools.some(tool => tool.name === 'run_command_background')).toBe(available);
+      if (available) {
+        expect(parsePayload(await client.callTool({ name: 'run_command_background', arguments: { command: 'echo ok' } })))
+          .toMatchObject({ ok: true, run_id: 'bg-top' });
+        expect(start).toHaveBeenCalledTimes(1);
+      } else {
+        const direct = parsePayload(await client.callTool({ name: 'run_command_background', arguments: { command: 'echo no' } }));
+        expect(direct).toMatchObject({
+          ok: false,
+          errorCode: remoteHostId && agentKind === 'pi' ? 'REMOTE_SESSION_NOT_SUPPORTED' : 'CAPABILITY_NOT_AVAILABLE',
+        });
+        expect(start).not.toHaveBeenCalled();
+      }
     } finally { await client.close(); await server.close(); }
   });
 
