@@ -559,13 +559,16 @@ function batchOne(input: BatchOnePorts & Pick<NativeSources, 'iconBinding'>, por
     ownerRoot: () => ownerScopedPath(profile, ports.readOwnerStamp().dataOwnerId ?? retired(), 'bot-read-state'),
     publish: event => { input.records!.publishReadState?.(event); },
   }), x => x.retire());
-  const topics = once(() => createBotTopicsRuntime({
-    ...input.records!.topics!,
-    profile,
-    lease: admission,
-    holdGeneration: ports.profileHoldGeneration,
-    assertWritable: ports.assertWritable,
-  }));
+  const topics = () => {
+    verify();
+    return createBotTopicsRuntime({
+      ...input.records!.topics!,
+      profile,
+      lease: admission,
+      holdGeneration: ports.profileHoldGeneration,
+      assertWritable: ports.assertWritable,
+    });
+  };
   const profileUpdate = once(() => createBotProfileUpdateCore({
     ...input.records!.botUpdate!,
     profileDir: profile,

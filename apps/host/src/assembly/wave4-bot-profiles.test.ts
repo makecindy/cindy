@@ -235,7 +235,7 @@ async function createFixture(
   }));
   t.after(confirmations.close);
 
-  const deviceLinkObj = { getSelfDeviceId: () => 'host-device-1' };
+  let deviceLinkObj = { getSelfDeviceId: () => 'host-device-1' };
   const topicExecutor = {
     autoResumeHistory: () => ({
       flushAssistantSamplingMetadata: async (id: string, check?: () => void) => {
@@ -245,6 +245,7 @@ async function createFixture(
       },
     }),
   };
+  let currentExecutor: typeof topicExecutor | null = topicExecutor;
 
   (await owners.beginStartup())({
     current: () => state.live,
@@ -262,7 +263,7 @@ async function createFixture(
           broadcastSessionPatched: (sessionId, patch) => { sessionPatches.push({ sessionId, patch }); },
           readPrimaryRoute: async () => DEFAULT_ROUTE,
           onCreatedTopic: (id, subject, initialTitle) => { createdTopics.push({ id, subject, initialTitle }); },
-          executor: () => topicExecutor,
+          executor: () => currentExecutor,
           deviceLink: () => deviceLinkObj,
           inboundDispatch: () => null,
         },
@@ -447,6 +448,8 @@ async function createFixture(
       beforeSend = () => controller.abort();
     },
     viaDeviceLink(value: boolean) { deviceLinkSpoof = value; },
+    replaceDeviceLink() { deviceLinkObj = { getSelfDeviceId: () => 'host-device-1' }; },
+    replaceInputQueue() { currentExecutor = null; },
     assertSlowFsRecorded() {
       if (trace && process.env.CINDY_TEST_SLOW_FS === '1') {
         assert.ok(trace.first.some(ms => ms > 0), 'expected positive slow-fs delay');
@@ -593,6 +596,46 @@ test('local-db:bots:dm-thread:ensure and :list persist threads over SQLite, reje
   f.abortBeforeReply();
   const aborted = await win.call(CH_DM_LIST, [{ botId: f.botId, rootSessionId: f.rootSessionId }]);
   assert.notEqual(aborted.status, 200);
+  f.assertSlowFsRecorded();
+});
+
+test('local-db:bots:dm-thread:ensure and :list bind the current device link per request, withhold a reply across a link swap, and never recreate the topic', async t => {
+  const f = await createFixture(t);
+  const win = await f.openWindow('main');
+  const ensure = () => win.call(CH_DM_ENSURE, [{ botId: f.botId, rootSessionId: f.rootSessionId, rootClientId: 'msg-root-swap' }]);
+  const list = () => win.call(CH_DM_LIST, [{ botId: f.botId, rootSessionId: f.rootSessionId }]);
+  const refused = (reply: { status: number; body: { error?: { code?: string } } }) => [reply.status, reply.body.error?.code];
+
+  const before = await list();
+  assert.deepEqual([before.status, before.body.result], [200, []]);
+  f.db.prepare(`INSERT INTO messages(id,session_id,client_id,role,content,created_at) VALUES ('m-swap',?,?,'user','Swapped link root',202)`)
+    .run(f.rootSessionId, 'msg-root-swap');
+
+  f.beforeReply(() => f.replaceDeviceLink());
+  assert.deepEqual(refused(await ensure()), [409, 'owner_scope_changed']);
+  assert.equal(f.createdTopics.length, 1);
+  const sessionId = f.createdTopics[0]!.id;
+  const fresh = await ensure();
+  assert.deepEqual([fresh.status, fresh.body.result], [200, { ok: true, sessionId, created: false }]);
+  const again = await ensure();
+  assert.deepEqual([again.status, again.body.result], [200, { ok: true, sessionId, created: false }]);
+  assert.equal(f.createdTopics.length, 1);
+
+  f.db.prepare(`INSERT INTO messages(id,session_id,client_id,role,content,created_at) VALUES ('reply-swap',?,'rc-swap','user','Reply after swap',203)`)
+    .run(sessionId);
+  f.beforeReply(() => f.replaceDeviceLink());
+  assert.deepEqual(refused(await list()), [409, 'owner_scope_changed']);
+  const listed = await list();
+  assert.equal(listed.status, 200, JSON.stringify(listed.body));
+  assert.deepEqual(listed.body.result.map((topic: { sessionId: string; replyCount: number }) => [topic.sessionId, topic.replyCount]), [[sessionId, 1]]);
+  const relisted = await list();
+  assert.deepEqual([relisted.status, relisted.body.result], [200, listed.body.result]);
+
+  f.replaceInputQueue();
+  assert.deepEqual(refused(await ensure()), [409, 'PRECONDITION_FAILED']);
+  assert.deepEqual(refused(await list()), [409, 'PRECONDITION_FAILED']);
+  assert.deepEqual(refused(await ensure()), [409, 'PRECONDITION_FAILED']);
+  assert.equal(f.createdTopics.length, 1);
   f.assertSlowFsRecorded();
 });
 
@@ -773,14 +816,14 @@ test('maker:group-bot-settings:get/set/resume-guests read without .bak repair du
   f.assertSlowFsRecorded();
 });
 
-test('batchOneSources wires local-mode topic identity fallback, groupEntry projectDir, and publishReadState', async t => {
+test('batchOneSources wires local-mode topic identity fallback, groupEntry projectDir, and publishReadState, and drops the topic executor once the input queue is replaced', async t => {
   const f = await createFixture(t, { mode: 'local' });
   const home = botProfileDir(ownerScopedUserDataPath(), f.botId);
   const before = fs.lstatSync(home, { bigint: true });
   assert.ok(before.isDirectory());
   const published: Array<{ channel?: string; type: string }> = [];
   const refined: Array<{ id: string; subject: string; initialTitle?: string }> = [];
-  const batch = batchOneSources({
+  const services = {
     profileDir: f.profile,
     layout: hostRuntimeLayout(),
     runtime: { owner: 'local', state: 'ready' },
@@ -830,7 +873,8 @@ test('batchOneSources wires local-mode topic identity fallback, groupEntry proje
     orca: null,
     plugins: null,
     hostSsh: null,
-  } as never, {
+  };
+  const batch = batchOneSources(services as never, {
     current: () => true,
     account: {} as never,
     modelAccess: {} as never,
@@ -857,4 +901,10 @@ test('batchOneSources wires local-mode topic identity fallback, groupEntry proje
   assert.equal(after.dev, before.dev);
   assert.equal(after.ino, before.ino);
   assert.ok(fs.lstatSync(path.join(home, 'workspace')).isDirectory());
+
+  assert.ok(batch.records!.topics!.executor());
+  assert.ok(batch.sessions!.queue());
+  services.inputQueue = { ...services.inputQueue };
+  assert.equal(batch.records!.topics!.executor(), null);
+  assert.equal(batch.sessions!.queue(), null);
 });
