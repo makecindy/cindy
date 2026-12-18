@@ -1,7 +1,8 @@
 import { createContributionExecutionBridge, isContributionExecutionChannel, type ContributionExecutionSource } from './plugin43/contributionExecutionCore.js';
 import { createPluginReviewSource } from './plugin43/reviews.js';
+import { createPluginPublisherExecutionCore, isPluginPublisherExecutionChannel,
+  type PluginPublisherTransferSource } from './pluginPublisherExecutionCore.js';
 import { z } from 'zod';
-import { visibilityAudienceSchema } from '../../../../desktop/src/shared/pluginAuthor.js';
 import { isChatInviteLink } from '../../../../desktop/src/shared/chatInvitation.js';
 import { invitePreviewFailure } from '../group-chat-request.js';
 import type { PublisherRequester } from '../../../../desktop/src/main/plugin-publisher/publisherRuntimeCore.js';
@@ -976,6 +977,7 @@ export interface BatchThreePorts {
   issues: Omit<Params<typeof createUserIssuesRuntime>, 'admission' | 'holdGeneration'>;
   ssh: Params<typeof createSshPendingRuntime>;
   plugin: (life: AbortSignal) => HostPluginContribPorts;
+  publisherTransfers?: PluginPublisherTransferSource;
   contributionExecution?: ContributionExecutionSource;
   groupEntry: Rooms['groupEntry'];
   reads: Pick<ChatServerReadsPorts, 'request' | 'shares' | 'log' | 'untitledAttachment'>;
@@ -998,13 +1000,9 @@ const projectActions = new Map<string, Exclude<keyof ReturnType<typeof createPro
 ]);
 
 const id = z.string().min(1).max(256);
-const installed = z.object({ instanceId: id, expected: z.object({
-  directory: z.string().min(1).max(4096), approvalToken: id,
-}).strict().optional() }).strict();
 const pluginPage = z.object({ pluginId: id, cursor: z.string().max(4096).optional() }).strict();
 
-function bindContribution(get: () => Publisher, name: string, grant: Wave4Scope,
-  requester: () => PublisherRequester): RequestOperation | null {
+function bindContribution(get: () => Publisher, name: string, grant: Wave4Scope): RequestOperation | null {
   const scope = { assertCurrent: grant.assertBeforeCommit, assertDeliveryCurrent: grant.assertCurrent };
   switch (name) {
     case 'plugin-contributions:list': return raw => get().contributions.listMyPlugins(z.object({
@@ -1019,19 +1017,6 @@ function bindContribution(get: () => Publisher, name: string, grant: Wave4Scope,
     case 'plugin-contributions:submission': return raw => {
       const { pluginId, submissionId } = z.object({ pluginId: id, submissionId: id }).strict().parse(raw);
       return get().contributions.myPluginSubmission(pluginId, submissionId, scope);
-    };
-    case 'plugin-publisher:start-installed': return raw => {
-      const { instanceId, expected } = installed.parse(raw);
-      return get().publisher.startInstalledPluginPublish(instanceId, expected, requester(), scope);
-    };
-    case 'plugin-publisher:resolve-confirm': return async raw => {
-      const payload = z.object({ requestId: z.string().min(1).max(128), confirmed: z.boolean(),
-        visibilityAudience: visibilityAudienceSchema.optional() }).parse(raw);
-      const sender = requester();
-      const { publisher } = get();
-      publisher.trackPublisherConfirmRequester(sender);
-      grant.assertBeforeCommit();
-      return { handled: publisher.confirmBridge.resolve(sender.id, payload.requestId, payload.confirmed, payload.visibilityAudience) };
     };
     default: return null;
   }
@@ -1077,7 +1062,6 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
   });
   let maintenance: ReturnType<typeof createWave4MaintenanceRuntime> | undefined;
   const windows = new WeakMap<DocumentRegistration, PublisherRequester>();
-  const prepared = new Map<string, DocumentRegistration>();
   type RoomCall = { grant: Wave4Scope; identity?: ChatReadsIdentity; capture?: Rooms['capture']; snapshot?: Snapshot };
   const roomCalls = new AsyncLocalStorage<RoomCall>();
   const registrations = new Map<string, DocumentRegistration>();
@@ -1105,6 +1089,27 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
     windows.set(registration, sender);
     return sender;
   }
+  const publisherExecution = createPluginPublisherExecutionCore({
+    runtime: publisher,
+    pluginSource,
+    authority: ports,
+    lease: executionLease,
+    admission: () => (life.aborted ? null : executionLease),
+    captureDocument: ports.captureDocument,
+    life,
+    source: input.publisherTransfers,
+    requester,
+    sendWindow(registration, channel, payload) {
+      const send = roles.get(registration)?.send;
+      if (!send) return false;
+      send(channel, payload);
+      return true;
+    },
+    captureDismiss(registration) {
+      const send = roles.get(registration)?.send;
+      return send ? requestId => send('plugin-publisher:confirm', { dismissed: requestId }) : null;
+    },
+  });
   function documentRole(key: string) {
     const registration = registrations.get(key);
     return registration && !registration.signal.aborted ? roles.get(registration)?.role ?? null : null;
@@ -1245,10 +1250,9 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
           profileHoldGeneration: holdGeneration });
         return raw => (review(name, req, grant) ?? retired())(raw);
       }
-      if (isContributionExecutionChannel(name)) {
-        return contributionExecution.bind(name, req, grant);
-      }
-      return bindContribution(publisher, name, grant, () => requester(grant, req));
+      if (isPluginPublisherExecutionChannel(name)) return publisherExecution.bind(name, req, grant);
+      if (isContributionExecutionChannel(name)) return contributionExecution.bind(name, req, grant);
+      return bindContribution(publisher, name, grant);
     }
     if (area === 'sessionTools') {
       const action = projectActions.get(name);
@@ -1355,6 +1359,7 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
   }
   return { bind: originalDocument, schedule, async close() {
     maintenance?.retire();
+    publisherExecution.retire();
     const done = await Promise.allSettled([
       project?.retire(),
       imports?.drain(),

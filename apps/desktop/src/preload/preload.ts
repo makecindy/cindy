@@ -1020,6 +1020,7 @@ const fanOutMakerWorktreePrefApply = createIpcFanOut('maker:worktree-pref:apply'
 const fanOutNewMakerWorktreeBranchChanged = createIpcFanOut(
   'maker:new-maker-worktree-branch:changed',
 );
+const fanOutPeerInboxChanged = createIpcFanOut('maker:peer-inbox:changed');
 const fanOutWorkerCreationPrefsApply = createIpcFanOut('maker:worker-creation-prefs:apply');
 const fanOutWorkerRolesApplyRequest = createIpcFanOut('maker:worker-roles:apply-request');
 const fanOutMakerSessionPrefApply = createIpcFanOut('maker:session-pref:apply');
@@ -3377,6 +3378,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
       sourceBranch,
     }),
   onNewMakerWorktreeBranchChanged: fanOutNewMakerWorktreeBranchChanged,
+  getPeerInboxSnapshot: (): Promise<unknown> => ipcRenderer.invoke('maker:peer-inbox:snapshot'),
+  getPeerInboxThread: (threadId: string): Promise<unknown> => ipcRenderer.invoke('maker:peer-inbox:thread', { threadId }),
+  runPeerInboxAction: (action: unknown): Promise<unknown> => ipcRenderer.invoke('maker:peer-inbox:act', action),
+  onPeerInboxChanged: fanOutPeerInboxChanged,
   onWorkerCreationPrefsApply: fanOutWorkerCreationPrefsApply,
   onWorkerRolesApplyRequest: fanOutWorkerRolesApplyRequest,
   onMakerSessionPrefApply: fanOutMakerSessionPrefApply,
@@ -6972,6 +6977,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
         sessionId: string,
         opts?: { limit?: number; before?: string; beforeTs?: number },
       ): Promise<unknown> => ipcRenderer.invoke('local-db:messages:list', sessionId, opts),
+      navIndex: (
+        sessionId: string,
+        opts?: { limit?: number; before?: { createdAt: number; rowid: number } | null; clearedAtMs?: number | null },
+      ): Promise<unknown> =>
+        ipcRenderer.invoke('local-db:messages:nav-index', sessionId, ...(opts !== undefined ? [opts] : [])),
       estimatedSessionValue: (sessionId: string, options?: { includeBreakdown?: boolean; clientId?: string }): Promise<unknown> =>
         ipcRenderer.invoke('local-db:messages:estimatedSessionValue', sessionId, ...(options ? [options] : [])),
       around: (
@@ -8782,7 +8792,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       setHold: (
         sessionId: string,
         clientId: string | null,
-        opts?: { expectedClearBoundaryMs?: number | null },
+        opts?: { expectedClearBoundaryMs?: number | null; releaseClientId?: string },
       ): Promise<import('../shared/agentInputQueue').AgentInputProjection> =>
         ipcRenderer.invoke('maker:input:set-hold', sessionId, clientId, opts),
       setInteractionLock: (

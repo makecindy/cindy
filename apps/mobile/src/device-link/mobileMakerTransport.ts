@@ -840,6 +840,7 @@ export interface MobileMakerTransport {
       locked: boolean,
       editLockId?: string,
     ): Promise<InputProjection & { editLockId?: string }>;
+    setHold(sessionId: string, clientId: string | null, opts?: { releaseClientId?: string }): Promise<InputProjection>;
     clearSession(sessionId: string): Promise<InputProjection>;
   };
   fs: {
@@ -1760,6 +1761,8 @@ export function createMobileMakerTransport({
         call("maker:input:set-edit-lock", editLockId
           ? [sessionId, clientId, locked, { editLockId }]
           : [sessionId, clientId, locked]),
+      setHold: (sessionId, clientId, opts) =>
+        call("maker:input:set-hold", opts?.releaseClientId ? [sessionId, clientId, opts] : [sessionId, clientId]),
       clearSession: (sessionId) =>
         call("maker:input:clear-session", [sessionId]),
     },

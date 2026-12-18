@@ -5,6 +5,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   ActivityIndicator,
+  AppState,
   Platform,
   StyleSheet,
   View,
@@ -13,6 +14,8 @@ import {
 } from "react-native";
 import { Text } from "@/components/AppText";
 import { mobileDebugLog } from "@/debug/mobileDebugLog";
+import { createForegroundWait } from "@/debug/foregroundWait";
+import { recordMobileHealth } from "@/debug/structuredDiagnosticEvents";
 import { watchPeerPlaybackStart } from "@/device-link/peerPlaybackStart";
 import type { MessageImageOpen } from "./messageImageOpen";
 import { nextFileTrace, sanitizeDiagnosticText } from "@/debug/fileDiagnostics";
@@ -61,23 +64,54 @@ export function NativeVideoPlayer({
       player.bufferOptions = { preferredForwardBufferDuration: 5 };
   });
   const pendingPlay = useRef(false);
+  const checkStart = useRef<(() => void) | undefined>(undefined);
+  useLayoutEffect(() => { displayed.current = false; }, [player]);
+  useLayoutEffect(() => { pendingPlay.current = autoPlay; }, [autoPlay, player]);
   useLayoutEffect(() => {
     if (!autoPlay || !visible) return;
-    const stop = localStream && Platform.OS === "ios" ? watchPeerPlaybackStart(url, () => player.duration, () => {
-      if (!active.current || !displayed.current || pendingPlay.current || player.playing
-        || player.status !== "loading" || player.currentTime !== 0) return;
+    const start = localStream && Platform.OS === "ios" ? watchPeerPlaybackStart(url, () => player.duration, () => {
+      if (!active.current || !displayed.current || player.playing || AppState.currentState !== "active"
+        || player.status !== "loading" || player.currentTime !== 0) return false;
       player.bufferOptions = { preferredForwardBufferDuration: 5, waitsToMinimizeStalling: false };
-      player.bufferOptions = { preferredForwardBufferDuration: 5, waitsToMinimizeStalling: true };
+      try {
+        if (pendingPlay.current) {
+          pendingPlay.current = false;
+          player.play();
+        }
+      } finally {
+        player.bufferOptions = { preferredForwardBufferDuration: 5, waitsToMinimizeStalling: true };
+      }
+      return true;
+    }) : undefined;
+    checkStart.current = start?.check;
+    const wait = localStream ? createForegroundWait(10_000, durationMs => {
+      if (active.current && player.status === "loading" && !player.playing && player.currentTime === 0) {
+        recordMobileHealth({ code: "MOBILE_VIDEO_START_SLOW", durationMs });
+      }
+    }) : undefined;
+    wait?.sync(AppState.currentState === "active");
+    start?.sync(AppState.currentState === "active");
+    const lifecycle = wait ? AppState.addEventListener("change", next => {
+      wait.sync(next === "active");
+      start?.sync(next === "active");
+      if (next === "active") start?.check();
     }) : undefined;
     const subscription = player.addListener("playingChange", event => {
       if (event.isPlaying && active.current) {
-        stop?.();
+        start?.stop();
+        wait?.dispose();
+        pendingPlay.current = false;
         timing?.playing();
       }
     });
-    return () => { stop?.(); subscription.remove(); };
+    return () => {
+      checkStart.current = undefined;
+      wait?.dispose();
+      lifecycle?.remove();
+      start?.stop();
+      subscription.remove();
+    };
   }, [autoPlay, localStream, player, timing, url, visible]);
-  useEffect(() => { pendingPlay.current = autoPlay; }, [autoPlay, player]);
   const { status, error } = useEvent(player, "statusChange", {
     status: player.status,
   });
@@ -164,6 +198,7 @@ export function NativeVideoPlayer({
             });
             timing?.record("firstFrame");
           }
+          checkStart.current?.();
           const size = player.videoTrack?.size;
           if (size && Number.isFinite(size.width) && Number.isFinite(size.height)
             && size.width > 0 && size.height > 0) onVideoSize?.(size);

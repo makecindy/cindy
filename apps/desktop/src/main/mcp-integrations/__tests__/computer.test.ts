@@ -2056,7 +2056,11 @@ describe('computer mcp integration', () => {
       }), {
         assertCurrent() {},
         async execute(operation) {
-          const { name, args } = operation as { name: 'drag' | 'click'; args: Record<string, unknown> };
+          const { name, args } = operation as { name: 'drag' | 'click' | 'get_window_state' | 'list_windows'; args: Record<string, unknown> };
+          if (name === 'get_window_state') {
+            encodeComputerRpcError(Object.assign(new Error('private window detail'), { code: 'window_id_not_found' }));
+          }
+          if (name === 'list_windows') return { windows: [{ pid: 7, window_id: 99, is_on_screen: true }] };
           if (name === 'click') {
             encodeComputerRpcError(Object.assign(new Error('private detail'), { code: 'background_unavailable' }));
           }
@@ -2069,6 +2073,7 @@ describe('computer mcp integration', () => {
       }), { assertCurrent() {} });
       const server = createComputerMcpServer({
         ...deps,
+        describeDesktop: async () => ({ screen_locked: false }),
         callTool: (name, args) => caller.call({ method: 'computer.call', name, args }).catch(decodeComputerRpcError),
       }, context);
       try {
@@ -2099,7 +2104,16 @@ describe('computer mcp integration', () => {
         expect(replies).toHaveLength(2);
         await expect(caller.call({ method: 'computer.call', name: 'click', args: target }).catch(decodeComputerRpcError))
           .rejects.toMatchObject({ code: 'PLATFORM_OPERATION_FAILED', message: 'Platform operation failed' });
-        expect(replies.join('')).not.toMatch(/private detail|SIGUSR1/);
+        const gone = await server.hostTools.call('get_window_state', { pid: 7, window_id: 1, include_screenshot: false });
+        const block = gone.content[0];
+        if (block.type !== 'text') throw new Error('Expected window recovery');
+        expect(JSON.parse(block.text)).toMatchObject({
+          errorCode: 'window_id_not_found',
+          reason: 'window_gone',
+          data: { hint: expect.stringContaining('no longer exists') },
+          recovery: { discovery: { ok: true, data: { windows: [{ window_id: 99 }] } } },
+        });
+        expect(replies.join('')).not.toMatch(/private detail|private window detail|SIGUSR1/);
         expect(mcpCallToolMock).not.toHaveBeenCalled();
       } finally {
         caller.close();
@@ -2189,6 +2203,31 @@ describe('computer mcp integration', () => {
       ).rejects.toMatchObject({ code: 'APP_NOT_INSTALLED' });
     },
   );
+
+  it('names a missing Windows app APP_NOT_INSTALLED', async () => {
+    mcpCallToolMock.mockResolvedValue({
+      isError: true,
+      content: [{ type: 'text', text: 'App "Example" was not found in shell:AppsFolder or by Windows PATH/association lookup: 系统找不到指定的文件。 (0x80070002)' }],
+      structuredContent: { error: 'tool_invocation_failed' },
+    });
+    await expect(
+      callComputerDriverTool('launch_app', { name: 'Example' }, { sessionId: 'app-error-windows' }),
+    ).rejects.toMatchObject({ code: 'APP_NOT_INSTALLED' });
+  });
+
+  it.each([
+    ['No window with window_id 1442374 exists. Call `list_windows({"pid": 46732})` for candidates.', 'window_id_not_found'],
+    ['Last error: No window with window_id 1442374 exists.', 'tool_invocation_failed'],
+  ])('names only a closed Windows target window_id_not_found: %s', async (text, code) => {
+    mcpCallToolMock.mockResolvedValue({
+      isError: true,
+      content: [{ type: 'text', text }],
+      structuredContent: { error: 'tool_invocation_failed' },
+    });
+    await expect(
+      callComputerDriverTool('get_window_state', { pid: 46732, window_id: 1442374 }, { sessionId: 'closed-window' }),
+    ).rejects.toMatchObject({ code });
+  });
 
   it('keeps other snake_case driver codes instead of the generic code', async () => {
     mcpCallToolMock.mockResolvedValue({
@@ -4132,6 +4171,40 @@ describe('computer mcp integration', () => {
     expect(mcpCloseMock).toHaveBeenCalledTimes(1);
   });
 
+  it('binds zoom to its window screenshot session across concurrent tasks and reconnects', async () => {
+    const window = { pid: 123, window_id: 7 };
+    const bounds = { ...window, x1: 1, y1: 2, x2: 30, y2: 40 };
+    const coords = Object.fromEntries(Object.keys(bounds).map(key => [key, { type: 'number' }]));
+    const a = { sessionId: 'zoom-a' };
+    const b = { sessionId: 'zoom-b' };
+    mcpListToolsMock.mockResolvedValue({ tools: [
+      { name: 'get_window_state', inputSchema: { type: 'object', properties: { session: {}, include_screenshot: {} } } },
+      { name: 'zoom', inputSchema: { type: 'object', additionalProperties: false, properties: { ...coords, session: {} } } },
+    ] });
+    mcpCallToolMock.mockImplementation(async () => ({ structuredContent: { ok: true } }));
+    const read = (context: typeof a) => callComputerDriverTool('get_window_state', { ...window, include_screenshot: true }, context);
+    await read(a);
+    await read(b);
+    await callComputerDriverTool('zoom', bounds, a);
+    await callComputerDriverTool('zoom', bounds, b);
+    await cleanupComputerDriverSession(a.sessionId);
+    await read(a);
+    await callComputerDriverTool('zoom', bounds, a);
+    const sessions = (name: string) => mcpCallToolMock.mock.calls
+      .filter(([request]) => request.name === name)
+      .map(([request]) => request.arguments.session);
+    const reads = sessions('get_window_state');
+    expectDriverSessionGenerations([reads[0], reads[2]], a.sessionId, [0, 1]);
+    expectDriverSessionGenerations([reads[1]], b.sessionId, [0]);
+    expect(sessions('zoom')).toEqual(reads);
+
+    mcpListToolsMock.mockResolvedValue({ tools: [{
+      name: 'zoom', inputSchema: { type: 'object', additionalProperties: false, properties: coords },
+    }] });
+    await callComputerDriverTool('zoom', bounds, { sessionId: 'legacy-zoom' });
+    expect(mcpCallToolMock.mock.lastCall?.[0].arguments).toEqual(bounds);
+  });
+
   it('does not reuse a driver session id after explicit session cleanup', async () => {
     mcpCallToolMock
       .mockResolvedValueOnce({ content: [{ type: 'text', text: '{"ok":true,"windows":[]}' }] })
@@ -4197,6 +4270,7 @@ describe('computer mcp integration', () => {
     { failure: 'permission denied', stdout: '{"error":"permission"}', detail: 'INPUT_HANDOFF_SECURE_PROBE_FAILED: permission' },
     { failure: 'locked screen', stdout: '{"error":"locked"}', detail: 'INPUT_HANDOFF_SECURE_PROBE_FAILED: locked' },
     { failure: 'target gone', stdout: '{"error":"target_gone"}', detail: 'INPUT_HANDOFF_SECURE_PROBE_FAILED: target_gone' },
+    { failure: 'unresolved AX target', stdout: '{"error":"unavailable"}', detail: 'INPUT_HANDOFF_SECURE_PROBE_FAILED: unavailable' },
     { failure: 'non-boolean verdict', stdout: '{"secure":"false"}', detail: 'INPUT_HANDOFF_SECURE_PROBE_INVALID_RESPONSE' },
   ])('refuses paste when the desktop secure-field probe returns $failure', async ({ detail, ...reply }) => {
     setPlatform('darwin');

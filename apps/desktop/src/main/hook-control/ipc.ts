@@ -153,6 +153,7 @@ import {
 import { resolveGroupHistoryImageFile } from '../im/shared/groupHistoryImages.desktop.js';
 import { collectOfficialGroupHistoryImages } from './groupHistoryImages.js';
 import { createHookDispatcher } from './dispatcher.js';
+import { resolveOfficialFeishuBackgroundTarget } from './feishuBackgroundTarget.js';
 import { resolveOfficialOwnerDisplayName } from './providerRouting.js';
 import { projectOfficialTelegramStatus } from './officialTelegramStatus.js';
 import { setOfficialTelegramRemoteStatus } from '../device-link/telegramRemoteControl.js';
@@ -773,6 +774,7 @@ function ensureInstances(): { store: SlackHookStore; manager: HookControlManager
       resolveInteraction: resolveHookInteraction,
       subscribeUiContinuation: onUiContinuation,
       subscribeChannelTurn: (listener) => onChannelTurn((session, phase, source) => listener(session.id, session.workDir, phase, source)),
+      resolveFeishuBackgroundTarget: resolveOfficialFeishuBackgroundTarget,
       subscribeUiSessionIntervention: onUiSessionIntervention,
       subscribeUiTurnDispatching: onUiTurnDispatching,
       subscribeUiTurnUndispatched: onUiTurnUndispatched,

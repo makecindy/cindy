@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, useLocation } from 'react-router-dom';
-import { afterEach, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { ProviderView } from '@cindy/model-providers';
 import type { ReactNode } from 'react';
 import type { Session } from '@/lib/ccAgent.types';
@@ -106,7 +106,14 @@ import { createModelGroupHandlers } from '../../../../main/model-groups/handlers
 import { readModelGroupsConfig, setModelGroupSourceCatalog, writeModelGroupsConfig } from '../../../../main/model-groups/store';
 import { refreshModelGroups, useModelGroups } from '@/features/model-groups/modelGroupsClient';
 
-afterEach(() => cleanup());
+beforeEach(() => {
+  vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+});
+
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+});
 
 it('reads the routes again when plugin engines or account pools change, coalesces in-flight refreshes, and stops once unmounted', async () => {
   let resolveSlowGet!: (value: ModelGroupsConfig) => void;
@@ -942,8 +949,9 @@ it.each([
   const { container } = render(<SourceRouteDetail config={{ routes: [] }}
     route={{ id: 'auto:openai', name: 'OpenAI', strategy: 'order', sources: [source] }}
     options={options} save={async () => true} onBack={() => {}} />);
-  const percent = screen.getByText(`${left}%`);
-  expect(percent.className).toContain(tone);
+  const percent = container.querySelector('[data-source-quota-percent]');
+  expect(percent?.textContent).toBe(`${left}%`);
+  expect(percent?.className).toContain(tone);
   const credits = container.querySelector('[data-source-credits-balance]');
   if (left === 66) expect(credits?.className).toContain('--text-secondary');
   else expect(credits).toBeNull();

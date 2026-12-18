@@ -5,9 +5,9 @@ import { describeBotGroupThreadRootFallback, extractBotGroupThreadCodeRefsFromMe
 import type {
   BotGroupExecutionFailureView, BotGroupMessageReaders, BotGroupMessageView, BotGroupThreadSummary, BotGroupThreadUnread, ChatServerApi,
 } from '@cindy/maker-shared/botGroupChat';
-import { chatId as id, type Member, type Message } from './chatServerGroupCore.js';
+import { chatId as id, isGroupRoom, readChatMessages, readChatSnapshot, type ChatRequest, type Member, type Message } from './chatServerGroupCore.js';
 import { threadPreviewText } from './chatServerThreads.js';
-import { rateLimitDeadline } from './chatServerErrors.js';
+import { ChatResponseError, rateLimitDeadline } from './chatServerErrors.js';
 
 type Check = () => void;
 type Reply<K extends keyof ChatServerApi> = Omit<Extract<Awaited<ReturnType<NonNullable<ChatServerApi[K]>>>, { ok: true }>, 'ok'>;
@@ -26,6 +26,22 @@ export const threadInput = z.object({
   groupId: id, rootId: id, before: z.number().int().positive().optional(), sourceMessageIds: z.array(id).optional(),
   markRead: z.boolean().optional(), cacheOnly: z.boolean().optional(),
 });
+
+export async function readThreadOutsideHistory(api: ChatRequest, room: string, rootId: string, query: URLSearchParams, selfId: string) {
+  const snapshot = await readChatSnapshot(api, room);
+  if (snapshot.room.id !== room || !isGroupRoom(snapshot.room)) throw new Error('NOT_A_GROUP');
+  if ((snapshot.room.state && snapshot.room.state !== 'joined') || snapshot.members.some(m => m.id === selfId && m.state !== 'joined')) {
+    throw new ChatResponseError('NOT_MEMBER', 403);
+  }
+  const [root, page] = await Promise.all([
+    api<Message>(`/conversations/${room}/messages/${rootId}`),
+    readChatMessages(api, room, query),
+  ]);
+  if (root?.id !== rootId || !/^\d+$/.test(root.seq) || !Array.isArray(page)
+    || page.some(reply => reply.threadRootId !== rootId || !/^\d+$/.test(reply.seq))) throw new Error('CHAT_RESPONSE_INVALID');
+  return { snapshot, root, page };
+}
+
 export const listThreadsInput = z.object({
   groupId: id,
   scope: z.enum(['mine', 'all']).optional(),

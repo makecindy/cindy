@@ -286,6 +286,7 @@ export function createCodexSpawnConfig(ports: {
                 modelId: requestedCatalogModel,
                 declareFastMode,
                 declareUltrafastMode,
+                ...(guestProviderId ? { allowFallbackApplyPatch: false } : {}),
                 ...budgets,
                 ...(smartSubagentConfig
                   ? { baseCatalog: smartSubagentConfig.modelCatalog }

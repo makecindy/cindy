@@ -2,13 +2,13 @@ import { hasRichAnswer, richAnswerMediaSources } from './richAnswer';
 import { groupWorkRuns, type WorkProcessFoldState } from './workRunGrouping.js';
 import { isContinuationMessage } from './syntheticTrigger.js';
 import { isAnsweredAsyncQuestionClientId } from './interaction.js';
+import { isAgentTaskToolCall } from './messageNormalize.js';
 export { collapseLegacyIdleGapCards, groupWorkRuns, groupTeammateProcess, type WorkProcessFoldState, type WorkRunGroupingAdapter } from './workRunGrouping.js';
 import {
   type AgentTaskTerminalStatus,
   type AgentTaskUpdate,
   deriveAgentTaskStatus,
   findAgentTaskUpdate,
-  isAgentTaskToolName,
   subagentSpawnReceiptName,
   subagentSpawnResultIndicatesRunning,
 } from './agentTask';
@@ -294,11 +294,11 @@ function buildLinearItems<
         continue;
       }
       const toolName = toolNameOf(message.source);
-      if (isAgentTaskToolName(toolName)) {
+      const toolUseId = message.source.toolUseId ?? null;
+      const clientId = message.source.clientId ?? message.source.id ?? null;
+      const update = findAgentTaskUpdate(taskUpdates, toolUseId, clientId);
+      if (isAgentTaskToolCall(toolName, message.source, update)) {
         flushTools();
-        const toolUseId = message.source.toolUseId ?? null;
-        const clientId = message.source.clientId ?? message.source.id ?? null;
-        const update = findAgentTaskUpdate(taskUpdates, toolUseId, clientId);
         const linkKey = toolUseId ?? clientId ?? messageClientId(message);
         renderedTaskKeys.add(linkKey);
         if (update?.taskId) renderedTaskKeys.add(update.taskId);
@@ -1491,6 +1491,7 @@ function isRunningAgentTaskItem<
         || subagentSpawnResultIndicatesRunning(
           toolNameOf(item.toolCall.source),
           item.toolCall.secondaryBody,
+          item.update?.provider,
         )),
   });
   return status === 'running';

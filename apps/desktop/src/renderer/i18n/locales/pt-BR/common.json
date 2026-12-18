@@ -1514,6 +1514,8 @@
     "privacyActive": "A tela de privacidade está ativada. Se alguém clicar ou pressionar uma tecla no computador, pergunta antes de desconectar.",
     "privacyStarting": "Ativando a tela de privacidade",
     "privacyStartFailed": "Não foi possível confirmar a proteção de todas as telas. A conexão foi interrompida. Verifique a versão e as permissões do computador remoto.",
+    "privacyStartUnsupported": "Este computador ainda não suporta ativar a tela de privacidade antes da conexão. Conexão interrompida.",
+    "privacyConnectWithoutHint": "Mantenha desconectado se precisar de privacidade no local. Conectar sem a tela de privacidade deixa a tela do computador remoto visível no local.",
     "privacyStartTimeout": "O tempo para confirmar a tela de privacidade expirou. A conexão foi interrompida.",
     "connectWithoutPrivacy": "Desativar a tela de privacidade e conectar",
     "privacyFailed": "Não foi possível ativar a tela de privacidade. A tela do computador ainda pode estar visível.",
@@ -2673,6 +2675,10 @@
           "mark": "Símbolo do Cindy"
         }
       },
+      "liveView": {
+        "label": "Janela de transmissão ao vivo",
+        "hint": "Uma janela somente leitura espelha a tela atual, incluindo a barra lateral e os rascunhos não enviados. Confira se há informações privadas antes de iniciar a transmissão."
+      },
       "sidebarAndPanels": "Barra lateral e painéis",
       "themeLabel": "Tema",
       "createTheme": {
@@ -3310,6 +3316,18 @@
       "description": "Versões em execução do aplicativo e dos Agents integrados.",
       "appVersionLabel": "Versão do aplicativo",
       "desktopClientVersionLabel": "Versão do cliente desktop",
+      "checkForUpdates": {
+        "button": "Verificar atualizações",
+        "checking": "Verificando…",
+        "downloading": "Baixando",
+        "downloadingProgress": "Baixando {{progress}}%",
+        "ready": "Atualização pronta",
+        "tooltip": "Verificar agora se há uma versão mais recente",
+        "downloadingTooltip": "Baixando em segundo plano — reinicie pela janela principal quando terminar",
+        "downloadingTooltipVersion": "Baixando {{version}} em segundo plano — reinicie pela janela principal quando terminar",
+        "readyTooltip": "Atualização pronta — reinicie pela janela principal para aplicar",
+        "readyTooltipVersion": "Atualização {{version}} pronta — reinicie pela janela principal para aplicar"
+      },
       "hostVersionLabel": "Versão do {{name}} no serviço em segundo plano",
       "hostHarnessUpdateUnavailable": "O serviço em segundo plano do Cindy gerencia as atualizações dos mecanismos. Esta versão não permite atualizá-los pelo cliente desktop.",
       "claudeCodeVersionLabel": "Versão do Claude Code",
@@ -5479,7 +5497,7 @@
           "not-found": "Não foi possível encontrar esse modelo. Verifique o nome na biblioteca ou o link.",
           "unauthorized": "É necessário entrar no Hugging Face para baixar este modelo.",
           "refused": "Não foi possível acessar o serviço de modelos locais. Verifique se o Ollama está em execução.",
-          "generic": "Não foi possível baixar o modelo"
+          "generic": "Falha ao baixar o modelo. Verifique a conexão e o espaço livre em disco e tente novamente."
         },
         "added": "Modelo adicionado ao Cindy",
         "status": {
@@ -12914,8 +12932,10 @@
     },
     "updateCheckToast": {
       "alreadyLatest": "Você está na versão mais recente",
-      "downloading": "Baixando nova versão, aguarde…",
-      "ready": "Nova versão pronta — clique na barra lateral para aplicar",
+      "downloading": "Nova versão encontrada — baixando em segundo plano. Reinicie pela janela principal quando terminar.",
+      "downloadingVersion": "Versão {{version}} encontrada — baixando em segundo plano. Reinicie pela janela principal quando terminar.",
+      "ready": "Atualização pronta — reinicie pela janela principal para aplicar.",
+      "readyVersion": "Atualização {{version}} pronta — reinicie pela janela principal para aplicar.",
       "manifestFailed": "Falha ao verificar atualizações. Verifique sua conexão",
       "downloadFailed": "Falha ao baixar a nova versão. Tente novamente mais tarde",
       "manualDownload": "Baixe no aplicativo e depois escolha quando reiniciar. Apenas instalações .deb do sistema exigem uma senha do sistema."
@@ -18160,7 +18180,9 @@
       "holdAction": "Pausar envio",
       "releaseHoldAction": "Retomar envio",
       "heldRowLabel": "Pausado a partir desta mensagem",
-      "heldHint": "Esta mensagem e as seguintes não são enviadas por enquanto; a tarefa atual termina normalmente."
+      "heldHint": "Esta mensagem e as seguintes não são enviadas por enquanto; a tarefa atual termina normalmente.",
+      "heldStatus": "Pausada",
+      "heldMessageHint": "Só esta mensagem fica retida; as outras são enviadas em ordem."
     },
     "newChatView": {
       "missing": {
@@ -19112,13 +19134,7 @@
       "jumpAria": "Ir para o prompt {{index}}: {{preview}}",
       "attachmentOnly_one": "{{count}} anexo",
       "attachmentOnly_other": "{{count}} anexos",
-      "hiddenEarlierOwn_one": "{{count}} pergunta anterior sua não exibida",
-      "hiddenEarlierOwn_other": "{{count}} perguntas anteriores suas não exibidas",
-      "hiddenEarlierOwn_many": "{{count}} perguntas anteriores suas não exibidas",
-      "hiddenEarlier_one": "{{count}} prompt anterior não exibido",
-      "hiddenEarlier_other": "{{count}} prompts anteriores não exibidos",
-      "attachmentOnly_many": "{{count}} anexos",
-      "hiddenEarlier_many": "{{count}} prompts anteriores não exibidos"
+      "attachmentOnly_many": "{{count}} anexos"
     },
     "messageActionBar": {
       "copy": "Copiar mensagem",
@@ -19302,6 +19318,7 @@
       "gatewayProxyTokenInvalid": "As credenciais do Cindy AI não são mais válidas. Clique em Tentar novamente. Se acontecer de novo, saia e entre novamente",
       "gatewayProxyTokenInvalidNoRetry": "As credenciais do Cindy AI não são mais válidas. Se acontecer de novo, saia e entre novamente",
       "modelAccessDenied": "Sua conta atual do provedor de modelos não tem acesso a este modelo. Troque de modelo ou confirme as permissões.",
+      "claudeRefusalFallbackUnavailable": "Uma política de segurança bloqueou a resposta do modelo original. O Claude Code tentou novamente, mas o modelo alternativo não estava disponível nesse provedor.",
       "providerSafetyRefusal": "A política de segurança do provedor de modelos bloqueou esta resposta. Ajuste sua solicitação ou troque de modelo para tentar novamente.",
       "switchModelAndRetry": "Trocar modelo e tentar novamente",
       "switchModelAndRetryTitle": "Escolher outro modelo e tentar este turno novamente",
@@ -28430,7 +28447,18 @@
         "off": "Sem reserva (0%)",
         "option": "Reservar {{percent}}%",
         "optionRecommended": "Reservar {{percent}}% (Recomendado)",
-        "summary": "Reserva ≥{{percent}}%"
+        "summary": "Reserva ≥{{percent}}%",
+        "hintOff": "Sem reserva antes de esgotar · Não afeta fontes pagas por uso",
+        "hintActive": "Para de usar a fonte com ≤{{percent}}% restantes · Não afeta fontes pagas por uso",
+        "rangeError": "Informe um número inteiro de 0 a 99; 100% desativa todas as fontes de assinatura",
+        "presetOff": "Desativado",
+        "presetRecommended": "{{percent}}% Recomendado",
+        "customBadge": "Personalizado · {{percent}}%",
+        "decrease": "Diminuir 1%",
+        "increase": "Aumentar 1%",
+        "sliderAria": "Controle deslizante de reserva mínima de cota",
+        "presetsAria": "Predefinições rápidas de reserva de cota",
+        "scaleOff": "0% (Desativado)"
       },
       "newRoute": "Nova rota",
       "newRouteName": "Nova rota",
@@ -29134,5 +29162,137 @@
     "routeBrowserXvfbHint": "Use DISPLAY {{display}} para iniciar sessões de navegador headless nesta tela virtual.",
     "routeBrowserMissing": "Nenhum navegador gerenciado pelo Cindy em execução foi encontrado. Inicie primeiro a automação do navegador.",
     "permissionRequired": "Conceda permissão de Acessibilidade nos Ajustes do Sistema para mover janelas sem roubar o foco."
+  },
+  "peerInbox": {
+    "messageSource": "Do Cindy de {{name}}",
+    "messageSourceUnnamed": "Uma mensagem do Cindy",
+    "title": "Mensagens",
+    "taskTitle": "Mensagens de {{name}}",
+    "bell": {
+      "new": "Novas mensagens"
+    },
+    "list": {
+      "open": "Pendentes",
+      "done": "Resolvidas",
+      "emptyTitle": "Ainda não há mensagens",
+      "emptyHint": "As mensagens enviadas pelo Cindy das pessoas da sua organização e dos seus contatos aparecem aqui."
+    },
+    "summary": {
+      "ask": "Aguardando sua decisão",
+      "scheduled": "Tratadas a cada {{n}} min",
+      "now": "Tratadas ao chegar"
+    },
+    "status": {
+      "recalled": "Retirada pelo remetente",
+      "working": "O Cindy está cuidando disso",
+      "requested": "Começa em instantes",
+      "requestedOn": "Aguardando {{device}}",
+      "failed": "Não foi concluída. Aguardando sua decisão",
+      "capped": "Limite por hora atingido. Aguardando sua decisão",
+      "ask": "Aguardando sua decisão",
+      "scheduled": "Aguardando a próxima rodada",
+      "now": "Aguardando tratamento",
+      "replied": "Respondida",
+      "noReply": "Resolvida, sem necessidade de resposta",
+      "manual": "Marcada como resolvida"
+    },
+    "request": {
+      "status": "Quer adicionar você",
+      "body": "{{name}} quer adicionar você como contato. Depois que você aceitar, o Cindy dessa pessoa poderá enviar mensagens para você.",
+      "accept": "Aceitar",
+      "decline": "Recusar"
+    },
+    "detail": {
+      "mine": "Meu Cindy",
+      "handle": "Deixar o Cindy cuidar",
+      "handleOn": "Tratar em {{device}}",
+      "markDone": "Marcar como resolvida",
+      "markOpen": "Marcar como pendente",
+      "openTask": "Abrir tarefa",
+      "recalled": "O remetente retirou esta mensagem."
+    },
+    "note": {
+      "person": "O Cindy vai tratar na tarefa de {{name}}.",
+      "message": "O Cindy vai abrir uma nova tarefa para esta mensagem."
+    },
+    "arrival": {
+      "label": "Ao chegar",
+      "ask": "Eu decido",
+      "scheduled": "Em horário programado",
+      "now": "Imediatamente",
+      "default": "Padrão ({{value}})"
+    },
+    "settings": {
+      "title": "Configurações de mensagens",
+      "receive": "Receber mensagens",
+      "modeLabel": "Para onde vão as mensagens",
+      "device": "Tratadas em",
+      "thisDevice": "Este computador",
+      "otherDevice": "Outro computador",
+      "useThis": "Usar este computador",
+      "every": "Intervalo",
+      "minutes": "{{n}} min",
+      "cap": "Limite automático por pessoa",
+      "capValue": "{{n}} por hora",
+      "hint": "Só este computador trata as mensagens, e isso só muda quando você troca. Você pode definir o que acontece ao chegar para cada pessoa."
+    },
+    "mode": {
+      "person": "Uma tarefa por pessoa",
+      "personHint": "Cada pessoa tem sua própria tarefa, e as próximas mensagens dela vão para lá",
+      "message": "Uma tarefa por mensagem",
+      "messageHint": "Cada mensagem abre sua própria tarefa"
+    },
+    "welcome": {
+      "title": "Ativar Mensagens",
+      "body": "O Cindy das pessoas da sua organização e dos seus contatos poderá enviar mensagens para você. Elas aguardam sua decisão, e só este computador as trata.",
+      "enable": "Ativar",
+      "hint": "Você pode alterar isso depois no topo de Mensagens."
+    },
+    "unavailable": {
+      "title": "As mensagens não estão disponíveis no momento",
+      "body": "Entre na sua conta Cindy, verifique a conexão e tente de novo."
+    },
+    "people": {
+      "title": "Pessoas",
+      "add": "Adicionar alguém",
+      "search": "Buscar na organização",
+      "friends": "Contatos",
+      "pending": "Aguardando a pessoa aceitar",
+      "colleagues": "Organização",
+      "emptyTitle": "Ainda não há ninguém para contatar",
+      "emptyHint": "Compartilhe seu código do cartão ou cole o de outra pessoa para adicioná-la.",
+      "receiving": "Recebendo mensagens",
+      "notReceiving": "Ainda não recebe mensagens",
+      "send": "Pedir ao Cindy para enviar mensagem",
+      "remove": "Remover contato",
+      "removeConfirm": "Confirmar remoção",
+      "recent": "Recentes",
+      "noRecent": "Nada ainda",
+      "back": "Voltar para Mensagens",
+      "sendDraft": "Envie para {{name}} uma mensagem do Cindy: "
+    },
+    "add": {
+      "myCode": "Meu código do cartão",
+      "copy": "Copiar",
+      "copied": "Copiado",
+      "theirCode": "Código do cartão da pessoa",
+      "find": "Buscar",
+      "request": "Enviar solicitação",
+      "requested": "Solicitação enviada. Aguardando a pessoa aceitar",
+      "already": "Vocês já podem trocar mensagens",
+      "self": "Este é o seu próprio código do cartão",
+      "notFound": "Ninguém tem este código do cartão",
+      "hint": "Envie este código para alguém. Depois da solicitação, aceite em Mensagens."
+    },
+    "error": {
+      "UNAVAILABLE": "As mensagens não estão disponíveis no momento",
+      "RATE_LIMITED": "Muitas tentativas. Tente de novo mais tarde",
+      "NOT_FOUND": "Isto não está mais aqui",
+      "CONFLICT": "Isto já foi tratado",
+      "NOT_HANDLING_DEVICE": "Este computador não é o que trata as mensagens",
+      "DEVICE_REQUIRED": "Este computador ainda não pode tratar mensagens",
+      "OFFLINE": "Não foi possível conectar. Tente de novo mais tarde",
+      "FAILED": "Não deu certo. Tente de novo mais tarde"
+    }
   }
 }
