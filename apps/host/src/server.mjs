@@ -13,6 +13,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { isAuthorized } from './api-token.mjs';
+import { hostPackagedReleaseIdentity } from './runtime-layout.mjs';
 import { clientErrorMessage } from './client-error.mjs';
 import { DOCUMENT_LIFETIME_CONTROL } from '../../desktop/src/main/maker-ipc/writableDirectoryPickerGrant.js';
 import { isHostPreferencePush } from '../../desktop/src/main/hostPluginPushDelivery.js';
@@ -20,6 +21,7 @@ import { createIpcError } from '../../desktop/src/shared/ipc-errors.ts';
 import { HOST_IM_STATUS_INVALIDATED, isNativeImBindingChannel } from '../../desktop/src/shared/imClientControl.ts';
 import { createLogger } from '../../desktop/src/main/logger.ts';
 import { parseTypedError, typedErrorStatus } from './typed-error.mjs';
+import { bindConsentTransport, isConsentPath } from './agent/wave4/privacyConsentCore.js';
 import { createWebAuth, isLoopbackRequest, CONNECT_PAGE, CONNECT_SCRIPT } from './web-auth.mjs';
 import { buildWebShim } from './web-client-build.mjs';
 import { HOST_MIGRATION_PROGRESS as migration, SKILLHUB_LOCAL_STATE_CHANGED, SKILLHUB_PUBLISH_PROGRESS } from '@cindy/maker-shared/host-channel-contract';
@@ -323,7 +325,11 @@ export function createHostServer(input) {
         const startupResume = typeof deps.declareStartupResume === 'function';
         if (startupResume && declared.includes(HOST_STARTUP_RESUME_CAPABILITY)) deps.declareStartupResume();
         const health = await deps.probe();
+        const release = deps.release ?? hostPackagedReleaseIdentity();
         send(response, 200, { protocol: 1, instanceId: deps.instanceId, pid: health.pid,
+          ...(release && typeof release.version === 'string' && release.version ? { version: release.version } : {}),
+          ...(release && typeof release.commit === 'string' && release.commit ? { commit: release.commit } : {}),
+          ...(release && typeof release.region === 'string' && release.region ? { region: release.region } : {}),
           ready: health.runtime?.state === 'ready', remoteReady: health.remote?.status === 'online',
           clientHandoffReady: health.clientHandoffReady === true,
           capabilities: ['ghosts-mirrors', 'ghosts-composer-list', 'ghosts-roster-sync', ...(startupResume ? [HOST_STARTUP_RESUME_CAPABILITY] : [])] });
@@ -352,8 +358,10 @@ export function createHostServer(input) {
         || ['/control/platform', '/control/remote', '/events', '/chat', '/sessions', '/plugins'].includes(url.pathname) || url.pathname.startsWith('/sessions/');
       const deletionControl = deps.ipcRoute?.deletionReplies && nativeDocument() && documentStream &&
         url.pathname === hostIpcPath(DOCUMENT_LIFETIME_CONTROL) && request.method === 'POST';
+      const consent = request.method === 'POST' && isConsentPath(url.pathname) && nativeDocument() && !!deps.nativeWindowPublicKey;
+      const signedOutConsent = consent && deps.isCleanlySignedOutIdle?.() === true;
       if (ownerRequest) {
-        if (!nativeUninstallDrain && (ownerPaused || logoutFlight || (!deletionControl && deps.isOwnerReady?.() === false))) {
+        if (!nativeUninstallDrain && (ownerPaused || logoutFlight || (!deletionControl && !signedOutConsent && deps.isOwnerReady?.() === false))) {
           if (request.method === 'POST' && url.pathname.startsWith('/api/relaunch/')) {
             if (!isWebAuthorized(request, deps)) { send(response, 401, { error: 'unauthorized' }); return; }
             if (!isTrustedNativeClient()) {
@@ -516,7 +524,14 @@ export function createHostServer(input) {
         if (!deps.instanceId || body.instanceId !== deps.instanceId || typeof deps.requestStop !== 'function') {
           send(response, 409, { error: 'host_instance_changed' }); return;
         }
-        response.once('finish', () => deps.requestStop());
+        const reason = body?.reason === 'upgrade' || body?.reason === 'uninstall' || body?.reason === 'user'
+          ? body.reason
+          : undefined;
+        const stopOptions = {
+          upgrade: body?.upgrade === true || reason === 'upgrade',
+          ...(reason ? { reason } : {}),
+        };
+        response.once('finish', () => deps.requestStop(stopOptions));
         send(response, 202, { stopping: true });
         return;
       }
@@ -626,10 +641,20 @@ export function createHostServer(input) {
             documentStream.signal.addEventListener('abort', onAborted, { once: true });
           }
           try {
+            if (consent) {
+              const key = deps.nativeWindowPublicKey;
+              bindConsentTransport(controller.signal, {
+                key, instance: deps.instanceId, signedOut: signedOutConsent,
+                active: () => !stopping && !ownerPaused && !logoutFlight && ingressOwnerDrain === ownerDrainGeneration &&
+                  !response.destroyed && !response.writableEnded && nativeDocument() && key === deps.nativeWindowPublicKey &&
+                  (signedOutConsent ? deps.isCleanlySignedOutIdle?.() === true : deps.isOwnerReady?.() === true),
+              });
+            }
             const routed = await deps.ipcRoute.handle({
               channel, caller: documentFromUntrusted ? null : caller, headers: request.headers, body,
               signal: controller.signal, trustedNativeClient,
-              ...(documentStream && (channel === DOCUMENT_LIFETIME_CONTROL || (deps.ipcRoute.documentPolicy ?? HOST_IPC_DOCUMENT_POLICY).requiresDocumentConnection(channel)) && nativeDocument() && {
+              ...(documentStream && (channel === DOCUMENT_LIFETIME_CONTROL || (deps.ipcRoute.documentPolicy ?? HOST_IPC_DOCUMENT_POLICY)
+                .requiresDocumentConnection(channel, Array.isArray(body?.args) ? body.args : undefined)) && nativeDocument() && {
                 documentStream,
                 ...((confirming || deletionControl) && { deletionTransport: {
                   connected: () => nativeDocument() && !response.destroyed && !response.writableEnded &&
@@ -678,7 +703,16 @@ export function createHostServer(input) {
           return;
         }
         const trustedNativeClient = isTrustedNativeClient();
-        const routed = await service(url.pathname, body, { caller, trustedNativeClient, runSshTask });
+        const confirmationDocument = (url.pathname === '/api/ghosts/confirm/resolve' || url.pathname === '/api/ghosts/install-consent/resolve')
+          && (request.headers[HOST_IPC_CALLER_DOCUMENT_HEADER] !== undefined || streamId !== undefined);
+        const resolveDocumentConfirmation = confirmationDocument
+          ? (kind, requestId, confirmed, cancel = false) => {
+              const doc = request.headers[HOST_IPC_CALLER_DOCUMENT_HEADER];
+              if (!nativeDocument() || !documentStream || typeof doc !== 'string' || !doc) return false;
+              return documentStream.resolveConfirmation(doc, kind, requestId, confirmed, cancel);
+            }
+          : undefined;
+        const routed = await service(url.pathname, body, { caller, trustedNativeClient, runSshTask, resolveDocumentConfirmation });
         if (!response.writableEnded && !response.destroyed) {
           const result = routed.finalizeReply?.() ?? routed;
           send(response, result.status, result.body);
@@ -845,10 +879,14 @@ export function createHostServer(input) {
           const controller = new AbortController();
           const windows = new AbortController();
           const owner = { dataOwnerId: requestedOwner, ownerGeneration: requestedGeneration };
+          const registeredDocuments = new Map();
           const stream = {
             id: streamId, signal: controller.signal,
             ...windowOpenProof(key, deps.instanceId, streamId, challenge, AbortSignal.any([controller.signal, windows.signal])),
-            retire() { controller.abort(); },
+            retire() {
+              registeredDocuments.clear();
+              controller.abort();
+            },
             connected() {
               return !controller.signal.aborted && documentStreams.get(streamId) === stream && nativeDocument()
                 && !response.destroyed && !response.writableEnded && !stopping && !ownerPaused && !logoutFlight
@@ -862,6 +900,14 @@ export function createHostServer(input) {
               }
               return stream.connected() && !ownerRequestUnavailable()
                 && stamp?.dataOwnerId === requestedOwner && stamp.ownerGeneration === requestedGeneration;
+            },
+            resolveConfirmation(document, kind, requestId, confirmed, cancel = false) {
+              if (typeof document !== 'string' || !document || !stream.current(owner)) return false;
+              const handle = registeredDocuments.get(document);
+              if (!handle) return false;
+              return cancel
+                ? (typeof handle.cancel === 'function' ? handle.cancel(kind, requestId) : false)
+                : handle.resolve(kind, requestId, confirmed);
             },
             registerDocument(document) {
               if (!stream.current(owner)) return false;
@@ -899,7 +945,16 @@ export function createHostServer(input) {
               }
               try {
                 const handle = disconnectController.registerDocument(document, deliver);
-                if (!handle) deliver.retireWindow?.();
+                if (!handle) {
+                  deliver.retireWindow?.();
+                  return handle;
+                }
+                registeredDocuments.set(document, handle);
+                const retireOriginal = handle.retire;
+                handle.retire = () => {
+                  if (registeredDocuments.get(document) === handle) registeredDocuments.delete(document);
+                  retireOriginal();
+                };
                 return handle;
               } catch (error) {
                 deliver.retireWindow?.();
@@ -911,6 +966,7 @@ export function createHostServer(input) {
           documentStreams.set(streamId, stream);
           response.once('close', () => {
             if (documentStreams.get(streamId) === stream) documentStreams.delete(streamId);
+            registeredDocuments.clear();
             controller.abort();
           });
         }
@@ -939,9 +995,13 @@ export function createHostServer(input) {
         }
         const health = await deps.probe();
         const localClient = request.headers.origin === undefined && isAuthorized(request.headers.authorization, deps.token);
+        const release = localClient ? (deps.release ?? hostPackagedReleaseIdentity()) : undefined;
         const legacyPluginApprovals = localClient ? deps.legacyPluginApprovals?.() : undefined;
         const pluginChromium = localClient ? deps.pluginChromium?.() : undefined;
         send(response, 200, { ...health,
+          ...(release && typeof release.version === 'string' && release.version ? { version: release.version } : {}),
+          ...(release && typeof release.commit === 'string' && release.commit ? { commit: release.commit } : {}),
+          ...(release && typeof release.region === 'string' && release.region && health.region === undefined ? { region: release.region } : {}),
           ...(legacyPluginApprovals === undefined ? {} : { legacyPluginApprovals }),
           ...(pluginChromium === undefined ? {} : { pluginChromium }),
         });

@@ -216,23 +216,31 @@ export function retainBotGroupTrackedMentions(
     tracked: readonly BotGroupTrackedMention[];
     editStart?: number;
     editEnd?: number;
+    mapRange?: (start: number, end: number) => number | undefined;
   },
 ): BotGroupTrackedMention[] {
-  const prefixLimit = Math.min(previousText.length, text.length, Math.max(0, input.editStart ?? previousText.length));
-  let prefix = 0;
-  while (prefix < prefixLimit && previousText[prefix] === text[prefix]) prefix++;
-  let previousEnd = previousText.length, nextEnd = text.length;
-  const suffixLimit = Math.max(prefix, input.editEnd ?? prefix);
-  while (previousEnd > suffixLimit && nextEnd > prefix && previousText[previousEnd - 1] === text[nextEnd - 1]) {
-    previousEnd--; nextEnd--;
+  if (input.tracked.length === 0) return [];
+  let mapRange = input.mapRange;
+  if (!mapRange) {
+    const prefixLimit = Math.min(previousText.length, text.length, Math.max(0, input.editStart ?? previousText.length));
+    let prefix = 0;
+    while (prefix < prefixLimit && previousText[prefix] === text[prefix]) prefix++;
+    let previousEnd = previousText.length, nextEnd = text.length;
+    const suffixLimit = Math.max(prefix, input.editEnd ?? prefix);
+    while (previousEnd > suffixLimit && nextEnd > prefix && previousText[previousEnd - 1] === text[nextEnd - 1]) {
+      previousEnd--; nextEnd--;
+    }
+    const delta = text.length - previousText.length;
+    mapRange = (start, end) => end <= prefix ? start : start >= previousEnd ? start + delta : undefined;
   }
-  const delta = text.length - previousText.length;
-  const tracked = input.tracked.flatMap(mention => {
-    if (mention.start + 1 + mention.label.trim().length <= prefix) return [mention];
-    if (mention.start >= previousEnd) return [{ ...mention, start: mention.start + delta }];
-    return [];
-  });
-  return tracked.filter(mention => validPickedLabel(text, mention));
+  const tracked: BotGroupTrackedMention[] = [];
+  for (const mention of input.tracked) {
+    const start = mapRange(mention.start, mention.start + 1 + mention.label.trim().length);
+    if (start === undefined) continue;
+    const mapped = start === mention.start ? mention : { ...mention, start };
+    if (validPickedLabel(text, mapped)) tracked.push(mapped);
+  }
+  return tracked;
 }
 
 export function findBotGroupMentionQuery(
@@ -382,6 +390,29 @@ export const BOT_GROUP_BOT_BROADCAST_LABELS = [
   'All teammates', '모든 동료', 'Alle Teammitglieder', 'Tous les coéquipiers',
   'Todos los compañeros', 'Todos os colegas', '诸同僚', '諸同僚', 'bots',
 ] as const;
+
+export const BOT_GROUP_HUMAN_BROADCAST_LABELS = [
+  '所有人', 'Everyone', '全員', '모두', 'Todos', 'Tout le monde',
+  'Alle', 'Semua orang', '眾人', '众人', '诸人', '諸人', 'all',
+] as const;
+
+export function matchesBotGroupMentionLabel(text: string, labels: readonly string[]): boolean {
+  const name = text.slice(1).trim().toLowerCase();
+  return labels.some(label => label.trim().toLowerCase() === name);
+}
+
+export function botGroupMentionTone(
+  text: string,
+  mentions: BotGroupMention,
+  allLabels: readonly string[],
+  allBotsLabels: readonly string[],
+  memberId?: string,
+  selfMemberId?: string,
+): 'plain' | 'all' | 'self' {
+  if (mentions.all && matchesBotGroupMentionLabel(text, allLabels)) return 'all';
+  if (mentions.allBots && matchesBotGroupMentionLabel(text, allBotsLabels)) return 'plain';
+  return memberId && memberId === selfMemberId && mentions.botIds.includes(memberId) ? 'self' : 'plain';
+}
 
 export const BOT_GROUP_RENDERED_BROADCAST_LABELS = [
   ...BOT_GROUP_LOCALIZED_BROADCAST_LABELS, ...BOT_GROUP_BOT_BROADCAST_LABELS,

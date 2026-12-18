@@ -16,7 +16,7 @@ vi.mock('expo-router', () => ({ useIsFocused: () => true }));
 vi.mock('@/session/NativeVideoPlayer', () => ({ NativeVideoPlayer: (props: any) => { h.player = props; return el('video', { src: props.url, style: Object.assign({}, ...props.style) }); } }));
 vi.mock('@/session/remoteMedia', () => ({ isDirectPreviewableMediaUrl: (url: string) => /^https:/.test(url) }));
 vi.mock('@/components/AppText', () => ({ Text: ({ children }: any) => el('span', null, children) }));
-vi.mock('lucide-react-native', () => ({ Play: () => el('span', { 'data-testid': 'play-icon' }) }));
+vi.mock('lucide-react-native', () => ({ Maximize2: () => null, Play: () => el('span', { 'data-testid': 'play-icon' }) }));
 vi.mock('@/theme', () => ({ useTheme: () => ({ colors: {} }) }));
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
 let root: Root;
@@ -58,6 +58,7 @@ it('prepares managed media while visible and resolves file paths only after a pl
   await click();
   expect(onOpen).not.toHaveBeenCalled();
   expect(resolve).toHaveBeenCalledTimes(2);
+  expect(resolve.mock.calls[1][1]).toMatchObject({ front: true, prefetch: false });
   expect(h.player).toMatchObject({ autoPlay: true, nativeControls: true });
 });
 it('protects a resolved cover until its decoder fails or the row unmounts', async () => {
@@ -127,4 +128,60 @@ it('rejects a non-video response and previews direct video without remote file a
 it.each(['video/webm', 'video/quicktime'])('passes %s to the inline download action', async mimeType => {
   await act(async () => render(vi.fn().mockResolvedValue({ ...result, mimeType, url: 'http://127.0.0.1:10000/opaque' })));
   expect(h.download).toMatchObject({ source: 'http://127.0.0.1:10000/opaque', mimeType });
+});
+
+it('promotes a pending preview on play without repeating the resolution', async () => {
+  const promote = vi.fn();
+  const resolve = vi.fn((_media, opts) => {
+    opts.onQueued(promote);
+    return new Promise(() => {});
+  });
+  render(resolve);
+  expect(resolve.mock.calls[0][1]).toMatchObject({ front: false, prefetch: true });
+  await click();
+  expect(promote).toHaveBeenCalledOnce();
+  expect(resolve).toHaveBeenCalledOnce();
+});
+
+it('releases hidden unplayed streams and preserves playback after the user has started it', async () => {
+  const release = vi.fn();
+  const resolve = vi.fn().mockResolvedValue({ ...result, isAvailable: () => true, protectLocalFile: () => release });
+  await act(async () => render(resolve));
+  render(resolve, false);
+  expect(release).toHaveBeenCalledOnce();
+  expect(container.querySelector('video')).toBeNull();
+  await act(async () => render(resolve));
+  expect(resolve).toHaveBeenCalledTimes(2);
+  await click();
+  render(resolve, false);
+  expect(release).toHaveBeenCalledOnce();
+  expect(container.querySelector('video')).not.toBeNull();
+  act(() => root.render(null));
+  expect(release).toHaveBeenCalledTimes(2);
+});
+
+it('keeps the active fullscreen video and its stream when rotation moves the message out of view', async () => {
+  const release = vi.fn();
+  const resolve = vi.fn().mockResolvedValue({ ...result, isAvailable: () => true, protectLocalFile: () => release });
+  await act(async () => render(resolve));
+  await click();
+  const element = container.querySelector('video');
+  act(() => h.player.onFullscreenChange(true));
+  render(resolve, false, url, 780);
+  expect(h.player.visible).toBe(true);
+  expect(container.querySelector('video')).toBe(element);
+  expect(release).not.toHaveBeenCalled();
+  expect(resolve).toHaveBeenCalledOnce();
+  act(() => h.player.onFullscreenChange(false));
+  expect(h.player.visible).toBe(false);
+  act(() => root.render(null));
+  expect(release).toHaveBeenCalledOnce();
+});
+
+it('opens the attachment gallery from a dedicated button without starting inline audio', async () => {
+  const resolve = vi.fn().mockResolvedValue(result);
+  await act(async () => render(resolve));
+  await act(async () => container.querySelector<HTMLButtonElement>('[data-testid="message.inlineVideoPreview"]')!.click());
+  expect(onOpen).toHaveBeenCalledOnce();
+  expect(h.player.autoPlay).toBe(false);
 });

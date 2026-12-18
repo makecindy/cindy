@@ -3,15 +3,20 @@ const fixture = vi.hoisted(() => ({ handle: vi.fn(), latencyMs: 100, profiles: [
   sockets: [] as Array<import('ws').WebSocket>, routes: [] as string[], download: vi.fn(), cacheGeneration: 0, page: [] as unknown[],
   timing: null as null | ((route: string) => { serve: number; deliver: number }),
   offline: false, onFrame: null as null | ((socket: unknown, frame: Record<string, unknown>) => void),
-  companionSettings: null as null | string,
+  companionSettings: null as null | string, historyFlush: vi.fn(), historyDispose: vi.fn(), historySave: vi.fn(),
+  shutdownHistory: null as null | (() => void), endpoint: 'https://chat.cindy.app',
   workspace: { projectDir: '/group/project', plans: {} } as Record<string, unknown> | null }));
 vi.mock('../../authManager.js', () => ({ getAccessToken: () => 'isolated-test-token', refresh: vi.fn(async () => true) }));
-vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => 'https://chat.cindy.app' }));
+vi.mock('../../clientEndpointsService.js', () => ({ getClientEndpoint: () => fixture.endpoint }));
+vi.mock('../../lifecycle.js', () => ({ onQuit: (name: string, callback: () => void) => {
+  if (name === 'chat-display-history') fixture.shutdownHistory = callback;
+} }));
 vi.mock('../chatServerMedia.js', () => ({ createChatMedia: () => ({ upload: vi.fn(async () => []), download: fixture.download,
   get cacheGeneration() { return fixture.cacheGeneration; } }) }));
 vi.mock('../chatServerWorkspaces.js', () => ({ chatServerWorkspaces: () => ({ read: () => fixture.workspace, save: vi.fn() }) }));
 vi.mock('../chatSendJournal.js', () => ({ chatSendJournal: () => ({ read: () => null, save: vi.fn(), confirm: vi.fn(), forgetRoom: vi.fn() }) }));
-vi.mock('../chatLocalHistory.js', () => ({ chatLocalHistory: () => ({ canDisplay: () => true, read: () => null, save: vi.fn(), forget: vi.fn() }) }));
+vi.mock('../chatLocalHistory.js', () => ({ chatLocalHistory: () => ({ canDisplay: () => true, read: () => null,
+  save: fixture.historySave, forget: vi.fn(), flush: fixture.historyFlush, dispose: fixture.historyDispose }) }));
 vi.mock('../chatThreadIndexCache.js', () => ({ createChatThreadIndexCache: () => ({ peek: () => undefined, load: async () => null, save: vi.fn(), forget: vi.fn(), flush: async () => undefined, dispose: vi.fn() }), THREAD_INDEX_CACHE_MAX_ENTRIES: 120 }));
 vi.mock('../chatMigrationReceipts.js', () => ({ chatMigrationReceipts: () => ({ read: () => null, save: vi.fn() }) }));
 vi.mock('electron', () => ({ app: { isPackaged: false, getPath: () => '/isolated' } }));
@@ -119,6 +124,7 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
     vi.stubEnv('XDT_ISOLATED', '1');
     fixture.routes = []; fixture.sockets = []; fixture.profiles = []; fixture.localGroupIds = []; fixture.latencyMs = 100;
     fixture.timing = null; fixture.offline = false; fixture.onFrame = null; fixture.cacheGeneration = 0;
+    fixture.endpoint = 'https://chat.cindy.app';
     fixture.workspace = { projectDir: '/group/project', plans: {} };
     fixture.page = [message];
     fixture.handle.mockImplementation(response);
@@ -128,6 +134,40 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
     service = withChatServer(local as unknown as BotGroupChatService, { onChanged } as unknown as BotGroupChatServiceDeps);
   });
   afterEach(() => { service.dispose(); vi.useRealTimers(); vi.unstubAllEnvs(); vi.clearAllMocks(); });
+
+  it('flushes display history before disposing the active chat server on quit', async () => {
+    await warm();
+    await timed(() => service.getGroup(rooms[0]));
+    const canCommit = fixture.historySave.mock.lastCall?.[2] as () => boolean;
+    const authorizedAtFlush: boolean[] = [];
+    fixture.historyFlush.mockImplementationOnce(() => { authorizedAtFlush.push(canCommit()); });
+    fixture.shutdownHistory!();
+    expect(authorizedAtFlush).toEqual([true]);
+    expect(canCommit()).toBe(false);
+    expect(fixture.historyDispose).toHaveBeenCalledTimes(1);
+    expect(local.dispose).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['owner', 'endpoint'] as const)('cancels display history when changing %s', async (change) => {
+    service.dispose();
+    fixture.historyDispose.mockClear();
+    vi.stubEnv('XDT_ISOLATED', '0');
+    let owner = { ownerScopeKey: 'first' };
+    service = withChatServer(local as unknown as BotGroupChatService, {
+      ensureLane: vi.fn(), taskName: vi.fn(), dispatch: vi.fn(), abortLane: vi.fn(),
+      captureOwnerScope: () => owner, isOwnerScopeCurrent: scope => scope === owner,
+    });
+    await warm();
+    await timed(() => service.getGroup(rooms[0]));
+    const canCommit = fixture.historySave.mock.lastCall?.[2] as () => boolean;
+    expect(canCommit()).toBe(true);
+    if (change === 'owner') owner = { ownerScopeKey: 'second' };
+    else fixture.endpoint = 'https://other-chat.example';
+    expect(canCommit()).toBe(false);
+    expect(service.chatServer).toBeDefined();
+    expect(fixture.historyDispose).toHaveBeenCalledTimes(1);
+    expect(fixture.historyFlush).not.toHaveBeenCalled();
+  });
 
   it('sends a reply in an already open group without another snapshot and preserves write refusals', async () => {
     fixture.handle.mockImplementation((route, method) => route.endsWith('/members') ? { body: [] }
@@ -228,6 +268,123 @@ describe('Chat Server group open latency (simulated 100ms per request)', () => {
     const live = await timed(() => service.chatServer!.shareToMain({ groupId: rooms[0], messageId: source.id }));
     expect(live.value.ok).toBe(true); expect(live.ms).toBeLessThanOrEqual(200);
     expect(live.routes.some(route => route.endsWith(`/messages/${source.id}`))).toBe(true);
+  });
+
+  it.each(['cold', 'cached', 'removed'])('opens two topics during a slow history read and checks current membership (%s)', async mode => {
+    const groupId = rooms[0];
+    const roots = [message, { ...message, id: '50000000-0000-4000-8000-000000000002', seq: '2' }];
+    const replies = roots.map((root, index) => ({ ...message, threadRootId: root.id,
+      id: `50000000-0000-4000-8000-00000000000${index + 3}`, seq: String(index + 3) }));
+    const store: ChatHistoryStore = { read: async () => undefined, write: async () => undefined };
+    service.dispose();
+    service = withChatServer(local as unknown as BotGroupChatService, { onChanged, chatHistoryStore: () => store } as unknown as BotGroupChatServiceDeps);
+    let revoked = false;
+    fixture.handle.mockImplementation(route => {
+      if (route.endsWith('/snapshot')) return { body: { room: room(groupId), cursor: '57',
+        messages: mode === 'cold' ? roots : [...roots.map(root => ({ ...root, replyCount: 1 })), ...replies],
+        members: revoked ? [{ id: selfId, state: 'left' }] : [], reads: [] } };
+      const root = roots.find(item => route.endsWith(`/messages/${item.id}`));
+      if (root) return { body: root };
+      if (route.includes('threadRootId=')) return { body: replies.filter(reply => route.includes(reply.threadRootId)) };
+      return response(route);
+    });
+    await warm();
+    fixture.timing = route => ({ serve: 100, deliver: route.includes('before=5') ? 8000 : 100 });
+    const background = service.getGroup(groupId, { beforeSequence: 5 });
+    await vi.advanceTimersByTimeAsync(350);
+    expect(fixture.routes.some(route => route.includes('before=5'))).toBe(true);
+    const cached = () => service.chatServer!.thread({ groupId, rootId: message.id, cacheOnly: true });
+    expect((await cached()).ok).toBe(mode !== 'cold');
+    revoked = mode === 'removed';
+    const opened = await timed(() => Promise.all(roots.map(root => service.chatServer!.thread({ groupId, rootId: root.id }))));
+    expect(opened.ms).toBeLessThan(1500);
+    if (revoked) {
+      expect(opened.value).toMatchObject(roots.map(() => ({ ok: false, errorCode: 'NOT_MEMBER' })));
+      expect(opened.routes.some(route => route.includes('threadRootId='))).toBe(false);
+      expect((await cached()).ok).toBe(false);
+    } else {
+      expect(opened.value).toMatchObject(roots.map((root, index) => ({
+        ok: true, root: { id: root.id }, replies: [{ id: replies[index].id, threadRootId: root.id }],
+      })));
+    }
+    await timed(() => background);
+  });
+
+  it('catches up before a cached topic refresh can restore replies older than a bypass result', async () => {
+    const groupId = rooms[0];
+    const root = { ...message, replyCount: 1, revision: 1 };
+    const reply = { ...message, id: '50000000-0000-4000-8000-000000000002', seq: '2', threadRootId: root.id, revision: 1 };
+    const editedReply = { ...reply, revision: 2, content: [{ type: 'text', text: 'Edited during the history read' }] };
+    const store: ChatHistoryStore = { read: async () => undefined, write: async () => undefined };
+    service.dispose();
+    service = withChatServer(local as unknown as BotGroupChatService, { onChanged, chatHistoryStore: () => store } as unknown as BotGroupChatServiceDeps);
+    let edited = false;
+    fixture.handle.mockImplementation((route: string) => {
+      if (route.endsWith('/snapshot')) return { body: { room: room(groupId), members: [], messages: [root],
+        cursor: edited ? '58' : '57', reads: [] } };
+      if (route.startsWith('/changes?')) return { body: { cursor: edited ? '58' : '57',
+        changes: edited ? [{ type: 'message.updated', data: { message: editedReply } }] : [], hasMore: false } };
+      if (route.endsWith(`/messages/${root.id}`)) return { body: root };
+      if (route.includes(`threadRootId=${root.id}`)) return { body: [edited ? editedReply : reply] };
+      return response(route);
+    });
+    const open = (sourceMessageIds?: string[]) => service.chatServer!.thread({ groupId, rootId: root.id, sourceMessageIds });
+    const initial = await timed(() => open());
+    expect(initial.value).toMatchObject({ ok: true, replies: [{ id: reply.id, content: 'hello' }] });
+    fixture.timing = route => ({ serve: 100, deliver: route.includes('before=5') ? 8000 : 100 });
+    const background = service.getGroup(groupId, { beforeSequence: 5 });
+    await vi.advanceTimersByTimeAsync(350);
+    expect(fixture.routes.some(route => route.includes('before=5'))).toBe(true);
+    edited = true;
+    const bypass = await timed(() => open());
+    expect(bypass.ms).toBeLessThan(1500);
+    expect(bypass.value).toMatchObject({ ok: true, replies: [{ id: reply.id, content: 'Edited during the history read' }] });
+    await timed(() => background);
+    const refreshed = await timed(() => open([reply.id]));
+    expect(refreshed.value).toMatchObject({ ok: true, replies: [{ id: reply.id, content: 'Edited during the history read' }] });
+  });
+
+  it.each(['subscribe', 'revoke'])('protects a topic read during cold history initialization (%s)', async scenario => {
+    const groupId = rooms[0];
+    const otherRoot = { ...message, id: '50000000-0000-4000-8000-000000000002', seq: '2' };
+    const reply = { ...message, id: '50000000-0000-4000-8000-000000000003', seq: '3', threadRootId: message.id };
+    const initialRead = Promise.withResolvers<ChatHistoryState | undefined>();
+    const store: ChatHistoryStore = { read: vi.fn(() => initialRead.promise), write: vi.fn(async () => undefined) };
+    service.dispose();
+    service = withChatServer(local as unknown as BotGroupChatService, { onChanged, chatHistoryStore: () => store } as unknown as BotGroupChatServiceDeps);
+    let removed = false;
+    fixture.handle.mockImplementation((route: string) => {
+      if (route.endsWith('/snapshot')) return { body: { room: room(groupId), members: removed ? [{ id: selfId, state: 'left' }] : [],
+        messages: [], reads: [], cursor: '57' } };
+      if (route.endsWith(`/messages/${message.id}`)) return { body: message };
+      if (route.includes(`threadRootId=${message.id}`)) return { body: [reply] };
+      return response(route);
+    });
+    await warm();
+    await connected();
+    const background = service.getGroup(groupId, { beforeSequence: 5 });
+    await vi.advanceTimersByTimeAsync(350);
+    expect(store.read).toHaveBeenCalledWith(groupId);
+    const subscription = { type: 'subscribe', scope: `conversation:${groupId}`, after: '57' };
+    expect(sent()).not.toContainEqual(subscription);
+    fixture.timing = route => ({ serve: 100, deliver: scenario === 'revoke' && route.includes(`sourceIds=${message.id}`) ? 3000 : 100 });
+    const first = service.chatServer!.thread({ groupId, rootId: message.id });
+    await vi.advanceTimersByTimeAsync(850);
+    expect(fixture.routes.some(route => route.includes(`sourceIds=${message.id}`))).toBe(true);
+    if (scenario === 'subscribe') {
+      expect((await timed(() => first)).value).toMatchObject({ ok: true, replies: [{ id: reply.id }] });
+      expect(sent()).toContainEqual(subscription);
+      initialRead.resolve(undefined);
+      await timed(() => background);
+    } else {
+      removed = true;
+      const denied = await timed(() => service.chatServer!.thread({ groupId, rootId: otherRoot.id }));
+      expect(denied.value).toMatchObject({ ok: false, errorCode: 'NOT_MEMBER' });
+      initialRead.reject(new Error('REQUEST_TIMEOUT'));
+      await timed(() => background);
+      expect(store.write).toHaveBeenCalledWith(groupId, null);
+      expect((await timed(() => first)).value).toEqual({ ok: false, errorCode: 'NOT_MEMBER' });
+    }
   });
 
   it('reopens topics without downloading members, roots or covered pages and updates old replies', async () => {

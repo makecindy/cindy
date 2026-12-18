@@ -21,12 +21,14 @@ import { configureUserDataDir, configureAppDataDir } from './userDataPath.js';
 import { configureProjectionBoundaryPassive } from './authBoundaryQuarantine.js';
 import { beginDesktopDevInstance, type DesktopDevMode } from './devStartupStatus.js';
 import { enterLegacyWriter, isHostProfileAdopted, AdmissionError } from '@cindy/maker-core/handover-gate';
+import { acquirePendingBetaProfile } from './betaRecoveryAdmission.js';
 import { attachAdoptedDesktop, authenticatedClientSingleton, cutoverScope } from './host-cutover-launch.js';
 import {
   applyAttachedClientElectronPaths,
   prepareAttachedClientDataDir,
   type AttachedClientDataLayout,
 } from './attachedClientDataCore.js';
+import { readPackagedDesktopExpectedRelease, type CutoverReleaseIdentity } from './hostAttachConsistencyCore.js';
 import originalFs from 'original-fs';
 import { coldStartVerifier } from './releaseHandoverCore.js';
 import { enterManagedDesktop } from './profileHandoverLauncher.js';
@@ -119,7 +121,13 @@ async function startDesktop(): Promise<void> {
     userDataDir,
     appVersion: app.getVersion(),
   });
-  app.commandLine.appendSwitch('enable-features', 'SharedArrayBuffer');
+  app.commandLine.appendSwitch(
+    'enable-features',
+    process.platform === 'win32'
+      ? 'SharedArrayBuffer,AllowWgcScreenCapturer,AllowWgcScreenZeroHz'
+      : 'SharedArrayBuffer',
+  );
+  app.commandLine.appendSwitch('force-fieldtrials', 'WebRTC-ForcePlayoutDelay/min_ms:0,max_ms:0/');
   const source = app.getPath('userData');
   let linuxPaths: LinuxPaths | undefined;
   let earlyGpuPolicy: ReturnType<typeof configureGpu> | undefined;
@@ -139,18 +147,28 @@ async function startDesktop(): Promise<void> {
       resources: process.resourcesPath, executable: process.execPath, packaged: app.isPackaged, custom: !!instanceConfig,
       reset: resetId !== undefined, api: !!process.env.CINDY_HOST_API, unused: !!unusedProfileDirAtLaunch, result,
     });
+    let expectedRelease: CutoverReleaseIdentity | undefined;
     if (verify && CURRENT_CINDY_REGION !== 'dev') {
       const route = await enterManagedDesktop({ source, region: CURRENT_CINDY_REGION, version: app.getVersion(),
-        appData: app.getPath('appData'), platform: process.platform }, process.resourcesPath, verify, result);
+        appData: app.getPath('appData'), platform: process.platform }, process.resourcesPath, async () => {
+        const check = await verify();
+        expectedRelease = check.release;
+        return check;
+      }, result);
       if (route === 'coordinate') exit(0);
       managedAttach = route === 'attach';
     }
     const linuxTarget = linuxPaths && linuxDesktopTarget(linuxPaths, source, resetId);
     if (managedAttach && !isHostProfileAdopted(linuxTarget ?? source)) throw new AdmissionError('HANDOVER_UNVERIFIED');
     if (linuxTarget || app.isPackaged && !instanceConfig && isHostProfileAdopted(source)) {
+      if (!expectedRelease && app.isPackaged && !instanceConfig && CURRENT_CINDY_REGION !== 'dev') {
+        expectedRelease = readPackagedDesktopExpectedRelease(
+          originalFs, process.resourcesPath, app.getVersion(), CURRENT_CINDY_REGION,
+        ) ?? undefined;
+      }
       earlyGpuPolicy = configureGpu(false, linuxTarget ?? source);
       bufferCindyVersionOpenEvents();
-      await attachAdoptedDesktop(linuxTarget ?? source, process.env);
+      await attachAdoptedDesktop(linuxTarget ?? source, process.env, expectedRelease);
       if (linuxPaths && linuxTarget) {
         if (linuxDesktopTarget(linuxPaths, source) !== linuxTarget) throw new AdmissionError('HANDOVER_UNVERIFIED');
         app.setPath('userData', linuxTarget);
@@ -179,7 +197,8 @@ async function startDesktop(): Promise<void> {
     try {
       authenticatedClientSingleton(directory, process.env);
       if (desktopRuntimeKind(process.env) !== 'embedded' || occupied.has(directory)) return;
-      const occupancy = enterLegacyWriter(directory);
+      const recovery = app.isPackaged ? acquirePendingBetaProfile(directory) : undefined;
+      const occupancy = recovery ?? enterLegacyWriter(directory);
       occupied.add(directory);
       process.once('exit', occupancy.release);
     } catch (error) {

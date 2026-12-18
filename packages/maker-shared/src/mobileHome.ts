@@ -122,22 +122,10 @@ export interface MobileHomeOptions {
   localizer?: PresentationLocalizer;
 }
 
-export function buildMobileHomePresentation({
-  inboxMode = false,
-  projectAliases,
-  devices = [],
-  messagePreviewIndex,
-  liveActivityIndex,
-  now = Date.now(),
-  pendingInteractionIndex,
-  scheduleIndex,
-  searchQuery = '',
-  selectedDeviceId = null,
-  sessions,
-  statusFilter = 'active',
-  unnamedLabel,
-  localizer,
-}: MobileHomeOptions): MobileHomePresentation {
+function selectMobileHomeSessions({
+  devices = [], liveActivityIndex, messagePreviewIndex, pendingInteractionIndex, projectAliases, scheduleIndex,
+  searchQuery = '', selectedDeviceId = null, sessions, statusFilter = 'active', unnamedLabel,
+}: MobileHomeOptions) {
   const visibleSessions = CINDY_MAKE_ENABLED
     ? sessions
     : sessions.filter((session) => !isCindyMakeSource(session.source));
@@ -192,6 +180,31 @@ export function buildMobileHomePresentation({
     if (statusDiff !== 0) return statusDiff;
     return compareSessionListStrings(b.activityTime, a.activityTime);
   });
+  return { matched, normalizedSessions, deviceFilters, normalizedSelectedDeviceId };
+}
+
+export type MobileHomeFilterOptions = Pick<MobileHomeOptions,
+  'devices' | 'inboxMode' | 'projectAliases' | 'selectedDeviceId' | 'sessions'>;
+
+export function buildMobileHomeFilterIndex(options: MobileHomeFilterOptions) {
+  const { matched, normalizedSessions } = selectMobileHomeSessions({ ...options, statusFilter: 'all' });
+  let dialogueCount = 0;
+  const projectItems = [];
+  for (const { session, activityTime } of matched) {
+    if (session.pinnedAt && !options.inboxMode) continue;
+    if (isDialogueSession(session)) dialogueCount++;
+    else projectItems.push({ session, lastActivityAt: activityTime, pendingInteractionCount: 0 });
+  }
+  const projects = buildProjectGroups(projectItems, options.devices ?? [], normalizedSessions, options.projectAliases);
+  return { dialogueCount, projects, sessions: matched.map(item => item.session) };
+}
+
+export function buildMobileHomePresentation(options: MobileHomeOptions): MobileHomePresentation {
+  const {
+    inboxMode = false, projectAliases, devices = [], messagePreviewIndex, liveActivityIndex, now = Date.now(),
+    pendingInteractionIndex, scheduleIndex, searchQuery = '', statusFilter = 'active', unnamedLabel, localizer,
+  } = options;
+  const { matched, normalizedSessions, deviceFilters, normalizedSelectedDeviceId } = selectMobileHomeSessions(options);
   const items = matched.map(({ session }) => toRemoteSessionListItem(
     session,
     now,
@@ -339,12 +352,13 @@ function pickPrimaryDevice(
   return filters.find((item) => item.deviceId && item.available) ?? null;
 }
 
-function buildProjectGroups(
-  items: readonly RemoteSessionListItem[],
+function buildProjectGroups<T extends Pick<RemoteSessionListItem,
+  'session' | 'lastActivityAt' | 'pendingInteractionCount' | 'automationGroup'>>(
+  items: readonly T[],
   devices: readonly MobileHomeDeviceLike[],
   allSessions: readonly MobileHomeSessionLike[],
   projectAliases?: ProjectAliasDisplayIndex,
-): MobileHomeProjectGroup[] {
+): Array<Omit<MobileHomeProjectGroup, 'sessions'> & { sessions: T[] }> {
   const projectMembers = new Map<string, MobileHomeSessionLike[]>();
   if (projectAliases) {
     for (const session of allSessions) {
@@ -356,7 +370,7 @@ function buildProjectGroups(
     }
   }
   const deviceNames = new Map(devices.map((device) => [device.deviceId, device.name]));
-  const grouped = new Map<string, RemoteSessionListItem[]>();
+  const grouped = new Map<string, T[]>();
   for (const item of items) {
     const key = projectGroupKey(item.session);
     const list = grouped.get(key) ?? [];

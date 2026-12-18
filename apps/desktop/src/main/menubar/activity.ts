@@ -1,6 +1,7 @@
 import { isDefaultDraftSessionTitle } from '@cindy/maker-shared/session-title';
 import { isMakerEngineKind } from '../../shared/agentKindConversion.js';
 import type { AgentIslandSessionSnapshot } from '../../shared/agentIsland.js';
+import { sliceByCodePoints } from '../../shared/codePointSlice.js';
 import type { MenubarActivity } from '../../shared/menubarQuota.js';
 import { MENUBAR_HARNESS_LOGOS } from './logos.js';
 import type { MenubarTranslate } from './snapshot.js';
@@ -40,9 +41,11 @@ export function buildMenubarActivities(
       phase: session.phase,
       preview: privacy
         ? status
-        : (session.messagePreview?.text || session.compactDetail || session.detail || status)
-            .replace(/\s+/g, ' ')
-            .slice(0, 240),
+        : sliceByCodePoints(
+            (session.messagePreview?.text || session.compactDetail || session.detail || status)
+              .replace(/\s+/g, ' '),
+            240,
+          ),
       status,
       startedAtMs: session.phase === 'running' ? session.startedAt : null,
       lastActivityAtMs: session.lastActivityAt,

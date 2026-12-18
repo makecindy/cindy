@@ -464,6 +464,7 @@ describe('TelegramIM', () => {
       contextId: String(BOT.id),
       text: 'hi',
       messageId: '111|2',
+      verifiedOwnerRespondentId: OWNER_ID,
     });
   });
 
@@ -2699,7 +2700,7 @@ describe('TelegramIM', () => {
     api.pushUpdates([reply(222)]);
     await vi.waitFor(() => expect(seen).toHaveLength(2));
     expect(messages).toHaveLength(0);
-    expect(seen[1]).toMatchObject({ messageId: sent.messageId, buttonId: 'question:reply', payload: { answerText: 'PDF' } });
+    expect(seen[1]).toMatchObject({ messageId: sent.messageId, buttonId: 'question:reply', actorIsOwner: false, payload: { answerText: 'PDF' } });
     await im.updateInteractiveCard(sent.messageId, { body: 'Answered', buttons: [] },
       { questionRespondentId: '222', questionClosed: true });
     api.pushUpdates([reply(111), reply(333)]);
@@ -3651,6 +3652,62 @@ describe('TelegramIM 宿主工具的 Bot API 直通', () => {
       text: 'look <b>',
       fileNames: ['photo'],
     });
+  });
+
+  it('sendFile prefers a playable MP4 in the original topic and keeps other files as documents', async () => {
+    await connect();
+    const apiForm = vi.spyOn(api, 'callForm');
+    const file = path.join(tmpDir, 'clip.MP4');
+    fs.writeFileSync(file, 'video-bytes');
+    expect(await im.sendFile('g/-100200/9', file, 'demo.mp4')).toMatchObject({ ok: true });
+    const [method, form] = apiForm.mock.calls[0]!;
+    expect(method).toBe('sendVideo');
+    expect(form.get('chat_id')).toBe('-100200');
+    expect(form.get('message_thread_id')).toBe('9');
+    expect(form.get('video')).toMatchObject({ name: 'demo.mp4', type: 'video/mp4' });
+    const other = path.join(tmpDir, 'note.txt');
+    fs.writeFileSync(other, 'text');
+    await im.sendFile(OWNER_ID, other);
+    expect(apiForm.mock.calls[1]?.[0]).toBe('sendDocument');
+  });
+
+  it('keeps oversized photos intact and rechecks the destination before format fallback', async () => {
+    await connect();
+    const file = path.join(tmpDir, 'image.png');
+    fs.writeFileSync(file, 'photo');
+    fs.truncateSync(file, 10 * 1024 * 1024 + 1);
+    const upload = vi.spyOn(api, 'callForm');
+    await im.sendMedia(OWNER_ID, { kind: 'photo', absPath: file });
+    expect(upload.mock.calls[0]?.[0]).toBe('sendDocument');
+    expect(upload.mock.calls[0]?.[1].get('document')).toMatchObject({ size: 10 * 1024 * 1024 + 1 });
+    fs.writeFileSync(file, 'photo');
+    upload.mockClear().mockRejectedValueOnce(new TelegramApiError('sendPhoto', 400, 'PHOTO_INVALID_DIMENSIONS'));
+    const assertCurrent = vi.fn().mockImplementationOnce(() => {}).mockImplementation(() => { throw new Error('changed'); });
+    await expect(im.sendMedia(OWNER_ID, { kind: 'photo', absPath: file, assertCurrent })).rejects.toThrow('changed');
+    expect(upload).toHaveBeenCalledOnce();
+  });
+
+  it('falls back to a document only after explicit MP4 format rejection', async () => {
+    await connect();
+    const file = path.join(tmpDir, 'clip.mp4');
+    fs.writeFileSync(file, 'video-bytes');
+    const apiForm = vi.spyOn(api, 'callForm')
+      .mockRejectedValueOnce(new TelegramApiError('sendVideo', 400, 'VIDEO_CONTENT_TYPE_INVALID'));
+    const input = { kind: 'video' as const, absPath: file, caption: 'demo', disableNotification: true };
+    await im.sendMedia('g/-100200/9', input);
+    expect(apiForm.mock.calls.map(([method]) => method)).toEqual(['sendVideo', 'sendDocument']);
+    const form = apiForm.mock.calls[1]![1];
+    expect(form.get('document')).toMatchObject({ name: 'clip.mp4' });
+    expect(form.has('video')).toBe(false);
+    expect(form.get('message_thread_id')).toBe('9');
+    expect(form.get('caption')).toBe('demo');
+    expect(form.get('disable_notification')).toBe('true');
+    for (const err of [new Error('timeout'), new TelegramApiError('sendVideo', 400, 'chat not found'),
+      new TelegramApiError('sendVideo', 429, 'Too Many Requests')]) {
+      apiForm.mockClear().mockRejectedValueOnce(err);
+      await expect(im.sendMedia(OWNER_ID, input)).rejects.toBe(err);
+      expect(apiForm).toHaveBeenCalledTimes(1);
+    }
   });
 
   it('sendMedia: 本地文件走 multipart, 贴纸不带说明, 缺来源直接报错', async () => {

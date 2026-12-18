@@ -216,6 +216,8 @@ async function switchOwner(owner: string) {
   await vi.runAllTimersAsync();
 }
 
+let disposeRelay: () => Promise<void>;
+
 beforeEach(async () => {
   resetClientEndpointsForTest(TEST_CLIENT_ENDPOINTS);
   h.onlyEncrypted = false;
@@ -252,7 +254,7 @@ beforeEach(async () => {
   h.generation += 1;
   h.boundaryPending = false;
   h.config = new Map([['account-a', emptyConfig()], ['account-b', emptyConfig()]]);
-  registerSelfHostedRelayIpc();
+  disposeRelay = registerSelfHostedRelayIpc();
   await vi.runAllTimersAsync();
 });
 
@@ -682,6 +684,23 @@ it('applies the configured public media address and restarts when it changes', a
     expect(h.startServer).toHaveBeenCalledTimes(2);
     expect(close).toHaveBeenCalledTimes(1);
   } finally { await command({ type: 'disable-host' }); }
+});
+
+it('waits for the relay to close once on quit without retiring it', async () => {
+  const closing = deferred<void>();
+  const close = vi.fn(() => closing.promise);
+  h.startServer.mockResolvedValueOnce({ port: 47820, close });
+  h.config.get('account-a')!.host.relayId = 'existing-relay';
+  vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ name: 'Home relay' }))));
+  await command({ type: 'enable-host', port: 47820, listenAll: false, externalUrl: null });
+  const done = vi.fn();
+  const shutdown = disposeRelay().then(done);
+  await disposeRelay();
+  expect(close).toHaveBeenCalledExactlyOnceWith({ retire: false });
+  expect(done).not.toHaveBeenCalled();
+  closing.resolve();
+  await shutdown;
+  expect(done).toHaveBeenCalledOnce();
 });
 
 it('starts the enabled local relay once the sign-in session boundary ends', async () => {

@@ -42,9 +42,9 @@ vi.mock('electron', () => ({
   },
 }));
 const fixtureCommit = { isCurrent: () => true, allowsResume: () => true };
-const api = vi.hoisted(() => ({ createLink: vi.fn(), approve: vi.fn(), reject: vi.fn(), setMember: vi.fn(), listOwned: vi.fn() }));
+const api = vi.hoisted(() => ({ createLink: vi.fn(), revokeLink: vi.fn(), approve: vi.fn(), reject: vi.fn(), setMember: vi.fn(), listOwned: vi.fn() }));
 const host = vi.hoisted(() => ({
-  refresh: vi.fn(), snapshot: vi.fn(), quiet: vi.fn(), active: vi.fn(), decision: vi.fn(), member: vi.fn(),
+  refresh: vi.fn(), snapshot: vi.fn(), quiet: vi.fn(), active: vi.fn(), decision: vi.fn(), member: vi.fn(), linkRevoked: vi.fn(),
   complete: vi.fn(), changed: vi.fn(),
 }));
 const listProviders = vi.hoisted(() => vi.fn());
@@ -179,7 +179,7 @@ vi.mock('../providerShareHost.js', () => ({
   providerShareGuestDenial: vi.fn(), ensureProviderSharePeerKnown: vi.fn(),
   quietProviderShareRequests: host.quiet, markProviderShareHostActive: host.active,
   getProviderShareQuietRequestIds: () => [], getProviderShareWatchedRequests: () => [],
-  applyLocalRequestDecision: host.decision, applyLocalMemberChange: host.member,
+  applyLocalRequestDecision: host.decision, applyLocalMemberChange: host.member, applyLocalLinkRevocation: host.linkRevoked,
   providerShareMemberMatcher: (member: { shareId: string; memberId: string }) => (controller: string) => {
     try {
       const parts = JSON.parse(controller.replace(/~+$/, '')) as unknown;
@@ -251,6 +251,20 @@ function executeMemberCommand(entry: 'local' | 'same-account', command: Provider
     handle.mockRestore();
   }
 }
+
+it('leaves only received catalogs to the attached Host and retains the desktop management writer', () => {
+  const handle = vi.mocked(ipcMain.handle);
+  handle.mockClear();
+  registerProviderShareIpc({ hostClientMode: true });
+  const attached = handle.mock.calls.map(([channel]) => channel);
+  expect(attached).not.toContain(PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL);
+  expect(attached).toContain('provider-share:command');
+  handle.mockClear();
+  registerProviderShareIpc();
+  const local = handle.mock.calls.map(([channel]) => channel);
+  expect(local.filter(channel => channel === PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL)).toHaveLength(1);
+  expect(local.filter(channel => channel !== PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL)).toEqual(attached);
+});
 
 it('persists private received notes in the requesting account and rejects stale IPC owners', async () => {
   state.noteRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-received-note-'));
@@ -1397,11 +1411,28 @@ describe('same-account share management during account transitions', () => {
     }
   });
 
-  it('creates and registers a link when the account is stable', async () => {
-    await expect(executeProviderShareManagementCommand(createLink)).resolves.toMatchObject({ link: 'https://cindy.app/s#test-link', linkId: LINK_ID });
+  it('creates and registers a link when the account is stable and preserves the server expiresAt', async () => {
+    const serverExpiresAt = new Date(Date.now() + 24 * 60 * 60_000).toISOString();
+    api.createLink.mockResolvedValueOnce({ ...issuedLink, linkId: LINK_ID, expiresAt: serverExpiresAt });
+    await expect(executeProviderShareManagementCommand(createLink)).resolves.toMatchObject({
+      link: 'https://cindy.app/s#test-link',
+      linkId: LINK_ID,
+      expiresAt: serverExpiresAt,
+    });
     expect(api.createLink).toHaveBeenCalledTimes(1);
     expect(host.quiet).toHaveBeenCalledExactlyOnceWith('anthropic', LINK_ID);
     expect(remember).toHaveBeenCalledExactlyOnceWith('https://cindy.app/s#test-link', expect.any(String));
+  });
+
+  it('revokes an unused share link and updates the local host snapshot', async () => {
+    api.revokeLink.mockResolvedValueOnce(undefined);
+    const parsed = parseProviderShareCommand({ action: 'revoke-link', linkId: LINK_ID }) as ProviderShareManagementCommand;
+    expect(parsed).toEqual({ action: 'revoke-link', linkId: LINK_ID });
+    await expect(executeProviderShareManagementCommand(parsed)).resolves.toEqual({ ok: true });
+    expect(api.revokeLink).toHaveBeenCalledExactlyOnceWith(LINK_ID);
+    expect(host.linkRevoked).toHaveBeenCalledExactlyOnceWith(LINK_ID);
+    expect(host.refresh).toHaveBeenCalled();
+    expect(() => parseProviderShareCommand({ action: 'revoke-link', linkId: 'not-a-hex-id' })).toThrow('INVALID_PARAMS');
   });
 
   it('uploads only the generic Cindy AI brand when creating an enterprise share link', async () => {

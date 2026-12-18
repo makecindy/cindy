@@ -1,6 +1,5 @@
 import { useWindowDimensions } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import { ChatSnowcap } from './ChatSnow';
 import { useComposerResize } from './useComposerResize';
 import { useComposerDragOpen } from './useComposerDragOpen';
 import { useComposerPillOpen } from './useComposerPillOpen';
@@ -53,7 +52,7 @@ import { ContextSheet, ContextSheetGroup, ContextSheetRow } from './ContextSheet
 import { ContextSheetMediaAddButton, useContextSheetMediaSelection } from './ContextSheetMediaSelection';
 import { RecentPhotosStrip } from './ContextSheetMediaViews';
 import { OriginalImageToggleRow } from './OriginalImageToggleRow';
-import { ImageLightbox } from './ImageLightbox';
+import { ComposerAttachmentPreview } from './ComposerAttachmentPreview';
 import { ComposerToolbarLeftGroup, ComposerToolbarSpacer } from './MobileComposerInputRow';
 import { CompanionFadeIn } from './CompanionEntering';
 import { nextBotGroupSendAttempt, type BotGroupSendAttempt } from './botGroupRemote';
@@ -107,9 +106,11 @@ function focusFromTimeline(input: TextInputInstance | null) {
 }
 
 export function BotGroupComposer({
-  ref, screenFocused = true, pullThrough, groupId, members, assistantEnabled = false, conversationKind, identityFor, deviceId, online, allowMentionAll = true, allowMentionAllBots = false, running, canStop = true, stopPending = false, planState, attachmentsSupported, supportsOutboxUploadHandoff = false, uploadAttachment, quoteMessageId, incomingShareDestination, onSend, onStop, topic = false, topicMode = false, allowAlsoSend = true, placeholder: placeholderOverride, maskIndicator, postingNotice, slowmodeSeconds = 0, slowmodeScope, slowmodeSelfLastSentAt, onParticipate, onDraftEditing,
+  resolveRemoteMedia, resolveServerMedia, ref, screenFocused = true, pullThrough, groupId, members, assistantEnabled = false, conversationKind, identityFor, deviceId, online, allowMentionAll = true, allowMentionAllBots = false, running, canStop = true, stopPending = false, planState, attachmentsSupported, supportsOutboxUploadHandoff = false, uploadAttachment, quoteMessageId, incomingShareDestination, onSend, onStop, topic = false, topicMode = false, allowAlsoSend = true, placeholder: placeholderOverride, maskIndicator, postingNotice, slowmodeSeconds = 0, slowmodeScope, slowmodeSelfLastSentAt, onParticipate, onDraftEditing,
 }: {
   ref?: Ref<BotGroupComposerHandle>;
+  resolveRemoteMedia?: import('./remoteMedia').ResolveRemoteMediaFn;
+  resolveServerMedia?: import('@/chat/chatServerClient').ResolveChatServerMedia;
   screenFocused?: boolean;
   pullThrough?: ComposerPullThroughBridge;
   groupId?: string;
@@ -202,7 +203,7 @@ export function BotGroupComposer({
     onLimitReached: tray.reportLimit,
     onChanged: () => tray.setError(null),
   });
-  const pendingImagePreview = useComposerPendingImagePreview(tray);
+  const pendingImagePreview = useComposerPendingImagePreview(tray, { resolveRemoteMedia, resolveServerMedia });
   const attachmentsEnabled = attachmentsSupported && online;
   const pasteAllowedRef = useRef(attachmentsSupported);
   pasteAllowedRef.current = attachmentsSupported;
@@ -523,7 +524,7 @@ export function BotGroupComposer({
       pastePlaceholderCount={tray.pastePlaceholderCount} onPress={() => inputRef.current?.focus()}
       testID="botGroup.attachmentCollapsedBadge" />
   </View> : plus;
-  const previewUrl = previewId ? tray.galleryImages.find((image) => image.key === previewId)?.url ?? null : null;
+
 
   const actionDisabled = showStop ? stopping || stopPending : !canSend || sending;
   const trailing = <Pressable accessibilityRole="button"
@@ -698,9 +699,7 @@ export function BotGroupComposer({
       leading={!topic || hasAttachments ? leading : undefined}
       trailing={trailing}
       testID="botGroup.composer.row"
-    />
-    <ChatSnowcap />
-    </View>
+    /></View>
     <ContextSheet
       visible={sheetOpen}
       onClose={() => setSheetOpen(false)}
@@ -730,7 +729,8 @@ export function BotGroupComposer({
       </ContextSheetGroup> : null}
     </ContextSheet>
     {pendingImagePreview.host}
-    {previewUrl ? <ImageLightbox images={tray.galleryImages} initialUrl={previewUrl} onClose={() => setPreviewId(null)} /> : null}
+    {previewId ? <ComposerAttachmentPreview attachments={tray.attachments} images={tray.galleryImages} temporary={pendingImagePreview.temporary} selectedId={previewId}
+      resolveRemoteMedia={resolveRemoteMedia} resolveServerMedia={resolveServerMedia} onClose={() => setPreviewId(null)} /> : null}
   </View>;
 }
 

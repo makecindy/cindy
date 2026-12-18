@@ -813,12 +813,35 @@ describe('password fields', () => {
     }
   });
 
+  it('uses unindexed password focus only for the current window observation', async () => {
+    let focused = true;
+    const dispatch = vi.fn(async (name: string) => name === 'get_window_state'
+      ? { elements: [{ role: 'password text', is_focused: focused }, { role: 'Edit', element_index: 1, is_focused: !focused }] }
+      : { effect: 'confirmed' });
+    const h = await makeHarness({ getStatus: vi.fn(), callTool: dispatch }, { sessionId: 'secure-focus' });
+    const target = { pid: 1, window_id: 2 };
+    try {
+      await h.call('get_window_state', target);
+      expect(await h.call('type_text', { ...target, text: 'sample' })).toMatchObject({ errorCode: 'SECURE_FIELD' });
+      expect(dispatch).toHaveBeenCalledTimes(1);
+      focused = false;
+      await h.call('get_window_state', target);
+      expect(await h.call('type_text', { ...target, text: 'sample' })).toMatchObject({ ok: true });
+      expect(dispatch.mock.calls.map(([name]) => name)).toEqual(['get_window_state', 'get_window_state', 'type_text']);
+    } finally {
+      await h.cleanup();
+    }
+  });
+
   it('fails closed when the secure-target probe throws and checks AX secure roles and printable press_key', async () => {
     const dispatch = vi.fn(async (name: string) => name === 'get_window_state'
       ? {
           snapshot_id: 'sec-1',
           elements: [
             { element_index: 0, element_token: 'sec-1:0', role: 'AXSecureTextField' },
+            { element_index: 2, element_token: 'sec-1:2', role: 'Edit', isPassword: true, focused: true },
+            { element_index: 3, element_token: 'sec-1:3', role: 'password text' },
+            { element_index: 4, element_token: 'sec-1:4', role: 'AXTextField', subrole: 'AXSecureTextField' },
             { element_index: 1, element_token: 'sec-1:1', role: 'AXTextField', frame: { x: 10, y: 20, w: 100, h: 20 } },
           ],
         }
@@ -826,6 +849,14 @@ describe('password fields', () => {
     const axOnly = await makeHarness({ getStatus: vi.fn(), callTool: dispatch }, { sessionId: 'secure-ax' });
     try {
       await axOnly.call('get_window_state', { pid: 1, window_id: 2 });
+      expect(await axOnly.call('hotkey', { pid: 1, window_id: 2, keys: ['ctrl', 'v'] }))
+        .toMatchObject({ ok: false, errorCode: 'SECURE_FIELD' });
+      expect(await axOnly.call('type_text', { pid: 1, window_id: 2, text: 'pw' }))
+        .toMatchObject({ ok: false, errorCode: 'SECURE_FIELD' });
+      for (const token of ['sec-1:2', 'sec-1:3', 'sec-1:4']) {
+        expect(await axOnly.call('set_value', { pid: 1, window_id: 2, element_token: token, value: 'pw' }))
+          .toMatchObject({ ok: false, errorCode: 'SECURE_FIELD' });
+      }
       expect(await axOnly.call('set_value', { pid: 1, window_id: 2, element_token: 'sec-1:0', value: 'pw' }))
         .toMatchObject({ ok: false, errorCode: 'SECURE_FIELD' });
       expect(await axOnly.call('press_key', { pid: 1, window_id: 2, element_token: 'sec-1:0', key: 'a' }))
