@@ -435,6 +435,10 @@
     "moveUp": "1つ前へ",
     "moveDown": "1つ後ろへ",
     "cancelSend": "送信をキャンセル",
+    "hold": "送信を一時停止",
+    "releaseHold": "送信を再開",
+    "held": "一時停止中",
+    "heldCount": "{{n}} 件が一時停止中・メッセージ下の「一時停止中」から再開できます",
     "collapseQueued": "キュー内メッセージを折りたたむ",
     "expandRemainingQueued": "残り {{n}} 件のキュー内メッセージを展開",
     "collapse": "折りたたむ",
@@ -569,7 +573,8 @@
       "syntheticHint": "システムが自動生成した指令です。キャンセルはできますが、編集や割り込み送信はできません。",
       "steeringHint": "現在のターンに割り込みを送信中のため、まだ編集や移動はできません。",
       "editHint": "このメッセージは編集中で、デスクトップの自動送信は一時停止しています。",
-      "interactionHint": "キューの並べ替えまたは別の操作中のため、まだ編集できません。"
+      "interactionHint": "キューの並べ替えまたは別の操作中のため、まだ編集できません。",
+      "heldSteerDisabled": "このメッセージは一時停止中です。割り込む前に再開してください。"
     }
   },
   "payloadPresentation": {
@@ -651,6 +656,7 @@
     "sendTextUnavailable": "送信するメッセージを作成できませんでした。",
     "sendFailed": "メッセージを送信できませんでした。入力内容は保持されています。",
     "playVideo": "動画を再生",
+    "switchToOriginalVideo": "プレビュー中・元の画質で再生",
     "downloadVideo": "動画をダウンロード",
     "openVideoSource": "元の動画を開く",
     "calculationUnavailable": "この値を計算できません。",

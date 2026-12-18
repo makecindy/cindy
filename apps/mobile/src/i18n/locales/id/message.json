@@ -435,6 +435,10 @@
     "moveUp": "Maju satu posisi",
     "moveDown": "Mundur satu posisi",
     "cancelSend": "Batalkan kirim",
+    "hold": "Jeda pengiriman",
+    "releaseHold": "Lanjutkan pengiriman",
+    "held": "Dijeda",
+    "heldCount": "{{n}} dijeda · ketuk “Dijeda” di bawah pesan untuk melanjutkan",
     "collapseQueued": "Ciutkan pesan antrean",
     "expandRemainingQueued": "Bentangkan {{n}} pesan antrean lainnya",
     "collapse": "Ciutkan",
@@ -569,7 +573,8 @@
       "syntheticHint": "Instruksi ini dibuat otomatis oleh sistem. Bisa dibatalkan, tetapi tidak bisa diubah atau dikirim sebagai sisipan.",
       "steeringHint": "Sisipan sedang dikirim ke giliran ini, jadi belum bisa diubah atau dipindahkan.",
       "editHint": "Pesan ini sedang diubah; pengiriman otomatis dari desktop dijeda.",
-      "interactionHint": "Antrean sedang diurutkan atau dipakai operasi lain, jadi pesan ini belum bisa diubah."
+      "interactionHint": "Antrean sedang diurutkan atau dipakai operasi lain, jadi pesan ini belum bisa diubah.",
+      "heldSteerDisabled": "Pesan ini dijeda. Lanjutkan dulu sebelum menyela."
     }
   },
   "payloadPresentation": {
@@ -651,6 +656,7 @@
     "sendTextUnavailable": "Pesan tidak dapat disiapkan untuk dikirim.",
     "sendFailed": "Pesan belum terkirim. Isianmu tetap tersimpan.",
     "playVideo": "Putar video",
+    "switchToOriginalVideo": "Pratinjau · Putar video asli",
     "downloadVideo": "Unduh video",
     "openVideoSource": "Buka video asli",
     "calculationUnavailable": "Nilai ini sementara tidak bisa dihitung.",

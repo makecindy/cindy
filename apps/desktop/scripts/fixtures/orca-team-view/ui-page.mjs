@@ -90,7 +90,7 @@ export default {
       return page.evaluate(() => window.orcaTeamView.submitted());
     };
     const assertLocalColumns = async (columnSizes) => {
-      const cards = await localGrid.locator('[data-existing-team-member], button[aria-pressed]')
+      const cards = await localGrid.locator('[data-existing-team-member], button[data-team-action][aria-pressed]')
         .evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().toJSON()));
       const [gridBox, addBox] = await Promise.all([localGrid.boundingBox(), add.boundingBox()]);
       assert.equal(cards.length, columnSizes.reduce((sum, count) => sum + count, 0));
@@ -195,7 +195,8 @@ export default {
       if (ui.case === 'single-append') {
         assert.equal(await localGrid.locator(':scope > [data-existing-team-member]').count(), 2);
         assert.equal(await localGrid.locator(':scope > :nth-child(-n+2)[data-existing-team-member]').count(), 2);
-        assert.equal(await localGrid.locator('button[aria-pressed]').count(), 2);
+        assert.equal(await localGrid.locator('button[data-team-action][aria-pressed]').count(), 2);
+        assert.equal(await dialog.getByRole('button', { name: await ui.t('orca.teamView.appendMembers', { count: 2 }), exact: true }).count(), 1);
         await assertLocalColumns([3, 1]);
         assert.equal(await dialog.getByRole('button', { name: await ui.t('orca.teamView.favorites.saveNew'), exact: true }).count(), 0);
         assert.equal(await dialog.getByRole('button', { name: await ui.t('orca.teamView.favorites.save'), exact: true }).count(), 0);
