@@ -7727,7 +7727,7 @@
           "defaultWorkspaceChip": "Default: {{name}}",
           "defaultWorkspaceAria": "Choose the default project for dispatched sessions",
           "defaultWorkspaceRadioAria": "Set “{{name}}” as the default project",
-          "defaultWorkspaceRowHint": "The selected project is the default: Telegram, Feishu / Lark, X, Discord and WeCom conversations that have not picked a project run their sessions there.",
+          "defaultWorkspaceRowHint": "The selected project is the default: Telegram, Feishu / Lark, X, Discord, WeCom and DingTalk conversations that have not picked a project run their sessions there.",
           "defaultProjectTag": "Default",
           "defaultProjectFullAccessWarning": "The default project “{{name}}” has Full access: an @mention from any group runs with full access inside it.",
           "sharedSettingsPointer": "Projects, models and permissions are shared by all official bots.",
@@ -8037,6 +8037,41 @@
             "copy": "Copy code",
             "copied": "Link code copied",
             "hint": "Send this code to your organization’s {{appName}} bot in a WeCom direct message, or send /bind followed by the code."
+          }
+        },
+        "dingtalk": {
+          "description": "Link your DingTalk account and dispatch sessions to {{appName}} through your organization’s DingTalk bot, in direct messages or group chats.",
+          "disabledHint": "Turn on the switch to get a link code, then send it to your organization’s {{appName}} bot in DingTalk.",
+          "toggleAria": "Toggle the DingTalk (Organization) connection",
+          "connect": "Link DingTalk",
+          "cancel": "Cancel Linking",
+          "retry": "Retry Linking",
+          "unlink": "Unlink DingTalk",
+          "unlinkConfirmTitle": "Unlink DingTalk (Organization)?",
+          "unlinkConfirmDescription": "DingTalk will no longer dispatch messages to this device. Your local projects and other channels are not affected.",
+          "pluginLabel": "My documents and calendar · DingTalk plugin",
+          "pluginOpen": "Open",
+          "status": {
+            "checking": "Checking server support…",
+            "unavailable": "Not available on this server",
+            "disabled": "Disabled",
+            "none": "Not linked",
+            "pending": "Send the link code to the {{appName}} bot",
+            "awaiting_confirmation": "Confirm the link in DingTalk",
+            "confirmed": "Linked as {{user}}",
+            "denied": "Linking was denied",
+            "expired": "Link code expired",
+            "failed": "Linking failed",
+            "revoked": "Link removed",
+            "superseded": "Linked to another device",
+            "botNotConfigured": "Your organization has not set up a DingTalk bot yet. Contact your organization admin.",
+            "personalAccount": "Available to organization accounts only. Sign in with an organization account to use it."
+          },
+          "bindCode": {
+            "label": "Link code",
+            "copy": "Copy code",
+            "copied": "Link code copied",
+            "hint": "Send this code to your organization’s {{appName}} bot in a DingTalk direct message, or send /bind followed by the code."
           }
         }
       },
@@ -8524,6 +8559,7 @@
         "providerFeishu": "Feishu / Lark",
         "providerDiscord": "Discord",
         "providerWecom": "WeCom (Organization)",
+        "providerDingtalk": "DingTalk (Organization)",
         "requireConnected": "Editable once {{provider}} is connected (enable its switch above and wait for the connection).",
         "offlineLocal": "{{provider}} is offline. Changes are saved on this computer and sync to the chat model card when it reconnects.",
         "requireBinding": "Complete {{provider}} account linking first.",
@@ -16420,6 +16456,10 @@
           "filePreparing": "[📎 {{name}} · Preparing to send…]"
         },
         "dingtalk": {
+          "choiceHint": "Reply with the number or the option text to choose.",
+          "formDone": "Done",
+          "formSubmit": "Send answer",
+          "thinking": "Thinking…",
           "uploadedImageAlt": "Image"
         },
         "common": {

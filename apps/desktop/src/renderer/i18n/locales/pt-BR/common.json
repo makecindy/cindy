@@ -7812,7 +7812,7 @@
           "defaultWorkspaceChip": "Padrão: {{name}}",
           "defaultWorkspaceAria": "Escolha o projeto padrão para tarefas encaminhadas",
           "defaultWorkspaceRadioAria": "Definir “{{name}}” como projeto padrão",
-          "defaultWorkspaceRowHint": "O projeto selecionado é o padrão: conversas do Telegram, Feishu / Lark, X, Discord e WeCom que não escolheram um projeto executam suas tarefas nele.",
+          "defaultWorkspaceRowHint": "O projeto selecionado é o padrão: conversas do Telegram, Feishu / Lark, X, Discord, WeCom e DingTalk que não escolheram um projeto executam suas tarefas nele.",
           "defaultProjectTag": "Padrão",
           "defaultProjectFullAccessWarning": "O projeto padrão “{{name}}” está com Acesso total: uma @mention de qualquer grupo é executada nele com acesso total.",
           "sharedSettingsPointer": "Projetos, modelos e permissões são compartilhados por todos os bots oficiais.",
@@ -8126,6 +8126,41 @@
             "copy": "Copiar código",
             "copied": "Código de vinculação copiado",
             "hint": "Envie este código ao bot {{appName}} da sua organização por mensagem direta no WeCom ou envie /bind seguido do código."
+          }
+        },
+        "dingtalk": {
+          "description": "Vincule sua conta do DingTalk e encaminhe tarefas ao {{appName}} pelo bot do DingTalk da sua organização, por mensagem direta ou em chats de grupo.",
+          "disabledHint": "Ative a opção para receber um código de vinculação e envie-o ao bot {{appName}} da sua organização no DingTalk.",
+          "toggleAria": "Alternar conexão com o DingTalk (organização)",
+          "connect": "Vincular DingTalk",
+          "cancel": "Cancelar vinculação",
+          "retry": "Tentar vincular novamente",
+          "unlink": "Desvincular DingTalk",
+          "unlinkConfirmTitle": "Desvincular DingTalk (organização)?",
+          "unlinkConfirmDescription": "O DingTalk não encaminhará mais mensagens a este dispositivo. Seus projetos locais e os outros canais não serão afetados.",
+          "pluginLabel": "Meus documentos e agenda · plugin do DingTalk",
+          "pluginOpen": "Abrir",
+          "status": {
+            "checking": "Verificando suporte do servidor…",
+            "unavailable": "Não disponível neste servidor",
+            "disabled": "Desativado",
+            "none": "Não vinculado",
+            "pending": "Envie o código ao bot {{appName}}",
+            "awaiting_confirmation": "Confirme a vinculação no DingTalk",
+            "confirmed": "Vinculado como {{user}}",
+            "denied": "Vinculação negada",
+            "expired": "Código de vinculação expirado",
+            "failed": "Falha na vinculação",
+            "revoked": "Vínculo removido",
+            "superseded": "Vinculado a outro dispositivo",
+            "botNotConfigured": "Sua organização ainda não configurou um bot do DingTalk. Fale com o administrador da sua organização.",
+            "personalAccount": "Disponível apenas para contas de organização. Entre com uma conta de organização para usar."
+          },
+          "bindCode": {
+            "label": "Código de vinculação",
+            "copy": "Copiar código",
+            "copied": "Código de vinculação copiado",
+            "hint": "Envie este código ao bot {{appName}} da sua organização por mensagem direta no DingTalk ou envie /bind seguido do código."
           }
         }
       },
@@ -8613,6 +8648,7 @@
         "providerFeishu": "Feishu / Lark",
         "providerDiscord": "Discord",
         "providerWecom": "WeCom (organização)",
+        "providerDingtalk": "DingTalk (organização)",
         "requireConnected": "Editável quando {{provider}} estiver conectado (ative a opção acima e aguarde a conexão).",
         "offlineLocal": "{{provider}} está offline. As alterações são salvas neste computador e sincronizadas com o cartão de modelo da conversa quando ele se reconectar.",
         "requireBinding": "Primeiro, conclua a vinculação da conta de {{provider}}.",
@@ -16569,6 +16605,10 @@
           "filePreparing": "[📎 {{name}} · Preparando o envio…]"
         },
         "dingtalk": {
+          "choiceHint": "Responda com o número ou o texto da opção para escolher.",
+          "formDone": "Concluído",
+          "formSubmit": "Enviar resposta",
+          "thinking": "Pensando…",
           "uploadedImageAlt": "Imagem"
         },
         "common": {
