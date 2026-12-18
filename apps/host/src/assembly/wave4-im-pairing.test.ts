@@ -372,6 +372,9 @@ test('two windows use the same official connection but cannot borrow the other d
   assert.deepEqual(await read(await first.call(adoptable)), { bots: [{ channel: 'telegram', identity: null }] });
   const selected = await hook(second, select, selection);
   assert.equal(selected.feishu.binding?.workingDevice?.isCurrent, true);
+  for (const lane of ['telegram', 'x', 'feishu', 'discord', 'wecom', 'dingtalk'] as const) {
+    assert.deepEqual(selected[lane], JSON.parse(JSON.stringify(f.manager.snapshot()[lane])), `${lane} lane crosses the native route intact`);
+  }
   assert.equal(f.relay.count('provider.bind.select'), 1);
   await hook(first, start, bindRequest);
   await until(() => f.manager.snapshot().feishu.binding?.attemptId === 'current-attempt');
