@@ -1900,12 +1900,10 @@ export function RemoteDesktopSession({
       if (state !== "active")
         setNetwork((previous) => previous?.videoQuality ? { ...previous, videoQuality: null } : previous);
       if (state === "active") presentationReturnedToActive.current = true;
-      if (state === "inactive" || state === "unknown") {
-        send({ type: "releaseInput" });
-        if (sceneInputPaused.current) {
-          if (state === "unknown") send({ type: "control", enabled: false });
-          return;
-        }
+      if (state === "inactive" || state === "unknown") send({ type: "releaseInput" });
+      if (state === "unknown") {
+        send({ type: "control", enabled: false });
+      } else if (state === "inactive") {
         if (
           pipEnabledRef.current &&
           NativeRemoteDesktopView &&

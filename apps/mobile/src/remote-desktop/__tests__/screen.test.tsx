@@ -1326,6 +1326,38 @@ describe("remote desktop controls", () => {
       }),
     );
   };
+  it.each(["started", "timeout"])(
+    "prepares automatic PiP after a missing scene without reopening input (%s)",
+    async (outcome) => {
+      fixture.nativeMedia = true;
+      fixture.idleSupported = true;
+      fixture.lockOnExit = true;
+      act(() => root.render(<RemoteDesktopScreen />));
+      await connectReconciledViewer();
+      await nativePresentation("pipCapability", { supported: true });
+      act(() => button("operations").click());
+      await act(async () => button("smallWindow").click());
+      expect(fixture.pipEnabled).toBe(true);
+      const starts = () => requests().filter((r) => r.op === "presentation" && r.enabled);
+      const stops = () => requests().filter((r) => r.op === "stop");
+      await sceneTick();
+      expect(starts()).toHaveLength(0);
+      await sceneTick("foregroundInactive");
+      await sceneKey(1);
+      expect(fixture.nativeInput).not.toHaveBeenCalled();
+      expect(requests().filter((r) => r.op === "input")).toHaveLength(0);
+      await act(async () => fixture.appState!("background"));
+      expect(stops()).toEqual([]);
+      expect(starts()).toEqual([{ op: "presentation", lease: "lease", enabled: true }]);
+      if (outcome === "started") await nativePresentation("presentation", { active: true });
+      await act(async () => vi.advanceTimersByTimeAsync(4500));
+      expect(stops()).toEqual(outcome === "started" ? [] : [
+        { op: "stop", lease: "lease", lockScreen: true },
+      ]);
+      expect(requests().filter((r) => r.op === "start")).toHaveLength(1);
+    },
+  );
+
   const retainedViewer = async () => {
     fixture.nativeMedia = true;
     const callbacks = {
