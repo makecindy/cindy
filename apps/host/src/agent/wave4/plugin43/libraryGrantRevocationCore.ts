@@ -5,10 +5,12 @@ import { isDeepStrictEqual } from 'node:util';
 import { matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../../../../desktop/src/main/appSessionState.js';
 import {
+  isLibrarySlotRevoked,
   isPendingLibraryGrantRevocationEffective,
   LIBRARY_GRANT_REVOCATIONS_VERSION,
   readLibraryBindingMapForRevocations,
   readLibraryGrantRevocationsFile,
+  revokedLibrarySlots,
   type BindingRevocationSnapshot,
   type LibraryGrantRevocationsFileData,
   type PendingLibraryGrantRevocation,
@@ -228,7 +230,7 @@ export function findSessionIdsHoldingLibrarySlots(sql: SqlRunner, slots: Readonl
   const matched: string[] = [];
   for (const row of rows) {
     try {
-      if (decodeExtraDirs(row.extra).some(dir => slots.has(dir))) matched.push(row.id);
+      if (decodeExtraDirs(row.extra).some(dir => isLibrarySlotRevoked(dir, slots))) matched.push(row.id);
     } catch {
       matched.push(row.id);
     }
@@ -238,7 +240,7 @@ export function findSessionIdsHoldingLibrarySlots(sql: SqlRunner, slots: Readonl
 
 export function hasDisallowedSessionHoldingSlot(
   sql: SqlRunner,
-  slot: string,
+  slots: ReadonlySet<string>,
   allowedSessionId: string | null = null,
 ): boolean {
   const rows = sql(handle =>
@@ -247,7 +249,7 @@ export function hasDisallowedSessionHoldingSlot(
   for (const row of rows) {
     if (allowedSessionId !== null && row.id === allowedSessionId) continue;
     try {
-      if (decodeExtraDirs(row.extra).includes(slot)) return true;
+      if (decodeExtraDirs(row.extra).some(dir => isLibrarySlotRevoked(dir, slots))) return true;
     } catch {
       return true;
     }
@@ -333,7 +335,7 @@ export async function drainPendingLibraryGrantRevocations(
       if (!loaded.exists) return;
       requireLibrary(!loaded.corrupt);
       const effective = loaded.effective;
-      const revokeSlots = new Set(effective.map(entry => libraryExtraDirSlot(entry.root)));
+      const revokeSlots = revokedLibrarySlots(effective);
       let failed: Error | undefined;
       if (revokeSlots.size > 0) {
         const visible = await listVisibleActiveSessionDirectoryGrants();
@@ -352,8 +354,8 @@ export async function drainPendingLibraryGrantRevocations(
               if (!row || row.source === 'review') return;
               stage = 'read';
               const before = decodeExtraDirs(row.extra);
-              if (!before.some(dir => revokeSlots.has(dir))) return;
-              const after = before.filter(dir => !revokeSlots.has(dir));
+              if (!before.some(dir => isLibrarySlotRevoked(dir, revokeSlots))) return;
+              const after = before.filter(dir => !isLibrarySlotRevoked(dir, revokeSlots));
               const same = () => {
                 assertWritable();
                 requireLibrary(session === ports.session(key) && isDeepStrictEqual(row, read(key)));
@@ -405,8 +407,7 @@ export async function drainPendingLibraryGrantRevocations(
       assertWritable();
       const removeIds = new Set<string>(loaded.uncommitted.map(entry => entry.id));
       for (const entry of effective) {
-        const slot = libraryExtraDirSlot(entry.root);
-        if (!hasDisallowedSessionHoldingSlot(sql, slot, null)) {
+        if (!hasDisallowedSessionHoldingSlot(sql, revokedLibrarySlots([entry]), null)) {
           removeIds.add(entry.id);
           drainedEntries += 1;
         } else {

@@ -1344,3 +1344,44 @@ test('directory grant edits after interrupted unbind never resurrect revoked lib
     t.diagnostic('directory-edit revocation slow-fs max delay ms=' + Math.max(...trace.first));
   }
 });
+
+for (const recovery of ['drain', 'retry-unbind'] as const) {
+  test('revocation recovery clears symlinked spellings of a revoked library before dropping the ledger: ' + recovery, async t => {
+    const f = await productionLibraryFixture(t);
+    const original = await f.openWindow();
+    const other = await f.openWindow();
+    assert.equal((await original.pick()).ok, true);
+    assert.equal((await original.invoke(libraryChannels.relocate, [f.instance, f.destA])).status, 200);
+    const dir = path.join(f.destA, f.instance);
+    const aliasParent = path.join(f.root, 'alias-of-external-a');
+    symlinkSync(f.destA, aliasParent, 'dir');
+    const aliasDir = path.join(aliasParent, f.instance);
+    const otherPluginRoot = f.paths.defaultRoot('_ns__local__other');
+    const rows = seedLibraryGrantSessions(f, dir, otherPluginRoot);
+    f.db.prepare("UPDATE sessions SET extra_dirs=? WHERE id='zzzz'")
+      .run(JSON.stringify([f.userDir, libraryExtraDirSlot(aliasDir)]));
+
+    f.state.onUpdate = () => {
+      f.state.onUpdate = undefined;
+      f.state.held = true;
+      f.state.generation += 1;
+    };
+    assert.equal((await original.invoke(libraryChannels.unbind)).status, 200);
+    assert.equal(existsSync(f.paths.revocationsFile), true);
+    assert.deepEqual(await readRestoredGrantSessions(rows, dir, f.userDir), []);
+    assert.deepEqual(await readRestoredGrantSessions(['zzzz'], aliasDir, f.userDir), []);
+
+    f.state.held = false;
+    if (recovery === 'drain') {
+      await f.drainPendingRevocations();
+    } else {
+      assert.equal((await other.invoke(libraryChannels.unbind)).status, 200);
+    }
+
+    assert.deepEqual(await readRestoredGrantSessions(['zzzz'], aliasDir, f.userDir), []);
+    assert.deepEqual(await readRestoredGrantSessions(rows, dir, f.userDir), []);
+    assert.deepEqual(f.readExtraDirs('zzzz'), [f.userDir]);
+    assert.equal(existsSync(f.paths.revocationsFile), false);
+    assert.deepEqual(f.readExtraDirs('other-plugin'), [f.userDir, libraryExtraDirSlot(otherPluginRoot)]);
+  });
+}

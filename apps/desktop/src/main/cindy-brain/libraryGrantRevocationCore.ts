@@ -191,7 +191,7 @@ function verifyOwnerBaseContainmentSync(
   }
 }
 
-function expandRevokedSlots(entries: readonly PendingLibraryGrantRevocation[]): Set<string> {
+export function revokedLibrarySlots(entries: readonly { readonly root: string }[]): Set<string> {
   const slots = new Set<string>();
   for (const entry of entries) {
     slots.add(libraryExtraDirSlot(entry.root));
@@ -365,7 +365,7 @@ export async function readEffectiveRevokedLibrarySlots(
       effectiveEntries.push(entry);
     }
   }
-  return effectiveEntries.length > 0 ? { kind: 'slots', slots: expandRevokedSlots(effectiveEntries) } : { kind: 'none' };
+  return effectiveEntries.length > 0 ? { kind: 'slots', slots: revokedLibrarySlots(effectiveEntries) } : { kind: 'none' };
 }
 
 export function readVerifiedRevokedLibrarySlotsSync(
@@ -405,7 +405,7 @@ export function readVerifiedRevokedLibrarySlotsSync(
       effectiveEntries.push(entry);
     }
   }
-  return effectiveEntries.length > 0 ? { kind: 'slots', slots: expandRevokedSlots(effectiveEntries) } : { kind: 'none' };
+  return effectiveEntries.length > 0 ? { kind: 'slots', slots: revokedLibrarySlots(effectiveEntries) } : { kind: 'none' };
 }
 
 export async function filterPendingRevokedLibrarySlotsForOwner(

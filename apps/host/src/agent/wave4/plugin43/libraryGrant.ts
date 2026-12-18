@@ -4,6 +4,7 @@ import { matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry'
 import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../../../../desktop/src/main/appSessionState.js';
 import { assertLibraryFileVersion, assertLibraryMetaOwner, type LibraryBindingStore } from '../../../../../desktop/src/main/cindy-brain/libraryBinding.js';
 import type { LibraryGrantResult } from '../../../../../desktop/src/main/cindy-brain/pluginLibraryCommandsCore.js';
+import { isLibrarySlotRevoked, revokedLibrarySlots } from '../../../../../desktop/src/main/cindy-brain/libraryGrantRevocationCore.js';
 import { getCurrentDbClientSnapshot } from '../../../../../desktop/src/main/localDb/client/current.js';
 import { invalidateSessionGetFlight } from '../../../../../desktop/src/main/localDb/ipc/sessionGetSingleFlight.js';
 import { listVisibleActiveSessionDirectoryGrants } from '../../../../../desktop/src/main/maker-host/session-storage.js';
@@ -122,10 +123,8 @@ export function createLibraryGrantRuntime(ports: LibraryGrantPorts) {
           const pending = await loadPendingLibraryGrantRevocations({ paths, ownerId: runtime.ownerId, ghostId: id });
           write();
           requireLibrary(!pending.corrupt);
-          const effectiveSlots = new Set(pending.effective.map(entry => libraryExtraDirSlot(entry.root)));
-          const priorEffectiveSlots = new Set(
-            pending.effective.filter(entry => entry.id !== currentRevocationId).map(entry => libraryExtraDirSlot(entry.root)),
-          );
+          const effectiveSlots = revokedLibrarySlots(pending.effective);
+          const priorEffectiveSlots = revokedLibrarySlots(pending.effective.filter(entry => entry.id !== currentRevocationId));
           if (expected === null && effectiveSlots.size === 0) {
             if (pending.uncommitted.length > 0) {
               stage = 'revocation-clear';
@@ -141,7 +140,7 @@ export function createLibraryGrantRuntime(ports: LibraryGrantPorts) {
           }
           const targeted = expected !== undefined;
           const revokeSlots = new Set<string>(effectiveSlots);
-          if (expected !== undefined && expected !== null) revokeSlots.add(libraryExtraDirSlot(expected));
+          if (expected !== undefined && expected !== null) for (const slot of revokedLibrarySlots([{ root: expected }])) revokeSlots.add(slot);
           stage = 'targets';
           const visible = await listVisibleActiveSessionDirectoryGrants();
           write();
@@ -165,14 +164,14 @@ export function createLibraryGrantRuntime(ports: LibraryGrantPorts) {
                 if (!row || row.source === 'review') return;
                 stage = 'read';
                 const before = decode(row.extra);
-                if (targeted && !before.some(dir => revokeSlots.has(dir))) return;
-                const user = !targeted ? nextLibraryExtraDirs(before, null) : before.filter(dir => !revokeSlots.has(dir));
+                if (targeted && !before.some(dir => isLibrarySlotRevoked(dir, revokeSlots))) return;
+                const user = !targeted ? nextLibraryExtraDirs(before, null) : before.filter(dir => !isLibrarySlotRevoked(dir, revokeSlots));
                 const focused = focus && focus.sessionId === key && ports.focus() === focus;
                 if (!targeted) {
                   if (!focused && ports.focus()?.sessionId === key && ports.focus() !== focus) return;
                   if (focused && focus.pluginId !== id) return;
                 }
-                const holdsPriorRevoked = before.some(dir => priorEffectiveSlots.has(dir));
+                const holdsPriorRevoked = before.some(dir => isLibrarySlotRevoked(dir, priorEffectiveSlots));
                 const canRenew = !holdsPriorRevoked && (!targeted || (
                   expected !== null
                   && focus?.pluginId === id
@@ -280,11 +279,10 @@ export function createLibraryGrantRuntime(ports: LibraryGrantPorts) {
             write();
             const removeIds = new Set<string>(pending.uncommitted.map(entry => entry.id));
             for (const entry of pending.effective) {
-              const slot = libraryExtraDirSlot(entry.root);
               const allowedSessionId = entry.id === currentRevocationId && granted && renewedRoot === entry.root
                 ? renewedSessionId
                 : null;
-              if (!hasDisallowedSessionHoldingSlot(sql as Parameters<typeof hasDisallowedSessionHoldingSlot>[0], slot, allowedSessionId)) {
+              if (!hasDisallowedSessionHoldingSlot(sql as Parameters<typeof hasDisallowedSessionHoldingSlot>[0], revokedLibrarySlots([entry]), allowedSessionId)) {
                 removeIds.add(entry.id);
               }
             }
