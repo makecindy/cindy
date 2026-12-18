@@ -27,7 +27,6 @@ export type WorkerRuntimeSelection = {
   effort: string | null;
   fastMode: boolean | 'ultrafast';
   group: ModelGroupSelection | null;
-  /** Task-level effort override explicitly chosen for `group`; null follows the route/source effort. */
   routeTaskEffort: string | null;
 };
 export type WorkerRuntimeDecision = 'effective' | 'deferred';
@@ -222,12 +221,6 @@ export function sameWorkerRuntime(a: WorkerRuntimeSelection, b: WorkerRuntimeSel
     && (a.routeTaskEffort ?? null) === (b.routeTaskEffort ?? null);
 }
 
-/**
- * Picks a model group for the draft without turning the previous model's
- * effective effort into a task-level override for the new route. An override
- * only survives when it was already attached to the same route (current draft
- * or the loaded baseline).
- */
 export function selectWorkerModelGroup(
   current: WorkerRuntimeSelection, group: ModelGroupSelection, baseline?: WorkerRuntimeSelection | null,
 ): WorkerRuntimeSelection {
@@ -239,7 +232,6 @@ export function selectWorkerModelGroup(
   return { ...current, group, routeTaskEffort };
 }
 
-/** Changes the route task override; without a route group this edits the plain model effort. */
 export function changeWorkerRouteTaskEffort(
   current: WorkerRuntimeSelection, effort: string | null,
 ): WorkerRuntimeSelection {
@@ -408,9 +400,6 @@ export async function saveWorkerRuntime(
     const writeBinding = (request: Parameters<typeof window.electronAPI.modelGroups.bindSession>[0]) => deviceId
       ? window.electronAPI.deviceLink.invoke(deviceId, 'model-groups:bind-session', [request]) as Promise<ModelGroupBindSessionResult>
       : window.electronAPI.modelGroups.bindSession(request);
-    // A pending next-send selection already defers this route: stage the route
-    // choice directly so it replaces the old pending choice instead of racing
-    // an agent switch intent that would shadow the confirmed binding.
     if (result.supportsDeferredSessionSelection && (!sameWorkerModelLocation(next, read.effective) || !!read.pending)) {
       await check();
       const staged = await writeBinding({ sessionId, selection, deferSelection: context });
