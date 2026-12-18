@@ -27505,13 +27505,14 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     await assertRemoteInputControlBoundary(sid, isDeviceLinkInvoke(), opts);
     await inputCoordinator.ensureQueueRestored(sid);
     const resumeExecution = opts && typeof opts === 'object' && 'resumeExecution' in opts && opts.resumeExecution === true;
+    const incidentalResume = opts && typeof opts === 'object' && 'resumeExecution' in opts && opts.resumeExecution === false;
     if (resumeExecution && !getDeviceLinkInvokeContext()?.sharedTask && inputCoordinator.isExecutionPaused(sid)) {
       applySessionExecutionPause(sid, false, {
         coordinator: inputCoordinator,
         interactions: sessionExecutionInteractions,
       });
     }
-    return inputCoordinator.resume(sid);
+    return inputCoordinator.resume(sid, incidentalResume ? { approveUnverifiedCodexRetry: false } : undefined);
   });
 
   ipcMain.handle(MAKER_INVOKE.IMAGES_RETRY, async (event, sessionId: unknown, imageId: unknown) => {

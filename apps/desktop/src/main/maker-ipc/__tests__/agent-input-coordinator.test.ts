@@ -22967,6 +22967,99 @@ describe('usage-limit wait (ordinary tasks)', () => {
     expect(h.coordinator.getProjection(sid).queuePaused).toBe(true);
   });
 
+  it('honors saved queuePausedByUser when an external turn is running at restore time', async () => {
+    const h = createHarness(); const sid = 'saved-user-pause-external-turn';
+    let persistedPaused: boolean | undefined;
+    h.persistQueueSnapshot.mockImplementation((_sid, _items, _orcaStopped, queuePausedByUser) => {
+      persistedPaused = queuePausedByUser;
+    });
+    h.setRunning(true);
+    h.setLoadQueueSnapshot(async () => ({
+      items: [makeItem('r-1', 'paused input')],
+      orcaReportsStopped: false,
+      queuePausedByUser: true,
+    }));
+    await h.coordinator.ensureQueueRestored(sid);
+    expect(h.coordinator.getProjection(sid).queuePaused).toBe(true);
+    expect(persistedPaused).not.toBe(false);
+
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'done');
+    await flush();
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    expect(h.coordinator.getProjection(sid).queuePaused).toBe(true);
+    expect(h.coordinator.resumeRestoredQueueForStartup(sid)).toBe(false);
+
+    h.coordinator.enqueue(sid, makeItem('r-2', 'second input'), { resumeRestorePausedQueue: true });
+    await flush();
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    expect(h.coordinator.getProjection(sid).queuePaused).toBe(true);
+    expect(persistedPaused).toBe(true);
+
+    h.coordinator.resume(sid);
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+    expect(h.sendToAgent.mock.calls[0][1]).toMatchObject({ content: expect.stringContaining('paused input') });
+  });
+
+  it('honors saved queuePausedByUser when a different active turn is running or shutdown stop races restore', async () => {
+    const h = createHarness(); const sid = 'saved-user-pause-active-turn';
+    h.coordinator.enqueue(sid, makeItem('live-1', 'already running'));
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+
+    h.setLoadQueueSnapshot(async () => ({
+      items: [makeItem('r-1', 'paused input')],
+      orcaReportsStopped: false,
+      queuePausedByUser: true,
+    }));
+    await h.coordinator.ensureQueueRestored(sid);
+    expect(h.coordinator.getProjection(sid).queuePaused).toBe(true);
+
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'done');
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+    expect(h.coordinator.getProjection(sid).queuePaused).toBe(true);
+    expect(h.coordinator.getProjection(sid).pendingQueue.map(item => item.clientId)).toEqual(['r-1']);
+
+    const h2 = createHarness(); const sid2 = 'saved-user-pause-shutdown-race';
+    let releaseSnapshot2!: () => void;
+    h2.setRunning(true);
+    h2.setLoadQueueSnapshot(() => new Promise(resolve => {
+      releaseSnapshot2 = () => resolve({
+        items: [makeItem('r-2', 'paused across shutdown')],
+        orcaReportsStopped: false,
+        queuePausedByUser: true,
+      });
+    }));
+    const restoring2 = h2.coordinator.ensureQueueRestored(sid2);
+    await flush();
+    await h2.coordinator.stop(sid2, { keepQueue: true, pauseQueue: true }, 'service-shutdown');
+    releaseSnapshot2();
+    await restoring2;
+    h2.setRunning(false);
+    h2.coordinator.onTurnEvent(sid2, 'done');
+    await flush();
+    expect(h2.coordinator.getProjection(sid2).queuePaused).toBe(true);
+    expect(h2.coordinator.resumeRestoredQueueForStartup(sid2)).toBe(false);
+    expect(h2.sendToAgent).not.toHaveBeenCalled();
+  });
+
+  it('does not spuriously pause when the only saved queuePausedByUser item is already the active turn', async () => {
+    const h = createHarness(); const sid = 'saved-user-pause-same-active';
+    h.coordinator.enqueue(sid, makeItem('same-1', 'already running'));
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+    h.setLoadQueueSnapshot(async () => ({
+      items: [makeItem('same-1', 'already running')],
+      orcaReportsStopped: false,
+      queuePausedByUser: true,
+    }));
+    await h.coordinator.ensureQueueRestored(sid);
+    expect(h.coordinator.getProjection(sid).queuePaused).toBe(false);
+  });
+
   it.each(['continue', 'stop', 'close', 'delete', 'other-error'] as const)('supplier restart continuation is once-only and respects %s', async action => {
     const h = createHarness({ providerGroupSwitchCandidate: () => 'unavailable' });
     const sid = 'supplier-restart';

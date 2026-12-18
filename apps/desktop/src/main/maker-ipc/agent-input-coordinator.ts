@@ -104,7 +104,7 @@ import type { AgentInputQueueSnapshotItem, AgentInputQueueSnapshotState } from '
 import type { UnsentInput, UnsentInputMutation } from '@cindy/device-link';
 import { HOST_STARTUP_ERROR_REASON, LOCAL_ACP_STARTUP_RETRY_GENERATION } from '../maker-host/send-outcome.js';
 import {
-  runCodexAccountReadRetry, codexAccountReadRetryIdentities, type CodexAccountReadRetryIdentity,
+  runCodexAccountReadRetry, codexAccountReadRetryIdentities, type CodexAccountReadRetryGuard,
 } from '../subscription-accounts/accountServiceError.js';
 import { sessionRuntimeGenerationMatches } from './sessionRuntimeControl.js';
 import type { QueuedAttachmentReceipt } from './queuedAttachmentOwnership.js';
@@ -1361,7 +1361,8 @@ export class AgentInputCoordinator {
   private readonly closedSessionLru = new Set<string>();
   private static readonly MAX_CLOSED_SESSION_STATES = 256;
   private readonly queueHeadWaits = new WeakMap<NonNullable<AgentInputRecovery>, string | null>();
-  private readonly codexAccountReadRetries = new WeakMap<AgentInputQueuedMessage, CodexAccountReadRetryIdentity>();
+  private readonly codexAccountReadRetries = new WeakMap<AgentInputQueuedMessage, CodexAccountReadRetryGuard>();
+  private readonly explicitlyResumedUnverifiedCodex = new WeakSet<AgentInputQueuedMessage>();
   private readonly tailFailureEpochs = new WeakMap<SessionInputState, number>();
   private readonly emittedTailRecoveries = new WeakMap<SessionInputState, string>();
   private readonly tailRecoveryIds = new WeakMap<SessionInputState, {
@@ -2015,17 +2016,19 @@ export class AgentInputCoordinator {
     const restoredQueue: AgentInputQueuedMessage[] = [];
     let hasRestoredUnsent = false;
     for (const entry of restored as SnapshotQueueItem[]) {
-      const { unsentGeneration: generation, ownedAttachmentReceipts, dispatchRefusal, acceptedReplay, orcaBatchDispatch, pendingEdit, localTaskActionAuth, ...item } = entry;
+      const { unsentGeneration: generation, ownedAttachmentReceipts, dispatchRefusal, acceptedReplay, codexAccountReadRetry, orcaBatchDispatch, pendingEdit, localTaskActionAuth, ...item } = entry;
       if (ownedAttachmentReceipts?.length) this.deps.restoreQueueAttachments?.(sessionId, item.clientId, ownedAttachmentReceipts);
       if (generation) {
         hasRestoredUnsent = true;
+        if (codexAccountReadRetry) this.rememberCodexAccountReadRetry(item, 'unverified');
         this.keepUnsentInput(sessionId, state, { generation, item });
       } else {
-        const queued = pendingEdit || ownedAttachmentReceipts || acceptedReplay || orcaBatchDispatch || localTaskActionAuth || Object.hasOwn(entry, 'dispatchRefusal') ? item : entry;
+        const queued = pendingEdit || ownedAttachmentReceipts || acceptedReplay || codexAccountReadRetry || orcaBatchDispatch || localTaskActionAuth || Object.hasOwn(entry, 'dispatchRefusal') ? item : entry;
         const restoredGuard = restoredTaskActionGuards.get(entry);
         if (restoredGuard) bindTaskActionInput(sessionId, queued, restoredGuard);
         if (dispatchRefusal === REMOTE_COMPAT_QUEUE_REFUSAL) this.queuedRemoteCompatRefusals.add(queued);
         if (acceptedReplay) this.acceptedHistoryReplays.add(queued);
+        if (codexAccountReadRetry) this.rememberCodexAccountReadRetry(queued, 'unverified');
         if (queued.origin?.kind === 'orca' && (orcaBatchDispatch === 'preparing' || orcaBatchDispatch === 'unconfirmed')) {
           this.orcaBatchDispatch.set(queued, orcaBatchDispatch);
           if (orcaBatchDispatch === 'unconfirmed') this.restoredUnconfirmedBatch.add(queued);
@@ -2034,8 +2037,12 @@ export class AgentInputCoordinator {
         restoredQueue.push(queued);
       }
     }
+    for (const entry of boundaryFilteredItems) {
+      if (entry.unsentGeneration || !entry.codexAccountReadRetry) continue;
+      const existing = state.pendingQueue.find(queued => queued.clientId === entry.clientId);
+      if (existing) this.rememberCodexAccountReadRetry(existing, 'unverified');
+    }
     const appliedSavedQueuePause = savedQueuePausedByUser && (!state.queuePaused || state.queuePausedByRestore)
-      && state.activeTurn === null && !this.deps.isTurnRunning(sessionId)
       && (restoredQueue.length > 0 || boundaryFilteredItems.some(item =>
         !item.unsentGeneration && state.pendingQueue.some(queued => queued.clientId === item.clientId)));
     if (appliedSavedQueuePause) {
@@ -2489,6 +2496,11 @@ export class AgentInputCoordinator {
       (!this.queueHeadWaits.has(queueHeadRecovery) || uiContinuation)) {
       const abandonedClientId = queueHeadRecovery.clientId;
       if (uiContinuation) {
+        const retryHead = state.pendingQueue[0];
+        if (!opts?.[startupInterruptedContinuation] && retryHead?.clientId === abandonedClientId
+          && this.codexAccountReadRetries.get(retryHead) === 'unverified') {
+          this.explicitlyResumedUnverifiedCodex.add(retryHead);
+        }
         state.error = null;
         clearErrorProjectionSignals(state);
         state.stickyError = null;
@@ -3583,6 +3595,7 @@ export class AgentInputCoordinator {
     assertSharedTaskQueueMutation(sharedTask, sessionId, 'agent.stop');
     if (sharedTask) opts = { ...opts, keepQueue: true };
     const state = this.getState(sessionId);
+    for (const item of state.pendingQueue) this.explicitlyResumedUnverifiedCodex.delete(item);
     if (state.activeTurn) delete state.activeTurn.bypassQueuePause;
     this.revokeOwnerManualCompanionFailover(state);
     const preserveQueue = opts?.keepQueue === true;
@@ -3708,13 +3721,19 @@ export class AgentInputCoordinator {
     return this.getProjection(sessionId);
   }
 
-  resume(sessionId: string): AgentInputProjection {
+  resume(sessionId: string, opts?: { approveUnverifiedCodexRetry?: boolean }): AgentInputProjection {
     assertSharedTaskQueueMutation(getDeviceLinkInvokeContext()?.sharedTask, sessionId, 'input.send');
     const state = this.getState(sessionId);
+    const currentHead = state.pendingQueue[0];
+    if (opts?.approveUnverifiedCodexRetry === false && state.queuePaused
+      && currentHead && this.codexAccountReadRetries.get(currentHead) === 'unverified') {
+      return this.getProjection(sessionId);
+    }
     state.orcaReportsStopped = false;
+    const wasPaused = state.queuePaused;
     const recovery = state.recovery;
     const pausedQueueHeadRecoveryClientId =
-      state.queuePaused &&
+      wasPaused &&
       recovery?.kind === 'queue-head' &&
       state.pendingQueue[0]?.clientId === recovery.clientId
         ? recovery.clientId
@@ -3736,6 +3755,11 @@ export class AgentInputCoordinator {
       this.noteUserAction(sessionId);
     } else {
       this.clearErrorUnlessQueueHeadBlocked(state);
+    }
+    const resumedHead = state.pendingQueue[0];
+    if (wasPaused && opts?.approveUnverifiedCodexRetry !== false && resumedHead
+      && this.codexAccountReadRetries.get(resumedHead) === 'unverified') {
+      this.explicitlyResumedUnverifiedCodex.add(resumedHead);
     }
     this.emit(sessionId);
     this.scheduleDrain(sessionId, 'resume');
@@ -4140,6 +4164,12 @@ export class AgentInputCoordinator {
       && (!this.isTailRecoveryCurrent(sessionId, opts.expectedTailRecoveryId, true) || opts.tailRecoveryVisible?.() === false)) {
       return { projection: this.getProjection(sessionId), outcome: 'superseded' };
     }
+    if (!automatic && recovery.kind === 'queue-head'
+      && opts?.confirmedRecoveryClientId !== undefined && opts.confirmedRecoveryClientId !== recovery.clientId
+      && state.pendingQueue[0]?.clientId === recovery.clientId
+      && this.codexAccountReadRetries.get(state.pendingQueue[0]) === 'unverified') {
+      return { projection: this.getProjection(sessionId), outcome: 'superseded' };
+    }
     const continuation = networkWait?.scheduledContinuation;
     if (continuation) {
       if (!waitingQueueHead || state.pendingQueue[0]?.clientId !== continuation.clientId || usageWaitSuperseded()) {
@@ -4340,7 +4370,15 @@ export class AgentInputCoordinator {
         attemptToken ?? undefined,
       );
     }
-    if (!automatic) this.noteUserAction(sessionId);
+    if (!automatic) {
+      const retryHead = state.pendingQueue[0];
+      if (recovery.kind === 'queue-head' && retryHead?.clientId === recovery.clientId
+        && (opts?.confirmedRecoveryClientId === undefined || opts.confirmedRecoveryClientId === recovery.clientId)
+        && this.codexAccountReadRetries.get(retryHead) === 'unverified') {
+        this.explicitlyResumedUnverifiedCodex.add(retryHead);
+      }
+      this.noteUserAction(sessionId);
+    }
     this.emit(sessionId);
     this.scheduleDrain(sessionId, 'retry');
     this.scheduleExternalTurnRetryIfNeeded(sessionId, state, 'retry');
@@ -4507,6 +4545,9 @@ export class AgentInputCoordinator {
     }
     if (state.queuedRoute) rebaseQueuedItemRoute(item, state.queuedRoute);
     this.queuedRemoteCompatRefusals.delete(item);
+    if (this.codexAccountReadRetries.get(item) === 'unverified') {
+      this.explicitlyResumedUnverifiedCodex.add(item);
+    }
     state.pendingQueue.push(item);
     this.rememberEnqueuedClientId(state, item.clientId);
     if (state.queuePausedByRestore) {
@@ -4519,6 +4560,7 @@ export class AgentInputCoordinator {
       await this.deps.awaitQueuePersistence?.(sessionId);
     } catch (error) {
       if (this.states.get(sessionId) === state && state.pendingQueue.includes(item)) {
+        this.explicitlyResumedUnverifiedCodex.delete(item);
         state.pendingQueue = state.pendingQueue.filter(queued => queued !== item);
         this.keepUnsentInput(sessionId, state, entry);
         this.emit(sessionId);
@@ -4685,8 +4727,12 @@ export class AgentInputCoordinator {
     return { projection: this.getProjection(sessionId), updated: true };
   }
 
-  private rememberCodexAccountReadRetry(item: AgentInputQueuedMessage, identity: CodexAccountReadRetryIdentity | undefined): void {
-    if (identity && !this.codexAccountReadRetries.has(item)) this.codexAccountReadRetries.set(item, identity);
+  private rememberCodexAccountReadRetry(item: AgentInputQueuedMessage, guard: CodexAccountReadRetryGuard | undefined): void {
+    if (!guard) return;
+    const current = this.codexAccountReadRetries.get(item);
+    if (!current || (current === 'unverified' && guard !== 'unverified')) {
+      this.codexAccountReadRetries.set(item, guard);
+    }
   }
 
   private preserveCodexAccountReadRetry(current: AgentInputQueuedMessage | undefined, replacement: AgentInputQueuedMessage): void {
@@ -4928,7 +4974,11 @@ export class AgentInputCoordinator {
   isPausedForUncertainDelivery(sessionId: string): boolean {
     const state = this.getState(sessionId);
     const clientId = state.uncertainDeliveryClientId;
-    return state.queuePaused && clientId !== null && state.pendingQueue.some((item) => item.clientId === clientId);
+    const head = state.pendingQueue[0];
+    return state.queuePaused && (
+      (clientId !== null && state.pendingQueue.some((item) => item.clientId === clientId))
+      || (head !== undefined && this.codexAccountReadRetries.get(head) === 'unverified')
+    );
   }
 
   isExecutionPaused(sessionId: string): boolean {
@@ -5891,7 +5941,7 @@ export class AgentInputCoordinator {
       && !queued.some(queuedItem => queuedItem.clientId === item.clientId));
     const snapshotItem = (item: AgentInputQueuedMessage): SnapshotQueueItem => {
       const { unsentGeneration: _generation, ownedAttachmentReceipts: _receipts,
-        pendingEdit: _untrustedEdit, dispatchRefusal: _refusal, acceptedReplay: _untrustedReplay, orcaBatchDispatch: _untrustedBatch, localTaskActionAuth: _untrustedAuth, ...sanitized } = sanitizeQueuedMessageForPersistence(item) as SnapshotQueueItem;
+        pendingEdit: _untrustedEdit, dispatchRefusal: _refusal, acceptedReplay: _untrustedReplay, codexAccountReadRetry: _untrustedCodexRetry, orcaBatchDispatch: _untrustedBatch, localTaskActionAuth: _untrustedAuth, ...sanitized } = sanitizeQueuedMessageForPersistence(item) as SnapshotQueueItem;
       const receipts = item.files?.length || item.chatMessage.images?.length || item.chatMessage.files?.length
         ? this.deps.getQueueAttachmentReceipts?.(sessionId, item.clientId)
         : undefined;
@@ -5911,12 +5961,14 @@ export class AgentInputCoordinator {
         const localTaskActionAuth = readPersistedLocalTaskActionAuth(sessionId, item);
         if (localTaskActionAuth) sanitized.localTaskActionAuth = localTaskActionAuth;
         const acceptedReplay = this.acceptedHistoryReplays.has(item) ? { acceptedReplay: true as const } : {};
+        const codexAccountReadRetry = this.codexAccountReadRetries.has(item) ? { codexAccountReadRetry: true as const } : {};
         return this.queuedRemoteCompatRefusals.has(item)
-          ? { ...sanitized, ...acceptedReplay, dispatchRefusal: REMOTE_COMPAT_QUEUE_REFUSAL }
-          : { ...sanitized, ...acceptedReplay };
+          ? { ...sanitized, ...acceptedReplay, ...codexAccountReadRetry, dispatchRefusal: REMOTE_COMPAT_QUEUE_REFUSAL }
+          : { ...sanitized, ...acceptedReplay, ...codexAccountReadRetry };
       }).concat([...state.unsentInputs.values()].map(({ item, generation }) => ({
         ...snapshotItem(item),
         unsentGeneration: generation,
+        ...(this.codexAccountReadRetries.has(item) ? { codexAccountReadRetry: true as const } : {}),
       })));
   }
 
@@ -5929,8 +5981,8 @@ export class AgentInputCoordinator {
     const orcaReportsStopped = state.orcaReportsStopped === true;
     const heldAccountRetry = (item: AgentInputQueuedMessage) => this.codexAccountReadRetries.has(item)
       && items.some(saved => saved.clientId === item.clientId);
-    const activeItem = state.activeTurn?.item;
-    const accountRetryPausedOnRestore = (activeItem != null && heldAccountRetry(activeItem))
+    const activeItems = state.activeTurn?.batchItems ?? (state.activeTurn?.item ? [state.activeTurn.item] : []);
+    const accountRetryPausedOnRestore = activeItems.some(heldAccountRetry)
       || state.pendingQueue.some(heldAccountRetry);
     const queuePausedByUser = items.length > 0
       && ((state.queuePaused && !state.queuePausedByRestore) || accountRetryPausedOnRestore);
@@ -6106,6 +6158,7 @@ export class AgentInputCoordinator {
     delete (projected as SnapshotQueueItem).unsentGeneration;
     delete (projected as SnapshotQueueItem).ownedAttachmentReceipts;
     delete (projected as SnapshotQueueItem).acceptedReplay;
+    delete (projected as SnapshotQueueItem).codexAccountReadRetry;
     delete (projected as SnapshotQueueItem).pendingEdit;
     delete (projected as SnapshotQueueItem).orcaBatchDispatch;
     delete (projected as SnapshotQueueItem).localTaskActionAuth;
@@ -6705,6 +6758,13 @@ export class AgentInputCoordinator {
       return;
     }
     if (this.expirePendingSessionInput(sessionId, drainHead)) return;
+    if (this.codexAccountReadRetries.get(drainHead) === 'unverified'
+      && !this.explicitlyResumedUnverifiedCodex.delete(drainHead)) {
+      state.queuePaused = true;
+      state.queuePausedByRestore = false;
+      this.emit(sessionId);
+      return;
+    }
     this.botRouteIdleWaits.delete(drainHead);
     const refreshVersion = state.botCapabilityRefreshVersion;
     const items = this.selectDrainBatch(state, drainHead);
@@ -7067,7 +7127,8 @@ export class AgentInputCoordinator {
         ? head.autoResumeInfo?.sessionTotal : undefined;
       const retryToken = head.autoResume ? head.autoResumeInfo?.sessionTotal : queueHeadAttemptToken;
       const retryRun = head.origin?.kind === 'scheduler' ? head.origin.runId : undefined;
-      const codexReadRetryIdentity = this.codexAccountReadRetries.get(head);
+      const codexReadRetry = this.codexAccountReadRetries.get(head);
+      const codexReadRetryIdentity = codexReadRetry && codexReadRetry !== 'unverified' ? codexReadRetry : undefined;
       const send = () => this.deps.sendToAgent(sessionId, wireUserMessage, head.createOpts, {
         ...(retryRun && retryToken !== undefined && this.deps.bindSchedulerRetryDispatch ? {
           onSchedulerRetryDispatching: turn => this.deps.bindSchedulerRetryDispatch?.(
@@ -7229,6 +7290,7 @@ export class AgentInputCoordinator {
       }
       for (const item of items) {
         if (item.replayOf) delete item.replayOf.pendingDispatch;
+        this.codexAccountReadRetries.delete(item);
         this.failedQueueHeads.delete(item);
         this.orcaBatchDispatch.delete(item);
         this.safetyRefusalRetryMeta.delete(item);
@@ -10404,7 +10466,10 @@ export class AgentInputCoordinator {
       item.origin = undefined;
     }
     if (snapshot.kind === 'queue-head') {
-      if (queued) state.pendingQueue.splice(state.pendingQueue.indexOf(queued), 1);
+      if (queued) {
+        this.preserveCodexAccountReadRetry(queued, item);
+        state.pendingQueue.splice(state.pendingQueue.indexOf(queued), 1);
+      }
       state.pendingQueue.unshift(item);
       state.recovery = { kind: 'queue-head', clientId: item.clientId };
       if (snapshot.undispatchedQueueHead === true) this.undispatchedQueueHeadRecoveries.add(state.recovery);

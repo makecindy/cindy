@@ -34,6 +34,7 @@ export type AgentInputQueueSnapshotItem = AgentInputQueuedMessage & {
   unsentGeneration?: string;
   ownedAttachmentReceipts?: QueuedAttachmentReceipt[];
   acceptedReplay?: true;
+  codexAccountReadRetry?: true;
   pendingEdit?: QueueEditConfirmation;
   localTaskActionAuth?: PersistedLocalTaskActionAuth;
 };
@@ -41,6 +42,7 @@ export type AgentInputQueueSnapshotItem = AgentInputQueuedMessage & {
 const UNSENT_INPUT_TYPE = 'unsent-input';
 const ATTACHMENT_RECEIPTS_TYPE = 'queue-attachment-receipts';
 const ACCEPTED_REPLAY_TYPE = 'accepted-history-replay';
+const CODEX_ACCOUNT_READ_RETRY_TYPE = 'codex-account-read-retry';
 const LOCAL_TASK_ACTION_AUTH_TYPE = 'local-task-action-auth';
 function readAttachmentReceipts(value: unknown): QueuedAttachmentReceipt[] {
   return Array.isArray(value) ? value.filter((entry): entry is QueuedAttachmentReceipt => {
@@ -67,6 +69,7 @@ function withoutSnapshotMetadata(value: AgentInputQueueSnapshotItem): AgentInput
     !('unsentGeneration' in value)
     && !('ownedAttachmentReceipts' in value)
     && !('acceptedReplay' in value)
+    && !('codexAccountReadRetry' in value)
     && !('pendingEdit' in value)
     && !('localTaskActionAuth' in value)
   ) return value;
@@ -77,6 +80,7 @@ function withoutSnapshotMetadata(value: AgentInputQueueSnapshotItem): AgentInput
     ...item
   } = value;
   delete item.acceptedReplay;
+  delete item.codexAccountReadRetry;
   delete item.pendingEdit;
   return item;
 }
@@ -329,6 +333,7 @@ export function saveAgentInputQueueSnapshot(
             unsentGeneration: generation,
             ownedAttachmentReceipts: receipts,
             acceptedReplay,
+            codexAccountReadRetry,
             pendingEdit,
             localTaskActionAuth,
             ...item
@@ -338,6 +343,7 @@ export function saveAgentInputQueueSnapshot(
             ...(pendingEdit ? [{ type: 'queue-edit-pending', version: 1, clientId: item.clientId, confirmation: pendingEdit }] : []),
             ...(receipts?.length ? [{ type: ATTACHMENT_RECEIPTS_TYPE, clientId: item.clientId, receipts }] : []),
             ...(acceptedReplay && !generation ? [{ type: ACCEPTED_REPLAY_TYPE, clientId: item.clientId }] : []),
+            ...(codexAccountReadRetry ? [{ type: CODEX_ACCOUNT_READ_RETRY_TYPE, clientId: item.clientId }] : []),
             ...(localTaskActionAuth
               && !generation
               && isLocalTaskActionRestorableItem(item)
@@ -652,6 +658,14 @@ export async function loadAgentInputQueueSnapshotState(
     replayMarkers++;
     acceptedReplays.add(value.clientId);
   }
+  const codexAccountReadRetries = new Set<string>();
+  let codexAccountReadRetryMarkers = 0;
+  for (const value of parsed) {
+    if (value?.type !== CODEX_ACCOUNT_READ_RETRY_TYPE || typeof value.clientId !== 'string'
+      || Object.keys(value).length !== 2) continue;
+    codexAccountReadRetryMarkers++;
+    codexAccountReadRetries.add(value.clientId);
+  }
   const localTaskActionAuths = new Map<string, PersistedLocalTaskActionAuth>();
   const ambiguousLocalTaskActionAuthClientIds = new Set<string>();
   let localTaskActionAuthMarkers = 0;
@@ -703,24 +717,26 @@ export async function loadAgentInputQueueSnapshotState(
     const pendingEdit = pendingEdits.get(item.clientId);
     const receipts = attachmentReceipts.get(item.clientId);
     const acceptedReplay = !item.unsentGeneration && acceptedReplays.has(item.clientId);
+    const codexAccountReadRetry = codexAccountReadRetries.has(item.clientId);
     const candidateAuth = !item.unsentGeneration ? localTaskActionAuths.get(item.clientId) : undefined;
     const localTaskActionAuth = candidateAuth
       && isLocalTaskActionRestorableItem(item)
       && candidateAuth.textDigest === localTaskActionAuthDigest(sessionId, item, candidateAuth)
       ? candidateAuth
       : undefined;
-    return receipts?.length || acceptedReplay || pendingEdit || localTaskActionAuth
+    return receipts?.length || acceptedReplay || codexAccountReadRetry || pendingEdit || localTaskActionAuth
       ? {
           ...item,
           ...(pendingEdit ? { pendingEdit } : {}),
           ...(receipts?.length ? { ownedAttachmentReceipts: receipts } : {}),
           ...(acceptedReplay ? { acceptedReplay: true as const } : {}),
+          ...(codexAccountReadRetry ? { codexAccountReadRetry: true as const } : {}),
           ...(localTaskActionAuth ? { localTaskActionAuth } : {}),
         }
       : item;
   });
   const queuePausedByUser = items.length > 0 && userPausedMarkers > 0;
-  const malformedCount = parsed.length - validItems.length - attachmentMarkers - replayMarkers - localTaskActionAuthMarkers - pendingEdits.size
+  const malformedCount = parsed.length - validItems.length - attachmentMarkers - replayMarkers - codexAccountReadRetryMarkers - localTaskActionAuthMarkers - pendingEdits.size
     - parsed.filter(isOrcaReportStopSnapshotMarker).length
     - userPausedMarkers;
   if (malformedCount > 0) {

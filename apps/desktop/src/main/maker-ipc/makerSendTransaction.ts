@@ -833,7 +833,10 @@ function startupFailureMessage(error: unknown, fallback: string): string {
 }
 
 function codexAccountReadDeferredSendResult(code: 'LAZY_CREATE_FAILED' | 'REHYDRATE_FAILED', error: CodexAccountReadDeferred) {
-  const outcome = createHostSendFailure(code, error.message, { accountReadRetryAt: error.retryAt });
+  const outcome = createHostSendFailure(code, error.message, {
+    accountReadRetryAt: error.retryAt,
+    ...(error.identity === 'unverified' ? { startupAdmission: 'no-automatic-replay' as const } : {}),
+  });
   if (error.identity) codexAccountReadRetryIdentities.set(outcome, error.identity);
   return toCompatibleMakerSendResult(outcome);
 }
