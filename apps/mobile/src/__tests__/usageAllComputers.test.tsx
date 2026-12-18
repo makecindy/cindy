@@ -110,8 +110,16 @@ vi.mock('react-native-reanimated', () => ({
   cancelAnimation: () => {},
   Easing: { linear: null },
 }));
+const quotaProbe = vi.hoisted(() => ({
+  platform: { OS: 'ios', Version: '18.0' },
+  layouts: new Map<HTMLDivElement, (width: number) => void>(),
+  tubeRenders: 0,
+}));
 vi.mock('react-native-svg', () => ({
-  default: ({ opacity, children }: { opacity?: number; children?: ReactNode }) => <i data-tube-opacity={opacity}>{children}</i>,
+  default: ({ opacity, children }: { opacity?: number; children?: ReactNode }) => {
+    quotaProbe.tubeRenders++;
+    return <i data-tube-opacity={opacity}>{children}</i>;
+  },
   G: ({ children }: { children?: ReactNode }) => children,
   Rect: ({ fill }: { fill?: string }) => <b data-liquid={fill} />,
   Path: () => null,
@@ -139,9 +147,16 @@ vi.mock('react-native', () => ({
       return { remove: () => { appStateMock.listeners.delete(listener); } };
     },
   },
-  Platform: { OS: 'ios', Version: '18.0' },
-  View: ({ children, testID, accessibilityLabel }: { children?: ReactNode; testID?: string; accessibilityLabel?: string }) => (
-    <div data-testid={testID} aria-label={accessibilityLabel}>{children}</div>
+  Platform: quotaProbe.platform,
+  View: ({ children, testID, accessibilityLabel, onLayout }: {
+    children?: ReactNode; testID?: string; accessibilityLabel?: string;
+    onLayout?: (event: { nativeEvent: { layout: { width: number } } }) => void;
+  }) => (
+    <div data-testid={testID} aria-label={accessibilityLabel} ref={!onLayout ? undefined : node => {
+      if (!node) return;
+      quotaProbe.layouts.set(node, width => onLayout({ nativeEvent: { layout: { width } } }));
+      return () => { quotaProbe.layouts.delete(node); };
+    }}>{children}</div>
   ),
   ScrollView: ({ children, testID }: { children?: ReactNode; testID?: string }) => (
     <div data-testid={testID}>{children}</div>
@@ -441,7 +456,50 @@ describe('UsageScreen scope switching', () => {
   afterEach(() => {
     act(() => root.unmount());
     container.remove();
+    quotaProbe.platform.OS = 'ios';
     setMockStore(null);
+  });
+
+  function showTabletPlans(count: number) {
+    quotaProbe.platform.OS = 'android';
+    const sources = Array.from({ length: count }, (_, i) => makeSource({ id: 'plan-' + i, name: 'Plan ' + i }));
+    const snapshot = makeSnapshot({ sources, updatedAtMs: Date.now() });
+    setMockStore({
+      version: 2, accountId: 'user-a', autoDeviceId: 'pc',
+      computers: [{ id: 'pc', name: 'PC' }],
+      states: { pc: { kind: 'snapshot', receivedAtMs: Date.now(), deviceName: 'PC', snapshot } },
+    });
+  }
+
+  it('keeps the quota tubes mounted without redrawing each step of a wide Android tablet resize', () => {
+    showTabletPlans(8);
+    act(() => { root.render(<UsageScreen />); });
+    const [grid] = quotaProbe.layouts.keys();
+    const resize = (width: number) => quotaProbe.layouts.get(grid)!(width);
+    act(() => resize(960));
+    expect(grid.children).toHaveLength(1);
+    expect(grid.querySelectorAll('[data-tube-opacity]')).toHaveLength(8);
+    quotaProbe.tubeRenders = 0;
+    for (const width of [840, 720, 600, 480, 440]) act(() => resize(width));
+    expect(quotaProbe.tubeRenders).toBe(0);
+  });
+
+  it('balances new plans at the last measured width and reflows across the eight-column boundary', () => {
+    showTabletPlans(2);
+    act(() => { root.render(<UsageScreen />); });
+    const [grid] = quotaProbe.layouts.keys();
+    const resize = (width: number) => quotaProbe.layouts.get(grid)!(width);
+    act(() => resize(440));
+    act(() => showTabletPlans(8));
+    const rows = () => Array.from(grid.children, row => row.querySelectorAll('[aria-label]').length);
+    expect(rows()).toEqual([8]);
+    act(() => resize(439.5));
+    expect(rows()).toEqual([4, 4]);
+    act(() => resize(215.5));
+    expect(rows()).toEqual([3, 3, 2]);
+    act(() => resize(440));
+    expect(rows()).toEqual([8]);
+    expect(grid.querySelector('[aria-label="Plan 7, 75%"]')).not.toBeNull();
   });
 
   it('omits the scope switcher when only one controllable computer exists', () => {
