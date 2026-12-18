@@ -3312,6 +3312,18 @@
       "description": "Versões em execução do aplicativo e dos Agents integrados.",
       "appVersionLabel": "Versão do aplicativo",
       "desktopClientVersionLabel": "Versão do cliente desktop",
+      "checkForUpdates": {
+        "button": "Verificar atualizações",
+        "checking": "Verificando…",
+        "downloading": "Baixando",
+        "downloadingProgress": "Baixando {{progress}}%",
+        "ready": "Atualização pronta",
+        "tooltip": "Verificar agora se há uma versão mais recente",
+        "downloadingTooltip": "Baixando em segundo plano — reinicie pela janela principal quando terminar",
+        "downloadingTooltipVersion": "Baixando {{version}} em segundo plano — reinicie pela janela principal quando terminar",
+        "readyTooltip": "Atualização pronta — reinicie pela janela principal para aplicar",
+        "readyTooltipVersion": "Atualização {{version}} pronta — reinicie pela janela principal para aplicar"
+      },
       "hostVersionLabel": "Versão do {{name}} no serviço em segundo plano",
       "hostHarnessUpdateUnavailable": "O serviço em segundo plano do Cindy gerencia as atualizações dos mecanismos. Esta versão não permite atualizá-los pelo cliente desktop.",
       "claudeCodeVersionLabel": "Versão do Claude Code",
@@ -12916,8 +12928,10 @@
     },
     "updateCheckToast": {
       "alreadyLatest": "Você está na versão mais recente",
-      "downloading": "Baixando nova versão, aguarde…",
-      "ready": "Nova versão pronta — clique na barra lateral para aplicar",
+      "downloading": "Nova versão encontrada — baixando em segundo plano. Reinicie pela janela principal quando terminar.",
+      "downloadingVersion": "Versão {{version}} encontrada — baixando em segundo plano. Reinicie pela janela principal quando terminar.",
+      "ready": "Atualização pronta — reinicie pela janela principal para aplicar.",
+      "readyVersion": "Atualização {{version}} pronta — reinicie pela janela principal para aplicar.",
       "manifestFailed": "Falha ao verificar atualizações. Verifique sua conexão",
       "downloadFailed": "Falha ao baixar a nova versão. Tente novamente mais tarde",
       "manualDownload": "Baixe no aplicativo e depois escolha quando reiniciar. Apenas instalações .deb do sistema exigem uma senha do sistema."

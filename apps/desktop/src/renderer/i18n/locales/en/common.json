@@ -3264,6 +3264,18 @@
       "description": "Runtime versions of the app and integrated Agents.",
       "appVersionLabel": "App version",
       "desktopClientVersionLabel": "Desktop client version",
+      "checkForUpdates": {
+        "button": "Check for updates",
+        "checking": "Checking…",
+        "downloading": "Downloading",
+        "downloadingProgress": "Downloading {{progress}}%",
+        "ready": "Update ready",
+        "tooltip": "Check for a newer version now",
+        "downloadingTooltip": "Downloading in the background — restart from the main window when ready",
+        "downloadingTooltipVersion": "Downloading {{version}} in the background — restart from the main window when ready",
+        "readyTooltip": "Update is ready — restart from the main window to apply",
+        "readyTooltipVersion": "Update {{version}} is ready — restart from the main window to apply"
+      },
       "hostVersionLabel": "{{name}} version (background service)",
       "hostHarnessUpdateUnavailable": "The Cindy background service manages engine updates. Updating from the desktop client is unavailable in this version.",
       "claudeCodeVersionLabel": "Claude Code version",
@@ -12812,8 +12824,10 @@
     },
     "updateCheckToast": {
       "alreadyLatest": "You're on the latest version",
-      "downloading": "Downloading new version…",
-      "ready": "New version ready — click the sidebar to apply",
+      "downloading": "New version found — downloading in the background. Restart from the main window when ready.",
+      "downloadingVersion": "Update {{version}} found — downloading in the background. Restart from the main window when ready.",
+      "ready": "Update is ready — restart from the main window to apply.",
+      "readyVersion": "Update {{version}} is ready — restart from the main window to apply.",
       "manifestFailed": "Update check failed. Check your network.",
       "downloadFailed": "New version download failed. Try again later.",
       "manualDownload": "Download in the app, then choose when to restart. Only system .deb installs require a system password."

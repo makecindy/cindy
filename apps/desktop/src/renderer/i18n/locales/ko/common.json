@@ -3226,6 +3226,18 @@
       "description": "앱 및 통합된 Agent의 런타임 버전입니다.",
       "appVersionLabel": "앱 버전",
       "desktopClientVersionLabel": "데스크톱 클라이언트 버전",
+      "checkForUpdates": {
+        "button": "업데이트 확인",
+        "checking": "확인 중…",
+        "downloading": "백그라운드 다운로드 중",
+        "downloadingProgress": "다운로드 중 {{progress}}%",
+        "ready": "업데이트 준비 완료",
+        "tooltip": "새 버전이 있는지 바로 확인",
+        "downloadingTooltip": "새 버전을 백그라운드에서 다운로드하고 있습니다. 완료 후 메인 화면에서 재시작해 적용할 수 있습니다",
+        "downloadingTooltipVersion": "새 버전 {{version}}을 백그라운드에서 다운로드하고 있습니다. 완료 후 메인 화면에서 재시작해 적용할 수 있습니다",
+        "readyTooltip": "업데이트가 준비되었습니다. 메인 화면에서 재시작해 적용할 수 있습니다",
+        "readyTooltipVersion": "새 버전 {{version}}이 준비되었습니다. 메인 화면에서 재시작해 적용할 수 있습니다"
+      },
       "hostVersionLabel": "백그라운드 서비스의 {{name}} 버전",
       "hostHarnessUpdateUnavailable": "Cindy 백그라운드 서비스가 엔진을 업데이트합니다. 이 버전에서는 데스크톱에서 업데이트할 수 없습니다.",
       "claudeCodeVersionLabel": "Claude Code 버전",
@@ -12750,8 +12762,10 @@
     },
     "updateCheckToast": {
       "alreadyLatest": "이미 최신 버전입니다",
-      "downloading": "새 버전을 다운로드하는 중입니다. 잠시만 기다려 주세요…",
-      "ready": "새 버전 준비 완료 — 사이드바를 클릭해 업데이트 완료",
+      "downloading": "새 버전을 찾았습니다. 백그라운드에서 다운로드 중이며 완료 후 메인 화면에서 재시작해 업데이트할 수 있습니다.",
+      "downloadingVersion": "새 버전 {{version}}을 찾았습니다. 백그라운드에서 다운로드 중이며 완료 후 메인 화면에서 재시작해 업데이트할 수 있습니다.",
+      "ready": "새 버전이 준비되었습니다. 메인 화면에서 재시작해 업데이트할 수 있습니다.",
+      "readyVersion": "새 버전 {{version}}이 준비되었습니다. 메인 화면에서 재시작해 업데이트할 수 있습니다.",
       "manifestFailed": "업데이트 확인 실패, 네트워크를 확인하세요",
       "downloadFailed": "새 버전 다운로드 실패, 나중에 다시 시도하세요",
       "manualDownload": "앱에서 다운로드한 뒤 재시작할 때를 선택하세요. 시스템 .deb 설치에만 시스템 비밀번호가 필요합니다."
