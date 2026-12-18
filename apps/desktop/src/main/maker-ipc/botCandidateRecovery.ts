@@ -3,6 +3,7 @@ import { isContextOverflowErrorMessage, isNetworkishErrorMessage, isOverloadErro
 import {
   extractNonSecretErrorSignals,
   isAccountUsageLimitReachedText,
+  isAcpSourceUnavailableError,
   isProviderSafetyRefusalError,
   matchesDeterministicUsageExhaustionText,
   parseAgentErrorCode,
@@ -300,7 +301,7 @@ export interface ModelGroupRecovery {
   refusedTurnClientId?: string;
 }
 
-export type ModelGroupSwitchCause = 'usage-limit' | 'auth' | 'unavailable' | 'overload' | 'failed';
+export type ModelGroupSwitchCause = 'usage-limit' | 'auth' | 'source-unavailable' | 'unavailable' | 'overload' | 'failed';
 
 export function modelGroupSwitchCause(signals: InterruptedTurnErrorSignals, scope: ModelGroupFailureScope | null): ModelGroupSwitchCause {
   const reason = signals.reason ?? '';
@@ -312,6 +313,7 @@ export function modelGroupSwitchCause(signals: InterruptedTurnErrorSignals, scop
     || PROVIDER_QUOTA_REASONS.has(reason) || matchesDeterministicUsageExhaustionText(signals.message ?? '')
     || /\[REMOTE_AGENT_GROUP_USAGE_LIMIT\]|\[SUBSCRIPTION_(?:ACCOUNT|POOL_MODEL)_LIMITED\]/.test(text)
     || isModelGroupConnectionOutOfCredit(signals)) return 'usage-limit';
+  if (isAcpSourceUnavailableError(signals.message ?? '', reason)) return 'source-unavailable';
   if (['provider_auth_or_access', 'acp-auth-required'].includes(reason) || ['authentication_failed', 'authentication_error'].includes(tag)
     || status === 401 || MODEL_GROUP_AUTH_TEXT.test(text)
     || SUBSCRIPTION_LOGIN_TEXT.test(text)) return 'auth';

@@ -1,5 +1,29 @@
 {
+  "unattendedService": {
+    "title": "Inicio desatendido",
+    "hint": "Tras reiniciar, ejecuta tareas desde otro dispositivo sin entrar en el escritorio.",
+    "setup": "Configurar…",
+    "disable": "Desactivar…",
+    "online": "En ejecución · Acceso remoto disponible. Las tareas continúan al salir.",
+    "remoteOff": "En ejecución · Control remoto desactivado.",
+    "offline": "En ejecución · Acceso remoto aún no disponible.",
+    "startTitle": "Configurar el inicio desatendido",
+    "stopTitle": "¿Desactivar el inicio desatendido?",
+    "shared": "Al entrar en el escritorio, Cindy se conecta automáticamente. El móvil y el escritorio muestran las mismas tareas.",
+    "history": "Se crea un perfil independiente. El perfil original conserva tus tareas, modelos y datos de acceso. Desactiva el servicio y vuelve a abrir Cindy para verlos.",
+    "disk": "Se requiere conexión de red y disco de arranque desbloqueado. Puedes gestionar tareas y archivos. El escritorio remoto y la terminal interactiva no están disponibles.",
+    "startStep": "Necesitas la misma versión del servicio en segundo plano de Cindy. Espera a que terminen las tareas, abre la terminal y sal de Cindy. Sigue los pasos para iniciar sesión y autorizar el control remoto.",
+    "stopInfo": "Se desactivará el control remoto y se interrumpirán las tareas en segundo plano. Se conserva el historial. Abre Cindy de nuevo para volver al perfil anterior.",
+    "stopStep": "Espera a que terminen las tareas, abre la terminal, sal de Cindy y confirma la desactivación siguiendo las instrucciones.",
+    "open": "Abrir terminal",
+    "opened": "Termina la configuración en la terminal y vuelve a abrir Cindy.",
+    "unavailable": "No se pudo abrir el asistente",
+    "manual": "Verifica que haya una terminal disponible y que un administrador haya instalado la misma versión del servicio en segundo plano de Cindy en /opt/cindy-host. También puedes ejecutar {{command}} en la carpeta de instalación verificada."
+  },
   "profileHandover": {
+    "SERVICE_CONNECTED": "Conexión establecida con el servicio local de Cindy",
+    "SERVICE_HISTORY": "La aplicación de escritorio y los dispositivos remotos comparten las tareas. Las tareas en segundo plano continúan al cerrar la aplicación. Tu historial anterior se guarda por separado. Para verlo, desactiva el servicio de arranque y vuelve a abrir Cindy.",
+    "SERVICE_UPDATE": "El escritorio y el servicio en segundo plano usan compilaciones distintas. Instala la misma compilación para la misma región y vuelve a abrir Cindy.",
     "WRITER_RESTART_REQUIRED": "Se registró la transferencia. Reinicia el equipo una vez e inicia el servicio en segundo plano de Cindy. Si ya reiniciaste, envía el código de abajo a soporte.",
     "WRITER_UPGRADE_REQUIRED": "Actualiza Cindy y ábrelo de nuevo para usar este perfil.",
     "HOST_PROFILE_ADOPTED": "Este perfil ahora usa el servicio en segundo plano de Cindy. Cierra la aplicación anterior y abre el cliente actualizado de Cindy.",
@@ -1424,6 +1448,7 @@
     "zoomOut": "Alejar",
     "fit": "Ajustar a la ventana",
     "display": "Pantalla",
+    "displayNumber": "Pantalla {{number}}",
     "followWindow": "Seguir la ventana activa",
     "moveWindowHere": "Mover la ventana activa aquí",
     "windowOnDisplay": "Ventana en {{display}} · Cambiar",
@@ -7812,7 +7837,7 @@
           "defaultWorkspaceChip": "Predeterminado: {{name}}",
           "defaultWorkspaceAria": "Elige el proyecto predeterminado para las tareas enviadas",
           "defaultWorkspaceRadioAria": "Establecer «{{name}}» como proyecto predeterminado",
-          "defaultWorkspaceRowHint": "El proyecto seleccionado es el predeterminado: las conversaciones de Telegram, Feishu / Lark, X, Discord y WeCom que no han elegido proyecto ejecutan sus tareas allí.",
+          "defaultWorkspaceRowHint": "El proyecto seleccionado es el predeterminado: las conversaciones de Telegram, Feishu / Lark, X, Discord, WeCom y DingTalk que no han elegido proyecto ejecutan sus tareas allí.",
           "defaultProjectTag": "Predeterminado",
           "defaultProjectFullAccessWarning": "El proyecto predeterminado «{{name}}» tiene Acceso completo: una @mention desde cualquier grupo se ejecuta con acceso completo dentro de él.",
           "sharedSettingsPointer": "Los proyectos, modelos y permisos se comparten entre todos los bots oficiales.",
@@ -8126,6 +8151,41 @@
             "copy": "Copiar código",
             "copied": "Código de vinculación copiado",
             "hint": "Envía este código al bot de {{appName}} de tu organización por mensaje directo en WeCom, o envía /bind seguido del código."
+          }
+        },
+        "dingtalk": {
+          "description": "Vincula tu cuenta de DingTalk y envía tareas a {{appName}} a través del bot de DingTalk de tu organización, por mensaje directo o en chats de grupo.",
+          "disabledHint": "Activa el interruptor para obtener un código de vinculación y envíalo al bot de {{appName}} de tu organización en DingTalk.",
+          "toggleAria": "Activar o desactivar la conexión de DingTalk (organización)",
+          "connect": "Vincular DingTalk",
+          "cancel": "Cancelar vinculación",
+          "retry": "Reintentar vinculación",
+          "unlink": "Desvincular DingTalk",
+          "unlinkConfirmTitle": "¿Desvincular DingTalk (organización)?",
+          "unlinkConfirmDescription": "DingTalk dejará de enviar mensajes a este dispositivo. No afecta a tus proyectos locales ni a otros canales.",
+          "pluginLabel": "Mis documentos y calendario · complemento de DingTalk",
+          "pluginOpen": "Abrir",
+          "status": {
+            "checking": "Comprobando compatibilidad del servidor…",
+            "unavailable": "No disponible en este servidor",
+            "disabled": "Desactivado",
+            "none": "Sin vincular",
+            "pending": "Envía el código al bot de {{appName}}",
+            "awaiting_confirmation": "Confirma la vinculación en DingTalk",
+            "confirmed": "Vinculado como {{user}}",
+            "denied": "Se rechazó la vinculación",
+            "expired": "El código de vinculación caducó",
+            "failed": "Error de vinculación",
+            "revoked": "Vinculación eliminada",
+            "superseded": "Vinculado a otro dispositivo",
+            "botNotConfigured": "Tu organización aún no ha configurado un bot de DingTalk. Contacta con quien administra tu organización.",
+            "personalAccount": "Solo disponible para cuentas de organización. Inicia sesión con una cuenta de organización para usarlo."
+          },
+          "bindCode": {
+            "label": "Código de vinculación",
+            "copy": "Copiar código",
+            "copied": "Código de vinculación copiado",
+            "hint": "Envía este código al bot de {{appName}} de tu organización por mensaje directo en DingTalk, o envía /bind seguido del código."
           }
         }
       },
@@ -8613,6 +8673,7 @@
         "providerFeishu": "Feishu / Lark",
         "providerDiscord": "Discord",
         "providerWecom": "WeCom (organización)",
+        "providerDingtalk": "DingTalk (organización)",
         "requireConnected": "Se puede editar cuando {{provider}} esté conectado (activa su interruptor arriba y espera a que se conecte).",
         "offlineLocal": "{{provider}} está sin conexión. Los cambios se guardan en esta computadora y se sincronizan con la tarjeta de modelo de la conversación cuando vuelva a conectarse.",
         "requireBinding": "Primero completa la vinculación de la cuenta de {{provider}}.",
@@ -16592,6 +16653,10 @@
           "filePreparing": "[📎 {{name}} · Preparando el envío…]"
         },
         "dingtalk": {
+          "choiceHint": "Responde con el número o el texto de la opción para elegir.",
+          "formDone": "Listo",
+          "formSubmit": "Enviar respuesta",
+          "thinking": "Pensando…",
           "uploadedImageAlt": "Imagen"
         },
         "common": {
@@ -19945,6 +20010,7 @@
         "agentSwitch": {
           "usage-limit": "{{from}} alcanzó su límite de uso; continúa en {{to}}",
           "auth": "{{from}} no está autenticado; continúa en {{to}}",
+          "source-unavailable": "{{from}} no está disponible; continúa en {{to}}",
           "unavailable": "No se pudo conectar con {{from}}; continúa en {{to}}",
           "overload": "{{from}} estaba sobrecargado; continúa en {{to}}",
           "failed": "{{from}} tuvo un problema; continúa en {{to}}"

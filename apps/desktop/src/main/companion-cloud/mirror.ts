@@ -140,6 +140,25 @@ export function splitMirrorText(text: string): string[] {
   return parts;
 }
 
+export function mirrorUploadTextPieces(row: CompanionMirrorRow): string[] {
+  const full = mirrorMessageText(row);
+  if (full === null) return [];
+  const pieces = new Set<string>();
+  const addPieces = (text: string) => {
+    for (const piece of splitMirrorText(mirrorUploadText(text))) {
+      const trimmed = piece.trim();
+      if (trimmed) pieces.add(trimmed);
+    }
+  };
+  addPieces(full);
+  const textOnly = mirrorMessageText(row, { placeholders: false }) ?? '';
+  if (textOnly !== full) {
+    if (textOnly) addPieces(textOnly);
+    else pieces.add('');
+  }
+  return [...pieces];
+}
+
 interface ImportMessage {
   sourceId: string; authorId: string; createdAt: string; content: Array<{ type: string; text?: string; mediaId?: string; caption?: string }>;
 }

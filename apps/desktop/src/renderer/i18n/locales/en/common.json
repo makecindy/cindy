@@ -1,5 +1,29 @@
 {
+  "unattendedService": {
+    "title": "Unattended startup",
+    "hint": "After a restart, access sessions from another device before signing in to the desktop.",
+    "setup": "Set up…",
+    "disable": "Disable…",
+    "online": "Running · Remote access is online. Work continues after you quit.",
+    "remoteOff": "Running · Remote control is off.",
+    "offline": "Running · Remote access is not ready.",
+    "startTitle": "Set up unattended startup",
+    "stopTitle": "Disable unattended startup?",
+    "shared": "Once you sign in, Cindy connects to the service automatically. Your phone and desktop share the same sessions.",
+    "history": "First use creates a separate profile. Existing sessions, models and sign-ins stay in the original profile. Disable the service and reopen Cindy to see them.",
+    "disk": "The startup disk must be unlocked and the network available. You can access sessions and files. Remote desktop and interactive terminals are unavailable.",
+    "startStep": "Requires the same version of the Cindy background service. Wait for ongoing work to finish, open the terminal, then quit Cindy completely. Follow the prompts to sign in and allow remote control.",
+    "stopInfo": "Disabling turns off remote control and interrupts work in progress. History is saved. Reopen Cindy to return to your original profile.",
+    "stopStep": "Wait for ongoing work to finish. Open the terminal, quit Cindy completely and follow the prompts to disable the service.",
+    "open": "Open terminal",
+    "opened": "Finish setup in the terminal, then reopen Cindy.",
+    "unavailable": "Couldn’t open the setup assistant",
+    "manual": "Check that an administrator installed the same version of the Cindy background service in /opt/cindy-host and a terminal is available. You can also run {{command}} from the verified installation folder."
+  },
   "profileHandover": {
+    "SERVICE_CONNECTED": "Connected to the Cindy service on this computer",
+    "SERVICE_HISTORY": "Desktop and remote devices now share the same sessions. Work continues in the background when you quit Desktop. Your previous desktop history is stored separately. To see it, disable the boot service and reopen Cindy.",
+    "SERVICE_UPDATE": "Desktop and the background service have different builds. Install matching builds for the same region, then reopen Cindy.",
     "WRITER_RESTART_REQUIRED": "The handover was recorded. Restart your computer once, then start the Cindy background service. If you already restarted, send the code below to support instead of restarting again.",
     "WRITER_UPGRADE_REQUIRED": "Update Cindy, then open it again to use this profile.",
     "HOST_PROFILE_ADOPTED": "This profile now uses the Cindy background service. Close the older app and open the updated Cindy client.",
@@ -1406,6 +1430,7 @@
     "zoomOut": "Zoom out",
     "fit": "Fit to window",
     "display": "Display",
+    "displayNumber": "Display {{number}}",
     "followWindow": "Follow the active window",
     "moveWindowHere": "Move the active window here",
     "windowOnDisplay": "Window on {{display}} · Switch",
@@ -7727,7 +7752,7 @@
           "defaultWorkspaceChip": "Default: {{name}}",
           "defaultWorkspaceAria": "Choose the default project for dispatched sessions",
           "defaultWorkspaceRadioAria": "Set “{{name}}” as the default project",
-          "defaultWorkspaceRowHint": "The selected project is the default: Telegram, Feishu / Lark, X, Discord and WeCom conversations that have not picked a project run their sessions there.",
+          "defaultWorkspaceRowHint": "The selected project is the default: Telegram, Feishu / Lark, X, Discord, WeCom and DingTalk conversations that have not picked a project run their sessions there.",
           "defaultProjectTag": "Default",
           "defaultProjectFullAccessWarning": "The default project “{{name}}” has Full access: an @mention from any group runs with full access inside it.",
           "sharedSettingsPointer": "Projects, models and permissions are shared by all official bots.",
@@ -8037,6 +8062,41 @@
             "copy": "Copy code",
             "copied": "Link code copied",
             "hint": "Send this code to your organization’s {{appName}} bot in a WeCom direct message, or send /bind followed by the code."
+          }
+        },
+        "dingtalk": {
+          "description": "Link your DingTalk account and dispatch sessions to {{appName}} through your organization’s DingTalk bot, in direct messages or group chats.",
+          "disabledHint": "Turn on the switch to get a link code, then send it to your organization’s {{appName}} bot in DingTalk.",
+          "toggleAria": "Toggle the DingTalk (Organization) connection",
+          "connect": "Link DingTalk",
+          "cancel": "Cancel Linking",
+          "retry": "Retry Linking",
+          "unlink": "Unlink DingTalk",
+          "unlinkConfirmTitle": "Unlink DingTalk (Organization)?",
+          "unlinkConfirmDescription": "DingTalk will no longer dispatch messages to this device. Your local projects and other channels are not affected.",
+          "pluginLabel": "My documents and calendar · DingTalk plugin",
+          "pluginOpen": "Open",
+          "status": {
+            "checking": "Checking server support…",
+            "unavailable": "Not available on this server",
+            "disabled": "Disabled",
+            "none": "Not linked",
+            "pending": "Send the link code to the {{appName}} bot",
+            "awaiting_confirmation": "Confirm the link in DingTalk",
+            "confirmed": "Linked as {{user}}",
+            "denied": "Linking was denied",
+            "expired": "Link code expired",
+            "failed": "Linking failed",
+            "revoked": "Link removed",
+            "superseded": "Linked to another device",
+            "botNotConfigured": "Your organization has not set up a DingTalk bot yet. Contact your organization admin.",
+            "personalAccount": "Available to organization accounts only. Sign in with an organization account to use it."
+          },
+          "bindCode": {
+            "label": "Link code",
+            "copy": "Copy code",
+            "copied": "Link code copied",
+            "hint": "Send this code to your organization’s {{appName}} bot in a DingTalk direct message, or send /bind followed by the code."
           }
         }
       },
@@ -8524,6 +8584,7 @@
         "providerFeishu": "Feishu / Lark",
         "providerDiscord": "Discord",
         "providerWecom": "WeCom (Organization)",
+        "providerDingtalk": "DingTalk (Organization)",
         "requireConnected": "Editable once {{provider}} is connected (enable its switch above and wait for the connection).",
         "offlineLocal": "{{provider}} is offline. Changes are saved on this computer and sync to the chat model card when it reconnects.",
         "requireBinding": "Complete {{provider}} account linking first.",
@@ -16443,6 +16504,10 @@
           "filePreparing": "[📎 {{name}} · Preparing to send…]"
         },
         "dingtalk": {
+          "choiceHint": "Reply with the number or the option text to choose.",
+          "formDone": "Done",
+          "formSubmit": "Send answer",
+          "thinking": "Thinking…",
           "uploadedImageAlt": "Image"
         },
         "common": {
@@ -19776,6 +19841,7 @@
         "agentSwitch": {
           "usage-limit": "{{from}} hit its usage limit; continued on {{to}}",
           "auth": "{{from}} is signed out; continued on {{to}}",
+          "source-unavailable": "{{from}} is unavailable; continued on {{to}}",
           "unavailable": "Couldn’t reach {{from}}; continued on {{to}}",
           "overload": "{{from}} was overloaded; continued on {{to}}",
           "failed": "{{from}} ran into a problem; continued on {{to}}"

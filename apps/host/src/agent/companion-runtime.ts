@@ -1,7 +1,7 @@
 import { captureReplyIdentity } from '../assembly/reply-scope.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type WebSocket from 'ws';
-import { createCompanionTranscriptCache, readAllRoomMessages } from '../../../desktop/src/main/companion-cloud/room.js';
+import { readTranscriptPage } from '../../../desktop/src/main/companion-cloud/room.js';
 import { companionCloudView } from '../../../desktop/src/main/companion-cloud/view.js';
 import { companionSnapshot } from '../../../desktop/src/main/companion-cloud/homes.js';
 import type { CompanionDeletionDisposition } from '../../../desktop/src/shared/companionCloud.js';
@@ -1092,7 +1092,6 @@ export function startHostCompanionRuntime(ports: {
           ? [[actor.externalId, { roomId: state.roomId, actorId: actor.id }] as const]
           : [];
       }));
-      const transcripts = createCompanionTranscriptCache();
       const unavailable = () => throwIpcError('PRECONDITION_FAILED', 'Cloud companion data is not available while the profile is held');
       const check = () => { if (!isHeldScopeCurrent()) unavailable(); };
       return {
@@ -1129,8 +1128,7 @@ export function startHostCompanionRuntime(ports: {
                   throw error;
                 }
               };
-              const result = await transcripts.read(room.roomId, before, () => readAllRoomMessages(api, room.roomId, room.actorId),
-                () => api(`/conversations/${room.roomId}/messages?limit=1`));
+              const result = await readTranscriptPage(api, room.roomId, room.actorId, before);
               assertCurrent();
               return result;
             },

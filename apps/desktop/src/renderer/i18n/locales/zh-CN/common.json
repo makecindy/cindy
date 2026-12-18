@@ -1,5 +1,29 @@
 {
+  "unattendedService": {
+    "title": "无人值守启动",
+    "hint": "开机后无需登录桌面，即可从其他设备处理任务。",
+    "setup": "设置…",
+    "disable": "停用…",
+    "online": "后台运行中 · 可远程连接。退出桌面版后任务继续运行。",
+    "remoteOff": "后台运行中 · 远程控制已关闭。",
+    "offline": "后台运行中 · 远程连接尚未就绪。",
+    "startTitle": "设置无人值守启动",
+    "stopTitle": "停用无人值守启动？",
+    "shared": "登录桌面后，手机和电脑自动接着处理同一批任务。",
+    "history": "首次开启会使用独立资料。原任务、模型和登录信息会保留，停用后重开 Cindy 即可查看。",
+    "disk": "启动盘解锁、网络连通后，可远程处理任务和文件。暂不支持远程桌面和交互式终端。",
+    "startStep": "需安装同版本的 Cindy 后台服务。等任务结束，打开终端后完全退出 Cindy，再按提示登录并授权远程控制。",
+    "stopInfo": "停用会关闭远程控制并中断后台任务。记录会保留，重开 Cindy 将回到原桌面资料。",
+    "stopStep": "等任务结束，打开终端后完全退出 Cindy，再按提示确认停用。",
+    "open": "打开终端",
+    "opened": "请在终端完成设置，再重新打开 Cindy。",
+    "unavailable": "无法打开设置助手",
+    "manual": "请确认本机有可用终端，且管理员已将同版本的 Cindy 后台服务安装在 /opt/cindy-host。也可以在已核验的安装目录中运行 {{command}}。"
+  },
   "profileHandover": {
+    "SERVICE_CONNECTED": "已连接本机的 Cindy 后台服务",
+    "SERVICE_HISTORY": "桌面和远程设备现在使用同一批任务。退出桌面后，后台任务会继续运行。原桌面历史已单独保留，停用开机服务并重新打开 Cindy 即可查看。",
+    "SERVICE_UPDATE": "桌面版与后台服务的版本不一致。请将两者更新到同一区域的同一构建版本，再打开 Cindy。",
     "WRITER_RESTART_REQUIRED": "系统已记录交接状态。请重启电脑一次，再启动 Cindy 后台服务。若已重启，请将下方代码发给支持团队，无需再次重启。",
     "WRITER_UPGRADE_REQUIRED": "请更新 Cindy，再重新打开这份资料。",
     "HOST_PROFILE_ADOPTED": "这份资料已切换到本机 Cindy 后台服务。请关闭旧版桌面，打开新版 Cindy 客户端。",
@@ -1394,6 +1418,7 @@
     "zoomOut": "缩小",
     "fit": "适应窗口",
     "display": "显示器",
+    "displayNumber": "显示器 {{number}}",
     "followWindow": "自动跟随窗口切屏",
     "moveWindowHere": "将当前窗口移到此屏幕",
     "windowOnDisplay": "窗口在 {{display}} · 切换过去",
@@ -7666,7 +7691,7 @@
           "defaultWorkspaceChip": "默认：{{name}}",
           "defaultWorkspaceAria": "选择派发任务时使用的默认项目",
           "defaultWorkspaceRadioAria": "把「{{name}}」设为默认项目",
-          "defaultWorkspaceRowHint": "选中的是默认项目：在 Telegram、飞书 / Lark、X、Discord 和企业微信里，没有单独选过项目的私聊和群，任务都落在它里面。",
+          "defaultWorkspaceRowHint": "选中的是默认项目：在 Telegram、飞书 / Lark、X、Discord、企业微信和钉钉里，没有单独选过项目的私聊和群，任务都落在它里面。",
           "defaultProjectTag": "默认",
           "defaultProjectFullAccessWarning": "默认项目「{{name}}」的权限是完全访问：任何群里 @ 机器人，都会以完全访问在它里面执行。",
           "sharedSettingsPointer": "项目、模型与权限由所有官方机器人共用。",
@@ -7976,6 +8001,41 @@
             "copy": "复制关联码",
             "copied": "关联码已复制",
             "hint": "在企业微信里把关联码私聊发给组织的 {{appName}} 机器人，或发送 /bind 加关联码。"
+          }
+        },
+        "dingtalk": {
+          "description": "关联钉钉账号，在组织的钉钉机器人私聊或群聊里给 {{appName}} 派发任务。",
+          "disabledHint": "打开开关后会生成关联码，在钉钉里把它发给组织的 {{appName}} 机器人即可完成关联。",
+          "toggleAria": "切换钉钉（组织）连接",
+          "connect": "关联钉钉",
+          "cancel": "取消关联",
+          "retry": "重新关联",
+          "unlink": "解绑钉钉",
+          "unlinkConfirmTitle": "解绑钉钉（组织）？",
+          "unlinkConfirmDescription": "解绑后钉钉将不能再向这台设备派发消息；本地项目和其他渠道不受影响。",
+          "pluginLabel": "我的文档、日程 · 钉钉插件",
+          "pluginOpen": "打开",
+          "status": {
+            "checking": "正在检查服务器支持…",
+            "unavailable": "当前服务器尚未开放",
+            "disabled": "已停用",
+            "none": "未关联",
+            "pending": "把关联码发给 {{appName}} 机器人",
+            "awaiting_confirmation": "请在钉钉内确认关联",
+            "confirmed": "已关联 {{user}}",
+            "denied": "已拒绝关联",
+            "expired": "关联码已过期",
+            "failed": "关联失败",
+            "revoked": "已解除关联",
+            "superseded": "已关联到另一台设备",
+            "botNotConfigured": "所在组织还没有配置钉钉机器人，请联系组织管理员",
+            "personalAccount": "仅组织账号可用，请使用组织账号登录后再关联"
+          },
+          "bindCode": {
+            "label": "关联码",
+            "copy": "复制关联码",
+            "copied": "关联码已复制",
+            "hint": "在钉钉里把关联码私聊发给组织的 {{appName}} 机器人，或发送 /bind 加关联码。"
           }
         }
       },
@@ -8463,6 +8523,7 @@
         "providerFeishu": "飞书 / Lark",
         "providerDiscord": "Discord",
         "providerWecom": "企业微信（组织）",
+        "providerDingtalk": "钉钉（组织）",
         "requireConnected": "连接 {{provider}} 后可编辑（先在上方开启对应开关并等待连接成功）。",
         "offlineLocal": "{{provider}} 暂时连不上，改动会保存在本机；连上后同步到对话里的模型卡。",
         "requireBinding": "先完成 {{provider}} 账号关联后可编辑。",
@@ -16361,6 +16422,10 @@
           "filePreparing": "[📎 {{name}} · 准备发送…]"
         },
         "dingtalk": {
+          "choiceHint": "回复序号或选项文字来选择。",
+          "formDone": "已处理",
+          "formSubmit": "提交",
+          "thinking": "思考中…",
           "uploadedImageAlt": "图片"
         },
         "common": {
@@ -19673,6 +19738,7 @@
         "agentSwitch": {
           "usage-limit": "{{from}} 已达到用量上限，已换到 {{to}} 继续",
           "auth": "{{from}} 登录已失效，已换到 {{to}} 继续",
+          "source-unavailable": "{{from}} 当前不可用，已换到 {{to}} 继续",
           "unavailable": "{{from}} 连不上，已换到 {{to}} 继续",
           "overload": "{{from}} 的服务繁忙，已换到 {{to}} 继续",
           "failed": "{{from}} 出了问题，已换到 {{to}} 继续"

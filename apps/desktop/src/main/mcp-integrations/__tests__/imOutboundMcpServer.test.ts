@@ -7,7 +7,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { SlackToolBridge } from '../../hook-control/slackToolBridge.js';
-import { telegramIm } from '../../im/index.js';
+import { dingtalkIm, telegramIm } from '../../im/index.js';
 import type { PeerOutboundPort } from '../../peer-inbox/peerInboxOutboundCore.js';
 import { createDesktopImOutboundAdapter, hashPayload, PersonalIdempotencyCache, withTempFile } from '../imOutboundAdapters.js';
 import {
@@ -62,6 +62,7 @@ describe('cindy_im caller authorization policy', () => {
       'slack',
       'wecom',
       'wecom-hook',
+      'dingtalk-hook',
       'dingtalk',
       'wechat',
       'imessage',
@@ -1056,5 +1057,66 @@ describe('personal Telegram MP4 delivery', () => {
     expect(send).toHaveBeenLastCalledWith('g/-100888/42', expect.objectContaining({
       kind, caption: '成片', replyToMessageId: '6', disableNotification: true,
     }));
+  });
+});
+
+describe('personal DingTalk Markdown and file delivery', () => {
+  afterEach(() => vi.restoreAllMocks());
+
+  const connect = (owner = 'owner-1') => {
+    vi.spyOn(dingtalkIm, 'getStatus').mockReturnValue({ kind: 'connected', appId: 'ding-app' });
+    vi.spyOn(dingtalkIm, 'getPublicState').mockReturnValue({ appKey: 'ding-app' } as ReturnType<typeof dingtalkIm.getPublicState>);
+    return vi.spyOn(dingtalkIm, 'getOwnerUserId').mockReturnValue(owner);
+  };
+  const dm = { transport: 'personal' as const, channel: 'dingtalk' as const, scopeId: 'ding-app', kind: 'dm' as const, chatId: 'owner-1', threadId: null };
+  const group = { ...dm, kind: 'group' as const, chatId: 'cid/1' };
+
+  it('renders Markdown unless plain text is requested and keeps DMs owner-only', async () => {
+    connect();
+    const markdown = vi.spyOn(dingtalkIm, 'sendMarkdownText').mockResolvedValue({ messageId: 'md' });
+    const plain = vi.spyOn(dingtalkIm, 'sendText').mockResolvedValue({ messageId: 'plain' });
+    const adapter = createDesktopImOutboundAdapter(fetch);
+    expect(await adapter.sendMessage(group, { text: '**hi**', threadId: null, idempotencyKey: 'a' }, vi.fn()))
+      .toMatchObject({ ok: true, messageId: 'md', renderedMode: 'markdown' });
+    expect(markdown).toHaveBeenCalledExactlyOnceWith('g/cid%2F1', '**hi**', { assertCurrent: expect.any(Function) });
+    expect(await adapter.sendMessage(dm, { text: '**hi**', threadId: null, idempotencyKey: 'b', format: 'plain' }, vi.fn()))
+      .toMatchObject({ ok: true, messageId: 'plain', renderedMode: 'plain_text' });
+    expect(plain).toHaveBeenCalledExactlyOnceWith('owner-1', '**hi**', { assertCurrent: expect.any(Function) });
+    expect(await adapter.sendMessage({ ...dm, chatId: 'someone-else' }, { text: 'x', threadId: null, idempotencyKey: 'c' }, vi.fn()))
+      .toMatchObject({ ok: false, errorCode: 'PERMISSION_DENIED' });
+  });
+
+  it('sends files with a caption and rechecks the owner before delivery', async () => {
+    const owner = connect();
+    let seenBytes = '';
+    const sendFile = vi.spyOn(dingtalkIm, 'sendFile').mockImplementation(async (_lane, absPath, _name, opts) => {
+      seenBytes = await fs.readFile(absPath, 'utf8');
+      expect(opts?.deliveryCurrent?.()).toBe(true);
+      return { ok: true, messageId: 'file-1' };
+    });
+    const caption = vi.spyOn(dingtalkIm, 'sendMarkdownText').mockResolvedValue({ messageId: 'caption' });
+    const adapter = createDesktopImOutboundAdapter(fetch);
+    const params = { bytes: Buffer.from('report'), fileName: 'report.pdf', mimeType: 'application/pdf', threadId: null };
+    expect(await adapter.sendFile(dm, { ...params, caption: '**Q4**', idempotencyKey: 'f1' }, vi.fn()))
+      .toMatchObject({ ok: true, messageId: 'file-1', channel: 'dingtalk', captionDelivered: true });
+    expect(seenBytes).toBe('report');
+    expect(sendFile).toHaveBeenCalledExactlyOnceWith('owner-1', expect.stringMatching(/report\.pdf$/), 'report.pdf', {
+      deliveryCurrent: expect.any(Function),
+    });
+    expect(caption).toHaveBeenCalledExactlyOnceWith('owner-1', '**Q4**', { assertCurrent: expect.any(Function) });
+
+    sendFile.mockImplementationOnce(async (_lane, _absPath, _name, opts) => {
+      owner.mockReturnValue('owner-2');
+      opts?.deliveryCurrent?.();
+      return { ok: true, messageId: 'never' };
+    });
+    owner.mockReturnValue('owner-1');
+    const changed = await adapter.sendFile(dm, { ...params, idempotencyKey: 'f2' }, vi.fn());
+    expect(changed).toMatchObject({ ok: false, errorCode: 'PERMISSION_DENIED' });
+
+    owner.mockReturnValue('owner-1');
+    sendFile.mockResolvedValueOnce({ ok: false, reason: 'TOO_LARGE' });
+    const tooLarge = await adapter.sendFile(group, { ...params, idempotencyKey: 'f3' }, vi.fn());
+    expect(tooLarge).toMatchObject({ ok: false, errorCode: 'SEND_FAILED', error: expect.stringContaining('TOO_LARGE') });
   });
 });

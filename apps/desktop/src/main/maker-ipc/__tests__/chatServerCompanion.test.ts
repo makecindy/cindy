@@ -130,7 +130,7 @@ describe('Chat Server cloud companions', () => {
   });
   afterEach(() => { service.dispose(); vi.useRealTimers(); vi.unstubAllEnvs(); vi.clearAllMocks(); vi.restoreAllMocks(); });
 
-  it('reuses a checked transcript for older pages and revalidates changes before reusing it', async () => {
+  it('fetches one transcript page on demand, reuses cached pages, and revalidates changes after TTL', async () => {
     claimed = true;
     const scans = vi.spyOn(chatRoom, 'readAllRoomMessages');
     const saved = new Map<string, ChatHistoryState>();
@@ -160,15 +160,23 @@ describe('Chat Server cloud companions', () => {
     const runtime = activeCompanionCloud()!;
     const first = await runtime.transcript('local-bot');
     const reads = () => fixture.handle.mock.calls.filter(([route]) => route.startsWith('/changes?') || route.includes('/messages?')).length;
-    const initialReads = reads();
+    expect(first.messages).toHaveLength(100);
+    expect(first.nextBefore).toBe('11');
+    expect(reads()).toBe(1);
+    expect(scans).not.toHaveBeenCalled();
+
+    const second = await runtime.transcript('local-bot', first.nextBefore);
+    expect(second.messages).toHaveLength(10);
+    expect(second.nextBefore).toBeUndefined();
+    expect(reads()).toBe(2);
+
     expect((await runtime.transcript('local-bot', first.nextBefore)).messages).toHaveLength(10);
-    expect(reads()).toBe(initialReads);
-    expect(scans).toHaveBeenCalledTimes(1);
+    expect(reads()).toBe(2);
 
     cursor = '2'; mode = 'edit'; vi.setSystemTime(Date.now() + 31_000);
     expect((await runtime.transcript('local-bot', first.nextBefore)).messages[0]!.text).toBe('edited');
-    expect(reads()).toBe(initialReads + 1);
-    expect(scans).toHaveBeenCalledTimes(2);
+    expect(reads()).toBe(3);
+    expect(scans).not.toHaveBeenCalled();
     cursor = '3'; mode = 'reset'; vi.setSystemTime(Date.now() + 31_000);
     expect((await runtime.transcript('local-bot', first.nextBefore)).messages[0]!.text).toBe('reset');
     mode = 'forbidden'; vi.setSystemTime(Date.now() + 31_000);
