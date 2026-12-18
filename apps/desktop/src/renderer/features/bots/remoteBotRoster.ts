@@ -22,6 +22,8 @@ export interface RemoteBot {
   lastReplyAt?: number;
   readAt?: number;
   hostReadAt?: number;
+  pinned?: boolean;
+  pinnedAt?: number | null;
   followingSessionIds?: string[];
   delegatedSessionIds?: string[];
 }
@@ -120,6 +122,9 @@ export function parseRemoteBots(value: unknown, deviceId: string, deviceName: st
       ...(status ? { status } : {}),
       lastReplyAt: typeof display.lastReplyAt === 'number' && Number.isFinite(display.lastReplyAt) && display.lastReplyAt >= 0 ? display.lastReplyAt : undefined,
       hostReadAt: typeof display.lastReadAt === 'number' && Number.isFinite(display.lastReadAt) && display.lastReadAt >= 0 ? display.lastReadAt : undefined,
+      ...(typeof display.pinned === 'boolean' ? { pinned: display.pinned } : {}),
+      ...(display.pinned === true && typeof display.pinnedAt === 'number' && Number.isFinite(display.pinnedAt) && display.pinnedAt > 0
+        ? { pinnedAt: display.pinnedAt } : {}),
       followingSessionIds: remoteBotTaskIds(item.links, 'following'),
       hasPendingChoice: record(display.teammateActivity).hasPendingChoice === true,
       teammateActivity: typeof record(display.teammateActivity).phase === 'string'

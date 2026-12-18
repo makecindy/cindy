@@ -325,6 +325,78 @@ it('opens the cloud screen for a cached cloud companion whose computer is offlin
   expect(h.openTeammate).not.toHaveBeenCalled();
 });
 
+it('opens the cached live chat while a known session host is reconnecting instead of flashing the cloud offline screen', async () => {
+  h.cloudActor = { id: 'actor' };
+  const cachedWithSession = {
+    ...item,
+    item: {
+      ...item.item,
+      links: [{ rel: 'conversation', target: { kind: 'session' as const, sessionId: 'sess-cached' } }],
+    },
+  };
+  await render(0, {
+    context: {
+      navigation: null,
+      route: null,
+      shared: {
+        roster: { ...roster, items: [cachedWithSession], isOnline: () => false, isHostPending: () => true },
+        groups,
+      },
+    } as any,
+  });
+  await act(async () => byId('row.bot')!.click());
+  expect(h.openTeammate).toHaveBeenCalledExactlyOnceWith(cachedWithSession, { watchForOffline: true, onOpened: undefined });
+  expect(h.push).not.toHaveBeenCalled();
+
+  h.openTeammate.mockClear();
+  h.cloudActor = null;
+  await render(0, {
+    context: {
+      navigation: null,
+      route: null,
+      shared: {
+        roster: { ...roster, items: [cachedWithSession], isOnline: () => false, isHostPending: () => false },
+        groups,
+      },
+    } as any,
+  });
+  await act(async () => byId('row.bot')!.click());
+  expect(h.openTeammate).toHaveBeenCalledExactlyOnceWith(cachedWithSession, { watchForOffline: true, onOpened: undefined });
+  expect(h.push).not.toHaveBeenCalled();
+
+  h.cloudActor = { id: 'actor' };
+  h.openTeammate.mockClear();
+  await render(0, {
+    context: {
+      navigation: null,
+      route: null,
+      shared: {
+        roster: { ...roster, items: [cachedWithSession], isOnline: () => false, isHostPending: () => false },
+        groups,
+      },
+    } as any,
+  });
+  await act(async () => byId('row.bot')!.click());
+  expect(h.push).toHaveBeenCalledExactlyOnceWith('/cloud-chat');
+  expect(h.openTeammate).not.toHaveBeenCalled();
+
+  h.push.mockClear();
+  const cloudPlaceholder = { ...cachedWithSession, item: { ...cachedWithSession.item, revision: 'cloud', links: [] } };
+  await render(0, {
+    context: {
+      navigation: null,
+      route: null,
+      shared: {
+        roster: { ...roster, items: [cloudPlaceholder], isOnline: () => false, isHostPending: () => true },
+        groups,
+      },
+    } as any,
+  });
+  await act(async () => byId('row.bot')!.click());
+  expect(h.push).toHaveBeenCalledExactlyOnceWith('/cloud-chat');
+  expect(h.openTeammate).not.toHaveBeenCalled();
+});
+
 it('keeps a 50-companion strip quiet through ten refreshes and updates only the affected cell', async () => {
   h.collapsed = true; h.showAvatars = true;
   const items = Array.from({ length: 50 }, (_, index) => ({ ...item, key: `host:bot${index}`,

@@ -4,6 +4,8 @@ description: "Search an error code, check the model or device and gather diagnos
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/main/maker-ipc/chatServerAgentTools.ts"
+  - "packages/lizi-mcps/src/xdt-helper/groups.ts"
   - "apps/desktop/src/renderer/components/new-chat/ModelSelector.tsx"
   - "apps/desktop/src/renderer/lib/catalogRecovery.ts"
   - "apps/desktop/src/renderer/components/chat/ErrorBanner.tsx"
@@ -16,8 +18,8 @@ sources:
   - "apps/mobile/src/session/BotGroupRuntimeFailureNotice.tsx"
   - "apps/mobile/src/session/InlineQueueSection.tsx"
   - "apps/mobile/src/session/inputProjectionError.ts"
-verified: 2026-12-10
-verifiedRevision: bf953bcb04411d85484e3b80c836e5e89c5e2377
+verified: 2026-12-16
+verifiedRevision: 14294af6463b80e5b581a0145b87f8cedef0bd8d
 ---
 
 Copy the code from the message and search this site, or open the [error code reference](/docs/en/reference/errors/). The reference follows the desktop messages in the repository.
@@ -31,6 +33,10 @@ Copy the code from the message and search this site, or open the [error code ref
 - **`LAZY_CREATE_FAILED`** — Cindy could not start the task's session. Read the message after the code. If it names an account limit, check that account's allowance or select another available connection, then retry. If your phone says that Pi timed out while resuming the task and the message is still queued, tap **Retry Send** to retry the original message at the front of the queue.
 
 If the built-in group assistant reports that no model is available, the member who sent the request can check their **Execution computer** in group settings. On that computer, choose an available model or smart route in **New task**, then mention the assistant in a new topic. Existing topics can reuse their original task. If an invited buddy failed, ask its owner to check the model in buddy settings.
+
+When you ask a buddy to post in a group and mention another buddy, a successful send confirms that the message was posted. If Cindy can’t confirm whether the other buddy started work, check the original group message for a reply or failure notice before sending it again.
+
+If your buddy fails to reply to a group mention, open the failure notice beside your message on the computer running the buddy. If the model doesn’t support the selected reasoning effort, choose a model or reasoning effort in **buddy settings**. If you chose a model specifically for this group, use **Group runtime settings** instead. Save the change and mention the buddy again in the same topic.
 
 If a teammate you mentioned hits a remote task limit, open the failure notice beside your group message to see which limit was reached. Ask the teammate’s owner to archive unused remote tasks, then mention the teammate again.
 

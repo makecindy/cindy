@@ -764,7 +764,8 @@ function CardControls({
         return;
       }
       if (!["http:", "https:"].includes(url.protocol)) return;
-      void Linking.openURL(url.href).catch(() => setUnknown(true));
+      setActionFailed(false);
+      void Linking.openURL(url.href).catch(() => { if (current()) setActionFailed(true); });
     } else if (action.prompt !== undefined) {
       setPrompt(action);
       setDraft("");
@@ -881,11 +882,12 @@ function CardControls({
             void invokePlugin(invoke, deviceId, pluginId, 'intent:ack', { pageId: lease, intentId })
               .catch(() => { if (lifetime.current === token && current()) setUnknown(true); });
           }}
-          readPreview={(url, offset, revision) => {
+          readPreview={(url, offset, revision, options) => {
             if (!current() || !focusedRef.current || AppState.currentState !== 'active')
               return Promise.reject(new Error('PLUGIN_PAGE_CLOSED'));
             return invokePlugin<PluginPageFetchResult>(invoke, deviceId, pluginId, 'preview:fetch', {
               pageId: lease, intentId: previewIntent.id, url, offset,
+              ...options,
               ...(revision ? { revision } : {}),
             });
           }}
@@ -1355,7 +1357,8 @@ function CardControls({
             const host = action.url && !ghostCardSessionLinkId(action.url) ? linkHost(action.url) : undefined;
             const label = host ? t("plugins.openLinkHost", { host }) : action.label;
             const prSecondary = !!settingsAction && !primary && !host && !sendNow;
-            const disabled = action.disabled || busy || uploading || unknown || status !== "online" || (readonly && !mail?.pendingSend && !canCancelPreparing && !action.id.startsWith('mail:continue:'));
+            const externalLink = !!action.url && !ghostCardSessionLinkId(action.url);
+            const disabled = action.disabled || (!externalLink && (busy || uploading || unknown || status !== "online")) || (readonly && !mail?.pendingSend && !canCancelPreparing && !action.id.startsWith('mail:continue:'));
             return (
               <Pressable
                 key={action.id}

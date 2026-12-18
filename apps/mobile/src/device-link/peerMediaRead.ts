@@ -1,0 +1,141 @@
+import {
+  assertFileReadActive, FILE_PEER_RANGE_BYTES, FILE_PEER_START_BYTES,
+  FILE_PEER_STREAM_READS_DIRECT,
+  FILE_PEER_WRITE_BATCH_BYTES as BLOCK, validFileVersion,
+  type DeviceFileResult, type FilePeerRange,
+} from '@cindy/device-link';
+import type { VideoRangeCache } from './videoRangeCache';
+import { decodePeerAttachmentChunkBase64 } from './peerFileBase64';
+import { createMediaReadWindow } from './peerReadWindow';
+import { peerStreamPath } from './peerFileRegistry';
+import { mobileDebugLog } from '@/debug/mobileDebugLog';
+
+export interface FastMediaRead {
+  (start: number, end: number, signal?: AbortSignal, progress?: (loaded: number) => void): Promise<Uint8Array | null>;
+  close(): void;
+}
+
+function decodeBlock(result: DeviceFileResult, offset: number, length: number) {
+  const data = result.playbackBase64;
+  if (result.playbackOffset !== offset || typeof data !== 'string' || data.length !== Math.ceil(length / 3) * 4)
+    throw new Error('FILE_PEER_BLOCK');
+  const bytes = decodePeerAttachmentChunkBase64(data);
+  if (bytes?.length !== length) throw new Error('FILE_PEER_BLOCK');
+  return bytes;
+}
+
+type Block = { controller: AbortController; bytes: Promise<Uint8Array | null>; readers: number };
+
+export function createPlaybackReader(
+  device: string, prepared: DeviceFileResult, trace: number,
+  current: () => boolean, fetch: (range: FilePeerRange, signal: AbortSignal) => Promise<DeviceFileResult>,
+  cache?: VideoRangeCache, cachedPrefix?: Uint8Array,
+): FastMediaRead | undefined {
+  const { version, size } = prepared;
+  if (!validFileVersion(version)) return;
+  const length = Math.min(size, FILE_PEER_START_BYTES);
+  const prefix = prepared.playbackBase64 !== undefined ? decodeBlock(prepared, 0, length) : cachedPrefix;
+  if (!prefix || prefix.length !== length) return;
+  cache?.write(0, prefix);
+  const blocks = new Map<number, Block>();
+  let window = createMediaReadWindow(peerStreamPath(device));
+  let closed = false, legacy = false;
+  const check = (signal?: AbortSignal) => {
+    assertFileReadActive(signal);
+    if (closed || !current()) throw new Error('FILE_PEER_CANCELLED');
+  };
+  const load = (start: number) => {
+    const existing = blocks.get(start);
+    if (existing) return existing;
+    const controller = new AbortController();
+    const end = Math.min(start + BLOCK, size) - 1;
+    const started = Date.now();
+    const sample = window;
+    const { path, limit } = sample;
+    const request = () => {
+      check(controller.signal);
+      return fetch({ start, end, version }, controller.signal).then(result => {
+        check(controller.signal);
+        if (result.size !== size || result.version !== version) throw new Error('FILE_PEER_CHANGED');
+        if (result.playbackBase64 === undefined && result.playbackOffset === undefined && result.transferRequired === true) {
+          legacy = true;
+          return null;
+        }
+        const data = decodeBlock(result, start, end - start + 1);
+        const ms = Date.now() - started;
+        if (sample === window && data.length === BLOCK && peerStreamPath(device) === path) sample.observe(ms);
+        mobileDebugLog('debug', 'files', 'playback block', {
+          trace, path, size: data.length, offset: start, ms, limit,
+        });
+        cache?.write(start, data);
+        return data;
+      });
+    };
+    const local = cache?.read(start, end);
+    const bytes = local ? local.catch(request) : request();
+    const entry = { bytes, controller, readers: 0 };
+    blocks.set(start, entry);
+    void bytes.catch(() => {
+      if (blocks.get(start) !== entry) return;
+      blocks.delete(start);
+      if (sample === window) window = createMediaReadWindow(path);
+    });
+    return entry;
+  };
+  const trim = (start: number) => {
+    for (const [offset, block] of blocks) {
+      if (block.readers || (offset >= start && offset < start + FILE_PEER_STREAM_READS_DIRECT * BLOCK)) continue;
+      blocks.delete(offset);
+      block.controller.abort();
+    }
+  };
+  const read: FastMediaRead = async (start, end, signal, progress) => {
+    check(signal);
+    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end < start ||
+        end >= size || end - start >= FILE_PEER_RANGE_BYTES) throw new Error('FILE_PEER_RANGE');
+    if (end < prefix.length) return prefix.subarray(start, end + 1);
+    if (legacy) return null;
+    const result = new Uint8Array(end - start + 1);
+    if (start < prefix.length) result.set(prefix.subarray(start));
+    let cursor = Math.max(start, prefix.length);
+    while (cursor <= end) {
+      check(signal);
+      const offset = cursor - (cursor - prefix.length) % BLOCK;
+      const path = peerStreamPath(device);
+      if (path !== window.path) window = createMediaReadWindow(path);
+      const { limit } = window;
+      trim(offset);
+      const entry = load(offset);
+      entry.readers++;
+      const cancel = () => {
+        if (entry.readers === 1 && blocks.get(offset) === entry) {
+          blocks.delete(offset);
+          entry.controller.abort();
+        }
+      };
+      signal?.addEventListener('abort', cancel, { once: true });
+      try {
+        if (cursor === offset && end - cursor + 1 >= BLOCK) {
+          for (let i = 1; i < limit && offset + i * BLOCK < size && blocks.size < limit; i++) load(offset + i * BLOCK);
+        }
+        const block = await entry.bytes;
+        check(signal);
+        if (!block) return null;
+        const chunk = block.subarray(cursor - offset, end - offset + 1);
+        result.set(chunk, cursor - start);
+        cursor += chunk.length;
+        progress?.(cursor - start);
+      } finally {
+        signal?.removeEventListener('abort', cancel);
+        entry.readers--;
+      }
+    }
+    return result;
+  };
+  read.close = () => {
+    closed = true;
+    for (const block of blocks.values()) block.controller.abort();
+    blocks.clear();
+  };
+  return read;
+}

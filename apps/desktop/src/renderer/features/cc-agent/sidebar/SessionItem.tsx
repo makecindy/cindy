@@ -328,6 +328,7 @@ function SessionRowTooltipSurface({
   isAutomationSession,
   hoverText,
   meta,
+  suppressContent,
   rowRef,
   children,
   ...rowProps
@@ -338,6 +339,7 @@ function SessionRowTooltipSurface({
   isAutomationSession?: boolean;
   hoverText?: string | null;
   meta: SessionTooltipMeta;
+  suppressContent: boolean;
   rowRef: RefObject<HTMLDivElement | null>;
   children: ReactNode;
 }) {
@@ -352,6 +354,7 @@ function SessionRowTooltipSurface({
       hoverText={hoverText}
       meta={meta}
       controlledOpen={rowTooltipOpen}
+      suppressContent={suppressContent}
       onOpenChange={setRowTooltipOpen}
     >
       <div
@@ -1000,6 +1003,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
             : undefined
       }
       meta={tooltipMeta}
+      suppressContent={menuPos !== null}
       rowRef={rowRef}
       data-session-id={session.id}
       data-session-status={rightStatusKind}
@@ -1356,6 +1360,7 @@ export const SessionItem = withSidebarNavigation<SessionItemProps>(function Sess
             allowArchiveWhenWriteBlocked={canQueueOfflineArchive}
             session={session} open={menuPos !== null} sideOffset={2} writeBlocked={remoteWritesBlocked}
             returnFocus={() => rowRef.current?.focus()}
+            restoreFocusOnEscape
             onRename={handleRenameSelect} onPin={handlePinSelect}
             onArchive={handleArchiveSelect} onUnarchive={handleUnarchiveSelect} onDelete={handleDeleteSelect}
             onOpenInNewWindow={handleOpenInNewWindowSelect}

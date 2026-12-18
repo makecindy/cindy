@@ -1,10 +1,24 @@
 import { describe, expect, it, vi } from 'vitest';
+import { MAKER_INVOKE } from '../channels.js';
+import type { IpcHandlerRegistry } from '../ipcHandlerRegistry.js';
+import { registerMakerSessionCreateHandler } from '../sessionCreateHandler.js';
 import {
   createAsyncAutoTitleCommitter,
   createDispatchBackedSessionCreateAndEnqueuePorts,
   runSessionCreateAndEnqueue,
   type SessionCreateAndEnqueuePorts,
 } from '../sessionCreateAndEnqueueCore.js';
+
+const warn = vi.hoisted(() => vi.fn());
+vi.mock('../../logger.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../logger.js')>();
+  return {
+    ...actual,
+    createLogger: (scope: string) => scope === 'maker-ipc:session-create-and-enqueue'
+      ? { ...actual.createLogger(scope), warn }
+      : actual.createLogger(scope),
+  };
+});
 
 function baseRequest(overrides: Record<string, unknown> = {}) {
   return {
@@ -236,6 +250,40 @@ describe('runSessionCreateAndEnqueue', () => {
     );
   });
 
+  it('keeps failed model group settlement best-effort and records both failed stages together', async () => {
+    warn.mockClear();
+    const dispatchLocal = vi.fn(async (channel: string) => {
+      if (channel === 'model-groups:resolve') {
+        return {
+          outcome: 'routed',
+          decisionId: 'decision',
+          route: { agentKind: 'codex', providerId: 'openai', model: 'gpt-5.4' },
+        };
+      }
+      if (channel === 'model-groups:commit') {
+        throw Object.assign(new Error('private commit payload'), { code: 'ECONNRESET' });
+      }
+      if (channel === 'model-groups:bind-session') {
+        throw Object.assign(new Error('private bind payload'), { code: 'PRIVATE_CODE' });
+      }
+      return {};
+    });
+    const ports = createDispatchBackedSessionCreateAndEnqueuePorts({
+      assertOwnerCurrent: vi.fn(),
+      getExistingSession: vi.fn(async () => null),
+      dispatchLocal,
+      getWorktreeProvisioning: () => null,
+      hasAcceptedInput: async () => false,
+    });
+
+    await expect(runSessionCreateAndEnqueue(baseRequest({
+      modelRoute: { routeId: 'daily', isSourceRoute: false },
+    }), ports)).resolves.toMatchObject({ status: 'accepted', modelRouteApplied: true });
+    expect(warn).toHaveBeenCalledExactlyOnceWith('session create model group settlement failed %j', {
+      commit: 'ECONNRESET', bind: 'UNKNOWN',
+    });
+  });
+
   it('rejects unauthenticated local provider before creating session', async () => {
     const ports = makePorts({
       checkProviderAuth: vi.fn(async () => ({ authenticated: false, message: 'login required' })),
@@ -356,8 +404,11 @@ describe('runSessionCreateAndEnqueue', () => {
       }),
     );
 
+    warn.mockClear();
     const failingDispatch = vi.fn(async (channel: string) => {
-      if (channel === 'worktree:detect-cwd') throw new Error('Worktree directory probe failed');
+      if (channel === 'worktree:detect-cwd') {
+        throw Object.assign(new Error('Worktree directory probe failed'), { code: 'EACCES' });
+      }
       return null;
     });
     const failingPorts = createDispatchBackedSessionCreateAndEnqueuePorts({
@@ -379,6 +430,7 @@ describe('runSessionCreateAndEnqueue', () => {
         failingPorts,
       ),
     ).rejects.toThrow('[WORKTREE_UNAVAILABLE]');
+    expect(warn).toHaveBeenCalledExactlyOnceWith('session create worktree probe failed %j', { code: 'EACCES' });
   });
 
   it('preserves non-acp createOpts.agentKind for ordinary mobile ACP tasks during enqueue', async () => {
@@ -1288,6 +1340,159 @@ describe('runSessionCreateAndEnqueue', () => {
       'model-groups:bind-session',
       'maker:create-session',
     ]);
+  });
+
+  it('forwards routed modelGroup into create-session and deferred payloads so session creation logs model-group provenance accurately', async () => {
+    const handlers = new Map<string, (...args: unknown[]) => unknown>();
+    const registry: IpcHandlerRegistry = {
+      handle: (channel, listener) => {
+        handlers.set(channel, listener as (...args: unknown[]) => unknown);
+      },
+    };
+    const logCreateSession = vi.fn();
+    registerMakerSessionCreateHandler(registry, {
+      bootstrapSession: vi.fn(async (opts) => ({
+        session: {
+          id: opts.id ?? 'created',
+          agentKind: opts.agentKind,
+          workDir: opts.workingDir,
+          capabilities: {},
+        },
+        didCreateSessionRow: true,
+        didInjectOrcaInstructions: false,
+        didInjectProjectContext: false,
+      })),
+      markOrcaRoleIfNeeded: vi.fn(async () => {}),
+      markKnownNonOrcaIfApplicable: vi.fn(),
+      sendWorkerReadyMessage: vi.fn(),
+      notifyPluginSessionCreated: vi.fn(),
+      broadcastSessionCreated: vi.fn(),
+      logCreateSession,
+      warnStderr: vi.fn(),
+    });
+    const invokeCreateSession = async (opts: Record<string, unknown>) => {
+      const handler = handlers.get(MAKER_INVOKE.CREATE_SESSION);
+      const res = (await handler!({}, opts)) as { sessionId: string; agentKind: string; workDir: string };
+      return {
+        sessionId: res.sessionId,
+        agentKind: res.agentKind,
+        workDir: res.workDir,
+        session: { id: res.sessionId, status: 'active', workingDir: res.workDir, agentKind: res.agentKind },
+      };
+    };
+
+    const remoteGroupPorts = makePorts({
+      resolveModelGroup: vi.fn(async () => ({
+        outcome: 'routed',
+        agentKind: 'codex',
+        providerId: 'openai',
+        model: 'gpt-5.4',
+        agentDeviceId: 'studio-1',
+        decisionId: 'dec-remote',
+      })),
+      applyModelGroupBinding: vi.fn(async () => undefined),
+      createSession: vi.fn(invokeCreateSession),
+    });
+    await runSessionCreateAndEnqueue(
+      baseRequest({
+        id: 'session-group-remote',
+        model: '',
+        modelRoute: { routeId: 'smart-daily', isSourceRoute: false },
+      }),
+      remoteGroupPorts,
+    );
+    expect(remoteGroupPorts.createSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 'session-group-remote',
+        providerId: 'openai',
+        agentDeviceId: 'studio-1',
+        modelGroup: 'smart-daily',
+      }),
+    );
+    expect(logCreateSession).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        providerId: 'openai',
+        agentDeviceId: 'studio-1',
+        routeSource: 'model-group',
+      }),
+    );
+
+    const pluginGroupPorts = makePorts({
+      resolveModelGroup: vi.fn(async () => ({
+        outcome: 'routed',
+        agentKind: 'acp',
+        providerId: 'acp-plugin:demo:harness',
+        model: 'default',
+        decisionId: 'dec-acp',
+      })),
+      applyModelGroupBinding: vi.fn(async () => undefined),
+      createSession: vi.fn(invokeCreateSession),
+    });
+    await runSessionCreateAndEnqueue(
+      baseRequest({
+        id: 'session-group-acp',
+        model: '',
+        modelRoute: { routeId: 'smart-acp', isSourceRoute: false },
+      }),
+      pluginGroupPorts,
+    );
+    expect(logCreateSession).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        providerId: 'acp-plugin:demo:harness',
+        agentDeviceId: null,
+        routeSource: 'model-group',
+      }),
+    );
+
+    const deferredGroupPorts = makePorts({
+      resolveModelGroup: vi.fn(async () => ({
+        outcome: 'routed',
+        agentKind: 'codex',
+        providerId: 'openai',
+        model: 'gpt-5.4',
+        decisionId: 'dec-local',
+      })),
+      applyModelGroupBinding: vi.fn(async () => undefined),
+    });
+    await runSessionCreateAndEnqueue(
+      baseRequest({
+        id: 'session-group-deferred',
+        model: '',
+        modelRoute: { routeId: 'smart-local', isSourceRoute: false },
+      }),
+      deferredGroupPorts,
+    );
+    expect(deferredGroupPorts.prepareDeferredSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: 'session-group-deferred',
+        modelGroup: 'smart-local',
+      }),
+    );
+
+    const fallbackDirectPorts = makePorts({
+      prepareDeferredSession: undefined,
+      resolveModelGroup: vi.fn(async () => ({ outcome: 'unavailable' })),
+      createSession: vi.fn(invokeCreateSession),
+    });
+    await runSessionCreateAndEnqueue(
+      baseRequest({
+        id: 'session-group-unrouted',
+        agentKind: 'codex',
+        model: 'gpt-5.4',
+        providerId: 'openai',
+        modelRoute: { routeId: 'smart-unavailable', isSourceRoute: false },
+      }),
+      fallbackDirectPorts,
+    );
+    const fallbackPayload = (fallbackDirectPorts.createSession as ReturnType<typeof vi.fn>).mock.calls[0][0] as Record<string, unknown>;
+    expect(fallbackPayload).not.toHaveProperty('modelGroup');
+    expect(logCreateSession).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        providerId: 'openai',
+        agentDeviceId: null,
+        routeSource: 'direct',
+      }),
+    );
   });
 });
 

@@ -382,6 +382,16 @@ describe('official Codex profiles', () => {
       .rejects.toThrow('codex_provider_managed_auth');
   });
 
+  it('distinguishes an unavailable component from an unconfirmed ChatGPT login', async () => {
+    const login = () => loginNativeAccount('openai', '/fixture/second', new AbortController().signal);
+    h.binary = null;
+    await expect(login()).rejects.toThrow('Codex CLI unavailable');
+    expect(h.spawn).not.toHaveBeenCalled();
+    h.binary = '/fixture/codex';
+    h.accountResult = { account: null, requiresOpenaiAuth: true };
+    await expect(login()).rejects.toThrow('not_a_subscription');
+  });
+
   it('expires a selected-profile dispatch proof when that profile is replaced or removed', async () => {
     const dir = await mkdtemp(path.join(tmpdir(), 'cindy-subscription-proof-'));
     const authPath = path.join(dir, 'auth.json');
@@ -535,6 +545,25 @@ describe('official Codex profiles', () => {
     await vi.advanceTimersByTimeAsync(150);
     await pending;
     expect(h.spawn).toHaveBeenCalledTimes(1);
+  });
+
+  it('classifies an account read as unreachable after both Codex connections close', async () => {
+    vi.useFakeTimers();
+    const baseSpawn = h.spawn.getMockImplementation()!;
+    h.spawn.mockImplementation((binary: string, args: string[], options: unknown) => {
+      const child = baseSpawn(binary, args, options);
+      const write = child.stdin.write.getMockImplementation()!;
+      child.stdin.write.mockImplementation((line: string) => {
+        if (JSON.parse(line).method !== 'account/read') return write(line);
+        queueMicrotask(() => child.emit('close', 1, null));
+      });
+      return child;
+    });
+    const pending = readNativeAccount('openai', '/fixture/second').catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(150);
+    expect(h.spawn).toHaveBeenCalledTimes(2);
+    expect(children.every((child) => child.kill.mock.calls.length === 1)).toBe(true);
+    expect(isAccountServiceUnreachable(await pending)).toBe(true);
   });
 
   it('rejects with connection closed after both read-only attempts close unexpectedly', async () => {

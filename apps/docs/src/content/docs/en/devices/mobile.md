@@ -8,23 +8,32 @@ sources:
   - "apps/desktop/src/renderer/components/sidebar/useQrLoginHandoff.ts"
   - "apps/desktop/src/renderer/components/settings/RemoteControlSection.tsx"
   - "apps/desktop/src/renderer/components/settings/UserProfileCard.tsx"
+  - "apps/desktop/src/main/remote-desktop/windowsEditable.ts"
+  - "apps/desktop/native/remote-desktop/windows-input/src/editable.rs"
   - "apps/mobile/app/(auth)/login.tsx"
   - "apps/mobile/app/qr-scan.tsx"
-  - "apps/mobile/app/settings/appearance.tsx"
-  - "apps/mobile/src/session/ChatSnow.tsx"
-  - "apps/mobile/app/sessions/new.tsx"
   - "apps/mobile/app/sessions/[sessionId].tsx"
-  - "apps/mobile/src/session/BotGroupChatScreen.tsx"
   - "apps/mobile/src/auth/**"
   - "apps/mobile/src/device-link/DeviceIconEditorSheet.tsx"
+  - "apps/mobile/src/remote-desktop/RemoteDesktopScreen.tsx"
+  - "apps/mobile/src/remote-desktop/RemoteDesktopChrome.tsx"
+  - "apps/mobile/src/remote-desktop/RemoteDesktopChrome.ios.tsx"
   - "apps/mobile/src/session/HomeSurface.tsx"
+  - "apps/mobile/src/session/BotGroupMessageAttachments.tsx"
+  - "apps/mobile/src/session/RemoteAttachmentPreview.tsx"
+  - "apps/mobile/src/session/ImageLightbox.tsx"
+  - "apps/mobile/src/session/PreviewChrome.tsx"
+  - "apps/mobile/src/session/InlineVideoPlayer.tsx"
+  - "apps/mobile/src/device-link/videoRangeCache.ts"
+  - "apps/mobile/src/plugins/PluginWebPreview.tsx"
+  - "apps/mobile/src/plugins/pluginLocalPreview.ts"
   - "apps/mobile/src/session/ComposerPrButton.tsx"
   - "apps/mobile/src/session/PromptRecommendation.tsx"
   - "apps/mobile/src/session/usePromptRecommendationVisibility.ts"
   - "apps/mobile/plugins/watch-voice/**"
   - "apps/mobile/src/watch-voice/**"
-verified: 2026-12-16
-verifiedRevision: c0eed18b987de4865bc9c090b1e959ce6dbe3df6
+verified: 2026-12-18
+verifiedRevision: 466a885dd2420332acae20bfdfa37cb9f46916b9
 ---
 
 1. Sign in on the computer. Open **Settings** → **General** and click the QR code icon **My QR code** on the right of your account card to open **Control Cindy Remotely**.
@@ -33,6 +42,8 @@ verifiedRevision: c0eed18b987de4865bc9c090b1e959ce6dbe3df6
 4. Keep Cindy running and the computer online. On the phone, select the computer in the devices list, open an existing task and send a message. The same message should appear in the desktop task.
 
 If the computer is missing, check the account and edition on both devices and make sure the computer is awake. To see or operate the screen, [enable remote desktop](/docs/en/devices/remote-desktop/).
+
+When controlling a Windows computer from your phone, tap a text field. If Cindy detects that you can edit it, the keyboard panel opens automatically. For password fields, or if the keyboard stays closed, check that the caret is in the right place and tap the keyboard icon on the remote desktop toolbar.
 
 Tap the device name above the task list to change which tasks you see. A checkmark marks the current device. Other devices show their icons. To change one, open **Manage devices** at the bottom of the menu, select the computer, then tap **Edit icon**. Choose a preset or a photo, or restore automatic detection. The choice is saved for the current account on this phone.
 
@@ -44,11 +55,25 @@ The suggestion stays hidden while you have a draft. Clear the draft and dismiss 
 
 If the task has linked pull requests (PRs), tap the rings above the message field to see the list. Tap a PR for details. A red cross inside a ring means a check failed.
 
-## December snow on iPhone and iPad
+## Play a game from your computer on your phone
 
-Snow appears by default each December, based on the local date on your device. It falls across new sessions, direct chats, and group chats. Snow rests on the message field and the separate + button. With iOS Reduce Motion enabled, only the drifts appear. Both effects stop outside December.
+Keep your computer online. On your phone, open the task and tap **Play on phone** on the TapTap Play preview card. An immersive preview shows the game title and cover, if available, while it loads.
 
-Turn off **Snow in chats** in **Settings** → **Appearance** to keep snow off on this device, even after a restart or next December. Turning the switch back on enables snow only during December.
+Tap **⋮** on the right edge to open the menu. After editing the game on your computer, tap the circular arrow to reload it. Tap **×** to return to the card. If loading fails, check that Cindy is still running on your computer and tap **Reload webpage**. On older versions without a reload button, return to the card and tap **Play on phone** again.
+
+## Browse photos, videos, and documents
+
+Tap an attachment in a message or in the message field. For a video playing in a message, tap **Open preview** below it. When you see a page count at the top, swipe left for the next item or right for the previous one. You can also tap the arrows beside the filename. Tap the image or video to bring the controls back.
+
+When you zoom in, dragging pans the image. Zoom back out or finish annotating before swiping to another item. For PDFs and 3D models, swipe across the filename at the top so you can still drag the document or model.
+
+Rotating your phone during a video preview keeps your playback position. When you reopen a video from your computer, the phone reuses cached sections when possible. Keep the computer online so the phone can check the file version and load any missing sections.
+
+## Save a group chat attachment on your phone
+
+Tap the file card in the group message. If your phone can’t preview the file, such as an Excel workbook, tap **Export / Share** below the notice. Use the system menu to save the file or open it in another app. A filename in the message text may be plain text.
+
+If the download fails, tap **Export / Share** again after you reconnect. If access is denied, check that your current account still has access to the group and the attachment.
 
 ## Start a task on Apple Watch
 

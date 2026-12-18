@@ -147,6 +147,7 @@ function SessionCardTooltipSurface({
   isAutomationSession,
   hoverText,
   meta,
+  suppressContent,
   cardRef,
   children,
   ...rowProps
@@ -157,6 +158,7 @@ function SessionCardTooltipSurface({
   isAutomationSession?: boolean;
   hoverText?: string | null;
   meta: SessionTooltipMeta;
+  suppressContent: boolean;
   cardRef: RefObject<HTMLDivElement | null>;
   children: ReactNode;
 }) {
@@ -171,6 +173,7 @@ function SessionCardTooltipSurface({
       hoverText={hoverText}
       meta={meta}
       controlledOpen={rowTooltipOpen}
+      suppressContent={suppressContent}
       onOpenChange={setRowTooltipOpen}
     >
       <div
@@ -836,6 +839,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
       isAutomationSession={isAutomationGenerated && !insideAutomationGroup}
       hoverText={hoverText}
       meta={tooltipMeta}
+      suppressContent={menuPos !== null}
       cardRef={cardRef}
       data-session-id={session.id}
       data-sidebar-session-row={navigationOnly ? undefined : 'true'}
@@ -1384,6 +1388,7 @@ export const SessionCard = withSidebarNavigation<SessionCardProps>(function Sess
             allowArchiveWhenWriteBlocked={canQueueOfflineArchive}
             session={session} open={menuPos !== null} sideOffset={2} writeBlocked={remoteWritesBlocked}
             returnFocus={() => cardRef.current?.focus()}
+            restoreFocusOnEscape
             onRename={handleRenameSelect} onPin={handlePinSelect}
             onArchive={handleArchiveSelect} onUnarchive={handleUnarchiveSelect} onDelete={handleDeleteSelect}
             onOpenInNewWindow={handleOpenInNewWindowSelect}

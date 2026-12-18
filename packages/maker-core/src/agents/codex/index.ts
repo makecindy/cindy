@@ -22,6 +22,7 @@ import { randomUUID } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import { structuredPatch } from 'diff';
 import { syncCodexArchiveState } from './archive-state.js';
+import { hasLinkedCodexSessions } from './linked-sessions.js';
 import { readCodexThreadMcpServerTools } from './mcp-server-tools.js';
 import {
   canonicalMcpFingerprint,
@@ -522,6 +523,7 @@ function localSessionHostIdentity(input: {
   reviewMode: boolean;
   customContext: boolean;
   storage?: { sqliteHome: string; historyHome: string };
+  linkedSessions?: boolean;
   policy: 'isolated' | 'legacy-shared';
   environmentIdentity?: string;
   guestSession?: boolean;
@@ -531,7 +533,8 @@ function localSessionHostIdentity(input: {
     : input.guestSession ? `${LOCAL_GUEST_HOST_PREFIX}${input.sessionId || randomUUID()}`
     : input.reviewMode ? localReviewHostKey(input.sessionId)
       : input.customContext ? localCustomContextHostKey(input.sessionId) : hostKey(input.remoteHostId);
-  return codexLocalAuthHostIdentity(base + (input.environmentIdentity ? `:environment:${input.environmentIdentity}` : '') + (input.storage
+  return codexLocalAuthHostIdentity(base + (input.environmentIdentity ? `:environment:${input.environmentIdentity}` : '')
+    + (input.linkedSessions ? ':linked-sessions' : '') + (input.storage
     ? `:storage:${input.storage.sqliteHome}:history:${input.storage.historyHome}` : ''), input.policy);
 }
 
@@ -953,6 +956,16 @@ function isSavedModelProviderMismatch(error: unknown, selectedProvider: string |
     && data.currentModelProvider === selectedProvider
     && typeof data.modelProvider === 'string' && data.modelProvider.length > 0
     && data.modelProvider !== selectedProvider;
+}
+
+function missingResumeProvider(error: unknown, selectedProvider: string | undefined): string | undefined {
+  if (!selectedProvider?.trim() || !(error instanceof AppServerResponseError)
+    || error.method !== Method.ThreadResume || error.code !== -32600) return;
+  const data = error.data as { type?: unknown; modelProvider?: unknown; currentModelProvider?: unknown } | null;
+  if (data?.type !== 'modelProviderNotConfigured' || typeof data.modelProvider !== 'string'
+    || !data.modelProvider.trim() || data.modelProvider === selectedProvider
+    || (data.currentModelProvider !== undefined && data.currentModelProvider !== selectedProvider)) return;
+  return data.modelProvider;
 }
 
 function isExactArchivedThreadResumeError(error: unknown, threadId: string): boolean {
@@ -2706,6 +2719,7 @@ export class CodexAgent extends BaseAgent {
       customContextProviderId?: string | null;
       sqliteHome?: string;
       historyHome?: string;
+      linkedSessions?: boolean;
       deviceHostedGuestProviderId?: string;
       deviceHostedGuestSessionId?: string;
       deviceHostedGuestModelIds?: readonly string[];
@@ -2933,6 +2947,7 @@ assertRouteCurrent();
         opts.localToolCatalog,
         opts.customContextProviderId,
         opts.nativeSubscriptionAccount,
+        opts.linkedSessions,
       ).finally(() => {
         const current = this.hostPromises.get(key);
         if (current?.promise === promise) this.hostPromises.delete(key);
@@ -3193,6 +3208,7 @@ assertRouteCurrent();
     localToolCatalog?: string,
     customContextProviderId?: string | null,
     nativeSubscriptionAccount?: NativeSubscriptionAccount,
+    linkedSessions?: boolean,
   ): Promise<AppServerHost> {
     const assertCurrentGeneration = (stage: string): void => {
       if (routeIsCurrent && !routeIsCurrent()) throw new CodexRouteSelectionChangedError();
@@ -3250,6 +3266,7 @@ assertRouteCurrent();
     let codexOpenAiWebSocketsEnabled = true;
     let codexSubagentRoutingProfile: CodexExtraSpawnConfig['codexSubagentRoutingProfile'] = 'default';
     let hostRetirementCleanup: CodexExtraSpawnConfig['onHostRetired'];
+    let runtimeCodexHome = historyHome;
     const readAccountTokens = !remoteHostId && historyHome
       ? nativeSubscriptionAccount ? nativeSubscriptionAccount.readCodexTokens : this.deps.createCodexAuthTokenReader?.(providerId)
       : undefined;
@@ -3271,6 +3288,10 @@ assertRouteCurrent();
         spawnCredentialMode ?? resolveEffectiveCredentialModeFromAuthSource(undefined, state.authSource);
       env = await buildCodexEnv(this.deps.auth, this.deps.runtimeConfig, authOptions);
       assertCurrentGeneration('env');
+      runtimeCodexHome = linkedSessions && sqliteHome && historyHome && env.CODEX_HOME
+        && path.toNamespacedPath(historyHome) !== path.toNamespacedPath(env.CODEX_HOME)
+        && (sqliteHome === env.CODEX_HOME || sqliteHome === nativeSubscriptionAccount?.historyDir)
+        ? sqliteHome : historyHome;
 
       extraArgs = [...baseExtraArgs];
       codexProxyActive = false;
@@ -3299,7 +3320,7 @@ assertRouteCurrent();
               remoteHostId,
               ...(providerId ? { providerId } : {}),
               ...(key.startsWith('local-account:') || nativeSubscriptionAccount ? { codexHome: env.CODEX_HOME } : {}),
-              ...(!remoteHostId && historyHome ? { runtimeCodexHome: historyHome } : {}),
+              ...(!remoteHostId && runtimeCodexHome ? { runtimeCodexHome } : {}),
               ...(key.startsWith('local-account:') || nativeSubscriptionAccount || key.startsWith(LOCAL_GUEST_HOST_PREFIX) || deviceHostedGuestProviderId || localToolCatalog
                 ? { accountHostKey: `${key}:${generation}` } : {}),
               credentialMode: spawnCredentialMode,
@@ -3426,7 +3447,7 @@ assertRouteCurrent();
       env = useCodexHistoryHome(env, env.CODEX_HOME);
     }
     if (requireEphemeralAuth) {
-      env = useCodexHistoryHome(env, historyHome ?? env.CODEX_HOME);
+      env = useCodexHistoryHome(env, runtimeCodexHome ?? env.CODEX_HOME);
       extraArgs.push('-c', 'cli_auth_credentials_store="ephemeral"');
       if (effectiveMode === 'oauth-bearer') {
         if (!readAccountTokens) {
@@ -4604,6 +4625,14 @@ assertRouteCurrent();
     let lastModelContextWindow: number | null = null;
     const usageHandleId = randomUUID();
     let usageExecutionGeneration = 0;
+    let contextRoute = randomUUID();
+    let invalidatedContextTurn: string | null = null;
+    let contextSample: { turnId: string; usedTokens: number; sampledAt: number; contextWindow?: number } | undefined;
+    const invalidateContextRoute = () => {
+      invalidatedContextTurn = currentTurnId;
+      contextRoute = randomUUID();
+      contextSample = undefined;
+    };
     let codexUsageReceiptSeq = 0;
     const settledTurnSegmentIds = new Set<string>();
     const acceptedUsageTotalByThread = new Map<
@@ -4616,6 +4645,7 @@ assertRouteCurrent();
     >();
     const resetAcceptedUsageCursors = (reason: string): void => {
       usageExecutionGeneration += 1;
+      invalidateContextRoute();
       acceptedUsageTotalByThread.clear();
       descendantUsageStateByThread.clear();
       log.info('resetting Codex usage cursors for a new app-server execution generation', {
@@ -5301,11 +5331,12 @@ assertRouteCurrent();
         ? { historyHome: subscriptionHistoryHome, sqliteHome: subscriptionHistoryHome }
         : undefined);
     const sessionSqliteHome = sessionStorage?.sqliteHome;
+    const linkedSessions = await hasLinkedCodexSessions(opts.resumeSessionId, resolvedResumeStorage);
     const companionEnvironment = opts.botRuntimeProfile && !opts.remoteHostId && sid
       ? await this.deps.resolveSessionEnvironment?.(sid) : undefined;
     const resolveSessionHostKey = (): string => localSessionHostIdentity({
       sessionId: sid, remoteHostId: opts.remoteHostId, accountSessionHost, accountProviderId,
-      reviewMode, customContext: usesCustomContextHost, storage: sessionStorage, policy: localAuthPolicy,
+      reviewMode, customContext: usesCustomContextHost, storage: sessionStorage, linkedSessions, policy: localAuthPolicy,
       environmentIdentity: companionEnvironment?.identity,
       ...(guestCodexHome ? { guestSession: true } : {}),
     }) + (nativeSubscriptionAccount ? `:subscription:${nativeSubscriptionAccount.id}` : '')
@@ -5334,6 +5365,7 @@ assertRouteCurrent();
         ...(accountProviderId ? { providerId: accountProviderId } : {}),
         ...(sessionSqliteHome ? { sqliteHome: sessionSqliteHome } : {}),
         ...(sessionStorage ? { historyHome: sessionStorage.historyHome } : {}),
+        ...(linkedSessions ? { linkedSessions } : {}),
         ...(accountSessionHost || reviewMode || usesCustomContextHost || sessionSqliteHome ? { keyOverride: currentHostKey } : {}),
         ignoreBindingLeases: 1,
         routeIsCurrent: () => { companionEnvironment?.assertCurrent?.(); return routeSelection.isCurrent(); },
@@ -6065,6 +6097,20 @@ assertRouteCurrent();
           vendorOptions: vo,
           ...(contextOpts?.refreshDisabledPolicy ? { refreshDisabledPolicy: true } : {}),
         });
+        if (mcpCallerKind === 'descendant' && !opts.remoteHostId && opts.sessionInstanceId) {
+          this.deps.registerCodexDescendantMcpProbe?.({
+            threadId,
+            sessionInstanceId: opts.sessionInstanceId,
+            workingDir: opts.workingDir,
+            probe: async () => {
+              const report = await readCodexThreadMcpServerTools(
+                (method, params, requestOpts) => host.request(method, params, requestOpts),
+                threadId, 'cindy', 1_000,
+              );
+              return report.state === 'connected' && report.tools.some(tool => tool.name === 'ghost_call');
+            },
+          });
+        }
         log.debug('codex MCP thread context registered', {
           threadId: prefixId(threadId),
           sessionId: prefixId(sid),
@@ -7590,6 +7636,13 @@ assertRouteCurrent();
         acquireHostBindingLeaseIfNeeded();
         assertCurrentHost('thread/resume');
         let providerHistoryFork = false;
+        const matchesImportedHistory = async (file: unknown, id: string, provider: string | undefined) =>
+          !hosted && !reviewMode && !localClient && !!sid && !!mutableProviderId && !!sessionCodexHome
+          && !!this.deps.recordCodexThreadLocation && typeof file === 'string' && path.isAbsolute(file)
+          && await this.deps.isCurrentCodexImport?.({
+            sessionId: sid, threadId: params.threadId, providerId: mutableProviderId, rolloutPath: file,
+          })
+          && await readCodexRolloutModelProvider(file, id) === provider;
         const resume = () => withMcpDiscoveryContext(async () => {
           assertCurrentHost('thread/resume dispatch');
           const requestOptions = {
@@ -7604,13 +7657,21 @@ assertRouteCurrent();
           try {
             return await host.request<ThreadResumeResponse>(Method.ThreadResume, params, requestOptions);
           } catch (error) {
-            if (startup.retriedResume || !hostUsesCodexProxy || opts.remoteHostId || indexedRolloutMissing
-              || !isSavedModelProviderMismatch(error, threadModelProvider)) throw error;
+            if (startup.retriedResume || !hostUsesCodexProxy || opts.remoteHostId || indexedRolloutMissing) throw error;
+            const missingProvider = missingResumeProvider(error, threadModelProvider);
+            if (missingProvider) {
+              if (!await matchesImportedHistory(preparedResumePath, params.threadId, missingProvider)) throw error;
+            } else if (!isSavedModelProviderMismatch(error, threadModelProvider)) throw error;
             startup.threadDispatched = false;
             assertCurrentHost('provider history fork');
             const fork = await host.request<ThreadResumeResponse>(Method.ThreadFork, params, requestOptions);
             if (fork.thread.id === opts.resumeSessionId || fork.modelProvider !== threadModelProvider) {
               throw new Error('Codex did not preserve the selected provider on the history fork');
+            }
+            if (missingProvider && (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(fork.thread.id)
+              || fork.thread.forkedFromId !== params.threadId || fork.thread.modelProvider !== threadModelProvider
+              || !await matchesImportedHistory(fork.thread.path, fork.thread.id, threadModelProvider))) {
+              throw new Error('Codex returned an unexpected history fork for the imported thread');
             }
             providerHistoryFork = true;
             return fork;
@@ -12497,6 +12558,17 @@ assertRouteCurrent();
             modelConfirmed,
             priceVariant,
           }));
+          if (isTurnInFlight && currentTurnId === params.turnId && currentTurnId !== invalidatedContextTurn && !manualCompact) {
+            contextSample = Number.isSafeInteger(last.inputTokens) && last.inputTokens > 0
+              ? {
+                  turnId: params.turnId,
+                  usedTokens: last.inputTokens,
+                  sampledAt: Date.now(),
+                  ...(typeof reportedWindow === 'number' && Number.isSafeInteger(reportedWindow) && reportedWindow > 0
+                    ? { contextWindow: reportedWindow } : {}),
+                }
+              : undefined;
+          }
           const hadRequestThisTurn = usageTracker.getCacheStats().turn.apiCalls > 0;
           const previousContextTokens = usageTracker.snapshot().contextTokens;
           for (const seg of acceptedSegments) {
@@ -14323,11 +14395,20 @@ assertRouteCurrent();
         } catch { return null; }
       },
 
-      readMcpServerTools: (serverName: string) => readCodexThreadMcpServerTools(
-        (method, params, requestOpts) => host.request(method, params, requestOpts),
-        threadId,
-        serverName,
-      ),
+      readMcpServerTools: async (serverName: string) => {
+        const checkedThreadId = threadId;
+        const report = await readCodexThreadMcpServerTools(
+          (method, params, requestOpts) => host.request(method, params, requestOpts),
+          checkedThreadId,
+          serverName,
+        );
+        if ((serverName === 'cindy' || serverName === 'cindy_helper') && report.state === 'failed'
+          && !closed && isCurrentHost() && threadId === checkedThreadId
+          && Object.keys(expectedRuntimeMcpConfig() ?? {}).some(key => key.startsWith(`mcp_servers.${serverName}.`))) {
+          expectedMcpNeedsRecheck = true;
+        }
+        return report;
+      },
 
       syncMcpServers: async (syncOpts?: { signal?: AbortSignal }) => {
         if (closed || hardReadOnly || reviewMode || hosted || opts.remoteHostId || opts[LOCAL_AGENT_CLIENT]) {
@@ -14407,6 +14488,14 @@ assertRouteCurrent();
         };
       },
 
+      readCurrentContext() {
+        const routeGeneration = contextRoute;
+        if (!contextSample || !isTurnInFlight || manualCompact || contextSample.turnId !== currentTurnId) {
+          return { routeGeneration };
+        }
+        const { usedTokens, sampledAt, contextWindow } = contextSample;
+        return { routeGeneration, sample: { usedTokens, sampledAt, contextWindow } };
+      },
       getUsageSnapshot(): UsageSnapshot {
         return liveUsageSnapshot();
       },
@@ -14429,6 +14518,7 @@ assertRouteCurrent();
         if (setOpts?.contextWindowBudget !== undefined) {
           mutableContextWindowBudget = setOpts.contextWindowBudget;
         }
+        invalidateContextRoute();
         const requiresRebuild = await modelSwitchRequiresRebuild(newModel, setOpts);
         if (manualCompact) throw new Error('Cannot switch models while Codex is compacting');
         if (requiresRebuild) {
@@ -14996,7 +15086,8 @@ assertRouteCurrent();
         policy: selection.policy, environmentIdentity: companionEnvironment?.identity,
       };
       const subscriptionSuffix = subscriptionAccount ? `:subscription:${subscriptionAccount.id}` : '';
-      const targetKey = localSessionHostIdentity({ ...baseIdentity, storage: effectiveStorage }) + subscriptionSuffix;
+      const linkedSessions = await hasLinkedCodexSessions(opts.threadId, storage);
+      const targetKey = localSessionHostIdentity({ ...baseIdentity, storage: effectiveStorage, linkedSessions }) + subscriptionSuffix;
       const freshLiveKey = storage ? localSessionHostIdentity(baseIdentity) + subscriptionSuffix : targetKey;
       if (!selection.isCurrent()) throw new CodexRouteSelectionChangedError();
       for (const [key, host] of hosts) {

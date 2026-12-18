@@ -9,8 +9,8 @@
   "link": {
     "title": "供方分享",
     "heading": "请于机上启此链接",
-    "body": "供方分享唯可于机上之 {{appName}} 中申请与使用。将链接遣至君之机后点开，或贴于「规制 → 模型供方 → 分享予吾之供方」。",
-    "note": "分享链接生后 5 分钟内有效，唯可用一次。",
+    "body": "供应商分享仅可于电脑之 {{appName}} 中接受及使用。请传链接至电脑启之，或贴于「设置 → 模型供应商 → 分享给我的供应商」。",
+    "note": "分享链接生后二十四时内有效，仅可用一次。",
     "copy": "录分享链接",
     "copied": "分享链接已录",
     "copyFailed": "分享链接未能录，请稍后再试"
@@ -29,11 +29,13 @@
       "pendingCount_other": "{{count}} 件分享之请待理",
       "shareOther": "分享他供方",
       "emptyTitle": "无可理之机",
-      "emptyCopy": "使机上之 Cindy 在线，且许远程控制，即可于此察限额、生分享链接、理来请。",
+      "emptyCopy": "使电脑上之 Cindy 保持在线并许远程控制，即可于此览配额、生链接并理已享成员。",
       "unreachable": "不在线或未许远程控制：{{devices}}。可连之后，自见于此。",
       "needsUpdate": "须先更新 {{devices}} 上之 Cindy，方可于手机理分享。",
       "failed": "{{devices}} 之分享信息未载，下拉可再试。",
-      "note": "分享存于供方所在之机，理之时彼机须在线。"
+      "note": "分享存于供方所在之机，理之时彼机须在线。",
+      "unusedLinksCount_one": "{{count}} 条未用链接",
+      "unusedLinksCount_other": "{{count}} 条未用链接"
     },
     "pick": {
       "title": "择欲分享之供方",
@@ -54,11 +56,17 @@
       "expired": "已逾期",
       "waiting": "候彼来请…",
       "checking": "方核此供方之状…",
-      "footer": "链接唯可用一次，生后 5 分钟内有效。遣予彼后请留于此页，待彼来请，于上方核对合符码而后许之。",
+      "footer": "链接仅可用一次，生后二十四时内有效。传予彼后即可离此页，彼启之即入。",
       "gateInvocation": "此供方尚未启「允许远程调用」，既有分享暂不可用，亦不能生新链接。",
       "gateMissing": "彼机上寻不得此供方，或已移除。",
       "failed": "分享链接未能生，请稍后再试。",
-      "needsUpdate": "须先更新供方所在之机的 Cindy 或分享服务，方可于手机生链接。"
+      "needsUpdate": "须先更新供方所在之机的 Cindy 或分享服务，方可于手机生链接。",
+      "expiresInHours": "{{hours}} 时后失效",
+      "expiresInHoursMinutes": "{{hours}} 时 {{minutes}} 分后失效",
+      "unusedTitle": "未用之分享链接",
+      "createdAt": "{{time}}所生",
+      "revoke": "撤销",
+      "revoked": "已撤销分享链接，此链接已废"
     },
     "pending": {
       "title": "待理",
@@ -121,8 +129,17 @@
       "statusRunning_one": "无恙 · {{count}} 件差事方行",
       "statusRunning_other": "无恙 · {{count}} 件差事方行",
       "statusPaused": "已暂止",
-      "empty": "尚未与人分享。生分享链接遣之，待彼来请、君颔首许之，其名自见于此。",
-      "footer": "欲暂停或删除分享、调整供方组，请于机上之「规制 → 模型供方」行之。"
+      "empty": "尚未分享予人。生链接传之，彼启之即入，汝可随时暂止或除名。",
+      "footer": "汝可随时于此暂止、复启或除名；若欲调供应商组或用量限额，请于电脑「设置 → 模型供应商」行之。",
+      "pause": "暂止",
+      "resume": "复启",
+      "remove": "除名",
+      "paused": "已暂止对 {{name}} 之分享",
+      "resumed": "已复启对 {{name}} 之分享",
+      "removed": "已除 {{name}} 之分享",
+      "removeConfirmTitle": "除 {{name}} 之分享？",
+      "removeConfirmBody": "{{name}} 将即刻不得用 {{provider}}，进行中之任务亦止。他日再享，须另生新链接。",
+      "removeConfirm": "除名"
     }
   }
 }

@@ -2,8 +2,10 @@ import * as fs from 'node:fs';
 import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
-import { pathToFileURL } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { VitePlugin } from '@electron-forge/plugin-vite';
+import { getConfig as getForgePreloadConfig } from '@electron-forge/plugin-vite/dist/config/vite.preload.config.js';
+import { build } from 'vite';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { cindyRuntimeSourcePlugin } from '../../cindy-runtime-source';
 import {
@@ -290,6 +292,28 @@ describe('forge-ci-vite', () => {
       await Promise.all(plugin.watchers.map((watcher) => watcher.close()));
       delete requireEntry.cache[output];
     }
+  });
+
+  it('packages the Beta probe with runtime SQLite even when the build host omits it from builtinModules', async () => {
+    const root = fileURLToPath(new URL('../../', import.meta.url));
+    const config = getForgePreloadConfig({
+      command: 'build',
+      mode: 'production',
+      root,
+      forgeConfigSelf: { entry: path.join(root, 'src/main/localDb/betaProbeProcess.ts') },
+    });
+    const { rollupOptions } = config.build;
+    rollupOptions.external = rollupOptions.external.filter((id) => id !== 'node:sqlite');
+    const { output } = await build({
+      ...config,
+      configFile: path.join(root, 'vite.db-slimming-worker.config.ts'),
+      logLevel: 'silent',
+      build: { ...config.build, write: false },
+    });
+    expect(output.find((chunk) => chunk.isEntry)).toMatchObject({
+      fileName: 'betaProbeProcess.js',
+      imports: expect.arrayContaining(['node:sqlite']),
+    });
   });
 
   it.each([false, true])('keeps the Forge builder for preloads, renderers and packaging (isProd=%s)', async (isProd) => {

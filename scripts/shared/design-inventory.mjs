@@ -524,6 +524,16 @@ export function catalogSurfaces() {
       routeEntryComponents: { '/issues': 'IssueTrackerFeatureLayout' },
     },
     {
+      id: 'desktop.messages.inbox',
+      platform: 'desktop',
+      title: '消息收件箱',
+      productionEntry: 'hash `/messages`（侧边栏顶部铃铛 PeerInboxBell 进入 PeerInboxFeatureLayout）',
+      reachableComponents: ['PeerInboxFeatureLayout', 'PeerInboxBell', 'PeerInboxPeople', 'PeerInboxSettingsPanel', 'PeerInboxWelcome'],
+      styleRoots: ['apps/desktop/src/renderer/features/peer-inbox'],
+      routerPaths: ['/messages'],
+      routeEntryComponents: { '/messages': 'PeerInboxFeatureLayout' },
+    },
+    {
       id: 'desktop.skillhub.local',
       platform: 'desktop',
       title: 'SkillHub 本地技能',
