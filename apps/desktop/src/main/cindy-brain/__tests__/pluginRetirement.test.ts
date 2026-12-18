@@ -26,9 +26,30 @@ describe('instance retirement', () => {
   it.each(['updated', 'removed', 'owner-changed', 'exit-failed'] as const)(
     'retires captured Host operations across Desktop handover: %s', async scenario => {
     const exit = deferred();
+    const pipeDrain = deferred();
+    const order: string[] = [];
     let revision: string | null = 'r1';
     let current = true;
+    const warn = vi.fn();
     const marketInstalls = { clear: vi.fn(async () => {}) };
+    const sandbox = {
+      revokeStale: vi.fn(async () => {
+        order.push('sandbox.revokeStale');
+      }),
+    };
+    const pluginPipe = {
+      pause: vi.fn(() => {
+        order.push('pluginPipe.pause');
+      }),
+      drain: vi.fn(async (id?: string, timeoutMs?: number) => {
+        expect(id).toBeUndefined();
+        expect(timeoutMs).toBe(3_000);
+        order.push('pluginPipe.drain:start');
+        await pipeDrain.promise;
+        order.push('pluginPipe.drain:done');
+        return true;
+      }),
+    };
     const fixture = createGhostProductionCallbacks<{
       retirement: PluginRetirement;
       pauseForDesktop(reason: string): void;
@@ -47,24 +68,43 @@ describe('instance retirement', () => {
       node: { stopAndWait: async () => { await exit.promise; if (scenario === 'exit-failed') throw Error('exit failed'); } },
       known: new Map([['anonymous', 'r1']]), clearDeferredRestarts() {},
       download: { abortAll() {} }, library: { disposeGhost: async () => {} }, track: (p: Promise<unknown>) => p,
-      log: { warn() {} }, profileLeaseHeld: () => false, newDeliveryController: () => new AbortController(),
+      log: { warn }, profileLeaseHeld: () => false, newDeliveryController: () => new AbortController(),
       releaseFailure: () => 'HOST_PROFILE_RELEASE_FAILED', reconcile: async () => {}, installationChanges: Promise.resolve(),
       flushDeferredUninstallCleanup: async () => {}, recoveryCleanupPushes: [], sweepRevokedUnread() {},
       startResident() {}, projectGhostRoster, publish() {}, refreshRuntimePluginDefaults() {}, marketInstalls,
+      sandbox, pluginPipe,
     });
     const old = fixture.retirement.begin('anonymous');
     fixture.pauseForDesktop('held');
     expect(marketInstalls.clear).toHaveBeenCalledTimes(1);
+    expect(pluginPipe.pause).toHaveBeenCalledTimes(1);
+    expect(sandbox.revokeStale).toHaveBeenCalledTimes(1);
     revision = scenario === 'removed' ? null : 'r2';
     current = scenario !== 'owner-changed';
     expect(old.current()).toBe(false);
     expect(fixture.retirement.admit('anonymous')).not.toBeNull();
-    const resume = fixture.resumeAfterDesktop();
+    let resumeSettled = false;
+    const resume = fixture.resumeAfterDesktop().then(value => {
+      resumeSettled = true;
+      return value;
+    });
     exit.resolve();
     await Promise.resolve();
     expect(old.generationCurrent()).toBe(false);
     old.release();
+    await vi.waitFor(() => expect(pluginPipe.drain).toHaveBeenCalledWith(undefined, 3_000));
+    if (scenario !== 'owner-changed') {
+      expect(resumeSettled).toBe(false);
+    }
+    pipeDrain.resolve();
     expect(await resume).toBe(scenario === 'updated' || scenario === 'removed');
+    expect(order).toEqual(['pluginPipe.pause', 'sandbox.revokeStale', 'pluginPipe.drain:start', 'pluginPipe.drain:done']);
+    if (scenario === 'exit-failed') {
+      expect(warn).toHaveBeenCalledWith('paused plugin cleanup failed', expect.objectContaining({ id: 'anonymous', kind: 'node' }));
+      expect(warn).not.toHaveBeenCalledWith('paused plugin cleanup failed', expect.objectContaining({ kind: 'sandbox' }));
+    } else {
+      expect(warn).not.toHaveBeenCalled();
+    }
     if (scenario === 'updated') {
       const next = fixture.retirement.begin('anonymous');
       expect(next.current()).toBe(true); next.release();
@@ -74,9 +114,72 @@ describe('instance retirement', () => {
     expect(old.generationCurrent()).toBe(false);
   });
 
+  it('refuses Desktop handover resume when pluginPipe.drain times out during pause cleanup', async () => {
+    const warn = vi.fn();
+    const sandbox = { revokeStale: vi.fn(async () => {}) };
+    const pluginPipe = {
+      pause: vi.fn(),
+      drain: vi.fn(async () => false),
+    };
+    const fixture = createGhostProductionCallbacks<{
+      retirement: PluginRetirement;
+      pauseForDesktop(reason: string): void;
+      resumeAfterDesktop(): Promise<boolean>;
+    }>({
+      source: new URL('../../../../../host/src/plugins/runtime.ts', import.meta.url),
+      variables: ['retirement', 'pausedReason'], functions: ['pauseForDesktop', 'resumeAfterDesktop', 'cleanPausedPlugins'],
+      initialize: 'let desktopPause = null, restoring = null, delivery = new AbortController();',
+    })({
+      PluginRetirement, current: () => true, closed: false, owner: 'owner', suspended: new Set(),
+      getGhost: () => ({ ...ghost, approval: { state: 'approved', revision: 'r2' } }),
+      options: { invalidateFileConfirmations() {}, manager: {
+        hasPendingMutationRecovery: () => false, listAsync: async () => [],
+      } },
+      runtime: { stop() {}, listStates: () => ({ anonymous: 'running' }) },
+      node: { stopAndWait: async () => {} },
+      known: new Map([['anonymous', 'r1']]), clearDeferredRestarts() {},
+      download: { abortAll() {} }, library: { disposeGhost: async () => {} }, track: (p: Promise<unknown>) => p,
+      log: { warn }, profileLeaseHeld: () => false, newDeliveryController: () => new AbortController(),
+      releaseFailure: () => 'HOST_PROFILE_RELEASE_FAILED', reconcile: async () => {}, installationChanges: Promise.resolve(),
+      flushDeferredUninstallCleanup: async () => {}, recoveryCleanupPushes: [], sweepRevokedUnread() {},
+      startResident() {}, projectGhostRoster, publish() {}, refreshRuntimePluginDefaults() {},
+      marketInstalls: { clear: vi.fn(async () => {}) },
+      sandbox, pluginPipe,
+    });
+    const old = fixture.retirement.begin('anonymous');
+    old.release();
+    fixture.pauseForDesktop('held');
+    expect(await fixture.resumeAfterDesktop()).toBe(false);
+    expect(pluginPipe.pause).toHaveBeenCalledTimes(1);
+    expect(sandbox.revokeStale).toHaveBeenCalledTimes(2);
+    expect(pluginPipe.drain).toHaveBeenNthCalledWith(1, undefined, 3_000);
+    expect(pluginPipe.drain).toHaveBeenNthCalledWith(2, undefined, 3_000);
+    expect(warn).toHaveBeenCalledWith('paused plugin cleanup failed', expect.objectContaining({
+      id: 'sandbox', kind: 'sandbox', error: 'PLUGIN_PIPE_DRAIN_TIMEOUT',
+    }));
+    expect(fixture.retirement.admit('anonymous')).not.toBeNull();
+    expect(old.generationCurrent()).toBe(false);
+  });
+
   it('keeps Host suspended installations unavailable after draining until commit or rollback', async () => {
     const suspended = new Set<string>();
     let revision = 'r1';
+    const pipeDrain = deferred();
+    const order: string[] = [];
+    const sandbox = {
+      revokeStale: vi.fn(async () => {
+        order.push('sandbox.revokeStale');
+      }),
+    };
+    const pluginPipe = {
+      drain: vi.fn(async (id?: string) => {
+        expect(id).toBe('anonymous');
+        order.push('pluginPipe.drain:start');
+        await pipeDrain.promise;
+        order.push('pluginPipe.drain:done');
+        return true;
+      }),
+    };
     const currentGhost = () => ({ ...ghost, enabled: !suspended.has('anonymous'), approval: { state: 'approved', revision } });
     const fixture = createGhostProductionCallbacks<{ retirement: PluginRetirement; stopInstallation(id: string): Promise<void> }>({
       source: new URL('../../../../../host/src/plugins/runtime.ts', import.meta.url),
@@ -87,11 +190,20 @@ describe('instance retirement', () => {
       runtime: { stop() {} }, node: { stopAndWait: async () => {} },
       taskPlugins: { dropGhost() {} }, network: { disposeGhost() {} },
       browserExtensions: { reconcile() {} }, reconcilePluginHarnesses() {},
-      library: { disposeGhost: async () => {} }, sandbox: { revokeStale: async () => {} },
+      library: { disposeGhost: async () => {} }, sandbox, pluginPipe,
       cardDelivery: hostCardDelivery(),
     });
     const old = fixture.retirement.begin('anonymous'); old.release();
-    await fixture.stopInstallation('anonymous');
+    let stopSettled = false;
+    const stop = fixture.stopInstallation('anonymous').then(() => { stopSettled = true; });
+    await vi.waitFor(() => expect(pluginPipe.drain).toHaveBeenCalledWith('anonymous'));
+    expect(stopSettled).toBe(false);
+    expect(sandbox.revokeStale).toHaveBeenCalledTimes(1);
+    expect(fixture.retirement.admit('anonymous')).not.toBeNull();
+    expect(() => fixture.retirement.begin('anonymous')).toThrow(PluginLifecycleInvalidated);
+    pipeDrain.resolve();
+    await stop;
+    expect(order).toEqual(['sandbox.revokeStale', 'pluginPipe.drain:start', 'pluginPipe.drain:done']);
     expect(fixture.retirement.admit('anonymous')).not.toBeNull();
     expect(() => fixture.retirement.begin('anonymous')).toThrow(PluginLifecycleInvalidated);
     revision = 'r2'; suspended.delete('anonymous');

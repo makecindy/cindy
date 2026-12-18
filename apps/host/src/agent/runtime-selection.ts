@@ -148,7 +148,8 @@ import {
   refreshActiveModelContextSettings,
 } from '../../../desktop/src/main/maker-ipc/runtimeSetModel.js';
 import { modelGroupCandidateKey } from '../../../desktop/src/shared/modelGroups.js';
-import { parseScheduledModelBaseline } from '../../../desktop/src/shared/scheduledModelBaseline.js';
+import { isNoopScheduledModelBaseline, parseScheduledModelBaseline } from '../../../desktop/src/shared/scheduledModelBaseline.js';
+import { clearNoopScheduledModelBaseline } from '../../../desktop/src/main/maker-ipc/scheduledModelSelection.js';
 import { workerModelGroupRouteAxes } from '../../../desktop/src/main/maker-ipc/sessionRuntimeHarnessSelection.js';
 import { bindModelGroupSession } from '../../../desktop/src/main/model-groups/sessionBindings.js';
 import { getModelGroupStartBridge } from '../../../desktop/src/main/model-groups/startBridge.js';
@@ -1400,6 +1401,20 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
         profileSignal.throwIfAborted();
       };
       assertCurrent();
+      if (!options.modelOverride && !isSessionInTurn(sessionId)) {
+        const db = getDbClient();
+        const row = await getSessionRowSnapshot(sessionId);
+        assertCurrent();
+        const raw = row?.scheduledModelBaseline;
+        const baseline = parseScheduledModelBaseline(raw);
+        if (row?.status === 'active' && raw && baseline && isNoopScheduledModelBaseline(baseline, {
+          ...row, agentKind: dbToMakerEngineKind(row.agentKind),
+        })) {
+          const cleared = await clearNoopScheduledModelBaseline(db, sessionId, raw, baseline);
+          assertCurrent();
+          if (cleared) await broadcastSessionRuntimeProjection(sessionId, undefined, { publishRowRoute: true });
+        }
+      }
       if (pendingSwitches.get(sessionId)) {
         await applyPendingPick(sessionId, { scheduled: true, signal: options.signal, routeLockHeld: true },
           assertCurrent, pendingSwitches.revision?.(sessionId));
