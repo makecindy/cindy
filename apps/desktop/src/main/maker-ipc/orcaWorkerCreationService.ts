@@ -231,6 +231,7 @@ export interface OrcaWorkerRecordInput {
   label: string;
   role: string;
   focused: boolean;
+  worktreeBranch?: string;
 }
 
 export interface OrcaWorkerLimitSnapshot {

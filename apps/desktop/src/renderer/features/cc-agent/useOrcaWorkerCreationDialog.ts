@@ -69,8 +69,8 @@ export function useOrcaWorkerCreationDialog({
   const viewId = useId();
   const localDeviceId = useOptionalAuthDeviceId();
   const worktrees = useOptionalWorktrees();
-  const worktreesRef = useRef(worktrees);
-  worktreesRef.current = worktrees;
+  const worktreeContext = useRef({ worktrees, localDeviceId });
+  worktreeContext.current = { worktrees, localDeviceId };
   const { run, viewing, blockingRun } = useOrcaTeamEnableRun(deviceId === undefined ? undefined : leadSessionId, viewId, deviceId);
   const appendAllowed = canOpenOrcaAppendDialog(deviceId, sshRemote);
   const singleCardAllowed = appendAllowed && !isSidebarWindow();
@@ -132,7 +132,7 @@ export function useOrcaWorkerCreationDialog({
       : await readOrcaCreationRoster(leadSessionId, deviceId, { confirmEmptyTeam: true });
     if (!isCurrent() || showRunningBatch()) return;
     const team = roster?.teamId
-      ? snapshotWorkerTeamAppend(roster.teamId, roster.workers, deviceId ?? null, t, worktreesRef.current) : null;
+      ? snapshotWorkerTeamAppend(roster.teamId, roster.workers, deviceId ?? null, t, worktreeContext.current.worktrees, worktreeContext.current.localDeviceId) : null;
     if (mode === 'team' && !team) {
       toast.error(t('newChat.collaboration.createWorkerRefreshFailed'));
       return;
@@ -189,12 +189,31 @@ export function useOrcaWorkerCreationDialog({
       ? latest : null;
   };
   const isCurrentAppend = () => currentAppendEntry() !== null;
+  useEffect(() => {
+    const latest = currentAppendEntry();
+    if (!latest?.appendTeam) return;
+    const snapshot = snapshotWorkerTeamAppend(latest.appendTeam.id, latest.workers, deviceId ?? null, t, worktrees, localDeviceId);
+    const byId = new Map(snapshot.existingMembers.map(member => [member.id, member]));
+    const previous = latest.appendTeam.existingMembers;
+    const existingMembers = previous.map(member => {
+      const updated = byId.get(member.id);
+      if (!updated) return member;
+      const { projectLabel, projectPath, worktreeBranch, worktreePath } = updated;
+      return member.projectLabel === projectLabel && member.projectPath === projectPath
+        && member.worktreeBranch === worktreeBranch && member.worktreePath === worktreePath
+        ? member : { ...member, projectLabel, projectPath, worktreeBranch, worktreePath };
+    });
+    if (existingMembers.every((member, index) => member === previous[index])) return;
+    const next = { ...latest, appendTeam: { ...latest.appendTeam, existingMembers } };
+    entryRef.current = next;
+    setEntry(next);
+  }, [worktrees, localDeviceId]);
   const updateRoster = (workers: readonly WorkerInfo[], limits: WorkerTeamLimits | null) => {
     const latest = currentAppendEntry();
     if (!latest?.appendTeam) return;
     const next = {
       ...latest, workers, limits,
-      appendTeam: snapshotWorkerTeamAppend(latest.appendTeam.id, workers, deviceId ?? null, t, worktreesRef.current),
+      appendTeam: snapshotWorkerTeamAppend(latest.appendTeam.id, workers, deviceId ?? null, t, worktreeContext.current.worktrees, worktreeContext.current.localDeviceId),
     };
     entryRef.current = next;
     setEntry(next);

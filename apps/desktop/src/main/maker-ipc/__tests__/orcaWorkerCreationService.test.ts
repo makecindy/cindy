@@ -3996,7 +3996,7 @@ describe('local Worker worktree ownership', () => {
     });
     expect(deps.createWorkerWorktree).toHaveBeenCalledWith(WORKER_SESSION_ID, 'C:\\repo', 'detached-commit');
     expect(deps.getWorkerWorktree).toHaveBeenCalledWith(WORKER_SESSION_ID);
-    expect(vi.mocked(deps.addOrUpdateWorker).mock.calls[0]?.[0]).toMatchObject({ worktreeBranch: 'cindy/worker' });
+    expect(vi.mocked(deps.addOrUpdateWorker).mock.calls[0]?.[0].worktreeBranch).toBe('cindy/worker');
   });
 
   it.each(['SSH', 'execution-device', 'dialogue', 'malformed'])('rejects %s worktree creation without probing or reserving', async kind => {

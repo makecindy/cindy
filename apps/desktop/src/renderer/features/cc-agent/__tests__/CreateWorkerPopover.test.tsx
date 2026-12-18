@@ -15,6 +15,8 @@ import { resolveRemoteFirstTeamDevice } from '../collabEntryPolicy';
 import { __resetStickySessionOriginForTest } from '@/features/device-link/stickySessionOrigin';
 import { toast } from '@/lib/toast';
 import { recentWorkdirsStore } from '@/lib/recentWorkdirsStore';
+import { WorktreeProvider } from '@/contexts/WorktreeContext';
+import type { WorktreeMeta } from '@/lib/worktree.types';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
 import { beginLocalCapabilitiesRefresh, commitLocalCapabilitiesSnapshot } from '@/hooks/useAgentCapabilities';
 import { createMemoryOrcaSavedTeamsIpc } from '../../../../test/orcaSavedTeamsMemory';
@@ -3065,6 +3067,76 @@ describe('CreateWorkerPopover', () => {
       expect(refresh).toHaveBeenCalledTimes(1);
       expect(view!.dialog.appendTeam).toBeUndefined();
     }
+  });
+
+  it('merges late worktree metadata into an open team without overwriting observed settings or replacing unchanged members', async () => {
+    const leadSessionId = 'worktree-metadata-lead';
+    const member: WorkerInfo = {
+      workerId: 'metadata-member', sessionId: 'metadata-task', teamId: 'metadata-team', leadSessionId,
+      role: 'developer', label: 'developer', agent: 'codex', model: 'cached-model', effort: 'low', permissionMode: 'auto',
+      status: 'idle', focused: false, idleSince: null, workingDir: '/projects/repo/.cindy-worktrees/checkout/src',
+    };
+    const teammate = { ...member, workerId: 'other-member', sessionId: 'other-task', workingDir: '/projects/other' };
+    const refresh = vi.fn(async () => ({ status: 'applied' as const, workers: [member, teammate], hardLimit: 8 }));
+    const metadata: WorktreeMeta = {
+      sessionId: member.sessionId, name: 'checkout', path: '/projects/repo/.cindy-worktrees/checkout',
+      branch: 'feature/live', baseRepo: '/projects/repo', sourceBranch: 'main', createdAt: '2026-12-19',
+    };
+    const initialWorktrees = Promise.withResolvers<WorktreeMeta[]>();
+    let worktreeChanged!: (event: { sessionId: string }) => void;
+    const getForSession = vi.fn(async () => ({ ...metadata }));
+    (window as unknown as { electronAPI: unknown }).electronAPI = {
+      worktreeListAll: () => initialWorktrees.promise,
+      worktreeGetForSession: getForSession,
+      onWorktreeChanged: (listener: typeof worktreeChanged) => {
+        worktreeChanged = listener;
+        return () => {};
+      },
+      localDb: { sessions: { get: async (id: string) => ({
+        id, status: 'active', orcaRole: 'worker', orcaLeadSessionId: leadSessionId, workingDir: member.workingDir,
+        agentKind: 'codex', model: 'observed-model', effort: 'high', permissionMode: 'bypassPermissions',
+      }) } },
+      maker: { getSessionAgentSwitchIntent: async () => null },
+      modelGroups: { getSessionBinding: async () => null },
+    };
+    let view!: ReturnType<typeof useOrcaWorkerCreationDialog>;
+    let editor!: ReturnType<typeof useExistingWorkerRuntime>;
+    function Harness() {
+      const [open, setOpen] = useState(false);
+      view = useOrcaWorkerCreationDialog({
+        leadSessionId, leadTitle: 'Lead', deviceId: null, viewVisible: true, open, setOpen, refreshCreationState: refresh,
+      });
+      editor = useExistingWorkerRuntime(view.dialog.appendMemberRuntime, member.workerId);
+      return null;
+    }
+    render(<WorktreeProvider><Harness /></WorktreeProvider>);
+    await act(async () => { await view.openCreate('team'); });
+    const observed = { modelId: 'observed-model', effort: 'high', permissionMode: 'bypassPermissions' };
+    const currentTeam = () => view.dialog.appendTeam!;
+    await waitFor(() => expect(currentTeam().existingMembers[0]).toMatchObject({ ...observed, worktreeBranch: 'checkout' }));
+    const before = currentTeam();
+    const opening = view.dialog.appendMemberRuntime!.key;
+    expect(refresh).toHaveBeenCalledTimes(2);
+    act(() => {
+      editor.changeRuntime({ ...editor.runtime!, model: 'unsaved-model' });
+      editor.changePermission('auto');
+    });
+
+    await act(async () => { initialWorktrees.resolve([metadata]); });
+    expect(currentTeam().existingMembers[0]).toMatchObject({
+      ...observed, worktreeBranch: metadata.branch, worktreePath: metadata.path,
+    });
+    expect(currentTeam().existingMembers[1]).toBe(before.existingMembers[1]);
+    expect(view.dialog.appendMemberRuntime!.key).toBe(opening);
+    expect(editor.runtime?.model).toBe('unsaved-model');
+    expect(editor.runtimeDirty).toBe(true);
+    expect(editor.permission).toBe('auto');
+    expect(editor.permissionDirty).toBe(true);
+    const updated = currentTeam();
+    await act(async () => { worktreeChanged({ sessionId: member.sessionId }); });
+    expect(getForSession).toHaveBeenCalledOnce();
+    expect(currentTeam()).toBe(updated);
+    expect(refresh).toHaveBeenCalledTimes(2);
   });
 
   it('keeps runtime saves, identity saves, and archive requests mutually exclusive', async () => {
