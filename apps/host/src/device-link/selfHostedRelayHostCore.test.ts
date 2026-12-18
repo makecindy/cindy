@@ -7,7 +7,8 @@ import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import readline from 'node:readline';
-import test, { type TestContext } from 'node:test';
+import test, { after, afterEach, beforeEach, type TestContext } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import Database from 'better-sqlite3';
 import { createRelaySigningKey, issueRelayDeviceCert } from '@cindy/device-link';
@@ -46,18 +47,55 @@ async function setUpRelay(profileDir: string, owner: string) {
   return relayId;
 }
 
+const RELAY_FETCH_MS = 30_000;
+const STAND_IN_WAIT_MS = 30_000;
+const STAND_IN_CLOSE_MS = 5_000;
+const STUCK_MS = 120_000;
+const diagnose = process.platform === 'win32';
+const liveStandIns = new Map<ChildProcessWithoutNullStreams, { label: string; exit: string | null }>();
+let watchdog: NodeJS.Timeout | undefined;
+
+function diag(line: string) {
+  if (diagnose) process.stderr.write(`[relay-diag ${new Date().toISOString()} up=${Math.round(process.uptime() * 1000)}ms] ${line}\n`);
+}
+
+function standInSummary() {
+  return [...liveStandIns].map(([child, entry]) => `${entry.label} pid=${child.pid} exit=${entry.exit ?? 'none'}`
+    + ` stdout=${child.stdout.destroyed ? 'gone' : 'open'} stderr=${child.stderr.destroyed ? 'gone' : 'open'}`).join('; ') || 'none';
+}
+
+function phase(name: string) {
+  diag(name);
+  clearTimeout(watchdog);
+  // real-wait: bounds a stuck file on Windows CI so it fails with its phase instead of hanging the shard
+  watchdog = setTimeout(() => {
+    process.stderr.write(`[relay-diag] stuck ${STUCK_MS} ms after "${name}"; resources ${process.getActiveResourcesInfo().join(',')};`
+      + ` stand-ins ${standInSummary()}\n`);
+    for (const child of liveStandIns.keys()) child.kill('SIGKILL');
+    process.exit(1);
+  }, STUCK_MS);
+  watchdog.unref();
+}
+
+diag('module loaded');
+beforeEach(t => phase(`start ${t.name}`));
+afterEach(t => phase(`end ${t.name}`));
+after(() => phase(`file done; resources ${process.getActiveResourcesInfo().join(',')}; stand-ins ${standInSummary()}`));
+
 async function relayInfo(port: number) {
-  const response = await fetch(`http://127.0.0.1:${port}/api/device-link/relay/info`);
+  const response = await fetch(`http://127.0.0.1:${port}/api/device-link/relay/info`, { signal: AbortSignal.timeout(RELAY_FETCH_MS) });
   assert.equal(response.status, 200);
   return response.json() as Promise<{ relayId: string; name: string }>;
 }
 
 async function refused(port: number) {
-  await assert.rejects(fetch(`http://127.0.0.1:${port}/api/device-link/relay/info`));
+  const error = await fetch(`http://127.0.0.1:${port}/api/device-link/relay/info`, { signal: AbortSignal.timeout(RELAY_FETCH_MS) })
+    .then(() => null, (failure: Error) => failure);
+  assert.ok(error, 'the relay still answered');
+  assert.notEqual(error.name, 'TimeoutError', `the relay neither answered nor refused within ${RELAY_FETCH_MS} ms`);
 }
 
 const LAUNCH_EVENTS = new Set(['running', 'start']);
-const STAND_IN_WAIT_MS = 30_000;
 
 type StandInEvent = Record<string, unknown>;
 
@@ -77,8 +115,12 @@ function standIn(t: TestContext, script: string, args: string[]) {
     timer: NodeJS.Timeout }> = [];
   let ended: string | null = null;
   let gone = false;
+  let closed = false;
   let stderrBytes = 0;
   const lines = readline.createInterface({ input: child.stdout });
+  const entry = { label: `${path.basename(script)}${args[2] ? ' ' + args[2] : args[0] ? ' ' + args[0] : ''}`, exit: null as string | null };
+  liveStandIns.set(child, entry);
+  diag(`stand-in ${entry.label} spawned pid=${child.pid}`);
 
   const failAll = (reason: string) => {
     for (const waiter of waiters.splice(0)) {
@@ -93,9 +135,16 @@ function standIn(t: TestContext, script: string, args: string[]) {
     failAll(reason);
   };
   const onStderr = (chunk: Buffer) => { stderrBytes += chunk.length; };
-  const onExit = () => { gone = true; };
+  const onExit = (code: number | null, signal: NodeJS.Signals | null) => {
+    gone = true;
+    entry.exit = String(code ?? signal);
+    diag(`stand-in ${entry.label} pid=${child.pid} exited ${entry.exit}`);
+  };
   const onClose = (code: number | null, signal: NodeJS.Signals | null) => {
     gone = true;
+    closed = true;
+    liveStandIns.delete(child);
+    diag(`stand-in ${entry.label} pid=${child.pid} closed`);
     finish(`stand-in exited (${code ?? signal}, ${stderrBytes} bytes of stderr)`);
   };
   const onError = (error: Error) => {
@@ -133,9 +182,26 @@ function standIn(t: TestContext, script: string, args: string[]) {
 
   async function stop() {
     if (!gone && child.exitCode === null && child.signalCode === null) {
-      const closed = once(child, 'close');
+      const exited = once(child, 'exit');
       child.kill('SIGKILL');
-      await closed;
+      await exited;
+    }
+    if (!closed) {
+      const bound = new AbortController();
+      const settled = await Promise.race([
+        once(child, 'close').then(() => true),
+        // real-wait: a Windows grandchild can keep the stand-in pipes open after the stand-in itself exited
+        delay(STAND_IN_CLOSE_MS, false, { signal: bound.signal }).catch(() => false),
+      ]);
+      bound.abort();
+      if (!settled) {
+        diag(`stand-in ${entry.label} pid=${child.pid} pipes still open ${STAND_IN_CLOSE_MS} ms after exit; releasing them`);
+        child.stdin.destroy();
+        child.stdout.destroy();
+        child.stderr.destroy();
+        liveStandIns.delete(child);
+        finish(`stand-in exited (${entry.exit}, pipes held open)`);
+      }
     }
     child.stderr.off('data', onStderr);
     child.off('exit', onExit);
