@@ -45,6 +45,8 @@ import {
   GHOST_MEDIA_HASH_RE,
   GHOST_SECRET_EXCHANGE_TTL_DEFAULT_S,
   ghostNetworkTargetMatches,
+  ghostSecretInjections,
+  ghostSecretInjectionScope,
   type GhostConnectionDecl,
   type GhostFetchMethod,
   type GhostSecretOauthDecl,
@@ -325,7 +327,7 @@ function stripDeclaredSecretHeaders(
   connectionDecls: readonly GhostConnectionDecl[],
 ): void {
   for (const secret of secrets) {
-    deleteHeaderVariants(headers, secret.inject.header);
+    for (const inject of ghostSecretInjections(secret.inject)) deleteHeaderVariants(headers, inject.header);
   }
   for (const decl of connectionDecls) {
     deleteHeaderVariants(headers, decl.inject.header);
@@ -1831,8 +1833,9 @@ export class GhostNetworkSlot {
     const oauthInjected = new Map<string, string>();
     const connectionInjected = new Map<string, ConnectionInjectedKey>();
     for (const secret of secrets) {
-      const scope = secret.inject.hosts ?? allHosts.filter(pattern => !pattern.includes('://'));
-      if (!scope.some(pattern => ghostNetworkTargetMatches(pattern, target))) continue;
+      const injections = ghostSecretInjections(secret.inject).filter(inject =>
+        ghostSecretInjectionScope(inject, allHosts).some(pattern => ghostNetworkTargetMatches(pattern, target)));
+      if (injections.length === 0) continue;
       if (!defaultTls && secret.source !== undefined && secret.source !== 'user') continue;
       if (target.protocol !== 'https:' && target.protocol !== 'wss:') {
         return { error: '凭证仅允许通过 HTTPS/WSS 注入，明文来源不提供托管凭证', usedExchange, oauthInjected, connectionInjected, ghCliToken };
@@ -1848,7 +1851,7 @@ export class GhostNetworkSlot {
       if (resolved.connectionTokenKey !== undefined) {
         connectionInjected.set(secret.key, resolved.connectionTokenKey);
       }
-      headers[secret.inject.header] = secret.inject.format.replace('{value}', () => resolved.value);
+      for (const inject of injections) headers[inject.header] = inject.format.replace('{value}', () => resolved.value);
     }
     const connections = this.deps.connections;
     if (defaultTls && connectionDecls.length > 0 && connections) {
