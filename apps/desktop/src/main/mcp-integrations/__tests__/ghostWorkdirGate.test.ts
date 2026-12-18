@@ -31,6 +31,7 @@ import { beginChannelToolScope } from '../../im/shared/channelToolScope';
 import { isSharedGuestTurnActive, markSharedGuestSteer } from '../../maker-host/sharedGuestTurnRegistry';
 import { STARTUP_GHOST_TOOLS_OWNER_KEY } from '../../cindy-brain/startupGhostTool';
 import type { InstalledGhost, GhostSetupAssessment } from '../../../shared/ghost';
+import type { PluginMarketPage } from '../../../shared/pluginMarket';
 import type { GhostManager } from '../../cindy-brain/GhostManager.js';
 
 const tmpUserData = fs.mkdtempSync(path.join(os.tmpdir(), 'ghost-workdir-gate-'));
@@ -323,7 +324,7 @@ vi.mock('../../plugin-contributions/prepared.js', () => ({
   getPreparedContribution: (...args: unknown[]) => communityPreparedMock(...args),
 }));
 
-const { authorizeDesktopSessionPath, getCindyGhostsMcpDeps, getGhostRosterPrompt, setPageControlGhostProvider, isAgentPluginToolAvailableByInstance } = await import('../ghost.desktop');
+const { appendPluginMarketDiscoveryPolicy, authorizeDesktopSessionPath, getCindyGhostsMcpDeps, getGhostRosterPrompt, PLUGIN_MARKET_DISCOVERY_POLICY, setPageControlGhostProvider, isAgentPluginToolAvailableByInstance } = await import('../ghost.desktop');
 const { publishTargetsFromPort } = await import('../ghost');
 const { clearHostMcpPresentationReceipts, recordHostMcpPresentationReceipt, recoverHostMcpPresentationResult } =
   await import('../hostMcpPresentationStore');
@@ -4333,7 +4334,9 @@ describe('market install live authority', () => {
     const market = {
       lookup: vi.fn(async () => ({ items: [{ pluginId: 'p1', ghostId: 'mail-suite', namespace: null, releaseId: 'r1', installState: 'not-installed' }], unavailableCustomSourceNames: [] })),
       snapshot: vi.fn(async () => ({ items: [], unavailableReason: null, customSourceNames: [], unavailableCustomSourceNames: [] })),
-      query: vi.fn(async () => ({ items: [], nextCursor: null, counts: null, unavailableReason: null, customSourceNames: [], unavailableCustomSourceNames: [] })),
+      query: vi.fn(async (): Promise<PluginMarketPage> => ({
+        items: [], nextCursor: null, counts: null, unavailableReason: null, customSourceNames: [], unavailableCustomSourceNames: [],
+      })),
       detail: vi.fn(async () => ({ ghostId: 'mail-suite', releaseId: 'r1', manifest: ghost.manifest })),
       install: vi.fn(async (_id: string, _options: unknown, context: InstallContext) => { context.assertCurrent?.(); return { ghost }; }),
     };
@@ -4350,12 +4353,34 @@ describe('market install live authority', () => {
     ]) {
       expect(result).toMatchObject({ ok: false, errorCode: 'GHOST_NOT_FOUND',
         message: expect.stringContaining('match the exact identity {"ghost_id":"mail-suite","namespace":null}') });
+      expect(result).toHaveProperty('message', expect.stringContaining('only if the user requests or agrees to install it'));
+      expect(result).toHaveProperty('message', expect.stringContaining('For a disabled match, ask the user to enable it.'));
     }
     expect(market.lookup).not.toHaveBeenCalled();
     expect(market.query).not.toHaveBeenCalled();
     expect(market.install).not.toHaveBeenCalled();
     const mismatch = await deps.getAwakeGhost('mail-suite', 'acme');
     expect(mismatch).toMatchObject({ ok: false, message: expect.stringContaining('{"ghost_id":"mail-suite","namespace":"acme"}') });
+  });
+
+  it('reports global disablement in market search while preserving the workdir error', async () => {
+    const { deps, market } = marketHarness();
+    listMock.mockReturnValue([{ ...(chipGhost('art') as InstalledGhost), enabled: false }]);
+    market.query.mockResolvedValue({
+      items: [{
+        pluginId: 'p1', ghostId: 'art', name: 'Image editor', description: null, author: null,
+        scope: 'public', organizationId: null, defaultInstall: false, releaseId: 'r1', version: '1.0.0',
+        publishedAt: '', icon: null, sourceType: 'server', sourceMarketName: null, installState: 'installed', enabled: true,
+      }],
+      nextCursor: null, counts: null, unavailableReason: null, customSourceNames: [], unavailableCustomSourceNames: [],
+    });
+    expect(await deps.searchMarket!('edit images')).toMatchObject({ items: [{
+      installed: true, enabled: false, availability: 'disabled',
+    }] });
+    setGhostDisabledForWorkdir(WORKDIR, 'art', true);
+    expect(await deps.searchMarket!('edit images')).toMatchObject({ items: [{
+      installed: true, enabled: false, availability: 'GHOST_DISABLED_IN_WORKDIR',
+    }] });
   });
 
   it.each(['claude-code', 'codex', 'pi'] as const)('uses the live %s task and does not connect on install', async (kind) => {
@@ -4369,6 +4394,36 @@ describe('market install live authority', () => {
     expect(releaseMutationMock).not.toHaveBeenCalled();
     expect(authorizationRequestMock).not.toHaveBeenCalled();
     expect(dispatchMock).not.toHaveBeenCalled();
+  });
+
+  it('reports a disabled legacy simulator under its new market ID and short-circuits installation', async () => {
+    liveGrantStateMock.mockReturnValue({ permissionMode: 'auto', isCurrent: () => true });
+    const { deps, market } = marketHarness();
+    const legacy = chipGhost('baguette-simulator') as InstalledGhost;
+    listMock.mockReturnValue([{
+      ...legacy, enabled: false, namespace: null, namespaceState: 'confirmed',
+      dir: path.join(tmpUserData, 'baguette-simulator'),
+    }]);
+    const listing = {
+      pluginId: 'p1', ghostId: 'cindy-simulator', namespace: null, name: 'Simulator',
+      description: null, author: null, scope: 'public' as const, organizationId: null, defaultInstall: false,
+      releaseId: 'r1', version: '1.0.0', publishedAt: '', icon: null, sourceType: 'server' as const,
+      sourceMarketName: null, installState: 'update-available' as const, enabled: false,
+    };
+    market.query.mockResolvedValue({
+      ...await market.query(), items: [listing],
+    });
+    market.detail.mockResolvedValue({
+      ...listing, manifest: { id: 'cindy-simulator', name: 'Simulator', version: '1.0.0' },
+    });
+    const disabled = { installed: true, enabled: false, availability: 'disabled' };
+    expect(await deps.searchMarket!('device simulation')).toMatchObject({ items: [{
+      ghost_id: 'cindy-simulator', installed_ghost_id: 'baguette-simulator', installed_namespace: null, ...disabled,
+    }] });
+    expect(await deps.installMarket!({ pluginId: 'p1', releaseId: 'r1' })).toMatchObject({
+      status: 'already-installed', ghost_id: 'baguette-simulator', plugin: disabled,
+    });
+    expect(market.install).not.toHaveBeenCalled();
   });
 
   it.each([null, { permissionMode: 'plan', isCurrent: () => true }, { permissionMode: 'auto' }, { permissionMode: 'auto', isCurrent: () => false }])('rejects unavailable or non-writable live authority %j', async (live) => {
@@ -4421,6 +4476,20 @@ describe('market install live authority', () => {
       }),
       expect.any(AbortSignal),
     );
+  });
+
+  it('rejects unattended installation before fetching the release even with an interaction route', async () => {
+    const requestHostPermission = vi.fn(async () => ({ kind: 'permission' as const, behavior: 'allow' as const }));
+    const { deps, market } = marketHarness('claude-code', requestHostPermission);
+    const release = beginUnattendedTurn('s1');
+    try {
+      expect(await deps.installMarket!({ pluginId: 'p1', releaseId: 'r1' })).toMatchObject({ ok: false, errorCode: 'PERMISSION_DENIED' });
+      expect(market.detail).not.toHaveBeenCalled();
+      expect(market.install).not.toHaveBeenCalled();
+      expect(requestHostPermission).not.toHaveBeenCalled();
+    } finally {
+      release();
+    }
   });
 
   it('rejects an already cancelled request before catalog access', async () => {
@@ -5371,4 +5440,19 @@ it('captures shared-guest provenance at agent call admission even if the guest t
   } finally {
     releaseGuestTurn();
   }
+});
+
+it('appends the host plugin market discovery policy outside the untrusted ghost-roster block', () => {
+  expect(appendPluginMarketDiscoveryPolicy('')).toBe(PLUGIN_MARKET_DISCOVERY_POLICY);
+  expect(appendPluginMarketDiscoveryPolicy('   ')).toBe(PLUGIN_MARKET_DISCOVERY_POLICY);
+
+  listMock.mockReturnValue([manualOnlyGhost()]);
+  const roster = getGhostRosterPrompt({ workingDir: WORKDIR });
+  expect(roster).toContain('<ghost-roster>');
+  expect(roster).toContain('</ghost-roster>');
+  expect(roster).not.toContain(PLUGIN_MARKET_DISCOVERY_POLICY);
+
+  const combined = appendPluginMarketDiscoveryPolicy(roster);
+  expect(combined.startsWith(roster)).toBe(true);
+  expect(combined.indexOf(PLUGIN_MARKET_DISCOVERY_POLICY)).toBeGreaterThan(combined.indexOf('</ghost-roster>'));
 });
