@@ -248,6 +248,7 @@ export interface SendFileResult {
     | 'TOO_LARGE'
     | 'UPLOAD_FAIL'
     | 'SEND_FAIL'
+    | 'DELIVERY_UNKNOWN'
     | 'SEND_REJECTED'
     | `SEND_REJECTED:${number}`;
   messageId?: string;

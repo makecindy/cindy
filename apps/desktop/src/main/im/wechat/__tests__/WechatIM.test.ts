@@ -37,6 +37,49 @@ beforeEach(() => setMainLocale('zh-CN'));
 afterEach(() => setMainLocale('en'));
 
 describe('WechatIM host boundary', () => {
+  it.each(['TIMEOUT', 'NETWORK_ERROR', 'BAD_RESPONSE', 'ABORTED'] as const)(
+    'distinguishes missing WeChat send receipts from upload failure (%s)', async code => {
+      let now = 0;
+      const { im, db, transport } = restoredConnection(() => 0, false, () => now);
+      const warn = vi.spyOn(im['log'], 'warn').mockImplementation(() => undefined);
+      const query = vi.mocked(db.queryOne);
+      const originalQuery = query.getMockImplementation()!;
+      const context = encryptWechatContextToken('test-context', Buffer.alloc(32, 3), 'epoch', 'owner-message');
+      query.mockImplementation((async (sql: string, params: unknown[]) => {
+        if (!sql.includes('context_nonce AS contextNonce')) return originalQuery(sql, params);
+        return { taskId: 'owner-message', sessionId: 'companion-canonical',
+          contextNonce: context.nonce, contextCiphertext: context.ciphertext, contextTag: context.tag };
+      }) as DbClient['queryOne']);
+      const failure = new WechatIlinkError(code, 'fixture', true);
+      transport.sendMessage = vi.fn().mockRejectedValue(failure);
+      transport.sendMedia = vi.fn().mockRejectedValue(failure);
+      transport.uploadMedia = vi.fn().mockRejectedValueOnce(failure)
+        .mockResolvedValue({ fileName: 'report.txt', ref: { kind: 'file' } });
+      const dir = await mkdtemp(join(tmpdir(), 'wechat-receipt-'));
+      try {
+        await im.init();
+        const file = join(dir, 'report.txt');
+        await writeFile(file, 'attachment');
+        await expect(im.sendText('owner', 'hello')).rejects.toMatchObject({ code: 'DELIVERY_UNKNOWN' });
+        await expect(im.sendText('owner', 'hello')).rejects.toMatchObject({ code: 'DELIVERY_UNKNOWN' });
+        await expect(im.sendFile('owner', file)).resolves.toEqual({ ok: false, reason: 'UPLOAD_FAIL' });
+        await expect(im.sendFile('owner', file)).resolves.toEqual({ ok: false, reason: 'DELIVERY_UNKNOWN' });
+        expect(transport.sendMedia).toHaveBeenCalledOnce();
+        expect(warn.mock.calls).toEqual([
+          ['WeChat delivery could not be confirmed', { operation: 'sendText', phase: 'sending', code }],
+          ['WeChat delivery could not be confirmed', { operation: 'sendFile', phase: 'sending', code }],
+        ]);
+        now += 60_000;
+        await expect(im.sendText('owner', 'hello')).rejects.toMatchObject({ code: 'DELIVERY_UNKNOWN' });
+        expect(warn).toHaveBeenCalledTimes(3);
+      } finally {
+        warn.mockRestore();
+        await im.dispose();
+        await rm(dir, { recursive: true, force: true });
+      }
+    },
+  );
+
   it('blocks attachment delivery when the caller changes during upload', async () => {
     const { im, db, transport } = restoredConnection(() => 0);
     const query = vi.mocked(db.queryOne);

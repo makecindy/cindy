@@ -45,7 +45,7 @@ const mockState = vi.hoisted(() => ({
     sendMarkdownText: vi.fn(async () => ({ messageId: 'om_companion_text' })),
     sendFile: vi.fn(async () => ({ ok: true, messageId: 'om_companion_file' })),
   },
-  wechat: { sendText: vi.fn() },
+  wechat: { sendText: vi.fn(), sendFile: vi.fn() },
   remoteSsh: {
     getRemoteSshPoolHydrated: vi.fn(),
     remoteSshConfigProblem: vi.fn(() => null as string | null),
@@ -241,10 +241,7 @@ it.each(['darwin', 'win32', 'linux'])('advertises input handoff only from a capa
   }
 });
 
-it('records the same safe iLink rejection reason in the text result and log', async () => {
-  mockState.wechat.sendText.mockRejectedValueOnce(
-    new WechatIlinkError('SEND_REJECTED', 'private response detail', true, { ret: 1205 }),
-  );
+function createWechatProvider(): WechatBotMcpHostDeps {
   createDesktopMcpProviders({
     botCapabilities,
     getMakerMemoryManager: vi.fn(),
@@ -252,7 +249,29 @@ it('records the same safe iLink rejection reason in the text result and log', as
     pluginRegistry: { isEnabled: () => false, getPlugins: () => [] } as never,
     invokeRemote: vi.fn(),
   });
-  const wechat = mockState.capturedProvidersConfig!.wechatBot as WechatBotMcpHostDeps;
+  return mockState.capturedProvidersConfig!.wechatBot as WechatBotMcpHostDeps;
+}
+
+it('leaves missing receipt warnings to WechatIM and still logs upload failures', async () => {
+  const wechat = createWechatProvider();
+  mockState.logger.warn.mockClear();
+  for (const attempt of [1, 2]) {
+    mockState.wechat.sendText.mockRejectedValueOnce(Object.assign(new Error(), { code: 'DELIVERY_UNKNOWN' }));
+    mockState.wechat.sendFile.mockResolvedValueOnce({ ok: false, reason: 'DELIVERY_UNKNOWN' });
+    expect(await wechat.sendMessage('fixture-peer', String(attempt))).toEqual({ ok: false, reason: 'SEND_FAIL' });
+    expect(await wechat.sendFile('fixture-peer', '/report.txt')).toEqual({ ok: false, reason: 'DELIVERY_UNKNOWN' });
+  }
+  expect(mockState.logger.warn).not.toHaveBeenCalled();
+  mockState.wechat.sendFile.mockResolvedValueOnce({ ok: false, reason: 'UPLOAD_FAIL' });
+  expect(await wechat.sendFile('fixture-peer', '/report.txt')).toEqual({ ok: false, reason: 'UPLOAD_FAIL' });
+  expect(mockState.logger.warn).toHaveBeenCalledWith('sendFile failed target=...%s reason=%s', 'ure-peer', 'UPLOAD_FAIL');
+});
+
+it('records the same safe iLink rejection reason in the text result and log', async () => {
+  const wechat = createWechatProvider();
+  mockState.wechat.sendText.mockRejectedValueOnce(
+    new WechatIlinkError('SEND_REJECTED', 'private response detail', true, { ret: 1205 }),
+  );
 
   expect(await wechat.sendMessage('fixture-peer', 'hello')).toEqual({
     ok: false,
