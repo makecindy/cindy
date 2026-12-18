@@ -283,6 +283,20 @@ describe('redactSensitiveText', () => {
     });
   });
 
+  it.each([
+    [404, '{"code":"model_not_found"}', 'model_unavailable'],
+    [404, '{"error":{"code":"model_not_found"}}', 'model_unavailable'],
+    [404, '{"code":"item_not_found"}', 'item_not_found'],
+    [404, '{"code":"route_not_found","message":"model_not_found"}', 'route_not_found'],
+    [404, '{"message":"model_not_found"}', 'upstream-http-error'],
+    [404, 'model_not_found', 'upstream-http-error'],
+    [502, '{"code":"model_not_found"}', 'upstream-http-error'],
+  ])('classifies Cindy API status %i with body %s', (status, body, reason) => {
+    expect(extractNonSecretErrorSignals(`cindy API error (${status}): ${body}`)).toEqual({
+      errorStatus: status, reason, usageLimit: false,
+    });
+  });
+
   it('preserves only explicit status and quota signals', () => {
     expect(extractNonSecretErrorSignals('Authorization: Bearer tok-401-x; upstream 500')).toEqual({
       usageLimit: false,

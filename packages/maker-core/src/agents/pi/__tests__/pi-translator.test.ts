@@ -600,6 +600,7 @@ describe('pi translator', () => {
   it.each([
     [404, { code: 'item_not_found', message: "Item with id 'rs_fixture' not found" }, 'item_not_found'],
     [404, { code: 'route_not_found', message: 'No route found' }, 'route_not_found'],
+    [404, { code: 'model_not_found', message: 'The model does not exist' }, 'model_unavailable'],
     [404, { code: 'untrusted_fixture_code', message: 'Not found' }, 'upstream-http-error'],
     [422, { code: 'untrusted_fixture_code', message: 'Invalid input' }, undefined],
     [502, { message: 'Bad Gateway' }, undefined],

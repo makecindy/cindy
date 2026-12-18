@@ -244,8 +244,9 @@ export function modelGroupFailureScope(input: InterruptedTurnErrorSignals): Mode
   const status = input.errorStatus ?? leadingHttpStatus(message);
   if (startupFailure && tag === 'model_not_found') return 'model';
   const transientInvalidArgument = status === 400 && isAcpTransientInvalidArgumentError(input);
+  const explicitModelUnavailable = status === 404 && reason === 'model_unavailable';
   if (([400, 413, 422].includes(status ?? 0) && !transientInvalidArgument) ||
-    isContextOverflowErrorMessage(message) || MODEL_GROUP_REJECTED_REQUEST_TEXT.test(message) ||
+    isContextOverflowErrorMessage(message) || (!explicitModelUnavailable && MODEL_GROUP_REJECTED_REQUEST_TEXT.test(message)) ||
     NON_FALLBACK_PRE_DISPATCH_DIAGNOSTIC_RE.test(message)) return null;
   const signals = status !== undefined && input.errorStatus === undefined ? { ...input, errorStatus: status } : input;
   const accountUsageLimit = signals.usageLimit === true && !isTransientRateLimitOnly(signals, message);

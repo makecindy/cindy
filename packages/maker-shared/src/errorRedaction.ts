@@ -465,7 +465,7 @@ export function redactSensitiveTextDeep(input: unknown): unknown {
 
 export interface NonSecretErrorSignals {
   errorStatus?: number;
-  reason?: 'item_not_found' | 'route_not_found' | 'upstream-http-error';
+  reason?: 'item_not_found' | 'route_not_found' | 'model_unavailable' | 'upstream-http-error';
   usageLimit: boolean;
 }
 
@@ -554,6 +554,7 @@ function cindyApiErrorReason(status: number, body: string): NonSecretErrorSignal
     try {
       const error = JSON.parse(body);
       const code = error?.error?.code ?? error?.code;
+      if (code === 'model_not_found') return 'model_unavailable';
       if (code === 'item_not_found' || code === 'route_not_found') return code;
     } catch {
       return 'upstream-http-error';

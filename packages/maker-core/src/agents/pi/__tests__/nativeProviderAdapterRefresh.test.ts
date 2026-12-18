@@ -128,6 +128,9 @@ describe('Cindy native provider refresh bridge', () => {
     ['sealed', false, { ...staleReasoning, encrypted_content: 'fixture-ciphertext' }, missingReasoning],
     ['other item', false, { ...staleReasoning, id: 'rs_other' }, missingReasoning],
     ['route 404', false, staleReasoning, () => Response.json({ error: { code: 'route_not_found' } }, { status: 404 })],
+    ['model 404', false, staleReasoning, () => Response.json({ error: {
+      code: 'model_not_found', message: "Item with id 'rs_fixture' not found.",
+    } }, { status: 404 })],
     ['unnamed 404', false, staleReasoning, () => Response.json({ error: { code: 'item_not_found' } }, { status: 404 })],
     ['accepted stream', false, staleReasoning, () => new Response('data: {"type":"error"}\\n\\n', {
       headers: { 'content-type': 'text/event-stream' },
