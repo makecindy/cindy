@@ -110,7 +110,7 @@ export function createRelayHostRunner<T extends RelayHostServer>(options: RelayH
     return 'stopped';
   }
 
-  function start(key: string, launch: RelayHostLaunch<T>): Promise<RelayHostStartResult<T>> {
+  function start(key: string, launch: RelayHostLaunch<T>, claimHandover?: (check: () => void) => void): Promise<RelayHostStartResult<T>> {
     const mine = ++generation;
     starting?.abort.abort();
     queuedStarts++;
@@ -118,7 +118,8 @@ export function createRelayHostRunner<T extends RelayHostServer>(options: RelayH
       queuedStarts--;
       if (mine !== generation) return { status: 'superseded' };
       if (unconfirmed) return { status: 'stop-unconfirmed' };
-      if (held) return { status: 'held' };
+      if (held && !claimHandover) return { status: 'held' };
+      if (claimHandover && current) return { status: 'busy' };
       if (current && current.key === key && lock?.isHeld()) {
         current.generation = mine;
         return { status: 'running', generation: mine, server: current.server, reused: true };
@@ -142,18 +143,22 @@ export function createRelayHostRunner<T extends RelayHostServer>(options: RelayH
         return resource;
       };
       const check = () => {
-        if (mine !== generation || held || abort.signal.aborted || lock !== candidate || !candidate.isHeld()) {
+        if (mine !== generation || (held && !claimHandover) || abort.signal.aborted || lock !== candidate || !candidate.isHeld()) {
           throw new RelayHostSuperseded();
         }
       };
       let server: T;
       try {
+        if (claimHandover) {
+          check();
+          claimHandover(check);
+        }
         server = await launch(check, abort.signal, adopt);
       } catch (error) {
         if (starting?.generation === mine) starting = null;
         if (!await closeAll(opened, false)) return { status: 'stop-unconfirmed' };
         releaseLock();
-        const superseded = mine !== generation || held || error instanceof RelayHostSuperseded;
+        const superseded = mine !== generation || (held && !claimHandover) || error instanceof RelayHostSuperseded;
         return superseded ? { status: 'superseded' } : { status: 'failed', error };
       }
       if (starting?.generation === mine) starting = null;
@@ -164,6 +169,7 @@ export function createRelayHostRunner<T extends RelayHostServer>(options: RelayH
         releaseLock();
         return { status: 'superseded' };
       }
+      if (claimHandover) held = false;
       current = { generation: mine, key, server };
       return { status: 'running', generation: mine, server, reused: false };
     });

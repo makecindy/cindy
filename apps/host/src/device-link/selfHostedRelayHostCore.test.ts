@@ -33,6 +33,7 @@ import {
   relayHostLockFile,
   type HostRelayHandBackResult,
   type HostRelayHostAdmission,
+  type HostRelayTakeOverResult,
 } from './selfHostedRelayHostCore.js';
 
 const HOST_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
@@ -456,14 +457,17 @@ test('an unconfirmed Desktop stop keeps Host out until the Desktop process has e
   assert.equal((await relayInfo(host.server()!.port)).relayId, relayId);
 });
 
-function gated(profileDir: string, owner: string, overrides: { closeFails?: boolean } = {}) {
+function gated(profileDir: string, owner: string, overrides: { closeFails?: boolean; admission?: HostRelayHostAdmission } = {}) {
   const launches: Array<{ release: () => void; server?: RelayServerHandle }> = [];
   const servers: RelayServerHandle[] = [];
   let gate = false;
   let closeGate: PromiseWithResolvers<void> | null = null;
+  let closeFails = overrides.closeFails === true;
+  let launchFails = false;
   const host = createHostRelayHost<RelayServerHandle>({
     profileDir,
     owner,
+    admission: overrides.admission,
     lock(file) {
       fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
       return createSqliteExclusiveFileLock(file, openLockDatabase);
@@ -473,6 +477,7 @@ function gated(profileDir: string, owner: string, overrides: { closeFails?: bool
       const entry: { release: () => void; server?: RelayServerHandle } = { release: () => {} };
       launches.push(entry);
       if (gate) await new Promise<void>(resolve => { entry.release = resolve; });
+      if (launchFails) throw Object.assign(new Error('synthetic launch failure'), { code: 'EADDRINUSE' });
       const server = await startRelayServer(options);
       servers.push(server);
       entry.server = server;
@@ -483,7 +488,7 @@ function gated(profileDir: string, owner: string, overrides: { closeFails?: bool
         updateTls: tls => server.updateTls(tls),
         async close(closeOptions) {
           if (closeGate) await closeGate.promise;
-          if (overrides.closeFails) throw new Error('close was not confirmed');
+          if (closeFails) throw new Error('close was not confirmed');
           await server.close(closeOptions);
         },
       };
@@ -494,6 +499,8 @@ function gated(profileDir: string, owner: string, overrides: { closeFails?: bool
     launches,
     servers,
     gate(value: boolean) { gate = value; },
+    failCloses(value: boolean) { closeFails = value; },
+    failLaunches(value: boolean) { launchFails = value; },
     holdClose() { closeGate = Promise.withResolvers<void>(); return closeGate; },
     async closeAll() { await Promise.all(servers.map(server => server.close().catch(() => {}))); },
   };
@@ -1156,6 +1163,100 @@ for (const order of ['hand-over-alone', 'hand-over-then-stop', 'stop-then-hand-o
       }
     });
   }
+}
+
+const HELD_TAKEOVERS = ['a stale proof', 'a taken lock', 'a failed launch', 'a stop while starting', 'a newer plain start',
+  'an unconfirmed close'] as const;
+
+for (const attempt of HELD_TAKEOVERS) {
+  test(`after a hand-back, a takeover refused by ${attempt} never lets a plain start serve, and a released successor still can`, async t => {
+    const profileDir = await profile();
+    const owner = `synthetic-owner-held-${HELD_TAKEOVERS.indexOf(attempt)}`;
+    const relayId = await setUpRelay(profileDir, owner);
+    const access = windows(owner);
+    const g = gated(profileDir, owner, { admission: access.admission });
+    t.after(() => g.closeAll());
+    const take = (proof: RelayHandoverProof) => g.host.takeOver(access.open().request().ctx, proof, { port: 0 });
+    const launched = async (count: number) => {
+      while (g.launches.length < count) await new Promise(resolve => setImmediate(resolve));
+    };
+    const first = releasedHandover(g.host, owner, 'first');
+    assert.equal((await take(first)).status, 'running');
+    assert.deepEqual(await g.host.handBack('first'), { status: 'returned', handoverId: 'first' });
+    assert.deepEqual(await g.host.start({ port: 0 }), { status: 'held' });
+
+    const next = attempt === 'a stale proof' ? first : releasedHandover(g.host, owner, 'next');
+    let refusedWith: HostRelayTakeOverResult<RelayServerHandle>;
+    let phaseAfter = 'returned:next';
+    if (attempt === 'a stale proof') {
+      refusedWith = await take(next);
+      assert.deepEqual(refusedWith, { status: 'not-released' });
+      phaseAfter = 'returned:first';
+    } else if (attempt === 'a taken lock') {
+      const holder = createSqliteExclusiveFileLock(g.host.lockFile, openLockDatabase);
+      assert.equal(holder.tryAcquire(), true);
+      try {
+        refusedWith = await take(next);
+      } finally {
+        holder.release();
+      }
+      assert.deepEqual(refusedWith, { status: 'busy' });
+      phaseAfter = 'released:next';
+    } else if (attempt === 'a failed launch') {
+      g.failLaunches(true);
+      refusedWith = await take(next);
+      g.failLaunches(false);
+      assert.equal(refusedWith.status, 'failed');
+      assert.deepEqual(refusedWith.status === 'failed' && refusedWith.returned, { status: 'returned', handoverId: 'next' });
+    } else {
+      g.gate(true);
+      const taking = take(next);
+      await launched(2);
+      g.gate(false);
+      assert.equal(handoverPhase(profileDir, owner), 'host-running:next');
+      let overtaking: Promise<unknown>;
+      if (attempt === 'a newer plain start') {
+        overtaking = g.host.start({ port: 0 });
+      } else {
+        if (attempt === 'an unconfirmed close') g.failCloses(true);
+        overtaking = g.host.stop();
+      }
+      g.launches[1]!.release();
+      refusedWith = await taking;
+      if (attempt === 'a newer plain start') assert.deepEqual(await overtaking, { status: 'held' });
+      else if (attempt === 'a stop while starting') assert.equal(await overtaking, 'idle');
+      else assert.equal(await overtaking, 'unconfirmed');
+      if (attempt === 'an unconfirmed close') {
+        assert.deepEqual(refusedWith, { status: 'stop-unconfirmed' });
+        assert.deepEqual(g.host.state(), { status: 'stop-unconfirmed' });
+        assert.equal(g.host.holdsLock(), true);
+        assert.equal(competingProcess(g.host.lockFile), false);
+        assert.deepEqual(await g.host.start({ port: 0 }), { status: 'stop-unconfirmed' });
+        assert.deepEqual(await take(releasedHandover(g.host, owner, 'successor')), { status: 'stop-unconfirmed' });
+        assert.equal(g.launches.length, 2);
+        return;
+      }
+      assert.deepEqual(refusedWith, { status: 'window-retired', returned: { status: 'returned', handoverId: 'next' } });
+      await refused(g.servers[1]!.port);
+    }
+
+    assert.equal(handoverPhase(profileDir, owner), phaseAfter);
+    assert.deepEqual(await g.host.start({ port: 0 }), { status: 'held' });
+    assert.deepEqual(g.host.state(), { status: 'idle', held: true });
+    assert.equal(g.host.server(), null);
+    assert.equal(g.host.holdsLock(), false);
+    assert.equal(competingProcess(g.host.lockFile), true);
+
+    const successor = await take(releasedHandover(g.host, owner, 'successor'));
+    assert.equal(successor.status, 'running');
+    assert.ok(successor.status === 'running');
+    assert.equal((await relayInfo(successor.server.port)).relayId, relayId);
+    assert.equal(handoverPhase(profileDir, owner), 'host-running:successor');
+    assert.equal(competingProcess(g.host.lockFile), false);
+    assert.deepEqual(await g.host.handBack('successor'), { status: 'returned', handoverId: 'successor' });
+    await refused(successor.server.port);
+    assert.deepEqual(await g.host.start({ port: 0 }), { status: 'held' });
+  });
 }
 
 test('a lock a test keeps on purpose is reclaimed once its holder exits, and the profile then goes in one pass', async t => {

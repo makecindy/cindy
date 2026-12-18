@@ -148,9 +148,10 @@ export function createDesktopRelayHandover(ports: DesktopRelayHandoverPorts) {
         if (read.status === 'unreadable' || (read.status === 'record' && !settledForDesktop(read.record, owner))) {
           throw new RelayHandoverError('RELAY_HANDOVER_CONFLICT', 'Another relay handover is still open');
         }
-        written = { version: 1, handoverId, owner, phase: 'stopping', desktopInstance: ports.instance, hostInstance: null,
+        const starting: RelayHandoverRecord = { version: 1, handoverId, owner, phase: 'stopping', desktopInstance: ports.instance, hostInstance: null,
           updatedAt: now() };
-        writeRelayHandover(file, written);
+        writeRelayHandover(file, starting);
+        written = starting;
       },
       seal() {
         if (!written || ports.owner() !== owner) {

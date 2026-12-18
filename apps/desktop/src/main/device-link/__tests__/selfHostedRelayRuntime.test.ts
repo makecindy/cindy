@@ -1353,6 +1353,43 @@ it('refuses a handover asked for by another account’s window or while another 
   expect(h.relayLock.held).toBe(false);
 });
 
+it('keeps serving and reports it when the first handover write fails, and a later handover still goes through', async () => {
+  const close = vi.fn(async () => {});
+  h.startServer.mockResolvedValue({ port: 47820, close });
+  h.config.get('account-a')!.host = { ...emptyConfig().host, enabled: true, relayId: 'account-a-relay' };
+  await resumeSelfHostedRelayHost('no-handover');
+  expect(getState().host.running).toBe(true);
+  const set = h.files.set.bind(h.files);
+  let failed = 0;
+  const write = vi.spyOn(h.files, 'set').mockImplementation((file, body) => {
+    if (failed === 0 && file.includes('host-handover') && body.includes('stopping')) {
+      failed += 1;
+      throw Object.assign(new Error('synthetic full disk'), { code: 'ENOSPC' });
+    }
+    return set(file, body);
+  });
+  try {
+    expect(await handOverSelfHostedRelayHost({ owner: 'account-a' })).toEqual({ status: 'refused' });
+    await vi.runAllTimersAsync();
+    expect(failed).toBe(1);
+    expect(handoverPhase()).toBe('none');
+    expect(close).toHaveBeenCalledOnce();
+    expect(h.startServer).toHaveBeenCalledTimes(2);
+    expect(getState().host.running).toBe(true);
+    expect(h.relayLock.held).toBe(true);
+
+    const proof = await handOverSelfHostedRelayHost({ owner: 'account-a' });
+    expect(proof.status).toBe('released');
+    expect(close).toHaveBeenCalledTimes(2);
+    expect(h.startServer).toHaveBeenCalledTimes(2);
+    expect(handoverPhase()).toBe('released');
+    expect(getState().host.running).toBe(false);
+    expect(h.relayLock.held).toBe(false);
+  } finally {
+    write.mockRestore();
+  }
+});
+
 it('a restarted Desktop keeps a released handover stopped, and only drops a stopping record an earlier process left behind', async () => {
   h.startServer.mockResolvedValue({ port: 47820, close: vi.fn(async () => {}) });
   h.config.get('account-a')!.host = { ...emptyConfig().host, enabled: true, relayId: 'account-a-relay' };

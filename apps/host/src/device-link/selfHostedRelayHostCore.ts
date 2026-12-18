@@ -208,19 +208,23 @@ export function createHostRelayHost<T extends RelayHostServer>(ports: HostRelayH
 
     let claimed = false;
     const epoch = leaseEpoch;
-    runner.resume();
+    const assertAdmitted = (check: () => void) => {
+      check();
+      let current = admitted();
+      try {
+        document.assertCurrent();
+      } catch {
+        current = false;
+      }
+      if (!current) throw new RelayHandoverError('RELAY_HANDOVER_MISMATCH', 'The relay handover window was retired');
+    };
     const result = await runner.start(`handover:${handoverId}:${options.port}`, async (check, _signal, adopt) => {
-      const assertAdmitted = () => {
-        check();
-        let current = admitted();
-        try {
-          document.assertCurrent();
-        } catch {
-          current = false;
-        }
-        if (!current) throw new RelayHandoverError('RELAY_HANDOVER_MISMATCH', 'The relay handover window was retired');
-      };
-      assertAdmitted();
+      assertAdmitted(check);
+      const server = adopt(await ports.startServer({ dataDir, host: '127.0.0.1', port: options.port }));
+      assertAdmitted(check);
+      return server;
+    }, check => {
+      assertAdmitted(check);
       const read = readRelayHandover(handoverFile);
       if (read.status !== 'record' || read.record.handoverId !== handoverId || read.record.owner !== ports.owner ||
           read.record.phase !== 'released') {
@@ -229,10 +233,6 @@ export function createHostRelayHost<T extends RelayHostServer>(ports: HostRelayH
       if (!ports.isInitialized(dataDir)) throw new RelayHostNotInitialized();
       writeRelayHandover(handoverFile, { ...read.record, phase: 'host-running', hostInstance: instance, updatedAt: now() });
       claimed = true;
-      assertAdmitted();
-      const server = adopt(await ports.startServer({ dataDir, host: '127.0.0.1', port: options.port }));
-      assertAdmitted();
-      return server;
     });
 
     if (result.status === 'running' && epoch !== leaseEpoch) {
