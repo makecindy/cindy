@@ -10613,7 +10613,7 @@
         "hostTools_terminal": "Terminal e comandos",
         "codeDetailFiles": "A página do plugin permanece isolada. A Cindy executa as operações de arquivos autorizadas nos diretórios que você selecionar.",
         "hostTools_discovery": "Ver capacidades do host",
-        "hostTools_discoveryDetail": "Consultar os serviços do computador executor, a disponibilidade dos computadores da mesma conta e os grupos declarados e aprovados deste plugin. Não permite instalar, desativar nem revogar outros plugins.",
+        "hostTools_discoveryDetail": "Consultar os serviços do computador executor, os nomes, IDs, status online e disponibilidade de controle remoto dos computadores da mesma conta, e os grupos declarados e aprovados deste plugin. Não permite instalar, desativar nem revogar outros plugins.",
         "hostTools_browser": "Controle do navegador",
         "hostTools_browserDetail": "Ler e operar páginas no navegador selecionado na Cindy. Pode mudar para Meu navegador, acessar páginas com sessão iniciada e enviar arquivos.",
         "hostTools_computer": "Controle do computador",
