@@ -306,14 +306,15 @@ export async function runModelGroupBeforeSend(
       && modelGroupCandidateBaseKey(binding.pickedKey) === modelGroupCandidateBaseKey(baselineKey)
       ? modelGroupCandidateAccountId(binding.pickedKey) : undefined;
     const baselineAccountId = bindingAccountId ?? savedScheduledBaseline?.accountId ?? restoredAccountId;
-    const baselineMatchesRow = !!savedScheduledBaseline
+    const baselineRouteMatchesRow = !!savedScheduledBaseline
       && asModelGroupAgentKind(row.agentKind) === asModelGroupAgentKind(makerToDbEngineKind(savedScheduledBaseline.agentKind))
       && (row.providerId ?? '') === (savedScheduledBaseline.providerId ?? '')
       && (row.model ?? '') === savedScheduledBaseline.model
       && (row.agentDeviceId ?? null) === (savedScheduledBaseline.agentDeviceId === undefined
         ? (row.agentDeviceId ?? null) : savedScheduledBaseline.agentDeviceId)
       && (!!savedScheduledBaseline.agentDeviceId || baselineAccountId === undefined
-        || (liveAccountId ?? null) === baselineAccountId)
+        || (liveAccountId ?? null) === baselineAccountId);
+    const baselineMatchesRow = baselineRouteMatchesRow
       && (row.effort || null) === (savedScheduledBaseline.effort ?? null)
       && (row.fastMode ?? false) === (savedScheduledBaseline.fastMode ?? false)
       && (savedScheduledBaseline.permissionMode === undefined
@@ -346,7 +347,7 @@ export async function runModelGroupBeforeSend(
           fastMode: savedScheduledBaseline.agentKind === 'acp' ? false : savedScheduledBaseline.fastMode,
         }
       : current;
-    if (!options.forceCurrentUnavailable && !deferred && baselineMatchesRow && binding?.alignment && savedScheduledBaseline) {
+    if (!options.forceCurrentUnavailable && !deferred && baselineRouteMatchesRow && binding?.alignment && savedScheduledBaseline) {
       const aligned = binding.alignment;
       if (!modelGroupAlignmentExpired(aligned, Date.now())) {
         const liveAgentKind = asModelGroupAgentKind(row.agentKind);
@@ -553,6 +554,7 @@ export async function runModelGroupBeforeSend(
         : (selectedFastMode ?? fallbackFastMode);
 
       const rowAccountId = recoveringScheduledBaseline && row.providerId
+        && !row.agentDeviceId && !row.remoteHostId
         ? ports.readTaskAccount?.(sessionId, row.providerId, row.sdkSessionId)
         : undefined;
       const effectiveCrossEngine = recoveringScheduledBaseline

@@ -1165,6 +1165,30 @@ describe('persisted alignment', () => {
     expect(readModelGroupSessionBinding(sessionId)?.alignment).toBeUndefined();
   });
 
+  it('recovers a retargeted scheduled baseline despite tuning differences', async () => {
+    prepare('recover-tuning');
+    const rawBaseline = JSON.stringify({
+      scopeId: 'schedule', agentKind: 'codex', providerId: to.providerId, model: to.model,
+      agentDeviceId: null, effort: 'high', fastMode: true,
+    });
+    const evaluateTurnRouting = vi.fn(async () => ({ action: 'keep' as const, reason: 'unbound' as const }));
+    const result = await runModelGroupBeforeSend({
+      readSession: async () => ({
+        ...row, providerId: to.providerId, model: to.model, effort: 'low', fastMode: false,
+        contextTokens: 0, contextWindow: 128_000, scheduledModelBaseline: rawBaseline, permissionMode: 'default',
+      }),
+      evaluateTurnRouting,
+      applySameEngineRoute: vi.fn(async () => ({ effectiveProviderId: to.providerId })),
+      performCrossSwitch: vi.fn(async () => ({ switched: false })),
+      commitRoutePick: vi.fn(),
+      assertRouteCurrent: vi.fn(),
+    }, 'recover-tuning', { scheduled: true });
+    expect(result).toEqual({ switched: false });
+    expect(evaluateTurnRouting).not.toHaveBeenCalled();
+    expect(readModelGroupSessionBinding('recover-tuning')?.pickedKey).toBe(targetKey);
+    expect(readModelGroupSessionBinding('recover-tuning')?.alignment).toBeUndefined();
+  });
+
   it('fences evaluator alignment cleanup with the route guard', async () => {
     prepare();
     const clearAlignment = vi.fn();
