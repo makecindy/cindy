@@ -5,6 +5,17 @@ import { safeStorage } from 'electron';
 import { randomBytes, createCipheriv, createDecipheriv } from 'node:crypto';
 
 const setupDialog = vi.hoisted(() => ({ showMessageBox: vi.fn() }));
+const loggerWarn = vi.hoisted(() => vi.fn());
+vi.mock('../../logger.js', () => ({
+  createLogger: () => ({
+    warn: loggerWarn,
+    debug: vi.fn(),
+    info: vi.fn(),
+    error: vi.fn(),
+    trace: vi.fn(),
+    fatal: vi.fn(),
+  }),
+}));
 vi.mock('../../i18n.desktop.js', () => ({ t: (key: string) => key }));
 
 vi.mock('electron', async (importOriginal) => {
@@ -27,7 +38,7 @@ beforeEach(() => {
     return Buffer.concat([decipher.update(value.subarray(28)), decipher.final()]).toString('utf8');
   });
 });
-afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); setupDialog.showMessageBox.mockReset(); });
+afterEach(() => { vi.restoreAllMocks(); vi.useRealTimers(); setupDialog.showMessageBox.mockReset(); loggerWarn.mockReset(); });
 
 import type { DbClient } from '../../localDb/client/DbClient.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../localDb/client/current.js';
@@ -470,6 +481,12 @@ describe('local MCP persistence', () => {
     else raw!.prepare('UPDATE custom_mcp_servers SET stdio = ? WHERE id = ?').run('corrupt', 'local');
     const listed = await listCustomMcpServers();
     expect(listed).toEqual([valid, { id: 'local', name: local.name, transport: 'stdio', url: '', headers: {}, readError: 'stdio-unreadable' }]);
+    if (failure === 'corrupt') {
+      expect(loggerWarn).toHaveBeenCalledWith('stdio mcp configuration unreadable', {
+        operation: 'list', stage: 'decode', reason: 'stdio_format_failed',
+      });
+      expect(JSON.stringify(loggerWarn.mock.calls)).not.toContain('fake-argument-secret');
+    }
     expect(validateCustomMcpConfig(listed[1]).ok).toBe(false);
     await deleteCustomMcpServer('local');
     expect(await listCustomMcpServers()).toEqual([valid]);

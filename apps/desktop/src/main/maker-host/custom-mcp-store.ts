@@ -2,6 +2,7 @@ import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 
 import { HARNESS_MCP_SERVER_NAMES } from './harnessMcpCatalog.js';
 import { customMcpServers } from '../localDb/schema.js';
+import { createLogger } from '../logger.js';
 import {
   MCP_TRANSPORTS,
   isStdioMcpConfig,
@@ -11,6 +12,10 @@ import {
 
 export { MCP_TRANSPORTS };
 export type { CustomMcpConfig, McpTransport };
+
+const log = createLogger('custom-mcp-store');
+const STDIO_READ_LOG_INTERVAL_MS = 60_000;
+const stdioReadLogAt = new Map<string, number>();
 
 export const CUSTOM_MCP_ID_RE = /^[a-z0-9_-]+$/;
 
@@ -158,14 +163,33 @@ function encodeStdio(config: CustomMcpConfig): string | null {
 
 function decodeStdio(raw: string | null): CustomMcpConfig['stdio'] {
   requireMcpEncryption();
+  let reason = 'stdio_format_failed';
   try {
     if (!raw?.startsWith(ENCRYPTED_HEADERS_PREFIX)) throw new Error();
-    const value: unknown = JSON.parse(credentials.decrypt(raw.slice(ENCRYPTED_HEADERS_PREFIX.length)));
+    reason = 'stdio_decrypt_failed';
+    const plain = credentials.decrypt(raw.slice(ENCRYPTED_HEADERS_PREFIX.length));
+    reason = 'stdio_parse_failed';
+    const value: unknown = JSON.parse(plain);
+    reason = 'stdio_validate_failed';
     if (!isStdioMcpConfig(value)) throw new Error();
     return value;
   } catch {
-    throw new Error('MCP local configuration is unreadable');
+    const error = new Error('MCP local configuration is unreadable') as Error & { diagnosticReason?: string };
+    error.diagnosticReason = reason;
+    throw error;
   }
+}
+
+function logStdioReadFailure(error: unknown): void {
+  const raw = error && typeof error === 'object' ? (error as { diagnosticReason?: unknown }).diagnosticReason : undefined;
+  const reason = typeof raw === 'string' && /^stdio_(format|decrypt|parse|validate)_failed$/.test(raw)
+    ? raw
+    : 'stdio_read_failed';
+  const now = Date.now();
+  const last = stdioReadLogAt.get(reason) ?? 0;
+  if (now - last < STDIO_READ_LOG_INTERVAL_MS) return;
+  stdioReadLogAt.set(reason, now);
+  log.warn('stdio mcp configuration unreadable', { operation: 'list', stage: 'decode', reason });
 }
 
 function requireMcpEncryption(): void {
@@ -230,6 +254,7 @@ async function listCustomMcpServers(): Promise<CustomMcpConfig[]> {
       return await rowToConfig(row, db);
     } catch (error) {
       if (row.transport !== 'stdio') throw error;
+      logStdioReadFailure(error);
       return { id: row.id, name: row.name, transport: 'stdio', url: '', headers: {}, readError: 'stdio-unreadable' };
     }
   }));
