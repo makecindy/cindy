@@ -1,7 +1,7 @@
 import {
   DARWIN_TREE_OBSERVER_C_SOURCE,
   LINUX_TREE_OBSERVER_C_SOURCE,
-} from './maintenanceTreeObserverSource.js';
+} from './maintenanceTreeObserverSource.ts';
 
 export const PACKAGED_TREE_OBSERVER_REL_PATH = 'resources/native/cindy-tree-observer';
 
