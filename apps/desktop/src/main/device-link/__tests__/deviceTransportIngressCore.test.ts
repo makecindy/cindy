@@ -243,7 +243,7 @@ describe('device operation SQLite write boundaries', () => {
         void bindingStore.reloadFromSnapshot(() => { boundary(); return snapshot; });
         return detach(...args);
       });
-      return withDeviceOperation(check, () => host.bindings.settle([id], undefined));
+      return withDeviceOperation(check, () => host.bindings.settle([id], undefined, undefined));
     });
   });
 
