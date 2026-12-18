@@ -29,14 +29,17 @@ const MAX_TRACKED_SNAPSHOTS = 1024;
 
 export class WindowSnapshotTracker {
   private readonly latestByWindow = new Map<string, {
+    generation?: symbol;
     snapshotId?: string;
     scope?: WindowObservationScope;
   }>();
   private readonly metaById = new Map<string, SnapshotMeta>();
   private readonly aliasToId = new Map<string, string>();
   private seq = 0;
+  private evictedWindow = false;
 
   clear(): void {
+    this.evictedWindow = false;
     this.latestByWindow.clear();
     this.metaById.clear();
     this.aliasToId.clear();
@@ -53,10 +56,7 @@ export class WindowSnapshotTracker {
   record(sessionId: string | undefined, pid: number, windowId: number, scope?: WindowObservationScope): string {
     const sessionKey = sessionId ?? '';
     const windowKey = this.windowKey(sessionKey, pid, windowId);
-    if (!this.latestByWindow.has(windowKey) && this.latestByWindow.size >= MAX_TRACKED_WINDOWS) {
-      const oldestKey = this.latestByWindow.keys().next().value;
-      if (oldestKey !== undefined) this.latestByWindow.delete(oldestKey);
-    }
+    this.reserveWindow(windowKey);
     while (this.metaById.size >= MAX_TRACKED_SNAPSHOTS) {
       const oldestId = this.metaById.keys().next().value;
       if (oldestId === undefined) break;
@@ -76,13 +76,40 @@ export class WindowSnapshotTracker {
     return this.latestByWindow.get(this.windowKey(sessionId ?? '', pid, windowId))?.scope;
   }
 
+  beginRead(sessionId: string | undefined, pid: number, windowId: number): () => boolean {
+    const key = this.windowKey(sessionId ?? '', pid, windowId);
+    const scope = this.latestByWindow.get(key)?.scope;
+    this.reserveWindow(key);
+    const generation = Symbol();
+    this.latestByWindow.set(key, { generation, scope });
+    return () => this.latestByWindow.get(key)?.generation === generation;
+  }
+
+  private reserveWindow(key: string): void {
+    this.latestByWindow.delete(key);
+    if (this.latestByWindow.size >= MAX_TRACKED_WINDOWS) {
+      const oldest = this.latestByWindow.keys().next().value;
+      this.evictedWindow = true;
+      if (oldest !== undefined) this.latestByWindow.delete(oldest);
+    }
+  }
+
+  requiresFreshIndex(sessionId: string | undefined, pid: number, windowId: number | undefined): boolean {
+    if (windowId === undefined) return this.evictedWindow || this.latestByWindow.size > 0;
+    const window = this.latestByWindow.get(this.windowKey(sessionId ?? '', pid, windowId));
+    return window ? !window.snapshotId || !this.metaById.has(window.snapshotId) : this.evictedWindow;
+  }
+
   invalidate(
     sessionId: string | undefined,
     pid: number,
     windowId: number,
   ): void {
     const window = this.latestByWindow.get(this.windowKey(sessionId ?? '', pid, windowId));
-    if (window) window.snapshotId = undefined;
+    if (window) {
+      window.snapshotId = undefined;
+      window.generation = undefined;
+    }
   }
 
   latestObservation(

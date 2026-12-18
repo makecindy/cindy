@@ -33,6 +33,154 @@ async function harness(dispatch: ComputerMcpDeps["callTool"], isSecureTarget?: C
 }
 
 describe("bounded Computer Use recovery", () => {
+  it('encodes an attached observation only at the outer host boundary', async () => {
+    const server = createComputerMcpServer({
+      getStatus: vi.fn(),
+      callTool: async name => name === 'get_window_state'
+        ? { screenshot_file_path: 'current.png', capture_id: 'frame-1' }
+        : { effect: 'confirmed' },
+    }, { sessionId: 'visual-host' });
+    cleanups.push(() => server.close());
+    const stringify = vi.spyOn(JSON, 'stringify');
+    const result = await (async () => {
+      try {
+        const response = await server.hostTools.call('drag', {
+          pid: 1, window_id: 2, from_x: 1, from_y: 1, to_x: 2, to_y: 2, observe: { include_accessibility_tree: false },
+        });
+        const encodedTools = stringify.mock.calls.map(([value]) => value?.tool).filter(Boolean);
+        expect(encodedTools).toEqual(['drag']);
+        return response;
+      } finally {
+        stringify.mockRestore();
+      }
+    })();
+    expect(result.content).toHaveLength(1);
+    const block = result.content[0];
+    if (block?.type !== 'text') throw new Error('Expected one text result');
+    expect(JSON.parse(block.text)).toMatchObject({
+      ok: true, observation: { ok: true, data: { capture_id: 'frame-1', screenshot_file_path: 'current.png' } },
+    });
+  });
+
+  it('chains eight visual drags from one initial read and each attached frame without reusing stale coordinates', async () => {
+    let reads = 0;
+    const target = { pid: 1, window_id: 2 };
+    const observe = { include_accessibility_tree: false };
+    const dispatch = vi.fn(async (name: string, args: Record<string, unknown>) => {
+      if (name === 'get_window_state') return { screenshot_file_path: `frame-${++reads}.png` };
+      expect(args.to_x).toBe(reads);
+      return { effect: 'unverifiable', next_call: { tool: 'get_window_state' } };
+    });
+    const call = await harness(dispatch);
+    let frame = await call('get_window_state', { ...target, ...observe });
+    for (let i = 1; i <= 8; i++) {
+      expect(frame.data.screenshot_file_path).toBe(`frame-${i}.png`);
+      const result = await call('drag', {
+        ...target, from_x: 0, from_y: 0, to_x: i, to_y: 10, observe,
+      });
+      expect(result.data.next_call).toBeUndefined();
+      expect(result.data.hint).toContain('observation.data.screenshot_file_path');
+      expect(result.data.hint).not.toContain('snapshot_id');
+      frame = result.observation;
+    }
+    expect(reads).toBe(9);
+    expect(dispatch).toHaveBeenCalledTimes(17);
+    expect((await call('get_window_state', { ...target, ...observe })).data.screenshot_file_path).toBe('frame-10.png');
+  });
+
+  it('keeps recovery advice when a drag has no usable attachment', async () => {
+    const next_call = { tool: 'get_window_state' };
+    const call = await harness(async name => name === 'drag' ? { effect: 'confirmed', next_call } : {});
+    const result = await call('drag', {
+      pid: 1, window_id: 2, from_x: 0, from_y: 0, to_x: 1, to_y: 2, observe: { include_accessibility_tree: false },
+    });
+    expect(result).toMatchObject({ ok: true, data: { next_call }, observation: { ok: false } });
+  });
+  it('requests only pixels for direct, action and batch reads and invalidates old elements', async () => {
+    const target = { pid: 1, window_id: 2 };
+    const observe = { include_accessibility_tree: false };
+    const dispatch = vi.fn(async (name: string, args: Record<string, unknown>) => {
+      if (name !== 'get_window_state') return { effect: 'confirmed' };
+      if (args.include_accessibility_tree === false) return { screenshot_file_path: 'frame.png' };
+      return { snapshot_id: 's1', elements: [{ element_index: 0, element_token: 's1:0' }] };
+    });
+    const call = await harness(dispatch);
+    await call('get_window_state', target);
+    const pixels = await call('get_window_state', { ...target, ...observe });
+    expect(pixels).toMatchObject({ ok: true, data: { screenshot_file_path: 'frame.png' } });
+    expect(pixels).not.toHaveProperty('snapshot_id');
+    expect(await call('click', { ...target, element_token: 's1:0' })).toMatchObject({ errorCode: 'STALE_SNAPSHOT' });
+    const point = { x: 10, y: 12 };
+    const attached = { ok: true, observation: { ok: true, data: { screenshot_file_path: 'frame.png' } } };
+    expect(await call('click', { ...target, ...point, observe })).toMatchObject(attached);
+    expect(await call('run_steps', { ...target, steps: [{ tool: 'click', args: point }], observe })).toMatchObject(attached);
+    const reads = dispatch.mock.calls.filter(([name]) => name === 'get_window_state').slice(1);
+    expect(reads).toHaveLength(3);
+    for (const [, args] of reads) expect(args).toMatchObject({ ...target, ...observe, include_screenshot: true });
+  });
+
+  it('requires fresh elements after a screenshot even when a legacy driver returns password metadata', async () => {
+    const target = { pid: 1, window_id: 2 };
+    const dispatch = vi.fn(async () => ({
+      screenshot_file_path: 'frame.png', snapshot_id: 'legacy', elements: [{ element_index: 0, role: 'AXSecureTextField' }],
+    }));
+    const call = await harness(dispatch);
+    const type = () => call('type_text', { ...target, element_index: 0, text: 'x' });
+    await call('get_window_state', target);
+    expect(await type()).toMatchObject({ errorCode: 'SECURE_FIELD' });
+    const pixels = await call('get_window_state', { ...target, include_accessibility_tree: false });
+    expect(pixels.data).toEqual({ screenshot_file_path: 'frame.png' });
+    expect(await type()).toMatchObject({ errorCode: 'STALE_SNAPSHOT' });
+    await call('get_window_state', target);
+    expect(await type()).toMatchObject({ errorCode: 'SECURE_FIELD' });
+    expect(dispatch).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(['explicit', 'postcheck'])('prevents a late %s read from reviving elements after a screenshot', async mode => {
+    const target = { pid: 1, window_id: 2 };
+    const original = { snapshot_id: 's1', elements: [{ element_index: 0, element_token: 's1:0', role: 'AXButton' }] };
+    let release!: () => void;
+    let started!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    const ready = new Promise<void>(resolve => { started = resolve; });
+    let reads = 0;
+    const dispatch = vi.fn(async (name: string, args: Record<string, unknown>) => {
+      if (name === 'click') return { effect: 'unverifiable' };
+      if (args.include_accessibility_tree === false) return { screenshot_file_path: 'frame.png' };
+      if (mode === 'postcheck' && !reads++) return original;
+      started();
+      await pending;
+      return mode === 'explicit' ? original : { snapshot_id: 's2', ...unchanged };
+    });
+    const call = await harness(dispatch);
+    if (mode === 'postcheck') await call('get_window_state', target);
+    const late = mode === 'explicit' ? call('get_window_state', target) : call('click', { ...target, element_token: 's1:0' });
+    await ready;
+    await call('get_window_state', { ...target, include_accessibility_tree: false });
+    release();
+    expect(await late).toMatchObject(mode === 'explicit' ? { errorCode: 'STALE_SNAPSHOT' } : { postcheck: { reusable_snapshot: false } });
+    const before = dispatch.mock.calls.length;
+    for (const element_token of ['s1:0', 's2:0']) {
+      expect(await call('click', { ...target, element_token })).toMatchObject({ errorCode: 'STALE_SNAPSHOT' });
+    }
+    expect(dispatch).toHaveBeenCalledTimes(before);
+  });
+
+  it('rejects empty capture modes before sending any input', async () => {
+    const dispatch = vi.fn();
+    const call = await harness(dispatch);
+    const target = { pid: 1, window_id: 2 };
+    const observe = { include_accessibility_tree: false, include_screenshot: false };
+    expect(await call('get_window_state', { ...target, ...observe })).toMatchObject({ errorCode: 'INVALID_ARGS' });
+    expect(await call('click', { ...target, x: 1, y: 2, observe })).toMatchObject({ errorCode: 'INVALID_ARGS' });
+    expect(dispatch).not.toHaveBeenCalled();
+  });
+
+  it('rejects a screenshot-only read without an image even when a tree was returned', async () => {
+    const call = await harness(async () => ({ tree_markdown: 'Window' }));
+    expect(await call('get_window_state', { pid: 1, window_id: 2, include_accessibility_tree: false }))
+      .toMatchObject({ ok: false, errorCode: 'CUA_UNAVAILABLE' });
+  });
   it('returns one usable observation after an action, preserving the read scope and session', async () => {
     let reads = 0;
     const dispatch = vi.fn(async (name: string) => name === 'get_window_state'

@@ -53,6 +53,7 @@ export function adaptComputerDriverArgs(
     }
   }
   if (name === 'get_window_state') {
+    if (!('include_accessibility_tree' in props)) delete args.include_accessibility_tree;
     const screenshot =
       typeof args.include_screenshot === 'boolean'
         ? args.include_screenshot

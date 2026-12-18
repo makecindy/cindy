@@ -14,9 +14,11 @@ export function isUnavailableWindowObservation(
   const captureMode = typeof args.screenshot_out_file === 'string' || args.include_screenshot === true
     ? 'vision'
     : args.include_screenshot === false ? 'ax' : args.capture_mode;
-  if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return args.include_accessibility_tree === false;
   const state = data as Record<string, unknown>;
   if (state.ok === false || state.isError === true) return true;
+  if (args.include_accessibility_tree === false &&
+      !(typeof state.screenshot_file_path === 'string' && state.screenshot_file_path.trim())) return true;
   const screenshotFailed =
     state.screenshot_frame_valid === false ||
     (state.screenshot_error !== undefined && state.screenshot_error !== null);

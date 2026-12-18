@@ -5340,6 +5340,29 @@ describe('foreground input while the person is using this computer', () => {
     }
   });
 
+  it('delegates Windows drags to the driver and keeps the idle guard after a fresh screenshot', async () => {
+    const drag = { ...target, from_x: 1, from_y: 2, to_x: 3, to_y: 4, delivery_mode: 'foreground' };
+    const send = () => callComputerDriverTool('drag', drag, context);
+    const calls = () => mcpCallToolMock.mock.calls.filter(([call]) => call.name === 'drag');
+    try {
+      setPlatform('win32');
+      await callComputerDriverTool('get_window_state', target, context);
+      await send();
+      expect(calls()).toHaveLength(1);
+      expect(calls()[0]?.[0].arguments).toMatchObject(drag);
+      powerMonitorState.idleSeconds = 2;
+      mcpCallToolMock.mockResolvedValueOnce({ structuredContent: { screenshot_file_path: 'fresh.png' } });
+      await callComputerDriverTool('get_window_state', { ...target, include_accessibility_tree: false }, context);
+      await expect(send()).rejects.toMatchObject({ code: 'USER_INPUT_ACTIVE' });
+      expect(calls()).toHaveLength(1);
+      powerMonitorState.idleSeconds = 3;
+      await send();
+      expect(calls()).toHaveLength(2);
+    } finally {
+      setPlatform(originalPlatform);
+    }
+  });
+
   it('refuses foreground delivery after recent system input and keeps background delivery', async () => {
     await callComputerDriverTool('get_window_state', target, context);
     powerMonitorState.idleSeconds = 0;
