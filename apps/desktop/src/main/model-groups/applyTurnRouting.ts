@@ -262,10 +262,6 @@ export async function runModelGroupBeforeSend(
     const stored = ports.resolveDeferredSelection ? await ports.readDeferredChoice?.(sessionId) : null;
     const deferred = stored?.choice.kind === 'route' ? stored.choice : undefined;
     applyingDeferredChoice = !!stored;
-    if (scheduledBaselineHold && !binding?.alignment) {
-      applyingDeferredChoice = false;
-      return { switched: false };
-    }
     if (stored?.choice.kind === 'manual') {
       throwIpcError('HARNESS_SWITCH_NOT_READY', 'Model selection changed; retry with the latest selection');
     }
@@ -305,7 +301,7 @@ export async function runModelGroupBeforeSend(
     const bindingAccountId = binding && baselineKey
       && modelGroupCandidateBaseKey(binding.pickedKey) === modelGroupCandidateBaseKey(baselineKey)
       ? modelGroupCandidateAccountId(binding.pickedKey) : undefined;
-    const baselineAccountId = bindingAccountId ?? savedScheduledBaseline?.accountId ?? restoredAccountId;
+    const baselineAccountId = savedScheduledBaseline?.accountId ?? bindingAccountId ?? restoredAccountId;
     const baselineRouteMatchesRow = !!savedScheduledBaseline
       && asModelGroupAgentKind(row.agentKind) === asModelGroupAgentKind(makerToDbEngineKind(savedScheduledBaseline.agentKind))
       && (row.providerId ?? '') === (savedScheduledBaseline.providerId ?? '')
@@ -347,28 +343,37 @@ export async function runModelGroupBeforeSend(
           fastMode: savedScheduledBaseline.agentKind === 'acp' ? false : savedScheduledBaseline.fastMode,
         }
       : current;
-    if (!options.forceCurrentUnavailable && !deferred && binding?.alignment && (!savedScheduledBaseline || baselineRouteMatchesRow)) {
-      const aligned = binding.alignment;
+    if (!options.forceCurrentUnavailable && !deferred && binding) {
       const liveAgentKind = asModelGroupAgentKind(row.agentKind);
-      if (liveAgentKind) {
-        const liveKey = modelGroupCandidateKey({
-          agentKind: liveAgentKind,
-          providerId: row.providerId ?? '',
-          model: row.model ?? '',
-          agentDeviceId: row.agentDeviceId ?? undefined,
-          accountId: liveAccountId,
-        });
-        const targetIsAccountless = modelGroupCandidateAccountId(aligned.targetKey) === undefined;
-        if (aligned.targetKey === liveKey
-          || (targetIsAccountless && modelGroupCandidateBaseKey(liveKey) === aligned.targetKey)) {
+      const liveKey = liveAgentKind ? modelGroupCandidateKey({
+        agentKind: liveAgentKind,
+        providerId: row.providerId ?? '',
+        model: row.model ?? '',
+        agentDeviceId: row.agentDeviceId ?? undefined,
+        accountId: liveAccountId,
+      }) : null;
+      if (liveKey) {
+        const aligned = binding.alignment;
+        const alignedMatchesLive = !!aligned && (aligned.targetKey === liveKey
+          || (modelGroupCandidateAccountId(aligned.targetKey) === undefined
+            && modelGroupCandidateBaseKey(liveKey) === aligned.targetKey));
+        const recoveredKey = savedScheduledBaseline
+          ? (baselineRouteMatchesRow ? liveKey : null)
+          : (alignedMatchesLive ? aligned!.targetKey : null);
+        if ((!aligned || alignedMatchesLive) && recoveredKey
+          && (recoveredKey !== binding.pickedKey || (alignedMatchesLive && aligned))) {
           ports.assertRouteCurrent?.();
-          bindModelGroupSession(sessionId, binding.selection, aligned.targetKey, Date.now(), {
-            completeAlignment: aligned,
+          bindModelGroupSession(sessionId, binding.selection, recoveredKey, Date.now(), {
+            ...(alignedMatchesLive ? { completeAlignment: aligned! } : {}),
             ...(binding.taskEffort ? { taskEffort: true, taskEffortLevel: binding.taskEffortLevel } : {}),
           });
           return { switched: false };
         }
       }
+    }
+    if (scheduledBaselineHold && !binding?.alignment && !baselineMatchesRow) {
+      applyingDeferredChoice = false;
+      return { switched: false };
     }
     if (scheduledBaselineHold && !baselineMatchesRow) {
       if (!binding?.alignment || !savedScheduledBaseline) return { switched: false };
