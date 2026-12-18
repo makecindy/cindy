@@ -1424,6 +1424,7 @@
     "zoomOut": "Zoom arrière",
     "fit": "Ajuster à la fenêtre",
     "display": "Écran",
+    "displayNumber": "Écran {{number}}",
     "followWindow": "Suivre la fenêtre active",
     "moveWindowHere": "Déplacer la fenêtre active ici",
     "windowOnDisplay": "Fenêtre sur {{display}} · Afficher",

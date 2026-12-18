@@ -1394,6 +1394,7 @@
     "zoomOut": "缩小",
     "fit": "适应窗口",
     "display": "显示器",
+    "displayNumber": "显示器 {{number}}",
     "followWindow": "自动跟随窗口切屏",
     "moveWindowHere": "将当前窗口移到此屏幕",
     "windowOnDisplay": "窗口在 {{display}} · 切换过去",

@@ -1406,6 +1406,7 @@
     "zoomOut": "Verkleinern",
     "fit": "An Fenster anpassen",
     "display": "Anzeige",
+    "displayNumber": "Bildschirm {{number}}",
     "followWindow": "Aktivem Fenster folgen",
     "moveWindowHere": "Aktives Fenster hierher verschieben",
     "windowOnDisplay": "Fenster auf {{display}} · Wechseln",

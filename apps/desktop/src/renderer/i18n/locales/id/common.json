@@ -1406,6 +1406,7 @@
     "zoomOut": "Perkecil",
     "fit": "Sesuaikan dengan jendela",
     "display": "Monitor",
+    "displayNumber": "Monitor {{number}}",
     "followWindow": "Ikuti jendela aktif",
     "moveWindowHere": "Pindahkan jendela aktif ke sini",
     "windowOnDisplay": "Jendela di {{display}} · Beralih",

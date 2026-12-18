@@ -1424,6 +1424,7 @@
     "zoomOut": "Alejar",
     "fit": "Ajustar a la ventana",
     "display": "Pantalla",
+    "displayNumber": "Pantalla {{number}}",
     "followWindow": "Seguir la ventana activa",
     "moveWindowHere": "Mover la ventana activa aquí",
     "windowOnDisplay": "Ventana en {{display}} · Cambiar",
