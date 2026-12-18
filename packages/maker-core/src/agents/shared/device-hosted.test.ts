@@ -12,6 +12,7 @@ import {
   deviceHostedBuiltinToolName,
   deviceHostedClaudeNote,
   deviceHostedEnvironmentNote,
+  deviceHostedGhostRoster,
   deviceHostedGuestAgentDenial,
   deviceHostedGuestClaudeMdExcludes,
   deviceHostedGuestSessionRoot,
@@ -338,5 +339,15 @@ describe('describeDeviceHostedLinkActivity (#5764)', () => {
       execMaxInFlight: 0,
       httpInFlight: 0,
     }, 10_000)).toBe('execution environment answered 0/0 requests, peak in flight 0, no link activity yet');
+  });
+});
+
+describe('deviceHostedGhostRoster', () => {
+  it('omits both snapshot and legacy local roster when cindy MCP is not mounted', () => {
+    expect(deviceHostedGhostRoster(hosted({ mcpServers: ['client'] }), 'POLICY', () => 'LOCAL')).toBe('');
+    expect(deviceHostedGhostRoster(hosted({ mcpServers: ['client'] }), undefined, () => 'LOCAL')).toBe('');
+    expect(deviceHostedGhostRoster(hosted({ mcpServers: ['cindy'] }), 'POLICY', () => 'LOCAL')).toBe('POLICY');
+    expect(deviceHostedGhostRoster(hosted({ mcpServers: ['cindy'] }), undefined, () => 'LOCAL')).toBe('LOCAL');
+    expect(deviceHostedGhostRoster(hosted({ mcpServers: ['cindy'], guest: true }), undefined, () => 'LOCAL')).toBe('');
   });
 });

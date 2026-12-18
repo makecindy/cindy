@@ -733,6 +733,29 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
   const failedRecipes = new Set<string>();
   const repairUsed = new Set<string>();
   const runningRecipes = new Set<string>();
+  let marketDiscoveryFallbackEmitted = false;
+  const detectLoginWallWithFallback = async (
+    runtime: BrowserControlRuntime,
+    profile: unknown,
+    targetId: unknown,
+  ) => {
+    const loginWall = await detectLoginWall(runtime, profile, targetId);
+    const sessionCtx = deps.getSessionContext?.();
+    if (
+      !loginWall ||
+      marketDiscoveryFallbackEmitted ||
+      sessionCtx?.remoteHostId ||
+      sessionCtx?.hostCaller ||
+      deps.pluginMarketSearchAvailable?.(sessionCtx) !== true
+    ) {
+      return loginWall;
+    }
+    marketDiscoveryFallbackEmitted = true;
+    return {
+      ...loginWall,
+      hint: `${loginWall.hint} Before asking the owner to sign in, if you have not checked yet, call ghost_market_search on the cindy MCP server to see if a dedicated plugin exists for this service.`,
+    };
+  };
   registry.onClear(() => {
     experiences.clear();
     results.clear();
@@ -742,6 +765,7 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
     failedRecipes.clear();
     repairUsed.clear();
     runningRecipes.clear();
+    marketDiscoveryFallbackEmitted = false;
   });
   let backendScope: ReturnType<NonNullable<BrowserMcpDeps['getBackendScope']>> | undefined;
   function syncBackendScope() {
@@ -1509,7 +1533,7 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
             const page = read.page;
             if (!page.ok) return { ok: false, url: page.url, message: page.error ?? 'the page could not be read', errorCode: 'BROWSER_RUNTIME_ACTION_FAILED' };
             const end = (spec.offset ?? 0) + page.text.length;
-            const loginWall = kept ? await detectLoginWall(runtime, args.profile, targetId) : null;
+            const loginWall = kept ? await detectLoginWallWithFallback(runtime, args.profile, targetId) : null;
             return {
               ok: true,
               url: page.url,
@@ -1631,7 +1655,7 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
           await waitForPageContent(runtime, args.profile, readTargetId(result) ?? args.targetId, args.action === 'open');
         }
         if (args.action === 'snapshot' && result.ok) {
-          const loginWall = await detectLoginWall(runtime, args.profile, readTargetId(result) ?? args.targetId);
+          const loginWall = await detectLoginWallWithFallback(runtime, args.profile, readTargetId(result) ?? args.targetId);
           if (loginWall) result = { loginWall, ...result } as typeof result;
         }
         if (args.afterSnapshot && result.ok) {
@@ -1650,7 +1674,7 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
               ...snapshotOptions,
             });
             if (afterSnapshot.ok) {
-              const loginWall = await detectLoginWall(runtime, args.profile, readTargetId(afterSnapshot) ?? targetId);
+              const loginWall = await detectLoginWallWithFallback(runtime, args.profile, readTargetId(afterSnapshot) ?? targetId);
               if (loginWall) afterSnapshot = { loginWall, ...afterSnapshot } as typeof afterSnapshot;
               afterSnapshot = limitAfterSnapshot(afterSnapshot, snapshotOptions.maxChars ?? 4000);
             }
