@@ -291,6 +291,7 @@ export function createQueueReorderAdapter(deps: {
     | null
     | undefined;
   hasSendToSessionLock(sessionId: string): boolean;
+  afterSendToSessionUnlock?(sessionId: string, resume: () => void): void;
   getCoordinator(): QueueReorderCoordinator;
 }): {
   steerStoredControlMessage(sessionId: string, clientId: string): Promise<QueuedSteerOutcome>;
@@ -307,6 +308,15 @@ export function createQueueReorderAdapter(deps: {
       if (!live?.isTurnRunning()) {
         if (!deps.hasSendToSessionLock(sessionId)) {
           deps.getCoordinator().retryStaleQueueBoundary(sessionId, clientId);
+        } else if (live && deps.afterSendToSessionUnlock) {
+          const coordinator = deps.getCoordinator();
+          const generation = live.getTurnGeneration();
+          const target = coordinator.getQueueControlSnapshot(sessionId).pendingQueue.find(item => item.clientId === clientId);
+          if (target) deps.afterSendToSessionUnlock(sessionId, () => {
+            if (deps.getLiveSession(sessionId) !== live || live.getTurnGeneration() !== generation || live.isTurnRunning()) return;
+            if (!coordinator.getQueueControlSnapshot(sessionId).pendingQueue.includes(target)) return;
+            coordinator.retryStaleQueueBoundary(sessionId, clientId);
+          });
         }
         return { kind: 'queued', reason: 'NO_ACTIVE_TURN' };
       }
