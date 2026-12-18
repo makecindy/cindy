@@ -552,7 +552,7 @@ export function RemoteDesktopSession({
   inputModeRef.current = inputMode;
   const controlling = Boolean(lease?.controlling) && !viewOnlySelected;
   const mode: Mode = controlling ? inputMode : "pan";
-  const canInput = controlling && frameReady;
+  const canInput = controlling && frameReady && appState !== "unknown";
   const [operations, setOperations] = useState(false);
   const [controlPage, setControlPage] = useState<
     "controls" | "display" | "security"
@@ -1025,7 +1025,7 @@ export function RemoteDesktopSession({
     [request, send, t, abandonChannelRequests, deviceId, videoRoute],
   );
   const inputAllowed = (controlling: boolean) =>
-    controlling && !viewOnlyRef.current && !viewerMedia.waitingForDisplay;
+    controlling && !viewOnlyRef.current && !viewerMedia.waitingForDisplay && getSceneAppState() !== "unknown";
   const safety = useRemoteDesktopSafety(
     deviceId,
     lease,
@@ -1877,7 +1877,10 @@ export function RemoteDesktopSession({
 
   useEffect(() => {
     alive.current = true;
+    let awaitingScene = false;
     const subscription = subscribeSceneAppState((state) => {
+      const resumeInput = awaitingScene && state === "active";
+      if (state !== "inactive") awaitingScene = state === "unknown";
       setAppState(state);
       send({ type: "statsVisibility", hidden: state !== "active" });
       if (state !== "active" && privacyRequired.current && connecting.current) {
@@ -1887,8 +1890,12 @@ export function RemoteDesktopSession({
       if (state !== "active")
         setNetwork((previous) => previous?.videoQuality ? { ...previous, videoQuality: null } : previous);
       if (state === "active") presentationReturnedToActive.current = true;
-      if (state === "inactive") {
+      if (state === "inactive" || state === "unknown") {
         send({ type: "releaseInput" });
+        if (state === "unknown") {
+          send({ type: "control", enabled: false });
+          return;
+        }
         if (
           pipEnabledRef.current &&
           NativeRemoteDesktopView &&
@@ -1907,6 +1914,10 @@ export function RemoteDesktopSession({
         endBackground();
       } else if (state === "active" && active.current) {
         send({ type: "resume" });
+        if (resumeInput && focusedRef.current && !presentation.current &&
+            !actualPresentation.current && !settingInFlight.current &&
+            pendingHostControl.current !== false && inputAllowed(active.current.controlling))
+          send({ type: "control", enabled: true });
         restoreInlinePresentationRef.current();
       } else if (
         state === "active" &&

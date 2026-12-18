@@ -1131,6 +1131,40 @@ describe("remote desktop controls", () => {
     expect(host.textContent).not.toContain("remoteDesktop.connectionTimeout");
   });
 
+  it.each([null, "none"])("keeps a protected lease through a missing scene (%s) until confirmed background", async (scene) => {
+    fixture.idleSupported = true;
+    fixture.lockOnExit = true;
+    const foreground = { appState: "background", windowSceneState: "foregroundActive" };
+    AppState.currentState = "background";
+    fixture.foregroundSnapshot.mockResolvedValue(foreground);
+    await act(async () => {
+      await reconcileForegroundStateFromNative("network-path");
+    });
+    await connect();
+    expect(requests().find((r) => r.op === "start")).toMatchObject({
+      idleTimeoutMinutes: 5, lockOnExit: true,
+    });
+    fixture.foregroundSnapshot.mockResolvedValueOnce(scene && { appState: "active", windowSceneState: scene });
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    expect(requests().filter((r) => r.op === "stop")).toHaveLength(0);
+    expect(sent().filter((m) => m.type === "control").at(-1)?.enabled).toBe(false);
+    const key = { type: "input", events: [{ kind: "key", code: "KeyA", down: true }] };
+    await viewerMessage({ ...key, sequence: 1 });
+    expect(requests().filter((r) => r.op === "input")).toHaveLength(0);
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    expect(sent().filter((m) => m.type === "control").at(-1)?.enabled).toBe(true);
+    await viewerMessage({ ...key, sequence: 2 });
+    expect(requests().filter((r) => r.op === "input")).toHaveLength(1);
+    expect(requests().filter((r) => r.op === "start")).toHaveLength(1);
+    expect(requests().filter((r) => r.op === "stop")).toHaveLength(0);
+    fixture.foregroundSnapshot.mockResolvedValue({ ...foreground, windowSceneState: "background" });
+    await act(async () => vi.advanceTimersByTimeAsync(10_000));
+    expect(requests().filter((r) => r.op === "stop")).toEqual([
+      { op: "stop", lease: "lease", lockScreen: true },
+    ]);
+    expect(host.textContent).toContain("remoteDesktop.backgroundDisconnected");
+  });
+
   it("does not resume on touch alone while the native window is backgrounded", async () => {
     await connect();
     await act(async () => {
