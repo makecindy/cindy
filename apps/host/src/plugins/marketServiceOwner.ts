@@ -295,7 +295,7 @@ function marketTransport(ports: MarketPorts, identity: Identity, request: () => 
   };
 }
 
-function createCatalog(ports: MarketPorts, identity: Identity, request: () => Request) {
+function createCatalog(ports: MarketPorts, identity: Identity, request: () => Request, writes: { tail: Promise<void> }) {
   const { runtime, manager, mode, dataOwnerId, generation, serverRoot } = identity;
   const endpoint = () => serverRoot;
   const api = new PluginMarketApi(marketTransport(ports, identity, request), () => ports.layout.version, endpoint);
@@ -437,15 +437,17 @@ function createCatalog(ports: MarketPorts, identity: Identity, request: () => Re
     call.completed = true;
     return results;
   }
-  let writeTail = Promise.resolve();
   let removal: ReturnType<typeof createHostMarketRemovalRuntime> | undefined;
   let backgroundCheck: (() => void) | null = null;
   let closed = false;
   const closeAbort = new AbortController();
 
   function withWriteLock<T>(task: () => Promise<T>): Promise<T> {
-    const next = writeTail.then(task);
-    writeTail = next.then(() => undefined, () => undefined);
+    const next = writes.tail.then(() => {
+      if (closed) changed();
+      return task();
+    });
+    writes.tail = next.then(() => undefined, () => undefined);
     return next;
   }
 
@@ -681,7 +683,7 @@ function createCatalog(ports: MarketPorts, identity: Identity, request: () => Re
 
   async function close(): Promise<void> {
     if (closed) {
-      await writeTail;
+      await writes.tail;
       return;
     }
     closed = true;
@@ -689,7 +691,7 @@ function createCatalog(ports: MarketPorts, identity: Identity, request: () => Re
     backgroundCheck = null;
     removal?.close();
     removal = undefined;
-    await writeTail;
+    await writes.tail;
   }
 
   return {
@@ -706,6 +708,8 @@ function createCatalog(ports: MarketPorts, identity: Identity, request: () => Re
 export function createHostMarketServiceOwner(ports: MarketPorts) {
   const requests = new AsyncLocalStorage<Request>();
   const endpoint = createModelMarketEndpointReader(() => realmOf(ports), ports.layout.configDir);
+  const writes = { tail: Promise.resolve() };
+  let closed = false;
   let active: ReturnType<typeof createCatalog> | undefined;
   const icons = createIconRuntime({
     profile: ports.profileDir,
@@ -716,9 +720,10 @@ export function createHostMarketServiceOwner(ports: MarketPorts) {
   });
 
   function ensureActiveCatalog(identity: Identity) {
+    if (closed) changed();
     if (!active || active.identity.runtime !== identity.runtime || active.identity.manager !== identity.manager || active.identity.key !== identity.key) {
-      active?.close();
-      active = createCatalog(ports, identity, () => requests.getStore() ?? changed());
+      void active?.close();
+      active = createCatalog(ports, identity, () => requests.getStore() ?? changed(), writes);
     }
     return active;
   }
@@ -916,9 +921,10 @@ export function createHostMarketServiceOwner(ports: MarketPorts) {
       return ensureActiveCatalog(identity).withWriteLock(task);
     },
     close() {
+      closed = true;
       const closing = active?.close();
       active = undefined;
-      return closing ?? Promise.resolve();
+      return closing ?? writes.tail;
     },
   };
 }
