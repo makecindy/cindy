@@ -11,6 +11,7 @@
   "widgetGuideDismiss": "Got it",
   "usageOther": "Other",
   "usageTitle": "Usage overview",
+  "usageAutomatic": "Automatic",
   "usageAllComputers": "All computers",
   "usageAllWaitingNotice": "Waiting for data: {{names}}",
   "usageAllOutdatedNotice": "Update Cindy on: {{names}}",

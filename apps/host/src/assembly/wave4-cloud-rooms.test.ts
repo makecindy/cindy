@@ -265,7 +265,7 @@ async function createD1Fixture(context: TestContext, mode: 'cloud' | 'local' = '
   };
 }
 
-test('contract registry mounts all 10 D1 keys in wave4-cloud-windows and retains maker:bot-group:get as A', () => {
+test('contract registry mounts all 10 D1 keys in wave4-cloud-windows and leaves maker:bot-group:get to the group rooms family', () => {
   const familyEntries = HOST_IPC_FAMILIES[FAMILY];
   for (const channel of CLOUD_CHAT_ROOM_CHANNELS) {
     const entry = findHostIpcEntry(channel);
@@ -275,7 +275,8 @@ test('contract registry mounts all 10 D1 keys in wave4-cloud-windows and retains
     assert.equal(entry.sender, 'trusted-app-renderer');
     assert.deepEqual(entry.audience, ['local']);
   }
-  assert.equal(findHostIpcEntry('maker:bot-group:get'), undefined);
+  assert.equal(familyEntries.some(item => item.channel === 'maker:bot-group:get'), false);
+  assert.ok(HOST_IPC_FAMILIES['wave4-group-rooms'].some(item => item.channel === 'maker:bot-group:get'));
   assert.equal(hostIpcAccessForArgs(findHostIpcEntry('maker:chat-server:mask')!, [{ groupId: randomUUID() }]), 'read');
   assert.equal(hostIpcAccessForArgs(findHostIpcEntry('maker:chat-server:mask')!, [{ groupId: randomUUID(), action: { type: 'stop' }, operationId: 'op' }]), 'write');
   assert.equal(hostIpcAccessForArgs(findHostIpcEntry('maker:chat-server:mentions')!, [{ groupId: randomUUID() }]), 'read');

@@ -11,6 +11,7 @@ vi.mock('node:worker_threads', async () => {
     async terminate() { this.emit('exit', 0); return 0; }
   } };
 });
+import { PluginTaskWriter } from '../../../maker-ipc/pluginTaskWriterCore.js';
 import { WorkerThreadTransport } from '../WorkerThreadTransport';
 afterEach(() => {
   vi.useRealTimers();
@@ -100,4 +101,31 @@ it('separates transport queue, worker wait, execution and main delivery without 
   const closing = transport.close();
   replyToLatest();
   await closing;
+});
+
+it.each(['retiring', 'expired', 'sent'] as const)('distinguishes %s permission RPCs at the real dispatch boundary', async state => {
+  vi.useFakeTimers({ now: 0 });
+  const transport = new WorkerThreadTransport({ useInlineWorker: true, maxInFlightRpcs: 1, rpcTimeoutMs: 100 });
+  const writer = new PluginTaskWriter();
+  const leave = writer.enter();
+  const first = transport.send('query');
+  const grant = writer.persistPermission(writer.assertOpen, check =>
+    transport.send('tx', { name: 'bots.persistSessionPermission' }, undefined, check)).finally(leave);
+  expect(h.worker!.sent.map(request => request.op)).toEqual(['query']);
+  if (state === 'retiring') void writer.retire();
+  if (state === 'expired') vi.setSystemTime(101);
+  replyToLatest('ready');
+  await first;
+  const code = state === 'retiring' ? 'PERMISSION_DENIED'
+    : state === 'expired' ? DB_TRANSPORT_NOT_SENT : DB_TRANSPORT_OUTCOME_UNKNOWN;
+  const rejected = expect(grant).rejects.toMatchObject({ code });
+  if (state === 'sent') vi.advanceTimersByTime(100);
+  await rejected;
+  expect(h.worker!.sent.map(request => request.op)).toEqual(state === 'sent' ? ['query', 'tx'] : ['query']);
+  if (state === 'sent') await expect(writer.retire()).rejects.toThrow('HANDOVER_UNVERIFIED');
+  else await expect(writer.retire()).resolves.toBeUndefined();
+  const closing = transport.close();
+  replyToLatest();
+  await closing;
+  expect(vi.getTimerCount()).toBe(0);
 });

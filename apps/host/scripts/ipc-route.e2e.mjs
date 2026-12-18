@@ -252,6 +252,11 @@ try {
       } finally {
         currentOwner = signedOut();
       }
+    } else if (entry.channel === 'analytics:consent-accept' || entry.channel === 'analytics:legal-terms-accept') {
+      const consentArgs = [{ role: 'main', ticket: 'e2e-ticket', proof: 'A'.repeat(86) }];
+      assert.equal(checkHostIpcArgs(entry, consentArgs), null, entry.channel);
+      await assert.rejects(pinnedProxy.invoke(entry, consentArgs), error =>
+        error.code === 'PRECONDITION_FAILED' || error.code === 'PERMISSION_DENIED', entry.channel);
     } else {
       const invokeArgs = entry === providerUpdate ? providerEditArgs
         : entry.channel === 'maker:input:set-expanded' ? ['e2e-session', true] : ['e2e-session'];

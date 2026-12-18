@@ -77,6 +77,10 @@ type Client = {
 };
 
 type Announce = (instanceId: string, parent: NodeJS.Process) => void;
+const tokenFor = (issuer: string, subject: string) => {
+  const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url');
+  return `${encode({ alg: 'none', typ: 'JWT' })}.${encode({ iss: issuer, sub: subject })}.sig`;
+};
 async function roomKey(instanceId: string, announce: Announce) {
   const relay = spawn(process.execPath, ['-e', 'process.on("message", packet => process.send(packet))'],
     { stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
@@ -97,7 +101,8 @@ export async function createRoomFixture(context: TestContext, announce: Announce
   const entries = HOST_IPC_FAMILIES[family];
   const mode = options.mode ?? 'cloud';
   const ownerId = mode === 'cloud' ? 'fixture' : LOCAL_PROFILE_DATA_OWNER_ID;
-  const instance = 'host-a', token = randomUUID();
+  const issuer = 'https://auth.invalid', instance = 'host-a';
+  const token = mode === 'cloud' ? tokenFor(issuer, ownerId) : randomUUID();
   const deny = (): never => assert.fail('Unexpected external operation');
   const t = lifoCleanup(context);
   const root = realpathSync.native(await mkdtemp(path.join(tmpdir(), 'host-rooms-')));
@@ -131,7 +136,7 @@ export async function createRoomFixture(context: TestContext, announce: Announce
   const warnings: string[] = [];
   const events = createEventHub();
   const self = randomUUID(), groupId = randomUUID(), rootId = randomUUID();
-  const person = { id: self, externalId: 'fixture', kind: 'human', name: 'Human' };
+  const person = { id: self, externalId: `${issuer}#${ownerId}`, kind: 'human', name: 'Human' };
   const bots = ['one', 'two'].map(externalId => ({ id: randomUUID(), kind: 'bot', name: externalId, externalId, homeDeviceId: 'away' }));
   const actors = [person, ...bots];
   const members = actors.map(actor => ({ ...actor, ownerActorId: self, state: 'joined', guestAccess: 'none',
@@ -140,7 +145,9 @@ export async function createRoomFixture(context: TestContext, announce: Announce
   const topicRoot = { id: rootId, conversationId: groupId, authorId: self, author: person, origin: 'user',
     threadRootId: null as string | null, seq: '1', revision: 1, createdAt: new Date().toISOString(),
     content: [{ type: 'text', text: 'Topic' }] };
-  const messages = [topicRoot, { ...topicRoot, id: randomUUID(), threadRootId: rootId, seq: '14' }];
+  const threadReply = { ...topicRoot, id: randomUUID(), threadRootId: rootId as string | null, seq: '14' };
+  const mainHistory = ['2', '5', '8'].map(seq => ({ ...topicRoot, id: randomUUID(), threadRootId: null as string | null, seq }));
+  const messages = [topicRoot, ...mainHistory, threadReply];
   const base = '/conversations/' + groupId;
   const planId = randomUUID();
   const plan = { id: planId, creator_id: self, kind: 'work', status: 'proposed', revision: 1, source_message_id: rootId,
@@ -167,8 +174,18 @@ export async function createRoomFixture(context: TestContext, announce: Announce
     if (route === base + '/members') return members;
     if (route.startsWith(base + '/threads?')) return { threads: [{ replyCount: 1, lastReplySeq: '14',
       lastReplyAt: topicRoot.createdAt, following: true, participated: true, unread: { count: 1, mentioned: false, latestSeq: '14' },
-      root: topicRoot, latestReply: messages[1], recentResponders: [] }], hasMore: false };
-    if (route.startsWith(base + '/messages?')) return messages.slice(1).reverse();
+      root: topicRoot, latestReply: threadReply, recentResponders: [] }], hasMore: false };
+    if (route.startsWith(base + '/messages?')) {
+      const query = new URLSearchParams(route.slice(route.indexOf('?') + 1));
+      const threadRootId = query.get('threadRootId');
+      if (threadRootId) return messages.filter(message => message.threadRootId === threadRootId).reverse();
+      const before = query.get('before'), after = query.get('after');
+      const limit = Math.max(1, Math.min(100, Number(query.get('limit') ?? '100') || 100));
+      let page = [...mainHistory].sort((a, b) => Number(a.seq) - Number(b.seq));
+      if (before !== null) page = page.filter(message => Number(message.seq) < Number(before));
+      if (after !== null) page = page.filter(message => Number(message.seq) > Number(after));
+      return page.slice(-limit).reverse();
+    }
     if (route.endsWith('/readers')) return { messageId: rootId, eligibleCount: 1, readCount: 1, listed: true,
       readers: [{ actorId: self, readAt: topicRoot.createdAt }] };
     if (route.includes('/reactions?')) return [{ actor_id: self }];
@@ -184,7 +201,9 @@ export async function createRoomFixture(context: TestContext, announce: Announce
     if (route === base + '/read') return { following: body.following, readSeq: body.readSeq };
     if (route === base + '/messages') {
       const id = randomUUID();
-      messages.push({ ...topicRoot, id, content: body.content as typeof topicRoot.content, threadRootId: body.threadRootId ? rootId : null });
+      const created = { ...topicRoot, id, content: body.content as typeof topicRoot.content, threadRootId: body.threadRootId ? rootId : null };
+      messages.push(created);
+      if (!created.threadRootId) mainHistory.push(created);
       return { id };
     }
     throw Error('Unexpected route ' + route);
@@ -248,7 +267,7 @@ export async function createRoomFixture(context: TestContext, announce: Announce
     const endpoint = () => 'http://127.0.0.1:' + address.port;
     const send = createHostGroupChatRequest({ endpoint, serverApi });
     entry = createHostGroupEntry({
-      endpoint, token: () => 'fixture', openSocket: async url => ws = new WebSocket(url),
+      endpoint, token: () => token, openSocket: async url => ws = new WebSocket(url),
       changed: id => changes.push(id), profileHeld: () => state.held, profileHoldGeneration: () => state.generation,
       captureAccess: deny, request: (...args) => send(endpoint(), ...args),
       execution: { deviceId: () => 'device', log: error => subscribed.reject(error),
@@ -368,7 +387,7 @@ export async function createRoomFixture(context: TestContext, announce: Announce
     };
   }
   calls.length = 0;
-  return { window, groupId, rootId, planId, plan, bots, members, hooks, writes, calls, warnings, profile, root, ownerId, self,
+  return { window, groupId, rootId, planId, plan, bots, person, issuer, members, hooks, writes, calls, warnings, profile, root, ownerId, self,
     baseUrl: url, token, instance, state, services, releaseLease: occupancy.release,
     stop: () => entry?.stopExecution(),
     hold() { state.held = true; state.generation++; entry?.stopExecution(); },

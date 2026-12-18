@@ -37,6 +37,7 @@ describe('instance retirement', () => {
         order.push('sandbox.revokeStale');
       }),
     };
+    const taskOrigins = { reset: vi.fn<(enabled: boolean) => void>() };
     const pluginPipe = {
       pause: vi.fn(() => {
         order.push('pluginPipe.pause');
@@ -59,7 +60,7 @@ describe('instance retirement', () => {
       variables: ['retirement', 'pausedReason'], functions: ['pauseForDesktop', 'resumeAfterDesktop', 'cleanPausedPlugins'],
       initialize: 'let desktopPause = null, restoring = null, delivery = new AbortController();',
     })({
-      PluginRetirement, current: () => current, closed: false, owner: 'owner', suspended: new Set(),
+      taskOrigins, PluginRetirement, current: () => current, closed: false, owner: 'owner', suspended: new Set(),
       getGhost: () => revision ? { ...ghost, approval: { state: 'approved', revision } } : undefined,
       options: { invalidateFileConfirmations() {}, manager: {
         hasPendingMutationRecovery: () => false, listAsync: async () => [],
@@ -76,6 +77,7 @@ describe('instance retirement', () => {
     });
     const old = fixture.retirement.begin('anonymous');
     fixture.pauseForDesktop('held');
+    expect(taskOrigins.reset.mock.calls).toEqual([[false]]);
     expect(marketInstalls.clear).toHaveBeenCalledTimes(1);
     expect(pluginPipe.pause).toHaveBeenCalledTimes(1);
     expect(sandbox.revokeStale).toHaveBeenCalledTimes(1);
@@ -97,7 +99,9 @@ describe('instance retirement', () => {
       expect(resumeSettled).toBe(false);
     }
     pipeDrain.resolve();
-    expect(await resume).toBe(scenario === 'updated' || scenario === 'removed');
+    const resumed = scenario === 'updated' || scenario === 'removed';
+    expect(await resume).toBe(resumed);
+    expect(taskOrigins.reset.mock.calls).toEqual(resumed ? [[false], [true]] : [[false]]);
     expect(order).toEqual(['pluginPipe.pause', 'sandbox.revokeStale', 'pluginPipe.drain:start', 'pluginPipe.drain:done']);
     if (scenario === 'exit-failed') {
       expect(warn).toHaveBeenCalledWith('paused plugin cleanup failed', expect.objectContaining({ id: 'anonymous', kind: 'node' }));
@@ -117,6 +121,7 @@ describe('instance retirement', () => {
   it('refuses Desktop handover resume when pluginPipe.drain times out during pause cleanup', async () => {
     const warn = vi.fn();
     const sandbox = { revokeStale: vi.fn(async () => {}) };
+    const taskOrigins = { reset: vi.fn<(enabled: boolean) => void>() };
     const pluginPipe = {
       pause: vi.fn(),
       drain: vi.fn(async () => false),
@@ -130,7 +135,7 @@ describe('instance retirement', () => {
       variables: ['retirement', 'pausedReason'], functions: ['pauseForDesktop', 'resumeAfterDesktop', 'cleanPausedPlugins'],
       initialize: 'let desktopPause = null, restoring = null, delivery = new AbortController();',
     })({
-      PluginRetirement, current: () => true, closed: false, owner: 'owner', suspended: new Set(),
+      taskOrigins, PluginRetirement, current: () => true, closed: false, owner: 'owner', suspended: new Set(),
       getGhost: () => ({ ...ghost, approval: { state: 'approved', revision: 'r2' } }),
       options: { invalidateFileConfirmations() {}, manager: {
         hasPendingMutationRecovery: () => false, listAsync: async () => [],
@@ -149,7 +154,9 @@ describe('instance retirement', () => {
     const old = fixture.retirement.begin('anonymous');
     old.release();
     fixture.pauseForDesktop('held');
+    expect(taskOrigins.reset.mock.calls).toEqual([[false]]);
     expect(await fixture.resumeAfterDesktop()).toBe(false);
+    expect(taskOrigins.reset.mock.calls).toEqual([[false]]);
     expect(pluginPipe.pause).toHaveBeenCalledTimes(1);
     expect(sandbox.revokeStale).toHaveBeenCalledTimes(2);
     expect(pluginPipe.drain).toHaveBeenNthCalledWith(1, undefined, 3_000);
