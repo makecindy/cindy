@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { buildYearRecaps } from '../yearRecap';
+import { buildYearRecaps, formatRecapTokens, recapScenes } from '../yearRecap';
 
 function recaps(...records: [string, number][]) {
   return buildYearRecaps({
@@ -65,5 +65,32 @@ describe('year in review from recorded token usage', () => {
 
   it('omits the entry for empty, invalid or future-only data', () => {
     expect(recaps(['2026-02-29', 1], ['2026-08-01', -1], ['2026-06-03', NaN], ['2027-01-01', 5])).toEqual([]);
+  });
+});
+
+describe('recap display units', () => {
+  it('keeps magnitude and unit together, including across a rounding boundary', () => {
+    expect(formatRecapTokens(9_999, 'zh-CN')).toBe('9,999 tokens');
+    expect(formatRecapTokens(10_000, 'zh-CN')).toBe('1 万 tokens');
+    expect(formatRecapTokens(99_999_999, 'zh-CN')).toBe('1 亿 tokens');
+    expect(formatRecapTokens(218_376_000_000, 'zh-CN')).toBe('2,183.76 亿 tokens');
+    expect(formatRecapTokens(125_000_000, 'en')).toBe('125 M tokens');
+  });
+
+  it('formats active days, streaks, peak and total while preserving the exact value', () => {
+    const [year] = recaps(['2026-06-01', 100_050_001], ['2026-06-02', 10], ['2026-06-10', 9]);
+    const labels = {
+      title: 'title',
+      first: 'first',
+      active: 'active',
+      cache: 'cache',
+      streak: 'streak',
+      peak: 'peak',
+    };
+    const pages = recapScenes(year, 'zh-CN', labels);
+    expect(pages.map((s) => s.value)).toEqual(['2026 年', '3 天', '2 天', '1 亿 tokens', '1 亿 tokens']);
+    expect(pages[4].exact).toEqual('100,050,020 tokens');
+    expect(pages[4].stats?.[0][1]).toEqual('3 天');
+    expect(recapScenes(year, 'en', labels)[1].value).toBe('3 days');
   });
 });

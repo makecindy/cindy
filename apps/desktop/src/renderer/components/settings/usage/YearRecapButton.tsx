@@ -33,6 +33,8 @@ function Player({ data, source }: { data: YearRecap; source: string }) {
   );
   const last = page === scenes.length - 1;
   const scene = scenes[page];
+  const spoken = [scene.title, scene.value, scene.note, ...(scene.stats?.flat() ?? [])];
+  if (scene.exact && !spoken.includes(scene.exact)) spoken.push(scene.exact);
   const [narrow, setNarrow] = useState(() => window.innerWidth < 560 && window.innerHeight > 515);
   const [movie, setMovie] = useState<Awaited<ReturnType<typeof createRecapMovie>> | null>(null);
   const [ended, setEnded] = useState(false);
@@ -47,16 +49,13 @@ function Player({ data, source }: { data: YearRecap; source: string }) {
   }, [reduced]);
   useEffect(() => {
     let active = true;
-    let dispose: (() => void) | undefined;
+
     setMovie(null);
     void createRecapMovie(canvas.current!, data, narrow).then((next) => {
-      if (!active) return next.dispose();
-      dispose = next.dispose;
-      setMovie(next);
+      if (active) setMovie(next);
     });
     return () => {
       active = false;
-      dispose?.();
     };
   }, [data, narrow]);
   useEffect(() => {
@@ -127,13 +126,14 @@ function Player({ data, source }: { data: YearRecap; source: string }) {
   return (
     <div onKeyDown={move}>
       <canvas
+        title={scene.exact}
         ref={canvas}
         aria-hidden="true"
         className="mx-auto block max-h-[calc(100vh-214px)] w-full rounded-xl object-contain"
         style={{ aspectRatio: narrow ? '4/5' : '8/5' }}
       />
       <div className="sr-only" aria-live="polite" aria-atomic="true">
-        {[scene.title, scene.value, scene.note, ...(scene.stats?.flat() ?? [])].join(' · ')}
+        {spoken.join(' · ')}
       </div>
       <div className="flex gap-1">
         {scenes.map((item, index) => (

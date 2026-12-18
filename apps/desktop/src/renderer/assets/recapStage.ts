@@ -1,503 +1,334 @@
-import * as T from 'three';
-import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import type { YearRecap } from '../components/settings/usage/yearRecap';
+import { color, dark, ease, ink, light, mix, nightAt, palette } from './recapPalette';
 
+type Brush = CanvasRenderingContext2D;
 const tau = Math.PI * 2;
-const red = 0xff092c;
-const ice = 0x78baff;
-const white = 0xfff3ec;
-const rand = (n: number) => (((Math.sin(n * 173.41 + 7.2) * 2718.28) % 1) + 1) % 1;
-const ease = (v: number) => {
-  const t = Math.min(1, Math.max(0, v));
-  return t * t * (3 - 2 * t);
-};
-
-function studio() {
-  const panel = document.createElement('canvas');
-  panel.width = 1024;
-  panel.height = 512;
-  const ctx = panel.getContext('2d')!;
-  const wall = ctx.createLinearGradient(0, 0, 0, 512);
-  for (const [at, color] of [
-    [0, '#828897'],
-    [0.38, '#232539'],
-    [0.5, '#080812'],
-    [0.6, '#354362'],
-    [0.7, '#0f0f16'],
-    [1, '#181323'],
-  ] as const)
-    wall.addColorStop(at, color);
-  ctx.fillStyle = wall;
-  ctx.fillRect(0, 0, 1024, 512);
-  for (const [x, y, w, h, c] of [
-    [30, 142, 120, 135, '#ff1133'],
-    [230, 110, 202, 32, '#ffffff'],
-    [232, 147, 199, 3, '#fffaff'],
-    [450, 138, 42, 180, '#507dff'],
-    [500, 138, 3, 180, '#87baff'],
-    [583, 85, 115, 101, '#f3f8ff'],
-    [717, 225, 22, 100, '#4e6da9'],
-    [807, 148, 8, 170, '#dae8ff'],
-    [845, 124, 96, 160, '#ff0726'],
-    [0, 330, 1024, 5, '#ff304a'],
-    [645, 265, 93, 3, '#fffaff'],
-  ] as const) {
-    ctx.fillStyle = c;
-    ctx.fillRect(x, y, w, h);
-  }
-  const env = new T.CanvasTexture(panel);
-  env.mapping = T.EquirectangularReflectionMapping;
-  env.colorSpace = T.SRGBColorSpace;
-  return env;
+const { sin, cos } = Math;
+function random(i: number) {
+  const x = sin(i * 17.133 + 22.5) * 4975.8;
+  return x - Math.floor(x);
 }
 
-function bevel(points: number[][], depth: number, edge: number) {
-  const shape = new T.Shape(points.map(([x, y]) => new T.Vector2(x, y)));
-  shape.closePath();
-  const g = new T.ExtrudeGeometry(shape, {
-    depth,
-    bevelEnabled: true,
-    bevelSegments: 4,
-    bevelThickness: edge,
-    bevelSize: edge,
+function noise(x: number) {
+  const lo = Math.floor(x);
+  return mix(random(lo), random(lo + 1), ease(x - lo)) - 0.5;
+}
+
+function path(c: Brush, d: string, fill: string) {
+  c.fillStyle = fill;
+  c.fill(new Path2D(d));
+}
+
+function stroke(c: Brush, d: string, line: string, width: number) {
+  c.strokeStyle = line;
+  c.lineWidth = width;
+  c.stroke(new Path2D(d));
+}
+
+function cat(c: Brush, t: number) {
+  c.save();
+  c.lineCap = 'round';
+  const tail = 5 * sin(t * 1.4);
+  const curl = 'M 9 0 C 31 0 40 19 59 14 S 82 ' + (tail - 7) + ' 95 ' + (tail + 2);
+  stroke(c, curl, ink.black, 8);
+  stroke(c, curl, ink.fur, 3);
+  path(c, 'M-24 4 Q-23 -16 -16 -25 Q-11 -36 -13 -49 L9 -53 C13 -32 30 -25 27 1 Q24 9 -24 4', ink.black);
+  path(c, 'M-23 1 Q-22 -18 -16 -25 Q-10 -38 -13 -48 Q-9 -39 -13 -28 C-17 -20 -11 -19 -22 -8Z', ink.rim);
+  path(c, 'M14 -33 Q29 -16 24 -4 Q19 -15 12 -15 L18 -17 L12 -19 Q20 -17 14 -33', ink.fur);
+  c.save();
+  c.translate(-3, -56);
+  c.rotate(-0.09 + 0.048 * cos(t * 0.96));
+  const flick = 0.5 + 0.5 * cos(t * 3.6);
+  path(
+    c,
+    'M-18 -3 L-20 -23 Q-19 -25 -16 -22 L-7 -14 Q-1 -17 7 -14 L19 -24 Q21 -25 20 -19 L19 -5 Q22 0 20 4 L23 4 L19 8 L21 9 Q15 18 1 18 Q-15 18 -21 8 L-24 5 L-21 5 Q-23 0 -18 -3',
+    ink.black,
+  );
+  path(
+    c,
+    'M-18 -3 L-20 -23 Q-19 -25 -16 -22 L-7 -14 Q-11 -13 -15 -8 Q-18 -14 -18 -20 L-17 -5 Q-23 1 -21 4 Q-24 2 -18 -3',
+    ink.rim,
+  );
+  path(c, 'M-10 -12 L-18 -21 L-15 -13 L-16 -9Z', ink.shade);
+  path(c, 'M3 -13 L7 -11 L15 -19 L18 -14 L18 -6 Q13 -11 11 -7 L12 -11 Q9 -7 10 -6 Q5 -13 3 -13', ink.fur);
+  stroke(c, 'M-19 -3 L-20 -22 Q-20 -25 -17 -22 L-8 -14 Q-2 -16 4 -15', ink.gold, 0.77);
+  stroke(c, 'M-24 4 L-18 8 L-22 8 Q-17 12 -12 13', ink.rim, 1);
+  for (let j = 0; j < 3; j++)
+    stroke(c, 'M-17 ' + (5 + j * 1.2) + ' q-7 ' + (j - 2) + ' -14 ' + (j * 2 - 2 + flick), ink.black, 0.56);
+  c.restore();
+  for (let k = 1; k >= 0; k--) {
+    const n = 66;
+    const ribbon = new Path2D();
+    for (let i = 0; i <= n * 2; i++) {
+      const u = i > n ? (n * 2 - i) / n : i / n;
+      const x = 7 + u * (k ? 73 : 103) + u * 3 * sin(t * 2 + u * 6);
+      const y =
+        -43 +
+        u * (k ? 19 : -11) +
+        sin(u * 8 - t * 2.42 + k) * u * 8 -
+        4 * sin(u * 5) +
+        (i > n ? 1 : -1) * (5 - 2 * u + 1.4 * sin(u * 9 - t * 2.42));
+      ribbon.lineTo(x, y);
+    }
+    c.fillStyle = k ? ink.shade : ink.scarf;
+    c.fill(ribbon);
+  }
+  path(c, 'M-17 -45 Q-3 -39 12 -46 L15 -38 Q-1 -31 -16 -37 L-18 -40Z', ink.scarf);
+  stroke(c, 'M-16 -44 Q-3 -38 12 -45', ink.edge, 1);
+  path(c, 'M-6 -41 L0 -38 L-6 -35 L-6 -37 L-3 -38 L-6 -39Z', ink.paper);
+  c.restore();
+}
+
+function birds(c: Brush, t: number, w: number, narrow: boolean) {
+  c.fillStyle = ink.night;
+  for (let i = 0; i < 7; i++) {
+    const x = w + 190 - ((t * 31 + 40 + i * 20) % (w + 290));
+    if (!narrow && x < 469) continue;
+    const y = (narrow ? 226 : 112) + sin(i * 3.7) * 13 + Math.abs(i - 3) * 6 + 13 * sin(x / 112);
+    const lift = 4.5 * sin(t * 4 + i * 2.7);
+    c.save();
+    c.translate(x, y);
+    c.globalAlpha = narrow ? 1 : ease((x - 469) / 68);
+    const s = 0.55 + 0.5 * random(i);
+    c.scale(s, s);
+    path(
+      c,
+      'M-8 ' +
+        (-lift + 1) +
+        ' Q-3 ' +
+        -lift +
+        ' 0 0 Q4 ' +
+        (-lift - 1) +
+        ' 9 ' +
+        (-lift - 1) +
+        ' Q3 ' +
+        (-lift + 1) +
+        ' 0 2 Q-4 ' +
+        (-lift + 1) +
+        ' -8 ' +
+        (-lift + 1),
+      ink.night,
+    );
+    c.restore();
+  }
+}
+
+function texture() {
+  const sheet = document.createElement('canvas');
+  sheet.width = sheet.height = 256;
+  const ctx = sheet.getContext('2d')!;
+  const pixels = ctx.createImageData(256, 256);
+  for (let i = 0; i < pixels.data.length; i += 4) {
+    const grain = random(i);
+    const value = grain > 0.5 ? 255 : 0;
+    pixels.data.set([value, value, value, Math.abs(grain - 0.5) * 19], i);
+  }
+  ctx.putImageData(pixels, 0, 0);
+  return sheet;
+}
+
+export function createStage(data: YearRecap, w: number, h: number) {
+  const narrow = w < h;
+  const grain = texture();
+  const total = data.days.length;
+  const peak = data.days.findIndex((d) => d.day === data.peak.day);
+  const ridge = data.days.map((d) => Math.sqrt(d.tokens / data.peak.tokens));
+  const terrain = Array.from({ length: 9 }, (_, j) => {
+    const depth = 13 - j * 1.12;
+    const vertices = [];
+    for (let i = -420; i <= 420; i++) {
+      const x = i * 0.022;
+      const a = 40 * j;
+      const rise =
+        noise(a + x * 0.56) * 1.41 +
+        noise(a + x * 1.7) * 0.65 +
+        noise(a + x * 4.9) * 0.25 +
+        noise(a + x * 11) * 0.14 +
+        noise(a + x * 25) * 0.071 +
+        noise(a + x * 62) * 0.046;
+      vertices.push({ x, y: rise, z: depth + 0.35 * noise(x + j * 5) + 0.21 * sin(x * 1.7 + j) });
+    }
+    return vertices;
   });
-  g.translate(0, 0, -depth / 2);
-  return g;
-}
-
-function group(parent: T.Object3D, x = 0, y = 0, z = 0) {
-  const g = new T.Group();
-  g.position.set(x, y, z);
-  parent.add(g);
-  return g;
-}
-
-function mesh(parent: T.Object3D, geom: T.BufferGeometry, material: T.Material, x = 0, y = 0, z = 0) {
-  const item = new T.Mesh(geom, material);
-  item.position.set(x, y, z);
-  parent.add(item);
-  return item;
-}
-
-function metal(color: number, metalness = 0.82, roughness = 0.23) {
-  return new T.MeshStandardMaterial({ color, metalness, roughness });
-}
-
-function lit(color: number) {
-  return new T.MeshBasicMaterial({ color });
-}
-
-function ring(parent: T.Object3D, radius: number, tube: number, mat: T.Material, arc = tau) {
-  return mesh(parent, new T.TorusGeometry(radius, tube, 10, 144, arc), mat);
-}
-
-function chevron(parent: T.Object3D, size: number, mat: T.Material) {
-  const item = mesh(
-    parent,
-    bevel(
-      [
-        [-0.52, 0.8],
-        [0.55, 0.09],
-        [0.55, -0.09],
-        [-0.52, -0.8],
-        [-0.52, -0.35],
-        [-0.02, 0],
-        [-0.52, 0.35],
-      ],
-      0.18,
-      0.038,
-    ),
-    mat,
-  );
-  item.scale.setScalar(size);
-  return item;
-}
-
-function glowTexture() {
-  const plate = document.createElement('canvas');
-  plate.width = plate.height = 96;
-  const c = plate.getContext('2d')!;
-  const gradient = c.createRadialGradient(48, 48, 0, 48, 48, 48);
-  gradient.addColorStop(0, '#ffffff');
-  gradient.addColorStop(0.19, '#ffffff85');
-  gradient.addColorStop(0.5, '#ffffff28');
-  gradient.addColorStop(1, '#ffffff00');
-  c.fillStyle = gradient;
-  c.fillRect(0, 0, 96, 96);
-  return new T.CanvasTexture(plate);
-}
-
-function buildHead(parent: T.Group, flare: T.Texture) {
-  const head = group(parent);
-  const shell = metal(0x242942, 0.75, 0.28);
-  const glass = metal(0x0a0c19, 0.64, 0.19);
-  const rubber = metal(0x14101c, 0.18, 0.48);
-  const titanium = metal(0x8393b0);
-  const lacquer = metal(0xdb001c, 0.55, 0.22);
-  const led = lit(red);
-  const signal = lit(0xff592c);
-  const orb = new T.SphereGeometry(1, 64, 48);
-  function oval(
-    root: T.Object3D,
-    mat: T.Material,
-    x: number,
-    y: number,
-    z: number,
-    w: number,
-    h: number,
-    d: number,
-  ) {
-    const o = mesh(root, orb, mat, x, y, z);
-    o.scale.set(w, h, d);
-    return o;
-  }
-  const form = orb.clone();
-  const pos = form.attributes.position;
-  for (let i = 0; i < pos.count; i++) {
-    const round = (v: number) => Math.sign(v) * Math.pow(Math.abs(v), 0.8);
-    pos.setXYZ(i, round(pos.getX(i)), round(pos.getY(i)), round(pos.getZ(i)));
-  }
-  form.computeVertexNormals();
-  mesh(head, form, shell).scale.set(1.34, 1.06, 1.02);
-  mesh(head, form, titanium, 0, -0.096, 0.172).scale.set(1.301, 0.922, 1.016);
-  mesh(head, form, glass, 0, -0.1, 0.2).scale.set(1.298, 0.908, 1.03);
-  const eyes: T.Group[] = [];
-  const ears: T.Group[] = [];
-  const bezel = bevel(
-    [
-      [-0.46, -0.26],
-      [0.39, -0.23],
-      [0.46, 0.78],
-      [0.37, 0.86],
-    ],
-    0.35,
-    0.088,
-  );
-  const insert = bevel(
-    [
-      [-0.33, -0.23],
-      [0.28, -0.21],
-      [0.35, 0.65],
-    ],
-    0.08,
-    0.036,
-  );
-  for (const side of [-1, 1]) {
-    const ear = group(head, 0.79 * side, 0.83, -0.08);
-    ears.push(ear);
-    ear.scale.x = side;
-    ear.rotation.y = -side * 0.11;
-    mesh(ear, bezel, shell);
-    mesh(ear, insert, lacquer, 0, 0, 0.244);
-    mesh(ear, insert, rubber, 0.044, -0.03, 0.31).scale.set(0.78, 0.84, 1);
-    for (let i = 0; i < 3; i++) {
-      const size = 0.32 - i * 0.073;
-      mesh(
-        ear,
-        new T.BoxGeometry(size, 0.027, 0.015),
-        i === 0 ? led : titanium,
-        0.111 + i * 0.034,
-        0.07 + i * 0.096,
-        0.397,
-      ).rotation.z = 0.13;
+  return function draw(c: Brush, t: number) {
+    const colors = palette(t);
+    const night = nightAt(t);
+    const sky = c.createLinearGradient(0, 0, 0, 363);
+    sky.addColorStop(0, colors('sky'));
+    sky.addColorStop(narrow ? 0.33 : 0.49, colors('sky'));
+    sky.addColorStop(0.74, colors('horizon'));
+    sky.addColorStop(1, colors('mist'));
+    c.fillStyle = sky;
+    c.fillRect(0, 0, w, h);
+    const xSun = w * (narrow ? 0.33 : 0.748) + sin(t * 0.31) * 16;
+    const ySun =
+      (narrow ? 271 : 206) - 21 * sin(t * 0.34) - night * 20 + (narrow ? 24 * ease((t - 15) / 3) : 0);
+    const size = (narrow ? 65 : 105) - night * 25 + 9 * cos(0.46 * t);
+    const halo = c.createRadialGradient(xSun, ySun, 0, xSun, ySun, size * 2.4);
+    halo.addColorStop(0, colors('glow', 0.85));
+    halo.addColorStop(1, colors('glow', 0));
+    c.fillStyle = halo;
+    c.fillRect(0, 0, w, h);
+    c.save();
+    c.globalAlpha = night;
+    for (let i = 0; i < total; i++) {
+      const x = random(i + 3) * w;
+      const y = random(i + 74) * (narrow ? 276 : 236);
+      c.globalAlpha =
+        night * (x < (narrow ? 285 : 394) && y < 201 ? 0.11 : 0.92) * (0.69 + 0.31 * sin(t * 2.4 + i));
+      const radius = 0.36 + 1.08 * ridge[i];
+      c.fillStyle = ink.gold;
+      c.beginPath();
+      c.arc(x, y, radius, 0, tau);
+      c.fill();
+      if (i === peak || i % 13 === 4) {
+        c.fillRect(x - 0.4, y - 3.6, 0.8, 7.2);
+        c.fillRect(x - 2.9, y - 0.4, 5.8, 0.8);
+      }
     }
-    const hub = group(head, side * 1.26, -0.07, -0.03);
-    hub.rotation.y = (side * Math.PI) / 2;
-    oval(hub, rubber, 0, 0, 0, 0.64, 0.66, 0.22);
-    ring(hub, 0.51, 0.06, titanium).position.z = 0.13;
-    ring(hub, 0.43, 0.027, led).position.z = 0.19;
-    oval(hub, shell, 0, 0, 0.18, 0.38, 0.38, 0.09);
-    chevron(hub, 0.23, lit(white)).position.z = 0.27;
-    const eye = group(head, side * 0.535, 0.025, 1.163);
-    eyes.push(eye);
-    eye.rotation.y = 0.234 * side;
-    eye.rotation.z = side * 0.22;
-    oval(eye, rubber, 0, 0, 0, 0.301, 0.343, 0.051);
-    oval(eye, led, 0, 0, 0.031, 0.253, 0.295, 0.041);
-    oval(eye, signal, 0, -0.024, 0.043, 0.223, 0.246, 0.045);
-    oval(eye, lit(0xffbe60), 0, -0.058, 0.055, 0.193, 0.204, 0.037);
-    oval(eye, glass, 0, 0.012, 0.091, 0.089, 0.263, 0.04);
-    oval(eye, lit(white), -0.085, 0.115, 0.135, 0.058, 0.054, 0.008);
-    oval(eye, lit(white), 0.094, -0.111, 0.124, 0.019, 0.022, 0.01);
-    const halo = new T.Sprite(
-      new T.SpriteMaterial({
-        map: flare,
-        color: red,
-        blending: T.AdditiveBlending,
-        opacity: 0.38,
-        depthWrite: false,
-      }),
-    );
-    halo.position.set(0, 0, 0.15);
-    halo.scale.set(1.12, 1.12, 1);
-    eye.add(halo);
-    for (let i = 0; i < 3; i++) {
-      const mark = mesh(
-        head,
-        new T.CapsuleGeometry(0.013, 0.26 - i * 0.023, 3, 6),
-        i === 0 ? led : titanium,
-        0.91 * side,
-        -0.236 - 0.092 * i,
-        1.016,
-      );
-      mark.rotation.set(0, side * 0.61, Math.PI / 2 + side * (0.18 - i * 0.18));
+    c.restore();
+    c.save();
+    c.beginPath();
+    c.arc(xSun, ySun, size, 0, tau);
+    c.clip();
+    const disk = c.createLinearGradient(0, ySun - size, 0, ySun + size);
+    disk.addColorStop(0, colors('sun'));
+    disk.addColorStop(1, colors('sunBase'));
+    c.fillStyle = disk;
+    c.fillRect(0, 0, w, h);
+    c.restore();
+    for (let i = 0; i < 34; i++) {
+      const x = ((random(i + 23) * (w + 290) + t * (4 + (i % 3) * 1.4)) % (w + 290)) - 191;
+      const y = (narrow ? 233 : 161) + random(i + 119) * 93;
+      const width = random(i + 45) * 146 + 31;
+      const thickness = random(i + 91) * 2.3 + 0.4;
+      const glow = c.createLinearGradient(x, y, x + width, y);
+      glow.addColorStop(0, colors('sky', 0));
+      glow.addColorStop(0.58, colors('sky', 0.27));
+      glow.addColorStop(1, colors('sky', 0));
+      c.fillStyle = glow;
+      c.fillRect(x, y, width, thickness);
     }
-  }
-  mesh(
-    head,
-    bevel(
-      [
-        [-0.078, 0.026],
-        [0.078, 0.026],
-        [0, -0.053],
-      ],
-      0.024,
-      0.018,
-    ),
-    titanium,
-    0,
-    -0.208,
-    1.23,
-  );
-  for (const s of [-1, 1]) {
-    const curve = new T.QuadraticBezierCurve3(
-      new T.Vector3(0, -0.26, 1.24),
-      new T.Vector3(s * 0.093, -0.39, 1.23),
-      new T.Vector3(s * 0.19, -0.298, 1.22),
-    );
-    mesh(head, new T.TubeGeometry(curve, 14, 0.014, 6), titanium);
-  }
-  const collar = group(head, 0, -0.975, -0.06);
-  mesh(collar, new T.CylinderGeometry(0.84, 0.72, 0.27, 80), lacquer);
-  for (const y of [-0.1, 0.1]) {
-    const edge = ring(collar, 0.79 + y * 0.4, 0.024, titanium);
-    edge.rotation.x = Math.PI / 2;
-    edge.position.y = y;
-  }
-  const badge = group(collar, 0, -0.16, 0.87);
-  oval(badge, shell, 0, 0, 0, 0.29, 0.29, 0.088);
-  ring(badge, 0.261, 0.029, titanium).position.z = 0.044;
-  chevron(badge, 0.19, led).position.z = 0.1;
-  return (t: number, turn: number) => {
-    head.position.y = 0.068 * Math.sin(t * 2.7);
-    head.rotation.set(0.035 + Math.cos(t * 2) * 0.055, turn, 0.067 * Math.sin(t * 1.9));
-    const blink = Math.max(0, 1 - Math.abs(((t + 0.4) % 3.34) - 2.93) * 8);
-    eyes.forEach((eye, i) => {
-      eye.scale.y = 1 - 0.94 * blink;
-      ears[i].rotation.z = (i ? 1 : -1) * (0.045 + 0.16 * blink);
+    birds(c, t, w, narrow);
+    const cameraX = 1.51 * sin(t * 0.165 - 1.2);
+    const cameraZ = 0.45 * sin(t * 0.32);
+    const f = 640;
+    const horizon = narrow ? 264 : 210;
+    for (const [j, layer] of terrain.entries()) {
+      const outline = new Path2D();
+      let lastX = -1;
+      for (const v of layer) {
+        const k = f / (v.z - cameraZ);
+        const x = w * 0.5 + (v.x - cameraX) * k;
+        if (lastX > w) break;
+        const y =
+          horizon +
+          (0.69 + j * 0.078 - v.y * 0.66) * k +
+          j * 3 +
+          (narrow ? 0 : 82 * (1 - ease((x - 305) / 259)));
+        if (x < 0) outline.moveTo(x, y);
+        else outline.lineTo(x, y);
+        lastX = x;
+      }
+      outline.lineTo(w + 6, h + 8);
+      outline.lineTo(-6, h + 8);
+      outline.closePath();
+      const blend = (kind: 'front' | 'distant') => light[kind].map((a, i) => mix(a, dark[kind][i], night));
+      const mist = c.createLinearGradient(0, horizon + j * 10, 0, 420 + j * 7);
+      mist.addColorStop(0, color(blend('distant'), blend('front'), j / 8));
+      mist.addColorStop(1, colors('mist'));
+      c.fillStyle = mist;
+      c.fill(outline);
+      c.lineWidth = 0.5;
+      c.strokeStyle = colors('glow', 0.38);
+      c.stroke(outline);
+    }
+    const drift = sin(t * 0.52) * 5;
+    const trail = new Path2D();
+    const route = data.days.map((day, i) => {
+      const x = total === 1 ? w * 0.39 : (narrow ? 22 : 43) + w * (narrow ? 0.76 : 0.82) * (i / (total - 1));
+      const y = (narrow ? 353 : 342) + drift - 58 * ridge[i];
+      return { x, y };
     });
-    badge.rotation.z = 0.14 * Math.sin(t * 3);
-  };
-}
-
-export function createStage(data: YearRecap, width: number, height: number) {
-  const renderer = new T.WebGLRenderer({ alpha: true, antialias: true, powerPreference: 'low-power' });
-  renderer.setSize(width, height, false);
-  const portrait = width < height;
-  const scene = new T.Scene();
-  const env = studio();
-  scene.environment = env;
-  scene.environmentIntensity = 1.68;
-  const camera = new T.PerspectiveCamera(37, width / height, 0.08, 70);
-  camera.setViewOffset(
-    width,
-    height,
-    portrait ? 0 : -width * 0.204,
-    portrait ? -height * 0.099 : 0,
-    width,
-    height,
-  );
-  const root = group(scene);
-  const flare = glowTexture();
-  const actor = group(root);
-  const animateHead = buildHead(actor, flare);
-  const steel = metal(0x8a9fbe, 0.87, 0.23);
-  const dark = metal(0x22273a);
-  const crimson = metal(0xf80426, 0.58, 0.19);
-  const led = lit(red);
-  const back = group(root, 0, 0, -1.65);
-  ring(back, 2.22, 0.052, steel);
-  ring(back, 2.135, 0.013, led);
-  ring(back, 2.295, 0.009, lit(0x6d87bc));
-  for (let i = 0; i < 3; i++)
-    ring(back, 2.37, 0.039, i ? crimson : lit(white), 1.28).rotation.z = (i * tau) / 3;
-  const dial = new T.InstancedMesh(new T.BoxGeometry(0.017, 0.113, 0.03), steel, 144);
-  const stamp = new T.Object3D();
-  for (let i = 0; i < dial.count; i++) {
-    const a = (tau * i) / dial.count;
-    stamp.position.set(2.016 * Math.sin(a), 2.016 * Math.cos(a), 0);
-    stamp.rotation.z = -a;
-    stamp.scale.y = i % 6 === 0 ? 1.55 : 0.49;
-    stamp.updateMatrix();
-    dial.setMatrixAt(i, stamp.matrix);
-  }
-  back.add(dial);
-  const array = group(root);
-  const bars = new T.InstancedMesh(
-    new RoundedBoxGeometry(1, 1, 1, 1, 0.08),
-    metal(0xffffff, 0.58, 0.27),
-    data.days.length,
-  );
-  const tips = new T.InstancedMesh(new T.BoxGeometry(1, 1, 1), lit(white), data.days.length);
-  array.add(bars, tips);
-  const index = data.days.findIndex((d) => d.day === data.peak.day);
-  const trophy = group(root);
-  const crest = chevron(trophy, 0.41, crimson);
-  crest.rotation.z = Math.PI / 2;
-  const ridge = chevron(trophy, 0.42, steel);
-  ridge.rotation.z = Math.PI / 2;
-  ridge.position.z = -0.05;
-  const lamp = new T.Sprite(
-    new T.SpriteMaterial({
-      map: flare,
-      color: red,
-      blending: T.AdditiveBlending,
-      opacity: 0.95,
-      depthWrite: false,
-    }),
-  );
-  lamp.scale.set(2, 1, 1);
-  lamp.position.set(0, -0.52, 0.27);
-  trophy.add(lamp);
-  const plates = group(root);
-  const arrow = chevron(plates, 1.32, crimson);
-  const trim = chevron(plates, 1.33, steel);
-  trim.position.z = -0.084;
-  const arc = group(plates);
-  const ratio =
-    data.cacheRead === undefined ? data.streak.length / data.days.length : data.cacheRead / data.total;
-  ring(arc, 1.62, 0.128, dark);
-  ring(arc, 1.62, 0.134, crimson, tau * ratio).rotation.z = Math.PI / 2;
-  ring(arc, 1.62, 0.022, led, tau * ratio).position.z = 0.13;
-  arc.children[2].rotation.z = Math.PI / 2;
-  const gimbal = group(plates);
-  ring(gimbal, 1.9, 0.039, steel);
-  ring(gimbal, 1.93, 0.009, led);
-  const particles = new T.BufferGeometry();
-  const points = Array.from({ length: 450 }, (_, i) => [
-    (rand(i) - 0.5) * 16,
-    (rand(i + 500) - 0.5) * 11,
-    rand(i + 1000) * 8 - 5,
-  ]);
-  particles.setAttribute('position', new T.Float32BufferAttribute(points.flat(), 3));
-  const dust = new T.Points(
-    particles,
-    new T.PointsMaterial({
-      color: 0xff5359,
-      size: 0.055,
-      map: flare,
-      transparent: true,
-      opacity: 0.85,
-      depthWrite: false,
-      blending: T.AdditiveBlending,
-    }),
-  );
-  scene.add(dust);
-  const light = (color: number, power: number, x: number, y: number, z: number) => {
-    const l = new T.DirectionalLight(color, power);
-    l.position.set(x, y, z);
-    scene.add(l);
-    return l;
-  };
-  light(ice, 3.8, -4, 4, -2);
-  light(white, 2, 1, 5, 4);
-  light(red, 5, 4, 1, -3);
-  const beacon = new T.PointLight(red, 11, 7);
-  scene.add(beacon);
-  const heat = new T.Color();
-  const bright = new T.Color();
-  const count = data.days.length;
-  const dayWidth = Math.min(0.36, 9 / count);
-  const angle = (i: number) => (tau * (i - index)) / count;
-  return {
-    render(page: number, p: number, t: number) {
-      const first = page === 0;
-      const last = page === 4;
-      const reveal = ease(p * 4.8);
-      const exit = last ? 0 : ease((p - 0.83) * 5.88);
-      const impulse = 1 - reveal + exit;
-      const base = portrait ? (last ? 11.8 : 10.35) : page === 3 ? 9.17 : 8.11;
-      if (portrait) camera.setViewOffset(width, height, 0, -height * (last ? 0.054 : 0.105), width, height);
-      camera.position.set(
-        0,
-        0,
-        base - (first ? 2.83 * (1 - ease(p * 1.6)) : impulse * 1.85) - 0.22 * Math.sin(t * 1.9),
-      );
-      root.rotation.z = (first ? -0.28 * (1 - reveal) : 0) - 0.06 - 0.081 * Math.sin(t * 1.45) + exit * 0.38;
-      dust.rotation.z = 0.052 * t;
-      beacon.position.set(3 * Math.sin(t * 2), -1.8, 2.66);
-      back.rotation.set(0.15 * Math.cos(t), 0.32 * Math.sin(t * 0.79), 0.35 * t + exit * 1.2);
-      back.scale.setScalar((portrait ? 0.94 : 1) * (1 + 0.13 * impulse));
-      actor.visible = first || last || page === 1;
-      actor.scale.setScalar(page === 1 ? 0.58 : 1);
-      animateHead(
-        t,
-        first
-          ? 1.18 * (1 - ease(p * 2.5)) - 0.39 * Math.sin(p * 4) + exit * 1.7
-          : last
-            ? -0.34 + 0.23 * Math.sin(t * 1.5) - 2.7 * (1 - reveal)
-            : -0.42 * Math.sin(t * 1.7),
-      );
-      plates.visible = page === 2;
-      plates.rotation.set(0.21 * Math.sin(t * 2), 0.6 * Math.cos(t * 1.7) + 3.8 * impulse, 0.03);
-      arrow.rotation.y = trim.rotation.y = 2.6 * (1 - reveal);
-      gimbal.rotation.set(t * 1.5, 0.57, t);
-      trophy.visible = page === 3;
-      trophy.position.y = -0.88 + 2.32 * ease((p - (0.27 * index) / count) * 4) + 0.072 * Math.sin(t * 5);
-      trophy.rotation.y = 0.7 * Math.cos(t * 2);
-      array.visible = page === 1 || page === 3;
-      if (array.visible) {
-        const peak = page === 3;
-        array.rotation.set(
-          peak ? 0.28 + 0.18 * Math.cos(t * 1.65) : 0.45 + 0.25 * Math.sin(t * 1.5),
-          peak ? -0.45 + 0.77 * p + 2.7 * (1 - reveal) : t * 0.72 + impulse * 1.1,
-          peak ? 0.03 : -0.24,
-        );
-        array.position.y = peak ? -0.08 : -0.11;
-        for (let i = 0; i < count; i++) {
-          const day = data.days[i];
-          const weight = day.tokens / data.peak.tokens;
-          const a = angle(i);
-          const selected = peak && i === index;
-          const r = selected ? 0 : 1.81;
-          const h = peak ? (selected ? 2.3 : 0.17 + weight * 1.26) : 0.16 + Math.sqrt(weight) * 0.79;
-          const y = h * (0.04 + 0.96 * ease((p - (0.27 * i) / count) * 4));
-          const bottom = peak ? -1.31 : -0.73;
-          stamp.position.set(r * Math.sin(a), bottom + y / 2, r * Math.cos(a));
-          stamp.rotation.set(0, a, 0);
-          const w = selected ? 0.54 : dayWidth;
-          stamp.scale.set(w, y, selected ? 0.54 : 0.22);
-          stamp.updateMatrix();
-          bars.setMatrixAt(i, stamp.matrix);
-          const hot = selected || (!peak && day.day >= data.streak.start && day.day <= data.streak.end);
-          bars.setColorAt(i, heat.setHex(hot ? 0xfe0423 : 0x56658d));
-          stamp.position.y = bottom + y;
-          stamp.scale.y = selected ? 0.088 : 0.027;
-          stamp.updateMatrix();
-          tips.setMatrixAt(i, stamp.matrix);
-          tips.setColorAt(i, bright.setHex(hot ? 0xffccad : ice));
-        }
-        for (const batch of [bars, tips]) {
-          batch.instanceMatrix.needsUpdate = true;
-          batch.instanceColor!.needsUpdate = true;
-          batch.frustumCulled = false;
+    const trace = ease((t - 11.7) / 1.3) * (1 - ease((t - 15.35) / 0.94));
+    const count = Math.floor(total * ease((t - 11.6) / 2.18));
+    if (trace > 0 && count > 0) {
+      c.save();
+      c.globalAlpha = trace;
+      c.lineJoin = 'round';
+      for (const { x, y } of route.slice(0, count)) trail.lineTo(x, y);
+      c.lineWidth = 1.24;
+      c.strokeStyle = ink.gold;
+      c.stroke(trail);
+      trail.lineTo((route[count - 1]?.x ?? 0) + 58, 399);
+      trail.lineTo(-44, 415);
+      const ember = c.createLinearGradient(0, 270, 0, 411);
+      ember.addColorStop(0, '#fd334888');
+      ember.addColorStop(1, '#f5464800');
+      c.fillStyle = ember;
+      c.fill(trail);
+      for (let i = 0; i < count; i++) {
+        const { x, y } = route[i];
+        if (i !== peak) continue;
+        c.fillStyle = i === peak ? ink.scarf : ink.paper;
+        c.beginPath();
+        c.arc(x, y, i === peak ? 4 : 1.25, 0, tau);
+        c.fill();
+        if (i === peak) {
+          c.beginPath();
+          c.arc(x, y, 7 + 2 * sin(t * 4.3), 0, tau);
+          c.stroke();
         }
       }
-      renderer.render(scene, camera);
-      return renderer.domElement;
-    },
-    dispose() {
-      const used = new Set<T.BufferGeometry | T.Material>();
-      scene.traverse((obj) => {
-        if (obj instanceof T.InstancedMesh) obj.dispose();
-        if (obj instanceof T.Mesh || obj instanceof T.Points) used.add(obj.geometry);
-        if (obj instanceof T.Mesh || obj instanceof T.Points || obj instanceof T.Sprite)
-          used.add(obj.material);
-      });
-      used.forEach((item) => item.dispose());
-      env.dispose();
-      flare.dispose();
-      renderer.dispose();
-    },
+      c.restore();
+    }
+    const catX = (narrow ? w * 0.733 : w * 0.79) + 6 * sin(t * 0.42);
+    const catY = narrow ? 393 : 367;
+    const cliff = new Path2D();
+    for (let x = -2; x < w + 5; x++) {
+      const dx = x - catX;
+      const y =
+        catY +
+        2 +
+        Math.max(0, -dx - 23) * 0.47 -
+        Math.max(0, dx - 50) * 0.08 +
+        Math.min(1, Math.abs(dx) * 0.027) *
+          (noise(x * 0.024) * 18 + noise(x * 0.066) * 8 + noise(x * 0.21) * 4 + noise(x) * 2);
+      cliff.lineTo(
+        x,
+        Math.min(y, 439 + sin(x * 0.018 + t * 0.2) * 17 + noise(x * 0.03) * 10 + noise(x * 0.19) * 4),
+      );
+    }
+    cliff.lineTo(w, h);
+    cliff.lineTo(0, h);
+    cliff.closePath();
+    const bank = c.createLinearGradient(0, catY, 0, h);
+    bank.addColorStop(0, ink.fur);
+    bank.addColorStop(0.7, ink.black);
+    c.fillStyle = bank;
+    c.fill(cliff);
+    c.save();
+    c.translate(catX, catY);
+    const factor = narrow ? 0.85 : 1.3;
+    c.scale(factor, factor);
+    cat(c, t);
+    c.restore();
+    for (let i = 0; i < 22; i++) {
+      const u = (i * 0.732 + t * (0.018 + 0.017 * random(i + 2))) % 1;
+      const x = u * (w + 60) - 30;
+      const y = 310 + random(i + 16) * 120 + sin(u * 12 + i) * 20;
+      c.save();
+      c.translate(x, y);
+      c.rotate(t * 0.88 + i + sin(t + i));
+      const s = 0.4 + random(i) * 0.69;
+      c.scale(s, s);
+      path(c, 'M-4 0 Q1 -3 5 1 Q0 2 -4 0', i % 3 ? ink.scarf : ink.gold);
+      c.restore();
+    }
+    const pattern = c.createPattern(grain, 'repeat');
+    if (pattern) {
+      c.fillStyle = pattern;
+      c.fillRect(0, 0, w, h);
+    }
   };
 }

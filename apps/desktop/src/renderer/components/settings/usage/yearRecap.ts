@@ -96,33 +96,70 @@ export function recapScenes(
   const date = (day: string) => calendar.format(new Date(day));
   const span = (start: string, end: string) =>
     start === end ? date(start) : date(start) + ' – ' + date(end);
-  const number = new Intl.NumberFormat(language);
-  const tokens = (value: number) => number.format(value) + ' tokens';
-  const active = number.format(data.days.length);
-  const run = number.format(data.streak.length);
+  const locale = new Intl.Locale(language).language;
+  const days = new Intl.NumberFormat(language, { style: 'unit', unit: 'day', unitDisplay: 'long' });
+  const dayCount = (n: number) => days.format(n).replace(/(\d)(天|日|일)/u, '$1 $2');
+  const active = dayCount(data.days.length);
+  const run = dayCount(data.streak.length);
   const share = new Intl.NumberFormat(language, { style: 'percent', maximumFractionDigits: 2 });
+  const tokens = (n: number) => formatRecapTokens(n, language);
+  const exact = (n: number) => new Intl.NumberFormat(language).format(n) + ' tokens';
+  const year = String(data.year) + (locale === 'zh' || locale === 'ja' ? ' 年' : locale === 'ko' ? '년' : '');
+  const dates = span(data.first, data.through);
   return [
-    { title: labels.title, value: String(data.year), note: labels.first + ' · ' + date(data.first) },
-    { title: labels.active, value: active, note: labels.streak + ' · ' + run },
+    { title: labels.title, value: year, note: labels.first + ' · ' + date(data.first) },
+    data.streak.length === data.days.length && data.cacheRead !== undefined
+      ? { title: labels.streak, value: run, note: span(data.streak.start, data.streak.end) }
+      : {
+          title: labels.active,
+          value: active,
+          note: data.cacheRead === undefined ? dates : labels.streak + ' · ' + run,
+        },
     data.cacheRead === undefined
       ? { title: labels.streak, value: run, note: span(data.streak.start, data.streak.end) }
       : {
           title: labels.cache,
           value: share.format(data.cacheRead / data.total),
           note: tokens(data.cacheRead),
+          exact: exact(data.cacheRead),
         },
-    { title: labels.peak, value: date(data.peak.day), note: tokens(data.peak.tokens) },
+    {
+      title: labels.peak,
+      value: tokens(data.peak.tokens),
+      note: date(data.peak.day),
+      exact: exact(data.peak.tokens),
+    },
     {
       title: labels.title,
       value: tokens(data.total),
-      note: span(data.first, data.through),
+      note: dates,
+      exact: exact(data.total),
       stats: [
         [labels.active, active],
-        [labels.streak, run],
+        data.cacheRead !== undefined && data.streak.length === data.days.length
+          ? [labels.cache, share.format(data.cacheRead / data.total)]
+          : [labels.streak, run],
         [labels.peak, date(data.peak.day)],
       ],
     },
   ];
+}
+
+export function formatRecapTokens(value: number, language: string) {
+  const formatted = new Intl.NumberFormat(language, {
+    notation: 'compact',
+    maximumFractionDigits: 2,
+    useGrouping: true,
+  });
+  const parts = formatted.formatToParts(value);
+  const magnitude = parts.find((p) => p.type === 'compact');
+  if (!magnitude) return new Intl.NumberFormat(language).format(value) + ' tokens';
+  const compact = parts
+    .map((part) => (part === magnitude ? ' ' + part.value : part.value))
+    .join('')
+    .replace(/\s+/gu, ' ')
+    .trim();
+  return compact + ' tokens';
 }
 
 export type RecapScene = ReturnType<typeof recapScenes>[number];
