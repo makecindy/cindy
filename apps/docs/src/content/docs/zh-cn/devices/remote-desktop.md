@@ -27,8 +27,8 @@ sources:
   - "apps/remote-daemon/src/platform/defaultAdapter.ts"
   - "packages/device-link/src/remoteDesktopViewerSession.ts"
   - "docs/faq.md"
-verified: 2026-12-17
-verifiedRevision: 8edc53f55a1f2ecbaf942c90d7e87f36661a2ba7
+verified: 2026-12-18
+verifiedRevision: c6ba627a31c166c4a3b3ebcfd562a49b7e9753b2
 ---
 
 要自己看屏幕、点击或输入，打开 **远程桌面**。要让 Cindy 在另一台电脑上构建项目、跑测试，直接在那台电脑上新建任务就行，远程桌面可以保持关闭。
@@ -45,6 +45,10 @@ verifiedRevision: 8edc53f55a1f2ecbaf942c90d7e87f36661a2ba7
 从另一台电脑查看时，出现 **正在重新连接** 提示后，窗口可能仍显示断线前的画面。此时点击和键盘输入暂停，等连接恢复后再操作。如果被控端结束连接、其他设备接管，或重连最终失败，窗口会清空画面并显示 **已断开** 和原因。要再次连接，先关闭显示 **已断开** 的窗口，再从设备列表选择那台电脑，打开 **远程桌面**。
 
 Windows 上，如果你停止了远程桌面待命服务，并禁用或删除了它的计划任务，Cindy 会为当前账号保留停止状态。要恢复服务，请在 **设置 → 远程连接** 中关闭 **允许远程桌面**，再重新开启。
+
+## 在手机上展开需要悬停的子菜单
+
+如果轻点菜单项无法展开子菜单，打开 **操作 → 操作方式**，选择 **触控板**。滑动手指，把指针移到菜单项上停一停，无需点击。子菜单展开后，再把指针移到想选的选项上，轻点一下。
 
 ## Windows 更新后询问网络权限
 
