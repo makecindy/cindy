@@ -834,7 +834,8 @@
     "loadReactorsFailed": "リアクションしたメンバーを読み込めませんでした",
     "unknownMember": "メンバー",
     "you": "あなた",
-    "formerMember": "退出済み"
+    "formerMember": "退出済み",
+    "remaining_other": "ほか {{count}} 人"
   },
   "failureHint": {
     "title": "返信に失敗",

@@ -834,7 +834,8 @@
     "loadReactorsFailed": "暂不可见应者",
     "unknownMember": "群中人",
     "you": "君",
-    "formerMember": "已去"
+    "formerMember": "已去",
+    "remaining_other": "另有 {{count}} 人"
   },
   "failureHint": {
     "title": "复语未遂",

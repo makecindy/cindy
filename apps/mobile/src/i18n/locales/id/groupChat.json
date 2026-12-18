@@ -834,7 +834,8 @@
     "loadReactorsFailed": "Tidak dapat memuat siapa yang bereaksi",
     "unknownMember": "Anggota",
     "you": "Kamu",
-    "formerMember": "Mantan anggota"
+    "formerMember": "Mantan anggota",
+    "remaining_other": "dan {{count}} orang lainnya"
   },
   "failureHint": {
     "title": "Rekan gagal membalas",
