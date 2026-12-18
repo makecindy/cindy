@@ -54,6 +54,8 @@ it.skipIf(process.platform !== 'darwin')(
       for (const args of [
         [],
         ['--check'],
+        ['--editable-check'],
+        ['--editable-at', '42', '100'],
         ['--handoff-qr'],
         ['--privacy-input'],
         ['--away-guard'],
@@ -192,6 +194,9 @@ FileHandle.standardOutput.write(bitmap.representation(using: .png, properties: [
     const result = await invoke(['--handoff-qr'], Buffer.concat([Buffer.from(`${png.length}\n`), png]));
     expect(result).toMatchObject({ codes: [{ text: 'https://example.com/handoff-test' }] });
     expect(await invoke(['--handoff'], '{"op":"windows"}\n')).toEqual({ error: 'locked' });
+    expect((await exec(binary, ['--editable-check'], { timeout: 5000 })).stdout.trim()).toBe('editable-v1');
+    await expect(exec(binary, ['--editable-at', '42', '100'], { timeout: 5000 }))
+      .rejects.toMatchObject({ code: 2, stdout: '' });
     expect(await invoke(['--handoff-qr'], '0\n')).toEqual({ error: 'invalid' });
   } finally {
     await rm(directory, { recursive: true, force: true });

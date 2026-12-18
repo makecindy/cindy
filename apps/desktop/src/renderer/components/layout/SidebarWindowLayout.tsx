@@ -50,7 +50,12 @@ export function SidebarWindowLayout() {
     makerChatStore.initGlobalListeners({ ownsRemoteAuthRetry: false, ownsRemoteListCache: false });
   }, []);
   const isMac = window.electronAPI?.platform === 'darwin';
-  const [ctx, setCtx] = useState<SidebarWindowContext | null>(null);
+  const [ctx, setContextState] = useState<SidebarWindowContext | null>(null);
+  const contextRef = useRef<SidebarWindowContext | null>(null);
+  const setCtx = useCallback((next: SidebarWindowContext | null) => {
+    contextRef.current = next;
+    setContextState(next);
+  }, []);
   const [activeNamedView, setActiveNamedView] = useState(false);
   const handleActiveTabChange = useCallback((id: string | null) => {
     setActiveNamedView(getGlobalTabs().some(tab => tab.id === id &&
@@ -65,10 +70,11 @@ export function SidebarWindowLayout() {
 
   useEffect(() => {
     let cancelled = false;
+    const initialRevision = contextRevisionRef.current;
     void window.electronAPI.rightSidebarWindow
       .getContext()
       .then((initial) => {
-        if (!cancelled) setCtx((prev) => prev ?? initial);
+        if (!cancelled && contextRevisionRef.current === initialRevision && !contextRef.current) setCtx(initial);
       })
       .catch((err) => log.warn('getContext failed', err));
     const offCtx = window.electronAPI.rightSidebarWindow.onContextChanged((next) => {
@@ -98,7 +104,7 @@ export function SidebarWindowLayout() {
       offTabHandoff();
       offYield?.();
     };
-  }, []);
+  }, [setCtx]);
 
   useEffect(() => {
     return window.electronAPI.onLocaleChanged?.(setDisplayLocale) ?? undefined;
@@ -171,7 +177,7 @@ export function SidebarWindowLayout() {
       clearRetryTimer();
       offVisibility();
     };
-  }, []);
+  }, [setCtx]);
 
   const sessionId = ctx?.available ? ctx.sessionId : null;
   const interactiveSessionId = windowVisible ? sessionId : null;
@@ -189,9 +195,18 @@ export function SidebarWindowLayout() {
   }, [interactiveSessionId]);
 
   useEffect(() => {
-    return window.electronAPI.rightSidebarWindow.onCommand((cmd) => {
-      void executeSidebarCommand(cmd).catch((err) => log.warn('sidebar command failed', err));
+    let mounted = true;
+    const off = window.electronAPI.rightSidebarWindow.onCommand((cmd) => {
+      const visibilityRevision = visibilityRevisionRef.current;
+      void executeSidebarCommand(cmd, undefined, (targetSessionId) =>
+        mounted && visibilityRevisionRef.current === visibilityRevision &&
+        contextRef.current?.available === true && contextRef.current.sessionId === targetSessionId)
+        .catch((err) => log.warn('sidebar command failed', err));
     });
+    return () => {
+      mounted = false;
+      off();
+    };
   }, []);
 
   useCloseShortcutShellOwner();

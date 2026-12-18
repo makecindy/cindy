@@ -76,6 +76,8 @@ describe('RipgrepSearcher brace glob real rg equivalence', () => {
     await fs.mkdir(path.join(dir, 'nested'), { recursive: true });
     const needle = 'BRACE_GLOB_EQUIVALENCE_NEEDLE';
     const fixtures: Array<[string, string]> = [
+      ['flow.mmd', `graph LR; A-->${needle}\n`],
+      ['graph.Mermaid', `graph LR; A-->${needle}\n`],
       ['code.ts', `const a = "${needle}";\n`],
       ['UPPER.TXT', `line ${needle}\n`],
       ['nested/Readme.Md', `# ${needle}\n`],
@@ -105,6 +107,8 @@ describe('RipgrepSearcher brace glob real rg equivalence', () => {
       'app.csproj.user:1',
       'code.ts:1',
       'custom.gitignore:1',
+      'flow.mmd:1',
+      'graph.Mermaid:1',
       'nested/MAKEFILE:1',
       'nested/Readme.Md:1',
     ];

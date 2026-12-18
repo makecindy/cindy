@@ -19,6 +19,7 @@ vi.mock('../chatHistorySearch.js', () => ({
 }));
 
 import { searchConversations } from '../conversationSearch.js';
+import { searchCompanionHistory } from '../ipc/botHistoryCore.js';
 import { executeConversationSearch } from '../ipc/search.js';
 import { runDeviceLinkInvokeContext } from '../../device-link/invoke-context.js';
 import { cjkSeg } from '../cjkSeg.js';
@@ -121,6 +122,7 @@ function createSearchDb(): Database.Database {
       active_turn_started_at INTEGER,
       active_turn_pid INTEGER,
       last_turn_ended_at INTEGER,
+      last_turn_inbox_policy TEXT,
       list_preview TEXT,
       list_preview_role TEXT,
       list_message_count INTEGER,
@@ -652,6 +654,78 @@ it('returns each search hit with its own ordered task tags', async () => {
     ]);
     expect(tags.b).toMatchObject([{ id: 'red' }]);
     expect(tags.untagged).toEqual([]);
+  } finally {
+    clearCurrentDbClient(client);
+    db.close();
+  }
+});
+
+it('merges cloud companion hits into searchConversations and searchCompanionHistory while deduplicating local and removed rows', async () => {
+  const db = createSearchDb();
+  const client = makeSearchDbClient(db);
+  setCurrentDbClient(client, 'test-user');
+  mocks.searchChatHistoryHybrid.mockResolvedValue({
+    hits: [],
+    vectorUsed: false,
+    vectorSkipReason: 'disabled',
+    nextOffset: null,
+    hasMore: false,
+    poolSize: 0,
+    poolCapped: false,
+  });
+  try {
+    insertSearchSession(db, 'bot-main', 5_000, null);
+    db.exec(`
+      CREATE VIRTUAL TABLE messages_fts USING fts5(message_id UNINDEXED, content);
+      UPDATE sessions SET title = 'Mia', cleared_at = 200 WHERE id = 'bot-main';
+      INSERT INTO bot_profiles (id, display_name, status) VALUES ('bot-mia', 'Mia', 'active');
+      INSERT INTO bot_session_links (session_id, bot_id, role) VALUES ('bot-main', 'bot-mia', 'canonical');
+      INSERT INTO messages (id, client_id, session_id, role, content, created_at, rewind_at) VALUES
+        ('loc-1', 'cloud-history:c-dup', 'bot-main', 'user', 'espresso duplicate', 1000, NULL),
+        ('loc-2', 'local-2', 'bot-main', 'assistant', 'espresso rewound', 2000, 2500);
+    `);
+    const cloudHits = [
+      { teammateId: 'bot-mia', messageId: 'c-cleared', role: 'user' as const, text: 'espresso before clear', createdAt: 100 },
+      { teammateId: 'bot-mia', messageId: 'c-dup', role: 'user' as const, text: 'espresso duplicate', createdAt: 1000 },
+      { teammateId: 'bot-mia', messageId: 'c-rewound', role: 'assistant' as const, text: 'espresso rewound', createdAt: 2000 },
+      { teammateId: 'bot-mia', messageId: 'c-archive', role: 'assistant' as const, text: 'espresso from cloud archive', createdAt: 3000 },
+    ];
+
+    const globalResult = await searchConversations(
+      { query: 'espresso', semanticMode: 'keyword' },
+      { readClient: () => client, searchCloudCompanions: async () => cloudHits },
+    );
+    expect(globalResult.results).toHaveLength(1);
+    expect(globalResult.results[0]?.session.id).toBe('bot-main');
+    expect(globalResult.results[0]?.contentHits.map(hit => [hit.messageId, hit.role])).toEqual([
+      ['cloud:c-archive', 'assistant'],
+    ]);
+
+    const explicitResult = await searchConversations(
+      { query: '"cloud archive"', semanticMode: 'keyword' },
+      { readClient: () => client, searchCloudCompanions: async () => cloudHits },
+    );
+    expect(explicitResult.results).toHaveLength(1);
+    expect(explicitResult.results[0]?.contentHits.map(hit => hit.messageId)).toEqual(['cloud:c-archive']);
+
+    const botHistoryResult = await searchCompanionHistory(
+      { client, assertCurrent: () => undefined },
+      'bot-mia',
+      'espresso',
+      10,
+      { searchCloudCompanions: async () => cloudHits },
+    );
+    expect(botHistoryResult.results).toHaveLength(1);
+    expect(botHistoryResult.results[0]?.contentHits.map(hit => hit.messageId)).toEqual(['cloud:c-archive']);
+
+    const failOpenResult = await searchCompanionHistory(
+      { client, assertCurrent: () => undefined },
+      'bot-mia',
+      'espresso',
+      10,
+      { searchCloudCompanions: async () => { throw new Error('CLOUD_OFFLINE'); } },
+    );
+    expect(failOpenResult.results).toEqual([]);
   } finally {
     clearCurrentDbClient(client);
     db.close();

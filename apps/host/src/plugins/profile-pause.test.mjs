@@ -14,6 +14,7 @@ import { ownerScopedPath } from '../../../desktop/src/main/dataOwnerPath.ts';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { configureGhostSnapshotProcess } from '../../../desktop/src/main/cindy-brain/ghostSnapshotCapability.ts';
 import { pluginInstanceRegistryPath } from '../../../desktop/src/main/cindy-brain/pluginInstanceRegistry.ts';
+import { PROVISIONING_STATE_FILE, readBuiltinTombstones } from '../../../desktop/src/main/cindy-brain/builtinGhostProvisioner.ts';
 import { GhostInstallReceiptStore } from '../../../desktop/src/main/cindy-brain/ghostInstallReceipt.ts';
 import { installedGhostPhysicalRelId } from '../../../desktop/src/shared/pluginIdentity.ts';
 import { GhostRuntime } from '../../../desktop/src/main/cindy-brain/runtime/GhostRuntime.ts';
@@ -143,6 +144,7 @@ async function fixture(t, { executable, resident = true, node = false, services 
     retiredPlugin = ghost;
     const receipts = new GhostInstallReceiptStore(() => manager.approvalStateRoot());
     await receipts.writePendingMutation(installedGhostPhysicalRelId(ghost), { kind: 'uninstall', builtinTombstone: true });
+    await fs.writeFile(root('cindy-brain', PROVISIONING_STATE_FILE), '{broken', { flag: 'wx' });
   }
   if (restartWithJournal) {
     const removal = await manager.uninstall(installedGhostPhysicalRelId(installed.ghost));
@@ -515,6 +517,19 @@ test('stopping a still-loading logic page rejects its startup waiter', async t =
   assert.equal(runtime.stateOf(f.id), 'off');
 });
 
+test('a logic page refused while maintenance is closing leaves no pending sandbox work behind', async t => {
+  installBrowserSubstitute(t);
+  const f = await fixture(t, { resident: false });
+  const sandbox = createHeadlessPluginSandbox({
+    ownerKey: () => 'fixture', isCurrent: () => true, bridgeSource: '', maintenanceClosed: () => true,
+    send: async () => ({ ok: true }), pageHandler: () => () => new Response(),
+  });
+  t.after(() => sandbox.close());
+  const runtime = new GhostRuntime({ adapter: sandbox.adapter, onStateChanged() {} });
+  assert.equal((await runtime.spawn(f.runtime.getGhost(f.id))).ok, false);
+  assert.equal(sandbox.inFlightCount(), 0);
+});
+
 test('plugin runtime closes the browser even when a logic-page binding never settles', { timeout: 5_000 }, async t => {
   const installing = Promise.withResolvers();
   const cleanupBinding = Promise.withResolvers();
@@ -824,6 +839,15 @@ test('a retained built-in uninstall leaves other approved residents available', 
   const denied = await f.runtime.callTool({ ghostId: quarantined, tool: 'echo', args: {} });
   assert.equal(denied.ok, false);
   assert.notEqual(denied.errorCode, 'PRECONDITION_FAILED');
+  const stateFile = f.root('cindy-brain', PROVISIONING_STATE_FILE);
+  assert.equal(await fs.readFile(stateFile, 'utf8'), '{broken');
+  assert.deepEqual(f.cleaned, []);
+  await fs.unlink(stateFile);
+  await f.manager.retryInterruptedMutationsAfterDbReady();
+  assert.equal(store.readPendingMutationSync(physical).state, 'missing');
+  assert.deepEqual(readBuiltinTombstones(f.root('cindy-brain')), [f.retiredPlugin.manifest.id]);
+  assert.deepEqual(f.cleaned, [quarantined]);
+  assert.equal((await f.call({ node: true })).result?.ok, true);
 });
 
 test('a resident whose approval was revoked during the hold stays off', realPage, async t => {

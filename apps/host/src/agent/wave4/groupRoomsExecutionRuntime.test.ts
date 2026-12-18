@@ -200,7 +200,7 @@ async function fixture(t: TestContext, local = false, legacy = false) {
         localBlob: unexpected, get: unexpected, put: unexpected, fetchPublic: unexpected, fetchFromDevice: unexpected },
       queries: {
         status: unexpected, ownedBots: unexpected, joined: unexpected, changed: unexpected, resolveToken: unexpected, preview: unexpected,
-        projections: { mask: unexpected, mentions: unexpected, thread: unexpected, listThreads: unexpected, readers: unexpected },
+        projections: { mask: unexpected, mentions: unexpected, thread: unexpected, listThreads: unexpected, readers: unexpected, reactorsPage: unexpected },
         group: { cached: unexpected, hidden: unexpected, isLocal: unexpected, canDisplayCached: unexpected,
           local: unexpected, detail: unexpected, forget: unexpected, save: unexpected, missingOrDenied: unexpected },
         mutateMask: unexpected, markMentions: unexpected, markThread: unexpected, reactorPage: unexpected,

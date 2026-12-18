@@ -4,6 +4,7 @@ import {
   DIAGNOSTIC_QUEUE_STORAGE_KEY,
   type DiagnosticUploadPermission,
 } from '@cindy/maker-shared/diagnostic-events';
+import type { StoredCrashDiagnosticsSnapshot } from './nativeCrashDiagnostics';
 import { AUTO_DIAGNOSTICS_PREFERENCE_KEY } from './autoDiagnosticsSettingsStore';
 import { buildMediaUploadFailureDiagnostic, buildJsErrorDiagnostic } from './structuredDiagnosticEvents';
 import {
@@ -83,6 +84,8 @@ function setup(options: {
   channelUnknown?: boolean;
   initialAppState?: string;
   nativeBuildVersion?: string | null;
+  readStoredCrashes?: () => Promise<StoredCrashDiagnosticsSnapshot>;
+  acknowledgeStoredCrashes?: (ids: { nativeIds?: string[]; jsIds?: string[] }) => Promise<void>;
 } = {}) {
   const scheduler = manualScheduler();
   const queueStorage = memoryStorage(options.queue ? { [DIAGNOSTIC_QUEUE_STORAGE_KEY]: options.queue } : {});
@@ -120,6 +123,8 @@ function setup(options: {
     getLocale: () => 'zh-CN',
     readSnapshotCounters: () => ({ appState: 'active', networkType: 'wifi', status: 'online' }),
     startStallMonitor,
+    ...(options.readStoredCrashes ? { readStoredCrashes: options.readStoredCrashes } : {}),
+    ...(options.acknowledgeStoredCrashes ? { acknowledgeStoredCrashes: options.acknowledgeStoredCrashes } : {}),
   });
   return {
     diagnostics,
@@ -558,5 +563,170 @@ describe('manual upload', () => {
     await env.diagnostics.sendSnapshot();
     const stall = env.bodies()[0]!.__logs__.find((log) => log.code === 'JS_STALL_SEVERE')!;
     expect(JSON.parse(stall.msg)).toMatchObject({ route: '/sessions/[sessionId]', meta: { durationMs: 7500, appState: 'active', foregroundElapsedMs: 50 } });
+  });
+
+  it('acknowledges unreported native and launch JS crashes only after upload confirms delivery, preserving them across consent denial and disable', async () => {
+    const stored: StoredCrashDiagnosticsSnapshot = {
+      nativeCrashes: [
+        {
+          id: 'exit:1:99',
+          source: 'exit_info',
+          timestampMs: 1_750_000_000_000 - 30_000,
+          pid: 99,
+          reason: 'native_crash',
+          status: 11,
+          foreground: true,
+          pssBucket: '512m-1g',
+          detailTrace: 'should-not-leak',
+          autoReported: false,
+        },
+      ],
+      launchJsCrashes: [
+        {
+          id: 'launch-js:1:uncaught:TypeError:1:42',
+          timestampMs: 1_750_000_000_000 - 20_000,
+          kind: 'uncaught',
+          name: 'TypeError',
+          line1: 1,
+          column1: 42,
+          autoReported: false,
+        },
+      ],
+    };
+    const acknowledge = vi.fn(async ({ nativeIds, jsIds }: { nativeIds?: string[]; jsIds?: string[] }) => {
+      for (const item of stored.nativeCrashes) if (nativeIds?.includes(item.id)) item.autoReported = true;
+      for (const item of stored.launchJsCrashes) if (jsIds?.includes(item.id)) item.autoReported = true;
+    });
+    const env = setup({
+      channel: { isBeta: true },
+      permission: 'denied',
+      readStoredCrashes: async () => ({
+        nativeCrashes: stored.nativeCrashes.map((item) => ({ ...item })),
+        launchJsCrashes: stored.launchJsCrashes.map((item) => ({ ...item })),
+      }),
+      acknowledgeStoredCrashes: acknowledge,
+    });
+    await env.diagnostics.start();
+    env.diagnostics.setAuthScope('acct-1');
+    await flushPromises();
+    expect(acknowledge).not.toHaveBeenCalled();
+    expect(env.diagnostics.getState().pendingCount).toBe(2);
+
+    await env.scheduler.advance(2_000);
+    await flushPromises();
+    expect(env.diagnostics.getState().pendingCount).toBe(0);
+    expect(acknowledge).not.toHaveBeenCalled();
+
+    env.setPermission('allowed');
+    await env.diagnostics.setUserEnabled(false);
+    await env.diagnostics.setUserEnabled(true);
+    await flushPromises();
+    expect(env.diagnostics.getState().pendingCount).toBe(2);
+    expect(acknowledge).not.toHaveBeenCalled();
+
+    const result = await env.diagnostics.sendSnapshot();
+    expect(result.kind).toBe('uploaded');
+    expect(acknowledge).toHaveBeenCalledExactlyOnceWith({
+      nativeIds: ['exit:1:99'],
+      jsIds: ['launch-js:1:uncaught:TypeError:1:42'],
+    });
+    const logs = env.bodies()[0]!.__logs__;
+    expect(logs.map((log) => log.code)).toContain('NATIVE_PROCESS_CRASH');
+    expect(logs.map((log) => log.code)).toContain('JS_LAUNCH_UNCAUGHT_ERROR');
+    expect(JSON.stringify(logs)).not.toContain('should-not-leak');
+  });
+
+  it('includes stored native and launch JS crashes in manual uploadRecord even when auto-diagnostics is off', async () => {
+    const env = setup({
+      readStoredCrashes: async () => ({
+        nativeCrashes: [
+          {
+            id: 'java:1:88',
+            source: 'uncaught_java',
+            timestampMs: 1_750_000_000_000 - 5_000,
+            pid: 88,
+            reason: 'java_crash',
+            status: 0,
+            foreground: true,
+            exceptionClass: 'java.lang.NullPointerException',
+            autoReported: false,
+          },
+        ],
+        launchJsCrashes: [],
+      }),
+    });
+    await env.diagnostics.start();
+    expect(env.diagnostics.getState().enabled).toBe(false);
+    const result = await env.diagnostics.uploadRecord();
+    expect(result.kind).toBe('uploaded');
+    const logs = env.bodies()[0]!.__logs__;
+    expect(logs.map((log) => log.code)).toEqual(['NATIVE_JAVA_CRASH', 'MANUAL_SNAPSHOT']);
+    expect(JSON.parse(logs[0]!.msg).meta).toMatchObject({
+      source: 'uncaught_java',
+      reason: 'java_crash',
+      errorName: 'java.lang.NullPointerException',
+      fatal: true,
+    });
+    expect(JSON.parse(logs[1]!.msg).meta.crashCount).toBe(1);
+  });
+
+  it('re-attaches recent stored crash summaries when user explicitly taps uploadRecord while enabled', async () => {
+    const env = setup({
+      channel: { isBeta: true },
+      readStoredCrashes: async () => ({
+        nativeCrashes: [
+          {
+            id: 'exit:2:77',
+            source: 'exit_info',
+            timestampMs: 1_750_000_000_000 - 10_000,
+            pid: 77,
+            reason: 'anr',
+            status: 0,
+            foreground: true,
+            pssBucket: '256m-512m',
+            autoReported: true,
+          },
+        ],
+        launchJsCrashes: [],
+      }),
+    });
+    await env.diagnostics.start();
+    env.diagnostics.setAuthScope('acct-1');
+    await flushPromises();
+    expect(env.diagnostics.getState().pendingCount).toBe(0);
+    const result = await env.diagnostics.uploadRecord();
+    expect(result.kind).toBe('uploaded');
+    const logs = env.bodies()[0]!.__logs__;
+    expect(logs.map((log) => log.code)).toEqual(['NATIVE_ANR', 'MANUAL_SNAPSHOT']);
+  });
+
+  it('does not record or acknowledge crashes if diagnostics are disabled while reading stored crashes', async () => {
+    let resolveRead!: (value: StoredCrashDiagnosticsSnapshot) => void;
+    const acknowledge = vi.fn(async () => undefined);
+    const env = setup({
+      channel: { isBeta: true },
+      readStoredCrashes: () => new Promise((resolve) => { resolveRead = resolve; }),
+      acknowledgeStoredCrashes: acknowledge,
+    });
+    await env.diagnostics.start();
+    await env.diagnostics.setUserEnabled(false);
+    resolveRead({
+      nativeCrashes: [
+        {
+          id: 'exit:3:66',
+          source: 'exit_info',
+          timestampMs: 1_750_000_000_000 - 2_000,
+          pid: 66,
+          reason: 'low_memory',
+          status: 9,
+          foreground: true,
+          autoReported: false,
+        },
+      ],
+      launchJsCrashes: [],
+    });
+    await flushPromises();
+    expect(env.diagnostics.getState().pendingCount).toBe(0);
+    expect(acknowledge).not.toHaveBeenCalled();
   });
 });
