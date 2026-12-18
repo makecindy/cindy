@@ -2,6 +2,7 @@ export { parseGeminiInputRateLimit } from './geminiInputRateLimit.js';
 
 export const UPSTREAM_SERVER_ERROR_REASON = 'upstream-server-error';
 export const REQUEST_BUDGET_EXCEEDED_REASON = 'request_budget_exceeded';
+export const PI_IMAGE_COUNT_EXCEEDED_REASON = 'pi-image-count-exceeded';
 export const CLAUDE_SESSION_LOGIN_MISMATCH_REASON = 'claude-session-login-mismatch';
 export const REMOTE_COMPACT_ENCRYPTED_CONTENT_REASON = 'remote-compact-encrypted-content';
 export const PROVIDER_SAFETY_REFUSAL_REASON = 'provider-safety-refusal';

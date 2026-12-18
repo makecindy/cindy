@@ -788,6 +788,7 @@
     "acpExecutorStepInterrupted": "Le moteur du plugin a rencontré une erreur interne d’état d’exécution, interrompant cette réponse. Réessayez ou continuez dans cette tâche pour démarrer un nouveau processus du moteur.",
     "companionModelRequired": "Aucun modèle n’est disponible pour cet ami sur son ordinateur principal. Sur cet ordinateur, choisissez un modèle activé dans Réglages → Fournisseurs de modèles → Routage intelligent → Modèles des amis, puis réessayez d’envoyer le message initial.",
     "replyFailed": "Impossible de terminer la réponse",
+    "piImageCountExceeded": "Cette demande contient trop d’images. Les captures d’écran précédentes de la conversation sont aussi comptées. Pour continuer, créez une nouvelle tâche avec seulement les images nécessaires.",
     "geminiSwitchSuggestion": "Le fournisseur recommande de passer à Gemini. Choisissez un modèle, puis renvoyez le message.",
     "thirdPartyUsageLimit": "Limite des modèles tiers atteinte",
     "usageLimitReached": "Le compte du modèle a atteint sa limite d'utilisation",

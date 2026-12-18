@@ -20,6 +20,7 @@ import {
   isTlsCertificateError,
   TLS_CERTIFICATE_ERROR_REASON,
   matchesDeterministicUsageExhaustionText,
+  PI_IMAGE_COUNT_EXCEEDED_REASON,
   PROVIDER_SAFETY_REFUSAL_REASON,
   redactSensitiveText,
   type NonSecretErrorSignals,
@@ -800,13 +801,34 @@ function isPiConcurrencyLimit(message: string): boolean {
     && !matchesDeterministicUsageExhaustionText(message);
 }
 
-function piAssistantErrorOf(rawError: string): PiPendingAssistantError {
+const confirmedPiImageCountRejections = new WeakSet<PiPendingAssistantError>();
+
+function isPiImageCountRejection(rawError: string): boolean {
+  if (!rawError.startsWith('400:') || rawError.length > 4_096) return false;
+  try {
+    const body = JSON.parse(rawError.slice(4)) as { type?: unknown; code?: unknown; message?: unknown } | null;
+    return body?.type === 'invalid_media' && body.code === 'invalid_media'
+      && body.message === 'too many images in request';
+  } catch {
+    return false;
+  }
+}
+
+function terminalPiImageCountPresentation(error: PiPendingAssistantError): { reason?: string } {
+  if (!confirmedPiImageCountRejections.has(error) || error.reason || error.usageLimit
+    || (error.errorStatus !== undefined && error.errorStatus !== 400)
+    || isTlsCertificateError(error.message) || isNetworkishErrorMessage(error.message)
+    || parseOverloadError(error.message, error.errorStatus)) return {};
+  return { reason: PI_IMAGE_COUNT_EXCEEDED_REASON };
+}
+
+function piAssistantErrorOf(rawError: string, fromSdkError = false): PiPendingAssistantError {
   const signals = extractNonSecretErrorSignals(rawError);
   const errorStatus = signals.errorStatus ?? (isPiInvalidRequestEnvelope(rawError) ? 400 : undefined);
   const redactedError = redactSensitiveText(rawError);
   const isSafetyRefusal = isProviderSafetyRefusalError(rawError);
   const refusalCategory = isSafetyRefusal ? extractProviderSafetyRefusalCategory(rawError) : undefined;
-  return {
+  const error: PiPendingAssistantError = {
     message: redactedError,
     sdkError: redactedError,
     ...(errorStatus !== undefined ? { errorStatus } : {}),
@@ -824,6 +846,8 @@ function piAssistantErrorOf(rawError: string): PiPendingAssistantError {
             ? { reason: UPSTREAM_STREAM_INTERRUPTED_REASON }
             : {}),
   };
+  if (fromSdkError && isPiImageCountRejection(rawError)) confirmedPiImageCountRejections.add(error);
+  return error;
 }
 
 function applyRejectedContext(ctx: PiTranslateContext, error: { reason?: string; message: string }): void {
@@ -1091,8 +1115,10 @@ function translatePiEventInternal(
       const transientAssistantFailure = !hostInitiatedAbort
         && isPiTransientAssistantFailure(message);
       if (transientAssistantFailure) {
-        const rawError = message.errorMessage?.trim() || fullText.trim() || 'Pi agent request failed';
-        ctx.pendingAssistantError = piAssistantErrorOf(rawError);
+        const sdkError = message.errorMessage?.trim();
+        ctx.pendingAssistantError = sdkError
+          ? piAssistantErrorOf(sdkError, true)
+          : piAssistantErrorOf(fullText.trim() || 'Pi agent request failed');
         if (message.api === 'openai-responses' && !ctx.pendingAssistantError.reason
           && isPiConcurrencyLimit(message.errorMessage ?? '')) {
           ctx.pendingAssistantError.reason = UPSTREAM_OVERLOAD_REASON;
@@ -1388,6 +1414,7 @@ function translatePiEventInternal(
           type: 'error',
           data: {
             ...terminalError,
+            ...(pendingAssistantError ? terminalPiImageCountPresentation(pendingAssistantError) : {}),
             usage,
             piCacheRecoverySafe: ctx.cacheRecoveryHasOutput === false,
             ...(ctx.cacheRecoveryHandled ? { piCacheRecoveryHandled: true } : {}),
@@ -1484,11 +1511,12 @@ function translatePiEventInternal(
         ? event.finalError.trim()
         : null;
       const finalError = rawFinalError
-        ? piAssistantErrorOf(rawFinalError)
+        ? piAssistantErrorOf(rawFinalError, true)
         : ctx.pendingAssistantError ?? piAssistantErrorOf('pi auto-retry failed');
       ctx.pendingAssistantError = null;
       ctx.terminalAssistantErrorEmitted = true;
       applyRejectedContext(ctx, finalError);
+      const hadRecoveryReason = Boolean(finalError.reason);
       if (finalError.reason === UPSTREAM_OVERLOAD_REASON) delete finalError.reason;
       if (!finalError.reason && isTlsCertificateError(finalError.message)) {
         finalError.reason = TLS_CERTIFICATE_ERROR_REASON;
@@ -1507,7 +1535,8 @@ function translatePiEventInternal(
             ...(ctx.cacheRecoveryHandled ? { piCacheRecoveryHandled: true } : {}),
           } : {}),
           isTerminal: true,
-          ...(exhaustedReason ? { reason: exhaustedReason } : {}),
+          ...(exhaustedReason ? { reason: exhaustedReason }
+            : hadRecoveryReason ? {} : terminalPiImageCountPresentation(finalError)),
         },
         source: 'pi',
       });

@@ -116,6 +116,19 @@ describe('resolveSessionTailBanner — error-tail', () => {
     });
   });
 
+  it('explains a Pi image-count refusal only when the settled host tags the error', () => {
+    const message = '400: {"message":"too many images in request","type":"invalid_media","code":"invalid_media"}';
+    for (const reason of ['pi-image-count-exceeded', undefined]) {
+      const row = errorRow('img-limit', '2026-01-01T00:00:02.000Z', { message, reason });
+      const state = resolveSessionTailBanner(baseInput({ messages: [row] }));
+      expect(state).toMatchObject({
+        kind: 'error-tail', rawError: message, continueKind: 'error', retryable: true,
+        text: i18n.t(reason ? 'session.tail.piImageCountExceeded' : 'session.tail.replyFailed'),
+      });
+      expect(findRetryableDismissedErrorTailClientId([row], new Set(['img-limit']))).toBeNull();
+    }
+  });
+
   it('keeps a persisted error tail visible before current-connection metadata sync', () => {
     const state = resolveSessionTailBanner(baseInput({
       messages: [errorRow('e1', '2026-01-01T00:00:02.000Z', { message: 'boom' })],
