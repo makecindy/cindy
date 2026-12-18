@@ -1,9 +1,9 @@
-import type { createPluginTransferRoutes } from '../agent/wave4/plugin43/transfers.js';
+import type { PluginTransferReader } from '../agent/wave4/plugin43/transfers.js';
 import { PLUGIN_AUTHOR_RESULT_FIELDS, pluginAuthorIpcBindings, type PluginAuthorIpcDeps } from '../ipc-bindings/plugin-author.js';
 import type { HostFamilyAssembly, HostOwnerIngressPorts } from './context.js';
 
 export type HostPluginAuthorAssemblyPorts = Omit<PluginAuthorIpcDeps['pluginAuthor'], keyof HostOwnerIngressPorts | 'readTransfer'> & {
-  transfers?: Pick<ReturnType<typeof createPluginTransferRoutes>, 'readTransfer'>;
+  transfers?: PluginTransferReader;
 };
 
 declare module './family-ports.js' {
@@ -19,7 +19,7 @@ export const pluginAuthorFamily = {
       ...ctx.pluginAuthor, ...ctx.ownerIngress,
       readTransfer: (method, id, request) => {
         const transfers = ctx.pluginAuthor?.transfers;
-        return transfers ? transfers.readTransfer(method, id, request)
+        return transfers?.owns(method) ? transfers.readTransfer(method, id, request)
           : request.platformClient?.readPluginTransfer(method, id, request.signal);
       },
     },

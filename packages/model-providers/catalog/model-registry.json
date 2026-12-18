@@ -1,6 +1,6 @@
 {
   "schemaVersion": 6,
-  "updatedAt": "2026-12-16T21:49:59.000Z",
+  "updatedAt": "2026-12-18T04:16:47.000Z",
   "models": [
     {
       "id": "openai/gpt-6.2-sol",
@@ -26496,7 +26496,8 @@
       ],
       "modelIds": [
         "amazon-ergo-1.0",
-        "deepseek-v4.1-flash-ultra-fast"
+        "deepseek-v4.1-flash-ultra-fast",
+        "deepseek-v4.1-flash-fast"
       ]
     },
     {
@@ -26538,7 +26539,8 @@
       "modelIds": [
         "glm-5.4",
         "minimax-m4",
-        "beam-contributor"
+        "beam-contributor",
+        "deepseek-v4.1-flash-fast"
       ]
     },
     {

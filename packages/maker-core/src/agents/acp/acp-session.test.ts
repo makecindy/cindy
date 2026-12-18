@@ -4,6 +4,7 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ACP_MODEL_NOT_OFFERED_MESSAGE, parseAgentErrorCode } from '@cindy/maker-shared/error-redaction';
+import { isAgentTaskToolCall, parseMessageToolUse } from '@cindy/maker-shared/message-normalize';
 import type { AgentEvent, InteractionDecision, InteractionRequest } from '../../types/events.js';
 import { NotSupportedError } from '../../types/capabilities.js';
 import {
@@ -1080,6 +1081,52 @@ describe('AcpSession turns', () => {
       expect(textEvents.filter(event => event.isFinal === isFinal).map(event => event.text).join('')).toBe(expected);
     }
     await session.close();
+  });
+
+  it.each(['Task', 'Agent'])('keeps an ordinary ACP %s out of Claude subagent history without optional metadata', async title => {
+    const agent = createFakeAgent();
+    const { session, events } = await open(agent);
+    await session.send({ type: 'user', content: 'inspect the output' });
+    await vi.waitFor(() => expect(agent.prompts).toHaveLength(1));
+    const toolCallId = 'ordinary';
+    const text = '<tool_use_error>example output from ACP</tool_use_error>';
+    agent.update({ sessionUpdate: 'tool_call', toolCallId, title });
+    agent.update({ sessionUpdate: 'tool_call_update', toolCallId, rawInput: { description: 'inspect' } });
+    agent.update({
+      sessionUpdate: 'tool_call_update', toolCallId, status: 'completed',
+      content: [{ type: 'content', content: { type: 'text', text } }],
+    });
+    agent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(events.at(-1)?.type).toBe('done'));
+    await session.close();
+
+    const uses = events.filter(event => event.type === 'tool_use').map(event => event.data);
+    expect(uses).toMatchObject([
+      { toolName: title, toolUseId: toolCallId, acpKind: 'other' },
+      { toolName: title, toolUseId: toolCallId, acpKind: 'other', acpInputPatch: true, input: { description: 'inspect' } },
+    ]);
+    for (const content of uses) {
+      expect(isAgentTaskToolCall(title, { content })).toBe(false);
+      const restored = parseMessageToolUse({ role: 'tool_use', content: JSON.parse(JSON.stringify(content)) });
+      expect(isAgentTaskToolCall(restored.toolName, restored)).toBe(false);
+      expect(isAgentTaskToolCall(title, restored, { provider: 'acp', taskId: 'child', status: 'running' })).toBe(true);
+    }
+    expect(events.find(event => event.type === 'tool_result_full')?.data)
+      .toMatchObject({ toolUseId: toolCallId, fullText: text, isError: false });
+  });
+
+  it('uses the ACP fallback only until more specific tool metadata arrives', () => {
+    const translator = new AcpUpdateTranslator({ blockIdPrefix: 'tools', mcpServerNames: ['fixture'] });
+    const call = (toolCallId: string, fields: AcpRecord) =>
+      translator.handleUpdate({ sessionUpdate: 'tool_call', toolCallId, ...fields })[0]?.data;
+    expect(call('late', { name: 'Agent' })).toMatchObject({ acpKind: 'other' });
+    expect(translator.handleUpdate({ sessionUpdate: 'tool_call_update', toolCallId: 'late', kind: 'think' })[0]?.data)
+      .toMatchObject({ toolName: 'Agent', acpKind: 'think', acpInputPatch: true });
+    expect(call('location', { title: 'Task', locations: [] })).not.toHaveProperty('acpKind');
+    expect(call('unrelated', { title: 'Inspect' })).not.toHaveProperty('acpKind');
+    const mounted = call('mounted', { title: 'Task', name: 'fixture___inspect' });
+    expect(mounted).toMatchObject({ mcpToolName: 'mcp:fixture:inspect' });
+    expect(mounted).not.toHaveProperty('acpKind');
   });
 
   it('refreshes a running tool when only its ACP kind or locations arrive', async () => {

@@ -367,7 +367,7 @@ export function startHostEventStream(input: {
         if (frame.type === 'host_prompt') {
           const channel = String(frame.channel);
           const payload = frame.payload && typeof frame.payload === 'object'
-            ? frame.payload as { requestId?: unknown; dismissed?: unknown }
+            ? frame.payload as { requestId?: unknown; dismissed?: unknown; transferId?: unknown; stage?: unknown }
             : null;
           const isRequestOrDismissChannel = [
             'ghosts:confirm-request',
@@ -380,9 +380,11 @@ export function startHostEventStream(input: {
             'ghosts:model-picker:dismissed',
           ].includes(channel);
           const isPublisherConfirm = channel === 'plugin-publisher:confirm';
+          const isPublisherProgress = channel === 'plugin-publisher:progress';
           const validPayload = !!payload && (
             (isRequestOrDismissChannel && typeof payload.requestId === 'string')
             || (isPublisherConfirm && (typeof payload.requestId === 'string' || typeof payload.dismissed === 'string'))
+            || (isPublisherProgress && typeof payload.transferId === 'string' && typeof payload.stage === 'string')
           );
           if (!input.confirmations || !versioned || !ready || !validPayload) {
             throw new Error('Invalid Host confirmation frame');

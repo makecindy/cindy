@@ -1,20 +1,20 @@
 {
   "plugin-market:consume-removal-notice": "cded5ab0515e9762",
-  "plugin-market:detail": "d26e5cbb84124e22",
+  "plugin-market:detail": "424dbf1cd30aa23a",
   "plugin-market:install": "09d541f4b396fe0f",
   "plugin-market:install-local-share": "a4e45b2a19ec2842",
   "plugin-market:list-sources": "744c41dd7adb6c5a",
   "plugin-market:local-icons": "9e08608152023c52",
   "plugin-market:local-share-detail": "9c322e50d711aad4",
-  "plugin-market:lookup": "d5112d10ab9dadc8",
+  "plugin-market:lookup": "fbc6cc94287a8ed0",
   "plugin-market:my-review": "92a83b8407354918",
   "plugin-market:prepare-local-share": "aa89d1f12543dc0c",
   "plugin-market:prepare-share": "4b00b0184cbb3a33",
   "plugin-market:put-my-review": "a04d837eee51c225",
-  "plugin-market:query": "3f5db7dfedfef8b3",
-  "plugin-market:recommendations": "8bb4c9275b3c29d1",
+  "plugin-market:query": "2d4e444cf966141b",
+  "plugin-market:recommendations": "f6715161b2554421",
   "plugin-market:release-local-share": "ebae874524b1c4d4",
   "plugin-market:review-target": "303f17e26088c115",
   "plugin-market:reviews": "39225219a2d88c89",
-  "plugin-market:snapshot": "6bf1fe9af6430972"
+  "plugin-market:snapshot": "bfd378aacb59856a"
 }

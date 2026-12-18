@@ -7,6 +7,7 @@ import { createAccountRecordSources } from '../agent/account-record-sources.js';
 import { captureSharedTaskDeletion } from '../agent/wave4/deviceOpsBridge.js';
 import { createProductionOwnerPorts, type ProductionOwnerInputs } from '../agent/wave4/productionOwnerPorts.js';
 import { createRecordFinalization, type RecordFinalizationSources } from '../agent/wave4/recordFinalization.js';
+import { publishSessionRecordFinalizationPorts } from '../agent/wave4/sessionRecordFinalizationCore.js';
 import type { Wave4OwnerSources } from '../agent/wave4/runtimeOwners.js';
 import type { HostIpcHandlerContext } from '../ipc-bindings/index.js';
 import type { RequestDocumentScope } from './request-document.js';
@@ -119,10 +120,30 @@ export function startHostProductionOwner(
     const live = input.readCurrent();
     return sources.current() && live.graph === originalGraph && live.lease === startupLease ? generation : null;
   };
+  const retired = (): never => throwIpcError('PRECONDITION_FAILED', 'Record owner retired');
+  const worktrees = input.worktrees();
+  const central = Object.freeze({
+    worktrees,
+    orca: input.orca,
+    async acknowledgeSessionRead(id: string, intent: 'explicit') {
+      if (!active()) retired();
+      await input.acknowledgeSessionRead(id, intent);
+    },
+    clearSessionIntent(id: string) {
+      if (!active()) retired();
+      input.clearSessionIntent(id);
+    },
+  });
+  publishSessionRecordFinalizationPorts(originalDatabase, request => {
+    const { owner } = generation;
+    if (!active() || request.database !== originalDatabase || request.owner.dataOwnerId !== owner.dataOwnerId ||
+        request.owner.ownerGeneration !== owner.ownerGeneration) return null;
+    return { ...central, sharedTasks: input.sharedTasks ?? captureSharedTaskDeletion(generation) };
+  });
   return completeProductionOwnerStartup(complete, sources, {
     ...generation,
     current: active,
-    worktrees: input.worktrees(),
+    worktrees,
     assertWritable: input.assertWritable,
     registerWave4OwnerPorts: input.registerWave4OwnerPorts,
     captureWave4: input.captureWave4,

@@ -42,6 +42,7 @@ interface SubstitutePage {
 
 function installSandboxSubstitute(t: TestContext) {
   const pages: SubstitutePage[] = [];
+  const delivered: Array<{ type?: string; callId?: string }> = [];
   const waiters: Array<{ count: number; resolve: (page: SubstitutePage) => void }> = [];
   let contexts = 0;
   let contextsClosed = 0;
@@ -84,7 +85,10 @@ function installSandboxSubstitute(t: TestContext) {
                 if (scriptCalls === 2) notifyLoaded(page);
               },
               async evaluateHandle() {
-                return { async evaluate() { return true; } };
+                return { async evaluate(_deliver: unknown, envelope: { type?: string; callId?: string }) {
+                  if (envelope && typeof envelope === 'object') delivered.push(envelope);
+                  return true;
+                } };
               },
               send(kind: 'ping' | 'send', payload?: unknown) {
                 assert.ok(binding, 'binding must be exposed');
@@ -101,6 +105,7 @@ function installSandboxSubstitute(t: TestContext) {
   });
   return {
     pages,
+    delivered,
     waitForPage(count: number): Promise<SubstitutePage> {
       if (pages.length >= count) return Promise.resolve(pages[count - 1]!);
       return new Promise(resolve => { waiters.push({ count, resolve }); });
@@ -395,6 +400,40 @@ test('Host pauseForDesktop drains in-flight pipe requests, blocks stale pages, a
   await assert.rejects(page.send('ping'), /PLUGIN_PAGE_UNAVAILABLE/);
   assert.deepEqual(await nextPage.send('ping'), { ok: true, id: f.id });
   assertSlowFsObserved(t);
+});
+
+test('Host runtime serves context usage for a pending tool call', async t => {
+  const browser = installSandboxSubstitute(t);
+  const maintenance = { closed: false, assertAccepting() {} };
+  const f = await createRuntimeFixture(t, {
+    maintenance,
+    sessionContext: {
+      routeGeneration: 'route-4',
+      sample: { usedTokens: 2500, sampledAt: 1_700_000_000_000, contextWindow: 10_000 },
+    },
+  });
+  const pageLoaded = browser.waitForPage(1);
+  await f.runtime.reconcile();
+  const page = await pageLoaded;
+  const call = f.runtime.callTool({ ghostId: f.id, tool: 'echo', args: {}, sessionId: 'sess-active', timeoutMs: 2_500 } as never);
+  while (!browser.delivered.some(item => item.type === 'tool-call' && item.callId)) {
+    t.signal.throwIfAborted();
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  const callId = browser.delivered.find(item => item.type === 'tool-call')!.callId!;
+  assert.deepEqual(await page.send('send', { type: 'context-usage-request', callId }), {
+    ok: true,
+    status: 'available',
+    source: 'codex-last-input',
+    routeGeneration: 'route-4',
+    usedTokens: 2500,
+    sampledAt: 1_700_000_000_000,
+    windowTrusted: true,
+    contextWindow: 10_000,
+    percentage: 25,
+  });
+  await page.send('send', { type: 'tool-result', callId, ok: true, result: 'done' });
+  assert.deepEqual(await call, { ok: true, result: 'done' });
 });
 
 test('Host runtime.close aborts delivery, drains in-flight pipe calls, and refuses post-close writes', async t => {

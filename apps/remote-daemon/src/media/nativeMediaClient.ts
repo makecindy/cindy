@@ -36,7 +36,7 @@ export interface NativeMediaReadyInfo {
 }
 
 export interface NativeMediaCallbacks {
-  onInput?: (lease: string, sequence: number, events: DesktopInput[]) => void;
+  onInput?: (lease: string, sequence: number, events: DesktopInput[], unordered: boolean) => void;
   onChannelRequest?: (lease: string, id: string, request: unknown) => void;
   onViewHeartbeat?: (lease: string) => void;
   onKeyframeNeeded?: (lease: string) => void;
@@ -225,11 +225,16 @@ export class NativeMediaClient {
           }
           return;
         }
-        if (type === 'input' && typeof msg.lease === 'string' && typeof msg.sequence === 'number') {
+        if (
+          (type === 'input' || type === 'pointer-move') &&
+          typeof msg.lease === 'string' &&
+          typeof msg.sequence === 'number'
+        ) {
           this.callbacks.onInput?.(
             msg.lease,
             msg.sequence,
             Array.isArray(msg.events) ? (msg.events as DesktopInput[]) : [],
+            type === 'pointer-move',
           );
           return;
         }
@@ -333,6 +338,19 @@ export class NativeMediaClient {
 
   async ping(): Promise<string> {
     return this.request<string>({ op: 'ping' }, 5_000);
+  }
+
+  async videoStats(lease: string) {
+    const child = this.child;
+    if (!child || !this.isRunning || !this.readyInfo) return null;
+    const sample = await this.request<Record<string, unknown> | null>({ op: 'video-stats', lease }, 2_000);
+    if (!sample || this.child !== child || !child.pid || sample.pid !== child.pid ||
+        typeof sample.stream !== 'string' || !/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(sample.stream) ||
+        typeof sample.hd60 !== 'boolean' || !Number.isSafeInteger(sample.directUhdFrames) ||
+        !Number.isSafeInteger(sample.otherFrames) || Number(sample.directUhdFrames) < 0 ||
+        Number(sample.otherFrames) < 0) return null;
+    const { stream, pid, hd60, directUhdFrames, otherFrames } = sample;
+    return { stream, pid, hd60, directUhdFrames, otherFrames };
   }
 
   async offer(params: NativeOfferParams, beforeSend?: () => void): Promise<string> {
