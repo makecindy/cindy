@@ -4,7 +4,8 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 
 import type { PeerInboxArrival, PeerInboxMessage, PeerInboxSnapshot, PeerInboxThread } from '@/../shared/peerInbox';
-import { InvisibleWindowDragStrip } from '@/components/layout/windowDrag';
+import { useIsContentHeaderHidden } from '@/components/layout/ContentHeader';
+import { InvisibleWindowDragStrip, WINDOW_NO_DRAG_STYLE } from '@/components/layout/windowDrag';
 import { AttentionDot } from '@/components/sidebar/AttentionDot';
 import { ChromeIconButton } from '@/components/title-bar/ChromeIconButton';
 import { Button } from '@/components/ui/button';
@@ -36,15 +37,19 @@ import { usePeerInbox } from './usePeerInbox';
 const WAITING_ON_USER: ReadonlySet<PeerInboxStatus> = new Set(['ask', 'failed', 'capped']);
 const PAGE = 'relative flex h-full w-full flex-col bg-content-area';
 
+function PageDragStrip() {
+  return useIsContentHeaderHidden() ? <InvisibleWindowDragStrip /> : null;
+}
+
 export function PeerInboxFeatureLayout() {
   useRegisterCCAgentSidebar();
   const { t } = useTranslation();
   const { snapshot } = usePeerInbox();
-  if (!snapshot) return <div className={PAGE}><InvisibleWindowDragStrip /></div>;
+  if (!snapshot) return <div className={PAGE}><PageDragStrip /></div>;
   if (!snapshot.available || !snapshot.settings) {
     return (
       <div className={PAGE}>
-        <InvisibleWindowDragStrip />
+        <PageDragStrip />
         <div className="flex flex-1 flex-col items-center justify-center gap-1.5 px-6 text-center">
           <h1 className="text-15 font-medium text-[var(--text-primary)]">{t('peerInbox.unavailable.title')}</h1>
           <p className="text-13 leading-[1.54] text-[var(--text-secondary)]">{t('peerInbox.unavailable.body')}</p>
@@ -55,7 +60,7 @@ export function PeerInboxFeatureLayout() {
   if (!snapshot.settings.enabled) {
     return (
       <div className={PAGE}>
-        <InvisibleWindowDragStrip />
+        <PageDragStrip />
         <PeerInboxWelcome snapshot={snapshot} />
       </div>
     );
@@ -86,7 +91,7 @@ function Inbox({ snapshot }: { snapshot: PeerInboxSnapshot }) {
   if (view === 'people') {
     return (
       <div className={PAGE}>
-        <InvisibleWindowDragStrip />
+        <PageDragStrip />
         <PeerInboxPeople snapshot={snapshot} onBack={() => setView('messages')} />
       </div>
     );
@@ -94,23 +99,25 @@ function Inbox({ snapshot }: { snapshot: PeerInboxSnapshot }) {
 
   return (
     <div className={cn(PAGE, 'flex-row')}>
-      <InvisibleWindowDragStrip />
+      <PageDragStrip />
       <section className="flex w-[300px] shrink-0 flex-col border-r border-[var(--border-default)]">
         <header className="flex shrink-0 items-center gap-1 pb-2 pl-4 pr-2 pt-8">
           <h1 className="min-w-0 flex-1 truncate text-15 font-medium text-[var(--text-primary)]">{t('peerInbox.title')}</h1>
-          <ChromeIconButton aria-label={t('peerInbox.people.title')} tooltipSide="bottom" onClick={() => setView('people')}>
-            <Users size={15} aria-hidden="true" />
-          </ChromeIconButton>
-          <Popover open={settingsOpen} onOpenChange={setSettingsOpen}>
-            <PopoverTrigger asChild>
-              <ChromeIconButton aria-label={t('peerInbox.settings.title')} tooltipSide="bottom">
-                <SlidersHorizontal size={15} aria-hidden="true" />
-              </ChromeIconButton>
-            </PopoverTrigger>
-            <PopoverContent align="start" className="w-[340px] p-0 py-1">
-              <PeerInboxSettingsPanel snapshot={snapshot} />
-            </PopoverContent>
-          </Popover>
+          <div className="relative z-page-float flex shrink-0 items-center gap-1" style={WINDOW_NO_DRAG_STYLE}>
+            <ChromeIconButton aria-label={t('peerInbox.people.title')} tooltipSide="bottom" onClick={() => setView('people')}>
+              <Users size={15} aria-hidden="true" />
+            </ChromeIconButton>
+            <Popover open={settingsOpen} onOpenChange={setSettingsOpen}>
+              <PopoverTrigger asChild>
+                <ChromeIconButton aria-label={t('peerInbox.settings.title')} tooltipSide="bottom">
+                  <SlidersHorizontal size={15} aria-hidden="true" />
+                </ChromeIconButton>
+              </PopoverTrigger>
+              <PopoverContent align="start" className="w-[340px] p-0 py-1">
+                <PeerInboxSettingsPanel snapshot={snapshot} />
+              </PopoverContent>
+            </Popover>
+          </div>
         </header>
         <button
           type="button"
@@ -228,7 +235,11 @@ function DetailHeader({ entry, trailing }: { entry: PeerInboxEntry; trailing?: R
         <span className="truncate text-13 font-medium leading-[1.43] text-[var(--text-primary)]">{name}</span>
         {line && <span className="truncate text-12 leading-[1.43] text-[var(--text-secondary)]">{line}</span>}
       </div>
-      {trailing}
+      {trailing && (
+        <div className="relative z-page-float shrink-0" style={WINDOW_NO_DRAG_STYLE}>
+          {trailing}
+        </div>
+      )}
     </header>
   );
 }
