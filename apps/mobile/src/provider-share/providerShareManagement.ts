@@ -35,12 +35,19 @@ export interface ShareManagementRequest {
   createdAtMs: number;
 }
 
+export interface ShareManagementUnusedLink {
+  linkId: string;
+  createdAtMs: number;
+  expiresAtMs: number;
+}
+
 export interface ShareManagementShare {
   shareId: string;
   providerId: string;
   providerLabel: string;
   members: ShareManagementMember[];
   requests: ShareManagementRequest[];
+  links?: ShareManagementUnusedLink[];
 }
 
 export interface ShareManagementLink {
@@ -192,6 +199,15 @@ function parseRequest(raw: unknown): ShareManagementRequest | null {
   };
 }
 
+function parseUnusedLink(raw: unknown): ShareManagementUnusedLink | null {
+  const value = record(raw);
+  const linkId = typeof value?.linkId === 'string' && LINK_ID.test(value.linkId) ? value.linkId : null;
+  const createdAtMs = typeof value?.createdAt === 'string' ? Date.parse(value.createdAt) : Number.NaN;
+  const expiresAtMs = typeof value?.expiresAt === 'string' ? Date.parse(value.expiresAt) : Number.NaN;
+  if (!linkId || !Number.isFinite(createdAtMs) || !Number.isFinite(expiresAtMs)) return null;
+  return { linkId, createdAtMs, expiresAtMs };
+}
+
 export function parseOwnedShares(raw: unknown): { ready: boolean; shares: ShareManagementShare[] } | null {
   const value = record(raw);
   if (!value || typeof value.ready !== 'boolean' || !Array.isArray(value.shares) || value.shares.length > MAX_SHARES) {
@@ -209,12 +225,20 @@ export function parseOwnedShares(raw: unknown): { ready: boolean; shares: ShareM
     const members = share.members.map(parseMember);
     const requests = share.requests.map(parseRequest);
     if (members.includes(null) || requests.includes(null)) return null;
+    let links: ShareManagementUnusedLink[] | undefined;
+    if (share.links !== undefined) {
+      if (!Array.isArray(share.links) || share.links.length > MAX_PEOPLE) return null;
+      const parsedLinks = share.links.map(parseUnusedLink);
+      if (parsedLinks.includes(null)) return null;
+      links = (parsedLinks as ShareManagementUnusedLink[]).sort((a, b) => b.createdAtMs - a.createdAtMs);
+    }
     shares.push({
       shareId,
       providerId,
       providerLabel,
       members: members as ShareManagementMember[],
       requests: (requests as ShareManagementRequest[]).sort((a, b) => a.createdAtMs - b.createdAtMs),
+      ...(links !== undefined ? { links } : {}),
     });
   }
   return { ready: value.ready, shares };
@@ -266,6 +290,27 @@ export async function decideShareRequest(
   preSend?: () => void,
 ): Promise<void> {
   const { result } = await manageShare(invoke, deviceId, { action: decision, requestId }, preSend);
+  if (record(result)?.ok !== true) throw new ShareManagementError('failed');
+}
+
+export async function revokeShareLink(
+  invoke: ShareManagementInvoke,
+  deviceId: string,
+  linkId: string,
+  preSend?: () => void,
+): Promise<void> {
+  const { result } = await manageShare(invoke, deviceId, { action: 'revoke-link', linkId }, preSend);
+  if (record(result)?.ok !== true) throw new ShareManagementError('failed');
+}
+
+export async function setShareMemberStatus(
+  invoke: ShareManagementInvoke,
+  deviceId: string,
+  memberId: string,
+  status: 'pause' | 'resume' | 'remove',
+  preSend?: () => void,
+): Promise<void> {
+  const { result } = await manageShare(invoke, deviceId, { action: 'set-member', memberId, status }, preSend);
   if (record(result)?.ok !== true) throw new ShareManagementError('failed');
 }
 

@@ -1,9 +1,11 @@
 // @vitest-environment jsdom
 import { act, cleanup, renderHook } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
-import { HistoryViewController } from '@cindy/maker-shared/message-window';
+import { HistoryViewController, projectHistoryView } from '@cindy/maker-shared/message-window';
 import { requestChatTaskFocus } from '@/features/right-sidebar/plugins/background-tasks/chatTaskFocusIntent';
+import * as makerChatModule from '@/lib/makerChatStore';
 import { makerChatStore, type HistoryChatMessage } from '@/lib/makerChatStore';
+import * as transport from '@/lib/makerTransport';
 import { toast } from '@/lib/toast';
 import * as history from '../../lib/sessionHistoryLocation';
 import { useSessionMessageNavigation } from '../useSessionMessageNavigation';
@@ -116,4 +118,151 @@ it('does not let a superseded route overwrite a newer history result or consume 
   expect(consume).toHaveBeenCalledOnce();
   expect(error).not.toHaveBeenCalled();
   expect(result.current.readingLocation).toBe(location);
+});
+
+it('exits the reading section without focusing the latest message and invalidates pending lookups', async () => {
+  const { result, location, locate } = await readingSession();
+  await act(async () => {
+    requestChatTaskFocus(sessionId, 'pending-old', 'history-search');
+    result.current.exitReadingLocation();
+  });
+  expect(locate.mock.calls.at(-1)?.[5]()).toBe(false);
+  expect(result.current.readingLocation).toBeNull();
+  expect(result.current.focusedMessageTarget).toBeNull();
+  expect(location.section.isActive()).toBe(false);
+});
+
+it('jumps directly to cold user and answered ask_user targets via openReadingWindow in 2 requests and shows toast on failure', async () => {
+  const coldSessionId = 'cold-nav-jump-session';
+  const coldUser: HistoryChatMessage = {
+    id: 'stored-cold-u1',
+    clientId: 'cold-u1',
+    role: 'user',
+    content: 'Very old prompt',
+    createdAt: new Date(1_000).toISOString(),
+  };
+  const coldUserSuccessor: HistoryChatMessage = {
+    id: 'stored-cold-a1',
+    clientId: 'cold-a1',
+    role: 'assistant',
+    content: 'Very old answer',
+    createdAt: new Date(1_100).toISOString(),
+  };
+  const coldAsk: HistoryChatMessage = {
+    id: 'stored-cold-ask2',
+    clientId: 'cold-ask2',
+    role: 'ask_user',
+    content: 'Deploy target?',
+    askUserStatus: 'answered',
+    askUserRequestId: 'req-cold-2',
+    askUserAnswers: { q1: 'prod' },
+    createdAt: new Date(2_000).toISOString(),
+  };
+  const coldAskSuccessor: HistoryChatMessage = {
+    id: 'stored-cold-a2',
+    clientId: 'cold-a2',
+    role: 'assistant',
+    content: 'Deploying prod',
+    createdAt: new Date(2_100).toISOString(),
+  };
+  const tailMsg: HistoryChatMessage = {
+    id: 'stored-tail-20',
+    clientId: 'tail-u20',
+    role: 'user',
+    content: 'Latest prompt',
+    createdAt: new Date(20_000).toISOString(),
+  };
+
+  const pageCalls: Array<string | undefined> = [];
+  const tail = new HistoryViewController<HistoryChatMessage>({
+    page: async (before) => {
+      pageCalls.push(before);
+      if (before === coldUserSuccessor.id) {
+        return {
+          version: 1,
+          items: projectHistoryView([coldUser], false, true),
+          nextCursor: null,
+          hasMore: false,
+        };
+      }
+      if (before === coldAskSuccessor.id) {
+        return {
+          version: 1,
+          items: projectHistoryView([coldAsk], false, true),
+          nextCursor: 'before-ask',
+          hasMore: true,
+        };
+      }
+      return {
+        version: 1,
+        items: projectHistoryView([tailMsg], false, true),
+        nextCursor: 'cursor-page-19',
+        hasMore: true,
+      };
+    },
+    details: vi.fn(),
+    expanded: vi.fn(),
+  });
+  await tail.refresh();
+  pageCalls.length = 0;
+
+  vi.spyOn(makerChatModule, 'getRemoteHistoryView').mockReturnValue(tail);
+  const aroundSpy = vi.spyOn(transport, 'aroundMessagesByClientIdFor').mockImplementation(async (_sid, cid) => {
+    if (cid === coldUser.clientId) {
+      return [
+        { ...coldUser, sessionId: coldSessionId, agentMeta: null, toolUseId: null },
+        { ...coldUserSuccessor, sessionId: coldSessionId, agentMeta: null, toolUseId: null },
+      ];
+    }
+    if (cid === coldAsk.clientId) {
+      return [
+        {
+          id: coldAsk.id,
+          clientId: coldAsk.clientId,
+          sessionId: coldSessionId,
+          role: 'ask_user',
+          content: {
+            status: 'answered',
+            requestId: 'req-cold-2',
+            questions: [{ id: 'q1', question: 'Deploy target?' }],
+            answers: { q1: 'prod' },
+          },
+          createdAt: coldAsk.createdAt!,
+          agentMeta: null,
+          toolUseId: null,
+        },
+        { ...coldAskSuccessor, sessionId: coldSessionId, agentMeta: null, toolUseId: null },
+      ];
+    }
+    return [];
+  });
+  const toastErrorSpy = vi.spyOn(toast, 'error').mockReturnValue('toast-id');
+
+  const { result } = renderHook(() => useSessionMessageNavigation(coldSessionId, null, undefined, false));
+
+  let userOk = false;
+  await act(async () => {
+    userOk = await result.current.locateNavRailTarget(coldUser.clientId);
+  });
+  expect(userOk).toBe(true);
+  expect(aroundSpy).toHaveBeenCalledTimes(1);
+  expect(aroundSpy).toHaveBeenCalledWith(coldSessionId, coldUser.clientId, { radius: 8 });
+  expect(pageCalls).toEqual([coldUserSuccessor.id]);
+  expect(result.current.readingLocation?.section).toBeDefined();
+
+  let askOk = false;
+  await act(async () => {
+    askOk = await result.current.locateNavRailTarget(coldAsk.clientId);
+  });
+  expect(askOk).toBe(true);
+  expect(aroundSpy).toHaveBeenCalledTimes(2);
+  expect(pageCalls).toEqual([coldUserSuccessor.id, coldAskSuccessor.id]);
+  expect(result.current.readingLocation?.section).toBeDefined();
+
+  let missingOk = true;
+  await act(async () => {
+    missingOk = await result.current.locateNavRailTarget('missing-client-id');
+  });
+  expect(missingOk).toBe(false);
+  expect(toastErrorSpy).toHaveBeenCalledTimes(1);
 });

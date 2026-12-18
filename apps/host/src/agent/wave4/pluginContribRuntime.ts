@@ -22,6 +22,7 @@ import { PluginPublisherApiCore } from '../../../../desktop/src/main/plugin-publ
 import { createPutLocalFile, type PutDispatcherResolver } from '../../../../desktop/src/main/plugin-publisher/putObjectCore.js';
 import { createPluginPublisherRuntime } from '../../../../desktop/src/main/plugin-publisher/publisherRuntimeCore.js';
 import { authorReviewOrganizationLease } from './authorReviewIdentityCore.js';
+import { HOST_EXECUTOR_CONTRIBUTION_WRITERS } from './plugin43/contributionHandoffReceiptCore.js';
 
 export interface HostPluginContribLog {
   debug(message: string, meta?: Record<string, unknown>): void;
@@ -527,6 +528,7 @@ export function createHostPluginContribRuntime(ports: HostPluginContribPorts) {
     passive: ports.passive,
     endpoint: ports.pluginEndpoint,
     development: ports.development,
+    writers: HOST_EXECUTOR_CONTRIBUTION_WRITERS,
     putLocalFile: putFile,
     isServerApiError: (error): error is ServerApiError => error instanceof ServerApiError,
     clientVersion: ports.appVersion,

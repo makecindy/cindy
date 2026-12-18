@@ -1,6 +1,6 @@
 import type { Session } from '@cindy/maker-core';
 import { createLogger } from './logger.js';
-import type { PluginWriteAccessGate } from './maker-ipc/pluginWriteAccessGate.js';
+import type { PluginWriteAccessGate, RecoveryObservation } from './maker-ipc/pluginWriteRecoveryCore.js';
 import { throwIpcError } from './utils/ipcValidate.js';
 
 type Permission = Parameters<Session['setPermissionMode']>[0];
@@ -14,6 +14,7 @@ interface TaskView {
 }
 export interface TaskRecoveryPorts {
   gate: PluginWriteAccessGate;
+  observation(task: TaskView): RecoveryObservation;
   database(): { tx(name: 'bots.persistSessionPermission', args: { sessionId: string; mode: string },
     options?: undefined, preSend?: () => void): Promise<{ updated: boolean }> } | null;
   receipt(taskId: string): Promise<{ operation: string; pluginId: string } | null>;
@@ -55,11 +56,13 @@ export function createTaskWriteRecovery(ports: TaskRecoveryPorts) {
     const original = await ports.task(plugin, taskId);
     check();
     const key = JSON.stringify([plugin, taskId]);
-    const mode = ports.gate.recoverable(key, identity);
     const originalLive = assertDelivery ? ports.live(taskId) : undefined;
     if (assertDelivery && (!originalLive || original.status !== 'active' || original.planModeEnabled ||
         originalLive.stablePlanModeState?.enabled !== false)) return { granted: false, available: false };
-    if (!mode || !retry) return { granted: false, available: !!mode };
+    if (!ports.gate.recoverable(key, identity)) return { granted: false, available: false };
+    const recovery = ports.gate.windowRecovery(key, identity, ports.observation(original), retry);
+    if (!recovery || !retry) return { granted: false, available: !!recovery };
+    const { mode, beforeRequest } = recovery;
     const config = ports.configuration(plugin);
     const live = originalLive ?? ports.live(taskId);
     const checkedConfig = config === null || ports.permissionAllowed(original.permissionMode, config.mode);
@@ -75,6 +78,7 @@ export function createTaskWriteRecovery(ports: TaskRecoveryPorts) {
     assertTask(original);
     assertWritable();
     if (checkedConfig && ports.permissionAllowed(mode, original.permissionMode)) return { granted: true, available: false, mode };
+    beforeRequest();
     const result = await ports.gate.request(key, identity, mode, true, async () => {
       await ports.assertIdle(plugin, taskId, mode);
       assertWritable();
