@@ -24,7 +24,10 @@ vi.mock('react-native', async () => {
     View: host('div'),
     ScrollView: host('section'),
     Text: host('span'),
-    Pressable: ({ children, onPress, disabled, testID }: any) => React.createElement('button', { onClick: onPress, disabled, 'data-testid': testID }, children),
+    Pressable: ({ children, onPress, onLongPress, disabled, testID, style, accessibilityRole }: any) => React.createElement('button', {
+      onClick: onPress, onContextMenu: onLongPress, disabled, 'data-testid': testID,
+      'data-role': accessibilityRole, 'data-style': JSON.stringify(flat(typeof style === 'function' ? style({ pressed: false }) : style)),
+    }, children),
     Switch: () => null,
     Modal: ({ children }: any) => React.createElement('div', {}, children),
     Alert: { alert: () => undefined },
@@ -499,11 +502,28 @@ it.each(['light', 'dark'] as const)('layers mixed mention runs without changing 
 
   await act(async () => root.render(createElement(BotGroupMarkdownText, {
     authorKind: 'user',
-    content: [content, '> ' + mention, '`' + mention + '`', '[' + mention + '](https://example.test)'].join('\n\n'),
+    content: [content, '@**' + self.name + '**', '> ' + mention, '`' + mention + '`', '[' + mention + '](https://example.test)'].join('\n\n'),
     mentionContext: context,
     selectable: false,
   })));
-  expect(coloredRuns().map(run => run.text)).toEqual(['@所有人', mention]);
+  const coloredBadges = Array.from(node.querySelectorAll('div[data-style], button[data-style]'), el => ({
+    tag: el.tagName.toLowerCase(),
+    role: el.getAttribute('data-role'),
+    text: el.textContent,
+    style: JSON.parse(el.getAttribute('data-style')!),
+  })).filter(run => run.style.backgroundColor);
+  expect(coloredBadges.map(run => ({
+    tag: run.tag,
+    role: run.role,
+    text: run.text,
+    backgroundColor: run.style.backgroundColor,
+    borderRadius: run.style.borderRadius,
+    paddingHorizontal: run.style.paddingHorizontal,
+  }))).toEqual([
+    { tag: 'div', role: null, text: '@所有人', backgroundColor: colors.groupMentionText + '24', borderRadius: 6, paddingHorizontal: 5 },
+    { tag: 'button', role: 'link', text: mention, backgroundColor: colors.groupMentionSelfBackground, borderRadius: 6, paddingHorizontal: 5 },
+  ]);
+  expect(coloredRuns().filter(run => run.style.backgroundColor !== 'transparent')).toEqual([]);
   expect(node.querySelector('[data-uitextview]')).toBeNull();
 
   const spanishLabels = ['Todos', 'Todos los amigos', self.name];

@@ -1,4 +1,4 @@
-import { useWindowWidth } from '@/platform/windowDimension';
+import { useWindowFontScale, useWindowWidth } from '@/platform/windowDimension';
 import type { ViewInstance } from 'react-native';
 import { botGroupBodyParts } from '@cindy/maker-shared/botGroupPresentation';
 import type { BotGroupAuthorKind } from '@cindy/maker-shared/botGroupChat';
@@ -18,7 +18,7 @@ import { MathFormulaWebView } from './mathWebView';
 import { SvgFenceBlock } from './SvgFenceBlock';
 import { hasRichAnswer } from '@cindy/maker-shared/rich-answer';
 import { botGroupMentionTone, type BotGroupTextSegment } from '@cindy/maker-shared/botGroupMentions';
-import { Text } from '@/components/AppText';
+import { MAX_FONT_SIZE_MULTIPLIER, Text } from '@/components/AppText';
 import { MarkdownSelectableText, MarkdownSelectableSpan } from './MarkdownSelectableText';
 import { fontWeight, monoFont, useTheme, type ThemeColors } from '@/theme';
 import { useWallpaper, wallpaperTableSurface } from '@/theme/wallpaper';
@@ -77,7 +77,54 @@ function useMentionTouchContext(context?: BotGroupMentionContext) {
   return { ref: body, onTouchStart, context: anchored };
 }
 
-function renderMentionSegments(segments: readonly (BotGroupTextSegment & { label?: string })[], styles: Styles, context?: BotGroupMentionContext, textStyle?: StyleProp<TextStyle>, selectable = true, onChildLongPress?: () => void): ReactNode {
+function InlineMentionBadge({ label, tone, styles, baseStyle, mentionStyle, textStyle, interactive, onPress, onLongPress }: {
+  label: string;
+  tone: 'self' | 'all';
+  styles: Styles;
+  baseStyle?: StyleProp<TextStyle>;
+  mentionStyle: TextStyle;
+  textStyle?: StyleProp<TextStyle>;
+  interactive: boolean;
+  onPress?: (event: GestureResponderEvent) => void;
+  onLongPress?: (event: GestureResponderEvent) => void;
+}) {
+  const fontScale = Math.min(useWindowFontScale(), MAX_FONT_SIZE_MULTIPLIER);
+  const resolvedFontSize = StyleSheet.flatten([styles.text, baseStyle])?.fontSize ?? styles.text.fontSize;
+  const badgeLineHeight = Math.ceil(resolvedFontSize * 1.18);
+  const badgeOffset = Math.round(resolvedFontSize * fontScale * 0.18);
+  const badgeStyle = [
+    styles.mentionBadge,
+    tone === 'self' ? styles.mentionSelfBadge : styles.mentionAllBadge,
+    { transform: [{ translateY: badgeOffset }] },
+  ];
+  const content = (
+    <Text
+      numberOfLines={1}
+      style={[styles.text, baseStyle, mentionStyle, textStyle, styles.mentionBadgeText, { lineHeight: badgeLineHeight }]}
+    >
+      {label}
+    </Text>
+  );
+  if (interactive) {
+    return (
+      <Pressable
+        accessibilityRole="link"
+        onPress={onPress}
+        onLongPress={onLongPress}
+        style={badgeStyle}
+      >
+        {content}
+      </Pressable>
+    );
+  }
+  return (
+    <View pointerEvents="none" style={badgeStyle}>
+      {content}
+    </View>
+  );
+}
+
+function renderMentionSegments(segments: readonly (BotGroupTextSegment & { label?: string })[], styles: Styles, context?: BotGroupMentionContext, textStyle?: StyleProp<TextStyle>, selectable = true, onChildLongPress?: () => void, baseStyle?: StyleProp<TextStyle>): ReactNode {
   const Span = selectable && Platform.OS === 'ios' ? MarkdownSelectableSpan : Text;
   return segments.map((segment, index) => {
     const label = segment.label ?? segment.text;
@@ -85,16 +132,37 @@ function renderMentionSegments(segments: readonly (BotGroupTextSegment & { label
     const tone = segment.mention && context && context.emphasize !== false
       ? botGroupMentionTone(label, context.mentions, context.allLabels, context.allBotsLabels, member?.botId, context.selfMemberId)
       : 'plain';
-    const mentionStyle = tone === 'self' ? styles.mentionSelf : tone === 'all' ? styles.mentionAll : styles.mention;
+    const isComplete = segment.text === label;
+    const mentionStyle = tone === 'self' ? (isComplete ? styles.mentionSelf : styles.mention)
+      : tone === 'all' ? (isComplete ? styles.mentionAll : styles.mention)
+        : styles.mention;
+    const handlePress = member ? (event: GestureResponderEvent) => { event.stopPropagation(); context?.onPress(member); } : undefined;
+    const handleLongPress = member ? (event: GestureResponderEvent) => {
+      event.stopPropagation();
+      onChildLongPress?.();
+      playHaptic('selection');
+      context?.onPress(member);
+    } : undefined;
+    if (!selectable && isComplete && (tone === 'self' || tone === 'all')) {
+      return (
+        <InlineMentionBadge
+          key={index}
+          label={segment.text}
+          tone={tone}
+          styles={styles}
+          baseStyle={baseStyle}
+          mentionStyle={mentionStyle}
+          textStyle={textStyle}
+          interactive={!!member}
+          onPress={handlePress}
+          onLongPress={handleLongPress}
+        />
+      );
+    }
     return <Span key={index} style={[segment.mention && mentionStyle, textStyle]}
       accessibilityRole={member ? 'link' : undefined}
-      onPress={member ? event => { event.stopPropagation(); context?.onPress(member); } : undefined}
-      onLongPress={member ? event => {
-        event.stopPropagation();
-        onChildLongPress?.();
-        playHaptic('selection');
-        context?.onPress(member);
-      } : undefined}>{segment.text}</Span>;
+      onPress={handlePress}
+      onLongPress={handleLongPress}>{segment.text}</Span>;
   });
 }
 
@@ -104,7 +172,7 @@ function inlineMathSubFontSize(baseFontSize: number): number {
   return typeScale.footnote;
 }
 
-function renderInlines(inlines: readonly MobileMarkdownInline[], styles: Styles, options: BodyOptions, context?: BotGroupMentionContext, baseFontSize: number = typeScale.bodyLarge): ReactNode[] {
+function renderInlines(inlines: readonly MobileMarkdownInline[], styles: Styles, options: BodyOptions, context?: BotGroupMentionContext, baseFontSize: number = typeScale.bodyLarge, baseStyle?: StyleProp<TextStyle>): ReactNode[] {
   const selectable = options.selectable !== false;
   const Span = selectable && Platform.OS === 'ios' ? MarkdownSelectableSpan : Text;
   const markStyles = { strong: styles.strong, emphasis: styles.emphasis, strikethrough: styles.strike };
@@ -169,7 +237,7 @@ function renderInlines(inlines: readonly MobileMarkdownInline[], styles: Styles,
       const from = Math.max(start, segment.start);
       const to = Math.min(end, segment.end);
       return from < to ? [{ text: segment.text.slice(from - segment.start, to - segment.start), mention: segment.mention, label: segment.label }] : [];
-    }), styles, context, textStyle, selectable, options.onChildLongPress)}</Span>;
+    }), styles, context, textStyle, selectable, options.onChildLongPress, baseStyle)}</Span>;
   });
 }
 
@@ -208,7 +276,7 @@ function BotGroupMarkdownTable({ block, styles, options, context }: {
       {widths.map((width, index) => (
         <View key={index} style={[styles.tableCell, { width }]}>
           <MarkdownSelectableText selectable={tableSelectable} allowIosUITextView={tableSelectable} style={[styles.tableText, header && styles.tableHeaderText]}>
-            {renderInlines(cells[index] ?? [], styles, options, context, typeScale.bodySmall)}
+            {renderInlines(cells[index] ?? [], styles, options, context, typeScale.bodySmall, [styles.tableText, header && styles.tableHeaderText])}
           </MarkdownSelectableText>
         </View>
       ))}
@@ -255,7 +323,7 @@ function renderBlock(
   const selectable = options.selectable !== false;
   switch (block.type) {
     case 'heading':
-      return <MarkdownSelectableText key={block.key} selectable={selectable} allowIosUITextView={selectable} style={[styles.text, styles.heading]}>{renderInlines(block.inlines, styles, options, context)}</MarkdownSelectableText>;
+      return <MarkdownSelectableText key={block.key} selectable={selectable} allowIosUITextView={selectable} style={[styles.text, styles.heading]}>{renderInlines(block.inlines, styles, options, context, typeScale.bodyLarge, styles.heading)}</MarkdownSelectableText>;
     case 'blockquote':
       return <View key={block.key} style={styles.quote}>
         <MarkdownSelectableText selectable={selectable} allowIosUITextView={selectable} style={[styles.text, styles.quoteText]}>{renderInlines(block.inlines, styles, options, context && { ...context, emphasize: false })}</MarkdownSelectableText>
@@ -491,6 +559,20 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   mention: { color: colors.groupMentionText },
   mentionSelf: { color: colors.groupMentionSelfForeground, backgroundColor: colors.groupMentionSelfBackground, fontWeight: fontWeight.medium },
   mentionAll: { color: colors.groupMentionText, backgroundColor: `${colors.groupMentionText}24`, fontWeight: fontWeight.medium },
+  mentionBadge: {
+    borderRadius: radius.micro + 2,
+    paddingHorizontal: spacing.xs + 1,
+    paddingVertical: 1,
+    maxWidth: '100%',
+    alignSelf: 'flex-start',
+    justifyContent: 'center',
+  },
+  mentionSelfBadge: { backgroundColor: colors.groupMentionSelfBackground },
+  mentionAllBadge: { backgroundColor: `${colors.groupMentionText}24` },
+  mentionBadgeText: {
+    backgroundColor: 'transparent',
+    ...(Platform.OS === 'android' ? { includeFontPadding: false } : {}),
+  },
 });
 
 const useGroupReadingStyles = createReadingStyles(makeStyles, ['text', 'inlineCode', 'markdownCodeText', 'tableText']);
