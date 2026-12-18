@@ -195,6 +195,40 @@ describe('mixed-source companion replay budget', () => {
   });
 
 
+  it.each([
+    { role: 'ask_user', verified: true },
+    { role: 'plan_review', verified: true },
+    { role: 'ask_user', verified: false },
+    { role: 'plan_review', verified: false },
+  ])('prioritizes an older attachment according to the latest $role decision (verified=$verified)', ({ role, verified }) => {
+    const words = '甲'.repeat(500) + cancel + '乙'.repeat(500);
+    const receipt = { text: words, acceptedAt: 2 };
+    const card = role === 'ask_user'
+      ? {
+        ...msg(role, { status: 'answered', requestId: 'q1', questions: [{ question: 'Next?' }],
+          answers: { 'Next?': words }, answeredBy: { kind: verified ? 'owner' : 'shared_member' } }),
+        agentMeta: { autoReviewUserText: receipt },
+      }
+      : {
+        ...msg(role, { status: 'revised', feedback: words }),
+        agentMeta: { autoReviewUserText: verified ? { ...receipt, planCancellationSource: 'user' } : receipt },
+      };
+    const reports = Array.from({ length: 6 }, (_, index) =>
+      report('Report ' + index + ': ' + 'a'.repeat(1600), session('s-' + index, 'Worker ' + index)));
+    const timeline = [
+      msg('user', { text: '', images: [{ originalName: 'old.png', url: 'cindy-media://blobs/old.png' }] }),
+      card,
+      ...reports,
+    ].map((row, createdAt) => ({ ...row, createdAt }));
+    const { handoff } = buildHandoff(timeline, { ...options, sqlTruncated: true, targetContextWindow: 8000 });
+    const protectedInput = verified ? words : 'cindy-media://blobs/old.png';
+    expect(handoff).toContain(protectedInput);
+    if (verified) expect(handoff).toContain(cancel);
+    expect(handoff.indexOf('session_id: s-5) 发送]\nReport 5:')).toBeGreaterThan(handoff.indexOf(protectedInput));
+    expect(estimateHandoffTokens(handoff)).toBeLessThanOrEqual(2400);
+  });
+
+
   it('keeps only the verified words from a legacy relay under pressure', async () => {
     const { captureAgentRequest } = await import('../forwardedRequest');
     const words = '核对 X：' + '甲乙丙。'.repeat(24) + '不发送。';
