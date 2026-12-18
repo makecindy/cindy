@@ -72,6 +72,7 @@ interface Options {
   files?: () => GhostFsSlot;
   storage?: () => HostStorageService;
   invokeRemote?: ChatHistoryReaderDeps['invokeRemote'];
+  isSessionCallerBlocked?: (sessionId: string) => boolean;
   companionHistory?: Pick<CompanionCloudHistoryDeps, 'getRuntime' | 'isCallerBlocked' | 'authorizeGroupOwner'>;
   orca?: OrcaMcpDeps;
   taskModels?: NonNullable<XdtHelperMcpDeps['listAvailableModels']>;
@@ -338,7 +339,42 @@ export function createHostToolService(options: Options) {
         },
       } : {}),
       ...(options.turnNotification ? { turnNotification: options.turnNotification } : {}),
-      hostServices: createHostServiceToolExecutor(services, { pluginCall: getPluginHostToolCaller, getGhost: options.getGhost, supportsPluginServer }),
+      hostServices: createHostServiceToolExecutor(services, {
+        pluginCall: getPluginHostToolCaller,
+        getGhost: options.getGhost,
+        supportsPluginServer,
+        listDevices: async (context) => {
+          const assertNotBlocked = () => {
+            if (
+              context.sessionId
+              && (options.isSessionCallerBlocked?.(context.sessionId)
+                || options.companionHistory?.isCallerBlocked?.(context.sessionId))
+            ) {
+              throw new Error('PERMISSION_DENIED');
+            }
+          };
+          try {
+            return await withAccountDataAccess(context.sessionId, async (assertCurrent) => {
+              await assertCurrent();
+              assertNotBlocked();
+              return {
+                devices: [{ deviceId: 'local', deviceName: 'Local', local: true, online: true, available: true }],
+                crossDeviceAvailable: false,
+              };
+            });
+          } catch (error) {
+            const message = error instanceof Error ? error.message : '';
+            if (
+              message === 'PERMISSION_DENIED'
+              || message === 'OWNER_SCOPE_CHANGED'
+              || message === 'Account data is unavailable for this task'
+            ) {
+              throw new Error('PERMISSION_DENIED');
+            }
+            throw error;
+          }
+        },
+      }),
       ...(options.hostDiagnostics ? { hostDiagnostics: options.hostDiagnostics } : {}),
       productHelpDocs: HELP_KNOWLEDGE,
       resolveSurface: async ({ sessionId }) => {

@@ -233,6 +233,19 @@ test('Node plugins cannot create computer snapshots or execute, while Desktop pl
     assert.deepEqual(discovery.services.find(s => s.group === 'computer'), {
       group: 'computer', server: 'cindy_computer', tools: [], available: false, reason: 'unsupported', declared: true,
     });
+    assert.equal(discovery.services.find(s => s.group === 'discovery').tools.includes('host_devices'), true);
+    const devicesResult = body(await service.request('computer', { ...request, server: 'cindy_helper', tool: 'host_devices' }, () => true));
+    assert.deepEqual(devicesResult, {
+      ok: true,
+      devices: [{ deviceId: 'local', deviceName: 'Local', local: true, online: true, available: true }],
+      crossDeviceAvailable: false,
+    });
+    ghost.manifest.agent.hostTools = ['computer'];
+    assert.equal(
+      body(await service.request('computer', { ...request, server: 'cindy_helper', tool: 'host_devices' }, () => true)).errorCode,
+      'PERMISSION_DENIED',
+    );
+    ghost.manifest.agent.hostTools = ['computer', 'discovery'];
     assert.equal(service.services.list({ agentKind: 'codex', workingDir: '' }).find(s => s.group === 'computer').available, true);
     const agent = provider.toHostTools({ agentKind: 'codex', workingDir: '', sessionId: 'task' });
     try { assert.notEqual((await agent.call('list_windows', {})).isError, true); }
@@ -1723,4 +1736,64 @@ test('host tool service enforces send_to_session create circuit breaker for conc
   assert.equal(blockedDepth.data.current, 4);
   assert.equal(blockedDepth.data.limit, 4);
   assert.equal(calls, 2);
+});
+
+test('Node Host host_devices enforces session isolation, restricted surface, and stale owner denial', async () => {
+  const sqlite = new Database(':memory:');
+  for (const table of [sessions, botSessionLinks, botProfiles]) {
+    sqlite.exec(`CREATE TABLE "${getTableName(table)}" (${Object.values(getTableColumns(table)).map(column => `"${column.name}" ${column.getSQLType()}`).join(',')})`);
+  }
+  sqlite.exec("INSERT INTO sessions(id,title,source,status,created_at,updated_at) VALUES ('owner-task','Owner','desktop','active',1,1),('shared-task','Shared','desktop','active',1,1)");
+  const database = createDbClientForHandle({ db: sqlite, drizzle: drizzle(sqlite) });
+  setCurrentDbClient(database, 'owner');
+  let active = true;
+  const blockedSessions = new Set(['shared-task']);
+  const ghost = {
+    enabled: true,
+    dir: '/fixture/board',
+    approvedHostToolGroups: ['discovery'],
+    approval: { state: 'approved', revision: 'r1' },
+    manifest: { id: 'board', name: 'Board', agent: { hostTools: ['discovery'] } },
+  };
+  const confirmations = createHostConfirmations({ current: () => active });
+  const service = createHostToolService({
+    profileDir: '/fixture',
+    ownerId: 'owner',
+    current: () => active,
+    owner: () => ({ dataOwnerId: 'owner', ownerGeneration: 1 }),
+    getGhost: id => (id === 'board' ? ghost : null),
+    getSession: () => undefined,
+    confirmations,
+    isSessionCallerBlocked: id => blockedSessions.has(id),
+    taskActions: { input: () => ({ key: 'owner-turn', ownerInput: true, boundary: 'fixture' }) },
+    t: key => key,
+  });
+  const helper = service.providers.find(p => p.name === 'cindy_helper');
+  const body = result => JSON.parse(result.content.find(item => item.type === 'text').text);
+  const ownerAgent = helper.toHostTools({ agentKind: 'codex', workingDir: '', sessionId: 'owner-task' });
+  const sharedAgent = helper.toHostTools({ agentKind: 'codex', workingDir: '', sessionId: 'shared-task' });
+  const restrictedAgent = helper.toHostTools({ agentKind: 'codex', workingDir: '', sessionId: 'missing-task' });
+  try {
+    assert.deepEqual(body(await ownerAgent.call('host_devices', {})), {
+      ok: true,
+      devices: [{ deviceId: 'local', deviceName: 'Local', local: true, online: true, available: true }],
+      crossDeviceAvailable: false,
+    });
+    assert.equal(body(await sharedAgent.call('host_devices', {})).errorCode, 'PERMISSION_DENIED');
+    assert.equal(body(await restrictedAgent.call('host_devices', {})).errorCode, 'CAPABILITY_NOT_AVAILABLE');
+    active = false;
+    assert.equal(body(await ownerAgent.call('host_devices', {})).ok, false);
+    assert.equal(
+      body(await service.request('board', { type: 'host-tool-request', server: 'cindy_helper', tool: 'host_devices', args: {} }, () => true)).errorCode,
+      'PERMISSION_DENIED',
+    );
+  } finally {
+    await ownerAgent.close();
+    await sharedAgent.close();
+    await restrictedAgent.close();
+    service.close();
+    confirmations.close();
+    clearCurrentDbClient(database);
+    sqlite.close();
+  }
 });

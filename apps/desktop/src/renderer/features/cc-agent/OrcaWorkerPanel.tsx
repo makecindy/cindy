@@ -134,6 +134,7 @@ export function OrcaWorkerPanel({
     onFocusWorkerSessionIdConsumed,
     onSelectionIntentCleared,
   });
+  const restoreEditFocus = useRef<(() => void) | undefined>(undefined);
   const lastAgentIslandPayloadRef = useRef<string | string[] | null>(null);
   const [splitWorkerId, setSplitWorkerId] = useState<string | null>(null);
   useEffect(() => {
@@ -252,7 +253,10 @@ export function OrcaWorkerPanel({
           onOpenSettings={isSidebarWindow() || deviceId !== null ? undefined : handleOpenSettings}
           pluginEngineDeviceId={typeof deviceId === 'string' ? deviceId : undefined}
           onArchiveWorker={handleArchiveWorker}
-          onEditWorker={canEditWorker ? handleOpenEditWorker : undefined}
+          onEditWorker={canEditWorker ? (workerId, restoreFocus) => {
+            restoreEditFocus.current = restoreFocus;
+            handleOpenEditWorker(workerId);
+          } : undefined}
           clearAttentionWhenVisible={workerConversationVisible}
           trailingActions={
             !isSidebarWindow() && workers.length >= 2 ? (
@@ -450,6 +454,7 @@ export function OrcaWorkerPanel({
         open={!!editWorker}
         worker={editWorker}
         onClose={handleCloseEditWorker}
+        restoreFocus={restoreEditFocus.current}
         onSave={handleUpdateWorker}
       />
     </div>

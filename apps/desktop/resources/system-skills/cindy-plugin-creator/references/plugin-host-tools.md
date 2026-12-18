@@ -222,13 +222,15 @@ const { scope, services } = JSON.parse(result.content.find(item => item.type ===
 
 ```js
 const result = await cindy.host.call('cindy_helper', 'host_devices', {});
-const { devices, crossDeviceAvailable } = JSON.parse(result.content.find(item => item.type === 'text').text);
+const { devices, crossDeviceAvailable, stale, partial } = JSON.parse(result.content.find(item => item.type === 'text').text);
 ```
 
 - `devices[]` 含本机（`deviceId:'local'`、`local:true`）及同账号其他电脑的精确 `deviceId`、`deviceName`、`online`、`available`；不可用时附 `unavailableReason`（`REMOTE_DEVICE_OFFLINE` 或 `REMOTE_DISABLED`）。
+- `available` 与 `unavailableReason` 仅表示当前账号下普通远程控制跨机宿主调用是否可用，不代表后续远程插件共享开关状态；未开启远控的同账号电脑仍会以 `available:false` 列出。
+- `crossDeviceAvailable` 仅表示当前宿主是否接入同账号设备目录：Desktop 已登录云账号时为 `true`；未登录云账号或 Node Host（无设备目录）时均返回本机项并标注 `crossDeviceAvailable:false`。
+- 当设备目录来自过期缓存或拉取不完整时，宿主分别透出 `stale:true` / `partial:true`；遇到这两个标记或跨机调用失败/离线时，须按不完整结果处理，不能把已返回设备的合计当作全部设备总数。
 - 返回的 `deviceId` 可直接传给各已获准宿主工具（如 `usage`、`history`、`settings`、`github`、`control`）的 `device` 参数，跨设备执行沿用目标电脑现有的远程控制前提。
-- 未登录 Cindy 云账号或宿主未接设备目录时，仍返回本机项并标注 `crossDeviceAvailable:false`。
-- 列表不含手机、SSH 主机、跨账号或共享任务访客；不会开启远程控制，也不读取目标电脑的数据。实际跨机调用仍须在失败或离线时按局部结果处理，不能把已返回设备的合计当作全部设备总数。
+- 列表不含手机（iOS / Android / HarmonyOS）、非 Cindy 应用、SSH 主机、跨账号或共享任务访客；不会开启远程控制，也不读取目标电脑的数据。存量已批准 `discovery` 组的插件升级宿主后可免重批调用本工具。
 
 ## 查询 GitHub PR 与任务关联
 

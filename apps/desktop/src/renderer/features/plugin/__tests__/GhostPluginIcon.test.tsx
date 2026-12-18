@@ -166,3 +166,72 @@ it('keeps displaying a valid local placeholder after the primary icon fails and 
   expect(container.querySelector('img')).toBeNull();
   expect(container.querySelector('svg')).not.toBeNull();
 });
+
+it('shows placeholder while primary iconDataUrl is pending undefined, but keeps fallback for legacy scaffold icon', () => {
+  const localDataUrl =
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNwcHD4DwADRAHA6ce2AgAAAABJRU5ErkJggg==';
+  const { container, rerender } = render(
+    <GhostPluginIcon
+      iconId="cindy-art"
+      iconName="Art"
+      iconDataUrl={undefined}
+      placeholderIconDataUrl={localDataUrl}
+    />,
+  );
+  const imgs = container.querySelectorAll('img');
+  expect(imgs).toHaveLength(1);
+  expect(imgs[0]?.getAttribute('src')).toBe(localDataUrl);
+  expect(container.querySelector('svg')).toBeNull();
+
+  rerender(
+    <GhostPluginIcon
+      iconId="cindy-art"
+      iconName="Art"
+      iconDataUrl={LEGACY_SCAFFOLD_ICON_DATA_URL}
+      placeholderIconDataUrl={localDataUrl}
+    />,
+  );
+  expect(container.querySelector('img')).toBeNull();
+  expect(container.querySelector('svg')).not.toBeNull();
+});
+
+it('retains the previously loaded icon while transitioning to a new URL for the same plugin and clears it on plugin change', () => {
+  const { container, rerender } = render(
+    <GhostPluginIcon
+      iconId="cindy-art"
+      iconName="Art"
+      iconDataUrl="https://oss.example/icon-v1.png?sig=1"
+    />,
+  );
+  fireEvent.load(container.querySelector('img')!);
+
+  rerender(
+    <GhostPluginIcon
+      iconId="cindy-art"
+      iconName="Art"
+      iconDataUrl="https://oss.example/icon-v2.png?sig=2"
+    />,
+  );
+  const transitioningImgs = container.querySelectorAll('img');
+  expect(transitioningImgs).toHaveLength(2);
+  expect(transitioningImgs[0]?.getAttribute('src')).toBe('https://oss.example/icon-v2.png?sig=2');
+  expect(transitioningImgs[0]?.className).toContain('opacity-0');
+  expect(transitioningImgs[1]?.getAttribute('src')).toBe('https://oss.example/icon-v1.png?sig=1');
+  expect(container.querySelector('svg')).toBeNull();
+
+  fireEvent.load(transitioningImgs[0]!);
+  expect(container.querySelectorAll('img')).toHaveLength(1);
+  expect(container.querySelector('img')?.getAttribute('src')).toBe('https://oss.example/icon-v2.png?sig=2');
+
+  rerender(
+    <GhostPluginIcon
+      iconId="cindy-other"
+      iconName="Other"
+      iconDataUrl="https://oss.example/other-icon.png?sig=1"
+    />,
+  );
+  const switchedImgs = container.querySelectorAll('img');
+  expect(switchedImgs).toHaveLength(1);
+  expect(switchedImgs[0]?.getAttribute('src')).toBe('https://oss.example/other-icon.png?sig=1');
+  expect(container.querySelector('svg')).not.toBeNull();
+});
