@@ -20138,6 +20138,7 @@
       "actionFailed": "未能套用本條訊息的改動，請重試",
       "partial": "僅記錄了可精確捕獲的部分變更",
       "partialNone": "檔案已被更改，但未能記錄內容，因此無法在此審查或撤銷",
+      "outsideWorkingDirectory": "工作目錄之外的改動未在此記錄，請在實際修改的目錄中檢視",
       "partialReversible": "僅撤銷或重新套用已精確記錄的變更；未記錄的改動不會由此操作處理",
       "partialActionHint": "僅撤銷或重新套用已精確記錄的檔案變更",
       "showMore": "再顯示 {{count}} 個檔案",

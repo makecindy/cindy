@@ -20223,6 +20223,7 @@
       "actionFailed": "Perubahan tidak dapat diterapkan. Coba lagi",
       "partial": "Hanya perubahan yang tercatat persis yang ditampilkan",
       "partialNone": "Berkas diubah, tetapi isinya tidak dapat dicatat, jadi tidak bisa ditinjau atau dibatalkan di sini",
+      "outsideWorkingDirectory": "Perubahan di luar direktori kerja saat ini tidak dicatat di sini. Periksa di direktori tempat perubahan tersebut dibuat",
       "partialReversible": "Hanya perubahan yang tercatat persis yang dapat dibatalkan atau diterapkan ulang; perubahan yang tidak tercatat tidak ditangani oleh tindakan ini",
       "partialActionHint": "Hanya membatalkan atau menerapkan ulang perubahan berkas yang tercatat persis",
       "showMore": "Tampilkan {{count}} berkas lagi",

@@ -20207,6 +20207,7 @@
       "actionFailed": "Die Änderungen konnten nicht angewendet werden. Versuch es erneut",
       "partial": "Es werden nur exakt erfasste Änderungen angezeigt",
       "partialNone": "Dateien wurden geändert, aber ihre Inhalte konnten nicht erfasst werden. Daher können sie hier weder geprüft noch rückgängig gemacht werden",
+      "outsideWorkingDirectory": "Änderungen außerhalb des aktuellen Arbeitsverzeichnisses wurden hier nicht erfasst. Prüfen Sie sie in dem Verzeichnis, in dem sie vorgenommen wurden",
       "partialReversible": "Nur exakt erfasste Änderungen können rückgängig gemacht oder erneut angewendet werden; nicht erfasste Änderungen werden nicht berücksichtigt",
       "partialActionHint": "Nur exakt erfasste Dateiänderungen rückgängig machen oder erneut anwenden",
       "showMore": "{{count}} weitere Dateien anzeigen",
