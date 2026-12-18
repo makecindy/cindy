@@ -462,6 +462,7 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
 
       if (!deps.isScopeCurrent(db)) return null;
 
+      let ownIncomplete = false;
       let ownHits: Array<{
         teammateId: string;
         teammateName: string;
@@ -482,8 +483,13 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
         if (!deps.isScopeCurrent(db)) return null;
         const matcher = buildLocalCloudMessageMatcher(localRows);
         ownHits = ownResult.hits.flatMap(hit => {
-          const session = resolveSource(hit.messageId)?.session;
-          if (!session || matcher.has({ id: hit.messageId, role: hit.role, createdAt: hit.createdAt })) return [];
+          const resolved = resolveSource(hit.messageId);
+          const session = resolved?.session;
+          if (!session) {
+            if (!resolved) ownIncomplete = true;
+            return [];
+          }
+          if (matcher.has({ id: hit.messageId, role: hit.role, createdAt: hit.createdAt })) return [];
           return [{ ...hit, sessionId: session.id }];
         });
       }
@@ -540,7 +546,7 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
       if ((!useOwnRoom || !ownResult) && !otherResult) return null;
       const hits = [...(useOwnRoom ? ownHits : []), ...otherHits].sort((a, b) => b.createdAt - a.createdAt);
       const failed = [...(useOwnRoom ? ownResult?.failed ?? [] : []), ...(otherResult?.failed ?? [])];
-      const incomplete = Boolean((useOwnRoom && ownResult?.incomplete) || otherResult?.incomplete);
+      const incomplete = Boolean((useOwnRoom && (ownResult?.incomplete || ownIncomplete)) || otherResult?.incomplete);
       return { hits, failed, incomplete };
     },
 
@@ -635,9 +641,14 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
           const windowMessages = cloudResult.messages.filter(matchesWindow);
           const { localRows, resolveSource } = await readLocalRoomMatches(db, ownRoom, windowMessages, matchesWindow);
           if (!deps.isScopeCurrent(db)) return accountChanged;
+          let unattributedCloud = false;
           const scopedMessages = windowMessages.flatMap(message => {
             const source = resolveSource(message.id);
-            return source ? [{ message, session: source.session }] : [];
+            if (!source) {
+              unattributedCloud = true;
+              return [];
+            }
+            return [{ message, session: source.session }];
           });
           const snapshotDigest = createHash('sha256')
             .update(JSON.stringify(scopedMessages.map(({ message: { id, seq, createdAt, role }, session }) =>
@@ -687,7 +698,7 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
             cloudMessages: scopedMessages.flatMap(({ message, session }) =>
               session && !matcher.has(message) ? [{ message, session }] : []),
             filter: { ...args, cursor },
-            cloudIncomplete: cloudResult.incomplete,
+            cloudIncomplete: cloudResult.incomplete || unattributedCloud,
             cloudFailed: [],
           });
           const prefix = `${ROOM_CURSOR_PREFIX}${cloudResult.snapshotBefore}:${snapshotDigest}:`;

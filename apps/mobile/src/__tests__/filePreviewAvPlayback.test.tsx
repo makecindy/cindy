@@ -11,6 +11,7 @@ const state = vi.hoisted(() => ({
   download: vi.fn(),
   exportUrl: vi.fn(),
   focused: true,
+  showPage: (_index: number) => {},
   listDir: vi.fn(),
   exportRemoteFile: vi.fn(),
   fetchRemoteAbsFileToMedia: vi.fn(),
@@ -44,13 +45,20 @@ vi.mock('react-native', async () => {
     Platform: { OS: 'ios' },
     StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
     useWindowDimensions: () => ({ width: 390, height: 844 }),
-    FlatList: (props: { ListHeaderComponent?: ReactNode; data: unknown[]; renderItem: (row: { item: unknown; index: number }) => ReactNode }) =>
-      createElement(
+    FlatList: (props: {
+      ListHeaderComponent?: ReactNode;
+      data: unknown[];
+      renderItem: (row: { item: unknown; index: number }) => ReactNode;
+      onMomentumScrollEnd: (event: { nativeEvent: { contentOffset: { x: number } } }) => void;
+    }) => {
+      state.showPage = index => props.onMomentumScrollEnd({ nativeEvent: { contentOffset: { x: index * 390 } } });
+      return createElement(
         'div',
         null,
         props.ListHeaderComponent,
         props.data.map((item, index) => createElement('div', { key: index }, props.renderItem({ item, index }))),
-      ),
+      );
+    },
   };
 });
 vi.mock('@/components/AppText', async () => ({ Text: (await import('react-native')).Text }));
@@ -356,9 +364,9 @@ describe('AvPreviewPage iOS WebM transcoding and retry lifecycle', () => {
   });
 });
 
-it('releases adjacent players while a covered file browser retains the selected video', async () => {
+it('opens only the selected video, keeps it while covered and releases it on a page turn', async () => {
   const release = vi.fn();
-  storeCachedListing(state.scope, '/repo', 'clips', ['drizzle-cross.webm', 'next.webm'].map(name => ({
+  storeCachedListing(state.scope, '/repo', 'clips', ['drizzle-cross.webm', 'next.webm', 'third.webm'].map(name => ({
     name, relPath: 'clips/' + name, type: 'file', size: 120_000, mtimeMs: 11,
   })));
   state.exportRemoteFile.mockImplementation(async () => ({
@@ -370,13 +378,18 @@ it('releases adjacent players while a covered file browser retains the selected 
     await act(async () => root.render(<Screen />));
   };
   await render(true);
-  expect(state.exportRemoteFile).toHaveBeenCalledTimes(2);
+  const opened = () => state.exportRemoteFile.mock.calls.map(call => call[2]);
+  expect(opened()).toEqual(['clips/drizzle-cross.webm']);
   await render(false);
-  expect(release).toHaveBeenCalledTimes(1);
+  expect(release).not.toHaveBeenCalled();
   await render(true);
-  expect(state.exportRemoteFile).toHaveBeenCalledTimes(3);
+  expect(opened()).toEqual(['clips/drizzle-cross.webm']);
+  await act(async () => state.showPage(1));
+  expect(opened()).toEqual(['clips/drizzle-cross.webm', 'clips/next.webm']);
+  expect(host.querySelectorAll('[data-testid="filePreview.nativePlayer"]')).toHaveLength(1);
+  expect(release).toHaveBeenCalledTimes(1);
   await act(async () => root.render(null));
-  expect(release).toHaveBeenCalledTimes(3);
+  expect(release).toHaveBeenCalledTimes(2);
 });
 
 it.each(['mp4', 'webm'])('shares the active video bytes only for an unconverted %s preview', async ext => {

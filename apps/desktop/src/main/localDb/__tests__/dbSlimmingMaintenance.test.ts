@@ -2568,4 +2568,73 @@ describe('adoptDbSlimmingBackup', () => {
     expect(fs.readFileSync(second, 'utf8')).toBe('second');
     expect(JSON.parse(fs.readFileSync(indexFile, 'utf8')).owners['owner-1'].currentPath).toBe(second);
   });
+
+  it('clears chat cache, compacts pre-boundary bot tool_results, prunes old finished subagent transcripts, and logs zero-PII dbstat diagnostics', async () => {
+    const db = new Database(dbFilePath);
+    try {
+      db.exec(`
+        CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT NOT NULL, source TEXT NOT NULL DEFAULT 'desktop', updated_at INTEGER NOT NULL);
+        CREATE TABLE messages (id TEXT PRIMARY KEY, client_id TEXT NOT NULL, session_id TEXT NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL, created_at INTEGER NOT NULL);
+        CREATE TABLE chat_cache_rooms (namespace TEXT NOT NULL, room_id TEXT NOT NULL, state TEXT NOT NULL, version INTEGER NOT NULL);
+        CREATE TABLE chat_cache_messages (namespace TEXT NOT NULL, room_id TEXT NOT NULL, message_id TEXT NOT NULL, payload TEXT NOT NULL);
+        CREATE TABLE subagent_runs (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, status TEXT NOT NULL, ended_at INTEGER, updated_at INTEGER NOT NULL);
+        CREATE TABLE subagent_transcript_entries (sequence INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT NOT NULL, entry TEXT NOT NULL);
+      `);
+      const bigOutput = JSON.stringify({ exitCode: 0, stdout: 'L'.repeat(12 * 1024) });
+      db.exec(`
+        INSERT INTO sessions VALUES ('old-del', 'deleted', 'desktop', 500), ('bot-active', 'active', 'bot', 9000);
+        INSERT INTO messages VALUES ('m-del', 'c-del', 'old-del', 'user', 'delete me', 400);
+        INSERT INTO chat_cache_rooms VALUES ('ns-1', 'room-1', '{"_cachedAt":1}', 1);
+        INSERT INTO chat_cache_messages VALUES ('ns-1', 'room-1', 'cm-1', '${'C'.repeat(4096)}');
+      `);
+      db.prepare('INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?)').run('m-bot-user', 'c-u', 'bot-active', 'user', 'keep visible history', 100);
+      db.prepare('INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?)').run('m-bot-tool-old', 'c-to', 'bot-active', 'tool_result', bigOutput, 200);
+      db.prepare('INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?)').run('m-bot-ctx', 'c-ctx', 'bot-active', 'context_rebuild', 'rebuild', 500);
+      db.prepare('INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?)').run('m-bot-tool-new', 'c-tn', 'bot-active', 'tool_result', bigOutput, 700);
+      db.exec(`
+        INSERT INTO subagent_runs VALUES ('run-old', 'bot-active', 'completed', 300, 300), ('run-new', 'bot-active', 'completed', 800, 800);
+        INSERT INTO subagent_transcript_entries (run_id, entry) VALUES ('run-old', 'old-transcript'), ('run-new', 'new-transcript');
+      `);
+    } finally {
+      db.close();
+    }
+
+    const diagLog = { info: vi.fn(), warn: vi.fn(), error: vi.fn() };
+    const req = request({ archivedBeforeMs: 1_000, scannedAt: 10_000 });
+    writeDbSlimmingRequest(tmpDir, req);
+
+    const outcome = await runDbSlimmingMaintenance({
+      userDataDir: tmpDir,
+      dbFilePath,
+      request: req,
+      log: diagLog,
+    });
+    expect(outcome.result.status).toBe('completed');
+
+    const verify = new Database(dbFilePath, { readonly: true });
+    try {
+      expect(verify.prepare('SELECT count(*) FROM chat_cache_messages').pluck().get()).toBe(0);
+      expect(verify.prepare('SELECT count(*) FROM chat_cache_rooms').pluck().get()).toBe(0);
+      const oldTool = verify.prepare("SELECT content FROM messages WHERE id = 'm-bot-tool-old'").pluck().get() as string;
+      expect(JSON.parse(oldTool)).toMatchObject({ type: 'tool_result_compacted', version: 1, compactedAt: 10_000 });
+      const newTool = verify.prepare("SELECT content FROM messages WHERE id = 'm-bot-tool-new'").pluck().get() as string;
+      expect(newTool.length).toBeGreaterThan(12 * 1024);
+      expect(verify.prepare("SELECT content FROM messages WHERE id = 'm-bot-user'").pluck().get()).toBe('keep visible history');
+      expect(verify.prepare('SELECT run_id FROM subagent_transcript_entries').all()).toEqual([{ run_id: 'run-new' }]);
+    } finally {
+      verify.close();
+    }
+
+    const diagCall = diagLog.info.mock.calls.find(([message]) => message === 'database slimming storage diagnostics');
+    expect(diagCall).toBeDefined();
+    const meta = diagCall?.[1] as Record<string, unknown>;
+    expect(meta).toMatchObject({
+      requestId: req.id,
+      clearedChatCacheRows: 1,
+      compactedToolResultRows: 1,
+      prunedSubagentTranscriptRows: 1,
+    });
+    expect(JSON.stringify(meta)).not.toContain(tmpDir);
+    expect(JSON.stringify(meta)).not.toContain('keep visible history');
+  });
 });
