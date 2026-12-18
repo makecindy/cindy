@@ -164,12 +164,8 @@ async function registerCindyNativeProviderAdapters(pi: any, cacheRecovery?: any)
       const body = JSON.parse(text + decoder.decode());
       const error = body?.error ?? body;
       if (typeof error?.message !== 'string') return;
-      if (error.code === 'item_not_found') {
-        return /^Item with id '(rs_[a-z0-9_-]+)' not found(?:\.|$)/i.exec(error.message)?.[1];
-      }
-      if (error.code == null) {
-        return /^Item with id '(rs_[a-z0-9_-]+)' not found\.\s+Items are not persisted when \x60store\x60 is set to false\./i.exec(error.message)?.[1];
-      }
+      const match = /^Item with id '(rs_[a-z0-9_-]+)' not found(?:\.(?:\s+(Items are not persisted when \x60store\x60 is set to false\.))?)?$/i.exec(error.message.trim());
+      if (match && (error.code === 'item_not_found' || (error.code == null && match[2]))) return match[1];
     } catch {
       return;
     } finally {
@@ -195,13 +191,19 @@ async function registerCindyNativeProviderAdapters(pi: any, cacheRecovery?: any)
       if (matches.length !== 1 || (matches[0].encrypted_content != null && matches[0].encrypted_content !== '')) return response;
       const headers = new Headers(init.headers);
       headers.delete('content-length');
-      const signal = AbortSignal.any([routeSignal, init.signal]);
+      const routeCancellation = new AbortController();
+      const abortOnRouteChange = () => routeCancellation.abort(routeSignal.reason);
+      routeSignal.addEventListener('abort', abortOnRouteChange, { once: true });
+      const signal = AbortSignal.any([routeCancellation.signal, init.signal]);
       attempted = true;
       let retry: Response | undefined;
       try {
         retry = await fetchRequest(url, { ...init, signal, headers, redirect: 'error',
           body: JSON.stringify({ ...body, input: body.input.filter((item: any) => item !== matches[0]) }) });
       } catch { }
+      finally {
+        routeSignal.removeEventListener('abort', abortOnRouteChange);
+      }
       if (retry?.ok && !signal.aborted && !retry.redirected && (!retry.url || retry.url === String(url))) {
         void response.body?.cancel().catch(() => {});
         return retry;

@@ -99,7 +99,8 @@ describe('Cindy native provider refresh bridge', () => {
     const prepared = await h.ctx.modelRegistry.runtime.prepareRequest(responsesModel, {});
     const events = await prepared.provider.streamSimple(responsesModel, { messages: [] }, {});
     for await (const _event of events as AsyncIterable<unknown>) { }
-    return { ...h, fetch: requestOptions!.fetch };
+    return { ...h, fetch: requestOptions!.fetch,
+      refreshRoute: () => controller.refresh({ nonce: 'fixture', env: {}, aliases }, h.ctx, new Set()) };
   }
 
   it.each([false, true])('retries one stateless request with only the named reasoning removed (alias=%s)', async alias => {
@@ -173,6 +174,35 @@ describe('Cindy native provider refresh bridge', () => {
     deliver(outcome === 'second 404' ? missingReasoning() : new Response('late success'));
     await expect(request).resolves.toBe(original);
     expect(wireFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['model_select', 'provider refresh'])('keeps the accepted recovery tied to turn cancellation after %s', async invalidation => {
+    const retry = new Response('accepted recovery');
+    const wireFetch = vi.fn<typeof fetch>().mockResolvedValueOnce(missingReasoning()).mockResolvedValueOnce(retry);
+    const transport = await responsesTransport(wireFetch);
+    const controller = new AbortController();
+    const response = await transport.fetch(responsesUrl, { method: 'POST', signal: controller.signal,
+      body: JSON.stringify({ store: false, input: [staleReasoning] }) });
+    expect(response).toBe(retry);
+    const retrySignal = wireFetch.mock.calls[1]?.[1]?.signal;
+    if (invalidation === 'provider refresh') await transport.refreshRoute();
+    else transport.handlers.get(invalidation)!({}, transport.ctx);
+    expect(retrySignal?.aborted).toBe(false);
+    controller.abort();
+    expect(retrySignal?.aborted).toBe(true);
+    expect(wireFetch).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['item_not_found', null])('preserves a rejection naming two missing reasoning items (code=%s)', async code => {
+    const second = { type: 'reasoning', id: 'rs_other' };
+    const original = Response.json({ error: { code,
+      message: "Item with id 'rs_fixture' not found. Items are not persisted when `store` is set to false. Item with id 'rs_other' not found.",
+    } }, { status: 404 });
+    const wireFetch = vi.fn<typeof fetch>().mockResolvedValueOnce(original).mockResolvedValueOnce(new Response('unexpected replay'));
+    const transport = await responsesTransport(wireFetch);
+    await expect(transport.fetch(responsesUrl, { method: 'POST', signal: new AbortController().signal,
+      body: JSON.stringify({ store: false, input: [staleReasoning, second] }) })).resolves.toBe(original);
+    expect(wireFetch).toHaveBeenCalledOnce();
   });
 
   it('makes the original 404 terminal when it asks the SDK to retry and recovery fails', async () => {
