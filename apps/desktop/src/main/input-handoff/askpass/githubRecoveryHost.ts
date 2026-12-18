@@ -26,7 +26,7 @@ export const resolveGithubAuthRecovery = createGithubAuthRecovery({
   setupReady: (instanceId) => getGhostSetupAssessment(instanceId).state === 'ready',
   connected: async (ghost, isCurrent) => {
     const secrets = ghost.manifest.network?.secrets?.filter((secret) =>
-      secret.source === 'gh-cli' && ghostSecretExplicitInjectHosts(secret.inject).includes('api.github.com')) ?? [];
+      secret.source === 'gh-cli' && ghostSecretExplicitInjectHosts(secret.inject).some((host) => host === 'api.github.com')) ?? [];
     if (secrets.length !== 1 || !isCurrent()) return false;
     const instanceId = installedGhostStoragePart(ghost);
     const result = await githubConnection({
