@@ -76,7 +76,7 @@ import { isQuotaExhaustedErrorMessage } from '@/utils/quotaError';
 import { parseUpstreamStatusError } from '@/utils/upstreamStatusError';
 import { parseTerminalRateLimitRetryProgress } from '@/utils/rateLimitRetry';
 import type { UsageLimitRecoveryHint } from '@/lib/usageLimitRecovery';
-import { errorReasonI18nKey as resolveErrorReasonI18nKey, localizeReconnectStall } from './errorReasonI18n';
+import { errorReasonI18nKey as resolveErrorReasonI18nKey, localizeReconnectStall, localizeSafetyRefusal } from './errorReasonI18n';
 import { isCodexSharedAuthLinkUnavailableError } from '../../../shared/codexAuthReason';
 import { getToolLoopI18nKey } from './toolLoopI18n';
 import {
@@ -602,9 +602,7 @@ export function ErrorBanner({
   } else if (piCloudContextRecovery) {
     displayError = piCloudContextRecovery;
   } else if (isProviderSafetyRefusal) {
-    displayError = externalProviderName
-      ? t('chat.errorBanner.providerSafetyRefusalWithProvider', { provider: externalProviderName })
-      : t('chat.errorBanner.providerSafetyRefusal');
+    displayError = localizeSafetyRefusal(t, error, externalProviderName);
     explain = buildChatErrorExplain('providerSafetyRefusal', t, { providerName: externalProviderName });
     hasSpecialGuidance = false;
   } else if (piRetryHistoryKey) {

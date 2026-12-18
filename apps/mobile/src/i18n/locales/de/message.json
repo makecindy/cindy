@@ -435,6 +435,10 @@
     "moveUp": "Nach vorne verschieben",
     "moveDown": "Nach hinten verschieben",
     "cancelSend": "Senden abbrechen",
+    "hold": "Senden pausieren",
+    "releaseHold": "Senden fortsetzen",
+    "held": "Pausiert",
+    "heldCount": "{{n}} pausiert · zum Fortsetzen unter der Nachricht auf „Pausiert“ tippen",
     "collapseQueued": "Nachrichten in der Warteschlange einklappen",
     "expandRemainingQueued": "{{n}} weitere Nachrichten in der Warteschlange ausklappen",
     "collapse": "Einklappen",
@@ -569,7 +573,8 @@
       "syntheticHint": "Diese Anweisung wurde vom System erstellt. Du kannst sie abbrechen, aber nicht bearbeiten oder als Einschub senden.",
       "steeringHint": "Der Einschub wird an die aktuelle Runde gesendet und kann daher noch nicht bearbeitet oder verschoben werden.",
       "editHint": "Diese Nachricht wird bearbeitet und das automatische Senden am Desktop ist pausiert.",
-      "interactionHint": "Die Warteschlange wird neu angeordnet oder von einem anderen Vorgang verwendet. Diese Nachricht kann daher noch nicht bearbeitet werden."
+      "interactionHint": "Die Warteschlange wird neu angeordnet oder von einem anderen Vorgang verwendet. Diese Nachricht kann daher noch nicht bearbeitet werden.",
+      "heldSteerDisabled": "Diese Nachricht ist pausiert. Setze sie fort, bevor du sie einbringst."
     }
   },
   "payloadPresentation": {

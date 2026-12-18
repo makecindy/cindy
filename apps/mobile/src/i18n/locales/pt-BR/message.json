@@ -435,6 +435,10 @@
     "moveUp": "Mover para antes",
     "moveDown": "Mover para depois",
     "cancelSend": "Cancelar envio",
+    "hold": "Pausar envio",
+    "releaseHold": "Retomar envio",
+    "held": "Pausada",
+    "heldCount": "{{n}} pausada(s) · toque em “Pausada” abaixo da mensagem para retomar",
     "collapseQueued": "Recolher mensagens na fila",
     "expandRemainingQueued": "Expandir mais {{n}} mensagens na fila",
     "collapse": "Recolher",
@@ -570,7 +574,8 @@
       "syntheticHint": "Esta instrução foi gerada pelo sistema. Você pode cancelá-la, mas não pode editá-la nem enviá-la como intervenção.",
       "steeringHint": "A intervenção está sendo enviada ao turno atual, por isso ainda não pode ser editada nem movida.",
       "editHint": "Esta mensagem está sendo editada, e o envio automático pelo computador está pausado.",
-      "interactionHint": "A fila está sendo reordenada ou usada por outra operação, por isso esta mensagem ainda não pode ser editada."
+      "interactionHint": "A fila está sendo reordenada ou usada por outra operação, por isso esta mensagem ainda não pode ser editada.",
+      "heldSteerDisabled": "Esta mensagem está pausada. Retome-a antes de orientar."
     }
   },
   "payloadPresentation": {
