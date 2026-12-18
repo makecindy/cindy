@@ -25,6 +25,7 @@ vi.mock('@/session/remoteSessionStore', () => ({ remoteSessionStore: { subscribe
 vi.mock('@/session/SessionRightSpinner', () => ({ SessionRightSpinner: ({ testID }: any) => el('i', { 'data-testid': testID }) }));
 vi.mock('react-native', () => ({
   Platform: { OS: 'android' },
+  Dimensions: { get: () => ({ width: 400, height: 800 }) },
   Alert: { alert: (...args: unknown[]) => h.alert(...args) },
   View: ({ children, testID, style }: any) => el('div', { 'data-testid': testID,
     'data-fill': Object.assign({}, ...[style].flat(Infinity)).backgroundColor,

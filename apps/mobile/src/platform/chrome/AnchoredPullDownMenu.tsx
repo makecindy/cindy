@@ -53,6 +53,7 @@ const EDGE_MARGIN = spacing.sm;
 const PREFERRED_MIN_HEIGHT = 240;
 
 type Anchor = { x: number; y: number; width: number; height: number };
+type Viewport = Pick<Anchor, "width" | "height">;
 
 type ChildAccessibility = Pick<
   AccessibilityProps,
@@ -91,6 +92,7 @@ export function AnchoredPullDownMenu({
   testID,
   open: controlledOpen,
   trackPresentation = false,
+  followAnchorOnResize = false,
   onOpenChange,
 }: {
   accessibilityLabel?: string;
@@ -104,33 +106,50 @@ export function AnchoredPullDownMenu({
   testID?: string;
   open?: boolean;
   trackPresentation?: boolean;
+  followAnchorOnResize?: boolean;
   onOpenChange?(open: boolean): void;
 }) {
   const styles = useThemedStyles(makeStyles);
   const anchorRef = useRef<ViewInstance>(null);
+  const measurement = useRef(0);
   const [anchor, setAnchor] = useState<Anchor | null>(null);
   const [path, setPath] = useState<string[]>([]);
   const open = anchor !== null;
   useNativeSheetPresentation({ kind: "action-menu", name: "anchored-pull-down", visible: trackPresentation && open });
   const controlled = controlledOpen !== undefined;
 
-  const show = useCallback(() => {
-    if (disabled) return;
-    const node = anchorRef.current;
-    if (!node) return;
-    node.measureInWindow((x, y, width, height) => {
-      setPath([]);
-      setAnchor({ x, y, width, height });
-    });
-  }, [disabled]);
   const close = useCallback(() => {
+    measurement.current += 1;
     setAnchor(null);
     onOpenChange?.(false);
   }, [onOpenChange]);
+  const measureAnchor = useCallback((viewport?: Viewport, onMissingAnchor?: () => void) => {
+    if (disabled) return;
+    const node = anchorRef.current;
+    if (!node) return;
+    const request = ++measurement.current;
+    node.measureInWindow((x, y, width, height) => {
+      if (request !== measurement.current || node !== anchorRef.current) return;
+      if (viewport && !(
+        width > 0 && height > 0 && x + width > 0 && y + height > 0
+        && x < viewport.width && y < viewport.height
+      )) {
+        onMissingAnchor?.();
+        return;
+      }
+      if (!viewport) setPath([]);
+      setAnchor({ x, y, width, height });
+    });
+  }, [disabled]);
+  const show = useCallback(() => measureAnchor(), [measureAnchor]);
+  const refreshAnchor = useCallback((viewport: Viewport) => measureAnchor(viewport, close), [close, measureAnchor]);
   useEffect(() => {
     if (!controlled) return;
     if (controlledOpen) show();
-    else setAnchor(null);
+    else {
+      measurement.current += 1;
+      setAnchor(null);
+    }
   }, [controlled, controlledOpen, show]);
 
   const child = childAccessibility(children);
@@ -162,6 +181,9 @@ export function AnchoredPullDownMenu({
         </View>
       </Pressable>
       )}
+      {followAnchorOnResize && (controlled ? controlledOpen : open) ? (
+        <ViewportAnchorWatcher onChange={refreshAnchor} />
+      ) : null}
       {open ? (
         <AnchoredMenuOverlay
           actions={actions}
@@ -177,6 +199,20 @@ export function AnchoredPullDownMenu({
       ) : null}
     </>
   );
+}
+
+function ViewportAnchorWatcher({ onChange }: { onChange(viewport: Viewport): void }) {
+  const { width, height } = useWindowDimensions();
+  const previousViewport = useRef<Viewport>({ width, height });
+
+  useEffect(() => {
+    const previous = previousViewport.current;
+    if (width === previous.width && height === previous.height) return;
+    previousViewport.current = { width, height };
+    onChange({ width, height });
+  }, [height, onChange, width]);
+
+  return null;
 }
 
 function AnchoredMenuOverlay({
