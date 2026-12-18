@@ -24729,7 +24729,7 @@
     "teamView": {
       "existingEdit": {
         "customRole": "Kustom",
-        "roleName": "Nama peran",
+        "roleName": "Nama peran khusus",
         "customRoleRequired": "Masukkan nama peran khusus",
         "identityConflict": "Kolom ini telah diubah di tempat lain. Buang perubahan Anda untuk memakai nilai terbaru.",
         "saveChanges": "Simpan perubahan",

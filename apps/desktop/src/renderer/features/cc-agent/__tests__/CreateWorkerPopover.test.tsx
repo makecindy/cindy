@@ -3067,6 +3067,43 @@ describe('CreateWorkerPopover', () => {
     }
   });
 
+  it('refreshes the visible roster after detecting a concurrent identity edit', async () => {
+    const leadSessionId = 'conflict-lead';
+    const member: WorkerInfo = {
+      workerId: 'conflict-member', sessionId: 'conflict-task', teamId: 'conflict-team', leadSessionId,
+      role: 'developer', label: 'developer-2', agent: 'codex', model: 'nova-pro', effort: 'low',
+      status: 'idle', focused: false, idleSince: null,
+    };
+    const remote: WorkerInfo = { ...member, role: 'reviewer', label: 'reviewer-2' };
+    const updateWorker = vi.fn();
+    (window as unknown as { electronAPI: unknown }).electronAPI = { localDb: { orcaWorkflows: { updateWorker } } };
+    const refresh = vi.fn(async () => ({ status: 'applied' as const, workers: [remote], hardLimit: 8 }))
+      .mockResolvedValueOnce({ status: 'applied', workers: [member], hardLimit: 8 });
+    let view!: ReturnType<typeof useOrcaWorkerCreationDialog>;
+    function Harness() {
+      const [open, setOpen] = useState(false);
+      view = useOrcaWorkerCreationDialog({
+        leadSessionId, leadTitle: 'Lead', deviceId: null, viewVisible: true, open, setOpen, refreshCreationState: refresh,
+      });
+      return null;
+    }
+    render(<Harness />);
+    await act(async () => { await view.openCreate('team'); });
+    expect(view.dialog.appendTeam?.occupiedLabels).toEqual(['developer-2']);
+    const save = view.dialog.appendMemberRuntime!.beginSave!(member.workerId)!;
+    await act(async () => {
+      expect(await view.dialog.appendMemberEdit!(member.workerId, { label: 'next' }, {
+        baseline: { role: member.role, label: member.label },
+        save,
+      })).toBe('orca.teamView.existingEdit.identityConflict');
+    });
+    save.release();
+    expect(updateWorker).not.toHaveBeenCalled();
+    expect(view.dialog.appendTeam?.existingMembers[0]?.identity).toMatchObject({ role: remote.role, label: remote.label });
+    expect(view.dialog.appendTeam?.occupiedLabels).toEqual(['reviewer-2']);
+    expect(view.dialog.appendTeamLimits?.activeCount).toBe(1);
+  });
+
   it('keeps runtime saves, identity saves, and archive requests mutually exclusive', async () => {
     const leadSessionId = 'member-settings-lead';
     const member: WorkerInfo = {

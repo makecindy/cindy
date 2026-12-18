@@ -24629,7 +24629,7 @@
     "teamView": {
       "existingEdit": {
         "customRole": "自訂",
-        "roleName": "角色名稱",
+        "roleName": "自訂角色名稱",
         "customRoleRequired": "請輸入自訂角色名稱",
         "identityConflict": "此欄位已在其他地方修改。放棄這項變更即可使用最新值。",
         "saveChanges": "儲存變更",

@@ -24629,7 +24629,7 @@
     "teamView": {
       "existingEdit": {
         "customRole": "カスタム",
-        "roleName": "ロール名",
+        "roleName": "カスタムロール名",
         "customRoleRequired": "カスタムロール名を入力してください",
         "identityConflict": "この項目は別の場所で変更されています。編集内容を破棄すると最新の値を使用できます。",
         "saveChanges": "変更を保存",

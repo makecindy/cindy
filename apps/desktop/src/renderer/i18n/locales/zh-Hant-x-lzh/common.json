@@ -24629,7 +24629,7 @@
     "teamView": {
       "existingEdit": {
         "customRole": "自定",
-        "roleName": "角色之名",
+        "roleName": "自定角色之名",
         "customRoleRequired": "請輸入自定角色之名",
         "identityConflict": "此項已於他處更改。捨棄此改，即可用新值。",
         "saveChanges": "存改",

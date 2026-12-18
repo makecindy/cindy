@@ -230,6 +230,12 @@ export function useOrcaWorkerCreationDialog({
         const { baseline } = options;
         if ((patch.role !== undefined && live.role !== baseline.role && live.role !== patch.role)
           || (patch.label !== undefined && live.label !== baseline.label && live.label !== patch.label)) {
+          const latest = currentAppendEntry();
+          if (!latest?.appendTeam) return undefined;
+          updateRoster(fresh.workers, latest.limits && {
+            ...latest.limits,
+            activeCount: fresh.workers.filter(worker => isActiveWorkerStatus(worker.status)).length,
+          });
           return t('orca.teamView.existingEdit.identityConflict');
         }
       }

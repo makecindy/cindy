@@ -24769,7 +24769,7 @@
     "teamView": {
       "existingEdit": {
         "customRole": "Custom",
-        "roleName": "Role name",
+        "roleName": "Custom role name",
         "customRoleRequired": "Enter a custom role name",
         "identityConflict": "This field was changed elsewhere. Discard your edit to use the latest value.",
         "saveChanges": "Save changes",

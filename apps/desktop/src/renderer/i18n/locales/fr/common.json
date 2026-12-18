@@ -25048,7 +25048,7 @@
     "teamView": {
       "existingEdit": {
         "customRole": "Personnalisé",
-        "roleName": "Nom du rôle",
+        "roleName": "Nom du rôle personnalisé",
         "customRoleRequired": "Saisissez un nom de rôle personnalisé",
         "identityConflict": "Ce champ a été modifié ailleurs. Ignorez votre modification pour utiliser la dernière valeur.",
         "saveChanges": "Enregistrer les modifications",

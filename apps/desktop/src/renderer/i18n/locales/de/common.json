@@ -24771,7 +24771,7 @@
     "teamView": {
       "existingEdit": {
         "customRole": "Benutzerdefiniert",
-        "roleName": "Rollenname",
+        "roleName": "Benutzerdefinierter Rollenname",
         "customRoleRequired": "Gib einen eigenen Rollennamen ein",
         "identityConflict": "Dieses Feld wurde an anderer Stelle geändert. Verwirf deine Eingabe, um den neuesten Wert zu verwenden.",
         "saveChanges": "Änderungen speichern",

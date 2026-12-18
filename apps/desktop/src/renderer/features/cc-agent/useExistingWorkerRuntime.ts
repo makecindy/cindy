@@ -190,6 +190,7 @@ export function useExistingWorkerRuntime(access: WorkerRuntimeAccess | undefined
   const validateSections = async (
     sections: { runtime: boolean; permission: boolean }, isCurrent: () => boolean,
   ): Promise<'ready' | WorkerRuntimeSection | 'stale'> => {
+    if (route.current.scope !== scope || stateRef.current.scope !== scope) return 'stale';
     if (!sections.runtime && !sections.permission) return 'ready';
     const access = route.current.access;
     const loaded = stateRef.current.loaded;
@@ -231,6 +232,13 @@ export function useExistingWorkerRuntime(access: WorkerRuntimeAccess | undefined
     group?: ExistingMemberSave,
   ): Promise<SaveSectionsResult> => {
     const latest = stateRef.current;
+    if (route.current.scope !== scope || latest.scope !== scope) {
+      return {
+        ok: false,
+        runtime: sections.runtime ? 'stale' : 'skipped',
+        permission: sections.permission ? 'stale' : 'skipped',
+      };
+    }
     const baseline = latest.loaded?.read;
     const engineChange = !!(sections.runtime && baseline && latest.runtime
       && workerEngineChanged(baseline.pending ?? baseline.effective, latest.runtime));

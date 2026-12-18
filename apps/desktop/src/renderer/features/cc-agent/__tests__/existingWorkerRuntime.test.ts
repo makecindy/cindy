@@ -452,6 +452,31 @@ function setupHook(target: WorkerRuntimeTarget = localTarget) {
   return { ...view, observed };
 }
 
+it('rejects validation and saves while the newly selected member is still loading', async () => {
+  const { result, rerender } = setupHook();
+  await waitFor(() => expect(result.current.loaded).toBeDefined());
+  act(() => {
+    result.current.changeRuntime({ ...result.current.runtime!, model: 'old-draft' });
+    result.current.changePermission('auto');
+  });
+  const load = Promise.withResolvers<Session>();
+  api.localSession.mockReturnValueOnce(load.promise);
+  rerender({ member: 'another-member' });
+  expect(result.current.loading).toBe(true);
+  const reads = api.localSession.mock.calls.length;
+  const both = { runtime: true, permission: true };
+  const permissionOnly = { runtime: false, permission: true };
+  await act(async () => {
+    expect(await result.current.validateSections(both, () => true)).toBe('stale');
+    expect(await result.current.saveSections(both)).toEqual({ runtime: 'stale', permission: 'stale', ok: false });
+    expect(await result.current.saveSections(permissionOnly)).toEqual({ runtime: 'skipped', permission: 'stale', ok: false });
+  });
+  expect(api.localSession).toHaveBeenCalledTimes(reads);
+  expect(api.local.setModel).not.toHaveBeenCalled();
+  expect(api.local.setPermissionMode).not.toHaveBeenCalled();
+  await act(async () => load.resolve(settings));
+});
+
 it('preserves an independent model draft when full access is saved', async () => {
   const { result } = setupHook();
   await waitFor(() => expect(result.current.loaded).toBeDefined());

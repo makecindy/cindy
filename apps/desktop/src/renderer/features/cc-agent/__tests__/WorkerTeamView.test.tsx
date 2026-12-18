@@ -707,6 +707,13 @@ it.each(['permission conflict', 'write failure'] as const)(
     } else {
       expect(order).toEqual(['identity', 'permission']);
       expect(editor.getByText('orca.teamView.existingEdit.remainingChanges')).toBeTruthy();
+      const trigger = permission.getByRole('button', { name: /permissionSelector.triggerAria/ });
+      fireEvent.click(trigger);
+      fireEvent.click(await screen.findByRole('option', { name: 'newChat.permissionSelector.modes.codex.ask.label' }));
+      expect(editor.queryByRole('button', { name: saveName })).toBeNull();
+      fireEvent.click(trigger);
+      fireEvent.click(await screen.findByRole('option', { name: 'newChat.permissionSelector.modes.codex.bypassPermissions.label' }));
+      expect(editor.queryByText('orca.teamView.existingEdit.remainingChanges')).toBeNull();
       await act(async () => fireEvent.click(editor.getByRole('button', { name: saveName })));
       expect(order).toEqual(['identity', 'permission', 'permission']);
       expect(editor.queryByRole('button', { name: saveName })).toBeNull();

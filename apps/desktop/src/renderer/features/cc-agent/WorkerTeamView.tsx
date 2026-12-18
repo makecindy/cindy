@@ -451,6 +451,9 @@ export function WorkerTeamView({
   useEffect(() => {
     if (unsavedIdentity || settingsDirty) setIdentitySaved(false);
   }, [unsavedIdentity, settingsDirty]);
+  useEffect(() => {
+    if (!showSaveBar) setPartiallySaved(false);
+  }, [showSaveBar]);
   const saveExisting = async (): Promise<boolean> => {
     if (!existing || identityRequest.current || runtimeEditor.pending()) return false;
     if (!canSaveExisting) {
@@ -473,7 +476,7 @@ export function WorkerTeamView({
     let wroteIdentity = false;
     try {
       const sections = { runtime: runtimeDirty, permission: permissionDirty };
-      const validation = await runtimeEditor.validateSections(sections, current);
+      const validation = settingsDirty ? await runtimeEditor.validateSections(sections, current) : 'ready';
       if (!current() || validation === 'stale') return false;
       if (validation !== 'ready') {
         progressRef.current?.querySelector<HTMLElement>(`[data-existing-${validation}]`)?.focus();
@@ -491,11 +494,13 @@ export function WorkerTeamView({
         setIdentityFields(null);
         wroteIdentity = true;
       }
-      const result = await runtimeEditor.saveSections(sections, group);
-      if (!current() || result.runtime === 'stale' || result.permission === 'stale') return false;
-      if (!result.ok) {
-        if (wroteIdentity || result.runtime === 'effective' || result.runtime === 'deferred') setPartiallySaved(true);
-        return false;
+      if (settingsDirty) {
+        const result = await runtimeEditor.saveSections(sections, group);
+        if (!current() || result.runtime === 'stale' || result.permission === 'stale') return false;
+        if (!result.ok) {
+          if (wroteIdentity || result.runtime === 'effective' || result.runtime === 'deferred') setPartiallySaved(true);
+          return false;
+        }
       }
       setPartiallySaved(false);
       setIdentitySaved(true);
@@ -1170,6 +1175,7 @@ export function WorkerTeamView({
           }
         }}
         className={cn('relative grid min-w-0 content-start gap-1 rounded-xl border px-3 py-2.5 text-[var(--text-secondary)]',
+          !savingExisting && !showingProgress && 'cursor-pointer',
           isSelected || showingProgress ? 'bg-[var(--surface-elevated-soft)]' : 'bg-[var(--surface-elevated)] hover:bg-[var(--surface-hover)]',
           isSelected ? 'border-[var(--focus-ring)] ring-1 ring-[var(--focus-ring)]' : 'border-[var(--border-default)]')}>
         <span className="flex min-w-0 items-start gap-1.5 text-13 font-medium leading-[1.54]">
@@ -1521,7 +1527,7 @@ export function WorkerTeamView({
                         setIdentityError(undefined);
                         setIdentitySaved(false);
                       }} error={identityError} roleError={roleError} labelError={labelError} saved={identitySaved && !showSaveBar}
-                        saveBar={showSaveBar && !narrowSaveBar && <div className="sticky bottom-0 -mx-4 mt-auto hidden border-t border-[var(--border-default)] bg-[var(--surface)] px-4 py-3 min-[720px]:grid">
+                        saveBar={showSaveBar && !narrowSaveBar && <div className="sticky -bottom-4 -mx-4 -mb-4 mt-auto hidden gap-2 border-t border-[var(--border-default)] bg-[var(--surface)] px-4 py-3 min-[720px]:grid">
                           {saveSummary}
                           <div className="flex flex-wrap justify-end gap-2">{saveBarActions}</div>
                         </div>}
