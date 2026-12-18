@@ -3,6 +3,10 @@ import type { ProjectArchiveGuard } from '../../projectArchiveGuard.js';
 import type { PluginUsageTransaction, PluginUsageHandle } from '../../../../shared/pluginUsage.js';
 import type { TaskTagRequest, TaskTagResult } from '@cindy/maker-shared';
 import type { ChatCacheTransaction, ChatCacheResult } from '../../worker/opHandlers/chatCacheTx.js';
+import type {
+  PruneCompanionHotWindowArgs,
+  PruneCompanionHotWindowResult,
+} from '../../worker/opHandlers/companionHotWindowPruneTx.js';
 
 export type DbTxName =
   | 'mcpApps.viewState.save'
@@ -54,6 +58,7 @@ export type DbTxName =
   | 'message.purgeRewoundSchedulerPrompts'
   | 'message.deleteTarget'
   | 'message.delete'
+  | 'messages.pruneCompanionHotWindow'
   | 'im.deleteBindings'
   | 'im.replaceBinding'
   | 'bots.createProfile'
@@ -1382,6 +1387,7 @@ export type DbTxArgsByName = {
   'message.purgeRewoundSchedulerPrompts': MessagePurgeRewoundSchedulerPromptsArgs;
   'message.deleteTarget': { sessionId: string; clientId: string };
   'message.delete': MessageDeleteArgs;
+  'messages.pruneCompanionHotWindow': PruneCompanionHotWindowArgs;
   'im.deleteBindings': ImDeleteBindingsArgs;
   'im.replaceBinding': ImReplaceBindingArgs;
   'bots.createProfile': BotsCreateProfileArgs;
@@ -1508,6 +1514,7 @@ export type DbTxResultByName = {
   'message.purgeRewoundSchedulerPrompts': MessagePurgeRewoundSchedulerPromptsResult;
   'message.deleteTarget': { role: 'user' | 'assistant'; deletedClientIds: string[] } | null;
   'message.delete': MessageDeleteResult;
+  'messages.pruneCompanionHotWindow': PruneCompanionHotWindowResult;
   'im.deleteBindings': undefined;
   'im.replaceBinding': undefined;
   'bots.createProfile': undefined;

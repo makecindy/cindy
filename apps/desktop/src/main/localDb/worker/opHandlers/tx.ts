@@ -47,6 +47,7 @@ import type {
   SessionsSetTerminalStatusResult,
 } from '../../client/tx/types.js';
 import { runChatCacheTransaction, type ChatCacheTransaction } from './chatCacheTx.js';
+import { runPruneCompanionHotWindow } from './companionHotWindowPruneTx.js';
 import { computeForkSourceMessagesDigest, type ForkSourceMessage } from '../../forkRecoverySnapshot.js';
 import { normalizeWorkingDirForStorage, workingDirEquals } from '../../../../shared/workingDir.js';
 import {
@@ -211,6 +212,8 @@ function dispatchTransaction(db: Database.Database, args: unknown, assertCommit?
     }
     case 'message.delete':
       return messageDelete(db, txArgs);
+    case 'messages.pruneCompanionHotWindow':
+      return runPruneCompanionHotWindow(db, txArgs);
     case 'im.deleteBindings':
       return imDeleteBindings(db, txArgs);
     case 'im.replaceBinding':
