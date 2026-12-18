@@ -1693,6 +1693,95 @@ describe("image viewer actions", () => {
     expect(harness.props.onClose).toHaveBeenCalledTimes(1);
   });
 
+  const mountPannedScreenshot = (source: { width: number; height: number; isAnimated?: boolean }, y: number) => {
+    runtime.dimensions = { width: 900, height: 900 };
+    const harness = mount();
+    act(() => runtime.nodes.get("Image").onLoad({ source }));
+    fire(pinch(), "onStart", { focalX: 450, focalY: 450, numberOfPointers: 2 });
+    fire(pinch(), "onChange", { focalX: 450, focalY: 450, numberOfPointers: 2, scale: 4 });
+    fire(pinch(), "onFinalize");
+    finishAnimations();
+    fire(pan(), "onStart");
+    fire(pan(), "onChange", { changeX: 0, changeY: y });
+    fire(pan(), "onFinalize", { velocityX: 0, velocityY: 0 });
+    finishAnimations();
+    expect(transform()).toEqual({ x: 0, y, scale: 4 });
+    return harness;
+  };
+
+  const resizePannedScreenshot = (harness: ReturnType<typeof mount>, width: number, height: number) => {
+    runtime.dimensions = { width, height };
+    harness.props.onClose = vi.fn();
+    harness.render();
+    finishAnimations();
+  };
+
+  it.each([900, 1080])("keeps the Android long-screenshot reading center when the viewport becomes %i by 460", (width) => {
+    const harness = mountPannedScreenshot({ width: 1080, height: 20000 }, -720);
+    resizePannedScreenshot(harness, width, 460);
+    expect(transform()).toEqual({ x: 0, y: -368, scale: 4 });
+    expect(activePosition()).toBe("1 / 2");
+    expect(runtime.nodes.get("FlatList").scrollEnabled).toBe(false);
+    resizePannedScreenshot(harness, 900, 900);
+    expect(transform()).toEqual({ x: 0, y: -720, scale: 4 });
+    fire(doubleTap(), "onEnd", { x: 450, y: 450 });
+    finishAnimations();
+    expect(transform()).toEqual({ x: 0, y: 0, scale: 1 });
+    expect(runtime.nodes.get("FlatList").scrollEnabled).toBe(true);
+    press("message.imageLightboxCloseButton");
+    expect(harness.props.onClose).toHaveBeenCalledOnce();
+  });
+
+  it("avoids accumulated Android long-screenshot reading drift across fractional viewport updates", () => {
+    const harness = mountPannedScreenshot({ width: 1080, height: 20000 }, -720);
+    for (let step = 1; step <= 20; step++) {
+      resizePannedScreenshot(harness, 900, 900 - step / 2);
+    }
+    const result = transform();
+    expect(result.x).toBe(0);
+    expect(result.y).toBeCloseTo(-712, 6);
+    expect(result.scale).toBe(4);
+  });
+
+  it("re-anchors an Android long screenshot after the same gallery entry loads a refreshed full source", () => {
+    const source = { width: 1080, height: 20000 };
+    const harness = mountPannedScreenshot(source, -720);
+    const first = harness.props.images[0]!;
+    const url = "https://example.invalid/refreshed-long-screenshot.png";
+    const refreshed = { ...first, url, payload: { ...first.payload, media: { ...first.payload.media, url } } };
+    harness.props.images = [refreshed, ...harness.props.images.slice(1)];
+    harness.render();
+    expect(runtime.nodes.get("Image").source.uri).toBe(url);
+    act(() => runtime.nodes.get("Image").onLoad({ source }));
+    fire(pan(), "onStart");
+    fire(pan(), "onChange", { changeX: 0, changeY: 360 });
+    fire(pan(), "onFinalize", { velocityX: 0, velocityY: 0 });
+    finishAnimations();
+    expect(transform()).toEqual({ x: 0, y: -360, scale: 4 });
+    act(() => runtime.nodes.get("Image").onLoad({ source }));
+    resizePannedScreenshot(harness, 900, 460);
+    expect(transform()).toEqual({ x: 0, y: -184, scale: 4 });
+    expect(activePosition()).toBe("1 / 2");
+  });
+
+  it("still clamps a zoomed Android long screenshot to its bottom edge when a narrow viewport cannot retain its center", () => {
+    const harness = mountPannedScreenshot({ width: 1080, height: 4320 }, -1350);
+    resizePannedScreenshot(harness, 200, 900);
+    expect(transform()).toEqual({ x: 0, y: -1150, scale: 4 });
+  });
+
+  it.each([
+    { width: 1080, height: 2400, isAnimated: false },
+    { width: 1080, height: 20000, isAnimated: true },
+  ])("keeps the existing Android resize for non-screenshot source %j", (source) => {
+    const harness = mountPannedScreenshot(source, -720);
+    resizePannedScreenshot(harness, 900, 460);
+    const result = transform();
+    expect(result.x).toBe(0);
+    expect(result.y).toBeCloseTo(-690, 6);
+    expect(result.scale).toBe(4);
+  });
+
   it('reclamps zoom after rotation and still returns to the centered image', () => {
     const harness = mount();
     act(() => runtime.nodes.get('Image').onLoad({ source: { width: 400, height: 800 } }));
