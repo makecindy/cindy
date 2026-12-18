@@ -3,6 +3,7 @@ import { useRightSidebarMaximizeEscape } from './useRightSidebarMaximizeEscape';
 import { useRememberedPluginMaximize } from './useRememberedPluginMaximize';
 import { toast } from '@/lib/toast';
 import { openSettingsNavigation } from '@/lib/settingsNavigation';
+import { requestOrgImConnect } from '@/components/settings/orgImConnectIntent';
 import { useFirstRunGuide } from '@/features/first-run-guide/firstRunGuideStore';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { PerformanceTrace, openPerformanceTrace } from '@/components/performance-trace/PerformanceTrace';
@@ -898,7 +899,7 @@ function MainLayoutContent() {
         | { type: 'installed-plugin'; ghostId?: string }
         | { type: 'ask'; plugin?: string; namespace?: string | null; prompt?: string }
         | { type: 'gift-card'; code: string }
-        | { type: 'settings-navigation'; target: import('@cindy/maker-shared/settings-navigation').SettingsNavigationTarget }
+        | { type: 'settings-navigation'; target: import('@cindy/maker-shared/settings-navigation').SettingsNavigationTarget; orgImConnect?: 'wecom' }
         | { type: 'plugin-engine-settings'; engineKey: string }
         | { type: 'device-management' }
         | { type: 'settings'; tab: 'voice-input' | 'providers' | 'billing' | 'remote-control' | 'builtin-tools' | 'im-bot' | 'model-groups'; focusDeviceId?: string; connect?: string; intent?: 'topup'; imGroup?: 'cindy' | 'personal'; imApp?: 'wechat' | 'feishu' | 'telegram' | 'slack' | 'discord' | 'wecom' | 'dingtalk' | 'x' },
@@ -1003,6 +1004,7 @@ function MainLayoutContent() {
         return;
       }
       if (payload.type === 'settings-navigation') {
+        if (payload.orgImConnect === 'wecom') requestOrgImConnect('wecom');
         void openSettingsNavigation(payload.target, navigate).catch(() => toast.error(t('settings.navigation.unavailable')));
         return;
       }

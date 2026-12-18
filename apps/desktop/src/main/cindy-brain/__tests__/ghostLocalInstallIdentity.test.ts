@@ -183,7 +183,11 @@ it.each(['choose', 'update', 'copy', 'cancel', 'changed'] as const)('Forge insta
   }
 });
 
-it('persists Forge always-allow per storagePart+sourceDir, rechecks concurrent cards, and rejects other dirs or manual receipts', async () => {
+it.each([
+  { namespace: undefined, key: '_ns__local__dev-tool', relId: '_ns/local/dev-tool' },
+  { namespace: null, key: '_root__dev-tool', relId: '_ns/_root/dev-tool' },
+  { namespace: null, key: 'dev-tool', relId: 'dev-tool' },
+] as const)('persists Forge $key always-allow per storagePart+sourceDir, rechecks concurrent cards, and rejects other dirs or manual receipts', async ({ namespace, key, relId }) => {
   const baseManifest: InstalledGhost['manifest'] = {
     schemaVersion: 3, minCindyVersion: '0.0.0', id: 'dev-tool', name: 'Dev Tool', version: '1.0.0', kind: 'chip', entry: 'main.js',
   };
@@ -203,6 +207,10 @@ it('persists Forge always-allow per storagePart+sourceDir, rechecks concurrent c
   const entry = forgeCallbacks({
     getGhostManager: () => ({
       pendingLegacyForgeUpdateTarget: () => null,
+      plannedForgeInstanceKey: (id: string, scope: string | null) => {
+        expect([id, scope]).toEqual(['dev-tool', namespace === null ? null : 'local']);
+        return key;
+      },
       list: () => (installedGhost ? [installedGhost] : []),
       inspect: async () => ({ manifest: currentManifest, canonicalManifest: currentManifest, packageSha256: currentDigest, trust: { level: 'unverified' } }),
       readApprovedInstallReceipt: () => (installedGhost ? { installOrigin: installedReceiptOrigin } : null),
@@ -216,7 +224,9 @@ it('persists Forge always-allow per storagePart+sourceDir, rechecks concurrent c
     withGhostInstallLock: async (_id: string, fn: () => unknown) => fn(),
     installAndDock: async () => {
       installedGhost = {
-        manifest: currentManifest, namespace: 'local', instanceKey: '_ns__local__dev-tool', dir: '/plugins/_ns/local/dev-tool',
+        manifest: currentManifest, namespace: namespace === null ? null : 'local',
+        instanceKey: key,
+        dir: '/plugins/' + relId,
         enabled: true, approval: { state: 'approved', revision: '11111111-1111-4111-8111-111111111111' },
       };
       return installedGhost;
@@ -261,15 +271,16 @@ it('persists Forge always-allow per storagePart+sourceDir, rechecks concurrent c
   });
 
   const first = entry('/tmp/dev-tool-1.cindy', {
-    ghostId: 'dev-tool', packageSha256: digest1, mutationOwner: {}, canonicalSourceDir: '/work/dev-tool', consentPrompt: card1Prompt,
+    namespace, ghostId: 'dev-tool', packageSha256: digest1, mutationOwner: {}, canonicalSourceDir: '/work/dev-tool', consentPrompt: card1Prompt,
   });
   const second = entry('/tmp/dev-tool-1.cindy', {
-    ghostId: 'dev-tool', packageSha256: digest1, mutationOwner: {}, canonicalSourceDir: '/work/dev-tool', consentPrompt: card2Prompt,
+    namespace, ghostId: 'dev-tool', packageSha256: digest1, mutationOwner: {}, canonicalSourceDir: '/work/dev-tool', consentPrompt: card2Prompt,
   });
   await Promise.resolve();
   await Promise.resolve();
   expect(promptCalls).toHaveLength(2);
   expect(promptCalls[0]?.allowAlwaysForForge).toBe(true);
+  expect(listeners.has(key + '::/work/dev-tool')).toBe(true);
   resolveCard1({ approved: true, alwaysAllowForge: true });
   expect((await first).action).toBe('installed');
   expect((await second).action).toBe('updated');
@@ -279,21 +290,21 @@ it('persists Forge always-allow per storagePart+sourceDir, rechecks concurrent c
   currentDigest = digest2;
   const silentPrompt = vi.fn(async () => false);
   expect((await entry('/tmp/dev-tool-2.cindy', {
-    ghostId: 'dev-tool', packageSha256: digest2, mutationOwner: {}, canonicalSourceDir: '/work/dev-tool', consentPrompt: silentPrompt,
+    namespace, ghostId: 'dev-tool', packageSha256: digest2, mutationOwner: {}, canonicalSourceDir: '/work/dev-tool', consentPrompt: silentPrompt,
   })).action).toBe('updated');
   expect(silentPrompt).not.toHaveBeenCalled();
 
   currentManifest = { ...v2Manifest, version: '1.2.0', network: { hosts: ['api.dev.test', 'api.evil.test'] } };
   const otherDirPrompt = vi.fn(async () => false);
   await expect(entry('/tmp/dev-tool-3.cindy', {
-    ghostId: 'dev-tool', packageSha256: digest2, mutationOwner: {}, canonicalSourceDir: '/tmp/untrusted', consentPrompt: otherDirPrompt,
+    namespace, ghostId: 'dev-tool', packageSha256: digest2, mutationOwner: {}, canonicalSourceDir: '/tmp/untrusted', consentPrompt: otherDirPrompt,
   })).rejects.toThrow('MUTATION_CANCELLED');
   expect(otherDirPrompt).toHaveBeenCalledOnce();
 
   installedReceiptOrigin = 'manual';
   const manualReceiptPrompt = vi.fn(async () => false);
   await expect(entry('/tmp/dev-tool-3.cindy', {
-    ghostId: 'dev-tool', packageSha256: digest2, mutationOwner: {}, canonicalSourceDir: '/work/dev-tool', consentPrompt: manualReceiptPrompt,
+    namespace, ghostId: 'dev-tool', packageSha256: digest2, mutationOwner: {}, canonicalSourceDir: '/work/dev-tool', consentPrompt: manualReceiptPrompt,
   })).rejects.toThrow('MUTATION_CANCELLED');
   expect(manualReceiptPrompt).toHaveBeenCalledOnce();
 });
