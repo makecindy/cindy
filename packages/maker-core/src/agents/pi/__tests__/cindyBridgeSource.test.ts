@@ -3833,8 +3833,9 @@ it('retries failed MCP server connects on subsequent mcp-sync instead of caching
       + `(globalThis as any).run = run;`,
     { compilerOptions: { module: ts.ModuleKind.None, target: ts.ScriptTarget.ES2022 } },
   ).outputText;
+  const env: Record<string, string> = {};
   const sandbox: Record<string, any> = {
-    process: { env: {} },
+    process: { env },
     console: { error: () => {} },
     createHash,
   };
@@ -3863,7 +3864,7 @@ it('retries failed MCP server connects on subsequent mcp-sync instead of caching
     mcpGateway,
     connectServer,
     safeMcpFailure: (err: unknown) => String(err),
-    pi: {},
+    pi: { on: () => {} },
     cfg: { botMemoryFacade: false },
     token: 'tok-1',
     servers: [{ name: 'cindy_helper', url: 'http://127.0.0.1:9000/mcp/cindy_helper' }],
@@ -3891,10 +3892,21 @@ it('retries failed MCP server connects on subsequent mcp-sync instead of caching
   expect(second).toEqual({ failedServers: [] });
   expect(slackAttempts).toBe(2);
   expect(added).toContain('cindy_slack');
+  expect(JSON.parse(env.CINDY_PI_MCP_BRIDGE!)).toEqual({
+    token: 'tok-1',
+    servers: [
+      { name: 'cindy_helper', url: 'http://127.0.0.1:9000/mcp/cindy_helper' },
+      { name: 'cindy_slack', url: 'http://127.0.0.1:9000/mcp/cindy_slack' },
+    ],
+  });
 
   await syncMcpGateway({
-    token: 'tok-1',
+    token: 'tok-2',
     servers: [{ name: 'cindy_helper', url: 'http://127.0.0.1:9000/mcp/cindy_helper' }],
   }, {});
   expect(removed).toEqual(['cindy_slack']);
+  expect(JSON.parse(env.CINDY_PI_MCP_BRIDGE!)).toEqual({
+    token: 'tok-2',
+    servers: [{ name: 'cindy_helper', url: 'http://127.0.0.1:9000/mcp/cindy_helper' }],
+  });
 });

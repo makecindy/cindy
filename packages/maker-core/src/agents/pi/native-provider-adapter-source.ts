@@ -339,6 +339,8 @@ async function registerCindyNativeProviderAdapters(pi: any, cacheRecovery?: any)
       // public refresh so the receipt reflects the final provider snapshot.
       const final = await ctx.modelRegistry.refresh({ allowNetwork: false });
       if (final?.aborted || final?.errors?.size) throw new Error('Native provider adapter refresh failed');
+      process.env.CINDY_PI_NATIVE_PROVIDER_ADAPTERS = JSON.stringify(aliases);
+      process.env.CINDY_PI_SECRET_ENV_NAMES = JSON.stringify([...secretEnvNames]);
       installCacheRequests(ctx);
     },
   };

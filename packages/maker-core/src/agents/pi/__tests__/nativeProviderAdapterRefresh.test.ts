@@ -316,6 +316,8 @@ describe('Cindy native provider refresh bridge', () => {
     expect([...h.providers.keys()]).toEqual(['package-owned', 'next']);
     expect(h.env.CINDY_PI_KEY_OLD).toBeUndefined();
     expect(h.env.CINDY_PI_KEY_NEXT).toBe('next-secret');
+    expect(JSON.parse(h.env.CINDY_PI_NATIVE_PROVIDER_ADAPTERS!)).toEqual([next]);
+    expect(JSON.parse(h.env.CINDY_PI_SECRET_ENV_NAMES!)).toEqual(['CINDY_PI_KEY_NEXT']);
     expect([...secrets]).toEqual(['CINDY_PI_KEY_NEXT']);
     expect(h.handlers.size).toBe(1);
   });
@@ -341,6 +343,8 @@ describe('Cindy native provider refresh bridge', () => {
     expect(h.providers.get(proxy.id)?.auth).toEqual({});
     expect(h.providers.get(proxy.id)?.getModels()).toEqual([{ provider: proxy.id, id: 'MiniMax-M3' }]);
     expect(h.env.CINDY_PI_KEY_NEXT).toBeUndefined();
+    expect(JSON.parse(h.env.CINDY_PI_NATIVE_PROVIDER_ADAPTERS!)).toEqual([proxy]);
+    expect(JSON.parse(h.env.CINDY_PI_SECRET_ENV_NAMES!)).toEqual([]);
     expect(secrets.size).toBe(0);
   });
 
@@ -393,14 +397,16 @@ describe('Cindy native provider refresh bridge', () => {
     const setup = sandbox.setup as (
       pi: unknown, controller: unknown, parse: (raw: unknown, nonce: string) => unknown,
     ) => Promise<void>;
-    let handler: ((args: string, ctx: unknown) => Promise<void>) | undefined;
+    const handlers = new Map<string, (args: string, ctx: unknown) => Promise<void>>();
     const applied: unknown[] = [];
     let loaded = false;
     await setup({ getSettings: () => {
       if (!loaded) throw new Error('Action methods cannot be called during extension loading');
       return { compaction: { reserveTokens: 1234 } };
     },
-      registerCommand: (_name: string, command: { handler: typeof handler }) => { handler = command.handler; } },
+      registerCommand: (name: string, command: { handler: (args: string, ctx: unknown) => Promise<void> }) => {
+        handlers.set(name, command.handler);
+      } },
       { refresh: async (snapshot: unknown) => { applied.push(snapshot); } },
       (raw, nonce) => raw === 'valid' ? { nonce, env: {}, aliases: [] } : undefined);
     loaded = true;
@@ -410,7 +416,7 @@ describe('Cindy native provider refresh bridge', () => {
       calls.push({ title, payload });
       return title === 'cindy:provider-refresh' ? 'valid' : undefined;
     } } };
-    await handler?.('abcdefghijklmnop', ctx);
+    await handlers.get('cindy-native-provider-refresh')?.('abcdefghijklmnop', ctx);
     expect(applied).toHaveLength(1);
     expect(calls).toEqual([
       { title: 'cindy:provider-refresh', payload: { nonce: 'abcdefghijklmnop' } },
@@ -418,7 +424,7 @@ describe('Cindy native provider refresh bridge', () => {
         runtimeSettings: { version: '1.0.0', compaction: { reserveTokens: 1234 } } } },
     ]);
     calls.length = 0;
-    await handler?.('abcdefghijklmnop', { ui: { input: async (title: string, raw: string) => {
+    await handlers.get('cindy-native-provider-refresh')?.('abcdefghijklmnop', { ui: { input: async (title: string, raw: string) => {
       calls.push({ title, payload: JSON.parse(raw) });
       return title === 'cindy:provider-refresh'
         ? JSON.stringify({ nonce: 'abcdefghijklmnop', operation: 'inspect' }) : undefined;

@@ -3658,6 +3658,18 @@ class CindyMcpGateway {
     this.serverDisplayNames.delete(serverName);
   }
 
+  dispose(): void {
+    for (const client of this.clients.values()) {
+      try { void client.close(); } catch { }
+    }
+    this.clients.clear();
+    this.tools.clear();
+    this.reconnectors.clear();
+    this.reconnecting.clear();
+    this.unavailableServers.clear();
+    this.innerListingCache.clear();
+  }
+
   private needsRecovery(serverName: string): boolean {
     return this.reconnectors.has(serverName)
       && (this.unavailableServers.has(serverName) || this.clients.get(serverName)?.needsReconnect === true);
@@ -5234,7 +5246,7 @@ export default async function cindyBridge(piApi: any) {
         const raw = await ctx.ui.input('cindy:provider-refresh', JSON.stringify({ nonce }));
         let inspect = false;
         let toolRequest;
-        let mcpSync: { token?: string; servers?: McpServerRef[] } | undefined;
+        let mcpSync: { token?: string; servers?: McpServerRef[]; botMemoryFacade?: boolean } | undefined;
         let mcpSyncEnv: Record<string, string> | undefined;
         try {
           const request = JSON.parse(raw);
@@ -5627,7 +5639,7 @@ export default async function cindyBridge(piApi: any) {
     googleMergeRejectedRecovery = filtered.googleMerge;
     return { messages: filtered.messages };
   });
-  let syncMcpGateway: ((payload: { token?: string; servers?: McpServerRef[] }, env?: Record<string, string>) => Promise<{ failedServers: string[] }>) | null = null;
+  let syncMcpGateway: ((payload: { token?: string; servers?: McpServerRef[]; botMemoryFacade?: boolean }, env?: Record<string, string>) => Promise<{ failedServers: string[] }>) | null = null;
   const mcpGateway = new CindyMcpGateway();
   const cacheRecovery = installCindyCacheRecovery(pi);
   const finalizeSubagentControlEcho = createSubagentControlEchoFinalizer();
@@ -6406,6 +6418,7 @@ export default async function cindyBridge(piApi: any) {
           delete process.env[oldKey];
           mcpRemoteSecretEnvNames.delete(oldKey);
         }
+        process.env.CINDY_PI_SECRET_ENV_NAMES = JSON.stringify([...SECRET_ENV_NAMES]);
         const nextToken = typeof nextCfg.token === 'string' ? nextCfg.token : '';
         const rawServers = Array.isArray(nextCfg.servers) ? nextCfg.servers : [];
         const deduped: McpServerRef[] = [];
@@ -6421,6 +6434,13 @@ export default async function cindyBridge(piApi: any) {
           mcpServerFingerprints.delete(existingName);
           mcpTrackedServerNames.delete(existingName);
         }
+        const nextBotMemoryFacade = typeof nextCfg.botMemoryFacade === 'boolean'
+          ? nextCfg.botMemoryFacade : cfg.botMemoryFacade === true;
+        process.env.CINDY_PI_MCP_BRIDGE = JSON.stringify({
+          token: nextToken,
+          servers: deduped,
+          ...(nextBotMemoryFacade ? { botMemoryFacade: true } : {}),
+        });
         const failedServers: string[] = [];
         await Promise.all(deduped.map(async (server) => {
           const fp = serverDescriptorFingerprint(server, nextToken);
@@ -6430,6 +6450,9 @@ export default async function cindyBridge(piApi: any) {
         }));
         return { failedServers };
       };
+      pi.on('session_shutdown', () => {
+        mcpGateway.dispose();
+      });
       console.error('[cindy-bridge] MCP gateway ready (' + mcpGateway.size + ' tools; companion facade=' + (cfg.botMemoryFacade === true) + ')');
     } catch (err) {
       console.error('[cindy-bridge] MCP gateway registration failed: ' + String(err));

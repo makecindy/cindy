@@ -931,6 +931,51 @@ describe("PiAgent native auto-compaction ownership", () => {
     }
   });
 
+  it("persists the verified router reserve before reloading runtime settings", async () => {
+    const deps = buildDeps();
+    deps.resolvePiNativeProviders = async () => ({
+      providers: [{
+        id: "pi-native", sourceProviderId: "native-account", name: "Inherited",
+        baseUrl: "http://a.test", inheritModels: true, api: "openai-completions",
+        models: [{ id: "inherited-model", wireId: "inherited-wire" }],
+      }],
+      env: {},
+    });
+    knobs.runtimeProvider = "pi-native";
+    knobs.runtimeModel = "inherited-wire";
+    knobs.runtimeContextWindow = 200_000;
+    const handle = await new PiAgent(deps).startSession({
+      sessionId: "inherited-router-reserve",
+      workingDir: cwd,
+      model: "inherited-model",
+      providerId: "native-account",
+    });
+    try {
+      expect(readLatestPiSettings().compaction?.modelOverrides).not.toHaveProperty("pi-native/inherited-wire");
+      expect(readLatestPiSettings().compaction?.modelOverrides?.["cindy-runtime-router/selected-task"]?.reserveTokens)
+        .toBe(32_000);
+      expect(knobs.nativeSettings?.compaction?.modelOverrides).toMatchObject({
+        "cindy-runtime-router/selected-task": { reserveTokens: 32_000 },
+      });
+      knobs.rpcCalls = [];
+      await handle.send(
+        { type: "user", content: "Hello" },
+        { [MODEL_REQUEST_CONTROL]: async () => ({}) } as never,
+      );
+      expect(readLatestPiSettings().compaction?.reserveTokens).toBe(50_000);
+      expect(readLatestPiSettings().compaction?.modelOverrides?.["cindy-runtime-router/selected-task"]?.reserveTokens)
+        .toBe(50_000);
+      expect(knobs.nativeSettings?.compaction?.modelOverrides).toMatchObject({
+        "cindy-runtime-router/selected-task": { reserveTokens: 50_000 },
+      });
+      const commands = knobs.rpcCalls.filter((call) => call.type === "prompt").map((call) => call.message);
+      expect(commands.indexOf("/cindy-runtime-settings-reload"))
+        .toBeLessThan(commands.findIndex((message) => String(message).includes("Hello")));
+    } finally {
+      await handle.close();
+    }
+  });
+
   it("keeps a second same-budget switch hot after the post-switch settings write", async () => {
     const handle = await startWithBudget(50_000);
     try {

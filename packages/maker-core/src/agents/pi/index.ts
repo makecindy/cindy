@@ -6636,6 +6636,15 @@ export class PiAgent extends BaseAgent {
       if (ctx.isStreaming || ctx.pendingHostTurnStartToken !== null) {
         throw new TurnDispatchRejectedError('Pi must reload its compaction settings before this routed turn');
       }
+      await this.writePiRuntimeSettings(configHome, {
+        contextWindow: ctx.contextWindow,
+        workingContextWindow: effectiveWorkingContextWindow(mutableProviderId, mutableModel),
+        sessionContextWindowBudget,
+        piCompactionPct: sessionPiAutoCompactPct,
+        packages: nativePackagePaths,
+        disabledSkills: disabledSkillLaunch,
+        routerCompactionOverride: desiredRouterCompactionOverride(ctx.contextWindow, mutableProviderId, mutableModel),
+      });
       await reloadNativeRuntimeSettings();
       if (!matches()) {
         throw new Error('Pi reloaded its compaction settings without the requested routed model budget');
