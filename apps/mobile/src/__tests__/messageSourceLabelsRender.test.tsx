@@ -4,6 +4,8 @@ import { palettes, type ThemeMode } from '@/theme/tokens';
 import { act, createElement, useContext, useImperativeHandle, useMemo, useState, type ReactNode } from "react";
 import { createRoot } from "react-dom/client";
 import { Platform } from "react-native";
+import { GeometryContext } from '@/platform/AdaptiveWindowContext';
+import type { WindowGeometry } from '@/platform/windowGeometry';
 import { MessageHistoryActive, MessageHistoryPositioning as LongReplyHistoryPositioning } from "@/session/messageHistoryActivity";
 import { getMobileMessageWebViewMetrics, resetMobileMessageWebViewMetrics } from "@/session/mobileMessageWebViewMetrics";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -11,10 +13,14 @@ vi.mock('react-native-reanimated', async () => ({
   default: { View: (await import('react-native')).View },
 }));
 
-vi.mock('@/session/usePreviewChromeFrame', () => ({ usePreviewChromeFrame: () => ({
-  top: 0, bottom: 0, left: 12, right: 12, contentTop: 48,
-  documentContentTop: 64, documentHeaderHeight: 64, sharedStatusRow: false,
-}) }));
+vi.mock('@/session/usePreviewChromeFrame', async importOriginal => {
+  const { usePreviewChromeFrame } = await importOriginal<typeof import('@/session/usePreviewChromeFrame')>();
+  return { usePreviewChromeFrame: (...args: Parameters<typeof usePreviewChromeFrame>) =>
+    viewportHarness.showPayloadModal ? usePreviewChromeFrame(...args) : ({
+      top: 0, bottom: 0, left: 12, right: 12, contentTop: 48,
+      documentContentTop: 64, documentHeaderHeight: 64, sharedStatusRow: false,
+    }) };
+});
 vi.mock('@/i18n/locales/es', () => ({ default: {} }));
 vi.mock('@/i18n/locales/fr', () => ({ default: {} }));
 vi.mock('@/i18n/locales/de', () => ({ default: {} }));
@@ -58,6 +64,8 @@ const viewportHarness = vi.hoisted(() => ({
   contentLength: undefined as number | undefined,
   visibility: null as MessageListVisibility | null,
   bottom: 800,
+  showPayloadModal: false,
+  payloadInsets: { top: 0, bottom: 0, left: 0, right: 0 },
   finishReveal: null as any,
   markdownBodyLayout: undefined as ((event: { nativeEvent: { layout: { width: number; height: number } } }) => void) | undefined,
   renders: 0,
@@ -87,6 +95,7 @@ vi.mock("react-native", async () => {
         "data-min-height": layoutStyle.minHeight,
         "data-frame-height": layoutStyle.height,
         "data-padding-left": layoutStyle.paddingLeft,
+        ...(viewportHarness.showPayloadModal ? { "data-padding-right": layoutStyle.paddingRight } : {}),
         ...(testID === "message.audioAttachmentCard" ? {
           "data-set-width": layoutStyle.width,
           "data-align": layoutStyle.alignSelf,
@@ -131,7 +140,8 @@ vi.mock("react-native", async () => {
     Text: (props: any) => view({ ...props, nativeText: true }),
     Pressable: view,
     ScrollView: view,
-    Modal: () => null,
+    Modal: ({ children, visible }: { children: ReactNode; visible: boolean }) =>
+      viewportHarness.showPayloadModal && visible ? React.createElement('div', { role: 'dialog' }, children) : null,
     Image: Object.assign(view, { getSize() {} }),
     ActivityIndicator: view,
     Animated: {
@@ -310,7 +320,7 @@ vi.mock("@/device-link/DeviceLinkContext", () => ({
   subscribeRemoteBotChanges: () => () => {},
 }));
 vi.mock("react-native-safe-area-context", () => ({
-  useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
+  useSafeAreaInsets: () => viewportHarness.payloadInsets,
 }));
 const wall = vi.hoisted(() => ({ mode: null as ThemeMode | null }));
 vi.mock("@/theme", async () => {
@@ -409,7 +419,7 @@ import { i18n } from "@/i18n";
 import { ReadingScaleContext } from "@/theme/ReadingScaleContext";
 import { AttachmentStrip, COMPANION_AVATAR_SIZE, MarkdownBody, MessagePayloadModal, MessageRenderer } from "@/session/MessageRenderer";
 import { BotGroupMarkdownText } from '@/session/BotGroupMessageText';
-import { buildMediaPayload } from "@/session/messagePayload";
+import { buildDiffPayload, buildMediaPayload, buildTextPayload, type MessagePayload } from "@/session/messagePayload";
 import { buildMessageContentLayout } from "@/session/messageContentLayout";
 import { clearAttachmentIntrinsicSizes } from "@/session/attachmentIntrinsicSizeCache";
 import { copyMessageText, writeClipboardText } from "@/session/messageActions";
@@ -2148,6 +2158,88 @@ it('updates a retained audio card when the chat viewport resizes', () => {
     viewportHarness.memoizedCells = false;
     viewportHarness.window = portrait;
   }
+});
+
+function mountTextPayloadViewport() {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const platform = Platform.OS;
+  const originalInsets = viewportHarness.payloadInsets;
+  viewportHarness.showPayloadModal = true;
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  const onClose = vi.fn();
+  const body = '{"status":"ready","tokenCount":42,"note":"A terminal-output fixture."}';
+  const text = buildTextPayload('Command output', body);
+  const diff = buildDiffPayload({ filePath: 'readme.txt', insertions: 1, deletions: 0,
+    segments: [{ key: 'change', oldString: '', newString: 'Added' }] });
+  const render = (os: 'android' | 'ios', hingeX: number | undefined, payload: MessagePayload = text, hingeWidth = 24) => {
+    Platform.OS = os;
+    const insets = { top: 24, bottom: 16, left: 4, right: 8 };
+    const width = hingeX === undefined ? 390 : 760;
+    const window: WindowGeometry = {
+      width, height: 844, insets, regularWidth: width >= 600, regularHeight: true, barEdge: 'none',
+      reservedRegionsSupported: true,
+      regions: hingeX === undefined ? [] : [{ kind: 'division', x: hingeX, y: 0, width: hingeWidth, height: 844 }],
+    };
+    viewportHarness.payloadInsets = insets;
+    act(() => root.render(<GeometryContext.Provider value={window}>
+      <MessagePayloadModal payload={payload} onClose={onClose} />
+    </GeometryContext.Provider>));
+  };
+  const node = (id: string) => host.querySelector(`[data-testid="${id}"]`)!;
+  const horizontalInsets = (id: string) => [
+    Number(node(id).getAttribute('data-padding-left')),
+    Number(node(id).getAttribute('data-padding-right')),
+  ];
+  const unmount = () => {
+    act(() => root.unmount());
+    viewportHarness.showPayloadModal = false;
+    viewportHarness.payloadInsets = originalInsets;
+    Platform.OS = platform;
+  };
+  return { render, node, horizontalInsets, body, diff, onClose, unmount };
+}
+
+it('keeps the same selectable raw output in one Android lane and moves the toolbar only when covered', () => {
+  const app = mountTextPayloadViewport();
+  try {
+    app.render('android', 378);
+    const output = app.node('message.payloadViewerBody').querySelector('[data-selectable="true"]')!;
+    const more = app.node('preview.more');
+    expect(app.horizontalInsets('message.payloadModal')).toEqual([4, 382]);
+    expect(app.horizontalInsets('preview.header')).toEqual([16, 20]);
+    expect(output.textContent).toBe(app.body);
+    app.render('android', 80);
+    expect(app.horizontalInsets('message.payloadModal')).toEqual([104, 8]);
+    expect(app.horizontalInsets('preview.header')).toEqual([16, 20]);
+    app.render('android', 700);
+    expect(app.horizontalInsets('message.payloadModal')).toEqual([4, 60]);
+    expect(app.horizontalInsets('preview.header')).toEqual([16, 72]);
+    app.render('android', 44);
+    expect(app.horizontalInsets('message.payloadModal')).toEqual([68, 8]);
+    expect(app.horizontalInsets('preview.header')).toEqual([80, 20]);
+    app.render('android', 6, undefined, 4);
+    expect(app.horizontalInsets('message.payloadModal')).toEqual([10, 8]);
+    expect(app.horizontalInsets('preview.header')).toEqual([16, 20]);
+    app.render('android', 746, undefined, 4);
+    expect(app.horizontalInsets('message.payloadModal')).toEqual([4, 14]);
+    expect(app.horizontalInsets('preview.header')).toEqual([16, 20]);
+    expect(app.node('message.payloadViewerBody').querySelector('[data-selectable="true"]')).toBe(output);
+    expect(app.node('preview.more')).toBe(more);
+    act(() => (app.node('preview.close') as HTMLElement).click());
+    expect(app.onClose).toHaveBeenCalledOnce();
+  } finally { app.unmount(); }
+});
+
+it.each([
+  ['android', undefined, false], ['ios', 378, false], ['android', 378, true],
+] as const)('keeps normal %s insets without a text hinge adjustment (hinge=%s, diff=%s)', (os, hingeX, diff) => {
+  const app = mountTextPayloadViewport();
+  try {
+    app.render(os, hingeX, diff ? app.diff : undefined);
+    expect(app.horizontalInsets('message.payloadModal')).toEqual([4, 8]);
+    expect(app.horizontalInsets('preview.header')).toEqual([16, 20]);
+  } finally { app.unmount(); }
 });
 
 it('opens public audio in the attachment player without a computer resolver', async () => {
