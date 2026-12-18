@@ -1,0 +1,399 @@
+// @vitest-environment jsdom
+
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+const toast = vi.hoisted(() => ({
+  info: vi.fn(),
+  success: vi.fn(),
+  warning: vi.fn(),
+  error: vi.fn(),
+}));
+
+const requestUpdateBannerReveal = vi.hoisted(() => vi.fn());
+
+vi.mock('react-i18next', () => ({
+  useTranslation: () => ({
+    i18n: { language: 'zh-CN' },
+    t: (key: string, values?: { version?: string; progress?: number; document?: string }) => {
+      if (values?.version !== undefined) return `${key}:${values.version}`;
+      if (values?.progress !== undefined) return `${key}:${values.progress}`;
+      if (values?.document !== undefined) return `${key}:${values.document}`;
+      return key;
+    },
+  }),
+}));
+
+vi.mock('@/lib/toast', () => ({ toast }));
+vi.mock('@/hooks/useUpdateBannerDismiss', () => ({ requestUpdateBannerReveal }));
+vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuthUser: () => null }));
+vi.mock('@/features/bots/chatInviteQueue', () => ({ requestPublicGroup: vi.fn() }));
+vi.mock('@/hooks/useAutoUpdateSettings', () => ({
+  useAutoUpdateSettings: () => ({ state: { loading: false } }),
+}));
+vi.mock('@/hooks/useAnalyticsSettings', () => ({
+  useAnalyticsSettings: () => ({ state: { loading: false } }),
+}));
+vi.mock('@/hooks/useLogUploadSettings', () => ({
+  useLogUploadSettings: () => ({ state: { loading: false } }),
+}));
+vi.mock('@/hooks/useExperimentalFeatures', () => ({
+  useExperimentalFlag: () => ({ enabled: false, setEnabled: vi.fn() }),
+}));
+vi.mock('@/components/ui/confirm-dialog-provider', () => ({
+  useConfirmDialog: () => ({ confirm: vi.fn() }),
+}));
+vi.mock('@/components/log-support/LogSupportActions', () => ({
+  OpenLogsRow: () => null,
+  UploadLogsRow: () => null,
+}));
+vi.mock('../PiKernelVersionRow', () => ({ PiKernelVersionRow: () => null }));
+
+import { checkForUpdateWithToast } from '@/lib/checkForUpdateWithToast';
+import { AboutSection } from '../AboutSection';
+
+type StatusPayload = { status: string; version?: string; progress?: number; errorCode?: string };
+type ProgressPayload = {
+  progress: number;
+  received: number;
+  total: number;
+  failed?: boolean;
+  error?: string;
+};
+type StatusListener = (payload: StatusPayload) => void;
+type ProgressListener = (payload: ProgressPayload) => void;
+
+describe('AboutSection app version check-for-updates control', () => {
+  let statusListeners: Set<StatusListener>;
+  let progressListeners: Set<ProgressListener>;
+  let mainSnapshot: { status: string; version?: string; errorCode?: string };
+  let checkForUpdate: ReturnType<typeof vi.fn>;
+  let relaunchToUpdate: ReturnType<typeof vi.fn>;
+  let getUpdateStatus: ReturnType<typeof vi.fn>;
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    statusListeners = new Set();
+    progressListeners = new Set();
+    mainSnapshot = { status: 'idle' };
+    checkForUpdate = vi.fn().mockResolvedValue({ result: 'idle' });
+    relaunchToUpdate = vi.fn();
+    getUpdateStatus = vi.fn().mockImplementation(async () => ({ ...mainSnapshot }));
+    (window as unknown as { electronAPI: unknown }).electronAPI = {
+      appDisplayVersion: '0.1.190',
+      appDisplayVersionDetail: '0.1.190 (beta)',
+      hostClientMode: false,
+      checkForUpdate,
+      relaunchToUpdate,
+      getUpdateStatus,
+      onUpdateStatus: (cb: StatusListener) => {
+        statusListeners.add(cb);
+        return () => {
+          statusListeners.delete(cb);
+        };
+      },
+      onAppUpdateProgress: (cb: ProgressListener) => {
+        progressListeners.add(cb);
+        return () => {
+          progressListeners.delete(cb);
+        };
+      },
+      openExternal: vi.fn().mockResolvedValue({ success: true }),
+      maker: { agent: { getBinaryVersion: async () => ({ version: '1.0.0' }) } },
+    };
+  });
+
+  afterEach(() => {
+    cleanup();
+    Reflect.deleteProperty(window, 'electronAPI');
+  });
+
+  const emitStatus = (payload: StatusPayload) => {
+    act(() => {
+      statusListeners.forEach((cb) => cb(payload));
+    });
+  };
+
+  const emitProgress = (payload: ProgressPayload) => {
+    act(() => {
+      progressListeners.forEach((cb) => cb(payload));
+    });
+  };
+
+  it('shows the version with a check-for-updates button and displays a background-download tip without forcing restart', async () => {
+    let resolveCheck!: (value: { result: string }) => void;
+    checkForUpdate.mockImplementation(
+      () => new Promise<{ result: string }>((resolve) => {
+        resolveCheck = resolve;
+      }),
+    );
+
+    render(<AboutSection />);
+
+    expect(screen.getByText('0.1.190')).toBeTruthy();
+    const button = screen.getByRole('button', { name: 'settings.about.checkForUpdates.button' });
+    fireEvent.click(button);
+
+    expect(checkForUpdate).toHaveBeenCalledTimes(1);
+    expect(
+      screen.getByRole('button', { name: 'settings.about.checkForUpdates.checking' }).hasAttribute(
+        'disabled',
+      ),
+    ).toBe(true);
+
+    mainSnapshot = { status: 'downloading' };
+    emitStatus({ status: 'downloading', version: '0.1.192', progress: 42 });
+
+    await waitFor(() => {
+      expect(toast.info).toHaveBeenCalledExactlyOnceWith(
+        'titleBar.updateCheckToast.downloadingVersion:0.1.192',
+        { duration: 4500 },
+      );
+    });
+    expect(
+      screen.getByRole('button', { name: 'settings.about.checkForUpdates.downloadingProgress:42' }),
+    ).toBeTruthy();
+
+    mainSnapshot = { status: 'ready', version: '0.1.192' };
+    emitStatus({ status: 'ready', version: '0.1.192' });
+    await act(async () => {
+      resolveCheck({ result: 'ready' });
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('button', { name: 'settings.about.checkForUpdates.ready' }),
+      ).toBeTruthy();
+    });
+    expect(toast.success).toHaveBeenCalledExactlyOnceWith(
+      'titleBar.updateCheckToast.readyVersion:0.1.192',
+      { duration: 4500 },
+    );
+    expect(requestUpdateBannerReveal).toHaveBeenCalled();
+    expect(relaunchToUpdate).not.toHaveBeenCalled();
+  });
+
+  it.each(['idle', 'manifest_failed'] as const)(
+    're-enables the button when main broadcasts checking and settles with %s without broadcasting idle',
+    async (result) => {
+      let resolveCheck!: (value: { result: string }) => void;
+      checkForUpdate.mockImplementation(
+        () => new Promise<{ result: string }>((resolve) => {
+          resolveCheck = resolve;
+        }),
+      );
+
+      render(<AboutSection />);
+      const button = await screen.findByRole('button', {
+        name: 'settings.about.checkForUpdates.button',
+      });
+      fireEvent.click(button);
+
+      mainSnapshot = { status: 'checking' };
+      emitStatus({ status: 'checking' });
+      expect(
+        screen.getByRole('button', { name: 'settings.about.checkForUpdates.checking' }).hasAttribute(
+          'disabled',
+        ),
+      ).toBe(true);
+
+      mainSnapshot = { status: 'idle' };
+      await act(async () => {
+        resolveCheck({ result });
+        await Promise.resolve();
+      });
+
+      await waitFor(() => {
+        const recovered = screen.getByRole('button', {
+          name: 'settings.about.checkForUpdates.button',
+        });
+        expect(recovered.hasAttribute('disabled')).toBe(false);
+      });
+    },
+  );
+
+  it('clears stale downloading progress when download fails without an error status broadcast', async () => {
+    let resolveCheck!: (value: { result: string }) => void;
+    checkForUpdate.mockImplementation(
+      () => new Promise<{ result: string }>((resolve) => {
+        resolveCheck = resolve;
+      }),
+    );
+
+    render(<AboutSection />);
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'settings.about.checkForUpdates.button' }),
+    );
+
+    mainSnapshot = { status: 'downloading' };
+    emitStatus({ status: 'downloading', version: '0.1.192', progress: 42 });
+    expect(
+      await screen.findByRole('button', {
+        name: 'settings.about.checkForUpdates.downloadingProgress:42',
+      }),
+    ).toBeTruthy();
+
+    mainSnapshot = { status: 'error' };
+    emitProgress({ progress: 42, received: 42, total: 100, failed: true, error: 'NETWORK' });
+    await act(async () => {
+      resolveCheck({ result: 'download_failed' });
+      await Promise.resolve();
+    });
+
+    await waitFor(() => {
+      const recovered = screen.getByRole('button', {
+        name: 'settings.about.checkForUpdates.button',
+      });
+      expect(recovered.hasAttribute('disabled')).toBe(false);
+    });
+    expect(toast.error).toHaveBeenCalledWith('titleBar.updateCheckToast.downloadFailed');
+  });
+
+  it('recovers when a menu-triggered check broadcasts checking and resolves idle without broadcasting idle', async () => {
+    let resolveCheck!: (value: { result: string }) => void;
+    checkForUpdate.mockImplementation(
+      () => new Promise<{ result: string }>((resolve) => {
+        resolveCheck = resolve;
+      }),
+    );
+
+    render(<AboutSection />);
+    await screen.findByRole('button', { name: 'settings.about.checkForUpdates.button' });
+
+    const pending = checkForUpdateWithToast((key) => key);
+    mainSnapshot = { status: 'checking' };
+    emitStatus({ status: 'checking' });
+
+    expect(
+      screen.getByRole('button', { name: 'settings.about.checkForUpdates.checking' }).hasAttribute(
+        'disabled',
+      ),
+    ).toBe(true);
+
+    mainSnapshot = { status: 'idle' };
+    await act(async () => {
+      resolveCheck({ result: 'idle' });
+      await pending;
+    });
+
+    await waitFor(() => {
+      const recovered = screen.getByRole('button', {
+        name: 'settings.about.checkForUpdates.button',
+      });
+      expect(recovered.hasAttribute('disabled')).toBe(false);
+    });
+  });
+
+  it('recovers when a background auto-poll emits checking and settles to idle without broadcasting idle', async () => {
+    vi.useFakeTimers();
+    try {
+      render(<AboutSection />);
+      await act(async () => {
+        await Promise.resolve();
+      });
+
+      mainSnapshot = { status: 'checking' };
+      emitStatus({ status: 'checking' });
+      expect(
+        screen.getByRole('button', { name: 'settings.about.checkForUpdates.checking' }).hasAttribute(
+          'disabled',
+        ),
+      ).toBe(true);
+
+      mainSnapshot = { status: 'idle' };
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000);
+      });
+
+      const recovered = screen.getByRole('button', {
+        name: 'settings.about.checkForUpdates.button',
+      });
+      expect(recovered.hasAttribute('disabled')).toBe(false);
+
+      const callsAfterRecovery = getUpdateStatus.mock.calls.length;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3000);
+      });
+      expect(getUpdateStatus).toHaveBeenCalledTimes(callsAfterRecovery);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not present the previous ready version as the downloading target during superseding', async () => {
+    mainSnapshot = { status: 'superseding', version: '0.1.192' };
+    checkForUpdate.mockResolvedValue({ result: 'downloading' });
+
+    render(<AboutSection />);
+
+    const button = await screen.findByRole('button', {
+      name: 'settings.about.checkForUpdates.downloading',
+    });
+    expect(button.getAttribute('title')).toBe('settings.about.checkForUpdates.downloadingTooltip');
+
+    fireEvent.click(button);
+
+    await waitFor(() => {
+      expect(toast.info).toHaveBeenCalledExactlyOnceWith(
+        'titleBar.updateCheckToast.downloading',
+        { duration: 4500 },
+      );
+    });
+  });
+
+  it('keeps live downloading state when initial getUpdateStatus resolves late with stale idle', async () => {
+    let resolveInitial!: (value: { status: string }) => void;
+    getUpdateStatus.mockImplementationOnce(
+      () => new Promise<{ status: string }>((resolve) => {
+        resolveInitial = resolve;
+      }),
+    );
+
+    render(<AboutSection />);
+    emitStatus({ status: 'downloading', version: '0.1.192', progress: 35 });
+
+    await act(async () => {
+      resolveInitial({ status: 'idle' });
+      await Promise.resolve();
+    });
+
+    expect(
+      screen.getByRole('button', { name: 'settings.about.checkForUpdates.downloadingProgress:35' }),
+    ).toBeTruthy();
+  });
+
+  it('reveals the main update banner when clicking in ready state without relaunching', async () => {
+    mainSnapshot = { status: 'ready', version: '0.1.192' };
+    checkForUpdate.mockResolvedValue({ result: 'ready' });
+
+    render(<AboutSection />);
+
+    const readyButton = await screen.findByRole('button', {
+      name: 'settings.about.checkForUpdates.ready',
+    });
+    fireEvent.click(readyButton);
+
+    await waitFor(() => {
+      expect(toast.success).toHaveBeenCalledExactlyOnceWith(
+        'titleBar.updateCheckToast.readyVersion:0.1.192',
+        { duration: 4500 },
+      );
+    });
+    expect(requestUpdateBannerReveal).toHaveBeenCalledTimes(1);
+    expect(relaunchToUpdate).not.toHaveBeenCalled();
+  });
+
+  it('omits the check button when checkForUpdate API is unavailable', async () => {
+    (window as unknown as { electronAPI: Record<string, unknown> }).electronAPI.checkForUpdate =
+      undefined;
+
+    render(<AboutSection />);
+
+    expect(screen.getByText('0.1.190')).toBeTruthy();
+    expect(
+      screen.queryByRole('button', { name: 'settings.about.checkForUpdates.button' }),
+    ).toBeNull();
+    await waitFor(() => expect(getUpdateStatus).toHaveBeenCalledTimes(1));
+  });
+});

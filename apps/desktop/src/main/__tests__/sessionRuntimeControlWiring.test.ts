@@ -617,7 +617,7 @@ describe('session runtime control wiring', () => {
       'MAKER_INVOKE.STEER,',
     );
     expect(legacySend).toContain('assertTrustedAppRendererEvent(');
-    expect(legacySend).toContain('attachTrustedDesktopSendContext(message, sendOpts)');
+    expect(legacySend).toContain('stampDirectDeviceInput(message, sendOpts, attachTrustedDesktopSendContext)');
     expect(registerSource).toContain('containsManagedAttachment(persisted?.content)');
     expect(registerSource).toContain('persisted?.autoResume === true');
     expect(registerSource).toContain('persisted?.origin !== undefined');
@@ -641,7 +641,7 @@ describe('session runtime control wiring', () => {
     expect(queuedInputOriginSource).toContain('clientId: explicitUserItem.clientId');
     expect(queuedInputOriginSource).toContain('persistedContent: explicitUserItem.persistedContent');
     expect(queuedInputOriginSource).toContain(
-      'if (deviceLinkInvoke || !canTrustDesktopPiCommand(item)) return explicitUserItem',
+      'if (deviceLinkInvoke || !allowPiCommand || !canTrustDesktopPiCommand(item)) return explicitUserItem',
     );
     expect(makerSendSource).toContain('TRUSTED_DESKTOP_PI_COMMAND_SNAPSHOT');
     expect(registerSource).toContain('broadcastGhostMessageBlocked, revokeTrustedDesktopQueueOrigin, broadcastGhostMessageRewritten,');
@@ -654,7 +654,7 @@ describe('session runtime control wiring', () => {
       'MAKER_INVOKE.INPUT_UPDATE_CONTENT,',
     );
     expect(registerSource).toContain(
-      'stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(updated, editor.isMobile), remote, true)',
+      'stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(updated, editor.isMobile), remote, { preserveSemanticOrigin: true, rendererInput: true })',
     );
     expect(updateText).toContain('if (!remote) assertTrustedAppRendererEvent(event);');
     expect(updateText).toContain('stampQueuedEditProvenance(sid, updated, remote, editor, previous)');
@@ -970,7 +970,7 @@ describe('session runtime control wiring', () => {
     );
     expect(setModel).toContain("allowFixedEffortPlaceholder: internalOptions.source === 'user'");
     expect(axisValidation).toBeLessThan(setModel.indexOf('applyRuntimeSetModelChange({'));
-    expect(axisValidation).toBeLessThan(setModel.indexOf('persistSessionFields(sessionId, patch, internalOptions.modelChoiceCommit'));
+    expect(axisValidation).toBeLessThan(setModel.indexOf('persistSessionFields(sessionId, patch, modelChoiceCommit ? { modelChoiceCommit } : undefined)'));
   });
 
   it('reconciles deferred route axes before the pending gate can wake input', () => {
@@ -1014,7 +1014,7 @@ describe('session runtime control wiring', () => {
     const patchEffort = setModel.indexOf('patch.effort = atomicSelection.effort;', applyAxes);
     const patchFast = setModel.indexOf('patch.fastMode = atomicSelection.fastMode;', patchEffort);
     const persistSelection = setModel.indexOf(
-      'await persistSessionFields(sessionId, patch, internalOptions.modelChoiceCommit',
+      'await persistSessionFields(sessionId, patch, modelChoiceCommit ? { modelChoiceCommit } : undefined)',
       patchFast,
     );
     const normalWakeGuard = setModel.indexOf(
@@ -1047,7 +1047,7 @@ describe('session runtime control wiring', () => {
     const setModel = setModelSource();
     expect(setModel).toContain('persistRenamedSessionModel: true');
     const persistGate = setModel.indexOf('internalOptions.persistRenamedSessionModel === true');
-    const persist = setModel.indexOf('await persistSessionFields(sessionId, patch, internalOptions.modelChoiceCommit', persistGate);
+    const persist = setModel.indexOf('await persistSessionFields(sessionId, patch, modelChoiceCommit ? { modelChoiceCommit } : undefined)', persistGate);
     expect(persistGate).toBeGreaterThan(-1);
     expect(persist).toBeGreaterThan(persistGate);
   });
@@ -1168,7 +1168,7 @@ describe('session runtime control wiring', () => {
     expect(setModel).toContain('resolveModelSwitchContextTokens(runtimeStatus, liveContextTokens)');
     expect(modelSwitchGateInputSource).toContain("typeof runtimeStatus.contextTokens === 'number'");
     expect(modelSwitchGateInputSource).toContain('runtimeStatus.contextTokens >= 0');
-    const persistFinalRoute = setModel.indexOf('await persistSessionFields(sessionId, patch, internalOptions.modelChoiceCommit');
+    const persistFinalRoute = setModel.indexOf('await persistSessionFields(sessionId, patch, modelChoiceCommit ? { modelChoiceCommit } : undefined)');
     const projectFinalWindow = setModel.indexOf(
       'if (modelWindowRebuilt && targetContextWindow) {',
       persistFinalRoute,
@@ -1378,9 +1378,15 @@ describe('session runtime control wiring', () => {
     expect(body).toContain('confirmedTargetPressure:');
     expect(body).toContain('internalOptions.applyingUnattendedSelection === true && localWindowRebuild');
     expect(body.match(/\| unattendedWindowRebuild \|\|/g)).toHaveLength(2);
-    expect(hostRuntimeSelectionSource).toContain(
+    const lockedOptions = handlerBody(runtimeSelectionApplySource, 'export function piModelSelectionUnderLockOptions(', '\n}');
+    expect(lockedOptions).toContain(
       "...(options?.applyingUnattendedSelection ? { applyingUnattendedSelection: true } : {}),",
     );
+    expect(lockedOptions).toContain('...(options?.routeChangeAttribution ? { routeChangeAttribution: options.routeChangeAttribution } : {}),');
+    expect(handlerBody(registerSource, 'applyPiImModelSelectionHolder = async (', 'if (result.superseded)'))
+      .toContain('piModelSelectionUnderLockOptions(previousRoute, options)');
+    expect(handlerBody(hostRuntimeSelectionSource, 'async applyPiImModelSelectionUnderLock(', 'if (result.superseded'))
+      .toContain('...piModelSelectionUnderLockOptions(previousRoute, options)');
     expect(body).toContain('internalOptions.applyingUserSelectionOnSend === true');
     expect(body).toContain('if (atomicSelection.effort !== null)');
     expect(runtimeSelectionLandingSource).toContain(
@@ -1729,7 +1735,7 @@ describe('session runtime control wiring', () => {
       'rehydratedColdPiRuntime = liveSessionBeforeRouteChange;',
       rehydrate,
     );
-    const persist = setModel.indexOf('await persistSessionFields(sessionId, patch, internalOptions.modelChoiceCommit');
+    const persist = setModel.indexOf('await persistSessionFields(sessionId, patch, modelChoiceCommit ? { modelChoiceCommit } : undefined)');
     const persistenceFailure = setModel.indexOf('catch (persistenceError)', persist);
     const persistenceRethrow = setModel.indexOf('throw persistenceError;', persistenceFailure);
     const rollback = setModel.slice(
@@ -2188,7 +2194,7 @@ describe('Desktop recovery assembly ordering and fences', () => {
     Object.assign(h.bindings, {
       agentInputCoordinatorHolder: coordinator, createContextOverflowRollover, agentHandoffPending: handoff,
       withRehydrateCloseSuppressed: (_id: string, run: () => Promise<void>) => run(),
-      listMessagesForAgentHandoff: async () => mode === 'unused' ? [] : history,
+      readReplayHistoryPage: async () => ({ messages: mode === 'unused' ? [] : history, complete: true }),
     });
     const rollover = await recoveryAssembly<ReturnType<typeof createContextOverflowRollover>>(h.bindings);
     coordinator.enqueue(id, {

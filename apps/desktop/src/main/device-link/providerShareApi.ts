@@ -177,11 +177,19 @@ export const providerShareApi: Omit<ProviderShareApi, 'createLink' | 'setMember'
     addAlias({ ...route, resourceId: result.shareId }, 'invitations', sha256Hex(result.invitation));
     return result;
   },
+  revokeLink: id => aliasApi('invitations', id).api.revokeLink(id),
   preview: invitation => aliasApi('invitations', sha256Hex(invitation), { allowLegacyOnUnreadableVault: true }).api.preview(invitation),
   async sendRequest(invitation, card) {
     const { route, api } = aliasApi('invitations', sha256Hex(invitation), { allowLegacyOnUnreadableVault: true });
     const result = await api.sendRequest(invitation, route?.v === 3 ? PRIVATE_IDENTITY_CARD : card);
-    if (route) addAlias(route, 'requests', result.requestId);
+    if (route) {
+      addAlias(route, 'requests', result.requestId);
+      if (result.status === 'approved') {
+        if (result.shareId !== route.resourceId || !result.memberId) throw new Error('INVALID_AGENT_NET_SHARING_ADMISSION');
+        const next = route.hostDeviceId !== getDeviceId() ? rememberAgentNetSharingGuest(route, result.memberId) : route;
+        addAlias(next, 'members', result.memberId);
+      }
+    }
     return result;
   },
   async getRequest(id) {

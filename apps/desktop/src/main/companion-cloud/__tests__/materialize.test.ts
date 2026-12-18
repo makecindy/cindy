@@ -6,7 +6,8 @@ import { mergeCompanionWorkbench, readCompanionWorkbench } from '../../maker-ipc
 import { createBotMemoryService } from '../../maker-ipc/botMemoryService.js';
 import { importBotSkillDirectory, listBotSkillSources, readBotSkillSource, saveBotSkillSource, setBotProjectSkillsDir } from '../../maker-ipc/botSkillStore.js';
 import { describe, expect, it, vi } from 'vitest';
-import { CompanionRestoreBlockedError, materializeCompanion } from '../materialize.js';
+import { CompanionRestoreBlockedError, importCloudHistoryDetailed, materializeCompanion } from '../materialize.js';
+import { createCompanionCloudState } from '../state.js';
 import { createCompanionStore, storedValueHash } from '../store.js';
 import { COMPANION_WORKBENCH_KEY, createCompanionUploader, valueHash } from '../uploader.js';
 import { fakeApi, fakeLocal, memoryState } from './fakes.js';
@@ -29,6 +30,22 @@ function cloud(prefs: Array<{ key: string; value: unknown }>, room: unknown[] = 
 const profilePref = { key: 'companion.profile.v1', value: { name: 'Mia', description: 'helper', soul: 'I am Mia', systemPrompt: 'custom', user: 'Owner likes tea' } };
 
 describe('materializeCompanion', () => {
+  it.each([
+    ['cindy-default', null, 'cindy://avatar/preset/cindy'],
+    ['cindy-default', '🦊', '🦊'],
+    ['bot_mia', null, null],
+  ] as const)('restores the avatar of %s with cloud avatar %s during takeover', async (externalId, avatar, expected) => {
+    const local = fakeLocal();
+    const restore = () => materializeCompanion({
+      api: cloud([profilePref]).api, state: memoryState().state, host: local.host,
+      actor: { ...actor, externalId, avatar }, roomId: async () => ROOM,
+    });
+    await restore();
+    await restore();
+    expect(local.host.createProfile).toHaveBeenCalledWith(expect.objectContaining({ avatar: expected }), expect.anything());
+    expect(local.host.updateProfile).toHaveBeenCalledWith(expect.objectContaining({ avatar: expected }), expect.anything());
+  });
+
   it.each([false, true])('recovers a failed takeover with an imported oversized skill (project=%s)', async project => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-skill-takeover-'));
     const sourceDir = path.join(dir, 'source');
@@ -904,5 +921,82 @@ describe('skill files on take-over', () => {
     const older = await take([skill, list], vi.fn(async () => { throw Object.assign(new Error('MEDIA_NOT_FOUND'), { status: 404 }); }), [{ path: 'run.sh', sha256: 'old' }]);
     await older.run;
     expect(older.state.bot('bot_mia')?.skillFileGaps).toEqual({ brew: { omitted: ['run.sh'], stale: { 'run.sh': 'old' } } });
+  });
+
+  it('imports only the hot window on take-over of a large room and records localPrunedBefore', async () => {
+    const dayMs = 24 * 60 * 60 * 1000;
+    const now = Date.now();
+    const room = Array.from({ length: 500 }, (_, i) => {
+      const seq = 500 - i;
+      const ageDays = i < 150 ? 2 : 35 + i;
+      return roomMessage(`m${seq}`, seq, i % 2 ? 'actor-1' : 'human', `msg ${seq}`, now - ageDays * dayMs);
+    });
+    const { api } = fakeApi((route, method) => {
+      if (route === '/preferences' && method === 'GET') return [{ ...profilePref, revision: 1 }];
+      if (route.startsWith(`/conversations/${ROOM}/messages?`)) {
+        const before = /before=(\d+)/.exec(route)?.[1];
+        return room.filter(row => !before || BigInt(row.seq) < BigInt(before)).slice(0, 100);
+      }
+      throw new Error(`unexpected ${method} ${route}`);
+    });
+    const local = fakeLocal();
+    const { state } = memoryState();
+    const result = await materializeCompanion({ api, state, host: local.host, actor, roomId: async () => ROOM });
+    expect(result.inserted).toBe(300);
+    expect(state.bot('bot_mia')?.localPrunedBefore).toBe(Date.parse(room[299]!.createdAt));
+
+    const full = await importCloudHistoryDetailed({
+      api,
+      host: local.host,
+      sessionId: 'session-1',
+      botActorId: actor.id,
+      roomId: ROOM,
+      mode: 'full',
+    });
+    expect(full.inserted).toBe(200);
+    expect(full.hasMoreOlder).toBe(false);
+  });
+
+  it('imports only messages after sinceCreatedAt in incremental mode without resurrecting older pruned rows', async () => {
+    const now = 1_800_000_000_000;
+    const room = [
+      roomMessage('m3', 3, 'actor-1', 'new report', now),
+      roomMessage('m2', 2, 'human', 'recent', now - 120_000),
+      roomMessage('m1', 1, 'human', 'pruned old', now - 86_400_000),
+    ];
+    const { api } = cloud([profilePref], room);
+    const local = fakeLocal();
+    const outcome = await importCloudHistoryDetailed({
+      api,
+      host: local.host,
+      sessionId: 'session-1',
+      botActorId: actor.id,
+      roomId: ROOM,
+      mode: 'incremental',
+      sinceCreatedAt: now - 600_000,
+    });
+    expect(outcome.inserted).toBe(2);
+    expect(vi.mocked(local.host.insertHistory).mock.calls.map(call => call[1].clientId)).toEqual([
+      'cloud-history:m2',
+      'cloud-history:m3',
+    ]);
+  });
+
+  it('does not advance local history if the truncation marker cannot be saved', async () => {
+    const now = 1_800_000_000_000;
+    const room = Array.from({ length: 100 }, (_, index) =>
+      roomMessage(`m${100 - index}`, 100 - index, actor.id, 'report', now - index * 1_000));
+    const { api } = cloud([], room);
+    const local = fakeLocal();
+    const write = vi.fn(() => { throw new Error('ENOSPC'); });
+    const state = createCompanionCloudState({ filePath: 'state.json', io: { read: () => null, write } });
+
+    await expect(importCloudHistoryDetailed({
+      api, host: local.host, sessionId: 'session-1', botActorId: actor.id, roomId: ROOM,
+      mode: 'incremental', sinceCreatedAt: now - 600_000, maxPages: 1, historyState: { state, botId: actor.externalId },
+    })).rejects.toThrow('ENOSPC');
+    expect(write).toHaveBeenCalledOnce();
+    expect(local.host.insertHistory).not.toHaveBeenCalled();
+    expect(state.bot(actor.externalId)).toBeNull();
   });
 });

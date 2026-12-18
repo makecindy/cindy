@@ -1,9 +1,11 @@
 import { useEffect, useState } from 'react';
+import { useLocation } from 'react-router-dom';
 import { mountPage } from '../../ui-page/harness';
 import { SourceRouteDetail, useSourceOptions } from '../../../src/renderer/components/settings/ModelGroupsAutoRoutes';
 import { ModelGroupsSection } from '../../../src/renderer/components/settings/ModelGroupsSection';
 import { useProviderTaskHeader } from '../../../src/renderer/components/settings/ProviderTasksInUse';
 import { useProviderTasksInUse } from '../../../src/renderer/components/settings/useProviderTasksInUse';
+import { ToastContainer } from '../../../src/renderer/components/ui/toast';
 import { SystemCard } from '../../../src/renderer/components/chat/SystemCard';
 import { ConfirmDialogProvider } from '../../../src/renderer/components/ui/confirm-dialog-provider';
 import type { ProviderView } from '@cindy/model-providers';
@@ -52,23 +54,79 @@ const activityPoolMembers = [
   { providerId: 'byok-1', weight: 1, off: true },
 ];
 
-function activityPoolPlan(activityWindow: ModelGroupAlignmentActivityWindow, appliedMoves: ModelGroupAlignmentPlanView['moves'] = []): ModelGroupAlignmentPlanView {
+const polishMembers = [
+  { ...activityPoolMembers[0]!, weight: 1 },
+  activityPoolMembers[1]!,
+  activityPoolMembers[2]!,
+  { providerId: 'openai', agentDeviceId: 'share:alex', weight: 1, off: true },
+];
+
+const labelDemoDevice = { deviceId: 'fixture-label-destination', name: 'MBP-DemoUser (9)' };
+const labelAccount = { providerId: 'openai', accountId: 'default', weight: 1 };
+const labelLocalApi = { providerId: 'fixture-local-api', weight: 1 };
+const labelRemote = { providerId: 'fixture-remote-subscription', agentDeviceId: labelDemoDevice.deviceId, weight: 1 };
+const labelRemoteApi = { providerId: 'fixture-remote-api', agentDeviceId: labelDemoDevice.deviceId, weight: 1 };
+const labelLong = { providerId: 'fixture-remote-long', agentDeviceId: labelDemoDevice.deviceId, weight: 1 };
+const labelRetiring = { providerId: 'openai', agentDeviceId: 'share:alex', off: true };
+const labelDemoMembers = (edge: boolean) => [
+  ...(edge ? [labelRemote, labelRemoteApi, labelLong] : [labelAccount, labelLocalApi, labelRemote]), labelRetiring,
+];
+
+function labelDemoPlan(edge: boolean, applied: boolean): ModelGroupAlignmentPlanView {
+  const members = labelDemoMembers(edge);
+  const sources = members.map((member, index) => ({
+    key: modelGroupSourceKey(member), actual: [24, 8, 4, 2][index]!, projected: index === 3 ? 0 : 12,
+    target: index === 3 ? 0 : 12, ...(index === 3 ? { retiring: true as const } : {}),
+  }));
+  const model = 'gpt-6.2-sol';
+  const task = (index: number, to: number, retiring = false): ModelGroupAlignmentTaskView => ({
+    sessionId: `fixture-source-label-${index}`,
+    title: ['整理发布记录', '核对订单摘要', '补全测试说明', '汇总评审反馈'][index]!,
+    model, providerId: members[retiring ? 3 : 0]!.providerId, running: false, agentKind: 'codex',
+    activeAt: Date.now() - 3_600_000, source: sources[retiring ? 3 : 0]!.key,
+    ...(retiring ? { fromDisabledSource: true as const } : {}),
+    destination: { ...members[to]!, model: index === 1 ? 'gpt-6.2-astra' : model, source: sources[to]!.key },
+  });
+  const planId = 'fixture-source-labels';
+  const next = [task(0, 2), task(1, 1), task(2, 2, true), task(3, edge ? 1 : 2, true)];
+  const proposed = applied ? [] : next.slice(1);
+  return {
+    planId, total: 38, unassigned: 0, sources, aligned: applied, blocked: [],
+    moves: proposed.map(({ sessionId, title, source, destination }) => ({
+      sessionId, title, from: source!, to: destination!.source,
+      targetKey: modelGroupCandidateKey({ ...destination!, providerId: destination!.providerId!, agentKind: 'codex' }),
+    })),
+    details: {
+      sources, older: 0, actualRatio: [24, 8, 4], targetRatio: [1, 1, 1], proposed,
+      pending: (applied ? next : next.slice(0, 1)).map(row => ({ ...row, planId })),
+      unchanged: [], unchangedCounts: [], retiringSources: [{ key: sources[3]!.key, count: 2 }],
+    },
+  };
+}
+
+function activityPoolPlan(activityWindow: ModelGroupAlignmentActivityWindow, appliedMoves: ModelGroupAlignmentPlanView['moves'] = [], polish = false): ModelGroupAlignmentPlanView {
   const now = Date.now();
   const day = MODEL_GROUP_ALIGNMENT_WINDOW_MS;
   const model = 'gpt-6.2-sol';
   const agentKind = 'codex' as const;
-  const members = activityPoolMembers.map(member => ({
+  const members = (polish ? polishMembers : activityPoolMembers).map(member => ({
     ...member, source: modelGroupSourceKey(member), model, agentKind,
   }));
-  const [local, remote, disabled] = members;
+  const [local, remote, disabled, shared] = members;
   const targets = [local, remote].map(member => ({ source: member.source, key: modelGroupCandidateKey(member), accountOnly: false }));
   const makeTask = (id: string, source: string, days: number): AlignmentTask => ({
     id, source, activeAt: now - (days + 0.5) * day, running: false, pending: false,
     cacheExpired: true, contextTokens: 20, targets, blocked: [],
   });
+  const [today, threeDays, sevenDays] = polish ? [37, 49, 53] : [31, 35, 39];
+  const disabledCount = polish ? 33 : 43;
   const tasks = [
-    ...Array.from({ length: 39 }, (_, i) => makeTask(`active-${i + 1}`, local.source, i < 31 ? 0 : i < 35 ? 2 : 5)),
-    ...Array.from({ length: 43 }, (_, i) => ({ ...makeTask(`disabled-${i + 1}`, disabled.source, i === 0 ? 0 : i < 26 ? 5 : 8), retiring: true })),
+    ...Array.from({ length: sevenDays }, (_, i) => makeTask(`active-${i + 1}`, local.source, i < today ? 0 : i < threeDays ? 2 : 5)),
+    ...Array.from({ length: disabledCount }, (_, i) => ({ ...makeTask(`disabled-${i + 1}`, disabled.source, i === 0 ? 0 : i < 26 ? 5 : 8), retiring: true })),
+    ...(polish && shared ? [
+      ...Array.from({ length: 7 }, (_, i) => makeTask(`remote-${i + 1}`, remote.source, 0)),
+      ...Array.from({ length: 8 }, (_, i) => ({ ...makeTask(`shared-${i + 1}`, shared.source, 4), retiring: true })),
+    ] : []),
   ];
   const sources = members.map(member => ({
     key: member.source, weight: member.weight, ...(member.off ? { retiring: true as const } : {}),
@@ -80,21 +138,35 @@ function activityPoolPlan(activityWindow: ModelGroupAlignmentActivityWindow, app
   }), 'weighted', now, activityWindow);
   const view = (move: { sessionId: string; from: string; to: string }) => {
     const task = tasks.find(task => task.id === move.sessionId)!;
+    const [kind, number] = task.id.split('-');
+    const title = kind === 'disabled' ? `停用订阅任务 ${number}` : kind === 'shared' ? `停用分享任务 ${number}` : `活跃任务 ${number}`;
     return {
-      sessionId: move.sessionId, providerId: move.from === disabled.source ? disabled.providerId : local.providerId,
-      title: move.from === disabled.source ? `停用来源任务 ${task.id.split('-')[1]}` : `活跃任务 ${task.id.split('-')[1]}`,
-      model, agentKind, activeAt: task.activeAt, running: false,
-      ...(move.from === disabled.source ? { fromDisabledSource: true as const } : {}),
+      sessionId: move.sessionId, source: move.from, providerId: move.from === disabled.source ? disabled.providerId : local.providerId,
+      title,
+      model, agentKind, activeAt: task.activeAt, running: false, reasons: ['cache-expired' as const],
+      ...(task.retiring ? { fromDisabledSource: true as const } : {}),
       destination: move.to === remote.source ? remote : local,
     };
   };
   const proposed = plan.moves.map(view);
+  const movingIds = new Set([...plan.moves, ...appliedMoves].map(move => move.sessionId));
+  const unchanged = tasks.filter(task => !task.retiring && task.activeAt > now - Number(activityWindow) * day && !movingIds.has(task.id))
+    .map(task => ({ sessionId: task.id, title: `活跃任务 ${task.id.split('-')[1]}`, source: task.source ?? undefined,
+      model, agentKind, activeAt: task.activeAt, running: false, stayReason: 'at-target' as const }));
   const planId = 'fixture-activity-pool';
+  const before = new Map(sources.map(source => [source.key, 0]));
+  for (const task of tasks) {
+    if (task.source && (task.retiring || task.activeAt > now - Number(activityWindow) * day)) {
+      before.set(task.source, before.get(task.source)! + 1);
+    }
+  }
   return {
     ...plan, planId,
     moves: plan.moves.map((move, i) => ({ ...move, title: proposed[i]!.title })),
-    details: { older: 0, actualRatio: [], targetRatio: [2, 1], pending: appliedMoves.map(move => ({ ...view(move), planId })), proposed, unchanged: [],
-      unchangedCounts: [], sources: plan.sources, retiringSources: [{ key: disabled.source, count: 43 }] },
+    details: { older: 0, actualRatio: [], targetRatio: polish ? [1, 1] : [2, 1],
+      pending: appliedMoves.map(move => ({ ...view(move), planId })), proposed, unchanged, unchangedCounts: [{ reason: 'at-target', count: unchanged.length }],
+      sources: plan.sources.map(source => ({ ...source, actual: before.get(source.key)! })),
+      retiringSources: sources.filter(source => source.retiring).map(source => ({ key: source.key, count: before.get(source.key)! })) },
   };
 }
 const additionalAlignmentDevices = ['构建机', '测试机', '演示笔记本', '办公室电脑', '备用电脑', '共享工作站', '设计工作站']
@@ -398,11 +470,14 @@ function buildInitialConfig(weighted: boolean, mixedTier: boolean, creditsDemo: 
   };
 }
 
-function SourceDetailDemo({ weighted, mixedTier, showTasks, creditsDemo, alignment, alignmentDevices, manySources, activityPool, retiring, allClosed, coverage, disabledShare }: {
+function SourceDetailDemo({ weighted, mixedTier, showTasks, creditsDemo, alignment, alignmentDevices, manySources, activityPool, polish, retiring, allClosed, coverage, disabledShare, labelDemo }: {
   weighted: boolean; mixedTier: boolean; showTasks: boolean; creditsDemo: boolean; alignment: boolean; alignmentDevices: boolean; retiring: boolean; allClosed: boolean; coverage: boolean; disabledShare: boolean;
   manySources: boolean;
   activityPool: boolean;
+  polish: boolean;
+  labelDemo?: 'mixed' | 'edge';
 }) {
+  const location = useLocation();
   const [config, setConfig] = useState<ModelGroupsConfig>(() => buildInitialConfig(weighted, mixedTier, creditsDemo, coverage, disabledShare));
   const { options, localProvidersLoaded } = useSourceOptions();
   const route = config.sourceRoutes?.[0] ?? buildInitialConfig(weighted, mixedTier, creditsDemo, coverage, disabledShare).sourceRoutes![0];
@@ -412,7 +487,7 @@ function SourceDetailDemo({ weighted, mixedTier, showTasks, creditsDemo, alignme
   }, [creditsDemo]);
   const persistedSources = persisted?.autoSources?.[route.id] ?? config.autoSources?.[route.id];
   const alignmentRoute = useState<ModelGroupSourceRoute>(() => ({
-    ...route, sources: activityPool ? activityPoolMembers : manySources ? manyAlignmentSources.map(({ actual, projected, ...source }) => ({ ...source, weight: projected })) : [
+    ...route, sources: labelDemo ? labelDemoMembers(labelDemo === 'edge') : polish ? polishMembers : activityPool ? activityPoolMembers : manySources ? manyAlignmentSources.map(({ actual, projected, ...source }) => ({ ...source, weight: projected })) : [
       { providerId: 'openai', accountId: 'default', weight: 1, ...(retiring || allClosed ? { off: true } : {}) },
       ...(alignmentDevices ? [
         { providerId: 'openai', agentDeviceId: alignmentDevice.deviceId, weight: 1 },
@@ -423,7 +498,7 @@ function SourceDetailDemo({ weighted, mixedTier, showTasks, creditsDemo, alignme
   const [alternate, setAlternate] = useState(false);
   useEffect(() => {
     if (!alignment) return;
-    const update = () => setAlternate(location.hash === '#alternate');
+    const update = () => setAlternate(window.location.hash === '#alternate');
     window.addEventListener('hashchange', update);
     return () => window.removeEventListener('hashchange', update);
   }, [alignment]);
@@ -439,13 +514,20 @@ function SourceDetailDemo({ weighted, mixedTier, showTasks, creditsDemo, alignme
   }
   return (
     <ConfirmDialogProvider>
-      <main data-credits-loaded={persisted ? true : undefined} className="mx-auto w-full max-w-[780px] p-6">
+      <main data-fixture-path={location.pathname} data-credits-loaded={persisted ? true : undefined} className="mx-auto max-h-dvh w-full max-w-[780px] overflow-y-auto p-6">
         <SourceRouteDetail
           route={visibleRoute}
           config={config}
           options={options}
           localProvidersLoaded={localProvidersLoaded}
-          taskRouteIndex={coverage ? coverageIndex : alignmentDevices ? alignmentIndex : showTasks || manySources ? taskRouteIndex : undefined}
+          taskRouteIndex={coverage ? coverageIndex : labelDemo ? {
+            ...alignmentIndex,
+            local: sourceDetailFixture.local.providers,
+            remote: sourceDetailFixture.remote,
+            deviceNames: new Map([[labelDemoDevice.deviceId, labelDemoDevice.name]]),
+          } : polish ? {
+            ...alignmentIndex, deviceNames: new Map([[alignmentDevice.deviceId, '演示 MBP']]),
+          } : alignmentDevices ? alignmentIndex : showTasks || manySources ? taskRouteIndex : undefined}
           save={async (change) => {
             if (creditsDemo && creditsPersistence) {
               const current = { ...config, sourceRoutes: [visibleRoute], autoSources: persisted?.autoSources };
@@ -527,7 +609,21 @@ void mountPage({
         localGroups: { [groupProvider.id]: groupConfig },
       });
     }
-    const activityPool = ctx.data.alignmentState === 'activity-pool';
+    const polish = ctx.data.alignmentState === 'ui-polish';
+    const labelDemo = ctx.data.labelDemo;
+    if (labelDemo) {
+      Object.assign(sourceDetailFixture, {
+        local: catalog([...localProviders, provider(labelLocalApi.providerId, 'OpenAI API', GPT, { auth: { method: 'api-key' } })]),
+        remote: new Map([...sourceDetailFixture.remote, [labelDemoDevice.deviceId, catalog([
+          provider(labelRemote.providerId, 'OpenAI', GPT),
+          provider(labelRemoteApi.providerId, 'OpenAI API', GPT, { auth: { method: 'api-key' } }),
+          provider(labelLong.providerId, 'OpenAI API · 团队测试专用的超长来源显示名称示例', GPT, { auth: { method: 'api-key' } }),
+        ])]]),
+        modelRouteDevices: { devices: [...sourceDetailFixture.modelRouteDevices.devices.map(device => device.deviceId === 'share:alex'
+          ? { ...device, name: '来自队友的分享' } : device), labelDemoDevice], leadAgentDeviceId: null },
+      });
+    }
+    const activityPool = ctx.data.alignmentState === 'activity-pool' || polish;
     const alignmentDevices = ctx.data.alignmentState === 'remote-running' || activityPool;
     const manySources = ctx.data.alignmentState === 'many-sources';
     if (alignmentDevices || manySources) {
@@ -535,6 +631,16 @@ void mountPage({
       Object.assign(sourceDetailFixture, {
         remote: new Map([...sourceDetailFixture.remote, ...devices.map(device => [device.deviceId, catalog(shareProviders)] as const)]),
         modelRouteDevices: { devices: [...sourceDetailFixture.modelRouteDevices.devices, ...devices], leadAgentDeviceId: null },
+      });
+    }
+    if (polish) {
+      Object.assign(sourceDetailFixture, {
+        modelRouteDevices: {
+          ...sourceDetailFixture.modelRouteDevices,
+          devices: sourceDetailFixture.modelRouteDevices.devices.map(device => device.deviceId === alignmentDevice.deviceId
+            ? { ...device, name: '演示 MBP' }
+            : device.deviceId === 'share:alex' ? { ...device, name: '来自队友的分享' } : device),
+        },
       });
     }
     const disabledShare = ctx.data.mode === 'next-turn-source-changes';
@@ -572,7 +678,7 @@ void mountPage({
       providerId: 'openai',
       strategy: 'expiring',
       accounts: [
-        { id: 'default', identity: 'account-a@example.com', status: 'ready', ...(creditsDemo ? { usage: usage('32400', firstAccountHasQuota ? 20 : 100) } : {}), running: 0, weight: 1, limit: 4, paused: false },
+        { id: 'default', identity: labelDemo ? 'user@example.com' : 'account-a@example.com', status: 'ready', ...(creditsDemo ? { usage: usage('32400', firstAccountHasQuota ? 20 : 100) } : {}), running: 0, weight: 1, limit: 4, paused: false },
         { id: 'second', identity: 'account-b@example.com', status: 'ready', ...(creditsDemo ? { usage: usage('12600') } : {}), running: 0, weight: 1, limit: 4, paused: false },
       ],
     };
@@ -612,8 +718,13 @@ void mountPage({
     });
     let applied = false;
     let appliedActivityMoves: ModelGroupAlignmentPlanView['moves'] = [];
+    let lastActivityWindow: ModelGroupAlignmentActivityWindow = '1';
     const alignmentPlan = async ({ activityWindow = '1' }: { activityWindow?: ModelGroupAlignmentActivityWindow } = {}): Promise<ModelGroupAlignmentPlanView> => {
-      if (activityPool) return activityPoolPlan(activityWindow, appliedActivityMoves);
+      const windowChanged = lastActivityWindow !== activityWindow;
+      lastActivityWindow = activityWindow;
+      if ((polish || labelDemo) && windowChanged) await new Promise(resolve => setTimeout(resolve, 1600));
+      if (labelDemo) return labelDemoPlan(labelDemo === 'edge', applied);
+      if (activityPool) return activityPoolPlan(activityWindow, appliedActivityMoves, polish);
       const extra = ctx.data.alignmentState === 'activity-window' ? { '1': 0, '3': 1, '7': 2 }[activityWindow] ?? 0 : 0;
       const balanced = ctx.data.alignmentState === 'activity-window' && activityWindow === '1';
       const blocked = ['blocked', 'all-closed'].includes(ctx.data.alignmentState);
@@ -648,9 +759,11 @@ void mountPage({
           targetKey: modelGroupCandidateKey({ providerId: task.destination!.providerId!, agentDeviceId: task.destination!.agentDeviceId,
             agentKind: 'codex', model }),
         }));
-        return { planId, total: 30, unassigned: 0, sources, aligned: false, moves, blocked: [], details: {
+        return { planId, total: 30, unassigned: 0, sources, aligned: applied, moves: applied ? [] : moves, blocked: [], details: {
           older: 4, otherComputers: 2, sources, actualRatio: sources.map(source => source.actual),
-          targetRatio: sources.map(source => source.projected), pending: [], proposed,
+          targetRatio: sources.map(source => source.projected),
+          pending: applied ? proposed.map(task => ({ ...task, planId })) : [],
+          proposed: applied ? [] : proposed,
           unchanged: Array.from({ length: 25 }, (_, i) => ({ ...view(`演示任务 ${i + 1}`, i + 5), stayReason: 'at-target' })),
           unchangedCounts: [{ reason: 'at-target', count: 25 }],
         } };
@@ -663,7 +776,7 @@ void mountPage({
           ...(alignmentDevices ? { agentDeviceId: alignmentTasks[i]!.agentDeviceId } : {}) },
         reasons: i === 0 ? ['cache-expired', 'shorter'] : i === 1 ? ['cache-expired'] : ['shorter'],
       }));
-      const unchanged: ModelGroupAlignmentTaskView[] = [
+      const unchanged: ModelGroupAlignmentTaskView[] = retiring ? [] : [
         { ...view('检查跨端消息', 3), running: true, stayReason: alignmentDevices ? 'at-target' : 'running' },
         { ...view('同步迭代计划', 4), running: true, stayReason: alignmentDevices ? 'at-target' : 'running' },
         ...['检查安装包', '更新需求清单', '检查入口文案', ...(alignmentDevices ? ['归档测试结果'] : [])].map((title, i) => ({ ...view(title, i + 5), stayReason: 'at-target' as const })),
@@ -702,8 +815,8 @@ void mountPage({
         } };
     };
     return {
-      ...(coverage || alignmentDevices || manySources || ctx.data.mode === 'source-tasks' || ctx.data.mode === 'source-task-model-filter' || disabledShare
-        ? { localDb: { sessions: { list: async () => coverage ? coverageSessions : alignmentDevices ? alignmentTaskRows(applied) : manySources ? []
+      ...(coverage || ctx.data.mode === 'alignment' || ctx.data.mode === 'source-tasks' || ctx.data.mode === 'source-task-model-filter' || disabledShare
+        ? { localDb: { sessions: { get: async () => null, list: async () => coverage ? coverageSessions : alignmentDevices ? alignmentTaskRows(applied) : manySources ? []
           : ctx.data.mode === 'source-task-model-filter' ? modelFilterSessions : disabledShare ? settledRows() : fixtureSessions } } }
         : {}),
       subscriptionAccounts: {
@@ -714,16 +827,21 @@ void mountPage({
         ...(ctx.data.mode === 'alignment' ? {
           alignmentPlan,
           alignmentApply: async ({ activityWindow = '1' }: { activityWindow?: ModelGroupAlignmentActivityWindow } = {}) => {
+            if (labelDemo) {
+              const plan = labelDemoPlan(labelDemo === 'edge', applied);
+              applied = true;
+              return { planId: plan.planId, pending: plan.moves.length };
+            }
             if (activityPool) {
-              const plan = activityPoolPlan(activityWindow);
-              appliedActivityMoves = plan.moves;
+              const plan = activityPoolPlan(activityWindow, appliedActivityMoves, polish);
+              appliedActivityMoves = [...appliedActivityMoves, ...plan.moves];
               return { planId: plan.planId, pending: plan.moves.length };
             }
             applied = true;
             if (alignmentDevices) {
               for (const row of alignmentTaskRows(true)) sessionsStore.patchLocal(row.id, { modelGroupBinding: row.modelGroupBinding });
             }
-            return { planId: 'fixture-plan', pending: 3 };
+            return { planId: 'fixture-plan', pending: manySources ? 5 : 3 };
           },
           alignmentUndo: async () => {
             if (activityPool) {
@@ -757,7 +875,9 @@ void mountPage({
         reason: '按路由比例调整，从 OpenAI-Codex 换到 OpenAI 订阅',
       }} />
     </main>
-  ) : <SourceDetailDemo weighted={ctx.data.mode === 'weighted' || ctx.data.mode === 'alignment'} alignment={ctx.data.mode === 'alignment'} alignmentDevices={ctx.data.alignmentState === 'remote-running' || ctx.data.alignmentState === 'activity-pool'} manySources={ctx.data.alignmentState === 'many-sources'} activityPool={ctx.data.alignmentState === 'activity-pool'} retiring={ctx.data.alignmentState === 'retiring'} allClosed={ctx.data.alignmentState === 'all-closed'} mixedTier={ctx.data.mode === 'mixed-tier'}
+  ) : <><SourceDetailDemo labelDemo={ctx.data.labelDemo} weighted={ctx.data.mode === 'weighted' || ctx.data.mode === 'alignment'} alignment={ctx.data.mode === 'alignment'} alignmentDevices={ctx.data.alignmentState === 'remote-running' || ctx.data.alignmentState === 'activity-pool'} manySources={ctx.data.alignmentState === 'many-sources'} activityPool={ctx.data.alignmentState === 'activity-pool'} polish={ctx.data.alignmentState === 'ui-polish'} retiring={ctx.data.alignmentState === 'retiring'} allClosed={ctx.data.alignmentState === 'all-closed'} mixedTier={ctx.data.mode === 'mixed-tier'}
     showTasks={ctx.data.mode === 'source-tasks' || ctx.data.mode === 'source-task-model-filter' || ctx.data.mode === 'next-turn-source-changes'}
-    creditsDemo={ctx.data.mode === 'credits'} coverage={ctx.data.mode === 'source-coverage'} disabledShare={ctx.data.mode === 'next-turn-source-changes'} />,
+    creditsDemo={ctx.data.mode === 'credits'} coverage={ctx.data.mode === 'source-coverage'} disabledShare={ctx.data.mode === 'next-turn-source-changes'} />
+    {ctx.data.alignmentState === 'ui-polish' && <ToastContainer />}
+  </>,
 });

@@ -14,7 +14,7 @@ const channel = choice('telegram', 'feishu', 'wecom', 'dingtalk', 'discord', 'im
 const feishuService = choice('feishu', 'lark');
 const personalChannel = choice('telegram', 'feishu', 'wecom', 'dingtalk', 'discord', 'wechat');
 const channelProp = (schema: HostIpcSchema) => ({ ['channel']: schema } as const);
-const provider = choice('telegram', 'x', 'feishu', 'discord', 'wecom');
+const provider = choice('telegram', 'x', 'feishu', 'discord', 'wecom', 'dingtalk');
 const status = choice('disabled', 'connecting', 'connected', 'standby', 'error');
 const binding = object({
   provider: choice('slack', ...provider.enum),
@@ -43,6 +43,7 @@ const result = object({ hook: object({
     message: nullable, authorizeUrl: nullable, reason: nullable, installUrl: nullable, teamId: nullable,
     intent: choice('add', 'rebind') }), nullable: true },
   serverMultiTeam: flag, serverSlackCommunications: optional(flag), telegram: lane, x: lane, feishu: lane, discord: lane, wecom: lane,
+  dingtalk: lane,
 }) });
 const feishuReply = object({
   progressCard: { ...flag, literal: false, optional: true },

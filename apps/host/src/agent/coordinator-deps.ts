@@ -3,9 +3,11 @@ import { resolveAgentSessionReadHint, type AgentSessionReadHint } from '@cindy/m
 import { queuedSendClientIds, retainQueuedBatchCallbacks } from '../../../desktop/src/main/maker-ipc/queuedTurnBatch.js';
 import type { HostOrca } from './orca.js';
 import type { AgentInputCoordinator, AgentInputCoordinatorDeps } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
+import { discardPeerInboxQueuedInput } from '../../../desktop/src/main/peer-inbox/peerInboxTurn.js';
 import type { AgentInputQueuedMessage } from '../../../desktop/src/shared/agentInputQueue.ts';
 import { parseOrcaRemoteLead } from '../../../desktop/src/shared/orcaRemoteWorker.ts';
 import { hydrateQueuedAgentReferences } from '../../../desktop/src/main/maker-ipc/agentInputReferences.ts';
+import { recordSessionTurnInboxPolicy } from '../../../desktop/src/main/localDb/sessionActiveTurn.ts';
 import { runSchedulerQueuedPreparation } from '../../../desktop/src/main/maker-ipc/schedulerQueuedPreparation.ts';
 import type { createQueuedAcceptedCallbacks } from '../../../desktop/src/main/maker-ipc/queuedAcceptedCallbacks.ts';
 import type { QueuedAttachmentOwnershipRegistry } from '../../../desktop/src/main/maker-ipc/queuedAttachmentOwnership.ts';
@@ -123,6 +125,8 @@ export interface HostCoordinatorContext {
   workerInputs?: WeakSet<object>;
   remoteStartupRecovery?: AgentInputCoordinatorDeps['remoteStartupRecovery'];
   turnNotificationRegistry?: TurnNotificationRegistry;
+  noteQuietArchiveUserAction(id: string): void;
+  takeQuietHandoff(id: string, item: AgentInputQueuedMessage): (() => boolean) | undefined;
 }
 
 const makerKind = (kind: string | undefined) => kind === 'cc' ? 'claude-code' : kind;
@@ -288,6 +292,13 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
       ctx.scheduleDiscardWatchers.delete(item.clientId);
       const liveSession = deps.getMaker()?.getSession?.(id);
       const projectMembership = ctx.turnNotificationRegistry ? await deps.readSession(id).catch(() => null) : null;
+      const userActionsUnchanged = restoredFromSnapshot ? undefined : ctx.takeQuietHandoff(id, item);
+      const trustedHandoff = userActionsUnchanged?.() === true;
+      const workerReport = !restoredFromSnapshot && item.origin?.kind === 'orca' && item.orcaReportDelivery !== undefined;
+      const policy = item.quietArchiveOnSilentComplete;
+      const quietArchive = policy?.createdForSilentDispatch && policy.priorArchivedAt == null
+        ? (trustedHandoff ? { ...policy, userActionsUnchanged } : undefined)
+        : policy;
       ctx.turnNotificationRegistry?.beginTurn(id, {
         mode: item.silent === true ? 'silent' : 'notify',
         presetSilent: item.silent === true,
@@ -296,9 +307,11 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
           remoteHostId: item.createOpts?.remoteHostId ?? liveSession?.remoteHostId ?? null,
         }),
         clientId: item.clientId,
-        quietArchive: item.quietArchiveOnSilentComplete,
+        quietArchive,
         preserveExistingForAutoResume: item.autoResume === true,
+        queuedInput: trustedHandoff || workerReport ? item : undefined,
       });
+      if (item.silent !== true && item.autoResume !== true) void recordSessionTurnInboxPolicy(id, null);
       const recoverySourceId = ctx.scheduleBridge().recoverySourceClientId(id, item);
       await ctx.acceptedCallbacks.run(id, item, recoverySourceId);
       await deps.getOrca?.()?.dispatcher.runQueuedOrcaInterAgentAcceptedCallback(id, item, restoredFromSnapshot, recoverySourceId);
@@ -309,6 +322,9 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
       if (owner) ctx.afterSnapshot(id, () => ctx.attachmentOwnership.markDurable(id, to, owner));
     },
     onDiscardedQueuedMessage: (id, item, opts) => {
+      if (item.peerInbox && !opts?.mergedInto && !opts?.admissionFailed) {
+        discardPeerInboxQueuedInput(id, item.peerInbox, item.clientId);
+      }
       if ((item.durableDelivery === true || opts?.sealDelivery) && !opts?.mergedInto && !opts?.admissionFailed) {
         ctx.sealDiscardedInput(id, item);
       }
@@ -411,6 +427,7 @@ export function hostCoordinatorDeps(ctx: HostCoordinatorContext): HostCoordinato
     onSchedulerQueueHeadRetryClaim: undefined,
     bindSchedulerRetryDispatch: undefined,
     onUserAction: (id) => {
+      ctx.noteQuietArchiveUserAction(id);
       ctx.turnNotificationRegistry?.onUserAction(id);
     },
     providerGroupSwitchCandidate: undefined,
