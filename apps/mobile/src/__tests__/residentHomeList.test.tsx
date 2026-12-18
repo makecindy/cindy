@@ -5,7 +5,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 import { buildWideSessionNavLayout } from '@/session/wideSessionNav';
 import { homeRowPropsEqual } from '../session/homeRowPropsEqual';
-import { LocalHomeList, ResidentHomeList, ResidentHomeListProvider, useResidentHomeList, useSessionPaneLayout, useSessionSidebarWidthPreference } from '../session/ResidentHomeList';
+import { LocalHomeList, ResidentHomeList, ResidentHomeListProvider, useResidentHomeList, useSessionPaneLayout, useSessionSidebarToggle, useSessionSidebarWidthPreference } from '../session/ResidentHomeList';
 import { SessionRightSpinner } from '../session/SessionRightSpinner';
 import { CompanionPresenceRing } from '../session/CompanionPresenceRing';
 import { AnimationVisibilityProvider } from '../hooks/useLoopingAnimation';
@@ -15,7 +15,7 @@ const state = vi.hoisted(() => ({
   appState: 'active', appListeners: new Set<(value: string) => void>(), loops: new Set<object>(),
   pan: { handlers: {}, config: {} } as { handlers: Record<string, (...args: any[]) => any>; config: Record<string, any> }, divider: null as any,
   deferMeasure: false, measurements: [] as (() => void)[], stableNativeRefs: false,
-  platform: 'android', reduceMotion: true as boolean | null, segments: ['devices'], width: 1000, anchorWidth: 1000, mounts: 0, unmounts: 0,
+  platform: 'android', reduceMotion: true as boolean | null, segments: ['devices'], pathname: null as string | null, width: 1000, anchorWidth: 1000, mounts: 0, unmounts: 0,
 }));
 vi.mock('expo-constants', () => ({ default: { executionEnvironment: 'standalone' }, ExecutionEnvironment: { StoreClient: 'storeClient' } }));
 vi.mock('@/platform/gestureHandler', () => ({ GestureDetector: ({ children }: any) => children, Gesture: { Pan: () => {
@@ -32,7 +32,7 @@ vi.mock('@/theme', async () => ({
   useTheme: () => ({ colors: { textSecondary: 'gray', textTertiary: 'gray', borderStrong: 'gray', statusAccent: 'orange' } }),
 }));
 vi.mock('lucide-react-native', () => ({ LoaderCircle: () => <i data-spinner /> }));
-vi.mock('expo-router', () => ({ useSegments: () => state.segments }));
+vi.mock('expo-router', () => ({ useSegments: () => state.segments, usePathname: () => state.pathname ?? `/${state.segments.join('/')}` }));
 vi.mock('@/hooks/useReduceMotion', () => ({ useReduceMotionEnabled: () => state.reduceMotion }));
 vi.mock('@/platform/AdaptiveWindowContext', () => ({ useAdaptiveWindow: () => ({
   width: state.width, height: 800, regularWidth: true, regularHeight: true,
@@ -132,7 +132,7 @@ it('keeps a native-docked drawer list local when the surrounding pane changes wi
 afterEach(() => {
   vi.unstubAllEnvs();
   act(() => roots.splice(0).forEach(root => root.unmount()));
-  state.platform = 'android'; state.reduceMotion = true; state.segments = ['devices']; state.width = 1000; state.anchorWidth = 1000;
+  state.platform = 'android'; state.reduceMotion = true; state.segments = ['devices']; state.pathname = null; state.width = 1000; state.anchorWidth = 1000;
   state.mounts = 0; state.unmounts = 0;
   state.deferMeasure = false; state.measurements = []; state.stableNativeRefs = false;
   state.divider = null; state.pan = { handlers: {}, config: {} };
@@ -283,6 +283,44 @@ it('shares one task-list width between the side column and the floating drawer',
   expect(layout!.sidebarWidth).toBe(420);
   expect(preference!.width).toBe(520);
   expect(buildWideSessionNavLayout({ windowWidth: 744, preferredWidth: preference!.width }).drawerWidth).toBe(layout!.sidebarWidth);
+});
+it('keeps the mounted resident list when a wide Android task collapses and restores it', () => {
+  vi.stubEnv('EXPO_OS', 'android');
+  state.segments = ['sessions', '[sessionId]'];
+  state.pathname = '/sessions/task-a';
+  let layout: ReturnType<typeof useSessionPaneLayout>;
+  let toggle: ReturnType<typeof useSessionSidebarToggle>;
+  let preference: ReturnType<typeof useSessionSidebarWidthPreference>;
+  function Probe() {
+    layout = useSessionPaneLayout();
+    toggle = useSessionSidebarToggle();
+    preference = useSessionSidebarWidthPreference();
+    return <ResidentHomeList focused top={80} left={0} right={0}>
+      <input data-testid="sidebar-filter" defaultValue="" />
+    </ResidentHomeList>;
+  }
+  const host = document.createElement('div'), root = createRoot(host); roots.push(root);
+  const render = () => act(() => root.render(<ResidentHomeListProvider><Probe /></ResidentHomeListProvider>));
+  render();
+  act(() => preference!.setWidth(340));
+  const list = host.querySelector<HTMLInputElement>('[data-testid="sidebar-filter"]')!;
+  list.value = 'current filter';
+  expect(layout!.detail.width).toBe(580);
+  expect(host.querySelector('[data-host]')?.getAttribute('data-pointer')).toBe('box-none');
+
+  act(() => toggle!(true));
+  expect(layout!.detail.width).toBe(920);
+  expect(host.querySelector('[data-host]')?.getAttribute('data-pointer')).toBe('none');
+  expect(host.querySelector('[data-subscriptions]')?.getAttribute('data-subscriptions')).toBe('false');
+
+  state.pathname = '/sessions/task-b'; render();
+  expect(layout!.sidebarWidth).toBe(340);
+  state.pathname = '/sessions/task-a'; render();
+  expect(layout!.sidebarCollapsed).toBe(true);
+  act(() => toggle!(false));
+  expect(layout!.detail.width).toBe(580);
+  expect(host.querySelector('[data-testid="sidebar-filter"]')).toBe(list);
+  expect(list.value).toBe('current filter');
 });
 const ListProbe = memo(function ListProbe({ onSelect }: { onSelect(): void }) {
   const [position, setPosition] = useState(0);
