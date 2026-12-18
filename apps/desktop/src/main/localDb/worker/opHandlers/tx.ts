@@ -48,6 +48,10 @@ import type {
 } from '../../client/tx/types.js';
 import { runChatCacheTransaction, type ChatCacheTransaction } from './chatCacheTx.js';
 import { runPruneCompanionHotWindow } from './companionHotWindowPruneTx.js';
+import {
+  isBotGroupIdleArchiveEligible,
+  runCompactSessionToolResultsExtended,
+} from './toolResultCompactionTx.js';
 import { computeForkSourceMessagesDigest, type ForkSourceMessage } from '../../forkRecoverySnapshot.js';
 import { normalizeWorkingDirForStorage, workingDirEquals } from '../../../../shared/workingDir.js';
 import {
@@ -2977,6 +2981,11 @@ function sessionsSetTerminalStatus(db: Database.Database, args: unknown): Sessio
       || !db.prepare(IDLE_ARCHIVE_GUARD_SQL).get(sessionId, payload.idleArchiveCutoff))) {
       throw Object.assign(new Error('Task is no longer idle'), { code: 'PRECONDITION_FAILED' });
     }
+    if (payload.botGroupIdleCutoff !== undefined && (status !== 'archived'
+      || typeof payload.botGroupIdleCutoff !== 'number' || !Number.isFinite(payload.botGroupIdleCutoff)
+      || !isBotGroupIdleArchiveEligible(db, sessionId, payload.botGroupIdleCutoff))) {
+      throw Object.assign(new Error('Group lane is no longer idle'), { code: 'PRECONDITION_FAILED' });
+    }
     if (payload.unusedOnly !== undefined && (payload.unusedOnly !== true || status !== 'deleted'
       || !db.prepare("SELECT id FROM sessions WHERE id = ? AND status = 'active' AND user_send_at IS NULL AND active_turn_started_at IS NULL AND pinned_at IS NULL AND NOT EXISTS (SELECT 1 FROM messages WHERE session_id = sessions.id)").get(sessionId))) {
       throw Object.assign(new Error('Task is no longer unused'), { code: 'PRECONDITION_FAILED' });
@@ -3014,9 +3023,10 @@ function sessionsSetTerminalStatus(db: Database.Database, args: unknown): Sessio
           : existing.status === 'archived'
             ? (existing.archivedAt ?? null)
             : now;
+    const preserveUpdatedAt = payload.idleArchiveCutoff ?? payload.botGroupIdleCutoff ?? null;
     const updated = db.prepare(
       'UPDATE sessions SET status = ?, side_chat_close_pending = CASE WHEN ? THEN 1 ELSE side_chat_close_pending END, snoozed_until = NULL, snoozed_at = NULL, archived_at = ?, updated_at = CASE WHEN ? IS NOT NULL THEN updated_at ELSE ? END WHERE id = ? RETURNING id, title, working_dir AS workingDir, workspace_kind AS workspaceKind, remote_host_id AS remoteHostId, source, archived_at AS archivedAt',
-    ).get(status, closeParentId === undefined ? 0 : 1, nextArchivedAt, payload.idleArchiveCutoff ?? null, now, sessionId) as {
+    ).get(status, closeParentId === undefined ? 0 : 1, nextArchivedAt, preserveUpdatedAt, now, sessionId) as {
       id: string; title: string | null; workingDir: string | null; workspaceKind: string | null; remoteHostId: string | null; source: string | null; archivedAt: number | null;
     } | undefined;
     if (!updated) throw Object.assign(new Error('Session not found: ' + sessionId), { code: 'NOT_FOUND' });
@@ -3044,10 +3054,43 @@ function compactSessionToolResults(
 ): {
   compactedRows: number;
   originalBytes: number;
+  deletedSubagentTranscriptRows?: number;
+  hasMore?: boolean;
+  nextAfterCreatedAt?: number;
+  nextAfterRowid?: number;
 } {
   const payload = asRecord(args, 'toolResults.compactSession args');
   const sessionId = expectString(payload.sessionId, 'sessionId');
   const now = expectNumber(payload.now, 'now');
+  const extended =
+    payload.allowActive === true
+    || payload.beforeCreatedAt !== undefined
+    || payload.afterCreatedAt !== undefined
+    || payload.afterRowid !== undefined
+    || payload.maxScanRows !== undefined
+    || payload.maxCompactRows !== undefined
+    || payload.skipMessageScan === true
+    || payload.pruneSubagentTranscripts === true
+    || payload.maxDeleteTranscriptRows !== undefined;
+  if (extended) {
+    return runCompactSessionToolResultsExtended(
+      db,
+      {
+        sessionId,
+        now,
+        allowActive: payload.allowActive === true,
+        beforeCreatedAt: payload.beforeCreatedAt === undefined ? undefined : expectNumber(payload.beforeCreatedAt, 'beforeCreatedAt'),
+        afterCreatedAt: payload.afterCreatedAt === undefined ? -1 : expectNumber(payload.afterCreatedAt, 'afterCreatedAt'),
+        afterRowid: payload.afterRowid === undefined ? 0 : expectNumber(payload.afterRowid, 'afterRowid'),
+        maxScanRows: Math.max(1, Math.min(2_000, Math.floor(payload.maxScanRows === undefined ? 500 : expectNumber(payload.maxScanRows, 'maxScanRows')))),
+        maxCompactRows: Math.max(1, Math.min(500, Math.floor(payload.maxCompactRows === undefined ? 100 : expectNumber(payload.maxCompactRows, 'maxCompactRows')))),
+        skipMessageScan: payload.skipMessageScan === true,
+        pruneSubagentTranscripts: payload.pruneSubagentTranscripts === true,
+        maxDeleteTranscriptRows: Math.max(1, Math.min(500, Math.floor(payload.maxDeleteTranscriptRows === undefined ? 200 : expectNumber(payload.maxDeleteTranscriptRows, 'maxDeleteTranscriptRows')))),
+      },
+      extractToolResultDiagnostics,
+    );
+  }
 
   db.function('tool_result_diagnostics', { deterministic: true }, (content: unknown) => {
     const diagnostics = extractToolResultDiagnostics(content);

@@ -14,6 +14,8 @@ export interface HostDeviceEntry {
 export interface HostDevicesResult {
   devices: HostDeviceEntry[];
   crossDeviceAvailable: boolean;
+  stale?: boolean;
+  partial?: boolean;
 }
 
 export interface HostServicesToolCallbacks {
@@ -34,7 +36,7 @@ export function registerHostServiceTools(registry: XdtHelperToolRegistry, callba
   const listDevices = callbacks.listDevices;
   if (listDevices) {
     registry.register({ name: 'host_devices', category: 'discovery',
-      description: '只读发现当前账号下的 Cindy 电脑列表（含本机 local 与同账号其他电脑的精确 deviceId、名称、online、available 及不可用原因）。返回的 deviceId 可直接传给各已获准宿主工具的 device 参数；不含手机、SSH 主机、跨账号或共享任务访客，不开启远程控制也不读取其他电脑数据。插件需声明 agent.hostTools:["discovery"]。',
+      description: '只读发现当前账号下的 Cindy 电脑列表（含本机 local 与同账号其他电脑的精确 deviceId、名称、online、available 及不可用原因）。available 与 unavailableReason 仅表示普通远程控制跨机宿主调用是否可用，不代表后续远程插件共享状态；stale=true 表示目录来自过期缓存，partial=true 表示目录不完整（可能遗漏部分电脑）。返回的 deviceId 可直接传给各已获准宿主工具的 device 参数；不含手机、SSH 主机、跨账号或共享任务访客，不开启远程控制也不读取其他电脑数据。插件需声明 agent.hostTools:["discovery"]。',
       inputShape: {},
       handler: async () => {
         const context = current();
