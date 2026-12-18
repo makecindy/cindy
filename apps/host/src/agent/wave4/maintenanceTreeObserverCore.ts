@@ -183,10 +183,14 @@ function createHelperProcessProxy(
   ) as unknown as ChildProcess;
 }
 
+const HELPER_EXIT_DRAIN_MS = 5_000;
+
 export function createHelperBinaryTreeObserver(
   helperBin: string,
   kind: MaintenanceTreeObserverBackend['kind'],
+  timing: { readonly exitDrainMs?: number } = {},
 ): MaintenanceTreeObserverBackend {
+  const exitDrainMs = timing.exitDrainMs ?? HELPER_EXIT_DRAIN_MS;
   return {
     kind,
     async spawnObserved(input) {
@@ -202,8 +206,16 @@ export function createHelperBinaryTreeObserver(
         env: helperEnv,
         stdio: [baseStdio[0] ?? 'ignore', baseStdio[1] ?? 'ignore', baseStdio[2] ?? 'ignore', 'ipc', 'pipe'],
       });
+      const abandonUnreleasedHost = () => {
+        if (!helper.connected) return;
+        try {
+          helper.disconnect();
+        } catch {
+        }
+      };
       const ctrlStream = helper.stdio[4] as Readable | null;
       if (!ctrlStream) {
+        abandonUnreleasedHost();
         try {
           helper.kill('SIGKILL');
         } catch {
@@ -226,9 +238,16 @@ export function createHelperBinaryTreeObserver(
       let rootExitDelivered = false;
       let treeEmptyDelivered = false;
       let lineBuffer = '';
+      let exitDrainHandle: ReturnType<typeof setTimeout> | undefined;
+      const stopExitDrain = () => {
+        if (exitDrainHandle === undefined) return;
+        clearTimeout(exitDrainHandle);
+        exitDrainHandle = undefined;
+      };
 
       const markLost = (reason: string) => {
         if (lost || treeEmpty) return;
+        stopExitDrain();
         lost = true;
         input.observation.lost();
         input.onObservationLost?.(reason);
@@ -273,6 +292,10 @@ export function createHelperBinaryTreeObserver(
           markLost('malformed_observer_event');
           return;
         }
+        if (parsed === null || typeof parsed !== 'object' || Array.isArray(parsed)) {
+          markLost('malformed_observer_event');
+          return;
+        }
         const event = parsed.event;
         if (event === 'spawned') {
           const pid = parsed.pid;
@@ -304,6 +327,7 @@ export function createHelperBinaryTreeObserver(
             return;
           }
           treeEmpty = true;
+          stopExitDrain();
           deliverToObservation();
           return;
         }
@@ -326,9 +350,10 @@ export function createHelperBinaryTreeObserver(
         }
       });
       ctrlStream.on('end', () => {
+        stopExitDrain();
         const tail = lineBuffer.trim();
         lineBuffer = '';
-        if (tail) handleLine(tail);
+        if (tail) markLost('observer_incomplete_final_record');
         if (!treeEmpty) markLost('observer_pipe_closed_before_tree_empty');
       });
       ctrlStream.on('error', () => {
@@ -338,9 +363,11 @@ export function createHelperBinaryTreeObserver(
         markLost(`helper_spawn_error:${error.message}`);
       });
       helper.once('exit', (code, signal) => {
-        if (!treeEmpty) {
-          markLost(`helper_exited_prematurely:${code ?? signal ?? 'unknown'}`);
-        }
+        if (treeEmpty || lost || ctrlStream.readableEnded) return;
+        exitDrainHandle = setTimeout(() => {
+          exitDrainHandle = undefined;
+          markLost(`helper_exited_without_closing_observer_pipe:${code ?? signal ?? 'unknown'}`);
+        }, exitDrainMs);
       });
 
       const timer = new AbortController();
@@ -352,6 +379,7 @@ export function createHelperBinaryTreeObserver(
       try {
         await spawned.promise;
       } catch (error) {
+        abandonUnreleasedHost();
         try {
           helper.kill('SIGKILL');
         } catch {

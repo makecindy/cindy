@@ -100,7 +100,7 @@ await listen(server);
 const baseUrl = `http://127.0.0.1:${port(server)}`;
 
 const controlToken = randomBytes(24).toString('hex');
-const actions: Record<string, (body: Record<string, unknown>) => Promise<unknown>> = {
+const actionTable: Record<string, (body: Record<string, unknown>) => Promise<unknown>> = {
   async schedule(body) {
     let receiptId: string | null = null;
     const status = await requestWorkspaceMove(ownerRoot, String(body.botId), String(body.target), () => {}, undefined,
@@ -130,11 +130,28 @@ const actions: Record<string, (body: Record<string, unknown>) => Promise<unknown
     runtime.bridge.flushPendingCommit();
     return { committed: true };
   },
+  async prepare(body) {
+    await runtime.bridge.prepareSupervisedRestart(String(body.receiptId));
+    return { prepared: runtime.bridge.hasPendingCommit() };
+  },
+  async commit() {
+    runtime.bridge.flushPendingCommit();
+    return { flushed: true };
+  },
+  async accepting() {
+    try {
+      drain.captureAdmission();
+      return { closed: drain.closed, accepting: true };
+    } catch {
+      return { closed: drain.closed, accepting: false };
+    }
+  },
   async replayCommit(body) {
     await bootstrap.supervised!.commitRestart(String(body.receiptId), String(body.ticket));
     return { accepted: true };
   },
 };
+const actions = new Map(Object.entries(actionTable));
 const control = http.createServer((req, res) => {
   const reply = (status: number, payload: unknown) => {
     res.writeHead(status, { 'content-type': 'application/json' });
@@ -144,7 +161,7 @@ const control = http.createServer((req, res) => {
     reply(403, { error: 'forbidden' });
     return;
   }
-  const action = actions[(req.url ?? '').replace(/^\/test\//, '')];
+  const action = actions.get((req.url ?? '').replace(/^\/test\//, ''));
   if (!action) {
     reply(404, { error: 'not_found' });
     return;

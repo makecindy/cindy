@@ -102,6 +102,7 @@ export interface HostMaintenanceSupervisorOptions {
   readonly exitTimeoutMs?: number;
   readonly maintenanceReadinessTimeoutMs?: number;
   readonly maintenanceExitTimeoutMs?: number;
+  readonly preparedRestartTtlMs?: number;
   readonly allowDevCompilerFallback?: boolean;
   readonly treeObserver?:
     | MaintenanceTreeObserverBackend
@@ -259,6 +260,7 @@ export function createHostMaintenanceSupervisor(options: HostMaintenanceSupervis
   const exitTimeoutMs = options.exitTimeoutMs ?? timeoutMs;
   const maintenanceReadinessTimeoutMs = options.maintenanceReadinessTimeoutMs ?? timeoutMs;
   const maintenanceExitTimeoutMs = options.maintenanceExitTimeoutMs ?? exitTimeoutMs;
+  const preparedRestartTtlMs = options.preparedRestartTtlMs ?? 20_000;
   const allowDevCompilerFallback = options.allowDevCompilerFallback !== false;
   const receiptKinds = options.receiptKinds ?? DEFAULT_MAINTENANCE_RECEIPT_KINDS;
   let defaultObserverCache: MaintenanceTreeObserverBackend | null | undefined;
@@ -327,12 +329,19 @@ export function createHostMaintenanceSupervisor(options: HostMaintenanceSupervis
   let retiredPendingHandover: SupervisedChildState | null = null;
   const childrenByInstance = new Map<string, SupervisedChildState>();
   const registrarTokensByReceipt = new Map<string, string>();
-  let preparedRestart: {
+  type PreparedRestart = {
     receiptId: string;
     ticket: string;
     instanceId: string;
     settled: PromiseWithResolvers<HostMaintenanceRestartOutcome | null>;
-  } | null = null;
+  };
+  let preparedRestart: PreparedRestart | null = null;
+  const releasePreparedRestart = (entry: PreparedRestart | null) => {
+    if (!entry || preparedRestart !== entry) return false;
+    preparedRestart = null;
+    entry.settled.resolve(null);
+    return true;
+  };
   let prepareInFlight = false;
   let restartInFlight: Promise<HostMaintenanceRestartOutcome> | null = null;
   let lastRestart: HostMaintenanceRestartOutcome | null = null;
@@ -546,24 +555,29 @@ export function createHostMaintenanceSupervisor(options: HostMaintenanceSupervis
           if (discarded) {
             child.registeredReceipts.delete(receiptId);
             registrarTokensByReceipt.delete(receiptId);
-            if (preparedRestart?.receiptId === receiptId) preparedRestart = null;
+            if (preparedRestart?.receiptId === receiptId) releasePreparedRestart(preparedRestart);
           }
           options.onEvent?.({ type: 'receipt-discarded', receiptId, discarded });
           sendJson(res, 200, { discarded });
           return;
         }
         if (req.method === 'POST' && url.pathname === '/supervisor/prepare-restart') {
+          const body = await readJsonBody(req);
           if (activeChild !== child || restartInFlight || preparedRestart || prepareInFlight) {
             sendJson(res, 409, { error: 'restart_in_flight' });
             return;
           }
-          const body = await readJsonBody(req);
           const receiptId = body.receiptId;
           if (typeof receiptId !== 'string' || !child.registeredReceipts.has(receiptId)) {
             sendJson(res, 409, { error: 'unknown_receipt' });
             return;
           }
+          if (!child.observation.live) {
+            sendJson(res, 409, { error: 'observation_lost' });
+            return;
+          }
           prepareInFlight = true;
+          options.onEvent?.({ type: 'restart-preparing', receiptId, instanceId: child.host.instanceId });
           let replyFinished = res.writableFinished === true;
           let closedEarly = res.destroyed && !replyFinished;
           const onFinish = () => {
@@ -584,16 +598,30 @@ export function createHostMaintenanceSupervisor(options: HostMaintenanceSupervis
               sendJson(res, 409, { error: 'prepare_refused' });
               return;
             }
-            if (closedEarly || res.destroyed || activeChild !== child) {
+            if (closedEarly || res.destroyed || activeChild !== child || restartInFlight || disposed) {
               await control({ action: 'cancel', receiptId, ticket: reply.ticket }).catch(() => undefined);
               return;
             }
-            preparedRestart = {
+            const entry: PreparedRestart = {
               receiptId,
               ticket: reply.ticket,
               instanceId: child.host.instanceId,
               settled: Promise.withResolvers<HostMaintenanceRestartOutcome | null>(),
             };
+            preparedRestart = entry;
+            void child.exitPromise.then(() => releasePreparedRestart(entry));
+            const expiry = setTimeout(() => {
+              if (preparedRestart !== entry) return;
+              preparedRestart = null;
+              void control({ action: 'cancel', receiptId: entry.receiptId, ticket: entry.ticket })
+                .catch(() => undefined)
+                .finally(() => {
+                  entry.settled.resolve(null);
+                  options.onEvent?.({ type: 'restart-prepare-expired', receiptId: entry.receiptId });
+                });
+            }, preparedRestartTtlMs);
+            expiry.unref?.();
+            void entry.settled.promise.then(() => clearTimeout(expiry));
             options.onEvent?.({ type: 'restart-prepared', receiptId, instanceId: child.host.instanceId });
             sendJson(res, 200, { ok: true, ticket: reply.ticket });
           } catch (error) {
@@ -621,8 +649,7 @@ export function createHostMaintenanceSupervisor(options: HostMaintenanceSupervis
             return;
           }
           const current = preparedRestart;
-          preparedRestart = null;
-          current.settled.resolve(null);
+          releasePreparedRestart(current);
           try {
             const control = pinMaintenanceControl(profileDir, child.host.instanceId);
             await control({ action: 'cancel', receiptId: current.receiptId, ticket: current.ticket });
@@ -648,6 +675,19 @@ export function createHostMaintenanceSupervisor(options: HostMaintenanceSupervis
           }
           const committed = preparedRestart;
           preparedRestart = null;
+          if (!child.observation.live) {
+            try {
+              const control = pinMaintenanceControl(profileDir, child.host.instanceId);
+              await control({ action: 'cancel', receiptId: committed.receiptId, ticket: committed.ticket });
+            } catch {
+            }
+            const refused = { ok: false as const, error: 'Continuous process-tree observation lost before commit' };
+            lastRestart = refused;
+            committed.settled.resolve(refused);
+            options.onEvent?.({ type: 'restart-refused', receiptId, reason: 'observation_lost' });
+            sendJson(res, 409, { error: 'observation_lost' });
+            return;
+          }
           const flight = executeControlledRestart(child, committed.receiptId, committed.ticket);
           restartInFlight = flight;
           void flight.then(
@@ -781,7 +821,7 @@ export function createHostMaintenanceSupervisor(options: HostMaintenanceSupervis
         });
         const identity = await readDesktopProcessIdentity(observed.hostPid);
         if (!identity) {
-          observed.child.kill('SIGTERM');
+          observed.child.disconnect();
           observed.dispose();
           throw new Error('Supervised Host process identity unavailable');
         }
@@ -1097,10 +1137,10 @@ export function createHostMaintenanceSupervisor(options: HostMaintenanceSupervis
   async function restartCurrentHost(): Promise<HostMaintenanceRestartOutcome> {
     if (disposed) throw new Error('Maintenance supervisor disposed');
     if (restartInFlight) throw new Error('Maintenance restart already in flight');
+    if (prepareInFlight || preparedRestart) throw new Error('Maintenance restart already prepared');
     const old = activeChild;
     const resumable = !old ? retiredPendingHandover : null;
     if (!old && !resumable) throw new Error('No active supervised Host to restart');
-    preparedRestart = null;
     const flight = (async (): Promise<HostMaintenanceRestartOutcome> => {
       try {
         let source = resumable;
@@ -1138,9 +1178,7 @@ export function createHostMaintenanceSupervisor(options: HostMaintenanceSupervis
   async function dispose(): Promise<void> {
     if (disposed) return;
     disposed = true;
-    const pendingPrepared = preparedRestart;
-    preparedRestart = null;
-    pendingPrepared?.settled.resolve(null);
+    releasePreparedRestart(preparedRestart);
     if (restartInFlight) {
       await restartInFlight.catch(() => undefined);
     }
@@ -1295,7 +1333,7 @@ export function createHostMaintenanceSupervisor(options: HostMaintenanceSupervis
         alive: activeChild.child.exitCode === null && activeChild.child.signalCode === null && processStillAlive(activeChild.host.pid),
       };
     },
-    isRestartInFlight: () => Boolean(restartInFlight || preparedRestart),
+    isRestartInFlight: () => Boolean(restartInFlight || preparedRestart || prepareInFlight),
     async waitForRestart(): Promise<HostMaintenanceRestartOutcome | null> {
       if (restartInFlight) return restartInFlight;
       if (preparedRestart) return preparedRestart.settled.promise;
