@@ -56,20 +56,117 @@ export function runPruneCompanionHotWindow(db: Database.Database, rawArgs: unkno
     return false;
   };
   const tableExists = (name: string) => Boolean(db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name));
+  const hasSessionColumn = (col: string) => (db.prepare('PRAGMA table_info(sessions)').all() as Array<{ name: string }>).some(row => row.name === col);
+  const readMessageText = (raw: string): string => {
+    const trimmed = raw.trimStart();
+    if (!trimmed.startsWith('{') && !trimmed.startsWith('"')) return raw;
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (typeof parsed === 'string') {
+        const inner = parseObj(parsed);
+        return inner && typeof inner.text === 'string' ? inner.text : parsed;
+      }
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const text = (parsed as Record<string, unknown>).text;
+        return typeof text === 'string' ? text : '';
+      }
+      return raw;
+    } catch { return raw; }
+  };
   const empty = (skipReason: 'no_boundary' | 'below_hot_window' | 'no_candidates'): PruneCompanionHotWindowResult => ({
     deletedCount: 0, scannedCount: 0, skippedGate6Count: 0, maxDeletedCreatedAt: null, nextCursor: null, hasMore: false, skipReason,
   });
 
   return db.transaction(() => {
-    const sessionRow = db.prepare('SELECT status FROM sessions WHERE id = ? LIMIT 1').get(sessionId) as { status: string } | undefined;
+    const sessionHasClearedAt = hasSessionColumn('cleared_at');
+    const sessionRow = (sessionHasClearedAt
+      ? db.prepare('SELECT status, cleared_at AS clearedAt FROM sessions WHERE id = ? LIMIT 1').get(sessionId)
+      : db.prepare('SELECT status, NULL AS clearedAt FROM sessions WHERE id = ? LIMIT 1').get(sessionId)) as { status: string; clearedAt: number | null } | undefined;
     if (!sessionRow || sessionRow.status === 'deleted') return empty('no_candidates');
+    const sessionClearedAt = typeof sessionRow.clearedAt === 'number' && Number.isFinite(sessionRow.clearedAt) ? sessionRow.clearedAt : null;
     const boundary = db.prepare("SELECT created_at AS createdAt FROM messages WHERE session_id = ? AND role IN ('context_rebuild', 'agent_switch') ORDER BY created_at DESC LIMIT 1")
       .get(sessionId) as { createdAt: number } | undefined;
     if (!boundary) return empty('no_boundary');
     const nth = db.prepare("SELECT created_at AS createdAt FROM messages WHERE session_id = ? AND role IN ('user', 'assistant') AND rewind_at IS NULL ORDER BY created_at DESC, id DESC LIMIT 1 OFFSET ?")
       .get(sessionId, keepVisibleMessages - 1) as { createdAt: number } | undefined;
     if (!nth) return empty('below_hot_window');
-    const pruneBeforeMs = Math.min(boundary.createdAt, keepAfterMs, nth.createdAt);
+    let pruneBeforeMs = Math.min(boundary.createdAt, keepAfterMs, nth.createdAt);
+    if (tableExists('bot_session_links')) {
+      const threadPrefix = `dm-thread:${sessionId}:`;
+      const canonicalLink = db.prepare("SELECT bot_id AS botId FROM bot_session_links WHERE session_id = ? AND role = 'canonical' AND archived_at IS NULL LIMIT 1")
+        .get(sessionId) as { botId: string } | undefined;
+      const anchorVisibleSql = `m.role IN ('user', 'assistant') AND m.rewind_at IS NULL AND (m.role = 'user' OR m.agent_meta IS NULL OR CASE WHEN json_valid(m.agent_meta) THEN json_extract(m.agent_meta, '$.failedSamplingAttempt') IS NULL ELSE 0 END) AND (? IS NULL OR m.created_at > ?)`;
+      const earliestAnchor = (canonicalLink
+        ? db.prepare(
+            `SELECT m.created_at AS createdAt, m.rowid AS rowid
+               FROM bot_session_links l
+               INNER JOIN sessions t ON t.id = l.session_id
+               INNER JOIN messages m ON m.session_id = ? AND m.client_id = substr(l.route_key, length(?) + 1)
+              WHERE l.bot_id = ?
+                AND l.role = 'thread'
+                AND l.archived_at IS NULL
+                AND t.status = 'active'
+                AND substr(l.route_key, 1, length(?)) = ?
+                AND ${anchorVisibleSql}
+              ORDER BY m.created_at ASC, m.rowid ASC
+              LIMIT 1`,
+          ).get(sessionId, threadPrefix, canonicalLink.botId, threadPrefix, threadPrefix, sessionClearedAt, sessionClearedAt)
+        : db.prepare(
+            `SELECT m.created_at AS createdAt, m.rowid AS rowid
+               FROM bot_session_links l
+               INNER JOIN sessions t ON t.id = l.session_id
+               INNER JOIN messages m ON m.session_id = ? AND m.client_id = substr(l.route_key, length(?) + 1)
+              WHERE l.role = 'thread'
+                AND l.archived_at IS NULL
+                AND t.status = 'active'
+                AND substr(l.route_key, 1, length(?)) = ?
+                AND ${anchorVisibleSql}
+              ORDER BY m.created_at ASC, m.rowid ASC
+              LIMIT 1`,
+          ).get(sessionId, threadPrefix, threadPrefix, threadPrefix, sessionClearedAt, sessionClearedAt)) as { createdAt: number; rowid: number } | undefined;
+      if (earliestAnchor && Number.isFinite(earliestAnchor.createdAt)) {
+        let anchorBoundaryMs = earliestAnchor.createdAt;
+        let scanCreatedAt = earliestAnchor.createdAt;
+        let scanRowid = earliestAnchor.rowid;
+        let inclusive = 1;
+        let resolvedBoundary = false;
+        const priorUserStmt = db.prepare(
+          `SELECT created_at AS createdAt, rowid, content, agent_meta AS agentMeta
+             FROM messages
+            WHERE session_id = ?
+              AND role = 'user'
+              AND rewind_at IS NULL
+              AND (? IS NULL OR created_at > ?)
+              AND (created_at < ? OR (created_at = ? AND (rowid < ? OR (? = 1 AND rowid = ?))))
+            ORDER BY created_at DESC, rowid DESC
+            LIMIT 32`,
+        );
+        for (let pageIndex = 0; pageIndex < 16; pageIndex += 1) {
+          const priorUsers = priorUserStmt.all(
+            sessionId, sessionClearedAt, sessionClearedAt, scanCreatedAt, scanCreatedAt, scanRowid, inclusive, scanRowid,
+          ) as Array<{ createdAt: number; rowid: number; content: string; agentMeta: string | null }>;
+          for (const candidate of priorUsers) {
+            const meta = parseObj(candidate.agentMeta);
+            if (meta?.autoResume === true || meta?.delivery === 'steer') continue;
+            if (readMessageText(candidate.content).startsWith('[UI_ACTION_TRIGGER]')) continue;
+            anchorBoundaryMs = candidate.createdAt;
+            resolvedBoundary = true;
+            break;
+          }
+          if (resolvedBoundary) break;
+          if (priorUsers.length < 32) {
+            resolvedBoundary = true;
+            break;
+          }
+          const oldest = priorUsers[priorUsers.length - 1]!;
+          scanCreatedAt = oldest.createdAt;
+          scanRowid = oldest.rowid;
+          inclusive = 0;
+        }
+        if (!resolvedBoundary) return empty('no_candidates');
+        pruneBeforeMs = Math.min(pruneBeforeMs, anchorBoundaryMs);
+      }
+    }
     if (minCreatedAt !== undefined && minCreatedAt >= pruneBeforeMs) return empty('no_candidates');
 
     const clauses = [

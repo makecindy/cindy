@@ -447,6 +447,240 @@ describe('runPruneCompanionHotWindow', () => {
       }
     }
   }, 60_000);
+
+  it('clamps pruning before the earliest active dm-thread anchor turn and resumes after the thread is archived', () => {
+    const db = createPruneSchemaDb();
+    openDbs.push(db);
+    db.exec(`
+      CREATE TABLE bot_session_links (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        bot_id TEXT NOT NULL,
+        role TEXT NOT NULL,
+        route_key TEXT,
+        archived_at INTEGER
+      );
+    `);
+    const now = 200 * DAY_MS;
+    const keepAfterMs = now - COMPANION_HOT_WINDOW_KEEP_MS;
+    db.prepare("INSERT INTO sessions (id, status, list_message_count) VALUES ('s1', 'active', 20)").run();
+    db.prepare("INSERT INTO sessions (id, status) VALUES ('t-active', 'active'), ('t-archived-session', 'archived'), ('t-archived-link', 'active')").run();
+    db.prepare(
+      `INSERT INTO bot_session_links (id, session_id, bot_id, role, route_key, archived_at)
+       VALUES
+         ('l-canon', 's1', 'bot-1', 'canonical', NULL, NULL),
+         ('l-active', 't-active', 'bot-1', 'thread', 'dm-thread:s1:cid-anchor-active', NULL),
+         ('l-arch-sess', 't-archived-session', 'bot-1', 'thread', 'dm-thread:s1:cid-anchor-archived-session', NULL),
+         ('l-arch-link', 't-archived-link', 'bot-1', 'thread', 'dm-thread:s1:cid-anchor-archived-link', 100)`,
+    ).run();
+
+    seedMessage(db, { id: 'pre-anchor-1', clientId: 'cid-pre-1', sessionId: 's1', role: 'user', content: 'old prompt before active thread', createdAt: 40 * DAY_MS });
+    seedMessage(db, { id: 'pre-anchor-archived-sess', clientId: 'cid-anchor-archived-session', sessionId: 's1', role: 'assistant', content: 'archived session thread anchor', createdAt: 41 * DAY_MS });
+    seedMessage(db, { id: 'pre-anchor-archived-link', clientId: 'cid-anchor-archived-link', sessionId: 's1', role: 'assistant', content: 'archived link thread anchor', createdAt: 42 * DAY_MS });
+    seedMessage(db, { id: 'anchor-turn-user', clientId: 'cid-anchor-turn-user', sessionId: 's1', role: 'user', content: 'prompt owning active thread', createdAt: 50 * DAY_MS });
+    seedMessage(db, { id: 'anchor-turn-steer', clientId: 'cid-anchor-turn-steer', sessionId: 's1', role: 'user', content: 'steer note', agentMeta: JSON.stringify({ delivery: 'steer' }), createdAt: 51 * DAY_MS });
+    seedMessage(db, { id: 'anchor-turn-tool', clientId: 'cid-anchor-turn-tool', sessionId: 's1', role: 'tool_result', content: 'cindy-media://chart.png', createdAt: 52 * DAY_MS });
+    seedMessage(db, { id: 'anchor-active', clientId: 'cid-anchor-active', sessionId: 's1', role: 'assistant', content: 'active thread anchor', createdAt: 53 * DAY_MS });
+    seedMessage(db, { id: 'post-anchor-plain', clientId: 'cid-post-plain', sessionId: 's1', role: 'assistant', content: 'kept contiguously after active anchor', createdAt: 54 * DAY_MS });
+    seedMessage(db, { id: 'ctx', sessionId: 's1', role: 'context_rebuild', content: '', createdAt: 100 * DAY_MS });
+    seedMessage(db, { id: 'hot-1', sessionId: 's1', role: 'user', content: 'hot 1', createdAt: keepAfterMs + DAY_MS });
+    seedMessage(db, { id: 'hot-2', sessionId: 's1', role: 'assistant', content: 'hot 2', createdAt: keepAfterMs + 2 * DAY_MS });
+
+    const beforeArchive = runPruneCompanionHotWindow(db, {
+      sessionId: 's1',
+      mirrorCreatedAt: now,
+      mirrorId: 'hot-2',
+      keepAfterMs,
+      keepVisibleMessages: 2,
+      maxAttachmentBytes: MIRROR_ATTACHMENT_MAX_BYTES,
+      batchSize: 100,
+    });
+    expect(beforeArchive.deletedCount).toBe(3);
+    expect(beforeArchive.maxDeletedCreatedAt).toBe(42 * DAY_MS);
+    expect((db.prepare("SELECT id FROM messages WHERE session_id = 's1' ORDER BY created_at ASC").all() as Array<{ id: string }>).map(r => r.id))
+      .toEqual(['anchor-turn-user', 'anchor-turn-steer', 'anchor-turn-tool', 'anchor-active', 'post-anchor-plain', 'ctx', 'hot-1', 'hot-2']);
+
+    db.prepare("UPDATE bot_session_links SET archived_at = 200 WHERE id = 'l-active'").run();
+    const afterArchive = runPruneCompanionHotWindow(db, {
+      sessionId: 's1',
+      mirrorCreatedAt: now,
+      mirrorId: 'hot-2',
+      keepAfterMs,
+      keepVisibleMessages: 2,
+      maxAttachmentBytes: MIRROR_ATTACHMENT_MAX_BYTES,
+      batchSize: 100,
+    });
+    expect(afterArchive.deletedCount).toBe(5);
+    expect((db.prepare("SELECT id FROM messages WHERE session_id = 's1' ORDER BY created_at ASC").all() as Array<{ id: string }>).map(r => r.id))
+      .toEqual(['ctx', 'hot-1', 'hot-2']);
+  });
+
+  it('handles JSON-string triggers, >32 continuation rows, same-ms rowid order, and unavailable tombstone or rewound anchors', () => {
+    const db = createPruneSchemaDb();
+    openDbs.push(db);
+    db.exec(`
+      ALTER TABLE sessions ADD COLUMN cleared_at INTEGER;
+      CREATE TABLE bot_session_links (
+        id TEXT PRIMARY KEY,
+        session_id TEXT NOT NULL,
+        bot_id TEXT NOT NULL,
+        role TEXT NOT NULL,
+        route_key TEXT,
+        archived_at INTEGER
+      );
+    `);
+    const now = 200 * DAY_MS;
+    const keepAfterMs = now - COMPANION_HOT_WINDOW_KEEP_MS;
+    db.prepare("INSERT INTO sessions (id, status, list_message_count, cleared_at) VALUES ('s-edge', 'active', 60, ?)").run(25 * DAY_MS);
+    db.prepare("INSERT INTO sessions (id, status) VALUES ('t-tomb', 'active'), ('t-rewind', 'active'), ('t-cleared', 'active'), ('t-live', 'active')").run();
+    db.prepare(
+      `INSERT INTO bot_session_links (id, session_id, bot_id, role, route_key, archived_at)
+       VALUES
+         ('le-canon', 's-edge', 'bot-e', 'canonical', NULL, NULL),
+         ('le-cleared', 't-cleared', 'bot-e', 'thread', 'dm-thread:s-edge:cid-cleared-anchor', NULL),
+         ('le-tomb', 't-tomb', 'bot-e', 'thread', 'dm-thread:s-edge:cid-tomb-anchor', NULL),
+         ('le-rewind', 't-rewind', 'bot-e', 'thread', 'dm-thread:s-edge:cid-rewind-anchor', NULL),
+         ('le-live', 't-live', 'bot-e', 'thread', 'dm-thread:s-edge:cid-live-anchor', NULL)`,
+    ).run();
+
+    seedMessage(db, { id: 'm-cleared', clientId: 'cid-cleared-anchor', sessionId: 's-edge', role: 'assistant', content: 'before clear', createdAt: 20 * DAY_MS });
+    seedMessage(db, { id: 'm-tomb', clientId: 'cid-tomb-anchor', sessionId: 's-edge', role: 'message_tombstone', content: '', createdAt: 30 * DAY_MS });
+    seedMessage(db, { id: 'm-rewind', clientId: 'cid-rewind-anchor', sessionId: 's-edge', role: 'assistant', content: 'rewound', createdAt: 31 * DAY_MS, rewindAt: 32 * DAY_MS });
+    seedMessage(db, { id: 'm-old-deletable', clientId: 'cid-old-del', sessionId: 's-edge', role: 'user', content: 'deletable before real turn', createdAt: 35 * DAY_MS });
+    seedMessage(db, { id: 'm-owner', clientId: 'cid-owner', sessionId: 's-edge', role: 'user', content: 'real owning prompt', createdAt: 40 * DAY_MS });
+    for (let i = 0; i < 33; i += 1) {
+      seedMessage(db, {
+        id: `m-auto-${i}`,
+        clientId: `cid-auto-${i}`,
+        sessionId: 's-edge',
+        role: 'user',
+        content: `resume ${i}`,
+        agentMeta: JSON.stringify({ autoResume: true }),
+        createdAt: 40 * DAY_MS + i + 1,
+      });
+    }
+    seedMessage(db, { id: 'm-json-trigger', clientId: 'cid-json-trigger', sessionId: 's-edge', role: 'user', content: JSON.stringify('[UI_ACTION_TRIGGER] continue'), createdAt: 45 * DAY_MS });
+    seedMessage(db, { id: 'm-live-anchor', clientId: 'cid-live-anchor', sessionId: 's-edge', role: 'assistant', content: 'live anchor', createdAt: 50 * DAY_MS });
+    seedMessage(db, { id: 'm-same-ms-later-user', clientId: 'cid-same-ms-user', sessionId: 's-edge', role: 'user', content: 'later user in same ms', createdAt: 50 * DAY_MS });
+    seedMessage(db, { id: 'ctx', sessionId: 's-edge', role: 'context_rebuild', content: '', createdAt: 100 * DAY_MS });
+    seedMessage(db, { id: 'hot-1', sessionId: 's-edge', role: 'user', content: 'hot 1', createdAt: keepAfterMs + DAY_MS });
+    seedMessage(db, { id: 'hot-2', sessionId: 's-edge', role: 'assistant', content: 'hot 2', createdAt: keepAfterMs + 2 * DAY_MS });
+
+    const res = runPruneCompanionHotWindow(db, {
+      sessionId: 's-edge',
+      mirrorCreatedAt: now,
+      mirrorId: 'hot-2',
+      keepAfterMs,
+      keepVisibleMessages: 2,
+      maxAttachmentBytes: MIRROR_ATTACHMENT_MAX_BYTES,
+      batchSize: 100,
+    });
+    expect(res.deletedCount).toBe(2);
+    expect(res.maxDeletedCreatedAt).toBe(35 * DAY_MS);
+    const remainingIds = (db.prepare("SELECT id FROM messages WHERE session_id = 's-edge' ORDER BY created_at ASC, rowid ASC").all() as Array<{ id: string }>).map(r => r.id);
+    expect(remainingIds).not.toContain('m-cleared');
+    expect(remainingIds).not.toContain('m-old-deletable');
+    expect(remainingIds).toContain('m-owner');
+    expect(remainingIds).toContain('m-live-anchor');
+  });
+
+  it('clamps active dm-thread anchors identically in both bundled worker and inline worker', async () => {
+    const rootDir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-hot-window-thread-anchor-'));
+    tempDirs.push(rootDir);
+    const workerScriptPath = await buildDbWorkerBundle(path.join(rootDir, 'worker-build'));
+    const now = 200 * DAY_MS;
+
+    const fallbackDrizzleDir = path.join(rootDir, 'smoke-drizzle');
+    if (!supportsBundledSqliteVec) {
+      await fs.mkdir(fallbackDrizzleDir, { recursive: true });
+      await fs.writeFile(
+        path.join(fallbackDrizzleDir, '0000_init.sql'),
+        'CREATE TABLE migration_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);',
+      );
+    }
+
+    for (const mode of ['bundled', 'inline'] as const) {
+      const dbPath = path.join(rootDir, `${mode}-anchor.db`);
+      if (!supportsBundledSqliteVec) createMigratedSmokeDb(dbPath);
+      const seedDb = new Database(dbPath);
+      try {
+        if (supportsBundledSqliteVec) {
+          loadSqliteVec(seedDb);
+          runMigrationReplay(seedDb, { drizzleDir: DRIZZLE_DIR });
+          seedDb.prepare(
+            `INSERT INTO sessions (id, title, model, effort, permission_mode, status, agent_kind, workspace_kind, created_at, updated_at, list_message_count)
+             VALUES
+               ('s-worker-anchor', 'Cindy', 'm', 'medium', 'default', 'active', 'cc', 'dialogue', 1, 1, 10),
+               ('t-worker-active', 'Thread', 'm', 'medium', 'default', 'active', 'cc', 'dialogue', 1, 1, 1)`,
+          ).run();
+          seedDb.prepare(
+            `INSERT INTO bot_profiles (id, display_name, current_version, created_at, updated_at)
+             VALUES ('bot-w', 'Worker Bot', 1, 1, 1)`,
+          ).run();
+          seedDb.prepare(
+            `INSERT INTO bot_session_links (id, session_id, bot_id, role, route_key, archived_at, created_at)
+             VALUES
+               ('lw-canon', 's-worker-anchor', 'bot-w', 'canonical', NULL, NULL, 1),
+               ('lw-thread', 't-worker-active', 'bot-w', 'thread', 'dm-thread:s-worker-anchor:cid-anchor', NULL, 1)`,
+          ).run();
+        } else {
+          seedDb.exec(`
+            CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT NOT NULL DEFAULT 'active', list_message_count INTEGER);
+            CREATE TABLE messages (id TEXT PRIMARY KEY, client_id TEXT NOT NULL, session_id TEXT NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL, agent_meta TEXT, created_at INTEGER NOT NULL, rewind_at INTEGER);
+            CREATE TABLE bot_session_links (id TEXT PRIMARY KEY, session_id TEXT NOT NULL, bot_id TEXT NOT NULL, role TEXT NOT NULL, route_key TEXT, archived_at INTEGER);
+            INSERT INTO sessions (id, status, list_message_count) VALUES ('s-worker-anchor', 'active', 10), ('t-worker-active', 'active', 1);
+            INSERT INTO bot_session_links (id, session_id, bot_id, role, route_key, archived_at)
+            VALUES
+              ('lw-canon', 's-worker-anchor', 'bot-w', 'canonical', NULL, NULL),
+              ('lw-thread', 't-worker-active', 'bot-w', 'thread', 'dm-thread:s-worker-anchor:cid-anchor', NULL);
+          `);
+        }
+        seedDb.prepare(
+          `INSERT INTO messages (id, client_id, session_id, role, content, created_at)
+           VALUES
+             ('old-plain', 'cid-old', 's-worker-anchor', 'user', 'old plain', ?),
+             ('anchor-user', 'cid-anchor-user', 's-worker-anchor', 'user', 'anchor owner', ?),
+             ('anchor-msg', 'cid-anchor', 's-worker-anchor', 'assistant', 'active anchor', ?),
+             ('ctx-w', 'cid-ctx-w', 's-worker-anchor', 'context_rebuild', 'rebuild', ?),
+             ('hot-0', 'cid-hot-0', 's-worker-anchor', 'user', 'hot 0', ?),
+             ('hot-1', 'cid-hot-1', 's-worker-anchor', 'assistant', 'hot 1', ?),
+             ('hot-2', 'cid-hot-2', 's-worker-anchor', 'user', 'hot 2', ?)`,
+        ).run(10 * DAY_MS, 20 * DAY_MS, 21 * DAY_MS, 150 * DAY_MS, 180 * DAY_MS, 181 * DAY_MS, 182 * DAY_MS);
+      } finally {
+        seedDb.close();
+      }
+
+      const client = await createDbClient({
+        dbPath,
+        drizzleDir: supportsBundledSqliteVec ? DRIZZLE_DIR : fallbackDrizzleDir,
+        betterSqliteModulePath: require.resolve('better-sqlite3'),
+        ...(mode === 'inline' ? { useInlineWorker: true } : { workerScriptPath }),
+      });
+      try {
+        const result = await client.tx('messages.pruneCompanionHotWindow', {
+          sessionId: 's-worker-anchor',
+          mirrorCreatedAt: now,
+          mirrorId: 'zzz',
+          keepAfterMs: now - COMPANION_HOT_WINDOW_KEEP_MS,
+          keepVisibleMessages: 3,
+          maxAttachmentBytes: MIRROR_ATTACHMENT_MAX_BYTES,
+          batchSize: 100,
+        });
+        expect(result.deletedCount).toBe(1);
+        expect(result.maxDeletedCreatedAt).toBe(10 * DAY_MS);
+      } finally {
+        await client.dispose();
+      }
+
+      const verifyDb = new Database(dbPath, { readonly: true });
+      try {
+        const ids = (verifyDb.prepare("SELECT id FROM messages WHERE session_id = 's-worker-anchor' ORDER BY created_at ASC").all() as Array<{ id: string }>).map(r => r.id);
+        expect(ids).toEqual(['anchor-user', 'anchor-msg', 'ctx-w', 'hot-0', 'hot-1', 'hot-2']);
+      } finally {
+        verifyDb.close();
+      }
+    }
+  }, 60_000);
 });
 
 describe('pruneCompanionHotWindowTick & runtime wiring', () => {
