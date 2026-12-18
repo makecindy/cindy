@@ -21,8 +21,14 @@ import { Button } from '@/components/ui/button';
 import { cn } from '@/lib/utils';
 import { toast } from '@/lib/toast';
 import { canBeControlledPlatform } from '@/components/settings/myDevicesModel';
+import {
+  deviceInstanceSuffixes,
+  formatDeviceInstanceName,
+  isDevelopmentDevice,
+} from '@/features/device-link/deviceInstanceIdentity';
 import { deviceDisplayName } from '@/lib/deviceName';
 import { PlatformGlyph } from '@/features/remote-connection-v2/PlatformGlyph';
+import { DeviceInstanceLabel } from './DeviceInstanceLabel';
 
 export interface MonitorWallPanelProps {
   active: boolean;
@@ -161,6 +167,7 @@ export function MonitorWallPanel({
     () => devices.filter((d) => !d.isSelf && canBeControlledPlatform(d.platform)),
     [devices],
   );
+  const instanceSuffixes = useMemo(() => deviceInstanceSuffixes(devices), [devices]);
   const onlineDesktopIds = useMemo(
     () => controllableDesktops.filter((d) => d.online).map((d) => d.deviceId),
     [controllableDesktops],
@@ -265,7 +272,10 @@ export function MonitorWallPanel({
         ) : (
           <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
             {controllableDesktops.map((device) => {
-              const title = deviceDisplayName(device.deviceId, device.name, devices);
+              const suffix = instanceSuffixes.get(device.deviceId);
+              const development = isDevelopmentDevice(device);
+              const baseName = deviceDisplayName(device.deviceId, device.name, suffix ? [] : devices);
+              const actionName = formatDeviceInstanceName(baseName, suffix, development);
               const entry = snapshots[device.deviceId];
               const pendingHandoff = (entry?.attention?.pendingHandoffCount ?? 0) > 0;
               const pendingInteraction = (entry?.attention?.pendingInteractionCount ?? 0) > 0;
@@ -278,7 +288,7 @@ export function MonitorWallPanel({
                   type="button"
                   data-testid={`monitor-wall-card-${device.deviceId}`}
                   disabled={!canEnterDesktop}
-                  onClick={() => openDesktop(device.deviceId, title)}
+                  onClick={() => openDesktop(device.deviceId, actionName)}
                   className={cn(
                     'group flex flex-col overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--surface-elevated)] text-left transition-colors',
                     'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
@@ -291,7 +301,7 @@ export function MonitorWallPanel({
                     {device.online && entry?.status === 'ok' && entry.image ? (
                       <img
                         src={`data:image/${entry.image.format};base64,${entry.image.dataBase64}`}
-                        alt={t('remoteDesktop.monitorWall.previewAlt', { name: title })}
+                        alt={t('remoteDesktop.monitorWall.previewAlt', { name: actionName })}
                         className="h-full w-full object-contain"
                         draggable={false}
                       />
@@ -319,9 +329,12 @@ export function MonitorWallPanel({
                         isMobile={false}
                         size={14}
                       />
-                      <span className="truncate text-13 font-medium text-[var(--text-primary)]">
-                        {title}
-                      </span>
+                      <DeviceInstanceLabel
+                        name={baseName}
+                        suffix={suffix}
+                        development={development}
+                        className="text-13 font-medium text-[var(--text-primary)]"
+                      />
                     </div>
                     <span
                       className={cn(

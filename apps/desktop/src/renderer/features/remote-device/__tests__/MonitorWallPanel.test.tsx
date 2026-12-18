@@ -12,7 +12,7 @@
  *   导致正常卡片异常、锁屏状态泄漏像素。
  * - tier：unit（jsdom 组件渲染 + fake electronAPI + 托管假时钟）。
  */
-import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { REMOTE_DESKTOP_THUMBNAIL_CHANNEL } from '@cindy/device-link';
 import { MonitorWallPanel } from '../MonitorWallPanel';
@@ -205,5 +205,88 @@ describe('MonitorWallPanel', () => {
     expect(invoke).toHaveBeenCalledTimes(8);
     expect(screen.getByTestId('monitor-wall-card-mac-1').querySelector('img')).not.toBeNull();
     second.unmount();
+  });
+
+  it('distinguishes same-name release and development instances with suffixes and DEV badge and passes them to remote desktop', async () => {
+    const invoke = vi.fn(async () => ({
+      ok: true,
+      result: {
+        version: 1,
+        status: 'locked',
+        capturedAt: '2026-12-18T05:00:00.000Z',
+      },
+    }));
+    const openRemoteDesktop = vi.fn(async () => {});
+    Object.assign(window, {
+      electronAPI: {
+        deviceLink: { invoke },
+        openRemoteDesktop,
+      },
+    });
+
+    const release = device({
+      deviceId: 'release-workstation-123456',
+      name: 'Workstation',
+      appVersion: '0.1.190',
+    });
+    const development = device({
+      deviceId: 'dev-workstation-654321',
+      name: 'Workstation',
+      appVersion: '0.0.0',
+    });
+
+    const view = render(
+      <MonitorWallPanel active accountKey="acct-1" devices={[release, development]} />,
+    );
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    const releaseCard = screen.getByTestId('monitor-wall-card-release-workstation-123456');
+    const devCard = screen.getByTestId('monitor-wall-card-dev-workstation-654321');
+
+    expect(within(releaseCard).getByText('Workstation')).toBeTruthy();
+    expect(within(releaseCard).getByText('v0.1.190')).toBeTruthy();
+    expect(within(releaseCard).queryByText('DEV')).toBeNull();
+    expect(releaseCard.textContent).not.toContain('Workstation (1)');
+
+    expect(within(devCard).getByText('Workstation')).toBeTruthy();
+    expect(within(devCard).getByText('v0.0.0')).toBeTruthy();
+    expect(within(devCard).getByText('DEV')).toBeTruthy();
+    expect(devCard.textContent).not.toContain('Workstation (2)');
+
+    fireEvent.click(releaseCard);
+    fireEvent.click(devCard);
+    expect(openRemoteDesktop.mock.calls).toEqual([
+      [{ deviceId: 'release-workstation-123456', name: 'Workstation · v0.1.190' }],
+      [{ deviceId: 'dev-workstation-654321', name: 'Workstation · v0.0.0 · DEV' }],
+    ]);
+
+    openRemoteDesktop.mockClear();
+    const extraRelease = device({
+      deviceId: 'release-workstation-999999',
+      name: 'Workstation',
+      appVersion: '0.1.190',
+    });
+    view.rerender(
+      <MonitorWallPanel active accountKey="acct-1" devices={[extraRelease, release, development]} />,
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+
+    const updatedReleaseCard = screen.getByTestId('monitor-wall-card-release-workstation-123456');
+    const updatedDevCard = screen.getByTestId('monitor-wall-card-dev-workstation-654321');
+    expect(within(updatedReleaseCard).getByText('…123456')).toBeTruthy();
+    expect(within(updatedDevCard).getByText('v0.0.0')).toBeTruthy();
+    expect(within(updatedDevCard).getByText('DEV')).toBeTruthy();
+
+    fireEvent.click(updatedReleaseCard);
+    fireEvent.click(updatedDevCard);
+    expect(openRemoteDesktop.mock.calls).toEqual([
+      [{ deviceId: 'release-workstation-123456', name: 'Workstation · …123456' }],
+      [{ deviceId: 'dev-workstation-654321', name: 'Workstation · v0.0.0 · DEV' }],
+    ]);
   });
 });
