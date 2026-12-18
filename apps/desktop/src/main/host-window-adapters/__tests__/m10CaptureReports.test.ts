@@ -1,9 +1,9 @@
 import { EventEmitter } from 'node:events';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { IpcMainInvokeEvent } from 'electron';
-import { DesktopCaptureWindow } from '../remote-desktop/captureWindow.js';
-import type { CaptureReporter } from '../device-link/linkTrafficHourStoreCore.js';
-import { bindCaptureReports } from './m10CaptureReports.js';
+import { DesktopCaptureWindow } from '../../remote-desktop/captureWindow.js';
+import type { CaptureReporter } from '../../device-link/linkTrafficHourStoreCore.js';
+import { bindCaptureReports } from '../m10CaptureReports.js';
 
 vi.mock('electron', () => ({ BrowserWindow: class {}, session: {} }));
 afterEach(() => vi.unstubAllGlobals());

@@ -258,29 +258,30 @@ export function createHostWindowRoles(source: WindowSource) {
         subscribe: () => undefined,
       };
     }
-    target!.check();
-    if (target!.id !== documentId || expectedDocumentId !== documentId || stream.signal.aborted || !owner.canEnterApp || !owner.dataOwnerId ||
+    if (!target) return;
+    target.check();
+    if (target.id !== documentId || expectedDocumentId !== documentId || stream.signal.aborted || !owner.canEnterApp || !owner.dataOwnerId ||
         !matchesHostIpcOwnerStamp(stream.owner, owner)) expired();
     const ownerStamp = Object.freeze({ dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.ownerGeneration });
     const instanceId = stream.instance, streamId = stream.id, connectionGeneration = generation;
     const message = JSON.stringify(['cindy-window-open', 1, 2, stream.instance, stream.id, progress.windowChallenge,
-      generation, documentId, born, ownerStamp.dataOwnerId, ownerStamp.ownerGeneration, target!.role]);
+      generation, documentId, born, ownerStamp.dataOwnerId, ownerStamp.ownerGeneration, target.role]);
     const proof = sign(null, Buffer.from(message), identity.privateKey).toString('base64url');
     const lifetime = new AbortController();
     const active = AbortSignal.any([signal, stream.signal, progress.signal, lifetime.signal]);
     const check = () => {
       if (active.aborted || ready !== progress || !current()) expired();
-      target!.check();
+      target.check();
     };
     return {
-      metadata: { version: 1, windowRole: target!.role, streamId: stream.id, connectionGeneration: generation,
+      metadata: { version: 1, windowRole: target.role, streamId: stream.id, connectionGeneration: generation,
         documentId, ownerStamp, proof },
       check,
       signRegionalControl(documentTicket: string, command: RegionalCommand) {
         check();
         if (generation !== connectionGeneration || stream.instance !== instanceId || stream.id !== streamId
           || !matchesHostIpcOwnerStamp(stream.owner, ownerStamp)
-          || (target!.role !== 'main' && !command.operation.startsWith('wx.'))) expired();
+          || (target.role !== 'main' && !command.operation.startsWith('wx.'))) expired();
         const request = { ...command, version: 2 as const, requestId: randomUUID(), expiresAt: Date.now() + 30_000,
           owner: ownerStamp, peerInstance: regionalDesktopId(instanceId, identity.publicKey), documentTicket };
         if (!isRegionalRequest(request)) expired();
@@ -313,7 +314,7 @@ export function createHostWindowRoles(source: WindowSource) {
         const unsubscribe = progress.subscribe(documentId, downloadId, active, value => {
           if (value.kind !== kind || value.wallpaperId !== args[0]) return;
           check();
-          target!.frame.send(WALLPAPER_DOWNLOAD_PROGRESS_CHANNEL, value);
+          target.frame.send(WALLPAPER_DOWNLOAD_PROGRESS_CHANNEL, value);
         });
         return { downloadId, unsubscribe };
       },

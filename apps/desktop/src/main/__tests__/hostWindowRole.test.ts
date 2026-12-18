@@ -212,6 +212,55 @@ it('lets only the original document sign a contribution handoff bound to its Hos
   expect(() => handoff.signContributionHandoff(unsigned)).toThrow();
 });
 
+it('after the capture branch still lets ordinary windows sign handoffs while capture, missing, retired and superseded windows cannot', async () => {
+  const f = await fixture();
+  const handoffOf = (index: number) => {
+    const result = f.open.mock.results[index]!;
+    return result.type === 'return' ? result.value : undefined;
+  };
+  const sealed = (binding: ReturnType<NonNullable<ReturnType<typeof handoffOf>>['contributionHandoff']['binding']>) => ({
+    version: 1 as const, ...binding, accountDigest: 'e'.repeat(64), profile: 'profile', challenge: 'C'.repeat(43),
+    handoffId: 'handoff', journalDigest: 'none', sealedAt: 1 });
+  const secondary = f.page('secondary');
+  await secondary.invoke();
+  const secondaryHandoff = handoffOf(0)!.contributionHandoff;
+  const secondaryReceipt = sealed(secondaryHandoff.binding());
+  expect(secondaryReceipt.windowRole).toBe('secondary');
+  expect(verify(null, Buffer.from(contributionHandoffMessage(secondaryReceipt)), nativeWindowPublicKey,
+    Buffer.from(secondaryHandoff.signContributionHandoff(secondaryReceipt), 'base64url'))).toBe(true);
+  expect(() => secondaryHandoff.signContributionHandoff({ ...secondaryReceipt, windowRole: 'main' as const })).toThrow('Original Host window retired');
+
+  const frame = { url: 'cindy-desktop-capture://capture/index.html?mode=direct', parent: null, detached: false, send: vi.fn(), isDestroyed: () => false };
+  const sender = Object.assign(new EventEmitter(), { mainFrame: frame, isDestroyed: () => false });
+  const captureDoc = { id: '01950000-0000-7000-8000-000000000003', abort: new AbortController() };
+  onTestFinished(() => captureDoc.abort.abort());
+  f.proxy.captureTrafficWindow?.({ sender, senderFrame: frame } as unknown as IpcMainInvokeEvent, captureDoc, {
+    role: 'capture-direct', streams: [{ transport: 'direct-link', reporter: 'capture-direct:test', generation: 1, stream: 'stream-d' }],
+    check() {}, isRetiring: () => false,
+  });
+  await f.proxy.markCaptureTrafficRetiring?.({ id: captureDoc.id, signal: captureDoc.abort.signal }).catch(() => undefined);
+  const capture = f.open.mock.results.map(result => result.type === 'return' ? result.value : undefined)
+    .find(value => value && 'kind' in value && value.kind === 'capture-traffic');
+  expect(capture).toBeDefined();
+  expect(capture).not.toHaveProperty('contributionHandoff');
+
+  const [, , stream, owner, born, current] = f.open.mock.calls[0]!;
+  expect(f.open('01950000-0000-7000-8000-000000000004', new AbortController().signal, stream, owner, born, current)).toBeUndefined();
+
+  const mainPage = f.page('main');
+  await mainPage.invoke();
+  const mainIndex = f.open.mock.results.length - 1;
+  const mainHandoff = handoffOf(mainIndex)!.contributionHandoff;
+  const mainReceipt = sealed(mainHandoff.binding());
+  expect(mainReceipt.windowRole).toBe('main');
+  mainHandoff.signContributionHandoff(mainReceipt);
+  const replacement = f.page('main');
+  await replacement.invoke();
+  expect(() => mainHandoff.signContributionHandoff(mainReceipt)).toThrow();
+  secondary.destroy();
+  expect(() => secondaryHandoff.signContributionHandoff(secondaryReceipt)).toThrow();
+});
+
 it('keeps the legacy document body when the stream has not negotiated progress', async () => {
   const f = await fixture(false);
   const page = f.page();
