@@ -82,14 +82,14 @@ function rollout(home: string) {
   );
   return file;
 }
-function state(home: string, file: string) {
+function state(home: string, file: string, threadId = id) {
   const db = new Database(path.join(home, 'state_1.sqlite'));
   db.exec(
     'CREATE TABLE threads (id TEXT PRIMARY KEY, rollout_path TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, source TEXT NOT NULL, cwd TEXT NOT NULL, title TEXT NOT NULL, approval_mode TEXT NOT NULL, tokens_used INTEGER NOT NULL DEFAULT 0, archived INTEGER NOT NULL DEFAULT 0, archived_at INTEGER, model TEXT, reasoning_effort TEXT, thread_source TEXT, originator TEXT)',
   );
   db.prepare(
     "INSERT INTO threads (id,rollout_path,created_at,updated_at,source,cwd,title,approval_mode) VALUES (?,?,1,1,'cli',?,'Fixture','on-request')",
-  ).run(id, file, root);
+  ).run(threadId, file, root);
   db.close();
 }
 function host() {
@@ -196,6 +196,133 @@ describe.each(['desktop', 'host'] as const)('canonical history through %s', (lau
     });
     expect(await b.prepareCodexResumeSession(id)).toBe(file);
   });
+  describe('indexed paginated ancestor recovery', () => {
+    const parentId = '019dcd5a-6e54-7960-95e0-aa68117a28d2';
+    const grandparentId = '019dcd5a-6e54-7960-95e0-aa68117a28d3';
+
+    async function fixture(scenario: string) {
+      const account = (name: string, owner = h.owner) => legacyCodexAccountHome(h.profile, owner, name);
+      const target = account('child-account');
+      const parentHome = account('parent-account', scenario === 'other-owner' ? 'other-user' : h.owner);
+      const grandparentHome = account('grandparent-account');
+      const sourceHome = process.env.CODEX_HOME!;
+      const filename = (threadId: string) => 'rollout-2026-11-14T00-00-00-' + threadId + '.jsonl';
+      const write = (home: string, threadId: string, base?: { thread_id: string; end_byte_offset: number; end_ordinal_exclusive: number }) => {
+        const file = path.join(home, 'sessions', filename(threadId));
+        const line = JSON.stringify({ type: 'session_meta', ordinal: 0, payload: {
+          id: threadId, history_mode: 'paginated', ...(base ? { history_base: base } : {}),
+        } });
+        const contents = line + '\n' + JSON.stringify({ ordinal: 1, type: 'response_item', payload: { text: 'synthetic history ' + threadId } }) + '\n';
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(file, contents);
+        return { file, line, contents, ref: { thread_id: threadId, end_byte_offset: Buffer.byteLength(contents), end_ordinal_exclusive: 2 } };
+      };
+      const grandparent = write(grandparentHome, grandparentId);
+      const parent = write(parentHome, parentId, grandparent.ref);
+      const child = write(target, id, parent.ref);
+      const sourceChild = path.join(sourceHome, 'sessions', filename(id));
+      fs.mkdirSync(path.dirname(sourceChild), { recursive: true });
+      fs.writeFileSync(sourceChild, child.contents);
+      fs.writeFileSync(child.file + '.source.json', JSON.stringify({ sourceHome, rootLine: child.line }));
+      state(target, child.file);
+      state(parentHome, parent.file, parentId);
+      state(grandparentHome, grandparent.file, grandparentId);
+      await index().record(id, child.file, target);
+      if (scenario !== 'missing-index') await index().record(parentId, parent.file, parentHome);
+      await index().record(grandparentId, grandparent.file, grandparentHome);
+      const localParent = path.join(target, 'sessions', filename(parentId));
+      const localGrandparent = path.join(target, 'sessions', filename(grandparentId));
+      return { target, parentHome, parent, child, grandparent, localParent, localGrandparent, sourceHome };
+    }
+
+    it('restores a complete indexed parent chain across history homes once and keeps its original pointers', async () => {
+      const f = await fixture('valid');
+      const b = binding();
+      expect(await b.readCodexThreadStorageReadOnly(parentId)).toEqual({
+        historyHome: f.parentHome, sqliteHome: f.parentHome, rolloutPath: f.parent.file,
+      });
+      expect(await b.prepareCodexResumeSession(id)).toBe(f.child.file);
+      expect(fs.readFileSync(f.localParent, 'utf8')).toBe(f.parent.contents);
+      expect(fs.readFileSync(f.localGrandparent, 'utf8')).toBe(f.grandparent.contents);
+      const before = snapshot(root);
+      expect(await b.prepareCodexResumeSession(id)).toBe(f.child.file);
+      expect(snapshot(root)).toEqual(before);
+      expect(await index().read(id)).toBe(f.child.file);
+      expect(await index().read(parentId)).toBe(f.parent.file);
+    });
+
+    it('keeps using the local and verified source history when the ancestor has no index', async () => {
+      const f = await fixture('missing-index');
+      fs.copyFileSync(f.parent.file, f.localParent);
+      const sourceAncestor = path.join(f.sourceHome, 'sessions', path.basename(f.grandparent.file));
+      fs.copyFileSync(f.grandparent.file, sourceAncestor);
+      expect(await binding().prepareCodexResumeSession(id)).toBe(f.child.file);
+      expect(fs.readFileSync(f.localGrandparent, 'utf8')).toBe(f.grandparent.contents);
+      expect(await index().read(parentId)).toBeUndefined();
+    });
+
+    it.each(['local', 'source'] as const)('does not bypass a truncated %s ancestor via the index', async home => {
+      const f = await fixture('valid');
+      const file = home === 'local' ? f.localParent : path.join(f.sourceHome, 'sessions', path.basename(f.parent.file));
+      fs.writeFileSync(file, f.parent.contents.slice(0, -1));
+      await expect(binding().prepareCodexResumeSession(id)).rejects.toThrow('shorter than its referenced range');
+      expect(fs.readFileSync(file, 'utf8')).toBe(f.parent.contents.slice(0, -1));
+      expect(fs.existsSync(f.localGrandparent)).toBe(false);
+    });
+
+    it.each(['owner', 'index', 'state', 'snapshot'] as const)(
+      'rejects an ancestor when its %s changes during publication', async changed => {
+        const f = await fixture('valid');
+        const copy = fsp.copyFile;
+        vi.spyOn(fsp, 'copyFile').mockImplementation(async (source, dest, flags) => {
+          await copy(source, dest, flags);
+          if (changed === 'owner') h.generation++;
+          if (changed === 'index') {
+            const file = path.join(legacyCodexAccountHome(h.profile, h.owner, 'thread-index'), 'locations', parentId + '.json');
+            fs.writeFileSync(file, JSON.stringify({ threadId: parentId, path: f.child.file, sqliteHome: f.target }));
+          }
+          if (changed === 'state') {
+            const db = new Database(path.join(f.parentHome, 'state_1.sqlite'));
+            try { db.prepare('UPDATE threads SET rollout_path = ? WHERE id = ?').run(f.child.file, parentId); }
+            finally { db.close(); }
+          }
+          if (changed === 'snapshot') fs.appendFileSync(f.parent.file, '\n');
+        });
+        await expect(binding().prepareCodexResumeSession(id)).rejects.toThrow();
+        expect(fs.existsSync(f.localParent)).toBe(false);
+        expect(fs.existsSync(f.localGrandparent)).toBe(false);
+      },
+    );
+
+    it.each(['missing-index', 'missing-file', 'truncated', 'wrong-metadata', 'other-owner', 'conflicting-copy', 'state-changed', 'outside-directory'] as const)(
+      'rejects an unverified indexed ancestor (%s) without publishing history', async scenario => {
+        const f = await fixture(scenario);
+        if (scenario === 'missing-file') fs.unlinkSync(f.parent.file);
+        if (scenario === 'truncated') fs.writeFileSync(f.parent.file, f.parent.contents.slice(0, -1));
+        if (scenario === 'wrong-metadata') fs.writeFileSync(f.parent.file, f.parent.contents.replace(parentId, grandparentId));
+        if (scenario === 'conflicting-copy') fs.writeFileSync(f.parent.file.replace('T00-00-00-', 'T00-00-01-'), f.parent.contents.replace('synthetic', 'different'));
+        if (scenario === 'state-changed') {
+          const db = new Database(path.join(f.parentHome, 'state_1.sqlite'));
+          try { db.prepare('UPDATE threads SET rollout_path = ? WHERE id = ?').run(f.child.file, parentId); }
+          finally { db.close(); }
+        }
+        if (scenario === 'outside-directory') {
+          const source = path.dirname(f.parent.file);
+          const outside = path.join(root, 'outside');
+          fs.renameSync(source, outside);
+          fs.symlinkSync(outside, source, 'junction');
+        }
+        const b = binding();
+        const before = fs.readFileSync(f.child.file, 'utf8');
+        await expect(b.prepareCodexResumeSession(id)).rejects.toThrow();
+        expect(fs.existsSync(f.localParent)).toBe(false);
+        expect(fs.existsSync(f.localGrandparent)).toBe(false);
+        expect(fs.readFileSync(f.child.file, 'utf8')).toBe(before);
+        expect(await index().read(id)).toBe(f.child.file);
+      },
+    );
+  });
+
   it('registers unindexed existing native history before resume', async () => {
     const home = path.join(h.profile, 'codex-home');
     const file = rollout(home);

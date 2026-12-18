@@ -1,4 +1,4 @@
-import { historyHomeForRollout } from './codex-thread-locations.js';
+import { historyHomeForRollout, type CodexHistoryAncestorIndex, type ThreadLocation } from './codex-thread-locations.js';
 import { atomicWriteFileSync } from '../utils/atomicWriteFile';
 import type Database from 'better-sqlite3';
 import fs from 'node:fs';
@@ -1380,14 +1380,18 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
 
   async function prepareCodexRolloutForResume(
     threadId: string, rolloutPath: string, sqliteHome: string, verifyExternalSource = false, sourceHome?: string,
+    ancestorIndex?: CodexHistoryAncestorIndex,
   ): Promise<string> {
     const dbPath = findLatestStateDb(sqliteHome);
     const expected = dbPath ? readThreadRolloutPath(dbPath, threadId) : null;
-    await ensureCodexHistoryAncestors(threadId, rolloutPath, verifyExternalSource, sourceHome);
+    const verifyIndexed = await ensureCodexHistoryAncestors(threadId, rolloutPath, verifyExternalSource, sourceHome, ancestorIndex);
     if (dbPath && readThreadRolloutPath(dbPath, threadId) !== expected) {
       throw resumePreparationBlocked(threadId, 'the selected Codex state changed during ancestor import');
     }
-    return repairCodexRolloutPath(threadId, rolloutPath, sqliteHome);
+    verifyIndexed?.(rolloutPath);
+    const repaired = repairCodexRolloutPath(threadId, rolloutPath, sqliteHome);
+    verifyIndexed?.(repaired);
+    return repaired;
   }
 
   async function rememberCodexHistorySource(
@@ -1409,7 +1413,10 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     } finally { fs.rmSync(temporary, { force: true }); }
   }
 
-  async function ensureCodexHistoryAncestors(threadId: string, rolloutPath: string, verifyExternalSource: boolean, selectedSourceHome?: string): Promise<void> {
+  async function ensureCodexHistoryAncestors(
+    threadId: string, rolloutPath: string, verifyExternalSource: boolean, selectedSourceHome?: string,
+    ancestorIndex?: CodexHistoryAncestorIndex,
+  ): Promise<((rootPath: string) => void) | undefined> {
     const targetHome = historyHomeForRollout(rolloutPath);
     const rootSnapshot = readPrivateNonEmptyRolloutSnapshot(targetHome, rolloutPath);
     if (!rootSnapshot) return;
@@ -1467,11 +1474,13 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
         if (stat.isFile() && stat.ino !== 0n) return `${stat.dev}:${stat.ino}`;
       } catch { return undefined; }
     };
-    const find = async (home: string, id: string, byteCount: number) => {
-      const matches = (await files(home)).filter(file => nativeRolloutIdentity(file)?.rolloutId === id).sort();
+    const find = async (home: string, id: string, byteCount: number, indexedPath?: string) => {
+      const candidates = indexedPath ? await rolloutPaths(home, undefined, true, true) : await files(home);
+      const matches = candidates.filter(file => nativeRolloutIdentity(file)?.rolloutId === id).sort();
       const plain = matches.filter(file => !isZstdRollout(file));
       const preferred = plain.length > 0 ? plain : matches;
-      const file = preferred.find(candidate => path.basename(candidate) === originalCodexRolloutName(candidate)) ?? preferred[0];
+      const file = indexedPath ? matches.find(candidate => samePath(candidate, indexedPath))
+        : preferred.find(candidate => path.basename(candidate) === originalCodexRolloutName(candidate)) ?? preferred[0];
       if (!file) return;
       const snapshot = readPrivateNonEmptyRolloutSnapshot(home, file);
       if (!snapshot) {
@@ -1493,6 +1502,71 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       }
       return { file, snapshot };
     };
+    const indexed = new Map<ThreadLocation, { home: string; db: string; snapshot: NonEmptyRolloutSnapshot }>();
+    const validateState = (location: ThreadLocation, expectedPath: string, expectedDb?: string) => {
+      const home = historyHomeForRollout(location.path);
+      const sqliteHome = location.sqliteHome ?? home;
+      ancestorIndex!.checkHome(home);
+      ancestorIndex!.checkHome(sqliteHome);
+      const db = findLatestStateDb(sqliteHome);
+      const pointer = db && isPathInside(sqliteHome, db) && readThreadRolloutPath(db, location.threadId);
+      if (!db || (expectedDb !== undefined && !samePath(db, expectedDb)) ||
+          !pointer || !samePath(pointer, expectedPath)) {
+        throw resumePreparationBlocked(threadId, 'indexed paginated history state is unavailable or changed');
+      }
+      return { home, db };
+    };
+    let rootDb: string | undefined;
+    const verifyIndexed = (rootPath = rolloutPath) => {
+      if (!ancestorIndex || indexed.size === 0) return;
+      try {
+        ancestorIndex.verify(ancestorIndex.root);
+        validateState(ancestorIndex.root, rootPath, rootDb);
+        if (!privateRolloutPublicationStillMatches(targetHome, { path: rolloutPath, created: false, snapshot: rootSnapshot })) {
+          throw resumePreparationBlocked(threadId, 'selected paginated history changed');
+        }
+        for (const [location, evidence] of indexed) {
+          ancestorIndex.verify(location);
+          validateState(location, location.path, evidence.db);
+          if (!readPrivateNonEmptyRolloutSnapshot(evidence.home, location.path) ||
+              !nonEmptyRolloutStillMatches(location.path, evidence.snapshot)) {
+            throw resumePreparationBlocked(threadId, 'indexed paginated history ancestor changed');
+          }
+        }
+        ancestorIndex.checkHome(targetHome);
+      } catch (error) {
+        failClosedResumePreparation(threadId, 'indexed paginated history validation', error);
+      }
+    };
+    const findIndexed = async (id: string, byteCount: number) => {
+      if (!ancestorIndex) return;
+      try {
+        const location = ancestorIndex.read(id);
+        if (!location) return;
+        ancestorIndex.verify(ancestorIndex.root);
+        rootDb ??= validateState(ancestorIndex.root, rolloutPath).db;
+        for (const home of [targetHome, sourceHome].filter((home): home is string => !!home)) {
+          const candidates = await rolloutPaths(home, undefined, samePath(home, targetHome), true);
+          if (candidates.some(file => nativeRolloutIdentity(file)?.rolloutId === id)) {
+            throw resumePreparationBlocked(threadId, 'paginated history ancestor changed during lookup');
+          }
+        }
+        const { home, db } = validateState(location, location.path);
+        const identity = nativeRolloutIdentity(location.path);
+        if (!readPrivateNonEmptyRolloutSnapshot(home, location.path) ||
+            samePath(home, targetHome) || (sourceHome && samePath(home, sourceHome)) ||
+            identity?.rolloutId !== id || identity.threadId !== id) {
+          throw resumePreparationBlocked(threadId, 'invalid indexed paginated history ancestor');
+        }
+        const ancestor = await find(home, id, byteCount, location.path);
+        if (!ancestor) throw resumePreparationBlocked(threadId, 'indexed paginated history ancestor is unavailable');
+        indexed.set(location, { home, db, snapshot: ancestor.snapshot });
+        verifyIndexed();
+        return { ...ancestor, home };
+      } catch (error) {
+        failClosedResumePreparation(threadId, 'indexed paginated history validation', error);
+      }
+    };
     const seen = new Set([rootIdentity.rolloutId]);
     const plan: Array<{ sourcePath?: string; localAlias?: string; destination: string; snapshot: NonEmptyRolloutSnapshot }> = [];
     while (base) {
@@ -1502,8 +1576,9 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       const local = await find(targetHome, id, base.end_byte_offset);
       if (!local) await source();
       const external = sourceHome ? await find(sourceHome, id, base.end_byte_offset) : undefined;
-      const ancestor = external ?? local;
-      const home = external ? sourceHome! : targetHome;
+      const indexedAncestor = !local && !external ? await findIndexed(id, base.end_byte_offset) : undefined;
+      const ancestor = external ?? local ?? indexedAncestor;
+      const home = external ? sourceHome! : indexedAncestor?.home ?? targetHome;
       if (!ancestor) throw resumePreparationBlocked(threadId, 'missing paginated history ancestor');
       const { file: selected, snapshot } = ancestor;
       if (!(await rolloutHasAtLeastBytes(selected, base.end_byte_offset))) {
@@ -1528,15 +1603,18 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
         plan.push({ localAlias: local.file, destination: path.join(path.dirname(local.file), originalCodexRolloutName(local.file)), snapshot: local.snapshot });
       } else {
         const relative = path.relative(normalizeCodexWindowsPath(home), normalizeCodexWindowsPath(selected));
-        const destination = path.join(targetHome, relative);
+        const destination = path.join(targetHome, indexedAncestor
+          ? path.join(path.dirname(relative), originalCodexRolloutName(selected)) : relative);
         if (!isPathInside(targetHome, destination)) throw resumePreparationBlocked(threadId, 'invalid paginated ancestor destination');
         plan.push({ sourcePath: selected, destination, snapshot });
       }
       base = await readPaginatedBase(threadId, selected);
     }
+    verifyIndexed();
     const publications: PrivateRolloutPublication[] = [];
     const linkedAncestorIdentities = new Set<string>();
     for (const entry of plan.reverse()) {
+      verifyIndexed();
       if (!entry.sourcePath) {
         if (entry.localAlias && !samePath(entry.localAlias, entry.destination)) {
           const original = { path: entry.localAlias, created: false, snapshot: entry.snapshot };
@@ -1561,7 +1639,8 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
         throw resumePreparationBlocked(threadId, 'paginated history ancestor changed during import');
       }
       const publication = await copyExternalRolloutAtomically(entry.sourcePath, entry.destination, threadId,
-        { allowSibling: false, targetHome, sourceSnapshot: entry.snapshot });
+        { allowSibling: false, targetHome, sourceSnapshot: entry.snapshot,
+          ...(indexed.size ? { beforePublish: verifyIndexed } : {}) });
       if (!publication) throw resumePreparationBlocked(threadId, 'paginated history ancestor changed or conflicts during import');
       publications.push(publication);
     }
@@ -1577,6 +1656,8 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       || publications.some(publication => !privateRolloutPublicationStillMatches(targetHome, publication))) {
       throw resumePreparationBlocked(threadId, 'paginated history changed before resume');
     }
+    verifyIndexed();
+    return indexed.size ? verifyIndexed : undefined;
   }
 
   function repairCodexRolloutPath(threadId: string, rolloutPath: string, sqliteHome: string): string {
@@ -1871,7 +1952,8 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     sourcePath: string,
     preferredPath: string,
     threadId: string,
-    opts: { allowSibling: boolean; skipPreferred?: boolean; targetHome: string; sourceSnapshot?: NonEmptyRolloutSnapshot },
+    opts: { allowSibling: boolean; skipPreferred?: boolean; targetHome: string; sourceSnapshot?: NonEmptyRolloutSnapshot;
+      beforePublish?: () => void },
   ): Promise<PrivateRolloutPublication | null> {
     if (samePath(sourcePath, preferredPath)) return null;
     const { targetHome } = opts;
@@ -1879,12 +1961,15 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     const sourceSnapshot = opts.sourceSnapshot ?? readNonEmptyRolloutSnapshot(sourcePath);
     if (!sourceSnapshot) return null;
 
+    opts.beforePublish?.();
     await fsp.mkdir(path.dirname(preferredPath), { recursive: true });
     const tempPath = path.join(
       path.dirname(preferredPath),
       `.${path.basename(preferredPath)}.${randomUUID()}.migration-tmp`,
     );
     try {
+      opts.beforePublish?.();
+      if (opts.beforePublish && !isPathInside(targetHome, tempPath)) return null;
       await fsp.copyFile(sourcePath, tempPath, fs.constants.COPYFILE_EXCL);
       const tempSnapshot = readNonEmptyRolloutSnapshot(tempPath);
       if (
@@ -1895,6 +1980,8 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
 
       const attempts = opts.allowSibling ? MAX_RECOVERY_PATH_ATTEMPTS : 1;
       for (let attempt = 0; attempt < attempts; attempt += 1) {
+        opts.beforePublish?.();
+        if (opts.beforePublish && !isPathInside(targetHome, preferredPath)) return null;
         if (!nonEmptyRolloutStillMatches(sourcePath, sourceSnapshot)) return null;
         let candidate = preferredPath;
         if (opts.skipPreferred) {
@@ -4011,14 +4098,24 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       || name.startsWith('.cindy-state-less-recovery');
   }
 
-  async function rolloutPaths(home: string, threadId?: string, includeArtifacts = false): Promise<string[]> {
+  async function rolloutPaths(home: string, threadId?: string, includeArtifacts = false, requirePrivateDirectories = false): Promise<string[]> {
     const files: string[] = [];
     const visit = async (dir: string, depth: number): Promise<void> => {
       if (depth > 6) return;
       let entries: fs.Dirent[];
-      try { entries = await fsp.readdir(dir, { withFileTypes: true }); }
-      catch { return; }
+      try {
+        if (requirePrivateDirectories && (!(await fsp.lstat(dir, { bigint: true })).isDirectory() || !isPathInside(home, dir))) {
+          throw new Error('Unsafe indexed Codex history directory');
+        }
+        entries = await fsp.readdir(dir, { withFileTypes: true });
+      } catch (error) {
+        if (requirePrivateDirectories && (depth !== 0 || (error as NodeJS.ErrnoException).code !== 'ENOENT')) throw error;
+        return;
+      }
       for (const entry of entries) {
+        if (requirePrivateDirectories && entry.isSymbolicLink()) {
+          throw new Error('Unsafe indexed Codex history entry');
+        }
         if (entry.isDirectory()) await visit(path.join(dir, entry.name), depth + 1);
         else if (entry.isFile() && entry.name.includes('rollout-')
           && (entry.name.endsWith('.jsonl') || (!threadId && entry.name.endsWith('.jsonl.zst')))
