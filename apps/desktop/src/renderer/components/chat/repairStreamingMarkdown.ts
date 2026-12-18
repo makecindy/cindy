@@ -103,14 +103,32 @@ export function repairStreamingMarkdown(md: string): string {
   if (open) {
     return md.endsWith('\n') ? `${md}${fenceMarker}` : `${md}\n${fenceMarker}`;
   }
-  let backticks = 0;
+  let tickWidth = 0;
+  let codeHasBracket = false;
+  let repairFrom = 0;
   for (let i = 0; i < outside.length; i++) {
-    if (outside[i] === '`' && !isEscaped(outside, i)) backticks++;
+    if (outside[i] === '\n') {
+      codeHasBracket = false;
+      repairFrom = 0;
+    }
+    if (tickWidth && outside[i] === '[') codeHasBracket = true;
+    if (outside[i] !== '`' || (!tickWidth && isEscaped(outside, i))) continue;
+    const start = i;
+    while (outside[i + 1] === '`') i++;
+    const width = i - start + 1;
+    if (!tickWidth) {
+      tickWidth = width;
+    } else if (width === tickWidth) {
+      tickWidth = 0;
+      if (codeHasBracket) repairFrom = md.length - (outside.length - i - 1);
+      codeHasBracket = false;
+    }
   }
-  if (backticks % 2 === 1) return md;
-  let t = md;
+  if (tickWidth) return md;
+  let t = md.slice(repairFrom);
   if (t.includes('![')) t = repairTrailingImage(t);
   if (t.includes('](')) t = repairTrailingLink(t);
+  t = md.slice(0, repairFrom) + t;
   t = balanceEmphasis(t, '**');
   t = balanceEmphasis(t, '*');
   return t;
