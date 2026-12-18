@@ -63,7 +63,7 @@ import {
   COPY_TEXT_TO_CLIPBOARD_CHANNEL,
   type CopyTextToClipboardParams,
 } from '../shared/textClipboard';
-import type { ByokRetryStatus, ByokStatus } from '../shared/modelAccess.js';
+import type { ByokGroupQuotaSnapshot, ByokRetryStatus, ByokStatus } from '../shared/modelAccess.js';
 import type { LocalPluginOauthRequest, LocalPluginSecretRequest } from '../shared/pluginOauth';
 import { REMOTE_VIEWER } from '../shared/remoteDesktopViewer';
 import { DEVICE_TERMINAL } from '../shared/deviceTerminal';
@@ -2702,6 +2702,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   ): Promise<void> => ipcRenderer.invoke('builtin-api-key-remove', providerId, ownerScope),
 
   modelAccess: {
+    getByokGroupQuota: (): Promise<ByokGroupQuotaSnapshot | null> => ipcRenderer.invoke('model-access:byok-group-quota'),
     getByokStatus: (): Promise<ByokStatus> => ipcRenderer.invoke('model-access:byok-status'),
     retryByok: (pluginId?: string): Promise<ByokRetryStatus> => pluginId === undefined
       ? ipcRenderer.invoke('model-access:byok-retry')

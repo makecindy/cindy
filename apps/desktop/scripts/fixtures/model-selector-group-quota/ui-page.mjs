@@ -1,0 +1,82 @@
+import assert from 'node:assert/strict';
+
+export default {
+  name: 'model-selector-group-quota', entry: './fixture.tsx', viewport: { width: 720, height: 520 },
+  real: 'Production ModelSelector, UnifiedModelPanel, UnifiedModelRow, quota badge and Radix Popover',
+  notCovered: 'Live auth, live model-access server, and OS browser navigation',
+  stubs: {
+    'src/renderer/contexts/AuthContext': { partial: 'export const useOptionalAuthUser = () => ({ id: "fixture-user", membershipKind: "org", orgId: "fixture-org" });' },
+    'src/renderer/hooks/useAgentCapabilities': { partial: 'const state = { capabilities: { hasFastMode: false, availableModels: [], effortLevels: [{ id: "medium", displayName: "Medium" }], permissionModes: [] }, loading: false, error: null }; export const useAgentCapabilities = () => state;' },
+    'src/renderer/hooks/useProviders': { partial: 'export const useProviders = () => window.groupQuotaFixture.local;' },
+    'src/renderer/hooks/useDeviceProviders': { partial: 'export const useDeviceProviders = () => window.groupQuotaFixture.empty;' },
+    'src/renderer/hooks/useDevicesProviders': { partial: 'export const useDevicesProviders = (ids) => new Map(ids.map((id) => [id, window.groupQuotaFixture.empty]));' },
+    'src/renderer/features/provider-group/useLocalProviderGroups': { partial: 'export const useLocalProviderGroups = () => ({});' },
+  },
+  cases: {
+    default: { about: 'Only the exact limited model in the unlocked organization catalog shows a badge' },
+    locked: { about: 'An application-locked organization catalog shows its application banner without requesting quota' },
+    states: { about: 'All four quota states including the usage link when exhausted' },
+  },
+  async check(page, ui) {
+    const calls = () => page.evaluate(() => window.groupQuotaFixture.calls);
+    assert.equal((await calls()).requests, 0);
+    await page.locator('[data-quota-picker-trigger] button').first().click();
+    await page.locator('[data-rail-item="all"]').click();
+    await page.locator('[data-picker-sub-tab=":all"]').click();
+    const list = page.getByRole('listbox');
+    const badges = list.locator('[data-byok-group-quota]');
+    const detail = page.locator('[data-byok-group-quota-details]');
+    const locked = ui.case === 'locked';
+    const states = ui.case === 'states';
+    await list.getByRole('option', { name: /GPT-6.3 Astra/ }).waitFor();
+    await list.getByRole('option', { name: /GPT-5.5/ }).waitFor();
+    if (locked) {
+      assert.equal(await list.locator('[data-upstream-application-row]').count(), 3);
+      await list.getByRole('button', { name: '去申请' }).waitFor();
+      assert.equal((await calls()).requests, 0);
+      assert.equal(await badges.count(), 0);
+      await ui.capture('locked');
+      return;
+    }
+    if (states) await page.getByRole('button', { name: 'OpenAI-Codex', exact: true }).click();
+    const green = badges.filter({ hasText: '1,180' });
+    await green.waitFor();
+    assert.equal(await badges.count(), states ? 4 : 1);
+    if (!states) await ui.capture('unlocked');
+    if (states) {
+      const exhausted = list.locator('[data-byok-group-quota="exhausted"]');
+      await exhausted.scrollIntoViewIfNeeded();
+      await ui.capture('four-states');
+      await exhausted.click();
+      await detail.getByRole('button', { name: '查看用量' }).waitFor();
+      const bounds = await detail.boundingBox();
+      const height = await page.evaluate(() => window.innerHeight);
+      assert.ok(bounds && bounds.y >= 0 && bounds.y + bounds.height <= height);
+      await ui.capture('exhausted');
+      await detail.getByRole('button', { name: '查看用量' }).click();
+      assert.equal((await calls()).external.length, 1);
+      assert.deepEqual((await calls()).choices, []);
+      return;
+    }
+    await green.hover();
+    await detail.getByText('OpenAI-Codex · GPT-6.3 Astra').waitFor();
+    await detail.getByText('GPT-6.3 Astra Preview').waitFor();
+    assert.equal(await detail.getAttribute('data-side'), 'top');
+    await green.click();
+    await page.mouse.move(4, 4);
+    await ui.capture('details');
+    assert.equal(await detail.count(), 1);
+    await page.keyboard.press('Escape');
+    await detail.waitFor({ state: 'hidden' });
+    await list.waitFor();
+    for (const key of ['Enter', 'Space']) {
+      await green.focus();
+      await page.keyboard.press(key);
+      await detail.waitFor();
+      await page.keyboard.press('Escape');
+      await detail.waitFor({ state: 'hidden' });
+    }
+    assert.equal((await calls()).requests, 1);
+    assert.deepEqual((await calls()).choices, []);
+  },
+};
