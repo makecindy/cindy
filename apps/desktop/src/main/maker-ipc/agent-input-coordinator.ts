@@ -2451,8 +2451,9 @@ export class AgentInputCoordinator {
     const preservesSharedReconnect = liveQuotaSendPending && automaticOrigin;
     const uiContinuation = isUiContinuationItem(item) && !preservesSharedReconnect;
     if (!automaticOrigin) state.orcaReportsStopped = false;
-    const recoveringReport = state.recovery?.kind === 'queue-head'
-      ? queueRowAtFront(state.pendingQueue, state.recovery.clientId) : undefined;
+    const existingRecovery = state.recovery;
+    const recoveringReport = existingRecovery?.kind === 'queue-head'
+      ? state.pendingQueue.find((row) => row.clientId === existingRecovery.clientId) : undefined;
     const preservesReportRecovery = item.origin?.kind === 'orca' && Boolean(item.orcaReportDelivery)
       && state.autoResumePending?.reason === 'orca-report-preparation'
       && state.recovery?.kind === 'queue-head'
@@ -3767,10 +3768,21 @@ export class AgentInputCoordinator {
     if (!target || target.held === true || !this.acceptsQueueHold(state, clientId)) {
       return this.getProjection(sessionId);
     }
+    const previousDispatchHead = this.queueDispatchHead(state);
     target.held = true;
     this.pauseBypassInputs.delete(target);
+    const nextDispatchHead = this.queueDispatchHead(state);
+    this.reconcileDisplacedQueueHeadWaits(state);
     this.emit(sessionId);
-    this.scheduleDrain(sessionId, 'hold-set');
+    this.scheduleDrain(
+      sessionId,
+      previousDispatchHead !== nextDispatchHead &&
+        previousDispatchHead &&
+        (this.botCapabilityRefreshWaits.has(previousDispatchHead) ||
+          this.botRouteIdleWaits.has(previousDispatchHead))
+        ? 'bot-capability-refresh-head-moved'
+        : 'hold-set',
+    );
     this.scheduleExternalTurnRetryIfNeeded(sessionId, state, 'hold-set');
     return this.getProjection(sessionId);
   }
@@ -3782,6 +3794,7 @@ export class AgentInputCoordinator {
       : state.pendingQueue.find((item) => item.clientId === clientId);
     assertSharedTaskQueueMutation(getDeviceLinkInvokeContext()?.sharedTask, sessionId, 'input.withdraw', target);
     if (clientId !== undefined && target?.held !== true) return this.getProjection(sessionId);
+    const previousDispatchHead = this.queueDispatchHead(state);
     let cleared = false;
     for (const item of target ? [target] : state.pendingQueue) {
       if (item.held !== true) continue;
@@ -3789,8 +3802,18 @@ export class AgentInputCoordinator {
       cleared = true;
     }
     if (!cleared) return this.getProjection(sessionId);
+    const nextDispatchHead = this.queueDispatchHead(state);
+    this.reconcileDisplacedQueueHeadWaits(state);
     this.emit(sessionId);
-    this.scheduleDrain(sessionId, 'hold-released');
+    this.scheduleDrain(
+      sessionId,
+      previousDispatchHead !== nextDispatchHead &&
+        previousDispatchHead &&
+        (this.botCapabilityRefreshWaits.has(previousDispatchHead) ||
+          this.botRouteIdleWaits.has(previousDispatchHead))
+        ? 'bot-capability-refresh-head-moved'
+        : 'hold-released',
+    );
     this.scheduleExternalTurnRetryIfNeeded(sessionId, state, 'hold-released');
     return this.getProjection(sessionId);
   }
@@ -4117,6 +4140,7 @@ export class AgentInputCoordinator {
     }
     const recoveryRow = recovery.kind === 'queue-head'
       ? queueRowAtFront(state.pendingQueue, recovery.clientId) : undefined;
+    const hadFrontQueueHead = recovery.kind === 'queue-head' && Boolean(recoveryRow);
     const reportPreparation = opts?.auto && previousAutoResumeInfo?.reason === 'orca-report-preparation'
       && recoveryRow?.orcaReportDelivery && !recoveryRow.orcaReportDelivery.recoveryBlocked;
     const startupAdmission = opts?.auto && isStartupTakeoverReason(previousAutoResumeInfo?.reason);
@@ -4152,7 +4176,13 @@ export class AgentInputCoordinator {
     }
     if (opts?.beforeMutation) {
       await opts.beforeMutation();
-      if (this.getState(sessionId).recovery !== recovery)
+      const latest = this.getState(sessionId);
+      if (
+        latest.recovery !== recovery ||
+        (hadFrontQueueHead &&
+          recovery.kind === 'queue-head' &&
+          !queueRowAtFront(latest.pendingQueue, recovery.clientId))
+      )
         return { projection: this.getProjection(sessionId), outcome: 'superseded' };
     }
     if (opts?.expectedTailRecoveryId !== undefined
@@ -4179,7 +4209,13 @@ export class AgentInputCoordinator {
           error: errorMessage(err),
         });
       }
-      if (this.getState(sessionId).recovery !== recovery) {
+      const latestAfterClose = this.getState(sessionId);
+      if (
+        latestAfterClose.recovery !== recovery ||
+        (hadFrontQueueHead &&
+          recovery.kind === 'queue-head' &&
+          !queueRowAtFront(latestAfterClose.pendingQueue, recovery.clientId))
+      ) {
         return { projection: this.getProjection(sessionId), outcome: 'superseded' };
       }
       if (opts?.expectedTailRecoveryId !== undefined
@@ -4887,33 +4923,17 @@ export class AgentInputCoordinator {
     const previousHead = state.pendingQueue[0];
     const previousDispatchHead = this.queueDispatchHead(state);
     state.pendingQueue = next;
-    if (this.clearDisplacedQueueHeadWait(state)) {
+    const displaced = this.reconcileDisplacedQueueHeadWaits(state);
+    if (displaced.queueHeadWait) {
       this.scheduleDrain(sessionId, 'account-wait-head-moved');
     }
-    if (
-      state.remoteStartupLease &&
-      !queueRowAtFront(state.pendingQueue, state.remoteStartupLease.clientId)
-    ) {
-      this.cancelRemoteStartupLease(state, { clearProjection: true });
-      if (state.recovery?.kind === 'queue-head' && !queueRowAtFront(state.pendingQueue, state.recovery.clientId)) {
-        state.recovery = null;
-        state.error = null;
-        clearErrorProjectionSignals(state);
-      }
-    }
-    if (previousHead !== next[0]) {
+    if (previousHead !== next[0] || previousDispatchHead !== this.queueDispatchHead(state)) {
       this.scheduleDrain(sessionId,
         [previousHead, previousDispatchHead].some(row => row && (this.botCapabilityRefreshWaits.has(row) || this.botRouteIdleWaits.has(row)))
           ? 'bot-capability-refresh-head-moved'
           : 'queue-moved');
-    } else if (previousDispatchHead !== this.queueDispatchHead(state)) {
-      this.scheduleDrain(sessionId, 'queue-moved');
     }
-    if (
-      state.credentialSwitchWait &&
-      !queueRowAtFront(state.pendingQueue, state.credentialSwitchWait.clientId)
-    ) {
-      this.clearCredentialSwitchWait(state);
+    if (displaced.credentialSwitchWait) {
       this.scheduleDrain(sessionId, 'credential-switch-wait-displaced');
     }
     this.emit(sessionId);
@@ -8115,7 +8135,10 @@ export class AgentInputCoordinator {
     if (state?.recovery !== recovery || recovery.kind !== 'queue-head' ||
       !queueRowAtFront(state.pendingQueue, recovery.clientId)) return;
     state.recovery = null;
-    if (this.queueHeadWaits.get(recovery) === null) state.error = null;
+    if (this.queueHeadWaits.get(recovery) === null) {
+      state.error = null;
+      clearErrorProjectionSignals(state);
+    }
     this.scheduleDrain(sessionId, reason);
     this.emit(sessionId);
   }
@@ -8124,9 +8147,49 @@ export class AgentInputCoordinator {
     const recovery = state.recovery;
     if (recovery?.kind !== 'queue-head' || !this.queueHeadWaits.has(recovery) ||
       queueRowAtFront(state.pendingQueue, recovery.clientId)) return false;
-    if (this.queueHeadWaits.get(recovery) === null) state.error = null;
+    if (this.queueHeadWaits.get(recovery) === null) {
+      state.error = null;
+      clearErrorProjectionSignals(state);
+    }
     state.recovery = null;
     return true;
+  }
+
+  private reconcileDisplacedQueueHeadWaits(state: SessionInputState): {
+    queueHeadWait: boolean;
+    remoteStartupLease: boolean;
+    credentialSwitchWait: boolean;
+  } {
+    const queueHeadWait = this.clearDisplacedQueueHeadWait(state);
+    let remoteStartupLease = false;
+    if (
+      state.remoteStartupLease &&
+      state.activeTurn?.item?.clientId !== state.remoteStartupLease.clientId &&
+      !queueRowAtFront(state.pendingQueue, state.remoteStartupLease.clientId)
+    ) {
+      const leaseClientId = state.remoteStartupLease.clientId;
+      this.cancelRemoteStartupLease(state, { clearProjection: true });
+      remoteStartupLease = true;
+      if (
+        state.recovery?.kind === 'queue-head' &&
+        state.recovery.clientId === leaseClientId &&
+        !queueRowAtFront(state.pendingQueue, state.recovery.clientId)
+      ) {
+        state.recovery = null;
+        state.error = null;
+        clearErrorProjectionSignals(state);
+        state.stickyError = null;
+      }
+    }
+    let credentialSwitchWait = false;
+    if (
+      state.credentialSwitchWait &&
+      !queueRowAtFront(state.pendingQueue, state.credentialSwitchWait.clientId)
+    ) {
+      this.clearCredentialSwitchWait(state);
+      credentialSwitchWait = true;
+    }
+    return { queueHeadWait, remoteStartupLease, credentialSwitchWait };
   }
 
   onBotRouteIdleBoundary(sessionId: string): void {
@@ -8164,7 +8227,7 @@ export class AgentInputCoordinator {
       latest.credentialSwitchRetryGeneration = null;
       if (latest.generation !== generation) return;
       if (!latest.credentialSwitchWait) return;
-      if (latest.pendingQueue.length === 0) {
+      if (!queueRowAtFront(latest.pendingQueue, latest.credentialSwitchWait.clientId)) {
         this.clearCredentialSwitchWait(latest);
         this.emit(sessionId);
         return;
@@ -10460,8 +10523,9 @@ export class AgentInputCoordinator {
   discardRemoteReadRecovery(sessionId: string, token: number, completedOrError: boolean | string): void {
     const state = this.getState(sessionId);
     if (!isNetworkRecoveryCandidateCurrent(state, token)) return;
-    const discarded = state.recovery?.kind === 'queue-head'
-      ? queueRowAtFront(state.pendingQueue, state.recovery.clientId) : undefined;
+    const recovery = state.recovery;
+    const discarded = recovery?.kind === 'queue-head'
+      ? state.pendingQueue.find((row) => row.clientId === recovery.clientId) : undefined;
     if (discarded) {
       state.pendingQueue.splice(state.pendingQueue.indexOf(discarded), 1);
       this.maybePersistQueueSnapshot(sessionId);

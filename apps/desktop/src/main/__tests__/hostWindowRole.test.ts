@@ -20,6 +20,7 @@ import { isMainShellWindowUrl } from '../cindy-brain/scheduleSlot.js';
 import { createHostIpcProxy, registerHostIpcProxies } from '../host-ipc-proxy.js';
 import { startHostEventBridge } from '../host-delegation.js';
 import { createHostWindowRoles, nativeWindowPublicKey } from '../hostWindowRoleCore.js';
+import { contributionHandoffMessage } from '../plugin-contributions/contributionHandoffProofCore.js';
 import { isTrustedAppRendererWindowForLocation } from '../security/trustedAppRenderer.js';
 import { markAppContentWindow } from '../windowFocusClassifier.js';
 
@@ -189,6 +190,26 @@ it.each(['', 'malformed', 'x'.repeat(43)])('never signs without a canonical stre
   const f = await fixture(true, challenge);
   await f.page().invoke();
   expect(f.calls[0]).not.toHaveProperty('windowBinding');
+});
+
+it('lets only the original document sign a contribution handoff bound to its Host stream and account generation', async () => {
+  const f = await fixture();
+  const page = f.page();
+  await page.invoke();
+  const opened = f.open.mock.results[0]!;
+  const handoff = (opened.type === 'return' ? opened.value : undefined)!.contributionHandoff;
+  const binding = handoff.binding();
+  expect(binding).toMatchObject({ instance: 'host', streamId: f.streamId, windowRole: 'main', dataOwnerId: 'account', ownerGeneration: 7 });
+  const unsigned = { version: 1 as const, ...binding, accountDigest: 'e'.repeat(64), profile: 'profile', challenge: 'C'.repeat(43), handoffId: 'handoff',
+    journalDigest: 'none', sealedAt: 1 };
+  const proof = handoff.signContributionHandoff(unsigned);
+  expect(verify(null, Buffer.from(contributionHandoffMessage(unsigned)), nativeWindowPublicKey, Buffer.from(proof, 'base64url'))).toBe(true);
+  for (const forged of [{ documentId: 'other' }, { streamId: 'other' }, { instance: 'other' }, { ownerGeneration: 8 },
+    { windowRole: 'secondary' as const }, { connectionGeneration: binding.connectionGeneration + 1 }]) {
+    expect(() => handoff.signContributionHandoff({ ...unsigned, ...forged })).toThrow('Original Host window retired');
+  }
+  page.destroy();
+  expect(() => handoff.signContributionHandoff(unsigned)).toThrow();
 });
 
 it('keeps the legacy document body when the stream has not negotiated progress', async () => {

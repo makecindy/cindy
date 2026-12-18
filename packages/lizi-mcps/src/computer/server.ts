@@ -68,6 +68,44 @@ function normalizedHotkeyChord(keys: readonly string[]): string {
   return [...canonical].sort().join('+');
 }
 
+export const SECURE_FIELD_MESSAGES = {
+  SECURE_FIELD: 'This element is a password field. Cindy does not let the agent type into password fields.',
+  SECURE_FIELD_CHECK_UNAVAILABLE: 'Cindy could not verify whether the target is a password field, so text input was not sent.',
+} as const;
+
+export function isTextEntryStep(name: ComputerMcpToolName, parsedData: Record<string, unknown>): boolean {
+  return name === 'type_text'
+    || name === 'set_value'
+    || (name === 'press_key' && isPrintableKeyPress(parsedData))
+    || isPasteShortcut(name, parsedData);
+}
+
+function isPasteShortcut(name: ComputerMcpToolName, parsedData: Record<string, unknown>): boolean {
+  const strings = (value: unknown) => Array.isArray(value)
+    ? value.filter((item): item is string => typeof item === 'string')
+    : [];
+  const keys = name === 'hotkey'
+    ? strings(parsedData.keys)
+    : name === 'press_key' && typeof parsedData.key === 'string'
+      ? [parsedData.key, ...strings(parsedData.modifiers)]
+      : [];
+  const chord = new Set(normalizedHotkeyChord(keys).split('+'));
+  return (chord.has('v') && (chord.has('cmd') || chord.has('ctrl'))) || (chord.has('insert') && chord.has('shift'));
+}
+
+function isPrintableKeyPress(parsedData: Record<string, unknown>): boolean {
+  const key = typeof parsedData.key === 'string' ? parsedData.key : '';
+  if (key.length === 0) return false;
+  const modifiers = Array.isArray(parsedData.modifiers)
+    ? parsedData.modifiers
+        .filter((modifier): modifier is string => typeof modifier === 'string')
+        .map((modifier) => HOTKEY_ALIASES[modifier.trim().toLowerCase()] ?? modifier.trim().toLowerCase())
+    : [];
+  if (modifiers.includes('cmd') || modifiers.includes('win')) return false;
+  if (modifiers.includes('ctrl') && !modifiers.includes('alt')) return false;
+  return Array.from(key).length === 1 || key.trim().toLowerCase() === 'space';
+}
+
 const SESSION_HOTKEY_BLOCKLIST: ReadonlySet<string> = new Set([
   ['cmd', 'ctrl', 'q'],
   ['cmd', 'shift', 'q'],
@@ -2203,39 +2241,6 @@ export function createComputerMcpServer(
     );
   }
 
-  function isTextEntryStep(name: ComputerMcpToolName, parsedData: Record<string, unknown>): boolean {
-    return name === 'type_text'
-      || name === 'set_value'
-      || (name === 'press_key' && isPrintableKeyPress(parsedData))
-      || isPasteShortcut(name, parsedData);
-  }
-
-  function isPasteShortcut(name: ComputerMcpToolName, parsedData: Record<string, unknown>): boolean {
-    const strings = (value: unknown) => Array.isArray(value)
-      ? value.filter((item): item is string => typeof item === 'string')
-      : [];
-    const keys = name === 'hotkey'
-      ? strings(parsedData.keys)
-      : name === 'press_key' && typeof parsedData.key === 'string'
-        ? [parsedData.key, ...strings(parsedData.modifiers)]
-        : [];
-    const chord = new Set(normalizedHotkeyChord(keys).split('+'));
-    return (chord.has('v') && (chord.has('cmd') || chord.has('ctrl'))) || (chord.has('insert') && chord.has('shift'));
-  }
-
-  function isPrintableKeyPress(parsedData: Record<string, unknown>): boolean {
-    const key = typeof parsedData.key === 'string' ? parsedData.key : '';
-    if (key.length === 0) return false;
-    const modifiers = Array.isArray(parsedData.modifiers)
-      ? parsedData.modifiers
-          .filter((modifier): modifier is string => typeof modifier === 'string')
-          .map((modifier) => HOTKEY_ALIASES[modifier.trim().toLowerCase()] ?? modifier.trim().toLowerCase())
-      : [];
-    if (modifiers.includes('cmd') || modifiers.includes('win')) return false;
-    if (modifiers.includes('ctrl') && !modifiers.includes('alt')) return false;
-    return Array.from(key).length === 1 || key.trim().toLowerCase() === 'space';
-  }
-
   async function checkSecureField(
     name: ComputerMcpToolName,
     parsedData: Record<string, unknown>,
@@ -2260,7 +2265,7 @@ export function createComputerMcpServer(
         errorCode: 'SECURE_FIELD',
         data: {
           tool: name,
-          message: 'This element is a password field. Cindy does not let the agent type into password fields.',
+          message: SECURE_FIELD_MESSAGES.SECURE_FIELD,
           hint: 'Call request_input_handoff with this pid and window as target so the user fills it from their phone or another computer; leave the window as it is until it ends.',
         },
       },
@@ -2298,7 +2303,7 @@ export function createComputerMcpServer(
           errorCode: 'SECURE_FIELD_CHECK_UNAVAILABLE',
           data: {
             tool: name,
-            message: 'Cindy could not verify whether the target is a password field, so text input was not sent.',
+            message: SECURE_FIELD_MESSAGES.SECURE_FIELD_CHECK_UNAVAILABLE,
             detail: err instanceof Error ? err.message : String(err),
             hint: 'Check Computer Use host status and permissions before retrying text input.',
           },
