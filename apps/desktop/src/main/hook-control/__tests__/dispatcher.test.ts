@@ -7438,7 +7438,7 @@ describe('durable Hook input', () => {
     const file = path.join(folder, 'inbox.sqlite');
     const sqlite = new Database(file);
     sqlite.exec('CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER, status TEXT DEFAULT "active"); CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY REFERENCES sessions(id), payload TEXT NOT NULL, updated_at INTEGER NOT NULL);');
-    sqlite.exec(readFileSync(new URL('../../../../drizzle/0182_task_inbox_ingress.sql', import.meta.url), 'utf8'));
+    sqlite.exec(readFileSync(new URL('../../../../drizzle/0183_task_inbox_ingress.sql', import.meta.url), 'utf8'));
     const db = {
       drizzle: drizzle(sqlite),
       query: async (sql: string, params: unknown[] = []) => sqlite.prepare(sql).all(...params),

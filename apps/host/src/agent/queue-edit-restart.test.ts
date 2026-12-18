@@ -23,8 +23,8 @@ function seed(dir: string) {
         chatMessage: { clientId: 'head', role: 'user', content: 'A' } };
       db.prepare('INSERT INTO agent_input_queue_snapshots(session_id, payload, updated_at) VALUES (?, ?, ?)').run(id, JSON.stringify([item]), Date.now());
     }
-    db.exec(readFileSync(new URL('../../../desktop/drizzle/0182_task_inbox_ingress.sql', import.meta.url), 'utf8'));
-    db.exec(readFileSync(new URL('../../../desktop/drizzle/0184_task_inbox_wait.sql', import.meta.url), 'utf8'));
+    db.exec(readFileSync(new URL('../../../desktop/drizzle/0183_task_inbox_ingress.sql', import.meta.url), 'utf8'));
+    db.exec(readFileSync(new URL('../../../desktop/drizzle/0185_task_inbox_wait.sql', import.meta.url), 'utf8'));
   } finally { db.close(); }
 }
 

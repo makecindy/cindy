@@ -1865,7 +1865,7 @@ describe('durable Hook recovery', () => {
     const folder = mkdtempSync(path.join(tmpdir(), 'hook-manager-queue-'));
     const sqlite = new Database(path.join(folder, 'inbox.sqlite'));
     sqlite.exec('CREATE TABLE sessions (id TEXT PRIMARY KEY, cleared_at INTEGER, status TEXT DEFAULT "active"); CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY REFERENCES sessions(id), payload TEXT NOT NULL, updated_at INTEGER NOT NULL);');
-    sqlite.exec(readFileSync(new URL('../../../../drizzle/0182_task_inbox_ingress.sql', import.meta.url), 'utf8'));
+    sqlite.exec(readFileSync(new URL('../../../../drizzle/0183_task_inbox_ingress.sql', import.meta.url), 'utf8'));
     sqlite.exec('CREATE TABLE messages (id TEXT, session_id TEXT, client_id TEXT, role TEXT, content TEXT, tool_use_id TEXT, agent_meta TEXT, agent_kind TEXT, rewind_at INTEGER, created_at INTEGER, UNIQUE(session_id, client_id)); INSERT INTO sessions(id) VALUES (\'task\');');
     const db = { drizzle: drizzle(sqlite), query: async (sql: string, args: unknown[] = []) => sqlite.prepare(sql).all(...args),
       queryOne: async (sql: string, args: unknown[] = []) => sqlite.prepare(sql).get(...args),

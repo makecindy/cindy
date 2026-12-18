@@ -957,7 +957,7 @@ describe('db worker tx handlers', () => {
       await seedSession(client, 's1');
       await seedSession(client, 's2');
       await client.exec('CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY REFERENCES sessions(id), payload TEXT NOT NULL, updated_at INTEGER NOT NULL)');
-      const migration = fs.readFileSync(path.resolve('drizzle/0182_task_inbox_ingress.sql'), 'utf8');
+      const migration = fs.readFileSync(path.resolve('drizzle/0183_task_inbox_ingress.sql'), 'utf8');
       for (const statement of migration.split('--> statement-breakpoint')) {
         if (statement.trim()) await client.exec(statement);
       }
