@@ -1430,6 +1430,7 @@
     "zoomOut": "Zoom out",
     "fit": "Fit to window",
     "display": "Display",
+    "displayNumber": "Display {{number}}",
     "followWindow": "Follow the active window",
     "moveWindowHere": "Move the active window here",
     "windowOnDisplay": "Window on {{display}} · Switch",
@@ -1599,6 +1600,7 @@
     },
     "lockOnExitHintPrivacy": "Shows the privacy screen when you exit, so AI can keep working; touching the computer locks it.",
     "lockedEnablePrivacyHint": "To let AI keep using this computer while you're away, turn on the privacy screen in its Settings → General → When You're Away.",
+    "standbyDragHint": "If {{app}} is missing, drag it from the floating guide or Finder into the permission list in System Settings, then turn it on.",
     "revealCurrentApp": "Show {{app}} in Finder",
     "openPermissionInNewWindow": "Open in a new window"
   },
@@ -19817,6 +19819,7 @@
         "agentSwitch": {
           "usage-limit": "{{from}} hit its usage limit; continued on {{to}}",
           "auth": "{{from}} is signed out; continued on {{to}}",
+          "source-unavailable": "{{from}} is unavailable; continued on {{to}}",
           "unavailable": "Couldn’t reach {{from}}; continued on {{to}}",
           "overload": "{{from}} was overloaded; continued on {{to}}",
           "failed": "{{from}} ran into a problem; continued on {{to}}"
@@ -27905,6 +27908,9 @@
     "verifyAccountAria": "Verify {{name}} in the browser",
     "verifyAccountDetail": "The service asks you to verify this account in your browser before it can be used. Its quota appears once you finish and come back.",
     "loginIdentityMismatch": "You signed in to a different account. Sign in again and choose the account shown in this row.",
+    "switchAccount": "Switch account",
+    "switchAccountDetail": "Switch from {{previous}} to the signed-in account {{current}}? All sessions linked to the previous account will use the new account and its quota the next time they run.",
+    "useSignedIn": "Use signed-in account",
     "loginSignedInAs": "Sign-in account mismatch · now {{identity}}",
     "loginSignedInElsewhere": "The command line is still signed in to another account, so signing in again won't switch it. Sign out in the command line first, then choose Sign in again. For an account you added separately, remove it and add it again.",
     "unassigned": "Account not assigned",

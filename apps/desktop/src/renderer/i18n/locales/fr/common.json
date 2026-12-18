@@ -1448,6 +1448,7 @@
     "zoomOut": "Zoom arrière",
     "fit": "Ajuster à la fenêtre",
     "display": "Écran",
+    "displayNumber": "Écran {{number}}",
     "followWindow": "Suivre la fenêtre active",
     "moveWindowHere": "Déplacer la fenêtre active ici",
     "windowOnDisplay": "Fenêtre sur {{display}} · Afficher",
@@ -1618,6 +1619,7 @@
     },
     "lockOnExitHintPrivacy": "Affiche l'écran de confidentialité à la sortie pour que l'IA continue de travailler ; toucher l'ordinateur le verrouille.",
     "lockedEnablePrivacyHint": "Pour que l'IA continue d'utiliser cet ordinateur en votre absence, activez l'écran de confidentialité dans ses Paramètres → Général → En votre absence.",
+    "standbyDragHint": "Si {{app}} est absente, faites-la glisser du guide flottant ou du Finder vers la liste des autorisations des Réglages Système, puis activez-la.",
     "revealCurrentApp": "Afficher {{app}} dans le Finder",
     "openPermissionInNewWindow": "Ouvrir dans une autre fenêtre"
   },
@@ -19986,6 +19988,7 @@
         "agentSwitch": {
           "usage-limit": "{{from}} a atteint sa limite d'utilisation ; poursuite sur {{to}}",
           "auth": "{{from}} est déconnecté ; poursuite sur {{to}}",
+          "source-unavailable": "{{from}} n'est pas disponible ; poursuite sur {{to}}",
           "unavailable": "Impossible de joindre {{from}} ; poursuite sur {{to}}",
           "overload": "{{from}} était surchargé ; poursuite sur {{to}}",
           "failed": "{{from}} a rencontré un problème ; poursuite sur {{to}}"
@@ -28232,6 +28235,9 @@
     "verifyAccountAria": "Vérifier {{name}} dans le navigateur",
     "verifyAccountDetail": "Le service demande de vérifier ce compte dans votre navigateur avant de l’utiliser. Son quota s’affiche une fois la vérification terminée.",
     "loginIdentityMismatch": "Vous avez utilisé un autre compte. Reconnectez-vous avec le compte affiché sur cette ligne.",
+    "switchAccount": "Changer de compte",
+    "switchAccountDetail": "Passer de {{previous}} au compte connecté {{current}} ? Toutes les tâches liées à l’ancien compte utiliseront le nouveau compte et son quota à leur prochaine exécution.",
+    "useSignedIn": "Utiliser le compte connecté",
     "loginSignedInAs": "Le compte ne correspond pas · actuellement {{identity}}",
     "loginSignedInElsewhere": "La ligne de commande est toujours connectée à un autre compte : se reconnecter ne le changera pas. Déconnectez-vous d’abord dans la ligne de commande, puis choisissez Se reconnecter. Pour un compte ajouté séparément, retirez-le puis ajoutez-le à nouveau.",
     "unassigned": "Compte non attribué",

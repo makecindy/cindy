@@ -1418,6 +1418,7 @@
     "zoomOut": "축소",
     "fit": "창에 맞춤",
     "display": "디스플레이",
+    "displayNumber": "디스플레이 {{number}}",
     "followWindow": "활성 창 따라가기",
     "moveWindowHere": "활성 창을 이 화면으로 이동",
     "windowOnDisplay": "{{display}}에 창이 있습니다 · 전환",
@@ -1586,6 +1587,7 @@
     },
     "lockOnExitHintPrivacy": "종료하면 프라이버시 화면을 표시하여 AI가 계속 작업할 수 있습니다. 컴퓨터를 건드리면 잠깁니다.",
     "lockedEnablePrivacyHint": "자리를 비운 동안에도 AI가 이 컴퓨터를 계속 사용하게 하려면, 이 컴퓨터의 “설정 → 일반 → 자리를 비울 때”에서 프라이버시 화면을 켜세요.",
+    "standbyDragHint": "{{app}} 앱이 없으면 안내 창이나 Finder에서 시스템 설정의 권한 목록으로 드래그한 다음 스위치를 켜세요.",
     "revealCurrentApp": "Finder에서 {{app}} 보기",
     "openPermissionInNewWindow": "새 윈도우에서 열기"
   },
@@ -19714,6 +19716,7 @@
         "agentSwitch": {
           "usage-limit": "{{from}}이(가) 사용량 한도에 도달해 {{to}}에서 이어서 진행했습니다",
           "auth": "{{from}}의 로그인이 만료되어 {{to}}에서 이어서 진행했습니다",
+          "source-unavailable": "{{from}}을(를) 사용할 수 없어 {{to}}에서 이어서 진행했습니다",
           "unavailable": "{{from}}에 연결할 수 없어 {{to}}에서 이어서 진행했습니다",
           "overload": "{{from}}의 서비스가 혼잡해 {{to}}에서 이어서 진행했습니다",
           "failed": "{{from}}에서 문제가 생겨 {{to}}에서 이어서 진행했습니다"
@@ -27745,6 +27748,9 @@
     "verifyAccountAria": "브라우저에서 {{name}} 확인",
     "verifyAccountDetail": "이 계정을 사용하려면 서비스에서 브라우저 확인을 요구합니다. 확인 후 Cindy로 돌아오면 할당량이 표시됩니다.",
     "loginIdentityMismatch": "선택한 계정과 다른 계정으로 로그인했습니다. 다시 로그인하여 이 행에 표시된 계정을 선택하세요.",
+    "switchAccount": "계정 전환",
+    "switchAccountDetail": "{{previous}}에서 현재 로그인한 {{current}} 계정으로 전환할까요? 기존 계정에 연결된 모든 작업은 다음 실행부터 새 계정과 해당 할당량을 사용합니다.",
+    "useSignedIn": "현재 계정 사용",
     "loginSignedInAs": "로그인 계정 불일치 · 현재 {{identity}}",
     "loginSignedInElsewhere": "명령줄이 아직 다른 계정으로 로그인되어 있어 다시 로그인해도 계정이 바뀌지 않습니다. 먼저 명령줄에서 로그아웃한 다음 '다시 로그인'을 선택하세요. 따로 추가한 계정은 제거한 뒤 다시 추가하세요.",
     "unassigned": "계정 미배정",

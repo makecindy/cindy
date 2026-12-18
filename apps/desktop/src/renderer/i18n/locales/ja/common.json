@@ -1418,6 +1418,7 @@
     "zoomOut": "縮小",
     "fit": "ウィンドウに合わせる",
     "display": "ディスプレイ",
+    "displayNumber": "ディスプレイ {{number}}",
     "followWindow": "アクティブなウインドウに追従",
     "moveWindowHere": "アクティブなウインドウをこの画面に移動",
     "windowOnDisplay": "ウインドウは {{display}} にあります · 切り替える",
@@ -1586,6 +1587,7 @@
     },
     "lockOnExitHintPrivacy": "終了時にプライバシースクリーンを表示し、AI は作業を続けられます。パソコンに触れるとロックされます。",
     "lockedEnablePrivacyHint": "離席中もこのパソコンを AI に使わせるには、このパソコンの「設定 → 一般 → 離席中」でプライバシースクリーンをオンにしてください。",
+    "standbyDragHint": "{{app}} が表示されない場合は、ガイドまたは Finder からシステム設定の権限リストにドラッグし、スイッチをオンにしてください。",
     "revealCurrentApp": "{{app}} を Finder に表示",
     "openPermissionInNewWindow": "新しいウインドウで開く"
   },
@@ -19714,6 +19716,7 @@
         "agentSwitch": {
           "usage-limit": "{{from}} が使用量の上限に達したため、{{to}} で続行しました",
           "auth": "{{from}} のログインが切れたため、{{to}} で続行しました",
+          "source-unavailable": "{{from}} が利用できないため、{{to}} で続行しました",
           "unavailable": "{{from}} に接続できないため、{{to}} で続行しました",
           "overload": "{{from}} のサービスが混雑しているため、{{to}} で続行しました",
           "failed": "{{from}} で問題が起きたため、{{to}} で続行しました"
@@ -27745,6 +27748,9 @@
     "verifyAccountAria": "ブラウザで {{name}} を確認",
     "verifyAccountDetail": "このアカウントを使うには、サービス側がブラウザでの確認を求めています。確認して Cindy に戻るとクォータが表示されます。",
     "loginIdentityMismatch": "選択したアカウントとは別のアカウントにログインしました。もう一度ログインし、この行に表示されているアカウントを選択してください。",
+    "switchAccount": "アカウントを切り替える",
+    "switchAccountDetail": "{{previous}} からログイン中の {{current}} に切り替えますか？元のアカウントに紐づくすべてのタスクは、次回の実行から新しいアカウントとその利用枠を使います。",
+    "useSignedIn": "ログイン中のアカウントを使う",
     "loginSignedInAs": "ログインアカウントが異なります · 現在は {{identity}}",
     "loginSignedInElsewhere": "コマンドラインがまだ別のアカウントでログインしているため、再ログインしても切り替わりません。先にコマンドラインでログアウトしてから「再ログイン」を選んでください。個別に追加したアカウントは、削除してから追加し直してください。",
     "unassigned": "アカウント未割り当て",

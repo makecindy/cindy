@@ -116,6 +116,31 @@ test('cloud group detail reads through the host path with pagination and option 
   assert.deepEqual(f.writes, []);
 });
 
+test('cloud group detail requires the trusted session issuer and account in the human actor externalId', async t => {
+  const f = await fixture(t);
+  const a = await f.window('main');
+  const ticket = await a.start();
+  const get = () => a.post('maker:bot-group:get', { args: [f.groupId], documentTicket: ticket });
+  const trusted = await get();
+  assert.equal(trusted.status, 200, JSON.stringify(trusted.body));
+  assert.equal(trusted.body.result.ok, true);
+  assert.deepEqual(trusted.body.result.group.messages.map((m: { sequence: number }) => m.sequence), [2, 5, 8]);
+  f.person.externalId = `https://other.invalid#${f.ownerId}`;
+  const foreignIssuer = await get();
+  assert.equal(foreignIssuer.status, 403);
+  assert.equal(foreignIssuer.body.error.code, 'PERMISSION_DENIED');
+  f.person.externalId = `${f.issuer}#other`;
+  const foreignAccount = await get();
+  assert.equal(foreignAccount.status, 403);
+  assert.equal(foreignAccount.body.error.code, 'PERMISSION_DENIED');
+  f.person.externalId = `${f.issuer}#${f.ownerId}`;
+  const restored = await get();
+  assert.equal(restored.status, 200, JSON.stringify(restored.body));
+  assert.equal(restored.body.result.ok, true);
+  assert.deepEqual(restored.body.result.group.messages.map((m: { sequence: number }) => m.sequence), [2, 5, 8]);
+  assert.deepEqual(f.writes, []);
+});
+
 test('cloud group detail refuses foreign tickets, devices and retired windows', async t => {
   const f = await fixture(t);
   const a = await f.window('main'), b = await f.window('secondary');

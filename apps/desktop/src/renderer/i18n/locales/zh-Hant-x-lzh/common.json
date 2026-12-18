@@ -1418,6 +1418,7 @@
     "zoomOut": "縮之",
     "fit": "適視窗",
     "display": "顯示器",
+    "displayNumber": "顯示器 {{number}}",
     "followWindow": "隨窗換屏",
     "moveWindowHere": "移此窗至本屏",
     "windowOnDisplay": "窗在 {{display}} · 前往",
@@ -1586,6 +1587,7 @@
     },
     "lockOnExitHintPrivacy": "退出遠端桌面後覆以隱私畫面，AI 可續作；有人觸機即鎖屏。",
     "lockedEnablePrivacyHint": "欲令 AI 於君離座時續用此機，可於其「規制 → 通則 → 離座之時」中啟隱私畫面。",
+    "standbyDragHint": "若未見「{{app}}」，自浮窗或 Finder 拖入系統權限之列，啟其開關。",
     "revealCurrentApp": "於 Finder 中顯示 {{app}}",
     "openPermissionInNewWindow": "另啟一窗"
   },
@@ -19705,6 +19707,7 @@
         "agentSwitch": {
           "usage-limit": "{{from}} 耗用達上限，已易 {{to}} 續之",
           "auth": "{{from}} 登入已失效，已易 {{to}} 續之",
+          "source-unavailable": "{{from}} 現不可用，已易 {{to}} 續之",
           "unavailable": "{{from}} 連之不通，已易 {{to}} 續之",
           "overload": "{{from}} 之服繁忙，已易 {{to}} 續之",
           "failed": "{{from}} 有恙，已易 {{to}} 續之"
@@ -27745,6 +27748,9 @@
     "verifyAccountAria": "於瀏覽器中驗 {{name}}",
     "verifyAccountDetail": "服務方請先於瀏覽器中驗此號，方可用之。驗畢返 Cindy，即見其餘額。",
     "loginIdentityMismatch": "所登非所選帳號。請重登，選此列所示帳號。",
+    "switchAccount": "切換帳號",
+    "switchAccountDetail": "欲由 {{previous}} 改用今所登入之 {{current}} 乎？凡繫於原帳號之差事，再行時皆用新帳號及其限額。",
+    "useSignedIn": "用此帳號",
     "loginSignedInAs": "登入帳號不符 · 今為 {{identity}}",
     "loginSignedInElsewhere": "命令列猶登他號，重登不能易之。請先於命令列登出，復點「重登」；另增之號，可移出而復增。",
     "unassigned": "帳號待定",

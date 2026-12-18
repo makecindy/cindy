@@ -13,9 +13,13 @@ import { useDeviceModelGroups } from '@/features/model-groups/remoteModelGroups'
 import { getPermissionModeLabel } from '@/lib/permissionModeCycle';
 import { extractIpcError, mapIpcErrorToI18nKey } from '@/utils/ipcError';
 import { modelCatalogKey } from '../../../shared/controlledModelCatalog';
+import { findModelGroupRoute, modelGroupRouteEffort } from '../../../shared/modelGroups';
 import { isPluginEngineSelectable } from '../../../shared/pluginEngines';
 import { orcaTeamEngineName } from './OrcaTeamEngineMark';
-import { WorkerRuntimeContextConfirmationRequired, WorkerRuntimePartial, WorkerRuntimeUnavailable, workerRuntimeFeatures } from './existingWorkerRuntime';
+import {
+  changeWorkerRouteTaskEffort, pickWorkerMergedRoute, selectWorkerModelGroup,
+  WorkerRuntimeContextConfirmationRequired, WorkerRuntimePartial, WorkerRuntimeUnavailable, workerRuntimeFeatures,
+} from './existingWorkerRuntime';
 import type { ExistingWorkerRuntimeState } from './useExistingWorkerRuntime';
 import type { WorkerTeamExistingMember } from './workerTeamDraft';
 import { useWorkerModelName } from './workerModelName';
@@ -135,6 +139,11 @@ export function ExistingWorkerRuntimeFields({ member, editor, blocked, leadDevic
     modelEditable, modelLoading, permissionLoading, modelReadOnlyReason, readOnlyReason, displayAgent, vendorKey, permissionAgent,
   } = controls;
   const fallbackMode = mode ? getPermissionModeLabel(t, mode, permissionModes ?? [], permissionAgent) : '—';
+  const selectedRoute = draft?.group && groups ? findModelGroupRoute(groups, draft.group) : null;
+  const shownEffort = draft?.group
+    ? draft.routeTaskEffort ?? (selectedRoute ? modelGroupRouteEffort(selectedRoute) : null) ?? draft.effort ?? ''
+    : draft?.effort ?? '';
+  const runtimeBaseline = loaded ? loaded.read.pending ?? loaded.read.effective : null;
 
   return (
     <>
@@ -152,7 +161,7 @@ export function ExistingWorkerRuntimeFields({ member, editor, blocked, leadDevic
             unifiedAgents={features.engine ? builtin : [displayAgent]}
             vendorKey={vendorKey} deviceId={catalogDeviceId}
             modelId={draft.model} currentProviderId={draft.providerId}
-            effort={draft.effort ?? ''} fastMode={draft.fastMode}
+            effort={shownEffort} fastMode={draft.fastMode}
             agentDevice={draft.agentDeviceId ? {
               deviceId: draft.agentDeviceId,
               name: agentDevices.find(device => device.deviceId === draft.agentDeviceId)?.name ?? null,
@@ -164,8 +173,8 @@ export function ExistingWorkerRuntimeFields({ member, editor, blocked, leadDevic
               catalogHostDeviceId: taskDeviceId ?? undefined,
               selfDeviceId: localId,
             } : undefined}
-            onModelChange={model => editor.changeRuntime({ ...draft, model, group: null })}
-            onEffortChange={effort => editor.changeRuntime({ ...draft, effort })}
+            onModelChange={model => editor.changeRuntime({ ...draft, model, group: null, routeTaskEffort: null })}
+            onEffortChange={effort => editor.changeRuntime(changeWorkerRouteTaskEffort(draft, effort))}
             onFastModeChange={fastMode => editor.changeRuntime({ ...draft, fastMode })}
             onUnifiedSelect={choice => {
               const agentKind = choice.engine === 'cc' ? 'claude-code' : choice.engine;
@@ -174,17 +183,19 @@ export function ExistingWorkerRuntimeFields({ member, editor, blocked, leadDevic
                 || (!features.relocate && agentDeviceId !== worker?.agentDeviceId)) return false;
               editor.changeRuntime({
                 ...draft, agentKind, providerId: choice.providerId, model: choice.modelId, agentDeviceId,
-                effort: choice.effort ?? null, fastMode: choice.fast, group: null,
+                effort: choice.effort ?? null, fastMode: choice.fast, group: null, routeTaskEffort: null,
               });
               return true;
             }}
             modelGroups={canReadGroups && groups ? {
               config: groups, active: draft.group,
-              onSelect: group => editor.changeRuntime({ ...draft, group }),
-              onPickMerged: (group, context) => editor.changeRuntime({
-                ...draft, group, effort: context.effort ?? null, fastMode: context.fastMode ?? false,
-              }),
-              onDetach: () => { editor.changeRuntime({ ...draft, group: null }); return Promise.resolve(true); },
+              taskEffort: {
+                value: draft.routeTaskEffort,
+                onChange: effort => editor.changeRuntime(changeWorkerRouteTaskEffort(draft, effort)),
+              },
+              onSelect: group => editor.changeRuntime(selectWorkerModelGroup(draft, group, runtimeBaseline)),
+              onPickMerged: (group, context) => editor.changeRuntime(pickWorkerMergedRoute(draft, group, context, runtimeBaseline)),
+              onDetach: () => { editor.changeRuntime({ ...draft, group: null, routeTaskEffort: null }); return Promise.resolve(true); },
             } : undefined}
             pluginEngines={features.engine ? {
               engines: pluginPicker.engines.filter(engine => (!engine.deviceId || features.relocate
@@ -194,7 +205,7 @@ export function ExistingWorkerRuntimeFields({ member, editor, blocked, leadDevic
               onSelect: selection => {
                 editor.changeRuntime({
                   agentKind: 'acp', agentDeviceId: selection.deviceId ?? null, providerId: selection.providerId,
-                  model: selection.modelId, effort: selection.effort ?? null, fastMode: false, group: null,
+                  model: selection.modelId, effort: selection.effort ?? null, fastMode: false, group: null, routeTaskEffort: null,
                 });
               },
               readCatalogue: pluginPicker.readCatalogue,
@@ -202,7 +213,7 @@ export function ExistingWorkerRuntimeFields({ member, editor, blocked, leadDevic
             pluginEngineSession={activePlugin && draft.providerId ? {
               engine: activePlugin, engineName: activePlugin.name, providerId: draft.providerId,
               agentDeviceId: draft.agentDeviceId, modelId: draft.model, effort: draft.effort,
-              onSelectModel: (model, effort) => editor.changeRuntime({ ...draft, model, effort: effort ?? draft.effort, fastMode: false, group: null }),
+              onSelectModel: (model, effort) => editor.changeRuntime({ ...draft, model, effort: effort ?? draft.effort, fastMode: false, group: null, routeTaskEffort: null }),
               onSelectEffort: effort => editor.changeRuntime({ ...draft, effort, fastMode: false }),
               readCatalogue: pluginPicker.readCatalogue,
             } : undefined}

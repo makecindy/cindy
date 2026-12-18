@@ -30,6 +30,11 @@ const update = 'maker:bot-group:update', remove = 'maker:bot-group:delete';
 const input = { groupId, name: 'Edited' };
 type Action = Parameters<ReturnType<typeof createRoomGrantSource>>[2];
 
+const tokenFor = (issuer: string, subject: string) => {
+  const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url');
+  return `${encode({ alg: 'none', typ: 'JWT' })}.${encode({ iss: issuer, sub: subject })}.sig`;
+};
+
 async function fixture(t: TestContext) {
   const dir = realpathSync.native(await mkdtemp(join(tmpdir(), 'group-rooms-')));
   const previous = process.env.CINDY_HOST_APP_DATA_DIR;
@@ -52,7 +57,7 @@ async function fixture(t: TestContext) {
       telegram: 'closed', discord: 'unused', feishu: 'closed' }),
   }, () => state.held);
   const lease = occupancy.admission!;
-  const ownerId = 'original';
+  const ownerId = 'original', issuer = 'https://auth.test';
   configureHostOwner({ userDataDir: profile, ownerId, mode: 'cloud' });
   configureAppDataDir(dir);
   const owner = getActiveDataOwnerPushStamp();
@@ -74,7 +79,7 @@ async function fixture(t: TestContext) {
     occupancy.release();
     await rm(dir, { recursive: true, force: true });
   });
-  const person = { id: self, externalId: ownerId, kind: 'human', name: 'Human' };
+  const person = { id: self, externalId: `${issuer}#${ownerId}`, kind: 'human', name: 'Human' };
   const member = { ...person, ownerActorId: self, state: 'joined', role: 'owner', guestAccess: 'none', accessRevision: 1 };
   const bot = { ...member, kind: 'bot', id: randomUUID(), role: 'member' };
   const room = { id: groupId, kind: 'group', revision: 1, archived: false, state: 'joined' };
@@ -112,7 +117,7 @@ async function fixture(t: TestContext) {
     if (type === 'subscribe') subscribed.resolve();
   }));
   entry = createHostGroupEntry({
-    endpoint: () => 'http://127.0.0.1:' + address.port, token: () => 'fixture', openSocket: async url => client = new WebSocket(url),
+    endpoint: () => 'http://127.0.0.1:' + address.port, token: () => tokenFor(issuer, ownerId), openSocket: async url => client = new WebSocket(url),
     changed: id => changes.push(id), profileHeld: () => state.held, profileHoldGeneration: () => state.generation,
     captureAccess: unexpected,
     async request<T>(route: string, signal: AbortSignal, method = 'GET', body?: unknown, _actor?: string,
@@ -169,7 +174,7 @@ async function fixture(t: TestContext) {
     }
     return { request, life };
   };
-  return { entry, window, state, room, person, member, bot, raw, writes, changes, requests, hold, release: occupancy.release,
+  return { entry, window, state, room, person, member, bot, raw, writes, changes, requests, hold, release: occupancy.release, issuer, ownerId,
     async disconnect() {
       const closed = once(client, 'close');
       peer.terminate();
@@ -506,4 +511,18 @@ test('an aborted request ends its local grant at once', async t => {
   assert.equal(authority.receiptLifetime.aborted, true);
   assert.equal(r.valid(), false);
   assert.throws(() => grant.run(unexpected));
+});
+
+test('human actor externalId matches the trusted session issuer and account subject', async t => {
+  const f = await fixture(t);
+  const request = f.window().request;
+  await request().prepare();
+  f.person.externalId = `${f.issuer}#${f.ownerId}`;
+  await request().prepare();
+  f.person.externalId = `https://other.test#${f.ownerId}`;
+  await assert.rejects(request().prepare(), /\[PERMISSION_DENIED\] Chat identity does not match the active account/);
+  f.person.externalId = `${f.issuer}#other`;
+  await assert.rejects(request().prepare(), /\[PERMISSION_DENIED\]/);
+  f.person.externalId = f.ownerId;
+  await assert.rejects(request().prepare(), /\[PERMISSION_DENIED\]/);
 });

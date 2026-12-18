@@ -1418,6 +1418,7 @@
     "zoomOut": "縮小",
     "fit": "適應視窗",
     "display": "顯示器",
+    "displayNumber": "顯示器 {{number}}",
     "followWindow": "自動跟隨視窗切換螢幕",
     "moveWindowHere": "將目前的視窗移到此螢幕",
     "windowOnDisplay": "視窗在 {{display}} · 切換過去",
@@ -1586,6 +1587,7 @@
     },
     "lockOnExitHintPrivacy": "退出遠端桌面後蓋上隱私畫面，AI 可以繼續工作；有人碰電腦就會鎖定。",
     "lockedEnablePrivacyHint": "想讓 AI 在你離開時繼續使用這台電腦，可以在它的「設定 → 通用 → 離開電腦時」中開啟隱私畫面。",
+    "standbyDragHint": "列表中沒有「{{app}}」？請將授權浮窗中的應用程式拖入系統權限列表，再開啟開關。也可以從 Finder 拖入。",
     "revealCurrentApp": "在 Finder 中顯示 {{app}}",
     "openPermissionInNewWindow": "在新視窗開啟"
   },
@@ -19713,6 +19715,7 @@
         "agentSwitch": {
           "usage-limit": "{{from}} 達到用量上限，已換到 {{to}} 繼續",
           "auth": "{{from}} 登入已失效，已換到 {{to}} 繼續",
+          "source-unavailable": "{{from}} 目前無法使用，已換到 {{to}} 繼續",
           "unavailable": "{{from}} 連不上，已換到 {{to}} 繼續",
           "overload": "{{from}} 的服務繁忙，已換到 {{to}} 繼續",
           "failed": "{{from}} 出了問題，已換到 {{to}} 繼續"
@@ -27745,6 +27748,9 @@
     "verifyAccountAria": "在瀏覽器中驗證 {{name}}",
     "verifyAccountDetail": "服務方要求先在瀏覽器裡驗證這個帳號才能使用。驗證完回到 Cindy，就能看到它的餘額。",
     "loginIdentityMismatch": "登入的帳號與所選帳號不一致。請重新登入，選擇列表中的這個帳號。",
+    "switchAccount": "切換帳號",
+    "switchAccountDetail": "要將 {{previous}} 切換成目前登入的 {{current}} 嗎？所有使用原帳號的任務下次執行時都會使用新帳號及其配額。",
+    "useSignedIn": "使用目前帳號",
     "loginSignedInAs": "登入帳號不符 · 目前是 {{identity}}",
     "loginSignedInElsewhere": "命令列仍登入著另一個帳號，重新登入不會切換帳號。請先在命令列裡登出，再點「重新登入」；單獨新增的帳號可以移出後重新新增。",
     "unassigned": "帳號待分配",

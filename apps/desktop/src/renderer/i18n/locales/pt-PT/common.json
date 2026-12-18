@@ -1448,6 +1448,7 @@
     "zoomOut": "Reduzir",
     "fit": "Ajustar à janela",
     "display": "Ecrã",
+    "displayNumber": "Ecrã {{number}}",
     "followWindow": "Seguir a janela ativa",
     "moveWindowHere": "Mover a janela ativa para aqui",
     "windowOnDisplay": "Janela em {{display}} · Mudar",
@@ -1618,6 +1619,7 @@
     },
     "lockOnExitHintPrivacy": "Mostra o ecrã de privacidade ao sair, para a IA continuar a trabalhar; tocar no computador bloqueia-o.",
     "lockedEnablePrivacyHint": "Para a IA continuar a utilizar este computador enquanto se ausenta, ative o ecrã de privacidade nas respetivas Definições → Geral → Quando se ausenta.",
+    "standbyDragHint": "Se {{app}} não aparecer, arraste a aplicação da janela de ajuda ou do Finder para a lista de permissões nas Definições do Sistema e ative-a.",
     "revealCurrentApp": "Mostrar {{app}} no Finder",
     "openPermissionInNewWindow": "Abrir noutra janela"
   },
@@ -19986,6 +19988,7 @@
         "agentSwitch": {
           "usage-limit": "{{from}} atingiu o limite de utilização; continuação em {{to}}",
           "auth": "A sessão de {{from}} está terminada; continuação em {{to}}",
+          "source-unavailable": "{{from}} está indisponível; continuação em {{to}}",
           "unavailable": "Não foi possível contactar {{from}}; continuação em {{to}}",
           "overload": "{{from}} estava sobrecarregado; continuação em {{to}}",
           "failed": "{{from}} encontrou um problema; continuação em {{to}}"
@@ -28232,6 +28235,9 @@
     "verifyAccountAria": "Verificar {{name}} no navegador",
     "verifyAccountDetail": "O serviço pede que verifique esta conta no navegador antes de a usar. A quota aparece quando terminar e voltar.",
     "loginIdentityMismatch": "Iniciaste sessão noutra conta. Inicia sessão novamente e escolhe a conta apresentada nesta linha.",
+    "switchAccount": "Mudar de conta",
+    "switchAccountDetail": "Mudar de {{previous}} para a conta ativa {{current}}? Na próxima execução, todas as tarefas associadas à conta anterior vão usar a nova conta e a respetiva quota.",
+    "useSignedIn": "Usar a conta atual",
     "loginSignedInAs": "A conta não corresponde · agora {{identity}}",
     "loginSignedInElsewhere": "A linha de comandos ainda tem sessão iniciada noutra conta, por isso iniciar sessão novamente não a muda. Termine primeiro a sessão na linha de comandos e depois escolha Iniciar sessão novamente. Se adicionou a conta separadamente, remova-a e adicione-a de novo.",
     "unassigned": "Conta por atribuir",

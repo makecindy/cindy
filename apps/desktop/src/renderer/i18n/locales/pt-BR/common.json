@@ -1448,6 +1448,7 @@
     "zoomOut": "Diminuir zoom",
     "fit": "Ajustar à janela",
     "display": "Tela",
+    "displayNumber": "Tela {{number}}",
     "followWindow": "Seguir a janela ativa",
     "moveWindowHere": "Mover a janela ativa para cá",
     "windowOnDisplay": "Janela em {{display}} · Alternar",
@@ -1618,6 +1619,7 @@
     },
     "lockOnExitHintPrivacy": "Mostra a tela de privacidade ao sair, para a IA continuar trabalhando; tocar no computador o bloqueia.",
     "lockedEnablePrivacyHint": "Para a IA continuar usando este computador enquanto você está fora, ative a tela de privacidade nas Configurações dele → Geral → Quando você está fora.",
+    "standbyDragHint": "Se {{app}} não aparecer, arraste o app do guia flutuante ou do Finder para a lista de permissões nos Ajustes do Sistema e ative-o.",
     "revealCurrentApp": "Mostrar {{app}} no Finder",
     "openPermissionInNewWindow": "Abrir em outra janela"
   },
@@ -19986,6 +19988,7 @@
         "agentSwitch": {
           "usage-limit": "{{from}} atingiu o limite de uso; continuou em {{to}}",
           "auth": "{{from}} não está autenticado; continuou em {{to}}",
+          "source-unavailable": "{{from}} está indisponível; continuou em {{to}}",
           "unavailable": "Não foi possível acessar {{from}}; continuou em {{to}}",
           "overload": "{{from}} estava sobrecarregado; continuou em {{to}}",
           "failed": "{{from}} teve um problema; continuou em {{to}}"
@@ -28233,6 +28236,9 @@
     "verifyAccountAria": "Verificar {{name}} no navegador",
     "verifyAccountDetail": "O serviço pede que você verifique esta conta no navegador antes de usá-la. A cota aparece quando você terminar e voltar.",
     "loginIdentityMismatch": "Você entrou em outra conta. Entre novamente e escolha a conta exibida nesta linha.",
+    "switchAccount": "Trocar de conta",
+    "switchAccountDetail": "Trocar de {{previous}} para a conta conectada {{current}}? Todas as tarefas vinculadas à conta anterior usarão a nova conta e a cota dela na próxima execução.",
+    "useSignedIn": "Usar conta conectada",
     "loginSignedInAs": "A conta não corresponde · agora {{identity}}",
     "loginSignedInElsewhere": "A linha de comando ainda está conectada a outra conta, então entrar novamente não vai trocá-la. Saia primeiro na linha de comando e depois escolha Entrar novamente. Se você adicionou a conta separadamente, remova-a e adicione-a de novo.",
     "unassigned": "Conta não atribuída",

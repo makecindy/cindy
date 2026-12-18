@@ -1448,6 +1448,7 @@
     "zoomOut": "Alejar",
     "fit": "Ajustar a la ventana",
     "display": "Pantalla",
+    "displayNumber": "Pantalla {{number}}",
     "followWindow": "Seguir la ventana activa",
     "moveWindowHere": "Mover la ventana activa aquí",
     "windowOnDisplay": "Ventana en {{display}} · Cambiar",
@@ -1618,6 +1619,7 @@
     },
     "lockOnExitHintPrivacy": "Muestra la pantalla de privacidad al salir para que la IA siga trabajando; tocar la computadora la bloquea.",
     "lockedEnablePrivacyHint": "Para que la IA siga usando esta computadora mientras no estás, activa la pantalla de privacidad en su Configuración → General → Cuando no estás.",
+    "standbyDragHint": "Si no ves {{app}}, arrástrala desde la guía flotante o el Finder hasta la lista de permisos de Ajustes del Sistema y actívala.",
     "revealCurrentApp": "Mostrar {{app}} en el Finder",
     "openPermissionInNewWindow": "Abrir en otra ventana"
   },
@@ -19986,6 +19988,7 @@
         "agentSwitch": {
           "usage-limit": "{{from}} alcanzó su límite de uso; continúa en {{to}}",
           "auth": "{{from}} no está autenticado; continúa en {{to}}",
+          "source-unavailable": "{{from}} no está disponible; continúa en {{to}}",
           "unavailable": "No se pudo conectar con {{from}}; continúa en {{to}}",
           "overload": "{{from}} estaba sobrecargado; continúa en {{to}}",
           "failed": "{{from}} tuvo un problema; continúa en {{to}}"
@@ -28232,6 +28235,9 @@
     "verifyAccountAria": "Verificar {{name}} en el navegador",
     "verifyAccountDetail": "El servicio pide verificar esta cuenta en el navegador antes de usarla. Su cuota aparecerá cuando termines y vuelvas.",
     "loginIdentityMismatch": "Has iniciado sesión en otra cuenta. Vuelve a iniciar sesión y elige la cuenta que aparece en esta fila.",
+    "switchAccount": "Cambiar de cuenta",
+    "switchAccountDetail": "¿Cambiar de {{previous}} a la cuenta activa {{current}}? Todas las tareas vinculadas a la cuenta anterior usarán la nueva cuenta y su cuota la próxima vez que se ejecuten.",
+    "useSignedIn": "Usar la cuenta activa",
     "loginSignedInAs": "La cuenta no coincide · ahora {{identity}}",
     "loginSignedInElsewhere": "La línea de comandos sigue con la sesión iniciada en otra cuenta, así que volver a iniciar sesión no la cambiará. Cierra primero la sesión en la línea de comandos y luego elige Iniciar sesión nuevamente. Si añadiste la cuenta por separado, quítala y vuelve a añadirla.",
     "unassigned": "Cuenta sin asignar",

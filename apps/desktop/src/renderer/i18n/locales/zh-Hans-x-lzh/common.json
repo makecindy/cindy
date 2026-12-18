@@ -1418,6 +1418,7 @@
     "zoomOut": "缩之",
     "fit": "适窗口",
     "display": "显示器",
+    "displayNumber": "显示器 {{number}}",
     "followWindow": "随窗换屏",
     "moveWindowHere": "移此窗至本屏",
     "windowOnDisplay": "窗在 {{display}} · 前往",
@@ -1586,6 +1587,7 @@
     },
     "lockOnExitHintPrivacy": "退出远程桌面后覆以隐私画面，AI 可续作；有人触机即锁屏。",
     "lockedEnablePrivacyHint": "欲令 AI 于君离座时续用此机，可于其「规制 → 通则 → 离座之时」中启隐私画面。",
+    "standbyDragHint": "若未见「{{app}}」，自浮窗或访达拖入系统权限之列，启其开关。",
     "revealCurrentApp": "于访达中显示 {{app}}",
     "openPermissionInNewWindow": "另启一窗"
   },
@@ -19705,6 +19707,7 @@
         "agentSwitch": {
           "usage-limit": "{{from}} 耗用达上限，已易 {{to}} 续之",
           "auth": "{{from}} 登录已失效，已易 {{to}} 续之",
+          "source-unavailable": "{{from}} 现不可用，已易 {{to}} 续之",
           "unavailable": "{{from}} 连之不通，已易 {{to}} 续之",
           "overload": "{{from}} 之服繁忙，已易 {{to}} 续之",
           "failed": "{{from}} 有恙，已易 {{to}} 续之"
@@ -27745,6 +27748,9 @@
     "verifyAccountAria": "于浏览器中验 {{name}}",
     "verifyAccountDetail": "服务方请先于浏览器中验此号，方可用之。验毕返 Cindy，即见其余额。",
     "loginIdentityMismatch": "所登非所选账号。请重登，选此列所示账号。",
+    "switchAccount": "切换账号",
+    "switchAccountDetail": "欲由 {{previous}} 改用今所登入之 {{current}} 乎？凡系于原账号之差事，再行时皆用新账号及其限额。",
+    "useSignedIn": "用此账号",
     "loginSignedInAs": "登入账号不符 · 今为 {{identity}}",
     "loginSignedInElsewhere": "命令行犹登他号，重登不能易之。请先于命令行登出，复点「重登」；另增之号，可移出而复增。",
     "unassigned": "账号待定",

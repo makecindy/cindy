@@ -1430,6 +1430,7 @@
     "zoomOut": "Perkecil",
     "fit": "Sesuaikan dengan jendela",
     "display": "Monitor",
+    "displayNumber": "Monitor {{number}}",
     "followWindow": "Ikuti jendela aktif",
     "moveWindowHere": "Pindahkan jendela aktif ke sini",
     "windowOnDisplay": "Jendela di {{display}} · Beralih",
@@ -1599,6 +1600,7 @@
     },
     "lockOnExitHintPrivacy": "Menutup layar setelah keluar dari desktop jarak jauh, jadi AI bisa tetap bekerja; begitu ada yang menyentuh komputer, layar terkunci.",
     "lockedEnablePrivacyHint": "Agar AI tetap bisa memakai komputer ini saat kamu pergi, aktifkan penutup layar di “Pengaturan → Umum → Saat kamu pergi” miliknya.",
+    "standbyDragHint": "Jika {{app}} tidak ada, seret app dari panduan mengambang atau Finder ke daftar izin di Pengaturan Sistem, lalu nyalakan sakelarnya.",
     "revealCurrentApp": "Tampilkan {{app}} di Finder",
     "openPermissionInNewWindow": "Buka di jendela baru"
   },
@@ -19798,6 +19800,7 @@
         "agentSwitch": {
           "usage-limit": "{{from}} mencapai batas penggunaan; dilanjutkan dengan {{to}}",
           "auth": "Sesi login {{from}} berakhir; dilanjutkan dengan {{to}}",
+          "source-unavailable": "{{from}} tidak tersedia; dilanjutkan dengan {{to}}",
           "unavailable": "{{from}} tidak dapat dihubungi; dilanjutkan dengan {{to}}",
           "overload": "Layanan {{from}} sibuk; dilanjutkan dengan {{to}}",
           "failed": "{{from}} mengalami masalah; dilanjutkan dengan {{to}}"
@@ -27862,6 +27865,9 @@
     "verifyAccountAria": "Verifikasi {{name}} di browser",
     "verifyAccountDetail": "Layanan meminta kamu memverifikasi akun ini di browser sebelum bisa dipakai. Kuotanya muncul setelah selesai dan kembali.",
     "loginIdentityMismatch": "Akun yang dipakai login berbeda dari akun yang dipilih. Login ulang dan pilih akun di baris ini.",
+    "switchAccount": "Ganti akun",
+    "switchAccountDetail": "Beralih dari {{previous}} ke akun yang sedang masuk, {{current}}? Semua tugas yang tertaut ke akun lama akan menggunakan akun baru dan kuotanya saat dijalankan kembali.",
+    "useSignedIn": "Gunakan akun saat ini",
     "loginSignedInAs": "Akun masuk tidak cocok · sekarang {{identity}}",
     "loginSignedInElsewhere": "Command line masih masuk ke akun lain, jadi masuk lagi tidak akan menggantikannya. Keluar dulu di command line, lalu pilih Masuk lagi. Untuk akun yang kamu tambahkan terpisah, hapus lalu tambahkan lagi.",
     "unassigned": "Akun belum ditetapkan",
