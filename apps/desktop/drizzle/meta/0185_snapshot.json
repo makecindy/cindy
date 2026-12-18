@@ -1,8 +1,8 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "4ff878df-ff28-426b-b36a-630e3cf5f7e8",
-  "prevId": "b6f372f4-c268-4e22-9397-fcf2cf3dd834",
+  "id": "b6f372f4-c268-4e22-9397-fcf2cf3dd834",
+  "prevId": "c7ed842e-b63f-43a6-9641-09be4b8607d3",
   "tables": {
     "account_usage_snapshots": {
       "name": "account_usage_snapshots",
@@ -1673,7 +1673,7 @@
           "primaryKey": false,
           "notNull": true,
           "autoincrement": false,
-          "default": "'🤖'"
+          "default": "'\ud83e\udd16'"
         },
         "avatar_color": {
           "name": "avatar_color",
@@ -3759,6 +3759,24 @@
           ],
           "isUnique": false,
           "where": "\"messages\".\"role\" = 'error' AND \"messages\".\"rewind_at\" IS NULL"
+        },
+        "idx_messages_session_boundary": {
+          "name": "idx_messages_session_boundary",
+          "columns": [
+            "session_id",
+            "created_at"
+          ],
+          "isUnique": false,
+          "where": "\"messages\".\"role\" IN ('context_rebuild', 'agent_switch')"
+        },
+        "idx_messages_session_visible": {
+          "name": "idx_messages_session_visible",
+          "columns": [
+            "session_id",
+            "created_at"
+          ],
+          "isUnique": false,
+          "where": "\"messages\".\"role\" IN ('user', 'assistant') AND \"messages\".\"rewind_at\" IS NULL"
         }
       },
       "foreignKeys": {
@@ -8903,81 +8921,6 @@
           "value": "(\"task_inbox_waits\".\"state\" = 'waiting' AND \"task_inbox_waits\".\"matched_event_id\" IS NULL) OR (\"task_inbox_waits\".\"state\" = 'matched' AND \"task_inbox_waits\".\"matched_event_id\" IS NOT NULL) OR \"task_inbox_waits\".\"state\" = 'cancelled'"
         }
       }
-    },
-    "task_inbox_execution_terminals": {
-      "name": "task_inbox_execution_terminals",
-      "columns": {
-        "session_id": {
-          "name": "session_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "event_id": {
-          "name": "event_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "cleared_at": {
-          "name": "cleared_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
-        "executor_id": {
-          "name": "executor_id",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "result": {
-          "name": "result",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        },
-        "received_at": {
-          "name": "received_at",
-          "type": "integer",
-          "primaryKey": false,
-          "notNull": true,
-          "autoincrement": false
-        }
-      },
-      "indexes": {},
-      "foreignKeys": {
-        "task_inbox_execution_terminals_session_id_sessions_id_fk": {
-          "name": "task_inbox_execution_terminals_session_id_sessions_id_fk",
-          "tableFrom": "task_inbox_execution_terminals",
-          "tableTo": "sessions",
-          "columnsFrom": [
-            "session_id"
-          ],
-          "columnsTo": [
-            "id"
-          ],
-          "onDelete": "cascade",
-          "onUpdate": "no action"
-        }
-      },
-      "compositePrimaryKeys": {
-        "task_inbox_execution_terminals_session_id_executor_id_event_id_pk": {
-          "columns": [
-            "session_id",
-            "executor_id",
-            "event_id"
-          ],
-          "name": "task_inbox_execution_terminals_session_id_executor_id_event_id_pk"
-        }
-      },
-      "uniqueConstraints": {},
-      "checkConstraints": {}
     }
   },
   "views": {},

@@ -2,6 +2,18 @@ import Database from 'better-sqlite3';
 
 import { resolveBetterSqliteNativeBinding } from './betterSqliteFactory.js';
 import type { DbSlimmingScanRequest, ScanAggregateRow } from './dbSlimmingProcessProtocol.js';
+import { BOT_CONTEXT_BOUNDARIES_CTE_SQL } from './worker/opHandlers/toolResultCompactionTx.js';
+
+export const DB_SLIMMING_TOOL_RESULT_MIN_BYTES = 8 * 1024;
+
+export interface DbSlimmingAuxReclaimableSummary {
+  chatCacheMessageCount: number;
+  chatCacheBytes: number;
+  compactableToolResultCount: number;
+  compactableToolResultBytes: number;
+  pruneableSubagentTranscriptCount: number;
+  pruneableSubagentTranscriptBytes: number;
+}
 
 export function readDbSlimmingScan({
   dbFilePath, archivedBeforeMs, includeActiveTasks,
@@ -15,6 +27,62 @@ export function readDbSlimmingScan({
     return db.prepare(DB_SLIMMING_SCAN_SQL).get(
       archivedBeforeMs, archivedBeforeMs, includeActiveTasks ? 1 : 0, archivedBeforeMs,
     ) as ScanAggregateRow;
+  } finally {
+    db.close();
+  }
+}
+
+export function readDbSlimmingAuxSummary(
+  dbFilePath: string,
+  options: { toolResultMinBytes?: number } = {},
+): DbSlimmingAuxReclaimableSummary {
+  const minBytes = Math.max(0, Math.floor(options.toolResultMinBytes ?? DB_SLIMMING_TOOL_RESULT_MIN_BYTES));
+  const db = new Database(dbFilePath, {
+    readonly: true,
+    fileMustExist: true,
+    nativeBinding: resolveBetterSqliteNativeBinding(),
+  });
+  try {
+    const hasTable = (name: string) =>
+      db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name) !== undefined;
+    const hasCol = (table: string, col: string) => hasTable(table)
+      && (db.prepare(`PRAGMA table_info('${table}')`).all() as Array<{ name: string }>).some(c => c.name === col);
+    const readPair = (sql: string, ...params: unknown[]) => {
+      const row = db.prepare(sql).get(...params) as { count: number; bytes: number };
+      return { count: Number(row.count ?? 0), bytes: Number(row.bytes ?? 0) };
+    };
+    const hasBotBoundaryCols = hasCol('sessions', 'source') && hasCol('messages', 'created_at');
+    const chatCache = hasTable('chat_cache_messages')
+      ? readPair('SELECT COUNT(*) AS count, COALESCE(SUM(length(CAST(payload AS BLOB))), 0) AS bytes FROM chat_cache_messages')
+      : { count: 0, bytes: 0 };
+    const toolResults = hasBotBoundaryCols
+      ? readPair(
+        `${BOT_CONTEXT_BOUNDARIES_CTE_SQL}
+         SELECT COUNT(*) AS count, COALESCE(SUM(length(CAST(m.content AS BLOB))), 0) AS bytes
+           FROM messages m JOIN bot_boundaries b ON b.session_id = m.session_id
+          WHERE m.role = 'tool_result' AND m.created_at < b.boundary_at
+            AND length(CAST(m.content AS BLOB)) >= ? AND m.content NOT GLOB '{"type":"tool_result_compacted","version":1,*'`,
+        minBytes,
+      )
+      : { count: 0, bytes: 0 };
+    const transcripts = hasBotBoundaryCols && hasTable('subagent_runs') && hasTable('subagent_transcript_entries')
+      ? readPair(
+        `${BOT_CONTEXT_BOUNDARIES_CTE_SQL}
+         SELECT COUNT(*) AS count, COALESCE(SUM(length(CAST(e.entry AS BLOB))), 0) AS bytes
+           FROM subagent_transcript_entries e
+           JOIN subagent_runs r ON r.id = e.run_id
+           JOIN bot_boundaries b ON b.session_id = r.session_id
+          WHERE r.status IN ('completed', 'failed', 'stopped') AND COALESCE(r.ended_at, r.updated_at) < b.boundary_at`,
+      )
+      : { count: 0, bytes: 0 };
+    return {
+      chatCacheMessageCount: chatCache.count,
+      chatCacheBytes: chatCache.bytes,
+      compactableToolResultCount: toolResults.count,
+      compactableToolResultBytes: toolResults.bytes,
+      pruneableSubagentTranscriptCount: transcripts.count,
+      pruneableSubagentTranscriptBytes: transcripts.bytes,
+    };
   } finally {
     db.close();
   }

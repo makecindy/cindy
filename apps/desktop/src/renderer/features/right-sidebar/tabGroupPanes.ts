@@ -7,17 +7,19 @@ import {
   tabGroupPanelKind,
   type TabGroupId,
 } from '../../../shared/layoutTree';
+import { installedGhostStoragePart } from '../../../shared/pluginIdentity';
 import { useInstalledGhosts } from '@/cindy-brain/useInstalledGhosts';
 import { usePluginUiRegions } from '@/cindy-brain/pluginUiVisibility';
 import { createLogger } from '@/lib/logger';
 import { useSidebarTabWindowsState } from '@/lib/sidebarTabWindowState';
 import {
   hasPanelKind,
+  isPanelKindParked,
   registerPanelKind,
   setPanelKindParked,
   unregisterPanelKind,
 } from '@/panels/registry';
-import { useGlobalTabs, type PluginViewTabState } from './globalTabs';
+import { effectivePluginView, useGlobalTabs, type PluginViewTabState } from './globalTabs';
 import { getBucket, subscribe } from './store';
 import { projectAvailableTabs, buildTabAvailabilities } from './tabAvailability';
 import { tabGroupPanelComponent } from './TabGroupPanel';
@@ -35,6 +37,7 @@ export interface TabGroupPanesInput {
   sessionId: string | null;
   enabled: boolean;
   onChatRoute?: boolean;
+  companionVerificationPending?: boolean;
   remoteHostId: string | null;
   deviceLinkDeviceId?: string | null;
   subagentsAvailable?: boolean;
@@ -77,6 +80,7 @@ export function useTabGroupPanes(input: TabGroupPanesInput): boolean {
     sessionId,
     enabled,
     onChatRoute = true,
+    companionVerificationPending = false,
     remoteHostId,
     deviceLinkDeviceId,
     subagentsAvailable,
@@ -96,9 +100,10 @@ export function useTabGroupPanes(input: TabGroupPanesInput): boolean {
   const poppedOut = useSidebarTabWindowsState();
   const installedGhosts = useInstalledGhosts();
 
-  const { present, globalViewGroups } = useMemo(() => {
+  const { present, globalViewGroups, mainViewGroups } = useMemo(() => {
     const globalViewGroups = new Set<TabGroupId>();
-    if (!enabled) return { present: new Set<EdgeTabGroupId>(), globalViewGroups };
+    const mainViewGroups = new Set<TabGroupId>();
+    if (!enabled) return { present: new Set<EdgeTabGroupId>(), globalViewGroups, mainViewGroups };
     const hidden = Object.keys(poppedOut);
     const availability = buildTabAvailabilities({
       installedGhosts,
@@ -112,14 +117,21 @@ export function useTabGroupPanes(input: TabGroupPanesInput): boolean {
       : [];
     const pinned = projectAvailableTabs(globalTabs, null, availability.global).tabs;
     for (const tab of pinned) {
-      if ((tab.state as PluginViewTabState | null)?.resourceViewId) {
+      const state = tab.state as PluginViewTabState | null;
+      if (state?.resourceViewId) {
         globalViewGroups.add(tabGroupOf(assignments, tab.id));
+      } else if (companionVerificationPending && state && tab.kind === 'plugin-view') {
+        const ghost = installedGhosts.find(candidate => installedGhostStoragePart(candidate) === state.instanceId);
+        if (ghost?.manifest.mainView && effectivePluginView(state, ghost) === 'main') {
+          mainViewGroups.add(tabGroupOf(assignments, tab.id));
+        }
       }
     }
-    return { present: presentEdgeTabGroups({ sessionTabs, globalTabs: pinned, assignments }), globalViewGroups };
+    return { present: presentEdgeTabGroups({ sessionTabs, globalTabs: pinned, assignments }), globalViewGroups, mainViewGroups };
   }, [
     assignments,
     bucket,
+    companionVerificationPending,
     deviceLinkDeviceId,
     enabled,
     globalTabs,
@@ -157,7 +169,8 @@ export function useTabGroupPanes(input: TabGroupPanesInput): boolean {
     const mountedOnChat = mountedOnChatRef.current;
     for (const groupId of EDGE_TAB_GROUP_IDS) {
       const kind = tabGroupPanelKind(groupId);
-      const availableOnRoute = onChatRoute || globalViewGroups.has(groupId);
+      const keepVisible = mainViewGroups.has(groupId) && mountedOnChat.has(groupId) && !isPanelKindParked(kind);
+      const availableOnRoute = onChatRoute || globalViewGroups.has(groupId) || keepVisible;
       if (!present.has(groupId)) mountedOnChat.delete(groupId);
       else if (availableOnRoute) mountedOnChat.add(groupId);
       if (!mountedOnChat.has(groupId)) {
@@ -174,7 +187,7 @@ export function useTabGroupPanes(input: TabGroupPanesInput): boolean {
       setPanelKindParked(kind, !availableOnRoute || !regions.workspace || !regions.tools);
       if (!resettingTabGroups) ensurePaneInTree(groupId);
     }
-  }, [assignments, resettingTabGroups, present, presentKey, globalViewGroups, onChatRoute, layoutRevision, regions.workspace, regions.tools]);
+  }, [assignments, resettingTabGroups, present, presentKey, globalViewGroups, mainViewGroups, onChatRoute, layoutRevision, regions.workspace, regions.tools]);
 
   useEffect(() => {
     const mountedOnChat = mountedOnChatRef.current;

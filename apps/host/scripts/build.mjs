@@ -24,6 +24,7 @@ const { HOST_PACKAGE_ENDPOINTS, HOST_PACKAGE_MAIN, HOST_PACKAGE_SHIM, isElectron
 const { asciiHostEntry, hostAsciiOptions } = tsxRequire('./host-package-ascii.ts', import.meta.url);
 const { buildReviewPdfEntries } = await tsImport('./host-package-pdf.ts', import.meta.url);
 const { stageWindowsAtomicRenameHelper } = await tsImport('./host-package-ci.ts', import.meta.url);
+const { stageHostTreeObserver } = await tsImport('./host-package-tree-observer.ts', import.meta.url);
 const { pruneHostPackagedRuntime, shouldSkipHostRuntimeDependency } = await tsImport('./host-package-prune.ts', import.meta.url);
 
 const repo = fileURLToPath(new URL('../../..', import.meta.url));
@@ -192,6 +193,14 @@ try {
     await fs.copyFile(path.join(cwd, 'dist', file), path.join(resources, 'ssh-managers', file));
   }
   if (process.platform === 'darwin') await fs.copyFile(path.join(host, 'app.cindy.host.plist'), path.join(resources, 'app.cindy.host.plist'));
+  const bootHelper = path.join(bin, 'cindy-boot');
+  if (process.platform === 'darwin') {
+    execFileSync('/usr/bin/xcrun', ['swiftc', '-O', ...(region === 'cn' ? ['-D', 'CINDY_CN'] : []),
+      path.join(host, 'native/CindyBoot.swift'), '-o', bootHelper], { stdio: 'inherit' });
+  } else if (process.platform === 'linux') {
+    const script = await fs.readFile(path.join(host, 'native/cindy-boot.py'), 'utf8');
+    await fs.writeFile(bootHelper, script.replace('@REGION@', region), { mode: 0o755 });
+  }
   await fs.cp(web, path.join(resources, 'web'), { recursive: true, dereference: true });
   await fs.cp(path.join(desktop, 'drizzle'), path.join(resources, 'drizzle'), {
     recursive: true, filter: file => !/[/\\]meta[/\\]\d+_snapshot\.json$/.test(file),
@@ -214,6 +223,8 @@ try {
   await fs.mkdir(path.join(resources, 'native'));
   await stageSqliteVec(path.join(desktop, 'native', 'sqlite-vec', platformKey, vec),
     path.join(resources, 'native', vec), process.env.CINDY_HOST_SQLITE_VEC_PATH);
+  await stageHostTreeObserver({ destination: path.join(resources, 'native', 'cindy-tree-observer'),
+    platform: process.platform, arch: process.arch });
 
   metadata.harnesses = harnessSelection.harnesses;
   for (const name of harnessSelection.harnesses) {
@@ -332,6 +343,18 @@ try {
     ? '@echo off\r\n"%~dp0bin\\node.exe" "%~dp0bin\\host.mjs" %*\r\n'
     : '#!/bin/sh\nset -eu\nHOST_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)\nexec "$HOST_ROOT/bin/node" "$HOST_ROOT/bin/host.mjs" "$@"\n';
   await fs.writeFile(path.join(staging, process.platform === 'win32' ? 'cindy-host.cmd' : 'cindy-host'), launcher, { mode: 0o755 });
+  if (process.platform === 'linux' || process.platform === 'darwin') {
+    await fs.copyFile(path.join(host, 'native/unattended-assistant.mjs'), path.join(bin, 'unattended-assistant.mjs'));
+    for (const action of ['enable', 'disable']) {
+      const entry = `#!/bin/sh
+set -eu
+unset NODE_OPTIONS NODE_PATH CDPATH
+cd -P "$(/usr/bin/dirname "$0")"
+exec ./bin/node ./bin/unattended-assistant.mjs ${action}
+`;
+      await fs.writeFile(path.join(staging, action + '-unattended.command'), entry, { mode: 0o755 });
+    }
+  }
   await fs.writeFile(path.join(staging, 'runtime-dependencies.json'), JSON.stringify(Object.fromEntries(dependencyRecords), null, 2) + '\n');
   await fs.writeFile(path.join(staging, 'client-migration.json'), JSON.stringify(clientMigrationContract) + '\n');
   await fs.writeFile(path.join(staging, 'release.json'), JSON.stringify(metadata, null, 2) + '\n');

@@ -147,6 +147,36 @@ describe('useTabGroupPanes', () => {
     expect(hasPanelKind('tab-group:left')).toBe(false);
   });
 
+  it('伙伴核验时只保留已显示的全局主视图，离开聊天后仍停放', () => {
+    installedGhostsMock.list = [{ enabled: true, manifest: {
+      id: 'alpha', name: 'Alpha', mainView: { html: 'index.html', open: 'sidebar', side: 'left' },
+    } }];
+    const tab = addGlobalPluginTab('alpha', { view: 'main', groupId: 'left' })!;
+    const { result, rerender } = renderHook(
+      ({ chat, pending }) => useTabGroupPanes({
+        sessionId: null, enabled: true, onChatRoute: chat, companionVerificationPending: pending, remoteHostId: null,
+      }),
+      { initialProps: { chat: false, pending: true } },
+    );
+    expect(hasPanelKind('tab-group:left')).toBe(false);
+    rerender({ chat: true, pending: false });
+    expect(hasPanelKind('tab-group:left')).toBe(true);
+    rerender({ chat: false, pending: true });
+    expect(isPanelKindParked('tab-group:left')).toBe(false);
+    expect(result.current).toBe(false);
+    rerender({ chat: true, pending: false });
+    expect(isPanelKindParked('tab-group:left')).toBe(false);
+    rerender({ chat: false, pending: false });
+    expect(isPanelKindParked('tab-group:left')).toBe(true);
+    rerender({ chat: false, pending: true });
+    expect(isPanelKindParked('tab-group:left')).toBe(true);
+    rerender({ chat: true, pending: false });
+    rerender({ chat: false, pending: true });
+    act(() => removeGlobalTab(tab.id));
+    expect(hasPanelKind('tab-group:left')).toBe(false);
+    expect(setLayout).toHaveBeenCalledTimes(1);
+  });
+
   describe('离开聊天路由(onChatRoute=false)', () => {
     const renderPanes = (initial: { enabled?: boolean; onChatRoute: boolean }) =>
       renderHook(

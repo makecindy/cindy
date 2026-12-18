@@ -326,6 +326,57 @@ it.each(['get_provider_usage_history', 'get_provider_group'])('requires usage in
   expect(call).toHaveBeenCalledOnce();
 });
 
+it('requires discovery permission for host_devices without a session and suppresses revoked replies', async () => {
+  const f = fixture();
+  let revoke = false;
+  const listDevices = vi.fn(async () => {
+    if (revoke) f.ghost.enabled = false;
+    return {
+      devices: [
+        { deviceId: 'local', deviceName: 'Local', local: true, online: true, available: true },
+        { deviceId: 'studio-1', deviceName: 'Studio', local: false, online: true, available: true },
+      ],
+      crossDeviceAvailable: true,
+    };
+  });
+  const ports: PluginHostToolPorts = { ...f.ports, createRuntime: (_server, caller) => {
+    const server = createXdtHelperMcpServer(
+      { hostServices: { list: () => ({ scope: 'local', services: [] }), listDevices }, authorizeCall: authorizePluginHostToolCall },
+      { agentKind: 'codex', workingDir: '', hostCaller: caller },
+    );
+    return { ...server.hostTools, close: () => server.close() };
+  } };
+  const request = (args: Record<string, unknown> = {}) => handlePluginHostToolRequest('dashboard', {
+    type: 'host-tool-request', server: 'cindy_helper', tool: 'host_devices', args,
+  }, () => true, ports);
+
+  f.ghost.manifest.agent!.hostTools = ['usage'];
+  expect(code(await request())).toBe('PERMISSION_DENIED');
+  f.ghost.manifest.agent!.hostTools = ['history'];
+  expect(code(await request())).toBe('PERMISSION_DENIED');
+  expect(listDevices).not.toHaveBeenCalled();
+
+  f.ghost.manifest.agent!.hostTools = ['discovery'];
+  expect(code(await request({ extra: true }))).toBe('INVALID_ARGS');
+  expect(listDevices).not.toHaveBeenCalled();
+
+  const allowed = await request();
+  expect(allowed.isError).not.toBe(true);
+  expect(JSON.parse(allowed.content[0].type === 'text' ? allowed.content[0].text : '{}')).toMatchObject({
+    ok: true,
+    crossDeviceAvailable: true,
+    devices: [
+      { deviceId: 'local', local: true, online: true, available: true },
+      { deviceId: 'studio-1', local: false, online: true, available: true },
+    ],
+  });
+
+  revoke = true;
+  const late = await request();
+  expect(code(late)).toBe('PERMISSION_DENIED');
+  expect(JSON.stringify(late)).not.toContain('studio-1');
+});
+
 describe('installed group approval', () => {
   it.each([
     { server: 'cindy_helper', tool: 'list_sessions', group: 'history', args: { limit: 10 } },

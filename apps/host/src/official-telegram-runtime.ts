@@ -62,13 +62,15 @@ interface OfficialTelegramRuntimePorts extends Omit<Parameters<typeof createHost
 
 export function hostOfficialHookConnection(
   id: string, config: SlackHookConfigState,
-  urls: Pick<OfficialTelegramRuntimePorts, 'getTelegramUrl' | 'getFeishuUrl' | 'getDiscordUrl' | 'getWecomUrl'>,
+  urls: Pick<OfficialTelegramRuntimePorts, 'getTelegramUrl' | 'getFeishuUrl' | 'getDiscordUrl' | 'getWecomUrl' | 'getDingtalkUrl'>,
 ): HookConnectionConfig | null {
   let channel: { name: string; url: string; enabled: boolean };
   if (id.endsWith(':discord')) {
     channel = { name: 'Discord', url: urls.getDiscordUrl?.() ?? '', enabled: config.discordEnabled };
   } else if (id.endsWith(':wecom')) {
     channel = { name: 'WeCom', url: urls.getWecomUrl?.() ?? '', enabled: config.wecomEnabled };
+  } else if (id.endsWith(':dingtalk')) {
+    channel = { name: 'DingTalk', url: urls.getDingtalkUrl?.() ?? '', enabled: config.dingtalkEnabled };
   } else if (id.endsWith(':feishu')) {
     channel = { name: 'Feishu', url: urls.getFeishuUrl?.() ?? '', enabled: config.feishuEnabled };
   } else if (id.endsWith(':telegram')) {
@@ -127,7 +129,8 @@ export function createHostOfficialTelegramRuntime(ports: OfficialTelegramRuntime
         try {
           assertCurrent();
           const config = store.get();
-          return config.telegramEnabled || config.feishuEnabled || config.discordEnabled || config.wecomEnabled ? store : null;
+          return config.telegramEnabled || config.feishuEnabled || config.discordEnabled || config.wecomEnabled ||
+            config.dingtalkEnabled ? store : null;
         } catch { return null; }
       };
       const workspaceSync = createProjectWorkspaceSync({

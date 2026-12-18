@@ -24,7 +24,7 @@ import {
   asWechatIlinkError,
   chunkWechatText,
   filterWechatMarkdown,
-  WECHAT_MEDIA_MAX_BYTES,
+  type WechatUploadRequest,
   WechatIlinkError,
   type WechatAuthorizationEvent,
   type WechatCredentials,
@@ -818,20 +818,13 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     if (!contextToken) return { ok: false, reason: 'SEND_FAIL' };
     let uploadedSuccessfully = false;
     try {
-      const local = await readOutboundWechatFile(absPath, displayName);
-      epoch.scope?.assertCurrent();
-      opts?.assertCurrent?.();
-      if (this.#compatibilityDisabled || epoch.signal.aborted) {
-        return { ok: false, reason: 'SEND_FAIL' };
-      }
-      const uploaded = await epoch.transport.uploadMedia(
-        {
-          peerId: userId,
-          bytes: local.bytes,
-          fileName: local.fileName,
-          kind: local.kind,
-        },
-        epoch.signal,
+      const check = () => {
+        epoch.scope?.assertCurrent();
+        opts?.assertCurrent?.();
+        if (this.#compatibilityDisabled || epoch.signal.aborted) throw new Error('WECHAT_SEND_STALE');
+      };
+      const uploaded = await withOutboundWechatFile(absPath, displayName, check, local =>
+        epoch.transport.uploadMedia({ peerId: userId, ...local }, epoch.signal),
       );
       uploadedSuccessfully = true;
       epoch.scope?.assertCurrent();
@@ -2009,19 +2002,12 @@ export class WechatIM extends BaseIM implements RichChannelIM {
     }
     for (const media of mediaItems) {
       this.#assertSendEpochCurrent(bindingEpoch, signal);
-      const local = await readOutboundWechatFile(media.absPath);
-      this.#assertSendEpochCurrent(bindingEpoch, signal);
-      await sendDelayedNotice();
-      this.#assertSendEpochCurrent(bindingEpoch, signal);
-      const uploaded = await transport.uploadMedia(
-        {
-          peerId,
-          bytes: local.bytes,
-          fileName: local.fileName,
-          kind: local.kind,
-        },
-        signal,
-      );
+      const check = () => this.#assertSendEpochCurrent(bindingEpoch, signal);
+      const uploaded = await withOutboundWechatFile(media.absPath, undefined, check, async local => {
+        await sendDelayedNotice();
+        check();
+        return transport.uploadMedia({ peerId, ...local }, signal);
+      });
       this.#assertSendEpochCurrent(bindingEpoch, signal);
       await transport.sendMedia(
         {
@@ -2359,14 +2345,12 @@ function parseOutboxMedia(raw: string): OutboxMedia[] {
   return value as OutboxMedia[];
 }
 
-async function readOutboundWechatFile(
+async function withOutboundWechatFile<T>(
   absPath: string,
-  displayName?: string,
-): Promise<{
-  bytes: Uint8Array;
-  fileName: string;
-  kind: 'image' | 'video' | 'file';
-}> {
+  displayName: string | undefined,
+  check: () => void,
+  upload: (input: Omit<WechatUploadRequest, 'peerId'>) => Promise<T>,
+): Promise<T> {
   if (!path.isAbsolute(absPath)) {
     throw Object.assign(new Error('WeChat outbound path must be absolute.'), {
       code: 'ENOENT',
@@ -2385,20 +2369,39 @@ async function readOutboundWechatFile(
         code: 'WECHAT_FILE_EMPTY',
       });
     }
-    if (stat.size > WECHAT_MEDIA_MAX_BYTES) {
-      throw Object.assign(new Error('WeChat outbound file exceeds 5 MB.'), {
+    if (!Number.isSafeInteger(stat.size + 16)) {
+      throw Object.assign(new Error('WeChat outbound file size is not representable.'), {
         code: 'WECHAT_FILE_TOO_LARGE',
       });
     }
-    const bytes = await handle.readFile();
-    if (bytes.byteLength !== stat.size) {
-      throw new Error('WECHAT_OUTBOUND_FILE_CHANGED');
-    }
-    return {
-      bytes,
-      fileName: sanitizeOutboundFileName(displayName ?? path.basename(absPath)),
-      kind: detectOutboundWechatKind(bytes),
+    const fileName = sanitizeOutboundFileName(displayName ?? path.basename(absPath));
+    const read = async (offset: number, length: number) => {
+      check();
+      const buffer = Buffer.allocUnsafe(length);
+      const { bytesRead } = await handle.read(buffer, 0, length, offset);
+      check();
+      if (!bytesRead) throw new Error('WECHAT_OUTBOUND_FILE_CHANGED');
+      return buffer.subarray(0, bytesRead);
     };
+    const chunkSize = 256 * 1024;
+    const head = await read(0, Math.min(stat.size, chunkSize));
+    const kind = detectOutboundWechatKind(head);
+    if (head.length === stat.size) return await upload({ bytes: head, fileName, kind });
+    const bytes = {
+      byteLength: stat.size,
+      async *chunks() {
+        let offset = 0;
+        while (offset < stat.size) {
+          const next = await read(offset, Math.min(chunkSize, stat.size - offset));
+          offset += next.length;
+          yield next;
+        }
+        const end = await handle.stat();
+        check();
+        if (end.size !== stat.size || end.mtimeMs !== stat.mtimeMs) throw new Error('WECHAT_OUTBOUND_FILE_CHANGED');
+      },
+    };
+    return await upload({ bytes, fileName, kind });
   } finally {
     await handle.close();
   }

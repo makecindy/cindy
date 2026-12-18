@@ -1,5 +1,6 @@
 import { createLogger } from '../logger.js';
 import type { DbClient } from './client/DbClient.js';
+import type { CompactSessionToolResultsArgs } from './client/tx/types.js';
 
 const log = createLogger('localDb/toolResultCompaction');
 
@@ -13,7 +14,7 @@ export async function compactSessionToolResults(options: {
     options.assertCurrent?.();
     await options.drainWrites();
     options.assertCurrent?.();
-    const args = {
+    const args: CompactSessionToolResultsArgs = {
       sessionId: options.sessionId,
       now: Date.now(),
     };

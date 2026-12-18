@@ -1,3 +1,5 @@
+import { useByokGroupQuota } from './useByokGroupQuota';
+import { getGroupedUpstreamAccess, UpstreamApplicationGuide, useUpstreamApplicationDialog } from './UpstreamApplicationGuide';
 import { useRemoteModelFavorites, type FavoriteStore } from '@/state/useRemoteModelFavorites';
 import type { ControlledModelFavoriteSource } from '../../../shared/controlledModelCatalog';
 import {
@@ -119,6 +121,8 @@ import {
   withMenuLabels,
 } from '@/components/ui/menu-row';
 import { ModelSourceUsageProvider, type PickerBalanceSource } from './ModelSourceDetails';
+import { PluginAccountPreviewProvider, type PluginAccountPreviewTarget } from './ModelPickerAccount';
+import { useOptionalAuthDeviceId } from '@/contexts/AuthContext';
 import { ModelPoolQuotaSummary } from './ModelPoolQuota';
 import type { ProviderGroupUsageOf, ProviderUsageScope } from './useProviderWeeklyQuota';
 import {
@@ -228,6 +232,7 @@ export interface UnifiedModelPanelProps {
   favoritesPinned?: ReactNode;
   favoritesPinnedHasRows?: boolean;
   providers: readonly ProviderView[];
+  quotaOpen?: boolean;
   providerOrder?: readonly string[];
   agents?: readonly AgentKind[];
   scope: 'draft' | 'session';
@@ -279,9 +284,6 @@ export interface UnifiedModelPanelProps {
   paymentRequiredLabel?: string;
   paymentRequiredUnlockLabel?: string;
   onPaymentRequired?: () => void;
-  upstreamApplicationLabel?: string;
-  upstreamApplicationUnlockLabel?: string;
-  onUpstreamApplicationRequired?: (access: NonNullable<UnifiedModelEntry['upstreamAccess']>) => void;
   configurationEnabled?: boolean | 'harness';
   recordRecentUsage?: boolean;
   rememberView?: boolean;
@@ -419,6 +421,7 @@ function UnifiedModelPanelContent({
   favoritesPinned,
   favoritesPinnedHasRows = false,
   providers,
+  quotaOpen = false,
   providerOrder,
   agents,
   scope,
@@ -457,9 +460,6 @@ function UnifiedModelPanelContent({
   paymentRequiredLabel,
   paymentRequiredUnlockLabel,
   onPaymentRequired,
-  upstreamApplicationLabel,
-  upstreamApplicationUnlockLabel,
-  onUpstreamApplicationRequired,
   configurationEnabled = true,
   recordRecentUsage = false,
   rememberView: _rememberView,
@@ -539,6 +539,7 @@ function UnifiedModelPanelContent({
       ...(engine.iconDataUrl ? { iconDataUrl: engine.iconDataUrl } : {}),
       key: engine.key,
       ...(isPluginEngineSelectable(engine) && engine.reportsUsage ? { reportsUsage: true } : {}),
+      ...(engine.accounts ? { accountPool: true } : {}),
     }));
   }, [pluginEngineTabsProp, directPluginEngines, pluginEngineChoiceLabel]);
   const pluginUsageScope = useMemo<ProviderUsageScope | null>(
@@ -551,6 +552,19 @@ function UnifiedModelPanelContent({
           },
     [providerUsage, remoteSources],
   );
+  const selfDeviceId = useOptionalAuthDeviceId();
+  const pluginAccountTargets = useMemo(() => {
+    if (pluginUsageScope === null) return [];
+    const targets = new Map<string, PluginAccountPreviewTarget>();
+    for (const engine of pluginEngines?.engines ?? []) {
+      if (!engine.accounts || !engine.reportsUsage || !isPluginEngineSelectable(engine)) continue;
+      const scopedDevice = engine.deviceId ?? pluginUsageScope.deviceId ?? null;
+      const deviceId = scopedDevice === selfDeviceId ? null : scopedDevice;
+      if (isProviderShareAgentDeviceId(deviceId)) continue;
+      targets.set(JSON.stringify([deviceId, engine.providerId]), { deviceId, providerId: engine.providerId });
+    }
+    return [...targets.values()];
+  }, [pluginEngines?.engines, pluginUsageScope, selfDeviceId]);
   const agentDeviceFavorites = useAgentDeviceFavorites({
     deviceId: remoteSources?.active && !isSharedProvider ? deviceId : undefined,
     homeDeviceId: favoritesHomeDeviceId,
@@ -1655,24 +1669,30 @@ function UnifiedModelPanelContent({
     if (waitingForWindow && !listRef.current?.contains(document.activeElement)) setWindowed(true);
   }, [waitingForWindow]);
   const windowEnabled = windowed && hasRows && !remoteListPending && !catalogNotice && effectiveRail.kind !== 'model-groups' && effectiveRail.kind !== 'plugin-engine';
-  const lockedRowLabels = (entry: ModelDisplayEntry) =>
-    entry.upstreamAccess
-      ? { label: upstreamApplicationLabel, unlockLabel: upstreamApplicationUnlockLabel }
-      : { label: paymentRequiredLabel, unlockLabel: paymentRequiredUnlockLabel };
-  const lockedRowProps = (entry: ModelDisplayEntry, interactive: boolean) => {
+  const showUpstreamApplication = useUpstreamApplicationDialog();
+  const lockedRowProps = (entry: ModelDisplayEntry, interactive: boolean, grouped = false) => {
     const paymentRequired = entry.availability === 'requires_payment';
-    const { label, unlockLabel } = lockedRowLabels(entry);
-    const access = entry.upstreamAccess;
-    const onLocked = access
-      ? onUpstreamApplicationRequired && (() => onUpstreamApplicationRequired(access))
-      : onPaymentRequired;
+    const access = paymentRequired ? entry.upstreamAccess : undefined;
+    if (access) return {
+      paymentRequired,
+      upstreamApplication: { access, grouped },
+      ...(interactive ? { onPaymentRequired: () => showUpstreamApplication(localizedModelName(entry.displayName, t), access) } : {}),
+    };
     return {
       paymentRequired,
-      ...(label ? { paymentRequiredLabel: label } : {}),
-      ...(unlockLabel ? { paymentRequiredUnlockLabel: unlockLabel } : {}),
-      ...(interactive && onLocked ? { onPaymentRequired: onLocked } : {}),
+      ...(paymentRequiredLabel ? { paymentRequiredLabel } : {}),
+      ...(paymentRequiredUnlockLabel ? { paymentRequiredUnlockLabel } : {}),
+      ...(interactive && onPaymentRequired ? { onPaymentRequired } : {}),
     };
   };
+  const rowUpstreamAccess = ({ entry }: UnifiedListRow) => entry.availability === 'requires_payment' ? entry.upstreamAccess : undefined;
+  const focusedProviderAccess = listRail.kind === 'provider'
+    ? getGroupedUpstreamAccess(sections.flatMap(section => section.rows), row =>
+        row.entry.providerId === listRail.providerId ? rowUpstreamAccess(row) : undefined)
+    : undefined;
+  const groupAccess = (section: (typeof sections)[number]) => !focusedProviderAccess && section.group?.type === 'provider'
+    ? getGroupedUpstreamAccess(section.rows, rowUpstreamAccess)
+    : undefined;
   const boundSelected = useCallback((row: Extract<UnifiedListRow, { boundPluginOnly: true }>) => {
     const active = pluginEngines?.active;
     if (!active || active.deviceId || active.modelId !== row.entry.modelId) return false;
@@ -1854,6 +1874,16 @@ function UnifiedModelPanelContent({
   );
 
   const ownCatalog = !isSharedProvider && !remoteSources?.active;
+  const organizationProviders = useMemo(() => new Set(providers.filter(provider => provider.source === 'organization').map(provider => provider.id)), [providers]);
+  const groupQuota = useByokGroupQuota(panelRoot, quotaOpen && ownCatalog,
+    entries.some(entry => organizationProviders.has(entry.providerId)
+      && entry.availability !== 'requires_payment' && !entry.upstreamAccess));
+  const quotaFor = (entry: ModelDisplayEntry, config: UnifiedRowConfig) => {
+    if (!groupQuota || !organizationProviders.has(entry.providerId) || entry.upstreamAccess
+      || entry.availability === 'requires_payment') return undefined;
+    const group = groupQuota.models.get(config.wireModelId ?? entry.modelId);
+    return group && { group, currency: groupQuota.currency, consoleUsageUrl: groupQuota.consoleUsageUrl };
+  };
   const aggregateSourceLabel = (providerId: string): string | undefined =>
     ownCatalog && providerId === 'xd' ? undefined : providerLabel(providerId);
 
@@ -2012,12 +2042,9 @@ function UnifiedModelPanelContent({
             ? 8 + widthMeasure((price.symbol ?? '$').repeat(price.tier), 11, 600) + 0.5 * price.tier
               + (price.discountPct !== undefined ? 20 + widthMeasure(`↓${price.discountPct}%`, 10, 500) : 0)
             : 0;
-        const locked = entry.upstreamAccess
-          ? { label: upstreamApplicationLabel, unlockLabel: upstreamApplicationUnlockLabel }
-          : { label: paymentRequiredLabel, unlockLabel: paymentRequiredUnlockLabel };
-        const payment = entry.availability === 'requires_payment'
-          ? (locked.label ? 38 + widthMeasure(locked.label, 10, 400) : 0)
-            + (locked.unlockLabel ? 8 + widthMeasure(locked.unlockLabel, 11, 500) : 0)
+        const payment = entry.availability === 'requires_payment' && !entry.upstreamAccess
+          ? (paymentRequiredLabel ? 38 + widthMeasure(paymentRequiredLabel, 10, 400) : 0)
+            + (paymentRequiredUnlockLabel ? 8 + widthMeasure(paymentRequiredUnlockLabel, 11, 500) : 0)
           : 0;
         const primary = 58 + name + Math.min(118, 12 + effort + fast) + star + customize + badge + payment;
         const description = !row.agentDeviceId && ownCatalog && entry.providerId === 'xd'
@@ -2035,7 +2062,7 @@ function UnifiedModelPanelContent({
     return { label: widestLabel, row: widestRow };
   }, [widthMeasure, widthSizerSections, sectionLabel, configOf, priceDisplayOf, configurationEnabled,
     effortLabelOf, selectionPolicy, paymentRequiredLabel, paymentRequiredUnlockLabel,
-    upstreamApplicationLabel, upstreamApplicationUnlockLabel, ownCatalog, providerHeading, t]);
+    ownCatalog, providerHeading, t]);
 
   const renderSectionLabel = (section: (typeof sections)[number]) => {
     const label = sectionLabel(section);
@@ -2043,17 +2070,23 @@ function UnifiedModelPanelContent({
     const quotaSourceName = quotaProvider && section.group?.type !== 'provider'
       ? providerHeading(quotaProvider)
       : undefined;
+    const access = groupAccess(section);
     return (
-      <div
-        data-group-label={label}
-        {...(section.group?.type === 'provider'
-          ? { 'data-group-provider': section.group.providerId }
-          : {})}
-        className="flex flex-wrap items-center gap-1.5 px-2.5 pb-1 pt-2 text-12 font-medium leading-[1.33] text-[var(--cmd-palette-item-meta)]"
-      >
-        <span className="truncate">{label}</span>
-        {quotaProvider && <ModelPoolQuotaSummary providerId={quotaProvider} {...(quotaSourceName ? { sourceName: quotaSourceName } : {})} />}
-      </div>
+      <>
+        <div
+          data-group-label={label}
+          {...(section.group?.type === 'provider'
+            ? { 'data-group-provider': section.group.providerId }
+            : {})}
+          className="flex flex-wrap items-center gap-1.5 px-2.5 pb-1 pt-2 text-12 font-medium leading-[1.33] text-[var(--cmd-palette-item-meta)]"
+        >
+          <span className="truncate">{label}</span>
+          {quotaProvider && <ModelPoolQuotaSummary providerId={quotaProvider} {...(quotaSourceName ? { sourceName: quotaSourceName } : {})} />}
+        </div>
+        {access && section.group && <div className="px-2.5 pb-1">
+          <UpstreamApplicationGuide access={access} provider={providerLabel(section.group.providerId)} disabled={interactionDisabled || actionPending} />
+        </div>}
+      </>
     );
   };
   const hostRoutedPluginOptions = (entry: ModelDisplayEntry, config: UnifiedRowConfig | null) => {
@@ -2160,7 +2193,7 @@ function UnifiedModelPanelContent({
       />
     );
   };
-  const renderOption = (row: UnifiedListRow, navigation?: RowNavigationProps) => {
+  const renderOption = (row: UnifiedListRow, navigation?: RowNavigationProps, grouped = false) => {
     if (row.boundPluginOnly) return renderBoundOption(row, false, navigation);
     if (row.pluginEngine) {
       return (
@@ -2240,7 +2273,8 @@ function UnifiedModelPanelContent({
         configurationEnabled={configurationEnabled}
         customizable={!!configurationEnabled && !recentRow}
         interactionDisabled={rowIsDisabled(row, config)}
-        {...lockedRowProps(row.entry, true)}
+        {...lockedRowProps(row.entry, true, grouped)}
+        groupQuota={quotaFor(row.entry, config)}
         effortLabelOf={effortLabelOf}
         providers={providers}
         onReveal={recentRow ? noop : revealFlyout}
@@ -2281,13 +2315,16 @@ function UnifiedModelPanelContent({
     );
   };
 
-  const renderSection = (section: (typeof sections)[number], previous?: (typeof sections)[number]) => (
-    <div key={section.key} role="group" aria-label={sectionLabel(section)}>
-      {section.hidden && !previous?.hidden ? hiddenDisclosure : null}
-      {renderSectionLabel(section)}
-      {section.rows.map((row) => renderOption(row))}
-    </div>
-  );
+  const renderSection = (section: (typeof sections)[number], previous?: (typeof sections)[number]) => {
+    const grouped = !!(focusedProviderAccess || groupAccess(section));
+    return (
+      <div key={section.key} role="group" aria-label={sectionLabel(section)}>
+        {section.hidden && !previous?.hidden ? hiddenDisclosure : null}
+        {renderSectionLabel(section)}
+        {section.rows.map((row) => renderOption(row, undefined, grouped))}
+      </div>
+    );
+  };
   const visibleGroups = new Map<number, typeof modelWindow.virtualItems>();
   for (const measurement of modelWindow.virtualItems) {
     const index = modelWindow.items[measurement.index]!.sectionIndex;
@@ -2536,7 +2573,14 @@ function UnifiedModelPanelContent({
             className="relative flex min-w-0 flex-1 flex-col"
           >
             <MenuHighlightLayer />
-            <div ref={modelWindow.prefixRef} className="shrink-0">{deferCatalog ? null : <>{listPrefix}</>}</div>
+            <div ref={modelWindow.prefixRef} className="shrink-0">
+              {focusedProviderAccess && listRail.kind === 'provider' && (
+                <div className="px-2.5 pb-1">
+                  <UpstreamApplicationGuide access={focusedProviderAccess} provider={providerLabel(listRail.providerId)} disabled={interactionDisabled || actionPending} />
+                </div>
+              )}
+              {deferCatalog ? null : listPrefix}
+            </div>
             {deferCatalog ? (
               <div
                 role="status"
@@ -2648,6 +2692,7 @@ function UnifiedModelPanelContent({
               >
                 {Array.from(visibleGroups, ([index, items]) => {
                   const section = listSections[index]!;
+                  const grouped = !!(focusedProviderAccess || groupAccess(section));
                   return (
                     <div key={section.key} role="group" aria-label={sectionLabel(section)} className="absolute inset-x-0 top-0">
                       {items.map((measurement) => {
@@ -2667,7 +2712,7 @@ function UnifiedModelPanelContent({
                             {item.row ? renderOption(item.row, {
                               tabIndex: modelWindow.entryKey === item.key ? 0 : -1,
                               position: { index: item.rowIndex + 1, total: section.rows.length },
-                            }) : <>
+                            }, grouped) : <>
                               {section.hidden && !listSections[index - 1]?.hidden ? hiddenDisclosure : null}
                               {renderSectionLabel(section)}
                             </>}
@@ -2737,6 +2782,7 @@ function UnifiedModelPanelContent({
                       customizable={!!configurationEnabled && !row.recent}
                       interactionDisabled
                       {...lockedRowProps(row.entry, false)}
+                      groupQuota={quotaFor(row.entry, config)}
                       effortLabelOf={effortLabelOf}
                       providers={providers}
                       onReveal={noop}
@@ -2976,9 +3022,11 @@ function UnifiedModelPanelContent({
           }
         : {})}
     >
-      {panelContent}
-      {quickFooter}
-      {quickMenuPopover}
+      <PluginAccountPreviewProvider targets={pluginAccountTargets}>
+        {panelContent}
+        {quickFooter}
+        {quickMenuPopover}
+      </PluginAccountPreviewProvider>
     </ModelSourceUsageProvider>
   );
 }

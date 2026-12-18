@@ -3293,6 +3293,23 @@ export class Scheduler extends EventEmitter {
     return updated;
   }
 
+  async settleMovedSchedule(
+    id: string,
+    decide: (current: Schedule | null) => 'delete' | 'pause' | 'keep',
+  ): Promise<'deleted' | 'paused' | 'kept'> {
+    return this.serializeScheduleMutation(id, async () => {
+      const current = await this.storage.get(id);
+      const decision = decide(current && current.source !== 'bot' ? current : null);
+      if (decision === 'keep' || !current) return 'kept';
+      if (decision === 'delete') {
+        await this.deleteUnlocked(id);
+        return 'deleted';
+      }
+      await this.pauseUnlocked(id);
+      return 'paused';
+    });
+  }
+
   async delete(id: string): Promise<void>;
   async delete(id: string, opts: { exemptRunId?: string; exemptRunIds?: readonly string[]; internalRoutine?: true } | undefined): Promise<ScheduleClosureFailure | undefined>;
   async delete(id: string, opts?: { exemptRunId?: string; exemptRunIds?: readonly string[]; internalRoutine?: true }): Promise<ScheduleClosureFailure | void> {

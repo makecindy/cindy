@@ -1,4 +1,5 @@
 import { isSyncErrorCode } from "./syncErrorCode";
+import { redactMobileDebugText } from "./mobileDebugRecord";
 
 export type DiagnosticEvent = {
   at: number;
@@ -13,6 +14,7 @@ const names = [
   "app inactive",
   "js stall",
   "js error",
+  "native crash",
   "recovery phase",
   "getToken failed",
   "createWebSocket failed",
@@ -62,6 +64,26 @@ export const JS_ERROR_FRAME_KEYS = [
   "column3",
 ] as const;
 const outcomes = ["applied", "superseded", "failed"];
+const nativeCrashSources = ["exit_info", "uncaught_java"];
+const nativeCrashReasons = [
+  "java_crash",
+  "native_crash",
+  "anr",
+  "low_memory",
+  "excessive_resource",
+  "init_failure",
+  "signaled",
+];
+const nativeMemoryBuckets = [
+  "<128m",
+  "128m-256m",
+  "256m-512m",
+  "512m-1g",
+  "1g+",
+];
+const safeClassRe = /^[A-Za-z0-9_.$]{1,120}$/;
+const safeThreadRe = /^[A-Za-z0-9_.\-:#]{1,48}$/;
+const MAX_UPLOAD_CRASH_TRACE_CHARS = 2000;
 function boundedNumber(value: unknown): value is number {
   return (
     typeof value === "number" &&
@@ -120,8 +142,38 @@ export function projectDiagnostic(
       if (kind) fields.kind = kind;
       const name = JS_ERROR_NAMES.find((value) => value === record.name);
       if (name) fields.name = name;
+      if (record.stage === "launch") fields.stage = "launch";
       for (const key of JS_ERROR_FRAME_KEYS)
         if (boundedNumber(record[key])) fields[key] = record[key];
+    }
+  }
+  if (event === "native crash") {
+    const data = args[1];
+    if (data && typeof data === "object") {
+      const record = data as Record<string, unknown>;
+      if (typeof record.source === "string" && nativeCrashSources.includes(record.source))
+        fields.source = record.source;
+      if (typeof record.reason === "string" && nativeCrashReasons.includes(record.reason))
+        fields.reason = record.reason;
+      if (boundedNumber(record.status)) fields.status = Math.round(record.status);
+      if (record.foreground === "true" || record.foreground === "false")
+        fields.foreground = record.foreground;
+      else if (typeof record.foreground === "boolean")
+        fields.foreground = record.foreground ? "true" : "false";
+      if (typeof record.errorName === "string" && safeClassRe.test(record.errorName))
+        fields.errorName = record.errorName;
+      if (typeof record.sizeBucket === "string" && nativeMemoryBuckets.includes(record.sizeBucket))
+        fields.sizeBucket = record.sizeBucket;
+      if (typeof record.thread === "string" && safeThreadRe.test(record.thread))
+        fields.thread = record.thread;
+      if (typeof record.trace === "string" && record.trace.trim()) {
+        fields.trace = record.trace
+          .trim()
+          .split("\n")
+          .map((line) => redactMobileDebugText(line))
+          .join("\n")
+          .slice(0, MAX_UPLOAD_CRASH_TRACE_CHARS);
+      }
     }
   }
   if (event === "device-link online" || event === "network probe timed out") {

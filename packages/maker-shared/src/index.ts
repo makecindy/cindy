@@ -85,7 +85,7 @@ export * from './runningTokenRateHistory.js';
 export * from './generationTrace.js';
 export * from './userBubbleAppearance.js';
 
-export type { BotDmThreadSummary } from './botDmThread.js';
+export { BOT_DM_THREAD_ANCHOR_PREFIX, type BotDmThreadSummary } from './botDmThread.js';
 
 export { parseOutputLimitDetails, isReasoningDominatedOutputLimit, type OutputLimitDetails } from './outputLimitError.js';
 export {

@@ -22,7 +22,7 @@ import {
   awaitAgentInputQueueSnapshotPersistence, loadAgentInputQueueSnapshotState, saveAgentInputQueueSnapshot,
 } from '../../localDb/agentInputQueueSnapshots.js';
 
-const migrations = ['0182_task_inbox_ingress.sql', '0184_task_inbox_wait.sql', '0185_task_inbox_execution_terminals.sql']
+const migrations = ['0183_task_inbox_ingress.sql', '0185_task_inbox_wait.sql', '0186_task_inbox_execution_terminals.sql']
   .map(name => readFileSync(new URL(`../../../../drizzle/${name}`, import.meta.url), 'utf8')).join('\n');
 const log: Logger = { trace() {}, debug() {}, info() {}, warn() {}, error() {}, fatal() {}, child: () => log };
 const repo = fileURLToPath(new URL('../../../../../../', import.meta.url));

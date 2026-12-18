@@ -251,7 +251,7 @@ describe('host IPC registry', () => {
       .toBe('value.pendingContinuations must be an integer');
   });
 
-  it('admits the official WeCom lane on every provider-scoped hook-control channel and still refuses unknown providers', () => {
+  it('admits the official WeCom and DingTalk lanes on every provider-scoped hook-control channel and still refuses unknown providers', () => {
     const providerChannels = HOST_IPC_ENTRIES.filter((entry) => entry.channel.startsWith('maker:hook-control:')
       && entry.params.length === 1 && entry.params[0]!.type === 'object' && 'provider' in entry.params[0]!.properties);
     expect(providerChannels.map((entry) => entry.channel)).toEqual([
@@ -271,6 +271,7 @@ describe('host IPC registry', () => {
     };
     for (const entry of providerChannels) {
       expect(checkHostIpcArgs(entry, argsFor(entry.channel, 'wecom')), entry.channel).toBeNull();
+      expect(checkHostIpcArgs(entry, argsFor(entry.channel, 'dingtalk')), entry.channel).toBeNull();
       expect(checkHostIpcArgs(entry, argsFor(entry.channel, 'wechat')), entry.channel).toMatch(/provider/);
     }
   });

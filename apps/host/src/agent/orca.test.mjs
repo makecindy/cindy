@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.ts';
 import { AsyncResource } from 'node:async_hooks';
 import { once } from 'node:events';
@@ -42,7 +43,7 @@ import {
 } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.ts';
 import {
   agentInputQueueSnapshots, botProfiles, botSessionLinks, messages, orcaTeams, orcaWorkerCreationReservations, orcaRemoteOpens, orcaWorkers,
-  recentWorkdirs, scheduleRuns, schedules, scheduleSessionLatestRuns, sessions,
+  mcpAppViewStates, recentWorkdirs, scheduleRuns, schedules, scheduleSessionLatestRuns, sessionGoals, sessions, sharedTaskEvents,
 } from '../../../desktop/src/main/localDb/schema.ts';
 import { OwnerSessionStorage } from '../../../desktop/src/main/localDb/sessionStorageAdapter.ts';
 import { addOrUpdateWorker, bindOrcaTeamStoreOutput, getRemoteOrcaSession } from '../../../desktop/src/main/localDb/orcaTeamStore.ts';
@@ -56,7 +57,10 @@ import { createOrcaWorkerApprovalContext, readOrcaWorkerApprovalInput } from '..
 import { createHostDeviceLink } from '../device-link.ts';
 import { createEventHub } from '../events.mjs';
 import { createHostMessageStore } from '../message-store.ts';
-import { hasSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
+import { hasSendToSessionLock, withSendToSessionLock } from '../../../desktop/src/main/maker-ipc/sendToSessionLock.ts';
+import { createSessionHandoffHandler } from '../../../desktop/src/main/maker-ipc/sessionHandoffCore.ts';
+import { setSessionRouteLockImplementation } from '../../../desktop/src/main/localDb/sessionRouteLock.ts';
+import { shouldKeepSilentDispatchOpen } from '../../../desktop/src/main/scheduler-host/quietRunArchiveCore.ts';
 import { captureProjectRoot } from '@cindy/maker-core/at-resources';
 import { normalizeRecentWorkdirPath, removeRecentWorkdir } from '../../../desktop/src/main/localDb/ipc/recentWorkdirsCore.ts';
 import { createHostSessionClose } from './session-close.ts';
@@ -77,6 +81,7 @@ import { dispatchFactsForTurn, noteLeadDispatchFact } from '../../../desktop/src
 import { createHostRemoteWorker } from './orca-remote-worker.ts';
 import { createHostReviewContextResolver } from './review-context.ts';
 import { createHostSessionHandoff } from './session-handoff.ts';
+import { createHostQuietRunArchive } from './scheduler-quiet-archive.ts';
 import { createHostWorktreeLifecycle } from './worktree-lifecycle.ts';
 
 const require = createRequire(new URL('../../../desktop/package.json', import.meta.url));
@@ -182,7 +187,8 @@ async function fromAgent(mcp, id, name, args, sessionInstanceId) {
 
 function orcaDatabase(sql) {
   for (const table of [recentWorkdirs, sessions, messages, orcaTeams, orcaWorkers, orcaWorkerCreationReservations, orcaRemoteOpens,
-    agentInputQueueSnapshots, botSessionLinks, botProfiles, schedules, scheduleRuns, scheduleSessionLatestRuns]) {
+    agentInputQueueSnapshots, botSessionLinks, botProfiles, schedules, scheduleRuns, scheduleSessionLatestRuns,
+    sessionGoals, sharedTaskEvents, mcpAppViewStates]) {
     const name = getTableName(table);
     const columns = Object.values(getTableColumns(table)).map(column => `"${column.name}" ${column.getSQLType()}${column.primary ? ' PRIMARY KEY' : ''}`);
     sql.exec(`CREATE TABLE "${name}" (${columns.join(',')})`);
@@ -194,7 +200,8 @@ function orcaDatabase(sql) {
     CREATE UNIQUE INDEX task_inbox_receipt_idx ON agent_input_queue_snapshots (target_session_id, target_client_id);
     CREATE UNIQUE INDEX active_team ON orca_teams (lead_session_id) WHERE status = 'active';
     CREATE UNIQUE INDEX worker_session ON orca_workers (session_id);
-    CREATE UNIQUE INDEX message_client ON messages (session_id, client_id);`);
+    CREATE UNIQUE INDEX message_client ON messages (session_id, client_id);
+    CREATE UNIQUE INDEX shared_task_revision ON shared_task_events (shared_task_id, kind, revision);`);
   return createDbClientForHandle({ db: sql, drizzle: drizzle(sql) });
 }
 
@@ -319,6 +326,7 @@ test('controllers share the authoritative Orca team, permission decisions and pe
     await fs.rm(profile, { recursive: true, force: true });
   });
 
+  let onQuietSilentTurnArchive;
   async function start({ restoreReports = true, confirmationTimeoutMs } = {}) {
     const hub = createEventHub();
     const maker = createFakeMaker();
@@ -360,12 +368,12 @@ test('controllers share the authoritative Orca team, permission decisions and pe
       }
       return session;
     };
-    function terminal(session, text) {
+    function terminal(session, text, doneData = { result: text }) {
       const turnAttemptToken = session.sendOptions.at(-1)?.turnAttemptToken;
       const attempt = typeof turnAttemptToken === 'number' ? { turnAttemptToken } : {};
       agentScopes.get(session).runInAsyncScope(() => {
         session.emit({ type: 'text', source: session.agentKind, data: { text }, ...attempt });
-        session.emit({ type: 'done', source: session.agentKind, data: { result: text }, ...attempt,
+        session.emit({ type: 'done', source: session.agentKind, data: doneData, ...attempt,
           sessionInstanceId: session.instanceId, sessionTurnGeneration: session.getTurnGeneration() });
       });
     }
@@ -378,6 +386,7 @@ test('controllers share the authoritative Orca team, permission decisions and pe
     const persist = createHostMessageStore({ getOwner: getCurrentDbClientSnapshot, publish: hub.publish });
     const maintenance = createMaintenanceDrain(idleMaintenanceSources(), () => {});
     const input = createInputQueue({ maintenance, getMaker: () => maker, getOwner: getCurrentDbClientSnapshot,
+      onQuietSilentTurnArchive: (...args) => onQuietSilentTurnArchive?.(...args),
       getOrca: () => orca, readSession: read, persistMessage: persist, hub,
       hasAssistantProgressAfter: hasAssistantProgressAfterMessage,
       persistQueueSnapshot: saveAgentInputQueueSnapshot,
@@ -507,6 +516,177 @@ test('controllers share the authoritative Orca team, permission decisions and pe
       async stop() { input.beginStop(); await orca.close(); await host.stop(); await input.dispose(); } };
   }
   runtime = await start();
+  await t.test('native quiet handoff archives an unattended Lead', async t => {
+    setSessionRouteLockImplementation(withSendToSessionLock);
+    t.after(() => {
+      onQuietSilentTurnArchive = undefined;
+      setSessionRouteLockImplementation(null);
+    });
+    const queue = runtime.input.schedulerQueue();
+    const published = [];
+    const archives = new Map();
+    const owner = getCurrentDbClientSnapshot();
+    const archive = createHostQuietRunArchive({
+      assertOwner: () => assert.ok(getCurrentDbClientSnapshot() === owner, 'database ownership changed'),
+      getLiveSession: id => runtime.maker.getSession(id),
+      lastUserActionAt: queue.getLastUserActionAt,
+      isBusy: queue.isSessionBusy,
+      hasPendingInput: queue.hasPendingInput,
+      hasInflightScheduledRun: () => false,
+      flushQueueSnapshots: runtime.input.flushQueueSnapshots,
+      shouldKeepOpen: shouldKeepSilentDispatchOpen,
+      publish: id => published.push(id),
+    });
+    onQuietSilentTurnArchive = (id, policy, _token, excludeRunId, attempt) => {
+      assert.ok(queue.getLastUserActionAt(id) >= policy.startedAtMs);
+      const job = archive.archiveIfUntouched(id, policy.startedAtMs, null, excludeRunId, attempt)
+        .finally(() => attempt?.finish());
+      job.catch(() => {});
+      archives.set(id, job);
+    };
+    const handle = createSessionHandoffHandler({
+      ...createHostSessionHandoff({
+        input: runtime.input, worktree: createHostWorktreeLifecycle(profile), isSelfDeviceId: id => id === 'host',
+        readProviders: async () => [provider], agents: () => ['codex'], hasCindyAiApiKey: () => true,
+        assertProviderExecutionSupported() {}, broadcastCreated() {},
+      }),
+      validate: async () => true,
+    });
+    const status = id => sql.prepare('SELECT status FROM sessions WHERE id = ?').get(id).status;
+    const dispatch = async (id, create = false) => {
+      const receipt = await handle('desktop', {
+        sessionId: id, message: 'Synthetic quiet request', silent: true, sender: { sessionId: 'dispatcher' },
+        taskActionReceipt: randomUUID(),
+        ...(create ? { action: 'create', create: { title: 'Quiet Lead', agentKind: 'codex',
+          model: model.id, workingDir: profile, projectDir: null, permissionMode: 'auto' } } : {}),
+      });
+      assert.equal(receipt.ok, true, JSON.stringify(receipt));
+      return until(() => runtime.maker.getSession(id)?.isTurnRunning() && runtime.maker.getSession(id));
+    };
+    const settle = async session => {
+      runtime.terminal(session, 'done', { result: 'done', raw: { id: randomUUID(), status: 'completed' } });
+      await until(() => !runtime.input.isTurnRunning(session.id));
+    };
+    const waitForArchive = async (id, previous) => {
+      await until(() => archives.has(id) && archives.get(id) !== previous);
+      await archives.get(id);
+    };
+    await t.test('archives a new task without a team in the first quiet turn and writes terminal status once', async t => {
+      const id = randomUUID();
+      const tx = t.mock.method(db, 'tx');
+      await settle(await dispatch(id, true));
+      await waitForArchive(id);
+      assert.equal(status(id), 'archived');
+      const terminalWrites = tx.mock.calls.filter(({ arguments: [name, args] }) =>
+        name === 'sessions.setTerminalStatus' && args.sessionId === id);
+      assert.deepEqual(terminalWrites.map(({ arguments: [, { status }] }) => status), ['archived']);
+      assert.deepEqual(published.filter(sessionId => sessionId === id), [id]);
+    });
+
+    await t.test('a durably queued Worker report preserves the confirmed deferral and is stored once', async () => {
+      const id = randomUUID();
+      const first = await dispatch(id, true);
+      const team = await fromAgent(runtime.mcp, id, 'start_team', { worker_permission_mode: 'auto' });
+      assert.equal(team.ok, true, JSON.stringify(team));
+      const worker = await fromAgent(runtime.mcp, id, 'create_worker', {
+        agent: 'codex', model: model.id, provider_id: provider.id, role: 'reviewer', label: 'quiet-report-worker',
+      });
+      assert.equal(worker.ok, true, JSON.stringify(worker));
+      await until(() => !runtime.input.isTurnRunning(worker.worker_session_id));
+      const assignment = await fromAgent(runtime.mcp, id, 'send_to_worker', {
+        target_session_id: worker.worker_session_id, message: 'Review the change',
+      });
+      assert.equal(assignment.ok, true, JSON.stringify(assignment));
+      const workerSession = await until(() => {
+        const session = runtime.maker.getSession(worker.worker_session_id);
+        return session?.isTurnRunning() && session;
+      });
+      await settle(first);
+      await waitForArchive(id);
+      assert.equal(status(id), 'active');
+      const initialArchive = archives.get(id);
+      await runtime.input.closeRuntime(id);
+
+      const orcaQueue = runtime.input.orcaCoordinator();
+      const lockId = 'capture-durable-worker-report';
+      const messageCount = clientId => sql.prepare('SELECT COUNT(*) AS count FROM messages WHERE session_id = ? AND client_id = ?')
+        .get(id, clientId).count;
+      let reportClientId;
+      orcaQueue.setInteractionLock(id, lockId, true);
+      try {
+        const response = await runtime.mcp.bridge.invokeTool({
+          sessionId: worker.worker_session_id, agentKind: 'codex', mcpCallerAttested: true,
+          mcpCallerKind: 'root', vendorOptions: workerSession.options.vendorOptions,
+        }, 'send_to_lead', { worker_id: worker.worker_id, message: 'Queued review result' });
+        const report = JSON.parse(response.content[0].text);
+        assert.equal(report.ok, true, JSON.stringify(report));
+        const pending = (await loadAgentInputQueueSnapshot(id)).filter(item => item.orcaReportDelivery?.workerId === worker.worker_id);
+        assert.equal(pending.length, 1);
+        assert.equal(pending[0].origin?.senderSessionId, worker.worker_session_id);
+        reportClientId = pending[0].clientId;
+        assert.equal(messageCount(reportClientId), 0);
+      } finally {
+        orcaQueue.setInteractionLock(id, lockId, false);
+      }
+      const reportTurn = await until(() => {
+        const session = runtime.maker.getSession(id);
+        return session?.isTurnRunning() && session;
+      });
+      await settle(reportTurn);
+      assert.equal(messageCount(reportClientId), 1);
+      assert.equal(archives.get(id), initialArchive);
+      await settle(workerSession);
+      assert.equal((await runtime.orca.endTeam(id)).ok, true);
+      await settle(await dispatch(id));
+      await waitForArchive(id, initialArchive);
+      assert.equal(status(id), 'archived');
+      assert.equal(messageCount(reportClientId), 1);
+      assert.deepEqual(published.filter(sessionId => sessionId === id), [id]);
+    });
+
+    for (const source of ['authorized', 'user takeover', 'unknown']) {
+      const id = randomUUID();
+      const first = await dispatch(id, true);
+      const team = await fromAgent(runtime.mcp, id, 'start_team', { worker_permission_mode: 'auto' });
+      assert.equal(team.ok, true, JSON.stringify(team));
+      await settle(first);
+      await archives.get(id);
+      assert.equal(status(id), 'active');
+      assert.equal((await runtime.orca.endTeam(id)).ok, true);
+      await runtime.input.closeRuntime(id);
+      const previousArchive = archives.get(id);
+      if (source === 'unknown') {
+        const clientId = 'remote-task-action:' + randomUUID();
+        await runtime.input.enqueue(id, { clientId, text: 'Unknown quiet input' }, {
+          clientId, targetSessionId: id, silent: true, companion: false, validateTarget: async () => ({ ok: true }),
+          origin: { kind: 'session', senderSessionId: 'desktop::dispatcher', displayText: 'Unknown quiet input' },
+          autoReviewUserText: { kind: 'agent-request' }, taskActionDeliveryGuard: async () => {},
+        });
+      }
+      const followUp = source === 'unknown'
+        ? await until(() => runtime.maker.getSession(id)?.isTurnRunning() && runtime.maker.getSession(id))
+        : await dispatch(id);
+      assert.notEqual(followUp, first);
+      if (source === 'user takeover') {
+        const clientId = 'quiet-lead-user-takeover';
+        await runtime.input.enqueue(id, { clientId, text: 'Take over' }, undefined, {});
+        await runtime.input.remove(id, clientId);
+        assert.equal(sql.prepare('SELECT COUNT(*) AS count FROM messages WHERE session_id = ? AND client_id = ?')
+          .get(id, clientId).count, 0);
+      }
+      await settle(followUp);
+      if (source !== 'authorized') {
+        await settle(await dispatch(id));
+        assert.equal(archives.get(id), previousArchive);
+        assert.equal(status(id), 'active');
+        assert.equal(published.includes(id), false);
+      } else {
+        await waitForArchive(id, previousArchive);
+        assert.equal(status(id), 'archived');
+        assert.deepEqual(published.filter(sessionId => sessionId === id), [id]);
+      }
+    }
+  });
   await t.test('task model discovery allows local companions while Orca dispatch remains restricted', async () => {
     await insert('catalog-companion', { source: 'bot' });
     await insert('catalog-plugin', { source: 'plugin' });

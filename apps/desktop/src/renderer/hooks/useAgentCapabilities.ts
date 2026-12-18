@@ -204,7 +204,7 @@ function isNamedDescriptor(value: unknown): boolean {
   );
 }
 
-function parseAgentCapabilities(value: unknown): AgentCapabilities {
+export function parseAgentCapabilities(value: unknown): AgentCapabilities {
   if (!isRecord(value)) {
     throw new Error('Invalid agent capabilities response');
   }

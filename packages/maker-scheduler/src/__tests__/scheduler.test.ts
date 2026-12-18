@@ -958,6 +958,25 @@ describe('Scheduler', () => {
     }
   });
 
+  it('settles a moved automation against the version it reads inside the automation lock', async () => {
+    const created = await h.scheduler.create({ ...baseInput, name: 'Weekly' });
+    const unchanged = (current: Schedule | null) => (current?.name === 'Weekly' ? 'delete' as const : 'keep' as const);
+    const edit = h.scheduler.update(created.id, { name: 'Edited' });
+    const settle = h.scheduler.settleMovedSchedule(created.id, unchanged);
+    await edit;
+    expect(await settle).toBe('kept');
+    expect(await h.scheduler.get(created.id)).toMatchObject({ name: 'Edited', status: 'active' });
+    expect(await h.scheduler.settleMovedSchedule(created.id, () => 'pause')).toBe('paused');
+    expect(await h.scheduler.get(created.id)).toMatchObject({ name: 'Edited', status: 'paused' });
+    const settleFirst = h.scheduler.settleMovedSchedule(created.id, (current) =>
+      current?.name === 'Edited' ? 'delete' : 'keep');
+    const lateEdit = h.scheduler.update(created.id, { name: 'Too late' });
+    expect(await settleFirst).toBe('deleted');
+    await expect(lateEdit).rejects.toThrow();
+    expect(await h.scheduler.get(created.id)).toBeNull();
+    expect(await h.scheduler.settleMovedSchedule(created.id, () => 'delete')).toBe('kept');
+  });
+
   it('does not accept a moved schedule ID or status from ordinary create input', async () => {
     const input = { ...baseInput, id: 'task-move-attempt', status: 'paused' };
     const created = await h.scheduler.create(input);
