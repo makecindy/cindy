@@ -148,8 +148,10 @@ describe('alignment destination source display', () => {
     sources: ['local', 'remote', 'remote-api'].map(key => ({ key, actual: 1, target: 1, projected: 1 })),
   } };
 
-  it('matches the source list titles and separates two destinations on one device', async () => {
-    await openAlignment({ sourceLabels, sourceDisplay, taskRouteIndex: index }, renderedPlan);
+  it('shows the changed model and the same model for distinct sources on one device', async () => {
+    await openAlignment({ sourceLabels, sourceDisplay, taskRouteIndex: index }, {
+      ...renderedPlan, details: { ...renderedPlan.details!, pending: [{ ...pending, model: api.model }] },
+    });
     const cards = document.querySelector('[data-alignment-source-changes]')!;
     expect(within(cards as HTMLElement).getByText('user@example.com').getAttribute('title')).toBe('OpenAI · user@example.com');
     expect(cards.querySelectorAll('li')[0]?.textContent).not.toContain('OpenAI');
@@ -161,6 +163,15 @@ describe('alignment destination source display', () => {
     expect(within(next as HTMLElement).getByText(device)).toBeTruthy();
     expect(planned.getAttribute('title')).toBe(`GPT-6.2 Sol · OpenAI · ${device}`);
     expect(next.getAttribute('title')).toBe(`GPT-6.2 Sol · OpenAI API · ${device}`);
+  });
+
+  it('omits a blank destination model without a leading separator', async () => {
+    await openAlignment({ sourceLabels, sourceDisplay, taskRouteIndex: index }, {
+      ...renderedPlan, details: { ...renderedPlan.details!, proposed: [{ ...proposed, destination: { ...remote, model: '  ' } }] },
+    });
+    const target = document.querySelector('[data-provider-task-planned-target]')!;
+    expect(within(target as HTMLElement).getByText('OpenAI', { exact: true })).toBeTruthy();
+    expect(target.getAttribute('title')).toBe(`OpenAI · ${device}`);
   });
 
   it('uses the recorded source for an unlisted retiring destination and keeps its count together', async () => {

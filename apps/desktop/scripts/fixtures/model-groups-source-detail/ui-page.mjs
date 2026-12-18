@@ -84,7 +84,10 @@ export default {
           nodes.map(node => node.getBoundingClientRect().bottom));
         assert.equal(new Set(numberBottoms).size, 1);
         const nextTarget = pending.locator('[data-provider-task-next-turn]');
-        assert.match(await nextTarget.getAttribute('title'), new RegExp(device.replace(/[()]/g, '\\$&')));
+        const sameModelTarget = edge ? 'OpenAI API · 团队测试专用的超长来源显示名称示例' : 'OpenAI';
+        assert.match(await nextTarget.getAttribute('title'), /^GPT-6\.2[- ]Sol · /);
+        assert.ok((await nextTarget.getAttribute('title')).includes(`${sameModelTarget} · ${device}`));
+        assert.equal(await nextTarget.getByText(device, { exact: true }).count(), 1);
         const label = proposed.locator('[data-provider-task-planned-target]');
         if (edge) {
           assert.match(await label.first().getAttribute('title'), /GPT-6\.2[- ]Astra · OpenAI API/);
@@ -129,7 +132,9 @@ export default {
         await page.locator('[data-model-group-route="fixture-model-alignment"]').click();
         await open();
         assert.deepEqual(await changes.locator('li span[title]').filter({ hasText: /演示订阅|OpenAI/ }).evaluateAll(nodes => nodes.map(node => node.title)), ['演示订阅 · 本机回环', 'OpenAI · 演示 MBP (9)']);
-        assert.match(await proposed.locator('[data-provider-task-planned-target]').textContent(), /演示 MBP/);
+        const targetLabel = proposed.locator('[data-provider-task-planned-target]');
+        assert.equal(await targetLabel.getByText('演示 MBP (9)', { exact: true }).count(), 1);
+        assert.equal(await targetLabel.getByText('GPT-6-Luna · OpenAI', { exact: true }).count(), 1);
         assert.equal(await dialog.getByRole('tablist').count(), 0);
         await capture('model-route-alignment');
         await (await action('apply')).click();

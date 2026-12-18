@@ -300,12 +300,12 @@ function AlignmentEntry({ storageKey, routeId, revision, sourceLabels, sourceDis
     const { modelName, engine } = describeProviderTaskTarget(index, null, { ...task, providerId: task.providerId ?? null });
     const engineName = engine?.name ?? modelGroupHarnessLabel(task.agentKind) ?? t('newChat.pluginEngines.genericName');
     const target = destination && targetDisplay(destination, task.agentKind);
-    const targetModel = destination && destination.model !== task.model
+    const targetModel = destination?.model.trim()
       ? describeProviderTaskTarget(index, destination.agentDeviceId ?? null, { ...destination, agentKind: task.agentKind, providerId: destination.providerId ?? null }).modelName
       : undefined;
     const nextModel = targetModel && localizedModelName(targetModel, t);
-    const targetLabel = [nextModel, target?.label].filter(Boolean).join(' · ');
-    const targetPrimary = [nextModel, target?.title].filter(Boolean).join(' · ');
+    const targetLabel = [...new Set([nextModel, target?.label].filter(Boolean))].join(' · ');
+    const targetPrimary = [...new Set([nextModel, target?.title].filter(Boolean))].join(' · ');
     const TargetIcon = phase === 'pending' ? Clock : ArrowRight;
     const origin = isRetiring(task) ? sourceName(task.source) ?? task.providerId ?? t(`${key}.sourceUnknown`) : undefined;
     const labels = phase === 'proposed' ? [
