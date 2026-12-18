@@ -832,6 +832,22 @@ export function hasRunningPluginEngineTurn(ghostId: string): boolean {
   return countRunningPluginEngineTurns(ghostId) > 0;
 }
 
+export function countAllRunningPluginEngineTurns(): number {
+  let count = 0;
+  for (const ghostId of liveEngineSessions.keys()) {
+    count += countRunningPluginEngineTurns(ghostId);
+  }
+  return count;
+}
+
+export function countPendingRevokedByokEngineStops(): number {
+  let count = 0;
+  for (const entries of revokedByokStops.values()) {
+    count += entries.size;
+  }
+  return count;
+}
+
 export function resetPluginEngineSessionsForTests(): void {
   liveEngineSessions.clear();
 }

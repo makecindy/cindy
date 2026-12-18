@@ -15,7 +15,7 @@ import type { DbClient } from '../client/DbClient.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../client/current.js';
 import { EXECUTION_TERMINAL_EVENT_TYPE, getTaskInboxIngress, WAIT_WAKE_SOURCE, type InboxExecutionTerminalOutcome, type InboxWaitCondition } from '../taskInboxIngress.js';
 
-const migration = readFileSync(new URL('../../../../drizzle/0182_task_inbox_ingress.sql', import.meta.url), 'utf8');
+const migration = readFileSync(new URL('../../../../drizzle/0183_task_inbox_ingress.sql', import.meta.url), 'utf8');
 function connect(file: string, initialize = false) {
   const sqlite = new Database(file);
   if (initialize) {

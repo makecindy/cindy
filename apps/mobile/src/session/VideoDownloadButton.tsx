@@ -3,6 +3,7 @@ import { ActivityIndicator, Alert, Pressable } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { Download } from 'lucide-react-native';
 import { useIsFocused } from 'expo-router';
+import { peerVideoDownload } from '@/device-link/peerVideoDownload';
 import { useAuth } from '@/auth/AuthContext';
 import { Text } from '@/components/AppText';
 import { useTheme } from '@/theme';
@@ -49,11 +50,14 @@ export function useVideoDownload({ source, mimeType, active = true }: {
         || /^(?:(?:application|audio|video)\/(?:vnd\.apple\.mpegurl|x-mpegurl|mpegurl)|application\/dash\+xml)$/.test(mime)) {
         throw new Error('STREAMING_MANIFEST_NOT_DOWNLOADABLE');
       }
-      const local = await downloadRemoteMediaShareTemp(source, mime, `video.${ext === 'img' ? 'mp4' : ext}`,
-        controller.signal, (loaded, total) => {
-          const sample = meter(loaded, total);
-          if (!controller.signal.aborted && total > 0) setProgress(formatTransferProgress(sample));
-        });
+      const progress = (loaded: number, total: number) => {
+        const sample = meter(loaded, total);
+        if (!controller.signal.aborted && total > 0) setProgress(formatTransferProgress(sample));
+      };
+      const copy = (uri: string) => downloadRemoteMediaShareTemp(uri, mime, `video.${ext === 'img' ? 'mp4' : ext}`,
+        controller.signal, progress);
+      const shared = peerVideoDownload(source);
+      const local = await (shared ? shared(controller.signal, progress, copy) : copy(source));
       if (controller.signal.aborted) return;
       if (!local) throw new Error('DOWNLOAD_FAILED');
       const Sharing = await import('expo-sharing');
@@ -88,7 +92,7 @@ export function VideoDownloadButton({ source, mimeType, active = true, immersive
     disabled={disabled} onPress={() => { void download(); }} testID="message.videoDownload"
     style={{ minHeight: 44, paddingHorizontal: spacing.md, flexDirection: 'row', alignItems: 'center',
       justifyContent: 'center', gap: spacing.sm, opacity: source ? 1 : 0.5 }}>
-    {busy ? <ActivityIndicator color={color} /> : <Download color={color} size={iconSize.action} strokeWidth={iconStroke.regular} />}
+    {busy && !progress ? <ActivityIndicator color={color} /> : <Download color={color} size={iconSize.action} strokeWidth={iconStroke.regular} />}
     <Text style={{ color, fontSize: typeScale.bodySmall, lineHeight: lineHeight.bodySmall, fontWeight: fontWeight.medium }}>
       {busy ? progress || t('message.renderer.loading') : t('message.richAnswer.downloadVideo')}
     </Text>

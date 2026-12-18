@@ -14,7 +14,8 @@ import { PluginWriteAccessGate } from '../../../../desktop/src/main/maker-ipc/pl
 import { withSessionPermissionChange } from '../../../../desktop/src/main/maker-ipc/sessionPermissionChange.js';
 import { withSendToSessionLock } from '../../../../desktop/src/main/maker-ipc/sendToSessionLock.js';
 import type { HostIpcHandlerContext } from '../../ipc-bindings/index.js';
-import { createTaskRecoveryOwner, type TaskRecoveryRuntime } from './taskRecoveryOwner.js';
+import { measurePreferenceWrite } from '../../test-support/plugin-write-latency.js';
+import { createWindowTaskPermissions, type TaskRecoveryRuntime } from './taskRecoveryOwner.js';
 
 const get = 'maker:get-plugin-write-access-recovery';
 const retry = 'maker:retry-plugin-write-access';
@@ -26,7 +27,7 @@ function barrier() {
   return { waiting, release };
 }
 
-async function fixture(t: TestContext, agentKind: Session['agentKind'] = 'codex', observe = true) {
+async function fixture(t: TestContext, agentKind: Session['agentKind'] = 'codex', observe = true, seed = true) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'm7-recovery-')));
   const occupancy = await acquireHostAdmission(root, {
     async verifyRetirement(profile) { assert.equal(profile, root); },
@@ -67,7 +68,7 @@ async function fixture(t: TestContext, agentKind: Session['agentKind'] = 'codex'
   const gate = new PluginWriteAccessGate();
   const key = JSON.stringify(['plugin', 'task']);
   const identity = JSON.stringify(['A', 7, state.install]);
-  await gate.request(key, identity, 'acceptEdits', false, async () => ({ granted: false }));
+  if (seed) await gate.request(key, identity, 'acceptEdits', false, async () => ({ granted: false }));
   let reads = 0;
   const client: TaskRecoveryRuntime['client'] = {
     async query<T>(sql: string, params: unknown[] = []) { reads++; return db.prepare(sql).all(...params) as T[]; },
@@ -113,7 +114,7 @@ async function fixture(t: TestContext, agentKind: Session['agentKind'] = 'codex'
   const context: HostIpcHandlerContext = { caller: 'local', nativeHostInstance: 'host-a', callerDocument: 'doc',
     owner: state.owner, signal: abort.signal, assertCallerAuthorized() { if (!state.authorized) throw new Error('retired'); },
     registerReplyCheck(fn) { checks.push(fn); } };
-  const invoke = createTaskRecoveryOwner({
+  const { recover: invoke, request } = createWindowTaskPermissions({
     get profileDir() { return state.profile; }, admission: () => occupancy.admission, owner: () => state.owner,
     profileHoldGeneration: () => state.hold,
     assertWritable() {
@@ -130,7 +131,9 @@ async function fixture(t: TestContext, agentKind: Session['agentKind'] = 'codex'
       await state.atConfirm();
       return state.accepted;
     },
-  });
+  }, () => ({ ...context }));
+  const initial = () => request('plugin', { type: 'tasks-request', kind: 'requestWriteAccess', taskId: 'task' },
+    current => assert.equal(current, runtime), async () => {});
   const change = (reason: string) => {
     switch (reason) {
       case 'installation': state.install = 'approval-2'; break;
@@ -158,7 +161,7 @@ async function fixture(t: TestContext, agentKind: Session['agentKind'] = 'codex'
   };
   const call = (channel: typeof get | typeof retry) => invoke(channel, ['task'], context);
   if (observe) assert.equal((await call(get)).available, true);
-  return { db, reads: () => reads, state, runtime, saved, call, effects, change, session, checks, gate, key, identity };
+  return { initial, db, reads: () => reads, state, runtime, saved, call, effects, change, session, checks, gate, key, identity };
 }
 
 test('a grant updates the live Session, original SQLite row and settings once and consumes the original gate', async t => {
@@ -223,11 +226,12 @@ for (const reason of [...changes, 'hold']) {
 
 for (const stage of ['db', 'config']) {
   test('hold after the final durable write preserves the grant at ' + stage, async t => {
-    const f = await fixture(t);
+    const f = await fixture(t, 'codex', false);
     if (stage === 'db') {
       f.state.config = false;
       f.state.afterTx = async () => f.change('hold');
     } else f.state.afterConfig = () => f.change('hold');
+    assert.equal((await f.call(get)).available, true);
     assert.equal((await f.call(retry)).granted, true);
     assert.equal(f.saved(), 'acceptEdits');
     assert.deepEqual(f.effects.writes, ['acceptEdits']);
@@ -430,7 +434,7 @@ for (const field of ['fingerprint', 'payload', 'target_id', 'created_at', 'reque
 }
 
 test('lost delivery after a durable permission and preference grant cannot repeat either write', async t => {
-  const f = await fixture(t, 'codex', false);
+  const f = await fixture(t, 'codex', false, false);
   configureUserDataDir(f.state.profile);
   commitVolatileAppSession('cloud', 'A', true);
   const file = ownerScopedUserDataPath('ghost-errand-prefs.json');
@@ -441,27 +445,16 @@ test('lost delivery after a durable permission and preference grant cannot repea
     const config = read(id);
     return { mode: config.permissionMode ?? 'ask', revision: JSON.stringify(config) };
   };
-  const waits: number[] = [];
-  let writing = false;
-  if (process.env.CINDY_TEST_SLOW_FS === '1') {
-    const wait = Atomics.wait;
-    t.mock.method(Atomics, 'wait', (array: Int32Array, index: number, value: number, timeout?: number) => {
-      const trace = writing && new Error().stack;
-      const before = performance.now();
-      const result = wait(array, index, value, timeout);
-      if (trace && trace.includes('test-slow-fs.ts') && trace.includes('override-settings-file.ts') && result === 'timed-out')
-        waits.push(performance.now() - before);
-      return result;
-    });
-  }
+  const latency = measurePreferenceWrite(t, 'plugin-pref');
   f.runtime.updateConfiguration = (id, mode, check) => {
     const current = read(id);
     check();
-    writing = true;
-    try { writePluginTaskConfig(id, { ...current, permissionMode: mode }); }
-    finally { writing = false; }
+    latency.measure(() => writePluginTaskConfig(id, { ...current, permissionMode: mode }));
     f.effects.configs++;
   };
+  f.state.accepted = false;
+  assert.equal(await f.initial(), false);
+  f.state.accepted = true;
   assert.equal((await f.call(get)).available, true);
   f.state.afterPublish = () => f.change('caller');
   await assert.rejects(f.call(retry));
@@ -470,9 +463,52 @@ test('lost delivery after a durable permission and preference grant cannot repea
   assert.deepEqual(await f.call(retry), { granted: false, available: false });
   assert.equal(f.saved(), 'acceptEdits');
   assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).errand.plugin, { model: 'fixture', permissionMode: 'acceptEdits' });
-  assert.deepEqual(f.effects, { dispatch: ['acceptEdits'], writes: ['acceptEdits'], configs: 1, published: 1, confirms: 1 });
-  if (process.env.CINDY_TEST_SLOW_FS === '1') {
-    t.diagnostic(JSON.stringify({ op: 'plugin-pref', pid: process.pid, seed: process.env.CINDY_TEST_SLOW_FS_SEED, waits }));
-    if (Number(process.env.CINDY_TEST_SLOW_FS_MIN_MS) > 0) assert.ok(waits.some(ms => ms > 0));
+  assert.deepEqual(f.effects, { dispatch: ['acceptEdits'], writes: ['acceptEdits'], configs: 1, published: 1, confirms: 2 });
+  latency.verify();
+});
+
+for (const reason of ['hold', 'installation', 'navigation', 'account', 'receipt', 'client', 'retire', 'revision']) {
+  test('a denial after changing ' + reason + ' cannot create a recovery record', async t => {
+    const f = await fixture(t, 'codex', false, false);
+    f.state.accepted = false;
+    f.state.atConfirm = async () => f.change(reason);
+    await assert.rejects(f.initial());
+    assert.equal(f.gate.recoverable(f.key, f.identity), null);
+    assert.equal(f.saved(), 'ask');
+    assert.deepEqual(f.effects, { dispatch: [], writes: [], configs: 0, published: 0, confirms: 1 });
+  });
+}
+
+for (const reason of ['navigation', 'runtime', 'revision', 'receipt', 'hold', 'client', 'config']) {
+  test('a new observation cannot rebind an original denial after ' + reason, async t => {
+    const f = await fixture(t, 'codex', false, false);
+    f.state.accepted = false;
+    assert.equal(await f.initial(), false);
+    f.change(reason);
+    await assert.rejects(f.call(get));
+    await assert.rejects(f.call(retry));
+    assert.equal(f.effects.confirms, 1);
+    assert.equal(f.saved(), 'ask');
+  });
+}
+
+test('a pending plugin prompt and a pending explicit retry each exclude all competing requests', async t => {
+  const f = await fixture(t, 'codex', false, false);
+  for (const explicit of [false, true]) {
+    const started = barrier(), release = barrier();
+    f.state.accepted = explicit;
+    f.state.atConfirm = async () => { started.release(); await release.waiting; };
+    const pending = explicit ? f.call(retry).then(result => result.granted) : f.initial();
+    await started.waiting;
+    try {
+      await assert.rejects(f.initial(), /request in progress/);
+      assert.equal((await f.call(get)).available, false);
+      assert.equal((await f.call(retry)).granted, false);
+    } finally {
+      release.release();
+    }
+    assert.equal(await pending, explicit);
+    assert.equal((await f.call(get)).available, !explicit);
   }
+  assert.deepEqual(f.effects, { dispatch: ['acceptEdits'], writes: ['acceptEdits'], configs: 1, published: 1, confirms: 2 });
 });

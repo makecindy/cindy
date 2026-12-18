@@ -25917,6 +25917,239 @@ describe('queue message hold (single message)', () => {
     }
   });
 
+  it('clears a displaced account retry wait when releasing a paused message ahead of it', async () => {
+    const { h, sid } = await withQueued(['a', 'b']);
+    h.coordinator.hold(sid, 'a');
+    vi.useFakeTimers();
+    try {
+      h.sendToAgent.mockResolvedValueOnce({
+        ...hostSendFailure('LAZY_CREATE_FAILED', 'account read pending'),
+        accountReadRetryAt: Date.now() + 1_000,
+      } as AgentInputSendResult);
+
+      finishTurn(h, sid);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.sendToAgent).toHaveBeenCalledOnce();
+      h.coordinator.move(sid, 'a', 0);
+      expect(queuedIds(h, sid)).toEqual(['a', 'b']);
+      expect(h.coordinator.getProjection(sid).recovery).toEqual({
+        kind: 'queue-head',
+        clientId: 'b',
+      });
+
+      h.coordinator.releaseHold(sid, 'a');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.coordinator.getProjection(sid).recovery).toBeNull();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+      expect(h.sendToAgent.mock.calls[1]![3].persistUserMessage?.clientId).toBe('a');
+
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+
+      h.setRunning(false);
+      h.coordinator.onTurnEvent(sid, 'done');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.sendToAgent).toHaveBeenCalledTimes(3);
+      expect(h.sendToAgent.mock.calls[2]![3].persistUserMessage?.clientId).toBe('b');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('clears a displaced account retry wait when pausing the waiting dispatch head', async () => {
+    vi.useFakeTimers();
+    try {
+      const { h, sid } = await withQueued(['a', 'b']);
+      h.sendToAgent.mockResolvedValueOnce({
+        ...hostSendFailure('LAZY_CREATE_FAILED', 'account read pending'),
+        accountReadRetryAt: Date.now() + 1_000,
+      } as AgentInputSendResult);
+
+      finishTurn(h, sid);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.coordinator.getProjection(sid).recovery).toEqual({
+        kind: 'queue-head',
+        clientId: 'a',
+      });
+
+      h.coordinator.hold(sid, 'a');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.coordinator.getProjection(sid).recovery).toBeNull();
+      expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+      expect(h.sendToAgent.mock.calls[1]![3].persistUserMessage?.clientId).toBe('b');
+      expect(heldIds(h, sid)).toEqual(['a']);
+
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+
+      const single = createHarness();
+      const singleSid = 'hold-single-account-wait';
+      single.sendToAgent.mockResolvedValueOnce({
+        ...hostSendFailure('LAZY_CREATE_FAILED', 'account read pending'),
+        accountReadRetryAt: Date.now() + 1_000,
+      } as AgentInputSendResult);
+      single.coordinator.enqueue(singleSid, makeItem('only', 'only'));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(single.coordinator.getProjection(singleSid).recovery).toEqual({
+        kind: 'queue-head',
+        clientId: 'only',
+      });
+
+      single.coordinator.hold(singleSid, 'only');
+      expect(single.coordinator.getProjection(singleSid).recovery).toBeNull();
+      expect(single.coordinator.getProjection(singleSid).error).toBeNull();
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(single.sendToAgent).toHaveBeenCalledOnce();
+
+      single.coordinator.releaseHold(singleSid, 'only');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(single.sendToAgent).toHaveBeenCalledTimes(2);
+      expect(single.sendToAgent.mock.calls[1]![3].persistUserMessage?.clientId).toBe('only');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('clears a displaced credential switch wait on hold and releaseHold', async () => {
+    vi.useFakeTimers();
+    try {
+      const h = createHarness();
+      const sid = 'hold-credential-switch-wait';
+      h.sendToAgent
+        .mockResolvedValueOnce(
+          hostSendFailure('CREDENTIAL_SWITCH_BUSY', 'CREDENTIAL_SWITCH_BUSY: busy', {
+            busySessionIds: ['other-session'],
+          }),
+        )
+        .mockResolvedValueOnce({ kind: 'session-dispatch', source: 'test', dispatched: true });
+
+      h.coordinator.enqueue(sid, makeItem('a', 'first'));
+      await vi.advanceTimersByTimeAsync(0);
+      h.coordinator.enqueue(sid, makeItem('b', 'second'));
+      expect(h.coordinator.getProjection(sid).credentialSwitchWait?.clientId).toBe('a');
+
+      h.coordinator.hold(sid, 'a');
+      expect(h.coordinator.getProjection(sid).credentialSwitchWait).toBeNull();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+      expect(h.sendToAgent.mock.calls[1]![3].persistUserMessage?.clientId).toBe('b');
+
+      const h2 = createHarness();
+      const sid2 = 'release-credential-switch-wait';
+      h2.setRunning(true);
+      h2.coordinator.enqueue(sid2, makeItem('a', 'first'));
+      h2.coordinator.enqueue(sid2, makeItem('b', 'second'));
+      h2.coordinator.hold(sid2, 'a');
+      h2.sendToAgent
+        .mockResolvedValueOnce(
+          hostSendFailure('CREDENTIAL_SWITCH_BUSY', 'CREDENTIAL_SWITCH_BUSY: busy', {
+            busySessionIds: ['other-session'],
+          }),
+        )
+        .mockResolvedValueOnce({ kind: 'session-dispatch', source: 'test', dispatched: true });
+      h2.setRunning(false);
+      h2.coordinator.wakeSession(sid2, 'idle');
+      await vi.advanceTimersByTimeAsync(0);
+      h2.coordinator.move(sid2, 'a', 0);
+      expect(queuedIds(h2, sid2)).toEqual(['a', 'b']);
+      expect(h2.coordinator.getProjection(sid2).credentialSwitchWait?.clientId).toBe('b');
+
+      h2.coordinator.releaseHold(sid2, 'a');
+      expect(h2.coordinator.getProjection(sid2).credentialSwitchWait).toBeNull();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h2.sendToAgent).toHaveBeenCalledTimes(2);
+      expect(h2.sendToAgent.mock.calls[1]![3].persistUserMessage?.clientId).toBe('a');
+
+      const h3 = createHarness();
+      const sid3 = 'hold-only-credential-switch-wait';
+      h3.sendToAgent.mockResolvedValueOnce(
+        hostSendFailure('CREDENTIAL_SWITCH_BUSY', 'CREDENTIAL_SWITCH_BUSY: busy', {
+          busySessionIds: ['other-session'],
+        }),
+      );
+      h3.coordinator.enqueue(sid3, makeItem('only', 'only'));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h3.coordinator.getProjection(sid3).credentialSwitchWait?.clientId).toBe('only');
+
+      h3.coordinator.hold(sid3, 'only');
+      expect(h3.coordinator.getProjection(sid3).credentialSwitchWait).toBeNull();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(h3.sendToAgent).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('prevents held queue-head usage waits from auto-dispatching another message and supersedes manual retry if held during beforeMutation', async () => {
+    const h = createHarness();
+    const sid = 'hold-usage-wait-no-wrong-dispatch';
+    const snapshotItem = makeItem('b', 'quota message');
+    const restoredToken = h.coordinator.restoreUsageLimitRecovery(
+      sid,
+      {
+        kind: 'queue-head',
+        item: snapshotItem,
+        error: 'SUBSCRIPTION_ACCOUNT_LIMITED: wait',
+      },
+      0,
+    );
+    expect(restoredToken).not.toBeNull();
+    expect(h.coordinator.armUsageLimitWait(sid, restoredToken!, 9_000_000)).toBe(true);
+    h.coordinator.enqueue(sid, makeItem('c', 'follower', { origin: { kind: 'scheduler', scheduleId: 's1', scheduleName: 'Check' } }));
+
+    h.coordinator.hold(sid, 'b');
+    expect(h.coordinator.getProjection(sid).errorRetryText).toBeNull();
+    expect(
+      await h.coordinator.continueAfterUsageLimitReset(sid, restoredToken!, {
+        reason: USAGE_LIMIT_RESET_AUTO_RESUME_REASON,
+        attempt: 1,
+        maxAttempts: 3,
+        sessionTotal: 0,
+      }),
+    ).toBe('no-progress');
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+
+    const manual = createHarness();
+    const manualSid = 'hold-during-manual-retry-before-mutation';
+    manual.sendToAgent.mockResolvedValueOnce(hostSendFailure('LAZY_CREATE_FAILED', 'failed head'));
+    manual.coordinator.enqueue(manualSid, makeItem('only', 'only'));
+    await flush();
+    expect(manual.coordinator.getProjection(manualSid).recovery).toEqual({
+      kind: 'queue-head',
+      clientId: 'only',
+    });
+
+    const result = await manual.coordinator.retryLastErrorWithOutcome(manualSid, undefined, undefined, {
+      beforeMutation: async () => {
+        manual.coordinator.hold(manualSid, 'only');
+      },
+    });
+    expect(result.outcome).toBe('superseded');
+    expect(manual.coordinator.getProjection(manualSid).recovery).toEqual({
+      kind: 'queue-head',
+      clientId: 'only',
+    });
+    expect(manual.sendToAgent).toHaveBeenCalledOnce();
+
+    const remoteRead = createHarness();
+    const remoteReadSid = 'discard-held-remote-read-continuation';
+    const continuationItem = makeItem('remote-cont', 'continue');
+    const netToken = remoteRead.coordinator.restoreNetworkRecovery(
+      remoteReadSid,
+      {
+        kind: 'queue-head',
+        item: continuationItem,
+        error: 'network lost',
+      },
+      0,
+    );
+    expect(netToken).not.toBeNull();
+    remoteRead.coordinator.hold(remoteReadSid, 'remote-cont');
+    remoteRead.coordinator.discardRemoteReadRecovery(remoteReadSid, netToken!, true);
+    expect(remoteRead.coordinator.getProjection(remoteReadSid).pendingQueue).toEqual([]);
+    expect(remoteRead.coordinator.getProjection(remoteReadSid).recovery).toBeNull();
+  });
+
   it('keeps a paused message paused behind a reserved head insertion', async () => {
     const { h, sid } = await withQueued(['a', 'b']);
     h.coordinator.hold(sid, 'a');
@@ -26387,6 +26620,122 @@ describe('queue message hold (single message)', () => {
     expect(h.sendToAgent).not.toHaveBeenCalled();
     expect(queuedIds(h, sid)).toEqual(['urgent-stopped', 'a']);
     expect(h.coordinator.getProjection(sid).queuePaused).toBe(true);
+  });
+
+  it('restores the unpaused message behind a paused head after a pre-dispatch Stop', async () => {
+    const { h, sid } = await withQueued(['held', 'next']);
+    h.coordinator.hold(sid, 'held');
+    const lookupStarted = deferred<void>();
+    const lookup = deferred<string | undefined>();
+    h.getSdkSessionId.mockImplementationOnce(async () => {
+      lookupStarted.resolve();
+      return lookup.promise;
+    });
+
+    finishTurn(h, sid);
+    await lookupStarted.promise;
+    expect(queuedIds(h, sid)).toEqual(['held']);
+
+    h.coordinator.stop(sid, { keepQueue: true, pauseQueue: true });
+    lookup.resolve('sdk-session');
+    await flush();
+
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    expect(queuedIds(h, sid)).toEqual(['held', 'next']);
+    expect(heldIds(h, sid)).toEqual(['held']);
+    expect(h.coordinator.getProjection(sid).queuePaused).toBe(true);
+
+    h.coordinator.releaseHold(sid, 'held');
+    await flush();
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    expect(queuedIds(h, sid)).toEqual(['held', 'next']);
+
+    h.coordinator.resume(sid);
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+    expect(h.sendToAgent.mock.calls[0]![3].persistUserMessage?.clientId).toBe('held');
+    expect(queuedIds(h, sid)).toEqual(['next']);
+
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'done');
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    expect(h.sendToAgent.mock.calls[1]![3].persistUserMessage?.clientId).toBe('next');
+  });
+
+  it('restores batch rows around a paused row in their original positions after a pre-dispatch Stop', async () => {
+    const h = createHarness();
+    const sid = 'hold-batch-pre-dispatch-stop';
+    await h.coordinator.ensureQueueRestored(sid);
+    h.setRunning(true);
+    for (const id of ['a', 'held', 'c', 'd']) h.coordinator.enqueue(sid, makeSessionBatchItem(id));
+    await flush();
+    h.coordinator.hold(sid, 'held');
+    const lookupStarted = deferred<void>();
+    const lookup = deferred<string | undefined>();
+    h.getSdkSessionId.mockImplementationOnce(async () => {
+      lookupStarted.resolve();
+      return lookup.promise;
+    });
+
+    finishTurn(h, sid);
+    await lookupStarted.promise;
+    expect(queuedIds(h, sid)).toEqual(['held']);
+
+    h.coordinator.stop(sid, { keepQueue: true, pauseQueue: true });
+    lookup.resolve('sdk-session');
+    await flush();
+
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    expect(queuedIds(h, sid)).toEqual(['a', 'held', 'c', 'd']);
+    expect(heldIds(h, sid)).toEqual(['held']);
+  });
+
+  it('restores a failed unpaused dispatch behind the paused row that preceded it', async () => {
+    const { h, sid } = await withQueued(['held', 'next']);
+    h.coordinator.hold(sid, 'held');
+    h.sendToAgent.mockResolvedValueOnce(hostSendFailure('SEND_FAILED', 'rejected before dispatch'));
+
+    finishTurn(h, sid);
+    await flush();
+
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    expect(queuedIds(h, sid)).toEqual(['held', 'next']);
+    expect(heldIds(h, sid)).toEqual(['held']);
+    expect(h.coordinator.getProjection(sid).recovery).toEqual({ kind: 'queue-head', clientId: 'next' });
+  });
+
+  it('restores an unpaused dispatch behind the paused row when the session closes before dispatch', async () => {
+    const { h, sid } = await withQueued(['held', 'next']);
+    h.coordinator.hold(sid, 'held');
+    const lookupStarted = deferred<void>();
+    const lookup = deferred<string | undefined>();
+    h.getSdkSessionId.mockImplementationOnce(async () => {
+      lookupStarted.resolve();
+      return lookup.promise;
+    });
+
+    finishTurn(h, sid);
+    await lookupStarted.promise;
+    h.coordinator.onSessionClosed(sid);
+    lookup.resolve('sdk-session');
+    await flush();
+
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    expect(queuedIds(h, sid)).toEqual(['held', 'next']);
+    expect(heldIds(h, sid)).toEqual(['held']);
+  });
+
+  it('restores an unpaused dispatch behind the paused row after a SESSION_RUNNING race', async () => {
+    const { h, sid } = await withQueued(['held', 'next']);
+    h.coordinator.hold(sid, 'held');
+    h.sendToAgent.mockRejectedValueOnce(sessionRunningError());
+
+    finishTurn(h, sid);
+    await flush();
+
+    expect(queuedIds(h, sid)).toEqual(['held', 'next']);
+    expect(heldIds(h, sid)).toEqual(['held']);
   });
 });
 

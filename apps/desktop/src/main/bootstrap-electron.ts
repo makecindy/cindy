@@ -25,6 +25,7 @@ import { runHostSkillhubUninstallRequest, runNativeSkillUninstall } from './skil
 import { runNativeSkillDestinationPicker, runNativeSkillPicker } from './skillhub/nativeLocalPick.js';
 import { configureUndiciHttp1GlobalDispatcher } from './maker-host/undiciHttp1Policy.js';
 import { createCompanyTokenReporting } from './usage/companyTokenReporting.desktop.js';
+import { registerLiveProjection, restoreHiddenProjectionSource } from './live-projection-window.js';
 import { LOCKED_SECURE_WEB_PREFERENCES } from './security/secureWebPreferences.js';
 import { APP_SETTINGS_CHANGED } from '../shared/appPreferenceControl.js';
 import { LOCAL_PROFILE_DATA_OWNER_ID } from './profile/profileRegistryModel.js';
@@ -4699,6 +4700,8 @@ const providerModelFocusRefreshTracker = createAppFocusAutoRefreshTracker({
 let mainWindowBackgroundThrottlingAllowed = true;
 let mainWindowHasRunningTurn = false;
 let mainWindowHasVoiceCall = false;
+let mainWindowHasLiveProjection = false;
+let projectionVisibilityRestorePending = false;
 const isUpdateRelaunchCandidate =
   process.platform === 'darwin' && isMacOSUpdateRelaunch(process.argv);
 let updatePresentationRecoveryInitialized = false;
@@ -5356,6 +5359,10 @@ function applyMainWindowBackgroundThrottling(): void {
   const win = mainWindowRef;
   if (!win || win.isDestroyed() || win.webContents.isDestroyed()) return;
   win.webContents.setBackgroundThrottling(mainWindowBackgroundThrottlingAllowed);
+  if (mainWindowBackgroundThrottlingAllowed && projectionVisibilityRestorePending) {
+    projectionVisibilityRestorePending = false;
+    restoreHiddenProjectionSource(win);
+  }
 }
 
 function setMainWindowBackgroundThrottlingForActiveTurn(hasRunningTurn: boolean): void {
@@ -5369,7 +5376,7 @@ function setMainWindowBackgroundThrottlingForVoiceCall(active: boolean): void {
 }
 
 function syncMainWindowBackgroundThrottling(): void {
-  const nextAllowed = !mainWindowHasRunningTurn && !mainWindowHasVoiceCall;
+  const nextAllowed = !mainWindowHasRunningTurn && !mainWindowHasVoiceCall && !mainWindowHasLiveProjection;
   if (mainWindowBackgroundThrottlingAllowed === nextAllowed) return;
   mainWindowBackgroundThrottlingAllowed = nextAllowed;
   applyMainWindowBackgroundThrottling();
@@ -5750,6 +5757,9 @@ const createWindow = () => {
   installWindowResponsivenessDiagnostics(mainWindow, { label: 'main' });
   hostWindowRoles.replaceMain();
   mainWindowRef = mainWindow;
+  mainWindowHasLiveProjection = false;
+  projectionVisibilityRestorePending = false;
+  syncMainWindowBackgroundThrottling();
   trackMainWindow(mainWindow, () => isQuitting);
   applyMainWindowBackgroundThrottling();
   applyPageZoomLevel(mainWindow, getPersistedWindowZoom());
@@ -6003,7 +6013,20 @@ const createWindow = () => {
       shell.openExternal(url);
     }
   });
-  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+  const liveProjection = registerLiveProjection(
+    mainWindow,
+    () => mainWindowRef === mainWindow && isTrustedAppRendererWindow(mainWindow),
+    active => {
+      if (mainWindowRef !== mainWindow) return;
+      mainWindowHasLiveProjection = active;
+      projectionVisibilityRestorePending = !active;
+      syncMainWindowBackgroundThrottling();
+    },
+  );
+  mainWindow.webContents.setWindowOpenHandler(details => {
+    const projection = liveProjection(details);
+    if (projection) return projection;
+    const { url } = details;
     if (isInternalUrl(url)) return { action: 'allow' };
     const parsed = new URL(url);
     if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {

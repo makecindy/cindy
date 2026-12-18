@@ -29,6 +29,7 @@ import { buildMessageContentLayout } from './messageContentLayout';
 import { buildMobileMarkdownTableColumnWidths } from './messageTableLayout';
 import { botGroupMentionMember, splitMobileBotGroupMentionSegments, type BotGroupMentionContext, type BotGroupMentionPoint } from './botGroupMentions';
 import { MarkdownBody, MessagePayloadModal, MessageHeavyContentVisibilityContext } from './MessageRenderer';
+import { lightboxImagesForPayload, isLightboxMediaKind } from './messageGallery';
 import { ImageLightbox } from './ImageLightbox';
 import type { MessagePayload } from './messagePayload';
 import { ChatFilePathContext } from './chatFilePathContext';
@@ -401,7 +402,7 @@ export function BotGroupMarkdownText({ content, authorKind, mentionContext, rich
   if (rich) return (
     <BotGroupLinkLongPressContext.Provider value={interactive ? handleRichLinkLongPress : null}>
       <SessionQuickSendProvider value={readOnly || !interactive ? null : sender}>
-        <MessageHeavyContentVisibilityContext.Provider value={active && (!visibility || visible)}>
+        <MessageHeavyContentVisibilityContext.Provider value={active && !payload && (!visibility || visible)}>
           <ChatFilePathContext.Provider value={null}>
             <MarkdownBody renderRichAnswers publicMediaOnly richStateKey={messageKey ?? instanceKey}
               groupExternalLinks={richContent ? (interactive ? 'interactive' : 'static') : undefined}
@@ -410,8 +411,8 @@ export function BotGroupMarkdownText({ content, authorKind, mentionContext, rich
               onOpenPayload={next => {
                 if (next.kind === 'mermaid' || (next.kind === 'media' && /^https?:\/\//i.test(next.media.url))) setPayload(next);
               }} />
-            {payload?.kind === 'media' && payload.media.kind === 'image'
-              ? <ImageLightbox images={[{ key: messageKey ?? instanceKey, title: payload.title, url: payload.media.url, payload }]}
+            {payload?.kind === 'media' && isLightboxMediaKind(payload.media.kind)
+              ? <ImageLightbox images={lightboxImagesForPayload([], payload)}
                   initialUrl={payload.media.url} onClose={() => setPayload(null)} />
               : payload ? <MessagePayloadModal payload={payload} onClose={() => setPayload(null)} /> : null}
           </ChatFilePathContext.Provider>

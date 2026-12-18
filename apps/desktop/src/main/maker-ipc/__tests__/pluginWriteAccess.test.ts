@@ -5,6 +5,7 @@ import ts from 'typescript';
 import { withSessionRestartLock, withSendToSessionLock, sendToSessionLocks } from '../sendToSessionLock.js';
 import { isPluginTaskPermissionAllowed, PluginTaskError } from '../pluginTaskService.js';
 import { stampDirectDeviceInput } from '../directDeviceInput.js';
+import { PluginTaskWriter } from '../pluginTaskWriterCore.js';
 import { PluginWriteAccessGate } from '../pluginWriteAccessGate.js';
 import { invalidateSessionPermissionRecoveries, withSessionPermissionChange } from '../sessionPermissionChange.js';
 import { changeSessionPermissionMode } from '../../im/shared/permissionModeControl.js';
@@ -63,13 +64,18 @@ const settingJs = ts.transpileModule(permissionGuard + permissionCommitSource + 
 function fixture() {
  let identity = 'owner-epoch-install';
  let usesDefaults = true;
- const gate = new PluginWriteAccessGate();
+ const gate = new PluginWriteAccessGate(new PluginTaskWriter());
  let cfg: Record<string, unknown> = { permissionMode: 'plan', model: 'old' };
  const history = { input: false, startedAt: null as number | null, endedAt: null as number | null, permissionMode: 'plan', planModeEnabled: false };
  const messages = {id:'message-id',sessionId:'session-id',role:'role'}, sessions = {id:'session-id',activeTurnStartedAt:'started',lastTurnEndedAt:'ended'};
  const select = vi.fn(() => ({from:(table:unknown)=>({where:()=>({limit:async()=>table===messages ? (history.input ? [{id:'manual-input'}] : []) : [{startedAt:history.startedAt,endedAt:history.endedAt,permissionMode:history.permissionMode,planModeEnabled:history.planModeEnabled}]})})}));
  const drain = vi.fn(async()=>{});
- const epoch = { client: { tx: vi.fn(async (_name?: string, args?: {mode: string}) => {if(args) history.permissionMode=args.mode;return { updated: true };}), drizzle: {select} } };
+ const tx = vi.fn(async (_name?: string, args?: {mode: string}, _transfer?: unknown[], preSend?: () => void) => {
+   preSend?.();
+   if (args) history.permissionMode = args.mode;
+   return { updated: true };
+ });
+ const epoch = { client: { tx, drizzle: {select} } };
  ownership.current = epoch; let cold = false, runtimeMode = 'plan';
  const task = { taskId: 'task', revision: 1, status: 'active', permissionMode: 'plan' };
  const service = { get: vi.fn(async () => task), listRuns: vi.fn(async () => ({ items: [] })), completeOperation: vi.fn(async <T>(operation: () => Promise<T>) => operation()) };
@@ -172,7 +178,7 @@ describe('plugin write confirmation interleavings', () => {
    return true;
   });
   await expect(f.run('auto')).resolves.toMatchObject({ granted: true });
-  expect(f.live.setPermissionMode).toHaveBeenCalledWith('auto');
+  expect(f.live.setPermissionMode).toHaveBeenCalledWith('auto', expect.any(Function));
   expect(f.write).not.toHaveBeenCalled();
   expect(f.config()).toEqual({ permissionMode: 'bypassPermissions', model: 'changed' });
  });
@@ -187,7 +193,7 @@ describe('plugin write confirmation interleavings', () => {
  it('grants Auto to a task without reducing the plugin full-access ceiling', async () => {
   const f=fixture();f.change({permissionMode:'bypassPermissions'});
   await expect(f.run('auto')).resolves.toMatchObject({granted:true});
-  expect(f.live.setPermissionMode).toHaveBeenCalledWith('auto');
+  expect(f.live.setPermissionMode).toHaveBeenCalledWith('auto', expect.any(Function));
   expect(f.config().permissionMode).toBe('bypassPermissions');
   expect(f.write).not.toHaveBeenCalled();
  });
@@ -241,8 +247,8 @@ describe('plugin write confirmation interleavings', () => {
  it('persists the confirmed Full access mode for the task and the plugin', async () => {
   const f = fixture();
   await expect(f.run('bypassPermissions')).resolves.toMatchObject({ granted: true });
-  expect(f.live.setPermissionMode).toHaveBeenCalledWith('bypassPermissions');
-  expect(f.epoch.client.tx).toHaveBeenCalledWith('bots.persistSessionPermission', { sessionId: 'task', mode: 'bypassPermissions' });
+  expect(f.live.setPermissionMode).toHaveBeenCalledWith('bypassPermissions', expect.any(Function));
+  expect(f.epoch.client.tx).toHaveBeenCalledWith('bots.persistSessionPermission', { sessionId: 'task', mode: 'bypassPermissions' }, undefined, expect.any(Function));
   expect(f.write).toHaveBeenCalledWith('plugin', { permissionMode: 'bypassPermissions', model: 'old' });
  });
 
@@ -316,7 +322,7 @@ describe('plugin write confirmation interleavings', () => {
    .mockImplementationOnce(async()=>({taskId:'task',revision:1,status:'active',permissionMode:'plan'}))
    .mockImplementationOnce(async()=>{revoke();return {taskId:'task',revision:1,status:'active',permissionMode:'auto'};});
   await expect(f.run('auto')).rejects.toMatchObject({code:'PERMISSION_DENIED'});
-  expect(f.live.setPermissionMode.mock.calls).toEqual([['auto'],['plan']]);
+  expect(f.live.setPermissionMode.mock.calls).toEqual([['auto',expect.any(Function)],['plan']]);
   expect(f.epoch.client.tx).toHaveBeenLastCalledWith('bots.persistSessionPermission',{sessionId:'task',mode:'plan'});
   expect(f.config()).toEqual({permissionMode:'acceptEdits',model:'new'});
   expect(f.write).not.toHaveBeenCalled();expect(f.slots.size).toBe(0);
@@ -604,4 +610,99 @@ describe('new user input waits outside execution fences',()=>{
   if(switchOwner){expect(value).toMatchObject({code:'PRECONDITION_FAILED'});expect(dispatch).not.toHaveBeenCalled();}
   else expect(dispatch).toHaveBeenCalledOnce();
  });
+});
+
+it.each([false, true])('retirement fences a waiting desktop prompt (retry %s) and every later request', async retry => {
+  const f = fixture();
+  if (retry) {
+    f.confirmInWindow.mockResolvedValueOnce(false);
+    await expect(f.run()).resolves.toEqual({ granted: false });
+  }
+  let allow!: () => void;
+  f.confirmInWindow.mockImplementationOnce(() => new Promise(resolve => { allow = () => resolve(true); }));
+  const refused = expect(f.run('acceptEdits', retry)).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+  await vi.waitFor(() => expect(allow).toBeTypeOf('function'));
+  const writer = f.gate.writer;
+  const first = writer.retire();
+  expect(writer.retire()).toBe(first);
+  let drained = false;
+  void first.then(() => { drained = true; });
+  await expect(f.run()).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+  expect(drained).toBe(false);
+  allow();
+  await refused;
+  await first;
+  expect(drained).toBe(true);
+  expect(f.live.setPermissionMode).not.toHaveBeenCalled();
+  expect(f.epoch.client.tx).not.toHaveBeenCalled();
+  expect(f.write).not.toHaveBeenCalled();
+});
+
+it('waits for compensation after a concurrent desktop database write and never certifies a lost reply', async () => {
+  const f = fixture();
+  let drained!: Promise<void>;
+  let done = false;
+  f.epoch.client.tx.mockImplementationOnce(async () => {
+    drained = f.gate.writer.retire();
+    void drained.then(() => { done = true; });
+    return { updated: true };
+  }).mockImplementationOnce(async () => {
+    expect(done).toBe(false);
+    return { updated: true };
+  });
+  await expect(f.run('auto')).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+  await drained;
+  expect(done).toBe(true);
+  expect(f.epoch.client.tx.mock.calls.map(args => args[1]?.mode)).toEqual(['auto', 'plan']);
+  expect(f.write).not.toHaveBeenCalled();
+  const lost = fixture();
+  lost.epoch.client.tx.mockRejectedValueOnce(new Error('reply lost'));
+  await expect(lost.run()).rejects.toThrow('reply lost');
+  await expect(lost.gate.writer.retire()).rejects.toThrow('HANDOVER_UNVERIFIED');
+});
+
+it.each(['retire', 'owner', 'install'] as const)('allows clean handover after %s refuses a queued grant before dispatch', async reason => {
+  const f = fixture();
+  const sent = vi.fn();
+  f.epoch.client.tx.mockImplementationOnce(async (_name, args, _transfer, preSend) => {
+    if (reason === 'retire') void f.gate.writer.retire();
+    if (reason === 'owner') f.changeOwner();
+    if (reason === 'install') f.identity('reinstalled');
+    preSend!();
+    sent(args);
+    return { updated: true };
+  });
+  await expect(f.run('auto')).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+  expect(sent).not.toHaveBeenCalled();
+  expect(f.epoch.client.tx).toHaveBeenCalledTimes(1);
+  expect(f.runtimeMode()).toBe('plan');
+  expect(f.write).not.toHaveBeenCalled();
+  await expect(f.gate.writer.retire()).resolves.toBeUndefined();
+});
+
+it('does not treat a rejection after dispatch as a local refusal with the same code', async () => {
+  const f = fixture();
+  f.epoch.client.tx.mockImplementationOnce(async (_name, args, _transfer, preSend) => {
+    preSend!();
+    f.history.permissionMode = args!.mode;
+    throw new PluginTaskError('PERMISSION_DENIED', 'acknowledgement lost');
+  });
+  await expect(f.run('auto')).rejects.toThrow('acknowledgement lost');
+  expect(f.history.permissionMode).toBe('auto');
+  expect(f.write).not.toHaveBeenCalled();
+  await expect(f.gate.writer.retire()).rejects.toThrow('HANDOVER_UNVERIFIED');
+});
+
+it('blocks handover when the database cannot revoke a persisted grant', async () => {
+  const f = fixture();
+  f.epoch.client.tx.mockImplementationOnce(async (_name, args, _transfer, preSend) => {
+    preSend!();
+    f.history.permissionMode = args!.mode;
+    f.identity('reinstalled');
+    return { updated: true };
+  }).mockResolvedValueOnce({ updated: false });
+  await expect(f.run('auto')).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+  expect(f.epoch.client.tx.mock.calls.map(args => args[1]?.mode)).toEqual(['auto', 'plan']);
+  expect(f.write).not.toHaveBeenCalled();
+  await expect(f.gate.writer.retire()).rejects.toThrow('HANDOVER_UNVERIFIED');
 });
