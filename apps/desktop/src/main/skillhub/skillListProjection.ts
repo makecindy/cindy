@@ -4,7 +4,7 @@ import path from 'node:path';
 import matter from 'gray-matter';
 import type { AgentCustomization, ListCustomizationsResult } from '@cindy/maker-core';
 import type { BuiltInSkillDescriptor } from '../maker-host/built-in-skills';
-import { canonicalBuiltInSkillActivationPath } from '../maker-host/built-in-skill-activation';
+import { builtInSkillRoots, canonicalBuiltInSkillActivationPath } from '../maker-host/built-in-skill-activation';
 import type { StoredInstall } from './registry/types';
 import type { ProjectInput, ScanResult, Skill, SkillFileEntry, SkillScope, SkillKind, SourceReport } from './scanner';
 import { inspectLocalSkillTarget, isPluginManagedSkillPath } from './localSkillTarget';
@@ -46,6 +46,15 @@ function realPathOrNormalized(value: string): string {
   } catch {
     return path.normalize(value);
   }
+}
+
+function isSameOrInsidePath(candidate: string, root: string): boolean {
+  const relative = path.relative(root, candidate);
+  return relative === '' || (
+    relative !== '..'
+    && !relative.startsWith(`..${path.sep}`)
+    && !path.isAbsolute(relative)
+  );
 }
 
 function normalizeSkillEntityPath(c: AgentCustomization): AgentCustomization {
@@ -146,6 +155,7 @@ export function buildSkillList(input: SkillListProjectionInput): ScanResult {
     discoveredEnginesByRealPath.set(realPath, engines);
   }
   const builtInRealPaths = new Set<string>();
+  const builtInRoots = builtInSkillRoots(userDataDir, appDataDir).map((root) => realPathOrNormalized(root));
   for (const descriptor of builtInSkills) {
     try {
       const customization = readBuiltInCustomization(descriptor);
@@ -213,7 +223,8 @@ export function buildSkillList(input: SkillListProjectionInput): ScanResult {
     scope,
     urlKey,
   }) => {
-    const builtIn = builtInRealPaths.has(realPath);
+    const builtIn = builtInRealPaths.has(realPath)
+      || builtInRoots.some((root) => isSameOrInsidePath(realPath, root));
     const hasIdentityCollision = (identityCounts.get(`${engine}:${urlKey}`) ?? 0) > 1;
     const sourceKey = engine === 'pi' || hasIdentityCollision
       ? createHash('sha256').update(realPath).digest('hex')

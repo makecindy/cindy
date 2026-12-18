@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { configureAppDataDir, configureUserDataDir, getAppDataDir, getUserDataDir } from '../../userDataPath';
 
 const fixtureRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'skillhub-ipc-management-'));
 afterAll(() => fs.rmSync(fixtureRoot, { recursive: true, force: true }));
@@ -712,6 +713,55 @@ describe('registerSkillhubIpc usage handlers', () => {
     await handlers.get('skillhub:read-raw')?.({ sender }, { filePath: builtInFile });
 
     expect(readSkillRawFile).toHaveBeenCalledWith({ filePath: builtInFile, attestedRoot });
+  });
+
+  it('refuses writes to a shared-root built-in that is not an active descriptor', async () => {
+    const appDataRoot = path.join(fixtureRoot, 'isolated-app-data');
+    const sharedRoot = path.join(appDataRoot, 'Cindy', 'shared-system-skills', 'learn');
+    const sharedFile = path.join(sharedRoot, 'SKILL.md');
+    fs.mkdirSync(sharedRoot, { recursive: true });
+    fs.writeFileSync(sharedFile, '# Learn\n');
+    const previousUserDataDir = getUserDataDir();
+    const previousAppDataDir = getAppDataDir();
+    configureUserDataDir(path.join(fixtureRoot, 'isolated-user-data'), { isolated: true });
+    configureAppDataDir(appDataRoot);
+    const sender = { id: 191, on: vi.fn(), once: vi.fn() };
+    resolveExistingSkillPathForGrant.mockReturnValue(sharedRoot);
+    isExistingSkillPathGranted.mockReturnValue(true);
+    scanAllSkills.mockResolvedValueOnce({
+      skills: [{
+        id: 'shared:learn',
+        kind: 'skill',
+        name: 'learn',
+        absolutePath: sharedRoot,
+        discoveredPath: sharedRoot,
+        discoveryPaths: [sharedRoot],
+        scope: 'global',
+        builtIn: false,
+      }],
+      sources: [],
+    });
+    const { registerSkillhubIpc } = await import('../registerIpc');
+    try {
+      registerSkillhubIpc({
+        getMaker: () => ({ listAgentSkills }) as never,
+        getManagedSkillRoots,
+        getBuiltInSkills: () => [],
+        getAllowedProjectRoots,
+        marketService: marketService as never,
+        publishService: { publish, cancel } as never,
+      });
+
+      await handlers.get('skillhub:scan')?.({ sender }, { projects: [] });
+      await expect(handlers.get('skillhub:write-file')?.(
+        { sender },
+        { filePath: sharedFile, content: '# changed' },
+      )).resolves.toMatchObject({ success: false, error: expect.stringContaining('read-only') });
+      expect(writeSkillFile).not.toHaveBeenCalled();
+    } finally {
+      configureUserDataDir(previousUserDataDir);
+      configureAppDataDir(previousAppDataDir);
+    }
   });
 
   it('keeps a scanned built-in version immutable after the active bundle advances', async () => {

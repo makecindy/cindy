@@ -27,6 +27,12 @@ export function sharedBuiltInSkillsRoot(appDataDir: string): string {
   return path.join(appDataDir, 'Cindy', 'shared-system-skills');
 }
 
+export function builtInSkillRoots(userDataDir: string, appDataDir?: string): string[] {
+  return appDataDir
+    ? [builtInSkillsRoot(userDataDir), sharedBuiltInSkillsRoot(appDataDir)]
+    : [builtInSkillsRoot(userDataDir)];
+}
+
 export function resolveBuiltInSkillsRoot(userDataDir: string, appDataDir?: string): string {
   return appDataDir && !isIsolatedUserDataDir(userDataDir)
     ? sharedBuiltInSkillsRoot(appDataDir)
