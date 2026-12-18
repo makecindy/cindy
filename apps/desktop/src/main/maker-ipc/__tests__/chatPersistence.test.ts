@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import fs, { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import fs, { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -443,6 +443,19 @@ it('persists room thread index across restarts, fences owners and removes revoke
   writeFileSync(path.join(legacyDir, subDir!, file!), JSON.stringify({ ...index, version: 1 }));
   expect(await createChatThreadIndexCache('https://chat.example', () => 'actor-1', current).load(roomId)).toBeNull();
   legacyCache.dispose();
+  const writer = { live: true };
+  const guarded = createChatThreadIndexCache('https://chat.example', () => 'actor-3', current, 'guarded-thread-index');
+  guarded.save(roomId, index, () => writer.live);
+  guarded.save(roomId, { ...index, cursor: '300' });
+  writer.live = false;
+  await guarded.flush();
+  expect(existsSync(path.join(state.root, owner.dataOwnerId, 'guarded-thread-index'))).toBe(false);
+  expect(guarded.peek(roomId)).toBeUndefined();
+  guarded.save(roomId, { ...index, cursor: '301' }, () => true);
+  await guarded.flush();
+  expect(await createChatThreadIndexCache('https://chat.example', () => 'actor-3', current, 'guarded-thread-index').load(roomId))
+    .toEqual({ ...index, cursor: '301' });
+  guarded.dispose();
   state.owner = { dataOwnerId: 'b', generation: 2 };
   expect(await restarted.load(roomId)).toBeNull();
   restarted.dispose();
