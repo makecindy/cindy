@@ -670,7 +670,7 @@
         "removeAria": "Quitar el uso compartido con {{name}}",
         "expandAria": "Expandir el uso de modelos de {{name}}",
         "collapseAria": "Contraer el uso de modelos de {{name}}",
-        "empty": "Aún no lo has compartido con nadie. Crea un enlace para compartir y envíalo; cuando soliciten acceso y lo apruebes, aparecerán aquí.",
+        "empty": "Todavía no lo has compartido con nadie. Crea un enlace y envíalo; cuando lo abran, aparecerán aquí y podrás pausar o quitar su acceso en cualquier momento.",
         "table": {
           "turns": "Mensajes",
           "input": "Entrada",
@@ -719,6 +719,11 @@
         "save": "Guardar nota",
         "saving": "Guardando nota…",
         "saveFailed": "No se pudo guardar la nota"
+      },
+      "unusedLinks": {
+        "title": "Enlaces sin usar",
+        "createdAt": "Creado {{time}}",
+        "revoke": "Revocar"
       }
     },
     "toast": {
@@ -726,11 +731,12 @@
       "rejected": "Solicitud rechazada de {{name}}; el enlace ya no funciona",
       "paused": "Se pausó el uso compartido con {{name}}; se detuvieron las tareas en ejecución",
       "resumed": "Se reanudó el uso compartido con {{name}}",
-      "removed": "Se eliminó el uso compartido con {{name}}."
+      "removed": "Se eliminó el uso compartido con {{name}}.",
+      "linkRevoked": "Enlace revocado; ya no funciona"
     },
     "link": {
       "title": "Enlace para compartir {{provider}} creado",
-      "description": "Envía el enlace. El uso compartido comienza cuando recibas y apruebes su solicitud.",
+      "description": "Envía este enlace y cierra la ventana cuando quieras: podrán abrirlo para unirse al instante. Puedes pausar o quitar miembros en cualquier momento desde Compartir.",
       "fieldLabel": "Enlace para compartir",
       "copy": "Copiar enlace",
       "copied": "Copiado",
@@ -739,10 +745,15 @@
       "expired": "Caducado",
       "regenerateHint": "Puedes crear uno nuevo después de que caduque.",
       "generating": "Creando enlace…",
-      "back": "Volver al uso compartido",
+      "back": "Listo",
       "regenerate": "Crear nuevo enlace",
       "regenerated": "Nuevo enlace creado",
-      "copyFailed": "No se pudo copiar el enlace. Selecciónalo y cópialo manualmente."
+      "copyFailed": "No se pudo copiar el enlace. Selecciónalo y cópialo manualmente.",
+      "validFor24Hours": "Válido durante 24 horas",
+      "expiresInHours": "Caduca en {{hours}} h",
+      "expiresInHoursMinutes": "Caduca en {{hours}} h {{minutes}} min",
+      "revokedStatus": "Revocado · ya no funciona",
+      "currentBadge": "Actual"
     },
     "pairing": {
       "label": "Código de emparejamiento",
@@ -771,9 +782,9 @@
       "factFilesDetail": "Tus permisos de tarea aún se aplican",
       "factPrivacy": "El contenido del chat y los archivos que lee el Agent pasan a través de la computadora de {{name}} y se guardan en la computadora que ejecuta la tarea.",
       "factPrivacyDetail": "{{name}} y los propietarios de otras computadoras que deban dar su aprobación solo verán tu apodo y tu avatar",
-      "factApproval": "Después de enviar la solicitud, ésta entra en vigor solo una vez que {{name}} la apruebe.",
-      "factApprovalDetail": "{{name}} puede pausar o eliminar este recurso compartido en cualquier momento",
-      "send": "Enviar solicitud",
+      "factApproval": "Acepta para unirte directamente, sin esperar aprobación",
+      "factApprovalDetail": "{{name}} puede pausar o quitar este recurso compartido en cualquier momento",
+      "send": "Aceptar uso compartido",
       "cancel": "Cancelar",
       "waitTitle": "Esperando a que {{name}} apruebe…",
       "waitTitleGeneric": "Esperando aprobación…",
@@ -782,15 +793,15 @@
       "close": "Cerrar ventana",
       "withdraw": "Retirar solicitud",
       "withdrawn": "Solicitud retirada; el enlace ya no funciona",
-      "doneTitle": "{{name}} compartió {{provider}} contigo",
-      "doneTitleGeneric": "Tu solicitud fue aprobada",
+      "doneTitle": "Te uniste a {{provider}} de {{name}}",
+      "doneTitleGeneric": "Recurso compartido añadido",
       "doneDescription": "Busca “{{label}}” entre los proveedores remotos de la lista de modelos.",
       "doneDescriptionGeneric": "Encuéntralo entre los proveedores remotos de la lista de modelos.",
       "newTask": "Nueva tarea",
       "later": "Quizás más tarde",
       "usedTitle": "Este enlace para compartir ya no funciona",
-      "usedDescription": "Los enlaces para compartir funcionan una vez y caducan 5 minutos después de su creación. Este ya se usó o ha caducado; pide a {{name}} un nuevo enlace.",
-      "usedDescriptionGeneric": "Los enlaces para compartir funcionan una vez y caducan 5 minutos después de su creación. Este ya se usó o ha caducado; pídele a la persona que lo compartió un nuevo enlace.",
+      "usedDescription": "Los enlaces funcionan una sola vez y caducan a las 24 horas. Es posible que ya se haya usado, revocado o caducado; pídele un enlace nuevo a {{name}}.",
+      "usedDescriptionGeneric": "Los enlaces funcionan una sola vez y caducan a las 24 horas. Es posible que ya se haya usado, revocado o caducado; pídele un enlace nuevo a quien lo compartió.",
       "selfTitle": "Este es tu propio proveedor",
       "selfDescription": "Tus otras computadoras pueden usarlo directamente; no se necesita solicitud.",
       "memberTitle": "Ya tienes este recurso compartido",
@@ -831,7 +842,7 @@
       "left": "Saliste de {{provider}} compartido por {{name}}",
       "pasteDialog": {
         "title": "Ingresar enlace para compartir",
-        "description": "Pega el enlace para compartir del proveedor que recibiste. Verás los detalles antes de decidir si quieres enviar una solicitud.",
+        "description": "Pega aquí el enlace de proveedor compartido que recibiste. Verás los detalles antes de decidir si lo aceptas.",
         "label": "Enlace para compartir",
         "placeholder": "Pega el enlace aquí",
         "empty": "Pega primero un enlace para compartir",
@@ -1637,7 +1648,7 @@
     "REMOTE_AGENT_DEVICE_UNREACHABLE": "Modelo no cambiado: no se puede acceder a la computadora que ejecutaría el Agent. Asegúrate de que esté en línea y permita el control remoto, y luego inténtalo de nuevo.",
     "REMOTE_AGENT_MODEL_UNAVAILABLE": "Modelo no cambiado: esa computadora no tiene este modelo o no ha activado “Permitir uso remoto” para este proveedor. Elige otro modelo.",
     "PROVIDER_SHARE_LINK_USED": "Este enlace para compartir ya se ha utilizado. Los enlaces funcionan una sola vez; pídele uno nuevo a la persona que lo compartió.",
-    "PROVIDER_SHARE_LINK_EXPIRED": "Este enlace para compartir ha caducado. Los enlaces son válidos durante 5 minutos; pídele uno nuevo a la persona que lo compartió.",
+    "PROVIDER_SHARE_LINK_EXPIRED": "Este enlace para compartir ha caducado. Los enlaces son válidos durante 24 horas; pídele uno nuevo a la persona que lo compartió.",
     "PROVIDER_SHARE_SELF": "Este es tu propio proveedor. Tus otras computadoras pueden usarlo directamente.",
     "PROVIDER_SHARE_ALREADY_MEMBER": "Ya tienes acceso a este proveedor compartido; no necesitas solicitarlo de nuevo.",
     "PROVIDER_SHARE_IDENTITY_INVALID": "No se pudo verificar tu cuenta. Vuelve a iniciar sesión e inténtalo de nuevo.",
@@ -2674,6 +2685,10 @@
           "wordmark": "Logotipo de Cindy",
           "mark": "Símbolo de Cindy"
         }
+      },
+      "liveView": {
+        "label": "Ventana de transmisión",
+        "hint": "Una ventana de solo lectura muestra la vista actual, incluidos la barra lateral y los borradores sin enviar. Comprueba si hay información privada antes de transmitir."
       },
       "sidebarAndPanels": "Barra lateral y paneles",
       "themeLabel": "Tema",
@@ -10598,7 +10613,7 @@
         "hostTools_terminal": "Terminal y comandos",
         "codeDetailFiles": "La página del complemento permanece aislada. Cindy realiza las operaciones de archivos autorizadas dentro de los directorios que selecciones.",
         "hostTools_discovery": "Ver capacidades del anfitrión",
-        "hostTools_discoveryDetail": "Consultar los servicios del equipo ejecutor y los grupos declarados y aprobados de este complemento. No permite instalar, desactivar ni revocar otros complementos.",
+        "hostTools_discoveryDetail": "Consultar los servicios del equipo ejecutor, los nombres, ID, estado en línea y disponibilidad de control remoto de los equipos de la misma cuenta, y los grupos declarados y aprobados de este complemento. No permite instalar, desactivar ni revocar otros complementos.",
         "hostTools_browser": "Control del navegador",
         "hostTools_browserDetail": "Leer y usar páginas del navegador elegido en Cindy. Puede cambiar a Mi navegador, acceder a páginas con sesiones iniciadas y subir archivos.",
         "hostTools_computer": "Control del equipo",
@@ -24950,8 +24965,26 @@
       }
     },
     "teamView": {
+      "existingEdit": {
+        "title": "Editar miembro existente",
+        "details": "Detalles del miembro",
+        "unsaved": "Sin guardar",
+        "readOnly": "Solo lectura",
+        "readOnlyHint": "No se pudo identificar el equipo del miembro o su versión de Cindy no admite la edición.",
+        "companionHint": "Los cambios se aplican al registro del equipo. El nombre de perfil y la conversación principal del Amigo se mantienen.",
+        "unsavedMember": "Los cambios en «{{name}}» aún no se han guardado.",
+        "finishBeforeAdding": "Guarda o descarta los cambios en {{name}} antes de añadir miembros.",
+        "leaveHint": "¿Qué quieres hacer con los cambios sin guardar en {{name}}?",
+        "continue": "Seguir editando",
+        "discard": "Descartar cambios",
+        "save": "Guardar cambios",
+        "fixed": "Fijo tras la creación",
+        "worktree": "Worktree",
+        "pending": "Por añadir",
+        "editAction": "Editar miembro"
+      },
       "returnToCanvas": "Volver al lienzo",
-      "appendTitle": "Añadir miembros al equipo",
+      "appendTitle": "Miembros del equipo",
       "alreadyOnTeam": "Ya está en el equipo",
       "existingCount_one": "{{count}} en el equipo",
       "appendCount_one": "{{count}} por añadir",

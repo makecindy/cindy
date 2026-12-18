@@ -1617,7 +1617,7 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
       for (const item of items) {
         const row = item as { shareId: string; hostDeviceId: string; memberId?: string; status?: string;
           hostDeviceOnline?: boolean; hostOnline?: boolean;
-          members?: { memberId: string }[]; requests?: { requestId: string; linkId?: string }[] };
+          members?: { memberId: string }[]; requests?: { requestId: string; linkId?: string }[]; links?: { linkId?: string }[] };
         if (ids.has(row.shareId) || originsByShare.has(row.shareId) && originsByShare.get(row.shareId) !== source.key) {
           throw new Error('AGENT_NET_SHARING_ROUTE_CONFLICT');
         }
@@ -1636,7 +1636,11 @@ export async function listAgentNetProviderShares(received: boolean, legacy: () =
         }
         if (route) rememberAgentNetSharingAliases(route, { members: row.memberId ? [row.memberId] : row.members?.map(m => m.memberId) ?? [],
           requests: row.requests?.map(r => r.requestId) ?? route.aliases?.requests ?? [],
-          invitations: [...new Set([...(route.aliases?.invitations ?? []), ...(row.requests?.flatMap(r => r.linkId ? [r.linkId] : []) ?? [])])] });
+          invitations: [...new Set([
+            ...(route.aliases?.invitations ?? []),
+            ...(row.requests?.flatMap(r => r.linkId ? [r.linkId] : []) ?? []),
+            ...(row.links?.flatMap(l => l.linkId ? [l.linkId] : []) ?? []),
+          ])] });
         if (received && row.memberId) {
           const shareKey = keyOf('provider-share', row.shareId);
           const online = Boolean(row.hostDeviceOnline ?? row.hostOnline);

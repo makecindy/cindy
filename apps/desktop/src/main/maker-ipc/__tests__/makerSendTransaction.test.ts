@@ -52,6 +52,7 @@ import {
   createConsoleLogger,
   type AcpLineTransport,
   AcpActionRequiredError,
+  TurnDispatchUnconfirmedError,
   AgentStartupStoppedError,
   CodexResumePreparationBlockedError,
   PI_CACHE_RECOVERY_EXPECTATION,
@@ -64,7 +65,7 @@ import {
   PINNED_SKILL_INVOCATION,
   type AgentKind,
   type AgentEvent,
-  type Session,
+  Session,
   type SessionSendOptions,
   type SessionSendResult,
   type UserMessage,
@@ -112,6 +113,7 @@ import {
   stampTrustedDesktopQueuedOrigin,
   TRUSTED_DESKTOP_PI_COMMAND_SNAPSHOT,
   TRUSTED_DESKTOP_QUEUE_ORIGIN,
+  type CapturedSharedReconnectRecovery,
   type MakerSendTransactionDeps,
   type MakerSendTransactionSession,
 } from '../makerSendTransaction';
@@ -127,12 +129,13 @@ import { createPreflightHarness, filesystemError } from './helpers/workingDirect
 import { createSharedReconnectFixture } from './helpers/sharedReconnectFixture';
 import { buildCindyMakeTaskNote } from '../../cindy-make/taskNote';
 import { getMainClassicalStyle, getResolvedMainLocale } from '../../i18n.desktop';
-import { buildMobileClientPromptNote } from '../mobileClientPromptNote';
+import { buildMobileClientPromptNote, stampLocalRendererInput } from '../mobileClientPromptNote';
 import { createRuntimePluginControl } from '../../cindy-brain/runtimeControl.js';
 import { createRuntimeContextProviders } from '../../cindy-brain/runtimeContext.js';
 import { createTaskRuntimePlugins } from '../runtimePlugins.js';
 import * as mcpApps from '../../mcp-apps/runtime.js';
 import { createWireNoteMemory } from '../wireNoteMemory';
+import { createMakerSteerTransaction } from '../makerSteerTransaction';
 import { createScheduledQuotaDispatchGuard, isQuotaScheduleCurrent } from '../automaticContinueEligibility';
 import {
   applyPendingAgentSwitchIfIdle,
@@ -484,7 +487,7 @@ describe('MCP App next-turn context', () => {
       const memory = createWireNoteMemory();
       const { deps } = createDeps({
         getSession: () => session,
-        planRepeatableWireNotes: (sessionId, notes, opts) => memory.plan(sessionId, notes, opts),
+        planRepeatableWireNotes: memory.reserve,
       });
       const transaction = createMakerSendTransaction(deps);
       try {
@@ -860,7 +863,7 @@ it('relays a late Feishu answer through the Desktop input queue and send transac
   });
   const dispatch = createAsyncQuestionInputDispatcher({
     maker: { getSession: () => session, getSessionMeta: async () => ({}) } as never,
-    inputCoordinator: queue, noteAsyncQuestionReplyClientId() {}, stampOrigin: item => item,
+    inputCoordinator: queue, noteAsyncQuestionReplyClientId() {},
     buildSessionControlInputItem: async ({ clientId, message, persistedContent }) => ({
       clientId, text: message, persistedContent, workingDir: session.workDir, model: 'model', effort: 'medium', permissionMode: 'default',
       chatMessage: { clientId, content: persistedContent, role: 'user', createdAt: new Date(0).toISOString() },
@@ -2245,7 +2248,7 @@ describe('maker SEND transaction', () => {
       origin: { kind: 'scheduler', scheduleId: 's', scheduleName: 'S' },
     } as unknown as AgentInputQueuedMessage;
     expect(stampTrustedDesktopQueuedOrigin(scheduler, false).origin).toBeUndefined();
-    expect(stampTrustedDesktopQueuedOrigin(scheduler, false, true).origin)
+    expect(stampTrustedDesktopQueuedOrigin(scheduler, false, { preserveSemanticOrigin: true }).origin)
       .toEqual({ kind: 'scheduler', scheduleId: 's', scheduleName: 'S' });
     for (const ineligible of [
       { ...forged, origin: { kind: 'scheduler', scheduleId: 's', scheduleName: 'S' } },
@@ -7173,6 +7176,132 @@ describe('message source notes', () => {
   const persistedMeta = (deps: MakerSendTransactionDeps) =>
     vi.mocked(deps.createDbMessage).mock.calls[0]?.[1].agentMeta as Record<string, unknown>;
 
+  async function unconfirmedPhoneSend() {
+    const { session, deps, transaction } = setup('claude-code');
+    const nativeId = 'live-claude';
+    Object.assign(session, { agentDeviceId: 'share:fixture', sdkSessionId: nativeId });
+    const memory = createWireNoteMemory();
+    deps.planRepeatableWireNotes = memory.reserve;
+    const cause = new Error('transport closed after write');
+    const signal = new AbortController().signal;
+    const recovery: CapturedSharedReconnectRecovery = {
+      signal, isCurrent: () => true, close: vi.fn(), takeOffer: vi.fn(), dispose: vi.fn(),
+      captureOffer: async (send, evidence) => {
+        if (!evidence) throw new Error('missing transport evidence');
+        const result = await send();
+        evidence.handedToTransport = true;
+        evidence.failure = { kind: 'unconfirmed', error: cause };
+        return result;
+      },
+    };
+    const failed = transaction.sendToAgentAccepted(session.id, 'first', {
+      id: session.id, workingDir: session.workDir, agentKind: 'claude-code', model: 'test-model',
+    }, { sourceDevice: phone, persistUserMessage: { clientId: 'first', content: 'first' },
+      reconnectRecovery: { signal, isCurrent: () => true, liveQuota: { nativeId, session, recovery } } });
+    await expect(failed).rejects.toBeInstanceOf(TurnDispatchUnconfirmedError);
+    await expect(failed).rejects.toHaveProperty('cause', cause);
+    expect(sentText(session)).toContain(phoneNote);
+    expect(memory.plan(session.id, { 'client-environment': phoneNote }).notes['client-environment']).toBe(phoneNote);
+    return { session, transaction };
+  }
+
+  it('keeps the live quota unconfirmed error and releases the device note for the next send', async () => {
+    const { session, transaction } = await unconfirmedPhoneSend();
+    const sendPhone = (message: string) => transaction.sendToAgentAccepted(session.id, message, undefined, { sourceDevice: phone });
+    await expect(sendPhone('second')).resolves.toMatchObject({ accepted: true });
+    expect(vi.mocked(session.send).mock.lastCall?.[0]).toBe(`${phoneNote}\n\nsecond`);
+    await sendPhone('third');
+    expect(vi.mocked(session.send).mock.lastCall?.[0]).toBe('third');
+  });
+
+  it('reasserts local once after an unconfirmed live quota phone send in the same runtime', async () => {
+    const { session, transaction } = await unconfirmedPhoneSend();
+    const local = stampLocalRendererInput(undefined);
+    await transaction.sendToAgentAccepted(session.id, 'internal', undefined, {});
+    expect(vi.mocked(session.send).mock.lastCall?.[0]).toBe('internal');
+    await transaction.sendToAgentAccepted(session.id, 'back', undefined, local);
+    expect(vi.mocked(session.send).mock.lastCall?.[0]).toContain('切回本机');
+    await transaction.sendToAgentAccepted(session.id, 'next', undefined, local);
+    expect(vi.mocked(session.send).mock.lastCall?.[0]).toBe('next');
+  });
+
+  it.each(['phone', 'local', 'observer-veto', 'stop-after-dispatch'] as const)(
+    'only reasserts an injected phone note after a local Codex turn/start failure (%s)', async phase => {
+      const { session, deps, transaction } = setup();
+      deps.planRepeatableWireNotes = createWireNoteMemory().reserve;
+      const failure = new Error('Codex turn/start failed: Error: request timed out');
+      const stop = new AbortController();
+      const send = vi.fn(async () => {
+        if (phase === 'stop-after-dispatch') {
+          stop.abort();
+          throw new Error('Codex send cancelled');
+        }
+        throw failure;
+      });
+      const stopped = Promise.withResolvers<void>();
+      const runtime = new Session({
+        id: session.id, agentKind: 'codex', workDir: session.workDir, turnStallMs: 0,
+        capabilities: {} as never, logger: createConsoleLogger('device-note'),
+        handle: {
+          send, setInteractionResolver: vi.fn(), isTurnRunning: () => false,
+          events: async function* () { await stopped.promise; }, close: async () => stopped.resolve(),
+        } as never,
+      });
+      if (phase === 'observer-veto') runtime.setTurnLifecycleObserver({
+        beforeProviderStart: vi.fn(), onUndispatched: vi.fn(), onTerminal: vi.fn(),
+        onDispatching: () => { throw failure; },
+      });
+      vi.mocked(session.send).mockImplementationOnce(runtime.send.bind(runtime));
+      const local = stampLocalRendererInput(undefined);
+      try {
+        const first = transaction.sendToAgentAccepted(session.id, 'first', undefined,
+          phase === 'local' ? local : { sourceDevice: phone, signal: stop.signal });
+        if (phase === 'stop-after-dispatch') {
+          await expect(first).resolves.toMatchObject({ accepted: false, reason: 'cancelled-before-dispatch' });
+        } else await expect(first).rejects.toBe(failure);
+        if (phase === 'observer-veto') expect(send).not.toHaveBeenCalled();
+        else expect(send).toHaveBeenCalledWith(expect.objectContaining({
+          content: phase === 'local' ? 'first' : phoneNote + '\n\nfirst',
+        }), expect.anything());
+        await transaction.sendToAgentAccepted(session.id, 'back', undefined, local);
+        const back = vi.mocked(session.send).mock.lastCall?.[0];
+        if (phase === 'phone' || phase === 'stop-after-dispatch') expect(back).toContain('切回本机');
+        else expect(back).toBe('back');
+        await transaction.sendToAgentAccepted(session.id, 'next', undefined, local);
+        expect(vi.mocked(session.send).mock.lastCall?.[0]).toBe('next');
+      } finally {
+        await runtime.close();
+      }
+    },
+  );
+
+  it.each(['before-dispatch', 'early-stop', 'unconfirmed', 'rejected'] as const)(
+    'only reasserts local for a dispatched unconfirmed provider send (%s)', async phase => {
+      const { session, deps, transaction } = setup();
+      deps.planRepeatableWireNotes = createWireNoteMemory().reserve;
+      const failure = new TurnDispatchUnconfirmedError('no provider acknowledgement');
+      vi.mocked(session.send).mockImplementationOnce(async (_message, opts) => {
+        if (phase === 'early-stop') return { accepted: false, reason: 'cancelled-before-dispatch' };
+        if (phase !== 'before-dispatch') {
+          opts?.onDispatching?.();
+          opts?.onProviderDispatch?.();
+        }
+        if (phase === 'rejected') return { accepted: false, reason: 'provider-rejected-before-dispatch' };
+        throw failure;
+      });
+      const failed = transaction.sendToAgentAccepted(session.id, 'first', undefined, { sourceDevice: phone });
+      if (phase === 'rejected' || phase === 'early-stop') await expect(failed).resolves.toMatchObject({ accepted: false });
+      else await expect(failed).rejects.toBe(failure);
+      const local = stampLocalRendererInput(undefined);
+      await transaction.sendToAgentAccepted(session.id, 'back', undefined, local);
+      const back = vi.mocked(session.send).mock.lastCall?.[0];
+      if (phase === 'unconfirmed') expect(back).toContain('切回本机');
+      else expect(back).toBe('back');
+      await transaction.sendToAgentAccepted(session.id, 'next', undefined, local);
+      expect(vi.mocked(session.send).mock.lastCall?.[0]).toBe('next');
+    },
+  );
+
   it('states the remote phone (with the mobile output preference) and persists the stamped device', async () => {
     const { session, deps, transaction } = setup();
     await transaction.sendToAgentAccepted('session-1', 'hello', undefined, {
@@ -7213,6 +7342,107 @@ describe('message source notes', () => {
     expect(sentText(session)).toBe('hello');
     expect(persistedMeta(deps)).not.toHaveProperty('sourceDevice');
     expect(persistedMeta(deps)).not.toHaveProperty('sourcePlugin');
+  });
+
+  it.each([
+    { origin: { kind: 'scheduler', scheduleId: 'nightly' } },
+    { origin: taskOrigin },
+    { origin: { ...taskOrigin, groupThread: { groupId: 'group' } } },
+    { autoResume: true },
+    { sourcePlugin: { pluginId: 'plugin' } },
+  ])('retains the phone across a non-device turn: %j', async source => {
+    const { session, deps, transaction } = setup();
+    const memory = createWireNoteMemory();
+    deps.planRepeatableWireNotes = memory.reserve;
+    const send = (message: string, opts: unknown) => transaction.sendToAgentAccepted('session-1', message, undefined, opts);
+    await send('phone', { sourceDevice: phone });
+    await send('same', { sourceDevice: phone });
+    await send('other', { sourceDevice: pc, persistUserMessage: { clientId: 'other', content: 'other', ...source } });
+    await send('still here', { sourceDevice: phone });
+    await send('back', stampLocalRendererInput(undefined));
+    await send('next', stampLocalRendererInput(undefined));
+    const messages = vi.mocked(session.send).mock.calls.map(([message]) => message);
+    expect(messages[0]).toContain(phoneNote);
+    expect(messages[1]).toBe('same');
+    expect(messages[2]).toBeDefined();
+    expect(messages[2]).not.toContain('[客户端说明]');
+    expect(messages[3]).toBe('still here');
+    expect(messages[4]).toContain('切回本机');
+    expect(messages[5]).toBe('next');
+  });
+
+  it('stamps local queued attachments independently of desktop command authorization', () => {
+    const queued = stampTrustedDesktopQueuedOrigin({ clientId: 'file', text: 'open', persistedContent: 'open',
+      files: [{ id: 'file', name: 'note.txt', path: 'note.txt', ext: 'txt', size: 5, category: 'text', mimeType: 'text/plain' }],
+    } as AgentInputQueuedMessage, false, { rendererInput: true });
+    expect(queued.localRendererInput).toBe(true);
+    expect(queued.origin).toBeUndefined();
+    expect(stampTrustedDesktopQueuedOrigin(queued, true).localRendererInput).toBeUndefined();
+    expect(stampTrustedDesktopQueuedOrigin(queued, false).localRendererInput).toBeUndefined();
+  });
+
+  it.each(['ack-pending', 'acceptance-pending', 'rejection-pending'] as const)(
+    'orders a local steer against a phone send (%s)', async phase => {
+      const { session, deps, transaction } = setup();
+      const memory = createWireNoteMemory();
+      const entered = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      const waiting = Promise.withResolvers<void>();
+      const deliver = vi.fn(async (_message: unknown) => {});
+      let running = false;
+      Object.assign(session, { capabilities: { sameTurnSteer: { supported: true } },
+        getTurnGeneration: () => 1, isTurnRunning: () => running, steer: deliver });
+      deps.planRepeatableWireNotes = memory.reserve;
+      const steer = createMakerSteerTransaction({
+        maker: { getSession: () => session as never, getSessionMeta: async () => ({ title: 'test' }) },
+        assertInputAllowed: async () => {}, assertInputCurrent: () => {},
+        prepareUserMessageForAgent: async (_id, message) => message as never,
+        readReplyQuoteNote: async () => null, readAutoReviewHistory: async () => [], readSessionSource: async () => null,
+        getHostSourceDevice: () => host, getResolvedMainLocale, getMainClassicalStyle,
+        wireNoteMemory: { ...memory, reserve: (...args) => { waiting.resolve(); return memory.reserve(...args); } },
+        inputHandoffSteerNote: () => null, inputHandoffNoteDelivered: () => {},
+        mcpAppModelContext: async () => ({ text: '', assertCurrent: async () => {}, consume: () => {} }),
+        publishUiSessionIntervention: () => {}, log: { info: vi.fn(), warn: vi.fn(), debug: vi.fn() },
+      });
+      const pause = () => { entered.resolve(); return resume.promise; };
+      if (phase === 'ack-pending') deps.ackInterruptedTurnDispatched = pause;
+      vi.mocked(session.send).mockImplementationOnce(async () => {
+        running = true;
+        if (phase !== 'ack-pending') await pause();
+        return phase === 'rejection-pending' ? { accepted: false, reason: 'cancelled-before-dispatch' } : { accepted: true };
+      });
+      const sending = transaction.sendToAgentAccepted(session.id, 'phone', undefined, { sourceDevice: phone });
+      await entered.promise;
+      const local = stampLocalRendererInput(undefined);
+      const steering = steer(session.id, 'local steer', local);
+      await waiting.promise;
+      try {
+        if (phase === 'ack-pending') await steering;
+        else expect(deliver).not.toHaveBeenCalled();
+      } finally { resume.resolve(); }
+      await Promise.all([steering, sending]);
+      const payload = deliver.mock.calls[0][0];
+      if (phase === 'rejection-pending') expect(payload).toBe('local steer');
+      else expect(payload).toContain('切回本机');
+      running = false;
+      await transaction.sendToAgentAccepted(session.id, 'next local', undefined, local);
+      expect(vi.mocked(session.send).mock.lastCall?.[0]).toBe('next local');
+    },
+  );
+
+  it('repeats a rejected desktop transition on a local renderer attachment', async () => {
+    const { session, deps, transaction } = setup();
+    deps.planRepeatableWireNotes = createWireNoteMemory().reserve;
+    await transaction.sendToAgentAccepted('session-1', 'phone', undefined, { fromMobileClient: true });
+    vi.mocked(session.send).mockResolvedValueOnce({ accepted: false, reason: 'cancelled-before-dispatch' });
+    const local = stampLocalRendererInput(undefined);
+    await transaction.sendToAgentAccepted('session-1', 'first attempt', undefined, local);
+    const attachment = { type: 'user', content: [{ type: 'image', source: 'img-1' }] };
+    await transaction.sendToAgentAccepted('session-1', attachment, undefined, local);
+    expect(JSON.stringify(vi.mocked(session.send).mock.calls[2][0])).toContain('切回本机');
+    expect(JSON.stringify(vi.mocked(session.send).mock.calls[2][0])).toContain('img-1');
+    await transaction.sendToAgentAccepted('session-1', 'next', undefined, local);
+    expect(vi.mocked(session.send).mock.calls[3][0]).toBe('next');
   });
 
   it('prepends the task source note exactly once, before the handoff, and never persists it', async () => {
@@ -7262,6 +7492,9 @@ describe('message source notes', () => {
     forgetNotedChannelSessionsForTest();
     let sharedDuringPrepare: boolean | undefined;
     const { session, deps, transaction } = setup();
+    const memory = createWireNoteMemory();
+    deps.planRepeatableWireNotes = memory.reserve;
+    memory.plan('session-shared-order', { 'client-environment': phoneNote }).commit();
     deps.prepareUnhealthySession = vi.fn(async (id: string) => {
       sharedDuringPrepare = isSharedChannelSession(id);
       return false;
@@ -7275,6 +7508,7 @@ describe('message source notes', () => {
         },
       });
       expect(sharedDuringPrepare).toBe(true);
+      expect(memory.plan('session-shared-order', {}, { confirmedLocal: true }).notes['client-environment']).toContain('切回本机');
       expect(sentText(session)).toBe(
         `[消息来源] 本条由共享任务成员「Alice」(member_id: mem-1) 发送，不是任务所有者本人。\n\nhello`,
       );
@@ -7499,7 +7733,7 @@ describe('Cindy Make task note', () => {
     const memory = createWireNoteMemory();
     const { deps, session } = createDeps({
       readTaskSource: async () => 'side-chat',
-      planRepeatableWireNotes: (id, notes, opts) => memory.plan(id, notes, opts),
+      planRepeatableWireNotes: memory.reserve,
     });
     const transaction = createMakerSendTransaction(deps);
     await transaction.sendToAgentAccepted('session-1', 'Explain this choice', undefined, {
@@ -9504,7 +9738,7 @@ describe('repeatable environment notes are sent only when they change', () => {
     const { deps } = createDeps({
       getSession: vi.fn(() => session),
       readHostDeviceIdentity: vi.fn(() => host),
-      planRepeatableWireNotes: (sessionId, notes, opts) => memory.plan(sessionId, notes, opts),
+      planRepeatableWireNotes: memory.reserve,
       ...overrides,
     });
     return { session, deps, memory, transaction: createMakerSendTransaction(deps) };
@@ -9646,7 +9880,7 @@ describe('voice dictation input note', () => {
     const { deps } = createDeps({
       getSession: vi.fn(() => session),
       readHostDeviceIdentity: vi.fn(() => host),
-      planRepeatableWireNotes: (sessionId, notes, opts) => memory.plan(sessionId, notes, opts),
+      planRepeatableWireNotes: memory.reserve,
     });
     return { session, deps, transaction: createMakerSendTransaction(deps) };
   }
@@ -9873,6 +10107,21 @@ describe('Orca roster notes at new turn dispatch', () => {
       failRead: (value: boolean) => { readFailed = value; },
     };
   }
+
+  it('commits both the roster and the device note when the engine accepts the turn', async () => {
+    const session = createSession();
+    const roster = harness([first], session);
+    roster.deps.planRepeatableWireNotes = createWireNoteMemory().reserve;
+    roster.deps.readHostDeviceIdentity = () => ({ deviceId: 'mac-1', name: 'Mac' });
+    const send = (message: string) => roster.send(session.id, message, undefined, {
+      sourceDevice: { deviceId: 'phone-1', name: 'iPhone', platform: 'mobile' },
+    });
+    await expect(send('first')).resolves.toMatchObject({ accepted: true });
+    expect(roster.lastInput()).toContain(first.workerId);
+    expect(roster.lastInput()).toContain('device_id: phone-1');
+    await expect(send('second')).resolves.toMatchObject({ accepted: true });
+    expect(roster.lastInput()).toBe(JSON.stringify('second'));
+  });
 
   it('dispatches a regular task without reading a roster', async () => {
     const h = harness([first], createSession(), false);

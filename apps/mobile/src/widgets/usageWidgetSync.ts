@@ -252,7 +252,7 @@ interface UsageWidgetDelta {
   onAccount: ReadonlySet<string>;
   updates?: ReadonlyMap<string, { seq: number; state: UsageWidgetState }>;
   autoDeviceId?: string | null;
-  autoOnlyFallback?: boolean;
+  autoMode?: 'fallback' | 'preserve';
 }
 
 function sameComputerList(
@@ -315,19 +315,19 @@ function commitUsageWidgetDelta(delta: UsageWidgetDelta): {
     ? live.autoDeviceId
     : null;
   const candidateAuto = delta.autoDeviceId && (delta.autoDeviceId in states) ? delta.autoDeviceId : null;
-  if (candidateAuto) {
+  if (candidateAuto && delta.autoMode !== 'preserve') {
     const liveHasSnapshot = autoDeviceId != null && states[autoDeviceId]?.kind === 'snapshot';
     const candidateHasSnapshot = states[candidateAuto]?.kind === 'snapshot';
     if (!autoDeviceId) {
       autoDeviceId = candidateAuto;
     } else if (!liveHasSnapshot && candidateHasSnapshot) {
       autoDeviceId = candidateAuto;
-    } else if (!delta.autoOnlyFallback && rosterIsFresh && candidateHasSnapshot) {
+    } else if (!delta.autoMode && rosterIsFresh && candidateHasSnapshot) {
       autoDeviceId = candidateAuto;
     }
   }
 
-  if (!autoDeviceId || states[autoDeviceId]?.kind !== 'snapshot') {
+  if (delta.autoMode !== 'preserve' && (!autoDeviceId || states[autoDeviceId]?.kind !== 'snapshot')) {
     const fallbackSnapshotId = computers.find(computer => states[computer.id]?.kind === 'snapshot')?.id
       ?? Object.entries(states).find(([, state]) => state.kind === 'snapshot')?.[0]
       ?? null;
@@ -440,6 +440,8 @@ export async function refreshUsageWidgetStore(
   };
 }
 
+export type UsageComputerScope = 'auto' | 'all' | { deviceId: string };
+
 export async function refreshUsageWidgets(
   latest: { readonly current: {
     readDeviceList: () => Promise<{ devices: DeviceView[] }>;
@@ -449,7 +451,7 @@ export async function refreshUsageWidgets(
   } },
   generation: number,
   active: () => boolean,
-  nowMs: () => number = Date.now,
+  { scope, nowMs = Date.now }: { scope?: UsageComputerScope; nowMs?: () => number } = {},
 ): Promise<boolean> {
   const relayKeyAtStart = coldStartRelayKey(getActiveSelfHostedRelay());
   const relayGenAtStart = getSelfHostedRelayRouteGeneration();
@@ -466,11 +468,29 @@ export async function refreshUsageWidgets(
   const { devices } = await latest.current.readDeviceList();
   if (!isCurrent() || latest.current.userId !== initialAccountId) return false;
   const isSameAccount = () => isCurrent() && latest.current.userId === initialAccountId;
-  const stored = usageWidgetStoreForAccount(readUsageWidgetStore(), initialAccountId);
+  const getStore = () => usageWidgetStoreForAccount(readUsageWidgetStore(), initialAccountId);
+  if (scope && scope !== 'auto') {
+    const result = await refreshSelectedUsageWidgetStore(getStore, devices, latest.current.invoke, {
+      deviceId: scope === 'all' ? undefined : scope.deviceId,
+      nowMs,
+      isCurrent: isSameAccount,
+      onDelta: delta => {
+        if (!isSameAccount()) return null;
+        return commitUsageWidgetDelta({
+          ...delta,
+          accountId: initialAccountId,
+          rosterSeq,
+          autoMode: scope === 'all' ? 'fallback' : 'preserve',
+        }).store;
+      },
+    });
+    return result !== null && isSameAccount();
+  }
+  const stored = getStore();
   const capturedUpdates = new Map<string, { seq: number; state: UsageWidgetState }>();
   const store = await refreshUsageWidgetStore(
     stored, devices, latest.current.invoke,
-    readPinnedUsageWidgetDevices(), nowMs, isSameAccount, capturedUpdates,
+    scope === 'auto' ? [] : readPinnedUsageWidgetDevices(), nowMs, isSameAccount, capturedUpdates,
   );
   if (!isSameAccount()) return false;
   const onAccount = new Set(devices.filter(device => !device.isSelf).map(device => device.deviceId));
@@ -486,7 +506,8 @@ export async function refreshUsageWidgets(
 
 export const USAGE_ALL_COMPUTERS_CONCURRENCY = 4;
 
-export interface RefreshAllUsageOptions {
+export interface RefreshSelectedUsageOptions {
+  deviceId?: string;
   concurrency?: number;
   nowMs?: () => number;
   isCurrent?: () => boolean;
@@ -494,11 +515,11 @@ export interface RefreshAllUsageOptions {
   onDelta?: (delta: Omit<UsageWidgetDelta, 'accountId' | 'rosterSeq'>) => UsageWidgetStore | null;
 }
 
-export async function refreshAllUsageWidgetStore(
+export async function refreshSelectedUsageWidgetStore(
   getStore: () => UsageWidgetStore | null,
   devices: readonly DeviceView[],
   invoke: Invoke,
-  options: RefreshAllUsageOptions = {},
+  options: RefreshSelectedUsageOptions = {},
 ): Promise<UsageWidgetStore | null> {
   const {
     concurrency = USAGE_ALL_COMPUTERS_CONCURRENCY,
@@ -577,7 +598,8 @@ export async function refreshAllUsageWidgetStore(
     }
   }
 
-  const candidates = usageWidgetCandidates(devices, latestStore.autoDeviceId);
+  const candidates = usageWidgetCandidates(devices, latestStore.autoDeviceId)
+    .filter(device => options.deviceId === undefined || device.deviceId === options.deviceId);
   const outcomes = new Map<string, 'answered' | 'too-old' | 'failed'>();
   const reasons: string[] = [];
   let cursor = 0;
@@ -625,7 +647,6 @@ export async function refreshAllUsageWidgetStore(
           onAccount,
           updates: new Map([[device.deviceId, { seq, state: nextState }]]),
           autoDeviceId: nextState.kind === 'snapshot' ? device.deviceId : null,
-          autoOnlyFallback: true,
         });
         if (committed) latestStore = committed;
       } else {
@@ -655,7 +676,6 @@ export async function refreshAllUsageWidgetStore(
         computers,
         onAccount,
         autoDeviceId: candidates[0]!.deviceId,
-        autoOnlyFallback: true,
       });
       if (committed) latestStore = committed;
     } else {
@@ -664,7 +684,7 @@ export async function refreshAllUsageWidgetStore(
     }
   }
 
-  mobileDebugLog('info', 'recovery', 'usage-all-computers-refresh', {
+  mobileDebugLog('info', 'recovery', options.deviceId ? 'usage-computer-refresh' : 'usage-all-computers-refresh', {
     asked: reasons,
     online: candidates.length,
     computers: computers.length,
@@ -672,51 +692,4 @@ export async function refreshAllUsageWidgetStore(
     autoState: latestStore.autoDeviceId ? latestStore.states[latestStore.autoDeviceId]?.kind ?? 'none' : 'none',
   });
   return latestStore;
-}
-
-export async function refreshAllUsageWidgetComputers(
-  latest: { readonly current: {
-    readDeviceList: () => Promise<{ devices: DeviceView[] }>;
-    invoke: Invoke;
-    accountGeneration: number;
-    userId: string | null;
-  } },
-  generation: number,
-  active: () => boolean,
-  options?: { concurrency?: number; nowMs?: () => number },
-): Promise<boolean> {
-  const relayKeyAtStart = coldStartRelayKey(getActiveSelfHostedRelay());
-  const relayGenAtStart = getSelfHostedRelayRouteGeneration();
-  const isCurrent = () => (
-    active()
-    && latest.current.accountGeneration === generation
-    && coldStartRelayKey(getActiveSelfHostedRelay()) === relayKeyAtStart
-    && getSelfHostedRelayRouteGeneration() === relayGenAtStart
-  );
-  if (!isCurrent()) return false;
-  const initialAccountId = latest.current.userId;
-  if (!initialAccountId) return false;
-  const rosterSeq = ++nextSyncSeq;
-  const { devices } = await latest.current.readDeviceList();
-  if (!isCurrent() || latest.current.userId !== initialAccountId) return false;
-  const isSameAccount = () => isCurrent() && latest.current.userId === initialAccountId;
-  const result = await refreshAllUsageWidgetStore(
-    () => usageWidgetStoreForAccount(readUsageWidgetStore(), initialAccountId),
-    devices,
-    latest.current.invoke,
-    {
-      concurrency: options?.concurrency,
-      nowMs: options?.nowMs,
-      isCurrent: isSameAccount,
-      onDelta: (delta) => {
-        if (!isSameAccount()) return null;
-        return commitUsageWidgetDelta({
-          ...delta,
-          accountId: initialAccountId,
-          rosterSeq,
-        }).store;
-      },
-    },
-  );
-  return result !== null && isSameAccount();
 }

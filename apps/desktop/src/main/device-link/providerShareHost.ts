@@ -872,3 +872,11 @@ export function applyLocalRequestDecision(requestId: string): void {
   if (!rt) return;
   applySnapshot(rt, rt.shares.map((share) => ({ ...share, requests: share.requests.filter((item) => item.requestId !== requestId) })));
 }
+
+export function applyLocalLinkRevocation(linkId: string): void {
+  const rt = runtime;
+  if (!rt) return;
+  applySnapshot(rt, rt.shares.map((share) => share.links
+    ? { ...share, links: share.links.filter((item) => item.linkId !== linkId) }
+    : share));
+}

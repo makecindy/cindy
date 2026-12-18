@@ -8,6 +8,11 @@ export interface ChatCacheMessageEntry {
   message: ChatHistoryMessage;
 }
 
+export interface ChatCacheProtectedRoom {
+  namespace: string;
+  room: string;
+}
+
 export type ChatCacheTransaction =
   | { action: 'read'; namespace: string; room: string }
   | {
@@ -29,13 +34,27 @@ export type ChatCacheTransaction =
       upserted: ChatCacheMessageEntry[];
       removed: string[];
       now?: number;
+    }
+  | {
+      action: 'prune';
+      keepNamespaces?: string[];
+      protectedRooms?: ChatCacheProtectedRoom[];
+      maxRooms: number;
+      maxMessages: number;
+      staleNamespaceBeforeMs?: number;
+      maxDeleteRows?: number;
     };
 
 export interface ChatCacheResult {
   version: number | null;
   state?: ChatHistoryState;
   conflict?: boolean;
+  evictedRooms?: number;
+  deletedMessages?: number;
+  hasMore?: boolean;
 }
+
+const DEFAULT_PRUNE_MAX_DELETE_ROWS = 500;
 
 function parseStoredRoomState(raw: string): { generation: string | null; state: ChatCacheRoomMetaState } {
   const parsed = JSON.parse(raw) as Record<string, unknown>;
@@ -51,8 +70,135 @@ function serializeRoomState(state: ChatCacheRoomMetaState, now: number | undefin
   return JSON.stringify({ ...state, _cachedAt: cachedAt });
 }
 
+interface RoomSummaryRow {
+  namespace: string;
+  roomId: string;
+  cachedAt: number;
+  messageCount: number;
+}
+
+function runChatCachePrune(
+  db: Database.Database,
+  input: Extract<ChatCacheTransaction, { action: 'prune' }>,
+): ChatCacheResult {
+  const maxRooms = Math.max(0, Math.floor(input.maxRooms));
+  const maxMessages = Math.max(0, Math.floor(input.maxMessages));
+  let budget = Math.max(1, Math.floor(input.maxDeleteRows ?? DEFAULT_PRUNE_MAX_DELETE_ROWS));
+  let evictedRooms = 0;
+  let deletedMessages = 0;
+  let hasMore = false;
+
+  const rooms = db.prepare(`
+    SELECT r.namespace AS namespace,
+           r.room_id AS roomId,
+           COALESCE(CAST(json_extract(r.state, '$._cachedAt') AS INTEGER), 0) AS cachedAt,
+           (SELECT COUNT(*) FROM chat_cache_messages m WHERE m.namespace = r.namespace AND m.room_id = r.room_id) AS messageCount
+      FROM chat_cache_rooms r
+  `).all() as RoomSummaryRow[];
+
+  const sumRoomMessages = rooms.reduce((total, room) => total + room.messageCount, 0);
+  const totalTableMessages = (db.prepare('SELECT COUNT(*) AS n FROM chat_cache_messages').get() as { n: number }).n;
+
+  if (totalTableMessages > sumRoomMessages) {
+    const orphanCount = totalTableMessages - sumRoomMessages;
+    const orphanDeleted = db.prepare(`
+      DELETE FROM chat_cache_messages
+       WHERE rowid IN (
+         SELECT m.rowid
+           FROM chat_cache_messages m
+           LEFT JOIN chat_cache_rooms r
+             ON r.namespace = m.namespace AND r.room_id = m.room_id
+          WHERE r.room_id IS NULL
+          LIMIT ?
+       )
+    `).run(budget).changes;
+    deletedMessages += orphanDeleted;
+    budget -= orphanDeleted;
+    if (orphanDeleted > 0 && orphanDeleted < orphanCount) {
+      return { version: null, evictedRooms, deletedMessages, hasMore: true };
+    }
+  }
+
+  const protectedSet = new Set((input.protectedRooms ?? []).map(entry => `${entry.namespace}\0${entry.room}`));
+  const keepSet = input.keepNamespaces ? new Set(input.keepNamespaces) : null;
+  const staleBefore = input.staleNamespaceBeforeMs;
+
+  const ordered = [...rooms].sort((a, b) =>
+    a.cachedAt - b.cachedAt
+    || (a.namespace < b.namespace ? -1 : a.namespace > b.namespace ? 1 : 0)
+    || (a.roomId < b.roomId ? -1 : a.roomId > b.roomId ? 1 : 0),
+  );
+
+  const victims: RoomSummaryRow[] = [];
+  const victimKeys = new Set<string>();
+  if (keepSet && staleBefore !== undefined) {
+    for (const room of ordered) {
+      const key = `${room.namespace}\0${room.roomId}`;
+      if (protectedSet.has(key)) continue;
+      if (!keepSet.has(room.namespace) && room.cachedAt <= staleBefore) {
+        victims.push(room);
+        victimKeys.add(key);
+      }
+    }
+  }
+
+  let remainingRooms = ordered.length - victims.length;
+  let remainingMessages = sumRoomMessages - victims.reduce((total, room) => total + room.messageCount, 0);
+
+  if (remainingRooms > maxRooms || remainingMessages > maxMessages) {
+    for (const room of ordered) {
+      if (remainingRooms <= maxRooms && remainingMessages <= maxMessages) break;
+      const key = `${room.namespace}\0${room.roomId}`;
+      if (protectedSet.has(key) || victimKeys.has(key)) continue;
+      victims.push(room);
+      victimKeys.add(key);
+      remainingRooms -= 1;
+      remainingMessages -= room.messageCount;
+    }
+  }
+
+  const deleteRoom = db.prepare('DELETE FROM chat_cache_rooms WHERE namespace=? AND room_id=?');
+  const deleteAllRoomMessages = db.prepare('DELETE FROM chat_cache_messages WHERE namespace=? AND room_id=?');
+  const deleteRoomMessagesChunk = db.prepare(`
+    DELETE FROM chat_cache_messages
+     WHERE rowid IN (
+       SELECT rowid FROM chat_cache_messages WHERE namespace=? AND room_id=? LIMIT ?
+     )
+  `);
+
+  for (const room of victims) {
+    if (budget <= 0) {
+      hasMore = true;
+      break;
+    }
+    deleteRoom.run(room.namespace, room.roomId);
+    evictedRooms += 1;
+    if (room.messageCount <= 0) {
+      budget -= 1;
+      continue;
+    }
+    if (room.messageCount <= budget) {
+      const removed = deleteAllRoomMessages.run(room.namespace, room.roomId).changes;
+      deletedMessages += removed;
+      budget -= removed;
+    } else {
+      const removed = deleteRoomMessagesChunk.run(room.namespace, room.roomId, budget).changes;
+      deletedMessages += removed;
+      budget -= removed;
+      hasMore = true;
+      break;
+    }
+  }
+
+  return { version: null, evictedRooms, deletedMessages, hasMore };
+}
+
 export function runChatCacheTransaction(db: Database.Database, input: ChatCacheTransaction): ChatCacheResult {
   return db.transaction(() => {
+    if (input.action === 'prune') {
+      return runChatCachePrune(db, input);
+    }
+
     const args = [input.namespace, input.room];
     const row = db.prepare('SELECT version,state FROM chat_cache_rooms WHERE namespace=? AND room_id=?').get(...args) as
       { version: number; state: string } | undefined;

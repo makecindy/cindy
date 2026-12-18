@@ -1,0 +1,1 @@
+Document `host_devices` `stale`/`partial` degradation flags, Node Host local-only fallback (`crossDeviceAvailable: false`), remote-control-only `available` semantics, and existing `discovery`-approved plugin compatibility in `cindy-plugin-creator`.
