@@ -52,9 +52,12 @@ export class RemoteDesktopPermissionsService {
     this.deps.showGuide();
     this.deps.guideChanged?.();
   }
-  async showIfNeeded(stillEnabled: () => boolean): Promise<void> {
+  async showIfNeeded(
+    stillEnabled: () => boolean,
+    read: () => Promise<RemoteDesktopPermissions> = () => this.read(),
+  ): Promise<void> {
     const generation = this.generation;
-    const status = await this.read();
+    const status = await read();
     if (
       generation === this.generation &&
       stillEnabled() &&

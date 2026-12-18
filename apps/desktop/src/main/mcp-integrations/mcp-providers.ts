@@ -30,6 +30,7 @@ import { deviceName } from '../device-link/deviceName';
 import { randomUUID } from 'node:crypto';
 import { permissionModeOrAsk } from '@cindy/maker-shared/permission-mode';
 import { gateBuiltinMcpProviders } from './provider-gate.js';
+import { isFrozenMcpServerAllowed } from './codexBuiltinToolPolicy.js';
 import { createIMessageMcpServer } from './imessageMcpServer';
 import { resolveIMessageLaneScope } from '../im/imessage/laneScope';
 import { createDiscordMcpServer } from './discordMcpServer';
@@ -50,6 +51,8 @@ import { manageAppSettings } from '../app-settings/sections.js';
 import { importThemePackageFromTask } from '../local-themes/agent.js';
 import { manageAppModels } from '../app-settings/models.js';
 import { runProviderReadRequest } from './providerReadTools.js';
+import { getAppCapabilities } from '../appCapabilities.js';
+import { createDesktopHostDevicesReader } from './historyDevices.js';
 import { runProviderSharingRequest } from './providerSharingTools.js';
 import { runProviderSettingsRequest } from './providerSettingsTools.js';
 import { handleProviderManagementRequest } from '../provider-group/management.js';
@@ -840,6 +843,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       ...getBrowserMcpDeps(),
       renderHtmlScreenshot,
       writeRenderOutput: writeHostOutput,
+      pluginMarketSearchAvailable: (ctx) => isFrozenMcpServerAllowed(ctx?.vendorOptions, 'cindy'),
     },
     computer: getComputerMcpDeps({
       isComputerUseEnabled: (context) =>
@@ -1284,7 +1288,18 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           }, assertCurrent);
         }),
       },
-      hostServices: createHostServiceToolExecutor(hostServiceCatalog, { pluginCall: getPluginHostToolCaller, getGhost: findGhostForInstanceId }),
+      hostServices: createHostServiceToolExecutor(hostServiceCatalog, {
+        pluginCall: getPluginHostToolCaller,
+        getGhost: findGhostForInstanceId,
+        listDevices: createDesktopHostDevicesReader({
+          withAccountDataAccess,
+          isSharedSessionBlocked: (sessionId) => isSessionSharedTaskActive(sessionId) || isSharedGuestTurnActive(sessionId),
+          canUseDeviceLink: () => getAppCapabilities().canUseDeviceLink,
+          isBoundaryPending: isAppSessionBoundaryPending,
+          listDevices: deps.machineDirectory?.listDevices,
+          captureRemoteAccess: deps.historyRemote?.captureAccess,
+        }),
+      }),
       hostDiagnostics: {
         getPluginRuntimeStatus: async ({ device, pluginId }, context) => {
           if (getPluginHostToolCaller()) {

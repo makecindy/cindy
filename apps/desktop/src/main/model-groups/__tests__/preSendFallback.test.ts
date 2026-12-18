@@ -11,6 +11,11 @@ import { runModelGroupBeforeSend } from '../applyTurnRouting.js';
 import { createModelGroupRuntime } from '../runtimeCore.js';
 import { evaluateModelGroupBeforeSend } from '../turnRouting.js';
 import type { ModelGroupCandidateFacts } from '../pick.js';
+import {
+  acceptSessionRuntimeMutation,
+  getSessionRuntimeControlSnapshot,
+  startSessionRuntimeFallbackTurn,
+} from '../../maker-ipc/sessionRuntimeControl.js';
 
 const EMPTY_CONFIG: ModelGroupsConfig = { routes: [] };
 
@@ -61,6 +66,49 @@ describe('smart routing pre-send fallback', () => {
     bindingsState.detached = false;
     bindingsState.autoRoutes = [];
     bindingsState.config = null;
+  });
+
+  it('does not send an automatic retry back to a failed Pi source after an ACP fallback', async () => {
+    const id = 'smart-route-cross-engine-retry';
+    const pi = { agentKind: 'pi', providerId: '92api', model: 'gpt-6.3-astra' } as const;
+    const agy = { agentKind: 'acp', providerId: 'acp-plugin:agy:agy', model: 'gemini-4-hydrogen' } as const;
+    const route: ModelGroupRoute = { id: 'general', name: 'General', strategy: 'order', candidates: [agy, pi] };
+    const config: ModelGroupsConfig = { routes: [route] };
+    bindingsState.binding = {
+      selection: { type: 'route', id: route.id }, pickedKey: modelGroupCandidateKey(agy), at: 1_000,
+    };
+    acceptSessionRuntimeMutation({
+      sessionId: id,
+      source: 'fallback',
+      previousProfile: { ...pi, effort: null, fastMode: false },
+      profile: { ...agy, effort: null, fastMode: false },
+      deferred: false,
+    });
+    expect(getSessionRuntimeControlSnapshot(id).visitedRoutes).toContain(modelGroupCandidateKey(pi));
+
+    const performCrossSwitch = vi.fn(async () => ({ switched: true }));
+    const ports: Parameters<typeof runModelGroupBeforeSend>[0] = {
+      readSession: async () => ({ ...agy, source: 'bot' }),
+      evaluateTurnRouting: (sessionId, current, turn) => evaluateModelGroupBeforeSend({
+        readBinding: () => bindingsState.binding,
+        config: () => config,
+        candidateFacts: async () => [
+          { available: true, modelName: agy.model, sourceName: 'Antigravity', windows: [{ usedPercent: 100, resetAtMs: 50_000, windowMs: 30_000 }] },
+          { available: true, modelName: pi.model, sourceName: '92api', windows: [] },
+        ],
+        now: () => 2_000,
+      }, sessionId, current, turn),
+      commitRoutePick: vi.fn(),
+      applySameEngineRoute: vi.fn(async () => ({})),
+      performCrossSwitch,
+    };
+
+    await expect(runModelGroupBeforeSend(ports, id, { autoResume: true })).resolves.toEqual({ switched: false });
+    expect(performCrossSwitch).not.toHaveBeenCalled();
+
+    startSessionRuntimeFallbackTurn(id);
+    await expect(runModelGroupBeforeSend(ports, id)).resolves.toMatchObject({ switched: true });
+    expect(performCrossSwitch).toHaveBeenCalledWith(expect.objectContaining({ targetAgentKind: 'pi', model: pi.model }));
   });
 
   it('skips excludedCandidateKeys in evaluateModelGroupBeforeSend and retries next candidate when first switch fails', async () => {

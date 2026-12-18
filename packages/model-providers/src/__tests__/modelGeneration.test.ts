@@ -405,3 +405,11 @@ it('resolves inherited adapters only within a matching connection or explicit pr
   expect(inherited.execution.pi.headers).toBeUndefined();
   expect(inherited.cost).toBeUndefined();
 });
+
+it('compares normalized families while preserving stable version ties and suffixes', () => {
+  const ids = ['X-AI/GPT-02.01-sol', 'gpt-2-1-sol', 'Google/Gpt-1-sol', 'gpt-2-sol-extra', 'gpt-3-sol'];
+  expect(previousModelGenerations('OPENAI/GPT-3-sol', ids, id => id)).toEqual([
+    'Google/Gpt-1-sol', 'X-AI/GPT-02.01-sol', 'gpt-2-1-sol',
+  ]);
+  expect(previousModelGenerations('qwen/model-8b', ['model-7b', 'model-1.5x2b'], id => id)).toEqual([]);
+});

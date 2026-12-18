@@ -2,6 +2,7 @@ import type { TFunction } from 'i18next';
 import { CONTEXT_OVERFLOW_REASON, PROVIDER_CONTEXT_LENGTH_EXCEEDED_REASON, isContextOverflowErrorMessage, isContextOverflowReason } from '@cindy/maker-shared/context-overflow-error';
 import type { ReconnectHandoff } from '../../../shared/agentInputQueue';
 import {
+  CLAUDE_REFUSAL_FALLBACK_UNAVAILABLE_MESSAGE,
   CLAUDE_SESSION_LOGIN_MISMATCH_REASON,
   UPSTREAM_SERVER_ERROR_REASON,
   ACP_BYOK_MODEL_RELAY_REVOKED_REASON,
@@ -73,6 +74,13 @@ export const ERROR_REASON_I18N_KEYS: Record<string, string> = {
   [GATEWAY_PROXY_TOKEN_INVALID_REASON]: 'chat.errorBanner.gatewayProxyTokenInvalidNoRetry',
   [PROVIDER_SAFETY_REFUSAL_REASON]: 'chat.errorBanner.providerSafetyRefusal',
 };
+
+export function localizeSafetyRefusal(t: TFunction, message: string, provider?: string | null): string {
+  if (message === CLAUDE_REFUSAL_FALLBACK_UNAVAILABLE_MESSAGE) return t('chat.errorBanner.claudeRefusalFallbackUnavailable');
+  return provider
+    ? t('chat.errorBanner.providerSafetyRefusalWithProvider', { provider })
+    : t('chat.errorBanner.providerSafetyRefusal');
+}
 
 export function localizeReconnectStall(t: TFunction, handoff?: ReconnectHandoff): string {
   const summary = t('logic.errors.codexReconnectStalled');

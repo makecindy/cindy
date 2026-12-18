@@ -12,7 +12,8 @@ import { releaseDetachedRemoteHistoryViews, subscribeHistoryEvictions } from './
 import { HomePresentationFocus } from './HomePresentationFocus';
 import { NativeHistoryHost, NativeHistorySlot, needsResidentHistoryUpgrade } from './NativeResidentHistory';
 import { useResidentHomeListContextBridge } from './ResidentHomeList';
-import { RemoteSessionStoreSubscriptionGate } from './remoteSessionStore';
+import { createHistoryPressureMonitor } from './historyMemoryPressure';
+import { remoteSessionStore, RemoteSessionStoreSubscriptionGate } from './remoteSessionStore';
 
 import { MessageHistoryActive, MessageHistoryPositioning } from './messageHistoryActivity';
 export { useMessageHistoryActive, useMessageHistoryPositioning } from './messageHistoryActivity';
@@ -103,9 +104,26 @@ export function RecentMessageHistoriesProvider({ children }: { children: ReactNo
   const namespace = useId();
   const [foreground, setForeground] = useState(AppState.currentState === 'active');
   useEffect(() => {
-    const subscription = AppState.addEventListener('change', state => setForeground(state === 'active'));
-    const warning = AppState.addEventListener('memoryWarning', releaseDetachedRemoteHistoryViews);
-    return () => { subscription.remove(); warning.remove(); };
+    const release = () => {
+      releaseDetachedRemoteHistoryViews();
+      return remoteSessionStore.releaseIdleMessageCaches();
+    };
+    const monitor = createHistoryPressureMonitor(release);
+    let timer: ReturnType<typeof setInterval> | undefined;
+    const sync = (state: string | null | undefined) => {
+      setForeground(state === 'active');
+      if (state !== 'active') {
+        clearInterval(timer);
+        timer = undefined;
+      } else if (timer === undefined) {
+        monitor.resume();
+        timer = setInterval(monitor.sample, 30_000);
+      }
+    };
+    const subscription = AppState.addEventListener('change', sync);
+    const warning = AppState.addEventListener('memoryWarning', release);
+    sync(AppState.currentState);
+    return () => { clearInterval(timer); subscription.remove(); warning.remove(); };
   }, []);
   const [overlays, setOverlays] = useState<Map<string, ReactNode>>(() => new Map());
   const setOverlay = useCallback((owner: string, content: ReactNode) => {

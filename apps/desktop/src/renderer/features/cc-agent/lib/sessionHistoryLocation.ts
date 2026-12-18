@@ -51,7 +51,7 @@ export async function locateSessionHistoryHit(
     return { location: reading };
   }
   const tailSnapshot = tail?.getSnapshot();
-  if (tailSnapshot?.ready) {
+  if (tail && tailSnapshot?.ready) {
     if (historyViewLeaves(tailSnapshot.items).some(item => item.type === 'messages' && item.messages.some(visible))
       || [...tailSnapshot.details.values()].some(detail => detail.messages.some(visible))) return { location: null };
   } else if (makerChatStore.getSnapshot(sessionId).messages.some(visible)) {
@@ -75,5 +75,71 @@ export async function locateSessionHistoryHit(
     return isCurrent() && message && visible(message) ? { location: null } : null;
   }
   const message = await makerChatStore.loadAroundMessageClientId(sessionId, clientId, { radius: 60 }, isCurrent);
+  return isCurrent() && message && visible(message) ? { location: null } : null;
+}
+
+export async function locateSessionNavTarget(
+  sessionId: string,
+  clientId: string,
+  fromMsInclusive: number | undefined,
+  reading: SessionHistoryLocation | null,
+  current: () => boolean,
+): Promise<{ location: SessionHistoryLocation | null } | null> {
+  const tail = getRemoteHistoryView(sessionId);
+  const isCurrent = () => current() && getRemoteHistoryView(sessionId) === tail;
+  const visible = (row: ChatMessage) =>
+    row.clientId === clientId &&
+    (fromMsInclusive === undefined || Date.parse(row.createdAt ?? '') >= fromMsInclusive);
+
+  if (
+    tail &&
+    reading?.tail === tail &&
+    reading.sessionId === sessionId &&
+    historyViewLeaves(reading.section.getSnapshot().items).some(
+      (item) => item.type === 'messages' && item.messages.some(visible),
+    )
+  ) {
+    return { location: reading };
+  }
+
+  const tailSnapshot = tail?.getSnapshot();
+  if (tail && tailSnapshot?.ready) {
+    if (
+      historyViewLeaves(tailSnapshot.items).some(
+        (item) => item.type === 'messages' && item.messages.some(visible),
+      ) ||
+      [...tailSnapshot.details.values()].some((detail) => detail.messages.some(visible))
+    ) {
+      return { location: null };
+    }
+    const rows = await aroundMessagesByClientIdFor(sessionId, clientId, { radius: 8 });
+    if (!isCurrent()) return null;
+    const index = rows.findIndex((row) => row.sessionId === sessionId && row.clientId === clientId);
+    if (index < 0 || !mapServerMessages([rows[index]]).some(visible)) return null;
+    const successor = rows
+      .slice(index + 1)
+      .filter((row) => row.sessionId === sessionId)
+      .at(-1);
+    if (successor) {
+      const section = await tail.openReadingWindow(successor.id, visible, isCurrent).catch((error) => {
+        if (!isHistoryViewUnavailable(error)) throw error;
+        return null;
+      });
+      if (!isCurrent()) return null;
+      if (section) return { location: { sessionId, tail, section } };
+    }
+    const message = await tail.locate(clientId, rows[index].createdAt, isCurrent);
+    return isCurrent() && message && visible(message) ? { location: null } : null;
+  }
+
+  if (makerChatStore.getSnapshot(sessionId).messages.some(visible)) {
+    return { location: null };
+  }
+  const message = await makerChatStore.loadAroundMessageClientId(
+    sessionId,
+    clientId,
+    { radius: 60, skipBackfill: true },
+    isCurrent,
+  );
   return isCurrent() && message && visible(message) ? { location: null } : null;
 }

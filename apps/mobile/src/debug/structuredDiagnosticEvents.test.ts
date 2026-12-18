@@ -10,10 +10,12 @@ import {
   buildSyncFailureDiagnostic,
   buildTurnConfigDiagnostic,
   recordJsErrorDiagnostic,
+  recordMobileHealth,
   recordMediaUploadFailureDiagnostic,
   recordSyncFailureDiagnostic,
   recordTurnConfigDiagnostic,
   resetSyncDiagnosticThrottle,
+  resetMobileHealthThrottle,
   setStructuredDiagnosticSink,
   SYNC_DIAGNOSTIC_THROTTLE_MS,
 } from './structuredDiagnosticEvents';
@@ -209,4 +211,34 @@ describe('structured diagnostic events', () => {
     recordTurnConfigDiagnostic({ outcome: 'configured' });
     expect(sink).toHaveBeenCalledTimes(1);
   });
+});
+
+it('only sends bounded mobile health measurements through the existing structured sanitizer', () => {
+  const sink = vi.fn();
+  recordMobileHealth({ code: 'MOBILE_LINK_TIMEOUT', durationMs: 12000 }, 0);
+  setStructuredDiagnosticSink(sink);
+  const input = { code: 'JS_STALL_BURST' as const, durationMs: 2060.9, stallCount: 3, foregroundElapsedMs: 9000, identity: 'private' };
+  recordMobileHealth(input, 0);
+  recordMobileHealth(input, 1);
+  recordMobileHealth({ code: 'MOBILE_HEAP_HIGH', heapMiBTotal: 1750, foregroundElapsedMs: 10000, messageCacheMiBTotal: 17, evictedCount: 3 }, 1);
+  recordMobileHealth({ code: 'MOBILE_RECOVERY_SLOW', durationMs: 10000 }, 2);
+  recordMobileHealth({ code: 'MOBILE_LINK_TIMEOUT', durationMs: 12000 }, 3);
+  const events = sink.mock.calls.map(([event]) => sanitized(event));
+  expect(events.map(e => e?.code)).toEqual(['JS_STALL_BURST', 'MOBILE_HEAP_HIGH', 'MOBILE_RECOVERY_SLOW', 'MOBILE_LINK_TIMEOUT']);
+  expect(events[0]?.meta).toMatchObject({ durationMs: 2061, stallCount: 3, foregroundElapsedMs: 9000 });
+  expect(events[1]?.meta).toMatchObject({ heapMiBTotal: 1750, messageCacheMiBTotal: 17, evictedCount: 3 });
+  expect(JSON.stringify(events)).not.toContain('private');
+});
+
+it('does not suppress the first accepted signal after an unavailable queue or account switch', () => {
+  const sink = vi.fn().mockReturnValueOnce(false).mockReturnValue(true);
+  const signal = { code: 'MOBILE_LINK_TIMEOUT' as const, durationMs: 12000 };
+  setStructuredDiagnosticSink(sink);
+  recordMobileHealth(signal, 1);
+  recordMobileHealth(signal, 2);
+  recordMobileHealth(signal, 3);
+  expect(sink).toHaveBeenCalledTimes(2);
+  resetMobileHealthThrottle();
+  recordMobileHealth(signal, 4);
+  expect(sink).toHaveBeenCalledTimes(3);
 });

@@ -1,3 +1,4 @@
+import { admitRetiredPluginWriter } from './m7/pluginTaskRetirementCore.js';
 import Database from 'better-sqlite3';
 import { retiredWriterPath, sharedRetirementBinder } from '../../../desktop/src/main/sharedTaskRetirementProofCore.js';
 import { execFile as run } from 'node:child_process';
@@ -330,6 +331,12 @@ export async function openProductionCutover(profile: string, snapshot: Awaited<R
     let admitted = false;
     let checkpoint: { id: string; cohort: Awaited<ReturnType<typeof inventory>> } | undefined;
     return {
+      bindPluginTaskRetirement(lease: AdmissionLease) {
+        admitRetiredPluginWriter(lease, db, publication.owner, () => {
+          if (released || !admitted) throw new AdmissionError('HANDOVER_UNVERIFIED');
+          verifyReceipt();
+        });
+      },
       bindSharedTaskRetirement: sharedRetirementBinder(profile, profile, publication, () => {
         if (released || !admitted) throw new AdmissionError('HANDOVER_UNVERIFIED');
         verifyReceipt();
@@ -404,6 +411,8 @@ export async function startHostProfileCutover(profile: string, startup: Awaited<
   });
   const bind = cutover && 'bindSharedTaskRetirement' in cutover && cutover.bindSharedTaskRetirement;
   const lease = occupancy.admission;
+  if (lease && cutover && 'bindPluginTaskRetirement' in cutover && typeof cutover.bindPluginTaskRetirement === 'function')
+    cutover.bindPluginTaskRetirement(lease);
   let opening: ReturnType<typeof listenForCutoverClient> | undefined;
   return {
     admission: lease,
