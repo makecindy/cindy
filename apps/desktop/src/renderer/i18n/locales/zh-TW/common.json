@@ -24740,6 +24740,8 @@
       "remoteCompanionHint": "將在「{{device}}」上以該夥伴身份執行，沿用那台電腦上的記憶、Skill 與模型設定。"
     },
     "rolePill": {
+      "focusSyncPending": "正在同步",
+      "focusSyncFailed": "遠端裝置尚未回應，暫時無法確認「{{name}}」是否已喚醒。",
       "unread": "未讀更新",
       "identifier": "Worker 識別碼",
       "copyIdentifier": "複製 Worker 識別碼",

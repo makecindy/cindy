@@ -9,7 +9,7 @@ import { remoteProjectsStore } from '@/features/device-link/remoteProjectsStore'
 import { __resetStickySessionOriginForTest } from '@/features/device-link/stickySessionOrigin';
 import type { SessionStatusInfo } from '@/lib/makerChatStore';
 import type { WorkerInfo } from '../hooks/useWorkers';
-import { WorkerListToolbar } from '../RolePillDropdown';
+import { RolePillDropdown, WorkerListToolbar } from '../RolePillDropdown';
 import {
   addSessionAttention,
   clearSessionAttention,
@@ -47,7 +47,8 @@ function setPendingAsk(sessionId: string, pending: boolean) {
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
-    t: (key: string, values?: { totalCount: number; activeCount: number }) => {
+    t: (key: string, values?: { totalCount: number; activeCount: number; name?: string }) => {
+      if (key === 'orca.rolePill.focusSyncFailed') return `Could not confirm ${values?.name}`;
       if (key === 'orca.createWorker.templates.developer.name') return '开发';
       if (key === 'orca.createWorker.templates.reviewer.name') return '审查';
       return key === 'orca.rolePill.workerCountSummary' && values
@@ -124,6 +125,54 @@ it('uses remote activity to breathe on a Worker before the workflow snapshot cat
     act(() => clearRemoteSessionActivity());
     cleanup();
   }
+});
+
+describe('worker focus feedback', () => {
+  beforeEach(() => {
+    localStorage.clear();
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.useRealTimers();
+  });
+
+  it('marks only the locally selected row current when the server focus is different', () => {
+    const current = worker({ workerId: 'local', sessionId: 'local', role: 'reviewer', focused: false });
+    const view = render(<RolePillDropdown worker={current} workers={[worker(), current]}
+      selectedWorkerId="local" activeWorkerCount={2} onSwitchFocus={vi.fn()} onArchiveWorker={vi.fn()} />);
+    fireEvent.click(screen.getByRole('button', { name: '审查' }));
+    expect([...view.container.querySelectorAll('[aria-current="true"]')].map(node => node.textContent))
+      .toEqual([expect.stringContaining('审查')]);
+  });
+
+  it.each(['tabs', 'dropdown'])('%s shows a static clock only after 200 ms and immediately after failure', (layout) => {
+    const current = worker();
+    localStorage.setItem('orca-worker-list-layout-v1', layout);
+    const props = {
+      worker: current, workers: [current], selectedWorkerId: current.workerId, activeWorkerCount: 1,
+      softLimit: 5, hardLimit: 8, onOpenCreate: vi.fn(), onSwitchFocus: vi.fn(), onArchiveWorker: vi.fn(),
+    };
+    const pending = { workerId: current.workerId, status: 'pending' as const };
+    const view = render(<WorkerListToolbar {...props} focusSync={pending} />);
+    const icon = () => view.container.querySelector('[data-worker-focus-sync]');
+    act(() => { vi.advanceTimersByTime(199); });
+    expect(icon()).toBeNull();
+    view.rerender(<WorkerListToolbar {...props} focusSync={null} />);
+    act(() => { vi.advanceTimersByTime(5); });
+    expect(icon()).toBeNull();
+    view.rerender(<WorkerListToolbar {...props} focusSync={pending} />);
+    act(() => { vi.advanceTimersByTime(200); });
+    expect(icon()?.getAttribute('data-worker-focus-sync')).toBe('pending');
+    expect(icon()?.classList.contains('animate-spin')).toBe(false);
+    const trigger = icon()?.closest('button');
+    view.rerender(<WorkerListToolbar {...props} focusSync={{ ...pending, status: 'failed' }} />);
+    expect(icon()?.getAttribute('data-worker-focus-sync')).toBe('failed');
+    expect(icon()?.closest('button')).toBe(trigger);
+    act(() => trigger?.focus());
+    expect(screen.getByRole('tooltip').textContent).toBe('Could not confirm 开发');
+  });
 });
 
 describe('WorkerLayoutMenu hover interaction', () => {

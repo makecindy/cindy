@@ -24740,6 +24740,8 @@
       "remoteCompanionHint": "将在「{{device}}」以此同伴身行之，沿用彼机所存记忆、Skill 与模型之设。"
     },
     "rolePill": {
+      "focusSyncPending": "方同步",
+      "focusSyncFailed": "远端未应，尚难确认「{{name}}」已醒。",
       "unread": "新报未读",
       "identifier": "Worker 识别码",
       "copyIdentifier": "录 Worker 识别码",
