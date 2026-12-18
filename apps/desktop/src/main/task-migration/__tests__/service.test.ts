@@ -737,6 +737,13 @@ describe('resumable cross-computer copy', () => {
     return { db, parent };
   }
 
+  function addNewerProjects(db: Database.Database, parent: string) {
+    const add = db.prepare('INSERT INTO recent_workdirs VALUES (?, 3)');
+    db.transaction(() => {
+      for (let index = 0; index < 101; index++) add.run(path.join(parent, String(index)));
+    })();
+  }
+
   describe('explicit project', () => {
     let db: Database.Database;
     let parent: string;
@@ -1984,10 +1991,7 @@ describe('resumable cross-computer copy', () => {
                 insert.run(row.id, row.workingDir, row.status, row.source);
             })();
             db.exec('UPDATE recent_workdirs SET last_used_at = 2');
-            if (edge !== 'opened') {
-              const add = db.prepare('INSERT INTO recent_workdirs VALUES (?, 3)');
-              for (let i = 0; i < 101; i++) add.run(path.join(parent, String(i)));
-            }
+            if (edge !== 'opened') addNewerProjects(db, parent);
             if (restart) throw Object.assign(new Error('lost commit'), { code: 'DB_TRANSPORT_OUTCOME_UNKNOWN' });
           };
           await requestTaskMigration({
@@ -2087,8 +2091,7 @@ describe('resumable cross-computer copy', () => {
             expect(await fs.readFile(path.join(child, 'unrelated'), 'utf8')).toBe('different project');
           } else {
             db.exec('UPDATE recent_workdirs SET last_used_at = 2');
-            const add = db.prepare('INSERT INTO recent_workdirs VALUES (?, 3)');
-            for (let index = 0; index < 101; index++) add.run(path.join(parent, String(index)));
+            addNewerProjects(db, parent);
           }
           await requestTaskMigration({ action: 'retry', sessionId: 'fork' });
           const result = await settled();
