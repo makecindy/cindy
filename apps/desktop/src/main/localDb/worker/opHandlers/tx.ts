@@ -1,3 +1,4 @@
+import { botDmThreadAuthoritySql, type BotDmThreadAuthority } from '../../botDmThreadAuthorityCore.js';
 import { createBotLanePermissionTransactions } from './botLanePermissionTx.js';
 import { createBotProfileTransactions } from './botCreateProfileTx.js';
 import { applyManualAcpRebuild } from '../../manualAcpRebuild.js';
@@ -258,7 +259,7 @@ function dispatchTransaction(db: Database.Database, args: unknown, assertCommit?
     case 'bots.createChannelLane':
       return botsCreateChannelLane(db, txArgs as BotsCreateChannelLaneArgs);
     case 'bots.createThreadLane':
-      return botsCreateThreadLane(db, txArgs as BotsCreateThreadLaneArgs);
+      return botsCreateThreadLane(db, txArgs as BotsCreateThreadLaneArgs, assertCommit);
     case 'bots.archiveChannelLanes':
       return botsArchiveChannelLanes(db, txArgs as BotsArchiveChannelLanesArgs);
     case 'bots.pruneEmptyLegacyRoutineHistory':
@@ -1690,7 +1691,7 @@ function botsCreateChannelLane(db: Database.Database, args: BotsCreateChannelLan
   })();
 }
 
-function botsCreateThreadLane(db: Database.Database, args: BotsCreateThreadLaneArgs): BotGroupsCreateLaneResult {
+function botsCreateThreadLane(db: Database.Database, args: BotsCreateThreadLaneArgs, assertCommit?: () => void): BotGroupsCreateLaneResult & { anchorCreated?: boolean } {
   const p = asRecord(args, 'bots.createThreadLane args');
   const botId = expectString(p.botId, 'botId');
   const routeKey = expectString(p.routeKey, 'routeKey');
@@ -1702,10 +1703,39 @@ function botsCreateThreadLane(db: Database.Database, args: BotsCreateThreadLaneA
   const createdAt = expectNumber(s.createdAt, 'session.createdAt');
   if (expectString(s.source, 'session.source') !== 'bot') throw new Error('Thread lane must be a Bot session');
   return db.transaction(() => {
+    if (args.caller && !assertCommit) {
+      throw Object.assign(new Error('Private conversation writer is unavailable'), { code: 'PERMISSION_DENIED' });
+    }
+    if (args.caller) assertCommit?.();
+    const authority = args.caller
+      ? db.prepare(botDmThreadAuthoritySql).get(args.caller.sessionId) as BotDmThreadAuthority | undefined
+      : undefined;
+    if (args.caller && (!authority || authority.botId !== botId || authority.rootSessionId !== rootSessionId ||
+        authority.clearedAt !== args.caller.clearedAt)) {
+      throw Object.assign(new Error('Private conversation authority changed'), { code: 'PERMISSION_DENIED' });
+    }
     const profile = db.prepare('SELECT status, current_version AS version FROM bot_profiles WHERE id = ?')
       .get(botId) as { status: string; version: number } | undefined;
     if (!profile || profile.status !== 'active') {
       throw Object.assign(new Error('伙伴当前不可用'), { code: 'BOT_UNAVAILABLE' });
+    }
+    let anchorCreated = false;
+    if (args.anchor) {
+      if (!authority) throw new Error('Private topic anchor requires caller authority');
+      const content = JSON.stringify(args.anchor.summary);
+      const saved = db.prepare('SELECT role, content FROM messages WHERE session_id = ? AND client_id = ?')
+        .get(rootSessionId, rootClientId) as { role: string; content: string } | undefined;
+      if (saved && (saved.role !== 'assistant' || saved.content !== content)) {
+        throw Object.assign(new Error('Idempotency key already used for a different summary'), { code: 'IDEMPOTENCY_CONFLICT' });
+      }
+      if (!saved) {
+        const knownTopic = db.prepare(`SELECT 1 FROM bot_session_links WHERE bot_id = ? AND route_key = ?
+          AND role = 'thread' LIMIT 1`).get(botId, routeKey);
+        if (knownTopic) throw Object.assign(new Error('原消息已不在私聊里'), { code: 'ROOT_UNAVAILABLE' });
+        const anchor = messageInsert(db, { sessionId: rootSessionId, id: args.anchor.id, clientId: rootClientId,
+          role: 'assistant', content, createdAt, agentMeta: JSON.stringify({ turnCompleted: true }) });
+        anchorCreated = anchor.changes === 1;
+      }
     }
     const root = db.prepare(`SELECT 1 FROM messages m
       INNER JOIN bot_session_links l ON l.session_id = m.session_id
@@ -1713,13 +1743,14 @@ function botsCreateThreadLane(db: Database.Database, args: BotsCreateThreadLaneA
       WHERE m.session_id = ? AND m.client_id = ? AND m.role IN ('user', 'assistant') AND m.rewind_at IS NULL
         AND l.bot_id = ? AND l.role = 'canonical' AND l.archived_at IS NULL
         AND s.source = 'bot' AND s.status = 'active'
-      LIMIT 1`).get(rootSessionId, rootClientId, botId);
+        AND (? = 0 OR (s.remote_host_id IS NULL AND (s.cleared_at IS NULL OR m.created_at > s.cleared_at)))
+      LIMIT 1`).get(rootSessionId, rootClientId, botId, Number(!!authority));
     if (!root) throw Object.assign(new Error('原消息已不在私聊里'), { code: 'ROOT_UNAVAILABLE' });
     const existing = db.prepare(`SELECT l.session_id AS sessionId FROM bot_session_links l
       INNER JOIN sessions s ON s.id = l.session_id
       WHERE l.bot_id = ? AND l.role = 'thread' AND l.route_key = ? AND l.archived_at IS NULL
-        AND s.source = 'bot' AND s.status = 'active'
-      LIMIT 1`).get(botId, routeKey) as { sessionId: string } | undefined;
+        AND s.source = 'bot' AND s.status = 'active' AND (? = 0 OR s.remote_host_id IS NULL)
+      LIMIT 1`).get(botId, routeKey, Number(!!authority)) as { sessionId: string } | undefined;
     if (existing) return { sessionId: existing.sessionId, created: false };
     insertBotSession(db, s);
     db.prepare(`INSERT INTO bot_session_links
@@ -1727,9 +1758,10 @@ function botsCreateThreadLane(db: Database.Database, args: BotsCreateThreadLaneA
       VALUES (?, ?, ?, ?, 'thread', ?, ?, NULL)`)
       .run(`${botId}:${sessionId}`, botId, sessionId, profile.version, routeKey, createdAt);
     const permission = botsReconcileLanePermission(db, { sessionId });
-    return { sessionId, created: true,
+    if (args.caller) assertCommit?.();
+    return { sessionId, created: true, ...(anchorCreated ? { anchorCreated } : {}),
       ...(permission.canonicalSessionId ? { permissionRepairCanonicalSessionId: permission.canonicalSessionId } : {}) };
-  })();
+  }).immediate();
 }
 
 function botsArchiveChannelLanes(

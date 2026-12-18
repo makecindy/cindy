@@ -96,7 +96,7 @@ export function useCompanionThreads({ deviceId, deviceName, botId, sessionId, en
 export function CompanionThreadSummary({ message, topics }: { message: NormalizedRemoteMessage; topics: CompanionThreads }) {
   const thread = topics.threads.get(message.source.clientId || message.source.id);
   return thread ? <ChatThreadSummary avatars={topics.avatar ? [topics.avatar] : []} replyCount={thread.replyCount}
-    lastReplyAt={thread.lastReplyAt} onPress={() => topics.open(message)} testID={`companion.thread.${thread.rootClientId}`} /> : null;
+    lastReplyAt={thread.lastReplyAt} onPress={() => topics.open(message)} testID={`companion.thread.${thread.rootClientId}`} showEmpty /> : null;
 }
 
 export function CompanionThreadRoot({ deviceId, rootSessionId, rootClientId, companionName, enabled }: {

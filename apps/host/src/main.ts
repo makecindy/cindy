@@ -177,6 +177,9 @@ import {
   writePeerUsageCacheFile,
 } from '../../desktop/src/main/usage/peerUsageSync.js';
 import { getCurrentDbClientUserId } from '../../desktop/src/main/localDb/client/current.js';
+import { createBotDmThreadToolCallbacks } from '../../desktop/src/main/localDb/botDmThreadToolCore.js';
+import { createBotPermissionSync } from '../../desktop/src/main/maker-ipc/botPermissionSyncCore.js';
+import { isSharedGuestTurnActive } from '../../desktop/src/main/maker-host/sharedGuestTurnRegistry.js';
 import { resolveHelperSurface } from '../../desktop/src/main/mcp-integrations/helperSurface.js';
 import { MODEL_FAVORITES_CHANGED } from '@cindy/device-link';
 import { MODEL_PRICING_CHANGED_CHANNEL } from '../../desktop/src/main/usage/modelPricingCore.js';
@@ -1772,6 +1775,36 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     assertNewWork: maintenance.assertAccepting,
     hasFeishuConnection: () => telegram?.hasFeishuConnection() === true,
     sessionControl: hostSessionControl,
+    botDmThreads: createBotDmThreadToolCallbacks({
+      capture(context) {
+        const id = context.sessionId;
+        if (!id) return;
+        const input = inputQueue.acceptedInputProvenance(id)?.clientId;
+        const admit = captureHostTaskWriteAdmission(taskWriteAdmission);
+        const current = () => toolOwnerCurrent() && Boolean(input) &&
+          inputQueue.acceptedInputProvenance(id)?.clientId === input && inputQueue.isActiveInputAccountScoped(id) &&
+          agentGraph?.maker.getSession(id)?.instanceId === context.sessionInstanceId &&
+          !isSessionSharedTaskActive(id) && !isSharedGuestTurnActive(id);
+        if (!current()) return;
+        return {
+          assertOwnerCurrent() { if (!toolOwnerCurrent()) throw new Error('Private conversation owner changed'); },
+          assertCurrent() {
+            admit();
+            if (!current()) throw new Error('Private conversation caller changed');
+          },
+        };
+      },
+      createPorts: guard => ({
+        ...createBotPermissionSync({
+          getMakerIfReady: () => agentGraph?.maker ?? null,
+          broadcastSessionPatched: (sessionId, patch) => eventHub.publish({ type: 'session_changed', sessionId, patch }),
+        }, { guard }),
+        userDataDir: ownerScopedPath(dataDir, ownerId),
+        readPrimaryRoute: config => botModelChainStore.readEffectiveBotPrimaryRoute(config),
+        onAnchor: message => eventHub.publish({ type: 'message_created', sessionId: message.sessionId, messageId: message.id, message }),
+        onCreated: id => sessionDraftPorts.emitSessionCreated(id),
+      }),
+    }),
     companionHistory: {
       getRuntime: (botId) => companionAssembly?.runtime()?.historyRuntime(botId) ?? null,
       isCallerBlocked: id => !inputQueue.isActiveInputAccountScoped(id) || isSessionSharedTaskActive(id),
