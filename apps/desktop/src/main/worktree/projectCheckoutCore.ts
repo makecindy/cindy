@@ -20,7 +20,7 @@ export async function prepareProjectCheckout(id: string, opts: CreateSessionOpti
     assertWritable();
     if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== scope ||
         captureOwnerStamp().dataOwnerId !== meta.ownerStamp?.dataOwnerId ||
-        meta.sessionId !== id || path.resolve(opts.workingDir) !== path.resolve(meta.path)) {
+        meta.sessionId !== id || path.resolve(opts.workingDir) !== path.resolve(meta.path, meta.projectSubdir ?? '')) {
       throw new Error('Project snapshot ownership changed');
     }
   };
@@ -71,7 +71,7 @@ export async function prepareProjectCheckout(id: string, opts: CreateSessionOpti
       async read(operation, args) {
         guard();
         await checkReservation(meta);
-        const result = await readProjectSnapshot(meta.baseRepo, commit, operation, args);
+        const result = await readProjectSnapshot(meta.baseRepo, commit, operation, args, meta);
         guard();
         return result;
       },

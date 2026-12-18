@@ -107,7 +107,7 @@ import {
 import { buildBranchConflictResolvePrompt } from '@/lib/branchConflictPrompt';
 import { buildBranchCleanupPrompt } from '@/lib/branchCleanupPrompt';
 import { checkDraftBranchBeforeStart } from './newMakerDraftBranchCheck';
-import { resolveDraftWorktreeBeforeSend } from './draftWorktreeReadiness';
+import { draftProjectSuffix, resolveDraftWorktreeBeforeSend } from './draftWorktreeReadiness';
 import {
   FolderPickerPopover,
   type FolderPickerDeviceScope,
@@ -7629,6 +7629,8 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
           }
           if (!isRemoteProjectDraft && wt.enabled && wt.baseRepo) {
             const baseRepo = wt.baseRepo;
+            const projectSuffix = workingDir ? draftProjectSuffix(baseRepo, workingDir) : '';
+            const projectDir = projectSuffix && workingDir ? workingDir : baseRepo;
 
             let name = wt.name.trim();
             if (!name) {
@@ -7760,7 +7762,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                 const resp = await window.electronAPI.worktreeCreate({
                   ...onDemandWorktreeRequest(wt.onDemand && !shouldEnableCollab, persistedAgentKind, routeAgentDeviceId),
                   sessionId: newSession.id,
-                  baseRepo,
+                  baseRepo: projectDir,
                   name,
                   sourceBranch: wt.sourceBranch.trim() || 'HEAD',
                   ...(wt.sparseProfile ? { sparseProfile: wt.sparseProfile } : {}),
@@ -7784,7 +7786,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
                   status: 'creating',
                   name: branchName,
                 });
-                const newDir = resp.meta.path;
+                const newDir = resp.meta.path + projectSuffix;
                 const latestSession = await sessionService.get(newSession.id).catch((err) => {
                   log.warn('[draft worktree send] get latest session failed', err);
                   return null;

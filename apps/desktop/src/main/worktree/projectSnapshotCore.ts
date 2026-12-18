@@ -104,14 +104,17 @@ function* readLines(path: string, source: string): Generator<Item> {
 
 export async function readProjectSnapshot(
   baseRepo: string, commit: string, operation: string, args: Record<string, unknown>,
+  project?: { sourceBranch: string; projectSubdir?: string },
 ): Promise<string> {
   const search = operation === 'snapshot_search';
   if (!sha.test(commit) || (!search && operation !== 'snapshot_list' && operation !== 'snapshot_read')
     || Object.keys(args).some(key => !['path', 'limit', 'offset'].includes(key) && !(search && key === 'query'))) {
     throw new Error('Invalid project snapshot request');
   }
+  const projectSubdir = project?.projectSubdir;
+  const safeRepositoryPath = (value: string) => !projectSubdir || safePath(projectSubdir + '/' + value);
   const path = args.path === undefined || args.path === '.' ? '' : args.path;
-  if (typeof path !== 'string' || (path && !safePath(path)) || (!path && operation === 'snapshot_read')) {
+  if (typeof path !== 'string' || (path && (!safePath(path) || !safeRepositoryPath(path))) || (!path && operation === 'snapshot_read')) {
     throw new Error('Invalid project snapshot path');
   }
   const limit = Math.min(200, pageNumber(args.limit, 80, 1));
@@ -129,14 +132,23 @@ export async function readProjectSnapshot(
     }
   }
   if ((await git(['cat-file', '-t', commit])).trim() !== 'commit') throw new Error('Snapshot requires a commit');
+  let root = commit;
+  if (projectSubdir) {
+    if (!safePath(projectSubdir)) throw new Error('Invalid project snapshot directory');
+    const tree = await git(['ls-tree', '-z', commit, '--', projectSubdir]);
+    const entry = [...entries(tree, '')].find(item => item.directory && item.path === projectSubdir);
+    if (!entry) throw new Error('Snapshot project directory not found');
+    root = entry.oid;
+  }
+  const context = project ? { sourceBranch: project.sourceBranch, projectSubdir: projectSubdir ?? '.', includesUncommittedChanges: false } : {};
   let result: Iterable<Item>;
   if (operation === 'snapshot_list') {
-    const tree = await git(['ls-tree', '-z', path ? commit + ':' + path : commit]);
+    const tree = await git(['ls-tree', '-z', path ? root + ':' + path : root]);
     result = (function* (): Generator<Item> {
       for (const entry of entries(tree, path)) yield { path: entry.path, kind: entry.directory ? 'directory' : 'file' };
     })();
   } else if (operation === 'snapshot_read') {
-    const tree = await git(['ls-tree', '-z', commit, '--', path]);
+    const tree = await git(['ls-tree', '-z', root, '--', path]);
     const file = [...entries(tree, '')].find(entry => entry.path === path && !entry.directory);
     if (!file) throw new Error('Snapshot file not found');
     result = readLines(path, await git(['cat-file', 'blob', file.oid], maxFileBytes));
@@ -146,13 +158,14 @@ export async function readProjectSnapshot(
       throw new Error('Invalid project snapshot search');
     }
     result = matchingLines(await git(['grep', '--no-color', '--no-textconv', '--no-recurse-submodules',
-      '--no-column', '--full-name', '-n', '-z', '-I', '-F', '-e', query, commit, '--', ...(path ? [path] : [])]), commit, query, path);
+      '--no-column', '--full-name', '-n', '-z', '-I', '-F', '-e', query, root, '--', ...(path ? [path] : [])]), root, query, path);
   }
   const items: Item[] = [];
   let seen = 0;
-  let bytes = Buffer.byteLength(path) + 256;
+  let bytes = Buffer.byteLength(path) + Buffer.byteLength(JSON.stringify(context)) + 256;
   let nextOffset: number | null = null;
   for (const item of result) {
+    if (!safeRepositoryPath(item.path)) continue;
     if (seen++ < offset) continue;
     bytes += Buffer.byteLength(JSON.stringify(item)) + 1;
     if (bytes > maxBytes || items.length >= limit) {
@@ -161,5 +174,5 @@ export async function readProjectSnapshot(
     }
     items.push(item);
   }
-  return JSON.stringify({ commit, path, offset, items, nextOffset });
+  return JSON.stringify({ commit, ...context, path, offset, items, nextOffset });
 }

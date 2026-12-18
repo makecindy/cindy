@@ -6,6 +6,22 @@ import { MANAGED_WORKTREE_DIR_NAME } from '../../shared/managedWorktreePaths.js'
 import { physicalWorktreeKey } from './resourceLock.js';
 import type { WorktreeMeta } from './types.js';
 
+function projectDirectories(root: string, subdir: string): string[] {
+  const parts = subdir.split('/');
+  if (parts.some(part => !part || /[\\:\p{Cc}\p{Cf}]|[. ]$/u.test(part) || /^(?:\.git|git~1)$/i.test(part))) {
+    throw new Error('Invalid worktree project directory');
+  }
+  const directories: string[] = [];
+  for (const part of parts) directories.push(path.join(directories.at(-1) ?? root, part));
+  return directories;
+}
+
+export async function checkProjectDirectory(root: string, subdir: string): Promise<void> {
+  for (const directory of projectDirectories(root, subdir)) {
+    if (!(await fs.lstat(directory)).isDirectory()) throw new Error('The worktree project directory changed');
+  }
+}
+
 function marker(meta: WorktreeMeta): string {
   if (!meta.generation || !/^[0-9a-f-]{36}$/.test(meta.generation) ||
     !meta.pendingCommit || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(meta.pendingCommit)) {
@@ -60,7 +76,9 @@ export async function reserveCheckout(meta: WorktreeMeta, guard: () => void): Pr
   const value = marker(meta);
   await checkPath(meta);
   guard();
+  const directories = meta.projectSubdir ? projectDirectories(meta.path, meta.projectSubdir) : [];
   await fs.mkdir(meta.path, { mode: 0o700 });
+  const made: string[] = [];
   let created = false;
   try {
     await checkPath(meta);
@@ -74,9 +92,16 @@ export async function reserveCheckout(meta: WorktreeMeta, guard: () => void): Pr
       created = true;
     }
     guard();
+    for (const directory of directories) {
+      guard();
+      await fs.mkdir(directory, { mode: 0o700 });
+      made.push(directory);
+    }
+    guard();
     await fs.writeFile(path.join(meta.path, '.git'), value, { flag: 'wx', mode: 0o600 });
   } catch (error) {
     if (created) await forgetReservationRef(meta, guard).catch(() => undefined);
+    for (const directory of made.reverse()) await fs.rmdir(directory).catch(() => undefined);
     await fs.rmdir(meta.path).catch(() => undefined);
     throw error;
   }
@@ -85,6 +110,7 @@ export async function reserveCheckout(meta: WorktreeMeta, guard: () => void): Pr
 export async function checkReservation(meta: WorktreeMeta): Promise<void> {
   await checkPath(meta);
   const file = path.join(meta.path, '.git');
+  if (meta.projectSubdir) await checkProjectDirectory(meta.path, meta.projectSubdir);
   const stat = await fs.lstat(file);
   if (!(await fs.lstat(meta.path)).isDirectory() || !stat.isFile() || stat.size > 100 ||
       await fs.readFile(file, 'utf8') !== marker(meta) || !(await reservationRef(meta)).present) {
@@ -94,13 +120,24 @@ export async function checkReservation(meta: WorktreeMeta): Promise<void> {
 
 export async function releaseCheckout(meta: WorktreeMeta, guard: () => void): Promise<void> {
   await checkReservation(meta);
-  if ((await fs.readdir(meta.path)).length !== 1) throw new Error('The reserved directory contains files');
+  const directories = meta.projectSubdir ? projectDirectories(meta.path, meta.projectSubdir) : [];
+  const chain = [meta.path, ...directories];
+  for (const [index, directory] of chain.entries()) {
+    const expected = Number(index === 0) + Number(index < directories.length);
+    if ((await fs.readdir(directory)).length !== expected) throw new Error('The reserved directory contains files');
+  }
   guard();
   const file = path.join(meta.path, '.git');
-  await fs.unlink(file);
+  const removed: string[] = [];
   try {
+    for (const directory of directories.reverse()) {
+      await fs.rmdir(directory);
+      removed.push(directory);
+    }
+    await fs.unlink(file);
     await fs.rmdir(meta.path);
   } catch (error) {
+    for (const directory of removed.reverse()) await fs.mkdir(directory, { mode: 0o700 });
     await fs.writeFile(file, marker(meta), { flag: 'wx' }).catch(() => undefined);
     throw error;
   }

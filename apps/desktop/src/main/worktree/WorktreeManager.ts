@@ -1,4 +1,4 @@
-import { checkReservation, forgetReservationRef, releaseCheckout, reserveCheckout } from './checkoutReservationCore.js';
+import { checkProjectDirectory, checkReservation, forgetReservationRef, releaseCheckout, reserveCheckout } from './checkoutReservationCore.js';
 import { detectCwd } from './detectCwd.js';
 export { detectCwd } from './detectCwd.js';
 
@@ -1408,6 +1408,7 @@ async function abortAndAwaitBackgroundCheckout(
 
 export interface CreateWorktreeOptions {
   activateReservation?: WorktreeMeta;
+  projectDir?: string;
   refreshDefaultSource?: boolean;
   trackBackgroundCheckout?: boolean;
   strictSelectiveCheckout?: boolean;
@@ -1451,8 +1452,12 @@ export async function createWorktree(req: CreateWorktreeReq, options?: CreateWor
   const create = async (): Promise<CreateWorktreeResp> => {
     let result: CreateWorktreeResp;
     try {
+      throwIfCreateAborted(controller.signal);
+      const queueRepo = options?.refreshDefaultSource && !options.projectDir
+        ? (await detectCwd(req.baseRepo)).repoRoot ?? req.baseRepo
+        : req.baseRepo;
       result = await withRepoWorktreeQueue(
-        req.baseRepo,
+        queueRepo,
         (releaseRepoQueue) => {
           options?.assertWriteAllowed?.();
           worktreeManagerPorts().assertPrecreatedSessionNotCancelled(req.sessionId);
@@ -1577,6 +1582,10 @@ async function createWorktreeInner(
       };
     }
     const baseRepo = cwdInfo.repoRoot ?? path.resolve(req.baseRepo);
+    const projectDir = options?.projectDir ?? (options?.refreshDefaultSource ? req.baseRepo : baseRepo);
+    const relative = path.relative(baseRepo, projectDir);
+    const projectSubdir = reservation?.projectSubdir ?? (relative ? relative.split(path.sep).join('/') : undefined);
+    if (projectSubdir && !reservation) await checkProjectDirectory(baseRepo, projectSubdir);
     let resolvedSparseProfile: ResolvedWorktreeSparseProfile | undefined;
     if (sparseProfileId) {
       const profile = await timed('resolve sparse profile', () => resolveWorktreeSparseProfile(baseRepo, sparseProfileId));
@@ -1614,7 +1623,7 @@ async function createWorktreeInner(
       if (existing && (replacedResidue === null || existing.generation !== replacedResidue)) {
         const sameOwner = existing.ownerStamp?.dataOwnerId === owner.dataOwnerId;
         const sameKey = sameOwner && existing.recoveryKey === recoveryKey;
-        const sameRepo = sameKey && (await sameNormalizedPath(existing.baseRepo, baseRepo));
+        const sameRepo = sameKey && existing.projectSubdir === projectSubdir && (await sameNormalizedPath(existing.baseRepo, baseRepo));
         const sameBranch = sameKey
           && (existing.sourceBranch === sourceBranch
             || (resolveOriginAlias && existing.sourceBranch === `refs/heads/${sourceBranch}`));
@@ -1679,7 +1688,7 @@ async function createWorktreeInner(
 
     const [taken, partialClone] = await Promise.all([
       timed('collect taken names', () => getTakenNames(baseRepo)),
-      options?.awaitFullCheckout && !resolvedSparseProfile && !deferCheckout
+      (options?.awaitFullCheckout || projectSubdir) && !resolvedSparseProfile && !deferCheckout
         ? hasPromisorRemote(baseRepo, signal)
         : false,
     ]);
@@ -1740,12 +1749,21 @@ async function createWorktreeInner(
       const generation = randomUUID();
       const receipt: WorktreeMeta = {
         sessionId: req.sessionId, name, path: worktreePath, baseRepo, branch,
+        ...(projectSubdir ? { projectSubdir } : {}),
         sourceBranch: reservation?.sourceBranch ?? (resolveOriginAlias ? checkoutSource : sourceBranch),
         createdAt: nowIso(), generation, ...(recoveryKey ? { recoveryKey } : {}), ephemeral: req.ephemeral ?? false,
         ...(resolvedSparseProfile ? { sparseProfile: resolvedSparseProfile.id } : {}),
       };
+      const projectCommit = projectSubdir ? await revParseCommit(baseRepo, checkoutSource) : null;
+      if (projectSubdir) {
+        if (!projectCommit) throw new Error('Unable to pin the selected branch');
+        const tree = await gitExec(['--no-replace-objects', 'cat-file', '-t', projectCommit + ':' + projectSubdir], baseRepo, {
+          signal, extraEnv: { GIT_NO_LAZY_FETCH: '1', GIT_TERMINAL_PROMPT: '0' },
+        });
+        if (tree.stdout.trim() !== 'tree') throw new Error('The selected project is not a directory in the source commit');
+      }
       if (deferCheckout) {
-        const pendingCommit = await revParseCommit(baseRepo, checkoutSource);
+        const pendingCommit = projectCommit ?? await revParseCommit(baseRepo, checkoutSource);
         if (!pendingCommit) throw new Error('Unable to pin the selected branch');
         const meta = { ...receipt, pendingCommit,
           ...(owner.dataOwnerId ? { ownerStamp: { dataOwnerId: owner.dataOwnerId } } : {}) };
@@ -1769,7 +1787,7 @@ async function createWorktreeInner(
       if (reservation) {
         const current = store.getForRead(req.sessionId);
         if (!reservation.generation || current?.generation !== reservation.generation ||
-            !current.pendingCommit || current.pendingCommit !== sourceBranch || current.path !== worktreePath ||
+            !current.pendingCommit || current.pendingCommit !== sourceBranch || current.path !== worktreePath || current.projectSubdir !== projectSubdir ||
             current.branch !== branch || current.ownerStamp?.dataOwnerId !== owner.dataOwnerId) {
           throw new Error('Worktree reservation changed');
         }
@@ -1932,7 +1950,7 @@ async function createWorktreeInner(
             resolvedSparseProfile ? true : hasInheritedSparseCheckout(baseRepo, worktreePath, signal),
             partialClone && needsBatchCheckout(worktreePath, partialDeadline, signal),
           ]);
-          requireCompleteCheckout = sparse || Boolean(options?.awaitFullCheckout);
+          requireCompleteCheckout = sparse || Boolean(options?.awaitFullCheckout || projectSubdir);
           if (requireCompleteCheckout) {
             const remainingPartialMs = partialDeadline - performance.now();
             const gitOptions: GitExecOpts = {
@@ -2081,6 +2099,7 @@ async function createWorktreeInner(
         await bgDone?.catch(() => undefined);
         throw error;
       }
+      if (projectSubdir) await checkProjectDirectory(worktreePath, projectSubdir);
       const meta: WorktreeMeta = {
         ...receipt,
         creationMs: Date.now() - totalStartedAt,

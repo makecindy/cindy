@@ -295,6 +295,41 @@ test('a create waits for the registry lock another process holds under the same 
   assert.equal((await f.read('get-for-session', request.sessionId)).generation, receipt.meta.generation);
 });
 
+test('Host refuses a project alias before creating a worktree', { timeout: 30_000 }, async context => {
+  const fixtureData = await fixture(context);
+  const project = path.join(fixtureData.repo, 'group', 'app');
+  fs.mkdirSync(project, { recursive: true });
+  const alias = path.join(fixtureData.repo, 'alias');
+  fs.writeFileSync(path.join(project, 'entry.txt'), 'nested');
+  const git = (...args: string[]) => execFileSync('git', ['-C', fixtureData.repo, ...args]);
+  git('add', 'group/app');
+  git('-c', 'user.email=fixture@example.invalid', '-c', 'user.name=Fixture', 'commit', '-qm', 'nested');
+  fs.symlinkSync(project, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  for (const onDemand of [false, true]) {
+    const request = { ...creation(alias), agentKind: 'codex', onDemand };
+    const response = await fixtureData.invoke('worktree:create', [request]);
+    assert.equal(response.status, 403, fixtureData.explain(response));
+    assert.equal(fs.existsSync(path.join(fixtureData.repo, '.cindy-worktrees', request.name)), false);
+  }
+});
+
+test('Host preserves the selected subproject in a reservation without extending the wire result', { timeout: 30_000 }, async context => {
+  const fixtureData = await fixture(context);
+  const project = path.join(fixtureData.repo, 'group', 'app');
+  fs.mkdirSync(project, { recursive: true });
+  fs.writeFileSync(path.join(project, 'entry.txt'), 'nested');
+  const git = (...args: string[]) => execFileSync('git', ['-C', fixtureData.repo, ...args]);
+  git('add', 'group/app');
+  git('-c', 'user.email=fixture@example.invalid', '-c', 'user.name=Fixture', 'commit', '-qm', 'nested');
+  const request = { ...creation(project), agentKind: 'codex', onDemand: true };
+  const created = await fixtureData.read('create', request);
+  assert.equal(created.ok, true);
+  assert.equal(created.meta.baseRepo, fixtureData.repo);
+  assert.equal('projectSubdir' in created.meta, false);
+  assert.deepEqual(fs.readdirSync(path.join(created.meta.path, 'group', 'app')), []);
+  assert.deepEqual(await fixtureData.read('create', request), created);
+});
+
 test('Host creates one receipt and discards an unclaimed checkout by the original recovery key', { timeout: 30_000 }, async t => {
   const f = await fixture(t);
   const entry = findHostIpcEntry('worktree:create')!;
