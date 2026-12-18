@@ -66,6 +66,19 @@ interface GroupRead<T> {
 
 const inactiveRoom = (room: Room) => room.archived || Boolean(room.dissolved_at);
 
+const sessionIdentity = (token: string | null | undefined): { issuer: string; subject: string } | null => {
+  if (!token) return null;
+  const parts = token.split('.');
+  if (parts.length !== 3 || !parts[1]) return null;
+  try {
+    const claims = JSON.parse(Buffer.from(parts[1], 'base64url').toString('utf8')) as { iss?: unknown; sub?: unknown };
+    if (typeof claims.iss !== 'string' || typeof claims.sub !== 'string' || !claims.sub) return null;
+    const issuer = new URL(claims.iss);
+    if (issuer.protocol !== 'https:' || issuer.username || issuer.password || issuer.search || issuer.hash) return null;
+    return { issuer: claims.iss, subject: claims.sub };
+  } catch { return null; }
+};
+
 function desktopGroupSummary(
   projection: ReturnType<typeof createChatGroupProjection>,
   capabilities: ReturnType<typeof chatGroupCapabilities>,
@@ -1250,8 +1263,11 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
             return value;
           };
           const { actor } = await readChatMe(get);
+          const owner = getActiveDataOwnerPushStamp().dataOwnerId;
+          const session = sessionIdentity(ports.token?.());
           if (actor.kind !== 'human' || actor.disabled || chatId.parse(actor.id) !== pin.self ||
-              actor.externalId !== getActiveDataOwnerPushStamp().dataOwnerId) throw Error('IDENTITY_MISMATCH');
+              !owner || !session || session.subject !== owner || actor.externalId !== `${session.issuer}#${session.subject}`)
+            throwIpcError('PERMISSION_DENIED', 'Chat identity does not match the active account');
           if (!room) return;
           const snapshot = await validatedSnapshot(get, chatId.parse(room));
           await pin.subscribe(snapshot.cursor);

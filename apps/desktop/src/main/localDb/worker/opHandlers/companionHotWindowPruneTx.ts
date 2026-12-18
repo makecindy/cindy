@@ -40,10 +40,105 @@ export function runPruneCompanionHotWindow(db: Database.Database, rawArgs: unkno
     try { const parsed = JSON.parse(raw); return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed as Record<string, unknown> : null; }
     catch { return null; }
   };
-  const shouldPreserve = (row: { role: string; content: string; agentMeta: string | null }): boolean => {
+  const COMPANION_DIRECT_CLIENT_PREFIX = 'chat-direct:';
+  const COMPANION_HISTORY_CLIENT_PREFIX = 'cloud-history:';
+  const HIDDEN_INPUT_KEYS = ['botTaskCoordination', 'autoResume'] as const;
+  const SUBAGENT_PARENT_ID_RE = /^(?:(?:toolu|call)[_-]|chatcmpl-tool-)/iu;
+  const COMPAT_TOOL_USE_ID_RE = /^[A-Za-z][A-Za-z0-9_-]*_x*\d+(?:_dup\d+)?$/u;
+  const isSubagentParentToolUseId = (value: string): boolean => {
+    const trimmed = value.trim();
+    return SUBAGENT_PARENT_ID_RE.test(trimmed) || COMPAT_TOOL_USE_ID_RE.test(trimmed);
+  };
+  const parseContent = (raw: string): unknown => {
+    const trimmed = raw.trim();
+    if (!trimmed || (trimmed[0] !== '{' && trimmed[0] !== '[')) return raw;
+    try { return JSON.parse(raw); } catch { return raw; }
+  };
+  const extractText = (value: unknown): string => {
+    if (typeof value === 'string') return value;
+    if (Array.isArray(value)) return value.map(extractText).filter(Boolean).join(' ');
+    if (value && typeof value === 'object') {
+      const obj = value as Record<string, unknown>;
+      const preferred = [obj.text, obj.content, obj.message, obj.question, obj.plan].map(extractText).filter(Boolean).join(' ');
+      if (preferred) return preferred;
+      return Object.values(obj).map(extractText).filter(Boolean).join(' ');
+    }
+    return '';
+  };
+  const textBlocksText = (content: unknown): string => {
+    if (!Array.isArray(content)) return '';
+    const parts: string[] = [];
+    for (const block of content) {
+      if (block && typeof block === 'object' && (block as { type?: unknown }).type === 'text' && typeof (block as { text?: unknown }).text === 'string') {
+        parts.push((block as { text: string }).text);
+      }
+    }
+    return parts.join('\n\n');
+  };
+  const preferredObjectText = (obj: Record<string, unknown>): string =>
+    [obj.text, obj.content, obj.message, obj.question, obj.plan].map(extractText).filter(Boolean).join(' ');
+  const userVisibleText = (content: unknown): string => {
+    let raw = '';
+    if (typeof content === 'string') raw = content;
+    else {
+      const blocks = textBlocksText(content);
+      if (blocks) raw = blocks;
+      else if (content && typeof content === 'object') {
+        const obj = content as Record<string, unknown>;
+        raw = typeof obj.text === 'string' ? obj.text : preferredObjectText(obj);
+      }
+    }
+    return raw.startsWith('[UI_ACTION_TRIGGER]') ? '' : raw;
+  };
+  const assistantVisibleText = (content: unknown): string => {
+    if (typeof content === 'string') return content;
+    const blocks = textBlocksText(content);
+    if (blocks) return blocks;
+    if (content && typeof content === 'object' && (content as { type?: unknown }).type === 'text' && typeof (content as { text?: unknown }).text === 'string') {
+      return (content as { text: string }).text;
+    }
+    return extractText(content);
+  };
+  const hasAttachmentNames = (content: unknown): boolean => {
+    if (!content || typeof content !== 'object' || Array.isArray(content)) return false;
+    const record = content as Record<string, unknown>;
+    for (const field of ['images', 'files'] as const) {
+      const list = record[field];
+      if (Array.isArray(list) && list.length > 0) return true;
+    }
+    return false;
+  };
+  const isMirroredCompanionRow = (row: { clientId: string; role: string; content: string; agentMeta: string | null }): boolean => {
     if (row.role !== 'user' && row.role !== 'assistant') return false;
-    const meta = parseObj(row.agentMeta);
-    if (meta && (meta.botPrivateReply === true || Boolean(meta.samplingAttemptPending))) return true;
+    if (row.clientId.startsWith(COMPANION_DIRECT_CLIENT_PREFIX) || row.clientId.startsWith(COMPANION_HISTORY_CLIENT_PREFIX)) return false;
+    const meta = parseObj(row.agentMeta) ?? {};
+    if (row.role === 'assistant') {
+      if (meta.samplingAttemptPending) return false;
+      if (meta.botPrivateReply === true || meta.assistantPhase === 'commentary'
+        || (meta.failedSamplingAttempt !== undefined && meta.failedSamplingAttempt !== null)
+        || (meta.parentToolUseId ?? null) !== null || (meta.parent_tool_use_id ?? null) !== null
+        || (typeof meta.parentUuid === 'string' && !!meta.parentUuid && isSubagentParentToolUseId(meta.parentUuid))) return false;
+    } else {
+      for (const key of HIDDEN_INPUT_KEYS) {
+        if (meta[key] !== undefined && meta[key] !== null && meta[key] !== false) return false;
+      }
+      const autoReview = meta.autoReviewUserText;
+      if (autoReview && typeof autoReview === 'object' && (autoReview as { kind?: string }).kind !== 'agent-request') return false;
+    }
+    const content = parseContent(row.content);
+    const im = row.role === 'user' && meta.imSource && typeof meta.imSource === 'object' ? meta.imSource as Record<string, unknown> : null;
+    const imText = row.role === 'user' && typeof im?.userText === 'string' && im.userText.trim() ? im.userText.trim() : '';
+    if (row.role === 'user') {
+      const typed = imText || userVisibleText(content).trim();
+      if (typed) return true;
+      return hasAttachmentNames(content);
+    }
+    const typed = assistantVisibleText(content);
+    if (typed.includes('\uE200') || typed.includes('<|')) return false;
+    return typed.trim().length > 0;
+  };
+  const shouldPreserve = (row: { clientId: string; role: string; content: string; agentMeta: string | null }): boolean => {
+    if (!isMirroredCompanionRow(row)) return true;
     const body = parseObj(row.content);
     if (!body) return false;
     for (const field of ['images', 'files'] as const) {
@@ -74,7 +169,7 @@ export function runPruneCompanionHotWindow(db: Database.Database, rawArgs: unkno
 
     const clauses = [
       'session_id = ?', 'created_at < ?', 'created_at <= ?', '(created_at < ? OR (created_at = ? AND id <= ?))',
-      "role NOT IN ('context_rebuild', 'agent_switch', 'message_tombstone')",
+      "role IN ('user', 'assistant')",
       "NOT (role IN ('user', 'assistant') AND rewind_at IS NOT NULL)",
     ];
     const params: unknown[] = [sessionId, pruneBeforeMs, mirrorCreatedAt, mirrorCreatedAt, mirrorCreatedAt, mirrorId];

@@ -19,6 +19,11 @@ function cloudMessageIdOf(message: ChatMessage): string | null {
     ? message.clientId.slice(CLOUD_HISTORY_CLIENT_PREFIX.length) : null;
 }
 
+export function isCloudScrollbackMessage(message: ChatMessage): boolean {
+  const id = cloudMessageIdOf(message);
+  return !!id && message.id === `cloud:${id}` && (message.role === 'user' || message.role === 'assistant');
+}
+
 export function isCompanionCloudScrollbackEligible(snapshot: CompanionCloudSnapshot, botId: string | null | undefined): boolean {
   if (!botId || !snapshot.enabled || !snapshot.selfDeviceId || snapshot.demotedBotIds.includes(botId)) return false;
   if (snapshot.localOnly?.some((entry) => entry.botId === botId)) return false;

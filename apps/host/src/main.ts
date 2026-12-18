@@ -311,6 +311,7 @@ import { connectAssembledGitWatch, resumeAssembledGitWatches } from './assembly/
 import { workerChangeOwner } from './agent/orcaWorkerIndex.js';
 import { requiresNativeOwnerEvent } from './assembly/native-owner-events.js';
 import { assembleProjectSearch } from './assembly/project-search.js';
+import { wireHostRelayOwner } from './assembly/self-hosted-relay-owner-wiring.js';
 import { assembleWindowTerminal } from './assembly/window-terminal.js';
 import { createSkillhubPackageUpload } from './skills/skillhub-publication.js';
 import { createHostIpcBindings } from './ipc-bindings/index.js';
@@ -2572,6 +2573,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       savedAccounts: listSavedAccountsFromVault(readAuthAccountVaultFromStore(credentials),
         accountVaultKey(accountRealm, ownerId), !hostWriteRefusal() && !accountSwitcher.isBusy()) };
   }, current: originalRuntimeCurrent });
+  selfHostedRelayOwner.bindOwnerRuntime({ credentials, current: originalRuntimeCurrent });
 }
 
 function projectWorktreeProtected(id: string) {
@@ -3314,6 +3316,7 @@ const ownerBoundary = createOwnerBoundaryStop({ beginStop: () => {
   migrationProgress.finish();
   projectSearch.reset();
   windowTerminalAssembly.windowTerminal.service.disposeScoped();
+  void selfHostedRelayOwner.retire();
   startupQueuedResumeRunner?.cancel();
   startupQueuedResumeRunner = null;
   startupResume.cancel();
@@ -3952,6 +3955,9 @@ const hostWiringServices: Parameters<typeof hostAssemblySources>[0] & SharedWiri
   getWorktreeLifecycle: () => hostWorktreeLifecycle ??= createHostWorktreeLifecycle(profileDir),
 };
 const hostAssemblyContext = createHostAssemblyContext(hostAssemblySources(hostWiringServices));
+const selfHostedRelayOwner = wireHostRelayOwner(hostWiringServices,
+  { isHeldForDesktop: () => inputQueue.isHeldForDesktop(), profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
+    relaySettings: () => deviceLink?.readRelaySettings() ?? null });
 const hostLearn = learnRuntimeFor(hostAssemblyContext);
 
 function resumeCompanionInvitations(): void {
@@ -4942,6 +4948,7 @@ async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: Maint
   stopBotCanonicalRotation = undefined;
   projectSearch.reset();
   windowTerminalAssembly.windowTerminal.service.disposeScoped();
+  await selfHostedRelayOwner.releaseOwnerRuntime();
   ghostsIpcService.onOwnerChanged();
   refreshCompanionRuntime = undefined;
   unsubscribeCompanionAuth?.();
@@ -6565,7 +6572,14 @@ async function disableShareAvailability(shareId: string) {
   const baseUrl = readAuthEndpoints(account.realm === 'cn' ? 'cn' : 'global').deviceLinkApiBaseUrl;
   if (!baseUrl) throw new Error('Device Link endpoint is unavailable');
   await serverApi(`/api/device-link/provider-shares/availability/${encodeURIComponent(shareId)}/disable`, {
-    baseUrl, method: 'POST', body: {}, redactErrorDetails: true,
+    baseUrl,
+    method: 'POST',
+    body: {},
+    timeoutMs: 15_000,
+    cache: 'no-store',
+    allowedRedactedErrorCodes: ['NOT_FOUND'],
+    logLabel: '/api/device-link/provider-shares/availability',
+    redactErrorDetails: true,
   });
 }
 
@@ -6709,6 +6723,7 @@ const stop = () => {
       commitVolatileAppSession('signed-out', null, true);
       releaseMaintenanceOwner();
       releaseMaintenanceHold();
+      void selfHostedRelayOwner.dispose();
       maintenanceLifecycle.dispose();
       sessionControlAdmission?.dispose();
       releaseOwnerBoundary();

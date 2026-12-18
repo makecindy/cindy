@@ -165,7 +165,7 @@ function buildIpcHarness(opts: {
     captureReplyScope: () => modelAccessByokFamily.replyScope(ctx as never),
   });
   const call = async (
-    channel: 'model-access:byok-status' | 'model-access:byok-retry',
+    channel: 'model-access:byok-status' | 'model-access:byok-retry' | 'model-access:byok-group-quota',
     args: unknown[],
     signal?: AbortSignal,
   ) => {
@@ -221,6 +221,9 @@ test('BYOK-FS-1: shared profile, missing-executor exclusive profile, and held pr
     ok: true,
     result: { state: 'idle', providers: [] },
   });
+  const quota = await sharedHost.call('model-access:byok-group-quota', []);
+  assert.equal(quota.status, 200);
+  assert.deepEqual(quota.body, { ok: true, result: null });
   const sharedRetry = await sharedHost.call('model-access:byok-retry', []);
   assert.equal(sharedRetry.status, 409);
   assert.equal(sharedRetry.body.ok, false);

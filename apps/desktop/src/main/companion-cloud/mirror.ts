@@ -140,6 +140,25 @@ export function splitMirrorText(text: string): string[] {
   return parts;
 }
 
+export function partialMirrorUploadTail(row: CompanionMirrorRow, uploaded: readonly { name: string }[]): string | null {
+  if (row.role !== 'user' || !uploaded.length) return null;
+  const names = attachmentNames(parse(row.content));
+  if (uploaded.length >= names.length) return null;
+  const available = mirrorAttachments(row).filter(file => file.size <= MIRROR_ATTACHMENT_MAX_BYTES);
+  for (const { name } of uploaded) {
+    const index = available.findIndex(file => mirrorUploadText(file.name).trim() === name);
+    if (index < 0) return null;
+    const [file] = available.splice(index, 1);
+    const at = names.indexOf(file!.name);
+    if (at < 0) return null;
+    names.splice(at, 1);
+  }
+  const text = mirrorMessageText(row, { placeholders: false });
+  if (text === null) return null;
+  const body = [text, ...names.map(name => `[附件: ${name}]`)].filter(Boolean).join('\n');
+  return splitMirrorText(mirrorUploadText(body)).at(-1)?.trim() ?? null;
+}
+
 export function mirrorUploadTextPieces(row: CompanionMirrorRow): string[] {
   const full = mirrorMessageText(row);
   if (full === null) return [];

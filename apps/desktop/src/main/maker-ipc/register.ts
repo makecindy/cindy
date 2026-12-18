@@ -15511,7 +15511,15 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       dispatchCompanionLink = link;
       if (link?.role === 'thread') {
         const owner = getDbClient();
-        const read = () => owner.queryOne<BotDmThreadAuthority>(botDmThreadAuthoritySql, [sessionId]);
+        const readOwner = (id: string) => owner.queryOne<BotDmThreadAuthority>(botDmThreadAuthoritySql, [id]);
+        const senderSessionId = dispatcherSessionId && dispatcherSessionId !== sessionId ? dispatcherSessionId : undefined;
+        const read = async () => {
+          const topic = await readOwner(sessionId);
+          if (!topic || sessionId === topic.rootSessionId) return null;
+          const sender = senderSessionId ? await readOwner(senderSessionId) : topic;
+          return sender && sender.botId === topic.botId && sender.rootSessionId === topic.rootSessionId &&
+            sender.clearedAt === topic.clearedAt ? topic : null;
+        };
         const authority = await read();
         if (!authority || authority.botId !== link.botId || owner !== getDbClient()) return {
           ok: false as const, errorCode: 'UNSUPPORTED_CAPABILITY' as const, message: 'Private topic is unavailable.',
@@ -20542,7 +20550,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
   const { steerStoredControlMessage, moveStoredControlMessage } = createQueueReorderAdapter({
     getLiveSession: (sessionId) => maker.getSession(sessionId),
-    hasSendToSessionLock: (sessionId) => sendToSessionLocks.has(sessionId),
+    hasSendToSessionLock: (sessionId) => sendToSessionLocks.get(sessionId) ?? false,
     getCoordinator: () => inputCoordinator,
   });
 
