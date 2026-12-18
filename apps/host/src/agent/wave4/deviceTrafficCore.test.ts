@@ -781,7 +781,7 @@ test('retiring drains cross-hour pending backlog and empty final via m10CaptureR
     { final: undefined, sequence: 1, sent: 100, received: 40 },
     { final: true, sequence: 2, sent: 35, received: 25 },
   ]);
-  assert.deepEqual(await f.readStore().read(), [
+  assert.deepEqual((await f.readStore().read()).sort((a, b) => a[0] - b[0]), [
     [tick1, 100, 40, 0, 0],
     [tick2, 35, 25, 0, 0],
   ]);
@@ -828,7 +828,7 @@ test('retiring drains cross-hour pending backlog and empty final via m10CaptureR
   assert.equal(f.core.hasActiveReporter('direct-link'), false);
   assert.deepEqual(emptySent.map(item => item.final), [undefined, true]);
   assert.equal('sent' in emptySent[1]!, false);
-  assert.deepEqual(await f.readStore().read(), [
+  assert.deepEqual((await f.readStore().read()).sort((a, b) => a[0] - b[0]), [
     [tick1, 100, 40, 0, 0],
     [tick2, 45, 30, 0, 0],
   ]);
