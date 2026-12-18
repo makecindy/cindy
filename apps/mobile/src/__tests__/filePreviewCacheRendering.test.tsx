@@ -3,9 +3,22 @@ import { act, cloneElement, type ReactElement, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Screen from '../../app/files/preview/[sessionId]';
+import type { WindowGeometry } from '@/platform/windowGeometry';
+import type { HtmlBrowserChromeProps, DocumentPreviewChromeProps } from '@/session/HtmlBrowserChrome.types';
+import type { BrowserInsets } from '@/session/htmlBrowserViewport';
+import type { WebViewNavigation } from 'react-native-webview/lib/WebViewTypes';
 import { storeCachedListing } from '@/session/fileBrowserCache';
 
 const state = vi.hoisted(() => ({
+  platform: 'ios',
+  geometry: {} as WindowGeometry,
+  htmlChrome: null as HtmlBrowserChromeProps | null,
+  htmlInsets: null as BrowserInsets | null,
+  navigateWeb: null as ((navigation: WebViewNavigation) => void) | null,
+  nativeBack: vi.fn(),
+  nativeForward: vi.fn(),
+  closeSnapshot: vi.fn(async () => {}),
+  routeBack: vi.fn(),
   scope: '',
   listDir: vi.fn(),
   readFile: vi.fn(),
@@ -20,10 +33,12 @@ const state = vi.hoisted(() => ({
 }));
 vi.mock('react-native', async () => {
   const { createElement, forwardRef, useImperativeHandle } = await import('react');
-  const View = ({ children, testID }: { children?: ReactNode; testID?: string }) =>
-    createElement('div', { 'data-testid': testID }, children);
+  const View = ({ children, testID, style }: { children?: ReactNode; testID?: string; style?: unknown }) => {
+    const { marginLeft, marginRight } = Object.assign({}, ...[style].flat(Infinity)) as { marginLeft?: number; marginRight?: number };
+    return createElement('div', { 'data-testid': testID, 'data-pane-left': marginLeft, 'data-pane-right': marginRight }, children);
+  };
   return {
-    View, Text: View, ActivityIndicator: () => null, Alert: {}, Platform: { OS: 'ios' },
+    View, Text: View, ActivityIndicator: () => null, Alert: {}, Platform: { get OS() { return state.platform; } },
     Pressable: ({ children, disabled, onPress, accessibilityLabel, testID }: {
       children?: ReactNode; disabled?: boolean; onPress?: () => void; accessibilityLabel?: string; testID?: string;
     }) => createElement('div', { 'aria-label': accessibilityLabel, 'data-testid': testID,
@@ -43,10 +58,10 @@ vi.mock('react-native', async () => {
 vi.mock('@/components/AppText', async () => ({ Text: (await import('react-native')).Text }));
 vi.mock('react-native-safe-area-context', async () => ({
   SafeAreaView: (await import('react-native')).View,
-  useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
+  useSafeAreaInsets: () => state.geometry.insets,
 }));
 vi.mock('expo-router', () => {
-  const router = {};
+  const router = { canGoBack: () => true, back: state.routeBack };
   return {
     Stack: {
       Screen: ({ options }: { options?: Record<string, unknown> }) => {
@@ -62,8 +77,7 @@ vi.mock('expo-router', () => {
   };
 });
 vi.mock('@/platform/chrome/SystemNavigationBack', () => ({ SystemNavigationBack: () => null, useSystemNavigationBack: () => false }));
-vi.mock('@/platform/AdaptiveWindowContext', () => ({ useAdaptiveWindow: () => ({ width: 390, insets: { left: 0, right: 0 } }) }));
-vi.mock('@/session/usePreviewChromeFrame', () => ({ usePreviewChromeFrame: () => ({ top: 0, bottom: 0, left: 12, right: 12, bottomRight: 12, contentTop: 48, documentContentTop: 64, documentHeaderHeight: 64, sharedStatusRow: false }) }));
+vi.mock('@/platform/AdaptiveWindowContext', () => ({ useAdaptiveWindow: () => state.geometry }));
 vi.mock('@/auth/AuthContext', () => { const auth = {}; return { useAuth: () => auth }; });
 vi.mock('@/device-link/DeviceLinkContext', () => { const link = { openLink: async () => {} }; return { useDeviceLink: () => link }; });
 vi.mock('@/device-link/unresponsiveDevicesStore', () => { const devices = new Set(); return { useUnresponsiveDevices: () => devices }; });
@@ -92,21 +106,44 @@ vi.mock('@react-native-async-storage/async-storage', () => ({ default: { getItem
 vi.mock('lucide-react-native', () => Object.fromEntries(['ArrowDownToLine', 'Copy', 'Database', 'File', 'Info', 'MessageSquarePlus', 'Share'].map(key => [key, () => null])));
 vi.mock('expo-clipboard', () => ({}));
 vi.mock('expo-image', () => ({ Image: ({ source }: { source: { uri: string } }) => <img src={source.uri} /> }));
-vi.mock('react-native-webview', () => ({ WebView: () => null }));
+vi.mock('react-native-webview', async () => {
+  const { forwardRef, useImperativeHandle } = await import('react');
+  return { WebView: forwardRef(({ onNavigationStateChange }: { onNavigationStateChange: (navigation: WebViewNavigation) => void }, ref) => {
+    state.navigateWeb = onNavigationStateChange;
+    useImperativeHandle(ref, () => ({ goBack: state.nativeBack, goForward: state.nativeForward }), []);
+    return <div data-website-webview />;
+  }) };
+});
 vi.mock('@/debug/mobileDebugLog', () => ({ mobileDebugLog: () => {} }));
 vi.mock('@/session/remoteAbsFileFetch', () => ({}));
 vi.mock('@/session/pdfPreviewSource', () => ({}));
 vi.mock('@/session/fileBrowserExport', () => ({}));
 vi.mock('@/session/FileTransferBusyNotice', () => ({ FileTransferBusyNotice: () => null }));
-vi.mock('@/session/HtmlFileReader', () => ({}));
-vi.mock('@/session/HtmlPreviewLoading', () => ({}));
-vi.mock('@/session/HtmlBrowserChrome', () => ({
-  HtmlBrowserChrome: ({ onToggleSource }: { onToggleSource?: () => void }) =>
-    onToggleSource ? <button data-toggle-source onClick={onToggleSource} /> : null,
+vi.mock('@/session/HtmlFileReader', () => ({
+  HtmlSnapshotReader: ({ viewportInsets }: { viewportInsets: BrowserInsets }) => {
+    state.htmlInsets = viewportInsets;
+    return <div data-html-snapshot />;
+  },
 }));
-vi.mock('@/session/HtmlWebsiteBrowser', () => ({}));
+vi.mock('@/session/HtmlPreviewLoading', () => ({ HtmlPreviewLoading: () => null }));
+vi.mock('@/session/HtmlBrowserChrome', () => ({
+  HtmlBrowserChrome: (props: HtmlBrowserChromeProps | DocumentPreviewChromeProps) => {
+    if (!props.document) state.htmlChrome = props;
+    if (props.pending && !props.document) return <div data-pending-chrome />;
+    return props.onToggleSource ? <button data-toggle-source onClick={props.onToggleSource} /> : null;
+  },
+}));
+vi.mock('@/session/useHtmlBrowserViewport', () => ({ useHtmlBrowserViewport: (insets: BrowserInsets) => {
+  state.htmlInsets = insets;
+  return { viewRef: { current: null }, measure() {} };
+} }));
 vi.mock('@/session/mobileHtmlPreview', () => ({}));
-vi.mock('@/session/useHtmlSnapshot', () => ({ useHtmlSnapshot: () => ({}) }));
+vi.mock('@/session/useHtmlSnapshot', () => ({
+  useHtmlSnapshot: (_path: string, enabled: boolean) => ({
+    foreground: true,
+    preview: enabled ? { url: 'https://snapshot.invalid', close: state.closeSnapshot, documents: [] } : undefined,
+  }),
+}));
 vi.mock('@/components/MobilePrimitives', () => ({
   MainWindowActionButton: ({ action }: {
     action: { accessibilityLabel?: string; busy?: boolean; label: string; onPress(): void; testID?: string };
@@ -144,6 +181,14 @@ const defaultSessions = [{ id: 'task', workingDir: '/repo' }];
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   vi.stubGlobal('requestAnimationFrame', (callback: () => void) => { callback(); return 0; });
+  state.platform = 'ios';
+  state.geometry = { width: 390, height: 844, insets: { top: 0, left: 0, right: 0, bottom: 0 },
+    regularWidth: false, regularHeight: true, barEdge: 'none', reservedRegionsSupported: false, regions: [] };
+  state.htmlChrome = state.htmlInsets = state.navigateWeb = null;
+  state.nativeBack.mockClear();
+  state.nativeForward.mockClear();
+  state.closeSnapshot.mockClear();
+  state.routeBack.mockClear();
   state.scope += 'next';
   state.params = { sessionId: 'task', deviceId: 'device', relPath: 'README.md' };
   state.sessions = defaultSessions;
@@ -478,3 +523,61 @@ vi.mock('@/session/TextDocumentPreview', () => ({ TextDocumentPreview: ({ text }
 vi.mock('@/session/PdfDocumentPreview', () => ({ PdfDocumentPreview: () => null }));
 vi.mock('@/session/ModelDocumentPreview', () => ({ ModelDocumentPreview: () => null }));
 vi.mock('@/session/DiagramDocumentPreview', () => ({ DiagramDocumentPreview: () => null }));
+
+function androidHtmlWindow(width: number, hinge?: number) {
+  state.platform = 'android';
+  state.geometry = {
+    width, height: 670, insets: { left: 4, right: 10, top: 20, bottom: 26 },
+    regularWidth: width >= 600, regularHeight: true, barEdge: 'none', reservedRegionsSupported: true,
+    regions: hinge === undefined ? [] : [{ kind: 'division', x: hinge, y: 0, width: 24, height: 670 }],
+  };
+}
+
+it('reflows HTML without replacing an active website or its native back and forward target', async () => {
+  androidHtmlWindow(760, 697);
+  state.renderCurrent = true;
+  state.params = { sessionId: 'task', deviceId: 'device', relPath: 'preview.html' };
+  storeCachedListing(state.scope, '/repo', '', [{ name: 'preview.html', relPath: 'preview.html', type: 'file', size: 12200, mtimeMs: 1 }]);
+  await open(false);
+  const paneFor = (selector: string) => host.querySelector(selector)?.closest('[data-pane-left]');
+  expect(paneFor('[data-html-snapshot]')?.getAttribute('data-pane-right')).toBe('63');
+  expect(state.htmlInsets).toMatchObject({ left: 0, right: 0 });
+  await act(async () => { expect(state.htmlChrome!.onNavigate('https://example.com')).toBe(true); });
+  expect(state.closeSnapshot).toHaveBeenCalledOnce();
+  const webView = host.querySelector('[data-website-webview]');
+  expect(webView).not.toBeNull();
+  const page: WebViewNavigation = {
+    url: 'https://example.com/subpage', canGoBack: true, canGoForward: true, loading: false,
+    title: 'Fixture', lockIdentifier: 0, navigationType: 'other',
+  };
+  act(() => state.navigateWeb?.(page));
+  androidHtmlWindow(720, 65);
+  await open(false);
+  expect(host.querySelector('[data-website-webview]')).toBe(webView);
+  expect(paneFor('[data-website-webview]')?.getAttribute('data-pane-left')).toBe('89');
+  expect(state.htmlChrome).toMatchObject({ address: page.url, canGoBack: true, canGoForward: true });
+  act(() => { state.htmlChrome!.onBack(); state.htmlChrome!.onForward(); });
+  expect(state.nativeBack).toHaveBeenCalledOnce();
+  expect(state.nativeForward).toHaveBeenCalledOnce();
+  expect(state.routeBack).not.toHaveBeenCalled();
+  androidHtmlWindow(390);
+  await open(false);
+  expect(host.querySelector('[data-website-webview]')).toBe(webView);
+  expect(paneFor('[data-website-webview]')).toBeNull();
+  expect(state.htmlInsets).toMatchObject({ left: 4, right: 10 });
+  act(() => state.navigateWeb?.({ ...page, url: 'https://example.com/', canGoBack: false }));
+  act(() => state.htmlChrome!.onBack());
+  expect(host.querySelector('[data-html-snapshot]')).not.toBeNull();
+  expect(state.routeBack).not.toHaveBeenCalled();
+});
+
+it('keeps the pending file exit on the usable Android pane before the session loads', async () => {
+  androidHtmlWindow(760, 697);
+  state.sessions = [];
+  state.params = { sessionId: 'task', deviceId: 'device', relPath: 'pending.html' };
+  await open(false);
+  expect(host.querySelector('[data-pane-left="4"][data-pane-right="63"]')?.querySelector('[data-pending-chrome]')).not.toBeNull();
+  expect(state.htmlChrome).toMatchObject({ pending: true, left: 12, right: 12, bottomRight: 12 });
+  act(() => state.htmlChrome!.onClose());
+  expect(state.routeBack).toHaveBeenCalledOnce();
+});

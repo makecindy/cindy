@@ -49,3 +49,53 @@ it('clears the window controls horizontally, moving the entire header down in a 
   rerender();
   expect(result.current).toMatchObject({ top: 24, left: 12, right: 12, documentContentTop: 88 });
 });
+
+const folded = (width: number, x: number): WindowGeometry => ({
+  width, height: 660, insets: { top: 20, left: 4, right: 10, bottom: 26 },
+  regularWidth: width >= 600, regularHeight: true, barEdge: 'none', reservedRegionsSupported: true,
+  regions: [{ kind: 'division', x, y: 0, width: 24, height: 660 }],
+});
+
+it('fits the Android HTML browser chrome inside the larger pane across resizes', () => {
+  state.platform = 'android';
+  state.window = folded(760, 697);
+  const { result, rerender } = renderHook(() => usePreviewChromeFrame(true));
+  expect(result.current).toMatchObject({
+    top: 20, bottom: 26, left: 12, right: 12, bottomRight: 12, contentTop: 68,
+    fileHtmlPane: { marginLeft: 4, marginRight: 63 },
+  });
+  state.window = folded(720, 65);
+  rerender();
+  expect(result.current).toMatchObject({
+    left: 12, right: 12, bottomRight: 12, fileHtmlPane: { marginLeft: 89, marginRight: 10 },
+  });
+  state.window = { ...folded(390, 0), regions: [], regularWidth: false };
+  rerender();
+  expect(result.current.fileHtmlPane).toBeUndefined();
+  expect(result.current).toMatchObject({ left: 16, right: 22, bottomRight: 22 });
+});
+
+it('does not push HTML tools into a pane which cannot hold all four browser buttons', () => {
+  state.platform = 'android';
+  state.window = folded(477, 227);
+  const { result, rerender } = renderHook(() => usePreviewChromeFrame(true));
+  expect(result.current.fileHtmlPane).toBeUndefined();
+  state.window = folded(478, 228);
+  rerender();
+  expect(result.current.fileHtmlPane).toEqual({ marginLeft: 4, marginRight: 250 });
+});
+
+it('keeps normal previews, horizontal folds and iOS on their existing frame', () => {
+  state.platform = 'android';
+  state.window = folded(760, 697);
+  const { result, rerender } = renderHook((html: boolean) => usePreviewChromeFrame(html), { initialProps: false });
+  expect(result.current.fileHtmlPane).toBeUndefined();
+  state.window = { ...state.window, regions: [{ kind: 'division', x: 0, y: 320, width: 760, height: 24 }] };
+  rerender(true);
+  expect(result.current.fileHtmlPane).toBeUndefined();
+  state.platform = 'ios';
+  state.window = folded(760, 697);
+  rerender(true);
+  expect(result.current.fileHtmlPane).toBeUndefined();
+  expect(result.current).toMatchObject({ left: 16, right: 22, bottomRight: 22 });
+});
