@@ -7430,6 +7430,7 @@ export class PiAgent extends BaseAgent {
         }
         pushPiTurnStartStatus(queue, ctx, turnStartPick.text);
         const expectedCompat = sendOpts?.[PI_CACHE_RECOVERY_EXPECTATION];
+        let resolvedModelRequestControl = sendOpts?.[MODEL_REQUEST_CONTROL];
         try {
           await waitForSessionRpcIdle();
           updateRequestPrefs();
@@ -7445,14 +7446,8 @@ export class PiAgent extends BaseAgent {
               throw new TurnDispatchRejectedError('Pi cache compatibility was not applied to the expected route');
             }
           }
-        } catch (err) {
-          pushPiTurnStartReset(queue, ctx);
-          throw err;
-        }
-        let resolvedModelRequestControl = sendOpts?.[MODEL_REQUEST_CONTROL];
-        if (!resolvedModelRequestControl && !remote && !hosted && opts.sessionId && this.deps.resolveModelRequestControl) {
-          try {
-            const maybeControl = this.deps.resolveModelRequestControl(opts.sessionId, sendOpts?.signal);
+          if (!resolvedModelRequestControl && !remote && !hosted && !reviewMode && opts.sessionId && deps.resolveModelRequestControl) {
+            const maybeControl = deps.resolveModelRequestControl(opts.sessionId, sendOpts?.signal);
             if (maybeControl && typeof (maybeControl as PromiseLike<ModelRequestControl | undefined>).then === 'function') {
               resolvedModelRequestControl = await maybeControl;
               rejectIfCancelled(sendOpts, 'send');
@@ -7462,10 +7457,10 @@ export class PiAgent extends BaseAgent {
             } else {
               resolvedModelRequestControl = maybeControl as ModelRequestControl | undefined;
             }
-          } catch (err) {
-            pushPiTurnStartReset(queue, ctx);
-            throw err;
           }
+        } catch (err) {
+          pushPiTurnStartReset(queue, ctx);
+          throw err;
         }
         const previousTurnPermissionPolicy = activeTurnPermissionPolicy;
         const previousTurnPermissionPolicyOwner = activeTurnPermissionPolicyOwner;
