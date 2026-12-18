@@ -1,3 +1,4 @@
+import type { StandbyClipboard } from './platform/windowsClipboard.js';
 import {
   desktopStunServers,
   selectDesktopAnswerIce,
@@ -57,6 +58,7 @@ export interface ExternalVideoSink {
 
 export interface PlatformDesktopAdapter {
   privacy?: SessionPrivacy;
+  clipboard?: StandbyClipboard;
   canCapture?: () => Promise<boolean>;
   hostMute?: {
     available(): Promise<boolean>;
@@ -142,9 +144,9 @@ export class RemoteDesktopService {
       new NativeMediaClient({
         binaryPath: options.mediaBinaryPath,
         callbacks: {
-          onInput: (lease, sequence, events) => {
+          onInput: (lease, sequence, events, unordered) => {
             try {
-              this.controller.input(lease, sequence, events);
+              this.controller.input(lease, sequence, events, unordered);
             } catch {
             }
           },
@@ -171,6 +173,8 @@ export class RemoteDesktopService {
       });
 
     const privacy = this.adapter.platform === 'win32' ? this.adapter.privacy : undefined;
+    const clipboard = this.adapter.clipboard;
+    let clipboardAvailable = false;
     this.controller = new RemoteDesktopController({
       ...(privacy ? {
         privacyScreen: (enabled: boolean, current: () => boolean) =>
@@ -183,6 +187,10 @@ export class RemoteDesktopService {
           }),
         stopPrivacyScreen: () => { void privacy.stop(); },
       } : {}),
+      get clipboard() { return clipboardAvailable ? clipboard?.ports.clipboard : undefined; },
+      get clipboardContent() { return clipboardAvailable ? clipboard?.ports.clipboardContent : undefined; },
+      get clipboardVersion() { return clipboardAvailable ? clipboard?.ports.clipboardVersion : undefined; },
+      stopClipboardVersion: clipboard?.ports.stopClipboardVersion,
       authorized: (peer) => this.isAuthorized(peer),
       ...(this.credentialProvider
         ? {
@@ -195,6 +203,7 @@ export class RemoteDesktopService {
         const enabled = settings.remoteControlEnabled && settings.remoteDesktopEnabled;
         const displays = enabled ? await this.adapter.listDisplays() : [];
         const canControl = enabled ? await this.adapter.canControl() : false;
+        clipboardAvailable = !!(canControl && await clipboard?.supported());
         return {
           version: 1,
           enabled,
@@ -221,6 +230,12 @@ export class RemoteDesktopService {
           channelRequests: true,
           signalingContinuity: true,
           viewerHidden: true,
+          ...(clipboardAvailable ? {
+            clipboardText: true,
+            clipboardContent: true,
+            clipboardSync: true,
+            clipboardInline: true,
+          } : {}),
         };
       },
       frame: async (displayId, cursorOverlay) => {
@@ -244,6 +259,7 @@ export class RemoteDesktopService {
         return this.adapter.injectInput(events);
       },
       stopInput: () => {
+        clipboard?.stop();
         this.adapter.stopInput?.();
       },
       releaseInput: this.adapter.releaseInput

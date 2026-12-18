@@ -3138,6 +3138,168 @@ describe('readPriorUserRoundCost', () => {
     const prior = await readPriorUserRoundCost('s1', 'target');
     expect(prior.isFirstUserRound).toBeUndefined();
   });
+
+  const media = (amount: number) => ({ amount, currency: 'USD', approximate: false, kind: 'actual-cost' });
+
+  function countRowsRead(sqlite: Database.Database) {
+    const read = { rows: 0, largestStatement: 0 };
+    const prepare = sqlite.prepare.bind(sqlite);
+    const spy = vi.spyOn(sqlite, 'prepare').mockImplementation(((source: string) => {
+      const statement = prepare(source);
+      const all = statement.all.bind(statement);
+      statement.all = ((...params: unknown[]) => {
+        const rows = all(...params);
+        read.rows += rows.length;
+        read.largestStatement = Math.max(read.largestStatement, rows.length);
+        return rows;
+      }) as typeof statement.all;
+      return statement;
+    }) as typeof sqlite.prepare);
+    return { read, restore: () => spy.mockRestore() };
+  }
+
+  it('长任务只读最近一批用户消息就确定本轮边界，不随历史长度线性增长', async () => {
+    const sqlite = createDb();
+    sqlite.prepare('INSERT INTO sessions (id, cleared_at) VALUES (?, NULL)').run('s1');
+    const history = 2_000;
+    sqlite.transaction(() => {
+      for (let i = 0; i < history; i++) {
+        insertCostMessage(sqlite, { id: `user-${i}`, role: 'user', createdAt: 10 + i * 2,
+          agentMeta: { origin: { kind: 'user' }, mediaCosts: [media(9)] } });
+        insertCostMessage(sqlite, { id: `reply-${i}`, role: 'assistant', createdAt: 11 + i * 2,
+          agentMeta: { turnCostUsd: 7 } });
+      }
+    })();
+    const start = 10 + history * 2;
+    insertCostMessage(sqlite, { id: 'boundary', role: 'user', createdAt: start, agentMeta: { mediaCosts: [media(0.5)] } });
+    insertCostMessage(sqlite, { id: 'segment-1', role: 'assistant', createdAt: start + 1, agentMeta: { turnCostUsd: 0.25 } });
+    insertCostMessage(sqlite, { id: 'resume', role: 'user', createdAt: start + 2, agentMeta: { autoResume: true } });
+    insertCostMessage(sqlite, { id: 'segment-2', role: 'assistant', createdAt: start + 3, agentMeta: { turnCostUsd: 0.5 } });
+    insertCostMessage(sqlite, { id: 'target', role: 'assistant', createdAt: start + 4 });
+    const counter = countRowsRead(sqlite);
+    try {
+      await expect(readPriorUserRoundCost('s1', 'target')).resolves.toEqual({
+        money: media(1.25),
+        costUsd: 1.25,
+        hasEstimatedValue: false,
+        additionalCosts: [media(0.5)],
+      });
+      expect(counter.read.rows).toBeGreaterThan(0);
+      expect(counter.read.rows).toBeLessThan(100);
+      expect(counter.read.largestStatement).toBeLessThan(64);
+    } finally {
+      counter.restore();
+      sqlite.close();
+    }
+  });
+
+  type SeedUser = (
+    id: string,
+    meta?: Record<string, unknown> | string,
+    opts?: { createdAt?: number; rewindAt?: number },
+  ) => void;
+
+  async function readTiedHistory(cleared: number | null, seed: (add: SeedUser) => void) {
+    const sqlite = createDb();
+    try {
+      sqlite.prepare('INSERT INTO sessions (id, cleared_at) VALUES (?, ?)').run('s1', cleared);
+      const tiedAt = 100;
+      sqlite.transaction(() => seed((id, meta, opts) => {
+        insertCostMessage(sqlite, {
+          id,
+          role: 'user',
+          createdAt: opts?.createdAt ?? tiedAt,
+          agentMeta: typeof meta === 'string' ? undefined : meta,
+          rewindAt: opts?.rewindAt,
+        });
+        if (typeof meta === 'string') sqlite.prepare('UPDATE messages SET agent_meta = ? WHERE id = ?').run(meta, id);
+      }))();
+      insertCostMessage(sqlite, { id: 'target', role: 'assistant', createdAt: tiedAt });
+      return await readPriorUserRoundCost('s1', 'target');
+    } finally {
+      sqlite.close();
+    }
+  }
+
+  it.each<{ name: string; cleared: number | null; seed: (add: SeedUser) => void; additionalCosts: unknown; isFirstUserRound: true | undefined }>([
+    {
+      name: '唯一一条真实请求被多批 autoResume 埋住时仍以它为边界',
+      cleared: null,
+      seed: (add) => {
+        add('request', { mediaCosts: [media(0.1)] });
+        for (let i = 0; i < 150; i++) add(`resume-${i}`, { autoResume: true });
+      },
+      additionalCosts: [media(0.1)],
+      isFirstUserRound: true,
+    },
+    {
+      name: '唯一一条真实请求后全是插话时边界取最新插话且仍算第一轮',
+      cleared: null,
+      seed: (add) => {
+        add('request', { mediaCosts: [media(0.1)] });
+        for (let i = 0; i < 149; i++) add(`steer-${i}`, { delivery: 'steer' });
+        add('latest-steer', { delivery: 'steer', mediaCosts: [media(0.2)] });
+      },
+      additionalCosts: [media(0.2)],
+      isFirstUserRound: true,
+    },
+    {
+      name: '第二条真实请求藏在多批插话与 autoResume 之后仍判定为非第一轮',
+      cleared: null,
+      seed: (add) => {
+        add('request-1');
+        add('request-2');
+        for (let i = 0; i < 150; i++) add(`mixed-${i}`, i % 2 ? { autoResume: true } : { delivery: 'steer' });
+      },
+      additionalCosts: undefined,
+      isFirstUserRound: undefined,
+    },
+    {
+      name: '/clear 之前和 rewind 的真实请求不计入',
+      cleared: 50,
+      seed: (add) => {
+        add('before-clear', undefined, { createdAt: 40 });
+        add('request', { mediaCosts: [media(0.3)] });
+        add('rewound-request', undefined, { rewindAt: 500 });
+        for (let i = 0; i < 150; i++) add(`steer-${i}`, { delivery: 'steer' });
+      },
+      additionalCosts: undefined,
+      isFirstUserRound: true,
+    },
+  ])('同毫秒跨批次倒序扫描与全量读取结论一致：$name', async ({ cleared, seed, additionalCosts, isFirstUserRound }) => {
+    const prior = await readTiedHistory(cleared, seed);
+    expect(prior.additionalCosts).toEqual(additionalCosts);
+    expect(prior.isFirstUserRound).toBe(isFirstUserRound);
+  });
+
+  it.each([
+    '{"autoResume":1}',
+    '{"autoResume":"true"}',
+    '{not json',
+    '[{"autoResume":true}]',
+    '"autoResume"',
+  ])('元数据 %s 不是 autoResume，藏在多批插话之后仍算第二条真实请求', async (agentMeta) => {
+    const prior = await readTiedHistory(null, (add) => {
+      add('request');
+      add('second-request', agentMeta);
+      for (let i = 0; i < 150; i++) add(`steer-${i}`, { delivery: 'steer' });
+    });
+    expect(prior.isFirstUserRound).toBeUndefined();
+  });
+
+  it('唯一一条真实请求落在任一分页位置时都只计一次', async () => {
+    const total = 80;
+    const firstRoundByPosition: Array<boolean | undefined> = [];
+    for (let newerSteers = 0; newerSteers < total; newerSteers++) {
+      const prior = await readTiedHistory(null, (add) => {
+        for (let i = newerSteers; i < total; i++) add(`older-steer-${i}`, { delivery: 'steer' });
+        add('request');
+        for (let i = 0; i < newerSteers; i++) add(`newer-steer-${i}`, { delivery: 'steer' });
+      });
+      firstRoundByPosition.push(prior.isFirstUserRound);
+    }
+    expect(firstRoundByPosition).toEqual(Array.from({ length: total }, () => true));
+  });
 });
 
 describe('media user-round costs', () => {

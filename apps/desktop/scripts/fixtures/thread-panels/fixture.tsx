@@ -115,6 +115,7 @@ void mountPage({
         : { url: photoUrl },
       maker: { onBotGroupChanged: subscription('groupChanged'), chatServer: {
         reactors: async () => ({ ok: true, reactors: [] }),
+        reactorsPage: async () => ({ ok: true, reactors: [] }),
         readers: async ({ messageId }: { messageId: string }) => ({ ok: true, readers: {
           messageId, listed: true, eligibleCount: 1, readCount: 1,
           readers: [{ actorId: 'fixture-reader', name: 'Fixture reader', readAt: null, formerMember: true }],

@@ -53,6 +53,7 @@ export interface RemoteDesktopSecuritySettingsProps {
   privacy?: boolean;
   privacyActive?: boolean;
   privacyAvailable?: boolean;
+  privacyStartUnavailable?: boolean;
   onPrivacy?(value: boolean): void;
   hostMute?: boolean;
   hostMuteAvailable?: boolean;
@@ -341,7 +342,9 @@ export function RemoteDesktopSecuritySettings(
             value: props.privacy,
             available: props.privacyAvailable,
             change: props.onPrivacy,
-            hint: props.privacyActive ? "privacyActive" : "privacyScreenHint",
+            hint: props.privacyActive
+              ? "privacyActive"
+              : props.privacyStartUnavailable ? "settingUnsupported" : "privacyScreenHint",
           },
           {
             key: "hostMute",

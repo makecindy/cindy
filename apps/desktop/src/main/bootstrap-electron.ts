@@ -572,6 +572,8 @@ import { SKILLHUB_LOCAL_STATE_CHANGED, SKILLHUB_PUBLISH_PROGRESS } from '@cindy/
 import { runOwnerLocationPicker } from './owner-location-picker.js';
 import { REGIONAL_PUSH_CHANNELS } from './im/regionalPushDelivery.js';
 import { regionalClientGate } from './im/regionalClientHandoff.js';
+import { attachConsentWriter, invokeHostConsent } from './analyticsSettingsService.js';
+import { isConsentChannel } from './privacyConsentCore.js';
 import { createHostWindowRoles } from './hostWindowRoleCore.js';
 import { createHostPluginConfirmationsBridge } from './host-window-adapters/hostPluginConfirmationsCore.js';
 import { createHostIpcProxy, registerHostIpcProxies, type HostIpcProxy } from './host-ipc-proxy';
@@ -779,8 +781,11 @@ import {
   type ReadSpreadsheetPreviewParams,
   type SpreadsheetPreviewData,
 } from '../shared/spreadsheetPreview.js';
-import { copyPngToClipboard } from './pngClipboard.js';
-import { COPY_PNG_TO_CLIPBOARD_CHANNEL } from '../shared/pngClipboard.js';
+import { copyPngToClipboard, readImageFromClipboard } from './pngClipboard.js';
+import {
+  COPY_PNG_TO_CLIPBOARD_CHANNEL,
+  READ_IMAGE_FROM_CLIPBOARD_CHANNEL,
+} from '../shared/pngClipboard.js';
 import { copyTextToClipboard } from './textClipboard.js';
 import {
   copyFileToClipboardLinux,
@@ -811,6 +816,7 @@ let instanceBinariesReady = false;
 import {
   isLinuxAwayCoverUp,
   registerRemoteDesktopIpc,
+  showMacStandbyPermissions,
   syncControlledOverlay,
   requestRemoteDesktop,
   setAwayCaptureExcludedWindows,
@@ -1990,6 +1996,7 @@ function installHostClientMode(): boolean {
   const hostIpcLog = createLogger('host-ipc');
   const ipcProxy = createHostIpcProxy({
     windows: hostWindowRoles,
+    waitForGuideConnection: signal => once(migrationConfirmations, 'guide-ready', { signal }).then(([stream]) => stream),
     readClientVersion: () => app.getVersion(), modelConnection: () => modelConnection, reconnectModelStream: () => eventBridge.reconnect(),
     isOwnerBoundaryPending: () => isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending === true,
     preconditionMessage: () => t('ipcError.PRECONDITION_FAILED'),
@@ -2063,6 +2070,7 @@ function installHostClientMode(): boolean {
     );
     return windows.find(win => win.isFocused()) ?? windows[0] ?? null;
   };
+  attachConsentWriter();
   const routed = registerHostIpcProxies({
     ipcMain,
     observeEvent: (channel, event, [sessionId]) => {
@@ -2081,6 +2089,17 @@ function installHostClientMode(): boolean {
         () => ipcProxy.invoke(entry, args, document));
       }
       if (isSshProjectDirectory(entry.channel)) return sshProjectWindow(event, entry, args, document);
+      if (isConsentChannel(entry.channel)) {
+        const accept = hostWindowRoles.consent(event, document, entry.channel, {
+          instance: delegation.instanceId,
+          profile: () => resolveAttachedServiceProfile(app.getPath('userData')),
+          owner() {
+            const auth = authManager.getAuthState();
+            return isAppSessionBoundaryPending() || auth.ownerBoundaryPending ? null : auth;
+          },
+        });
+        return invokeHostConsent(entry.channel, accept, body => ipcProxy.invoke(entry, [body], document));
+      }
       if (/^(?:(?:wecomBot|wechatBot|dingtalkBot):|botImConnection:wecom-registration-)/.test(entry.channel)
         && regionalClientGate.phase() === 'remote') {
         const origin = await openRegionalClientWindow(event.sender);
@@ -2546,7 +2565,10 @@ function installHostClientMode(): boolean {
     owner: projectWindowOwnerStamp,
     orcaMemberRefresh: memberRefresh,
     onWallpaperProgressReady: hostWindowRoles.ready,
-    onModelConnection: stream => { modelConnection = stream; },
+    onModelConnection: stream => {
+      modelConnection = stream;
+      if (stream) migrationConfirmations.emit('guide-ready', stream);
+    },
     onGitWatchStream: stream => { gitWatchClient.update(stream); projectSearch.update(stream); },
     onProjectSearch: projectSearch.forward,
     beforeEvents: async (signal, instanceId) => {
@@ -9569,6 +9591,16 @@ const registerIpcHandlers = () => {
     }),
   );
 
+  if (process.platform === 'win32') {
+    ipcMain.handle(READ_IMAGE_FROM_CLIPBOARD_CHANNEL, (event, ...args) =>
+      readImageFromClipboard(event, args, {
+        assertTrustedSender: assertTrustedAppRendererEvent,
+        isFocusedSender: ({ sender }) => isFocusedAppContentWindow(BrowserWindow.fromWebContents(sender)),
+        readImage: () => clipboard.readImage(),
+      }),
+    );
+  }
+
   ipcMain.handle(COPY_TEXT_TO_CLIPBOARD_CHANNEL, (event, params) =>
     copyTextToClipboard(event, params, {
       assertTrustedSender: assertTrustedAppRendererEvent,
@@ -11284,6 +11316,7 @@ async function initializeReadyDesktop(): Promise<void> {
       disableDesktop,
       loadIce: peer => loadDesktopVideoIceConfig(peer.startsWith('web:') ? undefined : peer),
       onActivity: syncControlledOverlay,
+      onMacStandbyReady: () => { void showMacStandbyPermissions(); },
       onChange: changed => {
         const unregister = [
           onDeviceLinkSettingChanged(key => {
@@ -11353,7 +11386,7 @@ async function initializeReadyDesktop(): Promise<void> {
   );
   installTaskMoveHost();
   registerSharedTaskIpc(isSharedTaskAvailable, isSharedTaskRelayOnline, waitForSharedTaskRelay);
-  registerProviderShareIpc();
+  registerProviderShareIpc({ hostClientMode });
   configureSharedImageAccess({
     getReceivedShares, findReceivedShare, invoke: remoteBackgroundInvoke,
     captureOwner: () => {
