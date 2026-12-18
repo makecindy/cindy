@@ -367,11 +367,14 @@ export function createMobileHybridHoldToTalkDriver(
       activeSession = null;
       limitPausePromise = (async (): Promise<HoldDraft> => {
         if (!session) return readDraft();
+        backgroundStoppingSession = session;
         let finalDraft: string | undefined;
         try {
           finalDraft = await session.stop({ cloudFlushBudgetMs: HOLD_EDIT_CLOUD_FLUSH_BUDGET_MS });
         } catch {
           finalDraft = undefined;
+        } finally {
+          if (backgroundStoppingSession === session) backgroundStoppingSession = null;
         }
         if (runSeq !== seq) return { text: '', finalized: false };
         const draft = readDraft(finalDraft, session);
@@ -398,9 +401,14 @@ export function createMobileHybridHoldToTalkDriver(
         permissionAbort?.abort();
         permissionAbort = null;
         const session = activeSession;
+        const backgroundSession = backgroundStoppingSession;
+        backgroundStoppingSession = null;
         resetRunState();
         discardPendingPrewarm();
         if (session) await session.cancel().catch(() => undefined);
+        if (backgroundSession && backgroundSession !== session) {
+          await backgroundSession.cancel().catch(() => undefined);
+        }
         return { kind: 'cancelled' };
       }
 
@@ -452,6 +460,7 @@ export function createMobileHybridHoldToTalkDriver(
 
       latestPhase = 'finishing';
       pushOverlay();
+      backgroundStoppingSession = session;
 
       try {
         const stopOptions = kind === 'send'
@@ -483,6 +492,7 @@ export function createMobileHybridHoldToTalkDriver(
           ? { kind: 'cancelled' }
           : { kind: 'failed', reason: 'recognition' };
       } finally {
+        if (backgroundStoppingSession === session) backgroundStoppingSession = null;
         if (runSeq === seq && finishPendingKind === kind) finishPendingKind = null;
       }
     },

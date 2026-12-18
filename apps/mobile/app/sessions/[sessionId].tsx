@@ -1798,6 +1798,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const [sessionSearchPendingOpen, setSessionSearchPendingOpen] = useState(false);
   const [queueSelectedClientId, setQueueSelectedClientId] = useState<string | null>(null);
   const queueEditingRef = useRef<QueueEditingState | null>(null);
+  const safetySwitchInFlightCountRef = useRef(0);
   const discardQueueEditTransientAttachmentResourcesRef = useRef<
     | ((editing: QueueEditingState, attachmentsAtExit: readonly RemoteSerializedAttachment[]) => void) | null
   >(null);
@@ -3731,12 +3732,48 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   }, [resumeHomeMoveIfIdle]);
   const openVoiceOverlayRef = useRef<(() => boolean) | null>(null);
   const voiceOverlayAvailableRef = useRef(false);
+  const holdToTalkTargetPickerOpenRef = useRef(false);
+  holdToTalkTargetPickerOpenRef.current = contextSheetOpen || modelSheetOpen || permissionSheetOpen;
+  const isHoldToTalkSessionTargetBusy = useCallback(
+    () => holdToTalkTargetPickerOpenRef.current || safetySwitchInFlightCountRef.current > 0,
+    [],
+  );
+  const readHoldToTalkEditScope = useCallback(
+    () => `${queueEditingRef.current?.clientId ?? ''}:${messageEditingRef.current?.clientId ?? ''}`,
+    [],
+  );
+  const readHoldToTalkSessionContext = useCallback(() => {
+    const row = remoteSessionStore.getSessions().find((item) => item.id === sessionId) ?? currentSession;
+    return JSON.stringify({
+      deviceId,
+      sessionId,
+      workspaceKind: row?.workspaceKind ?? null,
+      workingDir: row?.workingDir ?? null,
+      worktreePath: row?.worktreePath ?? null,
+      remoteHostId: row?.remoteHostId ?? null,
+      extraDirs: row?.extraDirs ?? [],
+      permissionMode: row?.permissionMode ?? null,
+      planModeEnabled: row?.planModeEnabled ?? null,
+      model: row?.model ?? null,
+      providerId: row?.providerId ?? null,
+      effort: row?.effort ?? null,
+      fastMode: row?.fastMode ?? null,
+      agentKind: row?.agentKind ?? null,
+      agentDeviceId: row?.agentDeviceId ?? null,
+      agentSwitchIntent: row?.agentSwitchIntent ?? null,
+      pluginEngineSwitchIntent: row?.pluginEngineSwitchIntent ?? null,
+      modelGroupBinding: row?.modelGroupBinding ?? null,
+      runtimePending: row?.runtimePending ?? null,
+    });
+  }, [currentSession, deviceId, sessionId]);
   const holdToTalkDraftSnapshotRef = useRef<{
     initialDraft: string;
     initialAttachments: typeof attachments;
     initialUploadCount: number;
     initialReply: ReturnType<typeof getPendingCompanionReplyQuote>;
     initialDocument: ComposerDocument;
+    initialEditScope: string;
+    initialContext: string;
     initialSelection: { start: number; end: number };
     insertedRange?: { start: number; end: number; text: string };
   } | null>(null);
@@ -3754,21 +3791,29 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       initialUploadCount: getPendingUploadCount(),
       initialReply: getPendingCompanionReplyQuote(companionReplyQuoteScope(deviceId, sessionId)),
       initialDocument,
+      initialEditScope: readHoldToTalkEditScope(),
+      initialContext: readHoldToTalkSessionContext(),
       initialSelection: {
         start: Math.max(0, Math.min(initialDraft.length, initialSelection.start)),
         end: Math.max(0, Math.min(initialDraft.length, initialSelection.end)),
       },
     };
-  }, [clearVoiceSpeakerFiltered, failedVoiceRetry, getPendingUploadCount, deviceId, sessionId]);
+  }, [clearVoiceSpeakerFiltered, failedVoiceRetry, getPendingUploadCount, deviceId, readHoldToTalkEditScope, readHoldToTalkSessionContext, sessionId]);
   const handleHoldToTalkAction = useCallback<SessionVoiceActionHandler>((action, openForEdit) => {
     const snapshot = holdToTalkDraftSnapshotRef.current;
     if (!snapshot) return;
+    if (outboxSessionAliveRef.current !== sessionId) return;
+    if (snapshot.initialEditScope !== readHoldToTalkEditScope()) return;
     const merged = resolveVoiceDraftAtFinish(
       snapshot,
       draftRef.current,
       action,
       snapshot.initialAttachments !== attachmentsRef.current
         || snapshot.initialUploadCount !== getPendingUploadCount()
+        || hasPastePlaceholders()
+        || isHoldToTalkSessionTargetBusy()
+        || !navigation.isFocused()
+        || snapshot.initialContext !== readHoldToTalkSessionContext()
         || snapshot.initialReply !== getPendingCompanionReplyQuote(companionReplyQuoteScope(deviceId, sessionId))
         || !composerDocumentsEqual(snapshot.initialDocument, composerDocumentRef.current),
     );
@@ -3801,7 +3846,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         input.applyDocumentAndFocusSelection(composerDocumentRef.current, result.insertedRange.end, { showKeyboardIf: isCurrent });
       }
     });
-  }, [applyTypedComposerChange, deviceId, getPendingUploadCount, navigation, sessionId, voiceDictationMarks, voiceDictationScope]);
+  }, [applyTypedComposerChange, deviceId, getPendingUploadCount, hasPastePlaceholders, isHoldToTalkSessionTargetBusy, navigation, readHoldToTalkEditScope, readHoldToTalkSessionContext, sessionId, voiceDictationMarks, voiceDictationScope]);
   const renderItemsForHoldToTalkRef = useRef<Parameters<typeof buildMobileVoiceSessionRefinementContext>[1]>([]);
   const holdToTalkDriverDepsRef = useRef({
     auth,
@@ -3855,6 +3900,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         const snapshot = holdToTalkDraftSnapshotRef.current;
         const inserted = snapshot?.insertedRange;
         if (!snapshot || !inserted) return;
+        if (snapshot.initialEditScope !== readHoldToTalkEditScope()) return;
         const currentDraft = draftRef.current;
         if (currentDraft.slice(inserted.start, inserted.end) !== inserted.text) return;
         const nextDocument = replaceComposerTextRange(
@@ -10008,7 +10054,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const clearStagedSafetyRefusalModelSwitch = useCallback(() => {
     updateSafetyRefusalEpisode((prev) => clearStagedSafetyRefusalInEpisode(prev, sessionId));
   }, [sessionId, updateSafetyRefusalEpisode]);
-  const safetySwitchInFlightCountRef = useRef(0);
   const [safetySwitchSettledSeq, setSafetySwitchSettledSeq] = useState(0);
 
   const requestPostSettleModelSync = useCallback((targetDeviceId: string, targetSessionId: string) => {
