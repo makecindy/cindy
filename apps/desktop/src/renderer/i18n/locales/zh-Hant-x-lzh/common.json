@@ -10467,7 +10467,7 @@
         "hostTools_terminal": "終端與命令",
         "codeDetailFiles": "法器頁面仍隔離；所許檔案之操作，由 Cindy 於君親擇目錄內行之。",
         "hostTools_discovery": "察宿主之能",
-        "hostTools_discoveryDetail": "惟得察執行之機所供服務，及本法器所聲明、所獲准之工具組。不得借此裝卸、停用他法器，亦不得奪其所許。",
+        "hostTools_discoveryDetail": "惟得察執行之機所供服務、同帳諸機之在線及遠控可否，及本法器所聲明、所獲准之工具組。不得借此裝卸、停用他法器，亦不得奪其所許。",
         "hostTools_browser": "御瀏覽器",
         "hostTools_browserDetail": "得讀寫 Cindy 所擇瀏覽器之網頁。亦得改用「吾之瀏覽器」，訪其中已登入之頁，並上傳檔案。",
         "hostTools_computer": "御本機",
