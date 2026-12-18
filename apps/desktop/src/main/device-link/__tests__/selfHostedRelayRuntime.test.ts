@@ -23,6 +23,7 @@ const h = vi.hoisted(() => ({
   deploy: vi.fn(),
   uninstall: vi.fn(),
   startServer: vi.fn(),
+  beforeHostStart: null as (() => void) | null,
   relayLock: { held: false, acquired: 0 },
   files: new Map<string, string>(),
   watchers: new Set<{ directory: string; listener: (event: string, name: string | null) => void }>(),
@@ -195,7 +196,14 @@ vi.mock('../selfHostedRelayConfig.js', () => ({
   },
   activeRelayOrigin: () => h.config.get(h.owner)?.active?.origin ?? null,
   secureStorageAvailable: () => h.secureStorage, installSelfHostedRelayRouting: vi.fn(),
-  relayDataPath: (...parts: string[]) => ['relay-data', h.owner, ...parts].join('/'),
+  relayDataPath: (...parts: string[]) => {
+    if (parts.length === 1 && parts[0] === 'host' && h.beforeHostStart) {
+      const hook = h.beforeHostStart;
+      h.beforeHostStart = null;
+      hook();
+    }
+    return ['relay-data', h.owner, ...parts].join('/');
+  },
   readHostNotificationBridgeConfig: () => undefined,
 }));
 
@@ -301,6 +309,7 @@ beforeEach(async () => {
   h.files = new Map();
   h.watchers = new Set();
   h.stable = new Set();
+  h.beforeHostStart = null;
   h.onlyEncrypted = false;
   h.agentNetEnabled = false;
   h.switchSettings = {};
@@ -1795,3 +1804,77 @@ it('a same-account generation renewal outside any session boundary that lands as
   expect(h.startServer).toHaveBeenCalledTimes(calls + 1);
   await command({ type: 'disable-host' });
 });
+
+const supersededStartOrders = ['session settles after the old start fails', 'session settles before the old start fails'] as const;
+const supersededStartOutcomes = ['same account resumes once', 'Desktop exits', 'another account signs in', 'handover replaced', 'Host still holds the lock'] as const;
+
+it.each(supersededStartOrders.flatMap(order => supersededStartOutcomes.map(outcome => [order, outcome] as const)))(
+  'a return seen while a renewed same-account start is cut off by a session boundary, %s: %s', async (order, outcome) => {
+    const { calls } = await releasedToHost();
+    let exiting: Promise<void> | null = null;
+    const settle = () => {
+      if (outcome === 'Desktop exits') exiting = disposeRelay();
+      if (outcome === 'another account signs in') {
+        h.owner = 'account-b';
+        h.generation += 1;
+        h.authChanged();
+      }
+      if (outcome === 'handover replaced') hostRecord('account-a', { handoverId: 'a-newer-handover' });
+      if (outcome === 'Host still holds the lock') h.relayLock.held = true;
+      sessionStable();
+    };
+    let startCutOff = false;
+    h.beforeHostStart = () => {
+      startCutOff = true;
+      hostReturns();
+      h.relayLock.held = false;
+      handoverChanged();
+      h.boundaryPending = true;
+      h.invalidated();
+      if (order === 'session settles before the old start fails') settle();
+    };
+    h.generation += 1;
+    h.authChanged();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(startCutOff).toBe(true);
+    if (order === 'session settles after the old start fails') {
+      expect(h.startServer).toHaveBeenCalledTimes(calls);
+      expect(handoverPhase()).toBe('returned');
+      settle();
+    }
+    await vi.advanceTimersByTimeAsync(5_000);
+    if (exiting) await exiting;
+
+    if (outcome === 'same account resumes once') {
+      sessionStable();
+      handoverChanged();
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect({ starts: h.startServer.mock.calls.length - calls, running: getState().host.running, locked: h.relayLock.held,
+        phase: handoverPhase(), watching: h.watchers.size }).toEqual({ starts: 1, running: true, locked: true, phase: 'none', watching: 0 });
+      await command({ type: 'disable-host' });
+      return;
+    }
+    expect(h.startServer).toHaveBeenCalledTimes(calls);
+    expect(getState().host.running).toBe(false);
+    if (outcome === 'Desktop exits') {
+      expect({ stable: h.stable.size, watching: h.watchers.size, phase: handoverPhase(), locked: h.relayLock.held })
+        .toEqual({ stable: 0, watching: 0, phase: 'returned', locked: false });
+      return;
+    }
+    if (outcome === 'handover replaced') {
+      expect(await resumeSelfHostedRelayHost('a-newer-handover')).toBe('resumed');
+      expect(h.startServer).toHaveBeenCalledTimes(calls + 1);
+      await command({ type: 'disable-host' });
+      return;
+    }
+    if (outcome === 'another account signs in') {
+      expect(h.watchers.size).toBe(0);
+      await switchOwner('account-a');
+    } else {
+      h.relayLock.held = false;
+      await vi.advanceTimersByTimeAsync(5_000);
+    }
+    expect(h.startServer).toHaveBeenCalledTimes(calls + 1);
+    expect(handoverPhase()).toBe('none');
+    await command({ type: 'disable-host' });
+  });

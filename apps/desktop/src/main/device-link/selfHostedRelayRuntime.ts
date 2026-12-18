@@ -542,10 +542,15 @@ function watchReturn(handoverId: string): void {
   const owner = hostHandoverOwner;
   const resume = async () => {
     const epoch = ownerEpoch;
-    await hostStarting;
+    try {
+      await hostStarting;
+    } catch (error) {
+      if (!(error instanceof RelayOperationExpired)) throw error;
+    }
     if (stopReturnWatch !== stop) return;
     if (epoch !== ownerEpoch || isAppSessionBoundaryPending()) {
       stopReturnWatch = null;
+      rearmReturn();
       return;
     }
     if (!owner || owner !== getActiveAppSession().dataOwnerId || relayHandover.awaitingReturn() !== handoverId) {
