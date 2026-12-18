@@ -453,7 +453,7 @@ it('keeps a running companion edit and the append draft separate, including a du
   expect(submit.mock.calls[0]?.[0].map((member: WorkerMemberDraft) => member.values.initialTask)).toEqual(['Draft: ', 'Check the patch.']);
 });
 
-it('guards the append footer and member switches for a permission draft and blocks archive during its save', async () => {
+it('guards member switches and teammate archive for a permission draft and blocks archive while saving', async () => {
   const task = {
     id: 'settings-task', status: 'active', orcaRole: 'worker', workingDir: '/demo/layout', orcaLeadSessionId: 'lead-task', agentKind: 'codex',
     model: 'nova', providerId: 'provider', effort: 'high', fastMode: false, permissionMode: 'ask',
@@ -473,7 +473,8 @@ it('guards the append footer and member switches for a permission draft and bloc
     localDb: { sessions: { get: async () => ({ ...task }) } },
   });
   const archive = vi.fn();
-  render(<Planner onSubmit={vi.fn()} limits={limitsWithRoom} existingMembers={[editingMember]} onArchiveExistingMember={archive}
+  const teammate = { id: 'teammate', name: 'Teammate', executionDeviceId: null };
+  render(<Planner onSubmit={vi.fn()} limits={limitsWithRoom} existingMembers={[editingMember, teammate]} onArchiveExistingMember={archive}
     existingMemberRuntime={{
       key: 'settings',
       run: (_id, active, _writing, operation) => operation(
@@ -491,6 +492,11 @@ it('guards the append footer and member switches for a permission draft and bloc
   fireEvent.click(await permissionField.findByRole('button', { name: /permissionSelector.triggerAria/ }));
   fireEvent.click(await screen.findByRole('option', { name: 'newChat.permissionSelector.modes.codex.auto.label' }));
   const append = screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.appendMembers 2' });
+  expect(append.disabled).toBe(true);
+  const teammateCard = within(screen.getByRole('group', { name: 'Teammate' }));
+  fireEvent.click(teammateCard.getByRole('button', { name: 'orca.rolePill.archiveWorkerAria' }));
+  fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'orca.teamView.existingEdit.continue' }));
+  expect(archive).not.toHaveBeenCalled();
   expect(append.disabled).toBe(true);
   fireEvent.click(screen.getByRole('button', { name: 'orca.createWorker.templates.reviewer.name' }));
   fireEvent.click(within(screen.getByRole('alertdialog')).getByRole('button', { name: 'orca.teamView.existingEdit.continue' }));

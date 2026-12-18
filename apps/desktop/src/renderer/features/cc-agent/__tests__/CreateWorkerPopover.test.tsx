@@ -3138,14 +3138,27 @@ describe('CreateWorkerPopover', () => {
     expect(write).not.toHaveBeenCalled();
   });
 
-  it.each(['archive teammate', 'archive selected', 'change task'] as const)(
+  it.each(['archive teammate', 'archive selected', 'change task', 'execution device offline and back'] as const)(
     'preserves or invalidates the selected Worker draft on roster changes: %s', async scenario => {
       const leadSessionId = 'roster-edit-lead';
-      const member = { id: 'member-a', sessionId: 'task-a', leadSessionId, teamId: 'team', role: 'developer', status: 'idle',
+      const crossDevice = scenario === 'execution device offline and back';
+      if (crossDevice) {
+        setCurrentAuthDeviceId('local-demo');
+        onTestFinished(() => setCurrentAuthDeviceId(null));
+      }
+      const executionDevice = { deviceId: 'execution', remoteSessionId: 'task-a-remote', reachable: true };
+      const member = { executionDevice: crossDevice ? executionDevice : undefined, id: 'member-a', sessionId: 'task-a', leadSessionId, teamId: 'team', role: 'developer', status: 'idle',
         session: { permissionMode: 'auto' } };
       const teammate = { ...member, id: 'member-b', sessionId: 'task-b', role: 'reviewer' };
       let rows = [member, teammate];
       const setPermissionMode = vi.fn(async () => {});
+      const invoke = vi.fn(async (_device: string, channel: string) => {
+        if (channel !== 'local-db:sessions:get') return null;
+        return {
+          id: executionDevice.remoteSessionId, status: 'active', agentKind: 'codex', model: 'nova', effort: 'low', permissionMode: 'ask',
+          orcaRemoteLead: { leadSessionId, leadDeviceId: 'local-demo' },
+        };
+      });
       (window as unknown as { electronAPI: unknown }).electronAPI = {
         localDb: {
           orcaWorkflows: {
@@ -3161,6 +3174,7 @@ describe('CreateWorkerPopover', () => {
         },
         maker: { getSessionAgentSwitchIntent: async () => null, setPermissionMode },
         modelGroups: { getSessionBinding: async () => null },
+        deviceLink: { invoke },
       };
       let view: ReturnType<typeof useOrcaWorkerCreationDialog>;
       let editor!: ReturnType<typeof useExistingWorkerRuntime>;
@@ -3176,7 +3190,7 @@ describe('CreateWorkerPopover', () => {
       }
       render(<Harness />);
       await act(async () => { await view.openCreate('team'); });
-      await waitFor(() => expect(editor.loaded?.target.sessionId).toBe('task-a'));
+      await waitFor(() => expect(editor.loaded?.target.sessionId).toBe(crossDevice ? executionDevice.remoteSessionId : 'task-a'));
       expect(view!.dialog.appendTeam?.existingMembers.find(item => item.id === member.id)?.permissionMode).toBeUndefined();
       const opening = view!.dialog.appendMemberRuntime!.key;
       act(() => {
@@ -3188,11 +3202,31 @@ describe('CreateWorkerPopover', () => {
       let save: Promise<void>;
       act(() => { save = editor.save('permission', confirming); });
       await waitFor(() => expect(confirming).toHaveBeenCalledOnce());
+      if (crossDevice) {
+        rows = [{ ...member, executionDevice: { ...executionDevice, reachable: false } }, teammate];
+        await act(async () => { await revalidateWorkersProjection(leadSessionId); });
+        await act(async () => { confirm.resolve(true); await save; });
+        expect(editor.permissionFeedback).toEqual({ error: expect.objectContaining({ reason: 'offline' }) });
+        await act(async () => { await editor.save('runtime'); });
+        expect(editor.runtimeFeedback).toEqual({ error: expect.objectContaining({ reason: 'offline' }) });
+        rows = [member, teammate];
+        await act(async () => { await revalidateWorkersProjection(leadSessionId); });
+        expect(editor.runtime?.model).toBe('other-model');
+        expect(editor.permission).toBe('bypassPermissions');
+        expect(editor.runtimeDirty && editor.permissionDirty).toBe(true);
+        const keepDraft = vi.fn(async () => false);
+        await act(async () => { await editor.save('permission', keepDraft); });
+        expect(keepDraft).toHaveBeenCalledOnce();
+        expect(invoke.mock.calls.map(([, channel]) => channel)).not.toContain('maker:set-model');
+        expect(invoke.mock.calls.map(([, channel]) => channel)).not.toContain('maker:set-permission-mode');
+        return;
+      }
       rows = scenario === 'archive teammate' ? [member] : scenario === 'archive selected'
         ? [teammate] : [{ ...member, sessionId: 'new-task-a' }, teammate];
       await act(async () => { await revalidateWorkersProjection(leadSessionId); });
       expect(view!.dialog.appendMemberRuntime!.key).toBe(opening);
       if (scenario === 'archive teammate') {
+        expect(view!.dialog.appendTeam?.existingMembers.map(item => item.id)).toEqual([member.id]);
         expect(editor.runtime?.model).toBe('other-model');
         expect(editor.permission).toBe('bypassPermissions');
         await act(async () => { confirm.resolve(false); await save; });

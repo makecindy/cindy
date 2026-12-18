@@ -49,7 +49,7 @@ export function getLeadWorkerCreationDialog(leadSessionId: string, deviceId: str
 
 function rosterWorkerTaskKey(worker: WorkerInfo): string {
   return JSON.stringify([worker.executionDevice?.remoteSessionId ?? worker.sessionId, worker.executionDevice?.deviceId,
-    worker.executionDevice?.reachable === false, worker.executionDeviceUnresolved, worker.bot?.id]);
+    !!worker.executionDevice, worker.executionDeviceUnresolved, worker.bot?.id]);
 }
 
 export function useOrcaWorkerCreationDialog({
@@ -205,7 +205,8 @@ export function useOrcaWorkerCreationDialog({
       const active = snapshot.workers.filter(worker => isActiveWorkerStatus(worker.status));
       const previous = latest.workers.filter(worker => isActiveWorkerStatus(worker.status));
       if (active.length === previous.length && active.every(worker => previous.some(item =>
-        item.workerId === worker.workerId && rosterWorkerTaskKey(item) === rosterWorkerTaskKey(worker)))) return;
+        item.workerId === worker.workerId && rosterWorkerTaskKey(item) === rosterWorkerTaskKey(worker)
+        && (item.executionDevice?.reachable === false) === (worker.executionDevice?.reachable === false)))) return;
       updateRoster(snapshot.workers, latest.limits && { ...latest.limits, activeCount: active.length });
     });
   }, [appendTeam, creationOpen, currentEntry, deviceId, leadSessionId, t, viewing]);

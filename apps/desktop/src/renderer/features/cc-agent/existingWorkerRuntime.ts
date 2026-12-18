@@ -1,5 +1,5 @@
 import { isScopedPeer } from '@cindy/device-link';
-import type { AgentCapabilities } from '@/hooks/useAgentCapabilities';
+import { parseAgentCapabilities, type AgentCapabilities } from '@/hooks/useAgentCapabilities';
 import type { Session } from '@/lib/ccAgent.types';
 import { getSessionOnDevice, makerApiForDevice } from '@/lib/makerTransport';
 import * as sessionService from '@/lib/sessionService';
@@ -10,7 +10,7 @@ import { resolveModelGroup } from '@/features/model-groups/modelGroupsClient';
 import { extractIpcError, extractRemoteOptionalReadMiss } from '@/utils/ipcError';
 import {
   MODEL_GROUPS_IPC, modelGroupSelectionForOwner,
-  type ModelGroupBindSessionResult, type ModelGroupSelection, type ModelGroupSessionBindingView,
+  type ModelGroupBindSessionResult, type ModelGroupDeferredChoice, type ModelGroupSelection, type ModelGroupSessionBindingView,
 } from '../../../shared/modelGroups';
 import { isActiveWorkerStatus } from '../../../shared/orca-worker-status';
 import type { WorkerInfo } from './hooks/workerProjectionStore';
@@ -32,7 +32,7 @@ export type WorkerRuntimeDecision = 'effective' | 'deferred';
 type WorkerRuntimeWrite = {
   decision: WorkerRuntimeDecision;
   selection: WorkerRuntimeSelection;
-  stagedGroup?: true;
+  stagedGroup?: Pick<ModelGroupDeferredChoice, 'effort' | 'fastMode'>;
 };
 export type WorkerRuntimeRead = {
   session: Session;
@@ -174,7 +174,11 @@ export async function readWorkerRuntimeFeatures(target: WorkerRuntimeTarget, kin
     target.deviceId, 'maker:get-capabilities', [kind === 'acp' ? 'codex' : kind],
   );
   if (!caps || typeof caps !== 'object' || Array.isArray(caps)) throw new WorkerRuntimeUnavailable('loadFailed');
-  return workerRuntimeFeatures(target, caps as RuntimeCapabilities);
+  try {
+    return workerRuntimeFeatures(target, parseAgentCapabilities({ ...caps }));
+  } catch {
+    throw new WorkerRuntimeUnavailable('loadFailed');
+  }
 }
 
 export function workerRuntimeFeatures(
@@ -214,16 +218,23 @@ export function confirmWorkerRuntimeWrite(
       providerId: selection.providerId === null ? null : candidate.providerId,
       effort: selection.effort ? candidate.effort : selection.effort,
     }, selection);
-  if ((read.pending && matches(read.pending))
-    || (write.stagedGroup && read.binding?.pendingSwitch && sameWorkerModelGroup(read.binding.selection, selection.group))) {
-    return 'deferred';
+  if (write.stagedGroup) {
+    const { effort, fastMode } = write.stagedGroup;
+    if (read.binding?.pendingSwitch && sameWorkerModelGroup(read.binding.selection, selection.group)
+      && (effort === undefined || read.binding.deferredEffort === effort)
+      && (fastMode === undefined || (read.binding.deferredFastMode ?? false) === fastMode)) return 'deferred';
+    throw new Error('[CONFLICT]');
+  }
+  if (read.pending) {
+    if (matches(read.pending)) return 'deferred';
+    throw new Error('[CONFLICT]');
   }
   if (matches(read.effective)) return 'effective';
   throw new Error('[CONFLICT]');
 }
 
 function requireFinalWindowConfirmation(receipt: object | undefined | null) {
-  if (receipt && 'contextWindowConfirmationRequired' in receipt) {
+  if (Boolean((receipt as { contextWindowConfirmationRequired?: unknown } | null | undefined)?.contextWindowConfirmationRequired)) {
     throw new WorkerRuntimeContextConfirmationRequired();
   }
 }
@@ -341,7 +352,7 @@ export async function saveWorkerRuntime(
       await check();
       const staged = await writeBinding({ sessionId, selection, deferSelection: context });
       if (!staged?.deferred) throw new Error('[PRECONDITION_FAILED]');
-      return { decision: 'deferred', selection: next, stagedGroup: true };
+      return { decision: 'deferred', selection: next, stagedGroup: context };
     }
     decision = await writeSelection(target, read.effective, next, !!read.pending && !sameWorkerRuntime(read.pending, next), features, check);
     try {

@@ -6,7 +6,7 @@ import type { AgentCapabilities } from '@/hooks/useAgentCapabilities';
 import { modelGroupCandidateKey } from '../../../../shared/modelGroups';
 import type { Session } from '@/lib/ccAgent.types';
 import {
-  readWorkerRuntime, resolveWorkerRuntimeTarget, saveWorkerRuntime, workerRuntimeFeatures, workerRuntimeSelection,
+  confirmWorkerRuntimeWrite, readWorkerRuntime, resolveWorkerRuntimeTarget, saveWorkerRuntime, workerRuntimeFeatures, workerRuntimeSelection,
   WorkerRuntimeContextConfirmationRequired, WorkerRuntimePartial, WorkerRuntimeUnavailable, type WorkerRuntimeTarget, type WorkerRuntimeRead,
 } from '../existingWorkerRuntime';
 import { useExistingWorkerRuntime, type WorkerRuntimeAccess } from '../useExistingWorkerRuntime';
@@ -279,7 +279,7 @@ it.each(['effective', 'matching pending', 'other pending', 'unchanged'] as const
         targetAgentKind: 'codex', providerId: 'provider', model: scenario === 'matching pending' ? 'wanted-model' : 'other-model',
       });
     }
-    return { deferred: scenario.endsWith('pending') };
+    return { deferred: scenario.endsWith('pending'), contextWindowConfirmationRequired: scenario === 'effective' ? false : undefined };
   });
   await act(() => result.current.save('runtime'));
   const applied = scenario === 'effective' || scenario === 'matching pending';
@@ -288,6 +288,39 @@ it.each(['effective', 'matching pending', 'other pending', 'unchanged'] as const
   expect(result.current.runtimeFeedback).toEqual(applied
     ? { result: scenario === 'effective' ? 'effective' : 'deferred' }
     : { error: expect.any(Error) });
+});
+
+it('keeps the draft when the requested current model still has a conflicting switch pending', async () => {
+  api.local.getSessionAgentSwitchIntent.mockResolvedValue({
+    targetAgentKind: 'codex', model: 'other-model', providerId: settings.providerId,
+  });
+  api.local.switchSessionAgent.mockResolvedValue({ switched: false, deferred: true, engineReady: true });
+  const { result } = setupHook();
+  await waitFor(() => expect(result.current.runtime?.model).toBe('other-model'));
+  act(() => result.current.changeRuntime(workerRuntimeSelection(settings)));
+  await act(() => result.current.save('runtime'));
+  expect(api.local.switchSessionAgent).toHaveBeenCalledOnce();
+  expect(result.current.runtime?.model).toBe(settings.model);
+  expect(result.current.runtimeDirty).toBe(true);
+  expect(result.current.runtimeFeedback).toEqual({ error: new Error('[CONFLICT]') });
+});
+
+it.each([
+  { effort: 'low', fastMode: true, matches: false },
+  { effort: 'high', fastMode: undefined, matches: false },
+  { effort: 'high', fastMode: true, matches: true },
+] as const)('checks staged group effort and Fast before accepting an otherwise matching pending profile: %j', ({ effort, fastMode, matches }) => {
+  const read = baseline();
+  const group = { type: 'route' as const, id: 'demo-group' };
+  const selection = { ...read.effective, group, effort: 'high', fastMode: true };
+  const confirm = () => confirmWorkerRuntimeWrite({
+    ...read, pending: selection, binding: {
+      selection: group, routeName: 'Example', autoSwitch: false, pendingSwitch: true,
+      deferredEffort: effort, deferredFastMode: fastMode,
+    },
+  }, { decision: 'deferred', selection, stagedGroup: { effort: 'high', fastMode: true } });
+  if (matches) expect(confirm()).toBe('deferred');
+  else expect(confirm).toThrow('[CONFLICT]');
 });
 
 it.each([localTarget, remoteTarget])('keeps a model group draft when the binding succeeds but commit is false on $deviceId', async target => {
@@ -329,7 +362,12 @@ it.each([localTarget, remoteTarget])('keeps a model group draft when the binding
   expect(result.current.runtimeFeedback).toEqual({ error: expect.any(WorkerRuntimePartial) });
 });
 
-it('does not fall back to legacy model writes when remote capabilities cannot be read', async () => {
+it.each([null, {}, { ok: false }])('refuses model writes for an invalid remote capabilities reply: %j', async caps => {
+  api.invoke.mockImplementation(async (_device, channel) => {
+    if (channel === 'local-db:sessions:get') return api.remoteSession();
+    if (channel === 'maker:get-capabilities') return caps;
+    return null;
+  });
   const { result } = setupHook(remoteTarget);
   await waitFor(() => expect(result.current.loaded).toBeDefined());
   act(() => result.current.changeRuntime({ ...result.current.runtime!, model: 'new-model' }));
@@ -337,6 +375,21 @@ it('does not fall back to legacy model writes when remote capabilities cannot be
   expect(api.invoke.mock.calls.map(call => call[1])).not.toContain('maker:set-model');
   expect(result.current.runtimeDirty).toBe(true);
   expect(result.current.runtimeFeedback).toEqual({ error: expect.objectContaining({ reason: 'loadFailed' }) });
+});
+
+it('writes the legacy model selection when the remote capability shape is valid without optional flags', async () => {
+  api.invoke.mockImplementation(async (_device, channel) => {
+    if (channel === 'local-db:sessions:get') return api.remoteSession();
+    if (channel === 'maker:get-capabilities') return Object.freeze({ availableModels: [], effortLevels: [], permissionModes: [], hasFastMode: false });
+    if (channel === 'maker:set-model') api.remoteSession.mockResolvedValue({ ...settings, model: 'legacy-model' });
+    return null;
+  });
+  const { result } = setupHook(remoteTarget);
+  await waitFor(() => expect(result.current.loaded).toBeDefined());
+  act(() => result.current.changeRuntime({ ...result.current.runtime!, model: 'legacy-model' }));
+  await act(() => result.current.save('runtime'));
+  expect(api.invoke).toHaveBeenCalledWith('lead-computer', 'maker:set-model', ['worker-task', 'legacy-model', 'provider']);
+  expect(result.current.runtimeFeedback).toEqual({ result: 'effective' });
 });
 
 it('discards one section without clearing the other section’s draft', async () => {
