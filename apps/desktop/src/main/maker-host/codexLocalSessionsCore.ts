@@ -1,5 +1,6 @@
 import { historyHomeForRollout, type CodexHistoryAncestorIndex, type ThreadLocation } from './codex-thread-locations.js';
 import { atomicWriteFileSync } from '../utils/atomicWriteFile';
+import { withCrossProcessLock } from '../device-link/crossProcessLock.js';
 import type Database from 'better-sqlite3';
 import fs from 'node:fs';
 import { promises as fsp } from 'node:fs';
@@ -1378,20 +1379,44 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
     return base as unknown as CodexHistoryBase;
   }
 
+  class IndexedAncestorPublicationRequired extends Error {}
+
   async function prepareCodexRolloutForResume(
     threadId: string, rolloutPath: string, sqliteHome: string, verifyExternalSource = false, sourceHome?: string,
     ancestorIndex?: CodexHistoryAncestorIndex,
   ): Promise<string> {
-    const dbPath = findLatestStateDb(sqliteHome);
-    const expected = dbPath ? readThreadRolloutPath(dbPath, threadId) : null;
-    const verifyIndexed = await ensureCodexHistoryAncestors(threadId, rolloutPath, verifyExternalSource, sourceHome, ancestorIndex);
-    if (dbPath && readThreadRolloutPath(dbPath, threadId) !== expected) {
-      throw resumePreparationBlocked(threadId, 'the selected Codex state changed during ancestor import');
+    const prepare = async (allowIndexedPublication: boolean) => {
+      const dbPath = findLatestStateDb(sqliteHome);
+      const expected = dbPath ? readThreadRolloutPath(dbPath, threadId) : null;
+      const indexed = await ensureCodexHistoryAncestors(
+        threadId, rolloutPath, verifyExternalSource, sourceHome, ancestorIndex, allowIndexedPublication,
+      );
+      if (dbPath && readThreadRolloutPath(dbPath, threadId) !== expected) {
+        throw resumePreparationBlocked(threadId, 'the selected Codex state changed during ancestor import');
+      }
+      indexed?.verify(rolloutPath);
+      const repaired = repairCodexRolloutPath(threadId, rolloutPath, sqliteHome);
+      indexed?.complete(repaired);
+      return repaired;
+    };
+    try {
+      return await prepare(false);
+    } catch (error) {
+      if (!(error instanceof IndexedAncestorPublicationRequired) || !ancestorIndex) throw error;
     }
-    verifyIndexed?.(rolloutPath);
-    const repaired = repairCodexRolloutPath(threadId, rolloutPath, sqliteHome);
-    verifyIndexed?.(repaired);
-    return repaired;
+    const targetHome = historyHomeForRollout(rolloutPath);
+    try {
+      ancestorIndex.checkHome(targetHome);
+      return await withCrossProcessLock(path.join(targetHome, '.cindy-indexed-ancestor.lock'), {
+        label: 'codex-indexed-ancestor',
+        beforeAttempt: () => ancestorIndex.checkHome(targetHome),
+      }, async lock => {
+        if (!lock.held) throw resumePreparationBlocked(threadId, 'indexed paginated history import is busy');
+        return prepare(true);
+      });
+    } catch (error) {
+      failClosedResumePreparation(threadId, 'indexed paginated history publication', error);
+    }
   }
 
   async function rememberCodexHistorySource(
@@ -1415,8 +1440,8 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
 
   async function ensureCodexHistoryAncestors(
     threadId: string, rolloutPath: string, verifyExternalSource: boolean, selectedSourceHome?: string,
-    ancestorIndex?: CodexHistoryAncestorIndex,
-  ): Promise<((rootPath: string) => void) | undefined> {
+    ancestorIndex?: CodexHistoryAncestorIndex, allowIndexedPublication = false,
+  ): Promise<{ verify(rootPath: string): void; complete(rootPath: string): void } | undefined> {
     const targetHome = historyHomeForRollout(rolloutPath);
     const rootSnapshot = readPrivateNonEmptyRolloutSnapshot(targetHome, rolloutPath);
     if (!rootSnapshot) return;
@@ -1503,6 +1528,29 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       return { file, snapshot };
     };
     const indexed = new Map<ThreadLocation, { home: string; db: string; snapshot: NonEmptyRolloutSnapshot }>();
+    const pendingMarkers = new Map<string, { path: string; dev: bigint; ino: bigint }>();
+    const pendingPath = (id: string) => path.join(targetHome, `.cindy-indexed-ancestor-${id}.pending`);
+    const readPendingMarker = (id: string) => {
+      const marker = pendingPath(id);
+      let stat;
+      try { stat = fs.lstatSync(marker, { bigint: true }); }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return undefined;
+        throw error;
+      }
+      if (!stat.isDirectory() || !isPathInside(targetHome, marker)) {
+        throw resumePreparationBlocked(threadId, 'unsafe pending indexed paginated history ancestor');
+      }
+      return { path: marker, dev: stat.dev, ino: stat.ino };
+    };
+    const verifyPendingMarkers = () => {
+      for (const [id, marker] of pendingMarkers) {
+        const current = readPendingMarker(id);
+        if (!current || current.dev !== marker.dev || current.ino !== marker.ino) {
+          throw resumePreparationBlocked(threadId, 'pending indexed paginated history ancestor changed');
+        }
+      }
+    };
     const validateState = (location: ThreadLocation, expectedPath: string, expectedDb?: string) => {
       const home = historyHomeForRollout(location.path);
       const sqliteHome = location.sqliteHome ?? home;
@@ -1534,20 +1582,23 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
           }
         }
         ancestorIndex.checkHome(targetHome);
+        verifyPendingMarkers();
       } catch (error) {
         failClosedResumePreparation(threadId, 'indexed paginated history validation', error);
       }
     };
-    const findIndexed = async (id: string, byteCount: number) => {
+    const findIndexed = async (id: string, byteCount: number, pending: boolean) => {
       if (!ancestorIndex) return;
       try {
         const location = ancestorIndex.read(id);
         if (!location) return;
+        if (!allowIndexedPublication) throw new IndexedAncestorPublicationRequired();
         ancestorIndex.verify(ancestorIndex.root);
         rootDb ??= validateState(ancestorIndex.root, rolloutPath).db;
         for (const home of [targetHome, sourceHome].filter((home): home is string => !!home)) {
           const candidates = await rolloutPaths(home, undefined, samePath(home, targetHome), true);
-          if (candidates.some(file => nativeRolloutIdentity(file)?.rolloutId === id)) {
+          const known = pending ? await files(home) : [];
+          if (candidates.some(file => nativeRolloutIdentity(file)?.rolloutId === id && !known.includes(file))) {
             throw resumePreparationBlocked(threadId, 'paginated history ancestor changed during lookup');
           }
         }
@@ -1564,21 +1615,30 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
         verifyIndexed();
         return { ...ancestor, home };
       } catch (error) {
+        if (error instanceof IndexedAncestorPublicationRequired) throw error;
         failClosedResumePreparation(threadId, 'indexed paginated history validation', error);
       }
     };
     const seen = new Set([rootIdentity.rolloutId]);
-    const plan: Array<{ sourcePath?: string; localAlias?: string; destination: string; snapshot: NonEmptyRolloutSnapshot }> = [];
+    const plan: Array<{ sourcePath?: string; localAlias?: string; destination: string; snapshot: NonEmptyRolloutSnapshot; indexedId?: string }> = [];
     while (base) {
       const id = base.thread_id.toLowerCase();
       if (seen.has(id)) throw resumePreparationBlocked(threadId, 'cyclic paginated history ancestry');
       seen.add(id);
       const local = await find(targetHome, id, base.end_byte_offset);
-      if (!local) await source();
+      const pending = readPendingMarker(id);
+      if (pending) {
+        if (!ancestorIndex) throw resumePreparationBlocked(threadId, 'pending indexed paginated history ancestor requires verification');
+        if (!allowIndexedPublication) throw new IndexedAncestorPublicationRequired();
+        pendingMarkers.set(id, pending);
+      }
+      if (!local || pending) await source();
       const external = sourceHome ? await find(sourceHome, id, base.end_byte_offset) : undefined;
-      const indexedAncestor = !local && !external ? await findIndexed(id, base.end_byte_offset) : undefined;
-      const ancestor = external ?? local ?? indexedAncestor;
-      const home = external ? sourceHome! : indexedAncestor?.home ?? targetHome;
+      const indexedAncestor = pending || (!local && !external)
+        ? await findIndexed(id, base.end_byte_offset, !!pending) : undefined;
+      if (pending && !indexedAncestor) throw resumePreparationBlocked(threadId, 'missing pending indexed paginated history ancestor');
+      const ancestor = indexedAncestor ?? external ?? local;
+      const home = indexedAncestor?.home ?? (external ? sourceHome! : targetHome);
       if (!ancestor) throw resumePreparationBlocked(threadId, 'missing paginated history ancestor');
       const { file: selected, snapshot } = ancestor;
       if (!(await rolloutHasAtLeastBytes(selected, base.end_byte_offset))) {
@@ -1593,9 +1653,20 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
         || meta.payload.id.toLowerCase() !== nativeRolloutIdentity(selected)?.threadId) {
         throw resumePreparationBlocked(threadId, 'invalid paginated history ancestor metadata');
       }
+      if (pending && indexedAncestor) {
+        if (local && (!filesHaveSameContents(local.file, indexedAncestor.file) ||
+            !nonEmptyRolloutStillMatches(local.file, local.snapshot))) {
+          throw resumePreparationBlocked(threadId, 'pending indexed paginated history conflicts with local history');
+        }
+        if (external && (!await filesHaveSamePlaintextPrefix(external.file, indexedAncestor.file, base.end_byte_offset) ||
+            !nonEmptyRolloutStillMatches(external.file, external.snapshot))) {
+          throw resumePreparationBlocked(threadId, 'pending indexed paginated history conflicts with source history');
+        }
+        verifyIndexed();
+      }
       if (local && external) {
         if (!await filesHaveSamePlaintextPrefix(local.file, external.file, base.end_byte_offset)
-          || !nonEmptyRolloutStillMatches(local.file, local.snapshot) || !nonEmptyRolloutStillMatches(external.file, snapshot)) {
+          || !nonEmptyRolloutStillMatches(local.file, local.snapshot) || !nonEmptyRolloutStillMatches(external.file, external.snapshot)) {
           throw resumePreparationBlocked(threadId, 'paginated history ancestor conflicts with local history');
         }
       }
@@ -1606,7 +1677,7 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
         const destination = path.join(targetHome, indexedAncestor
           ? path.join(path.dirname(relative), originalCodexRolloutName(selected)) : relative);
         if (!isPathInside(targetHome, destination)) throw resumePreparationBlocked(threadId, 'invalid paginated ancestor destination');
-        plan.push({ sourcePath: selected, destination, snapshot });
+        plan.push({ sourcePath: selected, destination, snapshot, indexedId: indexedAncestor ? id : undefined });
       }
       base = await readPaginatedBase(threadId, selected);
     }
@@ -1638,6 +1709,12 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       if (!nonEmptyRolloutStillMatches(entry.sourcePath, entry.snapshot)) {
         throw resumePreparationBlocked(threadId, 'paginated history ancestor changed during import');
       }
+      if (entry.indexedId && !pendingMarkers.has(entry.indexedId)) {
+        fs.mkdirSync(pendingPath(entry.indexedId), { mode: 0o700 });
+        const marker = readPendingMarker(entry.indexedId);
+        if (!marker) throw resumePreparationBlocked(threadId, 'pending indexed paginated history ancestor is unavailable');
+        pendingMarkers.set(entry.indexedId, marker);
+      }
       const publication = await copyExternalRolloutAtomically(entry.sourcePath, entry.destination, threadId,
         { allowSibling: false, targetHome, sourceSnapshot: entry.snapshot,
           ...(indexed.size ? { beforePublish: verifyIndexed } : {}) });
@@ -1657,7 +1734,16 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       throw resumePreparationBlocked(threadId, 'paginated history changed before resume');
     }
     verifyIndexed();
-    return indexed.size ? verifyIndexed : undefined;
+    return indexed.size ? {
+      verify: verifyIndexed,
+      complete: rootPath => {
+        verifyIndexed(rootPath);
+        if (publications.some(publication => !privateRolloutPublicationStillMatches(targetHome, publication))) {
+          throw resumePreparationBlocked(threadId, 'paginated history changed before resume');
+        }
+        for (const marker of pendingMarkers.values()) fs.rmdirSync(marker.path);
+      },
+    } : undefined;
   }
 
   function repairCodexRolloutPath(threadId: string, rolloutPath: string, sqliteHome: string): string {

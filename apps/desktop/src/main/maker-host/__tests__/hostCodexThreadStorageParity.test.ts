@@ -294,6 +294,61 @@ describe.each(['desktop', 'host'] as const)('canonical history through %s', (lau
       },
     );
 
+    it.each(['state changed', 'interrupted after link', 'concurrent replacement'] as const)(
+      'rejects retry of an indexed ancestor after publication (%s)', async scenario => {
+        const f = await fixture('valid');
+        const b = binding();
+        const grandparentDb = path.join(path.dirname(path.dirname(f.grandparent.file)), 'state_1.sqlite');
+        const changePointer = (file: string) => {
+          const db = new Database(grandparentDb);
+          try { db.prepare('UPDATE threads SET rollout_path = ? WHERE id = ?').run(file, grandparentId); }
+          finally { db.close(); }
+        };
+        const replacement = f.grandparent.contents.replace('synthetic', 'different');
+        const link = fsp.link;
+        const publish = vi.spyOn(fsp, 'link').mockImplementation(async (source, dest) => {
+          await link(source, dest);
+          if (dest !== f.localGrandparent) return;
+          changePointer(f.child.file);
+          if (scenario === 'concurrent replacement') {
+            fs.unlinkSync(dest);
+            fs.writeFileSync(dest, replacement);
+          }
+          if (scenario === 'interrupted after link') throw new Error('interrupted after ancestor publication');
+        });
+        await expect(b.prepareCodexResumeSession(id)).rejects.toThrow();
+        publish.mockRestore();
+        await expect(b.prepareCodexResumeSession(id)).rejects.toThrow();
+        await expect(binding().prepareCodexResumeSession(id)).rejects.toThrow();
+        expect(fs.readFileSync(f.localGrandparent, 'utf8')).toBe(
+          scenario === 'concurrent replacement' ? replacement : f.grandparent.contents,
+        );
+        expect(fs.readFileSync(f.grandparent.file, 'utf8')).toBe(f.grandparent.contents);
+        changePointer(f.grandparent.file);
+        if (scenario === 'concurrent replacement') {
+          await expect(binding().prepareCodexResumeSession(id)).rejects.toThrow();
+          expect(fs.readFileSync(f.localGrandparent, 'utf8')).toBe(replacement);
+          return;
+        }
+        expect(await binding().prepareCodexResumeSession(id)).toBe(f.child.file);
+        const before = snapshot(root);
+        expect(await binding().prepareCodexResumeSession(id)).toBe(f.child.file);
+        expect(snapshot(root)).toEqual(before);
+      },
+    );
+
+    it('keeps an established local ancestor chain usable without its cross-directory index', async () => {
+      const f = await fixture('missing-index');
+      fs.copyFileSync(f.parent.file, f.localParent);
+      fs.copyFileSync(f.grandparent.file, f.localGrandparent);
+      const db = new Database(path.join(path.dirname(path.dirname(f.grandparent.file)), 'state_1.sqlite'));
+      try { db.prepare('UPDATE threads SET rollout_path = ? WHERE id = ?').run(f.child.file, grandparentId); }
+      finally { db.close(); }
+      const before = snapshot(root);
+      expect(await binding().prepareCodexResumeSession(id)).toBe(f.child.file);
+      expect(snapshot(root)).toEqual(before);
+    });
+
     it.each(['missing-index', 'missing-file', 'truncated', 'wrong-metadata', 'other-owner', 'conflicting-copy', 'state-changed', 'outside-directory'] as const)(
       'rejects an unverified indexed ancestor (%s) without publishing history', async scenario => {
         const f = await fixture(scenario);
