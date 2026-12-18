@@ -64,6 +64,24 @@ describe('createForgeInstallAutoConsentStore', () => {
     expect(onGranted).toHaveBeenCalledTimes(1);
   });
 
+  it('isolates pending root grants by account and keeps bare instances separate', async () => {
+    const { dir, filePath } = createTempStore();
+    let accountFile = filePath;
+    const store = createForgeInstallAutoConsentStore(() => accountFile);
+    const source = { ghostId: 'demo', namespace: null, sourceDir: '/work/demo' };
+    const recheck = vi.fn();
+    store.subscribeGrant('_root__demo', source.sourceDir, recheck);
+    await store.grant('demo', source);
+    expect(store.has('_root__demo', source.sourceDir)).toBe(false);
+    accountFile = path.join(dir, 'other-account.json');
+    await store.grant('_root__demo', source);
+    expect(recheck).not.toHaveBeenCalled();
+    accountFile = filePath;
+    expect(store.has('_root__demo', source.sourceDir)).toBe(false);
+    await store.grant('_root__demo', source);
+    expect(recheck).toHaveBeenCalledOnce();
+  });
+
   it('skips disk writes when revoking an absent entry and removes existing entries', async () => {
     const { store, filePath } = createTempStore();
     await store.revoke('_ns__local__missing');

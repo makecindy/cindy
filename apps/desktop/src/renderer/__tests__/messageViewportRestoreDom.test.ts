@@ -373,6 +373,47 @@ describe('MessageStream follow-latest lifecycle', () => {
     }
   }
 
+  it.each([
+    { target: older, expectedTop: 0 },
+    { target: recent, expectedTop: 12000 },
+  ])('starts focus on $target.clientId from the appropriate window and cancels on leave', ({ target, expectedTop }) => {
+    const cancel = vi.fn();
+    let initialTop: number | undefined;
+    const focus = vi.spyOn(focusAnimation, 'animateFocusScroll').mockImplementation(({ root }) => {
+      initialTop = root.scrollTop;
+      return cancel;
+    });
+    const height = vi.spyOn(Element.prototype, 'scrollHeight', 'get').mockReturnValue(12000);
+    const messages = Array.from({ length: 120 }, (_, index) => ({ ...recent, clientId: 'row-' + index }));
+    const view = mountStream('initial-focus', target.clientId, 'raw', [older, ...messages, recent]);
+    try {
+      expect(focus).toHaveBeenCalledOnce();
+      expect(focus.mock.calls[0][0].getTarget()?.dataset.messageClientId).toBe(target.clientId);
+      expect(initialTop).toBe(expectedTop);
+    } finally {
+      view.dispose();
+      height.mockRestore();
+      focus.mockRestore();
+    }
+    expect(cancel).toHaveBeenCalledOnce();
+  });
+
+  it('retries a pending focus when a middle row loads without changing the count or tail', () => {
+    const focus = vi.spyOn(focusAnimation, 'animateFocusScroll').mockReturnValue(() => {});
+    const view = mountStream('delayed-focus', older.clientId, 'raw', [{ ...older, clientId: 'pending' }, recent]);
+    try {
+      expect(focus).not.toHaveBeenCalled();
+      act(() => view.renderStream([older, recent]));
+      expect(focus).toHaveBeenCalledOnce();
+      expect(focus.mock.calls[0][0].getTarget()?.dataset.messageClientId).toBe(older.clientId);
+      act(() => view.renderStream([older, recent]));
+      expect(focus).toHaveBeenCalledOnce();
+    } finally {
+      view.dispose();
+      focus.mockRestore();
+    }
+  });
+
   it('mounts only the visible historical section and its gap when the live tail is elsewhere', async () => {
     const target = { ...older, id: 'stored-0034', clientId: '18454-client-0034', createdAt: new Date(34).toISOString() };
     const latest = { ...recent, id: 'stored-tail', createdAt: new Date(1200).toISOString() };
@@ -616,6 +657,73 @@ describe('MessageStream follow-latest lifecycle', () => {
       expect(viewport.scrollTop).toBe(viewport.scrollHeight - viewport.clientHeight);
     } finally {
       view.dispose();
+    }
+  });
+
+  const leadReply: ChatMessage = { clientId: 'lead', role: 'assistant', content: 'Report', turnCompleted: true };
+
+  function mountLead(sessionId: string, reply = leadReply) {
+    const view = mountStream(sessionId, undefined, 'raw', [reply]);
+    const { viewport } = view;
+    const row = viewport.querySelector<HTMLElement>(`[data-render-item-key="msg-${reply.clientId}"]`)!;
+    let replyTop = 1050;
+    row.getBoundingClientRect = () => new DOMRect(0, replyTop - viewport.scrollTop, 420, 750);
+    view.notifyResize();
+    fireEvent.scroll(viewport);
+    return { ...view, row, shrinkEarlierRow(pixels: number) {
+      replyTop -= pixels;
+      view.resizeContent(viewport.scrollHeight - pixels);
+    } };
+  }
+
+  it.each(['same', 'new'])('restores the manual bottom only for the previously read reply (%s)', (turn) => {
+    const sessionId = `reopen-lead-at-bottom-${turn}`;
+    const first = mountLead(sessionId);
+    try {
+      const { viewport } = first;
+      expect(first.row.getBoundingClientRect().top).toBe(16);
+      fireEvent.wheel(viewport, { deltaY: 900 });
+      viewport.scrollTop = viewport.scrollHeight;
+      fireEvent.scroll(viewport);
+      act(() => first.root.render(null));
+      expect(readSessionScroll(sessionId)?.isNearBottom).toBe(true);
+
+      const reopened = mountLead(sessionId, turn === 'same' ? leadReply : { ...leadReply, clientId: 'next' });
+      try {
+        const tail = reopened.viewport;
+        if (turn === 'same') {
+          expect(tail.scrollTop).toBe(tail.scrollHeight - tail.clientHeight);
+          reopened.resizeContent(3300);
+          act(() => reopened.renderStream([leadReply, older, { ...leadReply, clientId: 'next' }, recent]));
+          expect(tail.scrollTop).toBe(tail.scrollHeight - tail.clientHeight);
+        } else {
+          expect(reopened.row.getBoundingClientRect().top).toBe(16);
+        }
+      } finally {
+        reopened.dispose();
+      }
+    } finally {
+      first.dispose();
+    }
+  });
+
+  it.each(['layout', 'scroll'] as const)('follows later lead turns only after passive movement (%s)', (cause) => {
+    vi.useFakeTimers();
+    const view = mountLead(`lead-turn-${cause}`);
+    const { viewport } = view;
+    try {
+      act(() => vi.advanceTimersToNextFrame());
+      expect(view.row.getBoundingClientRect().top).toBe(16);
+      if (cause === 'layout') view.shrinkEarlierRow(45);
+      viewport.scrollTop -= 45;
+      fireEvent.scroll(viewport);
+      const readingPosition = viewport.scrollTop;
+      view.resizeContent(3300);
+      act(() => view.renderStream([leadReply, older, { ...leadReply, clientId: 'next' }, recent]));
+      expect(viewport.scrollTop).toBe(cause === 'layout' ? viewport.scrollHeight - viewport.clientHeight : readingPosition);
+    } finally {
+      view.dispose();
+      vi.useRealTimers();
     }
   });
 
