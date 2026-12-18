@@ -14,7 +14,7 @@ export function DocumentPreviewChrome(p: DocumentPreviewChromeProps) {
   const insets = useSafeAreaInsets();
   return (
     <View pointerEvents="box-none" style={StyleSheet.absoluteFill}>
-      <PreviewHeader
+      <PreviewHeader quickShare
         standalone={p.standalone ?? false}
         name={p.title}
         detail={p.meta}
