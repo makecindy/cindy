@@ -641,7 +641,7 @@ describe('session runtime control wiring', () => {
     expect(queuedInputOriginSource).toContain('clientId: explicitUserItem.clientId');
     expect(queuedInputOriginSource).toContain('persistedContent: explicitUserItem.persistedContent');
     expect(queuedInputOriginSource).toContain(
-      'if (deviceLinkInvoke || !canTrustDesktopPiCommand(item)) return explicitUserItem',
+      'if (deviceLinkInvoke || !allowPiCommand || !canTrustDesktopPiCommand(item)) return explicitUserItem',
     );
     expect(makerSendSource).toContain('TRUSTED_DESKTOP_PI_COMMAND_SNAPSHOT');
     expect(registerSource).toContain('broadcastGhostMessageBlocked, revokeTrustedDesktopQueueOrigin, broadcastGhostMessageRewritten,');
