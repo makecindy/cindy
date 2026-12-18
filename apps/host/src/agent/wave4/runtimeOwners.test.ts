@@ -64,7 +64,7 @@ import { once } from 'node:events';
 import { announceHostWindowKey } from '../../../../desktop/src/main/host-delegation.js';
 import { createHostIpcProxy } from '../../../../desktop/src/main/host-ipc-proxy.js';
 import { createHostWindowRoles, nativeWindowPublicKey } from '../../../../desktop/src/main/hostWindowRoleCore.js';
-import { createWave4RuntimeOwners, createWave4WindowRegistrar, receiveHostWindowKey, type Wave4OwnerSources } from './runtimeOwners.js';
+import { createWave4RuntimeOwners, createWave4WindowRegistrar, receiveHostWindowKey, settleCloseSteps, type Wave4OwnerSources } from './runtimeOwners.js';
 
 const entry: HostIpcEntry = { channel: 'fixture:rotate', contractVersion: 1, documentScope: 'connection',
   nativeOnly: true, audience: ['local'], access: 'write', sender: 'trusted-app-renderer', params: [], result: { type: 'json' } };
@@ -1995,3 +1995,26 @@ for (const change of ['hold', 'room', 'database', 'account', 'lease', 'connectio
       assert.equal(result.body.result, undefined);
     }
   });
+
+test('closing batch three runs every step once and drains the rest when one throws or rejects', async () => {
+  const calls: string[] = [];
+  let release!: () => void;
+  const traffic = new Promise<void>(resolve => { release = resolve; });
+  const first = new Error('maintenance retire failed');
+  let settled = false;
+  const closing = settleCloseSteps([
+    () => { calls.push('maintenance'); throw first; },
+    () => { calls.push('publisher'); throw new Error('publisher retire failed'); },
+    () => { calls.push('project'); },
+    async () => { calls.push('imports'); throw new Error('imports drain failed'); },
+    async () => { calls.push('plugin'); },
+    () => { calls.push('traffic'); return traffic; },
+  ]).finally(() => { settled = true; });
+  assert.deepEqual(calls, ['maintenance', 'publisher', 'project', 'imports', 'plugin', 'traffic']);
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(settled, false);
+  release();
+  await assert.rejects(closing, error => error === first);
+  assert.deepEqual(calls, ['maintenance', 'publisher', 'project', 'imports', 'plugin', 'traffic']);
+});

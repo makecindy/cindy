@@ -1465,12 +1465,19 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
       return result;
     };
   }
-  return { bind: originalDocument, schedule, async close() {
-    maintenance?.retire();
-    publisherExecution.retire();
-    const done = await Promise.allSettled([project?.retire(), imports?.drain(), plugin?.dispose(), traffic?.close()]);
-    for (const result of done) if (result.status === 'rejected') throw result.reason;
-  } };
+  return { bind: originalDocument, schedule, close: () => settleCloseSteps([
+    () => maintenance?.retire(), () => publisherExecution.retire(), () => project?.retire(),
+    () => imports?.drain(), () => plugin?.dispose(), () => traffic?.close(),
+  ]) };
+}
+
+function settleStep(step: () => unknown) {
+  try { return Promise.resolve(step()); } catch (error) { return Promise.reject(error); }
+}
+
+export async function settleCloseSteps(steps: ReadonlyArray<() => unknown>) {
+  const done = await Promise.allSettled(steps.map(settleStep));
+  for (const result of done) if (result.status === 'rejected') throw result.reason;
 }
 
 export async function closeWave4OwnerSlots(
@@ -1484,15 +1491,12 @@ export async function closeWave4OwnerSlots(
   calls: Iterable<Promise<unknown>>,
   after: () => Promise<void> | void,
 ) {
-  const settle = (step: () => unknown) => {
-    try { return Promise.resolve(step()); } catch (error) { return Promise.reject(error); }
-  };
   const results = await Promise.allSettled([
-    settle(() => slots.binding?.close()),
-    settle(() => slots.review?.drain()),
-    settle(() => slots.im?.close()),
-    settle(() => slots.second?.close()),
-    settle(() => slots.third?.close()),
+    settleStep(() => slots.binding?.close()),
+    settleStep(() => slots.review?.drain()),
+    settleStep(() => slots.im?.close()),
+    settleStep(() => slots.second?.close()),
+    settleStep(() => slots.third?.close()),
     ...calls,
   ]);
   await after();
