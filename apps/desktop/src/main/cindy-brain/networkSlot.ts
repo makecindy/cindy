@@ -740,6 +740,12 @@ export class GhostNetworkSlot {
     if (active.size === 0) this.sharedGuestInflight.delete(instanceKey);
   }
 
+  inFlightCount(): number {
+    let count = this.connections.activeExchangeCount() + this.mediaReadsInflight + this.exchangeInflight.size;
+    for (const active of this.inflight.values()) count += active;
+    return count;
+  }
+
   disposeGhost(instanceKey: string): void {
     this.generations.set(instanceKey, (this.generations.get(instanceKey) ?? 0) + 1);
     this.sharedGuestInflight.delete(instanceKey);

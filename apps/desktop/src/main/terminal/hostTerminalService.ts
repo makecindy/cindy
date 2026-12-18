@@ -72,12 +72,14 @@ export interface OwnerTerminalSink {
 export class HostTerminalService {
   readonly manager: PtyManager<PtyOwner>;
   private readonly scopes = new Map<string, ScopeEntry>();
+  private readonly activePendingStarts = new Set<PendingStart>();
   private readonly ownerSinks = new WeakMap<PtyOwner, OwnerTerminalSink>();
   private uiSink?: PtyEventSink;
   private fallback?: (owner: WebContents) => WebContents | null;
 
-  constructor(private readonly deps: { spawn?: PtySpawnFn; assertNewWork?: () => void } = {}) {
+  constructor(private readonly deps: { spawn?: PtySpawnFn; assertNewWork?: () => void; trackDisposedExits?: boolean } = {}) {
     this.manager = new PtyManager<PtyOwner>({ spawn: deps.spawn,
+      observeDisposedExit: deps.trackDisposedExits ?? Boolean(deps.assertNewWork),
       sink: {
         emitData: (owner, payload) => {
           if (isWindow(owner)) this.uiSink?.emitData(owner, payload);
@@ -164,11 +166,13 @@ export class HostTerminalService {
     if (!dimensions(input.cols) || !dimensions(input.rows)) throw new Error('INVALID_TERMINAL_SIZE');
     const requested = input.cwd ?? scope.defaultCwd;
     if (!path.isAbsolute(requested) || requested.includes('\0')) throw new Error('INVALID_TERMINAL_CWD');
+    this.deps.assertNewWork?.();
     const entry = this.resolve(scope, true)!;
     const active = entry.pendingStarts.size + this.manager.list(entry.owner).filter(job => job.status !== 'exited').length;
     if (active >= MAX_CONCURRENT_JOBS_PER_OWNER) throw new TerminalJobLimitError(active);
     const pending: PendingStart = { id, startedAt: Date.now(), cancelled: false, ...(scope.sharedGuest ? { sharedGuest: true } : {}) };
     entry.pendingStarts.add(pending);
+    this.activePendingStarts.add(pending);
     let createdGeneration: string | undefined;
     try {
       if (input.cwd === undefined && scope.createDefaultCwd) await fs.mkdir(requested, { recursive: true });
@@ -202,16 +206,15 @@ export class HostTerminalService {
       throw error;
     } finally {
       entry.pendingStarts.delete(pending);
+      this.activePendingStarts.delete(pending);
       this.releaseEmptyScope(scope.key, entry);
     }
   }
 
-  maintenanceActiveCount(): number {
-    let count = 0;
-    for (const entry of this.scopes.values()) {
-      count += entry.pendingStarts.size + this.manager.list(entry.owner).filter(job => job.status !== 'exited').length;
-    }
-    return count;
+  maintenanceActiveCount(): number | null {
+    const unexited = this.manager.unexitedCount();
+    if (unexited === null) return null;
+    return this.activePendingStarts.size + unexited;
   }
 
   hasPendingSharedGuestWorkFor(pluginId: string): boolean {

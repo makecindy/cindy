@@ -111,7 +111,7 @@ export function createHostToolService(options: Options) {
       });
     },
   });
-  const terminal = options.terminal ?? new HostTerminalService({ assertNewWork: options.assertNewWork });
+  const terminal = options.terminal ?? new HostTerminalService({ assertNewWork: options.assertNewWork, trackDisposedExits: true });
   const isSharedGuestPluginCall = (pluginId: string, callId: string | undefined): boolean =>
     isPluginHostToolSharedGuestCaller(
       pluginId,

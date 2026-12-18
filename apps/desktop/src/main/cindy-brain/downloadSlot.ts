@@ -89,6 +89,7 @@ export interface PluginDownloadDeps {
 }
 export class PluginDownloadSlot {
   private stopped = false;
+  private inFlightNodeDownloads = 0;
   private cache = new PluginDownloadCache();
   private confirmations = new Map<string, {
     key: string; fingerprint: string; expiresAt: number; current: () => boolean;
@@ -139,6 +140,10 @@ export class PluginDownloadSlot {
       if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
     }
   }
+  activeCount(): number {
+    return this.active.size + this.inFlightNodeDownloads;
+  }
+
   async withNodeDownloads(
     id: string,
     payload: Record<string, unknown>,
@@ -148,6 +153,20 @@ export class PluginDownloadSlot {
     if (this.stopped || !callerActive())
       return { ok: false, errorCode: 'INVALID_REQUEST', message: '下载服务已停止' };
     if (payload.downloadTokens === undefined) return run(payload);
+    this.inFlightNodeDownloads += 1;
+    try {
+      return await this.runWithNodeDownloads(id, payload, run, callerActive);
+    } finally {
+      this.inFlightNodeDownloads -= 1;
+    }
+  }
+
+  private async runWithNodeDownloads(
+    id: string,
+    payload: Record<string, unknown>,
+    run: (payload: unknown) => Promise<unknown>,
+    callerActive: () => boolean = () => true,
+  ) {
     const releases: Array<() => void> = [];
     try {
       const tokens = payload.downloadTokens;

@@ -6,24 +6,27 @@ import {
   type StructuredDiagnosticEventInput,
   type StructuredDiagnosticMeta,
 } from '@cindy/maker-shared/diagnostic-events';
+import type { RuntimeHealthSignal } from './jsStallWatchdog';
 import { isSyncErrorCode } from './syncErrorCode';
 import { JS_ERROR_NAMES } from './diagnosticEvents';
 
-export type StructuredDiagnosticSink = (input: StructuredDiagnosticEventInput) => void;
+export type StructuredDiagnosticSink = (input: StructuredDiagnosticEventInput) => boolean | void;
 
 let sink: StructuredDiagnosticSink | null = null;
 
 export function setStructuredDiagnosticSink(next: StructuredDiagnosticSink | null): void {
+  if (sink !== next) resetMobileHealthThrottle();
   sink = next;
 }
 
-function emit(build: () => StructuredDiagnosticEventInput | null): void {
+function emit(build: () => StructuredDiagnosticEventInput | null): boolean {
   const current = sink;
-  if (!current) return;
+  if (!current) return false;
   try {
     const input = build();
-    if (input) current(input);
+    return input !== null && current(input) !== false;
   } catch {
+    return false;
   }
 }
 
@@ -304,6 +307,42 @@ export function buildJsStallDiagnostic(stalledMs: number, context?: { route?: st
       appState: 'active',
     }),
   };
+}
+
+type MobileHealthSignal = RuntimeHealthSignal
+  | { code: 'MOBILE_HEAP_HIGH'; heapMiBTotal: number; foregroundElapsedMs: number; messageCacheMiBTotal: number; evictedCount: number }
+  | { code: 'MOBILE_RECOVERY_SLOW' | 'MOBILE_LINK_TIMEOUT' | 'MOBILE_VIDEO_START_SLOW'; durationMs: number };
+
+const healthThrottle = new Map<string, number>();
+
+export function resetMobileHealthThrottle(): void {
+  healthThrottle.clear();
+}
+
+export function recordMobileHealth(signal: MobileHealthSignal, now = Date.now()): void {
+  const { code } = signal;
+  const last = healthThrottle.get(code);
+  if (last !== undefined && now >= last && now - last < 60_000) return;
+  const accepted = emit(() => {
+    const sync = code === 'MOBILE_RECOVERY_SLOW' || code === 'MOBILE_LINK_TIMEOUT';
+    return {
+      level: 'warn',
+      category: sync ? 'sync-error' : 'runtime-error',
+      code,
+      message: code === 'MOBILE_VIDEO_START_SLOW' ? 'video start delayed'
+        : sync ? 'foreground sync delayed' : 'foreground runtime pressure',
+      meta: compactMeta({
+        appState: 'active',
+        durationMs: 'durationMs' in signal ? boundedCount(signal.durationMs) : undefined,
+        foregroundElapsedMs: 'foregroundElapsedMs' in signal ? boundedCount(signal.foregroundElapsedMs) : undefined,
+        heapMiBTotal: code === 'MOBILE_HEAP_HIGH' ? boundedCount(signal.heapMiBTotal) : undefined,
+        messageCacheMiBTotal: code === 'MOBILE_HEAP_HIGH' ? boundedCount(signal.messageCacheMiBTotal) : undefined,
+        evictedCount: code === 'MOBILE_HEAP_HIGH' ? boundedCount(signal.evictedCount) : undefined,
+        stallCount: code === 'JS_STALL_BURST' ? boundedCount(signal.stallCount) : undefined,
+      }),
+    };
+  });
+  if (accepted) healthThrottle.set(code, now);
 }
 
 export function recordJsStallDiagnostic(stalledMs: number): void {

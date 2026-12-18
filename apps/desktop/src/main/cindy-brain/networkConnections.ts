@@ -48,6 +48,14 @@ export class HostNetworkConnections {
     return false;
   }
 
+  activeExchangeCount(): number {
+    let count = this.pending.size;
+    for (const entry of this.entries.values()) {
+      if (!entry.socket || entry.socket.readyState === WebSocket.CONNECTING || entry.socket.bufferedAmount > 0) count += 1;
+    }
+    return count;
+  }
+
   private create(owner: string, assertCurrent: () => void, signal?: AbortSignal, sharedGuest?: boolean): Connection {
     assertCurrent();
     signal?.throwIfAborted();
