@@ -24532,6 +24532,7 @@
     },
     "teamView": {
       "existingEdit": {
+        "contextConfirmationRequired": "새 모델의 컨텍스트 창이 더 작습니다. 이 멤버의 작업을 열어 모델을 전환하세요. 변경 사항은 유지됩니다.",
         "runtime": "실행 설정",
         "saveRuntime": "실행 설정 저장",
         "savePermission": "권한 저장",

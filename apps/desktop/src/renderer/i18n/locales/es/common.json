@@ -24951,6 +24951,7 @@
     },
     "teamView": {
       "existingEdit": {
+        "contextConfirmationRequired": "El modelo nuevo tiene una ventana de contexto más pequeña. Abre la tarea de este miembro para cambiar de modelo. Los cambios se conservan.",
         "runtime": "Configuración de ejecución",
         "saveRuntime": "Guardar configuración de ejecución",
         "savePermission": "Guardar permisos",

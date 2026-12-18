@@ -24672,6 +24672,7 @@
     },
     "teamView": {
       "existingEdit": {
+        "contextConfirmationRequired": "The new model has a smaller context window. Open this member’s session to switch models. Your changes are still here.",
         "runtime": "Runtime configuration",
         "saveRuntime": "Save runtime configuration",
         "savePermission": "Save permissions",

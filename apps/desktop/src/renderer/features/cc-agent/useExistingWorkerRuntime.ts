@@ -5,18 +5,19 @@ import type { Session } from '@/lib/ccAgent.types';
 import { makerApiForDevice } from '@/lib/makerTransport';
 import type { PermissionMode } from '@/lib/userPreferences.types';
 import {
-  readWorkerRuntime, readWorkerRuntimeFeatures, saveWorkerRuntime, sameWorkerRuntime, workerRuntimeSelection, WorkerRuntimeUnavailable,
+  confirmWorkerRuntimeWrite, readWorkerRuntime, readWorkerRuntimeFeatures, saveWorkerRuntime, sameWorkerRuntime, workerRuntimeSelection, WorkerRuntimeUnavailable,
   type WorkerRuntimeDecision, type WorkerRuntimeRead, type WorkerRuntimeSelection,
   type WorkerRuntimeTarget, type WorkerRuntimeTeam,
 } from './existingWorkerRuntime';
 
 export type WorkerRuntimeAccess = {
   key: string;
+  memberKey?(workerId: string): string | undefined;
   run<T>(
     workerId: string, active: () => boolean, writing: boolean,
     operation: (target: WorkerRuntimeTarget, team: WorkerRuntimeTeam, current: () => void, check: () => Promise<Session>) => Promise<T>,
   ): Promise<T>;
-  observe(workerId: string, read: WorkerRuntimeRead): void;
+  observe(workerId: string, read: WorkerRuntimeRead, target: WorkerRuntimeTarget): void;
 };
 
 type WorkerRuntimeSection = 'runtime' | 'permission';
@@ -36,7 +37,7 @@ type EditorState = {
 export function useExistingWorkerRuntime(access: WorkerRuntimeAccess | undefined, memberId: string | undefined) {
   const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration, getDataOwnerGeneration);
   const [reload, setReload] = useState(0);
-  const scopeKey = JSON.stringify([access?.key, memberId, owner.generation, reload]);
+  const scopeKey = JSON.stringify([access?.key, memberId, memberId && access?.memberKey?.(memberId), owner.generation, reload]);
   const route = useRef({ key: scopeKey, scope: {}, access });
   if (route.current.key !== scopeKey) route.current = { key: scopeKey, scope: {}, access };
   route.current.access = access;
@@ -63,7 +64,7 @@ export function useExistingWorkerRuntime(access: WorkerRuntimeAccess | undefined
     })).then(value => {
       if (!active()) return;
       setState({ scope, loaded: value });
-      access.observe(memberId, value.read);
+      access.observe(memberId, value.read, value.target);
     }).catch((loadError: unknown) => {
       if (active()) setState({ scope, loadError });
     });
@@ -88,6 +89,7 @@ export function useExistingWorkerRuntime(access: WorkerRuntimeAccess | undefined
         const before = await readWorkerRuntime(target, team, current);
         const previous = loaded.read;
         let result: WorkerRuntimeDecision = 'effective';
+        let runtimeWrite: Awaited<ReturnType<typeof saveWorkerRuntime>> | undefined;
         try {
           if (section === 'permission') {
             if (before.effective.agentKind !== previous.effective.agentKind
@@ -112,14 +114,14 @@ export function useExistingWorkerRuntime(access: WorkerRuntimeAccess | undefined
             }
             const features = await readWorkerRuntimeFeatures(target, before.effective.agentKind);
             current();
-            result = await saveWorkerRuntime(target, before, runtime, features, async () => { await check(); });
+            runtimeWrite = await saveWorkerRuntime(target, before, runtime, features, async () => { await check(); });
           }
         } catch (error) {
           const latest = await check().then(() => readWorkerRuntime(target, team, current)).catch(() => null);
           current();
           if (latest) {
             update({ loaded: { target, read: latest } });
-            access.observe(memberId, latest);
+            access.observe(memberId, latest, target);
           }
           update({ [feedbackKey]: { error } });
           return;
@@ -128,11 +130,19 @@ export function useExistingWorkerRuntime(access: WorkerRuntimeAccess | undefined
         const value = await readWorkerRuntime(target, team, current);
         current();
         if (section === 'permission' && value.session.permissionMode !== permission) throw new Error('[CONFLICT]');
-        if (section === 'runtime' && value.pending) result = 'deferred';
+        if (runtimeWrite) {
+          try {
+            result = confirmWorkerRuntimeWrite(value, runtimeWrite);
+          } catch (error) {
+            update({ loaded: { target, read: value }, runtimeFeedback: { error } });
+            access.observe(memberId, value, target);
+            return;
+          }
+        }
         update({
           loaded: { target, read: value }, [section]: undefined, [feedbackKey]: { result },
         });
-        access.observe(memberId, value);
+        access.observe(memberId, value, target);
       });
     } catch (error) {
       if (active()) update({ [feedbackKey]: { error } });
@@ -144,12 +154,14 @@ export function useExistingWorkerRuntime(access: WorkerRuntimeAccess | undefined
     }
   };
   return {
-    available: !!access, loaded, loading: !!access && !loaded && !visible.loadError, loadError: visible.loadError,
+    loaded, loading: !!access && !loaded && !visible.loadError, loadError: visible.loadError,
     runtime, permission, runtimeDirty, permissionDirty, saving: visible.saving,
     pending: () => request.current?.scope === scope,
     runtimeFeedback: visible.runtimeFeedback, permissionFeedback: visible.permissionFeedback,
     changeRuntime: (runtime: WorkerRuntimeSelection) => update({ runtime, runtimeFeedback: undefined }),
     changePermission: (permission: PermissionMode) => update({ permission, permissionFeedback: undefined }),
+    discardRuntime: () => update({ runtime: undefined, runtimeFeedback: undefined }),
+    discardPermission: () => update({ permission: undefined, permissionFeedback: undefined }),
     discard: () => update({ runtime: undefined, permission: undefined, runtimeFeedback: undefined, permissionFeedback: undefined }),
     retryLoad: () => setReload(num => num + 1),
     save,

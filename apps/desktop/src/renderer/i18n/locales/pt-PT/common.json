@@ -24951,6 +24951,7 @@
     },
     "teamView": {
       "existingEdit": {
+        "contextConfirmationRequired": "O novo modelo tem uma janela de contexto menor. Abra a tarefa deste membro para mudar de modelo. As suas alterações foram mantidas.",
         "runtime": "Configuração de execução",
         "saveRuntime": "Guardar configuração de execução",
         "savePermission": "Guardar permissões",

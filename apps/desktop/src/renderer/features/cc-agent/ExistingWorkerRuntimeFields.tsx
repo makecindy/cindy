@@ -17,7 +17,7 @@ import { extractIpcError, mapIpcErrorToI18nKey } from '@/utils/ipcError';
 import { modelCatalogKey } from '../../../shared/controlledModelCatalog';
 import { isPluginEngineSelectable } from '../../../shared/pluginEngines';
 import { orcaTeamEngineName } from './OrcaTeamEngineMark';
-import { WorkerRuntimePartial, WorkerRuntimeUnavailable, workerRuntimeFeatures } from './existingWorkerRuntime';
+import { WorkerRuntimeContextConfirmationRequired, WorkerRuntimePartial, WorkerRuntimeUnavailable, workerRuntimeFeatures } from './existingWorkerRuntime';
 import type { ExistingWorkerRuntimeState } from './useExistingWorkerRuntime';
 import type { WorkerTeamExistingMember } from './workerTeamDraft';
 import { useWorkerModelName } from './workerModelName';
@@ -34,7 +34,8 @@ function Feedback({ value }: { value: ExistingWorkerRuntimeState['runtimeFeedbac
   const error = value.error;
   const cause = error instanceof WorkerRuntimePartial ? error.cause : error;
   const code = extractIpcError(cause)?.code;
-  const reason = cause instanceof WorkerRuntimeUnavailable ? t(`${baseKey}.${cause.reason}`)
+  const reason = cause instanceof WorkerRuntimeContextConfirmationRequired ? t(`${baseKey}.contextConfirmationRequired`)
+    : cause instanceof WorkerRuntimeUnavailable ? t(`${baseKey}.${cause.reason}`)
     : code ? t(mapIpcErrorToI18nKey(cause, { fallback: 'orca.editWorker.saveFailed' })) : null;
   return <p role="alert" className="text-12 text-[var(--error-fg)]">
     {error instanceof WorkerRuntimePartial ? t(`${baseKey}.partial`) : reason ?? t('orca.editWorker.saveFailed')}
@@ -65,15 +66,7 @@ function RuntimeValues({ member, editor, leadDeviceId }: {
   </p>;
 }
 
-export function ExistingWorkerRuntimeFields({ member, editor, name, blocked, leadDeviceId, confirm }: {
-  member: WorkerTeamExistingMember;
-  editor: ExistingWorkerRuntimeState;
-  name: string;
-  blocked: boolean;
-  confirm?: (options: ConfirmOptions) => Promise<boolean>;
-  leadDeviceId?: string;
-}) {
-  const { t } = useTranslation();
+export function useWorkerRuntimeFields(member: WorkerTeamExistingMember, editor: ExistingWorkerRuntimeState, leadDeviceId?: string) {
   const loaded = editor.loaded;
   const taskDeviceId = loaded?.target.deviceId;
   const worker = loaded?.read.effective;
@@ -105,18 +98,46 @@ export function ExistingWorkerRuntimeFields({ member, editor, name, blocked, lea
   const groups = taskDeviceId ? remoteGroups.config : localGroups.config;
   const mode = loaded?.read.session.permissionMode ?? member.permissionMode;
   const permissionModes = worker?.agentKind === 'acp' ? effectivePlugin?.permissionModes : capabilities.capabilities?.permissionModes;
-  const permissionEditable = !!loaded && !!mode && !!permissionModes?.length;
-  const modelEditable = !!loaded && !!draft && !!features && loaded.read.intentKnown
-    && (!loaded.read.pending || features.engine)
+  const modelLoading = editor.loading || (!!loaded && (capabilities.loading
+    || (draft?.agentKind === 'acp' && !pluginPicker.isDeviceSettled?.(draft.agentDeviceId))));
+  const permissionLoading = editor.loading || (!!loaded && (capabilities.loading
+    || (worker?.agentKind === 'acp' && !pluginPicker.isDeviceSettled?.(worker.agentDeviceId))));
+  const capabilitiesFailed = !!loaded && (!!capabilities.error || (!capabilities.loading && !capabilities.capabilities));
+  const permissionEditable = !!loaded && !permissionLoading && !capabilitiesFailed
+    && !!mode && !!editor.permission && !!permissionModes?.length;
+  const modelEditable = !!loaded && !modelLoading && !capabilitiesFailed && !!draft && !!features
+    && loaded.read.intentKnown && (!loaded.read.pending || features.engine)
     && (!worker?.group || canReadGroups)
-    && (draft.agentKind === 'acp' || !!capabilities.capabilities)
     && (draft.agentKind !== 'acp' || (!!activePlugin && isPluginEngineSelectable(activePlugin) && features.cas));
   const unavailable = editor.loadError instanceof WorkerRuntimeUnavailable ? editor.loadError.reason : 'loadFailed';
-  const reason = editor.loading ? t(`${baseKey}.loading`) : editor.loadError ? t(`${baseKey}.${unavailable}`) : loaded && (capabilities.loading || (worker?.agentKind === 'acp' && !pluginPicker.isDeviceSettled?.(worker.agentDeviceId)))
-    ? t(`${baseKey}.loading`) : t(`${baseKey}.unsupported`);
+  const readOnlyReason = editor.loadError ? unavailable : capabilitiesFailed ? 'loadFailed' : 'unsupported';
+  const modelReadOnlyReason = loaded && (!loaded.read.intentKnown || (worker?.group && loaded.read.groupSupport === 'loadFailed'))
+    ? 'loadFailed' : readOnlyReason;
   const displayAgent = draft?.agentKind === 'acp' ? 'codex' : draft?.agentKind ?? 'codex';
-  const vendorKey = displayAgent === 'claude-code' ? 'cc' : displayAgent;
+  const vendorKey: 'cc' | 'codex' | 'pi' = displayAgent === 'claude-code' ? 'cc' : displayAgent;
   const permissionAgent = worker?.agentKind ?? member.agent ?? 'codex';
+  return {
+    loaded, taskDeviceId, worker, draft, modelName, features, localId, catalogDeviceId, agentDevices,
+    pluginPicker, activePlugin, canReadGroups, groups, mode, permissionModes, permissionEditable,
+    modelEditable, modelLoading, permissionLoading, modelReadOnlyReason, readOnlyReason, displayAgent, vendorKey, permissionAgent,
+  };
+}
+
+export function ExistingWorkerRuntimeFields({ member, editor, name, blocked, leadDeviceId, confirm, controls }: {
+  member: WorkerTeamExistingMember;
+  editor: ExistingWorkerRuntimeState;
+  name: string;
+  blocked: boolean;
+  confirm?: (options: ConfirmOptions) => Promise<boolean>;
+  leadDeviceId?: string;
+  controls: ReturnType<typeof useWorkerRuntimeFields>;
+}) {
+  const { t } = useTranslation();
+  const {
+    loaded, taskDeviceId, worker, draft, modelName, features, localId, catalogDeviceId, agentDevices,
+    pluginPicker, activePlugin, canReadGroups, groups, mode, permissionModes, permissionEditable,
+    modelEditable, modelLoading, permissionLoading, modelReadOnlyReason, readOnlyReason, displayAgent, vendorKey, permissionAgent,
+  } = controls;
   const fallbackMode = mode ? getPermissionModeLabel(t, mode, permissionModes ?? [], permissionAgent) : '—';
 
   const confirmFullAccess = confirm && (() => confirm({
@@ -137,7 +158,7 @@ export function ExistingWorkerRuntimeFields({ member, editor, name, blocked, lea
         {loaded?.read.pending && <p role="status" className="text-12 text-[var(--text-secondary)]">
           {t(`${baseKey}.deferred`)} · {loaded.read.pending.group ? loaded.read.binding?.routeName ?? loaded.read.pending.model : loaded.read.pending.model}
         </p>}
-        {modelEditable ? <>
+        {modelEditable && draft && features ? <>
           <ModelSelector
             purpose="task-config" unifiedPanel triggerVariant="field" popoverSide="bottom" engineIconOnly
             disabled={blocked} recordRecentUsage={false}
@@ -147,7 +168,6 @@ export function ExistingWorkerRuntimeFields({ member, editor, name, blocked, lea
             vendorKey={vendorKey} deviceId={catalogDeviceId}
             modelId={draft.model} currentProviderId={draft.providerId}
             effort={draft.effort ?? ''} fastMode={draft.fastMode}
-            fastModeConfigurable={['codex', 'pi']}
             agentDevice={draft.agentDeviceId ? {
               deviceId: draft.agentDeviceId,
               name: agentDevices.find(device => device.deviceId === draft.agentDeviceId)?.name ?? null,
@@ -204,19 +224,21 @@ export function ExistingWorkerRuntimeFields({ member, editor, name, blocked, lea
           />
           {features.engine ? <p className="text-12 text-[var(--text-secondary)]">{t(`${baseKey}.engineHint`)}</p>
             : <p className="text-12 text-[var(--text-secondary)]">{t(`${baseKey}.switchUnsupported`)}</p>}
-          <div className="flex justify-end">
-            <Button type="button" size="sm" variant="secondary" loading={editor.saving === 'runtime'}
-              disabled={blocked || !editor.runtimeDirty} onClick={() => void editor.save('runtime')}>
-              {t(`${baseKey}.saveRuntime`)}
-            </Button>
-          </div>
         </> : <>
           <RuntimeValues member={member} editor={editor} leadDeviceId={leadDeviceId} />
-          <p className="text-12 text-[var(--text-secondary)]" role={editor.loading ? 'status' : undefined}>{reason}</p>
+          <p className="text-12 text-[var(--text-secondary)]" role={modelLoading ? 'status' : undefined}>{t(`${baseKey}.${modelLoading ? 'loading' : modelReadOnlyReason}`)}</p>
           {editor.loadError && <div>
             <Button type="button" size="sm" variant="secondary" disabled={blocked} onClick={editor.retryLoad}>{t('commonUi.retry')}</Button>
           </div>}
         </>}
+        {(modelEditable || editor.runtimeDirty) && <div className="flex flex-wrap justify-end gap-2">
+          <Button type="button" size="sm" variant="secondary" tone="quiet"
+            disabled={blocked || !editor.runtimeDirty} onClick={editor.discardRuntime}>{t(`${baseKey}.discard`)}</Button>
+          <Button type="button" size="sm" variant="secondary" loading={editor.saving === 'runtime'}
+            disabled={blocked || !modelEditable || !editor.runtimeDirty} onClick={() => void editor.save('runtime')}>
+            {t(`${baseKey}.saveRuntime`)}
+          </Button>
+        </div>}
         <Feedback value={editor.runtimeFeedback} />
       </section>
       <section className="grid gap-2 border-t border-[var(--border-default)] pt-3" aria-label={t('orca.createWorker.permissionLabel')}>
@@ -229,17 +251,18 @@ export function ExistingWorkerRuntimeFields({ member, editor, name, blocked, lea
             pluginEngineModes={permissionAgent === 'acp' ? permissionModes : undefined}
             disabled={blocked}
           />
-          <div className="flex justify-end">
-            <Button type="button" size="sm" variant="secondary" loading={editor.saving === 'permission'}
-              disabled={blocked || !editor.permissionDirty}
-              onClick={() => void editor.save('permission', confirmFullAccess)}>
-              {t(`${baseKey}.savePermission`)}
-            </Button>
-          </div>
         </> : <>
           <p className="text-13">{fallbackMode}</p>
-          <p className="text-12 text-[var(--text-secondary)]">{reason}</p>
+          <p className="text-12 text-[var(--text-secondary)]">{t(`${baseKey}.${permissionLoading ? 'loading' : readOnlyReason}`)}</p>
         </>}
+        {(permissionEditable || editor.permissionDirty) && <div className="flex flex-wrap justify-end gap-2">
+          <Button type="button" size="sm" variant="secondary" tone="quiet"
+            disabled={blocked || !editor.permissionDirty} onClick={editor.discardPermission}>{t(`${baseKey}.discard`)}</Button>
+          <Button type="button" size="sm" variant="secondary" loading={editor.saving === 'permission'}
+            disabled={blocked || !permissionEditable || !editor.permissionDirty} onClick={() => void editor.save('permission', confirmFullAccess)}>
+            {t(`${baseKey}.savePermission`)}
+          </Button>
+        </div>}
         <Feedback value={editor.permissionFeedback} />
       </section>
     </>

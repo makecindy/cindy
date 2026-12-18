@@ -24632,6 +24632,7 @@
     },
     "teamView": {
       "existingEdit": {
+        "contextConfirmationRequired": "Jendela konteks model baru lebih kecil. Buka tugas anggota ini untuk mengganti model. Perubahan Anda tetap tersedia.",
         "runtime": "Konfigurasi runtime",
         "saveRuntime": "Simpan konfigurasi runtime",
         "savePermission": "Simpan izin",

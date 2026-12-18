@@ -7,7 +7,7 @@ import { Tip } from '@/components/ui/tooltip';
 import { formatWorkerTeamName } from './workerLabel';
 import { BUILTIN_WORKER_ROLES } from './workerTemplates';
 import { workerIdentityFields, validateWorkerIdentityEdit } from './workerIdentityEdit';
-import { ExistingWorkerRuntimeFields } from './ExistingWorkerRuntimeFields';
+import { ExistingWorkerRuntimeFields, useWorkerRuntimeFields } from './ExistingWorkerRuntimeFields';
 import type { ExistingWorkerRuntimeState } from './useExistingWorkerRuntime';
 import type { WorkerTeamExistingMember } from './workerTeamDraft';
 
@@ -45,6 +45,9 @@ export function ExistingWorkerEditor({
 }) {
   const { t } = useTranslation();
   const inputId = useId();
+  const controls = useWorkerRuntimeFields(member, runtimeEditor, leadDeviceId);
+  const readOnly = !fields && !controls.modelEditable && !controls.permissionEditable
+    && !controls.modelLoading && !controls.permissionLoading;
   const unsaved = dirty || runtimeEditor.runtimeDirty || runtimeEditor.permissionDirty;
   const validation = fields && member.identity ? validateWorkerIdentityEdit(fields, member.identity) : null;
   const inputStyle = 'h-9 min-w-0 w-full rounded-lg border border-[var(--border-default)] bg-[var(--surface-elevated)] px-2.5 text-13 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]';
@@ -58,9 +61,9 @@ export function ExistingWorkerEditor({
               <ArrowUp size={15} aria-hidden />
             </Button>
           </Tip>
-          <h2 className="min-w-0 flex-1 text-16 font-semibold">{t(fields || runtimeEditor.available ? 'orca.teamView.existingEdit.title' : 'orca.teamView.existingEdit.details')}</h2>
-          {((!fields && !runtimeEditor.available) || unsaved) && <span className="rounded-full bg-[var(--surface-chip)] px-2 py-0.5 text-11 text-[var(--text-secondary)]">
-            {t(unsaved ? 'orca.teamView.existingEdit.unsaved' : 'orca.teamView.existingEdit.readOnly')}
+          <h2 className="min-w-0 flex-1 text-16 font-semibold">{t(readOnly ? 'orca.teamView.existingEdit.details' : 'orca.teamView.existingEdit.title')}</h2>
+          {(readOnly || unsaved) && <span className="rounded-full bg-[var(--surface-chip)] px-2 py-0.5 text-11 text-[var(--text-secondary)]">
+            {t(readOnly ? 'orca.teamView.existingEdit.readOnly' : 'orca.teamView.existingEdit.unsaved')}
           </span>}
         </div>
         <p className="mt-1 flex items-center gap-1.5 text-12 text-[var(--text-secondary)]">
@@ -103,10 +106,10 @@ export function ExistingWorkerEditor({
         {error && <p role="alert" className="text-12 text-[var(--error-fg)]">{error}</p>}
         <div className="flex flex-wrap justify-end gap-2">
           <Button type="button" size="sm" variant="secondary" tone="quiet" disabled={!dirty || blocked} onClick={onDiscard}>{t('orca.teamView.existingEdit.discard')}</Button>
-          <Button type="button" size="sm" variant="cta" palette="confirmation" loading={busy} disabled={!canSave} onClick={onSave}>{t('orca.teamView.existingEdit.save')}</Button>
+          <Button type="button" size="sm" variant="secondary" loading={busy} disabled={!canSave} onClick={onSave}>{t('orca.teamView.existingEdit.save')}</Button>
         </div>
       </>}
-      <ExistingWorkerRuntimeFields member={member} editor={runtimeEditor} name={name} blocked={blocked} leadDeviceId={leadDeviceId} confirm={confirm} />
+      <ExistingWorkerRuntimeFields member={member} editor={runtimeEditor} controls={controls} name={name} blocked={blocked} leadDeviceId={leadDeviceId} confirm={confirm} />
       <div className="grid gap-2 border-t border-[var(--border-default)] pt-3">
         <h3 className="flex items-center gap-1.5 text-12 text-[var(--text-secondary)]">
           <LockKeyhole size={13} aria-hidden />{t('orca.teamView.existingEdit.fixed')}

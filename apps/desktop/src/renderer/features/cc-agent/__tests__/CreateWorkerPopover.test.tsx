@@ -71,6 +71,7 @@ import { createOrcaEnableRequest, type OrcaMemberCreationResult } from '../orcaM
 import { createSingleOrcaWorker } from '../createSingleOrcaWorker';
 import { OrcaTeamEnableChatCard, OrcaTeamCardActionsContext } from '../OrcaTeamEnableChatCard';
 import { useOrcaWorkerCreationDialog } from '../useOrcaWorkerCreationDialog';
+import { useExistingWorkerRuntime } from '../useExistingWorkerRuntime';
 import { WorkerListToolbar } from '../RolePillDropdown';
 import { snapshotWorkerTeamAppend } from '../workerTeamAppend';
 import { restoreWorkerTeamFavoriteMember, snapshotWorkerTeamMember } from '../workerTeamFavoriteDraft';
@@ -78,7 +79,7 @@ import { newTaskWorkerTeamDraftScope, readWorkerTeamDraftMemory, useWorkerTeamDr
 import { createWorkerDraft } from '../workerFormDraft';
 import { NEW_MAKER_DRAFT_KEY } from '../newMakerDraftKeys';
 import { useStopOrcaCollabWithoutNavigation } from '../hooks/useStopOrcaCollab';
-import { clearWorkerProjectionStore, refreshWorkerCreationState, type WorkerInfo } from '../hooks/workerProjectionStore';
+import { clearWorkerProjectionStore, refreshWorkerCreationState, revalidateWorkersProjection, type WorkerInfo } from '../hooks/workerProjectionStore';
 import type { WorkerTeamCanvas, WorkerTeamDraft } from '../workerTeamDraft';
 
 const mocks = vi.hoisted(() => ({
@@ -3136,6 +3137,77 @@ describe('CreateWorkerPopover', () => {
     await expect(view!.dialog.appendMemberRuntime!.run(member.workerId, () => true, true, write)).rejects.toThrow('scope');
     expect(write).not.toHaveBeenCalled();
   });
+
+  it.each(['archive teammate', 'archive selected', 'change task'] as const)(
+    'preserves or invalidates the selected Worker draft on roster changes: %s', async scenario => {
+      const leadSessionId = 'roster-edit-lead';
+      const member = { id: 'member-a', sessionId: 'task-a', leadSessionId, teamId: 'team', role: 'developer', status: 'idle',
+        session: { permissionMode: 'auto' } };
+      const teammate = { ...member, id: 'member-b', sessionId: 'task-b', role: 'reviewer' };
+      let rows = [member, teammate];
+      const setPermissionMode = vi.fn(async () => {});
+      (window as unknown as { electronAPI: unknown }).electronAPI = {
+        localDb: {
+          orcaWorkflows: {
+            listWorkersByLeads: async () => ({ [leadSessionId]: rows }),
+            getCollaborationSettings: async () => ({ workerHardLimit: 8, workerSoftLimit: 6 }),
+          },
+          sessions: {
+            get: async (id: string) => ({
+              id, status: 'active', source: 'desktop', orcaRole: 'worker', orcaLeadSessionId: leadSessionId,
+              workingDir: '/demo/project', agentKind: 'codex', model: 'nova', effort: 'low', permissionMode: 'ask',
+            }),
+          },
+        },
+        maker: { getSessionAgentSwitchIntent: async () => null, setPermissionMode },
+        modelGroups: { getSessionBinding: async () => null },
+      };
+      let view: ReturnType<typeof useOrcaWorkerCreationDialog>;
+      let editor!: ReturnType<typeof useExistingWorkerRuntime>;
+      function Harness() {
+        const [open, setOpen] = useState(false);
+        view = useOrcaWorkerCreationDialog({
+          leadSessionId, leadTitle: 'Lead', deviceId: null, viewVisible: true, open, setOpen,
+          refreshCreationState: () => refreshWorkerCreationState(leadSessionId),
+        });
+        const selected = view.dialog.appendTeam?.existingMembers.find(item => item.id === member.id);
+        editor = useExistingWorkerRuntime(selected ? view.dialog.appendMemberRuntime : undefined, selected?.id);
+        return null;
+      }
+      render(<Harness />);
+      await act(async () => { await view.openCreate('team'); });
+      await waitFor(() => expect(editor.loaded?.target.sessionId).toBe('task-a'));
+      expect(view!.dialog.appendTeam?.existingMembers.find(item => item.id === member.id)?.permissionMode).toBeUndefined();
+      const opening = view!.dialog.appendMemberRuntime!.key;
+      act(() => {
+        editor.changeRuntime({ ...editor.runtime!, model: 'other-model' });
+        editor.changePermission('bypassPermissions');
+      });
+      const confirm = Promise.withResolvers<boolean>();
+      const confirming = vi.fn(() => confirm.promise);
+      let save: Promise<void>;
+      act(() => { save = editor.save('permission', confirming); });
+      await waitFor(() => expect(confirming).toHaveBeenCalledOnce());
+      rows = scenario === 'archive teammate' ? [member] : scenario === 'archive selected'
+        ? [teammate] : [{ ...member, sessionId: 'new-task-a' }, teammate];
+      await act(async () => { await revalidateWorkersProjection(leadSessionId); });
+      expect(view!.dialog.appendMemberRuntime!.key).toBe(opening);
+      if (scenario === 'archive teammate') {
+        expect(editor.runtime?.model).toBe('other-model');
+        expect(editor.permission).toBe('bypassPermissions');
+        await act(async () => { confirm.resolve(false); await save; });
+        expect(editor.runtimeDirty).toBe(true);
+        expect(editor.permissionDirty).toBe(true);
+      } else {
+        await act(async () => { confirm.resolve(true); await save; });
+        expect(editor.runtimeDirty).toBe(false);
+        expect(editor.permissionDirty).toBe(false);
+        if (scenario === 'change task') await waitFor(() => expect(editor.loaded?.target.sessionId).toBe('new-task-a'));
+        else expect(editor.loaded).toBeUndefined();
+      }
+      expect(setPermissionMode).not.toHaveBeenCalled();
+    },
+  );
 
   it('shows a refusal when the single-member queue cannot start without bypassing it', async () => {
     const onCreate = vi.fn();

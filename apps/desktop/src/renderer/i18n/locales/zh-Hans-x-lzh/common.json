@@ -24532,6 +24532,7 @@
     },
     "teamView": {
       "existingEdit": {
+        "contextConfirmationRequired": "新模型之上下文窗口较小。请入此成员差事更换模型，所改已留。",
         "runtime": "运行之设",
         "saveRuntime": "存运行之设",
         "savePermission": "存权限",

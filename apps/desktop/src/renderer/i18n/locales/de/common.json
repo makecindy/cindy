@@ -24674,6 +24674,7 @@
     },
     "teamView": {
       "existingEdit": {
+        "contextConfirmationRequired": "Das neue Modell hat ein kleineres Kontextfenster. Öffne die Aufgabe dieses Mitglieds, um das Modell zu wechseln. Deine Änderungen bleiben erhalten.",
         "runtime": "Laufzeitkonfiguration",
         "saveRuntime": "Laufzeitkonfiguration speichern",
         "savePermission": "Berechtigungen speichern",

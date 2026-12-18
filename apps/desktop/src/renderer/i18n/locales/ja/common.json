@@ -24532,6 +24532,7 @@
     },
     "teamView": {
       "existingEdit": {
+        "contextConfirmationRequired": "新しいモデルのコンテキストウィンドウは小さくなります。このメンバーのタスクを開いてモデルを切り替えてください。変更内容は保持されています。",
         "runtime": "実行設定",
         "saveRuntime": "実行設定を保存",
         "savePermission": "権限を保存",

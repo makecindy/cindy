@@ -29,6 +29,11 @@ export type WorkerRuntimeSelection = {
   group: ModelGroupSelection | null;
 };
 export type WorkerRuntimeDecision = 'effective' | 'deferred';
+type WorkerRuntimeWrite = {
+  decision: WorkerRuntimeDecision;
+  selection: WorkerRuntimeSelection;
+  stagedGroup?: true;
+};
 export type WorkerRuntimeRead = {
   session: Session;
   effective: WorkerRuntimeSelection;
@@ -41,6 +46,8 @@ export type WorkerRuntimeRead = {
 export class WorkerRuntimeUnavailable extends Error {
   constructor(readonly reason: WorkerRuntimeReason) { super(reason); }
 }
+
+export class WorkerRuntimeContextConfirmationRequired extends Error {}
 
 export class WorkerRuntimePartial extends Error {
   constructor(readonly cause?: unknown) { super('Worker runtime partially saved'); }
@@ -166,7 +173,8 @@ export async function readWorkerRuntimeFeatures(target: WorkerRuntimeTarget, kin
   const caps = await window.electronAPI.deviceLink.invoke(
     target.deviceId, 'maker:get-capabilities', [kind === 'acp' ? 'codex' : kind],
   );
-  return workerRuntimeFeatures(target, caps && typeof caps === 'object' ? caps as RuntimeCapabilities : null);
+  if (!caps || typeof caps !== 'object' || Array.isArray(caps)) throw new WorkerRuntimeUnavailable('loadFailed');
+  return workerRuntimeFeatures(target, caps as RuntimeCapabilities);
 }
 
 export function workerRuntimeFeatures(
@@ -196,6 +204,30 @@ export function sameWorkerRuntime(a: WorkerRuntimeSelection, b: WorkerRuntimeSel
     && a.effort === b.effort && a.fastMode === b.fastMode && sameWorkerModelGroup(a.group, b.group);
 }
 
+export function confirmWorkerRuntimeWrite(
+  read: WorkerRuntimeRead, write: WorkerRuntimeWrite,
+): WorkerRuntimeDecision {
+  const selection = write.selection;
+  const matches = (candidate: WorkerRuntimeSelection) =>
+    sameWorkerRuntime({
+      ...candidate,
+      providerId: selection.providerId === null ? null : candidate.providerId,
+      effort: selection.effort ? candidate.effort : selection.effort,
+    }, selection);
+  if ((read.pending && matches(read.pending))
+    || (write.stagedGroup && read.binding?.pendingSwitch && sameWorkerModelGroup(read.binding.selection, selection.group))) {
+    return 'deferred';
+  }
+  if (matches(read.effective)) return 'effective';
+  throw new Error('[CONFLICT]');
+}
+
+function requireFinalWindowConfirmation(receipt: object | undefined | null) {
+  if (receipt && 'contextWindowConfirmationRequired' in receipt) {
+    throw new WorkerRuntimeContextConfirmationRequired();
+  }
+}
+
 type Check = () => Promise<void>;
 type Features = ReturnType<typeof workerRuntimeFeatures>;
 
@@ -212,9 +244,10 @@ async function writeSelection(
   if (switches) {
     await check();
     const args = [sessionId, next.agentKind, next.model, next.providerId, next.effort ?? '', next.fastMode] as const;
-    const result = relocate
+    const result = relocate || (next.agentKind === 'acp' && next.agentDeviceId !== null)
       ? await api.switchSessionAgent(...args, { agentDeviceId: next.agentDeviceId })
       : await api.switchSessionAgent(...args);
+    requireFinalWindowConfirmation(result);
     if (result?.sameEngineSuperseded) throw new Error('[CONFLICT]');
     if (result?.deferred) return 'deferred';
     if (!result?.engineReady) {
@@ -234,6 +267,7 @@ async function writeSelection(
     const result = await api.setModel(sessionId, next.model, next.providerId, revision, {
       effort: next.effort, fastMode: next.agentKind === 'acp' ? false : next.fastMode,
     });
+    requireFinalWindowConfirmation(result);
     if (result?.superseded) throw new Error('[CONFLICT]');
     return result?.deferred ? 'deferred' : 'effective';
   }
@@ -243,6 +277,7 @@ async function writeSelection(
     if (modelChanged) {
       await check();
       const result = await api.setModel(sessionId, next.model, next.providerId);
+      requireFinalWindowConfirmation(result);
       if (result?.superseded) throw new Error('[CONFLICT]');
       if (result?.deferred) {
         if (effortChanged || speedChanged) throw new WorkerRuntimePartial();
@@ -269,9 +304,9 @@ async function writeSelection(
 export async function saveWorkerRuntime(
   target: WorkerRuntimeTarget, read: WorkerRuntimeRead, desired: WorkerRuntimeSelection,
   features: Features, check: Check,
-): Promise<WorkerRuntimeDecision> {
+): Promise<WorkerRuntimeWrite> {
   const { deviceId, sessionId } = target;
-  let next = desired;
+  let next = desired.agentKind === 'acp' ? { ...desired, fastMode: false as const } : desired;
   const group = desired.group;
   const bindingChanged = !sameWorkerModelGroup(read.binding?.selection ?? null, group);
   if ((group || bindingChanged) && read.groupSupport !== 'available') throw new WorkerRuntimeUnavailable('unsupported');
@@ -293,7 +328,7 @@ export async function saveWorkerRuntime(
       agentDeviceId: result.route.agentDeviceId ?? null,
       effort: result.route.effort ?? null,
       fastMode: result.route.agentKind === 'acp' ? false : result.route.fastMode ?? false,
-      group,
+      group: selection,
     };
     if ((!sameWorkerModelLocation(next, read.effective) && !features.engine)
       || (next.agentDeviceId !== read.effective.agentDeviceId && !features.relocate)) {
@@ -306,7 +341,7 @@ export async function saveWorkerRuntime(
       await check();
       const staged = await writeBinding({ sessionId, selection, deferSelection: context });
       if (!staged?.deferred) throw new Error('[PRECONDITION_FAILED]');
-      return 'deferred';
+      return { decision: 'deferred', selection: next, stagedGroup: true };
     }
     decision = await writeSelection(target, read.effective, next, !!read.pending && !sameWorkerRuntime(read.pending, next), features, check);
     try {
@@ -317,21 +352,23 @@ export async function saveWorkerRuntime(
       if (!bound) throw new WorkerRuntimePartial();
       if (result.decisionId) {
         await check();
-        if (deviceId) await window.electronAPI.deviceLink.invoke(deviceId, 'model-groups:commit', [result.decisionId]);
-        else await window.electronAPI.modelGroups.commit(result.decisionId);
+        const committed = deviceId
+          ? await window.electronAPI.deviceLink.invoke(deviceId, 'model-groups:commit', [result.decisionId])
+          : await window.electronAPI.modelGroups.commit(result.decisionId);
+        if (committed !== true) throw new WorkerRuntimePartial();
       }
     } catch (error) {
       if (error instanceof WorkerRuntimePartial) throw error;
       throw new WorkerRuntimePartial(error);
     }
-    return decision;
+    return { decision, selection: next };
   }
 
   decision = await writeSelection(target, read.effective, next, !!read.pending, features, check);
   if (bindingChanged) {
     try {
       await check();
-      if (!await readBinding(target)) return decision;
+      if (!await readBinding(target)) return { decision, selection: next };
       await check();
       const result = deviceId
         ? await window.electronAPI.deviceLink.invoke(deviceId, 'model-groups:unbind-session', [{ sessionId }]) as { unbound?: boolean }
@@ -342,5 +379,5 @@ export async function saveWorkerRuntime(
       throw new WorkerRuntimePartial(error);
     }
   }
-  return decision;
+  return { decision, selection: next };
 }

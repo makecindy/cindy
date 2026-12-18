@@ -1070,7 +1070,11 @@ export function WorkerTeamView({
                 <Button type="button" size="xs" variant="secondary" tone="quiet"
                   className="relative z-raised -me-1.5 size-6 shrink-0 px-0"
                   aria-label={archiveLabel} disabled={archivingExistingMember || savingExisting}
-                  onClick={() => requestLeaveExisting(() => onArchiveExistingMember?.(member.id))}>
+                  onClick={() => {
+                    const archive = () => onArchiveExistingMember?.(member.id);
+                    if (existing?.id === member.id) requestLeaveExisting(archive);
+                    else if (!identityRequest.current && !runtimeEditor.pending()) archive();
+                  }}>
                   <Archive size={13} aria-hidden />
                 </Button>
               </Tip>}

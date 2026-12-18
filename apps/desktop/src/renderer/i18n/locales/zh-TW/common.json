@@ -24532,6 +24532,7 @@
     },
     "teamView": {
       "existingEdit": {
+        "contextConfirmationRequired": "新模型的上下文視窗較小。請開啟該成員的任務切換模型，本次修改已保留。",
         "runtime": "執行設定",
         "saveRuntime": "儲存執行設定",
         "savePermission": "儲存權限",
