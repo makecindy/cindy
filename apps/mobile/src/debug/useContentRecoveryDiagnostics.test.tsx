@@ -9,6 +9,7 @@ const native = vi.hoisted(() => ({
   currentState: 'active',
   listeners: new Set<(state: string) => void>(),
   log: vi.fn(),
+  health: vi.fn(),
 }));
 vi.mock('react-native', () => ({ AppState: {
   get currentState() { return native.currentState; },
@@ -22,6 +23,7 @@ vi.mock('expo-router', () => ({
     useEffect(() => native.focused ? callback() : undefined, [callback, native.focused]);
   },
 }));
+vi.mock('./structuredDiagnosticEvents', () => ({ recordMobileHealth: native.health }));
 vi.mock('./mobileDebugLog', () => ({ mobileDebugLog: native.log }));
 
 let now = 0;
@@ -49,6 +51,7 @@ beforeEach(() => {
   native.focused = true;
   native.currentState = 'active';
   native.log.mockClear();
+  native.health.mockClear();
   native.listeners.clear();
   container = document.createElement('div');
   root = createRoot(container);
@@ -56,6 +59,7 @@ beforeEach(() => {
 afterEach(() => {
   act(() => root.unmount());
   expect(native.listeners.size).toBe(0);
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -110,4 +114,21 @@ it('records zero visible wait when recovery begins and ends entirely in the back
   now = 10000;
   render('recovered');
   expect(last()).toEqual({ state: 'recovered', elapsedMs: 0, foregroundElapsedMs: 0, wallElapsedMs: 10000 });
+});
+
+it('reports once while still waiting after ten seconds on screen, excluding background time', () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  render('syncing');
+  now = 3000;
+  lifecycle('background');
+  now = 103000;
+  vi.advanceTimersByTime(103000);
+  expect(native.health).not.toHaveBeenCalled();
+  lifecycle('active');
+  now += 7000;
+  vi.advanceTimersByTime(7000);
+  expect(native.health).toHaveBeenCalledExactlyOnceWith({ code: 'MOBILE_RECOVERY_SLOW', durationMs: 10000 });
+  render('recovered');
+  expect(native.health).toHaveBeenCalledTimes(1);
+  expect(vi.getTimerCount()).toBe(0);
 });
