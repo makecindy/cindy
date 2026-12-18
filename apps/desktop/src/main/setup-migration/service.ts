@@ -80,7 +80,10 @@ export interface SetupDeviceFact {
 }
 
 export interface PersistedSetupMigrationState {
-  lastRun: { sourceDeviceId?: string; sourceName: string; finishedAt: number; checklist: SetupMigrationChecklistItem[] } | null;
+  lastRun: {
+    sourceDeviceId?: string; sourceName: string; finishedAt: number; checklist: SetupMigrationChecklistItem[];
+    applyReceipt?: string;
+  } | null;
   suggestionDismissed: boolean;
   pendingMigrationOffer?: boolean;
 }
@@ -481,7 +484,9 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
     owner: string, senderId: number, scope?: SetupActionScope, authorize?: StoredPlan['authorize']) {
     const check = () => requireCurrent(owner, scope?.assertCurrent);
     check();
-    const execute = deps.executionRoot ? await captureSetupExecution(deps.executionRoot, check) : undefined;
+    const execute = deps.executionRoot ? await captureSetupExecution(deps.executionRoot, check,
+      () => deps.ownerKey() === owner ? deps.readState().lastRun?.applyReceipt ?? null : setupError('SETUP_PLAN_EXPIRED', 'The signed-in account changed'))
+      : undefined;
     check();
     if (deps.hostClient && deps.executionRoot && !authorize) setupError('SETUP_PLAN_EXPIRED', 'Original window required');
     if (authorize && !execute) setupError('PRECONDITION_FAILED', 'Migration storage unavailable');
@@ -634,7 +639,7 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
         check();
       }
       if (deps.ownerKey() === owner && current) {
-        const save = (prior: PersistedSetupMigrationState) => ({
+        const save = (prior: PersistedSetupMigrationState, applyReceipt?: string) => ({
           ...prior,
           pendingMigrationOffer: false,
           lastRun: {
@@ -642,15 +647,16 @@ export function createSetupMigrationService(deps: SetupMigrationServiceDeps) {
             sourceName: stored.plan.source.name,
             finishedAt: deps.now(),
             checklist,
+            ...(applyReceipt ? { applyReceipt } : {}),
           },
         });
         if (execution) {
           if (!deps.updateState) setupError('SETUP_PLAN_EXPIRED', 'Migration writer unavailable');
-          await execution.finishSummary(publish => deps.updateState!(prior => {
+          await execution.finishSummary((publish, receipt) => deps.updateState!(prior => {
             if (!isDeepStrictEqual(prior.lastRun, current.lastRun)) {
               setupError('SETUP_PLAN_EXPIRED', 'Migration summary changed');
             }
-            return save(prior);
+            return save(prior, receipt);
           }, check, publish));
         } else await deps.writeState(save(current));
       }

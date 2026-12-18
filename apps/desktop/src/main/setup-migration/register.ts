@@ -172,6 +172,8 @@ function normalizeState(raw: unknown): PersistedSetupMigrationState {
       sourceName: typeof lastRunRaw.sourceName === 'string' ? lastRunRaw.sourceName.slice(0, 200) : '',
       finishedAt: typeof lastRunRaw.finishedAt === 'number' ? lastRunRaw.finishedAt : 0,
       checklist,
+      ...(typeof lastRunRaw.applyReceipt === 'string' && /^[a-f0-9-]{36}$/.test(lastRunRaw.applyReceipt)
+        ? { applyReceipt: lastRunRaw.applyReceipt } : {}),
     };
   }
   return {

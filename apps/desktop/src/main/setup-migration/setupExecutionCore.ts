@@ -18,7 +18,7 @@ export type SetupExecution = {
   pending(key: string): boolean;
   reconcile(key: string, target: string, readBack: () => Promise<boolean> | boolean): Promise<boolean>;
   effect<T>(key: string, work: (writer: SetupWriter) => T | Promise<T>, target?: string): Promise<T>;
-  finishSummary(save: (publishLocked: LockedPublication) => Promise<unknown>): Promise<void>;
+  finishSummary(save: (publishLocked: LockedPublication, receipt: string) => Promise<unknown>): Promise<void>;
 };
 type Receipt = {
   run: string;
@@ -97,11 +97,28 @@ function collect(previous: ReturnType<typeof read>) {
   return [...receipts.values()];
 }
 
+const SUMMARY = digest('summary');
+
+function settleSummaries(history: Receipt[], landed: string | null) {
+  const receipt = landed === null ? null : digest(landed);
+  for (const old of history) {
+    const summaries = old.effects.filter(entry => entry.key === SUMMARY && entry.result !== 'returned' && entry.target !== undefined);
+    if (!summaries.length) continue;
+    const confirmed = summaries.some(entry => entry.target === receipt && receipt === digest(old.run));
+    old.effects = old.effects.filter(entry => !summaries.includes(entry));
+    if (confirmed) {
+      old.effects.push({ key: SUMMARY, target: receipt!, result: 'returned' });
+      if (!old.effects.some(entry => entry.result === 'pending')) old.settled = true;
+    }
+  }
+}
+
 function blocked(): never {
   throw createIpcError('PRECONDITION_FAILED', 'Check the previous migration result before retrying');
 }
 
-export async function captureSetupExecution(root: () => string, current: () => void) {
+export async function captureSetupExecution(root: () => string, current: () => void,
+  readSummaryReceipt?: () => string | null) {
   current();
   const directory = root();
   const file = path.join(directory, 'setup-migration-apply.json');
@@ -196,6 +213,7 @@ export async function captureSetupExecution(root: () => string, current: () => v
         }
       };
       await check();
+      if (readSummaryReceipt) settleSummaries(history, readSummaryReceipt());
       publish();
       let open = true;
       let finished = false;
@@ -230,7 +248,7 @@ export async function captureSetupExecution(root: () => string, current: () => v
           return true;
         },
         async finishSummary(save) {
-          const entry = await reserve('summary');
+          const entry = await reserve('summary', run.run);
           let available = true;
           try {
             await save(async commit => {
@@ -245,7 +263,7 @@ export async function captureSetupExecution(root: () => string, current: () => v
                 publish();
                 finished = true;
               });
-            });
+            }, run.run);
             if (!finished) stale();
           } finally {
             available = false;
