@@ -9,6 +9,7 @@ private let switchGuideSize = NSSize(width: 196, height: 44)
 private let switchTargetGap: CGFloat = 28
 private let remoteDesktopBundle = "CindyRemoteDaemon.app"
 private let trackingInterval: TimeInterval = 0.16
+private let settingsPaneSettleInterval: TimeInterval = 3
 
 private enum GuideLocale: String {
     case zhCN = "zh-CN"
@@ -1243,15 +1244,22 @@ private struct SettingsTarget {
     private var process: pid_t?
     private var number: Int?
     private var page: String?
+    private var startedAt: Date?
 
-    mutating func accepts(pid: pid_t, window: Int, title: String?) -> Bool {
+    mutating func accepts(pid: pid_t, window: Int, title: String?, at now: Date = Date()) -> Bool {
         if let process, process != pid || number != window { return false }
-        process = pid
-        number = window
-        if let title, !title.isEmpty {
-            if let page { return page == title }
-            page = title
+        if process == nil {
+            process = pid
+            number = window
+            startedAt = now
         }
+        guard let title, !title.isEmpty else { return true }
+        if let page, page != title {
+            guard let startedAt, now.timeIntervalSince(startedAt) < settingsPaneSettleInterval else {
+                return false
+            }
+        }
+        page = title
         return true
     }
 }

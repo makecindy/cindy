@@ -7,12 +7,20 @@ private enum PermissionGuideHitTests {
             checks += 1
             if !condition { failures.append(message); print("FAIL: \(message)") }
         }
+        let start = Date(timeIntervalSinceReferenceDate: 0)
+        let settled = start.addingTimeInterval(settingsPaneSettleInterval)
         var target = SettingsTarget()
-        check(target.accepts(pid: 1, window: 10, title: "Screen Recording"), "first pane")
-        check(!target.accepts(pid: 1, window: 11, title: "Screen Recording"), "other window hidden")
-        check(!target.accepts(pid: 2, window: 10, title: nil), "other process hidden")
-        check(!target.accepts(pid: 1, window: 10, title: "Accessibility"), "other pane hidden")
-        check(target.accepts(pid: 1, window: 10, title: "Screen Recording"), "return to pane")
+        check(target.accepts(pid: 1, window: 10, title: "Screen Recording", at: start), "first pane")
+        check(!target.accepts(pid: 1, window: 11, title: "Screen Recording", at: start), "other window hidden")
+        check(!target.accepts(pid: 2, window: 10, title: nil, at: start), "other process hidden")
+        check(!target.accepts(pid: 1, window: 10, title: "Accessibility", at: settled), "other pane hidden")
+        check(target.accepts(pid: 1, window: 10, title: nil, at: settled), "missing title keeps pane")
+        check(target.accepts(pid: 1, window: 10, title: "Screen Recording", at: settled), "return to pane")
+        var navigating = SettingsTarget()
+        check(navigating.accepts(pid: 1, window: 10, title: "General", at: start), "previous pane accepted before navigation")
+        check(navigating.accepts(pid: 1, window: 10, title: "Screen Recording", at: start.addingTimeInterval(1)), "navigation updates bound pane")
+        check(!navigating.accepts(pid: 1, window: 10, title: "General", at: settled), "leaving navigated pane hidden")
+        check(navigating.accepts(pid: 1, window: 10, title: "Screen Recording", at: settled), "returning to navigated pane accepted")
         for appearance in [NSAppearance.Name.aqua, .darkAqua] {
             for origin in [NSPoint.zero, NSPoint(x: 37, y: 21)] {
                 let controller = PermissionCardController(
