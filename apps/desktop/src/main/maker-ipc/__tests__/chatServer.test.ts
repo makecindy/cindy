@@ -6393,6 +6393,29 @@ describe('Chat Server result delivery and refresh', () => {
     expect(capped).toBeGreaterThan(reset);
     expect(await revisions()).toEqual({ room: capped, messages: {} });
   });
+  it('refreshes the room reaction version on reconnect even with unchanged counts', async () => {
+    const first = await service.getGroup(roomId);
+    expect(first.ok).toBe(true);
+    await vi.advanceTimersByTimeAsync(2000);
+    const socket = fixture.sockets[0];
+    Object.defineProperty(socket, 'readyState', { value: 1 });
+    socket.emit('message', JSON.stringify({ type: 'ready' }));
+    await vi.advanceTimersByTimeAsync(0);
+    const online = await service.getGroup(roomId);
+    if (!online.ok) throw Error(online.message);
+    socket.emit('close');
+    await vi.advanceTimersByTimeAsync(500);
+    const reconnected = fixture.sockets.at(-1)!;
+    expect(reconnected).not.toBe(socket);
+    Object.defineProperty(reconnected, 'readyState', { value: 1 });
+    reconnected.emit('message', JSON.stringify({ type: 'ready' }));
+    await vi.advanceTimersByTimeAsync(0);
+    const renewed = await service.getGroup(roomId);
+    if (!renewed.ok) throw Error(renewed.message);
+    expect(renewed.group.reactionRevision).toBeGreaterThan(online.group.reactionRevision!);
+    expect(renewed.group.reactionRevisions).toEqual({});
+  });
+
   it('starts a recreated chat runtime above every reaction version the previous one handed out', async () => {
     let generation = 0;
     deps.captureOwnerScope = () => ({ generation }) as unknown as ReturnType<NonNullable<typeof deps.captureOwnerScope>>;
@@ -7289,6 +7312,43 @@ describe('Chat Server result delivery and refresh', () => {
       const plain = fixture.handle.mock.calls.length;
       expect(await send('latency-send-2')).toMatchObject({ ok: true });
       expect(routesSince(plain).sort()).toEqual([`GET /conversations/${roomId}/plans`, `GET /conversations/${roomId}/snapshot`, `POST /conversations/${roomId}/messages`]);
+    });
+
+    it('reuses the live roster and shares one members fallback across simultaneous reactor pages', async () => {
+      await live();
+      const previous = fixture.handle.getMockImplementation()!;
+      const otherActor = '30000000-0000-4000-8000-000000000099';
+      const rootId = '70000000-0000-4000-8000-000000000002';
+      const query = { groupId: roomId, messageId: rootId, emoji: '👍' };
+      const reactionRoute = `/conversations/${roomId}/messages/${rootId}/reactions`;
+      let actors = [selfId, botId];
+      let finishMembers: (() => void) | undefined;
+      fixture.handle.mockImplementation((route, method, body) => {
+        if (route.startsWith(reactionRoute + '?')) return { body: actors.map(actor_id => ({ actor_id })) };
+        if (route.endsWith('/members')) return new Promise(resolve => {
+          finishMembers = () => resolve({ body: [...snapshotOf().body.members,
+            { id: otherActor, kind: 'human', state: 'left', name: 'Ada' }] });
+        });
+        return previous(route, method, body);
+      });
+      const start = fixture.handle.mock.calls.length;
+      expect(await service.chatServer!.reactorsPage(query)).toMatchObject({ ok: true, reactors: [
+        { actorId: selfId, isSelf: true }, { actorId: botId, name: 'Bot' },
+      ] });
+      const expectedRoute = `GET ${reactionRoute}?emoji=%F0%9F%91%8D&limit=100`;
+      expect(routesSince(start)).toEqual([expectedRoute]);
+
+      actors = [selfId, otherActor];
+      const coldRoster = fixture.handle.mock.calls.length;
+      const reads = Promise.all([service.chatServer!.reactorsPage(query), service.chatServer!.reactorsPage(query)]);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(routesSince(coldRoster).sort()).toEqual([
+        `GET /conversations/${roomId}/members`, expectedRoute, expectedRoute,
+      ].sort());
+      finishMembers!();
+      for (const reply of await reads) expect(reply).toMatchObject({ ok: true, reactors: [
+        { actorId: selfId, isSelf: true }, { actorId: otherActor, name: 'Ada', formerMember: true },
+      ] });
     });
 
     it('reuses the live snapshot and coalesces local send notices with their echoes', async () => {

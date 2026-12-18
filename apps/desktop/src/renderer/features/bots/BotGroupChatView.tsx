@@ -2360,6 +2360,7 @@ function BotGroupChatContent({ groupId, direct }: { groupId: string; direct: boo
                   stepNumber={stepNumbers.get(message.id)}
                   members={members}
                   mentionLabels={mentionLabels}
+                  selfActorId={group.selfActorId}
                   locale={locale}
                   shareScope={shareScope}
                   sharing={sharing}

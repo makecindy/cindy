@@ -1995,6 +1995,7 @@ function installHostClientMode(): boolean {
   const hostIpcLog = createLogger('host-ipc');
   const ipcProxy = createHostIpcProxy({
     windows: hostWindowRoles,
+    waitForGuideConnection: signal => once(migrationConfirmations, 'guide-ready', { signal }).then(([stream]) => stream),
     readClientVersion: () => app.getVersion(), modelConnection: () => modelConnection, reconnectModelStream: () => eventBridge.reconnect(),
     isOwnerBoundaryPending: () => isAppSessionBoundaryPending() || authManager.getAuthState().ownerBoundaryPending === true,
     preconditionMessage: () => t('ipcError.PRECONDITION_FAILED'),
@@ -2563,7 +2564,10 @@ function installHostClientMode(): boolean {
     owner: projectWindowOwnerStamp,
     orcaMemberRefresh: memberRefresh,
     onWallpaperProgressReady: hostWindowRoles.ready,
-    onModelConnection: stream => { modelConnection = stream; },
+    onModelConnection: stream => {
+      modelConnection = stream;
+      if (stream) migrationConfirmations.emit('guide-ready', stream);
+    },
     onGitWatchStream: stream => { gitWatchClient.update(stream); projectSearch.update(stream); },
     onProjectSearch: projectSearch.forward,
     beforeEvents: async (signal, instanceId) => {
@@ -11380,7 +11384,7 @@ async function initializeReadyDesktop(): Promise<void> {
   );
   installTaskMoveHost();
   registerSharedTaskIpc(isSharedTaskAvailable, isSharedTaskRelayOnline, waitForSharedTaskRelay);
-  registerProviderShareIpc();
+  registerProviderShareIpc({ hostClientMode });
   configureSharedImageAccess({
     getReceivedShares, findReceivedShare, invoke: remoteBackgroundInvoke,
     captureOwner: () => {
