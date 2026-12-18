@@ -4029,6 +4029,73 @@ describe('CreateWorkerPopover', () => {
     expect(localCreate).not.toHaveBeenCalled();
   });
 
+  it.each(['close button', 'escape'] as const)(
+    'keeps passive reveal suppressed when a remote first team progress panel is dismissed with the %s', async via => {
+      vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
+      onTestFinished(() => { vi.unstubAllGlobals(); });
+      vi.stubEnv('DEV', true);
+      const lead = 'remote-first-dismiss-lead';
+      const host = 'remote-first-dismiss-device';
+      const viewId = 'remote-first-dismiss-view';
+      setDataOwnerGeneration('remote-first-dismiss-owner');
+      remoteProjectsStore.pinSessionOrigin(host, lead);
+      onTestFinished(() => {
+        setDataOwnerGeneration(null);
+        remoteProjectsStore.__resetPinnedOriginsForTest();
+        __resetStickySessionOriginForTest();
+        clearWorkerProjectionStore();
+      });
+      Object.assign(window.electronAPI, {
+        maker: { enableOrca: vi.fn(), listAvailableAgents: async () => ['codex'] },
+        localDb: { orcaWorkflows: {
+          getCollaborationSettings: async () => ({ workerHardLimit: 5, workerSoftLimit: 3 }),
+          listWorkersByLeads: async () => ({ lead: [] }),
+          getByLeadSession: async () => null,
+          createWorker: vi.fn(),
+        } },
+      });
+      const form: CreateWorkerForm = { role: 'developer', agent: 'codex', model: 'codex/gpt-5.5', providerId: null, initialTask: '' };
+      const teamMembers = [{ id: 'first', form, displayName: 'Developer' }];
+      const receipt = Promise.withResolvers<OrcaMemberCreationResult>();
+      const enableFirst = vi.fn(() => receipt.promise);
+      const run = orcaTeamEnableRuns.start({
+        translate: (key: string) => key,
+        leadSessionId: lead, leadDeviceId: host, remoteFirstTeam: true,
+        members: teamMembers,
+        enableFirst,
+        append: async () => ({
+          status: 'created', leadSessionId: lead, workerId: 'next-worker', workerSessionId: 'next-session',
+          label: 'developer', dispatched: false,
+        }),
+        readActiveTeamState: async () => ({ teamId: null, hardLimit: 5, workers: [] }),
+      }, { members: [], pinnedDevices: [], customRoles: [] }, undefined, { viewId })!;
+      await waitFor(() => expect(enableFirst).toHaveBeenCalledOnce());
+      render(<OrcaTeamEnableDialog viewId={viewId} eligible leadSessionId={lead} leadName="Remote Lead"
+        deviceId={host} remoteTeamDeviceId={host}
+        open={false} onClose={vi.fn()} onCreate={vi.fn()}
+        projectSelectionEnabled={false}
+        leadModel={{ agent: 'codex', model: 'codex/gpt-5.5' }} enableFirst={enableFirst}
+        onFirstCreated={vi.fn()} />);
+      const progress = await screen.findByRole('complementary', { name: 'orca.teamProgress.title' });
+      expect(within(progress).getByRole('progressbar').getAttribute('aria-valuenow')).toBe('0');
+      expect(orcaTeamEnableRuns.suppressesPassiveReveal(run)).toBe(false);
+      const user = userEvent.setup();
+      if (via === 'close button') await user.click(screen.getByRole('button', { name: 'orca.teamView.close' }));
+      else await user.keyboard('{Escape}');
+      await waitFor(() => expect(orcaTeamEnableRuns.getSnapshot().viewing).toBeNull());
+      expect(orcaTeamEnableRuns.suppressesPassiveReveal(run)).toBe(true);
+      expect(orcaTeamEnableRuns.tracksRemoteFirstEnable(lead, host)).toBe(true);
+      await act(async () => {
+        receipt.resolve({
+          status: 'created', leadSessionId: lead, workerId: 'first-worker', workerSessionId: 'first-session',
+          label: 'developer', dispatched: true,
+        });
+      });
+      await run.queue.start();
+      expect(orcaTeamEnableRuns.suppressesPassiveReveal(run)).toBe(true);
+      expect(orcaTeamEnableRuns.tracksRemoteFirstEnable(lead, host)).toBe(true);
+    });
+
   it('enables favorites for a local ACP Lead using the task computer snapshot', async () => {
     vi.stubEnv('DEV', true);
     const owner = 'local-acp-favorites';

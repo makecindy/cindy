@@ -845,7 +845,10 @@
     "loadReactorsFailed": "Não foi possível carregar quem reagiu",
     "unknownMember": "Membro",
     "you": "Você",
-    "formerMember": "Ex-membro"
+    "formerMember": "Ex-membro",
+    "remaining_many": "e mais {{count}} pessoas",
+    "remaining_one": "e mais {{count}} pessoa",
+    "remaining_other": "e mais {{count}} pessoas"
   },
   "failureHint": {
     "title": "Respostas com falha",

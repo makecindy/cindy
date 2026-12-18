@@ -112,6 +112,11 @@ export function RemoteDesktopPermissions() {
           </div>
         );
       })}
+      {!ready && bundle && status?.permissionAppName && (
+        <p className="text-12 text-[var(--settings-section-desc)]">
+          {t('remoteDesktop.standbyDragHint', { app })}
+        </p>
+      )}
       {!ready && bundle && (
         <Button
           variant="secondary"
@@ -131,7 +136,7 @@ export function RemoteDesktopPermissions() {
             }
           }}
         >
-          <span className="truncate">{t('remoteDesktop.revealCurrentApp', { app: bundle.split('/').pop() })}</span>
+          <span className="truncate">{t('remoteDesktop.revealCurrentApp', { app: status?.permissionAppName ?? bundle.split('/').pop() })}</span>
         </Button>
       )}
       <Button

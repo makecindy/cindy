@@ -1,3 +1,4 @@
+import { useVoiceSendPreview } from './useVoiceSendPreview';
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { Keyboard, PanResponder, Platform, StyleSheet, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
@@ -57,6 +58,7 @@ export interface ComposerHoldToTalk {
   tapOverlayAvailable: boolean;
   openTapOverlay(): boolean;
   element: ReactNode;
+  pendingSend: string | null;
   notice: HoldToTalkNotice | null;
   noticeText: string | null;
   clearNotice(): void;
@@ -87,6 +89,7 @@ export function useComposerHoldToTalk({
 }: ComposerHoldToTalkOptions): ComposerHoldToTalk {
   const { t, i18n } = useTranslation();
   const callActive = useSyncExternalStore(mobileVoiceCallStore.subscribe, voiceCallActive, voiceCallActive);
+  const { pendingSend, capture, release, clear, released } = useVoiceSendPreview();
   const [notice, setNotice] = useState<HoldToTalkNotice | null>(null);
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const onActionRef = useRef(onAction);
@@ -100,7 +103,7 @@ export function useComposerHoldToTalk({
   const hybridDriverRef = useRef(hybridDriver);
   hybridDriverRef.current = hybridDriver;
   const activeDriverRef = useRef<HoldToTalkHybridDriver | null>(null);
-  const holdGestureEnabled = enabled && !inputFocused;
+  const holdGestureEnabled = enabled && !inputFocused && pendingSend === null;
   const enabledRef = useRef(holdGestureEnabled);
   enabledRef.current = holdGestureEnabled;
 
@@ -136,10 +139,11 @@ export function useComposerHoldToTalk({
   }, []);
 
   const endHold = useCallback(() => {
+    clear();
     const notify = activeHoldNotifyRef.current;
     activeHoldNotifyRef.current = undefined;
     notify?.(false);
-  }, []);
+  }, [clear]);
 
   const deliverOutcome = useCallback((outcome: HoldToTalkOutcome) => {
     try {
@@ -174,7 +178,7 @@ export function useComposerHoldToTalk({
 
   const beginOverlayRun = useCallback((tapMode: boolean): string | null => {
     const driver = hybridDriverRef.current;
-    if (!driver || voiceCallActive() || !isMobileRealtimeAudioAvailable() || isMobileVoiceOverlayActive()) {
+    if (activeSessionIdRef.current || !driver || voiceCallActive() || !isMobileRealtimeAudioAvailable() || isMobileVoiceOverlayActive()) {
       return null;
     }
     const seq = ++runSeqRef.current;
@@ -215,6 +219,11 @@ export function useComposerHoldToTalk({
           void driver.pauseForLimit?.().catch(() => undefined);
           return;
         }
+        if (kind === 'send') {
+          if (!tapMode) playHaptic('selection');
+          release();
+          dismissMobileVoiceOverlay(sessionId);
+        }
         void driver.finish(kind).then((outcome) => {
           if (runSeqRef.current !== seq) return;
           cleanupOverlayRun();
@@ -238,7 +247,8 @@ export function useComposerHoldToTalk({
     const overlaySink: HoldToTalkOverlaySink = {
       update: (input) => {
         if (runSeqRef.current !== seq) return;
-        updateMobileVoiceOverlay(sessionId, input);
+        capture(input);
+        if (!released.current) updateMobileVoiceOverlay(sessionId, input);
       },
       dismiss: () => {
         if (runSeqRef.current !== seq) return;
@@ -257,7 +267,7 @@ export function useComposerHoldToTalk({
     });
 
     return sessionId;
-  }, [clearNotice, deliverOutcome, endHold]);
+  }, [capture, clearNotice, deliverOutcome, endHold, release, released]);
 
   const openTapOverlay = useCallback((): boolean => {
     if (!canUseOverlay || !tapEnabled) return false;
@@ -367,6 +377,7 @@ export function useComposerHoldToTalk({
     tapOverlayAvailable: canUseOverlay && tapEnabled,
     openTapOverlay,
     element,
+    pendingSend,
     notice,
     noticeText: notice
       ? (notice === 'rateLimited' ? t('composer.voice.rateLimited') : t(`composer.holdToTalk.notice.${notice}`))

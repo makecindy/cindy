@@ -23,6 +23,7 @@ type Scope = RequestDocumentScope & { assertBeforeCommit(): void };
 
 const declarations = {
   'maker:bot-group:create': 'create',
+  'maker:bot-group:get': 'read',
   'maker:bot-group:update': 'manage',
   'maker:bot-group:set-members': 'manage',
   'maker:bot-group:delete': 'leave',
