@@ -7,6 +7,8 @@ import { isManagedWorktreePath } from './safety';
 import { isManagedWorktreeBranchForName } from '../../shared/managedWorktreeBranches';
 import type { WorktreeMeta } from './types';
 import { withWorktreeRecycleSlot } from './recycleQueue';
+import { isReservationReleased } from './checkoutReservationCore';
+import { isPendingReservationRecycle } from './recycleRecordCore';
 import { deferRecycle, recycleFailureReason, isReferenceWaitReason, MAX_RECYCLE_FAILURES, recyclePolicy } from './recyclePolicy';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -591,6 +593,15 @@ export class WorktreeRecycleMaintenance {
             this.attempts.set(this.key(latest), { count: 0, checks: 0, notBefore: Infinity });
             continue;
           }
+          if (currentRow?.status === 'deleted' && latest.phase === 'pending' && latest.meta.pendingCommit
+            && !store.get(latest.meta.sessionId)) {
+            if (ownerRows.every(row => row.status === 'deleted') && await this.finishReleasedReservation(latest, db)) {
+              attempted = true;
+            } else {
+              this.chargeAttempt(record);
+            }
+            continue;
+          }
           this.chargeAttempt(record);
           charged = true;
           attempted = true;
@@ -616,7 +627,23 @@ export class WorktreeRecycleMaintenance {
       for (const record of records) this.chargeAttempt(record);
       log.warn('worktree references postponed', { code: (error as NodeJS.ErrnoException).code ?? 'unavailable' });
     }
-    if (attempted && !this.stopped) await this.options.onAttemptComplete?.();
+    if (!this.stopped && (attempted || records.some(record => this.isRetrySuspended(record)))) {
+      await this.options.onAttemptComplete?.();
+    }
+  }
+
+  private async finishReleasedReservation(candidate: WorktreeRecycleRecord, db: ReturnType<typeof getDbClient>): Promise<boolean> {
+    const { meta } = candidate;
+    const check = () => {
+      if (this.stopped || !this.options.isReady() || getDbClient() !== db) throw new Error('Worktree maintenance stopped');
+    };
+    return withWorktreeResourceLock(meta.path, async () => {
+      const record = await readRecycleRecord(meta.path);
+      if (!isPendingReservationRecycle(record, meta) || record.id !== candidate.id || !this.eligible(record, true)
+        || store.get(meta.sessionId) || await hasOtherGeneration(meta) || !(await isReservationReleased(meta, check))) return false;
+      await writeRecycleRecord({ ...record, phase: 'removed', reason: undefined }, undefined, check);
+      return true;
+    }, undefined, check);
   }
 }
 

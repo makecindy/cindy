@@ -1,4 +1,6 @@
 import { delegatedHostAuth } from './delegatedHostAuth.js';
+import { getActiveAttachedClientData, resolveBusinessUserDataDir } from './attachedClientDataCore.js';
+import { createScopedTtlCache } from './authSnapshotCache.js';
 import { isDefinitiveRefreshError } from './authRefreshError.js';
 import { clearActiveDesktopOrgSplash, syncDesktopOrgSplashCache } from './orgSplashCache.js';
 import { mapMembershipToAuthUser, type User, type CurrentUser } from '../shared/authUser.js';
@@ -463,6 +465,7 @@ export function receiveHostAuthState(state: AuthState): void {
     accountDeletionRestoredNoticePending = false;
     loginFlowState = null;
     canaryFlagStore.clear();
+    invalidateCanaryFlagCache();
   }
   if (state.isAuthenticated && state.user?.id) {
     commitVolatileAppSession('cloud', state.user.id);
@@ -481,6 +484,31 @@ let passiveLocalSignOut = false;
 let foreignDeviceLocalSignOut = false;
 
 const SAFE_STORAGE_DIR = () => path.join(app.getPath('userData'), 'safe-storage');
+
+const SNAPSHOT_DISK_CACHE_TTL_MS = 2_000;
+const accountDeletionReceiptPresenceCache = createScopedTtlCache<boolean>(SNAPSHOT_DISK_CACHE_TTL_MS);
+const canaryFlagCache = createScopedTtlCache<boolean>(SNAPSHOT_DISK_CACHE_TTL_MS);
+
+function invalidateAccountDeletionReceiptPresenceCache(): void {
+  accountDeletionReceiptPresenceCache.invalidate();
+}
+
+function invalidateCanaryFlagCache(): void {
+  canaryFlagCache.invalidate();
+}
+
+function readCachedCanaryFlag(): boolean {
+  const userData = app.getPath('userData');
+  const layout = getActiveAttachedClientData();
+  const profileDir = resolveBusinessUserDataDir(userData, layout);
+  const scopeKey = `${userData}\0${profileDir}\0${layout?.scope ?? ''}\0${getActiveAppSession().generation}`;
+  return canaryFlagCache.read(scopeKey, () => canaryFlagStore.read());
+}
+
+function hasCachedAccountDeletionReceipt(): boolean {
+  const scopeKey = `${SAFE_STORAGE_DIR()}\0${AUTH_REGION}\0${getActiveAppSession().generation}`;
+  return accountDeletionReceiptPresenceCache.read(scopeKey, () => readPersistedAccountDeletionReceipt() !== null);
+}
 
 const safeStorageIssueLogged = new Set<string>();
 let credentialEncryptionUnavailable = false;
@@ -666,6 +694,7 @@ function writeSafe(key: string, value: string): boolean {
   try {
     assertLifecycleWriteCurrent();
     atomicWriteFileSync(path.join(SAFE_STORAGE_DIR(), `${key}.enc`), encoded, { durable: true });
+    if (key === ACCOUNT_DELETION_RECEIPT_KEY) invalidateAccountDeletionReceiptPresenceCache();
     return true;
   } catch (err) {
     logSafeStorageIssueOnce('persist failed', key, err, { stage: 'io' });
@@ -833,6 +862,7 @@ function removeSafe(key: string): void {
     } catch {
     }
   }
+  if (key === ACCOUNT_DELETION_RECEIPT_KEY) invalidateAccountDeletionReceiptPresenceCache();
 }
 
 function commitWithClearedAccountDeletionReceipt(commit: () => void): void {
@@ -865,6 +895,8 @@ function commitWithClearedAccountDeletionReceipt(commit: () => void): void {
       throw new AuthApiError('CREDENTIAL_STORE_UNAVAILABLE', 503, 'Could not restore the previous account deletion receipt');
     }
     throw error;
+  } finally {
+    invalidateAccountDeletionReceiptPresenceCache();
   }
 }
 
@@ -2214,6 +2246,7 @@ function removeSafeIfUnchanged(key: string, expected: string): RemoveIfUnchanged
       fs.unlinkSync(`${filepath}.bak`);
     } catch {
     }
+    if (key === ACCOUNT_DELETION_RECEIPT_KEY) invalidateAccountDeletionReceiptPresenceCache();
     return 'deleted';
   } catch (err) {
     if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return 'deleted';
@@ -3005,7 +3038,10 @@ function scheduleCanaryFlagSync(input: {
       authEpoch: authStateEpoch,
       userId: currentUser?.id ?? null,
     }),
-    persistFlag: canaryFlagStore.sync,
+    persistFlag: (isCanary: boolean) => {
+      canaryFlagStore.sync(isCanary);
+      invalidateCanaryFlagCache();
+    },
   })
     .then((outcome) => {
       scheduleNonXdOrgBetaDefault({
@@ -3629,9 +3665,9 @@ function snapshotAuthState(): AuthState {
     ownerGeneration: appSession.generation,
     canEnterApp: appSession.mode !== 'signed-out' && !isOwnerChangeShellPending(),
     isAuthenticated: isCloudAuthenticated,
-    isCanary: currentUser !== null && canaryFlagStore.read(),
+    isCanary: currentUser !== null && readCachedCanaryFlag(),
     deviceId,
-    hasAccountDeletionReceipt: readPersistedAccountDeletionReceipt() !== null,
+    hasAccountDeletionReceipt: hasCachedAccountDeletionReceipt(),
     accountDeletionRestored: accountDeletionRestoredNoticePending,
     credentialStoreUnavailable: credentialStoreHealth.unavailable,
     recoveringSession: appSession.mode === 'signed-out' && isRecoveringSavedSession(),
@@ -3650,7 +3686,7 @@ function snapshotLoggedOutAuthState(ownerBoundaryPending = false): AuthState {
     isAuthenticated: false,
     isCanary: false,
     deviceId,
-    hasAccountDeletionReceipt: readPersistedAccountDeletionReceipt() !== null,
+    hasAccountDeletionReceipt: hasCachedAccountDeletionReceipt(),
     accountDeletionRestored: false,
     credentialStoreUnavailable: false,
     recoveringSession: !ownerBoundaryPending && isRecoveringSavedSession(),
@@ -3855,6 +3891,7 @@ function clearAuth(
   if (!isPassiveSharedUserDataInstance()) {
     clearActiveDesktopOrgSplash(app.getPath('userData'));
     canaryFlagStore.clear();
+    invalidateCanaryFlagCache();
   }
   clearPerAccountIntegrationsInBackground();
   if (!opts.deferSessionCommit) {
@@ -5772,6 +5809,7 @@ async function completeLogin(
                 acknowledgeInstanceLogin(outcome);
                 if (!isPassiveSharedUserDataInstance()) {
                   canaryFlagStore.clear();
+                  invalidateCanaryFlagCache();
                 }
                 commitCloudAppSession(currentUser.id, authRealmChanged);
                 pendingAuthRealm = null;

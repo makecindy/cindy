@@ -7,10 +7,13 @@ use std::{
 };
 use windows_sys::Win32::Foundation::GetLastError;
 use windows_sys::Win32::UI::{HiDpi::*, Input::KeyboardAndMouse::*, WindowsAndMessaging::*};
+mod clipboard;
 mod desktop;
 mod mute;
+mod editable;
 mod selection;
 mod privacy;
+mod standby;
 mod verify;
 
 static FAILED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -195,6 +198,21 @@ fn main() {
             }
             return;
         }
+        Some(flag @ ("--editable-check" | "--editable-at")) => {
+            let check = flag == "--editable-check";
+            let answer = match (check, editable::run(check)) {
+                (true, Ok(true)) => "editable-v1",
+                (false, Ok(true)) => "editable",
+                (false, Err(())) => std::process::exit(2),
+                _ => "other",
+            };
+            let _ = write_line(answer);
+            return;
+        }
+        Some("--privacy-screen-check") => return standby::run(true),
+        Some("--privacy-screen") => return standby::run(false),
+        Some("--clipboard-probe") => { let _ = write_line("clipboard-v1"); return; }
+        Some("--clipboard-transfer") => { clipboard::run(); return; }
         Some("--lock-screen") => {
             if !desktop::lock() { std::process::exit(2); }
             let _ = write_line("locked");
@@ -270,6 +288,7 @@ fn main() {
     });
     let mut keys = HashSet::new();
     let mut buttons = HashSet::new();
+    let report_desktop = std::env::args().nth(1).as_deref() == Some("--editable-input");
     let mut desktop = desktop::InputDesktop::new();
     if let Err(status) = desktop.bind() {
         let _ = write_line(&format!("error input_desktop {status}"));
@@ -295,8 +314,11 @@ fn main() {
         let Some(events) = input_batch(&line, desktop_changed, input_held) else {
             break;
         };
-        for e in events {
-            if desktop.bind() != Ok(false) {
+        let probe_button = report_desktop
+            && events.iter().any(|e| e["kind"] == "button" && e["button"] == 0);
+        let normal_before = probe_button && selection::require_normal_desktop().is_ok();
+        for (index, e) in events.into_iter().enumerate() {
+            if (index > 0 || probe_button) && desktop.bind() != Ok(false) {
                 break 'input;
             }
             if FAILED.load(std::sync::atomic::Ordering::SeqCst) {
@@ -373,7 +395,12 @@ fn main() {
         if FAILED.load(std::sync::atomic::Ordering::SeqCst) {
             break;
         }
-        if !write_line("ok") {
+        let reply = if normal_before && selection::require_normal_desktop().is_ok() {
+            "ok normal-desktop"
+        } else {
+            "ok"
+        };
+        if !write_line(reply) {
             break;
         }
     }

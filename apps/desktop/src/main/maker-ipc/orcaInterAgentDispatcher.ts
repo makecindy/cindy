@@ -199,6 +199,8 @@ export interface OrcaInterAgentDispatcherDeps<TSessionMeta> {
   hasSavedModelChoice?: (sessionId: string) => Promise<boolean>;
   applyPendingAgentSwitch?: (sessionId: string) => Promise<void>;
   hasPendingAgentSwitch?: (sessionId: string) => boolean;
+  hasLiveModelGroupRoute?: (sessionId: string) => Promise<boolean>;
+  prepareLiveModelGroupRoute?: (sessionId: string, hasImages: boolean) => Promise<unknown>;
   peekPendingHandoff?: (sessionId: string) => Promise<string | null>;
   consumePendingHandoff?: (sessionId: string) => void;
   steerControlInput?: (
@@ -732,6 +734,21 @@ export function createOrcaInterAgentDispatcher<TSessionMeta>(
         }
         if (deps.hasPendingAgentSwitch?.(params.targetSessionId)) {
           throw new Error('Agent switch is still pending; retry the send after recovery');
+        }
+        const beforeRouting = deps.getLiveSession(params.targetSessionId);
+        if (beforeRouting?.isTurnRunning?.()) {
+          return enqueueQueuedMessage('orca input queued before model group routing');
+        }
+        if (beforeRouting && params.reportClientId) {
+          if ((deps.prepareLiveModelGroupRoute && !deps.hasLiveModelGroupRoute)
+            || await deps.hasLiveModelGroupRoute?.(params.targetSessionId)) {
+            return enqueueQueuedMessage('orca report queued before model group routing');
+          }
+        } else if (beforeRouting && deps.prepareLiveModelGroupRoute) {
+          await deps.prepareLiveModelGroupRoute(params.targetSessionId, imageFiles.length > 0);
+          if (deps.hasPendingAgentSwitch?.(params.targetSessionId)) {
+            return enqueueQueuedMessage('orca input queued for model group switch');
+          }
         }
         await deps.prepareUnhealthySession?.(params.targetSessionId);
         const targetAgentKind = deps.getLiveSession(params.targetSessionId)?.agentKind;

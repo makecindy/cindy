@@ -1,4 +1,8 @@
-import { REMOTE_DESKTOP_CHANNEL, type RemoteDesktopCapabilities } from '@cindy/device-link';
+import {
+  REMOTE_DESKTOP_CHANNEL,
+  remoteDesktopRequiresEncryption,
+  type RemoteDesktopCapabilities,
+} from '@cindy/device-link';
 import { isMobilePlatform } from '@cindy/maker-shared/device-list';
 import {
   getDataOwnerGeneration,
@@ -10,7 +14,7 @@ import { extractIpcError } from '@/utils/ipcError';
 
 export const CHECK_INTERRUPTED = 'remoteDesktop.shortcut.checkInterrupted';
 export const OFFLINE = 'remoteDesktop.shortcut.offline';
-export const RETRYABLE_PROBE_REASONS = new Set([CHECK_INTERRUPTED, OFFLINE]);
+export const RETRYABLE_PROBE_REASONS = new Set([CHECK_INTERRUPTED, OFFLINE, 'remoteDesktop.encryptionRequired']);
 const PERMANENT_UNAVAILABLE_REASONS = new Set([
   'remoteDesktop.accessRevoked',
   'remoteDesktop.shortcut.controlDisabled',
@@ -114,6 +118,8 @@ export function remoteDesktopAvailabilityError(error: unknown): string {
   if (code.includes('ACCESS_REVOKED')) return 'remoteDesktop.accessRevoked';
   if (code.includes('CONTROL_DISABLED')) return 'remoteDesktop.shortcut.controlDisabled';
   if (code.includes('REMOTE_DISABLED')) return 'remoteDesktop.remoteDisabled';
+  if (code.includes('DESKTOP_ENCRYPTION_REQUIRED') || remoteDesktopRequiresEncryption(parsed?.code, code))
+    return 'remoteDesktop.encryptionRequired';
   if (code.includes('CHANNEL_NOT_ALLOWED')) return 'remoteDesktop.upgrade';
   if (code.includes('DESKTOP_DISABLED')) return 'remoteDesktop.disabled';
   if (code.includes('PEER_OFFLINE') || code.includes('DEVICE_OFFLINE')) return OFFLINE;

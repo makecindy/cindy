@@ -6169,7 +6169,36 @@ export type GhostPipeHostRequest =
   | {
       type: 'host-request';
       kind: 'resource-usage';
+    }
+  | {
+      type: 'host-request';
+      kind: 'org-im-status';
+      provider: GhostOrgImProvider;
+    }
+  | {
+      type: 'host-request';
+      kind: 'open-org-im-settings';
+      provider: GhostOrgImProvider;
+      intent?: 'connect';
     };
+
+export const GHOST_ORG_IM_PROVIDERS = ['wecom'] as const;
+export type GhostOrgImProvider = (typeof GHOST_ORG_IM_PROVIDERS)[number];
+
+export type GhostOrgImStatusResult =
+  | {
+      ok: true;
+      provider: GhostOrgImProvider;
+      discoverUrl: string | null;
+      enabled: boolean;
+      linked: boolean;
+      botName: string | null;
+    }
+  | { ok: false; errorCode: 'INVALID_REQUEST' | 'HOST_NOT_READY' };
+
+export type GhostOpenOrgImSettingsResult =
+  | { ok: true }
+  | { ok: false; errorCode: 'INVALID_REQUEST' | 'PERMISSION_DENIED' | 'HOST_NOT_READY' };
 
 export interface GhostResourceUsageResult {
   ok: true;
@@ -6550,6 +6579,15 @@ export type GhostPipeTaskViewResult =
       errorCode: 'PERMISSION_DENIED' | 'INVALID_REQUEST' | 'HOST_NOT_READY' | 'INTERNAL';
       message: string;
     };
+
+export type GhostContextUsageResult =
+  | { ok: false; errorCode: 'PERMISSION_DENIED' | 'UNAVAILABLE' | 'UNSUPPORTED' }
+  | { ok: true; status: 'waiting'; routeGeneration: string }
+  | ({ ok: true; status: 'available'; routeGeneration: string; source: 'codex-last-input';
+      sampledAt: number; usedTokens: number } & (
+    | { windowTrusted: false }
+    | { windowTrusted: true; contextWindow: number; percentage: number }
+  ));
 
 export interface GhostPipeSessionStateRequest {
   type: 'session-state-request';
@@ -7355,7 +7393,7 @@ export type GhostRuntimeControlPointResult = GhostControlPointResult
   | { action: 'transform'; ghostId: string; ghostName: string; request: Record<string, unknown>; readbackTool?: string };
 
 
-export interface GhostPipeCompanionsChanged { type: 'companions-changed'; subscriptionId: string; seq: number }
+export interface GhostPipeCompanionsChanged { type: 'companions-changed'; subscriptionId: string; seq: number; reason?: 'heartbeat' }
 
 export interface GhostPipeRoutineSubscriptions {
   type: 'routine-subscriptions';

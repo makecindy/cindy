@@ -9,7 +9,8 @@ import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
 
 import { registerSendToSessionTool, XdtHelperToolRegistry, type SendToSessionCallback } from '@cindy/mcps';
-import { canRecoverDirectSessionOrigin } from '../../maker-ipc/queuedInputOrigin.js';
+import { canRecoverDirectSessionOrigin, isKeyedScriptDelivery } from '../../maker-ipc/queuedInputOrigin.js';
+import { TaskActionAuthorizationError } from '../../maker-ipc/taskActionAuthorization.js';
 import { sessionQueueOriginForDispatcher } from '../../maker-ipc/sessionControlService';
 import { buildSessionCreatedBy, serializeSessionCreatedBy } from '../../../shared/sessionOrigin';
 import { CREATE_SESSION_AND_ENQUEUE_CHANNEL, type RemoteAgentKind } from '@cindy/device-link';
@@ -36,7 +37,6 @@ import type { DbClient } from '../../localDb/client/DbClient';
 import { writeMessageRow, type MessageWriteBody, type MessageWriteOptions } from '../../localDb/messageWrite';
 import { messages, sessions } from '../../localDb/schema';
 import { tx as runInprocTx } from '../../localDb/worker/opHandlers/tx';
-import { TaskActionAuthorizationError } from '../../maker-ipc/taskActionAuthorization';
 import { relocateForFreshStart } from '../../maker-ipc/sessionAgentSwitchHandler';
 import { withSharedSessionResumeRecovery } from '../../maker-ipc/sharedSessionResumeRecovery';
 import { isProviderShareAgentDeviceId, providerShareIdOfAgentDeviceId } from '../../../shared/providerShare';
@@ -184,7 +184,7 @@ export function sharedAccountSessionTool(dispatcherSessionId: string, ports: Rec
     AUTO_REVIEW_DELEGATED_CONTINUATION, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT,
     restoreAutoReviewUserIntent, verifiedOwnerRequestText: noop,
     isDeviceLinkInvoke: () => false,
-    hostPluginInputSource: noop, readSenderIdentity: none, sessionQueueOriginForDispatcher, canRecoverDirectSessionOrigin,
+    hostPluginInputSource: noop, readSenderIdentity: none, sessionQueueOriginForDispatcher, canRecoverDirectSessionOrigin, isKeyedScriptDelivery,
     buildSessionCreatedBy, serializeSessionCreatedBy,
     withPluginTaskService: none, getSessionActiveInputClientIds: () => [],
     extractPlainText: String, assertReviewExternalInputAllowed: none, syncBotLanePermission: none,
@@ -228,12 +228,14 @@ export function sharedAccountSessionTool(dispatcherSessionId: string, ports: Rec
     ${directSend}
     ${compiledEnqueueSessionMessage}
     ${compiledCollabSendToSession}`)(...Object.values(bindings));
-  const sendToSession: SendToSessionCallback = new Function('guardSharedTaskDispatch', 'tryGetOrcaCollabService', 'movedTaskRejection', 'reportGroupTaskResumed', compiledToolAdapter)(
-    (_dispatcherOf: unknown, send: unknown) => send,
-    () => collab,
-    () => null,
-    none,
-  );
+  const toolBindings = {
+    guardSharedTaskDispatch: (_dispatcherOf: unknown, send: unknown) => send,
+    tryGetOrcaCollabService: () => collab,
+    movedTaskRejection: () => null,
+    reportGroupTaskResumed: none,
+    TaskActionAuthorizationError,
+  };
+  const sendToSession: SendToSessionCallback = new Function(...Object.keys(toolBindings), compiledToolAdapter)(...Object.values(toolBindings));
   const registry = new XdtHelperToolRegistry();
   registerSendToSessionTool(registry, {
     sendToSession,

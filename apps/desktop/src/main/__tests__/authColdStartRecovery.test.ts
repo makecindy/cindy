@@ -336,6 +336,8 @@ function setup(random = 0) {
     removeSafe: vi.fn(),
     resetLoginFlowState: vi.fn(),
     canaryFlagStore: { clear: vi.fn() },
+    invalidateCanaryFlagCache: vi.fn(),
+    invalidateAccountDeletionReceiptPresenceCache: vi.fn(),
     clearPerAccountIntegrationsInBackground: vi.fn(),
     commitActiveAppSession: vi.fn(),
     prepareAppSessionInvalidation: vi.fn(),

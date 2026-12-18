@@ -114,6 +114,7 @@ export async function moveRemoteTaskProjectWhenIdle(
 export function TaskMoveSubmenu({
   session,
   disabled,
+  onEscapeKeyDown,
   localProjects,
   onBrowseRemote,
   onContinueElsewhere,
@@ -121,6 +122,7 @@ export function TaskMoveSubmenu({
 }: {
   session: Session;
   disabled: boolean;
+  onEscapeKeyDown?: (event: KeyboardEvent) => void;
   localProjects: ReactNode;
   onBrowseRemote(): void;
   onContinueElsewhere?(deviceId: string): void;
@@ -206,7 +208,7 @@ export function TaskMoveSubmenu({
         <span className="flex-1">{t('ccAgent.sidebar.sessionMenu.moveToProject')}</span>
         <ChevronRight size={14} className="ml-2 shrink-0 text-[var(--cmd-palette-item-meta)]" />
       </DropdownMenuSubTrigger>
-      <DropdownMenuSubContent sideOffset={4} className="w-[320px] overflow-hidden">
+      <DropdownMenuSubContent onEscapeKeyDown={onEscapeKeyDown} sideOffset={4} className="w-[320px] overflow-hidden">
         {session.deviceLinkDeviceId ? (
           <>
             {loading && <div className={LOADING_ROW_CLASS}>{t('taskMove.loading')}</div>}

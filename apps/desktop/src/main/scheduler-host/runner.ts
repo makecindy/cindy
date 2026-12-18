@@ -17,10 +17,14 @@ import {
 } from '../device-link/broadcast-tap.js';
 import {
   assertScheduledHarnessSupported,
+  formatScheduledModelSelectionFailure,
+  ScheduledModelSelectionApplyError,
   ScheduledModelSelectionBusyError,
   type ScheduledModelSelection,
   type ScheduledModelSelectionLease,
 } from '../maker-ipc/scheduledModelSelection';
+import { ScheduledOwnerChangedError } from '../maker-ipc/scheduledSessionBootstrap.js';
+import type { PiModelSelectionOptions } from '../maker-ipc/sessionRuntimeSelectionApply.js';
 import { isDisallowedPluginEngineDeviceId } from '../maker-ipc/pluginEngineSessionAdmission';
 import { CONTINUE_AFTER_APP_EXIT_PROMPT, UI_ACTION_TRIGGER_PREFIX } from '../../shared/interruptedTurn.js';
 import { workingDirEquals } from '../../shared/workingDir.js';
@@ -41,6 +45,7 @@ import { withScheduledModelDispatch } from '../remote-agent/controller/scheduled
 
 import {
   isTerminalAgentErrorEvent,
+  NotSupportedError,
   safeTurnContinuationCancellationReason,
   UPSTREAM_OVERLOAD_REASON,
 } from '@cindy/maker-core';
@@ -260,6 +265,15 @@ function hasScheduledRouteOverride(schedule: Schedule): boolean {
   return !!(schedule.model?.trim() || schedule.providerId?.trim());
 }
 
+function scheduledPiModelSelectionOptions(schedule: Schedule): PiModelSelectionOptions {
+  return {
+    refreshPiConfiguration: true,
+    source: 'agent',
+    applyingUnattendedSelection: hasScheduledRouteOverride(schedule),
+    routeChangeAttribution: { by: 'scheduler', reason: 'scheduled' },
+  };
+}
+
 function legacyCrossHarnessModelAgentKind(
   schedule: Schedule,
   currentAgentKind: AgentKind | undefined,
@@ -358,7 +372,7 @@ export interface MakerScheduleRunnerDeps {
     model: string,
     providerId: string | null,
     previousRoute: { model: string; providerId: string | null },
-    options?: { refreshPiConfiguration?: boolean; source?: 'user' | 'agent'; applyingUnattendedSelection?: boolean },
+    options?: PiModelSelectionOptions & { scheduledQueuePreparation?: boolean },
   ) => Promise<{ status: 'applied' | 'deferred' }>;
   onSessionCreated?: (sessionId: string) => void;
   schedulerQueue?: SchedulerQueueDeps;
@@ -496,6 +510,11 @@ function formatUnattendedPermissionBlockedNote(tools: readonly string[]): string
 }
 
 class ScheduledDispatchStoppedError extends Error {}
+class ScheduledModelDispatchStaleError extends Error {
+  constructor() {
+    super('Scheduled model selection is no longer current');
+  }
+}
 
 interface TurnCompletionWaiter {
   turnFinished: Promise<void>;
@@ -603,7 +622,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
     return live.setModel(model, { assertScheduledModelCurrent: () => {
       assertModelFireCurrent(ctx);
       if (this.deps.maker.getSession(live.id) !== live) {
-        throw new Error('Scheduled model selection is no longer current');
+        throw new ScheduledModelDispatchStaleError();
       }
     } });
   }
@@ -1228,6 +1247,9 @@ export class MakerScheduleRunner implements ScheduleRunner {
         () => this.fireInner(schedule, ctx, holder, enqueuePrompt, savedDefinition));
     } catch (error) {
       holder.completedTurn = undefined;
+      if (error instanceof ScheduledModelSelectionApplyError) {
+        this.deps.logger.warn?.(`[runner] ${error.message}`, { scheduleId: schedule.id, runId: ctx.runId });
+      }
       throw error;
     } finally {
       holder.feishuDelivery?.release();
@@ -2201,7 +2223,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
     let fastMode =
       effectiveAgentKind === 'codex' || effectiveAgentKind === 'pi'
         ? isHeartbeat && !schedule.modelAgentKind
-          ? heartbeatFastMode
+          ? (schedule.fastMode || heartbeatFastMode)
           : schedule.fastMode
         : undefined;
     let createProviderId =
@@ -2490,7 +2512,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
       const applied = await this.deps.applyPiModelSelectionUnderLock(
         sessionId, model, createProviderId,
         { model: heartbeatModel ?? model, providerId: heartbeatProviderId },
-        { refreshPiConfiguration: true, source: 'agent', applyingUnattendedSelection: hasScheduledRouteOverride(schedule) },
+        scheduledPiModelSelectionOptions(schedule),
       );
       if (applied.status !== 'applied') throw new Error('Scheduled Pi model selection was deferred');
       resumeSessionId = (await this.deps.maker.getSessionMeta(sessionId))?.sdkSessionId ?? undefined;
@@ -2603,7 +2625,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
           const applied = await this.deps.applyPiModelSelectionUnderLock(
             session.id, model, reusedPiRouteProviderId,
             { model: session.model, providerId: getSessionProvider(session.id) ?? heartbeatProviderId },
-            { refreshPiConfiguration: true, source: 'agent', applyingUnattendedSelection: hasScheduledRouteOverride(schedule) },
+            scheduledPiModelSelectionOptions(schedule),
           );
           if (applied.status !== 'applied') throw new Error('Scheduled Pi model selection was deferred');
           if (this.deps.maker.getSession(session.id) !== session) {
@@ -2742,6 +2764,10 @@ export class MakerScheduleRunner implements ScheduleRunner {
       hydrateSessionProvider(session.id, heartbeatProviderId);
     }
 
+    const heartbeatFastOverride = isHeartbeat && !resolvedSelection && schedule.fastMode ? fastMode : undefined;
+    if (heartbeatFastOverride !== undefined && reusedLiveSession && effectiveAgentKind === 'codex') {
+      await session.setFastMode(heartbeatFastOverride);
+    }
     if (effectiveAgentKind === 'pi') {
       setSessionFastMode(session.id, fastMode ?? false);
     }
@@ -2754,7 +2780,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
       {
         ...(schedule.source === 'bot' || isHeartbeat ? { permissionMode: null } : {}),
         effort: effortSwitchApplied ? runtimeReconciledEffort : undefined,
-        fastMode: resolvedSelection?.fastMode,
+        fastMode: resolvedSelection?.fastMode ?? heartbeatFastOverride,
         model: heartbeatModelChanged && modelSwitchApplied ? model : undefined,
         providerId:
           this.deps.bootstrapSession && !isHeartbeat
@@ -2840,7 +2866,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         const applied = await this.deps.applyPiModelSelectionUnderLock(
           session.id, runtimeModel, verdict.providerId,
           { model: session.model, providerId: currentProviderId },
-          { refreshPiConfiguration: true, source: 'agent', applyingUnattendedSelection: hasScheduledRouteOverride(schedule) },
+          scheduledPiModelSelectionOptions(schedule),
         );
         if (applied.status !== 'applied') throw new Error('Scheduled Pi model selection was deferred');
         if (this.deps.maker.getSession(session.id) !== session) {
@@ -3269,6 +3295,15 @@ export class MakerScheduleRunner implements ScheduleRunner {
     );
     await this.notifyFailureSilent(schedule, ctx, errMsg);
     throw new Error(errMsg);
+  }
+
+  private hasQueuedDiagnosticModel(agentKind: AgentKind, model: string): boolean {
+    if (!model.includes('/')) return false;
+    try {
+      return this.deps.maker.getCapabilities(agentKind).availableModels.some(candidate => candidate.id === model);
+    } catch {
+      return false;
+    }
   }
 
   private reconcileEffortForModel(
@@ -3711,7 +3746,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
           assertQueuedRoute(live, routingBaseline, selection ? getSessionProvider(sessionId) : null, false, true);
         }
         if (!appliedDeferredSelection && schedule.targetSessionId && (this.deps.prepareModelPreferences || schedule.modelGroup || reason === 'model-switched')) {
-          const hasOverride = hasScheduledModelOverride(schedule, routingBaseline.agentKind);
+          const hasOverride = hasScheduledModelOverride(schedule);
           if (hasOverride && holder.boundModelGroupId) {
             await this.deps.prepareModelPreferences?.(sessionId, true, holder.boundModelGroupId);
           } else {
@@ -3730,7 +3765,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
             agentKind: meta ? meta.agentKind : (rowSnapshot ? dbToMakerEngineKind(rowSnapshot.agentKind) : routingBaseline.agentKind),
             ...(rowSnapshot ? { agentDeviceId: rowSnapshot.agentDeviceId ?? null } : {}),
             effort: meta ? meta.effort : routingBaseline.effort,
-            fastMode: schedule.fastMode ?? (meta ? meta.fastMode : routingBaseline.fastMode),
+            fastMode: (hasOverride ? schedule.fastMode : undefined) ?? (meta ? meta.fastMode : routingBaseline.fastMode),
             providerId: refreshedProviderId,
           };
         }
@@ -3738,7 +3773,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         const preparingLive = this.deps.maker.getSession(sessionId);
         if ((preparingLive?.agentKind ?? routingBaseline.agentKind ?? schedule.agentKind) !== 'pi') return;
         preparedPiRoute = await this.prepareQueuedPiRouting(
-          schedule, sessionId, preparingLive, routingBaseline,
+          schedule, sessionId, preparingLive, routingBaseline, ctx.signal,
         );
       },
       onPreparationFailed: (error) => {
@@ -3829,14 +3864,16 @@ export class MakerScheduleRunner implements ScheduleRunner {
         } catch (err) {
           const routeDeferred = err instanceof ScheduledFireDeferredError || err instanceof RoutineDispatchDeferredError;
           if (
-            routeDeferred ||
+            isQueuedRouteControlError(err, ctx.signal) ||
+            err instanceof ScheduledModelSelectionApplyError ||
             err instanceof QueuedRouteDisabledError ||
             err instanceof QueuedPiRouteSyncError ||
             err instanceof QueuedCodexThreadIdentityMismatchError ||
             err instanceof QueuedModelSwitchRebuildRequiredError
           ) {
-            failAfterAccept(err);
-            failDispatch(err);
+            const failure = err instanceof Error ? err : new Error(String(err));
+            failAfterAccept(failure);
+            failDispatch(failure);
             blockAcceptedDispatch(
               live,
               routeDeferred
@@ -4283,6 +4320,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
       resolvedSelection?: ScheduledModelSelection;
       providerId: string | null;
     },
+    signal: AbortSignal,
   ): Promise<{ model: string; providerId: string | null }> {
     const model = schedule.model?.trim() || baseline.model?.trim() || live?.model || '';
     const currentProviderId = getSessionProvider(sessionId) ?? baseline.providerId;
@@ -4311,8 +4349,15 @@ export class MakerScheduleRunner implements ScheduleRunner {
     const applied = await this.deps.applyPiModelSelectionUnderLock(
       sessionId, model, providerId,
       { model: live?.model ?? baseline.model ?? model, providerId: currentProviderId },
-      { refreshPiConfiguration: true, source: 'agent', applyingUnattendedSelection: hasScheduledRouteOverride(schedule) },
-    );
+      { ...scheduledPiModelSelectionOptions(schedule), scheduledQueuePreparation: true },
+    ).catch((error: unknown) => {
+      if (error instanceof ScheduledModelSelectionApplyError || isQueuedRouteControlError(error, signal)) throw error;
+      throw new ScheduledModelSelectionApplyError(
+        { model, providerId },
+        error instanceof NotSupportedError ? 'switch-unsupported' : 'switch-failed',
+        this.hasQueuedDiagnosticModel('pi', model),
+      );
+    });
     if (applied.status !== 'applied') {
       throw new QueuedPiRouteSyncError('Scheduled Pi model selection was deferred');
     }
@@ -4513,6 +4558,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
           await this.setScheduledModel(live, targetModel, ctx);
         }
       } catch (err) {
+        if (err instanceof ScheduledModelSelectionApplyError || isQueuedRouteControlError(err, ctx.signal)) throw err;
         modelApplied = false;
         if (isModelSwitchRebuildRequiredError(err)) {
           throw new QueuedModelSwitchRebuildRequiredError(
@@ -4527,9 +4573,12 @@ export class MakerScheduleRunner implements ScheduleRunner {
           );
         }
         if (explicitRoute) {
-          throw new QueuedRouteDisabledError('Scheduled model selection could not be applied', {
-            cause: err,
-          });
+          const message = formatScheduledModelSelectionFailure(
+            targetModel, nextProviderId, err instanceof NotSupportedError ? 'switch-unsupported' : 'switch-failed',
+            this.hasQueuedDiagnosticModel(live.agentKind, targetModel),
+          );
+          this.deps.logger.warn?.(`[runner] ${message}`, { scheduleId: schedule.id, runId: ctx.runId });
+          throw new QueuedRouteDisabledError(message);
         }
         this.deps.logger.warn?.('[runner] queued heartbeat setModel failed (non-fatal)', err);
       }
@@ -4578,7 +4627,8 @@ export class MakerScheduleRunner implements ScheduleRunner {
     if (resolvedSelection && effortApplied) {
       setSessionEffort(live.id, resolvedSelection.effort);
     }
-    const queuedFastMode = resolvedSelection ? resolvedSelection.fastMode : baseline.explicitFastMode;
+    const queuedFastMode = resolvedSelection ? resolvedSelection.fastMode
+      : baseline.explicitFastMode ?? (schedule.fastMode || undefined);
     let fastModeApplied = true;
     if (queuedFastMode !== undefined && live.agentKind === 'codex') {
       try {
@@ -4594,12 +4644,13 @@ export class MakerScheduleRunner implements ScheduleRunner {
       setSessionProvider(live.id, applyProviderId);
     }
     if (live.agentKind === 'pi') {
-      setSessionFastMode(live.id, baseline.explicitFastMode ?? baseline.fastMode ?? false);
+      setSessionFastMode(live.id, queuedFastMode ?? baseline.fastMode ?? false);
     }
     if (
       resolvedSelection ||
       (modelChanged && modelApplied) ||
       (effortChanged && effortApplied) ||
+      (queuedFastMode !== undefined && fastModeApplied) ||
       applyProviderId
     ) {
       await backfillSessionMeta(
@@ -4609,7 +4660,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
           permissionMode: null,
           model: modelChanged && modelApplied ? targetModel : undefined,
           effort: effortChanged && effortApplied ? reconciledEffort : undefined,
-          fastMode: resolvedSelection?.fastMode ?? (fastModeApplied ? baseline.explicitFastMode : undefined),
+          fastMode: fastModeApplied ? queuedFastMode : undefined,
           providerId: applyProviderId ?? undefined,
         },
         this.deps.logger,
@@ -5303,6 +5354,16 @@ type FireAbortStage =
   | 'model switch rebuild'
   | 'credential mode switch';
 
+function isQueuedRouteControlError(error: unknown, signal: AbortSignal): boolean {
+  return signal.aborted || isAbortError(error) ||
+    error instanceof ScheduledFireDeferredError ||
+    error instanceof ScheduledDispatchStoppedError ||
+    error instanceof ScheduledOwnerChangedError ||
+    error instanceof ScheduledModelDispatchStaleError ||
+    error instanceof ScheduledModelSelectionBusyError ||
+    error instanceof AcceptedCallbackDispatchCancelled;
+}
+
 function isAbortError(error: unknown): boolean {
   return typeof error === 'object' && error !== null && (error as { name?: unknown }).name === 'AbortError';
 }
@@ -5310,7 +5371,7 @@ function isAbortError(error: unknown): boolean {
 function assertModelFireCurrent(ctx: FireContext): void {
   ctx.signal.throwIfAborted();
   ctx.assertFireContext?.();
-  if (ctx.canDispatch?.() === false) throw new Error('Scheduled model selection is no longer current');
+  if (ctx.canDispatch?.() === false) throw new ScheduledModelDispatchStaleError();
 }
 
 function throwIfFireAborted(signal: AbortSignal, stage: FireAbortStage): void {

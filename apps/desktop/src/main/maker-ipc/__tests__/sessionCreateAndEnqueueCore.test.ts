@@ -1365,6 +1365,7 @@ describe('runSessionCreateAndEnqueue', () => {
       markOrcaRoleIfNeeded: vi.fn(async () => {}),
       markKnownNonOrcaIfApplicable: vi.fn(),
       sendWorkerReadyMessage: vi.fn(),
+      notifyPluginSessionCreated: vi.fn(),
       broadcastSessionCreated: vi.fn(),
       logCreateSession,
       warnStderr: vi.fn(),

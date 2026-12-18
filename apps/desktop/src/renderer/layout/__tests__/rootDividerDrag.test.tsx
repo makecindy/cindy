@@ -58,6 +58,19 @@ function treeWithUninstalledResidue(): Layout {
   return layout;
 }
 
+const PARKED_SCALE = 0.05153458324857592 + 0.05;
+
+function parkedResidueLayout(): Layout {
+  const layout = createDefaultLayout();
+  (layout.content as SplitNode).children = [
+    { fraction: 0.5533399625643426, node: { type: 'pane', id: 'ghost-canvas', panelKind: 'ghost:canvas' } },
+    { fraction: 0.34512545418708157, node: { type: 'pane', id: 'tab-group-left', panelKind: 'tab-group:left' } },
+    { fraction: 0.05153458324857592, node: { type: 'pane', id: 'chat', panelKind: 'chat-main', minWidth: 400 } },
+    { fraction: 0.05, node: { type: 'pane', id: 'right', panelKind: 'right-tabs', preferredWidth: 1223 } },
+  ];
+  return layout;
+}
+
 function WidthProbe({ kind }: { kind: string }): React.ReactNode {
   return <span data-testid={`w-${kind}`}>{usePanelWidth(kind) ?? 'null'}</span>;
 }
@@ -326,6 +339,39 @@ describe('RootDivider 拖宽 · 在场份额口径', () => {
     expect(children[0].fraction).toBeCloseTo(0.206 - moved, 6);
     expect(children[3].fraction).toBeCloseTo(0.622 + moved, 6);
     expect(children.reduce((s, c) => s + c.fraction, 0)).toBeCloseTo(1, 6);
+  });
+
+  it('在场只有两栏、树里还有停放份额时:右栏账面落在 0.05 地板仍能把聊天拖宽', () => {
+    currentLayout = parkedResidueLayout();
+    const { container } = renderLayoutRoot();
+    mockPaneWidth('chat-main', 437);
+    mockPaneWidth('right-tabs', 1223);
+
+    dragDividerLeft(container, -200);
+
+    expect(setCalls).toHaveLength(1);
+    const children = (setCalls[0].content as SplitNode).children;
+    const scale = children[2].fraction + children[3].fraction;
+    expect(scale).toBeCloseTo(PARKED_SCALE, 6);
+    expect((children[3].fraction / scale) * AVAIL).toBeCloseTo(1223 - 200, 0);
+    expect((children[2].fraction / scale) * AVAIL).toBeCloseTo(437 + 200, 0);
+    expect(children[0].fraction).toBeCloseTo(0.5533399625643426, 9);
+    expect(children[1].fraction).toBeCloseTo(0.34512545418708157, 9);
+  });
+
+  it('同一棵现场树反向拖:聊天停在 400px,不会因为右栏账面在地板上就一动不动', () => {
+    currentLayout = parkedResidueLayout();
+    const { container } = renderLayoutRoot();
+    mockPaneWidth('chat-main', 437);
+    mockPaneWidth('right-tabs', 1223);
+
+    dragDividerLeft(container, 2000);
+
+    expect(setCalls).toHaveLength(1);
+    const children = (setCalls[0].content as SplitNode).children;
+    const scale = children[2].fraction + children[3].fraction;
+    expect((children[2].fraction / scale) * AVAIL).toBeCloseTo(CHAT_MIN, 0);
+    expect((children[3].fraction / scale) * AVAIL).toBeCloseTo(AVAIL - CHAT_MIN, 0);
   });
 });
 
