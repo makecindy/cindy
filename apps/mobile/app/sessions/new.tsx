@@ -84,7 +84,7 @@ import {
   useRefreshProjectsWhenPickerOpens,
   useRegisteredProjects,
 } from '@/session/useNewSessionWorkspace';
-import { useRemoteProjectAliases } from '@/session/useRemoteProjectAliases';
+import { useRemoteProjectAliasesState } from '@/session/useRemoteProjectAliases';
 import { useIncomingShareComposer } from '@/session/useIncomingShareComposer';
 import { nextHostModelGroupSyncKey, useNewSessionHostDefaults } from '@/session/useNewSessionHostDefaults';
 import { ErrorNotice } from '@/components/ErrorNotice';
@@ -127,6 +127,8 @@ import { NewTaskSelectionSheet } from '@/session/NewTaskSelectionSheet';
 import { ProjectListIncompleteNotice } from '@/session/ProjectListIncompleteNotice';
 import { isProviderShareAgentDeviceId } from '@/session/providerShareAgentDevice';
 import { useModelPickerCapabilities } from '@/session/useModelPickerCapabilities';
+import { WorkspaceSearchField } from '@/session/WorkspaceSearchField';
+import { WorkspaceSearchEmptyState } from '@/session/WorkspaceSearchEmptyState';
 import { resolveWorkspacePickerFrame, type WorkspacePickerFrame } from '@/session/workspacePickerPlacement';
 import { simpleScreenSafeAreaEdges } from '@/platform/chrome/SimpleStackHeader';
 import { NativeChromeBackButton } from '@/platform/chrome/NativeChromeBackButton';
@@ -223,7 +225,7 @@ import {
 import { SafeAreaView, useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ScreenBackButton } from '@/components/MobilePrimitives';
 import { PaperPlaneIcon } from '@/components/PaperPlaneIcon';
-import { useDeviceLinkNewSessionState } from '@/device-link/deviceLinkStateStore';
+import { useDeviceLinkConnectionReader, useDeviceLinkNewSessionState } from '@/device-link/deviceLinkStateStore';
 import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import type {
   MobileAtResourceItem,
@@ -345,6 +347,7 @@ import {
   resolvePermissionModeForNewSessionAgent,
   buildRemoteCreateSessionOptions,
   buildNewSessionProjectOptions,
+  filterRecentWorkspaceOptions,
   filterRemoteDirectoryEntries,
   isCurrentRemoteBrowseRequest,
   isNewSessionRuntimePending,
@@ -663,7 +666,7 @@ export default function NewRemoteSessionScreen() {
   );
 }
 
-function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: boolean };
+export function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: boolean };
 }) {
   const styles = useThemedStyles(makeStyles);
   const { colors } = useTheme();
@@ -823,15 +826,17 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const selectedDeviceLabel = selectedDeviceId ? deviceDisplayName(selectedDeviceId, selectedDeviceOption?.name || selectedDeviceName, deviceOptions) : t('session.new.selectDevice');
   const maker = useMobileMakerTransport(selectedDeviceId);
   const workspaceSessions = useRemoteDeviceWorkspaceSessions(selectedDeviceId);
-  const projectAliases = useRemoteProjectAliases([selectedDeviceId]);
+  const { aliases: projectAliases, settled: projectAliasesSettled } = useRemoteProjectAliasesState([selectedDeviceId]);
   const projectInfoSnapshots = useProjectInfoSnapshots();
   const projectInfo = projectInfoSnapshots.get(selectedDeviceId);
   useSyncExternalStore(subscribeColdStart, getColdStartRevision, getColdStartRevision);
   const cachedWorkspaces = getColdStartValue('directories', selectedDeviceId);
+  const getConnectionState = useDeviceLinkConnectionReader();
+  const catalogDeviceOnline = (getConnectionState(selectedDeviceId).status ?? deviceLinkStatus) === 'online';
   const registeredProjects = useRegisteredProjects(
     selectedDeviceId,
     invoke,
-    deviceAvailable,
+    deviceAvailable === false || !catalogDeviceOnline ? false : deviceAvailable,
     deviceConnectionEpoch,
   );
   const projectOptions = useMemo(
@@ -893,6 +898,13 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       ],
     );
   }, [invoke, recentWorkspaces, registeredProjects, selectedDeviceId, t]);
+  const [workspaceQuery, setWorkspaceQuery] = useState('');
+  const visibleWorkspaces = useMemo(
+    () => filterRecentWorkspaceOptions(recentWorkspaces, workspaceQuery),
+    [recentWorkspaces, workspaceQuery],
+  );
+  const workspaceCatalogPending = !registeredProjects.settled || !projectAliasesSettled;
+  useEffect(() => { setWorkspaceQuery(''); }, [selectedDeviceId]);
   const [draft, setDraft] = useState<NewSessionDraft>(() => createInitialNewSessionDraft({
     initialWorkingDir, visualInitialDraft, routeDraft: params.draft, suggestion: params.suggestion, t,
   }));
@@ -1193,6 +1205,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   }, [deviceAvailable, deviceConnectionEpoch, invoke, projectInfo?.settingsVersion, selectedDeviceId]);
   const [workspacePickerOpen, setWorkspacePickerOpen] = useState(false);
   useRefreshProjectsWhenPickerOpens(workspacePickerOpen, registeredProjects.refreshOnOpen);
+  useEffect(() => { if (!workspacePickerOpen) setWorkspaceQuery(''); }, [workspacePickerOpen]);
   const workspacePickerHostRef = useRef<ViewInstance>(null);
   const workspacePickerAnchorRef = useRef<ViewInstance>(null);
   const [workspacePickerFrame, setWorkspacePickerFrame] = useState<WorkspacePickerFrame | null>(null);
@@ -7544,9 +7557,17 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                 ) : null}
               </Pressable>
               <View style={styles.workspacePickerDivider} />
-              {recentWorkspaces.length > 0 ? (
+              <View style={styles.workspaceSearchRow}>
+                <WorkspaceSearchField
+                  value={workspaceQuery}
+                  placeholder={t('files.browser.searchPlaceholder')}
+                  disabled={creating}
+                  onChange={setWorkspaceQuery}
+                />
+              </View>
+              {visibleWorkspaces.length > 0 ? (
                 <View>
-                  {recentWorkspaces.map((workspace) => {
+                  {visibleWorkspaces.map((workspace) => {
                     const selected = draft.workspaceKind === 'project'
                       && workspacePathsEqual(draft.workingDir, workspace.workingDir);
                     return (
@@ -7573,7 +7594,10 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
                   })}
                 </View>
               ) : (
-                <Text style={styles.workspaceEmptyText}>{t('session.new.noProjects')}</Text>
+                <WorkspaceSearchEmptyState
+                  pending={workspaceCatalogPending}
+                  hasQuery={Boolean(workspaceQuery.trim())}
+                />
               )}
               {registeredProjects.incomplete ? (
                 <ProjectListIncompleteNotice
@@ -7803,10 +7827,14 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         busy={creating || voiceIsProcessing}
         devices={deviceOptions}
         selectedDeviceId={selectedDeviceId}
-        workspaces={recentWorkspaces}
+        workspaces={visibleWorkspaces}
         workspaceListIncomplete={registeredProjects.incomplete}
         workspaceListRefreshing={registeredProjects.refreshing}
         onRetryWorkspaceList={registeredProjects.retry}
+        workspaceQuery={workspaceQuery}
+        workspaceCatalogPending={workspaceCatalogPending}
+        workspaceSearchPlaceholder={t('files.browser.searchPlaceholder')}
+        onWorkspaceSearchChange={setWorkspaceQuery}
         workspaceKind={draft.workspaceKind}
         workingDir={draft.workingDir}
         path={browsePath}
@@ -9120,6 +9148,10 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   workspaceProjectList: {
     flexShrink: 1,
   },
+  workspaceSearchRow: {
+    paddingHorizontal: spacing.sm,
+    paddingVertical: spacing.xs,
+  },
   workspaceOptionRow: {
     alignItems: 'center',
     borderRadius: radius.pill,
@@ -9160,13 +9192,6 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     fontSize: typeScale.caption,
     lineHeight: lineHeight.caption,
     marginTop: 1,
-  },
-  workspaceEmptyText: {
-    color: colors.textSecondary,
-    fontSize: typeScale.footnote,
-    lineHeight: lineHeight.caption,
-    paddingHorizontal: spacing.sm,
-    paddingVertical: spacing.sm,
   },
   workspaceDivider: {
     backgroundColor: colors.border,

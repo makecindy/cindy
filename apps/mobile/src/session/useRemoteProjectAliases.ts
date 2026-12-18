@@ -6,7 +6,7 @@ import {
   isMobileAuthOwnerCurrent,
 } from '@/auth/authOwnerGeneration';
 import { subscribeRemoteProjectAliasesChanged } from '@/device-link/DeviceLinkContext';
-import { useDeviceLinkTargetsAvailability } from '@/device-link/deviceLinkStateStore';
+import { useDeviceLinkConnectionReader, useDeviceLinkTargetsAvailability } from '@/device-link/deviceLinkStateStore';
 import { useDeviceLinkActions } from '@/device-link/useDeviceLinkActions';
 import { startFocusedTopicSubscription } from '@/device-link/focusedTopicSubscription';
 import { useUnresponsiveDevices } from '@/device-link/unresponsiveDevicesStore';
@@ -19,21 +19,28 @@ import {
 
 const EMPTY: RemoteProjectAliasIndex = new Map();
 
-export function useRemoteProjectAliases(
+export interface RemoteProjectAliasesState {
+  aliases: RemoteProjectAliasIndex;
+  settled: boolean;
+}
+
+export function useRemoteProjectAliasesState(
   deviceIds: readonly string[],
-): RemoteProjectAliasIndex {
+): RemoteProjectAliasesState {
   const { accountGeneration } = useAuth();
   const { invoke, subscribe, unsubscribe } = useDeviceLinkActions();
   const sortedIds = useMemo(() => [...new Set(deviceIds.filter(Boolean))].sort(), [deviceIds]);
   const idsKey = JSON.stringify(sortedIds);
   const { status, connectionEpoch, availabilityKey } = useDeviceLinkTargetsAvailability(sortedIds, { includeRecovering: true });
+  const getConnectionState = useDeviceLinkConnectionReader();
   const unresponsive = useUnresponsiveDevices();
   const reachableKey = JSON.stringify(
     sortedIds.filter((id, index) => {
       if (unresponsive.has(id)) return false;
       const entry = availabilityKey.split('|')[index] ?? '';
       const parts = entry.split(':');
-      return parts.at(-2) !== 'false' && parts.at(-1) !== '1';
+      if (parts.at(-2) === 'false' || parts.at(-1) === '1') return false;
+      return (getConnectionState(id).status ?? status) === 'online';
     }),
   );
   const binding = JSON.stringify([
@@ -50,7 +57,6 @@ export function useRemoteProjectAliases(
   }>({ owner: accountGeneration, devices: new Map() });
 
   useEffect(() => {
-    if (status !== 'online') return;
     const ids = JSON.parse(reachableKey) as string[];
     const owner = getMobileAuthOwner();
     let disposed = false;
@@ -73,7 +79,7 @@ export function useRemoteProjectAliases(
       try {
         do {
           dirty.delete(id);
-          let aliases: RemoteProjectAliasIndex;
+          let aliases: RemoteProjectAliasIndex | undefined;
           try {
             aliases = parseHostProjectAliases(
               id,
@@ -87,25 +93,34 @@ export function useRemoteProjectAliases(
             else {
               const attempt = (attempts.get(id) ?? 0) + 1;
               attempts.set(id, attempt);
-              if (attempt < 3)
+              if (attempt < 3) {
                 timers.set(
                   id,
                   setTimeout(() => {
                     void refresh(id);
                   }, 2000),
                 );
-              return;
+                return;
+              }
+              aliases = undefined;
             }
           }
           if (!valid()) return;
           if (dirty.has(id)) continue;
           attempts.delete(id);
-          setState((previous) => ({
-            owner: accountGeneration,
-            devices: new Map(
-              previous.owner === accountGeneration ? previous.devices : [],
-            ).set(id, aliases),
-          }));
+          setState((previous) => {
+            const base =
+              previous.owner === accountGeneration
+                ? previous.devices
+                : undefined;
+            return {
+              owner: accountGeneration,
+              devices: new Map(base ?? []).set(
+                id,
+                aliases ?? base?.get(id) ?? EMPTY,
+              ),
+            };
+          });
         } while (dirty.has(id));
       } finally {
         pending.delete(id);
@@ -153,12 +168,24 @@ export function useRemoteProjectAliases(
   }, [binding, invoke, subscribe, unsubscribe]);
 
   return useMemo(() => {
-    if (state.owner !== accountGeneration) return EMPTY;
+    const ids = JSON.parse(idsKey) as string[];
     const aliases = new Map<string, string>();
-    for (const id of JSON.parse(idsKey) as string[]) {
-      for (const [key, alias] of state.devices.get(id) ?? [])
-        aliases.set(key, alias);
+    if (state.owner === accountGeneration) {
+      for (const id of ids) {
+        for (const [key, alias] of state.devices.get(id) ?? [])
+          aliases.set(key, alias);
+      }
     }
-    return aliases;
-  }, [state, accountGeneration, idsKey]);
+    const reachable = JSON.parse(reachableKey) as string[];
+    const settled =
+      state.owner === accountGeneration &&
+      reachable.every((id) => state.devices.has(id));
+    return { aliases, settled };
+  }, [state, accountGeneration, idsKey, reachableKey]);
+}
+
+export function useRemoteProjectAliases(
+  deviceIds: readonly string[],
+): RemoteProjectAliasIndex {
+  return useRemoteProjectAliasesState(deviceIds).aliases;
 }

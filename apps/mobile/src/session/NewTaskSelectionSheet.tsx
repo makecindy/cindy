@@ -12,11 +12,15 @@ export interface NewTaskSelectionSheetProps {
   workspaceListIncomplete?: boolean;
   workspaceListRefreshing?: boolean;
   onRetryWorkspaceList?(): void;
+  workspaceCatalogPending?: boolean;
   busy: boolean;
   devices: readonly { deviceId: string; name?: string }[];
   selectedDeviceId: string;
   workspaces: readonly { title: string; workingDir: string; disabled?: boolean; exists?: boolean; removable?: boolean }[];
   onRemoveWorkspace?(path: string): void;
+  workspaceQuery?: string;
+  workspaceSearchPlaceholder?: string;
+  onWorkspaceSearchChange?(query: string): void;
   workspaceKind: string;
   workingDir: string;
   path: string;
