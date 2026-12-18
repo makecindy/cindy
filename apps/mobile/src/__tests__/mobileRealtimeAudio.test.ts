@@ -699,6 +699,42 @@ describe('mobileRealtimeAudio', () => {
       }));
       listeners.get('onAudioError')!({ message: 'Realtime audio playback failed.', playbackFailed: true });
       expect(onError).toHaveBeenLastCalledWith(expect.any(Error), { canRetry: true, playbackFailed: true });
+      listeners.get('onAudioError')!({
+        message: 'Realtime audio route configuration changed.',
+        fallbackToStandardAudio: true,
+      });
+      expect(onError).toHaveBeenLastCalledWith(expect.any(Error), {
+        canRetry: true,
+        fallbackToStandardAudio: true,
+      });
+    } finally {
+      await audio.stop();
+    }
+  });
+
+  it('starts standard full-duplex voice call capture when voice processing is disabled', async () => {
+    const native = {
+      start: vi.fn(async (options: { voiceProcessing?: boolean; fullDuplex?: boolean }) => ({
+        sessionCategory: 'AVAudioSessionCategoryPlayAndRecord',
+        sessionMode: options.voiceProcessing ? 'AVAudioSessionModeVoiceChat' : 'AVAudioSessionModeDefault',
+        voiceProcessingActive: !!options.voiceProcessing,
+        voiceCallFullDuplex: !!options.fullDuplex,
+        inputPortTypes: ['MicrophoneBuiltIn'], inputSampleRate: 48000, inputChannels: 1,
+      })),
+      stop: vi.fn(async () => undefined), enqueuePlayback: vi.fn(), stopPlayback: vi.fn(),
+      addListener: vi.fn(() => ({ remove: vi.fn() })),
+    };
+    vi.mocked(requireNativeModule).mockReturnValue(native);
+    const { startMobileVoiceCallAudio } = await import('@/session/mobileRealtimeAudio');
+    const audio = await startMobileVoiceCallAudio({ onChunk: vi.fn(), voiceProcessing: false });
+    try {
+      expect(native.start).toHaveBeenCalledWith(expect.objectContaining({
+        voiceProcessing: false,
+        fullDuplex: true,
+      }));
+      expect(logMobileVoice).toHaveBeenLastCalledWith('debug', 'voice call capture input', expect.objectContaining({
+        sessionMode: 'AVAudioSessionModeDefault', voiceProcessingActive: false, voiceCallFullDuplex: true,
+      }));
     } finally {
       await audio.stop();
     }

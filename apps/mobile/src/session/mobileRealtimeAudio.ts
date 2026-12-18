@@ -28,6 +28,7 @@ type NativeAudioChunkEvent = {
 
 type NativeAudioErrorEvent = {
   playbackFailed?: boolean;
+  fallbackToStandardAudio?: boolean;
   interruptionOutcome?: string;
   interruptionReason?: number;
   message: string;
@@ -64,6 +65,7 @@ type NativeRealtimeAudioModule = {
     captureId?: string;
     enableStartCue?: boolean;
     voiceProcessing?: boolean;
+    fullDuplex?: boolean;
     allowBackground?: boolean;
     playbackSampleRate?: number;
   }): Promise<{
@@ -88,6 +90,7 @@ type NativeRealtimeAudioModule = {
     sessionCategory?: string;
     sessionMode?: string;
     voiceProcessingActive?: boolean;
+    voiceCallFullDuplex?: boolean;
   } | void>;
   stop(): Promise<void>;
   stopAndDrain?(afterIndex: number, stoppedAt: number): Promise<NativeAudioChunkEvent[]>;
@@ -893,9 +896,14 @@ export async function startMobileVoiceCallAudio(options: {
   sampleRate?: number;
   playbackSampleRate?: number;
   allowBackground?: boolean;
+  voiceProcessing?: boolean;
   canStart?: () => boolean;
   onChunk: (chunk: MobileRealtimeAudioChunk) => void;
-  onError?: (error: Error, recovery?: { canRetry: boolean; playbackFailed?: boolean }) => void;
+  onError?: (error: Error, recovery?: {
+    canRetry: boolean;
+    playbackFailed?: boolean;
+    fallbackToStandardAudio?: boolean;
+  }) => void;
   onPlaybackLevel?: (event: NativePlaybackLevelEvent) => void;
   onPlaybackFinished?: (event: NativePlaybackFinishedEvent) => void;
 }): Promise<MobileVoiceCallAudioHandle> {
@@ -1001,6 +1009,7 @@ export async function startMobileVoiceCallAudio(options: {
         options.onError?.(new Error(event.message), {
           canRetry: outcome !== 'timed_out' && outcome !== 'resume_denied',
           ...(event.playbackFailed ? { playbackFailed: true } : {}),
+          ...(event.fallbackToStandardAudio ? { fallbackToStandardAudio: true } : {}),
         });
       }),
     );
@@ -1018,11 +1027,13 @@ export async function startMobileVoiceCallAudio(options: {
         }),
       );
     }
+    const voiceProcessing = options.voiceProcessing !== false;
     const input = await binding.module.start({
       sampleRate: options.sampleRate ?? 16_000,
       bufferSize: DEFAULT_NATIVE_AUDIO_BUFFER_SIZE,
       captureId,
-      voiceProcessing: true,
+      voiceProcessing,
+      ...(voiceProcessing ? {} : { fullDuplex: true }),
       ...(options.allowBackground ? { allowBackground: true } : {}),
       playbackSampleRate: options.playbackSampleRate ?? 24_000,
     });
@@ -1031,6 +1042,7 @@ export async function startMobileVoiceCallAudio(options: {
       inputSampleRate: input?.inputSampleRate, inputChannels: input?.inputChannels,
       sessionMode: input?.sessionMode, sessionCategory: input?.sessionCategory,
       voiceProcessingActive: input?.voiceProcessingActive,
+      voiceCallFullDuplex: input?.voiceCallFullDuplex,
     });
   } catch (error) {
     stopped = true;
