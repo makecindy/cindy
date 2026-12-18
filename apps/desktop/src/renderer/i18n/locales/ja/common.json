@@ -4923,7 +4923,6 @@
         "disableModel": "このモデルを無効にする",
         "paymentRequired": "有料",
         "paymentUnlock": "有料で解放",
-        "upstreamApplicationRequired": "要申請",
         "enableModel": "このモデルを有効にする",
         "capabilityGroupHint": "モデル選択には表示されません。スイッチで、各機能がこのモデルを使えるかどうかを切り替えます。",
         "accessWriteFailed": "変更を保存できませんでした。もう一度お試しください。",
@@ -17614,14 +17613,28 @@
         "description": "有料プランを購読するか、残高をチャージすると、このモデルを利用できます。",
         "action": "支払い方法を見る"
       },
+      "groupQuota": {
+        "short": "残り {{amount}}",
+        "exhausted": "今月のクォータを使い切りました",
+        "details": "グループのクォータの詳細",
+        "remainingAmount": "残り {{amount}}",
+        "remainingPercent": "今月は残り {{percent}}",
+        "usedTotal": "今月の使用分 / 総額",
+        "models": "グループ内のモデル",
+        "reset": "リセット：{{at}}",
+        "shared": "このグループ内のモデルは今月のクォータを共有します。",
+        "lessThan": "< {{amount}}"
+      },
       "upstreamApplication": {
-        "badge": "要申請",
-        "unlock": "申請する",
-        "title": "先に申請が必要です",
-        "description": "このプロバイダーは本人による利用申請が必要です。管理者が代わりに申請することはできません。承認されると利用できます。",
-        "descriptionNoLink": "このプロバイダーは本人による利用申請が必要です。管理者が代わりに申請することはできません。申請方法は管理者に確認してください。承認されると利用できます。",
-        "action": "利用を申請",
-        "dismiss": "閉じる"
+        "group": "{{provider}} の利用前にアカウントを用意する必要があります。事前に申請してください。",
+        "groupNoLink": "{{provider}} の利用前にアカウントを用意する必要があります。社内の手続きに沿って申請してください。",
+        "row": "利用前にアカウントを用意する必要があります。事前に申請してください。",
+        "rowNoLink": "利用前にアカウントを用意する必要があります。社内の手続きに沿って申請してください。",
+        "action": "申請する",
+        "title": "利用前にアカウントの準備が必要です",
+        "description": "{{model}} を利用できるよう、事前にアカウントを用意します。あらかじめ申請してください。",
+        "descriptionNoLink": "{{model}} を利用できるよう、事前にアカウントを用意します。社内の手続きに沿って申請してください。",
+        "dismiss": "わかりました"
       },
       "hidden": "非表示",
       "modelListAria": "モデル一覧",
