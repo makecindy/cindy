@@ -699,7 +699,6 @@ import {
   buildPendingSendItems,
   pendingSendPreparationKey,
   pendingSendItemKey,
-  type MobilePendingSendActions,
   type MobilePendingSendWaitingFor,
 } from '@/session/pendingSendItems';
 import { beginBackgroundWork } from '@/notifications/backgroundWork';
@@ -6916,10 +6915,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         ...(inputProjection.unsentInputs ?? []).map(({ item }) => item)]) {
         rememberSentAttachmentPreviews(item.clientId, item.files ?? [], () => null);
       }
-      const presentationByClientId = new Map<
-        string,
-        { actions: MobilePendingSendActions; hint: string | null }
-      >();
+      const presentationByClientId = new Map<string, ReturnType<typeof buildQueueRowPresentation>>();
       visiblePendingQueue.forEach((item, index) => {
         const presentation = buildQueueRowPresentation({
           busy: queueBusy,
@@ -6929,10 +6925,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           queueLength: visiblePendingQueue.length,
           readOnlyReason: queueAvailabilityReason,
         });
-        presentationByClientId.set(item.clientId, {
-          actions: presentation.actions,
-          hint: presentation.hint,
-        });
+        presentationByClientId.set(item.clientId, presentation);
       });
       return buildPendingSendItems({
         queue: creationTask?.enteredWithAttachments

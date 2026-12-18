@@ -84,6 +84,7 @@ export interface MobilePendingSendItem {
   hideFailureNotice?: boolean;
   canCancel?: boolean;
   actions: MobilePendingSendActions | null;
+  editLocked?: true;
   hint: string | null;
   source?: MobilePendingSendSource | null;
   sourceDevice?: MessageSourceDevice;
@@ -449,7 +450,7 @@ export interface BuildPendingSendItemsInput {
   confirmedQueueClientIds?: ReadonlySet<string>;
   editingClientId: string | null;
   steeringClientIds: ReadonlySet<string>;
-  presentationByClientId: ReadonlyMap<string, { actions: MobilePendingSendActions; hint: string | null }>;
+  presentationByClientId: ReadonlyMap<string, { actions: MobilePendingSendActions; hint: string | null; editLocked?: boolean }>;
   previewByOssRef?: ReadonlyMap<string, string>;
   getImagePreview?: GetSentMessageImagePreview;
   outboxWaitingFor?: Exclude<MobilePendingSendWaitingFor, 'previous'> | null;
@@ -506,6 +507,7 @@ export function buildPendingSendItems(input: BuildPendingSendItemsInput): Mobile
       uploadedCount: attachments.thumbs.length + attachments.fileCount,
       errorText: null,
       actions: presentation?.actions ?? null,
+      ...(presentation?.editLocked ? { editLocked: true as const } : {}),
       hint: presentation?.hint ?? null,
       source: pendingSendSource(item),
       ...(readMessageSourceDevice(item) ? { sourceDevice: readMessageSourceDevice(item) } : {}),
