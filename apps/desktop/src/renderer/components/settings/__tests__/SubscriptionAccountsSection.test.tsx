@@ -826,6 +826,32 @@ describe('SubscriptionAccountsSection for plugin engines', () => {
     await waitFor(() => expect(error).toHaveBeenCalledWith('subscriptionAccounts.loginSignedInElsewhere'));
   });
 
+  it('switches to the signed-in Google account only after confirmation and never restarts login', async () => {
+    const google = 'acp-plugin:_root__cindy-antigravity-acp:agy';
+    const mismatch = pluginView([{ id: 'oauth-personal', label: 'Google', kind: 'browser' }]);
+    mismatch.providerId = google;
+    mismatch.pluginEngine!.engineKey = '_root__cindy-antigravity-acp:agy';
+    mismatch.accounts[0] = { ...mismatch.accounts[0], status: 'signed-out', authIssue: 'account-mismatch',
+      identity: 'old@example.test', signedInIdentity: 'new@example.test' };
+    const command = vi.fn(async (_request: { action: string }) => mismatch);
+    (window.electronAPI.subscriptionAccounts as { command: unknown }).command = command;
+    render(<SubscriptionAccountsSection providerId={google} />);
+    const button = await screen.findByRole('button', { name: 'subscriptionAccounts.switchAccount' });
+    confirmPlacement.mockResolvedValueOnce(false);
+    await act(async () => { fireEvent.click(button); });
+    expect(confirmPlacement).toHaveBeenCalledWith(expect.objectContaining({
+      confirmText: 'subscriptionAccounts.useSignedIn', autoFocusConfirm: false,
+    }));
+    expect(command.mock.calls.map(([request]) => request.action)).toEqual(['read']);
+    confirmPlacement.mockResolvedValueOnce(true);
+    fireEvent.click(button);
+    await waitFor(() => expect(command).toHaveBeenCalledWith({
+      action: 'accept-sign-in', accountId: 'default', providerId: google,
+      previousIdentity: 'old@example.test', signedInIdentity: 'new@example.test',
+    }));
+    expect(command.mock.calls.some(([request]) => request.action === 'login')).toBe(false);
+  });
+
   it('names the verification step, opens its page and checks the account again on return', async () => {
     const intervals = vi.spyOn(window, 'setInterval');
     const page = 'https://accounts.google.com/v3/signin/continue?plt=example';

@@ -177,6 +177,7 @@ export type SubscriptionAccountCommand =
   | { action: 'place'; providerId: string; accountId: string; target: string | null }
   | { action: 'merge'; providerId: string; target: string }
   | { action: 'remove-provider'; providerId: string }
+  | { action: 'accept-sign-in'; providerId: string; accountId: string; previousIdentity: string; signedInIdentity: string }
   | { action: 'login'; providerId: string; accountId: string; loginKey: string; methodId?: string; secret?: string }
   | { action: 'cancel'; providerId: string; loginKey: string }
   | { action: 'token-login'; providerId: string; accountId: string; loginKey: string }
