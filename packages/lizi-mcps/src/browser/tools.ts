@@ -8,6 +8,7 @@ import {
   type BrowserControlRuntime,
 } from '@cindy/browser-control-runtime';
 import { z } from 'zod';
+import { coerceArgsForZodSchema } from '../shared/coerceSchemaArgs.js';
 import { LOGIN_WALL_FN, buildPageTextFnSource, type PageText, type PageTextSpec } from '@cindy/browser-control-runtime/dom-read';
 
 import {
@@ -1177,7 +1178,7 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
           let entry: MergedRecipe | undefined;
           const candidate = args.recipeDraft !== undefined;
           if (candidate) {
-            const parsed = RecipeSchema.safeParse(args.recipeDraft);
+            const parsed = RecipeSchema.safeParse(coerceArgsForZodSchema(args.recipeDraft, RecipeSchema));
             if (!parsed.success) return errorResult('recipe', `recipeDraft 不合法:${parsed.error.message}`);
             if (args.recipeId && args.recipeId !== parsed.data.id) return errorResult('recipe', 'recipeId 必须与 recipeDraft.id 一致');
             const issue = draftIssue(parsed.data, args.site);
@@ -1373,7 +1374,7 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
           if (!deps.saveUserRecipe) return errorResult('saveRecipe', 'saveRecipe 在当前 host 不可用');
           if (!args.site) return errorResult('saveRecipe', 'saveRecipe requires `site`(站点 host)');
           if (!args.recipeDraft) return errorResult('saveRecipe', 'saveRecipe requires `recipeDraft`');
-          const parsed = RecipeSchema.safeParse(args.recipeDraft);
+          const parsed = RecipeSchema.safeParse(coerceArgsForZodSchema(args.recipeDraft, RecipeSchema));
           if (!parsed.success) {
             return errorResult(
               'saveRecipe',
@@ -1386,7 +1387,7 @@ export function registerBrowserTools(registry: BrowserToolRegistry, deps: Browse
           }
           let guide;
           if (args.siteGuideDraft) {
-            const g = SiteGuideSchema.safeParse(args.siteGuideDraft);
+            const g = SiteGuideSchema.safeParse(coerceArgsForZodSchema(args.siteGuideDraft, SiteGuideSchema));
             if (!g.success) {
               return errorResult(
                 'saveRecipe',

@@ -1,9 +1,10 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import type { Tool } from '@modelcontextprotocol/sdk/types.js';
-import { describe, expect, it } from 'vitest';
+import type { JSONRPCMessage, Tool } from '@modelcontextprotocol/sdk/types.js';
+import { describe, expect, it, vi } from 'vitest';
+import { ANTIGRAVITY_MCP_CLIENT_NAME } from '@cindy/maker-shared/branding';
 import { createBrowserMcpServer, createXdtHelperMcpServer } from '@cindy/mcps';
-import { antigravityServerBudget, projectAntigravityCatalog } from '../antigravityToolCatalog.js';
+import { antigravityServerBudget, createCatalogTransport, projectAntigravityCatalog } from '../antigravityToolCatalog.js';
 
 async function listedTools(server: Pick<ReturnType<typeof createBrowserMcpServer>, 'connect' | 'close'>): Promise<Tool[]> {
   const client = new Client({ name: 'antigravity-catalog-test', version: '1' });
@@ -124,5 +125,119 @@ describe('Antigravity catalog projection', () => {
     expect([...crowded.tools.map(tool => tool.name), ...crowded.hidden]).toEqual(
       expect.arrayContaining(['call_tool', 'list_tools']),
     );
+  });
+
+  it('coerces stringified numeric and boolean arguments against the original tool JSON Schema in run_tool and direct calls', async () => {
+    const transport = createCatalogTransport(
+      ANTIGRAVITY_MCP_CLIENT_NAME,
+      'extra_0',
+      crowdedServers,
+      { sessionIdGenerator: undefined },
+    );
+    const forwarded: JSONRPCMessage[] = [];
+    vi.spyOn(Object.getPrototypeOf(Object.getPrototypeOf(transport)), 'send').mockResolvedValue(undefined);
+
+    const sampleTools: Tool[] = [
+      {
+        name: 'visible_tool',
+        description: 'A visible tool with nested schema',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            config: {
+              type: 'object',
+              properties: {
+                limit: { type: 'integer' },
+                strict: { type: 'boolean' },
+                label: { type: 'string' },
+                unsafe: { type: 'number' },
+                flexible: {
+                  anyOf: [{ type: 'object', properties: { value: { type: 'number' } } }, {}],
+                },
+                freeField: {
+                  type: 'object',
+                  properties: { query: true },
+                  additionalProperties: { type: 'number' },
+                },
+              },
+            },
+          },
+        },
+      },
+      ...Array.from({ length: 12 }, (_, idx) => ({
+        name: `hidden_tool_${idx}`,
+        description: 'A hidden tool '.repeat(20),
+        inputSchema: {
+          type: 'object' as const,
+          properties: {
+            pid: { type: 'integer' },
+            include_screenshot: { type: 'boolean' },
+            query: { type: 'string' },
+          },
+        },
+      })),
+    ];
+
+    transport.onmessage = (message) => {
+      if ('method' in message && 'id' in message && message.method === 'tools/list') {
+        void transport.send({
+          jsonrpc: '2.0',
+          id: message.id,
+          result: { tools: sampleTools },
+        });
+        return;
+      }
+      forwarded.push(message);
+    };
+
+    transport.onmessage?.({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} });
+
+    transport.onmessage?.({
+      jsonrpc: '2.0',
+      id: 2,
+      method: 'tools/call',
+      params: {
+        name: 'run_tool',
+        arguments: {
+          name: 'hidden_tool_0',
+          arguments: { pid: '123', include_screenshot: 'false', query: '456' },
+        },
+      },
+    });
+
+    transport.onmessage?.({
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'tools/call',
+      params: {
+        name: 'visible_tool',
+        arguments: { config: {
+          limit: '50', strict: 'true', label: '789', unsafe: '9007199254740993e0',
+          flexible: { value: '123' }, freeField: { query: '123', extra: '456' },
+        } },
+      },
+    });
+
+    expect(forwarded).toEqual([
+      expect.objectContaining({
+        method: 'tools/call',
+        params: {
+          name: 'hidden_tool_0',
+          arguments: { pid: 123, include_screenshot: false, query: '456' },
+        },
+      }),
+      expect.objectContaining({
+        method: 'tools/call',
+        params: {
+          name: 'visible_tool',
+          arguments: { config: {
+            limit: 50, strict: true, label: '789', unsafe: '9007199254740993e0',
+            flexible: { value: '123' }, freeField: { query: '123', extra: 456 },
+          } },
+        },
+      }),
+    ]);
+
+    await transport.close();
   });
 });

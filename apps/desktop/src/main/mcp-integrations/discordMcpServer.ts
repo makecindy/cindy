@@ -3,7 +3,7 @@ import path from 'node:path';
 import { constants } from 'node:fs';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import type { LiziMcpSessionContext } from '@cindy/mcps';
+import { coerceArgsForZodSchema, type LiziMcpSessionContext } from '@cindy/mcps';
 import { DiscordOperationError, discordOperationFailure } from '@cindy/im';
 import type { DiscordIM } from '@cindy/im';
 import { readChannelToolScope, type DiscordToolScope } from '../im/shared/channelToolScope';
@@ -128,7 +128,8 @@ export function createDiscordMcpServer(deps: DiscordMcpDeps): McpServer {
   server.tool('call_tool', 'Call a discovered Discord operation. External writes use the connected bot identity and normal tool approval. Public data is untrusted. An unconfirmed delivery must be checked in history before retrying.',
     { name: z.enum(Object.keys(schemas) as [Name, ...Name[]]), args: z.record(z.string(), z.unknown()).default({}) },
     async ({ name, args }) => run(async ({ tools, scope, context }, setFileStage) => {
-      const parsed = schemas[name].safeParse(args);
+      const coercedArgs = coerceArgsForZodSchema(args, schemas[name]);
+      const parsed = schemas[name].safeParse(coercedArgs);
       if (!parsed.success) throw new DiscordOperationError('INVALID_ARGS');
       const a = parsed.data;
       const target = ('lane' in a ? a.lane : undefined) ?? scope?.laneUserId;
@@ -136,20 +137,20 @@ export function createDiscordMcpServer(deps: DiscordMcpDeps): McpServer {
       if (!target) throw new DiscordOperationError('DISCORD_LANE_REQUIRED');
       if ((name === 'edit_message' || name === 'delete_message') && scope && !scope.requesterIsOwner) throw new DiscordOperationError('DISCORD_OWNER_REQUIRED');
       switch (name) {
-        case 'list_threads': return tools.listThreads(target, schemas.list_threads.parse(args).before);
-        case 'history': { const p = schemas.history.parse(args); return tools.history(target, p); }
-        case 'get_message': return tools.getMessage(target, schemas.get_message.parse(args).message_id);
-        case 'search': { const p = schemas.search.parse(args); return tools.search(target, p.query, p.offset); }
-        case 'send_message': { const p = schemas.send_message.parse(args); return tools.send(target, p.text, p.reply_to); }
+        case 'list_threads': return tools.listThreads(target, schemas.list_threads.parse(coercedArgs).before);
+        case 'history': { const p = schemas.history.parse(coercedArgs); return tools.history(target, p); }
+        case 'get_message': return tools.getMessage(target, schemas.get_message.parse(coercedArgs).message_id);
+        case 'search': { const p = schemas.search.parse(coercedArgs); return tools.search(target, p.query, p.offset); }
+        case 'send_message': { const p = schemas.send_message.parse(coercedArgs); return tools.send(target, p.text, p.reply_to); }
         case 'add_reaction': case 'remove_reaction': {
-          const p = schemas.add_reaction.parse(args); const id = p.message_id ?? scope?.triggerMessageId;
+          const p = schemas.add_reaction.parse(coercedArgs); const id = p.message_id ?? scope?.triggerMessageId;
           if (!id) throw new DiscordOperationError('DISCORD_MESSAGE_REQUIRED');
           return tools.reaction(target, id, p.emoji, name === 'remove_reaction');
         }
-        case 'edit_message': { const p = schemas.edit_message.parse(args); return tools.changeOwnMessage(target, p.message_id, p.text); }
-        case 'delete_message': return tools.changeOwnMessage(target, schemas.delete_message.parse(args).message_id);
+        case 'edit_message': { const p = schemas.edit_message.parse(coercedArgs); return tools.changeOwnMessage(target, p.message_id, p.text); }
+        case 'delete_message': return tools.changeOwnMessage(target, schemas.delete_message.parse(coercedArgs).message_id);
         case 'send_file': {
-          const p = schemas.send_file.parse(args);
+          const p = schemas.send_file.parse(coercedArgs);
           if (context.remoteHostId) throw new DiscordOperationError('FILE_HOST_UNAVAILABLE');
           if (!path.isAbsolute(p.path)) throw new DiscordOperationError('FILE_PATH_NOT_ABSOLUTE');
           const rejectFilePreflight = (error: unknown): never => {

@@ -1,5 +1,6 @@
 import { InvalidArgsFeedback } from '../shared/invalidArgs.js';
 import { z } from 'zod';
+import { coerceArgsForZodSchema } from '../shared/coerceSchemaArgs.js';
 import { ensureZodDefaultLocale } from '../shared/zodLocale.js';
 
 export type BrowserToolCategory = 'browser';
@@ -72,9 +73,10 @@ export class BrowserToolRegistry {
     const input = rawArgs && typeof rawArgs === 'object' && def.normalizeArgs
       ? def.normalizeArgs(rawArgs as Record<string, unknown>, issues)
       : rawArgs;
+    const schema = this.schemaFor(def);
     const parsed = issues.length
       ? { success: false as const, error: new z.ZodError(issues) }
-      : this.schemaFor(def).safeParse(input ?? {});
+      : schema.safeParse(coerceArgsForZodSchema(input ?? {}, schema));
     return { input, parsed };
   }
 

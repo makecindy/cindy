@@ -3104,4 +3104,108 @@ describe('browser action: render (stateless offscreen screenshot)', () => {
       await h.cleanup();
     }
   });
+
+  it('coerces stringified integer and boolean arguments through call_tool, batch steps, and cdp params (issue #18755)', async () => {
+    const h = await makeHarness({}, (req) => {
+      const domRead = (req.request as { domRead?: { kind?: string } } | undefined)?.domRead;
+      if (req.action === 'act' && domRead?.kind === 'text') {
+        return {
+          result: {
+            ok: true,
+            readyState: 'complete',
+            found: true,
+            length: 5,
+            text: 'hello',
+            url: 'https://example.com',
+            title: 'Example',
+          },
+        };
+      }
+      if (req.action === 'act' && domRead?.kind === 'login-wall') {
+        return { result: null };
+      }
+      const recipeCommand = req.recipeCommand as { method?: string } | undefined;
+      if (req.action === 'recipeCommand' && recipeCommand?.method === 'Cindy.begin') {
+        return { sessionId: 'cdp-1', targetId: 'tab-1' };
+      }
+      if (req.action === 'recipeCommand' && recipeCommand?.method === 'DOM.getContentQuads') {
+        return { quads: [[0, 0, 20, 0, 20, 20, 0, 20]] };
+      }
+      if (req.action === 'recipeCommand') {
+        return {};
+      }
+      return { targetId: (req.targetId as string | undefined) ?? 'tab-1' };
+    });
+    try {
+      const readRes = await invokeRaw(h, {
+        action: 'read',
+        targetId: 'tab-1',
+        maxChars: '20000',
+        offset: '0',
+      });
+      expect(readRes.isError).toBe(false);
+      expect(h.calls).toContainEqual(expect.objectContaining({
+        action: 'act',
+        request: expect.objectContaining({
+          domRead: expect.objectContaining({
+            kind: 'text',
+            text: expect.objectContaining({ maxChars: 20000, offset: 0 }),
+          }),
+        }),
+      }));
+
+      const readKeepRes = await invokeRaw(h, {
+        action: 'read',
+        url: 'https://example.com',
+        maxChars: '12000',
+        keep: 'true',
+      });
+      expect(readKeepRes.isError).toBe(false);
+      expect(h.calls).not.toContainEqual(expect.objectContaining({ action: 'close' }));
+
+      const batchRes = await invokeRaw(h, {
+        action: 'batch',
+        targetId: 'tab-1',
+        steps: [
+          { action: 'snapshot', maxChars: '4000', interactive: 'true', depth: '3' },
+          { action: 'act', request: { kind: 'wait', text: 'x', timeoutMs: '8000' } },
+        ],
+      });
+      expect(batchRes.isError).toBe(false);
+      expect(h.calls).toContainEqual(expect.objectContaining({
+        action: 'snapshot',
+        maxChars: 4000,
+        interactive: true,
+        depth: 3,
+      }));
+      expect(h.calls).toContainEqual(expect.objectContaining({
+        action: 'act',
+        request: expect.objectContaining({ kind: 'wait', text: 'x', timeoutMs: 8000 }),
+      }));
+
+      const cdpRes = await invokeRaw(h, {
+        action: 'cdp',
+        targetId: 'tab-1',
+        commands: [{ method: 'click', params: { node: '42' } }],
+      });
+      expect(cdpRes.isError).toBe(false);
+      expect(h.calls).toContainEqual(expect.objectContaining({
+        action: 'recipeCommand',
+        recipeCommand: expect.objectContaining({
+          method: 'DOM.scrollIntoViewIfNeeded',
+          params: { backendNodeId: 42 },
+        }),
+      }));
+
+      const invalidRes = await invokeRaw(h, {
+        action: 'read',
+        targetId: 'tab-1',
+        maxChars: 'not-a-number',
+      });
+      expect(invalidRes.isError).toBe(true);
+      expect(invalidRes.body.errorCode).toBe('INVALID_ARGS');
+    } finally {
+      await h.cleanup();
+    }
+  });
 });

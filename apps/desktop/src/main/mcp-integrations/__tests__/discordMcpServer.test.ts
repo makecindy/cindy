@@ -304,4 +304,28 @@ describe('Discord MCP host bridge', () => {
       } finally { await h.close(); }
     });
   });
+
+  it('coerces stringified integer arguments in call_tool while preserving numeric string IDs', async () => {
+    const h = await setup();
+    try {
+      const historyRes = await h.call('call_tool', {
+        name: 'history',
+        args: { lane: 'g/10/20/30', before: '123456789012345678', limit: '25' },
+      });
+      expect(historyRes.error).not.toBe(true);
+      expect(historyRes.body.ok).toBe(true);
+      expect(h.rest.get).toHaveBeenCalledTimes(1);
+      const [endpoint, options] = h.rest.get.mock.calls[0] as unknown as [string, { query: URLSearchParams }];
+      expect(endpoint).toBe('/channels/30/messages');
+      expect(options.query.get('limit')).toBe('25');
+      expect(options.query.get('before')).toBe('123456789012345678');
+
+      const invalidLimit = await h.call('call_tool', {
+        name: 'history',
+        args: { lane: 'g/10/20/30', limit: 'abc' },
+      });
+      expect(invalidLimit.error).toBe(true);
+      expect(invalidLimit.body.errorCode).toBe('INVALID_ARGS');
+    } finally { await h.close(); }
+  });
 });

@@ -358,4 +358,34 @@ describe('createAndroidMcpServer', () => {
     expect((result as { isError?: boolean }).isError).toBe(true);
     await h.cleanup();
   });
+
+  it('coerces stringified integer coordinates and duration through call_tool', async () => {
+    const callTool = vi.fn(async () => ({ ok: true, data: { swiped: true } }));
+    const h = await makeHarness({ callTool });
+
+    const result = await h.client.callTool({
+      name: 'call_tool',
+      arguments: {
+        name: 'swipe',
+        args: {
+          device_serial: 'emulator-5554',
+          start: { x: '100', y: '800' },
+          end: { x: '100', y: '200' },
+          duration_ms: '350',
+        },
+      },
+    });
+    expect((result as { isError?: boolean }).isError ?? false).toBe(false);
+    expect(callTool).toHaveBeenCalledWith(
+      'swipe',
+      expect.objectContaining({
+        device_serial: 'emulator-5554',
+        start: { x: 100, y: 800 },
+        end: { x: 100, y: 200 },
+        duration_ms: 350,
+      }),
+      undefined,
+    );
+    await h.cleanup();
+  });
 });

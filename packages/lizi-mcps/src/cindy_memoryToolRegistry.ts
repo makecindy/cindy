@@ -1,5 +1,6 @@
 import { InvalidArgsFeedback } from './shared/invalidArgs.js';
 import { z } from 'zod';
+import { coerceArgsForZodSchema } from './shared/coerceSchemaArgs.js';
 import { ensureZodDefaultLocale } from './shared/zodLocale.js';
 
 export type MemoryToolCategory = 'read' | 'write' | 'maintain' | 'search';
@@ -110,7 +111,7 @@ export class MemoryToolRegistry {
     const parseSchema = def.refine
       ? objSchema.superRefine((value, ctx) => def.refine!(value, ctx))
       : objSchema;
-    const parsed = parseSchema.safeParse(rawArgs ?? {});
+    const parsed = parseSchema.safeParse(coerceArgsForZodSchema(rawArgs ?? {}, objSchema));
     if (!parsed.success) {
       return {
         content: [

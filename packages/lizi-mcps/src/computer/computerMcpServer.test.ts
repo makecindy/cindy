@@ -2627,4 +2627,87 @@ describe('window utilities, schema alignment, and guarded run_steps', () => {
       await h.cleanup();
     }
   });
+
+  it('coerces stringified integer and boolean arguments in call_tool and run_steps (issue #18755)', async () => {
+    const callTool = vi.fn(async (name: string) => {
+      if (name === 'get_window_state') {
+        return {
+          ok: true,
+          data: { snapshot_id: 'snap-1', tree_markdown: '- [0] AXButton "Send"' },
+        };
+      }
+      return { ok: true, data: { effect: 'confirmed' } };
+    });
+    const h = await makeHarness({ getStatus: vi.fn(), callTool }, { sessionId: 'sess-coerce' });
+    try {
+      const stateRes = textPayload(await h.client.callTool({
+        name: 'call_tool',
+        arguments: {
+          name: 'get_window_state',
+          args: {
+            pid: '123',
+            window_id: '7',
+            include_screenshot: 'false',
+            max_elements: '200',
+          },
+        },
+      })) as { ok: boolean };
+      expect(stateRes.ok).toBe(true);
+      expect(callTool).toHaveBeenCalledWith(
+        'get_window_state',
+        expect.objectContaining({
+          pid: 123,
+          window_id: 7,
+          include_screenshot: false,
+          max_elements: 200,
+        }),
+        expect.anything(),
+      );
+
+      const batchRes = textPayload(await h.client.callTool({
+        name: 'call_tool',
+        arguments: {
+          name: 'run_steps',
+          args: {
+            pid: '123',
+            window_id: '7',
+            steps: [
+              { tool: 'click', args: { pid: '123', window_id: '7', x: '40', y: '80', count: '2' } },
+            ],
+            observe: { include_screenshot: 'false', max_elements: '50' },
+          },
+        },
+      })) as { ok: boolean };
+      expect(batchRes.ok).toBe(true);
+      expect(callTool).toHaveBeenCalledWith(
+        'click',
+        expect.objectContaining({ pid: 123, window_id: 7, x: 40, y: 80, count: 2 }),
+        expect.anything(),
+      );
+
+      const mismatchRes = textPayload(await h.client.callTool({
+        name: 'call_tool',
+        arguments: {
+          name: 'run_steps',
+          args: {
+            pid: '123',
+            window_id: '7',
+            steps: [{ tool: 'click', args: { pid: '999', x: '40', y: '80' } }],
+          },
+        },
+      })) as { ok: boolean; errorCode?: string };
+      expect(mismatchRes).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+
+      const invalidRes = textPayload(await h.client.callTool({
+        name: 'call_tool',
+        arguments: {
+          name: 'get_window_state',
+          args: { pid: 'not-a-pid', window_id: '7', include_screenshot: 'yes' },
+        },
+      })) as { ok: boolean; errorCode?: string };
+      expect(invalidRes).toMatchObject({ ok: false, errorCode: 'INVALID_ARGS' });
+    } finally {
+      await h.cleanup();
+    }
+  });
 });

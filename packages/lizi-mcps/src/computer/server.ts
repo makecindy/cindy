@@ -3,6 +3,7 @@ import path from 'node:path';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { ensureZodDefaultLocale } from '../shared/zodLocale.js';
+import { coerceArgsForZodSchema } from '../shared/coerceSchemaArgs.js';
 import { InvalidArgsFeedback } from '../shared/invalidArgs.js';
 import { jsonObjectArg } from '../json-object-arg.js';
 import { resolvePathInsideRoot, PathBoundaryError } from '../shared/assertInsidePath.js';
@@ -593,7 +594,7 @@ export function createComputerMcpServer(
       return compatibilityAliasConflictError(name, schema, normalized.conflict);
     }
     ensureZodDefaultLocale();
-    const parsed = schema.safeParse(normalized.args);
+    const parsed = schema.safeParse(coerceArgsForZodSchema(normalized.args, schema));
     if (!parsed.success) {
       return textResult({
         ok: false, errorCode: 'INVALID_ARGS',
@@ -1505,7 +1506,8 @@ export function createComputerMcpServer(
           };
         }
         ensureZodDefaultLocale();
-        const parsed = z.object(definition.inputShape).strict().safeParse(normalized.args);
+        const replaySchema = z.object(definition.inputShape).strict();
+        const parsed = replaySchema.safeParse(coerceArgsForZodSchema(normalized.args, replaySchema));
         if (!parsed.success) {
           return {
             error: trajectoryValidationFailedResult(
@@ -1668,7 +1670,9 @@ export function createComputerMcpServer(
           true,
         );
       }
-      if (stepRawArgs.pid !== undefined && stepRawArgs.pid !== pid) {
+      const stepSchema = z.object(stepDef.inputShape).strict();
+      const coercedStepRawArgs = coerceArgsForZodSchema(stepRawArgs, stepSchema);
+      if (coercedStepRawArgs.pid !== undefined && coercedStepRawArgs.pid !== pid) {
         return textResult(
           {
             ok: false,
@@ -1682,7 +1686,7 @@ export function createComputerMcpServer(
           true,
         );
       }
-      if (stepRawArgs.window_id !== undefined && stepRawArgs.window_id !== windowId) {
+      if (coercedStepRawArgs.window_id !== undefined && coercedStepRawArgs.window_id !== windowId) {
         return textResult(
           {
             ok: false,
@@ -1697,20 +1701,19 @@ export function createComputerMcpServer(
         );
       }
       const mergedArgs: Record<string, unknown> = {
-        ...stepRawArgs,
+        ...coercedStepRawArgs,
         pid,
         window_id: windowId,
-        ...(topSession !== undefined && stepRawArgs.session === undefined ? { session: topSession } : {}),
-        ...(index === 0 && topSessionGoal !== undefined && stepRawArgs.session_goal === undefined
+        ...(topSession !== undefined && coercedStepRawArgs.session === undefined ? { session: topSession } : {}),
+        ...(index === 0 && topSessionGoal !== undefined && coercedStepRawArgs.session_goal === undefined
           ? { session_goal: topSessionGoal }
           : {}),
       };
       const normalized = normalizeCompatibilityArgs(step.tool, mergedArgs);
-      const stepSchema = z.object(stepDef.inputShape).strict();
       if (normalized.conflict) {
         return compatibilityAliasConflictError(step.tool, stepSchema, normalized.conflict);
       }
-      const parsedStep = stepSchema.safeParse(normalized.args);
+      const parsedStep = stepSchema.safeParse(coerceArgsForZodSchema(normalized.args, stepSchema));
       if (!parsedStep.success) {
         return textResult(
           {

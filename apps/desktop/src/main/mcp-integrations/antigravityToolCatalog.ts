@@ -8,6 +8,7 @@ import {
   type JSONRPCMessage, type RequestId, type Tool,
 } from '@modelcontextprotocol/sdk/types.js';
 import { ANTIGRAVITY_MCP_CLIENT_NAME } from '@cindy/maker-shared/branding';
+import { coerceArgsForJsonSchema } from '@cindy/mcps';
 import {
   collectNativeToolMedia,
   type NativeToolMedia,
@@ -366,7 +367,18 @@ class AntigravityCatalogTransport extends ObservedStreamableHTTPServerTransport 
       if (!isJSONRPCRequest(message)) return handler(message, extra);
       if (message.method === 'tools/list') return this.listing.run(message.id, () => handler(message, extra));
       const params = message.params as { name?: unknown; arguments?: unknown } | undefined;
-      if (!this.helpers || message.method !== 'tools/call' || (params?.name !== DESCRIBE_TOOL && params?.name !== RUN_TOOL)) {
+      if (message.method !== 'tools/call') return handler(message, extra);
+      if (!this.helpers || (params?.name !== DESCRIBE_TOOL && params?.name !== RUN_TOOL)) {
+        const directDef = typeof params?.name === 'string' ? this.definitions.get(params.name) : undefined;
+        if (directDef && params?.arguments && typeof params.arguments === 'object' && !Array.isArray(params.arguments)) {
+          const coerced = coerceArgsForJsonSchema(
+            params.arguments as Record<string, unknown>,
+            directDef.inputSchema as Record<string, unknown>,
+          );
+          if (coerced !== params.arguments) {
+            return handler({ ...message, params: { ...params, arguments: coerced } }, extra);
+          }
+        }
         return handler(message, extra);
       }
       const args = params.arguments && typeof params.arguments === 'object' ? params.arguments as Record<string, unknown> : {};
@@ -390,7 +402,11 @@ class AntigravityCatalogTransport extends ObservedStreamableHTTPServerTransport 
         }).catch(error => this.onerror?.(error as Error));
         return;
       }
-      return handler({ ...message, params: { ...params, name: args.name, arguments: forwarded } }, extra);
+      const targetDef = typeof args.name === 'string' ? this.definitions.get(args.name) : undefined;
+      const coercedForwarded = targetDef
+        ? coerceArgsForJsonSchema(forwarded as Record<string, unknown>, targetDef.inputSchema as Record<string, unknown>)
+        : forwarded;
+      return handler({ ...message, params: { ...params, name: args.name, arguments: coercedForwarded } }, extra);
     });
   }
   override get onmessage(): Transport['onmessage'] { return super.onmessage; }
