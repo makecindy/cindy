@@ -12651,6 +12651,22 @@
     }
   },
   "usageHistory": {
+    "recap": {
+      "watch": "{{year}} in review",
+      "title": "Your year with Cindy",
+      "first": "First recorded activity",
+      "active": "Active days",
+      "stars": "One star for each day together",
+      "streak": "Longest streak in days",
+      "peak": "Peak token day",
+      "prev": "Previous scene",
+      "next": "Next scene",
+      "play": "Play",
+      "pause": "Pause",
+      "replay": "Replay",
+      "year": "Year",
+      "copyFailed": "Couldn’t copy the image. Try again."
+    },
     "description": "Token usage produced inside Cindy across your computers, combined by default; you can also view one device at a time. Other computers must be online and allow remote control to be read; when one can't be reached, its last-read data is used. Records start accumulating when the feature ships; earlier history is not backfilled.",
     "empty": "No usage recorded yet. This fills in once you start a chat.",
     "loadFailed": "Unable to load usage history. Reopen Settings to try again.",

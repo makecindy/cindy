@@ -12636,6 +12636,22 @@
     }
   },
   "usageHistory": {
+    "recap": {
+      "watch": "Kilas balik {{year}}",
+      "title": "Setahun bersama Cindy",
+      "first": "Aktivitas pertama tercatat",
+      "active": "Hari aktif",
+      "stars": "Satu bintang untuk setiap hari bersama",
+      "streak": "Hari aktif beruntun terlama",
+      "peak": "Hari dengan token terbanyak",
+      "prev": "Adegan sebelumnya",
+      "next": "Adegan berikutnya",
+      "play": "Putar",
+      "pause": "Jeda",
+      "replay": "Putar ulang",
+      "year": "Tahun",
+      "copyFailed": "Gagal menyalin gambar. Coba lagi."
+    },
     "description": "Penggunaan token yang dihasilkan Cindy di semua komputermu, digabung secara default; kamu juga bisa melihat satu perangkat saja. Komputer lain harus online dan mengizinkan kontrol jarak jauh agar bisa dibaca; jika sementara tidak bisa dibaca, data terakhir yang terbaca tetap dipakai. Catatan mulai terkumpul sejak fitur ini dirilis; riwayat sebelumnya tidak diisi secara retroaktif.",
     "empty": "Belum ada catatan penggunaan. Setelah kamu mulai obrolan, catatan akan terisi di sini.",
     "loadFailed": "Riwayat penggunaan tidak bisa dimuat. Buka ulang Pengaturan lalu coba lagi.",

@@ -12754,6 +12754,22 @@
     }
   },
   "usageHistory": {
+    "recap": {
+      "watch": "Bilan {{year}}",
+      "title": "Votre année avec Cindy",
+      "first": "Première activité enregistrée",
+      "active": "Jours actifs",
+      "stars": "Une étoile par jour passé ensemble",
+      "streak": "Record de jours consécutifs",
+      "peak": "Pic de consommation",
+      "prev": "Scène précédente",
+      "next": "Scène suivante",
+      "play": "Lire",
+      "pause": "Pause",
+      "replay": "Rejouer",
+      "year": "Année",
+      "copyFailed": "Impossible de copier l’image. Réessayez."
+    },
     "description": "Consommation de jetons générée dans Cindy sur vos ordinateurs, cumulée par défaut ; vous pouvez aussi afficher un appareil à la fois. Les autres ordinateurs doivent être en ligne et autoriser le contrôle à distance pour être lus ; si l'un d'eux est injoignable, ses dernières données lues sont utilisées. Les données sont enregistrées à partir de la mise en service de la fonctionnalité ; l'historique antérieur n'est pas reconstitué.",
     "empty": "Aucune consommation enregistrée pour le moment. Les données apparaîtront dès votre première conversation.",
     "loadFailed": "Impossible de charger l'historique de consommation. Rouvrez les Paramètres pour réessayer.",

@@ -12754,6 +12754,22 @@
     }
   },
   "usageHistory": {
+    "recap": {
+      "watch": "Retrospectiva de {{year}}",
+      "title": "Seu ano com a Cindy",
+      "first": "Primeira atividade registrada",
+      "active": "Dias ativos",
+      "stars": "Uma estrela para cada dia juntos",
+      "streak": "Maior sequência em dias",
+      "peak": "Dia de maior consumo",
+      "prev": "Cena anterior",
+      "next": "Próxima cena",
+      "play": "Reproduzir",
+      "pause": "Pausar",
+      "replay": "Rever",
+      "year": "Ano",
+      "copyFailed": "Não foi possível copiar a imagem. Tente novamente."
+    },
     "description": "Uso de tokens gerado no Cindy em seus computadores, combinado por padrão; você também pode visualizar um dispositivo por vez. Os outros computadores precisam estar online e permitir controle remoto para a leitura; quando um deles não puder ser acessado, serão usados os últimos dados lidos. Os registros começam a ser acumulados quando o recurso é lançado; o histórico anterior não é preenchido retroativamente.",
     "empty": "Nenhum uso registrado ainda. Os dados aparecerão quando você iniciar uma conversa.",
     "loadFailed": "Não foi possível carregar o histórico de uso. Reabra as Configurações para tentar novamente.",

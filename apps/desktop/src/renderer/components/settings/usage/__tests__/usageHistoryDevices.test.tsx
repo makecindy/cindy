@@ -2,7 +2,7 @@
 import React from 'react';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { cleanup, render } from '@testing-library/react';
+import { cleanup, fireEvent, render } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { UsageHistoryDevice, UsageHistoryPayload } from '@/hooks/useUsageHistory';
 import { UsageHistorySection } from '../UsageHistorySection';
@@ -30,6 +30,7 @@ vi.mock('@/hooks/useUsageHistory', () => ({
     return { history: state.history, refreshing: false };
   },
 }));
+vi.mock('../recapMovie', () => ({ createRecapMovie: () => vi.fn() }));
 vi.mock('../UsageTaskTable', () => ({
   buildUsageTaskRows: () => state.taskRows,
   usageTaskCoverageStart: () => null,
@@ -147,6 +148,25 @@ describe('usage device select panel', () => {
 });
 
 describe('usage device scope across accounts', () => {
+  it('keeps an open recap stable while refreshing and closes it when switching accounts', () => {
+    state.userId = 'account-a';
+    state.history = history();
+    const view = render(<UsageHistorySection />);
+    fireEvent.click(view.getByText('usageHistory.recap.watch'));
+    fireEvent.click(view.getByLabelText('5 · usageHistory.recap.title'));
+    expect(view.getByRole('dialog').textContent).toContain('100 tokens');
+    expect(view.getByText('chat.shareImage.copy')).toBeTruthy();
+
+    state.history = { ...history(), days: [{ day: '2026-09-26', money, tokens: 555 }] };
+    view.rerender(<UsageHistorySection />);
+    expect(view.getByRole('dialog').textContent).toContain('100 tokens');
+
+    state.userId = 'account-b';
+    view.rerender(<UsageHistorySection />);
+    expect(view.queryByRole('dialog')).toBeNull();
+    expect(view.queryByText('chat.shareImage.copy')).toBeNull();
+  });
+
   it('drops the previous account devices and selection when the account changes', () => {
     state.userId = 'account-a';
     state.history = history([

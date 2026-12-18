@@ -12652,6 +12652,22 @@
     }
   },
   "usageHistory": {
+    "recap": {
+      "watch": "Jahresrückblick {{year}}",
+      "title": "Dein Jahr mit Cindy",
+      "first": "Erste erfasste Aktivität",
+      "active": "Aktive Tage",
+      "stars": "Ein Stern für jeden gemeinsamen Tag",
+      "streak": "Meiste Tage in Folge",
+      "peak": "Höchster Tokenverbrauch",
+      "prev": "Vorige Szene",
+      "next": "Nächste Szene",
+      "play": "Abspielen",
+      "pause": "Pause",
+      "replay": "Erneut abspielen",
+      "year": "Jahr",
+      "copyFailed": "Bild konnte nicht kopiert werden. Versuche es erneut."
+    },
     "description": "Token-Nutzung in Cindy auf deinen Computern, standardmäßig zusammengefasst. Du kannst auch einzelne Geräte anzeigen. Andere Computer müssen online sein und Fernsteuerung erlauben, damit ihre Daten gelesen werden können. Ist ein Computer nicht erreichbar, werden seine zuletzt gelesenen Daten verwendet. Die Aufzeichnung beginnt mit der Veröffentlichung dieser Funktion; frühere Daten werden nicht nachträglich erfasst.",
     "empty": "Noch keine Nutzung erfasst. Sobald du einen Chat startest, erscheinen hier Daten.",
     "loadFailed": "Nutzungsverlauf konnte nicht geladen werden. Öffne die Einstellungen erneut, um es noch einmal zu versuchen.",
