@@ -1,6 +1,6 @@
 import http from 'node:http';
 
-import { OLLAMA_LOOPBACK_ORIGIN } from '../../shared/localModelRuntime.js';
+import { classifyOllamaPullError, OLLAMA_LOOPBACK_ORIGIN } from '../../shared/localModelRuntime.js';
 
 export const OLLAMA_PROBE_TIMEOUT_MS = 1_500;
 
@@ -238,6 +238,32 @@ export function parseOllamaPullLine(line: string): OllamaPullEvent | null {
   }
 }
 
+function readPullFailure(response: http.IncomingMessage, finish: (error: Error) => void) {
+  const fallback = `ollama /api/pull failed (${response.statusCode ?? 0})`;
+  let body = '';
+  let bytes = 0;
+  const stop = () => {
+    clearTimeout(deadline);
+    finish(new OllamaHttpError('http', fallback));
+    response.destroy();
+  };
+  const deadline = setTimeout(stop, 5_000);
+  response.setEncoding('utf8');
+  response.on('error', stop);
+  response.on('data', (chunk: string) => {
+    bytes += Buffer.byteLength(chunk);
+    if (bytes > 4096) return stop();
+    body += chunk;
+  });
+  response.on('end', () => {
+    clearTimeout(deadline);
+    const detail = parseOllamaPullLine(body)?.error;
+    const kind = typeof detail === 'string' ? classifyOllamaPullError(detail) : 'generic';
+    const message = kind === 'generic' ? fallback : `${fallback}: ${kind}`;
+    finish(new OllamaHttpError('http', message));
+  });
+}
+
 export function streamOllamaPull(
   name: string,
   onEvent: (event: OllamaPullEvent) => void,
@@ -264,11 +290,8 @@ export function streamOllamaPull(
         headers: { 'content-type': 'application/json' },
       },
       (response) => {
-        if (!response.statusCode || response.statusCode >= 300) {
-          finish(
-            new OllamaHttpError('http', `ollama /api/pull failed (${response.statusCode ?? 0})`),
-          );
-          response.resume();
+        if (!response.statusCode || response.statusCode < 200 || response.statusCode >= 300) {
+          readPullFailure(response, finish);
           return;
         }
         response.setEncoding('utf8');

@@ -101,14 +101,16 @@ export function SideChatsSheet({ visible, session, cachedParent, maker, remoteAv
       }
       return [...byId.values()];
     };
-    const knownRows = cached?.rows.filter(row => !row.pendingLocalCreation || !readPending) ?? [];
+    const fallbackRows = () => (sideChatsCache.get(cacheDeviceId, parentId)?.rows ?? cached?.rows ?? [])
+      .filter(row => !row.pendingLocalCreation || !readPending);
+    const knownRows = fallbackRows();
     setRows(mergeRows(knownRows, []));
     setParent(cached?.parent ?? null);
     setLoading(!cached);
     if (!remoteAvailable) setError(t('session.sideChat.loadFailed'));
     const localDrafts = cached && fallbackParent && readPending
       ? readPending(fallbackParent, new Set()).then(pending => {
-        if (generation.current === epoch) setRows(mergeRows(knownRows, pending));
+        if (generation.current === epoch) setRows(mergeRows(fallbackRows(), pending));
         return pending;
       }) : null;
     const readParent = session.id === parentId || !remoteAvailable ? Promise.resolve(fallbackParent)
@@ -135,7 +137,7 @@ export function SideChatsSheet({ visible, session, cachedParent, maker, remoteAv
       const pending = main && readPending && (!drafts || hostIds.size > 0)
         ? await readPending(main, hostIds) : drafts ?? [];
       if (generation.current !== epoch) return;
-      const nextRows = mergeRows(confirmed ?? knownRows, pending);
+      const nextRows = mergeRows(confirmed ?? fallbackRows(), pending);
       setRows(nextRows);
       if (confirmed) {
         sideChatsCache.put(cacheScope, cacheDeviceId, parentId, {
@@ -235,7 +237,7 @@ export function SideChatsSheet({ visible, session, cachedParent, maker, remoteAv
       const itemTitle = t('session.sideChat.item', { index: index + 1 });
       const canCloseRow = !!onCloseSideChat && (row.pendingLocalCreation || remoteAvailable);
       return {
-        label: `${itemTitle}${row.status === 'archived' ? ` · ${t('session.menu.chipArchived')}` : ''}${row.id === session.id ? ` · ${t('session.sideChat.current')}` : ''}`,
+        label: `${itemTitle}${row.status === 'archived' ? ` 路 ${t('session.menu.chipArchived')}` : ''}${row.id === session.id ? ` 路 ${t('session.sideChat.current')}` : ''}`,
         testID: `session.sideChat.open.${row.id}`,
         disabled: row.id === session.id || busy,
         onPress: () => choose(row),

@@ -183,7 +183,9 @@ export function getCachedSideChats(
       const stored = hydrateSideChatsFromStore(deviceId, parentSessionId);
       const confirmed = new Map(stored.rows.filter(row => !row.pendingLocalCreation).map(row => [row.id, row]));
       for (const [index, row] of rows.entries()) {
-        if (row.pendingLocalCreation) rows[index] = confirmed.get(row.id) ?? row;
+        if (!row.pendingLocalCreation) continue;
+        rows[index] = confirmed.get(row.id) ?? (found.entry.confirmedHostIds?.includes(row.id)
+          ? { ...row, pendingLocalCreation: undefined } : row);
       }
     }
     return {
@@ -255,7 +257,8 @@ export function upsertCachedSideChatRow(
   if (!normalizedDevice || !normalizedParent) return;
   const key = entryKey(scope, normalizedDevice, normalizedParent);
   const existing = cache.get(key);
-  const prevRows = existing?.rows ?? [];
+  const seed = existing ? null : hydrateSideChatsFromStore(normalizedDevice, normalizedParent);
+  const prevRows = existing?.rows ?? seed?.rows ?? [];
   const nextRows = prevRows.some((item) => item.id === row.id)
     ? prevRows.map((item) => (item.id === row.id ? row : item))
     : [...prevRows, row];
@@ -264,9 +267,9 @@ export function upsertCachedSideChatRow(
   setBounded(key, {
     deviceId: normalizedDevice,
     rows: nextRows,
-    parent: existing?.parent ?? null,
+    parent: existing?.parent ?? seed?.parent ?? null,
     confirmedHostIds: existing?.confirmedHostIds ? [...nextIds] : undefined,
-    count: Math.max(nextRows.length, existing?.count ?? 0),
+    count: Math.max(nextRows.length, existing?.confirmedHostIds ? nextIds.size : 0, existing?.count ?? 0),
     updatedAt: Date.now(),
   });
 }

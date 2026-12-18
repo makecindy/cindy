@@ -713,7 +713,7 @@ describe('shared turn files moved out of register.ts', () => {
     const start = silentStopTurnEndSource.indexOf('export async function handleSilentStopTurnEndWithPorts(');
     const continuation = silentStopTurnEndSource.slice(start);
     const first = continuation.indexOf('productTurnWallClockTracker.preserveForContinuation(session.id);');
-    const second = continuation.indexOf('const sendResult = await session.sendHostTurnContinuation(');
+    const second = continuation.indexOf('await session.sendHostTurnContinuation(');
     expect(first).toBeGreaterThanOrEqual(0);
     expect(second).toBeGreaterThanOrEqual(0);
     expect(first).toBeLessThan(second);
@@ -736,7 +736,7 @@ describe('shared turn files moved out of register.ts', () => {
     expect(end).toBeGreaterThan(start);
     const resumeBlock = silentStopTurnEndSource.slice(start, end);
     expect(resumeBlock).toContain('bindSilentStopContinuationGeneration(session.id');
-    expect(resumeBlock).toContain('...binding.sendOpts,');
+    expect(resumeBlock).toContain('binding.sendOpts.onTurnReserved(reserved);');
     expect(resumeBlock.match(/binding\.rollbackBinding\(\);/g)).toHaveLength(2);
   });
 });

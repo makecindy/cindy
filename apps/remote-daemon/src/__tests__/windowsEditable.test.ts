@@ -26,7 +26,7 @@ function fixture(onInput?: () => void, logsDir?: string) {
     logsDir,
   });
   return new RemoteDesktopService({
-    adapter: { ...adapter, hostMute: { available: async () => true, set: async () => {} } },
+    adapter: { ...adapter, clipboard: undefined, hostMute: { available: async () => true, set: async () => {} } },
     getSettings: () => ({ remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] }),
   });
 }

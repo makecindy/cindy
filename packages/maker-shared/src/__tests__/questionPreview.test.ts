@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { formatQuotesForSend } from '../chatQuotes';
-import { NAV_RAIL_PROMPT_MAX_CHARS, promptPreviewLine } from '../questionPreview';
+import { NAV_RAIL_PROMPT_MAX_CHARS, parseOrcaCommunicationContent, promptPreviewLine } from '../questionPreview';
 
 describe('promptPreviewLine', () => {
   it('takes the same preview from long single-line and multiline questions', () => {
@@ -27,5 +27,39 @@ describe('promptPreviewLine', () => {
     expect(promptPreviewLine(text)).toBe('a   b');
     expect(promptPreviewLine(text, true)).toBe('a b');
     expect(promptPreviewLine('>\n> later', true)).toBe('');
+  });
+});
+
+describe('parseOrcaCommunicationContent', () => {
+  it.each(['讨论 {"orcaSource":"lead"}', '', '  ', '[]', ' [1]', '42', 'true', 'false', 'null', '"text"'])(
+    'returns null without parsing non-object input %j',
+    (content) => {
+      const parse = vi.spyOn(JSON, 'parse');
+      try {
+        const result = parseOrcaCommunicationContent(content);
+        expect(parse).not.toHaveBeenCalled();
+        expect(result).toBeNull();
+      } finally {
+        parse.mockRestore();
+      }
+    },
+  );
+
+  it.each(['lead', 'worker'])('accepts %s messages with JSON whitespace', (orcaSource) => {
+    const payload = { orcaSource, content: '回答' };
+    const json = JSON.stringify(payload);
+    expect(parseOrcaCommunicationContent(json)).toEqual(payload);
+    expect(parseOrcaCommunicationContent(' \t\r\n' + json)).toEqual(payload);
+  });
+
+  it.each([
+    '\uFEFF{"orcaSource":"lead","content":"ok"}',
+    '\u00A0{"orcaSource":"worker","content":"ok"}',
+    '{"orcaSource":"lead"}',
+    '{"orcaSource":"other","content":"ok"}',
+    '{"orcaSource":"worker","content":1}',
+    '{bad',
+  ])('rejects invalid messages %j', (content) => {
+    expect(parseOrcaCommunicationContent(content)).toBeNull();
   });
 });

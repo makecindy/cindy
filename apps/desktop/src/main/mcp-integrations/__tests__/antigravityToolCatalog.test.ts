@@ -55,6 +55,38 @@ describe('Antigravity catalog projection', () => {
     expect(projection.hidden).toContain('manage_user_questions');
   });
 
+  it('keeps the helper gateway pair and asynchronous questions together without exceeding the share', async () => {
+    const tools = await helperTools();
+    const budget = antigravityServerBudget('cindy_helper', crowdedServers);
+    const bytes = (entries: Tool[]) => entries.reduce((total, tool) => total + Buffer.byteLength(JSON.stringify({
+      name: tool.name, description: tool.description, parameters: tool.inputSchema,
+    })), 0);
+    const names = ['list_tools', 'call_tool', 'ask_user_question_async', 'describe_tool', 'run_tool'];
+    const reference = projectAntigravityCatalog('cindy_helper', tools, 1100).tools;
+    const minimum = bytes(reference.map(tool => ({ ...tool, description: undefined })));
+    for (const limit of [budget, minimum, minimum + 1, 1000]) {
+      const projection = projectAntigravityCatalog('cindy_helper', tools, limit);
+      expect(bytes(projection.tools)).toBeLessThanOrEqual(limit);
+      expect(projection.tools.map(tool => tool.name).sort()).toEqual([...names].sort());
+      for (const tool of projection.tools) {
+        expect(tool.inputSchema).toEqual(reference.find(entry => entry.name === tool.name)?.inputSchema);
+      }
+    }
+    const fallback = projectAntigravityCatalog('cindy_helper', tools, minimum - 1);
+    expect(bytes(fallback.tools)).toBeLessThan(minimum);
+    expect(fallback.tools.map(tool => tool.name)).toEqual(expect.arrayContaining([
+      'ask_user_question_async', 'describe_tool', 'run_tool',
+    ]));
+    expect(fallback.hidden).toEqual(expect.arrayContaining(['list_tools', 'call_tool']));
+  });
+
+  it('does not exceed a share smaller than the fallback declarations', async () => {
+    const tools = await helperTools();
+    const projection = projectAntigravityCatalog('cindy_helper', tools, 64);
+    expect(projection.tools).toEqual([]);
+    expect(projection.hidden).toEqual(tools.map(tool => tool.name));
+  });
+
   it('declares every helper entry when the share is large enough', async () => {
     const tools = await helperTools();
     const projection = projectAntigravityCatalog('cindy_helper', tools, 4096);
