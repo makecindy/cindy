@@ -279,3 +279,16 @@ export function runChatCacheTransaction(db: Database.Database, input: ChatCacheT
     return { version };
   })();
 }
+
+export function clearAllChatCacheTables(db: Database.Database): number {
+  const hasTable = (name: string): boolean =>
+    db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name) !== undefined;
+  let clearedMessages = 0;
+  if (hasTable('chat_cache_messages')) {
+    clearedMessages = db.prepare('DELETE FROM chat_cache_messages').run().changes;
+  }
+  if (hasTable('chat_cache_rooms')) {
+    db.prepare('DELETE FROM chat_cache_rooms').run();
+  }
+  return clearedMessages;
+}

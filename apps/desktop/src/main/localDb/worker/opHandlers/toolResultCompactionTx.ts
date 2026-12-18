@@ -265,3 +265,84 @@ export function runCompactSessionToolResultsExtended(
     };
   })();
 }
+
+export const BOT_CONTEXT_BOUNDARIES_CTE_SQL = `WITH bot_boundaries AS (
+  SELECT m.session_id, MAX(m.created_at) AS boundary_at
+    FROM messages m
+    JOIN sessions s ON s.id = m.session_id
+   WHERE s.status = 'active' AND s.source = 'bot' AND m.role = 'context_rebuild'
+   GROUP BY m.session_id
+)`;
+
+export interface OfflineBotSlimmingResult {
+  compactedToolResultRows: number;
+  compactedToolResultOriginalBytes: number;
+  prunedSubagentTranscriptRows: number;
+}
+
+export function compactOfflineBotHistoryAndTranscripts(
+  db: Database.Database,
+  options: {
+    compactedAt: number;
+    toolResultMinBytes: number;
+    includeTempTargets?: boolean;
+    extractDiagnostics: (content: unknown) => unknown;
+  },
+): OfflineBotSlimmingResult {
+  const hasTable = (name: string): boolean =>
+    db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name) !== undefined;
+  const hasCol = (table: string, col: string): boolean => hasTable(table)
+    && (db.prepare(`PRAGMA table_info('${table}')`).all() as Array<{ name: string }>).some(c => c.name === col);
+  const hasBotBoundaryCols = hasCol('sessions', 'source') && hasCol('messages', 'created_at');
+
+  let compactedToolResultRows = 0;
+  let compactedToolResultOriginalBytes = 0;
+  if (hasBotBoundaryCols) {
+    const compactableRows = db.prepare(
+      `${BOT_CONTEXT_BOUNDARIES_CTE_SQL}
+       SELECT m.rowid, m.content
+         FROM messages m
+         JOIN bot_boundaries b ON b.session_id = m.session_id
+        WHERE m.role = 'tool_result'
+          AND m.created_at < b.boundary_at
+          AND length(CAST(m.content AS BLOB)) >= ?
+          AND m.content NOT GLOB '{"type":"tool_result_compacted","version":1,*'`,
+    ).all(options.toolResultMinBytes) as Array<{ rowid: number; content: string }>;
+    if (compactableRows.length > 0) {
+      const updateToolResult = db.prepare('UPDATE messages SET content = ? WHERE rowid = ?');
+      for (const row of compactableRows) {
+        const originalBytes = Buffer.byteLength(row.content, 'utf8');
+        const diagnostics = options.extractDiagnostics(row.content);
+        const nextContent = JSON.stringify(
+          diagnostics
+            ? { type: 'tool_result_compacted', version: 1, originalBytes, compactedAt: options.compactedAt, diagnostics }
+            : { type: 'tool_result_compacted', version: 1, originalBytes, compactedAt: options.compactedAt },
+        );
+        updateToolResult.run(nextContent, row.rowid);
+        compactedToolResultRows += 1;
+        compactedToolResultOriginalBytes += originalBytes;
+      }
+    }
+  }
+
+  let prunedSubagentTranscriptRows = 0;
+  if (hasTable('subagent_transcript_entries') && hasTable('subagent_runs')) {
+    if (options.includeTempTargets) {
+      prunedSubagentTranscriptRows += db.prepare(
+        `DELETE FROM subagent_transcript_entries
+          WHERE run_id IN (SELECT r.id FROM subagent_runs r JOIN temp.db_slimming_targets t ON t.id = r.session_id)`,
+      ).run().changes;
+    }
+    if (hasBotBoundaryCols) {
+      prunedSubagentTranscriptRows += db.prepare(
+        `${BOT_CONTEXT_BOUNDARIES_CTE_SQL}
+         DELETE FROM subagent_transcript_entries
+          WHERE run_id IN (
+            SELECT r.id FROM subagent_runs r JOIN bot_boundaries b ON b.session_id = r.session_id
+             WHERE r.status IN ('completed', 'failed', 'stopped') AND COALESCE(r.ended_at, r.updated_at) < b.boundary_at
+          )`,
+      ).run().changes;
+    }
+  }
+  return { compactedToolResultRows, compactedToolResultOriginalBytes, prunedSubagentTranscriptRows };
+}
