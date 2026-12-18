@@ -191,7 +191,13 @@ function checkExpoCli() {
 
 function checkIosSimulator() {
   if (process.platform !== 'darwin') return { ok: false, detail: 'iOS Simulator is only available on macOS' };
-  if (options.simulatorUdid) return { ok: true, detail: checkBootedTarget(options.simulatorUdid) };
+  if (options.simulatorUdid) {
+    try {
+      return { ok: true, detail: checkBootedTarget(options.simulatorUdid) };
+    } catch (error) {
+      return { ok: false, detail: error.message };
+    }
+  }
   const xcrun = spawnSync('xcrun', ['simctl', 'list', 'devices', 'booted'], { encoding: 'utf8' });
   if (xcrun.error) return { ok: false, detail: 'xcrun command not found' };
   if (xcrun.status !== 0) {

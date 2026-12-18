@@ -70,9 +70,19 @@ test('invalid, conflicting and unavailable targets never reach either device', (
 });
 
 test('failed probes, ambiguous matches and failed launches stop before Maestro', () => {
-  for (const result of [run(['--udid', target], [first, target], 'list'), run(['--udid', target], [target, target])]) {
+  for (const result of [
+    run(['--udid', target], [first]),
+    run(['--udid', target], [first, target], 'list'),
+    run(['--udid', target], [target, target]),
+  ]) {
     assert.equal(result.status, 1);
     assert.deepEqual(result.actions, []);
+    const failure = result.stdout.split('\n').find(line => line.startsWith('[fail] iOS booted simulator: '));
+    assert.ok(failure?.includes(target));
+    assert.ok(result.stdout.includes('Open Simulator.app or run xcrun simctl boot <device>'));
+    assert.ok(result.stdout.includes('[pass] Expo CLI:'));
+    assert.ok(result.stdout.includes('[pass] Maestro CLI:'));
+    assert.doesNotMatch(result.stderr, /at checkBootedTarget/);
   }
   const failed = run(['--udid', target], [first, target], 'launch');
   assert.equal(failed.status, 1);
