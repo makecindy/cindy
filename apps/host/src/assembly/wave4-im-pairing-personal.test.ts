@@ -1228,3 +1228,36 @@ test('strict dispose(true) and phased orchestrator session drain block takeover 
   assert.equal(second.activeWork, false);
   assert.equal(f.transports.length, 3);
 });
+
+test('retiring the requesting document after removal commits must close the exact listener', async t => {
+  const driver: TransportDriver = {};
+  const f = await createFixture(t, { driver });
+  const win = await f.openWindow();
+  const survivor = await f.openWindow();
+  const added = await win.ok<{ connection: { id: string } }>(
+    'botImConnection:add', [{ botId: BOT_ID, channel: 'telegram', token: TELEGRAM_TOKEN, ownerUserId: '42' }],
+  );
+  const handle = f.transports[0]!;
+  const { readBotImConnection } = await import('../../../desktop/src/main/im/shared/botImConnectionStore.js');
+  const id = added.connection.id;
+  assert.ok(readBotImConnection(id));
+  let didRetire = false;
+  let removedAtDrain = false;
+  driver.onDisposeAllSessions = async current => {
+    if (current !== handle || didRetire) return;
+    removedAtDrain = readBotImConnection(id) === null;
+    await win.retire();
+    didRetire = true;
+  };
+  const result = await win.call('botImConnection:remove', [{ id }]);
+  await result.text();
+  driver.onDisposeAllSessions = undefined;
+  assert.ok(didRetire && removedAtDrain);
+  assert.ok(result.status >= 400);
+  assert.equal(readBotImConnection(id), null);
+  const list = await survivor.ok<{ connections: Array<{ id: string }> }>('botImConnection:list');
+  assert.equal(list.connections.some(item => item.id === id), false);
+  assert.deepEqual({ strictDisposed: handle.strictDisposed, unregistered: handle.unregistered },
+    { strictDisposed: 1, unregistered: 1 });
+  assert.throws(() => handle.check());
+});

@@ -610,7 +610,6 @@ export function createPersonalImConnectionsRuntime(ports: PersonalImConnectionsP
         return {
           transport: current.transport,
           async release() {
-            delivery();
             if (session.instances.get(id) === current) {
               const closed = await closeLiveConnection(session, current);
               if (!closed) unavailable('IM_TRANSPORT_CLOSE_UNCONFIRMED');
@@ -633,8 +632,10 @@ export function createPersonalImConnectionsRuntime(ports: PersonalImConnectionsP
       },
       async removeRecord(id) {
         const removed = await removeBotImConnectionRecord(id, write);
-        delivery();
-        if (!removed) throwIpcError('NOT_FOUND', 'CONNECTION_NOT_FOUND');
+        if (!removed) {
+          delivery();
+          throwIpcError('NOT_FOUND', 'CONNECTION_NOT_FOUND');
+        }
         return removed;
       },
       broadcastChanged: () => broadcastConnections(session, delivery),
