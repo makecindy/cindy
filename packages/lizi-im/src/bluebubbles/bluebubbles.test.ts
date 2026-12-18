@@ -1754,6 +1754,32 @@ it('sends the required attachment name and preserves the uploaded bytes', async 
     .resolves.toEqual({ guid: 'sent-attachment' });
 });
 
+it('streams a local attachment above the inbound preview limit through the connected bridge', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-bb-send-large-'));
+  try {
+    const file = path.join(dir, 'large.bin');
+    await fs.writeFile(file, '');
+    await fs.truncate(file, BLUEBUBBLES_MAX_BYTES + 1);
+    const fetcher = vi.fn<typeof fetch>().mockImplementation(async (_, init) => {
+      const form = init!.body as FormData;
+      const attachment = form.get('attachment') as File;
+      expect(attachment.name).toBe('report.bin');
+      expect(attachment.size).toBe(BLUEBUBBLES_MAX_BYTES + 1);
+      const reader = attachment.stream().getReader();
+      try {
+        const chunk = await reader.read();
+        expect(chunk.value?.length).toBeGreaterThan(0);
+        expect(chunk.value?.length).toBeLessThan(attachment.size);
+      } finally { await reader.cancel(); }
+      return Response.json({ status: 200, data: { guid: 'large-upload' } });
+    });
+    const api = new BlueBubblesApi('http://127.0.0.1:1234', 'test-only', fetcher);
+    const f = await fixture(null, undefined, false, undefined, false, api);
+    await expect(f.im.sendFile(f.chat.guid, file, 'report.bin')).resolves.toEqual({ ok: true, messageId: 'large-upload' });
+    expect(fetcher).toHaveBeenCalledOnce();
+  } finally { await fs.rm(dir, { recursive: true, force: true }); }
+});
+
 it('registers and removes only its exact callback while preserving an existing bridge', async () => {
   const rows = [{ id: 1, url: 'http://bridge.local/production', events: ['new-message'] }];
   const fetcher = vi.fn<typeof fetch>().mockImplementation(async (input, init) => {

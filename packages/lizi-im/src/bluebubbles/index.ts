@@ -1,3 +1,4 @@
+import { openAsBlob } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
@@ -1103,18 +1104,16 @@ export class BlueBubblesIM extends BaseIM implements TextChannelIM {
   sendMarkdownText(chatId: string, text: string): Promise<{ messageId: string }> { return this.sendText(chatId, text); }
   async sendFile(chatId: string, absPath: string, displayName?: string): Promise<SendFileResult & { deliveryError?: typeof AUTOMATION_DENIED | 'BLUEBUBBLES_SEND_UNKNOWN' }> {
     const { generation } = this.target(chatId);
-    let bytes: Buffer;
+    let file: Blob;
     try {
       const stat = await fs.stat(absPath);
       if (!stat.isFile()) return { ok: false, reason: 'NOT_FOUND' };
-      if (!stat.size) return { ok: false, reason: 'EMPTY' };
-      if (stat.size > BLUEBUBBLES_MAX_BYTES) return { ok: false, reason: 'TOO_LARGE' };
-      bytes = await fs.readFile(absPath);
+      file = await openAsBlob(absPath);
+      if (!file.size) return { ok: false, reason: 'EMPTY' };
     } catch { return { ok: false, reason: 'NOT_FOUND' }; }
     this.assertLive(generation);
-    if (bytes.length > BLUEBUBBLES_MAX_BYTES) return { ok: false, reason: 'TOO_LARGE' };
     const name = path.basename(displayName ?? absPath);
-    try { return { ok: true, ...await this.send(chatId, null, (api, id) => api.sendFile(chatId, bytes, name, id)) }; }
+    try { return { ok: true, ...await this.send(chatId, null, (api, id) => api.sendFile(chatId, file, name, id)) }; }
     catch (error) {
       const deliveryError = error instanceof BlueBubblesApiError && error.code === AUTOMATION_DENIED
         ? AUTOMATION_DENIED : 'BLUEBUBBLES_SEND_UNKNOWN';

@@ -59,6 +59,7 @@ import {
   DINGTALK_OFFICIAL_FORMATTING,
   IM_CHANNEL_FORMATTING,
   officialChannelFormatting,
+  type OutboundFileStream,
   type ImOutboundAdapter,
   type ImOutboundChannel,
   type ImOutboundChannelStatus,
@@ -254,7 +255,7 @@ function chunkDiscordPlain(text: string, limit = 1900): string[] {
 }
 
 export async function withTempFile<T>(
-  bytes: Buffer,
+  bytes: Buffer | OutboundFileStream,
   fileName: string,
   beforeUse: () => void,
   work: (tempPath: string) => Promise<T>,
@@ -264,7 +265,24 @@ export async function withTempFile<T>(
   const safeBase = path.basename(fileName).replace(/[\r\n\0/\\]/g, '_') || 'attachment';
   const tempPath = path.join(dir, safeBase);
   try {
-    await fs.writeFile(tempPath, bytes, { mode: 0o600 });
+    if (Buffer.isBuffer(bytes)) {
+      await fs.writeFile(tempPath, bytes, { mode: 0o600 });
+    } else {
+      const reader = bytes.open().getReader();
+      async function* chunks() {
+        try {
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) return;
+            yield value;
+          }
+        } finally {
+          await reader.cancel();
+        }
+      }
+      await fs.writeFile(tempPath, chunks(), { mode: 0o600, flag: 'wx' });
+      bytes.verify();
+    }
     beforeUse();
     return await work(tempPath);
   } finally {
@@ -950,7 +968,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
   ): Promise<void> {
     const bridge = getImOutboundBridge();
     const avail = bridge?.availability()[provider];
-    const formatting = officialChannelFormatting(provider, avail?.serverSupportsAttachmentUpload);
+    const formatting = officialChannelFormatting(provider, avail?.serverSupportsAttachmentUpload, avail?.attachmentMaxBytes);
     if (!bridge || !avail) {
       if (explicitFilter) {
         channels.push({ channel: provider, transport: 'official', available: false, reason: 'not_initialized', formatting });
@@ -1102,7 +1120,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
       transport: 'official',
       available: false,
       reason: 'unsupported',
-      formatting: IM_CHANNEL_FORMATTING.wecom,
+      formatting: officialChannelFormatting('wecom', avail?.serverSupportsAttachmentUpload),
       note: 'The official WeCom organization bot does not support proactive outbound messages yet; replies to the current WeCom conversation are delivered automatically.',
     });
   }
@@ -1402,6 +1420,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
     target: ParsedImTargetId,
     params: {
       bytes: Buffer;
+      fileStream?: OutboundFileStream;
       fileName: string;
       mimeType: string;
       caption?: string;
@@ -1415,7 +1434,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
   ): Promise<ImOutboundSendOutcome> {
     const targetId = encodeImTargetId(target);
     const cacheKey = `personal:${target.channel}:${target.scopeId}:send_file:${params.idempotencyKey}`;
-    const bytesHash = createHash('sha256').update(params.bytes).digest('hex');
+    const bytesHash = params.fileStream?.digest ?? createHash('sha256').update(params.bytes).digest('hex');
     const fingerprint = hashPayload({
       targetId,
       fileName: params.fileName,
@@ -1661,7 +1680,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
               return { ok: false, errorCode: 'PERMISSION_DENIED', error: 'Personal WeChat bot can only DM the known active peer.' };
             }
             const sent = await withTempFile(
-              params.bytes,
+              params.fileStream ?? params.bytes,
               params.fileName,
               assertDelivery,
               async (tempPath) => {
@@ -1705,6 +1724,10 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
             return { ok: false, errorCode: 'UNSUPPORTED', error: 'Personal Slack transport is not supported; use official Slack.' };
         }
       } catch (error) {
+        const failure = error as { status?: number; code?: string | number } | null;
+        if (target.channel === 'discord' && (failure?.status === 413 || failure?.code === 40005 || failure?.code === 'FILE_EMPTY_OR_TOO_LARGE')) {
+          return { ok: false, errorCode: 'FILE_EMPTY_OR_TOO_LARGE', error: 'Discord rejected the file size for this destination.' };
+        }
         const msg = safeErrorMessage(error, `Failed to send ${target.channel} file.`);
         const errorCode = personalSendErrorCode(error);
         return { ok: false, errorCode, error: msg };
@@ -2458,7 +2481,7 @@ export function createDesktopImOutboundAdapter(outboundFetch: typeof fetch): ImO
         if (target.channel === 'slack') {
           const targetId = encodeImTargetId(target);
           const cacheKey = `official:slack:${target.scopeId}:send_file:${params.idempotencyKey}`;
-          const bytesHash = params.slackStream?.digest ?? createHash('sha256').update(params.bytes).digest('hex');
+          const bytesHash = params.fileStream?.digest ?? createHash('sha256').update(params.bytes).digest('hex');
           const fingerprint = hashPayload({
             targetId,
             fileName: params.fileName,
