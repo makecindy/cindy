@@ -1110,7 +1110,6 @@ export class BlueBubblesIM extends BaseIM implements TextChannelIM {
       if (!stat.isFile()) return { ok: false, reason: 'NOT_FOUND' };
       if (!stat.size) return { ok: false, reason: 'EMPTY' };
     } catch { return { ok: false, reason: 'NOT_FOUND' }; }
-    // A file-backed Blob fails outside the request promise if its file changes, so stream a private copy.
     let snapshot: string | undefined;
     try {
       let file: Blob;

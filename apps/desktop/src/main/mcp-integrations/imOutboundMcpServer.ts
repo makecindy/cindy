@@ -130,7 +130,6 @@ export const DINGTALK_OFFICIAL_FORMATTING: ImOutboundChannelFormatting = {
     'The official DingTalk organization bot replies with a streaming AI card that renders basic Markdown (headings, bold, links, lists, quotes, fenced code blocks). Tables are not reliably rendered; use bullet lists instead. Sent messages cannot be edited, and in group chats the bot only receives messages that @-mention it.',
 };
 
-/** Largest proactive attachment the current official connection accepts. */
 export function officialAttachmentLimit(
   channel: 'telegram' | 'feishu' | 'discord', supportsUpload: boolean, attachmentMaxBytes?: number,
 ): number {
@@ -519,7 +518,6 @@ export function createImOutboundCallerAuthorizer<TDb>(
 }
 
 export interface ImOutboundAdapter {
-  /** Limit negotiated by the live connection; undefined falls back to the channel default. */
   maxFileBytes?(target: ParsedImTargetId): number | undefined;
   listTargets(
     filter: {
