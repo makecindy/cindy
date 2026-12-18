@@ -671,6 +671,7 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
         if (isDurableOutboxUnsent(record) && state === "unknown")
           return await finish(true);
         if (projection.inputDeliveryVersion === 1) {
+          const cancelEpoch = deps.connectionEpoch?.(record.deviceId);
           const cancelled = await deps.cancel(record);
           if (!current(record)) return;
           if (cancelled) await finish(true);
@@ -682,6 +683,15 @@ export function createDurableOutboxDelivery(deps: DurableOutboxDeliveryDeps) {
               cancelRequested: false,
               error: undefined,
             });
+            const sameCancelConnection = () => current(record) && deps.canRun(record)
+              && deps.connectionEpoch?.(record.deviceId) === cancelEpoch;
+            if ((state === 'unknown' || state === 'accepted') && projection.sessionId === record.item.sessionId
+              && sameCancelConnection()) {
+              const history = await readHistory(record, true).catch(() => ({ kind: 'unknown' } as const));
+              if (history.kind === 'found' && sameCancelConnection()) {
+                await finishHistory(false, history.anchor);
+              }
+            }
           }
         } else if (state === 'removed') {
           await finish();
