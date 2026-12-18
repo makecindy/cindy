@@ -183,7 +183,6 @@ it('keeps a visible sending indicator on a queued teammate letter while it is se
     show({ phase }, null, null, false, undefined, LETTER);
     expect(host.querySelector('[data-testid="pendingSend.letterSending.a"]')?.textContent)
       .toBe('message.queue.letterSending');
-    // The right-aligned badge stays hidden; the status row carries the indicator instead.
     expect(host.querySelector('[data-testid="pendingSend.badge.sending"]')).toBeNull();
   }
   show({ phase: 'queued' }, null, null, false, undefined, LETTER);

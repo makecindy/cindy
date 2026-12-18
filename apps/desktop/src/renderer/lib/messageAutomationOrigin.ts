@@ -54,6 +54,12 @@ export function toMessageAutomationOrigin(origin: unknown): MessageAutomationOri
   };
 }
 
+export function toPendingTaskLetterOrigin(origin: unknown): MessageAutomationOrigin | undefined {
+  const projected = toMessageAutomationOrigin(origin);
+  if (projected?.kind !== 'session' || projected.orca || projected.groupRequest || projected.groupThread) return undefined;
+  return projected;
+}
+
 const HOOK_SCHEDULE_ID_PREFIX = 'hook:';
 const HOOK_SCHEDULE_NAME_PREFIX = /^Hook\s*·\s*/;
 

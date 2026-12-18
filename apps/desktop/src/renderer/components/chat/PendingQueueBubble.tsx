@@ -13,7 +13,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Spinner } from '@/components/ui/spinner';
 import { Tip } from '@/components/ui/tooltip';
-import { toMessageAutomationOrigin } from '@/lib/messageAutomationOrigin';
+import { toPendingTaskLetterOrigin } from '@/lib/messageAutomationOrigin';
 import { getPendingQueueRowPresentation } from '../new-chat/pendingQueueRowPresentation';
 import { resolveQueueHoldRow } from '../new-chat/pendingQueueHold';
 import { UserMessage } from './UserMessage';
@@ -157,9 +157,8 @@ export function PendingQueueBubble({
       : presentation.isPlugin
         ? t('newChat.pendingQueue.pluginSenderFallback')
         : null);
-  const automationOrigin = presentation.isSession ? toMessageAutomationOrigin(entry.origin) : undefined;
-  const letterPending = simplifiedBotConversation && !editing && !entry.chatMessage.hookSource
-    && automationOrigin?.kind === 'session' && !automationOrigin.orca;
+  const automationOrigin = presentation.isSession ? toPendingTaskLetterOrigin(entry.origin) : undefined;
+  const letterPending = simplifiedBotConversation && !editing && !entry.chatMessage.hookSource && Boolean(automationOrigin);
   const body = presentation.isSyntheticTrigger
     ? t(
         presentation.syntheticKind === 'continue'

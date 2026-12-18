@@ -6,6 +6,7 @@ import {
   isRealAutomationOrigin,
   orcaMessageSender,
   toMessageAutomationOrigin,
+  toPendingTaskLetterOrigin,
 } from '@/lib/messageAutomationOrigin';
 
 describe('toMessageAutomationOrigin', () => {
@@ -167,5 +168,25 @@ describe('hook scheduler origins', () => {
     expect(hookConnectionNameFromOrigin(hook)).toBe('Team Slack');
     expect(hookConnectionNameFromOrigin({ kind: 'scheduler', scheduleId: 'hook:a', scheduleName: 'Hook · ' })).toBeUndefined();
     expect(hookConnectionNameFromOrigin({ kind: 'scheduler', scheduleId: 'hook:a' })).toBeUndefined();
+  });
+});
+
+describe('toPendingTaskLetterOrigin', () => {
+  it('keeps a teammate session handoff as a task letter origin', () => {
+    expect(toPendingTaskLetterOrigin({ kind: 'session', senderSessionId: 'task-1', senderSessionTitle: '豆包的任务' }))
+      .toEqual({ kind: 'session', senderSessionId: 'task-1', senderSessionTitle: '豆包的任务' });
+  });
+
+  it('rejects group request and group thread rows so they keep the plain queue bubble', () => {
+    const group = { groupId: 'g1', groupName: 'Launch', speakerId: 'm1', speakerName: 'Ann' };
+    expect(toPendingTaskLetterOrigin({ kind: 'session', senderSessionId: 'task-1', groupRequest: group })).toBeUndefined();
+    expect(toPendingTaskLetterOrigin({ kind: 'session', senderSessionId: 'task-1', senderBotId: 'bot-1',
+      groupThread: group })).toBeUndefined();
+  });
+
+  it('rejects orca and scheduler origins', () => {
+    expect(toPendingTaskLetterOrigin({ kind: 'orca', senderSessionId: 'w1', senderLabel: 'A' })).toBeUndefined();
+    expect(toPendingTaskLetterOrigin({ kind: 'scheduler', scheduleId: 's1', scheduleName: 'Nightly', runId: 'r1' })).toBeUndefined();
+    expect(toPendingTaskLetterOrigin(undefined)).toBeUndefined();
   });
 });
