@@ -653,7 +653,8 @@ export function createHostServer(input) {
             const routed = await deps.ipcRoute.handle({
               channel, caller: documentFromUntrusted ? null : caller, headers: request.headers, body,
               signal: controller.signal, trustedNativeClient,
-              ...(documentStream && (channel === DOCUMENT_LIFETIME_CONTROL || (deps.ipcRoute.documentPolicy ?? HOST_IPC_DOCUMENT_POLICY).requiresDocumentConnection(channel)) && nativeDocument() && {
+              ...(documentStream && (channel === DOCUMENT_LIFETIME_CONTROL || (deps.ipcRoute.documentPolicy ?? HOST_IPC_DOCUMENT_POLICY)
+                .requiresDocumentConnection(channel, Array.isArray(body?.args) ? body.args : undefined)) && nativeDocument() && {
                 documentStream,
                 ...((confirming || deletionControl) && { deletionTransport: {
                   connected: () => nativeDocument() && !response.destroyed && !response.writableEnded &&

@@ -37,7 +37,7 @@ import { createUserSession } from '../../desktop/src/main/localDb/ipc/createUser
 import { setSessionOpeningModelAdmission } from '../../desktop/src/main/localDb/sessionOpening.js';
 import { resolveSessionExecutionSelection, SessionModelUnavailableError } from '../../desktop/src/main/maker-ipc/sessionExecutionSelection.js';
 import { buildLocalProviderRoutingContext } from '../../desktop/src/main/maker-ipc/orcaProviderRoutingContext.js';
-import { configureProvisionalSessions, isProvisionalSession, forgetProvisionalSession, sweepLeftoverProvisionalSessions } from '../../desktop/src/main/localDb/provisionalSessions.js';
+import { configureProvisionalSessions, deleteUnsentSessionRow, isProvisionalSession, forgetProvisionalSession, removeEmptyDialogueDir, sweepLeftoverProvisionalSessions } from '../../desktop/src/main/localDb/provisionalSessions.js';
 import { commitProvisionalSession, discardProvisionalSessionRow } from '../../desktop/src/main/localDb/sessionDraftLifecycle.js';
 import { createRosterChanged, listGhostRoster, projectGhostRoster } from './plugins/roster-changed.ts';
 import { activeOwnerScopeKey, beginAppSessionBoundary, commitVolatileAppSession, getActiveAppSession, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, onAppSessionInvalidated, ownerScopedUserDataPath } from '../../desktop/src/main/appSessionState.js';
@@ -65,7 +65,12 @@ import { hasActivePiSubagentRuns, hasActivePiSubagentRunsSync } from '@cindy/mak
 import { createHostGroupEntry } from './agent/group-entry.js';
 import { readHostCompanionDirectory } from './agent/companion-directory.js';
 import { createHostGroupChatRequest } from './agent/group-chat-request.js';
-import { createHostProviderSync, createHostProviderUse, type HostProviderUse } from './agent/provider-sync.js';
+import { createHostAccountPreferenceRequest, createHostProviderSync, createHostProviderUse, type HostProviderUse } from './agent/provider-sync.js';
+import { createHostPeerInbox, hostPeerInboxRoute, type HostPeerInbox } from './agent/peer-inbox.js';
+import { PEER_INBOX_LOCAL_STATE_FILE } from '../../desktop/src/main/peer-inbox/peerInboxLocalStateCore.js';
+import { bindPeerInboxTurnOutcome } from '../../desktop/src/main/peer-inbox/peerInboxTurn.js';
+import { PEER_INBOX_CHANGED_CHANNEL } from '../../desktop/src/shared/peerInbox.js';
+import { createBusinessSessionId } from '../../desktop/src/main/sessionIds.js';
 import { createAccountPreferenceChanges } from '../../desktop/src/main/account-preferences/accountPreferencesCore.js';
 import { bindHostGroupExecutionRuntime } from './agent/group-execution-runtime.js';
 import { createHostGroupToolAuthority } from './agent/group-execution-local.js';
@@ -816,6 +821,7 @@ async function startProfileCoexistence(dataDir: string, scan: () => Promise<numb
           message, () => {
             groupEntry?.stopExecution();
             companionAssembly?.hold();
+            hostPeerInbox?.release();
           })) {
           hostWorktreeProvisioning?.onOwnerChanged();
           void hostLearn.retire();
@@ -847,6 +853,7 @@ async function startProfileCoexistence(dataDir: string, scan: () => Promise<numb
       modelAccess?.resumeAfterProfileHold();
       recoverSkillInstalls?.(getActiveDataOwnerPushStamp()).catch(reportSkillRecoveryError);
       notifyProfileWritable();
+      hostPeerInbox?.noteChanged();
       void migrateAssembledBotResources(hostAssemblyContext).catch(reportSkillRecoveryError);
       void flushPendingDefaultClaudeInvalidation?.();
       void flushPendingDefaultXaiInvalidation?.();
@@ -1246,6 +1253,7 @@ const hostLog = createLogger('host');
 const companionLog = createLogger('host-companion');
 const providerSyncLog = createLogger('host-provider-sync');
 let hostProviderUse: HostProviderUse | null = null;
+let hostPeerInbox: HostPeerInbox | null = null;
 const groupLog = createLogger('host-group');
 const groupI18n = createMainI18n(() => [Intl.DateTimeFormat().resolvedOptions().locale]);
 const hostGroupTools = createHostGroupToolAuthority(groupI18n.t);
@@ -2566,9 +2574,14 @@ const windowTerminalAssembly = assembleWindowTerminal({
   publish: event => eventHub.publish(event),
 });
 eventHub.subscribe((event: { type?: string }) => {
-  if (event.type === 'auth_changed') hostProviderUse?.resumed(false);
+  if (event.type !== 'auth_changed') return;
+  hostProviderUse?.resumed(false);
+  hostPeerInbox?.noteChanged();
 });
-profileWritableListeners.add(() => hostProviderUse?.resumed(false));
+profileWritableListeners.add(() => {
+  hostProviderUse?.resumed(false);
+  hostPeerInbox?.noteChanged();
+});
 const taskTags = createTaskTagService({
   captureDataOwnerBroadcastScope,
   isDataOwnerBroadcastScopeCurrent,
@@ -2905,6 +2918,7 @@ const inputQueue = createInputQueue({
         }
       },
       isProfileHeld: () => inputQueue.isHeldForDesktop(),
+      getLiveSession: id => agentGraph?.maker.getSession(id),
       lastUserActionAt: id => inputQueue.schedulerQueue().getLastUserActionAt(id),
       isBusy: id => inputQueue.schedulerQueue().isSessionBusy(id),
       hasPendingInput: id => inputQueue.schedulerQueue().hasPendingInput(id),
@@ -3087,6 +3101,7 @@ const hostScheduler = createHostScheduler({
   prepareBoundTaskForSend: (...args) => runtimeSelection.prepareBoundScheduleForSend(...args),
   recoverBoundModelGroup: (...args) => runtimeSelection.recoverBoundScheduleModelGroup(...args),
   quietArchive: {
+    getLiveSession: id => agentGraph?.maker.getSession(id),
     lastUserActionAt: id => inputQueue.schedulerQueue().getLastUserActionAt(id),
     isBusy: id => inputQueue.schedulerQueue().isSessionBusy(id),
     hasPendingInput: id => inputQueue.schedulerQueue().hasPendingInput(id),
@@ -3844,6 +3859,7 @@ const hostWiringServices: Parameters<typeof hostAssemblySources>[0] & SharedWiri
   currentGateway, eventHub, generatedImages, ghostsIpcService, hostAutoTitle, hostAuxiliaryModels,
   hostGoal, hostLog, hostModelGroups, hostProfile, hostProviderBindings, hostProviderGroups,
   hostProviderSettings, hostSessionStop, hostTaskSummary, hostWriteRefusal, inputQueue,
+  peerInbox: () => hostPeerInbox?.inbox() ?? null,
   insertSessionMessage, interactionBroker, isHostCompanionModelVisible, layout, listProviders,
   memberCatalogAccess: () => deviceLink?.captureOrcaCatalogAuthority(),
   messageTurn, ownerBoundary, ownerLocations, pendingHandoff, piSubagentControl, profileDir,
@@ -4864,6 +4880,8 @@ async function disposeOwnerRuntime(): Promise<void> {
   companionAssembly = null;
   hostProviderUse?.stop();
   hostProviderUse = null;
+  hostPeerInbox?.dispose();
+  hostPeerInbox = null;
   groupEntry = null;
   groupTaskHandoff = null;
   hostWorktreeProvisioning?.onOwnerChanged();
@@ -5943,6 +5961,43 @@ function startDeviceLink(): void {
     log: providerSyncLog,
   });
   providerUse.start();
+  hostPeerInbox?.dispose();
+  const peerInbox = hostPeerInbox = createHostPeerInbox({
+    ready: () => providerSyncFacts().signedIn && agentGraph !== null && !hostWriteRefusal() && !inputQueue.isHeldForDesktop(),
+    request: createHostAccountPreferenceRequest({ endpoint: chatEndpoint, request: (...args) => chatRequest(...args) }),
+    subscribePreferenceChanges: listener => accountPreferenceChanges.subscribe(listener),
+    bindTurnOutcome: bindPeerInboxTurnOutcome,
+    profileHoldGeneration: inputQueue.profileHoldGeneration,
+    ownerKey: activeOwnerScopeKey,
+    localStateFile: () => ownerScopedUserDataPath(PEER_INBOX_LOCAL_STATE_FILE),
+    deviceName: () => readHostDeviceName(),
+    defaultRoute: () => hostPeerInboxRoute(getSelectedNewMakerRoute(activeOwnerScopeKey())),
+    taskTitle: name => groupI18n.t('peerInbox.taskTitle').replace('{{name}}', name),
+    createTask: async (input, assertCurrent) => { await createHostRuntimeSession(runtimeCreatePorts(), input, { assertCurrent }); },
+    async discardTask(sessionId, assertCurrent) {
+      const deleted = await deleteUnsentSessionRow(sessionId, undefined, assertCurrent);
+      if (!deleted) return;
+      assertCurrent();
+      removeEmptyDialogueDir(sessionId, deleted.workingDir ?? undefined);
+      sessionDraftPorts.emitSessionListChangedLocally(sessionId);
+    },
+    enqueue: (sessionId, item, handoff, assertCurrent) => inputQueue.enqueuePeerInbox(sessionId, item, handoff, assertCurrent),
+    async hasPendingInput(sessionId, messageId, clientId, assertCurrent) {
+      const row = await getSessionRowSnapshot(sessionId);
+      assertCurrent();
+      if (row?.status !== 'active' || row.remoteHostId) return false;
+      return inputQueue.hasPendingPeerInboxInput(sessionId, messageId, clientId, assertCurrent);
+    },
+    isSessionUsable: async sessionId => {
+      const row = await getSessionRowSnapshot(sessionId);
+      return row?.status === 'active' && !row.remoteHostId;
+    },
+    publishChanged: () => eventHub.publish({
+      type: 'plugin_push', channel: PEER_INBOX_CHANGED_CHANNEL, payload: null, ownerStamp: getActiveDataOwnerPushStamp(),
+    }),
+    createId: createBusinessSessionId,
+    warn: message => hostLog.warn(message),
+  });
   const companionEntry = createHostCompanionEntry({
     selfDeviceId: () => remoteIdentityReady ? currentDeviceId : null,
     projectAutomationRestoreIssues: id => companionAssembly?.runtime()?.projectAutomationRestoreIssues(id),
@@ -6059,7 +6114,11 @@ function startDeviceLink(): void {
       groupEntry?.refreshExecution();
     },
     accountPreferenceChanged: key => accountPreferenceChanges.notify(key),
-    accountChangesResumed: missed => providerUse.resumed(missed),
+    peerInboxChanged: () => peerInbox.noteChanged(),
+    accountChangesResumed: missed => {
+      providerUse.resumed(missed);
+      peerInbox.noteChanged();
+    },
     log: companionLog,
   });
   const refreshCompanionAndDirectory = (authChanged?: boolean) => {
@@ -6148,6 +6207,7 @@ function startDeviceLink(): void {
     },
   });
   deviceLink = createHostDeviceLink({
+    providerDirectory: { services: hostWiringServices, link: () => deviceLink, realm },
     dispatchHistoryQuery: productionOwner?.dispatchHistoryQuery,
     invokeLearn: (channel, args, assertAuthorized) =>
       invokeHostLearnFromDevice(ipcRoute, instanceId, getActiveDataOwnerPushStamp(), channel, args, assertAuthorized),
