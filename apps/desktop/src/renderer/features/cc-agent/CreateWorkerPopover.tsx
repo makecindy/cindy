@@ -233,6 +233,8 @@ export interface CreateWorkerPopoverProps {
   appendTeam?: WorkerTeamAppend;
   appendTeamLimits?: WorkerTeamLimits | null;
   appendMemberEdit?: WorkerTeamViewProps['onSaveExistingMember'];
+  appendMemberRuntime?: WorkerTeamViewProps['existingMemberRuntime'];
+  appendMemberIdentityReadOnlyReason?: string;
   appendMemberArchive?: { pending: boolean; request: (workerId: string, confirm: WorkerArchiveConfirm) => Promise<void> };
   teamEnable?: {
     remoteFirstTeam?: boolean;
@@ -369,6 +371,8 @@ function CreateWorkerPopoverForm({
   appendTeamLimits,
   appendMemberArchive,
   appendMemberEdit,
+  appendMemberRuntime,
+  appendMemberIdentityReadOnlyReason,
   teamMember,
 }: CreateWorkerPopoverProps & {
   controllerDevices?: readonly SelectableDevice[];
@@ -2757,6 +2761,8 @@ function CreateWorkerPopoverForm({
           existingMembers={appendTeam?.existingMembers}
           existingTeamId={appendTeam?.id}
           onSaveExistingMember={appendMemberEdit}
+          existingMemberRuntime={appendMemberRuntime}
+          identityReadOnlyReason={appendMemberIdentityReadOnlyReason}
           occupiedLabels={appendTeam?.occupiedLabels}
           onArchiveExistingMember={appendMemberArchive && ((workerId) => void appendMemberArchive.request(workerId, confirmDialog))}
           archivingExistingMember={appendMemberArchive?.pending}
