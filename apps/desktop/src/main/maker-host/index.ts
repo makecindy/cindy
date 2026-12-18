@@ -115,6 +115,7 @@ import { makerStartupGate } from './startup-gate.js';
 import { cleanupSessionTempAttachments } from '../maker-ipc/normalizeAttachments.desktop.js';
 import { resolveGhostFsSessionSnapshot } from '../maker-ipc/ghostFsSessionSnapshot.js';
 import { ghostNativeRecoveryObserver, ghostToolLifecycleControl, listAvailableGhostsForAuthorization } from '../cindy-brain/index.js';
+import { resolveCompanionPiModelRequestControl } from './runtime-model-request-policy.js';
 import { HOST_CONFIRM_TIMEOUT_MS } from '../maker-ipc/hostConfirmTiming.js';
 import { getActiveInteractionRoute, requestHostInteraction } from '../maker-ipc/interactionRouter.js';
 import { setAgentAppUpdateSessionHost } from '../agent-app-update/index.js';
@@ -1947,6 +1948,7 @@ export function getMaker(): Maker {
     const pendingPiPackageRuntimeSnapshots: PiPackageRuntimeInvalidationSnapshot[] = [];
     const buildPiAgentForDesktop = () => buildPiAgent({
       toolLifecycleControl: ghostToolLifecycleControl,
+      resolveModelRequestControl: resolveCompanionPiModelRequestControl,
       nativeRecoveryObserver: ghostNativeRecoveryObserver,
       logger: desktopMakerLogger,
       turnChangeCapture: {

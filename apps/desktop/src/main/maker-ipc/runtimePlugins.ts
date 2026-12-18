@@ -2,7 +2,7 @@ import { MODEL_REQUEST_CONTROL, resolveAgentCredentialMode, type ModelRequestCon
 import type { GhostModelRoute, GhostRuntimePointData } from '../../shared/ghost.js';
 import type { RuntimePluginSettings } from '../../shared/pluginRuntime.js';
 import { createRuntimePluginControl, RuntimePluginControlError, type CompanionPayloadTarget } from '../cindy-brain/runtimeControl.js';
-import { createModelRequestPayloadRunner } from './runtimeModelRequestCore.js';
+import { createModelRequestPayloadRunner, type ModelRequestPayloadRunResult } from './runtimeModelRequestCore.js';
 import { prependNoteToWireUserMessage, type HandoffWireMessage } from './agentHandoff.js';
 import { pluginMessageText } from '../../shared/pluginMessage.js';
 
@@ -15,6 +15,59 @@ export function runtimePluginInputText(message: unknown): string {
 
 export function appendRuntimePluginContext(message: HandoffWireMessage, context: string): HandoffWireMessage {
   return context ? prependNoteToWireUserMessage(message, pluginMessageText('', context).trimStart()) : message;
+}
+
+function mapPayloadOutcome(
+  outcome: ModelRequestPayloadRunResult,
+  originalRequest: Record<string, unknown> | undefined,
+): { skip?: true; degraded?: true; request?: Record<string, unknown> } {
+  if (outcome.kind === 'skip') return { skip: true as const };
+  if (outcome.kind === 'degraded') return { degraded: true as const };
+  if (outcome.kind === 'block') {
+    throw new RuntimePluginControlError('block', outcome.pluginId, outcome.failure, outcome.reason);
+  }
+  return { request: outcome.kind === 'transformed' ? outcome.request : originalRequest };
+}
+
+export function createCompanionPiModelRequestControlResolver(deps: {
+  control(): ReturnType<typeof createRuntimePluginControl>;
+  readTaskSettings(sessionId: string): RuntimePluginSettings | undefined;
+  hasCompanionPayloadPlugins(): boolean;
+  readCompanionPayloadTargets(sessionId: string, signal?: AbortSignal): Promise<readonly CompanionPayloadTarget[]>;
+  changed(sessionId: string, pluginId: string, phase: string): void;
+}): (sessionId: string, signal?: AbortSignal) => Promise<ModelRequestControl | undefined> | undefined {
+  return (sessionId, signal) => {
+    if (signal?.aborted || !deps.hasCompanionPayloadPlugins()) return undefined;
+    return deps.readCompanionPayloadTargets(sessionId, signal).then((companionTargets) => {
+      if (signal?.aborted || !companionTargets.length) return undefined;
+      const control = deps.control();
+      const payloadRunner = createModelRequestPayloadRunner({
+        control: () => control,
+        readSettings: deps.readTaskSettings,
+        readTaskSettings: deps.readTaskSettings,
+        changed: deps.changed,
+      });
+      const handler: ModelRequestControl = async (input) => {
+        if (input.phase !== 'payload') return {};
+        const outcome = await payloadRunner.runPayload({
+          sessionId,
+          requestIdentity: input.requestIdentity,
+          route: { agentKind: 'pi', providerId: input.providerId, model: input.model },
+          request: input.request,
+          requestBytes: input.requestBytes,
+          preRetained: input.retained,
+          failure: input.failure,
+          signal,
+          requestBudget: control.requestBudget(),
+          companionPayloadTargets: companionTargets,
+          explicitTaskSelection: true,
+          independentTurnBudget: true,
+        });
+        return mapPayloadOutcome(outcome, input.request);
+      };
+      return handler;
+    }).catch(() => undefined);
+  };
 }
 
 export function createTaskRuntimePlugins(deps: {
@@ -128,6 +181,7 @@ export function createTaskRuntimePlugins(deps: {
               requestIdentity: input.requestIdentity,
               route: { agentKind: 'pi', providerId: input.providerId, model: input.model },
               request: input.request,
+              requestBytes: input.requestBytes,
               preRetained: input.retained,
               failure: input.failure,
               signal,
@@ -135,12 +189,7 @@ export function createTaskRuntimePlugins(deps: {
               companionPayloadTargets: companionTargets,
               onCompanionDispatch: ordinaryPreparation ? undefined : onPreparation,
             });
-            if (outcome.kind === 'skip') return { skip: true as const };
-            if (outcome.kind === 'degraded') return { degraded: true as const };
-            if (outcome.kind === 'block') {
-              throw new RuntimePluginControlError('block', outcome.pluginId, outcome.failure, outcome.reason);
-            }
-            return { request: outcome.kind === 'transformed' ? outcome.request : input.request };
+            return mapPayloadOutcome(outcome, input.request);
           }
           if (!ordinaryTargets?.length) return {};
           let changedRoute = false;

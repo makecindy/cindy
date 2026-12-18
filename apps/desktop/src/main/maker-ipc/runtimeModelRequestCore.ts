@@ -54,6 +54,7 @@ export interface ModelRequestPayloadRunInput {
   onRequestIdentity?: (identity: ModelRequestIdentity) => void;
   route: GhostModelPayloadPointData['route'];
   request?: Record<string, unknown>;
+  requestBytes?: number;
   preRetained?: readonly PreRetainedModelRequestItem[];
   failure?: 'request-too-large';
   companionPayloadTargets?: readonly CompanionPayloadTarget[];
@@ -129,6 +130,9 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
     const skipOptimization = targets?.some((target) => target.onFailure === 'skip-optimization');
 
     let pluginRequest = input.request;
+    let requestBytes = typeof input.requestBytes === 'number'
+      && Number.isSafeInteger(input.requestBytes) && input.requestBytes >= 0
+      ? input.requestBytes : undefined;
     let retainedForPlugin: ModelRequestRetainedItem[] | undefined;
     let localKeptTexts: Map<string, string> | undefined;
     let inputError: Error | undefined = input.failure
@@ -206,6 +210,7 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
             GHOST_MODEL_REQUEST_MAX_CHARS,
           );
           pluginRequest = compacted.request;
+          if (requestBytes === undefined) requestBytes = compacted.requestBytes;
           const keepTokens = new Set<string>(compacted.retained?.map((item) => item.token) ?? []);
           for (const token of keepTokens) activeTokens.add(token);
           retention.pruneSessionPoint(input.sessionId, 'will-model-request', activeModelPayloadTokens(retention, input.sessionId));
@@ -295,6 +300,7 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
       route: input.route,
       phase: 'payload',
       request: pluginRequest,
+      ...(requestBytes !== undefined ? { requestBytes } : {}),
       ...(retainedForPlugin?.length ? { retained: retainedForPlugin } : {}),
     };
     const { onCompanionRewrite } = input;
@@ -308,7 +314,17 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
             !await input.isReadbackAvailable(verdict.ghostId, verdict.readbackTool).catch(() => false))) return;
           assertRuntimeRequestShape(data.request!, verdict.request);
           deps.changed?.(input.sessionId, verdict.ghostId, 'payload');
-          return { ...data, request: verdict.request };
+          if (localKeptTexts) {
+            const restored = rehydrateModelRequestPayload(verdict.request, (token) => localKeptTexts!.get(token));
+            const nextJson = JSON.stringify(restored);
+            return { ...data, request: verdict.request, requestBytes: typeof nextJson === 'string' ? Buffer.byteLength(nextJson, 'utf8') : 0 };
+          }
+          if (retainedForPlugin?.length) {
+            const { requestBytes: _stale, ...rest } = data;
+            return { ...rest, request: verdict.request };
+          }
+          const nextJson = JSON.stringify(verdict.request);
+          return { ...data, request: verdict.request, requestBytes: typeof nextJson === 'string' ? Buffer.byteLength(nextJson, 'utf8') : 0 };
         }
       },
       input.signal,

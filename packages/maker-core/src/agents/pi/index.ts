@@ -5484,11 +5484,15 @@ export class PiAgent extends BaseAgent {
                 const requestIdentity = input.phase === 'payload' ? beginPiModelRequest(ctx) : undefined;
                 const native = typeof input.provider === 'string' ? nativeProviderById.get(input.provider) : undefined;
                 const sourceModel = native?.models.find(candidate => candidate.id === input.model || candidate.wireId === input.model);
+                const requestBytes = typeof input.requestBytes === 'number'
+                  && Number.isSafeInteger(input.requestBytes) && input.requestBytes >= 0
+                  ? input.requestBytes : undefined;
                 const result = await control({ phase: input.phase,
                   ...(requestIdentity ? { requestIdentity } : {}),
                   providerId: input.provider === PI_PROVIDER_ID ? 'xd' : resolveSourceProvider(input.provider),
                   model: sourceModel?.id ?? input.model,
                   ...(input.request ? { request: input.request } : {}),
+                  ...(requestBytes !== undefined ? { requestBytes } : {}),
                   ...(Array.isArray(input.retained) ? { retained: input.retained } : {}),
                   ...(input.failure ? { failure: input.failure } : {}),
                 });
@@ -7445,12 +7449,30 @@ export class PiAgent extends BaseAgent {
           pushPiTurnStartReset(queue, ctx);
           throw err;
         }
+        let resolvedModelRequestControl = sendOpts?.[MODEL_REQUEST_CONTROL];
+        if (!resolvedModelRequestControl && !remote && !hosted && opts.sessionId && this.deps.resolveModelRequestControl) {
+          try {
+            const maybeControl = this.deps.resolveModelRequestControl(opts.sessionId, sendOpts?.signal);
+            if (maybeControl && typeof (maybeControl as PromiseLike<ModelRequestControl | undefined>).then === 'function') {
+              resolvedModelRequestControl = await maybeControl;
+              rejectIfCancelled(sendOpts, 'send');
+              if (closed || piProcessExited || proc.isClosed) {
+                throw new TurnDispatchRejectedError('Pi RPC is unavailable before prompt dispatch');
+              }
+            } else {
+              resolvedModelRequestControl = maybeControl as ModelRequestControl | undefined;
+            }
+          } catch (err) {
+            pushPiTurnStartReset(queue, ctx);
+            throw err;
+          }
+        }
         const previousTurnPermissionPolicy = activeTurnPermissionPolicy;
         const previousTurnPermissionPolicyOwner = activeTurnPermissionPolicyOwner;
         const previousModelRequestControl = activeModelRequestControl;
         activeTurnPermissionPolicy = sendOpts?.turnPermissionPolicy ?? null;
         activeTurnPermissionPolicyOwner = Symbol('pi-turn-permission-policy');
-        activeModelRequestControl = sendOpts?.[MODEL_REQUEST_CONTROL];
+        activeModelRequestControl = resolvedModelRequestControl;
         let providerAccepted = false;
         let promptRequestStarted = false;
         let reviewIntentUpdated = false;
@@ -8657,7 +8679,8 @@ export class PiAgent extends BaseAgent {
       readNativeFast?: (provider: string, model: string) => boolean;
       controlToolLifecycle?: (input: Omit<import('../shared/tool-lifecycle.js').ToolLifecycleEvent, 'engine'>) => Promise<import('../shared/tool-lifecycle.js').ToolLifecycleVerdict>;
       controlModelRequest?: (input: { phase: 'select' | 'payload'; provider: string; model: string;
-        request?: Record<string, unknown>; retained?: Array<{ token: string; chars: number; preview: string; file?: string }>;
+        request?: Record<string, unknown>; requestBytes?: number;
+        retained?: Array<{ token: string; chars: number; preview: string; file?: string }>;
         failure?: 'request-too-large' }) => Promise<unknown>;
       workspaceRoots: string[];
       readRoots: string[];

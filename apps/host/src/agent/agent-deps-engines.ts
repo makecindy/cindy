@@ -65,6 +65,7 @@ export const PORTS_ONLY_PI_READS = {
   probeRemotePiProviderEndpoint: undefined,
   registerPiProxySession: undefined,
   remotePiSkipMcpBridge: undefined,
+  resolveModelRequestControl: undefined,
   resolvePiAgentHome: undefined,
   resolvePiGatewayModelApi: undefined,
   resolvePiGatewayModelDescriptor: undefined,

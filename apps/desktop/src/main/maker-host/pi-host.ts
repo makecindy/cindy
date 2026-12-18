@@ -184,6 +184,7 @@ export interface BuildPiAgentOpts {
   logger: AgentDeps['logger'];
   turnChangeCapture?: AgentDeps['turnChangeCapture'];
   toolLifecycleControl?: AgentDeps['toolLifecycleControl'];
+  resolveModelRequestControl?: AgentDeps['resolveModelRequestControl'];
   nativeRecoveryObserver?: AgentDeps['nativeRecoveryObserver'];
   registerLocalAgentProcess?: AgentDeps['registerLocalAgentProcess'];
   capabilityAdditions?: AgentDeps['capabilityAdditions'];
@@ -239,6 +240,7 @@ export function buildPiAgent(opts: BuildPiAgentOpts): PiAgent | null {
     logger: opts.logger,
     turnChangeCapture: opts.turnChangeCapture,
     toolLifecycleControl: opts.toolLifecycleControl,
+    resolveModelRequestControl: opts.resolveModelRequestControl,
     nativeRecoveryObserver: opts.nativeRecoveryObserver,
     registerLocalAgentProcess: opts.registerLocalAgentProcess,
     spawnPiSubagentRunner,

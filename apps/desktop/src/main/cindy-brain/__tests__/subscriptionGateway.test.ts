@@ -1598,7 +1598,7 @@ describe('isGhostEligibleSessionRow(订阅投递资格行级判定)', () => {
     expect(isGhostEligibleSessionRow({ source: 'desktop', orcaRole: null })).toBe(true);
     expect(isGhostEligibleSessionRow({ source: 'shared', orcaRole: null })).toBe(true);
     expect(isGhostEligibleSessionRow({ source: 'desktop', orcaRole: undefined })).toBe(true);
-    for (const source of ['feishu', 'slack', 'discord', 'scheduler', 'learn']) {
+    for (const source of ['feishu', 'slack', 'discord', 'scheduler', 'learn', 'bot']) {
       expect(isGhostEligibleSessionRow({ source, orcaRole: null }), source).toBe(false);
     }
     expect(isGhostEligibleSessionRow({ source: 'desktop', orcaRole: 'lead' })).toBe(false);

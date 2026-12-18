@@ -7350,6 +7350,7 @@ export interface GhostModelPayloadPointData extends Omit<GhostRuntimePointData, 
   phase: 'payload';
   requestId?: string;
   requestStartedAt?: number;
+  requestBytes?: number;
   route: GhostModelRoute | { agentKind: 'acp'; harnessId: string; providerId: string; model: string; agentDeviceId?: never };
 }
 
