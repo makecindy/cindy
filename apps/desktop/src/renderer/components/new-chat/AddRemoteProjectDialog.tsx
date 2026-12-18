@@ -45,6 +45,11 @@ function withinProject(root: string | null, path: string) {
   return path.slice(1).split('/').every(part => part && part !== '.' && part !== '..');
 }
 
+function traversesListedSymlink(entries: readonly BrowseEntry[], path: string) {
+  return entries.some(entry => entry.kind === 'symlink' &&
+    (path === entry.childPath || path.startsWith(entry.childPath + '/')));
+}
+
 interface Props {
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -296,6 +301,15 @@ export function AddRemoteProjectDialog({
     void refreshList(adapter, '~');
   }, [open, mode, adapter, refreshList]);
 
+  function refreshFromInput() {
+    if (!adapter) return;
+    if (adapter.selectProject && traversesListedSymlink(entries, path)) {
+      toast.error(t('newChat.addRemoteProject.toast.listFailed'));
+      return;
+    }
+    void refreshList(adapter, path, { fromInput: true });
+  }
+
   const handleEntryClick = useCallback((entry: BrowseEntry) => {
     setPath(entry.childPath);
   }, []);
@@ -324,7 +338,8 @@ export function AddRemoteProjectDialog({
       return;
     }
     if (choosingRoot && !existingProjects.some(project => project.path === dir)) return;
-    if (adapter.selectProject && !choosingRoot && !withinProject(authorizedRoot, dir)) {
+    if (adapter.selectProject && !choosingRoot &&
+        (!withinProject(authorizedRoot, dir) || traversesListedSymlink(entries, dir))) {
       toast.error(t('newChat.addRemoteProject.toast.addFailed'));
       return;
     }
@@ -400,7 +415,7 @@ export function AddRemoteProjectDialog({
       setBusy(false);
     }
   }, [selectedTarget, adapter, path, confirm, onProjectAdded, onOpenChange, t, errorText, existingOnly,
-    choosingRoot, existingProjects, authorizedRoot, mode, refreshList, resetRoot]);
+    choosingRoot, existingProjects, authorizedRoot, entries, mode, refreshList, resetRoot]);
 
   const noTargets = targets.length === 0;
   const emptyIsPiSshFiltered = false;
@@ -622,9 +637,7 @@ export function AddRemoteProjectDialog({
                           value={path}
                           onChange={(e) => setPath(e.target.value)}
                           onKeyDown={(e) => {
-                            if (e.key === 'Enter' && !e.nativeEvent.isComposing && adapter) {
-                              void refreshList(adapter, path, { fromInput: true });
-                            }
+                            if (e.key === 'Enter' && !e.nativeEvent.isComposing) refreshFromInput();
                           }}
                           disabled={busy}
                           placeholder={authorizedRoot ?? '~/projects/my-repo'}
@@ -637,7 +650,7 @@ export function AddRemoteProjectDialog({
                         />
                         <button
                           type="button"
-                          onClick={() => adapter && void refreshList(adapter, path, { fromInput: true })}
+                          onClick={refreshFromInput}
                           disabled={busy || loadingList}
                           title={t('newChat.addRemoteProject.refresh')}
                           className={cn(

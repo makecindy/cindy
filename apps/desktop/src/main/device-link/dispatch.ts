@@ -122,6 +122,7 @@ import {
   remoteTerminalErrorCode,
   type RemoteTerminalCloseReason,
   type RemoteTerminalPushPayload,
+  PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL,
   type OutboundSendGuard,
   type WsWireEpochCheck,
   DL_TELEGRAM_STATUS_CHANNEL,
@@ -159,7 +160,8 @@ import {
   type PushOwnerStamp,
   type Topic,
 } from '@cindy/device-link';
-import { projectDaemonWorkerCatalog, workerCatalogReferencesShare, workerCatalogShareId } from '@cindy/device-link';
+import { projectDaemonWorkerCatalog, workerCatalogReferencesShare } from '@cindy/device-link';
+import { isMemberLinkInvoke, MEMBER_LINK_NOT_OPEN_MESSAGE } from './linkRecovery';
 import { withoutPluginEngineSwitchIntent } from './pluginEngineSwitchIntentPush.js';
 import {
   DEVICE_LINK_RECONCILIATION_PROBE_MARKER,
@@ -396,6 +398,7 @@ interface QueuedRemoteInvokeResult {
   channel?: string;
   args?: unknown[];
   fingerprint?: string;
+  transientAdmission?: true;
   bytes: number;
   queuedAt: number;
   memberGuard?: MemberReplyGuard;
@@ -486,6 +489,7 @@ export interface InboundDispatchPorts {
   syncRemoteControlAccessGeneration: typeof syncRemoteControlAccessGeneration;
   requestPluginOauth?: typeof requestPluginOauth;
   invalidatePluginOauth?: typeof invalidatePluginOauth;
+  receivedCatalogGuard?(controller: string, result: unknown): OutboundSendGuard & { revokedPayload: InvokeResultPayload };
   hasLocalChannel?: (channel: string, args?: readonly unknown[]) => boolean | undefined;
   captureMessageDeleteAccess?(peer: string): () => void;
   dispatchLocalInvoke: typeof dispatchLocalInvoke;
@@ -1678,6 +1682,7 @@ const topicSubscriptionControllers = new Set<string>();
 const acceptedLinkControllers = new Map<string, {
   connection: PeerLinks;
   inboundSession?: symbol;
+  inboundOwner?: broadcastTap.DataOwnerBroadcastScope;
   epoch: number;
   generation: number;
   background: boolean;
@@ -1727,10 +1732,15 @@ function templatePeerAtIngress(channel: string | undefined, peer: string, connec
 }
 function captureInboundController(peer: string): () => boolean {
   const link = acceptedLinkControllers.get(peer);
+  const epoch = link && (readConnectionEpoch(link.connection) ?? 0);
   return () => !!link && acceptedLinkControllers.get(peer) === link && !!activeClient &&
     connectionOf(activeClient, peer) === link.connection &&
-    link.connection.getConnectionEpoch() === link.epoch &&
-    (link.connection.getInboundSessionToken?.(peer) ?? link.connection.getPeerLinkGeneration(peer)) === (link.inboundSession ?? link.generation);
+    (!link.inboundOwner || broadcastTap.isDataOwnerBroadcastScopeCurrent(link.inboundOwner)) &&
+    (readConnectionEpoch(link.connection) ?? 0) === epoch &&
+    (epoch === link.epoch || (link.inboundSession !== undefined && !isScopedPeer(peer))) &&
+    (link.inboundSession !== undefined
+      ? link.connection.getInboundSessionToken?.(peer) === link.inboundSession
+      : (link.connection.getPeerLinkGeneration?.(peer) ?? 0) === link.generation);
 }
 const controllerConnectionEpochByDevice = new Map<string, number>();
 const controllerLinkGenerationByDevice = new Map<string, number>();
@@ -1828,7 +1838,14 @@ function markControllerLinkActive(
       previous.catalogInvalidations !== catalogInvalidations || previous.githubPluginOrigin !== githubPluginOrigin) {
     previous?.pendingCatalog?.dispose();
     previous?.pendingPluginCatalog?.dispose();
-    acceptedLinkControllers.set(deviceId, { connection, epoch: epoch ?? 0, generation, inboundSession, background, catalogInvalidations, githubPluginOrigin });
+    const inboundOwner = inboundSession !== undefined && !isScopedPeer(deviceId)
+      ? (previous?.inboundSession === inboundSession
+          ? previous.inboundOwner
+          : broadcastTap.captureDataOwnerBroadcastScope())
+      : undefined;
+    acceptedLinkControllers.set(deviceId, {
+      connection, epoch: epoch ?? 0, generation, inboundSession, inboundOwner, background, catalogInvalidations, githubPluginOrigin,
+    });
   }
 }
 
@@ -4294,7 +4311,7 @@ async function handleInvoke(
   const templatePeer = templatePeerAtIngress(payload?.channel, src, client);
   const invokeLinkEpoch = remoteInvokeLinkEpoch.get(src) ?? 0;
   const catalog = payload?.channel === ORCA_REMOTE_WORKER_MODELS_CHANNEL;
-  const member = payload && (isOrcaMemberWrite(payload.channel) || payload.channel === 'maker:worker:project-context' || (catalog && !!workerCatalogShareId(payload.args?.[0])));
+  const member = payload && isMemberLinkInvoke(payload.channel, payload.args);
   const assertMemberOrigin = (member || catalog) && ports.captureMemberAccess?.(src, false);
   const assertMemberWrite = member && isOrcaMemberWrite(payload.channel) && ports.captureMemberAccess?.(src, true);
   const link = (member || catalog) && captureInboundController(src);
@@ -4306,6 +4323,37 @@ async function handleInvoke(
     && remoteInvokeEpoch(src) === epoch
     && !!link
     && link();
+  if (member && !isMemberLinkCurrent()) {
+    const queued = remoteInvokeResultOutbox.get(cacheKey);
+    const completed = completedRemoteInvokeResults.get(cacheKey);
+    const inFlight = inFlightRemoteInvokeResults.get(cacheKey);
+    if ([queued, completed, inFlight].some(entry => entry && entry.fingerprint !== fingerprint)) {
+      sendRequestIdReuseError(client, src, requestId, payload);
+      return;
+    }
+    const accepted = acceptedLinkControllers.get(src);
+    const isLostDirectSession = () => !isScopedPeer(src) && activeClient === client
+      && accepted?.inboundSession !== undefined && !!accepted.inboundOwner
+      && acceptedLinkControllers.get(src) === accepted
+      && broadcastTap.isDataOwnerBroadcastScopeCurrent(accepted.inboundOwner)
+      && connectionOf(client, src) === accepted.connection
+      && accepted.connection.hasDetachedInboundSession?.(src, accepted.inboundSession) === true;
+    const recoverable = (!queued || queued.result === MEMBER_LINK_NOT_OPEN_RESULT)
+      && !completed && !inFlight && isLostDirectSession();
+    const result = recoverable ? MEMBER_LINK_NOT_OPEN_RESULT : MEMBER_ACCESS_REVOKED_RESULT;
+    const markerGuard: MemberReplyGuard | undefined = recoverable
+      ? { isLinkCurrent: isLostDirectSession, isAuthorized: () => {
+          const settings = readDeviceLinkSettings();
+          return settings.remoteControlEnabled && !settings.revokedControllers?.includes(src)
+            && !isExistingLinkStaleForSettings(src, settings);
+        } }
+      : undefined;
+    if (!sendInvokeResultSafe(client, src, requestId, result, payload.channel, payload.args,
+      fingerprint, false, undefined, markerGuard, true)) {
+      throw new DeviceLinkError('BACKPRESSURE', 'member admission failure invoke-result could not be queued');
+    }
+    return;
+  }
   const assertMemberAccess = () => {
     if (assertMemberOrigin) assertMemberOrigin();
     if (!isMemberLinkCurrent() || !isSameAccountController(src) ||
@@ -4367,6 +4415,7 @@ async function handleInvoke(
       queued.deviceRevocationVersion,
       queued.remoteTerminalAuth,
       queued.memberGuard,
+      queued.transientAdmission,
     )) {
       throw new DeviceLinkError('BACKPRESSURE', 'queued invoke-result could not be retried');
     }
@@ -5274,6 +5323,7 @@ async function sendAuthorizedInvokeResultSafe(
   admittedDeviceVersion?: number,
   remoteTerminalAuthAtCapture?: RemoteTerminalAuthSnapshot,
   memberGuard?: MemberReplyGuard,
+  transientAdmission?: true,
 ): Promise<boolean> {
   if (!hasRemoteBotSessionLookup()) {
     return sendInvokeResultSafe(
@@ -5287,6 +5337,7 @@ async function sendAuthorizedInvokeResultSafe(
       coalescedWaiter,
       remoteTerminalAuthAtCapture,
       memberGuard,
+      transientAdmission,
     );
   }
   if (memberGuard && !memberGuard.isLinkCurrent()) {
@@ -5321,6 +5372,7 @@ async function sendAuthorizedInvokeResultSafe(
     coalescedWaiter,
     remoteTerminalAuthAtCapture,
     memberGuard,
+    transientAdmission,
   );
 }
 
@@ -5335,6 +5387,7 @@ function sendInvokeResultSafe(
   coalescedWaiter = false,
   remoteTerminalAuthAtCapture?: RemoteTerminalAuthSnapshot,
   memberGuard?: MemberReplyGuard,
+  transientAdmission?: true,
 ): boolean {
   const key = `${src}\u0000${requestId}`;
   const sanitized = sanitizeMessageInvokeResult(
@@ -5396,9 +5449,11 @@ function sendInvokeResultSafe(
   const remoteTerminalOp = extractRemoteTerminalOp(channel, args);
   if (
     fingerprint !== undefined
+    && !transientAdmission
     && channel !== REMOTE_AGENT_CHANNEL
     && channel !== SSH_TUNNEL_CHANNEL
     && channel !== PROVIDER_SHARE_INSIGHTS_CHANNEL
+    && channel !== PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL
     && !isMcpAppPackageInvoke(channel, args)
     && !isFilePeerStreamTransfer({ channel, args })
     && !(
@@ -5430,6 +5485,7 @@ function sendInvokeResultSafe(
     channel,
     args: sanitizeArgsForOutbox(channel, args),
     fingerprint,
+    ...(transientAdmission ? { transientAdmission } : {}),
     bytes: invokeResultOutboxBytes(attempt.result, fingerprint),
     queuedAt: Date.now(),
     memberGuard,
@@ -5505,6 +5561,12 @@ function trySendInvokeResult(
       sendGuard = { isAuthorized: () => memberGuard.isLinkCurrent() && memberGuard.isAuthorized() };
     }
   }
+  const catalogGuard = candidate.ok && channel === PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL
+    ? ports.receivedCatalogGuard?.(src, candidate.result) : undefined;
+  if (catalogGuard) {
+    if (!catalogGuard.isAuthorized()) candidate = catalogGuard.revokedPayload;
+    else sendGuard = catalogGuard;
+  }
   if (candidate.ok && isMcpAppPackageInvoke(channel, args)) {
     const packageGuard = viewPackageReplyGuard(candidate.result);
     const blockSignal = viewPackageBlocks.signalFor(src, requestId);
@@ -5532,6 +5594,7 @@ function trySendInvokeResult(
     if (logFailure) {
       log.warn(`invoke-result send failed for ${channel ?? '?'} from ${shortId(src)}: ${message}`);
     }
+    if (catalogGuard) return { sent: false, result: catalogGuard.revokedPayload };
     if (code === 'PAYLOAD_TOO_LARGE') {
       if (memberGuard && !memberGuard.isLinkCurrent()) {
         return { sent: false, dropped: true, result: candidate };
@@ -6645,6 +6708,11 @@ async function dispatchDaemonBusinessInvoke(src: string, channel: string, args: 
     releaseBusyLease();
   }
 }
+
+const MEMBER_LINK_NOT_OPEN_RESULT: InvokeResultPayload = {
+  ok: false,
+  error: { code: 'LINK_NOT_OPEN', message: MEMBER_LINK_NOT_OPEN_MESSAGE },
+};
 
 const MEMBER_ACCESS_REVOKED_RESULT: InvokeResultPayload = {
   ok: false,

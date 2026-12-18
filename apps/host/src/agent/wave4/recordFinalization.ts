@@ -23,7 +23,9 @@ const log = createLogger('host-record-finalization');
 export interface RecordFinalizationSources extends RecordEffectSources, Pick<SessionRecordRuntimePorts, 'current' | 'busy'> {
   worktrees: Pick<ReturnType<typeof createHostWorktreeLifecycle>, 'captureRecordRecycle'>;
   orca: Pick<ReturnType<typeof createHostOrca>, 'endTeam'>;
-  shared: Pick<Awaited<ReturnType<typeof startHostSharedTasks>>, 'withSessionDeletion'>;
+  shared: Pick<Awaited<ReturnType<typeof startHostSharedTasks>>, 'withSessionDeletion'> & {
+    assertClosable?(id: string, check: Check): Promise<void>;
+  };
   markManuallyRenamed(id: string): void;
   closeRuntime(id: string): Promise<unknown>;
   pinned(id: string): void;
@@ -47,6 +49,8 @@ export function createRecordFinalization(sources: RecordFinalizationSources) {
       lease.assertCurrent();
     }
     async function prepare(id: string, check: Check) {
+      check();
+      await sources.shared.assertClosable?.(id, check);
       check();
       const resources = await readSessionWorktreeResources(db.drizzle, id);
       check();

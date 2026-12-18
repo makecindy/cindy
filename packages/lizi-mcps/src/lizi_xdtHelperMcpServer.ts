@@ -39,6 +39,7 @@ import { registerSessionHistoryTools, type SessionHistoryCallback } from './xdt-
 import { registerSessionShareTools, type SessionShareCallbacks } from './xdt-helper/session_share.js';
 import { parseQualifiedSessionId, sessionDeliveryScope } from './xdt-helper/send_to_session.js';
 import type { SendToSessionCreateDeduplicator } from './xdt-helper/sendToSessionCreateIdempotency.js';
+import type { SendToSessionCreateBreaker } from './xdt-helper/sendToSessionCreateBreaker.js';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { ListToolsRequestSchema, type Tool } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
@@ -556,6 +557,7 @@ export interface XdtHelperMcpDeps {
   sessionToolCatalog?: SessionToolCatalogCallbacks;
   sendToSession?: SendToSessionCallback;
   sendToSessionCreateDeduplicator?: SendToSessionCreateDeduplicator;
+  sendToSessionCreateBreaker?: SendToSessionCreateBreaker;
   supportsFileHandoff?: boolean;
   sessionUrl?: (sessionId: string) => string;
   isLocalTaskDevice?: (device: string) => boolean;
@@ -941,6 +943,8 @@ function createXdtHelperCore(
       getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx),
       sendToSession: deps.sendToSession,
       ...(deps.sendToSessionCreateDeduplicator ? { createDeduplicator: deps.sendToSessionCreateDeduplicator } : {}),
+      ...(deps.sendToSessionCreateBreaker ? { createBreaker: deps.sendToSessionCreateBreaker } : {}),
+      ...(deps.isLocalTaskDevice ? { isLocalDevice: deps.isLocalTaskDevice } : {}),
       supportsFileHandoff: deps.supportsFileHandoff,
       supportsExpiry: !!deps.sessionQueue?.readExpiredSessionInput,
       ...(deps.sendToRemoteSession ? { sendToRemoteSession: deps.sendToRemoteSession } : {}),

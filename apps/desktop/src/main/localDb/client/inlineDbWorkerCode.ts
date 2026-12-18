@@ -1374,7 +1374,7 @@ function sessionsSetStatus(readyDb, args) {
     'SELECT status, source, archived_at AS archivedAt, side_chat_close_pending AS sideChatClosePending FROM sessions WHERE id = ? LIMIT 1',
   );
   const updateSession = readyDb.prepare(
-    'UPDATE sessions SET status = ?, snoozed_until = NULL, snoozed_at = NULL, archived_at = ?, updated_at = ? WHERE id = ? RETURNING id, title, working_dir AS workingDir, workspace_kind AS workspaceKind, remote_host_id AS remoteHostId, source, archived_at AS archivedAt',
+    'UPDATE sessions SET status = ?, snoozed_until = NULL, snoozed_at = NULL, archived_at = ?, last_turn_inbox_policy = CASE WHEN ? THEN NULL ELSE last_turn_inbox_policy END, updated_at = ? WHERE id = ? RETURNING id, title, working_dir AS workingDir, workspace_kind AS workspaceKind, remote_host_id AS remoteHostId, source, archived_at AS archivedAt',
   );
   return readyDb.transaction(() => {
     if (payload.residentFence !== undefined) {
@@ -1422,7 +1422,7 @@ function sessionsSetStatus(readyDb, args) {
         : existing.status === 'archived'
           ? (existing.archivedAt ?? null)
           : now;
-      const updated = updateSession.get(status, nextArchivedAt, now, sessionId);
+      const updated = updateSession.get(status, nextArchivedAt, status === 'active' ? 1 : 0, now, sessionId);
       if (closeSharedTasks && status === 'archived') {
         readyDb.prepare(CLOSE_SHARED_TASKS_FOR_SESSION_SQL).run(now, sessionId);
       }

@@ -4,6 +4,7 @@ import { registerMakerSessionSendHandler } from '../../../desktop/src/main/maker
 import { readSessionExtraDirsFromDb, readSessionWritableDirsFromDb } from '../../../desktop/src/main/maker-host/session-storage.ts';
 import { bindHostProfileServices } from './profile-services.ts';
 import { createFakeMaker } from '../test-support/input-queue-maker.mjs';
+import { createTurnNotificationRegistry } from '../../../desktop/src/main/maker-ipc/turnNotificationState.ts';
 import { profileReleaseFixture } from '../test-support/profile-release-fixture.mjs';
 import { runDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.ts';
 import { test, after } from 'node:test';
@@ -3644,11 +3645,35 @@ test('silent script dispatch hands the original archive policy to the last queue
   assert.deepEqual(calls, [{ id, policy }]);
 });
 
+test('the Host records each turn end inbox policy so a silent completion survives lost live activity', { timeout: 30_000 }, async t => {
+  const recorded = [];
+  let onRecorded = () => {};
+  const nextRecord = () => new Promise(resolve => { onRecorded = resolve; });
+  const h = createHarness({
+    turnNotificationRegistry: createTurnNotificationRegistry(),
+    recordTurnInboxPolicy: (id, policy) => { recorded.push([id, policy]); onRecorded(); },
+  });
+  t.after(() => h.queue.dispose());
+  const id = 'silent-policy';
+  await enqueueUntilSent(h, id, { clientId: 'silent-run', text: 'run' }, 1, trustedHandoff({ silent: true }));
+  let recordedTurn = nextRecord();
+  h.maker.getSession(id).emit({ type: 'done', data: {} });
+  await recordedTurn;
+  assert.deepEqual(recorded, [[id, 'silent']]);
+  recorded.length = 0;
+  await enqueueUntilSent(h, id, { clientId: 'loud-run', text: 'again' }, 2, trustedHandoff({}));
+  recordedTurn = nextRecord();
+  h.maker.getSession(id).emit({ type: 'done', data: {} });
+  await recordedTurn;
+  assert.deepEqual(recorded, [[id, undefined]]);
+});
+
 for (const [kind, handoff] of [
   ['scheduler', trustedHandoff({ origin: { kind: 'scheduler', scheduleId: 'schedule', scheduleName: 'Fixture', runId: 'run' } })],
   ['plugin', trustedHandoff({ sourcePlugin: { pluginId: 'plugin', name: 'Plugin' } })],
   ['silent', trustedHandoff({ origin: { kind: 'orca', senderSessionId: 'lead', senderLabel: 'Lead' }, silent: true })],
   ['Feishu card', trustedHandoff({ feishuCardReply: { cardId: 'card', inputDigest: 'digest' }, feishuGuestScope: 'mutating' })],
+  ['Cindy message', trustedHandoff({ peerInbox: { messageId: 'message' } })],
 ]) {
   test(`a ${kind} row cannot be steered and stays queued`, async () => {
     const id = `steer-${kind}`;
@@ -3667,6 +3692,36 @@ for (const [kind, handoff] of [
     await h.queue.dispose();
   });
 }
+
+test('a Cindy message waits in the queue as a guest turn from its sender', async () => {
+  const stored = { status: 'active', agentKind: 'claude-code', model: 'stored-model', workingDir: '/tmp', providerId: 'xd',
+    permissionMode: 'ask', planModeEnabled: false };
+  const h = createHarness({ readSession: async sessionId => sessionId === 'peer-gone' ? null
+    : sessionId === 'peer-remote' ? { id: sessionId, ...stored, remoteHostId: 'ssh-host' } : { id: sessionId, ...stored } });
+  const id = 'peer-task';
+  const sourcePlugin = { pluginId: 'cindy-peer:00000000-0000-4000-8000-000000000002', name: 'Lin' };
+  const handoff = { sourcePlugin, peerInbox: { messageId: 'message-1' }, firstInput: false };
+  await enqueue(h, id, { clientId: 'running', text: 'running' });
+
+  assert.deepEqual(await h.queue.enqueuePeerInbox(id, { clientId: 'peer-inbox:message-1', text: 'Is the build green?' }, handoff, () => {}), { ok: true });
+  const queued = h.queue.orcaCoordinator().getQueueControlSnapshot(id).pendingQueue;
+  assert.deepEqual(queued.map(item => [item.clientId, item.text, item.peerInbox, item.sourcePlugin]),
+    [['peer-inbox:message-1', 'Is the build green?', { messageId: 'message-1' }, sourcePlugin]]);
+  assert.equal(h.maker.getSession(id).sent.length, 1);
+  assert.equal(await h.queue.hasPendingPeerInboxInput(id, 'message-1', 'peer-inbox:message-1', () => {}), true);
+  assert.equal(await h.queue.hasPendingPeerInboxInput(id, 'message-1', 'older-claim', () => {}), false);
+  const ownerChanged = () => { throw new Error('inbox owner changed'); };
+  await assert.rejects(h.queue.hasPendingPeerInboxInput(id, 'message-1', 'peer-inbox:message-1', ownerChanged), /inbox owner changed/);
+
+  assert.deepEqual(await h.queue.enqueuePeerInbox(id, { clientId: 'peer-inbox:message-1', text: 'Is the build green?' }, handoff, () => {}), { ok: true });
+  assert.equal(h.queue.orcaCoordinator().getQueueControlSnapshot(id).pendingQueue.length, 1);
+
+  for (const target of ['peer-gone', 'peer-remote']) {
+    assert.deepEqual(await h.queue.enqueuePeerInbox(target, { clientId: 'peer-inbox:message-2', text: 'hello' }, handoff, () => {}),
+      { ok: false, errorCode: 'NOT_FOUND' });
+  }
+  await h.queue.dispose();
+});
 
 test('a queued Orca row is steered only while its collaboration authority holds', async () => {
   let allowedChecks = Infinity;

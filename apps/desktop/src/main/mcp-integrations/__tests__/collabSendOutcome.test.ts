@@ -74,6 +74,7 @@ vi.mock('../../maker-ipc/register.js', () => ({
   captureSessionAgentRequest: async (_sessionId: string, message: string) => ({ message, autoReviewUserText: { kind: 'agent-request' } }),
   readLocalTaskQueuePaused: () => undefined,
   isSessionInTurn: () => false,
+  countInTurnSessions: () => 0,
   getTaskActionInputState: () => mockState.invitationInput ?? ({ key: 'owner-input', ownerInput: mockState.invitationOwner, boundary: 'runtime-1' }),
   getTaskActionSession: () => mockState.invitationSession ?? undefined,
   isActiveInputAccountScoped: () => mockState.invitationOwner,
@@ -93,6 +94,7 @@ vi.mock('@cindy/mcps', async (importOriginal) => {
   return {
     resolveLiziMcpSessionContext: actual.resolveLiziMcpSessionContext,
     createSendToSessionCreateDeduplicator: actual.createSendToSessionCreateDeduplicator,
+    createSendToSessionCreateBreaker: actual.createSendToSessionCreateBreaker,
     setSessionPathAuthorizer: vi.fn(),
     createLiziMcpProviders: vi.fn((config: Record<string, unknown>) => {
       mockState.capturedProvidersConfig = config;
@@ -262,7 +264,7 @@ it('runs background commands only from the current local task through Desktop pr
     await db.exec("CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT DEFAULT 'active', cleared_at INTEGER)");
     await db.exec('CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY REFERENCES sessions(id), payload TEXT NOT NULL, updated_at INTEGER NOT NULL)');
     await db.exec('CREATE TABLE messages (id TEXT, session_id TEXT, client_id TEXT, role TEXT, agent_meta TEXT, rewind_at INTEGER, created_at INTEGER, UNIQUE(session_id, client_id))');
-    for (const migration of ['0181_task_inbox_ingress.sql', '0183_task_inbox_wait.sql', '0184_task_inbox_execution_terminals.sql']) {
+    for (const migration of ['0182_task_inbox_ingress.sql', '0184_task_inbox_wait.sql', '0185_task_inbox_execution_terminals.sql']) {
       for (const sql of fs.readFileSync(new URL(`../../../../drizzle/${migration}`, import.meta.url), 'utf8').split('--> statement-breakpoint')) {
         if (sql.trim()) await db.exec(sql);
       }
@@ -336,7 +338,7 @@ it('recovers generic wait wakes on Desktop provider startup and dispatches new m
     await db.exec("CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT DEFAULT 'active', cleared_at INTEGER)");
     await db.exec('CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY REFERENCES sessions(id), payload TEXT NOT NULL, updated_at INTEGER NOT NULL)');
     await db.exec('CREATE TABLE messages (id TEXT, session_id TEXT, client_id TEXT, role TEXT, agent_meta TEXT, rewind_at INTEGER, created_at INTEGER, UNIQUE(session_id, client_id))');
-    for (const migration of ['0181_task_inbox_ingress.sql', '0183_task_inbox_wait.sql', '0184_task_inbox_execution_terminals.sql']) {
+    for (const migration of ['0182_task_inbox_ingress.sql', '0184_task_inbox_wait.sql', '0185_task_inbox_execution_terminals.sql']) {
       for (const sql of fs.readFileSync(new URL(`../../../../drizzle/${migration}`, import.meta.url), 'utf8').split('--> statement-breakpoint')) {
         if (sql.trim()) await db.exec(sql);
       }

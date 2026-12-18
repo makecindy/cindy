@@ -551,6 +551,14 @@ describe('findAgentTaskUpdate', () => {
 });
 
 describe('buildAgentTaskCardModel', () => {
+  it.each(['<tool_use_error>example</tool_use_error>', 'Async agent launched successfully.'])(
+    'preserves literal ACP results that match Claude protocol text: %s', (result) => {
+      const update = { provider: 'acp', taskId: 'child', status: 'running' } as const;
+      expect(buildAgentTaskCardModel({ toolName: 'Task', update, result }))
+        .toMatchObject({ provider: 'acp', status: 'completed', summary: result });
+    },
+  );
+
   it('does not project a PI subagent protocol-marker work product as failed', () => {
     const model = buildAgentTaskCardModel({
       toolName: 'subagent',

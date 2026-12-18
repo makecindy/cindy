@@ -52,9 +52,8 @@ import {
   handleStructuredListBackspace,
   handleComposerListEnter,
   handleComposerListTab,
+  handleComposerTextPaste,
   hasTrailingPlainListParagraph,
-  isTopLevelBlockSelection,
-  isTrailingEmptyTopLevelParagraph,
   promoteTrailingPlainListParagraph,
 } from './ComposerListNodes';
 import { WindowsSelectionReplacement } from './WindowsSelectionReplacement';
@@ -237,7 +236,7 @@ import {
   resolveIntentReselectEffort,
   resolveProviderSwitchEffort,
 } from './sourceSwitch';
-import { useSessionSubscriptionAccount } from './SessionSubscriptionAccount';
+import { isMovedCodexSubscriptionAccount, useSessionSubscriptionAccount } from './SessionSubscriptionAccount';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { PermissionSelector } from './PermissionSelector';
 import { PluginWriteAccessRecovery } from './PluginWriteAccessRecovery';
@@ -423,10 +422,10 @@ import { createComposerFrameScheduler } from './composerFrameScheduler';
 import {
   serializeEditorContent,
   serializeEditorSlice,
+  transformComposerCopiedSlice,
   type SerializedComposerContent,
 } from './composerContentSerialization';
 import {
-  composerDocumentContainsList,
   normalizeComposerDocumentJSON,
   plainTextToComposerDocument,
 } from '@/lib/composerListDocument';
@@ -1767,6 +1766,8 @@ export function ChatInput({
     sessionId && !catalogDeviceId && !sshHostId ? activeProviderId : null,
     null,
   );
+  const followsMovedCodexAccount = runtimeAgentKind === 'codex'
+    && isMovedCodexSubscriptionAccount(activeProviderId, taskAccount);
   const taskSourceProvider = useMemo(
     () => sessionId && !catalogDeviceId && !sshHostId
       && activeProviderId === (runtimeEffective ? runtimeEffective.providerId : initialProviderId)
@@ -2034,6 +2035,7 @@ export function ChatInput({
       ComposerEscapePassthrough,
     ],
     editorProps: {
+      transformCopied: transformComposerCopiedSlice,
       clipboardTextSerializer: (slice) => serializeEditorSlice(editorRef.current, slice),
       handleTextInput: (view, from, _to, text) => {
         markComposerTypingActivity();
@@ -2168,38 +2170,6 @@ export function ChatInput({
         const segments = text
           ? segmentPastedContent(text, { workingDir: workingDirRef.current })
           : null;
-        if (text && !segments) {
-          const normalizedPaste = plainTextToComposerDocument(text);
-          const { state } = view;
-          const { $from } = state.selection;
-          const pasteIntoTrailingEmptyLine = isTrailingEmptyTopLevelParagraph(view);
-          const pasteIntoBlockSelection = isTopLevelBlockSelection(view);
-
-          if (
-            composerDocumentContainsList(normalizedPaste) &&
-            (pasteIntoTrailingEmptyLine || pasteIntoBlockSelection)
-          ) {
-            event.preventDefault();
-            const paragraphPosition = $from.before(1);
-            const replacement = (normalizedPaste.content ?? []).map((node) =>
-              state.schema.nodeFromJSON(node),
-            );
-            if (pasteIntoTrailingEmptyLine && $from.parent.content.size > 0) {
-              replacement.unshift(state.schema.nodes.paragraph.create());
-            }
-            const fragment = Fragment.from(replacement);
-            const tr = pasteIntoTrailingEmptyLine
-              ? state.tr.replaceWith(
-                  paragraphPosition,
-                  paragraphPosition + $from.parent.nodeSize,
-                  fragment,
-                )
-              : state.tr.replaceSelection(new Slice(fragment, 0, 0));
-            if (pasteIntoTrailingEmptyLine) tr.setSelection(TextSelection.atEnd(tr.doc));
-            view.dispatch(tr.scrollIntoView());
-            return true;
-          }
-        }
         if (segments) {
           event.preventDefault();
           const { state } = view;
@@ -2262,12 +2232,7 @@ export function ChatInput({
           }
           return true;
         }
-        if (html && text) {
-          event.preventDefault();
-          view.dispatch(view.state.tr.insertText(text));
-          return true;
-        }
-        return false;
+        return text ? handleComposerTextPaste(view, text, html, slice) : false;
       },
       handleDrop(_view, event) {
         if (event.dataTransfer?.getData(SESSION_LINK_DROP_MIME).trim()) {
@@ -5176,7 +5141,12 @@ export function ChatInput({
             sourceStorageKey,
           });
           if (editorOwnsSource) {
-            await resolveSessionMessageReferencesForSend(editor);
+            let hasMentionChip = false;
+            editor.state.doc.descendants((node) => {
+              if (node.type.name === 'mentionChip') hasMentionChip = true;
+              return !hasMentionChip;
+            });
+            if (hasMentionChip) await resolveSessionMessageReferencesForSend(editor);
             if (sourceSessionId && hasPendingAgentSwitchOperation(sourceSessionId)) return;
             if (
               editorOwnsSourceDraft({
@@ -6816,12 +6786,16 @@ export function ChatInput({
             );
         if (!isSessionScopeCurrent(sourceSessionId, currentSessionIdRef.current)) return false;
         const registeredIntent = makerChatStore.getAgentSwitchIntent(sourceSessionId);
+        const registeredIntentRev = makerChatStore.getAgentSwitchIntentRev(sourceSessionId);
         const registeredIntentMatchesCurrent =
           registeredIntent !== null &&
           registeredIntent.target === targetAgentKind &&
           registeredIntent.model === newModelId &&
           (providerId === null || registeredIntent.providerId === providerId) &&
-          registeredIntent.agentDeviceId === relocateTo;
+          (registeredIntent.agentDeviceId === relocateTo ||
+            (registeredIntentRev !== intentRevAtSend &&
+              registeredIntent.agentDeviceId === null && relocateTo === undefined &&
+              agentDeviceId === null && !deviceLinkDeviceId && !remoteHostId));
         const ackAction = resolveAgentSwitchAckAction({
           deferred: result.deferred === true,
           switched: result.switched,
@@ -6833,7 +6807,7 @@ export function ChatInput({
             writeSeqAtStart: writeSeq,
             writeSeqNow: getAgentSwitchWriteSeq(sourceSessionId),
             intentRevAtStart: intentRevAtSend,
-            intentRevNow: makerChatStore.getAgentSwitchIntentRev(sourceSessionId),
+            intentRevNow: registeredIntentRev,
           },
         });
         if (ackAction === 'discard') return false;
@@ -6964,6 +6938,7 @@ export function ChatInput({
       modelMemory,
       taskComputerModelMemory,
       deviceLinkDeviceId,
+      remoteHostId,
       agentLocationAware,
       agentDeviceId,
       effectiveAgentDeviceId,
@@ -7949,6 +7924,7 @@ export function ChatInput({
                   {
                     effort: atomicEffort,
                     fastMode: restoredFast,
+                    ...(newProviderId === 'openai' ? { taskChoice: true as const } : {}),
                     ...(targetThinking !== undefined ? { thinking: targetThinking } : {}),
                     ...(confirmedContextWindow ? { confirmedContextWindow } : {}),
                   } as {
@@ -7956,6 +7932,7 @@ export function ChatInput({
                     fastMode: boolean | 'ultrafast';
                     thinking?: boolean;
                     confirmedContextWindow?: number;
+                    taskChoice?: true;
                   },
                 );
               },
@@ -8666,7 +8643,7 @@ export function ChatInput({
       silentSwitchTarget={canAttemptBaselineRecovery ? silentSwitchTarget : undefined}
       preserveDraftModel={preserveDraftModel}
       {...(taskSourceProvider ? { taskSourceProvider } : {})}
-      reselectEmitsChange={selectedSourceDisconnected || draftModelUnavailable || storedAgentSwitchIntent?.preparation === 'failed'}
+      reselectEmitsChange={followsMovedCodexAccount || selectedSourceDisconnected || draftModelUnavailable || storedAgentSwitchIntent?.preparation === 'failed'}
       actualRoute={!!sessionId}
       subscriptionTaskId={sessionId ?? undefined}
       taskStarted={taskStarted}

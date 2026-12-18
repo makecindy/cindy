@@ -121,6 +121,7 @@ const SCHEDULER_DDL = [
       user_send_at INTEGER,
       active_turn_started_at INTEGER,
       last_turn_ended_at INTEGER,
+      last_turn_inbox_policy TEXT,
       cleared_at INTEGER,
       created_at INTEGER NOT NULL DEFAULT 0,
       updated_at INTEGER NOT NULL DEFAULT 0,

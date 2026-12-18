@@ -95,7 +95,7 @@ it.runIf(process.platform === 'win32')('kills an actual command tree on host cra
       CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY REFERENCES sessions(id), payload TEXT NOT NULL, updated_at INTEGER NOT NULL);
       CREATE TABLE messages (id TEXT, session_id TEXT, client_id TEXT, role TEXT, agent_meta TEXT, rewind_at INTEGER, created_at INTEGER, UNIQUE(session_id, client_id));
       INSERT INTO sessions (id) VALUES ('${sessionId}');`);
-    db.exec(await readFile(new URL('../../../../drizzle/0181_task_inbox_ingress.sql', import.meta.url), 'utf8'));
+    db.exec(await readFile(new URL('../../../../drizzle/0182_task_inbox_ingress.sql', import.meta.url), 'utf8'));
     db.exec("CREATE TRIGGER fail_save BEFORE INSERT ON agent_input_queue_snapshots BEGIN SELECT RAISE(FAIL, 'snapshot temporarily unavailable'); END");
     const conn = db;
     mocks.getDbClient.mockReturnValue({ drizzle: drizzle(conn),

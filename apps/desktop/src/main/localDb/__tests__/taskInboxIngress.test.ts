@@ -24,9 +24,9 @@ import { createTaskInboxWaitDispatcher } from '../../maker-ipc/taskInboxWaitDisp
 import type { SchedulerQueuedPromptRequest } from '../../maker-ipc/schedulerQueueBridge.js';
 import { notifyTaskInboxAvailability } from '../../maker-ipc/task-event-inbox.js';
 
-const ingressMigration = readFileSync(new URL('../../../../drizzle/0181_task_inbox_ingress.sql', import.meta.url), 'utf8');
-const waitMigration = readFileSync(new URL('../../../../drizzle/0183_task_inbox_wait.sql', import.meta.url), 'utf8');
-const terminalMigration = readFileSync(new URL('../../../../drizzle/0184_task_inbox_execution_terminals.sql', import.meta.url), 'utf8');
+const ingressMigration = readFileSync(new URL('../../../../drizzle/0182_task_inbox_ingress.sql', import.meta.url), 'utf8');
+const waitMigration = readFileSync(new URL('../../../../drizzle/0184_task_inbox_wait.sql', import.meta.url), 'utf8');
+const terminalMigration = readFileSync(new URL('../../../../drizzle/0185_task_inbox_execution_terminals.sql', import.meta.url), 'utf8');
 const migration = [ingressMigration, waitMigration, terminalMigration].join('\n');
 function connect(file: string, initialize = false) {
   const sqlite = new Database(file);

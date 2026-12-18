@@ -340,10 +340,11 @@ describeMigrationReplay('existing side-chat teams', () => {
         '0178_video_settlements.sql',
         '0179_script_session_source.sql',
         '0180_partial_messages_rewind_at_index.sql',
-        '0181_task_inbox_ingress.sql',
-        '0182_schedule_resident_lifecycle.sql',
-        '0183_task_inbox_wait.sql',
-        '0184_task_inbox_execution_terminals.sql',
+        '0181_last_turn_inbox_policy.sql',
+        '0182_task_inbox_ingress.sql',
+        '0183_schedule_resident_lifecycle.sql',
+        '0184_task_inbox_wait.sql',
+        '0185_task_inbox_execution_terminals.sql',
       ]);
       expect(columnNames(db, 'schedules')).toContain('model_group');
       expect(columnNames(db, 'schedules')).toContain('schedule_revision');
@@ -576,7 +577,7 @@ describeMigrationReplay('migration replay', () => {
         const result = replaySparseFixture(db, 124);
         expect(result.applied.map((migration) => migration.seq)).toEqual([
           125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142,
-          143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184,
+          143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185,
         ]);
         expect(columnNames(db, 'chat_cache_rooms')).toEqual(['namespace', 'room_id', 'state', 'version']);
         expect(columnNames(db, 'sessions')).toContain('scheduled_model_baseline');
@@ -752,7 +753,7 @@ describeMigrationReplay('migration replay', () => {
       db.exec("CREATE TABLE schedules (id TEXT PRIMARY KEY)");
       const result = replaySparseFixture(db, 129);
       expect(result.applied.map((migration) => migration.seq)).toEqual([
-        130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184,
+        130, 131, 132, 133, 134, 135, 136, 137, 138, 139, 140, 141, 142, 143, 144, 145, 146, 147, 148, 149, 150, 151, 152, 153, 154, 155, 156, 157, 158, 159, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185,
       ]);
       expect(columnNames(db, 'sessions')).toContain('notifications_muted');
       expect(db.prepare('SELECT id, notifications_muted FROM sessions ORDER BY id').all()).toEqual([
@@ -1264,7 +1265,7 @@ describeMigrationReplay('migration replay', () => {
         INSERT INTO daily_model_usage VALUES (12, 0.75${alreadyPresent ? ', 1' : ''});
       `);
       const replay = replaySparseFixture(db, 164);
-      expect(replay.applied.map((migration) => migration.seq)).toEqual([165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184]);
+      expect(replay.applied.map((migration) => migration.seq)).toEqual([165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185]);
       expect(columnNames(db, 'sessions')).toContain('title_source');
       expect(columnNames(db, 'session_goals')).toContain('network_first_failed_at');
       expect(columnNames(db, 'session_goals')).toContain('network_online_attempts');
@@ -1377,7 +1378,7 @@ describeMigrationReplay('migration replay', () => {
       insertMsg.run('m5', 'deleted-slack', 'user', JSON.stringify({ hookSource: { im: 'slack' } }), 10);
 
       const replay = replaySparseFixture(db, 171);
-      expect(replay.applied.map((migration) => migration.seq)).toEqual([172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184]);
+      expect(replay.applied.map((migration) => migration.seq)).toEqual([172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185]);
       expect(columnNames(db, 'sessions')).toContain('im_channel');
 
       const readChannels = () =>
@@ -1424,7 +1425,7 @@ describeMigrationReplay('migration replay', () => {
           db.exec("INSERT INTO sessions VALUES ('followed', 'active')");
         }
         const replay = replaySparseFixture(db, 174);
-        expect(replay.applied.map((migration) => migration.seq)).toEqual([175, 176, 177, 178, 179, 180, 181, 182, 183, 184]);
+        expect(replay.applied.map((migration) => migration.seq)).toEqual([175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185]);
         expect(Object.fromEntries((db.prepare('SELECT id, inbox_handled_at FROM sessions ORDER BY id').all() as
           Array<{ id: string; inbox_handled_at: number | null }>).map(row => [row.id, row.inbox_handled_at])))
           .toEqual(full
@@ -1446,7 +1447,7 @@ describeMigrationReplay('migration replay', () => {
         CREATE TABLE messages (session_id TEXT, client_id TEXT, content TEXT);
         CREATE TABLE schedules (id TEXT PRIMARY KEY, prompt TEXT);
         INSERT INTO schedules VALUES ('saved', 'retain this prompt');`);
-      expect(replaySparseFixture(db, 176).applied.map(migration => migration.seq)).toEqual([177, 178, 179, 180, 181, 182, 183, 184]);
+      expect(replaySparseFixture(db, 176).applied.map(migration => migration.seq)).toEqual([177, 178, 179, 180, 181, 182, 183, 184, 185]);
       expect(db.prepare('SELECT * FROM schedules').get()).toEqual({
         id: 'saved', prompt: 'retain this prompt', lifecycle: 'oneshot', resident_config: null, resident_lease: null,
       });

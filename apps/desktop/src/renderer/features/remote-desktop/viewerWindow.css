@@ -132,6 +132,11 @@
   justify-content: center;
   text-align: center;
 }
+.remote-viewer-connection-hint {
+  flex-basis: 100%;
+  color: var(--text-secondary);
+  font-size: var(--text-12);
+}
 .remote-viewer-connection {
   position: absolute;
   left: 50%;

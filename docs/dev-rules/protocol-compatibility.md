@@ -268,6 +268,12 @@ Host 在 `/control/attachment` 声明 `ghosts-roster-sync`。客户端提交插�
 
 `ghosts:handoff-folder` v1 仅向可信本机窗口确认当前列表的物理目录。Desktop 列举时记录目录身份与原窗口回执；Host 核对当前账号、安装和目录后，Desktop 在原生派发前复核回执，使用列举时的路径。连接旧 Host、两个 profile 指向不同物理根或无法确认时，窗口保留已读取的文件，禁用打开目录。列表清理和删除仍由 Desktop 执行。
 
+## 远程插件预览的同源跳转
+
+`preview:fetch` 可在跟随同源跳转后附带 `redirectedUrl`。桌面控制端再次校验来源，并把跳转映射到本机预览地址，使页面和样式的相对路径按最终地址解析。旧控制端忽略该字段，旧被控端省略字段时维持原资源响应。请求权限、跳转上限和跨源限制沿用现有规则。
+
+手机在首块请求可附加 `revalidate`、`acceptGzip` 和已有原始内容的 `ifSha256`。电脑复核当前页面与同源权限、重读本地资源后，才可返回 `notModified`、`sha256`、`transferSize` 或 `encoding: gzip`。分块按传输字节偏移，每块仍为 48 KiB，后续请求携带同一 revision。手机只在声明长度时并发取后续块，最多同时读取三块。解压仍受单文件 8 MiB 限制。旧电脑忽略附加参数，手机沿用串行分块。旧手机未声明压缩时只返回原文。中转帧和插件许可保持不变。
+
 ## 插件交互视图代码包
 
 - 执行端在同账号建链回执追加 `view-package-v1`。查看端仅在收到此能力且自身可以挂载代码包时，才在既有 `maker:mcp-apps:v1` 的 `open` 或 `open-session` 请求追加 `viewPackage: 1`。旧端、缺能力和未开启时沿用原请求与 `MCP_APP_PACKAGE_ASSETS_LOCAL_ONLY` 提示；单文件和自定义 MCP 沿用原文档格式。

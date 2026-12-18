@@ -70,7 +70,7 @@ function MemberCreationStatus({ status, iconOnly = false }: {
 }
 
 export function useOrcaTeamCanvasProgress(run: TeamEnableRun | undefined, {
-  leadTitle, appending = false, onBackground, onClose, onEscape, onDone, onEdit, onSwitchToSingle,
+  leadTitle, appending = false, onBackground, onClose, onEscape, onDone, onEdit, onOpenVerifiedTeam, onSwitchToSingle,
 }: {
   leadTitle?: string;
   appending?: boolean;
@@ -79,6 +79,7 @@ export function useOrcaTeamCanvasProgress(run: TeamEnableRun | undefined, {
   onEscape: () => void;
   onDone: () => void | Promise<void>;
   onEdit?: () => void;
+  onOpenVerifiedTeam?: () => Promise<void>;
   onSwitchToSingle: () => void;
 }): WorkerTeamCreationProgress | undefined {
   const { t } = useTranslation();
@@ -199,6 +200,17 @@ export function useOrcaTeamCanvasProgress(run: TeamEnableRun | undefined, {
         });
       }}>
         {t('orca.teamProgress.reconcile')}
+      </Button>
+    )}
+    {!running && snapshot.members[0]?.progress.status === 'uncertain' && snapshot.verifiedActiveTeam && onOpenVerifiedTeam && (
+      <Button variant="secondary" size="sm" loading={completing} disabled={checking} onClick={() => {
+        if (completing) return;
+        setCompletingQueue(queue);
+        void onOpenVerifiedTeam().finally(() => {
+          setCompletingQueue(current => current === queue ? undefined : current);
+        });
+      }}>
+        {t('orca.teamChatCard.viewTeam')}
       </Button>
     )}
     {onEdit && queue.canEditFailedEnable() && (

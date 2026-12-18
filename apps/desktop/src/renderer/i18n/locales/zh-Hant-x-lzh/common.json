@@ -1484,6 +1484,8 @@
     "privacyActive": "隱私畫面已啟。有人於機前點按或按鍵，先問斷連與否。",
     "privacyStarting": "正啟隱私畫面",
     "privacyStartFailed": "未能確知諸屏皆蔽，已斷連。請察彼機版本及權限。",
+    "privacyStartUnsupported": "彼機暫不支連前啟隱私畫面，已斷連。",
+    "privacyConnectWithoutHint": "欲保現場隱密，宜續斷連；若閉隱私畫面而連，彼機螢幕於現場可見。",
     "privacyStartTimeout": "久候隱私畫面之應而未至，已斷連。",
     "connectWithoutPrivacy": "停用隱私畫面並連接",
     "privacyFailed": "未能啟隱私畫面，機屏或仍可見。",
@@ -2244,6 +2246,7 @@
       "footnote": "初版僅支援 SSH 連線管理；於遠端行 Agent 之能，將於後續版本增之。",
       "viaAuth": "經 {{label}} 認證",
       "managedAliasConflict": "此 SSH 別名在 Cindy 管理的設定與外部設定中都有定義。連線資訊為唯讀，無法在此移除此主機。",
+      "clientModeHint": "客戶端模式下，不可增、改、刪主機。",
       "readOnlyFromSshConfig": "連線資訊出自 SSH 設定",
       "importedAgentHint": "由本機 SSH 密鑰代理（ssh-agent）驗身。終端 ssh 雖可通，未必代理已備。",
       "agentError": {
@@ -5339,7 +5342,7 @@
           "not-found": "未見此模型，請核庫名或連結。",
           "unauthorized": "此模型須登入 Hugging Face 方可取下。",
           "refused": "此機模型服務連之不通，請確認 Ollama 已啟動。",
-          "generic": "模型取下未成"
+          "generic": "模型未得。請察網絡與磁碟餘量，再試。"
         },
         "added": "已納入 Cindy",
         "status": {
@@ -7923,6 +7926,8 @@
           "unlink": "解綁企業微信",
           "unlinkConfirmTitle": "解綁企業微信（組織）乎？",
           "unlinkConfirmDescription": "解綁之後，企業微信不能再向此臺裝置派訊；本地之案與他渠道不受影響。",
+          "pluginLabel": "吾之文書、日程 · 企業微信法器",
+          "pluginOpen": "啟",
           "status": {
             "checking": "方察伺服器支援…",
             "unavailable": "此伺服器尚未開放",
@@ -13744,6 +13749,7 @@
       "showLess": "收",
       "doneCount_other": "已畢 {{count}}",
       "recentTasks": "近日差事",
+      "activeTasksHint": "覽果不竟差事",
       "unread": "未讀之果",
       "outputs": "所出",
       "outputMeta": "{{time}} · {{task}}",
@@ -14719,6 +14725,10 @@
         "reactionCount": "{{emoji}} · {{count}} 人應之",
         "reactionTotal": "{{emoji}} · 凡應 {{count}} 次",
         "reactionWho": "{{emoji}} · {{count}} 人應之：{{names}}",
+        "reactionPeople_other": "{{count}} 人應",
+        "reactorsShown_other": "列 {{count}} 人",
+        "reactorsRemaining_other": "另有 {{count}} 人",
+        "reactorsLoadFailed": "暫不可閱名錄",
         "reactorSelf": "君",
         "reactorFormer": "{{name}}（已不在群中）",
         "reactorsUnavailable_one": "另有 {{count}} 位成員之資訊暫不可得",
@@ -15990,6 +16000,7 @@
       "needsYou": "待君裁奪",
       "inProgress": "方行",
       "openInMain": "於主堂啟之",
+      "canContinue": "可續",
       "prevTask": "前一務",
       "nextTask": "後一務",
       "summaryNeedsYou_other": "待裁 {{count}} 事",
@@ -20132,7 +20143,9 @@
       "connectionAdded": "「{{label}}」連線位址已增"
     },
     "ghostPreview": {
-      "opened": "啟一先覽之頁"
+      "opened": "啟一先覽之頁",
+      "remoteExpiredTitle": "預覽已失效",
+      "remoteExpiredBody": "歸對話中，復點法器卡片之鈕。"
     },
     "sessionLoading": "差事方載",
     "sideChat": {
@@ -20229,6 +20242,7 @@
       "limitedUntil": "此差事所用訂閱帳號，用量已盡，預計 {{resetAt}} 重設。可待重設後再試，或另選模型來源。",
       "loginRequired": "此差事所用訂閱帳號需要重新登入。請在執行差事的電腦上重新登入該帳號，再重試。",
       "verificationRequired": "此差事所用 Google 帳號需要驗證。請在瀏覽器中以該帳號登入 Google 完成驗證，再重試；亦可在模型供應商設定中改用他號。",
+      "sourceUnavailable": "此模型來源不可用。請另擇一源，或稍後再試。",
       "licenseRequired": "此差事所用 Google 帳號無此服務之許可。公司或學校之號，請告管理員分配許可；私人之號，請將 Antigravity 更至最新版並重新登入，再重試。亦可在模型供應商設定中改用他號。",
       "signingIn": "此差事所用訂閱帳號正在登入，請完成登入後重試。",
       "unavailable": "此差事所繫訂閱帳號，無法用於本次請求。請於執行差事的電腦檢查模型供方的帳號設定，或另選模型來源。",
@@ -24559,6 +24573,7 @@
       }
     },
     "teamView": {
+      "returnToCanvas": "返回畫布",
       "appendTitle": "為團隊增員",
       "alreadyOnTeam": "已在團隊",
       "existingCount_other": "已有 {{count}} 人",
@@ -24575,7 +24590,9 @@
       "companionModel": "同伴自有模型",
       "acpEngine": "ACP",
       "companionBadge": "同伴",
-      "fillInitialTask": "填入常用首件差事：{{task}}",
+      "fillInitialTask": "填入常用差事",
+      "appendInitialTask": "續添常用差事",
+      "inheritedRoleSettings": "沿用本隊前次所設",
       "waitForLead": "未有初命之員，待 Lead 分事。",
       "closeAddMember": "閉增員窗",
       "addMemberHint": "擇一職即增其員，細目於右改之。",
@@ -27759,26 +27776,50 @@
   },
   "modelGroups": {
     "alignment": {
-      "activityTitle": "依新設調事",
+      "activityTitle": "調諸事之源",
       "activityWindow": "近時所用之事",
       "activityDays_other": "{{count}} 日",
       "entry_other": "{{count}} 事可依新設調度 · 閱",
-      "title_other": "依新設調度 {{count}} 事",
-      "applyDescription": "施行後，各事自下條消息起易源。快取已逾期、對話短者先移，進行者列末，此輪照常。停用之源所繫諸事不拘日數。",
+      "applyDescription": "施行後，各事於下條消息時遷源；運行者先畢此輪。",
       "plannedTarget": "施行後 → {{target}}",
-      "pendingEntry_other": "{{count}} 事待換 · 閱",
+      "pendingEntry_other": "已定待遷 {{count}} 事 · 察看",
       "otherComputers_other": "不計他機所創之 {{count}} 事。",
       "pendingTitle": "待換諸事",
-      "pendingDescription_other": "尚有 {{count}} 事待換 · 次訊乃換",
+      "pendingDescription_other": "已定 {{count}} 事，各於下條消息時生效；未遷前仍見於原源。",
       "error": "未能調齊，請核新案而再試。",
       "apply": "施行",
       "cancel": "取消",
       "undo": "撤回",
       "close": "關閉",
-      "ratioMoves": "依比分調 · {{count}}",
-      "disabledMoves": "自停用之源遷出 · {{count}}",
-      "rangeSources": "所選日數內之源分布",
-      "pendingList": "待換之事",
+      "pendingList": "已定待遷 · {{count}}",
+      "queuedOut": "現有 {{actual}} · {{count}} 事待遷出",
+      "queuedIn": "現有 {{actual}} · {{count}} 事待遷入",
+      "queueUnchanged": "現有 {{actual}} · 仍舊",
+      "appliedBadge": "已施行",
+      "newMoves": "新增待施行 · {{count}}",
+      "applySuccess": "已定 {{count}} 事，各於下條消息時遷源",
+      "ratioTab": "按比例調",
+      "retiringTab": "遷出停用之源",
+      "recentLabel": "近用",
+      "disabledBadge": "已停用",
+      "noMoves": "現無須調之事。",
+      "expandTasks": "展餘 {{count}} 事",
+      "collapseTasks": "收起",
+      "nextTarget": "下輪 {{target}}",
+      "destinationCount": "{{name}}（{{count}} 事）",
+      "destinationPair": "{{first}} 與 {{second}}",
+      "footerCounts": "按比例 {{ratio}} · 停用遷出 {{retiring}}",
+      "applyAll": "施行凡 {{count}} 事",
+      "ratioSummary": "目標 {{ratio}} · 凡 {{count}} 事",
+      "retiringSummary": "不限日數 · 凡 {{count}} 事將按 {{ratio}} 遷往 {{destinations}}",
+      "retiringSummaryApplied": "不限日數 · 凡 {{count}} 事已按 {{ratio}} 定遷往 {{destinations}}",
+      "retiringSummaryMixed": "不限日數 · 凡 {{count}} 事新擬或已定遷往 {{destinations}}",
+      "retiringNoTarget": "不限日數 · 現無可遷之事。",
+      "ratioList": "將調之事",
+      "retiringList": "將遷之事",
+      "ratioHint": "快取已過期、對話較短者先",
+      "retiringHint": "與近用比例分計",
+      "pendingHeading": "已定待遷",
       "waiting": "候次訊",
       "taskCount_other": "{{count}} 事",
       "unchangedSources_other": "其餘 {{count}} 源不改",
@@ -27935,7 +27976,18 @@
         "off": "不留 (0%)",
         "option": "留 {{percent}}%",
         "optionRecommended": "留 {{percent}}%（薦）",
-        "summary": "留 ≥{{percent}}%"
+        "summary": "留 ≥{{percent}}%",
+        "hintOff": "訂閱配額未盡則不避讓 · 按量計費者不在此限",
+        "hintActive": "訂閱餘量 ≤ {{percent}}% 時止用此源 · 按量計費者不在此限",
+        "rangeError": "須入 0–99 整數，100% 將盡止諸訂閱源",
+        "presetOff": "不留",
+        "presetRecommended": "{{percent}}% 薦",
+        "customBadge": "自定 · {{percent}}%",
+        "decrease": "減 1%",
+        "increase": "增 1%",
+        "sliderAria": "最低留額滑尺",
+        "presetsAria": "常用留額檔位",
+        "scaleOff": "0%（不留）"
       },
       "newRoute": "立新路",
       "newRouteName": "新路",
@@ -28628,5 +28680,137 @@
     "routeBrowserXvfbHint": "請以 DISPLAY {{display}} 啟無頭覽器而附此虛屏。",
     "routeBrowserMissing": "未見運行中之 Cindy 託管覽器，請先啟之。",
     "permissionRequired": "請於系統設定授輔助功能權，俾移窗而不奪焦點。"
+  },
+  "peerInbox": {
+    "messageSource": "{{name}} 之 Cindy 所致",
+    "messageSourceUnnamed": "Cindy 之訊一則",
+    "title": "訊",
+    "taskTitle": "{{name}} 之訊",
+    "bell": {
+      "new": "有新訊至"
+    },
+    "list": {
+      "open": "未理",
+      "done": "已理",
+      "emptyTitle": "尚無訊",
+      "emptyHint": "同事與友人之 Cindy 所致訊，皆見於此。"
+    },
+    "summary": {
+      "ask": "書至候君裁奪",
+      "scheduled": "每 {{n}} 分一理",
+      "now": "書至即理"
+    },
+    "status": {
+      "recalled": "彼已撤回",
+      "working": "Cindy 方理之",
+      "requested": "即將理之",
+      "requestedOn": "候 {{device}} 理之",
+      "failed": "理之未成，候君裁奪",
+      "capped": "此一時辰自理已滿，候君裁奪",
+      "ask": "候君裁奪",
+      "scheduled": "候定時而理",
+      "now": "候理",
+      "replied": "已覆",
+      "noReply": "已理，無須覆",
+      "manual": "已標為已理"
+    },
+    "request": {
+      "status": "欲與君為友",
+      "body": "{{name}} 欲與君為友。君若允之，彼之 Cindy 即可致書於君。",
+      "accept": "允",
+      "decline": "辭"
+    },
+    "detail": {
+      "mine": "吾之 Cindy",
+      "handle": "令 Cindy 理之",
+      "handleOn": "於 {{device}} 理之",
+      "markDone": "標為已理",
+      "markOpen": "標為未理",
+      "openTask": "啟差事",
+      "recalled": "此書已為彼撤回。"
+    },
+    "note": {
+      "person": "付與 Cindy 後，入 {{name}} 之差事而理。",
+      "message": "付與 Cindy 後，為此書另開一差事。"
+    },
+    "arrival": {
+      "label": "書至",
+      "ask": "由吾裁奪",
+      "scheduled": "定時而理",
+      "now": "即刻理之",
+      "default": "從常例（{{value}}）"
+    },
+    "settings": {
+      "title": "訊之設",
+      "receive": "納訊",
+      "modeLabel": "來書何以接",
+      "device": "理書之機",
+      "thisDevice": "此機",
+      "otherDevice": "他機",
+      "useThis": "改用此機",
+      "every": "間隔",
+      "minutes": "{{n}} 分",
+      "cap": "每人自理之限",
+      "capValue": "每時辰 {{n}} 次",
+      "hint": "唯此機理書，欲易之須君親為。每人可另設書至後如何。"
+    },
+    "mode": {
+      "person": "一人一差事",
+      "personHint": "來者各開一差事，其後皆入此",
+      "message": "一書一差事",
+      "messageHint": "每書另開差事"
+    },
+    "welcome": {
+      "title": "啟用訊",
+      "body": "啟用後，同事與友人之 Cindy 可致書於君。書至先存，候君裁奪，唯此機理之。",
+      "enable": "啟用",
+      "hint": "其後可於訊頁右上更之。"
+    },
+    "unavailable": {
+      "title": "訊暫不可用",
+      "body": "請登入 Cindy 帳號並通網路後再試。"
+    },
+    "people": {
+      "title": "人",
+      "add": "添人",
+      "search": "尋同事",
+      "friends": "友人",
+      "pending": "候彼允之",
+      "colleagues": "同事",
+      "emptyTitle": "尚無可通訊之人",
+      "emptyHint": "以名帖碼付之，或貼彼之名帖碼以添人。",
+      "receiving": "已納訊",
+      "notReceiving": "尚未納訊",
+      "send": "令 Cindy 致書",
+      "remove": "除友",
+      "removeConfirm": "確除",
+      "recent": "近日往來",
+      "noRecent": "尚無往來",
+      "back": "歸訊",
+      "sendDraft": "致 {{name}} 一封 Cindy 訊："
+    },
+    "add": {
+      "myCode": "吾之名帖碼",
+      "copy": "抄錄",
+      "copied": "已抄錄",
+      "theirCode": "彼之名帖碼",
+      "find": "尋之",
+      "request": "請為友",
+      "requested": "已請，候彼允之",
+      "already": "君與彼已可互致訊",
+      "self": "此乃君之名帖碼",
+      "notFound": "未見此名帖碼",
+      "hint": "以名帖碼付之，彼請後君於訊中允之。"
+    },
+    "error": {
+      "UNAVAILABLE": "訊暫不可用",
+      "RATE_LIMITED": "操之過頻，稍後再試",
+      "NOT_FOUND": "此物已不存",
+      "CONFLICT": "已理過矣",
+      "NOT_HANDLING_DEVICE": "此機非理書之機",
+      "DEVICE_REQUIRED": "此機尚不能理書",
+      "OFFLINE": "網路不通，稍後再試",
+      "FAILED": "未成，稍後再試"
+    }
   }
 }

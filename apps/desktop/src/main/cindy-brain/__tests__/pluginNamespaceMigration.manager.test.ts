@@ -1565,6 +1565,17 @@ describe('plugin instance registry boundaries', () => {
     expect(manager.list().map(installedGhostStoragePart).sort()).toEqual(['_root__hello', 'hello']);
   });
 
+  it('plans the same Forge key as installation when reusing an inactive bare instance', async () => {
+    expect(manager.plannedForgeInstanceKey('fresh', null)).toBe('_root__fresh');
+    await plantLegacyInstall('hello', false, 'agent-forge');
+    manager.list();
+    await expect(manager.uninstall('hello', { notify: false })).resolves.toEqual({ ok: true });
+    expect(manager.plannedForgeInstanceKey('hello', null)).toBe('hello');
+    await expect(manager.install(await makeCindy('hello'), {
+      namespace: null, installOrigin: 'agent-forge',
+    })).resolves.toMatchObject({ ghost: { instanceKey: 'hello' } });
+  });
+
   it('reattaches an upgraded install when the market reinstalls it', async () => {
     await expect(manager.install(await makeCindy('hello'))).resolves.toMatchObject({
       ghost: { instanceKey: '_root__hello' },

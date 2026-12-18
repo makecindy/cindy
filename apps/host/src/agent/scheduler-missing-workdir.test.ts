@@ -103,6 +103,7 @@ async function setupHostFixture(t: test.TestContext, options: {
       publish: () => {},
       logger: {},
       quietArchive: {
+        getLiveSession: () => undefined,
         lastUserActionAt: () => null,
         isBusy: () => false,
         hasPendingInput: () => false,
@@ -392,6 +393,7 @@ test('Host wakes bound session in fallback without mkdir when pre-run hook exits
     publish: () => {},
     logger: {},
     quietArchive: {
+      getLiveSession: () => undefined,
       lastUserActionAt: () => null,
       isBusy: () => false,
       hasPendingInput: () => false,
@@ -520,6 +522,7 @@ test('Host real createInputQueue assembly recovers missing non-managed dir on fr
     publish: () => {},
     logger: {},
     quietArchive: {
+      getLiveSession: () => undefined,
       lastUserActionAt: () => null,
       isBusy: () => false,
       hasPendingInput: () => false,
@@ -676,6 +679,7 @@ test('Host decouples cwd-independent PR gate hooks from missing bound workdirs w
     publish: () => {},
     logger: {},
     quietArchive: {
+      getLiveSession: () => undefined,
       lastUserActionAt: () => null,
       isBusy: () => false,
       hasPendingInput: () => false,
