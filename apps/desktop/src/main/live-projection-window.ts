@@ -10,8 +10,9 @@ function projectionBounds(win: BrowserWindow) {
   return { width: Math.round(1920 / scaleFactor), height: Math.round(1080 / scaleFactor) };
 }
 
-function prepareProjection(win: BrowserWindow): void {
+function prepareProjection(win: BrowserWindow, owner: BrowserWindow): void {
   const contents = win.webContents;
+  contents.setBackgroundThrottling(false);
   contents.setWindowOpenHandler(() => ({ action: 'deny' }));
   contents.on('will-navigate', event => event.preventDefault());
   contents.on('will-frame-navigate', event => event.preventDefault());
@@ -21,6 +22,17 @@ function prepareProjection(win: BrowserWindow): void {
   contents.once('render-process-gone', () => {
     if (!win.isDestroyed()) win.destroy();
   });
+
+  if (process.platform === 'win32') {
+    win.on('minimize', () => {
+      setImmediate(() => {
+        if (win.isDestroyed() || owner.isDestroyed() || !win.isMinimized()) return;
+        win.restore();
+        win.blur();
+        if (owner.isVisible() && !owner.isMinimized()) owner.moveTop();
+      });
+    });
+  }
 
   win.setMenu(null);
   const fit = () => {
@@ -63,9 +75,18 @@ function prepareProjection(win: BrowserWindow): void {
 export function registerLiveProjection(
   owner: BrowserWindow,
   isTrustedOwner: () => boolean,
+  onActiveChange?: (active: boolean) => void,
 ): (details: HandlerDetails) => WindowOpenHandlerResponse | undefined {
+  const projections = new Set<BrowserWindow>();
   owner.webContents.on('did-create-window', (child, details) => {
-    if (details.frameName === FRAME_NAME && details.url === 'about:blank') prepareProjection(child);
+    if (details.frameName !== FRAME_NAME || details.url !== 'about:blank') return;
+    prepareProjection(child, owner);
+    projections.add(child);
+    if (projections.size === 1) onActiveChange?.(true);
+    child.once('closed', () => {
+      projections.delete(child);
+      if (!projections.size) onActiveChange?.(false);
+    });
   });
   return details => {
     if (details.frameName !== FRAME_NAME) return undefined;
