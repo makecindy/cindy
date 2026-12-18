@@ -192,7 +192,12 @@ export function NewTaskSelectionSheet(p: NewTaskSelectionSheetProps) {
               }
               return <View key={workspace.workingDir}>{row}</View>;
             })}
-            {p.workspaceListIncomplete && p.onRetryWorkspaceList ? (
+            {p.workspaceListLoading && !p.workspaceListIncomplete && !p.workspaces.length ? (
+              <Text accessibilityLiveRegion="polite" testID="newSession.projectListLoading"
+                style={{ color: colors.textSecondary, fontSize: typeScale.footnote, paddingHorizontal: spacing.md }}>
+                {t("devices.resources.loading")}
+              </Text>
+            ) : p.workspaceListIncomplete && p.onRetryWorkspaceList ? (
               <ProjectListIncompleteNotice
                 refreshing={!!p.workspaceListRefreshing}
                 onRetry={p.onRetryWorkspaceList}
