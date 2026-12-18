@@ -249,6 +249,12 @@ export function createDesktopRelayHandover(ports: DesktopRelayHandoverPorts) {
     return { status: 'record', handoverId: read.record.handoverId, phase: read.record.phase };
   }
 
+  function awaitingReturn(): string | null {
+    const read = readRelayHandover(ports.file());
+    if (read.status !== 'record' || read.record.owner !== ports.owner()) return null;
+    return read.record.phase === 'stopping' ? null : read.record.handoverId;
+  }
+
   function resume(handoverId: string): DesktopRelayResumeResult {
     const read = readRelayHandover(ports.file());
     if (read.status === 'none') {
@@ -263,7 +269,7 @@ export function createDesktopRelayHandover(ports: DesktopRelayHandoverPorts) {
     return 'resumed';
   }
 
-  return { admitStart, begin, status, resume };
+  return { admitStart, begin, status, awaitingReturn, resume };
 }
 
 export type DesktopRelayHandover = ReturnType<typeof createDesktopRelayHandover>;

@@ -1481,6 +1481,73 @@ it('a restarted Desktop keeps a released handover stopped, and only drops a stop
   await command({ type: 'disable-host' });
 });
 
+async function restartDuringHandover(phase: RelayHandoverRecord['phase']) {
+  h.startServer.mockResolvedValue({ port: 47820, close: vi.fn(async () => {}) });
+  h.config.get('account-a')!.host = { ...emptyConfig().host, enabled: true, relayId: 'account-a-relay' };
+  await resumeSelfHostedRelayHost('no-handover');
+  const proof = await handOverSelfHostedRelayHost({ owner: 'account-a' });
+  if (proof.status !== 'released' || !('handoverId' in proof)) throw new Error('expected a released handover');
+  hostRecord('account-a', { phase, desktopInstance: 'earlier-desktop' });
+  h.relayLock.held = true;
+  const calls = h.startServer.mock.calls.length;
+  // reset-modules: a Desktop restart reloads the relay runtime while another process still holds the relay lock
+  vi.resetModules();
+  h.watchers = new Set();
+  const rebooted = await isolatedRuntime();
+  await command({ type: 'state' });
+  await vi.runAllTimersAsync();
+  expect(h.startServer).toHaveBeenCalledTimes(calls);
+  expect(rebooted.runtime.getState().host.running).toBe(false);
+  return { proof, calls, runtime: rebooted.runtime };
+}
+
+it('a Desktop restarted while Host holds the relay waits for its own handover to return and the lock to free, resumes once, and stops waiting for another account', async () => {
+  const { calls, runtime } = await restartDuringHandover('host-running');
+  expect(h.watchers.size).toBe(1);
+  await switchOwner('account-b');
+  expect(h.watchers.size).toBe(0);
+  await switchOwner('account-a');
+  expect(h.watchers.size).toBe(1);
+  expect(h.startServer).toHaveBeenCalledTimes(calls);
+
+  hostRecord('account-a', { phase: 'returned' });
+  handoverChanged();
+  await vi.advanceTimersByTimeAsync(100);
+  expect(h.startServer).toHaveBeenCalledTimes(calls);
+  h.relayLock.held = false;
+  await vi.runAllTimersAsync();
+  handoverChanged();
+  await vi.runAllTimersAsync();
+  expect(h.startServer).toHaveBeenCalledTimes(calls + 1);
+  expect(runtime.getState().host.running).toBe(true);
+  expect(handoverPhase()).toBe('none');
+  expect(h.watchers.size).toBe(0);
+  await command({ type: 'disable-host' });
+});
+
+it('a Desktop restarted while an earlier instance still holds the relay under a stopping record never starts a second relay or waits on it', async () => {
+  const { calls, runtime } = await restartDuringHandover('stopping');
+  expect(h.watchers.size).toBe(0);
+  expect(runtime.getState().host.running).toBe(false);
+  handoverChanged();
+  await vi.runAllTimersAsync();
+  expect(h.startServer).toHaveBeenCalledTimes(calls);
+});
+
+it('a Desktop restarted beside an unreadable handover record stays stopped and waits on nothing', async () => {
+  h.startServer.mockResolvedValue({ port: 47820, close: vi.fn(async () => {}) });
+  h.config.get('account-a')!.host = { ...emptyConfig().host, enabled: true, relayId: 'account-a-relay' };
+  h.files.set(handoverFile(), 'not a handover');
+  // reset-modules: a Desktop restart reloads the relay runtime with only the damaged record left on disk
+  vi.resetModules();
+  const rebooted = await isolatedRuntime();
+  await command({ type: 'state' });
+  await vi.runAllTimersAsync();
+  expect(h.startServer).not.toHaveBeenCalled();
+  expect(rebooted.runtime.getState().host.running).toBe(false);
+  expect(h.watchers.size).toBe(0);
+});
+
 it.each(['handover', 'stop'])('rechecks relay ownership when %s follows startup before the result is consumed', async action => {
   const close = vi.fn(async () => {});
   const gate = deferred<{ port: number; close: typeof close }>();
@@ -1509,4 +1576,54 @@ it.each(['handover', 'stop'])('rechecks relay ownership when %s follows startup 
   const afterResume = { running: getState().host.running, held: h.relayLock.held, calls: h.startServer.mock.calls.length };
   await disposeRelay();
   expect({ stale, ...afterResume }).toEqual({ stale: false, running: true, held: true, calls: 2 });
+});
+
+it('resumes once when Host returns and unlocks as the restarted Desktop installs its watcher', async () => {
+  h.startServer.mockResolvedValue({ port: 47820, close: vi.fn(async () => {}) });
+  h.config.get('account-a')!.host = { ...emptyConfig().host, enabled: true, relayId: 'account-a-relay' };
+  await resumeSelfHostedRelayHost('no-handover');
+  const proof = await handOverSelfHostedRelayHost({ owner: 'account-a' });
+  expect(proof.status).toBe('released');
+  hostRecord('account-a', { phase: 'host-running', desktopInstance: 'earlier-desktop' });
+  h.relayLock.held = true;
+  const calls = h.startServer.mock.calls.length;
+  // reset-modules: restart while the Host still holds the relay
+  vi.resetModules();
+  h.watchers = new Set();
+  const added = h.watchers.add.bind(h.watchers);
+  const installing = vi.spyOn(h.watchers, 'add').mockImplementationOnce(entry => {
+    hostReturns();
+    h.relayLock.held = false;
+    return added(entry);
+  });
+  try {
+    const { runtime } = await isolatedRuntime();
+    expect(installing).toHaveBeenCalledTimes(1);
+    expect(h.watchers.size).toBe(0);
+    expect(h.startServer).toHaveBeenCalledTimes(calls + 1);
+    expect(runtime.getState().host.running).toBe(true);
+    expect(handoverPhase()).toBe('none');
+    handoverChanged();
+    await vi.runAllTimersAsync();
+    expect(h.startServer).toHaveBeenCalledTimes(calls + 1);
+    await command({ type: 'disable-host' });
+  } finally {
+    installing.mockRestore();
+  }
+});
+
+it('does not restart the relay if Desktop disposes after seeing the return but before resuming', async () => {
+  h.startServer.mockResolvedValue({ port: 47820, close: vi.fn(async () => {}) });
+  h.config.get('account-a')!.host = { ...emptyConfig().host, enabled: true, relayId: 'account-a-relay' };
+  await resumeSelfHostedRelayHost('no-handover');
+  expect((await handOverSelfHostedRelayHost({ owner: 'account-a' })).status).toBe('released');
+  const calls = h.startServer.mock.calls.length;
+  hostReturns();
+  handoverChanged();
+  await disposeRelay();
+  await vi.runAllTimersAsync();
+  expect(h.startServer).toHaveBeenCalledTimes(calls);
+  expect(h.watchers.size).toBe(0);
+  expect(h.relayLock.held).toBe(false);
+  expect(handoverPhase()).toBe('returned');
 });

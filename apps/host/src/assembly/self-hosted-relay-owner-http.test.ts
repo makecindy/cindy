@@ -499,3 +499,75 @@ for (const giveBack of ['disconnect', 'generation', 'exit'] as const) {
     assert.equal(phase(f.profileDir, owner), 'none');
   });
 }
+
+for (const giveBack of ['late hand-back', 'generation', 'disconnect'] as const) {
+  test(`a Desktop restarted during the handover waits while Host holds the lock, resumes once after a ${giveBack}, and no second instance starts beside it`, async t => {
+    const owner = `synthetic-http-restart-${giveBack.replace(' ', '-')}`;
+    const f = await fixture(t, owner);
+    const first = desktopProcess(t, f.profileDir, owner, 'auto-resume');
+    await first.next('running');
+    const a = await f.window();
+    const b = await f.window();
+    const handed = await release(first);
+    const taken = await running(f, owner, handed.handoverId, await a.takeOver('relay-a', handed.proof));
+    first.send('exit');
+
+    const restarted = desktopProcess(t, f.profileDir, owner, 'auto-resume');
+    assert.deepEqual(await restarted.next('start'), { event: 'start', status: 'busy', waiting: handed.handoverId });
+    assert.deepEqual(await b.handBack('relay-b', handed.handoverId), { status: 'not-found' });
+    await running(f, owner, handed.handoverId, taken);
+    assert.equal(restarted.seen('resumed'), false, 'the restarted Desktop resumed while Host still held the relay');
+
+    if (giveBack === 'late hand-back') {
+      assert.deepEqual(await a.handBack('relay-a', handed.handoverId), { status: 'returned', handoverId: handed.handoverId });
+    } else if (giveBack === 'generation') {
+      commitVolatileAppSession('cloud', owner, true);
+    } else {
+      a.stop();
+    }
+    assert.deepEqual(await restarted.next('resumed'), { event: 'resumed', result: 'resumed' });
+    const { port } = await restarted.next('running') as { port: number };
+    assert.equal(taken.lease.signal.aborted, true);
+    assert.equal(await serving(taken.server.port), null);
+    assert.equal(await serving(port), f.relayId);
+    assert.equal(phase(f.profileDir, owner), 'none');
+
+    const second = desktopProcess(t, f.profileDir, owner, 'auto-resume');
+    assert.deepEqual(await second.next('start'), { event: 'start', status: 'busy', waiting: null });
+    const late = giveBack === 'late hand-back' ? a : await f.window();
+    assert.deepEqual(await late.handBack(giveBack === 'late hand-back' ? 'relay-a' : 'relay-late', handed.handoverId), { status: 'busy' });
+    await quiet();
+    assert.equal(second.seen('resumed') || second.seen('running'), false, 'a second Desktop started beside the first');
+    assert.equal(restarted.seen('resumed') || restarted.seen('running'), false, 'the restarted Desktop resumed twice');
+    assert.equal(await serving(port), f.relayId);
+    assert.equal(competingProcess(f.lockFile), false, 'the restarted Desktop lost the relay data');
+  });
+}
+
+test('a restarted Desktop that exits while it waits never resumes, and the next Desktop starts the returned relay once', async t => {
+  const owner = 'synthetic-http-restart-exit';
+  const f = await fixture(t, owner);
+  const first = desktopProcess(t, f.profileDir, owner, 'auto-resume');
+  await first.next('running');
+  const a = await f.window();
+  const handed = await release(first);
+  const taken = await running(f, owner, handed.handoverId, await a.takeOver('relay-a', handed.proof));
+  first.send('exit');
+
+  const waiting = desktopProcess(t, f.profileDir, owner, 'auto-resume');
+  assert.deepEqual(await waiting.next('start'), { event: 'start', status: 'busy', waiting: handed.handoverId });
+  waiting.send('exit');
+  await assert.rejects(waiting.next('resumed'), /exited/);
+  assert.deepEqual(await a.handBack('relay-a', handed.handoverId), { status: 'returned', handoverId: handed.handoverId });
+  await handedBack(f, owner, handed.handoverId, taken);
+  await quiet();
+  assert.equal(competingProcess(f.lockFile), true, 'a relay started with no Desktop left to own it');
+  assert.equal(phase(f.profileDir, owner), `returned:${handed.handoverId}`);
+
+  const next = desktopProcess(t, f.profileDir, owner, 'auto-resume');
+  const { port } = await next.next('running') as { port: number };
+  assert.equal(await serving(port), f.relayId);
+  assert.equal(phase(f.profileDir, owner), 'none');
+  await quiet();
+  assert.equal(next.seen('resumed') || next.seen('running'), false, 'the next Desktop started the relay twice');
+});

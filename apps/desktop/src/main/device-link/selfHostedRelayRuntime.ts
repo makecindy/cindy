@@ -435,11 +435,13 @@ async function startHost(config: RelayConfig): Promise<void> {
     });
     if (result.status === 'failed' && result.error instanceof RelayHandoverError) {
       assertOwner();
+      awaitHostReturn();
       return;
     }
     if (result.status === 'failed') throw result.error;
     assertOwner();
     if (result.status === 'superseded' || result.status === 'held') return;
+    if (result.status === 'busy' && awaitHostReturn()) return;
     if (result.status !== 'running') {
       throw Object.assign(new Error('relay host is owned elsewhere'), { code: 'RELAY_HOST_BUSY' });
     }
@@ -514,14 +516,29 @@ function relayLockFree(lockFile: string): boolean {
   }
 }
 
+function awaitHostReturn(): boolean {
+  const ownerId = getActiveAppSession().dataOwnerId ?? null;
+  const handoverId = ownerId && !isAppSessionBoundaryPending() ? relayHandover.awaitingReturn() : null;
+  if (!ownerId || !handoverId) return false;
+  hostHandoverOwner = ownerId;
+  watchReturn(handoverId);
+  return true;
+}
+
 function watchReturn(handoverId: string): void {
   stopWatchingReturn();
   const lockFile = relayDataPath(RELAY_HOST_LOCK_FILE);
+  const owner = hostHandoverOwner;
+  const resume = async () => {
+    const epoch = ownerEpoch;
+    await hostStarting;
+    if (stopReturnWatch !== stop || epoch !== ownerEpoch || !owner || owner !== getActiveAppSession().dataOwnerId ||
+        isAppSessionBoundaryPending() || relayHandover.awaitingReturn() !== handoverId) return;
+    const result = await resumeSelfHostedRelayHost(handoverId);
+    if (result !== 'resumed') log.warn('relay returned by Host could not be resumed', { result });
+  };
   const stop = watchRelayHandoverReturn(relayDataPath(RELAY_HANDOVER_FILE), handoverId, () => {
-    if (stopReturnWatch === stop) stopReturnWatch = null;
-    void resumeSelfHostedRelayHost(handoverId).then(result => {
-      if (result !== 'resumed') log.warn('relay returned by Host could not be resumed', { result });
-    }, (error: unknown) => {
+    void resume().catch((error: unknown) => {
       if (!(error instanceof RelayOperationExpired)) log.warn('relay returned by Host could not be resumed');
     });
   }, { lockFree: () => relayLockFree(lockFile) });

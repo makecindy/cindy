@@ -44,13 +44,38 @@ async function launch(adopt: RelayHostAdopt): Promise<RelayHostServer> {
   return adopt(server);
 }
 
+let stopWatching: (() => void) | null = null;
+
+function lockFree() {
+  const lock = createSqliteExclusiveFileLock(lockFile, name => new Database(name, { timeout: 0 }));
+  if (!lock.tryAcquire()) return false;
+  lock.release();
+  return true;
+}
+
+function watchReturn(handoverId: string) {
+  stopWatching?.();
+  stopWatching = watchRelayHandoverReturn(relayHandoverFile(profileDir, owner), handoverId, () => {
+    stopWatching = null;
+    resume(handoverId);
+  }, { lockFree });
+}
+
 async function start() {
   const result = await runner.start('desktop', (_check, _signal, adopt) => {
     handover.admitStart();
     return launch(adopt);
   });
-  if (result.status === 'running') send({ event: 'running', port: result.server.port });
-  else if (result.status === 'failed' && result.error instanceof RelayHandoverError) send({ event: 'start', status: 'handed-over' });
+  if (result.status === 'running') {
+    send({ event: 'running', port: result.server.port });
+    return;
+  }
+  const refused = result.status === 'failed' && result.error instanceof RelayHandoverError;
+  const waiting = mode === 'auto-resume' && (refused || result.status === 'busy') ? handover.awaitingReturn() : null;
+  if (waiting) watchReturn(waiting);
+  if (mode === 'auto-resume' && (refused || result.status === 'busy')) {
+    send({ event: 'start', status: refused ? 'handed-over' : result.status, waiting });
+  } else if (refused) send({ event: 'start', status: 'handed-over' });
   else send({ event: 'start', status: result.status });
 }
 
@@ -94,16 +119,7 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
     void runner.handOver(begun.steps).then(result => {
       send({ event: 'handed-over', result: result.status, proof: begun.proof(), handoverId: begun.handoverId,
         holdsLock: runner.holdsLock() });
-      if (mode === 'auto-resume' && result.status === 'released') {
-        watchRelayHandoverReturn(relayHandoverFile(profileDir, owner), begun.handoverId, () => resume(begun.handoverId), {
-          lockFree() {
-            const lock = createSqliteExclusiveFileLock(lockFile, name => new Database(name, { timeout: 0 }));
-            if (!lock.tryAcquire()) return false;
-            lock.release();
-            return true;
-          },
-        });
-      }
+      if (mode === 'auto-resume' && result.status === 'released') watchReturn(begun.handoverId);
     });
   }
   if (line === 'status') send({ event: 'status', ...handover.status() });
