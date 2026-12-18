@@ -521,12 +521,9 @@ export function queueRowAtFront<Row extends { clientId: string; held?: boolean }
   clientId: string | undefined,
   holdPerMessage = true,
 ): Row | undefined {
-  if (!holdPerMessage) return queue[0]?.clientId === clientId ? queue[0] : undefined;
-  for (const row of queue) {
-    if (row.clientId === clientId) return row;
-    if (row.held !== true) return undefined;
-  }
-  return undefined;
+  if (clientId === undefined) return undefined;
+  const head = queueDispatchRow(queue, holdPerMessage);
+  return head?.clientId === clientId ? head : undefined;
 }
 
 export function projectionRetryText(
