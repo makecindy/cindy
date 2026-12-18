@@ -2900,11 +2900,13 @@ describe('PluginMarketService migration and defaultInstall', () => {
     expect(runtime.install).not.toHaveBeenCalled();
   });
 
-  it('projects the published package size into catalog and detail items', async () => {
-    const item = summary();
+  it('projects the published package size and context into catalog and detail items', async () => {
+    const whenToUse = 'Read project schedules and availability';
+    const item = summary({ whenToUse });
     const h = harness([item]);
-    await expect(h.service.query()).resolves.toMatchObject({ items: [{ sizeBytes: item.currentRelease.sizeBytes }] });
-    await expect(h.service.detail(item.id)).resolves.toMatchObject({ sizeBytes: item.currentRelease.sizeBytes });
+    const projection = { sizeBytes: item.currentRelease.sizeBytes, whenToUse };
+    await expect(h.service.query()).resolves.toMatchObject({ items: [projection] });
+    await expect(h.service.detail(item.id)).resolves.toMatchObject(projection);
   });
 
   it('passes exact server download statistics through snapshots and details', async () => {

@@ -387,6 +387,40 @@ describe('Codex custom Provider identity', () => {
     );
     expect(relativeProviderRequestPath('https://provider.example/v1', '//evil')).toBeNull();
   });
+
+  it('backfills supportsResponsesCustomTools: false for frozen per-model Responses overrides on chat defaults', () => {
+    const provider = buildUserProvider({
+      id: 'chat-default-imagegen',
+      name: 'Chat Default Imagegen',
+      runtimes: {
+        codex: {
+          baseUrl: 'https://provider.example/v1',
+          wireProtocol: 'openai-chat',
+          supportsImageGeneration: true,
+          models: [{
+            id: 'sensenova-6.9-flash',
+            name: 'SenseNova',
+            route: { baseUrl: 'https://provider.example/v1', wireProtocol: 'openai-responses' },
+          }],
+        },
+      },
+    });
+    const routes = deriveCodexCustomProviderRoutes({ ...BUNDLED_CATALOG, providers: [provider] });
+    expect(routes[0]?.responseRoutingByModel['sensenova-6.9-flash']?.supportsResponsesCustomTools).toBe(false);
+
+    provider.routing.codex!.supportsResponsesCustomTools = true;
+    const explicitRoutes = deriveCodexCustomProviderRoutes({ ...BUNDLED_CATALOG, providers: [provider] });
+    expect(explicitRoutes[0]?.responseRoutingByModel['sensenova-6.9-flash']?.supportsResponsesCustomTools).toBe(true);
+
+    const orgProvider = {
+      ...provider,
+      id: 'byok-org-imagegen',
+      source: 'organization' as const,
+      routing: { ...provider.routing, codex: { ...provider.routing.codex!, supportsResponsesCustomTools: undefined } },
+    };
+    const orgRoutes = deriveCodexCustomProviderRoutes({ ...BUNDLED_CATALOG, providers: [orgProvider] });
+    expect(orgRoutes[0]?.responseRoutingByModel['sensenova-6.9-flash']?.supportsResponsesCustomTools).toBeUndefined();
+  });
 });
 
 

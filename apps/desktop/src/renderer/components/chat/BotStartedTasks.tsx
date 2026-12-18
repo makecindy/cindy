@@ -436,6 +436,7 @@ function OrcaDispatchLine({ tasks, hostSessionId, messageClientId }: {
               const owner = getDataOwnerGeneration();
               const isCurrent = () => clickVersion.current === version && isDataOwnerGenerationCurrent(owner);
               void switchOrcaWorkerFocus(hostSessionId, worker.workerId, {
+                isCurrent,
                 isDone: worker.status === 'done',
                 refresh: async () => {
                   const result = await revalidateWorkersProjection(hostSessionId);
@@ -443,8 +444,8 @@ function OrcaDispatchLine({ tasks, hostSessionId, messageClientId }: {
                     throw new Error(t('chat.markdownRenderer.openLinkFailed'));
                   }
                 },
-              }).then(() => {
-                if (isCurrent()) {
+              }).then((result) => {
+                if (result === 'applied' && isCurrent()) {
                   navigate(standardSessionRoute(hostSessionId, deviceId), {
                     state: { orcaWorkersReveal: { leadSessionId: hostSessionId, focusWorkerSessionId: null } },
                   });

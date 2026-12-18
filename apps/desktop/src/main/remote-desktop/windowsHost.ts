@@ -86,6 +86,7 @@ async function resolveArtifacts(
     ].map((file) => path.join('windows-host', file));
     sourceFiles.push(
       'windows-cursor.rs',
+      'windows-gpu.rs',
       path.join('.cargo', 'config.toml'),
       ...[
         'Cargo.toml',
@@ -97,6 +98,7 @@ async function resolveArtifacts(
         'src/mute.rs',
         'src/privacy.rs',
         'src/standby.rs',
+        'src/scroll.rs',
         'src/selection.rs',
         'src/verify.rs',
       ].map((file) => path.join('windows-input', file)),

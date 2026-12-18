@@ -31,7 +31,8 @@ interface Job {
   diagnostic?: InvokeDiagnostic;
   file: boolean;
   sessionList: boolean;
-  mobileTail: boolean;
+  latestPage: boolean;
+  taskDetails: boolean;
   queuedAt: number;
   startedAt?: number;
   start(): void;
@@ -43,6 +44,7 @@ interface PeerQueue {
   files: number;
   jobs: Job[];
   running: Set<Job>;
+  detailPromoted?: boolean;
 }
 
 type AdmissionReason = 'full' | 'expired' | 'slow';
@@ -102,6 +104,7 @@ export class InvokeScheduler {
       : priority;
     const background = resolved === "background";
     const file = resolved === 'foreground' && (diagnostic?.channel === 'file-browser:remote-op' || diagnostic?.channel === FILE_PEER_CHANNEL || diagnostic?.playbackRead === true);
+    const foregroundView = resolved === 'foreground' && (diagnostic?.source === 'mobile' || diagnostic?.source === 'renderer');
     const sessionList = background && diagnostic?.channel === 'local-db:sessions:list';
     const deviceId = capacityKey(peerId);
     let peer = this.peers.get(deviceId);
@@ -128,7 +131,8 @@ export class InvokeScheduler {
       const job: Job = {
         file,
         sessionList,
-        mobileTail: resolved === 'foreground' && diagnostic?.source === 'mobile' && diagnostic.latestHistory === true,
+        latestPage: foregroundView && diagnostic?.latestHistory === true,
+        taskDetails: foregroundView && diagnostic?.channel === 'local-db:sessions:get',
         peerId,
         priority: resolved,
         diagnostic,
@@ -248,11 +252,17 @@ export class InvokeScheduler {
         index = state.jobs.findIndex((job) => job.priority === "interactive");
       }
       if (index < 0 && state.active < MAX_ACTIVE + INTERACTIVE_EXTRA_ACTIVE - 1) {
-        const tail = state.jobs.findIndex(job => job.mobileTail);
-        if (tail >= 0 && ![...state.running].some(job => job.mobileTail)) index = tail;
+        const tail = state.jobs.findIndex(job => job.latestPage);
+        if (tail >= 0 && ![...state.running].some(job => job.latestPage)) index = tail;
       }
       if (index < 0 && state.active < MAX_ACTIVE) {
-        index = state.jobs.findIndex((job) => job.priority === "foreground" && (!job.file || state.files < MAX_FILE_ACTIVE));
+        index = state.jobs.findIndex(job => job.priority === 'foreground' && (!job.file || state.files < MAX_FILE_ACTIVE));
+        if (index >= 0) {
+          const details = !state.detailPromoted && !state.jobs[index].taskDetails
+            ? state.jobs.findIndex(job => job.taskDetails) : -1;
+          state.detailPromoted = details >= 0 && ![...state.running].some(job => job.taskDetails);
+          if (state.detailPromoted) index = details;
+        }
         if (index < 0) {
           index = state.jobs.findIndex((job) => job.priority === "background");
           const limit = index >= 0 && this.isPressured(state.jobs[index].peerId) ? 1 : MAX_BACKGROUND_ACTIVE;

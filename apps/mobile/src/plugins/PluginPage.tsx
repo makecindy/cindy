@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
@@ -42,6 +42,7 @@ import {
 } from "@/theme";
 import { invokePlugin, loadPluginPageAssets } from "./pluginClient";
 import { PluginNativeIntent } from "./PluginNativeIntent";
+import { canPausePreview, usePluginPreviewResume } from "./usePluginPreviewResume";
 import { PluginDirectoryPicker } from "./PluginDirectoryPicker";
 import { PluginModelPicker } from './PluginModelPicker';
 import { pluginPageHtml } from "./pluginPageHtml";
@@ -104,6 +105,11 @@ export function PluginPage({
   }>();
   const [error, setError] = useState(false);
   const [nativeIntent, setNativeIntent] = useState<NativeIntent>();
+  const hasPreview = useEffectEvent(() => nativeIntent?.kind === "preview");
+  const { onAppState, onReceipt, reconnecting, confirmed, retaining } = usePluginPreviewResume(
+    focused && nativeIntent?.kind === "preview" ? nativeIntent.id : undefined, () => setNativeIntent(undefined),
+  );
+  const waitingForPreview = useEffectEvent(() => reconnecting && status !== "online");
   const taskIntent = useRef<string | undefined>(undefined);
   const [directoryRequest, setDirectoryRequest] =
     useState<PluginDirectoryRequest>();
@@ -139,8 +145,9 @@ export function PluginPage({
     let started = false;
     let disposed = false,
       timer: ReturnType<typeof setTimeout> | undefined;
-    let page: PluginPageDocument | undefined,
-      polling = false;
+    let page: PluginPageDocument | undefined;
+    let generation = 0;
+    let polling: number | undefined;
     const current = () => !disposed && isMobileAuthOwnerCurrent(owner);
     const visible = () =>
       current() && focusedRef.current && AppState.currentState === "active";
@@ -195,13 +202,18 @@ export function PluginPage({
     completedModelPickers.current.clear();
     setNativeIntent(undefined);
     const poll = async () => {
-      if (!visible() || !page || !rendered.current || polling) return;
-      polling = true;
+      if (!visible() || !page || !rendered.current || polling === generation) return;
+      if (waitingForPreview()) {
+        timer = setTimeout(() => void poll(), 1_000);
+        return;
+      }
+      const startedIn = generation;
+      polling = startedIn;
       try {
         const result = await call<PluginPagePoll>("poll", {
           after: cursor.current,
         });
-        if (!visible()) return;
+        if (!visible() || generation !== startedIn) return;
         if (
           !result ||
           !Array.isArray(result.events) ||
@@ -220,15 +232,18 @@ export function PluginPage({
         setConfirm(result.confirms[0]);
         setDirectoryRequest(result.directories?.[0]);
         setModelPicker(result.modelPickers?.find(value => !completedModelPickers.current.has(value.requestId)));
+        onReceipt();
         setNativeIntent(result.intents?.[0]);
         if (result.notifications?.length)
           setNotice(result.notifications.at(-1)!.text);
         setError(false);
       } catch {
-        if (visible()) setError(true);
+        if (generation === startedIn && visible() && !retaining()) setError(true);
       } finally {
-        polling = false;
-        if (visible()) timer = setTimeout(() => void poll(), 1_000);
+        if (generation === startedIn) {
+          polling = undefined;
+          if (visible()) timer = setTimeout(() => void poll(), 1_000);
+        }
       }
     };
     const load = async () => {
@@ -256,9 +271,11 @@ export function PluginPage({
       if (!current()) return;
       if (timer) clearTimeout(timer);
       if (!visible()) {
+        generation++;
         setConfirm(undefined);
         setDirectoryRequest(undefined);
         setModelPicker(undefined);
+        if (focusedRef.current && hasPreview() && canPausePreview(AppState.currentState)) return;
         setNativeIntent(undefined);
         if (documentRef.current) void call("suspend").catch(() => {});
         else if (started) {
@@ -274,9 +291,10 @@ export function PluginPage({
     };
     syncPage.current = sync;
     const foreground = AppState.addEventListener("change", (state) => {
+      onAppState(state);
       send({
         type: "lifecycle",
-        active: state === "active" && focusedRef.current,
+        active: state === "active" && focusedRef.current && !hasPreview(),
       });
       sync();
     });
@@ -627,9 +645,10 @@ export function PluginPage({
       {nativeIntent &&
       nativeIntent.kind !== "task" &&
       focused &&
-      !unavailable ? (
+      (!unavailable || (reconnecting && !error && isMobileAuthOwnerCurrent(draftOwner))) ? (
         <PluginNativeIntent
           key={nativeIntent.id}
+          reconnecting={reconnecting}
           intent={nativeIntent}
           deviceId={deviceId}
           pushRefreshActive={focused}
@@ -648,10 +667,11 @@ export function PluginPage({
               method: "GET",
             });
           }}
-          readPreview={(url, offset, revision, options) => {
+          readPreview={async (url, offset, revision, options, signal) => {
+            await confirmed(signal);
             const call = request.current;
-            if (!call || !focusedRef.current)
-              return Promise.reject(new Error("PLUGIN_PAGE_CLOSED"));
+            if (!call || !focusedRef.current || AppState.currentState !== "active")
+              throw new Error("PLUGIN_PAGE_CLOSED");
             return call<PluginPageFetchResult>("preview:fetch", {
               intentId: nativeIntent.id,
               url,
