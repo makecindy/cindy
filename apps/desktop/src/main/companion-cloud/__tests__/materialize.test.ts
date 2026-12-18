@@ -7,6 +7,7 @@ import { createBotMemoryService } from '../../maker-ipc/botMemoryService.js';
 import { importBotSkillDirectory, listBotSkillSources, readBotSkillSource, saveBotSkillSource, setBotProjectSkillsDir } from '../../maker-ipc/botSkillStore.js';
 import { describe, expect, it, vi } from 'vitest';
 import { CompanionRestoreBlockedError, importCloudHistoryDetailed, materializeCompanion } from '../materialize.js';
+import { createCompanionCloudState } from '../state.js';
 import { createCompanionStore, storedValueHash } from '../store.js';
 import { COMPANION_WORKBENCH_KEY, createCompanionUploader, valueHash } from '../uploader.js';
 import { fakeApi, fakeLocal, memoryState } from './fakes.js';
@@ -979,5 +980,23 @@ describe('skill files on take-over', () => {
       'cloud-history:m2',
       'cloud-history:m3',
     ]);
+  });
+
+  it('does not advance local history if the truncation marker cannot be saved', async () => {
+    const now = 1_800_000_000_000;
+    const room = Array.from({ length: 100 }, (_, index) =>
+      roomMessage(`m${100 - index}`, 100 - index, actor.id, 'report', now - index * 1_000));
+    const { api } = cloud([], room);
+    const local = fakeLocal();
+    const write = vi.fn(() => { throw new Error('ENOSPC'); });
+    const state = createCompanionCloudState({ filePath: 'state.json', io: { read: () => null, write } });
+
+    await expect(importCloudHistoryDetailed({
+      api, host: local.host, sessionId: 'session-1', botActorId: actor.id, roomId: ROOM,
+      mode: 'incremental', sinceCreatedAt: now - 600_000, maxPages: 1, historyState: { state, botId: actor.externalId },
+    })).rejects.toThrow('ENOSPC');
+    expect(write).toHaveBeenCalledOnce();
+    expect(local.host.insertHistory).not.toHaveBeenCalled();
+    expect(state.bot(actor.externalId)).toBeNull();
   });
 });

@@ -1886,6 +1886,66 @@ describe('turning a companion\'s cloud sync off and on', () => {
     expect(t.state.bot('bot_mia')?.localPrunedBefore).toBe(now - 3_600_000);
   });
 
+  it('backfills history omitted by an incremental report before clearing its cloud room', async () => {
+    vi.useFakeTimers();
+    const now = Date.parse('2026-10-29T06:00:00Z');
+    const messages = Array.from({ length: 250 }, (_, index) => ({
+      id: `report-${250 - index}`, seq: String(250 - index), authorId: 'actor-1',
+      createdAt: new Date(now - index * 1_000).toISOString(), content: [{ type: 'text', text: 'report' }],
+    }));
+    const deleted = new Set<string>();
+    const requestedPages: string[] = [];
+    const reportPageStarted = Promise.withResolvers<void>();
+    const releaseReportPage = Promise.withResolvers<void>();
+    let pauseReportPage = true;
+    let failHistory = false;
+    const t = setup({
+      rows: [{ id: 'local-latest', createdAt: now - 300_000 }],
+      handler: (route, method) => {
+        if (route === '/preferences') return method === 'GET' ? [] : { revision: 1 };
+        if (route.includes(`/conversations/${ROOM}/messages?`)) {
+          requestedPages.push(route);
+          if (failHistory) throw new Error('NETWORK_DOWN');
+          const before = /before=(\d+)/.exec(route)?.[1];
+          const page = messages.filter(row => !deleted.has(row.id) && (!before || BigInt(row.seq) < BigInt(before))).slice(0, 100);
+          if (before && pauseReportPage) {
+            pauseReportPage = false;
+            reportPageStarted.resolve();
+            return releaseReportPage.promise.then(() => page);
+          }
+          return page;
+        }
+        if (method === 'DELETE' && route.startsWith(`/conversations/${ROOM}/messages/`)) {
+          expect(t.local.rows).toHaveLength(250);
+          deleted.add(route.split('/').at(-1)!);
+        }
+        return {};
+      },
+    });
+    t.state.update('bot_mia', 'actor-1', entry => { entry.roomId = ROOM; });
+
+    const report = t.runtime.receivePrivateReport('bot_mia');
+    await reportPageStarted.promise;
+    expect(requestedPages).toHaveLength(2);
+    const rejectedClear = t.runtime.setCloudSync('bot_mia', false, { clearCloud: true });
+    failHistory = true;
+    releaseReportPage.resolve();
+    expect(await report).toBe(true);
+    expect(t.local.rows).toHaveLength(200);
+    expect(t.state.bot('bot_mia')?.localPrunedBefore).toBe(now - 199_000);
+
+    expect(await rejectedClear).toMatchObject({ ok: false });
+    expect(t.writeCloudSync).not.toHaveBeenCalled();
+    expect(deleted.size).toBe(0);
+
+    failHistory = false;
+    expect(await t.runtime.setCloudSync('bot_mia', false, { clearCloud: true })).toEqual({ ok: true });
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(deleted.size).toBe(250);
+    expect(new Set(t.local.rows.map(row => row.clientId))).toEqual(new Set(messages.map(row => `cloud-history:${row.id}`)));
+    expect(t.state.bot('bot_mia')?.localPrunedBefore).toBeUndefined();
+  });
+
   it('includes pruned local-home companions in searchOtherRooms and supports searchLocalRooms while excluding localOnly', async () => {
     const now = Date.parse('2026-10-29T06:00:00Z');
     const t = setup({

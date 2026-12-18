@@ -417,6 +417,7 @@ export async function materializeCompanion(input: {
     roomId,
     fence,
     mode: 'hot-window',
+    historyState: { state, botId },
     ...(input.download ? { download: input.download } : {}),
     ...(log ? { log } : {}),
   });
@@ -433,13 +434,7 @@ export async function materializeCompanion(input: {
     persistRestoredContent(entry, 'restored');
     if (!keepCursor) entry.mirror = { sessionId, ...cursor };
     if (needsRebuild) entry.pendingRebuild = true;
-    if (imported.hasMoreOlder && imported.oldestImportedAt !== null) {
-      entry.localPrunedBefore = entry.localPrunedBefore !== undefined
-        ? Math.min(entry.localPrunedBefore, imported.oldestImportedAt)
-        : imported.oldestImportedAt;
-    } else if (!imported.hasMoreOlder) {
-      delete entry.localPrunedBefore;
-    }
+    if (!imported.hasMoreOlder) delete entry.localPrunedBefore;
   });
   const rebuild = needsRebuild ? await rebuildPending({ state, host, botId, actorId: actor.id, sessionId, fence }) : 'skipped';
   if (rebuild === 'busy') throw new Error('CONTEXT_REBUILD_PENDING');
@@ -470,6 +465,7 @@ export interface CloudHistoryImportInput {
   fence?: CompanionWriteFence;
   download?: CompanionRoomDownload;
   log?: CompanionLog;
+  historyState?: { state: CompanionCloudState; botId: string };
   mode?: CloudHistoryImportMode;
   maxMessages?: number;
   maxAgeMs?: number;
@@ -481,7 +477,6 @@ export interface CloudHistoryImportInput {
 export interface CloudHistoryImportOutcome {
   inserted: number;
   hasMoreOlder: boolean;
-  oldestImportedAt: number | null;
 }
 
 export async function importCloudHistoryDetailed(input: CloudHistoryImportInput): Promise<CloudHistoryImportOutcome> {
@@ -489,6 +484,7 @@ export async function importCloudHistoryDetailed(input: CloudHistoryImportInput)
   const mode = input.mode ?? 'hot-window';
   let messages;
   let hasMoreOlder = false;
+  let gapBefore: number | undefined;
   if (mode === 'full') {
     messages = await readAllRoomMessages(input.api, input.roomId, input.botActorId, { complete: true });
   } else if (mode === 'incremental') {
@@ -499,6 +495,7 @@ export async function importCloudHistoryDetailed(input: CloudHistoryImportInput)
     });
     messages = recent.messages;
     hasMoreOlder = recent.hasMoreOlder;
+    if (recent.truncated) gapBefore = messages[0]?.createdAt ?? input.sinceCreatedAt ?? 0;
   } else {
     const now = input.now ?? Date.now();
     const minCreatedAt = now - (input.maxAgeMs ?? CLOUD_HISTORY_HOT_WINDOW_AGE_MS);
@@ -509,10 +506,18 @@ export async function importCloudHistoryDetailed(input: CloudHistoryImportInput)
     });
     messages = recent.messages;
     hasMoreOlder = recent.hasMoreOlder;
+    if (recent.truncated) gapBefore = messages[0]?.createdAt ?? minCreatedAt;
   }
-  if (!messages.length) return { inserted: 0, hasMoreOlder, oldestImportedAt: null };
-  const oldestImportedAt = messages[0]!.createdAt;
-  const local = await input.host.localMessageTimes(input.sessionId, oldestImportedAt);
+  if (gapBefore !== undefined && input.historyState) {
+    const { state, botId } = input.historyState;
+    const boundary = gapBefore;
+    fence.assertCurrent();
+    state.update(botId, input.botActorId, entry => {
+      entry.localPrunedBefore = Math.max(entry.localPrunedBefore ?? boundary, boundary);
+    }, { required: true });
+  }
+  if (!messages.length) return { inserted: 0, hasMoreOlder };
+  const local = await input.host.localMessageTimes(input.sessionId, messages[0]!.createdAt);
   const known = new Set(local.flatMap(row => (row.clientId.startsWith(COMPANION_HISTORY_CLIENT_PREFIX)
     ? row.clientId.slice(COMPANION_HISTORY_CLIENT_PREFIX.length) : directRoomSourceId(row.clientId)) ?? []));
   const present = new Set(local.flatMap(row => row.clientId.startsWith(COMPANION_HISTORY_CLIENT_PREFIX) ? []
@@ -540,7 +545,7 @@ export async function importCloudHistoryDetailed(input: CloudHistoryImportInput)
     inserted += 1;
   }
   fence.assertCurrent();
-  return { inserted, hasMoreOlder, oldestImportedAt };
+  return { inserted, hasMoreOlder };
 }
 
 export async function importCloudHistory(input: CloudHistoryImportInput): Promise<number> {

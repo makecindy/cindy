@@ -264,6 +264,7 @@ describe('readRecentRoomMessages', () => {
     });
     expect(denseCalls).toHaveLength(2);
     expect(capped.hasMoreOlder).toBe(true);
+    expect(capped.truncated).toBe(true);
     expect(capped.messages).toHaveLength(200);
 
     const small = Array.from({ length: 40 }, (_, i) => message(40 - i, now - 90 * dayMs - i * 1000));
@@ -274,6 +275,7 @@ describe('readRecentRoomMessages', () => {
       maxPages: 10,
     });
     expect(complete.hasMoreOlder).toBe(false);
+    expect(complete.truncated).toBe(false);
     expect(complete.messages).toHaveLength(40);
   });
 
@@ -290,6 +292,7 @@ describe('readRecentRoomMessages', () => {
     });
     expect(calls).toHaveLength(1);
     expect(result.hasMoreOlder).toBe(true);
+    expect(result.truncated).toBe(false);
     expect(result.messages.map(m => m.seq)).toEqual(['245', '246', '247', '248', '249', '250']);
   });
 });

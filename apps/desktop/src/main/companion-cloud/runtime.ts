@@ -1895,40 +1895,34 @@ export function startCompanionCloud(input: {
       return result;
     },
 
-    async receivePrivateReport(botId) {
-      const actor = actorOf(botId), host = input.host.materializer;
-      if (!actor || !host || !live() || actor.homeDeviceId !== input.selfDeviceId || runtime.isShadowed(botId)) return false;
-      const sessionId = await input.host.canonicalSession(botId);
-      if (!sessionId) throw new Error('COMPANION_TASK_UNAVAILABLE');
-      const roomId = await mirror.ensureRoom(botId, actor.id, actor.name);
-      const [latest] = await input.host.latestRows(sessionId, 1);
-      const imported = await importCloudHistoryDetailed({
-        api: input.api,
-        host,
-        sessionId,
-        botActorId: actor.id,
-        roomId,
-        fence,
-        ...(latest
-          ? { mode: 'incremental' as const, sinceCreatedAt: Math.max(0, latest.createdAt - CLOUD_HISTORY_INCREMENTAL_OVERLAP_MS) }
-          : { mode: 'hot-window' as const }),
-        ...(input.media ? { download: input.media.download } : {}),
-        ...(input.log ? { log: input.log } : {}),
-      });
-      if (imported.inserted > 0 || (!latest && imported.hasMoreOlder && imported.oldestImportedAt !== null)) {
-        state.update(botId, actor.id, entry => {
-          if (imported.inserted > 0) entry.pendingRebuild = true;
-          if (!latest && imported.hasMoreOlder && imported.oldestImportedAt !== null) {
-            entry.localPrunedBefore = entry.localPrunedBefore !== undefined
-              ? Math.min(entry.localPrunedBefore, imported.oldestImportedAt)
-              : imported.oldestImportedAt;
-          }
+    receivePrivateReport(botId) {
+      return mirrors.exclusive(async () => {
+        const actor = actorOf(botId), host = input.host.materializer;
+        if (!actor || !host || !live() || actor.homeDeviceId !== input.selfDeviceId || runtime.isShadowed(botId) || uploadsBlocked(botId)) return false;
+        const sessionId = await input.host.canonicalSession(botId);
+        if (!sessionId) throw new Error('COMPANION_TASK_UNAVAILABLE');
+        const roomId = await mirror.ensureRoom(botId, actor.id, actor.name);
+        const [latest] = await input.host.latestRows(sessionId, 1);
+        const imported = await importCloudHistoryDetailed({
+          api: input.api,
+          host,
+          sessionId,
+          botActorId: actor.id,
+          roomId,
+          fence,
+          historyState: { state, botId },
+          ...(latest
+            ? { mode: 'incremental' as const, sinceCreatedAt: Math.max(0, latest.createdAt - CLOUD_HISTORY_INCREMENTAL_OVERLAP_MS) }
+            : { mode: 'hot-window' as const }),
+          ...(input.media ? { download: input.media.download } : {}),
+          ...(input.log ? { log: input.log } : {}),
         });
-      }
-      input.invalidateTranscript?.(roomId);
-      invalidateRoomHistory(actor.id);
-      publish();
-      return true;
+        if (imported.inserted > 0) state.update(botId, actor.id, entry => { entry.pendingRebuild = true; });
+        input.invalidateTranscript?.(roomId);
+        invalidateRoomHistory(actor.id);
+        publish();
+        return true;
+      });
     },
 
     searchOtherRooms(query, { teammateId, excludeBotId, includeLocalPruned, includeAllLocal, timeoutMs, filter }) {
