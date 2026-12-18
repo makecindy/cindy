@@ -2,6 +2,12 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { ownerScopedPath } from '../../../../desktop/src/main/dataOwnerPath.js';
+import {
+  dbSlimmingRequestPath,
+  readDbSlimmingRequest,
+  readDbSlimmingResult,
+} from '../../../../desktop/src/main/localDb/maintenanceStore.js';
+import { ownerDatabasePath } from '../../../../desktop/src/main/localDb/modelDefaultsProfile.js';
 import { openMaintenanceDirectory } from '../../../../desktop/src/main/utils/maintenanceDirectory.js';
 import { readBoundedFileNoFollow } from '../../../../desktop/src/main/utils/readBoundedFile.js';
 import { withWorkspaceMaintenanceReceipt } from '../../../../desktop/src/main/workspace-migration/service.js';
@@ -25,13 +31,19 @@ export interface MaintenanceReceiptKind {
     readonly target: MaintenanceTarget;
     readonly registrarToken: string | undefined;
   }): Promise<ReceiptDiskState> | ReceiptDiskState;
-  isAbsentSync(input: {
-    readonly profileDir: string;
-    readonly ownerId: string;
-    readonly receiptId: string;
-    readonly botId: string;
-  }): boolean;
+  isAbsentSync(input: ReceiptRecordQuery): boolean;
+  holdsRecordSync(input: ReceiptRecordQuery): boolean;
 }
+
+export interface ReceiptRecordQuery {
+  readonly profileDir: string;
+  readonly ownerId: string;
+  readonly receiptId: string;
+  readonly botId: string;
+}
+
+export const DB_SLIMMING_MAINTENANCE_BOT_ID = '__db_slimming__';
+const RESERVED_MAINTENANCE_BOT_IDS: ReadonlySet<string> = new Set([DB_SLIMMING_MAINTENANCE_BOT_ID]);
 
 export const MANAGED_MAINTENANCE_TOKEN_PREFIX = 'maintenance-v1:';
 const WORKSPACE_ACTIVE_PHASES = new Set(['pending', 'copying', 'prepared', 'switching', 'linked']);
@@ -175,9 +187,22 @@ async function classifyWorkspaceReceiptOnDisk(
   return classifyJournalPhase(current.record);
 }
 
+function workspaceJournalPath(profileDir: string, ownerId: string, botId: string): string {
+  return path.join(ownerScopedPath(profileDir, ownerId), 'workspace-migrations', workspaceJournalFileName(botId));
+}
+
+function readWorkspaceJournalIdentitySync(filePath: string): { id?: unknown; botId?: unknown } | null {
+  try {
+    const parsed: unknown = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? (parsed as { id?: unknown; botId?: unknown }) : null;
+  } catch {
+    return null;
+  }
+}
+
 export const workspaceMaintenanceReceiptKind: MaintenanceReceiptKind = {
   kind: 'workspace',
-  claims: () => true,
+  claims: (botId) => !RESERVED_MAINTENANCE_BOT_IDS.has(botId),
   async isPendingLive({ profileDir, target }) {
     try {
       const ownerRoot = ownerScopedPath(profileDir, target.receipt.ownerId);
@@ -197,26 +222,179 @@ export const workspaceMaintenanceReceiptKind: MaintenanceReceiptKind = {
     );
   },
   isAbsentSync({ profileDir, ownerId, receiptId, botId }) {
-    const filePath = path.join(
+    const filePath = workspaceJournalPath(profileDir, ownerId, botId);
+    if (fileProvablyAbsentSync(filePath)) return true;
+    const parsed = readWorkspaceJournalIdentitySync(filePath);
+    return parsed !== null && (parsed.id !== receiptId || parsed.botId !== botId);
+  },
+  holdsRecordSync({ profileDir, ownerId, receiptId, botId }) {
+    const parsed = readWorkspaceJournalIdentitySync(workspaceJournalPath(profileDir, ownerId, botId));
+    if (parsed?.id === receiptId && parsed.botId === botId) return true;
+    const botDigest = createHash('sha256').update(botId).digest('hex');
+    const archived = path.join(
       ownerScopedPath(profileDir, ownerId),
       'workspace-migrations',
-      workspaceJournalFileName(botId),
+      'history',
+      botDigest,
+      `${receiptId}.json`,
     );
-    if (fileProvablyAbsentSync(filePath)) return true;
+    return !fileProvablyAbsentSync(archived);
+  },
+};
+
+function readDbSlimmingRequestQuietly(profileDir: string): ReturnType<typeof readDbSlimmingRequest> | undefined {
+  try {
+    return readDbSlimmingRequest(profileDir, false);
+  } catch {
+    return undefined;
+  }
+}
+
+function hasDbSlimmingArtifactForReceipt(profileDir: string, ownerId: string, receiptId: string): boolean {
+  const dbPath = ownerDatabasePath(profileDir, ownerId);
+  const prefix = `${path.basename(dbPath)}.slimming-${receiptId}.`;
+  let entries: string[];
+  try {
+    entries = fs.readdirSync(path.dirname(dbPath));
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code !== 'ENOENT';
+  }
+  return entries.some((name) => name.startsWith(prefix));
+}
+
+function classifyDbSlimmingReceiptOnDisk(profileDir: string, target: MaintenanceTarget): ReceiptDiskState {
+  const { receiptId, ownerId } = target.receipt;
+  let request: ReturnType<typeof readDbSlimmingRequest>;
+  try {
+    request = readDbSlimmingRequest(profileDir, false);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return { state: 'unknown', reason: `DB slimming request marker unreadable: ${message}` };
+  }
+  if (request !== null) {
+    if (request.id !== receiptId || request.ownerId !== ownerId) {
+      return { state: 'unknown', reason: 'DB slimming request marker identity mismatch' };
+    }
+    return { state: 'pending' };
+  }
+  const markerPath = dbSlimmingRequestPath(profileDir);
+  if (!fileProvablyAbsentSync(markerPath) || !fileProvablyAbsentSync(`${markerPath}.bak`)) {
+    return { state: 'unknown', reason: 'DB slimming request marker partially present' };
+  }
+  if (hasDbSlimmingArtifactForReceipt(profileDir, ownerId, receiptId)) {
+    return { state: 'unknown', reason: 'DB slimming working artifacts still present' };
+  }
+  let result: ReturnType<typeof readDbSlimmingResult>;
+  try {
+    result = readDbSlimmingResult(profileDir);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return { state: 'unknown', reason: `DB slimming result unreadable: ${message}` };
+  }
+  if (
+    result &&
+    result.id === receiptId &&
+    result.ownerId === ownerId &&
+    (result.status === 'completed' || result.status === 'failed')
+  ) {
+    return { state: 'terminal', terminal: result.status, backupRemaining: false };
+  }
+  return { state: 'unknown', reason: 'DB slimming terminal state unverified' };
+}
+
+export const dbSlimmingMaintenanceReceiptKind: MaintenanceReceiptKind = {
+  kind: 'db-slimming',
+  claims: (botId) => botId === DB_SLIMMING_MAINTENANCE_BOT_ID,
+  async isPendingLive({ profileDir, target }) {
+    const request = readDbSlimmingRequestQuietly(profileDir);
+    return Boolean(
+      request &&
+        request.id === target.receipt.receiptId &&
+        request.ownerId === target.receipt.ownerId &&
+        request.phase === 'scheduled',
+    );
+  },
+  classifyOnDisk({ profileDir, target }) {
+    return classifyDbSlimmingReceiptOnDisk(profileDir, target);
+  },
+  isAbsentSync({ profileDir, ownerId, receiptId }) {
+    const markerPath = dbSlimmingRequestPath(profileDir);
+    if (fileProvablyAbsentSync(markerPath) && fileProvablyAbsentSync(`${markerPath}.bak`)) {
+      return !hasDbSlimmingArtifactForReceipt(profileDir, ownerId, receiptId);
+    }
+    const request = readDbSlimmingRequestQuietly(profileDir);
+    return request !== undefined && (request === null || request.id !== receiptId);
+  },
+  holdsRecordSync({ profileDir, ownerId, receiptId }) {
+    const request = readDbSlimmingRequestQuietly(profileDir);
+    if (request?.id === receiptId) return true;
+    if (hasDbSlimmingArtifactForReceipt(profileDir, ownerId, receiptId)) return true;
     try {
-      const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as { id?: unknown; botId?: unknown };
-      return parsed.id !== receiptId || parsed.botId !== botId;
+      return readDbSlimmingResult(profileDir)?.id === receiptId;
     } catch {
       return false;
     }
   },
 };
 
+function otherKindHoldsRecord(others: readonly MaintenanceReceiptKind[], query: ReceiptRecordQuery): boolean {
+  return others.some((other) => other.holdsRecordSync(query));
+}
+
+function queryFor(profileDir: string, target: MaintenanceTarget): ReceiptRecordQuery {
+  const { ownerId, receiptId, botId } = target.receipt;
+  return { profileDir, ownerId, receiptId, botId };
+}
+
+function bindExclusiveReceiptKind(
+  owner: MaintenanceReceiptKind,
+  others: readonly MaintenanceReceiptKind[],
+): MaintenanceReceiptKind {
+  return {
+    kind: owner.kind,
+    claims: (botId) => owner.claims(botId),
+    async isPendingLive(input) {
+      if (otherKindHoldsRecord(others, queryFor(input.profileDir, input.target))) return false;
+      return owner.isPendingLive(input);
+    },
+    async classifyOnDisk(input) {
+      if (otherKindHoldsRecord(others, queryFor(input.profileDir, input.target))) {
+        return { state: 'unknown', reason: 'Bound receipt claimed by more than one maintenance kind' };
+      }
+      return owner.classifyOnDisk(input);
+    },
+    isAbsentSync(input) {
+      return !otherKindHoldsRecord(others, input) && owner.isAbsentSync(input);
+    },
+    holdsRecordSync: (input) => owner.holdsRecordSync(input),
+  };
+}
+
 export function resolveMaintenanceReceiptKind(
   kinds: readonly MaintenanceReceiptKind[],
   botId: string,
 ): MaintenanceReceiptKind | undefined {
-  return kinds.find((kind) => kind.claims(botId));
+  if (new Set(kinds.map((kind) => kind.kind)).size !== kinds.length) return undefined;
+  const claimants = kinds.filter((kind) => kind.claims(botId));
+  if (claimants.length !== 1) return undefined;
+  const [owner] = claimants;
+  return bindExclusiveReceiptKind(owner, kinds.filter((kind) => kind !== owner));
 }
 
-export const DEFAULT_MAINTENANCE_RECEIPT_KINDS: readonly MaintenanceReceiptKind[] = [workspaceMaintenanceReceiptKind];
+export function resolveBoundReceiptKind(
+  kinds: readonly MaintenanceReceiptKind[],
+  botId: string,
+  registeredKind: string | undefined,
+): MaintenanceReceiptKind | { readonly unknown: string } {
+  const kind = resolveMaintenanceReceiptKind(kinds, botId);
+  if (!kind) return { unknown: 'Bound receipt kind unsupported' };
+  if (registeredKind !== undefined && registeredKind !== kind.kind) {
+    return { unknown: 'Bound receipt kind changed since registration' };
+  }
+  return kind;
+}
+
+export const DEFAULT_MAINTENANCE_RECEIPT_KINDS: readonly MaintenanceReceiptKind[] = [
+  workspaceMaintenanceReceiptKind,
+  dbSlimmingMaintenanceReceiptKind,
+];

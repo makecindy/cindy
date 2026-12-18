@@ -789,7 +789,7 @@ export function createHostMaintenanceBridge(options: HostMaintenanceBridgeOption
       failClosed('Workspace migration schedule requires a registered Host maintenance supervisor');
     }
     const kind = resolveMaintenanceReceiptKind(receiptKinds, receipt.botId);
-    if (kind !== workspaceMaintenanceReceiptKind) {
+    if (!kind || kind.kind !== workspaceMaintenanceReceiptKind.kind) {
       failClosed('Workspace migration receipt kind unavailable');
     }
     const profileIdentity = readMaintenanceProfileIdentity(options.profileDir);

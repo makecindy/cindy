@@ -1,0 +1,242 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { test, type TestContext } from 'node:test';
+import { ownerScopedPath } from '../../../../desktop/src/main/dataOwnerPath.js';
+import {
+  clearDbSlimmingRequest,
+  writeDbSlimmingRequest,
+  writeDbSlimmingResult,
+  type DbSlimmingRequestRecord,
+} from '../../../../desktop/src/main/localDb/maintenanceStore.js';
+import type { MaintenanceTarget } from '../../maintenance-restart.js';
+import {
+  DB_SLIMMING_MAINTENANCE_BOT_ID,
+  DEFAULT_MAINTENANCE_RECEIPT_KINDS,
+  MANAGED_MAINTENANCE_TOKEN_PREFIX,
+  dbSlimmingMaintenanceReceiptKind,
+  resolveBoundReceiptKind,
+  resolveMaintenanceReceiptKind,
+  workspaceJournalFileName,
+  workspaceMaintenanceReceiptKind,
+  type MaintenanceReceiptKind,
+} from './maintenanceReceiptKindsCore.js';
+
+const OWNER = 'owner-a';
+const REGISTRAR = { pid: 4242, startedAtMs: 1_700_000_000_000, executablePath: '/synthetic/cindy' };
+const TOKEN = `${MANAGED_MAINTENANCE_TOKEN_PREFIX}synthetic`;
+const BOTH_ORDERS: ReadonlyArray<readonly MaintenanceReceiptKind[]> = [
+  [workspaceMaintenanceReceiptKind, dbSlimmingMaintenanceReceiptKind],
+  [dbSlimmingMaintenanceReceiptKind, workspaceMaintenanceReceiptKind],
+];
+
+function tempProfile(t: TestContext): string {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'host-receipt-kinds-')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  return root;
+}
+
+function targetFor(botId: string, receiptId: string): MaintenanceTarget {
+  return {
+    host: { ...REGISTRAR, instanceId: 'host-synthetic' },
+    ownerGeneration: 1,
+    receipt: { profileIdentity: 'profile-synthetic', ownerId: OWNER, botId, receiptId, registrar: REGISTRAR },
+  };
+}
+
+function writeWorkspaceJournal(profileDir: string, botId: string, receiptId: string, phase = 'pending'): void {
+  const dir = path.join(ownerScopedPath(profileDir, OWNER), 'workspace-migrations');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(
+    path.join(dir, workspaceJournalFileName(botId)),
+    JSON.stringify({
+      version: 1,
+      id: receiptId,
+      botId,
+      pid: REGISTRAR.pid,
+      processToken: TOKEN,
+      processIdentity: { startedAtMs: REGISTRAR.startedAtMs, executablePath: REGISTRAR.executablePath },
+      phase,
+    }),
+  );
+}
+
+function dbRequest(receiptId: string, phase: DbSlimmingRequestRecord['phase'] = 'scheduled'): DbSlimmingRequestRecord {
+  return {
+    version: 1,
+    id: receiptId,
+    ownerId: OWNER,
+    createdAt: 2_000,
+    scannedAt: 2_000,
+    archivedBeforeMs: 1_000,
+    archiveAgeMonths: 3,
+    deletedTaskCount: 0,
+    archivedTaskCount: 0,
+    messageCount: 0,
+    beforeBytes: 8,
+    backupEnabled: false,
+    phase,
+  };
+}
+
+function resolveIn(kinds: readonly MaintenanceReceiptKind[], botId: string): MaintenanceReceiptKind {
+  const kind = resolveMaintenanceReceiptKind(kinds, botId);
+  assert.ok(kind, `no receipt kind resolved for ${botId}`);
+  return kind;
+}
+
+async function observe(kind: MaintenanceReceiptKind, profileDir: string, botId: string, receiptId: string) {
+  const target = targetFor(botId, receiptId);
+  return {
+    kind: kind.kind,
+    pending: await kind.isPendingLive({ profileDir, target }),
+    disk: await kind.classifyOnDisk({ profileDir, target, registrarToken: TOKEN }),
+    absent: kind.isAbsentSync({ profileDir, ownerId: OWNER, receiptId, botId }),
+  };
+}
+
+test('an ordinary teammate and the reserved database id resolve to one kind each, whichever order the kinds are registered in', () => {
+  for (const kinds of BOTH_ORDERS) {
+    assert.equal(resolveIn(kinds, 'bot-a').kind, 'workspace');
+    assert.equal(resolveIn(kinds, DB_SLIMMING_MAINTENANCE_BOT_ID).kind, 'db-slimming');
+  }
+  assert.equal(resolveIn(DEFAULT_MAINTENANCE_RECEIPT_KINDS, DB_SLIMMING_MAINTENANCE_BOT_ID).kind, 'db-slimming');
+  assert.equal(resolveMaintenanceReceiptKind([workspaceMaintenanceReceiptKind], DB_SLIMMING_MAINTENANCE_BOT_ID), undefined);
+  const overlapping: MaintenanceReceiptKind = { ...dbSlimmingMaintenanceReceiptKind, kind: 'overlap', claims: () => true };
+  assert.equal(resolveMaintenanceReceiptKind([workspaceMaintenanceReceiptKind, overlapping], 'bot-a'), undefined);
+  assert.equal(
+    resolveMaintenanceReceiptKind([workspaceMaintenanceReceiptKind, workspaceMaintenanceReceiptKind], 'bot-a'),
+    undefined,
+  );
+});
+
+test('a successor refuses a bound receipt whose kind differs from the one recorded at registration', () => {
+  for (const kinds of BOTH_ORDERS) {
+    const db = resolveBoundReceiptKind(kinds, DB_SLIMMING_MAINTENANCE_BOT_ID, 'db-slimming');
+    assert.ok(!('unknown' in db) && db.kind === 'db-slimming');
+    assert.deepEqual(resolveBoundReceiptKind(kinds, DB_SLIMMING_MAINTENANCE_BOT_ID, 'workspace'), {
+      unknown: 'Bound receipt kind changed since registration',
+    });
+    assert.deepEqual(resolveBoundReceiptKind(kinds, 'bot-a', 'db-slimming'), {
+      unknown: 'Bound receipt kind changed since registration',
+    });
+    const legacy = resolveBoundReceiptKind(kinds, 'bot-a', undefined);
+    assert.ok(!('unknown' in legacy) && legacy.kind === 'workspace');
+  }
+});
+
+test('an ordinary workspace receipt and a scheduled database receipt each classify only from their own evidence', async (t) => {
+  for (const kinds of BOTH_ORDERS) {
+    const profileDir = tempProfile(t);
+    const workspaceId = randomUUID();
+    const dbId = randomUUID();
+    writeWorkspaceJournal(profileDir, 'bot-a', workspaceId);
+    writeDbSlimmingRequest(profileDir, dbRequest(dbId));
+    assert.deepEqual(await observe(resolveIn(kinds, 'bot-a'), profileDir, 'bot-a', workspaceId), {
+      kind: 'workspace',
+      pending: false,
+      disk: { state: 'pending' },
+      absent: false,
+    });
+    assert.deepEqual(
+      await observe(resolveIn(kinds, DB_SLIMMING_MAINTENANCE_BOT_ID), profileDir, DB_SLIMMING_MAINTENANCE_BOT_ID, dbId),
+      { kind: 'db-slimming', pending: true, disk: { state: 'pending' }, absent: false },
+    );
+    clearDbSlimmingRequest(profileDir);
+    writeDbSlimmingResult(profileDir, {
+      id: dbId,
+      ownerId: OWNER,
+      status: 'completed',
+      finishedAt: 3_000,
+      archiveAgeMonths: 3,
+      deletedTaskCount: 0,
+      archivedTaskCount: 0,
+      messageCount: 0,
+      beforeBytes: 8,
+      afterBytes: 8,
+      reclaimedBytes: 0,
+      backupCreated: false,
+    });
+    assert.deepEqual(
+      await observe(resolveIn(kinds, DB_SLIMMING_MAINTENANCE_BOT_ID), profileDir, DB_SLIMMING_MAINTENANCE_BOT_ID, dbId),
+      {
+        kind: 'db-slimming',
+        pending: false,
+        disk: { state: 'terminal', terminal: 'completed', backupRemaining: false },
+        absent: true,
+      },
+    );
+  }
+});
+
+test('a workspace journal left by a teammate folder named like the database id never counts as database evidence and blocks discard', async (t) => {
+  for (const kinds of BOTH_ORDERS) {
+    const profileDir = tempProfile(t);
+    const receiptId = randomUUID();
+    writeWorkspaceJournal(profileDir, DB_SLIMMING_MAINTENANCE_BOT_ID, receiptId);
+    const kind = resolveIn(kinds, DB_SLIMMING_MAINTENANCE_BOT_ID);
+    assert.deepEqual(await observe(kind, profileDir, DB_SLIMMING_MAINTENANCE_BOT_ID, receiptId), {
+      kind: 'db-slimming',
+      pending: false,
+      disk: { state: 'unknown', reason: 'Bound receipt claimed by more than one maintenance kind' },
+      absent: false,
+    });
+    const otherId = randomUUID();
+    writeDbSlimmingRequest(profileDir, dbRequest(otherId));
+    assert.deepEqual(await observe(kind, profileDir, DB_SLIMMING_MAINTENANCE_BOT_ID, otherId), {
+      kind: 'db-slimming',
+      pending: true,
+      disk: { state: 'pending' },
+      absent: false,
+    });
+  }
+});
+
+test('a receipt id recorded by both kinds is refused for stop, discard and successor classification on either side', async (t) => {
+  for (const kinds of BOTH_ORDERS) {
+    const profileDir = tempProfile(t);
+    const receiptId = randomUUID();
+    writeWorkspaceJournal(profileDir, 'bot-a', receiptId);
+    writeDbSlimmingRequest(profileDir, dbRequest(receiptId));
+    const ambiguous = { state: 'unknown', reason: 'Bound receipt claimed by more than one maintenance kind' };
+    assert.deepEqual(await observe(resolveIn(kinds, 'bot-a'), profileDir, 'bot-a', receiptId), {
+      kind: 'workspace',
+      pending: false,
+      disk: ambiguous,
+      absent: false,
+    });
+    writeWorkspaceJournal(profileDir, DB_SLIMMING_MAINTENANCE_BOT_ID, receiptId);
+    assert.deepEqual(
+      await observe(resolveIn(kinds, DB_SLIMMING_MAINTENANCE_BOT_ID), profileDir, DB_SLIMMING_MAINTENANCE_BOT_ID, receiptId),
+      { kind: 'db-slimming', pending: false, disk: ambiguous, absent: false },
+    );
+  }
+});
+
+test('a database receipt with no marker, a foreign marker or a non-scheduled marker never reads as pending', async (t) => {
+  const profileDir = tempProfile(t);
+  const kind = resolveIn(DEFAULT_MAINTENANCE_RECEIPT_KINDS, DB_SLIMMING_MAINTENANCE_BOT_ID);
+  const receiptId = randomUUID();
+  assert.deepEqual(await observe(kind, profileDir, DB_SLIMMING_MAINTENANCE_BOT_ID, receiptId), {
+    kind: 'db-slimming',
+    pending: false,
+    disk: { state: 'unknown', reason: 'DB slimming terminal state unverified' },
+    absent: true,
+  });
+  writeDbSlimmingRequest(profileDir, dbRequest(randomUUID()));
+  assert.deepEqual(await observe(kind, profileDir, DB_SLIMMING_MAINTENANCE_BOT_ID, receiptId), {
+    kind: 'db-slimming',
+    pending: false,
+    disk: { state: 'unknown', reason: 'DB slimming request marker identity mismatch' },
+    absent: true,
+  });
+  writeDbSlimmingRequest(profileDir, dbRequest(receiptId, 'swap-prepared'));
+  assert.deepEqual(await observe(kind, profileDir, DB_SLIMMING_MAINTENANCE_BOT_ID, receiptId), {
+    kind: 'db-slimming',
+    pending: false,
+    disk: { state: 'pending' },
+    absent: false,
+  });
+});
