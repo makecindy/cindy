@@ -30,14 +30,20 @@ function pauseRestoredWork(db: Database.Database) {
     UPDATE sessions SET active_turn_started_at = NULL, active_turn_pid = NULL
       WHERE active_turn_started_at IS NOT NULL OR active_turn_pid IS NOT NULL;
     UPDATE orca_workers SET pending_remote_report = NULL WHERE pending_remote_report IS NOT NULL;
-    UPDATE agent_input_queue_snapshots SET phase = 'settled', payload = '[]'
-      WHERE source IS NOT NULL AND phase IN ('pending', 'claimed');
-    UPDATE task_inbox_waits SET state = 'cancelled', matched_event_id = NULL
-      WHERE state <> 'cancelled';
     UPDATE wechat_inbox SET status = 'cancelled', lease_until = NULL
       WHERE status IN ('pending','dispatching','accepted_running','waiting_desktop','delivery_pending');
     UPDATE wechat_outbox SET status = 'failed_terminal' WHERE status IN ('pending','sending');
   `);
+  const restoredToIngressSchema = !!db.prepare(
+    `SELECT 1 FROM pragma_table_info('agent_input_queue_snapshots') WHERE name = 'phase'`).get();
+  if (restoredToIngressSchema) {
+    db.prepare(`UPDATE agent_input_queue_snapshots SET phase = 'settled', payload = '[]'
+      WHERE source IS NOT NULL AND phase IN ('pending', 'claimed')`).run();
+  }
+  if (db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'task_inbox_waits'`).get()) {
+    db.prepare(`UPDATE task_inbox_waits SET state = 'cancelled', matched_event_id = NULL
+      WHERE state <> 'cancelled'`).run();
+  }
 }
 
 export function migrateBetaStage(db: Database.Database, drizzleDir: string, schema: number, restoring: boolean) {
