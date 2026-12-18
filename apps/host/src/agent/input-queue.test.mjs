@@ -3097,6 +3097,34 @@ test('a rejected queue write hands its dispatch holder back', async t => {
   assert.deepEqual(session.sent, ['long job', 'queued job, edited']);
 });
 
+test('setHold pauses single messages and releases only the named one', async () => {
+  const h = createHarness();
+  const id = 'per-message-hold';
+  await enqueue(h, id, { clientId: 'running', text: 'running' });
+  await enqueue(h, id, { clientId: 'a', text: 'first' });
+  await enqueue(h, id, { clientId: 'b', text: 'second' });
+  await enqueue(h, id, { clientId: 'c', text: 'third' });
+  const session = h.maker.getSession(id);
+  await waitFor(() => session?.sent.length === 1);
+  await h.queue.setHold(id, 'a');
+  await h.queue.setHold(id, 'b');
+  const held = () => h.queue.projection(id).pendingQueue.filter(item => item.held === true).map(item => item.clientId);
+  assert.deepEqual(held(), ['a', 'b']);
+  assert.equal(h.queue.projection(id).queueHoldPerMessage, true);
+  await assert.rejects(h.queue.setHold(id, null, { releaseClientId: '' }), /releaseClientId/);
+  session.emit({ type: 'done' });
+  await waitFor(() => session.sent.length === 2);
+  assert.deepEqual(session.sent, ['running', 'third']);
+  await h.queue.setHold(id, null, { releaseClientId: 'b' });
+  assert.deepEqual(held(), ['a']);
+  session.emit({ type: 'done' });
+  await waitFor(() => session.sent.length === 3);
+  assert.deepEqual(session.sent, ['running', 'third', 'second']);
+  await h.queue.setHold(id, null);
+  assert.deepEqual(held(), []);
+  await h.queue.dispose();
+});
+
 test('setHold re-asserts authorization inside the command that lands the hold', async () => {
   let armed = false, releaseWrite;
   const gate = new Promise(resolve => { releaseWrite = resolve; });

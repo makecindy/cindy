@@ -3262,6 +3262,18 @@
       "description": "アプリと統合された Agent のランタイムバージョン。",
       "appVersionLabel": "アプリのバージョン",
       "desktopClientVersionLabel": "デスクトップクライアントのバージョン",
+      "checkForUpdates": {
+        "button": "更新を確認",
+        "checking": "確認中…",
+        "downloading": "バックグラウンドで取得中",
+        "downloadingProgress": "取得中 {{progress}}%",
+        "ready": "更新の準備完了",
+        "tooltip": "新しいバージョンを今すぐ確認",
+        "downloadingTooltip": "新しいバージョンをバックグラウンドでダウンロード中です。完了後にメイン画面から再起動して適用できます",
+        "downloadingTooltipVersion": "新しいバージョン {{version}} をバックグラウンドでダウンロード中です。完了後にメイン画面から再起動して適用できます",
+        "readyTooltip": "更新の準備ができました。メイン画面から再起動して適用できます",
+        "readyTooltipVersion": "新しいバージョン {{version}} の準備ができました。メイン画面から再起動して適用できます"
+      },
       "hostVersionLabel": "バックグラウンドサービスの {{name}} バージョン",
       "hostHarnessUpdateUnavailable": "エンジンは Cindy バックグラウンドサービスが更新します。このバージョンではデスクトップから更新できません。",
       "claudeCodeVersionLabel": "Claude Code バージョン",
@@ -12787,8 +12799,10 @@
     },
     "updateCheckToast": {
       "alreadyLatest": "すでに最新版です",
-      "downloading": "新バージョンをダウンロード中、少しお待ちください…",
-      "ready": "新バージョン準備完了 — サイドバーをクリックして更新を完了",
+      "downloading": "新しいバージョンが見つかりました。バックグラウンドでダウンロード中です。完了後にメイン画面から再起動して更新できます。",
+      "downloadingVersion": "新しいバージョン {{version}} が見つかりました。バックグラウンドでダウンロード中です。完了後にメイン画面から再起動して更新できます。",
+      "ready": "新しいバージョンの準備ができました。メイン画面から再起動して更新できます。",
+      "readyVersion": "新しいバージョン {{version}} の準備ができました。メイン画面から再起動して更新できます。",
       "manifestFailed": "更新確認に失敗しました。ネットワークを確認してください",
       "downloadFailed": "新バージョンのダウンロードに失敗しました。後でもう一度お試しください",
       "manualDownload": "アプリ内でダウンロード後、再起動するタイミングを選んでください。システムの .deb インストールのみパスワードが必要です。"
@@ -17945,7 +17959,9 @@
       "holdAction": "送信を一時停止",
       "releaseHoldAction": "送信を再開",
       "heldRowLabel": "このメッセージから一時停止",
-      "heldHint": "このメッセージ以降は送信せず、実行中のタスクはそのまま完了します。"
+      "heldHint": "このメッセージ以降は送信せず、実行中のタスクはそのまま完了します。",
+      "heldStatus": "一時停止中",
+      "heldMessageHint": "このメッセージだけ送信を保留し、ほかは順番どおりに送信します。"
     },
     "newChatView": {
       "missing": {
@@ -18903,11 +18919,7 @@
       "aria": "質問ナビゲーション",
       "jumpAria": "{{index}} 番目の質問へ移動：{{preview}}",
       "attachmentOnly_one": "添付ファイル {{count}} 件",
-      "attachmentOnly_other": "添付ファイル {{count}} 件",
-      "hiddenEarlierOwn_one": "これより前にあなたの質問が {{count}} 件",
-      "hiddenEarlierOwn_other": "これより前にあなたの質問が {{count}} 件",
-      "hiddenEarlier_one": "これより前に {{count}} 件の質問",
-      "hiddenEarlier_other": "これより前に {{count}} 件の質問"
+      "attachmentOnly_other": "添付ファイル {{count}} 件"
     },
     "messageActionBar": {
       "copy": "メッセージをコピー",
@@ -19083,6 +19095,7 @@
       "gatewayProxyTokenInvalid": "Cindy AI の認証情報が無効になりました。「再試行」をクリックしてください。繰り返す場合はサインアウトしてから再ログインしてください",
       "gatewayProxyTokenInvalidNoRetry": "Cindy AI の認証情報が無効になりました。繰り返す場合はサインアウトしてから再ログインしてください",
       "modelAccessDenied": "現在のモデルプロバイダーアカウントはこのモデルへのアクセス権がありません。モデルを切り替えるか、プロバイダーの権限を確認してください。",
+      "claudeRefusalFallbackUnavailable": "安全ポリシーにより元のモデルの回答がブロックされました。Claude Code が再試行しましたが、このプロバイダーでは代替モデルを利用できませんでした。",
       "providerSafetyRefusal": "モデルプロバイダーの安全ポリシーによりこの返信がブロックされました。リクエスト内容を調整するか、別のモデルに切り替えて再試行してください。",
       "switchModelAndRetry": "モデルを切り替えて再試行",
       "switchModelAndRetryTitle": "別のモデルを選んでこのターンを再試行",

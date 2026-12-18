@@ -335,7 +335,8 @@ upstream model or gateway's actual context capacity.
 
 `run` defaults to `--timeout-owner headless`. In this standalone mode,
 `--timeout-ms` is enforced by Headless and defaults to **1800 seconds
-(1,800,000 ms)**. Headless derives the Maker turn-stall watchdog from that
+(1,800,000 ms)**. Values above 2,147,483,647 ms exceed the Node.js timer limit
+and are rejected before the task starts. Headless derives the Maker turn-stall watchdog from that
 deadline and records `timeoutOwner`, `timeoutMs`, and `turnStallMs` in
 `config.json`.
 

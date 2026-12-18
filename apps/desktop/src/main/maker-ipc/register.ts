@@ -776,6 +776,7 @@ import {
   getMessageDeletionTarget,
   listMessagesForAgentHandoff,
   readAgentHandoffHistoryPage,
+  readReplayHistoryPage,
   readAutoReviewHistoryPage,
   findLatestUserMessageForRebuild,
   patchMessageAgentMeta,
@@ -2090,7 +2091,7 @@ import {
   validateAskUserQuestionAttachments,
 } from './askUserQuestionAttachments.js';
 import { createRemoteWorkingDirGuard } from '../device-link/remote-workdir-guard.js';
-import { readQueueMerge, requireQueueMoveAnchor, requireQueueMoveIndex } from './inputQueueEditCore.js';
+import { readQueueMerge, requireQueueHoldReleaseClientId, requireQueueMoveAnchor, requireQueueMoveIndex } from './inputQueueEditCore.js';
 import { assertReviewSessionExternalInputAllowed } from '../reviewer/reviewSessionInputPolicy.js';
 import { createWorkerTurnStartSequencer } from './workerTurnStartSequencer.js';
 import { createBusinessSessionId } from '../sessionIds.js';
@@ -4963,6 +4964,7 @@ interface OrcaCollabService {
   }) => Promise<HoldWorkerQueuedMessageResult>;
   releaseOwnQueueHold: (params: {
     callerLeadSessionId: string;
+    queuedMessageId?: string;
   }) => Promise<{ ok: true } | { ok: false; errorCode: string; message: string }>;
   updateWorkerQueuedMessage: (params: {
     callerLeadSessionId: string;
@@ -8024,7 +8026,10 @@ const sessionBindings = createSessionBindingLifecycle<WiredSession, WiredSession
       clearTurnState: () => {
         sessionTurnActivityTracker.deleteSession(session.id);
         sessionListActivityTracker.deleteSession(session.id);
-        turnNotificationRegistry.clearSession(session.id);
+        turnNotificationRegistry.clearSession(session.id, {
+          preserveDeferredQuietArchive: context.closeReason === 'runtime-refresh'
+            || rehydrateCloseSuppression.isSuppressed(session.id),
+        });
         orcaTeamServiceForEvents?.forgetSessionMemoryState(session.id);
         getAgentIslandService()?.releaseSilentTurnHold(session.id);
         sessionTurnBoundaryGenerationById.delete(session.id);
@@ -8413,19 +8418,20 @@ const sessionEventDependencies: Omit<SessionEventDependencies, 'handleSilentStop
   clearHeldTurnEndForAutoResume,
   sessionListActivityTracker,
   turnNotificationRegistry,
-  onQuietSilentTurnArchive: (sessionId, policy, _turnToken, excludeRunId) => {
+  onQuietSilentTurnArchive: (sessionId, policy, _turnToken, excludeRunId, attempt) => {
     const ownerScope = captureDataOwnerBroadcastScope();
     void (async () => {
       try {
         await drainPersistQueue();
         if (!isDataOwnerBroadcastScopeCurrent(ownerScope)) return;
-        await archiveQuietSilentTask(sessionId, policy.startedAtMs, policy.priorArchivedAt ?? null, excludeRunId);
+        await archiveQuietSilentTask(sessionId, policy.startedAtMs, policy.priorArchivedAt ?? null, excludeRunId, attempt);
       } catch (error) {
         log.warn('quiet silent-turn archive failed', {
           sessionId,
           error: error instanceof Error ? error.message : String(error),
         });
       } finally {
+        attempt?.finish();
         getAgentIslandService()?.releaseSilentTurnHold(sessionId);
       }
     })();
@@ -9156,6 +9162,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   setSessionActivityProvisioningLookup((sessionId) => handoffProvisioningHolder?.getSnapshot(sessionId) ?? null);
   setSessionActivityTurnRunningLookup((sessionId) => maker.getSession(sessionId)?.isTurnRunning() === true);
   setSessionRuntimeCleanup(createSessionRuntimeCleanup({
+    cancelDeferredQuietArchive: sessionId => turnNotificationRegistry.cancelDeferredQuietArchive(sessionId),
     forgetPendingModelSelection: (sessionId) => agentSwitchPending.forget(sessionId),
     clearDeferredCredentialSelection: sessionId => pendingCredentialSwitchHolder?.clearDeferredSelection(sessionId),
     cancelPendingRemoteStart: (sessionId) => {
@@ -11508,7 +11515,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 const [row] = await getDbClient().drizzle.select().from(sessions).where(eq(sessions.id, id)).limit(1);
                 return row;
               },
-              listMessages: id => listMessagesForAgentHandoff(id, 2000, undefined, 'replay'),
+              listMessages: id => readReplayHistoryPage(id),
               resolveHandoffWindow: resolveDesktopHandoffWindow,
               commit: commitContextRebuild,
               setPending: (id, handoff, generation) => agentHandoffPending.set(id, handoff, generation),
@@ -11935,11 +11942,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           (row.sdkSessionId !== null && row.sdkSessionId !== session.sdkSessionId)
         )
           return;
-        const history = await listMessagesForAgentHandoff(sessionId, 2000, undefined, 'replay');
+        const history = await readReplayHistoryPage(sessionId);
         assertLocalAppOwner();
         const generation = agentHandoffPending.readGeneration(sessionId);
         const label = session.agentKind;
-        const { handoff, handoffCoverage } = buildHandoff(history, {
+        const { handoff, handoffCoverage } = buildHandoff(history.messages, {
+          sqlTruncated: !history.complete,
           fromLabel: label,
           toLabel: label,
           fromAgentKind: session.agentKind,
@@ -14294,7 +14302,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return window;
     },
     getMessage: getMessageDeletionTarget,
-    listMessagesForContext: (sessionId) => listMessagesForAgentHandoff(sessionId, 2000, undefined, 'replay'),
+    listMessagesForContext: readReplayHistoryPage,
     getLiveSession: (sessionId) => maker.getSession(sessionId),
     hasBackgroundActivity: getClaudeSessionBackgroundActivity,
     closeSession: (sessionId) => maker.closeSession(sessionId),
@@ -20772,15 +20780,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           .pendingQueue.some((item) => item.held === true),
       };
     },
-    getWorkerQueueHeld: (sessionId: string) =>
-      inputCoordinator.getProjection(sessionId).pendingQueue.some((item) => item.held === true),
     holdQueuedMessage: async (sessionId: string, clientId: string, gate?: SessionQueueHoldGate) => {
       await gate?.assertAuthorized?.();
       inputCoordinator.hold(sessionId, clientId);
     },
-    releaseQueueHold: async (sessionId: string, gate?: SessionQueueHoldGate) => {
+    releaseQueueHold: async (sessionId: string, gate?: SessionQueueHoldGate, clientId?: string) => {
       await gate?.assertAuthorized?.();
-      inputCoordinator.releaseHold(sessionId);
+      inputCoordinator.releaseHold(sessionId, clientId);
     },
     ensureWorkerQueueRestored: async (sessionId: string) => {
       await inputCoordinator.ensureQueueRestored(sessionId).catch(() => undefined);
@@ -22987,9 +22993,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       await gate?.assertAuthorized?.();
       inputCoordinator.hold(sessionId, clientId);
     },
-    releaseQueueHold: async (sessionId: string, gate?: SessionQueueHoldGate) => {
+    releaseQueueHold: async (sessionId: string, gate?: SessionQueueHoldGate, clientId?: string) => {
       await gate?.assertAuthorized?.();
-      inputCoordinator.releaseHold(sessionId);
+      inputCoordinator.releaseHold(sessionId, clientId);
     },
     createId,
   });
@@ -24698,7 +24704,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return resolveConfiguredContextWindow(catalog, makerAgentKind, providerId, modelId, undefined, 'required');
     },
     listMessages: (sessionId) => listMessagesForAgentHandoff(sessionId, 400),
-    listReplayMessages: (sessionId) => listMessagesForAgentHandoff(sessionId, 2000, undefined, 'replay'),
+    listReplayMessages: readReplayHistoryPage,
     listCompanionSessionIds: (sessionId) => listBotRecallSessionIds(sessionId, COMPANION_SESSION_IDS_LIMIT),
     findLatestUser: findLatestUserMessageForRebuild,
     findLatestRebuildMeta: findLatestContextRebuildMeta,
@@ -25949,6 +25955,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         clientId: item.clientId,
         quietArchive: item.quietArchiveOnSilentComplete,
         preserveExistingForAutoResume: item.autoResume === true,
+        queuedInput: restoredFromSnapshot ? undefined : item,
       });
       if (item.silent !== true && item.autoResume !== true) void recordSessionTurnInboxPolicy(sessionId, null);
       await orcaInterAgentDispatcher.runQueuedOrcaInterAgentAcceptedCallback(sessionId, item, restoredFromSnapshot,
@@ -27878,11 +27885,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     MAKER_INVOKE.INPUT_SET_HOLD,
     async (_e, sessionId: unknown, clientId: unknown, opts?: unknown) => {
       const sid = requireSessionId(sessionId);
+      const releaseClientId = clientId === null ? requireQueueHoldReleaseClientId(opts) : undefined;
       await assertRemoteInputControlBoundary(sid, isDeviceLinkInvoke(), opts);
       return applyQueueHold(
         inputCoordinator,
         sid,
         clientId === null ? null : requireClientId(clientId),
+        releaseClientId,
       );
     },
   );

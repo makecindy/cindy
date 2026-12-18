@@ -345,6 +345,7 @@ export interface DeviceLinkClientOptions {
   reliablePeerTransport?: () => boolean;
   peerResetReadRetry?: boolean;
   backoffOfflineLinkOpen?: boolean;
+  coalesceControllerOpens?: boolean;
   shouldCloseRevokedLinkAccept?(accepted: LinkAcceptPayload | undefined): boolean;
   transferCodec?: DeviceLinkTransferCodec;
   invokeMetrics?: {
@@ -675,6 +676,7 @@ interface RecoveryTrace {
 }
 
 interface PeerTransportState {
+  controllerOpen?: { id: string; epoch: number; generation: number; offer: string; response: Promise<Envelope> };
   streamId: string;
   remoteStreamId: string | null;
   remoteBaseSeq: number;
@@ -1905,13 +1907,25 @@ export class DeviceLinkClient {
       await options.preSendAsync();
       options?.preSend?.();
     }
-    this.getPeerTransport(dst).outboundExplicitlyClosed = false;
+    const peer = this.getPeerTransport(dst);
+    peer.outboundExplicitlyClosed = false;
     if (this.opts.backoffOfflineLinkOpen) this.admitPeerRequest(dst);
     const linkPayload = this.addLocalCapabilities(dst, payload);
+    const offer = this.opts.coalesceControllerOpens && !isScopedPeer(dst)
+      && !options?.preSend && !options?.preSendAsync && timeoutMs === undefined
+      && isRecord(linkPayload) && typeof linkPayload.controllerName === 'string'
+      ? JSON.stringify(linkPayload) : undefined;
+    const current = peer.controllerOpen;
+    if (offer && current?.offer === offer && current.epoch === this.connEpoch
+      && current.generation === peer.linkGeneration && this.pending.has(current.id)
+      && this.status === 'online' && !this.remoteControlDisabled.has(dst)) {
+      return (await current.response).payload as LinkAcceptPayload;
+    }
+    peer.controllerOpen = undefined;
     const id = createRequestId();
     this.recordOutboundLinkOpen(dst, id);
     const attestation = this.opts.transportAttestation?.(dst, id);
-    const env = await this.request(
+    const response = this.request(
       { v: PROTOCOL_VERSION, kind: 'link-open', id, dst, payload: attestation && isRecord(linkPayload) ? { ...linkPayload, transportAttestation: attestation } : linkPayload },
       'link-accept',
       timeoutMs,
@@ -1925,7 +1939,14 @@ export class DeviceLinkClient {
           }
         : undefined,
     );
-    return env.payload as LinkAcceptPayload;
+    if (offer && this.pending.has(id)) {
+      peer.controllerOpen = { id, epoch: this.connEpoch, generation: peer.linkGeneration, offer, response };
+    }
+    try {
+      return (await response).payload as LinkAcceptPayload;
+    } finally {
+      if (peer.controllerOpen?.id === id) peer.controllerOpen = undefined;
+    }
   }
 
   closeLink(
@@ -4168,7 +4189,7 @@ export class DeviceLinkClient {
             this.issueProviderShareDirectLease(env.src);
             const peer = this.getPeerTransport(env.src);
             const acceptedLinkGeneration = this.markPeerRouteOnline(env.src);
-            this.logRecoveryStage(env.src, 'link-accept-received', ` baseSeq=${peer.remoteBaseSeq}`);
+            this.logRecoveryStage(env.src, 'link-accept-received', ` baseSeq=${peer.remoteBaseSeq} acceptedRequest=${diagnosticRef(env.id)}`);
             this.discardOutboundRouteAttemptsBeforeGeneration(
               env.src,
               acceptedLinkGeneration,
@@ -6946,6 +6967,7 @@ export class DeviceLinkClient {
   }
 
   private markPeerLinkDown(peer: PeerTransportState, mode: 'full' | 'crossed-timeout' = 'full'): void {
+    peer.controllerOpen = undefined;
     if (peer.sendPhase !== 'down') this.cancelStalledPeerTimer(peer);
     let dst: string | undefined;
     for (const [id, state] of this.peerTransport) if (state === peer) {
@@ -7271,7 +7293,8 @@ export class DeviceLinkClient {
     if (direct) {
       try {
         direct.send(JSON.stringify(ack));
-        this.logRecoveryStage(dst, 'ack-sent', ` receiveStream=${streamId.slice(0, 8)} ack=${ackSeq}`, false);
+        this.logRecoveryStage(dst, 'ack-sent', ` receiveStream=${streamId.slice(0, 8)} ack=${ackSeq}`
+        + (effectiveLinkRequestId ? ` confirmedRequest=${diagnosticRef(effectiveLinkRequestId)}` : ''), false);
         settleDelayed();
         return true;
       } catch (err) {
@@ -7281,7 +7304,8 @@ export class DeviceLinkClient {
     }
     try {
       this.sendBestEffortRoutedEnvelope(ack);
-      this.logRecoveryStage(dst, 'ack-sent', ` receiveStream=${streamId.slice(0, 8)} ack=${ackSeq}`, false);
+      this.logRecoveryStage(dst, 'ack-sent', ` receiveStream=${streamId.slice(0, 8)} ack=${ackSeq}`
+        + (effectiveLinkRequestId ? ` confirmedRequest=${diagnosticRef(effectiveLinkRequestId)}` : ''), false);
       settleDelayed();
       return true;
     } catch (err) {

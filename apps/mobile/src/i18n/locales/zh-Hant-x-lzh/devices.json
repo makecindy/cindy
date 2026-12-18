@@ -30,6 +30,7 @@
     "title": "器物總管",
     "openDevice": "察 {{name}} 之詳情",
     "details": "器物詳情",
+    "savedDetails": "前次所記",
     "retry": "再試",
     "unknown": "尚無所知",
     "notFound": "此器已不在君之名籍中。",

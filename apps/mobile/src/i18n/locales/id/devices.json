@@ -30,6 +30,7 @@
     "title": "Manajemen perangkat",
     "openDevice": "Lihat detail perangkat {{name}}",
     "details": "Detail perangkat",
+    "savedDetails": "Info tersimpan",
     "retry": "Coba lagi",
     "unknown": "Belum ada informasi",
     "notFound": "Perangkat ini sudah tidak ada di akunmu.",

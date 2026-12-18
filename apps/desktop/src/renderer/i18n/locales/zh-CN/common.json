@@ -3262,6 +3262,18 @@
       "description": "应用与已集成 Agent 的运行时版本。",
       "appVersionLabel": "应用版本号",
       "desktopClientVersionLabel": "桌面客户端版本",
+      "checkForUpdates": {
+        "button": "检查更新",
+        "checking": "检查中…",
+        "downloading": "后台下载中",
+        "downloadingProgress": "后台下载中 {{progress}}%",
+        "ready": "新版本已就绪",
+        "tooltip": "立即检查是否有新版本",
+        "downloadingTooltip": "新版本正在后台下载，完成后可在主界面重启更新",
+        "downloadingTooltipVersion": "新版本 {{version}} 正在后台下载，完成后可在主界面重启更新",
+        "readyTooltip": "新版本已就绪，可在主界面重启以应用更新",
+        "readyTooltipVersion": "新版本 {{version}} 已就绪，可在主界面重启以应用更新"
+      },
       "hostVersionLabel": "后台服务的 {{name}} 版本",
       "hostHarnessUpdateUnavailable": "引擎由 Cindy 后台服务更新，本版本暂不支持从窗口更新。",
       "claudeCodeVersionLabel": "Claude Code 版本号",
@@ -12787,8 +12799,10 @@
     },
     "updateCheckToast": {
       "alreadyLatest": "已经是最新版本了",
-      "downloading": "正在下载新版本，请稍候…",
-      "ready": "新版本已就绪，点击侧边栏完成更新",
+      "downloading": "发现新版本，正在后台下载，完成后可在主界面重启更新",
+      "downloadingVersion": "发现新版本 {{version}}，正在后台下载，完成后可在主界面重启更新",
+      "ready": "新版本已就绪，可在主界面重启以应用更新",
+      "readyVersion": "新版本 {{version}} 已就绪，可在主界面重启以应用更新",
       "manifestFailed": "检查更新失败，请检查网络",
       "downloadFailed": "新版本下载失败，稍后再试",
       "manualDownload": "在应用内下载，再选择重启时间。只有系统 .deb 安装需要系统密码。"
@@ -17945,7 +17959,9 @@
       "holdAction": "暂停发送",
       "releaseHoldAction": "继续发送",
       "heldRowLabel": "从这条开始暂停",
-      "heldHint": "这条和后面的消息先不发，当前任务会照常完成"
+      "heldHint": "这条和后面的消息先不发，当前任务会照常完成",
+      "heldStatus": "已暂停",
+      "heldMessageHint": "只有这条先不发，其他消息照常按顺序发送"
     },
     "newChatView": {
       "missing": {
@@ -18903,11 +18919,7 @@
       "aria": "提问导航",
       "jumpAria": "跳转到第 {{index}} 条提问：{{preview}}",
       "attachmentOnly_one": "附件 {{count}} 件",
-      "attachmentOnly_other": "附件 {{count}} 件",
-      "hiddenEarlierOwn_one": "更早还有 {{count}} 条你的提问",
-      "hiddenEarlierOwn_other": "更早还有 {{count}} 条你的提问",
-      "hiddenEarlier_one": "更早还有 {{count}} 条提问",
-      "hiddenEarlier_other": "更早还有 {{count}} 条提问"
+      "attachmentOnly_other": "附件 {{count}} 件"
     },
     "messageActionBar": {
       "copy": "复制消息",
@@ -19083,6 +19095,7 @@
       "gatewayProxyTokenInvalid": "Cindy AI 凭据已失效。请点击「重试」。若仍失败，请退出后重新登录",
       "gatewayProxyTokenInvalidNoRetry": "Cindy AI 凭据已失效。若后续仍失败，请退出后重新登录",
       "modelAccessDenied": "当前模型供应商账号无权访问此模型。请切换模型，或向供应商确认模型访问权限",
+      "claudeRefusalFallbackUnavailable": "安全策略拦截了原模型的回复。Claude Code 自动重试时，供应商无法提供备用模型。",
       "providerSafetyRefusal": "模型供应商的安全策略拦截了本次回复。请调整请求内容，或换其他模型重试",
       "switchModelAndRetry": "换模型重试",
       "switchModelAndRetryTitle": "选择其他模型并重试本轮",

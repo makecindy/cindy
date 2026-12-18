@@ -199,7 +199,8 @@ const permissions = new RemoteDesktopPermissionsService({
     const service = getActiveRemoteDaemonBridge();
     if (process.platform === 'darwin' && service?.isDesktopStandby) {
       const access = await service.desktopPermissions().catch(() => null);
-      if (!isCurrent() || signal.aborted || !access || !access.capture || !access.control) return false;
+      if (!isCurrent() || signal.aborted || !access || service !== getActiveRemoteDaemonBridge()) return false;
+      return permission === 'screenRecording' ? access.capture : access.control;
     }
     if (permission === 'accessibility') return requestDesktopInputPermission(isCurrent, signal, 'postEvents');
     if (process.platform === 'darwin' && !(await macCaptureServicesReady())) return false;
@@ -235,6 +236,27 @@ const permissions = new RemoteDesktopPermissionsService({
     if (window && !window.isDestroyed()) window.webContents.send(DESKTOP_LOCAL.GUIDE_CHANGED);
   },
 });
+
+async function readMacStandbyPermissions(service: NonNullable<ReturnType<typeof getActiveRemoteDaemonBridge>>) {
+  const access = await service.desktopPermissions().catch(() => null);
+  return {
+    screenRecording: access ? access.capture ? 'granted' : 'missing' : 'unknown',
+    accessibility: access ? access.control ? 'granted' : 'missing' : 'unknown',
+    ...(access ? { appBundlePath: path.join(resolveAttachedServiceProfile(app.getPath('userData')), 'remote-desktop-service',
+      access.macSupervisor ? 'state' : 'current', 'CindyRemoteDaemon.app') } : {}),
+    permissionAppName: 'Cindy Remote Daemon',
+    separateWindowRetries: access?.capture && access.control ? [] : permissions.separateWindowRetries,
+  } as const;
+}
+
+export async function showMacStandbyPermissions(): Promise<void> {
+  const service = getActiveRemoteDaemonBridge();
+  if (process.platform !== 'darwin' || !service?.isDesktopStandby) return;
+  await permissions.showIfNeeded(
+    () => service === getActiveRemoteDaemonBridge() && service.isDesktopStandby && readDeviceLinkSettings().remoteDesktopEnabled,
+    () => readMacStandbyPermissions(service),
+  );
+}
 
 let host: WebContents | null = null;
 const wayland = () => isWaylandDesktop(process.platform, process.env);
@@ -2631,12 +2653,9 @@ export function registerRemoteDesktopIpc(
       remoteDesktop.stop(undefined, undefined, 'disabled');
       permissions.dismiss();
     } else {
-      const service = getActiveRemoteDaemonBridge();
-      const daemonReady =
-        process.platform === 'darwin' && service?.isDesktopStandby
-          ? await service.desktopPermissions().then((access) => access.capture && access.control, () => false)
-          : false;
-      if (!daemonReady) {
+      if (process.platform === 'darwin' && getActiveRemoteDaemonBridge()?.isDesktopStandby) {
+        await showMacStandbyPermissions();
+      } else {
         await permissions.showIfNeeded(() => readDeviceLinkSettings().remoteDesktopEnabled);
       }
     }
@@ -2645,16 +2664,7 @@ export function registerRemoteDesktopIpc(
     assertTrustedAppRendererEvent(event);
     const service = getActiveRemoteDaemonBridge();
     if (process.platform === 'darwin' && service?.isDesktopStandby) {
-      const access = await service.desktopPermissions().catch(() => null);
-      if (access) {
-        return {
-          screenRecording: access.capture ? 'granted' : 'missing',
-          accessibility: access.control ? 'granted' : 'missing',
-          appBundlePath: path.join(resolveAttachedServiceProfile(app.getPath('userData')), 'remote-desktop-service', 'current', 'CindyRemoteDaemon.app'),
-          permissionAppName: 'Cindy Remote Daemon',
-          separateWindowRetries: access.capture && access.control ? [] : permissions.separateWindowRetries,
-        };
-      }
+      return readMacStandbyPermissions(service);
     }
     const status = await permissions.read();
     const bundle = macPermissionAppPath(process.platform, process.execPath);

@@ -31,7 +31,9 @@ import {
   ListEnd,
   Monitor,
   Paperclip,
+  Pause,
   Pencil,
+  Play,
   RotateCcw,
   Send,
   Smartphone,
@@ -89,6 +91,7 @@ export interface PendingSendBubbleActions {
   onBeginEdit(clientId: string): void;
   onSteer(clientId: string): void;
   onMove(clientId: string, direction: 'up' | 'down'): void;
+  onSetHold?(clientId: string, held: boolean): void;
   waitingComputerName?: string;
   onReconnectComputer?(): void;
   onRetryOutbox(clientId: string): void;
@@ -688,11 +691,19 @@ function QueuedSendMenu({ item, actions, accessibilityLabel }: {
     { id: 'edit', title: t('message.queue.edit'), image: 'pencil', icon: Pencil },
     { id: 'moveUp', title: t('message.queue.moveUp'), image: 'arrow.up', icon: ArrowUp },
     { id: 'moveDown', title: t('message.queue.moveDown'), image: 'arrow.down', icon: ArrowDown },
+    { id: 'hold', title: t('message.queue.hold'), image: 'pause', icon: Pause },
+    { id: 'release', title: t('message.queue.releaseHold'), image: 'play', icon: Play },
     { id: 'remove', title: t('message.queue.cancelSend'), image: 'trash', icon: Trash2, destructive: true },
   ].filter((choice) => {
+    if (choice.id === 'hold' || choice.id === 'release') {
+      return !actions.busy && !!actions.onSetHold && item.holdAction?.kind === choice.id && !item.holdAction.disabled;
+    }
     const availability = item.actions?.[choice.id as keyof NonNullable<MobilePendingSendItem['actions']>];
     return !actions.busy && availability && !availability.disabled;
   });
+  const statusKey = item.held ? 'message.queue.held'
+    : item.waitingForRemoteAccount ? 'message.queue.waitingForComputer' : 'message.queue.queued';
+  const StatusIcon = item.held ? Pause : ListEnd;
   const disabled = choices.length === 0;
   const trigger = (
     <Pressable
@@ -704,8 +715,8 @@ function QueuedSendMenu({ item, actions, accessibilityLabel }: {
       style={({ pressed }) => [styles.queueMenuTrigger, pressed && styles.pressed]}
       testID={`pendingSend.queueStatus.${item.clientId}`}
     >
-      <ListEnd color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
-      <Text style={styles.queueStatusText}>{t(item.waitingForRemoteAccount ? 'message.queue.waitingForComputer' : 'message.queue.queued')}</Text>
+      <StatusIcon color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
+      <Text style={styles.queueStatusText}>{t(statusKey)}</Text>
       {!disabled && <ChevronDown color={colors.textTertiary} size={iconSize.xs} strokeWidth={iconStroke.regular} />}
     </Pressable>
   );
@@ -720,6 +731,8 @@ function QueuedSendMenu({ item, actions, accessibilityLabel }: {
         else if (id === 'remove') actions.onRemove(item.clientId);
         else if (id === 'moveUp') actions.onMove(item.clientId, 'up');
         else if (id === 'moveDown') actions.onMove(item.clientId, 'down');
+        else if (id === 'hold') actions.onSetHold?.(item.clientId, true);
+        else if (id === 'release') actions.onSetHold?.(item.clientId, false);
       }}>
       {trigger}
     </Menu>

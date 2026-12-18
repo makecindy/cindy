@@ -890,6 +890,7 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
   const runDisclosure = disclosure.run;
   const prepareListDisclosure = disclosure.prepare;
   const animateListChange = useCallback((apply: () => void) => runDisclosure(apply, { nested: true }), [runDisclosure]);
+  const { report: reportReplayNotice, message: replayNotice } = useOfflineInboxReplayNotice();
   const scheduleIndexRef = useRef<ReadonlyMap<string, RemoteSessionScheduleInfo>>(new Map());
   const taskListModeRef = useRef<'tasks' | 'inbox'>('tasks');
   const unresponsiveDevicesRef = useRef<ReadonlySet<string>>(new Set());
@@ -918,6 +919,11 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
       scope: JSON.stringify([selectedDeviceId, currentSessionId]),
       open: child => openSession(toRemoteSessionListItem(child), true),
     } : undefined,
+    onInboxActivityChanged: session => reportReplayNotice({
+      deviceId: session.canonicalDeviceId ?? session.deviceLinkDeviceId ?? '',
+      sessionId: session.id,
+      sessionTitle: session.title,
+    }, 'new-activity'),
     hasActiveAutomation: (session) =>
       scheduleIndexRef.current.get(session.id)?.hasActiveFollowUp === true
       || orcaLeadFollowingKeysRef.current.has(orcaLeadSessionKey(session.id, session.deviceLinkDeviceId))
@@ -1212,7 +1218,6 @@ function HomeScreenContent({ active = true, width, newSessionInSystemBar = false
     });
   }, [reconcileDeviceViews, softInvalidateDeviceMirror]);
 
-  const { report: reportReplayNotice, message: replayNotice } = useOfflineInboxReplayNotice();
   const triggerOfflineInboxReplayForDevice = useCallback((
     deviceId: string,
     expectedAccountGeneration: number,

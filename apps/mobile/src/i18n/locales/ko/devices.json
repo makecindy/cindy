@@ -30,6 +30,7 @@
     "title": "기기 관리",
     "openDevice": "{{name}} 기기 상세 정보 보기",
     "details": "기기 상세 정보",
+    "savedDetails": "저장된 정보",
     "retry": "다시 시도",
     "unknown": "정보 없음",
     "notFound": "이 기기는 더 이상 계정에 없습니다.",

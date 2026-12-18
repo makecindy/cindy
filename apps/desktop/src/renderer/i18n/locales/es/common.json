@@ -3348,6 +3348,18 @@
       "description": "Versiones en tiempo de ejecución de la aplicación y de los Agents integrados.",
       "appVersionLabel": "Versión de la aplicación",
       "desktopClientVersionLabel": "Versión del cliente de escritorio",
+      "checkForUpdates": {
+        "button": "Buscar actualizaciones",
+        "checking": "Comprobando…",
+        "downloading": "Descargando",
+        "downloadingProgress": "Descargando {{progress}}%",
+        "ready": "Actualización lista",
+        "tooltip": "Comprobar ahora si hay una nueva versión",
+        "downloadingTooltip": "Descargando en segundo plano — reinicia desde la ventana principal al terminar",
+        "downloadingTooltipVersion": "Descargando {{version}} en segundo plano — reinicia desde la ventana principal al terminar",
+        "readyTooltip": "Actualización lista — reinicia desde la ventana principal para aplicarla",
+        "readyTooltipVersion": "Actualización {{version}} lista — reinicia desde la ventana principal para aplicarla"
+      },
       "hostVersionLabel": "Versión de {{name}} en el servicio en segundo plano",
       "hostHarnessUpdateUnavailable": "El servicio en segundo plano de Cindy gestiona las actualizaciones de los motores. Esta versión no permite actualizarlos desde el cliente de escritorio.",
       "claudeCodeVersionLabel": "Versión Claude Code",
@@ -12953,8 +12965,10 @@
     },
     "updateCheckToast": {
       "alreadyLatest": "Tienes la versión más reciente",
-      "downloading": "Descargando la nueva versión, espera…",
-      "ready": "Nueva versión lista: haz clic en la barra lateral para aplicarla",
+      "downloading": "Nueva versión disponible — descargando en segundo plano. Podrás reiniciar desde la ventana principal al terminar.",
+      "downloadingVersion": "Versión {{version}} disponible — descargando en segundo plano. Podrás reiniciar desde la ventana principal al terminar.",
+      "ready": "Actualización lista — reinicia desde la ventana principal para aplicarla.",
+      "readyVersion": "Actualización {{version}} lista — reinicia desde la ventana principal para aplicarla.",
       "manifestFailed": "No se pudo buscar actualizaciones, revisa tu conexión de red",
       "downloadFailed": "No se pudo descargar la nueva versión, inténtalo más tarde",
       "manualDownload": "Descarga en la aplicación y luego elige cuándo reiniciar. Solo las instalaciones .deb del sistema requieren una contraseña del sistema."
@@ -18199,7 +18213,9 @@
       "holdAction": "Pausar envío",
       "releaseHoldAction": "Reanudar envío",
       "heldRowLabel": "En pausa desde este mensaje",
-      "heldHint": "Este mensaje y los siguientes no se envían por ahora; la tarea actual termina igual."
+      "heldHint": "Este mensaje y los siguientes no se envían por ahora; la tarea actual termina igual.",
+      "heldStatus": "En pausa",
+      "heldMessageHint": "Solo este mensaje queda en espera; los demás se envían en orden."
     },
     "newChatView": {
       "missing": {
@@ -19151,13 +19167,7 @@
       "jumpAria": "Ir al prompt {{index}}: {{preview}}",
       "attachmentOnly_one": "{{count}} archivo adjunto",
       "attachmentOnly_other": "{{count}} archivos adjuntos",
-      "hiddenEarlierOwn_one": "No se muestra {{count}} pregunta tuya anterior",
-      "hiddenEarlierOwn_other": "No se muestran {{count}} preguntas tuyas anteriores",
-      "hiddenEarlierOwn_many": "No se muestran {{count}} preguntas tuyas anteriores",
-      "hiddenEarlier_one": "No se muestra {{count}} prompt anterior",
-      "hiddenEarlier_other": "No se muestran {{count}} prompts anteriores",
-      "attachmentOnly_many": "{{count}} archivos adjuntos",
-      "hiddenEarlier_many": "No se muestran {{count}} prompts anteriores"
+      "attachmentOnly_many": "{{count}} archivos adjuntos"
     },
     "messageActionBar": {
       "copy": "Copiar mensaje",
@@ -19341,6 +19351,7 @@
       "gatewayProxyTokenInvalid": "Las credenciales de Cindy AI ya no son válidas. Haz clic en Reintentar. Si vuelve a ocurrir, cierra sesión y vuelve a iniciarla",
       "gatewayProxyTokenInvalidNoRetry": "Las credenciales de Cindy AI ya no son válidas. Si vuelve a ocurrir, cierra sesión y vuelve a iniciarla",
       "modelAccessDenied": "Tu cuenta actual del proveedor de modelos no tiene acceso a este modelo. Cambia de modelo o verifica los permisos con el proveedor.",
+      "claudeRefusalFallbackUnavailable": "Una política de seguridad bloqueó la respuesta del modelo original. Claude Code volvió a intentarlo, pero el proveedor no tenía disponible el modelo alternativo.",
       "providerSafetyRefusal": "La política de seguridad del proveedor de modelos bloqueó esta respuesta. Ajusta tu solicitud o cambia de modelo y vuelve a intentarlo.",
       "switchModelAndRetry": "Cambiar de modelo y reintentar",
       "switchModelAndRetryTitle": "Elegir otro modelo y reintentar este turno",

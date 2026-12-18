@@ -6,6 +6,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WebSocketServer, type WebSocket as WsSocket } from 'ws';
 import type { AgentNetAppSocket } from '@cindy/agent-net';
 import {
+  PEER_APP_UNAVAILABLE_REMOTE_ERROR_MARKERS,
+  humanizeRemoteError,
+  isTransientRemoteError,
+} from '@cindy/maker-shared/device-link-contract';
+import {
   DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
   DEVICE_LINK_CAPABILITY_HISTORY_VIEW_V1,
   DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT,
@@ -197,6 +202,53 @@ describe('DeviceLinkEdge relay wire protocol and continuity', () => {
       expect(onInvoke).toHaveBeenCalledTimes(3);
     },
   );
+
+  it('replies with errors controllers retry as transient while the Cindy app detaches for an upgrade', async () => {
+    const transport = await createLoopbackRelay();
+    relay = transport;
+    const server = new RemoteDaemonServer({ rootDir: path.join(tmpRoot, 'app-detached'), adapter: {
+      platform: 'darwin', listDisplays: async () => [], canControl: async () => false,
+    }, initialSettings: { remoteControlEnabled: true, remoteDesktopEnabled: true, revokedControllers: [] } });
+    daemon = server;
+    await server.start();
+    const onInvoke = vi.fn(() => new Promise<never>(() => {}));
+    const app = new RemoteDaemonBridgeClient({ rootDir: path.join(tmpRoot, 'app-detached'), kind: 'desktop', appVersion: '1.0.0', onInvoke });
+    desktop = app;
+    await app.connect();
+    const running = new DeviceLinkEdge({ daemon: server, getWsUrl: () => transport.url, getToken: async () => 'fixture' });
+    edge = running;
+    running.start();
+    await transport.nextFrame((env) => env.kind === 'hello');
+    const accepted = transport.nextFrame((env) => env.kind === 'link-accept' && env.dst === 'controller');
+    transport.sendToDaemon({ v: PROTOCOL_VERSION, kind: 'link-open', src: 'controller', dst: 'daemon-dev-1', id: 'open-controller',
+      payload: { controllerName: 'Fixture', protocolVersion: PROTOCOL_VERSION, appVersion: '1.0.0' } });
+    await accepted;
+    const invoke = (id: string) => {
+      const reply = transport.nextFrame((env) => env.kind === 'invoke-result' && env.id === id);
+      transport.sendToDaemon({ v: PROTOCOL_VERSION, kind: 'invoke', src: 'controller', dst: 'daemon-dev-1', id,
+        payload: { channel: MACHINE_STATUS_CHANNEL, args: [] } });
+      return reply;
+    };
+
+    const inFlight = invoke('in-flight');
+    await vi.waitFor(() => expect(onInvoke).toHaveBeenCalledTimes(1));
+    app.prepareForAppUpgrade('1.1.0');
+    app.disconnect();
+    const replies = [(await inFlight).payload, (await invoke('after-detach')).payload];
+
+    for (const reply of replies) {
+      expect(reply).toMatchObject({ ok: false, error: { code: 'IPC_ERROR' } });
+      const { message } = (reply as { error: { message: string } }).error;
+      expect(PEER_APP_UNAVAILABLE_REMOTE_ERROR_MARKERS).toContain(message);
+      const desktopRenderer = new Error(`Error invoking remote method 'device-link:invoke': Error: ${message}`);
+      const mobile = new Error(message);
+      for (const error of [desktopRenderer, mobile]) {
+        expect(isTransientRemoteError(error)).toBe(true);
+        expect(humanizeRemoteError(error)).toBe('网络或被控端暂时不可用，可以稍后重新同步。');
+      }
+    }
+    expect(onInvoke).toHaveBeenCalledTimes(1);
+  });
 
   it('enforces link-open/allowlist gates, routes remote desktop locally during Cindy upgrade, and survives transient relay loss', async () => {
     relay = await createLoopbackRelay();

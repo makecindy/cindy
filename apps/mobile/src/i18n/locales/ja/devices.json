@@ -30,6 +30,7 @@
     "title": "デバイス管理",
     "openDevice": "{{name}} のデバイス詳細を表示",
     "details": "デバイスの詳細",
+    "savedDetails": "前回取得した情報",
     "retry": "再試行",
     "unknown": "情報なし",
     "notFound": "このデバイスはアカウントに登録されていません。",
