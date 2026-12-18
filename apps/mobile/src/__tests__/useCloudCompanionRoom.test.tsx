@@ -120,6 +120,43 @@ it('keeps the displaced oldest message when a full private-chat page refreshes',
   expect(h.history).toHaveBeenCalledTimes(2);
 });
 
+it.each(['refresh first', 'older first', 'same turn', 'revision reset'] as const)(
+  'keeps the current cloud transcript when pagination starts during a foreground refresh: %s',
+  async order => {
+    const message = (seq: number) => ({ id: String(seq), seq: String(seq), content: [{ type: 'text', text: String(seq) }] });
+    const page = (head: number) => Array.from({ length: 100 }, (_, i) => message(head - i));
+    h.history.mockResolvedValueOnce({ messages: page(102), before: '3', historyRevision: 'A' });
+    await render();
+    let refresh!: (value: unknown) => void;
+    let older!: (value: unknown) => void;
+    h.history.mockImplementationOnce(() => new Promise(resolve => { refresh = resolve; }));
+    h.history.mockImplementationOnce(() => new Promise(resolve => { older = resolve; }));
+    await act(async () => { h.appStateListeners.forEach(listener => listener('active')); });
+    await act(async () => { void result.loadOlder(); });
+    expect(h.history).toHaveBeenLastCalledWith(ROOM, '3');
+    const reset = order === 'revision reset';
+    const finishRefresh = () => refresh(reset
+      ? { messages: [message(103)], before: null, historyRevision: 'B' }
+      : { messages: page(103), before: '4', historyRevision: 'A',
+        messageUpdates: [{ ...message(3), content: [{ type: 'text', text: 'edited' }] }] });
+    const finishOlder = () => older({ messages: [message(2), message(1)], before: null, historyRevision: 'A' });
+    if (order === 'same turn') {
+      await act(async () => { finishRefresh(); finishOlder(); });
+    } else {
+      await act(async () => { if (order === 'older first') finishOlder(); else finishRefresh(); });
+      await act(async () => { if (order === 'older first') finishRefresh(); else finishOlder(); });
+    }
+    const ids = reset ? ['103'] : Array.from({ length: 103 }, (_, i) => String(103 - i));
+    expect(result.messages.map(row => row.id)).toEqual(ids);
+    if (!reset) expect(result.messages.at(-3)?.content[0]?.text).toBe('edited');
+    expect(result.historyRevision).toBe(reset ? 'B' : 'A');
+    expect(result.before).toBeNull();
+    expect(result.loadingOlder).toBe(false);
+    expect(peekCloudConversation('actor')?.messages).toEqual(result.messages);
+    expect(h.history).toHaveBeenCalledTimes(3);
+  },
+);
+
 it('ignores a delayed older private-chat page after the displayed history was reset', async () => {
   h.history.mockResolvedValueOnce({ messages: [{ id: 'new' }], before: '2', historyRevision: 'A' });
   await render();

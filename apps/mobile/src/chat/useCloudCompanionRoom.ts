@@ -25,6 +25,11 @@ export function useCloudCompanionRoom(actorId: string, name: string, enabled: bo
   const [state, setState] = useJsonSnapshotState<RoomState>(() => { const saved = enabled ? peekCloudConversation(actorId) : null;
     return saved ? { ...initial(), ...saved, status: 'ready' } : initial(); });
   const latest = useRef(state); latest.current = state;
+  const publishPage = useCallback((page: RoomState & { roomId: string }) => {
+    latest.current = page;
+    void cacheCloudConversation(actorId, page);
+    setState(page);
+  }, [actorId, setState]);
   const generation = useRef(0);
   const olderPending = useRef(false);
   const valid = () => api.current() && active.current === identity;
@@ -45,11 +50,12 @@ export function useCloudCompanionRoom(actorId: string, name: string, enabled: bo
   const reload = useCallback(async () => {
     if (!enabled || !api.enabled || !actorId) return;
     const run = ++generation.current;
-    const previous = latest.current.identity === identity ? latest.current : null;
+    const requested = latest.current.identity === identity ? latest.current : null;
     try {
-      const roomId = previous?.roomId ?? await api.client.companionRoom(actorId, name, sha256Hex);
-      const page = await api.client.history(roomId, undefined, previous?.messages.map(message => message.id));
+      const roomId = requested?.roomId ?? await api.client.companionRoom(actorId, name, sha256Hex);
+      const page = await api.client.history(roomId, undefined, requested?.messages.map(message => message.id));
       if (run !== generation.current || !valid()) return;
+      const previous = requested?.roomId === roomId ? latest.current : requested;
       const fresh = new Set(page.messages.map(message => message.id));
       const updates = new Map(page.messageUpdates?.map(message => [message.id, message]));
       const sameHistory = !page.historyRevision || page.historyRevision === previous?.historyRevision;
@@ -57,14 +63,14 @@ export function useCloudCompanionRoom(actorId: string, name: string, enabled: bo
         ? previous.messages.filter(message => !fresh.has(message.id)).map(message => updates.get(message.id) ?? message) : [];
       const next = reuseJsonSnapshot(previous, { identity, roomId, messages: [...page.messages, ...kept], before: kept.length ? previous!.before : page.before,
         historyRevision: page.historyRevision, status: 'ready' as const, loadingOlder: false });
-      void cacheCloudConversation(actorId, next); setState(next);
+      publishPage(next);
     } catch (error) {
       if (run !== generation.current || !valid()) return;
       if (chatAccessLost(error)) void forgetCloudConversation(actorId);
       setState(old => old.identity === identity && old.status === 'ready' && !chatAccessLost(error)
         ? old : { ...initial(), status: 'error' });
     }
-  }, [actorId, api, enabled, identity, name]);
+  }, [actorId, api, enabled, identity, name, publishPage]);
   useFocusEffect(useCallback(() => {
     if (!enabled || !api.enabled) return;
     void reload();
@@ -79,15 +85,17 @@ export function useCloudCompanionRoom(actorId: string, name: string, enabled: bo
     setState(old => ({ ...old, loadingOlder: true }));
     try {
       const page = await api.client.history(current.roomId, current.before);
-      if (!valid() || run !== generation.current || latest.current.roomId !== current.roomId) return;
+      const shown = latest.current;
+      if (!valid() || run !== generation.current || shown.roomId !== current.roomId
+        || shown.historyRevision !== current.historyRevision || shown.before !== current.before) return;
       if (page.historyRevision && page.historyRevision !== current.historyRevision) {
         void forgetCloudConversation(actorId);
         setState(old => ({ ...old, messages: [], before: null, status: 'loading', loadingOlder: false }));
         await reload(); return;
       }
-      const ids = new Set(current.messages.map(message => message.id));
-      const next = { ...current, messages: [...current.messages, ...page.messages.filter(message => !ids.has(message.id))], before: page.before, loadingOlder: false };
-      void cacheCloudConversation(actorId, { ...next, roomId: current.roomId }); setState(next);
+      const ids = new Set(shown.messages.map(message => message.id));
+      publishPage({ ...shown, roomId: current.roomId, messages: [...shown.messages, ...page.messages.filter(message => !ids.has(message.id))],
+        before: page.before, loadingOlder: false });
     } catch (error) {
       if (valid() && run === generation.current) {
         if (chatAccessLost(error)) void forgetCloudConversation(actorId);
@@ -98,7 +106,7 @@ export function useCloudCompanionRoom(actorId: string, name: string, enabled: bo
       if (valid()) setState(old => old.identity === identity && old.roomId === current.roomId && old.loadingOlder
         ? { ...old, loadingOlder: false } : old);
     }
-  }, [actorId, api, identity, reload]);
+  }, [actorId, api, identity, publishPage, reload]);
   const media = useCallback(async (mediaId: string): Promise<BotGroupAttachment> => {
     const current = latest.current;
     if (current.identity !== identity || !current.roomId) throw new Error('OWNER_CHANGED');
