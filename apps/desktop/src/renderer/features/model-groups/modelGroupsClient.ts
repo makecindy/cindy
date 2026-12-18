@@ -432,6 +432,7 @@ type CandidateRef = Pick<ModelGroupCandidate, 'agentKind' | 'providerId' | 'mode
 
 export interface ModelGroupCandidateNames {
   provider: ProviderView | undefined;
+  remoteCatalog?: { providers: readonly ProviderView[]; retained?: boolean };
   pluginEngine?: PluginEngineChoice;
   modelName: string;
   sourceName: string;
@@ -443,6 +444,7 @@ export interface ModelGroupCandidateNames {
 
 export function useModelGroupCandidateNames(
   candidates: readonly CandidateRef[],
+  { includeRemoteCatalog = false }: { includeRemoteCatalog?: boolean } = {},
 ): (candidate: CandidateRef, fallback?: { modelName?: string; sourceName?: string }) => ModelGroupCandidateNames {
   const { t } = useTranslation();
   const { providers } = useRouteProviders();
@@ -450,7 +452,7 @@ export function useModelGroupCandidateNames(
   const locationName = useModelGroupLocationName();
   const remoteKey = [...new Set(candidates.flatMap((candidate) => (candidate.agentKind !== 'acp' && candidate.agentDeviceId ? [candidate.agentDeviceId] : [])))].sort().join('\n');
   const remoteIds = useMemo(() => (remoteKey ? remoteKey.split('\n') : []), [remoteKey]);
-  const catalogs = useRouteDevicesProviders(remoteIds);
+  const catalogs = useRouteDevicesProviders(remoteIds, { retainDisplaySnapshot: includeRemoteCatalog });
   const hasAcp = candidates.some((candidate) => candidate.agentKind === 'acp');
   const acpRemoteKey = [...new Set(candidates.flatMap((candidate) => (candidate.agentKind === 'acp' && candidate.agentDeviceId ? [candidate.agentDeviceId] : [])))].sort().join('\n');
   const acpRemoteIds = useMemo(() => (acpRemoteKey ? acpRemoteKey.split('\n') : []), [acpRemoteKey]);
@@ -488,7 +490,7 @@ export function useModelGroupCandidateNames(
     }
     const agent = candidate.agentKind === 'cc' ? 'claude-code' : candidate.agentKind;
     const catalog = candidate.agentDeviceId ? catalogs.get(candidate.agentDeviceId) : undefined;
-    const list = candidate.agentDeviceId ? remoteAgentProviders(catalog?.providers ?? []) : providers;
+    const list = candidate.agentDeviceId ? remoteAgentProviders(catalog && !catalog.retained ? catalog.providers : []) : providers;
     const provider = list.find((item) => item.id === candidate.providerId);
     const model = provider?.models[agent]?.find((item) => item.id === candidate.model);
     const everywhere = [providers, ...[...catalogs.values()].map((item) => item.providers ?? [])];
@@ -502,6 +504,7 @@ export function useModelGroupCandidateNames(
         ? fallback.sourceName : knownProvider?.name ?? fallback?.sourceName ?? candidate.providerId);
     return {
       provider,
+      ...(includeRemoteCatalog && catalog ? { remoteCatalog: catalog } : {}),
       modelName: model?.name ?? (fallback?.modelName && fallback.modelName !== candidate.model
         ? fallback.modelName : knownModel?.name ?? fallback?.modelName ?? candidate.model),
       sourceName,
@@ -510,7 +513,7 @@ export function useModelGroupCandidateNames(
       known: !!provider,
       connected: catalog?.loading === true || (!!provider?.connected && !provider.suspended && !!model),
     };
-  }, [catalogs, locationName, pluginEngines, providers, receivedShares, t]);
+  }, [catalogs, includeRemoteCatalog, locationName, pluginEngines, providers, receivedShares, t]);
 }
 
 export function useModelGroupSwitchOffer(
