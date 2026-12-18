@@ -14,6 +14,7 @@ import { dispatchExclusiveTurn, ReviewInputPausedError } from './exclusive-turn-
 import { markManualInterrupt, isKnownOrcaWorkerSession } from '../../../desktop/src/main/maker-ipc/orcaManualInterrupt.ts';
 import { createDirectAbortReconcile, createHostSessionAbort } from './session-stop.ts';
 import { holdError, releaseFailure } from './profile-hold.ts';
+import { createPluginTaskQueue, pluginTaskOutcome } from './pluginTaskQueueCore.ts';
 import { withSessionRouteLock } from '../../../desktop/src/main/localDb/sessionRouteLock.ts';
 import { AgentInputCoordinator } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
 import { markManualSchedulerContinuation } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
@@ -21,7 +22,7 @@ import { CONTINUE_AFTER_APP_EXIT_PROMPT } from '../../../desktop/src/shared/inte
 import { sanitizeSessionRefDevices } from '../../../desktop/src/shared/agentInputQueue.ts';
 import { getDeviceLinkInvokeContext, isDeviceLinkInvoke, isMobileControllerInvoke, readDeviceLinkInvokeSourceDevice, runOutsideDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.ts';
 import { stampTrustedDeviceLinkQueuedOrigin, stampTrustedDesktopQueuedOrigin } from '../../../desktop/src/main/maker-ipc/queuedInputOrigin.ts';
-import { stampMobileClientOrigin } from '../../../desktop/src/main/maker-ipc/mobileClientPromptNote.ts';
+import { DEVICE_INPUT_ORIGIN, stampMobileClientOrigin } from '../../../desktop/src/main/maker-ipc/mobileClientPromptNote.ts';
 import { nextHostProjectionVersion } from './turn-error-receipts.ts';
 import { matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { notePrivateReviewerStop } from './private-review-run.ts';
@@ -58,7 +59,7 @@ import { readUnsentInputMutation } from '@cindy/device-link';
 import { sanitizeSourceMessageClientId } from '@cindy/maker-shared/message-source';
 import { readExpectedTailRecoveryId } from '@cindy/maker-shared/agent-input-projection';
 import { isHiddenPendingQueueClientId } from '@cindy/maker-shared/queue';
-import { requireQueueMoveAnchor } from '../../../desktop/src/main/maker-ipc/inputQueueEditCore.ts';
+import { requireQueueHoldReleaseClientId, requireQueueMoveAnchor } from '../../../desktop/src/main/maker-ipc/inputQueueEditCore.ts';
 import { UI_ACTION_TRIGGER_PREFIX } from '@cindy/maker-shared/synthetic-trigger';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.ts';
 import { normalizeAgentInputClearBoundaryMs, updateQueuedMessageContent } from '../../../desktop/src/shared/agentInputQueue.ts';
@@ -126,10 +127,13 @@ function readRemoteWorkerAssignment(item, stored) {
       displayText: typeof item.origin.displayText === 'string' ? item.origin.displayText : item.text } };
 }
 
-function composeInput(item, stored, handoff, remoteAssignment) {
+function composeInput(item, stored, handoff, remoteAssignment, rendererInput = false) {
   if (!item || typeof item.clientId !== 'string' || !item.clientId.trim()) throwIpcError('INVALID_PARAMS', 'clientId is required');
   const text = typeof item.text === 'string' ? item.text : item.content;
-  if (typeof text !== 'string' || !text.trim()) throwIpcError('INVALID_PARAMS', 'message text is required');
+  const taskInput = handoff?.assertTaskPending && handoff.sourcePlugin && item.clientId.startsWith('plugin-task:');
+  if (typeof text !== 'string' || (!text.trim() && !(taskInput && Array.isArray(item.files) && item.files.length))) {
+    throwIpcError('INVALID_PARAMS', 'message text is required');
+  }
   const agentKind = makerKind(stored.agentKind);
   if (!['claude-code', 'codex', 'pi', 'acp'].includes(agentKind)) throw new Error('invalid agent kind');
   const model = stored.model || '';
@@ -153,6 +157,7 @@ function composeInput(item, stored, handoff, remoteAssignment) {
   const sessionRefDevices = sanitizeSessionRefDevices(item.sessionRefDevices);
   if (sessionRefDevices) result.sessionRefDevices = sessionRefDevices;
   if (handoff) {
+    if (taskInput && item.contextFiles) result.contextFiles = item.contextFiles;
     result.autoReviewUserText = handoff.autoReviewUserText;
     if (handoff.feishuCardReply) result.feishuCardReply = handoff.feishuCardReply;
     if (handoff.feishuGuestScope) result.feishuGuestScope = handoff.feishuGuestScope;
@@ -179,7 +184,7 @@ function composeInput(item, stored, handoff, remoteAssignment) {
   if (remote && isMobileControllerInvoke()) result.fromMobileClient = true;
   const fromApp = typeof item[MCP_APP_MESSAGE_GUARD] === 'function';
   const stamped = stampTrustedDeviceLinkQueuedOrigin(
-    fromApp ? result : stampTrustedDesktopQueuedOrigin(result, true),
+    fromApp ? result : stampTrustedDesktopQueuedOrigin(result, remote, { rendererInput, allowPiCommand: false }),
     remote, readDeviceLinkInvokeSourceDevice(),
   );
   if (fromApp) stamped.sourcePlugin = result.sourcePlugin;
@@ -196,6 +201,7 @@ export function createInputQueue(deps) {
   let drainingHold = null;
   let ownerStopping = false;
   let cancelStartupWait;
+  let pluginTaskLifecycle = null;
   let runtime = createRuntime();
 
   function createRuntime() {
@@ -624,6 +630,8 @@ export function createInputQueue(deps) {
       handTerminal: (id, type, error, signals, meta) => coordinator.onTurnEvent(id, type, error, signals, meta),
       onImReservationReleased: id => coordinator.wakeSession(id, 'im-reservation-released'),
       isSessionErrorSuppressed: (id, event) => isSessionErrorSuppressed(coordinator, id, event),
+      onPluginTerminal: (id, execution, event, error, outputId) =>
+        pluginTaskLifecycle?.onSettled(id, execution, pluginTaskOutcome(event, error), outputId),
       onTerminal: (id, type, error, meta, direct, handedOver, terminal) => {
         if (terminal && resumeOrigins.get(id) !== terminal.activeInputClientId) finishGroupInput(terminal);
         if (direct || handedOver) coordinator.wakeSession(id, 'host-turn-settled');
@@ -686,6 +694,7 @@ export function createInputQueue(deps) {
       workerInputs,
       remoteStartupRecovery,
       turnNotificationRegistry, noteQuietArchiveUserAction, takeQuietHandoff,
+      pluginTaskLifecycle: () => pluginTaskLifecycle,
     });
     const coordinator = new AgentInputCoordinator(coordinatorDeps);
     const idleRelease = deps.readClaudeIdleMinutes ? createHostIdleRelease({
@@ -954,7 +963,7 @@ export function createInputQueue(deps) {
         },
         drainHistories: () => executor.drainHistories(),
         behindDurableWrites: (...args) => executor.behindDurableWrites(...args),
-        resetWireNotes: id => executor.resetWireNotes(id),
+        resetWireNotes: (id, deviceNote) => executor.resetWireNotes(id, deviceNote),
         readAutoReviewHistory: id => executor.readAutoReviewHistory(id),
         noteRebuilt: id => executor.noteRecoveryRebuilt(id),
         coordinator: {
@@ -1194,6 +1203,29 @@ export function createInputQueue(deps) {
         return executor.behindDurableWrites(id, label, write);
       },
       taskActionInput: id => readTaskActionInput(id, sessionId => deps.getMaker()?.getSession(sessionId), coordinator),
+      pluginTaskQueue: () => {
+        assertCurrent();
+        if (!deps.persistQueueSnapshot || !deps.loadQueueSnapshot || !deps.getPersistedClientIds || !pluginTaskLifecycle) {
+          throw createIpcError('PRECONDITION_FAILED', 'Durable plugin task queue unavailable');
+        }
+        return createPluginTaskQueue({
+          coordinator, command, flush: flushed, withSessionLock: withSessionRouteLock,
+          current: () => isCurrent() && !ownerStopping && !closing && !profileHold,
+          readExecution(id) {
+            const live = liveSessionOf(id);
+            const generation = live?.getTurnGeneration?.();
+            return live?.instanceId && typeof generation === 'number' && live.isTurnRunning?.() === true
+              ? { instanceId: live.instanceId, generation } : null;
+          },
+          enqueue: (id, item, handoff) => withInputAttempt(() => api.enqueue(id, item, handoff)),
+          abort: (id, guard) => {
+            guard();
+            autoResume.resetForExplicitStop(id);
+            rollover?.cancelRecovery(id);
+            return abortSession(id, guard);
+          },
+        });
+      },
       schedulerQueue: () => ({ ...scheduleBridge,
         ensureQueueRestored: id => command(id, () => coordinator.isQueueRestored(id)),
         isSessionBusy: id => { assertCurrent(); return scheduleBridge.isSessionBusy(id); },
@@ -1709,7 +1741,7 @@ export function createInputQueue(deps) {
           return caller ? { ...projection, inputDeliveryVersion: 1, accepted: true } : projection;
         };
         const enqueue = async (state, routeSignal) => {
-          const readOptions = handoff ? { forHandoff: true, ...(handoff.feishuCard && { forFeishuCard: true }) } : ordinaryInput ? { forUserInput: true } : undefined;
+          const readOptions = handoff ? { forHandoff: true, ...(handoff.feishuCard && { forFeishuCard: true }), ...(handoff.privateTopic && { forPrivateTopicHandoff: true }) } : ordinaryInput ? { forUserInput: true } : undefined;
           const candidate = claimsRemoteAssignment || assertCompanionInput ? await deps.readSession(id, readOptions) : undefined;
           const check = () => assertAdmitted(state);
           const checkCompanion = stored => {
@@ -1768,14 +1800,15 @@ export function createInputQueue(deps) {
           }
           assertHostProductTaskSupported(stored.source);
           await awaitPreviousWriterSnapshot(id, state, admission, check);
-          const queued = composeInput(item, stored, handoff, remoteAssignment);
+          const queued = composeInput(item, stored, handoff, remoteAssignment,
+            !schedulerContinuation && userInputOptions?.[DEVICE_INPUT_ORIGIN] === 'local');
           if (assertCompanionInput || (stored.orcaRemoteLead && assertDeliveryAccess && item.durableDelivery === true)) {
             if (item.clientId.length > 256) throwIpcError('INVALID_PARAMS', 'Invalid clientId');
             queued.durableDelivery = true;
           }
           if (handoff) bindTaskActionInput(id, queued, handoff.taskActionDeliveryGuard);
           if (ssh) queued.createOpts.remoteHostId = ssh.authority.remoteHostId;
-          const prepared = await prepareAttachments(id, queued, admission);
+          const prepared = await prepareAttachments(id, queued, admission, undefined, handoff?.assertTaskPending);
           if (schedulerContinuation) {
             prepared.item.origin = schedulerContinuation.origin;
             if (schedulerContinuation.inheritTargetPlanMode) {
@@ -2091,7 +2124,7 @@ export function createInputQueue(deps) {
           assertExpectedClearBoundary(id, expectedClearBoundary);
           const stored = await deps.readSession(id);
           if (stored.remoteHostId) assertHostTaskExecutionSupported(stored);
-          const composed = composeInput(item, stored, control?.handoff);
+          const composed = composeInput(item, stored, control?.handoff, undefined, options?.[DEVICE_INPUT_ORIGIN] === 'local');
           const storedRow = () => coordinator.getQueueControlSnapshot(id).pendingQueue.find(row => row.clientId === item.clientId);
           const missingRowDelivered = async () => coordinator.getProjection(id).steeringQueueClientIds.includes(item.clientId)
             || (await deps.getPersistedClientIds?.(id, [item.clientId]))?.has(item.clientId) === true;
@@ -2235,7 +2268,7 @@ export function createInputQueue(deps) {
             (updated, previous) => {
               const stamped = remote
                 ? stampTrustedDeviceLinkQueuedOrigin(
-                    stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(updated, mobile), true, true),
+                    stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(updated, mobile), true, { preserveSemanticOrigin: true }),
                     true,
                     source,
                   )
@@ -2305,7 +2338,7 @@ export function createInputQueue(deps) {
             const edit = () => coordinator.updateContentWithResult(id, clientId, prepared.item, (updated, previous) => {
               const stamped = remote
                 ? stampTrustedDeviceLinkQueuedOrigin(
-                    stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(updated, mobile), true, true),
+                    stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(updated, mobile), true, { preserveSemanticOrigin: true }),
                     true,
                     source,
                   )
@@ -2367,13 +2400,14 @@ export function createInputQueue(deps) {
         return mutate(id, () => coordinator.move(id, clientId, index, anchor), parseControlBoundary(id, options));
       },
       async setHold(id, clientId, options) {
+        const releaseClientId = clientId === null ? requireQueueHoldReleaseClientId(options) : undefined;
         const expected = readExpectedClearBoundary(options);
         const assertAuthorized = options?.assertAuthorized;
         await assertAuthorized?.();
         return mutate(id, async () => {
           await assertAuthorized?.();
           assertExpectedClearBoundary(id, expected);
-          return clientId === null ? coordinator.releaseHold(id) : coordinator.hold(id, clientId);
+          return clientId === null ? coordinator.releaseHold(id, releaseClientId) : coordinator.hold(id, clientId);
         });
       },
       setExpandedLocal(id, expanded, opts, check) {
@@ -2757,6 +2791,10 @@ export function createInputQueue(deps) {
   }
   const api = Object.fromEntries(Object.keys(runtime).map(name => [name, (...args) => runtime[name](...args)]));
   api.bindCancelStartupWait = cancel => { cancelStartupWait = cancel; };
+  api.bindPluginTaskLifecycle = hooks => {
+    pluginTaskLifecycle = hooks;
+    return () => { if (pluginTaskLifecycle === hooks) pluginTaskLifecycle = null; };
+  };
   api.beginStop = () => {
     ownerStopping = true;
     deps.maintenance?.invalidate();
@@ -2769,6 +2807,7 @@ export function createInputQueue(deps) {
       if (releasing) await releasing;
       await runtime.dispose();
     } finally {
+      pluginTaskLifecycle = null;
       deps.disposeTurnSettlements?.();
       profileHold = null;
       runtime = createRuntime();

@@ -102,6 +102,14 @@ export function InlineQueueSection({
   const hasBlockingQueueLock = hasBlockingQueueInteractionLock(projection.queueInteractionLocks);
   const showPausedBanner = (projection.queuePaused && !onlyHiddenPendingQueue)
     || (executionPaused && hasVisiblePendingQueue);
+  const visibleQueue = (pendingQueue ?? []).filter((item) => !isHiddenPendingQueueClientId(item.clientId));
+  const heldCount = projection.queueHoldPerMessage === true
+    ? visibleQueue.filter((item) => item.held === true).length
+    : 0;
+  const showHeldNotice = heldCount > 0
+    && heldCount === visibleQueue.length
+    && !effectiveQueuePaused
+    && !projection.queueAbortPending;
   const showSteerUnsupportedNotice = projection.steerUnsupported === true
     && hasVisiblePendingQueue
     && isRunning === true
@@ -112,6 +120,7 @@ export function InlineQueueSection({
     || !!projection.credentialSwitchWait
     || projection.queueAbortPending
     || showPausedBanner
+    || showHeldNotice
     || showSteerUnsupportedNotice;
   if (!hasBanner) return null;
 
@@ -309,7 +318,12 @@ export function InlineQueueSection({
           <ActivityIndicator color={colors.textTertiary} size="small" />
           <Text style={styles.bannerText}>{t('message.queue.aborting')}</Text>
         </View>
-      ) : showPausedBanner && !autoContinue ? pausedRow : showSteerUnsupportedNotice ? (
+      ) : showPausedBanner && !autoContinue ? pausedRow : showHeldNotice ? (
+        <View style={styles.banner} testID="queue.inline.heldNotice">
+          <Pause color={colors.textTertiary} size={iconSize.sm} strokeWidth={iconStroke.regular} />
+          <Text style={styles.bannerText}>{t('message.queue.heldCount', { n: heldCount })}</Text>
+        </View>
+      ) : showSteerUnsupportedNotice ? (
         <Text style={styles.steerUnsupportedNotice} testID="queue.inline.steerUnsupportedNotice">
           {t('message.queue.steerUnsupportedNotice')}
         </Text>

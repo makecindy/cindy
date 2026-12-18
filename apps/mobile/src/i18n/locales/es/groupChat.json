@@ -845,7 +845,10 @@
     "loadReactorsFailed": "No se pudo cargar quién reaccionó",
     "unknownMember": "Miembro",
     "you": "Tú",
-    "formerMember": "Exmiembro"
+    "formerMember": "Exmiembro",
+    "remaining_many": "y {{count}} personas más",
+    "remaining_one": "y {{count}} persona más",
+    "remaining_other": "y {{count}} personas más"
   },
   "failureHint": {
     "title": "Respuestas fallidas",

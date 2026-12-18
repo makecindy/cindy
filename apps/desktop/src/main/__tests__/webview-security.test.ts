@@ -1030,6 +1030,11 @@ describe('installGhostGuestNavigationHandlers(Ghost settingsHtml / panel 共用�
     };
   }
 
+  it('installs the edit menu only for guests with an instance and attach receipt', () => {
+    expect(makeHarness().guest.listenerCount('context-menu')).toBe(0);
+    expect(makeHarness('_ns__acme__xd-sites').guest.listenerCount('context-menu')).toBe(1);
+  });
+
   it('does not navigate or record a gesture after its attached instance is replaced', () => {
     const harness = makeHarness('_ns__acme__xd-sites');
     const url = 'https://example.invalid/control';

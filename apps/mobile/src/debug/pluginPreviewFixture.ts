@@ -9,7 +9,7 @@ export function pluginPreviewFixture(channel: string, args: unknown[]): unknown 
   if (request.collectionId === 'plugin-results' && request.resourceRef?.id === JSON.stringify(['qa-preview', 'qa-preview-card'])) {
     if (!['editor', 'canvas'].includes(request.actionId ?? '')) throw new Error('UNKNOWN_QA_ACTION');
     intent = { id: String(++sequence), pluginId: PREVIEW_FIXTURE_PLUGIN, ghostName: 'Preview QA', kind: 'preview',
-      url: `http://localhost:1234/${request.actionId}/index.html` };
+      url: `http://localhost:1234/${request.actionId}/index.html${request.actionId === 'canvas' ? '?cindyView=immersive&cindyTitle=Play' : ''}` };
     return { effects: [] };
   }
   if (request.resourceRef?.id !== PREVIEW_FIXTURE_PLUGIN) return undefined;

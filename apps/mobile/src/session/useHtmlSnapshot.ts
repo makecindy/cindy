@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import { AppState } from 'react-native';
+import native from '../../modules/cindy-html-preview/src/CindyHtmlPreviewModule';
 import type { WebViewNavigation } from 'react-native-webview/lib/WebViewTypes';
 import type { HtmlPreviewProgress, MobileHtmlPreview, PrepareMobileHtmlPreview } from './mobileHtmlPreview';
 import { htmlSnapshotLocation } from './htmlDirectorySnapshot';
@@ -14,8 +15,12 @@ export function useHtmlSnapshot(absPath: string, enabled: boolean, prepare: Prep
     preview?: MobileHtmlPreview; error?: unknown; path?: string; prepare?: PrepareMobileHtmlPreview; epoch?: number;
     progress?: HtmlPreviewProgress;
   }>({});
+  const painted = useRef<MobileHtmlPreview | undefined>(undefined);
+  const canResume = useEffectEvent(() => !!result.preview && painted.current === result.preview);
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'inactive') return;
+      if (state === 'background' && native?.retainsPreviewOnBackground && canResume()) return;
       setForeground(state === 'active');
     });
     return () => subscription.remove();
@@ -24,6 +29,10 @@ export function useHtmlSnapshot(absPath: string, enabled: boolean, prepare: Prep
     setResult({});
     if (!enabled || !foreground) {
       setEpoch(0);
+      return;
+    }
+    if (AppState.currentState === 'background') {
+      setForeground(false);
       return;
     }
     const controller = new AbortController();
@@ -58,13 +67,23 @@ export function useHtmlSnapshot(absPath: string, enabled: boolean, prepare: Prep
     });
     return () => {
       controller.abort();
+      painted.current = undefined;
       if (navigation.current?.preview === preview) navigation.current = null;
       void preview?.close().catch(() => {});
     };
   }, [absPath, enabled, foreground, prepare, epoch]);
   const current = enabled && foreground && result.path === absPath && result.prepare === prepare && result.epoch === epoch;
+  const token = current ? result.preview?.serverToken : undefined;
+  useEffect(() => {
+    if (!token || !native?.retainsPreviewOnBackground) return;
+    const subscription = native.addListener('previewLost', event => {
+      if (event.token === token) setEpoch(value => value + 1);
+    });
+    return () => subscription.remove();
+  }, [token]);
   return {
     preview: current ? result.preview : undefined,
+    onReady: () => { painted.current = result.preview; },
     error: current ? result.error : undefined,
     progress: current ? result.progress : undefined,
     onNavigationStateChange: (preview: MobileHtmlPreview, state: Pick<WebViewNavigation, 'url'>) => {

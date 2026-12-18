@@ -38,6 +38,7 @@ import type { BotGroupDetail, BotGroupMessageView, BotGroupThreadSummary } from 
 import { closeTab } from '../../store';
 import { openGroupThreadTab } from '../../lib/openTopicTab';
 import type { TabKindBodyProps } from '../../types';
+import { settleUserSidebarOpen } from '@/features/right-sidebar/lib/sidebarTabLimit';
 
 type GroupDetailListener = (group: BotGroupDetail | null) => void;
 
@@ -425,7 +426,7 @@ export function GroupThreadListTabBody({
         members: group?.members,
         t,
       });
-      void openGroupThreadTab({ groupId, rootId, focusMessageId, title });
+      void settleUserSidebarOpen(openGroupThreadTab({ groupId, rootId, focusMessageId, title }));
     },
     [group?.members, group?.threads, groupId, t],
   );
