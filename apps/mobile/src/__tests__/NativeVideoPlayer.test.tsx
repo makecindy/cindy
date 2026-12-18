@@ -11,6 +11,7 @@ const h = vi.hoisted(() => ({
   log: vi.fn(),
   health: vi.fn(),
   lifecycle: new Set<(state: string) => void>(),
+  appState: 'active',
 }));
 
 function createPlayer() {
@@ -39,7 +40,7 @@ vi.mock('react-native', () => {
   const box = ({ children, testID }: any) => el('div', { 'data-testid': testID }, children);
   return {
     AppState: {
-      currentState: 'active',
+      get currentState() { return h.appState; },
       addEventListener: (_name: string, listener: (state: string) => void) => {
         h.lifecycle.add(listener);
         return { remove: () => h.lifecycle.delete(listener) };
@@ -115,6 +116,7 @@ beforeEach(() => {
   h.players.length = 0;
   h.log.mockClear();
   h.health.mockClear();
+  h.appState = 'active';
   container = document.createElement('div');
   root = createRoot(container);
 });
@@ -198,6 +200,38 @@ describe('NativeVideoPlayer', () => {
     h.frame();
     expect(player.play).toHaveBeenCalledOnce();
     act(() => player.emit('statusChange', { status: 'readyToPlay' }));
+    expect(player.play).toHaveBeenCalledOnce();
+  });
+
+  it.each(['frameFirst', 'frameLast'])('starts when the download completes before playback is eligible (%s)', mode => {
+    const url = 'http://127.0.0.1:5678/' + 'e'.repeat(43);
+    const player = render({ url, visible: true, autoPlay: true });
+    player.duration = 10;
+    player.currentTime = 0;
+    act(() => player.emit('statusChange', { status: 'loading' }));
+    if (mode === 'frameFirst') h.frame();
+    reportPeerPlaybackRange(url, 0, 99, 1000, 100);
+    act(() => vi.advanceTimersByTime(500));
+    reportPeerPlaybackRange(url, 100, 999, 1000, 100);
+    expect(player.play).toHaveBeenCalledTimes(mode === 'frameFirst' ? 1 : 0);
+    h.frame();
+    expect(player.play).toHaveBeenCalledOnce();
+  });
+
+  it('starts after returning to the foreground when it became eligible while inactive', () => {
+    const url = 'http://127.0.0.1:5678/' + 'f'.repeat(43);
+    const player = render({ url, visible: true, autoPlay: true });
+    player.duration = 10;
+    player.currentTime = 0;
+    act(() => player.emit('statusChange', { status: 'loading' }));
+    h.frame();
+    h.appState = 'inactive';
+    reportPeerPlaybackRange(url, 0, 99, 1000, 100);
+    act(() => vi.advanceTimersByTime(500));
+    reportPeerPlaybackRange(url, 100, 299, 1000, 100);
+    expect(player.play).not.toHaveBeenCalled();
+    h.appState = 'active';
+    h.lifecycle.forEach(listener => listener('active'));
     expect(player.play).toHaveBeenCalledOnce();
   });
 
