@@ -11,6 +11,7 @@ import { GestureDetector } from '@/platform/gestureHandler';
 import { RemoteSessionStoreSubscriptionGate } from './remoteSessionStore';
 import { sessionPaneLayout } from './sessionPaneLayout';
 import { isPaneDetailRoute } from './taskListNavigationPolicy';
+import { usePersistentTaskSidebarWidth } from './usePersistentTaskSidebarWidth';
 import { PaneEdgeInsetProvider, useSessionPaneDivider } from './SessionPaneDivider';
 
 const PaneLayoutContext = createContext<ReturnType<typeof sessionPaneLayout> | null>(null);
@@ -75,13 +76,19 @@ export function ResidentHomeListProvider({ children }: { children: ReactNode }) 
     setEntry(current => current?.owner === owner ? null : current);
   }, []);
   const context = useMemo(() => ({ persistent, mounted, publish, unpublish, host }), [persistent, publish, unpublish]);
-  const widthPreference = useMemo(() => ({ width: sidebarWidth, setWidth: setSidebarWidth }), [sidebarWidth]);
+  const { beginResize, commitWidth } = usePersistentTaskSidebarWidth(Platform.OS === 'android' && persistent, setSidebarWidth);
+  const resizeSidebar = useCallback((width: number) => {
+    beginResize();
+    setSidebarWidth(width);
+  }, [beginResize]);
+  const widthPreference = useMemo(() => ({ width: sidebarWidth, setWidth: resizeSidebar }), [sidebarWidth, resizeSidebar]);
   useLayoutEffect(() => {
     mounted.current = !!entry;
   }, [entry]);
   const divider = useSessionPaneDivider({
     enabled: visible && !homeRoute, width: paneLayout.sidebarWidth, bounds: paneLayout.resizeBounds ?? null,
-    left: paneLayout.detail.x, top: geometry.insets.top, bottom: geometry.insets.bottom, onResize: setSidebarWidth,
+    left: paneLayout.detail.x, top: geometry.insets.top, bottom: geometry.insets.bottom, onResize: resizeSidebar,
+    onStartResize: beginResize, onResizeCommitted: commitWidth,
   });
   return <SidebarWidthContext.Provider value={widthPreference}>
     <PaneLayoutContext.Provider value={paneLayout}><Context.Provider value={context}>

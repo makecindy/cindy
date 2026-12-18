@@ -17,6 +17,11 @@ const state = vi.hoisted(() => ({
   deferMeasure: false, measurements: [] as (() => void)[], stableNativeRefs: false,
   platform: 'android', reduceMotion: true as boolean | null, segments: ['devices'], width: 1000, anchorWidth: 1000, mounts: 0, unmounts: 0,
 }));
+const sidebarStorage = vi.hoisted(() => ({
+  getItem: vi.fn(async (_key: string): Promise<string | null> => null),
+  setItem: vi.fn(async (_key: string, _value: string): Promise<void> => undefined),
+}));
+vi.mock('@react-native-async-storage/async-storage', () => ({ default: sidebarStorage }));
 vi.mock('expo-constants', () => ({ default: { executionEnvironment: 'standalone' }, ExecutionEnvironment: { StoreClient: 'storeClient' } }));
 vi.mock('@/platform/gestureHandler', () => ({ GestureDetector: ({ children }: any) => children, Gesture: { Pan: () => {
   const pan = state.pan = { handlers: {}, config: {} } as typeof state.pan;
@@ -137,6 +142,8 @@ afterEach(() => {
   state.deferMeasure = false; state.measurements = []; state.stableNativeRefs = false;
   state.divider = null; state.pan = { handlers: {}, config: {} };
   state.appState = 'active';
+  sidebarStorage.getItem.mockReset().mockResolvedValue(null);
+  sidebarStorage.setItem.mockReset().mockResolvedValue(undefined);
   expect(state.loops.size).toBe(0);
   expect(state.appListeners.size).toBe(0);
 });
@@ -259,6 +266,111 @@ it('drags both panes together, clamps the bounds and retains width through route
   expect(state.mounts).toBe(1);
   expect(state.unmounts).toBe(0);
 });
+function mountSavedAndroidTaskWidth() {
+  vi.stubEnv('EXPO_OS', 'android');
+  state.platform = 'android';
+  state.segments = ['sessions', '[sessionId]'];
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  roots.push(root);
+  function Probe() {
+    const pane = useSessionPaneLayout();
+    return <i data-current-width={pane.sidebarWidth} />;
+  }
+  const render = async () => act(async () => root.render(<ResidentHomeListProvider><Probe /></ResidentHomeListProvider>));
+  return { host, render, width: () => Number(host.querySelector('[data-current-width]')?.getAttribute('data-current-width')) };
+}
+
+it('restores the Android persistent column after a fresh root mount, using the current safe window', async () => {
+  sidebarStorage.getItem.mockResolvedValue('365');
+  const pane = mountSavedAndroidTaskWidth();
+  await pane.render();
+  expect(pane.width()).toBe(365);
+  expect(sidebarStorage.getItem).toHaveBeenCalledTimes(1);
+
+  state.width = 600;
+  await pane.render();
+  expect(pane.width()).toBe(0);
+  expect(sidebarStorage.setItem).not.toHaveBeenCalled();
+
+  state.width = 1000;
+  await pane.render();
+  expect(pane.width()).toBe(365);
+  expect(sidebarStorage.getItem).toHaveBeenCalledTimes(1);
+});
+
+it('persists Android divider gestures only on a successful release, and saves accessibility adjustments', async () => {
+  const pane = mountSavedAndroidTaskWidth();
+  await pane.render();
+  act(() => state.pan.handlers.onStart());
+  for (const translationX of [-15, -35, -55]) {
+    act(() => state.pan.handlers.onUpdate({ translationX }));
+  }
+  expect(pane.width()).toBe(345);
+  expect(sidebarStorage.setItem).not.toHaveBeenCalled();
+  act(() => state.pan.handlers.onFinalize({}, false));
+  expect(pane.width()).toBe(400);
+  expect(sidebarStorage.setItem).not.toHaveBeenCalled();
+
+  act(() => state.pan.handlers.onStart());
+  await act(async () => {
+    state.pan.handlers.onEnd({ translationX: -55 });
+    state.pan.handlers.onFinalize({}, true);
+  });
+  expect(sidebarStorage.setItem.mock.calls.map(([,value]) => value)).toEqual(['345']);
+  await act(async () => state.divider.onAccessibilityAction({ nativeEvent: { actionName: 'increment' } }));
+  expect(sidebarStorage.setItem.mock.calls.map(([,value]) => value)).toEqual(['345', '369']);
+});
+
+it('does not let late Android width hydration take over an ongoing drag', async () => {
+  let finishRead!: (value: string | null) => void;
+  sidebarStorage.getItem.mockImplementation(() => new Promise(resolve => { finishRead = resolve; }));
+  const pane = mountSavedAndroidTaskWidth();
+  await pane.render();
+  act(() => state.pan.handlers.onStart());
+  await act(async () => finishRead('310'));
+  expect(pane.width()).toBe(400);
+  await act(async () => state.pan.handlers.onEnd({ translationX: -39 }));
+  expect(sidebarStorage.setItem.mock.calls.map(([,value]) => value)).toEqual(['361']);
+});
+
+it('serializes Android divider writes so a slow first save cannot overwrite a later adjustment', async () => {
+  let completeFirst!: () => void;
+  sidebarStorage.setItem.mockImplementationOnce(() => new Promise(resolve => { completeFirst = resolve; }));
+  const pane = mountSavedAndroidTaskWidth();
+  await pane.render();
+  await act(async () => state.divider.onAccessibilityAction({ nativeEvent: { actionName: 'decrement' } }));
+  await act(async () => state.divider.onAccessibilityAction({ nativeEvent: { actionName: 'decrement' } }));
+  expect(pane.width()).toBe(352);
+  expect(sidebarStorage.setItem.mock.calls.map(([,value]) => value)).toEqual(['376']);
+  await act(async () => completeFirst());
+  expect(sidebarStorage.setItem.mock.calls.map(([,value]) => value)).toEqual(['376', '352']);
+});
+
+it('does not read a persisted column width on mobile single-column pages or iOS', async () => {
+  const pane = mountSavedAndroidTaskWidth();
+  state.width = 600;
+  await pane.render();
+  expect(sidebarStorage.getItem).not.toHaveBeenCalled();
+  state.platform = 'ios';
+  vi.stubEnv('EXPO_OS', 'ios');
+  state.width = 1000;
+  await pane.render();
+  expect(sidebarStorage.getItem).not.toHaveBeenCalled();
+});
+
+it('ignores a damaged Android sidebar preference and does not persist a drag through changed bounds', async () => {
+  sidebarStorage.getItem.mockResolvedValue('{"width":365}');
+  const pane = mountSavedAndroidTaskWidth();
+  await pane.render();
+  expect(pane.width()).toBe(400);
+  act(() => state.pan.handlers.onStart());
+  state.width = 800;
+  await pane.render();
+  await act(async () => state.pan.handlers.onEnd({ translationX: -30 }));
+  expect(sidebarStorage.setItem).not.toHaveBeenCalled();
+});
+
 it('shares one task-list width between the side column and the floating drawer', () => {
   state.platform = 'ios'; state.segments = ['sessions', '[sessionId]'];
   let layout: ReturnType<typeof useSessionPaneLayout>;
