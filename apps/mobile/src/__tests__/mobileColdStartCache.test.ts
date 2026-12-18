@@ -126,6 +126,24 @@ it('merges a late disk snapshot per engine without overriding a live clear or a 
   expect(getNewSessionHostDefaults(device)?.byAgent).toEqual({ codex: { ...codex, model: 'fresh' }, pi: null });
 });
 
+it('keeps the saved model route when memory was written before hydration without one', async () => {
+  const codex = { agentKind: agent, model: model.id, providerId: 'source', effort: 'high' } as const;
+  cacheNewSessionHostDefaults({ deviceId: device, byAgent: { codex }, selectedModelGroup: { type: 'route', id: 'saved' } }, null);
+  await flushColdStartCache();
+  await activateColdStartScope('', '');
+  clearNewSessionHostDefaults();
+  const reading = activateColdStartScope(owner, 'official');
+  cacheNewSessionHostDefaults({ deviceId: device, byAgent: { pi: null } }, null);
+  await reading;
+  const expected = getNewSessionHostDefaults(device);
+  expect(expected?.selectedModelGroup).toEqual({ type: 'route', id: 'saved' });
+  const refreshed = cacheNewSessionHostDefaults({ deviceId: device, byAgent: { codex } }, expected);
+  expect(refreshed.selectedModelGroup).toEqual({ type: 'route', id: 'saved' });
+  await flushColdStartCache();
+  await start();
+  expect(getNewSessionHostDefaults(device)?.selectedModelGroup).toEqual({ type: 'route', id: 'saved' });
+});
+
 it('does not serve or write persisted capabilities while no account is signed in', async () => {
   const caps = { availableModels: [model], effortLevels: [], permissionModes: [], hasFastMode: true, planModeSupported: true };
   commitAgentCapabilities(device, agent, getAgentCapabilitiesGeneration(device), caps, payload);

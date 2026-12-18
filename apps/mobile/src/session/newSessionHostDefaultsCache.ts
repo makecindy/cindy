@@ -64,8 +64,10 @@ export function cacheNewSessionHostDefaults(
       }
     }
   }
-  const modelGroupChangedDuringRead =
-    current && current !== expected && current.selectedModelGroup !== expected?.selectedModelGroup;
+  // An unset in-memory route is not a change: `expected` may carry the disk route merged in after hydration.
+  const modelGroupChangedDuringRead = current && current !== expected
+    && current.selectedModelGroup !== undefined
+    && current.selectedModelGroup !== expected?.selectedModelGroup;
   const selectedModelGroup = modelGroupChangedDuringRead
     ? current.selectedModelGroup
     : next.selectedModelGroup !== undefined
