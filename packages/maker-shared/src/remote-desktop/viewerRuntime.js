@@ -364,12 +364,18 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     const text = keyboardInput.value.replace(keyboardSentinel, "");
     if (text) {
       let chunk = "";
+      let encodedLength = 0;
       for (const character of text) {
-        if (chunk.length + character.length > 4096) {
+        const size = /[\u0000-\u001f\ud800-\udfff]/u.test(character)
+          ? 6
+          : character === '"' || character === "\\" ? 2 : character.length;
+        if (chunk.length + character.length > 4096 || encodedLength + size > 8192) {
           queue({ kind: "text", text: chunk });
           chunk = "";
+          encodedLength = 0;
         }
         chunk += character;
+        encodedLength += size;
       }
       if (chunk) queue({ kind: "text", text: chunk });
       flush();
@@ -1169,6 +1175,38 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       scheduleDirectFlush(!coalesced);
     }
   }
+  const MAX_INPUT_JSON_UNITS = 16_384;
+  const MAX_INPUT_PAYLOAD_BYTES = 32_768 - 128;
+  function utf8Bytes(text) {
+    let bytes = 0;
+    for (let i = 0; i < text.length; i++) {
+      const code = text.charCodeAt(i);
+      if (code < 0x80) bytes += 1;
+      else if (code < 0x800) bytes += 2;
+      else if (code >= 0xd800 && code <= 0xdbff && i + 1 < text.length) {
+        bytes += 4;
+        i++;
+      } else bytes += 3;
+    }
+    return bytes;
+  }
+  function takeInputBatch(pasteAt) {
+    const limit = Math.min(64, pasteAt < 0 ? pending.length : pasteAt);
+    if (limit > 1 && pending.some((event) => event.kind === "text")) {
+      let units = 1;
+      let bytes = 1;
+      let boundary = 0;
+      for (let i = 0; i < limit; i++) {
+        if (pending[i].kind === "text" || pending[i - 1]?.kind === "text") boundary = i;
+        const serialized = JSON.stringify(pending[i]);
+        units += serialized.length + 1;
+        bytes += utf8Bytes(serialized) + 1;
+        if (boundary && (units > MAX_INPUT_JSON_UNITS || bytes > MAX_INPUT_PAYLOAD_BYTES))
+          return pending.splice(0, boundary);
+      }
+    }
+    return pending.splice(0, limit);
+  }
   let tapRelease = null;
   function flush() {
     if (!pending.length || hostPaste) return;
@@ -1193,7 +1231,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       return;
     }
     if (!pasteOnHost && pc?.connectionState === "connected" && dc?.readyState === "open" && dc.bufferedAmount >= 16384) return;
-    const events = pending.splice(0, pasteAt < 0 ? 64 : Math.min(64, pasteAt));
+    const events = takeInputBatch(pasteAt);
     const fieldTap = tapRelease !== null && events.at(-1) === tapRelease;
     if (fieldTap) tapRelease = null;
     if (directChannelReady()) {
@@ -1216,6 +1254,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           lastChannelSequence = sequence;
           if (fieldTap) post({ type: "fieldTap", sequence });
         }
+        if (pending.length) pendingSince = performance.now();
       } catch {
         pending = [];
         control = false;
@@ -1256,13 +1295,14 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     if (hostPaste || pending.some((event) => event.kind === "hostPaste")) {
       pending = [];
       if (hostPaste) hostPaste.modifiers = [];
-      forgetKeys();
     }
+    forgetKeys();
     if (control) {
       queue({ kind: "release" });
       flush();
     }
     heldMouse.clear();
+    wheelRestX = wheelRestY = 0;
     resetWheel();
     updateMouseButtons();
     drag = false;
@@ -1293,6 +1333,8 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       e.preventDefault();
       if (!control || !showMouseButtons || heldMouse.has(button)) return;
       clearTimeout(hold);
+      if (start) start.usedMouseButton = true;
+      if (nativeTouchpad?.down) nativeTouchpad.usedMouseButton = true;
       if (!e.nativeInput) el.setPointerCapture(e.pointerId);
       heldMouse.set(button, e.pointerId);
       pressPoint = { x: cx, y: cy };
@@ -1576,7 +1618,8 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
             zoom,
             anchor: point(next, false),
           };
-        if (Date.now() - multi.candidate.at >= 40) {
+        const centeredPinch = !multi.kind && span >= 2 * pinchSlop && span > 4 * travel;
+        if (centeredPinch || Date.now() - multi.candidate.at >= 40) {
           if (multi.kind === "scroll") {
             multi.d = multi.candidate.d;
             multi.zoom = multi.candidate.zoom;
@@ -1667,7 +1710,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
   }
   const SECOND_FINGER_GRACE_MS = 50;
   function beginMobileDrag() {
-    if (!start || drag || !control || mode === "pan" || pointers.size !== 1 || heldMouse.size)
+    if (!start || start.usedMouseButton || drag || !control || mode === "pan" || pointers.size !== 1 || heldMouse.size)
       return false;
     if (mode === "touch") {
       if (!insideDesktop(start)) return false;
@@ -1717,7 +1760,10 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
     if (pointers.size === 1) {
       cursorNeedsEntry = true;
-      start = { x: e.clientX, y: e.clientY, time: performance.now() };
+      start = {
+        x: e.clientX, y: e.clientY, time: performance.now(),
+        usedMouseButton: heldMouse.size > 0,
+      };
       last = start;
       moved = false;
       hold = setTimeout(() => {
@@ -1854,6 +1900,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       drag = false;
     } else if (
       start &&
+      !start.usedMouseButton &&
       !moved &&
       control &&
       mode !== "pan" &&
@@ -1893,7 +1940,9 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       "wheel",
       (e) => {
         e.preventDefault();
-        if (!control) {
+        const local = desktopPoint(e);
+        const picture = shown ?? layout();
+        if (!control || deviceTouch || desktopPan || !insideDesktop(local, picture)) {
           wheelRestX = wheelRestY = 0;
           return;
         }
@@ -1906,6 +1955,12 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         wheelRestX = sx - wx;
         wheelRestY = sy - wy;
         if (!wx && !wy) return;
+        const target = point(local, true, picture);
+        if (pending.at(-1)?.kind !== "scroll" || cx !== target.x || cy !== target.y) {
+          cx = target.x;
+          cy = target.y;
+          queue({ kind: "move", x: cx, y: cy }, true);
+        }
         queue({
           kind: "scroll",
           dx: Math.max(-2000, Math.min(2000, wx)),
@@ -1956,7 +2011,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     flush();
   }
   function clipboardShortcut(e, code) {
-    if (!config.desktop || e.altKey) return false;
+    if (!config.desktop || e.altKey || (e.ctrlKey && e.metaKey)) return false;
     const shiftInsertPaste =
       clipboardModifier === "control" &&
       e.shiftKey &&
@@ -1995,13 +2050,9 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
         post({ type: "releaseFocus" });
         return;
       }
-      if (
-        document.activeElement !== keyboardInput ||
-        e.isComposing ||
-        composing
-      )
-        return;
+      if (document.activeElement !== keyboardInput) return;
     }
+    if (e.isComposing || (composing && document.activeElement === keyboardInput)) return;
     if (
       (config.desktop || keyboardEnabled) &&
       document.activeElement === keyboardInput &&
@@ -2029,10 +2080,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
     listen(document, "focusin", () => {
       resumeKeyboard = false;
     });
-    listen(keyboardInput, "blur", () => {
-      forgetKeys();
-      release();
-    });
+    listen(keyboardInput, "blur", release);
   }
   listen(window, "blur", () => {
     resumeKeyboard = false;
@@ -2902,7 +2950,7 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       case "nativeTouchpad": {
         if (!nativeMouseControls || !control) break;
         if (message.phase === "start") {
-          nativeTouchpad = { down: true };
+          nativeTouchpad = { down: true, usedMouseButton: heldMouse.size > 0 };
           break;
         }
         if (message.phase === "end") {
@@ -2913,7 +2961,10 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
           break;
         }
         if (message.tap === true) {
-          if (!heldMouse.size) { click(); flush(); }
+          if (!heldMouse.size && !(nativeTouchpad?.down && nativeTouchpad.usedMouseButton)) {
+            click();
+            flush();
+          }
           break;
         }
         if (!Number.isFinite(message.dx) || !Number.isFinite(message.dy)) break;
@@ -3272,6 +3323,8 @@ export function mountRemoteDesktopViewer(root, postMessage, config) {
       case "ack":
         if (sending && message.epoch === epoch && message.sequence === seq) {
           sending = false;
+          if (pending.length && performance.now() - pendingSince < 2000)
+            pendingSince = performance.now();
           if (nativeVideoActive && control) flush();
         }
         break;

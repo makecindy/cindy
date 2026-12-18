@@ -156,6 +156,8 @@
     "remoteStopUnreachable": "遠端電腦暫時無法回應，背景任務沒有停止，請稍後重試"
   },
   "renderer": {
+    "sourcePeer": "{{name}} 的 Cindy 傳來",
+    "sourcePeerUnnamed": "一則 Cindy 訊息",
     "sourceLocalApp": "由本機應用程式「{{name}}」傳送",
     "sourceLocalAppId": "應用程式 ID：{{id}}",
     "failedSamplingAttempt": "此回覆未完成，內容僅供參考。",

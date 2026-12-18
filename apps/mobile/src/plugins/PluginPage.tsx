@@ -648,7 +648,7 @@ export function PluginPage({
               method: "GET",
             });
           }}
-          readPreview={(url, offset, revision) => {
+          readPreview={(url, offset, revision, options) => {
             const call = request.current;
             if (!call || !focusedRef.current)
               return Promise.reject(new Error("PLUGIN_PAGE_CLOSED"));
@@ -656,6 +656,7 @@ export function PluginPage({
               intentId: nativeIntent.id,
               url,
               offset,
+              ...options,
               ...(revision ? { revision } : {}),
             });
           }}

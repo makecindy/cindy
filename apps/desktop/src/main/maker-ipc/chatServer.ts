@@ -1774,6 +1774,7 @@ function createChatServer(
               }
               if (change.type === 'conversation.list.changed') personalList.merge(change.data);
               if (change.type === 'preference.changed' && typeof change.entityId === 'string') deps.onAccountPreferenceChanged?.(change.entityId);
+              if (change.type === 'inbox.changed') deps.onPeerInboxChanged?.();
               if (change.type === 'conversation.updated' && typeof change.entityId === 'string') {
                 const state = roomUpdates.get(change.entityId) ?? { dissolved: false };
                 if (change.data?.dissolvedAt) state.dissolved = true;
