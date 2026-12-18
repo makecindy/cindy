@@ -28,6 +28,7 @@ import {
 import type { PastedTextRange, SlashCommandRange } from '@/lib/imageRef';
 
 import type { MentionChipAttrs } from './MentionChipNode';
+import { topLevelClipboardContent } from './ComposerListNodes';
 import type { PastedTextChipAttrs } from './PastedTextChipNode';
 import { getDecoratedSlashCommandMatches, type SlashCommandMatch } from './SlashCommandDecoration';
 import { serializeSessionChipText } from './sessionLinkPaste';
@@ -584,7 +585,7 @@ export function serializeEditorSlice(editor: Editor | null, slice: Slice): strin
 
   try {
     const { schema } = editor.state;
-    const { content } = transformComposerCopiedSlice(slice, editor.view);
+    const content = topLevelClipboardContent(transformComposerCopiedSlice(slice, editor.view));
     const first = content.firstChild;
     if (
       content.childCount === 1 &&

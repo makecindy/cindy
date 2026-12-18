@@ -146,6 +146,10 @@ describe('numbered list clipboard', () => {
         },
       ],
     });
+    return withClipboard(editor);
+  }
+
+  function withClipboard(editor: Editor) {
     editor.view.setProps({
       transformCopied: transformComposerCopiedSlice,
       clipboardTextSerializer: (slice) => serializeEditorSlice(editor, slice),
@@ -224,6 +228,50 @@ describe('numbered list clipboard', () => {
     expect(serializeEditorContent(target).text).toBe('2、444555666\n3、777888999');
     expect(handleStructuredListBreak(target.view)).toBe(true);
     expect(serializeEditorContent(target).text).toBe('2、444555666\n3、777888999\n4、');
+  });
+
+  it.each([
+    ['empty', 2, 2, '6) child'],
+    ['all', 2, 3, '6) child\n7) third'],
+    ['paragraph', 2, 4, '6) child\n7) third\n4. after'],
+    ['empty', 0, 3, '3. first\n   5) prior\n   6) child\n   7) third'],
+  ] as const)('pastes only selected list levels into %s (%i to %i)', (dest, start, end, expected) => {
+    const source = makeEditor();
+    source.commands.setContent(
+      '<ol start="3"><li><p>first</p><ol start="5" data-marker=")">' +
+        '<li><p>prior</p></li><li><p>child</p></li><li><p>third</p></li>' +
+        '</ol></li><li><p>after</p></li></ol>',
+    );
+    const { starts } = withClipboard(source);
+    const target = dest === 'all' ? numberedEditor().editor : makeEditor();
+    if (dest === 'all') {
+      target.view.dispatch(target.state.tr.setSelection(new AllSelection(target.state.doc)));
+    } else if (dest === 'paragraph') {
+      target.commands.setContent('<p>replace</p>');
+      target.commands.setTextSelection({ from: 1, to: target.state.doc.content.size - 1 });
+    }
+    const clipboard = copy(source, starts[start], source.state.doc.resolve(starts[end]).end());
+    expect(clipboard.text).toBe(expected);
+    paste(target, clipboard);
+    target.state.doc.check();
+    expect(serializeEditorContent(target).text).toBe(expected);
+    expect(target.state.doc.firstChild?.attrs.start).toBe(start === 0 ? 3 : 6);
+  });
+
+  it('drops every unselected ancestor above a nested CJK list', () => {
+    const source = makeEditor();
+    source.commands.setContent(
+      '<ul><li><p>outer</p><ol><li><p>parent</p><ol start="8" data-marker="、">' +
+        '<li><p>子项</p></li></ol></li></ol></li></ul>',
+    );
+    const { starts } = withClipboard(source);
+    const target = makeEditor();
+    paste(target, copy(source, starts[2], source.state.doc.resolve(starts[2]).end()));
+    target.state.doc.check();
+    expect(target.state.doc.firstChild?.type.name).toBe('orderedList');
+    expect(serializeEditorContent(target).text).toBe('8、子项');
+    expect(handleStructuredListBreak(target.view)).toBe(true);
+    expect(serializeEditorContent(target).text).toBe('8、子项\n9、');
   });
 
   it('keeps the original marker and all three rows when copying a whole list', () => {

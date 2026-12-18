@@ -619,6 +619,33 @@ export function isTrailingEmptyTopLevelParagraph(view: EditorView): boolean {
   );
 }
 
+export function topLevelClipboardContent(slice: Slice): Fragment {
+  let content = slice.content;
+  for (let depth = slice.openStart; depth >= 2; depth -= 2) {
+    const list = content.firstChild;
+    const item = list?.firstChild;
+    const childType = item?.firstChild?.type.name;
+    if (
+      !list ||
+      item?.type.name !== 'listItem' ||
+      (childType !== 'orderedList' && childType !== 'bulletList')
+    ) {
+      break;
+    }
+
+    let rest = content.cut(list.nodeSize);
+    if (list.childCount > 1) {
+      const attrs =
+        list.type.name === 'orderedList'
+          ? { ...list.attrs, start: Number(list.attrs.start) + 1 }
+          : list.attrs;
+      rest = rest.addToStart(list.type.create(attrs, list.content.cut(item.nodeSize)));
+    }
+    content = item.content.append(rest);
+  }
+  return content;
+}
+
 export function handleComposerTextPaste(
   view: EditorView,
   rawText: string,
@@ -629,16 +656,20 @@ export function handleComposerTextPaste(
   const { $from } = state.selection;
   const text = rawText.replace(/\r\n?/g, '\n');
   const inList = selectedListItemDepth(view) !== null;
+  const copiedBlocks =
+    html?.includes('data-pm-slice') && slice.content.childCount === 1
+      ? topLevelClipboardContent(slice)
+      : null;
   const copiedList =
-    html?.includes('data-pm-slice') &&
-    slice.content.childCount === 1 &&
-    slice.content.firstChild?.type.name === 'orderedList';
+    copiedBlocks &&
+    (slice.content.firstChild?.type.name === 'orderedList' ||
+      copiedBlocks.firstChild?.type.name === 'orderedList');
   if (inList && copiedList) return false;
   const pasteIntoTrailingEmptyLine = isTrailingEmptyTopLevelParagraph(view);
   let fragment: Fragment | null = null;
   if (pasteIntoTrailingEmptyLine || isTopLevelBlockSelection(view)) {
     if (copiedList) {
-      fragment = slice.content;
+      fragment = copiedBlocks;
     } else {
       const normalized = plainTextToComposerDocument(text);
       if (composerDocumentContainsList(normalized)) {
