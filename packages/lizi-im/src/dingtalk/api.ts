@@ -17,6 +17,9 @@ export const MAX_DINGTALK_FILE_BYTES = 20 * 1024 * 1024;
 export const MAX_DINGTALK_VOICE_BYTES = 2 * 1024 * 1024;
 const MAX_MEDIA_REDIRECTS = 3;
 const HTTP_TIMEOUT_MS = 30_000;
+/** 旧版接口的凭证失效错误码: 40014 不合法的 access_token, 42001 access_token 超时。 */
+const OAPI_TOKEN_REJECTED_CODES: ReadonlySet<number> = new Set([40014, 42001]);
+const UNAUTHORIZED_MESSAGE = "dingtalk API request failed: HTTP 401";
 
 export type DingTalkFetch = typeof fetch;
 
@@ -129,12 +132,11 @@ export class DingTalkApiClient {
     }
 
     assertCurrent?.();
-    const token = await this.getAccessToken();
-    assertCurrent?.();
     const recipient = target.kind === "group"
       ? { openConversationId: target.id }
       : { userIds: [target.id] };
-    await this.postJson(
+    await this.authedJson(
+      "POST",
       target.kind === "group" ? GROUP_SEND_URL : DIRECT_SEND_URL,
       {
         robotCode: this.appKey,
@@ -142,7 +144,7 @@ export class DingTalkApiClient {
         msgKey,
         msgParam: JSON.stringify(params),
       },
-      token,
+      assertCurrent,
     );
   }
 
@@ -184,12 +186,11 @@ export class DingTalkApiClient {
     assertCurrent?: () => void,
   ): Promise<void> {
     assertCurrent?.();
-    const token = await this.getAccessToken();
-    assertCurrent?.();
     const recipient = target.kind === "group"
       ? { openConversationId: target.id }
       : { userIds: [target.id] };
-    await this.postJson(
+    await this.authedJson(
+      "POST",
       target.kind === "group" ? GROUP_SEND_URL : DIRECT_SEND_URL,
       {
         robotCode: this.appKey,
@@ -197,7 +198,7 @@ export class DingTalkApiClient {
         msgKey,
         msgParam: JSON.stringify(msgParam),
       },
-      token,
+      assertCurrent,
     );
   }
 
@@ -205,7 +206,6 @@ export class DingTalkApiClient {
     target: DingTalkOutboundTarget,
     card: DingTalkCardSpec,
   ): Promise<void> {
-    const token = await this.getAccessToken();
     const extension = { dynamicSummary: "true" };
     const space = target.kind === "group"
       ? {
@@ -222,7 +222,8 @@ export class DingTalkApiClient {
             extension,
           },
         };
-    const response = await this.postJson(
+    const response = await this.authedJson(
+      "POST",
       CARD_CREATE_AND_DELIVER_URL,
       {
         cardTemplateId: card.templateId,
@@ -232,7 +233,6 @@ export class DingTalkApiClient {
         userIdType: 1,
         ...space,
       },
-      token,
     );
     const result = isRecord(response) && isRecord(response.result) ? response.result : null;
     const deliveries = Array.isArray(result?.deliverResults) ? result.deliverResults : [];
@@ -246,8 +246,7 @@ export class DingTalkApiClient {
   }
 
   async updateCard(outTrackId: string, params: Record<string, string>): Promise<void> {
-    const token = await this.getAccessToken();
-    const response = await this.requestJson(
+    const response = await this.authedJson(
       "PUT",
       CARD_INSTANCES_URL,
       {
@@ -255,7 +254,6 @@ export class DingTalkApiClient {
         cardData: { cardParamMap: params },
         cardUpdateOptions: { updateCardDataByKey: true },
       },
-      token,
     );
     if (isRecord(response) && response.success === false) {
       throw new Error("dingtalk card update was rejected");
@@ -268,8 +266,7 @@ export class DingTalkApiClient {
     content: string,
     finalize: boolean,
   ): Promise<void> {
-    const token = await this.getAccessToken();
-    const response = await this.requestJson(
+    const response = await this.authedJson(
       "PUT",
       CARD_STREAMING_URL,
       {
@@ -281,7 +278,6 @@ export class DingTalkApiClient {
         isFinalize: finalize,
         isError: false,
       },
-      token,
     );
     if (isRecord(response) && response.success === false) {
       throw new Error("dingtalk card streaming was rejected");
@@ -292,11 +288,10 @@ export class DingTalkApiClient {
     downloadCode: string,
     guardedMediaFetcher?: DingTalkMediaFetcher,
   ): Promise<{ buffer: Uint8Array; mimeType: string }> {
-    const token = await this.getAccessToken();
-    const response = await this.postJson(
+    const response = await this.authedJson(
+      "POST",
       DOWNLOAD_URL,
       { downloadCode, robotCode: this.appKey },
-      token,
     );
     const downloadUrl = stringField(response, "downloadUrl");
     if (!downloadUrl)
@@ -331,11 +326,10 @@ export class DingTalkApiClient {
     maxBytes: number,
     guardedMediaFetcher?: DingTalkMediaFetcher,
   ): Promise<Uint8Array> {
-    const token = await this.getAccessToken();
-    const response = await this.postJson(
+    const response = await this.authedJson(
+      "POST",
       DOWNLOAD_URL,
       { downloadCode, robotCode: this.appKey },
-      token,
     );
     const downloadUrl = stringField(response, "downloadUrl");
     if (!downloadUrl)
@@ -465,27 +459,56 @@ export class DingTalkApiClient {
     if (bytes.byteLength === 0 || bytes.byteLength > limit) {
       throw new Error("dingtalk outbound media has an invalid size");
     }
-    const token = await this.getOapiAccessToken();
-    const url = new URL(OAPI_MEDIA_UPLOAD_URL);
-    url.searchParams.set("access_token", token);
-    url.searchParams.set("type", kind);
-    const form = new FormData();
     const arrayBuffer = new Uint8Array(bytes).buffer;
-    form.append("media", new Blob([arrayBuffer], { type: mimeType }), filename);
-    const res = await this.fetchWithTimeout(url, {
-      method: "POST",
-      redirect: "error",
-      body: form,
-    });
-    const payload = (await res.json().catch(() => null)) as unknown;
-    if (!res.ok)
-      throw new Error(`dingtalk media upload failed: HTTP ${res.status}`);
-    const errorCode = numberField(payload, "errcode");
-    const rawMediaId = stringField(payload, "media_id");
-    if (!rawMediaId || (errorCode !== null && errorCode !== 0)) {
-      throw new Error("dingtalk media upload response is invalid");
+    for (let attempt = 0; ; attempt += 1) {
+      const token = await this.getOapiAccessToken();
+      const url = new URL(OAPI_MEDIA_UPLOAD_URL);
+      url.searchParams.set("access_token", token);
+      url.searchParams.set("type", kind);
+      const form = new FormData();
+      form.append("media", new Blob([arrayBuffer], { type: mimeType }), filename);
+      const res = await this.fetchWithTimeout(url, {
+        method: "POST",
+        redirect: "error",
+        body: form,
+      });
+      const payload = (await res.json().catch(() => null)) as unknown;
+      if (!res.ok)
+        throw new Error(`dingtalk media upload failed: HTTP ${res.status}`);
+      const errorCode = numberField(payload, "errcode");
+      if (attempt === 0 && errorCode !== null && OAPI_TOKEN_REJECTED_CODES.has(errorCode)) {
+        // 凭证在钉钉侧已失效(本地缓存还没到期): 作废缓存, 重取一次再传。
+        if (this.oapiAccessToken?.value === token) this.oapiAccessToken = null;
+        continue;
+      }
+      const rawMediaId = stringField(payload, "media_id");
+      if (!rawMediaId || (errorCode !== null && errorCode !== 0)) {
+        throw new Error("dingtalk media upload response is invalid");
+      }
+      return rawMediaId;
     }
-    return rawMediaId;
+  }
+
+  /**
+   * 带应用凭证调用开放平台接口。凭证在钉钉侧已失效(HTTP 401, 本地缓存还没到期)时
+   * 作废缓存、重取一次再调; 401 表示请求被拒、没有生效, 重发不会重复投递。
+   */
+  private async authedJson(
+    method: "POST" | "PUT",
+    url: string,
+    body: Record<string, unknown>,
+    assertCurrent?: () => void,
+  ): Promise<unknown> {
+    for (let attempt = 0; ; attempt += 1) {
+      const token = await this.getAccessToken();
+      assertCurrent?.();
+      try {
+        return await this.requestJson(method, url, body, token);
+      } catch (error) {
+        if (attempt > 0 || !isUnauthorizedError(error)) throw error;
+        if (this.accessToken?.value === token) this.accessToken = null;
+      }
+    }
   }
 
   private postJson(
@@ -561,6 +584,10 @@ function isKnownDingTalkMediaHostname(value: string): boolean {
     hostname === "alicdn.com" ||
     hostname.endsWith(".alicdn.com")
   );
+}
+
+function isUnauthorizedError(error: unknown): boolean {
+  return error instanceof Error && error.message === UNAUTHORIZED_MESSAGE;
 }
 
 function normalizeMediaDownloadUrl(value: string): string {

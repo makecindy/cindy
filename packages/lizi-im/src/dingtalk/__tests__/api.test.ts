@@ -410,4 +410,60 @@ describe("DingTalkApiClient", () => {
       .mockResolvedValueOnce(jsonResponse({ downloadUrl: "https://files.example-cdn.net/empty" }));
     await expect(api.downloadFile("code-2", 1024, guarded)).rejects.toThrow("invalid file size");
   });
+
+  it("drops an app token DingTalk rejects with HTTP 401 and retries the call once", async () => {
+    let issued = 0;
+    const tokensSeen: Array<string | null> = [];
+    const fetcher = vi.fn<typeof fetch>(async (input, init) => {
+      if (String(input) === "https://api.dingtalk.com/v1.0/oauth2/accessToken") {
+        issued += 1;
+        return jsonResponse({ accessToken: `api-token-${issued}`, expireIn: 7200 });
+      }
+      const token = new Headers(init?.headers).get("x-acs-dingtalk-access-token");
+      tokensSeen.push(token);
+      return token === "api-token-1"
+        ? jsonResponse({ code: "InvalidAuthentication", message: "invalid token" }, 401)
+        : jsonResponse({ success: true, result: { deliverResults: [{ success: true }] } });
+    });
+    const api = new DingTalkApiClient("app-key", "app-secret", fetcher);
+    const target = { kind: "direct" as const, id: "user-1", sessionWebhook: null, sessionWebhookExpiresAt: null };
+    await api.createAndDeliverCard(target, { templateId: "tpl.schema", outTrackId: "track-1", params: {}, callback: false });
+    expect(tokensSeen).toEqual(["api-token-1", "api-token-2"]);
+    await api.sendMessage(target, "sampleText", { content: "hi" });
+    expect(tokensSeen.at(-1)).toBe("api-token-2");
+    expect(issued).toBe(2);
+
+    tokensSeen.length = 0;
+    fetcher.mockImplementation(async (input, init) => {
+      if (String(input) === "https://api.dingtalk.com/v1.0/oauth2/accessToken") {
+        issued += 1;
+        return jsonResponse({ accessToken: `api-token-${issued}`, expireIn: 7200 });
+      }
+      tokensSeen.push(new Headers(init?.headers).get("x-acs-dingtalk-access-token"));
+      return jsonResponse({ code: "InvalidAuthentication" }, 401);
+    });
+    await expect(api.updateCard("track-1", { flowStatus: "3" })).rejects.toThrow("HTTP 401");
+    expect(tokensSeen).toEqual(["api-token-2", "api-token-3"]);
+  });
+
+  it("re-issues the OAPI token when media upload reports it invalid", async () => {
+    let issued = 0;
+    const uploadTokens: Array<string | null> = [];
+    const fetcher = vi.fn<typeof fetch>(async (input) => {
+      const url = new URL(String(input));
+      if (url.pathname === "/gettoken") {
+        issued += 1;
+        return jsonResponse({ errcode: 0, access_token: `oapi-token-${issued}`, expires_in: 7200 });
+      }
+      uploadTokens.push(url.searchParams.get("access_token"));
+      return url.searchParams.get("access_token") === "oapi-token-1"
+        ? jsonResponse({ errcode: 40014, errmsg: "invalid access_token" })
+        : jsonResponse({ errcode: 0, media_id: "@file-2" });
+    });
+    const api = new DingTalkApiClient("app-key", "app-secret", fetcher);
+    await expect(api.uploadMedia("file", Uint8Array.from([1, 2]), "a.pdf", "application/pdf")).resolves.toBe("@file-2");
+    expect(uploadTokens).toEqual(["oapi-token-1", "oapi-token-2"]);
+    const retriedForm = fetcher.mock.calls.at(-1)![1]?.body as FormData;
+    expect((retriedForm.get("media") as File).size).toBe(2);
+  });
 });
