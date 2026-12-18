@@ -1777,6 +1777,7 @@ export function createTurnExecutor(deps) {
         if (observed?.kind !== 'done' || observed.generation !== turn.generation) return false;
         try { turn.check(); } catch { return false; }
         turn.terminalMeta = { sessionInstanceId: session.instanceId, sessionTurnGeneration: turn.generation };
+        if (turn.changeRecordStarted) void finalizeTurnChangeSet(id, null, 'partial');
         settleGitBaseline(id, turn, 'end');
         noteClaudeSessionTurnState(id, false);
         deps.usage?.noteTurnEnded(id);

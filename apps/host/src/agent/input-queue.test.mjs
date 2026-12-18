@@ -4075,6 +4075,40 @@ async function changeRecordFixture(t) {
   return { calls, gitSnapshot, readSession, capture, entries, workDir, store, profile };
 }
 
+test('FB-1022 a lost Host terminal seals the original change record while the queue head is edited', async t => {
+  t = lifoCleanup(t);
+  const f = await changeRecordFixture(t);
+  const h = createHarness({ getGitSnapshot: () => f.gitSnapshot, readSession: f.readSession });
+  t.after(() => h.queue.dispose());
+  const id = 'lost-host-terminal-change-record';
+  await enqueue(h, id, { clientId: 'original-edit', text: 'edit a.txt' });
+  const session = h.maker.getSession(id);
+  await f.capture(id);
+  writeFileSync(path.join(f.workDir, 'a.txt'), 'two\n');
+  await h.queue.enqueue(id, { clientId: 'head', text: 'head' });
+  await h.queue.enqueue(id, { clientId: 'tail', text: 'tail' });
+  await h.queue.setEditLock(id, 'head', true);
+  const generation = session.getTurnGeneration();
+  session.getObservedCurrentTurnTerminal = () => ({ kind: 'done', generation });
+  session.running = false;
+  const adapter = createQueueReorderAdapter({ getLiveSession: h.maker.getSession,
+    hasSendToSessionLock: id => sendToSessionLocks.has(id), getCoordinator: h.queue.orcaCoordinator });
+  assert.deepEqual(await adapter.steerStoredControlMessage(id, 'tail'), { kind: 'queued', reason: 'NO_ACTIVE_TURN' });
+  await waitFor(() => !h.queue.isTurnRunning(id));
+  const entries = await f.entries(id);
+  assert.deepEqual(entries.map(entry => [entry.anchorClientId, entry.state]), [['original-edit', 'partial']]);
+  assert.deepEqual(session.sent, ['edit a.txt']);
+  assert.deepEqual(h.queue.projection(id).pendingQueue.map(item => item.clientId), ['head', 'tail']);
+  assert.deepEqual(h.queue.projection(id).queueEditLocks, ['head']);
+  session.emit({ type: 'done', source: 'claude-code', data: { raw: { id: 'old-turn', status: 'completed' } },
+    sessionInstanceId: session.instanceId, sessionTurnGeneration: generation });
+  await settle();
+  assert.deepEqual(await f.entries(id), entries);
+  assert.deepEqual(f.calls, [['start', id], ['end', id]]);
+  assert.deepEqual(session.sent, ['edit a.txt']);
+  assert.deepEqual(h.queue.projection(id).pendingQueue.map(item => item.clientId), ['head', 'tail']);
+});
+
 for (const [label, terminal, state] of [
   ['a completed native turn', { type: 'done', data: { raw: { id: 'turn-1', status: 'completed' } } }, 'complete'],
   ['a native turn that did not complete', { type: 'done', data: { raw: { id: 'turn-2', status: 'interrupted' } } }, 'partial'],
