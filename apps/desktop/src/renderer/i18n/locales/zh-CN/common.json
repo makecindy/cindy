@@ -2589,6 +2589,10 @@
           "mark": "Cindy 符号"
         }
       },
+      "liveView": {
+        "label": "直播窗口",
+        "hint": "在只读窗口中同步显示当前界面，包括侧边栏和未发送的草稿。开播前请检查隐私信息。"
+      },
       "sidebarAndPanels": "侧边栏与面板",
       "themeLabel": "主题",
       "createTheme": {

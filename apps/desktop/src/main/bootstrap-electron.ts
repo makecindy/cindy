@@ -25,6 +25,7 @@ import { runHostSkillhubUninstallRequest, runNativeSkillUninstall } from './skil
 import { runNativeSkillDestinationPicker, runNativeSkillPicker } from './skillhub/nativeLocalPick.js';
 import { configureUndiciHttp1GlobalDispatcher } from './maker-host/undiciHttp1Policy.js';
 import { createCompanyTokenReporting } from './usage/companyTokenReporting.desktop.js';
+import { registerLiveProjection } from './live-projection-window.js';
 import { LOCKED_SECURE_WEB_PREFERENCES } from './security/secureWebPreferences.js';
 import { APP_SETTINGS_CHANGED } from '../shared/appPreferenceControl.js';
 import { LOCAL_PROFILE_DATA_OWNER_ID } from './profile/profileRegistryModel.js';
@@ -6003,7 +6004,14 @@ const createWindow = () => {
       shell.openExternal(url);
     }
   });
-  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+  const liveProjection = registerLiveProjection(
+    mainWindow,
+    () => mainWindowRef === mainWindow && isTrustedAppRendererWindow(mainWindow),
+  );
+  mainWindow.webContents.setWindowOpenHandler(details => {
+    const projection = liveProjection(details);
+    if (projection) return projection;
+    const { url } = details;
     if (isInternalUrl(url)) return { action: 'allow' };
     const parsed = new URL(url);
     if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {

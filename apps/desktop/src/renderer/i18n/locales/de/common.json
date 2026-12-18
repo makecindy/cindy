@@ -2627,6 +2627,10 @@
           "mark": "Cindy-Symbol"
         }
       },
+      "liveView": {
+        "label": "Livestream-Fenster",
+        "hint": "Ein schreibgeschütztes Fenster zeigt die aktuelle Ansicht samt Seitenleiste und ungesendeten Entwürfen. Prüfe vor dem Stream, ob private Informationen sichtbar sind."
+      },
       "sidebarAndPanels": "Seitenleiste und Bereiche",
       "themeLabel": "Design",
       "createTheme": {
