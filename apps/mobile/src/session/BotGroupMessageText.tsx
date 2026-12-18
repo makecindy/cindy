@@ -560,7 +560,7 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
   mentionSelf: { color: colors.groupMentionSelfForeground, backgroundColor: colors.groupMentionSelfBackground, fontWeight: fontWeight.medium },
   mentionAll: { color: colors.groupMentionText, backgroundColor: `${colors.groupMentionText}24`, fontWeight: fontWeight.medium },
   mentionBadge: {
-    borderRadius: radius.micro + 2,
+    borderRadius: radius.micro,
     paddingHorizontal: spacing.xs + 1,
     paddingVertical: 1,
     maxWidth: '100%',

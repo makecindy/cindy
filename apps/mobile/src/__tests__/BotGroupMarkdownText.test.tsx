@@ -520,8 +520,8 @@ it.each(['light', 'dark'] as const)('layers mixed mention runs without changing 
     borderRadius: run.style.borderRadius,
     paddingHorizontal: run.style.paddingHorizontal,
   }))).toEqual([
-    { tag: 'div', role: null, text: '@所有人', backgroundColor: colors.groupMentionText + '24', borderRadius: 6, paddingHorizontal: 5 },
-    { tag: 'button', role: 'link', text: mention, backgroundColor: colors.groupMentionSelfBackground, borderRadius: 6, paddingHorizontal: 5 },
+    { tag: 'div', role: null, text: '@所有人', backgroundColor: colors.groupMentionText + '24', borderRadius: 4, paddingHorizontal: 5 },
+    { tag: 'button', role: 'link', text: mention, backgroundColor: colors.groupMentionSelfBackground, borderRadius: 4, paddingHorizontal: 5 },
   ]);
   expect(coloredRuns().filter(run => run.style.backgroundColor !== 'transparent')).toEqual([]);
   expect(node.querySelector('[data-uitextview]')).toBeNull();
