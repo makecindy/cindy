@@ -24876,6 +24876,8 @@
       "remoteCompanionHint": "Berjalan sebagai rekan ini di “{{device}}”, menggunakan memori, Skill, dan pengaturan model di sana."
     },
     "rolePill": {
+      "focusSyncPending": "Menyinkronkan",
+      "focusSyncFailed": "Perangkat jarak jauh belum merespons. Belum bisa dipastikan apakah “{{name}}” sudah aktif.",
       "unread": "Pembaruan belum dibaca",
       "identifier": "ID Worker",
       "copyIdentifier": "Salin ID Worker",

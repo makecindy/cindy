@@ -24919,6 +24919,8 @@
       "remoteCompanionHint": "Runs as this Buddy on “{{device}}”, reusing its memory, Skills, and model settings there."
     },
     "rolePill": {
+      "focusSyncPending": "Syncing",
+      "focusSyncFailed": "The remote device hasn’t responded yet. Couldn’t confirm whether “{{name}}” is awake.",
       "unread": "Unread update",
       "identifier": "Worker ID",
       "copyIdentifier": "Copy Worker ID",

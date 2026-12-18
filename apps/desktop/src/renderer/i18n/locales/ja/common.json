@@ -24776,6 +24776,8 @@
       "remoteCompanionHint": "「{{device}}」上でこの仲間として動作し、記憶・Skill・モデル設定をそのまま使います。"
     },
     "rolePill": {
+      "focusSyncPending": "同期中",
+      "focusSyncFailed": "リモート端末からまだ応答がありません。「{{name}}」が起動したか確認できませんでした。",
       "unread": "未読の更新",
       "identifier": "Worker ID",
       "copyIdentifier": "Worker ID をコピー",

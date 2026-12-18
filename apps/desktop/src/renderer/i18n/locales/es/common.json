@@ -25204,6 +25204,8 @@
       "remoteCompanionHint": "Se ejecuta como este Amigo en «{{device}}», reutilizando su memoria, Skills y modelo allí."
     },
     "rolePill": {
+      "focusSyncPending": "Sincronizando",
+      "focusSyncFailed": "El dispositivo remoto aún no ha respondido. No se ha podido confirmar si «{{name}}» se ha activado.",
       "unread": "Actualización sin leer",
       "identifier": "ID del Worker",
       "copyIdentifier": "Copiar ID del Worker",

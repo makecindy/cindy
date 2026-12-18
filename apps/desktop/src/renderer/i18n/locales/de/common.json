@@ -24921,6 +24921,8 @@
       "remoteCompanionHint": "Läuft als dieser Freund auf „{{device}}“ und nutzt dort Speicher, Skills und Modelleinstellungen."
     },
     "rolePill": {
+      "focusSyncPending": "Wird synchronisiert",
+      "focusSyncFailed": "Das entfernte Gerät hat noch nicht geantwortet. Ob „{{name}}“ aufgeweckt wurde, lässt sich noch nicht bestätigen.",
       "unread": "Ungelesenes Update",
       "identifier": "Worker-ID",
       "copyIdentifier": "Worker-ID kopieren",
