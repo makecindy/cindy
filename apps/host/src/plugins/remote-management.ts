@@ -159,6 +159,7 @@ export function createHostRemotePluginManagement(options: {
       }),
     } satisfies RemoteResourceProvider,
     invalidate: () => management.invalidate(),
+    activeCount: () => management.activeCount(),
     drain: () => management.drain(),
   };
 }
