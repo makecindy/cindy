@@ -347,28 +347,26 @@ export async function runModelGroupBeforeSend(
           fastMode: savedScheduledBaseline.agentKind === 'acp' ? false : savedScheduledBaseline.fastMode,
         }
       : current;
-    if (!options.forceCurrentUnavailable && !deferred && baselineRouteMatchesRow && binding?.alignment && savedScheduledBaseline) {
+    if (!options.forceCurrentUnavailable && !deferred && binding?.alignment && (!savedScheduledBaseline || baselineRouteMatchesRow)) {
       const aligned = binding.alignment;
-      if (!modelGroupAlignmentExpired(aligned, Date.now())) {
-        const liveAgentKind = asModelGroupAgentKind(row.agentKind);
-        if (liveAgentKind) {
-          const liveKey = modelGroupCandidateKey({
-            agentKind: liveAgentKind,
-            providerId: row.providerId ?? '',
-            model: row.model ?? '',
-            agentDeviceId: row.agentDeviceId ?? undefined,
-            accountId: liveAccountId,
+      const liveAgentKind = asModelGroupAgentKind(row.agentKind);
+      if (liveAgentKind) {
+        const liveKey = modelGroupCandidateKey({
+          agentKind: liveAgentKind,
+          providerId: row.providerId ?? '',
+          model: row.model ?? '',
+          agentDeviceId: row.agentDeviceId ?? undefined,
+          accountId: liveAccountId,
+        });
+        const targetIsAccountless = modelGroupCandidateAccountId(aligned.targetKey) === undefined;
+        if (aligned.targetKey === liveKey
+          || (targetIsAccountless && modelGroupCandidateBaseKey(liveKey) === aligned.targetKey)) {
+          ports.assertRouteCurrent?.();
+          bindModelGroupSession(sessionId, binding.selection, aligned.targetKey, Date.now(), {
+            completeAlignment: aligned,
+            ...(binding.taskEffort ? { taskEffort: true, taskEffortLevel: binding.taskEffortLevel } : {}),
           });
-          const targetIsAccountless = modelGroupCandidateAccountId(aligned.targetKey) === undefined;
-          if (aligned.targetKey === liveKey
-            || (targetIsAccountless && modelGroupCandidateBaseKey(liveKey) === aligned.targetKey)) {
-            ports.assertRouteCurrent?.();
-            bindModelGroupSession(sessionId, binding.selection, aligned.targetKey, Date.now(), {
-              completeAlignment: aligned,
-              ...(binding.taskEffort ? { taskEffort: true, taskEffortLevel: binding.taskEffortLevel } : {}),
-            });
-            return { switched: false };
-          }
+          return { switched: false };
         }
       }
     }

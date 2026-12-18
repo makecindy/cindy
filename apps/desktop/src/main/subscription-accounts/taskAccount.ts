@@ -83,11 +83,12 @@ export function readTaskPoolAccount(sessionId: string, row: TaskAccountSession, 
 export async function clearSessionSubscriptionAccount(
   sessionId: string,
   providerId: string,
+  assertCurrent?: () => void,
 ): Promise<boolean> {
   const ref = resolveSubscriptionPoolProvider(providerId);
   if (!ref) return false;
   if (!readAccountBinding(`task:${sessionId}`, ref.kind)) return false;
-  await deleteAccountBindings([`task:${sessionId}`], ref.kind);
+  await deleteAccountBindings([`task:${sessionId}`], ref.kind, assertCurrent);
   return true;
 }
 

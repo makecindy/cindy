@@ -1304,9 +1304,9 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
                 commit: async () => {
                   const ref = resolveSubscriptionPoolProvider(providerId);
                   if (!moves && accountId && ref) {
-                    await bindSessionSubscriptionAccount(sid, providerId, accountId).catch(() => false);
+                    await bindSessionSubscriptionAccount(sid, providerId, accountId, { assertCurrent: assertRoute }).catch(() => false);
                   } else if (moves && !accountId && ref) {
-                    await clearSessionSubscriptionAccount(sid, providerId).catch(() => false);
+                    await clearSessionSubscriptionAccount(sid, providerId, assertRoute).catch(() => false);
                   }
                   commitLocalRoute?.();
                 },

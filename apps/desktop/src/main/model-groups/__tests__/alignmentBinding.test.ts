@@ -1189,6 +1189,32 @@ describe('persisted alignment', () => {
     expect(readModelGroupSessionBinding('recover-tuning')?.alignment).toBeUndefined();
   });
 
+  it('recovers a retargeted binding after baseline cleanup and alignment expiry', async () => {
+    const sessionId = 'recover-expired';
+    expect(bindModelGroupSession(sessionId, selection, fromKey, now - 10)).toBe(true);
+    const binding = readModelGroupSessionBinding(sessionId)!;
+    expect(setModelGroupAlignment([{
+      sessionId, from: binding, alignment: { ...alignment, expiresAt: now - 1 },
+    }])).toBe(true);
+    const evaluateTurnRouting = vi.fn(async () => ({ action: 'keep' as const, reason: 'unbound' as const }));
+    const result = await runModelGroupBeforeSend({
+      readSession: async () => ({
+        ...row, providerId: to.providerId, model: to.model, contextTokens: 0, contextWindow: 128_000,
+        permissionMode: 'default',
+      }),
+      evaluateTurnRouting,
+      resolveDeferredSelection: vi.fn(async () => ({ outcome: 'missing' })) as unknown as NonNullable<RunModelGroupBeforeSendPorts['resolveDeferredSelection']>,
+      applySameEngineRoute: vi.fn(async () => ({ effectiveProviderId: to.providerId })),
+      performCrossSwitch: vi.fn(async () => ({ switched: false })),
+      commitRoutePick: vi.fn(),
+      assertRouteCurrent: vi.fn(),
+    }, sessionId, { scheduled: true });
+    expect(result).toEqual({ switched: false });
+    expect(evaluateTurnRouting).not.toHaveBeenCalled();
+    expect(readModelGroupSessionBinding(sessionId)?.pickedKey).toBe(targetKey);
+    expect(readModelGroupSessionBinding(sessionId)?.alignment).toBeUndefined();
+  });
+
   it('fences evaluator alignment cleanup with the route guard', async () => {
     prepare();
     const clearAlignment = vi.fn();
