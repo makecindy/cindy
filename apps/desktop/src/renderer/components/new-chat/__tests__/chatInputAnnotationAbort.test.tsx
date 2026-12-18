@@ -161,7 +161,7 @@ const api: any = new Proxy({}, { get: (_obj, key) => {
   if (key === 'setModel') return h.setModel;
   if (key === 'uploadChatFolder') return h.uploadChatFolder;
   if (key === 'cacheImageFromBuffer') return h.cacheImageFromBuffer;
-  if (key === 'getFilePath') return (file: File) => file.name === 'pack.cindy' ? '/test/pack.cindy' : '/controller/docs';
+  if (key === 'getFilePath') return (file: File) => file.name === 'shot.png' ? '' : file.name === 'pack.cindy' ? '/test/pack.cindy' : '/controller/docs';
   if (key === 'listAgentSkills') return h.listAgentSkills;
   if (key === 'listDesktopCommands') return async () => ({ success: true, commands: h.desktopCommands });
   if (key === 'listAgentCommands') return async () => ({ success: true, commands: [] });
@@ -260,6 +260,22 @@ it('reports a leading slash when pasted over selected draft text', async () => {
   } });
   expect(onComposerTyping).toHaveBeenCalledWith(true);
   expect(h.editor!.getText()).toBe('/help');
+});
+
+it('preserves text with a null image item and routes only actual clipboard files to attachments', async () => {
+  supplyRangeGeometry();
+  const { props } = renderComposer();
+  await waitFor(() => expect(h.editor).not.toBeNull());
+  const paste = (file: File | null, text: string) => fireEvent.paste(h.editor!.view.dom, { clipboardData: {
+    items: [{ kind: 'file', type: 'image/png', getAsFile: () => file }],
+    getData: (format: string) => format === 'text/plain' ? text : '',
+  } });
+  paste(null, 'keep me');
+  expect(h.editor!.getText()).toBe('keep me');
+  expect(props.attachmentState.addClipboardImage).not.toHaveBeenCalled();
+  const shot = new File([], 'shot.png', { type: 'image/png' });
+  paste(shot, '');
+  expect(props.attachmentState.addClipboardImage).toHaveBeenCalledWith(shot);
 });
 
 it('sends arbitrarily many task links without warning and caps raw message-anchor hydration at 8', async () => {

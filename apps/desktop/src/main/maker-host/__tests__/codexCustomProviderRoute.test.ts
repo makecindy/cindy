@@ -250,6 +250,22 @@ describe('Codex custom Provider identity', () => {
     expect(perProviderSignature).not.toContain('fake-token');
   });
 
+  it('skips model catalog construction when Codex image generation is off', () => {
+    const config: CustomProviderConfig = {
+      id: 'provider-alpha',
+      name: 'Text only',
+      runtimes: {
+        codex: {
+          baseUrl: 'https://provider.example/v1',
+          get models(): never {
+            throw new Error('Unexpected model catalog read');
+          },
+        },
+      },
+    };
+    expect(codexCustomProviderConfigSignature(config)).toBe('');
+  });
+
   it('signs only fields that affect the generic Codex route or capability', () => {
     const config: CustomProviderConfig = {
       id: 'provider-alpha',

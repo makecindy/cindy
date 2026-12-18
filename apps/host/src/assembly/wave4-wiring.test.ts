@@ -95,7 +95,11 @@ test('createWave4Wiring opens signed-out credentials on demand and wires batches
   assert.throws(() => sources.second.setup.listCompanionDevices(), /Device link unavailable/);
   link = { listCompanionDevices: async () => [{ deviceId: 'peer-1' }] };
   assert.deepEqual(await sources.second.setup.listCompanionDevices(), [{ deviceId: 'peer-1' }]);
+  assert.equal(sources.second.setupLink?.(), null);
+  Object.assign(link, { invokeRemoteWorker: assert.fail, captureRemoteAgentAccess: assert.fail });
+  assert.equal(sources.second.setupLink?.(), link);
   current = false;
+  assert.equal(sources.second.setupLink?.(), null);
   assert.throws(() => sources.second.setup.listCompanionDevices(), /Device link unavailable/);
 });
 

@@ -61,6 +61,7 @@ import { isOwnerOwnMessage } from '../input-handoff/ownerMessage.js';
 import { isIpcError } from '../../shared/ipc-errors.js';
 import { isHiddenPendingQueueClientId, visibleSessionQueueBlock, QUEUE_MOVE_ANCHOR_STALE, type QueueMoveAnchor } from '@cindy/maker-shared/queue';
 import { throwIpcError } from '../utils/ipcValidate.js';
+import { WORKTREE_PROVISIONING_LOCK_ID } from '../../shared/worktreeProvisioning.js';
 
 import {
   ACP_BYOK_MODEL_RELAY_REVOKED_REASON,
@@ -121,6 +122,7 @@ import {
   canRecoverDirectSessionOrigin,
   isAutomaticInputReplay,
   isIndependentSchedulerOrigin,
+  isKeyedScriptDelivery,
   replayIdentity,
   restoreTrustedDesktopQueuedOrigin,
   revokeTrustedDesktopQueuedOrigin,
@@ -320,6 +322,7 @@ export interface AgentInputSendOpts {
   readonly [SUPERSEDE_ASYNC_QUESTIONS]?: true;
   beforeProviderStart?: () => Promise<void>;
   feishuGuestScope?: AgentInputQueuedMessage['feishuGuestScope'];
+  peerInbox?: AgentInputQueuedMessage['peerInbox'];
   channelGuestInput?: AgentInputQueuedMessage['channelGuestInput'];
   [FEISHU_CARD_REPLY]?: AgentInputQueuedMessage['feishuCardReply'];
   directSessionRecovery?: AgentInputQueuedMessage['directSessionRecovery'];
@@ -717,6 +720,7 @@ interface SessionInputState {
   lastUserActionAt: number | null;
   queuedRoute: Pick<AgentInputCreateOpts, 'model' | 'providerId' | 'effort' | 'fastMode'> | null;
   pendingQueue: AgentInputQueuedMessage[];
+  handoffFirstInputClientId?: string;
   unsentInputs: Map<string, RetainedUnsentInput>;
   pendingCompacts: PendingCompactRequest[];
   steeringQueueClientIds: string[];
@@ -1498,7 +1502,7 @@ export class AgentInputCoordinator {
     return !!item
       && !item.sharedTaskAuthor
       && !item.directSessionRecovery
-      && !item.feishuGuestScope
+      && !item.feishuGuestScope && !item.peerInbox
       && !item.channelGuestInput;
   }
 
@@ -1512,7 +1516,7 @@ export class AgentInputCoordinator {
   isActiveInputOwnerContinuation(sessionId: string): boolean {
     const item = this.states.get(sessionId)?.activeTurn?.item;
     const relayed = !!item && !item.directSessionRecovery && !item.sourcePlugin && !item.sharedTaskAuthor
-      && !item.feishuGuestScope && !item.channelGuestInput
+      && !item.feishuGuestScope && !item.peerInbox && !item.channelGuestInput
       && verifiedOwnerRequestText(item.autoReviewUserText) !== undefined;
     return relayed || this.activeInputHasOwnerAuthor(sessionId, true, true);
   }
@@ -1581,7 +1585,7 @@ export class AgentInputCoordinator {
     allowHostEnvelope = false): boolean {
     const originKind = (item?.origin as { kind?: unknown } | undefined)?.kind;
     if (!item || item.directSessionRecovery || (originKind !== undefined && originKind !== 'desktop')) return false;
-    if (item.sourcePlugin || item.sharedTaskAuthor || item.botTaskCoordination || item.feishuGuestScope || item.channelGuestInput) return false;
+    if (item.sourcePlugin || item.sharedTaskAuthor || item.botTaskCoordination || item.feishuGuestScope || item.peerInbox || item.channelGuestInput) return false;
     const continuation = allowContinuation && !!item.retrySourceClientId;
     const hostEnvelope = allowHostEnvelope && item.agentOmitsTriggerPrefix === true
       && item.originalSyntheticTrigger === 'generic';
@@ -1846,7 +1850,8 @@ export class AgentInputCoordinator {
       items = (Array.isArray(loadedSnapshot) ? loadedSnapshot : loadedSnapshot.items)
         .map(sanitizeQueuedMessageForPersistence)
         .map(normalizeRestoredSyntheticTrigger)
-        .map(restoreTrustedDesktopQueuedOrigin);
+        .map(restoreTrustedDesktopQueuedOrigin)
+        .map(item => isKeyedScriptDelivery(item) ? { ...item, durableDelivery: true as const } : item);
     } catch (err) {
       log.warn('load queue snapshot failed; will retry on next entry', {
         sessionId,
@@ -2130,6 +2135,21 @@ export class AgentInputCoordinator {
     return state.pendingQueue.length > 0 || state.pendingCompacts.length > 0;
   }
 
+  *listSessionsPreparingHandoffFirstInput(): Iterable<string> {
+    for (const [sessionId, state] of this.states) {
+      const clientId = state.handoffFirstInputClientId;
+      if (clientId === undefined) continue;
+      const active = state.activeTurn;
+      if (active?.item?.clientId === clientId || active?.batchItems?.some(item => item.clientId === clientId)) {
+        yield sessionId;
+      } else if (!state.queuePaused && !state.executionPausedByOwner && !state.recovery
+        && !state.queueInteractionLocks.includes(WORKTREE_PROVISIONING_LOCK_ID)
+        && state.pendingQueue.some(item => item.clientId === clientId && item.held !== true)) {
+        yield sessionId;
+      }
+    }
+  }
+
   hasQueuedItemWhere(
     sessionId: string,
     predicate: (item: AgentInputQueuedMessage) => boolean,
@@ -2359,6 +2379,7 @@ export class AgentInputCoordinator {
     item: AgentInputQueuedMessage,
     opts?: {
       wasFirst?: boolean;
+      handoffFirstInput?: boolean;
       sendAtMs?: number;
       resumeRestorePausedQueue?: boolean;
       manualUiSend?: boolean;
@@ -2403,6 +2424,7 @@ export class AgentInputCoordinator {
       }
     }
     this.rememberEnqueuedClientId(state, item.clientId);
+    if (opts?.handoffFirstInput) state.handoffFirstInputClientId = item.clientId;
     const schedulerOrigin = isSchedulerOriginItem(item) && !isManualSchedulerContinuation(item);
     const liveQuotaSendPending = state.activeTurn?.liveQuotaSendPending === true;
     const automaticOrigin = isAutomaticOriginItem(item)
@@ -3136,6 +3158,7 @@ export class AgentInputCoordinator {
         ...(appMessageGuard ? { [MCP_APP_MESSAGE_GUARD]: appMessageGuard } : {}),
         ...(item.sharedTaskAuthor ? { sharedTaskAuthor: item.sharedTaskAuthor } : {}),
         ...(item.feishuGuestScope ? { feishuGuestScope: item.feishuGuestScope } : {}),
+        ...(item.peerInbox ? { peerInbox: item.peerInbox } : {}),
         ...(item.channelGuestInput ? { channelGuestInput: item.channelGuestInput } : {}),
         [ASYNC_QUESTION_ANSWER]: item.clientId.startsWith('question-reply:') ? true : undefined,
         [AUTO_REVIEW_SOURCE_CONTENT]: queuedAutoReviewText(item),
@@ -4253,6 +4276,12 @@ export class AgentInputCoordinator {
       if (continueItem && reconnectNote) this.reconnectRecoveryNotes.set(item, reconnectNote);
       if (recovery.item.feishuGuestScope && !item.feishuGuestScope) {
         item.feishuGuestScope = recovery.item.feishuGuestScope;
+      }
+      if (recovery.item.peerInbox) {
+        item.peerInbox = {
+          ...recovery.item.peerInbox,
+          claimClientId: recovery.item.peerInbox.claimClientId ?? recovery.item.clientId,
+        };
       }
       inheritTelegramQuestionRetry(recovery.item, item);
       inheritHostWakeRetry(recovery.item, item);
@@ -7082,6 +7111,7 @@ export class AgentInputCoordinator {
           !head.sessionRefs?.length && !head.mentions?.length && !head.agentReferences?.length &&
           !head.contextFiles?.length && !head.mergedDeliveryClientIds?.length && { [FEISHU_CARD_REPLY]: head.feishuCardReply }),
         ...(head.feishuGuestScope && { feishuGuestScope: head.feishuGuestScope }),
+        ...(head.peerInbox && { peerInbox: head.peerInbox }),
         ...(head.channelGuestInput && { channelGuestInput: head.channelGuestInput }),
         throwOnStartFailure: true,
         onVendorTurnReserved: (generation) =>
@@ -7130,7 +7160,13 @@ export class AgentInputCoordinator {
       }));
       active.liveQuotaSendPending = false;
       clearAttachedStartupRemainingMs();
-      if (this.discardOnStaleActiveTurn(sessionId, active, isSendDispatched(result))) return;
+      if (this.discardOnStaleActiveTurn(sessionId, active, isSendDispatched(result))) {
+        if (isSendDispatched(result) && active.persisted && !active.stopped &&
+            this.states.get(sessionId) === state && state.generation === active.generation) {
+          await this.supersedeRetriedUserTurns(sessionId, items);
+        }
+        return;
+      }
       active.persisting = false;
       if (!isSendDispatched(result)) {
         if (items.length > 1 && !appMessageGuardRejected) {
@@ -10839,6 +10875,7 @@ export class AgentInputCoordinator {
             uuid: active.messageUuid,
             ...(item.sharedTaskAuthor ? { sharedTaskAuthor: item.sharedTaskAuthor } : {}),
             ...(item.feishuGuestScope ? { feishuGuestScope: item.feishuGuestScope } : {}),
+            ...(item.peerInbox ? { peerInbox: item.peerInbox } : {}),
             ...(item.channelGuestInput ? { channelGuestInput: true } : {}),
             ...(item.voiceDictation === true && this.voiceDictationNoteAppliedItems.has(item)
               ? { voiceDictation: true }

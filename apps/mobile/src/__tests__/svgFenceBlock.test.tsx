@@ -36,6 +36,7 @@ vi.mock('react-native', () => ({
     </button>
   ),
   Modal: ({ children }: any) => <div data-testid="modal">{children}</div>,
+  Platform: { OS: 'ios' },
   Alert: { alert: vi.fn() },
   StyleSheet: { create: (styles: unknown) => styles, hairlineWidth: 1 },
 }));
