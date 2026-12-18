@@ -1,4 +1,4 @@
-import { stageLocalFiles } from '../cindy-files/localFileActionsCore.js';
+import { selectLocalFile, stageLocalFiles } from '../cindy-files/localFileActionsCore.js';
 import fs from 'node:fs';
 import path from 'node:path';
 import { PLUGIN_MEMBER_UPLOAD_MAX_UNCOMPRESSED_BYTES } from '@cindy/plugin-protocol';
@@ -169,6 +169,7 @@ export async function installThemePackage(
   inspected: Extract<InspectedCindyFile, { type: 'theme' }>,
   themesDir: string,
   assertCurrent: () => void = () => {},
+  authorizePublish?: () => Promise<void>,
 ): Promise<string[]> {
   const files = new Map<string, Buffer>();
   let total = 0;
@@ -233,7 +234,9 @@ export async function installThemePackage(
     const current = readInstalledReferences(packages);
     const target = path.join(packages, inspected.packageSha256);
     const names = [...new Set(themes.map(theme => theme.name))];
+    const checked = new Map<string, NonNullable<ReturnType<typeof selectLocalFile>>>();
     const commit = () => {
+      assertCurrent();
       const next = new Map(current.map(ref => [ref.id, ref]));
       themes.forEach((theme, i) => next.set(theme.id, {
         id: theme.id, packageSha256: inspected.packageSha256, themePath: inspected.manifest.themes[i],
@@ -242,18 +245,34 @@ export async function installThemePackage(
       if (Buffer.byteLength(content) > INDEX_MAX_BYTES) throw new CindyFileError('invalid');
       assertCurrent();
       packageDirectory(root, PACKAGES_DIR);
-      atomicWriteFileSync(path.join(packages, INSTALL_INDEX), content);
+      const index = path.join(packages, INSTALL_INDEX);
+      const matches = () => readBoundedFileNoFollowSync(index, INDEX_MAX_BYTES, { containWithin: packages })?.equals(Buffer.from(content));
+      const beforeWrite = () => {
+        assertCurrent();
+        if (packageDirectory(root, PACKAGES_DIR) !== packages) throw new CindyFileError('invalid');
+        for (const entry of checked.values()) if (!entry.current()) throw new CindyFileError('invalid');
+      };
+      beforeWrite();
+      if (!fs.existsSync(index) || !matches()) {
+        atomicWriteFileSync(index, content, { beforeWrite, durable: true });
+        if (!matches()) throw new CindyFileError('invalid');
+      }
       return names;
     };
     const verifyExisting = async () => {
       const dir = packageDirectory(packages, inspected.packageSha256);
       for (const [relative, bytes] of files) {
-        const existing = await readBoundedFileNoFollow(packageFilePath(dir, relative), bytes.length, { containWithin: dir });
-        if (!existing?.equals(bytes)) throw new CindyFileError('invalid');
+        assertCurrent();
+        const file = packageFilePath(dir, relative);
+        const selection = selectLocalFile(file);
+        const existing = await readBoundedFileNoFollow(file, bytes.length, { containWithin: dir });
+        if (!existing?.equals(bytes) || !selection?.current()) throw new CindyFileError('invalid');
+        checked.set(relative, selection);
       }
     };
     if (fs.existsSync(target)) {
       await verifyExisting();
+      await authorizePublish?.();
       return commit();
     }
     assertCurrent();
@@ -265,11 +284,14 @@ export async function installThemePackage(
       }
       assertCurrent();
       packageDirectory(root, PACKAGES_DIR);
-      try { stage.verifyContents(); fs.renameSync(stage.root, target); }
+      await authorizePublish?.();
+      stage.verifyContents();
+      assertCurrent();
+      try { fs.renameSync(stage.root, target); }
       catch (error) {
         if (!fs.existsSync(target)) throw error;
-        await verifyExisting();
       }
+      await verifyExisting();
       return commit();
     } finally {
       stage.cleanup();

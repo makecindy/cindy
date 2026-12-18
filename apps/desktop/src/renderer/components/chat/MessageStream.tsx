@@ -1,3 +1,4 @@
+import { canReuseSyntax } from './remarkMessageSnapshot';
 import { Button } from '@/components/ui/button';
 import { toast } from '@/lib/toast';
 import { isRealAutomationOrigin } from '@/lib/messageAutomationOrigin';
@@ -92,8 +93,8 @@ import {
   extractRenderedMarkdownImageTargets,
   type MarkdownImageTargetCache,
 } from './markdownImageTargets';
+import { isAgentTaskToolCall } from '@cindy/maker-shared/message-normalize';
 import {
-  isAgentTaskToolName,
   lookupSubagentRunStatus,
   type SubagentRunStatusIndex,
 } from '@cindy/maker-shared/agent-task';
@@ -1967,7 +1968,8 @@ export function buildRenderItems(
         continue;
       }
 
-      if (isAgentTaskToolName(toolName) || isWorkflowToolName(toolName)) {
+      const update = findTaskUpdate(taskUpdates, msg);
+      if (isAgentTaskToolCall(toolName, msg, update) || isWorkflowToolName(toolName)) {
         flushSegment();
         let result =
           typeof msg.toolUseId === 'string' && msg.toolUseId.length > 0
@@ -1991,7 +1993,6 @@ export function buildRenderItems(
           }
           j++;
         }
-        const update = findTaskUpdate(taskUpdates, msg);
         const durableStatus = lookupSubagentRunStatus(
           opts?.subagentRunStatuses,
           msg.toolUseId,
@@ -3628,6 +3629,8 @@ export function MessageStream({
   const focusedRenderItemKey = useMemo(() => focusAnchorClientId
     ? renderItemKeyForClientId(renderMetadataItems, focusAnchorClientId)
     : null, [renderMetadataItems, focusAnchorClientId]);
+  const focusNeedsWindow = Boolean(pendingFocusRequestKey && focusedRenderItemKey &&
+    !visibleRenderItems.some((item) => item.key === focusedRenderItemKey));
   const prevViewportEntriesRef = useRef<Array<{ key: string; retain: boolean }>>([]);
   const viewportEntries = useMemo(() => {
     const next = visibleMetadataItems.map((item, index) => ({
@@ -4096,6 +4099,7 @@ export function MessageStream({
     const lastItemKey = allRenderItems.at(-1)?.key ?? null;
     const missingFocus = lastMissingFocusRef.current;
     if (
+      !focusedRenderItemKey &&
       missingFocus?.clientId === focusMessageClientId &&
       missingFocus.requestKey === focusRequestKey &&
       missingFocus.itemCount === allRenderItems.length &&
@@ -4124,7 +4128,7 @@ export function MessageStream({
     if (typeof setIsTurnTopAnchored !== 'undefined') {
       setIsTurnTopAnchored(false);
     }
-    if (!visibleRenderItems.some((item) => item.key === targetKey)) {
+    if (focusNeedsWindow) {
       setFirstVisibleItemKey(targetKey);
       setAnchoredForwardItems(RENDER_WINDOW_FIRST_PAINT_ITEMS);
       return;
@@ -4173,6 +4177,7 @@ export function MessageStream({
     focusMessageClientId,
     focusRequestKey,
     focusedRenderItemKey,
+    focusNeedsWindow,
     visibleRenderItems,
     beginProgrammaticScroll,
     cancelFocusJump,
@@ -6703,6 +6708,7 @@ export function MessageStream({
                 <MessageViewport apiRef={messageViewportRef} options={{
                   entries: viewportEntries, scrollRef, itemsRef, followRef: isNearBottomRef,
                   prioritizeViewport,
+                  ownerPositionsEntry: focusNeedsWindow,
                   initialAnchor: restoringRef.current ? restoreSnapshotRef.current?.viewportTopKey : undefined,
                   initialHeights: restoringRef.current ? restoreSnapshotRef.current?.itemHeights?.byKey : undefined,
                   disabled: shareSelectionActive,
@@ -7230,6 +7236,9 @@ const MessageItem = memo(function MessageItem({
   reopenAskFollowUp?: boolean;
   onJumpToMessage?: (clientId: string) => void;
 }) {
+  const [messageSnapshot] = useState(() =>
+    message.role === 'assistant' && !message.isStreaming && canReuseSyntax(message.content) ? message : undefined,
+  );
   if (message.role === 'user' && message.systemCardType === 'input-handoff') {
     const record = readInputHandoffRecordData(message.systemCardData);
     return record ? <InputHandoffRecordRow record={record} at={message.createdAt} /> : null;
@@ -7346,6 +7355,7 @@ const MessageItem = memo(function MessageItem({
         <>
           <MessageSourceLabels sourceGroup={message.sourceGroup} align="start" />
           <AssistantMessage
+            messageSnapshot={messageSnapshot}
             pluginUi={pluginUi}
             workingDir={workingDir}
             localFileRefs={localFileRefs}

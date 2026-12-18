@@ -55,6 +55,7 @@ import {
 } from '../shared/mainConfirmation';
 import {
   COPY_PNG_TO_CLIPBOARD_CHANNEL,
+  READ_IMAGE_FROM_CLIPBOARD_CHANNEL,
   type CopyPngToClipboardParams,
 } from '../shared/pngClipboard';
 import {
@@ -1019,6 +1020,7 @@ const fanOutMakerWorktreePrefApply = createIpcFanOut('maker:worktree-pref:apply'
 const fanOutNewMakerWorktreeBranchChanged = createIpcFanOut(
   'maker:new-maker-worktree-branch:changed',
 );
+const fanOutPeerInboxChanged = createIpcFanOut('maker:peer-inbox:changed');
 const fanOutWorkerCreationPrefsApply = createIpcFanOut('maker:worker-creation-prefs:apply');
 const fanOutWorkerRolesApplyRequest = createIpcFanOut('maker:worker-roles:apply-request');
 const fanOutMakerSessionPrefApply = createIpcFanOut('maker:session-pref:apply');
@@ -1227,6 +1229,15 @@ function readAuthStartupHints(): DesktopAuthStartupHints | null {
     authStartupHints = hints ?? null;
   }
   return authStartupHints;
+}
+
+let imagePasteDeadline = 0;
+if (process.platform === 'win32' && typeof window !== 'undefined') {
+  window.addEventListener('paste', (event) => {
+    const hasImage = event.isTrusted && Array.from(event.clipboardData?.items ?? [])
+      .some(item => item.kind === 'file' && item.type.startsWith('image/'));
+    imagePasteDeadline = hasImage ? performance.now() + 500 : 0;
+  }, true);
 }
 
 contextBridge.exposeInMainWorld('electronAPI', {
@@ -3367,6 +3378,10 @@ contextBridge.exposeInMainWorld('electronAPI', {
       sourceBranch,
     }),
   onNewMakerWorktreeBranchChanged: fanOutNewMakerWorktreeBranchChanged,
+  getPeerInboxSnapshot: (): Promise<unknown> => ipcRenderer.invoke('maker:peer-inbox:snapshot'),
+  getPeerInboxThread: (threadId: string): Promise<unknown> => ipcRenderer.invoke('maker:peer-inbox:thread', { threadId }),
+  runPeerInboxAction: (action: unknown): Promise<unknown> => ipcRenderer.invoke('maker:peer-inbox:act', action),
+  onPeerInboxChanged: fanOutPeerInboxChanged,
   onWorkerCreationPrefsApply: fanOutWorkerCreationPrefsApply,
   onWorkerRolesApplyRequest: fanOutWorkerRolesApplyRequest,
   onMakerSessionPrefApply: fanOutMakerSessionPrefApply,
@@ -5029,6 +5044,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   copyPngToClipboard: (params: CopyPngToClipboardParams): Promise<void> =>
     ipcRenderer.invoke(COPY_PNG_TO_CLIPBOARD_CHANNEL, params),
+
+  readImageFromClipboard: async (): Promise<ArrayBuffer | null> => {
+    if (performance.now() >= imagePasteDeadline) return null;
+    imagePasteDeadline = 0;
+    return ipcRenderer.invoke(READ_IMAGE_FROM_CLIPBOARD_CHANNEL);
+  },
 
   copyTextToClipboard: (params: CopyTextToClipboardParams): Promise<void> =>
     ipcRenderer.invoke(COPY_TEXT_TO_CLIPBOARD_CHANNEL, params),
@@ -7145,6 +7166,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.invoke('maker:chat-server:readers', input),
       reactors: (input: Parameters<import('../shared/botGroupChat').ChatServerApi['reactors']>[0]): ReturnType<import('../shared/botGroupChat').ChatServerApi['reactors']> =>
         ipcRenderer.invoke('maker:chat-server:reactors', input),
+      reactorsPage: (input: Parameters<import('../shared/botGroupChat').ChatServerApi['reactorsPage']>[0]): ReturnType<import('../shared/botGroupChat').ChatServerApi['reactorsPage']> =>
+        ipcRenderer.invoke('maker:chat-server:reactors-page', input),
       createInvite: (input: Parameters<import('../shared/botGroupChat').ChatServerApi['createInvite']>[0]): ReturnType<import('../shared/botGroupChat').ChatServerApi['createInvite']> =>
         ipcRenderer.invoke('maker:chat-server:createInvite', input),
       revokeInvite: (input: Parameters<import('../shared/botGroupChat').ChatServerApi['revokeInvite']>[0]): ReturnType<import('../shared/botGroupChat').ChatServerApi['revokeInvite']> =>

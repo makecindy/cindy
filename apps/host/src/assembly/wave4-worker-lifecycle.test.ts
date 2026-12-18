@@ -33,6 +33,7 @@ import { once } from 'node:events';
 import http from 'node:http';
 import { type Logger } from '@cindy/maker-core';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.js';
+import { DOCUMENT_LIFETIME_MS } from '../../../desktop/src/main/maker-ipc/writableDirectoryPickerGrant.js';
 import { DrizzleScheduleStorage } from '../../../desktop/src/main/scheduler-host/storage.js';
 import { startHostEventStream } from '@cindy/maker-shared/host-event-stream';
 import { HOST_IPC_FAMILIES, checkHostIpcValue, hostIpcFingerprint, findHostIpcEntry } from '@cindy/maker-shared/host-ipc-registry';
@@ -258,7 +259,7 @@ async function fixture(t: TestContext) {
     server.closeAllConnections();
     return new Promise<void>(resolve => server.close(() => resolve()));
   });
-  async function openWindow() {
+  async function openWindow({ keepAlive = false } = {}) {
     const connection = randomUUID(), doc = randomUUID();
     const headers = { authorization: 'Bearer ' + token, 'x-cindy-host-instance': 'host', 'x-cindy-model-connection': connection,
       'x-cindy-host-owner': owner.dataOwnerId!, 'x-cindy-host-owner-generation': String(owner.ownerGeneration) };
@@ -281,10 +282,23 @@ async function fixture(t: TestContext) {
     const opened = await post(lifetime, { operation: 'open', born: Date.now() });
     assert.equal(opened.status, 200);
     const ticket = opened.result;
+    const renew = () => post(lifetime, { operation: 'renew', ticket, sent: Date.now() });
+    if (keepAlive) {
+      let pending: Promise<void> | undefined;
+      let failure: unknown;
+      const timer = setInterval(() => {
+        if (pending) return;
+        pending = renew().then(reply => assert.equal(reply.status, 200))
+          .catch(error => { clearInterval(timer); failure = error; })
+          .finally(() => { pending = undefined; });
+      }, DOCUMENT_LIFETIME_MS / 3);
+      cleanups.push(async () => { clearInterval(timer); await pending; });
+      t.after(() => assert.ifError(failure));
+    }
     const send = (channel: string, args: unknown[], extra = {}, signal?: AbortSignal, extraBody: object = {}) =>
       post(channel, { args, documentTicket: ticket, ...extraBody }, extra, signal);
     return {
-      connection, send, retire: () => post(lifetime, { operation: 'retire', ticket }),
+      connection, send, renew, retire: () => post(lifetime, { operation: 'retire', ticket }),
       async invoke(channel: string, ...args: unknown[]) {
         const response = await send(channel, args);
         assert.equal(response.status, 200, channel + ' ' + JSON.stringify(response));
@@ -381,7 +395,6 @@ test('Pi pre-run hook generation reaches the local model and rejects unknown eng
 
 test('Git discards selected file, hunk and remainder and refuses push without a destination', async t => {
   const f = await fixture(t);
-  const a = await f.openWindow();
   const git = (...args: string[]) => execFileSync('git', ['--no-optional-locks', '-c', 'user.email=fixture@example.invalid',
     '-c', 'user.name=Fixture', '-c', 'commit.gpgsign=false', ...args], { cwd: f.workDir, encoding: 'utf8' }).trim();
   git('init', '-q', '-b', 'local');
@@ -394,6 +407,7 @@ test('Git discards selected file, hunk and remainder and refuses push without a 
   fs.writeFileSync(scratch, 'temporary');
   const target = (name: string) => ({ path: name, oldPath: null, source: 'unstaged' });
   const sessionId = 'lead';
+  const a = await f.openWindow({ keepAlive: true });
   await a.invoke('git-review:discard-file', { sessionId, targets: [target('scratch.txt')] });
   assert.equal(fs.existsSync(scratch), false);
   fs.writeFileSync(guide, fs.readFileSync(guide, 'utf8').replace('one', 'ONE') + 'appended\n');
@@ -472,6 +486,7 @@ test('all mounted actions reject missing streams, wrong windows, web, device and
   assert.ok(f.second.engine());
   assert.equal(f.second.engine()?.restoreWorkspace, undefined);
   assert.equal((await a.retire()).status, 200);
+  assert.equal((await a.renew()).status, 403);
   assert.equal((await a.send(dirs, ['lead', []])).status, 403);
 });
 

@@ -1,10 +1,12 @@
 import { ipcMain, type BrowserWindow } from 'electron';
+import { SUBAGENT_PROVIDERS } from '@cindy/maker-shared/subagent-workspace';
 
+import { isAppSessionBoundaryPending } from '../appSessionState.js';
 import { MAKER_INVOKE } from '../maker-ipc/channels.js';
 import { createLogger } from '../logger.js';
 import { focusMainWindow, sendWindowDeepLink } from '../deepLink.js';
 import { assertTrustedAppRendererEvent } from '../security/trustedAppRenderer.js';
-import { requireObject, requireString, throwIpcError } from '../utils/ipcValidate.js';
+import { requireEnum, requireObject, requireString, throwIpcError } from '../utils/ipcValidate.js';
 import { MAX_STATE_JSON_BYTES } from '../../shared/rightSidebarTabState.js';
 import type { RsbWindowTabSnapshot } from '../../shared/rightSidebarWindow.js';
 import type {
@@ -130,6 +132,15 @@ function parseOptionalStatePatch(raw: unknown, name: string): Record<string, unk
     throwIpcError('INVALID_PARAMS', `${name} must be a plain object`);
   }
   const obj = requireObject(raw, name);
+  if (Object.hasOwn(obj, 'selectedRunId') || Object.hasOwn(obj, 'selectedProvider')) {
+    if (Object.keys(obj).length !== 2 || !Object.hasOwn(obj, 'selectedRunId') || !Object.hasOwn(obj, 'selectedProvider')) {
+      throwIpcError('INVALID_PARAMS', 'Subagent focus requires only a run ID and provider');
+    }
+    return {
+      selectedRunId: requireId(obj.selectedRunId, `${name}.selectedRunId`),
+      selectedProvider: requireEnum(obj.selectedProvider, SUBAGENT_PROVIDERS, `${name}.selectedProvider`),
+    };
+  }
   const sanitized: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(obj)) {
     if (!ALLOWED_FOCUS_STATE_PATCH_KEYS.has(key)) {
@@ -208,6 +219,10 @@ export function registerSidebarTabWindowIpc(opts: {
       throwIpcError('INVALID_PARAMS', 'userInitiated must be a boolean');
     }
     const statePatch = parseOptionalStatePatch(opts.statePatch, 'options.statePatch');
+    if (statePatch?.selectedRunId) {
+      if (!isMainWindowSender(event.sender)) throwIpcError('PERMISSION_DENIED', 'Main window required');
+      if (isAppSessionBoundaryPending()) return;
+    }
     controller.focus(id, {
       userInitiated: opts.userInitiated !== false,
       ...(statePatch ? { statePatch } : {}),

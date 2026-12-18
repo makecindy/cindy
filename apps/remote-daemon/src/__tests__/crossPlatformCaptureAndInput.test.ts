@@ -88,6 +88,17 @@ describe('native display capture, snapshots, and input coordinate mapping', () =
       primary: false,
     });
 
+    for (const fps of [30, 60] as const) {
+      expect(buildWindowsVideoSource(displays[0], { quality: 'hd', fps, audio: false })).toMatchObject({
+        width: 3840, height: 2160, maxEdge: 3840, fps,
+      });
+      expect(buildWindowsVideoSource(displays[0], { quality: 'auto', fps, audio: false })).toMatchObject({
+        width: 3840, height: 2160, maxEdge: 2560, fps,
+      });
+    }
+    expect(buildWindowsVideoSource(displays[1], { quality: 'hd', fps: 30, audio: false })).toMatchObject({
+      width: 1080, height: 1920, x: -1080, y: 200,
+    });
     const source = buildWindowsVideoSource(
       displays[0],
       { quality: 'saver', fps: 60, audio: false },
@@ -259,7 +270,7 @@ rl.on('line', (line) => {
       height: 1080,
       scaleFactor: 1,
       fps: 30,
-      maxEdge: 2560,
+      maxEdge: 3840,
       cursorOverlay: true,
     });
 

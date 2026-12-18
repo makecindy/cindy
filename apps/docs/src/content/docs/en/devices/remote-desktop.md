@@ -7,7 +7,10 @@ sources:
   - "apps/desktop/src/main/remote-daemon-bridge/standby.ts"
   - "apps/desktop/src/main/remote-desktop-viewer/windows.ts"
   - "apps/remote-daemon/src/service/windowsStandby.ts"
+  - "apps/remote-daemon/src/service/macStandby.ts"
+  - "apps/desktop/src/renderer/components/settings/RemoteDesktopPermissions.tsx"
   - "apps/remote-daemon/src/service/windowsMediaRuntime.ts"
+  - "apps/remote-daemon/src/service/windowsNodeRuntime.ts"
   - "apps/desktop/src/renderer/components/settings/RemoteControlSection.tsx"
   - "apps/desktop/src/renderer/components/settings/MyDevicesPanel.tsx"
   - "apps/desktop/src/renderer/components/settings/ComputerUseSection.tsx"
@@ -27,7 +30,7 @@ sources:
   - "packages/device-link/src/remoteDesktopViewerSession.ts"
   - "docs/faq.md"
 verified: 2026-12-17
-verifiedRevision: 8edc53f55a1f2ecbaf942c90d7e87f36661a2ba7
+verifiedRevision: c6db610afaf60df2dcb0225e93d91f34073f0a77
 ---
 
 Open **Remote Desktop** to see the screen, click or type yourself. To have Cindy build a project or run tests on another computer, start a task on that computer. Remote Desktop can stay off.
@@ -39,6 +42,8 @@ Open **Remote Desktop** to see the screen, click or type yourself. To have Cindy
 3. On the phone or another computer, select the target in the devices list and open **Remote Desktop**. Try scrolling a window once you see the screen.
 4. Select **Disconnect** when finished. To revoke the device's access, go to **Settings → Remote Connection → My devices** on the computer you controlled. Find the phone or computer you connected from and turn off **Control this device** in its **It can** row.
 
+If the permissions guide on your Mac names **Cindy Remote Daemon**, grant access to that background app. You may need to do this after an update even if you already granted access to Cindy. If the app is missing from System Settings, select **Show CindyRemoteDaemon.app in Finder** and add the selected app to the relevant permission list. If macOS asks you to reopen the app, do so. Then return to Cindy and select **Check again**.
+
 If tasks open but the screen does not appear, check the remote desktop switch and screen permission on the host. If the screen appears but clicks do nothing, check the input permission.
 
 When you connect from another computer, the viewer may show the last frame while it says **Reconnecting**. Mouse and keyboard input pause until the connection recovers. If the host ends the session, another device takes over, or reconnection fails, the viewer clears the screen and shows **Disconnected** with the reason. To connect again, first close the window that says **Disconnected**. Then select the computer in the devices list and open **Remote Desktop**.
@@ -47,7 +52,7 @@ On Windows, if you stop the standby service and disable or delete its scheduled 
 
 ## If Windows asks for network access after an update
 
-Windows Firewall matches app rules by the full path to the program. The remote desktop standby service now runs `cindy-remote-media.exe` from a fixed location across updates. Windows may still prompt you the first time you use it or when you upgrade from an older version. Follow the security requirements for your network. Cindy leaves your firewall rules unchanged.
+Windows Firewall matches app rules by the full path to the program. The remote desktop standby service now runs `daemon-node.exe` and `cindy-remote-media.exe` from fixed locations across updates. Windows may still prompt you the first time you use it or when you upgrade from an older version (existing installations switch to the fixed Node path on the next standby service restart). Follow the security requirements for your network. Cindy leaves your firewall rules unchanged.
 
 ## When a Windows PC cannot confirm the privacy screen
 
