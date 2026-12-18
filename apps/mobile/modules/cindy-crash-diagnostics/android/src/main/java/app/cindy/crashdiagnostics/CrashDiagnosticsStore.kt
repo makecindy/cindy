@@ -6,12 +6,15 @@ import android.os.Process
 import android.util.Log
 import java.io.File
 import java.io.FileOutputStream
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 
 object CrashDiagnosticsStore {
   private const val TAG = "CindyCrashDiag"
   private const val DIR_NAME = "cindy-crash-diagnostics"
-  private const val PENDING_JAVA_FILE = "pending-java-crash.json"
+  private const val LEGACY_PENDING_JAVA_FILE = "pending-java-crash.json"
+  private const val PENDING_JAVA_PREFIX = "pending-java-crash-"
+  private const val PENDING_JAVA_SUFFIX = ".json"
   private const val HISTORY_FILE = "crash-history.json"
 
   private val installed = AtomicBoolean(false)
@@ -43,9 +46,11 @@ object CrashDiagnosticsStore {
   }
 
   private fun writeUncaughtJavaCrash(context: Context, thread: Thread, throwable: Throwable) {
+    val timestampMs = System.currentTimeMillis()
+    val pid = Process.myPid()
     val crash = PendingJavaCrash(
-      timestampMs = System.currentTimeMillis(),
-      pid = Process.myPid(),
+      timestampMs = timestampMs,
+      pid = pid,
       exceptionClass = CrashDiagnosticsLogic.sanitizeExceptionClass(throwable.javaClass.name),
       threadName = CrashDiagnosticsLogic.sanitizeThreadName(thread.name),
       stackFrames = CrashDiagnosticsLogic.formatSafeJavaStack(throwable),
@@ -53,16 +58,54 @@ object CrashDiagnosticsStore {
     val encoded = CrashDiagnosticsLogic.encodePendingJavaCrash(crash)
     val bytes = encoded.toByteArray(Charsets.UTF_8)
     if (bytes.size > CrashDiagnosticsLogic.MAX_PENDING_FILE_BYTES) return
-    val target = File(storageDir(context), PENDING_JAVA_FILE)
-    writeFileAtomically(target, bytes, logErrors = false)
+    synchronized(lock) {
+      val dir = storageDir(context)
+      val unique = UUID.randomUUID().toString().replace("-", "")
+      val target = File(dir, "$PENDING_JAVA_PREFIX$timestampMs-$pid-$unique$PENDING_JAVA_SUFFIX")
+      if (!writeFileAtomically(target, bytes, logErrors = false)) return
+      prunePendingJavaFiles(dir, keep = target)
+    }
+  }
+
+  private fun isPendingJavaFile(file: File): Boolean =
+    file.isFile &&
+      file.name.startsWith(PENDING_JAVA_PREFIX) &&
+      file.name.endsWith(PENDING_JAVA_SUFFIX)
+
+  private fun prunePendingJavaFiles(dir: File, keep: File) {
+    try {
+      val others = dir.listFiles { file -> isPendingJavaFile(file) && file.name != keep.name } ?: return
+      val allowedOthers = CrashDiagnosticsLogic.MAX_PENDING_JAVA_CRASHES - 1
+      if (others.size <= allowedOthers) return
+      val oldest = others.sortedBy { it.name }.take(others.size - allowedOthers)
+      for (file in oldest) {
+        try {
+          file.delete()
+        } catch (_: Throwable) {
+        }
+      }
+    } catch (_: Throwable) {
+    }
+  }
+
+  private fun listPendingJavaFiles(dir: File): List<File> {
+    val files = ArrayList<File>()
+    val legacy = File(dir, LEGACY_PENDING_JAVA_FILE)
+    if (legacy.isFile) files.add(legacy)
+    val current = dir.listFiles { file -> isPendingJavaFile(file) }?.sortedBy { it.name }
+    if (current != null) files.addAll(current)
+    return files
   }
 
   fun readAndRefreshRecords(context: Context): String = synchronized(lock) {
     val dir = storageDir(context)
     val historyFile = File(dir, HISTORY_FILE)
-    val pendingFile = File(dir, PENDING_JAVA_FILE)
+    val pendingFiles = listPendingJavaFiles(dir)
+    val pendingJavas = ArrayList<PendingJavaCrash>()
+    for (pendingFile in pendingFiles) {
+      readPendingJavaCrash(pendingFile)?.let { pendingJavas.add(it) }
+    }
     val previous = readHistoryState(historyFile)
-    val pendingJava = readPendingJavaCrash(pendingFile)
     val exitSnapshots = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
       Api30ExitReasonReader.readSnapshots(context)
     } else {
@@ -70,7 +113,7 @@ object CrashDiagnosticsStore {
     }
     val merged = CrashDiagnosticsLogic.mergeCrashHistory(
       previous = previous,
-      pendingJava = pendingJava,
+      pendingJavas = pendingJavas,
       exitSnapshots = exitSnapshots,
       nowMs = System.currentTimeMillis(),
     )
@@ -79,11 +122,13 @@ object CrashDiagnosticsStore {
       CrashDiagnosticsLogic.encodeCrashHistory(merged).toByteArray(Charsets.UTF_8),
       logErrors = true,
     )
-    if (historyWritten && pendingFile.exists()) {
-      try {
-        pendingFile.delete()
-      } catch (error: Throwable) {
-        Log.w(TAG, "stage=pending-delete error=${error.javaClass.simpleName}")
+    if (historyWritten) {
+      for (pendingFile in pendingFiles) {
+        try {
+          if (pendingFile.exists()) pendingFile.delete()
+        } catch (error: Throwable) {
+          Log.w(TAG, "stage=pending-delete error=${error.javaClass.simpleName}")
+        }
       }
     }
     CrashDiagnosticsLogic.encodeRecordsForBridge(merged.records)
@@ -107,8 +152,7 @@ object CrashDiagnosticsStore {
   fun clearHistory(context: Context) {
     synchronized(lock) {
       val dir = storageDir(context)
-      val pendingFile = File(dir, PENDING_JAVA_FILE)
-      if (pendingFile.exists()) {
+      for (pendingFile in listPendingJavaFiles(dir)) {
         try {
           pendingFile.delete()
         } catch (error: Throwable) {
