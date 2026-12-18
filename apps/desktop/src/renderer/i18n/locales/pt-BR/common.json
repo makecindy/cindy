@@ -24965,8 +24965,26 @@
       }
     },
     "teamView": {
+      "existingEdit": {
+        "title": "Editar membro existente",
+        "details": "Detalhes do membro",
+        "unsaved": "Não salvo",
+        "readOnly": "Somente leitura",
+        "readOnlyHint": "Não foi possível identificar o computador do membro ou a versão do Cindy nele não permite editar.",
+        "companionHint": "As alterações valem para o registro da equipe. O nome do perfil e a conversa principal do Amigo continuam iguais.",
+        "unsavedMember": "As alterações em “{{name}}” ainda não foram salvas.",
+        "finishBeforeAdding": "Salve ou descarte as alterações em {{name}} antes de adicionar membros.",
+        "leaveHint": "O que fazer com as alterações não salvas em {{name}}?",
+        "continue": "Continuar editando",
+        "discard": "Descartar alterações",
+        "save": "Salvar alterações",
+        "fixed": "Fixo após a criação",
+        "worktree": "Worktree",
+        "pending": "A adicionar",
+        "editAction": "Editar membro"
+      },
       "returnToCanvas": "Voltar à tela da equipe",
-      "appendTitle": "Adicionar membros à equipe",
+      "appendTitle": "Membros da equipe",
       "alreadyOnTeam": "Já faz parte da equipe",
       "existingCount_one": "{{count}} na equipe",
       "appendCount_one": "{{count}} a adicionar",
