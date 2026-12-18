@@ -235,3 +235,59 @@ it('retains the previously loaded icon while transitioning to a new URL for the 
   expect(switchedImgs[0]?.getAttribute('src')).toBe('https://oss.example/other-icon.png?sig=1');
   expect(container.querySelector('svg')).not.toBeNull();
 });
+
+it('clears a retained local icon when the same plugin reports that its icon was removed', () => {
+  const localDataUrl =
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNwcHD4DwADRAHA6ce2AgAAAABJRU5ErkJggg==';
+  const { container, rerender } = render(
+    <GhostPluginIcon
+      iconId="e2e-icon-removal"
+      iconName="E2E 图标移除验收"
+      iconDataUrl={localDataUrl}
+    />,
+  );
+  expect(container.querySelector('img')?.getAttribute('src')).toBe(localDataUrl);
+  expect(container.querySelector('svg')).toBeNull();
+
+  rerender(
+    <GhostPluginIcon
+      iconId="e2e-icon-removal"
+      iconName="E2E 图标移除验收"
+      iconDataUrl={undefined}
+      iconAbsent
+    />,
+  );
+  expect(container.querySelector('img')).toBeNull();
+  expect(container.querySelector('svg')).not.toBeNull();
+
+  rerender(
+    <GhostPluginIcon
+      iconId="e2e-icon-removal"
+      iconName="E2E 图标移除验收"
+      iconDataUrl={localDataUrl}
+      iconAbsent={false}
+    />,
+  );
+  expect(container.querySelector('img')?.getAttribute('src')).toBe(localDataUrl);
+});
+
+it('keeps the retained icon while an undefined primary source is still resolving', () => {
+  const { container, rerender } = render(
+    <GhostPluginIcon
+      iconId="cindy-art"
+      iconName="Art"
+      iconDataUrl="https://oss.example/icon-v1.png?sig=1"
+    />,
+  );
+  fireEvent.load(container.querySelector('img')!);
+
+  rerender(
+    <GhostPluginIcon
+      iconId="cindy-art"
+      iconName="Art"
+      iconDataUrl={undefined}
+    />,
+  );
+  expect(container.querySelector('img')?.getAttribute('src')).toBe('https://oss.example/icon-v1.png?sig=1');
+  expect(container.querySelector('svg')).toBeNull();
+});
