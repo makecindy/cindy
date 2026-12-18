@@ -2698,8 +2698,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       return remoteSessionStore.registerViewedSession?.(sessionId, deviceId);
     }, [deviceId, sessionId]),
   );
-  useFocusEffect(
-    useCallback(() => {
+  const scheduleSessionReadAck = useCallback(
+    () => {
       if (!appStateActive || !deviceId || !sessionId || !hasRenderedMessages) return undefined;
       if (readAckSyncedKey !== `${sessionId}:${connectionEpoch}`) return undefined;
       if (manualUnreadHeld || remoteSessionStore.isManualUnreadHeld?.(sessionId, deviceId)) return undefined;
@@ -2758,7 +2758,8 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
           });
       }, SESSION_READ_ACK_DWELL_MS);
       return () => clearTimeout(timer);
-    }, [appStateActive, connectionEpoch, deviceId, hasRenderedMessages, liveAttention, maker, manualUnreadHeld, readAckSyncedKey, sessionId]),
+    },
+    [appStateActive, connectionEpoch, deviceId, hasRenderedMessages, liveAttention, maker, manualUnreadHeld, readAckSyncedKey, sessionId],
   );
   const activePendingInteraction = useMemo(() => {
     return selectPendingInteractionByRequestId(pending, pendingInteractionActiveRequestId);
@@ -3493,6 +3494,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   });
   const [answerGestureLock, setAnswerGestureLock] = useState(false);
   const stackGestureEnabled = drawerAllowsStackGesture && !answerGestureLock;
+  useFocusEffect(useCallback(
+    () => sessionListDrawerOverlayMounted ? undefined : scheduleSessionReadAck(),
+    [scheduleSessionReadAck, sessionListDrawerOverlayMounted],
+  ));
   const handleDrawerSelectSession = useCallback((item: RemoteSessionListItem) => {
     const targetSession = item.session as RemoteSession;
     const focusClientId = 'searchFocusClientId' in item
