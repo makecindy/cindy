@@ -116,12 +116,14 @@ export function OrcaTeamEnableDialog({
     onClose();
   };
   const background = () => orcaTeamEnableRuns.background(viewId);
+  const continueInBackground = () => {
+    if (run) orcaTeamEnableRuns.continueInBackground(run, viewId);
+    else background();
+  };
   const teamProgress = useOrcaTeamCanvasProgress(viewVisible && viewing ? run : undefined, {
     leadTitle: taskTitle,
     appending: !!run?.appendTeam,
-    onBackground: () => {
-      if (run) orcaTeamEnableRuns.continueInBackground(run, viewId);
-    },
+    onBackground: continueInBackground,
     onSwitchToSingle: () => {
       if (!run) return;
       const current = run.queue.getSnapshot();
@@ -131,8 +133,8 @@ export function OrcaTeamEnableDialog({
       background();
       onSwitchToSingle?.(hasTeam ? current.leadSessionId : null);
     },
-    onClose: background,
-    onEscape: background,
+    onClose: continueInBackground,
+    onEscape: continueInBackground,
     onDone: async () => { if (run) await orcaTeamEnableRuns.complete(run, viewId); },
     onOpenVerifiedTeam: run && onOpenVerifiedTeam && run.leadDeviceId ? async () => {
       const { leadDeviceId, sourceSessionId } = run;
