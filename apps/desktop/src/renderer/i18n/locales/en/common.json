@@ -663,7 +663,7 @@
         "removeAria": "Remove sharing with {{name}}",
         "expandAria": "Expand {{name}}’s Model Usage",
         "collapseAria": "Collapse {{name}}’s Model Usage",
-        "empty": "You haven’t shared with anyone yet. Create a share link and send it; once they request access and you approve, they’ll appear here.",
+        "empty": "You haven’t shared with anyone yet. Create a share link and send it; once they open it, they’ll appear here and you can pause or remove access anytime.",
         "table": {
           "turns": "Messages",
           "input": "Input",
@@ -709,6 +709,11 @@
         "save": "Save Note",
         "saving": "Saving note…",
         "saveFailed": "Could not save note"
+      },
+      "unusedLinks": {
+        "title": "Unused Share Links",
+        "createdAt": "Created {{time}}",
+        "revoke": "Revoke"
       }
     },
     "toast": {
@@ -716,11 +721,12 @@
       "rejected": "Declined {{name}}’s request; the link no longer works",
       "paused": "Paused sharing with {{name}}; running sessions were stopped",
       "resumed": "Resumed sharing with {{name}}",
-      "removed": "Removed sharing with {{name}}"
+      "removed": "Removed sharing with {{name}}",
+      "linkRevoked": "Share link revoked; it no longer works"
     },
     "link": {
       "title": "{{provider}} Share Link Created",
-      "description": "Send the link. Sharing starts after you receive and approve their request.",
+      "description": "Send this link and close this window anytime—they can open it to join directly. You can pause or remove members anytime in Sharing.",
       "fieldLabel": "Share link",
       "copy": "Copy Link",
       "copied": "Copied",
@@ -729,10 +735,15 @@
       "expired": "Expired",
       "regenerateHint": "You can create a new one after it expires",
       "generating": "Creating link…",
-      "back": "Back to Sharing",
+      "back": "Done",
       "regenerate": "Create New Link",
       "regenerated": "New link created",
-      "copyFailed": "Couldn’t copy the link. Select it and copy it manually."
+      "copyFailed": "Couldn’t copy the link. Select it and copy it manually.",
+      "validFor24Hours": "Valid for 24 hours",
+      "expiresInHours": "Expires in {{hours}}h",
+      "expiresInHoursMinutes": "Expires in {{hours}}h {{minutes}}m",
+      "revokedStatus": "Revoked · no longer works",
+      "currentBadge": "Current"
     },
     "pairing": {
       "label": "Pairing code",
@@ -761,9 +772,9 @@
       "factFilesDetail": "Your session permissions still apply",
       "factPrivacy": "Chat content and files the Agent reads pass through {{name}}’s computer and are saved on the computer that runs the session",
       "factPrivacyDetail": "{{name}}, and owners of other computers who need to agree, only see your nickname and avatar",
-      "factApproval": "After you send the request, it takes effect only once {{name}} approves",
+      "factApproval": "Accept to join directly—no waiting for approval",
       "factApprovalDetail": "{{name}} can pause or remove this share at any time",
-      "send": "Send Request",
+      "send": "Accept Share",
       "cancel": "Cancel",
       "waitTitle": "Waiting for {{name}} to approve…",
       "waitTitleGeneric": "Waiting for approval…",
@@ -772,15 +783,15 @@
       "close": "Close Window",
       "withdraw": "Withdraw Request",
       "withdrawn": "Request withdrawn; the link no longer works",
-      "doneTitle": "{{name}} Shared {{provider}} with You",
-      "doneTitleGeneric": "Your Request Was Approved",
+      "doneTitle": "Joined {{name}}’s {{provider}}",
+      "doneTitleGeneric": "Share Added",
       "doneDescription": "Find “{{label}}” among the remote providers in the model list.",
       "doneDescriptionGeneric": "Find it among the remote providers in the model list.",
       "newTask": "New Session",
       "later": "Maybe Later",
       "usedTitle": "This Share Link No Longer Works",
-      "usedDescription": "Share links work once and expire 5 minutes after they’re created. This one was already used or has expired; ask {{name}} for a new link.",
-      "usedDescriptionGeneric": "Share links work once and expire 5 minutes after they’re created. This one was already used or has expired; ask the person who shared it for a new link.",
+      "usedDescription": "Share links work once and expire 24 hours after they’re created. This one may have been used, revoked, or expired; ask {{name}} for a new link.",
+      "usedDescriptionGeneric": "Share links work once and expire 24 hours after they’re created. This one may have been used, revoked, or expired; ask the person who shared it for a new link.",
       "selfTitle": "This Is Your Own Provider",
       "selfDescription": "Your other computers can use it directly; no request needed.",
       "memberTitle": "You Already Have This Share",
@@ -821,7 +832,7 @@
       "left": "Left {{provider}} shared by {{name}}",
       "pasteDialog": {
         "title": "Enter Share Link",
-        "description": "Paste the provider share link you received. You’ll see the details before deciding whether to send a request.",
+        "description": "Paste the provider share link you received. You’ll see the details before deciding whether to accept.",
         "label": "Share link",
         "placeholder": "Paste the link here",
         "empty": "Paste a share link first",
@@ -1618,7 +1629,7 @@
     "REMOTE_AGENT_DEVICE_UNREACHABLE": "Model not changed: the computer that would run the Agent can’t be reached. Make sure it’s online and allows remote control, then try again.",
     "REMOTE_AGENT_MODEL_UNAVAILABLE": "Model not changed: that computer doesn’t have this model, or hasn’t turned on “Allow remote use” for this provider. Pick another model.",
     "PROVIDER_SHARE_LINK_USED": "This share link has already been used. Links work once; ask the person who shared it for a new one.",
-    "PROVIDER_SHARE_LINK_EXPIRED": "This share link has expired. Links are valid for 5 minutes; ask the person who shared it for a new one.",
+    "PROVIDER_SHARE_LINK_EXPIRED": "This share link has expired. Links are valid for 24 hours; ask the person who shared it for a new one.",
     "PROVIDER_SHARE_SELF": "This is your own provider. Your other computers can use it directly.",
     "PROVIDER_SHARE_ALREADY_MEMBER": "You already have this share; no need to request it again.",
     "PROVIDER_SHARE_IDENTITY_INVALID": "Couldn’t verify your account. Sign in again, then try again.",

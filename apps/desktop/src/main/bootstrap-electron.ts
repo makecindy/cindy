@@ -4700,6 +4700,7 @@ const providerModelFocusRefreshTracker = createAppFocusAutoRefreshTracker({
 let mainWindowBackgroundThrottlingAllowed = true;
 let mainWindowHasRunningTurn = false;
 let mainWindowHasVoiceCall = false;
+let mainWindowHasLiveProjection = false;
 const isUpdateRelaunchCandidate =
   process.platform === 'darwin' && isMacOSUpdateRelaunch(process.argv);
 let updatePresentationRecoveryInitialized = false;
@@ -5370,7 +5371,7 @@ function setMainWindowBackgroundThrottlingForVoiceCall(active: boolean): void {
 }
 
 function syncMainWindowBackgroundThrottling(): void {
-  const nextAllowed = !mainWindowHasRunningTurn && !mainWindowHasVoiceCall;
+  const nextAllowed = !mainWindowHasRunningTurn && !mainWindowHasVoiceCall && !mainWindowHasLiveProjection;
   if (mainWindowBackgroundThrottlingAllowed === nextAllowed) return;
   mainWindowBackgroundThrottlingAllowed = nextAllowed;
   applyMainWindowBackgroundThrottling();
@@ -5751,6 +5752,8 @@ const createWindow = () => {
   installWindowResponsivenessDiagnostics(mainWindow, { label: 'main' });
   hostWindowRoles.replaceMain();
   mainWindowRef = mainWindow;
+  mainWindowHasLiveProjection = false;
+  syncMainWindowBackgroundThrottling();
   trackMainWindow(mainWindow, () => isQuitting);
   applyMainWindowBackgroundThrottling();
   applyPageZoomLevel(mainWindow, getPersistedWindowZoom());
@@ -6007,6 +6010,11 @@ const createWindow = () => {
   const liveProjection = registerLiveProjection(
     mainWindow,
     () => mainWindowRef === mainWindow && isTrustedAppRendererWindow(mainWindow),
+    active => {
+      if (mainWindowRef !== mainWindow) return;
+      mainWindowHasLiveProjection = active;
+      syncMainWindowBackgroundThrottling();
+    },
   );
   mainWindow.webContents.setWindowOpenHandler(details => {
     const projection = liveProjection(details);

@@ -22,20 +22,24 @@ const request: HandlerDetails = {
 };
 
 function setup() {
-  const owner = { getBounds: () => ({}), webContents: new EventEmitter() };
+  const owner = { isDestroyed: () => false, isVisible: () => true, isMinimized: () => false, moveTop: vi.fn(), getBounds: () => ({}), webContents: new EventEmitter() };
   const trusted = vi.fn(() => true);
-  const open = registerLiveProjection(owner as unknown as BrowserWindow, trusted);
+  const active = vi.fn();
+  const open = registerLiveProjection(owner as unknown as BrowserWindow, trusted, active);
   const child = Object.assign(new EventEmitter(), {
-    webContents: Object.assign(new EventEmitter(), { setWindowOpenHandler: vi.fn() }),
+    webContents: Object.assign(new EventEmitter(), { setWindowOpenHandler: vi.fn(), setBackgroundThrottling: vi.fn() }),
     isDestroyed: () => false,
     destroy: vi.fn(),
+    restore: vi.fn(),
+    isMinimized: vi.fn(() => true),
+    blur: vi.fn(),
     showInactive: vi.fn(),
     getBounds: () => ({}),
     getContentSize: () => [1280, 722],
     setContentSize: vi.fn(),
     setMenu: vi.fn(),
   });
-  return { owner, child, open, trusted };
+  return { owner, child, open, trusted, active };
 }
 
 afterEach(() => {
@@ -44,6 +48,35 @@ afterEach(() => {
 });
 
 describe('live projection', () => {
+  it('keeps the source rendering until the last projection closes', () => {
+    vi.useFakeTimers();
+    const { owner, child, active } = setup();
+    const second = setup().child;
+    owner.webContents.emit('did-create-window', child, request);
+    owner.webContents.emit('did-create-window', second, request);
+    child.emit('closed');
+    expect(child.webContents.setBackgroundThrottling).toHaveBeenCalledWith(false);
+    expect(active.mock.calls).toEqual([[true]]);
+    second.emit('closed');
+    expect(active.mock.calls).toEqual([[true], [false]]);
+  });
+
+  it.runIf(process.platform === 'win32')('restores minimized capture behind the owner', () => {
+    vi.useFakeTimers();
+    const { owner, child } = setup();
+    owner.webContents.emit('did-create-window', child, request);
+    child.emit('minimize');
+    vi.advanceTimersByTime(1);
+    expect(child.restore).toHaveBeenCalledOnce();
+    expect(child.blur).toHaveBeenCalledOnce();
+    expect(owner.moveTop).toHaveBeenCalledOnce();
+    child.emit('minimize');
+    child.isMinimized.mockReturnValue(false);
+    vi.advanceTimersByTime(1);
+    expect(child.restore).toHaveBeenCalledOnce();
+    child.emit('closed');
+  });
+
   it('only handles the reserved name and requires a trusted opener and the exact blank URL', () => {
     const { open, trusted } = setup();
     expect(open({ ...request, frameName: '_blank' })).toBeUndefined();

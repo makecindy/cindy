@@ -1,3 +1,4 @@
+import { VideoPreviewControls, type VideoPreviewOptions } from './VideoPreviewControls';
 import { useEvent } from "expo";
 import { GlassView } from "expo-glass-effect";
 import { useVideoPlayer, VideoView } from "expo-video";
@@ -37,6 +38,8 @@ export function NativeVideoPlayer({
   autoPlay = false,
   nativeControls = true,
   onVideoSize,
+  onFullscreenChange,
+  preview,
   timing,
 }: {
   timing?: MessageImageOpen;
@@ -47,11 +50,22 @@ export function NativeVideoPlayer({
   visible: boolean;
   autoPlay?: boolean;
   nativeControls?: boolean;
+  onFullscreenChange?(active: boolean): void;
+  preview?: VideoPreviewOptions;
   onVideoSize?: (size: { width: number; height: number }) => void;
 }) {
   const { t } = useTranslation();
   const liquidGlass = useLiquidGlassAvailable();
   const [session] = useState(() => ({ id: nextFileTrace(), start: performance.now() }));
+  const video = useRef<VideoView>(null);
+  const [systemFullscreen, setSystemFullscreen] = useState(false);
+  useEffect(() => {
+    if (!systemFullscreen) return;
+    const frame = requestAnimationFrame(() => {
+      void video.current?.enterFullscreen().catch(() => setSystemFullscreen(false));
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [systemFullscreen]);
   const displayed = useRef(false);
   const active = useRef(false);
   useLayoutEffect(() => {
@@ -186,7 +200,10 @@ export function NativeVideoPlayer({
         allowsPictureInPicture={false}
         contentFit="contain"
         fullscreenOptions={{ enable: nativeControls, orientation: "default" }}
-        nativeControls={nativeControls}
+        ref={video}
+        nativeControls={nativeControls && (!preview || systemFullscreen)}
+        onFullscreenEnter={() => onFullscreenChange?.(true)}
+        onFullscreenExit={() => { setSystemFullscreen(false); onFullscreenChange?.(false); }}
         onFirstFrameRender={() => {
           if (!active.current) return;
           if (!displayed.current) {
@@ -206,10 +223,12 @@ export function NativeVideoPlayer({
         player={player}
         style={StyleSheet.absoluteFill}
       />
+      {preview && visible ? <VideoPreviewControls {...preview} player={player}
+        fullscreen={() => setSystemFullscreen(true)} /> : null}
       {buffering ? (
         <View
           pointerEvents="none"
-          style={styles.hintAnchor}
+          style={[styles.hintAnchor, preview && styles.previewHint]}
           testID="filePreview.videoBuffering"
         >
           {liquidGlass ? (
@@ -235,6 +254,7 @@ export function NativeVideoPlayer({
 
 const styles = StyleSheet.create({
   stage: { backgroundColor: "#000000", flex: 1, overflow: "hidden" },
+  previewHint: { top: '40%' },
   hintAnchor: {
     alignItems: "center",
     left: 0,

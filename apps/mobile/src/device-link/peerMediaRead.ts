@@ -4,6 +4,7 @@ import {
   FILE_PEER_WRITE_BATCH_BYTES as BLOCK, validFileVersion,
   type DeviceFileResult, type FilePeerRange,
 } from '@cindy/device-link';
+import type { VideoRangeCache } from './videoRangeCache';
 import { decodePeerAttachmentChunkBase64 } from './peerFileBase64';
 import { createMediaReadWindow } from './peerReadWindow';
 import { peerStreamPath } from './peerFileRegistry';
@@ -28,10 +29,14 @@ type Block = { controller: AbortController; bytes: Promise<Uint8Array | null>; r
 export function createPlaybackReader(
   device: string, prepared: DeviceFileResult, trace: number,
   current: () => boolean, fetch: (range: FilePeerRange, signal: AbortSignal) => Promise<DeviceFileResult>,
+  cache?: VideoRangeCache, cachedPrefix?: Uint8Array,
 ): FastMediaRead | undefined {
   const { version, size } = prepared;
-  if (!validFileVersion(version) || prepared.playbackBase64 === undefined) return;
-  const prefix = decodeBlock(prepared, 0, Math.min(size, FILE_PEER_START_BYTES));
+  if (!validFileVersion(version)) return;
+  const length = Math.min(size, FILE_PEER_START_BYTES);
+  const prefix = prepared.playbackBase64 !== undefined ? decodeBlock(prepared, 0, length) : cachedPrefix;
+  if (!prefix || prefix.length !== length) return;
+  cache?.write(0, prefix);
   const blocks = new Map<number, Block>();
   let window = createMediaReadWindow(peerStreamPath(device));
   let closed = false, legacy = false;
@@ -47,21 +52,27 @@ export function createPlaybackReader(
     const started = Date.now();
     const sample = window;
     const { path, limit } = sample;
-    const bytes = fetch({ start, end, version }, controller.signal).then(result => {
+    const request = () => {
       check(controller.signal);
-      if (result.size !== size || result.version !== version) throw new Error('FILE_PEER_CHANGED');
-      if (result.playbackBase64 === undefined && result.playbackOffset === undefined && result.transferRequired === true) {
-        legacy = true;
-        return null;
-      }
-      const data = decodeBlock(result, start, end - start + 1);
-      const ms = Date.now() - started;
-      if (sample === window && data.length === BLOCK && peerStreamPath(device) === path) sample.observe(ms);
-      mobileDebugLog('debug', 'files', 'playback block', {
-        trace, path, size: data.length, offset: start, ms, limit,
+      return fetch({ start, end, version }, controller.signal).then(result => {
+        check(controller.signal);
+        if (result.size !== size || result.version !== version) throw new Error('FILE_PEER_CHANGED');
+        if (result.playbackBase64 === undefined && result.playbackOffset === undefined && result.transferRequired === true) {
+          legacy = true;
+          return null;
+        }
+        const data = decodeBlock(result, start, end - start + 1);
+        const ms = Date.now() - started;
+        if (sample === window && data.length === BLOCK && peerStreamPath(device) === path) sample.observe(ms);
+        mobileDebugLog('debug', 'files', 'playback block', {
+          trace, path, size: data.length, offset: start, ms, limit,
+        });
+        cache?.write(start, data);
+        return data;
       });
-      return data;
-    });
+    };
+    const local = cache?.read(start, end);
+    const bytes = local ? local.catch(request) : request();
     const entry = { bytes, controller, readers: 0 };
     blocks.set(start, entry);
     void bytes.catch(() => {
