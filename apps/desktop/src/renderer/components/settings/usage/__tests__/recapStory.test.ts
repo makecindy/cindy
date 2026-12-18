@@ -7,7 +7,7 @@ import {
   storyFrames,
   storyWords,
 } from '../recapStory';
-import { buildYearRecaps, recapScenes } from '../yearRecap';
+import { buildYearRecaps, recapScenes, sceneDuration } from '../yearRecap';
 import type { ProvidersSnapshot } from '@/lib/providersSnapshotStore';
 
 const row = (
@@ -22,7 +22,12 @@ const sample = (modelDaily: ReturnType<typeof row>[], todayKey = '2026-01-07') =
     days: modelDaily.map(({ day, tokens }) => ({
       day,
       tokens,
-      money: { amount: 0, currency: 'USD' as const, kind: 'actual-cost' as const, approximate: false },
+      money: {
+        amount: 0,
+        currency: 'USD' as const,
+        kind: 'actual-cost' as const,
+        approximate: false,
+      },
     })),
     modelDaily,
     activeComputersByYear: { '2026': 3 },
@@ -87,20 +92,59 @@ describe('Cindy usage story', () => {
     expect(story.periods.at(-1)?.to).toBe('2026-02-06');
     expect(story.changes).toBe(1);
   });
-  it('resolves any selected date to the same point in the exported chart', () => {
+  it('uses the top three for each period with exact totals, competition ranks and no filler', () => {
+    const { story } = sample([
+      row('2026-01-01', 'A', 32),
+      row('2026-01-01', 'B', 21),
+      row('2026-01-01', 'C', 21),
+      row('2026-01-01', 'D', 11),
+      row('2026-01-02', 'D', 73),
+      row('2026-01-02', 'C', 73),
+      row('2026-01-02', 'A', 2),
+      row('2026-01-04', 'B', 4),
+    ]);
+    expect(
+      story.periods
+        .slice(0, 4)
+        .map((p) => p.top.map((v) => [story.models[v.model].name, v.rank, v.tokens, v.tied])),
+    ).toEqual([
+      [
+        ['A', 1, 32, false],
+        ['B', 2, 21, true],
+        ['C', 2, 21, true],
+      ],
+      [
+        ['C', 1, 73, true],
+        ['D', 1, 73, true],
+        ['A', 3, 2, false],
+      ],
+      [],
+      [['B', 1, 4, false]],
+    ]);
+    expect(story.periods[0].shares[story.periods[0].top[1].model]).toBeCloseTo(21 / 85);
+  });
+  it('gives each period readable time and keeps scrubbing aligned with the export', () => {
+    const { year, story } = sample([row('2026-01-01', 'A', 1), row('2026-12-31', 'B', 1)], '2026-12-31');
+    const base = recapScenes(year, 'en', {
+      title: 'year',
+      first: 'start',
+      active: 'active',
+      cache: 'cache',
+      streak: 'streak',
+      peak: 'peak',
+    });
+    const frames = storyFrames({ ...year, story }, base, storyWords(String), 'en');
+    const chart = frames.find((s) => s.chapter?.kind === 'timeline')!;
+    expect(sceneDuration(chart)).toBeGreaterThanOrEqual(1700 * story.periods.length);
+    expect(frames.at(-1)?.chapter?.startMs).toBe(
+      frames.slice(0, -1).reduce((sum, s) => sum + sceneDuration(s), 0),
+    );
     for (const count of [2, 7, 19, 28, 53]) {
       for (let i = 0; i < count; i++) {
-        const { part, elapsed } = seekPeriod(count, 3, i);
-        expect(
-          Math.floor(
-            cursorPosition(
-              count,
-              { kind: 'timeline', words: storyWords(String), language: 'en', part, parts: 3 },
-              elapsed,
-            ),
-          ),
-        ).toBe(i);
+        const ms = seekPeriod(count, chart.chapter!, i);
+        expect(cursorPosition(count, chart.chapter!, ms)).toBe(i);
       }
+      expect(cursorPosition(count, chart.chapter!, sceneDuration(chart))).toBe(count - 1);
     }
   });
   it('omits the edition if daily totals do not reconcile and hides unknown identifiers', () => {

@@ -9,7 +9,7 @@ import {
   canEncodeVideo,
 } from 'mediabunny';
 import { createRecapMovie } from './recapMovie';
-import { RECAP_PAGE_MS, type YearRecap, type RecapScene } from './yearRecap';
+import { sceneDuration, type YearRecap, type RecapScene } from './yearRecap';
 import type { RecapTheme } from './recapThemes';
 import { renderScore } from './recapScore';
 
@@ -30,7 +30,7 @@ export async function encodeRecap(options: {
   try {
     movie.draw(scenes[0], 0, 0, source);
     const fps = 24;
-    const duration = (scenes.length * RECAP_PAGE_MS) / 1000;
+    const duration = scenes.reduce((sum, scene) => sum + sceneDuration(scene), 0) / 1000;
     const videoOptions = {
       width: canvas.width,
       height: canvas.height,
@@ -64,11 +64,16 @@ export async function encodeRecap(options: {
       await output.start();
       async function frames() {
         const count = Math.round(duration * fps);
+        let index = 0,
+          start = 0;
         for (let i = 0; i < count; i++) {
           signal.throwIfAborted();
           const ms = (i * 1000) / fps;
-          const index = Math.floor(ms / RECAP_PAGE_MS);
-          movie.draw(scenes[index], index, ms - index * RECAP_PAGE_MS, source);
+          if (ms >= start + sceneDuration(scenes[index])) {
+            start += sceneDuration(scenes[index]);
+            index++;
+          }
+          movie.draw(scenes[index], index, ms - start, source);
           await video.add(i / fps, 1 / fps);
           if (i % 6 === 0) {
             progress(Math.floor((i / count) * 99));

@@ -94,7 +94,11 @@ export function recapScenes(
     peak: string;
   },
 ) {
-  const calendar = new Intl.DateTimeFormat(language, { month: 'short', day: 'numeric', timeZone: 'UTC' });
+  const calendar = new Intl.DateTimeFormat(language, {
+    month: 'short',
+    day: 'numeric',
+    timeZone: 'UTC',
+  });
   const date = (day: string) => calendar.format(new Date(day));
   const span = (start: string, end: string) =>
     start === end ? date(start) : date(start) + ' – ' + date(end);
@@ -165,3 +169,7 @@ export function formatRecapTokens(value: number, language: string) {
 }
 
 export type RecapScene = ReturnType<typeof recapScenes>[number] & { chapter?: StoryPage };
+
+export function sceneDuration(scene: RecapScene) {
+  return scene.chapter?.durationMs ?? RECAP_PAGE_MS;
+}

@@ -29,6 +29,8 @@ export async function createRecapMovie(
     }),
   );
   if (theme === 'story') {
+    const landscape = createEdition('train', data, w);
+    const panorama = createEdition('train', data, w / 0.6);
     return {
       draw: (scene: RecapScene, page: number, ms: number, source: string) => {
         if (canvas.width !== w * scale || canvas.height !== h * scale) {
@@ -36,17 +38,7 @@ export async function createRecapMovie(
           canvas.height = h * scale;
         }
         c.setTransform(scale, 0, 0, scale, 0, 0);
-        drawStory(
-          c,
-          data,
-          scene,
-          page,
-          ms,
-          source,
-          w,
-          logos[scene.chapter?.kind === 'timeline' || scene.chapter?.kind === 'pair' ? 1 : 0],
-          thumbnail,
-        );
+        drawStory(c, data, scene, page, ms, source, w, logos[1], landscape, panorama, thumbnail);
       },
       dispose: undefined,
     };

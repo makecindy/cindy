@@ -44,7 +44,7 @@ export function renderScore(theme: RecapTheme, duration: number) {
     osc.start(t);
     osc.stop(t + length);
   }
-  const pulse = theme === 'pulse' || theme === 'vinyl' || theme === 'train';
+  const pulse = theme === 'story' || theme === 'pulse' || theme === 'vinyl' || theme === 'train';
   const notes =
     theme === 'lanterns'
       ? [24, 31, 26, 33, 31, 19, 26, 21]
@@ -55,7 +55,8 @@ export function renderScore(theme: RecapTheme, duration: number) {
           : theme === 'orbit'
             ? [12, 19, 24, 26, 31, 26, 19, 24]
             : [12, 19, 24, 28, 26, 24, 19, 28];
-  const bars = tones[theme].slice(0, Math.ceil(duration / 4));
+  const roots = tones[theme];
+  const bars = Array.from({ length: Math.ceil(duration / 4) }, (_, i) => roots[i % roots.length]);
   for (const [i, root] of bars.entries()) {
     const at = 4 * i;
     const third =

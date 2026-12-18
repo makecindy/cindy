@@ -175,7 +175,30 @@ function orbit(c: Brush, w: number, t: number, series: number[]) {
   star(c, x + r * 1.41, y - r * 0.6, 11 + sin(t * 2) * 3, ivory);
 }
 
-function train(c: Brush, w: number, t: number, series: number[]) {
+function passenger(c: Brush, x: number, t: number, scarf: string) {
+  c.save();
+  c.translate(x, 337);
+  const flick = 6 * sin(t * 3);
+  c.lineCap = 'round';
+  line(c, 'M-8 -4 Q-37 -2 -37 -15 t-9 ' + (-9 + flick), black, 6);
+  shape(c, 'M-16 0 Q-16 -29 0 -27 Q16 -29 16 0Z', black);
+  for (const dx of [-6, 6]) rect(c, dx - 3, -6, 7, 6, black, 3);
+  c.translate(0, sin(t * 4) * 1.3);
+  c.rotate(sin(t * 1.5) * 0.08);
+  const cloth = new Path2D();
+  cloth.moveTo(-6, -17);
+  cloth.bezierCurveTo(-26, -13, -38, -40 + flick, -74, -30 - flick);
+  cloth.lineTo(-64, -27 - flick);
+  cloth.lineTo(-72, -22 - flick);
+  cloth.bezierCurveTo(-41, -33 + flick, -22, -6, -6, -11);
+  c.fillStyle = scarf;
+  c.fill(cloth);
+  face(c, 0, -31, 0.88, t, ivory);
+  rect(c, -14, -19, 28, 6, scarf, 3);
+  c.restore();
+}
+
+function train(c: Brush, w: number, t: number, series: number[], scarf?: string) {
   const small = w < 500;
   rect(
     c,
@@ -190,7 +213,7 @@ function train(c: Brush, w: number, t: number, series: number[]) {
   shadow.addColorStop(0.69, '#261a47a6');
   shadow.addColorStop(1, '#28164600');
   rect(c, 0, 0, w, 358, shadow);
-  const sunX = w * (small ? 0.74 : 0.781) - t * 1.9;
+  const sunX = w * (small ? 0.74 : 0.781) - (scarf ? sin(t * 0.14) * 30 : t * 1.9);
   const sunY = (small ? 269 : 214) + sin(t * 0.34) * 21;
   const size = small ? 47 : 81;
   glow(c, sunX, sunY, size * 1.83, '#ffa45c70');
@@ -251,7 +274,7 @@ function train(c: Brush, w: number, t: number, series: number[]) {
   const railY = 406;
   const tx = w * 0.46 + sin(t * 0.69) * w * 0.074;
   const car = 163;
-  for (let k = -4; k < 2; k++) {
+  for (let k = -Math.max(4, Math.ceil(tx / car)); k < 2; k++) {
     const x = tx + car * k;
     const lead = k === 1;
     const hull = '#ffdfbc';
@@ -262,7 +285,7 @@ function train(c: Brush, w: number, t: number, series: number[]) {
     rect(c, x + 8, 349, car - 19, 18, gradient(c, 349, 367, ['#ff9653', '#ffefae']), 2);
     for (let n = 1; n <= 6; n++) {
       const wx = x + 21 * n;
-      if (k === 0 && n === 2) face(c, wx + 10, 360, 0.33, t, ivory);
+      if (!scarf && k === 0 && n === 2) face(c, wx + 10, 360, 0.33, t, ivory);
       else if (random(n * 72 + k * 3) > 0.24) {
         circle(c, wx + 9, 361, 3.6, '#6e3553');
         rect(c, wx + 4, 364, 11, 4, '#6e3553', 2);
@@ -286,12 +309,12 @@ function train(c: Brush, w: number, t: number, series: number[]) {
     }
   }
   rect(c, 0, railY - 4, w, 9, black);
-  for (let n = 0; n < 12; n++) {
+  for (let n = 0; n < w / 112 + 1; n++) {
     const x = n * 112 - ((t * 124) % 112);
     shape(c, 'M' + x + ' 408 l18 0 l-2 54 h-13 Z', black);
   }
   rect(c, 0, 318, w, 1.3, black);
-  for (let i = 0; i < 5; i++) {
+  for (let i = 0; i < w / 302 + 1; i++) {
     const x = i * 302 - ((t * 124) % 302);
     line(c, 'M' + x + ' 286 q151 36 302 0', black, 1.15);
     rect(c, x, 277, 4, 130, black);
@@ -299,6 +322,7 @@ function train(c: Brush, w: number, t: number, series: number[]) {
     rect(c, x - 9, 315, 24, 3, black);
     circle(c, x + 2, 277, 2, red);
   }
+  if (scarf) passenger(c, tx - 32, t, scarf);
   c.restore();
   rect(c, 0, 450, w, 50, black);
   for (let j = 0; j < 110; j++) {
@@ -408,5 +432,5 @@ function vinyl(c: Brush, w: number, t: number, series: number[]) {
 export function createEdition(theme: keyof typeof editions, data: YearRecap, w: number) {
   const series = data.days.map((d) => Math.sqrt(d.tokens / data.peak.tokens));
   const render = { orbit, train, vinyl }[theme];
-  return (c: Brush, t: number) => render(c, w, t, series);
+  return (c: Brush, t: number, scarf?: string) => render(c, w, t, series, scarf);
 }

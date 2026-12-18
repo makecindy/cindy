@@ -24,7 +24,7 @@ import { useReducedMotion } from '@/hooks/useReducedMotion';
 import { useWindowShown } from '@/hooks/useWindowVisible';
 import type { UsageHistoryPayload } from '@/hooks/useUsageHistory';
 import { USAGE_DEVICE_ALL, USAGE_DEVICE_LOCAL } from './UsageDeviceSelect';
-import { buildYearRecaps, recapScenes, RECAP_PAGE_MS, type YearRecap, type RecapScene } from './yearRecap';
+import { buildYearRecaps, recapScenes, sceneDuration, type YearRecap, type RecapScene } from './yearRecap';
 import { recapThemes, type RecapTheme } from './recapThemes';
 import { getCachedProvidersSnapshot, hasProvidersSnapshotLoadFailed } from '@/lib/providersSnapshotStore';
 import {
@@ -143,7 +143,6 @@ function Player({
     [data, baseScenes, theme, t, i18n.language],
   );
   const [periodIndex, setPeriodIndex] = useState(0);
-  const [scrubbed, setScrubbed] = useState(false);
   const last = page === scenes.length - 1;
   const scene = scenes[page];
   const timeline = scene.chapter?.kind === 'timeline' ? data.story?.periods : undefined;
@@ -153,7 +152,13 @@ function Player({
         selectedPeriod.from,
         selectedPeriod.to,
         ...selectedPeriod.top.map(
-          (i) => data.story!.models[i].name + ' ' + (selectedPeriod.shares[i] * 100).toFixed(1) + '%',
+          ({ model, rank }) =>
+            rank +
+            ' · ' +
+            data.story!.models[model].name +
+            ' ' +
+            (selectedPeriod.shares[model] * 100).toFixed(1) +
+            '%',
         ),
       ].join(' · ')
     : '';
@@ -241,8 +246,7 @@ function Player({
     if (!movie || !shown) return;
     const draw = (ms: number) => {
       try {
-        if (timeline && scene.chapter)
-          setPeriodIndex(Math.floor(cursorPosition(timeline.length, scene.chapter, ms)));
+        if (timeline && scene.chapter) setPeriodIndex(cursorPosition(timeline.length, scene.chapter, ms));
         movie.draw(scene, page, ms, source);
       } catch {
         setTheme('mountains');
@@ -250,32 +254,43 @@ function Player({
         setPaused(true);
       }
     };
-    draw((reduced && !scrubbed) || ended ? RECAP_PAGE_MS / 2 : time.current);
+    draw((reduced && !timeline) || ended ? sceneDuration(scene) / 2 : time.current);
     if (ended || paused) return;
     let frame = 0;
     let before = performance.now();
     const update = (now: number) => {
       if (now - before >= 1000 / 30) {
-        time.current += now - before;
+        const delta = now - before;
+        time.current += delta;
         before = now;
-        if (time.current >= RECAP_PAGE_MS) {
+        if (time.current >= sceneDuration(scene)) {
           time.current = 0;
           if (last) setEnded(true);
           else setPage(page + 1);
           return;
         }
-        if (!reduced) draw(time.current);
+        if (
+          !reduced ||
+          (timeline &&
+            scene.chapter &&
+            cursorPosition(timeline.length, scene.chapter, time.current) !==
+              cursorPosition(timeline.length, scene.chapter, time.current - delta))
+        )
+          draw(time.current);
       }
       frame = requestAnimationFrame(update);
     };
     frame = requestAnimationFrame(update);
     return () => cancelAnimationFrame(frame);
-  }, [scene, page, last, shown, paused, reduced, movie, source, ended, scrubbed, timeline]);
+  }, [scene, page, last, shown, paused, reduced, movie, source, ended, timeline]);
 
   function seek(to: number, play = false) {
     if (to < 0 || to >= scenes.length) return;
-    setScrubbed(false);
-    time.current = play ? 0 : RECAP_PAGE_MS / 2;
+    time.current = play
+      ? 0
+      : scenes[to].chapter?.kind === 'timeline'
+        ? seekPeriod(data.story!.periods.length, scenes[to].chapter!, 0)
+        : sceneDuration(scenes[to]) / 2;
     setEnded(false);
     setCopied('ready');
     setPage(to);
@@ -284,14 +299,11 @@ function Player({
 
   function inspectPeriod(i: number) {
     if (!timeline || !scene.chapter) return;
-    const { part, elapsed } = seekPeriod(timeline.length, scene.chapter.parts ?? 1, i);
-    const nextPage = page - (scene.chapter.part ?? 0) + part;
+    const elapsed = seekPeriod(timeline.length, scene.chapter, i);
     time.current = elapsed;
-    setPage(nextPage);
     setPaused(true);
-    setScrubbed(true);
     setPeriodIndex(i);
-    if (movie && nextPage === page) movie.draw(scene, page, elapsed, source);
+    if (movie) movie.draw(scene, page, elapsed, source);
   }
 
   async function copyPoster() {
@@ -300,7 +312,7 @@ function Player({
     setEnded(true);
     setCopied('pending');
     try {
-      movie.draw(scene, page, RECAP_PAGE_MS / 2, source);
+      movie.draw(scene, page, sceneDuration(scene) / 2, source);
       const png = new Promise<Blob>((resolve, reject) =>
         image.toBlob((blob) => (blob ? resolve(blob) : reject(new Error())), 'image/png'),
       );
@@ -622,7 +634,10 @@ export function YearRecapButton({
                   width="xs"
                   size="compact"
                   value={String(index)}
-                  options={snapshot.years.map((v, i) => ({ label: String(v.year), value: String(i) }))}
+                  options={snapshot.years.map((v, i) => ({
+                    label: String(v.year),
+                    value: String(i),
+                  }))}
                   onValueChange={(value) => setIndex(Number(value))}
                 />
               )}

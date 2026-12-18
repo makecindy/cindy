@@ -1,7 +1,7 @@
 import type { UsageHistoryPayload } from '@/hooks/useUsageHistory';
 import type { ProvidersSnapshot } from '@/lib/providersSnapshotStore';
 import type { YearRecap, RecapScene } from './yearRecap';
-import { formatRecapTokens } from './yearRecap';
+import { formatRecapTokens, RECAP_PAGE_MS } from './yearRecap';
 
 export function currentConnections(snapshot: ProvidersSnapshot | null) {
   if (!snapshot || snapshot.byokReadUnavailable) return;
@@ -74,9 +74,13 @@ export function analyzeYear(
     const harness =
       row.agentKind === 'acp'
         ? (publicName(row.engineName) ?? 'ACP')
-        : { 'claude-code': 'Claude Code', codex: 'Codex', pi: 'Pi', media: 'Media', auxiliary: 'Auxiliary' }[
-            row.agentKind
-          ];
+        : {
+            'claude-code': 'Claude Code',
+            codex: 'Codex',
+            pi: 'Pi',
+            media: 'Media',
+            auxiliary: 'Auxiliary',
+          }[row.agentKind];
     const label = publicName(row.modelLabel);
     const model = label ? 'label/' + label.toLowerCase() : 'id/' + row.model;
     if (label) names.set(model, label);
@@ -99,27 +103,25 @@ export function analyzeYear(
     seen.add(unique);
     return unique;
   });
-  const leadCounts: Rollup = new Map();
   const periods = slots.map((slot) => {
     const sorted = rank(slot.models);
     const top = sorted.length ? sorted[0][1] : 0;
     const leaders = sorted.filter(([, n]) => n === top).map(([id]) => id);
-    for (const id of leaders) add(leadCounts, id, 1);
     return {
       from: slot.from,
       to: slot.to,
       tokens: slot.tokens,
       changes: 0,
-      top: sorted.slice(0, 4).map(([id]) => ranked.findIndex(([k]) => k === id)),
+      top: sorted.slice(0, 3).map(([id, tokens], i) => ({
+        model: ranked.findIndex(([key]) => key === id),
+        tokens,
+        rank: sorted.findIndex(([, value]) => value === tokens) + 1,
+        tied: sorted[i - 1]?.[1] === tokens || sorted[i + 1]?.[1] === tokens,
+      })),
       shares: ranked.map(([id]) => (slot.tokens ? (slot.models.get(id) ?? 0) / slot.tokens : 0)),
       leaders: leaders.map((id) => ranked.findIndex(([key]) => key === id)),
     };
   });
-  const tracks = ranked
-    .map(([id], i) => ({ i, wins: leadCounts.get(id) ?? 0 }))
-    .sort((a, b) => b.wins - a.wins || a.i - b.i)
-    .slice(0, 4)
-    .map((t) => t.i);
   let changes = 0;
   for (let i = 1; i < periods.length; i++) {
     const prev = periods[i - 1].leaders,
@@ -143,10 +145,13 @@ export function analyzeYear(
   return {
     models: ranked.map(([, tokens], i) => ({ name: modelNames[i], tokens })),
     engines: rank(engines).map(([name, tokens]) => ({ name, tokens })),
-    combo: { model: modelNames[ranked.findIndex(([id]) => id === model)], engine, tokens: comboTokens },
+    combo: {
+      model: modelNames[ranked.findIndex(([id]) => id === model)],
+      engine,
+      tokens: comboTokens,
+    },
     periods,
     daily,
-    tracks,
     changes,
     longest,
     connections,
@@ -155,12 +160,13 @@ export function analyzeYear(
 }
 export type Story = NonNullable<ReturnType<typeof analyzeYear>>;
 export function cursorPosition(count: number, chapter: StoryPage, elapsed: number) {
-  return Math.min(count - 1, (((chapter.part ?? 0) + elapsed / 4000) * count) / (chapter.parts ?? 1));
+  return Math.max(
+    0,
+    Math.min(count - 1, Math.floor((elapsed * count) / (chapter.durationMs ?? RECAP_PAGE_MS))),
+  );
 }
-export function seekPeriod(count: number, parts: number, index: number) {
-  const position = ((index + 0.5) * parts) / count;
-  const part = Math.floor(position);
-  return { part, elapsed: (position - part) * 4000 };
+export function seekPeriod(count: number, chapter: StoryPage, index: number) {
+  return ((index + 0.5) * (chapter.durationMs ?? RECAP_PAGE_MS)) / count;
 }
 export const storyKeys = [
   'lead',
@@ -189,8 +195,8 @@ export type StoryPage = {
   kind: 'intro' | 'lead' | 'models' | 'engines' | 'timeline' | 'pair' | 'setup' | 'end';
   words: Words;
   language: string;
-  part?: number;
-  parts?: number;
+  durationMs?: number;
+  startMs: number;
 };
 export function storyFrames(
   data: YearRecap,
@@ -203,29 +209,28 @@ export function storyFrames(
   const { models, engines, combo, periods, daily, computers, connections } = story;
   const format = (n: number) => formatRecapTokens(n, language);
   const pages: RecapScene[] = [];
+  let startMs = 0;
   function push(
     kind: StoryPage['kind'],
     title: string,
     value: string,
     note: string,
-    part?: number,
-    parts?: number,
+    durationMs = RECAP_PAGE_MS,
   ) {
-    pages.push({ title, value, note, chapter: { kind, language, words, part, parts } });
+    pages.push({ title, value, note, chapter: { kind, language, words, startMs, durationMs } });
+    startMs += durationMs;
   }
   push('intro', base[0].title, base[0].value, base[4].note);
   push('models', words.models, models[0].name, format(models[0].tokens));
   if (periods.length > 1) {
-    const parts = periods.length > 20 ? 3 : periods.length > 6 ? 2 : 1;
-    for (let i = 0; i < parts; i++)
-      push(
-        'timeline',
-        daily ? words.daily : words.weekly,
-        words.share,
-        words.changes + ' · ' + story.changes,
-        i,
-        parts,
-      );
+    const bars = Math.ceil((periods.length * 1700) / RECAP_PAGE_MS);
+    push(
+      'timeline',
+      daily ? words.daily : words.weekly,
+      words.share,
+      words.changes + ' · ' + story.changes,
+      bars * RECAP_PAGE_MS,
+    );
   }
   const { longest } = story;
   if (longest.length >= 2) {
@@ -252,6 +257,6 @@ export function storyFrames(
             (connections.accounts ? ' · ' + words.accounts + ' ' + connections.accounts : '')
         : '',
     );
-  pages.push({ ...base[4], chapter: { kind: 'end', language, words } });
+  pages.push({ ...base[4], chapter: { kind: 'end', language, words, startMs } });
   return pages;
 }
