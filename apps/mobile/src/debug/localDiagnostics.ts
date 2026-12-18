@@ -214,14 +214,16 @@ export async function diagnosticSnapshot(): Promise<DiagnosticEvent[]> {
         `${item.at}:${item.event}:${String(item.fields.reason ?? item.fields.name ?? "")}`,
     ),
   );
-  const merged = [...base];
+  const uniqueCrashes: DiagnosticEvent[] = [];
   for (const crash of crashes) {
     const key = `${crash.at}:${crash.event}:${String(crash.fields.reason ?? crash.fields.name ?? "")}`;
     if (!seen.has(key)) {
       seen.add(key);
-      merged.push(crash);
+      uniqueCrashes.push(crash);
     }
   }
+  const baseBudget = Math.max(0, MAX_DIAGNOSTIC_EVENTS - uniqueCrashes.length);
+  const merged = [...base.slice(-baseBudget), ...uniqueCrashes];
   merged.sort((a, b) => a.at - b.at);
   return merged.slice(-MAX_DIAGNOSTIC_EVENTS);
 }

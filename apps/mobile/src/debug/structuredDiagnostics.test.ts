@@ -565,7 +565,7 @@ describe('manual upload', () => {
     expect(JSON.parse(stall.msg)).toMatchObject({ route: '/sessions/[sessionId]', meta: { durationMs: 7500, appState: 'active', foregroundElapsedMs: 50 } });
   });
 
-  it('syncs unreported native and launch JS crashes automatically when enabled and acknowledges them once', async () => {
+  it('acknowledges unreported native and launch JS crashes only after upload confirms delivery, preserving them across consent denial and disable', async () => {
     const stored: StoredCrashDiagnosticsSnapshot = {
       nativeCrashes: [
         {
@@ -599,6 +599,7 @@ describe('manual upload', () => {
     });
     const env = setup({
       channel: { isBeta: true },
+      permission: 'denied',
       readStoredCrashes: async () => ({
         nativeCrashes: stored.nativeCrashes.map((item) => ({ ...item })),
         launchJsCrashes: stored.launchJsCrashes.map((item) => ({ ...item })),
@@ -608,13 +609,27 @@ describe('manual upload', () => {
     await env.diagnostics.start();
     env.diagnostics.setAuthScope('acct-1');
     await flushPromises();
+    expect(acknowledge).not.toHaveBeenCalled();
+    expect(env.diagnostics.getState().pendingCount).toBe(2);
+
+    await env.scheduler.advance(2_000);
+    await flushPromises();
+    expect(env.diagnostics.getState().pendingCount).toBe(0);
+    expect(acknowledge).not.toHaveBeenCalled();
+
+    env.setPermission('allowed');
+    await env.diagnostics.setUserEnabled(false);
+    await env.diagnostics.setUserEnabled(true);
+    await flushPromises();
+    expect(env.diagnostics.getState().pendingCount).toBe(2);
+    expect(acknowledge).not.toHaveBeenCalled();
+
+    const result = await env.diagnostics.sendSnapshot();
+    expect(result.kind).toBe('uploaded');
     expect(acknowledge).toHaveBeenCalledExactlyOnceWith({
       nativeIds: ['exit:1:99'],
       jsIds: ['launch-js:1:uncaught:TypeError:1:42'],
     });
-    expect(env.diagnostics.getState().pendingCount).toBe(2);
-    const result = await env.diagnostics.sendSnapshot();
-    expect(result.kind).toBe('uploaded');
     const logs = env.bodies()[0]!.__logs__;
     expect(logs.map((log) => log.code)).toContain('NATIVE_PROCESS_CRASH');
     expect(logs.map((log) => log.code)).toContain('JS_LAUNCH_UNCAUGHT_ERROR');

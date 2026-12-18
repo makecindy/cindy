@@ -73,10 +73,11 @@ object CrashDiagnosticsLogic {
   private val JWT_PATTERN = Regex("\\beyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\b")
   private val URL_PATTERN = Regex("(?i)(?:https?|wss?)://[^\\s<>\"')]+")
   private val EMAIL_PATTERN = Regex("\\b[\\w.+-]{1,128}@[\\w.-]{1,128}\\.[a-zA-Z]{2,}")
-  private val HOME_PATH_PATTERN = Regex("(?:(?:/Users/|/home/|/data/user/\\d+/|/storage/emulated/\\d+/)[^\\s/:]+)")
-  private val NATIVE_SIGNAL_TOKEN = Regex("^(?:SIG[A-Z0-9_]{2,16}|SEGV_[A-Z0-9_]+|BUS_[A-Z0-9_]+|ABRT_[A-Z0-9_]+|FPE_[A-Z0-9_]+|ILL_[A-Z0-9_]+|SI_[A-Z0-9_]+)$")
-  private val NATIVE_LIBRARY_TOKEN = Regex("([A-Za-z0-9_.\\-]+\\.so)$")
-  private val NATIVE_SYMBOL_TOKEN = Regex("^(?:_Z[A-Za-z0-9_$.]{4,120}|Java_[A-Za-z0-9_]{4,120}|[A-Za-z_][A-Za-z0-9_:]{2,80}::[A-Za-z0-9_~<>:]{2,80})$")
+  private val HOME_PATH_PATTERN = Regex("(?:(?:/Users/|/home/|/data/user/\\d+/|/storage/emulated/\\d+/)[^\\s\"'<>|;,)]+)")
+  private val JAVA_DESCRIPTION_CLASS = Regex("^([A-Za-z][A-Za-z0-9_.$]{1,119})(?::.*)?$")
+  private val NATIVE_SIGNAL_TOKEN = Regex("\\b(?:SIG[A-Z0-9_]{2,16}|SEGV_[A-Z0-9_]+|BUS_[A-Z0-9_]+|ABRT_[A-Z0-9_]+|FPE_[A-Z0-9_]+|ILL_[A-Z0-9_]+|SI_[A-Z0-9_]+)\\b")
+  private val NATIVE_LIBRARY_TOKEN = Regex("([A-Za-z0-9_.\\-]+\\.so)\\b")
+  private val NATIVE_SYMBOL_TOKEN = Regex("(_Z[A-Za-z0-9_$.]{4,120}|Java_[A-Za-z0-9_]{4,120})")
 
   fun classifyExitReason(reasonCode: Int): String? = when (reasonCode) {
     EXIT_REASON_CRASH -> "java_crash"
@@ -160,13 +161,13 @@ object CrashDiagnosticsLogic {
     maxBytes: Int = MAX_TRACE_BYTES,
   ): String? {
     val parts = ArrayList<String>()
-    val cleanDescription = sanitizeTraceSummary(description, minOf(512, maxBytes))
+    val cleanDescription = sanitizeExitDescription(description, reasonCode, minOf(512, maxBytes))
     if (cleanDescription != null) parts.add("description: $cleanDescription")
     if (rawBytes != null && rawBytes.isNotEmpty()) {
-      val extracted = if (isMostlyPrintableText(rawBytes)) {
-        sanitizeTraceSummary(String(rawBytes, Charsets.UTF_8), maxBytes)
-      } else if (reasonCode == EXIT_REASON_CRASH_NATIVE) {
+      val extracted = if (reasonCode == EXIT_REASON_CRASH_NATIVE) {
         extractNativeBinaryTokens(rawBytes)
+      } else if (isMostlyPrintableText(rawBytes)) {
+        sanitizeTraceSummary(String(rawBytes, Charsets.UTF_8), maxBytes)
       } else {
         null
       }
@@ -176,17 +177,33 @@ object CrashDiagnosticsLogic {
     return sanitizeTraceSummary(parts.joinToString("\n"), maxBytes)
   }
 
+  private fun sanitizeExitDescription(description: String?, reasonCode: Int, maxBytes: Int): String? {
+    if (description.isNullOrBlank()) return null
+    if (reasonCode == EXIT_REASON_CRASH) {
+      val firstLine = description.lineSequence().firstOrNull()?.trim() ?: return null
+      val match = JAVA_DESCRIPTION_CLASS.matchEntire(firstLine) ?: return null
+      return sanitizeExceptionClass(match.groupValues[1])
+    }
+    return sanitizeTraceSummary(description, maxBytes)
+  }
+
   private fun isMostlyPrintableText(bytes: ByteArray): Boolean {
     val sampleSize = minOf(bytes.size, 2048)
     if (sampleSize == 0) return false
-    var controlBytes = 0
+    var nonTextBytes = 0
     for (index in 0 until sampleSize) {
       val b = bytes[index].toInt() and 0xFF
-      if (b == 0 || (b < 0x20 && b != 0x09 && b != 0x0A && b != 0x0D)) {
-        controlBytes += 1
+      if (b == 0 || b == 0x7F || (b < 0x20 && b != 0x09 && b != 0x0A && b != 0x0D)) {
+        nonTextBytes += 1
       }
     }
-    return controlBytes * 20 <= sampleSize
+    if (nonTextBytes * 20 > sampleSize) return false
+    val decoded = String(bytes, 0, sampleSize, Charsets.UTF_8)
+    var replacementCount = 0
+    for (ch in decoded) {
+      if (ch == '\uFFFD') replacementCount += 1
+    }
+    return replacementCount * 20 <= maxOf(1, decoded.length)
   }
 
   private fun extractNativeBinaryTokens(bytes: ByteArray): String? {
@@ -197,25 +214,25 @@ object CrashDiagnosticsLogic {
         run.setLength(0)
         return
       }
-      val candidate = run.toString().trim()
+      val candidate = run.toString()
       run.setLength(0)
-      if (NATIVE_SIGNAL_TOKEN.matches(candidate)) {
-        tokens.add(candidate)
-        return
+      for (match in NATIVE_SIGNAL_TOKEN.findAll(candidate)) {
+        tokens.add(match.value)
+        if (tokens.size >= 32) return
       }
-      val libMatch = NATIVE_LIBRARY_TOKEN.find(candidate)
-      if (libMatch != null) {
-        tokens.add(libMatch.groupValues[1])
-        return
+      for (match in NATIVE_LIBRARY_TOKEN.findAll(candidate)) {
+        tokens.add(match.groupValues[1])
+        if (tokens.size >= 32) return
       }
-      if (NATIVE_SYMBOL_TOKEN.matches(candidate)) {
-        tokens.add(candidate)
+      for (match in NATIVE_SYMBOL_TOKEN.findAll(candidate)) {
+        tokens.add(match.groupValues[1])
+        if (tokens.size >= 32) return
       }
     }
     for (byte in bytes) {
       val code = byte.toInt() and 0xFF
       if (code in 0x20..0x7E) {
-        if (run.length < 256) run.append(code.toChar())
+        if (run.length < 512) run.append(code.toChar())
       } else {
         flush()
         if (tokens.size >= 32) break

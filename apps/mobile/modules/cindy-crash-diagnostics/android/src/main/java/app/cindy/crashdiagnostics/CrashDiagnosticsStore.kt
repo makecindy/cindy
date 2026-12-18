@@ -1,20 +1,18 @@
 package app.cindy.crashdiagnostics
 
-import android.app.ActivityManager
 import android.content.Context
 import android.os.Build
 import android.os.Process
-import java.io.ByteArrayOutputStream
+import android.util.Log
 import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.atomic.AtomicBoolean
 
 object CrashDiagnosticsStore {
+  private const val TAG = "CindyCrashDiag"
   private const val DIR_NAME = "cindy-crash-diagnostics"
   private const val PENDING_JAVA_FILE = "pending-java-crash.json"
   private const val HISTORY_FILE = "crash-history.json"
-  private const val MAX_EXIT_REASONS = 10
-  private const val MAX_RAW_TRACE_BYTES = 32 * 1024
 
   private val installed = AtomicBoolean(false)
   private val lock = Any()
@@ -35,7 +33,7 @@ object CrashDiagnosticsStore {
 
   private fun storageDir(context: Context): File {
     val root = try {
-      context.noBackupFilesDir
+      context.noBackupFilesDir ?: context.filesDir
     } catch (_: Throwable) {
       context.filesDir
     }
@@ -56,7 +54,7 @@ object CrashDiagnosticsStore {
     val bytes = encoded.toByteArray(Charsets.UTF_8)
     if (bytes.size > CrashDiagnosticsLogic.MAX_PENDING_FILE_BYTES) return
     val target = File(storageDir(context), PENDING_JAVA_FILE)
-    writeFileAtomically(target, bytes)
+    writeFileAtomically(target, bytes, logErrors = false)
   }
 
   fun readAndRefreshRecords(context: Context): String = synchronized(lock) {
@@ -65,7 +63,11 @@ object CrashDiagnosticsStore {
     val pendingFile = File(dir, PENDING_JAVA_FILE)
     val previous = readHistoryState(historyFile)
     val pendingJava = readPendingJavaCrash(pendingFile)
-    val exitSnapshots = readHistoricalExitSnapshots(context)
+    val exitSnapshots = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+      Api30ExitReasonReader.readSnapshots(context)
+    } else {
+      emptyList()
+    }
     val merged = CrashDiagnosticsLogic.mergeCrashHistory(
       previous = previous,
       pendingJava = pendingJava,
@@ -75,11 +77,13 @@ object CrashDiagnosticsStore {
     val historyWritten = writeFileAtomically(
       historyFile,
       CrashDiagnosticsLogic.encodeCrashHistory(merged).toByteArray(Charsets.UTF_8),
+      logErrors = true,
     )
     if (historyWritten && pendingFile.exists()) {
       try {
         pendingFile.delete()
-      } catch (_: Throwable) {
+      } catch (error: Throwable) {
+        Log.w(TAG, "stage=pending-delete error=${error.javaClass.simpleName}")
       }
     }
     CrashDiagnosticsLogic.encodeRecordsForBridge(merged.records)
@@ -95,6 +99,7 @@ object CrashDiagnosticsStore {
       writeFileAtomically(
         historyFile,
         CrashDiagnosticsLogic.encodeCrashHistory(updated).toByteArray(Charsets.UTF_8),
+        logErrors = true,
       )
     }
   }
@@ -106,7 +111,8 @@ object CrashDiagnosticsStore {
       if (pendingFile.exists()) {
         try {
           pendingFile.delete()
-        } catch (_: Throwable) {
+        } catch (error: Throwable) {
+          Log.w(TAG, "stage=clear-pending-delete error=${error.javaClass.simpleName}")
         }
       }
       val clearedState = CrashHistoryState(
@@ -116,6 +122,7 @@ object CrashDiagnosticsStore {
       writeFileAtomically(
         File(dir, HISTORY_FILE),
         CrashDiagnosticsLogic.encodeCrashHistory(clearedState).toByteArray(Charsets.UTF_8),
+        logErrors = true,
       )
     }
   }
@@ -124,7 +131,8 @@ object CrashDiagnosticsStore {
     if (!file.exists()) return CrashHistoryState()
     return try {
       CrashDiagnosticsLogic.decodeCrashHistory(file.readText(Charsets.UTF_8))
-    } catch (_: Throwable) {
+    } catch (error: Throwable) {
+      Log.w(TAG, "stage=history-read error=${error.javaClass.simpleName}")
       CrashHistoryState()
     }
   }
@@ -134,76 +142,13 @@ object CrashDiagnosticsStore {
     return try {
       if (file.length() > CrashDiagnosticsLogic.MAX_PENDING_FILE_BYTES) null
       else CrashDiagnosticsLogic.decodePendingJavaCrash(file.readText(Charsets.UTF_8))
-    } catch (_: Throwable) {
+    } catch (error: Throwable) {
+      Log.w(TAG, "stage=pending-read error=${error.javaClass.simpleName}")
       null
     }
   }
 
-  private fun readHistoricalExitSnapshots(context: Context): List<HistoricalExitSnapshot> {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return emptyList()
-    val manager = try {
-      context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
-    } catch (_: Throwable) {
-      null
-    } ?: return emptyList()
-    val reasons = try {
-      manager.getHistoricalProcessExitReasons(context.packageName, 0, MAX_EXIT_REASONS)
-    } catch (_: Throwable) {
-      emptyList()
-    }
-    val currentPid = Process.myPid()
-    val snapshots = ArrayList<HistoricalExitSnapshot>()
-    for (info in reasons) {
-      if (info.pid == currentPid) continue
-      if (CrashDiagnosticsLogic.classifyExitReason(info.reason) == null) continue
-      val trace = readBoundedTrace(info)
-      snapshots.add(
-        HistoricalExitSnapshot(
-          timestampMs = info.timestamp,
-          pid = info.pid,
-          reasonCode = info.reason,
-          status = info.status,
-          importance = info.importance,
-          pssKb = info.pss,
-          rssKb = info.rss,
-          traceSummary = trace,
-        ),
-      )
-    }
-    return snapshots
-  }
-
-  private fun readBoundedTrace(info: android.app.ApplicationExitInfo): String? {
-    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
-    val rawBytes = try {
-      info.traceInputStream?.use { stream ->
-        val out = ByteArrayOutputStream()
-        val buffer = ByteArray(4096)
-        var remaining = MAX_RAW_TRACE_BYTES
-        while (remaining > 0) {
-          val read = stream.read(buffer, 0, minOf(buffer.size, remaining))
-          if (read <= 0) break
-          out.write(buffer, 0, read)
-          remaining -= read
-        }
-        out.toByteArray()
-      }
-    } catch (_: Throwable) {
-      null
-    }
-    val description = try {
-      info.description
-    } catch (_: Throwable) {
-      null
-    }
-    return CrashDiagnosticsLogic.extractExitTraceSummary(
-      rawBytes = rawBytes,
-      description = description,
-      reasonCode = info.reason,
-    )
-  }
-
-  private fun writeFileAtomically(target: File, bytes: ByteArray): Boolean {
+  private fun writeFileAtomically(target: File, bytes: ByteArray, logErrors: Boolean): Boolean {
     val tmp = File(target.parentFile, "${target.name}.tmp")
     return try {
       FileOutputStream(tmp).use { output ->
@@ -218,7 +163,10 @@ object CrashDiagnosticsStore {
         tmp.delete()
       }
       true
-    } catch (_: Throwable) {
+    } catch (error: Throwable) {
+      if (logErrors) {
+        Log.w(TAG, "stage=atomic-write error=${error.javaClass.simpleName}")
+      }
       try {
         tmp.delete()
       } catch (_: Throwable) {

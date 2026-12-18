@@ -155,7 +155,7 @@ describe("native crash diagnostics parsing and storage", () => {
     });
 
     persistLaunchWindowJsCrash(
-      "uncaught",
+      "render",
       { name: "TypeError", line1: 1, column1: 400 },
       now - 1_000,
     );
@@ -169,7 +169,7 @@ describe("native crash diagnostics parsing and storage", () => {
     expect(snapshot.nativeCrashes).toHaveLength(1);
     expect(snapshot.launchJsCrashes).toHaveLength(1);
     expect(snapshot.launchJsCrashes[0]).toMatchObject({
-      kind: "uncaught",
+      kind: "render",
       name: "TypeError",
       line1: 1,
       column1: 400,

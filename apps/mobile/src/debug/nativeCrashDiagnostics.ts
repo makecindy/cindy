@@ -1,4 +1,5 @@
 import { JS_ERROR_FRAME_KEYS, JS_ERROR_KINDS, JS_ERROR_NAMES } from "./diagnosticEvents";
+import { mobileDebugLog } from "./mobileDebugLog";
 import { redactMobileDebugText } from "./mobileDebugRecord";
 
 export const NATIVE_CRASH_SOURCES = ["exit_info", "uncaught_java"] as const;
@@ -304,11 +305,11 @@ export function persistLaunchWindowJsCrash(
     const id = `launch-js:${Math.round(now)}:${kind}:${name}:${line1 ?? 0}:${column1 ?? 0}`;
     const duplicate = existing.some(
       (item) =>
-        item.kind === kind &&
         item.name === name &&
         item.line1 === line1 &&
         item.column1 === column1 &&
-        Math.abs(now - item.timestampMs) <= 2_000,
+        Math.abs(now - item.timestampMs) <= 2_000 &&
+        (item.kind === kind || (item.kind === "render" && kind === "uncaught")),
     );
     if (duplicate) return;
     const nextRecord: LaunchJsCrashRecord = {
@@ -340,6 +341,7 @@ export async function readStoredCrashDiagnostics(
       const raw = await native.readCrashRecords();
       nativeCrashes = parseNativeCrashRecords(raw, now);
     } catch {
+      mobileDebugLog("warn", "lifecycle", "crash diagnostics failed", { stage: "native-read" });
       nativeCrashes = [];
     }
   }
@@ -366,6 +368,7 @@ export async function acknowledgeStoredCrashDiagnostics(
       try {
         await native.acknowledgeAutoReported(nativeIds);
       } catch {
+        mobileDebugLog("warn", "lifecycle", "crash diagnostics failed", { stage: "native-ack" });
       }
     }
   }
@@ -382,6 +385,7 @@ export async function acknowledgeStoredCrashDiagnostics(
       );
       storage.writeSync(JSON.stringify(updated));
     } catch {
+      mobileDebugLog("warn", "lifecycle", "crash diagnostics failed", { stage: "launch-ack" });
     }
   }
 }
@@ -392,10 +396,12 @@ export async function clearStoredCrashDiagnostics(): Promise<void> {
     try {
       await native.clearStoredCrashes();
     } catch {
+      mobileDebugLog("warn", "lifecycle", "crash diagnostics failed", { stage: "native-clear" });
     }
   }
   try {
     getLaunchStorage()?.remove();
   } catch {
+    mobileDebugLog("warn", "lifecycle", "crash diagnostics failed", { stage: "launch-clear" });
   }
 }

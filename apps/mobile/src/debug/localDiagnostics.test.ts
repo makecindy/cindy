@@ -598,4 +598,50 @@ describe("local journal persistence", () => {
       native.setCrashDiagnosticsTestOverrides({ nativeModule: null, launchStorage: null });
     }
   });
+
+  it("retains older stored crashes in diagnosticSnapshot even when 500 newer routine events exist", async () => {
+    const now = Date.now();
+    const crashAt = now - 60_000;
+    storage.getItem.mockResolvedValue(
+      JSON.stringify({
+        enabled: true,
+        events: Array.from({ length: 500 }, (_, index) => ({
+          at: now - 10_000 + index,
+          event: "app active",
+          fields: {},
+        })),
+      }),
+    );
+    const native = await import("./nativeCrashDiagnostics");
+    native.setCrashDiagnosticsTestOverrides({
+      nativeModule: () => ({
+        readCrashRecords: async () =>
+          JSON.stringify([
+            {
+              id: "exit:old:701",
+              source: "exit_info",
+              timestampMs: crashAt,
+              pid: 701,
+              reason: "anr",
+              status: 0,
+              foreground: true,
+              autoReported: false,
+            },
+          ]),
+      }),
+      launchStorage: null,
+    });
+    try {
+      const log = await import("./localDiagnostics");
+      const snapshot = await log.diagnosticSnapshot();
+      expect(snapshot).toHaveLength(500);
+      expect(snapshot[0]).toMatchObject({
+        at: crashAt,
+        event: "native crash",
+        fields: { reason: "anr" },
+      });
+    } finally {
+      native.setCrashDiagnosticsTestOverrides({ nativeModule: null, launchStorage: null });
+    }
+  });
 });

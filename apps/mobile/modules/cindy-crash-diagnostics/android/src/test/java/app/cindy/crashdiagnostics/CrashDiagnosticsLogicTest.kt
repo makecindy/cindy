@@ -150,23 +150,37 @@ class CrashDiagnosticsLogicTest {
   }
 
   @Test
-  fun extractsSafeTokensFromBinaryNativeTombstoneWithoutLeakingGarbageOrSecrets() {
-    val binaryPayload = byteArrayOf(0x0A, 0x00, 0x01, 0x02) +
-      "SIGSEGV\u0000SEGV_MAPERR\u0000/data/app/~~abc/lib/arm64/libhermes.so\u0000_ZN6hermes2vm7Runtime4evalEv\u0000Bearer secret-xyz\u0000".toByteArray(Charsets.UTF_8) +
-      byteArrayOf(0x00, 0xFF.toByte(), 0xFE.toByte())
+  fun extractsSafeTokensFromRealProtobufNativeTombstoneAndStripsJavaExitMessage() {
+    val asciiDominatedProtobuf = (
+      "\u0012\u0020build_fingerprint:google/panther/14" +
+      "\u0022\u0025abort_message: private user prompt text" +
+      "\u001a\u0007SIGSEGV\u0022\u000bSEGV_MAPERR" +
+      "\u0012\u0024/data/app/~~abc/lib/arm64/libhermes.so(" +
+      "\u0025_ZN6hermes2vm11Interpreter8execImplEv" +
+      "\u0022\u0012Bearer secret-xyz"
+    ).toByteArray(Charsets.UTF_8)
 
-    val summary = CrashDiagnosticsLogic.extractExitTraceSummary(
-      rawBytes = binaryPayload,
-      description = "Native crash in /data/user/0/app.cindy/files/token=abc",
+    val nativeSummary = CrashDiagnosticsLogic.extractExitTraceSummary(
+      rawBytes = asciiDominatedProtobuf,
+      description = "Native crash in /storage/emulated/0/Download/private-tax.pdf",
       reasonCode = CrashDiagnosticsLogic.EXIT_REASON_CRASH_NATIVE,
     )
 
-    assertNotNull(summary)
-    assertTrue(summary!!.contains("SIGSEGV"))
-    assertTrue(summary.contains("SEGV_MAPERR"))
-    assertTrue(summary.contains("libhermes.so"))
-    assertTrue(summary.contains("_ZN6hermes2vm7Runtime4evalEv"))
-    assertFalse(summary.contains("secret-xyz"))
-    assertFalse(summary.contains("token=abc"))
+    assertNotNull(nativeSummary)
+    assertTrue(nativeSummary!!.contains("SIGSEGV"))
+    assertTrue(nativeSummary.contains("SEGV_MAPERR"))
+    assertTrue(nativeSummary.contains("libhermes.so"))
+    assertTrue(nativeSummary.contains("_ZN6hermes2vm11Interpreter8execImplEv"))
+    assertFalse(nativeSummary.contains("private user prompt text"))
+    assertFalse(nativeSummary.contains("secret-xyz"))
+    assertFalse(nativeSummary.contains("private-tax.pdf"))
+
+    val javaSummary = CrashDiagnosticsLogic.extractExitTraceSummary(
+      rawBytes = null,
+      description = "java.lang.IllegalStateException: Failed on message from Alice",
+      reasonCode = CrashDiagnosticsLogic.EXIT_REASON_CRASH,
+    )
+    assertEquals("description: java.lang.IllegalStateException", javaSummary)
+    assertFalse(javaSummary!!.contains("Alice"))
   }
 }
