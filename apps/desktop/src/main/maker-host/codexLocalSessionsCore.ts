@@ -1551,6 +1551,17 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
         }
       }
     };
+    const canonicalRoot = path.join(path.dirname(rolloutPath), originalCodexRolloutName(rolloutPath));
+    const rootStatePathMatches = (pointer: string, expectedPath: string) => {
+      if (canonicalRoot === rolloutPath) return samePath(pointer, expectedPath);
+      const normalized = (value: string) => path.resolve(normalizeCodexWindowsPath(value));
+      if (normalized(pointer) !== normalized(canonicalRoot)) {
+        return expectedPath === rolloutPath && samePath(pointer, rolloutPath);
+      }
+      const identity = readAncestorIdentity(rolloutPath);
+      return identity !== undefined && identity === readAncestorIdentity(canonicalRoot)
+        && privateRolloutPublicationStillMatches(targetHome, { path: canonicalRoot, created: false, snapshot: rootSnapshot });
+    };
     const validateState = (location: ThreadLocation, expectedPath: string, expectedDb?: string) => {
       const home = historyHomeForRollout(location.path);
       const sqliteHome = location.sqliteHome ?? home;
@@ -1559,7 +1570,7 @@ export function createCodexLocalSessions(ports: CodexLocalSessionsPorts) {
       const db = findLatestStateDb(sqliteHome);
       const pointer = db && isPathInside(sqliteHome, db) && readThreadRolloutPath(db, location.threadId);
       if (!db || (expectedDb !== undefined && !samePath(db, expectedDb)) ||
-          !pointer || !samePath(pointer, expectedPath)) {
+          !pointer || !(location === ancestorIndex!.root ? rootStatePathMatches(pointer, expectedPath) : samePath(pointer, expectedPath))) {
         throw resumePreparationBlocked(threadId, 'indexed paginated history state is unavailable or changed');
       }
       return { home, db };

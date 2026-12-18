@@ -208,7 +208,8 @@ describe.each(['desktop', 'host'] as const)('canonical history through %s', (lau
       const sourceHome = process.env.CODEX_HOME!;
       const filename = (threadId: string) => 'rollout-2026-11-14T00-00-00-' + threadId + '.jsonl';
       const write = (home: string, threadId: string, base?: { thread_id: string; end_byte_offset: number; end_ordinal_exclusive: number }) => {
-        const file = path.join(home, 'sessions', filename(threadId));
+        const name = threadId === id && scenario === 'adopted-root' ? `rollout-cindy-adopted-${filename(threadId)}` : filename(threadId);
+        const file = path.join(home, 'sessions', name);
         const line = JSON.stringify({ type: 'session_meta', ordinal: 0, payload: {
           id: threadId, history_mode: 'paginated', ...(base ? { history_base: base } : {}),
         } });
@@ -362,6 +363,84 @@ describe.each(['desktop', 'host'] as const)('canonical history through %s', (lau
         expect(fs.existsSync(pending)).toBe(false);
       },
     );
+
+    it.each(['canonical', 'replacement', 'unrelated pointer', 'outside pointer'] as const)(
+      'revalidates a repaired root filename after an indexed ancestor conflict (%s)', async scenario => {
+        const f = await fixture('adopted-root');
+        const canonical = path.join(path.dirname(f.child.file), path.basename(f.child.file).replace('rollout-cindy-adopted-', ''));
+        const conflict = f.localParent.replace('T00-00-00-', 'T00-00-01-');
+        const contents = f.parent.contents.replace('synthetic', 'different');
+        const link = fsp.link;
+        const publish = vi.spyOn(fsp, 'link').mockImplementation(async (source, dest) => {
+          await link(source, dest);
+          if (dest === f.localParent) fs.writeFileSync(conflict, contents);
+        });
+        try {
+          await expect(binding().prepareCodexResumeSession(id)).rejects.toThrow('ambiguous paginated history ancestor');
+        } finally { publish.mockRestore(); }
+        const dbPath = path.join(f.target, 'state_1.sqlite');
+        const pending = [parentId, grandparentId].map(ancestorId => path.join(f.target, `.cindy-indexed-ancestor-${ancestorId}.pending`));
+        expect(pending.every(marker => fs.statSync(marker).isDirectory())).toBe(true);
+        expect(fs.readFileSync(conflict, 'utf8')).toBe(contents);
+        const originalStat = fs.statSync(f.child.file, { bigint: true });
+        expect(fs.statSync(canonical, { bigint: true }).ino).toBe(originalStat.ino);
+        const db = new Database(dbPath);
+        try {
+          expect(db.prepare('SELECT rollout_path FROM threads WHERE id = ?').get(id)).toEqual({ rollout_path: canonical });
+        } finally { db.close(); }
+        expect(await index().read(id)).toBe(f.child.file);
+        fs.unlinkSync(conflict);
+        if (scenario === 'replacement') {
+          fs.unlinkSync(canonical);
+          fs.writeFileSync(canonical, f.child.contents);
+          expect(fs.statSync(canonical, { bigint: true }).ino).not.toBe(originalStat.ino);
+        } else if (scenario !== 'canonical') {
+          const unrelated = scenario === 'outside pointer' ? path.join(root, path.basename(canonical)) : canonical.replace('T00-00-00-', 'T00-00-01-');
+          fs.linkSync(f.child.file, unrelated);
+          const writer = new Database(dbPath);
+          try { writer.prepare('UPDATE threads SET rollout_path = ? WHERE id = ?').run(unrelated, id); }
+          finally { writer.close(); }
+        }
+        const before = snapshot(root);
+        if (scenario !== 'canonical') {
+          await expect(binding().prepareCodexResumeSession(id)).rejects.toThrow();
+          expect(snapshot(root)).toEqual(before);
+          return;
+        }
+        expect(await binding().prepareCodexResumeSession(id)).toBe(canonical);
+        expect(pending.every(marker => !fs.existsSync(marker))).toBe(true);
+        expect(await index().read(id)).toBe(f.child.file);
+        const recovered = snapshot(root);
+        expect(await binding().prepareCodexResumeSession(id)).toBe(canonical);
+        expect(snapshot(root)).toEqual(recovered);
+      },
+    );
+
+    it('rejects a replaced canonical root during final indexed ancestor verification', async () => {
+      const f = await fixture('adopted-root');
+      const canonical = path.join(path.dirname(f.child.file), path.basename(f.child.file).replace('rollout-cindy-adopted-', ''));
+      const read = fsp.readdir;
+      let replaced = false;
+      const scan = vi.spyOn(fsp, 'readdir').mockImplementation(async (...args) => {
+        const entries = await read(...args);
+        if (!replaced && fs.existsSync(canonical)) {
+          fs.unlinkSync(canonical);
+          fs.writeFileSync(canonical, f.child.contents);
+          replaced = true;
+        }
+        return entries;
+      });
+      try {
+        await expect(binding().prepareCodexResumeSession(id)).rejects.toThrow();
+      } finally { scan.mockRestore(); }
+      expect(replaced).toBe(true);
+      expect(fs.readFileSync(canonical, 'utf8')).toBe(f.child.contents);
+      expect(fs.statSync(canonical, { bigint: true }).ino).not.toBe(fs.statSync(f.child.file, { bigint: true }).ino);
+      expect(await index().read(id)).toBe(f.child.file);
+      const pending = path.join(f.target, `.cindy-indexed-ancestor-${parentId}.pending`);
+      expect(fs.statSync(pending).isDirectory()).toBe(true);
+      await expect(binding().prepareCodexResumeSession(id)).rejects.toThrow();
+    });
 
     it('rejects a conflicting indexed ancestor copy created while staging the publication', async () => {
       const f = await fixture('valid');
