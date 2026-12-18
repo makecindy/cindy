@@ -1133,5 +1133,37 @@ describe('createCompanionCloudHistoryCallbacks', () => {
       const switchedRes = await switched(baseArgs());
       expect(switchedRes).toEqual({ ok: false, errorCode: 'HOST_NOT_READY', message: 'Account changed' });
     });
+
+    it('deduplicates local-home companion hits returned by searchOtherRooms while keeping cloud-only hits', async () => {
+      insertLocalMessage({ id: 'loc-dup', sessionId: 'bot-a-main', role: 'user', text: 'coffee local', createdAt: 1_000, clientId: 'cloud-history:m-dup' });
+      insertLocalMessage({ id: 'loc-rewound', sessionId: 'bot-a-main', role: 'assistant', text: 'coffee gone', createdAt: 2_000, rewindAt: 2_500 });
+      const { callbacks } = makeHarness({
+        searchOtherRooms: vi.fn(async () => ({
+          hits: [
+            { teammateId: 'bot-a', teammateName: 'Cindy', messageId: 'm-dup', role: 'user' as const, text: 'coffee local', createdAt: 1_000 },
+            { teammateId: 'bot-a', teammateName: 'Cindy', messageId: 'm-rewound', role: 'assistant' as const, text: 'coffee gone', createdAt: 2_000 },
+            { teammateId: 'bot-a', teammateName: 'Cindy', messageId: 'm-pruned', role: 'assistant' as const, text: 'coffee from cloud archive', createdAt: 500 },
+            { teammateId: 'bot-remote', teammateName: 'Remote', messageId: 'm-rem', role: 'user' as const, text: 'coffee remote', createdAt: 3_000 },
+          ],
+          failed: [],
+          incomplete: false,
+        })),
+      });
+      const res = await callbacks.searchCompanionRooms({
+        query: 'coffee',
+        localCandidateIds: ['loc-dup'],
+        callerSessionId: 'ordinary',
+        requestedSessionIds: null,
+        scopedSessionIds: null,
+        scopeUnrestricted: true,
+        roles: ['user', 'assistant'],
+        fromMs: null,
+        toMs: null,
+      });
+      expect(res?.hits).toEqual([
+        { teammateId: 'bot-remote', teammateName: 'Remote', messageId: 'm-rem', role: 'user', text: 'coffee remote', createdAt: 3_000 },
+        { teammateId: 'bot-a', teammateName: 'Cindy', sessionId: 'bot-a-main', messageId: 'm-pruned', role: 'assistant', text: 'coffee from cloud archive', createdAt: 500 },
+      ]);
+    });
   });
 });

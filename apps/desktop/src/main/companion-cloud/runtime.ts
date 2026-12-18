@@ -106,8 +106,9 @@ export interface CompanionCloudRuntime {
   kickMirror: (botId?: string) => void;
   roomIdFor: (botId: string) => string | null;
   isDirectRoom: (roomId: string) => boolean;
-  searchOtherRooms: (query: string, options: { teammateId?: string; excludeBotId?: string; filter?: CompanionRoomSearchFilter }) => Promise<CompanionRoomSearchResult>;
-  searchOwnRoom: (botId: string, query: string, filter?: CompanionRoomSearchFilter) => Promise<CompanionRoomSearchResult | null>;
+  searchOtherRooms: (query: string, options: { teammateId?: string; excludeBotId?: string; includeLocalPruned?: boolean; includeAllLocal?: boolean; timeoutMs?: number; filter?: CompanionRoomSearchFilter }) => Promise<CompanionRoomSearchResult>;
+  searchOwnRoom: (botId: string, query: string, filter?: CompanionRoomSearchFilter, options?: { timeoutMs?: number }) => Promise<CompanionRoomSearchResult | null>;
+  searchLocalRooms: (botIds: readonly string[], query: string, options?: { filter?: CompanionRoomSearchFilter; timeoutMs?: number }) => Promise<CompanionRoomSearchResult>;
   readOwnRoomHistory: (botId: string, before?: string) => Promise<CompanionRoomHistoryResult | null>;
   syncNow: () => Promise<void>;
   reconcile: (localProfiles: Array<{ id: string; status: string }>) => Promise<void>;
@@ -1872,22 +1873,40 @@ export function startCompanionCloud(input: {
       return true;
     },
 
-    searchOtherRooms(query, { teammateId, excludeBotId, filter }) {
+    searchOtherRooms(query, { teammateId, excludeBotId, includeLocalPruned, includeAllLocal, timeoutMs, filter }) {
       if (!live()) return Promise.resolve({ hits: [], failed: [], incomplete: false });
-      const others = (input.actors?.() ?? []).filter(actor => actor.kind === 'bot' && !actor.disabled && actor.homeDeviceId
-        && actor.homeDeviceId !== input.selfDeviceId && (!excludeBotId || actor.externalId !== excludeBotId)
-        && (!teammateId || actor.externalId === teammateId));
+      const others = (input.actors?.() ?? []).filter(actor => {
+        if (actor.kind !== 'bot' || actor.disabled || !actor.homeDeviceId) return false;
+        if ((excludeBotId && actor.externalId === excludeBotId) || (teammateId && actor.externalId !== teammateId)) return false;
+        if (actor.homeDeviceId !== input.selfDeviceId) return true;
+        if (localOnly(actor.externalId) || runtime.isShadowed(actor.externalId)) return false;
+        return includeAllLocal === true || (includeLocalPruned !== false && state.bot(actor.externalId)?.localPrunedBefore !== undefined);
+      });
       return searchCompanionRooms(input.api, others.map(actor => ({ id: actor.id, externalId: actor.externalId, name: actor.name,
-        room: () => mirror.ensureRoom(actor.externalId, actor.id, actor.name) })), query, filter, { reportFailure: reportRoomScanFailure });
+        room: () => mirror.ensureRoom(actor.externalId, actor.id, actor.name) })), query, filter,
+        { reportFailure: reportRoomScanFailure, ...(timeoutMs !== undefined ? { timeoutMs } : {}) });
     },
 
-    async searchOwnRoom(botId, query, filter) {
+    async searchOwnRoom(botId, query, filter, options = {}) {
       if (!live() || localOnly(botId)) return null;
       const actor = actorOf(botId);
       if (!actor) return null;
       const result = await searchCompanionRooms(input.api, [{ id: actor.id, externalId: actor.externalId, name: actor.name,
-        room: () => mirror.ensureRoom(actor.externalId, actor.id, actor.name) }], query, filter, { reportFailure: reportRoomScanFailure });
+        room: () => mirror.ensureRoom(actor.externalId, actor.id, actor.name) }], query, filter,
+        { reportFailure: reportRoomScanFailure, ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}) });
       return live() && !localOnly(botId) ? result : null;
+    },
+
+    async searchLocalRooms(botIds, query, options = {}) {
+      if (!live() || botIds.length === 0) return { hits: [], failed: [], incomplete: false };
+      const wanted = new Set(botIds);
+      const targets = (input.actors?.() ?? []).filter(actor => actor.kind === 'bot' && !actor.disabled
+        && actor.homeDeviceId === input.selfDeviceId && wanted.has(actor.externalId)
+        && !localOnly(actor.externalId) && !runtime.isShadowed(actor.externalId));
+      if (targets.length === 0) return { hits: [], failed: [], incomplete: false };
+      return searchCompanionRooms(input.api, targets.map(actor => ({ id: actor.id, externalId: actor.externalId, name: actor.name,
+        room: () => mirror.ensureRoom(actor.externalId, actor.id, actor.name) })), query, options.filter,
+        { reportFailure: reportRoomScanFailure, ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}) });
     },
 
     async readOwnRoomHistory(botId, before) {
