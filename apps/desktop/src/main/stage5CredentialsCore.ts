@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { isRendererSafeStorageOperationAllowed, providerSecretStorageKey } from '../shared/providerSecrets.js';
 
 export interface CredentialLease {
+  prepareIntent?(): Promise<() => Promise<void>>;
   assertDelivery?(): void;
   assertCurrent(): void;
   signal: AbortSignal;
@@ -81,7 +82,7 @@ export function createCredentialFiles(ports: CredentialFilePorts) {
       return { success: false, error: 'invalid key' };
     }
     const scoped = ports.storageKey(key);
-    if (!scoped) return { success: value === null };
+    if (!scoped) return { success: !lease.prepareIntent && value === null };
     if (path.basename(scoped) !== scoped || /[/\\\0]/.test(scoped)) return { success: false, error: 'invalid key' };
     const root = fs.realpathSync(ports.root);
     const parent = directoryId(root);
@@ -111,11 +112,15 @@ export function createCredentialFiles(ports: CredentialFilePorts) {
       return currentDirectory() === expected &&
         (initialization?.fd === undefined || matchesPinnedDirectory(initialization.fd, expected));
     }
+    let began = false;
     state.users++;
     writers.set(file, state);
     try {
+      const consume = lease.prepareIntent && await lease.prepareIntent();
+      began = true;
       if (!(await ports.prepare(key, assertRoot)).ok) return { success: false, error: 'codex_restart_failed' };
-      const write = await ports.withWriter(file, () => {
+      const write = await ports.withWriter(file, async () => {
+        if (consume) await consume();
         assertRoot();
         let directory = currentDirectory();
         const sameDirectory = initialization?.fd === undefined ? directory === originalDirectory :
@@ -168,7 +173,7 @@ export function createCredentialFiles(ports: CredentialFilePorts) {
         return { success: true };
       });
     } catch {
-      ports.cancel(key);
+      if (began) ports.cancel(key);
       return { success: false, error: operation + '_failed' };
     } finally {
       if (--state.users === 0) writers.delete(file);

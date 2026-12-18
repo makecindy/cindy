@@ -1844,6 +1844,7 @@ const hostWindowRoles = createHostWindowRoles({
 });
 
 let hostManagementIpcProxy: HostIpcProxy | undefined;
+let vaultWindow: import('./vaultWindowCore.js').VaultWindow | undefined;
 
 export function openRegionalClientWindow(sender: Electron.WebContents) {
   const document = capturePickerDocument?.(sender);
@@ -2103,6 +2104,7 @@ function installHostClientMode(): boolean {
   });
   attachConsentWriter();
   const routed = registerHostIpcProxies({
+    vault: () => vaultWindow,
     ipcMain,
     observeEvent: (channel, event, [sessionId]) => {
       if (channel === 'ghosts:session-focused') noteHostDelegatedGhostWindowFocus(event.sender, sessionId);
@@ -7597,7 +7599,11 @@ const registerIpcHandlers = () => {
       notifyProviderKeyChanged('xd');
     },
   });
-  ipcMain.handle('safe-storage-store', async (event, key: string, value: string) => {
+  if (hostClientMode) vaultWindow = {
+    serviceProfile: () => resolveAttachedServiceProfile(app.getPath('userData')),
+    capture: captureWindowAction, files: credentialFiles,
+  };
+  else ipcMain.handle('safe-storage-store', async (event, key: string, value: string) => {
     try { return await credentialFiles.store(captureWindowAction(event), key, value); }
     catch { return false; }
   });
@@ -7637,7 +7643,9 @@ const registerIpcHandlers = () => {
     },
   );
 
-  cloudManagementProviderRegistry({ handle: (channel, handler) => ipcMain.handle(channel, handler) }).handle(
+  cloudManagementProviderRegistry({ handle(channel, handler) {
+    if (!hostClientMode) ipcMain.handle(channel, handler);
+  } }).handle(
     'safe-storage-remove', async (event, key) => {
       try { return await credentialFiles.remove(captureWindowAction(event), key as string); }
       catch { return { success: false, error: 'remove_failed' }; }
