@@ -267,7 +267,19 @@ export function RemoteDesktopViewerWindow() {
     desktop && !windowDisplay && state?.caps?.displayModes && state.caps.resolutionRestore;
   const sourceDisplay = state?.caps?.displays.find((item) => item.id === state.displayId);
   const display = state?.fittedDisplay ?? sourceDisplay;
-  const multipleDisplays = !state?.target?.handoff && (state?.caps?.displays.length ?? 0) > 1;
+  const multipleDisplays =
+    !state?.target?.handoff && !state?.target?.screen && (state?.caps?.displays.length ?? 0) > 1;
+  const displayOptions =
+    state?.caps?.displays.map((item, index) => ({
+      value: item.id,
+      label: item.name?.trim() || t('remoteDesktop.displayNumber', { number: index + 1 }),
+    })) ?? [];
+  const selectDisplay = (value: string) => {
+    if (value === state?.displayId) return;
+    setModes([]);
+    setSettings(null);
+    controller.current?.selectDisplay(value);
+  };
   const editing = settings === 'resolution' && windowDisplay && !!state?.ready && !!display;
   const customTrigger = useRef<HTMLButtonElement>(null);
   const wasEditing = useRef(false);
@@ -469,6 +481,25 @@ export function RemoteDesktopViewerWindow() {
             )}
           </div>
         </div>
+        {!stopped && multipleDisplays && (
+          <div
+            className="remote-viewer-display-group"
+            role="group"
+            aria-label={t('remoteDesktop.display')}
+          >
+            <Monitor className="remote-viewer-display-icon" size={14} aria-hidden="true" />
+            <Select
+              label={t('remoteDesktop.display')}
+              size="inline"
+              className="remote-viewer-display-select"
+              disabled={state?.controlPending}
+              value={state?.displayId ?? ''}
+              options={displayOptions}
+              onValueChange={selectDisplay}
+              onOpenChange={onSelectOpenChange}
+            />
+          </div>
+        )}
         {!stopped && !state?.target?.handoff && (
           <div
             className="remote-viewer-toolgroup"
@@ -608,18 +639,8 @@ export function RemoteDesktopViewerWindow() {
                     className="-ml-1 min-w-0 shrink rounded-lg text-13 font-medium"
                     disabled={state?.controlPending}
                     value={state?.displayId ?? ''}
-                    options={
-                      state?.caps?.displays.map((display) => ({
-                        value: display.id,
-                        label: display.name,
-                      })) ?? []
-                    }
-                    onValueChange={(value) => {
-                      if (value === state?.displayId) return;
-                      setModes([]);
-                      setSettings(null);
-                      controller.current?.selectDisplay(value);
-                    }}
+                    options={displayOptions}
+                    onValueChange={selectDisplay}
                     onOpenChange={onSelectOpenChange}
                   />
                 ) : (
