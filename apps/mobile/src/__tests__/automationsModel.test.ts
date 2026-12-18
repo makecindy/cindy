@@ -8,6 +8,8 @@ import {
   countHostedAutomationsByStatus,
   createInitialAutomationFormState,
   deriveAutomationCadenceState,
+  deriveAutomationExecutor,
+  formatExecutorUptime,
   isHydratedScheduleFresh,
   mergeHydratedSchedule,
   selectHostedAutomations,
@@ -306,5 +308,37 @@ describe('automationsModel', () => {
     const mergedFresh = mergeHydratedSchedule(newerSummary, freshDetail);
     expect(mergedFresh.schedule.summaryOnly).toBeUndefined();
     expect(mergedFresh.schedule.prompt).toBe('Fresh desktop prompt');
+  });
+
+  it('reads executor state only for resident automations and refuses to guess for old hosts', () => {
+    expect(deriveAutomationExecutor(makeSchedule({ id: 'one-shot' }))).toBeNull();
+    expect(deriveAutomationExecutor(makeSchedule({ id: 'old-host', lifecycle: 'resident' }))).toEqual({
+      supported: false,
+      state: 'unknown',
+      restartCount: 0,
+    });
+    expect(
+      deriveAutomationExecutor(
+        makeSchedule({
+          id: 'resident',
+          lifecycle: 'resident',
+          residentExecutor: { state: 'running', startedAt: 1_000, restartCount: 2 },
+        }),
+      ),
+    ).toEqual({ supported: true, state: 'running', startedAt: 1_000, restartCount: 2 });
+  });
+
+  it('formats executor uptime with the same duration words as schedule summaries', () => {
+    const t = (key: string, options?: { count?: number }) => `${key}=${options?.count ?? ''}`;
+    expect(formatExecutorUptime(undefined, 10_000, t)).toBeNull();
+    expect(formatExecutorUptime(10_000, 10_000, t)).toBe(
+      'automations.presentation.duration.minutes=1',
+    );
+    expect(formatExecutorUptime(10_000, 10_000 + 125 * 60_000, t)).toBe(
+      'automations.presentation.duration.hours=2 automations.presentation.duration.minutes=5',
+    );
+    expect(formatExecutorUptime(10_000, 10_000 + 120 * 60_000, t)).toBe(
+      'automations.presentation.duration.hours=2',
+    );
   });
 });

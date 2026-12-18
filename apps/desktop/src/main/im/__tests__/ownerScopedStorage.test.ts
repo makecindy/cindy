@@ -185,6 +185,7 @@ describe('IM owner-scoped storage', () => {
     setSession('local', 'local-v1');
     ownerScopedImSecrets.write('discord-bot-token', 'invalid-test-token');
     const revision = ownerScopedImSecretRevision('discord-bot-token');
+    expect(ownerScopedImSecrets.revision?.('discord-bot-token')).toBe(revision);
     const storage = discordFinalTextStorage('personal', true);
     const authorization = storage.authorizationStamp('g/1/20');
     storage.write('{"version":1,"entries":[]}');

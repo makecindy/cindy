@@ -58,8 +58,8 @@ export function createDiscordContext(im: DiscordIM, connectionKey = 'personal', 
       notes.push('历史增量游标暂不可用；本轮提供当前可读历史，受理后不推进游标。');
     }
     const raw = event.raw as { reference?: { channelId?: string; messageId?: string }; message_reference?: { channel_id?: string; message_id?: string } } | undefined;
-    const quoteId = raw?.reference?.messageId ?? raw?.message_reference?.message_id;
-    const quoteChannel = raw?.reference?.channelId ?? raw?.message_reference?.channel_id;
+    const quoteId = event.discordReplyReference?.messageId ?? raw?.reference?.messageId ?? raw?.message_reference?.message_id;
+    const quoteChannel = event.discordReplyReference?.channelId ?? raw?.reference?.channelId ?? raw?.message_reference?.channel_id;
     if (quoteId && quoteId !== nativeId) {
       if (quoteChannel && quoteChannel !== event.chatId) notes.push('精确引用未提供：引用不在当前频道或 thread。');
       else try {

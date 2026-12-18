@@ -62,6 +62,13 @@ async function readRecentChats(installs: readonly ScriptGhostInstallFixture[], a
   };
   const broker = createHostSchedulerScriptBroker({
     plugins: () => plugins as never,
+    residentLeaseStore: {
+      read: async () => null,
+      takeover: async () => { throw new Error('Unexpected resident takeover'); },
+      update: async () => { throw new Error('Unexpected resident update'); },
+      deleteForSchedule: async () => { throw new Error('Unexpected resident deletion'); },
+    },
+    residentStateDir: '',
     listProviders: async () => [],
     restoreArchivedSessionForSend: async () => {},
   });

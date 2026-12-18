@@ -354,6 +354,12 @@ info(
   `step 7/7 ok — companion 基名对齐 + 持久 DDL 无连接级 UDF + 新增 migration 零注释`,
 );
 
+const replayResult = spawnSync(process.execPath, ['--import', 'tsx', 'scripts/migration-schema.mts'], {
+  cwd: DESKTOP_ROOT,
+  stdio: 'inherit',
+});
+if (replayResult.status !== 0) fail('migration replay / schema consistency check failed');
+
 const maxSeqTag = String(maxSeq).padStart(4, '0');
 console.log(
   `✅ migration validation passed: 0000..${maxSeqTag} sql files + journal aligned + no schema drift + scripts CJS-only + historical runtime identities frozen + policy checks ok`,

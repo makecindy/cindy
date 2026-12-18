@@ -88,6 +88,55 @@ function emitMainProviderModelsPlugin(desktopRoot: string): Plugin {
   };
 }
 
+function mainBuildProgressPlugin(): Plugin {
+  let parsed = 0;
+  let reported = 0;
+  let rendered = 0;
+  let reportedRendered = 0;
+  let lastCpu = process.cpuUsage();
+  let timer: ReturnType<typeof setInterval> | null = null;
+  const stop = () => {
+    if (timer === null) return;
+    clearInterval(timer);
+    timer = null;
+  };
+  return {
+    name: 'cindy-main-build-progress',
+    apply: 'build',
+    buildStart() {
+      stop();
+      parsed = 0;
+      reported = 0;
+      rendered = 0;
+      reportedRendered = 0;
+      lastCpu = process.cpuUsage();
+      timer = setInterval(() => {
+        const cpu = process.cpuUsage();
+        const advanced = (cpu.user - lastCpu.user) + (cpu.system - lastCpu.system);
+        const parsedChanged = parsed !== reported;
+        const renderedChanged = rendered !== reportedRendered;
+        if (!parsedChanged && !renderedChanged && advanced < 500_000) return;
+        lastCpu = cpu;
+        reported = parsed;
+        reportedRendered = rendered;
+        console.log(`[vite-main] parsed ${parsed} modules, rendered ${rendered} chunks, cpu +${Math.round(advanced / 1000)}ms`);
+      }, 30_000);
+      timer.unref?.();
+    },
+    moduleParsed() {
+      parsed += 1;
+    },
+    renderStart() {
+      console.log('[vite-main] rendering chunks');
+    },
+    renderChunk() {
+      rendered += 1;
+    },
+    buildEnd: stop,
+    closeBundle: stop,
+  };
+}
+
 function preserveMainChunkCachePlugin(): Plugin {
   const entry = /[/\\]node_modules[/\\]conf[/\\]dist[/\\]source[/\\]index\.js$/;
   return {
@@ -149,6 +198,7 @@ export default defineConfig(({ command, mode }) => {
       unzipperOptionalS3Plugin(),
       emitMainI18nLocalesPlugin(configDir),
       emitMainProviderModelsPlugin(configDir),
+      ...(mode === 'production' ? [mainBuildProgressPlugin()] : []),
     ],
     resolve: {
       alias:

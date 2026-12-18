@@ -1035,6 +1035,22 @@ describe('hook task model selection on next send', () => {
     expect(release).toHaveBeenCalledOnce();
   });
 
+  it('does not accept provider input when the durable reservation was reclaimed', async () => {
+    const beforeInputProviderStart = vi.fn(async () => { throw new Error('reservation lost'); });
+    const result = await createMakerHookSessionRunner({ log }).run(baseReq({ isNew: false, beforeInputProviderStart }));
+    expect(beforeInputProviderStart).toHaveBeenCalledOnce();
+    expect(result.status).toBe('error');
+    expect(h.headlessAfterAccepted).toHaveLength(0);
+  });
+
+  it('revalidates retained input authority at the provider boundary', async () => {
+    const assertInputCurrent = vi.fn(() => { throw new Error('binding revoked'); });
+    const result = await createMakerHookSessionRunner({ log }).run(baseReq({ isNew: false, assertInputCurrent }));
+    expect(assertInputCurrent).toHaveBeenCalled();
+    expect(result.status).toBe('error');
+    expect(h.headlessAfterAccepted).toHaveLength(0);
+  });
+
   it('releases the send lock before waiting for the model to finish', async () => {
     const release = vi.fn();
     h.acquirePendingAgentSwitch.mockResolvedValueOnce(release);
@@ -7640,6 +7656,9 @@ describe('on-demand official project runner', () => {
     const projectAccess = access();
     const onTurnTerminal = vi.fn();
     const onProviderAccepted = vi.fn();
+    const assertInputCurrent = vi.fn();
+    const beforeInputProviderStart = vi.fn(async () => {});
+    const inputClientId = 'durable-project-input';
     const previous = dbAccount.current;
     const run = vi.fn(async () => ({ changes: 1 }));
     const set = vi.fn(() => ({ where: () => ({ run }) }));
@@ -7666,7 +7685,10 @@ describe('on-demand official project runner', () => {
       fakeMaker.createSession.mockImplementationOnce(async () => ({
         ...makeFakeSession('sess-new'), workDir: 'D:/repo/.cindy-worktrees/feature',
       }));
-      const result = await createMakerHookSessionRunner({ log }).run(baseReq({ workingDir: projectAccess.root, projectAccess, onProviderAccepted, onTurnTerminal }));
+      const result = await createMakerHookSessionRunner({ log }).run(baseReq({
+        workingDir: projectAccess.root, projectAccess, onProviderAccepted, onTurnTerminal,
+        inputClientId, assertInputCurrent, beforeInputProviderStart,
+      }));
       expect(result).toMatchObject({ status: 'ok' });
       expect(projectAccess.prepare).toHaveBeenCalledTimes(1);
       expect(lockOrder).toEqual(['release-initial', 'prepare', 'reacquire', 'release-reacquired']);
@@ -7675,6 +7697,12 @@ describe('on-demand official project runner', () => {
         id: 'sess-new', workingDir: 'D:/repo/.cindy-worktrees/feature', resumeSessionId: undefined,
       }));
       expect(h.createMessage).toHaveBeenCalledTimes(1);
+      expect(h.createMessage).toHaveBeenCalledWith('sess-new', expect.objectContaining({ clientId: inputClientId }), { acceptInboxInput: true });
+      expect(h.beginTurnChangeSetAtDispatch).toHaveBeenCalledTimes(2);
+      expect(h.beginTurnChangeSetAtDispatch).toHaveBeenNthCalledWith(1, expect.objectContaining({ id: 'sess-new' }), inputClientId);
+      expect(h.beginTurnChangeSetAtDispatch).toHaveBeenNthCalledWith(2, expect.objectContaining({ id: 'sess-new' }), inputClientId);
+      expect(beforeInputProviderStart).toHaveBeenCalledTimes(2);
+      expect(assertInputCurrent).toHaveBeenCalled();
       expect(onTurnTerminal).toHaveBeenCalledTimes(1);
       expect(onProviderAccepted).toHaveBeenCalledTimes(1);
     } finally {
@@ -7707,5 +7735,28 @@ describe('on-demand official project runner', () => {
       .rejects.toThrow('not enough space');
     expect(fakeMaker.createSession).toHaveBeenCalledTimes(1);
     expect(projectAccess.activated).not.toHaveBeenCalled();
+  });
+
+  it('cleans the prepared checkout when durable input authority changes during preparation', async () => {
+    const projectAccess = access();
+    const cleanup = vi.fn(async () => {});
+    let inputCurrent = true;
+    const assertInputCurrent = () => {
+      if (!inputCurrent) throw new Error('input authority changed');
+    };
+    querySession(true);
+    await persistedQuery();
+    projectAccess.prepare.mockImplementationOnce(async () => {
+      inputCurrent = false;
+      return { path: 'D:/repo/.cindy-worktrees/feature', cleanup };
+    });
+
+    await expect(createMakerHookSessionRunner({ log }).run(baseReq({
+      workingDir: projectAccess.root, projectAccess, inputClientId: 'durable-project-input', assertInputCurrent,
+    }))).rejects.toThrow('input authority changed');
+    expect(cleanup).toHaveBeenCalledOnce();
+    expect(projectAccess.activated).not.toHaveBeenCalled();
+    expect(fakeMaker.createSession).toHaveBeenCalledTimes(1);
+    expect(h.createMessage).toHaveBeenCalledTimes(1);
   });
 });

@@ -80,6 +80,17 @@ describe('host IPC registry', () => {
     expect(hostIpcFingerprint(runNow)).toBe(LOCKED_FINGERPRINTS['maker:schedule:run-now']);
   });
 
+  it('keeps the old run-now signature and validates notes only on the new channel', () => {
+    const legacy = findHostIpcEntry('maker:schedule:run-now')!;
+    const extended = findHostIpcEntry('maker:schedule:run-now:v2')!;
+    expect(hostIpcFingerprint(legacy)).toBe(LOCKED_FINGERPRINTS[legacy.channel]);
+    expect(checkHostIpcArgs(legacy, ['id', { note: 'hello' }])).not.toBeNull();
+    expect(checkHostIpcArgs(extended, ['id', { note: 'hello', expectedSchedule: { id: 'id' } }])).toBeNull();
+    expect(checkHostIpcArgs(extended, ['id', { note: 'x'.repeat(2001) }])).not.toBeNull();
+    expect(extended.timeoutMs).toBe(270_000);
+    expect(extended.awaitsAcceptedWork).toBe(true);
+  });
+
   it('keeps every registration point sorted and every channel registered once', () => {
     expect(Object.keys(HOST_IPC_FAMILIES)).toEqual(sorted(Object.keys(HOST_IPC_FAMILIES)));
     for (const [family, entries] of Object.entries(HOST_IPC_FAMILIES)) {
@@ -104,6 +115,29 @@ describe('host IPC registry', () => {
     ] as HostIpcEntry[]) {
       expect(hostIpcFingerprint(changed)).not.toBe(hostIpcFingerprint(base));
     }
+  });
+
+  it('keeps the schedule handshake for the exact optional lifecycle extension only', () => {
+    const entry = findHostIpcEntry('maker:schedule:get')!;
+    const result = entry.result;
+    if (result.type !== 'object') throw new Error('Expected schedule result object');
+    const { lifecycle, residentConfig, residentExecutor, ...legacyProperties } = result.properties;
+    const withProperties = (properties: typeof result.properties): HostIpcEntry => ({
+      ...entry, result: { ...result, properties },
+    });
+    expect(hostIpcFingerprint(withProperties(legacyProperties))).toBe(hostIpcFingerprint(entry));
+    expect(checkHostIpcValue({ type: 'object', properties: { lifecycle, residentConfig } }, {})).toBeNull();
+    expect(checkHostIpcValue(lifecycle, 'oneshot')).toBeNull();
+    expect(checkHostIpcValue(lifecycle, 'resident')).toBeNull();
+    expect(checkHostIpcValue(lifecycle, 'unknown')).not.toBeNull();
+    expect(checkHostIpcValue(residentExecutor, { state: 'running' })).toBeNull();
+    expect(checkHostIpcValue(residentExecutor, { state: 'invalid' })).not.toBeNull();
+    expect(hostIpcFingerprint(withProperties({ ...result.properties, residentExecutor: { ...residentExecutor, optional: false } })))
+      .not.toBe(hostIpcFingerprint(entry));
+    expect(hostIpcFingerprint(withProperties({ ...legacyProperties, lifecycle: { ...lifecycle, optional: false }, residentConfig })))
+      .not.toBe(hostIpcFingerprint(entry));
+    expect(hostIpcFingerprint(withProperties({ ...result.properties, other: { type: 'string', optional: true } })))
+      .not.toBe(hostIpcFingerprint(entry));
   });
 
   it('checks arguments like the embedded handler and result shapes strictly', () => {

@@ -98,6 +98,12 @@ export interface RemoteScheduleCreateFromTemplateInput {
 }
 
 export interface RemoteSchedule {
+  lifecycle?: 'oneshot' | 'resident';
+  residentExecutor?: {
+    state: import('./residentExecutor.js').ResidentExecutorState;
+    startedAt?: number;
+    restartCount?: number;
+  };
   id: string;
   name: string;
   prompt?: string;

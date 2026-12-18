@@ -1532,6 +1532,7 @@ test("planRuns keeps required guard tiers from competing with the typed-send sca
 	assert.deepEqual(
 		runs.map((run) => [run.workspace.cwd, run.tier]),
 		[
+			["apps/host", "guard"],
 			["apps/desktop", "guard"],
 			["apps/mobile", "guard"],
 			["packages/maker-core", "guard"],

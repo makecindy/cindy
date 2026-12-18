@@ -159,6 +159,7 @@ import { createDefaultLayout } from '../../desktop/src/shared/layoutTree.ts';
 
 import { createHash, randomBytes, randomUUID, type KeyObject } from 'node:crypto';
 import { hasAgentNetRuntimeAssets, hostRuntimeLayout, hostSavedTeamsToolsEnabled } from './runtime-layout.mjs';
+import { ensureDevPosixResidentOwner } from './ensure-dev-posix-owner.mjs';
 import { createHostServerApi, requestAccountDeviceDirectory, type DeviceDirectoryReadGuard } from './server-api.js';
 import { createHostEnterpriseQuotaReader, HOST_USAGE_CLAUDE_ACCOUNT_CHANGED } from './agent/enterprise-quota.js';
 import {
@@ -723,6 +724,7 @@ if (command === 'providers') {
   console.error(formatUnknownCommand(command));
   process.exitCode = 2;
 } else {
+ensureDevPosixResidentOwner(hostRuntimeLayout());
 const PORT = Number(process.env.CINDY_HOST_PORT ?? '3456');
 if (!Number.isInteger(PORT) || PORT < 0 || PORT > 65535) throw new Error('CINDY_HOST_PORT must be a valid port');
 const profileDir = resolveHostDataDir();
@@ -820,6 +822,7 @@ let coexistenceMonitor: CoexistenceMonitor | null = null;
 const profileHolds = createProfileHoldNotifier();
 let resumeGeneratedImageRecovery: () => Promise<void>;
 let telegramPausing: Promise<void> | null = null;
+let residentsPausing: Promise<void> | null = null;
 const profileWritableListeners = new Set<() => void>();
 const notifyProfileWritable = () => { for (const listener of profileWritableListeners) listener(); };
 
@@ -844,12 +847,17 @@ async function startProfileCoexistence(dataDir: string, scan: () => Promise<numb
       },
       holds: profileHolds,
       afterHold() {
+        residentsPausing ??= hostScheduler.holdResidents()
+          .catch(error => hostLog.warn('Resident shutdown during profile hold failed', { error }))
+          .finally(() => { residentsPausing = null; });
         telegramPausing ??= telegram?.pause()
           .catch(() => hostLog.warn('Telegram shutdown during profile hold failed'))
           .finally(() => { telegramPausing = null; }) ?? null;
       },
       async mayRelease() {
         await telegramPausing;
+        await residentsPausing;
+        await hostScheduler.holdResidents();
         return !agentGraph?.piPackages.store.hasActiveMutation();
       },
     }),
@@ -857,6 +865,7 @@ async function startProfileCoexistence(dataDir: string, scan: () => Promise<numb
     getPlugins: () => plugins, refreshPlugins: () => pluginGateway?.refresh(),
     setState: state => { runtime.coexistence = state; },
     onInputReleased() {
+      void hostScheduler.resumeResidents().catch(error => hostLog.warn('Resident recovery after profile hold failed', { error }));
       resumeAssembledGitWatches(hostAssemblyContext);
       hostLearn.recover();
       publishMemorySettingsChanged();
@@ -3153,7 +3162,9 @@ const hostScheduler = createHostScheduler({
   restoreArchivedSessionForSend: taskRestore.restoreArchivedSessionForSend,
   getManagedWorktreeReadinessForSession: ensureHostManagedWorktreeReady,
   ensureAttachedWorktreeReadyForSession: ensureHostAttachedWorktreeReady,
-  scriptBroker: createHostSchedulerScriptBroker({
+  scriptBroker: residentLeaseStore => createHostSchedulerScriptBroker({
+    residentLeaseStore,
+    residentStateDir: ownerScopedPath(profileDir, runtime.owner!, 'automation-state'),
     plugins: () => plugins,
     restoreArchivedSessionForSend: taskRestore.restoreArchivedSessionForSend,
     listProviders: async () => (await listProviders({ gateway: currentGateway(), ownerId: runtime.owner })).providers,
@@ -4944,6 +4955,7 @@ async function disposeOwnerRuntimeWithMaintenance(retireMaintenanceHolder: Maint
   currentProtection = null;
   stopIdleImMaintenance?.();
   stopIdleImMaintenance = undefined;
+  await hostScheduler.stop();
   stopBotCanonicalRotation?.();
   stopBotCanonicalRotation = undefined;
   projectSearch.reset();

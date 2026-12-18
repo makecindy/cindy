@@ -55,6 +55,7 @@ import { getSessionProvider } from '../maker-host/session-provider-store.js';
 import { getDesktopProviderService } from '../maker-host/createDesktopProviderService.js';
 import { getActiveCatalog } from '../maker-host/active-catalog.js';
 import { MAKER_INVOKE, MAKER_PUSH } from './channels.js';
+import { residentSupervisorForIpc } from '../scheduler-host/resident-control.js';
 import { createFromScheduleTemplate, createSchedule, createScheduleGroupDeliveryWindowOperations, createScheduleOperations, pauseSchedule, rewrapSchedulerError, settleMovedSchedule, subscribeSchedulerEvents } from './scheduleOperationsCore.js';
 import { captureScheduledOwnerGuard } from './scheduledSessionBootstrap.js';
 export {
@@ -291,7 +292,7 @@ export function registerScheduleHandlers(
   };
 
   const scheduleContext = { withScheduler, isRemoteInvoke: isDeviceLinkInvoke, hookPathDeps };
-  scheduleOperations = createScheduleOperations({ ...scheduleContext, ...operationEvents });
+  scheduleOperations = createScheduleOperations({ ...scheduleContext, ...operationEvents, getResidentSupervisor: residentSupervisorForIpc });
   const moveContext = { ...scheduleContext, captureRequestGuard: captureScheduledOwnerGuard };
   restoreMovedSchedule = (input, move) => createSchedule(moveContext, input, move);
   for (const [channel, handler] of Object.entries(scheduleOperations)) {

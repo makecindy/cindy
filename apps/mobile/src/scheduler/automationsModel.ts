@@ -385,6 +385,46 @@ export function createInitialAutomationFormState(schedule?: RemoteSchedule | nul
   };
 }
 
+export interface AutomationExecutorView {
+  supported: boolean;
+  state: import('@cindy/maker-shared/resident-executor').ResidentExecutorState;
+  startedAt?: number;
+  restartCount: number;
+}
+
+export function deriveAutomationExecutor(
+  schedule: Pick<RemoteSchedule, 'lifecycle' | 'residentExecutor'>,
+): AutomationExecutorView | null {
+  if (schedule.lifecycle !== 'resident') return null;
+  const executor = schedule.residentExecutor;
+  if (!executor) {
+    return { supported: false, state: 'unknown', restartCount: 0 };
+  }
+  return {
+    supported: true,
+    state: executor.state,
+    ...(typeof executor.startedAt === 'number' ? { startedAt: executor.startedAt } : {}),
+    restartCount: typeof executor.restartCount === 'number' ? executor.restartCount : 0,
+  };
+}
+
+export function formatExecutorUptime(
+  startedAt: number | undefined,
+  now: number,
+  t: (key: string, options?: { count?: number }) => string,
+): string | null {
+  if (typeof startedAt !== 'number' || startedAt <= 0) return null;
+  const minutes = Math.max(1, Math.floor((now - startedAt) / 60_000));
+  const hours = Math.floor(minutes / 60);
+  const rest = minutes % 60;
+  if (hours > 0) {
+    return rest > 0
+      ? `${t('automations.presentation.duration.hours', { count: hours })} ${t('automations.presentation.duration.minutes', { count: rest })}`
+      : t('automations.presentation.duration.hours', { count: hours });
+  }
+  return t('automations.presentation.duration.minutes', { count: minutes });
+}
+
 export function automationStatusTone(
   status: RemoteScheduleStatus,
   running: boolean,

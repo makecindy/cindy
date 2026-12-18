@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createHookRequestLedger, HOOK_TERMINAL_DELIVERY_TTL_MS, type HookTerminalRecord } from '../requestLedger';
 
@@ -84,14 +84,90 @@ describe('hook request ledger', () => {
     expect(second.get('conn-2', 'req-1')).toBeNull();
   });
 
-  it('损坏文件按空账本继续, 下次写入可重建', () => {
+  it('preserves an unreadable ledger instead of overwriting it', () => {
     fs.writeFileSync(filePath(), '{not-json', 'utf8');
     const ledger = createHookRequestLedger({ filePath: filePath(), log });
 
     expect(ledger.get('conn-1', 'missing')).toBeNull();
     expect(warnings).toContain('read hook request ledger failed (invalid-json)');
-    expect(ledger.set(record('req-2'))).toBe(true);
-    expect(ledger.get('conn-1', 'req-2')?.turnEnd?.finalText).toBe('answer-req-2');
+    expect(ledger.set(record('req-2'))).toBe(false);
+    expect(fs.readFileSync(filePath(), 'utf8')).toBe('{not-json');
+  });
+
+  it.each([
+    JSON.stringify({ version: 3, entries: [] }),
+    JSON.stringify({ version: 1, entries: [record('valid'), { requestId: 'invalid' }] }),
+    'x'.repeat(1_025),
+  ])('does not overwrite an unsupported, partially corrupt or oversized ledger', (contents) => {
+    fs.writeFileSync(filePath(), contents, 'utf8');
+    const ledger = createHookRequestLedger({ filePath: filePath(), log, maxFileBytes: 1_024 });
+    expect(ledger.set(record('new'))).toBe(false);
+    expect(fs.readFileSync(filePath(), 'utf8')).toBe(contents);
+  });
+
+  it('persists cancellation intents across restart and isolates connections', () => {
+    const open = () => createHookRequestLedger({ filePath: filePath(), log, maxEntries: 2 });
+    const first = open();
+    expect(first.set(record('terminal'))).toBe(true);
+    expect(first.recordCancellation!('conn-1', 'request')).toBe(true);
+    const restarted = open();
+    expect(restarted.cancellationStatus!('conn-1', 'request')).toBe('cancelled');
+    expect(restarted.cancellationStatus!('conn-2', 'request')).toBe('clear');
+    expect(restarted.set(record('other'))).toBe(true);
+    expect(open().cancellationStatus!('conn-1', 'request')).toBe('cancelled');
+    expect(restarted.recordCancellation!('conn-1', 'another')).toBe(true);
+    expect(open().cancellationStatus!('conn-1', 'another')).toBe('cancelled');
+  });
+
+  it('survives the v1 reader and writer retaining pending entries', () => {
+    const ledger = createHookRequestLedger({ filePath: filePath(), log });
+    expect(ledger.recordCancellation!('conn-1', 'cancelled')).toBe(true);
+    const oldFile = JSON.parse(fs.readFileSync(filePath(), 'utf8')) as { version: number; entries: HookTerminalRecord[] };
+    expect(oldFile.version).toBe(1);
+    expect(oldFile.entries).toHaveLength(1);
+    expect(oldFile.entries[0].delivery).toBe('pending');
+    expect(Date.now() - oldFile.entries[0].completedAt).toBeLessThan(0);
+    oldFile.entries.push(record('legacy-write'));
+    fs.writeFileSync(filePath(), JSON.stringify(oldFile));
+    const restarted = createHookRequestLedger({ filePath: filePath(), log });
+    expect(restarted.cancellationStatus!('conn-1', 'cancelled')).toBe('cancelled');
+    expect(restarted.get('conn-1', 'legacy-write')).not.toBeNull();
+  });
+
+  it('reclaims sent terminals for cancellation but preserves pending deliveries', () => {
+    const ledger = createHookRequestLedger({ filePath: filePath(), log, maxEntries: 1 });
+    expect(ledger.set(record('sent'))).toBe(true);
+    expect(ledger.recordCancellation!('conn-1', 'cancelled')).toBe(true);
+    expect(ledger.get('conn-1', 'sent')).toBeNull();
+    expect(ledger.cancellationStatus!('conn-1', 'cancelled')).toBe('cancelled');
+    const secondFile = path.join(dir, 'pending.json');
+    const second = createHookRequestLedger({ filePath: secondFile, log, maxEntries: 1 });
+    const pending = record('pending');
+    pending.delivery = 'pending';
+    expect(second.set(pending)).toBe(true);
+    expect(second.recordCancellation!('conn-1', 'cancelled')).toBe(false);
+    expect(second.get('conn-1', 'pending')).not.toBeNull();
+  });
+
+  it('retains cancellation across restart if its removal cannot be committed', () => {
+    const ledger = createHookRequestLedger({ filePath: filePath(), log });
+    expect(ledger.recordCancellation!('conn-1', 'cancelled')).toBe(true);
+    const rename = vi.spyOn(fs, 'renameSync').mockImplementation(() => { throw new Error('disk failure'); });
+    try {
+      expect(ledger.removeCancellation!('conn-1', 'cancelled')).toBe(false);
+      expect(ledger.cancellationStatus!('conn-1', 'cancelled')).toBe('cancelled');
+    } finally { rename.mockRestore(); }
+    const reopened = createHookRequestLedger({ filePath: filePath(), log });
+    expect(reopened.cancellationStatus!('conn-1', 'cancelled')).toBe('cancelled');
+    expect(reopened.removeCancellation!('conn-1', 'cancelled')).toBe(true);
+    expect(createHookRequestLedger({ filePath: filePath(), log }).cancellationStatus!('conn-1', 'cancelled')).toBe('clear');
+  });
+
+  it('reports unavailable cancellation state for corrupt ledger', () => {
+    fs.writeFileSync(filePath(), '{invalid');
+    const ledger = createHookRequestLedger({ filePath: filePath(), log });
+    expect(ledger.cancellationStatus!('conn-1', 'request')).toBe('unavailable');
+    expect(ledger.recordCancellation!('conn-1', 'request')).toBe(false);
   });
 
   it('按 FIFO 限制账本条数', () => {
@@ -123,7 +199,7 @@ describe('hook request ledger', () => {
     expect(ledger.get('conn-1', 'req-2')).not.toBeNull();
   });
 
-  it('读取超大账本按空账本降级, 避免主线程解析异常大文件', () => {
+  it('拒绝读取超大账本，避免解析异常大文件', () => {
     fs.writeFileSync(filePath(), '🙂'.repeat(600), 'utf8');
     const ledger = createHookRequestLedger({ filePath: filePath(), log, maxFileBytes: 1_024 });
 

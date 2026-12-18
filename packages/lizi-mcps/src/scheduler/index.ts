@@ -8,6 +8,7 @@ export { registerScheduleDeleteTool } from './delete.js';
 export { registerSchedulePauseTool } from './pause.js';
 export { registerScheduleResumeTool } from './resume.js';
 export { registerScheduleRunNowTool } from './runNow.js';
+export { registerScheduleRestartResidentTool } from './restart.js';
 export { registerScheduleListRunsTool } from './listRuns.js';
 export { registerScheduleSilenceCurrentRunTool } from './silenceCurrentRun.js';
 export { registerScheduleNotifyCurrentRunTool } from './notifyCurrentRun.js';

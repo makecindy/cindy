@@ -1,4 +1,7 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 import Database from 'better-sqlite3';
 import { drizzle } from 'drizzle-orm/better-sqlite3';
@@ -7,12 +10,16 @@ import { HOST_CONTRACT_CHANNELS } from '@cindy/maker-shared/host-channel-contrac
 import { createDbClientForHandle } from '../../../desktop/src/main/localDb/client/createDbClientForHandle.js';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { loadAgentInputQueueSnapshotState, saveAgentInputQueueSnapshot } from '../../../desktop/src/main/localDb/agentInputQueueSnapshots.js';
+import { configureUserDataDir } from '../../../desktop/src/main/userDataPath.js';
 import type { AgentInputQueuedMessage } from '../../../desktop/src/shared/agentInputQueue.js';
 import { createInputQueue } from '../agent/input-queue.mjs';
 import { makerInputEditAssembly } from '../assembly/maker-input-edit.js';
 import { testAssemblyContext } from '../test-support/assembly-context.mjs';
 
 test('local move persists the order, checks authorization at mutation, and keeps both editor keys native-only', async t => {
+  const profile = mkdtempSync(join(tmpdir(), 'cindy-queue-move-'));
+  configureUserDataDir(profile);
+  t.after(() => rmSync(profile, { recursive: true, force: true }));
   const entry = findHostIpcEntry('maker:input:move')!;
   assert.deepEqual(entry.audience, ['local']);
   assert.equal(checkHostIpcArgs(entry, ['task', 'b', 0, { expectedClearBoundaryMs: null }]), null);
@@ -27,7 +34,10 @@ test('local move persists the order, checks authorization at mutation, and keeps
   const client = createDbClientForHandle({ db, drizzle: drizzle(db) });
   setCurrentDbClient(client, 'owner');
   t.after(() => { clearCurrentDbClient(client); db.close(); });
-  db.exec('CREATE TABLE agent_input_queue_snapshots (session_id TEXT PRIMARY KEY, payload TEXT, updated_at INTEGER)');
+  db.exec(`CREATE TABLE agent_input_queue_snapshots (
+    session_id TEXT PRIMARY KEY, payload TEXT, updated_at INTEGER,
+    source TEXT, message_id TEXT, authority TEXT, phase TEXT, target_session_id TEXT, target_client_id TEXT
+  )`);
   const item = (clientId: string): AgentInputQueuedMessage => ({
     clientId, text: clientId, model: 'test', effort: '', workingDir: '.', permissionMode: 'ask',
     createOpts: { agentKind: 'codex', workingDir: '.', model: 'test' }, persistedContent: clientId,

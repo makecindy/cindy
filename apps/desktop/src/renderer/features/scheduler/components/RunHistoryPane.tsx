@@ -35,6 +35,7 @@ import { useCCSessions } from '@/hooks/useCCSessions';
 import { clearSessionAttentionMany } from '@/lib/sessionAttentionStore';
 
 import { useRuns } from '../hooks/useRuns';
+import { useRemoteResidentExecutor, useResidentExecutor, remoteResidentStatus } from '../hooks/useResidentExecutor';
 import { useSessionReferences } from '../hooks/useSessionReferences';
 import { cronToConfig, formatIntervalDuration, summarizeConfig } from '../lib/cronCodexPreset';
 import {
@@ -52,6 +53,9 @@ import { deferralReasonKey } from '../lib/deferralReason';
 import { formatCompactTokens } from '@/lib/usageFormat';
 
 import { RunHistoryCard } from './RunHistoryCard';
+import { ResidentExecutorPanel } from './ResidentExecutorPanel';
+import { ResidentRestartButton } from './ResidentRestartButton';
+import { ScheduleDeadlineNotice } from './ScheduleDeadlineNotice';
 import { WebhookTriggerPanel } from './WebhookTriggerPanel';
 import { DeviceIcon } from '@/features/remote-device/DeviceIcon';
 import {
@@ -111,6 +115,21 @@ export function RunHistoryPane({
   const { t } = useTranslation();
   const isRemote = Boolean(deviceId);
   const actionsDisabledByOffline = isRemote && !deviceOnline;
+  const resident = s.lifecycle === 'resident';
+  const liveRemoteResident = useRemoteResidentExecutor(
+    isRemote ? deviceId : null,
+    s.id,
+    resident && s.status === 'active' && !actionsDisabledByOffline,
+  );
+  const remoteResident = isRemote
+    ? (liveRemoteResident.live ? liveRemoteResident.status : remoteResidentStatus(s))
+    : null;
+  const { status: localResidentStatus, restart: restartResident } = useResidentExecutor(
+    s.id,
+    resident && !isRemote,
+    s.status === 'active' && !actionsDisabledByOffline && !isRemote,
+  );
+  const residentStatus = isRemote ? remoteResident : localResidentStatus;
   const pluginEngineIdentity = usePluginEngineIdentity(
     s.agentKind === 'acp' ? s.providerId : null,
     (s.modelAgentDeviceId || s.agentDeviceId || deviceId) || undefined,
@@ -547,10 +566,7 @@ export function RunHistoryPane({
               </p>
             )}
             {s.expireAt != null && (
-              <p className="text-xs text-[var(--text-secondary)]">
-                {t('scheduler.deadline.label')} · {new Date(s.expireAt).toLocaleString(appI18n.language)} · {Intl.DateTimeFormat().resolvedOptions().timeZone}
-                {isExpired && s.expireAt <= Date.now() && <> · {t('scheduler.deadline.expired')}</>}
-              </p>
+              <ScheduleDeadlineNotice expireAt={s.expireAt} expired={isExpired} />
             )}
             <p className="flex items-center gap-1 truncate text-xs text-[var(--cmd-palette-item-meta)]" title={titleText}>
               {showDeviceInSubtitle && isRemote && (
@@ -630,6 +646,20 @@ export function RunHistoryPane({
               <Play size={12} strokeWidth={2.25} aria-hidden />
               <span>{t('scheduler.button.runNow')}</span>
             </Button>
+            {resident && !isRemote && (
+              <ResidentRestartButton
+                status={residentStatus}
+                automationStatus={s.status}
+                busy={busy || actionsDisabledByOffline}
+                onRestart={() => wrap(s.id, async () => {
+                  try {
+                    await restartResident();
+                  } catch (err) {
+                    toast.error(err instanceof Error ? err.message : String(err));
+                  }
+                })}
+              />
+            )}
             <button
               type="button"
               onClick={() => onEdit(s)}
@@ -808,6 +838,16 @@ export function RunHistoryPane({
       </header>
 
       <div ref={runsScrollRef} className="min-h-0 flex-1 overflow-y-auto px-6 pb-6">
+        {resident && (
+          <ResidentExecutorPanel
+            scheduleId={s.id}
+            status={residentStatus}
+            logsAvailable={!isRemote}
+            refreshKey={residentStatus
+              ? `${residentStatus.startedAt ?? ''}:${residentStatus.restartCount}`
+              : ''}
+          />
+        )}
         {rules.some(rule => isGithubPrTriggerUrl(rule.url)) && connectionSetupVisible && <GithubAppCard automation timedPrCheck={!s.manual}
           repositories={rules.filter(rule => isGithubPrTriggerUrl(rule.url)).map(rule => rule.url.split('/').slice(3, 5).join('/'))} />}
         {s.webhookTrigger && (

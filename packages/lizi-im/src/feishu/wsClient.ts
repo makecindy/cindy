@@ -12,10 +12,15 @@ import { downloadAttachments } from './attachmentDownloader.js';
 import { readTaskCardAction } from './taskCardAction.js';
 import { parseCardAction } from './cardActionParser.js';
 import { encodeLaneUserId, isFeishuMessageId, isFeishuTopicId } from './codec.js';
-import { coordinateDualDelivery, resetDualDeliveryForTest } from './dualDelivery.js';
+import {
+  coordinateDualDelivery,
+  logicalSendKey,
+  resetDualDeliveryForTest,
+} from './dualDelivery.js';
 import { bindScope, getLog, getScope, runInScope, scopeSlot } from './moduleScope.js';
 import { createFeishuRestHttp } from './restHttp.js';
 import { messages as transportMessages } from './messages.js';
+import type { IMMessageEvent } from '../types.js';
 import type { BotCredentials, FeishuConnectionStatus } from './internal-types.js';
 
 const ws_SLOT = Symbol('feishu.ws');
@@ -39,11 +44,14 @@ function createWsState() {
     pendingOfflineNoticeOwner: null as string | null,
     botOpenId: null as string | null,
     strangerNoticeAt: new Map<string, number>(),
-    inboundInFlight: new Map<string, { generation: number }>(),
+    inboundInFlight: new Map<string, { generation: number; processing?: Promise<unknown> }>(),
     seenInboundMessages: new Map<string, number>(),
   };
 }
 const S = () => scopeSlot(ws_SLOT, createWsState);
+class FeishuInboundAdmissionError extends Error {
+  constructor() { super('Feishu durable inbox admission failed'); }
+}
 const STRANGER_NOTICE_COOLDOWN_MS = 60_000;
 const DIAGNOSTIC_MESSAGE_TYPES = new Set([
   'text', 'post', 'image', 'file', 'media', 'audio', 'interactive', 'card',
@@ -519,6 +527,7 @@ export async function start(
         } catch (err) {
           const msg = err instanceof Error ? err.message : String(err);
           log.error('[feishu/wsClient] handleIncomingMessage threw:', msg);
+          if (err instanceof FeishuInboundAdmissionError) throw err;
         }
       });
     },
@@ -872,7 +881,10 @@ async function handleIncomingMessage(
   const chatId = data.message.chat_id;
   if (!senderOpenId || !messageId || !chatId) return;
 
+  const key = `${botAppId}:${messageId}`;
   if (!claimInboundMessage(botAppId, messageId)) {
+    if (getScope().admitInbound)
+      await S().inboundInFlight.get(key)?.processing;
     log.info(
       `[feishu/wsClient] drop duplicate inbound message ...${messageId.slice(-8)} ` +
         '(feishu re-push; already handled)',
@@ -880,21 +892,22 @@ async function handleIncomingMessage(
     return;
   }
 
-  S().inboundInFlight.set(`${botAppId}:${messageId}`, { generation });
   const { thread_id: threadId, root_id: rootId, parent_id: parentId, message_type: messageType = '' } = data.message;
   const mentionedBot = isGroup && mentionsSelf(data.message.mentions, S().botOpenId);
   let dispatched = false;
+  const processing = Promise.resolve().then(() => processClaimedMessage(botAppId, service, generation, data, {
+    messageId,
+    chatId,
+    isGroup,
+    senderOpenId,
+    mentionedBot,
+  })).then(result => { dispatched = result === true; return result; });
+  S().inboundInFlight.set(key, { generation, processing });
   try {
-    dispatched = (await processClaimedMessage(botAppId, service, generation, data, {
-      messageId,
-      chatId,
-      isGroup,
-      senderOpenId,
-      mentionedBot,
-    })) === true;
+    await processing;
   } finally {
-    const entry = S().inboundInFlight.get(`${botAppId}:${messageId}`);
-    if (entry?.generation === generation) S().inboundInFlight.delete(`${botAppId}:${messageId}`);
+    const entry = S().inboundInFlight.get(key);
+    if (entry?.generation === generation) S().inboundInFlight.delete(key);
     if (isGroup && !threadId && (rootId || parentId)) {
       log.info('feishu_topic_evidence_missing_thread_id', {
         has_root: Boolean(rootId),
@@ -929,6 +942,8 @@ async function processClaimedMessage(
   let commitUnpairedFlat: (() => boolean) | undefined;
   let abandonUnpairedFlat: (() => void) | undefined;
   let commitTopic: (() => boolean) | undefined;
+  let retryAdmission: (() => void) | undefined;
+  let inboxIdentity: string | undefined;
   let abandonTopic: (() => void) | undefined;
   if (isGroup) {
     if (!mentionedBot) return;
@@ -952,9 +967,11 @@ async function processClaimedMessage(
 
     const createTime = data.message?.create_time;
     if (createTime) {
+      const delivery = { appId: botAppId, chatId, senderOpenId, createTime, messageType: msgType, rawContent };
+      const logicalKey = logicalSendKey(delivery);
+      if (logicalKey) inboxIdentity = 'feishu-logical:' + logicalKey;
       const paired = await coordinateDualDelivery({
-        appId: botAppId, chatId, senderOpenId, createTime, messageType: msgType, rawContent,
-        messageId, threadId: incomingThreadId ?? '',
+        ...delivery, messageId, threadId: incomingThreadId ?? '',
       });
       if (paired.kind === 'suppress-main-copy') {
         log.info('[feishu/wsClient] native thread main-feed copy suppressed');
@@ -964,6 +981,7 @@ async function processClaimedMessage(
       abandonUnpairedFlat = paired.abandonUnpairedFlat;
       commitTopic = paired.commitTopic;
       abandonTopic = paired.abandonTopic;
+      retryAdmission = paired.retryAdmission;
     }
   } else {
     if (ownerGuard.tryClaimOwner(senderOpenId)) {
@@ -1064,19 +1082,20 @@ async function processClaimedMessage(
   }
 
   let laneUserId: string | null = null;
+  let anchorRootId: string | undefined;
+  let anchorIsTopic = false;
   if (isGroup) {
     const commit = incomingThreadId ? commitTopic : commitUnpairedFlat;
     if (commit && !commit()) return;
     laneUserId = encodeLaneUserId(chatId, incomingThreadId ?? null);
     if (incomingThreadId) {
+      anchorIsTopic = true;
       const rootId = data.message?.root_id || (!parentMessageId ? messageId : undefined);
-      outbound.pushReplyAnchor(laneUserId, messageId, isFeishuMessageId(rootId) ? rootId : undefined);
-    } else {
-      outbound.pushReplyAnchor(laneUserId, messageId);
+      anchorRootId = isFeishuMessageId(rootId) ? rootId : undefined;
     }
   }
 
-  feishuEvents.emit('message', {
+  const event: IMMessageEvent = {
     channelName: 'feishu',
     invoked: isGroup,
     senderId: laneUserId ?? senderOpenId,
@@ -1088,6 +1107,7 @@ async function processClaimedMessage(
     chatId,
     contextId: botAppId,
     messageId,
+    ...(inboxIdentity ? { inboxIdentity } : {}),
     text,
     ...(laneUserId || !senderIsOwner
       ? {
@@ -1101,7 +1121,21 @@ async function processClaimedMessage(
     attachments,
     unsupported,
     raw: data,
-  });
+  };
+  if ((senderIsOwner || isGroup) && getScope().admitInbound) {
+    try {
+      if (await getScope().admitInbound?.(event)) return;
+    } catch {
+      releaseInboundClaim(botAppId, messageId);
+      retryAdmission?.();
+      throw new FeishuInboundAdmissionError();
+    }
+  }
+  if (laneUserId) {
+    if (anchorIsTopic) outbound.pushReplyAnchor(laneUserId, messageId, anchorRootId);
+    else outbound.pushReplyAnchor(laneUserId, messageId);
+  }
+  feishuEvents.emit('message', event);
   return true;
 }
 

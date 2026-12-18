@@ -102,6 +102,22 @@
     "intervalHourChip": "{{count}}시간"
   },
   "presentation": {
+    "executor": {
+      "title": "실행기",
+      "unsupported": "이 컴퓨터에서는 실행기 상태를 표시할 수 없습니다",
+      "restarts": "재시작 {{count}}회",
+      "states": {
+        "starting": "시작 중",
+        "running": "실행 중",
+        "restarting": "재시작 중",
+        "unresponsive": "응답 없음",
+        "circuit_open": "연속 실패로 중지",
+        "ended": "종료됨",
+        "stopping": "중지 중",
+        "stopped": "중지됨",
+        "unknown": "알 수 없음"
+      }
+    },
     "delete": {
       "noSessions": "이 자동화가 생성한 작업이 없습니다.",
       "sessions": "이 자동화가 {{count}}개의 작업을 생성했습니다. 기존 작업은 유지됩니다.",

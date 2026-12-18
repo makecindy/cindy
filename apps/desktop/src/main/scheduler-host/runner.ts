@@ -129,6 +129,7 @@ import type { SchedulerDrizzleDb } from './storage.desktop';
 import { backfillSessionMeta } from './runners/_shared';
 import { canDeferScheduledFire, skippedInvalidatedProjectFire } from './fireAdmissionCore';
 import { buildSkipResultText, executePreRunHook, formatPreRunHookFailure } from './pre-run-hook';
+import { buildPreRunHookPayload, isPreRunHookAborted } from './pre-run-hook-protocol.js';
 import {
   isCwdIndependentPrGateCommand,
   remapMissingPluginSkillProjection,
@@ -1425,25 +1426,14 @@ export class MakerScheduleRunner implements ScheduleRunner {
         cwd: effectiveHookCwd,
         signal: ctx.signal,
         env: hookEnv,
-        stdinPayload: {
-          event: 'schedule-pre-run',
-          scheduleId: schedule.id,
-          scheduleName: schedule.name,
-          runId: ctx.runId,
-          firedAt: ctx.firedAt,
-          ...(!decoupledPrHook ? { workingDir: effectiveHookCwd } : {}),
-          lastFinishedAt: schedule.lastFinishedAt,
-          ...(ctx.webhook ? { webhook: ctx.webhook } : {}),
-          ...(ctx.trigger ? { trigger: ctx.trigger } : {}),
-          ...(webhookHealthy ? { webhookHealthy: true } : {}),
-        },
+        stdinPayload: buildPreRunHookPayload(schedule, ctx, decoupledPrHook ? undefined : effectiveHookCwd, webhookHealthy),
       }, executePreRunHook, this.deps.logger, onReport && ((report) => onReport(schedule, ctx, report))),
         effectiveHookCommand, this.deps.diagnosePreRunHookFailure);
       const hookOutcome = await ctx.onPreRunHookCompleted?.(hook);
       if (hook.precheckContext && hookOutcome?.precheckFailures !== undefined) {
         hook.precheckContext.failures = hookOutcome.precheckFailures;
       }
-      if (hook.status === 'aborted' || ctx.signal.aborted) {
+      if (isPreRunHookAborted(hook, ctx.signal)) {
         this.deps.logger.info?.('[runner] pre-run hook aborted by pause/delete', {
           scheduleId: schedule.id,
           runId: ctx.runId,

@@ -299,7 +299,7 @@ describe('MakerScheduleRunner ephemeral 会话收尾(run 终态后 closeSession)
           hasQueuedPrompt: () => false, isPromptTracked: () => true, removeQueuedPrompt: () => {},
           enqueuePrompt: async req => {
             await req.onPreparing?.();
-            await prepareQueuedPromptSnapshot(git, new Map(), h.session.id, { clientId: 'scheduled' } as AgentInputQueuedMessage);
+            await prepareQueuedPromptSnapshot(git, h.session.id, { clientId: 'scheduled' } as AgentInputQueuedMessage);
             await req.onAccepted({ permissionMode: 'bypassPermissions', planMode: false });
             h.session.onEvent(event => {
               deliverSessionEvent({
@@ -373,7 +373,7 @@ describe('MakerScheduleRunner ephemeral 会话收尾(run 终态后 closeSession)
           if (outcome === 'next-snapshot') {
             gate = Promise.withResolvers<void>();
             entered = Promise.withResolvers<AbortSignal>();
-            await prepareQueuedPromptSnapshot(git, new Map(), h.session.id, { clientId: 'next' } as AgentInputQueuedMessage);
+            await prepareQueuedPromptSnapshot(git, h.session.id, { clientId: 'next' } as AgentInputQueuedMessage);
             h.emit({ type: 'done', data: {}, sessionTurnGeneration: generation });
             const nextSignal = await entered.promise;
             await vi.advanceTimersByTimeAsync(2_000);

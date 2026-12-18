@@ -1,6 +1,6 @@
 import type { DbClient } from './client/DbClient.js';
 
-type RestoreObserver = (ids: readonly string[], db: DbClient['drizzle']) => Promise<void>;
+type RestoreObserver = (ids: readonly string[], db: DbClient['drizzle'], assertWritable?: () => void) => Promise<void>;
 let observer: RestoreObserver | null = null;
 export function setSessionRestoreObserver(next: RestoreObserver | null): void {
   observer = next;
@@ -8,6 +8,8 @@ export function setSessionRestoreObserver(next: RestoreObserver | null): void {
 export async function noteSessionsRestoring(
   ids: readonly string[],
   db: DbClient['drizzle'],
+  assertWritable?: () => void,
 ): Promise<void> {
-  await observer?.(ids, db);
+  if (assertWritable) await observer?.(ids, db, assertWritable);
+  else await observer?.(ids, db);
 }
