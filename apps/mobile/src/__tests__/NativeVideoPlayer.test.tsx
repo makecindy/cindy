@@ -8,6 +8,8 @@ type Listener = (payload: any) => void;
 const h = vi.hoisted(() => ({
   players: [] as any[],
   frame: () => {},
+  screenReader: false,
+  dimensions: { width: 400, height: 800 },
   log: vi.fn(),
 }));
 
@@ -16,6 +18,9 @@ function createPlayer() {
   const player = {
     status: 'idle',
     duration: 0,
+    currentTime: 0,
+    playing: false,
+    muted: false,
     bufferedPosition: -1,
     pause: vi.fn(),
     play: vi.fn(),
@@ -37,10 +42,21 @@ vi.mock('react-native', () => {
   return {
     Platform: { OS: 'ios' },
     View: box,
+    useWindowDimensions: () => h.dimensions,
+    Pressable: ({ onPress, accessibilityLabel, children, disabled }: any) =>
+      el('button', { onClick: onPress, 'aria-label': accessibilityLabel, disabled }, children),
     ActivityIndicator: () => null,
     StyleSheet: { create: (value: unknown) => value, absoluteFill: {}, hairlineWidth: 1 },
   };
 });
+vi.mock('@/hooks/useScreenReaderEnabled', () => ({ useScreenReaderEnabled: () => h.screenReader }));
+vi.mock('react-native-safe-area-context', () => ({ useSafeAreaInsets: () => ({ left: 0, right: 0, bottom: 0 }) }));
+vi.mock('lucide-react-native', () => ({
+  Maximize: () => null, Pause: () => null, Play: () => null, RotateCcw: () => null,
+  RotateCw: () => null, Volume2: () => null, VolumeX: () => null,
+}));
+vi.mock('@/theme', () => ({ ThemeOverrideProvider: ({ children }: any) => children }));
+vi.mock('@/session/AudioPlayerScrubber', () => ({ AudioPlayerScrubber: () => null }));
 vi.mock('expo', () => ({
   useEvent: (player: any, event: string, initial: any) => {
     const [value, setValue] = useState(initial);
@@ -83,7 +99,7 @@ import { NativeVideoPlayer } from '@/session/NativeVideoPlayer';
 let container: HTMLDivElement;
 let root: Root;
 
-function render(props: { visible: boolean; url?: string; timing?: MessageImageOpen; autoPlay?: boolean; onError?: (detail: string) => void }) {
+function render(props: { visible: boolean; preview?: { onControlsVisible(value: boolean): void }; url?: string; timing?: MessageImageOpen; autoPlay?: boolean; onError?: (detail: string) => void }) {
   act(() => {
     root.render(el(NativeVideoPlayer, {
       timing: props.timing,
@@ -92,6 +108,7 @@ function render(props: { visible: boolean; url?: string; timing?: MessageImageOp
       url: props.url ?? 'https://example.test/movie.mp4',
       visible: props.visible,
       autoPlay: props.autoPlay,
+      preview: props.preview,
     }));
   });
   return h.players[h.players.length - 1];
@@ -103,6 +120,8 @@ beforeEach(() => {
   (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
   vi.useFakeTimers();
   h.players.length = 0;
+  h.dimensions = { width: 400, height: 800 };
+  h.screenReader = false;
   h.log.mockClear();
   container = document.createElement('div');
   root = createRoot(container);
@@ -114,6 +133,50 @@ afterEach(() => {
 });
 
 describe('NativeVideoPlayer', () => {
+  it('keeps the same playing or paused preview, mute and position across rotation and hides chrome only while playing', () => {
+    const onControlsVisible = vi.fn();
+    const props = { visible: true, preview: { onControlsVisible } };
+    const click = (label: string) => act(() => container.querySelector<HTMLButtonElement>('[aria-label="' + label + '"]')!.click());
+    const player = render(props);
+    player.duration = 90;
+    act(() => player.emit('statusChange', { status: 'readyToPlay' }));
+    click('message.richAnswer.playVideo');
+    act(() => player.emit('playingChange', { isPlaying: true }));
+    player.currentTime = 51;
+    act(() => player.emit('timeUpdate', { currentTime: 51 }));
+    click('message.attachmentPreview.audioMute');
+    expect(player.muted).toBe(true);
+    h.dimensions = { width: 800, height: 400 };
+    expect(render(props)).toBe(player);
+    expect(container.textContent).toContain('00:51');
+    expect(player.pause).not.toHaveBeenCalled();
+    act(() => vi.advanceTimersByTime(3300));
+    expect(onControlsVisible).toHaveBeenLastCalledWith(false);
+    expect(player.timeUpdateEventInterval).toBe(0);
+    click('files.preview.videoControls');
+    expect(player.timeUpdateEventInterval).toBe(0.25);
+    click('files.preview.pauseVideo');
+    act(() => player.emit('playingChange', { isPlaying: false }));
+    click('message.attachmentPreview.audioBackTen');
+    h.dimensions = { width: 400, height: 800 };
+    expect(render(props)).toBe(player);
+    expect(player.currentTime).toBe(41);
+    expect(player.pause).toHaveBeenCalledOnce();
+    expect(player.play).toHaveBeenCalledOnce();
+    act(() => vi.advanceTimersByTime(3300));
+    expect(onControlsVisible).toHaveBeenLastCalledWith(true);
+  });
+
+  it('leaves controls available during screen reader navigation', () => {
+    h.screenReader = true;
+    const onControlsVisible = vi.fn();
+    const player = render({ visible: true, preview: { onControlsVisible } });
+    act(() => player.emit('playingChange', { isPlaying: true }));
+    act(() => vi.advanceTimersByTime(5000));
+    expect(onControlsVisible).toHaveBeenLastCalledWith(true);
+    expect(container.querySelector('[aria-label="files.preview.pauseVideo"]')).not.toBeNull();
+  });
+
   it.each(['ready', 'hidden', 'paused', 'seek', 'slow', 'playing', 'noFrame', 'short'])(
     'only shortens initial iOS waits with a decoded frame and sufficient contiguous throughput (%s)', mode => {
       const url = 'http://127.0.0.1:5678/' + 'z'.repeat(43);

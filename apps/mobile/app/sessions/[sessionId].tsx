@@ -8554,7 +8554,10 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       .finally(() => setStopPending(false));
   };
 
-  const pendingImagePreview = useComposerPendingImagePreview({ attachments, previews: attachmentPreviews, pendingUploads, getUploadedAttachmentId });
+  const pendingImagePreview = useComposerPendingImagePreview(
+    { attachments, previews: attachmentPreviews, pendingUploads, getUploadedAttachmentId },
+    { resolveRemoteMedia },
+  );
   const splitComposer = nativeComposerFrameAvailable && !companionChat && !sessionResourceCards.blocked
     && sessionOperationLayout.composerSlot === 'editable';
   const renderComposerControls = ({ composerLayout, composerSendUnavailableReason, composerStopDisabledReason, composerStopDisabled, composerShowInlineStop, composerSendSlotIsStop, composerShowSendButton, composerShowVoiceCallButton, composerSendDisabled, voiceIsListening, voiceIsProcessing, voiceProcessingIndicator, voiceIsBusy, voiceRecordingTimer, composerVoicePlacement }: SessionComposerControlState): SessionComposerControls => {
@@ -14288,7 +14291,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         {pendingImagePreview.host}
           <ComposerAttachmentPreview
             attachments={attachments}
-            images={composerGalleryImages}
+            images={composerGalleryImages} temporary={pendingImagePreview.temporary}
             selectedId={composerPreviewAttachmentId}
             annotation={composerAnnotations.trayAnnotation}
             resolveRemoteMedia={resolveRemoteMedia}

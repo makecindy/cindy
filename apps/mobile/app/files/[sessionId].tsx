@@ -390,10 +390,10 @@ function RemoteFileBrowserContent() {
     [absolutePathOf, items],
   );
 
-  const openImageLightbox = useCallback((item: FileBrowserGridItem) => {
+  const openImageLightbox = useCallback((item: FileBrowserGridItem, gallery = galleryImages) => {
     const url = remoteFileMediaUrl(absolutePathOf(item.relPath), item.mtimeMs);
-    const images = galleryImages.some((image) => image.url === url)
-      ? galleryImages
+    const images = gallery.some((image) => image.url === url)
+      ? gallery
       : buildFileBrowserGalleryImages([item], absolutePathOf);
     if (images.length === 0) return;
     setLightbox({ images, initialUrl: url });
@@ -438,12 +438,15 @@ function RemoteFileBrowserContent() {
     void (async () => {
       let mtimeMs = Date.now();
       let sizeBytes = 0;
+      let gallery: MobileMessageGalleryImage[] | undefined;
       try {
         const raw = await withTransientRemoteRetry(async () => {
           await openLink(deviceId);
           return maker.fileBrowser.listDir(workdir, parentRelPath(match.relPath) ?? '');
         });
-        const entry = normalizeRemoteOpDirEntries(raw).find((item) => item.relPath === match.relPath);
+        const entries = normalizeRemoteOpDirEntries(raw);
+        gallery = buildFileBrowserGalleryImages(buildFileBrowserGridItems(entries, sortMode, Date.now()), absolutePathOf);
+        const entry = entries.find((item) => item.relPath === match.relPath);
         if (entry) {
           mtimeMs = entry.mtimeMs;
           sizeBytes = entry.size;
@@ -459,9 +462,9 @@ function RemoteFileBrowserContent() {
         metaLabel: '',
         sizeBytes,
         mtimeMs,
-      });
+      }, gallery);
     })();
-  }, [deviceId, maker, openImageLightbox, openLink, openPreview, workdir]);
+  }, [absolutePathOf, deviceId, maker, openImageLightbox, openLink, openPreview, sortMode, workdir]);
 
   const copyItemPath = useCallback(async (item: FileBrowserGridItem) => {
     await Clipboard.setStringAsync(absolutePathOf(item.relPath));
@@ -599,7 +602,7 @@ function RemoteFileBrowserContent() {
           name: image.title,
           relPath: rel,
           kind: 'file',
-          thumb: 'image',
+          thumb: fileThumbKind(image.title),
           metaLabel: '',
           sizeBytes: 0,
           mtimeMs: 0,
