@@ -46,6 +46,7 @@ import { navigationTitleMaxWidth } from '@/platform/chrome/navigationTitleWidth'
 import { ScreenBackButton } from '@/components/MobilePrimitives';
 import { mobileInteractionStyles } from '@/components/mobileInteractionStyles';
 import { simpleScreenSafeAreaEdges, usesNativeStackHeader } from '@/platform/chrome/SimpleStackHeader';
+import { FileBrowserGridList } from '@/session/FileBrowserGridList';
 import { FileBrowserSegmentedControl } from '@/session/FileBrowserSegmentedControl';
 import { useGuardedPush } from '@/utils/useGuardedPush';
 import { ConnectionBanner, useShowConnectionBanner } from '@/components/ConnectionBanner';
@@ -753,7 +754,6 @@ function RemoteFileBrowserContent() {
   const isRoot = relPath === '';
   const noWorkdir = !!session && !workdir;
   const gridColumns = Math.min(6, Math.max(GRID_COLUMNS, Math.floor(screenWidth / 130)));
-  const cellWidth = Math.floor((screenWidth - spacing.lg * 2 - spacing.md * (gridColumns - 1)) / gridColumns);
 
   const renderGridItem = useCallback(({ item }: { item: FileBrowserGridItem }) => (
     <GridCell
@@ -762,10 +762,9 @@ function RemoteFileBrowserContent() {
       maker={maker}
       onContext={setContextItem}
       onOpen={openItem}
-      width={cellWidth}
       workdir={workdir}
     />
-  ), [cellWidth, maker, openItem, workdir, screenFocused]);
+  ), [maker, openItem, workdir, screenFocused]);
 
   const syncing = localNetworkStatus !== 'unavailable' && !showConnectionBanner && !showCachedHistoryNotice && (loading || status === 'connecting');
   const { width: windowWidth } = useWindowDimensions();
@@ -960,23 +959,23 @@ function RemoteFileBrowserContent() {
           {t('files.browser.noWorkdir')}
         </Text>
       ) : viewMode === 'grid' ? (
-        <FlatList
-          columnWrapperStyle={styles.gridRow}
-          contentContainerStyle={styles.gridContent}
-          data={items}
-          key={`grid-${gridColumns}`}
-          keyExtractor={(item) => item.key}
-          ListEmptyComponent={(!loading ? <Text style={styles.searchHint}>{t('files.browser.folderEmpty')}</Text> : null) ?? undefined}
-          numColumns={gridColumns}
-          refreshControl={
-            <RefreshControl
-              onRefresh={() => void loadDirectory({ refreshing: true })}
-              refreshing={refreshing}
-              tintColor={colors.textTertiary}
-            />
-          }
-          renderItem={renderGridItem}
-        />
+        <View style={styles.gridFrame}>
+          <FileBrowserGridList
+            contentContainerStyle={styles.gridContent}
+            data={items}
+            directoryKey={JSON.stringify([deviceId, sessionId, workdir, relPath])}
+            ListEmptyComponent={(!loading ? <Text style={styles.searchHint}>{t('files.browser.folderEmpty')}</Text> : null) ?? undefined}
+            numColumns={gridColumns}
+            refreshControl={
+              <RefreshControl
+                onRefresh={() => void loadDirectory({ refreshing: true })}
+                refreshing={refreshing}
+                tintColor={colors.textTertiary}
+              />
+            }
+            renderItem={renderGridItem}
+          />
+        </View>
       ) : (
         <FlatList
           contentContainerStyle={styles.listContent}
@@ -1071,7 +1070,6 @@ const GridCell = memo(function GridCell({
   maker,
   onContext,
   onOpen,
-  width,
   workdir,
 }: {
   item: FileBrowserGridItem;
@@ -1079,7 +1077,6 @@ const GridCell = memo(function GridCell({
   maker: Pick<MobileMakerTransport, 'fileBrowser'>;
   onContext(item: FileBrowserGridItem): void;
   onOpen(item: FileBrowserGridItem): void;
-  width: number;
   workdir: string;
 }) {
   const styles = useThemedStyles(makeStyles);
@@ -1089,7 +1086,7 @@ const GridCell = memo(function GridCell({
       accessibilityLabel={t(item.kind === 'dir' ? 'files.browser.a11yOpenFolder' : 'files.browser.a11yPreviewFile', { name: item.name })}
       onLongPress={() => onContext(item)}
       onPress={() => onOpen(item)}
-      style={({ pressed }) => [styles.gridCell, { width }, pressed && styles.pressed]}
+      style={({ pressed }) => [styles.gridCell, pressed && styles.pressed]}
       testID={`files.cell.${sanitizeTestId(item.name)}`}
     >
       <View style={styles.thumbZone}>
@@ -1618,9 +1615,9 @@ const makeStyles = (colors: ThemeColors) => StyleSheet.create({
     lineHeight: lineHeight.caption,
   },
   list: { flex: 1 },
-  gridContent: { paddingBottom: spacing.xl, paddingHorizontal: spacing.lg },
-  gridRow: { gap: spacing.md, marginBottom: spacing.lg },
-  gridCell: { alignItems: 'center', gap: spacing.sm },
+  gridFrame: { flex: 1, marginHorizontal: spacing.lg - spacing.md / 2 },
+  gridContent: { paddingBottom: spacing.xl },
+  gridCell: { alignItems: 'center', gap: spacing.sm, marginHorizontal: spacing.md / 2, marginBottom: spacing.lg },
   thumbZone: { alignItems: 'center', height: 112, justifyContent: 'center', width: '100%' },
   docThumb: {
     backgroundColor: colors.surfaceElevated,
