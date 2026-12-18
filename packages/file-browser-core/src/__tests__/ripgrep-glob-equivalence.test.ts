@@ -52,24 +52,45 @@ function runLegacyRgMatches(workdir: string, query: string, caseSensitive: boole
   return hits.sort();
 }
 
-function runSearcherMatches(workdir: string, query: string, caseSensitive: boolean): Promise<string[]> {
+function runSearcherMatches(
+  workdir: string,
+  query: string,
+  caseSensitive: boolean,
+  maxMatches = 1000,
+): Promise<{ hits: string[]; truncated: boolean }> {
   const searcher = new RipgrepSearcher({
     rgPath: 'rg',
     logger: { debug() {}, info() {}, warn() {}, error() {} },
   });
   const matches: SearchMatch[] = [];
   return new Promise((resolve, reject) => {
-    const searchId = searcher.start({ query, workdir, caseSensitive, maxMatches: 1000 });
+    const searchId = searcher.start({ query, workdir, caseSensitive, maxMatches });
     searcher.on('event', (ev: SearchEvent) => {
       if (ev.searchId !== searchId) return;
       if (ev.type === 'match') matches.push(ev);
-      else if (ev.type === 'end') resolve(matches.map((m) => `${m.relPath}:${m.lineNumber}`).sort());
-      else if (ev.type === 'error') reject(new Error(ev.message));
+      else if (ev.type === 'end') {
+        resolve({ hits: matches.map((m) => `${m.relPath}:${m.lineNumber}`).sort(), truncated: ev.truncated });
+      } else if (ev.type === 'error') reject(new Error(ev.message));
     });
   });
 }
 
 describe('RipgrepSearcher brace glob real rg equivalence', () => {
+  it.skipIf(!hasRealRg)('returns matching lines beyond 200 in one file up to the requested limit', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-rg-limit-'));
+    tempDirs.push(dir);
+    await fs.writeFile(path.join(dir, 'many.ts'), 'needle\n'.repeat(230));
+
+    const matches = await runSearcherMatches(dir, 'needle', true);
+    expect(matches.truncated).toBe(false);
+    expect(matches.hits).toHaveLength(230);
+    expect(matches.hits).toContain('many.ts:230');
+
+    const limited = await runSearcherMatches(dir, 'needle', true, 200);
+    expect(limited.hits).toHaveLength(200);
+    expect(limited.truncated).toBe(true);
+  });
+
   it.skipIf(!hasRealRg)('matches the exact same files as individual --iglob arguments across extensions, dotfiles, compound exts, and filenames', async () => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-rg-brace-eq-'));
     tempDirs.push(dir);
@@ -109,12 +130,12 @@ describe('RipgrepSearcher brace glob real rg equivalence', () => {
       'nested/Readme.Md:1',
     ];
 
-    const actualCaseSensitive = await runSearcherMatches(dir, needle, true);
+    const { hits: actualCaseSensitive } = await runSearcherMatches(dir, needle, true);
     const legacyCaseSensitive = runLegacyRgMatches(dir, needle, true);
     expect(actualCaseSensitive).toEqual(expected);
     expect(actualCaseSensitive).toEqual(legacyCaseSensitive);
 
-    const actualCaseInsensitive = await runSearcherMatches(dir, needle.toLowerCase(), false);
+    const { hits: actualCaseInsensitive } = await runSearcherMatches(dir, needle.toLowerCase(), false);
     const legacyCaseInsensitive = runLegacyRgMatches(dir, needle.toLowerCase(), false);
     expect(actualCaseInsensitive).toEqual(expected);
     expect(actualCaseInsensitive).toEqual(legacyCaseInsensitive);
