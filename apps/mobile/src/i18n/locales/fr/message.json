@@ -510,6 +510,7 @@
       "agentSwitch": {
         "usage-limit": "{{from}} a atteint sa limite d'utilisation ; poursuite sur {{to}}",
         "auth": "{{from}} est déconnecté ; poursuite sur {{to}}",
+        "source-unavailable": "{{from}} n'est pas disponible ; poursuite sur {{to}}",
         "unavailable": "Impossible de joindre {{from}} ; poursuite sur {{to}}",
         "overload": "{{from}} était surchargé ; poursuite sur {{to}}",
         "failed": "{{from}} a rencontré un problème ; poursuite sur {{to}}"

@@ -19715,6 +19715,7 @@
         "agentSwitch": {
           "usage-limit": "{{from}} が使用量の上限に達したため、{{to}} で続行しました",
           "auth": "{{from}} のログインが切れたため、{{to}} で続行しました",
+          "source-unavailable": "{{from}} が利用できないため、{{to}} で続行しました",
           "unavailable": "{{from}} に接続できないため、{{to}} で続行しました",
           "overload": "{{from}} のサービスが混雑しているため、{{to}} で続行しました",
           "failed": "{{from}} で問題が起きたため、{{to}} で続行しました"

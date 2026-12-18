@@ -19781,7 +19781,7 @@ describe('Orca report durable recovery', () => {
         expect(h.coordinator.getProjection('task').error).toBe(message);
       } else {
         expect(runtimeFallback).toHaveBeenCalledExactlyOnceWith('task', 1, expect.any(Number), true, expect.any(Function),
-          expect.objectContaining({ retrySameSource: false, accountUnavailable: true }), 'auth');
+          expect.objectContaining({ retrySameSource: false, accountUnavailable: true }), 'source-unavailable');
         expect(h.sendToAgent).toHaveBeenCalledTimes(2);
         expect(h.sendToAgent.mock.calls[1][1]).toMatchObject({ content: 'check the draft' });
         expect(h.sendToAgent.mock.calls[0][3].persistUserMessage?.clientId).toBe('original');

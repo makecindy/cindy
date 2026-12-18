@@ -19706,6 +19706,7 @@
         "agentSwitch": {
           "usage-limit": "{{from}} 耗用達上限，已易 {{to}} 續之",
           "auth": "{{from}} 登入已失效，已易 {{to}} 續之",
+          "source-unavailable": "{{from}} 現不可用，已易 {{to}} 續之",
           "unavailable": "{{from}} 連之不通，已易 {{to}} 續之",
           "overload": "{{from}} 之服繁忙，已易 {{to}} 續之",
           "failed": "{{from}} 有恙，已易 {{to}} 續之"
