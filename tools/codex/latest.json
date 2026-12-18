@@ -1,38 +1,38 @@
 {
-  "version": "0.174.0",
-  "tag_name": "rust-v0.174.0",
-  "name": "0.174.0",
-  "published_at": "2026-12-04T02:05:06Z",
+  "version": "0.178.0",
+  "tag_name": "rust-v0.178.0",
+  "name": "0.178.0",
+  "published_at": "2026-12-15T22:13:51Z",
   "runtimeAssets": {
     "darwin-arm64": {
-      "url": "https://github.com/openai/codex/releases/download/rust-v0.174.0/codex-aarch64-apple-darwin.tar.gz",
-      "sha256": "129aec211a2fcaffc7292fca4b7d9a413daa87b1cb562b83b31ed3058bb222d0",
-      "size": 111757402
+      "url": "https://github.com/openai/codex/releases/download/rust-v0.178.0/codex-aarch64-apple-darwin.tar.gz",
+      "sha256": "a28d9ea62b56fd3a14769f045f433020f654ebc72255cb998d82b59ae0bcbbf7",
+      "size": 117984531
     },
     "darwin-x64": {
-      "url": "https://github.com/openai/codex/releases/download/rust-v0.174.0/codex-x86_64-apple-darwin.tar.gz",
-      "sha256": "aa52912c59d71e6bfd61ec8af2b5da193a36a333fb54bb81cc2a51da45d5957c",
-      "size": 121166866
+      "url": "https://github.com/openai/codex/releases/download/rust-v0.178.0/codex-x86_64-apple-darwin.tar.gz",
+      "sha256": "da66febe75ecab86284f1207544d395cd04a64f91e7dce96b147630eebe8ac49",
+      "size": 128048463
     },
     "linux-x64": {
-      "url": "https://github.com/openai/codex/releases/download/rust-v0.174.0/codex-x86_64-unknown-linux-musl.tar.gz",
-      "sha256": "f724403204e9c42ce4d4f7d4a3de15b1d7aadb267cd0dd86e1f8d6e6da54aca1",
-      "size": 116702170
+      "url": "https://github.com/openai/codex/releases/download/rust-v0.178.0/codex-x86_64-unknown-linux-musl.tar.gz",
+      "sha256": "0509630fd2a65c6dd96b3bb6fdd7e3922c78899b324be86748f6fc3535b8705f",
+      "size": 123636519
     },
     "linux-arm64": {
-      "url": "https://github.com/openai/codex/releases/download/rust-v0.174.0/codex-aarch64-unknown-linux-musl.tar.gz",
-      "sha256": "0e9d1672dababe7ff0acdb78126d44faefaba7481805e7f1adad6f96e371275f",
-      "size": 118341914
+      "url": "https://github.com/openai/codex/releases/download/rust-v0.178.0/codex-aarch64-unknown-linux-musl.tar.gz",
+      "sha256": "bb12c2b70cfbdddf9a3026799980a02657e91bf295a94a1490b54f760b869dea",
+      "size": 125100268
     },
     "win32-x64": {
-      "url": "https://github.com/openai/codex/releases/download/rust-v0.174.0/codex-x86_64-pc-windows-msvc.exe.tar.gz",
-      "sha256": "be31880752bd4c4936beb41cd803794f664a608e4f6e0a20a696e5c75dbb7ebc",
-      "size": 128149324
+      "url": "https://github.com/openai/codex/releases/download/rust-v0.178.0/codex-x86_64-pc-windows-msvc.exe.tar.gz",
+      "sha256": "52cc3086f23ad3e4fa07caf1cd7a2611f1909989c98aa2a98196e8d7c88d7b66",
+      "size": 135813672
     },
     "win32-arm64": {
-      "url": "https://github.com/openai/codex/releases/download/rust-v0.174.0/codex-aarch64-pc-windows-msvc.exe.tar.gz",
-      "sha256": "21698b13d7d478f9e37eee875c8e1a2089077909d5362f01407f1b69333318dc",
-      "size": 117762805
+      "url": "https://github.com/openai/codex/releases/download/rust-v0.178.0/codex-aarch64-pc-windows-msvc.exe.tar.gz",
+      "sha256": "cf74f193f47da6601095af679e45a7dbcfbd87a990773022a423be770ee888d9",
+      "size": 124742583
     }
   }
 }
