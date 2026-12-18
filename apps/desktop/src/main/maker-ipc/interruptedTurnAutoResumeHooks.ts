@@ -43,6 +43,7 @@ export interface InterruptedTurnAutoResumeHookPorts<RuntimeSession extends objec
     autoRetryLastError(sessionId: string, attemptToken: number, resumeExtra?: { agentSwitch?: { from: string; to: string; cause: ModelGroupSwitchCause } }): Promise<'resumed' | 'superseded' | 'no-progress'>;
   };
   interruptedTurnAutoResumeGuard: Pick<InterruptedTurnAutoResumeGuard, 'onInterruptedTurn' | 'noteResumeSendFailed' | 'noteSourceSwitched'>;
+  rearmScheduledModelPreparation?: (sessionId: string, item: AgentInputQueuedMessage) => void;
   settlePausedResumeIntoHistory?: boolean;
   autoResumeBookkeeping: Pick<
     AutoResumeBookkeeping,
@@ -106,7 +107,7 @@ export interface InterruptedTurnAutoResumeHookPorts<RuntimeSession extends objec
 export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends object>({
   inputCoordinator, interruptedTurnAutoResumeGuard, autoResumeBookkeeping, resumeQuotaWait, resumeNetworkWait, botFallbackInputs, modelGroupInputs, scheduledQuotaInputs, workerInputs,
   canSwitchAccountNow, observeSleepDecision, sleepGate, isLocalSleepExecution,
-  settlePausedResumeIntoHistory,
+  settlePausedResumeIntoHistory, rearmScheduledModelPreparation,
   saveTurnStartedAtForDeferred, beginSchedulerAutoResume, getStableSessionForTurnBoundary,
   pendingContinuationOnlyAutoResumeRebuilds, pendingRuntimeRebuildAutoResumes, closeSessionForRebuild,
   maybeApplySessionRuntimeFallback, pendingSessionRuntimeFallbackRebuilds,
@@ -137,6 +138,9 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
   };
   const canRecoverTurn = (rawSignals: InterruptedTurnErrorSignals, item?: AgentInputQueuedMessage | null) => {
     const signals = enrichTurnErrorSignals(rawSignals, item);
+    if (isStartupTakeoverReason(signals.reason) && signals.sdkError === 'model_not_found') {
+      return !!item && modelGroupInputs?.get(item.createOpts) === 'enabled' && modelGroupFailureScope(signals) === 'model';
+    }
     return item && scheduledQuotaInputs?.has(item.createOpts) && isAccountUsageLimitError(signals)
       ? false
       : autoResumeReasonForSignals(signals) === ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON
@@ -194,6 +198,7 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
       const reportPreparation = signals.reason === 'orca-report-preparation';
       const localPreparation = signals.reason === 'scheduler-snapshot-preparation';
       const startupAdmission = isStartupTakeoverReason(signals.reason);
+      const modelStartupRejection = startupAdmission && signals.sdkError === 'model_not_found';
       const resumeReason = autoResumeReasonForSignals(signals);
       const catalogRecovery = resumeReason === ACP_TRANSIENT_MODEL_CATALOG_AUTO_RESUME_REASON;
       const groupRecovery = groupScope !== null || (catalogRecovery && modelGroupPolicy === 'enabled');
@@ -337,7 +342,7 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
                 });
                 if (released && groupSwitch && fallback.outcome === 'exhausted' && isAccountUsageLimitError(signals)) {
                   resumeQuotaWait?.(sessionId, item, signals);
-                } else if (released && (fallback.outcome === 'exhausted' || fallback.outcome === 'failed')) {
+                } else if (released && !modelStartupRejection && (fallback.outcome === 'exhausted' || fallback.outcome === 'failed')) {
                   resumeNetworkWait?.(sessionId, item, signals);
                 }
                 return;
@@ -361,6 +366,9 @@ export function createInterruptedTurnAutoResumeHooks<RuntimeSession extends obje
               }
               if (holdForSleep() && !await waitUntilAwake()) return;
               if (!mayContinue()) return;
+              if (fallbackSwitched && item.origin?.kind === 'scheduler') {
+                rearmScheduledModelPreparation?.(sessionId, item);
+              }
               const outcome = await inputCoordinator.autoRetryLastError(
                 sessionId,
                 decision.attemptToken,

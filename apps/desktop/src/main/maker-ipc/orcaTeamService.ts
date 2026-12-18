@@ -1,3 +1,4 @@
+import type { WorkerLifecycleWriter } from '../localDb/orcaTeamStore.js';
 import type { DataOwnerBroadcastScope } from '../device-link/broadcastTapCore.js';
 import { publishMemberChange } from '../device-link/invoke-context.js';
 import type { AgentKind, EngineKind } from '@cindy/maker-core';
@@ -31,7 +32,7 @@ import type { OrcaSteerFallbackReason } from './orcaInterAgentDispatcher.js';
 import type { RemoteWorkerReportContext } from './orcaRemoteWorkerRuntime.js';
 
 export type OrcaWorkerStatus = 'idle' | 'running' | 'done' | 'error';
-export type OrcaWorkerEffort = 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra';
+export type OrcaWorkerEffort = 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max' | 'ultra' | 'persistent';
 
 export interface OrcaWorkerRecordSnapshot {
   id: string;
@@ -76,7 +77,6 @@ export type SendToWorkerResult =
       targetLastUserSendAt: string | null;
       queuedMessageId?: string;
       steerFallbackReason?: OrcaSteerFallbackReason;
-      queueHeld?: boolean;
       supersededFailureNotices?: WithdrawnFailureNotice[];
     }
   | {
@@ -151,7 +151,6 @@ export type DispatchWorkerTaskResult =
       targetLastUserSendAt: string | null;
       queuedMessageId: string;
       steerFallbackReason?: OrcaSteerFallbackReason;
-      queueHeld?: boolean;
     }
   | {
       dispatched: false;
@@ -471,9 +470,8 @@ export interface OrcaTeamServiceDeps {
   }>;
   getWorkerQueuePaused(sessionId: string): boolean;
   getActiveInputClientId?(sessionId: string): string | null;
-  getWorkerQueueHeld(sessionId: string): boolean;
   holdQueuedMessage(sessionId: string, clientId: string, gate?: SessionQueueHoldGate): void | Promise<void>;
-  releaseQueueHold(sessionId: string, gate?: SessionQueueHoldGate): void | Promise<void>;
+  releaseQueueHold(sessionId: string, gate?: SessionQueueHoldGate, clientId?: string): void | Promise<void>;
   sendAutoBridgeToLead(
     leadSessionId: string,
     message: string,
@@ -510,6 +508,8 @@ export interface OrcaTeamServiceDeps {
   };
 }
 
+type IdleWorkerOptions = { deferredRetry?: boolean; assertCurrent?: () => Promise<void>; assertDeliveryCurrent?: () => Promise<void>; writer?: WorkerLifecycleWriter };
+
 export interface OrcaTeamService {
   dispatchWorkerTask(params: DispatchWorkerTaskParams, assertCurrent?: () => Promise<void>): Promise<DispatchWorkerTaskResult>;
   sendToWorker(params: {
@@ -528,8 +528,9 @@ export interface OrcaTeamService {
     callerLeadSessionId: string;
     workerId: string;
     expectedStatus?: 'done';
-  }, opts?: { deferredRetry?: boolean; assertCurrent?: () => Promise<void>; assertDeliveryCurrent?: () => Promise<void> }): Promise<OrcaOkResult>;
-  archiveWorker(params: { callerLeadSessionId: string; workerId: string; onlyIfIdle?: boolean; beforeArchive?: () => Promise<void>; preserveErrorStatus?: boolean }): Promise<OrcaOkResult>;
+  }, opts?: IdleWorkerOptions): Promise<OrcaOkResult>;
+  archiveWorker(params: { callerLeadSessionId: string; workerId: string; onlyIfIdle?: boolean; beforeArchive?: () => Promise<void>; writer?: WorkerLifecycleWriter; preserveErrorStatus?: boolean }): Promise<OrcaOkResult>;
+  completeSettledRemoteWorkerArchive(link: OrcaWorkerLinkSnapshot, assertCurrent: () => void): Promise<number>;
   updateWorker(params: {
     callerLeadSessionId: string;
     workerId: string;
@@ -579,6 +580,7 @@ export interface OrcaTeamService {
   }): Promise<HoldWorkerQueuedMessageResult>;
   releaseOwnQueueHold(params: {
     callerLeadSessionId: string;
+    queuedMessageId?: string;
   }): Promise<{ ok: true; released: true } | WorkerQueuedMessageFailure>;
   captureWorkerText(sessionId: string, text: string, opts?: { isFinal?: boolean }): void;
   clearAutoBridgeState(sessionId: string): void;
@@ -597,6 +599,7 @@ export interface OrcaTeamService {
     commit?: (markWorkerDone: boolean) => Promise<boolean>,
   ): Promise<void>;
   hasPendingWorkerReports(leadSessionId: string): boolean;
+  hasPendingWorkerReport(workerSessionId: string): boolean;
   restoreWorkerPendingReport(sessionId: string, input: { workerId: string; leadSessionId: string }): void;
   handleWorkerTurnStarted(sessionId: string): Promise<void>;
   handleWorkerRejectedInput(params: {
@@ -680,21 +683,24 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
     }
     return undefined;
   }
-  const deferredDoneAcknowledgements = new Map<string, { assertDeliveryCurrent?: () => Promise<void> }>();
-  const deferDoneAcknowledgement = (workerId: string, assertDeliveryCurrent?: () => Promise<void>) => {
+  const deferredDoneAcknowledgements = new Map<string, { assertDeliveryCurrent?: () => Promise<void>; writer?: WorkerLifecycleWriter }>();
+  const deferDoneAcknowledgement = (workerId: string, assertDeliveryCurrent?: () => Promise<void>, writer?: WorkerLifecycleWriter) => {
     if (!deferredDoneAcknowledgements.has(workerId) || deferredDoneAcknowledgements.get(workerId)?.assertDeliveryCurrent) {
-      deferredDoneAcknowledgements.set(workerId, { assertDeliveryCurrent });
+      deferredDoneAcknowledgements.set(workerId, { assertDeliveryCurrent, writer });
     }
   };
 
   const captureDeferredAuthority = async (
     leadSessionId: string,
-    opts?: { assertCurrent?: () => Promise<void>; assertDeliveryCurrent?: () => Promise<void> },
+    opts?: IdleWorkerOptions,
   ): Promise<(() => Promise<void>) | undefined> => {
     if (!opts?.assertCurrent && !opts?.assertDeliveryCurrent) return undefined;
-    return opts.assertDeliveryCurrent
+    const delivery = opts.assertDeliveryCurrent
       ?? await deps.captureDeliveryAuthority?.(leadSessionId).catch(() => undefined)
       ?? opts.assertCurrent;
+    if (!opts.writer) return delivery;
+    const writer = opts.writer;
+    return async () => { writer.write(); await delivery?.(); writer.write(); };
   };
 
   async function withWorkerTransition<T>(
@@ -905,11 +911,13 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
     leadSessionId: string,
     workerSessionId: string,
     only?: readonly AgentInputQueuedMessage[],
+    assertWriter?: () => void,
   ): Promise<WithdrawnFailureNotice[]> {
     try {
       const candidates = only ?? await listQueuedFailureNotices(leadSessionId, workerSessionId);
       const withdrawn: WithdrawnFailureNotice[] = [];
       for (const item of candidates) {
+        assertWriter?.();
         if (!deps.removeQueuedMessage(leadSessionId, item.clientId, item)) continue;
         withdrawn.push({
           queuedMessageId: item.clientId,
@@ -1174,7 +1182,6 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
         targetLastUserSendAt: result.targetLastUserSendAt,
         queuedMessageId: result.clientId,
         ...(result.steerFallbackReason ? { steerFallbackReason: result.steerFallbackReason } : {}),
-        ...(deps.getWorkerQueueHeld(target.sessionId) ? { queueHeld: true } : {}),
       };
     }
     return {
@@ -1543,7 +1550,6 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
             ...(dispatchResult.steerFallbackReason
               ? { steerFallbackReason: dispatchResult.steerFallbackReason }
               : {}),
-            ...(dispatchResult.queueHeld ? { queueHeld: true } : {}),
           }
         : {}),
       ...(await supersededNotices()),
@@ -1552,7 +1558,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
 
   async function idleWorker(
     params: { callerLeadSessionId: string; workerId: string; expectedStatus?: 'done' },
-    opts?: { deferredRetry?: boolean; assertCurrent?: () => Promise<void>; assertDeliveryCurrent?: () => Promise<void> },
+    opts?: IdleWorkerOptions,
   ): Promise<OrcaOkResult> {
     const found = await resolveWorkerRef(params.callerLeadSessionId, params.workerId);
     if (!found.ok) return workerRefFailureForControl(params.workerId, found);
@@ -1578,7 +1584,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
       }
       if (params.expectedStatus && deps.getLiveSession(worker.sessionId)?.isTurnRunning()) {
         if (params.expectedStatus === 'done' && !opts?.deferredRetry) {
-          deferDoneAcknowledgement(worker.id, await captureDeferredAuthority(params.callerLeadSessionId, opts));
+          deferDoneAcknowledgement(worker.id, await captureDeferredAuthority(params.callerLeadSessionId, opts), opts?.writer);
         }
         return {
           ok: false,
@@ -1588,7 +1594,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
       }
       if (params.expectedStatus && deps.hasSendToSessionLock(worker.sessionId)) {
         if (params.expectedStatus === 'done' && !opts?.deferredRetry) {
-          deferDoneAcknowledgement(worker.id, await captureDeferredAuthority(params.callerLeadSessionId, opts));
+          deferDoneAcknowledgement(worker.id, await captureDeferredAuthority(params.callerLeadSessionId, opts), opts?.writer);
         }
         return {
           ok: false,
@@ -1606,7 +1612,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
 
       await opts?.assertCurrent?.();
       const didIdle = params.expectedStatus
-        ? await deps.markWorkerIdleIfStatus(worker.id, params.expectedStatus)
+        ? (opts?.writer ? opts.writer.acknowledge(worker) : await deps.markWorkerIdleIfStatus(worker.id, params.expectedStatus))
         : (await deps.markWorkerIdle(worker.id), true);
       if (!didIdle) {
         return {
@@ -1616,13 +1622,16 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
         };
       }
       const rollbackDoneAcknowledgement = async (): Promise<void> => {
-        await deps.restoreWorkerDoneIfIdle(worker.id);
+        if (opts?.writer) {
+          if (!opts.writer.restore(worker)) return;
+          opts.writer.write();
+        } else await deps.restoreWorkerDoneIfIdle(worker.id);
         deps.broadcastOrcaWorkerChanged(link.leadSessionId);
       };
       const assertAfterIdle = async () => {
         try { await opts?.assertCurrent?.(); }
         catch (err) {
-          if (params.expectedStatus) await rollbackDoneAcknowledgement();
+          if (params.expectedStatus && !opts?.writer) await rollbackDoneAcknowledgement();
           throw err;
         }
       };
@@ -1644,7 +1653,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
             await opts?.assertCurrent?.();
             const authority = await captureDeferredAuthority(params.callerLeadSessionId, opts);
             await opts?.assertCurrent?.();
-            deferDoneAcknowledgement(worker.id, authority);
+            deferDoneAcknowledgement(worker.id, authority, opts?.writer);
           }
           return {
             ok: false,
@@ -1653,8 +1662,10 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
           };
         }
       }
+      opts?.writer?.write();
       deps.cancelWorkerResume?.(worker.sessionId);
       await assertAfterIdle();
+      opts?.writer?.write();
       clearRuntimeState(worker.sessionId);
       const remoteRuntimeRetained = !params.expectedStatus && await deps.isRemoteWorkerSession?.(worker.sessionId) === true;
       if (!params.expectedStatus) {
@@ -1681,11 +1692,31 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
     });
   }
 
+  function clearArchiveState(link: OrcaWorkerLinkSnapshot): void {
+    clearRuntimeState(link.workerSessionId);
+    deps.forgetWorkerSession?.(link.workerSessionId);
+    deferredDoneAcknowledgements.delete(link.workerId);
+    deps.cancelWorkerResume?.(link.workerSessionId);
+  }
+
+  async function reportWorkerArchived(link: OrcaWorkerLinkSnapshot, assertCurrent?: () => void): Promise<number> {
+    deps.broadcastOrcaWorkerChanged(link.leadSessionId);
+    const withdrawn = await withdrawQueuedFailureNotices(link.leadSessionId, link.workerSessionId, undefined, assertCurrent);
+    return withdrawn.length;
+  }
+
+  async function completeSettledRemoteWorkerArchive(link: OrcaWorkerLinkSnapshot, assertCurrent: () => void): Promise<number> {
+    assertCurrent();
+    clearArchiveState(link);
+    return reportWorkerArchived(link, assertCurrent);
+  }
+
   async function archiveWorker(params: {
     callerLeadSessionId: string;
     workerId: string;
     onlyIfIdle?: boolean;
     beforeArchive?: () => Promise<void>;
+    writer?: WorkerLifecycleWriter;
     preserveErrorStatus?: boolean;
   }): Promise<OrcaOkResult> {
     const perform = async (): Promise<OrcaOkResult> => {
@@ -1699,38 +1730,34 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
       if ((activeWorkerDispatches.get(worker.id) ?? 0)>0 || await deps.hasPendingWorkerInput(worker.sessionId) || !await closeWorkerSessionIfIdleBestEffort(worker.sessionId,'releaseWorker',true,params.beforeArchive,{ intent: 'explicit-release' })) return {ok:false,errorCode:'WORKER_STATE_CHANGED',message:'Worker has active or queued input'};
       if (await deps.hasPendingWorkerInput(worker.sessionId)) return {ok:false,errorCode:'WORKER_STATE_CHANGED',message:'Worker has queued input'};
     }
-    const clearArchiveState = () => {
-      clearRuntimeState(worker.sessionId);
-      deps.forgetWorkerSession?.(worker.sessionId);
-      deferredDoneAcknowledgements.delete(worker.id);
-      deps.cancelWorkerResume?.(worker.sessionId);
-    };
     const remote = await deps.isRemoteWorkerSession?.(worker.sessionId);
     await params.beforeArchive?.();
     if (!remote) {
-      clearArchiveState();
+      clearArchiveState(link);
       await params.beforeArchive?.();
       await closeWorkerSessionBestEffort(worker.sessionId, 'archiveWorker', params.beforeArchive);
       await params.beforeArchive?.();
     }
     try {
-      await deps.archiveWorkerSession(worker.sessionId, params.beforeArchive);
+      const archiveSession = () => deps.archiveWorkerSession(worker.sessionId, params.beforeArchive);
+      if (params.writer) await params.writer.archive(worker, archiveSession);
+      else await archiveSession();
     } catch (error) {
       const failure = /^\[(UNSUPPORTED_CAPABILITY|WORKER_STATE_CHANGED)\] (.+)$/s.exec(error instanceof Error ? error.message : '');
       if (failure) return { ok: false, errorCode: failure[1], message: failure[2] };
       throw error;
     }
     await params.beforeArchive?.();
-    if (remote) clearArchiveState();
-    if (!(params.preserveErrorStatus && worker.status === 'error')) {
+    params.writer?.write();
+    if (remote) clearArchiveState(link);
+    if (!params.writer && !(params.preserveErrorStatus && worker.status === 'error')) {
       await deps.updateWorkerStatus(worker.id, 'done');
     }
-    deps.broadcastOrcaWorkerChanged(link.leadSessionId);
-    const withdrawn = await withdrawQueuedFailureNotices(link.leadSessionId, worker.sessionId);
+    const withdrawn = await reportWorkerArchived(link, params.writer?.write);
     return {
       ok: true,
       workerId: worker.id,
-      ...(withdrawn.length > 0 ? { withdrawnFailureNotices: withdrawn.length } : {}),
+      ...(withdrawn > 0 ? { withdrawnFailureNotices: withdrawn } : {}),
     };
     };
     if (params.onlyIfIdle && deps.hasSendToSessionLock(worker.sessionId)) return {ok:false,errorCode:'WORKER_STATE_CHANGED',message:'Worker has a send in progress'};
@@ -1985,7 +2012,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
       authorize: (entry) => authorizeOrcaQueueItem(entry, params.queuedMessageId, ownQueue),
     });
     if (!controlled.ok) return mapWorkerQueueControlFailure(controlled, ownQueue);
-    deps.log.info('orca queue stop point set', {
+    deps.log.info('orca queued message paused', {
       targetSessionId: target.sessionId,
       ownQueue,
       queuedMessageId: params.queuedMessageId,
@@ -1999,11 +2026,13 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
 
   async function releaseOwnQueueHold(params: {
     callerLeadSessionId: string;
+    queuedMessageId?: string;
   }): Promise<{ ok: true; released: true } | WorkerQueuedMessageFailure> {
     const assertCurrent = await deps.captureControlAuthority?.(params.callerLeadSessionId);
     const controlled = await queueControl.releaseHold({
       beforeMutation: assertCurrent,
       sessionId: params.callerLeadSessionId,
+      ...(params.queuedMessageId !== undefined ? { queuedMessageId: params.queuedMessageId } : {}),
     });
     if (!controlled.ok) return mapWorkerQueueControlFailure(controlled, true);
     return { ok: true, released: true };
@@ -2140,7 +2169,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
       return {
         ok: false,
         errorCode: 'QUEUE_HAS_HELD',
-        message: 'one of the messages to merge is the queue stop point; resume it before merging',
+        message: 'one of the messages to merge is paused; resume it before merging',
         messages: current.ok ? current.messages : [],
       };
     }
@@ -2279,6 +2308,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
     interruptWorker,
     idleWorker,
     archiveWorker,
+    completeSettledRemoteWorkerArchive,
     updateWorker,
     resolveWorkerSession,
     listWorkerQueuedMessages,
@@ -2368,6 +2398,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
       });
     },
     hasPendingWorkerReports,
+    hasPendingWorkerReport: (workerSessionId) => autoBridge.get(workerSessionId)?.pending === true,
     restoreWorkerPendingReport(sessionId, input) {
       if (autoBridge.has(sessionId)) return;
       const state = setPending(sessionId, input);
@@ -2454,6 +2485,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
       if (!link) return;
 
       let retryAcknowledgeDone = false;
+      let retryWriter: WorkerLifecycleWriter | undefined;
       let retryAuthority: (() => Promise<void>) | undefined;
       let manualInterruptSuppressed = false;
       for (;;) {
@@ -2515,6 +2547,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
               completionState = state;
               return;
             }
+            retryWriter = deferredDoneAcknowledgements.get(link.workerId)?.writer;
             retryAuthority = deferredDoneAcknowledgements.get(link.workerId)?.assertDeliveryCurrent;
             retryAcknowledgeDone =
               worker.status === 'done' && deferredDoneAcknowledgements.delete(link.workerId);
@@ -2588,7 +2621,7 @@ export function createOrcaTeamService(deps: OrcaTeamServiceDeps): OrcaTeamServic
           workerId: link.workerId,
           expectedStatus: 'done',
         },
-        { deferredRetry: true, assertCurrent: retryAuthority },
+        { deferredRetry: true, assertCurrent: retryAuthority, writer: retryWriter },
       ).catch((err): OrcaOkResult => ({ ok: false, errorCode: 'INTERNAL', message: err instanceof Error ? err.message : String(err) }));
       if (!acknowledged.ok) {
         deps.log.info('orca deferred done acknowledgement skipped', {

@@ -1,3 +1,4 @@
+import { canWriteReasoningOverride, isReasoningOverride } from '../../../desktop/src/shared/modelReasoningOverride.js';
 import type { AgentKind, Catalog, Effort, ProviderView } from '@cindy/model-providers';
 import {
   isOrganizationManagedProvider,
@@ -51,6 +52,7 @@ import {
   readModelImageInputOverride,
   setModelCatalogThinking,
   writeModelImageInputOverride,
+  writeModelReasoningOverride,
 } from '../../../desktop/src/main/maker-host/model-catalog-override-store.js';
 import {
   clearProviderDisableOverrides,
@@ -259,6 +261,7 @@ export const MAKER_MODEL_SETTINGS_RESULT_FIELDS: HostIpcResultFields = {
   'maker:model-catalog-thinking:set': {
     result: THINKING_VIEW_FIELDS,
   },
+  'maker:model-reasoning:set': { result: OK_TRUE_FIELDS },
   'maker:model-price-override:get': PRICE_OVERRIDE_TABLES,
   'maker:model-price-override:reset': PRICE_OVERRIDE_TABLES,
   'maker:model-price-override:set': PRICE_OVERRIDE_TABLES,
@@ -709,6 +712,39 @@ export function makerModelSettingsIpcBindings(
 
     'maker:model-image-input:get': ([input]) => {
       return readImageInputTargets(parseImageInputTargets(input));
+    },
+
+    'maker:model-reasoning:set': async ([input, value, ownerInput]) => {
+      const stamp = ownerInput as { dataOwnerId?: unknown; ownerGeneration?: unknown } | null;
+      const reason = 'active account changed while setting reasoning';
+      const requested = assertRequestedOwner(stamp?.dataOwnerId, stamp?.ownerGeneration, reason);
+      const targets = parseImageInputTargets(input);
+      if (value !== null && !isReasoningOverride(value)) throwIpcError('INVALID_PARAMS', 'Invalid reasoning levels');
+      const scope = captureOwnerScope();
+      const assertWritable = () => {
+        assertCanWrite(scope, reason);
+        assertRequestedOwner(requested.dataOwnerId, requested.ownerGeneration, reason);
+        if (isOrgManagedProviderId(targets[0]!.providerId)) {
+          throwIpcError('PERMISSION_DENIED', 'Model capabilities are managed by your organization');
+        }
+      };
+      return enqueuePriceMutation(async () => {
+        assertWritable();
+        const provider = await requirePriceTargetModel(targets[0]!);
+        assertWritable();
+        if (!targets.every(target => canWriteReasoningOverride(provider, target, value))) {
+          throwIpcError('INVALID_PARAMS', 'Reasoning override unavailable for this model');
+        }
+        await writeModelReasoningOverride(targets, value, async () => {
+          assertSameOwner(scope, reason);
+          setLocalCatalogOverrides(readModelCatalogOverrides());
+          const piTargets = targets.filter(target => target.agent === 'pi');
+          if (piTargets.length) await deps.refreshContextSettings(piTargets);
+        }, { assertWritable });
+        assertSameOwner(scope, reason);
+        deps.broadcastProviderChanged();
+        return { ok: true };
+      });
     },
 
     'maker:model-image-input:set': async ([input, value, ownerInput]) => {

@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 
+import type { ReasoningOverride } from '../../shared/modelReasoningOverride.js';
 import { desktopMakerLogger } from './logger-adapter.js';
 import { createOverrideSettingsFile, portableOverrideSettings } from './override-settings-file.js';
 import {
@@ -271,6 +272,25 @@ export async function writeModelImageInputOverride(
   refresh: () => Promise<void>,
   options?: { assertWritable?: () => void },
 ): Promise<void> {
+  return writeModelCapability(targets, 'supportsImageInput', value, refresh, options);
+}
+
+export function writeModelReasoningOverride(
+  targets: readonly ModelPriceOverrideTarget[],
+  value: ReasoningOverride | null,
+  refresh: () => Promise<void>,
+  options?: { assertWritable?: () => void },
+): Promise<void> {
+  return writeModelCapability(targets, 'reasoningOverride', value, refresh, options);
+}
+
+async function writeModelCapability(
+  targets: readonly ModelPriceOverrideTarget[],
+  field: 'supportsImageInput' | 'reasoningOverride',
+  value: boolean | ReasoningOverride | null,
+  refresh: () => Promise<void>,
+  options?: { assertWritable?: () => void },
+): Promise<void> {
   const file = ownerScopedUserDataPath('model-catalog-overrides.json');
   const generation = ownerGeneration();
   const keys = new Set(targets.map(keyOf));
@@ -288,12 +308,12 @@ export async function writeModelImageInputOverride(
       }
       if (value === null) {
         if (entry.base) {
-          delete entry.base.supportsImageInput;
+          delete entry.base[field];
           if (!Object.keys(entry.base).length) delete entry.base;
         }
         const fields = entry.perAgent?.[target.agent];
         if (fields) {
-          delete fields.supportsImageInput;
+          delete fields[field];
           if (!Object.keys(fields).length) delete entry.perAgent![target.agent];
         }
         if (entry.perAgent && !Object.keys(entry.perAgent).length) delete entry.perAgent;
@@ -302,12 +322,12 @@ export async function writeModelImageInputOverride(
         entry.perAgent ??= {};
         entry.perAgent[target.agent] = {
           ...entry.perAgent[target.agent],
-          supportsImageInput: value,
+          [field]: value,
         };
       }
     }
     const checked = sanitizeModelCatalogOverrides({ ...current.value, patches });
-    if (checked.invalid.length) throw new Error('Invalid model image input override');
+    if (checked.invalid.length) throw new Error('Invalid model capability override');
     written = patches;
     return { patches };
   });
@@ -326,7 +346,7 @@ export async function writeModelImageInputOverride(
         return { patches };
       });
     } catch (rollbackError) {
-      log.warn('model image input rollback failed', {
+      log.warn('model capability rollback failed', {
         error: rollbackError instanceof Error ? rollbackError.message : String(rollbackError),
       });
       throw error;
@@ -335,7 +355,7 @@ export async function writeModelImageInputOverride(
       try {
         await refresh();
       } catch {
-        log.warn('model image input rollback refresh failed');
+        log.warn('model capability rollback refresh failed');
       }
     }
     throw error;

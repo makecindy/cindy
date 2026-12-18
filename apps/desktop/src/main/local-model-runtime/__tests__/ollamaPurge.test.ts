@@ -1,14 +1,25 @@
-import { mkdir, writeFile, readFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 
 import { purgeCancelledOllamaPull } from '../ollamaPurge.js';
 
+const tempDirs: string[] = [];
+async function makeTempRoot(prefix: string): Promise<string> {
+  const dir = await mkdtemp(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(async () => {
+  await Promise.all(tempDirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+});
+
 describe('purgeCancelledOllamaPull', () => {
   it('deletes unused blobs and the cancelled manifest, keeps shared blobs', async () => {
-    const root = path.join(os.tmpdir(), `ollama-purge-${Date.now()}`);
+    const root = await makeTempRoot('ollama-purge-');
     await mkdir(root, { recursive: true });
     const blobs = path.join(root, 'blobs');
     const manifests = path.join(root, 'manifests', 'registry.ollama.ai', 'library');
@@ -41,7 +52,7 @@ describe('purgeCancelledOllamaPull', () => {
   });
 
   it('deletes Ollama .tmp leftovers and hf.co manifests', async () => {
-    const root = path.join(os.tmpdir(), `ollama-purge-tmp-${Date.now()}`);
+    const root = await makeTempRoot('ollama-purge-tmp-');
     const blobs = path.join(root, 'blobs');
     const manifestDir = path.join(root, 'manifests', 'hf.co', 'unsloth', 'Qwen3.8-27B-GGUF');
     await mkdir(blobs, { recursive: true });
@@ -62,7 +73,7 @@ describe('purgeCancelledOllamaPull', () => {
   });
 
   it('deletes every incomplete blob even when no digest was recorded', async () => {
-    const root = path.join(os.tmpdir(), `ollama-purge-all-tmp-${Date.now()}`);
+    const root = await makeTempRoot('ollama-purge-all-tmp-');
     const blobs = path.join(root, 'blobs');
     await mkdir(blobs, { recursive: true });
     await writeFile(path.join(blobs, 'sha256-orphan.tmp'), 'leftover');
@@ -80,7 +91,7 @@ describe('purgeCancelledOllamaPull', () => {
   });
 
   it('prunes complete blobs that no remaining manifest references', async () => {
-    const root = path.join(os.tmpdir(), `ollama-purge-unref-${Date.now()}`);
+    const root = await makeTempRoot('ollama-purge-unref-');
     const blobs = path.join(root, 'blobs');
     const manifests = path.join(root, 'manifests', 'registry.ollama.ai', 'library');
     await mkdir(blobs, { recursive: true });
@@ -104,7 +115,7 @@ describe('purgeCancelledOllamaPull', () => {
   });
 
   it('does not sweep unrelated incomplete blobs when only attributed digests are given', async () => {
-    const root = path.join(os.tmpdir(), `ollama-purge-scoped-${Date.now()}`);
+    const root = await makeTempRoot('ollama-purge-scoped-');
     const blobs = path.join(root, 'blobs');
     await mkdir(blobs, { recursive: true });
     await writeFile(path.join(blobs, 'sha256-aaa'), 'ours');
@@ -123,7 +134,7 @@ describe('purgeCancelledOllamaPull', () => {
   });
 
   it('keeps the installed manifest when deleteManifest is false', async () => {
-    const root = path.join(os.tmpdir(), `ollama-purge-keep-${Date.now()}`);
+    const root = await makeTempRoot('ollama-purge-keep-');
     const blobs = path.join(root, 'blobs');
     const manifests = path.join(root, 'manifests', 'registry.ollama.ai', 'library');
     await mkdir(blobs, { recursive: true });
@@ -148,7 +159,7 @@ describe('purgeCancelledOllamaPull', () => {
   });
 
   it('does not delete a layer still used by another in-flight pull', async () => {
-    const root = path.join(os.tmpdir(), `ollama-purge-keep-digest-${Date.now()}`);
+    const root = await makeTempRoot('ollama-purge-keep-digest-');
     const blobs = path.join(root, 'blobs');
     await mkdir(blobs, { recursive: true });
     await writeFile(path.join(blobs, 'sha256-shared'), 'layer');

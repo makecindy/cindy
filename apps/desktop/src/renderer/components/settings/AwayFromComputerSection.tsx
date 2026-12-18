@@ -1,4 +1,5 @@
 import type { KeyboardEvent } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Check } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
@@ -39,7 +40,7 @@ function ModeOption({ selected, disabled, title, hint, onSelect, ...rest }: {
   disabled?: boolean;
   title: string;
   hint: string;
-  onSelect: () => void;
+  onSelect: (button: HTMLButtonElement) => void;
 }) {
   return (
     <SettingsRow
@@ -48,7 +49,7 @@ function ModeOption({ selected, disabled, title, hint, onSelect, ...rest }: {
       aria-checked={selected}
       tabIndex={selected ? 0 : -1}
       disabled={disabled}
-      onClick={() => { if (!selected) onSelect(); }}
+      onClick={(event) => { if (!selected) onSelect(event.currentTarget); }}
       lead={
         <span
           aria-hidden
@@ -72,6 +73,15 @@ export function AwayFromComputerSection() {
   const { t } = useTranslation();
   const { keepAwake, setKeepAwake } = useKeepAwakeSetting();
   const awayGuard = useAwayGuardSetting();
+  const modeChangePending = useRef(false);
+  const modeFocus = useRef<HTMLButtonElement | null>(null);
+  const [changingMode, setChangingMode] = useState(false);
+  useEffect(() => {
+    if (changingMode) return;
+    const button = modeFocus.current;
+    modeFocus.current = null;
+    if (button?.isConnected && document.activeElement === document.body) button.focus();
+  }, [changingMode]);
   const privacyOn = awayGuard.available && awayGuard.state?.enabled === true;
   const platform = window.electronAPI?.platform;
   const canPreview = platform !== 'linux';
@@ -88,7 +98,13 @@ export function AwayFromComputerSection() {
   const modernPermissions = usesMacProtectionOverride(platform, window.electronAPI?.osRelease);
   const openPermission = async () => {
     try {
-      await window.electronAPI.remoteDesktop.openPermission('accessibility');
+      const opened = await window.electronAPI.openExternal(
+        'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility',
+      );
+      if (!opened.success) {
+        toast.error(t('settings.computerUse.directControl.toast.openPermissionSettingsFailed'));
+        return;
+      }
       await awayGuard.refresh();
     } catch {
       toast.error(t('settings.computerUse.directControl.toast.openPermissionSettingsFailed'));
@@ -137,11 +153,24 @@ export function AwayFromComputerSection() {
 
   const modeAvailable = awayGuard.available || awayGuard.readFailed;
   const mode: AwayMode = privacyOn ? 'privacy' : keepAwake ? 'awake' : 'system';
-  const chooseMode = async (next: AwayMode) => {
-    if (next === 'privacy') return awayGuard.setEnabled(true);
-    if (next === 'awake' && !keepAwake && !(await setKeepAwake(true, { announce: false }))) return;
-    if (next === 'system' && keepAwake && !(await setKeepAwake(false, { announce: false }))) return;
-    if (privacyOn) await awayGuard.setEnabled(false);
+  const modeBusy = changingMode || awayGuard.busy;
+  const chooseMode = async (next: AwayMode, button: HTMLButtonElement) => {
+    if (modeChangePending.current || awayGuard.busy) return;
+    modeChangePending.current = true;
+    modeFocus.current = document.activeElement === button ? button : null;
+    setChangingMode(true);
+    try {
+      if (next === 'privacy') {
+        await awayGuard.setEnabled(true);
+        return;
+      }
+      if (next === 'awake' && !keepAwake && !(await setKeepAwake(true, { announce: false }))) return;
+      if (next === 'system' && keepAwake && !(await setKeepAwake(false, { announce: false }))) return;
+      if (privacyOn) await awayGuard.setEnabled(false);
+    } finally {
+      modeChangePending.current = false;
+      setChangingMode(false);
+    }
   };
   const privacyHint = t(
     platform === 'win32'
@@ -230,26 +259,28 @@ export function AwayFromComputerSection() {
             id={awayFromComputerSettings.awayModeSystem.targetId}
             data-setting-id={awayFromComputerSettings.awayModeSystem.id}
             selected={mode === 'system'}
+            disabled={modeBusy}
             title={t(awayFromComputerSettings.awayModeSystem.titleKey)}
             hint={t(awayFromComputerSettings.awayModeSystem.descriptionKey)}
-            onSelect={() => void chooseMode('system')}
+            onSelect={(button) => void chooseMode('system', button)}
           />
           <ModeOption
             id={awayFromComputerSettings.devicesKeepAwake.targetId}
             data-setting-id={awayFromComputerSettings.devicesKeepAwake.id}
             selected={mode === 'awake'}
+            disabled={modeBusy}
             title={t(awayFromComputerSettings.devicesKeepAwake.titleKey)}
             hint={t(awayFromComputerSettings.devicesKeepAwake.descriptionKey)}
-            onSelect={() => void chooseMode('awake')}
+            onSelect={(button) => void chooseMode('awake', button)}
           />
           <ModeOption
             id={awayFromComputerSettings.awayGuard.targetId}
             data-setting-id={awayFromComputerSettings.awayGuard.id}
             selected={mode === 'privacy'}
-            disabled={awayGuard.busy || !awayGuard.available}
+            disabled={modeBusy || !awayGuard.available}
             title={t(awayFromComputerSettings.awayGuard.titleKey)}
             hint={privacyHint}
-            onSelect={() => void chooseMode('privacy')}
+            onSelect={(button) => void chooseMode('privacy', button)}
           />
         </div>
         {nested && (

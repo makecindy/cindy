@@ -31,7 +31,7 @@ function mount(snapshotClosed: Promise<void>) {
   root = createRoot(document.createElement('div'));
   act(() => root!.render(createElement(HtmlWebsiteBrowser, {
     visit: { url: 'https://example.com/', snapshotClosed }, insets: { top: 110, bottom: 82, left: 0, right: 0 },
-    chrome: { top: 62, bottom: 34, left: 12, right: 12, onClose() {} }, onReturn,
+    chrome: { top: 62, bottom: 34, left: 12, right: 150, bottomRight: 12, onClose() {} }, onReturn,
   })));
 }
 afterEach(() => { act(() => root?.unmount()); root = undefined; state.web = null; vi.clearAllMocks(); });
@@ -52,6 +52,8 @@ it('edits the current website and preserves native back/reload semantics', async
   act(() => state.web.onNavigationStateChange({ url: 'https://example.com/next', canGoBack: true, loading: false }));
   expect(state.chrome.address).toBe('https://example.com/next');
   expect(state.chrome.website).toBe(true);
+  expect(state.chrome.right).toBe(150);
+  expect(state.chrome.bottomRight).toBe(12);
   state.chrome.onBack(); expect(state.back).toHaveBeenCalledOnce();
   state.chrome.onReload(); expect(state.reload).toHaveBeenCalledOnce();
   expect(state.chrome.onNavigate('javascript:alert(1)')).toBe(false);

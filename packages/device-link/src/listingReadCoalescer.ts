@@ -11,13 +11,14 @@ import {
   type InvokeResultPayload,
 } from './protocol.js';
 import { CATALOG_SOURCE_PUSH_CHANNELS } from './metadataContinuity.js';
-import { REMOTE_RESOURCE_CHANGED_CHANNEL } from './remoteResources.js';
+import { REMOTE_RESOURCE_CHANGED_CHANNEL, REMOTE_RESOURCE_INVOKE_CHANNEL, REMOTE_RESOURCE_LIST_CHANNEL } from './remoteResources.js';
 import {
   CONTROLLED_PLUGIN_ENGINES_CHANGED_CHANNEL,
   PLUGIN_ENGINES_CHANGED_CHANNEL,
 } from './topics.js';
 
 const MAX_FLIGHT_SLOTS = 256;
+const MAX_QUEUED_WAITERS = 128;
 const CATALOG_INVALIDATION_PUSH_CHANNELS: ReadonlySet<string> = new Set([
   ...CATALOG_SOURCE_PUSH_CHANNELS,
   PLUGIN_ENGINES_CHANGED_CHANNEL,
@@ -35,6 +36,7 @@ const CATALOG_LISTING_CHANNELS: ReadonlySet<string> = new Set([
 const RESOURCE_LISTING_CHANNELS: ReadonlySet<string> = new Set([
   'ghosts:composer-list',
   'maker:remote-resources:manifest',
+  REMOTE_RESOURCE_LIST_CHANNEL,
   'maker:list-agent-commands',
   'maker:list-agent-skills',
 ]);
@@ -45,7 +47,7 @@ function admissionBudgetMs(budgetMs: number): number {
 
 interface ListingWaiter {
   settled: boolean;
-  enqueuedAt: number;
+  admissionDeadlineAt: number;
   timeoutMs: number;
   callDeadlineAt: number;
   activeDeadlineAt: number;
@@ -79,7 +81,7 @@ interface ListingFlight {
   waiters: ListingWaiter[];
   scheduleAndExecute: (
     flightPriority: InvokePriority,
-    slotBudgetMs: number,
+    slotBudgetMs: () => number,
     execute: () => Promise<InvokeResultPayload>,
   ) => Promise<InvokeResultPayload>;
   runWire: (ctx: ListingCoalesceExecutionContext) => Promise<InvokeResultPayload>;
@@ -137,7 +139,8 @@ function ensureFreshListingPayload(payload: InvokePayload, requireFresh: boolean
     }
     return { ...payload, args: rawArgs };
   }
-  if (payload.channel === 'maker:list-agent-skills') {
+  if (payload.channel === 'maker:list-agent-skills'
+    || payload.channel === 'maker:list-agent-commands') {
     const rawArgs = payload.args ? [...payload.args] : [];
     if (rawArgs.length < 1) return payload;
     const opts = rawArgs[1];
@@ -184,11 +187,7 @@ export class RemoteListingReadCoalescer {
     priority: InvokePriority,
     effectiveTimeoutMs: number,
     options: ListingCoalesceCallerOptions | undefined,
-    scheduleAndExecute: (
-      flightPriority: InvokePriority,
-      slotBudgetMs: number,
-      execute: () => Promise<InvokeResultPayload>,
-    ) => Promise<InvokeResultPayload>,
+    scheduleAndExecute: ListingFlight['scheduleAndExecute'],
     runWire: (ctx: ListingCoalesceExecutionContext) => Promise<InvokeResultPayload>,
   ): Promise<InvokeResultPayload> | null {
     if (options?.noResultCache || options?.onRequestWritten || priority === 'interactive' || isScopedPeer(dst)) return null;
@@ -216,9 +215,7 @@ export class RemoteListingReadCoalescer {
 
     if (existingSlot && !existingSlot.active.settled) {
       if (!existingSlot.active.dispatched) {
-        if (this.now() + admissionBudgetMs(effectiveTimeoutMs) > existingSlot.active.admissionDeadlineAt) {
-          return null;
-        }
+        if (existingSlot.active.waiters.length >= MAX_QUEUED_WAITERS) return null;
         if (normalized.fresh) existingSlot.active.requireFresh = true;
         return this.attachWaiter(existingSlot, existingSlot.active, effectiveTimeoutMs, options, false);
       }
@@ -260,6 +257,12 @@ export class RemoteListingReadCoalescer {
     const waiterPromise = this.attachWaiter(slot, flight, effectiveTimeoutMs, options, false);
     this.launchFlight(slot, flight);
     return waiterPromise;
+  }
+
+  onInvokeSettled(dst: string, channel: string): void {
+    if (channel === REMOTE_RESOURCE_INVOKE_CHANNEL) {
+      this.bumpPeerEpoch(dst, this.peerResourceEpochs, RESOURCE_LISTING_CHANNELS);
+    }
   }
 
   onSourcePush(dst: string, pushChannel: string): void {
@@ -363,16 +366,15 @@ export class RemoteListingReadCoalescer {
     const admissionBudgets = live.map((w) => admissionBudgetMs(this.waiterRemainingBudgetMs(w, now)));
     const slotBudgetMs = Math.max(...admissionBudgets);
     flight.admissionDeadlineAt = now + slotBudgetMs;
-    if (live.length > 1) {
-      live.forEach((waiter, idx) => {
-        const budget = admissionBudgets[idx]!;
-        if (budget < slotBudgetMs) {
-          this.armWaiterTimer(slot, flight, waiter, budget, waiter.everDispatched);
-        }
-      });
-    }
+    live.forEach((waiter, idx) => {
+      const budget = admissionBudgets[idx]!;
+      waiter.admissionDeadlineAt = now + budget;
+      if (budget < slotBudgetMs) {
+        this.armWaiterTimer(slot, flight, waiter, budget, waiter.everDispatched);
+      }
+    });
 
-    void flight.scheduleAndExecute(flight.priority, slotBudgetMs, async () => {
+    void flight.scheduleAndExecute(flight.priority, () => flight.admissionDeadlineAt - now, async () => {
       const dispatchNow = this.now();
       flight.dispatched = true;
       const active = this.validateAndPrepareDispatchedWaiters(flight, dispatchNow);
@@ -528,7 +530,7 @@ export class RemoteListingReadCoalescer {
       const callDeadlineAt = enqueuedAt + timeoutMs;
       const waiter: ListingWaiter = {
         settled: false,
-        enqueuedAt,
+        admissionDeadlineAt: enqueuedAt + admissionBudgetMs(timeoutMs),
         timeoutMs,
         callDeadlineAt,
         activeDeadlineAt: callDeadlineAt,
@@ -547,13 +549,12 @@ export class RemoteListingReadCoalescer {
         this.syncDispatchedWaiterTimers(slot, flight, enqueuedAt);
       } else if (isFollowUp) {
         this.armWaiterTimer(slot, flight, waiter, Math.max(1, Math.round(timeoutMs)), false);
-      } else if (flight.waiters.filter((w) => !w.settled).length > 1) {
-        const live = flight.waiters.filter((w) => !w.settled);
-        const maxAdmission = Math.max(...live.map((w) => admissionBudgetMs(w.callDeadlineAt - enqueuedAt)));
-        for (const w of live) {
-          const remaining = admissionBudgetMs(w.callDeadlineAt - enqueuedAt);
-          if (remaining < maxAdmission && !w.timer) {
-            this.armWaiterTimer(slot, flight, w, remaining, w.everDispatched);
+      } else if (flight.waiters.length > 1) {
+        flight.admissionDeadlineAt = Math.max(flight.admissionDeadlineAt, waiter.admissionDeadlineAt);
+        for (const w of flight.waiters) {
+          if (w.settled || w.timer) continue;
+          if (w.admissionDeadlineAt < flight.admissionDeadlineAt) {
+            this.armWaiterTimer(slot, flight, w, w.admissionDeadlineAt - enqueuedAt, w.everDispatched);
           }
         }
       }
@@ -607,7 +608,7 @@ export class RemoteListingReadCoalescer {
     for (const waiter of flight.waiters) {
       if (waiter.settled) continue;
       const budgetMs = this.waiterRemainingBudgetMs(waiter, dispatchNow);
-      if (budgetMs <= 0) {
+      if (budgetMs <= 0 || dispatchNow >= waiter.admissionDeadlineAt) {
         this.clearWaiterTimer(waiter);
         waiter.settled = true;
         const err = waiter.everDispatched

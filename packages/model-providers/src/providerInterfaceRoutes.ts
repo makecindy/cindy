@@ -2,7 +2,7 @@ import bundled from '../catalog/model-registry.json';
 import { PI_MODEL_APIS } from './types.js';
 import { applyModelMetadata, mergeModelMetadata } from './modelMetadataLayers.js';
 import { providerWireProtocolForApi } from './wireProtocol.js';
-import type { ModelRegistry, ModelInterfaceProfile, ModelInterfaceBinding } from './modelAccessBean.js';
+import type { ModelRegistry, ModelRegistryEntry, ModelRegistryRoute, ModelInterfaceProfile, ModelInterfaceBinding } from './modelAccessBean.js';
 import type { AgentKind, ProviderRuntimeModelConfig, ModelInterfaceSnapshot, CatalogModel } from './types.js';
 
 export { providerWireProtocolForApi };
@@ -13,12 +13,14 @@ const clean = (value: string) => {
   while (end > 0 && value.charCodeAt(end - 1) === 47) end -= 1;
   return value.slice(0, end);
 };
-const keepPiEndpoint = (presetId: string, agent: AgentKind) => presetId === 'zhipu-glm-cn' && agent === 'pi';
+const keepPiEndpoint = (presetId: string, agent: AgentKind) =>
+  (presetId === 'zhipu-glm-cn' || presetId === 'zhipu-glm-global') && agent === 'pi';
 export const MODEL_INTERFACE_CAPABILITIES = [
   ...PI_MODEL_APIS.map(api => `api:${api}`), 'kimi-tool-ids-v1', 'chat-image-v1',
 ] as const;
 
 export function providerBaseUrlForApi(baseUrl: string, api: string): string {
+  if (typeof baseUrl === 'string' && !/googleapis|[^\x21-\x7e]|%/i.test(baseUrl)) return baseUrl;
   try {
     const url = new URL(baseUrl);
     if (url.origin !== 'https://generativelanguage.googleapis.com') return baseUrl;
@@ -41,11 +43,15 @@ export function alignModelApiRoute<T extends ProviderRuntimeModelConfig>(model: 
   return { ...model, route: { ...model.route, baseUrl: target, wireProtocol } };
 }
 
+function matchesEndpoint(profile: ModelInterfaceProfile, baseUrl: string): boolean {
+  const normalized = clean(baseUrl);
+  return profile.inputBaseUrls.some(input => clean(input) === normalized) || clean(profile.baseUrl) === normalized;
+}
 
 function profileMatches(profile: ModelInterfaceProfile, presetId: string, modelId: string, baseUrl: string, explicitBinding = false): boolean {
   return profile.providerId === presetId && !profile.retired &&
     (explicitBinding || !profile.modelIds || profile.modelIds.includes(modelId)) &&
-    [...profile.inputBaseUrls, profile.baseUrl].some(input => clean(input) === clean(baseUrl));
+    matchesEndpoint(profile, baseUrl);
 }
 
 export function availableModelInterfaces(
@@ -53,11 +59,32 @@ export function availableModelInterfaces(
   baseUrl: string, agent: AgentKind, capabilities: readonly string[] = MODEL_INTERFACE_CAPABILITIES,
 ): ModelInterfaceSnapshot[] {
   if (!registry || registry.schemaVersion < 6) return [];
-  const matches = registry.models.flatMap(entry => entry.routes
-    .filter(route => route.providerId === presetId && route.modelId === modelId)
-    .map(route => ({ entry, route })));
-  if (matches.some(({entry}) => entry.status === 'retired') || matches.length > 1) return [];
-  const match = matches[0];
+  return resolveModelInterfaces(registry, presetId, modelId, baseUrl, agent, capabilities).choices;
+}
+
+function resolveModelInterfaces(
+  registry: ModelRegistry, presetId: string, modelId: string, baseUrl: string,
+  agent: AgentKind, capabilities: readonly string[],
+): { choices: ModelInterfaceSnapshot[]; declared: boolean } {
+  let match: { entry: ModelRegistryEntry; route: ModelRegistryRoute } | undefined;
+  let declared = false;
+  let unavailable = registry.schemaVersion < 6;
+  const models = registry.models;
+  for (let index = 0; index < models.length; index += 1) {
+    if (!(index in models)) continue;
+    const entry = models[index];
+    const routes = entry.routes;
+    for (let position = 0; position < routes.length; position += 1) {
+      if (!(position in routes)) continue;
+      const route = routes[position];
+      if (route.providerId !== presetId || route.modelId !== modelId) continue;
+      if (route.interfaces !== undefined) declared = true;
+      if (match || entry.status === 'retired') unavailable = true;
+      if (unavailable && declared) return { choices: [], declared };
+      match = { entry, route };
+    }
+  }
+  if (unavailable) return { choices: [], declared };
   const profiles = registry.interfaceProfiles ?? [];
   const bindings: ModelInterfaceBinding[] = match?.route.interfaces ?? profiles
     .filter(profile => profileMatches(profile, presetId, modelId, baseUrl))
@@ -81,16 +108,17 @@ export function availableModelInterfaces(
       ...(match?.entry.nativeApis !== undefined ? { nativeApis: match.entry.nativeApis } : {}),
     }];
   });
-  return candidates.sort((a,b) => {
+  candidates.sort((a,b) => {
     const rank = (p: ModelInterfaceSnapshot) => order?.includes(p.profileId) ? order.indexOf(p.profileId) : p.preferred ? 0 : 10000;
     return rank(a)-rank(b);
   });
+  return { choices: candidates, declared };
 }
 
 export function providerInterfaceDefaultRoute(presetId: string, agent: AgentKind, baseUrl: string, registry: ModelRegistry = bundledRegistry) {
   const profiles = (registry.interfaceProfiles ?? []).filter(p => p.providerId === presetId &&
     !p.retired && !p.modelIds &&
-    [...p.inputBaseUrls, p.baseUrl].some(input => clean(input) === clean(baseUrl)));
+    matchesEndpoint(p, baseUrl));
   const profile = (keepPiEndpoint(presetId, agent) ? profiles.find(p => clean(p.baseUrl) === clean(baseUrl)) : undefined)
     ?? profiles.find(p => p.defaultFor?.includes(agent));
   const wireProtocol = profile && providerWireProtocolForApi(profile.api);
@@ -108,11 +136,12 @@ export function providerInterfaceModelRoute<T extends ProviderRuntimeModelConfig
   registry: ModelRegistry = bundledRegistry,
 ): T {
   if (!presetId || model.route?.requestPath) return model;
-  const choices = availableModelInterfaces(registry, presetId, model.id, baseUrl, agent);
-  const declared = registry.models.some(e => e.routes.some(r => r.providerId === presetId && r.modelId === model.id && r.interfaces !== undefined));
+  const { choices, declared } = resolveModelInterfaces(
+    registry, presetId, model.id, baseUrl, agent, MODEL_INTERFACE_CAPABILITIES,
+  );
   if (!choices.length) {
     const inScope = registry.interfaceProfiles?.some(p => p.providerId === presetId &&
-      [...p.inputBaseUrls, p.baseUrl].some(url => clean(url) === clean(baseUrl)));
+      matchesEndpoint(p, baseUrl));
     return inScope && (declared || (model.interfaceId && model.interfaceId !== 'auto'))
       ? { ...model, interfaceUnavailable: true, availableInterfaces: [] } : model;
   }
@@ -143,6 +172,16 @@ export function hasDeclaredProviderInterface(model: ProviderRuntimeModelConfig, 
 }
 
 export function modelWithInterface(model: CatalogModel, selected?: ModelInterfaceSnapshot): CatalogModel {
-  return selected ? { ...applyModelMetadata(model, selected.defaults), interfaceUnavailable: false, api: selected.api, piApi: selected.api,
-    route: selected.route, selectedInterface: selected } : model;
+  if (!selected) return model;
+  const defaults = selected.defaults;
+  const metadata = model.reasoningOverride ? {
+    ...defaults,
+    efforts: defaults.supportsReasoning === false ? [] : model.efforts,
+    defaultEffort: model.defaultEffort,
+    supportsReasoning: defaults.supportsReasoning !== false && model.supportsReasoning,
+  } : defaults;
+  const resolved = applyModelMetadata(model, metadata);
+  if (model.reasoningOverride) resolved.displayEfforts = resolved.efforts;
+  return { ...resolved, interfaceUnavailable: false, api: selected.api, piApi: selected.api,
+    route: selected.route, selectedInterface: selected };
 }

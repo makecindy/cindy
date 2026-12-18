@@ -1,5 +1,6 @@
 import { createAccessibilitySupportBridge } from './accessibilitySupport';
 import { HOST_CLIENT_MODE_ARGUMENT } from '../shared/windowSlashCommands';
+import { MCP_APP_RETENTION_V2_ARGUMENT } from '../shared/mcpAppRetentionFlag';
 import { invokeOpenPath } from './openPath';
 import {
   MAIN_CONFIRMATION_ANSWER_CHANNEL,
@@ -24,6 +25,7 @@ import { createRemoteReadBridge } from './remoteReadBridge';
 import { workerPrefsOwnerScopeKey } from './workerPrefsOwnerScope';
 
 import { createAppearanceSnapshotBridge } from './appearanceSnapshot';
+import { LOCAL_SETTINGS_NAVIGATE_CHANNEL } from '../shared/settingsNavigation';
 import { PROVIDER_SHARE_IPC, type ProviderShareCommand } from '../shared/providerShare';
 import { PROVIDER_GROUP_IPC } from '../shared/providerGroup';
 import { MODEL_ACCESS_STATUS_CHANNEL } from '../shared/modelAccess';
@@ -114,6 +116,7 @@ const fanOutFullscreenChange = (cb: (isFullscreen: boolean) => void): (() => voi
 
 contextBridge.exposeInMainWorld('electronAPI', {
   hostClientMode: process.argv.includes(HOST_CLIENT_MODE_ARGUMENT),
+  mcpAppRetentionV2: process.argv.includes(MCP_APP_RETENTION_V2_ARGUMENT),
   platform: process.platform,
   mainConfirmation: {
     onRequest: (listener: (request: MainConfirmationRequest) => void): (() => void) =>
@@ -152,6 +155,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   onLocaleChanged: (cb: (locale: SupportedLocale) => void): (() => void) =>
     onPayload(RSB_WINDOW_LOCALE_CHANGED_CHANNEL, cb),
   appearanceSettings: appearanceSnapshot,
+  openSettingsNavigation: (tab: import('@cindy/maker-shared/settings-tabs').VisibleSettingsTab): Promise<{ ok: true; deviceId: string }> =>
+    ipcRenderer.invoke(LOCAL_SETTINGS_NAVIGATE_CHANNEL, tab),
   localThemes: {
     listSync: (): LocalThemesResult => {
       try {
@@ -615,6 +620,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.invoke('local-db:messages:dismiss-error', sessionId, clientId),
       estimatedSessionValue: (sessionId: string): Promise<unknown> =>
         ipcRenderer.invoke('local-db:messages:estimatedSessionValue', sessionId),
+      navIndex: (
+        sessionId: string,
+        opts?: { limit?: number; before?: { createdAt: number; rowid: number } | null; clearedAtMs?: number | null },
+      ): Promise<unknown> =>
+        ipcRenderer.invoke('local-db:messages:nav-index', sessionId, ...(opts !== undefined ? [opts] : [])),
       onCreated: (cb: (payload: unknown, ownerStamp?: unknown) => void): (() => void) =>
         onPayloadWithMetadata('local-db:messages:created', cb),
       onDeleted: (cb: (payload: unknown, ownerStamp?: unknown) => void): (() => void) =>
@@ -822,6 +832,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       },
       status: (): Promise<unknown> => ipcRenderer.invoke('maker:chat-server:status'),
       thread: (input: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-server:thread', input),
+      cachedThread: (input: Record<string, unknown>): Promise<unknown> =>
+        ipcRenderer.invoke('maker:chat-server:thread', { ...input, markRead: false, cacheOnly: true }),
       listThreads: (input: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-server:listThreads', input),
       followThread: (input: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-server:followThread', input),
       reply: (input: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-server:reply', input),
@@ -830,6 +842,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       react: (input: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-server:react', input),
       readers: (input: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-server:readers', input),
       reactors: (input: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-server:reactors', input),
+      reactorsPage: (input: unknown): Promise<unknown> => ipcRenderer.invoke('maker:chat-server:reactors-page', input),
     },
     listBotGroups: (): Promise<unknown> => ipcRenderer.invoke('maker:bot-group:list'),
     getBotGroup: (groupId: string, options?: unknown): Promise<unknown> =>
@@ -903,6 +916,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
         ipcRenderer.invoke('maker:input:move', sessionId, clientId, targetIndex, opts, ...(windowOwner ? [windowOwner] : [])),
       setExpanded: (sessionId: string, expanded: boolean, opts?: unknown): Promise<unknown> =>
         ipcRenderer.invoke('maker:input:set-expanded', sessionId, expanded, opts),
+      merge: (sessionId: string, clientIds: string[], opts?: { expectedClearBoundaryMs?: number | null }, windowOwner?: import('../shared/dataOwnerPush').DataOwnerPushStamp) =>
+        ipcRenderer.invoke('maker:input:merge', sessionId, clientIds, opts, ...(windowOwner ? [windowOwner] : [])),
       setHold: (sessionId: string, clientId: string | null, opts?: unknown): Promise<unknown> =>
         ipcRenderer.invoke('maker:input:set-hold', sessionId, clientId, opts),
       setInteractionLock: (sessionId: string, lockId: string, locked: boolean, opts?: unknown): Promise<unknown> =>

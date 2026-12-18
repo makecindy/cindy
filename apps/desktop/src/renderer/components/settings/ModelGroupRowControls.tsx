@@ -1,22 +1,29 @@
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { Pencil } from 'lucide-react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { Minus, Pencil, Plus } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { Checkbox } from '@/components/ui/checkbox';
 import { Textarea } from '@/components/ui/input';
 import { Select } from '@/components/ui/select';
-import { SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
+import { SettingsField, SettingsRow, SettingsSection } from '@/components/ui/settings-rows';
+import { Slider } from '@/components/ui/slider';
 import { Tip } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
-import { creditsBackupText } from '@/features/model-groups/creditsBackup';
+import { sourceCreditsAmountText } from '@/features/model-groups/creditsBackup';
+import { QUOTA_TEXT_COLOR_CLASSES } from '@/components/status/QuotaBar';
 import { sourceQuotaTone } from '@/features/model-groups/sourceQuotaTone';
-import type { sourceCreditsStatus } from '@/features/model-groups/sourceAvailability';
+import type { sourceQuotaStatus } from '@/features/model-groups/sourceAvailability';
+import type { CreditsBackup } from '@/features/model-groups/creditsBackup';
 
 import {
+  MAX_MODEL_GROUP_RESERVE_PERCENT,
   MODEL_GROUP_LIMITS,
+  MODEL_GROUP_RESERVE_PERCENTS,
   MODEL_GROUP_TIERS,
+  RECOMMENDED_MODEL_GROUP_RESERVE_PERCENT,
   modelGroupWeight,
   sanitizeModelGroupNote,
+  sanitizeModelGroupReservePercent,
   type ModelGroupTier,
 } from '../../../shared/modelGroups';
 import { SettingsTextInput } from './SettingsTextInput';
@@ -36,22 +43,37 @@ export function sourceRowHint(hint: ReactNode, reason: string | false | null | u
   );
 }
 
+export function SourceQuotaBalance({ left, credits, usingCredits, creditsDisabled = false, className }: {
+  left: number | null;
+  credits: CreditsBackup | null;
+  usingCredits: boolean;
+  creditsDisabled?: boolean;
+  className?: string;
+}) {
+  const { t, i18n } = useTranslation();
+  return (
+    <span data-source-quota-balance className={cn('tabular-nums', className)}>
+      {left !== null && <span data-source-quota-percent className={sourceQuotaTone(left)}>{left}%</span>}
+      {credits && <>
+        {left !== null && ' · '}
+        <span data-source-credits-balance className={usingCredits ? QUOTA_TEXT_COLOR_CLASSES.warn : 'text-[var(--text-secondary)]'}>
+          {sourceCreditsAmountText(credits, t, i18n?.resolvedLanguage ?? i18n?.language, creditsDisabled)}
+        </span>
+      </>}
+    </span>
+  );
+}
+
 export function SourceCreditsControl({ status, checked, onChange }: {
-  status: NonNullable<ReturnType<typeof sourceCreditsStatus>>;
+  status: NonNullable<ReturnType<typeof sourceQuotaStatus>>;
   checked: boolean;
   onChange: (checked: boolean) => void;
 }) {
-  const { t, i18n } = useTranslation();
-  const locale = i18n?.resolvedLanguage ?? i18n?.language;
-  const { credits, left } = status;
-  const balance = left !== null ? creditsBackupText(credits, left, t, locale)
-    : credits.unlimited ? t('todaySpend.codex.balanceUnlimited')
-      : t('todaySpend.codex.creditsLine', {
-        credits: new Intl.NumberFormat(locale, { notation: 'compact', maximumFractionDigits: 1 }).format(credits.balance),
-      });
+  const { t } = useTranslation();
+  if (!status.credits) return <SourceQuotaBalance {...status} />;
   return (
     <span className="inline-flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1 align-middle">
-      <span data-source-credits-balance className={cn('min-w-28 tabular-nums', sourceQuotaTone(left, credits))}>{balance}</span>
+      <SourceQuotaBalance {...status} />
       <label className="inline-flex cursor-pointer items-center gap-1.5">
         <Checkbox data-settings-search-action="Allows this route to use this source's credits after its subscription quota runs out"
           className="size-3" checked={checked} onChange={(event) => onChange(event.currentTarget.checked)} />
@@ -436,5 +458,374 @@ export function TierSelect({ value, label, onChange }: {
       width="xs"
       onValueChange={(next) => onChange(next as ModelGroupTier)}
     />
+  );
+}
+
+const RESERVE_PRESETS: readonly number[] = [0, ...MODEL_GROUP_RESERVE_PERCENTS];
+
+function clampReservePercent(value: number): number {
+  return Math.max(0, Math.min(MAX_MODEL_GROUP_RESERVE_PERCENT, Math.trunc(value)));
+}
+
+export function ReservePercentRow({ value, onChange }: {
+  value: number | undefined;
+  onChange(next: number | undefined): Promise<boolean> | void;
+}) {
+  const { t } = useTranslation();
+  const inputId = useId();
+  const hintId = useId();
+  const errorId = useId();
+  const committed = sanitizeModelGroupReservePercent(value) ?? 0;
+  const committedRef = useRef(committed);
+  committedRef.current = committed;
+  const [pending, setPending] = useState<number | null>(null);
+  const pendingRef = useRef<number | null>(null);
+  const [dragValue, setDragValue] = useState<number | null>(null);
+  const dragPointerIdRef = useRef<number | null>(null);
+  const dragStartValueRef = useRef<number | null>(null);
+  const dragStartedDirtyRef = useRef(false);
+  const [draft, setDraft] = useState(() => String(committed));
+  const [editing, setEditing] = useState(false);
+  const draftDirtyRef = useRef(false);
+  const cancellingRef = useRef(false);
+  const sliderCancellingRef = useRef(false);
+  const saveSeqRef = useRef(0);
+
+  useEffect(() => () => {
+    saveSeqRef.current += 1;
+  }, []);
+
+  useEffect(() => {
+    if (pendingRef.current !== null || dragPointerIdRef.current !== null || draftDirtyRef.current) return;
+    setDraft(String(committed));
+  }, [committed]);
+
+  const effectiveCommitted = pending ?? committed;
+  const parsedDraft = draft.trim() === '' ? null : Number(draft);
+  const outOfRange = parsedDraft !== null && Number.isFinite(parsedDraft) && parsedDraft > MAX_MODEL_GROUP_RESERVE_PERCENT;
+  const displayPercent = dragValue ?? (
+    editing && parsedDraft !== null && Number.isFinite(parsedDraft) && parsedDraft >= 0 && parsedDraft <= MAX_MODEL_GROUP_RESERVE_PERCENT
+      ? Math.trunc(parsedDraft)
+      : effectiveCommitted
+  );
+  const stepperBase = outOfRange ? MAX_MODEL_GROUP_RESERVE_PERCENT : displayPercent;
+  const isCustom = displayPercent > 0 && !RESERVE_PRESETS.includes(displayPercent);
+
+  const commitPercent = (next: number) => {
+    const clamped = clampReservePercent(next);
+    dragPointerIdRef.current = null;
+    dragStartValueRef.current = null;
+    dragStartedDirtyRef.current = false;
+    draftDirtyRef.current = false;
+    setDragValue(null);
+    setDraft(String(clamped));
+    if (clamped === effectiveCommitted) return;
+    const seq = ++saveSeqRef.current;
+    pendingRef.current = clamped;
+    setPending(clamped);
+    const result = onChange(sanitizeModelGroupReservePercent(clamped));
+    if (result && typeof result.then === 'function') {
+      void result.then((saved) => {
+        if (saveSeqRef.current !== seq) return;
+        pendingRef.current = null;
+        setPending(null);
+        if (!saved && !draftDirtyRef.current && dragPointerIdRef.current === null) setDraft(String(committedRef.current));
+      }, () => {
+        if (saveSeqRef.current !== seq) return;
+        pendingRef.current = null;
+        setPending(null);
+        if (!draftDirtyRef.current && dragPointerIdRef.current === null) setDraft(String(committedRef.current));
+      });
+      return;
+    }
+    pendingRef.current = null;
+    setPending(null);
+  };
+
+  const commitDraft = () => {
+    const trimmed = draft.trim();
+    if (!trimmed) {
+      commitPercent(0);
+      return;
+    }
+    const parsed = Number(trimmed);
+    if (!Number.isFinite(parsed)) {
+      draftDirtyRef.current = false;
+      setDraft(String(effectiveCommitted));
+      return;
+    }
+    commitPercent(parsed);
+  };
+
+  const handleInputChange = (raw: string) => {
+    cancellingRef.current = false;
+    dragPointerIdRef.current = null;
+    dragStartValueRef.current = null;
+    dragStartedDirtyRef.current = false;
+    draftDirtyRef.current = true;
+    setEditing(true);
+    setDragValue(null);
+    setDraft(raw.replace(/[^0-9]/g, '').slice(0, 3));
+  };
+
+  const handleInputKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      commitDraft();
+      return;
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      cancellingRef.current = true;
+      draftDirtyRef.current = false;
+      setDraft(String(effectiveCommitted));
+      event.currentTarget.blur();
+      return;
+    }
+    if (event.key === 'ArrowUp' || event.key === 'ArrowDown') {
+      event.preventDefault();
+      const base = parsedDraft !== null && Number.isFinite(parsedDraft)
+        ? clampReservePercent(parsedDraft)
+        : effectiveCommitted;
+      commitPercent(base + (event.key === 'ArrowUp' ? 1 : -1));
+    }
+  };
+
+  const stepBy = (delta: number) => {
+    cancellingRef.current = false;
+    setEditing(false);
+    commitPercent(stepperBase + delta);
+  };
+
+  const hintText = displayPercent === 0
+    ? t('modelGroups.settings.reservePercent.hintOff')
+    : t('modelGroups.settings.reservePercent.hintActive', { percent: displayPercent });
+
+  return (
+    <SettingsField
+      data-setting-id={modelGroupsSettings.routes.id}
+      data-model-group-reserve-percent
+      title={
+        <label htmlFor={inputId} className="cursor-pointer">
+          {t('modelGroups.settings.reservePercent.title')}
+        </label>
+      }
+      hint={
+        <span id={hintId} className="tabular-nums">
+          {hintText}
+        </span>
+      }
+      action={
+        <div
+          className={cn(
+            'inline-flex h-8 shrink-0 items-center overflow-hidden rounded-lg border bg-[var(--settings-input-bg)] transition-colors duration-[var(--motion-fast)] ease-[var(--motion-ease-out)] focus-within:ring-2',
+            outOfRange
+              ? 'border-[var(--error-border)] focus-within:border-[var(--error-fg)] focus-within:ring-[var(--error-fg)]'
+              : 'border-[var(--settings-input-border)] focus-within:border-[var(--text-tertiary-stone)] focus-within:ring-[var(--focus-ring-soft)]',
+          )}
+        >
+          <button
+            type="button"
+            data-settings-search-action="Decreases the minimum remaining quota reserve by one percent"
+            aria-label={t('modelGroups.settings.reservePercent.decrease')}
+            disabled={stepperBase <= 0}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => stepBy(-1)}
+            className="flex h-full w-7 items-center justify-center border-r border-[var(--border-default)] text-[var(--text-secondary)] outline-none transition-colors enabled:hover:bg-[var(--surface-chip)] enabled:hover:text-[var(--text-primary)] focus-visible:bg-[var(--surface-chip)] disabled:opacity-40"
+          >
+            <Minus size={12} aria-hidden />
+          </button>
+          <input
+            id={inputId}
+            type="text"
+            inputMode="numeric"
+            maxLength={3}
+            data-setting-id={modelGroupsSettings.routes.id}
+            data-model-group-reserve-percent-input
+            data-settings-search-action="Sets the minimum remaining quota percentage that stops this route from using a source"
+            aria-invalid={outOfRange || undefined}
+            aria-describedby={outOfRange ? `${hintId} ${errorId}` : hintId}
+            value={draft}
+            onFocus={() => {
+              cancellingRef.current = false;
+              setEditing(true);
+            }}
+            onChange={(event) => handleInputChange(event.currentTarget.value)}
+            onBlur={() => {
+              setEditing(false);
+              if (cancellingRef.current) {
+                cancellingRef.current = false;
+                return;
+              }
+              if (dragPointerIdRef.current !== null) return;
+              commitDraft();
+            }}
+            onKeyDown={handleInputKeyDown}
+            className="h-full w-10 bg-transparent pr-0.5 pl-1 text-right text-13 font-medium tabular-nums text-[var(--text-primary)] outline-none"
+          />
+          <span aria-hidden className="pr-2 pl-0.5 text-12 text-[var(--text-secondary)] select-none">%</span>
+          <button
+            type="button"
+            data-settings-search-action="Increases the minimum remaining quota reserve by one percent"
+            aria-label={t('modelGroups.settings.reservePercent.increase')}
+            disabled={stepperBase >= MAX_MODEL_GROUP_RESERVE_PERCENT}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => stepBy(1)}
+            className="flex h-full w-7 items-center justify-center border-l border-[var(--border-default)] text-[var(--text-secondary)] outline-none transition-colors enabled:hover:bg-[var(--surface-chip)] enabled:hover:text-[var(--text-primary)] focus-visible:bg-[var(--surface-chip)] disabled:opacity-40"
+          >
+            <Plus size={12} aria-hidden />
+          </button>
+        </div>
+      }
+    >
+      <div className="flex flex-col gap-2.5">
+        {outOfRange && (
+          <p id={errorId} role="alert" className="text-12 leading-[1.4] text-[var(--error-fg)]">
+            {t('modelGroups.settings.reservePercent.rangeError')}
+          </p>
+        )}
+        <div className="flex flex-col gap-1">
+          <Slider
+            data-setting-id={modelGroupsSettings.routes.id}
+            data-settings-search-action="Drags to adjust the minimum remaining quota percentage for this route"
+            value={[displayPercent]}
+            min={0}
+            max={MAX_MODEL_GROUP_RESERVE_PERCENT}
+            step={1}
+            aria-label={t('modelGroups.settings.reservePercent.sliderAria')}
+            aria-describedby={hintId}
+            aria-valuetext={
+              displayPercent === 0
+                ? t('modelGroups.settings.reservePercent.off')
+                : t('modelGroups.settings.reservePercent.option', { percent: displayPercent })
+            }
+            onPointerDown={(event) => {
+              if (event.button === 0 && event.isPrimary !== false && dragPointerIdRef.current === null) {
+                dragPointerIdRef.current = event.pointerId;
+                dragStartValueRef.current = displayPercent;
+                dragStartedDirtyRef.current = draftDirtyRef.current;
+                if (draftDirtyRef.current) setDragValue(displayPercent);
+              }
+            }}
+            onPointerUp={(event) => {
+              if (dragPointerIdRef.current !== event.pointerId) return;
+              const startValue = dragStartValueRef.current;
+              const startedDirty = dragStartedDirtyRef.current;
+              const stillDirty = draftDirtyRef.current;
+              dragPointerIdRef.current = null;
+              dragStartValueRef.current = null;
+              dragStartedDirtyRef.current = false;
+              setDragValue(null);
+              if (stillDirty) {
+                commitDraft();
+                return;
+              }
+              if (startedDirty && startValue !== null && displayPercent === startValue) {
+                commitPercent(displayPercent);
+                return;
+              }
+              if (pendingRef.current === null) {
+                setDraft(String(committedRef.current));
+              }
+            }}
+            onPointerCancel={(event) => {
+              if (dragPointerIdRef.current !== event.pointerId) return;
+              dragPointerIdRef.current = null;
+              dragStartValueRef.current = null;
+              dragStartedDirtyRef.current = false;
+            }}
+            onLostPointerCapture={(event) => {
+              if (dragPointerIdRef.current !== event.pointerId) return;
+              dragPointerIdRef.current = null;
+              dragStartValueRef.current = null;
+              dragStartedDirtyRef.current = false;
+            }}
+            onValueChange={(next) => {
+              const pct = next[0];
+              if (typeof pct !== 'number') return;
+              if (sliderCancellingRef.current) {
+                sliderCancellingRef.current = false;
+                return;
+              }
+              if (dragPointerIdRef.current === null) return;
+              draftDirtyRef.current = false;
+              setEditing(false);
+              setDragValue(pct);
+              setDraft(String(pct));
+            }}
+            onValueCommit={(next) => {
+              sliderCancellingRef.current = false;
+              dragPointerIdRef.current = null;
+              dragStartValueRef.current = null;
+              dragStartedDirtyRef.current = false;
+              const pct = next[0];
+              if (typeof pct !== 'number') return;
+              commitPercent(pct);
+            }}
+            onValueCancel={() => {
+              sliderCancellingRef.current = true;
+              dragPointerIdRef.current = null;
+              dragStartValueRef.current = null;
+              dragStartedDirtyRef.current = false;
+              draftDirtyRef.current = false;
+              setDragValue(null);
+              setDraft(String(effectiveCommitted));
+            }}
+          />
+          <div aria-hidden className="grid grid-cols-3 text-11 tabular-nums text-[var(--text-tertiary)]">
+            <span>{t('modelGroups.settings.reservePercent.scaleOff')}</span>
+            <span className="text-center">50%</span>
+            <span className="text-right">{MAX_MODEL_GROUP_RESERVE_PERCENT}%</span>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div
+            role="group"
+            aria-label={t('modelGroups.settings.reservePercent.presetsAria')}
+            className="flex flex-wrap items-center gap-1.5"
+          >
+            {RESERVE_PRESETS.map((preset) => {
+              const active = !outOfRange && displayPercent === preset;
+              const label = preset === 0
+                ? t('modelGroups.settings.reservePercent.presetOff')
+                : preset === RECOMMENDED_MODEL_GROUP_RESERVE_PERCENT
+                  ? t('modelGroups.settings.reservePercent.presetRecommended', { percent: preset })
+                  : `${preset}%`;
+              return (
+                <button
+                  key={preset}
+                  type="button"
+                  aria-pressed={active}
+                  data-reserve-preset={preset}
+                  data-settings-search-action="Applies a quick minimum quota reserve preset for this route"
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => {
+                    cancellingRef.current = false;
+                    setEditing(false);
+                    commitPercent(preset);
+                  }}
+                  className={cn(
+                    'h-[26px] rounded-full border px-2.5 text-12 tabular-nums outline-none transition-colors duration-[var(--motion-fast)] ease-[var(--motion-ease-out)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring-soft)]',
+                    active
+                      ? 'border-transparent bg-[var(--accent-cta-bg)] font-medium text-[var(--surface-on-card)]'
+                      : 'border-[var(--border-default)] bg-[var(--surface-chip)] text-[var(--text-primary)] hover:border-[var(--text-tertiary-stone)]',
+                  )}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </div>
+          {isCustom && !outOfRange && (
+            <span
+              data-reserve-custom-badge
+              className="text-11 tabular-nums text-[var(--text-secondary)]"
+            >
+              {t('modelGroups.settings.reservePercent.customBadge', { percent: displayPercent })}
+            </span>
+          )}
+        </div>
+      </div>
+    </SettingsField>
   );
 }

@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import {
+  COMPOSER_DRAFT_CHANGED_CHANNEL,
   parseAttachmentOssRef,
   type AttachmentIntegrity,
   type ComposerDraftChangedEvent,
@@ -11,7 +12,7 @@ import {
   type ComposerDraftListResult,
   type ComposerDraftMutateResult,
 } from '@cindy/device-link';
-import { activeOwnerScopeKey } from '../../../desktop/src/main/appSessionState.js';
+import { activeOwnerScopeKey, getActiveDataOwnerPushStamp } from '../../../desktop/src/main/appSessionState.js';
 import { getDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 import { createLogger } from '../../../desktop/src/main/logger.js';
 import {
@@ -33,6 +34,11 @@ export type HostDraftAttachmentDownloader = (
 const listeners = new Set<(event: ComposerDraftChangedEvent) => void>();
 const writes = new Set<Promise<unknown>>();
 let captureWriteAdmission: (() => () => void) | undefined;
+let profileRoot: () => string = getUserDataDir;
+
+export function pinHostComposerDraftProfile(root: string): void {
+  profileRoot = () => root;
+}
 
 export function configureHostComposerDraftWrites(capture: () => () => void): void {
   captureWriteAdmission = capture;
@@ -66,7 +72,7 @@ export function configureHostComposerDraftAttachmentDownloader(
 }
 
 const store = createComposerDraftStore({
-  withMediaLock: createMediaPublicationLock(getUserDataDir).withMediaLock,
+  withMediaLock: createMediaPublicationLock(() => profileRoot()).withMediaLock,
   assertMediaAvailable: url => {
     const ref = hostBlobStore.parseBlobUrl(url);
     if (ref && !hostBlobStore.hasContainedBlobSync(ref.hash, ref.ext)) {
@@ -74,7 +80,7 @@ const store = createComposerDraftStore({
     }
   },
   resolveOwnerScope: activeOwnerScopeKey,
-  resolveProfileRoot: getUserDataDir,
+  resolveProfileRoot: () => profileRoot(),
   resolveFilePath: () => ownerScopedPath('composer-drafts.json'),
   hasDataOwner: hasCommittedOwner,
   isBoundaryPending: isOwnerBoundaryPending,
@@ -171,6 +177,12 @@ export function subscribeHostComposerDraftChanges(
   };
 }
 
+export function publishHostComposerDraftChanges(publish: (event: unknown) => void): () => void {
+  return subscribeHostComposerDraftChanges((event) => {
+    publish({ type: 'plugin_push', channel: COMPOSER_DRAFT_CHANGED_CHANNEL, payload: event, ownerStamp: getActiveDataOwnerPushStamp() });
+  });
+}
+
 export function getHostComposerDraft(sessionKey: unknown): Promise<ComposerDraftGetResult> {
   return store.get(sessionKey, true);
 }
@@ -208,5 +220,6 @@ export function getHostProtectedDraftMediaUrlsSync(ownerId: string): string[] {
 export function resetHostComposerDraftsCacheForTest(): void {
   store.resetCache();
   captureWriteAdmission = undefined;
+  profileRoot = getUserDataDir;
   attachmentDownloader = null;
 }

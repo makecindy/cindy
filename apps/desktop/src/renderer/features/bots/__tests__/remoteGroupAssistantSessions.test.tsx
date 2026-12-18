@@ -106,6 +106,8 @@ vi.mock('@/hooks/useCCSessions', () => ({
 }));
 vi.mock('@/features/device-link/remoteProjectsStore', () => ({
   useRemoteProjectSessions: () => state.remoteSessions,
+  useRemoteInitialDiscoverySettled: () => true,
+  useRemoteBootstrapLoadingDeviceIds: () => new Set(),
 }));
 vi.mock('@/features/device-link/refreshRemoteSessions', () => ({
   refreshRemoteDeviceSessions: vi.fn(),
@@ -120,6 +122,7 @@ vi.mock('@/features/cc-agent/hooks/useProjectInfo', () => ({
 }));
 vi.mock('@/state/agentIslandActivity', () => ({
   useAgentIslandActivityMap: () => new Map(),
+  useAgentIslandActivitiesFor: () => new Map(),
   useLocalTurnInboxPolicies: () => state.localInboxPolicies,
 }));
 vi.mock('@/features/cc-agent/hooks/useSessionDisplayRunningState', () => ({

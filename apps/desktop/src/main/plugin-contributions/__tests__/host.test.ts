@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { InstalledGhost } from '../../../shared/ghost';
 import { ghostInstallApprovalToken } from '../../../shared/ghost';
 import { createIpcError } from '../../../shared/ipc-errors';
+import { contributionHandoffMessage } from '../contributionHandoffProofCore';
 import type {
   ContributionOperation,
   SubmissionView,
@@ -46,7 +47,10 @@ const harness = vi.hoisted(() => ({
   orgReviewReads: vi.fn(),
   orgMarkReviewReads: vi.fn(),
 }));
-vi.mock('electron', () => ({ app: { getPath: () => harness.root, get isPackaged() { return harness.packaged; } } }));
+vi.mock('../../i18n.desktop', () => ({ getResolvedMainLocale: () => 'en' }));
+vi.mock('electron', () => ({
+  net: { fetch: async (url: string) => Response.json({ subject, ...await (new URL(url).pathname.endsWith('/plugins') ? harness.list() : harness.detail()) }) },
+  app: { getVersion: () => 'test', getPath: () => harness.root, get isPackaged() { return harness.packaged; } } }));
 vi.mock('../../clientEndpointsService', () => ({ getClientEndpoint: () => harness.pluginEndpoint }));
 vi.mock('../../appSessionState', () => ({
   activeOwnerScopeKey: () => harness.owner,
@@ -112,6 +116,8 @@ vi.mock('../api', () => ({
   ContributionApi: class {
     constructor(private readonly guard?: () => Promise<void>) {}
     readonly owner = harness.owner;
+    assertCurrent = () => { if (this.owner !== harness.owner) throw Error('changed'); };
+    authorize = async () => ({ subject, token: 'test', baseUrl: harness.pluginEndpoint });
     preflight = harness.preflight;
     prepare = async (...args: unknown[]) => { await this.guard?.(); return harness.prepare(...args); };
     operation = harness.operation;
@@ -194,8 +200,8 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 function ownPlugin() {
-  return { pluginId: 'canonical-plugin', ghostId: 'hello', namespace: null, name: 'Hello', icon: null,
-    updatedAt: at, market: { available: false, unavailableReason: 'not_listed', currentRelease: null },
+  return { scope: 'public', description: null, pluginId: 'canonical-plugin', ghostId: 'hello', namespace: null, name: 'Hello', icon: null,
+    updatedAt: at, market: { pluginStatus: 'active', available: false, unavailableReason: 'not_listed', currentRelease: null },
     latestSubmission: null, actions: { canSubmit: true, canViewMarket: false } };
 }
 function ownDetail() {
@@ -450,10 +456,11 @@ describe('community submission', () => {
     await prepareAgain();
     await host.submitContribution('prepared-2');
     expect((await finished('prepared-2')).operation?.status).toBe('succeeded');
-    expect(calls).toEqual(['get', 'commit']);
+    expect(calls).toEqual(['get']);
+    expect(harness.operation.mock.calls).toEqual([['operation-1'], ['operation-1']]);
     expect(harness.prepare).toHaveBeenCalledTimes(1);
     expect(harness.put).toHaveBeenCalledTimes(1);
-    expect(harness.commit).toHaveBeenCalledTimes(2);
+    expect(harness.commit).toHaveBeenCalledTimes(1);
   });
   it.each(['revoked', 'official'] as const)('refuses another write when the pending target becomes %s', async condition => {
     harness.preflight.mockResolvedValue({ ...(await harness.preflight()), target: {
@@ -486,6 +493,34 @@ describe('community submission', () => {
     expect(harness.commit).toHaveBeenCalledTimes(1);
     expect(harness.prepare).toHaveBeenCalledTimes(1);
     expect(pendingRows()).toHaveLength(1);
+  });
+  it('hands Desktop writers to the Host only after an accepted submission settles its journal work', async () => {
+    const query = deferred<ContributionOperation>();
+    harness.operation.mockImplementationOnce(() => query.promise);
+    await host.prepareContribution('hello', 'manual');
+    await host.submitContribution('prepared-1');
+    await vi.waitFor(() => expect(harness.operation).toHaveBeenCalledTimes(1));
+    const keys = crypto.generateKeyPairSync('ed25519');
+    const accountDigest = 'b'.repeat(64);
+    let sealed = false;
+    const sealing = host.contributionWriterHandoff.seal({
+      assertCurrent() {},
+      binding: () => ({ instance: 'host-1', streamId: 'stream-1', connectionGeneration: 1, documentId: 'doc-1',
+        windowRole: 'main', dataOwnerId: 'owner-1', ownerGeneration: 1 }),
+      signContributionHandoff: unsigned => crypto.sign(null, Buffer.from(contributionHandoffMessage(unsigned)), keys.privateKey).toString('base64url'),
+    }, { accountDigest, profile: 'profile-1' }, 'C'.repeat(43)).then(receipt => { sealed = true; return receipt; });
+    await expect(prepareAgain()).rejects.toThrow('Contribution writes moved to the execution Host');
+    await expect(host.discardContribution('prepared-1')).rejects.toThrow('Contribution writes moved to the execution Host');
+    await new Promise(resolve => setImmediate(resolve));
+    expect(sealed).toBe(false);
+    expect(host.contributionWriterHandoff.current().state).toBe('sealing');
+    query.resolve(operation('succeeded'));
+    const receipt = await sealing;
+    expect(host.contributionTransferStatus('prepared-1').stage).toBe('complete');
+    expect(pendingRows()).toEqual([]);
+    expect(harness.commit).toHaveBeenCalledTimes(1);
+    expect(host.contributionWriterHandoff.handback({ version: 1, handoffId: receipt.handoffId, instance: 'host-1', drained: true })).toBe(true);
+    await prepareAgain();
   });
   it('keeps duplicate clicks on the same active submission instead of starting another upload', async () => {
     const gate = deferred<ReturnType<typeof uploadResponse>>();
@@ -898,7 +933,7 @@ describe('author installation projection', () => {
   it('shows page permissions in a stored submission with a historical height hint', async () => {
     harness.detail.mockResolvedValue({
       ...ownDetail(), plugin: { ...ownPlugin(), latestSubmission: submission() },
-      latestSubmissionContent: { manifest: { schemaVersion: 3, minCindyVersion: '0.1.122-beta',
+      latestSubmissionContent: { icon: null, manifestView: {}, manifest: { schemaVersion: 3, minCindyVersion: '0.1.122-beta',
         id: 'hello', name: 'Hello', version: '1.0.0', entry: 'main.js',
         tools: [{ name: 'open', description: 'Open' }],
         mcpApps: { ui: { resources: [{ uri: 'ui://form', file: 'form.html', initialHeight: '240' }],
@@ -920,7 +955,7 @@ describe('author installation projection', () => {
     harness.list.mockResolvedValue({ plugins: [ownPlugin()], nextCursor: null, queriedAt: at });
     const [legacy] = (await host.listMyPlugins({ query: '', filter: 'all' })).plugins;
     expect(legacy.market.reason).toBeNull();
-    expect(legacy.description).toBeUndefined();
+    expect(legacy.description).toBeNull();
   });
   async function localView() {
     harness.list.mockResolvedValue({ plugins: [ownPlugin()], nextCursor: null, queriedAt: at });
@@ -1022,5 +1057,35 @@ describe('author installation projection', () => {
       ...ownPlugin(), actions: { canSubmit: false, canViewMarket: false },
     } });
     await expect(host.prepareContribution('hello', 'manual')).rejects.toThrow('PERMISSION_DENIED');
+  });
+  it('rejects revoked callers before cancelPluginReview sends release list requests', async () => {
+    const { net } = await import('electron');
+    const fetchSpy = vi.spyOn(net, 'fetch');
+    const target = { releaseId: 'release-1', sha256: revision.sha256, revision: at };
+    try {
+      await expect(host.cancelPluginReview(
+        'canonical-plugin',
+        target,
+        async () => { throw createIpcError('PERMISSION_DENIED', 'caller revoked'); },
+      )).rejects.toThrow('caller revoked');
+      expect(fetchSpy).not.toHaveBeenCalled();
+
+      fetchSpy.mockResolvedValueOnce(Response.json({
+        subject,
+        queriedAt: at,
+        releases: [],
+        nextCursor: 'page-2',
+      }));
+      await expect(host.cancelPluginReview(
+        'canonical-plugin',
+        target,
+        async () => {
+          if (fetchSpy.mock.calls.length >= 1) throw createIpcError('PERMISSION_DENIED', 'caller revoked mid-pagination');
+        },
+      )).rejects.toThrow('caller revoked mid-pagination');
+      expect(fetchSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 });

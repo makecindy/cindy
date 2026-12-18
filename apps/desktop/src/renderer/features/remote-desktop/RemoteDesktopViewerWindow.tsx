@@ -42,7 +42,7 @@ import {
   DesktopViewerController,
   type ViewerSnapshot,
 } from './viewerController';
-import { Select } from '@/components/ui/select';
+import { Select, type SelectProps } from '@/components/ui/select';
 import { Button } from '@/components/ui/button';
 import { FormField } from '@/components/ui/form-field';
 import { SegmentedControl } from '@/components/ui/segmented-control';
@@ -86,6 +86,8 @@ const ROUTE_LABELS = {
   relay: 'remoteDesktop.viewer.routeRelay',
 } as const satisfies Record<RemoteDesktopConnectionRoute, string>;
 
+type ViewerSelectSlot = 'toolbarDisplay' | 'panelDisplay' | 'panelResolution' | 'panelIdleLock';
+
 export function RemoteDesktopViewerWindow() {
   const { t } = useTranslation();
   const { isMac, isFullscreen } = useMacFullscreen();
@@ -98,9 +100,13 @@ export function RemoteDesktopViewerWindow() {
   const [settings, setSettings] = useState<
     'display' | 'resolution' | 'clipboard' | 'security' | null
   >(null),
-    [selectOpen, setSelectOpen] = useState(false),
+    [openSelects, setOpenSelects] = useState<Partial<Record<ViewerSelectSlot, true>>>({}),
     [notice, setNotice] = useState<string | null>(null),
     [closeGeneration, setCloseGeneration] = useState<number | null>(null);
+  const selectOpen = Object.keys(openSelects).length > 0;
+  const clearOpenSelects = useCallback(() => {
+    setOpenSelects((current) => (Object.keys(current).length > 0 ? {} : current));
+  }, []);
   const [toolbarRevealed, setToolbarRevealed] = useState(false);
   const [systemInset, setSystemInset] = useState(0);
   const [modes, setModes] = useState<RemoteDesktopDisplayMode[]>([]);
@@ -119,6 +125,17 @@ export function RemoteDesktopViewerWindow() {
   }, [clipboardNotice, clipboardNoticeVersion, t]);
   const clipboardAttempt = useRef(0);
   const handoffView = !!state?.target?.handoff;
+  const showClipboardPanel =
+    handoffView ||
+    Boolean(
+      state?.ready &&
+        state.caps &&
+        !state.caps.clipboardSync &&
+        (state.caps.clipboardText || state.caps.clipboardContent),
+    );
+  useEffect(() => {
+    if (!showClipboardPanel && settings === 'clipboard') setSettings(null);
+  }, [showClipboardPanel, settings]);
   const pasteFailure = state?.pasteFailure;
   useEffect(() => {
     if (pasteFailure) setNotice(t(clipboardFailureKey(new Error(pasteFailure.code), 'paste')));
@@ -145,7 +162,7 @@ export function RemoteDesktopViewerWindow() {
   const requestClose = useCallback(() => {
     controller.current?.releaseInput();
     setSettings(null);
-    setSelectOpen(false);
+    clearOpenSelects();
     if (!latestState.current?.ready) {
       const owner = generation.current;
       void controller.current?.close().catch(() => {
@@ -155,7 +172,7 @@ export function RemoteDesktopViewerWindow() {
       return;
     }
     setCloseGeneration(generation.current);
-  }, []);
+  }, [clearOpenSelects]);
   useEffect(() => {
     setToolbarRevealed(false);
     setSystemInset(0);
@@ -184,7 +201,7 @@ export function RemoteDesktopViewerWindow() {
       if (value.generation !== generation.current || !value.active) {
         setCloseGeneration(null);
         setSettings(null);
-        setSelectOpen(false);
+        clearOpenSelects();
         setNotice(null);
         setModes([]);
         if (!value.active) (document.activeElement as HTMLElement | null)?.blur();
@@ -235,14 +252,40 @@ export function RemoteDesktopViewerWindow() {
       controller.current?.dispose();
       controller.current = null;
     };
-  }, [api, requestClose]);
+  }, [api, clearOpenSelects, requestClose]);
   const desktop = !state?.target?.handoff && !state?.target?.screen;
+  const stopped = state?.status === 'stopped';
+  const privacyFailed = desktop &&
+    (state?.error === 'privacyStartFailed' || state?.error === 'privacyStartTimeout');
+  const privacyStartUnsupported =
+    desktop &&
+    state?.error === 'privacyStartFailed' &&
+    state.privacyStartUnsupported === true;
+  const connectionLabel = state?.error
+    ? 'remoteDesktop.disconnected'
+    : state?.status === 'privacyStarting'
+      ? 'remoteDesktop.privacyStarting'
+      : state?.status === 'reconnecting'
+        ? 'remoteDesktop.reconnecting'
+        : 'remoteDesktop.connecting';
   const windowDisplay = desktop && supportsWindowDisplay(state?.caps);
   const systemModes =
     desktop && !windowDisplay && state?.caps?.displayModes && state.caps.resolutionRestore;
   const sourceDisplay = state?.caps?.displays.find((item) => item.id === state.displayId);
   const display = state?.fittedDisplay ?? sourceDisplay;
-  const multipleDisplays = !state?.target?.handoff && (state?.caps?.displays.length ?? 0) > 1;
+  const multipleDisplays =
+    !state?.target?.handoff && !state?.target?.screen && (state?.caps?.displays.length ?? 0) > 1;
+  const displayOptions =
+    state?.caps?.displays.map((item, index) => ({
+      value: item.id,
+      label: item.name?.trim() || t('remoteDesktop.displayNumber', { number: index + 1 }),
+    })) ?? [];
+  const selectDisplay = (value: string) => {
+    if (value === state?.displayId) return;
+    setModes([]);
+    setSettings(null);
+    controller.current?.selectDisplay(value);
+  };
   const editing = settings === 'resolution' && windowDisplay && !!state?.ready && !!display;
   const customTrigger = useRef<HTMLButtonElement>(null);
   const wasEditing = useRef(false);
@@ -251,8 +294,13 @@ export function RemoteDesktopViewerWindow() {
     wasEditing.current = editing;
   }, [editing, settings]);
   useEffect(() => {
-    if (settings === 'resolution' && !editing) setSettings('display');
-  }, [settings, editing]);
+    if (stopped) {
+      setCloseGeneration(null);
+      setSettings(null);
+      clearOpenSelects();
+      setNotice(null);
+    } else if (settings === 'resolution' && !editing) setSettings('display');
+  }, [clearOpenSelects, settings, editing, stopped]);
   const resolutionMode = state?.fittedDisplay?.fixed
     ? 'fixed'
     : state?.fittedDisplay
@@ -290,10 +338,17 @@ export function RemoteDesktopViewerWindow() {
       return current === panel || (current === 'resolution' && panel === 'display') ? null : current;
     });
   };
-  const onSelectOpenChange = (open: boolean) => {
-    setSelectOpen(open);
+  const onSelectOpenChange = useCallback((slot: ViewerSelectSlot, open: boolean) => {
+    setOpenSelects((current) => {
+      if (open) return current[slot] ? current : { ...current, [slot]: true };
+      if (!current[slot]) return current;
+      const next = { ...current };
+      delete next[slot];
+      return next;
+    });
     if (open) controller.current?.releaseInput();
-  };
+  }, []);
+  const windowTarget = state?.caps?.displays.find((display) => display.id === state.windowTarget);
   const workspaceAction = (action: 'workspaceLeft' | 'workspaceRight' | 'omarchyMenu') => {
     const owner = generation.current;
     void controller.current?.workspaceAction(action).catch(() => {
@@ -327,7 +382,9 @@ export function RemoteDesktopViewerWindow() {
             : `${Math.round(state.receiveRate / 1000)} KB/s`}
       </span>
       {state.latency !== null && (
-        <span className="remote-viewer-latency"> · {Math.round(state.latency)} ms</span>
+        <span className="remote-viewer-latency">
+          {' · '}{t('remoteDesktop.networkRoundTrip', { value: Math.round(state.latency) })}
+        </span>
       )}
       {quality && <span className="remote-viewer-quality"> · {quality}</span>}
     </span>
@@ -336,7 +393,9 @@ export function RemoteDesktopViewerWindow() {
   const exitHintKey = coversOnExit
     ? 'remoteDesktop.lockOnExitHintPrivacy'
     : 'remoteDesktop.lockOnExitHint';
-  const preference = (key: 'privacyScreen' | 'hostMute' | 'clipboardSync' | 'lockOnExit') =>
+  const privacyStartUnavailable =
+    state?.caps?.platform === 'win32' && state.caps.privacyScreenOnStart !== true && !state.safety.privacyActive;
+  const preference = (key: 'privacyScreen' | 'hostMute' | 'lockOnExit') =>
     state && (
       <div className="remote-viewer-preference" key={key}>
         <label htmlFor={`viewer-${key}`}>
@@ -357,7 +416,7 @@ export function RemoteDesktopViewerWindow() {
           {t(
             !state.ready
               ? 'remoteDesktop.loadingSettings'
-              : !state.caps?.[key]
+              : !state.caps?.[key] || (key === 'privacyScreen' && privacyStartUnavailable)
                 ? 'remoteDesktop.settingUnsupported'
                 : key === 'privacyScreen' && state.safety.privacyActive
                   ? 'remoteDesktop.privacyActive'
@@ -416,7 +475,7 @@ export function RemoteDesktopViewerWindow() {
                   )
                 : state?.ready && state.controlling
                   ? t('remoteDesktop.controlling')
-                  : t('remoteDesktop.connecting')}
+                  : t(connectionLabel)}
             </span>
             {state?.ready && (
               <span className="remote-viewer-toolbar-network">
@@ -434,7 +493,27 @@ export function RemoteDesktopViewerWindow() {
             )}
           </div>
         </div>
-        {!state?.target?.handoff && (
+        {!stopped && multipleDisplays && (
+          <div
+            className="remote-viewer-display-group"
+            role="group"
+            aria-label={t('remoteDesktop.display')}
+          >
+            <Monitor className="remote-viewer-display-icon" size={14} aria-hidden="true" />
+            <ViewerSelect
+              slot="toolbarDisplay"
+              label={t('remoteDesktop.display')}
+              size="inline"
+              className="remote-viewer-display-select"
+              disabled={state?.controlPending}
+              value={state?.displayId ?? ''}
+              options={displayOptions}
+              onValueChange={selectDisplay}
+              onSlotOpenChange={onSelectOpenChange}
+            />
+          </div>
+        )}
+        {!stopped && !state?.target?.handoff && (
           <div
             className="remote-viewer-toolgroup"
             role="group"
@@ -496,7 +575,7 @@ export function RemoteDesktopViewerWindow() {
             )}
           </div>
         )}
-        <div className="remote-viewer-zoom-group" role="group" aria-label={t('remoteDesktop.fit')}>
+        {!stopped && <div className="remote-viewer-zoom-group" role="group" aria-label={t('remoteDesktop.fit')}>
           <ViewerTool
             label={t('remoteDesktop.zoomOut')}
             disabled={!state?.ready}
@@ -528,8 +607,8 @@ export function RemoteDesktopViewerWindow() {
           >
             <ZoomIn size={18} />
           </ViewerTool>
-        </div>
-        <div
+        </div>}
+        {!stopped && <div
           className="remote-viewer-panels"
           role="group"
           aria-label={t('remoteDesktop.viewer.settings')}
@@ -567,19 +646,16 @@ export function RemoteDesktopViewerWindow() {
               <div className="flex min-w-0 items-center gap-2">
                 <Monitor className="shrink-0 text-[var(--text-secondary)]" size={16} />
                 {multipleDisplays ? (
-                  <Select
+                  <ViewerSelect
+                    slot="panelDisplay"
                     label={t('remoteDesktop.display')}
                     size="inline"
                     className="-ml-1 min-w-0 shrink rounded-lg text-13 font-medium"
+                    disabled={state?.controlPending}
                     value={state?.displayId ?? ''}
-                    options={
-                      state?.caps?.displays.map((display) => ({
-                        value: display.id,
-                        label: display.name,
-                      })) ?? []
-                    }
-                    onValueChange={(value) => controller.current?.selectDisplay(value)}
-                    onOpenChange={onSelectOpenChange}
+                    options={displayOptions}
+                    onValueChange={selectDisplay}
+                    onSlotOpenChange={onSelectOpenChange}
                   />
                 ) : (
                   <span className="truncate text-13 font-medium">
@@ -671,6 +747,32 @@ export function RemoteDesktopViewerWindow() {
                 )}
               </div>
             )}
+            {state?.caps?.windowDisplay && !state.window && !state.screen && (
+              <div className="remote-viewer-panel-section">
+                <label className="remote-viewer-toggle-row" htmlFor="viewer-follow-window">
+                  <span>{t('remoteDesktop.followWindow')}</span>
+                  <Switch
+                    id="viewer-follow-window"
+                    checked={state.followWindow !== false}
+                    disabled={displayDisabled}
+                    onCheckedChange={(enabled) => controller.current?.setFollowWindow(enabled)}
+                  />
+                </label>
+                <Button
+                  variant="secondary"
+                  disabled={displayDisabled}
+                  onClick={async () => {
+                    const owner = generation.current;
+                    setSettings(null);
+                    const moved = await controller.current?.moveWindowHere();
+                    if (owner === generation.current && !moved)
+                      setNotice(t('remoteDesktop.moveWindowFailed'));
+                  }}
+                >
+                  {t('remoteDesktop.moveWindowHere')}
+                </Button>
+              </div>
+            )}
             {state?.caps?.videoSettings && (
               <div className="remote-viewer-panel-section">
                 <FormField label={t('remoteDesktop.viewer.fps')} className="remote-viewer-field">
@@ -726,8 +828,9 @@ export function RemoteDesktopViewerWindow() {
                 className="remote-viewer-field remote-viewer-field-wide"
               >
                 {(control) => (
-                  <Select
+                  <ViewerSelect
                     {...control}
+                    slot="panelResolution"
                     className="w-full"
                     label={t('remoteDesktop.viewer.resolution')}
                     disabled={!state?.controlling || state.controlPending}
@@ -755,7 +858,7 @@ export function RemoteDesktopViewerWindow() {
                             setNotice(t('remoteDesktop.viewer.settingsFailed'));
                         });
                     }}
-                    onOpenChange={onSelectOpenChange}
+                    onSlotOpenChange={onSelectOpenChange}
                   />
                 )}
               </FormField>
@@ -814,51 +917,53 @@ export function RemoteDesktopViewerWindow() {
               {network}
             </div>
           </ViewerPanel>
-          <ViewerPanel
-            label={t('remoteDesktop.viewer.clipboardPanel')}
-            icon={<Clipboard size={16} />}
-            open={settings === 'clipboard'}
-            restoreFocus={() => activePanel.current === null}
-            onOpenChange={(open) => openPanel('clipboard', open)}
-          >
-            {!handoffView && preference('clipboardSync')}
-            {state && (
-              <>
-                {(handoffView || state.caps?.clipboardText || state.caps?.clipboardContent) && (
-                  <div className="flex gap-2">
-                    {(handoffView ? (['paste'] as const) : (['copy', 'paste'] as const)).map((action) => (
-                      <Button
-                        key={action}
-                        variant="secondary"
-                        disabled={!state.controlling || state.closing}
-                        onClick={() => {
-                          const attempt = ++clipboardAttempt.current;
-                          setNotice(null);
-                          void controller.current?.clipboard(action).catch((error) => {
-                            if (
-                              attempt === clipboardAttempt.current &&
-                              !(error instanceof Error && error.message === 'DESKTOP_STOPPED')
-                            )
-                              setNotice(t(clipboardFailureKey(error, action)));
-                          });
-                        }}
-                      >
-                        {t(`remoteDesktop.${action}`)}
-                      </Button>
-                    ))}
-                  </div>
-                )}
-                {state.safety.clipboardProgress !== null && (
-                  <progress
-                    aria-label={t('remoteDesktop.clipboardSync')}
-                    max={1}
-                    value={state.safety.clipboardProgress}
-                  />
-                )}
-              </>
-            )}
-            {!handoffView && <p>{t('remoteDesktop.viewer.clipboardShortcutHint')}</p>}
-          </ViewerPanel>
+          {showClipboardPanel && (
+            <ViewerPanel
+              label={t('remoteDesktop.viewer.clipboardPanel')}
+              icon={<Clipboard size={16} />}
+              open={settings === 'clipboard'}
+              restoreFocus={() => activePanel.current === null}
+              onOpenChange={(open) => openPanel('clipboard', open)}
+            >
+              {state && (
+                <>
+                  {(handoffView || state.caps?.clipboardText || state.caps?.clipboardContent) && (
+                    <div className="flex gap-2">
+                      {(handoffView ? (['paste'] as const) : (['copy', 'paste'] as const)).map(
+                        (action) => (
+                          <Button
+                            key={action}
+                            variant="secondary"
+                            disabled={!state.controlling || state.closing}
+                            onClick={() => {
+                              const attempt = ++clipboardAttempt.current;
+                              setNotice(null);
+                              void controller.current?.clipboard(action).catch((error) => {
+                                if (
+                                  attempt === clipboardAttempt.current &&
+                                  !(error instanceof Error && error.message === 'DESKTOP_STOPPED')
+                                )
+                                  setNotice(t(clipboardFailureKey(error, action)));
+                              });
+                            }}
+                          >
+                            {t(`remoteDesktop.${action}`)}
+                          </Button>
+                        ),
+                      )}
+                    </div>
+                  )}
+                  {state.safety.clipboardProgress !== null && (
+                    <progress
+                      aria-label={t('remoteDesktop.clipboardSync')}
+                      max={1}
+                      value={state.safety.clipboardProgress}
+                    />
+                  )}
+                </>
+              )}
+            </ViewerPanel>
+          )}
           <ViewerPanel
             label={t('remoteDesktop.viewer.securityPanel')}
             icon={<Shield size={16} />}
@@ -879,8 +984,9 @@ export function RemoteDesktopViewerWindow() {
                 }
               >
                 {(field) => (
-                  <Select
+                  <ViewerSelect
                     {...field}
+                    slot="panelIdleLock"
                     label={t('remoteDesktop.idleLock')}
                     value={String(
                       state?.preferences.idleTimeoutMinutes ?? REMOTE_DESKTOP_DEFAULT_IDLE_MINUTES,
@@ -896,7 +1002,7 @@ export function RemoteDesktopViewerWindow() {
                     onValueChange={(value) =>
                       void controller.current?.preference({ idleTimeoutMinutes: Number(value) })
                     }
-                    onOpenChange={onSelectOpenChange}
+                    onSlotOpenChange={onSelectOpenChange}
                   />
                 )}
               </FormField>
@@ -960,7 +1066,7 @@ export function RemoteDesktopViewerWindow() {
               )}
             </div>
           </ViewerPanel>
-        </div>
+        </div>}
         {!isMac && <WindowControls onClose={requestClose} />}
       </header>
       <div ref={root} className="remote-viewer-content">
@@ -994,23 +1100,34 @@ export function RemoteDesktopViewerWindow() {
             !state.controlling ||
             state.error ||
             state.status === 'reconnecting') && (
-            <div className="remote-viewer-connection" role="status">
+            <div className="remote-viewer-connection" data-privacy-failed={privacyFailed || undefined} role="status">
+              {stopped && state.error !== 'disconnected' && (
+                <span>{t('remoteDesktop.disconnected')}</span>
+              )}
               <span>
                 {state?.error
                   ? t(
                       state.error === 'connectionBusy' && state.caps?.connectionTakeover
                         ? 'remoteDesktop.connectionBusyTakeover'
-                        : `remoteDesktop.${state.error}`,
+                        : privacyStartUnsupported
+                          ? 'remoteDesktop.privacyStartUnsupported'
+                          : `remoteDesktop.${state.error}`,
                     )
                   : t(
-                      state?.controlPending
+                      state?.controlPending && state.status !== 'reconnecting'
                         ? 'remoteDesktop.viewer.controlPending'
-                        : state?.status === 'reconnecting'
-                          ? 'remoteDesktop.reconnecting'
-                          : 'remoteDesktop.connecting',
+                        : connectionLabel,
                     )}
               </span>
-              {state?.error && (
+              {privacyFailed && (
+                <span className="remote-viewer-connection-hint">
+                  {t('remoteDesktop.privacyConnectWithoutHint')}
+                </span>
+              )}
+              {stopped && state.error === 'disconnected' && (
+                <span>{t('settings.devices.toast.remoteSessionEnded')}</span>
+              )}
+              {state?.error && !stopped && (
                 <Button
                   variant="secondary"
                   className={action}
@@ -1023,7 +1140,16 @@ export function RemoteDesktopViewerWindow() {
                   )}
                 </Button>
               )}
-              {state?.error === 'permissionHint' && (
+              {privacyFailed && (
+                <Button
+                  variant="secondary"
+                  className={action}
+                  onClick={() => void controller.current?.preference({ privacyScreen: false })}
+                >
+                  {t('remoteDesktop.connectWithoutPrivacy')}
+                </Button>
+              )}
+              {!stopped && state?.error === 'permissionHint' && (
                 <Button
                   variant="secondary"
                   className={action}
@@ -1046,7 +1172,14 @@ export function RemoteDesktopViewerWindow() {
         <span className="sr-only" role="status">
           {state?.safety.privacyActive ? t('remoteDesktop.privacyActive') : ''}
         </span>
-        {(notice || persistentSafetyNotice) && (
+        {windowTarget && state?.controlling && !notice && !persistentSafetyNotice && (
+          <div className="remote-viewer-feedback" role="status">
+            <Button variant="secondary" onClick={() => controller.current?.selectDisplay(windowTarget.id)}>
+              {t('remoteDesktop.windowOnDisplay', { display: windowTarget.name })}
+            </Button>
+          </div>
+        )}
+        {!stopped && (notice || persistentSafetyNotice) && (
           <div className="remote-viewer-feedback" role="status">
             <span>{notice ?? t(`remoteDesktop.${persistentSafetyNotice}`)}</span>
             {!notice && persistentSafetyNotice && (
@@ -1070,7 +1203,7 @@ export function RemoteDesktopViewerWindow() {
       </div>
       <ToastContainer />
       <ConfirmDialog
-        open={closeGeneration !== null}
+        open={!stopped && closeGeneration !== null}
         onOpenChange={(open) => {
           if (!open) setCloseGeneration(null);
         }}
@@ -1211,6 +1344,18 @@ function SettingHelp({ text }: { text: string }) {
       </Button>
     </Tip>
   );
+}
+
+function ViewerSelect({
+  slot,
+  onSlotOpenChange,
+  ...props
+}: Omit<SelectProps, 'onOpenChange'> & {
+  slot: ViewerSelectSlot;
+  onSlotOpenChange(slot: ViewerSelectSlot, open: boolean): void;
+}) {
+  useLayoutEffect(() => () => onSlotOpenChange(slot, false), [onSlotOpenChange, slot]);
+  return <Select {...props} onOpenChange={(open) => onSlotOpenChange(slot, open)} />;
 }
 
 function ViewerPanel({

@@ -64,6 +64,11 @@ type PendingRefinement = {
   result?: RefinementResult;
 };
 
+export type VoiceInputStopOptions = {
+  refinementDeadlineMs?: number;
+  stableWaitMs?: number;
+};
+
 type VoiceInputControllerOptions = {
   asr: AsrProvider;
   refiner?: DictationRefiner;
@@ -114,6 +119,8 @@ export class VoiceInputController {
   private lastSoundAt = 0;
   private lastTranscriptChangeAt = 0;
   private pauseRefinement?: PendingRefinement;
+  private pauseTimer?: ReturnType<typeof setTimeout>;
+  private preparedStopRefinement?: PendingRefinement;
   private lastPauseAttemptRaw = '';
   private frozenSegments: FrozenRefinedSegment[] = [];
   private liveRefinementPreview?: { basedOnText: string; text: string };
@@ -134,6 +141,7 @@ export class VoiceInputController {
   private speechActivitySeen = false;
   private pendingStableResolvers: Array<(text: string | undefined) => void> = [];
   private currentRunCancelled = false;
+  private asrStarted = false;
   private lastAsrSignalAt = 0;
   private audioMsSinceLastSignal = 0;
   private voicedAudioMsSinceLastSignal = 0;
@@ -190,6 +198,7 @@ export class VoiceInputController {
     this.firstAudioChunkSeen = false;
     this.speechActivitySeen = false;
     this.currentRunCancelled = false;
+    this.asrStarted = false;
     this.lastAsrSignalAt = performance.now();
     this.audioMsSinceLastSignal = 0;
     this.voicedAudioMsSinceLastSignal = 0;
@@ -216,6 +225,12 @@ export class VoiceInputController {
 
     try {
       await this.asr.start();
+      if (gateRunId === this.runId && !this.currentRunCancelled) {
+        this.asrStarted = true;
+        if (!this.everSawAsrSignal) {
+          this.lastAsrSignalAt = performance.now();
+        }
+      }
       return this.runId;
     } catch (error) {
       this.fail(error instanceof Error ? error.message : String(error));
@@ -262,15 +277,26 @@ export class VoiceInputController {
     this.asr.appendAudio(chunk, trace);
   }
 
-  async stop(): Promise<void> {
+  prepareStopRefinement(): void {
+    if (this.state !== 'listening' || !this.asrStarted || this.latestTranscriptSource !== 'stable') return;
+    if (this.sessionRotationInFlight || this.networkRecoveryInFlight || this.preparedStopRefinement) return;
+    this.preparedStopRefinement = this.startOptimisticRefinement(this.runId);
+  }
+
+  async stop(options?: VoiceInputStopOptions): Promise<void> {
     if (this.state !== 'listening') return;
     const runId = this.runId;
+    const stableWaitMs = options?.stableWaitMs ?? this.stableWaitMs;
+    const refinementDeadlineMs = options?.refinementDeadlineMs;
+    const skipRefinement = refinementDeadlineMs === 0;
     this.stopStallWatchdog();
     this.setState('submitting');
     this.logger.record({ type: 'stop_clicked', runId, at: Date.now() });
     if (this.audioGate) await this.audioGate.finish().catch(() => undefined);
     if (runId !== this.runId || this.leftSubmittingState()) return;
-    const optimisticRefinement = this.startOptimisticRefinement(runId);
+    const optimisticRefinement = skipRefinement ? undefined
+      : this.preparedStopRefinement ?? this.startOptimisticRefinement(runId);
+    this.preparedStopRefinement = undefined;
     const interrupted = (): boolean => {
       if (runId !== this.runId) return true;
       if (!this.currentRunCancelled) return false;
@@ -282,7 +308,7 @@ export class VoiceInputController {
     try {
       await this.asr.flushAudio();
       if (interrupted()) return;
-      if (!this.leftSubmittingState()) stable = await this.waitForStable(this.stableWaitMs);
+      if (!this.leftSubmittingState()) stable = await this.waitForStable(stableWaitMs);
       if (interrupted()) return;
       if (!this.leftSubmittingState() && !normalizeSubmittedText(stable || this.latestTranscript)
         && this.speechActivitySeen && this.retryEmptyTranscript && this.asr.recover
@@ -351,7 +377,7 @@ export class VoiceInputController {
     this.transcriptEmitted = Boolean(range);
     this.logger.record({ type: 'submitted', runId, at: Date.now(), text, source });
 
-    if (this.refiner && range) {
+    if (this.refiner && range && !skipRefinement) {
       let refinement: PendingRefinement;
       if (optimisticRefinement?.text === text) {
         refinement = optimisticRefinement;
@@ -388,7 +414,7 @@ export class VoiceInputController {
         });
       }
       this.setState('refining');
-      void this.finishRefinement(runId, segment, range, refinement);
+      void this.finishRefinement(runId, segment, range, refinement, refinementDeadlineMs);
     } else {
       this.discardRefinement(runId, optimisticRefinement, 'no_editable_range');
       this.setState('done');
@@ -433,7 +459,7 @@ export class VoiceInputController {
   }
 
   async cancel(): Promise<void> {
-    if (!this.runId) return;
+    if (!this.runId || this.currentRunCancelled) return;
     const runId = this.runId;
     this.currentRunCancelled = true;
     this.audioGate?.abort();
@@ -586,7 +612,8 @@ export class VoiceInputController {
     const rawText = normalizeSubmittedText(text);
     this.unwindFrozenSegments(rawText);
     const preview = this.liveRefinementPreview;
-    if (preview && rawText.startsWith(preview.basedOnText)) {
+    const usedRefinementPreview = Boolean(preview && rawText.startsWith(preview.basedOnText));
+    if (preview && usedRefinementPreview) {
       const rawTail = rawText.slice(preview.basedOnText.length).trim();
       normalized = rawTail
         ? joinRefinedSegments(
@@ -595,7 +622,6 @@ export class VoiceInputController {
           rawTail,
         )
         : preview.text;
-      source = 'refinement';
     }
     const reason: VoiceInputDraftReason = source === 'refinement'
       ? 'refinement_preview'
@@ -605,7 +631,7 @@ export class VoiceInputController {
       source: 'mic',
       status: 'draft',
       text: normalized,
-      ...(source === 'refinement' ? { basedOnText: rawText } : {}),
+      ...(usedRefinementPreview || source === 'refinement' ? { basedOnText: rawText } : {}),
       updatedAt: Date.now(),
     };
     this.callbacks.onDraftChanged(normalized, segment, source);
@@ -656,7 +682,18 @@ export class VoiceInputController {
   private maybeRefineDuringPause(): void {
     if (!this.pauseRefinementEnabled || !this.refiner || this.state !== 'listening') return;
     const now = performance.now();
-    if (now - this.lastSoundAt < 2_000 || now - this.lastTranscriptChangeAt < 2_000) return;
+    if (this.preparedStopRefinement || !this.latestTranscript) return;
+    const remaining = Math.max(this.lastSoundAt, this.lastTranscriptChangeAt) + 2_000 - now;
+    if (remaining > 0) {
+      if (this.pauseTimer === undefined && remaining <= ASR_STALL_CHECK_INTERVAL_MS) {
+        this.pauseTimer = setTimeout(() => {
+          this.pauseTimer = undefined;
+          if (this.networkRecoveryInFlight || this.sessionRotationInFlight || !this.asrStarted) return;
+          this.maybeRefineDuringPause();
+        }, Math.ceil(remaining));
+      }
+      return;
+    }
     if (this.pauseRefinement && !this.pauseRefinement.settled) return;
     const fullRaw = normalizeSubmittedText(this.latestTranscript);
     if (!fullRaw || fullRaw === this.lastPauseAttemptRaw) return;
@@ -723,7 +760,7 @@ export class VoiceInputController {
         });
         if (this.state === 'listening') {
           this.liveRefinementPreview = { basedOnText: targetRawEnd, text: result.refinedText };
-          this.publishDraft(this.latestTranscript, this.latestTranscriptSource);
+          this.publishDraft(this.latestTranscript, 'refinement');
         }
       } else if (result.rejectionReason === 'no_change' && frozenPrefixRefined) {
         const cumulative = joinRefinedSegments(frozenPrefixRefined, targetDelta, targetDelta);
@@ -735,7 +772,7 @@ export class VoiceInputController {
         });
         if (this.state === 'listening') {
           this.liveRefinementPreview = { basedOnText: targetRawEnd, text: cumulative };
-          this.publishDraft(this.latestTranscript, this.latestTranscriptSource);
+          this.publishDraft(this.latestTranscript, 'refinement');
         }
       }
     });
@@ -948,8 +985,9 @@ export class VoiceInputController {
     segment: SpeechSegment,
     range: EditableRange,
     request: PendingRefinement,
+    deadlineMs?: number,
   ): Promise<void> {
-    const pending = request.settled ? request.promise : this.waitForRefinement(request);
+    const pending = request.settled ? request.promise : this.waitForRefinement(request, deadlineMs);
     if (!request.settled) this.attachRefinementPreview(runId, segment, range, request);
     const { result, error } = await pending;
     if (runId !== this.runId) {
@@ -1019,8 +1057,12 @@ export class VoiceInputController {
     this.setState('done');
   }
 
-  private async waitForRefinement(request: PendingRefinement): Promise<{ result?: RefinementResult; error?: unknown }> {
+  private async waitForRefinement(
+    request: PendingRefinement,
+    deadlineMs?: number,
+  ): Promise<{ result?: RefinementResult; error?: unknown }> {
     let timeout: ReturnType<typeof setTimeout> | undefined;
+    let deadlineTimer: ReturnType<typeof setTimeout> | undefined;
     let cancel!: () => void;
     const interrupted = new Promise<{ error?: unknown }>((resolve) => {
       cancel = () => resolve({});
@@ -1029,12 +1071,16 @@ export class VoiceInputController {
         timeout = setTimeout(() => resolve({ error: new Error('Refinement stopped producing text') }), REFINEMENT_IDLE_TIMEOUT_MS);
       };
       request.onProgress();
+      if (deadlineMs !== undefined && Number.isFinite(deadlineMs) && deadlineMs > 0) {
+        deadlineTimer = setTimeout(() => resolve({ error: new Error('Refinement deadline exceeded') }), deadlineMs);
+      }
     });
     this.cancelRefinementWait = cancel;
     try {
       return await Promise.race([request.promise, interrupted]);
     } finally {
       if (timeout !== undefined) clearTimeout(timeout);
+      if (deadlineTimer !== undefined) clearTimeout(deadlineTimer);
       request.onProgress = undefined;
       request.onPreview = undefined;
       if (this.cancelRefinementWait === cancel) this.cancelRefinementWait = undefined;
@@ -1081,7 +1127,11 @@ export class VoiceInputController {
 
   private setState(state: VoiceInputState, outcome?: VoiceInputTerminalOutcome): void {
     this.state = state;
-    if (state === 'done' || state === 'error') this.cancelRefinementWait?.();
+    if (state === 'done' || state === 'error') {
+      this.discardRefinement(this.runId, this.preparedStopRefinement, this.currentRunCancelled ? 'cancelled' : 'run_failed');
+      this.preparedStopRefinement = undefined;
+      this.cancelRefinementWait?.();
+    }
     const terminalOutcome = outcome
       ?? (state === 'error' ? 'failed' : state === 'done' ? 'success' : undefined);
     this.callbacks.onStateChanged?.(state, terminalOutcome);
@@ -1144,6 +1194,8 @@ export class VoiceInputController {
   }
 
   private stopStallWatchdog(): void {
+    if (this.pauseTimer !== undefined) clearTimeout(this.pauseTimer);
+    this.pauseTimer = undefined;
     if (this.stallCheckTimer === undefined) return;
     clearInterval(this.stallCheckTimer);
     this.stallCheckTimer = undefined;
@@ -1154,6 +1206,7 @@ export class VoiceInputController {
       this.stopStallWatchdog();
       return;
     }
+    if (!this.asrStarted) return;
     if (this.networkRecoveryInFlight || this.sessionRotationInFlight) return;
     this.maybeRotateSession();
     if (this.sessionRotationInFlight) return;

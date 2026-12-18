@@ -1,3 +1,67 @@
+do {
+  let app = AXUIElementCreateApplication(getpid())
+  let field = AXUIElementCreateApplication(getppid())
+  let leaf = AXUIElementCreateApplication(1)
+  func hit(_ role: String, focused: AXUIElement? = nil, enabled: Bool = true,
+           writable: Bool = true, child: String? = nil) -> Bool? {
+    desktopEditableHit(child == nil ? field : leaf, in: app, read: { node, key in
+      switch key {
+      case kAXRoleAttribute: return (CFEqual(node, leaf) ? child! : role) as CFString
+      case kAXEnabledAttribute: return enabled as CFBoolean
+      case kAXFocusedUIElementAttribute: return focused
+      case kAXParentAttribute: return CFEqual(node, leaf) ? field : nil
+      case kAXSubroleAttribute, kAXFocusedAttribute: return nil
+      default: preconditionFailure("Unexpected field attribute")
+      }
+    }, writable: { _ in writable })
+  }
+  precondition(hit(kAXScrollAreaRole) == nil)
+  precondition(hit("AXWebArea") == nil)
+  for role in ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"] {
+    precondition(hit(role, focused: field) == true)
+    precondition(hit(role, focused: field, child: "AXStaticText") == true)
+    precondition(hit(role, focused: field, child: "AXButton") == false)
+    precondition(hit(role, focused: field, child: "AXLink") == false)
+    precondition(hit(role, focused: app) == false)
+    precondition(hit(role, focused: field, enabled: false) == false)
+    precondition(hit(role, focused: field, writable: false) == false)
+  }
+  precondition(hit("AXButton", focused: field) == false)
+  precondition(hit("AXCheckBox", focused: field) == false)
+}
+
+do {
+  let child = AXUIElementCreateApplication(getpid())
+  let parent = AXUIElementCreateApplication(getppid())
+  precondition(handoffSecureResult(nil)["error"] as? String == "unavailable")
+  for failure in [AXError.cannotComplete, .apiDisabled, .invalidUIElement] {
+    let failed = handoffSecureResult(child) { _, _ in (failure, nil) }
+    precondition(failed["error"] as? String == "unavailable")
+    let failedParent = handoffSecureResult(child) { _, key in
+      key == kAXSubroleAttribute ? (.attributeUnsupported, nil) : (failure, nil)
+    }
+    precondition(failedParent["error"] as? String == "unavailable")
+  }
+  let ordinary = handoffSecureResult(child) { _, key in
+    key == kAXSubroleAttribute ? (.attributeUnsupported, nil) : (.noValue, nil)
+  }
+  precondition(ordinary["secure"] as? Bool == false)
+  let protected = handoffSecureResult(child) { target, key in
+    if key == kAXParentAttribute { return (.success, parent) }
+    return CFEqual(target, parent) ? (.success, "AXSecureTextField" as CFString) : (.noValue, nil)
+  }
+  precondition(protected["secure"] as? Bool == true)
+  precondition(handoffSecureTarget(["pid": Int(getpid()), "point": [1.0]])["error"] as? String == "unavailable")
+}
+
+do {
+  let initialLocation = location
+  let initialClickTime = lastClickAt
+  prewarmMouseEventCreation()
+  precondition(buttons.isEmpty && keys.isEmpty && location == initialLocation)
+  precondition(clickCount == 0 && lastClickButton == -1 && lastClickAt == initialClickTime)
+}
+
 for down in [true, false] {
   keys = []
   let desktop = makeKeyEvent(103, down)!
@@ -150,19 +214,36 @@ do {
   precondition(!LockKeyGate.isTouchIDTap(rawType: PrivacyExtraEvent.systemDefined, subtype: 8))
   precondition(!LockKeyGate.isTouchIDTap(rawType: PrivacyExtraEvent.systemDefined, subtype: 17))
   precondition(!LockKeyGate.isTouchIDTap(rawType: 10, subtype: 16))
+  precondition(!gate.hasPending)
+  precondition(gate.pollInterval == LockKeyGate.idleCheckInterval)
   precondition(gate.press(now: 10))
+  precondition(gate.hasPending)
+  precondition(gate.pollInterval == LockKeyGate.pendingCheckInterval)
   precondition(!gate.press(now: 10.3))
   precondition(!gate.press(now: 10.9))
   precondition(!gate.overdue(now: 11.9))
   precondition(gate.overdue(now: 12.1))
+  precondition(!gate.hasPending)
+  precondition(gate.pollInterval == LockKeyGate.idleCheckInterval)
   precondition(!gate.overdue(now: 15))
   precondition(gate.press(now: 20))
+  precondition(gate.hasPending)
   gate.acknowledge()
+  precondition(!gate.hasPending)
+  precondition(gate.pollInterval == LockKeyGate.idleCheckInterval)
   precondition(!gate.overdue(now: 30))
   precondition(!gate.takePending())
   precondition(gate.press(now: 31))
   precondition(gate.takePending())
   precondition(!gate.takePending())
+
+  var health = LockKeyHealthSchedule()
+  precondition(health.due(now: 10.0))
+  precondition(!health.due(now: 10.25))
+  precondition(!health.due(now: 11.4))
+  precondition(health.due(now: 11.5))
+  precondition(!health.due(now: 12.9))
+  precondition(health.due(now: 13.0))
 
   var results: [(Bool, Int32)] = []
   let pendingExit = LockKeys { results.append(($0, $1)) }
@@ -229,6 +310,18 @@ do {
     bundleId: nil
   ))
   precondition(ExternalRemoteDesktopMatcher.matches(path: nil, bundleId: "com.apple.ScreensharingAgent"))
+  precondition(ExternalRemoteDesktopMatcher.matches(path: nil, bundleId: "com.apple.screensharing.agent"))
+  precondition(ExternalRemoteDesktopMatcher.matches(path: nil, bundleId: "com.apple.screensharing.daemon"))
+  precondition(ExternalRemoteDesktopMatcher.matches(path: nil, bundleId: "com.netease.uuremote"))
+  precondition(ExternalRemoteDesktopMatcher.matches(path: nil, bundleId: "com.netease.uuremote.server"))
+  precondition(ExternalRemoteDesktopMatcher.matches(
+    path: "/Applications/UURemote.app/Contents/MacOS/UURemoteServer",
+    bundleId: nil
+  ))
+  precondition(ExternalRemoteDesktopMatcher.matches(
+    path: "/Users/test/Applications/UU远程.app/Contents/MacOS/UURemoteHelper",
+    bundleId: nil
+  ))
   precondition(ExternalRemoteDesktopMatcher.matches(path: "/Applications/RustDesk.app/Contents/MacOS/rustdesk", bundleId: nil))
   precondition(!ExternalRemoteDesktopMatcher.matches(
     path: "/Applications/Cindy.app/Contents/Resources/tools/remote-desktop/cindy-macos-desktop-input",
@@ -244,5 +337,113 @@ do {
   precondition(calls == 1)
   precondition(!matcher.isMatch(pid: 42, now: 7) { _ in calls += 1; return ("/usr/bin/osascript", nil) })
   precondition(calls == 2)
+
+  var privacyGate = PrivacyInputGate()
+  let resolveExternal: (Int32) -> (path: String?, bundleId: String?) = { pid in
+    switch pid {
+    case 77:
+      return ("/System/Library/CoreServices/RemoteManagement/ScreensharingAgent.bundle/Contents/MacOS/ScreensharingAgent", "com.apple.screensharing.agent")
+    case 88:
+      return ("/Applications/Cindy.app/Contents/Resources/tools/remote-desktop/cindy-macos-desktop-input", "app.cindy.desktop")
+    default:
+      return (nil, nil)
+    }
+  }
+  let appleExternal = privacyGate.isExternalRemote(physical: false, pid: 77, now: 1, resolve: resolveExternal)
+  let cindySynthetic = privacyGate.isExternalRemote(physical: false, pid: 88, now: 1, resolve: resolveExternal)
+  precondition(appleExternal)
+  precondition(!cindySynthetic)
+  precondition(!PrivacyInputGate.triggersExit(.flagsChanged, flags: [], externalRemote: true))
+  precondition(PrivacyInputGate.triggersExit(.flagsChanged, flags: [.maskCommand], externalRemote: true))
+  precondition(PrivacyInputGate.triggersExit(.flagsChanged, flags: [], externalRemote: false))
+  precondition(privacyGate.consume(
+    physical: appleExternal,
+    press: nil,
+    down: false,
+    trigger: PrivacyInputGate.triggersExit(.mouseMoved, flags: [], externalRemote: true),
+    swallowPassive: true
+  ) == (true, false))
+  precondition(privacyGate.consume(
+    physical: appleExternal,
+    press: 100000,
+    down: true,
+    trigger: PrivacyInputGate.triggersExit(.leftMouseDown, flags: [], externalRemote: true)
+  ) == (true, true))
+  precondition(privacyGate.consume(
+    physical: appleExternal,
+    press: 100000,
+    down: false,
+    trigger: false
+  ) == (true, false))
+  privacyGate.phase = 2
+  precondition(privacyGate.consume(
+    physical: cindySynthetic,
+    press: 100000,
+    down: true,
+    trigger: true
+  ) == (true, false))
+  precondition(privacyGate.consume(
+    physical: appleExternal,
+    press: nil,
+    down: false,
+    trigger: false,
+    swallowPassive: true
+  ) == (false, false))
+  precondition(privacyGate.consume(
+    physical: appleExternal,
+    press: 100000,
+    down: true,
+    trigger: true
+  ) == (false, false))
+}
+do {
+  let screens: [(CGDirectDisplayID, CGRect)] = [
+    (4, CGRect(x: 0, y: 0, width: 3008, height: 1692)),
+    (1, CGRect(x: 3008, y: 277, width: 1736, height: 1133)),
+    (7, CGRect(x: -1000, y: -400, width: 1000, height: 800))
+  ]
+  precondition(windowDisplay(CGRect(x: 3010, y: 322, width: 1721, height: 1010), screens) == 1)
+  precondition(windowDisplay(CGRect(x: 643, y: 341, width: 1721, height: 1010), screens) == 4)
+  precondition(windowDisplay(CGRect(x: 2800, y: 300, width: 1000, height: 700), screens) == 1)
+  precondition(windowDisplay(CGRect(x: -800, y: -300, width: 900, height: 600), screens) == 7)
+  precondition(windowDisplay(CGRect(x: -800, y: -950, width: 400, height: 300), screens) == nil)
+  precondition(windowDisplay(.zero, screens) == nil)
+}
+do {
+  let detector = RemoteWindowFollower()
+  let application = URL(fileURLWithPath: "/Applications/Example.app")
+  func decoded(_ event: [String: Any]) -> [String: Any] {
+    let data = try! JSONSerialization.data(withJSONObject: [event])
+    return (try! JSONSerialization.jsonObject(with: data) as! [[String: Any]])[0]
+  }
+  let press = decoded(["kind": "button", "button": 0, "down": true, "x": 40.0, "y": 800.0, "windowSequence": 1])
+  let lift = decoded(["kind": "button", "button": 0, "down": false, "x": 40.0, "y": 800.0, "windowSequence": 2])
+  keys.removeAll()
+  precondition(detector.gesture(press, dockAt: { _ in application }) == nil)
+  guard let match = detector.gesture(lift), case .dock(let url) = match.intent,
+    url == application, match.serial == 2 else { fatalError() }
+  precondition(detector.gesture(lift) == nil)
+  precondition(detector.gesture(press, dockAt: { _ in application }) == nil)
+  precondition(detector.gesture(["kind": "move", "x": 52.0, "y": 810.0]) == nil)
+  precondition(detector.gesture(lift) == nil)
+  func stroke(_ code: String, _ down: Bool) -> WindowIntent? {
+    let match = detector.gesture(decoded(["kind": "key", "code": code, "down": down, "windowSequence": 5]),
+      focusedPid: { 42 })
+    if down { keys.insert(keyCodes[code]!) } else { keys.remove(keyCodes[code]!) }
+    if let match = match { precondition(match.serial == 5) }
+    return match?.intent
+  }
+  for cancel in [true, false] {
+    precondition(stroke("MetaLeft", true) == nil)
+    precondition(stroke("Tab", true) == nil)
+    precondition(stroke("Tab", false) == nil)
+    if cancel {
+      precondition(stroke("Escape", true) == nil)
+      precondition(stroke("Escape", false) == nil)
+      precondition(stroke("MetaLeft", false) == nil)
+    } else {
+      guard case .switched(42)? = stroke("MetaLeft", false) else { fatalError() }
+    }
+  }
 }
 print("native privacy gesture guard passed")

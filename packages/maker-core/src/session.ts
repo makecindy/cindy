@@ -1,3 +1,4 @@
+import { ACP_ACTION_REQUIRED_REASON, readAcpActionRequiredDetails, type AcpActionRequiredDetails } from '@cindy/maker-shared/error-redaction';
 import { REMOTE_RUN_ENDED_REASON, REMOTE_RUN_MANUAL_RECOVERY_REASON } from '@cindy/maker-shared/synthetic-trigger';
 import {
   matchSupportedPermissionMode,
@@ -24,6 +25,7 @@ import {
   redactSensitiveText,
 } from '@cindy/maker-shared/error-redaction';
 import type { SessionGracefulStopState } from '@cindy/maker-shared/session-activity';
+import type { CodexAccountReadRetryIdentity } from './interfaces/auth-adapter.js';
 export type { SessionGracefulStopState } from '@cindy/maker-shared/session-activity';
 import type {
   Effort,
@@ -52,6 +54,7 @@ import type {
   SendOrigin,
 } from './types/events.js';
 import {
+  ERROR_DRAIN_COMPLETE,
   isTerminalAgentErrorEvent,
   isTerminalTurnEvent,
   parseToolLoopErrorDetails,
@@ -78,6 +81,7 @@ import {
   SUPERSEDE_ASYNC_QUESTIONS,
   AUTO_REVIEW_USER_INTENT,
   TurnDispatchRejectedError,
+  TurnPermissionPolicyUnsupportedError,
   TurnDispatchUnconfirmedError,
 } from './agents/base-agent.js';
 import type { Logger } from './interfaces/logger.js';
@@ -94,6 +98,7 @@ export type SessionStatusListener = (status: SessionStatus) => void;
 export type InteractionRequestListener = (req: InteractionRequest, signal?: AbortSignal) => Promise<InteractionDecision>;
 
 const DEFAULT_TURN_STALL_MS = 45 * 60_000;
+const PERSISTENT_TURN_STALL_MS = 24 * 60 * 60_000;
 
 export const STALL_ABORT_RECOVERY_GRACE_MS = 10_000;
 
@@ -167,60 +172,69 @@ function redactEventForListeners(event: AgentEvent): AgentEvent {
   if (!event.data || typeof event.data !== 'object') return event;
 
   const data = event.data as Record<string, unknown>;
-  const safeData = { ...data };
-  let changed = false;
-  if (event.type === 'error' && !safeData.processExit && typeof safeData.message === 'string') {
-    const signals = extractNonSecretErrorSignals(safeData.message);
-    if (safeData.errorStatus == null && signals.errorStatus !== undefined) {
-      safeData.errorStatus = signals.errorStatus;
-      changed = true;
+  let safeData: Record<string, unknown> | null = null;
+  const ensureSafeData = (): Record<string, unknown> => {
+    if (!safeData) safeData = { ...data };
+    return safeData;
+  };
+  if (event.type === 'error' && !data.processExit && typeof data.message === 'string') {
+    const signals = extractNonSecretErrorSignals(data.message);
+    if (data.errorStatus == null && signals.errorStatus !== undefined) {
+      ensureSafeData().errorStatus = signals.errorStatus;
     }
-    if (safeData.usageLimit == null && signals.usageLimit) {
-      safeData.usageLimit = true;
-      changed = true;
+    if (data.usageLimit == null && signals.usageLimit) {
+      ensureSafeData().usageLimit = true;
     }
   }
-  const stringKeys = ['message', 'sdkError', 'summary'];
-  if (event.type === 'tool_result_full' && safeData.isError === true) {
-    stringKeys.push('fullText');
-  }
-  for (const key of stringKeys) {
-    if (typeof safeData[key] === 'string') {
-      const redacted = redactSensitiveText(safeData[key]);
-      if (redacted !== safeData[key]) {
-        safeData[key] = redacted;
-        changed = true;
-      }
+  const redactField = (key: string): void => {
+    const value = data[key];
+    if (typeof value !== 'string') return;
+    const redacted = redactSensitiveText(value);
+    if (redacted !== value) {
+      ensureSafeData()[key] = redacted;
     }
+  };
+  redactField('message');
+  redactField('sdkError');
+  redactField('summary');
+  if (event.type === 'tool_result_full' && data.isError === true) {
+    redactField('fullText');
   }
 
   if (
     event.type === 'agent_task_update' &&
-    safeData.status === 'failed' &&
-    safeData.raw &&
-    typeof safeData.raw === 'object'
+    data.status === 'failed' &&
+    data.raw &&
+    typeof data.raw === 'object'
   ) {
-    safeData.raw = redactNestedStrings(safeData.raw, () => {
-      changed = true;
+    let nestedChanged = false;
+    const redactedRaw = redactNestedStrings(data.raw, () => {
+      nestedChanged = true;
     });
+    if (nestedChanged) ensureSafeData().raw = redactedRaw;
   }
 
-  if (event.type === 'done' && safeData.raw && typeof safeData.raw === 'object') {
-    const raw = { ...(safeData.raw as Record<string, unknown>) };
-    if (raw.error && typeof raw.error === 'object') {
-      raw.error = redactNestedStrings(raw.error, () => {
-        changed = true;
+  if (event.type === 'done' && data.raw && typeof data.raw === 'object') {
+    const rawSource = data.raw as Record<string, unknown>;
+    let safeRaw: Record<string, unknown> | null = null;
+    if (rawSource.error && typeof rawSource.error === 'object') {
+      let errorChanged = false;
+      const redactedError = redactNestedStrings(rawSource.error, () => {
+        errorChanged = true;
       });
+      if (errorChanged) safeRaw = { ...rawSource, error: redactedError };
     }
-    if (raw.status === 'failed' && Array.isArray(raw.items)) {
-      raw.items = redactNestedStrings(raw.items, () => {
-        changed = true;
+    if (rawSource.status === 'failed' && Array.isArray(rawSource.items)) {
+      let itemsChanged = false;
+      const redactedItems = redactNestedStrings(rawSource.items, () => {
+        itemsChanged = true;
       });
+      if (itemsChanged) safeRaw = { ...(safeRaw ?? rawSource), items: redactedItems };
     }
-    safeData.raw = raw;
+    if (safeRaw) ensureSafeData().raw = safeRaw;
   }
 
-  return changed ? ({ ...event, data: safeData } as AgentEvent) : event;
+  return safeData ? ({ ...event, data: safeData } as AgentEvent) : event;
 }
 
 function redactNestedStrings(value: unknown, onChange: () => void): unknown {
@@ -248,6 +262,7 @@ export interface SessionSendOptions extends SendOptions {
   onAccepted?: (signal?: AbortSignal) => void | Promise<void>;
   onTurnReserved?: (turnGeneration: number) => void;
   onDispatching?: () => void;
+  onProviderDispatch?: () => void;
 }
 
 export interface SessionTurnLifecycleObserver {
@@ -314,6 +329,7 @@ function safeActiveToolLabel(agentKind: EngineKind, data: Record<string, unknown
 
 type TurnControlState = {
   generation: number;
+  piPlanTurn: boolean;
   acpPlanTurnId?: string;
   toolLoopMonitor: ToolLoopMonitor | null;
   pendingToolLoop: { toolUseId: string; verdict: HardToolLoopVerdict } | null;
@@ -432,6 +448,7 @@ export class Session {
   private permissionModeChangeChain: Promise<void> = Promise.resolve();
   private permissionModeChangesInFlight = 0;
   private planModeGeneration = 0;
+  private completedPiPlanTurnGeneration: number | null = null;
   private planModeChangesInFlight = 0;
   private externalPermissionModeChangeChain: Promise<void> = Promise.resolve();
   private externalPermissionModeChangesInFlight = 0;
@@ -459,6 +476,7 @@ export class Session {
     errorStatus?: number;
     toolLoop?: import('./types/events.js').ToolLoopErrorDetails;
     outputLimit?: OutputLimitDetails;
+    actionRequired?: AcpActionRequiredDetails;
     codexErrorInfo?: string;
   } | null = null;
   private lastObservedTerminalGeneration: number | null = null;
@@ -494,6 +512,7 @@ export class Session {
   private currentTurnOrigin: SendOrigin | null = null;
   private currentTurnAttemptToken: number | null = null;
   private readonly turnStallMs: number;
+  private readonly hasExplicitTurnStallMs: boolean;
   private readonly projectImportWaits = new Set<{ generation: number; deadline: number }>();
   private armedTurnStallMs = 0;
   private turnStallTimer: ReturnType<typeof setTimeout> | null = null;
@@ -501,11 +520,14 @@ export class Session {
   private turnStallLastDiagnosticAt = 0;
   private turnStallRemainingMs = 0;
   private turnStallSliceStartedAt = 0;
+  private turnStallSliceMs = 0;
+  private turnStallLastActivityAt = 0;
   private pendingInteractions = 0;
   private lastEventAt = 0;
   private turnGeneration = 0;
   private abortRecoveryScheduledFor: number | null = null;
   private abortRecoveryEpoch = 0;
+  private abortRecoveryTimer: ReturnType<typeof setTimeout> | null = null;
   private providerTerminalObservedGeneration: number | null = null;
   private lastEventType: string | null = null;
   private turnControlState: TurnControlState | null = null;
@@ -543,6 +565,9 @@ export class Session {
       mode: opts.permissionMode ?? null,
       generation: 0,
     };
+    this.hasExplicitTurnStallMs =
+      opts.turnStallMs !== undefined
+      || (process.env.XDT_SESSION_TURN_STALL_MS !== undefined && process.env.XDT_SESSION_TURN_STALL_MS !== '');
     this.turnStallMs =
       opts.turnStallMs ?? parseTurnStallMs(process.env.XDT_SESSION_TURN_STALL_MS);
     this.eventStreamHoldMs = opts.eventStreamHoldMs ?? EVENT_STREAM_HOLD_MS;
@@ -643,6 +668,7 @@ export class Session {
     errorStatus?: number;
     toolLoop?: import('./types/events.js').ToolLoopErrorDetails;
     outputLimit?: OutputLimitDetails;
+    actionRequired?: AcpActionRequiredDetails;
     codexErrorInfo?: string;
   } {
     if (
@@ -668,6 +694,9 @@ export class Session {
         ...(typeof this.terminalEventObservedErrorSignals?.errorStatus === 'number'
           ? { errorStatus: this.terminalEventObservedErrorSignals.errorStatus }
           : {}),
+        ...(this.terminalEventObservedErrorSignals?.actionRequired
+          ? { actionRequired: this.terminalEventObservedErrorSignals.actionRequired }
+          : {}),
         ...(this.terminalEventObservedErrorSignals?.toolLoop
           ? { toolLoop: this.terminalEventObservedErrorSignals.toolLoop }
           : {}),
@@ -690,6 +719,7 @@ export class Session {
       errorStatus?: number;
       toolLoop?: import('./types/events.js').ToolLoopErrorDetails;
       outputLimit?: OutputLimitDetails;
+      actionRequired?: AcpActionRequiredDetails;
       codexErrorInfo?: string;
     } | null;
   } {
@@ -700,6 +730,7 @@ export class Session {
       errorStatus?: unknown;
       toolLoop?: unknown;
       outputLimit?: unknown;
+      actionRequired?: unknown;
       codexErrorInfo?: unknown;
     } | null;
     const errorMessage = errorData?.message;
@@ -709,10 +740,14 @@ export class Session {
       errorStatus?: number;
       toolLoop?: import('./types/events.js').ToolLoopErrorDetails;
       outputLimit?: OutputLimitDetails;
+      actionRequired?: AcpActionRequiredDetails;
       codexErrorInfo?: string;
     } = {};
     if (typeof errorData?.reason === 'string' && errorData.reason.length > 0) {
       signals.reason = errorData.reason;
+      if (signals.reason === ACP_ACTION_REQUIRED_REASON) {
+        signals.actionRequired = readAcpActionRequiredDetails(errorData.actionRequired);
+      }
     }
     if (typeof errorData?.sdkError === 'string' && errorData.sdkError.length > 0) {
       signals.sdkError = redactSensitiveText(errorData.sdkError);
@@ -772,6 +807,7 @@ export class Session {
       errorStatus?: number;
       toolLoop?: import('./types/events.js').ToolLoopErrorDetails;
       outputLimit?: OutputLimitDetails;
+      actionRequired?: AcpActionRequiredDetails;
     } | null;
   } | null {
     const snapshot = this.terminalObservedDuringReservation;
@@ -838,6 +874,7 @@ export class Session {
       beforeProviderStart,
       onAccepted,
       onDispatching,
+      onProviderDispatch,
       onTurnReserved,
       resolveAutoReviewUserIntent,
       ...handleOpts
@@ -933,7 +970,11 @@ export class Session {
       onTurnReserved?.(reservedTurnGeneration);
       const cancelledBeforePreparation = finishCancelledBeforeDispatch();
       if (cancelledBeforePreparation !== null) return cancelledBeforePreparation;
-      if (afterTurnReserved) await afterTurnReserved();
+      if (afterTurnReserved) {
+        await afterTurnReserved();
+        const cancelled = finishCancelledBeforeDispatch();
+        if (cancelled !== null) return cancelled;
+      }
       if (
         this.pendingMcpSyncGeneration !== null
         && this.pendingMcpSyncGeneration > this.appliedMcpSyncGeneration
@@ -953,12 +994,13 @@ export class Session {
           });
           syncResult = { status: 'unsupported' };
         }
+        const cancelledAfterMcpSync = finishCancelledBeforeDispatch();
+        if (cancelledAfterMcpSync !== null && syncResult.status !== 'synced') return cancelledAfterMcpSync;
         this.appliedMcpSyncGeneration = Math.max(this.appliedMcpSyncGeneration, targetGeneration);
         if (this.pendingMcpSyncGeneration !== null && this.pendingMcpSyncGeneration <= this.appliedMcpSyncGeneration) {
           this.pendingMcpSyncGeneration = null;
         }
         this.lastMcpSyncResult = syncResult;
-        const cancelledAfterMcpSync = finishCancelledBeforeDispatch();
         if (cancelledAfterMcpSync !== null) return cancelledAfterMcpSync;
         if (syncResult.status === 'requires-recycle' && this.canResumeAfterClose()) {
           this.onMcpRequiresRecycle?.(this);
@@ -980,6 +1022,11 @@ export class Session {
       const cancelledAfterReservation = finishCancelledBeforeDispatch();
       if (cancelledAfterReservation !== null) return cancelledAfterReservation;
       this.assertUserInputSupported?.(this, msg);
+      const remotePolicyMode = handleOpts.turnPermissionPolicy && this.agentDeviceId && this.agentKind === 'acp'
+        ? this.permissionModeStateValue.mode ?? 'ask' : null;
+      if (remotePolicyMode && this.handle.negotiatedCapabilities?.turnPermissionPolicy?.supported?.supported === false) {
+        throw new TurnPermissionPolicyUnsupportedError(this.agentKind, remotePolicyMode);
+      }
       this.handle.validateSendOptions?.(handleOpts);
       if (turnLifecycleObserver) {
         try {
@@ -1025,7 +1072,7 @@ export class Session {
       originInstalled = true;
       this.startEventLoopIfNeeded();
       try {
-        this.beginTurnControl(reservedTurnGeneration);
+        this.beginTurnControl(reservedTurnGeneration, handleOpts.planMode);
         onDispatching?.();
         try {
           turnLifecycleObserver?.onDispatching?.();
@@ -1038,7 +1085,7 @@ export class Session {
         const loopIntent = appendAutoReviewUserIntent(previousLoopIntent, autoReviewSourceContent, handleOpts);
         try {
           this.toolLoopUserIntent = loopIntent;
-          await this.handle.send(msg, bindSessionSendOwner({
+          const providerOptions = bindSessionSendOwner({
             ...handleOpts,
             [AUTO_REVIEW_SOURCE_CONTENT]: autoReviewSourceContent,
             signal: reservation.abortController.signal,
@@ -1046,7 +1093,9 @@ export class Session {
             if (reservedTurnGeneration !== this.turnGeneration) return undefined;
             return this.terminalEventObservedGeneration === reservedTurnGeneration
               && this.unsolicitedTurnGeneration !== reservedTurnGeneration ? 'settled' : 'unsettled';
-          }));
+          });
+          onProviderDispatch?.();
+          await this.handle.send(msg, providerOptions);
         } catch (error) {
           if (this.toolLoopUserIntent === loopIntent) this.toolLoopUserIntent = previousLoopIntent;
           throw error;
@@ -1056,6 +1105,10 @@ export class Session {
       } catch (e) {
         if (e instanceof TurnDispatchRejectedError) {
           dispatchConfirmedUndispatched = true;
+          if (remotePolicyMode && !reservation.cancelled) {
+            const unsupported = new TurnPermissionPolicyUnsupportedError(this.agentKind, remotePolicyMode);
+            if (e.message === unsupported.message) throw unsupported;
+          }
           return {
             accepted: false,
             reason: reservation.cancelled ? 'cancelled-before-dispatch' : 'provider-rejected-before-dispatch',
@@ -1182,7 +1235,7 @@ export class Session {
 
   async steer(
     message: UserMessage | string,
-    opts?: SendOptions & Pick<SessionSendOptions, 'beforeProviderStart'>,
+    opts?: SendOptions & Pick<SessionSendOptions, 'beforeProviderStart' | 'onProviderDispatch'>,
   ): Promise<void> {
     const msg: UserMessage = typeof message === 'string'
       ? { type: 'user', content: message }
@@ -1199,7 +1252,7 @@ export class Session {
     this.assertUserInputSupported?.(this, msg);
     const steerTurnGeneration = this.getTurnGeneration();
     const autoReviewSourceContent = opts?.[AUTO_REVIEW_SOURCE_CONTENT] ?? msg.content;
-    const { beforeProviderStart, ...handleOpts } = opts ?? {};
+    const { beforeProviderStart, onProviderDispatch, ...handleOpts } = opts ?? {};
     if (beforeProviderStart) {
       await beforeProviderStart();
       this.ensureActive();
@@ -1214,7 +1267,9 @@ export class Session {
     const loopIntent = appendAutoReviewUserIntent(previousLoopIntent, autoReviewSourceContent, handleOpts);
     try {
       this.toolLoopUserIntent = loopIntent;
-      await this.handle.steer(withSteerContextNote(msg, this.handle), { ...handleOpts, [AUTO_REVIEW_SOURCE_CONTENT]: autoReviewSourceContent });
+      const payload = withSteerContextNote(msg, this.handle);
+      onProviderDispatch?.();
+      await this.handle.steer(payload, { ...handleOpts, [AUTO_REVIEW_SOURCE_CONTENT]: autoReviewSourceContent });
       if (opts?.[SUPERSEDE_ASYNC_QUESTIONS] && !opts[ASYNC_QUESTION_ANSWER]) this.asyncUserQuestions.expire('superseded', pendingQuestions);
     } catch (error) {
       if (this.getTurnGeneration() === steerTurnGeneration && this.toolLoopUserIntent === loopIntent) {
@@ -1681,6 +1736,7 @@ export class Session {
       }
       this.clearTurnStallWatchdog();
       this.clearTerminalErrorDrain();
+      this.cancelAbortRecovery();
       this.cancelSendReservation(this.sendReservation);
       await this.handle.close(teardown);
       closeSucceeded = true;
@@ -1736,6 +1792,8 @@ export class Session {
     this.turnControlState?.toolLoopMonitor?.dispose();
     this.clearTurnStallWatchdog();
     this.clearTerminalErrorDrain();
+    this.abortRecoveryEpoch += 1;
+    this.clearAbortRecoveryTimer();
   }
 
   async detach(opts?: AgentSessionTeardownOptions): Promise<void> {
@@ -1743,6 +1801,9 @@ export class Session {
     if (this.status === 'closed') return;
     if (teardown.reason === 'app-quit') this.prepareForHostShutdown();
     this.terminationStarted = true;
+    this.clearTurnStallWatchdog();
+    this.abortRecoveryEpoch += 1;
+    this.clearAbortRecoveryTimer();
     this.asyncUserQuestions.expire('session_closed');
     this.releaseEventStreamHold();
     this.turnControlState?.toolLoopMonitor?.dispose();
@@ -1769,7 +1830,9 @@ export class Session {
       this.currentTurnAttemptToken = null;
       this.turnControlState?.toolLoopMonitor?.dispose();
       this.turnControlState = null;
+      this.clearTurnStallWatchdog();
       this.clearTerminalErrorDrain();
+      this.cancelAbortRecovery();
       this.eventListeners.clear();
       this.runtimeRecoveryListeners.clear();
       this.interactionListener = null;
@@ -1784,6 +1847,10 @@ export class Session {
 
   async getCodexContextWindowInfo() {
     return this.handle.getCodexContextWindowInfo?.() ?? null;
+  }
+
+  readCurrentContext() {
+    return this.handle.readCurrentContext?.();
   }
 
   getUsageSnapshot(): UsageSnapshot {
@@ -1845,6 +1912,10 @@ export class Session {
     return this.handle.id;
   }
 
+  revalidateCodexAccountReadRetry(identity: CodexAccountReadRetryIdentity): Promise<() => void> | undefined {
+    return this.handle.revalidateCodexAccountReadRetry?.(identity);
+  }
+
   get requestSessionId(): string {
     return this.handle.requestSessionId ?? this.handle.id;
   }
@@ -1898,6 +1969,11 @@ export class Session {
       ? (this.handle.getExecutionPlanMode ? this.handle.getExecutionPlanMode() : this.getPlanMode())
       : false;
     return enabled === null ? null : { enabled, generation: this.planModeGeneration };
+  }
+
+  get hasCompletedPiPlanTurn(): boolean {
+    return this.completedPiPlanTurnGeneration === this.turnGeneration
+      && this.getObservedCurrentTurnTerminal().kind === 'done' && !this.isTurnRunning();
   }
 
   get autoReviewOwner(): 'native' | 'cindy' {
@@ -2165,8 +2241,7 @@ export class Session {
       if (this.isTurnRunning() || this.hasUnsettledTurn()) {
         throw this.createSessionRunningError();
       }
-      this.abortRecoveryEpoch += 1;
-      this.abortRecoveryScheduledFor = null;
+      this.cancelAbortRecovery();
     }
     return this.handle.compactSession(instructions, beforeDispatch);
   }
@@ -2288,10 +2363,16 @@ export class Session {
     return this.handle.previewRewindFiles(userUuid);
   }
 
+  get supportsGuardedRewind(): boolean {
+    return !this.agentDeviceId && !this.remoteHostId && this.agentKind !== 'acp' &&
+      this.handle.finalDispatchGuard === true && !!this.handle.commitRewindFiles && this.capabilities.rewind.supported;
+  }
+
   async commitRewindFiles(
     userUuid: string,
     priorAssistantUuid: string,
     opts?: RewindCommitOptions,
+    beforeDispatch?: () => void,
   ): Promise<undefined | RewindCommitResult> {
     if (!this.capabilities.rewind.supported) {
       throw new NotSupportedError('rewind', this.capabilities.rewind);
@@ -2305,7 +2386,15 @@ export class Session {
       (err as { code?: string }).code = 'SESSION_RUNNING';
       throw err;
     }
-    return this.handle.commitRewindFiles(userUuid, priorAssistantUuid, opts);
+    if (!beforeDispatch) return this.handle.commitRewindFiles(userUuid, priorAssistantUuid, opts);
+    if (!this.supportsGuardedRewind) {
+      throw new NotSupportedError('commitRewindFiles', { supported: false, reason: 'not-implemented' });
+    }
+    return this.handle.commitRewindFiles(userUuid, priorAssistantUuid, opts, () => {
+      this.ensureActive();
+      if (this.isTurnRunning()) throw new Error('SESSION_RUNNING');
+      beforeDispatch();
+    });
   }
 
   onEvent(listener: SessionEventListener): () => void {
@@ -2400,10 +2489,11 @@ export class Session {
     void this.runEventLoop();
   }
 
-  private beginTurnControl(generation: number): void {
+  private beginTurnControl(generation: number, planMode?: boolean): void {
     this.turnControlState?.toolLoopMonitor?.dispose();
     this.turnControlState = {
       generation,
+      piPlanTurn: this.agentKind === 'pi' && (planMode ?? this.getPlanMode()) === true,
       toolLoopMonitor: this.agentKind === 'claude-code' || this.agentKind === 'acp' ? null : new ToolLoopMonitor(new ToolLoopGuard({
         contractConsecutiveLimit: Number.POSITIVE_INFINITY,
         ...(this.agentKind === 'codex' ? { burstRepeatGapMs: CODEX_BURST_REPEAT_GAP_MS } : {}),
@@ -2892,6 +2982,9 @@ export class Session {
       settleAsCurrentGeneration && isTerminal && !isBackgroundEvent && !preDispatchReservation;
     if (terminalBoundaryObserved && !lateErrorAfterDoneSnapshot && !reservationWindowLeftover) {
       const control = this.turnControlState;
+      this.completedPiPlanTurnGeneration = control?.generation === resolvedGeneration && control.piPlanTurn
+        && event.type === 'done' && (event.data as { status?: unknown } | null)?.status === 'completed'
+        ? resolvedGeneration : null;
       if (!fromEventLoop && control?.generation === resolvedGeneration && control.acpPlanTurnId) {
         event.data = { ...(event.data as object), acpPlanTurnId: control.acpPlanTurnId };
       }
@@ -2903,7 +2996,8 @@ export class Session {
       this.lastObservedTerminalKind = event.type === 'error' ? 'error' : 'done';
       if (event.type === 'error') {
         this.terminalEventObservedKind = 'error';
-        this.armTerminalErrorDrain(this.turnGeneration);
+        if (event[ERROR_DRAIN_COMPLETE] === true) this.clearTerminalErrorDrain();
+        else this.armTerminalErrorDrain(this.turnGeneration);
       } else {
         if (!sameGenerationError) {
           this.terminalEventObservedKind = 'done';
@@ -3125,6 +3219,8 @@ export class Session {
     }
     this.turnStallRemainingMs = 0;
     this.turnStallSliceStartedAt = 0;
+    this.turnStallSliceMs = 0;
+    this.turnStallLastActivityAt = 0;
     if (!refresh && this.turnStallDiagnosticState === 'armed') {
       this.logger.info('turn stall watchdog disarmed', { status: this.status });
       this.turnStallDiagnosticState = 'idle';
@@ -3158,7 +3254,6 @@ export class Session {
   }
 
   private armTurnStallWatchdog(): void {
-    this.clearTurnStallWatchdog(true);
     const reason = this.turnStallMs <= 0 ? 'disabled'
       : this.status !== 'active' ? this.status
       : this.closePromise ? 'closing'
@@ -3166,6 +3261,7 @@ export class Session {
       : this.pendingInteractions > 0 ? 'pending-interaction'
       : this.hasRunningBackgroundTasks() ? 'background-task' : null;
     if (reason) {
+      this.clearTurnStallWatchdog(true);
       if (this.turnStallDiagnosticState !== reason) {
         this.logger.info('turn stall watchdog suspended', { reason });
         this.turnStallDiagnosticState = reason;
@@ -3173,12 +3269,20 @@ export class Session {
       return;
     }
     const now = Date.now();
-    this.armedTurnStallMs = this.turnStallMs;
+    const effectiveEffort = this.handle.getEffectiveEffort
+      ? this.handle.getEffectiveEffort()
+      : this.handle.getEffort?.();
+    let nextArmedTurnStallMs =
+      !this.hasExplicitTurnStallMs && effectiveEffort === 'persistent'
+        ? Math.max(this.turnStallMs, PERSISTENT_TURN_STALL_MS)
+        : this.turnStallMs;
     for (const wait of this.projectImportWaits) {
       if (wait.generation !== this.turnGeneration || wait.deadline <= now) this.projectImportWaits.delete(wait);
-      else this.armedTurnStallMs = Math.max(this.armedTurnStallMs, wait.deadline - now);
+      else nextArmedTurnStallMs = Math.max(nextArmedTurnStallMs, wait.deadline - now);
     }
-    this.turnStallRemainingMs = this.armedTurnStallMs;
+    this.armedTurnStallMs = nextArmedTurnStallMs;
+    this.turnStallRemainingMs = nextArmedTurnStallMs;
+    this.turnStallLastActivityAt = now;
     if (this.turnStallDiagnosticState !== 'armed' || now - this.turnStallLastDiagnosticAt >= 60_000) {
       this.logger.info(this.turnStallDiagnosticState !== 'armed'
         ? 'turn stall watchdog armed' : 'turn stall watchdog refreshed', {
@@ -3189,15 +3293,27 @@ export class Session {
       this.turnStallLastDiagnosticAt = now;
     }
     this.turnStallDiagnosticState = 'armed';
+    if (
+      this.turnStallTimer !== null
+      && this.turnStallSliceStartedAt + this.turnStallSliceMs <= now + nextArmedTurnStallMs
+    ) {
+      return;
+    }
+    if (this.turnStallTimer) {
+      clearTimeout(this.turnStallTimer);
+      this.turnStallTimer = null;
+    }
     this.armTurnStallSlice();
   }
 
   private armTurnStallSlice(): void {
     const slice = Math.min(this.turnStallRemainingMs, TURN_STALL_SLICE_MS);
     this.turnStallSliceStartedAt = Date.now();
+    this.turnStallSliceMs = slice;
     this.turnStallTimer = setTimeout(() => {
       this.turnStallTimer = null;
-      const elapsed = Date.now() - this.turnStallSliceStartedAt;
+      const now = Date.now();
+      const elapsed = now - this.turnStallSliceStartedAt;
       if (elapsed > slice + TURN_STALL_SUSPEND_GAP_MS) {
         this.logger.info('turn stall watchdog skipped a suspended slice', {
           sliceMs: slice,
@@ -3206,7 +3322,12 @@ export class Session {
         this.armTurnStallWatchdog();
         return;
       }
-      this.turnStallRemainingMs -= Math.max(0, elapsed);
+      if (this.turnStallLastActivityAt > this.turnStallSliceStartedAt) {
+        this.turnStallRemainingMs =
+          this.armedTurnStallMs - Math.max(0, now - this.turnStallLastActivityAt);
+      } else {
+        this.turnStallRemainingMs -= Math.max(0, elapsed);
+      }
       if (this.turnStallRemainingMs > 0) {
         this.armTurnStallSlice();
         return;
@@ -3287,15 +3408,27 @@ export class Session {
     });
   }
 
-  private retireAbortRecoveryForGeneration(generation: number): void {
-    if (this.abortRecoveryScheduledFor !== generation) return;
+  private clearAbortRecoveryTimer(): void {
+    if (this.abortRecoveryTimer) {
+      clearTimeout(this.abortRecoveryTimer);
+      this.abortRecoveryTimer = null;
+    }
+  }
+
+  private cancelAbortRecovery(): void {
     this.abortRecoveryEpoch += 1;
     this.abortRecoveryScheduledFor = null;
+    this.clearAbortRecoveryTimer();
+  }
+
+  private retireAbortRecoveryForGeneration(generation: number): void {
+    if (this.abortRecoveryScheduledFor !== generation) return;
+    this.cancelAbortRecovery();
   }
 
   private scheduleAbortRecoveryCheck(graceMs: number, trigger: 'stall-watchdog' | 'manual-abort'): void {
     const generation = this.turnGeneration;
-    if (this.abortRecoveryScheduledFor === generation) return;
+    if (this.abortRecoveryScheduledFor === generation && this.abortRecoveryTimer !== null) return;
     this.abortRecoveryScheduledFor = generation;
     this.armAbortRecoverySlice(generation, graceMs, graceMs, trigger, ++this.abortRecoveryEpoch);
   }
@@ -3307,9 +3440,11 @@ export class Session {
     trigger: 'stall-watchdog' | 'manual-abort',
     recoveryEpoch: number,
   ): void {
+    this.clearAbortRecoveryTimer();
     const slice = Math.min(remainingMs, TURN_STALL_SLICE_MS);
     const startedAt = Date.now();
     const timer = setTimeout(() => {
+      if (this.abortRecoveryTimer === timer) this.abortRecoveryTimer = null;
       if (recoveryEpoch !== this.abortRecoveryEpoch) return;
       const elapsed = Date.now() - startedAt;
       if (elapsed > slice + TURN_STALL_SUSPEND_GAP_MS) {
@@ -3328,6 +3463,7 @@ export class Session {
       }
       void this.recoverIfTurnStillRunning(generation, { graceMs, trigger });
     }, slice);
+    this.abortRecoveryTimer = timer;
     (timer as unknown as { unref?: () => void }).unref?.();
   }
 
@@ -3464,6 +3600,14 @@ export class Session {
           isTerminalAgentErrorEvent(event) &&
           !this.isTurnRunning() &&
           !this.hasUnsettledTurn()
+        ) {
+          continue;
+        }
+        if (
+          this.imProjectQuery?.requested &&
+          !this.imProjectQuery.snapshot?.activated &&
+          event.turnScope !== 'background' &&
+          (event.type === 'text' || event.type === 'thinking')
         ) {
           continue;
         }

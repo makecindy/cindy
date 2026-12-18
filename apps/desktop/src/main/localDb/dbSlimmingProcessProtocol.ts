@@ -9,12 +9,28 @@ export interface DbSlimmingProcessInput {
   sqliteVecExtensionPath?: string;
 }
 
+export interface DbSlimmingScanRequest {
+  dbFilePath: string;
+  archivedBeforeMs: number;
+  includeActiveTasks: boolean;
+}
+
+export interface ScanAggregateRow {
+  activeTaskCount: number;
+  deletedTaskCount: number;
+  archivedTaskCount: number;
+  messageCount: number;
+  estimatedMessageBytes: number;
+}
+
 export type DbSlimmingProcessCommand =
+  | { type: 'scan'; input: DbSlimmingScanRequest }
   | { type: 'start'; input: DbSlimmingProcessInput }
   | { type: 'commit' };
 
 export type DbSlimmingProcessMessage =
   | { type: 'ready' }
+  | { type: 'scan-result'; row: ScanAggregateRow }
   | { type: 'progress'; progress: DbSlimmingMaintenanceProgress }
   | { type: 'commit-ready' }
   | {
@@ -24,4 +40,4 @@ export type DbSlimmingProcessMessage =
       meta?: unknown;
     }
   | { type: 'result'; outcome: RunDbSlimmingMaintenanceOutcome }
-  | { type: 'error'; error: { message: string; stack?: string } };
+  | { type: 'error'; error: { message: string; stack?: string; code?: string } };

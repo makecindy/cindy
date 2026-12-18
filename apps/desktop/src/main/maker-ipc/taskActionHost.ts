@@ -25,6 +25,11 @@ import {
   taskActionFingerprint,
   type TaskActionScope,
 } from './taskActionAuthorization.js';
+import {
+  isReceiptRouteEligibleArgs,
+  readDispatchReceiptStatus,
+  resolveSendToSessionDispatchReceipt,
+} from './dispatchReceipt.js';
 
 const log = createLogger('task-action');
 
@@ -175,6 +180,37 @@ export function createRestoredLocalTaskActionDeliveryGuard(
   return tagLocalTaskActionDeliveryGuard(guard, baseline);
 }
 
+const RUNTIME_PERMISSION_MODES: ReadonlySet<string> = new Set(['bypassPermissions', 'auto', 'ask', 'default', 'acceptEdits']);
+
+export function describeTaskActionBlock(params: {
+  tool: string;
+  source: string | null | undefined;
+  permission: { permissionMode: string; planModeEnabled?: boolean; isCurrent?: () => boolean } | null | undefined;
+  dispatcherSessionId?: string;
+}): string {
+  const { permission } = params;
+  const reasons: string[] = [];
+  if (params.source === 'shared') {
+    reasons.push('This is a shared task, and its automatic turns cannot use the task permission for task actions.');
+  } else if (!permission) {
+    reasons.push('The task permission state is not available right now: the task may be restarting or resuming, or a remote task has not synced its permission or plan mode yet.');
+  } else if (permission.planModeEnabled !== false) {
+    reasons.push(permission.planModeEnabled === true
+      ? 'Plan mode is on for this task.'
+      : 'The plan mode state of this task is not known yet.');
+  } else if (!RUNTIME_PERMISSION_MODES.has(permission.permissionMode)) {
+    reasons.push(`The task permission mode "${permission.permissionMode}" does not cover task actions in automatic turns.`);
+  } else if (permission.isCurrent?.() !== true) {
+    reasons.push('The task permission or plan mode is changing.');
+  } else {
+    reasons.push('This automatic turn is not covered by the task permission.');
+  }
+  if (params.tool === 'send_to_session' && params.dispatcherSessionId) {
+    reasons.push(`Replies to the task whose message started this turn (target_session_id "${params.dispatcherSessionId}", with only message, delivery, silent and receipt_status) are admitted without this check.`);
+  }
+  return reasons.join(' ');
+}
+
 type TaskActionSession = Pick<Session,
   'stablePermissionModeState' | 'stablePlanModeState' |
   'getCurrentTurnOrigin' | 'reviewHostPermissionAction'> & { readonly instanceId?: string };
@@ -223,6 +259,7 @@ export function createDesktopTaskActionAuthorizer(deps: {
     ownerInput: boolean;
     automatic?: boolean;
     orcaSenderSessionId?: string;
+    dispatcherSessionId?: string;
     permission?: {
       permissionMode: string;
       planModeEnabled?: boolean;
@@ -272,13 +309,27 @@ export function createDesktopTaskActionAuthorizer(deps: {
           .limit(1);
         if (!caller) throw new Error('TASK_UNAVAILABLE');
         const input = deps.input(sessionId, selfRewind);
+        const dispatchReceipt = resolveSendToSessionDispatchReceipt(call, input.dispatcherSessionId);
+        const requestedReceiptStatus = call.server === 'cindy_helper' && call.tool === 'send_to_session'
+          ? (call.args as Record<string, unknown> | null)?.receipt_status
+          : undefined;
+        if (requestedReceiptStatus !== undefined && (!dispatchReceipt || !readDispatchReceiptStatus(requestedReceiptStatus))) {
+          rejectedDecision = {
+            ok: false,
+            errorCode: 'INVALID_ARGS',
+            message: input.dispatcherSessionId
+              ? `receipt_status only applies when replying to the task whose message started this turn (target_session_id "${input.dispatcherSessionId}"), and must be done, failed or blocked. Nothing was sent.`
+              : 'receipt_status only applies when replying to the task whose message started this turn, and this turn was not started by another task. Nothing was sent.',
+          };
+          return null;
+        }
         const scheduled = !caller.botId && caller.source !== 'bot' &&
           deps.getSession(sessionId)?.getCurrentTurnOrigin()?.kind === 'scheduler';
         if (
           !caller.botId &&
           caller.source !== 'bot' &&
           caller.source !== 'scheduler' &&
-          !input.automatic && !scheduled
+          !input.automatic && !scheduled && !dispatchReceipt
         )
           return null;
         if (caller.botId && (caller.botStatus !== 'active' || caller.archivedAt !== null))
@@ -286,12 +337,16 @@ export function createDesktopTaskActionAuthorizer(deps: {
         const ownerInput = input.ownerInput;
         const permission = input.permission;
         const runtimePermissionApplies = caller.source !== 'shared'
-          && ['bypassPermissions', 'auto', 'ask', 'default', 'acceptEdits'].includes(permission?.permissionMode ?? '')
+          && RUNTIME_PERMISSION_MODES.has(permission?.permissionMode ?? '')
           && permission != null
           && permission.planModeEnabled === false
           && permission.isCurrent?.() === true;
+        const receiptRoute = !!dispatchReceipt &&
+          !caller.botId && caller.source !== 'bot' && caller.source !== 'scheduler' &&
+          caller.source !== 'shared' && caller.role !== 'group' &&
+          isReceiptRouteEligibleArgs(call.args);
         const assertPermissionCurrent = () => {
-          if (runtimePermissionApplies && permission?.isCurrent?.() !== true)
+          if (runtimePermissionApplies && !receiptRoute && permission?.isCurrent?.() !== true)
             throw expired('The task permission changed.');
         };
         const useRuntimePermissions = ownerInput || runtimePermissionApplies;
@@ -401,7 +456,18 @@ export function createDesktopTaskActionAuthorizer(deps: {
           getUiLocale: deps.getUiLocale,
           key: input.key,
           ownerInput,
-          delegated: !!orcaTeam,
+          delegated: !!orcaTeam || receiptRoute,
+          ...(dispatchReceipt ? { dispatchReceipt: { ...dispatchReceipt, ...(receiptRoute ? { receiptRoute: true as const } : {}) } } : {}),
+          ...(!ownerInput && !orcaTeam && !receiptRoute
+            ? {
+                deniedReason: describeTaskActionBlock({
+                  tool: call.tool,
+                  source: caller.source,
+                  permission,
+                  dispatcherSessionId: input.dispatcherSessionId,
+                }),
+              }
+            : {}),
           assertDeliveryCurrent,
           assertCurrentSync,
           assertCurrent: async () => {

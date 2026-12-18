@@ -7,6 +7,7 @@
   "maker:model-price-override:get": "37b413335a785a77",
   "maker:model-price-override:reset": "e27de4e448e31f8a",
   "maker:model-price-override:set": "57ce2ad44b58c431",
+  "maker:model-reasoning:set": "88f748c4c18a52c9",
   "maker:model-visibility:sync": "d065a3dbbdfc90c4",
   "maker:provider:order:set": "aab1c56a189321ad",
   "maker:provider:presentation:set": "862ca7cebc98e276",

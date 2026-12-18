@@ -49,6 +49,62 @@ async function flush(): Promise<void> {
 }
 
 describe('remoteMediaResolveQueue', () => {
+  it('keeps adaptive playback out of original exports and evicts both versions together', async () => {
+    const url = 'xdt-video://local/movie.mp4';
+    const resolve = vi.fn(async (media: RemoteMediaRequest) => resolvedMedia(
+      media.adaptivePlayback ? 'preview' : 'original',
+      { mimeType: 'video/mp4', ...(media.adaptivePlayback ? { playbackPreview: 'mobile' as const } : {}) },
+    ));
+    const queue = createRemoteMediaResolveQueue({ resolve });
+    const media = { kind: 'video' as const, url };
+    const adaptive = { ...media, adaptivePlayback: true };
+    const [preview, original] = await Promise.all([queue.request(adaptive), queue.request(media)]);
+    expect(preview.playbackPreview).toBe('mobile');
+    expect(original.playbackPreview).toBeUndefined();
+    expect(queue.peekFresh(url)).toEqual(original);
+    await queue.request(adaptive);
+    expect(resolve).toHaveBeenCalledTimes(2);
+    queue.evict(url);
+    await queue.request(adaptive);
+    expect(resolve).toHaveBeenCalledTimes(3);
+  });
+
+  it('uses the reserved slot for an existing video preview on tap without duplicate work', async () => {
+    const { resolve, pending } = manualResolver();
+    const queue = createRemoteMediaResolveQueue({ resolve });
+    const video = (url: string) => ({ kind: 'video' as const, url });
+    const first = queue.request(video('a'), { prefetch: true });
+    const next = queue.request(video('b'), { prefetch: true });
+    let promote!: () => void;
+    const tapped = queue.request(video('c'), { prefetch: true, onQueued: fn => { promote = fn; } });
+    expect(queue.stats()).toEqual({ queued: 2, inFlight: 1 });
+    promote();
+    promote();
+    expect(pending.map(entry => entry.media.url)).toEqual(['a', 'c']);
+    pending[1].resolve(resolvedMedia('c'));
+    pending[0].resolve(resolvedMedia('a'));
+    await Promise.all([first, tapped]);
+    await flush();
+    expect(pending.map(entry => entry.media.url)).toEqual(['a', 'c', 'b']);
+    pending[2].resolve(resolvedMedia('b'));
+    await next;
+  });
+
+  it.each([true, false])('releases a late stream only after all viewers leave (shared=%s)', async shared => {
+    const { resolve, pending } = manualResolver();
+    const queue = createRemoteMediaResolveQueue({ resolve });
+    const controller = new AbortController();
+    const media = { kind: 'video' as const, url: 'xdt-video://cache/clip.mp4' };
+    const preview = queue.request(media, { prefetch: true, signal: controller.signal });
+    const viewer = shared ? queue.request(media, { front: true }) : undefined;
+    const result = resolvedMedia('clip', { ossKey: '', mimeType: 'video/mp4', closeUnusedStream: vi.fn() });
+    controller.abort();
+    pending[0].resolve(result);
+    await Promise.all([preview, viewer]);
+    expect(result.closeUnusedStream).toHaveBeenCalledTimes(shared ? 0 : 1);
+    expect(queue.peekFresh(media.url)).toBe(shared ? result : null);
+  });
+
   it('keys thumbnail and full-image requests for the same url separately', async () => {
     const { pending, resolve } = manualResolver();
     const queue = createRemoteMediaResolveQueue({ resolve });
@@ -255,6 +311,46 @@ describe('remoteMediaResolveQueue', () => {
     await expect(inflight).resolves.toMatchObject({ ossKey: 'key/a.png' });
     expect(queue.peekFresh('xdt-image://cache/a.png')).not.toBeNull();
     expect(resolve).toHaveBeenCalledTimes(1);
+  });
+
+  it('detaches cancelled thumbnail waiters before a shared in-flight resolve finishes', async () => {
+    const { pending, resolve } = manualResolver();
+    const queue = createRemoteMediaResolveQueue({ resolve });
+    const thumb = { ...imageRequest('shared.png'), thumbnail: true };
+    const visible = queue.request(thumb);
+    const delivered = vi.fn();
+    const cancelled = vi.fn();
+    for (let i = 0; i < 8; i++) {
+      const controller = new AbortController();
+      void queue.request(thumb, { signal: controller.signal }).then(delivered, cancelled);
+      controller.abort();
+    }
+    await Promise.resolve();
+    expect(cancelled).toHaveBeenCalledTimes(8);
+    expect(cancelled).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringContaining('取消') }));
+    expect(queue.stats()).toEqual({ inFlight: 1, queued: 0 });
+
+    const result = resolvedMedia('shared.png');
+    pending[0]!.resolve(result);
+    await expect(visible).resolves.toBe(result);
+    expect(delivered).not.toHaveBeenCalled();
+    await expect(queue.request(thumb, { cachedOnly: true })).resolves.toBe(result);
+    expect(resolve).toHaveBeenCalledTimes(1);
+  });
+
+  it('lets a returning row rejoin the same thumbnail after its last waiter leaves', async () => {
+    const { pending, resolve } = manualResolver();
+    const queue = createRemoteMediaResolveQueue({ resolve });
+    const thumb = { ...imageRequest('return.png'), thumbnail: true };
+    const controller = new AbortController();
+    const first = queue.request(thumb, { signal: controller.signal });
+    controller.abort();
+    const returning = queue.request(thumb);
+    expect(resolve).toHaveBeenCalledTimes(1);
+    const result = resolvedMedia('return.png');
+    pending[0]!.resolve(result);
+    await expect(first).rejects.toThrow('取消');
+    await expect(returning).resolves.toBe(result);
   });
 
   it('keeps a queued url alive when only one of multiple waiters aborts', async () => {
@@ -568,4 +664,121 @@ describe('remoteMediaResolveQueue', () => {
       expect(queue.peekFresh('xdt-image://cache/a.png')).toBeNull();
     });
   });
+});
+
+it('joins an in-flight thumbnail for a preview without starting another request', async () => {
+  const { pending, resolve } = manualResolver();
+  const queue = createRemoteMediaResolveQueue({ resolve });
+  const thumb = { ...imageRequest('already-loading.png'), thumbnail: true };
+  const controller = new AbortController();
+  const row = queue.request(thumb, { signal: controller.signal }).catch(() => null);
+  const preview = queue.request(thumb, { cachedOnly: true });
+  controller.abort();
+  const hit = resolvedMedia('small.webp');
+  pending[0]!.resolve(hit);
+  await expect(preview).resolves.toBe(hit);
+  expect(await row).toBeNull();
+  expect(resolve).toHaveBeenCalledTimes(1);
+});
+
+it('returns an already queued thumbnail to both row and viewer without taking another transfer slot', async () => {
+  const { pending, resolve } = manualResolver();
+  const hit = resolvedMedia('cached-thumb.webp');
+  const lookupDiskImage = vi.fn(async () => hit);
+  const queue = createRemoteMediaResolveQueue({ resolve, lookupDiskImage }, { maxConcurrent: 1 });
+  const blocker = queue.request(imageRequest('busy.png'));
+  const thumb = { ...imageRequest('row.png'), thumbnail: true };
+  const row = queue.request(thumb);
+  const first = queue.request(thumb, { cachedOnly: true });
+  const second = queue.request(thumb, { cachedOnly: true });
+  await expect(Promise.all([first, second, row])).resolves.toEqual([hit, hit, hit]);
+  await expect(queue.request(thumb, { cachedOnly: true })).resolves.toBe(hit);
+  expect(lookupDiskImage).toHaveBeenCalledTimes(1);
+  pending[0]!.resolve(resolvedMedia('busy.png'));
+  await blocker;
+  expect(resolve).toHaveBeenCalledTimes(1);
+});
+
+it('keeps a slot available while prefetching the two neighbors and promotes the selected one', async () => {
+  const { pending, resolve } = manualResolver();
+  const queue = createRemoteMediaResolveQueue({ resolve });
+  const left = queue.request(imageRequest('left.png'), { prefetch: true });
+  const right = queue.request(imageRequest('right.png'), { prefetch: true });
+  expect(queue.stats()).toEqual({ inFlight: 1, queued: 1 });
+  await queue.request(imageRequest('right.png'), { front: true, cachedOnly: true }).catch(() => undefined);
+  expect(pending.map(item => item.media.url)).toEqual([imageRequest('left.png').url, imageRequest('right.png').url]);
+  pending[0]!.resolve(resolvedMedia('left.png'));
+  pending[1]!.resolve(resolvedMedia('right.png'));
+  await Promise.all([left, right]);
+});
+
+it('keeps the last tap ahead of a slow disk miss and shares a probe on immediate reopen', async () => {
+  const { pending, resolve } = manualResolver();
+  const late = Promise.withResolvers<null>();
+  const lookupDiskImage = vi.fn(async (media: RemoteMediaRequest) => media.url.endsWith('old.png') ? late.promise : null);
+  const queue = createRemoteMediaResolveQueue({ resolve, lookupDiskImage }, { maxConcurrent: 1 });
+  const first = queue.request(imageRequest('block.png'));
+  const old = queue.request(imageRequest('old.png'), { front: true });
+  const current = queue.request(imageRequest('new.png'), { front: true });
+  const reopened = queue.request(imageRequest('new.png'), { front: true });
+  late.resolve(null);
+  await flush();
+  expect(lookupDiskImage).toHaveBeenCalledTimes(2);
+  pending[0]!.resolve(resolvedMedia('block.png'));
+  await first;
+  await flush();
+  expect(pending[1]!.media.url).toBe(imageRequest('new.png').url);
+  pending[1]!.resolve(resolvedMedia('new.png'));
+  await Promise.all([current, reopened]);
+  await flush();
+  pending[2]!.resolve(resolvedMedia('old.png'));
+  await old;
+});
+
+it('does not deliver the previous account’s pending disk or transfer result after switching accounts', async () => {
+  const { pending, resolve } = manualResolver();
+  const hit = Promise.withResolvers<MobileResolvedRemoteMedia>();
+  let owner = 'a';
+  const queue = createRemoteMediaResolveQueue({
+    resolve, sourceKey: url => owner + url, lookupDiskImage: () => hit.promise,
+  }, { maxConcurrent: 1 });
+  const image = imageRequest('first.png');
+  const network = queue.request(image);
+  const disk = queue.request({ ...image, thumbnail: true }, { cachedOnly: true });
+  owner = 'b';
+  const current = queue.request(image);
+  const stale = resolvedMedia('stale.png');
+  hit.resolve(stale);
+  pending[0]!.resolve(stale);
+  expect((await Promise.allSettled([network, disk])).map(result => result.status)).toEqual(['rejected', 'rejected']);
+  await flush();
+  expect(queue.peekFresh(image.url)).toBeNull();
+  const fresh = resolvedMedia('fresh.png');
+  pending[1]!.resolve(fresh);
+  await expect(current).resolves.toBe(fresh);
+});
+
+it.each(['abort', 'release', 'cached'])('keeps a shared stream until its last recipient is done (%s)', async mode => {
+  const { recordPeerMediaPlayback } = await import('@/device-link/peerFileRegistry');
+  const { resolveMobileRemoteMedia } = await import('@/session/remoteMedia');
+  const fetched = { ossKey: '', size: 2_000_000, mimeType: 'video/mp4' };
+  const close = vi.fn(async () => {});
+  recordPeerMediaPlayback(fetched, { url: 'http://127.0.0.1:10000/opaque', isOpen: () => !close.mock.calls.length, close });
+  const media = { kind: 'video' as const, url: 'xdt-file://open?path=/movie.mp4' };
+  const resolve = vi.fn(() => resolveMobileRemoteMedia(media,
+    { fetchRemoteMedia: async () => fetched, presignGet: vi.fn() }));
+  const queue = createRemoteMediaResolveQueue({ resolve });
+  const first = queue.request(media);
+  if (mode === 'cached') await first;
+  const [left, right] = await Promise.all([first, queue.request(media)]);
+  expect(resolve).toHaveBeenCalledOnce();
+  if (mode === 'release') left.protectLocalFile!()();
+  else left.closeUnusedStream!();
+  left.closeUnusedStream!();
+  expect(close).not.toHaveBeenCalled();
+  expect(right.isAvailable!()).toBe(true);
+  const release = right.protectLocalFile!();
+  release();
+  release();
+  expect(close).toHaveBeenCalledOnce();
 });

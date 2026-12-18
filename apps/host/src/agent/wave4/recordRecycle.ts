@@ -1,0 +1,164 @@
+import { lstatSync, realpathSync } from 'node:fs';
+import fs from 'node:fs/promises';
+import path from 'node:path';
+import { eq } from 'drizzle-orm';
+import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../../../../desktop/src/main/appSessionState.js';
+import { getCurrentDbClientSnapshot } from '../../../../desktop/src/main/localDb/client/current.js';
+import { sessions } from '../../../../desktop/src/main/localDb/schema.js';
+import { getUserDataDir } from '../../../../desktop/src/main/userDataPath.js';
+import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
+import { withWorktreeGitAdmission } from '../../../../desktop/src/main/worktree/gitExec.js';
+import { readRecycleRecord } from '../../../../desktop/src/main/worktree/recycleJournal.js';
+import { createManagedRecycler } from '../../../../desktop/src/main/worktree/recycleMaintenanceCore.js';
+import { withWorktreeResourceLock } from '../../../../desktop/src/main/worktree/resourceLock.js';
+import { getForRead, readWorktreesForRead } from '../../../../desktop/src/main/worktree/worktreeStore.js';
+import { isManagedWorktreePath } from '../../../../desktop/src/main/worktree/safety.js';
+import type { WorktreeMeta } from '../../../../desktop/src/main/worktree/types.js';
+import type { RecordCaller, RecordOwner } from '../../assembly/account-record-operations-stage5.js';
+
+type Channel = `local-db:sessions:${'patch-meta' | 'project-archive' | 'discard-unused'}`;
+type Caller = RecordCaller & { readonly signal: AbortSignal };
+type ManagedOptions = Parameters<typeof createManagedRecycler>[0];
+type Check = () => void;
+
+export interface RecordRecycleSources {
+  current(): RecordOwner | null;
+  busy(sessionId: string): boolean;
+  withRuntimeGuard<T>(ownerId: string, write: Check, run: (held: () => boolean) => Promise<T>): Promise<T>;
+  verifyResidualArchive?: ManagedOptions['verifyResidualArchive'];
+}
+
+function refused(message: string): never {
+  return throwIpcError('PRECONDITION_FAILED', message);
+}
+
+function directoryId(directory: string) {
+  const stat = lstatSync(directory, { bigint: true, throwIfNoEntry: false });
+  if (!stat) return null;
+  if (!stat.isDirectory() || !stat.ino || realpathSync.native(directory) !== directory)
+    refused('Worktree directory identity cannot be verified');
+  return `${stat.dev}:${stat.ino}:${stat.birthtimeNs}`;
+}
+
+export function captureRecordRecycle(profileDir: string, sources: RecordRecycleSources, request: Caller, channel: Channel) {
+  const owner = sources.current() ?? refused('Missing account');
+  const { ownerId, generation, db, clientEpoch, profile, accountDirectory, holdGeneration } = owner;
+  const lease = owner.lease ?? refused('Missing profile lease');
+  const snapshot = getCurrentDbClientSnapshot();
+  const { document, signal, origin } = request;
+  const authorized = request.assertAuthorized.bind(request);
+  const deliver = () => {
+    const current = sources.current();
+    const stamp = getActiveDataOwnerPushStamp();
+    signal.throwIfAborted();
+    if (!document || request.document !== document || request.signal !== signal || request.sharedTask ||
+      origin !== 'document' || request.origin !== origin || isAppSessionBoundaryPending() ||
+      !ownerId || stamp.dataOwnerId !== ownerId || stamp.ownerGeneration !== generation ||
+      !snapshot || snapshot !== getCurrentDbClientSnapshot() || snapshot.client !== db ||
+      snapshot.clientEpoch !== clientEpoch || snapshot.userId !== ownerId || current?.ownerId !== ownerId ||
+      current.generation !== generation || current.lease !== lease || current.db !== db ||
+      current.clientEpoch !== clientEpoch || current.accountDirectory !== accountDirectory || ownerScopedUserDataPath() !== accountDirectory ||
+      current.profile !== profile || realpathSync.native(profileDir) !== lease.profile ||
+      realpathSync.native(profile) !== lease.profile || realpathSync.native(getUserDataDir()) !== lease.profile)
+      refused('Worktree recycle request expired');
+    authorized(channel);
+    if (typeof lease.assertDeliveryCurrent === 'function') lease.assertDeliveryCurrent();
+    else lease.assertCurrent();
+  };
+  const write = () => {
+    deliver();
+    if (sources.current()?.holdGeneration !== holdGeneration) refused('Profile writer changed');
+    lease.assertCurrent();
+  };
+  write();
+
+  function bind(sessionId: string, meta: WorktreeMeta, guard: Check) {
+    const { generation: originalGeneration, path: directory, baseRepo } = meta;
+    if (!originalGeneration || meta.sessionId !== sessionId || meta.ownerStamp?.dataOwnerId !== ownerId ||
+      !path.isAbsolute(directory) || !path.isAbsolute(baseRepo)) refused('Unproven worktree registration');
+    const parent = path.dirname(directory);
+    const repoId = directoryId(baseRepo);
+    const parentId = directoryId(parent);
+    const originalDirectory = directoryId(directory);
+    if (!repoId || !parentId) refused('Missing worktree parent');
+    function check() {
+      write();
+      guard();
+      if (sources.busy(sessionId)) refused('Session is busy');
+      const row = getForRead(sessionId);
+      if (row?.generation !== originalGeneration || row?.path !== directory || row.baseRepo !== baseRepo ||
+        row.ownerStamp?.dataOwnerId !== ownerId || row.pendingSessionTransfer ||
+        directoryId(baseRepo) !== repoId || directoryId(parent) !== parentId)
+        refused('Worktree registration changed');
+      const actual = directoryId(directory);
+      if (actual !== null && actual !== originalDirectory) refused('Worktree directory changed');
+      if (readWorktreesForRead(profileDir).some(entry => entry.sessionId !== sessionId &&
+        (path.resolve(entry.path) === directory || (actual !== null && samePhysicalDirectory(entry.path, directory)))))
+        refused('Worktree has another registration');
+    }
+    check();
+    const recycler = createManagedRecycler({
+      fs, assertWritable: check, assertDeliveryCurrent: deliver,
+      withLegacyWorktreeRuntimeGuard: run => sources.withRuntimeGuard(ownerId, check, run),
+      verifyResidualArchive: sources.verifyResidualArchive ?? (async () => refused('Recovery archive verification unavailable')),
+    });
+    const run = <T>(task: () => Promise<T>) => withWorktreeResourceLock(directory, async () => {
+      check();
+      const result = await withWorktreeGitAdmission(check, task);
+      deliver();
+      return result;
+    }, signal, check);
+    return {
+      request: (disposition?: true | 'keep') => run(async () => {
+        if (originalDirectory && !isManagedWorktreePath(directory, baseRepo, [directory])) refused('Unmanaged worktree');
+        await recycler.requestWorktreeRecycle(sessionId, [directory], disposition);
+      }),
+      async reclaim() {
+        deliver();
+        if (!getForRead(sessionId) && directoryId(directory) === null) {
+          const receipt = await readRecycleRecord(directory);
+          deliver();
+          if (receipt?.phase === 'removed' && receipt.generation === originalGeneration &&
+            receipt.meta.sessionId === sessionId && receipt.meta.ownerStamp?.dataOwnerId === ownerId) return true;
+        }
+        return run(async () => {
+          const record = await readRecycleRecord(directory);
+          check();
+          if (!record || record.generation !== originalGeneration || record.meta.sessionId !== sessionId ||
+            record.meta.ownerStamp?.dataOwnerId !== ownerId) refused('Missing original recycle request');
+          const canRemove = async () => {
+            check();
+            const row = db.drizzle.select({ status: sessions.status }).from(sessions).where(eq(sessions.id, sessionId)).get();
+            return !row || row.status === 'deleted' || row.status === 'archived';
+          };
+          if (!(await canRemove())) return false;
+          return recycler.recycleManagedWorktree(meta, { canRemove, isSessionRuntimeAlive: id => sources.busy(id) });
+        });
+      },
+    };
+  }
+
+  return {
+    prepare(sessionId: string, resources: readonly string[], guard: Check) {
+      write();
+      guard();
+      if (sources.busy(sessionId)) refused('Session is busy');
+      const meta = getForRead(sessionId);
+      if (!meta) {
+        if (resources.length) refused('Missing worktree registration');
+        return null;
+      }
+      if (resources.some(value => path.resolve(value) !== path.resolve(meta.path)))
+        refused('Unexpected worktree resource');
+      return bind(sessionId, meta, guard);
+    },
+  };
+}
+
+function samePhysicalDirectory(candidate: string, directory: string): boolean {
+  try { return realpathSync.native(candidate) === directory; }
+  catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw error;
+  }
+}

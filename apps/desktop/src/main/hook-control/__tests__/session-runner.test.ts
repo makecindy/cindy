@@ -862,7 +862,7 @@ describe('hook task model selection on next send', () => {
     expect(h.readImDefaultSettings).toHaveBeenCalledWith();
   });
 
-  it('官方 Discord 只读共用项目配置: 不等并入, 也不吃服务端便签', async () => {
+  it.each(['discord', 'wecom', 'dingtalk'] as const)('官方 %s 只读共用项目配置: 不等并入, 也不吃服务端便签', async (im) => {
     h.useActualDefaults = true;
     h.isSharedPrefsAdopted.mockReturnValue(false);
     h.getWorkspacePref.mockImplementation((...args: unknown[]) => args[0] === 'shared'
@@ -870,15 +870,15 @@ describe('hook task model selection on next send', () => {
       : null);
     await createMakerHookSessionRunner({ log }).run(baseReq({
       isNew: false, model: 'stale-model', effort: 'low', workspaceAlias: 'repo',
-      source: { im: 'discord', userText: 'hello' },
+      source: { im, userText: 'hello' },
     }));
     const policy = h.followPolicy.mock.calls[0][0];
     const target = await policy.resolveTarget([connectedProvider('xd', [catalogModel('test-model')])]);
     expect(target).toMatchObject({ agentKind: 'claude-code', model: 'test-model', effort: 'high' });
     expect(h.getWorkspacePref).toHaveBeenCalledWith('shared', null, 'repo');
     expect(h.getWorkspaceProviderSource).toHaveBeenCalledWith('shared', null, 'repo');
-    expect((h.getWorkspacePref.mock.calls as unknown[][]).some((call) => call[0] === 'discord')).toBe(false);
-    expect(h.isSharedPrefsAdopted).not.toHaveBeenCalledWith('discord');
+    expect((h.getWorkspacePref.mock.calls as unknown[][]).some((call) => call[0] === im)).toBe(false);
+    expect(h.isSharedPrefsAdopted).not.toHaveBeenCalledWith(im);
   });
 
   it('渠道原有偏好尚未并入共用配置时, 继续读它自己的那一行与来源', async () => {
@@ -1669,6 +1669,8 @@ describe('hook session-runner 的 userSendAt 时序(未分类误判回归)', () 
     ['telegram', 'telegram:dm:bot:user:g0', 'telegram', 'telegram'],
     ['feishu', 'feishu:dm:cli_app:ou_user:g0', 'feishu-hook', 'feishu'],
     ['discord', 'discord:dm:100000000000000001:200000000000000002:g0', 'discord-hook', 'discord-hook'],
+    ['wecom', 'wecom:dm:aib-bot-1:member-1:g0', 'wecom-hook', 'wecom-hook'],
+    ['dingtalk', 'dingtalk:dm:dingrobot1:staff-1:g0', 'dingtalk-hook', 'dingtalk-hook'],
   ] as const)('官方 %s 新会话保留 provider 标记并把包命令留给 Desktop 确认', async (im, externalKey, vendorSource, dbSource) => {
     const runner = createMakerHookSessionRunner({ log });
     const outcome = await runner.run(
@@ -1750,6 +1752,8 @@ describe('hook session-runner 的 userSendAt 时序(未分类误判回归)', () 
     ['x', { kind: 'hook', source: 'x' }],
     ['feishu', { kind: 'hook', source: 'feishu' }],
     ['discord', { kind: 'hook', source: 'discord' }],
+    ['wecom', { kind: 'hook', source: 'wecom' }],
+    ['dingtalk', { kind: 'hook', source: 'dingtalk' }],
   ] as const)('线程来源 %s 使用 source.userText 作为确定性命令原文', async (im, expectedOrigin) => {
     const runner = createMakerHookSessionRunner({ log });
     const rawCommand = 'pi install npm:context-mode';
@@ -2993,7 +2997,7 @@ describe('进度快照(turn.progress 链路)', () => {
     expect(session.setPermissionModeTracked).not.toHaveBeenCalled();
   });
 
-  it.each(['telegram', 'discord'] as const)('%s 群轮次仍取 turn lease, 且到 observer 收口(含后台任务)才释放', async (im) => {
+  it.each(['telegram', 'discord', 'wecom', 'dingtalk'] as const)('%s 群轮次仍取 turn lease, 且到 observer 收口(含后台任务)才释放', async (im) => {
     fakeMaker.createSession.mockImplementationOnce(async (opts: { id?: string }) =>
       makeManualSession(opts.id ?? 'sess-x'),
     );
@@ -5365,6 +5369,38 @@ describe('providerId(来源/供应商)贯通 —— issue #854 回归', () => {
     }
   });
 
+  it.each([false, true])('hard-stops new hook task creation when the selected smart route hits belowReserve (createOnly=%s)', async createOnly => {
+    h.useActualDefaults = true;
+    h.isWorkspacePrefsMigrated.mockReturnValue(false);
+    h.readImDefaultSettings.mockReturnValue({
+      ...IM_DEFAULT_SETTINGS, modelGroup: 'coding', agentKind: 'codex',
+      agents: { ...IM_DEFAULT_SETTINGS.agents, codex: { model: 'other-codex', providerId: 'different', effort: '' } },
+    });
+    h.listProviders.mockResolvedValue([connectedProvider('different', [catalogModel('other-codex')], 'codex')]);
+    const bridge = {
+      resolve: vi.fn(),
+      prepare: vi.fn().mockResolvedValue({
+        token: 'fixture', unavailable: {
+          outcome: 'unavailable', groupName: 'Coding', trace: [{
+            agentKind: 'codex', providerId: 'openai', accountId: 'default', model: 'local-codex',
+            modelName: 'Local Codex', sourceName: 'OpenAI', state: 'skipped', why: 'belowReserve', reservePercent: 10, quota: null,
+          }],
+        },
+      }),
+      attach: vi.fn(), dispatched: vi.fn(),
+    };
+    registerModelGroupStartBridge(bridge);
+    try {
+      await expect(createMakerHookSessionRunner({ log }).run(baseReq({
+        createOnly, source: { im: 'telegram' },
+      }))).rejects.toThrow('hook session route unavailable:');
+      expect(h.createSessionRow).not.toHaveBeenCalled();
+      expect(fakeMaker.createSession).not.toHaveBeenCalled();
+    } finally {
+      registerModelGroupStartBridge(null);
+    }
+  });
+
   it('narrows unsupported local permissionMode and rejects unsupported remote permissionMode when routed via modelGroup', async () => {
     h.isWorkspacePrefsMigrated.mockReturnValue(false);
     h.readImDefaultSettings.mockReturnValue({
@@ -6859,7 +6895,7 @@ describe('official hook external-IM cindy-ui degradation', () => {
     { seq: 6, op: 'create', id: 'link', kind: 'button', props: { label: '打开看板', open: 'https://example.com/board' } },
   ].map((op) => JSON.stringify(op)).join('\n') + '\n```';
 
-  it.each(['telegram', 'slack', 'feishu', 'discord', 'x'] as const)(
+  it.each(['telegram', 'slack', 'feishu', 'discord', 'wecom', 'dingtalk', 'x'] as const)(
     'degrades cindy-ui final replies for official %s while keeping native session events intact',
     async (im) => {
       const manual = makeManualSession('sess-new');
@@ -7169,6 +7205,58 @@ describe('official hook external-IM cindy-ui degradation', () => {
     expect(outcome.status).toBe('ok');
     expect(outcome.finalText).toContain('已切到在线电脑完成。');
     expect(lockHeld).toBe(false);
+  });
+
+  it('emits localized source switch progress after pre-dispatch acquirePendingAgentSwitch recovery', async () => {
+    setMainLocale('zh-CN');
+    const { getSessionRowSnapshot } = await import('../../localDb/sessionDispatchSnapshot.js');
+    h.canUseModelGroupOverloadFallback.mockResolvedValue(true);
+    let attempt = 0;
+    h.acquirePendingAgentSwitch.mockImplementation(async () => {
+      attempt += 1;
+      if (attempt === 1) {
+        throw new Error('[REMOTE_AGENT_OFFLINE] [DEVICE_OFFLINE] target device offline');
+      }
+      return () => {};
+    });
+    h.tryChannelModelGroupOverloadFallback.mockResolvedValueOnce({
+      outcome: 'switched',
+      sourceSwitch: { from: 'Claude · Mac mini', to: 'Claude · Mac Studio' },
+    });
+    vi.mocked(getSessionRowSnapshot).mockResolvedValueOnce({
+      providerId: 'anthropic',
+      agentDeviceId: null,
+    } as never);
+    fakeMaker.getSessionMeta.mockResolvedValueOnce({
+      workDir: 'D:/repo',
+      model: 'claude-opus-4-7',
+      agentKind: 'claude-code',
+      permissionMode: 'bypassPermissions',
+      sdkSessionId: 'sdk-predispatch-notice',
+      agentDeviceId: undefined,
+    });
+    const localSession = makeManualSession('sess-predispatch-notice');
+    fakeMaker.createSession.mockResolvedValueOnce(localSession);
+
+    const progressUpdates: string[] = [];
+    const runner = createMakerHookSessionRunner({ log });
+    const runPromise = runner.run(baseReq({
+      isNew: false,
+      sessionId: 'sess-predispatch-notice',
+      source: { im: 'telegram', userText: '帮我搞' } as never,
+      onProgress: (text: string) => {
+        progressUpdates.push(text);
+      },
+    }));
+    await vi.waitFor(() => expect(progressUpdates.some((text) => text.includes('已换到 Claude · Mac Studio 继续'))).toBe(true));
+
+    h.eventCbs.get('sess-predispatch-notice')!({ type: 'text', data: { text: '预派发切源完成。', isFinal: true } });
+    h.eventCbs.get('sess-predispatch-notice')!({ type: 'done', data: null });
+    const outcome = await runPromise;
+
+    expect(outcome.status).toBe('ok');
+    expect(outcome.finalText).toContain('预派发切源完成。');
+    expect(progressUpdates.some((text) => text.includes('Claude · Mac mini 连不上，已换到 Claude · Mac Studio 继续'))).toBe(true);
   });
 
   it('refreshes persisted sdkSessionId and rebuilds live ACP runtime on same-source Antigravity 404/400 retry while respecting non-Antigravity, runtime overrides, and archived rows', async () => {
@@ -7519,8 +7607,23 @@ describe('on-demand official project runner', () => {
     expect(result.status).toBe('ok');
     expect(fakeMaker.createSession).toHaveBeenCalledWith(expect.objectContaining({
       workingDir: 'D:/dialogue/2026-01-01/sess-new', projectDir: 'D:/repo', extraDirs: ['D:/repo'], readOnlyTools: true,
+      imProjectQuery: expect.objectContaining({ allowGroupHistory: false, imLazyWorktree: true }),
     }));
     expect(projectAccess.prepare).not.toHaveBeenCalled();
+  });
+
+  it('enables group history in project query only when groupHistoryAccess is provided', async () => {
+    const projectAccess = access();
+    querySession(false);
+    const result = await createMakerHookSessionRunner({ log }).run(baseReq({
+      workingDir: projectAccess.root,
+      projectAccess,
+      groupHistoryAccess: { access: 'lane', provider: 'slack', lane: null },
+    }));
+    expect(result.status).toBe('ok');
+    expect(fakeMaker.createSession).toHaveBeenCalledWith(expect.objectContaining({
+      imProjectQuery: expect.objectContaining({ allowGroupHistory: true, imLazyWorktree: true }),
+    }));
   });
 
   async function persistedQuery() {
@@ -7541,6 +7644,22 @@ describe('on-demand official project runner', () => {
     const run = vi.fn(async () => ({ changes: 1 }));
     const set = vi.fn(() => ({ where: () => ({ run }) }));
     dbAccount.current = { client: { drizzle: { update: () => ({ set }) } } };
+    const lockOrder: string[] = [];
+    const releaseInitialContinuationLock = vi.fn(() => {
+      lockOrder.push('release-initial');
+    });
+    const releaseReacquiredLock = vi.fn(() => {
+      lockOrder.push('release-reacquired');
+    });
+    h.acquirePendingAgentSwitch.mockResolvedValueOnce(releaseInitialContinuationLock);
+    h.acquirePendingAgentSwitchForDirectSend.mockImplementationOnce(async () => {
+      lockOrder.push('reacquire');
+      return releaseReacquiredLock;
+    });
+    projectAccess.prepare.mockImplementationOnce(async () => {
+      lockOrder.push('prepare');
+      return { path: 'D:/repo/.cindy-worktrees/feature', cleanup: vi.fn(async () => {}) };
+    });
     try {
       querySession(true);
       await persistedQuery();
@@ -7550,6 +7669,7 @@ describe('on-demand official project runner', () => {
       const result = await createMakerHookSessionRunner({ log }).run(baseReq({ workingDir: projectAccess.root, projectAccess, onProviderAccepted, onTurnTerminal }));
       expect(result).toMatchObject({ status: 'ok' });
       expect(projectAccess.prepare).toHaveBeenCalledTimes(1);
+      expect(lockOrder).toEqual(['release-initial', 'prepare', 'reacquire', 'release-reacquired']);
       expect(set).toHaveBeenCalledWith(expect.objectContaining({ sdkSessionId: null, workingDir: 'D:/repo/.cindy-worktrees/feature' }));
       expect(fakeMaker.createSession).toHaveBeenLastCalledWith(expect.objectContaining({
         id: 'sess-new', workingDir: 'D:/repo/.cindy-worktrees/feature', resumeSessionId: undefined,
@@ -7560,6 +7680,22 @@ describe('on-demand official project runner', () => {
     } finally {
       dbAccount.current = previous;
     }
+  });
+
+  it('cleans up prepared worktree and returns busy when reacquiring send lock reports session running', async () => {
+    const projectAccess = access();
+    const cleanup = vi.fn(async () => {});
+    projectAccess.prepare.mockResolvedValueOnce({ path: 'D:/repo/.cindy-worktrees/feature', cleanup });
+    h.acquirePendingAgentSwitchForDirectSend.mockRejectedValueOnce(
+      Object.assign(new Error('SESSION_RUNNING: busy'), { code: 'SESSION_RUNNING' }),
+    );
+    querySession(true);
+    await persistedQuery();
+    const result = await createMakerHookSessionRunner({ log }).run(baseReq({ workingDir: projectAccess.root, projectAccess }));
+    expect(result).toMatchObject({ status: 'error', errorReason: HOOK_SESSION_BUSY_BEFORE_DISPATCH });
+    expect(cleanup).toHaveBeenCalledTimes(1);
+    expect(projectAccess.activated).not.toHaveBeenCalled();
+    expect(fakeMaker.createSession).toHaveBeenCalledTimes(1);
   });
 
   it('does not fall back to a writable root on checkout failure', async () => {

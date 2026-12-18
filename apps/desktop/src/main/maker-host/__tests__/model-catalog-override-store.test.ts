@@ -28,6 +28,7 @@ const {
   modelCatalogOverridePortableSettings,
   readModelImageInputOverride,
   writeModelImageInputOverride,
+  writeModelReasoningOverride,
 } = await import('../model-catalog-override-store.js');
 
 const patchEntry = { base: { name: 'Renamed' } };
@@ -131,6 +132,21 @@ describe('model-catalog-override-store', () => {
 describe('image input edits', () => {
   const target = { providerId: 'relay', agent: 'pi' as const, modelId: 'model' };
   const refresh = async () => {};
+  it('stores per-engine reasoning independently of vision and rolls back failed refreshes', async () => {
+    owner.current = 'reasoning';
+    writeOwnerFile({ version: 1, patches: {} });
+    await writeModelImageInputOverride([target], false, refresh);
+    await writeModelReasoningOverride([target], 'low-high', refresh);
+    const fields = () => readModelCatalogOverrides().patches['relay:model']?.perAgent;
+    expect(fields()).toEqual({ pi: { supportsImageInput: false, reasoningOverride: 'low-high' } });
+    await expect(writeModelReasoningOverride([target], 'omit', async () => {
+      throw new Error('reload');
+    })).rejects.toThrow('reload');
+    expect(fields()?.pi?.reasoningOverride).toBe('low-high');
+    await writeModelReasoningOverride([target], null, refresh);
+    expect(fields()).toEqual({ pi: { supportsImageInput: false } });
+  });
+
   it('persists true and false, resets by deletion, and keeps unrelated and quarantined fields', async () => {
     owner.current = 'image-edit';
     const bad = { base: { unknownField: true } };

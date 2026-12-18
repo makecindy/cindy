@@ -41,6 +41,10 @@ import {
   AUTH_ACCOUNT_VAULT_KEY,
   AUTH_SESSION_KEY,
 } from '../authCredentialKeys';
+import {
+  isUndecryptableCredentialError,
+  UndecryptableCredentialError,
+} from '../authSafeStorageHealth';
 
 const source = ts.createSourceFile(
   'authManager.ts',
@@ -66,6 +70,8 @@ const names = new Set([
   'initialize',
   'receiveHostAuthState',
   'getCurrentUserId',
+  'getDeviceId',
+  'getRetiredDeviceIds',
   'invalidateSession',
   'refresh',
   'scheduleRefresh',
@@ -131,7 +137,11 @@ const COLD_START_REFRESH_TOKEN_REPLACEMENT_RECHECK_DELAYS_MS = [100, 250];
 const RUNTIME_REFRESH_TOKEN_REPLACEMENT_RECHECK_DELAYS_MS = [250, 1000];
 const credentialStoreHealth = {
   unavailable: false,
-  noteRecovered() { this.unavailable = false; },
+  noteRecovered() {
+    const wasUnavailable = this.unavailable;
+    this.unavailable = false;
+    return wasUnavailable;
+  },
   reset() { this.unavailable = false; },
   noteStartupFailure() { this.unavailable = true; },
 };
@@ -173,7 +183,7 @@ return {
   clearRuntimeAuth: () => clearAuth({ preservePersistedRefreshToken: true }),
   renewPassport: (client) => productionRefreshPassportSessionSingleFlight(client, 'global', 'passport-original'),
   hostAuth: (reader) => { authRefreshOverride = reader; },
-  getCurrentUserId, receiveHostAuthState,
+  getCurrentUserId, getDeviceId, getRetiredDeviceIds, receiveHostAuthState,
   seedStalePerAccountState: () => {
     currentUser = { id: 'stale-a' };
     accessToken = 'stale-token-a';
@@ -268,6 +278,7 @@ function setup(random = 0) {
     watchNetworkChanges,
     reconcileDesktopActiveAuthSession,
     hasPotentiallyPersistedAuthCredentials,
+    isUndecryptableCredentialError,
     writePersistedAuthSession: (refreshToken: string, realm: string) => {
       saved.session = { version: 1, realm, refreshToken };
       return true;
@@ -336,6 +347,8 @@ function setup(random = 0) {
     removeSafe: vi.fn(),
     resetLoginFlowState: vi.fn(),
     canaryFlagStore: { clear: vi.fn() },
+    invalidateCanaryFlagCache: vi.fn(),
+    invalidateAccountDeletionReceiptPresenceCache: vi.fn(),
     clearPerAccountIntegrationsInBackground: vi.fn(),
     commitActiveAppSession: vi.fn(),
     isOwnerChangeShellPending: () => false,
@@ -1029,7 +1042,76 @@ describe('saved login recovery after startup network failure', () => {
       recoveringSession: false,
     });
     expect(expiredHarness.deps.notifyRenderer).toHaveBeenCalled();
+
+    const undecryptableHarness = setup();
+    undecryptableHarness.deps.reconcileDesktopActiveAuthSession.mockRejectedValue(
+      new Error('lock busy'),
+    );
+    const undecryptableStart = undecryptableHarness.start();
+    await vi.advanceTimersByTimeAsync(20_000);
+    await expect(undecryptableStart).resolves.toMatchObject({ recoveringSession: true });
+    undecryptableHarness.deps.notifyRenderer.mockClear();
+
+    undecryptableHarness.deps.reconcileDesktopActiveAuthSession.mockRejectedValue(
+      new UndecryptableCredentialError(),
+    );
+    undecryptableHarness.triggerNetworkChange();
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(undecryptableHarness.state()).toMatchObject({
+      isAuthenticated: false,
+      recoveringSession: false,
+    });
+    expect(undecryptableHarness.credentialStoreHealth.unavailable).toBe(false);
+    expect(undecryptableHarness.deps.notifyRenderer).toHaveBeenCalled();
   });
+
+  it('exits cold-start recovery immediately on permanently undecryptable credentials without clearing files or blocking login', async () => {
+    const h = setup();
+    h.deps.reconcileDesktopActiveAuthSession.mockRejectedValue(new UndecryptableCredentialError());
+
+    await expect(h.start()).resolves.toMatchObject({
+      isAuthenticated: false,
+      recoveringSession: false,
+    });
+    expect(h.credentialStoreHealth.unavailable).toBe(false);
+    expect(h.isNetworkWatchActive()).toBe(false);
+    expect(h.clear).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(h.deps.reconcileDesktopActiveAuthSession).toHaveBeenCalledTimes(1);
+    expect(h.request).not.toHaveBeenCalled();
+  });
+
+  it.each(['cancel-recovery', 'stop-recovery', 'local-mode'] as const)(
+    'ignores a late UndecryptableCredentialError when initial reconcile is superseded by %s',
+    async (action) => {
+      const h = setup();
+      let rejectReconcile!: (error: Error) => void;
+      h.deps.reconcileDesktopActiveAuthSession.mockImplementationOnce(
+        () => new Promise((_, reject) => { rejectReconcile = reject; }),
+      );
+
+      const startup = h.start();
+      await vi.advanceTimersByTimeAsync(0);
+      if (action === 'cancel-recovery') {
+        h.cancelRecovery();
+      } else if (action === 'stop-recovery') {
+        h.stop();
+      } else {
+        await h.enterLocalMode();
+      }
+      h.deps.onStartupFallback.mockClear();
+      h.clear.mockClear();
+
+      rejectReconcile(new UndecryptableCredentialError());
+      await expect(startup).resolves.toMatchObject({
+        isAuthenticated: false,
+        recoveringSession: false,
+      });
+      expect(h.deps.onStartupFallback).not.toHaveBeenCalled();
+      expect(h.clear).not.toHaveBeenCalled();
+    },
+  );
 
   it('back action stops recovery, clears recoveringSession, preserves credentials, and notifies renderer', async () => {
     const h = setup();
@@ -1195,6 +1277,17 @@ describe('delegated Host owner state', () => {
     expect(h.deps.commitVolatileAppSession).toHaveBeenLastCalledWith('signed-out');
     expect(h.saved).toEqual(original);
   });
+  it('reports the connected Host device without importing the desktop identity into its history', async () => {
+    const h = setup();
+    expect(h.getDeviceId()).toBe('test-device');
+    h.hostAuth(async () => ({ isAuthenticated: true, user: { id: 'host-owner' }, deviceId: 'service-device' }));
+    await h.start();
+    expect(h.getDeviceId()).toBe('service-device');
+    expect(h.getRetiredDeviceIds()).toEqual([]);
+    h.receiveHostAuthState({ isAuthenticated: false, user: null, deviceId: null });
+    expect(h.getDeviceId()).toBe('test-device');
+  });
+
   it('commits the remote owner at startup and clears it on a logout event', async () => {
     const h = setup();
     const state = { isAuthenticated: true, user: { id: 'host-owner' } };
@@ -1262,8 +1355,12 @@ describe('delegated Host owner state', () => {
     const h = setup();
     await expect(h.dispatchLoginAction({ type: 'not-an-action' }))
       .resolves.toMatchObject({ success: false, code: 'INVALID_AUTH_ACTION' });
-    await h.enterLocalMode();
+    const documentCurrent = () => true;
+    await h.enterLocalMode(documentCurrent);
     expect(h.deps.withAccountFreeOwnerCommit).toHaveBeenCalledOnce();
+    expect(h.deps.withAccountFreeOwnerCommit).toHaveBeenCalledWith(expect.objectContaining({
+      nextMode: 'local', validateBeforeCommit: documentCurrent,
+    }));
   });
 
   it('rejects an event without explicit Host mode', () => {

@@ -36,7 +36,7 @@ import Reanimated, {
 import { scheduleOnRN } from 'react-native-worklets';
 import Svg, { Circle, G } from 'react-native-svg';
 import { useTranslation } from 'react-i18next';
-import { Check, ChevronUp, CircleX, Clock } from 'lucide-react-native';
+import { Check, ChevronUp, CircleX, Clock, X } from 'lucide-react-native';
 import {
   PR_STATUS_REFRESH_INTERVAL_MS,
   prChecksInFlight,
@@ -44,6 +44,7 @@ import {
   prStatusKey,
 } from '@cindy/maker-shared';
 import { SessionPrDetailsSheet } from './SessionPrDetailsSheet';
+import { NATIVE_SHEET_DISMISS_FALLBACK_MS } from './nativeModalPresentation';
 import { useLoopingAnimation } from '@/hooks/useLoopingAnimation';
 import { useReduceMotionEnabled } from '@/hooks/useReduceMotion';
 import { Text } from '@/components/AppText';
@@ -79,6 +80,7 @@ import {
   detectPrCapsulePeek,
   loadSessionPrStrip,
   okStatus,
+  prCapsuleKind,
   prCapsuleRingModel,
   prCapsuleSummary,
   prChecksSegments,
@@ -87,6 +89,7 @@ import {
   subscribeSessionPrStripEdits,
   type PrCapsuleHeadline,
   type PrCapsulePeek,
+  type PrCapsuleSummary,
   type PrChecksSegmentKind,
 } from './sessionPrStripModel';
 
@@ -156,14 +159,22 @@ export function useSessionPrStrip(
   useEffect(() => {
     if (!key || !deviceId || !online) return;
     let retry: ReturnType<typeof setTimeout> | undefined;
+    let retryDeadline = Number.POSITIVE_INFINITY;
     let pending: ReturnType<typeof loadSessionPrStrip> | undefined;
     let editPending = false;
+    let retryEventful = false;
+    let retryForce = false;
     const invoke = guardPrReads(link.invoke, linkGeneration);
-    const refresh = (eventful = false) => {
+    const refresh = (eventful = false, force = false) => {
       if (AppState.currentState !== 'active') return;
+      const isForce = force || editPending;
+      const isEventful = eventful || isForce;
+      const now = Date.now();
+      let started = false;
       const retryIn = refreshHomeSessionPr(
         key,
         (previous, load) => {
+          started = true;
           editPending = false;
           const next = loadSessionPrStrip(invoke, deviceId, sessionId, previous, load?.reuseStatuses);
           pending = next;
@@ -171,25 +182,54 @@ export function useSessionPrStrip(
           void next.then(clearPending, clearPending);
           return next;
         },
-        { eventful: eventful || editPending, now: Date.now(), refreshKey: getRefreshKey() },
+        {
+          eventful: isEventful,
+          now,
+          refreshKey: getRefreshKey(),
+          reuseTaskStatuses: false,
+          ...(isForce ? { bypassMinRefetch: true } : {}),
+        },
       );
-      if (retryIn > 0 && retry === undefined) {
-        retry = setTimeout(() => {
+      if (retryIn > 0) {
+        retryEventful = retryEventful || isEventful;
+        retryForce = retryForce || isForce;
+        const deadline = now + retryIn;
+        if (retry === undefined || deadline < retryDeadline) {
+          if (retry !== undefined) clearTimeout(retry);
+          retryDeadline = deadline;
+          retry = setTimeout(() => {
+            const nextEventful = retryEventful;
+            const nextForce = retryForce;
+            retryEventful = false;
+            retryForce = false;
+            retryDeadline = Number.POSITIVE_INFINITY;
+            retry = undefined;
+            refresh(nextEventful, nextForce);
+          }, retryIn);
+        }
+      } else if (started) {
+        if (retry !== undefined) {
+          clearTimeout(retry);
           retry = undefined;
-          refresh(eventful);
-        }, retryIn);
+        }
+        retryDeadline = Number.POSITIVE_INFINITY;
+        retryEventful = false;
+        retryForce = false;
       }
     };
     const stopInFlight = () => {
       if (retry !== undefined) clearTimeout(retry);
       retry = undefined;
+      retryDeadline = Number.POSITIVE_INFINITY;
+      retryEventful = false;
+      retryForce = false;
       if (pending || editPending) expireHomeSessionPr(key);
       pending = undefined;
     };
     refreshCurrent.current = refresh;
     const unsubscribe = subscribeSessionPrStripEdits(key, () => {
       editPending = true;
-      if (AppState.currentState === 'active') refresh();
+      if (AppState.currentState === 'active') refresh(true, true);
       else expireHomeSessionPr(key);
     });
     refresh();
@@ -226,11 +266,11 @@ export function SessionPrStrip({
   horizontalInset: number;
 }) {
   const rows = useSessionPrStrip(deviceId, sessionId, enabled, refreshKey);
-  if (hidden) return null;
   return (
     <SessionPrStripView
       key={JSON.stringify([sessionId, deviceId])}
       deviceId={deviceId}
+      hidden={hidden}
       horizontalInset={horizontalInset}
       rows={rows}
     />
@@ -239,11 +279,13 @@ export function SessionPrStrip({
 
 export function SessionPrStripView({
   rows,
+  hidden = false,
   horizontalInset,
   deviceId,
   onOpen = openPrLink,
 }: {
   rows: HomeSessionPrInfo[];
+  hidden?: boolean;
   deviceId?: string;
   horizontalInset: number;
   onOpen?: (url: string, failedMessage: string) => void;
@@ -264,7 +306,11 @@ export function SessionPrStripView({
 
   const visibleRows = useMemo(() => rows.slice(0, MAX_PR_STRIP_CARDS), [rows]);
   const summary = useMemo(() => prCapsuleSummary(rows), [rows]);
-  const selectedRow = rows.find((item) => prStatusKey(item.ref) === selected);
+  const lastSelectedRowRef = useRef<HomeSessionPrInfo | null>(null);
+  const matchedSelectedRow = rows.find((item) => prStatusKey(item.ref) === selected);
+  if (matchedSelectedRow) lastSelectedRowRef.current = matchedSelectedRow;
+  else if (selected === null) lastSelectedRowRef.current = null;
+  const selectedRow = matchedSelectedRow ?? (selected !== null ? lastSelectedRowRef.current : undefined);
   const detailsOpen = visible && selectedRow !== undefined;
 
   const scrollRef = useRef<ScrollViewInstance>(null);
@@ -310,11 +356,19 @@ export function SessionPrStripView({
   }, [peek]);
 
   useEffect(() => {
-    if (selected !== null && !selectedRow) {
+    if (selected !== null && !matchedSelectedRow) {
       setVisible(false);
-      setSelected(null);
     }
-  }, [selected, selectedRow]);
+  }, [selected, matchedSelectedRow]);
+
+  useEffect(() => {
+    if (visible || selected === null) return;
+    const timer = setTimeout(() => {
+      setSelected(null);
+      lastSelectedRowRef.current = null;
+    }, NATIVE_SHEET_DISMISS_FALLBACK_MS);
+    return () => clearTimeout(timer);
+  }, [visible, selected]);
 
   const clearPeekTimers = useCallback(() => {
     if (peekHoldTimerRef.current !== null) {
@@ -470,7 +524,6 @@ export function SessionPrStripView({
     setExpanded(false);
     setSettledCollapsed(true);
     setVisible(false);
-    setSelected(null);
     dismissPeekNow();
     previousRowsRef.current = null;
   }, [clearDeferredTimers, collapseEpochSV, dismissPeekNow, dragging, gestureClosing, progress, rows.length, targetExpanded]);
@@ -669,7 +722,28 @@ export function SessionPrStripView({
     if (measured > 0) setTickerHeight(measured);
   }, []);
 
-  if (!summary) return null;
+  const detailsSheet = selectedRow ? (
+    <SessionPrDetailsSheet
+      deviceId={deviceId}
+      onClose={() => setVisible(false)}
+      onClosed={() => {
+        setSelected(null);
+        lastSelectedRowRef.current = null;
+      }}
+      onOpen={onOpen}
+      row={selectedRow}
+      visible={visible}
+    />
+  ) : null;
+
+  if (!summary || hidden) {
+    return (
+      <>
+        {null}
+        {detailsSheet}
+      </>
+    );
+  }
 
   const headlineParts = formatHeadlineParts(summary.headline, t);
   const peekParts = peek
@@ -734,24 +808,7 @@ export function SessionPrStripView({
                 onLayout={handleCapsuleLayout}
                 style={[styles.capsulePill, !settledCollapsed && styles.capsulePillGhost]}
               >
-                <View style={styles.beads} testID="session.prStrip.beads">
-                  {summary.beads.map((row) => {
-                    const rowKey = prStatusKey(row.ref);
-                    return (
-                      <PrCapsuleBead
-                        key={rowKey}
-                        animateLoop={!expanded}
-                        pulseTick={pulse?.key === rowKey ? pulse.tick : 0}
-                        row={row}
-                      />
-                    );
-                  })}
-                  {summary.overflowCount > 0 ? (
-                    <Text style={styles.overflowText} testID="session.prStrip.overflow">
-                      {`+${summary.overflowCount}`}
-                    </Text>
-                  ) : null}
-                </View>
+                <PrCapsuleBeads summary={summary} animateLoop={!expanded} pulse={pulse} />
 
                 <View style={[styles.tickerViewport, { height: tickerHeight }]}>
                   <Reanimated.View style={[styles.tickerRoll, tickerRollStyle]}>
@@ -844,16 +901,7 @@ export function SessionPrStripView({
         ) : null}
       </View>
 
-      {selectedRow ? (
-        <SessionPrDetailsSheet
-          deviceId={deviceId}
-          onClose={() => setVisible(false)}
-          onClosed={() => setSelected(null)}
-          onOpen={onOpen}
-          row={selectedRow}
-          visible={visible}
-        />
-      ) : null}
+      {detailsSheet}
     </>
   );
 }
@@ -893,7 +941,7 @@ function CapsuleMorphShell({
   );
 }
 
-function formatHeadlineParts(
+export function formatHeadlineParts(
   headline: PrCapsuleHeadline,
   t: (key: string, options?: Record<string, unknown>) => string,
 ): { number: string; text: string } {
@@ -955,14 +1003,46 @@ function AnimatedCardSlot({
   );
 }
 
-function PrCapsuleBead({
+export function PrCapsuleBeads({ summary, animateLoop, pulse, markFailures }: {
+  summary: PrCapsuleSummary;
+  animateLoop: boolean;
+  pulse?: { key: string; tick: number } | null;
+  markFailures?: boolean;
+}) {
+  const styles = useThemedStyles(makeStyles);
+  return (
+    <View style={styles.beads} testID="session.prStrip.beads">
+      {summary.beads.map((row) => {
+        const rowKey = prStatusKey(row.ref);
+        return (
+          <PrCapsuleBead
+            key={rowKey}
+            animateLoop={animateLoop}
+            pulseTick={pulse?.key === rowKey ? pulse.tick : 0}
+            row={row}
+            markFailure={markFailures}
+          />
+        );
+      })}
+      {summary.overflowCount > 0 ? (
+        <Text style={styles.overflowText} testID="session.prStrip.overflow">
+          {`+${summary.overflowCount}`}
+        </Text>
+      ) : null}
+    </View>
+  );
+}
+
+export function PrCapsuleBead({
   row,
-  pulseTick,
+  pulseTick = 0,
   animateLoop,
+  markFailure,
 }: {
   row: HomeSessionPrInfo;
-  pulseTick: number;
+  pulseTick?: number;
   animateLoop: boolean;
+  markFailure?: boolean;
 }) {
   const { colors } = useTheme();
   const styles = useThemedStyles(makeStyles);
@@ -1063,7 +1143,11 @@ function PrCapsuleBead({
           enabled={animateLoop}
         />
       ) : null}
-      <Icon color={color} size={iconSize.xs} strokeWidth={iconStroke.medium} />
+      {markFailure && prCapsuleKind(row) === 'failed' ? (
+        <X color={colors.statusError} size={iconSize.md} strokeWidth={iconStroke.bold} />
+      ) : (
+        <Icon color={color} size={iconSize.xs} strokeWidth={iconStroke.medium} />
+      )}
     </Reanimated.View>
   );
 }
@@ -1130,7 +1214,7 @@ function BreathingRingArc({
   );
 }
 
-function openPrLink(url: string, failedMessage: string): void {
+export function openPrLink(url: string, failedMessage: string): void {
   if (!url) {
     Alert.alert(failedMessage);
     return;

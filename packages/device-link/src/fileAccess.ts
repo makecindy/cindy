@@ -1,3 +1,4 @@
+import type { FilePeerVideoCompat } from './filePeer.js';
 import { validFileVersion } from './fileTransferPolicy';
 
 export const FILE_INLINE_MAX_BYTES = 64 * 1024;
@@ -8,7 +9,20 @@ export interface DeviceFileResult {
   mimeType: string;
   inlineBase64?: string;
   transferRequired?: boolean;
+  playbackBase64?: string;
+  playbackOffset?: number;
+  playbackPreview?: 'mobile' | 'compact';
   version?: string;
+  supportsFileExport?: true;
+}
+
+export type MediaFileExportRequest =
+  | { action: 'start'; version: string }
+  | { action: 'status' | 'accept' | 'cancel'; transferId: string };
+
+export interface MediaFileExportProgress {
+  transferId: string;
+  uploaded: number;
 }
 
 export function assertFileReadActive(signal?: AbortSignal): void {
@@ -16,10 +30,10 @@ export function assertFileReadActive(signal?: AbortSignal): void {
 }
 
 export async function readDeviceFile<T extends DeviceFileResult>(options: {
-  prepare(): Promise<DeviceFileResult>;
+  prepare(cacheValidation?: boolean): Promise<DeviceFileResult>;
   peer(metadata: DeviceFileResult): Promise<T | null>;
   peerStream?(metadata: DeviceFileResult): Promise<T | null>;
-  fallback(): Promise<DeviceFileResult>;
+  fallback(prepared: DeviceFileResult): Promise<DeviceFileResult>;
   isFallbackPreview?(result: DeviceFileResult): boolean;
   inline?(): Promise<DeviceFileResult>;
   revalidate?(): Promise<DeviceFileResult>;
@@ -57,7 +71,7 @@ export async function readDeviceFile<T extends DeviceFileResult>(options: {
       const { retain } = options.cacheFirst;
       void Promise.resolve().then(async () => {
         assertActive();
-        const metadata = await options.prepare();
+        const metadata = await options.prepare(true);
         if (!active()) return discardCancelled(metadata);
         if (validFileVersion(cached.version) && metadata.version === cached.version && metadata.size === cached.size) {
           if (metadata.ossKey) await options.discard?.(metadata);
@@ -97,6 +111,13 @@ export async function readDeviceFile<T extends DeviceFileResult>(options: {
     if (direct) return direct;
   }
   const needsFallback = mediaStream || (options.stream && options.peerResultIsTransient);
+  if (prepared.playbackPreview && !needsFallback) {
+    if (!options.revalidate) throw new Error('FILE_PEER_CHANGED');
+    prepared = await options.revalidate();
+    if (!active()) return discardCancelled(prepared);
+    if (prepared.playbackPreview) throw new Error('FILE_PEER_CHANGED');
+    if (prepared.transferRequired !== true) return prepared;
+  }
   const direct = needsFallback ? null : await options.peer(prepared);
   if (direct && !active()) return discardCancelled(direct);
   else assertActive();
@@ -106,7 +127,7 @@ export async function readDeviceFile<T extends DeviceFileResult>(options: {
       /^(audio|video)\//i.test(prepared.mimeType)) direct.mimeType = prepared.mimeType;
     return direct;
   }
-  const result = await options.fallback();
+  const result = await options.fallback(prepared);
   if (!active()) return discardCancelled(result);
   if (options.isFallbackPreview?.(result)) return result;
   if (!mediaStream && !result.version && validFileVersion(prepared.version) && options.revalidate) {
@@ -132,12 +153,19 @@ export function createDeviceFileOperations(
   };
 }
 
+export interface ExportDeviceFileOptions {
+  videoCompat?: FilePeerVideoCompat;
+  reusable?: boolean;
+  skipCache?: boolean;
+}
+
 export async function exportDeviceFile(
   invoke: <T>(args: Record<string, unknown>) => Promise<T>,
   workdir: string,
   relPath: string,
   signal?: AbortSignal,
   onProgress?: (uploaded: number, total: number) => void,
+  options?: ExportDeviceFileOptions,
 ): Promise<DeviceFileResult> {
   assertFileReadActive(signal);
   const start = await invoke<{
@@ -145,7 +173,14 @@ export async function exportDeviceFile(
     transferId: string;
     size: number;
     message?: string;
-  }>({ op: "exportFileStart", workdir, relPath });
+  }>({
+    op: "exportFileStart",
+    workdir,
+    relPath,
+    ...(options?.videoCompat ? { videoCompat: options.videoCompat } : {}),
+    ...(options?.reusable ? { reusable: true } : {}),
+    ...(options?.skipCache ? { skipCache: true } : {}),
+  });
   assertFileReadActive(signal);
   if (!start.ok) throw new Error(start.message ?? "FILE_EXPORT_FAILED");
   const deadline = Date.now() + 30 * 60_000;
@@ -156,26 +191,35 @@ export async function exportDeviceFile(
       state: string;
       key?: string;
       message?: string;
+      size?: number;
       uploaded?: number;
+      mimeType?: string;
     }>({ op: "exportFileStatus", workdir, transferId: start.transferId });
     assertFileReadActive(signal);
     if (!status.ok || status.state === "error")
       throw new Error(status.message ?? "FILE_EXPORT_FAILED");
+    const totalSize =
+      typeof status.size === "number" && Number.isFinite(status.size) && status.size > 0
+        ? status.size
+        : start.size;
     if (
       status.state === "uploading" &&
       typeof status.uploaded === "number" &&
       Number.isFinite(status.uploaded) &&
-      start.size > 0
+      totalSize > 0
     )
       onProgress?.(
-        Math.min(Math.max(0, status.uploaded), start.size),
-        start.size,
+        Math.min(Math.max(0, status.uploaded), totalSize),
+        totalSize,
       );
     if (status.state === "done" && status.key)
       return {
         ossKey: status.key,
-        size: start.size,
-        mimeType: "application/octet-stream",
+        size: totalSize,
+        mimeType:
+          typeof status.mimeType === "string" && status.mimeType.length > 0
+            ? status.mimeType
+            : "application/octet-stream",
       };
     if (Date.now() > deadline) throw new Error("FILE_EXPORT_TIMEOUT");
     await new Promise<void>((resolve) => setTimeout(resolve, 700));

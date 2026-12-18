@@ -121,6 +121,25 @@ it('writes every build, reloads changes at most every few minutes and an unchang
   h.controller.stop();
 });
 
+it('updates for a changed route but lets WidgetKit count down the same reset', () => {
+  const h = harness();
+  h.setWidgets(1);
+  h.controller.start();
+  h.reloads.length = 0;
+  const snapshot = snapshotWith('50');
+  const row = { ...snapshot.sources[0]!, id: 'm:team', accountCount: 2, resetsAtMs: Date.now() + 3_600_000 };
+  snapshot.routing = { defaultScope: 'merged', scopes: [{ id: 'merged', label: 'Providers', sources: [row] }] };
+  h.build(snapshot);
+  vi.advanceTimersByTime(DESKTOP_WIDGETS_MIN_RELOAD_MS);
+  row.when = '50m';
+  h.build(snapshot);
+  expect(h.reloads).toHaveLength(1);
+  row.accountCount = 3;
+  h.build(snapshot);
+  expect(h.reloads).toHaveLength(2);
+  h.controller.stop();
+});
+
 it('clears the old account after collection stops', () => {
   const h = harness();
   h.setWidgets(1);
@@ -147,4 +166,41 @@ it.each([
   } finally {
     vi.restoreAllMocks();
   }
+});
+
+it('writes well-formed JSON when device or source names contain lone surrogates', () => {
+  const listeners: Array<(build: QuotaOverviewBuild) => void> = [];
+  let written = '';
+  const controller = new DesktopWidgets({
+    onSessionInvalidated: () => () => undefined,
+    overview: {
+      subscribe: (changed) => {
+        listeners.push(changed);
+        return () => {
+          const index = listeners.indexOf(changed);
+          if (index >= 0) listeners.splice(index, 1);
+        };
+      },
+      acquire: () => () => undefined,
+      latest: () => null,
+    },
+    native: {
+      apply: () => JSON.stringify({ ok: true, dataPath: 'Library/x', widgets: 1 }),
+    },
+    dataDir: '/home/Library/x',
+    snapshot: () => ({
+      ...snapshotWith('50'),
+      sources: [{ ...snapshotWith('50').sources[0]!, name: 'Provider \ud83d Name' }],
+    }),
+    deviceName: () => 'Studio \ude00',
+    write: (_file, contents) => { written = contents; },
+    now: Date.now,
+  });
+  controller.start();
+  for (const listener of listeners) listener({ stale: false } as QuotaOverviewBuild);
+  expect(written).not.toMatch(/\\ud[89a-f][0-9a-f]{2}/i);
+  const parsed = JSON.parse(written) as DesktopWidgetStore;
+  expect(parsed.computers[0]?.name).toBe('Studio \ufffd');
+  expect(parsed.states.local?.snapshot.sources[0]?.name).toBe('Provider \ufffd Name');
+  controller.stop();
 });

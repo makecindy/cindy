@@ -7,13 +7,17 @@ sources:
   - "apps/desktop/src/renderer/components/settings/ImBotSection.tsx"
   - "apps/desktop/src/renderer/components/settings/HookConnectionsSection.tsx"
   - "apps/desktop/src/renderer/components/settings/FeishuBotSection.tsx"
+  - "apps/desktop/src/renderer/components/settings/FeishuCardSetupLinks.tsx"
   - "apps/desktop/src/renderer/components/settings/TelegramBotSection.tsx"
   - "apps/desktop/src/renderer/components/settings/DiscordBotSection.tsx"
   - "apps/desktop/src/main/im/shared/turnRunner.ts"
   - "apps/desktop/src/main/im/wechat/taskStore.ts"
   - "apps/desktop/src/main/localDb/worker/opHandlers/wechatTx.ts"
-verified: 2026-12-09
-verifiedRevision: 346162cc6e672d77f00f8f01394fd6cdc0ae45dc
+  - "apps/desktop/src/main/hook-control/outbound.ts"
+  - "apps/desktop/src/main/mcp-integrations/imOutboundAdapters.ts"
+  - "packages/lizi-im/src/telegram/index.ts"
+verified: 2026-12-17
+verifiedRevision: 50b6f4c3becea4a4747593f637c2879fe0544ad2
 ---
 
 在桌面打开 **设置 → IM 机器人**，选择自己的聊天平台。可选方式随账号、版本和服务配置而变化。
@@ -27,6 +31,28 @@ verifiedRevision: 346162cc6e672d77f00f8f01394fd6cdc0ae45dc
 | Telegram / Discord | 创建机器人，把平台签发的 Bot Token 填入设置表单，按要求指定可以发起任务的用户。 |
 
 保存后在目标平台私聊机器人，发送「回复：已连接」。收到回复再测试群聊。在群里使用时，将机器人加入目标群并按设置中的唤起方式发送消息。
+
+## 给自建飞书 / Lark 机器人开通卡片
+
+在设置的连接卡或伙伴的渠道页展开「权限配置指南」，复制权限 JSON。打开「权限管理」，选择「批量导入/导出权限」→「导入」，粘贴 JSON 并申请所需权限。读群历史需单独申请。要使用卡片按钮，打开「配置卡片回调」，选择长连接并添加 `card.action.trigger`。按后台提示在「管理版本」发布新版本。
+
+## 如何在飞书、Slack 或 Discord 一次发多份附件？
+
+可以直接说「把成片、封面、配乐和项目文件按这个顺序发到这里」。官方机器人支持分块上传时，Cindy 按最终回复里首次引用的顺序交付附件，同一个文件只发一次。单个附件的上传上限为飞书 / Lark 30 MiB、Slack 1 GB、Discord 20 MiB。聊天所在组织也可能有额外限制。视频过大时，Cindy 会尝试在本机制作压缩副本，保留原片。
+
+上传进度达到 100% 表示文件已经传给中转服务。若提示部分附件未确认送达，请先查看聊天记录，再让 Cindy 只补发缺少的文件。旧版连接仍有单个附件和整批大小限制。
+
+## 怎么让 Telegram 机器人发视频？
+
+告诉 Cindy「把这十条 MP4 原片按顺序发到这里」。官方机器人支持分块上传时，每个视频或文件最多 50 MiB，可以一次发多条。超限视频会尝试在电脑上生成压缩副本，保留原片。看到「附件发送不完整」时，可以只让 Cindy 重发列出的文件。若提示送达状态未知，请先查看聊天记录，避免重复发送。旧版连接仍有单个视频 20 MiB、每轮合计 30 MiB 和 8 个附件的限制。
+
+使用个人机器人时，MP4 默认按视频发送。需要保留原文件时，可以说「把 MP4 作为文件发送」。
+
+## Telegram 群里提示引擎无法确认权限怎么办？
+
+群消息可能包含其他成员的发言和附件。需要逐条确认权限时，Cindy 会在发送前检查引擎能力。开启智能路由的自动切换后，Cindy 会尝试使用同组的其他可用引擎，保留原消息和权限要求。
+
+如果仍然提示不支持，请在 Cindy 桌面端打开对应任务，点击最新错误卡上的「换个模型」，选择其他引擎（例如 Codex），然后回到原群重发消息。仅切换同一引擎下的模型可能无法解决问题。
 
 ## 飞书话题提示启动失败怎么办？
 

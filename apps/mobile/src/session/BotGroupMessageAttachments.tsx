@@ -10,19 +10,21 @@ import {
   subscribeChatServerMediaInvalidation,
 } from "@/chat/chatServerMediaCache";
 import type { ChatServerMedia, ResolveChatServerMedia } from "@/chat/chatServerClient";
-import { RemoteAttachmentPreview } from "./RemoteAttachmentPreview";
+import { RemoteAttachmentGallery, type GalleryAttachment } from "./RemoteAttachmentPreview";
+import { presentNativeInformationalAlert } from "./nativeInformationalAlert";
 import { Text } from "@/components/AppText";
 import { spacing, textStyles, useTheme } from "@/theme";
 import { useContext, useEffect, useMemo, useRef, useState } from "react";
 import {
   ActivityIndicator,
-  Alert,
+  Platform,
   StyleSheet,
   View,
   useWindowDimensions,
 } from "react-native";
 import { useTranslation } from "react-i18next";
 import type { BotGroupAttachment } from "@cindy/maker-shared/botGroupChat";
+import { videoCompatForPlatform } from "./videoCompat";
 import { attachmentPreviewKind } from "@cindy/maker-shared/attachment-preview";
 import {
   MessageListVisibilityContext,
@@ -141,7 +143,7 @@ export function BotGroupMessageAttachments({
   const openDeviceFile = (attachment: BotGroupAttachment | undefined) => {
     if (!attachment) return;
     if (!attachment.url && !attachment.path) {
-      Alert.alert(attachment.name, t("groupChat.files.onComputer"));
+      presentNativeInformationalAlert(attachment.name, t("groupChat.files.onComputer"));
       return;
     }
     setDeviceFile(attachment);
@@ -155,12 +157,6 @@ export function BotGroupMessageAttachments({
       );
     }
   };
-  const deviceAudio = deviceFile && attachmentPreviewKind(deviceFile.name, deviceFile.mimeType) === "audio";
-  const deviceSource =
-    deviceFile?.url ??
-    (deviceFile?.path
-      ? `xdt-file://open?path=${encodeURIComponent(deviceFile.path)}`
-      : null);
   return (
     <>
       {runs.map((run, index) =>
@@ -187,21 +183,24 @@ export function BotGroupMessageAttachments({
           />
         ),
       )}
-      {deviceFile && deviceSource ? (
-        <RemoteAttachmentPreview
-          key={`${accountGeneration}:${deviceFile.id}`}
-          name={deviceFile.name}
-          mediaKind={deviceAudio ? "audio" : undefined}
-          resolve={(signal, forceRefresh) =>
-            onResolveRemoteMedia(
-              {
-                kind: deviceAudio ? "audio" : deviceFile.category === "image" ? "image" : "file",
-                url: deviceSource,
-                previewable: false,
-              },
-              { front: true, signal, ...(forceRefresh ? { forceRefresh: true } : {}) },
-            )
-          }
+      {deviceFile ? (
+        <RemoteAttachmentGallery
+          key={JSON.stringify([accountGeneration, roomId, messageId, deviceFile.id])}
+          selectedId={deviceFile.id}
+          items={readyAttachments.flatMap((item): GalleryAttachment[] => {
+            const url = item.url || (item.path ? `xdt-file://open?path=${encodeURIComponent(item.path)}` : null);
+            if (!url) return [];
+            const kind = item.category === 'image' ? 'image' : attachmentPreviewKind(item.name, item.mimeType);
+            const videoCompat = kind === 'video' ? videoCompatForPlatform(item.name, Platform.OS) : undefined;
+            return [{
+              id: item.id, name: item.name, mimeType: item.mimeType,
+              mediaKind: kind === 'image' || kind === 'audio' || kind === 'video' ? kind : undefined,
+              resolve: (signal, forceRefresh) => onResolveRemoteMedia({
+                kind: kind === 'image' || kind === 'audio' || kind === 'video' ? kind : 'file',
+                url, previewable: false, ...(videoCompat ? { videoCompat } : {}),
+              }, { front: true, signal, ...(forceRefresh ? { forceRefresh } : {}) }),
+            }];
+          })}
           onClose={() => setDeviceFile(null)}
         />
       ) : null}
@@ -272,7 +271,7 @@ function PendingAttachment({
         messageKey={attachment.id}
         align={align}
         layout={layout}
-        onOpen={() => Alert.alert(attachment.name, status)}
+        onOpen={() => presentNativeInformationalAlert(attachment.name, status)}
         usePreviewState={useState}
       />
       <View
@@ -560,16 +559,21 @@ function ServerAttachments({
           ),
     ),
   );
-  const [filePreview, setFilePreview] = useState<{
-    id: string;
-    name: string;
-  } | null>(null);
+  const [filePreview, setFilePreview] = useState<string | null>(null);
   const readyAttachments = runs.flatMap((run) =>
     run.kind === "ready" ? run.attachments : [],
   );
   const open = (id: string) => {
     const attachment = readyAttachments.find((item) => item.id === id);
-    if (attachment) setFilePreview({ id, name: attachment.name });
+    if (attachment) setFilePreview(id);
+  };
+  const resolveFile = async (id: string, signal: AbortSignal) => {
+    const value = await resolve(id, signal);
+    if (signal.aborted) throw new Error("ABORTED");
+    const url = new URL(value.url ?? "");
+    if (value.id !== id || url.protocol !== "https:" || url.username || url.password)
+      throw new Error("ATTACHMENT_PREVIEW_URL_INVALID");
+    return { ...value, url: url.href };
   };
   return (
     <>
@@ -647,58 +651,61 @@ function ServerAttachments({
         ),
       )}
       {filePreview ? (
-        <RemoteAttachmentPreview
-          key={filePreview.id}
-          name={filePreview.name}
+        <RemoteAttachmentGallery
+          key={filePreview}
+          selectedId={filePreview}
           onClose={() => setFilePreview(null)}
-          resolve={async (signal) => {
-            const startEpoch =
-              canUseCache && roomId ? chatServerMediaRoomEpoch(roomId) : 0;
-            const value = await resolve(filePreview.id, signal);
-            const url = new URL(value.url ?? "");
-            if (url.protocol !== "https:" || url.username || url.password)
-              throw new Error("ATTACHMENT_PREVIEW_URL_INVALID");
-            if (signal.aborted) throw new Error("ABORTED");
-            const epochValid =
-              !canUseCache ||
-              !roomId ||
-              chatServerMediaRoomEpoch(roomId) === startEpoch;
-            const hadFailure =
-              failedPreviewIds.current.has(filePreview.id) ||
-              retriedPreviews.current.has(filePreview.id);
-            const keepThumbnail =
-              previewsRef.current[filePreview.id]?.thumbnail === true && !hadFailure;
-            if (previewServerImages && value.category === "image" && epochValid && !keepThumbnail) {
-              if (canUseCache && roomId && mediaOwner) {
-                const nextExpiresAt = setCachedServerMedia(
-                  mediaOwner,
-                  roomId,
-                  value,
-                  Date.now(),
-                  historyRevision,
-                );
-                if (nextExpiresAt !== null) {
-                  previewExpiresAtRef.current[filePreview.id] = nextExpiresAt;
-                } else {
-                  delete previewExpiresAtRef.current[filePreview.id];
+          items={readyAttachments.map((item): GalleryAttachment => ({
+            id: item.id, name: item.name, mimeType: item.mimeType,
+            mediaKind: item.category === 'image' ? 'image' : undefined,
+            resolveForShare: attachmentPreviewKind(item.name) === "file"
+              ? (signal) => resolveFile(item.id, signal)
+              : undefined,
+            resolve: async (signal) => {
+              const startEpoch =
+                canUseCache && roomId ? chatServerMediaRoomEpoch(roomId) : 0;
+              const value = await resolveFile(item.id, signal);
+              const epochValid =
+                !canUseCache ||
+                !roomId ||
+                chatServerMediaRoomEpoch(roomId) === startEpoch;
+              const hadFailure =
+                failedPreviewIds.current.has(item.id) ||
+                retriedPreviews.current.has(item.id);
+              const keepThumbnail =
+                previewsRef.current[item.id]?.thumbnail === true && !hadFailure;
+              if (previewServerImages && value.category === "image" && epochValid && !keepThumbnail) {
+                if (canUseCache && roomId && mediaOwner) {
+                  const nextExpiresAt = setCachedServerMedia(
+                    mediaOwner,
+                    roomId,
+                    value,
+                    Date.now(),
+                    historyRevision,
+                  );
+                  if (nextExpiresAt !== null) {
+                    previewExpiresAtRef.current[item.id] = nextExpiresAt;
+                  } else {
+                    delete previewExpiresAtRef.current[item.id];
+                  }
+                }
+                previewsRef.current = {
+                  ...previewsRef.current,
+                  [item.id]: value,
+                };
+                setPreviews(previewsRef.current);
+                failedPreviewIds.current.delete(item.id);
+                retriedPreviews.current.delete(item.id);
+                if (hadFailure) {
+                  setPreviewVersions((versions) => ({
+                    ...versions,
+                    [item.id]: (versions[item.id] ?? 0) + 1,
+                  }));
                 }
               }
-              previewsRef.current = {
-                ...previewsRef.current,
-                [filePreview.id]: value,
-              };
-              setPreviews(previewsRef.current);
-              failedPreviewIds.current.delete(filePreview.id);
-              retriedPreviews.current.delete(filePreview.id);
-              if (hadFailure) {
-                setPreviewVersions((versions) => ({
-                  ...versions,
-                  [filePreview.id]: (versions[filePreview.id] ?? 0) + 1,
-                }));
-              }
-            }
-            return { url: url.href, mimeType: value.mimeType };
-          }}
+              return { url: value.url, mimeType: value.mimeType, size: value.size };
+            },
+          }))}
         />
       ) : null}
     </>

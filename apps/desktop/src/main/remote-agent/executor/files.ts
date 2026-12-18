@@ -124,18 +124,32 @@ export async function rawReaddir(absPath: string): Promise<string[]> {
   return fsp.readdir(absPath);
 }
 
+const GIT_LFS_POINTER_MAX_BYTES = 1024;
+const GIT_LFS_POINTER_PREFIX = 'version https://git-lfs.github.com/spec/v1';
+
+function detectImageMimeFromBytes(b: Buffer): string | null {
+  if (b.length >= 8 && b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'image/png';
+  if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'image/jpeg';
+  if (b.length >= 6 && (b.subarray(0, 6).toString('latin1') === 'GIF87a' || b.subarray(0, 6).toString('latin1') === 'GIF89a')) return 'image/gif';
+  if (b.length >= 12 && b.subarray(0, 4).toString('latin1') === 'RIFF' && b.subarray(8, 12).toString('latin1') === 'WEBP') return 'image/webp';
+  return null;
+}
+
+function isGitLfsPointer(data: Buffer): boolean {
+  if (data.length === 0 || data.length > GIT_LFS_POINTER_MAX_BYTES) return false;
+  const text = textOrNull(data);
+  if (!text) return false;
+  const lines = text.split(/\r?\n/);
+  return lines[0] === GIT_LFS_POINTER_PREFIX && lines.some((line) => /^oid sha256:[0-9a-f]{64}$/.test(line));
+}
+
 export async function detectImageMime(absPath: string): Promise<string | null> {
   let handle: fsp.FileHandle | undefined;
   try {
     handle = await fsp.open(absPath, 'r');
     const header = Buffer.alloc(16);
     const { bytesRead } = await handle.read(header, 0, 16, 0);
-    const b = header.subarray(0, bytesRead);
-    if (b.length >= 8 && b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))) return 'image/png';
-    if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return 'image/jpeg';
-    if (b.length >= 6 && (b.subarray(0, 6).toString('latin1') === 'GIF87a' || b.subarray(0, 6).toString('latin1') === 'GIF89a')) return 'image/gif';
-    if (b.length >= 12 && b.subarray(0, 4).toString('latin1') === 'RIFF' && b.subarray(8, 12).toString('latin1') === 'WEBP') return 'image/webp';
-    return null;
+    return detectImageMimeFromBytes(header.subarray(0, bytesRead));
   } catch {
     return null;
   } finally {
@@ -318,8 +332,11 @@ export async function ccRead(
   }
   const ext = path.extname(absPath).toLowerCase();
   if (IMAGE_MIME[ext] || CONVERTIBLE_IMAGE_EXTENSIONS.has(ext)) {
-    const result = await readImage(absPath);
-    readState.record(absPath, stat.mtimeMs);
+    if (stat.size === 0) {
+      return textResult(`Image file is empty: ${displayPath}.`, true);
+    }
+    const result = await readImage(absPath, displayPath);
+    if (!result.isError) readState.record(absPath, stat.mtimeMs);
     return result;
   }
   const videoMime = VIDEO_MIME[ext];
@@ -392,18 +409,47 @@ async function readLineRange(absPath: string, start: number, limit: number): Pro
   return { lines, total };
 }
 
-async function readImage(absPath: string): Promise<ToolResult> {
+async function readImage(absPath: string, displayPath = absPath): Promise<ToolResult> {
+  const resizer = getDefaultImageResizer();
   let target = absPath;
   try {
-    target = await getDefaultImageResizer().process(absPath);
+    target = await resizer.process(absPath);
   } catch {
     target = absPath;
   }
-  const mime = IMAGE_MIME[path.extname(target).toLowerCase()] ?? (await detectImageMime(target));
-  if (!mime) return textResult(`Unsupported image format: ${path.extname(absPath) || 'unknown'}.`, true);
+  const targetStat = await fsp.stat(target);
+  if (targetStat.size === 0) {
+    return textResult(`Image file is empty: ${displayPath}.`, true);
+  }
+  if (targetStat.size > CC_IMAGE_MAX_BYTES) {
+    return textResult(`Image is too large to send to the model (${targetStat.size} bytes).`, true);
+  }
   const data = await fsp.readFile(target);
+  if (data.length === 0) {
+    return textResult(`Image file is empty: ${displayPath}.`, true);
+  }
   if (data.length > CC_IMAGE_MAX_BYTES) {
     return textResult(`Image is too large to send to the model (${data.length} bytes).`, true);
+  }
+  const mime = detectImageMimeFromBytes(data);
+  if (!mime) {
+    if (isGitLfsPointer(data)) {
+      return textResult(
+        `Image file ${displayPath} is a Git LFS pointer (the actual file has not been downloaded). Run \`git lfs pull\` before reading it.`,
+        true,
+      );
+    }
+    const ext = path.extname(absPath).toLowerCase();
+    if (CONVERTIBLE_IMAGE_EXTENSIONS.has(ext)) {
+      return textResult(`Unsupported image format: ${ext || 'unknown'}.`, true);
+    }
+    return textResult(
+      `Image file ${displayPath} is not a valid PNG, JPEG, GIF, or WebP image (unrecognized file header).`,
+      true,
+    );
+  }
+  if (!(await resizer.validateBuffer(data))) {
+    return textResult(`Image file ${displayPath} could not be decoded.`, true);
   }
   return { content: [{ type: 'image', data: data.toString('base64'), mimeType: mime }] };
 }
@@ -428,6 +474,12 @@ async function readVideo(absPath: string, displayPath: string, mimeType: string,
   const data = await fsp.readFile(absPath);
   if (data.length === 0) return textResult(`Video file is empty: ${displayPath}.`, true);
   if (data.length > maxBytes) return textResult(formatVideoTooLarge(data.length, maxBytes), true);
+  if (isGitLfsPointer(data)) {
+    return textResult(
+      `Video file ${displayPath} is a Git LFS pointer (the actual file has not been downloaded). Run \`git lfs pull\` before reading it.`,
+      true,
+    );
+  }
   return {
     content: [{
       type: 'resource',

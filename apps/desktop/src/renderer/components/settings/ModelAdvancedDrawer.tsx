@@ -7,6 +7,8 @@ import {
   BoundByokPluginSettingsButton,
   findUnavailableBoundByokEngine,
 } from '@/components/BoundByokEngineDetails';
+import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
+import { canSetReasoning, isReasoningOverride, reasoningCapability, supportsReasoningOverride } from '../../../shared/modelReasoningOverride';
 import { modelImageInputDefault } from '../../../shared/modelImageInputOverride';
 import { displayPricingComponent, isDisplayPricingTableRedundant } from '@/lib/displayPricingFormat';
 import { DisplayPricingDetails, DisplayPricingQuote } from '@/components/DisplayPricingDetails';
@@ -93,7 +95,7 @@ import type {
 
 import { isLocalRuntimeBetaProviderId, isManagedSidecarProviderId, MANAGED_OLLAMA_PROVIDER_ID } from '../../../shared/localModelRuntime';
 import { MANAGED_LLAMACPP_PROVIDER_ID, supportsLlamaCppMillionContext, llamaCppMaxContextSize } from '../../../shared/llamaCpp';
-import { modelBrand } from './modelManagementPresentation';
+import { modelBrand, modelEffortSelection, primaryModelAgent, rememberedModelEffort } from './modelManagementPresentation';
 import { ModelPriceOverrideDialog } from './ModelPriceOverrideDialog';
 import { subscriptionPlanModelDetails } from './subscriptionPlanModelDetails';
 import type { UnionModelRow } from './UnifiedModelList';
@@ -224,6 +226,7 @@ export function ModelAdvancedDrawer({
   const canEnable = canEnableProp ?? selectionAvailable;
   const locale = i18n.resolvedLanguage ?? i18n.language ?? 'en';
   const pricePendingRef = useRef(false);
+  const [reasoningSaving, setReasoningSaving] = useState(false);
   const [protocolSaving, setProtocolSaving] = useState(false);
   const [imageCapabilitySaving, setImageCapabilitySaving] = useState(false);
   useModelVisibilityVersion();
@@ -270,15 +273,7 @@ export function ModelAdvancedDrawer({
     ...row, avail: chatAgents,
     byAgent: Object.fromEntries(chatAgents.map(agent => [agent, row.byAgent[agent]])),
   } : null, [row, chatAgents]);
-  const primaryCandidates = chatAgents?.length ? chatAgents : row?.avail;
-  const primaryAgent =
-    primaryCandidates?.find((agent) =>
-      provider.id === 'openai'
-        ? agent === 'codex'
-        : provider.id === 'anthropic'
-          ? agent === 'claude-code'
-          : agent === 'pi',
-    ) ?? primaryCandidates?.[0] ?? null;
+  const primaryAgent = primaryModelAgent(provider.id, chatAgents.length ? chatAgents : row?.avail ?? []);
   const primaryModel = row && primaryAgent ? (row.byAgent[primaryAgent] ?? null) : null;
   const planDetails = primaryAgent && primaryModel
     ? subscriptionPlanModelDetails(provider, primaryAgent, primaryModel)
@@ -462,7 +457,13 @@ export function ModelAdvancedDrawer({
     : undefined;
 
   const referencePricing = (model: CatalogModel, agent: AgentKind | null) => {
-    if (agent && subscriptionPlanModelDetails(provider, agent, model)) {
+    const isPlanModel = Boolean(agent && subscriptionPlanModelDetails(provider, agent, model));
+    const price = pricePresentationOf(agent, model);
+    const isSubscription =
+      isPlanModel ||
+      provider.access?.kind === 'subscription' ||
+      (price?.kind === 'priced' && price.current.source === 'subscription-reference');
+    if (isPlanModel && price === null) {
       return (
         <Section title={t('settings.providers.models.advanced.pricing')}>
           <Row label={t('settings.providers.models.advanced.pricingLabel')} muted>
@@ -471,12 +472,16 @@ export function ModelAdvancedDrawer({
         </Section>
       );
     }
-    const price = pricePresentationOf(agent, model);
     const discount =
       (!model.displayPricing && price?.kind === 'priced' ? price.discount : undefined) ??
       model.costDiscount;
     return (
       <Section title={t('settings.providers.models.advanced.pricing')}>
+        {isSubscription && price?.kind === 'priced' && (
+          <p className="mb-2 text-12 text-[var(--text-secondary)]">
+            {t('settings.providers.models.priceOverride.subscriptionEstimateHint')}
+          </p>
+        )}
         {model.displayPricing && model.currency ? (
           <>
             {(['input', 'output', 'cacheRead', 'cacheWrite'] as const).map((role) => {
@@ -675,6 +680,28 @@ export function ModelAdvancedDrawer({
   const conversational = isAgentSelectableModel(primaryModel, {
     userProvider: provider.source === 'user',
   });
+  const reasoningModels = chatAgents.map(agent => row.byAgent[agent]!);
+  const showReasoning = conversational && !source && contextTarget && supportsReasoningOverride(provider) &&
+    reasoningModels.every(model => model.userModelConfig);
+  const reasoningMixed = reasoningModels.some(model => model.reasoningOverride !== primaryModel.reasoningOverride);
+  const reasoningMode = primaryModel.reasoningOverride ?? 'auto';
+  const reasoningToggle = reasoningModels.some(model => reasoningCapability(model) === 'toggle');
+  const canSpecify = reasoningModels.every(model => canSetReasoning(model, 'low-high'));
+  const canOmit = reasoningModels.every(model => canSetReasoning(model, 'omit'));
+  const saveReasoning = async (value: string) => {
+    if (!contextTarget || (value !== 'auto' && !isReasoningOverride(value))) return;
+    const owner = getDataOwnerGeneration();
+    setReasoningSaving(true);
+    try {
+      await window.electronAPI.maker.setModelReasoningOverride(contextTarget, value === 'auto' ? null : value, {
+        dataOwnerId: owner.dataOwnerId, ownerGeneration: owner.generation,
+      });
+    } catch {
+      if (isDataOwnerGenerationCurrent(owner)) toast.error(t('settings.providers.custom.toast.saveFailed'));
+    } finally {
+      setReasoningSaving(false);
+    }
+  };
   const recommendedAgent =
     conversational && !disabled && !paymentRequired
       ? pickRecommendedAgent(
@@ -716,28 +743,13 @@ export function ModelAdvancedDrawer({
     Number.isFinite(displayedLimit) &&
     displayedLimit > editRouteWindow;
 
-  const efforts = EFFORT_ORDER.filter((effort) =>
-    chatAgents.some((a) => row.byAgent[a]?.efforts.includes(effort)),
-  );
-  const rememberedEffort = (agent: AgentKind, modelId: string) => {
-    const ids = groupRow?.aliasRows
-      ? memberTargets.filter((target) => target.agent === agent).map((target) => target.modelId)
-      : [modelId];
-    const values = [...new Set(ids.map((id) => getProviderModelEffort(agent, provider.id, id))
-      .filter((value) => value !== undefined))];
-    return values.length === 1 ? values[0] : undefined;
-  };
-  const commonEfforts = efforts.filter((intent) => chatAgents.every((agent) => {
-    const model = row.byAgent[agent];
-    return !model?.efforts.length ||
-      clampEffortToSupported(intent, model.efforts) ===
-        (rememberedEffort(agent, model.id) ?? model.defaultEffort);
+  const rememberedEffort = (agent: AgentKind, modelId: string) =>
+    rememberedModelEffort(groupRow?.aliasRows, agent, modelId,
+      (engine, aliasId) => getProviderModelEffort(engine, provider.id, aliasId));
+  const { efforts, currentEffort, mixedEfforts } = modelEffortSelection(provider.id, chatAgents.map(agent => {
+    const model = row.byAgent[agent]!;
+    return { agent, model, saved: rememberedEffort(agent, model.id) };
   }));
-  const preferredEffort = conversational
-    ? rememberedEffort(primaryAgent, primaryModel.id) ?? primaryModel.defaultEffort
-    : null;
-  const effortMixed = efforts.length > 0 && commonEfforts.length === 0;
-  const currentEffort = preferredEffort ?? commonEfforts[0] ?? null;
   const shownEfforts = EFFORT_ORDER.filter((effort) =>
     chatAgents.some((agent) => {
       const model = row.byAgent[agent];
@@ -778,7 +790,6 @@ export function ModelAdvancedDrawer({
   };
 
   const isLocalOllama = provider.id === MANAGED_OLLAMA_PROVIDER_ID;
-
 
   return (
     <>
@@ -990,7 +1001,7 @@ export function ModelAdvancedDrawer({
                     </Section>
                   )}
 
-                  {conversational && shownEfforts.length > 0 && (
+                  {conversational && shownEfforts.length > 0 && !(showReasoning && reasoningToggle) && (
                     <Section
                       title={t('settings.providers.models.advanced.defaultEffort')}
                       hint={t('settings.providers.models.advanced.defaultEffortHint')}
@@ -1015,7 +1026,7 @@ export function ModelAdvancedDrawer({
                           disabled: !efforts.includes(effort),
                         }))}
                       />
-                      {effortMixed && (
+                      {mixedEfforts.length > 0 && (
                         <p className="mt-1.5 text-12 text-[var(--text-tertiary)]">
                           {t('settings.providers.models.advanced.effortMixed')}
                         </p>
@@ -1331,6 +1342,44 @@ export function ModelAdvancedDrawer({
                         {t('settings.providers.custom.toast.saveFailed')}
                       </p>
                     )}
+                    {showReasoning && (() => {
+                      const label = t('newChat.modelSelector.effortLabel');
+                      const field = withCurrentOption(reasoningMixed ? null : reasoningMode, [
+                        { value: 'auto', label: reasoningToggle
+                          ? t('settings.providers.models.advanced.reasoningToggle')
+                          : t('settings.providers.connection.modelTypeAutomatic') },
+                        ...(canSpecify ? ['low-medium-high', 'low-high'].map(value => ({
+                          value,
+                          label: t('settings.providers.models.advanced.reasoningManual', {
+                            levels: value.split('-').map(level => t(`effortLevels.${level}`)).join(' / '),
+                          }),
+                        })) : []),
+                        ...(canOmit ? [{ value: 'omit', label: t('settings.providers.models.advanced.reasoningOmit') }] : []),
+                      ], t('settings.providers.models.advanced.imageInputMixed'));
+                      const hint = reasoningMixed ? null : reasoningMode === 'omit'
+                        ? t('settings.providers.models.advanced.reasoningOmitHint')
+                        : reasoningMode !== 'auto' ? t('settings.providers.models.advanced.reasoningManualHint')
+                        : canSpecify
+                          ? t('settings.providers.models.advanced.reasoningUnknownHint') : null;
+                      return (
+                        <>
+                          <Row label={label}>
+                            {canOmit || reasoningMixed || reasoningMode !== 'auto' ? (
+                              <Select data-settings-search-action="Set supported reasoning levels for this custom model"
+                                label={label}
+                                size="compact"
+                                width="sm"
+                                value={field.value}
+                                options={field.options}
+                                disabled={reasoningSaving || localConfigurationBlocked || paymentRequired}
+                                onValueChange={(value) => void saveReasoning(value)}
+                              />
+                            ) : <CapabilityValue state={false} label={t('settings.providers.models.advanced.unsupported')} />}
+                          </Row>
+                          {hint && <p className="text-12 leading-[1.667] text-[var(--text-secondary)]">{hint}</p>}
+                        </>
+                      );
+                    })()}
                     {(planDetails || displayModalities) &&
                       (['input', 'output'] as const).map((direction) => (
                         <Row
@@ -1439,7 +1488,7 @@ export function ModelAdvancedDrawer({
 
                   {provider.id !== 'xd' && !isOrganizationManagedProvider(provider) && !paymentRequired && priceRow ? (
                     <ModelPriceOverrideDialog provider={provider} row={priceRow} open={open} onOpenChange={onOpenChange}
-                      presentation="inline" manualPriceOnly={(agent) => {
+                      presentation="inline" subscriptionPricing={(agent) => {
                         const model = priceRow.byAgent[agent];
                         return model ? !!subscriptionPlanModelDetails(provider, agent, model) : false;
                       }} referenceDetails={(agent) => {

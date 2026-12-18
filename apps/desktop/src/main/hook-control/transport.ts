@@ -33,6 +33,7 @@ export type HookIdentityRejection = { stage: 'upgrade'; code: 401 | 403 }
 
 export interface HookTransport {
   send(msg: HookMessage): boolean;
+  sendBinary?(frame: Buffer): boolean;
   dispose(): void;
 }
 
@@ -305,6 +306,15 @@ export function createHookTransport(opts: HookTransportOpts, ports: HookTranspor
 
   return {
     send,
+    sendBinary(frame) {
+      if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+      try {
+        ws.send(frame);
+        return true;
+      } catch {
+        return false;
+      }
+    },
     dispose() {
       stopped = true;
       clearTimers();

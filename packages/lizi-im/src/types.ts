@@ -54,7 +54,7 @@ export interface IMHost {
 
 export interface IMHostFileStaging {
   stage(params: {
-    integration: 'imessage' | 'feishu' | 'discord' | 'telegram' | 'wecom';
+    integration: 'imessage' | 'feishu' | 'discord' | 'telegram' | 'wecom' | 'dingtalk';
     buffer: Uint8Array;
     fileName: string;
   }): Promise<{ absPath: string; discard: () => Promise<void> }>;
@@ -136,6 +136,7 @@ export interface IMMessageEvent {
   text: string;
   invoked?: boolean;
   speaker?: { id: string; name: string; username?: string; isOwner: boolean };
+  verifiedOwnerRespondentId?: string;
   ambient?: boolean;
   protectedContent?: boolean;
   attachments: IMAttachment[];
@@ -159,6 +160,7 @@ export interface IMMessageEvent {
 }
 
 export interface IMCardActionEvent {
+  actorIsOwner?: boolean;
   actorId?: string;
   channelName: string;
   senderId: string;

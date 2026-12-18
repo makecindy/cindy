@@ -1,5 +1,7 @@
+import { botDmThreadAuthoritySql, type BotDmThreadAuthority } from '../../../desktop/src/main/localDb/botDmThreadAuthorityCore.js';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { captureReplyIdentity } from '../assembly/reply-scope.js';
-import { isHostFeishuCompanionLane } from '../feishu-companion-routes.js';
+import { isHostRunnableCompanionLane } from '../feishu-companion-routes.js';
 import type WebSocket from 'ws';
 import { eq } from 'drizzle-orm';
 import type { EngineKind } from '@cindy/maker-core';
@@ -70,11 +72,15 @@ export function createHostCompanionAssembly(ports: {
   onProfileChanged?(botId: string): void;
   changed(): void;
   accountPreferenceChanged: RuntimePorts['accountPreferenceChanged'];
+  peerInboxChanged: RuntimePorts['peerInboxChanged'];
   accountChangesResumed: RuntimePorts['accountChangesResumed'];
   log: CompanionLog;
   media?: RuntimePorts['media'];
 }) {
   let bound: { scope: Scope; runtime: ReturnType<typeof startHostCompanionRuntime>; local: ReturnType<typeof createHostCompanionLocal> } | null = null;
+  type SyncWrite = NonNullable<ReturnType<typeof createHostCompanionLocal>['host']['writeCloudSync']>;
+  const observeSync = new AsyncLocalStorage<(write: SyncWrite) => SyncWrite>();
+  let binding = Symbol();
   let heldReads: HostCompanionReadSource | null = null;
   let attachmentStage = createCompanionAttachmentStage();
   let readAuthority = createHostCompanionAuthority();
@@ -93,6 +99,7 @@ export function createHostCompanionAssembly(ports: {
     && next.holdGeneration === scope.holdGeneration;
 
   const stop = () => {
+    binding = Symbol();
     heldReads = null;
     const previous = bound;
     bound = null;
@@ -110,6 +117,31 @@ export function createHostCompanionAssembly(ports: {
     runtime: () => bound?.runtime ?? null,
     cloudReads: () => bound?.runtime ?? heldReads,
     readAuthority: () => readAuthority,
+    captureSyncBinding() {
+      const original = bound;
+      if (!original || !isCurrent(original.scope)) throwIpcError('PRECONDITION_FAILED', 'Companion unavailable');
+      const { scope, runtime } = original;
+      const authorized = captureReplyIdentity(() => binding, () => readAuthority, () => readAuthority.capabilityRevision);
+      function assertDeliveryCurrent() {
+        const next = capture(true);
+        if (!authorized() || !next || next.snapshot !== scope.snapshot || next.device !== scope.device ||
+          next.endpoint !== scope.endpoint || next.realm !== scope.realm || next.owner !== scope.owner ||
+          (bound !== null && bound !== original) ||
+          (bound === original && !ports.input.isHeldForDesktop() && !runtime.ready()))
+          throwIpcError('PRECONDITION_FAILED', 'Companion binding retired');
+      }
+      return {
+        runtime, snapshot: scope.snapshot, realm: scope.realm, owner: scope.owner,
+        assertDeliveryCurrent,
+        observeWrite<T>(observe: (write: SyncWrite) => SyncWrite, run: () => Promise<T>) {
+          return observeSync.run(observe, run);
+        },
+        assertCurrent() {
+          assertDeliveryCurrent();
+          if (original !== bound || !isCurrent(scope)) throwIpcError('PRECONDITION_FAILED', 'Companion writer retired');
+        },
+      };
+    },
     captureWriteReplyScope() {
       return captureReplyIdentity(() => readAuthority, () => readAuthority.capabilityRevision, () => {
         const { owner, realm, device, endpoint, authenticated, authClosed } = ports.facts();
@@ -199,6 +231,7 @@ export function createHostCompanionAssembly(ports: {
         },
         log: ports.log,
       });
+      const writeSync = local.host.writeCloudSync;
       const runtime = startHostCompanionRuntime({
         entry: ports.entry, endpoint: scope.endpoint, selfDeviceId: scope.device, current, readAuthority,
         request: (...args) => ports.request(scope, ...args),
@@ -211,14 +244,19 @@ export function createHostCompanionAssembly(ports: {
           for (const profile of profiles) if (profile.canonicalSessionId) knownSessions.set(profile.canonicalSessionId, profile.id);
           return profiles;
         },
-        host: local.host, deliverClaimed: local.deliverClaimed, syncProfile: local.syncProfile,
+        host: { ...local.host, writeCloudSync: writeSync && ((...args) => {
+          const observe = observeSync.getStore();
+          return (observe ? observe(writeSync) : writeSync)(...args);
+        }) },
+        deliverClaimed: local.deliverClaimed, syncProfile: local.syncProfile,
         media: ports.media ?? ((api, live) => createHostCompanionMedia(api, live, scope.endpoint, undefined, attachmentStage)),
         readDelivery: local.readDelivery,
         changed: ports.changed,
         accountPreferenceChanged: key => { if (current()) ports.accountPreferenceChanged(key); },
+        peerInboxChanged: () => { if (current()) ports.peerInboxChanged(); },
         accountChangesResumed: missed => { if (current()) ports.accountChangesResumed(missed); },
-        async removeRetired(botId, assertRetired) {
-          await local.removeRetired(botId, assertRetired);
+        async removeRetired(botId, disposition, assertRetired) {
+          await local.removeRetired(botId, disposition, assertRetired);
           if (!current()) return;
           for (const [id, known] of knownSessions) if (known === botId) knownSessions.delete(id);
         },
@@ -237,7 +275,7 @@ export function createHostCompanionAssembly(ports: {
 }
 
 export function createHostSessionReader(companionCanRun: (botId: string) => boolean, groupCanStart?: (sessionId: string) => boolean) {
-  return async (sessionId: string, { forHandoff = false, forUserInput = false, allowInactive = false, forFeishuCard = false } = {}) => {
+  return async (sessionId: string, { forHandoff = false, forUserInput = false, allowInactive = false, forFeishuCard = false, forPrivateTopicHandoff = false } = {}) => {
     const snapshot = getCurrentDbClientSnapshot();
     if (!snapshot) throw new Error('Host account changed');
     const db = snapshot.client.drizzle;
@@ -254,7 +292,11 @@ export function createHostSessionReader(companionCanRun: (botId: string) => bool
     if (!stored || !task || (!allowInactive && task.status !== 'active' && !(forUserInput && task.status === 'archived')))
       throw new Error('session is not active');
     const { botId } = stored;
-    const permittedRole = stored.role === 'canonical' || (forFeishuCard || !forHandoff && !forUserInput) && isHostFeishuCompanionLane(stored);
+    const privateTopic = stored.role === 'thread' && (forPrivateTopicHandoff || !forHandoff)
+      ? await snapshot.client.queryOne<BotDmThreadAuthority>(botDmThreadAuthoritySql, [sessionId]) : null;
+    if (getCurrentDbClientSnapshot() !== snapshot) throwIpcError('PRECONDITION_FAILED', 'Host account changed');
+    const permittedRole = stored.role === 'canonical' || (!!privateTopic && privateTopic.botId === botId) ||
+      (forFeishuCard || !forHandoff && !forUserInput) && isHostRunnableCompanionLane(stored);
     const profileAllowsInput = stored.profileHidden == null || (stored.role === 'canonical' && !forHandoff);
     const companionEligible = task.source === 'bot' && !!botId && permittedRole && stored.archivedAt == null
       && stored.profileStatus === 'active' && profileAllowsInput && task.hiddenAt == null && task.status === 'active';

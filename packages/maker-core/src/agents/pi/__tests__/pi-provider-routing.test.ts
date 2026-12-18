@@ -21,6 +21,7 @@ import { CINDY_BRIDGE_EXTENSION_SOURCE } from "../cindy-bridge-source.js";
 import { CINDY_SUBAGENT_EXTENSION_SOURCE } from "../cindy-subagent-source.js";
 import { piCacheRouteKey } from '../cache-compatibility.js';
 import * as piSubagentRuns from '../pi-subagent-runs.js';
+import { Session } from "../../../session.js";
 
 const captured = vi.hoisted(() => ({
   args: [] as string[],
@@ -430,6 +431,23 @@ describe("Pi provider-aware model routing", () => {
       expect(new Set(registrations.map(call => call[1])).size).toBe(registrations.length);
     } finally { await handle.close(); }
     expect(release).toHaveBeenCalledTimes(register.mock.calls.length);
+  });
+
+  it("keeps the Pi extension transpile cache off the system temp dir", async () => {
+    const agent = new PiAgent({
+      auth: { getState: async () => ({ authenticated: true, authSource: 'api-key' as const }),
+        triggerLogin: async () => ({ authenticated: true }), logout: async () => {}, getAuthEnv: async () => ({}) },
+      runtimeConfig: { endpoint: 'http://127.0.0.1:9' }, binaryPath: path.join(agentHome, 'pi'),
+      logger: noopLogger, resolvePiAgentHome: () => agentHome,
+      resolvePiNativeProviders: async () => ({ providers: [{ id: 'relay', name: 'Relay',
+        baseUrl: 'https://relay.example/v1', api: 'openai-responses' as const,
+        models: [{ id: 'private-sol', supportsFastMode: true }, { id: 'no-fast' }] }], env: {} }),
+    });
+    const handle = await agent.startSession({ sessionId: 'jiti-cache-off-temp', workingDir: cwd,
+      permissionMode: 'bypassPermissions', model: 'private-sol', providerId: 'relay' });
+    try {
+      expect(captured.env.JITI_FS_CACHE).toBe('0');
+    } finally { await handle.close(); }
   });
 
   it("keeps native Fast in the host even when a Full Access shell can rewrite old preference files", async () => {
@@ -9215,6 +9233,36 @@ describe("Pi provider-aware model routing", () => {
     expect(handle.getExecutionPlanMode!()).toBe(false);
     expect(captured.requests.some((request) => request.message === "/plan")).toBe(false);
     await handle.close();
+  });
+
+  it.each(["armed", "snapshot"])("distinguishes a completed Pi plan turn from the next selection (%s)", async source => {
+    installPlanModeExtension();
+    const agent = new PiAgent(byomDeps(async () => ({ providers: [], env: {} })));
+    const handle = await agent.startSession({ sessionId: "plan-settled", workingDir: cwd, model: "local-model" });
+    const session = new Session({ id: "plan-settled", agentKind: "pi", workDir: cwd, handle,
+      capabilities: agent.capabilities, logger: noopLogger, turnStallMs: 0 });
+    try {
+      await session.setPlanMode(true);
+      if (source === "snapshot") await session.setPlanMode(false);
+      await session.send("plan this", source === "snapshot" ? { planMode: true } : undefined);
+      captured.onEvent?.({ type: "agent_start" });
+      expect(session.getPlanMode()).toBe(false);
+      expect(session.stablePlanModeState?.enabled).toBe(true);
+      expect(session.hasCompletedPiPlanTurn).toBe(false);
+      captured.onEvent?.({ type: "agent_end", messages: [] });
+      expect(session.hasCompletedPiPlanTurn).toBe(false);
+      captured.onEvent?.({ type: "agent_settled" });
+      await vi.waitFor(() => expect(session.getObservedCurrentTurnTerminal().kind).toBe("done"));
+      expect(session.isTurnRunning()).toBe(false);
+      expect(session.stablePlanModeState?.enabled).toBe(true);
+      expect(session.getPlanMode()).toBe(false);
+      expect(session.hasCompletedPiPlanTurn).toBe(true);
+      await session.send("next message");
+      expect(session.stablePlanModeState?.enabled).toBe(false);
+      expect(session.hasCompletedPiPlanTurn).toBe(false);
+    } finally {
+      await session.close();
+    }
   });
 
   it("keeps a consumed plan snapshot active when a late checkbox clear arrives", async () => {

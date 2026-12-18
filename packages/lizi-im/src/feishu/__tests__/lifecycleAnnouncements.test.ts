@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { reactToMessageAutomatically } from '../../channelIM.js';
 import type { IMHost } from '../../types.js';
 import { createFeishuIM, type FeishuIM } from '../index.js';
+import * as outbound from '../outbound.js';
 import { messages } from '../messages.js';
 import { runInScope } from '../moduleScope.js';
 import { stop } from '../wsClient.js';
@@ -103,6 +105,39 @@ afterEach(async () => {
   for (const im of instances.splice(0)) await im.dispose();
   sdk.sockets.length = 0;
   sdk.create.mockClear();
+});
+
+describe('Feishu automatic replies', () => {
+  it.each([[true, true], [true, false], [false, true], [false, false]])(
+    'keeps reactions=%s independent of progressCard=%s',
+    async (reactions, progressCard) => {
+      const im = await connect(makeHost(''), {
+        reactionsEnabled: () => reactions,
+        resultOnlyReplies: () => !progressCard,
+        shouldAnnounceLifecycle: () => false,
+      });
+      const add = vi.spyOn(outbound, 'addReaction').mockResolvedValue('reaction-id');
+      const send = vi.spyOn(outbound, 'sendCardRaw').mockResolvedValue({ messageId: 'om_new' });
+      const patch = vi.spyOn(outbound, 'patchCardRaw').mockResolvedValue(undefined);
+      try {
+        const token = await reactToMessageAutomatically(im, 'om_question', 'Typing');
+        expect(token).toBe(reactions ? 'reaction-id' : null);
+        const stream = await im.startStreamingText('ou_owner');
+        stream.replace('progress');
+        expect(send).toHaveBeenCalledTimes(progressCard ? 1 : 0);
+        await stream.finalize('answer');
+        expect(send).toHaveBeenCalledTimes(1);
+        expect(patch).toHaveBeenCalledTimes(progressCard ? 1 : 0);
+        expect(add).toHaveBeenCalledTimes(reactions ? 1 : 0);
+        expect(await im.reactToMessage('om_question', 'THUMBSUP')).toBe('reaction-id');
+        expect(add).toHaveBeenLastCalledWith('om_question', 'THUMBSUP');
+      } finally {
+        add.mockRestore();
+        send.mockRestore();
+        patch.mockRestore();
+      }
+    },
+  );
 });
 
 describe('Feishu lifecycle announcements across shared-profile instances', () => {

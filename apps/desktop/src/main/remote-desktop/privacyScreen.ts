@@ -20,12 +20,16 @@ export type PrivacyInputWatcher = (
 
 const WAKE_INTERVAL_MS = 8_000;
 export const PRIVACY_REARM_INTERVAL_MS = 30_000;
+export const PRIVACY_CONFIRM_TIMEOUT_MS = 30_000;
 
 const log = createLogger('remote-desktop:privacy');
 
 const pageUrl = (html: string) => `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
 
-const windowsTaskbarWorkaround = () => process.platform === 'win32' && release() === '10.0.26300';
+const WINDOWS_11_FIRST_BUILD = 22_000;
+
+const windowsTaskbarWorkaround = () =>
+  process.platform === 'win32' && Number(release().split('.')[2]) >= WINDOWS_11_FIRST_BUILD;
 
 type WindowsShell = Awaited<ReturnType<typeof loadWindowsTaskbarNative>>;
 
@@ -34,6 +38,7 @@ export class PrivacyScreen {
   private readonly maskDisplays = new WeakMap<BrowserWindow, number>();
   private readonly retired = new WeakSet<BrowserWindow>();
   private generation = 0;
+  private stopCount = 0;
   private inputGeneration = 0;
   private windowGeneration = 0;
   private partitionConfigured = false;
@@ -67,6 +72,7 @@ export class PrivacyScreen {
       nonActivating?: boolean;
       heldInput?: () => void;
       failed?: () => void | Promise<void>;
+      confirmTimeoutMs?: number;
     } = {},
   ) {}
   private async disconnect(
@@ -80,8 +86,8 @@ export class PrivacyScreen {
     let keep = false;
     try {
       await this.monitor?.stop();
-      this.monitor = null;
       if (ending !== this.generation) return;
+      this.monitor = null;
       keep = (await end()) === false;
     } catch {
       log.warn('privacy disconnect failed');
@@ -92,8 +98,30 @@ export class PrivacyScreen {
       }
     }
   }
-  private lost(generation: number): Promise<void> {
-    return this.disconnect(generation, this.options.failed ?? this.stopped);
+  private get requiresCoverage(): boolean {
+    return process.platform === 'win32' && !this.options.nonActivating;
+  }
+
+  invalidateCoverage(): boolean {
+    if (!this.requiresCoverage || !this.active) return false;
+    void this.lost(this.generation);
+    return true;
+  }
+
+  private async lost(generation: number): Promise<void> {
+    if (!this.requiresCoverage) return this.disconnect(generation, this.options.failed ?? this.stopped);
+    if (generation !== this.generation || this.disconnecting) return;
+    this.disconnecting = true;
+    this.shown = false;
+    const ending = ++this.generation;
+    this.inputGeneration++;
+    try {
+      await this.options.failed?.();
+    } catch {
+      log.warn('privacy failure termination failed');
+    } finally {
+      if (ending === this.generation) this.stop();
+    }
   }
   private async confirmExit(window: BrowserWindow, generation: number): Promise<void> {
     if (this.confirming || generation !== this.generation || window.isDestroyed()) return;
@@ -101,6 +129,9 @@ export class PrivacyScreen {
     let resumeInput: (() => Promise<void>) | undefined;
     const dialogAbort = new AbortController();
     const cancelDialog = () => dialogAbort.abort();
+    const timeoutMs = this.options.confirmTimeoutMs ?? PRIVACY_CONFIRM_TIMEOUT_MS;
+    let confirmTimer: ReturnType<typeof setTimeout> | undefined;
+    let timedOut = false;
     try {
       resumeInput = await this.suspendInput();
       if (generation !== this.generation || !this.monitor) return;
@@ -111,6 +142,13 @@ export class PrivacyScreen {
       app.focus({ steal: true });
       window.focus();
       window.once('closed', cancelDialog);
+      if (timeoutMs > 0) {
+        confirmTimer = setTimeout(() => {
+          timedOut = true;
+          dialogAbort.abort();
+        }, timeoutMs);
+        confirmTimer.unref?.();
+      }
       const { response } = await dialog.showMessageBox(window, {
         type: 'question',
         message: t('privacyExit.title'),
@@ -121,17 +159,27 @@ export class PrivacyScreen {
         signal: dialogAbort.signal,
         noLink: true,
       });
+      if (confirmTimer) {
+        clearTimeout(confirmTimer);
+        confirmTimer = undefined;
+      }
+      if (!window.isDestroyed()) window.removeListener('closed', cancelDialog);
       if (response === 1 && generation === this.generation && !dialogAbort.signal.aborted) {
         resumeInput = undefined;
         await this.disconnect(generation);
       }
     } catch (error) {
-      log.warn('privacy exit confirmation failed', error);
-      if (generation === this.generation) {
-        resumeInput = undefined;
-        await this.lost(generation);
+      if (dialogAbort.signal.aborted && generation === this.generation) {
+        if (timedOut) log.info('privacy exit confirmation timed out');
+      } else {
+        log.warn('privacy exit confirmation failed', error);
+        if (generation === this.generation) {
+          resumeInput = undefined;
+          await this.lost(generation);
+        }
       }
     } finally {
+      if (confirmTimer) clearTimeout(confirmTimer);
       if (!window.isDestroyed()) window.removeListener('closed', cancelDialog);
       if (generation === this.generation) {
         try {
@@ -162,7 +210,19 @@ export class PrivacyScreen {
       return;
     }
     if (!current()) throw new Error('DESKTOP_LEASE_EXPIRED');
-    if (this.windows.length || this.shown) return;
+    const stopCount = this.stopCount;
+    while (this.preparing) {
+      const pending = this.preparing;
+      try {
+        await pending;
+      } catch (error) {
+        if (this.stopCount !== stopCount || !current()) throw new Error('DESKTOP_LEASE_EXPIRED');
+        if (!(error instanceof Error) || error.message !== 'DESKTOP_LEASE_EXPIRED') throw error;
+      }
+      if (this.stopCount !== stopCount || !current()) throw new Error('DESKTOP_LEASE_EXPIRED');
+    }
+    if (this.requiresCoverage && this.disconnecting) throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
+    if (this.shown) return;
     const preparing = this.prepare(current);
     this.preparing = preparing;
     try {
@@ -190,19 +250,41 @@ export class PrivacyScreen {
       const ids = this.windows.map((window) => Number(window.getMediaSourceId().split(':')[1]));
       if (!ids.length || ids.some((id) => !Number.isSafeInteger(id) || id <= 0))
         throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
-      this.excluded(ids);
       const { monitor } = await this.watch(generation, ids);
       if (!current() || generation !== this.generation) {
         monitor.stop();
         throw new Error('DESKTOP_LEASE_EXPIRED');
       }
+      if (this.windows.some((window) => window.isDestroyed())) {
+        monitor.stop();
+        throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
+      }
       this.monitor = monitor;
+      this.excluded(ids);
       setLocalPrivacyScreenActive(this, true);
       for (const window of this.windows) this.showMask(window, windowsShell, taskbar);
+      if (this.requiresCoverage) {
+        const windows = [...this.windows];
+        const handles = windows.map((window) => window.getNativeWindowHandle());
+        const verified = await monitor.verifyCoverage?.(handles);
+        if (!current() || generation !== this.generation) throw new Error('DESKTOP_LEASE_EXPIRED');
+        const displays = screen.getAllDisplays();
+        if (verified !== true || this.monitor !== monitor || displays.length !== windows.length ||
+            windows.some((window, index) => {
+              if (window.isDestroyed() || !window.isVisible() || !window.isAlwaysOnTop() ||
+                  !window.getNativeWindowHandle().equals(handles[index])) return true;
+              const target = displays.find((display) => display.id === this.maskDisplays.get(window))?.bounds;
+              const actual = window.getBounds();
+              return !target || actual.x !== target.x || actual.y !== target.y ||
+                actual.width !== target.width || actual.height !== target.height;
+            })) {
+          throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
+        }
+      }
       this.shown = true;
       if (this.options.nonActivating) setAwayCoverActive(this, true);
     } catch (error) {
-      if (generation === this.generation) this.stop();
+      if (generation === this.generation) this.teardown();
       else {
         for (const window of created) this.retire(window);
       }
@@ -282,6 +364,13 @@ export class PrivacyScreen {
       screen.removeListener('display-metrics-changed', relayout);
       this.maskFailed(window, windowGeneration, false);
     });
+    if (this.requiresCoverage) {
+      const lost = () => this.maskFailed(window, windowGeneration, false);
+      window.on('hide', lost);
+      window.on('minimize', lost);
+      window.on('unresponsive', lost);
+      window.on('always-on-top-changed', (_event, top) => { if (!top) lost(); });
+    }
     window.setMenuBarVisibility(false);
     await window.loadURL(pageUrl(html));
     window.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -337,6 +426,7 @@ export class PrivacyScreen {
     return run;
   }
   extend(): Promise<void> {
+    if (this.invalidateCoverage()) return Promise.resolve();
     const generation = this.generation;
     return this.serialize(() => this.coverMissing(generation));
   }
@@ -386,6 +476,7 @@ export class PrivacyScreen {
   }
   private maskFailed(window: BrowserWindow, windowGeneration: number, crashed: boolean): void {
     if (windowGeneration !== this.windowGeneration || this.retired.has(window)) return;
+    if (this.invalidateCoverage()) return;
     const generation = this.generation;
     void this.serialize(async () => {
       if (generation !== this.generation || this.retired.has(window)) return;
@@ -420,13 +511,18 @@ export class PrivacyScreen {
     const monitor = await this.watchInput(
       () => {
         if (!current()) return;
+        if (this.requiresCoverage && !this.shown) {
+          void this.lost(generation);
+          return;
+        }
         const window = this.windows.find((candidate) => !candidate.isDestroyed());
         if (window) void this.confirmExit(window, generation);
         else void this.monitor?.resume().catch(() => {});
       },
       (recoverable) => {
         if (!current()) return;
-        if (recoverable) void this.rearm(generation);
+        if (this.requiresCoverage) void this.lost(generation);
+        else if (recoverable) void this.rearm(generation);
         else void this.disconnect(generation);
       },
       () => {
@@ -512,6 +608,11 @@ export class PrivacyScreen {
   }
 
   stop(): void {
+    this.stopCount++;
+    this.teardown();
+  }
+
+  private teardown(): void {
     this.generation++;
     this.inputGeneration++;
     this.windowGeneration++;

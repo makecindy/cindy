@@ -1,0 +1,206 @@
+import { execFileSync, spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { checkReservation, forgetReservationRef, releaseCheckout, reserveCheckout } from '../checkoutReservationCore';
+import type { WorktreeMeta } from '../types';
+
+vi.mock('../../logger', () => ({
+  createLogger: () => ({ info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() }),
+}));
+
+let repo: string;
+let meta: WorktreeMeta;
+let ref: string;
+const guard = () => {};
+const git = (...args: string[]) => execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8' }).trim();
+
+beforeEach(async () => {
+  repo = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-reservation-')));
+  git('init', '-q');
+  git('config', 'user.name', 'Test');
+  git('config', 'user.email', 'test@example.invalid');
+  git('config', 'commit.gpgsign', 'false');
+  git('commit', '--allow-empty', '-qm', 'original');
+  await fs.mkdir(path.join(repo, '.cindy-worktrees'));
+  const generation = randomUUID();
+  ref = 'refs/cindy/pending/' + generation;
+  meta = {
+    generation, pendingCommit: git('rev-parse', 'HEAD'), baseRepo: repo, name: 'test',
+    path: path.join(repo, '.cindy-worktrees', 'test'), sessionId: 'task', branch: 'cindy/test',
+    sourceBranch: 'HEAD', createdAt: new Date().toISOString(),
+  };
+});
+afterEach(async () => { if (repo) await fs.rm(repo, { recursive: true, force: true }); });
+
+it('retains the original commit through a history rewrite, pruning and interrupted checkout', async () => {
+  await reserveCheckout(meta, guard);
+  await checkReservation(meta);
+  await releaseCheckout(meta, guard);
+  git('commit', '--allow-empty', '--amend', '-qm', 'replacement');
+  git('reflog', 'expire', '--expire=now', '--all');
+  git('gc', '--prune=now', '-q');
+  expect(git('rev-parse', ref)).toBe(meta.pendingCommit);
+  expect(git('cat-file', '-t', ref)).toBe('commit');
+  await reserveCheckout(meta, guard);
+  await checkReservation(meta);
+  await releaseCheckout(meta, guard);
+  await forgetReservationRef(meta, guard);
+  await forgetReservationRef(meta, guard);
+  expect(git('for-each-ref', ref)).toBe('');
+}, 20_000);
+
+it('refuses stale and symbolic pins without deleting an unrelated commit', async () => {
+  await reserveCheckout(meta, guard);
+  await releaseCheckout(meta, guard);
+  git('commit', '--allow-empty', '-qm', 'other');
+  git('update-ref', ref, 'HEAD');
+  await expect(reserveCheckout(meta, guard)).rejects.toThrow('commit changed');
+  await expect(forgetReservationRef(meta, guard)).rejects.toThrow('commit changed');
+  expect(git('rev-parse', ref)).toBe(git('rev-parse', 'HEAD'));
+  git('update-ref', 'refs/heads/other', meta.pendingCommit!);
+  git('symbolic-ref', ref, 'refs/heads/other');
+  await expect(forgetReservationRef(meta, guard)).rejects.toThrow('commit changed');
+  expect(git('rev-parse', 'refs/heads/other')).toBe(meta.pendingCommit);
+});
+
+it('compensates marker failure only when the operation created the ref', async () => {
+  for (const previous of [false, true]) {
+    if (previous) git('update-ref', ref, meta.pendingCommit!);
+    const write = vi.spyOn(fs, 'writeFile').mockRejectedValueOnce(new Error('disk full'));
+    try {
+      await expect(reserveCheckout(meta, guard)).rejects.toThrow('disk full');
+    } finally {
+      write.mockRestore();
+    }
+    expect(Boolean(git('for-each-ref', ref))).toBe(previous);
+    await expect(fs.lstat(meta.path)).rejects.toMatchObject({ code: 'ENOENT' });
+  }
+});
+
+it.skipIf(process.platform !== 'win32')('retries release after a real Windows cwd lock is released', async () => {
+  await reserveCheckout(meta, guard);
+  const child = spawn(process.execPath, ['-e', 'process.stdout.write("ready"); setInterval(() => {}, 1000)'], {
+    cwd: meta.path, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  const exit = new Promise<void>((resolve) => child.once('exit', () => resolve()));
+  const rmdir = fs.rmdir.bind(fs);
+  const busyCodes: string[] = [];
+  const attempt = vi.spyOn(fs, 'rmdir').mockImplementation(async (...args) => {
+    try {
+      await rmdir(...args);
+    } catch (error) {
+      busyCodes.push((error as NodeJS.ErrnoException).code ?? '');
+      child.kill();
+      await exit;
+      throw error;
+    }
+  });
+  try {
+    await new Promise<void>((resolve, reject) => {
+      child.stdout.once('data', () => resolve());
+      child.once('error', reject);
+    });
+    await releaseCheckout(meta, guard);
+    expect(busyCodes).toEqual(['EBUSY']);
+    await expect(fs.lstat(meta.path)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(git('rev-parse', ref)).toBe(meta.pendingCommit);
+  } finally {
+    attempt.mockRestore();
+    child.kill();
+    await exit;
+  }
+});
+
+it('preserves a blocked reservation and permits a later release', async () => {
+  await reserveCheckout(meta, guard);
+  const blocked = vi.spyOn(fs, 'rmdir').mockRejectedValue(Object.assign(new Error('busy'), { code: 'EBUSY' }));
+  try {
+    await expect(releaseCheckout(meta, guard)).rejects.toMatchObject({ code: 'EBUSY' });
+    expect(blocked).toHaveBeenCalledTimes(process.platform === 'win32' ? 4 : 1);
+    await checkReservation(meta);
+    expect(git('rev-parse', ref)).toBe(meta.pendingCommit);
+  } finally {
+    blocked.mockRestore();
+  }
+  await releaseCheckout(meta, guard);
+  await expect(fs.lstat(meta.path)).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
+it('refuses release when the reservation contains another file', async () => {
+  await reserveCheckout(meta, guard);
+  const added = path.join(meta.path, 'keep.txt');
+  await fs.writeFile(added, 'keep');
+  await expect(releaseCheckout(meta, guard)).rejects.toThrow('contains files');
+  await checkReservation(meta);
+  expect(await fs.readFile(added, 'utf8')).toBe('keep');
+});
+
+it.skipIf(process.platform !== 'win32')('retries Windows EPERM but stops when the guard is cancelled', async () => {
+  await reserveCheckout(meta, guard);
+  const aborted = new AbortController();
+  const assertCurrent = () => aborted.signal.throwIfAborted();
+  const remove = vi.spyOn(fs, 'rmdir').mockImplementationOnce(async () => {
+    aborted.abort(new Error('cancelled'));
+    throw Object.assign(new Error('permission busy'), { code: 'EPERM' });
+  });
+  try {
+    await expect(releaseCheckout(meta, assertCurrent)).rejects.toThrow('cancelled');
+    expect(remove).toHaveBeenCalledOnce();
+    await checkReservation(meta);
+  } finally {
+    remove.mockRestore();
+  }
+  await releaseCheckout(meta, guard);
+  await expect(fs.lstat(meta.path)).rejects.toMatchObject({ code: 'ENOENT' });
+});
+
+it.skipIf(process.platform !== 'win32')('stops retry when a file appears in the reserved directory', async () => {
+  await reserveCheckout(meta, guard);
+  const added = path.join(meta.path, 'keep.txt');
+  const remove = vi.spyOn(fs, 'rmdir').mockImplementationOnce(async () => {
+    await fs.writeFile(added, 'keep');
+    throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+  });
+  try {
+    await expect(releaseCheckout(meta, guard)).rejects.toThrow('contains files');
+    expect(remove).toHaveBeenCalledOnce();
+    await checkReservation(meta);
+    expect(await fs.readFile(added, 'utf8')).toBe('keep');
+  } finally {
+    remove.mockRestore();
+  }
+});
+
+it.skipIf(process.platform !== 'win32')('does not remove or restore a marker into a replaced directory', async () => {
+  await reserveCheckout(meta, guard);
+  const previous = path.join(path.dirname(meta.path), 'previous');
+  const remove = vi.spyOn(fs, 'rmdir').mockImplementationOnce(async () => {
+    await fs.rename(meta.path, previous);
+    await fs.mkdir(meta.path);
+    throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+  });
+  try {
+    await expect(releaseCheckout(meta, guard)).rejects.toThrow('directory changed');
+    expect(remove).toHaveBeenCalledOnce();
+    expect(await fs.readdir(meta.path)).toEqual([]);
+    expect(git('rev-parse', ref)).toBe(meta.pendingCommit);
+  } finally {
+    remove.mockRestore();
+  }
+});
+
+it.skipIf(process.platform !== 'win32')('retries a transient EPERM and releases only the reserved directory', async () => {
+  await reserveCheckout(meta, guard);
+  const remove = vi.spyOn(fs, 'rmdir').mockRejectedValueOnce(Object.assign(new Error('permission busy'), { code: 'EPERM' }));
+  try {
+    await releaseCheckout(meta, guard);
+    expect(remove).toHaveBeenCalledTimes(2);
+    await expect(fs.lstat(meta.path)).rejects.toMatchObject({ code: 'ENOENT' });
+    expect(git('rev-parse', ref)).toBe(meta.pendingCommit);
+  } finally {
+    remove.mockRestore();
+  }
+});

@@ -30,6 +30,7 @@ export type FeishuToolTransport = Pick<
   | 'cardBindingGeneration'
   | 'getService'
   | 'getBotAppId'
+  | 'getCardSetupApp'
   | 'getOwnerOpenId'
   | 'sendText'
   | 'sendMarkdownText'
@@ -45,7 +46,7 @@ export type FeishuToolTransport = Pick<
   | 'unpinMessage'
   | 'recallMessage'
   | 'callApi'
->;
+> & Partial<Pick<FeishuIM, 'resolveGroupTopicReplyAnchor'>>;
 
 export interface FeishuToolScope {
   respondent?: string;
@@ -76,7 +77,7 @@ export interface LaneTurnScope {
 
 export interface HookTurnScope {
   channel: 'hook';
-  hookSource: 'telegram' | 'feishu' | 'slack' | 'discord';
+  hookSource: 'telegram' | 'feishu' | 'slack' | 'discord' | 'wecom' | 'dingtalk';
   botId: string;
   laneUserId: string;
   chatId: string;

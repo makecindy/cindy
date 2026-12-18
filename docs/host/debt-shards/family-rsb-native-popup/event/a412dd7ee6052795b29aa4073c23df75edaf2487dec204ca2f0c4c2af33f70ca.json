@@ -1,0 +1,6 @@
+{
+  "kind": "event",
+  "channel": "rsb-native-popup:noopener-hint",
+  "row": "| `rsb-native-popup:noopener-hint` | event | B（单个窗口内的插件页面 IPC（webContents.ipc）） | 注册在插件页面的 webContents.ipc 上，主进程快照不覆盖 | 0 | `rsb-browser-bridge/noopener.ts` |",
+  "retiredDebt": false
+}
