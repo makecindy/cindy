@@ -23,6 +23,7 @@ type Scope = RequestDocumentScope & { assertBeforeCommit(): void };
 
 const declarations = {
   'maker:bot-group:create': 'create',
+  'maker:bot-group:get': 'read',
   'maker:bot-group:update': 'manage',
   'maker:bot-group:set-members': 'manage',
   'maker:bot-group:delete': 'leave',
@@ -40,6 +41,7 @@ const declarations = {
   'maker:chat-server:previewInvite': 'preview',
   'maker:chat-server:readers': 'read',
   'maker:chat-server:reactors': 'read',
+  'maker:chat-server:reactors-page': 'read',
   'maker:chat-server:thread': 'thread',
 } as const;
 type Channel = keyof typeof declarations;
@@ -149,6 +151,7 @@ export function createRoomGrantSource(ports: Ports, original: DocumentRegistrati
       let used = false;
       return {
         capture,
+        snapshot,
         run<T>(execute: () => T) {
           assertGrantCurrent();
           if (used) deny();

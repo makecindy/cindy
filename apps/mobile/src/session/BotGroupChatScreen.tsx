@@ -1956,7 +1956,7 @@ function BotGroupChatContent({ drawerCoveringChat, deviceId, deviceName, groupId
           ) : null}
         </View>
         : <View style={selectedImages ? styles.hiddenComposer : styles.composerContainer} testID="botGroup.composerContainer">
-        <BotGroupComposer ref={composerRef} screenFocused={focused} groupId={group.id} onDraftEditing={pauseMentionReading} assistantEnabled={group.assistantEnabled} conversationKind={direct ? 'direct' : undefined} pullThrough={composerPullThrough} allowMentionAll={canMentionAllInBotGroup(group)} allowMentionAllBots={group.supportsMentionAudiences === true && group.allowMentionAllBots === true} key={`${viewportOwner}:composer`} topic={!!threadRootId} topicMode={topicMode && !threadRootId} allowAlsoSend={!topicMode} onParticipate={replyControls?.participate} maskIndicator={replyControls?.state?.settings.companionId ? <GroupMaskStatus mask={mask} deviceId={deviceId} onPress={() => setMaskSettings(true)} /> : undefined} members={group.members} identityFor={identityFor} deviceId={deviceId} online={composerEditable}
+        <BotGroupComposer resolveRemoteMedia={resolveMedia} resolveServerMedia={chat.media} ref={composerRef} screenFocused={focused} groupId={group.id} onDraftEditing={pauseMentionReading} assistantEnabled={group.assistantEnabled} conversationKind={direct ? 'direct' : undefined} pullThrough={composerPullThrough} allowMentionAll={canMentionAllInBotGroup(group)} allowMentionAllBots={group.supportsMentionAudiences === true && group.allowMentionAllBots === true} key={`${viewportOwner}:composer`} topic={!!threadRootId} topicMode={topicMode && !threadRootId} allowAlsoSend={!topicMode} onParticipate={replyControls?.participate} maskIndicator={replyControls?.state?.settings.companionId ? <GroupMaskStatus mask={mask} deviceId={deviceId} onPress={() => setMaskSettings(true)} /> : undefined} members={group.members} identityFor={identityFor} deviceId={deviceId} online={composerEditable}
         postingNotice={postingRestricted ? <Text style={styles.offline} testID="botGroup.topicManagersOnly">{t('groupChat.composer.managersOnlyTopicNotice')}</Text> : undefined}
         slowmodeSeconds={composerSlowmodeSeconds}
         slowmodeScope={composerSlowmodeScope}
@@ -2396,6 +2396,8 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
     () => group.members.find(member => member.isSelf === true)?.actorId ?? group.members.find(member => member.isSelf === true)?.botId,
     [group.members],
   );
+  const selfMemberId = useMemo(() => (group.members.find(member => member.isSelf === true)
+    ?? group.members.find(member => group.selfActorId !== undefined && (member.actorId === group.selfActorId || member.botId === group.selfActorId)))?.botId, [group.members, group.selfActorId]);
   const failuresBySource = useMemo(
     () => (group.executionFailures !== undefined
       ? groupOwnBotGroupMessageFailures(messages, group.executionFailures, group.members, selfActorId)
@@ -2687,6 +2689,7 @@ export const BotGroupTimeline = memo(function BotGroupTimeline({
           members={group.members} deviceId={deviceId} online={online} identityFor={identityFor} mentionLabels={mentionLabels}
           mentionContext={{ members: group.members, mentions: message.mentions, serverBacked: !!group.serverBacked,
             allLabels: broadcastLabels.all, allBotsLabels: broadcastLabels.bots, labels: mentionLabels,
+            selfMemberId: message.authorKind === 'user' && message.isSelf !== false ? undefined : selfMemberId,
             onPress: onMentionPress }}
           resolveMedia={resolveMedia} resolveServerMedia={resolveServerMedia}
           canContinue={message.id === continueId} continuing={continuing} onContinue={onContinue}
@@ -3012,7 +3015,7 @@ function BotGroupTimelineItem({
   const sourceShare = message.threadShare?.status === 'available' ? message.threadShare : undefined;
   const authoredShare = sourceShare?.sharedByAuthor ? sourceShare : undefined;
   const contentMentionContext = sourceShare && mentionContext ? { ...mentionContext,
-    mentions: sourceShare.mentions ?? { all: false, botIds: [] } } : mentionContext;
+    mentions: sourceShare.mentions ?? { all: false, botIds: [] }, emphasize: false } : mentionContext;
   const content = authoredShare?.content ?? message.content;
   const attachments = authoredShare?.attachments ?? message.attachments ?? [];
   const renderAttachments = (align: 'left' | 'right') => {

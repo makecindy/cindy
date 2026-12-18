@@ -8,6 +8,7 @@ export class ComputerContractError extends Error {
   readonly code = 'COMPUTER_DRIVER_INCOMPATIBLE';
 }
 
+const WINDOW_NOT_FOUND = 'COMPUTER_WINDOW_ID_NOT_FOUND';
 const HOST_WINDOW_REFUSAL = 'COMPUTER_HOST_WINDOW_INPUT_REFUSED';
 
 export class HostWindowInputRefusal extends Error {
@@ -20,6 +21,9 @@ export class HostWindowInputRefusal extends Error {
 }
 
 export function encodeComputerRpcError(error: unknown): never {
+  if (error instanceof Error && 'code' in error && error.code === 'window_id_not_found') {
+    throw Object.assign(new Error(WINDOW_NOT_FOUND), { code: WINDOW_NOT_FOUND });
+  }
   if (error instanceof HostWindowInputRefusal) {
     throw Object.assign(new Error(HOST_WINDOW_REFUSAL), { code: HOST_WINDOW_REFUSAL });
   }
@@ -27,6 +31,9 @@ export function encodeComputerRpcError(error: unknown): never {
 }
 
 export function decodeComputerRpcError(error: unknown): never {
+  if (error instanceof Error && 'code' in error && error.code === WINDOW_NOT_FOUND) {
+    throw Object.assign(new Error('Window no longer exists.'), { code: 'window_id_not_found' });
+  }
   if (error instanceof Error && 'code' in error && error.code === HOST_WINDOW_REFUSAL) {
     throw new HostWindowInputRefusal();
   }
@@ -78,6 +85,7 @@ export function adaptComputerDriverArgs(
     }
   }
   if (name === 'get_window_state') {
+    if (!('include_accessibility_tree' in props)) delete args.include_accessibility_tree;
     const screenshot =
       typeof args.include_screenshot === 'boolean'
         ? args.include_screenshot

@@ -96,8 +96,11 @@ export function createCardDelivery(host: Host) {
     if (!run?.generation || run.source !== ghost || run.signal.aborted || !host.isCurrent(ghost) ||
         !writable() || run.signal !== host.signal() || runs.get(id) !== run || target !== receiver) return { ok: false };
     if (type === GHOST_CARD_ACTION_ACK_TYPE) return { ok: target.acknowledge(id, run.generation, payload) };
+    let admitted = false;
+    try { admitted = host.admit(id); } catch { admitted = false; }
+    if (!admitted) return { ok: false };
     const { accepted } = host.cards.handleCardUpdate(id, payload);
-    if (accepted && target === receiver && live(id) === run.generation) {
+    if (accepted && writable() && target === receiver && live(id) === run.generation) {
       const { callId, html } = payload as { callId: string; html: string };
       target.updated(id, run.generation, callId, html);
     }
@@ -187,5 +190,15 @@ export function createCardDelivery(host: Host) {
     unmount?.();
     unmount = undefined;
   }
-  return { starting, stateChanged, receive, retire, close, mount, busy: (id: string) => tracker.hasActivityForRuntime(id) };
+  return {
+    starting,
+    stateChanged,
+    receive,
+    retire,
+    close,
+    mount,
+    hasReceiver: () => Boolean(receiver),
+    busy: (id: string) => tracker.hasActivityForRuntime(id),
+    activeCount: () => tracker.activeCount(),
+  };
 }

@@ -638,7 +638,7 @@ describe('Shared create project picker', () => {
 
   it('announces the selected device in the switcher aria-label', () => {
     expect(deviceSwitcherPillSource).toContain(
-      "const triggerLabel = `${t('newChat.deviceSwitcher.label')}: ${label}`;",
+      "const triggerLabel = `${t('newChat.deviceSwitcher.label')}: ${displayLabel}`;",
     );
     expect(deviceSwitcherPillSource).toContain('aria-label={triggerLabel}');
   });
@@ -866,7 +866,12 @@ describe('Shared create project picker', () => {
   it('sizes the device popover to its content with an upper bound, truncating long names', () => {
     expect(deviceSwitcherPillSource).toContain('w-auto min-w-[200px] max-w-[320px]');
     expect(deviceSwitcherPillSource).toContain('flex min-w-0 flex-1 flex-col items-start');
-    expect(deviceSwitcherPillSource).toContain('min-w-0 truncate text-sm font-medium');
+    expect({
+      rendersDeviceLabel: deviceSwitcherPillSource.includes('<DeviceInstanceLabel name={name}'),
+      truncatesDeviceName: readSource('features', 'remote-device', 'DeviceInstanceLabel.tsx').includes(
+        '<span className="truncate">{name}</span>',
+      ),
+    }).toEqual({ rendersDeviceLabel: true, truncatesDeviceName: true });
   });
 
   it('routes post-create mirror refresh through the non-throwing shared helper', () => {

@@ -792,9 +792,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   newSessionPreferencesRef.current = newSessionPreferences;
   const workingDirPreferenceOverridesRef = useRef<Record<string, string>>({});
   const workspaceKindPreferenceOverridesRef = useRef<Record<string, NewSessionWorkspaceKind>>({});
-  const [newSessionPreferencesLoaded, setNewSessionPreferencesLoaded] = useState(
-    () => initialNewSessionPreferences.current !== null,
-  );
+  const [newSessionPreferencesLoaded, setNewSessionPreferencesLoaded] = useState(() => newSessionPreferences !== null);
   const [devicePickerOpen, setDevicePickerOpen] = useState(false);
   const defaultDeviceScopeKey = [
     auth.deviceId ?? '',
@@ -829,7 +827,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
   const projectInfoSnapshots = useProjectInfoSnapshots();
   const projectInfo = projectInfoSnapshots.get(selectedDeviceId);
   useSyncExternalStore(subscribeColdStart, getColdStartRevision, getColdStartRevision);
-  const cachedWorkspaces = getColdStartValue('directories', selectedDeviceId);
+  const cachedWorkspaces = getColdStartValue('directories', selectedDeviceId, { allowRetainedDisplay: true });
   const registeredProjects = useRegisteredProjects(
     selectedDeviceId,
     invoke,
@@ -1906,6 +1904,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     && pluginEngineChoice.controlledDeviceId === selectedDeviceId
     && !activePluginEngineRaw;
   const creationPending = runtimePending || recoveredPluginEnginePending;
+  const hasResolvedDraftModel = !creationPending && !!draft.model.trim();
   const runtimePendingRef = useRef(runtimePending);
   runtimePendingRef.current = creationPending;
   useEffect(() => {
@@ -2308,7 +2307,6 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     [safeAreaInsets.top, windowDimensions.height],
   );
   const composerIncomingImageCount = pendingUploads.filter((item) => item.kind === 'image').length + pastePlaceholderCount;
-  const pendingImagePreview = useComposerPendingImagePreview({ attachments, previews: attachmentPreviews, pendingUploads, getUploadedAttachmentId });
   const composerImageCount = attachments.filter((item) => item.category === 'image').length + composerIncomingImageCount;
   const { active: composerImageHoldActive, collapse: collapseComposerImages } = useComposerImageExpansion(composerImageCount, imageSelectionRevision);
   const composerCardMaxHeight = Math.max(COMPOSER_CARD_CHROME_HEIGHT + MOBILE_COMPOSER_INPUT_SINGLE_LINE_HEIGHT, windowDimensions.height
@@ -4726,7 +4724,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
               routed={Boolean(activeDraftSourceRouteId)}
             />
           ) : null
-        ) : activeSourceProvider ? (
+        ) : hasResolvedDraftModel && activeSourceProvider ? (
           <MobileModelIconMark
             color={colors.textSecondary}
             icon={catalogModel?.icon}
@@ -4745,7 +4743,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
             effortTestID="newSession.effortIndicator"
             errorTone={Boolean(draftModelWarning)}
             fallbackFastOn={!activePluginEngine && !effectiveModelGroupId
-              ? (remoteAgentPick ? remoteAgentPick.fastMode : triggerFastOn)
+              ? (remoteAgentPick ? remoteAgentPick.fastMode : hasResolvedDraftModel && triggerFastOn)
               : false}
             label={composerEffortShortcut ? splitBaseLabel : pillModelSummary}
             leading={pillLeading}
@@ -4944,6 +4942,10 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
     );
   }, [attachments, mediaAssetAttachments]);
   const resolveComposerMedia = useBotGroupRemoteMedia(selectedDeviceId ?? "");
+  const pendingImagePreview = useComposerPendingImagePreview(
+    { attachments, previews: attachmentPreviews, pendingUploads, getUploadedAttachmentId },
+    { resolveRemoteMedia: resolveComposerMedia },
+  );
   const newSessionDraftSyncPaused = Boolean(
     outboxRecoveryRef.current ||
       params.recoverySessionId ||
@@ -7940,7 +7942,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
             }
             : { remote: undefined }),
         }}
-        activeModelId={remoteAgentPick?.model ?? draft.model}
+        activeModelId={remoteAgentPick?.model ?? (hasResolvedDraftModel ? draft.model : '')}
         activePermissionMode={displayPermissionMode}
         agentKind={draft.agentKind}
         apiKeyStatus={deviceApiKeyStatus}
@@ -7969,7 +7971,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
         providers={deviceProviders.providers}
         selectedEffort={remoteAgentPick?.effort ?? draft.effort}
         selectedFastMode={remoteAgentPick?.fastMode ?? draft.fastMode}
-        selectedProviderId={remoteAgentPick ? remoteAgentPick.providerId : draft.providerId}
+        selectedProviderId={remoteAgentPick ? remoteAgentPick.providerId : hasResolvedDraftModel ? draft.providerId : null}
         testID="newSession.modelSheet"
         visible={modelSheetOpen}
       />
@@ -8046,7 +8048,7 @@ function NewRemoteSessionContent({ creatingRef }: { creatingRef: { current: bool
       {pendingImagePreview.host}
       <ComposerAttachmentPreview
         attachments={attachments}
-        images={composerGalleryImages}
+        images={composerGalleryImages} temporary={pendingImagePreview.temporary}
         selectedId={composerPreviewAttachmentId}
         annotation={composerAnnotations.trayAnnotation}
         resolveRemoteMedia={resolveComposerMedia}
