@@ -13502,9 +13502,8 @@ async function revokedLibraryRestore(t, during) {
     readSessionExtraDirs: async id => {
       const read = readSessionExtraDirsFromDb(id);
       during?.();
-      const dirs = await read;
-      reads.push(dirs);
-      return dirs;
+      read.then(dirs => reads.push(dirs), error => reads.push(error.message));
+      return read;
     },
     readSessionWritableDirs: readSessionWritableDirsFromDb,
   } });
@@ -13547,10 +13546,9 @@ for (const boundary of ['logout', 'account switch']) {
       if (boundary === 'logout') clearCurrentDbClient();
       else setCurrentDbClient(otherClient, 'other-account');
     });
-    await assert.rejects(fixture.r.h.queue.restoreSession('revoked-restore', async () => {}), /owner changed/);
+    await assert.rejects(fixture.r.h.queue.restoreSession('revoked-restore', async () => {}), /owner changed|DbClient not ready/);
     assert.equal(fired, true);
-    assert.equal(fixture.reads.length, 1, 'the straddling read did complete');
-    t.diagnostic(`straddling read returned library slot: ${fixture.reads[0].some(dir => dir === `cindy-library:${fixture.libraryRoot}`)}`);
+    assert.deepEqual(fixture.reads, ['session directories owner changed'], 'the straddling read is refused');
     assert.deepEqual(fixture.started, [], 'no runtime starts for the previous owner');
     assert.equal(fixture.r.h.maker.sessions.get('revoked-restore'), undefined);
     await assertOwnerChangedDisposal(fixture.r.h.queue.dispose());

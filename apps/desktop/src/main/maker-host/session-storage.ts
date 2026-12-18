@@ -134,10 +134,10 @@ export async function readSessionWorkingDirRow(
   };
 }
 
-async function filterActiveOwnerPendingRevokedLibrarySlots(dirs: string[]): Promise<string[]> {
-  if (!dirs.some(isLibraryExtraDirSlot)) return dirs;
-  const snapshot = getCurrentDbClientSnapshot();
-  if (!snapshot?.userId) return dirs;
+type DbClientSnapshot = ReturnType<typeof getCurrentDbClientSnapshot>;
+
+async function filterPendingRevokedLibrarySlotsForReadOwner(dirs: string[], snapshot: DbClientSnapshot): Promise<string[]> {
+  if (!dirs.some(isLibraryExtraDirSlot) || !snapshot?.userId || getCurrentDbClientSnapshot() !== snapshot) return dirs;
   let userDataDir: string;
   try {
     userDataDir = getUserDataDir();
@@ -157,6 +157,7 @@ async function filterActiveOwnerPendingRevokedLibrarySlots(dirs: string[]): Prom
 }
 
 export async function readSessionExtraDirsFromDb(id: string): Promise<string[]> {
+  const owner = getCurrentDbClientSnapshot();
   const db = getDbClient().drizzle;
   const rows = await db
     .select({ extraDirs: sessions.extraDirs })
@@ -165,14 +166,19 @@ export async function readSessionExtraDirsFromDb(id: string): Promise<string[]> 
     .limit(1);
   const raw = rows[0]?.extraDirs;
   if (!raw) return [];
+  let dirs: string[] = [];
+  let holdsLibrary = false;
   try {
     const parsed = JSON.parse(raw);
     if (Array.isArray(parsed) && parsed.every((x) => typeof x === 'string')) {
-      return await filterActiveOwnerPendingRevokedLibrarySlots(parsed);
+      holdsLibrary = parsed.some(isLibraryExtraDirSlot);
+      dirs = await filterPendingRevokedLibrarySlotsForReadOwner(parsed, owner);
     }
   } catch {
+    dirs = [];
   }
-  return [];
+  if (holdsLibrary && getCurrentDbClientSnapshot() !== owner) throw new Error('session directories owner changed');
+  return dirs;
 }
 
 export async function readSessionWritableDirsFromDb(id: string): Promise<string[]> {
