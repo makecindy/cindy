@@ -30,9 +30,16 @@ export type RelayHostStopResult = 'stopped' | 'idle' | 'unconfirmed';
 
 export type RelayHostDrainResult = 'released' | 'unconfirmed';
 
-export type RelayHostHandOverProof =
-  | { status: 'released'; lockFile: string; releasedAt: number }
-  | { status: 'unconfirmed' };
+export interface RelayHostHandOverSteps {
+  prepare?(): void;
+  seal?(): void;
+}
+
+export type RelayHostHandOverResult =
+  | { status: 'released' }
+  | { status: 'unconfirmed' }
+  | { status: 'busy' }
+  | { status: 'refused'; error: unknown };
 
 export type RelayHostRunnerState =
   | { status: 'idle'; held: boolean }
@@ -56,7 +63,9 @@ export function createRelayHostRunner<T extends RelayHostServer>(options: RelayH
   let generation = 0;
   let tail: Promise<unknown> = Promise.resolve();
   let lock: RelayHostLock | null = null;
-  let current: { generation: number; key: string; server: T } | null = null;
+  type Running = { generation: number; key: string; server: T };
+  let current: Running | null = null;
+  let retiring: Running | null = null;
   let starting: { generation: number; abort: AbortController } | null = null;
   let unconfirmed = false;
   let held = false;
@@ -114,8 +123,7 @@ export function createRelayHostRunner<T extends RelayHostServer>(options: RelayH
         current.generation = mine;
         return { status: 'running', generation: mine, server: current.server, reused: true };
       }
-      const previous = current;
-      current = null;
+      const previous = take();
       if ((await stopServer(previous, false)) === 'unconfirmed') return { status: 'stop-unconfirmed' };
       const candidate = options.lock();
       let acquired = false;
@@ -161,15 +169,26 @@ export function createRelayHostRunner<T extends RelayHostServer>(options: RelayH
     });
   }
 
+  function take() {
+    const running = current;
+    current = null;
+    if (retiring === running) retiring = null;
+    return running;
+  }
+
+  function live() {
+    return current && current !== retiring ? current : null;
+  }
+
   function stop(stopOptions: { retire?: boolean } = {}): Promise<RelayHostStopResult> {
     ++generation;
     starting?.abort.abort();
-    const running = current;
-    current = null;
-    if (unconfirmed && !running) return Promise.resolve('unconfirmed');
-    if (!running && !starting && queuedStarts === 0 && closing) return Promise.resolve('idle');
-    const result = serial(() => stopServer(running, stopOptions.retire === true));
-    if (running) {
+    if (unconfirmed && !current) return Promise.resolve('unconfirmed');
+    if (!starting && queuedStarts === 0 && closing) return Promise.resolve('idle');
+    const willClose = current !== null;
+    retiring = current;
+    const result = serial(() => stopServer(take(), stopOptions.retire === true));
+    if (willClose) {
       closing = result;
       void result.finally(() => { if (closing === result) closing = null; });
     }
@@ -185,11 +204,37 @@ export function createRelayHostRunner<T extends RelayHostServer>(options: RelayH
     return unconfirmed || lock || current || starting ? 'unconfirmed' : 'released';
   }
 
-  async function handOver(): Promise<RelayHostDrainResult> {
-    held = true;
-    await stop();
-    const result = await drained();
-    return result === 'released' && !lock && !unconfirmed ? 'released' : 'unconfirmed';
+  function handOver(steps: RelayHostHandOverSteps = {}): Promise<RelayHostHandOverResult> {
+    return serial(async (): Promise<RelayHostHandOverResult> => {
+      if (unconfirmed) return { status: 'unconfirmed' };
+      if (!lock) {
+        const candidate = options.lock();
+        try {
+          if (!candidate.tryAcquire()) return { status: 'busy' };
+        } catch (error) {
+          return { status: 'refused', error };
+        }
+        lock = candidate;
+      }
+      try {
+        steps.prepare?.();
+      } catch (error) {
+        if (!current) releaseLock();
+        return { status: 'refused', error };
+      }
+      held = true;
+      ++generation;
+      const running = take();
+      if (running && !await closeAll([running.server], false)) return { status: 'unconfirmed' };
+      try {
+        steps.seal?.();
+      } catch (error) {
+        releaseLock();
+        return { status: 'refused', error };
+      }
+      releaseLock();
+      return { status: 'released' };
+    });
   }
 
   function resume() {
@@ -198,7 +243,8 @@ export function createRelayHostRunner<T extends RelayHostServer>(options: RelayH
 
   function state(): RelayHostRunnerState {
     if (unconfirmed) return { status: 'stop-unconfirmed' };
-    if (current) return { status: 'running', generation: current.generation, key: current.key, port: current.server.port };
+    const running = live();
+    if (running) return { status: 'running', generation: running.generation, key: running.key, port: running.server.port };
     if (starting) return { status: 'starting', generation: starting.generation };
     return { status: 'idle', held };
   }
@@ -210,7 +256,7 @@ export function createRelayHostRunner<T extends RelayHostServer>(options: RelayH
     handOver,
     resume,
     state,
-    server: () => current?.server ?? null,
+    server: () => live()?.server ?? null,
     holdsLock: () => !!lock?.isHeld(),
   };
 }
