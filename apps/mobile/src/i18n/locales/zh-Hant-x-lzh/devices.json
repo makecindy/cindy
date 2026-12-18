@@ -11,6 +11,7 @@
   "widgetGuideDismiss": "已悉",
   "usageOther": "其餘",
   "usageTitle": "用度總覽",
+  "usageAutomatic": "自動",
   "usageAllComputers": "諸電腦",
   "usageAllWaitingNotice": "尚未同步：{{names}}",
   "usageAllOutdatedNotice": "須更新 Cindy：{{names}}",
