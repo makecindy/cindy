@@ -17,7 +17,6 @@ export const MAX_DINGTALK_FILE_BYTES = 20 * 1024 * 1024;
 export const MAX_DINGTALK_VOICE_BYTES = 2 * 1024 * 1024;
 const MAX_MEDIA_REDIRECTS = 3;
 const HTTP_TIMEOUT_MS = 30_000;
-/** 旧版接口的凭证失效错误码: 40014 不合法的 access_token, 42001 access_token 超时。 */
 const OAPI_TOKEN_REJECTED_CODES: ReadonlySet<number> = new Set([40014, 42001]);
 const UNAUTHORIZED_MESSAGE = "dingtalk API request failed: HTTP 401";
 
@@ -477,7 +476,6 @@ export class DingTalkApiClient {
         throw new Error(`dingtalk media upload failed: HTTP ${res.status}`);
       const errorCode = numberField(payload, "errcode");
       if (attempt === 0 && errorCode !== null && OAPI_TOKEN_REJECTED_CODES.has(errorCode)) {
-        // 凭证在钉钉侧已失效(本地缓存还没到期): 作废缓存, 重取一次再传。
         if (this.oapiAccessToken?.value === token) this.oapiAccessToken = null;
         continue;
       }
@@ -489,10 +487,6 @@ export class DingTalkApiClient {
     }
   }
 
-  /**
-   * 带应用凭证调用开放平台接口。凭证在钉钉侧已失效(HTTP 401, 本地缓存还没到期)时
-   * 作废缓存、重取一次再调; 401 表示请求被拒、没有生效, 重发不会重复投递。
-   */
   private async authedJson(
     method: "POST" | "PUT",
     url: string,
