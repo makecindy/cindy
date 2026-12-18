@@ -630,6 +630,13 @@ async function createFixture(context: TestContext, kind: 'personal' | 'org') {
   };
 }
 
+type ProgressWindow = { prompts: { events: Array<{ channel: string; payload: Record<string, unknown> }> } };
+
+function progressEvents(win: ProgressWindow, transferId?: string, from = 0) {
+  return win.prompts.events.slice(from).filter(event => event.channel === 'plugin-publisher:progress' &&
+    (transferId === undefined || event.payload.transferId === transferId));
+}
+
 test('plugin-publisher start-installed, resolve-confirm and status route prompt to originating window and complete PUT upload', async t => {
   const f = await createFixture(t, 'org');
   const winA = await f.openWindow('main');
@@ -687,6 +694,14 @@ test('plugin-publisher start-installed, resolve-confirm and status route prompt 
 
   assert.notEqual((await winB.call('plugin-publisher:status', startResult.transferId)).status, 200);
   await f.waitTempEmpty();
+  const primary = await f.waitUntil(async () => {
+    const seen = progressEvents(winA, startResult.transferId);
+    return seen.some(event => event.payload.stage === 'succeeded') ? seen : null;
+  }, 'original window terminal progress');
+  assert.equal(primary[0]!.payload.stage, 'confirming');
+  assert.ok(primary.every(event => event.payload.document === winA.doc), 'progress must target the original document');
+  assert.equal(primary.at(-1)!.payload.uploadId, UPLOAD_ID);
+  assert.deepEqual(progressEvents(winB), [], 'other document received publisher progress');
   t.diagnostic(`publish business wait startToPromptMs=${promptMs.toFixed(1)} startToSucceededMs=${(performance.now() - startedAt).toFixed(1)} uploads=${f.backend.publisherUploads.length} ${f.slowFsSample()}`);
 });
 
@@ -728,10 +743,14 @@ test('originating window retire or SSE disconnect during pending publish confirm
   const prompt1 = await winA.prompts.wait('plugin-publisher:confirm', payload => typeof payload.requestId === 'string');
   const requestId1 = prompt1.requestId as string;
 
+  const transfer1 = (started1.body.result as { transferId: string }).transferId;
+  assert.ok(progressEvents(winA, transfer1).length > 0, 'original window receives early progress');
+  const afterRetire = winA.prompts.events.length;
   const retired = await winA.retire();
   assert.equal(retired.status, 200);
   assert.notEqual((await winA.call('plugin-publisher:resolve-confirm', { requestId: requestId1, confirmed: true })).status, 200);
   await f.waitTempEmpty();
+  assert.deepEqual(progressEvents(winA, transfer1, afterRetire), [], 'retired document must not receive later progress');
 
   const winB = await f.openWindow();
   const started2 = await winB.call('plugin-publisher:start-installed', { instanceId: f.pluginInstanceId });
@@ -740,6 +759,7 @@ test('originating window retire or SSE disconnect during pending publish confirm
   winB.stop();
   await f.waitTempEmpty();
 
+  assert.deepEqual(progressEvents(winA, (started2.body.result as { transferId: string }).transferId), []);
   assert.equal(f.backend.prepareBodies.length, 0);
   assert.equal(f.backend.publisherUploads.length, 0);
 });
@@ -754,6 +774,8 @@ test('profile hold invalidates pending publish confirmation during hold and afte
   const requestId = prompt.requestId as string;
 
   const beforeHold = { prepares: f.backend.prepareBodies.length, uploads: f.backend.publisherUploads.length };
+  const { transferId } = started.body.result as { transferId: string };
+  const progressBeforeHold = winA.prompts.events.length;
   f.state.held = true;
   f.state.generation++;
   assert.notEqual((await winA.call('plugin-publisher:resolve-confirm', { requestId, confirmed: true })).status, 200);
@@ -767,6 +789,7 @@ test('profile hold invalidates pending publish confirmation during hold and afte
   const dismissed = await winA.prompts.wait('plugin-publisher:confirm', payload => payload.dismissed === requestId);
   assert.equal(dismissed.dismissed, requestId);
   await f.waitTempEmpty();
+  assert.deepEqual(progressEvents(winA, transferId, progressBeforeHold), [], 'progress after a hold change must not reach the window');
   assert.equal(f.backend.prepareBodies.length, 0);
   assert.equal(f.backend.publisherUploads.length, 0);
   t.diagnostic(`hold zero-write before=${JSON.stringify(beforeHold)} after=${JSON.stringify({ prepares: f.backend.prepareBodies.length, uploads: f.backend.publisherUploads.length })} ${f.slowFsSample()}`);
@@ -782,10 +805,12 @@ test('Host restart dismisses pending publish confirmation and fresh Host rejects
   const prompt = await winA.prompts.wait('plugin-publisher:confirm', payload => typeof payload.requestId === 'string');
   const requestId = prompt.requestId as string;
 
+  const beforeRetire = winA.prompts.events.length;
   await f.owners.retire();
   const dismissed = await winA.prompts.wait('plugin-publisher:confirm', payload => payload.dismissed === requestId);
   assert.equal(dismissed.dismissed, requestId);
   await f.waitTempEmpty();
+  assert.deepEqual(progressEvents(winA, transferId, beforeRetire), [], 'retired Host executor must not deliver late progress');
   assert.equal(f.backend.prepareBodies.length, 0);
   assert.equal(f.backend.publisherUploads.length, 0);
 
@@ -807,6 +832,7 @@ test('document replaced in the same window cannot answer or read the previous do
   const prompt = await win.prompts.wait('plugin-publisher:confirm', payload => typeof payload.requestId === 'string');
   const requestId = prompt.requestId as string;
 
+  const beforeReplace = win.prompts.events.length;
   const next = await win.replaceDocument();
   const answered = await next.call('plugin-publisher:resolve-confirm', { requestId, confirmed: true });
   assert.equal(answered.status, 200, JSON.stringify(answered.body));
@@ -815,6 +841,7 @@ test('document replaced in the same window cannot answer or read the previous do
   assert.notEqual((await next.callWithTicket('plugin-publisher:resolve-confirm', win.ticket, { requestId, confirmed: true })).status, 200);
 
   await f.waitTempEmpty();
+  assert.deepEqual(progressEvents(win, transferId, beforeReplace), [], 'replaced or replacement document must not receive the previous publish progress');
   assert.equal(f.backend.prepareBodies.length, 0);
   assert.equal(f.backend.publisherUploads.length, 0);
 });
@@ -822,6 +849,7 @@ test('document replaced in the same window cannot answer or read the previous do
 test('a confirmation answered after the originating stream disconnects is refused with zero upload', async t => {
   const f = await createFixture(t, 'org');
   const win = await f.openWindow();
+  const observer = await f.openWindow('secondary');
 
   const started = await win.call('plugin-publisher:start-installed', { instanceId: f.pluginInstanceId });
   assert.equal(started.status, 200, JSON.stringify(started.body));
@@ -834,6 +862,7 @@ test('a confirmation answered after the originating stream disconnects is refuse
   const late = await win.call('plugin-publisher:resolve-confirm', { requestId, confirmed: true });
   assert.ok(late.status !== 200 || (late.body.result as { handled: boolean }).handled === false, JSON.stringify(late.body));
   assert.notEqual((await win.call('plugin-publisher:status', transferId)).status, 200);
+  assert.deepEqual(progressEvents(observer), [], 'disconnected publish progress must not fall back to another window');
   assert.equal(f.backend.prepareBodies.length, 0);
   assert.equal(f.backend.publisherUploads.length, 0);
 });
@@ -894,6 +923,15 @@ test('concurrent publishes from two windows keep prompts, answers and uploads is
   }, 'window B publish terminal');
   assert.equal(finalA.stage, 'succeeded');
   assert.notEqual(finalB.stage, 'succeeded');
+  const progressA = await f.waitUntil(async () => {
+    const seen = progressEvents(winA, transferA);
+    return seen.some(event => event.payload.stage === 'succeeded') ? seen : null;
+  }, 'window A terminal progress');
+  assert.ok(progressA.every(event => event.payload.document === winA.doc));
+  assert.ok(progressEvents(winB, transferB).every(event => event.payload.document === winB.doc));
+  assert.ok(progressEvents(winB, transferB).length > 0, 'window B receives its own progress');
+  assert.deepEqual(progressEvents(winA, transferB), []);
+  assert.deepEqual(progressEvents(winB, transferA), []);
   assert.equal(f.backend.prepareBodies.length, 1);
   assert.equal(f.backend.publisherUploads.length, 1);
   await f.waitTempEmpty();

@@ -45,6 +45,7 @@ import { readProfileSettings, writeAppearanceSettingsPatch } from '../../profile
 import { captureHostTaskWriteAdmission } from '../../agent/provisional-session-commit.js';
 import { wireRemoteSsh } from './remote-ssh.js';
 import { setPluginTransferRoutes } from './plugins.js';
+import { PLUGIN_PUBLISHER_PROGRESS_CHANNEL } from '../../../../desktop/src/main/plugin-publisher/publisherRuntimeCore.js';
 import { MakerMemoryManager } from '@cindy/maker-core';
 import { parseAnswerPluginCall } from '../../../../desktop/src/main/mcp-apps/answerPluginCall.js';
 import { getDeviceLinkInvokeContext } from '../../../../desktop/src/main/device-link/invoke-context.js';
@@ -881,7 +882,7 @@ export function batchThreeSources(s: BatchSource, source: {
       tokenProvider: () => (source.plugins() ?? missing()).authorization.connectionTokens,
       marketApi: () => source.market, isReservedSlug: isReservedConnectionPluginSlug, log: s.hostLog,
       broadcast(channel, payload) {
-        if (life.aborted || !source.current() || s.hostWriteRefusal()) return 0;
+        if (channel === PLUGIN_PUBLISHER_PROGRESS_CHANNEL || life.aborted || !source.current() || s.hostWriteRefusal()) return 0;
         return s.eventHub.publish({ type: 'plugin_push', channel, payload, ownerStamp: getActiveDataOwnerPushStamp() }) ? 1 : 0;
       },
     }),

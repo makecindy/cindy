@@ -1,7 +1,8 @@
 import { z } from 'zod';
 import type { AdmissionLease } from '@cindy/maker-core/handover-gate';
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
-import type { PublisherRequester } from '../../../../desktop/src/main/plugin-publisher/publisherRuntimeCore.js';
+import { PLUGIN_PUBLISHER_PROGRESS_CHANNEL, type PublisherRequester } from '../../../../desktop/src/main/plugin-publisher/publisherRuntimeCore.js';
+import type { PluginPublisherProgress } from '../../../../desktop/src/main/plugin-publisher/types.js';
 import { throwIpcError } from '../../../../desktop/src/main/utils/ipcValidate.js';
 import { visibilityAudienceSchema } from '../../../../desktop/src/shared/pluginAuthor.js';
 import type { DocumentRegistration, RequestDocumentScope } from '../../assembly/request-document.js';
@@ -154,6 +155,12 @@ export function createPluginPublisherExecutionCore(ports: PluginPublisherExecuti
         }
       },
     };
+    const deliverProgress = (progress: PluginPublisherProgress) => {
+      if (retired || ports.life.aborted || !isTransferScopeCurrent(transferScope) || !baseSender.isLive()) return;
+      try {
+        baseSender.send(PLUGIN_PUBLISHER_PROGRESS_CHANNEL, structuredClone(progress));
+      } catch {}
+    };
     return scoped.withRequestScope(req, grant, async () => {
       const captured = routes.capture(req);
       const { publisher, contributions } = ports.runtime();
@@ -164,6 +171,7 @@ export function createPluginPublisherExecutionCore(ports: PluginPublisherExecuti
           parsed.data.expected,
           wrappedSender,
           transferScope,
+          deliverProgress,
         );
       } catch (error) {
         return contributions.mapContributionError(error);
