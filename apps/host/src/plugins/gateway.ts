@@ -1,3 +1,4 @@
+import { dispatchPluginTaskOrigin, type NativeTaskOrigin } from './pluginTaskOriginCore.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import path from 'node:path';
 import type { Session, McpProvider } from '@cindy/maker-core';
@@ -53,6 +54,7 @@ type AnswerSession = { remoteHostId?: string | null; workingDir?: string | null;
 
 type AnswerGuard = ((confirmed?: AnswerSession) => void) & {
   receipt?: {
+    taskOrigin?: NativeTaskOrigin;
     committed: boolean;
     assertTarget(instance: string, revision: string): void;
     assertDeliveryCurrent?(session?: AnswerSession): void;
@@ -121,11 +123,14 @@ export function guardAnswerDispatcher(dispatcher: GatewayOptions['runtime']['dis
         guard();
         if (guard.receipt && !guard.reserve) throw new Error('ANSWER_CALL_CHANGED');
         guard.reserve?.(request);
-        const pending = target.callGhostTool({ ...request, isCurrent: () => {
+        const receipt = guard.receipt;
+        const send = (call: typeof request) => target.callGhostTool({ ...call, isCurrent: () => {
           guard();
           return request.isCurrent?.() ?? true;
         } });
-        const receipt = guard.receipt;
+        const pending = receipt?.taskOrigin
+          ? dispatchPluginTaskOrigin(receipt.taskOrigin, target, request, send)
+          : send(request);
         if (!receipt) return pending;
         return pending.then(result => {
           if (result.ok && typeof receipt.assertDeliveryCurrent === 'function') receipt.committed = true;
