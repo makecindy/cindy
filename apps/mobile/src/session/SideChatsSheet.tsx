@@ -47,6 +47,7 @@ export function SideChatsSheet({ visible, session, cachedParent, maker, remoteAv
   const [closingId, setClosingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [attempt, setAttempt] = useState(0);
+  const acceptingSelection = useRef(visible);
   const selected = useRef<RemoteSession | null>(null);
   const pendingCloseCommit = useRef<(() => void) | null>(null);
   const creatingRef = useRef(false);
@@ -176,7 +177,13 @@ export function SideChatsSheet({ visible, session, cachedParent, maker, remoteAv
     return () => { ++generation.current; };
   }, [visible, parentId, cacheDeviceId, session.id, maker, remoteAvailable, offlineParent, attempt, readPending, t]);
 
+  useEffect(() => { acceptingSelection.current = visible; }, [visible]);
+  const dismiss = useCallback(() => {
+    acceptingSelection.current = false;
+    onClose();
+  }, [onClose]);
   const choose = useCallback((row: RemoteSession) => {
+    if (!acceptingSelection.current || selected.current || creatingRef.current || closingRef.current) return;
     selected.current = row;
     onClose();
   }, [onClose]);
@@ -313,9 +320,9 @@ export function SideChatsSheet({ visible, session, cachedParent, maker, remoteAv
   </View>;
   return Platform.OS === 'ios'
     ? <SessionDetailsNative visible={visible} title={t('session.sideChat.title')} backLabel={t('shared.back')}
-        onClose={onClose} onClosed={closed}>{content}</SessionDetailsNative>
-    : <SheetModal nativePresentation visible={visible} onBackdropPress={onClose} onRequestClose={onClose} onClosed={closed}>
-        <SheetSurface title={t('session.sideChat.title')} onClose={onClose} heights={heights} snap={snap}
+        onClose={dismiss} onClosed={closed}>{content}</SessionDetailsNative>
+    : <SheetModal nativePresentation visible={visible} onBackdropPress={dismiss} onRequestClose={dismiss} onClosed={closed}>
+        <SheetSurface title={t('session.sideChat.title')} onClose={dismiss} heights={heights} snap={snap}
           onSnapChange={setSnap} bottomInset={insets.bottom} testID="session.sideChat.sheet">{content}</SheetSurface>
       </SheetModal>;
 }

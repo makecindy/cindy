@@ -151,6 +151,47 @@ describe('Worker and side-chat task headers', () => {
 });
 
 describe('side chat picker', () => {
+  it.each(['rapid taps', 'tap during exit', 'Back', 'Back before render', 'create', 'close row', 'single tap'])(
+    'commits only the original follow-up action on dismissal: %s', async action => {
+      Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+      const other = { ...child, id: 'other' }, created = { ...child, id: 'created' };
+      const maker = { listSideChats: async () => [child, other], getSession: async (id: string) => id === child.id ? child : other };
+      const host = document.createElement('div'), root = createRoot(host);
+      const onSelect = vi.fn(), onClose = vi.fn();
+      const render = async (visible: boolean) => act(async () => root.render(
+        <Picker visible={visible} session={main} maker={maker} onSelect={onSelect} onClose={onClose}
+          onCreate={async () => created} onCloseSideChat={async () => 'closed'} />));
+      const press = (id: string) => host.querySelector<HTMLButtonElement>(`[data-testid="session.sideChat.${id}"]`)!.click();
+      try {
+        await render(true);
+        await act(async () => {
+          if (action.startsWith('Back')) sheet.props.onRequestClose();
+          else if (action === 'create') press('create');
+          else if (action === 'close row') press('close.child');
+          else press('open.child');
+          if (['rapid taps', 'Back before render', 'create', 'close row'].includes(action)) press('open.other');
+        });
+        if (action === 'close row') {
+          expect(onClose).not.toHaveBeenCalled();
+          act(() => sheet.props.onRequestClose());
+        }
+        await render(false);
+        if (action === 'tap during exit' || action === 'Back') act(() => press('open.other'));
+        expect(onSelect).not.toHaveBeenCalled();
+        act(() => { sheet.props.onClosed(); sheet.props.onClosed(); });
+        if (action.startsWith('Back') || action === 'close row') expect(onSelect).not.toHaveBeenCalled();
+        else expect(onSelect).toHaveBeenCalledExactlyOnceWith(action === 'create' ? created : child);
+        expect(onClose).toHaveBeenCalledOnce();
+        onSelect.mockClear();
+        await render(true);
+        act(() => press('open.other'));
+        await render(false);
+        act(() => sheet.props.onClosed());
+        expect(onSelect).toHaveBeenCalledExactlyOnceWith(other);
+      } finally { act(() => root.unmount()); }
+    },
+  );
+
   it('keeps archived children selectable and labels their status', async () => {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
     const archived = { ...child, id: 'archived', status: 'archived' };
