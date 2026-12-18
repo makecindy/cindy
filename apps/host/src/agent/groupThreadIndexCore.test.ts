@@ -158,6 +158,18 @@ test('a page landing after the scope moves, the scope ends or the room is forgot
   assert.deepEqual([r.changed, r.saves], [[], []], 'a page after the scope ended is dropped and nothing is ever saved');
 });
 
+test('a writable departure without a live holder still removes the saved index, but never once the scope has ended', async () => {
+  const r = rig();
+  await r.read();
+  r.switchKey('b');
+  r.index.discard(self, room);
+  assert.deepEqual([r.forgets, r.forgotThreads], [[room], [room]], 'the departure opens the current scope and removes its saved index');
+  assert.equal(r.caches[0]!.disposed, true, 'the stale holder is closed');
+  r.kill();
+  r.index.discard(self, room);
+  assert.deepEqual([r.forgets, r.forgotThreads], [[room], [room, room]], 'an ended scope forgets memory only and never touches the disk');
+});
+
 test('a failed page stops syncing and waits out its cooldown before the next scan', async () => {
   const r = rig();
   await r.read();

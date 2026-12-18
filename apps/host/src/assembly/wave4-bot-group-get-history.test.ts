@@ -31,9 +31,15 @@ async function openOwner(dir: string, ownerId: string) {
     userDataDir: dir, ownerId, isPackaged: false, drizzleDir: layout.drizzleDir,
     sqliteVecExtPath: process.env.CINDY_HOST_SQLITE_VEC_PATH?.trim() || layout.sqliteVecPath,
   });
-  const client = createDbClientForHandle({ db: handle.db, drizzle: handle.drizzle, dispose: async () => { handle.db.close(); } });
-  setCurrentDbClient(client, ownerId);
   const sql = handle.db;
+  let client: ReturnType<typeof createDbClientForHandle>;
+  try {
+    client = createDbClientForHandle({ db: handle.db, drizzle: handle.drizzle, dispose: async () => { handle.db.close(); } });
+    setCurrentDbClient(client, ownerId);
+  } catch (error) {
+    sql.close();
+    throw error;
+  }
   return {
     client,
     changes: () => (sql.prepare('SELECT total_changes() AS n').get() as { n: number }).n,
@@ -41,6 +47,17 @@ async function openOwner(dir: string, ownerId: string) {
       Array<{ namespace: string; room: string; state: string; version: number }>,
     clearHistory() { sql.exec('DELETE FROM chat_cache_messages; DELETE FROM chat_cache_rooms;'); },
   };
+}
+
+async function openOtherOwner(t: TestContext) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-bot-group-history-b-'));
+  let owner: Awaited<ReturnType<typeof openOwner>> | undefined;
+  t.after(async () => {
+    if (owner) await owner.client.dispose();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  owner = await openOwner(dir, 'owner-b');
+  return owner;
 }
 
 async function chatCloud(t: TestContext, self: string, kind: 'group' | 'direct' = 'group') {
@@ -436,10 +453,7 @@ test('a read-only document, a hold or an account switch never uses another scope
   assert.equal(r.db.changes(), held);
   r.hold(false);
 
-  const other = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-bot-group-history-b-'));
-  t.after(() => fs.rmSync(other, { recursive: true, force: true }));
-  const second = await openOwner(other, 'owner-b');
-  t.after(async () => { await second.client.dispose(); });
+  const second = await openOtherOwner(t);
   assert.equal(failure(await r.reads.getGroup(r.cloud.room, { cacheOnly: true }, owner.authority)), 'NOT_FOUND',
     'another account never sees the first account\'s committed or saved page');
   assert.equal(second.rows().length, 0);
@@ -533,10 +547,7 @@ test('changes that land after a hold or an account switch are never written: an 
   const switched = r.cloud.gateChanges();
   const switching = r.reads.getGroup(r.cloud.room, {}, owner.authority).then(failure, (error: Error) => error.message);
   await switched.arrived;
-  const other = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-bot-group-history-b-'));
-  t.after(() => fs.rmSync(other, { recursive: true, force: true }));
-  const next = await openOwner(other, 'owner-b');
-  t.after(async () => { await next.client.dispose(); });
+  const next = await openOtherOwner(t);
   switched.release();
   assert.equal(await switching, 'OWNER_CHANGED', 'a read whose catch-up outlives the account is refused');
   const fourth = r.cloud.message(124);
@@ -825,10 +836,7 @@ test('a background thread page landing after a hold or its release, a departure,
   });
   await r.following();
   await late('account switch', async () => {
-    const other = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-bot-group-history-b-'));
-    t.after(() => fs.rmSync(other, { recursive: true, force: true }));
-    const next = await openOwner(other, 'owner-b');
-    t.after(async () => { await next.client.dispose(); });
+    await openOtherOwner(t);
   });
 });
 
@@ -913,10 +921,7 @@ test('a reaction change moves only that message\'s revision; a reconnect, a hold
   r.cloud.state.selfState = 'joined';
   await fresh('a departure seen only by a read');
 
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-bot-group-history-b-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
-  const next = await openOwner(dir, 'owner-b');
-  t.after(async () => { await next.client.dispose(); });
+  await openOtherOwner(t);
   await fresh('an account switch');
 });
 
@@ -1047,10 +1052,7 @@ test('a background history page landing after a hold, a reconnect, a departure o
   await until('the departure forgetting the saved index', () => !fs.existsSync(room.indexFile()));
   scans = r.cloud.olderMainPages();
   await late('account switch', async () => {
-    const other = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-bot-group-history-b-'));
-    t.after(() => fs.rmSync(other, { recursive: true, force: true }));
-    const next = await openOwner(other, 'owner-b');
-    t.after(async () => { await next.client.dispose(); });
+    await openOtherOwner(t);
   });
   assert.equal(fs.existsSync(path.dirname(room.indexFile())), false, 'the next account never gets the late index either');
 });

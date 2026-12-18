@@ -548,6 +548,9 @@ export function createHostThreadIndex(ports: {
       if (durable) forgetRoom(active, room);
       else { ports.forgetThreads(room); forgetMemory(active, room); }
     },
+    discard(self: string, room: string) {
+      forgetRoom(holderFor(self), room);
+    },
     reconnected: retire,
     clear: retire,
     async settled() { while (settling.size) await Promise.all([...settling]); },

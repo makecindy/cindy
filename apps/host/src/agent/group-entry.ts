@@ -259,8 +259,11 @@ export function createHostGroupEntry(ports: HostGroupEntryPorts) {
   async function forgetDeparted(self: string, room: string) {
     if (loseRoom(self, room, true)) return;
     const endpoint = ports.endpoint?.();
-    if (!historyStore || !endpoint || ports.profileHeld()) return;
-    await historyStore(endpoint, self, self, captureScope()).write(room, null).catch(() => undefined);
+    if (!endpoint || ports.profileHeld()) return;
+    threadIndex.discard(self, room);
+    if (!historyStore) return;
+    const saved = historyStore(endpoint, self, self, captureScope());
+    await saved.read(room).then(() => saved.write(room, null)).catch(() => undefined);
   }
   const openSocket = ports.openSocket;
   const changes = ports.endpoint && ports.token && openSocket ? createHostGroupChanges({

@@ -211,6 +211,44 @@ test('a room left while the Host was away is cleared by the next live read and n
   assert.deepEqual(f.writes, []);
 });
 
+test('a departure seen without write rights never clears the committed room; the next writable read does', async t => {
+  const f = await fixture(t);
+  const a = await opened(f, 'main');
+  const b = await opened(f, 'secondary');
+  assert.equal((await a.get(f.groupId)).body.result.ok, true);
+  // real-wait: the 400 ms delayed cache writer runs on real timers in the loopback Host
+  await delay(settled);
+  const committed = await roomHistory(f);
+  assert.ok(committed, 'the room history was committed');
+  const self = f.members.find(member => member.id === f.self);
+  assert.ok(self);
+  self.state = 'left';
+  const refused = async (result: Awaited<ReturnType<typeof a.get>>, label: string) => {
+    assert.notEqual(result.body.result?.ok, true, label + ': ' + JSON.stringify(result.body));
+    // real-wait: the 400 ms delayed cache writer runs on real timers in the loopback Host
+    await delay(settled);
+    assert.deepEqual((await roomHistory(f))?.pages, committed.pages, label);
+    assert.deepEqual([cached().display.length, cached().threads.length], [1, 1], label);
+  };
+
+  f.hold();
+  await refused(await a.get(f.groupId), 'a held profile reads without write rights and keeps the room');
+  f.release();
+  f.hooks.snapshot = () => { f.hooks.snapshot = undefined; f.hold(); };
+  await refused(await a.get(f.groupId), 'a hold that lands with the departed snapshot clears nothing');
+  f.release();
+  f.hooks.snapshot = async () => { f.hooks.snapshot = undefined; assert.equal((await a.win.retire()).status, 200); };
+  await refused(await a.get(f.groupId), 'a window whose authorization ends with the departed snapshot clears nothing');
+
+  const live = await b.get(f.groupId);
+  assert.notEqual(live.status, 200, JSON.stringify(live.body));
+  // real-wait: the 400 ms delayed cache writer runs on real timers in the loopback Host
+  await delay(settled);
+  assert.deepEqual(cached(), { display: [], threads: [] }, 'the writable window clears the departed room');
+  assert.equal(await roomHistory(f), undefined, 'and its committed history');
+  assert.deepEqual(f.writes, []);
+});
+
 const churn = ['account', 'hold', 'departure', 'connection', 'reset', 'window'] as const;
 for (const change of churn) {
   test('a late group read commits nothing across ' + change, async t => {
