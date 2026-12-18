@@ -87,6 +87,7 @@ import {
 import { AGENT_NET_SWITCH_CHANNEL, normalizeAgentNetReportedName, PEER_APP_UPDATE_CHANNEL } from '@cindy/device-link';
 import { createAgentNetRemoteSwitch, type AgentNetRemoteSwitch } from './agentNetRemoteSwitch.js';
 import { isAgentNetOnlyRelay } from './selfHostedRelayRouting.js';
+import { projectSelfHostedRelayState } from './selfHostedRelayStateCore.js';
 import type { AgentNetSwitchDisableBlock } from '@cindy/device-link';
 import { getDeviceLinkInvokeContext } from './invoke-context.js';
 import { providerShareLinkApp } from './providerShareApi.js';
@@ -230,76 +231,41 @@ function localBaseUrl(port: number): string {
 }
 
 export function getState(): SelfHostedRelayState {
-  const config = readRelayConfig();
+  const now = Date.now();
+  if (joinLink && joinLink.expiresAt < now) joinLink = null;
   const relay = activeSelfHostedRelay();
-  const origin = activeRelayOrigin();
-  const issue = relay ? getDeviceLinkConnectionIssue() : null;
-  if (joinLink && joinLink.expiresAt < Date.now()) joinLink = null;
-  const bundled = bundledRelayVersion();
-  const shared = relay ? config.active?.shared : undefined;
-  const settings = readDeviceLinkSettings();
-  const identityRefused = !relay && settings.agentNetEnabled === true && agentNetIdentityRefused();
-  const reenrollmentApproval = !relay && settings.agentNetEnabled === true && agentNetReenrollmentApprovalRequired();
-  const refusalCode = identityRefused ? agentNetIdentityRefusalReason() : null;
-  const unreadableIdentity = !relay && settings.agentNetEnabled === true && agentNetIdentityUnreadable();
-  const unreadableSharingVault = agentNetSharingVaultUnreadable();
-  const localCredentialsUnreadable = authManager.getAuthState().isAuthenticated && secureStorageAvailable()
-    && (unreadableIdentity || unreadableSharingVault)
-    ? { identity: unreadableIdentity, sharingVault: unreadableSharingVault }
-    : null;
-  return {
-    agentNetEnabled: settings.agentNetEnabled === true,
-    agentNetOnlyEncrypted: settings.agentNetOnlyEncrypted === true,
-    agentNetChangedBy: settings.agentNetChangedBy ?? null,
-    agentNetRemoved: !relay && settings.agentNetRemoved === true && settings.agentNetEnabled !== true,
-    ...(identityRefused || reenrollmentApproval
-      ? {
-          agentNetIdentityRefused: true,
-          agentNetIdentityRefusedReason: reenrollmentApproval || refusalCode === 'DEVICE_REENROLLMENT_REQUIRES_APPROVAL'
-            ? 'reenrollment-approval' as const
-            : refusalCode === 'AGENT_NET_IDENTITY_UNREADABLE'
-              ? 'identity-unreadable' as const
-              : 'refused' as const,
-        }
-      : {}),
-    ...(localCredentialsUnreadable ? { agentNetLocalCredentialsUnreadable: localCredentialsUnreadable } : {}),
-    available: authManager.getAuthState().isAuthenticated && secureStorageAvailable(),
-    mode: relay ? 'self-hosted' : 'official',
-    relay: relay && origin
-      ? { name: relay.name, baseUrl: relay.baseUrl, role: relay.role, origin, relayId: relay.relayId, ...(shared ? { shared } : {}) }
-      : null,
-    accountRelays: accountRelayViews(),
-    ...(relay ? { connection: isAgentNetActive() ? 'agent-net' as const : 'device-link' as const } : {}),
-    ...(tenants ? { tenants } : {}),
-    issue: issue?.kind === 'device-removed' ? 'removed' : issue?.kind === 'auth-failed' ? 'unauthorized' : null,
-    host: {
-      enabled: config.host.enabled,
-      running: host !== null,
-      error: hostError,
-      port: config.host.port,
-      listenAll: config.host.listenAll,
-      externalUrl: config.host.externalUrl,
-      suggestedUrls: suggestedUrls(config),
+  const authenticated = authManager.getAuthState().isAuthenticated;
+  const config = readRelayConfig();
+  return projectSelfHostedRelayState({
+    config,
+    relay,
+    origin: activeRelayOrigin(),
+    connectionIssue: relay ? getDeviceLinkConnectionIssue() : null,
+    settings: readDeviceLinkSettings(),
+    agentNet: {
+      identityRefused: agentNetIdentityRefused,
+      reenrollmentApprovalRequired: agentNetReenrollmentApprovalRequired,
+      refusalReason: agentNetIdentityRefusalReason,
+      identityUnreadable: agentNetIdentityUnreadable,
+      sharingVaultUnreadable: agentNetSharingVaultUnreadable,
+      active: isAgentNetActive,
     },
-    deployments: config.deployments.map((deployment) => ({
-      relayId: deployment.relayId,
-      sshHostId: deployment.sshHostId,
-      address: deployment.address,
-      baseUrl: deployment.baseUrl,
-      name: deployment.name,
-      relayVersion: deployment.complete ? deployment.relayVersion : '',
-      deployedAt: deployment.deployedAt,
-      active: relay?.relayId === deployment.relayId,
-      upgradeAvailable: Boolean(bundled && deployment.complete && bundled !== deployment.relayVersion),
-    })),
-    deployJob,
-    bundledRelayVersion: bundled,
-    joinLink: joinLink
-      ? { link: joinLink.link, expiresAt: new Date(joinLink.expiresAt).toISOString(), otherAccounts: joinLink.otherAccounts }
-      : null,
-    pendingRequests,
-    join,
-  };
+    authenticated,
+    secureStorage: secureStorageAvailable(),
+    bundledRelayVersion: bundledRelayVersion(),
+    suggestedUrls: suggestedUrls(config),
+    runtime: {
+      hostRunning: host !== null,
+      hostError,
+      joinLink,
+      pendingRequests,
+      tenants,
+      join,
+      deployJob,
+      accountRelays: accountRelayViews(),
+    },
+    now,
+  });
 }
 
 function generateOwnerSecrets(): RelaySecrets {
