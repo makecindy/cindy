@@ -5,7 +5,13 @@ import { createHash, randomUUID } from 'node:crypto';
 import fs from 'node:fs/promises';
 
 import { pluginPoolUnavailableMessage, type PluginPoolRejection } from '@cindy/maker-shared/error-redaction';
-import { hasResolvedPluginWindowModels, pluginWindowScopeAppliesToModel } from '@cindy/maker-shared/mixed-balance';
+import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
+import {
+  hasResolvedPluginWindowModels,
+  labelHasModelScope,
+  pluginWindowScopeAppliesToModel,
+  scopedLabelAppliesToModel,
+} from '@cindy/maker-shared/mixed-balance';
 import { claudeModelFamily } from '@cindy/maker-shared/subscription-usage';
 import type { GoogleCapacityPlan } from '@cindy/maker-shared/subscription-capacity';
 import { parseGhostHarnessUsage, type GhostHarnessAccountStatus, type GhostHarnessUsage } from '@cindy/plugin-protocol';
@@ -406,7 +412,7 @@ export async function probeLocalPluginEngineCandidateAvailable(
       const statusFresh = isStatusFresh(snapshot, now);
       const usageCached = state.usage.get(key);
       const usageFresh = !reportsUsage || isUsageFresh(usageCached, now);
-      const usageLimited = model !== undefined && pluginUsageState(usageCached?.usage, model, now).limited;
+      const usageLimited = model !== undefined && pluginUsageState(usageCached?.usage, model, now, latestRef.engineKey).limited;
       if (usageFresh && usageLimited) return 'blocked';
       if (statusFresh && (!admissibleFor(snapshot, account) || (model !== undefined && !offersModel(snapshot, model)))) {
         return 'blocked';
@@ -804,11 +810,20 @@ async function readUsage(
   return firstReading ? pending.firstReading : read;
 }
 
-export function pluginUsageState(usage: GhostHarnessUsage | null | undefined, model: string | undefined, now: number) {
+export function pluginUsageState(
+  usage: GhostHarnessUsage | null | undefined,
+  model: string | undefined,
+  now: number,
+  engineKey: string,
+) {
   const allWindows = usage?.windows ?? [];
   const hasResolvedModelScopes = hasResolvedPluginWindowModels(allWindows);
-  const windows = allWindows.filter(window => !window.models
-    || (!!model && pluginWindowScopeAppliesToModel(window, { id: model }, hasResolvedModelScopes)));
+  const labelModel = { id: concretePluginQuotaModel(model) };
+  const labelPools = !!labelModel.id && isAntigravityProviderId(pluginEngineProviderId(engineKey))
+    && allWindows.some(window => labelHasModelScope(window.label) && scopedLabelAppliesToModel(window.label, labelModel));
+  const windows = allWindows.filter(window => window.models
+    ? !!model && pluginWindowScopeAppliesToModel(window, { id: model }, hasResolvedModelScopes)
+    : !labelPools || !labelHasModelScope(window.label) || scopedLabelAppliesToModel(window.label, labelModel));
   const live = windows.filter(window => window.resetsAt === undefined || window.resetsAt > now);
   const full = live.filter(window => window.remainingPercent <= 0);
   const timed = live.filter(window => window.windowMinutes !== undefined).map(window => ({
@@ -964,7 +979,7 @@ function accountBlocked(state: AccountViewState, engineKey: string, account: Plu
   const snapshot = state.status.get(key);
   if (snapshot && !snapshot.failed
     && (!signedInFor(snapshot, account) || needsVerification(snapshot) || !offersModel(snapshot, model))) return true;
-  return pluginUsageState(state.usage.get(key)?.usage, model, Date.now()).limited;
+  return pluginUsageState(state.usage.get(key)?.usage, model, Date.now(), engineKey).limited;
 }
 
 export async function checkBoundPluginAccountForNetworkRecovery(
@@ -989,7 +1004,7 @@ export async function checkBoundPluginAccountForNetworkRecovery(
   const cached = state.status.get(key);
   if (cached?.status?.state !== 'signed-out' && !cached?.lastKnownSignedOut) return true;
   if (accountCooling(state, ref.engineKey, account.id, row.model ?? undefined)
-    || pluginUsageState(state.usage.get(key)?.usage, row.model ?? undefined, Date.now()).limited) return true;
+    || pluginUsageState(state.usage.get(key)?.usage, row.model ?? undefined, Date.now(), ref.engineKey).limited) return true;
   const routed = await readModelGroupRoutedAccount(sessionId, ref.providerId);
   assertOwner(state);
   if (routed && routed !== binding.accountId) return true;
@@ -1149,7 +1164,7 @@ export async function acquirePluginEngineAccount(
     const members = group.map((account): SelectionMember => {
       const key = accountKey(engineKey, account.id);
       const snapshot = state.status.get(key);
-      const usage = pluginUsageState(state.usage.get(key)?.usage, model, now);
+      const usage = pluginUsageState(state.usage.get(key)?.usage, model, now, engineKey);
       const loggingIn = [...state.logins.values()].some(login => login.engineKey === engineKey && login.accountId === account.id);
       const cooling = !pinnedTarget && distinctActiveAccounts >= 2 ? accountCooling(state, engineKey, account.id, model) : undefined;
       const admissible = admissibleFor(snapshot, account);
@@ -1241,7 +1256,7 @@ export async function acquirePluginEngineAccount(
       if (options.stayOnProvider && member.snapshot && !member.snapshot.failed && needsVerification(member.snapshot))
         throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
       if (options.stayOnProvider && member.limited) {
-        const usage = pluginUsageState(state.usage.get(accountKey(engineKey, choice))?.usage, model, now);
+        const usage = pluginUsageState(state.usage.get(accountKey(engineKey, choice))?.usage, model, now, engineKey);
         throw new Error('[SUBSCRIPTION_ACCOUNT_LIMITED] The task subscription account is waiting for its usage window to reset'
           + (usage.resetAtMs && Number.isFinite(usage.resetAtMs) && usage.resetAtMs > now ? `\nresetAtMs=${usage.resetAtMs}` : ''));
       }
@@ -1746,7 +1761,7 @@ function accountStatus(
   if (!signedInFor(snapshot, account)) return 'signed-out';
   if (needsVerification(snapshot)) return 'unavailable';
   const cooling = currentCooling(state.cooling.get(key), Date.now())[''];
-  return cooling || pluginUsageState(state.usage.get(key)?.usage, undefined, Date.now()).limited ? 'limited' : 'ready';
+  return cooling || pluginUsageState(state.usage.get(key)?.usage, undefined, Date.now(), engineKey).limited ? 'limited' : 'ready';
 }
 
 function pluginAccountKey(ref: PluginEngineProviderRef, fingerprint: string): string {
