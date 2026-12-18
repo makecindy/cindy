@@ -1154,6 +1154,22 @@
       "deleted": "{{provider}} 컴퓨터 그룹을 삭제했습니다"
     }
   },
+  "sketch": {
+    "title": "스케치 그리기",
+    "circle": "원",
+    "diamond": "마름모",
+    "shapeHint": "드래그하여 도형을 그리고 Esc 키로 취소하세요.",
+    "eraser": "지우개",
+    "palette": "다른 색상",
+    "width": "선 굵기",
+    "fontSize": "글자 크기",
+    "move": "텍스트 이동",
+    "editHint": "안을 끌어 이동하고 두 번 클릭해 편집하세요. 모서리로 비율을 유지해 크기를, 변의 중앙으로 폭이나 높이를 조절하세요.",
+    "textHint": "캔버스를 클릭해 입력하고 Enter 키를 눌러 완료하세요.",
+    "discardTitle": "이 스케치를 버릴까요?",
+    "discard": "스케치 버리기",
+    "failed": "스케치를 추가하지 못했습니다. 다시 시도하세요."
+  },
   "regionScreenshot": {
     "editor": {
       "fitWidth": "너비에 맞추기",

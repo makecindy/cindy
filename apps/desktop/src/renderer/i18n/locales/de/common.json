@@ -1166,6 +1166,22 @@
       "deleted": "Computergruppe {{provider}} gelöscht"
     }
   },
+  "sketch": {
+    "title": "Skizze zeichnen",
+    "circle": "Kreis",
+    "diamond": "Raute",
+    "shapeHint": "Zum Zeichnen ziehen. Mit Esc abbrechen.",
+    "eraser": "Radierer",
+    "palette": "Weitere Farben",
+    "width": "Strichstärke",
+    "fontSize": "Schriftgröße",
+    "move": "Text verschieben",
+    "editHint": "Innen ziehen zum Verschieben, doppelklicken zum Bearbeiten. An einer Ecke skalieren, an einer Seite strecken.",
+    "textHint": "Zum Schreiben auf die Zeichenfläche klicken. Mit Eingabe abschließen.",
+    "discardTitle": "Diese Skizze verwerfen?",
+    "discard": "Skizze verwerfen",
+    "failed": "Skizze konnte nicht hinzugefügt werden. Erneut versuchen."
+  },
   "regionScreenshot": {
     "editor": {
       "fitWidth": "An Breite anpassen",

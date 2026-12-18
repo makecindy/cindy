@@ -1154,6 +1154,22 @@
       "deleted": "{{provider}} のコンピューターグループを削除しました"
     }
   },
+  "sketch": {
+    "title": "スケッチを描く",
+    "circle": "円",
+    "diamond": "ひし形",
+    "shapeHint": "ドラッグして図形を描きます。Esc でキャンセル",
+    "eraser": "消しゴム",
+    "palette": "その他の色",
+    "width": "線の太さ",
+    "fontSize": "文字サイズ",
+    "move": "文字を移動",
+    "editHint": "枠内のドラッグで移動、ダブルクリックで編集。四隅で拡大縮小、辺の中央で幅や高さを調整。",
+    "textHint": "キャンバスをクリックして文字を入力し、Enter キーで確定します",
+    "discardTitle": "このスケッチを破棄しますか？",
+    "discard": "スケッチを破棄",
+    "failed": "スケッチを追加できませんでした。もう一度お試しください。"
+  },
   "regionScreenshot": {
     "editor": {
       "fitWidth": "幅に合わせる",

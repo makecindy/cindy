@@ -1166,6 +1166,22 @@
       "deleted": "Grup penyedia {{provider}} dihapus"
     }
   },
+  "sketch": {
+    "title": "Buat sketsa",
+    "circle": "Lingkaran",
+    "diamond": "Belah ketupat",
+    "shapeHint": "Seret untuk menggambar. Tekan Esc untuk membatalkan.",
+    "eraser": "Penghapus",
+    "palette": "Warna lain",
+    "width": "Ketebalan garis",
+    "fontSize": "Ukuran huruf",
+    "move": "Pindahkan teks",
+    "editHint": "Seret bagian dalam untuk memindahkan. Klik dua kali untuk mengedit. Seret sudut untuk mengubah ukuran atau sisi untuk meregangkan.",
+    "textHint": "Klik kanvas untuk mengetik. Tekan Enter untuk selesai.",
+    "discardTitle": "Buang sketsa ini?",
+    "discard": "Buang sketsa",
+    "failed": "Gagal menambahkan sketsa. Coba lagi."
+  },
   "regionScreenshot": {
     "editor": {
       "fitWidth": "Sesuaikan lebar",

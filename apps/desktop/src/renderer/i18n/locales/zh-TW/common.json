@@ -1154,6 +1154,22 @@
       "deleted": "已刪除 {{provider}} 的電腦組"
     }
   },
+  "sketch": {
+    "title": "繪製草圖",
+    "circle": "圓形",
+    "diamond": "菱形",
+    "shapeHint": "拖曳繪製圖形，按 Esc 取消本次繪製",
+    "eraser": "橡皮擦",
+    "palette": "更多顏色",
+    "width": "筆畫粗細",
+    "fontSize": "字級",
+    "move": "移動文字",
+    "editHint": "拖曳框內移動，按兩下改字。拖曳角落等比縮放，拖曳邊線中點調整寬高。",
+    "textHint": "點選畫布輸入文字，按 Enter 完成",
+    "discardTitle": "要捨棄這張草圖嗎？",
+    "discard": "捨棄草圖",
+    "failed": "無法加入草圖，請再試一次"
+  },
   "regionScreenshot": {
     "editor": {
       "fitWidth": "適合寬度",

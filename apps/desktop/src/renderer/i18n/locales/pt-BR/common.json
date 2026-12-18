@@ -1184,6 +1184,22 @@
       "addedAccounts_many": "{{count}} contas adicionadas ao grupo de provedores {{provider}}"
     }
   },
+  "sketch": {
+    "title": "Desenhar um esboço",
+    "circle": "Círculo",
+    "diamond": "Losango",
+    "shapeHint": "Arraste para desenhar. Pressione Esc para cancelar.",
+    "eraser": "Borracha",
+    "palette": "Mais cores",
+    "width": "Espessura do traço",
+    "fontSize": "Tamanho da fonte",
+    "move": "Mover texto",
+    "editHint": "Arraste dentro para mover e clique duas vezes para editar. Arraste um canto para redimensionar ou um lado para esticar.",
+    "textHint": "Clique na tela para digitar. Pressione Enter para concluir.",
+    "discardTitle": "Descartar este esboço?",
+    "discard": "Descartar esboço",
+    "failed": "Não foi possível adicionar o esboço. Tente novamente."
+  },
   "regionScreenshot": {
     "editor": {
       "fitWidth": "Ajustar à largura",

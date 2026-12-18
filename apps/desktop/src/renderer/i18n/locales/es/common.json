@@ -1184,6 +1184,22 @@
       "addedAccounts_many": "Se agregaron cuentas {{count}} al grupo de proveedores {{provider}}."
     }
   },
+  "sketch": {
+    "title": "Dibujar un boceto",
+    "circle": "Círculo",
+    "diamond": "Rombo",
+    "shapeHint": "Arrastra para dibujar. Pulsa Esc para cancelar.",
+    "eraser": "Borrador",
+    "palette": "Más colores",
+    "width": "Grosor del trazo",
+    "fontSize": "Tamaño de fuente",
+    "move": "Mover texto",
+    "editHint": "Arrastra el interior para mover y haz doble clic para editar. Arrastra una esquina para escalar o un lado para estirar.",
+    "textHint": "Haz clic en el lienzo para escribir. Pulsa Intro para terminar.",
+    "discardTitle": "¿Descartar este boceto?",
+    "discard": "Descartar boceto",
+    "failed": "No se pudo añadir el boceto. Inténtalo de nuevo."
+  },
   "regionScreenshot": {
     "editor": {
       "fitWidth": "Ajustar al ancho",

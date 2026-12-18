@@ -1166,6 +1166,22 @@
       "deleted": "Deleted the {{provider}} computer group"
     }
   },
+  "sketch": {
+    "title": "Draw a sketch",
+    "circle": "Circle",
+    "diamond": "Diamond",
+    "shapeHint": "Drag to draw. Press Esc to cancel the shape.",
+    "eraser": "Eraser",
+    "palette": "More colors",
+    "width": "Stroke width",
+    "fontSize": "Font size",
+    "move": "Move text",
+    "editHint": "Drag inside to move. Double-click to edit. Drag a corner to scale or a side to stretch.",
+    "textHint": "Click the canvas to type. Press Enter to finish.",
+    "discardTitle": "Discard this sketch?",
+    "discard": "Discard sketch",
+    "failed": "Couldn’t add the sketch. Try again."
+  },
   "regionScreenshot": {
     "editor": {
       "fitWidth": "Fit width",

@@ -1154,6 +1154,22 @@
       "deleted": "已删除 {{provider}} 的电脑组"
     }
   },
+  "sketch": {
+    "title": "绘制草图",
+    "circle": "圆形",
+    "diamond": "菱形",
+    "shapeHint": "拖动绘制图形，按 Esc 取消本次绘制",
+    "eraser": "橡皮擦",
+    "palette": "更多颜色",
+    "width": "笔画粗细",
+    "fontSize": "字号",
+    "move": "移动文字",
+    "editHint": "拖动框内移动，双击改字。拖角等比缩放，拖边中点调宽高。",
+    "textHint": "点击画布输入文字，按回车键完成",
+    "discardTitle": "要放弃这张草图吗？",
+    "discard": "放弃草图",
+    "failed": "未能添加草图，请重试"
+  },
   "regionScreenshot": {
     "editor": {
       "fitWidth": "适合宽度",

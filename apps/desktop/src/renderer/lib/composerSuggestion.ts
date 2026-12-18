@@ -8,6 +8,7 @@ export type ComposerSuggestionActionId =
   | 'retry-plugins'
   | 'attach-files'
   | 'capture-screenshot'
+  | 'draw-sketch'
   | 'new-goal'
   | 'plan-mode'
   | 'collaboration'

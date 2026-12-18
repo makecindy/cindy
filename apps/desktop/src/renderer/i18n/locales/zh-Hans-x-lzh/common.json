@@ -1154,6 +1154,22 @@
       "deleted": "已删 {{provider}} 之机组"
     }
   },
+  "sketch": {
+    "title": "绘草图",
+    "circle": "圆形",
+    "diamond": "菱形",
+    "shapeHint": "拖以绘形，按 Esc 以罢",
+    "eraser": "橡皮",
+    "palette": "择他色",
+    "width": "笔粗细",
+    "fontSize": "字号",
+    "move": "移字",
+    "editHint": "拖框内以移，双击改字。拖角等比缩放，拖边中点调宽高。",
+    "textHint": "点画布以书，按回车以毕",
+    "discardTitle": "弃此图乎？",
+    "discard": "弃图",
+    "failed": "添图未成，请再试"
+  },
   "regionScreenshot": {
     "editor": {
       "fitWidth": "适宽",

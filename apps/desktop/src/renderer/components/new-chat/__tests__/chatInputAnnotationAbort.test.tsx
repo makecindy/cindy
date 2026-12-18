@@ -426,6 +426,44 @@ it('keeps package, file, mention and task-link drops separate from card resource
   expect(redeemDrag).toHaveBeenCalledTimes(1);
 });
 
+it.each([true, false])('attaches a sketch only to the original draft (switched: %s)', async switched => {
+  supplyRangeGeometry();
+  const view = renderComposer();
+  const ctx = {
+    fillRect: vi.fn(), measureText: () => ({ width: 50 }), fillText: vi.fn(),
+    save: vi.fn(), translate: vi.fn(), scale: vi.fn(), restore: vi.fn(),
+  };
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(ctx as unknown as CanvasRenderingContext2D);
+  let finish!: BlobCallback;
+  vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(callback => { finish = callback; });
+  await waitFor(() => expect(h.editor).not.toBeNull());
+  fireEvent.click(screen.getByRole('button', { name: 'test-suggestions' }));
+  await waitFor(() => expect(h.atPanel?.embedded).toBe(true));
+  const action = h.atPanel!.entries.find(entry => entry.kind === 'action' && entry.action.id === 'draw-sketch');
+  expect(action).toBeDefined();
+  await act(async () => h.atPanel!.onSelect(action!));
+  const attach = screen.getByRole('button', { name: 'regionScreenshot.ai.attach' });
+  expect(attach.hasAttribute('disabled')).toBe(true);
+  fireEvent.click(screen.getByRole('button', { name: 'regionScreenshot.tools.text' }));
+  const canvas = screen.getByLabelText('sketch.title', { selector: 'canvas' });
+  const down = new MouseEvent('pointerdown', { bubbles: true, clientX: 10, clientY: 10 });
+  Object.defineProperty(down, 'isPrimary', { value: true });
+  fireEvent(canvas, down);
+  const input = screen.getByRole('textbox', { name: 'regionScreenshot.tools.text' });
+  fireEvent.change(input, { target: { value: 'idea' } });
+  fireEvent.keyDown(input, { key: 'Enter' });
+  expect(ctx.fillText).toHaveBeenCalledOnce();
+  fireEvent.click(attach);
+  if (switched) view.rerender(<ChatInput {...view.props} draftKey="another-draft" />);
+  const png = new Blob(['image'], { type: 'image/png' });
+  await act(async () => finish(png));
+  const addImage = view.props.attachmentState.addClipboardImage;
+  if (switched) expect(addImage).not.toHaveBeenCalled();
+  else expect(addImage).toHaveBeenCalledExactlyOnceWith(png);
+  expect(view.props.onSend).not.toHaveBeenCalled();
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());
+});
+
 it('offers the task directory picker just before project settings in the + menu', async () => {
   const openSettings = vi.fn();
   renderComposer({ writableGrantScope: 'composer-regression', onWritableDirsChange: vi.fn(),

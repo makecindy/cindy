@@ -1184,6 +1184,22 @@
       "addedAccounts_many": "{{count}} comptes ajoutés au groupe de fournisseurs {{provider}}"
     }
   },
+  "sketch": {
+    "title": "Faire un croquis",
+    "circle": "Cercle",
+    "diamond": "Losange",
+    "shapeHint": "Faites glisser pour dessiner. Échap pour annuler.",
+    "eraser": "Gomme",
+    "palette": "Plus de couleurs",
+    "width": "Épaisseur du trait",
+    "fontSize": "Taille du texte",
+    "move": "Déplacer le texte",
+    "editHint": "Faites glisser le cadre pour déplacer le texte. Double-cliquez pour modifier. Tirez un coin pour redimensionner ou un côté pour étirer.",
+    "textHint": "Cliquez sur la toile pour écrire. Appuyez sur Entrée pour terminer.",
+    "discardTitle": "Abandonner ce croquis ?",
+    "discard": "Abandonner le croquis",
+    "failed": "Impossible d’ajouter le croquis. Réessayez."
+  },
   "regionScreenshot": {
     "editor": {
       "fitWidth": "Ajuster à la largeur",
