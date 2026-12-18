@@ -18,6 +18,8 @@ interface DirectoryOptions {
 
 interface ApprovedMaintenanceTarget {
   target: string;
+  identity?: string;
+  identityPath?: string;
   verify: () => void;
 }
 
@@ -28,6 +30,8 @@ function approvedMaintenanceTarget(directory: string): ApprovedMaintenanceTarget
   const physicalPath = approved.physicalPath;
   return {
     target: physicalPath,
+    identity: approved.physicalIdentity,
+    identityPath: approved.existingPhysicalPath,
     verify: () => {
       const live = resolveApprovedUserDataDirectory(directory);
       if (live.status !== 'approved' || live.physicalPath !== physicalPath) throw Error('Directory changed');
@@ -57,21 +61,29 @@ export function openMaintenanceDirectory(directory: string, options: DirectoryOp
   const approved = approvedMaintenanceTarget(directory);
   const opened = process.platform === 'win32'
     ? openWindowsMaintenanceDirectory(approved.target, createTail ?? 0, createTail !== undefined || expectedIdentity !== undefined, expectedIdentity)
-    : openPosixMaintenanceDirectory(approved.target, createTail);
+    : openPosixMaintenanceDirectory(approved.target, createTail, undefined, approved.identity, approved.identityPath);
   return verifiedMaintenanceDirectory(opened, approved.verify);
 }
 
-function openPosixMaintenanceDirectory(absolute: string, createTail?: number, parent?: MaintenanceDirectory): MaintenanceDirectory {
+function openPosixMaintenanceDirectory(
+  absolute: string,
+  createTail?: number,
+  parent?: MaintenanceDirectory,
+  expectedIdentity?: string,
+  expectedIdentityPath?: string,
+): MaintenanceDirectory {
   if (process.platform === 'darwin' && /^\/(?:var|tmp|etc)(?:\/|$)/.test(absolute)) absolute = '/private' + absolute;
   const volume = path.parse(absolute).root;
   const segments = absolute.slice(volume.length).split(path.sep).filter(Boolean);
   const fds: number[] = [];
   const close = () => { for (const fd of fds.splice(0).reverse()) fs.closeSync(fd); };
   let anchor = parent?.path ?? volume;
+  let plainPath = volume;
   let identity = '';
   try {
     for (const [i, segment] of segments.entries()) {
       const name = path.join(anchor, segment);
+      plainPath = path.join(plainPath, segment);
       let entry: fs.BigIntStats;
       try {
         entry = fs.lstatSync(name, { bigint: true });
@@ -88,6 +100,9 @@ function openPosixMaintenanceDirectory(absolute: string, createTail?: number, pa
       const stat = fs.fstatSync(fd, { bigint: true });
       if (!stat.isDirectory() || stat.dev !== entry.dev || stat.ino !== entry.ino) throw Error('Directory changed');
       identity = stat.dev + ':' + stat.ino;
+      if (expectedIdentity !== undefined && plainPath === expectedIdentityPath && identity !== expectedIdentity) {
+        throw Error('Directory changed');
+      }
       anchor = process.platform === 'darwin' ? `/.vol/${stat.dev}/${stat.ino}` : `/proc/self/fd/${fd}`;
       const live = fs.statSync(anchor, { bigint: true });
       if (live.dev !== stat.dev || live.ino !== stat.ino) throw Error('Directory changed');

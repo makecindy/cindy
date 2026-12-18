@@ -39,7 +39,12 @@ export type ApprovedUserDataRootResolution =
 export type ApprovedUserDataDirectoryResolution =
   | { status: 'not-approved' }
   | { status: 'invalidated' }
-  | { status: 'approved'; physicalPath: string };
+  | {
+    status: 'approved';
+    physicalPath: string;
+    physicalIdentity: string;
+    existingPhysicalPath: string;
+  };
 
 let recordedRootDecision: RecordedUserDataRootDecision | null = null;
 
@@ -139,7 +144,12 @@ export function resolveApprovedUserDataDirectory(dir: string): ApprovedUserDataD
   for (;;) {
     const resolution = resolveApprovedUserDataRoot(current);
     if (resolution.status === 'approved') {
-      return { status: 'approved', physicalPath: tail.length ? path.join(resolution.physicalPath, ...tail) : resolution.physicalPath };
+      return {
+        status: 'approved',
+        physicalPath: tail.length ? path.join(resolution.physicalPath, ...tail) : resolution.physicalPath,
+        physicalIdentity: resolution.physicalStat.dev + ':' + resolution.physicalStat.ino,
+        existingPhysicalPath: resolution.physicalPath,
+      };
     }
     if (resolution.status !== 'missing') return { status: resolution.status };
     const parent = path.dirname(current);

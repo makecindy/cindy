@@ -14,6 +14,11 @@ vi.mock('../windowsMaintenanceDirectory.js', () => ({
 const dirLinkType = process.platform === 'win32' ? 'junction' : 'dir';
 const posixOnly = process.platform === 'win32' ? it.skip : it;
 
+function approvedAt(physicalPath: string, existingPhysicalPath: string) {
+  const stat = fs.lstatSync(existingPhysicalPath, { bigint: true });
+  return { status: 'approved', physicalPath, physicalIdentity: `${stat.dev}:${stat.ino}`, existingPhysicalPath };
+}
+
 let scratch: string;
 let previousUserDataDir: string;
 
@@ -35,15 +40,13 @@ it('resolves an approved junction-backed userData directory and not-yet-created 
   fs.symlinkSync(physicalRoot, linkedRoot, dirLinkType);
   configureUserDataDir(linkedRoot);
 
-  expect(resolveApprovedUserDataDirectory(linkedRoot)).toEqual({ status: 'approved', physicalPath: physicalRoot });
-  expect(resolveApprovedUserDataDirectory(path.join(linkedRoot, 'owners', 'A'))).toEqual({
-    status: 'approved',
-    physicalPath: path.join(physicalRoot, 'owners', 'A'),
-  });
-  expect(resolveApprovedUserDataDirectory(path.join(linkedRoot, 'workspace-migrations', 'history', 'h1'))).toEqual({
-    status: 'approved',
-    physicalPath: path.join(physicalRoot, 'workspace-migrations', 'history', 'h1'),
-  });
+  expect(resolveApprovedUserDataDirectory(linkedRoot)).toEqual(approvedAt(physicalRoot, physicalRoot));
+  expect(resolveApprovedUserDataDirectory(path.join(linkedRoot, 'owners', 'A'))).toEqual(
+    approvedAt(path.join(physicalRoot, 'owners', 'A'), path.join(physicalRoot, 'owners', 'A')),
+  );
+  expect(resolveApprovedUserDataDirectory(path.join(linkedRoot, 'workspace-migrations', 'history', 'h1'))).toEqual(
+    approvedAt(path.join(physicalRoot, 'workspace-migrations', 'history', 'h1'), physicalRoot),
+  );
   expect(resolveApprovedUserDataDirectory(path.join(scratch, 'elsewhere'))).toEqual({ status: 'not-approved' });
 });
 
@@ -55,10 +58,9 @@ it('resolves an approved ancestor link with physical suffixes to the physical su
   fs.symlinkSync(realParent, aliasParent, dirLinkType);
   configureUserDataDir(configuredRoot);
 
-  expect(resolveApprovedUserDataDirectory(path.join(configuredRoot, 'owners'))).toEqual({
-    status: 'approved',
-    physicalPath: path.join(realParent, 'Cindy', 'owners'),
-  });
+  expect(resolveApprovedUserDataDirectory(path.join(configuredRoot, 'owners'))).toEqual(
+    approvedAt(path.join(realParent, 'Cindy', 'owners'), path.join(realParent, 'Cindy', 'owners')),
+  );
 });
 
 it('rejects a linked directory inside the approved userData root', () => {
@@ -82,7 +84,7 @@ it('rejects retargeting or swapping the approved link after it was recorded', ()
   fs.mkdirSync(physicalB, { recursive: true });
   fs.symlinkSync(physicalA, linkedRoot, dirLinkType);
   configureUserDataDir(linkedRoot);
-  expect(resolveApprovedUserDataDirectory(linkedRoot)).toEqual({ status: 'approved', physicalPath: physicalA });
+  expect(resolveApprovedUserDataDirectory(linkedRoot)).toEqual(approvedAt(physicalA, physicalA));
 
   fs.unlinkSync(linkedRoot);
   fs.symlinkSync(physicalB, linkedRoot, dirLinkType);
@@ -91,6 +93,39 @@ it('rejects retargeting or swapping the approved link after it was recorded', ()
   fs.unlinkSync(linkedRoot);
   fs.mkdirSync(linkedRoot);
   expect(resolveApprovedUserDataDirectory(linkedRoot)).toEqual({ status: 'invalidated' });
+});
+
+posixOnly('refuses an approved directory whose tree was swapped for another one before it was opened', () => {
+  const physicalRoot = path.join(scratch, 'physical-userdata');
+  const linkedRoot = path.join(scratch, 'Cindy');
+  fs.mkdirSync(physicalRoot, { recursive: true });
+  fs.symlinkSync(physicalRoot, linkedRoot, 'dir');
+  configureUserDataDir(linkedRoot);
+
+  const realOpenSync = fs.openSync;
+  const movedRoot = path.join(scratch, 'approved-moved');
+  const decoyRoot = path.join(scratch, 'decoy');
+  let swapped = false;
+  vi.spyOn(fs, 'openSync').mockImplementation(((target: fs.PathLike, ...rest: unknown[]) => {
+    if (!swapped) {
+      swapped = true;
+      fs.renameSync(physicalRoot, movedRoot);
+      fs.mkdirSync(decoyRoot);
+      fs.renameSync(decoyRoot, physicalRoot);
+    }
+    const fd = realOpenSync(target, rest[0] as number, rest[1] as number | undefined);
+    if (String(target).endsWith('physical-userdata')) {
+      fs.renameSync(physicalRoot, decoyRoot);
+      fs.renameSync(movedRoot, physicalRoot);
+    }
+    return fd;
+  }) as unknown as typeof fs.openSync);
+
+  try {
+    expect(() => openMaintenanceDirectory(linkedRoot)).toThrow('Directory changed');
+  } finally {
+    vi.restoreAllMocks();
+  }
 });
 
 posixOnly('opens maintenance directories beneath an approved linked root and creates missing tails physically', () => {
