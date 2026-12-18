@@ -2624,6 +2624,10 @@
           "mark": "Simbol Cindy"
         }
       },
+      "liveView": {
+        "label": "Jendela siaran langsung",
+        "hint": "Jendela hanya baca menampilkan tampilan saat ini, termasuk bilah sisi dan draf yang belum dikirim. Periksa apakah ada informasi pribadi sebelum memulai siaran."
+      },
       "sidebarAndPanels": "Sidebar dan panel",
       "themeLabel": "Tema",
       "createTheme": {
@@ -3261,6 +3265,18 @@
       "description": "Versi runtime aplikasi dan Agent terintegrasi.",
       "appVersionLabel": "Versi aplikasi",
       "desktopClientVersionLabel": "Versi klien desktop",
+      "checkForUpdates": {
+        "button": "Periksa pembaruan",
+        "checking": "Memeriksa…",
+        "downloading": "Mengunduh",
+        "downloadingProgress": "Mengunduh {{progress}}%",
+        "ready": "Pembaruan siap",
+        "tooltip": "Periksa apakah ada versi baru sekarang",
+        "downloadingTooltip": "Mengunduh di latar belakang — mulai ulang dari jendela utama setelah selesai",
+        "downloadingTooltipVersion": "Mengunduh {{version}} di latar belakang — mulai ulang dari jendela utama setelah selesai",
+        "readyTooltip": "Pembaruan siap — mulai ulang dari jendela utama untuk menerapkan",
+        "readyTooltipVersion": "Pembaruan {{version}} siap — mulai ulang dari jendela utama untuk menerapkan"
+      },
       "hostVersionLabel": "Versi {{name}} di layanan latar belakang",
       "hostHarnessUpdateUnavailable": "Layanan latar belakang Cindy mengelola pembaruan mesin. Versi ini belum mendukung pembaruan dari klien desktop.",
       "claudeCodeVersionLabel": "Versi Claude Code",
@@ -12799,8 +12815,10 @@
     },
     "updateCheckToast": {
       "alreadyLatest": "Kamu sudah memakai versi terbaru",
-      "downloading": "Mengunduh versi baru, tunggu sebentar…",
-      "ready": "Versi baru sudah siap — klik panel samping untuk menerapkan",
+      "downloading": "Versi baru ditemukan — sedang diunduh di latar belakang. Mulai ulang dari jendela utama setelah selesai.",
+      "downloadingVersion": "Versi {{version}} ditemukan — sedang diunduh di latar belakang. Mulai ulang dari jendela utama setelah selesai.",
+      "ready": "Pembaruan siap — mulai ulang dari jendela utama untuk menerapkan.",
+      "readyVersion": "Pembaruan {{version}} siap — mulai ulang dari jendela utama untuk menerapkan.",
       "manifestFailed": "Pemeriksaan pembaruan gagal. Periksa jaringanmu.",
       "downloadFailed": "Unduhan versi baru gagal. Coba lagi nanti.",
       "manualDownload": "Unduh di dalam aplikasi, lalu pilih kapan memulai ulang. Hanya pemasangan .deb sistem yang memerlukan kata sandi sistem."
@@ -17978,7 +17996,9 @@
       "holdAction": "Jeda pengiriman",
       "releaseHoldAction": "Lanjutkan pengiriman",
       "heldRowLabel": "Dijeda mulai pesan ini",
-      "heldHint": "Pesan ini dan pesan setelahnya tetap dalam antrean untuk sementara; tugas saat ini tetap diselesaikan."
+      "heldHint": "Pesan ini dan pesan setelahnya tetap dalam antrean untuk sementara; tugas saat ini tetap diselesaikan.",
+      "heldStatus": "Dijeda",
+      "heldMessageHint": "Hanya pesan ini yang ditahan; pesan lain tetap dikirim berurutan."
     },
     "newChatView": {
       "missing": {
@@ -18948,11 +18968,7 @@
       "aria": "Navigasi pertanyaan",
       "jumpAria": "Lompat ke pertanyaan {{index}}: {{preview}}",
       "attachmentOnly_one": "{{count}} lampiran",
-      "attachmentOnly_other": "{{count}} lampiran",
-      "hiddenEarlierOwn_one": "Masih ada {{count}} pertanyaan Anda yang lebih awal",
-      "hiddenEarlierOwn_other": "Masih ada {{count}} pertanyaan Anda yang lebih awal",
-      "hiddenEarlier_one": "Masih ada {{count}} pertanyaan lebih awal",
-      "hiddenEarlier_other": "Masih ada {{count}} pertanyaan lebih awal"
+      "attachmentOnly_other": "{{count}} lampiran"
     },
     "messageActionBar": {
       "copy": "Salin pesan",
@@ -19132,6 +19148,7 @@
       "gatewayProxyTokenInvalid": "Kredensial Cindy AI sudah tidak berlaku. Klik “Coba lagi”. Jika masih gagal, keluar lalu masuk lagi",
       "gatewayProxyTokenInvalidNoRetry": "Kredensial Cindy AI sudah tidak berlaku. Jika nanti masih gagal, keluar lalu masuk lagi",
       "modelAccessDenied": "Akun upstream saat ini tidak punya akses ke model ini. Ganti model, atau konfirmasi akses model ke penyedia",
+      "claudeRefusalFallbackUnavailable": "Kebijakan keamanan memblokir balasan model awal. Claude Code mencoba lagi, tetapi model cadangan tidak tersedia dari penyedia ini.",
       "providerSafetyRefusal": "Kebijakan keamanan penyedia model memblokir balasan ini. Sesuaikan permintaanmu, atau ganti ke model lain lalu coba lagi.",
       "switchModelAndRetry": "Ganti model & coba lagi",
       "switchModelAndRetryTitle": "Pilih model lain lalu coba lagi giliran ini",

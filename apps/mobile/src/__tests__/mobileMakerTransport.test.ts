@@ -1182,6 +1182,9 @@ describe("mobile maker transport", () => {
     await maker.input.setEditLock("s1", "queued-1", false);
     await maker.input.move("s1", "queued-2", 0);
     await maker.input.move("s1", "queued-2", 0, { beforeClientId: "queued-1" });
+    await maker.input.setHold("s1", "queued-2");
+    await maker.input.setHold("s1", null, { releaseClientId: "queued-2" });
+    await maker.input.setHold("s1", null);
     await maker.fs.readTextFilePreview("/repo/spec.md");
     await maker.getModelPricing();
     await maker.getCodexRateLimits();
@@ -1270,6 +1273,9 @@ describe("mobile maker transport", () => {
       ["maker:input:set-edit-lock", ["s1", "queued-1", false]],
       ["maker:input:move", ["s1", "queued-2", 0]],
       ["maker:input:move", ["s1", "queued-2", 0, { beforeClientId: "queued-1" }]],
+      ["maker:input:set-hold", ["s1", "queued-2"]],
+      ["maker:input:set-hold", ["s1", null, { releaseClientId: "queued-2" }]],
+      ["maker:input:set-hold", ["s1", null]],
       ["text-file:read-preview", [{ filePath: "/repo/spec.md" }]],
       ["maker:usage:model-pricing", []],
       ["maker:usage:codex-rate-limits", []],

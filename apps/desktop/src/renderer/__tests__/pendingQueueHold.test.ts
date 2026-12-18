@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { findStopIndex, resolveQueueHoldRow } from '@/components/new-chat/pendingQueueHold';
+import { clampReorderAcrossStop, findStopIndex, resolveQueueHoldRow } from '@/components/new-chat/pendingQueueHold';
 import type { QueuedMessage } from '@/lib/makerChatStore';
 
 function queuedMessage(clientId: string, patch: Partial<QueuedMessage> = {}): QueuedMessage {
@@ -74,5 +74,38 @@ describe('pending queue hold row projection', () => {
       canSteer: false,
       canRelease: true,
     });
+  });
+});
+
+describe('pending queue hold row projection for single-message pause', () => {
+  it('pauses only the marked rows and leaves the rows behind them untouched', () => {
+    const queue = [queuedMessage('a'), queuedMessage('b', { held: true }), queuedMessage('c')];
+
+    expect(findStopIndex(queue, true)).toBe(-1);
+    expect(resolveQueueHoldRow(-1, 1, { held: true, perMessage: true })).toMatchObject({
+      isHeld: true,
+      isAfterStop: false,
+      canHold: false,
+      canRelease: true,
+      canSteer: false,
+      movable: true,
+      dimmed: true,
+    });
+    expect(resolveQueueHoldRow(-1, 2, { held: false, perMessage: true })).toMatchObject({
+      isHeld: false,
+      isAfterStop: false,
+      canHold: true,
+      canRelease: false,
+      canSteer: true,
+      movable: true,
+      dimmed: false,
+    });
+  });
+
+  it('does not clamp reorders around a paused row', () => {
+    const queue = [queuedMessage('a'), queuedMessage('b', { held: true }), queuedMessage('c')];
+
+    expect(clampReorderAcrossStop(queue, 'a', 3, true)).toBe(3);
+    expect(clampReorderAcrossStop(queue, 'a', 3)).toBe(1);
   });
 });

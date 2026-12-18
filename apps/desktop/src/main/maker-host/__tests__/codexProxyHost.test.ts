@@ -7294,7 +7294,12 @@ describe('codex proxy host', () => {
             description: expect.stringContaining('run a command'),
             parameters: expect.objectContaining({ type: 'object', required: ['input'] }),
           }),
-          { type: 'custom', name: 'apply_patch', description: 'edit files' },
+          expect.objectContaining({
+            type: 'function',
+            name: 'apply_patch',
+            description: 'edit files',
+            parameters: expect.objectContaining({ type: 'object', required: ['input'] }),
+          }),
           { type: 'function', name: 'read_file', parameters: { type: 'object' } },
         ],
         tool_choice: { type: 'function', name: 'exec' },
@@ -7437,7 +7442,10 @@ describe('codex proxy host', () => {
       const transforms = mockState.createAnthropicCompatProxy.mock.calls[0]?.[0]?.transformRequest ?? [];
       let current: unknown = {
         model: 'gpt-5.5',
-        tools: [{ type: 'custom', name: 'exec', description: 'run a command' }],
+        tools: [
+          { type: 'custom', name: 'exec', description: 'run a command' },
+          { type: 'custom', name: 'apply_patch', description: 'edit files' },
+        ],
         tool_choice: { type: 'custom', name: 'exec' },
       };
       const ctx = {
@@ -7452,7 +7460,10 @@ describe('codex proxy host', () => {
       }
 
       expect(current).toMatchObject({
-        tools: [{ type: 'custom', name: 'exec' }],
+        tools: [
+          { type: 'custom', name: 'exec' },
+          { type: 'custom', name: 'apply_patch', description: 'edit files' },
+        ],
         tool_choice: { type: 'custom', name: 'exec' },
       });
     } finally {

@@ -2627,6 +2627,10 @@
           "mark": "Cindy symbol"
         }
       },
+      "liveView": {
+        "label": "Livestream window",
+        "hint": "A read-only window mirrors the current view, including the sidebar and unsent drafts. Check for private information before going live."
+      },
       "sidebarAndPanels": "Sidebar & panels",
       "themeLabel": "Theme",
       "createTheme": {
@@ -3264,6 +3268,18 @@
       "description": "Runtime versions of the app and integrated Agents.",
       "appVersionLabel": "App version",
       "desktopClientVersionLabel": "Desktop client version",
+      "checkForUpdates": {
+        "button": "Check for updates",
+        "checking": "Checking…",
+        "downloading": "Downloading",
+        "downloadingProgress": "Downloading {{progress}}%",
+        "ready": "Update ready",
+        "tooltip": "Check for a newer version now",
+        "downloadingTooltip": "Downloading in the background — restart from the main window when ready",
+        "downloadingTooltipVersion": "Downloading {{version}} in the background — restart from the main window when ready",
+        "readyTooltip": "Update is ready — restart from the main window to apply",
+        "readyTooltipVersion": "Update {{version}} is ready — restart from the main window to apply"
+      },
       "hostVersionLabel": "{{name}} version (background service)",
       "hostHarnessUpdateUnavailable": "The Cindy background service manages engine updates. Updating from the desktop client is unavailable in this version.",
       "claudeCodeVersionLabel": "Claude Code version",
@@ -12814,8 +12830,10 @@
     },
     "updateCheckToast": {
       "alreadyLatest": "You're on the latest version",
-      "downloading": "Downloading new version…",
-      "ready": "New version ready — click the sidebar to apply",
+      "downloading": "New version found — downloading in the background. Restart from the main window when ready.",
+      "downloadingVersion": "Update {{version}} found — downloading in the background. Restart from the main window when ready.",
+      "ready": "Update is ready — restart from the main window to apply.",
+      "readyVersion": "Update {{version}} is ready — restart from the main window to apply.",
       "manifestFailed": "Update check failed. Check your network.",
       "downloadFailed": "New version download failed. Try again later.",
       "manualDownload": "Download in the app, then choose when to restart. Only system .deb installs require a system password."
@@ -17997,7 +18015,9 @@
       "holdAction": "Pause sending",
       "releaseHoldAction": "Resume sending",
       "heldRowLabel": "Paused from this message on",
-      "heldHint": "This message and the ones after it stay queued for now; the current task still finishes."
+      "heldHint": "This message and the ones after it stay queued for now; the current task still finishes.",
+      "heldStatus": "Paused",
+      "heldMessageHint": "Only this message is held back; the others still send in order."
     },
     "newChatView": {
       "missing": {
@@ -18967,11 +18987,7 @@
       "aria": "Prompt navigation",
       "jumpAria": "Jump to prompt {{index}}: {{preview}}",
       "attachmentOnly_one": "{{count}} attachment",
-      "attachmentOnly_other": "{{count}} attachments",
-      "hiddenEarlierOwn_one": "{{count}} earlier question of yours not shown",
-      "hiddenEarlierOwn_other": "{{count}} earlier questions of yours not shown",
-      "hiddenEarlier_one": "{{count}} earlier prompt not shown",
-      "hiddenEarlier_other": "{{count}} earlier prompts not shown"
+      "attachmentOnly_other": "{{count}} attachments"
     },
     "messageActionBar": {
       "copy": "Copy message",
@@ -19151,6 +19167,7 @@
       "gatewayProxyTokenInvalid": "Cindy AI credentials are no longer valid. Click Retry. If it happens again, sign out and sign back in.",
       "gatewayProxyTokenInvalidNoRetry": "Cindy AI credentials are no longer valid. If it happens again, sign out and sign back in.",
       "modelAccessDenied": "Your current model provider account does not have access to this model. Switch models or verify access with the provider.",
+      "claudeRefusalFallbackUnavailable": "A safety policy blocked the original model’s reply. Claude Code retried, but the fallback model was unavailable from this provider.",
       "providerSafetyRefusal": "The model provider's safety policy blocked this reply. Adjust your request, or switch to another model and retry.",
       "switchModelAndRetry": "Switch model & retry",
       "switchModelAndRetryTitle": "Choose another model and retry this turn",
