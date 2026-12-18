@@ -20130,6 +20130,7 @@
       "actionFailed": "未能施此讯之改动，请再试",
       "partial": "仅录可精确捕获之部分变更",
       "partialNone": "卷已改，然未能录其内容，故不能于此审或撤",
+      "outsideWorkingDirectory": "工作目录外之改易未录于此，请于实改之处察之",
       "partialReversible": "仅撤或复施已精录之变更；未录之改动不在此列",
       "partialActionHint": "仅撤或复施已精录之卷变更",
       "showMore": "再示 {{count}} 卷",
