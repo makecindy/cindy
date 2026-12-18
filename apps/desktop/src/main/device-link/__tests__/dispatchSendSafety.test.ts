@@ -513,7 +513,7 @@ describe('history detail interest', () => {
     expect(subscriptions.projectsHistoryDetails('ctrl', 's1')).toBe(false);
   });
   it('does not clear working history when link acceptance fails', () => {
-    const client = mkClient();
+    const client = { ...mkClient(), getConnectionEpoch: () => 1 };
     subscriptions.subscribe('ctrl', ['session:s1']);
     subscriptions.prepareHistoryView('ctrl', 's1')!.update(['work']);
     client.sendLinkAccept.mockImplementation(() => { throw new Error('backpressure'); });
@@ -1816,6 +1816,16 @@ it('lets a controller fall back to individual reads when a detail batch exceeds 
     { ok: true, result: [{ id: 'large' }] }, 'local-db:sessions:get-many')).toBe(true);
   expect(client.sendInvokeResult).toHaveBeenLastCalledWith('ctrl-1', 'batch', {
     ok: false, error: { code: 'IPC_ERROR', message: '[PRECONDITION_FAILED] REMOTE_SESSION_BATCH_TOO_LARGE' },
+  });
+});
+
+it('lets a controller fall back to paged history when a nav-index response exceeds the frame budget', () => {
+  const client = mkClient();
+  client.sendInvokeResult.mockImplementationOnce(() => { throw tooLarge(); });
+  expect(__testing.sendInvokeResultSafe(client as never, 'ctrl-1', 'nav',
+    { ok: true, result: [{ id: 'large-nav' }] }, 'local-db:messages:nav-index')).toBe(true);
+  expect(client.sendInvokeResult).toHaveBeenLastCalledWith('ctrl-1', 'nav', {
+    ok: false, error: { code: 'IPC_ERROR', message: '[PRECONDITION_FAILED] REMOTE_NAV_INDEX_TOO_LARGE' },
   });
 });
 

@@ -219,14 +219,26 @@ describe('BotSessionContentHeader', () => {
     expect(screen.getAllByRole('button')).toHaveLength(2);
   });
 
-  it('offers add-to-group only in an active local teammate’s canonical private chat', () => {
+  it('offers add-to-group in canonical private chats for active local and cloud-backed remote teammates', () => {
     deviceData.local = [localCindy];
+    resetCompanionCloudStoreForTests();
     const view = render(<BotSessionContentHeader bot={{ ...localCindy, canonicalChat: true }} />);
     expect(screen.getByRole('button', { name: 'bots.groupChat.addFromChat.triggerFor' })).toBeTruthy();
     view.rerender(<BotSessionContentHeader bot={localCindy} />);
     expect(screen.queryByRole('button', { name: 'bots.groupChat.addFromChat.triggerFor' })).toBeNull();
     view.rerender(<BotSessionContentHeader bot={{ ...localCindy, canonicalChat: true, deviceId: 'cloud', deviceName: 'Cloud' }} />);
     expect(screen.queryByRole('button', { name: 'bots.groupChat.addFromChat.triggerFor' })).toBeNull();
+    act(() => {
+      resetCompanionCloudStoreForTests({
+        enabled: true,
+        selfDeviceId: 'desk-a',
+        humanActorId: 'human-1',
+        actors: [{ id: 'actor-remote', externalId: localCindy.id, name: localCindy.name, avatar: null, homeDeviceId: 'cloud' }],
+        demotedBotIds: [],
+      });
+    });
+    expect(screen.getByRole('button', { name: 'bots.groupChat.addFromChat.triggerFor' })).toBeTruthy();
+    resetCompanionCloudStoreForTests();
   });
 
   it('opens settings and offers 近况 for a remote teammate with a live main task', () => {

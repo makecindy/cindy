@@ -26,12 +26,14 @@ export function AudioAttachmentPlayer({
   name,
   source,
   readFailed,
+  failureText,
   onStatusChange,
   onRetry,
 }: {
   name: string;
   source: { url: string; mimeType?: string } | null;
   readFailed: boolean;
+  failureText?: string;
   onStatusChange(status: MobileMediaPlayerStatus): void;
   onRetry(): void;
 }) {
@@ -88,7 +90,7 @@ export function AudioAttachmentPlayer({
           {failed ? (
             <View style={styles.failure}>
               <Text accessibilityLiveRegion="polite" style={styles.status}>
-                {readFailed ? t('files.preview.readFailed')
+                {readFailed ? (failureText ?? t('files.preview.readFailed'))
                   : t('message.renderer.mediaError', { label: audioLabel, error: '' })}
               </Text>
               <Pressable

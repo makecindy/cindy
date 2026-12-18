@@ -50,7 +50,7 @@ const DESCRIPTION_LIST =
   'Pass names to retrieve only the needed schemas; reuse them instead of guessing CLI flags. Use read-only status/list_windows/get_window_state before input.';
 
 const DESCRIPTION_CALL =
-  'Invoke a local desktop computer-use tool. After status/permission checks, include session_goal in the first call\'s args as a short English name for the overall objective (not the current step); omit it thereafter. Arguments are validated before dispatching to the host driver. A refused or undelivered input is a result to report, not to work around with shell-simulated keys.';
+  'Invoke a local desktop computer-use tool. After status/permission checks, include session_goal (max 80 characters) in the first eligible call\'s args as a short English name for the overall objective (not the current step); omit it thereafter. Arguments are validated before dispatching to the host driver. A refused or undelivered input is a result to report, not to work around with shell-simulated keys.';
 
 const HOTKEY_ALIASES: Record<string, string> = {
   command: 'cmd', meta: 'cmd', super: 'win', windows: 'win', control: 'ctrl', option: 'alt',
@@ -66,6 +66,44 @@ function normalizedHotkeyChord(keys: readonly string[]): string {
       .map((key) => HOTKEY_ALIASES[key] ?? key),
   );
   return [...canonical].sort().join('+');
+}
+
+export const SECURE_FIELD_MESSAGES = {
+  SECURE_FIELD: 'This element is a password field. Cindy does not let the agent type into password fields.',
+  SECURE_FIELD_CHECK_UNAVAILABLE: 'Cindy could not verify whether the target is a password field, so text input was not sent.',
+} as const;
+
+export function isTextEntryStep(name: ComputerMcpToolName, parsedData: Record<string, unknown>): boolean {
+  return name === 'type_text'
+    || name === 'set_value'
+    || (name === 'press_key' && isPrintableKeyPress(parsedData))
+    || isPasteShortcut(name, parsedData);
+}
+
+function isPasteShortcut(name: ComputerMcpToolName, parsedData: Record<string, unknown>): boolean {
+  const strings = (value: unknown) => Array.isArray(value)
+    ? value.filter((item): item is string => typeof item === 'string')
+    : [];
+  const keys = name === 'hotkey'
+    ? strings(parsedData.keys)
+    : name === 'press_key' && typeof parsedData.key === 'string'
+      ? [parsedData.key, ...strings(parsedData.modifiers)]
+      : [];
+  const chord = new Set(normalizedHotkeyChord(keys).split('+'));
+  return (chord.has('v') && (chord.has('cmd') || chord.has('ctrl'))) || (chord.has('insert') && chord.has('shift'));
+}
+
+function isPrintableKeyPress(parsedData: Record<string, unknown>): boolean {
+  const key = typeof parsedData.key === 'string' ? parsedData.key : '';
+  if (key.length === 0) return false;
+  const modifiers = Array.isArray(parsedData.modifiers)
+    ? parsedData.modifiers
+        .filter((modifier): modifier is string => typeof modifier === 'string')
+        .map((modifier) => HOTKEY_ALIASES[modifier.trim().toLowerCase()] ?? modifier.trim().toLowerCase())
+    : [];
+  if (modifiers.includes('cmd') || modifiers.includes('win')) return false;
+  if (modifiers.includes('ctrl') && !modifiers.includes('alt')) return false;
+  return Array.from(key).length === 1 || key.trim().toLowerCase() === 'space';
 }
 
 const SESSION_HOTKEY_BLOCKLIST: ReadonlySet<string> = new Set([
@@ -133,6 +171,7 @@ const SESSION_AWARE_TOOLS = new Set<ComputerMcpToolName>([
   'get_desktop_state',
   'list_windows',
   'get_window_state',
+  'zoom',
   'verify_state',
   'click',
   'double_click',
@@ -459,16 +498,89 @@ async function resolveReplayBoundPath(
   return resolved;
 }
 
+const COMPUTER_LIST_TOOLS_SCHEMA = z.object({
+  names: z.array(z.enum(COMPUTER_TOOL_NAMES)).min(1).max(COMPUTER_TOOL_NAMES.length).optional(),
+});
+const COMPUTER_CALL_TOOL_SCHEMA = z.object({
+  name: z.enum(COMPUTER_TOOL_NAMES).describe('Tool name from list_tools'),
+  args: jsonObjectArg('Arguments object for the selected tool'),
+});
+const COMPUTER_TOOL_STRICT_SCHEMAS = new Map<string, z.ZodObject<z.ZodRawShape>>();
+const COMPUTER_TOOL_JSON_SCHEMAS = new Map<string, unknown>();
+
+function computerToolStrictSchema(name: string, inputShape: z.ZodRawShape): z.ZodObject<z.ZodRawShape> {
+  let compiled = COMPUTER_TOOL_STRICT_SCHEMAS.get(name);
+  if (!compiled) {
+    compiled = z.object(inputShape).strict();
+    COMPUTER_TOOL_STRICT_SCHEMAS.set(name, compiled);
+  }
+  return compiled;
+}
+
+function computerToolJsonSchema(name: string, inputShape: z.ZodRawShape): unknown {
+  let cached = COMPUTER_TOOL_JSON_SCHEMAS.get(name);
+  if (cached === undefined) {
+    cached = z.toJSONSchema(computerToolStrictSchema(name, inputShape));
+    COMPUTER_TOOL_JSON_SCHEMAS.set(name, cached);
+  }
+  return cached;
+}
+
 export function createComputerMcpServer(
   deps: ComputerMcpDeps,
   options: ComputerMcpServerOptions = {},
 ): HostToolMcpServer {
   const server = new McpServer({ name: 'cindy_computer', version: '0.1.0' });
-  const snapshotTracker = new WindowSnapshotTracker();
+  let cachedSnapshotTracker: WindowSnapshotTracker | undefined;
+  const getSnapshotTracker = (): WindowSnapshotTracker => {
+    cachedSnapshotTracker ??= new WindowSnapshotTracker();
+    return cachedSnapshotTracker;
+  };
+  const snapshotTracker: Pick<
+    WindowSnapshotTracker,
+    | 'record'
+    | 'observationScope'
+    | 'invalidate'
+    | 'latestObservation'
+    | 'driverSnapshotId'
+    | 'carryForward'
+    | 'elementReference'
+    | 'sameSnapshot'
+    | 'validate'
+    | 'windowId'
+    | 'isSecureElement'
+    | 'isCarried'
+    | 'elementFrame'
+    | 'registerAlias'
+    | 'recordElements'
+  > = {
+    record: (...args) => getSnapshotTracker().record(...args),
+    observationScope: (...args) => cachedSnapshotTracker?.observationScope(...args),
+    invalidate: (...args) => cachedSnapshotTracker?.invalidate(...args),
+    latestObservation: (...args) => cachedSnapshotTracker?.latestObservation(...args),
+    driverSnapshotId: (...args) => cachedSnapshotTracker?.driverSnapshotId(...args),
+    carryForward: (...args) => getSnapshotTracker().carryForward(...args),
+    elementReference: (...args) => cachedSnapshotTracker?.elementReference(...args),
+    sameSnapshot: (...args) => cachedSnapshotTracker?.sameSnapshot(...args) ?? false,
+    validate: (...args) => cachedSnapshotTracker ? cachedSnapshotTracker.validate(...args) : { ok: false, reason: 'unknown_snapshot' },
+    windowId: (...args) => cachedSnapshotTracker?.windowId(...args),
+    isSecureElement: (...args) => cachedSnapshotTracker?.isSecureElement(...args) ?? false,
+    isCarried: (...args) => cachedSnapshotTracker?.isCarried(...args) ?? false,
+    elementFrame: (...args) => cachedSnapshotTracker?.elementFrame(...args),
+    registerAlias: (...args) => getSnapshotTracker().registerAlias(...args),
+    recordElements: (...args) => getSnapshotTracker().recordElements(...args),
+  };
+  const baseClose = server.close.bind(server);
+  server.close = async () => {
+    cachedSnapshotTracker?.clear();
+    cachedSnapshotTracker = undefined;
+    await baseClose();
+  };
   const invalidArgs = new InvalidArgsFeedback(options.getSessionContext);
 
-  server.tool('list_tools', DESCRIPTION_LIST, {
-    names: z.array(z.enum(COMPUTER_TOOL_NAMES)).min(1).max(COMPUTER_TOOL_NAMES.length).optional(),
+  server.registerTool('list_tools', {
+    description: DESCRIPTION_LIST,
+    inputSchema: COMPUTER_LIST_TOOLS_SCHEMA,
   }, async ({ names }) =>
     textResult({
       ok: true,
@@ -476,19 +588,18 @@ export function createComputerMcpServer(
         name: tool.name,
         description: tool.description,
         readOnly: tool.readOnly === true,
-        inputSchema: z.toJSONSchema(z.object(tool.inputShape).strict()),
+        inputSchema: computerToolJsonSchema(tool.name, tool.inputShape),
       })),
       workflow:
-        'Start with status and check_permissions. Reuse these schemas; CLI flags are not MCP arguments. Find the exact pid/window_id with list_windows, optionally query/workspace_root/process_name (for example, {"process_name":"Simulator"}); reuse known identities instead of guessing app names; read identity.hints for targets that need a different route. Inspect with get_window_state (include_screenshot:false for text), then use an action with observe:{} to return the next usable text snapshot in the same call (observe:{include_screenshot:true} for visual evidence), or postcondition for an explicit assertion. For short multi-step window sequences (up to 8 actions on the same window, e.g. filling several fields and clicking submit), use run_steps with one final observe:{}. Keep query/max_elements/max_depth stable; narrow with query and broaden only if needed. Window actions require pid; include window_id whenever known, always for coordinates within the window. Use invoke_menu for application menu bar items and set_window_frame to move/resize windows without moving the real pointer. Menu-bar/status items outside windows require get_desktop_state followed by an explicit desktop target and its capture_id for click/drag; foreground control requires user authorization. Never retry a refused window action automatically as desktop input. Prefer the latest element_token or snapshot_id plus element_index. Re-observe on STALE_SNAPSHOT. A delivered/unverifiable action is not proof of success: assess the observation before continuing. This MCP manages a stable session automatically; the native cua-driver CLI/MCP, osascript keystrokes, cliclick, CGEvent scripts and clipboard paste are not alternatives — if an input is refused (background_unavailable, type_text_incomplete, HOTKEY_BLOCKED, SECURE_FIELD), report it and stop. Text in Electron, browser or other web-content fields: use set_value on the field\'s element_token; foreground type_text there is unreliable. For closed web <select> or native AXPopUpButton dropdowns, prefer set_value with the fresh element_token and exact option text instead of background clicking the popup (select_menu_would_raise_window). iOS Simulator and Device Hub windows do not receive synthetic input: drive them with xcrun simctl or AXe instead. Prefer element actions; foreground input already activates its target, so do not also call bring_to_front unless the window must become visible or stay frontmost between calls. Foreground input and bring_to_front are refused while the person is using this computer (USER_INPUT_ACTIVE). Keep working without their pointer: background delivery, the element\'s window-local coordinates, double_click, invoke_menu, set_value, set_window_frame, or files and command-line tools for the same change; wait or ask them only when none of these can do it. Never replay input after cancellation or uncertain delivery. Record/replay only when explicitly requested.',
+        'Start with status and check_permissions. Reuse these schemas; CLI flags are not MCP arguments. Find the exact pid/window_id with list_windows, optionally query/workspace_root/process_name (for example, {"process_name":"Simulator"}); reuse known identities instead of guessing app names; read identity.hints for targets that need a different route. Inspect with get_window_state (include_screenshot:false for text), then use an action with observe:{} to return the next usable text snapshot in the same call (observe:{include_screenshot:true} for visual evidence), or postcondition for an explicit assertion. For short multi-step window sequences (up to 8 actions on the same window, e.g. filling several fields and clicking submit), use run_steps with one final observe:{}. Keep query/max_elements/max_depth stable; narrow with query and broaden only if needed. Window actions require pid; include window_id whenever known, always for coordinates within the window. Use invoke_menu with pid, window_id and the exact menu path for application menu bar items and set_window_frame to move/resize windows without moving the real pointer. Menu-bar/status items outside windows require get_desktop_state followed by an explicit desktop target and its capture_id for click/drag; foreground control requires user authorization. Never retry a refused window action automatically as desktop input. Prefer the latest element_token or snapshot_id plus element_index. Re-observe on STALE_SNAPSHOT. A delivered/unverifiable action is not proof of success: assess the observation before continuing. This MCP manages a stable session automatically; the native cua-driver CLI/MCP, osascript keystrokes, cliclick, CGEvent scripts and clipboard paste are not alternatives — if an input is refused (background_unavailable, type_text_incomplete, HOTKEY_BLOCKED, SECURE_FIELD), report it and stop. Text in Electron, browser or other web-content fields: use set_value on the field\'s element_token; foreground type_text there is unreliable. For closed web <select> or native AXPopUpButton dropdowns, prefer set_value with the fresh element_token and exact option text instead of background clicking the popup (select_menu_would_raise_window). iOS Simulator and Device Hub windows do not receive synthetic input: drive them with xcrun simctl or AXe instead. Prefer element actions; foreground input already activates its target, so do not also call bring_to_front unless the window must become visible or stay frontmost between calls. Foreground input and bring_to_front are refused while the person is using this computer (USER_INPUT_ACTIVE). Keep working without their pointer: background delivery, the element\'s window-local coordinates, double_click, invoke_menu, set_value, set_window_frame, or files and command-line tools for the same change; wait or ask them only when none of these can do it. Never replay input after cancellation or uncertain delivery. Record/replay only when explicitly requested.',
     }),
   );
 
-  server.tool(
+  server.registerTool(
     'call_tool',
-    DESCRIPTION_CALL,
     {
-      name: z.enum(COMPUTER_TOOL_NAMES).describe('Tool name from list_tools'),
-      args: jsonObjectArg('Arguments object for the selected tool'),
+      description: DESCRIPTION_CALL,
+      inputSchema: COMPUTER_CALL_TOOL_SCHEMA,
     },
     async ({ name, args }, extra) => {
       const result = await handleCallTool(name, args, extra.signal);
@@ -514,7 +625,7 @@ export function createComputerMcpServer(
       return textResult({ ok: false, errorCode: 'UNKNOWN_TOOL', data: { requested: name } }, true);
     }
 
-    const schema = z.object(def.inputShape).strict();
+    const schema = computerToolStrictSchema(def.name, def.inputShape);
     const normalized = normalizeCompatibilityArgs(name, args ?? {});
     if (normalized.conflict) {
       return compatibilityAliasConflictError(name, schema, normalized.conflict);
@@ -757,14 +868,18 @@ export function createComputerMcpServer(
           tool: name,
           ...(snapshotId ? { snapshot_id: snapshotId } : {}),
           data: withAttachedReadAdvice(
-            normalizeBatchAdvice(
-              withReturnedRefusalHint(
+            withReturnedRefusalHint(
+              name,
+              parsedData,
+              outcome.ok ? undefined : outcome.errorCode,
+              normalizeInputFailureAdvice(
                 name,
-                parsedData,
                 outcome.ok ? undefined : outcome.errorCode,
-                normalizeInputFailureAdvice(name, outcome.ok ? undefined : outcome.errorCode, normalizePointerAdvice(name, withoutDuplicateElements(name, data))),
+                normalizePointerAdvice(name, normalizeBatchAdvice(
+                  withoutDuplicateElements(name, data),
+                  dispatchOptions?.batchStep ? 'in_batch' : parsedData,
+                )),
               ),
-              dispatchOptions?.batchStep ? 'in_batch' : parsedData,
             ),
             observation?.ok === true
               ? 'observation'
@@ -2126,39 +2241,6 @@ export function createComputerMcpServer(
     );
   }
 
-  function isTextEntryStep(name: ComputerMcpToolName, parsedData: Record<string, unknown>): boolean {
-    return name === 'type_text'
-      || name === 'set_value'
-      || (name === 'press_key' && isPrintableKeyPress(parsedData))
-      || isPasteShortcut(name, parsedData);
-  }
-
-  function isPasteShortcut(name: ComputerMcpToolName, parsedData: Record<string, unknown>): boolean {
-    const strings = (value: unknown) => Array.isArray(value)
-      ? value.filter((item): item is string => typeof item === 'string')
-      : [];
-    const keys = name === 'hotkey'
-      ? strings(parsedData.keys)
-      : name === 'press_key' && typeof parsedData.key === 'string'
-        ? [parsedData.key, ...strings(parsedData.modifiers)]
-        : [];
-    const chord = new Set(normalizedHotkeyChord(keys).split('+'));
-    return (chord.has('v') && (chord.has('cmd') || chord.has('ctrl'))) || (chord.has('insert') && chord.has('shift'));
-  }
-
-  function isPrintableKeyPress(parsedData: Record<string, unknown>): boolean {
-    const key = typeof parsedData.key === 'string' ? parsedData.key : '';
-    if (key.length === 0) return false;
-    const modifiers = Array.isArray(parsedData.modifiers)
-      ? parsedData.modifiers
-          .filter((modifier): modifier is string => typeof modifier === 'string')
-          .map((modifier) => HOTKEY_ALIASES[modifier.trim().toLowerCase()] ?? modifier.trim().toLowerCase())
-      : [];
-    if (modifiers.includes('cmd') || modifiers.includes('win')) return false;
-    if (modifiers.includes('ctrl') && !modifiers.includes('alt')) return false;
-    return Array.from(key).length === 1 || key.trim().toLowerCase() === 'space';
-  }
-
   async function checkSecureField(
     name: ComputerMcpToolName,
     parsedData: Record<string, unknown>,
@@ -2183,13 +2265,13 @@ export function createComputerMcpServer(
         errorCode: 'SECURE_FIELD',
         data: {
           tool: name,
-          message: 'This element is a password field. Cindy does not let the agent type into password fields.',
+          message: SECURE_FIELD_MESSAGES.SECURE_FIELD,
           hint: 'Call request_input_handoff with this pid and window as target so the user fills it from their phone or another computer; leave the window as it is until it ends.',
         },
       },
       true,
     );
-    if (index !== undefined && snapshotTracker.isSecureElement(sessionId, pid, windowId, index, snapshotId)) {
+    if (snapshotTracker.isSecureElement(sessionId, pid, windowId, index, snapshotId)) {
       return secureRefusal();
     }
     if (index !== undefined && (batchStep === 'after_window_step' || (windowId === undefined && snapshotId === undefined)
@@ -2207,6 +2289,7 @@ export function createComputerMcpServer(
     let secure: boolean;
     try {
       secure = await deps.isSecureTarget({ pid, ...(point ? { point } : {}) });
+      if (typeof secure !== 'boolean') throw new Error('INPUT_HANDOFF_SECURE_PROBE_INVALID_RESPONSE');
     } catch (err) {
       deps.logger?.warn('secure-field probe failed; refusing text input fail-closed', {
         tool: name,
@@ -2220,7 +2303,7 @@ export function createComputerMcpServer(
           errorCode: 'SECURE_FIELD_CHECK_UNAVAILABLE',
           data: {
             tool: name,
-            message: 'Cindy could not verify whether the target is a password field, so text input was not sent.',
+            message: SECURE_FIELD_MESSAGES.SECURE_FIELD_CHECK_UNAVAILABLE,
             detail: err instanceof Error ? err.message : String(err),
             hint: 'Check Computer Use host status and permissions before retrying text input.',
           },
@@ -2270,8 +2353,15 @@ function withoutDuplicateElements(name: string, data: unknown): unknown {
   const markdown = (data as { tree_markdown?: unknown }).tree_markdown;
   if (typeof markdown !== 'string' || markdown.trim().length === 0) return data;
   if (!('elements' in data)) return data;
-  const { elements: _elements, ...rest } = data as Record<string, unknown>;
-  return rest;
+  const { elements, ...rest } = data as Record<string, unknown>;
+  if (!Array.isArray(elements)) return rest;
+  const links: Array<{ element_index: number; url: string }> = [];
+  for (const element of elements) {
+    if (Number.isInteger(element?.element_index) && typeof element.url === 'string' && element.url.length > 0) {
+      links.push({ element_index: element.element_index, url: element.url });
+    }
+  }
+  return links.length ? { ...rest, links } : rest;
 }
 
 function withAttachedReadAdvice(data: unknown, attached: 'observation' | 'postcheck' | undefined): unknown {

@@ -1,5 +1,6 @@
 import { acceptedAttachmentReplay } from '../attachmentReplay.js';
-import { replayContextRecoveryWithPorts, type ReplayContextRecoveryPorts } from '../contextRecoveryAssembly.js';
+import { contextRecoveryRebuilt, replayContextRecoveryWithPorts, type ReplayContextRecoveryPorts } from '../contextRecoveryAssembly.js';
+import { createWireNoteMemory } from '../wireNoteMemory.js';
 import { normalizeUserMessage } from '../normalizeAttachments.desktop.js';
 import { describe, expect, it, vi } from 'vitest';
 import { CODEX_COMPACTION_MODEL_UNAVAILABLE_REASON, CODEX_HISTORY_OVERSIZED_REASON, CONTEXT_OVERFLOW_REASON, UNSUPPORTED_REQUEST_OPTION_REASON } from '@cindy/maker-core';
@@ -367,7 +368,7 @@ describe('createContextOverflowRollover', () => {
       ),
       listMessages: vi.fn(async () => source),
       findLatestUser: vi.fn(async (): Promise<OverflowSourceMessage | null> => null),
-      findLatestRebuildMeta: vi.fn(async () => null),
+      findLatestRebuildMeta: vi.fn<ContextOverflowRolloverDeps['findLatestRebuildMeta']>(async () => null),
       getLiveSession: vi.fn(
         (): {
           instanceId?: string;
@@ -398,6 +399,89 @@ describe('createContextOverflowRollover', () => {
       log: { info: vi.fn(), warn: vi.fn() },
     };
   }
+
+  it.each(['cc', 'pi', 'acp', 'codex'])('limits invalid-image history recovery to Claude: %s', async agentKind => {
+    const source: OverflowSourceMessage[] = [
+      { clientId: 'first', role: 'user', createdAt: 1, content: 'FIRST_TEXT keep this request' },
+      { clientId: 'err', role: 'error', createdAt: 3, content: 'API Error: 400 The image data you provided does not represent a valid image.' },
+    ];
+    const original = JSON.stringify(source);
+    const deps = makeDeps(source, agentKind);
+    expect(await createContextOverflowRollover(deps).prepareUnhealthySession('s', undefined, true)).toBe(agentKind === 'cc');
+    if (agentKind === 'cc') {
+      expect(deps.commitRebuild).toHaveBeenCalledWith('s', expect.stringContaining('FIRST_TEXT keep this request'),
+        expect.objectContaining({ reason: 'native-session-recovery', expectedSdkSessionId: '/tmp/dead.jsonl' }), expect.any(AbortSignal));
+      expect(deps.setPendingHandoff.mock.calls[0]?.[1]).toContain('[Image recovery]');
+      expect(deps.replayUserMessage).not.toHaveBeenCalled();
+    } else {
+      expect(deps.commitRebuild).not.toHaveBeenCalled();
+    }
+    expect(JSON.stringify(source)).toBe(original);
+  });
+
+  it('does not rebuild Claude invalid-image history for a background preparation', async () => {
+    const deps = makeDeps([
+      { clientId: 'first', role: 'user', createdAt: 1, content: 'FIRST_TEXT' },
+      { clientId: 'err', role: 'error', createdAt: 3, content: 'API Error: 400 The image data you provided does not represent a valid image.' },
+    ], 'cc');
+    expect(await createContextOverflowRollover(deps).prepareUnhealthySession('s')).toBe(false);
+    expect(deps.closeSession).not.toHaveBeenCalled();
+    expect(deps.commitRebuild).not.toHaveBeenCalled();
+    expect(deps.setPendingHandoff).not.toHaveBeenCalled();
+  });
+
+  it.each([[3, 1, false], [4, 1, true], [3, 3, true]])('compares media errors with durable recovery metadata: %s / %s', async (createdAt, rowid, expected) => {
+    const deps = makeDeps([
+      { clientId: 'first', role: 'user', createdAt: 1, content: 'FIRST_TEXT' },
+      { clientId: 'err', role: 'error', createdAt: createdAt as number, rowid: rowid as number, content: 'API Error: 400 The image data you provided does not represent a valid image.' },
+    ], 'cc');
+    deps.findLatestRebuildMeta.mockResolvedValue({ createdAt: 3, rowid: 2, reason: 'native-session-recovery' });
+    expect(await createContextOverflowRollover(deps).prepareUnhealthySession('s', undefined, true)).toBe(expected);
+    expect(deps.commitRebuild).toHaveBeenCalledTimes(expected ? 1 : 0);
+  });
+
+  it('does not publish a media handoff if the recovery commit fails', async () => {
+    const deps = makeDeps([
+      { clientId: 'first', role: 'user', createdAt: 1, content: 'FIRST_TEXT' },
+      { clientId: 'err', role: 'error', createdAt: 3, content: 'API Error: 400 The image data you provided does not represent a valid image.' },
+    ], 'cc');
+    deps.commitRebuild.mockRejectedValueOnce(new Error('commit rejected'));
+    await expect(createContextOverflowRollover(deps).prepareUnhealthySession('s', undefined, true)).rejects.toThrow('commit rejected');
+    expect(deps.setPendingHandoff).not.toHaveBeenCalled();
+    expect(deps.replayUserMessage).not.toHaveBeenCalled();
+  });
+
+  it('cancels a media rebuild before commit and does not duplicate an in-flight preparation', async () => {
+    const deps = makeDeps([
+      { clientId: 'first', role: 'user', createdAt: 1, content: 'FIRST_TEXT' },
+      { clientId: 'err', role: 'error', createdAt: 3, content: 'API Error: 400 The image data you provided does not represent a valid image.' },
+    ], 'cc');
+    const rollover = createContextOverflowRollover(deps);
+    deps.closeSession.mockImplementationOnce(async () => {
+      expect(await rollover.prepareUnhealthySession('s', undefined, true)).toBe(false);
+      rollover.cancelRecovery('s');
+    });
+    await expect(rollover.prepareUnhealthySession('s', undefined, true)).rejects.toThrow();
+    expect(deps.closeSession).toHaveBeenCalledOnce();
+    expect(deps.commitRebuild).not.toHaveBeenCalled();
+    expect(deps.setPendingHandoff).not.toHaveBeenCalled();
+    expect(deps.replayUserMessage).not.toHaveBeenCalled();
+  });
+
+  it('retains the rejected original request and tool results while excluding the fresh outbound text', async () => {
+    const deps = makeDeps([
+      { clientId: 'first', role: 'user', createdAt: 1, content: 'FIRST_TEXT inspect the image then report' },
+      { clientId: 'tool', role: 'tool_result', createdAt: 2, content: 'COMPLETED_SIDE_EFFECT receipt 123' },
+      { clientId: 'err', role: 'error', createdAt: 3, content: 'API Error: 400 The image data you provided does not represent a valid image.' },
+      { clientId: 'fresh', role: 'user', createdAt: 1, content: 'NEW_TEXT continue safely' },
+    ], 'cc');
+    expect(await createContextOverflowRollover(deps).prepareUnhealthySession('s', 'fresh')).toBe(true);
+    const handoff = deps.setPendingHandoff.mock.calls[0]?.[1];
+    expect(handoff).toContain('FIRST_TEXT');
+    expect(handoff).toContain('COMPLETED_SIDE_EFFECT');
+    expect(handoff).not.toContain('NEW_TEXT');
+    expect(deps.replayUserMessage).not.toHaveBeenCalled();
+  });
 
   it.each([
     ['recoverable context overflow', { reason: CONTEXT_OVERFLOW_REASON, message: 'prompt is too long' }, true],
@@ -508,11 +592,11 @@ describe('createContextOverflowRollover', () => {
       ...deps,
       getRuntimeSession: () => undefined,
       needsSharedAccountIndexRebuild: () => true,
-      listReplayMessages: async () => [
+      listReplayMessages: async () => ({ complete: true, messages: [
         msg('user', 'Earlier turn', 'u1'),
         msg('assistant', 'Earlier reply', 'a1'),
         msg('user', 'Later message that must not be copied', 'u-later'),
-      ],
+      ] }),
     });
     await expect(rollover.prepareUnhealthySession('s1')).rejects.toThrow(SharedMemoryScrubBlockedError);
     await expect(rollover.prepareUnhealthySession('s1')).rejects.toThrow(SHARED_MEMORY_SCRUB_BLOCKED_MESSAGE);
@@ -643,7 +727,7 @@ describe('createContextOverflowRollover', () => {
 
   it('continues a direct companion image failure once without replaying a completed tool', async () => {
     const deps = makeDeps([
-      msg('user', 'save the game and then test it', 'u1'),
+      { ...msg('user', 'save the game and then test it', 'u1'), agentMeta: { sourceDevice: { deviceId: 'phone', platform: 'mobile' } } },
       { ...msg('tool_result', { fullText: 'Game saved successfully' }, 'r1'), toolUseId: 'write-1' },
     ]);
     deps.getSessionRow.mockResolvedValue({ ...await deps.getSessionRow(), source: 'bot', botRole: 'canonical', agentKind: 'codex' });
@@ -652,6 +736,7 @@ describe('createContextOverflowRollover', () => {
     expect(deps.replayUserMessage).toHaveBeenCalledWith('s1', CODEX_HISTORY_CONTINUE_MESSAGE, undefined,
       expect.objectContaining({ continueFromHistory: true, sourceUserClientId: 'u1' }));
     expect(deps.setPendingHandoff.mock.calls[0]![1]).toContain('Game saved successfully');
+    expect(deps.onRebuilt).toHaveBeenCalledExactlyOnceWith('s1');
     await expect(rollover.tryRecover('s1', { reason: 'codex_history_oversized' })).resolves.toBe(false);
     expect(deps.replayUserMessage).toHaveBeenCalledTimes(1);
   });
@@ -827,6 +912,19 @@ describe('createContextOverflowRollover', () => {
     expect(onHandoff.mock.calls[0]![1]).not.toContain('exact-interrupted-input');
     expect(deps.commitRebuild).toHaveBeenCalledWith('s1',
       expect.stringContaining('exact-interrupted-input'), expect.anything(), expect.any(AbortSignal));
+  });
+
+  it('commits the same account retry and full history that it hands to the running session', async () => {
+    const deps = makeDeps([msg('user', 'earlier goal', 'prior', 1),
+      msg('user', 'failed head', 'first', 2), msg('user', 'failed follower', 'second', 3)]);
+    await createContextOverflowRollover(deps).prepareNativeSessionRecovery('s1', 'retain-route', vi.fn(),
+      undefined, { accountSelection: true, replay: { retryClientId: 'attempt', sourceClientIds: ['first', 'second'] } });
+    const [, full, , replay] = deps.setPendingHandoff.mock.calls[0]!;
+    expect(full).toContain('failed follower');
+    expect(replay).toEqual({ userClientId: 'attempt', text: expect.stringContaining('earlier goal') });
+    expect(replay.text).not.toContain('failed');
+    expect(deps.commitRebuild).toHaveBeenCalledWith('s1', full,
+      expect.objectContaining({ accountReplay: replay }), expect.any(AbortSignal));
   });
 
   it('can restart a Bot before a native handle was ever created', async () => {
@@ -1453,6 +1551,27 @@ describe('createContextOverflowRollover', () => {
     expect(deps.replayUserMessage).toHaveBeenCalledWith('s1', '再做 B', undefined, { signal: expect.any(AbortSignal) });
   });
 
+  it.each(['phone', 'local', 'rejected'] as const)('remembers only accepted device notes on overflow replay: %s', async phase => {
+    const source = msg('user', 'retry', 'u2', 2);
+    if (phase !== 'local') source.agentMeta = { sourceDevice: { deviceId: 'phone-1', platform: 'mobile' } };
+    const deps = makeDeps([msg('user', 'earlier', 'u1', 1), source]);
+    const memory = createWireNoteMemory();
+    const onRebuilt: NonNullable<ContextOverflowRolloverDeps['onRebuilt']> = (id, origin) =>
+      contextRecoveryRebuilt({ getCoordinator: () => null, resetWireNotes: memory.reset }, id, origin);
+    deps.onRebuilt.mockImplementation(onRebuilt);
+    deps.replayUserMessage.mockResolvedValueOnce({ accepted: phase !== 'rejected' });
+    const rollover = createContextOverflowRollover(deps);
+    rollover.claim('s1');
+    expect(await rollover.tryRecover('s1', { reason: 'context-overflow', message: 'prompt too long' })).toBe(phase !== 'rejected');
+    if (phase === 'rejected') expect(deps.onRebuilt).not.toHaveBeenCalled();
+    if (phase === 'phone') expect(JSON.stringify(deps.replayUserMessage.mock.calls[0][2])).toContain('phone-1');
+    const back = memory.plan('s1', {}, { confirmedLocal: true });
+    if (phase === 'phone') expect(back.notes['client-environment']).toContain('切回本机');
+    else expect(back.notes).toEqual({});
+    back.commit();
+    expect(memory.plan('s1', {}, { confirmedLocal: true }).notes).toEqual({});
+  });
+
   it('rebuilds once, injects handoff, and wire-replays the same user content', async () => {
     const deps = makeDeps([
       msg('user', '先做 A', 'u1', 1),
@@ -1513,6 +1632,20 @@ describe('createContextOverflowRollover', () => {
     return { replayPorts, restoredIntent };
   }
 
+  it.each([[11, true], [10, false], [9, false]] as const)(
+    'checks the full replay boundary for a same-millisecond source with rowid %i', async (rowid, allowed) => {
+      const messages = [{ ...msg('user', 'Retained request.', 'receipt'), createdAt: 20, rowid }];
+      const deps = makeDeps(messages);
+      const rollover = createContextOverflowRollover({ ...deps, listReplayMessages: async () => ({
+        messages, complete: false, overflowCursor: { createdAt: 20, rowid: 10 },
+      }) });
+      expect(rollover.claim('s1')).toBe('claimed');
+      expect(await rollover.tryRecover('s1', { reason: 'context-overflow', message: 'prompt too long' })).toBe(allowed);
+      expect(deps.commitRebuild).toHaveBeenCalledTimes(allowed ? 1 : 0);
+      expect(deps.replayUserMessage).toHaveBeenCalledTimes(allowed ? 1 : 0);
+    },
+  );
+
   it('replays surviving text once after a cached history image has been cleaned', async () => {
     const url = 'cindy-media://blobs/' + 'a'.repeat(64) + '.png';
     const deps = makeDeps([msg('user', JSON.stringify({ text: 'retained text', images: [{ url }] }), 'accepted')]);
@@ -1547,13 +1680,16 @@ describe('createContextOverflowRollover', () => {
     return { deps, engine, buildCreateOptsWithStderr, replayUserMessage };
   }
 
-  it('continues an overflowed plugin engine task in a fresh session on the same engine', async () => {
+  it.each([
+    { reason: 'acp-request-failed', message: 'prompt is too long' },
+    { reason: CONTEXT_OVERFLOW_REASON, message: 'The input token count exceeds the maximum number of tokens allowed (1024).' },
+  ])('continues an overflowed plugin engine task in a fresh session on the same engine ($reason)', async error => {
     const { deps, engine, buildCreateOptsWithStderr, replayUserMessage } = pluginEngineOverflow();
     const runtime = { isTurnRunning: () => false, listBackgroundTasks: () => [] };
     const rollover = createContextOverflowRollover({ ...deps, replayUserMessage, getRuntimeSession: () => runtime });
     expect(rollover.claim('s1')).toBe('claimed');
 
-    await expect(rollover.tryRecover('s1', { reason: 'acp-request-failed', message: 'prompt is too long' })).resolves.toBe(true);
+    await expect(rollover.tryRecover('s1', error)).resolves.toBe(true);
 
     expect(deps.closeSession).toHaveBeenCalledExactlyOnceWith('s1');
     expect(deps.closeSession.mock.invocationCallOrder[0]!).toBeLessThan(deps.commitRebuild.mock.invocationCallOrder[0]!);
@@ -1564,6 +1700,23 @@ describe('createContextOverflowRollover', () => {
       agentKind: 'acp', providerId: PLUGIN_PROVIDER, model: 'deepseek-v4-pro', fastMode: false,
     }));
     expect(engine).toHaveBeenCalledOnce();
+  });
+
+  it.each(['external owner', 'already rebuilt'] as const)('does not replay a plugin input when recovery is blocked: %s', async mode => {
+    const { deps, engine, replayUserMessage } = pluginEngineOverflow();
+    const rollover = createContextOverflowRollover({
+      ...deps, replayUserMessage,
+      getRuntimeSession: () => ({ isTurnRunning: () => false }),
+      hasExternalRecoveryOwner: () => mode === 'external owner',
+      findLatestRebuildMeta: async () => mode === 'already rebuilt'
+        ? { reason: 'context-overflow', sourceUserClientId: 'accepted' }
+        : null,
+    });
+    rollover.claim('s1');
+    await expect(rollover.tryRecover('s1', { reason: CONTEXT_OVERFLOW_REASON })).resolves.toBe(false);
+    expect(deps.closeSession).not.toHaveBeenCalled();
+    expect(deps.commitRebuild).not.toHaveBeenCalled();
+    expect(engine).not.toHaveBeenCalled();
   });
 
   it('prepares a fresh plugin session for the IM owner to retry', async () => {
@@ -1726,6 +1879,7 @@ describe('createContextOverflowRollover', () => {
       expect(JSON.stringify(call?.[2])).toContain('[客户端说明]');
       expect(JSON.stringify(call?.[2])).toContain('phone-1');
       expect(call?.[3]).toMatchObject({ continueFromHistory: true, sourceCapabilitySelectionText: 'original text' });
+      expect(deps.onRebuilt).toHaveBeenCalledWith('s1', { replayedDeviceNote: expect.stringContaining('phone-1') });
     });
 
     it.each([{ instanceId: 'i2', generation: 1 }, { instanceId: 'i1', generation: 2 }])('keeps a fast replay failure after a new terminal aborts old recovery: %j', async next => {

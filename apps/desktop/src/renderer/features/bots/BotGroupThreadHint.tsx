@@ -1,5 +1,9 @@
 import { useEffect, useId, useRef, useState, useSyncExternalStore } from 'react';
-import { createGroupMentionDismissals, GROUP_MENTION_HINT_MS } from '@cindy/maker-shared/botGroupMentions';
+import {
+  createGroupMentionDismissals,
+  formatBotGroupMentionPreview,
+  GROUP_MENTION_HINT_MS,
+} from '@cindy/maker-shared/botGroupMentions';
 import { AtSign, ArrowUpRight, ChevronRight, MessagesSquare, X } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Tip } from '@/components/ui/tooltip';
@@ -60,31 +64,33 @@ export function MentionRow({ entry, onLocate, unread = true }: { entry: GroupMas
   const { t } = useTranslation();
   const [expanded, setExpanded] = useState(false);
   const replyId = useId();
+  const preview = formatBotGroupMentionPreview(entry.text);
+  const replyPreview = entry.reply ? formatBotGroupMentionPreview(entry.reply.text) : '';
   return (
-    <div className="border-b border-[var(--border-default)] px-2 py-2 last:border-b-0">
-      <div className="flex min-h-8 items-center gap-2 text-12">
-        <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
+    <div className="border-b border-[var(--border-default)] px-1 py-1.5 last:border-b-0">
+      <div className="flex min-h-6 items-center gap-2 px-1.5 text-12">
+        <span className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1.5 gap-y-0.5">
           {unread && <UnreadDot />}
           <span className="break-words font-medium text-[var(--text-primary)]">{entry.authorName}</span>
-          <span className="text-[var(--text-tertiary)]">{t(`bots.groupChat.mask.catchup.${entry.threadRootId ? 'thread' : 'main'}`)}</span>
+          <span className="text-11 text-[var(--text-tertiary)]">{t(`bots.groupChat.mask.catchup.${entry.threadRootId ? 'thread' : 'main'}`)}</span>
         </span>
         {entry.reply && <button type="button" data-mention-reply={entry.messageId} aria-expanded={expanded} aria-controls={replyId}
           onClick={() => setExpanded(value => !value)}
-          className={cn('flex min-h-8 shrink-0 items-center gap-1 rounded-lg text-12 text-[var(--text-secondary)] hover:text-[var(--text-primary)]', FOCUS)}>
+          className={cn('flex min-h-6 shrink-0 items-center gap-1 rounded-lg px-1.5 text-12 text-[var(--text-secondary)] transition-colors hover:bg-[var(--surface-hover)] hover:text-[var(--text-primary)]', FOCUS, 'focus-visible:ring-inset')}>
           <span>{t('bots.groupChat.mask.catchup.answered')}</span>
-          <ChevronRight size={12} aria-hidden className={cn('shrink-0', expanded && 'rotate-90')} />
+          <ChevronRight size={12} aria-hidden className={cn('shrink-0 transition-transform duration-[var(--motion-fast)]', expanded && 'rotate-90')} />
         </button>}
       </div>
       <button type="button" data-mention-message={entry.messageId} onClick={onLocate}
-        className={cn('flex min-h-8 w-full items-start gap-2 rounded-lg py-1 text-left hover:bg-[var(--surface-hover)]', FOCUS)}>
-        <span className="min-w-0 flex-1 break-words text-13 leading-normal text-[var(--text-primary)]">{entry.text}</span>
-        <ArrowUpRight size={13} aria-hidden className="mt-1 shrink-0 text-[var(--text-tertiary)]" />
+        className={cn('group mt-0.5 flex min-h-8 w-full items-start gap-2 rounded-lg px-1.5 py-1.5 text-left transition-colors hover:bg-[var(--surface-hover)]', FOCUS, 'focus-visible:ring-inset')}>
+        <span className="line-clamp-2 min-w-0 flex-1 break-words text-13 leading-[1.45] text-[var(--text-primary)] [overflow-wrap:anywhere]">{preview}</span>
+        <ArrowUpRight size={13} aria-hidden className="mt-0.5 shrink-0 text-[var(--text-tertiary)] transition-transform duration-[var(--motion-fast)] group-hover:-translate-y-0.5 group-hover:translate-x-0.5 group-hover:text-[var(--text-primary)]" />
       </button>
-      {entry.reply && <div id={replyId} hidden={!expanded} className="mb-1 mt-2 space-y-1.5 border-l border-[var(--border-default)] py-1 pl-3">
+      {entry.reply && <div id={replyId} hidden={!expanded} className="mx-1.5 mb-1 mt-1.5 space-y-1.5 border-l border-[var(--border-default)] py-1 pl-3">
         <div className="flex items-center gap-1.5 text-12 font-medium text-[var(--text-secondary)]">
           <BotAvatar bot={entry.reply.companion} size="xs" /><span>{entry.reply.companion.name}</span>
         </div>
-        <p className="break-words text-13 leading-normal text-[var(--text-secondary)]">{entry.reply.text}</p>
+        <p className="line-clamp-4 break-words text-13 leading-[1.45] text-[var(--text-secondary)] [overflow-wrap:anywhere]">{replyPreview}</p>
       </div>}
     </div>
   );

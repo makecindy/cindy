@@ -4,7 +4,12 @@ import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { DEFAULT_APPEARANCE_SETTINGS, normalizeAppearanceSettings } from '../../shared/appearanceSettings.js';
 import { createBlobStore } from '../cindy-media/blobStore.js';
-import { createCompanionWallpaperCommands, createProfileWallpaperLock } from '../companionWallpaperCommandsCore.js';
+import {
+  createCompanionWallpaperCommands,
+  createProfileWallpaperLock,
+  deliverCompanionWallpaperHostPush,
+} from '../companionWallpaperCommandsCore.js';
+import { COMPANION_WALLPAPERS_CHANGED_CHANNEL } from '../../shared/companionWallpapers.js';
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
 import { createCompanionWallpaperStore, createWallpaperSettingsOwner } from '../wallpaperSettingsOwnerCore.js';
 
@@ -95,4 +100,132 @@ it('checks write admission before recycling and separates a committed reply from
   held = false;
   await command('delete-entry', 'one', undefined, writable, check);
   expect(recycle).toHaveBeenCalledOnce();
+});
+
+it('returns the normalized deletion snapshot without relying on a subsequent file read', async () => {
+  const { owner } = setup();
+  const drop = (key: string) => owner.companion('delete-entry', key, undefined, check, check);
+  expect(await drop('missing')).toEqual({});
+  write('companion-wallpapers', { entries: {
+    buddy: { wallpaperId: 'cindy-studio' }, gone: { wallpaperId: 'dune-dawn' },
+    ['__proto__']: { wallpaperId: 'dune-dawn' },
+  } });
+  const snapshot = await drop('gone');
+  expect(await drop('buddy')).toEqual({});
+  expect(fs.existsSync(file('companion-wallpapers'))).toBe(false);
+  expect(snapshot).toEqual({
+    buddy: {
+      wallpaperId: 'cindy-studio',
+      wallpaperOverlay: DEFAULT_APPEARANCE_SETTINGS.wallpaperOverlay,
+      wallpaperMotion: 'static',
+    },
+  });
+});
+
+it('delivers companion wallpaper host pushes to same-owner trusted windows and isolates tool windows, switched accounts, old generations, signed-out state and closing windows', () => {
+  const ownerA = { dataOwnerId: 'owner-a', ownerGeneration: 3 };
+  let active: { dataOwnerId: string | null; ownerGeneration: number } | null = ownerA;
+  const makeWindow = (trusted: boolean, throwOnSend = false) => ({
+    trusted,
+    webContents: {
+      send: vi.fn(() => {
+        if (throwOnSend) throw new Error('window closed');
+      }),
+    },
+  });
+
+  const w1 = makeWindow(true);
+  const w2 = makeWindow(true);
+  const toolWindow = makeWindow(false);
+  const closing = makeWindow(true, true);
+
+  expect(deliverCompanionWallpaperHostPush({
+    payload: { buddy: { wallpaperId: 'cindy-studio' } },
+    ownerStamp: ownerA,
+    windows: [w1, closing, toolWindow, w2],
+    isTrusted: win => win.trusted,
+    currentOwner: () => active,
+  })).toBe(2);
+  const expectedMap = {
+    buddy: {
+      wallpaperId: 'cindy-studio',
+      wallpaperOverlay: DEFAULT_APPEARANCE_SETTINGS.wallpaperOverlay,
+      wallpaperMotion: 'static',
+    },
+  };
+  expect(w1.webContents.send).toHaveBeenCalledWith(COMPANION_WALLPAPERS_CHANGED_CHANNEL, expectedMap);
+  expect(w2.webContents.send).toHaveBeenCalledWith(COMPANION_WALLPAPERS_CHANGED_CHANNEL, expectedMap);
+  expect(toolWindow.webContents.send).not.toHaveBeenCalled();
+
+  w1.webContents.send.mockClear();
+  w2.webContents.send.mockClear();
+  for (const stale of [
+    { dataOwnerId: 'owner-b', ownerGeneration: 3 },
+    { dataOwnerId: 'owner-a', ownerGeneration: 2 },
+    { dataOwnerId: null, ownerGeneration: 3 },
+    undefined,
+  ]) {
+    expect(deliverCompanionWallpaperHostPush({
+      payload: { buddy: { wallpaperId: 'dune-dawn' } },
+      ownerStamp: stale,
+      windows: [w1, w2],
+      isTrusted: win => win.trusted,
+      currentOwner: () => active,
+    })).toBe(0);
+  }
+  expect(w1.webContents.send).not.toHaveBeenCalled();
+  expect(w2.webContents.send).not.toHaveBeenCalled();
+
+  active = null;
+  expect(deliverCompanionWallpaperHostPush({
+    payload: {},
+    ownerStamp: ownerA,
+    windows: [w1],
+    isTrusted: win => win.trusted,
+    currentOwner: () => active,
+  })).toBe(0);
+
+  active = { dataOwnerId: null, ownerGeneration: 4 };
+  expect(deliverCompanionWallpaperHostPush({
+    payload: {},
+    ownerStamp: active,
+    windows: [w1],
+    isTrusted: win => win.trusted,
+    currentOwner: () => active,
+  })).toBe(0);
+
+  active = ownerA;
+  expect(deliverCompanionWallpaperHostPush({
+    payload: null,
+    ownerStamp: ownerA,
+    windows: [w1],
+    isTrusted: win => win.trusted,
+    currentOwner: () => active,
+  })).toBe(0);
+  expect(deliverCompanionWallpaperHostPush({
+    payload: ['invalid'],
+    ownerStamp: ownerA,
+    windows: [w1],
+    isTrusted: win => win.trusted,
+    currentOwner: () => active,
+  })).toBe(0);
+
+  const midSwitchFirst = {
+    trusted: true,
+    webContents: {
+      send: vi.fn(() => {
+        active = { dataOwnerId: 'owner-b', ownerGeneration: 4 };
+      }),
+    },
+  };
+  const midSwitchSecond = makeWindow(true);
+  expect(deliverCompanionWallpaperHostPush({
+    payload: {},
+    ownerStamp: ownerA,
+    windows: [midSwitchFirst, midSwitchSecond],
+    isTrusted: win => win.trusted,
+    currentOwner: () => active,
+  })).toBe(1);
+  expect(midSwitchFirst.webContents.send).toHaveBeenCalledWith(COMPANION_WALLPAPERS_CHANGED_CHANNEL, {});
+  expect(midSwitchSecond.webContents.send).not.toHaveBeenCalled();
 });

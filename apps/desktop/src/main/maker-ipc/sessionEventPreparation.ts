@@ -1,3 +1,4 @@
+import { ACP_ACTION_REQUIRED_REASON } from '@cindy/maker-shared/error-redaction';
 import { acpHostProviderIdFromProviderId } from '@cindy/maker-core';
 import { activeOwnerScopeKey } from '../appSessionState.js';
 import { beginRouteObservation, observeRouteEvent } from '../model-groups/routeQuality.js';
@@ -134,7 +135,7 @@ export interface PrepareSessionEventDeps extends InteractionDismissedDeps {
     event: AgentEvent,
   ) => boolean;
   readonly isGatewayProxyTokenRecoveryErrorEvent: (sessionId: string, event: AgentEvent) => boolean;
-  readonly wireNoteMemory?: { reset(sessionId: string): void };
+  readonly wireNoteMemory?: { compact(sessionId: string): void };
   readonly turnNotificationRegistry?: Pick<
     TurnNotificationRegistry,
     'isSilenced' | 'hasQuietArchivePending' | 'bindTurnGeneration'
@@ -149,7 +150,7 @@ export function prepareSessionEvent(
 ) {
   if (event.hostProjection) return;
   if (event.type === 'turn_diff') return;
-  if (event.type === 'compact_boundary') deps.wireNoteMemory?.reset(session.id);
+  if (event.type === 'compact_boundary') deps.wireNoteMemory?.compact(session.id);
   if (
     event.turnScope === 'background' &&
     Object.prototype.hasOwnProperty.call(event, 'backgroundTurnStartedAt') &&
@@ -448,8 +449,10 @@ export function prepareSessionEvent(
       });
     isPlannedUpgradeClose =
       errData?.reason === 'remote_daemon_closed' && isCcMgrUpgradeInFlight(session.id);
-    isRemoteAuthRetry = deps.isRemoteAuthRetryErrorEvent(session, event);
-    isGatewayProxyTokenRecovery = deps.isGatewayProxyTokenRecoveryErrorEvent(session.id, event);
+    if (errData?.reason !== ACP_ACTION_REQUIRED_REASON) {
+      isRemoteAuthRetry = deps.isRemoteAuthRetryErrorEvent(session, event);
+      isGatewayProxyTokenRecovery = deps.isGatewayProxyTokenRecoveryErrorEvent(session.id, event);
+    }
     if (isPlannedUpgradeClose) {
       deps.agentInputCoordinatorHolder?.noteSuppressedTerminalError(session.id, {
         generation: event.sessionTurnGeneration,

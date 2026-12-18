@@ -18,6 +18,9 @@ import {
   DevicePeerUpdateBanner,
 } from '@/device-link/DeviceLiveStatusCard';
 import { DeviceInformationNativeList } from '@/device-link/DeviceInformationNativeList';
+import { formatDeviceConnectionSummary } from '@/device-link/DeviceConnectionCard';
+import { NO_DEVICE_CONNECTIONS } from '@/device-link/deviceManagementConnection';
+import { useDeviceConnectionReadings } from '@/device-link/useDeviceConnectionReadings';
 import { AgentNetUpgradeBanner } from '@/device-link/AgentNetUpgradeBanner';
 import { useAgentNetUpgradePrompt } from '@/device-link/useAgentNetUpgradePrompt';
 import { DeviceIconEditorSheet } from '@/device-link/DeviceIconEditorSheet';
@@ -29,6 +32,7 @@ import {
   formatPowerStatus,
   resolveLiveDeviceBusy,
 } from '@/device-link/machineStatusPresentation';
+import { isDesktopDevicePlatform } from '@/device-link/machineStatusPresentation';
 import { useDeviceLink } from '@/device-link/DeviceLinkContext';
 import { PeerUpdateConfirmModal } from '@/device-link/PeerUpdateConfirmModal';
 import { useRevokedDevices } from '@/device-link/revokedDevicesStore';
@@ -94,7 +98,7 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
   const { apiFetch } = useAuth();
   const focused = useIsFocused();
   const manager = useDeviceManagement(apiFetch, focused, 'management');
-  const { status: linkStatus } = useDeviceLink();
+  const { status: linkStatus, getPresenceAvailability, getDeviceConnections } = useDeviceLink(deviceId);
   const revoked = useRevokedDevices();
   const unresponsiveDevices = useUnresponsiveDevices();
   const deviceUnresponsive = !!deviceId && unresponsiveDevices.has(deviceId);
@@ -106,11 +110,28 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
   const push = useGuardedPush();
   const back = useCallback(() => goBackGuarded(router), [router]);
 
-  const device = manager.devices.find((item) => item.deviceId === deviceId);
+  const listedDevice = manager.devices.find((item) => item.deviceId === deviceId);
+  const peerOnline = getPresenceAvailability?.(deviceId);
+  const device = listedDevice && Platform.OS === 'ios' && peerOnline === true && !listedDevice.online
+    ? { ...listedDevice, online: true }
+    : listedDevice;
   const presentation = device
     ? toDeviceListItem(device, Date.now(), revoked)
     : null;
   const canOpen = presentation?.canOpen === true;
+  const hasDeviceConnections = typeof getDeviceConnections === 'function';
+  const connectionIds = useMemo(
+    () => (device?.online && hasDeviceConnections ? [device.deviceId] : []),
+    [device?.deviceId, device?.online, hasDeviceConnections],
+  );
+  const readConnections = useCallback(
+    (ids: readonly string[]) => (typeof getDeviceConnections === 'function' ? getDeviceConnections(ids) : NO_DEVICE_CONNECTIONS),
+    [getDeviceConnections],
+  );
+  const connections = useDeviceConnectionReadings(focused, connectionIds, readConnections);
+  const connectionSummary = device && hasDeviceConnections
+    ? formatDeviceConnectionSummary(t, connections.get(device.deviceId), device.online)
+    : null;
 
   const monitoring = useSingleDeviceLiveMonitoring(device, canOpen, focused);
   const liveReady = monitoring.statusEligible && monitoring.statusEntry?.kind === 'ready';
@@ -167,7 +188,8 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
   }, [device, liveStatus, monitoring.updateEntry]);
 
   const onConfirmUpdate = useCallback(async () => {
-    if (!updateTarget || updateSubmitting) return;
+    if (!updateTarget || updateSubmitting || !canOpen || linkStatus !== 'online'
+      || updateTarget.deviceId !== deviceId) return;
     const target = updateTarget;
     setUpdateSubmitting(true);
     setUpdateModalError(null);
@@ -183,24 +205,27 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
       );
       if (result.ok) {
         setUpdateTarget(null);
-        setUpdateFeedback(
-          t(
-            result.state === 'relaunching'
-              ? 'devices.management.peerUpdate.feedback.relaunching'
-              : 'devices.management.peerUpdate.feedback.started',
-            { name: target.deviceName, version: result.targetVersion },
-          ),
-        );
-      } else if (isStalePeerUpdateTarget(result)) {
+        if (Platform.OS !== 'ios') {
+          setUpdateFeedback(
+            t(
+              result.state === 'relaunching'
+                ? 'devices.management.peerUpdate.feedback.relaunching'
+                : 'devices.management.peerUpdate.feedback.started',
+              { name: target.deviceName, version: result.targetVersion },
+            ),
+          );
+        }
+      } else if (Platform.OS === 'ios' || isStalePeerUpdateTarget(result)) {
         setUpdateTarget(null);
         setUpdateFeedback(peerUpdateErrorMessage(result, target.deviceName, t));
+        if (Platform.OS === 'ios' && !isStalePeerUpdateTarget(result)) void monitoring.checkUpdate();
       } else {
         setUpdateModalError(peerUpdateErrorMessage(result, target.deviceName, t));
       }
     } finally {
       setUpdateSubmitting(false);
     }
-  }, [monitoring, t, updateSubmitting, updateTarget]);
+  }, [canOpen, deviceId, linkStatus, monitoring, t, updateSubmitting, updateTarget]);
 
   const unknown = t('devices.management.unknown');
   const isLiveBusy = resolveLiveDeviceBusy(liveStatus, presentation?.state === 'busy');
@@ -226,16 +251,22 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
 
   const idleLabel = liveStatus ? formatIdleStatus(liveStatus.idleSeconds, t) : null;
   const powerLabel = liveStatus ? formatPowerStatus(liveStatus.onBattery, t) : null;
-  const heroStatusText = device?.online
-    ? [
-        idleLabel ?? (presentation?.statusLabel ?? t('devices.management.currentlyOnline')),
-      ].join(' · ')
+  const statusText = device?.online
+    ? idleLabel ?? presentation?.statusLabel ?? t('devices.management.currentlyOnline')
     : presentation?.state === 'offline'
       ? `${presentation.statusLabel} · ${presentation.statusDetail}`
       : presentation?.statusLabel ?? unknown;
 
+  const showingSavedDetails = device && manager.transientError;
+  const heroStatusText = showingSavedDetails
+    ? `${statusText} · ${t('devices.management.savedDetails')}`
+    : statusText;
+
   const specFields: Array<[string, string, string?]> = [];
   if (device) {
+    if (connectionSummary) {
+      specFields.push(['connection', connectionSummary, t('settings.connection.title')]);
+    }
     if (!liveReady) {
       if (device.deviceInfo?.cpuLabel) {
         specFields.push(['cpu', device.deviceInfo.cpuLabel]);
@@ -324,10 +355,34 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
   }, [deviceId, deviceName, push]);
   const openProviderShares = () => push({ pathname: '/provider-shares', params: { deviceId } });
   const openMcpServers = () => push({ pathname: '/settings/mcp', params: { deviceId } });
-  const onCheckUpdateAgain = () => {
+  const pageError = showingSavedDetails ? null : manager.error;
+  const liveUnavailable = monitoring.statusEntry?.kind === 'unavailable';
+  const onRetry = () => {
+    if (!manager.loading && (manager.error || linkStatus !== 'online')) void manager.refresh();
+    if (liveUnavailable) void monitoring.refreshStatus();
+    if (monitoring.updateEntry?.kind === 'unavailable') {
+      setUpdateFeedback(null);
+      void monitoring.checkUpdate();
+    }
+  };
+  const onCheckUpdateAgain = pageError || liveUnavailable ? undefined : () => {
     setUpdateFeedback(null);
+    if (!monitoring.updateEligible || linkStatus !== 'online') {
+      void onNativeRefresh();
+      return;
+    }
+    if (showingSavedDetails) void manager.refresh();
     void monitoring.checkUpdate();
   };
+  const liveSection = monitoring.statusEligible ? (
+    <DeviceLiveStatusSection
+      cpuModel={device?.deviceInfo?.cpuLabel}
+      entry={monitoring.statusEntry}
+      onRetry={pageError ? undefined : onRetry}
+      refreshing={monitoring.refreshingStatus}
+      showHeader={Platform.OS !== 'ios'}
+    />
+  ) : null;
 
   const remoteDesktopLabel = t('remoteDesktop.title');
   const remoteDesktopAction = canOpen ? {
@@ -364,13 +419,13 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
       {manager.loading && !device ? (
         <ActivityIndicator color={colors.textSecondary} style={styles.loading} />
       ) : null}
-      {manager.error ? (
-        <ErrorNotice accessibilityRole="alert" style={styles.errorBlock} message={manager.error}>
+      {pageError ? (
+        <ErrorNotice accessibilityRole="alert" style={styles.errorBlock} message={pageError}>
           <MainWindowActionButton
             action={{
               busy: manager.loading,
               label: t('devices.management.retry'),
-              onPress: manager.refresh,
+              onPress: onRetry,
               testID: 'deviceInformation.retry',
             }}
             style={styles.retryButton}
@@ -393,32 +448,24 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
           onImportSessions={canOpen ? openImportSessions : null}
           onOpenProviderShares={canOpen ? openProviderShares : null}
           onOpenMcpServers={canOpen ? openMcpServers : null}
-          update={monitoring.updateEligible ? {
+          update={!device.isSelf && isDesktopDevicePlatform(device.platform) ? {
             entry: monitoring.updateEntry,
             feedback: updateFeedback,
+            blocked: !monitoring.peerAvailable ? t('devices.management.peerUpdate.computerOffline') : !canOpen ? statusText : linkStatus !== 'online'
+              ? t('devices.management.peerUpdate.checkFailed')
+              : !monitoring.updateEligible ? t('devices.management.peerUpdate.unsupported') : null,
+            onCheckAgain: onCheckUpdateAgain,
+            policy: monitoring.updatePolicy,
+            onSavePolicy: monitoring.saveUpdatePolicy,
             submitting: updateSubmitting,
             onRequestUpdate,
           } : null}
           agentNetUpgrade={agentNetUpgradeBanner}
-          liveStatus={monitoring.statusEligible ? {
-            content: (
-              <DeviceLiveStatusSection
-                cpuModel={device.deviceInfo?.cpuLabel}
-                entry={monitoring.statusEntry}
-                onRefresh={() => void monitoring.refreshStatus()}
-                refreshing={monitoring.refreshingStatus}
-                showHeader={false}
-              />
-            ),
-            canRefresh: monitoring.statusEntry?.kind !== 'update-required',
-            refreshing: monitoring.refreshingStatus,
-            onRefresh: () => void monitoring.refreshStatus(),
-          } : null}
+          liveStatus={liveSection}
           appVersion={{
             value: device.appVersion ?? unknown,
             eligible: monitoring.updateEligible,
             entry: monitoring.updateEntry,
-            onCheckAgain: onCheckUpdateAgain,
             onRequestUpdate,
           }}
           fields={specFields.map(([key, value, label]) => ({
@@ -460,7 +507,7 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
                 {heroSubtitle}
               </Text>
               <View style={styles.heroMetaRow}>
-                <Text numberOfLines={1} style={styles.heroMetaText}>
+                <Text numberOfLines={2} style={styles.heroMetaText}>
                   {heroStatusText}
                 </Text>
                 {powerLabel ? (
@@ -497,14 +544,7 @@ function DeviceInformationContent({ deviceId }: { deviceId: string }) {
 
           {agentNetUpgradeBanner}
 
-          {monitoring.statusEligible ? (
-            <DeviceLiveStatusSection
-              cpuModel={device.deviceInfo?.cpuLabel}
-              entry={monitoring.statusEntry}
-              onRefresh={() => void monitoring.refreshStatus()}
-              refreshing={monitoring.refreshingStatus}
-            />
-          ) : null}
+          {liveSection}
 
           <SettingsGroup title={t('devices.management.systemSection')}>
             <DeviceAppVersionRow

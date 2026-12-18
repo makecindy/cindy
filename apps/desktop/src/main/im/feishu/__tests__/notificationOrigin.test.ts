@@ -6,6 +6,7 @@ const mocks = vi.hoisted(() => ({
   session: { workingDir: '/tmp/task', status: 'active' } as Record<string, unknown>,
   input: null as null | { agentMeta: string },
   activeLink: null as null | { botId: string; role?: string; routeKey?: string },
+  channelLinks: [] as Array<{ routeKey?: string | null }>,
   where: vi.fn(),
 }));
 vi.mock('../../../logger', () => ({ createLogger: () => ({ info: vi.fn(), error: vi.fn() }) }));
@@ -31,11 +32,16 @@ vi.mock('../../../localDb/client/current', () => ({
       } }),
       where: (condition: unknown) => {
       mocks.where(condition);
-      return { limit: async () => table.id === 'input' ? (mocks.input ? [mocks.input] : []) : table.id ? [mocks.session] : mocks.origin ? [mocks.origin] : [] };
+      return { limit: async () => table.id === 'input'
+        ? (mocks.input ? [mocks.input] : [])
+        : table.id === 'link'
+          ? mocks.channelLinks
+          : table.id ? [mocks.session] : mocks.origin ? [mocks.origin] : [] };
     } }) }),
   } }),
 }));
 import { activateImAccountBoundary, deactivateImAccountBoundary } from '../../accountBoundary';
+import { officialCompanionLane } from '../../../hook-control/officialCompanionLane';
 import { readChannelReplyInput } from '../../shared/replyInput';
 import { hasFeishuOutputAssociation, readFeishuReplyInput, resolveFeishuReplyInput, resolveFeishuNotificationReply, sendFeishuSessionNotification } from '../notificationOrigin';
 
@@ -53,6 +59,7 @@ const event = {
 beforeEach(() => {
   vi.clearAllMocks();
   mocks.activeLink = null;
+  mocks.channelLinks = [];
   activateImAccountBoundary();
   mocks.origin = { sessionId: 'original' };
   mocks.input = null;
@@ -156,6 +163,20 @@ describe('Feishu notification origins', () => {
     await expect(hasFeishuOutputAssociation('original')).resolves.toBe(false);
     await expect(hasFeishuOutputAssociation('original', { includeNotifications: true })).resolves.toBe(true);
     mocks.session = { ...mocks.session, source: 'feishu' };
+    await expect(hasFeishuOutputAssociation('original')).resolves.toBe(true);
+  });
+
+  it('ignores official Feishu hook companion lanes while preserving self-built Feishu lanes', async () => {
+    mocks.session = { workingDir: '/tmp/task', status: 'active', source: 'bot' };
+    mocks.channelLinks = [
+      { routeKey: officialCompanionLane('feishu', 'feishu:topic:cli_official:oc_chat:om_root:ou_owner:g1').routeKey },
+    ];
+    await expect(hasFeishuOutputAssociation('original')).resolves.toBe(false);
+
+    mocks.channelLinks = [{ routeKey: 'im:feishu:official:not-a-valid-hash' }];
+    await expect(hasFeishuOutputAssociation('original')).resolves.toBe(true);
+
+    mocks.channelLinks = [{ routeKey: 'im:feishu:cli_bot:g:oc_chat' }];
     await expect(hasFeishuOutputAssociation('original')).resolves.toBe(true);
   });
 

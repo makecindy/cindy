@@ -4,13 +4,27 @@ import { act, cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { REMOTE_DESKTOP_CHANNEL } from '@cindy/device-link';
 import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataOwnerGeneration';
-import { getRemoteDesktopProbeHub, type RemoteDesktopProbeApi } from '../remoteDesktopProbeCache';
+import {
+  getRemoteDesktopProbeHub,
+  remoteDesktopAvailabilityError,
+  RETRYABLE_PROBE_REASONS,
+  type RemoteDesktopProbeApi,
+} from '../remoteDesktopProbeCache';
 import i18n from '@/i18n';
 import { revokedDevicesStore } from '@/features/device-link/revokedDevicesStore';
 import { unresponsiveDevicesStore } from '@/features/device-link/unresponsiveDevicesStore';
 import { toast } from '@/lib/toast';
 import { ContentHeader } from '@/components/layout/ContentHeader';
 import { TaskRemoteDesktopButton } from '../TaskRemoteDesktopButton';
+
+it('allows retry after a secure transport refusal and keeps the old-version hint for unsupported channels', () => {
+  const reason = remoteDesktopAvailabilityError(
+    new Error('[DEVICE_LINK_CHANNEL_NOT_ALLOWED] Encrypted transport required'),
+  );
+  expect(reason).toBe('remoteDesktop.encryptionRequired');
+  expect(RETRYABLE_PROBE_REASONS.has(reason)).toBe(true);
+  expect(remoteDesktopAvailabilityError(new Error('[CHANNEL_NOT_ALLOWED] unsupported'))).toBe('remoteDesktop.upgrade');
+});
 
 const fixture = vi.hoisted(() => ({
   devices: [] as DeviceLinkDeviceView[] | null,

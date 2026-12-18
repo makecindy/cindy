@@ -3,7 +3,14 @@ import { readToLength } from '../utils/readBoundedFile.js';
 
 import { getDbClient } from '../localDb/client/current.js';
 import type { SessionImportTransactionArgs } from '../localDb/client/tx/types.js';
-import { bindImportAttachment, currentImportRequest, importRuntime } from './sessionImportOwnership.js';
+import {
+  assertImportExecutionCurrent,
+  bindImportAttachment,
+  currentImportRequest,
+  ImportAdmissionError,
+  importRuntime,
+  type BoundImportAttachment,
+} from './sessionImportOwnership.js';
 import { createLogger } from '../logger.js';
 import { capImportedToolResultContent } from '../../shared/toolResultPersistCap.js';
 import type { NormalizedImage, NormalizedMessage } from './types.js';
@@ -34,47 +41,105 @@ function normalizeMime(raw: string): string | null {
   return IMAGE_EXT[mime] ? mime : null;
 }
 
-async function ingestImage(image: NormalizedImage, sessionId: string, name: string): Promise<{ url: string; mimeType: string; originalName: string } | null> {
+function safeErrorCode(err: unknown): string {
+  const code = (err as { code?: unknown } | null)?.code;
+  return typeof code === 'string' && /^[A-Z0-9_]+$/.test(code) ? code : 'skipped';
+}
+
+function isImportAuthorityError(err: unknown): boolean {
+  if (err instanceof ImportAdmissionError) return true;
+  const code = (err as { code?: unknown } | null)?.code;
+  return code === 'PRECONDITION_FAILED' || code === 'OWNER_CHANGED' || code === 'PROFILE_HELD' || code === 'PERMISSION_DENIED';
+}
+
+async function ingestImage(
+  image: NormalizedImage,
+  sessionId: string,
+  name: string,
+  beforeWrite?: () => void,
+): Promise<{ url: string; mimeType: string; originalName: string } | null> {
   const mimeType = normalizeMime(image.mimeType);
   if (!mimeType) return null;
-  const attachment = !image.base64Data && image.filePath ? bindImportAttachment(image.filePath) : undefined;
+  let attachment: BoundImportAttachment | null | undefined;
+  let pathResolved = false;
   try {
     let buffer: Buffer;
     if (image.base64Data) {
+      beforeWrite?.();
+      currentImportRequest()?.preSend();
+      assertImportExecutionCurrent();
       const data = image.base64Data.replace(/\s/g, '');
       if (Math.floor((data.length * 3) / 4) > MAX_IMAGE_BYTES) return null;
       buffer = Buffer.from(data, 'base64');
-    } else if (attachment) {
+    } else if (image.filePath) {
+      beforeWrite?.();
       currentImportRequest()?.preSend();
-      const file = await fsp.open(attachment.path(), constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
+      attachment = bindImportAttachment(image.filePath);
+      if (!attachment) return null;
+      const target = attachment.path();
+      pathResolved = true;
+      const file = await fsp.open(target, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0));
       try {
         const opened = await file.stat({ bigint: true });
+        beforeWrite?.();
         currentImportRequest()?.preSend();
         const named = lstatSync(attachment.path(), { bigint: true });
         if (!named.isFile() || !opened.ino || named.dev !== opened.dev || named.ino !== opened.ino || opened.size > MAX_IMAGE_BYTES) return null;
         buffer = await readToLength(file, Number(opened.size));
         if (buffer.length !== Number(opened.size)) return null;
       } finally { await file.close(); }
+      beforeWrite?.();
       attachment.path();
     } else {
       return null;
     }
     if (buffer.byteLength === 0) return null;
     const media = await (await importRuntime()).media();
+    beforeWrite?.();
     const request = currentImportRequest();
     request?.preSend();
+    assertImportExecutionCurrent();
+    const bound = attachment;
+    const boundAssertAuthorized = bound?.assertAuthorized;
+    const checkAttachment = bound && boundAssertAuthorized ? () => boundAssertAuthorized.call(bound) : undefined;
+    checkAttachment?.();
+    const assertStillValid = request
+      ? (checkAttachment
+        ? () => {
+          request.preSend();
+          checkAttachment();
+        }
+        : request.preSend)
+      : undefined;
     const db = request?.dbClient;
+    const baseScope = request ? media.capture(request.owner) : undefined;
+    const refCompensationScope = baseScope && assertStillValid && checkAttachment
+      ? {
+        ...baseScope,
+        assertStillValid() {
+          baseScope.assertStillValid();
+          assertStillValid();
+        },
+      }
+      : baseScope;
     const written = await media.ingest({
       buffer,
       mimeType,
       refs: [{ refKind: 'import', refId: sessionId, originKind: 'user' }],
-      ...(request && { assertStillValid: request.preSend, refCompensationScope: media.capture(request.owner) }),
-    }, request && (db?.drizzleWithPreSend?.(request.preSend) ?? db?.drizzle), db?.drizzle);
+      ...(request && { assertStillValid, refCompensationScope }),
+    }, request && (assertStillValid && db?.drizzleWithPreSend ? db.drizzleWithPreSend(assertStillValid) : db?.drizzle), db?.drizzle);
     return { url: written.url, mimeType, originalName: `${name}${IMAGE_EXT[mimeType]}` };
   } catch (err) {
+    beforeWrite?.();
     currentImportRequest()?.preSend();
-    attachment?.path();
-    log.debug('imported image skipped', { error: err instanceof Error ? err.message : String(err) });
+    assertImportExecutionCurrent();
+    if (attachment?.assertAuthorized) {
+      attachment.assertAuthorized();
+    } else if (attachment && !pathResolved) {
+      throw err;
+    }
+    if (isImportAuthorityError(err)) throw err;
+    log.debug('imported image skipped', { code: safeErrorCode(err) });
     return null;
   } finally { attachment?.close(); }
 }
@@ -83,12 +148,13 @@ async function toRow(
   m: NormalizedMessage,
   sessionId: string,
   agentKind: string | null,
+  beforeWrite?: () => void,
 ): Promise<MessageRow> {
   let content: unknown = m.content;
   if (m.role === 'user') {
     const images = [];
     for (const [i, image] of (m.images ?? []).entries()) {
-      const ref = await ingestImage(image, sessionId, `imported-${m.key}-${i}`);
+      const ref = await ingestImage(image, sessionId, `imported-${m.key}-${i}`, beforeWrite);
       if (ref) images.push(ref);
     }
     const text = typeof m.content === 'string' ? m.content : '';
@@ -190,7 +256,7 @@ export function createMessageSink(params: {
       lastCreatedAt = createdAt;
       if (firstCreatedAt === 0) firstCreatedAt = createdAt;
       params.beforeWrite?.();
-      const row = await toRow({ ...message, createdAt }, params.sessionId, params.agentKind);
+      const row = await toRow({ ...message, createdAt }, params.sessionId, params.agentKind, params.beforeWrite);
       batch.push(row);
       batchBytes += row.content.length + (row.agentMeta?.length ?? 0);
       if (batch.length >= BATCH_ROWS || batchBytes >= BATCH_BYTES) await flush();

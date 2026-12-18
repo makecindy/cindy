@@ -56,7 +56,7 @@ const TOKEN_SECRET_KEY = 'discord-bot-token';
 const OWNER_USER_ID_SECRET_KEY = 'discord-owner-user-id';
 const RUNTIME_ACTIVE_SECRET_KEY = 'discord-bot-runtime-active';
 const LIFECYCLE_ANNOUNCEMENT_SECRET_KEY = 'discord-bot-lifecycle-announcement';
-const MAX_OUTBOUND_FILE_BYTES = 8 * 1024 * 1024;
+const MAX_OUTBOUND_FILE_BYTES = 20 * 1024 * 1024;
 const DISCORD_CREATE_MESSAGE_MAX_BYTES = 25 * 1024 * 1024;
 const DISCORD_UPLOAD_BATCH_BYTES = DISCORD_CREATE_MESSAGE_MAX_BYTES - 1024 * 1024;
 const DISCORD_MAX_FILES_PER_MESSAGE = 10;
@@ -1269,7 +1269,7 @@ export class DiscordIM extends BaseIM implements ChannelIM {
         for (const discard of stagedDiscards) await discard().catch(() => undefined);
         return;
       }
-      this.emitInbound(event);
+      this.emitInbound({ ...event, verifiedOwnerRespondentId: acceptedContext.ownerUserId });
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       this.log.warn(`discord inbound message failed: ${msg}`);
@@ -1361,6 +1361,7 @@ export class DiscordIM extends BaseIM implements ChannelIM {
     }
 
     event.actorId = i.user.id;
+    event.actorIsOwner = i.user.id === this.ownerUserId;
     for (const h of this.cardActionHandlers) {
       try {
         h(event);

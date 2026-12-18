@@ -256,6 +256,10 @@ export class GhostOauthAccountManager {
   private readonly refreshInflight = new Map<string, Promise<GhostOauthAccessTokenResult>>();
   private readonly ghostGenerations = new Map<string, number>();
 
+  activeCount(): number {
+    return this.refreshInflight.size;
+  }
+
   constructor(deps: GhostOauthAccountManagerDeps) {
     this.deps = deps;
   }
@@ -555,6 +559,35 @@ export class GhostOauthAccountManager {
     return parseManifest(this.deps.vault.read(instanceKey, accountsKey(secretKey))).accounts.filter(
       (account) => account.status === 'expired' && account.expiredReason === 'oauth_client_changed',
     ).length;
+  }
+
+  projectSecretStates(
+    instanceKey: string,
+    runtimeManifest: GhostManifest,
+  ): { expiredAccountCount: number; oauthScopeStale?: { secretKey: string; missingScopeCount: number } } {
+    let expiredAccountCount = 0;
+    let oauthScopeStale: { secretKey: string; missingScopeCount: number } | undefined;
+    for (const secret of runtimeManifest.network?.secrets ?? []) {
+      if (secret.source !== 'oauth' || !secret.oauth) continue;
+      const manifest = parseManifest(this.deps.vault.read(instanceKey, accountsKey(secret.key)));
+      for (const account of manifest.accounts) {
+        if (account.status === 'expired' && account.expiredReason === 'oauth_client_changed') {
+          expiredAccountCount += 1;
+        }
+      }
+      if (oauthScopeStale !== undefined) continue;
+      const defaultRow = manifest.accounts.find((account) => account.id === manifest.defaultAccountId);
+      if (!defaultRow) continue;
+      const defaultExpired = defaultRow.reused
+        ? this.resolveReusableAccount(instanceKey, secret.key, secret.oauth, defaultRow.reused) === null
+        : defaultRow.status === 'expired';
+      if (defaultExpired) continue;
+      const missing = accountMissingScopes(secret.oauth.scopes ?? [], defaultRow);
+      if (missing.length > 0) {
+        oauthScopeStale = { secretKey: secret.key, missingScopeCount: missing.length };
+      }
+    }
+    return { expiredAccountCount, oauthScopeStale };
   }
 
   private readClientConfig(instanceKey: string,

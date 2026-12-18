@@ -10,12 +10,15 @@ import { createRecoveryStore, forgetGrant, markDeviceRemoved, readGrantedSetting
 import { createDesktopMenu } from './platform/desktopMenu.js';
 import { RemoteDaemonEdgeManager } from './edge/edgeManager.js';
 import { createDefaultPlatformAdapter } from './platform/defaultAdapter.js';
+import { createWindowsDiagnosticLog } from './platform/windowsDiagnostics.js';
 import { buildPlatformServiceSpec } from './service/platformService.js';
 import {
   installPlatformService,
   uninstallPlatformService,
 } from './service/serviceManager.js';
 import { APPLY_UPGRADE_EXIT_CODE, superviseDaemon } from './service/supervisor.js';
+import { prepareWindowsMediaRuntime } from './service/windowsMediaRuntime.js';
+import { syncWindowsDaemonSupervisor } from './service/windowsNodeRuntime.js';
 import { computeDirectorySha256, VersionedDaemonStore } from './upgrade/versionedStore.js';
 
 function parseArgValue(args: string[], flag: string): string | undefined {
@@ -78,6 +81,9 @@ export async function runCli(argv: string[]): Promise<number> {
     const synthetic = rest.includes('--synthetic');
     const version = parseArgValue(rest, '--version') ?? REMOTE_DAEMON_VERSION;
 
+    const mediaBinaryPath = managed && process.platform === 'win32'
+      ? await prepareWindowsMediaRuntime(store, version, entry, { synthetic })
+      : undefined;
     const grant = managed && !synthetic ? readGrant(rootDir) : null;
     const initialSettings = grant ? readGrantedSettings(rootDir, grant) : null;
     const credentialStore = grant ? createRecoveryStore(rootDir, grant) : undefined;
@@ -86,7 +92,8 @@ export async function runCli(argv: string[]): Promise<number> {
       rootDir,
       version,
       port: Number.isFinite(port) ? port : 0,
-      adapter: createDefaultPlatformAdapter({ synthetic }),
+      mediaBinaryPath,
+      adapter: createDefaultPlatformAdapter({ synthetic, logsDir: store.paths.logsDir, mediaBinaryPath }),
       onRequestRestart: (targetVersion) => {
         process.stderr.write(
           `[cindy-remote-daemon] switching to version ${targetVersion} after idle verification\n`,
@@ -96,11 +103,15 @@ export async function runCli(argv: string[]): Promise<number> {
         }, 25).unref();
       },
     });
+    const uninstallManagedService = async (brandSlug: string) => {
+      await uninstallPlatformService({ daemonRoot: rootDir, brandSlug, fromManagedDaemon: true });
+      if (process.platform === 'win32') await daemon.close().finally(() => process.exit(0));
+    };
     const edgeManager = new RemoteDaemonEdgeManager({ daemon, credentialStore,
       onDeviceRemoved: () => {
         if (!grant || readGrant(rootDir)?.id !== grant.id) return;
         markDeviceRemoved(rootDir, grant);
-        void uninstallPlatformService({ daemonRoot: rootDir, brandSlug: grant.serviceName }).catch(() => {});
+        void uninstallManagedService(grant.serviceName).catch(() => {});
       },
     });
     daemon.attachEdgeManager(edgeManager);
@@ -109,6 +120,12 @@ export async function runCli(argv: string[]): Promise<number> {
       await daemon.close().catch(() => {});
       throw error;
     });
+    if (managed && process.platform === 'win32') {
+      const reportSupervisorSync = createWindowsDiagnosticLog(store.paths.logsDir, 'supervisorSync');
+      await syncWindowsDaemonSupervisor(store, version, entry, {
+        onFailure: reportSupervisorSync,
+      }).catch(() => undefined);
+    }
     if (grant) {
       let last = JSON.stringify(initialSettings);
       let missingSince = 0;
@@ -145,7 +162,7 @@ export async function runCli(argv: string[]): Promise<number> {
           void edgeManager.revoke('disabled').finally(async () => {
             if (readGrant(rootDir)?.id !== grant.id) return;
             forgetGrant(rootDir, grant);
-            await uninstallPlatformService({ daemonRoot: rootDir, brandSlug: grant.serviceName });
+            await uninstallManagedService(grant.serviceName);
           });
           return;
         }
