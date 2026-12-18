@@ -7,6 +7,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { InstalledGhost } from '../../../shared/ghost';
 import { ghostInstallApprovalToken } from '../../../shared/ghost';
 import { createIpcError } from '../../../shared/ipc-errors';
+import { contributionHandoffMessage } from '../contributionHandoffProofCore';
 import type {
   ContributionOperation,
   SubmissionView,
@@ -492,6 +493,34 @@ describe('community submission', () => {
     expect(harness.commit).toHaveBeenCalledTimes(1);
     expect(harness.prepare).toHaveBeenCalledTimes(1);
     expect(pendingRows()).toHaveLength(1);
+  });
+  it('hands Desktop writers to the Host only after an accepted submission settles its journal work', async () => {
+    const query = deferred<ContributionOperation>();
+    harness.operation.mockImplementationOnce(() => query.promise);
+    await host.prepareContribution('hello', 'manual');
+    await host.submitContribution('prepared-1');
+    await vi.waitFor(() => expect(harness.operation).toHaveBeenCalledTimes(1));
+    const keys = crypto.generateKeyPairSync('ed25519');
+    const accountDigest = 'b'.repeat(64);
+    let sealed = false;
+    const sealing = host.contributionWriterHandoff.seal({
+      assertCurrent() {},
+      binding: () => ({ instance: 'host-1', streamId: 'stream-1', connectionGeneration: 1, documentId: 'doc-1',
+        windowRole: 'main', dataOwnerId: 'owner-1', ownerGeneration: 1 }),
+      signContributionHandoff: unsigned => crypto.sign(null, Buffer.from(contributionHandoffMessage(unsigned)), keys.privateKey).toString('base64url'),
+    }, { accountDigest, profile: 'profile-1' }).then(receipt => { sealed = true; return receipt; });
+    await expect(prepareAgain()).rejects.toThrow('Contribution writes moved to the execution Host');
+    await expect(host.discardContribution('prepared-1')).rejects.toThrow('Contribution writes moved to the execution Host');
+    await new Promise(resolve => setImmediate(resolve));
+    expect(sealed).toBe(false);
+    expect(host.contributionWriterHandoff.current().state).toBe('sealing');
+    query.resolve(operation('succeeded'));
+    const receipt = await sealing;
+    expect(host.contributionTransferStatus('prepared-1').stage).toBe('complete');
+    expect(pendingRows()).toEqual([]);
+    expect(harness.commit).toHaveBeenCalledTimes(1);
+    expect(host.contributionWriterHandoff.handback({ version: 1, handoffId: receipt.handoffId, instance: 'host-1', drained: true })).toBe(true);
+    await prepareAgain();
   });
   it('keeps duplicate clicks on the same active submission instead of starting another upload', async () => {
     const gate = deferred<ReturnType<typeof uploadResponse>>();
