@@ -17,12 +17,15 @@ import {
 import { tokenBrokerIssuesClientId } from './ghostOauthBroker.js';
 import {
   changedBuiltinOauthClientSecretKeys,
-  ghostNetworkHostPatternWithinCap,
+  ghostSecretInjectHosts,
+  ghostSecretInjectionsWithinCap,
   type GhostManifest,
   type GhostSecretOauthDecl,
 } from '../../shared/ghost.js';
 
 export const GHOST_OAUTH_MAX_ACCOUNTS = 8;
+
+const sameHeaderName = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
 export const GHOST_OAUTH_INVALID_GRANT_RECHECK_DELAY_MS = 2000;
 
@@ -662,13 +665,12 @@ export class GhostOauthAccountManager {
     const target = this.connectionSecret(instanceKey, secretKey);
     const source = this.connectionSecret(ref.instanceKey, ref.secretKey);
     if (!target || !source || !isDeepStrictEqual(target.secret.oauth, decl) ||
-        decl.authorizeUrl !== source.secret.oauth.authorizeUrl || decl.tokenUrl !== source.secret.oauth.tokenUrl ||
-        target.secret.inject.header.toLowerCase() !== source.secret.inject.header.toLowerCase() || target.secret.inject.format !== source.secret.inject.format) return null;
+        decl.authorizeUrl !== source.secret.oauth.authorizeUrl || decl.tokenUrl !== source.secret.oauth.tokenUrl) return null;
     if ((decl.tokenBroker && !this.isTokenBrokerAuthorized(instanceKey, decl.tokenBroker)) ||
         (source.secret.oauth.tokenBroker && !this.isTokenBrokerAuthorized(ref.instanceKey, source.secret.oauth.tokenBroker))) return null;
-    const targetHosts = target.secret.inject.hosts ?? target.source.manifest.network!.hosts.filter(host => !host.includes('://'));
-    const sourceHosts = source.secret.inject.hosts ?? source.source.manifest.network!.hosts.filter(host => !host.includes('://'));
-    if (!targetHosts.length || !targetHosts.every(host => sourceHosts.some(cap => ghostNetworkHostPatternWithinCap(host, cap)))) return null;
+    const targetHosts = ghostSecretInjectHosts(target.secret.inject, target.source.manifest.network!.hosts);
+    if (!targetHosts.length || !ghostSecretInjectionsWithinCap(target.secret.inject, target.source.manifest.network!.hosts,
+      source.secret.inject, source.source.manifest.network!.hosts, sameHeaderName)) return null;
     const row = parseManifest(this.deps.vault.read(ref.instanceKey, accountsKey(ref.secretKey))).accounts.find(item => item.id === ref.accountId);
     if (!row || row.reused || row.status !== 'connected') return null;
     const scopes = row.authScopes ?? source.secret.oauth.scopes ?? [];

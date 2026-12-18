@@ -834,7 +834,9 @@
     "loadReactorsFailed": "Reaktionen konnten nicht geladen werden",
     "unknownMember": "Mitglied",
     "you": "Du",
-    "formerMember": "Ehemaliges Mitglied"
+    "formerMember": "Ehemaliges Mitglied",
+    "remaining_one": "und {{count}} weitere Person",
+    "remaining_other": "und {{count}} weitere Personen"
   },
   "failureHint": {
     "title": "Fehlgeschlagene Antworten",

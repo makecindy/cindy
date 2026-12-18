@@ -240,6 +240,7 @@ function ownerAuthenticatedHookSource(value: string | undefined): HookTurnScope[
     case 'slack':
     case 'discord':
     case 'wecom':
+    case 'dingtalk':
       return value;
     default:
       return null;
@@ -252,10 +253,10 @@ function mainOwnedChannelOrigin(value: string | undefined): TurnPermissionOrigin
     case 'feishu':
     case 'discord':
     case 'wecom':
+    case 'dingtalk':
       return { kind: 'hook', source: value };
     case 'slack':
     case 'wechat':
-    case 'dingtalk':
       return { kind: 'im', channel: value as MainOwnedImChannel };
     default:
       return value ? { kind: 'hook', source: value } : null;
@@ -276,10 +277,11 @@ type HookWorkspaceCtx = { alias: string | undefined; teamId: string | null };
 
 const DISCORD_HOOK_SESSION_SOURCE = 'discord-hook';
 const WECOM_HOOK_SESSION_SOURCE = 'wecom-hook';
+const DINGTALK_HOOK_SESSION_SOURCE = 'dingtalk-hook';
 
 function hookSessionSource(
   sourceIm: string | undefined,
-): 'telegram' | 'x' | 'feishu' | 'discord-hook' | 'wecom-hook' | null {
+): 'telegram' | 'x' | 'feishu' | 'discord-hook' | 'wecom-hook' | 'dingtalk-hook' | null {
   switch (sourceIm) {
     case 'telegram':
     case 'x':
@@ -289,6 +291,8 @@ function hookSessionSource(
       return DISCORD_HOOK_SESSION_SOURCE;
     case 'wecom':
       return WECOM_HOOK_SESSION_SOURCE;
+    case 'dingtalk':
+      return DINGTALK_HOOK_SESSION_SOURCE;
     default:
       return null;
   }
@@ -305,7 +309,7 @@ function hookDefaultInputs(
       ? sourceIm
       : null;
   const workspaceAlias = workspaceCtx?.alias;
-  const sharedOnly = sourceIm === 'discord' || sourceIm === 'wecom';
+  const sharedOnly = sourceIm === 'discord' || sourceIm === 'wecom' || sourceIm === 'dingtalk';
   const shared =
     sharedProject || sharedOnly || (prefsChannel !== null && isSharedPrefsAdopted(prefsChannel));
   const readsPrefs = prefsChannel !== null || sharedOnly;
@@ -1029,7 +1033,7 @@ export function createMakerHookSessionRunner(
         ? imText('imBot.text.hook.run.telegramOfficialBot')
         : req.origin.connectionName,
       surface: 'official',
-      supportsNewCommand: ['feishu', 'lark', 'telegram', 'discord', 'wecom', 'slack'].includes(req.source?.im ?? ''),
+      supportsNewCommand: ['feishu', 'lark', 'telegram', 'discord', 'wecom', 'dingtalk', 'slack'].includes(req.source?.im ?? ''),
     };
     return terminalErrorText(errData, options);
   };
@@ -1112,7 +1116,7 @@ export function createMakerHookSessionRunner(
           )
         : null;
       const recordNewTaskDefaultRoute = async (sessionId: string): Promise<void> => {
-        if (!resolved || !['telegram', 'slack', 'x', 'feishu', 'discord', 'wecom'].includes(req.source?.im ?? '')) return;
+        if (!resolved || !['telegram', 'slack', 'x', 'feishu', 'discord', 'wecom', 'dingtalk'].includes(req.source?.im ?? '')) return;
         assertAccount?.();
         await writeHookDefaultRouteRecord(sessionId, resolved.fingerprint).catch((err) => {
           log.warn(`hook default route record failed: ${String(err)}`);
@@ -1170,7 +1174,7 @@ export function createMakerHookSessionRunner(
 
       const isOfficialGroupTurn =
         (req.source?.im === 'telegram' || req.source?.im === 'feishu' || req.source?.im === 'discord' ||
-          req.source?.im === 'wecom') &&
+          req.source?.im === 'wecom' || req.source?.im === 'dingtalk') &&
         req.laneKind === 'group';
       let releaseTelegramGroupTurnLease: (() => void) | null = null;
       let releaseGroupHistoryAccess: (() => void) | null = null;
@@ -1316,7 +1320,9 @@ export function createMakerHookSessionRunner(
                           ? DISCORD_HOOK_SESSION_SOURCE
                           : req.source?.im === 'wecom'
                             ? WECOM_HOOK_SESSION_SOURCE
-                            : 'slack-hook',
+                            : req.source?.im === 'dingtalk'
+                              ? DINGTALK_HOOK_SESSION_SOURCE
+                              : 'slack-hook',
               },
             }
           : {}),
@@ -1890,7 +1896,7 @@ export function createMakerHookSessionRunner(
       const publicCompanionNote = req.companionBotId && req.source?.im === 'x'
         ? '\n[渠道说明] 本轮是用户通过官方 X 账号绑定发起的公开提问，最终回答将公开回帖。请勿公开伙伴记忆或工作目录中的私人信息。回复由当前 X 通道投递，不要另用 X Manager 发帖。'
         : '';
-      const promptWithNote = `${req.prompt}\n\n${buildHookPromptNote(req.source?.im, !!req.uploadAttachment)}${publicCompanionNote}`;
+      const promptWithNote = `${req.prompt}\n\n${buildHookPromptNote(req.source?.im, !!req.uploadAttachment, req.uploadAttachment?.maxBytes)}${publicCompanionNote}`;
       let replacementHandoff: string | null = null;
       if (req.isNew && req.replacementOfSessionId && req.source?.im === 'slack') {
         try {

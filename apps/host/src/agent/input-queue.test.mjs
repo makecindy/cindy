@@ -57,6 +57,7 @@ import { attachMainOwnedInputBoundary } from '../../../desktop/src/main/maker-ip
 import { USAGE_LIMIT_RESET_AUTO_RESUME_REASON } from '../../../desktop/src/shared/agentInputQueue.ts';
 import { AgentInputCoordinator } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
 import { createTurnExecutor } from './turn-executor.mjs';
+import { createQueueReorderAdapter } from '../../../desktop/src/main/maker-ipc/sessionQueueControl.ts';
 import { hostCoordinatorDeps } from './coordinator-deps.ts';
 import { CredentialModeSwitchBusyError } from '../../../desktop/src/main/maker-host/credentialSwitchError.ts';
 import { SILENT_STOP_DECISION_DELAY_MS } from '../../../desktop/src/main/maker-ipc/silentStopAutoResume.ts';
@@ -3432,6 +3433,124 @@ test('steering a queued row takes it out of the queue, as the desktop does', asy
   await h.queue.dispose();
 });
 
+test('FB-1022 queued steer settles a lost Host terminal before dispatching FIFO', async t => {
+  const ended = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let markedEnded = 0;
+  const h = createHarness({ markEnded: async () => {
+    if (++markedEnded === 1) { ended.resolve(); await release.promise; }
+  } });
+  t.after(async () => { release.resolve(); await h.queue.dispose(); });
+  const id = 'lost-host-terminal';
+  await enqueue(h, id, { clientId: 'first', text: 'first' });
+  const session = h.maker.getSession(id);
+  await h.queue.enqueue(id, { clientId: 'head', text: 'head' });
+  await h.queue.enqueue(id, { clientId: 'tail', text: 'tail' });
+  const adapter = createQueueReorderAdapter({ getLiveSession: h.maker.getSession,
+    hasSendToSessionLock: id => sendToSessionLocks.has(id), getCoordinator: h.queue.orcaCoordinator });
+  const generation = session.getTurnGeneration();
+  session.getObservedCurrentTurnTerminal = () => session.getTurnGeneration() === generation
+    ? { kind: 'done', generation } : { kind: 'none' };
+  session.running = false;
+  assert.equal(h.queue.isTurnRunning(id), true);
+  assert.deepEqual(await adapter.steerStoredControlMessage(id, 'tail'), { kind: 'queued', reason: 'NO_ACTIVE_TURN' });
+  await waitFor(() => markedEnded === 1);
+  await ended.promise;
+  assert.deepEqual(await adapter.steerStoredControlMessage(id, 'tail'), { kind: 'queued', reason: 'NO_ACTIVE_TURN' });
+  assert.deepEqual(session.sent, ['first']);
+  assert.deepEqual(h.queue.projection(id).pendingQueue.map(item => item.clientId), ['head', 'tail']);
+  release.resolve();
+  await waitFor(() => session.sent.length === 2);
+  assert.deepEqual(session.sent, ['first', 'head']);
+  session.emit({ type: 'done', source: 'claude-code', data: {}, sessionInstanceId: session.instanceId,
+    sessionTurnGeneration: generation });
+  session.running = true;
+  assert.equal(h.queue.isTurnRunning(id), true);
+  assert.deepEqual(session.sent, ['first', 'head']);
+  session.emit({ type: 'done', source: 'claude-code', data: {}, sessionInstanceId: session.instanceId,
+    sessionTurnGeneration: session.getTurnGeneration() });
+  await waitFor(() => session.sent.length === 3);
+  assert.deepEqual(session.sent, ['first', 'head', 'tail']);
+  assert.equal(session.aborted, 0);
+  assert.equal(session.steerMessages.length, 0);
+  session.emit({ type: 'done', source: 'claude-code', data: {}, sessionInstanceId: session.instanceId,
+    sessionTurnGeneration: session.getTurnGeneration() });
+  await waitFor(() => !h.queue.isTurnRunning(id));
+  assert.equal(markedEnded, 3);
+  assert.deepEqual(h.queue.projection(id).pendingQueue, []);
+});
+
+for (const boundary of ['resumed', 'unknown-terminal', 'error-terminal', 'old-generation', 'closing', 'replaced']) {
+  test(`FB-1022 Host leaves queued work intact at the ${boundary} boundary`, async t => {
+    let ended = 0;
+    const h = createHarness({ markEnded: async () => { ended++; } });
+    t.after(async () => { t.mock.timers.reset(); await h.queue.dispose(); });
+    const id = `lost-host-terminal-${boundary}`;
+    await enqueue(h, id, { clientId: 'first', text: 'first' });
+    const session = h.maker.getSession(id);
+    await h.queue.enqueue(id, { clientId: 'head', text: 'head' });
+    await h.queue.enqueue(id, { clientId: 'tail', text: 'tail' });
+    const generation = session.getTurnGeneration();
+    session.getObservedCurrentTurnTerminal = () => boundary === 'unknown-terminal' ? { kind: 'none' }
+      : boundary === 'error-terminal' ? { kind: 'error', generation, message: 'original error' }
+      : { kind: 'done', generation: boundary === 'old-generation' ? generation - 1 : generation };
+    session.running = false;
+    const adapter = createQueueReorderAdapter({ getLiveSession: h.maker.getSession,
+      hasSendToSessionLock: id => sendToSessionLocks.has(id), getCoordinator: h.queue.orcaCoordinator });
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+    assert.deepEqual(await adapter.steerStoredControlMessage(id, 'tail'), { kind: 'queued', reason: 'NO_ACTIVE_TURN' });
+    if (boundary === 'resumed') session.running = true;
+    if (boundary === 'closing') session.closing = true;
+    if (boundary === 'replaced') {
+      const replacement = await h.maker.createSession(session.options);
+      replacement.generation = generation;
+      replacement.getObservedCurrentTurnTerminal = () => ({ kind: 'done', generation });
+    }
+    for (let i = 0; i < 8; i++) { await settle(); t.mock.timers.tick(250); }
+    await settle();
+    assert.equal(ended, 0);
+    assert.equal(h.queue.isTurnRunning(id), true);
+    assert.deepEqual(session.sent, ['first']);
+    assert.deepEqual(h.queue.projection(id).pendingQueue.map(item => item.clientId), ['head', 'tail']);
+    assert.equal(session.aborted, 0);
+    assert.equal(session.steerMessages.length, 0);
+    if (boundary === 'replaced') h.maker.sessions.set(id, session);
+    session.closing = false;
+  });
+}
+
+test('FB-1022 Host respects an execution pause and head edit lock after idle reconciliation', async t => {
+  const h = createHarness();
+  t.after(async () => { t.mock.timers.reset(); await h.queue.dispose(); });
+  const id = 'lost-host-terminal-gates';
+  await enqueue(h, id, { clientId: 'first', text: 'first' });
+  const session = h.maker.getSession(id);
+  await h.queue.enqueue(id, { clientId: 'head', text: 'head' });
+  await h.queue.enqueue(id, { clientId: 'tail', text: 'tail' });
+  const coordinator = h.queue.orcaCoordinator();
+  coordinator.setExecutionPaused(id, true);
+  await h.queue.setEditLock(id, 'head', true);
+  const generation = session.getTurnGeneration();
+  session.getObservedCurrentTurnTerminal = () => ({ kind: 'done', generation });
+  session.running = false;
+  const adapter = createQueueReorderAdapter({ getLiveSession: h.maker.getSession,
+    hasSendToSessionLock: id => sendToSessionLocks.has(id), getCoordinator: h.queue.orcaCoordinator });
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+  assert.deepEqual(await adapter.steerStoredControlMessage(id, 'tail'), { kind: 'queued', reason: 'NO_ACTIVE_TURN' });
+  for (let i = 0; i < 8; i++) { await settle(); t.mock.timers.tick(250); }
+  assert.deepEqual(session.sent, ['first']);
+  coordinator.setExecutionPaused(id, false);
+  for (let i = 0; i < 8; i++) { await settle(); t.mock.timers.tick(250); }
+  assert.deepEqual(session.sent, ['first']);
+  assert.deepEqual(h.queue.projection(id).pendingQueue.map(item => item.clientId), ['head', 'tail']);
+  await h.queue.setEditLock(id, 'head', false);
+  for (let i = 0; i < 8 && session.sent.length < 2; i++) { await settle(); t.mock.timers.tick(250); }
+  await settleUntil(() => session.sent.length === 2, 'edited head reached the engine');
+  assert.deepEqual(session.sent, ['first', 'head']);
+  assert.equal(session.aborted, 0);
+  assert.equal(session.steerMessages.length, 0);
+});
+
 test('a queued-row steer that loses a race with Stop does not steer the stopped task', async () => {
   let gate = null;
   let entered = null;
@@ -3974,6 +4093,40 @@ async function changeRecordFixture(t) {
   };
   return { calls, gitSnapshot, readSession, capture, entries, workDir, store, profile };
 }
+
+test('FB-1022 a lost Host terminal seals the original change record while the queue head is edited', async t => {
+  t = lifoCleanup(t);
+  const f = await changeRecordFixture(t);
+  const h = createHarness({ getGitSnapshot: () => f.gitSnapshot, readSession: f.readSession });
+  t.after(() => h.queue.dispose());
+  const id = 'lost-host-terminal-change-record';
+  await enqueue(h, id, { clientId: 'original-edit', text: 'edit a.txt' });
+  const session = h.maker.getSession(id);
+  await f.capture(id);
+  writeFileSync(path.join(f.workDir, 'a.txt'), 'two\n');
+  await h.queue.enqueue(id, { clientId: 'head', text: 'head' });
+  await h.queue.enqueue(id, { clientId: 'tail', text: 'tail' });
+  await h.queue.setEditLock(id, 'head', true);
+  const generation = session.getTurnGeneration();
+  session.getObservedCurrentTurnTerminal = () => ({ kind: 'done', generation });
+  session.running = false;
+  const adapter = createQueueReorderAdapter({ getLiveSession: h.maker.getSession,
+    hasSendToSessionLock: id => sendToSessionLocks.has(id), getCoordinator: h.queue.orcaCoordinator });
+  assert.deepEqual(await adapter.steerStoredControlMessage(id, 'tail'), { kind: 'queued', reason: 'NO_ACTIVE_TURN' });
+  await waitFor(() => !h.queue.isTurnRunning(id));
+  const entries = await f.entries(id);
+  assert.deepEqual(entries.map(entry => [entry.anchorClientId, entry.state]), [['original-edit', 'partial']]);
+  assert.deepEqual(session.sent, ['edit a.txt']);
+  assert.deepEqual(h.queue.projection(id).pendingQueue.map(item => item.clientId), ['head', 'tail']);
+  assert.deepEqual(h.queue.projection(id).queueEditLocks, ['head']);
+  session.emit({ type: 'done', source: 'claude-code', data: { raw: { id: 'old-turn', status: 'completed' } },
+    sessionInstanceId: session.instanceId, sessionTurnGeneration: generation });
+  await settle();
+  assert.deepEqual(await f.entries(id), entries);
+  assert.deepEqual(f.calls, [['start', id], ['end', id]]);
+  assert.deepEqual(session.sent, ['edit a.txt']);
+  assert.deepEqual(h.queue.projection(id).pendingQueue.map(item => item.clientId), ['head', 'tail']);
+});
 
 for (const [label, terminal, state] of [
   ['a completed native turn', { type: 'done', data: { raw: { id: 'turn-1', status: 'completed' } } }, 'complete'],

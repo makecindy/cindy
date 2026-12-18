@@ -14,6 +14,7 @@ import { dispatchExclusiveTurn, ReviewInputPausedError } from './exclusive-turn-
 import { markManualInterrupt, isKnownOrcaWorkerSession } from '../../../desktop/src/main/maker-ipc/orcaManualInterrupt.ts';
 import { createDirectAbortReconcile, createHostSessionAbort } from './session-stop.ts';
 import { holdError, releaseFailure } from './profile-hold.ts';
+import { createPluginTaskQueue, pluginTaskOutcome } from './pluginTaskQueueCore.ts';
 import { withSessionRouteLock } from '../../../desktop/src/main/localDb/sessionRouteLock.ts';
 import { AgentInputCoordinator } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
 import { markManualSchedulerContinuation } from '../../../desktop/src/main/maker-ipc/agent-input-coordinator.ts';
@@ -135,14 +136,24 @@ function queuedMessage(clientId, text, persistedContent, chatMessage, createOpts
 function composeInput(item, stored, handoff, remoteAssignment, rendererInput = false) {
   if (!item || typeof item.clientId !== 'string' || !item.clientId.trim()) throwIpcError('INVALID_PARAMS', 'clientId is required');
   const text = typeof item.text === 'string' ? item.text : item.content;
-  if (typeof text !== 'string' || !text.trim()) throwIpcError('INVALID_PARAMS', 'message text is required');
-  const storedOpts = storedSessionOptions(stored);
-  const { resumeSessionId, agentDeviceId, ...createOpts } = storedOpts;
-  if (!['claude-code', 'codex', 'pi', 'acp'].includes(createOpts.agentKind)) throw new Error('invalid agent kind');
+  const taskInput = handoff?.assertTaskPending && handoff.sourcePlugin && item.clientId.startsWith('plugin-task:');
+  if (typeof text !== 'string' || (!text.trim() && !(taskInput && Array.isArray(item.files) && item.files.length))) {
+    throwIpcError('INVALID_PARAMS', 'message text is required');
+  }
+  const agentKind = makerKind(stored.agentKind);
+  if (!['claude-code', 'codex', 'pi', 'acp'].includes(agentKind)) throw new Error('invalid agent kind');
+  const model = stored.model || '';
+  const workingDir = stored.workingDir || '';
+  const effort = stored.effort || '';
+  const permissionMode = stored.permissionMode || '';
   const content = typeof item.persistedContent === 'string' ? item.persistedContent : text;
   const displayContent = typeof item.chatMessage?.content === 'string' ? item.chatMessage.content : text;
-  const result = queuedMessage(item.clientId, text, content, { ...item.chatMessage, content: displayContent },
-    handoff ? { ...storedOpts, planMode: handoff.inheritTargetPlanMode === true && Boolean(stored.planModeEnabled) } : createOpts, '');
+  const result = { clientId: item.clientId, text, persistedContent: content,
+    model, workingDir, effort, permissionMode,
+    chatMessage: { ...item.chatMessage, clientId: item.clientId, role: 'user', content: displayContent },
+    createOpts: { agentKind, model, workingDir, effort: effort || undefined,
+      permissionMode: permissionMode || undefined, providerId: stored.providerId ?? undefined,
+      fastMode: stored.fastMode ?? undefined, planMode: stored.planModeEnabled ?? undefined } };
   for (const key of ['files', 'mentions', 'sessionRefs', 'agentReferences']) {
     if (item[key] !== undefined) {
       if (!Array.isArray(item[key])) throwIpcError('INVALID_PARAMS', `invalid ${key}`);
@@ -152,6 +163,7 @@ function composeInput(item, stored, handoff, remoteAssignment, rendererInput = f
   const sessionRefDevices = sanitizeSessionRefDevices(item.sessionRefDevices);
   if (sessionRefDevices) result.sessionRefDevices = sessionRefDevices;
   if (handoff) {
+    if (taskInput && item.contextFiles) result.contextFiles = item.contextFiles;
     result.autoReviewUserText = handoff.autoReviewUserText;
     if (handoff.feishuCardReply) result.feishuCardReply = handoff.feishuCardReply;
     if (handoff.feishuGuestScope) result.feishuGuestScope = handoff.feishuGuestScope;
@@ -163,6 +175,10 @@ function composeInput(item, stored, handoff, remoteAssignment, rendererInput = f
     if (handoff.quietArchiveOnSilentComplete) {
       result.quietArchiveOnSilentComplete = handoff.quietArchiveOnSilentComplete;
     }
+    result.createOpts = {
+      ...storedSessionOptions(stored),
+      planMode: handoff.inheritTargetPlanMode === true && Boolean(stored.planModeEnabled),
+    };
     return result;
   }
   if (typeof item[MCP_APP_MESSAGE_GUARD] === 'function') {
@@ -191,6 +207,7 @@ export function createInputQueue(deps) {
   let drainingHold = null;
   let ownerStopping = false;
   let cancelStartupWait;
+  let pluginTaskLifecycle = null;
   let runtime = createRuntime();
 
   function createRuntime() {
@@ -617,6 +634,8 @@ export function createInputQueue(deps) {
       handTerminal: (id, type, error, signals, meta) => coordinator.onTurnEvent(id, type, error, signals, meta),
       onImReservationReleased: id => coordinator.wakeSession(id, 'im-reservation-released'),
       isSessionErrorSuppressed: (id, event) => isSessionErrorSuppressed(coordinator, id, event),
+      onPluginTerminal: (id, execution, event, error, outputId) =>
+        pluginTaskLifecycle?.onSettled(id, execution, pluginTaskOutcome(event, error), outputId),
       onTerminal: (id, type, error, meta, direct, handedOver, terminal) => {
         if (terminal && resumeOrigins.get(id) !== terminal.activeInputClientId) finishGroupInput(terminal);
         if (direct || handedOver) coordinator.wakeSession(id, 'host-turn-settled');
@@ -679,6 +698,7 @@ export function createInputQueue(deps) {
       workerInputs,
       remoteStartupRecovery,
       turnNotificationRegistry, noteQuietArchiveUserAction, takeQuietHandoff,
+      pluginTaskLifecycle: () => pluginTaskLifecycle,
     });
     const coordinator = new AgentInputCoordinator(coordinatorDeps);
     const idleRelease = deps.readClaudeIdleMinutes ? createHostIdleRelease({
@@ -1182,6 +1202,29 @@ export function createInputQueue(deps) {
         return executor.behindDurableWrites(id, label, write);
       },
       taskActionInput: id => readTaskActionInput(id, sessionId => deps.getMaker()?.getSession(sessionId), coordinator),
+      pluginTaskQueue: () => {
+        assertCurrent();
+        if (!deps.persistQueueSnapshot || !deps.loadQueueSnapshot || !deps.getPersistedClientIds || !pluginTaskLifecycle) {
+          throw createIpcError('PRECONDITION_FAILED', 'Durable plugin task queue unavailable');
+        }
+        return createPluginTaskQueue({
+          coordinator, command, flush: flushed, withSessionLock: withSessionRouteLock,
+          current: () => isCurrent() && !ownerStopping && !closing && !profileHold,
+          readExecution(id) {
+            const live = liveSessionOf(id);
+            const generation = live?.getTurnGeneration?.();
+            return live?.instanceId && typeof generation === 'number' && live.isTurnRunning?.() === true
+              ? { instanceId: live.instanceId, generation } : null;
+          },
+          enqueue: (id, item, handoff) => withInputAttempt(() => api.enqueue(id, item, handoff)),
+          abort: (id, guard) => {
+            guard();
+            autoResume.resetForExplicitStop(id);
+            rollover?.cancelRecovery(id);
+            return abortSession(id, guard);
+          },
+        });
+      },
       schedulerQueue: () => ({ ...scheduleBridge,
         ensureQueueRestored: id => command(id, () => coordinator.isQueueRestored(id)),
         isSessionBusy: id => { assertCurrent(); return scheduleBridge.isSessionBusy(id); },
@@ -1768,7 +1811,7 @@ export function createInputQueue(deps) {
           }
           if (handoff) bindTaskActionInput(id, queued, handoff.taskActionDeliveryGuard);
           if (ssh) queued.createOpts.remoteHostId = ssh.authority.remoteHostId;
-          const prepared = await prepareAttachments(id, queued, admission);
+          const prepared = await prepareAttachments(id, queued, admission, undefined, handoff?.assertTaskPending);
           if (schedulerContinuation) {
             prepared.item.origin = schedulerContinuation.origin;
             if (schedulerContinuation.inheritTargetPlanMode) {
@@ -2751,6 +2794,10 @@ export function createInputQueue(deps) {
   }
   const api = Object.fromEntries(Object.keys(runtime).map(name => [name, (...args) => runtime[name](...args)]));
   api.bindCancelStartupWait = cancel => { cancelStartupWait = cancel; };
+  api.bindPluginTaskLifecycle = hooks => {
+    pluginTaskLifecycle = hooks;
+    return () => { if (pluginTaskLifecycle === hooks) pluginTaskLifecycle = null; };
+  };
   api.beginStop = () => {
     ownerStopping = true;
     deps.maintenance?.invalidate();
@@ -2763,6 +2810,7 @@ export function createInputQueue(deps) {
       if (releasing) await releasing;
       await runtime.dispose();
     } finally {
+      pluginTaskLifecycle = null;
       deps.disposeTurnSettlements?.();
       profileHold = null;
       runtime = createRuntime();

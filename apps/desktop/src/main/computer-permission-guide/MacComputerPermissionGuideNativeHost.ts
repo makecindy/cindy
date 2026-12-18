@@ -2,6 +2,8 @@ import { execFile, spawn, type ChildProcessByStdio } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { release } from 'node:os';
+import { usesMacProtectionOverride } from '../../shared/macControlPermission.js';
 import type { Readable, Writable } from 'node:stream';
 import { app } from 'electron';
 
@@ -37,6 +39,7 @@ export interface ComputerPermissionGuideNativeState {
 }
 
 export interface MacComputerPermissionGuideNativeHostOptions {
+  remoteDesktopName?: string;
   onCloseRequested: () => void;
   onCompleted: () => void;
   onAttached?: () => void;
@@ -130,7 +133,12 @@ export class MacComputerPermissionGuideNativeHost {
 
     return new Promise<boolean>((resolve) => {
       let settled = false;
-      const child = spawn(binary, [appBundlePath, locale], {
+      const args = [appBundlePath, locale];
+      if (this.options.remoteDesktopName) {
+        args.push(this.options.remoteDesktopName);
+        if (usesMacProtectionOverride(process.platform, release())) args.push('--protection-override');
+      }
+      const child = spawn(binary, args, {
         stdio: ['pipe', 'pipe', 'pipe'],
       });
       this.child = child;

@@ -1,5 +1,29 @@
 {
+  "unattendedService": {
+    "title": "無人值守啟動",
+    "hint": "開機毋須登入桌面，即可自他機辦事。",
+    "setup": "設定…",
+    "disable": "停用…",
+    "online": "背景已啟，可遠連，退出桌面事亦不輟。",
+    "remoteOff": "背景已啟，遠控已閉。",
+    "offline": "背景已啟，遠連未備。",
+    "startTitle": "設無人值守啟動",
+    "stopTitle": "停用無人值守啟動乎？",
+    "shared": "登入桌面，Cindy 即自連背景服務，手機與桌面所見任務相同。",
+    "history": "初啟另立資料，舊任務、模型與登入資訊皆存原處。停用重開 Cindy 即可覽。",
+    "disk": "須先解鎖啟動碟，且網路暢通。可理任務與檔案，暫未支援遠端桌面與互動終端機。",
+    "startStep": "須備同版 Cindy 背景服務。俟任務畢，開終端機，盡退 Cindy，依示登入並准遠控。",
+    "stopInfo": "停用將閉遠控、中斷背景任務。記錄仍存，重開 Cindy 即復原桌面資料。",
+    "stopStep": "俟任務畢，開終端機，盡退 Cindy，依示停用。",
+    "open": "開終端機",
+    "opened": "請於終端機設畢，重開 Cindy。",
+    "unavailable": "設定助手未能開啟",
+    "manual": "請核管理員已裝同版 Cindy 背景服務於 /opt/cindy-host，且終端機可用。亦可於已核之安裝目錄執行 {{command}}。"
+  },
   "profileHandover": {
+    "SERVICE_CONNECTED": "已接本機 Cindy 後臺",
+    "SERVICE_HISTORY": "桌面與遠端共用諸務。雖退桌面，後臺仍行。舊錄另存，停用開機服務，重啟 Cindy 即可閱之。",
+    "SERVICE_UPDATE": "桌面與後臺版本有異。請同其區與建置版本，復啟 Cindy。",
     "WRITER_RESTART_REQUIRED": "交接已記。請重啟電腦一次，再啟 Cindy 背景服務。若已重啟，勿再重啟，請以下碼告客服。",
     "WRITER_UPGRADE_REQUIRED": "請更新 Cindy，再重開此配置。",
     "HOST_PROFILE_ADOPTED": "此配置已轉由 Cindy 背景服務承載。請關閉舊版桌面，開啟新版 Cindy 用戶端。",
@@ -1394,6 +1418,7 @@
     "zoomOut": "縮之",
     "fit": "適視窗",
     "display": "顯示器",
+    "displayNumber": "顯示器 {{number}}",
     "followWindow": "隨窗換屏",
     "moveWindowHere": "移此窗至本屏",
     "windowOnDisplay": "窗在 {{display}} · 前往",
@@ -1562,6 +1587,7 @@
     },
     "lockOnExitHintPrivacy": "退出遠端桌面後覆以隱私畫面，AI 可續作；有人觸機即鎖屏。",
     "lockedEnablePrivacyHint": "欲令 AI 於君離座時續用此機，可於其「規制 → 通則 → 離座之時」中啟隱私畫面。",
+    "standbyDragHint": "若未見「{{app}}」，自浮窗或 Finder 拖入系統權限之列，啟其開關。",
     "revealCurrentApp": "於 Finder 中顯示 {{app}}",
     "openPermissionInNewWindow": "另啟一窗"
   },
@@ -4897,7 +4923,6 @@
         "disableModel": "停此模型",
         "paymentRequired": "付費",
         "paymentUnlock": "付費解鎖",
-        "upstreamApplicationRequired": "需申請",
         "enableModel": "啟此模型",
         "capabilityGroupHint": "不見於模型之選；開關定相應功能可用此模型否",
         "accessWriteFailed": "停用之設未能存，請再試",
@@ -7666,7 +7691,7 @@
           "defaultWorkspaceChip": "常例：{{name}}",
           "defaultWorkspaceAria": "擇派差事時所用之常例案",
           "defaultWorkspaceRadioAria": "立「{{name}}」為常例案",
-          "defaultWorkspaceRowHint": "所選者即常例案：Telegram、飛書 / Lark、X、Discord 與企業微信中，未另擇案之私聊與群，差事皆落於此。",
+          "defaultWorkspaceRowHint": "所選者即常例案：Telegram、飛書 / Lark、X、Discord、企業微信與釘釘中，未另擇案之私聊與群，差事皆落於此。",
           "defaultProjectTag": "常例",
           "defaultProjectFullAccessWarning": "常例案「{{name}}」之權限為完全存取：任一群中 @ 機器人，皆將以完全存取之權於其中執行，慎之。",
           "sharedSettingsPointer": "案、模型與權限，諸官方機器人共用。",
@@ -7976,6 +8001,41 @@
             "copy": "錄關聯碼",
             "copied": "關聯碼已錄",
             "hint": "於企業微信中將關聯碼私遣予組織之 {{appName}} 機器人，或遣 /bind 並附關聯碼。"
+          }
+        },
+        "dingtalk": {
+          "description": "關聯釘釘名籍，於組織之釘釘機器人私訊或群聊中為 {{appName}} 派差事。",
+          "disabledHint": "開此開關則得關聯碼，於釘釘中遣予組織之 {{appName}} 機器人，即成關聯。",
+          "toggleAria": "啟閉釘釘（組織）連線",
+          "connect": "關聯釘釘",
+          "cancel": "罷關聯",
+          "retry": "重關聯",
+          "unlink": "解綁釘釘",
+          "unlinkConfirmTitle": "解綁釘釘（組織）乎？",
+          "unlinkConfirmDescription": "解綁之後，釘釘不能再向此臺裝置派訊；本地之案與他渠道不受影響。",
+          "pluginLabel": "吾之文書、日程 · 釘釘法器",
+          "pluginOpen": "啟",
+          "status": {
+            "checking": "方察伺服器支援…",
+            "unavailable": "此伺服器尚未開放",
+            "disabled": "已停",
+            "none": "未綁",
+            "pending": "請將關聯碼遣予 {{appName}} 機器人",
+            "awaiting_confirmation": "請於釘釘內確認關聯",
+            "confirmed": "已關聯 {{user}}",
+            "denied": "關聯已拒",
+            "expired": "關聯碼已逾期",
+            "failed": "關聯未成",
+            "revoked": "關聯已解",
+            "superseded": "已關聯至他臺裝置",
+            "botNotConfigured": "所屬組織尚未設釘釘機器人，請詢組織管理者",
+            "personalAccount": "唯組織名籍可用，請以組織名籍登入後再關聯"
+          },
+          "bindCode": {
+            "label": "關聯碼",
+            "copy": "錄關聯碼",
+            "copied": "關聯碼已錄",
+            "hint": "於釘釘中將關聯碼私遣予組織之 {{appName}} 機器人，或遣 /bind 並附關聯碼。"
           }
         }
       },
@@ -8463,6 +8523,7 @@
         "providerFeishu": "飛書 / Lark",
         "providerDiscord": "Discord",
         "providerWecom": "企業微信（組織）",
+        "providerDingtalk": "釘釘（組織）",
         "requireConnected": "連上 {{provider}} 後方可修（先於上方開啟相應開關，候其連線成功）。",
         "offlineLocal": "{{provider}} 暫連不上，變更存於此機；連上後同步至言談中之模型卡。",
         "requireBinding": "須先完成 {{provider}} 名籍關聯，方可修。",
@@ -16338,6 +16399,10 @@
           "filePreparing": "[📎 {{name}} · 方備遣…]"
         },
         "dingtalk": {
+          "choiceHint": "復以序號或選項之文以擇。",
+          "formDone": "已理",
+          "formSubmit": "呈",
+          "thinking": "思索中…",
           "uploadedImageAlt": "圖"
         },
         "common": {
@@ -17548,14 +17613,28 @@
         "description": "訂閱付費方案，或儲值餘資，即可用此模型。",
         "action": "覽付費之法"
       },
+      "groupQuota": {
+        "short": "餘 {{amount}}",
+        "exhausted": "本月已盡",
+        "details": "模型組配額詳情",
+        "remainingAmount": "尚餘 {{amount}}",
+        "remainingPercent": "本月尚餘 {{percent}}",
+        "usedTotal": "本月所用 / 總額",
+        "models": "組中模型",
+        "reset": "重置之時：{{at}}",
+        "shared": "同組模型共用本月配額",
+        "lessThan": "< {{amount}}"
+      },
       "upstreamApplication": {
-        "badge": "需申請",
-        "unlock": "前往申請",
-        "title": "須先申請",
-        "description": "此供方須本人申請使用權限，管理員不能代辦。申請獲准，即可用之。",
-        "descriptionNoLink": "此供方須本人申請使用權限，管理員不能代辦。請詢管理員申請之法，獲准即可用之。",
-        "action": "前往申請權限",
-        "dismiss": "知道了"
+        "group": "使用 {{provider}} 前須先為君備帳號，請預先申請",
+        "groupNoLink": "使用 {{provider}} 前須先為君備帳號，請循司內流程申請",
+        "row": "使用前須為君備帳號，請預先申請",
+        "rowNoLink": "使用前須為君備帳號，請循司內流程申請",
+        "action": "前往申請",
+        "title": "使用前須先備帳號",
+        "description": "使用 {{model}} 前，須先為君備妥帳號，故請預先申請。",
+        "descriptionNoLink": "使用 {{model}} 前，須先為君備妥帳號，請循司內流程申請。",
+        "dismiss": "知悉"
       },
       "hidden": "已隱",
       "subscriptionDirectDisabled": {
@@ -19641,6 +19720,7 @@
         "agentSwitch": {
           "usage-limit": "{{from}} 耗用達上限，已易 {{to}} 續之",
           "auth": "{{from}} 登入已失效，已易 {{to}} 續之",
+          "source-unavailable": "{{from}} 現不可用，已易 {{to}} 續之",
           "unavailable": "{{from}} 連之不通，已易 {{to}} 續之",
           "overload": "{{from}} 之服繁忙，已易 {{to}} 續之",
           "failed": "{{from}} 有恙，已易 {{to}} 續之"
@@ -27681,6 +27761,9 @@
     "verifyAccountAria": "於瀏覽器中驗 {{name}}",
     "verifyAccountDetail": "服務方請先於瀏覽器中驗此號，方可用之。驗畢返 Cindy，即見其餘額。",
     "loginIdentityMismatch": "所登非所選帳號。請重登，選此列所示帳號。",
+    "switchAccount": "切換帳號",
+    "switchAccountDetail": "欲由 {{previous}} 改用今所登入之 {{current}} 乎？凡繫於原帳號之差事，再行時皆用新帳號及其限額。",
+    "useSignedIn": "用此帳號",
     "loginSignedInAs": "登入帳號不符 · 今為 {{identity}}",
     "loginSignedInElsewhere": "命令列猶登他號，重登不能易之。請先於命令列登出，復點「重登」；另增之號，可移出而復增。",
     "unassigned": "帳號待定",

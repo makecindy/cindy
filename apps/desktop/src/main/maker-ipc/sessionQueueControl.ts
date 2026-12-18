@@ -270,6 +270,7 @@ export interface QueueReorderCoordinator {
     target: { queuedClientId: string },
     expectedTurn: { session: object; turnGeneration: number },
   ): Promise<ControlSteerOutcome>;
+  retryStaleQueueBoundary(sessionId: string, clientId: string): void;
   isQueuePaused(sessionId: string): boolean;
   getQueueControlSnapshot(sessionId: string): { pendingQueue: readonly AgentInputQueuedMessage[] };
   getProjection(sessionId: string): {
@@ -303,7 +304,12 @@ export function createQueueReorderAdapter(deps: {
   return {
     async steerStoredControlMessage(sessionId, clientId) {
       const live = deps.getLiveSession(sessionId);
-      if (!live?.isTurnRunning()) return { kind: 'queued', reason: 'NO_ACTIVE_TURN' };
+      if (!live?.isTurnRunning()) {
+        if (!deps.hasSendToSessionLock(sessionId)) {
+          deps.getCoordinator().retryStaleQueueBoundary(sessionId, clientId);
+        }
+        return { kind: 'queued', reason: 'NO_ACTIVE_TURN' };
+      }
       if (!live.capabilities.sameTurnSteer.supported || live.remoteHostId) {
         return { kind: 'queued', reason: 'STEER_UNSUPPORTED' };
       }
