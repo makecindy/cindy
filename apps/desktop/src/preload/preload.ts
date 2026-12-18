@@ -1,6 +1,7 @@
 import type { OrcaSavedTeamsApplyResult, OrcaSavedTeamsMutation, OrcaSavedTeamsOwner, OrcaSavedTeamsReadResult } from '@cindy/maker-shared/orca-saved-teams';
 import type { BetaRecoveryAction, BetaRecoveryResult } from '../shared/betaRecovery';
 import { FIRST_SERVICE_CONNECTION_ARGUMENT, HOST_CLIENT_MODE_ARGUMENT, SERVICE_SETUP_ARGUMENT, SERVICE_ACTIVE_ARGUMENT } from '../shared/windowSlashCommands';
+import { MCP_APP_RETENTION_V2_ARGUMENT } from '../shared/mcpAppRetentionFlag';
 import { parseSettingsNavigationTarget, type SettingsNavigationTarget } from '@cindy/maker-shared/settings-navigation';
 import type { HostConnectionState } from '@cindy/maker-shared/host-event-stream';
 import type { InterruptedAwaitingAnswer } from '../shared/interruptedTurn';
@@ -1262,6 +1263,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
       openAssistant: (): Promise<'opened' | 'unavailable'> => ipcRenderer.invoke('window:open-unattended-assistant'),
     },
   } : {}),
+  mcpAppRetentionV2: process.argv.includes(MCP_APP_RETENTION_V2_ARGUMENT),
   hostConnection: {
     client: 'desktop',
     onStateChanged: (callback: (state: HostConnectionState) => void): (() => void) => {

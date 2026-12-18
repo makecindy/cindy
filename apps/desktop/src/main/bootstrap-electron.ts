@@ -1453,6 +1453,8 @@ import {
 } from '../shared/windowBehavior.js';
 import { getDesktopCommandRegistry, registerBuiltinDesktopCommands } from './commands/index.js';
 import { FIRST_SERVICE_CONNECTION_ARGUMENT, HOST_CLIENT_MODE_ARGUMENT, SERVICE_SETUP_ARGUMENT, SERVICE_ACTIVE_ARGUMENT } from '../shared/windowSlashCommands.js';
+import { MCP_APP_RETENTION_V2_ARGUMENT } from '../shared/mcpAppRetentionFlag.js';
+import { mcpAppRetentionV2Enabled } from './mcp-apps/retentionV2Flag.js';
 import { registerAtContextListIpc } from './maker-ipc/atContextListIpc.js';
 import { registerChatDisplayCacheIpc } from './maker-ipc/chatDisplayCacheIpc.js';
 import { registerClientDesktopCommands } from './commands/clientIpc.js';
@@ -5748,6 +5750,7 @@ const createWindow = () => {
         ...(hostClientMode ? [HOST_CLIENT_MODE_ARGUMENT] : []),
         ...(serviceSetupAvailable ? [serviceAttached ? SERVICE_ACTIVE_ARGUMENT : SERVICE_SETUP_ARGUMENT] : []),
         ...(hostClientMode && getActiveAttachedClientData()?.firstServiceConnection ? [FIRST_SERVICE_CONNECTION_ARGUMENT] : []),
+        ...(mcpAppRetentionV2Enabled ? [MCP_APP_RETENTION_V2_ARGUMENT] : []),
       ],
       spellcheck: false,
       backgroundThrottling: true,
