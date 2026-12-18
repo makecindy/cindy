@@ -948,7 +948,7 @@ import { useRemoteScheduleEventSnapshot } from '@/scheduler/remoteScheduleEvents
 import { buildSessionNativeShellLayout } from '@/session/mobileNativeShellLayout';
 import { buildWideSessionNavLayout } from '@/session/wideSessionNav';
 import { SessionFloatingDrawer } from '@/session/SessionTaskDrawer';
-import { GestureDetector } from '@/platform/gestureHandler';
+import { ConversationTaskDrawerGesture } from '@/session/ConversationTaskDrawerGesture';
 import {
   sessionSwipeReturnsToSource,
   pushSessionDrillDown,
@@ -1205,7 +1205,8 @@ const ENQUEUE_RECONNECT_BACKOFF_MS = 300;
 const COMPOSER_ACTIVITY_SETTLE_MS = 600;
 const MOBILE_AGENT_PREWARM_INTERVAL_MS = 30_000;
 const EMPTY_PROVIDER_VIEWS: readonly ProviderView[] = [];
-const EMPTY_PLUGIN_SOURCE_MESSAGES: readonly RemoteMessage[] = [];
+const EMPTY_CLIENT_IDS: ReadonlySet<string> = new Set();
+const EMPTY_MESSAGES: readonly RemoteMessage[] = [];
 
 const EMPTY_SETTLING_ITEMS: readonly QueuedRemoteMessage[] = [];
 const EMPTY_SETTLING_BASELINE: {
@@ -2537,13 +2538,13 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     || isDeviceUnresponsive
     || outboxRecoverySyncHeld || !companionEntry.ready;
   const remoteStopUnavailable = remoteRealtimeControlsUnavailable;
-  const outboxConnectionState: MobileOutboxConnectionState = {
+  const outboxConnectionState = useMemo<MobileOutboxConnectionState>(() => ({
     relayOnline: status === 'online',
     targetAvailable: targetAvailableForDispatch,
     deviceUnresponsive: isDeviceUnresponsive,
     autoRecoveringError: outboxRecoverySyncHeld || !companionEntry.ready,
     syncInProgress: loading,
-  };
+  }), [status, targetAvailableForDispatch, isDeviceUnresponsive, outboxRecoverySyncHeld, companionEntry.ready, loading]);
   const outboxConnectionStateRef = useRef(outboxConnectionState);
   outboxConnectionStateRef.current = outboxConnectionState;
   const outboxConnectionDispatchBlocked = shouldHoldOutboxDispatchForConnection(
@@ -3487,7 +3488,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   const deferredGoBackOneLevel = useCallback(() => {
     if (!deferSendNavigation(goBackOneLevel)) goBackOneLevel();
   }, [deferSendNavigation, goBackOneLevel]);
-  const { sessionListDrawerOpen, sessionListDrawerOverlayMounted, sessionListDrawerWidthRef, sessionListDrawerClosingRef, pendingDrawerNavigationRef, openSessionListDrawer, closeSessionListDrawer, stackGestureEnabled: drawerAllowsStackGesture, sessionListDrawerFloating, sessionListDrawerMotion, sessionListDrawerPullGesture, queueDrawerNavigation, handleSessionListDrawerClosed } = useConversationTaskDrawer({
+  const { sessionListDrawerOpen, sessionListDrawerOverlayMounted, sessionListDrawerWidthRef, sessionListDrawerClosingRef, pendingDrawerNavigationRef, openSessionListDrawer, closeSessionListDrawer, stackGestureEnabled: drawerAllowsStackGesture, sessionListDrawerFloating, sessionListDrawerMotion, drawerGestureOptions, queueDrawerNavigation, handleSessionListDrawerClosed } = useConversationTaskDrawer({
     enabled: wideSessionNav.enabled, persistent: paneLayout.persistent, width: wideSessionNav.drawerWidth,
     onSwipeBack: windowDimensions.height > windowDimensions.width && swipeReturnsToSource
       && router.canGoBack() ? deferredGoBackOneLevel : undefined,
@@ -5184,25 +5185,26 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   });
   useFocusEffect(useCallback(() => invalidateHistoryRecoveryNavigation, [invalidateHistoryRecoveryNavigation]));
   const isMessageListStreaming = remoteSessionRunning || currentTurnStreaming;
-  const confirmedUserClientIds = useMemo(() => confirmedHistoryUserClientIds(historyView.snapshot, rawMessages),
-    [historyView.snapshot, rawMessages]);
+  const confirmationFallback = isHistoryViewUnavailable(historyView.snapshot.error) ? rawMessages : EMPTY_MESSAGES;
+  const confirmedUserClientIds = useMemo(() => confirmedHistoryUserClientIds(historyView.snapshot, confirmationFallback),
+    [historyView.snapshot, confirmationFallback]);
   const rawHistoryDeviceId = remoteSessionStore.getSessionDeviceId(sessionId);
-  const handoffSettledClientIds = useMemo(() => {
-    const confirmedOutbox = rawHistoryDeviceId === deviceId ? {
-      sessionId,
-      clientIds: new Set(taskOutboxRecords.filter((record) => record.historyConfirmed).map((record) => record.item.clientId)),
-    } : undefined;
-    return new Set([
-      ...inputProjection.pendingQueue.map((item) => item.clientId),
-      ...repliedHistoryUserClientIds(historyView.snapshot, rawMessages, confirmedOutbox),
-    ]);
-  }, [inputProjection.pendingQueue, historyView.snapshot, rawMessages, rawHistoryDeviceId, deviceId, sessionId, taskOutboxRecords]);
-  const messageHandoffActive = hasActiveOutboxHandoff(
+  const messageHandoffActive = useMemo(() => hasActiveOutboxHandoff(
     durableOutboxRecords,
     { deviceId, sessionId },
     outboxConnectionState,
-    handoffSettledClientIds,
-  );
+    () => {
+      const confirmedOutbox = rawHistoryDeviceId === deviceId ? {
+        sessionId,
+        clientIds: new Set(taskOutboxRecords.filter((record) => record.historyConfirmed).map((record) => record.item.clientId)),
+      } : undefined;
+      return new Set([
+        ...inputProjection.pendingQueue.map((item) => item.clientId),
+        ...repliedHistoryUserClientIds(historyView.snapshot, rawMessages, confirmedOutbox),
+      ]);
+    },
+  ), [durableOutboxRecords, deviceId, sessionId, outboxConnectionState, rawHistoryDeviceId, taskOutboxRecords,
+    inputProjection.pendingQueue, historyView.snapshot, rawMessages]);
   const creationRunning = creationTask?.status === 'running';
   const creationStartedAt = creationRunning ? creationTask.startedAt : null;
   const creationSlowPhase = useSlowSendVisible(creationStartedAt) ? (creationTask?.phase ?? null)
@@ -5253,13 +5255,6 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         : null,
     [currentSession?.source, currentSession?.createdAt, currentSession?.forkedAtMessageId, currentSession?.parentSessionId],
   );
-  const queueHiddenClientIds = useMemo(() => {
-    const ids = new Set<string>();
-    for (const message of messages) {
-      if (message.clientId) ids.add(message.clientId);
-    }
-    return ids;
-  }, [messages]);
   const inputsThatDidNotDispatch = useMemo(() => new Set([
     ...locallyRemovedQueueClientIds,
     ...(inputProjection.withdrawnQueueClientIds ?? []),
@@ -5411,7 +5406,18 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
   if (optimisticUserState.sessionId === sessionId && optimisticUsers !== optimisticUserState.items) {
     setOptimisticUserState({ sessionId, items: optimisticUsers });
   }
-  const effectiveOptimisticUsers = useMemo(() => mergeAnchoredOutboxOptimisticUsers(
+  const needsMessageIds = optimisticUsers.length > 0 || taskOutboxRecords.length > 0 || taskLocalOutboxSaves.length > 0
+    || !!creationTask?.attachmentPreview || inputProjection.pendingQueue.length > 0 || settlingItemsForRender.length > 0
+    || !!inputProjection.unsentInputs?.length;
+  const queueHiddenClientIds = useMemo(() => {
+    if (!needsMessageIds) return EMPTY_CLIENT_IDS;
+    const ids = new Set<string>();
+    for (const message of messages) {
+      if (message.clientId) ids.add(message.clientId);
+    }
+    return ids;
+  }, [messages, needsMessageIds]);
+  const effectiveOptimisticUsers = useMemo(() => taskOutboxRecords.length === 0 ? optimisticUsers : mergeAnchoredOutboxOptimisticUsers(
     optimisticUsers,
     taskOutboxRecords,
     sessionId,
@@ -5499,16 +5505,17 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
       prefix: renderWindow.prefix,
     };
   }, [renderWindow.items, renderWindow.prefix, sessionId]);
-  const entryPreviewMismatch = hasSessionEntryPreviewMismatch(
+  const canShowSyncingIndicator = localNetworkStatus !== 'unavailable' && !showConnectionBanner && !showCachedHistoryNotice
+    && (loading || historyView.snapshot.loading || status === 'connecting' || contentRecoveryState === 'syncing');
+  const entryPreviewMismatch = canShowSyncingIndicator && hasSessionEntryPreviewMismatch(
     sessionId,
     remoteSessionStore.getSessionMessagePreview(sessionId),
     currentSession?.preview,
     messages,
     historyView.snapshot,
   );
-  const showSyncingIndicator = localNetworkStatus !== 'unavailable' && !showConnectionBanner && !showCachedHistoryNotice
-    && (!hasRenderedMessages || entryPreviewMismatch || outboxRecoverySyncHeld || status === 'connecting')
-    && (loading || historyView.snapshot.loading || status === 'connecting' || contentRecoveryState === 'syncing');
+  const showSyncingIndicator = canShowSyncingIndicator
+    && (!hasRenderedMessages || entryPreviewMismatch || outboxRecoverySyncHeld || status === 'connecting');
   const showSyncingImmediately = showSyncingIndicator && entryPreviewMismatch;
   const diffCount = renderWindow.diffCount;
   const searchHits = useMemo(
@@ -7207,7 +7214,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     ? { name: companionName, avatar: companionPortrait(COMPANION_AVATAR_SIZE) } : null,
   [companionChat, companionName, companionPortrait]);
   const pluginSourceMessages = useStableValue(
-    useMemo(() => companionChat ? companionPluginSourceMessages(projectedMessages) : EMPTY_PLUGIN_SOURCE_MESSAGES,
+    useMemo(() => companionChat ? companionPluginSourceMessages(projectedMessages) : EMPTY_MESSAGES,
       [companionChat, projectedMessages]),
     sameArrayIdentity,
   );
@@ -13451,7 +13458,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
     ? deviceId : undefined;
   const prEnabled = creationScreenFocused && currentSession?.id === sessionId;
   return (
-    <GestureDetector gesture={sessionListDrawerPullGesture}>
+    <ConversationTaskDrawerGesture options={drawerGestureOptions}>
     <View style={styles.safeArea} testID="session.screen">
       <WallpaperBackdrop />
       <PaneViewportProvider value={detailViewport}>
@@ -15383,7 +15390,7 @@ function SessionScreenContent({ beforeSessionSwitchRef, deferSendNavigationRef, 
         ) : null}
       </MessageHistoryOverlay>
     </View>
-    </GestureDetector>
+    </ConversationTaskDrawerGesture>
   );
 }
 
