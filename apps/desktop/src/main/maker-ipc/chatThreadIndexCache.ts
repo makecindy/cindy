@@ -50,12 +50,23 @@ interface ThreadIndexWriter {
 
 const permits = (writer: ThreadIndexWriter | undefined) => !writer || writer.canCommit();
 
+const fileTurns = new Map<string, Promise<void>>();
+
+function onFileTurn<T>(file: string, work: () => Promise<T>): Promise<T> {
+  const turn = (fileTurns.get(file) ?? Promise.resolve()).then(work);
+  const settled = turn.then(() => undefined, () => undefined);
+  fileTurns.set(file, settled);
+  void settled.then(() => { if (fileTurns.get(file) === settled) fileTurns.delete(file); });
+  return turn;
+}
+
 export function createChatThreadIndexCache(endpoint: string, actorId: () => string, current: () => boolean, namespace = 'chat-thread-index') {
   const memory = new Map<string, CachedRoomThreadIndex | null>();
   const loading = new Map<string, Promise<CachedRoomThreadIndex | null>>();
   const epochs = new Map<string, number>();
   const pending = new Map<string, { raw: string; epoch: number; timer: ReturnType<typeof setTimeout> | null; writer?: ThreadIndexWriter }>();
   const inFlight = new Map<string, Promise<void>>();
+  const removals = new Set<Promise<void>>();
   const lastSaved = new Map<string, string>();
   const writers = new Map<string, ThreadIndexWriter>();
   const base = endpoint.replace(/\/$/, '');
@@ -97,15 +108,20 @@ export function createChatThreadIndexCache(endpoint: string, actorId: () => stri
         if (queued.epoch !== epochOf(roomId) || !permits(queued.writer)) continue;
         const target = targetOf(roomId);
         if (!target) break;
-        const temp = `${target.file}.tmp.${process.pid}.${randomUUID()}`;
-        try {
-          await mkdir(target.dir, { recursive: true, mode: 0o700 });
-          if (disposed || !current() || queued.epoch !== epochOf(roomId) || !permits(queued.writer)) break;
-          await writeFile(temp, queued.raw, { encoding: 'utf8', mode: 0o600 });
-          if (disposed || !current() || queued.epoch !== epochOf(roomId) || !permits(queued.writer)) { await rm(temp, { force: true }).catch(() => undefined); break; }
-          await rename(temp, target.file);
-          lastSaved.set(roomId, queued.raw);
-        } catch { await rm(temp, { force: true }).catch(() => undefined); }
+        const live = () => !disposed && current() && queued.epoch === epochOf(roomId) && permits(queued.writer);
+        const proceed = await onFileTurn(target.file, async () => {
+          const temp = `${target.file}.tmp.${process.pid}.${randomUUID()}`;
+          try {
+            await mkdir(target.dir, { recursive: true, mode: 0o700 });
+            if (!live()) return false;
+            await writeFile(temp, queued.raw, { encoding: 'utf8', mode: 0o600 });
+            if (!live()) { await rm(temp, { force: true }).catch(() => undefined); return false; }
+            await rename(temp, target.file);
+            lastSaved.set(roomId, queued.raw);
+          } catch { await rm(temp, { force: true }).catch(() => undefined); }
+          return true;
+        });
+        if (!proceed) break;
       }
     })();
     inFlight.set(roomId, task);
@@ -130,7 +146,7 @@ export function createChatThreadIndexCache(endpoint: string, actorId: () => stri
         const target = targetOf(roomId);
         if (!target) return null;
         try {
-          const raw = await readFile(target.file, 'utf8');
+          const raw = await onFileTurn(target.file, () => readFile(target.file, 'utf8'));
           if (disposed || !current() || epochOf(roomId) !== started) return null;
           const parsed = raw && Buffer.byteLength(raw) <= MAX_BYTES ? JSON.parse(raw) : null;
           const valid = isValidIndex(parsed, roomId) ? parsed : null;
@@ -172,11 +188,9 @@ export function createChatThreadIndexCache(endpoint: string, actorId: () => stri
       memory.set(roomId, null);
       const target = targetOf(roomId);
       if (target) {
-        const prevIo = inFlight.get(roomId);
-        const removal = (prevIo ? prevIo.catch(() => undefined) : Promise.resolve())
-          .then(() => rm(target.file, { force: true }).catch(() => undefined));
-        inFlight.set(roomId, removal);
-        void removal.finally(() => { if (inFlight.get(roomId) === removal) inFlight.delete(roomId); });
+        const removal = onFileTurn(target.file, () => rm(target.file, { force: true }).catch(() => undefined));
+        removals.add(removal);
+        void removal.finally(() => removals.delete(removal));
       }
     },
     async flush(): Promise<void> {
@@ -186,7 +200,7 @@ export function createChatThreadIndexCache(endpoint: string, actorId: () => stri
         if (entry?.timer) { clearTimeout(entry.timer); entry.timer = null; }
       }
       await Promise.all(rooms.map(commit));
-      await Promise.all([...inFlight.values()]);
+      await Promise.all([...inFlight.values(), ...removals]);
     },
     dispose(): void {
       disposed = true;
