@@ -43,7 +43,7 @@ function migrateLegacyBuiltInRoot(value: string): string {
       return process.platform === 'win32' ? resolved.toLowerCase() : resolved;
     };
     if (normalize(path.dirname(value)) !== normalize(sharedBuiltInSkillsRoot(appDataDir))) return value;
-    return path.join(resolveBuiltInSkillsRoot(userDataDir, appDataDir), name);
+    return skillActivationKey(path.join(resolveBuiltInSkillsRoot(userDataDir, appDataDir), name));
   } catch {
     return value;
   }

@@ -27,7 +27,7 @@ describe('isolated built-in activation migration', () => {
       JSON.stringify({ disabledPaths: [legacyKey] }),
     );
     const prefs = await import('../activationPreferences');
-    expect(prefs.readDisabledSkillPathsForListing()).toEqual([privateKey]);
+    expect(prefs.readDisabledSkillPathsForListing()).toEqual([prefs.skillActivationKey(privateKey)]);
     await prefs.setCindySkillEnabled(privateKey, true);
     expect(prefs.readDisabledSkillPathsForListing()).toEqual([]);
   });
