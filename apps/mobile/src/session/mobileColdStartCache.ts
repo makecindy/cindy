@@ -136,10 +136,14 @@ export function flushColdStartCache(): Promise<void> {
   clearTimeout(writeTimer);
   writeTimer = undefined;
   const scope = active;
-  if (!scope?.dirty || scope.writeQueued || scope.readFailed) return queue;
+  if (!scope?.dirty || scope.writeQueued) return queue;
   scope.writeQueued = true;
   return enqueue(async () => {
-    scope.writeQueued = false;
+    try {
+      if (active === scope && scope.readFailed) await hydrateColdStartScope(scope);
+    } finally {
+      scope.writeQueued = false;
+    }
     if (active !== scope || !scope.dirty || scope.readFailed || !storage) return;
     const rows = boundedRows(scope);
     scope.dirty = false;
@@ -171,34 +175,39 @@ export function activateColdStartScope(accountKey: string, relayKey: string) {
     rows: new Map(), touched: new Set(), hydrated: false, dirty: false, writeQueued: false, readFailed: false };
   active = scope;
   notify();
-  return enqueue(async () => {
-    try {
-      let raw: string | null;
-      try { raw = await storage!.getItem(scope.key); }
-      catch { scope.readFailed = true; return; }
-      if (!raw || active !== scope) return;
-      if (raw.length > MAX_BYTES || utf8ByteLength(raw) > MAX_BYTES) throw new Error();
-      const saved = JSON.parse(raw);
-      if (saved?.version !== 1 || saved.owner !== owner || saved.relay !== relayKey
-        || !Array.isArray(saved.rows) || saved.rows.length > MAX_ROWS) throw new Error();
-      for (const r of saved.rows) {
-        const row = r && project(r.kind, r.id, r.value, r.expiresAt, accountKey, true);
-        if (!row) { scope.dirty = true; continue; }
-        const key = rowKey(row.kind, row.id);
-        if (!scope.touched.has(key)) scope.rows.set(key, row);
-      }
-    } catch {
-      if (active === scope) scope.dirty = true;
-    } finally {
-      if (active === scope) {
-        scope.hydrated = true;
-        scope.touched.clear();
-        armExpiry(scope);
-        notify();
-        if (scope.dirty && !scope.readFailed) scheduleWrite(scope);
-      }
+  return enqueue(() => hydrateColdStartScope(scope));
+}
+
+async function hydrateColdStartScope(scope: Scope) {
+  const initial = !scope.hydrated;
+  const { accountKey, relayKey } = scope;
+  try {
+    let raw: string | null;
+    try { raw = await storage!.getItem(scope.key); }
+    catch { scope.readFailed = true; return; }
+    scope.readFailed = false;
+    if (!raw || active !== scope) return;
+    if (raw.length > MAX_BYTES || utf8ByteLength(raw) > MAX_BYTES) throw new Error();
+    const saved = JSON.parse(raw);
+    if (saved?.version !== 1 || saved.owner !== digest(accountKey) || saved.relay !== relayKey
+      || !Array.isArray(saved.rows) || saved.rows.length > MAX_ROWS) throw new Error();
+    for (const r of saved.rows) {
+      const row = r && project(r.kind, r.id, r.value, r.expiresAt, accountKey, true);
+      if (!row) { scope.dirty = true; continue; }
+      const key = rowKey(row.kind, row.id);
+      if (!scope.touched.has(key)) scope.rows.set(key, row);
     }
-  });
+  } catch {
+    if (active === scope) scope.dirty = true;
+  } finally {
+    if (active === scope && (initial || !scope.readFailed)) {
+      scope.hydrated = true;
+      if (!scope.readFailed) scope.touched.clear();
+      armExpiry(scope);
+      notify();
+      if (initial && scope.dirty && !scope.readFailed) scheduleWrite(scope);
+    }
+  }
 }
 export function clearColdStartAccount(accountKey: string) {
   const prefix = PREFIX + digest(accountKey) + '.';
@@ -218,10 +227,11 @@ export function putColdStartValue(kind: ColdStartKind, id: string, value: unknow
   const scope = active;
   if (!scope || !validId(kind, id)) return;
   const key = rowKey(kind, id);
-  if (!scope.hydrated) scope.touched.add(key);
+  const pendingRead = !scope.hydrated || scope.readFailed;
+  if (pendingRead) scope.touched.add(key);
   const row = value === null ? null : project(kind, id, value, expiresAt, scope.accountKey);
   if (row) scope.rows.set(key, row);
-  else if (!scope.rows.delete(key) && scope.hydrated) return;
+  else if (!scope.rows.delete(key) && !pendingRead) return;
   if (scope.rows.size > MAX_ROWS) boundedRows(scope);
   armExpiry(scope);
   scheduleWrite(scope, kind === 'route' || !row);
