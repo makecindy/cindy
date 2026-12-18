@@ -538,7 +538,7 @@ import { isRetainableProjectSession } from '../../shared/sessionSource.js';
 import { initializePluginOauthCards } from '../plugin-oauth/cards.js';
 import { currentOauthIdentityScope, loadOauthSigningKey } from '../plugin-oauth/desktopIdentity.js';
 import { readDeviceLinkSettings, readLastKnownDeviceNames } from '../device-link/settings-store.desktop.js';
-import { effectiveControllerRevocationVersion } from '../device-link/settings-store.js';
+import { captureQueuedPeerIdentity, isQueuedPeerIdentityCurrent } from '../device-link/peerAttachmentStore.js';
 import {
   deviceAccessGeneration,
   isControllerAccessAllowed,
@@ -1451,7 +1451,7 @@ import {
   restoreQueuedAttachmentParts,
 } from './normalizeAttachments.desktop.js';
 import { QueuedAttachmentOwnershipRegistry } from './queuedAttachmentOwnership.js';
-import { bindQueuedPeerAttachmentGrants, queuedPeerAttachmentRefs, type QueuedPeerIdentity } from './queuedPeerAttachmentAuthorization.js';
+import { bindQueuedPeerAttachmentGrants, queuedPeerAttachmentRefs } from './queuedPeerAttachmentAuthorization.js';
 import { prepareRemoteReviewAttachments } from './reviewRemoteInput.js';
 import { getAgentIslandService } from '../agent-island/service.js';
 import { safeSessionActionSummary } from '../agent-island/sessionActivitySnapshot.js';
@@ -26963,19 +26963,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     };
   });
 
-  const captureQueuedPeerIdentity = (): QueuedPeerIdentity | undefined => {
-    const context = getDeviceLinkInvokeContext();
-    const db = getCurrentDbClientSnapshot();
-    const ownerId = getActiveAppSession().dataOwnerId;
-    if (!context || context.sharedTask || !isMobileControllerInvoke() || !context.controllerDeviceId
-      || isScopedPeer(context.controllerDeviceId) || !db || !ownerId || isAppSessionBoundaryPending()) return;
-    const settings = readDeviceLinkSettings(true);
-    if (!settings.remoteControlEnabled || settings.revokedControllers.includes(context.controllerDeviceId)) return;
-    return { ownerId, accountId: db.userId, deviceId: context.controllerDeviceId,
-      controlVersion: settings.remoteControlRevocationVersion ?? 0,
-      deviceVersion: effectiveControllerRevocationVersion(settings, context.controllerDeviceId) };
-  };
-
   ipcMain.handle(
     MAKER_INVOKE.INPUT_ENQUEUE,
     async (event, sessionId: unknown, item: unknown, opts?: unknown) => {
@@ -27054,6 +27041,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         return deviceLinkInvoke
           ? { ...inputCoordinator.getProjection(sid), inputDeliveryVersion: 1, accepted: true }
           : inputCoordinator.getProjection(sid);
+      }
+      const requiresQueuedPeerIdentity = deviceLinkInvoke && parsed.durableDelivery === true
+        && isMobileControllerInvoke() && !pluginLink?.sharedTask && queuedPeerAttachmentRefs(parsed).size > 0;
+      if (requiresQueuedPeerIdentity && !isQueuedPeerIdentityCurrent(queuedPeerIdentity)) {
+        throwIpcError('DEVICE_LINK_MEDIA_TRANSFER_FAILED', 'Attachment transfer failed');
       }
       const materialized = await materializeQueuedOssAttachmentsDeferred(
         sid,
@@ -27166,6 +27158,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           if (inputOwner !== getCurrentDbClientSnapshot()) throwIpcError('PRECONDITION_FAILED', 'Account changed before input');
           assertRemoteInputClearNotInFlight(sid, deviceLinkInvoke);
           if (deviceLinkInvoke && parsed.durableDelivery === true) {
+            if (requiresQueuedPeerIdentity && !isQueuedPeerIdentityCurrent(queuedPeerIdentity)) {
+              throwIpcError('DEVICE_LINK_MEDIA_TRANSFER_FAILED', 'Attachment transfer failed');
+            }
             bindQueuedPeerAttachmentGrants(input, queuedPeerIdentity);
           }
           return inputCoordinator.enqueue(sid, input, {
@@ -27824,11 +27819,16 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         return inputCoordinator.getProjection(sid);
       }
       const editOwner = getCurrentDbClientSnapshot();
-      const editIdentity = remote ? captureQueuedPeerIdentity() : undefined;
       const currentItem = inputCoordinator.getProjection(sid).pendingQueue.find(item => item.clientId === cid);
       const retainedPeerRefs = queuedPeerAttachmentRefs(currentItem);
-      const deferPeerRefs = currentItem?.durableDelivery && editIdentity
-        ? queuedPeerAttachmentRefs(parsed) : retainedPeerRefs;
+      const parsedPeerRefs = queuedPeerAttachmentRefs(parsed);
+      const requiresEditIdentity = remote && currentItem?.durableDelivery && isMobileControllerInvoke()
+        && !getDeviceLinkInvokeContext()?.sharedTask && [...parsedPeerRefs].some(ref => !retainedPeerRefs.has(ref));
+      const editIdentity = requiresEditIdentity ? captureQueuedPeerIdentity() : undefined;
+      if (requiresEditIdentity && !editIdentity) {
+        throwIpcError('DEVICE_LINK_MEDIA_TRANSFER_FAILED', 'Attachment transfer failed');
+      }
+      const deferPeerRefs = currentItem?.durableDelivery && editIdentity ? parsedPeerRefs : retainedPeerRefs;
       const materialized = await materializeQueuedOssAttachmentsDeferred(sid, parsed, { deferPeerRefs });
       const attachmentOwnerId = registerQueuedAttachmentOwnership(
         sid,
@@ -27873,6 +27873,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           update,
           (updated, previous) => {
             if (editOwner !== getCurrentDbClientSnapshot()) throw new Error('Account changed while editing queued input');
+            if (requiresEditIdentity && !isQueuedPeerIdentityCurrent(editIdentity)) {
+              throwIpcError('DEVICE_LINK_MEDIA_TRANSFER_FAILED', 'Attachment transfer failed');
+            }
             const stamped = stampQueuedEditProvenance(sid, updated, remote, editor, previous);
             bindQueuedPeerAttachmentGrants(stamped, previous.durableDelivery ? editIdentity : undefined, previous);
             return stamped;

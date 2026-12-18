@@ -47,6 +47,16 @@ export function effectiveControllerRevocationVersion(
   return settings.controllerRevocationVersions?.[deviceId] ?? settings.controllerRevocationFloor ?? 0;
 }
 
+const isRevocationVersion = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+const revocationVersionValidators = {
+  remoteControlRevocationVersion: isRevocationVersion,
+  controllerRevocationSeq: isRevocationVersion,
+  controllerRevocationFloor: isRevocationVersion,
+  controllerRevocationVersions: (value: unknown) =>
+    isSettingsObject(value) && Object.values(value).every(isRevocationVersion),
+};
+
 export interface DeviceLinkSettingsStorePorts {
 getUserDataDir: () => string;
 withAvailabilityPolicyMutation: typeof withAvailabilityPolicyMutation;
@@ -76,12 +86,7 @@ function inspectDeviceLinkSettings() {
       sharedTaskGuestDelegation: isSettingBoolean,
       revokedControllers: isSettingStringList, disabledControlDeviceIds: isSettingStringList,
       lastKnownDeviceNames: (value) => isSettingsObject(value) && Object.values(value).every((name) => typeof name === 'string'),
-      remoteControlRevocationVersion: (value) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0,
-      controllerRevocationSeq: (value) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0,
-      controllerRevocationFloor: (value) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0,
-      controllerRevocationVersions: (value) =>
-        isSettingsObject(value) &&
-        Object.values(value).every((v) => typeof v === 'number' && Number.isSafeInteger(v) && v >= 0),
+      ...revocationVersionValidators,
     }),
   });
 }
@@ -100,6 +105,27 @@ const DEFAULTS: DeviceLinkSettings = {
 
 function settingsFilePath(): string {
   return path.join(getUserDataDir(), DEVICE_LINK_SETTINGS_FILE);
+}
+
+function readQueuedPeerAttachmentPolicy(deviceId: string): { controlVersion: number; deviceVersion: number } | undefined {
+  try {
+    const raw: unknown = JSON.parse(fs.readFileSync(settingsFilePath(), 'utf8'));
+    if (!isSettingsObject(raw) || raw.remoteControlEnabled !== true) return;
+    validateOptionalSettingsFields(raw, {
+      revokedControllers: isSettingStringList,
+      ...revocationVersionValidators,
+    });
+    if (Array.isArray(raw.revokedControllers) && raw.revokedControllers.includes(deviceId)) return;
+    const { floor, versions } = normalizeControllerRevocationState(
+      raw.controllerRevocationSeq, raw.controllerRevocationFloor, raw.controllerRevocationVersions,
+    );
+    return {
+      controlVersion: normalizeRevocationVersion(raw.remoteControlRevocationVersion) ?? 0,
+      deviceVersion: versions && Object.hasOwn(versions, deviceId) ? versions[deviceId] : floor ?? 0,
+    };
+  } catch {
+    return;
+  }
 }
 
 function assertSettingsTarget(file: string): void {
@@ -671,5 +697,5 @@ async function setPeerPathPreference(
 }
 
 const __testing = { normalize };
-return { inspectDeviceLinkSettings, readDeviceLinkSettings, onDeviceLinkSettingChanged, updateDeviceLinkSetting, writeDeviceLinkSetting, readLastKnownDeviceNames, writeLastKnownDeviceNames, setDeviceControlEnabled, setPeerPathPreference, rememberLastKnownDeviceName, forgetLastKnownDeviceName, normalizeCachedDeviceName, isPlaceholderDeviceName, __testing };
+return { inspectDeviceLinkSettings, readDeviceLinkSettings, readQueuedPeerAttachmentPolicy, onDeviceLinkSettingChanged, updateDeviceLinkSetting, writeDeviceLinkSetting, readLastKnownDeviceNames, writeLastKnownDeviceNames, setDeviceControlEnabled, setPeerPathPreference, rememberLastKnownDeviceName, forgetLastKnownDeviceName, normalizeCachedDeviceName, isPlaceholderDeviceName, __testing };
 }

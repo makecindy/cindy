@@ -8325,6 +8325,29 @@ describe('AgentInputCoordinator send transaction', () => {
     expect(mocks.createMessage).toHaveBeenCalledOnce();
   });
 
+  it.each([0, 1, 2])('refuses a queued peer grant when policy becomes invalid at check %s', async (validChecks) => {
+    const h = createHarness({ awaitQueuePersistence: async () => {} });
+    const sid = 'queued-peer-policy';
+    h.setRunning(true);
+    await h.coordinator.ensureQueueRestored(sid);
+    let checks = 0;
+    const policy = () => checks++ < validChecks;
+    const { enqueue } = createInputEnqueueHarness(h.coordinator, {
+      mobile: true, controllerDeviceId: 'phone', queuedPeerPolicyCurrent: policy,
+    });
+    const ref = buildPeerAttachmentRef({
+      ticket: '27e231d4-f317-47d2-98e4-99d736f8fe75', size: 1, sha256: 'a'.repeat(64), mimeType: 'video/mp4',
+    });
+    h.coordinator.enqueue(sid, makeItem('existing', 'existing'));
+    await expect(enqueue({}, sid, makeItem('denied', 'attachment', {
+      durableDelivery: true,
+      persistedContent: JSON.stringify({ text: 'attachment', files: [{ path: ref, mimeType: 'video/mp4' }] }),
+    }))).rejects.toMatchObject({ code: 'DEVICE_LINK_MEDIA_TRANSFER_FAILED' });
+    await enqueue({}, sid, makeItem('later', 'later text', { durableDelivery: true }));
+    expect(h.coordinator.getProjection(sid).pendingQueue.map(item => item.clientId)).toEqual(['existing', 'later']);
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+  });
+
   it('retains the queued peer grant and the original queue head through a transfer failure and explicit retry', async () => {
     const h = createHarness();
     const sid = 'queued-peer-retry';
