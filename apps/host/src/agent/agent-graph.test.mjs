@@ -5,12 +5,72 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-import { createHostAgentGraph } from './runtime.ts';
+import { createHostAgentGraph, createHostMakerLifecycleHooks } from './runtime.ts';
 import { createHostMcpRuntime } from './mcp-runtime.ts';
 import { configureHostOwner } from './claude-auth.mjs';
 import { lifoCleanup } from '../test-support/cleanup.mjs';
+import {
+  isNativeSessionCleanOfAccountIndex,
+  noteSharedChannelSession,
+} from '../../../desktop/src/main/im/shared/channelSessionLanes.ts';
 
 const TEST_TIMEOUT_MS = 120_000;
+
+test('Host records an empty shared session only after a successful start in the same profile', async t => {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-shared-session-'));
+  t.after(() => fs.rmSync(profile, { recursive: true, force: true }));
+  const ownerId = 'shared-session-owner';
+  configureHostOwner({ userDataDir: profile, ownerId });
+  let holdGeneration = 0;
+  let startFailures = 0;
+  const hooks = createHostMakerLifecycleHooks({
+    prepareStartOptions: async () => {},
+    onStartFailed: async () => { startFailures += 1; },
+  }, {
+    makerMemory: { isEnabled: () => true },
+    profileHoldGeneration: () => holdGeneration,
+  });
+  const prepare = async (sessionId, extra = {}) => {
+    await noteSharedChannelSession(sessionId);
+    const opts = {
+      workingDir: profile,
+      makerMemorySwitchOwned: true,
+      makerMemoryEnabled: false,
+      makerMemoryIndexSnapshot: '',
+      ...extra,
+    };
+    await hooks.prepareStartOptions(sessionId, opts);
+    return opts;
+  };
+
+  const safe = await prepare('shared-fresh');
+  assert.equal(isNativeSessionCleanOfAccountIndex('shared-fresh'), false);
+  await hooks.onStartSucceeded('shared-fresh', safe);
+  assert.equal(isNativeSessionCleanOfAccountIndex('shared-fresh'), true);
+  const resume = await prepare('shared-fresh', { resumeSessionId: 'runtime-1' });
+  await hooks.onStartSucceeded('shared-fresh', resume);
+  assert.equal(isNativeSessionCleanOfAccountIndex('shared-fresh'), true);
+  const unsafe = await prepare('shared-fresh', { resumeSessionId: 'runtime-2', makerMemoryIndexSnapshot: 'unverified' });
+  await hooks.onStartSucceeded('shared-fresh', unsafe);
+  assert.equal(isNativeSessionCleanOfAccountIndex('shared-fresh'), false);
+
+  const failed = await prepare('shared-failed');
+  await hooks.onStartFailed({ sessionId: 'shared-failed', options: failed, stage: 'start', error: new Error('fixture'), runtimeMayBeAlive: false });
+  assert.equal(startFailures, 1);
+  assert.equal(isNativeSessionCleanOfAccountIndex('shared-failed'), false);
+
+  const held = await prepare('shared-held');
+  holdGeneration += 1;
+  await hooks.onStartSucceeded('shared-held', held);
+  assert.equal(isNativeSessionCleanOfAccountIndex('shared-held'), false);
+
+  const stale = await prepare('shared-stale');
+  configureHostOwner({ userDataDir: profile, ownerId: 'other-owner' });
+  await hooks.onStartSucceeded('shared-stale', stale);
+  assert.equal(isNativeSessionCleanOfAccountIndex('shared-stale'), false);
+  configureHostOwner({ userDataDir: profile, ownerId });
+  assert.equal(isNativeSessionCleanOfAccountIndex('shared-stale'), false);
+});
 
 function fixtureHarnessRoot(profile) {
   const root = path.join(profile, 'harnesses');

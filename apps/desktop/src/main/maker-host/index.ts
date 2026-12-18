@@ -521,6 +521,7 @@ export function handleRemoteWorkerBridge(
 }
 const AGENT_APP_UPDATE_TURN_DRAIN_MS = 2 * 60 * 1000;
 const pendingBotRuntimeSnapshots = new Map<string, BotProfileRuntimeSnapshot>();
+const pendingSharedMemoryStarts = new WeakMap<object, () => Promise<void>>();
 const worktreeRuntimeLeases = new WeakMap<object, WorktreeRuntimeLease>();
 const projectSkillLinksPrepHandoff = createProjectSkillLinksPrepHandoff();
 const pendingProjectSkillLinksTokens = new WeakMap<object, ProjectSkillLinksPrepHandoffToken>();
@@ -2355,6 +2356,12 @@ export function getMaker(): Maker {
           });
         },
         prepareStartOptions: async (sessionId, opts) => {
+          const ownerGeneration = getActiveAppSession().generation;
+          const isCurrent = () => !isAppSessionBoundaryPending()
+            && getActiveAppSession().generation === ownerGeneration;
+          const assertCurrent = () => {
+            if (!isCurrent()) throw new Error('Account is changing');
+          };
           pendingBotRuntimeSnapshots.delete(sessionId);
           if (opts.agentDeviceId === undefined && !opts.remoteHostId) {
             try {
@@ -2485,12 +2492,17 @@ export function getMaker(): Maker {
             });
             if (mount) createOpts.hostSkills = [mount];
           }
-          await withholdAccountMemoryIndexInSharedConversation(sessionId, createOpts, {
+          const noteSharedMemoryStart = await withholdAccountMemoryIndexInSharedConversation(sessionId, createOpts, {
             isSharedSession: (id) => isSharedChannelSession(id) || isSessionSharedTaskActive(id),
-            noteStart: noteSessionStartAccountIndex,
+            noteStart: (id, included, options) => noteSessionStartAccountIndex(id, included, options, assertCurrent),
             manager: makerMemoryManager,
             warn: (message, fields) => desktopMakerLogger.warn(message, fields),
           });
+          if (noteSharedMemoryStart) {
+            pendingSharedMemoryStarts.set(opts, async () => {
+              if (isCurrent()) await noteSharedMemoryStart();
+            });
+          }
           if (botRuntimeSnapshot?.unavailableSkills.length) {
             desktopMakerLogger.warn('Bot configured Skills unavailable for runtime', {
               botId: botRuntimeSnapshot.botId,
@@ -2535,6 +2547,9 @@ export function getMaker(): Maker {
           }
         },
         onStartSucceeded: async (sessionId, opts) => {
+          const noteSharedMemoryStart = pendingSharedMemoryStarts.get(opts);
+          pendingSharedMemoryStarts.delete(opts);
+          await noteSharedMemoryStart?.();
           const pendingToken = pendingProjectSkillLinksTokens.get(opts);
           if (pendingToken) {
             projectSkillLinksPrepHandoff.cancelPreparedScan(pendingToken);
@@ -2561,6 +2576,7 @@ export function getMaker(): Maker {
           }
         },
         onStartFailed: async ({ sessionId, options, stage, error, runtimeMayBeAlive }) => {
+          pendingSharedMemoryStarts.delete(options);
           const pendingToken = pendingProjectSkillLinksTokens.get(options);
           if (pendingToken) {
             projectSkillLinksPrepHandoff.cancelPreparedScan(pendingToken);

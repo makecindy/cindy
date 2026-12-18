@@ -582,10 +582,14 @@ test('Host startup hook registers account-index state so attaching a running tas
   assert.equal(isNativeSessionCleanOfAccountIndex('host-task-1'), false);
 
   const sharedOpts: { workingDir: string; makerMemoryIndexSnapshot?: string } = { workingDir: workdir };
-  await hooks.prepareStartOptions!('host-task-1', sharedOpts as unknown as Parameters<NonNullable<typeof hooks.prepareStartOptions>>[1]);
+  const sharedStart = sharedOpts as unknown as Parameters<NonNullable<typeof hooks.prepareStartOptions>>[1];
+  await hooks.prepareStartOptions!('host-task-1', sharedStart);
   assert.equal(typeof sharedOpts.makerMemoryIndexSnapshot, 'string');
   assert.match(sharedOpts.makerMemoryIndexSnapshot as string, /project_repo-note\.md/);
   assert.doesNotMatch(sharedOpts.makerMemoryIndexSnapshot as string, /private-pref/);
+  assert.equal(sharedSessionCarriesAccountIndex('host-task-1'), true);
+  assert.equal(isNativeSessionCleanOfAccountIndex('host-task-1'), false);
+  await hooks.onStartSucceeded!('host-task-1', sharedStart);
   assert.equal(sharedSessionCarriesAccountIndex('host-task-1'), false);
   assert.equal(isNativeSessionCleanOfAccountIndex('host-task-1'), true);
 });

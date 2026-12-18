@@ -71,7 +71,6 @@ export function isSharedChannelTurn(turn: {
 
 const notedThisProcess = new Set<string>();
 const persistedSharedThisProcess = new Set<string>();
-const persistedCleanThisProcess = new Set<string>();
 let ledgerWriteTail: Promise<void> = Promise.resolve();
 
 function enqueueLedgerWrite(task: () => Promise<void>): Promise<void> {
@@ -129,11 +128,9 @@ export async function noteSharedChannelSession(sessionId: string): Promise<void>
 }
 
 const startedWithAccountIndex = new Set<string>();
-const cleanNativeThisProcess = new Set<string>();
 
 export function isNativeSessionCleanOfAccountIndex(sessionId: string): boolean {
   if (!sessionId) return false;
-  if (cleanNativeThisProcess.has(sessionId)) return true;
   try {
     return (readState().cleanNativeSessions ?? []).includes(sessionId);
   } catch {
@@ -141,26 +138,44 @@ export function isNativeSessionCleanOfAccountIndex(sessionId: string): boolean {
   }
 }
 
+function sharedSessionsWriteGuard(assertCurrent?: () => void) {
+  const file = ownerScopedPath('channel-shared-sessions.json');
+  const assertWritable = () => {
+    assertCurrent?.();
+    if (ownerScopedPath('channel-shared-sessions.json') !== file) {
+      throw new Error('channel shared sessions scope changed before recording native session state');
+    }
+  };
+  return { file, assertWritable };
+}
+
 export async function noteSessionStartAccountIndex(
   sessionId: string,
   included: boolean,
   options?: { resumed?: boolean; shared?: boolean },
+  assertCurrent?: () => void,
 ): Promise<void> {
   if (!sessionId) return;
-  if (included) {
-    startedWithAccountIndex.add(sessionId);
-    cleanNativeThisProcess.delete(sessionId);
+  assertCurrent?.();
+  if (included) startedWithAccountIndex.add(sessionId);
+  if (included || !options?.shared) {
+    if (isNativeSessionCleanOfAccountIndex(sessionId)) {
+      const { assertWritable } = sharedSessionsWriteGuard(assertCurrent);
+      await enqueueLedgerWrite(async () => {
+        await store.updateAtomic((current) => ({
+          cleanNativeSessions: (current.value.cleanNativeSessions ?? []).filter((id) => id !== sessionId),
+        }), { assertWritable });
+      });
+    }
     return;
   }
+  if (options.resumed) return;
   startedWithAccountIndex.delete(sessionId);
-  if (options?.resumed || !options?.shared) return;
   notedThisProcess.add(sessionId);
-  cleanNativeThisProcess.add(sessionId);
   try {
+    const { file, assertWritable } = sharedSessionsWriteGuard(assertCurrent);
+    const persistedKey = `${file}\n${sessionId}`;
     await enqueueLedgerWrite(async () => {
-      const file = ownerScopedPath('channel-shared-sessions.json');
-      const persistedKey = `${file}\n${sessionId}`;
-      if (persistedSharedThisProcess.has(persistedKey) && persistedCleanThisProcess.has(persistedKey)) return;
       await store.updateAtomic((current) => {
         const hasSession = current.value.sessions.includes(sessionId);
         const hasClean = (current.value.cleanNativeSessions ?? []).includes(sessionId);
@@ -172,12 +187,11 @@ export async function noteSessionStartAccountIndex(
           sessionId,
         );
         return { sessions, cleanNativeSessions };
-      });
+      }, { assertWritable });
       persistedSharedThisProcess.add(persistedKey);
-      persistedCleanThisProcess.add(persistedKey);
     });
   } catch (error) {
-    log.warn('shared session clean state could not be saved; it holds until this app restarts', {
+    log.warn('shared session clean state could not be saved', {
       error: error instanceof Error ? error.message : String(error),
     });
   }
@@ -201,7 +215,5 @@ export function sharedNativeSessionNeedsAccountIndexScrub(
 export function forgetNotedChannelSessionsForTest(): void {
   notedThisProcess.clear();
   persistedSharedThisProcess.clear();
-  persistedCleanThisProcess.clear();
   startedWithAccountIndex.clear();
-  cleanNativeThisProcess.clear();
 }
