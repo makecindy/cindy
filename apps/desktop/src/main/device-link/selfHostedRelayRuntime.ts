@@ -160,7 +160,9 @@ import {
   rejoinOfficialAgentNet,
 } from './agentNetRuntime.js';
 import { readDeviceLinkSettings, updateDeviceLinkSetting, type DeviceLinkSettings } from './settings-store.desktop.js';
-import { activeOwnerScopeKey, getActiveAppSession, isAppSessionBoundaryPending, onAppSessionInvalidated } from '../appSessionState.js';
+import {
+  activeOwnerScopeKey, getActiveAppSession, isAppSessionBoundaryPending, onAppSessionInvalidated, onAppSessionStable,
+} from '../appSessionState.js';
 
 async function sharingAuthConfig(): Promise<SharingAuthConfig> {
   const key = activeOwnerScopeKey(), region = authManager.getActiveAuthRealm(), issuer = getClientEndpoint('authApiBaseUrl');
@@ -190,6 +192,7 @@ let hostStarting: Promise<void> | null = null;
 let hostRunnerEpoch = 0;
 let hostHandoverOwner: string | null = null;
 let stopReturnWatch: (() => void) | null = null;
+let pendingReturn: string | null = null;
 const hostRunner = createRelayHostRunner<RelayServerHandle>({
   lock() {
     const file = relayDataPath(RELAY_HOST_LOCK_FILE);
@@ -446,6 +449,7 @@ async function startHost(config: RelayConfig): Promise<void> {
       throw Object.assign(new Error('relay host is owned elsewhere'), { code: 'RELAY_HOST_BUSY' });
     }
     if (runnerEpoch !== hostRunnerEpoch || !runnerStillOwns(result.generation, result.server)) return;
+    stopWatchingReturn();
     host = result.server;
     hostKey = key;
     log.info('relay host started', { port: host.port, listenAll: config.host.listenAll });
@@ -503,6 +507,13 @@ export function selfHostedRelayHandoverStatus(): DesktopRelayHandoverStatus {
 function stopWatchingReturn(): void {
   stopReturnWatch?.();
   stopReturnWatch = null;
+  pendingReturn = null;
+}
+
+function rearmReturn(): void {
+  if (!pendingReturn || stopReturnWatch || isAppSessionBoundaryPending()) return;
+  if (!hostHandoverOwner || hostHandoverOwner !== getActiveAppSession().dataOwnerId) return;
+  watchReturn(pendingReturn);
 }
 
 function relayLockFree(lockFile: string): boolean {
@@ -532,8 +543,15 @@ function watchReturn(handoverId: string): void {
   const resume = async () => {
     const epoch = ownerEpoch;
     await hostStarting;
-    if (stopReturnWatch !== stop || epoch !== ownerEpoch || !owner || owner !== getActiveAppSession().dataOwnerId ||
-        isAppSessionBoundaryPending() || relayHandover.awaitingReturn() !== handoverId) return;
+    if (stopReturnWatch !== stop) return;
+    if (epoch !== ownerEpoch || isAppSessionBoundaryPending()) {
+      stopReturnWatch = null;
+      return;
+    }
+    if (!owner || owner !== getActiveAppSession().dataOwnerId || relayHandover.awaitingReturn() !== handoverId) {
+      stopWatchingReturn();
+      return;
+    }
     const result = await resumeSelfHostedRelayHost(handoverId);
     if (result !== 'resumed') log.warn('relay returned by Host could not be resumed', { result });
   };
@@ -543,6 +561,7 @@ function watchReturn(handoverId: string): void {
     });
   }, { lockFree: () => relayLockFree(lockFile) });
   stopReturnWatch = stop;
+  pendingReturn = handoverId;
 }
 
 export async function resumeSelfHostedRelayHost(handoverId: string): Promise<'resumed' | 'mismatch' | 'not-returned'> {
@@ -2213,7 +2232,7 @@ export function registerSelfHostedRelayIpc(): () => Promise<void> {
       void stopping.then(() => {
         assertOwner();
         return ensureHost();
-      }).then(() => { assertOwner(); emitChanged(); }).catch(reportFailure);
+      }).then(() => { assertOwner(); rearmReturn(); emitChanged(); }).catch(reportFailure);
       return;
     }
     lastKey = key;
@@ -2237,7 +2256,7 @@ export function registerSelfHostedRelayIpc(): () => Promise<void> {
     void stopping.then(() => {
       assertOwner();
       return key && !deferred ? ensureHost() : undefined;
-    }).then(() => { assertOwner(); emitChanged(); }).catch(reportFailure);
+    }).then(() => { assertOwner(); if (!deferred) rearmReturn(); emitChanged(); }).catch(reportFailure);
   };
   sync();
   authManager.onAuthStateChange(sync);
@@ -2249,8 +2268,17 @@ export function registerSelfHostedRelayIpc(): () => Promise<void> {
     deployJob = null;
     setTimeout(sync, 0);
   });
+  const stopStableWatch = onAppSessionStable(() => {
+    const assertOwner = captureOwner();
+    void stopping.then(() => {
+      assertOwner();
+      rearmReturn();
+    }).catch(reportFailure);
+  });
   return () => {
+    stopStableWatch();
     stopWatchingReturn();
+    hostHandoverOwner = null;
     return stopHost(false);
   };
 }

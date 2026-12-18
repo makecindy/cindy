@@ -14,6 +14,7 @@ const h = vi.hoisted(() => ({
   config: new Map<string, RelayConfig>(),
   handlers: new Map<string, (event: unknown, raw: unknown) => Promise<SelfHostedRelayCommandResult>>(),
   invalidated: () => {},
+  stable: new Set<() => void>(),
   authChanged: () => {},
   write: vi.fn(),
   deleteSecrets: vi.fn(),
@@ -102,6 +103,10 @@ vi.mock('../../appSessionState.js', () => ({
   getActiveAppSession: () => ({ mode: 'cloud', dataOwnerId: h.owner, generation: h.generation }),
   isAppSessionBoundaryPending: () => h.boundaryPending,
   onAppSessionInvalidated: (cb: () => void) => { h.invalidated = cb; },
+  onAppSessionStable: (cb: () => void) => {
+    h.stable.add(cb);
+    return () => { h.stable.delete(cb); };
+  },
 }));
 vi.mock('../../authManager.js', () => ({
   getAuthState: () => ({ isAuthenticated: true }),
@@ -253,6 +258,11 @@ function hostRecord(owner: string, record: Partial<RelayHandoverRecord>) {
   writeRelayHandover(handoverFile(owner), { ...read.record, hostInstance: 'synthetic-host', updatedAt: Date.now(), ...record });
 }
 
+function sessionStable() {
+  h.boundaryPending = false;
+  for (const listener of [...h.stable]) listener();
+}
+
 function hostReturns(owner = h.owner) {
   const read = readRelayHandover(handoverFile(owner));
   if (read.status !== 'record') throw new Error('no handover to return');
@@ -290,6 +300,7 @@ beforeEach(async () => {
   h.relayLock = { held: false, acquired: 0 };
   h.files = new Map();
   h.watchers = new Set();
+  h.stable = new Set();
   h.onlyEncrypted = false;
   h.agentNetEnabled = false;
   h.switchSettings = {};
@@ -1493,6 +1504,7 @@ async function restartDuringHandover(phase: RelayHandoverRecord['phase']) {
   // reset-modules: a Desktop restart reloads the relay runtime while another process still holds the relay lock
   vi.resetModules();
   h.watchers = new Set();
+  h.stable = new Set();
   const rebooted = await isolatedRuntime();
   await command({ type: 'state' });
   await vi.runAllTimersAsync();
@@ -1626,4 +1638,160 @@ it('does not restart the relay if Desktop disposes after seeing the return but b
   expect(h.watchers.size).toBe(0);
   expect(h.relayLock.held).toBe(false);
   expect(handoverPhase()).toBe('returned');
+});
+
+for (const restarted of [false, true]) {
+  for (const transition of ['rolled back', 'same owner renewed', 'new owner'] as const) {
+    it(`relay return during session boundary recovers once: ${transition}, restarted=${restarted}`, async () => {
+      if (restarted) {
+        await restartDuringHandover('host-running');
+      } else {
+        h.startServer.mockResolvedValue({ port: 47820, close: vi.fn(async () => {}) });
+        h.config.get('account-a')!.host = { ...emptyConfig().host, enabled: true, relayId: 'account-a-relay' };
+        await resumeSelfHostedRelayHost('no-handover');
+        expect((await handOverSelfHostedRelayHost({ owner: 'account-a' })).status).toBe('released');
+        hostRecord('account-a', { phase: 'host-running' });
+        h.relayLock.held = true;
+      }
+      const calls = h.startServer.mock.calls.length;
+      expect(h.watchers.size).toBe(1);
+      h.boundaryPending = true;
+      h.invalidated();
+      await vi.advanceTimersByTimeAsync(0);
+      hostReturns();
+      h.relayLock.held = false;
+      handoverChanged();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(h.startServer).toHaveBeenCalledTimes(calls);
+      expect(handoverPhase()).toBe('returned');
+      if (transition !== 'rolled back') {
+        h.generation += 1;
+        if (transition === 'new owner') h.owner = 'account-b';
+        h.authChanged();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(h.startServer).toHaveBeenCalledTimes(calls);
+      }
+      sessionStable();
+      await vi.runAllTimersAsync();
+      if (transition === 'new owner') {
+        expect(h.startServer).toHaveBeenCalledTimes(calls);
+        await switchOwner('account-a');
+      }
+      expect(h.startServer).toHaveBeenCalledTimes(calls + 1);
+      expect(handoverPhase()).toBe('none');
+      expect(h.watchers.size).toBe(0);
+      await command({ type: 'disable-host' });
+    });
+  }
+}
+
+async function releasedToHost() {
+  h.startServer.mockResolvedValue({ port: 47820, close: vi.fn(async () => {}) });
+  h.config.get('account-a')!.host = { ...emptyConfig().host, enabled: true, relayId: 'account-a-relay' };
+  await resumeSelfHostedRelayHost('no-handover');
+  const proof = await handOverSelfHostedRelayHost({ owner: 'account-a' });
+  if (proof.status !== 'released' || !('handoverId' in proof)) throw new Error('expected a released handover');
+  hostRecord('account-a', { phase: 'host-running' });
+  h.relayLock.held = true;
+  return { proof, calls: h.startServer.mock.calls.length };
+}
+
+async function returnDuringBoundary() {
+  h.boundaryPending = true;
+  h.invalidated();
+  await vi.advanceTimersByTimeAsync(0);
+  hostReturns();
+  h.relayLock.held = false;
+  handoverChanged();
+  await vi.advanceTimersByTimeAsync(0);
+}
+
+it('resumes once when the session settles before Host returns, and repeated stable notices after a late return start it only once', async () => {
+  const early = await releasedToHost();
+  h.boundaryPending = true;
+  h.invalidated();
+  await vi.advanceTimersByTimeAsync(0);
+  sessionStable();
+  await vi.runAllTimersAsync();
+  expect(h.startServer).toHaveBeenCalledTimes(early.calls);
+  hostReturns();
+  h.relayLock.held = false;
+  handoverChanged();
+  await vi.runAllTimersAsync();
+  expect(h.startServer).toHaveBeenCalledTimes(early.calls + 1);
+  expect(handoverPhase()).toBe('none');
+
+  const late = await releasedToHost();
+  await returnDuringBoundary();
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(h.startServer).toHaveBeenCalledTimes(late.calls);
+  sessionStable();
+  sessionStable();
+  await vi.runAllTimersAsync();
+  sessionStable();
+  handoverChanged();
+  await vi.runAllTimersAsync();
+  expect(h.startServer).toHaveBeenCalledTimes(late.calls + 1);
+  expect(h.relayLock.held).toBe(true);
+  expect(handoverPhase()).toBe('none');
+  expect(h.watchers.size).toBe(0);
+  await command({ type: 'disable-host' });
+});
+
+it.each(['old handover', 'unreadable record', 'lock still held', 'not returned'] as const)(
+  'after a return seen during a session boundary, a settled session with %s does not start the relay', async evidence => {
+    const { proof, calls } = await releasedToHost();
+    await returnDuringBoundary();
+    if (evidence === 'old handover') hostRecord('account-a', { handoverId: 'an-older-handover' });
+    if (evidence === 'unreadable record') h.files.set(handoverFile(), 'not a handover');
+    if (evidence === 'lock still held') h.relayLock.held = true;
+    if (evidence === 'not returned') hostRecord('account-a', { phase: 'host-running' });
+    sessionStable();
+    await vi.advanceTimersByTimeAsync(5_000);
+    handoverChanged();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(h.startServer).toHaveBeenCalledTimes(calls);
+    expect(getState().host.running).toBe(false);
+    if (evidence === 'lock still held') {
+      h.relayLock.held = false;
+      await vi.advanceTimersByTimeAsync(5_000);
+      expect(h.startServer).toHaveBeenCalledTimes(calls + 1);
+      expect(handoverPhase()).toBe('none');
+      await command({ type: 'disable-host' });
+    } else {
+      expect(await resumeSelfHostedRelayHost(proof.handoverId)).not.toBe('resumed');
+    }
+  });
+
+it('a Desktop that exits while a return waits for the session to settle drops its stable listener and never starts the relay', async () => {
+  const { calls } = await releasedToHost();
+  await returnDuringBoundary();
+  expect(h.stable.size).toBe(1);
+  await disposeRelay();
+  expect(h.stable.size).toBe(0);
+  for (const listener of [...h.stable]) listener();
+  h.boundaryPending = false;
+  handoverChanged();
+  await vi.runAllTimersAsync();
+  expect(h.startServer).toHaveBeenCalledTimes(calls);
+  expect(h.watchers.size).toBe(0);
+  expect(h.relayLock.held).toBe(false);
+  expect(handoverPhase()).toBe('returned');
+});
+
+it('a same-account generation renewal outside any session boundary that lands as the return is seen still resumes once', async () => {
+  const { calls } = await releasedToHost();
+  hostReturns();
+  h.relayLock.held = false;
+  handoverChanged();
+  h.generation += 1;
+  h.authChanged();
+  await vi.runAllTimersAsync();
+  expect(h.startServer).toHaveBeenCalledTimes(calls + 1);
+  expect(handoverPhase()).toBe('none');
+  expect(h.watchers.size).toBe(0);
+  sessionStable();
+  await vi.runAllTimersAsync();
+  expect(h.startServer).toHaveBeenCalledTimes(calls + 1);
+  await command({ type: 'disable-host' });
 });
