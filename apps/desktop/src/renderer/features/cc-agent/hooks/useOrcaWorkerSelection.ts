@@ -74,11 +74,18 @@ export function useOrcaWorkerSelection({
   const focusScope = JSON.stringify([leadSessionId, deviceId ?? null, leadRoute, owner.dataOwnerId, owner.generation]);
   const [focusSelection, setFocusSelection] = useState<FocusSelection | null>(null);
   const focusIntent = useRef<FocusSelection | null>(null);
+  const focusErrorToastIdRef = useRef<string | null>(null);
   const lastFocusedWorkerId = useRef(focusedWorker?.workerId);
+  const dismissFocusErrorToast = useCallback(() => {
+    const id = focusErrorToastIdRef.current;
+    focusErrorToastIdRef.current = null;
+    if (id !== null) toast.dismiss(id);
+  }, []);
   const clearFocusSelection = useCallback(() => {
     focusIntent.current = null;
     setFocusSelection(null);
-  }, []);
+    dismissFocusErrorToast();
+  }, [dismissFocusErrorToast]);
   const focusSync: WorkerFocusSync | null = focusSelection?.scope === focusScope && workers.some(
     worker => worker.workerId === focusSelection.workerId,
   ) ? { workerId: focusSelection.workerId, status: focusSelection.status } : null;
@@ -87,7 +94,8 @@ export function useOrcaWorkerSelection({
 
   useLayoutEffect(() => () => {
     focusIntent.current = null;
-  }, [focusScope]);
+    dismissFocusErrorToast();
+  }, [dismissFocusErrorToast, focusScope]);
 
   useLayoutEffect(() => {
     if (focusSelection && !optimisticWorkerId) clearFocusSelection();
@@ -360,7 +368,7 @@ export function useOrcaWorkerSelection({
     void refresh().catch(() => undefined);
   }, [deviceId, leadSessionId, refresh, t, workers]);
 
-  const handleSwitchFocus = useCallback(function switchFocus(workerId: string) {
+  const handleSwitchFocus = useCallback((workerId: string) => {
     clearSelectionHints();
     if (!isDataOwnerGenerationCurrent(owner) || readLeadRoute() !== leadRoute) return;
     const worker = workersRef.current.find(item => item.workerId === workerId);
@@ -369,14 +377,12 @@ export function useOrcaWorkerSelection({
     if (previous?.status === 'pending' && previous.workerId === workerId) return;
     const retry = previous?.workerId === workerId && previous.status === 'failed';
     const pendingOther = previous?.status === 'pending' && previous.workerId !== workerId;
-    if (!retry && !pendingOther) {
-      if (workerId === focusedWorkerId) {
-        clearFocusSelection();
-        return;
-      }
-      if (workerId === selectedWorkerId || previous?.workerId === workerId) return;
+    if (!retry && !pendingOther && workerId === focusedWorkerId) {
+      clearFocusSelection();
+      return;
     }
 
+    dismissFocusErrorToast();
     const intent: FocusSelection = { scope: focusScope, workerId, status: 'pending' };
     focusIntent.current = intent;
     setFocusSelection(intent);
@@ -387,7 +393,10 @@ export function useOrcaWorkerSelection({
       isCurrent: () => current(intent),
       isDone: worker.status === 'done',
       acknowledgeDone: viewVisible ? acknowledgeDoneWorker : undefined,
-      refresh,
+      refresh: async () => {
+        const result = await refresh();
+        if (result?.status === 'failed') throw new Error('focus-refresh-failed');
+      },
     }).then(() => {
       if (current(intent)) clearFocusSelection();
     }).catch(() => {
@@ -396,16 +405,23 @@ export function useOrcaWorkerSelection({
       focusIntent.current = failed;
       setFocusSelection(failed);
       const { name } = getWorkerDisplayIdentity(worker, workersRef.current, t);
-      toast.error(t('orca.rolePill.focusSyncFailed', { name }), {
+      dismissFocusErrorToast();
+      const id = toast.error(t('orca.rolePill.focusSyncFailed', { name }), {
         action: { label: t('commonUi.retry'), onClick: () => {
-          if (current(failed)) switchFocus(workerId);
+          if (current(failed)) handleSwitchFocusRef.current(workerId);
         } },
+        onClose: () => {
+          if (focusErrorToastIdRef.current === id) focusErrorToastIdRef.current = null;
+        },
       });
+      focusErrorToastIdRef.current = id;
     });
   }, [
-    acknowledgeDoneWorker, clearFocusSelection, clearSelectionHints, focusedWorkerId, focusScope,
-    leadRoute, leadSessionId, owner, readLeadRoute, refresh, selectedWorkerId, t, viewVisible,
+    acknowledgeDoneWorker, clearFocusSelection, clearSelectionHints, dismissFocusErrorToast, focusedWorkerId, focusScope,
+    leadRoute, leadSessionId, owner, readLeadRoute, refresh, t, viewVisible,
   ]);
+  const handleSwitchFocusRef = useRef(handleSwitchFocus);
+  handleSwitchFocusRef.current = handleSwitchFocus;
 
   const handleArchiveWorker = useCallback(
     (workerId: string) => {

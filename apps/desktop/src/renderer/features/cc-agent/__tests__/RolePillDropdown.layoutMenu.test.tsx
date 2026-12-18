@@ -173,6 +173,45 @@ describe('worker focus feedback', () => {
     act(() => trigger?.focus());
     expect(screen.getByRole('tooltip').textContent).toBe('Could not confirm 开发');
   });
+
+  it('clears the open tooltip when the sync label disappears and ignores focus while it is absent', () => {
+    const current = worker();
+    const props = {
+      worker: current, workers: [current], selectedWorkerId: current.workerId, activeWorkerCount: 1,
+      onSwitchFocus: vi.fn(), onArchiveWorker: vi.fn(),
+    };
+    const failed = { workerId: current.workerId, status: 'failed' as const };
+    const view = render(<RolePillDropdown {...props} focusSync={failed} />);
+    const trigger = screen.getByRole('button', { name: '开发' });
+    act(() => trigger.focus());
+    expect(screen.getByRole('tooltip').textContent).toBe('Could not confirm 开发');
+
+    view.rerender(<RolePillDropdown {...props} focusSync={null} />);
+    expect(screen.queryByRole('tooltip')).toBeNull();
+    view.rerender(<RolePillDropdown {...props} focusSync={failed} />);
+    expect(screen.queryByRole('tooltip')).toBeNull();
+
+    view.rerender(<RolePillDropdown {...props} focusSync={null} />);
+    act(() => { trigger.blur(); trigger.focus(); });
+    view.rerender(<RolePillDropdown {...props} focusSync={failed} />);
+    expect(screen.queryByRole('tooltip')).toBeNull();
+  });
+
+  it('hides the tooltip while the Worker dropdown is open above its trigger', async () => {
+    const current = worker();
+    render(<RolePillDropdown worker={current} workers={[current]}
+      selectedWorkerId={current.workerId} activeWorkerCount={1}
+      onSwitchFocus={vi.fn()} onArchiveWorker={vi.fn()}
+      focusSync={{ workerId: current.workerId, status: 'failed' }} />);
+    const trigger = screen.getByRole('button', { name: '开发' });
+    vi.spyOn(trigger, 'getBoundingClientRect').mockReturnValue(new DOMRect(10, window.innerHeight - 32, 100, 24));
+    act(() => trigger.focus());
+    expect(screen.getByRole('tooltip')).toBeTruthy();
+    fireEvent.mouseEnter(wrapperOf(trigger));
+    await act(async () => { vi.advanceTimersByTime(HOVER_OPEN_DELAY_MS); });
+    expect(screen.getByText('orca.rolePill.workersHeader').closest('.bottom-full')).toBeTruthy();
+    expect(screen.queryByRole('tooltip')).toBeNull();
+  });
 });
 
 describe('WorkerLayoutMenu hover interaction', () => {

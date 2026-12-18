@@ -1141,9 +1141,12 @@ function useWorkerFocusSyncLabel(focusSync: WorkerFocusSync | null | undefined, 
 
 function WorkerFocusTooltip({ label, children }: { label: string | null; children: ReactElement }) {
   const [open, setOpen] = useState(false);
+  useLayoutEffect(() => {
+    if (!label) setOpen(false);
+  }, [label]);
   return (
     <Tooltip.Provider>
-      <Tooltip.Root open={Boolean(label) && open} onOpenChange={setOpen}>
+      <Tooltip.Root open={Boolean(label) && open} onOpenChange={(next) => setOpen(Boolean(label) && next)}>
         <Tooltip.Trigger asChild>{children}</Tooltip.Trigger>
         {label && <Tooltip.Content>{label}</Tooltip.Content>}
       </Tooltip.Root>
@@ -1903,7 +1906,7 @@ export function RolePillDropdown({
 
   return (
     <div className="relative" onMouseEnter={handleMouseEnter} onMouseLeave={handleMouseLeave}>
-      <WorkerFocusTooltip label={focusSyncLabel}><button
+      <WorkerFocusTooltip label={open && menuPlacement?.placeAbove ? null : focusSyncLabel}><button
         ref={triggerRef}
         type="button"
         aria-expanded={open}
