@@ -130,10 +130,44 @@ describe('remote wake confirmation', () => {
 
   it('releases after the clock fallback if resume and unlock are both lost', () => {
     const h = harness();
+    const start = h.tracker.remoteWakeNow();
     h.emit('suspend');
     h.jump(150_000);
     h.advance(SLEEP_CLOCK_FALLBACK_MS);
     expect(h.tracker.isRemoteWakeHeld()).toBe(false);
+    expect(h.tracker.remoteWakeNow()).toBe(start + SLEEP_CLOCK_FALLBACK_MS);
+  });
+
+  it('freezes remoteWakeNow and restores powerSleepTime across a locked shadow user-input false wake', () => {
+    const h = harness();
+    const wake = vi.fn();
+    h.tracker.subscribeRemoteWake(wake);
+    h.emit('lock-screen');
+    h.emit('suspend');
+    const frozenAt = h.tracker.remoteWakeNow();
+    h.jump(143_000);
+    h.setIdle(8);
+    h.advance(10_000);
+    expect(h.tracker.getState()).toBe('awake');
+    expect(h.tracker.isRemoteWakeHeld()).toBe(true);
+    expect(h.tracker.remoteWakeNow()).toBe(frozenAt);
+    h.setIdle(Number.POSITIVE_INFINITY);
+    h.jump(55_000);
+    expect(h.tracker.getState()).toBe('asleep');
+    expect(h.tracker.powerSleepTime()).toEqual({ suspended: true, suspendedMs: 208_000 });
+    h.jump(300_000);
+    expect(h.tracker.remoteWakeNow()).toBe(frozenAt);
+    h.emit('resume');
+    h.advance(2_500);
+    expect(h.tracker.remoteWakeNow()).toBe(frozenAt);
+    expect(wake).not.toHaveBeenCalled();
+    h.emit('unlock-screen');
+    expect(wake).toHaveBeenCalledOnce();
+    expect(h.tracker.isRemoteWakeHeld()).toBe(false);
+    expect(h.tracker.remoteWakeNow()).toBe(frozenAt);
+    expect(h.tracker.powerSleepTime()).toEqual({ suspended: false, suspendedMs: 508_000 });
+    h.advance(24_000);
+    expect(h.tracker.remoteWakeNow()).toBe(frozenAt + 24_000);
   });
 
   it.each([{ platform: 'darwin', mode: 'off' }, { platform: 'linux', mode: 'enforce' }] as const)(
