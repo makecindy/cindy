@@ -18,6 +18,10 @@ export default {
       about: 'A project task reaches its project settings from a group just above Archive and Delete',
       data: { project: true },
     },
+    'buddy-assign': {
+      about: 'An ordinary task assigns or clears its buddy from the submenu and reports the result',
+      data: { buddyAssign: true },
+    },
   },
   async check(page, ui) {
     const trigger = page.getByRole('button', { name: 'Fixture task', exact: true });
@@ -26,6 +30,22 @@ export default {
     await menu.waitFor();
     const remove = page.getByRole('menuitem', { name: await ui.t('ccAgent.sidebar.sessionMenu.delete'), exact: true });
     const pin = page.getByRole('menuitem', { name: await ui.t('ccAgent.sidebar.sessionMenu.pin'), exact: true });
+    if (ui.case === 'buddy-assign') {
+      const assign = page.getByRole('menuitem', { name: await ui.t('ccAgent.sidebar.sessionMenu.assignToBuddy'), exact: true });
+      await assign.focus();
+      await page.keyboard.press('ArrowRight');
+      const submenu = page.getByRole('menu').nth(1);
+      await submenu.waitFor();
+      await page.getByRole('menuitem', { name: '彤彤', exact: true }).waitFor();
+      await ui.capture('buddy-submenu');
+      if (ui.role !== 'before') {
+        await page.getByRole('menuitem', { name: '彤彤', exact: true }).click();
+        await page.waitForFunction(() => window.__buddyAssignLog.length === 1);
+        const log = await page.evaluate(() => window.__buddyAssignLog);
+        assert.deepEqual(log, [['fixture-task', 'buddy-1']]);
+      }
+      return;
+    }
     await ui.capture('initial');
     for (const target of [remove, pin]) {
       const box = await target.boundingBox();
