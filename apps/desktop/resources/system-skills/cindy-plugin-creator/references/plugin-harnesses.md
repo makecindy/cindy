@@ -193,6 +193,7 @@ Agent(或入口)能做到时,在 `initialize` 结果的**顶层** `_meta` 里声
 [§4.12.4 childSpawn](plugin-node-worker.md#4124-宿主代启子进程childspawn) 同一通道,但由 Cindy 发起,
 不需要声明 `childSpawn`)。一个任务一个进程:
 
+- CommonJS 入口可用 `if (require.main === module)` 启动 ACP。若还要兼容按模块加载入口的旧版 Cindy，请在独立入口文件顶层启动，并将可复用逻辑放在另一个模块中。
 - 工作目录是系统临时目录,环境与插件 Node 进程相同：默认保留原有基础环境；声明
   `node.inheritEnv: true` 时全量继承执行宿主已有环境，可能包含密钥，见
   [§4.12 继承宿主环境](plugin-node-worker.md#继承宿主环境);
