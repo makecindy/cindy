@@ -166,7 +166,6 @@ final class CindyHoldToTalkTarget: ExpoView {
 
   override func didMoveToWindow() {
     super.didMoveToWindow()
-    if window == nil, #available(iOS 18.0, *) { HoldToTalkDriver.shared.interrupt(owner: self) }
     attach()
   }
 
@@ -176,12 +175,25 @@ final class CindyHoldToTalkTarget: ExpoView {
   }
 
   private func attach() {
+    if window == nil, press.view != nil {
+      DispatchQueue.main.async { [self] in
+        if window == nil { bind(to: nil) }
+      }
+      return
+    }
+    bind(to: window)
+  }
+
+  private func bind(to window: UIWindow?) {
     let next = window == nil ? nil : superview
+    if press.view !== window {
+      if #available(iOS 18.0, *) { HoldToTalkDriver.shared.interrupt(owner: self) }
+      press.view?.removeGestureRecognizer(press)
+      window?.addGestureRecognizer(press)
+    }
     guard next !== host else { return }
     if let host { Self.setAccessibilityAction(nil, in: host) }
-    host?.removeGestureRecognizer(press)
     host = next
-    next?.addGestureRecognizer(press)
     refreshAccessibilityAction()
   }
 
@@ -314,6 +326,12 @@ private final class HoldToTalkPressDelegate: NSObject, UIGestureRecognizerDelega
   private weak var owner: CindyHoldToTalkTarget?
 
   init(owner: CindyHoldToTalkTarget) { self.owner = owner }
+
+  func gestureRecognizer(_ gesture: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+    guard let owner, owner.owns(gesture), let host = owner.hostView,
+          let view = touch.view, owner.window === gesture.view else { return false }
+    return view.isDescendant(of: host)
+  }
 
   func gestureRecognizerShouldBegin(_ gesture: UIGestureRecognizer) -> Bool {
     guard let owner, owner.owns(gesture) else { return false }
