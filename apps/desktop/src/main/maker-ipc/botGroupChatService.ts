@@ -1152,7 +1152,8 @@ export function createBotGroupChatRuntime(deps: BotGroupChatServiceDeps) {
       dispatched = { ok: false, errorCode: 'DISPATCH_FAILED', message: error instanceof Error ? error.message : String(error) };
     }
     readyToAbort.resolve(dispatched.ok);
-    if (!dispatched.ok) {
+    const hasTerminal = waiter.accepted && (waiter.state === 'settled' || waiter.state === 'settling');
+    if (!dispatched.ok && !hasTerminal) {
       if (waiters.get(turn.sessionId) === waiter) waiters.delete(turn.sessionId);
       settlingWaiters.delete(waiter);
       if (waiter.state === 'active' || waiter.state === 'settling') waiter.state = 'cancelled';

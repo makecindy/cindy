@@ -2323,6 +2323,59 @@ describe('local group room port', () => {
     }
   });
 
+  it.each(['settled', 'reading', 'rejected', 'wrong-client', 'unaccepted'] as const)(
+    'preserves only the accepted matching terminal on a late dispatch failure (%s)', async mode => {
+      const reading = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<string>();
+      const returning = Promise.withResolvers<void>();
+      const text = '已经完成的群聊回复';
+      let terminalResult: Promise<boolean> | undefined;
+      let harness!: Harness;
+      harness = createHarness(() => null, {
+        readReplyText: async () => {
+          reading.resolve();
+          return release.promise;
+        },
+        dispatch: async params => {
+          if (mode !== 'rejected') {
+            if (mode !== 'unaccepted') await params.onAccepted();
+            terminalResult = harness.service.settleLaneTurn({
+              sessionId: params.targetSessionId,
+              activeInputClientId: mode === 'wrong-client' ? 'another-turn' : params.clientId,
+              outcome: 'done',
+              resultText: mode === 'reading' ? '' : text,
+              ...(mode === 'reading' ? { resultMessageClientId: 'saved-reply' } : {}),
+            });
+            if (mode === 'reading') await reading.promise;
+            else await terminalResult;
+          }
+          returning.resolve();
+          if (mode === 'reading') throw new Error('dispatch acknowledgement lost');
+          return { ok: false, errorCode: 'DISPATCH_FAILED', message: 'failed' };
+        },
+      });
+      try {
+        const groupId = await createGroup(harness);
+        await harness.service.sendMessage({
+          groupId, text: '@咪咪 继续', mentions: { all: false, botIds: ['mimi'] }, clientId: 'late-failure-' + mode,
+        });
+        await returning.promise;
+        await new Promise<void>(resolve => setImmediate(resolve));
+        release.resolve(text);
+        const expected = mode === 'settled' || mode === 'reading';
+        const detail = await waitForIdle(harness, groupId);
+        expect({
+          delivered: (await terminalResult) ?? false,
+          replies: detail.messages.filter(m => m.kind === 'message' && m.authorKind === 'bot').map(m => m.content),
+          notices: detail.messages.filter(m => m.kind === 'notice').map(m => m.noticeCode),
+        }).toEqual({ delivered: expected || mode === 'unaccepted', replies: expected ? [text] : [], notices: expected ? [] : ['member-failed'] });
+      } finally {
+        release.resolve(text);
+        harness.service.dispose();
+      }
+    },
+  );
+
   it('delivers early done, error, and plan-step terminals arriving before dispatch returns', async () => {
     let mode: 'early-done' | 'early-error' | 'early-plan' = 'early-done';
     const releaseDispatch = { current: Promise.withResolvers<void>() };

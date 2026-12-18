@@ -205,6 +205,27 @@ async function fixture(context: TestContext) {
     hold() { state.generation++; state.held = true; }, release() { state.held = false; } };
 }
 
+test('a late dispatch failure cannot erase a local group reply already accepted by the Host', async t => {
+  const f = await fixture(t);
+  const groupId = await f.create('已收到回复');
+  f.endRound(groupId, ['one']);
+  const delivered: boolean[] = [];
+  f.maker.afterAccepted = async input => {
+    delivered.push(await f.reply(input, '群聊回复'));
+    throw new Error('lost dispatch acknowledgement');
+  };
+
+  assert.deepEqual(await f.run('continue', groupId), { ok: true });
+  await until(() => {
+    const rows = f.messages(groupId);
+    return rows.some(row => row.kind === 'notice') || rows.filter(row => row.kind === 'round-end').length === 2;
+  });
+  assert.deepEqual(delivered, [true]);
+  assert.equal(await f.reply(f.dispatches[0], '重复的回复'), false);
+  assert.deepEqual(f.messages(groupId).filter(row => row.authorKind === 'bot').map(row => row.content), ['群聊回复']);
+  assert.equal(f.messages(groupId).some(row => row.kind === 'notice'), false);
+});
+
 test('all six local operations run through the single owner registration with host naming and owner notifications', async t => {
   const f = await fixture(t);
   assert.throws(() => f.owners.registerOwnerPorts(f.live.owner, f.live.originalLease, {}));
