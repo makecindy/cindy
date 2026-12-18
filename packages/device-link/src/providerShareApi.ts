@@ -23,6 +23,12 @@ export interface ProviderShareRequestItem extends ProviderSharePerson {
   expiresAt: string;
 }
 
+export interface ProviderShareUnusedLink {
+  linkId: string;
+  createdAt: string;
+  expiresAt: string;
+}
+
 export interface ProviderShareOwned {
   shareId: string;
   providerId: string;
@@ -31,6 +37,7 @@ export interface ProviderShareOwned {
   createdAt: string;
   members: ProviderShareMember[];
   requests: ProviderShareRequestItem[];
+  links?: ProviderShareUnusedLink[];
 }
 
 export interface ProviderShareLinkPreview {
@@ -174,12 +181,16 @@ export function isProviderShareInvitation(value: unknown): value is string {
   return typeof value === 'string' && INVITATION.test(value);
 }
 
-function linkId(value: unknown): { linkId?: string } {
-  if (value === undefined) return {};
+function requiredLinkId(value: unknown): string {
   if (typeof value !== 'string' || !/^[a-f0-9]{64}$/.test(value)) {
     throw new Error('Invalid provider share link id');
   }
-  return { linkId: value };
+  return value;
+}
+
+function linkId(value: unknown): { linkId?: string } {
+  if (value === undefined) return {};
+  return { linkId: requiredLinkId(value) };
 }
 
 function parseOwned(value: unknown): ProviderShareOwned {
@@ -211,6 +222,16 @@ function parseOwned(value: unknown): ProviderShareOwned {
         expiresAt: timestamp(request.expiresAt),
       };
     }),
+    ...(item.links !== undefined ? {
+      links: list(item.links).map((raw) => {
+        const entry = row(raw);
+        return {
+          linkId: requiredLinkId(entry.linkId),
+          createdAt: timestamp(entry.createdAt),
+          expiresAt: timestamp(entry.expiresAt),
+        };
+      }),
+    } : {}),
   };
 }
 
@@ -285,6 +306,11 @@ export function createProviderShareApi(options: ProviderShareApiOptions) {
       });
       if (!isProviderShareInvitation(value.invitation)) throw new Error('Invalid provider share invitation');
       return { shareId: providerShareIdentifier(value.shareId), invitation: value.invitation, expiresAt: timestamp(value.expiresAt), ...linkId(value.linkId) };
+    },
+    async revokeLink(id: string) {
+      const target = requiredLinkId(id);
+      const value = await request(`/links${segment(target)}/revoke`, 'POST', {});
+      return { linkId: requiredLinkId(value.linkId), status: oneOf(value.status, ['withdrawn'] as const) };
     },
     async approve(requestId: string) {
       const value = await request(`/requests${segment(requestId)}/approve`, 'POST', {});

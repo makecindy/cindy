@@ -4,6 +4,7 @@ import { clientErrorMessage } from './client-error.mjs';
 import { HOST_BROWSER_SETTINGS_ACTIONS } from '@cindy/maker-shared/host-channel-contract';
 import { readScopedHostSession } from './session-read-scope.ts';
 import { getDeviceLinkInvokeContext } from '../../desktop/src/main/device-link/invoke-context.ts';
+import { isDeviceInputSource, stampLocalRendererInput } from '../../desktop/src/main/maker-ipc/mobileClientPromptNote.ts';
 import { assertPluginInstallAlwaysAllowDecisionOrigin } from '../../desktop/src/main/maker-ipc/interactionResolveOrigin.ts';
 import { throwIpcError } from '../../desktop/src/main/utils/ipcValidate.ts';
 
@@ -43,6 +44,14 @@ export const HOST_PATHS_ALLOWED_WHILE_HELD = Object.freeze({
 });
 const READ_DURING_OWNER_DRAIN = new Set([...HOST_PATHS_ALLOWED_WHILE_HELD.read, ...HOST_PATHS_ALLOWED_WHILE_HELD.trustedRead]);
 const ALLOWED_WHILE_HELD = new Set(Object.values(HOST_PATHS_ALLOWED_WHILE_HELD).flat());
+
+function inputOptions({ item, options }, context) {
+  if (context.trustedNativeClient !== true || getDeviceLinkInvokeContext() || !isDeviceInputSource(item)
+    || item?.fromMobileClient || item?.silent || item?.directSessionRecovery || item?.originalSyntheticTrigger !== undefined) {
+    return options;
+  }
+  return stampLocalRendererInput(options);
+}
 
 export function createHostService(deps) {
   return async function invoke(pathname, body = {}, context = {}) {
@@ -575,16 +584,17 @@ export function createHostService(deps) {
     }
     if (url.pathname === '/api/input/enqueue') {
         const id = String(body.sessionId ?? '');
+        const options = inputOptions(body, context);
         if (deps.sshTaskPort && context.runSshTask) {
-          return context.runSshTask(200, check => deps.sshTaskPort.enqueue(id, body.item ?? {}, body.options, check));
+          return context.runSshTask(200, check => deps.sshTaskPort.enqueue(id, body.item ?? {}, options, check));
         }
-        return { status: 200, body: await deps.input.enqueue(id, body.item ?? {}, body.options) };
+        return { status: 200, body: await deps.input.enqueue(id, body.item ?? {}, options) };
     }
     if (url.pathname === '/api/input/stop') {
         return { status: 200, body: await deps.input.stop(String(body.sessionId ?? '')) };
     }
     if (url.pathname === '/api/input/steer') {
-        const result = await deps.input.steer(String(body.sessionId ?? ''), body.item ?? {}, undefined, body.options);
+        const result = await deps.input.steer(String(body.sessionId ?? ''), body.item ?? {}, undefined, inputOptions(body, context));
         return { status: 200, body: await (typeof result === 'boolean' ? { ok: result } : { ok: true, projection: result }) };
     }
     if (url.pathname === '/api/input/remove') {

@@ -44,6 +44,8 @@ import { hostPackageRegion } from '../../auth/region-policy.js';
 import { readProfileSettings, writeAppearanceSettingsPatch } from '../../profile-settings.mjs';
 import { captureHostTaskWriteAdmission } from '../../agent/provisional-session-commit.js';
 import { wireRemoteSsh } from './remote-ssh.js';
+import { setPluginTransferRoutes } from './plugins.js';
+import { PLUGIN_PUBLISHER_PROGRESS_CHANNEL } from '../../../../desktop/src/main/plugin-publisher/publisherRuntimeCore.js';
 import { MakerMemoryManager } from '@cindy/maker-core';
 import { parseAnswerPluginCall } from '../../../../desktop/src/main/mcp-apps/answerPluginCall.js';
 import { getDeviceLinkInvokeContext } from '../../../../desktop/src/main/device-link/invoke-context.js';
@@ -584,6 +586,7 @@ export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'>, s
   appPath: string;
   auxiliary: HostAuxiliaryModels;
   members: BatchTwoPorts['members'];
+  setupLink?: BatchTwoPorts['setupLink'];
   listCompanionDevices: BatchTwoPorts['setup']['listCompanionDevices'];
 }): BatchTwoPorts {
   const { agentGraph: graph, inputQueue: queue, telegram, currentDeviceId: device, plugins, profileDir } = s;
@@ -627,6 +630,7 @@ export function batchTwoSources(s: BatchSource & Pick<ImServices, 'telegram'>, s
       getAppPath: () => source.appPath,
       resourcesPath: () => s.layout.packaged ? path.dirname(s.layout.configDir) : undefined,
       outboundFetch: (url, init, authorize) => hostOutbound.outboundFetch(url, init, authorize) },
+    setupLink: source.setupLink,
     setup: { listCompanionDevices: source.listCompanionDevices, checklistItemDone: item => item.done ?? null },
     plugins: () => plugins && plugins === s.plugins ? source.plugins() : null,
     engine: () => { check(); return engine; },
@@ -878,10 +882,15 @@ export function batchThreeSources(s: BatchSource, source: {
       tokenProvider: () => (source.plugins() ?? missing()).authorization.connectionTokens,
       marketApi: () => source.market, isReservedSlug: isReservedConnectionPluginSlug, log: s.hostLog,
       broadcast(channel, payload) {
-        if (life.aborted || !source.current() || s.hostWriteRefusal()) return 0;
+        if (channel === PLUGIN_PUBLISHER_PROGRESS_CHANNEL || life.aborted || !source.current() || s.hostWriteRefusal()) return 0;
         return s.eventHub.publish({ type: 'plugin_push', channel, payload, ownerStamp: getActiveDataOwnerPushStamp() }) ? 1 : 0;
       },
     }),
+    publisherTransfers: {
+      onTransfers(transfers) {
+        setPluginTransferRoutes(s, transfers);
+      },
+    },
     help: { maker, autoReview: () => s.agentGraph?.autoReview ?? null },
     ssh: wireRemoteSsh(s),
     issues: {

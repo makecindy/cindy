@@ -1,3 +1,4 @@
+import { providerCatalogLinkOpen } from '../providerShareGuestCore';
 import { createProviderShareInsightsReader } from '../providerShareInsights';
 import {
   CONTROLLER_CAPABILITY_ORCA_CATALOG_INVALIDATIONS_V1, DEVICE_LINK_CAPABILITY_BACKGROUND_LINK_V1,
@@ -183,6 +184,20 @@ describe('provider share link admission', () => {
     expect(refusals).toHaveLength(1);
     expect(String(refusals[0][0])).toContain('invoke maker:provider:list');
     expect(String(refusals[0][0])).toContain('provider-not-remote');
+  });
+
+  it('admits the catalog reader handshake only for the current share member', () => {
+    const client = fakeClient();
+    const open = providerCatalogLinkOpen('fixture');
+    __testing.handleLinkOpen(client, GUEST, 'unknown', open, 0, true);
+    expect(client.closeLink).toHaveBeenCalledWith(GUEST, 'user', 'inbound');
+    expect(client.sendLinkAccept).not.toHaveBeenCalled();
+    state.access = ACCESS;
+    __testing.handleLinkOpen(client, GUEST, 'approved', open, 0, true);
+    expect(client.sendLinkAccept).toHaveBeenCalledTimes(1);
+    expect(client.sendLinkAccept).toHaveBeenCalledWith(GUEST, 'approved', expect.objectContaining({
+      capabilities: expect.arrayContaining([PROVIDER_SHARE_RELAY_CAPABILITY]),
+    }));
   });
 
   it('refuses guests without access with user close and without capability with revoked close', () => {

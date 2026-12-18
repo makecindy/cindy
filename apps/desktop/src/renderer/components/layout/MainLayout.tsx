@@ -1365,11 +1365,12 @@ function MainLayoutContent() {
   useEffect(() => {
     if (isSecondaryWindow()) return;
     return window.electronAPI.rightSidebarWindow.onCommand((command) => {
-      if (command.type !== 'open-plugin-view' && command.sessionId !== rightSidebarSessionIdRef.current) return;
+      const remotePreview = command.type === 'open-web-browser' && command.pluginPreview?.remoteCard;
+      if (!remotePreview && command.type !== 'open-plugin-view' && command.sessionId !== rightSidebarSessionIdRef.current) return;
       void executeSidebarCommand(command, {
         sessionId: rightSidebarSessionIdRef.current,
         deviceLinkDeviceId: rightSidebarWorkdirInfoRef.current.deviceLinkDeviceId,
-      }).catch((err) => {
+      }, (sessionId) => rightSidebarSessionIdRef.current === sessionId).catch((err) => {
         applicationMenuLog.warn('execute attached sidebar command failed', err);
       });
     });

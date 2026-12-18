@@ -51,9 +51,9 @@ subscribeDataOwnerGeneration(() => {
   notify();
 });
 
-export function workerTeamDraftScope(owner: DataOwnerGeneration, leadId: string | undefined): WorkerTeamDraftScope | null {
+export function workerTeamDraftScope(owner: DataOwnerGeneration, leadId: string | undefined, deviceId?: string): WorkerTeamDraftScope | null {
   if (!leadId || owner.dataOwnerId === null) return null;
-  return { key: JSON.stringify([owner.dataOwnerId, owner.generation, leadId]), owner };
+  return { key: JSON.stringify(deviceId ? [owner.dataOwnerId, owner.generation, deviceId, leadId] : [owner.dataOwnerId, owner.generation, leadId]), owner };
 }
 
 export function workerTeamAppendDraftScope(owner: DataOwnerGeneration, teamId: string): WorkerTeamDraftScope | null {

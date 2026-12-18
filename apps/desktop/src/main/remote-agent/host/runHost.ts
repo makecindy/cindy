@@ -5632,6 +5632,13 @@ export function createRemoteAgentHost(deps: RemoteAgentHostDeps) {
     runCount(): number {
       return [...runs.values()].filter((run) => run.closedAt === undefined).length;
     },
+    maintenanceActiveCount(): number {
+      return [...runs.values()].filter((run) => run.closedAt === undefined).length
+        + runDisposals.size
+        + pendingStandbyCompletions.size
+        + sharedImageJobs.activeCount()
+        + remoteDecisionJobs.activeCount();
+    },
     dispose(): Promise<void> {
       if (disposal) return disposal;
       if (sweepTimer) clearInterval(sweepTimer);
