@@ -230,12 +230,16 @@ class CrashDiagnosticsLogicTest {
   @Test
   fun prioritizesSignalsEngineLibrariesAndSymbolsOverEarlierSystemLibraryNoise() {
     val systemNoise = (1..40).joinToString("\u0000") { idx -> "/system/lib64/libsys$idx.so" }
+    val longSymbols = (1..10).joinToString("\u0000") { idx ->
+      "_ZN6hermes2vm11Interpreter24veryLongDiagnosticSymbolNameForChunkTest${idx}Ev"
+    }
     val payload = (
       systemNoise +
       "\u0000/system/lib64/libc.so\u0000/apex/com.android.art/lib64/libart.so" +
       "\u001a\u0007SIGSEGV\u0022\u000bSEGV_MAPERR" +
       "\u0012\u0024/data/app/~~abc/lib/arm64/libhermes.so(" +
-      "\u0025_ZN6hermes2vm11Interpreter8execImplEv"
+      "\u0025_ZN6hermes2vm11Interpreter8execImplEv\u0000" +
+      longSymbols
     ).toByteArray(Charsets.UTF_8)
 
     val summary = CrashDiagnosticsLogic.extractExitTraceSummary(
@@ -249,5 +253,7 @@ class CrashDiagnosticsLogicTest {
     assertTrue(summary.contains("SEGV_MAPERR"))
     assertTrue(summary.contains("libhermes.so"))
     assertTrue(summary.contains("_ZN6hermes2vm11Interpreter8execImplEv"))
+    assertTrue(summary.contains("_ZN6hermes2vm11Interpreter24veryLongDiagnosticSymbolNameForChunkTest10Ev"))
+    assertTrue(summary.contains("libsys1.so"))
   }
 }

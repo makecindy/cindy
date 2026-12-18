@@ -115,6 +115,15 @@ object CrashDiagnosticsStore {
           Log.w(TAG, "stage=clear-pending-delete error=${error.javaClass.simpleName}")
         }
       }
+      val staleTempFiles = dir.listFiles { file -> file.name.endsWith(".tmp") }
+      if (staleTempFiles != null) {
+        for (stale in staleTempFiles) {
+          try {
+            stale.delete()
+          } catch (_: Throwable) {
+          }
+        }
+      }
       val clearedState = CrashHistoryState(
         clearedBeforeMs = System.currentTimeMillis(),
         records = emptyList(),
@@ -149,7 +158,7 @@ object CrashDiagnosticsStore {
   }
 
   private fun writeFileAtomically(target: File, bytes: ByteArray, logErrors: Boolean): Boolean {
-    val threadTag = System.identityHashCode(Thread.currentThread())
+    val threadTag = Process.myTid()
     val tmp = File(target.parentFile, "${target.name}.$threadTag.tmp")
     return try {
       FileOutputStream(tmp).use { output ->

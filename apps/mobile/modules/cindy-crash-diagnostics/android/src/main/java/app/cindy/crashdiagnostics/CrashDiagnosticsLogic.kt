@@ -157,7 +157,7 @@ object CrashDiagnosticsLogic {
         if (added >= frameLimit) break
         val className = sanitizeExceptionClass(frame.className)
         val methodName = frame.methodName.replace(SAFE_FRAME_CHAR, "").take(64).ifEmpty { "unknown" }
-        val fileName = frame.fileName?.replace(SAFE_FRAME_CHAR, "")?.take(64)
+        val fileName = frame.fileName?.replace(SAFE_FRAME_CHAR, "")?.take(64)?.ifEmpty { null }
         val location = when {
           frame.isNativeMethod -> "Native Method"
           fileName != null && frame.lineNumber >= 0 -> "$fileName:${frame.lineNumber}"
@@ -243,12 +243,15 @@ object CrashDiagnosticsLogic {
           if (signals.size >= 8) break
         }
       }
-      for (match in NATIVE_LIBRARY_TOKEN.findAll(candidate)) {
-        val lib = match.groupValues[1]
-        if (NATIVE_PRIORITY_LIBRARY.matches(lib)) {
-          if (priorityLibraries.size < 16) priorityLibraries.add(lib)
-        } else if (systemLibraries.size < 16) {
-          systemLibraries.add(lib)
+      if (priorityLibraries.size < 16 || systemLibraries.size < 16) {
+        for (match in NATIVE_LIBRARY_TOKEN.findAll(candidate)) {
+          val lib = match.groupValues[1]
+          if (NATIVE_PRIORITY_LIBRARY.matches(lib)) {
+            if (priorityLibraries.size < 16) priorityLibraries.add(lib)
+          } else if (systemLibraries.size < 16) {
+            systemLibraries.add(lib)
+          }
+          if (priorityLibraries.size >= 16 && systemLibraries.size >= 16) break
         }
       }
       if (symbols.size < 16) {
@@ -258,34 +261,40 @@ object CrashDiagnosticsLogic {
         }
       }
     }
+    fun allBucketsFull(): Boolean =
+      signals.size >= 8 && priorityLibraries.size >= 16 && symbols.size >= 16 && systemLibraries.size >= 16
     for (byte in bytes) {
       val code = byte.toInt() and 0xFF
       if (code in 0x20..0x7E) {
         if (run.length < 512) run.append(code.toChar())
       } else {
         flush()
+        if (allBucketsFull()) break
       }
     }
-    flush()
-    val ordered = LinkedHashSet<String>()
-    for (token in signals) {
-      if (ordered.size >= 32) break
-      ordered.add(token)
+    if (!allBucketsFull()) flush()
+    var remaining = 32
+    fun takeBudget(source: LinkedHashSet<String>): List<String> {
+      if (remaining <= 0 || source.isEmpty()) return emptyList()
+      val selected = source.take(remaining)
+      remaining -= selected.size
+      return selected
     }
-    for (token in priorityLibraries) {
-      if (ordered.size >= 32) break
-      ordered.add(token)
+    val selectedSignals = takeBudget(signals)
+    val selectedPriorityLibs = takeBudget(priorityLibraries)
+    val selectedSymbols = takeBudget(symbols)
+    val selectedSystemLibs = takeBudget(systemLibraries)
+    val lines = ArrayList<String>()
+    if (selectedSignals.isNotEmpty()) lines.add("native-tombstone-signals: " + selectedSignals.joinToString(", "))
+    if (selectedPriorityLibs.isNotEmpty()) lines.add("native-tombstone-libs: " + selectedPriorityLibs.joinToString(", "))
+    if (selectedSymbols.isNotEmpty()) {
+      for (chunk in selectedSymbols.chunked(4)) {
+        lines.add("native-tombstone-symbols: " + chunk.joinToString(", "))
+      }
     }
-    for (token in symbols) {
-      if (ordered.size >= 32) break
-      ordered.add(token)
-    }
-    for (token in systemLibraries) {
-      if (ordered.size >= 32) break
-      ordered.add(token)
-    }
-    if (ordered.isEmpty()) return null
-    return "native-tombstone: " + ordered.joinToString(", ")
+    if (selectedSystemLibs.isNotEmpty()) lines.add("native-tombstone-system: " + selectedSystemLibs.joinToString(", "))
+    if (lines.isEmpty()) return null
+    return lines.joinToString("\n")
   }
 
   fun sanitizeTraceSummary(raw: String?, maxBytes: Int = MAX_TRACE_BYTES): String? {
