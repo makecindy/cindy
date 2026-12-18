@@ -3849,6 +3849,35 @@ describe('task snooze persistence', () => {
     expect(JSON.parse(stored.baseline)).toMatchObject({ providerId: 'openai-sub-b', accountId: 'acct-b' });
   });
 
+  it('rolls back a scheduled baseline retarget when the guard turns stale during projection', async () => {
+    Object.assign(h.client!, {
+      exec: async (sql: string, params: unknown[] = []) => {
+        const result = h.sqlite!.prepare(sql).run(...params);
+        return { changes: result.changes, lastInsertRowid: result.lastInsertRowid };
+      },
+    });
+    const sessionId = 'retarget-guard-stale';
+    const rawBaseline = JSON.stringify({
+      scopeId: 's-retarget-guard', agentKind: 'codex', agentDeviceId: null,
+      model: 'gpt-6.2-astra', providerId: 'openai', effort: 'high', fastMode: false,
+    });
+    h.sqlite!.prepare(
+      `INSERT INTO sessions (id, title, status, agent_kind, agent_device_id, model, provider_id, effort, fast_mode, permission_mode, scheduled_model_baseline, created_at, updated_at)
+       VALUES (?, 'Retarget Guard Stale', 'active', 'codex', NULL, 'gpt-6.2-astra', 'openai', 'high', 0, 'default', ?, 1, 1)`,
+    ).run(sessionId, rawBaseline);
+    let stale = false;
+    const retarget = createRetargetScheduledBaseline({
+      broadcastSessionRuntimeProjection: async () => { stale = true; },
+    });
+    await expect(retarget(sessionId, rawBaseline, {
+      agentKind: 'codex', providerId: 'openai-sub-b', model: 'gpt-6.2-astra', agentDeviceId: null, accountId: 'acct-b',
+    }, () => { if (stale) throw new Error('stale'); })).rejects.toThrow('stale');
+    const stored = h.sqlite!.prepare(
+      'SELECT scheduled_model_baseline AS baseline FROM sessions WHERE id = ?',
+    ).get(sessionId) as { baseline: string };
+    expect(stored.baseline).toBe(rawBaseline);
+  });
+
   it('closes the live session when it rejects the restored permissionMode', async () => {
     const sessionId = 'retire-sched-live-reject';
     const rawBaseline = JSON.stringify({

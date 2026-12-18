@@ -22151,7 +22151,11 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           const updated = await updateScheduledModelBaselineIfUnchanged(
             getDbClient(), sid, next, expectedBaseline,
           );
-          if (updated) await broadcastSessionRuntimeProjection(sid, undefined, { publishRowRoute: true }).catch(() => undefined);
+          if (updated) await broadcastSessionRuntimeProjection(sid, undefined, { publishRowRoute: true }).catch((error) => {
+            const code = error && typeof error === 'object' && typeof (error as { code?: unknown }).code === 'string'
+              && /^[A-Z0-9_]{1,64}$/.test((error as { code: string }).code) ? (error as { code: string }).code : 'UNKNOWN';
+            log.warn('scheduled baseline retarget projection failed', { sessionId: sid, code });
+          });
           return updated;
         },
         settleAppliedChoice: settleAppliedModelChoice,

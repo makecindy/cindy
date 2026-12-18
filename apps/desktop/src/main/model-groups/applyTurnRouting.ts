@@ -107,6 +107,7 @@ export interface RunModelGroupBeforeSendPorts {
       agentDeviceId: string | null;
       accountId?: string;
     },
+    assertCurrent?: () => void,
   ): Promise<boolean>;
   commitUnchangedDeferredChoice?(sessionId: string, commit: SessionModelChoiceCommit): Promise<void>;
   settleAppliedChoice?(sessionId: string): Promise<void>;
@@ -340,6 +341,7 @@ export async function runModelGroupBeforeSend(
       if (!binding?.alignment || !savedScheduledBaseline) return { switched: false };
       const alignment = binding.alignment;
       if (modelGroupAlignmentExpired(alignment, Date.now())) {
+        ports.assertRouteCurrent?.();
         clearModelGroupAlignments(alignment.routeId, alignment.id, sessionId);
         return { switched: false };
       }
@@ -368,15 +370,17 @@ export async function runModelGroupBeforeSend(
       const release = claimModelGroupAlignment(sessionId, alignment);
       if (!release) return { switched: false };
       try {
-        const retargeted = await ports.retargetScheduledBaseline?.(sessionId, row.scheduledModelBaseline!, {
+        const retargetTarget = {
           agentKind: dbToMakerEngineKind(row.agentKind),
           providerId: row.providerId ?? '',
           model: row.model ?? '',
           agentDeviceId: row.agentDeviceId ?? null,
           ...(liveAccountId ? { accountId: liveAccountId } : {}),
-        });
+        };
+        const retargeted = await (ports.assertRouteCurrent
+          ? ports.retargetScheduledBaseline?.(sessionId, row.scheduledModelBaseline!, retargetTarget, ports.assertRouteCurrent)
+          : ports.retargetScheduledBaseline?.(sessionId, row.scheduledModelBaseline!, retargetTarget));
         if (!retargeted) return { switched: false };
-        ports.assertRouteCurrent?.();
         bindModelGroupSession(sessionId, binding.selection, alignment.targetKey, Date.now(), {
           completeAlignment: alignment,
           ...(binding.taskEffort ? { taskEffort: true, taskEffortLevel: binding.taskEffortLevel } : {}),

@@ -399,7 +399,7 @@ describe('persisted alignment', () => {
       scopeId: 'schedule', agentKind: 'codex', providerId: from.providerId, model: from.model,
       agentDeviceId: null, effort: null, fastMode: false,
     });
-    const ports = (assertRouteCurrent: () => void, retargetScheduledBaseline: () => Promise<boolean>): RunModelGroupBeforeSendPorts => ({
+    const ports = (assertRouteCurrent: () => void, retargetScheduledBaseline: NonNullable<RunModelGroupBeforeSendPorts['retargetScheduledBaseline']>): RunModelGroupBeforeSendPorts => ({
       readSession: async () => ({
         ...row, providerId: to.providerId, model: to.model, contextTokens: 0, contextWindow: 128_000,
         scheduledModelBaseline: rawBaseline, permissionMode: 'default',
@@ -420,10 +420,15 @@ describe('persisted alignment', () => {
     expect(readModelGroupSessionBinding('guard-before')?.pickedKey).toBe(fromKey);
     prepare('guard-after');
     stale = false;
-    const racingRetarget = vi.fn(async () => { stale = true; return true; });
-    await expect(runModelGroupBeforeSend(ports(() => { if (stale) throw new Error('stale'); }, racingRetarget), 'guard-after', { scheduled: true }))
+    const guard = () => { if (stale) throw new Error('stale'); };
+    const racingRetarget = vi.fn(async (...args: [string, string, unknown, (() => void)?]) => {
+      stale = true;
+      args[3]?.();
+      return true;
+    });
+    await expect(runModelGroupBeforeSend(ports(guard, racingRetarget), 'guard-after', { scheduled: true }))
       .resolves.toEqual({ switched: false });
-    expect(racingRetarget).toHaveBeenCalled();
+    expect(racingRetarget).toHaveBeenCalledWith('guard-after', rawBaseline, expect.any(Object), guard);
     expect(readModelGroupSessionBinding('guard-after')?.pickedKey).toBe(fromKey);
   });
 
