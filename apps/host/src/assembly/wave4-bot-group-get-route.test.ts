@@ -249,6 +249,68 @@ test('a departure seen without write rights never clears the committed room; the
   assert.deepEqual(f.writes, []);
 });
 
+test('a write lease that ends with the departed snapshot clears nothing, and later reads without the lease are refused', async t => {
+  const f = await fixture(t);
+  const { get } = await opened(f, 'main');
+  assert.equal((await get(f.groupId)).body.result.ok, true);
+  // real-wait: the 400 ms delayed cache writer runs on real timers in the loopback Host
+  await delay(settled);
+  const committed = await roomHistory(f);
+  assert.ok(committed);
+  const self = f.members.find(member => member.id === f.self);
+  assert.ok(self);
+  self.state = 'left';
+  f.hooks.snapshot = () => { f.hooks.snapshot = undefined; f.releaseLease(); };
+  for (const label of ['the lease ends with the departed snapshot', 'the lease is already gone']) {
+    const result = await get(f.groupId);
+    assert.notEqual(result.body.result?.ok, true, label + ': ' + JSON.stringify(result.body));
+    // real-wait: the 400 ms delayed cache writer runs on real timers in the loopback Host
+    await delay(settled);
+    assert.deepEqual((await roomHistory(f))?.pages, committed.pages, label);
+    assert.deepEqual([cached().display.length, cached().threads.length], [1, 1], label);
+  }
+});
+
+test('a hold that lands after a departure read the saved history and before clearing it leaves the history for the next writable read', async t => {
+  const f = await fixture(t);
+  const { get } = await opened(f, 'main');
+  assert.equal((await get(f.groupId)).body.result.ok, true);
+  // real-wait: the 400 ms delayed cache writer runs on real timers in the loopback Host
+  await delay(settled);
+  const committed = await roomHistory(f);
+  assert.ok(committed);
+  f.hold();
+  f.release();
+  const self = f.members.find(member => member.id === f.self);
+  assert.ok(self);
+  self.state = 'left';
+  const owner = getCurrentDbClientSnapshot();
+  assert.ok(owner);
+  const tx = owner.client.tx.bind(owner.client);
+  let armed = true;
+  owner.client.tx = (async (...args: Parameters<typeof tx>) => {
+    const result = await tx(...args);
+    const [name, input] = args as unknown as [string, { action?: string; room?: string }];
+    if (armed && name === 'chatCache.execute' && input?.action === 'read' && input.room === f.groupId) {
+      armed = false;
+      f.hold();
+    }
+    return result;
+  }) as typeof owner.client.tx;
+  t.after(() => { owner.client.tx = tx; });
+  const held = await get(f.groupId);
+  assert.notEqual(held.body.result?.ok, true, JSON.stringify(held.body));
+  assert.equal(armed, false, 'the hold landed after the departure read the saved history');
+  // real-wait: the 400 ms delayed cache writer runs on real timers in the loopback Host
+  await delay(settled);
+  assert.deepEqual(cached(), { display: [], threads: [] }, 'the departure had already removed the caches before the hold');
+  assert.deepEqual((await roomHistory(f))?.pages, committed.pages, 'the clear stops once the hold lands');
+  f.release();
+  assert.notEqual((await get(f.groupId)).status, 200);
+  assert.equal(await roomHistory(f), undefined, 'the next writable read finishes the clear');
+  assert.deepEqual(f.writes, []);
+});
+
 const churn = ['account', 'hold', 'departure', 'connection', 'reset', 'window'] as const;
 for (const change of churn) {
   test('a late group read commits nothing across ' + change, async t => {

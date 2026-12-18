@@ -74,7 +74,7 @@ async function chatCloud(t: TestContext, self: string, kind: 'group' | 'direct' 
   const state = {
     messages: Array.from({ length: 120 }, (_, index) => message(index + 1)),
     cursor: 120, readSeq: '100', gone: false, selfState: 'joined', log: [] as Array<{ cursor: number; changes: unknown[] }>,
-    gate: undefined as undefined | { match(route: string): boolean; arrived(): void; release: Promise<void> },
+    gate: undefined as undefined | { acceptsRoute(route: string): boolean; arrived(): void; release: Promise<void> },
     readers: false, othersRead: undefined as undefined | Array<{ thread_key: string; read_seq: string }>,
     threadIndex: false, threadReads: [] as Array<{ thread_key: string; read_seq: string; following?: boolean }>,
     failPage: undefined as undefined | ((route: string) => boolean),
@@ -146,7 +146,7 @@ async function chatCloud(t: TestContext, self: string, kind: 'group' | 'direct' 
       body = JSON.stringify({ error: { code: failure.message } });
     }
     const gate = state.gate;
-    if (gate?.match(route)) {
+    if (gate?.acceptsRoute(route)) {
       state.gate = undefined;
       gate.arrived();
       await gate.release;
@@ -192,10 +192,10 @@ async function chatCloud(t: TestContext, self: string, kind: 'group' | 'direct' 
     gateChanges() {
       return this.gateRoute(route => route.startsWith('/changes?'), 'the gated catch-up reaching the server');
     },
-    gateRoute(match: (route: string) => boolean, label = 'the gated request reaching the server') {
+    gateRoute(acceptsRoute: (route: string) => boolean, label = 'the gated request reaching the server') {
       let reached = false;
       const release = Promise.withResolvers<void>();
-      state.gate = { match, arrived: () => { reached = true; }, release: release.promise };
+      state.gate = { acceptsRoute, arrived: () => { reached = true; }, release: release.promise };
       return { arrived: until(label, () => reached), release: release.resolve };
     },
     thread(rootSeq: number, replySeqs: number[]) {

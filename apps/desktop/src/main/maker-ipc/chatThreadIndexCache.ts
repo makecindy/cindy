@@ -44,14 +44,20 @@ function isValidIndex(value: unknown, roomId: string): value is CachedRoomThread
     && typeof e.rootResolved === 'boolean' && isSeq(e.latestSeq));
 }
 
+interface ThreadIndexWriter {
+  readonly canCommit: () => boolean;
+}
+
+const permits = (writer: ThreadIndexWriter | undefined) => !writer || writer.canCommit();
+
 export function createChatThreadIndexCache(endpoint: string, actorId: () => string, current: () => boolean, namespace = 'chat-thread-index') {
   const memory = new Map<string, CachedRoomThreadIndex | null>();
   const loading = new Map<string, Promise<CachedRoomThreadIndex | null>>();
   const epochs = new Map<string, number>();
-  const pending = new Map<string, { raw: string; epoch: number; timer: ReturnType<typeof setTimeout> | null; canCommit: () => boolean }>();
+  const pending = new Map<string, { raw: string; epoch: number; timer: ReturnType<typeof setTimeout> | null; writer?: ThreadIndexWriter }>();
   const inFlight = new Map<string, Promise<void>>();
   const lastSaved = new Map<string, string>();
-  const writers = new Map<string, () => boolean>();
+  const writers = new Map<string, ThreadIndexWriter>();
   const base = endpoint.replace(/\/$/, '');
   let disposed = false;
 
@@ -75,8 +81,7 @@ export function createChatThreadIndexCache(endpoint: string, actorId: () => stri
     }
   };
   const trusted = (roomId: string) => {
-    const writer = writers.get(roomId);
-    if (!writer || writer()) return true;
+    if (permits(writers.get(roomId))) return true;
     writers.delete(roomId);
     memory.delete(roomId);
     return false;
@@ -89,15 +94,15 @@ export function createChatThreadIndexCache(endpoint: string, actorId: () => stri
         const queued = pending.get(roomId);
         if (!queued || queued.timer !== null) break;
         pending.delete(roomId);
-        if (queued.epoch !== epochOf(roomId) || !queued.canCommit()) continue;
+        if (queued.epoch !== epochOf(roomId) || !permits(queued.writer)) continue;
         const target = targetOf(roomId);
         if (!target) break;
         const temp = `${target.file}.tmp.${process.pid}.${randomUUID()}`;
         try {
           await mkdir(target.dir, { recursive: true, mode: 0o700 });
-          if (disposed || !current() || queued.epoch !== epochOf(roomId) || !queued.canCommit()) break;
+          if (disposed || !current() || queued.epoch !== epochOf(roomId) || !permits(queued.writer)) break;
           await writeFile(temp, queued.raw, { encoding: 'utf8', mode: 0o600 });
-          if (disposed || !current() || queued.epoch !== epochOf(roomId) || !queued.canCommit()) { await rm(temp, { force: true }).catch(() => undefined); break; }
+          if (disposed || !current() || queued.epoch !== epochOf(roomId) || !permits(queued.writer)) { await rm(temp, { force: true }).catch(() => undefined); break; }
           await rename(temp, target.file);
           lastSaved.set(roomId, queued.raw);
         } catch { await rm(temp, { force: true }).catch(() => undefined); }
@@ -144,7 +149,7 @@ export function createChatThreadIndexCache(endpoint: string, actorId: () => stri
     },
     save(roomId: string, index: CachedRoomThreadIndex, canCommit?: () => boolean): void {
       if (disposed || !current() || (!canCommit && !trusted(roomId))) return;
-      const writer = canCommit ?? writers.get(roomId);
+      const writer = canCommit ? { canCommit } : writers.get(roomId);
       if (writer) writers.set(roomId, writer);
       else writers.delete(roomId);
       remember(roomId, index);
@@ -152,7 +157,7 @@ export function createChatThreadIndexCache(endpoint: string, actorId: () => stri
       if (Buffer.byteLength(raw) > MAX_BYTES || (lastSaved.get(roomId) === raw && !pending.has(roomId))) return;
       const prev = pending.get(roomId);
       if (prev?.timer) clearTimeout(prev.timer);
-      const entry = { raw, epoch: epochOf(roomId), timer: null as ReturnType<typeof setTimeout> | null, canCommit: writer ?? (() => true) };
+      const entry = { raw, epoch: epochOf(roomId), timer: null as ReturnType<typeof setTimeout> | null, writer };
       entry.timer = setTimeout(() => { entry.timer = null; void commit(roomId); }, WRITE_DELAY_MS);
       entry.timer.unref?.();
       pending.set(roomId, entry);
