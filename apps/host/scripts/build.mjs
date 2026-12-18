@@ -9,6 +9,7 @@ import { parseArgs } from 'node:util';
 import { build } from 'esbuild';
 import { WEB_SHIM_DEFINE } from '../src/web-client-build.mjs';
 import { chromium } from 'playwright-core';
+import { require as tsxRequire } from 'tsx/cjs/api';
 import { tsImport } from 'tsx/esm/api';
 import { clientMigrationContract } from '../src/client-migration-contract.mjs';
 import { selectReleaseHarnesses } from '../src/release-harnesses.mjs';
@@ -20,8 +21,10 @@ import { runtimeDependencyPlugin } from './runtime-dependency-plugin.mjs';
 const { releaseIdentity, stageSqliteVec, writeChecksums } = await tsImport('./host-package-release.ts', import.meta.url);
 const { HOST_PACKAGE_ENDPOINTS, HOST_PACKAGE_MAIN, HOST_PACKAGE_SHIM, isElectronPackage } = await tsImport('./host-package-inputs.ts', import.meta.url);
 
+const { asciiHostEntry, hostAsciiOptions } = tsxRequire('./host-package-ascii.ts', import.meta.url);
 const { buildReviewPdfEntries } = await tsImport('./host-package-pdf.ts', import.meta.url);
 const { stageWindowsAtomicRenameHelper } = await tsImport('./host-package-ci.ts', import.meta.url);
+const { stageHostTreeObserver } = await tsImport('./host-package-tree-observer.ts', import.meta.url);
 const { pruneHostPackagedRuntime, shouldSkipHostRuntimeDependency } = await tsImport('./host-package-prune.ts', import.meta.url);
 
 const repo = fileURLToPath(new URL('../../..', import.meta.url));
@@ -42,6 +45,7 @@ await fs.mkdir(path.dirname(output), { recursive: true });
 const staging = await fs.mkdtemp(path.join(path.dirname(output), '.cindy-host-build-'));
 const hostRequire = createRequire(path.join(host, 'package.json'));
 const desktopRequire = createRequire(path.join(desktop, 'package.json'));
+const imRequire = createRequire(path.join(repo, 'packages/lizi-im/package.json'));
 const platformKey = `${process.platform}-${process.arch}`;
 const readJson = async file => JSON.parse(await fs.readFile(file, 'utf8'));
 const packageName = specifier => specifier.startsWith('@') ? specifier.split('/').slice(0, 2).join('/') : specifier.split('/')[0];
@@ -211,6 +215,8 @@ try {
   await fs.mkdir(path.join(resources, 'native'));
   await stageSqliteVec(path.join(desktop, 'native', 'sqlite-vec', platformKey, vec),
     path.join(resources, 'native', vec), process.env.CINDY_HOST_SQLITE_VEC_PATH);
+  await stageHostTreeObserver({ destination: path.join(resources, 'native', 'cindy-tree-observer'),
+    platform: process.platform, arch: process.arch });
 
   metadata.harnesses = harnessSelection.harnesses;
   for (const name of harnessSelection.harnesses) {
@@ -257,9 +263,13 @@ try {
       __CINDY_HOST_RELEASE__: JSON.stringify(metadata),
       'import.meta.env.VITE_CINDY_AUTH_REGION': JSON.stringify(region),
     } };
-  await build({ ...common, entryPoints: [HOST_PACKAGE_MAIN], outfile: path.join(bin, 'host.mjs'), format: 'esm',
+  const entry = await build({ ...common, ...hostAsciiOptions, write: false, entryPoints: [HOST_PACKAGE_MAIN], outfile: path.join(bin, 'host.mjs'), format: 'esm',
     banner: { js: 'import { createRequire as hostCreateRequire } from "node:module"; const require = hostCreateRequire(import.meta.url);' },
   });
+  const [bundle] = entry.outputFiles;
+  const { code, notices } = asciiHostEntry(bundle.text);
+  await fs.writeFile(bundle.path, code);
+  if (notices) await fs.writeFile(bundle.path + '.licenses.txt', notices);
   const hostLocalesOut = path.join(bin, 'i18n-locales');
   await fs.mkdir(hostLocalesOut, { recursive: true });
   const desktopLocalesRoot = path.join(desktop, 'src', 'renderer', 'i18n', 'locales');
@@ -290,6 +300,7 @@ try {
   await build({ absWorkingDir: repo, entryPoints: ['apps/desktop/src/shared/ghostPageBridge.ts'],
     outfile: path.join(resources, 'plugin-bridge.js'), bundle: true, platform: 'browser',
     format: 'iife', globalName: 'CindyPluginBridge', target: 'es2022' });
+  packages.set('discord.js', packageRoot('discord.js', imRequire));
   packages.set('node-machine-id', packageRoot('node-machine-id', hostRequire));
   packages.set('node-pty', packageRoot('node-pty', desktopRequire));
   packages.set('sharp', packageRoot('sharp', desktopRequire));

@@ -7517,6 +7517,31 @@ describe('message source notes', () => {
     }
   });
 
+  it('applies guest memory confirmation and stops a peer turn when its prior runtime cannot be scrubbed', async () => {
+    const { createPeerInboxTurnPermissionPolicy } = await import('../../peer-inbox/peerInboxTurn.js');
+    const { isSharedChannelSession, forgetNotedChannelSessionsForTest, SharedMemoryScrubBlockedError } =
+      await import('../../im/shared/channelSessionLanes.js');
+    const sessionId = 'peer-session-scrub';
+    const h = setup();
+    h.deps.prepareUnhealthySession = vi.fn(async (id: string) => {
+      expect(isSharedChannelSession(id)).toBe(true);
+      throw new SharedMemoryScrubBlockedError();
+    });
+    try {
+      const policy = createPeerInboxTurnPermissionPolicy('peer-message');
+      expect(policy.forceConfirmToolCall('mcp__cindy_memory__call_tool', { name: 'memory_read' })).toBe(true);
+      expect(policy.forceConfirmToolCall('mcp__cindy_memory__list_tools', {})).toBe(false);
+      const result = await h.transaction.sendToAgentAccepted(sessionId, 'hello', undefined, {
+        peerInbox: { messageId: 'peer-message' },
+        persistUserMessage: { clientId: 'peer-message', content: 'hello' },
+      });
+      expect(result).toMatchObject({ accepted: false, reason: 'SEND_FAILED' });
+      expect(h.session.send).not.toHaveBeenCalled();
+    } finally {
+      forgetNotedChannelSessionsForTest();
+    }
+  });
+
   it('pauses send without dispatching when shared session account-index scrub is blocked or cannot recycle', async () => {
     const {
       SharedMemoryScrubBlockedError,
@@ -10010,7 +10035,7 @@ describe('shared ownership rejection during lazy send', () => {
     const recovery: SharedSessionResumeRecoveryDeps = {
       assertCurrent: () => {}, readGeneration: id => pending.readGeneration(id),
       getSessionRow: async () => ({ ...row }),
-      listMessages: async () => [{ role: 'user', content: 'Original task requirements', createdAt: 1 }],
+      listMessages: async () => ({ messages: [{ role: 'user', content: 'Original task requirements', createdAt: 1 }], complete: true }),
       commit: vi.fn(async (_id, handoff, meta) => {
         expect(row.sdkSessionId).toBe(meta.expectedSdkSessionId);
         row.sdkSessionId = null;

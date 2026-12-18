@@ -2,6 +2,7 @@ import { mergeTruncatedToolPresentation, readAcpToolPresentation } from '@cindy/
 import { modelRetryCounts, readModelRequestRetry } from '@cindy/maker-shared/agent-input-projection';
 import { isTeammateTask } from './teammateTaskSource';
 import { cacheConfirmedHomeSessionStatus } from './mobileHomeListCache';
+import { isFocusedRecoverySession } from '@/device-link/foregroundRecovery';
 import { getMobileAuthOwner, isMobileAuthOwnerCurrent } from '@/auth/authOwnerGeneration';
 import { readCachedCompanionHomeTarget, type ResolvedCompanionHomeTarget } from './companionHomeResolution';
 import { isMobileOverloadError } from './chatErrorExplain';
@@ -1776,7 +1777,9 @@ function reclaimScheduleRuntimeMaps(sessionId: string): boolean {
   return changed;
 }
 
-function enforceRegularMessageBudget(): boolean {
+function enforceRegularMessageBudget(pressure?: { messageCacheMiBTotal: number; evictedCount: number }): boolean {
+  const countLimit = pressure ? 0 : REGULAR_SESSION_GLOBAL_MESSAGE_BUDGET;
+  const byteLimit = pressure ? 0 : REGULAR_SESSION_GLOBAL_MESSAGE_BYTES_BUDGET;
   let totalCount = 0;
   let totalBytes = 0;
   const candidates: Array<{
@@ -1792,7 +1795,7 @@ function enforceRegularMessageBudget(): boolean {
     const stats = messageListBudgetStats(list);
     totalCount += stats.count;
     totalBytes += stats.bytes;
-    if (!sessionStoreProtected(sessionId, true, false)) {
+    if (!isFocusedRecoverySession(sessionId) && !sessionStoreProtected(sessionId, true, !!pressure)) {
       candidates.push({
         sessionId,
         tier: hasComposerDraft(sessionId) ? 1 : 0,
@@ -1804,21 +1807,17 @@ function enforceRegularMessageBudget(): boolean {
       });
     }
   }
-  if (
-    totalCount <= REGULAR_SESSION_GLOBAL_MESSAGE_BUDGET
-    && totalBytes <= REGULAR_SESSION_GLOBAL_MESSAGE_BYTES_BUDGET
-  ) return false;
+  if (pressure) pressure.messageCacheMiBTotal = Math.round(totalBytes / (1024 * 1024));
+  if (totalCount <= countLimit && totalBytes <= byteLimit) return false;
   candidates.sort((left, right) => (left.tier - right.tier) || (left.accessOrder - right.accessOrder));
   let changed = false;
   for (const candidate of candidates) {
-    if (
-      totalCount <= REGULAR_SESSION_GLOBAL_MESSAGE_BUDGET
-      && totalBytes <= REGULAR_SESSION_GLOBAL_MESSAGE_BYTES_BUDGET
-    ) break;
+    if (totalCount <= countLimit && totalBytes <= byteLimit) break;
     if (candidate.hasProtectedRows) continue;
     if (!messages.delete(candidate.sessionId)) continue;
     listMessageKeys.delete(candidate.sessionId);
-    clearRemoteHistoryViews(undefined, candidate.sessionId);
+    if (pressure) pressure.evictedCount += 1;
+    else clearRemoteHistoryViews(undefined, candidate.sessionId);
     pendingMessagePreviewSessionIds.add(candidate.sessionId);
     forgetWindowCoverage(candidate.sessionId);
     sessionLiveStreamAcked.delete(candidate.sessionId);
@@ -4227,6 +4226,15 @@ export const remoteSessionStore = {
 
   acquireSessionMessageWork(sessionId: string, active = false): SessionMessageWorkLease {
     return sessionMessageLifecycle.acquireWork(sessionId, active);
+  },
+
+  releaseIdleMessageCaches(): { messageCacheMiBTotal: number; evictedCount: number } {
+    const stats = { messageCacheMiBTotal: 0, evictedCount: 0 };
+    if (enforceRegularMessageBudget(stats)) {
+      bumpMessageVersion();
+      emit();
+    }
+    return stats;
   },
 
   releaseSessionRuntimeState(

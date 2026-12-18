@@ -1,3 +1,4 @@
+import { rateLimitDeadline } from '../../../../desktop/src/main/maker-ipc/chatServerErrors.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import type { ChatServerApi } from '@cindy/maker-shared/botGroupChat';
@@ -17,7 +18,7 @@ type Projection = ReturnType<typeof createChatGroupProjection>;
 type ThreadInput = Parameters<ChatServerApi['thread']>[0];
 
 export type ChatServerReadsQueries = Pick<ChatRoomPorts, 'reactorMembers' | 'reactorPage' | 'markThread' | 'resolveToken' | 'preview'> & {
-  projections: Pick<ChatRoomPorts['projections'], 'thread' | 'listThreads' | 'readers'>;
+  projections: Pick<ChatRoomPorts['projections'], 'thread' | 'listThreads' | 'readers' | 'reactorsPage'>;
 };
 
 export interface ChatReadsLease {
@@ -42,6 +43,7 @@ export interface ChatReadsIdentity {
 export interface ChatServerReadsPorts {
   session(): ChatReadsSession | null;
   identity(): ChatReadsIdentity | null;
+  reactorSnapshot(room: string): Snapshot;
   request: HostGroupEntryPorts['request'];
   shares: { resolveChatInviteShare(id: string, access: InviteShareAccess): Promise<string> };
   untitledAttachment?(): string;
@@ -251,6 +253,19 @@ export function createChatServerReadsRuntime(ports: ChatServerReadsPorts): ChatS
       thread: (input, e) => run(e, () => threadPage(input)),
       listThreads: (input, e) => run(e, s => s.state.threadList(input)),
       readers: (input, e) => run(e, s => s.state.readers.read(input)),
+      reactorsPage: (input, e) => run(e, async s => {
+        try {
+          return await reactors.collectPage(input, {
+            check: s.read, snapshot: ports.reactorSnapshot,
+            readMembers: room => get(`/conversations/${room}/members`),
+          });
+        } catch (error) {
+          s.read();
+          const retryAt = rateLimitDeadline(error, 15_000);
+          if (retryAt !== undefined) throw new ChatReadDeferred(retryAt);
+          throw error;
+        }
+      }),
     },
     reactorMembers: (input, e) => run(e, async s => {
       const project = await reactors.members(input);

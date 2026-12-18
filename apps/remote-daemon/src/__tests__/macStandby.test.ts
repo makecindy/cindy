@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { MacStandbyRecovery } from '../service/macStandby.js';
+import { MacStandbyRecovery, migrateMacStandby } from '../service/macStandby.js';
 import { installPlatformService, type InstallServiceOptions, type ServiceCommandRunner } from '../service/serviceManager.js';
 import { VersionedDaemonStore } from '../upgrade/versionedStore.js';
 
@@ -148,4 +148,112 @@ it.runIf(process.platform === 'darwin')('repairs only missing or non-executable 
   await expect(fs.access(store.paths.supervisorFile)).rejects.toMatchObject({ code: 'ENOENT' });
   await expect(fs.access(node)).rejects.toMatchObject({ code: 'ENOENT' });
   expect(runCommand.mock.calls).toEqual(Array(5).fill(['launchctl', ['print', target]]));
+});
+
+const bundleEntry = 'CindyRemoteDaemon.app/Contents/MacOS/CindyRemoteDaemon';
+
+async function macInstallation() {
+  const root = options.daemonRoot;
+  const entry = path.join(root, 'current', bundleEntry);
+  const supervisor = path.join(root, 'state', bundleEntry);
+  const node = path.join(root, 'state', 'node');
+  await fs.mkdir(path.dirname(entry), { recursive: true });
+  await fs.writeFile(entry, 'signed service', { mode: 0o755 });
+  const legacy = { ...options, nodeExecutable: node, appBundleExecutable: entry, registerWithOs: false };
+  const original = (await installPlatformService({ ...legacy, macStandby: undefined })).spec.content;
+  const job = { pid: 225, program: node, authorized: true };
+  const reserve = vi.fn(async (pid: number) => pid === 225);
+  const launch = vi.fn(async (_args: string[]) => ok);
+  runCommand.mockImplementation(async (file, args) => {
+    if (file.endsWith('/codesign')) return { ...ok, stdout: 'designated => identifier "test"' };
+    if (args[0] === 'print') return {
+      ...ok, stdout: [`\tpath = ${unitPath}`, '\tstate = running', `\tpid = ${job.pid}`, `\tprogram = ${job.program}`].join('\n'),
+    };
+    return launch(args);
+  });
+  const migrate = () => migrateMacStandby({
+    daemonRoot: root, homeDir, brandSlug: 'cindycn', uid: 501, runCommand,
+    reserve, authorized: () => job.authorized,
+  });
+  return { legacy, supervisor, original, job, reserve, launch, migrate, entry };
+}
+
+it.runIf(process.platform !== 'win32')('starts the signed bundle independently of the active version on clean installs', async () => {
+  const { legacy, supervisor, entry } = await macInstallation();
+  runCommand.mockRejectedValueOnce(missing);
+  const result = await installPlatformService({ ...legacy, registerWithOs: true });
+  expect(result.registered).toBe(true);
+  expect(result.spec.content).toContain(`<string>${supervisor}</string>`);
+  expect(result.spec.content).toContain('CINDY_REMOTE_DAEMON_MAC_SUPERVISOR');
+  expect(result.spec.content).not.toContain(legacy.nodeExecutable);
+  expect(result.spec.content).not.toContain('supervisor.mjs');
+  expect(result.spec.content).toContain(entry);
+  expect(runCommand).toHaveBeenCalledWith(expect.stringContaining('/codesign'), [
+    '--verify', '--strict', '-R', '=identifier "test"', expect.stringContaining('CindyRemoteDaemon.app'),
+  ]);
+  await fs.writeFile(entry, 'replacement');
+  expect(await fs.readFile(supervisor, 'utf8')).toBe('signed service');
+});
+
+it.runIf(process.platform !== 'win32')('only replaces the matching idle Node job and tolerates asynchronous launchd teardown', async () => {
+  const { migrate, job, supervisor, original, reserve, launch } = await macInstallation();
+  reserve.mockResolvedValueOnce(false);
+  expect(await migrate()).toBe('retry');
+  expect(launch).not.toHaveBeenCalled();
+  expect(await fs.readFile(unitPath, 'utf8')).toBe(original);
+  launch.mockResolvedValueOnce(ok).mockRejectedValueOnce(Object.assign(new Error('busy'), { code: 5 }));
+  expect(await migrate()).toBe('restarted');
+  expect(reserve).toHaveBeenLastCalledWith(job.pid);
+  expect(launch.mock.calls).toEqual([
+    [['bootout', target]], [['bootstrap', 'gui/501', unitPath]], [['bootstrap', 'gui/501', unitPath]],
+  ]);
+  expect(await fs.readFile(unitPath, 'utf8')).toContain(supervisor);
+  job.program = supervisor;
+  expect(await migrate()).toBe('current');
+  expect(reserve).toHaveBeenCalledTimes(2);
+  expect(launch).toHaveBeenCalledTimes(3);
+});
+
+it.runIf(process.platform !== 'win32')('preserves foreign services, replaced jobs and concurrent preference changes', async () => {
+  const { migrate, job, original, reserve, launch } = await macInstallation();
+  const node = job.program;
+  job.program = node + '-other';
+  expect(await migrate()).toBe('retry');
+  expect(reserve).not.toHaveBeenCalled();
+  job.program = node;
+  reserve.mockImplementationOnce(async () => { job.pid++; return true; });
+  expect(await migrate()).toBe('retry');
+  expect(await fs.readFile(unitPath, 'utf8')).toBe(original);
+  job.pid--;
+  reserve.mockImplementationOnce(async () => { await fs.writeFile(unitPath, 'changed'); return true; });
+  expect(await migrate()).toBe('retry');
+  expect(await fs.readFile(unitPath, 'utf8')).toBe('changed');
+  expect(launch).not.toHaveBeenCalled();
+});
+
+it.runIf(process.platform !== 'win32')('refuses an unverified copy before reserving or rewriting the job', async () => {
+  const { migrate, original, reserve, launch, supervisor } = await macInstallation();
+  const run = runCommand.getMockImplementation()!;
+  runCommand.mockImplementation(async (file, args) => {
+    if (args[0] === '--verify') throw new Error('identity mismatch');
+    return run(file, args);
+  });
+  await expect(migrate()).rejects.toThrow('identity mismatch');
+  await expect(fs.stat(supervisor)).rejects.toMatchObject({ code: 'ENOENT' });
+  expect(await fs.readFile(unitPath, 'utf8')).toBe(original);
+  expect(reserve).not.toHaveBeenCalled();
+  expect(launch).not.toHaveBeenCalled();
+});
+
+it.runIf(process.platform !== 'win32')('restores the original job on registration failure and never restarts a revoked job', async () => {
+  const { migrate, job, original, launch } = await macInstallation();
+  launch.mockResolvedValueOnce(ok).mockRejectedValueOnce(new Error('bootstrap failed'));
+  await expect(migrate()).rejects.toThrow('bootstrap failed');
+  expect(await fs.readFile(unitPath, 'utf8')).toBe(original);
+  expect(launch.mock.calls).toEqual([
+    [['bootout', target]], [['bootstrap', 'gui/501', unitPath]], [['bootstrap', 'gui/501', unitPath]],
+  ]);
+  launch.mockClear().mockImplementationOnce(async () => { job.authorized = false; return ok; });
+  expect(await migrate()).toBe('retry');
+  expect(launch.mock.calls).toEqual([[['bootout', target]]]);
 });
