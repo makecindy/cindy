@@ -200,7 +200,7 @@ import {
   confineReadOnlyMessageContent,
   buildReviewReadGrants } from '../shared/review-read-scope.js';
 import { resolveAgentCredentialMode } from '../credential-mode.js';
-import { PI_RPC_OVERSIZED_FRAME_ERROR, PiRpcProcess, type PiRpcEvent } from './rpc-client.js';
+import { formatPiRunExit, PI_RPC_OVERSIZED_FRAME_ERROR, PiRpcProcess, type PiRpcEvent } from './rpc-client.js';
 import { piUpstreamStatus } from './upstream-status.js';
 import { createPiStdioTransport, type PiTransport } from './transport.js';
 import type { PiRemoteFileOps } from '../base-agent.js';
@@ -5691,7 +5691,8 @@ export class PiAgent extends BaseAgent {
             });
           });
         },
-        onExit: ({ code, signal, turnDiagnostic }) => {
+        onExit: (exitInfo) => {
+          const { code, signal } = exitInfo;
           const hostAbortRequested = isCurrentTurnHostAbortRequested(ctx, true);
           const usage = ctx.pendingHostTurnStartToken === null ? piTurnUsageOf(ctx) : undefined;
           piProcessExited = true;
@@ -5710,8 +5711,7 @@ export class PiAgent extends BaseAgent {
             } : {
               type: 'error',
               data: {
-                message: `pi process exited unexpectedly (code=${code}, signal=${signal})`
-                  + (turnDiagnostic ? `\nPi RPC: ${turnDiagnostic}` : ''),
+                message: formatPiRunExit(exitInfo),
                 isTerminal: true,
                 usage,
               },

@@ -124,7 +124,7 @@ vi.mock('../transport.js', async (importOriginal) => {
           }
           if (cmd.type === 'fixture_exit') {
             if (cmd.stderr) writeSync(2, cmd.stderr);
-            return process.exit(23);
+            return process.exit(cmd.code ?? 23);
           }
           if (cmd.type === 'switch_session' && process.env.FIXTURE_HISTORY) {
             restored = fs.readFileSync(cmd.sessionPath, 'utf8').trim();
@@ -301,20 +301,32 @@ describe('Pi long tool lifecycle through real stdio RPC', () => {
     expect(statuses.at(-1)).toMatchObject({ data: { status: 'Done', isRunning: false } });
   });
 
-  it.each(['', 'TypeError: private-stderr /private/path token=private-value'])(
-    'preserves the completed tool and diagnoses exit before message_end (%#)', async stderr => {
+  it.each([
+    { code: 23, stderr: '' },
+    { code: 23, stderr: 'TypeError: private-stderr /private/path token=private-value' },
+    { code: 143, stderr: '' },
+    { code: 143, stderr: 'TypeError: private-stderr /private/path token=private-value' },
+  ])(
+    'preserves the completed tool and diagnoses exit before message_end (case %#)', async ({ code, stderr }) => {
       fixture.historyFixture = true;
       const { agent, events, transport, handle } = await start(false, {}, {}, 'tool_result_full');
       const exited = nextSessionEvent(session!, 'error');
-      await transport.writeLine(JSON.stringify({ type: 'fixture_exit', stderr }));
+      await transport.writeLine(JSON.stringify({ type: 'fixture_exit', code, stderr }));
       await exited;
       const terminals = events.filter(e => e.type === 'done' || e.type === 'error');
       expect(terminals).toMatchObject([{ type: 'error', data: {
-        isTerminal: true, message: expect.stringContaining('code=23'),
+        isTerminal: true, message: expect.stringContaining(`code=${code}`),
       } }]);
       const message = (terminals[0].data as { message: string }).message;
       expect(message).toContain('A tool result was received. The following assistant reply was interrupted.');
-      if (!stderr) expect(message).toContain('Exit cause unknown');
+      if (code === 143 && !stderr) {
+        expect(message).toContain('Pi reply interrupted: the exit status is consistent with termination');
+        expect(message).toContain('A system restart, shutdown, or another termination may have interrupted the reply.');
+        expect(message).not.toMatch(/exited unexpectedly|Exit cause unknown/);
+      } else {
+        expect(message).toContain('Exit cause unknown');
+        expect(message).not.toContain('system restart');
+      }
       expect(message).toContain(stderr ? 'stderr: TypeError' : 'stderr: none observed');
       expect(message).not.toMatch(/private|fixture build complete/);
 

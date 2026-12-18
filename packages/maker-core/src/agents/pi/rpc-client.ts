@@ -37,11 +37,31 @@ export class PiRpcRequestTimeoutError extends Error {
   }
 }
 
+export interface PiRpcExitInfo {
+  code: number | null;
+  signal: NodeJS.Signals | null;
+  turnDiagnostic?: string;
+  termination?: 'sigterm' | 'status-143';
+}
+
+export function formatPiRunExit({ code, signal, turnDiagnostic, termination }: PiRpcExitInfo): string {
+  const summary = termination === 'sigterm'
+    ? 'Pi reply interrupted: the process received a termination signal'
+    : termination === 'status-143'
+      ? 'Pi reply interrupted: the exit status is consistent with termination'
+      : 'pi process exited unexpectedly';
+  const context = termination === 'status-143'
+    ? ' A system restart, shutdown, or another termination may have interrupted the reply.'
+    : '';
+  return `${summary} (code=${code}, signal=${signal})${context}`
+    + (turnDiagnostic ? `\nPi RPC: ${turnDiagnostic}` : '');
+}
+
 export interface PiRpcSpawnOptions {
   transport: PiTransport;
   logger: Logger;
   onEvent: (event: PiRpcEvent) => void;
-  onExit: (info: { code: number | null; signal: NodeJS.Signals | null; turnDiagnostic?: string }) => void;
+  onExit: (info: PiRpcExitInfo) => void;
   onDisconnect?: (reason: PiDisconnectReason) => void;
   onStderrLine?: (line: string) => void;
   localExtensionDiagnostics?: boolean;
@@ -141,9 +161,15 @@ export class PiRpcProcess {
       );
       this.startupStderr = '';
       this.failAllPending(this.exitError);
-      const turnDiagnostic = this.describeUnsettledExit();
+      const termination = info.signal === 'SIGTERM'
+        ? 'sigterm'
+        : info.code === 143 && info.signal === null
+          && this.eventFrameCounts.has('agent_start') && this.recentStderrKinds.length === 0
+          ? 'status-143'
+          : undefined;
+      const turnDiagnostic = this.describeUnsettledExit(termination !== undefined);
       this.flushUnsettledFrameDiagnostics();
-      opts.onExit({ code: info.code, signal: info.signal, turnDiagnostic });
+      opts.onExit({ code: info.code, signal: info.signal, turnDiagnostic, ...(termination ? { termination } : {}) });
     });
     this.transport.onDisconnect?.((reason) => {
       this.closed = true;
@@ -396,14 +422,14 @@ export class PiRpcProcess {
     );
   }
 
-  private describeUnsettledExit(): string | undefined {
+  private describeUnsettledExit(hasTerminationHint: boolean): string | undefined {
     if (!this.eventFrameCounts.has('agent_start')) return undefined;
     const phase = this.unsettledToolCallCount() > 0
       ? 'Interrupted during tool execution before receiving a tool completion receipt (execution outcome unknown). '
       : this.assistantReplyAfterToolResultOpen
         ? 'A tool result was received. The following assistant reply was interrupted. '
         : '';
-    return `${phase}Exit cause unknown. Pi stderr: ${this.recentStderrKinds.join(', ') || 'none observed'}`;
+    return `${phase}${hasTerminationHint ? '' : 'Exit cause unknown. '}Pi stderr: ${this.recentStderrKinds.join(', ') || 'none observed'}`;
   }
 
   private flushUnsettledFrameDiagnostics(): void {
