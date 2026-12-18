@@ -3340,6 +3340,7 @@ function ModelSelectorContentView({
             enabled={pickerOpen && !homeDeviceId && !deviceIdProp && !remoteAgent?.catalogHostDeviceId && !providersOverride && !sshCatalogProviders}
           >
           <UnifiedModelPanel
+            quotaOpen={pickerOpen && !deviceId && !providersOverride && !sshCatalogProviders && !remoteAgent?.catalogHostDeviceId}
             onQueryChange={setQuery}
             {...(browsedShareOffline && !query.trim() ? { emptyCatalogNotice: <></> } : {})}
             {...(!deviceId && !providersOverride && localProviders.loading && !localProviders.error && providers.length === 0

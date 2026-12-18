@@ -17758,6 +17758,18 @@
         "description": "Assine um plano pago ou adicione saldo para usar este modelo.",
         "action": "Ver opções de cobrança"
       },
+      "groupQuota": {
+        "short": "Restam {{amount}}",
+        "exhausted": "Cota mensal esgotada",
+        "details": "Detalhes da cota do grupo",
+        "remainingAmount": "Restam {{amount}}",
+        "remainingPercent": "Restam {{percent}}",
+        "usedTotal": "Usado neste mês / total",
+        "models": "Modelos deste grupo",
+        "reset": "Renova em {{at}}",
+        "shared": "Os modelos deste grupo compartilham a cota mensal.",
+        "lessThan": "< {{amount}}"
+      },
       "upstreamApplication": {
         "group": "Precisamos preparar uma conta para você antes de usar {{provider}}. Solicite com antecedência.",
         "groupNoLink": "Precisamos preparar uma conta para você antes de usar {{provider}}. Faça a solicitação pelo processo interno da sua organização.",

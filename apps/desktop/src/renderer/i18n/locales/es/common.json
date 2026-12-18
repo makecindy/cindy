@@ -17758,6 +17758,18 @@
         "description": "Suscríbete a un plan de pago o recarga tu saldo para usar este modelo.",
         "action": "Ver opciones de facturación"
       },
+      "groupQuota": {
+        "short": "Quedan {{amount}}",
+        "exhausted": "Cuota mensual agotada",
+        "details": "Detalles de la cuota del grupo",
+        "remainingAmount": "Quedan {{amount}}",
+        "remainingPercent": "Queda el {{percent}}",
+        "usedTotal": "Usado este mes / total",
+        "models": "Modelos de este grupo",
+        "reset": "Se restablece el {{at}}",
+        "shared": "Los modelos de este grupo comparten la cuota mensual.",
+        "lessThan": "< {{amount}}"
+      },
       "upstreamApplication": {
         "group": "Debemos preparar una cuenta para ti antes de que puedas usar {{provider}}. Solicítala con antelación.",
         "groupNoLink": "Debemos preparar una cuenta para ti antes de que puedas usar {{provider}}. Solicítala mediante el proceso interno de tu organización.",

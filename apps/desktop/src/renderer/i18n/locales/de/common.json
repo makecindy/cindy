@@ -17597,6 +17597,18 @@
         "description": "Schließe ein kostenpflichtiges Abo ab oder lade dein Guthaben auf, um dieses Modell zu nutzen.",
         "action": "Abrechnungsoptionen ansehen"
       },
+      "groupQuota": {
+        "short": "Noch {{amount}}",
+        "exhausted": "Monatskontingent aufgebraucht",
+        "details": "Details zum Gruppenkontingent",
+        "remainingAmount": "{{amount}} verbleibend",
+        "remainingPercent": "{{percent}} verbleibend",
+        "usedTotal": "Diesen Monat verbraucht / gesamt",
+        "models": "Modelle in dieser Gruppe",
+        "reset": "Wird am {{at}} zurückgesetzt",
+        "shared": "Die Modelle dieser Gruppe teilen sich das Monatskontingent.",
+        "lessThan": "< {{amount}}"
+      },
       "upstreamApplication": {
         "group": "Bevor du {{provider}} nutzen kannst, richten wir ein Konto für dich ein. Beantrage es vorab.",
         "groupNoLink": "Bevor du {{provider}} nutzen kannst, richten wir ein Konto für dich ein. Nutze dafür den internen Antragsweg.",

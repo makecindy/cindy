@@ -17595,6 +17595,18 @@
         "description": "Subscribe to a paid plan or top up your balance to use this model.",
         "action": "View Billing Options"
       },
+      "groupQuota": {
+        "short": "{{amount}} left",
+        "exhausted": "This month’s quota used up",
+        "details": "Group quota details",
+        "remainingAmount": "{{amount}} remaining",
+        "remainingPercent": "{{percent}} remaining",
+        "usedTotal": "Used this month / total",
+        "models": "Models in this group",
+        "reset": "Resets {{at}}",
+        "shared": "Models in this group share the monthly quota.",
+        "lessThan": "< {{amount}}"
+      },
       "upstreamApplication": {
         "group": "We need to set up an account for you before you can use {{provider}}. Apply in advance.",
         "groupNoLink": "We need to set up an account for you before you can use {{provider}}. Apply through your organization’s internal process.",

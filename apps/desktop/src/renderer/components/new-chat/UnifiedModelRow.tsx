@@ -1,3 +1,5 @@
+import { ByokGroupQuota } from './ByokGroupQuota';
+import type { ComponentProps } from 'react';
 import { UpstreamApplicationGuide } from './UpstreamApplicationGuide';
 import { localizedModelDescription } from '@/lib/modelDescriptions';
 import { localizedModelName } from '@/lib/modelDisplayNames';
@@ -71,6 +73,7 @@ export function UnifiedModelRow({
   onStar,
   onRevealForKeyboard,
   priceDisplay,
+  groupQuota,
   configurationEnabled = true,
   customizable = true,
   upstreamApplication,
@@ -117,6 +120,7 @@ export function UnifiedModelRow({
   onStar?: () => void;
   onRevealForKeyboard: (anchor: UnifiedAnchor, element: HTMLElement) => void;
   priceDisplay?: UnifiedRowPriceDisplay;
+  groupQuota?: Omit<ComponentProps<typeof ByokGroupQuota>, 'providers' | 'measurementOnly'> | undefined;
   configurationEnabled?: boolean | 'harness';
   customizable?: boolean;
   upstreamApplication?: { access: NonNullable<UnifiedModelEntry['upstreamAccess']>; grouped: boolean };
@@ -453,6 +457,8 @@ export function UnifiedModelRow({
         >
           {displayName}
         </span>
+        {groupQuota && !paymentRequired && !entry.upstreamAccess && !selectionUnavailable
+          && (!interactionDisabled || measurementOnly) && <ByokGroupQuota {...groupQuota} providers={providers} measurementOnly={measurementOnly} />}
         {!narrowLayout && price}
         {narrowLayout ? (
           <>

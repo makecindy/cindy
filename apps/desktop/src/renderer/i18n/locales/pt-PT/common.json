@@ -17758,6 +17758,18 @@
         "description": "Subscreva um plano pago ou carregue o seu saldo para usar este modelo.",
         "action": "Ver opções de faturação"
       },
+      "groupQuota": {
+        "short": "Restam {{amount}}",
+        "exhausted": "Quota mensal esgotada",
+        "details": "Detalhes da quota do grupo",
+        "remainingAmount": "Restam {{amount}}",
+        "remainingPercent": "Restam {{percent}}",
+        "usedTotal": "Utilizado este mês / total",
+        "models": "Modelos deste grupo",
+        "reset": "É reposta em {{at}}",
+        "shared": "Os modelos deste grupo partilham a quota mensal.",
+        "lessThan": "< {{amount}}"
+      },
       "upstreamApplication": {
         "group": "Temos de preparar uma conta para poder utilizar {{provider}}. Faça o pedido com antecedência.",
         "groupNoLink": "Temos de preparar uma conta para poder utilizar {{provider}}. Faça o pedido através do processo interno da sua organização.",

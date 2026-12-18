@@ -1,3 +1,4 @@
+import { useByokGroupQuota } from './useByokGroupQuota';
 import { getGroupedUpstreamAccess, UpstreamApplicationGuide, useUpstreamApplicationDialog } from './UpstreamApplicationGuide';
 import { useRemoteModelFavorites, type FavoriteStore } from '@/state/useRemoteModelFavorites';
 import type { ControlledModelFavoriteSource } from '../../../shared/controlledModelCatalog';
@@ -229,6 +230,7 @@ export interface UnifiedModelPanelProps {
   favoritesPinned?: ReactNode;
   favoritesPinnedHasRows?: boolean;
   providers: readonly ProviderView[];
+  quotaOpen?: boolean;
   providerOrder?: readonly string[];
   agents?: readonly AgentKind[];
   scope: 'draft' | 'session';
@@ -417,6 +419,7 @@ function UnifiedModelPanelContent({
   favoritesPinned,
   favoritesPinnedHasRows = false,
   providers,
+  quotaOpen = false,
   providerOrder,
   agents,
   scope,
@@ -1855,6 +1858,16 @@ function UnifiedModelPanelContent({
   );
 
   const ownCatalog = !isSharedProvider && !remoteSources?.active;
+  const organizationProviders = useMemo(() => new Set(providers.filter(provider => provider.source === 'organization').map(provider => provider.id)), [providers]);
+  const groupQuota = useByokGroupQuota(panelRoot, quotaOpen && ownCatalog,
+    entries.some(entry => organizationProviders.has(entry.providerId)
+      && entry.availability !== 'requires_payment' && !entry.upstreamAccess));
+  const quotaFor = (entry: ModelDisplayEntry, config: UnifiedRowConfig) => {
+    if (!groupQuota || !organizationProviders.has(entry.providerId) || entry.upstreamAccess
+      || entry.availability === 'requires_payment') return undefined;
+    const group = groupQuota.models.get(config.wireModelId ?? entry.modelId);
+    return group && { group, currency: groupQuota.currency, consoleUsageUrl: groupQuota.consoleUsageUrl };
+  };
   const aggregateSourceLabel = (providerId: string): string | undefined =>
     ownCatalog && providerId === 'xd' ? undefined : providerLabel(providerId);
 
@@ -2245,6 +2258,7 @@ function UnifiedModelPanelContent({
         customizable={!!configurationEnabled && !recentRow}
         interactionDisabled={rowIsDisabled(row, config)}
         {...lockedRowProps(row.entry, true, grouped)}
+        groupQuota={quotaFor(row.entry, config)}
         effortLabelOf={effortLabelOf}
         providers={providers}
         onReveal={recentRow ? noop : revealFlyout}
@@ -2752,6 +2766,7 @@ function UnifiedModelPanelContent({
                       customizable={!!configurationEnabled && !row.recent}
                       interactionDisabled
                       {...lockedRowProps(row.entry, false)}
+                      groupQuota={quotaFor(row.entry, config)}
                       effortLabelOf={effortLabelOf}
                       providers={providers}
                       onReveal={noop}

@@ -17511,6 +17511,18 @@
         "description": "有料プランを購読するか、残高をチャージすると、このモデルを利用できます。",
         "action": "支払い方法を見る"
       },
+      "groupQuota": {
+        "short": "残り {{amount}}",
+        "exhausted": "今月のクォータを使い切りました",
+        "details": "グループのクォータの詳細",
+        "remainingAmount": "残り {{amount}}",
+        "remainingPercent": "今月は残り {{percent}}",
+        "usedTotal": "今月の使用分 / 総額",
+        "models": "グループ内のモデル",
+        "reset": "リセット：{{at}}",
+        "shared": "このグループ内のモデルは今月のクォータを共有します。",
+        "lessThan": "< {{amount}}"
+      },
       "upstreamApplication": {
         "group": "{{provider}} の利用前にアカウントを用意する必要があります。事前に申請してください。",
         "groupNoLink": "{{provider}} の利用前にアカウントを用意する必要があります。社内の手続きに沿って申請してください。",

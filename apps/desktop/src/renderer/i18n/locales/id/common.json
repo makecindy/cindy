@@ -17579,6 +17579,18 @@
         "description": "Langganan paket berbayar atau isi ulang saldo untuk memakai model ini.",
         "action": "Lihat opsi pembayaran"
       },
+      "groupQuota": {
+        "short": "Sisa {{amount}}",
+        "exhausted": "Kuota bulan ini habis",
+        "details": "Rincian kuota grup",
+        "remainingAmount": "Tersisa {{amount}}",
+        "remainingPercent": "Tersisa {{percent}}",
+        "usedTotal": "Terpakai bulan ini / total",
+        "models": "Model dalam grup ini",
+        "reset": "Diatur ulang pada {{at}}",
+        "shared": "Model dalam grup ini berbagi kuota bulanan.",
+        "lessThan": "< {{amount}}"
+      },
       "upstreamApplication": {
         "group": "Kami perlu menyiapkan akun untuk Anda sebelum Anda dapat menggunakan {{provider}}. Ajukan permohonan terlebih dahulu.",
         "groupNoLink": "Kami perlu menyiapkan akun untuk Anda sebelum Anda dapat menggunakan {{provider}}. Ajukan permohonan melalui proses internal organisasi Anda.",

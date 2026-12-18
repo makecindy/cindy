@@ -17758,6 +17758,18 @@
         "description": "Souscrivez une offre payante ou rechargez votre solde pour utiliser ce modèle.",
         "action": "Voir les options de facturation"
       },
+      "groupQuota": {
+        "short": "Reste {{amount}}",
+        "exhausted": "Quota mensuel épuisé",
+        "details": "Détails du quota du groupe",
+        "remainingAmount": "Il reste {{amount}}",
+        "remainingPercent": "Il reste {{percent}}",
+        "usedTotal": "Utilisé ce mois-ci / total",
+        "models": "Modèles de ce groupe",
+        "reset": "Réinitialisation le {{at}}",
+        "shared": "Les modèles de ce groupe partagent le quota mensuel.",
+        "lessThan": "< {{amount}}"
+      },
       "upstreamApplication": {
         "group": "Nous devons préparer un compte pour vous avant que vous puissiez utiliser {{provider}}. Faites-en la demande à l’avance.",
         "groupNoLink": "Nous devons préparer un compte pour vous avant que vous puissiez utiliser {{provider}}. Suivez la procédure interne de votre organisation.",

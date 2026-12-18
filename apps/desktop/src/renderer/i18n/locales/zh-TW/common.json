@@ -17511,6 +17511,18 @@
         "description": "訂閱付費方案或完成餘額儲值後，即可使用此模型。",
         "action": "查看付費方式"
       },
+      "groupQuota": {
+        "short": "餘 {{amount}}",
+        "exhausted": "本月已用完",
+        "details": "模型群組配額詳情",
+        "remainingAmount": "剩餘 {{amount}}",
+        "remainingPercent": "本月剩餘 {{percent}}",
+        "usedTotal": "本月已用 / 總額",
+        "models": "群組內模型",
+        "reset": "重設時間：{{at}}",
+        "shared": "同群組模型共用本月配額",
+        "lessThan": "< {{amount}}"
+      },
       "upstreamApplication": {
         "group": "使用 {{provider}} 前需先為你準備帳號，請提前申請",
         "groupNoLink": "使用 {{provider}} 前需先為你準備帳號，請透過公司內部流程申請",
