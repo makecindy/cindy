@@ -306,3 +306,20 @@ test('directory reads straddling a switch are refused by the real route with HTT
     }]);
   });
 });
+
+test('follow-scopes leaves the v1 shape unchanged when attached tasks share the scope', async t => {
+  const h = await fixture(t);
+  await addProfile(h, 'active');
+  writeScope(h, 'active', {
+    followed: responsibility(),
+    attached: { responsible: true, attached: true, updatedAt: '2026-01-02T00:00:00Z' },
+  });
+  h.hold(true);
+  assert.deepEqual(await h.invoke(SCOPES), [{
+    botId: 'active',
+    directories: [],
+    sessionIds: ['attached', 'followed'],
+    delegatedSessionIds: ['followed'],
+  }]);
+  h.assertShape();
+});

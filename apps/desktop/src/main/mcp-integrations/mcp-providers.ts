@@ -30,7 +30,6 @@ import { deviceName } from '../device-link/deviceName';
 import { randomUUID } from 'node:crypto';
 import { permissionModeOrAsk } from '@cindy/maker-shared/permission-mode';
 import { gateBuiltinMcpProviders } from './provider-gate.js';
-import { isFrozenMcpServerAllowed } from './codexBuiltinToolPolicy.js';
 import { createIMessageMcpServer } from './imessageMcpServer';
 import { resolveIMessageLaneScope } from '../im/imessage/laneScope';
 import { createDiscordMcpServer } from './discordMcpServer';
@@ -52,7 +51,7 @@ import { importThemePackageFromTask } from '../local-themes/agent.js';
 import { manageAppModels } from '../app-settings/models.js';
 import { runProviderReadRequest } from './providerReadTools.js';
 import { getAppCapabilities } from '../appCapabilities.js';
-import { createDesktopHostDevicesReader, isHostDevicesSessionBlocked, type HostDeviceDirectorySnapshot } from './historyDevices.js';
+import { createDesktopHostDevicesReader } from './historyDevices.js';
 import { runProviderSharingRequest } from './providerSharingTools.js';
 import { runProviderSettingsRequest } from './providerSettingsTools.js';
 import { handleProviderManagementRequest } from '../provider-group/management.js';
@@ -204,6 +203,9 @@ import {
 } from '../maker-ipc/botSkillService.js';
 import { beginTeammateTaskCreation } from '../maker-ipc/teammateRefusalReceipt.js';
 import { captureBotCreatedTaskResponsibility } from '../maker-ipc/botTaskCreation.js';
+import { setTaskBotAttachment } from '../maker-ipc/botTaskAttachmentCore.js';
+import { broadcastBotLinkedProjectsChanged } from '../maker-ipc/botLinkedProjectStore.js';
+import { broadcastBotRemoteResourceChanged } from '../maker-ipc/botRemoteResourceInvalidation.js';
 import { runBotProjectsTool } from '../maker-ipc/botLinkedProjects.js';
 import { createTaskDigestReader } from './taskDigest.js';
 import { createDesktopTaskDigestDeps } from './taskDigestHost.js';
@@ -346,9 +348,7 @@ export interface DesktopMcpProvidersDeps {
   getLocalDeviceId?: () => string | null;
   captureRemoteControlTargetAccess?: (deviceId: string) => () => void;
   captureSharedTaskCommand?: (sessionId: string, assertCurrent: () => void) => (command: import('@cindy/device-link').SharedTaskHostCommand) => Promise<unknown>;
-  machineDirectory?: Pick<MachineDirectoryDeps, 'listDevices' | 'invokeStatus'> & {
-    listDeviceDirectory?: () => Promise<HostDeviceDirectorySnapshot>;
-  };
+  machineDirectory?: Pick<MachineDirectoryDeps, 'listDevices' | 'invokeStatus'>;
   getLiveSessionGrantState?: (
     sessionId: string,
     sessionInstanceId: string,
@@ -845,7 +845,6 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       ...getBrowserMcpDeps(),
       renderHtmlScreenshot,
       writeRenderOutput: writeHostOutput,
-      pluginMarketSearchAvailable: (ctx) => isFrozenMcpServerAllowed(ctx?.vendorOptions, 'cindy'),
     },
     computer: getComputerMcpDeps({
       isComputerUseEnabled: (context) =>
@@ -1295,21 +1294,9 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         getGhost: findGhostForInstanceId,
         listDevices: createDesktopHostDevicesReader({
           withAccountDataAccess,
-          isSharedSessionBlocked: (sessionId) => {
-            const lane = readChannelToolScope({
-              sessionId,
-              sessionInstanceId: getTaskActionSession(sessionId)?.instanceId,
-            });
-            return isHostDevicesSessionBlocked({
-              sharedTaskActive: isSessionSharedTaskActive(sessionId),
-              sharedGuestTurnActive: isSharedGuestTurnActive(sessionId),
-              accountScopedInput: hasAccountScopedInput(sessionId, lane) && isActiveInputAccountScoped(sessionId),
-              channelRequesterIsOwner: lane?.requesterIsOwner,
-            });
-          },
+          isSharedSessionBlocked: (sessionId) => isSessionSharedTaskActive(sessionId) || isSharedGuestTurnActive(sessionId),
           canUseDeviceLink: () => getAppCapabilities().canUseDeviceLink,
           isBoundaryPending: isAppSessionBoundaryPending,
-          listDeviceDirectory: deps.machineDirectory?.listDeviceDirectory,
           listDevices: deps.machineDirectory?.listDevices,
           captureRemoteAccess: deps.historyRemote?.captureAccess,
         }),
@@ -2045,6 +2032,46 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         invokeRemote: deps.invokeRemote,
         withAccountDataAccess,
       }),
+      setTaskTeammate: async ({ callerSessionId, sessionIds, teammateId }) => {
+        if (!tryGetDbClient() || isAppSessionBoundaryPending()) {
+          return { ok: false, errorCode: 'HOST_NOT_READY', message: 'localDb not ready' };
+        }
+        if (callerSessionId && isSessionSharedTaskActive(callerSessionId)) {
+          return { ok: false, errorCode: 'PERMISSION_DENIED', message: '共享任务访客不能修改任务归属' };
+        }
+        const owner = activeOwnerScopeKey();
+        const root = ownerScopedUserDataPath();
+        const db = getCurrentDbClientSnapshot();
+        if (!db) return { ok: false, errorCode: 'HOST_NOT_READY', message: 'localDb not ready' };
+        const syncGuard = captureTaskActionSyncGuard();
+        try {
+          return await withAccountDataAccess(callerSessionId, async () => {
+            await assertTaskActionCurrent();
+            const assertCurrent = () => {
+              if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner || getCurrentDbClientSnapshot() !== db) {
+                throw createIpcError('PRECONDITION_FAILED', '账号或数据库已切换，本次未写入');
+              }
+              syncGuard?.();
+            };
+            assertCurrent();
+            return setTaskBotAttachment(
+              {
+                client: db.client,
+                userDataDir: root,
+                assertCurrent,
+                notifyBotChanged: (botId) => {
+                  broadcastBotLinkedProjectsChanged(botId);
+                  broadcastBotRemoteResourceChanged(botId);
+                },
+              },
+              { sessionIds, botId: teammateId },
+            );
+          });
+        } catch (error) {
+          const code = isIpcError(error) ? error.code : taskActionRevocationCode(error) ?? 'INTERNAL';
+          return { ok: false, errorCode: code, message: error instanceof Error ? error.message : String(error) };
+        }
+      },
       openSession: createDesktopOpenSessionHandler({
         historyRemote: deps.historyRemote,
         invokeRemote: deps.invokeRemote,

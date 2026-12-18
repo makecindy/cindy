@@ -14,7 +14,12 @@ const services = new WeakMap<HostAssemblyContext, ReturnType<typeof createHostBo
 function resources(ctx: HostAssemblyContext) {
   let service = services.get(ctx);
   if (!service) {
-    service = createHostBotResources({ ...ctx.botResources, profileDir: ctx.profileDir, assertWritable: ctx.assertWritable });
+    service = createHostBotResources({
+      ...ctx.botResources,
+      profileDir: ctx.profileDir,
+      assertWritable: ctx.assertWritable,
+      publish: ctx.publish,
+    });
     services.set(ctx, service);
   }
   return service;
@@ -29,6 +34,7 @@ export const botResourcesFamily = {
     'maker:bot-delegations:list', 'local-db:bots:projects:list',
     'local-db:bots:skills:core', 'local-db:bots:skills:list', 'local-db:bots:skills:list-for-sync', 'local-db:bots:skills:read',
     'local-db:bots:skills:save', 'local-db:bots:skills:set-enabled', 'local-db:bots:skills:delete',
+    'local-db:bots:tasks:set-owner',
   ],
   replyScope: () => captureReplyIdentity(getCurrentDbClientSnapshot),
 } satisfies HostFamilyAssembly;

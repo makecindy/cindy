@@ -428,7 +428,12 @@ export async function listBotFollowScopes(owner: BotDirectoryOwner) {
   const scopes = await collectTaskResponsibilityScopes(bots.map(bot => bot.id),
     botId => readBotResponsibilityScope(owner.userDataDir, botId, owner.client));
   owner.assertCurrent();
-  return scopes;
+  return scopes.map(({ botId, directories, sessionIds, delegatedSessionIds }) => ({
+    botId,
+    directories,
+    sessionIds,
+    delegatedSessionIds,
+  }));
 }
 
 export async function hasPastBotSessions(client: DbClient): Promise<boolean> {
