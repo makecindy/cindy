@@ -1546,8 +1546,9 @@ export class ClaudeCodeAgent extends BaseAgent {
     const hostSystemPrompt = isolatedBotProfile(opts.botRuntimeProfile)
       ? undefined
       : this.deps.runtimeConfig.systemPrompt;
+    const imQuery = readOnlyTools && !reviewMode && !opts.botRuntimeProfile ? opts.imProjectQuery : undefined;
     const localGhostRoster = () => this.deps.getGhostRosterPrompt?.({ workingDir: opts.workingDir }) ?? '';
-    const ghostRosterPrompt = opts.remoteHostId || reviewMode || isolatedBotProfile(opts.botRuntimeProfile)
+    const ghostRosterPrompt = opts.remoteHostId || (hardReadOnly && !imQuery) || isolatedBotProfile(opts.botRuntimeProfile)
       ? ''
       : hosted
         ? deviceHostedGhostRoster(hosted, opts.ghostRosterSnapshot, localGhostRoster)
@@ -1640,7 +1641,6 @@ export class ClaudeCodeAgent extends BaseAgent {
       }
     }
 
-    const imQuery = readOnlyTools && !reviewMode && !opts.botRuntimeProfile ? opts.imProjectQuery : undefined;
     const imQueryAllowedMcpNames = imQuery?.allowGroupHistory === false
       ? ['cindy_memory', 'cindy']
       : ['cindy_group_history', 'cindy_memory', 'cindy'];
@@ -3007,6 +3007,8 @@ export class ClaudeCodeAgent extends BaseAgent {
       turnState.uiEmittedText = '';
       runtimeState.streamStopTokenByKey.clear();
       turnState.pendingApiError = null;
+      turnState.pendingRefusal = null;
+      turnState.pendingRefusalFallback = null;
       turnState.lastAssistantRequestId = undefined;
       turnState.lastAssistantMsgHadSubstance = true;
       turnState.generation += 1;

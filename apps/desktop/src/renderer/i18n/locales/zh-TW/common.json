@@ -661,7 +661,7 @@
         "removeAria": "刪除對 {{name}} 的分享",
         "expandAria": "展開 {{name}} 的模型用量",
         "collapseAria": "收起 {{name}} 的模型用量",
-        "empty": "還沒有分享給任何人。產生分享連結傳給對方，對方申請、你同意後會出現在這裡。",
+        "empty": "還沒有分享給任何人。產生分享連結發給對方，對方點開連結後會自動加入，你可以隨時暫停或移除。",
         "table": {
           "turns": "訊息",
           "input": "輸入",
@@ -705,6 +705,11 @@
         "save": "儲存備註",
         "saving": "正在儲存備註…",
         "saveFailed": "未能儲存備註"
+      },
+      "unusedLinks": {
+        "title": "未使用的分享連結",
+        "createdAt": "{{time}}產生",
+        "revoke": "撤銷"
       }
     },
     "toast": {
@@ -712,11 +717,12 @@
       "rejected": "已拒絕 {{name}} 的申請，連結已作廢",
       "paused": "已暫停對 {{name}} 的分享，正在執行的任務已停止",
       "resumed": "已恢復對 {{name}} 的分享",
-      "removed": "已刪除對 {{name}} 的分享"
+      "removed": "已刪除對 {{name}} 的分享",
+      "linkRevoked": "已撤銷分享連結，該連結已失效"
     },
     "link": {
       "title": "分享 {{provider}} 的連結已產生",
-      "description": "將連結傳給對方，收到申請並同意後分享生效",
+      "description": "將連結發給對方後即可關閉此視窗，對方點開連結即可直接加入；你可以隨時在管理頁暫停或移除成員。",
       "fieldLabel": "分享連結",
       "copy": "複製連結",
       "copied": "已複製",
@@ -725,10 +731,15 @@
       "expired": "已過期",
       "regenerateHint": "過期後可以重新產生",
       "generating": "正在產生連結…",
-      "back": "返回管理頁",
+      "back": "完成",
       "regenerate": "重新產生連結",
       "regenerated": "已產生新連結",
-      "copyFailed": "未能複製連結，請手動選取後複製"
+      "copyFailed": "未能複製連結，請手動選取後複製",
+      "validFor24Hours": "24 小時內有效",
+      "expiresInHours": "{{hours}} 小時後過期",
+      "expiresInHoursMinutes": "{{hours}} 小時 {{minutes}} 分鐘後過期",
+      "revokedStatus": "已撤銷，無法再使用",
+      "currentBadge": "目前"
     },
     "pairing": {
       "label": "配對碼",
@@ -757,9 +768,9 @@
       "factFilesDetail": "由你的任務權限把關",
       "factPrivacy": "對話內容和 Agent 讀取的檔案內容會經過 {{name}} 的電腦，並儲存在實際執行任務的那台電腦上",
       "factPrivacyDetail": "{{name}} 和需要同意你使用的其他電腦擁有者只會看到你的暱稱和頭像",
-      "factApproval": "傳送申請後，需要 {{name}} 同意才會生效",
-      "factApprovalDetail": "{{name}} 可以隨時暫停或刪除這個分享",
-      "send": "傳送申請",
+      "factApproval": "點接受即可直接加入使用",
+      "factApprovalDetail": "{{name}} 可以隨時暫停或移除這個分享",
+      "send": "接受分享",
       "cancel": "取消",
       "waitTitle": "正在等待 {{name}} 同意…",
       "waitTitleGeneric": "正在等待對方同意…",
@@ -768,15 +779,15 @@
       "close": "關閉視窗",
       "withdraw": "撤回申請",
       "withdrawn": "申請已撤回，連結已作廢",
-      "doneTitle": "{{name}} 已同意分享 {{provider}}",
-      "doneTitleGeneric": "對方已同意分享",
+      "doneTitle": "已加入 {{name}} 分享的 {{provider}}",
+      "doneTitleGeneric": "已加入這個分享",
       "doneDescription": "在模型列表的遠端供應商裡可以找到「{{label}}」。",
       "doneDescriptionGeneric": "在模型列表的遠端供應商裡可以找到它。",
       "newTask": "新建任務",
       "later": "稍後再看",
       "usedTitle": "這個分享連結已失效",
-      "usedDescription": "連結只能使用一次，並且產生後 5 分鐘內有效。它已經被使用或已經過期，請聯絡 {{name}} 重新產生連結。",
-      "usedDescriptionGeneric": "連結只能使用一次，並且產生後 5 分鐘內有效。它已經被使用或已經過期，請聯絡分享者重新產生連結。",
+      "usedDescription": "連結只能使用一次，且產生後 24 小時內有效。它可能已被使用、撤銷或過期，請聯絡 {{name}} 重新產生連結。",
+      "usedDescriptionGeneric": "連結只能使用一次，且產生後 24 小時內有效。它可能已被使用、撤銷或過期，請聯絡分享者重新產生連結。",
       "selfTitle": "這是你自己的供應商",
       "selfDescription": "你的其他電腦可以直接使用它，不需要申請。",
       "memberTitle": "你已經在使用這個分享",
@@ -817,7 +828,7 @@
       "left": "已退出 {{name}} 分享的 {{provider}}",
       "pasteDialog": {
         "title": "輸入分享連結",
-        "description": "把對方傳給你的供應商分享連結貼到這裡，看過說明後再決定是否申請。",
+        "description": "把對方發給你的供應商分享連結貼到這裡，看過說明後再決定是否接受。",
         "label": "分享連結",
         "placeholder": "在這裡貼上連結",
         "empty": "請先貼上分享連結",
@@ -1605,7 +1616,7 @@
     "REMOTE_AGENT_DEVICE_UNREACHABLE": "模型未切換：要執行 Agent 的那台電腦暫時連不上。確認它在線並允許遠端控制後重試。",
     "REMOTE_AGENT_MODEL_UNAVAILABLE": "模型未切換：那台電腦上沒有這個模型，或沒有對這個供應商開啟「允許遠端呼叫」。請換一個模型。",
     "PROVIDER_SHARE_LINK_USED": "這個分享連結已被使用。連結只能用一次，請聯絡分享者重新產生。",
-    "PROVIDER_SHARE_LINK_EXPIRED": "這個分享連結已過期。連結產生後 5 分鐘內有效，請聯絡分享者重新產生。",
+    "PROVIDER_SHARE_LINK_EXPIRED": "這個分享連結已過期。連結產生後 24 小時內有效，請聯絡分享者重新產生。",
     "PROVIDER_SHARE_SELF": "這是你自己的供應商，你的其他電腦可以直接使用。",
     "PROVIDER_SHARE_ALREADY_MEMBER": "你已經在使用這個分享，不需要再次申請。",
     "PROVIDER_SHARE_IDENTITY_INVALID": "無法核實帳號身分。請重新登入後再試。",
@@ -2589,6 +2600,10 @@
           "mark": "Cindy 符號"
         }
       },
+      "liveView": {
+        "label": "直播視窗",
+        "hint": "在唯讀視窗中同步顯示目前畫面，包括側邊欄和未傳送的草稿。開播前請檢查私人資訊。"
+      },
       "sidebarAndPanels": "側邊欄與面板",
       "themeLabel": "主題",
       "createTheme": {
@@ -3226,6 +3241,18 @@
       "description": "應用程式與已整合 Agent 的執行階段版本。",
       "appVersionLabel": "應用程式版本號",
       "desktopClientVersionLabel": "桌面用戶端版本",
+      "checkForUpdates": {
+        "button": "檢查更新",
+        "checking": "檢查中…",
+        "downloading": "背景下載中",
+        "downloadingProgress": "背景下載中 {{progress}}%",
+        "ready": "新版本已就緒",
+        "tooltip": "立即檢查是否有新版本",
+        "downloadingTooltip": "新版本正在背景下載，完成後可在主畫面重新啟動更新",
+        "downloadingTooltipVersion": "新版本 {{version}} 正在背景下載，完成後可在主畫面重新啟動更新",
+        "readyTooltip": "新版本已就緒，可在主畫面重新啟動以套用更新",
+        "readyTooltipVersion": "新版本 {{version}} 已就緒，可在主畫面重新啟動以套用更新"
+      },
       "hostVersionLabel": "背景服務的 {{name}} 版本",
       "hostHarnessUpdateUnavailable": "引擎由 Cindy 背景服務更新，此版本暫不支援從視窗更新。",
       "claudeCodeVersionLabel": "Claude Code 版本號",
@@ -10424,7 +10451,7 @@
         "hostTools_terminal": "終端機與命令",
         "codeDetailFiles": "插件頁面保持隔離；獲准的檔案操作由 Cindy 在你選擇的目錄內執行。",
         "hostTools_discovery": "查看宿主能力",
-        "hostTools_discoveryDetail": "唯讀查詢執行電腦提供的服務，以及本插件已聲明和獲准的工具組。不能藉此安裝、停用或撤銷其他插件。",
+        "hostTools_discoveryDetail": "唯讀查詢執行電腦提供的服務、同帳號電腦的名稱、識別碼、線上與遠控可用狀態，以及本插件已聲明和獲准的工具組。不能藉此安裝、停用或撤銷其他插件。",
         "hostTools_browser": "操作瀏覽器",
         "hostTools_browserDetail": "使用 Cindy 目前選擇的瀏覽器，讀取網頁並執行頁面操作。可切換至「我的瀏覽器」、存取其中已登入的網頁並上傳檔案。",
         "hostTools_computer": "操作本機電腦",
@@ -12750,8 +12777,10 @@
     },
     "updateCheckToast": {
       "alreadyLatest": "已經是最新版本了",
-      "downloading": "正在下載新版本，請稍候…",
-      "ready": "新版本已就緒，點選側邊欄完成更新",
+      "downloading": "發現新版本，正在背景下載，完成後可在主畫面重新啟動更新",
+      "downloadingVersion": "發現新版本 {{version}}，正在背景下載，完成後可在主畫面重新啟動更新",
+      "ready": "新版本已就緒，可在主畫面重新啟動以套用更新",
+      "readyVersion": "新版本 {{version}} 已就緒，可在主畫面重新啟動以套用更新",
       "manifestFailed": "檢查更新失敗，請檢查網路",
       "downloadFailed": "新版本下載失敗，稍後再試",
       "manualDownload": "在應用程式內下載，再選擇重新啟動時間。只有系統 .deb 安裝需要系統密碼。"
@@ -17908,7 +17937,9 @@
       "holdAction": "暫停傳送",
       "releaseHoldAction": "繼續傳送",
       "heldRowLabel": "從這條開始暫停",
-      "heldHint": "這條和後面的訊息先不送出，目前任務會照常完成"
+      "heldHint": "這條和後面的訊息先不送出，目前任務會照常完成",
+      "heldStatus": "已暫停",
+      "heldMessageHint": "只有這條先不送出，其他訊息照常依序送出"
     },
     "newChatView": {
       "missing": {
@@ -18865,11 +18896,7 @@
       "aria": "提問導航",
       "jumpAria": "跳轉到第 {{index}} 則提問：{{preview}}",
       "attachmentOnly_one": "附件 {{count}} 件",
-      "attachmentOnly_other": "附件 {{count}} 件",
-      "hiddenEarlierOwn_one": "更早還有 {{count}} 則你的提問",
-      "hiddenEarlierOwn_other": "更早還有 {{count}} 則你的提問",
-      "hiddenEarlier_one": "更早還有 {{count}} 則提問",
-      "hiddenEarlier_other": "更早還有 {{count}} 則提問"
+      "attachmentOnly_other": "附件 {{count}} 件"
     },
     "messageActionBar": {
       "copy": "複製訊息",
@@ -19045,6 +19072,7 @@
       "gatewayProxyTokenInvalid": "Cindy AI 憑證已失效。請點「重試」。若仍失敗，請登出後重新登入",
       "gatewayProxyTokenInvalidNoRetry": "Cindy AI 憑證已失效。若後續仍失敗，請登出後重新登入",
       "modelAccessDenied": "目前模型供應商帳號無權存取此模型。請切換模型，或向供應商確認模型存取權限",
+      "claudeRefusalFallbackUnavailable": "安全政策攔截了原模型的回覆。Claude Code 自動重試時，供應商無法提供備用模型。",
       "providerSafetyRefusal": "模型供應商的安全政策攔截了本次回覆。請調整請求內容，或換其他模型重試",
       "switchModelAndRetry": "換模型重試",
       "switchModelAndRetryTitle": "選擇其他模型並重試本輪",
@@ -24518,8 +24546,26 @@
       }
     },
     "teamView": {
+      "existingEdit": {
+        "title": "編輯既有成員",
+        "details": "成員詳細資料",
+        "unsaved": "未儲存",
+        "readOnly": "唯讀",
+        "readOnlyHint": "找不到成員所屬的電腦，或該電腦的 Cindy 版本暫不支援編輯。",
+        "companionHint": "這裡只會修改團隊記錄，夥伴檔案名稱和主要對話維持原樣。",
+        "unsavedMember": "對「{{name}}」的修改尚未儲存。",
+        "finishBeforeAdding": "請先儲存或放棄對「{{name}}」的修改，再新增成員。",
+        "leaveHint": "要如何處理對「{{name}}」尚未儲存的修改？",
+        "continue": "繼續編輯",
+        "discard": "放棄修改",
+        "save": "儲存變更",
+        "fixed": "建立後無法修改",
+        "worktree": "Worktree",
+        "pending": "待新增",
+        "editAction": "編輯成員"
+      },
       "returnToCanvas": "返回畫布",
-      "appendTitle": "新增團隊成員",
+      "appendTitle": "團隊成員",
       "alreadyOnTeam": "已在團隊",
       "existingCount_other": "已有 {{count}} 人",
       "appendCount_other": "待新增 {{count}} 人",

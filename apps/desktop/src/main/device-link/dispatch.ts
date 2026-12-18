@@ -218,6 +218,7 @@ import { ORCA_WORKER_PERMISSION_PREFERENCE, ORCA_WORKER_ROLES_GET, ORCA_WORKER_R
 import {
   redactInputProjectionForSharedGuest,
   redactMessageRowForSharedGuest,
+  redactNavRailEntryForSharedGuest,
   redactSessionRowForSharedGuest,
   redactSharedGuestPush,
 } from './sharedTaskMessageOrigin';
@@ -1912,6 +1913,12 @@ function getUpdateRelaunchControllers(): ActiveController[] {
 
 function hasInFlightRemoteInvokes(): boolean {
   return inFlightRemoteInvokeCount > 0;
+}
+
+function maintenanceActiveCount(): number {
+  return Math.max(actualInboundExecutions.size, inFlightRemoteInvokeResults.size)
+    + remoteInvokeResultOutbox.size
+    + pendingSharedTaskOpens.size;
 }
 
 function notifyRemoteInvokeBusyChanged(busy: boolean): void {
@@ -5261,6 +5268,29 @@ function sanitizeMessageInvokeResult(
     const projection = redactInputProjectionForSharedGuest(result.result);
     return projection === result.result ? result : { ok: true, result: projection };
   }
+  if (sharedTaskGuest && result.ok && channel === 'local-db:messages:nav-index') {
+    if (Array.isArray(result.result)) {
+      let changed = false;
+      const sanitized = result.result.map((entry: unknown) => {
+        const out = redactNavRailEntryForSharedGuest(entry);
+        if (out !== entry) changed = true;
+        return out;
+      });
+      return changed ? { ok: true, result: sanitized } : result;
+    }
+    if (result.result && typeof result.result === 'object') {
+      const page = result.result as { entries?: unknown[] };
+      if (Array.isArray(page.entries)) {
+        let changed = false;
+        const sanitized = page.entries.map((entry: unknown) => {
+          const out = redactNavRailEntryForSharedGuest(entry);
+          if (out !== entry) changed = true;
+          return out;
+        });
+        return changed ? { ok: true, result: { ...page, entries: sanitized } } : result;
+      }
+    }
+  }
   if (result.ok && (channel === 'local-db:messages:view' || channel === 'local-db:messages:work-details')) {
     const page = result.result as { items?: Array<{ type: string; messages?: unknown[] }>; messages?: unknown[] };
     const sanitize = (message: unknown) => message && typeof message === 'object' && !Array.isArray(message)
@@ -5615,7 +5645,9 @@ function trySendInvokeResult(
       }
       candidate = channel === 'local-db:sessions:get-many'
         ? { ok: false, error: { code: 'IPC_ERROR', message: '[PRECONDITION_FAILED] REMOTE_SESSION_BATCH_TOO_LARGE' } }
-        : { ok: false, error: { code, message } };
+        : channel === 'local-db:messages:nav-index'
+          ? { ok: false, error: { code: 'IPC_ERROR', message: '[PRECONDITION_FAILED] REMOTE_NAV_INDEX_TOO_LARGE' } }
+          : { ok: false, error: { code, message } };
       try {
         if (memberGuard) client.sendInvokeResult(src, requestId, candidate, { isAuthorized: memberGuard.isLinkCurrent });
         else client.sendInvokeResult(src, requestId, candidate);
@@ -8161,6 +8193,7 @@ const __testing = {
   setRemoteDesktopSessionActivity,
   getUpdateRelaunchControllers,
   hasInFlightRemoteInvokes,
+  maintenanceActiveCount,
   controllerSupports: subscriptions.controllerSupports,
   optionalControllerCapabilities,
   sendInvokeResultSafe,
@@ -8294,6 +8327,7 @@ return {
   setRemoteDesktopSessionActivity,
   getUpdateRelaunchControllers,
   hasInFlightRemoteInvokes,
+  maintenanceActiveCount,
   publishHostTaskActivity,
   pushSessionActivityToController,
   pushToTopicSubscribers,

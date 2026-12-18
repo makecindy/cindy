@@ -123,4 +123,56 @@ describe('Host service discovery', () => {
       tools: [],
     });
   });
+
+  it('verifies plugin discovery approval before and after awaiting host_devices', async () => {
+    const catalog = new HostServiceCatalog();
+    const caller = { kind: 'plugin' as const, pluginId: 'board', dataOwnerId: 'owner', ownerGeneration: 1 };
+    let active = true;
+    const ghost: InstalledGhost = {
+      id: 'board', name: 'Board', description: '', version: '1.0.0', icon: null, dir: '/ghost/board',
+      enabled: true, installedAt: 1,
+      approval: { state: 'approved', digest: 'sha256:board', manifestDigest: 'sha256:board', approvedAt: 1 },
+      manifest: { manifestVersion: 3, id: 'board', name: 'Board', version: '1.0.0', description: '',
+        agent: { hostTools: ['discovery'] } },
+    } as unknown as InstalledGhost;
+    let revokeDuringRead = false;
+    const listDevices = vi.fn(async () => {
+      if (revokeDuringRead) active = false;
+      return {
+        devices: [{ deviceId: 'local', deviceName: 'Local', local: true, online: true, available: true }],
+        crossDeviceAvailable: true,
+      };
+    });
+    const execute = createHostServiceToolExecutor(catalog, {
+      pluginCall: () => ({
+        caller,
+        server: 'cindy_helper',
+        tool: 'host_devices',
+        argsJson: '{}',
+        assertCurrent: () => { if (!active) throw new Error('PERMISSION_DENIED'); },
+      }),
+      getGhost: id => (id === 'board' ? ghost : null),
+      listDevices,
+    });
+
+    expect(await execute.listDevices!({ ...context, hostCaller: caller })).toEqual({
+      devices: [{ deviceId: 'local', deviceName: 'Local', local: true, online: true, available: true }],
+      crossDeviceAvailable: true,
+    });
+    ghost.manifest.agent!.hostTools = ['usage'];
+    await expect(execute.listDevices!({ ...context, hostCaller: caller })).rejects.toThrow('PERMISSION_DENIED');
+    expect(listDevices).toHaveBeenCalledTimes(1);
+
+    ghost.manifest.agent!.hostTools = ['discovery'];
+    revokeDuringRead = true;
+    await expect(execute.listDevices!({ ...context, hostCaller: caller })).rejects.toThrow('PERMISSION_DENIED');
+    expect(listDevices).toHaveBeenCalledTimes(2);
+
+    revokeDuringRead = false;
+    active = true;
+    expect(await execute.listDevices!({ ...context, sessionId: 's-local' })).toEqual({
+      devices: [{ deviceId: 'local', deviceName: 'Local', local: true, online: true, available: true }],
+      crossDeviceAvailable: true,
+    });
+  });
 });
