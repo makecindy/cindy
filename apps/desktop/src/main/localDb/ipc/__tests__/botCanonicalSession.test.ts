@@ -196,7 +196,7 @@ vi.mock('../../client/current', () => ({
       return current;
     };
   })(),
-  getDbClient: () => ({ drizzle: h.db, tx: h.tx }),
+  getDbClient: () => ({ drizzle: h.db, tx: h.tx, query: async (sql: string, params: unknown[]) => h.sqlite!.prepare(sql).all(...params) }),
   tryGetDbClient: () => h.dbReady ? ({ drizzle: h.db, tx: h.tx }) : null,
 }));
 vi.mock('../../../security/trustedAppRenderer.js', () => ({
@@ -3235,6 +3235,49 @@ describe('Bot canonical Session lifecycle', () => {
     expect(note?.text).toContain('不可用');
     expect(note?.imageUrls).toEqual([]);
     expect(note?.text).not.toContain('Plan the launch post');
+  });
+
+  it('rejects hidden failed assistant anchors and removes topics when their root becomes a failed reply', async () => {
+    const created = await invoke('local-db:bots:create-canonical-session', {
+      botId: 'bot-1', expectedCanonicalSessionId: null, expectedProfileVersion: 1,
+    });
+    const chatId = created.session.id;
+    const db = h.sqlite!;
+    const failedMeta = JSON.stringify({ failedSamplingAttempt: { threadId: 'thread', turnId: 'turn', attempt: 1, itemId: 'failed' } });
+    const insert = db.prepare('INSERT INTO messages (id, client_id, session_id, role, content, created_at, agent_meta) VALUES (?, ?, ?, ?, ?, ?, ?)');
+    insert.run('failed-root', 'failed-root', chatId, 'assistant', JSON.stringify('Failed output'), 1_000, failedMeta);
+    insert.run('visible-root', 'visible-root', chatId, 'assistant', JSON.stringify('Visible answer'), 2_000, null);
+    const root = { botId: 'bot-1', rootSessionId: chatId };
+    const ensure = (rootClientId: string) => invoke('local-db:bots:dm-thread:ensure', { ...root, rootClientId });
+    const snapshot = () => ({ sessions: db.prepare('SELECT * FROM sessions ORDER BY id').all(),
+      messages: db.prepare('SELECT * FROM messages ORDER BY id').all(), links: db.prepare('SELECT * FROM bot_session_links ORDER BY id').all() });
+    const before = snapshot();
+    await expect(ensure('failed-root')).resolves.toMatchObject({ ok: false, errorCode: 'ROOT_UNAVAILABLE' });
+    expect(snapshot()).toEqual(before);
+    insert.run('racing-root', 'racing-root', chatId, 'assistant', JSON.stringify('Output during topic creation'), 2_500, null);
+    const beforeRace = snapshot();
+    const write = h.tx!;
+    h.tx = async (name, args, assertCommit) => {
+      if (name === 'bots.createThreadLane') db.prepare('UPDATE messages SET agent_meta = ? WHERE id = ?').run(failedMeta, 'racing-root');
+      return write(name, args, assertCommit);
+    };
+    try {
+      await expect(ensure('racing-root')).resolves.toMatchObject({ ok: false, errorCode: 'ROOT_UNAVAILABLE' });
+      expect(snapshot()).toEqual({ ...beforeRace, messages: beforeRace.messages.map(row =>
+        (row as { id: string }).id === 'racing-root' ? { ...row as object, agent_meta: failedMeta } : row) });
+    } finally { h.tx = write; }
+    const topic = await ensure('visible-root');
+    expect(topic).toMatchObject({ ok: true, created: true });
+    insert.run('reply', 'reply', topic.sessionId, 'user', JSON.stringify({ text: 'First reply' }), 3_000, null);
+    await expect(invoke('local-db:bots:dm-thread:list', root)).resolves.toMatchObject([{ sessionId: topic.sessionId, replyCount: 1 }]);
+    db.prepare('UPDATE messages SET agent_meta = ? WHERE id = ?').run(failedMeta, 'visible-root');
+    const invalidated = snapshot();
+    const remoteProfile = await runDeviceLinkInvokeContext({ controllerDeviceId: 'mobile-1', channel: 'local-db:bots:get' },
+      () => h.handlers.get('local-db:bots:get')!({}, 'bot-1'));
+    expect(remoteProfile).toMatchObject({ sessions: expect.not.arrayContaining([expect.objectContaining({ id: topic.sessionId })]) });
+    await expect(ensure('visible-root')).resolves.toMatchObject({ ok: false, errorCode: 'ROOT_UNAVAILABLE' });
+    await expect(invoke('local-db:bots:dm-thread:list', root)).resolves.toEqual([]);
+    expect(snapshot()).toEqual(invalidated);
   });
 
   it('creates and recovers private topics through MCP and publishes the committed anchor', async () => {

@@ -3,6 +3,7 @@ import type { ProviderView } from '@cindy/model-providers';
 import type { HostIpcHandlerContext } from '@cindy/maker-shared/host-ipc-registry';
 import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionState.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
+import { botDmThreadActiveIdsSql } from '../../../desktop/src/main/localDb/botDmThreadAuthorityCore.js';
 import { botProfiles } from '../../../desktop/src/main/localDb/schema.js';
 import {
   hasPastBotSessions, listBotFollowScopes, mergeBotReadPositions, readBotProfileProjection,
@@ -91,8 +92,12 @@ export function createHostBotDirectory(ports: HostCompanionProfilePorts & {
         readModelChain: config => ports.modelProjection(config, { readProviders }),
       });
       owner.assertCurrent();
-      const sessions = result.sessions.map(({ threadLinkArchived: _archived, ...session }) => session);
-      return { ...result, sessions };
+      const activeTopics = new Set(result.sessions.some(session => session.threadRoot && session.status === 'active')
+        ? (await owner.client.query<{ sessionId: string }>(botDmThreadActiveIdsSql, [row.id])).map(topic => topic.sessionId) : []);
+      const sessions = result.sessions.filter(session => !session.threadRoot || session.status !== 'active' || activeTopics.has(session.id))
+        .map(({ threadLinkArchived: _archived, ...session }) => session);
+      owner.assertCurrent();
+      return { ...result, sessions, dmThreadsSupported: true };
     };
   }
 

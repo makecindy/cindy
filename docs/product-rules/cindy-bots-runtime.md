@@ -14,7 +14,7 @@
 伙伴可在自己的主对话或其私聊话题的账号轮次中，通过 `cindy_helper` 的 `list_tools` 查询 `bots` 类目。宿主根据当前会话绑定推导伙伴与主对话。普通任务、群聊、平台会话、例行任务和共享访客轮次没有此能力。
 
 - `ensure_dm_thread` 传 `summary` 和稳定的 `idempotency_key`，在主对话写入摘要并创建话题。两项在同一事务提交。重试沿用同一个键和摘要，已创建的话题会返回同一个 ID。同键改摘要会报冲突。
-- `ensure_dm_thread` 也接受单独的 `root_client_id`，用于为主对话中仍可见的已有消息打开或复用话题。消息清除、删除或撤回后，旧锚点不再可用。
+- `ensure_dm_thread` 也接受单独的 `root_client_id`，用于为主对话中仍可见的已有消息打开或复用话题。消息清除、删除、撤回或回复被标记为失败后，旧锚点不再可用，对应话题停止列出和接受新投递。
 - `list_dm_threads` 返回当前主对话的有效话题，包括尚未回复的话题。创建回执带 `thread_session_id`、`root_session_id`、`root_client_id`、`session_url` 和 `created`。同轮可将 `thread_session_id` 用于 `send_to_session` 的 `target_session_id`，投递沿用该工具的权限规则。
 
 新摘要复用桌面和手机的消息推送与话题入口。宿主重启后从已提交的消息与话题绑定恢复，失败未提交时可用原参数重试。

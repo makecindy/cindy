@@ -17,6 +17,7 @@ import { ownerScopedUserDataPath } from '../../../desktop/src/main/appSessionSta
 import { normalizeBotModelRoute } from '../../../desktop/src/shared/botModelChain.ts';
 import { markSharedGuestSteer } from '../../../desktop/src/main/maker-host/sharedGuestTurnRegistry.ts';
 import { createHostGroupToolAuthority } from './group-execution-local.ts';
+import { runDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.ts';
 
 async function until(check, message) {
   const deadline = Date.now() + 5000;
@@ -27,7 +28,7 @@ async function until(check, message) {
 }
 
 test('Host helper creates a private topic and delivers to its returned ID in the same turn', t =>
-  exerciseHostCompanion(t, async ({ home, ownerId, canonical, botId, assembly, maker, input, client, enqueue }) => {
+  exerciseHostCompanion(t, async ({ home, ownerId, canonical, botId, assembly, maker, input, client, enqueue, phone, enqueueMobile, invoke, moveHome }) => {
     const current = () => getCurrentDbClientSnapshot()?.client === client;
     const handoff = createHostSessionHandoff({
       input, agents: () => ['codex'], isSelfDeviceId: id => id === 'node-fixture',
@@ -136,7 +137,7 @@ test('Host helper creates a private topic and delivers to its returned ID in the
       messages: await client.query('SELECT id, session_id, client_id, content FROM messages ORDER BY id'),
       sessions: await client.query('SELECT id,status FROM sessions ORDER BY id'),
       links: await client.query('SELECT * FROM bot_session_links ORDER BY id'),
-      pending: [topic, otherTopic, foreignTopic].map(id => input.projection(id).pendingQueue),
+      pending: (await client.query('SELECT session_id AS id FROM bot_session_links ORDER BY session_id')).map(({ id }) => input.projection(id).pendingQueue),
       sent: [...maker.sessions.values()].map(session => [session.id, session.sent.length]),
     });
     const refuse = async (caller, id) => {
@@ -161,6 +162,67 @@ test('Host helper creates a private topic and delivers to its returned ID in the
     await refuse(call, otherTopic);
     await client.exec('UPDATE messages SET rewind_at=NULL WHERE session_id=? AND client_id=?', [canonical, 'private-topic-dispatch']);
 
+    const failedMeta = JSON.stringify({ failedSamplingAttempt: { threadId: 'thread', turnId: 'turn', attempt: 1, itemId: 'failed' } });
+    await client.exec('INSERT INTO messages (id,session_id,client_id,role,content,created_at,agent_meta) VALUES (?,?,?,?,?,?,?)',
+      [randomUUID(), canonical, 'failed-anchor', 'assistant', JSON.stringify('Hidden failed answer'), Date.now(), failedMeta]);
+    await t.test('rejects an already failed anchor without writing a topic', async () => {
+      const before = await snapshot();
+      assert.deepEqual(await call('ensure_dm_thread', { root_client_id: 'failed-anchor' }),
+        { ok: false, errorCode: 'ROOT_UNAVAILABLE', data: { hint: '原消息已不在私聊里' } });
+      assert.deepEqual(await snapshot(), before);
+    });
+    const followUp = await call('ensure_dm_thread', { summary: 'Phone follow-up', idempotency_key: 'phone-follow-up' });
+    assert.equal(followUp.ok, true, JSON.stringify(followUp));
+    const phoneTopic = followUp.thread_session_id;
+    const profile = () => invoke('local-db:bots:get', [botId], phone);
+    await t.test('the real Host profile advertises and identifies a zero-reply private topic', async () => {
+      const view = await profile();
+      assert.equal(view.dmThreadsSupported, true);
+      assert.equal(view.canonicalSessionId, canonical);
+      assert.ok((await invoke('local-db:bots:list', [], phone)).some(row => row.id === botId && row.dmThreadsSupported === true));
+      assert.ok(view.sessions.some(session => session.id === phoneTopic && session.role === 'thread' && session.status === 'active' &&
+        session.threadRoot?.rootSessionId === canonical && session.threadRoot?.rootClientId === followUp.root_client_id));
+      const task = await invoke('local-db:sessions:get', [phoneTopic], phone);
+      assert.equal(task.id, phoneTopic);
+      assert.equal(task.source, 'bot');
+      assert.equal(await messageCount(phoneTopic), 0);
+      const root = { botId, rootSessionId: canonical };
+      const listed = await invoke('local-db:bots:dm-thread:list', [root], phone);
+      assert.ok(listed.some(thread => thread.sessionId === phoneTopic && thread.replyCount === 0));
+      const opened = await invoke('local-db:bots:dm-thread:ensure', [{ ...root, rootClientId: followUp.root_client_id }], phone);
+      assert.deepEqual(opened, { ok: true, sessionId: phoneTopic, created: false });
+    });
+    await t.test('same-account phone input starts a zero-reply private topic', async () => {
+      await enqueue(phoneTopic, { clientId: 'phone-topic-first-reply', text: 'First phone reply' }, phone);
+      await until(() => maker.getSession(phoneTopic)?.sent.length === 1, 'phone reply did not start the companion topic');
+      assert.match(maker.getSession(phoneTopic).sent[0], /First phone reply$/);
+      assert.equal(await messageCount(phoneTopic), 1);
+    });
+    await client.exec('UPDATE messages SET agent_meta=? WHERE session_id=? AND client_id=?', [failedMeta, canonical, followUp.root_client_id]);
+    await t.test('a newly failed anchor invalidates reuse, listing, agent delivery and user input', async () => {
+      const before = await snapshot();
+      const list = await call('list_dm_threads', {});
+      assert.equal(list.ok, true);
+      assert.ok(!list.threads.some(thread => thread.thread_session_id === phoneTopic));
+      assert.equal((await call('ensure_dm_thread', { root_client_id: followUp.root_client_id })).errorCode, 'ROOT_UNAVAILABLE');
+      assert.equal((await call('ensure_dm_thread', { summary: 'Phone follow-up', idempotency_key: 'phone-follow-up' })).errorCode, 'ROOT_UNAVAILABLE');
+      assert.ok(!(await profile()).sessions.some(session => session.id === phoneTopic));
+      assert.ok(!(await invoke('local-db:bots:dm-thread:list', [{ botId, rootSessionId: canonical }], phone)).some(thread => thread.sessionId === phoneTopic));
+      const ensure = rootClientId => invoke('local-db:bots:dm-thread:ensure', [{ botId, rootSessionId: canonical, rootClientId }], phone);
+      assert.equal((await ensure('failed-anchor')).errorCode, 'ROOT_UNAVAILABLE');
+      assert.equal((await ensure(followUp.root_client_id)).errorCode, 'ROOT_UNAVAILABLE');
+      await assert.rejects(invoke('local-db:bots:dm-thread:ensure', [{ botId, rootSessionId: otherRoot, rootClientId: 'foreign-root' }], phone));
+      await refuse(call, phoneTopic);
+      await assert.rejects(enqueue(phoneTopic, { clientId: 'phone-topic-denied', text: 'Hidden anchor' }, phone));
+      assert.deepEqual(await snapshot(), before);
+    });
+    await t.test('guest input is refused even when a private topic has a visible anchor', async () => {
+      const before = await snapshot();
+      await runDeviceLinkInvokeContext({ channel: 'maker:input:enqueue', controllerDeviceId: 'shared-task-guest', sharedTask: true },
+        () => assert.rejects(enqueueMobile(topic, { clientId: 'guest-topic-input', text: 'Guest reply' }), error => error.code === 'PERMISSION_DENIED'));
+      assert.deepEqual(await snapshot(), before);
+    });
+
     const finish = session => session.emit({ type: 'done', data: {},
       sessionInstanceId: session.instanceId, sessionTurnGeneration: session.generation });
     finish(maker.getSession(canonical));
@@ -170,6 +232,12 @@ test('Host helper creates a private topic and delivers to its returned ID in the
     assert.equal(await messageCount(topic), 2);
     assert.equal(await messageCount(otherTopic), 1);
     assert.equal(await messageCount(foreignTopic), 0);
+    await t.test('phone input is refused after the companion home moves', async () => {
+      await moveHome('next-device');
+      const before = await snapshot();
+      await assert.rejects(enqueue(topic, { clientId: 'phone-topic-moved', text: 'Moved home' }, phone));
+      assert.deepEqual(await snapshot(), before);
+    });
   }, 'codex'));
 
 test('two public deliveries to a Codex companion retain their IDs through a pre-admission refusal', t =>

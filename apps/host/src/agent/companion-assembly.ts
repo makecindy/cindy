@@ -292,7 +292,7 @@ export function createHostSessionReader(companionCanRun: (botId: string) => bool
     if (!stored || !task || (!allowInactive && task.status !== 'active' && !(forUserInput && task.status === 'archived')))
       throw new Error('session is not active');
     const { botId } = stored;
-    const privateTopic = stored.role === 'thread' && (forPrivateTopicHandoff || !forHandoff && !forUserInput)
+    const privateTopic = stored.role === 'thread' && (forPrivateTopicHandoff || !forHandoff)
       ? await snapshot.client.queryOne<BotDmThreadAuthority>(botDmThreadAuthoritySql, [sessionId]) : null;
     if (getCurrentDbClientSnapshot() !== snapshot) throwIpcError('PRECONDITION_FAILED', 'Host account changed');
     const permittedRole = stored.role === 'canonical' || (!!privateTopic && privateTopic.botId === botId) ||

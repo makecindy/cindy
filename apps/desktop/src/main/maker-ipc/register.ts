@@ -1659,6 +1659,7 @@ import { clearSealedCodexPlanState, readCodexPlanState } from '../localDb/codexP
 import { buildCompletedPlanGuardNote, buildPlanReconcileNote } from './planReconcile.js';
 import { peekGoalInactiveNote } from '../goal-host/inactiveNote.js';
 import { readReplyQuoteNote, REPLY_QUOTE_SOURCE_CONTENT } from './chatReplyQuoteNote.js';
+import { botDmThreadAuthoritySql, type BotDmThreadAuthority } from '../localDb/botDmThreadAuthorityCore.js';
 import { readBotDmThreadContextNote } from './botDmThreadContext.js';
 import { readStructuredUsageResetAt, readTurnUsageResetAt } from '../goal-host/usageLimit.js';
 import { resolveSessionUsageReset } from './sessionUsageReset.js';
@@ -15484,6 +15485,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
 
     let dispatchCompanionLink: { role?: string | null; botId?: string | null } | undefined;
     let groupTaskReturn: BotAuthorizationInputGuard | undefined;
+    let privateTopicDelivery: BotAuthorizationInputGuard | undefined;
     const returnSender = localSessionTool && dispatcherSessionId ? maker.getSession(dispatcherSessionId) : undefined;
     const readTargetLink = async (sessionId: string) => {
       const [link] = await getDbClient().drizzle
@@ -15494,6 +15496,29 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     const rejectUnsupportedTarget = async (sessionId: string) => {
       const link = await readTargetLink(sessionId);
       dispatchCompanionLink = link;
+      if (link?.role === 'thread') {
+        const owner = getDbClient();
+        const read = () => owner.queryOne<BotDmThreadAuthority>(botDmThreadAuthoritySql, [sessionId]);
+        const authority = await read();
+        if (!authority || authority.botId !== link.botId || owner !== getDbClient()) return {
+          ok: false as const, errorCode: 'UNSUPPORTED_CAPABILITY' as const, message: 'Private topic is unavailable.',
+        };
+        if (!privateTopicDelivery) {
+          const previous = params.authorizationGuard;
+          const assertCurrent = () => {
+            if (owner !== getDbClient()) throw new Error('Private topic owner changed');
+            previous?.assertCurrent();
+          };
+          privateTopicDelivery = { assertCurrent, async validate() {
+            await previous?.validate();
+            const current = await read();
+            assertCurrent();
+            if (!current || current.botId !== authority.botId || current.rootSessionId !== authority.rootSessionId || current.clearedAt !== authority.clearedAt)
+              throw new Error('Private topic authority changed before delivery');
+          } };
+          params = { ...params, forceQueue: true, authorizationGuard: privateTopicDelivery };
+        }
+      }
       if (link?.role === 'group' && !hostDispatch) {
         if (!groupTaskReturn && returnSender && dispatcherSessionId && link.botId && !origin && !sourcePlugin) {
           const proof = botGroupChatServiceHolder?.captureTaskReturn?.(dispatcherSessionId, sessionId, link.botId);

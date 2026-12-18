@@ -3,7 +3,7 @@ import type { XdtHelperMcpDeps } from '@cindy/mcps';
 import { BOT_DM_THREAD_ANCHOR_PREFIX } from '@cindy/maker-shared';
 import { botDmThreadRouteKey, parseBotDmThreadRouteKey } from '../../shared/botDmThread.js';
 import { getCurrentDbClientSnapshot } from './client/current.js';
-import { botDmThreadAuthoritySql, type BotDmThreadAuthority } from './botDmThreadAuthorityCore.js';
+import { botDmThreadAnchorVisibleSql, botDmThreadAuthoritySql, type BotDmThreadAuthority } from './botDmThreadAuthorityCore.js';
 import { ensureDmThread } from './botDmThreadOperationsCore.js';
 
 type Topics = NonNullable<XdtHelperMcpDeps['botDmThreads']>;
@@ -63,7 +63,7 @@ export function createBotDmThreadToolCallbacks(ports: {
           WHERE link.bot_id = ? AND link.role = 'thread' AND link.archived_at IS NULL
             AND substr(link.route_key, 1, length(?)) = ?
             AND topic.source = 'bot' AND topic.status = 'active' AND topic.remote_host_id IS NULL
-            AND anchor.role IN ('user', 'assistant') AND anchor.rewind_at IS NULL
+            AND ${botDmThreadAnchorVisibleSql('anchor')}
             AND (? IS NULL OR anchor.created_at > ?)
           ORDER BY link.created_at DESC, link.session_id
         `, [rootSessionId, prefix, botId, prefix, prefix, clearedAt, clearedAt]);

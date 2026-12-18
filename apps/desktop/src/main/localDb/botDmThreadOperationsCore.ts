@@ -15,6 +15,7 @@ import { botSessionPayload, botSessionRouteFields } from './ipc/botSessionCore.j
 import { extractMessagePreview, messageToCamel } from './mapper.js';
 import { botProfiles, botProfileVersions, botSessionLinks, messages, sessions } from './schema.js';
 import { openSession } from './sessionOpening.js';
+import { botDmThreadAnchorVisibleSql } from './botDmThreadAuthorityCore.js';
 
 interface Scope {
   client: DbClient;
@@ -68,24 +69,25 @@ export async function ensureDmThread(owner: CreatePorts, input: {
   const existing = await findExisting();
   async function readRoot() {
     const [root] = await db.select({ role: messages.role, content: messages.content })
-      .from(messages).where(and(eq(messages.sessionId, input.rootSessionId), eq(messages.clientId, input.rootClientId),
-        inArray(messages.role, ['user', 'assistant']), isNull(messages.rewindAt),
+      .from(messages).innerJoin(sessions, eq(messages.sessionId, sessions.id))
+      .where(and(eq(messages.sessionId, input.rootSessionId), eq(messages.clientId, input.rootClientId),
+        sql.raw(botDmThreadAnchorVisibleSql('messages')),
+        sql`(${sessions.clearedAt} IS NULL OR ${messages.createdAt} > ${sessions.clearedAt})`,
         input.caller?.clearedAt != null ? gt(messages.createdAt, input.caller.clearedAt) : undefined)).limit(1);
     return root;
   }
   const rootUnavailable = { ok: false, errorCode: 'ROOT_UNAVAILABLE', message: '原消息已不在私聊里' } as const;
   const conflictingSummary = { ok: false, errorCode: 'IDEMPOTENCY_CONFLICT',
     message: 'Idempotency key already used for a different summary' } as const;
-  const root = input.caller ? await readRoot() : undefined;
-  if (input.caller && !root && (existing || input.summary === undefined)) return rootUnavailable;
+  const root = await readRoot();
+  if (!root && (existing || input.summary === undefined)) return rootUnavailable;
   if (input.summary !== undefined && root && (root.role !== 'assistant' || root.content !== JSON.stringify(input.summary))) {
     return conflictingSummary;
   }
   if (existing) {
     owner.assertCurrent();
     await owner.syncBotLanePermission(existing.sessionId);
-    const stillVisible = !input.caller ||
-      ((await findExisting())?.sessionId === existing.sessionId && await readRoot());
+    const stillVisible = (await findExisting())?.sessionId === existing.sessionId && await readRoot();
     owner.assertDeliveryCurrent();
     if (!stillVisible) return rootUnavailable;
     return { ok: true, sessionId: existing.sessionId, created: false };
@@ -114,7 +116,7 @@ export async function ensureDmThread(owner: CreatePorts, input: {
   owner.assertCurrent();
   const workspace = await privateBotWorkspace(input.botId, readBotProjectMode(config), { ownerUserDataPath: () => owner.userDataDir, assertWritable: owner.assertCurrent });
   const now = Date.now();
-  const rootMessage = root ?? (input.caller ? undefined : await readRoot());
+  const rootMessage = root;
   const subject = input.summary ?? (rootMessage ? extractMessagePreview(rootMessage.content, rootMessage.role) ?? '' : '');
   const title = normalizeAutoTitle(subject) || DEFAULT_DRAFT_SESSION_TITLE;
   owner.assertCurrent();
@@ -194,10 +196,19 @@ export async function listDmThreads(owner: ListPorts, botId: string, rootSession
       eq(sessions.source, 'bot'),
       eq(sessions.status, 'active'),
     ));
+  const visibleRoots = async () => new Set((await owner.client.query<{ clientId: string }>(`
+    SELECT anchor.client_id AS clientId FROM messages anchor
+    JOIN sessions root ON root.id = anchor.session_id
+    JOIN bot_session_links link ON link.route_key = 'dm-thread:' || root.id || ':' || anchor.client_id
+      AND link.bot_id = ? AND link.role = 'thread' AND link.archived_at IS NULL
+    WHERE anchor.session_id = ? AND ${botDmThreadAnchorVisibleSql('anchor')}
+      AND (root.cleared_at IS NULL OR anchor.created_at > root.cleared_at)
+  `, [botId, rootSessionId])).map(row => row.clientId));
+  const roots = await visibleRoots();
   const result: BotDmThreadSummary[] = [];
   for (const link of links) {
     const root = parseBotDmThreadRouteKey(link.routeKey);
-    if (!root || root.rootSessionId !== rootSessionId) continue;
+    if (!root || root.rootSessionId !== rootSessionId || !roots.has(root.rootClientId)) continue;
     owner.assertCurrent();
     await owner.flushAssistantSamplingMetadata(link.sessionId, owner.guard && owner.assertCurrent);
     owner.assertDeliveryCurrent();
@@ -236,6 +247,7 @@ export async function listDmThreads(owner: ListPorts, botId: string, rootSession
       createdAt: link.createdAt,
     });
   }
+  const currentRoots = await visibleRoots();
   owner.assertDeliveryCurrent();
-  return result;
+  return result.filter(thread => currentRoots.has(thread.rootClientId));
 }

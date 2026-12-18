@@ -12,8 +12,12 @@ import { COMPANION_CLOUD_CAPS_CHANNEL, COMPANION_CLOUD_HAND_OVER_CHANNEL, COMPAN
   PROVIDER_SHARE_RELAY_CAPABILITY, providerShareHostPeer, REMOTE_RESOURCE_GET_CHANNEL, REMOTE_RESOURCE_INVOKE_CHANNEL, REMOTE_RESOURCE_LIST_CHANNEL,
   remoteInputRefusal } from '@cindy/device-link';
 import { createHostDeviceLink } from '../src/device-link.ts';
+import { createBotProfilesDeviceLinkBindings, createHostBotProfiles } from '../src/ipc-bindings/bot-profiles.ts';
+import { createBotPermissionSync } from '../../desktop/src/main/maker-ipc/botPermissionSyncCore.ts';
+import { normalizeBotModelRoute } from '../../desktop/src/shared/botModelChain.ts';
 import { createHostAttachments } from '../src/attachments.ts';
 import { createHostService } from '../src/service.mjs';
+import { readHostSession } from '../src/session-reads.ts';
 import { createHostWorktreeLifecycle } from '../src/agent/worktree-lifecycle.ts';
 import { configureAppDataDir } from '../../desktop/src/main/userDataPath.ts';
 import { activeOwnerScopeKey, beginAppSessionBoundary, commitVolatileAppSession, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../../desktop/src/main/appSessionState.ts';
@@ -394,11 +398,32 @@ export async function exerciseHostCompanion(t, ready, harness = 'pi') {
   const linkUrl = endpoint.replace('http:', 'ws:') + '/api/device-link/ws';
   let holdEnqueueReply;
   let holdRemoveReply;
-  const service = createHostService({ profileHold: () => input.profileHoldReason(), input: {
+  const service = createHostService({ profileHold: () => input.profileHoldReason(),
+    getSession: (id, ordinaryOnly) => readHostSession(db.drizzle, id, ordinaryOnly), input: {
     enqueue: enqueueMobile, projection: id => input.getProjection(id),
     remove: (...args) => input.remove(...args), resume: id => input.resume(id),
   } });
+  const route = normalizeBotModelRoute({ harness, providerId: 'fixture-provider', model: 'fixture-model' });
+  const directory = createHostBotProfiles({
+    profileDir: home, readEffectiveBotModelChain: async () => [route],
+    validateTaskModel: async () => true, closeSession: async () => {}, onChanged() {}, onProjectAliasesChanged() {},
+    log, canProvision: () => false, holdGeneration: () => input.profileHoldGeneration(),
+    isTurnRunning: id => input.isTurnRunning(id), warnProviderProjection() {},
+  });
   const deviceLink = createHostDeviceLink({
+    botProfiles: createBotProfilesDeviceLinkBindings({
+      botDirectory: directory,
+      captureWrite() {
+        const hold = input.profileHoldGeneration();
+        return () => assert.ok(current && input.profileHoldGeneration() === hold && !input.profileHoldReason());
+      },
+      captureHome: async id => (await assembly?.runtime()?.captureHome(id))?.assertCurrent ?? null,
+      createPorts: guard => ({
+        ...createBotPermissionSync({ getMakerIfReady: () => maker, broadcastSessionPatched() {} }, { guard }),
+        userDataDir: ownerScopedUserDataPath(), readPrimaryRoute: async () => route,
+      }),
+      isTurnRunning: id => input.isTurnRunning(id),
+    }),
     profileDir: home, version: 'fixture', worktree: createHostWorktreeLifecycle(home),
     sessionInTurn: id => input.isTurnRunning(id),
     getWsUrl: () => linkUrl, getToken: async () => 'synthetic-node-fixture', canRegister: () => current,
@@ -552,7 +577,7 @@ export async function exerciseHostCompanion(t, ready, harness = 'pi') {
   assert.match(await readFile(path.join(botProfileDir(ownerScopedUserDataPath(), actor.externalId), 'SOUL.md'), 'utf8'), /Fixture companion identity/);
   assert.equal(preferences.get('companion.install.v1').value.deviceId, 'node-fixture');
   assert.equal(projectEvents.length, 1, 'the installed project alias emits the same event used by remote sidebars');
-  if (ready) return ready({ home, ownerId: owner, canonical, botId: actor.externalId, assembly, maker, input, client: db, enqueue,
+  if (ready) return ready({ home, ownerId: owner, canonical, botId: actor.externalId, assembly, maker, input, client: db, enqueue, phone, enqueueMobile, invoke,
     moveHome: async target => { actor.homeDeviceId = target; entry.invalidate(); await runtime.refresh(); },
   });
   await t.test('the Node Host history tools read cloud-only companion messages with caller isolation', async () => {

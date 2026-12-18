@@ -907,6 +907,26 @@ describe('scheduled session delegation', () => {
     });
 });
 
+describe('delivery to a private topic with an unavailable root', () => {
+  it('rejects delivery before model, permissions or queue changes', async () => {
+    const links = {};
+    const dbChain = { from: () => dbChain, where: () => dbChain,
+      limit: async () => [{ role: 'thread', botId: 'companion' }] };
+    const queryOne = vi.fn(async () => null);
+    const db = { drizzle: { select: () => dbChain }, queryOne };
+    const sync = vi.fn(async () => undefined);
+    const h = botTaskDispatchHarness({ child: { permissionMode: 'ask', planModeEnabled: false } }, {}, {
+      getDbClient: () => db, botSessionLinks: links, botDmThreadAuthoritySql: 'private topic authority', syncBotLanePermission: sync,
+    });
+    expect(await h.sendToSessionInternal({ targetSessionId: 'child', message: 'Reply to failed output', dispatcherSessionId: 'lead' }))
+      .toMatchObject({ ok: false, errorCode: 'UNSUPPORTED_CAPABILITY' });
+    expect(queryOne).toHaveBeenCalledWith('private topic authority', ['child']);
+    expect(sync).not.toHaveBeenCalled();
+    expect(h.scope.enqueueSendToSessionMessage).not.toHaveBeenCalled();
+    expect(h.sentTo).toEqual([]);
+  });
+});
+
 describe('external handoff to hidden group lanes', () => {
   it('queues a verified card task return through the session tool without inheriting owner claims', async () => {
     const guard = { validate: vi.fn(async () => undefined), assertCurrent: vi.fn() };
