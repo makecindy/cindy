@@ -1,3 +1,4 @@
+import type { PluginTaskRequest } from '../../../../desktop/src/shared/pluginTasks.js';
 import type { Session } from '@cindy/maker-core';
 import { dbToMakerEngineKind } from '../../../../desktop/src/shared/agentKindConversion.js';
 import { PLUGIN_TASK_RECEIPT_MAX_JSON_CHARS } from '../../../../desktop/src/shared/pluginTasks.js';
@@ -19,6 +20,7 @@ export interface TaskRecoveryRuntime {
   clientEpoch: number;
   client: Database;
   gate: TaskRecoveryPorts['gate'];
+  assertWritable?(): void;
   session(id: string): Session | undefined;
   approvedInstallRevision(plugin: string): string | null;
   configuration: TaskRecoveryPorts['configuration'];
@@ -27,13 +29,15 @@ export interface TaskRecoveryRuntime {
   ensureQueueRestored(id: string): Promise<void>;
   queueReadyAndEmpty(id: string): boolean;
   hasRuns(plugin: string, id: string): Promise<boolean>;
-  drainPersistQueue(): Promise<void>;
+  drainPersistQueue(id: string): Promise<void>;
   completeOperation<T>(apply: () => Promise<T>): Promise<T>;
 }
 
 export interface TaskRecoveryOwnerPorts extends LocalWindowAuthority {
   runtime(): TaskRecoveryRuntime | null;
-  confirm(document: object, plugin: string, id: string, mode: Mode, check: () => void): Promise<boolean>;
+  assertOriginCurrent?(ctx: HostIpcHandlerContext): void;
+  assertOriginReceipt?(ctx: HostIpcHandlerContext, receipt: PluginTaskReceipt): void;
+  confirm(document: object, plugin: string, id: string, mode: Mode, check: () => void, ctx: HostIpcHandlerContext): Promise<boolean>;
 }
 
 interface TaskRow {
@@ -54,12 +58,47 @@ const rank = new Map([['plan', 0], ['ask', 1], ['default', 1], ['acceptEdits', 2
 
 type Channel = 'maker:get-plugin-write-access-recovery' | 'maker:retry-plugin-write-access';
 
+type WriteRequest = Extract<PluginTaskRequest, { kind: 'requestWriteAccess' }>;
+
+interface InitialRequest {
+  plugin: string;
+  mode: Mode;
+  verify(runtime: TaskRecoveryRuntime): void;
+  checkTask(): Promise<void>;
+}
+
 export function createTaskRecoveryOwner(ports: TaskRecoveryOwnerPorts) {
+  const execute = createPermissionOperation(ports);
   return async (channel: Channel, args: readonly unknown[], ctx: HostIpcHandlerContext) => {
-    const scope = captureLocalWindow(ports, ctx);
     const retry = channel === 'maker:retry-plugin-write-access';
     if (!retry && channel !== 'maker:get-plugin-write-access-recovery') deny();
-    const id = args[0];
+    return execute(ctx, args[0], retry);
+  };
+}
+
+export function createWindowTaskPermissions(ports: TaskRecoveryOwnerPorts,
+  claimOrigin: (plugin: string, request: WriteRequest) => HostIpcHandlerContext | null) {
+  const execute = createPermissionOperation(ports);
+  const used = new WeakSet<WriteRequest>();
+  const claimed = new WeakSet<HostIpcHandlerContext>();
+  return {
+    recover: createTaskRecoveryOwner(ports),
+    async request(plugin: string, request: WriteRequest, verify: InitialRequest['verify'], checkTask: InitialRequest['checkTask']) {
+      if (used.has(request)) deny();
+      used.add(request);
+      const { taskId, mode = 'acceptEdits' } = request;
+      const ctx = claimOrigin(plugin, request);
+      if (!ctx || claimed.has(ctx) || !['acceptEdits', 'auto', 'bypassPermissions'].includes(mode)) deny();
+      claimed.add(ctx);
+      const result = await execute(ctx, taskId, false, { plugin, mode, verify, checkTask });
+      return result.granted;
+    },
+  };
+}
+
+function createPermissionOperation(ports: TaskRecoveryOwnerPorts) {
+  return async (ctx: HostIpcHandlerContext, id: unknown, retry: boolean, initial?: InitialRequest) => {
+    const scope = captureLocalWindow(ports, ctx);
     if (typeof id !== 'string' || !id || id.length > 128) throw new Error('INVALID_PARAMS');
     const runtime = ports.runtime();
     if (!runtime || runtime.userId !== ctx.owner.dataOwnerId) deny();
@@ -86,10 +125,16 @@ export function createTaskRecoveryOwner(ports: TaskRecoveryOwnerPorts) {
           (original && (original.id !== id || original.getStatus() !== 'active')) ||
           (approved && installation(approved.plugin) !== approved.identity)) deny();
     };
-    const write = () => { deliver(); scope.assertCurrent(); };
+    const write = () => {
+      deliver();
+      scope.assertCurrent();
+      runtime.assertWritable?.();
+      if (initial) ports.assertOriginCurrent?.(ctx);
+      initial?.verify(runtime);
+    };
     let committed = false;
     let appliedMode: string | undefined;
-    const check = () => retry && !committed ? write() : deliver();
+    const check = () => (retry || initial !== undefined) && !committed ? write() : deliver();
     check();
     ctx.registerReplyCheck?.(() => {
       try { deliver(); return true; } catch { return false; }
@@ -126,7 +171,7 @@ export function createTaskRecoveryOwner(ports: TaskRecoveryOwnerPorts) {
       if (mode === 'acceptEdits') {
         if (await runtime.hasRuns(plugin, task)) deny();
         write();
-        await runtime.drainPersistQueue();
+        await runtime.drainPersistQueue(task);
         write();
         const input = await client.query("SELECT 1 FROM messages WHERE session_id = ? AND role = 'user' LIMIT 1", [task]);
         write();
@@ -176,6 +221,7 @@ export function createTaskRecoveryOwner(ports: TaskRecoveryOwnerPorts) {
         check();
         if (!item) return null;
         if (typeof item.payload !== 'string' || item.payload.length > PLUGIN_TASK_RECEIPT_MAX_JSON_CHARS) deny();
+        if (initial) ports.assertOriginReceipt?.(ctx, item);
         const identity = installation(item.pluginId);
         if (!identity) deny();
         approved = { plugin: item.pluginId, identity, receipt: item };
@@ -183,10 +229,12 @@ export function createTaskRecoveryOwner(ports: TaskRecoveryOwnerPorts) {
       },
       observation(task) {
         if (!approved || !original || !initialPermission || ports.profileHoldGeneration() !== hold) deny();
+        const config = runtime.configuration(approved.plugin);
         return {
           document: scope.document, bindings: [client, original, runtime, lease],
           receipt: approved.receipt, revision: task.revision,
-          generation: [ctx.nativeHostInstance, ctx.callerDocument, ctx.owner.ownerGeneration, hold, initialPermission.generation],
+          generation: [ctx.nativeHostInstance, ctx.callerDocument, ctx.owner.ownerGeneration, hold, initialPermission.generation,
+            config?.revision, config?.mode],
         };
       },
       task: read,
@@ -197,7 +245,7 @@ export function createTaskRecoveryOwner(ports: TaskRecoveryOwnerPorts) {
       assertIdle: idle,
       confirm(plugin, taskId, mode) {
         write();
-        return ports.confirm(scope.document, plugin, taskId, mode, write);
+        return ports.confirm(scope.document, plugin, taskId, mode, write, ctx);
       },
       withTaskLocks: (taskId, apply) => withBotPermissionChange(taskId, () =>
         withSessionPermissionChange(taskId, () => runtime.completeOperation(() => withSessionRestartLock(taskId, apply)))),
@@ -211,7 +259,13 @@ export function createTaskRecoveryOwner(ports: TaskRecoveryOwnerPorts) {
         runtime.publish(taskId, mode);
       },
     });
-    const result = await recoverWindowTask(task, { ...scope, assertCurrent: check, assertDelivery: deliver }, id, retry);
+    if (initial) {
+      await initial.checkTask();
+      write();
+    }
+    const result = initial
+      ? await task(id, false, check, deliver, initial)
+      : await recoverWindowTask(task, { ...scope, assertCurrent: check, assertDelivery: deliver }, id, retry);
     deliver();
     return result;
   };

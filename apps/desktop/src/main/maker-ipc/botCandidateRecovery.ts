@@ -3,6 +3,7 @@ import { isContextOverflowErrorMessage, isNetworkishErrorMessage, isOverloadErro
 import {
   extractNonSecretErrorSignals,
   isAccountUsageLimitReachedText,
+  isAcpSourceUnavailableError,
   isProviderSafetyRefusalError,
   matchesDeterministicUsageExhaustionText,
   parseAgentErrorCode,
@@ -141,8 +142,10 @@ export function isBotCandidateUnavailable(signals: InterruptedTurnErrorSignals):
   const transientInvalidArgument =
     !['invalid_request', 'invalid_request_error', 'context_length_exceeded'].includes(tag) &&
     isAcpTransientInvalidArgumentError(signals);
+  const explicitModelUnavailable = signals.errorStatus === 400 && reason === 'model_unavailable';
   if (
-    ([400, 413, 422].includes(signals.errorStatus ?? 0) && !(signals.errorStatus === 400 && transientInvalidArgument)) ||
+    ([400, 413, 422].includes(signals.errorStatus ?? 0) && !explicitModelUnavailable
+      && !(signals.errorStatus === 400 && transientInvalidArgument)) ||
     NON_FALLBACK_PRE_DISPATCH_DIAGNOSTIC_RE.test(message)
   ) return false;
   if (signals.codexErrorInfo === 'sessionBudgetExceeded') return false;
@@ -244,8 +247,9 @@ export function modelGroupFailureScope(input: InterruptedTurnErrorSignals): Mode
   const status = input.errorStatus ?? leadingHttpStatus(message);
   if (startupFailure && tag === 'model_not_found') return 'model';
   const transientInvalidArgument = status === 400 && isAcpTransientInvalidArgumentError(input);
-  if (([400, 413, 422].includes(status ?? 0) && !transientInvalidArgument) ||
-    isContextOverflowErrorMessage(message) || MODEL_GROUP_REJECTED_REQUEST_TEXT.test(message) ||
+  const explicitModelUnavailable = (status === 400 || status === 404) && reason === 'model_unavailable';
+  if (([400, 413, 422].includes(status ?? 0) && !transientInvalidArgument && !explicitModelUnavailable) ||
+    isContextOverflowErrorMessage(message) || (!explicitModelUnavailable && MODEL_GROUP_REJECTED_REQUEST_TEXT.test(message)) ||
     NON_FALLBACK_PRE_DISPATCH_DIAGNOSTIC_RE.test(message)) return null;
   const signals = status !== undefined && input.errorStatus === undefined ? { ...input, errorStatus: status } : input;
   const accountUsageLimit = signals.usageLimit === true && !isTransientRateLimitOnly(signals, message);
@@ -297,7 +301,7 @@ export interface ModelGroupRecovery {
   refusedTurnClientId?: string;
 }
 
-export type ModelGroupSwitchCause = 'usage-limit' | 'auth' | 'unavailable' | 'overload' | 'failed';
+export type ModelGroupSwitchCause = 'usage-limit' | 'auth' | 'source-unavailable' | 'unavailable' | 'overload' | 'failed';
 
 export function modelGroupSwitchCause(signals: InterruptedTurnErrorSignals, scope: ModelGroupFailureScope | null): ModelGroupSwitchCause {
   const reason = signals.reason ?? '';
@@ -309,6 +313,7 @@ export function modelGroupSwitchCause(signals: InterruptedTurnErrorSignals, scop
     || PROVIDER_QUOTA_REASONS.has(reason) || matchesDeterministicUsageExhaustionText(signals.message ?? '')
     || /\[REMOTE_AGENT_GROUP_USAGE_LIMIT\]|\[SUBSCRIPTION_(?:ACCOUNT|POOL_MODEL)_LIMITED\]/.test(text)
     || isModelGroupConnectionOutOfCredit(signals)) return 'usage-limit';
+  if (isAcpSourceUnavailableError(signals.message ?? '', reason)) return 'source-unavailable';
   if (['provider_auth_or_access', 'acp-auth-required'].includes(reason) || ['authentication_failed', 'authentication_error'].includes(tag)
     || status === 401 || MODEL_GROUP_AUTH_TEXT.test(text)
     || SUBSCRIPTION_LOGIN_TEXT.test(text)) return 'auth';

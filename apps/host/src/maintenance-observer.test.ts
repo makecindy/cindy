@@ -5,6 +5,7 @@ import { promises as fs } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { type TestContext } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import { createMaintenanceEvidenceStore } from './maintenance-exit-proof.ts';
 import { createFixedMaintenanceControl } from './maintenance-control.ts';
@@ -470,6 +471,16 @@ test('creator killed after a durable claim loses only its parked child and two r
   });
   creator.child.kill('SIGKILL');
   await creator.exit;
+  while (true) {
+    try {
+      process.kill(original.pid, 0);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ESRCH') break;
+      throw error;
+    }
+    // real-wait: The detached Host is a grandchild whose exit event the test cannot observe.
+    await delay(20, undefined, { signal: t.signal });
+  }
   const successor = start('open');
   const ready = await successor.result;
   assert.ok(ready.started && ready.instanceId !== original.instanceId);

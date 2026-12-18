@@ -834,7 +834,9 @@
     "loadReactorsFailed": "暂时看不到回应成员",
     "unknownMember": "群成员",
     "you": "你",
-    "formerMember": "已退出"
+    "formerMember": "已退出",
+    "remaining_one": "及另外 {{count}} 人",
+    "remaining_other": "及另外 {{count}} 人"
   },
   "failureHint": {
     "title": "回复失败",
