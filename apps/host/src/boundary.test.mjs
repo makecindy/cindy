@@ -706,3 +706,171 @@ test('25b: a login whose commit failed releases every lock, and the next login g
     await auth.close();
   }
 });
+test('25b: draining shared Skill preparation seals new work, waits for the in-flight projection to release its locks, and reopens for the next owner', async (t) => {
+  const { root, appData, profile, commitOwner, boundary } = await skillBoundaryProfile(t);
+  const { createHostSharedGlobalSkills } = await import('./agent/shared-global-skills.ts');
+  const { configureHostOwner } = await import('./agent/claude-auth.mjs');
+  const bundle = path.join(srcDir, '../../desktop/resources/system-skills');
+  const manifest = path.join(appData, 'Cindy', 'shared-system-skills', '.cindy-system-skills.json');
+  const projectionLock = path.join(profile, 'ghost-skill-projection-boundary.json.lock');
+  configureHostOwner({ userDataDir: profile, ownerId: 'owner-a' });
+  await commitOwner('owner-a');
+  const skills = createHostSharedGlobalSkills({ isProfileHeld: () => false, bundledSystemSkillsRoot: () => bundle });
+
+  await skills.drain();
+  const sealed = snapshotTree(root);
+  await skills.ensureSharedGlobalSkills();
+  assert.deepEqual(snapshotTree(root), sealed, 'sealed: no shared Skill writes are admitted');
+
+  skills.open();
+  const roots = Promise.withResolvers();
+  const holding = boundary.withSharedSkillRootsLock(() => roots.promise);
+  const inFlight = skills.ensureSharedGlobalSkills();
+  let drained = false;
+  const draining = skills.drain().then(() => { drained = true; });
+  await skills.ensureSharedGlobalSkills();
+  assert.equal(drained, false, 'drain returned while the admitted projection was still waiting on the shared roots lock');
+  roots.resolve();
+  await holding;
+  await draining;
+  assert.ok(fs.existsSync(manifest), 'drain resolved before the in-flight projection published');
+  assert.equal(fs.existsSync(projectionLock), false, 'drain resolved while the profile projection lock was still held');
+  await inFlight;
+});
+
+async function preparedProjection(t, { cnLayout = false } = {}) {
+  const fixture = await skillBoundaryProfile(t);
+  const { root, appData, commitOwner } = fixture;
+  let profile = fixture.profile;
+  if (cnLayout) {
+    profile = path.join(appData, 'Cindy');
+    fs.mkdirSync(profile, { recursive: true });
+    const { configureUserDataDir } = await import('../../desktop/src/main/userDataPath.ts');
+    configureUserDataDir(profile);
+  }
+  const { createHostSharedGlobalSkills } = await import('./agent/shared-global-skills.ts');
+  const { configureHostOwner } = await import('./agent/claude-auth.mjs');
+  const { sharedProfileFingerprint } = await import('./agent/retirement-coordinator.ts');
+  const { builtInSkillDescriptors } = await import('../../desktop/src/main/maker-host/built-in-skills.ts');
+  configureHostOwner({ userDataDir: profile, ownerId: 'owner-a' });
+  await commitOwner('owner-a');
+  const bundle = path.join(srcDir, '../../desktop/resources/system-skills');
+  const skills = createHostSharedGlobalSkills({ isProfileHeld: () => false, bundledSystemSkillsRoot: () => bundle });
+  assert.equal(typeof await sharedProfileFingerprint(profile), 'string', 'a profile without a projection fingerprints');
+  await skills.ensureSharedGlobalSkills();
+  const descriptors = builtInSkillDescriptors(profile, appData);
+  assert.ok(descriptors.length > 0);
+  for (const descriptor of descriptors) {
+    assert.ok(fs.lstatSync(descriptor.nativeClaudePath).isSymbolicLink());
+    assert.equal(fs.readlinkSync(descriptor.nativeClaudePath), descriptor.absolutePath);
+  }
+  const skillsDir = path.join(profile, 'managed-agent-skills', 'cindy', 'skills');
+  return { ...fixture, profile, bundle, descriptors, skillsDir, sharedProfileFingerprint };
+}
+
+const handoverUnverified = { code: 'HANDOVER_UNVERIFIED' };
+const directoryLinkType = process.platform === 'win32' ? 'junction' : 'dir';
+
+test('25b: a prepared built-in Skill projection fingerprints stably, and each committed link is accepted on its own', async (t) => {
+  const { root, profile, descriptors, skillsDir, sharedProfileFingerprint } = await preparedProjection(t);
+  const prepared = await sharedProfileFingerprint(profile);
+  assert.equal(await sharedProfileFingerprint(profile), prepared);
+  const held = fs.mkdtempSync(path.join(root, 'held-'));
+  const pairs = descriptors.map(({ nativeClaudePath }) => {
+    assert.equal(path.dirname(nativeClaudePath), skillsDir);
+    return [nativeClaudePath, path.join(held, path.basename(nativeClaudePath))];
+  });
+  for (const [from, to] of pairs) fs.renameSync(from, to);
+  const bare = await sharedProfileFingerprint(profile);
+  assert.notEqual(bare, prepared);
+  for (const [from, to] of pairs) {
+    fs.renameSync(to, from);
+    const single = await sharedProfileFingerprint(profile);
+    assert.notEqual(single, bare, `${path.basename(from)} must enter the fingerprint`);
+    fs.renameSync(from, to);
+  }
+  for (const [from, to] of pairs) fs.renameSync(to, from);
+  assert.equal(await sharedProfileFingerprint(profile), prepared);
+});
+
+test('25b: the Cindy profile layout that holds the shared bundle accepts its committed active pointer', async (t) => {
+  const { profile, appData, sharedProfileFingerprint } = await preparedProjection(t, { cnLayout: true });
+  const active = path.join(appData, 'Cindy', 'shared-system-skills', '.active');
+  assert.ok(fs.lstatSync(active).isSymbolicLink());
+  const prepared = await sharedProfileFingerprint(profile);
+  assert.equal(await sharedProfileFingerprint(profile), prepared);
+  const stray = path.join(appData, 'Cindy', 'shared-system-skills', '.active.next-stray');
+  fs.symlinkSync(fs.readlinkSync(active), stray, directoryLinkType);
+  await assert.rejects(sharedProfileFingerprint(profile), handoverUnverified);
+});
+
+test('25b: a normal shared bundle version update keeps the projection fingerprint and its links verifiable', async (t) => {
+  const { profile, appData, home, bundle, sharedProfileFingerprint } = await preparedProjection(t);
+  const { prepareBuiltInSkills, readBuiltInSkillsBundleVersion } = await import('../../desktop/src/main/maker-host/built-in-skills.ts');
+  const manifestPath = path.join(appData, 'Cindy', 'shared-system-skills', '.cindy-system-skills.json');
+  const before = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  const prepared = await sharedProfileFingerprint(profile);
+  const update = await prepareBuiltInSkills({
+    bundledRoot: bundle, userDataDir: profile, appDataDir: appData, homeDir: home,
+    bundleVersion: await readBuiltInSkillsBundleVersion(bundle) + 1,
+  });
+  assert.equal(update.projectionSafe, true);
+  const after = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  assert.equal(after.bundleVersion, before.bundleVersion + 1);
+  assert.equal(await sharedProfileFingerprint(profile), prepared);
+});
+
+test('25b: unknown, retargeted, redirected, broken or replaced Skill links still refuse the handover', async (t) => {
+  const { root, appData, profile, descriptors, skillsDir, sharedProfileFingerprint } = await preparedProjection(t);
+  const { readManagedSkillLinks } = await import('./agent/managedSkillLinksCore.ts');
+  const [first] = descriptors;
+  const committedTarget = fs.readlinkSync(first.nativeClaudePath);
+  const realTarget = fs.realpathSync(first.nativeClaudePath);
+  const prepared = await sharedProfileFingerprint(profile);
+  const refused = async (label, mutate, restore) => {
+    mutate();
+    try { await assert.rejects(sharedProfileFingerprint(profile), handoverUnverified, label); }
+    finally { restore(); }
+    assert.equal(await sharedProfileFingerprint(profile), prepared, `${label} restored`);
+  };
+  const unknown = path.join(skillsDir, 'not-a-built-in');
+  await refused('unknown link', () => fs.symlinkSync(committedTarget, unknown, directoryLinkType), () => fs.unlinkSync(unknown));
+  const relink = (target) => () => { fs.unlinkSync(first.nativeClaudePath); fs.symlinkSync(target, first.nativeClaudePath, directoryLinkType); };
+  const original = fs.lstatSync(first.nativeClaudePath, { bigint: true });
+  const restoreLink = () => {
+    fs.unlinkSync(first.nativeClaudePath);
+    fs.symlinkSync(committedTarget, first.nativeClaudePath, directoryLinkType);
+  };
+  const decoy = fs.mkdtempSync(path.join(root, 'decoy-'));
+  fs.writeFileSync(path.join(decoy, 'SKILL.md'), 'decoy');
+  await assert.rejects((async () => { relink(decoy)(); await sharedProfileFingerprint(profile); })(), handoverUnverified, 'retargeted link');
+  restoreLink();
+  await assert.rejects((async () => { relink(realTarget)(); await sharedProfileFingerprint(profile); })(), handoverUnverified, 'same destination, different target');
+  restoreLink();
+  const relinked = await sharedProfileFingerprint(profile);
+  assert.notEqual(relinked, prepared, 'a recreated link is a different profile entry');
+  assert.notEqual(fs.lstatSync(first.nativeClaudePath, { bigint: true }).ino, original.ino);
+
+  const parked = `${skillsDir}.parked`;
+  fs.renameSync(skillsDir, parked);
+  fs.symlinkSync(parked, skillsDir, directoryLinkType);
+  await assert.rejects(sharedProfileFingerprint(profile), handoverUnverified, 'redirected skills directory');
+  fs.unlinkSync(skillsDir);
+  fs.renameSync(parked, skillsDir);
+
+  const bundleDir = fs.realpathSync(path.join(appData, 'Cindy', 'shared-system-skills', '.active'));
+  fs.renameSync(bundleDir, `${bundleDir}.gone`);
+  await assert.rejects(sharedProfileFingerprint(profile), handoverUnverified, 'broken link');
+  fs.renameSync(`${bundleDir}.gone`, bundleDir);
+  assert.equal(await sharedProfileFingerprint(profile), relinked);
+
+  const links = await readManagedSkillLinks(profile, appData);
+  const stale = fs.lstatSync(first.nativeClaudePath, { bigint: true });
+  assert.equal(await links.verify(first.nativeClaudePath, stale), committedTarget);
+  restoreLink();
+  await assert.rejects(links.verify(first.nativeClaudePath, stale), handoverUnverified, 'link replaced during the scan');
+  for (const untrusted of ['', path.relative(process.cwd(), appData)]) {
+    const unconfigured = await readManagedSkillLinks(profile, untrusted);
+    assert.equal(await unconfigured.verify(first.nativeClaudePath, fs.lstatSync(first.nativeClaudePath, { bigint: true })), null);
+  }
+});

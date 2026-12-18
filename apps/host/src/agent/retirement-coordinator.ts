@@ -8,6 +8,7 @@ import { readSchemaMigrationBootIdentity } from '../../../desktop/src/main/local
 import { CLIENT_REGISTRY_DIRECTORY, CLIENT_REGISTRY_MIGRATION_LOCK } from '../../../desktop/src/main/host-cutover-launch.js';
 import { isHostLeaseDatabaseName, knownHostLeaseFileState } from '../runtime-lock.js';
 import { importLinuxProfileOnce } from './linux-profile-import.js';
+import { readManagedSkillLinks } from './managedSkillLinksCore.js';
 import type { LockedWalIndex, ProfileCutover, RetirementEvidence } from './handover-admission.js';
 
 export interface WriterBoot {
@@ -96,6 +97,7 @@ function encodeFields(path: string, stat: BigIntStats) {
 type ShmFields = Map<string, string>;
 
 async function scanSharedProfile(root: string, fencedRegistry?: string, original?: ShmFields, lockedWalIndex?: LockedWalIndex) {
+  const managedLinks = await readManagedSkillLinks(root);
   const shm = new Map<string, string>();
   const hash = createHash('sha256').update('shared-profile-business-state-v3\0');
   const logs = join(root, 'logs');
@@ -152,6 +154,12 @@ async function scanSharedProfile(root: string, fencedRegistry?: string, original
         throw new AdmissionError('HANDOVER_UNVERIFIED');
       if (directory === join(root, 'cindy-versions', 'launches') && /^[a-f0-9-]{36}\.json$/i.test(name))
         throw new AdmissionError('HANDOVER_UNVERIFIED');
+      const managedTarget = path !== logs ? await managedLinks.verify(path, stat) : null;
+      if (managedTarget !== null) {
+        hash.update(encodeFields(path, stat));
+        hash.update(JSON.stringify(['managed-skill-link', path, managedTarget]));
+        continue;
+      }
       if ((path === logs && !stat.isDirectory()) || (!stat.isDirectory() && !stat.isFile())) throw new AdmissionError('HANDOVER_UNVERIFIED');
       if (directory === root && stat.isFile() && stat.nlink === 1n) {
         const databaseName = name.replace(/-(?:journal|wal|shm)$/, '');
