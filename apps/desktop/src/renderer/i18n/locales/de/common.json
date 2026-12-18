@@ -15478,6 +15478,7 @@
       "loadFailed": "Das Cloud-Gespräch konnte nicht geladen werden",
       "reload": "Gespräch neu laden",
       "loadOlder": "Frühere Nachrichten laden",
+      "earlierOfflineNote": "Ältere Nachrichten sind in der Cloud gespeichert. Zum Anzeigen verbinden.",
       "unknownDevice": "ein anderer Computer",
       "loadingDevices": "Deine Computer werden geladen…",
       "devicesFailed": "Deine Computer konnten nicht geladen werden",

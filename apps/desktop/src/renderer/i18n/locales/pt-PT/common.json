@@ -15616,6 +15616,7 @@
       "loadFailed": "Não foi possível carregar a conversa da nuvem",
       "reload": "Recarregar conversa",
       "loadOlder": "Carregar mensagens anteriores",
+      "earlierOfflineNote": "As mensagens anteriores estão guardadas na nuvem. Ligue-se para as ver.",
       "unknownDevice": "outro computador",
       "loadingDevices": "A carregar os seus computadores…",
       "devicesFailed": "Não foi possível carregar os seus computadores",

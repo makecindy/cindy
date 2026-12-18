@@ -15405,6 +15405,7 @@
       "loadFailed": "クラウドの会話を読み込めませんでした",
       "reload": "会話を再読み込み",
       "loadOlder": "以前のメッセージを読み込む",
+      "earlierOfflineNote": "これより前の履歴はクラウドに保存されています。接続後に表示できます。",
       "unknownDevice": "別のパソコン",
       "loadingDevices": "パソコンの一覧を読み込んでいます…",
       "devicesFailed": "パソコンの一覧を読み込めませんでした",

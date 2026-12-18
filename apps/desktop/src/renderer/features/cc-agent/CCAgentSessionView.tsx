@@ -412,6 +412,10 @@ import { BotChatQuoteProvider, type BotChatQuoteValue } from '@/features/bots/bo
 import { BotChatQuoteComposerPreview } from '@/features/bots/BotChatQuoteViews';
 import { clearSentBotReplyQuote, getPendingBotReplyQuote, setPendingBotReplyQuote, usePendingBotReplyQuote } from '@/features/bots/botDmQuote';
 import { useBotReplyTargetPreference } from '@/features/bots/useBotReplyTargetPreference';
+import {
+  mergeCloudPrependMessages,
+  useCompanionCloudScrollback,
+} from '@/features/bots/useCompanionCloudScrollback';
 import { getMakerMemoryEnabled } from '@/lib/memorySettingsStore';
 import {
   formatWorktreeCreationProgress,
@@ -854,6 +858,7 @@ type SessionMessageStreamProps = React.ComponentProps<typeof MessageStream> & {
   firstMessagePreview?: ChatMessage;
   deferredCreationOptimisticMessage?: ChatMessage;
   pendingQueueLength?: number;
+  prependMessages?: readonly ChatMessage[];
 };
 
 function computeSideChatVisibleMessages(
@@ -897,6 +902,7 @@ export function SessionMessageStream({
   firstMessagePreview,
   deferredCreationOptimisticMessage,
   pendingQueueLength = 0,
+  prependMessages,
   messages: fallbackMessages,
   taskUpdates: fallbackTaskUpdates,
   ...restProps
@@ -905,15 +911,21 @@ export function SessionMessageStream({
   const rawMessages = liveSessionId ? liveHeavy.messages : fallbackMessages;
   const liveTaskUpdates = liveSessionId ? (liveHeavy.taskUpdates ?? fallbackTaskUpdates) : fallbackTaskUpdates;
   const liveTimelineMessages = useMemo(() => {
-    if (!liveSessionId) return fallbackMessages;
-    const sideVisible = computeSideChatVisibleMessages(
-      rawMessages,
-      sideChatCreatedAt,
-      firstMessagePreview,
-      deferredCreationOptimisticMessage,
-      pendingQueueLength,
-    );
-    return visibleVoiceCallMessages(sideVisible, restProps.activeVoiceCallId ?? null);
+    const base = !liveSessionId
+      ? fallbackMessages
+      : visibleVoiceCallMessages(
+        computeSideChatVisibleMessages(
+          rawMessages,
+          sideChatCreatedAt,
+          firstMessagePreview,
+          deferredCreationOptimisticMessage,
+          pendingQueueLength,
+        ),
+        restProps.activeVoiceCallId ?? null,
+      );
+    return prependMessages?.length
+      ? mergeCloudPrependMessages(prependMessages, base, restProps.historyClearedAtMs ?? null)
+      : base;
   }, [
     liveSessionId,
     fallbackMessages,
@@ -923,6 +935,8 @@ export function SessionMessageStream({
     deferredCreationOptimisticMessage,
     pendingQueueLength,
     restProps.activeVoiceCallId,
+    prependMessages,
+    restProps.historyClearedAtMs,
   ]);
   const longHistory = !!restProps.hasMoreMessages || liveTimelineMessages.length >= RENDER_WINDOW_INITIAL_ITEMS;
   const prioritizeViewport = restProps.historyLoaded &&
@@ -6957,6 +6971,42 @@ function CCAgentSessionContent({
     !sideChatCreatedAt && !searchJump && !focusedMessageTarget && !hasExplicitOrcaWorkersReveal &&
     readingLocation?.sessionId !== sessionId;
   const embeddedWorker = navigationMode === 'sidebar-embedded' && isOrcaMode && !remoteDeviceId;
+  const historyClearedAtMs = session?.clearedAt ? Date.parse(session.clearedAt) : null;
+  const cloudScrollback = useCompanionCloudScrollback({
+    enabled: Boolean(botChatIdentity?.canonicalChat && !botChatIdentity.deviceId && !readOnly && !sideChatCreatedAt),
+    botId: botChatIdentity?.id ?? null,
+    sessionId: confirmedSessionId,
+    localHasMore: hasMoreMessages,
+    clearedAtMs: historyClearedAtMs !== null && Number.isFinite(historyClearedAtMs) ? historyClearedAtMs : null,
+  });
+  const handleLoadMoreMessages = useCallback(
+    (automatic?: boolean) => (hasMoreMessages ? loadOlderMessages(automatic) : cloudScrollback.loadMore()),
+    [hasMoreMessages, loadOlderMessages, cloudScrollback.loadMore],
+  );
+  const effectiveHasMoreMessages = hasMoreMessages || cloudScrollback.hasMoreCloud;
+  const effectiveIsLoadingMore = isLoadingMore || cloudScrollback.loading;
+  const cloudOfflineHeader = cloudScrollback.offlineNotice ? (
+    <div
+      role="status"
+      data-testid="companion-cloud-scrollback-notice"
+      className="flex flex-wrap items-center justify-center gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--surface-elevated)] px-3 py-1.5 text-12 leading-[1.45] text-[var(--text-secondary)]"
+    >
+      <span>{t('bots.cloud.earlierOfflineNote')}</span>
+      <button
+        type="button"
+        onClick={() => void cloudScrollback.retry()}
+        className="inline-flex min-h-8 items-center rounded px-2 text-12 font-medium text-[var(--text-primary)] transition-colors duration-[var(--motion-fast,150ms)] ease-[var(--motion-ease-move)] motion-reduce:transition-none hover:bg-[var(--surface-hover)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--border-default)]"
+      >
+        {t('bots.cloud.reload')}
+      </button>
+    </div>
+  ) : null;
+  const effectiveMessageStreamHeader = cloudOfflineHeader || messageStreamHeader ? (
+    <>
+      {cloudOfflineHeader}
+      {messageStreamHeader}
+    </>
+  ) : undefined;
   const messageStreamEl = (
     <OrcaTeamCardActionsContext.Provider value={teamCardActions}>
     <BotChatQuoteProvider value={botChatQuote}>
@@ -6975,9 +7025,10 @@ function CCAgentSessionContent({
       firstMessagePreview={firstMessagePreview}
       deferredCreationOptimisticMessage={deferredCreationSend?.optimisticMessage}
       pendingQueueLength={pendingQueue.length}
+      prependMessages={cloudScrollback.messages}
       pendingMessages={pendingMessages}
       renderPendingMessage={renderPendingMessage}
-      header={messageStreamHeader}
+      header={effectiveMessageStreamHeader}
       footer={<>
         {queueNotices}
         {queueAbortPending && <div role="status" className="flex min-h-8 items-center gap-2 text-12 text-[var(--text-secondary)]"><Spinner size={14} />{t('newChat.pendingQueue.stopping')}</div>}
@@ -7040,9 +7091,9 @@ function CCAgentSessionContent({
       isSessionStreaming={isStreaming || pluginEngineBackgroundWork}
       continuationTurnClientId={continuationTurnClientId}
       continuationInFlightProjectionCapability={continuationInFlightProjectionCapability}
-      onLoadMore={loadOlderMessages}
-      isLoadingMore={isLoadingMore}
-      hasMoreMessages={hasMoreMessages}
+      onLoadMore={handleLoadMoreMessages}
+      isLoadingMore={effectiveIsLoadingMore}
+      hasMoreMessages={effectiveHasMoreMessages}
       historyWindowHasIsland={historyWindowHasIsland}
       bottomPadding={overlayHeight}
       bottomCenterClearanceOffset={bottomCenterClearanceOffset}

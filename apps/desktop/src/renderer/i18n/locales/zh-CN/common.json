@@ -15405,6 +15405,7 @@
       "loadFailed": "未能读取云端对话",
       "reload": "重新读取对话",
       "loadOlder": "加载更早的消息",
+      "earlierOfflineNote": "更早的记录储存在云端，联网后可查看",
       "unknownDevice": "另一台电脑",
       "loadingDevices": "正在读取电脑列表…",
       "devicesFailed": "未能读取电脑列表",
