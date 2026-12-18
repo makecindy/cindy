@@ -166,7 +166,9 @@ function isPureDesktopContinuation(item: AgentInputQueuedMessage): boolean {
 export function stampTrustedDesktopQueuedOrigin(
   item: AgentInputQueuedMessage,
   deviceLinkInvoke: boolean,
-  { preserveSemanticOrigin = false, rendererInput = false }: { preserveSemanticOrigin?: boolean; rendererInput?: boolean } = {},
+  { preserveSemanticOrigin = false, rendererInput = false, allowPiCommand = true }: {
+    preserveSemanticOrigin?: boolean; rendererInput?: boolean; allowPiCommand?: boolean;
+  } = {},
 ): AgentInputQueuedMessage {
   const explicitUserItem = withoutDesktopAuthorization(item, preserveSemanticOrigin);
   delete explicitUserItem.autoReviewUserText;
@@ -180,7 +182,7 @@ export function stampTrustedDesktopQueuedOrigin(
   } else if (ordinary) {
     explicitUserItem.autoReviewUserText = readQueuedAutoReviewUserText(item);
   }
-  if (deviceLinkInvoke || !canTrustDesktopPiCommand(item)) return explicitUserItem;
+  if (deviceLinkInvoke || !allowPiCommand || !canTrustDesktopPiCommand(item)) return explicitUserItem;
   const receipt: TrustedDesktopPiCommandSnapshot = {
     version: 1,
     clientId: explicitUserItem.clientId,

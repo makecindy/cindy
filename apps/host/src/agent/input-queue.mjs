@@ -21,7 +21,7 @@ import { CONTINUE_AFTER_APP_EXIT_PROMPT } from '../../../desktop/src/shared/inte
 import { sanitizeSessionRefDevices } from '../../../desktop/src/shared/agentInputQueue.ts';
 import { getDeviceLinkInvokeContext, isDeviceLinkInvoke, isMobileControllerInvoke, readDeviceLinkInvokeSourceDevice, runOutsideDeviceLinkInvokeContext } from '../../../desktop/src/main/device-link/invoke-context.ts';
 import { stampTrustedDeviceLinkQueuedOrigin, stampTrustedDesktopQueuedOrigin } from '../../../desktop/src/main/maker-ipc/queuedInputOrigin.ts';
-import { stampMobileClientOrigin } from '../../../desktop/src/main/maker-ipc/mobileClientPromptNote.ts';
+import { DEVICE_INPUT_ORIGIN, stampMobileClientOrigin } from '../../../desktop/src/main/maker-ipc/mobileClientPromptNote.ts';
 import { nextHostProjectionVersion } from './turn-error-receipts.ts';
 import { matchesHostIpcOwnerStamp } from '@cindy/maker-shared/host-ipc-registry';
 import { notePrivateReviewerStop } from './private-review-run.ts';
@@ -125,7 +125,7 @@ function readRemoteWorkerAssignment(item, stored) {
       displayText: typeof item.origin.displayText === 'string' ? item.origin.displayText : item.text } };
 }
 
-function composeInput(item, stored, handoff, remoteAssignment) {
+function composeInput(item, stored, handoff, remoteAssignment, rendererInput = false) {
   if (!item || typeof item.clientId !== 'string' || !item.clientId.trim()) throwIpcError('INVALID_PARAMS', 'clientId is required');
   const text = typeof item.text === 'string' ? item.text : item.content;
   if (typeof text !== 'string' || !text.trim()) throwIpcError('INVALID_PARAMS', 'message text is required');
@@ -177,7 +177,7 @@ function composeInput(item, stored, handoff, remoteAssignment) {
   if (remote && isMobileControllerInvoke()) result.fromMobileClient = true;
   const fromApp = typeof item[MCP_APP_MESSAGE_GUARD] === 'function';
   const stamped = stampTrustedDeviceLinkQueuedOrigin(
-    fromApp ? result : stampTrustedDesktopQueuedOrigin(result, true),
+    fromApp ? result : stampTrustedDesktopQueuedOrigin(result, remote, { rendererInput, allowPiCommand: false }),
     remote, readDeviceLinkInvokeSourceDevice(),
   );
   if (fromApp) stamped.sourcePlugin = result.sourcePlugin;
@@ -1714,7 +1714,8 @@ export function createInputQueue(deps) {
           }
           assertHostProductTaskSupported(stored.source);
           await awaitPreviousWriterSnapshot(id, state, admission, check);
-          const queued = composeInput(item, stored, handoff, remoteAssignment);
+          const queued = composeInput(item, stored, handoff, remoteAssignment,
+            !schedulerContinuation && userInputOptions?.[DEVICE_INPUT_ORIGIN] === 'local');
           if (assertCompanionInput || (stored.orcaRemoteLead && assertDeliveryAccess && item.durableDelivery === true)) {
             if (item.clientId.length > 256) throwIpcError('INVALID_PARAMS', 'Invalid clientId');
             queued.durableDelivery = true;
@@ -2019,7 +2020,7 @@ export function createInputQueue(deps) {
           assertExpectedClearBoundary(id, expectedClearBoundary);
           const stored = await deps.readSession(id);
           if (stored.remoteHostId) assertHostTaskExecutionSupported(stored);
-          const composed = composeInput(item, stored, control?.handoff);
+          const composed = composeInput(item, stored, control?.handoff, undefined, options?.[DEVICE_INPUT_ORIGIN] === 'local');
           const storedRow = () => coordinator.getQueueControlSnapshot(id).pendingQueue.find(row => row.clientId === item.clientId);
           const missingRowDelivered = async () => coordinator.getProjection(id).steeringQueueClientIds.includes(item.clientId)
             || (await deps.getPersistedClientIds?.(id, [item.clientId]))?.has(item.clientId) === true;

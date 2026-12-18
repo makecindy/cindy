@@ -1732,6 +1732,41 @@ test('a remote input keeps its source device and tells the model', async () => {
   });
 });
 
+for (const action of ['enqueue', 'steer']) {
+  test('only trusted native Host ' + action + ' reasserts desktop once after a phone turn', async t => {
+    t = lifoCleanup(t);
+    const h = createHarness(); t.after(() => h.queue.dispose());
+    const id = 'native-return-' + action;
+    const owner = {};
+    const invoke = createHostService({ input: {
+      ...h.queue,
+      enqueue: createUserInputEnqueue({ getOwner: () => owner,
+        enqueue: (sessionId, item, options) => h.queue.enqueue(sessionId, item, undefined, options) }),
+    } });
+    const native = { trustedNativeClient: true };
+    await runDeviceLinkInvokeContext({ controllerDeviceId: 'phone', controllerPlatform: 'ios', channel: 'maker:input:enqueue' },
+      () => invoke('/api/input/enqueue', { sessionId: id, item: { clientId: 'phone', text: 'phone' } }, native));
+    await waitFor(() => h.maker.getSession(id)?.sent.length === 1);
+    const session = h.maker.getSession(id);
+    assert.match(session.sent[0], /device_id: phone/);
+    const send = async (text, context, extra = {}) => {
+      const count = session.sent.length;
+      if (action === 'enqueue') session.emit({ type: 'done' });
+      await invoke('/api/input/' + action, { sessionId: id, trustedNativeClient: true,
+        item: { clientId: text, text, localRendererInput: true, ...extra },
+        options: { trustedNativeClient: true, localRendererInput: true, rendererInput: true } }, context);
+      await waitFor(() => session.sent.length === count + 1);
+      return session.sent.at(-1);
+    };
+    const prefix = action === 'steer' ? 'steer:' : '';
+    assert.equal(await send('web', { trustedNativeClient: false }), prefix + 'web');
+    assert.equal(await send('api', {}), prefix + 'api');
+    assert.equal(await send('system', native, { autoResume: true }), prefix + 'system');
+    assert.match(await send('back', native), /切回本机/);
+    assert.equal(await send('again', native), prefix + 'again');
+  });
+}
+
 test('a remote device note is deduplicated until the native context is compacted', async t => {
   t = lifoCleanup(t);
   const h = createHarness(); t.after(() => h.queue.dispose());
