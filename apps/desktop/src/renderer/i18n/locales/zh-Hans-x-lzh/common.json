@@ -12,13 +12,13 @@
     "shared": "登入桌面，Cindy 即自连后台，手机与桌面所见任务相同。",
     "history": "初启另立资料，旧任务、模型与登入信息皆存原处。停用重开 Cindy 即可览。",
     "disk": "须先解锁启动盘，且网络畅通。可理任务与文件，暂未支持远程桌面与交互终端。",
-    "startStep": "须备同版 Cindy Host。俟任务毕，开终端，尽退 Cindy，依示登入并准远控。",
+    "startStep": "须备同版 Cindy 后台服务。俟任务毕，开终端，尽退 Cindy，依示登入并准远控。",
     "stopInfo": "停用将闭远控、中断后台任务。记录仍存，重开 Cindy 即复原桌面资料。",
     "stopStep": "俟任务毕，开终端，尽退 Cindy，依示停用。",
     "open": "开终端",
     "opened": "请于终端设毕，重开 Cindy。",
     "unavailable": "设置助手未能开启",
-    "manual": "请核管理员已装同版 Cindy Host 于 /opt/cindy-host，且终端可用。亦可于已核之安装目录运行 {{command}}。"
+    "manual": "请核管理员已装同版 Cindy 后台服务于 /opt/cindy-host，且终端可用。亦可于已核之安装目录运行 {{command}}。"
   },
   "profileHandover": {
     "SERVICE_CONNECTED": "已接本机 Cindy 后台",

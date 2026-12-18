@@ -12,13 +12,13 @@
     "shared": "Nach der Anmeldung verbindet sich Cindy automatisch. Smartphone und Desktop zeigen dieselben Aufgaben.",
     "history": "Beim ersten Start entsteht ein eigenes Profil. Die bisherigen Aufgaben, Modelle und Anmeldungen bleiben erhalten. Deaktiviere den Dienst und öffne Cindy erneut, um sie zu sehen.",
     "disk": "Das Startvolume muss entsperrt und das Netzwerk verfügbar sein. Aufgaben und Dateien sind verfügbar, Remotedesktop und interaktive Terminals noch nicht.",
-    "startStep": "Erfordert denselben Build von Cindy Host. Warte, bis alle Aufgaben beendet sind, öffne das Terminal und beende Cindy vollständig. Melde dich dann wie angegeben an und erlaube die Fernsteuerung.",
+    "startStep": "Erfordert denselben Stand des Cindy-Hintergrunddienstes. Warte, bis alle Aufgaben beendet sind, öffne das Terminal und beende Cindy vollständig. Melde dich dann wie angegeben an und erlaube die Fernsteuerung.",
     "stopInfo": "Die Fernsteuerung wird deaktiviert und laufende Aufgaben werden unterbrochen. Der Verlauf bleibt erhalten. Öffne Cindy erneut für das ursprüngliche Profil.",
     "stopStep": "Warte auf das Ende der Aufgaben, öffne das Terminal, beende Cindy vollständig und bestätige die Deaktivierung dort.",
     "open": "Terminal öffnen",
     "opened": "Schließe die Einrichtung im Terminal ab und öffne Cindy erneut.",
     "unavailable": "Assistent nicht verfügbar",
-    "manual": "Prüfe, ob ein Terminal verfügbar ist und ein Administrator denselben Build von Cindy Host unter /opt/cindy-host installiert hat. Alternativ kannst du im geprüften Installationsverzeichnis {{command}} ausführen."
+    "manual": "Prüfe, ob ein Terminal verfügbar ist und ein Administrator denselben Stand des Cindy-Hintergrunddienstes unter /opt/cindy-host installiert hat. Alternativ kannst du im geprüften Installationsverzeichnis {{command}} ausführen."
   },
   "profileHandover": {
     "SERVICE_CONNECTED": "Mit dem lokalen Cindy-Dienst verbunden",

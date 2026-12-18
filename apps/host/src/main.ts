@@ -1,7 +1,7 @@
 import './boot-env.js';
 import './boot-settings.js';
-import { unattended } from './boot-cli.js';
-import { serviceStatus } from './unattended/cli.ts';
+import './boot-cli.js';
+import { currentUnattended, serviceStatus } from './unattended/cli.ts';
 import { assertUnattendedDesktopIdle } from './unattended/desktop.js';
 import { createHostOfficialModelPages } from './plugins/official-model-pages.js';
 import { createMigrationProgress } from './assembly/migration-progress.js';
@@ -520,6 +520,7 @@ function parsePermissionMode(value: unknown): PermissionMode | undefined {
   return value as PermissionMode;
 }
 
+const unattended = currentUnattended();
 const command = process.argv[2];
 
 async function parseRemoteCommand(command: string, rest: string[]): Promise<{ action: string; deviceId?: string; extra?: Record<string, string> }> {
@@ -563,15 +564,15 @@ const proxyWarmup = command === undefined || command === 'serve' || command === 
   ? startHostSystemProxySettings().catch((error: unknown) => {
     console.warn('[host] system proxy warmup failed:', error instanceof Error ? error.name : 'UnknownError');
   }) : undefined;
-if (command === 'unattended' && unattended) {
-  const status = await serviceStatus(unattended);
-  console.log(JSON.stringify(status, null, 2));
-  if (!status.ready) process.exitCode = 1;
-} else if (command === 'providers') {
+if (command === 'providers') {
   process.exitCode = await runProvidersCommand(resolveHostDataDir(), process.argv.slice(3), {
     stdout: text => console.log(text),
     stderr: text => console.error(text),
   });
+} else if (command === 'unattended' && unattended) {
+  const status = await serviceStatus(unattended);
+  console.log(JSON.stringify(status, null, 2));
+  if (!status.ready) process.exitCode = 1;
 } else if (command === 'open') {
   try {
     await openHostBrowser(resolveHostDataDir());
@@ -721,10 +722,10 @@ if (command === 'unattended' && unattended) {
 const PORT = Number(process.env.CINDY_HOST_PORT ?? '3456');
 if (!Number.isInteger(PORT) || PORT < 0 || PORT > 65535) throw new Error('CINDY_HOST_PORT must be a valid port');
 const profileDir = resolveHostDataDir();
+configureUserDataDir(profileDir);
 if (unattended) await assertUnattendedDesktopIdle(unattended);
 if (unattended && !(await readAdoptedSessionState({ userDataDir: profileDir })).authenticated)
   throw new Error('Sign in to the unattended Host before enabling the service. See cindy-host help unattended.');
-configureUserDataDir(profileDir);
 registerUserDataMarkers(profileDir);
 registerPiUserDataMarkers(profileDir);
 configureAppDataDir(resolveHostAppDataDir());

@@ -12,13 +12,13 @@
     "shared": "Saat masuk, Cindy terhubung otomatis. Ponsel dan desktop menampilkan tugas yang sama.",
     "history": "Profil terpisah dibuat saat pertama kali digunakan. Tugas, model, dan akses masuk lama tetap tersimpan. Nonaktifkan layanan dan buka kembali Cindy untuk melihatnya.",
     "disk": "Disk mulai harus terbuka dan jaringan tersedia. Tugas dan berkas bisa diakses. Desktop jarak jauh dan terminal interaktif belum tersedia.",
-    "startStep": "Memerlukan versi build Cindy Host yang sama. Tunggu tugas selesai, buka terminal, lalu keluar sepenuhnya dari Cindy. Ikuti petunjuk untuk masuk dan mengizinkan kontrol jarak jauh.",
+    "startStep": "Memerlukan versi layanan latar belakang Cindy yang sama. Tunggu tugas selesai, buka terminal, lalu keluar sepenuhnya dari Cindy. Ikuti petunjuk untuk masuk dan mengizinkan kontrol jarak jauh.",
     "stopInfo": "Kontrol jarak jauh dinonaktifkan dan tugas latar belakang dihentikan. Riwayat tersimpan. Buka kembali Cindy untuk kembali ke profil awal.",
     "stopStep": "Tunggu tugas selesai, buka terminal, keluar sepenuhnya dari Cindy, lalu ikuti petunjuk untuk menonaktifkan layanan.",
     "open": "Buka terminal",
     "opened": "Selesaikan pengaturan di terminal, lalu buka kembali Cindy.",
     "unavailable": "Asisten tidak dapat dibuka",
-    "manual": "Pastikan terminal tersedia dan administrator telah memasang build Cindy Host yang sama di /opt/cindy-host. Anda juga bisa menjalankan {{command}} dari folder instalasi yang terverifikasi."
+    "manual": "Pastikan terminal tersedia dan administrator telah memasang layanan latar belakang Cindy versi yang sama di /opt/cindy-host. Anda juga bisa menjalankan {{command}} dari folder instalasi yang terverifikasi."
   },
   "profileHandover": {
     "SERVICE_CONNECTED": "Terhubung ke layanan Cindy di komputer ini",

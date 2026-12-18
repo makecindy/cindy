@@ -12,13 +12,13 @@
     "shared": "Once you sign in, Cindy connects to the service automatically. Your phone and desktop share the same sessions.",
     "history": "First use creates a separate profile. Existing sessions, models and sign-ins stay in the original profile. Disable the service and reopen Cindy to see them.",
     "disk": "The startup disk must be unlocked and the network available. You can access sessions and files. Remote desktop and interactive terminals are unavailable.",
-    "startStep": "Requires a matching Cindy Host build. Wait for ongoing work to finish, open the terminal, then quit Cindy completely. Follow the prompts to sign in and allow remote control.",
+    "startStep": "Requires the same version of the Cindy background service. Wait for ongoing work to finish, open the terminal, then quit Cindy completely. Follow the prompts to sign in and allow remote control.",
     "stopInfo": "Disabling turns off remote control and interrupts work in progress. History is saved. Reopen Cindy to return to your original profile.",
     "stopStep": "Wait for ongoing work to finish. Open the terminal, quit Cindy completely and follow the prompts to disable the service.",
     "open": "Open terminal",
     "opened": "Finish setup in the terminal, then reopen Cindy.",
     "unavailable": "Couldn’t open the setup assistant",
-    "manual": "Check that an administrator installed the matching Cindy Host build in /opt/cindy-host and a terminal is available. You can also run {{command}} from the verified installation folder."
+    "manual": "Check that an administrator installed the same version of the Cindy background service in /opt/cindy-host and a terminal is available. You can also run {{command}} from the verified installation folder."
   },
   "profileHandover": {
     "SERVICE_CONNECTED": "Connected to the Cindy service on this computer",

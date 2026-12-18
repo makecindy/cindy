@@ -40,6 +40,9 @@ export function parseServiceAction([action, ...rest]: string[]) {
   return action;
 }
 
+let configured: BootIdentity | undefined;
+export const currentUnattended = (): BootIdentity | undefined => configured;
+
 export function configureUnattended(region: string | null) {
   const account = userInfo();
   const id = serviceIdentity(process.platform, account, region ?? '', path.dirname(process.execPath));
@@ -61,5 +64,6 @@ export function configureUnattended(region: string | null) {
   delete process.env.CINDY_HOST_OWNER;
   if (action === 'serve' || action === 'login') activateBootVault(id, action === 'login');
   if (action !== 'status') process.argv.splice(2, 1);
+  configured = id;
   return id;
 }

@@ -12,13 +12,13 @@
     "shared": "Ao entrar, Cindy se conecta automaticamente. Celular e computador mostram as mesmas tarefas.",
     "history": "O primeiro uso cria um perfil separado. O perfil original mantém suas tarefas, modelos e dados de acesso. Desative o serviço e abra Cindy novamente para vê-los.",
     "disk": "É preciso desbloquear o disco de inicialização e ter acesso à rede. É possível acessar tarefas e arquivos. A área de trabalho remota e o terminal interativo ainda estão indisponíveis.",
-    "startStep": "Requer a mesma compilação do Cindy Host. Aguarde a conclusão das tarefas, abra o terminal e saia de Cindy. Siga as instruções para entrar e permitir o controle remoto.",
+    "startStep": "Requer a mesma versão do serviço em segundo plano do Cindy. Aguarde a conclusão das tarefas, abra o terminal e saia de Cindy. Siga as instruções para entrar e permitir o controle remoto.",
     "stopInfo": "O controle remoto será desativado e as tarefas em segundo plano serão interrompidas. O histórico será mantido. Abra Cindy novamente para voltar ao perfil original.",
     "stopStep": "Aguarde a conclusão das tarefas, abra o terminal, saia de Cindy e siga as instruções para desativar o serviço.",
     "open": "Abrir terminal",
     "opened": "Termine a configuração no terminal e abra Cindy novamente.",
     "unavailable": "Não foi possível abrir o assistente",
-    "manual": "Verifique se há um terminal disponível e se um administrador instalou a mesma compilação do Cindy Host em /opt/cindy-host. Também é possível executar {{command}} na pasta de instalação verificada."
+    "manual": "Verifique se há um terminal disponível e se um administrador instalou a mesma versão do serviço em segundo plano do Cindy em /opt/cindy-host. Também é possível executar {{command}} na pasta de instalação verificada."
   },
   "profileHandover": {
     "SERVICE_CONNECTED": "Conexão estabelecida com o serviço local da Cindy",

@@ -10,7 +10,7 @@ function Detail({ icon: Icon, text }: { icon: LucideIcon; text: string }) {
   return (
     <div className="flex items-start gap-3">
       <Icon aria-hidden size={16} className="mt-0.5 shrink-0 text-[var(--text-tertiary)]" />
-      <p className="text-13 leading-5 text-[var(--text-secondary)]">{text}</p>
+      <p className="text-13 leading-[1.54] text-[var(--text-secondary)]">{text}</p>
     </div>
   );
 }
@@ -39,7 +39,7 @@ export function UnattendedServiceSetting({ enabled, online }: { enabled: boolean
     }
   };
   return (
-    <section id={setting.targetId} className="mt-3 flex items-center justify-between gap-3">
+    <section id={remoteControlSettings.unattended.targetId} className="mt-3 flex items-center justify-between gap-3">
       <div className="flex min-w-0 flex-col">
         <span className="text-12 text-[var(--text-primary)]">{t(setting.titleKey)}</span>
         <span className="text-11 text-[var(--text-tertiary)]">{active ? status : t(setting.descriptionKey)}</span>

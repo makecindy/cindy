@@ -12,13 +12,13 @@
     "shared": "À votre connexion au bureau, Cindy se connecte automatiquement. Le téléphone et l’ordinateur affichent les mêmes tâches.",
     "history": "Un profil distinct est créé. Vos tâches, modèles et connexions sont conservés. Désactivez le service puis rouvrez Cindy pour les retrouver.",
     "disk": "Le disque de démarrage doit être déverrouillé et le réseau disponible. Vous pouvez gérer les tâches et fichiers. Le bureau à distance et le terminal interactif restent indisponibles.",
-    "startStep": "Nécessite la même version de Cindy Host. Attendez la fin des tâches, ouvrez le terminal et quittez Cindy. Suivez les instructions pour vous connecter et autoriser le contrôle à distance.",
+    "startStep": "Nécessite la même version du service en arrière-plan de Cindy. Attendez la fin des tâches, ouvrez le terminal et quittez Cindy. Suivez les instructions pour vous connecter et autoriser le contrôle à distance.",
     "stopInfo": "Le contrôle à distance sera désactivé et les tâches en arrière-plan interrompues. L’historique sera conservé. Rouvrez Cindy pour retrouver votre profil initial.",
     "stopStep": "Attendez la fin des tâches, ouvrez le terminal et quittez Cindy. Suivez les instructions pour confirmer la désactivation.",
     "open": "Ouvrir le terminal",
     "opened": "Terminez la configuration dans le terminal, puis rouvrez Cindy.",
     "unavailable": "Impossible d’ouvrir l’assistant",
-    "manual": "Vérifiez qu’un terminal est disponible et qu’un administrateur a installé la même version de Cindy Host dans /opt/cindy-host. Vous pouvez aussi exécuter {{command}} dans le dossier d’installation vérifié."
+    "manual": "Vérifiez qu’un terminal est disponible et qu’un administrateur a installé la même version du service en arrière-plan de Cindy dans /opt/cindy-host. Vous pouvez aussi exécuter {{command}} dans le dossier d’installation vérifié."
   },
   "profileHandover": {
     "SERVICE_CONNECTED": "Connexion au service Cindy de cet ordinateur établie",

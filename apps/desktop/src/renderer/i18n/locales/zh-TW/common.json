@@ -12,13 +12,13 @@
     "shared": "登入桌面後，手機與電腦會自動接續相同的任務。",
     "history": "首次啟用會建立獨立設定檔。原有任務、模型和登入資訊會保留，停用後重新開啟 Cindy 即可查看。",
     "disk": "啟動磁碟解鎖且網路連線後，可處理任務與檔案。暫不支援遠端桌面及互動式終端機。",
-    "startStep": "須有同版 Cindy Host。等任務結束，開啟終端機後完全結束 Cindy，再依提示登入並授權遠端控制。",
+    "startStep": "須有同版本的 Cindy 背景服務。等任務結束，開啟終端機後完全結束 Cindy，再依提示登入並授權遠端控制。",
     "stopInfo": "停用會關閉遠端控制並中斷背景任務。記錄會保留，重新開啟 Cindy 即可回到原桌面設定檔。",
     "stopStep": "請等任務結束，開啟終端機後完全結束 Cindy，再依提示確認停用。",
     "open": "開啟終端機",
     "opened": "請在終端機完成設定，再重新開啟 Cindy。",
     "unavailable": "無法開啟設定助手",
-    "manual": "請確認管理員已將相同版本的 Cindy Host 安裝在 /opt/cindy-host，且本機有可用的終端機。也可在已驗證的安裝目錄中執行 {{command}}。"
+    "manual": "請確認管理員已將相同版本的 Cindy 背景服務安裝在 /opt/cindy-host，且本機有可用的終端機。也可在已驗證的安裝目錄中執行 {{command}}。"
   },
   "profileHandover": {
     "SERVICE_CONNECTED": "已連接本機的 Cindy 背景服務",
