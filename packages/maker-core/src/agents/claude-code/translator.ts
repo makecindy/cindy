@@ -75,7 +75,7 @@ export interface TurnState {
     modelAccessDenied?: boolean;
     sessionLoginMismatch?: boolean;
     safetyRefusal?: boolean;
-    refusalFallbackUnavailable?: boolean;
+    refusalFallbackError?: string;
     refusalCategory?: string;
     retryAttempt?: number;
     maxRetries?: number;
@@ -1126,7 +1126,7 @@ function handleSystem(
     clearUsageSegmentRequestsForParent(ctx, retryParentKey);
     ctx.rt.activeUsageSegmentByParent.delete(retryParentKey);
     const previous = ctx.turn.pendingApiError;
-    if (retryParentId && (ctx.turn.pendingRefusalFallback || previous?.refusalFallbackUnavailable)) return;
+    if (retryParentId && (ctx.turn.pendingRefusalFallback || previous?.refusalFallbackError)) return;
     const hasAssistantEnvelope = previous?.agentMeta !== undefined;
     const sdkError = redactSensitiveText(hasAssistantEnvelope ? previous.sdkError : (msg.error || 'unknown'));
     const statusLabel = msg.error_status == null ? 'connection error' : `HTTP ${msg.error_status}`;
@@ -1144,7 +1144,7 @@ function handleSystem(
         ? previous.modelAccessDenied
         : isModelAccessDenied(msg.error ?? '', msg.error_status ?? undefined),
       ...(hasAssistantEnvelope && previous.safetyRefusal ? { safetyRefusal: true } : {}),
-      ...(hasAssistantEnvelope && previous.refusalFallbackUnavailable ? { refusalFallbackUnavailable: true } : {}),
+      ...(hasAssistantEnvelope && previous.refusalFallbackError ? { refusalFallbackError: previous.refusalFallbackError } : {}),
       ...(hasAssistantEnvelope && previous.refusalCategory ? { refusalCategory: previous.refusalCategory } : {}),
       errorStatus: msg.error_status,
       retryAttempt: msg.attempt,
@@ -1449,7 +1449,7 @@ function handleAssistant(
   }
 
   const preserveMainFallback = msg.parent_tool_use_id != null &&
-    (ctx.turn.pendingRefusalFallback || ctx.turn.pendingApiError?.refusalFallbackUnavailable);
+    (ctx.turn.pendingRefusalFallback || ctx.turn.pendingApiError?.refusalFallbackError);
   const fallback = msg.parent_tool_use_id == null ? ctx.turn.pendingRefusalFallback : null;
   if (fallback) ctx.turn.pendingRefusalFallback = null;
   const stopDetails = msg.message?.stop_details;
@@ -1499,7 +1499,7 @@ function handleAssistant(
       (safetyRefusal ? extractProviderSafetyRefusalCategory(errorMessage) : undefined);
     const previousApiError: Partial<NonNullable<TurnState['pendingApiError']>> = { ...ctx.turn.pendingApiError };
     delete previousApiError.safetyRefusal;
-    delete previousApiError.refusalFallbackUnavailable;
+    delete previousApiError.refusalFallbackError;
     delete previousApiError.refusalCategory;
     delete previousApiError.sessionLoginMismatch;
     ctx.turn.pendingApiError = {
@@ -1509,7 +1509,7 @@ function handleAssistant(
       agentMeta: assistantMeta,
       modelAccessDenied: !safetyRefusal && isModelAccessDenied(errorMessage, errorSignals.errorStatus),
       ...(safetyRefusal ? { safetyRefusal: true } : {}),
-      ...(fallbackUnavailable ? { refusalFallbackUnavailable: true } : {}),
+      ...(fallbackUnavailable ? { refusalFallbackError: redactSensitiveText(errorMessage) } : {}),
       ...(refusalCategory ? { refusalCategory } : {}),
       ...(errorSignals.errorStatus !== undefined
         ? { errorStatus: errorSignals.errorStatus }
@@ -2090,8 +2090,10 @@ function handleResult(
   }
   const sessionLoginMismatch = msg.is_error === true && ctx.turn.pendingApiError?.sessionLoginMismatch
     && !isSafetyRefusalStopReason(msg.stop_reason);
-  const fallbackUnavailable = msg.is_error === true &&
-    ctx.turn.pendingApiError?.refusalFallbackUnavailable;
+  const fallbackError = ctx.turn.pendingApiError?.refusalFallbackError;
+  const fallbackUnavailable = fallbackError !== undefined && (
+    msg.is_error === true || (typeof msg.result === 'string' && redactSensitiveText(msg.result.trim()) === fallbackError)
+  );
   const fallbackStatus = fallbackUnavailable && typeof msg.result === 'string'
     ? extractNonSecretErrorSignals(msg.result).errorStatus
     : undefined;
@@ -2487,6 +2489,10 @@ function handleResult(
       type: 'error',
       data: {
         message: refusalMessage,
+        ...(fallbackUnavailable ? {
+          sdkError: ctx.turn.pendingApiError?.sdkError,
+          errorStatus: fallbackStatus ?? ctx.turn.pendingApiError?.errorStatus,
+        } : {}),
         isTerminal: true,
         reason: PROVIDER_SAFETY_REFUSAL_REASON,
         ...(refusalCategory ? { refusalCategory } : {}),

@@ -212,6 +212,20 @@ describe('Claude Code refusal fallback', () => {
     }
   });
 
+  it('does not publish a repeated fallback error as a successful reply', async () => {
+    const events = await replay(
+      fallback, missing,
+      { type: 'system', subtype: 'api_retry', error: 'model_not_found', error_status: 404 },
+      { ...success, stop_reason: 'end_turn', result: missing.message.content[0].text },
+    );
+    expect(events.filter(isTerminalAgentErrorEvent).map(e => e.data)).toEqual([expect.objectContaining({
+      reason: 'provider-safety-refusal', refusalCategory: 'frontier_llm', sdkError: 'model_not_found', errorStatus: 404,
+      message: expect.stringMatching(/safety policy.*fallback model/i),
+    })]);
+    expect(events.some(e => e.type === 'text')).toBe(false);
+    expect(events.find(e => e.type === 'done')?.data).toMatchObject({ result: '' });
+  });
+
   it('drops a cancelled fallback before processing the next turn', async () => {
     const ctx = createCtx(new UsageTracker());
     const queue = createAsyncQueue<AgentEvent>();
