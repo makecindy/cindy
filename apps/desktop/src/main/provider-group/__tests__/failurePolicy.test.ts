@@ -93,6 +93,7 @@ describe('decideProviderGroupFailure — the account on that computer', () => {
     ['HTTP 429', { errorStatus: 429, message: 'rate limited' }, switchTo('usage-limit')],
     ['signed out (tag)', { sdkError: 'authentication_failed' }, switchTo('auth')],
     ['signed out (401)', { errorStatus: 401 }, switchTo('auth')],
+    ['disabled ACP model source', { reason: 'provider_auth_or_access', message: 'The current model source is unavailable.' }, switchTo('auth')],
     ['upstream account denied', { reason: 'account_access_denied', message: 'Access denied' }, switchTo('auth')],
     ['Claude account on hold', {
       sdkError: 'account_on_hold',

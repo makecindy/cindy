@@ -251,7 +251,8 @@ describe('OrcaWorkflowRoute source invariants', () => {
   it('starts manual collaboration through the detailed worker form', () => {
     expect(sessionViewSource).toContain('<OrcaTeamEnableDialog');
     expect(sessionViewSource).toContain('onOpenDetails');
-    expect(sessionViewSource).toContain('label: createWorkerLabel(form.role, [])');
+    expect(sessionViewSource).toContain('requestWorkerLabelSuggestions([form.role])');
+    expect(sessionViewSource).toContain('label: createWorkerLabel(workerRoleForLabel(form.role, suggestions), [])');
     expect(chatInputSource).toContain('if (collaboration) {');
     expect(chatInputSource).toContain('collaboration.onOpenDetails();');
   });

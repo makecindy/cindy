@@ -11,8 +11,9 @@ import { getEffectiveAppState, subscribeAppForegroundState } from '@/platform/ap
 import { isTestFlightBuild } from '@/platform/appDistribution';
 import { hydrateBetaChannel, isBetaChannel, subscribeBetaChannel } from '@/update/betaChannelStore';
 import { hydrateCanaryChannel, isCanaryChannel, subscribeCanaryChannel } from '@/update/canaryChannelStore';
+import { mobileDebugEnabled, mobileDebugLog } from './mobileDebugLog';
 import { startSevereJsStallMonitor } from './jsStallWatchdog';
-import { mobileDiagnosticRoute, setStructuredDiagnosticSink } from './structuredDiagnosticEvents';
+import { mobileDiagnosticRoute, recordMobileHealth, setStructuredDiagnosticSink } from './structuredDiagnosticEvents';
 import {
   createMobileStructuredDiagnostics,
   type AutoDiagnosticsAuthScope,
@@ -78,7 +79,9 @@ function getController(): MobileStructuredDiagnostics {
       networkType,
       ...(deviceLinkStatus ? { status: deviceLinkStatus } : {}),
     }),
-    startStallMonitor: startSevereJsStallMonitor,
+    startStallMonitor: report => startSevereJsStallMonitor(report, undefined, {
+      reportHealth: recordMobileHealth,
+    }),
   });
   return controller;
 }
@@ -105,16 +108,37 @@ export function startMobileStructuredDiagnostics(): () => void {
   const diagnostics = getController();
   activeStarts += 1;
   let stopped = false;
-  setStructuredDiagnosticSink((input) => {
-    diagnostics.record(input);
-  });
+  setStructuredDiagnosticSink(input => diagnostics.record(input));
   void prepareChannel()
     .then(() => (stopped ? undefined : diagnostics.start()))
     .then(() => {
       if (!stopped) diagnostics.refreshDefault();
     })
     .catch(() => undefined);
-  const appState = subscribeAppForegroundState((next) => diagnostics.handleAppStateChange(next));
+  let lastStatus: AutoDiagnosticsState | undefined;
+  let lastAt = -Infinity;
+  const logStatus = (resume = false) => {
+    if (!mobileDebugEnabled()) return;
+    const state = diagnostics.getState();
+    if (!state.ready) return;
+    const now = Date.now();
+    const { configured, enabled, online, pendingCount, uploading, lastUploadedAt } = state;
+    const changed = lastStatus?.enabled !== enabled || lastStatus?.configured !== configured;
+    if (!changed && !resume && (now - lastAt < 60_000
+      || (lastStatus?.lastUploadedAt === lastUploadedAt && lastStatus?.pendingCount === pendingCount))) return;
+    lastStatus = state;
+    lastAt = now;
+    const sinceUploadMs = enabled && lastUploadedAt != null ? Math.max(0, now - lastUploadedAt) : undefined;
+    mobileDebugLog('info', 'lifecycle', 'automatic diagnostics status', {
+      configured, enabled, online, pendingCount, uploading, sinceUploadMs,
+    });
+  };
+  const unsubscribeStatus = diagnostics.subscribe(() => logStatus());
+  logStatus();
+  const appState = subscribeAppForegroundState((next) => {
+    diagnostics.handleAppStateChange(next);
+    if (next === 'active') logStatus(true);
+  });
   const unsubscribeBeta = subscribeBetaChannel(() => diagnostics.refreshDefault());
   const unsubscribeCanary = subscribeCanaryChannel(() => diagnostics.refreshDefault());
   let network: { remove(): void } | undefined;
@@ -134,6 +158,7 @@ export function startMobileStructuredDiagnostics(): () => void {
     stopped = true;
     activeStarts -= 1;
     if (activeStarts === 0) setStructuredDiagnosticSink(null);
+    unsubscribeStatus();
     appState.remove();
     unsubscribeBeta();
     unsubscribeCanary();

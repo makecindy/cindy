@@ -100,10 +100,23 @@ describe('provider share insights', () => {
     state.visibility = { quota: false, usage: false, revision: 0 };
     const budget = vi.fn(async () => ({ state: 'recorded' as const, enabled: true, windowStart: '2026-10-22', windowEnd: '2026-10-28', nextWindowAt: 2000, totalTokens: 100, recommendedModel: 'terra',
       rules: [{ id: 'premium', models: ['provider-model'], tokens: 20, usedPercent: 20, limitPercent: 30, wouldBlock: false, blocked: false }] }));
-    const read = createProviderShareInsightsReader({ ...deps, budget });
+    const tokenLimit = vi.fn(async () => ({
+      state: 'recorded' as const,
+      enabled: true,
+      windowStart: '2026-09-29',
+      windowEnd: '2026-10-28',
+      nextWindowAt: 2000,
+      usedTokens: 120_000,
+      limitTokens: 100_000,
+      wouldBlock: true,
+      blocked: true,
+    }));
+    const read = createProviderShareInsightsReader({ ...deps, budget, tokenLimit });
     const result = parseProviderShareInsights(await read('peer', { version: 1, includeUsage: false }));
     expect(budget).toHaveBeenCalledWith('provider', 'member');
+    expect(tokenLimit).toHaveBeenCalledWith('provider', 'member');
     expect(result?.memberBudget?.rules[0].usedPercent).toBe(20);
+    expect(result?.memberTokenLimit).toMatchObject({ enabled: true, usedTokens: 120_000, limitTokens: 100_000, blocked: true });
     expect(result?.quota).toBeNull();
     expect(result?.usage).toBeNull();
     expect(deps.quota).not.toHaveBeenCalled();

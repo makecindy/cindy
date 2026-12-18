@@ -14,6 +14,7 @@ import {
   type Envelope,
   type InvokePayload,
   type InvokeResultPayload,
+  type PushPayload,
   type LinkClosePayload,
   type LinkAcceptPayload,
 } from '../protocol.js';
@@ -52,7 +53,7 @@ import {
 import { BACKLOG_WARN_MESSAGES, summarizeBacklog } from '../transportBacklog.js';
 import { diagnosticRef } from '../stallDiagnostics.js';
 import { sharedTaskGuestPeer } from '../sharedTaskPeer.js';
-import { DIRECT_LINK_SIGNAL, type DirectRuntime, type DirectRuntimeEvents } from '../directNegotiation.js';
+import { DIRECT_LINK_CAPABILITY, DIRECT_LINK_SIGNAL, type DirectRuntime, type DirectRuntimeEvents } from '../directNegotiation.js';
 import { providerShareGuestPeer, providerShareHostPeer } from '../providerSharePeer.js';
 import { createDirectRuntimeBridge, createDirectRuntimeHost } from '../directRuntimeBridge.js';
 import { resolveRemoteInvokeTimeoutMs } from '../invokePolicy.js';
@@ -66,6 +67,7 @@ import { nodeRelayAuthCrypto } from '../nodeRelayCrypto.js';
 import { createRelaySigningKey, issueRelayDeviceCert, RELAY_AUTH_CHANNEL, RelayFrameAuthenticator } from '../selfHostedRelayAuth.js';
 import {
   DIRECT_PATH_HIGH_WATER_BYTES,
+  DIRECT_PATH_SIGNALING_GRACE_MS,
   type DeviceLinkDirectChannel,
   type DeviceLinkDirectPathHandle,
   type DeviceLinkPeerPathChanged,
@@ -128,6 +130,8 @@ function makeHarness(opts?: {
   invokeMetrics?: ConstructorParameters<typeof DeviceLinkClient>[0]['invokeMetrics'];
   frameAuth?: ConstructorParameters<typeof DeviceLinkClient>[0]['frameAuth'];
   transportAllowed?: () => boolean;
+  retainDirectPathsOnRelayLoss?: boolean;
+  directRuntime?: DirectRuntime;
   beforeSocket?: () => void;
 }): Harness {
   const sockets: FakeWs[] = [];
@@ -155,6 +159,8 @@ function makeHarness(opts?: {
     invokeMetrics: opts?.invokeMetrics,
     frameAuth: opts?.frameAuth,
     transportAllowed: opts?.transportAllowed,
+    retainDirectPathsOnRelayLoss: opts?.retainDirectPathsOnRelayLoss,
+    directRuntime: opts?.directRuntime,
     timing: {
       reconnectBaseMs: 5,
       reconnectMaxMs: 40,
@@ -1476,7 +1482,7 @@ function makeRelayClient(
   relay: MemoryRelay,
   deviceId: string,
   timing?: ConstructorParameters<typeof DeviceLinkClient>[0]['timing'],
-  extra?: Pick<ConstructorParameters<typeof DeviceLinkClient>[0], 'transferCodec' | 'invokeMetrics' | 'directRuntime' | 'frameAuth' | 'logger'>
+  extra?: Pick<ConstructorParameters<typeof DeviceLinkClient>[0], 'coalesceControllerOpens' | 'transferCodec' | 'invokeMetrics' | 'directRuntime' | 'frameAuth' | 'logger'>
     & { remoteControlEnabled?: boolean; retainDirectPathsOnRelayLoss?: boolean; isPeerBusy?: (peer: string) => boolean },
 ): DeviceLinkClient {
   return new DeviceLinkClient({
@@ -13632,6 +13638,87 @@ describe('confirmed duplicate-open gap repair', () => {
   });
 });
 
+describe('mobile control handshakes on one relay', () => {
+  const offer = { controllerName: 'phone', protocolVersion: PROTOCOL_VERSION, appVersion: '1' };
+
+  it('keeps one confirmation owner when foreground readers race and a second accept would be delayed', async () => {
+    vi.useFakeTimers();
+    const relay = new MemoryRelay();
+    const phone = makeRelayClient(relay, 'phone', { requestTimeoutMs: 15_000 }, { coalesceControllerOpens: true });
+    const host = makeRelayClient(relay, 'host');
+    const pump = () => relay.settle(async () => { await vi.advanceTimersByTimeAsync(1); });
+    const opened = new Set<string>();
+    const pushes: unknown[] = [];
+    host.onFrame(e => {
+      if (e.kind !== 'link-open' || !e.src || !e.id) return;
+      opened.add(e.id);
+      if (opened.size > 1) relay.dropNext((src, reply) => src === 'host' && reply.kind === 'link-accept' && reply.id === e.id);
+      host.sendLinkAccept(e.src, e.id, { appVersion: '1', allowlistHash: 'hash' });
+    });
+    phone.onFrame(e => {
+      if (e.kind === 'push' && (e.payload as PushPayload).channel === 'test:state') pushes.push(e.payload);
+    });
+    try {
+      host.start();
+      phone.start();
+      await pump();
+      const first = phone.openLink('host', offer);
+      await vi.advanceTimersByTimeAsync(7);
+      const results = Promise.allSettled([first, phone.openLink('host', { ...offer })]);
+      await pump();
+      host.sendInvokeResult('phone', 'sample', { ok: true, result: 1 });
+      host.sendPush('phone', 'test:state', { value: 1 });
+      await pump();
+      await vi.advanceTimersByTimeAsync(500);
+      await pump();
+      expect(pushes).toHaveLength(1);
+      expect(opened.size).toBe(1);
+      expect(host.getReliableSendQueueDepth('phone')).toBe(0);
+      expect((await results).map(r => r.status)).toEqual(['fulfilled', 'fulfilled']);
+    } finally {
+      phone.stop();
+      host.stop();
+      vi.useRealTimers();
+    }
+  });
+
+  it('bounds sharing by peer, offer, guards, deadline, settled state and local close', async () => {
+    vi.useFakeTimers();
+    const relay = new MemoryRelay();
+    const phone = makeRelayClient(relay, 'phone', undefined, { coalesceControllerOpens: true });
+    const host = makeRelayClient(relay, 'host');
+    const other = makeRelayClient(relay, 'other');
+    const pump = () => relay.settle(async () => { await vi.advanceTimersByTimeAsync(1); });
+    try {
+      for (const target of [phone, host, other]) target.start();
+      await pump();
+      const changed = { ...offer, capabilities: ['v2'] };
+      const pending = Promise.allSettled([
+        phone.openLink('host', offer), phone.openLink('host', offer), phone.openLink('other', offer),
+        phone.openLink('host', changed), phone.openLink('host', changed, 900),
+        phone.openLink('host', changed, undefined, { preSend: () => {} }),
+      ]);
+      await pump();
+      const count = (id: string) => relay.deliveredTo.get(id)?.filter(e => e.kind === 'link-open').length;
+      expect(count('host')).toBe(4);
+      expect(count('other')).toBe(1);
+      phone.closeLink('host', 'user');
+      phone.closeLink('other', 'user');
+      expect((await pending).every(r => r.status === 'rejected')).toBe(true);
+      for (const n of [5, 6]) {
+        const result = phone.openLink('host', changed).catch(e => e.code);
+        await pump();
+        expect(count('host')).toBe(n);
+        await vi.advanceTimersByTimeAsync(2100);
+        expect(await result).toBe('INVOKE_TIMEOUT');
+      }
+    } finally {
+      for (const target of [phone, host, other]) target.stop();
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe('repeated link-open on the controlled device', () => {
   const payload = { controllerName: 'Viewer', protocolVersion: 1, appVersion: '1' };
 
@@ -15313,9 +15400,71 @@ describe('bounded ordinary direct continuity', () => {
   const timing = { reconnectBaseMs: 1_000_000_000, reconnectMaxMs: 1_000_000_000,
     pingIntervalMs: 1_000_000_000, requestTimeoutMs: 2_000 };
   const continuity = { retainDirectPathsOnRelayLoss: true };
-  const presence = (deviceId: string, online: boolean, remoteControlEnabled = true) => ({ v: PROTOCOL_VERSION,
+  const presence = (deviceId: string, online: boolean, remoteControlEnabled = true): Envelope => ({ v: PROTOCOL_VERSION,
     kind: 'presence-changed', payload: { deviceId, online, remoteControlEnabled,
       deviceName: deviceId, platform: 'darwin', appVersion: '1', lastSeenAt: 0, busy: false } });
+
+  it.each(['presence', 'reverse capability handshake', 'token lookup'] as const)(
+    'cannot restore an expired inbound session when %s runs before the grace timer', async event => {
+      vi.useFakeTimers();
+      const h = makeHarness({ timing, ...continuity, directRuntime: new MemoryDirectRuntime().createRuntime() });
+      const peer = 'viewer';
+      const streamId = 'viewer-stream';
+      const caps = [DEVICE_LINK_CAPABILITY_RELIABLE_TRANSPORT, DIRECT_LINK_CAPABILITY];
+      const tokensAtClose: (symbol | undefined)[] = [];
+      const closePath = vi.fn(() => { tokensAtClose.push(h.client.getInboundSessionToken(peer)); });
+      try {
+        h.client.start();
+        await vi.advanceTimersByTimeAsync(1);
+        h.current().ack();
+        const inbound = establishInboundReliableLink(h, streamId, 1, peer, caps);
+        await vi.advanceTimersByTimeAsync(1);
+        await inbound;
+        const original = h.client.getInboundSessionToken(peer)!;
+        expect(typeof original).toBe('symbol');
+        h.client.attachDirectPath(peer, { send() {}, close: closePath });
+        h.current().emit('close', 1012, 'service restart');
+        expect(h.client.hasOfflineDirectPath(peer)).toBe(true);
+        h.client.connectNow('relay restored', { overrideCongestionCooldown: true });
+        await vi.advanceTimersByTimeAsync(1);
+        h.current().ack();
+        expect(h.client.getInboundSessionToken(peer)).toBe(original);
+
+        const reverse = event === 'reverse capability handshake'
+          ? h.client.openLink(peer, { controllerName: 'host', protocolVersion: 1, appVersion: '1' })
+          : undefined;
+        const reverseId = h.current().sent.find(env => env.kind === 'link-open')?.id;
+        const beforeExpiry = Date.now();
+        vi.setSystemTime(beforeExpiry + DIRECT_PATH_SIGNALING_GRACE_MS + 1);
+        expect(closePath).not.toHaveBeenCalled();
+
+        if (reverse) {
+          expect(reverseId).toBeDefined();
+          h.current().push({ v: PROTOCOL_VERSION, kind: 'link-accept', src: peer, id: reverseId,
+            payload: { appVersion: '1', allowlistHash: 'hash', transportStreamId: streamId, transportBaseSeq: 1, capabilities: caps } });
+          await reverse;
+        } else if (event === 'presence') h.current().push(presence(peer, true));
+        else expect(h.client.getInboundSessionToken(peer)).toBeUndefined();
+
+        expect(closePath).toHaveBeenCalledExactlyOnceWith('link-closed');
+        expect(tokensAtClose).toEqual([undefined]);
+        vi.setSystemTime(beforeExpiry);
+        h.current().push(presence(peer, true));
+        expect(h.client.getInboundSessionToken(peer)).toBeUndefined();
+        expect(h.client.hasDetachedInboundSession(peer, original)).toBe(true);
+        const reopened = establishInboundReliableLink(h, streamId, 1, peer, caps);
+        await vi.advanceTimersByTimeAsync(1);
+        await reopened;
+        const replacement = h.client.getInboundSessionToken(peer);
+        expect(typeof replacement).toBe('symbol');
+        expect(replacement).not.toBe(original);
+        expect(h.client.hasDetachedInboundSession(peer, original)).toBe(false);
+      } finally {
+        h.client.stop();
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it.each(['after deadline', 'before deadline', 'offline', 'revoked', 'idle'] as const)(
     'rechecks the original history reply when presence returns (%s)', async mode => {

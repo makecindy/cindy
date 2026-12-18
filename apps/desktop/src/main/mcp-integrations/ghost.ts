@@ -3184,11 +3184,15 @@ function getCindyGhostsMcpDeps(
         if (!attempt.ok) return attempt.result;
         const stillGranted = assertForgeGrantCurrent(currentAccess);
         if (!stillGranted.ok) return stillGranted;
+        const canonicalSourceDir = currentAccess.allowOutsideWorkdir
+          ? currentAccess.authorizedDir
+          : resolveCanonicalForgeDir(path.resolve(gate.workingDir, dir));
         return {
           ok: true as const,
           packed: attempt.packed,
           iconNote: attempt.iconNote,
           authoring: attempt.authoring,
+          canonicalSourceDir,
           mutationOwner,
           ...(stillGranted.isCurrent
             ? { isCurrent: stillGranted.isCurrent }
@@ -3204,6 +3208,7 @@ function getCindyGhostsMcpDeps(
             packageSha256: createHash('sha256').update(packedAttempt.packed.buf).digest('hex'),
             consentPrompt: installConsentPrompt(),
             mutationOwner: packedAttempt.mutationOwner,
+            canonicalSourceDir: packedAttempt.canonicalSourceDir,
             ...(targetInstanceId !== undefined ? { targetInstanceId } : {}),
             ...(installCopy !== undefined ? { installCopy } : {}),
             ...(namespace !== undefined ? { namespace } : {}),
