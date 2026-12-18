@@ -1016,25 +1016,48 @@ func handoffSnapshot(_ request: [String: Any]) -> [String: Any] {
   }
   return result
 }
+func handoffSecureResult(
+  _ element: AXUIElement?,
+  read: (AXUIElement, String) -> (AXError, CFTypeRef?) = { target, attribute in
+    var value: CFTypeRef?
+    let status = AXUIElementCopyAttributeValue(target, attribute as CFString, &value)
+    return (status, value)
+  }
+) -> [String: Any] {
+  guard var candidate = element else { return ["error": "unavailable"] }
+  for depth in 0..<3 {
+    let (status, value) = read(candidate, kAXSubroleAttribute)
+    switch status {
+    case .success:
+      guard let subrole = value as? String else { return ["error": "unavailable"] }
+      if subrole == "AXSecureTextField" { return ["secure": true] }
+    case .attributeUnsupported, .noValue: break
+    default: return ["error": "unavailable"]
+    }
+    if depth == 2 { break }
+    let (parentStatus, parent) = read(candidate, kAXParentAttribute)
+    if parentStatus == .attributeUnsupported || parentStatus == .noValue { break }
+    guard parentStatus == .success, let next = handoffElement(parent) else { return ["error": "unavailable"] }
+    candidate = next
+  }
+  return ["secure": false]
+}
 func handoffSecureTarget(_ request: [String: Any]) -> [String: Any] {
-  guard let pid = request["pid"] as? Int32 ?? (request["pid"] as? Int).map({ Int32($0) }),
+  let point = request["point"] as? [Double]
+  if request["point"] != nil {
+    guard let point, point.count == 2, point.allSatisfy({ Float($0).isFinite }) else { return ["error": "unavailable"] }
+  }
+  guard let pid = request["pid"] as? Int32 ?? (request["pid"] as? Int).flatMap({ Int32(exactly: $0) }),
     NSRunningApplication(processIdentifier: pid) != nil else { return ["error": "target_gone"] }
   let app = AXUIElementCreateApplication(pid)
   AXUIElementSetMessagingTimeout(app, 0.5)
-  var element: AXUIElement?
-  if let point = request["point"] as? [Double], point.count == 2 {
+  if let point {
     var hit: AXUIElement?
-    if AXUIElementCopyElementAtPosition(app, Float(point[0]), Float(point[1]), &hit) == .success { element = hit }
-  } else {
-    element = handoffElement(handoffAttr(app, kAXFocusedUIElementAttribute))
+    guard AXUIElementCopyElementAtPosition(app, Float(point[0]), Float(point[1]), &hit) == .success
+      else { return ["error": "unavailable"] }
+    return handoffSecureResult(hit)
   }
-  var current = element
-  for _ in 0..<3 {
-    guard let candidate = current else { break }
-    if handoffIsSecure(candidate) { return ["secure": true] }
-    current = handoffElement(handoffAttr(candidate, kAXParentAttribute))
-  }
-  return ["secure": false]
+  return handoffSecureResult(handoffElement(handoffAttr(app, kAXFocusedUIElementAttribute)))
 }
 func handoffWindowList(_ request: [String: Any] = [:]) -> [String: Any] {
   var pids = Set<Int32>()
@@ -1251,6 +1274,51 @@ func handoffAct(_ request: [String: Any]) -> [String: Any] {
   }
 }
 let handoffEditableRoles: Set<String> = ["AXTextField", "AXTextArea", "AXComboBox", "AXSearchField"]
+func desktopFieldWritable(_ element: AXUIElement) -> Bool {
+  if let editable = handoffBool(element, "AXEditable") { return editable }
+  var writable = DarwinBoolean(false)
+  return AXUIElementIsAttributeSettable(element, kAXValueAttribute as CFString, &writable) == .success && writable.boolValue
+}
+func desktopEditableHit(
+  _ hit: AXUIElement, in app: AXUIElement,
+  read: (AXUIElement, String) -> CFTypeRef? = handoffAttr,
+  writable: (AXUIElement) -> Bool = desktopFieldWritable
+) -> Bool? {
+  var item: AXUIElement? = hit
+  for _ in 0..<5 {
+    guard let element = item, read(element, kAXEnabledAttribute) as? Bool != false,
+      let role = read(element, kAXRoleAttribute) as? String else { return false }
+    if handoffEditableRoles.contains(role) || read(element, kAXSubroleAttribute) as? String == "AXSecureTextField" {
+      guard writable(element) else { return false }
+      if let focused = handoffElement(read(app, kAXFocusedUIElementAttribute)) {
+        return CFEqual(focused, element)
+      }
+      return read(element, kAXFocusedAttribute) as? Bool == true ? true : nil
+    }
+    if role == kAXScrollAreaRole || role == "AXWebArea" { return nil }
+    if [kAXButtonRole, "AXLink", kAXWindowRole].contains(role) { return false }
+    item = handoffElement(read(element, kAXParentAttribute))
+  }
+  return false
+}
+func desktopEditableAt(_ x: Float, _ y: Float) -> Bool {
+  guard let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier, pid > 0 else { return false }
+  let app = AXUIElementCreateApplication(pid)
+  AXUIElementSetMessagingTimeout(app, 0.15)
+  guard handoffString(app, kAXRoleAttribute) == kAXApplicationRole else { return false }
+  let system = AXUIElementCreateSystemWide()
+  AXUIElementSetMessagingTimeout(system, 0.15)
+  for delay: useconds_t in [0, 20000, 50000, 90000] {
+    if delay > 0 { usleep(delay) }
+    var hit: AXUIElement?
+    var owner: pid_t = 0
+    guard AXUIElementCopyElementAtPosition(system, x, y, &hit) == .success,
+      let hit, AXUIElementGetPid(hit, &owner) == .success, owner == pid,
+      NSWorkspace.shared.frontmostApplication?.processIdentifier == pid else { return false }
+    if let result = desktopEditableHit(hit, in: app) { return result }
+  }
+  return false
+}
 func handoffPid(_ request: [String: Any]) -> Int32? {
   request["pid"] as? Int32 ?? (request["pid"] as? Int).map({ Int32($0) })
 }
@@ -1522,27 +1590,14 @@ if CommandLine.arguments.count == 2 && CommandLine.arguments[1] == "--lock-scree
   print("locked"); exit(0)
 }
 guard AXIsProcessTrusted() else { print("permission"); fflush(stdout); exit(2) }
+if CommandLine.arguments.dropFirst() == ["--editable-check"] {
+  print("editable-v1"); exit(0)
+}
 if CommandLine.arguments.count == 4 && CommandLine.arguments[1] == "--editable-at" {
   guard let session = ownedConsoleSession(), !(session["CGSSessionScreenIsLocked"] as? Bool ?? false),
     let x = Float(CommandLine.arguments[2]), let y = Float(CommandLine.arguments[3]),
     x.isFinite, y.isFinite else { exit(2) }
-  let system = AXUIElementCreateSystemWide()
-  AXUIElementSetMessagingTimeout(system, 0.25)
-  var hit: AXUIElement?
-  guard AXUIElementCopyElementAtPosition(system, x, y, &hit) == .success else { exit(2) }
-  for _ in 0..<5 {
-    guard let element = hit, handoffBool(element, kAXEnabledAttribute) != false else { break }
-    let role = handoffString(element, kAXRoleAttribute) ?? ""
-    if handoffEditableRoles.contains(role) || handoffIsSecure(element) {
-      let focused = handoffElement(handoffAttr(system, kAXFocusedUIElementAttribute))
-      let editable = (handoffBool(element, "AXEditable") != false) &&
-        (focused.map { CFEqual($0, element) } == true || handoffBool(element, kAXFocusedAttribute) == true)
-      print(editable ? "editable" : "other"); exit(0)
-    }
-    if ["AXButton", "AXLink", "AXWindow", "AXWebArea"].contains(role) { break }
-    hit = handoffElement(handoffAttr(element, kAXParentAttribute))
-  }
-  print("other"); exit(0)
+  print(desktopEditableAt(x, y) ? "editable" : "other"); exit(0)
 }
 if CommandLine.arguments == [CommandLine.arguments[0], "--handoff"] {
   var bytes: [UInt8] = []

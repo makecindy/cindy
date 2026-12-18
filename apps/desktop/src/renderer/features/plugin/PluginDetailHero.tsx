@@ -36,6 +36,7 @@ export interface PluginDetailHeroProps {
   installationPending?: boolean;
   iconContainerRef?: Ref<HTMLSpanElement>;
   iconDataUrl?: string;
+  placeholderIconDataUrl?: string;
   officialCatalog?: boolean;
   onIconLoad?: () => void;
   onIconLoadError?: () => void;
@@ -62,6 +63,7 @@ export function PluginDetailHero({
   installationPending,
   iconContainerRef,
   iconDataUrl,
+  placeholderIconDataUrl,
   officialCatalog,
   onIconLoad,
   onIconLoadError,
@@ -169,6 +171,7 @@ export function PluginDetailHero({
         <div className="plugin-detail-identity-icon">
           <GhostPluginIcon iconId={id} iconName={name} size="detail"
             iconContainerRef={iconContainerRef} iconDataUrl={iconDataUrl}
+            placeholderIconDataUrl={placeholderIconDataUrl}
             officialCatalog={officialCatalog}
             onIconLoad={onIconLoad}
             onIconLoadError={onIconLoadError} />

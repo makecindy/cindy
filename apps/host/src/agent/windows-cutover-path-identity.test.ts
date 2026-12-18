@@ -24,6 +24,7 @@ import {
 } from '../../../desktop/src/main/profileHandoverLauncher.js';
 import { linuxCutoverPaths } from '../../../desktop/src/main/linuxCutoverBinding.js';
 import { writeChecksums } from '../../scripts/host-package-release.js';
+import { stageHostTreeObserver } from '../../scripts/host-package-tree-observer.js';
 import { captureWindowsStartup, openWindowsCutover, verifyWindowsProfileName, type WindowsCutoverPorts } from './windows-production-cutover.js';
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../../..');
@@ -195,6 +196,11 @@ test('G5 multi-process headless real path replacement, symlink, hardlink and man
   fs.writeFileSync(nodeBin, 'node-fixture-bin', { mode: 0o755 });
   fs.writeFileSync(hostEntry, 'export const fixture = true;\n');
   fs.writeFileSync(path.join(resources, 'cindy-source.json'), JSON.stringify({ sourceCommit: commit }));
+  await stageHostTreeObserver({
+    destination: path.join(hostRoot, 'resources', 'native', 'cindy-tree-observer'),
+    platform: process.platform,
+    arch: process.arch,
+  });
   fs.writeFileSync(
     path.join(hostRoot, 'release.json'),
     JSON.stringify({ ...target, commit, runId: '777', modules: process.versions.modules }),

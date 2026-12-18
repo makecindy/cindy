@@ -661,7 +661,7 @@
         "removeAria": "删对 {{name}} 之分享",
         "expandAria": "展 {{name}} 之模型耗用",
         "collapseAria": "收 {{name}} 之模型耗用",
-        "empty": "尚未与人分享。生分享链接遣之，待彼来请、君颔首许之，其名自见于此。",
+        "empty": "尚未分享予人。生链接传之，彼启之即入，汝可随时暂止或除名。",
         "table": {
           "turns": "讯",
           "input": "入",
@@ -705,6 +705,11 @@
         "save": "存备注",
         "saving": "方存备注…",
         "saveFailed": "备注未能存"
+      },
+      "unusedLinks": {
+        "title": "未用之分享链接",
+        "createdAt": "{{time}}所生",
+        "revoke": "撤销"
       }
     },
     "toast": {
@@ -712,11 +717,12 @@
       "rejected": "已拒 {{name}} 之请，链接已废",
       "paused": "已闭对 {{name}} 之分享，方行之差事已止",
       "resumed": "已复对 {{name}} 之分享",
-      "removed": "已删对 {{name}} 之分享"
+      "removed": "已删对 {{name}} 之分享",
+      "linkRevoked": "已撤销分享链接，此链接已废"
     },
     "link": {
       "title": "{{provider}} 分享链接已生",
-      "description": "遣链接予彼，得其请而君许之，分享乃生效",
+      "description": "传此链接予彼，即可阖窗他往；彼启之即入，汝可随时于管理页暂止或除名。",
       "fieldLabel": "分享之链",
       "copy": "录链接",
       "copied": "已录",
@@ -725,10 +731,15 @@
       "expired": "已逾期",
       "regenerateHint": "逾期后可重生",
       "generating": "方生链接…",
-      "back": "归管理页",
+      "back": "毕",
       "regenerate": "重生链接",
       "regenerated": "新链接已生",
-      "copyFailed": "未能录链接，请手选而录之"
+      "copyFailed": "未能录链接，请手选而录之",
+      "validFor24Hours": "二十四时内有效",
+      "expiresInHours": "{{hours}} 时后失效",
+      "expiresInHoursMinutes": "{{hours}} 时 {{minutes}} 分后失效",
+      "revokedStatus": "已撤销，不可复用",
+      "currentBadge": "今链"
     },
     "pairing": {
       "label": "合符码",
@@ -757,9 +768,9 @@
       "factFilesDetail": "由君之差事权柄把关",
       "factPrivacy": "言谈内容与 Agent 所读之文件内容，将经 {{name}} 之机，并存于实际运行差事之机",
       "factPrivacyDetail": "{{name}} 及须许君使用之他机拥有者，仅见君之昵称与头像",
-      "factApproval": "遣请之后，须 {{name}} 许之乃生效",
-      "factApprovalDetail": "{{name}} 可随时闭之或删此分享",
-      "send": "遣请",
+      "factApproval": "受之即入，无需候准",
+      "factApprovalDetail": "{{name}} 可随时暂止或撤此分享",
+      "send": "接受分享",
       "cancel": "罢",
       "waitTitle": "方候 {{name}} 许之…",
       "waitTitleGeneric": "方候彼许之…",
@@ -768,15 +779,15 @@
       "close": "阖窗口",
       "withdraw": "撤其请",
       "withdrawn": "请已撤，链接已废",
-      "doneTitle": "{{name}} 已慨然分享 {{provider}}",
-      "doneTitleGeneric": "彼已慨然应允",
+      "doneTitle": "已入 {{name}} 所享之 {{provider}}",
+      "doneTitleGeneric": "已入此分享",
       "doneDescription": "于模型列表之远程供方中，可寻得「{{label}}」。",
       "doneDescriptionGeneric": "于模型列表之远程供方中，可寻得之。",
       "newTask": "新开差事",
       "later": "容后再览",
       "usedTitle": "此分享链接已失效",
-      "usedDescription": "链接仅可用一次，生后 5 分钟内有效。此链接已用或已逾期，请联系 {{name}} 重生链接。",
-      "usedDescriptionGeneric": "链接仅可用一次，生后 5 分钟内有效。此链接已用或已逾期，请联系分享者重生链接。",
+      "usedDescription": "链接仅可用一次，且生后二十四时内有效。恐已用、已撤或已逾期，请联系 {{name}} 另生新链接。",
+      "usedDescriptionGeneric": "链接仅可用一次，且生后二十四时内有效。恐已用、已撤或已逾期，请联系分享者另生新链接。",
       "selfTitle": "此乃君自家之供方",
       "selfDescription": "君之他机可径用之，无须申请。",
       "memberTitle": "君已在用此分享",
@@ -817,7 +828,7 @@
       "left": "已退 {{name}} 所分享之 {{provider}}",
       "pasteDialog": {
         "title": "入分享链接",
-        "description": "将彼所遣之供方分享链接贴于此，览其说明而后定是否申请。",
+        "description": "将所获供应商分享链接粘贴于此，览明之后再定受否。",
         "label": "分享之链",
         "placeholder": "贴链接于此",
         "empty": "请先贴分享链接",
@@ -1484,6 +1495,8 @@
     "privacyActive": "隐私画面已启。有人于机前点按或按键，先问断连与否。",
     "privacyStarting": "正启隐私画面",
     "privacyStartFailed": "未能确知诸屏皆蔽，已断连。请察彼机版本及权限。",
+    "privacyStartUnsupported": "彼机暂不支连前启隐私画面，已断连。",
+    "privacyConnectWithoutHint": "欲保现场隐密，宜续断连；若闭隐私画面而连，彼机屏幕于现场可见。",
     "privacyStartTimeout": "久候隐私画面之应而未至，已断连。",
     "connectWithoutPrivacy": "停用隐私画面并连接",
     "privacyFailed": "未能启隐私画面，机屏或仍可见。",
@@ -1603,7 +1616,7 @@
     "REMOTE_AGENT_DEVICE_UNREACHABLE": "模型未易：当运行 Agent 之机暂连不上。确认其在线并许远程控制，而后再试。",
     "REMOTE_AGENT_MODEL_UNAVAILABLE": "模型未易：彼机无此模型，或未对此供方启「许远程调用」。请易一模型。",
     "PROVIDER_SHARE_LINK_USED": "此分享链接已用。链接仅可用一次，请联系分享者另生新链接。",
-    "PROVIDER_SHARE_LINK_EXPIRED": "此分享链接已逾期。链接生后 5 分钟内有效，请联系分享者另生新链接。",
+    "PROVIDER_SHARE_LINK_EXPIRED": "此分享链接已逾期。链接生后二十四时内有效，请联系分享者另生新链接。",
     "PROVIDER_SHARE_SELF": "此乃君自家之供方，君之他机可径用之。",
     "PROVIDER_SHARE_ALREADY_MEMBER": "君已在用此分享，无须再请。",
     "PROVIDER_SHARE_IDENTITY_INVALID": "不能核实名籍身分。请重新登门而后再试。",
@@ -2244,6 +2257,7 @@
       "footnote": "初版仅支持 SSH 连接管理；于远程行 Agent 之能，将于后续版本增之。",
       "viaAuth": "经 {{label}} 认证",
       "managedAliasConflict": "此 SSH 别名在 Cindy 管理的配置和外部配置中均有定义。连接信息为只读，无法在此移除该主机。",
+      "clientModeHint": "客户端模式下，不可增、改、删主机。",
       "readOnlyFromSshConfig": "连接信息出自 SSH 设置",
       "importedAgentHint": "由本机 SSH 密钥代理（ssh-agent）验身。终端 ssh 虽可通，未必代理已备。",
       "agentError": {
@@ -2585,6 +2599,10 @@
           "wordmark": "Cindy 字标",
           "mark": "Cindy 符记"
         }
+      },
+      "liveView": {
+        "label": "直播之窗",
+        "hint": "另启一窗，惟可阅览。侧栏及未发之稿皆随之而显，开播前宜察有无私隐。"
       },
       "sidebarAndPanels": "侧栏与面板",
       "themeLabel": "主题",
@@ -3223,6 +3241,18 @@
       "description": "此应用与所纳 Agent 之运行版本。",
       "appVersionLabel": "应用版号",
       "desktopClientVersionLabel": "桌面端版本",
+      "checkForUpdates": {
+        "button": "察新版",
+        "checking": "察验中…",
+        "downloading": "后台取新中",
+        "downloadingProgress": "后台取新中 {{progress}}%",
+        "ready": "新版已就",
+        "tooltip": "即刻察验可有新版",
+        "downloadingTooltip": "新版方于后台取之，毕后可于主界面重启更新",
+        "downloadingTooltipVersion": "新版 {{version}} 方于后台取之，毕后可于主界面重启更新",
+        "readyTooltip": "新版已就，可于主界面重启以竟更新",
+        "readyTooltipVersion": "新版 {{version}} 已就，可于主界面重启以竟更新"
+      },
       "hostVersionLabel": "后台服务的 {{name}} 版本",
       "hostHarnessUpdateUnavailable": "引擎由 Cindy 后台服务更新，此版暂不能经窗口更新。",
       "claudeCodeVersionLabel": "Claude Code 版号",
@@ -5339,7 +5369,7 @@
           "not-found": "未见此模型，请核库名或链接。",
           "unauthorized": "此模型须登录 Hugging Face 方可取下。",
           "refused": "此机模型服务连之不通，请确认 Ollama 已启动。",
-          "generic": "模型取下未成"
+          "generic": "模型未得。请察网络与磁盘余量，再试。"
         },
         "added": "已纳入 Cindy",
         "status": {
@@ -7923,6 +7953,8 @@
           "unlink": "解绑企业微信",
           "unlinkConfirmTitle": "解绑企业微信（组织）乎？",
           "unlinkConfirmDescription": "解绑之后，企业微信不能再向此台设备派讯；本地之案与他渠道不受影响。",
+          "pluginLabel": "吾之文书、日程 · 企业微信法器",
+          "pluginOpen": "启",
           "status": {
             "checking": "方察服务器支持…",
             "unavailable": "此服务器尚未开放",
@@ -10405,7 +10437,7 @@
         "hostTools_terminal": "终端与命令",
         "codeDetailFiles": "法器页面仍隔离；所许文件之操作，由 Cindy 于君亲择目录内行之。",
         "hostTools_discovery": "察宿主之能",
-        "hostTools_discoveryDetail": "惟得察执行之机所供服务，及本法器所声明、所获准之工具组。不得借此装卸、停用他法器，亦不得夺其所许。",
+        "hostTools_discoveryDetail": "惟得察执行之机所供服务、同帐诸机之名号、标识、在线及远控可否，及本法器所声明、所获准之工具组。不得借此装卸、停用他法器，亦不得夺其所许。",
         "hostTools_browser": "御浏览器",
         "hostTools_browserDetail": "得读写 Cindy 所择浏览器之网页。亦得改用「吾之浏览器」，访其中已登录之页，并上传文件。",
         "hostTools_computer": "御本机",
@@ -12745,8 +12777,10 @@
     },
     "updateCheckToast": {
       "alreadyLatest": "哼，已是新版矣。",
-      "downloading": "方取新版，请稍候…",
-      "ready": "新版已就，点侧边栏以竟更新，乘风而上。",
+      "downloading": "已得新版，方于后台取之，毕后可于主界面重启更新",
+      "downloadingVersion": "已得新版 {{version}}，方于后台取之，毕后可于主界面重启更新",
+      "ready": "新版已就，可于主界面重启以竟更新",
+      "readyVersion": "新版 {{version}} 已就，可于主界面重启以竟更新",
       "manifestFailed": "查更新未成，请检查网络",
       "downloadFailed": "新版下载未成，稍后再试",
       "manualDownload": "于应用程序内下载，再择重新启动之时。唯系统 .deb 安装需系统密码。"
@@ -13744,6 +13778,7 @@
       "showLess": "收",
       "doneCount_other": "已毕 {{count}}",
       "recentTasks": "近日差事",
+      "activeTasksHint": "览果不竟差事",
       "unread": "未读之果",
       "outputs": "所出",
       "outputMeta": "{{time}} · {{task}}",
@@ -14719,6 +14754,10 @@
         "reactionCount": "{{emoji}} · {{count}} 人应之",
         "reactionTotal": "{{emoji}} · 凡应 {{count}} 次",
         "reactionWho": "{{emoji}} · {{count}} 人应之：{{names}}",
+        "reactionPeople_other": "{{count}} 人应",
+        "reactorsShown_other": "列 {{count}} 人",
+        "reactorsRemaining_other": "另有 {{count}} 人",
+        "reactorsLoadFailed": "暂不可阅名录",
         "reactorSelf": "君",
         "reactorFormer": "{{name}}（已不在群中）",
         "reactorsUnavailable_one": "另有 {{count}} 位成员之信息暂不可得",
@@ -15366,6 +15405,7 @@
       "loadFailed": "未能读云端言谈",
       "reload": "重读言谈",
       "loadOlder": "载更早之讯",
+      "earlierOfflineNote": "前事存于云端，联网乃可览",
       "unknownDevice": "另一机",
       "loadingDevices": "方读机之名录…",
       "devicesFailed": "未能读机之名录",
@@ -15990,6 +16030,7 @@
       "needsYou": "待君裁夺",
       "inProgress": "方行",
       "openInMain": "于主堂启之",
+      "canContinue": "可续",
       "prevTask": "前一务",
       "nextTask": "后一务",
       "summaryNeedsYou_other": "待裁 {{count}} 事",
@@ -17897,7 +17938,9 @@
       "holdAction": "暂止发送",
       "releaseHoldAction": "续发送",
       "heldRowLabel": "自此暂止",
-      "heldHint": "此条及后续暂不发送，当前任务照常完成"
+      "heldHint": "此条及后续暂不发送，当前任务照常完成",
+      "heldStatus": "已暂止",
+      "heldMessageHint": "唯此条暂不发送，余者依序照发"
     },
     "newChatView": {
       "missing": {
@@ -18846,11 +18889,7 @@
       "aria": "问目导览",
       "jumpAria": "至第 {{index}} 问：{{preview}}",
       "attachmentOnly_one": "附卷 {{count}} 件",
-      "attachmentOnly_other": "附卷 {{count}} 件",
-      "hiddenEarlierOwn_one": "其前尚有汝 {{count}} 问",
-      "hiddenEarlierOwn_other": "其前尚有汝 {{count}} 问",
-      "hiddenEarlier_one": "其前尚有 {{count}} 问",
-      "hiddenEarlier_other": "其前尚有 {{count}} 问"
+      "attachmentOnly_other": "附卷 {{count}} 件"
     },
     "messageActionBar": {
       "copy": "录此讯",
@@ -19026,6 +19065,7 @@
       "gatewayProxyTokenInvalid": "Cindy AI 凭据已失效。请点「再试」。若仍未成，请辞出后重新登录",
       "gatewayProxyTokenInvalidNoRetry": "Cindy AI 凭据已失效。若此后仍未成，请辞出后重新登录",
       "modelAccessDenied": "今所用模型供方账号无权用此型。请更他型，或向供方核权",
+      "claudeRefusalFallbackUnavailable": "原模型之答为安全之策所阻。Claude Code 自动复试，供方无备用模型可用。",
       "providerSafetyRefusal": "模型供方之安策阻此覆。可修所请，或易他模型复试",
       "switchModelAndRetry": "易模型复试",
       "switchModelAndRetryTitle": "择他模型复试此轮",
@@ -20132,7 +20172,9 @@
       "connectionAdded": "「{{label}}」连接地址已增"
     },
     "ghostPreview": {
-      "opened": "启一先览之页"
+      "opened": "启一先览之页",
+      "remoteExpiredTitle": "预览已失效",
+      "remoteExpiredBody": "归对话中，复点法器卡片之钮。"
     },
     "sessionLoading": "差事方载",
     "sideChat": {
@@ -20229,6 +20271,7 @@
       "limitedUntil": "此差事所用订阅账号，用量已尽，预计 {{resetAt}} 重设。可待重设后再试，或另选模型来源。",
       "loginRequired": "此差事所用订阅账号需要重新登录。请在执行差事的电脑上重新登录该账号，再重试。",
       "verificationRequired": "此差事所用 Google 账号需要验证。请在浏览器中以该账号登录 Google 完成验证，再重试；亦可在模型供应商设置中改用他号。",
+      "sourceUnavailable": "此模型来源不可用。请另择一源，或稍后再试。",
       "licenseRequired": "此差事所用 Google 账号无此服务之许可。公司或学校之号，请告管理员分配许可；私人之号，请将 Antigravity 更至最新版并重新登录，再重试。亦可在模型供应商设置中改用他号。",
       "signingIn": "此差事所用订阅账号正在登录，请完成登录后重试。",
       "unavailable": "此差事所系订阅账号，无法用于本次请求。请于执行差事的电脑检查模型供方的账号设置，或另选模型来源。",
@@ -24504,8 +24547,44 @@
       }
     },
     "teamView": {
+      "existingEdit": {
+        "contextConfirmationRequired": "新模型之上下文窗口较小。请入此成员差事更换模型，所改已留。",
+        "runtime": "运行之设",
+        "saveRuntime": "存运行之设",
+        "savePermission": "存权限",
+        "effective": "已生效",
+        "deferred": "下次发送乃生效",
+        "leadReadOnly": "Lead 所在之机不能连，暂不能更改成员身份。",
+        "leadUnsupported": "Lead 所在之机的 Cindy 版本尚不能更改成员身份。",
+        "loading": "正读取成员任务之设…",
+        "unknownDevice": "未得成员所在之电脑。",
+        "offline": "不能连接成员所在之电脑。",
+        "scope": "任务归属未明，或已归档、由共享访问、经 SSH 运行。",
+        "unsupported": "成员电脑之版本未能更改此设。",
+        "loadFailed": "未能读取成员任务之设。",
+        "switchUnsupported": "成员电脑未能切换引擎。",
+        "engineHint": "易引擎或致重启。任务、消息、目录仍存，后台进程及旧引擎上下文或失。",
+        "partial": "仅存部分运行之设。请阅现设再试。",
+        "fullAccessInlineHint": "既易其权限，方运行之 Codex 或 Claude 即准待批诸请。",
+        "title": "修旧成员",
+        "details": "成员详情",
+        "unsaved": "未存",
+        "readOnly": "可阅",
+        "companionHint": "此仅修团队之录，同伴档名与主谈仍旧。",
+        "unsavedMember": "「{{name}}」之改尚未存。",
+        "finishBeforeAdding": "请先存或弃「{{name}}」之更改，再添新员。",
+        "leaveHint": "「{{name}}」之更改未存，何以处之？",
+        "leaveSettingsHint": "「{{name}}」有未存之更。宜先各存其更于本栏，或弃之。",
+        "continue": "续修",
+        "discard": "弃改",
+        "saveIdentity": "存其身份",
+        "fixed": "既立不可更改",
+        "worktree": "Worktree",
+        "pending": "待添",
+        "editAction": "修成员"
+      },
       "returnToCanvas": "返回画布",
-      "appendTitle": "为团队增员",
+      "appendTitle": "团队之员",
       "alreadyOnTeam": "已在团队",
       "existingCount_other": "已有 {{count}} 人",
       "appendCount_other": "待增 {{count}} 人",
@@ -24698,6 +24777,8 @@
       "remoteCompanionHint": "将在「{{device}}」以此同伴身行之，沿用彼机所存记忆、Skill 与模型之设。"
     },
     "rolePill": {
+      "focusSyncPending": "方同步",
+      "focusSyncFailed": "远端未应，尚难确认「{{name}}」已醒。",
       "unread": "新报未读",
       "identifier": "Worker 识别码",
       "copyIdentifier": "录 Worker 识别码",
@@ -27907,7 +27988,18 @@
         "off": "不留 (0%)",
         "option": "留 {{percent}}%",
         "optionRecommended": "留 {{percent}}%（荐）",
-        "summary": "留 ≥{{percent}}%"
+        "summary": "留 ≥{{percent}}%",
+        "hintOff": "订阅配额未尽则不避让 · 按量计费者不在此限",
+        "hintActive": "订阅余量 ≤ {{percent}}% 时止用此源 · 按量计费者不在此限",
+        "rangeError": "须入 0–99 整数，100% 将尽止诸订阅源",
+        "presetOff": "不留",
+        "presetRecommended": "{{percent}}% 荐",
+        "customBadge": "自定 · {{percent}}%",
+        "decrease": "减 1%",
+        "increase": "增 1%",
+        "sliderAria": "最低留额滑尺",
+        "presetsAria": "常用留额档位",
+        "scaleOff": "0%（不留）"
       },
       "newRoute": "立新路",
       "newRouteName": "新路",
@@ -28600,5 +28692,137 @@
     "routeBrowserXvfbHint": "请以 DISPLAY {{display}} 启无头览器而附此虚屏。",
     "routeBrowserMissing": "未见运行中之 Cindy 托管览器，请先启之。",
     "permissionRequired": "请于系统设置授辅助功能权，俾移窗而不夺焦点。"
+  },
+  "peerInbox": {
+    "messageSource": "{{name}} 之 Cindy 所致",
+    "messageSourceUnnamed": "Cindy 之讯一则",
+    "title": "讯",
+    "taskTitle": "{{name}} 之讯",
+    "bell": {
+      "new": "有新讯至"
+    },
+    "list": {
+      "open": "未理",
+      "done": "已理",
+      "emptyTitle": "尚无讯",
+      "emptyHint": "同事与友人之 Cindy 所致讯，皆见于此。"
+    },
+    "summary": {
+      "ask": "书至候君裁夺",
+      "scheduled": "每 {{n}} 分一理",
+      "now": "书至即理"
+    },
+    "status": {
+      "recalled": "彼已撤回",
+      "working": "Cindy 方理之",
+      "requested": "即将理之",
+      "requestedOn": "候 {{device}} 理之",
+      "failed": "理之未成，候君裁夺",
+      "capped": "此一时辰自理已满，候君裁夺",
+      "ask": "候君裁夺",
+      "scheduled": "候定时而理",
+      "now": "候理",
+      "replied": "已复",
+      "noReply": "已理，无须复",
+      "manual": "已标为已理"
+    },
+    "request": {
+      "status": "欲与君为友",
+      "body": "{{name}} 欲与君为友。君若允之，彼之 Cindy 即可致书于君。",
+      "accept": "允",
+      "decline": "辞"
+    },
+    "detail": {
+      "mine": "吾之 Cindy",
+      "handle": "令 Cindy 理之",
+      "handleOn": "于 {{device}} 理之",
+      "markDone": "标为已理",
+      "markOpen": "标为未理",
+      "openTask": "启差事",
+      "recalled": "此书已为彼撤回。"
+    },
+    "note": {
+      "person": "付与 Cindy 后，入 {{name}} 之差事而理。",
+      "message": "付与 Cindy 后，为此书另开一差事。"
+    },
+    "arrival": {
+      "label": "书至",
+      "ask": "由吾裁夺",
+      "scheduled": "定时而理",
+      "now": "即刻理之",
+      "default": "从常例（{{value}}）"
+    },
+    "settings": {
+      "title": "讯之设",
+      "receive": "纳讯",
+      "modeLabel": "来书何以接",
+      "device": "理书之机",
+      "thisDevice": "此机",
+      "otherDevice": "他机",
+      "useThis": "改用此机",
+      "every": "间隔",
+      "minutes": "{{n}} 分",
+      "cap": "每人自理之限",
+      "capValue": "每时辰 {{n}} 次",
+      "hint": "唯此机理书，欲易之须君亲为。每人可另设书至后如何。"
+    },
+    "mode": {
+      "person": "一人一差事",
+      "personHint": "来者各开一差事，其后皆入此",
+      "message": "一书一差事",
+      "messageHint": "每书另开差事"
+    },
+    "welcome": {
+      "title": "启用讯",
+      "body": "启用后，同事与友人之 Cindy 可致书于君。书至先存，候君裁夺，唯此机理之。",
+      "enable": "启用",
+      "hint": "其后可于讯页右上更之。"
+    },
+    "unavailable": {
+      "title": "讯暂不可用",
+      "body": "请登入 Cindy 账号并通网络后再试。"
+    },
+    "people": {
+      "title": "人",
+      "add": "添人",
+      "search": "寻同事",
+      "friends": "友人",
+      "pending": "候彼允之",
+      "colleagues": "同事",
+      "emptyTitle": "尚无可通讯之人",
+      "emptyHint": "以名帖码付之，或贴彼之名帖码以添人。",
+      "receiving": "已纳讯",
+      "notReceiving": "尚未纳讯",
+      "send": "令 Cindy 致书",
+      "remove": "除友",
+      "removeConfirm": "确除",
+      "recent": "近日往来",
+      "noRecent": "尚无往来",
+      "back": "归讯",
+      "sendDraft": "致 {{name}} 一封 Cindy 讯："
+    },
+    "add": {
+      "myCode": "吾之名帖码",
+      "copy": "抄录",
+      "copied": "已抄录",
+      "theirCode": "彼之名帖码",
+      "find": "寻之",
+      "request": "请为友",
+      "requested": "已请，候彼允之",
+      "already": "君与彼已可互致讯",
+      "self": "此乃君之名帖码",
+      "notFound": "未见此名帖码",
+      "hint": "以名帖码付之，彼请后君于讯中允之。"
+    },
+    "error": {
+      "UNAVAILABLE": "讯暂不可用",
+      "RATE_LIMITED": "操之过频，稍后再试",
+      "NOT_FOUND": "此物已不存",
+      "CONFLICT": "已理过矣",
+      "NOT_HANDLING_DEVICE": "此机非理书之机",
+      "DEVICE_REQUIRED": "此机尚不能理书",
+      "OFFLINE": "网络不通，稍后再试",
+      "FAILED": "未成，稍后再试"
+    }
   }
 }

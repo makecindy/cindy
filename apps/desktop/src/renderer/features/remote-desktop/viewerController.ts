@@ -10,6 +10,7 @@ import {
   RemoteDesktopAutoVideoRoute,
   remoteDesktopAttemptEndReason,
   remoteDesktopFailureKey,
+  isRemoteDesktopPrivacyStartUnsupported,
   isDesktopInput,
   isRemoteDesktopChannelRequest,
   parseRemoteDesktopChannelReply,
@@ -57,6 +58,7 @@ export interface ViewerSnapshot {
   target: RemoteViewerState['target'];
   status: string;
   error: string | null;
+  privacyStartUnsupported?: boolean;
   controlling: boolean;
   controlPending: boolean;
   caps: RemoteDesktopCapabilities | null;
@@ -165,6 +167,7 @@ export class DesktopViewerController {
     target: null,
     status: 'connecting',
     error: null,
+    privacyStartUnsupported: false,
     controlling: false,
     controlPending: false,
     caps: null,
@@ -189,6 +192,7 @@ export class DesktopViewerController {
   private opening = false;
   private windowsDesktop = false;
   private privacyRequired = false;
+  private privacyConfirmed = false;
   private protectedDesktop = false;
   private epoch = 0;
   private resuming = false;
@@ -325,7 +329,13 @@ export class DesktopViewerController {
   }
   private publish(patch: Partial<ViewerSnapshot>): void {
     const previousBudget = connectionBudget(this.state.caps);
-    this.state = { ...this.state, ...patch };
+    this.state = {
+      ...this.state,
+      ...patch,
+      ...('error' in patch && !('privacyStartUnsupported' in patch)
+        ? { privacyStartUnsupported: false }
+        : {}),
+    };
     const budget = connectionBudget(this.state.caps);
     if (budget !== previousBudget && this.connectionTimer !== null) {
       clearTimeout(this.connectionTimer);
@@ -440,6 +450,13 @@ export class DesktopViewerController {
     if (this.scope.target?.deviceId !== scope.target?.deviceId) {
       this.windowsDesktop = false;
       this.privacyRequired = false;
+      this.privacyConfirmed = false;
+    } else if (
+      this.scope.target?.handoff !== scope.target?.handoff ||
+      this.scope.target?.screen?.id !== scope.target?.screen?.id ||
+      (scope.active && scope.resume !== true)
+    ) {
+      this.privacyConfirmed = false;
     }
     this.scope = scope;
     this.videoRoute.restart();
@@ -584,6 +601,8 @@ export class DesktopViewerController {
       if (epoch !== this.epoch) return;
       if (this.pendingDisplayId && lease.display.id !== this.pendingDisplayId)
         throw new Error('DESKTOP_DISPLAY_MISSING');
+      if (this.protectedDesktop && lease.privacyActive === true) this.privacyConfirmed = true;
+      else if (!this.protectedDesktop) this.privacyConfirmed = false;
       if (skipResolution) this.rememberedLease = lease.lease;
       this.publish({
         caps,
@@ -664,6 +683,10 @@ export class DesktopViewerController {
       (/DESKTOP_(VIEW_ONLY|INPUT_(BUSY|UNAVAILABLE|TIMEOUT))/.test(code)
         ? 'controlUnavailable'
         : null);
+    const privacyStartUnsupported =
+      blocked === 'privacyStartFailed' &&
+      isRemoteDesktopPrivacyStartUnsupported(error) &&
+      !this.privacyConfirmed;
     const stopped = code === 'DESKTOP_STOPPED' || this.hasPresentedFrame;
     const reconnecting = blocked === null;
     this.cancel(
@@ -678,6 +701,7 @@ export class DesktopViewerController {
       this.publish({
         status: stopped ? 'stopped' : 'disconnected',
         error: blocked,
+        privacyStartUnsupported,
       });
       return;
     }
@@ -945,6 +969,7 @@ export class DesktopViewerController {
         if (epoch !== this.epoch || this.disposed) return;
         if (value?.privacyScreen !== patch.privacyScreen) throw new Error('DESKTOP_PRIVACY_UNAVAILABLE');
         this.privacyRequired = value.privacyScreen;
+        if (!value.privacyScreen) this.privacyConfirmed = false;
         this.publish({ preferences: value, controlPending: false });
         this.opening = false;
         this.retry();

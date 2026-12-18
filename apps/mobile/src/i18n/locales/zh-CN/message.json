@@ -156,6 +156,8 @@
     "remoteStopUnreachable": "远程电脑暂时无法响应，后台任务没有停止，请稍后重试"
   },
   "renderer": {
+    "sourcePeer": "{{name}} 的 Cindy 发来",
+    "sourcePeerUnnamed": "一条 Cindy 消息",
     "sourceLocalApp": "由本机应用「{{name}}」发送",
     "sourceLocalAppId": "应用 ID：{{id}}",
     "failedSamplingAttempt": "此回复未完成，内容仅供参考。",
@@ -433,6 +435,10 @@
     "moveUp": "提前一位",
     "moveDown": "延后一位",
     "cancelSend": "取消发送",
+    "hold": "暂停发送",
+    "releaseHold": "继续发送",
+    "held": "已暂停",
+    "heldCount": "{{n}} 条已暂停，点消息下方的「已暂停」可继续发送",
     "collapseQueued": "收起排队消息",
     "expandRemainingQueued": "展开剩余 {{n}} 条排队消息",
     "collapse": "收起",
@@ -567,7 +573,8 @@
       "syntheticHint": "这是系统自动生成的指令，可以取消，但不能编辑或插话发送。",
       "steeringHint": "插话正在发送到当前这一轮，暂时不能编辑或移动。",
       "editHint": "这条消息正在编辑中，电脑端会暂停自动发送。",
-      "interactionHint": "队列正在被排序或其它交互锁定，暂时不能编辑。"
+      "interactionHint": "队列正在被排序或其它交互锁定，暂时不能编辑。",
+      "heldSteerDisabled": "这条已暂停，先继续发送再插话。"
     }
   },
   "payloadPresentation": {
@@ -649,6 +656,7 @@
     "sendTextUnavailable": "无法生成要发送的消息。",
     "sendFailed": "消息未提交，已保留填写内容",
     "playVideo": "播放视频",
+    "switchToOriginalVideo": "当前为流畅预览，播放原画",
     "downloadVideo": "下载视频",
     "openVideoSource": "打开原视频",
     "calculationUnavailable": "此项暂时无法计算。",

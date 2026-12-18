@@ -30,6 +30,7 @@ import { deviceName } from '../device-link/deviceName';
 import { randomUUID } from 'node:crypto';
 import { permissionModeOrAsk } from '@cindy/maker-shared/permission-mode';
 import { gateBuiltinMcpProviders } from './provider-gate.js';
+import { isFrozenMcpServerAllowed } from './codexBuiltinToolPolicy.js';
 import { createIMessageMcpServer } from './imessageMcpServer';
 import { resolveIMessageLaneScope } from '../im/imessage/laneScope';
 import { createDiscordMcpServer } from './discordMcpServer';
@@ -50,6 +51,8 @@ import { manageAppSettings } from '../app-settings/sections.js';
 import { importThemePackageFromTask } from '../local-themes/agent.js';
 import { manageAppModels } from '../app-settings/models.js';
 import { runProviderReadRequest } from './providerReadTools.js';
+import { getAppCapabilities } from '../appCapabilities.js';
+import { createDesktopHostDevicesReader, isHostDevicesSessionBlocked, type HostDeviceDirectorySnapshot } from './historyDevices.js';
 import { runProviderSharingRequest } from './providerSharingTools.js';
 import { runProviderSettingsRequest } from './providerSettingsTools.js';
 import { handleProviderManagementRequest } from '../provider-group/management.js';
@@ -74,6 +77,14 @@ import { movedTaskRejection } from '../task-migration/moveFence.js';
 import { readDeviceLinkSettings, readLastKnownDeviceNames } from '../device-link/settings-store.desktop.js';
 import { aiVirtualDisplay } from '../ai-virtual-display/index.js';
 import { setTaskActionLeaseTransport } from '../maker-ipc/remoteTaskActionReceipt.js';
+import { createBotDmThreadToolCallbacks } from '../localDb/botDmThreadToolCore.js';
+import { createBotPermissionSync } from '../maker-ipc/botPermissionSyncCore.js';
+import { getMakerIfReady } from '../maker-host/index.js';
+import { readEffectiveBotPrimaryRoute } from '../maker-host/bot-model-chain-settings-store.js';
+import { broadcastMessageRow } from '../localDb/ipc/messages.js';
+import { broadcastSessionPatched } from '../localDb/ipc/sessions.js';
+import { emitSessionCreated } from '../localDb/ipc/sessionCreatedBroadcast.js';
+import { isHostClientMode } from '../host-client-mode.js';
 import { buildHistorySessionDeepLink } from '../deepLink.js';
 import { activeCompanionCloud } from '../companion-cloud/runtime.js';
 import { getResolvedMainLocale, t } from '../i18n.desktop.js';
@@ -136,6 +147,8 @@ import {
   createImOutboundMcpServer,
 } from './imOutboundMcpServer.js';
 import { createDesktopImOutboundAdapter } from './imOutboundAdapters.js';
+import { readDesktopPeerInbox } from '../peer-inbox/peerInbox.desktop.js';
+import { createPeerOutbound } from '../peer-inbox/peerInboxOutboundCore.js';
 import { compressInlineImage } from './inlineImageCompressor.js';
 import { createTelegramBotMcpServer } from './telegramBotMcpServer.js';
 import { renderHtmlToPdf } from '../doc-tools/htmlPdfRenderer.js';
@@ -342,7 +355,9 @@ export interface DesktopMcpProvidersDeps {
   getLocalDeviceId?: () => string | null;
   captureRemoteControlTargetAccess?: (deviceId: string) => () => void;
   captureSharedTaskCommand?: (sessionId: string, assertCurrent: () => void) => (command: import('@cindy/device-link').SharedTaskHostCommand) => Promise<unknown>;
-  machineDirectory?: Pick<MachineDirectoryDeps, 'listDevices' | 'invokeStatus'>;
+  machineDirectory?: Pick<MachineDirectoryDeps, 'listDevices' | 'invokeStatus'> & {
+    listDeviceDirectory?: () => Promise<HostDeviceDirectorySnapshot>;
+  };
   getLiveSessionGrantState?: (
     sessionId: string,
     sessionInstanceId: string,
@@ -876,6 +891,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       ...getBrowserMcpDeps(),
       renderHtmlScreenshot,
       writeRenderOutput: writeHostOutput,
+      pluginMarketSearchAvailable: (ctx) => isFrozenMcpServerAllowed(ctx?.vendorOptions, 'cindy'),
     },
     computer: getComputerMcpDeps({
       isComputerUseEnabled: (context) =>
@@ -1292,7 +1308,30 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           }, assertCurrent);
         }),
       },
-      hostServices: createHostServiceToolExecutor(hostServiceCatalog, { pluginCall: getPluginHostToolCaller, getGhost: findGhostForInstanceId }),
+      hostServices: createHostServiceToolExecutor(hostServiceCatalog, {
+        pluginCall: getPluginHostToolCaller,
+        getGhost: findGhostForInstanceId,
+        listDevices: createDesktopHostDevicesReader({
+          withAccountDataAccess,
+          isSharedSessionBlocked: (sessionId) => {
+            const lane = readChannelToolScope({
+              sessionId,
+              sessionInstanceId: getTaskActionSession(sessionId)?.instanceId,
+            });
+            return isHostDevicesSessionBlocked({
+              sharedTaskActive: isSessionSharedTaskActive(sessionId),
+              sharedGuestTurnActive: isSharedGuestTurnActive(sessionId),
+              accountScopedInput: hasAccountScopedInput(sessionId, lane) && isActiveInputAccountScoped(sessionId),
+              channelRequesterIsOwner: lane?.requesterIsOwner,
+            });
+          },
+          canUseDeviceLink: () => getAppCapabilities().canUseDeviceLink,
+          isBoundaryPending: isAppSessionBoundaryPending,
+          listDeviceDirectory: deps.machineDirectory?.listDeviceDirectory,
+          listDevices: deps.machineDirectory?.listDevices,
+          captureRemoteAccess: deps.historyRemote?.captureAccess,
+        }),
+      }),
       hostDiagnostics: {
         getPluginRuntimeStatus: async ({ device, pluginId }, context) => {
           if (getPluginHostToolCaller()) {
@@ -2343,6 +2382,33 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           return svc.listAgents(callerSessionId);
         },
       },
+      botDmThreads: createBotDmThreadToolCallbacks({
+        capture(context) {
+          const id = context.sessionId;
+          if (!id) return;
+          const owner = activeOwnerScopeKey();
+          const input = getTaskActionInputState(id);
+          const ownerCurrent = () => !isHostClientMode() && !isAppSessionBoundaryPending() && owner === activeOwnerScopeKey();
+          const current = () => {
+            const live = getTaskActionInputState(id);
+            return ownerCurrent() && live.key === input.key && live.boundary === input.boundary &&
+              getTaskActionSession(id)?.instanceId === context.sessionInstanceId && isActiveInputAccountScoped(id) &&
+              !isSessionSharedTaskActive(id) && !isSharedGuestTurnActive(id);
+          };
+          if (!current()) return;
+          return {
+            assertOwnerCurrent() { if (!ownerCurrent()) throw new Error('Private conversation owner changed'); },
+            assertCurrent() { if (!current()) throw new Error('Private conversation caller changed'); },
+          };
+        },
+        createPorts: guard => ({
+          ...createBotPermissionSync({ getMakerIfReady: () => getMakerIfReady(), broadcastSessionPatched }, { guard }),
+          userDataDir: ownerScopedUserDataPath(),
+          readPrimaryRoute: config => readEffectiveBotPrimaryRoute(config),
+          onAnchor: message => broadcastMessageRow(message.sessionId, message),
+          onCreated: id => emitSessionCreated(id),
+        }),
+      }),
       ...(deps.machineDirectory ? { machines: {
         requestRemoteControl: async ({ callerSessionId, deviceId, purpose }: { callerSessionId: string; deviceId: string; purpose: string }) => {
           if (isSessionSharedTaskActive(callerSessionId) || isAppSessionBoundaryPending()) {
@@ -3090,11 +3156,12 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
   });
 
   const desktopImOutboundAdapter = createDesktopImOutboundAdapter(outboundFetch);
+  const peerOutbound = createPeerOutbound(readDesktopPeerInbox);
   gated.push({
     name: 'cindy_im',
     capability: {
       title: 'IM Messaging',
-      description: 'Unified cross-platform IM tool across connected personal and official bots (Telegram, Feishu/Lark, Discord, Slack, WeCom, DingTalk, WeChat): list targets with capabilities and formatting guides, send/edit/delete messages, send files, react, pin, read history, and send polls.',
+      description: 'Unified cross-platform IM tool across connected personal and official bots (Telegram, Feishu/Lark, Discord, Slack, WeCom, DingTalk, WeChat) and Cindy messages to other people\'s Cindy: list targets with capabilities and formatting guides, send/edit/delete messages, send files, react, pin, read history, and send polls.',
       source: 'builtin',
     },
     isEnabled: () => true,
@@ -3104,6 +3171,7 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
       instance: createImOutboundMcpServer({
         getSessionContext: () => resolveLiziMcpSessionContext(ctx),
         adapter: desktopImOutboundAdapter,
+        peer: peerOutbound,
         authorizeCaller: createImOutboundCallerAuthorizer({
           getDb: tryGetDbClient,
           getActiveAccountScopeKey: activeOwnerScopeKey,

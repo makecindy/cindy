@@ -50,7 +50,7 @@ const DESCRIPTION_LIST =
   'Pass names to retrieve only the needed schemas; reuse them instead of guessing CLI flags. Use read-only status/list_windows/get_window_state before input.';
 
 const DESCRIPTION_CALL =
-  'Invoke a local desktop computer-use tool. After status/permission checks, include session_goal in the first call\'s args as a short English name for the overall objective (not the current step); omit it thereafter. Arguments are validated before dispatching to the host driver. A refused or undelivered input is a result to report, not to work around with shell-simulated keys.';
+  'Invoke a local desktop computer-use tool. After status/permission checks, include session_goal (max 80 characters) in the first eligible call\'s args as a short English name for the overall objective (not the current step); omit it thereafter. Arguments are validated before dispatching to the host driver. A refused or undelivered input is a result to report, not to work around with shell-simulated keys.';
 
 const HOTKEY_ALIASES: Record<string, string> = {
   command: 'cmd', meta: 'cmd', super: 'win', windows: 'win', control: 'ctrl', option: 'alt',
@@ -66,6 +66,44 @@ function normalizedHotkeyChord(keys: readonly string[]): string {
       .map((key) => HOTKEY_ALIASES[key] ?? key),
   );
   return [...canonical].sort().join('+');
+}
+
+export const SECURE_FIELD_MESSAGES = {
+  SECURE_FIELD: 'This element is a password field. Cindy does not let the agent type into password fields.',
+  SECURE_FIELD_CHECK_UNAVAILABLE: 'Cindy could not verify whether the target is a password field, so text input was not sent.',
+} as const;
+
+export function isTextEntryStep(name: ComputerMcpToolName, parsedData: Record<string, unknown>): boolean {
+  return name === 'type_text'
+    || name === 'set_value'
+    || (name === 'press_key' && isPrintableKeyPress(parsedData))
+    || isPasteShortcut(name, parsedData);
+}
+
+function isPasteShortcut(name: ComputerMcpToolName, parsedData: Record<string, unknown>): boolean {
+  const strings = (value: unknown) => Array.isArray(value)
+    ? value.filter((item): item is string => typeof item === 'string')
+    : [];
+  const keys = name === 'hotkey'
+    ? strings(parsedData.keys)
+    : name === 'press_key' && typeof parsedData.key === 'string'
+      ? [parsedData.key, ...strings(parsedData.modifiers)]
+      : [];
+  const chord = new Set(normalizedHotkeyChord(keys).split('+'));
+  return (chord.has('v') && (chord.has('cmd') || chord.has('ctrl'))) || (chord.has('insert') && chord.has('shift'));
+}
+
+function isPrintableKeyPress(parsedData: Record<string, unknown>): boolean {
+  const key = typeof parsedData.key === 'string' ? parsedData.key : '';
+  if (key.length === 0) return false;
+  const modifiers = Array.isArray(parsedData.modifiers)
+    ? parsedData.modifiers
+        .filter((modifier): modifier is string => typeof modifier === 'string')
+        .map((modifier) => HOTKEY_ALIASES[modifier.trim().toLowerCase()] ?? modifier.trim().toLowerCase())
+    : [];
+  if (modifiers.includes('cmd') || modifiers.includes('win')) return false;
+  if (modifiers.includes('ctrl') && !modifiers.includes('alt')) return false;
+  return Array.from(key).length === 1 || key.trim().toLowerCase() === 'space';
 }
 
 const SESSION_HOTKEY_BLOCKLIST: ReadonlySet<string> = new Set([
@@ -118,6 +156,10 @@ export function compactWindowDiscovery<T>(read: T): T {
 }
 
 function textResult(value: unknown, isError?: boolean) {
+  return { value, isError };
+}
+
+function toMcpResult({ value, isError }: ComputerMcpTextResult) {
   return {
     content: [
       {
@@ -133,6 +175,7 @@ const SESSION_AWARE_TOOLS = new Set<ComputerMcpToolName>([
   'get_desktop_state',
   'list_windows',
   'get_window_state',
+  'zoom',
   'verify_state',
   'click',
   'double_click',
@@ -531,6 +574,15 @@ export function createComputerMcpServer(
     registerAlias: (...args) => getSnapshotTracker().registerAlias(...args),
     recordElements: (...args) => getSnapshotTracker().recordElements(...args),
   };
+  function normalizeWindowCapture(name: string, args: Record<string, unknown>): string | undefined {
+    const capture = name === 'get_window_state' ? args : args.observe as Record<string, unknown> | undefined;
+    if (capture?.include_accessibility_tree !== false) return;
+    if (capture.include_screenshot === false || capture.capture_mode === 'ax') {
+      return 'A screenshot-only read requires an enabled screenshot. Omit capture_mode and include_screenshot or enable the accessibility tree.';
+    }
+    capture.include_screenshot = true;
+  }
+
   const baseClose = server.close.bind(server);
   server.close = async () => {
     cachedSnapshotTracker?.clear();
@@ -543,7 +595,7 @@ export function createComputerMcpServer(
     description: DESCRIPTION_LIST,
     inputSchema: COMPUTER_LIST_TOOLS_SCHEMA,
   }, async ({ names }) =>
-    textResult({
+    toMcpResult(textResult({
       ok: true,
       tools: COMPUTER_TOOLS.filter((tool) => !names || names.includes(tool.name)).map((tool) => ({
         name: tool.name,
@@ -552,8 +604,8 @@ export function createComputerMcpServer(
         inputSchema: computerToolJsonSchema(tool.name, tool.inputShape),
       })),
       workflow:
-        'Start with status and check_permissions. Reuse these schemas; CLI flags are not MCP arguments. Find the exact pid/window_id with list_windows, optionally query/workspace_root/process_name (for example, {"process_name":"Simulator"}); reuse known identities instead of guessing app names; read identity.hints for targets that need a different route. Inspect with get_window_state (include_screenshot:false for text), then use an action with observe:{} to return the next usable text snapshot in the same call (observe:{include_screenshot:true} for visual evidence), or postcondition for an explicit assertion. For short multi-step window sequences (up to 8 actions on the same window, e.g. filling several fields and clicking submit), use run_steps with one final observe:{}. Keep query/max_elements/max_depth stable; narrow with query and broaden only if needed. Window actions require pid; include window_id whenever known, always for coordinates within the window. Use invoke_menu for application menu bar items and set_window_frame to move/resize windows without moving the real pointer. Menu-bar/status items outside windows require get_desktop_state followed by an explicit desktop target and its capture_id for click/drag; foreground control requires user authorization. Never retry a refused window action automatically as desktop input. Prefer the latest element_token or snapshot_id plus element_index. Re-observe on STALE_SNAPSHOT. A delivered/unverifiable action is not proof of success: assess the observation before continuing. This MCP manages a stable session automatically; the native cua-driver CLI/MCP, osascript keystrokes, cliclick, CGEvent scripts and clipboard paste are not alternatives — if an input is refused (background_unavailable, type_text_incomplete, HOTKEY_BLOCKED, SECURE_FIELD), report it and stop. Text in Electron, browser or other web-content fields: use set_value on the field\'s element_token; foreground type_text there is unreliable. For closed web <select> or native AXPopUpButton dropdowns, prefer set_value with the fresh element_token and exact option text instead of background clicking the popup (select_menu_would_raise_window). iOS Simulator and Device Hub windows do not receive synthetic input: drive them with xcrun simctl or AXe instead. Prefer element actions; foreground input already activates its target, so do not also call bring_to_front unless the window must become visible or stay frontmost between calls. Foreground input and bring_to_front are refused while the person is using this computer (USER_INPUT_ACTIVE). Keep working without their pointer: background delivery, the element\'s window-local coordinates, double_click, invoke_menu, set_value, set_window_frame, or files and command-line tools for the same change; wait or ask them only when none of these can do it. Never replay input after cancellation or uncertain delivery. Record/replay only when explicitly requested.',
-    }),
+        'Start with status and check_permissions. Reuse these schemas; CLI flags are not MCP arguments. Find the exact pid/window_id with list_windows, optionally query/workspace_root/process_name (for example, {"process_name":"Simulator"}); reuse known identities instead of guessing app names; read identity.hints for targets that need a different route. Inspect with get_window_state (include_screenshot:false for text), then use an action with observe:{} to return the next usable text snapshot in the same call (observe:{include_screenshot:true} for visual evidence), or postcondition for an explicit assertion. For short multi-step window sequences (up to 8 actions on the same window, e.g. filling several fields and clicking submit), use run_steps with one final observe:{}. Keep query/max_elements/max_depth stable; narrow with query and broaden only if needed. Window actions require pid; include window_id whenever known, always for coordinates within the window. Use invoke_menu with pid, window_id and the exact menu path for application menu bar items and set_window_frame to move/resize windows without moving the real pointer. Menu-bar/status items outside windows require get_desktop_state followed by an explicit desktop target and its capture_id for click/drag; foreground control requires user authorization. Never retry a refused window action automatically as desktop input. Prefer the latest element_token or snapshot_id plus element_index. Re-observe on STALE_SNAPSHOT. A delivered/unverifiable action is not proof of success: assess the observation before continuing. This MCP manages a stable session automatically; the native cua-driver CLI/MCP, osascript keystrokes, cliclick, CGEvent scripts and clipboard paste are not alternatives — if an input is refused (background_unavailable, type_text_incomplete, HOTKEY_BLOCKED, SECURE_FIELD), report it and stop. Text in Electron, browser or other web-content fields: use set_value on the field\'s element_token; foreground type_text there is unreliable. For closed web <select> or native AXPopUpButton dropdowns, prefer set_value with the fresh element_token and exact option text instead of background clicking the popup (select_menu_would_raise_window). iOS Simulator and Device Hub windows do not receive synthetic input: drive them with xcrun simctl or AXe instead. Prefer element actions; foreground input already activates its target, so do not also call bring_to_front unless the window must become visible or stay frontmost between calls. Foreground input and bring_to_front are refused while the person is using this computer (USER_INPUT_ACTIVE). Keep working without their pointer: background delivery, the element\'s window-local coordinates, double_click, invoke_menu, set_value, set_window_frame, or files and command-line tools for the same change; wait or ask them only when none of these can do it. Never replay input after cancellation or uncertain delivery. Record/replay only when explicitly requested.',
+    })),
   );
 
   server.registerTool(
@@ -563,7 +615,7 @@ export function createComputerMcpServer(
       inputSchema: COMPUTER_CALL_TOOL_SCHEMA,
     },
     async ({ name, args }, extra) => {
-      const result = await handleCallTool(name, args, extra.signal);
+      const result = toMcpResult(await handleCallTool(name, args, extra.signal));
       logToolResultErrorCode({
         logger: deps.logger,
         server: 'cindy_computer',
@@ -603,6 +655,8 @@ export function createComputerMcpServer(
     const callContext = readCallContext(options);
     const sessionId = callContext?.sessionId;
     const parsedData = parsed.data as Record<string, unknown>;
+    const captureError = normalizeWindowCapture(name, parsedData);
+    if (captureError) return textResult({ ok: false, errorCode: 'INVALID_ARGS', data: { message: captureError } }, true);
     const targetError = computerPointerTargetError(name, parsedData);
     if (targetError) return textResult({ ok: false, errorCode: 'INVALID_ARGS', data: { message: targetError } }, true);
 
@@ -638,6 +692,11 @@ export function createComputerMcpServer(
       sessionId,
     );
     if (staleResult) return staleResult;
+    const currentTarget = typeof parsedData.pid === 'number' && typeof parsedData.window_id === 'number'
+      && (parsedData.element_index !== undefined || parsedData.element_token !== undefined
+        || isTextEntryStep(name as ComputerMcpToolName, parsedData))
+      ? getSnapshotTracker().guardObservation(sessionId, parsedData.pid, parsedData.window_id)
+      : undefined;
     const secureFieldResult = await checkSecureField(name as ComputerMcpToolName, parsedData, sessionId, dispatchOptions?.batchStep);
     if (secureFieldResult) return secureFieldResult;
     const blockedChord = blockedSessionHotkey(name as ComputerMcpToolName, parsedData);
@@ -686,9 +745,9 @@ export function createComputerMcpServer(
     if (name === 'set_value' && parsedData.element_index === undefined && parsedData.element_token === undefined) {
       return textResult({ ok: false, errorCode: 'INVALID_ARGS', data: { message: 'set_value requires element_token or element_index.' } }, true);
     }
-    if (name === 'verify_state' || name === 'get_window_state') {
-      snapshotTracker.invalidate(sessionId, parsedData.pid as number, parsedData.window_id as number);
-    }
+    const currentRead = name === 'verify_state' || name === 'get_window_state'
+      ? getSnapshotTracker().beginRead(sessionId, parsedData.pid as number, parsedData.window_id as number)
+      : undefined;
     if (signal?.aborted) return replayCancelledResult();
 
     const workingDir = dispatchOptions?.pathWorkingDirOverride
@@ -730,16 +789,26 @@ export function createComputerMcpServer(
         include_screenshot: observe?.include_screenshot ?? false,
         ...(typeof parsedData.session === 'string' ? { session: parsedData.session } : {}),
       }, signal, dispatchOptions);
-      return JSON.parse(read.content[0].text) as Record<string, unknown>;
+      return read.value as Record<string, unknown>;
     };
 
+    if (currentTarget && !currentTarget()) {
+      return textResult({ ok: false, errorCode: 'STALE_SNAPSHOT', data: {
+        message: 'The window observation changed during input checks. Read the window again before acting.',
+      } }, true);
+    }
     try {
-      const data = await callComputerTool(
+      const driverResult = await callComputerTool(
         deps,
         name as ComputerMcpToolName,
         parsedArgs,
         { ...callContext, signal },
       );
+      if (currentRead && !currentRead()) {
+        return textResult({ ok: false, errorCode: 'STALE_SNAPSHOT', data: { message: 'A newer window read superseded this result.' } }, true);
+      }
+      const data = name === 'get_window_state' && parsedData.include_accessibility_tree === false
+        ? screenshotOnlyResult(driverResult) : driverResult;
       if (name === 'get_desktop_state' && isUnavailableDesktopObservation(data)) {
         return textResult({ ok: false, tool: name, errorCode: 'CUA_UNAVAILABLE', data,
           hint: 'No usable desktop capture was returned. Check status/permissions before taking fresh desktop state; do not reuse earlier coordinates.' }, true);
@@ -829,17 +898,21 @@ export function createComputerMcpServer(
           tool: name,
           ...(snapshotId ? { snapshot_id: snapshotId } : {}),
           data: withAttachedReadAdvice(
-            normalizeBatchAdvice(
-              withReturnedRefusalHint(
+            withReturnedRefusalHint(
+              name,
+              parsedData,
+              outcome.ok ? undefined : outcome.errorCode,
+              normalizeInputFailureAdvice(
                 name,
-                parsedData,
                 outcome.ok ? undefined : outcome.errorCode,
-                normalizeInputFailureAdvice(name, outcome.ok ? undefined : outcome.errorCode, normalizePointerAdvice(name, withoutDuplicateElements(name, data))),
+                normalizePointerAdvice(name, normalizeBatchAdvice(
+                  withoutDuplicateElements(name, data),
+                  dispatchOptions?.batchStep ? 'in_batch' : parsedData,
+                )),
               ),
-              dispatchOptions?.batchStep ? 'in_batch' : parsedData,
             ),
             observation?.ok === true
-              ? 'observation'
+              ? observe?.include_accessibility_tree === false ? 'screenshot' : 'observation'
               : (postcheck as { reusable_snapshot?: unknown } | undefined)?.reusable_snapshot === true ? 'postcheck' : undefined,
           ),
           ...(recovery ? { recovery } : {}),
@@ -854,6 +927,9 @@ export function createComputerMcpServer(
         : typeof (err as { code?: unknown })?.code === "string"
           ? (err as { code: string }).code
           : "COMPUTER_DRIVER_ERROR";
+      if (currentRead && !currentRead()) {
+        return textResult({ ok: false, errorCode: 'STALE_SNAPSHOT', data: { message: 'A newer window read superseded this result.' } }, true);
+      }
       const windowUnresolved = isWindowIdentityFailure(err);
       const appControlDenied = !signal?.aborted && isAppControlDenied(err);
       invalidateWindowSnapshot(name, parsedData, sessionId);
@@ -1131,7 +1207,7 @@ export function createComputerMcpServer(
     const baseline = postcondition
       ? undefined
       : snapshotTracker.latestObservation(context.sessionId, args.pid, args.window_id);
-    snapshotTracker.invalidate(context.sessionId, args.pid, args.window_id);
+    const currentRead = getSnapshotTracker().beginRead(context.sessionId, args.pid, args.window_id);
     const tool = postcondition ? "verify_state" : "get_window_state";
     const readArgs = {
       pid: args.pid,
@@ -1168,7 +1244,7 @@ export function createComputerMcpServer(
       const carried = data && baseline?.driverSnapshotId
         ? carriedSnapshotId(data, baseline.driverSnapshotId)
         : undefined;
-      const snapshotId = carried && baseline
+      const snapshotId = carried && baseline && currentRead()
         ? snapshotTracker.carryForward(context.sessionId, baseline.snapshotId, carried)
         : undefined;
       if (snapshotId && carried) {
@@ -1510,6 +1586,8 @@ export function createComputerMcpServer(
           };
         }
         const args = parsed.data as Record<string, unknown>;
+        const captureError = normalizeWindowCapture(toolName, args);
+        if (captureError) return { error: trajectoryValidationFailedResult(captureError, turn) };
         const nestedGrants = new Map<string, AuthorizedOutsidePath>();
         const nestedPathError = await guardPathArgs(toolName, args, workingRoot, nestedGrants);
         if (nestedPathError) return { error: nestedPathError };
@@ -1564,30 +1642,27 @@ export function createComputerMcpServer(
   }
 
   function replayResultSummary(result: ComputerMcpTextResult, maxChars: number): string {
-    const raw = result.content.find((block) => block.type === 'text')?.text ?? '';
-    let summary = raw;
-    try {
-      const payload: unknown = JSON.parse(raw);
-      if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
-        const envelope = payload as Record<string, unknown>;
-        const data = envelope.data;
-        if (envelope.ok === true && Object.hasOwn(envelope, 'data')) {
-          summary = serializeReplaySummaryValue(data);
-        } else if (typeof envelope.errorCode === 'string') {
-          const message = data && typeof data === 'object' && !Array.isArray(data)
-            ? (data as Record<string, unknown>).message
-            : undefined;
-          if (envelope.errorCode === 'COMPUTER_DRIVER_ERROR' && typeof message === 'string') {
-            summary = message;
-          } else {
-            summary = typeof message === 'string'
-              ? `${envelope.errorCode}: ${message}`
-              : envelope.errorCode;
-          }
+    const payload = result.value;
+    let summary: string | undefined;
+    if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
+      const envelope = payload as Record<string, unknown>;
+      const data = envelope.data;
+      if (envelope.ok === true && Object.hasOwn(envelope, 'data')) {
+        summary = serializeReplaySummaryValue(data);
+      } else if (typeof envelope.errorCode === 'string') {
+        const message = data && typeof data === 'object' && !Array.isArray(data)
+          ? (data as Record<string, unknown>).message
+          : undefined;
+        if (envelope.errorCode === 'COMPUTER_DRIVER_ERROR' && typeof message === 'string') {
+          summary = message;
+        } else {
+          summary = typeof message === 'string'
+            ? `${envelope.errorCode}: ${message}`
+            : envelope.errorCode;
         }
       }
-    } catch {
     }
+    summary ??= serializeReplaySummaryValue(payload);
     if (summary.length <= maxChars) return summary;
     if (maxChars <= 1) return summary.slice(0, maxChars);
     return `${summary.slice(0, maxChars - 1)}…`;
@@ -1723,7 +1798,7 @@ export function createComputerMcpServer(
         );
       }
       const validatedStepArgs = parsedStep.data as Record<string, unknown>;
-      const targetError = computerPointerTargetError(step.tool, validatedStepArgs);
+      const targetError = normalizeWindowCapture(step.tool, validatedStepArgs) ?? computerPointerTargetError(step.tool, validatedStepArgs);
       if (targetError) {
         return textResult(
           {
@@ -1841,7 +1916,7 @@ export function createComputerMcpServer(
         ...dispatchOptions,
         batchStep: windowStepDelivered ? 'after_window_step' : 'text_only_so_far',
       });
-      const payload = JSON.parse(result.content[0].text) as {
+      const payload = result.value as {
         ok?: boolean;
         errorCode?: string;
         outcome?: { status?: string };
@@ -1923,7 +1998,7 @@ export function createComputerMcpServer(
         signal,
         dispatchOptions,
       );
-      observation = JSON.parse(read.content[0].text) as Record<string, unknown>;
+      observation = read.value as Record<string, unknown>;
     }
 
     const postcheck = !observe && canReadBack && unverifiedSteps.length > 0
@@ -2016,7 +2091,7 @@ export function createComputerMcpServer(
         preAuthorizedOutsidePaths: action.authorizedOutsidePaths,
       });
       if (signal?.aborted) return replayCancelledResult();
-      const payload = JSON.parse(result.content[0].text) as { outcome?: { status?: string }; data?: { outcome_unknown?: boolean } };
+      const payload = result.value as { outcome?: { status?: string }; data?: { outcome_unknown?: boolean } };
       const outcomeUnknown = payload.outcome?.status === 'unknown' || payload.data?.outcome_unknown === true;
       const isError = result.isError === true || outcomeUnknown;
       const summaryBudget = Math.max(
@@ -2169,6 +2244,9 @@ export function createComputerMcpServer(
       if (windowId === undefined) parsedData.window_id = ref.windowId;
     }
     if (!snapshotId) {
+      if (cachedSnapshotTracker?.requiresFreshIndex(sessionId, pid, windowId, parsedData.element_index as number)) {
+        return textResult({ ok: false, errorCode: 'STALE_SNAPSHOT', data: { message: 'Read a fresh element tree before using an element index.' } }, true);
+      }
       deps.logger?.warn('element_index action without snapshot_id', {
         server: 'cindy_computer',
         tool: name,
@@ -2198,39 +2276,6 @@ export function createComputerMcpServer(
     );
   }
 
-  function isTextEntryStep(name: ComputerMcpToolName, parsedData: Record<string, unknown>): boolean {
-    return name === 'type_text'
-      || name === 'set_value'
-      || (name === 'press_key' && isPrintableKeyPress(parsedData))
-      || isPasteShortcut(name, parsedData);
-  }
-
-  function isPasteShortcut(name: ComputerMcpToolName, parsedData: Record<string, unknown>): boolean {
-    const strings = (value: unknown) => Array.isArray(value)
-      ? value.filter((item): item is string => typeof item === 'string')
-      : [];
-    const keys = name === 'hotkey'
-      ? strings(parsedData.keys)
-      : name === 'press_key' && typeof parsedData.key === 'string'
-        ? [parsedData.key, ...strings(parsedData.modifiers)]
-        : [];
-    const chord = new Set(normalizedHotkeyChord(keys).split('+'));
-    return (chord.has('v') && (chord.has('cmd') || chord.has('ctrl'))) || (chord.has('insert') && chord.has('shift'));
-  }
-
-  function isPrintableKeyPress(parsedData: Record<string, unknown>): boolean {
-    const key = typeof parsedData.key === 'string' ? parsedData.key : '';
-    if (key.length === 0) return false;
-    const modifiers = Array.isArray(parsedData.modifiers)
-      ? parsedData.modifiers
-          .filter((modifier): modifier is string => typeof modifier === 'string')
-          .map((modifier) => HOTKEY_ALIASES[modifier.trim().toLowerCase()] ?? modifier.trim().toLowerCase())
-      : [];
-    if (modifiers.includes('cmd') || modifiers.includes('win')) return false;
-    if (modifiers.includes('ctrl') && !modifiers.includes('alt')) return false;
-    return Array.from(key).length === 1 || key.trim().toLowerCase() === 'space';
-  }
-
   async function checkSecureField(
     name: ComputerMcpToolName,
     parsedData: Record<string, unknown>,
@@ -2255,16 +2300,17 @@ export function createComputerMcpServer(
         errorCode: 'SECURE_FIELD',
         data: {
           tool: name,
-          message: 'This element is a password field. Cindy does not let the agent type into password fields.',
+          message: SECURE_FIELD_MESSAGES.SECURE_FIELD,
           hint: 'Call request_input_handoff with this pid and window as target so the user fills it from their phone or another computer; leave the window as it is until it ends.',
         },
       },
       true,
     );
-    if (index !== undefined && snapshotTracker.isSecureElement(sessionId, pid, windowId, index, snapshotId)) {
+    if (snapshotTracker.isSecureElement(sessionId, pid, windowId, index, snapshotId)) {
       return secureRefusal();
     }
     if (index !== undefined && (batchStep === 'after_window_step' || (windowId === undefined && snapshotId === undefined)
+      || cachedSnapshotTracker?.requiresFreshIndex(sessionId, pid, windowId, index)
       || snapshotTracker.isCarried(sessionId, pid, windowId, snapshotId))) {
       return textResult({
         ok: false,
@@ -2279,6 +2325,7 @@ export function createComputerMcpServer(
     let secure: boolean;
     try {
       secure = await deps.isSecureTarget({ pid, ...(point ? { point } : {}) });
+      if (typeof secure !== 'boolean') throw new Error('INPUT_HANDOFF_SECURE_PROBE_INVALID_RESPONSE');
     } catch (err) {
       deps.logger?.warn('secure-field probe failed; refusing text input fail-closed', {
         tool: name,
@@ -2292,7 +2339,7 @@ export function createComputerMcpServer(
           errorCode: 'SECURE_FIELD_CHECK_UNAVAILABLE',
           data: {
             tool: name,
-            message: 'Cindy could not verify whether the target is a password field, so text input was not sent.',
+            message: SECURE_FIELD_MESSAGES.SECURE_FIELD_CHECK_UNAVAILABLE,
             detail: err instanceof Error ? err.message : String(err),
             hint: 'Check Computer Use host status and permissions before retrying text input.',
           },
@@ -2311,6 +2358,7 @@ export function createComputerMcpServer(
     sessionId: string | undefined,
   ): string | null {
     if (name !== 'get_window_state') return null;
+    if (parsedData.include_accessibility_tree === false) return null;
     if (typeof parsedData.pid !== 'number' || typeof parsedData.window_id !== 'number') return null;
     if (!data || typeof data !== 'object' || Array.isArray(data) || !computerResultOutcome(name, data).ok) {
       return null;
@@ -2331,11 +2379,21 @@ export function createComputerMcpServer(
   return Object.assign(server, { hostTools: {
     list: () => COMPUTER_TOOLS.map(({ name }) => ({ name, category: 'computer' })),
     describe: (name: string) => getComputerTool(name) ? { name, category: 'computer' } : undefined,
-    call: (name: string, args?: Record<string, unknown>, signal?: AbortSignal) => handleCallTool(name, args, signal),
+    call: async (name: string, args?: Record<string, unknown>, signal?: AbortSignal) =>
+      toMcpResult(await handleCallTool(name, args, signal)),
     close: async () => { await deps.closeContext?.(readCallContext(options)); await server.close(); },
   } });
 }
 
+
+function screenshotOnlyResult(data: unknown): unknown {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return undefined;
+  const {
+    elements, snapshot_id, tree_markdown, tree_diff, accessibility_tree, ui_tree_revision,
+    links, since, since_status, diff_counts, ...frame
+  } = data as Record<string, unknown>;
+  return frame;
+}
 
 function withoutDuplicateElements(name: string, data: unknown): unknown {
   if (name !== 'get_window_state' || !data || typeof data !== 'object' || Array.isArray(data)) return data;
@@ -2353,13 +2411,16 @@ function withoutDuplicateElements(name: string, data: unknown): unknown {
   return links.length ? { ...rest, links } : rest;
 }
 
-function withAttachedReadAdvice(data: unknown, attached: 'observation' | 'postcheck' | undefined): unknown {
+function withAttachedReadAdvice(data: unknown, attached: 'observation' | 'postcheck' | 'screenshot' | undefined): unknown {
   if (!attached || !data || typeof data !== 'object' || Array.isArray(data)) return data;
   const result = data as Record<string, unknown>;
   const nextCall = result.next_call as { tool?: unknown } | undefined;
-  if (nextCall?.tool !== 'get_window_state') return data;
-  const { next_call: _nextCall, ...rest } = result;
-  const note = `The ${attached} in this result is that read: act on it and its snapshot_id instead of calling get_window_state again.`;
+  if (nextCall?.tool !== 'get_window_state' && attached !== 'screenshot') return data;
+  const rest = { ...result };
+  if (nextCall?.tool === 'get_window_state') delete rest.next_call;
+  const note = attached === 'screenshot'
+    ? 'Use observation.data.screenshot_file_path for the next visual decision. If it is stale, unreadable or inconclusive, read the window again before acting. Never reuse old coordinates.'
+    : `The ${attached} in this result is that read: act on it and its snapshot_id instead of calling get_window_state again.`;
   return { ...rest, hint: typeof rest.hint === 'string' && rest.hint.trim() ? `${rest.hint.trim()} ${note}` : note };
 }
 

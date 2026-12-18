@@ -1,3 +1,4 @@
+import { desktopTaskWriter } from '../maker-ipc/pluginTaskWriterCore.js';
 import { onceWebContentsEvent, onWebContentsEvent, subscribeWebContentsEvents } from '../webContentsEventHubCore.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { stopRuntimeForUpdate, trackUpdateRelease } from './pluginUpdateRecoveryCore.js';
@@ -6,6 +7,10 @@ import { clearPluginImPairingCandidates } from '../im/shared/pluginImPairingCand
 import { relocatePluginImBindings, revokeUninstalledPluginImBindings } from '../im/shared/pluginImConnectionStoreCore.js';
 import { registerEmbeddedGhostSessionFocus } from './sessionFocusIpc.js';
 import { isHostClientMode } from '../host-client-mode.js';
+import {
+  assertEmbeddedPluginPipeOwner,
+  embeddedPluginRuntimeBlockedReason,
+} from './pluginPipeOwnershipCore.js';
 import { notifyHostRosterChanged } from './hostRosterNotifications.js';
 import { confirmInWindow } from '../mainConfirmation.js';
 import { readArchiveStatusForTask } from './taskArchiveStatusCore.js';
@@ -280,7 +285,7 @@ function pluginCommand<A extends unknown[], T>(target: (e: IpcMainInvokeEvent, f
 }
 
 function ghostIdForLogicWebContents(id: number) {
-  return isCurrentPluginInteraction() ? lookupLogicGhost(id) : null;
+  return !isHostClientMode() && isCurrentPluginInteraction() ? lookupLogicGhost(id) : null;
 }
 
 async function resolveGhostPanelMedia(...args: Parameters<typeof resolvePanelMedia>) {
@@ -695,7 +700,7 @@ import { GhostConnectionManager, normalizeGhostConnectionHost } from './ghostCon
 import { getResolvedMainLocale, rawMainString, t } from '../i18n.desktop.js';
 import { refreshGhostLocalizationIfChanged } from './ghostLocalizationRefresh.js';
 import type { SupportedLocale } from '../../shared/locale.js';
-import { getDeepLinkMainWindow, openMainWindowPluginEngineSettings, openMainWindowSession } from '../deepLink.js';
+import { getDeepLinkMainWindow, openMainWindowPluginEngineSettings, openMainWindowSession, openMainWindowSettingsNavigation } from '../deepLink.js';
 import { reconcileGhostSkillLinks, removeGhostSkillLinksForRoots, ghostSkillPluginRoot } from './skillSlot.js';
 import { diagnoseScheduleHookPlugin } from './scheduleHookPluginDiagnosis.js';
 import type { PluginSkillProjectionRemapTarget } from '../scheduler-host/hookCommandCore.js';
@@ -1022,6 +1027,7 @@ import { runGhostExternalLinkNavigation } from './ghostExternalLinkNavigation.js
 import { runGhostPreviewNavigation } from './ghostPreviewNavigation.js';
 import { ownerScopedGhostPartitionForInstalledGhost, resolveGhostWebviewPartitionClaim } from './ghostWebviewPartition.js';
 import { createGhostResourceUsageReader } from './ghostResourceUsage.js';
+import { openOrgImSettings, readOrgImStatus, readRegisteredOrgImLane } from './orgImHostRequestCore.js';
 import {
   ghostSecretSaved,
   readGhostOauthManifestForUninstall,
@@ -2532,7 +2538,7 @@ export function getGhostManager(): GhostManager {
       },
       sourcesForInstance: (record, receipt) => {
         try {
-          const snapshot = getPluginMarketLedger().createListingLookup();
+          const snapshot = getPluginMarketLedger().createListingLookup({ trackCurrent: false });
           const lookup = snapshot.lookup({ ghostId: record.ghostId, namespace: record.namespace });
           const subject = resolveDefaultInstallSubject(getActiveAppSession());
           return {
@@ -2959,7 +2965,9 @@ export function getGhostRuntime(): GhostRuntime {
       log,
       startBlockedReason: (id) => {
         const key = isValidPluginInstallRelId(id) ? pluginInstallStoragePart(id) : id;
-        return libraryRestartRequiredReason(key) ?? pluginRetirement.admit(key);
+        return embeddedPluginRuntimeBlockedReason(isHostClientMode())
+          ?? libraryRestartRequiredReason(key)
+          ?? pluginRetirement.admit(key);
       },
       onFused: (id) => log.warn('ghost fused after repeated crashes', { id }),
       onStateChanged: (id, state) => {
@@ -4608,7 +4616,7 @@ function observePluginUsageForegroundInput(): void {
   sampleEnabledPluginsOnForegroundInput(async current => {
     const ghosts = await listAvailableGhostsAsync();
     if (!current()) return { identities: [], complete: false };
-    const ledger = getPluginMarketLedger().createListingLookup();
+    const ledger = getPluginMarketLedger().createListingLookup({ trackCurrent: false });
     return collectEnabledPluginUsageSample(ghosts, ledger.lookup, pluginUsageServerRoot());
   });
 }
@@ -5029,6 +5037,26 @@ export function resolveWindowGhostInstallConsent(senderId: number, raw: unknown)
     p.confirmed,
     p.deferAfterEngineTurns ? { deferAfterEngineTurns: true } : undefined,
   );
+}
+
+export function tryResolveLocalPluginWindowReply(
+  channel: 'ghosts:model-picker:resolve' | 'ghosts:form:resolve',
+  event: IpcMainInvokeEvent,
+  raw: unknown,
+): Promise<unknown> | null {
+  const id = (raw as { requestId?: unknown } | null)?.requestId;
+  const kind = channel === 'ghosts:model-picker:resolve' ? 'picker' : 'form';
+  if (typeof id !== 'string' || !id || id.length > 128 || !windowReplies.permits(event.senderFrame, kind, id)) {
+    return null;
+  }
+  assertTrustedAppRendererEvent(event);
+  return resolvePluginWindowReply(channel, raw, {
+    document: event.senderFrame,
+    replies: windowReplies,
+    picker: (requestId, route, opts) => getGhostModelPicker().resolve(event.sender.id, requestId, route, opts),
+    form: (requestId, answer) => getGhostFormDialogBridge()?.resolve(event.sender.id, requestId, answer) ?? false,
+    forge: () => false,
+  });
 }
 
 function trackInstallConsentRequester(contents: WebContents): void {
@@ -8988,16 +9016,17 @@ export async function installOrUpdateLocalGhostPackageFromForge(
     });
     const targetStoragePart = existingForForge
       ? installedGhostStoragePart(existingForForge)
-      : pluginStoragePart({ namespace: forgeNamespace, ghostId: inspected.manifest.id });
+      : canonicalSourceDir && allowRecheck ? manager.plannedForgeInstanceKey(inspected.manifest.id, forgeNamespace) : null;
     const autoApproveForge = Boolean(
       canonicalSourceDir &&
       !targetContext.sourceChanged &&
+      targetStoragePart &&
       isApprovedForgeInstallReceiver(manager.readApprovedInstallReceipt?.bind(manager), existingForForge) &&
       hasForgeInstallAutoConsent(targetStoragePart, canonicalSourceDir),
     );
     const allowAlwaysForForge = Boolean(canonicalSourceDir && !targetContext.sourceChanged && !autoApproveForge);
     const recheckController = allowRecheck && allowAlwaysForForge ? new AbortController() : null;
-    const unsubscribeRecheck = recheckController && canonicalSourceDir
+    const unsubscribeRecheck = recheckController && targetStoragePart && canonicalSourceDir
       ? subscribeForgeInstallAutoConsentGrant(targetStoragePart, canonicalSourceDir, () => {
         recheckController.abort(FORGE_ALWAYS_ALLOW_RECHECK_ABORT_REASON);
       })
@@ -10594,8 +10623,8 @@ export function registerGhostIpc(
   app.on('before-quit', () => {
     ghostIdleReaperSingleton?.dispose();
     hostToolPollGuardSingleton?.clear();
-    runtime.destroyAll();
-    getGhostNodeRuntimeBroker().destroyAll();
+    runtimeSingleton?.destroyAll();
+    nodeRuntimeBrokerSingleton?.destroyAll();
     changeChecksSingleton?.dispose();
     void getGhostBrowserExtensionSlot().dispose();
   });
@@ -10802,8 +10831,11 @@ export function registerGhostIpc(
         : 'completed';
   };
 
-  ipcMain.handle('ghost-pipe:ping', event => pingPluginLogic(ghostIdForLogicWebContents(event.sender.id),
-    requireGhostAvailableForActiveSession, id => nativePluginUi.consumers(id)));
+  ipcMain.handle('ghost-pipe:ping', event => {
+    assertEmbeddedPluginPipeOwner(isHostClientMode());
+    return pingPluginLogic(ghostIdForLogicWebContents(event.sender.id),
+      requireGhostAvailableForActiveSession, id => nativePluginUi.consumers(id));
+  });
   const executionPipe = createGhostExecutionPipe({
     dispatcher: () => getGhostPipeDispatcher(),
     fetch: (id, payload) => getGhostNetworkSlot().handleFetchRequest(id, payload),
@@ -10827,6 +10859,7 @@ export function registerGhostIpc(
   });
   registerPluginInteraction(event => ghostIdForLogicWebContents(event.sender.id) ?? undefined, ipcMain => {
   ipcMain.handle('ghost-pipe:send', async (event, payload: unknown) => {
+    assertEmbeddedPluginPipeOwner(isHostClientMode());
     const id = ghostIdForLogicWebContents(event.sender.id);
     if (!id) throwIpcError('PERMISSION_DENIED', '非意识电子脑上下文');
     requireGhostAvailableForActiveSession(id);
@@ -10903,6 +10936,17 @@ export function registerGhostIpc(
         });
       }
       if (kind === 'control-points') return { ok: true, points: ghostControlPointInfo(id) };
+      if (kind === 'org-im-status') return readOrgImStatus(payload, readRegisteredOrgImLane);
+      if (kind === 'open-org-im-settings') return openOrgImSettings(id, payload, {
+        getGhost: findGhostForInstanceId,
+        isOfficialTrust: trust => isCindyOfficialTrustInfo(trust as InstalledGhost['trust']),
+        consumeUserGesture: ghostId => getGhostErrandSlot().consumeUserGesture(ghostId),
+        open: (section, connect) => openMainWindowSettingsNavigation(
+          { deviceId: getDeviceId(), tab: 'im-bot', section },
+          captureDataOwnerBroadcastScope(),
+          connect ? { orgImConnect: connect } : undefined,
+        ),
+      });
       if (kind === 'cindy-preference') {
         return getGhostConfiguredMediaModel(
           id,
@@ -11643,23 +11687,26 @@ export function registerGhostIpc(
     };
   });
   ipcMain.handle('ghosts:errand-prefs:set', async (event, ghostId: unknown, config: unknown) => {
-    assertTrustedAppRendererEvent(event);
-    const owner = captureGhostMutationOwner();
-    if (typeof ghostId !== 'string' || ghostId.trim().length === 0) {
-      throwIpcError('INVALID_PARAMS', 'ghostId must be a non-empty string');
-    }
-    if (config !== null && (typeof config !== 'object' || Array.isArray(config))) {
-      throwIpcError('INVALID_PARAMS', 'config must be an object or null');
-    }
-    try { await validatePluginTaskConfig(config); }
-    catch (error) { throwIpcError('INVALID_PARAMS', error instanceof Error ? error.message : '任务配置不可用'); }
-    const release = beginGhostMutation(owner);
+    const leaveWriter = desktopTaskWriter.enter();
     try {
-      const ghost = findGhostForInstanceId(ghostId);
-      if (!ghost) throwIpcError('NOT_FOUND', '插件实例已变化，请刷新后重试');
-      return { config: writePluginTaskConfig(installedGhostStoragePart(ghost), config) };
-    }
-    finally { release(); }
+      assertTrustedAppRendererEvent(event);
+      const owner = captureGhostMutationOwner();
+      if (typeof ghostId !== 'string' || ghostId.trim().length === 0) {
+        throwIpcError('INVALID_PARAMS', 'ghostId must be a non-empty string');
+      }
+      if (config !== null && (typeof config !== 'object' || Array.isArray(config))) {
+        throwIpcError('INVALID_PARAMS', 'config must be an object or null');
+      }
+      try { await validatePluginTaskConfig(config); }
+      catch (error) { throwIpcError('INVALID_PARAMS', error instanceof Error ? error.message : '任务配置不可用'); }
+      const release = beginGhostMutation(owner);
+      try {
+        const ghost = findGhostForInstanceId(ghostId);
+        if (!ghost) throwIpcError('NOT_FOUND', '插件实例已变化，请刷新后重试');
+        return { config: writePluginTaskConfig(installedGhostStoragePart(ghost), config) };
+      }
+      finally { release(); }
+    } finally { leaveWriter(); }
   });
 
   ipcMain.handle('ghosts:file-opener:get', (event, ghostId: unknown) => {

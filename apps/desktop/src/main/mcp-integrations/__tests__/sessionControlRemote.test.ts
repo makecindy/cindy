@@ -403,7 +403,7 @@ describe('createRemoteSessionControl', () => {
     }
   });
 
-  it('surfaces hold-boundary rejections verbatim instead of REMOTE_RESULT_UNKNOWN', async () => {
+  it('surfaces a paused-message rejection verbatim and lets moves pass the paused row', async () => {
     setRemoteBotSessionLookup(async () => 'ordinary');
     try {
       const f = createRoundTripFixture();
@@ -437,7 +437,7 @@ describe('createRemoteSessionControl', () => {
       expect(await f.remote.moveQueuedMessage({
         deviceId: 'studio-1', sessionId: 'studio-task', callerSessionId: 'lead-1',
         queuedMessageId: 'q-2', position: 0,
-      })).toMatchObject({ ok: false, errorCode: 'QUEUE_HELD_BOUNDARY' });
+      })).toMatchObject({ ok: true });
       expect(f.getQueue()).toHaveLength(2);
     } finally {
       setRemoteBotSessionLookup(null);

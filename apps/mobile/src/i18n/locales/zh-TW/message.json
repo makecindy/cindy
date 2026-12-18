@@ -156,6 +156,8 @@
     "remoteStopUnreachable": "遠端電腦暫時無法回應，背景任務沒有停止，請稍後重試"
   },
   "renderer": {
+    "sourcePeer": "{{name}} 的 Cindy 傳來",
+    "sourcePeerUnnamed": "一則 Cindy 訊息",
     "sourceLocalApp": "由本機應用程式「{{name}}」傳送",
     "sourceLocalAppId": "應用程式 ID：{{id}}",
     "failedSamplingAttempt": "此回覆未完成，內容僅供參考。",
@@ -433,6 +435,10 @@
     "moveUp": "提前一位",
     "moveDown": "延後一位",
     "cancelSend": "取消傳送",
+    "hold": "暫停傳送",
+    "releaseHold": "繼續傳送",
+    "held": "已暫停",
+    "heldCount": "{{n}} 條已暫停，點訊息下方的「已暫停」可繼續傳送",
     "collapseQueued": "收起排隊訊息",
     "expandRemainingQueued": "展開剩餘 {{n}} 條排隊訊息",
     "collapse": "收起",
@@ -567,7 +573,8 @@
       "syntheticHint": "這是系統自動生成的指令，可以取消，但不能編輯或插話傳送。",
       "steeringHint": "插話正在傳送到目前這一輪，暫時不能編輯或移動。",
       "editHint": "這條訊息正在編輯中，電腦端會暫停自動傳送。",
-      "interactionHint": "佇列正在被排序或其它互動鎖定，暫時不能編輯。"
+      "interactionHint": "佇列正在被排序或其它互動鎖定，暫時不能編輯。",
+      "heldSteerDisabled": "這條已暫停，先繼續傳送再插話。"
     }
   },
   "payloadPresentation": {
@@ -649,6 +656,7 @@
     "sendTextUnavailable": "無法產生要傳送的訊息。",
     "sendFailed": "訊息未提交，已保留填寫內容",
     "playVideo": "播放影片",
+    "switchToOriginalVideo": "目前為流暢預覽，播放原畫",
     "downloadVideo": "下載影片",
     "openVideoSource": "開啟原影片",
     "calculationUnavailable": "此項暫時無法計算。",

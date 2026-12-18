@@ -180,7 +180,7 @@ vi.mock('../../device-link/deviceLinkApi.desktop.js', () => ({
 }));
 vi.mock('../viewerDisplay', () => ({
   viewerDisplaySupported: vi.fn(async () => false),
-  createViewerDisplay: vi.fn(),
+  viewerDisplayDeps: { createViewerDisplay: vi.fn() },
   waitForDisplayRestore: h.waitForGeometry,
 }));
 vi.mock('electron', () => ({
@@ -700,6 +700,23 @@ it.each(['screenRecording', 'accessibility'])('opens system settings for missing
   h.source = Promise.resolve([]);
   await expect(h.permissionDeps.request(permission, () => true, new AbortController().signal)).resolves.toBe(false);
   expect(desktopPermissions).toHaveBeenCalledOnce();
+});
+
+it('points to the stable macOS bundle and never requests main-app access for a granted service permission', async () => {
+  const desktopPermissions = vi.fn().mockResolvedValue({ capture: true, control: false, macSupervisor: true });
+  h.daemonBridge.mockReturnValue({ isDesktopStandby: true, desktopPermissions });
+  const result = await h.handlers.get(DESKTOP_LOCAL.PERMISSIONS)(event({ mainFrame: {} }));
+  expect(result).toMatchObject({
+    screenRecording: 'granted', accessibility: 'missing', permissionAppName: 'Cindy Remote Daemon',
+    appBundlePath: expect.stringMatching(/state[\\/]CindyRemoteDaemon\.app$/),
+  });
+  await expect(h.permissionDeps.request('screenRecording', () => true, new AbortController().signal)).resolves.toBe(true);
+  await expect(h.permissionDeps.request('accessibility', () => true, new AbortController().signal)).resolves.toBe(false);
+  desktopPermissions.mockRejectedValue(new Error('disconnected'));
+  h.screenPermission = 'granted';
+  expect(await h.handlers.get(DESKTOP_LOCAL.PERMISSIONS)(event({ mainFrame: {} }))).toMatchObject({
+    screenRecording: 'unknown', accessibility: 'unknown',
+  });
 });
 
 it('reports standby daemon permissions as granted on macOS without falling back to main app missing status', async () => {

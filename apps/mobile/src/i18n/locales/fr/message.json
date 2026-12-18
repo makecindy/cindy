@@ -156,6 +156,8 @@
     "remoteStopUnreachable": "L'ordinateur distant ne répond pas pour le moment : la tâche en arrière-plan n'a donc pas été arrêtée. Réessayez plus tard"
   },
   "renderer": {
+    "sourcePeer": "Du Cindy de {{name}}",
+    "sourcePeerUnnamed": "Un message Cindy",
     "sourceLocalApp": "Envoyé par l'app locale « {{name}} »",
     "sourceLocalAppId": "ID de l'app : {{id}}",
     "failedSamplingAttempt": "Cette réponse n'a pas abouti. Son contenu est fourni à titre indicatif uniquement.",
@@ -433,6 +435,10 @@
     "moveUp": "Avancer",
     "moveDown": "Reculer",
     "cancelSend": "Annuler l'envoi",
+    "hold": "Mettre en pause l’envoi",
+    "releaseHold": "Reprendre l’envoi",
+    "held": "En pause",
+    "heldCount": "{{n}} en pause · touchez « En pause » sous le message pour reprendre",
     "collapseQueued": "Réduire les messages en file d'attente",
     "expandRemainingQueued": "Développer {{n}} autres messages en file d'attente",
     "collapse": "Réduire",
@@ -568,7 +574,8 @@
       "syntheticHint": "Cette instruction a été générée par le système. Vous pouvez l'annuler, mais pas la modifier ni l'envoyer en cours de tour.",
       "steeringHint": "L'insertion est en cours d'envoi dans le tour actuel : elle ne peut pas encore être modifiée ni déplacée.",
       "editHint": "Ce message est en cours de modification, et l'envoi automatique vers l'ordinateur est en pause.",
-      "interactionHint": "La file d'attente est en cours de réorganisation ou utilisée par une autre opération : ce message ne peut pas encore être modifié."
+      "interactionHint": "La file d'attente est en cours de réorganisation ou utilisée par une autre opération : ce message ne peut pas encore être modifié.",
+      "heldSteerDisabled": "Ce message est en pause. Reprenez-le avant de réorienter."
     }
   },
   "payloadPresentation": {
@@ -651,6 +658,7 @@
     "sendTextUnavailable": "Impossible de préparer le message à envoyer.",
     "sendFailed": "Le message n'a pas été envoyé. Vos saisies sont conservées.",
     "playVideo": "Lire la vidéo",
+    "switchToOriginalVideo": "Aperçu · Lire la vidéo originale",
     "downloadVideo": "Télécharger la vidéo",
     "openVideoSource": "Ouvrir la vidéo d'origine",
     "calculationUnavailable": "Impossible de calculer cette valeur.",
