@@ -12755,6 +12755,17 @@
   },
   "usageHistory": {
     "recap": {
+      "scrub": {
+        "models": "Arraste na vertical para ver a classificação",
+        "story": "Siga a curva para ver os três primeiros",
+        "mountains": "Arraste as montanhas para comparar dias próximos",
+        "orbit": "Gire o anel externo para escolher uma data",
+        "train": "Toque em uma estação para ver uma troca de líder ou as pontas da linha",
+        "vinyl": "Gire o disco para avançar ou voltar",
+        "pulse": "Arraste para cima para avançar ou para baixo para voltar",
+        "prism": "Toque ou arraste no espectro para comparar datas",
+        "lanterns": "Toque em uma lanterna abaixo para escolher o mês"
+      },
       "story": "Meu Cindy",
       "report": "Retrospectiva",
       "models": "Uso por modelo",

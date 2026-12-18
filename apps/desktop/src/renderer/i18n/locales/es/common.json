@@ -12755,6 +12755,17 @@
   },
   "usageHistory": {
     "recap": {
+      "scrub": {
+        "models": "Desliza hacia arriba o abajo para ver la lista",
+        "story": "Sigue la curva para ver los tres primeros",
+        "mountains": "Desliza las montañas para comparar días cercanos",
+        "orbit": "Gira el aro exterior para elegir la fecha",
+        "train": "Toca una parada para ir a un cambio de líder o a un extremo",
+        "vinyl": "Gira el disco para avanzar o retroceder",
+        "pulse": "Arrastra hacia arriba para avanzar o hacia abajo para volver",
+        "prism": "Toca o recorre el espectro para comparar fechas",
+        "lanterns": "Toca un farol de abajo para elegir el mes"
+      },
       "story": "Mi Cindy",
       "report": "Resumen anual",
       "models": "Uso por modelo",

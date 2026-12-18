@@ -12637,6 +12637,17 @@
   },
   "usageHistory": {
     "recap": {
+      "scrub": {
+        "models": "Geser vertikal untuk melihat peringkat",
+        "story": "Susuri kurva untuk melihat tiga teratas",
+        "mountains": "Geser pegunungan untuk melihat hari sekitar",
+        "orbit": "Putar cincin luar untuk memilih tanggal",
+        "train": "Ketuk stasiun untuk melihat pergantian pemimpin atau titik awal dan akhir",
+        "vinyl": "Putar piringan untuk maju atau mundur",
+        "pulse": "Geser ke atas untuk maju atau ke bawah untuk mundur",
+        "prism": "Ketuk atau geser spektrum untuk membandingkan tanggal",
+        "lanterns": "Ketuk lentera di bawah untuk memilih bulan"
+      },
       "story": "Cindy saya",
       "report": "Kilasan tahun",
       "models": "Penggunaan model",

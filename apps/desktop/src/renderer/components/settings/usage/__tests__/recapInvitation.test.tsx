@@ -83,6 +83,7 @@ beforeEach(() => {
 
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
   state.empty = false;
   state.syncing = state.refreshing = state.offline = false;
@@ -286,4 +287,46 @@ it('exports the full ranking and rolling timeline in every visual theme', async 
       ),
     );
   }
+});
+
+it('keeps the inspected date across theme changes and applies pointer gestures in canvas coordinates', async () => {
+  state.detailed = true;
+  state.now = new Date(2026, 11, 19).getTime();
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      observe = vi.fn();
+      unobserve = vi.fn();
+      disconnect = vi.fn();
+    },
+  );
+  render(<YearRecapGift owner="inspect-date" />);
+  fireEvent.click(await screen.findByText(invitation));
+  fireEvent.click(screen.getByLabelText(/^3 · usageHistory.recap./));
+  const main = await screen.findByTitle('usageHistory.recap.scrub.story');
+  const capture = vi.fn();
+  Object.defineProperty(main, 'setPointerCapture', { value: capture });
+  vi.spyOn(main, 'getBoundingClientRect').mockReturnValue(new DOMRect(10, 10, 200, 250));
+  const point = (type: string, x: number, y: number) =>
+    fireEvent(main, new MouseEvent(type, { clientX: x, clientY: y, bubbles: true, button: 0 }));
+  const value = () => Number(screen.getByRole('slider').getAttribute('aria-valuenow'));
+  point('pointerdown', 42, 151);
+  point('pointermove', 197, 151);
+  point('pointerup', 197, 151);
+  expect(capture).toHaveBeenCalled();
+  const end = value();
+  expect(end).toBeGreaterThan(0);
+  fireEvent.click(screen.getByText('usageHistory.recap.pulse'));
+  await screen.findByTitle('usageHistory.recap.scrub.pulse');
+  await waitFor(() =>
+    expect(
+      (screen.getByRole('button', { name: 'usageHistory.recap.save' }) as HTMLButtonElement).disabled,
+    ).toBe(false),
+  );
+  expect(value()).toBe(end);
+  point('pointerdown', 90, 168);
+  expect(value()).toBe(0);
+  point('pointercancel', 90, 168);
+  point('pointermove', 90, 60);
+  expect(value()).toBe(0);
 });

@@ -12755,6 +12755,17 @@
   },
   "usageHistory": {
     "recap": {
+      "scrub": {
+        "models": "Faites défiler le classement verticalement",
+        "story": "Suivez la courbe pour voir le trio de tête",
+        "mountains": "Faites glisser les montagnes pour comparer les jours",
+        "orbit": "Tournez l’anneau extérieur pour choisir la date",
+        "train": "Touchez un arrêt pour changer de leader ou rejoindre un terminus",
+        "vinyl": "Tournez le disque pour avancer ou reculer",
+        "pulse": "Glissez vers le haut pour avancer, vers le bas pour reculer",
+        "prism": "Touchez ou parcourez le spectre pour comparer les dates",
+        "lanterns": "Touchez une lanterne en bas pour choisir le mois"
+      },
       "story": "Mon Cindy",
       "report": "Bilan annuel",
       "models": "Usage par modèle",

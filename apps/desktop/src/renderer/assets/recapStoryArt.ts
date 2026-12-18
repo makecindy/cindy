@@ -1,3 +1,5 @@
+import { columns, rankTimes } from '../components/settings/usage/recapGestures';
+import { drawCompetition, drawRanking, drawRun } from './recapCharts';
 import type { RecapTheme } from '../components/settings/usage/recapThemes';
 import { MODEL_ROWS, timelinePosition, type Story } from '../components/settings/usage/recapStory';
 import type { YearRecap, RecapScene } from '../components/settings/usage/yearRecap';
@@ -124,6 +126,7 @@ export function drawStory(
     c.arc(x, y, r, 0, tau);
     c.fill();
   };
+  const brush = { w, c, theme, type, ink, line, muted, accent, paper, trackColor, dot, rect, pct, money };
   c.save();
   const timeline = story.timeline;
   const position = chapter?.kind === 'timeline' ? timelinePosition(story.dayTimes, ms) : 0;
@@ -142,7 +145,7 @@ export function drawStory(
   if (logo.naturalWidth) c.drawImage(logo, margin, 17, 62, 21);
   type(words.report + '   /   ' + data.year, right, 33, 12, 620, muted, width - 78, 'right');
 
-  const scroll = kind === 'models' ? story.modelRoll.times : undefined;
+  const scroll = kind === 'models' ? rankTimes(theme, story.modelRoll.times) : undefined;
   const offset = scroll ? timelinePosition(scroll, ms) : 0;
   const railProgress = scroll
     ? offset / (scroll.length - 1)
@@ -201,35 +204,39 @@ export function drawStory(
         ? [...list.slice(0, 5), { name: words.rest, tokens: list.slice(5).reduce((a, v) => a + v.tokens, 0) }]
         : list;
     const visible = Math.min(MODEL_ROWS, rows.length);
-    const compact = visible > 6;
-    const step = Math.min(58, 244 / visible);
-    const first = Math.floor(offset);
-    const top = 103;
-    const bottom = top + visible * step;
-    c.save();
-    c.beginPath();
-    c.rect(margin, top, width, bottom - top);
-    c.clip();
-    for (let i = first; i < Math.min(rows.length, first + visible + 1); i++) {
-      const { name, tokens } = rows[i];
-      const y = top + (compact ? 18 : 23) + (i - offset) * step;
-      const fill = trackColor(i);
-      const share = tokens / total;
-      const progress = ease((ms - 70 * Math.min(i, visible - 1)) / 900);
+    if (theme !== 'story')
+      drawRanking(brush, rows, total, story, isModel, visible, offset * columns(theme), ms);
+    else {
+      const compact = visible > 6;
+      const step = Math.min(58, 244 / visible);
+      const first = Math.floor(offset);
+      const top = 103;
+      const bottom = top + visible * step;
       c.save();
-      if (scroll) c.globalAlpha *= Math.min(1, Math.max(0, (y - top) / 15), Math.max(0, (bottom - y) / 12));
-      if (isModel) type(String(i + 1).padStart(2, '0'), margin, y, 13, 760, fill, 22);
-      else dot(margin + 7, y - 5, 5, fill);
-      type(name, margin + 26, y, compact ? 16 : 17, 715, paper, width * 0.44);
-      type(money(tokens), right - width * 0.195, y, 13, 550, muted, width * 0.265, 'right');
-      type(pct(share), right, y, compact ? 16 : 17, 760, fill, width * 0.18, 'right');
-      const barY = y + (compact ? 7 : 9);
-      const height = compact ? 2 : 5;
-      rect(margin, barY, width, height, line, 3);
-      rect(margin, barY, Math.max(1, width * share * progress), height, fill, 3);
+      c.beginPath();
+      c.rect(margin, top, width, bottom - top);
+      c.clip();
+      for (let i = first; i < Math.min(rows.length, first + visible + 1); i++) {
+        const { name, tokens } = rows[i];
+        const y = top + (compact ? 18 : 23) + (i - offset) * step;
+        const fill = trackColor(i);
+        const share = tokens / total;
+        const progress = ease((ms - 70 * Math.min(i, visible - 1)) / 900);
+        c.save();
+        if (scroll) c.globalAlpha *= Math.min(1, Math.max(0, (y - top) / 15), Math.max(0, (bottom - y) / 12));
+        if (isModel) type(String(i + 1).padStart(2, '0'), margin, y, 13, 760, fill, 22);
+        else dot(margin + 7, y - 5, 5, fill);
+        type(name, margin + 26, y, compact ? 16 : 17, 715, paper, width * 0.44);
+        type(money(tokens), right - width * 0.195, y, 13, 550, muted, width * 0.265, 'right');
+        type(pct(share), right, y, compact ? 16 : 17, 760, fill, width * 0.18, 'right');
+        const barY = y + (compact ? 7 : 9);
+        const height = compact ? 2 : 5;
+        rect(margin, barY, width, height, line, 3);
+        rect(margin, barY, Math.max(1, width * share * progress), height, fill, 3);
+        c.restore();
+      }
       c.restore();
     }
-    c.restore();
   } else if (kind === 'timeline' && chart) {
     const { left, span, x, y, series } = chart;
     const start = Math.floor(position);
@@ -243,75 +250,88 @@ export function drawStory(
     const date = day(selected.from) + (selected.from === selected.to ? '' : ' — ' + day(selected.to));
     type(scene.title, margin, 84, 20, 760, paper, width * 0.52);
     type(date, right, 84, 18, 680, accent, width * 0.47, 'right');
-    if (!selected.tokens) type(words.empty, w / 2, 164, 20, 650, muted, width, 'center');
-    selected.top.forEach(({ model, rank, tokens, tied }, j) => {
-      const color = trackColor(model);
-      const y = 120 + j * 39;
-      const share = selected.shares[model];
-      const prev = timeline[station - 1];
-      const old = prev?.top.find((v) => v.model === model);
-      const delta = old ? old.rank - rank : prev?.tokens ? 1 : 0;
-      const changing = a.top[j]?.model !== b.top[j]?.model;
-      c.save();
-      if (changing) c.globalAlpha = 0.62 + 0.38 * Math.abs(2 * mix - 1);
-      rect(margin, y - 18, 25, 22, color, 5);
-      type((tied ? '=' : '0') + rank, margin + 12.5, y - 2, 13, 820, ink, 22, 'center');
-      if (delta) {
+
+    if (theme !== 'story') {
+      drawCompetition(brush, story, position, shareAt, words.changes, words.share);
+    } else {
+      selected.top.forEach(({ model, rank, tokens, tied }, j) => {
+        const color = trackColor(model);
+        const y = 120 + j * 39;
+        const share = selected.shares[model];
+        const prev = timeline[station - 1];
+        const old = prev?.top.find((v) => v.model === model);
+        const delta = old ? old.rank - rank : prev?.tokens ? 1 : 0;
+        const changing = a.top[j]?.model !== b.top[j]?.model;
         c.save();
-        c.translate(margin + 34, y - 6);
-        c.scale(1, Math.sign(delta));
-        c.beginPath();
-        c.moveTo(-4, 2);
-        c.lineTo(0, -3);
-        c.lineTo(4, 2);
-        c.fillStyle = color;
-        c.fill();
+        if (changing) c.globalAlpha = 0.62 + 0.38 * Math.abs(2 * mix - 1);
+        rect(margin, y - 18, 25, 22, color, 5);
+        type((tied ? '=' : '0') + rank, margin + 12.5, y - 2, 13, 820, ink, 22, 'center');
+        if (delta) {
+          c.save();
+          c.translate(margin + 34, y - 6);
+          c.scale(1, Math.sign(delta));
+          c.beginPath();
+          c.moveTo(-4, 2);
+          c.lineTo(0, -3);
+          c.lineTo(4, 2);
+          c.fillStyle = color;
+          c.fill();
+          c.restore();
+        }
+        type(models[model].name, margin + 44, y, wide ? 22 : 18, 735, paper, width * 0.425);
+        type(money(tokens), right - width * 0.208, y, 13, 560, muted, width * 0.22, 'right');
+        type(pct(share), right, y, 19, 790, color, width * 0.193, 'right');
+        c.restore();
+        rect(margin + 35, y + 8, width - 35, 3, line, 2);
+        rect(margin + 35, y + 8, Math.max(1, (width - 35) * shareAt(model)), 3, color, 2);
+      });
+      type(words.share, margin, 239, 13, 600, muted, width * 0.46);
+      type(words.changes + '   ' + selected.changes, right, 239, 13, 600, muted, width * 0.52, 'right');
+      for (const share of [0, 0.5, 1]) {
+        rect(left, y(share), span, 1, line);
+        type(100 * share + '%', left - 7, y(share) + 4, 11, 560, muted, 31, 'right');
+      }
+      const cursor = x(position);
+      rect(cursor - 0.5, 251, 1, 89, paper);
+      const played = new Path2D();
+      played.rect(left - 2, 249, cursor - left + 2, 92);
+      const tracks = series
+        .map(({ id, path }) => ({ id, path, weight: highlight(id) }))
+        .sort((a, b) => a.weight - b.weight);
+      for (const { id, path, weight } of tracks) {
+        const color = trackColor(id);
+        c.save();
+        c.lineCap = 'round';
+        c.lineJoin = 'round';
+        c.lineWidth = 1.1 + weight * 1.3;
+        c.strokeStyle = color;
+        c.globalAlpha = 0.08 + weight * 0.24;
+        c.stroke(path);
+        c.clip(played);
+        c.globalAlpha = 0.16 + weight * 0.84;
+        c.stroke(path);
         c.restore();
       }
-      type(models[model].name, margin + 44, y, wide ? 22 : 18, 735, paper, width * 0.425);
-      type(money(tokens), right - width * 0.208, y, 13, 560, muted, width * 0.22, 'right');
-      type(pct(share), right, y, 19, 790, color, width * 0.193, 'right');
-      c.restore();
-      rect(margin + 35, y + 8, width - 35, 3, line, 2);
-      rect(margin + 35, y + 8, Math.max(1, (width - 35) * shareAt(model)), 3, color, 2);
-    });
-    type(words.share, margin, 239, 13, 600, muted, width * 0.46);
-    type(words.changes + '   ' + selected.changes, right, 239, 13, 600, muted, width * 0.52, 'right');
-    for (const share of [0, 0.5, 1]) {
-      rect(left, y(share), span, 1, line);
-      type(100 * share + '%', left - 7, y(share) + 4, 11, 560, muted, 31, 'right');
+      for (const { id, weight } of tracks) {
+        if (!weight || !selected.tokens) continue;
+        c.save();
+        c.globalAlpha = weight;
+        dot(cursor, y(shareAt(id)), 4.6, ink);
+        dot(cursor, y(shareAt(id)), 3.4, trackColor(id));
+        c.restore();
+      }
+      for (const i of [0, timeline.length - 1]) {
+        type(day(timeline[i].to), x(i), 353, 12, 620, paper, 70, i === 0 ? 'left' : 'right');
+      }
     }
-    const cursor = x(position);
-    rect(cursor - 0.5, 251, 1, 89, paper);
-    const played = new Path2D();
-    played.rect(left - 2, 249, cursor - left + 2, 92);
-    const tracks = series
-      .map(({ id, path }) => ({ id, path, weight: highlight(id) }))
-      .sort((a, b) => a.weight - b.weight);
-    for (const { id, path, weight } of tracks) {
-      const color = trackColor(id);
-      c.save();
-      c.lineCap = 'round';
-      c.lineJoin = 'round';
-      c.lineWidth = 1.1 + weight * 1.3;
-      c.strokeStyle = color;
-      c.globalAlpha = 0.08 + weight * 0.24;
-      c.stroke(path);
-      c.clip(played);
-      c.globalAlpha = 0.16 + weight * 0.84;
-      c.stroke(path);
-      c.restore();
-    }
-    for (const { id, weight } of tracks) {
-      if (!weight || !selected.tokens) continue;
-      c.save();
-      c.globalAlpha = weight;
-      dot(cursor, y(shareAt(id)), 4.6, ink);
-      dot(cursor, y(shareAt(id)), 3.4, trackColor(id));
-      c.restore();
-    }
-    for (const i of [0, timeline.length - 1]) {
-      type(day(timeline[i].to), x(i), 353, 12, 620, paper, 70, i === 0 ? 'left' : 'right');
+    if (!selected.tokens) {
+      const side = theme === 'vinyl' || theme === 'orbit';
+      const low = theme === 'prism' || theme === 'mountains';
+      const y = low ? 302 : 183;
+      const x = side ? margin + width * 0.53 : margin + 10;
+      const size = right - x - 10;
+      rect(x, y - 26, size, 40, ink, 8);
+      type(words.empty, x + size / 2, y, 17, 650, muted, size - 14, 'center');
     }
   } else if (kind === 'lead') {
     const { length, index, model } = story.longest;
@@ -321,14 +341,22 @@ export function drawStory(
     type(scene.note, right, 93, 24, 770, tint, width * 0.46, 'right');
     type(scene.value, margin, 144, 40, 830);
     const dx = width / length;
-    chain.forEach((period, i) => {
-      const v = period.shares[model];
-      const height = 129 * v * ease((ms - (1350 * i) / length) / 720);
-      const x = margin + dx * i;
-      rect(x, 311 - height, dx * 0.83, height, tint, Math.min(5, dx * 0.12));
-      if (dx >= 35 && height > 15)
-        type(pct(v), x + dx * 0.415, 304 - height, 12, 700, paper, dx * 0.94, 'center');
-    });
+    if (theme !== 'story')
+      drawRun(
+        brush,
+        chain.map((p) => p.shares[model]),
+        tint,
+        ms,
+      );
+    else
+      chain.forEach((period, i) => {
+        const v = period.shares[model];
+        const height = 129 * v * ease((ms - (1350 * i) / length) / 720);
+        const x = margin + dx * i;
+        rect(x, 311 - height, dx * 0.83, height, tint, Math.min(5, dx * 0.12));
+        if (dx >= 35 && height > 15)
+          type(pct(v), x + dx * 0.415, 304 - height, 12, 700, paper, dx * 0.94, 'center');
+      });
     rect(margin, 316, width, 1, line);
     type(day(chain[0].from), margin, 341, 15, 650);
     type(day(chain[length - 1].to), right, 341, 15, 650, paper, 78, 'right');

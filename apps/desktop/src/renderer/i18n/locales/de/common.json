@@ -12653,6 +12653,17 @@
   },
   "usageHistory": {
     "recap": {
+      "scrub": {
+        "models": "Zum Blättern nach oben oder unten ziehen",
+        "story": "Der Kurve folgen, um die Top 3 zu sehen",
+        "mountains": "Berge seitlich verschieben, um Tage zu vergleichen",
+        "orbit": "Datum am äußeren Ring einstellen",
+        "train": "Station für Führungswechsel, Start oder Ende wählen",
+        "vinyl": "Platte vor- oder zurückdrehen",
+        "pulse": "Auf der Bahn nach oben oder unten ziehen",
+        "prism": "Zum Vergleichen auf das Spektrum tippen oder ziehen",
+        "lanterns": "Laterne unten für einen Monat antippen"
+      },
       "story": "Mein Cindy",
       "report": "Jahresrückblick",
       "models": "Modellnutzung",

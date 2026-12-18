@@ -12652,6 +12652,17 @@
   },
   "usageHistory": {
     "recap": {
+      "scrub": {
+        "models": "Drag up or down to browse the rankings",
+        "story": "Trace the curve to see the top three",
+        "mountains": "Pan the mountains to explore nearby dates",
+        "orbit": "Turn the outer ring to pick a date",
+        "train": "Tap a stop for a lead change or either end",
+        "vinyl": "Spin the record to go forward or back",
+        "pulse": "Drag up the track to advance or down to rewind",
+        "prism": "Tap or drag across the spectrum to compare dates",
+        "lanterns": "Tap a lantern below to jump to a month"
+      },
       "story": "My Cindy",
       "report": "Year in review",
       "models": "Model usage",

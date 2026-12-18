@@ -18,6 +18,7 @@ import {
 } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Button } from '@/components/ui/button';
+import { columns, rankTimes, startScrub } from './recapGestures';
 import { Slider } from '@/components/ui/slider';
 import { Select } from '@/components/ui/select';
 import { useReducedMotion } from '@/hooks/useReducedMotion';
@@ -149,15 +150,23 @@ function Player({
     () => storyFrames(data, baseScenes, storyWords(t), i18n.language),
     [data, baseScenes, t, i18n.language],
   );
+  const [narrow, setNarrow] = useState(true);
   const [positionIndex, setPositionIndex] = useState(0);
   const last = page === scenes.length - 1;
   const scene = scenes[page];
   const timeline = scene.chapter?.kind === 'timeline' ? data.story?.timeline : undefined;
-  const roll = scene.chapter?.kind === 'models' ? data.story?.modelRoll.times : undefined;
+  const modelTimes = scene.chapter?.kind === 'models' ? data.story?.modelRoll.times : undefined;
+  const roll = useMemo(() => rankTimes(theme, modelTimes), [theme, modelTimes]);
+  const drag = useRef<{ id: number; move: NonNullable<ReturnType<typeof startScrub>> } | null>(null);
+  useEffect(() => {
+    drag.current = null;
+  }, [theme, narrow, page, data]);
   const seekTimes = roll ?? (timeline && data.story?.dayTimes);
   const index = Math.min(positionIndex, (seekTimes?.length ?? 1) - 1);
   const selectedPeriod = timeline?.[index];
-  const visibleModels = roll ? data.story?.models.slice(index, index + MODEL_ROWS) : undefined;
+  const first = index * columns(theme);
+  const visibleModels = roll ? data.story?.models.slice(first, first + MODEL_ROWS) : undefined;
+  const hint = seekTimes ? t('usageHistory.recap.scrub.' + (roll ? 'models' : theme)) : undefined;
   const positionLabel = selectedPeriod
     ? [
         selectedPeriod.from,
@@ -175,12 +184,11 @@ function Player({
     : (visibleModels
         ?.map(
           (m, i) =>
-            index + i + 1 + ' · ' + m.name + ' · ' + m.tokens.toLocaleString(i18n.language) + ' tokens',
+            first + i + 1 + ' · ' + m.name + ' · ' + m.tokens.toLocaleString(i18n.language) + ' tokens',
         )
         .join(' / ') ?? '');
   const spoken = [scene.title, scene.value, scene.note, ...(scene.stats?.flat() ?? [])];
   if (scene.exact && !spoken.includes(scene.exact)) spoken.push(scene.exact);
-  const [narrow, setNarrow] = useState(true);
 
   const [music, setMusic] = useState(true);
   const [progress, setProgress] = useState<number | null>(null);
@@ -271,11 +279,15 @@ function Player({
       }
     };
     const pageAt = (ms: number) =>
-      roll ? Math.floor((ms / sceneDuration(scene)) * (Math.ceil((roll.length - 1) / MODEL_ROWS) + 1)) : 0;
+      roll
+        ? Math.floor(
+            (ms / sceneDuration(scene)) * (Math.ceil(((roll.length - 1) * columns(theme)) / MODEL_ROWS) + 1),
+          )
+        : 0;
     const drawCurrent = () => {
       if (roll && reduced && !paused) {
         const pageIndex = pageAt(time.current);
-        draw(roll[Math.min(roll.length - 1, pageIndex * MODEL_ROWS)]);
+        draw(roll[Math.min(roll.length - 1, (pageIndex * MODEL_ROWS) / columns(theme))]);
       } else if (seekTimes && (paused || reduced)) {
         const index = cursorPosition(seekTimes, time.current);
         draw(seekTimes[index]);
@@ -311,7 +323,7 @@ function Player({
     };
     frame = requestAnimationFrame(update);
     return () => cancelAnimationFrame(frame);
-  }, [scene, page, last, shown, paused, reduced, movie, source, ended, seekTimes, roll, timeline]);
+  }, [scene, page, last, shown, paused, reduced, movie, source, ended, seekTimes, roll, timeline, theme]);
 
   function seek(to: number, play = false) {
     if (to < 0 || to >= scenes.length) return;
@@ -327,12 +339,41 @@ function Player({
   function inspectPosition(i: number) {
     if (!seekTimes) return;
     const elapsed = seekTimes[i];
+    setCopied('ready');
     time.current = elapsed;
     setPaused(true);
     setPositionIndex(i);
-    if (movie) movie.draw(scene, page, elapsed, source);
+    try {
+      movie?.draw(scene, page, elapsed, source);
+    } catch {
+      setTheme('mountains');
+    }
   }
 
+  function point(event: React.PointerEvent<HTMLCanvasElement>) {
+    const bounds = event.currentTarget.getBoundingClientRect();
+    return {
+      x: ((event.clientX - bounds.left) * (narrow ? 400 : 800)) / bounds.width,
+      y: ((event.clientY - bounds.top) * 500) / bounds.height,
+    };
+  }
+  function begin(event: React.PointerEvent<HTMLCanvasElement>) {
+    if (!seekTimes || !movie || busy || drag.current || event.button !== 0) return;
+    const anchor = point(event);
+    const move = startScrub(theme, timeline, seekTimes.length, narrow ? 400 : 496, index, anchor);
+    if (!move) return;
+    event.currentTarget.setPointerCapture(event.pointerId);
+    drag.current = { id: event.pointerId, move };
+    inspectPosition(move(anchor));
+  }
+  function scrub(event: React.PointerEvent<HTMLCanvasElement>) {
+    if (!drag.current || drag.current.id !== event.pointerId || busy) return;
+    const next = drag.current.move(point(event));
+    if (seekTimes && time.current !== seekTimes[next]) inspectPosition(next);
+  }
+  function releaseDrag(event: React.PointerEvent<HTMLCanvasElement>) {
+    if (drag.current?.id === event.pointerId) drag.current = null;
+  }
   async function copyPoster() {
     const image = canvas.current;
     if (!image || !movie || copied === 'pending') return;
@@ -380,7 +421,7 @@ function Player({
                 if (theme !== item) {
                   setTheme(item);
                   setFailed(false);
-                  seek(0, !reduced);
+                  setCopied('ready');
                 }
               }}
             />
@@ -388,21 +429,31 @@ function Player({
       </div>
       <div onKeyDown={move} className={narrow ? 'mx-auto max-w-[492px]' : undefined}>
         <canvas
-          title={scene.exact}
+          onPointerDown={begin}
+          onPointerMove={scrub}
+          onPointerUp={releaseDrag}
+          onLostPointerCapture={releaseDrag}
+          onPointerCancel={releaseDrag}
+          title={hint ?? scene.exact}
           ref={canvas}
           aria-hidden="true"
           className="mx-auto block max-h-[max(180px,calc(100vh-460px))] sm:max-h-[max(180px,calc(100vh-388px))] w-auto max-w-full rounded-xl object-contain"
-          style={{ aspectRatio: narrow ? '4/5' : '8/5' }}
+          style={{
+            aspectRatio: narrow ? '4/5' : '8/5',
+            touchAction: hint ? 'none' : undefined,
+            cursor: hint ? 'grab' : undefined,
+          }}
         />
         <div className="sr-only" aria-live="polite" aria-atomic="true">
           {spoken.join(' · ')}
         </div>
+        {hint && <div className="pt-1 text-center text-12 text-[var(--text-secondary)]">{hint}</div>}
         {seekTimes && (
           <div
             className="mx-auto flex max-w-[420px] items-center gap-3 pt-2 text-12 text-[var(--text-secondary)]"
             onKeyDown={(e) => e.stopPropagation()}
           >
-            <span>{timeline ? timeline[0].from.slice(5) : '#' + (index + 1)}</span>
+            <span>{timeline ? timeline[0].from.slice(5) : '#' + (first + 1)}</span>
             <Slider
               aria-label={scene.title}
               aria-valuetext={positionLabel}
@@ -413,7 +464,11 @@ function Player({
               value={[index]}
               onValueChange={([i]) => inspectPosition(i)}
             />
-            <span>{timeline ? timeline[timeline.length - 1].to.slice(5) : '#' + (index + MODEL_ROWS)}</span>
+            <span>
+              {timeline
+                ? timeline[timeline.length - 1].to.slice(5)
+                : '#' + (first + (visibleModels?.length ?? 0))}
+            </span>
           </div>
         )}
         <div className="flex gap-1">
