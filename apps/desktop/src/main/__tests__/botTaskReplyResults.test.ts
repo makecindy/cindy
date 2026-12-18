@@ -168,6 +168,25 @@ it('recovers every wake of the current turn', async () => {
   expect(await readTaskResultsForReply('chat', 'final', [], db)).toEqual([card('a'), card('b')]);
 });
 
+it('attaches results when the reply prose is stored as raw text like production persists it', async () => {
+  receipt(); row('final', 'assistant', 'placeholder');
+  sqlite.prepare('UPDATE messages SET content=? WHERE client_id=?').run('Both reports are ready', 'final');
+  expect(await readTaskResultsForReply('chat', 'final', [], db)).toEqual([card()]);
+  expect(await readTaskResultsForReply('chat', 'final', [ids.completionRun('job', 1)], db)).toEqual([card()]);
+});
+
+it('still rejects raw or JSON reply content that is not final prose', async () => {
+  receipt(); row('final', 'assistant', 'placeholder');
+  sqlite.prepare('UPDATE messages SET content=? WHERE client_id=?').run('   ', 'final');
+  expect(await bind()).toEqual([]);
+  sqlite.prepare('UPDATE messages SET content=? WHERE client_id=?').run(JSON.stringify(['block']), 'final');
+  expect(await bind()).toEqual([]);
+  sqlite.prepare('UPDATE messages SET content=? WHERE client_id=?').run('Raw prose', 'final');
+  sqlite.prepare('UPDATE messages SET agent_meta=? WHERE client_id=?')
+    .run(JSON.stringify({ assistantPhase: 'commentary' }), 'final');
+  expect(await bind()).toEqual([]);
+});
+
 it('does not recover a completion wake that never reached the session', async () => {
   receipt('undispatched');
   sqlite.prepare('UPDATE messages SET agent_meta=? WHERE client_id=?')

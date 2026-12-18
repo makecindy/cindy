@@ -147,7 +147,8 @@ export async function readTaskResultsForReply(
   if (!inputs.length) return [];
   let meta: Record<string, unknown>;
   let content: unknown;
-  try { meta = JSON.parse(reply.agentMeta ?? '{}'); content = JSON.parse(reply.content); } catch { return []; }
+  try { meta = JSON.parse(reply.agentMeta ?? '{}'); } catch { return []; }
+  try { content = JSON.parse(reply.content); } catch { content = reply.content; }
   if (typeof content !== 'string' || !content.trim() || meta.assistantPhase === 'commentary'
     || meta.parentUuid || meta.botPrivateReply || meta.botCollaboration || meta.botDirectMessage) return [];
   const results = meta.turnCompleted === true ? readBotTaskResults(meta.botTaskResults) : [];
