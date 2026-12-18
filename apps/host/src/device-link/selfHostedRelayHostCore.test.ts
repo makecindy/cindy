@@ -25,6 +25,7 @@ import { createHostRelayHost, RelayHostNotInitialized, relayHostDataDir, relayHo
 
 const HOST_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const CHILD = path.join(HOST_ROOT, 'src/test-support/self-hosted-relay-host-child.ts');
+const FAKE_CHILD = path.join(HOST_ROOT, 'src/test-support/self-hosted-relay-fake-stand-in.ts');
 
 async function profile(t: TestContext) {
   const profileDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'host-relay-runner-'));
@@ -55,49 +56,125 @@ async function refused(port: number) {
   await assert.rejects(fetch(`http://127.0.0.1:${port}/api/device-link/relay/info`));
 }
 
-function desktop(t: TestContext, profileDir: string, owner: string, mode = 'normal') {
-  const child = spawn(process.execPath, ['--import', 'tsx', CHILD, profileDir, owner, mode], { cwd: HOST_ROOT }) as ChildProcessWithoutNullStreams;
-  t.after(async () => {
-    if (child.exitCode === null && child.signalCode === null) {
-      child.kill('SIGKILL');
-      await once(child, 'exit');
+const LAUNCH_EVENTS = new Set(['running', 'start']);
+const STAND_IN_WAIT_MS = 30_000;
+
+type StandInEvent = Record<string, unknown>;
+
+function eventFamily(name: string) {
+  return LAUNCH_EVENTS.has(name) ? 'launch' : name;
+}
+
+function describeEvent(event: StandInEvent) {
+  return typeof event.status === 'string' ? `${String(event.event)}/${event.status}` : String(event.event);
+}
+
+function standIn(t: TestContext, script: string, args: string[]) {
+  const child = spawn(process.execPath, ['--import', 'tsx', script, ...args], { cwd: HOST_ROOT }) as ChildProcessWithoutNullStreams;
+  const events: StandInEvent[] = [];
+  const unread: StandInEvent[] = [];
+  const waiters: Array<{ event: string; resolve: (value: StandInEvent) => void; reject: (error: Error) => void;
+    timer: NodeJS.Timeout }> = [];
+  let ended: string | null = null;
+  let gone = false;
+  let stderrBytes = 0;
+  const lines = readline.createInterface({ input: child.stdout });
+
+  const failAll = (reason: string) => {
+    for (const waiter of waiters.splice(0)) {
+      clearTimeout(waiter.timer);
+      waiter.reject(new Error(`${reason} before ${waiter.event}`));
     }
-  });
-  let stderr = '';
-  child.stderr.on('data', chunk => { stderr += chunk; });
-  const events: Array<Record<string, unknown>> = [];
-  const consumed = new Set<Record<string, unknown>>();
-  const waiters: Array<{ event: string; resolve: (value: Record<string, unknown>) => void }> = [];
-  readline.createInterface({ input: child.stdout }).on('line', line => {
-    const event = JSON.parse(line) as Record<string, unknown>;
+  };
+  const finish = (reason: string) => {
+    if (ended) return;
+    ended = reason;
+    lines.close();
+    failAll(reason);
+  };
+  const onStderr = (chunk: Buffer) => { stderrBytes += chunk.length; };
+  const onExit = () => { gone = true; };
+  const onClose = (code: number | null, signal: NodeJS.Signals | null) => {
+    gone = true;
+    finish(`stand-in exited (${code ?? signal}, ${stderrBytes} bytes of stderr)`);
+  };
+  const onError = (error: Error) => {
+    gone = true;
+    finish(`stand-in failed to start (${(error as NodeJS.ErrnoException).code ?? error.name})`);
+  };
+  child.stderr.on('data', onStderr);
+  child.once('exit', onExit);
+  child.once('close', onClose);
+  child.once('error', onError);
+
+  const deliver = (event: StandInEvent) => {
+    const index = waiters.findIndex(waiter => eventFamily(waiter.event) === eventFamily(String(event.event)));
+    if (index < 0) {
+      unread.push(event);
+      return;
+    }
+    const [waiter] = waiters.splice(index, 1);
+    clearTimeout(waiter!.timer);
+    if (waiter!.event === event.event) waiter!.resolve(event);
+    else waiter!.reject(new Error(`expected ${waiter!.event} but the stand-in answered ${describeEvent(event)}`));
+  };
+  lines.on('line', line => {
+    let event: StandInEvent;
+    try {
+      event = JSON.parse(line) as StandInEvent;
+    } catch {
+      finish(`stand-in wrote an unreadable line (${line.length} chars)`);
+      void stop();
+      return;
+    }
     events.push(event);
-    const index = waiters.findIndex(waiter => waiter.event === event.event);
-    if (index >= 0) {
-      consumed.add(event);
-      waiters.splice(index, 1)[0]!.resolve(event);
-    }
+    deliver(event);
   });
-  const next = (event: string) => {
-    const seen = events.find(item => item.event === event && !consumed.has(item));
-    if (seen) {
-      consumed.add(seen);
-      return Promise.resolve(seen);
+
+  async function stop() {
+    if (!gone && child.exitCode === null && child.signalCode === null) {
+      const closed = once(child, 'close');
+      child.kill('SIGKILL');
+      await closed;
     }
-    return Promise.race([
-      new Promise<Record<string, unknown>>(resolve => waiters.push({ event, resolve })),
-      once(child, 'exit').then(() => { throw new Error(`Desktop stand-in exited before ${event}: ${stderr}`); }),
-    ]);
+    child.stderr.off('data', onStderr);
+    child.off('exit', onExit);
+    child.off('close', onClose);
+    child.off('error', onError);
+    lines.close();
+  }
+  t.after(stop);
+
+  const next = (event: string, options: { timeoutMs?: number } = {}) => {
+    const index = unread.findIndex(item => eventFamily(String(item.event)) === eventFamily(event));
+    if (index >= 0) {
+      const [seen] = unread.splice(index, 1);
+      return seen!.event === event ? Promise.resolve(seen!)
+        : Promise.reject(new Error(`expected ${event} but the stand-in answered ${describeEvent(seen!)}`));
+    }
+    if (ended) return Promise.reject(new Error(`${ended} before ${event}`));
+    return new Promise<StandInEvent>((resolve, reject) => {
+      const timeoutMs = options.timeoutMs ?? STAND_IN_WAIT_MS;
+      const timer = setTimeout(() => {
+        const at = waiters.findIndex(waiter => waiter.timer === timer);
+        if (at >= 0) waiters.splice(at, 1);
+        reject(new Error(`stand-in sent no ${event} within ${timeoutMs} ms`));
+        void stop();
+      }, timeoutMs);
+      waiters.push({ event, resolve, reject, timer });
+    });
   };
   return {
     child,
     events,
     next,
     send: (line: string) => child.stdin.write(line + '\n'),
-    async kill() {
-      child.kill('SIGKILL');
-      await once(child, 'exit');
-    },
+    kill: stop,
   };
+}
+
+function desktop(t: TestContext, profileDir: string, owner: string, mode = 'normal') {
+  return standIn(t, CHILD, [profileDir, owner, mode]);
 }
 
 async function freePort() {
@@ -548,4 +625,63 @@ test('a takeover that a stop overtakes after the launch returned never hands out
     assert.equal(liveLease && host.server() === null, false, `a live lease survived a stop: ${outcomes.at(-1)}`);
   }
   assert.ok(outcomes.length === 13, outcomes.join(' '));
+});
+
+test('the stand-in helper refuses a start answer that does not match, whether it came before or after the wait', async t => {
+  const early = standIn(t, FAKE_CHILD, ['answer-now']);
+  early.send('ping');
+  await early.next('pong');
+  assert.deepEqual(early.events.map(event => event.event), ['start', 'pong']);
+  await assert.rejects(early.next('running'), /expected running but the stand-in answered start\/busy/);
+  assert.equal(early.child.exitCode, null);
+
+  const late = standIn(t, FAKE_CHILD, ['wait']);
+  const waiting = late.next('running');
+  late.send('busy');
+  await assert.rejects(waiting, /expected running but the stand-in answered start\/busy/);
+  assert.equal(late.child.exitCode, null);
+
+  const steps = standIn(t, FAKE_CHILD, ['intermediate']);
+  assert.deepEqual(await steps.next('running'), { event: 'running', port: 1 });
+  assert.deepEqual(await steps.next('stopping'), { event: 'stopping' });
+  steps.send('busy');
+  assert.deepEqual(await steps.next('start'), { event: 'start', status: 'busy' });
+});
+
+test('the stand-in helper fails within its bound and reaps the child on exit, unreadable output or silence without echoing stderr', async t => {
+  const exited = standIn(t, FAKE_CHILD, ['exit']);
+  const exitError = await exited.next('running').then(() => null, (error: Error) => error);
+  assert.match(exitError?.message ?? '', /stand-in exited \(3, \d+ bytes of stderr\) before running/);
+  assert.doesNotMatch(exitError!.message, /synthetic-secret/);
+  await assert.rejects(exited.next('stopped'), /stand-in exited \(3/);
+
+  const garbled = standIn(t, FAKE_CHILD, ['garbled']);
+  const garbledError = await garbled.next('running').then(() => null, (error: Error) => error);
+  assert.match(garbledError?.message ?? '', /unreadable line/);
+  assert.doesNotMatch(garbledError!.message, /synthetic-secret/);
+  if (garbled.child.exitCode === null && garbled.child.signalCode === null) await once(garbled.child, 'exit');
+  assert.equal(garbled.child.signalCode, 'SIGKILL');
+
+  const silent = standIn(t, FAKE_CHILD, ['wait']);
+  const started = Date.now();
+  await assert.rejects(silent.next('running', { timeoutMs: 300 }), /sent no running within 300 ms/);
+  assert.ok(Date.now() - started < 5000);
+  await silent.kill();
+  assert.equal(silent.child.signalCode, 'SIGKILL');
+  assert.equal(silent.child.listenerCount('exit'), 0);
+  assert.equal(silent.child.listenerCount('close'), 0);
+  assert.equal(silent.child.stderr.listenerCount('data'), 0);
+});
+
+test('a real Desktop stand-in that finds Host holding the lock answers start busy and a wait for running fails at once', async t => {
+  const profileDir = await profile(t);
+  const owner = 'synthetic-owner-busy-answer';
+  await setUpRelay(profileDir, owner);
+  const host = assembleHostRelayHost({ profileDir, owner });
+  t.after(() => host.stop());
+  assert.equal((await host.start({ port: 0 })).status, 'running');
+  const desk = desktop(t, profileDir, owner);
+  await assert.rejects(desk.next('running'), /expected running but the stand-in answered start\/busy/);
+  assert.equal(desk.child.exitCode, null);
+  assert.equal(host.holdsLock(), true);
 });
