@@ -1,14 +1,16 @@
+import { focusedAppTextInput } from '@/components/AppText';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
 import { playHaptic } from '@/platform/haptics';
 import { getActiveNativeModalCount, hasActiveNativeModal, useHasActiveNativeModal } from './nativeModalPresentation';
 import { useTaskDrawerPresentation } from './TaskDrawerPresentation';
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { useIsFocused } from 'expo-router/react-navigation';
-import { BackHandler, Platform } from 'react-native';
+import { BackHandler, Dimensions, Platform } from 'react-native';
 import { useSessionListDrawerMotion, useSessionListDrawerOpenGesture } from './SessionListDrawer';
 
-export function useConversationTaskDrawer({ enabled, persistent, width, onSwipeBack }: {
+export function useConversationTaskDrawer({ enabled, persistent, width, onSwipeBack, composerInputRef }: {
   enabled: boolean; persistent: boolean; width: number; onSwipeBack?: () => void;
+  composerInputRef?: RefObject<{ blur(): void } | null>;
 }) {
   const focused = useIsFocused();
   const presentation = useTaskDrawerPresentation();
@@ -20,6 +22,7 @@ export function useConversationTaskDrawer({ enabled, persistent, width, onSwipeB
   const pendingDrawerNavigationRef = useRef<(() => void) | null>(null);
   const sessionListDrawerClosingRef = useRef(false);
   const sessionListDrawerShownRef = useRef(false);
+  const coveredInput = useRef<{ blur(): void } | null>(null);
   const showSessionListDrawer = useCallback((feedback: boolean): boolean => {
     if (!focused || !enabled || persistent || presentation?.isExiting() || pendingDrawerNavigationRef.current) return false;
     if (sessionListDrawerShownRef.current && !sessionListDrawerClosingRef.current) return false;
@@ -31,6 +34,9 @@ export function useConversationTaskDrawer({ enabled, persistent, width, onSwipeB
       });
       return false;
     }
+    const screen = Platform.OS === 'android' ? Dimensions.get('screen') : null;
+    coveredInput.current = screen && Math.min(screen.width, screen.height) >= 600
+      ? focusedAppTextInput() ?? composerInputRef?.current ?? null : null;
     if (feedback) playHaptic('commit');
     sessionListDrawerClosingRef.current = false;
     sessionListDrawerShownRef.current = true;
@@ -41,7 +47,7 @@ export function useConversationTaskDrawer({ enabled, persistent, width, onSwipeB
       source: feedback ? 'button' : 'pull',
     });
     return true;
-  }, [focused, persistent, enabled, presentation]);
+  }, [focused, persistent, enabled, presentation, composerInputRef]);
   const openSessionListDrawer = useCallback(() => { showSessionListDrawer(true); }, [showSessionListDrawer]);
   const sessionListDrawerFloating = enabled && !persistent;
   const nativeSwipeBack = Platform.OS === 'ios' && !!onSwipeBack;
@@ -86,6 +92,14 @@ export function useConversationTaskDrawer({ enabled, persistent, width, onSwipeB
     onCancel: settleSessionListDrawerPull,
     onSettle: endSessionListDrawerPull,
   });
+  useLayoutEffect(() => {
+    const shown = focused && sessionListDrawerFloating && sessionListDrawerOpen;
+    if (shown && sessionListDrawerPulling) return;
+    const input = coveredInput.current;
+    coveredInput.current = null;
+    if (!shown || !input || hasActiveNativeModal()) return;
+    if (input === (focusedAppTextInput() ?? composerInputRef?.current)) input.blur();
+  }, [sessionListDrawerPulling, sessionListDrawerOpen, sessionListDrawerFloating, focused, composerInputRef]);
   const closeSessionListDrawer = useCallback(() => {
     if (!sessionListDrawerOverlayMounted) return;
     if (sessionListDrawerClosingRef.current) return;

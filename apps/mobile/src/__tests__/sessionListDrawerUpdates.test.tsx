@@ -19,6 +19,7 @@ vi.mock('@/session/SessionOptionsExpoSheet', () => ({ SessionOptionsPresenter: (
 vi.mock('@/session/RenameSessionModal', () => ({ RenameSessionModal: () => null }));
 vi.mock('@/auth/AuthContext', () => ({ useAuth: () => ({ user: { id: 'test-owner' } }) }));
 // @vitest-environment jsdom
+import { useConversationTaskDrawer } from '@/session/useConversationTaskDrawer';
 import { act, useEffect, useLayoutEffect, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -137,6 +138,7 @@ vi.mock("react-native", async () => {
   };
   return {
     View,
+    Dimensions: { get: () => native.window },
     Pressable: View,
     Modal,
     AccessibilityInfo: { setAccessibilityFocus: vi.fn() },
@@ -219,6 +221,7 @@ vi.mock("@/platform/gestureHandler", async () => {
     },
   },
 }; });
+vi.mock('@/platform/haptics', () => ({ playHaptic: vi.fn() }));
 vi.mock("lucide-react-native", () => ({
   ChevronDown: () => null, ChevronRight: () => null, Folder: () => null, FolderOpen: () => null, MessagesSquare: () => null,
   House: () => null,
@@ -230,6 +233,7 @@ vi.mock("react-native-safe-area-context", () => ({
 }));
 vi.mock("@/components/AppText", async () => ({
   Text: (await import("react-native")).View,
+  focusedAppTextInput: () => document.activeElement instanceof HTMLInputElement ? document.activeElement : null,
 }));
 vi.mock("@/theme", () => ({
   useThemedStyles: () => ({}),
@@ -259,6 +263,77 @@ describe('shared Home drawer host', () => {
     container = document.createElement('div'); document.body.appendChild(container); root = createRoot(container);
   });
   afterEach(async () => { await act(async () => root.unmount()); container.remove(); vi.useRealTimers(); vi.unstubAllGlobals(); });
+  function DrawerScene({ editor, persistent = false }: { editor?: { current: { blur(): void } }; persistent?: boolean }) {
+    const drawer = useConversationTaskDrawer({ enabled: true, persistent, width: 320, composerInputRef: editor });
+    return <>
+      <input data-testid="conversation.draft" defaultValue="unsent" />
+      <button data-testid="conversation.list" onClick={drawer.openSessionListDrawer} />
+      <SessionFloatingDrawer {...props} open={drawer.sessionListDrawerOpen} overlayMounted={drawer.sessionListDrawerOverlayMounted}
+        motion={drawer.sessionListDrawerMotion} onClose={drawer.closeSessionListDrawer} onClosed={drawer.handleSessionListDrawerClosed} />
+    </>;
+  }
+
+  it('releases only the original Android tablet rich editor when opening the list by button', () => {
+    native.platform = 'android';
+    const editor = { current: { blur: vi.fn() } };
+    act(() => root.render(<DrawerScene editor={editor} />));
+    const open = container.querySelector<HTMLButtonElement>('[data-testid="conversation.list"]')!;
+    act(() => open.click());
+    expect(container.querySelector('[data-testid="sessionDrawer.scrim"]')).not.toBeNull();
+    expect(editor.current.blur).toHaveBeenCalledOnce();
+    const search = container.querySelector<HTMLInputElement>('[data-testid="home.retainedSearch"]')!;
+    search.focus();
+    act(() => open.click());
+    expect(document.activeElement).toBe(search);
+    expect(editor.current.blur).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    { end: 180, height: 951, released: true },
+    { end: 30, height: 951, released: false },
+    { end: 180, height: 390, released: false },
+  ])('releases a focused native input only on a committed Android tablet pull (height=$height, end=$end)', ({ end, height, released }) => {
+    native.platform = 'android';
+    native.window = { width: 669, height };
+    act(() => root.render(<DrawerScene />));
+    const draft = container.querySelector<HTMLInputElement>('[data-testid="conversation.draft"]')!;
+    draft.focus();
+    const pull = native.pans.open!;
+    act(() => pull.start({ translationX: 30 }));
+    expect(document.activeElement).toBe(draft);
+    act(() => pull.end({ translationX: end, velocityX: 0 }));
+    expect(container.querySelector('[data-testid="sessionDrawer.scrim"]') !== null).toBe(end === 180);
+    expect(document.activeElement === draft).toBe(!released);
+    expect(draft.value).toBe('unsent');
+  });
+
+  it.each(['replace', 'dock', 'leave'] as const)('does not blur a tablet editor after an interrupted pull: %s', (action) => {
+    native.platform = 'android';
+    const original = { blur: vi.fn() };
+    const editor = { current: original };
+    act(() => root.render(<DrawerScene editor={editor} />));
+    const pull = native.pans.open!;
+    act(() => pull.start({ translationX: 30 }));
+    if (action === 'replace') editor.current = { blur: vi.fn() };
+    if (action === 'leave') native.routeFocused = false;
+    act(() => root.render(<DrawerScene editor={editor} persistent={action === 'dock'} />));
+    act(() => pull.end({ translationX: 180, velocityX: 0 }));
+    expect(original.blur).not.toHaveBeenCalled();
+    expect(editor.current.blur).not.toHaveBeenCalled();
+  });
+
+  it('keeps a newly focused tablet search field when the opening gesture completes', () => {
+    native.platform = 'android';
+    act(() => root.render(<DrawerScene />));
+    container.querySelector<HTMLInputElement>('[data-testid="conversation.draft"]')!.focus();
+    const pull = native.pans.open!;
+    act(() => pull.start({ translationX: 30 }));
+    const search = container.querySelector<HTMLInputElement>('[data-testid="home.retainedSearch"]')!;
+    search.focus();
+    act(() => pull.end({ translationX: 180, velocityX: 0 }));
+    expect(document.activeElement).toBe(search);
+  });
+
   it.each([
     { platform: 'ios', retainedHeight: undefined, nativeHost: true, presentation: false, destination: 'panel' },
     { platform: 'ios', retainedHeight: undefined, nativeHost: true, presentation: true, destination: 'panel' },
