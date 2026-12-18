@@ -994,7 +994,7 @@ import { settleClosedBotGroupTurn, settleUndispatchedBotGroupTurn } from './botG
 import { applyProviderMemoryCommand } from './providerCredentialCommandsCore.js';
 import { isRetiredGroupWelcomeInput, withChatRoomAuthority, withChatServer } from './chatServer.js';
 import { withBotGroupUiMock } from './botGroupUiMock.js';
-import { createSqliteChatHistoryStore } from './chatHistoryStore.js';
+import { createSqliteChatHistoryStore, pruneSqliteChatHistoryCache } from './chatHistoryStore.js';
 import { showDesktopChatMessage, getDesktopNotificationsEnabled, dismissSessionInteractionNotifications } from '../notificationService.js';
 import { companionHomes, isCompanionShadowed } from '../companion-cloud/homes.js';
 import { createCompanionCloudHost } from '../companion-cloud/host.js';
@@ -17602,6 +17602,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   const botGroupChatDeps: BotGroupChatServiceDeps = {
     taskName: groupTaskName, refineTopicTitle: refineGroupTopic,
     chatHistoryStore: (endpoint, human, reader, current) => createSqliteChatHistoryStore(getDbClient(), endpoint, human, reader, current),
+    pruneChatHistoryCache: input => pruneSqliteChatHistoryCache(getDbClient(), input),
     readLaneContext: (id) => {
       const session = maker.getSession(id);
       if (!session || session.getStatus() !== 'active' || !session.sdkSessionId) return null;
