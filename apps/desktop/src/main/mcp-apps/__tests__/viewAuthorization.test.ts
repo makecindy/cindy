@@ -1,3 +1,7 @@
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { saveAppDownload } from '../downloadFile.js';
 import { createHash } from 'node:crypto';
 import { createAppMessageSender } from '../messageSender.js';
 import { queuedAppMessageGuard } from '../message.js';
@@ -166,6 +170,7 @@ const requests = [
 
 async function fixture(caller = 'renderer:1', plugin = false, html = '<p>Form</p>', options: {
   uninitialized?: boolean;
+  downloadFile?: McpAppsHostDeps['downloadFile'];
   disposeDocument?: McpAppsHostDeps['disposeDocument'];
   peerPluginInstances?: string[];
   viewState?: McpAppsHostDeps['viewState'];
@@ -272,6 +277,7 @@ async function fixture(caller = 'renderer:1', plugin = false, html = '<p>Form</p
     localPluginEnvironment: caller => options.localPluginEnvironment?.(caller),
     viewState: options.viewState,
     disposeDocument: options.disposeDocument,
+    downloadFile: options.downloadFile,
     hasComposerAttachment: options.hasComposerAttachment,
     ...(options.sendComposerAttachment ? { sendComposerAttachment: options.sendComposerAttachment } : {}),
     connection: current => peerConnections.get(current.id) ?? connection,
@@ -328,6 +334,35 @@ async function fixture(caller = 'renderer:1', plugin = false, html = '<p>Form</p
     },
   };
 }
+
+it.each(['temporary task read error', 'owner revoked'] as const)(
+  'settles a committed download after %s without repeating the save',
+  async mode => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'mcp-app-download-result-'));
+    const destination = path.join(dir, 'report.txt');
+    const showSaveDialog = vi.fn(async () => destination);
+    try {
+      const downloadFile: NonNullable<McpAppsHostDeps['downloadFile']> = async input => {
+        const result = await saveAppDownload({ ...input, showSaveDialog });
+        if (mode === 'owner revoked') f.revoke('owner');
+        else f.readCard.mockRejectedValue(new Error('Task temporarily unavailable'));
+        return result;
+      };
+      const f = await fixture('renderer:1', true, undefined, { downloadFile });
+      await f.dispatch({ jsonrpc: '2.0', id: 2, method: 'ui/download-file', params: { contents: [
+        { type: 'resource', resource: { uri: 'file:///report.txt', text: 'saved text' } },
+      ] } });
+      await vi.waitFor(() => expect(f.outgoing).toContainEqual(expect.objectContaining(mode === 'owner revoked'
+        ? { id: 2, error: expect.objectContaining({ message: 'MCP_APP_VIEW_UNAVAILABLE' }) }
+        : { id: 2, result: {} })));
+      expect(showSaveDialog).toHaveBeenCalledOnce();
+      expect(await fs.readFile(destination, 'utf8')).toBe('saved text');
+      expect(await fs.readdir(dir)).toEqual(['report.txt']);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  },
+);
 
 describe('MCP App upstream result authorization', () => {
   it.each([

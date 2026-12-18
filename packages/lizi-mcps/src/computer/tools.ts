@@ -213,7 +213,7 @@ const COMPUTER_TOOL_DEFINITIONS: readonly ComputerToolDef[] = [
   {
     name: 'get_window_state',
     description:
-      'Inspect one exact window before acting. A tree_markdown row [N] is element_index N: act on it with the top-level snapshot_id plus element_index, or with its element_token. include_screenshot:false returns only the accessibility tree; request an image when visual grounding is needed. query, max_elements and max_depth bound the observation. Omit screenshot_out_file for a host-managed temporary image.',
+      'Inspect one exact window before acting. A tree_markdown row [N] is element_index N: act on it with the top-level snapshot_id plus element_index, or with its element_token. When the driver supplies them, data.ui_tree_revision identifies the observed tree and data.links pairs a Markdown row index with its destination URL. include_screenshot:false returns only the accessibility tree; request an image when visual grounding is needed. query, max_elements and max_depth bound the observation. Omit screenshot_out_file for a host-managed temporary image.',
     readOnly: true,
     inputShape: {
       pid: z.number().int().positive(),
@@ -342,6 +342,7 @@ const COMPUTER_TOOL_DEFINITIONS: readonly ComputerToolDef[] = [
     inputShape: {
       pid: z.number().int().positive(),
       text: z.string(),
+      literal: z.boolean().optional().describe('Preserve trailing unbalanced agent-protocol closing tags in the text. The driver normally strips them.'),
       delivery_mode: z.enum(['background', 'foreground']).optional(),
       element_index: z.number().int().nonnegative().optional(),
       element_token: ELEMENT_TOKEN_ARG,
@@ -354,7 +355,7 @@ const COMPUTER_TOOL_DEFINITIONS: readonly ComputerToolDef[] = [
   {
     name: 'set_value',
     description:
-      'Set a field or dropdown value through accessibility, without focus or keystrokes. Preferred for Electron/browser/web-content text fields (verified on Cindy\'s own composer: the field updates and its send button enables), for minimized/background fields, and for selecting an option on closed web <select> / AXPopUpButton controls by passing the exact option text (custom ARIA/Radix menu buttons without native <option> children may expose no options and need foreground click or keyboard navigation instead). Requires element_token from the latest get_window_state (query:"AXTextArea", "AXTextField", or "AXPopUpButton" finds it). Replaces the whole value; confirm with observe:{}.',
+      'Set a field or dropdown value through accessibility, without focus or keystrokes. Preferred for Electron/browser/web-content text fields (verified on Cindy\'s own composer: the field updates and its send button enables), for minimized/background fields, and for selecting an option on closed web <select> / AXPopUpButton controls by passing the exact option text (custom ARIA/Radix menu buttons without native <option> children may expose no options and need foreground click or keyboard navigation instead). Requires element_token from the latest get_window_state (query:"AXTextArea", "AXTextField", or "AXPopUpButton" finds it). Reuse exact option text from the observation or a previous mismatch instead of probing with invented values. Replaces the whole value; confirm with observe:{}.',
     inputShape: {
       pid: z.number().int().positive(),
       window_id: z.number().int().nonnegative(),
@@ -493,7 +494,7 @@ const COMPUTER_TOOL_DEFINITIONS: readonly ComputerToolDef[] = [
   {
     name: 'zoom',
     description:
-      'Capture a zoomed region from a window screenshot for pixel-level targeting. Use screenshot pixel bounds x1,y1,x2,y2.',
+      'First call get_window_state with include_screenshot:true on this window. Zoom a region of that screenshot using pixel bounds x1,y1,x2,y2. Refresh the screenshot if the window or session changes.',
     readOnly: true,
     inputShape: {
       pid: z.number().int().positive().optional(),
@@ -519,7 +520,7 @@ const COMPUTER_TOOL_DEFINITIONS: readonly ComputerToolDef[] = [
   {
     name: 'move_cursor',
     description:
-      'Move the visible agent cursor overlay to screen coordinates without moving the real mouse pointer.',
+      'Move the managed cursor overlay to screen coordinates without moving the real pointer. Omit cursor_id.',
     inputShape: {
       x: z.number(),
       y: z.number(),
@@ -529,7 +530,7 @@ const COMPUTER_TOOL_DEFINITIONS: readonly ComputerToolDef[] = [
   },
   {
     name: 'get_agent_cursor_state',
-    description: 'Return the current agent cursor overlay state for this session or cursor id.',
+    description: 'Return the cursor overlay state for this managed session. Omit cursor_id.',
     readOnly: true,
     inputShape: {
       cursor_id: z.string().optional(),
@@ -592,7 +593,7 @@ export const COMPUTER_TOOLS: readonly ComputerToolDef[] =
             .max(80)
             .optional()
             .describe(
-              'On your FIRST computer-use call, provide a short English name for the overall goal of this run (e.g. "Submit expense report" or "Configure notifications"), not the current click or typing step. Use English because the native cursor font does not support CJK text. The host sets the driver session name once and keeps it for the run; omit this field on later calls. Never include credentials or internal IDs.',
+              'After status and check_permissions, give the overall goal on the first call that accepts session_goal. Use English for the cursor label, up to 80 characters (e.g. "Submit expense report"). Omit on later calls. Never include credentials or internal IDs.',
             ),
         }
       : tool.inputShape,

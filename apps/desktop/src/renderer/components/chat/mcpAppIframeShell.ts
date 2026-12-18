@@ -2,6 +2,8 @@ import type { AppRpc } from '@cindy/maker-shared/mcp-app-controller';
 import {
   isMcpAppSandboxNotification,
   mcpAppSandboxNotice,
+  mcpAppSandboxPetNotice,
+  type McpAppSandboxPetNotification,
   type McpAppSandboxCommand,
   type McpAppSandboxNotification,
 } from '../../../shared/mcpAppSandboxNotifications';
@@ -21,6 +23,8 @@ export function createMcpAppIframeShell(hostWindow: Window, options: {
   title: string;
   scheme: 'light' | 'dark';
   backdrop: string;
+  interactive?: boolean;
+  onPetNotice?(message: McpAppSandboxPetNotification): void;
   onLoad(): void;
   onNotification(message: McpAppSandboxNotification): void;
   onProxyReady(resourceUrl: string): void;
@@ -37,14 +41,30 @@ export function createMcpAppIframeShell(hostWindow: Window, options: {
   );
   frame.style.cssText = 'width:100%;height:100%;display:block;border:0;opacity:0;pointer-events:none';
   frame.style.backgroundColor = options.backdrop;
+  if (options.interactive === false) {
+    frame.tabIndex = -1;
+    frame.inert = true;
+  }
   frame.src = `${origin}/sandbox?scheme=${options.scheme}`;
 
   const receive = (event: MessageEvent) => {
     if (!frame.contentWindow || event.source !== frame.contentWindow) return;
+    const pet = event.data;
+    if (pet?.type === mcpAppSandboxPetNotice.position || pet?.type === mcpAppSandboxPetNotice.visibility) {
+      if (event.origin !== origin) return;
+      if (pet.type === mcpAppSandboxPetNotice.visibility && typeof pet.visible === 'boolean')
+        options.onPetNotice?.({ type: pet.type, visible: pet.visible });
+      if (pet.type === mcpAppSandboxPetNotice.position && Number.isFinite(pet.left) && Number.isFinite(pet.lift))
+        options.onPetNotice?.({ type: pet.type, left: pet.left, lift: pet.lift, settled: pet.settled === true });
+      return;
+    }
     const message = event.data as AppRpc | null | undefined;
     if (!message) return;
     if (isMcpAppSandboxNotification(message)) {
       switch (message.method) {
+        case mcpAppSandboxNotice.failed:
+          if (message.params?.code === 'MCP_APP_RESOURCE_NAVIGATION_FAILED' && event.origin !== origin) return;
+          break;
         case mcpAppSandboxNotice.initialToolActive:
           if (message.jsonrpc !== '2.0' || typeof message.params?.active !== 'boolean') return;
           if (event.origin !== origin) return;
@@ -79,7 +99,7 @@ export function createMcpAppIframeShell(hostWindow: Window, options: {
     },
     reveal() {
       frame.style.opacity = '1';
-      frame.style.pointerEvents = 'auto';
+      frame.style.pointerEvents = options.interactive === false ? 'none' : 'auto';
     },
     hideForClose() {
       const { top, left, width, height } = frame.getBoundingClientRect();

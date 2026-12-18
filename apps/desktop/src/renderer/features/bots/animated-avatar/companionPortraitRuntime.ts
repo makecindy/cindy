@@ -1,5 +1,6 @@
 import type * as CindyAvatars from '@/vendor/cindy-avatars/cindy-avatars.js';
 import type { CindyAvatarHub, PartnerId } from '@/vendor/cindy-avatars/cindy-avatars.js';
+import { companionFrames } from './companionFrame';
 import type { CompanionAvatarActivity } from './companionAvatarState';
 
 export type CompanionPortraitSdk = typeof CindyAvatars;
@@ -51,6 +52,7 @@ export function acquireCompanionPortraitHub(sdk: CompanionPortraitSdk, ownerKey:
   const hub = lease?.hub ?? sdk.createCindyAvatarHub({
     parallax: false,
     pauseWhenHidden: true,
+    frameScheduler: companionFrames,
     pauseIdleWhenUnfocused: true,
     fps: ACTIVE_PORTRAIT_FPS,
     idleFps: IDLE_PORTRAIT_FPS,

@@ -1,3 +1,4 @@
+import { createNodeMcpAppInvoker } from '../../desktop/src/main/mcp-apps/operations.ts';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -12,6 +13,8 @@ import { createServer } from 'node:http';
 import { WebSocketServer } from 'ws';
 import { createPluginControlPipe } from '../../desktop/src/main/cindy-brain/nodeRuntimePipe.ts';
 import { createGhostExecutionPipe } from '../../desktop/src/main/cindy-brain/executionPipe.ts';
+import { createCardDelivery } from './agent/wave4/plugin43/cardDelivery.ts';
+import { createHostPluginPipeCore, createHostPluginSessionStateReader } from './plugins/pluginPipeCore.ts';
 import { GhostNetworkSlot } from '../../desktop/src/main/cindy-brain/networkSlot.ts';
 import { ConnectionTokenProvider, connectionTokenRequestFor } from '../../desktop/src/main/cindy-brain/connectionTokenProvider.ts';
 import { GhostOauthAccountManager } from '../../desktop/src/main/cindy-brain/ghostOauthAccounts.ts';
@@ -87,7 +90,9 @@ test('headless plugin capabilities distinguish scheduler support from PR trigger
   let send;
   const noop = () => {};
   const imports = new Proxy({
-    buildGhostHostCapabilities, createGhostExecutionPipe, installedGhostStoragePart,
+    buildGhostHostCapabilities, createCardDelivery, createGhostExecutionPipe, installedGhostStoragePart,
+    createHostPluginPipeCore, createHostPluginSessionStateReader,
+    PluginRetirement: class { admit() { return null; } },
     activeOwnerScopeKey: () => 'owner:1', isAppSessionBoundaryPending: () => false,
     createLogger: () => ({ warn: noop, info: noop }), hostRuntimeLayout: () => ({ packaged: false }),
     createHeadlessPluginSandbox: options => {
@@ -287,6 +292,7 @@ test('page tools accept a null task without changing task-bound context', async 
   const session = { id: 'task', instanceId: 'instance', agentKind: 'codex', workDir: '/workspace' };
   const boundaries = {
     createMcpAppsRuntime: () => ({ setMcpAppsHost() {} }),
+    createNodeMcpAppInvoker,
     getCurrentDbClientSnapshot: () => undefined,
     createCustomMcpStore: () => ({}), createCustomMcpRegistry: () => ({}),
     createAppServerProxyFactory: () => () => undefined,

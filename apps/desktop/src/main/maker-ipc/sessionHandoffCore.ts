@@ -118,7 +118,11 @@ export async function attemptHandoffSteer(params: {
     : { kind: 'fallback' };
 }
 
+export const AUTHORIZED_QUIET_SESSION_HANDOFF = Symbol('authorized-quiet-session-handoff');
+
 export interface SessionHandoffSendParams {
+  handoffFirstInput?: true;
+  [AUTHORIZED_QUIET_SESSION_HANDOFF]?: true;
   assertDispatchCurrent?: () => void;
   autoReviewUserText: AgentRequestReceipt | string;
   clientId?: string;
@@ -171,7 +175,7 @@ export interface SessionHandoffControlDeps {
     expectedGeneration?: number;
     beforeMutation?: () => Promise<void>;
     patch: {
-      harness?: AgentKind;
+      harness?: EngineKind;
       agentDeviceId?: string | null;
       model?: string;
       modelGroup?: string | null;
@@ -274,7 +278,7 @@ const EFFORT_VALUES = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultr
 const PERMISSION_MODES = ['ask', 'default', 'acceptEdits', 'plan', 'auto', 'bypassPermissions'] as const;
 
 const sessionControlRuntimePatchSchema = z.object({
-  harness: z.enum(['claude-code', 'codex', 'pi']).optional(),
+  harness: z.enum(['claude-code', 'codex', 'pi', 'acp']).optional(),
   agentDeviceId: z.string().min(1).max(256).nullable().optional(),
   model: z.string().min(1).max(256).optional(),
   modelGroup: z.string().trim().min(1).max(64).nullable().optional(),
@@ -526,6 +530,7 @@ export function createSessionHandoffHandler(deps: {
       ...(silent
         ? {
             silent: true,
+            ...(!plugin && !senderBotId && !senderGroupId ? { [AUTHORIZED_QUIET_SESSION_HANDOFF]: true } : {}),
             ...(creation
               ? {
                   quietArchiveOnSilentComplete: {
@@ -726,12 +731,20 @@ async function handleRemoteSessionControlAction(
     ) {
       throwIpcError('INVALID_PARAMS', 'modelGroup cannot be combined with harness, model, providerId, or agentDeviceId');
     }
-    if (parsedPatch.data.harness !== undefined && !parsedPatch.data.model?.trim()) {
+    if (parsedPatch.data.harness === 'acp') {
+      if (!parsedPatch.data.providerId?.trim().startsWith('acp-plugin:')) {
+        throwIpcError('INVALID_PARAMS', 'harness "acp" requires a plugin engine providerId (acp-plugin:...)');
+      }
+      if (parsedPatch.data.fastMode !== undefined && parsedPatch.data.fastMode !== false) {
+        throwIpcError('INVALID_PARAMS', 'Fast is unavailable for plugin engines');
+      }
+    } else if (parsedPatch.data.harness !== undefined && !parsedPatch.data.model?.trim()) {
       throwIpcError('INVALID_PARAMS', 'harness requires a target model');
     }
     const rawAgentDeviceId = parsedPatch.data.agentDeviceId;
     const normalizedPatch = {
       ...parsedPatch.data,
+      ...(parsedPatch.data.harness === 'acp' && !parsedPatch.data.model?.trim() ? { model: 'default' } : {}),
       ...(rawAgentDeviceId !== undefined
         ? {
             agentDeviceId:

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { createGoalEditBoundary } from './goalEditCore.js';
 import { isTerminalAgentErrorEvent } from '@cindy/maker-core';
 import type { AgentEvent } from '@cindy/maker-core';
+import { ACP_ACTION_REQUIRED_REASON } from '@cindy/maker-shared/error-redaction';
 import { isTurnContinuationBoundaryEvent } from '@cindy/maker-shared/turn-continuation';
 
 import { buildContinuationDirective, buildFirstTurnDirective } from './directive';
@@ -211,7 +212,7 @@ export function decideNextGoalState(prev: GoalCounters, outcome: TurnOutcome): G
         shouldFire: false,
       };
     }
-    const stoppedByUser = /abort|cancel|interrupt|stopped/i.test(msg);
+    const stoppedByUser = outcome.errorReason !== ACP_ACTION_REQUIRED_REASON && /abort|cancel|interrupt|stopped/i.test(msg);
     return {
       status: stoppedByUser ? 'paused' : 'blocked',
       lastReason:
@@ -804,9 +805,16 @@ export class GoalController {
         }
       }
       const beforeTerminal = operationBoundary.terminalRevision;
+      const markEditCommitted = () => {
+        noteCommitted();
+        if (rejectionFence && objectiveChanged) {
+          this.dispatchRejectionRetries.delete(sessionId);
+          this.scheduleContinuation(sessionId);
+        }
+      };
       let committed;
       try {
-        committed = await this.commitEdit(operationBoundary, state, normalized, noteCommitted, deadline);
+        committed = await this.commitEdit(operationBoundary, state, normalized, markEditCommitted, deadline);
       } catch (error) {
         const retryTargetIsCurrent = (): boolean =>
           rejectionFence &&
@@ -818,7 +826,13 @@ export class GoalController {
           this.dispatchRejectionRetries.has(sessionId) &&
           !this.timers.has(sessionId);
         if (retryTargetIsCurrent()) {
-          const current = await this.deps.storage.get(sessionId).catch(() => null);
+          let current: GoalState | null;
+          try {
+            current = await this.deps.storage.get(sessionId);
+          } catch {
+            if (retryTargetIsCurrent()) this.scheduleContinuation(sessionId, 1_500);
+            throw error;
+          }
           if (current?.status === 'active' && retryTargetIsCurrent()) {
             this.scheduleContinuation(sessionId);
           }
@@ -2039,7 +2053,8 @@ export class GoalController {
     }
 
     let switchedByModelGroup = false;
-    if (!heldForSleep && (status === 'usageLimited' || (status === 'blocked' && outcome.errored)) &&
+    if (!heldForSleep && errorReason !== ACP_ACTION_REQUIRED_REASON &&
+      (status === 'usageLimited' || (status === 'blocked' && outcome.errored)) &&
       this.deps.tryModelGroupRecovery) {
       const sleepGate = this.deps.sleepGate;
       while (sleepGate?.isHeld() && await this.isSleepHeldFor(sessionId)) {

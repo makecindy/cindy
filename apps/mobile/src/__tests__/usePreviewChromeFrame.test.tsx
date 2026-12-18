@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { renderHook } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import type { WindowGeometry } from '@/platform/windowGeometry';
+import { withPadWindowControls, type WindowGeometry } from '@/platform/windowGeometry';
 import { usePreviewChromeFrame } from '@/session/usePreviewChromeFrame';
 
 const state = vi.hoisted(() => ({ window: {} as WindowGeometry, platform: 'ios' }));
@@ -36,15 +36,16 @@ describe.each(['ios', 'android'])('ordinary %s document chrome', platform => {
 
 it('clears the window controls horizontally, moving the entire header down in a narrow window', () => {
   state.platform = 'ios';
-  state.window = { width: 990, height: 720, insets: { top: 24, left: 0, right: 0, bottom: 20 },
-    regularWidth: true, regularHeight: true, barEdge: 'none', reservedRegionsSupported: false, regions: [],
-    windowControls: { x: 0, y: 0, width: 72, height: 56 } };
+  const screen = { width: 1180, height: 820 };
+  const geometry: WindowGeometry = { width: 663, height: 665, insets: { top: 24, left: 0, right: 0, bottom: 20 },
+    regularWidth: true, regularHeight: true, barEdge: 'none', reservedRegionsSupported: false, regions: [] };
+  state.window = withPadWindowControls(geometry, screen);
   const { result, rerender } = renderHook(usePreviewChromeFrame);
-  expect(result.current).toMatchObject({ top: 24, left: 80, right: 12, documentContentTop: 88 });
-  state.window = { ...state.window, width: 340, regularWidth: false };
+  expect(result.current).toMatchObject({ top: 24, left: 134, right: 12, documentContentTop: 88 });
+  state.window = withPadWindowControls({ ...geometry, width: 375, regularWidth: false }, screen);
   rerender();
   expect(result.current).toMatchObject({ top: 56, left: 12, right: 12, documentContentTop: 120 });
-  state.window = { ...state.window, windowControls: undefined, width: 1180 };
+  state.window = withPadWindowControls({ ...geometry, ...screen }, screen);
   rerender();
   expect(result.current).toMatchObject({ top: 24, left: 12, right: 12, documentContentTop: 88 });
 });

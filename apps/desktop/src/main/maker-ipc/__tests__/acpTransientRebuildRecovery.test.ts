@@ -10,6 +10,8 @@ import {
 const AGY_PROVIDER_ID = 'acp-plugin:_root__cindy-antigravity-acp:agy';
 const AGY_STALE_CATALOG_MESSAGE =
   'ACP session/prompt failed (-32603): failed to construct executor: unknown model key MODEL_PLACEHOLDER_M532: model not found';
+const AGY_EXECUTOR_STEP_MESSAGE =
+  'ACP session/prompt failed (-32603): agent executor error: expected tool step at index 250, got CORTEX_STEP_TYPE_UNSPECIFIED';
 
 function makeAgyItem(
   clientId: string,
@@ -140,6 +142,16 @@ describe('ACP transient runtime rebuild recovery', () => {
       'ACP session/prompt failed (-32603): INVALID_ARGUMENT (code 400): Request contains an invalid argument.',
       { reason: 'acp-request-failed', errorStatus: 400, providerId: AGY_PROVIDER_ID, hasRecoverableSessionContext: true },
     ],
+    [
+      'Antigravity executor missing tool step',
+      AGY_EXECUTOR_STEP_MESSAGE,
+      { reason: 'acp-request-failed', providerId: AGY_PROVIDER_ID, hasRecoverableSessionContext: true },
+    ],
+    [
+      'Antigravity executor missing tool step without prior context',
+      AGY_EXECUTOR_STEP_MESSAGE,
+      { reason: 'acp-request-failed', providerId: AGY_PROVIDER_ID, hasRecoverableSessionContext: false },
+    ],
   ])('closes and rebuilds the stale runtime on manual retryLastError for %s', async (_label, message, signals) => {
     const h = createRebuildHarness();
     const sid = 'manual-retry-rebuild';
@@ -234,9 +246,13 @@ describe('ACP transient runtime rebuild recovery', () => {
     expect(manual.dispatched[1]?.runtimeId).toBe(1);
   });
 
-  it('rebuilds a poisoned agy runtime before dispatching a follow-up user message', async () => {
+  it.each([
+    ['stale model catalog', AGY_STALE_CATALOG_MESSAGE, false],
+    ['executor missing tool step', AGY_EXECUTOR_STEP_MESSAGE, true],
+    ['executor missing tool step without prior context', AGY_EXECUTOR_STEP_MESSAGE, false],
+  ])('rebuilds a poisoned agy runtime before dispatching a follow-up user message (%s)', async (_label, message, hasRecoverableSessionContext) => {
     const h = createRebuildHarness();
-    const sid = 'follow-up-after-poison';
+    const sid = `follow-up-after-poison-${String(hasRecoverableSessionContext)}`;
     await h.coordinator.ensureQueueRestored(sid);
 
     h.coordinator.enqueue(sid, makeAgyItem('u1', 'first prompt'));
@@ -245,10 +261,10 @@ describe('ACP transient runtime rebuild recovery', () => {
     expect(poisonedRuntime?.id).toBe(1);
 
     h.setRunning(false);
-    h.coordinator.onTurnEvent(sid, 'error', AGY_STALE_CATALOG_MESSAGE, {
+    h.coordinator.onTurnEvent(sid, 'error', message, {
       reason: 'acp-request-failed',
       providerId: AGY_PROVIDER_ID,
-      hasRecoverableSessionContext: false,
+      hasRecoverableSessionContext,
     });
 
     h.coordinator.clearError(sid);

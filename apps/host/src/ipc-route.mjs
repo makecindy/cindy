@@ -22,7 +22,7 @@ import {
   readHostIpcFocusRequest,
 } from '@cindy/maker-shared/host-ipc-registry';
 import { HostIpcOwnerScopeChangedError, parseTypedError, typedErrorStatus } from './typed-error.mjs';
-import { readGhostDisplayLocale, usesGhostDisplayLocale } from '../../desktop/src/shared/ghostDisplayLocale.js';
+import { readGhostDisplayLocale, usesHostUiLocale } from '../../desktop/src/shared/ghostDisplayLocale.js';
 import { getHostIpcReplyChecks } from './ipc-reply-checks.ts';
 
 const reject = (status, code, message) => ({ status, body: { ok: false, error: { code, message } } });
@@ -47,6 +47,7 @@ function handlerFailure(error, signal) {
  *
  * @param {{
  *   instanceId?: string,
+ *   deletionReplies?: boolean,
  *   bindings: Record<string, import('./ipc-bindings/index.js').HostIpcBinding>,
  *   unsupported?: readonly string[],
  *   nativeOnlyChannels?: readonly string[],
@@ -82,6 +83,7 @@ export function createHostIpcRoute(deps) {
   }
   const fingerprints = new Map(entries.map(entry => [entry.channel, hostIpcFingerprint(entry)]));
   const now = deps.now ?? Date.now;
+  const deletionReplies = deps.deletionReplies === true;
   const documents = createHostDocumentRegistry(now);
   const handles = new WeakMap();
   const ownerStamp = () => (deps.isOwnerBoundaryPending?.() ? null : deps.readOwnerStamp());
@@ -90,7 +92,7 @@ export function createHostIpcRoute(deps) {
     return current !== null && sameOwner(expected, current);
   };
 
-  async function admit({ channel, caller, headers, body, signal: callerSignal, trustedNativeClient, platformClient, onReplyFinished, assertCallerAuthorized, documentStream }) {
+  async function admit({ channel, caller, headers, body, signal: callerSignal, trustedNativeClient, platformClient, onReplyFinished, assertCallerAuthorized, documentStream, deletionTransport }) {
     const audience = callerAudience(caller);
     if (audience !== 'local') return reject(403, HOST_IPC_REJECTION.audienceDenied, 'Caller is not allowed');
     const instance = headers[HOST_INSTANCE_HEADER];
@@ -105,7 +107,8 @@ export function createHostIpcRoute(deps) {
     }
     const documentId = headers[HOST_IPC_CALLER_DOCUMENT_HEADER];
     const validDocument = typeof documentId === 'string' && /^[0-9A-Za-z_-]{1,64}$/.test(documentId);
-    const connected = documentPolicy.requiresDocumentConnection(channel) ||
+    const scope = documentPolicy.documentScope(channel, Array.isArray(body?.args) ? body.args : undefined);
+    const connected = scope === 'connection' ||
       (channel === DOCUMENT_LIFETIME_CONTROL && headers[MODEL_CONNECTION_HEADER] !== undefined);
     const stream = connected ? documentStream : undefined;
     if (connected && (!stream || stream.id !== headers[MODEL_CONNECTION_HEADER] || !assertCallerAuthorized))
@@ -116,9 +119,11 @@ export function createHostIpcRoute(deps) {
       if (body.operation !== 'retire' && body.operation !== 'release' && !ownerIsCurrent(body.owner))
         return reject(409, HOST_IPC_REJECTION.ownerScopeChanged, 'Active account changed');
       try {
-        assertCallerAuthorized?.();
+        const revokeOnly = deletionReplies && deletionTransport?.connected() &&
+          (body.operation === 'retire' || body.operation === 'release') && !ownerIsCurrent(body.owner);
+        if (!revokeOnly) assertCallerAuthorized?.();
         const result = documents.control({ instance, stream, document: documentId, owner: body.owner },
-          body.operation, body.born, body.ticket, body.sent);
+          body.operation, body.born, body.ticket, body.sent, revokeOnly);
         return { status: 200, body: { ok: true, result } };
       } catch (error) { return handlerFailure(error, callerSignal); }
     }
@@ -158,17 +163,21 @@ export function createHostIpcRoute(deps) {
     if (paging && (!callerDocument || typeof paging.clientVersion !== 'string' || !/^[0-9A-Za-z][0-9A-Za-z.+-]{0,127}$/.test(paging.clientVersion)
       || typeof paging.connection !== 'string'
       || !Number.isSafeInteger(paging.sequence) || paging.sequence < 1)) return reject(400, 'INVALID_PARAMS', 'Invalid model page');
-    const uiLocale = trustedNativeClient && (paging || usesGhostDisplayLocale(channel))
+    const uiLocale = trustedNativeClient && (paging || usesHostUiLocale(channel))
       ? readGhostDisplayLocale(headers['accept-language']) : undefined;
     const requestReplyChecks = [];
     const ctx = Object.freeze({
       caller: audience,
-      ...(trustedNativeClient === true && stream && validDocument && documentPolicy.requiresDocumentLifetime(channel)
+      ...(trustedNativeClient === true && stream && validDocument && scope !== null
         ? { nativeHostInstance: deps.instanceId } : {}),
       ...(callerDocument !== undefined ? { callerDocument } : {}),
       ...(trustedNativeClient && callerDocument && channel === 'maker:worker:project-context' && body.pickedProject?.path === body.args[1]
         && Array.isArray(body.pickedProject?.ancestors) && typeof body.pickedProject.canonical === 'string'
         ? { pickedProject: body.pickedProject } : {}),
+      ...(trustedNativeClient === true && stream && validDocument &&
+        (channel === 'appearance-settings:ensure-wallpaper-image' || channel === 'appearance-settings:ensure-wallpaper-video') &&
+        typeof body.downloadId === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(body.downloadId)
+        ? { wallpaperDownloadId: body.downloadId } : {}),
       ...(focus ? { focus } : {}),
       ...(paging ? { paging } : {}),
       ...(uiLocale !== undefined ? { uiLocale } : {}),
@@ -183,10 +192,14 @@ export function createHostIpcRoute(deps) {
     });
     let result;
     let isReplyCurrent;
+    let settlement;
+    const confirm = deletionReplies && channel === 'auth:account-deletion:confirm';
+    const ownerOrReceipt = () => confirm && result?.success === true
+      ? !!settlement?.current(result) : ownerIsCurrent(ctx.owner);
     const replyScopeIsCurrent = () => {
       try {
         const replyChecks = getHostIpcReplyChecks(ctx);
-        return ownerIsCurrent(ctx.owner) && (!isReplyCurrent || isReplyCurrent())
+        return ownerOrReceipt() && (!isReplyCurrent || isReplyCurrent())
           && requestReplyChecks.every(check => check())
           && (!replyChecks || [...replyChecks].every(check => check()));
       } catch {
@@ -195,14 +208,21 @@ export function createHostIpcRoute(deps) {
     };
     try {
       assertCallerAuthorized?.();
-      if (documentPolicy.requiresDocumentLifetime(channel)) {
+      if (confirm && (entry.ipcKind === 'event' || !entry.nativeOnly || !stream || !deletionTransport || entry.access !== 'write' ||
+          scope === null))
+        return reject(403, HOST_IPC_REJECTION.audienceDenied, 'Native window required');
+      if (scope !== null) {
         if (trustedNativeClient !== true || !validDocument || !ingress.dataOwnerId)
           return reject(403, HOST_IPC_REJECTION.audienceDenied, 'Native window required');
-        documents.bind(ctx, { instance, stream, document: documentId, owner: ctx.owner }, body.documentTicket,
+        settlement = documents.bind(ctx, { instance, stream, document: documentId, owner: ctx.owner }, body.documentTicket,
           () => {
             assertCallerAuthorized?.();
             return ownerIsCurrent(ctx.owner) && !signal.aborted;
-          }, channel === 'maker:set-writable-dirs', body.args, body.writableSelections);
+          }, channel === 'maker:set-writable-dirs', body.args, body.writableSelections, confirm ? {
+            ...deletionTransport,
+            next: () => deps.instanceId === instance && ownerIsCurrent({ dataOwnerId: null,
+              ownerGeneration: ctx.owner.ownerGeneration + 1 }) && deletionTransport.next(),
+          } : undefined);
         if (stream) {
           const signal = getHostDocumentLifetime(ctx);
           let handle = handles.get(signal);
@@ -214,7 +234,7 @@ export function createHostIpcRoute(deps) {
           }
           if (!handle.bindAuthenticatedRequest(ctx))
             return reject(403, HOST_IPC_REJECTION.audienceDenied, 'Document retired');
-          ctx.registerReplyCheck(() => !getHostDocumentLifetime(ctx).aborted);
+          ctx.registerReplyCheck(() => settlement?.current(result) || !getHostDocumentLifetime(ctx).aborted);
         }
       }
       if (!clearsDocumentFocus && hostIpcAccessForArgs(entry, body.args) !== 'read') deps.assertWritable();
@@ -232,21 +252,23 @@ export function createHostIpcRoute(deps) {
       };
     }
     if (signal.aborted) return reject(499, 'ABORTED', 'Request aborted');
-    if (!ownerIsCurrent(ctx.owner)) {
+    if (!ownerOrReceipt()) {
       return reject(409, HOST_IPC_REJECTION.ownerScopeChanged, 'Active account changed');
     }
     const mismatch = focus && !focus.ticket && isHostIpcFocusTicket(result)
       ? undefined : checkHostIpcValue(entry.result, result, 'result');
+    if (settlement && mismatch) return reject(500, 'INTERNAL', 'Invalid deletion reply');
     return {
       status: 200, body: { ok: true, result }, mismatch, checkReply,
+      terminal: settlement?.current(result) ? settlement : undefined,
       replyScopeIsCurrent: isReplyCurrent || requestReplyChecks.length || getHostIpcReplyChecks(ctx)
         ? replyScopeIsCurrent : undefined,
-      ...(checkReply ? { replyOwnerIsCurrent: () => ownerIsCurrent(ctx.owner) } : {}),
+      ...(checkReply ? { replyOwnerIsCurrent: ownerOrReceipt } : {}),
     };
   }
 
   return {
-    documentPolicy,
+    documentPolicy, deletionReplies,
     authenticatedDocument(streamId, documentId, owner) {
       if (typeof streamId !== 'string' || !streamId || typeof documentId !== 'string' || !/^[0-9A-Za-z_-]{1,64}$/.test(documentId)
         || !isHostIpcOwnerStamp(owner) || !owner.dataOwnerId) return null;
@@ -266,8 +288,10 @@ export function createHostIpcRoute(deps) {
     },
     async handle(request) {
       const started = now();
-      const { mismatch, replyScopeIsCurrent, replyOwnerIsCurrent, checkReply, ...admitted } = await admit(request);
+      const { mismatch, replyScopeIsCurrent, replyOwnerIsCurrent, checkReply, terminal, ...admitted } = await admit(request);
       const finalizeReply = (replyScopeIsCurrent || replyOwnerIsCurrent) && (check => {
+        if (terminal && !terminal.current(admitted.body.result))
+          return reject(409, HOST_IPC_REJECTION.ownerScopeChanged, 'Active account changed');
         if (request.ownerRuntimeIsCurrent?.() === false) {
           return reject(409, 'owner_runtime_unavailable', 'The Host account is not ready');
         }
@@ -277,10 +301,21 @@ export function createHostIpcRoute(deps) {
         try { check?.(); } catch (error) { return handlerFailure(error, request.signal); }
         return admitted;
       });
+      let terminalCheck;
       const prepareReply = finalizeReply && (async () => {
+        if (terminal && !terminal.current(admitted.body.result))
+          return () => reject(409, HOST_IPC_REJECTION.ownerScopeChanged, 'Active account changed');
         let check;
         try { check = await checkReply?.(); } catch (error) { check = () => { throw error; }; }
-        return () => finalizeReply(check);
+        return () => {
+          const result = finalizeReply(check);
+          if (terminal && (result !== admitted || !terminal.current(admitted.body.result))) {
+            terminal.finish();
+            return reject(409, HOST_IPC_REJECTION.ownerScopeChanged, 'Active account changed');
+          }
+          if (terminal) terminalCheck = check;
+          return result;
+        };
       });
       const response = prepareReply ? (await prepareReply())() : admitted;
       if (!silentChannels.has(request.channel)) deps.log?.({
@@ -290,6 +325,14 @@ export function createHostIpcRoute(deps) {
         ms: now() - started,
         ...(response.body.ok && mismatch ? { detail: mismatch } : {}),
       });
+      if (terminal) {
+        if (!response.body.ok) { terminal.finish(); return response; }
+        return { ...response, prepareReply, consumeReply() {
+          const valid = finalizeReply(terminalCheck) === admitted && terminal.current(admitted.body.result);
+          terminal.consume();
+          return valid;
+        } };
+      }
       return prepareReply && (response.body.ok || replyOwnerIsCurrent || (!admitted.body.ok && replyScopeIsCurrent))
         ? { ...response, prepareReply } : response;
     },

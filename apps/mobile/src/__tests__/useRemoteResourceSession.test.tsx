@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { commandNeedsRemoteSession, parseMobileLocalSystemCommand } from '@/session/systemCard';
 import { parseMobileDesktopCommand } from '@/session/desktopSlashCommands';
 import { hasUncreatedHostSession } from '@/session/durableOutbox';
+import { createDeviceLinkStateStore, DeviceLinkStateStoreContext, type DeviceLinkStateSnapshot, type DeviceLinkStateStore } from '@/device-link/deviceLinkStateStore';
 
 const h = vi.hoisted(() => ({
   get: vi.fn(),
@@ -72,10 +73,25 @@ function Probe({ canMarkRead }: { canMarkRead: boolean }) {
   const { resource } = result;
   return typeof resource?.display.title === 'string' ? resource.display.title : null;
 }
-async function render(canMarkRead = false) {
+async function render(canMarkRead = false, store?: DeviceLinkStateStore) {
   if (!root) { container = document.createElement('div'); root = createRoot(container); }
-  await act(async () => root!.render(createElement(Probe, { canMarkRead })));
+  const probe = createElement(Probe, { canMarkRead });
+  await act(async () => root!.render(store ? createElement(DeviceLinkStateStoreContext.Provider, { value: store }, probe) : probe));
   result.markReadThrough(200);
+}
+function peerSnapshot(
+  status: DeviceLinkStateSnapshot['status'],
+  targetStatus: DeviceLinkStateSnapshot['status'],
+  targetEpoch: number,
+  available: boolean | null = true,
+): DeviceLinkStateSnapshot {
+  return {
+    status, connectionEpoch: 1,
+    getConnectionState: (id) => id === 'mac'
+      ? { status: targetStatus, connectionEpoch: targetEpoch, connectionIssue: null }
+      : { status, connectionEpoch: 1, connectionIssue: null },
+    getPresenceAvailability: (id) => id === 'mac' ? available : null,
+  };
 }
 beforeEach(() => { vi.clearAllMocks(); h.link.openLink.mockResolvedValue(undefined); h.openSearch = ''; h.resourceHistorySessionId = ''; h.resourceThreadRootSessionId = ''; h.resourceThreadRootClientId = ''; h.auth.accountGeneration = 1; h.metadataVerified = true; h.focused = true; h.language = "en"; h.resourceId = 'bot-1'; h.sessionId = 'task-1'; h.link.status = 'online'; h.link.connectionEpoch = 1; h.store.getSessionDeviceId.mockReturnValue(undefined); });
 afterEach(() => { act(() => root?.unmount()); root = undefined; vi.useRealTimers(); });
@@ -266,6 +282,61 @@ it('drops a late response when switching companions and fences a disconnected/re
   await render(true); expect(result.ready).toBe(false);
 });
 
+it('validates the companion through its retained target path when relay signaling is offline', async () => {
+  const store = createDeviceLinkStateStore(peerSnapshot('connecting', 'online', 7));
+  h.reportRead.mockResolvedValue({ effects: [] });
+  h.get.mockResolvedValue({ links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'task-1' } }], display: { title: 'Direct', lastReadAt: 100 } });
+  await render(true, store);
+  expect(result.ready).toBe(true);
+  expect(h.link.openLink).toHaveBeenCalledExactlyOnceWith('mac');
+  expect(h.markRead).toHaveBeenCalledExactlyOnceWith('owner', 'mac', 'bot-1', 200);
+  await act(async () => store.publish({ ...peerSnapshot('online', 'online', 7), connectionEpoch: 2 }));
+  expect(h.get).toHaveBeenCalledTimes(1);
+});
+
+it('preserves offline drafts and rejects late read receipts when only the companion target becomes unavailable', async () => {
+  const store = createDeviceLinkStateStore(peerSnapshot('online', 'online', 7));
+  const profile = { links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'task-1' } }], display: { title: 'Last known companion', lastReadAt: 100 } };
+  h.get.mockResolvedValue(profile);
+  h.reportRead.mockResolvedValue({ effects: [] });
+  await render(true, store);
+  const delayedRead = result.markReadThrough;
+  h.markRead.mockClear();
+  h.reportRead.mockClear();
+  await act(async () => store.publish(peerSnapshot('online', 'online', 7, false)));
+  expect(result.ready).toBe(false);
+  expect(result.canCompose).toBe(true);
+  expect(container.textContent).toBe('Last known companion');
+  delayedRead(250);
+  expect(h.markRead).not.toHaveBeenCalled();
+  expect(h.reportRead).not.toHaveBeenCalled();
+  let resolveProfile!: (value: typeof profile) => void;
+  h.get.mockReturnValueOnce(new Promise(resolve => { resolveProfile = resolve; }));
+  await act(async () => store.publish(peerSnapshot('online', 'online', 7)));
+  expect(result.ready).toBe(false);
+  delayedRead(260);
+  expect(h.markRead).not.toHaveBeenCalled();
+  expect(h.get).toHaveBeenCalledTimes(2);
+  await act(async () => resolveProfile(profile));
+  expect(result.ready).toBe(true);
+  result.markReadThrough(300);
+  expect(h.markRead).toHaveBeenCalledExactlyOnceWith('owner', 'mac', 'bot-1', 300);
+});
+
+it('revalidates companion readiness when just the target connection epoch changes', async () => {
+  const store = createDeviceLinkStateStore(peerSnapshot('online', 'online', 7));
+  const profile = { links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'task-1' } }], display: { title: 'Companion' } };
+  let resolveOldProfile!: (value: typeof profile) => void;
+  h.get.mockReturnValueOnce(new Promise(resolve => { resolveOldProfile = resolve; }));
+  await render(false, store);
+  h.get.mockResolvedValue({ ...profile, display: { title: 'Reconnected companion' } });
+  await act(async () => store.publish(peerSnapshot('online', 'online', 8)));
+  await act(async () => resolveOldProfile(profile));
+  expect(result.ready).toBe(true);
+  expect(h.get).toHaveBeenCalledTimes(2);
+  expect(container.textContent).toBe('Reconnected companion');
+});
+
 it.each([false, true].flatMap(ready => [false, true].flatMap(cancelling =>
   [undefined, 'running', 'create-failed'].map(status => ({ ready, status, cancelling })))))(
   'keeps composing for dispatch readiness=$ready except during failed creation handoff ($status, cancelling=$cancelling)', ({ ready, status, cancelling }) => {
@@ -302,7 +373,7 @@ it.each(['confirming', 'failed'])('keeps new input untouched when send races a r
   let records = [record];
   const scope = {
     deviceId: 'host', sessionId: 'task', getCurrentMobileOutboxRecords: () => records,
-    hasUncreatedHostSession, messageEditSubmittingRef: { current: false }, composerDraftHydrated: true,
+    hasUncreatedHostSession, messageEditSubmittingRef: { current: false }, composerDraftHydrated: true, boundByokNeedsReselection: false,
     voiceState: 'idle', messageEditingRef: { current: null }, sendInFlightRef: { current: false },
     sending: false, setSending, remoteSessionStore: { acquireSessionMessageWork },
   };
@@ -329,7 +400,7 @@ it('keeps the composer document when cancellation begins during the native input
   const release = vi.fn(), handoff = vi.fn(), setSending = vi.fn(), releaseBackgroundSend = vi.fn();
   const scope = {
     deviceId: 'host', sessionId: 'task', getCurrentMobileOutboxRecords: () => records,
-    hasUncreatedHostSession, messageEditSubmittingRef: { current: false }, composerDraftHydrated: true,
+    hasUncreatedHostSession, messageEditSubmittingRef: { current: false }, composerDraftHydrated: true, boundByokNeedsReselection: false,
     canUseComposer: true, currentSession: { id: 'task' }, status: 'online',
     holdBackgroundConnection: vi.fn(), beginBackgroundWork: vi.fn(),
     beginOutboxBackgroundSend: vi.fn(() => releaseBackgroundSend), createOutboxClientId: () => 'follow-up',
@@ -367,7 +438,7 @@ it('does not save or clear a follow-up when cancellation starts during message r
   const release = vi.fn(), applyComposerDocument = vi.fn(), add = vi.fn(), releaseBackgroundSend = vi.fn();
   const scope = {
     deviceId: 'host', sessionId: 'task', getCurrentMobileOutboxRecords: () => records,
-    hasUncreatedHostSession, messageEditSubmittingRef: { current: false }, composerDraftHydrated: true,
+    hasUncreatedHostSession, messageEditSubmittingRef: { current: false }, composerDraftHydrated: true, boundByokNeedsReselection: false,
     voiceState: 'idle', messageEditingRef: { current: null }, sendInFlightRef: { current: false },
     sending: false, setSending: vi.fn(), remoteSessionStore: { acquireSessionMessageWork: () => ({ release }) },
     getMobileAuthOwner: () => ({}), isMobileAuthOwnerCurrent: () => true, beginSendHandoff: () => vi.fn(() => false),
@@ -562,10 +633,10 @@ it.each([true, false])('keeps a searched historical transcript read-only after v
 });
 
 it.each([true, false])('verifies the exact private-topic binding before enabling replies (%s)', async (matches) => {
-  h.sessionId = 'topic-1'; h.resourceThreadRootSessionId = 'task-1'; h.resourceThreadRootClientId = 'root-1';
+  h.sessionId = 'topic-1'; h.resourceThreadRootSessionId = 'old-main'; h.resourceThreadRootClientId = 'root-1';
   h.get.mockResolvedValue({ links: [{ rel: 'conversation', target: { kind: 'session', sessionId: 'task-1' } }], display: { lastReplyAt: 200 } });
   h.link.invoke.mockResolvedValue({ dmThreadsSupported: true, sessions: [{ id: 'topic-1', role: 'thread', status: 'active',
-    threadRoot: { rootSessionId: 'task-1', rootClientId: matches ? 'root-1' : 'somebody-else' } }] });
+    threadRoot: { rootSessionId: 'old-main', rootClientId: matches ? 'root-1' : 'somebody-else' } }] });
   await render(true);
   expect(result.ready).toBe(matches);
   expect(result.canCompose).toBe(matches);

@@ -26,6 +26,24 @@ function harness() {
 }
 
 describe('permanent Bot model selection', () => {
+  it('reapplies the persisted lane override if saving the companion default fails', async () => {
+    const h = harness();
+    const override = { ...h.state.chain[0]!, model: 'plugin-override' };
+    let current = h.state.current as Parameters<typeof h.apply>[1];
+    const reconcile = createBotModelRouteReconciler({ ownerEpoch: () => 'owner',
+      read: async (_id, _purpose, options) => ({ ...h.state, current,
+        chain: options?.ignorePluginImOverride ? h.state.chain : [override] }),
+      apply: async (_id, route) => { current = route; },
+    });
+    await reconcile('lane');
+    expect(current.model).toBe('plugin-override');
+    await expect(reconcile.restorePluginImDefault('lane', () => {}, async () => { throw new Error('save failed'); }))
+      .rejects.toThrow('save failed');
+    expect(current.model).toBe(h.state.chain[0]?.model);
+    await reconcile('lane');
+    expect(current.model).toBe('plugin-override');
+  });
+
   it('does not stage or commit a configured route on the old home and can apply after takeover', async () => {
     const h = harness();
     const saved = vi.fn();

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { retroDeckLayout } from "../retroDeckLayout";
-import { KEY_CAPS, KEY_FN, RemoteKeyInput } from "../remoteKeyInput";
+import { KEY_CAPS, KEY_FN, remoteClipboardIntent, RemoteKeyInput } from "../remoteKeyInput";
 import {
   classicKeyboardRows,
   keyAt,
@@ -10,6 +10,25 @@ import {
 
 const down = (code: string) => ({ kind: "key", code, down: true });
 const up = (code: string) => ({ kind: "key", code, down: false });
+
+describe("virtual keyboard clipboard shortcuts", () => {
+  it.each([
+    ["win32", "ControlLeft", "KeyV", "paste"],
+    ["win32", "ControlRight ShiftLeft", "KeyC", "copy"],
+    ["win32", "ShiftRight", "Insert", "paste"],
+    ["win32", "ControlRight", "Insert", "copy"],
+    ["darwin", "MetaLeft", "KeyX", "copy"],
+    ["darwin", "ShiftLeft", "Insert", null],
+    ["win32", "", "Insert", null],
+    ["win32", "ControlLeft ShiftLeft", "Insert", null],
+    ["win32", "MetaLeft ShiftLeft", "Insert", null],
+    ["win32", "ControlLeft AltRight", "Insert", null],
+    ["win32", "ControlLeft MetaRight", "KeyV", null],
+    ["win32", "MetaLeft", "KeyV", null],
+  ] as const)("%s %s + %s", (platform, modifiers, key, intent) => {
+    expect(remoteClipboardIntent(platform, new Set(modifiers.split(" ")), key)).toBe(intent);
+  });
+});
 
 describe("RemoteKeyInput", () => {
   it("keeps overlapping fingers independent while typing fast", () => {

@@ -7,6 +7,7 @@ import { and, eq, isNull } from 'drizzle-orm';
 import { getDbClient } from '../../localDb/client/current';
 import { botProfiles, botSessionLinks, sessions as sessionsTable } from '../../localDb/schema';
 import { ChannelReplyUnavailableError, onChannelTurn } from '../../maker-ipc/channelTurnSignal';
+import { isOfficialCompanionRouteKey } from '../../hook-control/officialCompanionLane';
 import { readChannelReplyInput } from './replyInput';
 import { hasFeishuOutputAssociation } from '../feishu/notificationOrigin';
 import { captureImAccountGeneration, isImAccountGenerationCurrent } from '../accountBoundary';
@@ -42,6 +43,7 @@ export interface ImOrchestrator {
 
 export interface CreateImOrchestratorOptions {
   instanceKey?: string;
+  inboundSource?: 'teammate' | 'personal';
   companionBotId?: string | ((chatId?: string) => string | null);
 }
 
@@ -125,7 +127,7 @@ const restoreChannelTurnOutput: Parameters<typeof onChannelTurn>[0] = async (ses
     const requiresFeishuRoute = (source === 'other-task' || source === 'scheduled-followup') &&
       await hasFeishuOutputAssociation(session.id);
     if (!isImAccountGenerationCurrent(generation)) throw new ChannelReplyUnavailableError();
-    if (source === 'other-task' && (directInput || link?.routeKey?.startsWith('im:wecom:'))) {
+    if (source === 'other-task' && (directInput || (link?.routeKey?.startsWith('im:wecom:') && !isOfficialCompanionRouteKey(link.routeKey, 'wecom')))) {
       const targetChannel = directInput?.channel ?? 'wecom';
       const currentTargets = () => {
         if (!link || requiresFeishuRoute || !isImAccountGenerationCurrent(generation)) return [];
@@ -346,15 +348,19 @@ export function createImOrchestrator(
     (sessionId) => turnRunner.vendorOptionsForSession(sessionId),
   );
   const slash = createSlashHandlers(adapter, repo, cards, turnRunner);
+  const source = options.inboundSource === 'teammate' ? 'teammate'
+    : runtime.personalTransport?.(adapter.channel) === adapter.im ? 'personal' : undefined;
+  const dispatch = runtime.runInbound;
+  const runInbound: typeof dispatch = dispatch && ((channel, operation) => dispatch(channel, operation, source));
   const attachMessageHandler = createMessageHandler(adapter, slash, turnRunner, {
-    runInbound: runtime.runInbound,
+    runInbound,
     guestGate: chatChannel ? createPersonalGuestGate(chatChannel, () => imText('imBot.text.shared.membersPaused')) : undefined,
   });
 
   const offMessage = attachMessageHandler(adapter.im);
   let offCard: (() => void) | undefined;
   if (adapter.output.kind === 'rich-card') {
-    const attachCardActionHandler = createCardActionHandler(adapter, cards, turnRunner);
+    const attachCardActionHandler = createCardActionHandler(adapter, cards, turnRunner, runInbound);
     offCard = attachCardActionHandler(adapter.output.im);
   }
 

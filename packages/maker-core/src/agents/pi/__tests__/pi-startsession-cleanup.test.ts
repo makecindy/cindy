@@ -1,3 +1,4 @@
+import { withProjectCheckout } from '../../shared/project-checkout.js';
 import {
   existsSync,
   mkdirSync,
@@ -2832,6 +2833,86 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
     }
   });
 
+  it.each(['valid', 'wrong-instance', 'inactive', 'activated', 'revoked', 'host-abort', 'cancelled', 'failed', 'interrupted'])(
+    'handles empty Pi completion for checkout request state %s', async scenario => {
+      const snapshot = { commit: 'c'.repeat(40), activated: scenario === 'activated', read: vi.fn(), activate: vi.fn() };
+      const query = { requested: false, snapshot };
+      const initial = await new PiAgent(buildDeps()).startSession({ ...opts(), readOnlyTools: true, imProjectQuery: query });
+      const continued = vi.fn(async () => {});
+      const resume = vi.fn(async () => ({ ...initial, send: continued }));
+      const handle = withProjectCheckout(initial, query, resume);
+      const terminals: unknown[] = [];
+      const consume = (async () => {
+        for await (const event of handle.events()) {
+          if (event.type === 'done' || event.type === 'error') terminals.push(event.data);
+        }
+      })();
+      try {
+        const token = scenario === 'wrong-instance' ? 'other' : knobs.spawnedEnvs.at(-1)!.CINDY_PI_TURN_TOOL_POLICY;
+        const request = () => knobs.onEvent?.({ type: 'extension_ui_request', method: 'notify', message: 'cindy:request-worktree:' + token });
+        await handle.send({ type: 'user', content: 'Build the project' });
+        if (scenario === 'inactive') request();
+        knobs.onEvent?.({ type: 'agent_start' });
+        if (scenario !== 'inactive') request();
+        const accepted = !['inactive', 'wrong-instance', 'activated'].includes(scenario);
+        expect(query.requested).toBe(accepted);
+        if (scenario === 'revoked') query.requested = false;
+        if (scenario === 'host-abort') await handle.abort();
+        if (scenario === 'interrupted') {
+          knobs.onExit?.({ code: 1, signal: null });
+        } else {
+          const stopReason = scenario === 'cancelled' ? 'aborted' : scenario === 'failed' ? 'error' : 'stop';
+          knobs.onEvent?.({ type: 'message_end', message: { role: 'assistant', stopReason, content: [] } });
+          knobs.onEvent?.({ type: 'agent_settled' });
+        }
+        await vi.waitFor(() => expect(terminals.length).toBeGreaterThan(0));
+        if (scenario === 'valid') {
+          expect(terminals[0]).toMatchObject({ status: 'completed', result: '' });
+          expect(terminals[0]).not.toHaveProperty('silentStop');
+          await vi.waitFor(() => expect(continued).toHaveBeenCalledOnce());
+          expect(continued).toHaveBeenCalledWith(expect.objectContaining({ content: expect.stringContaining('Build the project') }), expect.anything());
+        } else if (!accepted || scenario === 'revoked') {
+          expect(terminals[0]).toMatchObject({ status: 'completed', silentStop: true });
+        } else if (scenario === 'interrupted') {
+          expect(terminals[0]).toMatchObject({ isTerminal: true });
+        } else {
+          expect(terminals.at(-1)).toMatchObject({ status: scenario === 'host-abort' ? 'cancelled' : scenario });
+        }
+        expect(snapshot.activate).toHaveBeenCalledTimes(Number(scenario === 'valid'));
+        expect(resume).toHaveBeenCalledTimes(Number(scenario === 'valid'));
+      } finally {
+        await handle.close();
+        knobs.onExit?.({ code: 0, signal: null });
+        await consume;
+      }
+    },
+  );
+
+  it('does not carry a checkout request into the next empty Pi turn', async () => {
+    const query = { requested: false, snapshot: { commit: 'c'.repeat(40), read: vi.fn(), activate: vi.fn() } };
+    const handle = await new PiAgent(buildDeps()).startSession({ ...opts(), readOnlyTools: true, imProjectQuery: query });
+    const done: unknown[] = [];
+    const consume = (async () => {
+      for await (const event of handle.events()) if (event.type === 'done') done.push(event.data);
+    })();
+    try {
+      const token = knobs.spawnedEnvs.at(-1)!.CINDY_PI_TURN_TOOL_POLICY;
+      for (const turn of [1, 2]) {
+        await handle.send({ type: 'user', content: 'Build' });
+        knobs.onEvent?.({ type: 'agent_start' });
+        if (turn === 1) knobs.onEvent?.({ type: 'extension_ui_request', method: 'notify', message: 'cindy:request-worktree:' + token });
+        knobs.onEvent?.({ type: 'agent_settled' });
+        await vi.waitFor(() => expect(done).toHaveLength(turn));
+      }
+      expect(done[0]).not.toHaveProperty('silentStop');
+      expect(done[1]).toMatchObject({ silentStop: true });
+    } finally {
+      await handle.close();
+      knobs.onExit?.({ code: 0, signal: null });
+      await consume;
+    }
+  });
+
   it.each(['im', 'ordinary'])('requests an isolated worktree only from an active %s project query in this Pi process', async mode => {
     const snapshot = { commit: 'c'.repeat(40), read: vi.fn(async () => 'pinned'), activate: vi.fn() };
     const imProjectQuery = { requested: false, invoke: vi.fn(async () => 'scoped history'),
@@ -2845,7 +2926,9 @@ describe('PiAgent.startSession failure cleanup (mocked pi process)', () => {
       const env = knobs.spawnedEnvs.at(-1)!;
       expect(env.CINDY_PI_IM_PROJECT_QUERY).toBe('1');
       expect(repeatedArgValues(knobs.spawnedArgs.at(-1)!, '--tools')).toEqual([
-        'read,grep,find,ls,cindy_request_worktree,cindy_project_query',
+        mode === 'ordinary'
+          ? 'cindy_request_worktree,cindy_project_query'
+          : 'read,grep,find,ls,cindy_request_worktree,cindy_project_query',
       ]);
       expect(env.CINDY_PI_REVIEW_ONLY).toBe('1');
       const request = (token: string | undefined) => knobs.onEvent?.({

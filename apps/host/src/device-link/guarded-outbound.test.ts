@@ -369,9 +369,13 @@ test('two shares on one device: global, physical, single-share, authenticated sc
   assert.deepEqual(await closed(SHARE_A, 'transport-timeout'), [true, true]);
   assert.deepEqual(await closed(IDENTITIES.guest!, 'peer-closed'), [true, true]);
   assert.deepEqual(await closed(IDENTITIES['share-c']!, 'peer-closed'), [true, true]);
+  f.received.delete('share-b');
+  assert.deepEqual(await closed(SHARE_B, 'peer-closed'), [true, true]);
   f.received.set('share-b', 'mini');
   assert.deepEqual(await closed(SHARE_B, 'peer-closed'), [true, true]);
   f.received.set('share-b', 'desk');
+  assert.deepEqual(await closed(SHARE_B, 'peer-closed'), [true, false]);
+  assert.deepEqual(await closed(SHARE_B, 'peer-closed'), [true, true]);
 
   f.peers['share-a']!.state.hold = true;
   const stale = assert.rejects(f.shareRead('share-a'));

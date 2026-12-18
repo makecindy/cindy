@@ -8,8 +8,11 @@ import { storeCachedListing } from '@/session/fileBrowserCache';
 const state = vi.hoisted(() => ({
   scope: '',
   listDir: vi.fn(),
+  readFile: vi.fn(),
   scroll: vi.fn(),
   pager: null as any,
+  renderCurrent: false,
+  focused: true,
   screenOptions: null as Record<string, unknown> | null,
   thumbUri: null as string | null,
   sessions: [{ id: 'task', workingDir: '/repo' }] as Array<{ id: string; workingDir: string }>,
@@ -30,7 +33,10 @@ vi.mock('react-native', async () => {
     FlatList: forwardRef((props: any, ref) => {
       state.pager = props;
       useImperativeHandle(ref, () => ({ scrollToOffset: state.scroll }), []);
-      return null;
+      if (!state.renderCurrent) return null;
+      const index = props.initialScrollIndex;
+      const item = props.data[index];
+      return createElement(View, { key: item.key }, props.renderItem({ item, index }));
     }),
   };
 });
@@ -50,7 +56,8 @@ vi.mock('expo-router', () => {
     },
     useLocalSearchParams: () => state.params,
     useRouter: () => router,
-    useIsFocused: () => true,
+    useNavigation: () => router,
+    useIsFocused: () => state.focused,
     useFocusEffect: () => {},
   };
 });
@@ -64,7 +71,11 @@ vi.mock('@/device-link/remoteRetry', () => ({ withTransientRemoteRetry: (read: (
 vi.mock('@/device-link/useMobileMakerTransport', () => {
   const maker = {
     getSession: () => new Promise(() => {}),
-    fileBrowser: { get cacheScope() { return state.scope; }, listDir: state.listDir },
+    fileBrowser: {
+      get cacheScope() { return state.scope; },
+      listDir: state.listDir,
+      readFile: state.readFile,
+    },
   };
   return { useMobileMakerTransport: () => maker };
 });
@@ -89,10 +100,13 @@ vi.mock('@/session/fileBrowserExport', () => ({}));
 vi.mock('@/session/FileTransferBusyNotice', () => ({ FileTransferBusyNotice: () => null }));
 vi.mock('@/session/HtmlFileReader', () => ({}));
 vi.mock('@/session/HtmlPreviewLoading', () => ({}));
-vi.mock('@/session/HtmlBrowserChrome', () => ({ HtmlBrowserChrome: () => null }));
+vi.mock('@/session/HtmlBrowserChrome', () => ({
+  HtmlBrowserChrome: ({ onToggleSource }: { onToggleSource?: () => void }) =>
+    onToggleSource ? <button data-toggle-source onClick={onToggleSource} /> : null,
+}));
 vi.mock('@/session/HtmlWebsiteBrowser', () => ({}));
 vi.mock('@/session/mobileHtmlPreview', () => ({}));
-vi.mock('@/session/useHtmlSnapshot', () => ({}));
+vi.mock('@/session/useHtmlSnapshot', () => ({ useHtmlSnapshot: () => ({}) }));
 vi.mock('@/components/MobilePrimitives', () => ({
   MainWindowActionButton: ({ action }: {
     action: { accessibilityLabel?: string; busy?: boolean; label: string; onPress(): void; testID?: string };
@@ -103,7 +117,14 @@ vi.mock('@/components/MobilePrimitives', () => ({
   ),
 }));
 vi.mock('@/session/FileBrowserSegmentedControl', () => ({}));
-vi.mock('@/session/MarkdownFileReader', () => ({}));
+vi.mock('@/session/MarkdownFileReader', () => ({
+  MarkdownFileReader: ({ onPageSwipe }: { onPageSwipe: (direction: 'previous' | 'next') => void }) => (
+    <div>
+      <button data-previous onClick={() => onPageSwipe('previous')} />
+      <button data-next onClick={() => onPageSwipe('next')} />
+    </div>
+  ),
+}));
 vi.mock('@/session/mediaPlayerWebView', () => ({}));
 vi.mock('@/session/NativeVideoPlayer', () => ({}));
 vi.mock('@/session/fileThumbnails', () => ({ useFileThumbnail: () => state.thumbUri }));
@@ -127,9 +148,12 @@ beforeEach(() => {
   state.params = { sessionId: 'task', deviceId: 'device', relPath: 'README.md' };
   state.sessions = defaultSessions;
   state.pager = null;
+  state.renderCurrent = false;
+  state.focused = true;
   state.screenOptions = null;
   state.thumbUri = 'file:///thumb.png';
   state.scroll.mockClear();
+  state.readFile.mockReset().mockResolvedValue({ ok: true, data: { content: '# Example', mtimeMs: 1 } });
   state.listDir.mockImplementation(() => new Promise((resolve, reject) => { resolveListing = resolve; rejectListing = reject; }));
   host = document.createElement('div');
   root = createRoot(host);
@@ -138,6 +162,10 @@ afterEach(() => { act(() => root.unmount()); vi.unstubAllGlobals(); });
 async function open(cached = true) {
   if (cached) storeCachedListing(state.scope, '/repo', '', entries);
   await act(async () => { root.render(<Screen />); });
+}
+
+function pressReaderControl(control: 'previous' | 'next' | 'toggle-source') {
+  act(() => host.querySelector<HTMLButtonElement>(`[data-${control}]`)!.click());
 }
 
 function expectVisiblePage(relPath: string, meta: string) {
@@ -161,6 +189,75 @@ function expectVisiblePage(relPath: string, meta: string) {
   });
 }
 describe('cached file preview presentation', () => {
+  async function focus(focused: boolean) {
+    state.focused = focused;
+    await open(false);
+  }
+
+  it.each(['README.md', 'a.txt'])('keeps the completed %s read across repeated focus changes', async relPath => {
+    state.renderCurrent = true;
+    state.params.relPath = relPath;
+    await open();
+    for (let index = 0; index < 2; index++) {
+      await focus(false);
+      await focus(true);
+    }
+    expect(state.readFile).toHaveBeenCalledExactlyOnceWith('/repo', relPath, { acceptGzip: true });
+  });
+
+  it.each([true, false])('reads a changed version once when the listing arrives (focused: %s)', async focused => {
+    state.renderCurrent = true;
+    state.params.relPath = 'a.txt';
+    await open();
+    await focus(focused);
+    state.readFile.mockResolvedValue({ ok: true, data: { content: 'Revised', mtimeMs: 2 } });
+    await act(async () => resolveListing({ entries: entries.map(entry => ({ ...entry, mtimeMs: 2 })) }));
+    expect(state.readFile).toHaveBeenCalledTimes(focused ? 2 : 1);
+    await focus(true);
+    expect(host.querySelector('[data-source]')?.textContent).toBe('Revised');
+    await focus(false);
+    await focus(true);
+    expect(state.readFile).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['size', 'mtimeMs'] as const)('does not show a cached text body after a failed read with changed %s', async field => {
+    state.renderCurrent = true;
+    state.params.relPath = 'a.txt';
+    await open();
+    expect(host.querySelector('[data-source]')?.textContent).toBe('# Example');
+    state.readFile.mockResolvedValueOnce({ ok: false, code: 'NOT_FOUND' });
+    await act(async () => resolveListing({ entries: entries.map(entry => ({ ...entry, [field]: 99 })) }));
+    expect(host.querySelector('[data-source]')).toBeNull();
+    expect(host.querySelector('[data-testid="filePreview.unsupported"]')).not.toBeNull();
+  });
+
+  it('restarts an interrupted read and ignores a late response from before blur', async () => {
+    state.renderCurrent = true;
+    state.params.relPath = 'a.txt';
+    let finish!: (result: unknown) => void;
+    state.readFile.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    await open();
+    await focus(false);
+    await focus(true);
+    await act(async () => finish({ ok: true, data: { content: 'Obsolete', mtimeMs: 1 } }));
+    expect(host.querySelector('[data-source]')?.textContent).toBe('# Example');
+    await focus(false);
+    await focus(true);
+    expect(state.readFile).toHaveBeenCalledTimes(2);
+  });
+
+  it('allows an explicit retry after a failed text read', async () => {
+    state.renderCurrent = true;
+    state.params.relPath = 'a.txt';
+    state.readFile.mockRejectedValueOnce(new Error('unavailable'));
+    await open();
+    const retry = host.querySelector<HTMLButtonElement>('[data-testid="filePreview.unsupported"] button');
+    expect(retry).not.toBeNull();
+    await act(async () => retry!.click());
+    expect(host.querySelector('[data-source]')?.textContent).toBe('# Example');
+    expect(state.readFile).toHaveBeenCalledTimes(2);
+  });
+
   it.each([true, false])('retries an explicitly failed original in place (thumbnail: %s)', async (hasThumbnail) => {
     state.thumbUri = hasThumbnail ? 'file:///thumb.png' : null;
     await open();
@@ -297,6 +394,56 @@ describe('cached file preview presentation', () => {
     expect(state.scroll).toHaveBeenCalledExactlyOnceWith({ animated: false, offset: 2 * 390 });
   });
 
+  it('keeps iOS edge back and reserves interior swipes only while the visible Markdown reader owns paging', async () => {
+    state.renderCurrent = true;
+    await open();
+    const expectPaging = (active: boolean) => {
+      expect(state.pager.scrollEnabled).toBe(!active);
+      expect(state.screenOptions).toEqual({
+        fullScreenGestureEnabled: undefined,
+        gestureResponseDistance: active ? { end: 44 } : undefined,
+      });
+    };
+    expectPaging(true);
+    state.scroll.mockClear();
+    pressReaderControl('previous');
+    expect(state.scroll).toHaveBeenCalledExactlyOnceWith({ animated: true, offset: 390 });
+    pressReaderControl('toggle-source');
+    expectPaging(false);
+    pressReaderControl('toggle-source');
+    expectPaging(true);
+    state.focused = false;
+    await open(false);
+    expectPaging(false);
+    state.focused = true;
+    await open(false);
+    expectPaging(true);
+    state.scroll.mockClear();
+    pressReaderControl('next');
+    expect(state.scroll).toHaveBeenCalledExactlyOnceWith({ animated: true, offset: 390 * 3 });
+    await act(async () => state.pager.onMomentumScrollEnd({ nativeEvent: { contentOffset: { x: 390 * 3 } } }));
+    expectPaging(false);
+  });
+
+  it('ignores stale Markdown page keys and keeps a lone file in preview at either boundary', async () => {
+    state.renderCurrent = true;
+    await open(false);
+    const item = state.pager.data[0];
+    const { onMarkdownPagerChange } = state.pager.renderItem({ item, index: 0 }).props.children.props;
+    act(() => onMarkdownPagerChange('stale', true));
+    expect(state.screenOptions).toEqual({ fullScreenGestureEnabled: undefined });
+    act(() => onMarkdownPagerChange(item.key, true));
+    act(() => onMarkdownPagerChange('stale', false));
+    expect(state.screenOptions).toEqual({
+      fullScreenGestureEnabled: undefined,
+      gestureResponseDistance: { end: 44 },
+    });
+    state.scroll.mockClear();
+    pressReaderControl('previous');
+    pressReaderControl('next');
+    expect(state.scroll).not.toHaveBeenCalled();
+  });
+
   it('disables iOS full-screen back swipe for HTML and interactive previews while keeping default for ordinary text', async () => {
     const mixed = [
       { name: 'README.md', relPath: 'README.md', type: 'file' as const, size: 100, mtimeMs: 1 },
@@ -327,7 +474,7 @@ describe('cached file preview presentation', () => {
 });
 
 vi.mock('expo-file-system', () => ({ File: class {} }));
-vi.mock('@/session/TextDocumentPreview', () => ({ TextDocumentPreview: () => null }));
+vi.mock('@/session/TextDocumentPreview', () => ({ TextDocumentPreview: ({ text }: { text: string }) => <span data-source>{text}</span> }));
 vi.mock('@/session/PdfDocumentPreview', () => ({ PdfDocumentPreview: () => null }));
 vi.mock('@/session/ModelDocumentPreview', () => ({ ModelDocumentPreview: () => null }));
 vi.mock('@/session/DiagramDocumentPreview', () => ({ DiagramDocumentPreview: () => null }));

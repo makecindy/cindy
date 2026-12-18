@@ -10,8 +10,14 @@ import { PersonalNativeLaunchPlugin } from './forge-personal-launch';
 import { FusesPlugin } from '@electron-forge/plugin-fuses';
 import { VitePlugin } from '@electron-forge/plugin-vite';
 import { serializeCiVitePackaging } from './scripts/ci/forge-ci-vite';
+import { rebuildOrRestoreBetterSqlite3 } from './scripts/ci/better-sqlite3-rebuild-cache';
+import {
+  resolveWindowsCargoExecutable,
+  resolveWindowsCargoTargetDir,
+  stagePatchedWindowsExecutable,
+} from './scripts/ci/windows-cargo-target';
 import type { ForgeArch, ForgeConfig, ForgePlatform } from '@electron-forge/shared-types';
-import { CindyMakerDeb, linuxDesktopMimeTypes, stageLinuxBuildInfo } from './forge-linux';
+import { CindyMakerDeb, linuxDebRecommends, linuxDesktopMimeTypes, stageLinuxBuildInfo } from './forge-linux';
 import {
   BRAND_IDENTITY,
   allDeepLinkSchemes,
@@ -21,10 +27,12 @@ import {
   resolveCindyRegion,
 } from '@cindy/maker-shared/brand-identity';
 import { preparePackagedNodePty } from './forge-node-pty';
+import { stageBetaRecoveryMetadata } from './forge-beta-recovery';
 import { prunePackagedRuntime, prunePackagedMigrationSnapshots } from './forge-prune-runtime';
 import { copyRuntimeDependencyTrees as copyRuntimeTrees } from './forge-runtime-deps';
 import { packagedResourcesPath, stagePackagedThirdPartyNotices } from './forge-third-party-notices';
 import { stageMacPermissionLocales } from './forge-mac-locales';
+import { desktopMain, desktopTargetVersion, managedHostBuild, stageManagedHost } from './forge-managed-host';
 import { refreshWindowsDaemonDigest, stageRemoteDaemonExtraResource } from './forge-remote-daemon';
 import {
   signOneWindowsPeWithExternalCommand,
@@ -43,7 +51,9 @@ import {
 } from './src/main/windowsUpdaterPrerequisites';
 
 const _require = createRequire(__filename);
+const REPO_ROOT = path.resolve(__dirname, '..', '..');
 const DESKTOP_PACKAGE_VERSION = (_require('./package.json') as { version: string }).version;
+const DESKTOP_TARGET_VERSION = desktopTargetVersion(DESKTOP_PACKAGE_VERSION, process.env.APP_VERSION);
 const CINDY_SOURCE_METADATA_PATH = path.join(__dirname, 'resources', 'cindy-source.json');
 const REMOTE_DAEMON_RELEASE_DIR = process.env.CINDY_REMOTE_DAEMON_RELEASE_DIR?.trim();
 const REMOTE_DAEMON_STAGE = REMOTE_DAEMON_RELEASE_DIR
@@ -252,29 +262,17 @@ async function rebuildNativeDepsInPackage(
   arch: string,
 ): Promise<void> {
   const nodePty = preparePackagedNodePty(buildPath, platform, arch);
-  const modules = ['better-sqlite3'];
-  if (nodePty.rebuild) modules.push('node-pty');
-  console.log(
-    `[forge:afterCopy] rebuilding native modules (${modules.join(', ')}) for Electron ${electronVersion} (${arch})...`,
-  );
-  await electronRebuild({
+  const extraModules = nodePty.rebuild ? ['node-pty'] : [];
+  const rebuildResult = await rebuildOrRestoreBetterSqlite3({
     buildPath,
     electronVersion,
+    platform,
     arch,
-    force: true,
-    onlyModules: modules,
+    extraModules,
+    cacheDir: path.join(__dirname, 'node_modules', '.cache', 'cindy-electron-rebuild'),
+    rebuild: electronRebuild,
   });
-  const sqliteNative = path.join(
-    buildPath,
-    'node_modules',
-    'better-sqlite3',
-    'build',
-    'Release',
-    'better_sqlite3.node',
-  );
-  if (!fs.existsSync(sqliteNative)) {
-    throw new Error(`[forge:afterCopy] rebuild reported success but ${sqliteNative} is missing`);
-  }
+  const sqliteNative = rebuildResult.nativePath;
   const ptyNative = nodePty.nativePath;
   if (!fs.existsSync(ptyNative)) {
     throw new Error(`[forge:afterCopy] node-pty native module missing: ${ptyNative}`);
@@ -293,7 +291,9 @@ async function rebuildNativeDepsInPackage(
     console.log(`[forge:afterCopy] pruned node-gyp intermediates: ${ptyObjTarget}`);
   }
 
-  console.log(`[forge:afterCopy] rebuild ok: ${sqliteNative}, ${ptyNative}`);
+  console.log(
+    `[forge:afterCopy] rebuild ok (${rebuildResult.cacheHit ? 'better-sqlite3 cache hit' : 'rebuilt'}): ${sqliteNative}, ${ptyNative}`,
+  );
   prunePackagedRuntime(buildPath);
 }
 
@@ -325,10 +325,12 @@ function buildCindyUpdater(targetArch: string): void {
     throw new Error(`[forge] cindy-updater source missing at ${updaterRoot}`);
   }
 
-  const cargoBin = process.env.USERPROFILE
-    ? path.join(process.env.USERPROFILE, '.cargo', 'bin', 'cargo.exe')
-    : 'cargo';
-  const cargo = fs.existsSync(cargoBin) ? cargoBin : 'cargo';
+  const cargo = resolveWindowsCargoExecutable();
+  const targetDir = resolveWindowsCargoTargetDir({
+    defaultTargetDir: path.join(updaterRoot, 'target'),
+    repoRoot: REPO_ROOT,
+    shortKey: 'updater',
+  });
 
   const t0 = Date.now();
   const r = spawnSync(
@@ -341,6 +343,8 @@ function buildCindyUpdater(targetArch: string): void {
       targetTriple,
       '--manifest-path',
       path.join(updaterRoot, 'Cargo.toml'),
+      '--target-dir',
+      targetDir,
     ],
     { stdio: 'inherit' },
   );
@@ -353,15 +357,17 @@ function buildCindyUpdater(targetArch: string): void {
     );
   }
 
-  const builtExe = path.join(updaterRoot, 'target', targetTriple, 'release', UPDATER_EXE);
+  const builtExe = path.join(targetDir, targetTriple, 'release', UPDATER_EXE);
   const destExe = path.join(__dirname, 'resources', UPDATER_EXE);
   if (!fs.existsSync(builtExe)) {
     throw new Error(`[forge] cargo build succeeded but ${builtExe} is missing`);
   }
 
-  patchUpdaterManifest(builtExe);
-
-  fs.copyFileSync(builtExe, destExe);
+  stagePatchedWindowsExecutable({
+    builtExe,
+    destExe,
+    patchExecutable: patchUpdaterManifest,
+  });
   const sizeMb = (fs.statSync(destExe).size / (1024 * 1024)).toFixed(2);
   console.log(
     `[forge:prePackage] ${UPDATER_EXE} (${targetArch}) → ${destExe} (${sizeMb} MB, ${Date.now() - t0}ms)`,
@@ -373,23 +379,26 @@ function findMtExe(): string {
     'C:\\Program Files (x86)\\Windows Kits\\10\\bin',
     'C:\\Program Files\\Windows Kits\\10\\bin',
   ];
-  for (const base of candidates) {
-    if (!fs.existsSync(base)) continue;
-    const versions = fs
-      .readdirSync(base)
-      .filter((d) => /^10\.\d+\.\d+\.\d+$/.test(d))
-      .sort()
-      .reverse();
-    for (const v of versions) {
-      const mt = path.join(base, v, 'x64', 'mt.exe');
-      if (fs.existsSync(mt)) return mt;
+  const sdkArches = process.arch === 'arm64' ? ['arm64', 'x64'] : ['x64'];
+  for (const sdkArch of sdkArches) {
+    for (const base of candidates) {
+      if (!fs.existsSync(base)) continue;
+      const versions = fs
+        .readdirSync(base)
+        .filter((d) => /^10\.\d+\.\d+\.\d+$/.test(d))
+        .sort()
+        .reverse();
+      for (const v of versions) {
+        const mt = path.join(base, v, sdkArch, 'mt.exe');
+        if (fs.existsSync(mt)) return mt;
+      }
+      const flat = path.join(base, sdkArch, 'mt.exe');
+      if (fs.existsSync(flat)) return flat;
     }
-    const flat = path.join(base, 'x64', 'mt.exe');
-    if (fs.existsSync(flat)) return flat;
   }
   throw new Error(
     '[forge] mt.exe not found. Install Windows 10/11 SDK and ensure ' +
-      '"C:\\Program Files (x86)\\Windows Kits\\10\\bin\\<ver>\\x64\\mt.exe" exists.',
+      `"C:\\Program Files (x86)\\Windows Kits\\10\\bin\\<ver>\\${sdkArches.join('|')}\\mt.exe" exists.`,
   );
 }
 
@@ -673,12 +682,13 @@ function ensureAndroidPlatformToolsBinaries(key: string): void {
 }
 
 function stageAndroidPlatformTools(targetPlatform: string, targetArch: string): void {
-  const key = targetPlatformKey(targetPlatform, targetArch);
+  const requestedKey = targetPlatformKey(targetPlatform, targetArch);
+  const key = targetPlatform === 'win32' ? 'win32-x64' : requestedKey;
   const srcDir = path.join(__dirname, '..', 'android-platform-tools-bin', key);
   const destDir = path.join(__dirname, 'resources', 'tools', 'android-platform-tools', key);
 
   if (targetPlatform === 'win32') {
-    ensureAndroidPlatformToolsBinaries(key);
+    ensureAndroidPlatformToolsBinaries(requestedKey);
   }
 
   if (!fs.existsSync(srcDir)) {
@@ -709,6 +719,7 @@ function isMacForgePlatform(platform: ForgePlatform): boolean {
 }
 
 const MACOS_VOICE_HELPER_DEPLOYMENT_TARGET = 'macos10.15';
+const MACOS_SPEECH_HELPER_DEPLOYMENT_TARGET = 'macos12.0';
 const MACOS_AGENT_ISLAND_HELPER_DEPLOYMENT_TARGET = 'macos14.0';
 const MACOS_COMPUTER_PERMISSION_GUIDE_HELPER_DEPLOYMENT_TARGET = 'macos13.0';
 const MACOS_SESSION_DRAG_RELEASE_HELPER_DEPLOYMENT_TARGET = 'macos10.15';
@@ -802,6 +813,21 @@ function buildLinuxVoiceInputHelper(platform: ForgePlatform): void {
   }
 }
 
+function stageLinuxWaylandShortcutsHelper(platform: ForgePlatform): void {
+  const destDir = path.join(__dirname, 'resources', 'tools', 'linux-wayland-shortcuts');
+  const dest = path.join(destDir, 'global-shortcuts-portal.py');
+  if (platform !== 'linux') {
+    fs.rmSync(destDir, { recursive: true, force: true });
+    return;
+  }
+  fs.mkdirSync(destDir, { recursive: true });
+  fs.copyFileSync(
+    path.join(__dirname, 'native', 'linux-wayland-shortcuts', 'global-shortcuts-portal.py'),
+    dest,
+  );
+  fs.chmodSync(dest, 0o755);
+}
+
 function buildRemoteDesktopInput(platform: ForgePlatform, arch: ForgeArch): void {
   const destDir = path.join(__dirname, 'resources', 'tools', 'remote-desktop');
   fs.mkdirSync(destDir, { recursive: true });
@@ -859,6 +885,12 @@ function buildRemoteDesktopInput(platform: ForgePlatform, arch: ForgeArch): void
         path.join(__dirname, 'native', 'remote-desktop', 'linux-viewer-display.py'),
         path.join(destDir, 'linux-viewer-display.py'),
       );
+      const linuxAiVirtualDisplay = path.join(destDir, 'linux-ai-virtual-display.py');
+      fs.copyFileSync(
+        path.join(__dirname, 'native', 'remote-desktop', 'linux-ai-virtual-display.py'),
+        linuxAiVirtualDisplay,
+      );
+      fs.chmodSync(linuxAiVirtualDisplay, 0o755);
       fs.copyFileSync(
         path.join(__dirname, 'native', 'remote-desktop', 'linux-gnome-clipboard.py'),
         path.join(destDir, 'linux-gnome-clipboard.py'),
@@ -1038,6 +1070,8 @@ function buildRemoteDesktopInput(platform: ForgePlatform, arch: ForgeArch): void
         '-weak_framework',
         'ScreenCaptureKit',
         '-framework',
+        'CoreAudio',
+        '-framework',
         'CoreMedia',
         '-framework',
         'CoreVideo',
@@ -1048,34 +1082,70 @@ function buildRemoteDesktopInput(platform: ForgePlatform, arch: ForgeArch): void
     );
     if (result.error || result.status !== 0) throw new Error('Remote desktop capture build failed');
     fs.chmodSync(capture, 0o755);
+    const aiVirtualDisplay = path.join(destDir, 'cindy-ai-virtual-display');
+    const aiVirtualDisplayResult = spawnSync(
+      'xcrun',
+      [
+        'clang',
+        path.join(__dirname, 'native', 'remote-desktop', 'macos-ai-virtual-display.m'),
+        ...captureArch,
+        '-mmacosx-version-min=10.15',
+        '-fobjc-arc',
+        '-O2',
+        '-framework',
+        'Foundation',
+        '-framework',
+        'CoreGraphics',
+        '-framework',
+        'ApplicationServices',
+        '-o',
+        aiVirtualDisplay,
+      ],
+      { stdio: 'inherit' },
+    );
+    if (aiVirtualDisplayResult.error || aiVirtualDisplayResult.status !== 0)
+      throw new Error('AI virtual display helper build failed');
+    fs.chmodSync(aiVirtualDisplay, 0o755);
   } else if (process.platform === 'win32' && platform === 'win32') {
     if (arch !== 'x64' && arch !== 'arm64')
       throw new Error('Unsupported Windows desktop architecture');
     const target = arch === 'arm64' ? 'aarch64-pc-windows-msvc' : 'x86_64-pc-windows-msvc';
-    for (const [helper, buildTarget, artifact, destination] of [
+    const cargo = resolveWindowsCargoExecutable();
+    for (const [helper, buildTarget, shortKey, isolateSubdir, artifact, destination] of [
       [
         'windows-input',
         '--bin',
+        'rd-in',
+        'rd-bin',
         'cindy-windows-desktop-input.exe',
         'cindy-windows-desktop-input.exe',
       ],
       [
         'windows-host',
         '--bin',
+        'rd-hb',
+        'rd-bin',
         'cindy-windows-desktop-host.exe',
         'cindy-windows-desktop-host.exe',
       ],
       [
         'windows-host',
         '--lib',
+        'rd-hl',
+        'rd-addon',
         'cindy_windows_desktop_host.dll',
         'cindy-windows-desktop-host.node',
       ],
     ] as const) {
       const root = path.join(__dirname, 'native', 'remote-desktop', helper);
-      const targetDir = path.join(root, 'target', buildTarget === '--lib' ? 'addon' : 'bin');
+      const targetDir = resolveWindowsCargoTargetDir({
+        defaultTargetDir: path.join(root, 'target', buildTarget === '--lib' ? 'addon' : 'bin'),
+        repoRoot: REPO_ROOT,
+        shortKey,
+        isolateSubdir,
+      });
       const result = spawnSync(
-        'cargo',
+        cargo,
         [
           'build',
           '--release',
@@ -1112,37 +1182,37 @@ function buildWindowsTaskbarAddon(platform: ForgePlatform, arch: ForgeArch): voi
     arch === 'arm64' ? 'aarch64-pc-windows-msvc' : arch === 'x64' ? 'x86_64-pc-windows-msvc' : null;
   if (!target) throw new Error(`[forge] Unsupported Windows taskbar architecture: ${arch}`);
   const source = path.join(__dirname, 'native', 'windows-taskbar');
-  const build = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-taskbar-build-'));
-  try {
-    const userCargo = path.join(os.homedir(), '.cargo', 'bin', 'cargo.exe');
-    const result = spawnSync(
-      fs.existsSync(userCargo) ? userCargo : 'cargo',
-      [
-        'build',
-        '--release',
-        '--locked',
-        '--target',
-        target,
-        '--manifest-path',
-        path.join(source, 'Cargo.toml'),
-        '--target-dir',
-        build,
-      ],
-      { stdio: 'inherit', windowsHide: true },
+  const targetDir = resolveWindowsCargoTargetDir({
+    defaultTargetDir: path.join(source, 'target'),
+    repoRoot: REPO_ROOT,
+    shortKey: 'taskbar',
+  });
+  const cargo = resolveWindowsCargoExecutable();
+  const result = spawnSync(
+    cargo,
+    [
+      'build',
+      '--release',
+      '--locked',
+      '--target',
+      target,
+      '--manifest-path',
+      path.join(source, 'Cargo.toml'),
+      '--target-dir',
+      targetDir,
+    ],
+    { stdio: 'inherit', windowsHide: true },
+  );
+  if (result.error || result.status !== 0)
+    throw new Error(
+      `[forge] Windows taskbar build failed: ${result.error?.message ?? result.status}`,
     );
-    if (result.error || result.status !== 0)
-      throw new Error(
-        `[forge] Windows taskbar build failed: ${result.error?.message ?? result.status}`,
-      );
-    const dest = path.join(__dirname, 'resources', 'tools', 'windows-taskbar');
-    fs.mkdirSync(dest, { recursive: true });
-    fs.copyFileSync(
-      path.join(build, target, 'release', 'cindy_windows_taskbar.dll'),
-      path.join(dest, 'cindy-windows-taskbar.node'),
-    );
-  } finally {
-    fs.rmSync(build, { recursive: true, force: true });
-  }
+  const dest = path.join(__dirname, 'resources', 'tools', 'windows-taskbar');
+  fs.mkdirSync(dest, { recursive: true });
+  fs.copyFileSync(
+    path.join(targetDir, target, 'release', 'cindy_windows_taskbar.dll'),
+    path.join(dest, 'cindy-windows-taskbar.node'),
+  );
 }
 
 const AGENT_NET_NATIVE_TARGETS: Record<string, string> = {
@@ -1226,11 +1296,14 @@ function buildWindowsInputHelper(
   if (!target) throw new Error(`[forge] Unsupported Windows gamepad helper architecture: ${arch}`);
   const group = kind === 'gamepad' ? 'xbox-gamepad' : 'worklouder';
   const source = path.join(__dirname, 'native', group, `windows-${kind}-helper`);
-  const userCargo = process.env.USERPROFILE
-    ? path.join(process.env.USERPROFILE, '.cargo', 'bin', 'cargo.exe')
-    : 'cargo';
+  const cargo = resolveWindowsCargoExecutable();
+  const targetDir = resolveWindowsCargoTargetDir({
+    defaultTargetDir: path.join(source, 'target'),
+    repoRoot: REPO_ROOT,
+    shortKey: kind,
+  });
   const result = spawnSync(
-    fs.existsSync(userCargo) ? userCargo : 'cargo',
+    cargo,
     [
       'build',
       '--locked',
@@ -1239,6 +1312,8 @@ function buildWindowsInputHelper(
       target,
       '--manifest-path',
       path.join(source, 'Cargo.toml'),
+      '--target-dir',
+      targetDir,
     ],
     { stdio: 'inherit', windowsHide: true },
   );
@@ -1249,7 +1324,7 @@ function buildWindowsInputHelper(
   const name = `cindy-windows-${kind}-helper.exe`;
   const dest = path.join(__dirname, 'resources', 'tools', group);
   fs.mkdirSync(dest, { recursive: true });
-  fs.copyFileSync(path.join(source, 'target', target, 'release', name), path.join(dest, name));
+  fs.copyFileSync(path.join(targetDir, target, 'release', name), path.join(dest, name));
 }
 
 function buildRegionScreenshotHelper(platform: ForgePlatform, arch: ForgeArch): void {
@@ -1299,11 +1374,14 @@ function buildRegionScreenshotHelper(platform: ForgePlatform, arch: ForgeArch): 
     arch === 'arm64' ? 'aarch64-pc-windows-msvc' : arch === 'x64' ? 'x86_64-pc-windows-msvc' : null;
   if (!target) throw new Error(`[forge] Unsupported region screenshot helper architecture: ${arch}`);
   const source = path.join(__dirname, 'native', 'region-screenshot', 'windows-snapshot');
-  const userCargo = process.env.USERPROFILE
-    ? path.join(process.env.USERPROFILE, '.cargo', 'bin', 'cargo.exe')
-    : 'cargo';
+  const cargo = resolveWindowsCargoExecutable();
+  const targetDir = resolveWindowsCargoTargetDir({
+    defaultTargetDir: path.join(source, 'target'),
+    repoRoot: REPO_ROOT,
+    shortKey: 'snap',
+  });
   const result = spawnSync(
-    fs.existsSync(userCargo) ? userCargo : 'cargo',
+    cargo,
     [
       'build',
       '--locked',
@@ -1312,6 +1390,8 @@ function buildRegionScreenshotHelper(platform: ForgePlatform, arch: ForgeArch): 
       target,
       '--manifest-path',
       path.join(source, 'Cargo.toml'),
+      '--target-dir',
+      targetDir,
     ],
     { stdio: 'inherit', windowsHide: true },
   );
@@ -1321,7 +1401,7 @@ function buildRegionScreenshotHelper(platform: ForgePlatform, arch: ForgeArch): 
     );
   const name = 'cindy-windows-screenshot-snapshot.exe';
   fs.mkdirSync(dest, { recursive: true });
-  fs.copyFileSync(path.join(source, 'target', target, 'release', name), path.join(dest, name));
+  fs.copyFileSync(path.join(targetDir, target, 'release', name), path.join(dest, name));
 }
 
 function buildMacXboxGamepadHelper(platform: ForgePlatform, arch: ForgeArch): void {
@@ -1459,8 +1539,66 @@ function buildMacVoiceInputModifierShortcutListener(
   );
 }
 
-function buildWindowsVoiceInputFunctionKeyListener(targetPlatform: string): void {
+function buildMacVoiceInputSpeechRecognitionHelper(
+  platform: ForgePlatform,
+  arch: ForgeArch,
+): void {
+  if (process.platform !== 'darwin' || !isMacForgePlatform(platform)) return;
+  const src = path.join(
+    __dirname,
+    'native',
+    'voice-input',
+    'macos-speech-recognition-helper.swift',
+  );
+  const destDir = path.join(__dirname, 'resources', 'tools', 'voice-input');
+  const dest = path.join(destDir, 'xdt-macos-speech-recognition-helper');
+  if (!fs.existsSync(src)) {
+    throw new Error(
+      `[forge] macOS voice input speech recognition helper source missing at ${src}`,
+    );
+  }
+  fs.mkdirSync(destDir, { recursive: true });
+  buildSwiftHelperForForgeArch(
+    src,
+    dest,
+    arch,
+    MACOS_SPEECH_HELPER_DEPLOYMENT_TARGET,
+    [
+      '-O',
+      '-framework',
+      'Foundation',
+      '-framework',
+      'Speech',
+      '-framework',
+      'AVFoundation',
+      '-framework',
+      'CoreMedia',
+    ],
+    'voice input speech recognition helper',
+  );
+  fs.chmodSync(dest, 0o755);
+  const sizeMb = (fs.statSync(dest).size / (1024 * 1024)).toFixed(2);
+  console.log(
+    `[forge:prePackage] macOS voice input speech recognition helper (${swiftArchLabel(arch, MACOS_SPEECH_HELPER_DEPLOYMENT_TARGET)}) -> ${dest} (${sizeMb} MB)`,
+  );
+}
+
+function buildWindowsVoiceInputFunctionKeyListener(
+  targetPlatform: string,
+  targetArch: string,
+): void {
   if (process.platform !== 'win32' || targetPlatform !== 'win32') return;
+  const target =
+    targetArch === 'arm64'
+      ? 'aarch64-pc-windows-msvc'
+      : targetArch === 'x64'
+        ? 'x86_64-pc-windows-msvc'
+        : null;
+  if (!target) {
+    throw new Error(
+      `[forge] Unsupported Windows voice input function key listener architecture: ${targetArch}`,
+    );
+  }
   const sourceRoot = path.join(__dirname, 'native', 'voice-input', 'windows-function-key-listener');
   const manifest = path.join(sourceRoot, 'Cargo.toml');
   if (!fs.existsSync(manifest)) {
@@ -1468,13 +1606,30 @@ function buildWindowsVoiceInputFunctionKeyListener(targetPlatform: string): void
       `[forge] Windows voice input function key listener source missing at ${manifest}`,
     );
   }
-  const cargoBin = process.env.USERPROFILE
-    ? path.join(process.env.USERPROFILE, '.cargo', 'bin', 'cargo.exe')
-    : 'cargo';
-  const cargo = fs.existsSync(cargoBin) ? cargoBin : 'cargo';
-  const result = spawnSync(cargo, ['build', '--release', '--manifest-path', manifest], {
-    stdio: 'inherit',
+  const cargo = resolveWindowsCargoExecutable();
+  const targetDir = resolveWindowsCargoTargetDir({
+    defaultTargetDir: path.join(sourceRoot, 'target'),
+    repoRoot: REPO_ROOT,
+    shortKey: 'fnkey',
   });
+  const result = spawnSync(
+    cargo,
+    [
+      'build',
+      '--release',
+      '--locked',
+      '--target',
+      target,
+      '--manifest-path',
+      manifest,
+      '--target-dir',
+      targetDir,
+    ],
+    {
+      stdio: 'inherit',
+      windowsHide: true,
+    },
+  );
   if (result.error) {
     throw new Error(
       `[forge] failed to invoke cargo (${cargo}) for Windows function key listener: ${result.error.message}`,
@@ -1486,8 +1641,8 @@ function buildWindowsVoiceInputFunctionKeyListener(targetPlatform: string): void
     );
   }
   const builtExe = path.join(
-    sourceRoot,
-    'target',
+    targetDir,
+    target,
     'release',
     'cindy-windows-function-key-listener.exe',
   );
@@ -1502,7 +1657,7 @@ function buildWindowsVoiceInputFunctionKeyListener(targetPlatform: string): void
   fs.copyFileSync(builtExe, dest);
   const sizeMb = (fs.statSync(dest).size / (1024 * 1024)).toFixed(2);
   console.log(
-    `[forge:prePackage] Windows voice input function key listener -> ${dest} (${sizeMb} MB)`,
+    `[forge:prePackage] Windows voice input function key listener (${target}) -> ${dest} (${sizeMb} MB)`,
   );
 }
 
@@ -1664,6 +1819,7 @@ const makers: ForgeConfig['makers'] = [
         name: CINDY_EXE.toLowerCase(),
         bin: CINDY_EXE,
         productName: CINDY_EXE,
+        recommends: linuxDebRecommends(),
       },
     },
     ['linux'],
@@ -1731,6 +1887,8 @@ const config: ForgeConfig = {
     ],
     extendInfo: {
       NSMicrophoneUsageDescription: 'Cindy uses the microphone for voice input and screen recordings.',
+      NSSpeechRecognitionUsageDescription:
+        'Cindy uses on-device speech recognition for fast voice input preview and offline fallback.',
       NSAudioCaptureUsageDescription: 'Cindy captures computer audio for screen recordings and your connected remote desktop.',
       NSDesktopFolderUsageDescription:
         "Cindy's AI agent needs access to read and write files on your Desktop.",
@@ -1782,6 +1940,8 @@ const config: ForgeConfig = {
     },
     extendHelperInfo: {
       NSMicrophoneUsageDescription: 'Cindy uses the microphone for voice input and screen recordings.',
+      NSSpeechRecognitionUsageDescription:
+        'Cindy uses on-device speech recognition for fast voice input preview and offline fallback.',
       NSAudioCaptureUsageDescription: 'Cindy captures computer audio for screen recordings and your connected remote desktop.',
       NSDesktopFolderUsageDescription:
         "Cindy's AI agent needs access to read and write files on your Desktop.",
@@ -1791,13 +1951,15 @@ const config: ForgeConfig = {
         "Cindy's AI agent needs access to read and write files in your Downloads folder.",
     },
     extraResource: extraResourcesForTarget(requestedTargetPlatform(), requestedTargetArch()),
-    ...(process.env.APP_VERSION ? { appVersion: process.env.APP_VERSION } : {}),
+    ...DESKTOP_TARGET_VERSION.packager,
     afterCopyExtraResources: [
       (buildPath, _electronVersion, platform, _arch, callback) => {
         try {
-          prunePackagedMigrationSnapshots(packagedResourcesPath(buildPath, platform));
+          const resources = packagedResourcesPath(buildPath, platform);
+          prunePackagedMigrationSnapshots(resources);
+          stageBetaRecoveryMetadata(resources);
           if (platform === 'darwin' || platform === 'mas') {
-            stageMacPermissionLocales(packagedResourcesPath(buildPath, platform));
+            stageMacPermissionLocales(resources);
           }
           callback();
         } catch (err) {
@@ -1860,7 +2022,7 @@ const config: ForgeConfig = {
       }
       stageRipgrep(targetPlatform, targetArch);
       stageAndroidPlatformTools(targetPlatform, targetArch);
-      buildWindowsVoiceInputFunctionKeyListener(targetPlatform);
+      buildWindowsVoiceInputFunctionKeyListener(targetPlatform, targetArch);
       buildMacVoiceInputTextInsertionHelper(platform, arch);
       buildMacXboxGamepadHelper(platform, arch);
       buildWindowsGamepadHelper(platform, arch);
@@ -1898,6 +2060,14 @@ const config: ForgeConfig = {
         );
         if (trackpadBuild.error || trackpadBuild.status !== 0)
           throw new Error('Native trackpad build failed');
+        const macCaptureBuild = spawnSync(
+          process.execPath,
+          [path.join(__dirname, 'native/remote-desktop/build-macos-gpu.mjs'),
+            path.join(__dirname, 'resources/tools/remote-desktop/cindy-macos-gpu.node'), arch],
+          { stdio: 'inherit' },
+        );
+        if (macCaptureBuild.error || macCaptureBuild.status !== 0)
+          throw new Error('Mac desktop texture capture build failed');
         runAgentActivityBuild([
           'addon',
           path.join(__dirname, 'resources/tools/agent-island/cindy-agent-activity.node'),
@@ -1910,7 +2080,9 @@ const config: ForgeConfig = {
         ]);
       }
       buildMacVoiceInputModifierShortcutListener(platform, arch);
+      buildMacVoiceInputSpeechRecognitionHelper(platform, arch);
       buildLinuxVoiceInputHelper(platform);
+      stageLinuxWaylandShortcutsHelper(platform);
       buildMacAgentIslandHelper(platform, arch);
       buildMacComputerPermissionGuideHelper(platform, arch);
       buildMacSessionDragReleaseHelper(platform, arch);
@@ -1925,7 +2097,7 @@ const config: ForgeConfig = {
             buildPath,
             opts.platform,
             opts.arch,
-            process.env.APP_VERSION || DESKTOP_PACKAGE_VERSION,
+            DESKTOP_TARGET_VERSION.version,
             CINDY_REGION,
           );
           const noticeName = stagePackagedThirdPartyNotices(buildPath, opts.platform);
@@ -1941,6 +2113,13 @@ const config: ForgeConfig = {
           await applyMacUniqueExecutableUuid(buildPath, opts.platform);
           installMacAgentActivityExtension(buildPath, opts.platform, opts.arch);
           installMacDesktopWidgetsExtension(buildPath, opts.platform, opts.arch);
+          const managed = managedHostBuild(process.env.CINDY_FORGE_HANDOVER);
+          if (managed) {
+            const resources = packagedResourcesPath(buildPath, opts.platform);
+            await stageManagedHost(managed, resources, {
+              platform: opts.platform, arch: opts.arch, version: DESKTOP_TARGET_VERSION.version, region: CINDY_REGION,
+            }, () => desktopMain(resources, _require('@electron/asar').extractFile));
+          }
         }
       } finally {
         removeCindySourceMetadata();
@@ -1965,6 +2144,11 @@ const config: ForgeConfig = {
         },
         {
           entry: 'src/main/localDb/dbSlimmingMaintenanceProcess.ts',
+          config: 'vite.db-slimming-worker.config.ts',
+          target: 'preload',
+        },
+        {
+          entry: 'src/main/localDb/betaProbeProcess.ts',
           config: 'vite.db-slimming-worker.config.ts',
           target: 'preload',
         },

@@ -515,6 +515,7 @@ export const MOBILE_REMOTE_INVOKE_CHANNELS = [
   'maker:schedule:mark-schedule-runs-read',
   'maker:schedule:delete-run',
   'notification:clear-session-attention',
+  'notification:mark-session-unread',
   'maker:project-automation:remove-schedule',
   'maker:input:get-projection',
   'maker:input:enqueue',
@@ -558,7 +559,16 @@ const PERMANENT_REMOTE_ERROR_MARKERS = [
   'DEVICE_UNRESPONSIVE',
 ] as const;
 
+export const PEER_APP_UNAVAILABLE_REMOTE_ERROR_MARKERS = [
+  'CINDY_APP_UPGRADING',
+  'CINDY_UPSTREAM_DISCONNECTED',
+  'CINDY_UPSTREAM_SUPERSEDED',
+  'CINDY_DAEMON_UPGRADING',
+  'REMOTE_DAEMON_STOPPED',
+] as const;
+
 const TRANSIENT_REMOTE_ERROR_MARKERS = [
+  ...PEER_APP_UNAVAILABLE_REMOTE_ERROR_MARKERS,
   'DbClient not ready',
   'NOT_CONNECTED',
   'LINK_NOT_OPEN',

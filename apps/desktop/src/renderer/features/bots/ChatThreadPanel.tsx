@@ -1,4 +1,4 @@
-import { canStopBotGroupSpeaker } from '@cindy/maker-shared/botGroupChat';
+import { activeBotGroupSlowmodeSeconds, canStopBotGroupSpeaker } from '@cindy/maker-shared/botGroupChat';
 import { canMentionBotGroupMember, chatGroupOwnedCompanionLabels, interleaveBotGroupWork } from '@cindy/maker-shared/botGroupPresentation';
 import { useSplitPaneFocus } from '../cc-agent/splitPaneFocus';
 import { canResumeGroupMentionReading, claimGroupMentionPaneReading, invalidateGroupMentionReadingIntent, useGroupMentionPaneFocus, useGroupMentionReadingPreviewGuard } from './useGroupMentionPaneFocus';
@@ -8,11 +8,10 @@ import { copyChatSelection } from '@/components/chat/chatSelectionClipboard';
 import { usePluginUiMessageCandidates } from '@/cindy-brain/PluginUiContributions';
 import { useProcessDisclosureScroll } from './useProcessDisclosureScroll';
 import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
-import { ArrowLeft, Bell, BellRing, CornerDownRight, MessageSquareShare, Trash2 } from 'lucide-react';
+import { ArrowLeft, Bell, BellRing, CornerDownRight, Lock, MessageSquareShare, Trash2, Unlock } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
-import { flashThreadTarget } from './BotGroupThreadViews';
 import { useGroupMask, useGroupMentionHistory } from './groupMaskPresentation';
 import { Button } from '@/components/ui/button';
 import { ErrorNotice } from '@/components/ui/error-notice';
@@ -161,7 +160,44 @@ export function animateThreadPanel(panel: HTMLElement, direction: 'open' | 'clos
   });
 }
 
-export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onStop, stopping = false, quoteSources = group.messages, focus: externalFocus, sharedReplies, onPostPending, onRevealShare, onDeleteMessage, onViewSession, onOpenBotChat, canOpenBotChat, onBack, onClose, resize, embedded = false, visible = true, onRootResolved }: {
+const THREAD_SKELETON_DELAY_MS = 150;
+const THREAD_REVEAL_MS = 180;
+const THREAD_SKELETON_ROWS = [
+  ['w-[78%]', 'w-[52%]'],
+  ['w-[64%]'],
+  ['w-[84%]', 'w-[42%]'],
+] as const;
+
+function ThreadMessageSkeletonRow({ lines, firstRow = false }: { lines: readonly string[]; firstRow?: boolean }) {
+  return (
+    <div aria-hidden className={cn('flex min-w-0 items-start gap-2.5 py-0.5', !firstRow && 'mt-4')}>
+      <div className="mt-0.5 h-7 w-7 shrink-0 rounded-full bg-[var(--surface-chip)] motion-safe:animate-pulse" />
+      <div className="flex min-w-0 flex-1 flex-col items-start gap-2 pt-0.5">
+        <div className="flex items-center gap-2">
+          <div className="h-3.5 w-20 rounded-lg bg-[var(--surface-chip)] motion-safe:animate-pulse" />
+          <div className="h-3 w-10 rounded-lg bg-[var(--surface-chip)] opacity-70 motion-safe:animate-pulse" />
+        </div>
+        <div className="flex w-full flex-col gap-1.5">
+          {lines.map((width, index) => (
+            <div key={index} className={cn('h-3.5 rounded-lg bg-[var(--surface-chip)] motion-safe:animate-pulse', width)} />
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ThreadRepliesSkeleton({ count, label }: { count: number; label: string }) {
+  return (
+    <div role="status" aria-busy="true" aria-label={label} data-testid="bot-group-thread-skeleton" className="flex min-w-0 flex-col">
+      {Array.from({ length: count }, (_, index) => (
+        <ThreadMessageSkeletonRow key={index} lines={THREAD_SKELETON_ROWS[index % THREAD_SKELETON_ROWS.length]!} />
+      ))}
+    </div>
+  );
+}
+
+export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onStop, stopping = false, quoteSources = group.messages, focus: externalFocus, sharedReplies, onPostPending, onRevealShare, onDeleteMessage, onToggleLockTopic, onViewSession, onOpenBotChat, canOpenBotChat, onBack, onClose, resize, embedded = false, visible = true, onRootResolved }: {
   speakers?: BotGroupLiveSpeaker[];
   onStop?: (scope?: 'all') => void;
   stopping?: boolean;
@@ -172,6 +208,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
   onPostPending?: (source: BotGroupMessageView) => (messageId: string | null) => void;
   onRevealShare?: (messageId: string) => boolean;
   onDeleteMessage?: (messageId: string) => Promise<void> | void;
+  onToggleLockTopic?: (message: BotGroupMessageView) => Promise<void> | void;
   onViewSession?: (sessionId: string, deviceId?: string) => void;
   onOpenBotChat?: (member: BotGroupMemberView) => void;
   canOpenBotChat?: (member: BotGroupMemberView | null | undefined) => boolean;
@@ -244,7 +281,27 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
   const historyEpochRef = useRef(0);
   const latestReadRef = useRef(0);
   const [hasRead, setHasRead] = useState(false);
-  const [root, setRoot] = useState<BotGroupMessageView | null>(initial?.root ?? null);
+  const hasReadRef = useRef(false);
+  const [cacheHydrated, setCacheHydrated] = useState(false);
+  const cacheHydratedRef = useRef(false);
+  const [showSkeleton, setShowSkeleton] = useState(false);
+  const [followFloating, setFollowFloating] = useState(false);
+  const startedEmptyRef = useRef((initial?.replies.length ?? 0) === 0);
+  const revealTimerRef = useRef<number | undefined>(undefined);
+  const inlineFollow = embedded && !onBack;
+  const syncFollowFloating = useCallback(() => {
+    if (!inlineFollow) { setFollowFloating(false); return; }
+    const scroller = scrollRef.current;
+    if (!scroller || scroller.scrollTop <= 0) { setFollowFloating(false); return; }
+    const divider = scroller.querySelector<HTMLElement>('[data-thread-replies]');
+    const hidden = divider
+      ? divider.getBoundingClientRect().bottom <= scroller.getBoundingClientRect().top + 4
+      : true;
+    setFollowFloating(previous => (previous === hidden ? previous : hidden));
+  }, [inlineFollow]);
+  const [root, setRoot] = useState<BotGroupMessageView | null>(
+    () => initial?.root ?? quoteSources.find(message => message.id === rootId) ?? group.messages.find(message => message.id === rootId) ?? null,
+  );
   const [executionFailures, setExecutionFailures] = useState<BotGroupExecutionFailureView[]>(initial?.executionFailures ?? []);
   const [replies, setReplies] = useState<BotGroupMessageView[]>(initial?.replies ?? []);
   const [{ hasMore, pageBefore }, setPaging] = useState({ hasMore: initial?.hasMore ?? false, pageBefore: initial?.pageBefore });
@@ -295,7 +352,10 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
 
   const clearHistory = useCallback((wholeRoom = true) => {
     historyEpochRef.current++;
+    hasReadRef.current = false;
     setHasRead(false);
+    cacheHydratedRef.current = false;
+    setCacheHydrated(false);
     queuedSourcesRef.current.clear();
     changedRepliesRef.current.clear();
     bufferedAttachmentsRef.current.clear();
@@ -373,6 +433,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
         setRoot(previous => (previous && JSON.stringify(previous) === JSON.stringify(nextRoot) ? previous : nextRoot));
       }
       setError('');
+      hasReadRef.current = true;
       setHasRead(true);
       const floor = result.pageOldestSequence ?? nextReplies.reduce((min, reply) => Math.min(min, reply.sequence), Infinity);
       const previousCeiling = shown.reduce((max, reply) => Math.max(max, reply.sequence), latestCeilingRef.current);
@@ -391,9 +452,15 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
         ...(result.executionFailures ?? []).filter(failure => addedSources.has(failure.sourceMessageId)),
       ]);
       onAccepted?.();
+      const replaceCache = cacheHydratedRef.current && !before && latestRead === 0 && !initial;
+      if (replaceCache) cacheHydratedRef.current = false;
       setReplies(previous => {
         if (reset || gap) return nextReplies;
         if (!anchored(previous)) return previous;
+        if (replaceCache) {
+          const earlier = Number.isFinite(floor) ? previous.filter(message => message.sequence < floor) : [];
+          return stabilizeById(previous, mergeBotGroupMessages(earlier, nextReplies));
+        }
         const incoming = stalePage ? nextReplies.filter(reply => !previous.some(old => old.id === reply.id))
           : mergeBotGroupMessages(nextReplies, nextMessageUpdates ?? []);
         return stabilizeById(previous, mergeBotGroupMessages(previous, incoming));
@@ -535,6 +602,36 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
       }
       refreshRef.current();
     });
+    const readCached = api().cachedThread;
+    if (readCached && !initial && !hasReadRef.current && repliesRef.current.length === 0 && groupRef.current.historyRevision) {
+      const owner = getDataOwnerGeneration();
+      const epoch = historyEpochRef.current;
+      const save = followSave(followKey);
+      const followWrites = save.writes;
+      const readAttachmentSeq = attachmentSeqRef.current;
+      void readCached({ groupId: group.id, rootId, sourceMessageIds: [] }).then(result => {
+        if (!result.ok || !aliveRef.current || !isDataOwnerGenerationCurrent(owner)
+          || epoch !== historyEpochRef.current || latestReadRef.current > 0) return;
+        const nextRoot = applyBufferedAttachments([result.root], readAttachmentSeq)[0]!;
+        const nextReplies = applyBufferedAttachments(result.replies, readAttachmentSeq);
+        if (result.historyRevision && !revisionRef.current) revisionRef.current = result.historyRevision;
+        if (followWrites === save.writes && !save.saving && result.following !== undefined) {
+          save.saved = result.following;
+          setFollowing(result.following);
+        }
+        setRoot(previous => (previous && JSON.stringify(previous) === JSON.stringify(nextRoot) ? previous : nextRoot));
+        setExecutionFailures(result.executionFailures ?? []);
+        setReplies(previous => stabilizeById(previous, nextReplies));
+        const floor = result.pageOldestSequence ?? nextReplies.reduce((min, reply) => Math.min(min, reply.sequence), Infinity);
+        const nextBefore = Number.isFinite(floor) ? floor : undefined;
+        setPaging({ hasMore: result.hasMore, pageBefore: nextBefore });
+        latestFloorRef.current = floor;
+        latestCeilingRef.current = result.pageNewestSequence
+          ?? nextReplies.reduce((max, reply) => Math.max(max, reply.sequence), -Infinity);
+        cacheHydratedRef.current = true;
+        setCacheHydrated(true);
+      }).catch(() => undefined);
+    }
     refreshRef.current();
     return () => {
       subscribedRef.current = false;
@@ -543,7 +640,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
       window.removeEventListener('focus', acknowledgeVisible);
       document.removeEventListener('visibilitychange', acknowledgeVisible);
     };
-  }, [group.id, rootId, visible]);
+  }, [group.id, rootId, visible, followKey, initial, applyBufferedAttachments]);
 
   const members = group.members;
   const mentionLabels = useMemo(
@@ -640,11 +737,14 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
     stickToBottomRef.current = false;
     const personalMention = focus?.personalMention || mentionHistory?.unreadMentions.some(entry => entry.messageId === messageId && entry.threadRootId === rootId);
     mentionPositionLocked.current = Boolean(personalMention);
+    if (!scrollRef.current || !locateGroupMessage(scrollRef.current, target, { align: personalMention ? 'nearest' : 'center' })) {
+      mentionPositionLocked.current = false;
+      return false;
+    }
     if (personalMention) {
-      if (!scrollRef.current || !locateGroupMessage(scrollRef.current, target)) { mentionPositionLocked.current = false; return false; }
       if (!canResumeGroupMentionReading(focus?.readingIntent)) return true;
       claimGroupMentionPaneReading(target);
-    } else flashThreadTarget(target);
+    }
     setMentionReading(true);
     return true;
   }, [focus?.personalMention, focus?.readingIntent, mentionHistory, rootId]);
@@ -756,18 +856,20 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
   useLayoutEffect(() => {
     const element = scrollRef.current;
     if (element && stickToBottomRef.current) pinToBottom(element);
-  }, [lastKey, replyRows.length, root, pinToBottom]);
+    syncFollowFloating();
+  }, [lastKey, replyRows.length, root, pinToBottom, syncFollowFloating]);
   useEffect(() => {
     const scroller = scrollRef.current;
     const content = contentRef.current;
     if (!scroller || !content || typeof ResizeObserver === 'undefined') return;
     const observer = new ResizeObserver(() => {
       if (stickToBottomRef.current) pinToBottom(scroller);
+      syncFollowFloating();
     });
     observer.observe(content);
     observer.observe(scroller);
     return () => observer.disconnect();
-  }, [pinToBottom]);
+  }, [pinToBottom, syncFollowFloating]);
 
   const renderRow = (
     message: BotGroupTimelineMessage,
@@ -814,6 +916,7 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
         external={isOtherHuman && member?.external === true ? true : undefined}
         members={members}
         mentionLabels={mentionLabels}
+        selfActorId={group.selfActorId}
         locale={locale}
         shareScope={shareScope}
         sharing={sharing}
@@ -866,6 +969,30 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
   }, [root]);
 
   const liveEntries = interleaveBotGroupWork(replyRows, sharing ? [] : speakers);
+  const awaitingReplies = visible && !hasRead && !cacheHydrated && !error && liveEntries.length === 0
+    && (root === null || (root.replyCount ?? 1) > 0);
+  useEffect(() => {
+    if (!awaitingReplies) {
+      setShowSkeleton(false);
+      return;
+    }
+    const timer = window.setTimeout(() => setShowSkeleton(true), THREAD_SKELETON_DELAY_MS);
+    return () => window.clearTimeout(timer);
+  }, [awaitingReplies]);
+  useLayoutEffect(() => {
+    if (!startedEmptyRef.current || liveEntries.length === 0) return;
+    startedEmptyRef.current = false;
+    const node = contentRef.current;
+    if (!node) return;
+    node.dataset.repliesRevealing = 'true';
+    window.clearTimeout(revealTimerRef.current);
+    revealTimerRef.current = window.setTimeout(() => {
+      delete node.dataset.repliesRevealing;
+    }, THREAD_REVEAL_MS);
+  }, [liveEntries.length]);
+  useEffect(() => () => {
+    window.clearTimeout(revealTimerRef.current);
+  }, []);
   const isEntryContinued = (index: number): boolean => {
     const entry = liveEntries[index];
     if (!entry || entry.kind !== 'message') return false;
@@ -890,6 +1017,84 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
   const canStopMine = executionSpeakers.some(speaker => canStopBotGroupSpeaker(group, { ...speaker, botId: speaker.member.botId })) && group.round.canStop !== false;
   const autoOpenSpeaker = botGroupAutoOpenSpeaker(executionSpeakers);
   const stopSpeaker = [...executionSpeakers].reverse().find(speaker => group && canStopBotGroupSpeaker(group, { ...speaker, botId: speaker.member.botId }));
+  const selfMember = members.find(member => member.isSelf === true);
+  const replySlowmodeSeconds = activeBotGroupSlowmodeSeconds({
+    supportsSlowmode: group.supportsSlowmode,
+    chatMode: group.chatMode,
+    threadRootId: rootId,
+    slowmodeSeconds: group.slowmodeSeconds,
+    topicPostSlowmodeSeconds: group.topicPostSlowmodeSeconds,
+    viewerRole: selfMember?.role ?? null,
+    viewerActorKind: selfMember?.actorKind ?? null,
+  });
+  const replySelfLastSentAt = useMemo(() => {
+    let latest = 0;
+    for (const reply of realReplies) {
+      if (!reply.deleted && reply.isSelf && reply.kind === 'message' && reply.createdAt > latest) {
+        latest = reply.createdAt;
+      }
+    }
+    return latest || null;
+  }, [realReplies]);
+  const canToggleLock = Boolean(root && !root.deleted && root.canLock && onToggleLockTopic && !readOnly);
+  const renderLockControl = (compact: boolean) => {
+    if (!canToggleLock || !root) return undefined;
+    return (
+      <Tip text={t(root.locked ? 'bots.groupChat.timeline.unlockTopic' : 'bots.groupChat.timeline.lockTopic')}>
+        <Button
+          variant="secondary"
+          tone="quiet"
+          size={compact ? 'xs' : 'sm'}
+          data-testid="bot-group-thread-lock-toggle"
+          className={cn(
+            compact ? 'gap-1 px-1.5 text-12 font-normal' : 'gap-1.5 px-2.5',
+            'text-[var(--text-secondary)]',
+          )}
+          onClick={() => void onToggleLockTopic!(root)}
+        >
+          {root.locked ? <Unlock size={compact ? 13 : 14} aria-hidden /> : <Lock size={compact ? 13 : 14} aria-hidden />}
+          {t(root.locked ? 'bots.groupChat.timeline.unlockTopic' : 'bots.groupChat.timeline.lockTopic')}
+        </Button>
+      </Tip>
+    );
+  };
+  const renderFollowControl = (placement: 'header' | 'inline' | 'floating') => {
+    if (following === undefined) return undefined;
+    const compact = placement !== 'header';
+    return (
+      <Tip text={t(key(following ? 'thread.unfollowTip' : 'thread.followTip'))}>
+        <Button
+          variant="secondary"
+          tone={placement === 'floating' ? 'default' : 'quiet'}
+          size={compact ? 'xs' : 'sm'}
+          aria-pressed={following}
+          data-thread-follow=""
+          data-thread-follow-floating={placement === 'floating' ? '' : undefined}
+          className={cn(
+            placement === 'inline'
+              ? '-mr-1.5 gap-1 px-1.5 text-12 font-normal'
+              : placement === 'floating'
+                ? 'pointer-events-auto gap-1.5 rounded-full px-2.5 text-12 font-normal'
+                : 'gap-1.5 px-2.5',
+            following ? 'text-[var(--text-primary)]' : 'text-[var(--text-secondary)]',
+          )}
+          onClick={() => void toggleFollowing()}
+        >
+          {following ? <BellRing size={compact ? 13 : 14} aria-hidden /> : <Bell size={compact ? 13 : 14} aria-hidden />}
+          {t(key(following ? 'thread.following' : 'thread.follow'))}
+        </Button>
+      </Tip>
+    );
+  };
+  const renderThreadActions = (placement: 'header' | 'inline') => {
+    const lockControl = renderLockControl(placement === 'inline');
+    const followControl = renderFollowControl(placement);
+    if (!lockControl && !followControl) return undefined;
+    if (lockControl && followControl) {
+      return <div className="flex items-center gap-1">{lockControl}{followControl}</div>;
+    }
+    return lockControl ?? followControl;
+  };
   return <ThreadPanel inlineActions={false} embedded={embedded} onFocusCapture={event => {
     if ((event.target as HTMLElement | null)?.closest('input,textarea,[contenteditable="true"]')) pauseMentionReading();
   }} panelRef={panelRef} resize={resize} onClose={onClose}
@@ -902,30 +1107,30 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
         </Button>
       </Tip>
     ) : undefined}
-    actions={following !== undefined ? (
-      <Tip text={t(key(following ? 'thread.unfollowTip' : 'thread.followTip'))}>
-        <Button variant="secondary" tone="quiet" size="sm" aria-pressed={following} data-thread-follow=""
-          className={cn('gap-1.5 px-2.5', following ? 'text-[var(--text-primary)]' : 'text-[var(--text-secondary)]')}
-          onClick={() => void toggleFollowing()}>
-          {following ? <BellRing size={14} aria-hidden /> : <Bell size={14} aria-hidden />}
-          {t(key(following ? 'thread.following' : 'thread.follow'))}
-        </Button>
-      </Tip>
-    ) : undefined}>
-        <div ref={scrollRef} data-group-mention-viewport="" onCopy={copyChatSelection}
-          onPointerDownCapture={event => {
-            if (!(event.target as HTMLElement).closest('input,textarea,[contenteditable="true"]')) setMentionReading(true);
-          }} className="min-h-0 flex-1 overflow-y-auto px-5 pb-5 pt-3"
-          onClickCapture={processScroll.onClickCapture}
-          onWheel={event => { mentionPositionLocked.current = false; if (!(event.target as HTMLElement).closest('input,textarea,[contenteditable="true"]')) setMentionReading(true); navigateTimeline(() => processScroll.onWheel(event)); }}
-          onKeyDown={event => { if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key) && !(event.target as HTMLElement).closest('input,textarea,[contenteditable="true"]')) { mentionPositionLocked.current = false; setMentionReading(true); } navigateTimeline(() => processScroll.onKeyDown(event)); }}
-          onPointerDown={event => { mentionPositionLocked.current = false; processScroll.onPointerDown(event); }}
-          onPointerUp={processScroll.onPointerUp}
-          onPointerCancel={processScroll.onPointerUp}
-          onScroll={event => navigateTimeline(() => {
-            const following = processScroll.onScroll(event);
-            stickToBottomRef.current = !mentionPositionLocked.current && following;
-          })}>
+    actions={inlineFollow ? undefined : renderThreadActions('header')}>
+        <div className="relative flex min-h-0 flex-1 flex-col">
+          {inlineFollow && followFloating && following !== undefined ? (
+            <div className="pointer-events-none absolute right-4 top-2.5 z-raised flex justify-end">
+              {renderFollowControl('floating')}
+            </div>
+          ) : null}
+          <div ref={scrollRef} data-group-mention-viewport="" onCopy={copyChatSelection}
+            onPointerDownCapture={event => {
+              if (!(event.target as HTMLElement).closest('input,textarea,[contenteditable="true"]')) setMentionReading(true);
+            }} className="min-h-0 flex-1 overflow-y-auto px-5 pb-5 pt-3"
+            onClickCapture={processScroll.onClickCapture}
+            onWheel={event => { mentionPositionLocked.current = false; if (!(event.target as HTMLElement).closest('input,textarea,[contenteditable="true"]')) setMentionReading(true); navigateTimeline(() => processScroll.onWheel(event)); }}
+            onKeyDown={event => { if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key) && !(event.target as HTMLElement).closest('input,textarea,[contenteditable="true"]')) { mentionPositionLocked.current = false; setMentionReading(true); } navigateTimeline(() => processScroll.onKeyDown(event)); }}
+            onPointerDown={event => { mentionPositionLocked.current = false; processScroll.onPointerDown(event); }}
+            onPointerUp={processScroll.onPointerUp}
+            onPointerCancel={processScroll.onPointerUp}
+            onScroll={event => {
+              navigateTimeline(() => {
+                const following = processScroll.onScroll(event);
+                stickToBottomRef.current = !mentionPositionLocked.current && following;
+              });
+              syncFollowFloating();
+            }}>
           <div ref={contentRef} className="flex min-w-0 flex-col">
             <ThreadMessageWindow items={[
               { key: 'root', messageId: root?.id, keepMounted: Boolean(root?.id && editingMessageId === root.id) },
@@ -939,8 +1144,10 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
                   }),
             ]} scrollRef={scrollRef} following={stickToBottomRef} sharing={sharing} viewportVisible={visible} focus={locatedFocus} onLocated={onLocated}
               renderItem={itemIndex => {
-                if (itemIndex === 0) return <ThreadPanelRoot replyCount={replyCount} testId="bot-group-thread-replies">
-                  {rootRows.map(message => <Fragment key={message.id}>{renderRow(message, false, true, true)}</Fragment>)}
+                if (itemIndex === 0) return <ThreadPanelRoot replyCount={replyCount} testId="bot-group-thread-replies" action={inlineFollow ? renderThreadActions('inline') : undefined}>
+                  {rootRows.length > 0
+                    ? rootRows.map(message => <Fragment key={message.id}>{renderRow(message, false, true, true)}</Fragment>)
+                    : showSkeleton && awaitingReplies ? <ThreadMessageSkeletonRow lines={THREAD_SKELETON_ROWS[0]} firstRow /> : null}
                 </ThreadPanelRoot>;
                 if (hasMore && itemIndex === 1) return <div className="mt-2"><Button variant="secondary" size="sm" onClick={() => void read(pageBefore ?? replies[0]?.sequence)}>{t('bots.groupChat.timeline.loadEarlier')}</Button></div>;
                 const index = itemIndex - 1 - Number(hasMore);
@@ -974,6 +1181,10 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
                 )}
               </Fragment>;
               }} />
+            {showSkeleton && awaitingReplies ? (
+              <ThreadRepliesSkeleton count={Math.min(Math.max(root?.replyCount ?? 2, 1), 3)} label={t('ccAgent.common.loading')} />
+            ) : null}
+            </div>
           </div>
         </div>
         {sharing ? (
@@ -1020,6 +1231,22 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
             <p role="status" className="border-t border-[var(--border-default)] px-4 py-3 text-center text-13 text-[var(--text-tertiary)]">
               {t('bots.groupChat.errors.topicRootDeleted')}
             </p>
+          ) : root?.locked ? (
+            <div
+              role="status"
+              data-testid="bot-group-thread-locked-notice"
+              className="flex items-center justify-center gap-3 border-t border-[var(--border-default)] px-4 py-3 text-13 text-[var(--text-secondary)]"
+            >
+              <span className="inline-flex items-center gap-1.5">
+                <Lock size={14} aria-hidden className="shrink-0 text-[var(--text-tertiary)]" />
+                <span>{t('bots.groupChat.errors.topicLocked')}</span>
+              </span>
+              {canToggleLock && root ? (
+                <Button variant="secondary" size="sm" compact type="button" onClick={() => void onToggleLockTopic!(root)}>
+                  {t('bots.groupChat.timeline.unlockTopic')}
+                </Button>
+              ) : null}
+            </div>
           ) : (
             <BotGroupComposer ref={composerRef} assistantEnabled={group.assistantEnabled} allowMentionAll={canMentionAllInBotGroup(group)} allowMentionAllBots={group.supportsMentionAudiences === true && group.allowMentionAllBots === true}
               mode="thread"
@@ -1030,6 +1257,9 @@ export function ChatThreadPanel({ group, rootId, timelineDay, speakers = [], onS
               members={members}
               running={false}
               disabled={readOnly}
+              slowmodeSeconds={replySlowmodeSeconds}
+              slowmodeScope="message"
+              slowmodeSelfLastSentAt={replySelfLastSentAt}
               footerStart={topicMode ? undefined : sending => (
                 <label className={cn('inline-flex min-h-7 min-w-0 select-none items-center gap-2 text-13 text-[var(--text-secondary)] transition-colors duration-[var(--motion-fast)]',
                   sending || readOnly ? 'opacity-50' : 'cursor-pointer hover:text-[var(--text-primary)]')}>

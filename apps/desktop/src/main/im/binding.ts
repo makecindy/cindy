@@ -102,6 +102,22 @@ export class SqliteBindingStore implements BindingStore<string> {
     });
   }
 
+  retargetSession(previousTarget: string, nextTarget: string): Promise<boolean> {
+    if (!previousTarget || !nextTarget || previousTarget === nextTarget) return Promise.resolve(false);
+    return this.enqueueMutation(async () => {
+      invalidateSessionGetFlight(previousTarget);
+      invalidateSessionGetFlight(nextTarget);
+      const identity = this.reverse.get(previousTarget);
+      if (!identity) return false;
+      const key = keyOf(identity);
+      this.forward.set(key, nextTarget);
+      this.reverse.delete(previousTarget);
+      this.reverse.set(nextTarget, identity);
+      this.emit({ identity, value: nextTarget, prevValue: previousTarget });
+      return true;
+    });
+  }
+
   resetRuntime(): void {
     this.forward.clear();
     this.reverse.clear();

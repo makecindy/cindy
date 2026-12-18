@@ -1,24 +1,48 @@
 import Database from 'better-sqlite3';
 import { readFileSync } from 'node:fs';
-import { afterEach, beforeEach, expect, it } from 'vitest';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { tx } from '../tx.js';
+import type { ChatCacheTransaction } from '../chatCacheTx.js';
 import type { DbClient } from '../../../client/DbClient.js';
 import { createSqliteChatHistoryStore } from '../../../../maker-ipc/chatHistoryStore.js';
-import type { ChatHistoryState } from '@cindy/maker-shared/chat-history';
+import {
+  createChatHistory,
+  type ChatHistoryMessage,
+  type ChatHistoryState,
+} from '@cindy/maker-shared/chat-history';
 
 let db: Database.Database;
 let client: DbClient;
+let txCalls: ChatCacheTransaction[];
 beforeEach(() => {
   db = new Database(':memory:');
   db.exec(readFileSync(new URL('../../../../../../drizzle/0133_chat_history_cache.sql', import.meta.url), 'utf8'));
-  client = { tx: async (name: string, args: unknown) => tx(db, { name, args }) } as DbClient;
+  txCalls = [];
+  client = {
+    tx: async (name: string, args: unknown) => {
+      if (name === 'chatCache.execute') txCalls.push(args as ChatCacheTransaction);
+      return tx(db, { name, args });
+    },
+  } as DbClient;
 });
 afterEach(() => db.close());
-const state = (cursor = '10', deleted = false): ChatHistoryState => ({ generation: 'one', cursor, metadataDirty: false,
-  snapshot: { room: { id: 'room' }, cursor, messages: [] }, pages: { 'limit=100': ['m'] },
-  messages: { m: { id: 'm', seq: '1', revision: deleted ? 2 : 1, deleted } } });
-const store = (endpoint = 'https://chat.example', human = 'human', reader = human, current = () => true) =>
-  createSqliteChatHistoryStore(client, endpoint, human, reader, current);
+
+const state = (cursor = '10', deleted = false): ChatHistoryState => ({
+  generation: 'one',
+  cursor,
+  metadataDirty: false,
+  snapshot: { room: { id: 'room' }, cursor, messages: [] },
+  pages: { 'limit=100': ['m'] },
+  messages: { m: { id: 'm', seq: '1', revision: deleted ? 2 : 1, deleted } },
+});
+
+const store = (
+  endpoint = 'https://chat.example',
+  human = 'human',
+  reader = human,
+  current = () => true,
+  now?: () => number,
+) => createSqliteChatHistoryStore(client, endpoint, human, reader, current, now);
 
 it('rolls back cursor, page coverage and tombstone together, then survives a new store instance', async () => {
   const cache = store(); await cache.read('room'); await cache.write('room', state());
@@ -55,4 +79,168 @@ it('refuses to overwrite another instance’s newer cursor and evicts revoked da
   await second.write('room', null);
   expect(await first.read('room')).toBeUndefined();
   expect(db.prepare('SELECT count(*) AS n FROM chat_cache_messages').get()).toEqual({ n: 0 });
+});
+
+it('persists single-message and read-receipt updates via writeDelta without sending or reading unchanged room rows', async () => {
+  const seededMessages: Record<string, ChatHistoryMessage> = {};
+  const seededPages: Record<string, string[]> = {};
+  for (let p = 0; p < 20; p += 1) {
+    const ids: string[] = [];
+    for (let i = 0; i < 100; i += 1) {
+      const seq = p * 100 + i + 1;
+      const id = `msg-${seq}`;
+      seededMessages[id] = { id, seq: String(seq), revision: 1 };
+      ids.unshift(id);
+    }
+    const maxSeq = (p + 1) * 100;
+    seededPages[p === 19 ? 'limit=100' : `limit=100&before=${maxSeq + 1}`] = ids;
+  }
+  const initial: ChatHistoryState = {
+    generation: 'gen-seed',
+    cursor: '2000',
+    metadataDirty: false,
+    mainPageVersion: 1,
+    staleAggregates: [],
+    snapshot: {
+      room: { id: 'room', kind: 'group' },
+      cursor: '2000',
+      messages: [seededMessages['msg-2000']!],
+      reads: [{ thread_key: 'main', read_seq: '1999' }],
+    },
+    pages: seededPages,
+    messages: seededMessages,
+  };
+  const seedStore = store();
+  await seedStore.read('room');
+  await seedStore.write('room', initial);
+
+  txCalls.length = 0;
+  const api = vi.fn(async () => ({ cursor: '2000', changes: [] }));
+  const history = createChatHistory({
+    api: api as <T>(route: string) => Promise<T>,
+    store: store(),
+    current: () => true,
+    newGeneration: () => 'gen-next',
+    coalesceWrites: true,
+    maxPages: 20,
+  });
+
+  await history.receive('room', {
+    cursor: '2001',
+    changes: [{ type: 'message.created', data: { message: { id: 'msg-2001', seq: '2001', revision: 1 } } }],
+  }, '2000');
+
+  const deltaWrite = txCalls.find(call => call.action === 'writeDelta');
+  expect(deltaWrite).toBeDefined();
+  if (deltaWrite?.action === 'writeDelta') {
+    expect(deltaWrite.upserted.map(entry => entry.id)).toEqual(['msg-2001']);
+    expect(deltaWrite.removed).toHaveLength(100);
+    expect(deltaWrite.removed).toContain('msg-1');
+    expect(deltaWrite.removed).toContain('msg-100');
+  }
+
+  txCalls.length = 0;
+  await history.receive('room', {
+    cursor: '2002',
+    changes: [{ type: 'message.created', data: { message: { id: 'msg-2002', seq: '2002', revision: 1 } } }],
+  }, '2001');
+  const secondDeltaWrite = txCalls.find(call => call.action === 'writeDelta');
+  expect(secondDeltaWrite).toBeDefined();
+  if (secondDeltaWrite?.action === 'writeDelta') {
+    expect(secondDeltaWrite.upserted.map(entry => entry.id)).toEqual(['msg-2002']);
+    expect(secondDeltaWrite.removed).toHaveLength(100);
+  }
+
+  txCalls.length = 0;
+  await history.readState('room', {
+    threadRootId: null,
+    readSeq: '2002',
+    following: false,
+    muted: false,
+    notificationScope: null,
+  }, true);
+  const readReceiptWrite = txCalls.find(call => call.action === 'writeDelta');
+  expect(readReceiptWrite).toBeDefined();
+  if (readReceiptWrite?.action === 'writeDelta') {
+    expect(readReceiptWrite.upserted).toEqual([]);
+    expect(readReceiptWrite.removed).toEqual([]);
+  }
+
+  const restored = await store().read('room');
+  expect(restored?.cursor).toBe('2002');
+  expect(restored?.messages['msg-2002']).toEqual({ id: 'msg-2002', seq: '2002', revision: 1 });
+  expect(restored?.messages['msg-1']).toBeUndefined();
+  expect(Object.keys(restored?.pages ?? {})).toHaveLength(20);
+  expect('_cachedAt' in (restored as unknown as Record<string, unknown>)).toBe(false);
+});
+
+it('rolls back writeDelta atomically on SQLite failure and detects concurrent CAS conflicts', async () => {
+  const first = store();
+  const second = store();
+  await first.read('room');
+  await first.write('room', state('10', false));
+  await second.read('room');
+
+  db.exec("CREATE TRIGGER fail_delta_update BEFORE UPDATE ON chat_cache_messages BEGIN SELECT RAISE(ABORT, 'disk full'); END;");
+  await expect(first.write('room', state('11', true), {
+    fullReplace: false,
+    upsertedIds: ['m'],
+    removedIds: [],
+  })).rejects.toThrow('disk full');
+  expect(await store().read('room')).toEqual(state('10', false));
+  db.exec('DROP TRIGGER fail_delta_update');
+
+  await first.write('room', state('11', true), {
+    fullReplace: false,
+    upsertedIds: ['m'],
+    removedIds: [],
+  });
+  await expect(second.write('room', state('12', false), {
+    fullReplace: false,
+    upsertedIds: ['m'],
+    removedIds: [],
+  })).rejects.toThrow('CHAT_CACHE_CONFLICT');
+  expect(await store().read('room')).toEqual(state('11', true));
+});
+
+it('keeps writeDelta O(delta) latency under budget on a 5,000-message room', async () => {
+  const bigMessages: Record<string, ChatHistoryMessage> = {};
+  const pages: Record<string, string[]> = {};
+  for (let p = 0; p < 50; p += 1) {
+    const ids: string[] = [];
+    for (let i = 0; i < 100; i += 1) {
+      const seq = p * 100 + i + 1;
+      const id = `m-${seq}`;
+      bigMessages[id] = { id, seq: String(seq), revision: 1 };
+      ids.unshift(id);
+    }
+    pages[p === 49 ? 'limit=100' : `limit=100&before=${(p + 1) * 100 + 1}`] = ids;
+  }
+  const initial: ChatHistoryState = {
+    generation: 'gen-5k',
+    cursor: '5000',
+    metadataDirty: false,
+    mainPageVersion: 1,
+    snapshot: { room: { id: 'big-room' }, cursor: '5000', messages: [bigMessages['m-5000']!] },
+    pages,
+    messages: bigMessages,
+  };
+  const cache = store();
+  await cache.read('big-room');
+  await cache.write('big-room', initial);
+
+  const updatedState: ChatHistoryState = {
+    ...initial,
+    cursor: '5001',
+    messages: { ...initial.messages, 'm-5001': { id: 'm-5001', seq: '5001', revision: 1 } },
+  };
+  const started = performance.now();
+  await cache.write('big-room', updatedState, {
+    fullReplace: false,
+    upsertedIds: ['m-5001'],
+    removedIds: [],
+  });
+  const elapsedMs = performance.now() - started;
+  expect(elapsedMs).toBeLessThan(100);
+  expect(db.prepare('SELECT count(*) AS n FROM chat_cache_messages WHERE room_id = ?').get('big-room')).toEqual({ n: 5001 });
 });

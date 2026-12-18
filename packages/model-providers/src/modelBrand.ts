@@ -59,6 +59,7 @@ export function modelBrand(model: Pick<CatalogModel, 'id'>): ModelBrand | undefi
     [/^qwen(?:\d|[-/])/, 'qwen'],
     [/^glm-/, 'zai'],
     [/^kimi-/, 'moonshot'],
+    [/^minimax-/, 'minimax'],
     [/^grok-/, 'xai'],
     [/^hy\d/, 'tencent'],
     [/^(?:seedream|seedance|doubao-)/, 'bytedance'],
