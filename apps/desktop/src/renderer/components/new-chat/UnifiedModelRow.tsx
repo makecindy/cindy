@@ -1,3 +1,4 @@
+import { UpstreamApplicationGuide } from './UpstreamApplicationGuide';
 import { localizedModelDescription } from '@/lib/modelDescriptions';
 import { localizedModelName } from '@/lib/modelDisplayNames';
 import { Lock, SlidersHorizontal, Star } from 'lucide-react';
@@ -72,6 +73,7 @@ export function UnifiedModelRow({
   priceDisplay,
   configurationEnabled = true,
   customizable = true,
+  upstreamApplication,
   paymentRequired = false,
   paymentRequiredLabel,
   paymentRequiredUnlockLabel,
@@ -117,6 +119,7 @@ export function UnifiedModelRow({
   priceDisplay?: UnifiedRowPriceDisplay;
   configurationEnabled?: boolean | 'harness';
   customizable?: boolean;
+  upstreamApplication?: { access: NonNullable<UnifiedModelEntry['upstreamAccess']>; grouped: boolean };
   paymentRequired?: boolean;
   paymentRequiredLabel?: string;
   paymentRequiredUnlockLabel?: string;
@@ -389,6 +392,29 @@ export function UnifiedModelRow({
       {paymentRequiredBadge}
     </span>
   );
+
+  if (upstreamApplication) {
+    return (
+      <div
+        {...rowRootProps}
+        data-upstream-application-row
+        className={cn(COMPOSER_MENU_ROW, '[&+[data-unified-anchor]]:mt-1 group/row flex min-w-0 flex-col gap-1 px-3 py-2 text-[var(--text-disabled-tertiary)]',
+          interactionDisabled ? 'cursor-not-allowed' : 'cursor-pointer')}
+      >
+        <div className="flex min-w-0 items-center gap-2">
+          <span className="flex h-[18px] w-[18px] shrink-0 items-center justify-center">
+            {!measurementOnly && <ModelIconMark icon={entry.icon} providerId={entry.providerId} name={provider?.name}
+              routing={provider?.routing} logoKind={provider?.logoKind === 'openai-spectrum' ? 'openai' : provider?.logoKind}
+              colorClass="text-[var(--text-disabled-tertiary)]" withMargin={false} />}
+          </span>
+          <span title={displayName} className="min-w-0 flex-1 truncate font-medium leading-5 text-[var(--text-secondary)]">{displayName}</span>
+          <Lock size={12} className="shrink-0" aria-hidden />
+        </div>
+        {!upstreamApplication.grouped && <UpstreamApplicationGuide access={upstreamApplication.access}
+          className="pl-[26px]" disabled={interactionDisabled || measurementOnly} />}
+      </div>
+    );
+  }
 
   return (
     <div

@@ -4868,7 +4868,6 @@
         "disableModel": "停此模型",
         "paymentRequired": "付费",
         "paymentUnlock": "付费解锁",
-        "upstreamApplicationRequired": "需申请",
         "enableModel": "启此模型",
         "capabilityGroupHint": "不见于模型之选；开关定相应功能可用此模型否",
         "accessWriteFailed": "禁用之设未能存，请再试",
@@ -17513,13 +17512,15 @@
         "action": "览付费之法"
       },
       "upstreamApplication": {
-        "badge": "需申请",
-        "unlock": "前往申请",
-        "title": "须先申请",
-        "description": "此供方须本人申请使用权限，管理员不能代办。申请获准，即可用之。",
-        "descriptionNoLink": "此供方须本人申请使用权限，管理员不能代办。请询管理员申请之法，获准即可用之。",
-        "action": "前往申请权限",
-        "dismiss": "知道了"
+        "group": "使用 {{provider}} 前须先为君备账号，请预先申请",
+        "groupNoLink": "使用 {{provider}} 前须先为君备账号，请循司内流程申请",
+        "row": "使用前须为君备账号，请预先申请",
+        "rowNoLink": "使用前须为君备账号，请循司内流程申请",
+        "action": "前往申请",
+        "title": "使用前须先备账号",
+        "description": "使用 {{model}} 前，须先为君备妥账号，故请预先申请。",
+        "descriptionNoLink": "使用 {{model}} 前，须先为君备妥账号，请循司内流程申请。",
+        "dismiss": "知悉"
       },
       "hidden": "已隐",
       "subscriptionDirectDisabled": {

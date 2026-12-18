@@ -5004,7 +5004,6 @@
         "disableModel": "Deshabilitar este modelo",
         "paymentRequired": "De pago",
         "paymentUnlock": "Pagar para desbloquear",
-        "upstreamApplicationRequired": "Requiere solicitud",
         "enableModel": "Habilitar este modelo",
         "capabilityGroupHint": "No se muestra en el selector de modelos. El interruptor decide si la función correspondiente puede usar el modelo.",
         "accessWriteFailed": "No se pudo guardar el cambio. Por favor inténtalo de nuevo.",
@@ -17760,12 +17759,14 @@
         "action": "Ver opciones de facturación"
       },
       "upstreamApplication": {
-        "badge": "Requiere solicitud",
-        "unlock": "Solicitar acceso",
-        "title": "Solicita acceso primero",
-        "description": "Este proveedor requiere que solicites el acceso tú mismo; tu administrador no puede hacerlo por ti. Podrás usar este modelo cuando se apruebe tu solicitud.",
-        "descriptionNoLink": "Este proveedor requiere que solicites el acceso tú mismo; tu administrador no puede hacerlo por ti. Pregunta a tu administrador cómo solicitarlo; podrás usar este modelo cuando se apruebe tu solicitud.",
-        "action": "Solicitar acceso",
+        "group": "Debemos preparar una cuenta para ti antes de que puedas usar {{provider}}. Solicítala con antelación.",
+        "groupNoLink": "Debemos preparar una cuenta para ti antes de que puedas usar {{provider}}. Solicítala mediante el proceso interno de tu organización.",
+        "row": "Debemos preparar una cuenta para ti antes de usarlo. Solicítala con antelación.",
+        "rowNoLink": "Debemos preparar una cuenta para ti antes de usarlo. Solicítala mediante el proceso interno de tu organización.",
+        "action": "Solicitar",
+        "title": "Primero hay que preparar una cuenta",
+        "description": "Antes de que puedas usar {{model}}, debemos preparar una cuenta para ti. Solicítala con antelación.",
+        "descriptionNoLink": "Antes de que puedas usar {{model}}, debemos preparar una cuenta para ti. Solicítala mediante el proceso interno de tu organización.",
         "dismiss": "Entendido"
       },
       "hidden": "Oculto",

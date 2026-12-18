@@ -5004,7 +5004,6 @@
         "disableModel": "Desativar este modelo",
         "paymentRequired": "Pago",
         "paymentUnlock": "Pague para desbloquear",
-        "upstreamApplicationRequired": "Requer solicitação",
         "enableModel": "Ativar este modelo",
         "capabilityGroupHint": "Não exibido no seletor de modelos. A opção define se o recurso correspondente pode usar o modelo.",
         "accessWriteFailed": "Não foi possível salvar a alteração. Tente novamente.",
@@ -17760,12 +17759,14 @@
         "action": "Ver opções de cobrança"
       },
       "upstreamApplication": {
-        "badge": "Requer solicitação",
-        "unlock": "Solicitar acesso",
-        "title": "Solicite acesso primeiro",
-        "description": "Este provedor exige que você mesmo solicite o acesso; seu administrador não pode fazer isso por você. Você poderá usar este modelo assim que a solicitação for aprovada.",
-        "descriptionNoLink": "Este provedor exige que você mesmo solicite o acesso; seu administrador não pode fazer isso por você. Pergunte ao seu administrador como solicitar; você poderá usar este modelo assim que a solicitação for aprovada.",
-        "action": "Solicitar acesso",
+        "group": "Precisamos preparar uma conta para você antes de usar {{provider}}. Solicite com antecedência.",
+        "groupNoLink": "Precisamos preparar uma conta para você antes de usar {{provider}}. Faça a solicitação pelo processo interno da sua organização.",
+        "row": "Precisamos preparar uma conta antes do uso. Solicite com antecedência.",
+        "rowNoLink": "Precisamos preparar uma conta antes do uso. Faça a solicitação pelo processo interno da sua organização.",
+        "action": "Solicitar",
+        "title": "É preciso preparar uma conta primeiro",
+        "description": "Antes de usar {{model}}, precisamos preparar uma conta para você. Solicite com antecedência.",
+        "descriptionNoLink": "Antes de usar {{model}}, precisamos preparar uma conta para você. Faça a solicitação pelo processo interno da sua organização.",
         "dismiss": "Entendi"
       },
       "hidden": "Oculto",

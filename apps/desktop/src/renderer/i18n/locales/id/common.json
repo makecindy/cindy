@@ -4915,7 +4915,6 @@
         "disableModel": "Nonaktifkan model ini",
         "paymentRequired": "Berbayar",
         "paymentUnlock": "Bayar untuk membuka",
-        "upstreamApplicationRequired": "Akses diperlukan",
         "enableModel": "Aktifkan model ini",
         "capabilityGroupHint": "Tidak muncul di pemilih model obrolan; sakelar mengatur apakah fitur terkait menampilkannya.",
         "accessWriteFailed": "Pengaturan nonaktif gagal disimpan, coba lagi",
@@ -17581,12 +17580,14 @@
         "action": "Lihat opsi pembayaran"
       },
       "upstreamApplication": {
-        "badge": "Akses diperlukan",
-        "unlock": "Minta akses",
-        "title": "Minta akses terlebih dahulu",
-        "description": "Penyedia ini mengharuskan kamu meminta akses sendiri. Admin kamu tidak bisa melakukannya untuk kamu. Kamu bisa menggunakan model ini setelah permintaan kamu disetujui.",
-        "descriptionNoLink": "Penyedia ini mengharuskan kamu meminta akses sendiri. Admin kamu tidak bisa melakukannya untuk kamu. Tanyakan kepada admin kamu cara mengajukan permintaan; kamu bisa menggunakan model ini setelah permintaan kamu disetujui.",
-        "action": "Minta akses",
+        "group": "Kami perlu menyiapkan akun untuk Anda sebelum Anda dapat menggunakan {{provider}}. Ajukan permohonan terlebih dahulu.",
+        "groupNoLink": "Kami perlu menyiapkan akun untuk Anda sebelum Anda dapat menggunakan {{provider}}. Ajukan permohonan melalui proses internal organisasi Anda.",
+        "row": "Kami perlu menyiapkan akun untuk Anda sebelum digunakan. Ajukan permohonan terlebih dahulu.",
+        "rowNoLink": "Kami perlu menyiapkan akun untuk Anda sebelum digunakan. Ajukan permohonan melalui proses internal organisasi Anda.",
+        "action": "Ajukan",
+        "title": "Akun perlu disiapkan terlebih dahulu",
+        "description": "Sebelum Anda dapat menggunakan {{model}}, kami perlu menyiapkan akun untuk Anda. Ajukan permohonan terlebih dahulu.",
+        "descriptionNoLink": "Sebelum Anda dapat menggunakan {{model}}, kami perlu menyiapkan akun untuk Anda. Ajukan permohonan melalui proses internal organisasi Anda.",
         "dismiss": "Mengerti"
       },
       "hidden": "Disembunyikan",
