@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import type { AddressInfo } from 'node:net';
@@ -12,6 +12,7 @@ import {
   HOST_IPC_CALLER_DOCUMENT_HEADER,
   HOST_IPC_CONTRACT_HEADER,
   HOST_IPC_ENTRIES,
+  HOST_WINDOW_KEY_HEADER,
   createHostIpcDocumentPolicy,
   hostIpcFingerprint,
   type HostIpcEntry,
@@ -36,7 +37,7 @@ import type { ModelPageConnection } from '../../../desktop/src/shared/officialMo
 import { configureHostOwner } from '../agent/claude-auth.mjs';
 import { admitHostProfile } from '../agent/handover-admission.js';
 import { DEVICE_TRAFFIC_CHANNELS } from '../agent/wave4/deviceTrafficCore.js';
-import { createWave4RuntimeOwners, type BatchThreePorts } from '../agent/wave4/runtimeOwners.js';
+import { createHostWindowKeyBinding, createWave4RuntimeOwners, type BatchThreePorts } from '../agent/wave4/runtimeOwners.js';
 import { createEventHub } from '../events.mjs';
 import { createHostConfirmations } from '../host-confirmations.js';
 import { createHostIpcRoute } from '../ipc-route.mjs';
@@ -82,6 +83,7 @@ async function setupProductionLoopback(
   options: {
     readonly omitCaptureRegistrar?: boolean;
     readonly omitWindowPublicKey?: boolean;
+    readonly windowKeyBinding?: ReturnType<typeof createHostWindowKeyBinding>;
     readonly fetchDecorator?: (base: typeof fetch) => typeof fetch;
   } = {},
 ) {
@@ -218,7 +220,10 @@ async function setupProductionLoopback(
     instanceId,
     token,
     events: createEventHub(),
-    ...(options.omitWindowPublicKey ? {} : { nativeWindowPublicKey }),
+    ...(options.omitWindowPublicKey ? {} : options.windowKeyBinding ? {
+      nativeWindowPublicKey: options.windowKeyBinding.read,
+      bindNativeWindowKey: options.windowKeyBinding.bind,
+    } : { nativeWindowPublicKey }),
     readSessionOwnerStamp: getActiveDataOwnerPushStamp,
     isOwnerReady: () => true,
     probe: () => ({ pid: process.pid, runtime: { state: 'ready' }, remote: { status: 'offline' } }),
@@ -653,6 +658,55 @@ test('wave4-device-traffic production assembly closes real Ed25519 capture-windo
   assert.equal(totalAgentNetSent, 390);
   assert.equal(totalAgentNetReceived, 520);
 });
+
+for (const startup of ['managed', 'attached'] as const) {
+  test(`wave4-device-traffic ${startup} capture windows prove against the dynamically bound window key and stay apart from ordinary windows`, async (context: TestContext) => {
+    const binding = startup === 'managed' ? createHostWindowKeyBinding(nativeWindowPublicKey) : createHostWindowKeyBinding();
+    const f = await setupProductionLoopback(context, { windowKeyBinding: binding });
+    assert.ok(binding.read()?.equals(nativeWindowPublicKey), 'the event stream did not bind the window key');
+
+    const files = f.createCaptureWindow('files');
+    f.desktopBridge.register(files.port, files.event, 'file-peer');
+    await f.desktopBridge.sample(files.event, 'file-peer', 100, 200);
+    f.advanceNow(15_000);
+    await f.desktopBridge.sample(files.event, 'file-peer', 160, 280);
+
+    const filePeerEntry = productionEntries.find(item => item.channel === 'file-peer:host:traffic')!;
+    const mainWin = f.createAppWindow('main');
+    assert.equal(await mainWin.invokeChannel(businessChannel), true);
+    await assert.rejects(f.proxy.invoke(filePeerEntry, [{ source: 'ordinary', time: f.getNow(), sequence: 1, sent: 1, received: 1 }],
+      f.trackAnyDoc()(mainWin.sender)), /PERMISSION_DENIED/);
+    await assert.rejects(f.proxy.invoke(businessProbeEntry, [], f.trackAnyDoc()(files.sender)), /PERMISSION_DENIED/);
+
+    if (startup === 'managed') {
+      const otherKey = generateKeyPairSync('ed25519').publicKey.export({ type: 'spki', format: 'der' }).toString('base64url');
+      const foreign = await fetch(`${f.url}/api/ipc/${encodeURIComponent(DOCUMENT_LIFETIME_CONTROL)}`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${f.token}`,
+          [HOST_INSTANCE_HEADER]: f.instanceId,
+          [HOST_WINDOW_KEY_HEADER]: otherKey,
+          'x-cindy-model-connection': f.getStream().id,
+          'content-type': 'application/json',
+          [HOST_IPC_CALLER_DOCUMENT_HEADER]: makeUuidV7(),
+        },
+        body: JSON.stringify({ operation: 'open', born: Date.now(), owner: getActiveDataOwnerPushStamp() }),
+      });
+      assert.equal(foreign.status, 403);
+      await foreign.body?.cancel();
+      assert.ok(binding.read()?.equals(nativeWindowPublicKey), 'a different window key replaced the pinned key');
+    }
+
+    await f.desktopBridge.sample(files.event, 'file-peer', 170, 300);
+    files.markRetiring();
+    await f.desktopBridge.takeFinal(files.sender)!.flush({ sent: 190, received: 330 });
+    files.destroy();
+    const hours = await f.readTrafficStore();
+    assert.equal(hours.reduce((sum, item) => sum + item[1], 0), 190);
+    assert.equal(hours.reduce((sum, item) => sum + item[2], 0), 330);
+    assert.equal(f.state.businessCalls, 1);
+  });
+}
 
 test('wave4-device-traffic fails closed when capture registrar or window public key wiring guard is removed, and preserves idempotent retry on lost HTTP reply and conflicting final rejection', async (context: TestContext) => {
   const withoutRegistrar = await setupProductionLoopback(context, { omitCaptureRegistrar: true });
