@@ -1131,7 +1131,7 @@ describe("remote desktop controls", () => {
     expect(host.textContent).not.toContain("remoteDesktop.connectionTimeout");
   });
 
-  const connectReconciledViewer = async () => {
+  const reconcileViewerScene = async () => {
     AppState.currentState = "background";
     fixture.foregroundSnapshot.mockResolvedValue({
       appState: "background", windowSceneState: "foregroundActive",
@@ -1139,6 +1139,9 @@ describe("remote desktop controls", () => {
     await act(async () => {
       await reconcileForegroundStateFromNative("network-path");
     });
+  };
+  const connectReconciledViewer = async () => {
+    await reconcileViewerScene();
     await connect();
   };
   const sceneTick = async (windowSceneState?: string) => {
@@ -1147,6 +1150,68 @@ describe("remote desktop controls", () => {
     );
     await act(async () => vi.advanceTimersByTimeAsync(5000));
   };
+  it("keeps the first frame deadline across a batched suspension check", async () => {
+    await reconcileViewerScene();
+    await viewerMessage({ type: "ready" });
+    await act(async () => vi.advanceTimersByTimeAsync(59_000));
+    expect(host.textContent).not.toContain("remoteDesktop.connectionTimeout");
+    vi.setSystemTime(Date.now() + 30 * 60_000);
+    await act(async () => vi.advanceTimersByTimeAsync(1000));
+    expect(host.textContent).toContain("remoteDesktop.connectionTimeout");
+    expect(requests().filter((r) => r.op === "stop")).toEqual([{ op: "stop", lease: "lease" }]);
+    await act(async () => vi.advanceTimersByTimeAsync(60_000));
+    expect(fixture.openLink).toHaveBeenCalledTimes(1);
+    await act(async () => button("connect").click());
+    await viewerMessage({ type: "framePresented" });
+    await act(async () => vi.advanceTimersByTimeAsync(60_000));
+    expect(host.textContent).not.toContain("remoteDesktop.connectionTimeout");
+    expect(fixture.openLink).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not renew the first frame deadline when a missing scene returns early", async () => {
+    await reconcileViewerScene();
+    await viewerMessage({ type: "ready" });
+    await act(async () => vi.advanceTimersByTimeAsync(40_000));
+    await sceneTick();
+    await sceneTick("foregroundActive");
+    await act(async () => vi.advanceTimersByTimeAsync(9999));
+    expect(host.textContent).not.toContain("remoteDesktop.connectionTimeout");
+    await act(async () => vi.advanceTimersByTimeAsync(1));
+    expect(host.textContent).toContain("remoteDesktop.connectionTimeout");
+  });
+
+  it.each(["active", "frame", "background"])(
+    "settles a first frame deadline that expired without scene proof (%s)",
+    async (outcome) => {
+      await reconcileViewerScene();
+      await viewerMessage({ type: "ready" });
+      await act(async () => vi.advanceTimersByTimeAsync(50_000));
+      await sceneTick();
+      await sceneTick();
+      expect(host.textContent).not.toContain("remoteDesktop.connectionTimeout");
+      expect(requests().some((r) => r.op === "stop")).toBe(false);
+      if (outcome === "frame") await viewerMessage({ type: "framePresented" });
+      if (outcome === "background") {
+        await sceneTick("background");
+        await act(async () => {
+          AppState.currentState = "active";
+          fixture.appState!("active");
+        });
+        await act(async () => vi.advanceTimersByTimeAsync(59_000));
+        expect(host.textContent).not.toContain("remoteDesktop.connectionTimeout");
+        await act(async () => vi.advanceTimersByTimeAsync(1000));
+      } else {
+        await sceneTick("foregroundActive");
+      }
+      if (outcome === "frame") {
+        expect(host.textContent).not.toContain("remoteDesktop.connectionTimeout");
+        expect(requests().some((r) => r.op === "stop")).toBe(false);
+      } else {
+        expect(host.textContent).toContain("remoteDesktop.connectionTimeout");
+      }
+    },
+  );
+
   const sceneKey = (sequence: number) => viewerMessage({
     type: "input", sequence, events: [{ kind: "key", code: "KeyA", down: true }],
   });

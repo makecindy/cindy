@@ -1721,22 +1721,40 @@ export function RemoteDesktopSession({
   connectRef.current = connect;
   const portalAuthorization =
     caps?.displays.some((display) => display.id === "wayland-portal") === true;
+  const updateConnectionDeadline = useRef<((state: typeof appState) => void) | null>(null);
   useEffect(() => {
-    if (!focused || appState !== "active" || !showConnectionStatus) return;
-    const timer = setTimeout(
-      () => {
-        if (
-          alive.current &&
-          focusedRef.current &&
-          getSceneAppState() === "active"
-        )
+    if (!focused || !showConnectionStatus) return;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let expired = false;
+    const reset = () => {
+      clearTimeout(timer);
+      timer = undefined;
+      expired = false;
+    };
+    const update = (state: typeof appState) => {
+      if (state === "unknown") return;
+      if (state !== "active") {
+        reset();
+        return;
+      }
+      if (expired) {
+        if (alive.current && focusedRef.current && recovery.current.enabled)
           fail(new Error("DESKTOP_CONNECTION_TIMEOUT"));
-      },
-      REMOTE_DESKTOP_CONNECTION_TIMEOUT_MS +
-        (portalAuthorization ? 120_000 : 0),
-    );
-    return () => clearTimeout(timer);
-  }, [focused, appState, showConnectionStatus, fail, portalAuthorization]);
+        return;
+      }
+      if (timer !== undefined) return;
+      timer = setTimeout(() => {
+        expired = true;
+        update(getSceneAppState());
+      }, REMOTE_DESKTOP_CONNECTION_TIMEOUT_MS + (portalAuthorization ? 120_000 : 0));
+    };
+    updateConnectionDeadline.current = update;
+    update(getSceneAppState());
+    return () => {
+      updateConnectionDeadline.current = null;
+      reset();
+    };
+  }, [focused, showConnectionStatus, fail, portalAuthorization]);
   useEffect(() => {
     if (
       frameReady &&
@@ -1892,6 +1910,7 @@ export function RemoteDesktopSession({
     const subscription = subscribeSceneAppState((state) => {
       if (state === "unknown") sceneInputPaused.current = true;
       setAppState(state);
+      updateConnectionDeadline.current?.(state);
       send({ type: "statsVisibility", hidden: state !== "active" });
       if (state !== "active" && privacyRequired.current && connecting.current) {
         pause();
