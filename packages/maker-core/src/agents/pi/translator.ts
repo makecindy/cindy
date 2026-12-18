@@ -801,12 +801,14 @@ function isPiConcurrencyLimit(message: string): boolean {
     && !matchesDeterministicUsageExhaustionText(message);
 }
 
-function piAssistantErrorOf(rawError: string): PiPendingAssistantError {
+function piAssistantErrorOf(rawError: string, api?: string): PiPendingAssistantError {
   const signals = extractNonSecretErrorSignals(rawError);
   const errorStatus = signals.errorStatus ?? (isPiInvalidRequestEnvelope(rawError) ? 400 : undefined);
   const redactedError = redactSensitiveText(rawError);
   const isSafetyRefusal = isProviderSafetyRefusalError(rawError);
   const refusalCategory = isSafetyRefusal ? extractProviderSafetyRefusalCategory(rawError) : undefined;
+  const fallbackReason = api === 'openai-responses' && isPiConcurrencyLimit(rawError)
+    ? UPSTREAM_OVERLOAD_REASON : signals.reason;
   return {
     message: redactedError,
     sdkError: redactedError,
@@ -823,7 +825,7 @@ function piAssistantErrorOf(rawError: string): PiPendingAssistantError {
           ? { reason: UNSUPPORTED_REQUEST_OPTION_REASON }
           : isStreamInterruptedErrorMessage(redactedError) || isPiAbortedRequest(redactedError)
             ? { reason: UPSTREAM_STREAM_INTERRUPTED_REASON }
-            : signals.reason ? { reason: signals.reason } : {}),
+            : fallbackReason ? { reason: fallbackReason } : {}),
   };
 }
 
@@ -1093,11 +1095,7 @@ function translatePiEventInternal(
         && isPiTransientAssistantFailure(message);
       if (transientAssistantFailure) {
         const rawError = message.errorMessage?.trim() || fullText.trim() || 'Pi agent request failed';
-        ctx.pendingAssistantError = piAssistantErrorOf(rawError);
-        if (message.api === 'openai-responses' && !ctx.pendingAssistantError.reason
-          && isPiConcurrencyLimit(message.errorMessage ?? '')) {
-          ctx.pendingAssistantError.reason = UPSTREAM_OVERLOAD_REASON;
-        }
+        ctx.pendingAssistantError = piAssistantErrorOf(rawError, message.api);
         if (ctx.pendingAssistantError.reason === UNSUPPORTED_REQUEST_OPTION_REASON) {
           const receipt = ctx.getCacheCompatibility?.();
           if (receipt) ctx.pendingAssistantError.piCacheCompatibility = { ...receipt };
@@ -1491,10 +1489,10 @@ function translatePiEventInternal(
       ctx.terminalAssistantErrorEmitted = true;
       applyRejectedContext(ctx, finalError);
       if (finalError.reason === UPSTREAM_OVERLOAD_REASON) delete finalError.reason;
-      if (!finalError.reason && isTlsCertificateError(finalError.message)) {
+      if ((!finalError.reason || finalError.reason === 'upstream-http-error') && isTlsCertificateError(finalError.message)) {
         finalError.reason = TLS_CERTIFICATE_ERROR_REASON;
       }
-      const exhaustedReason = !finalError.reason && isNetworkishErrorMessage(finalError.message)
+      const exhaustedReason = (!finalError.reason || finalError.reason === 'upstream-http-error') && isNetworkishErrorMessage(finalError.message)
         ? PI_GATEWAY_DROP_REASON
         : undefined;
       queue.push({

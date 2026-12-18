@@ -602,12 +602,13 @@ describe('pi translator', () => {
     [404, { code: 'route_not_found', message: 'No route found' }, 'route_not_found'],
     [422, { code: 'untrusted_fixture_code', message: 'Invalid input' }, 'upstream-http-error'],
     [502, { message: 'Bad Gateway' }, 'upstream-http-error'],
+    [429, { message: 'Too many concurrent requests' }, 'upstream-overload'],
   ])('keeps status %i and the safe reason on settled Cindy API errors', (status, body, reason) => {
     const ctx = createPiTranslateContext(noopLogger);
     const { queue, events } = makeQueue();
     translatePiEvent(ev({ type: 'agent_start' }), queue, ctx);
     translatePiEvent(ev({ type: 'message_end', message: {
-      role: 'assistant', content: [], stopReason: 'error',
+      role: 'assistant', api: 'openai-responses', content: [], stopReason: 'error',
       errorMessage: `cindy API error (${status}): ${JSON.stringify({ ...body, message: body.message + '; Authorization: Bearer fixture-token' })}`,
       usage: { input: 0, output: 0 },
     } }), queue, ctx);
