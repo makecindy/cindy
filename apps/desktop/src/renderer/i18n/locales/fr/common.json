@@ -12755,6 +12755,8 @@
   },
   "usageHistory": {
     "recap": {
+      "details": "Détails",
+      "poster": "Copier l’affiche",
       "scrub": {
         "models": "Faites défiler le classement verticalement",
         "story": "Suivez la courbe pour voir le trio de tête",

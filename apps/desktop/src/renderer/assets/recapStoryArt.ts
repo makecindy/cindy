@@ -1,26 +1,16 @@
-import { columns, rankTimes } from '../components/settings/usage/recapGestures';
-import { drawCompetition, drawRanking, drawRun } from './recapCharts';
+import { chartSpace } from './recapPalette';
+import { drawHarness } from './recapHarness';
+import { drawDuet, drawDesk } from './recapDetails';
+import { drawCover, drawPoster } from './recapCovers';
+import { columns, rankTimes, widePlotOffset } from '../components/settings/usage/recapGestures';
+import { drawCompetition, drawHeadliners, drawRanking, drawRun } from './recapCharts';
 import type { RecapTheme } from '../components/settings/usage/recapThemes';
 import { MODEL_ROWS, timelinePosition, type Story } from '../components/settings/usage/recapStory';
 import type { YearRecap, RecapScene } from '../components/settings/usage/yearRecap';
-import { formatRecapTokens } from '../components/settings/usage/yearRecap';
+import { formatRecapTokens, recapNumbers } from '../components/settings/usage/yearRecap';
 
-const nightColors = [
-  '#ffac71',
-  '#7adce5',
-  '#ff85af',
-  '#bca2ff',
-  '#cfe576',
-  '#b0bcca',
-  '#ffdf64',
-  '#6bacff',
-  '#ff6767',
-  '#44e0ae',
-  '#f799ed',
-  '#e2c292',
-];
 const palettes = {
-  story: ['#191631', '#fff5df', '#dbcde9', '#58476e', '#ffac71'],
+  story: ['#f8f3e9', '#131316', '#55494a', '#d9ccc0', '#c51f29'],
   train: ['#fff0d5', '#54253a', '#763b48', '#d6b4a4', '#ae2340'],
   mountains: ['#182639', '#fff4de', '#c5dfdc', '#546b79', '#ffda98'],
   orbit: ['#06152a', '#eeffff', '#b6e7f2', '#2b5366', '#81ffe6'],
@@ -29,16 +19,27 @@ const palettes = {
   pulse: ['#04071c', '#f7ffff', '#addefa', '#274467', '#51faff'],
   lanterns: ['#100e21', '#fff4dc', '#eacfb1', '#765050', '#ffc860'],
 } satisfies Record<RecapTheme, string[]>;
-const dayColors = ['#a91e41', '#115484', '#006555', '#662b94', '#6e4b0b', '#40425c', '#9b1465', '#164095'];
-const seriesColor = (i: number, light = false) =>
-  (light ? dayColors : nightColors)[i] ?? 'hsl(' + ((i * 137.5) % 360) + (light ? ' 70% 30%)' : ' 76% 77%)');
+const pigments = {
+  story: ['#c5222d', '#1a5696', '#087557', '#6a45af', '#874313', '#284269', '#ad2769', '#197597'],
+  orbit: ['#86fbea', '#ffb782', '#aab7ff', '#f398c2', '#f5e28e', '#7acbff', '#e0adfc', '#9dd1af'],
+  mountains: ['#ffd390', '#72dfcc', '#ff8c84', '#c5b7fb', '#87cfff', '#e49ac9', '#b9de83', '#d2bdab'],
+  train: ['#a32435', '#275b78', '#046048', '#6c366b', '#805126', '#34589a', '#a12b5e', '#663824'],
+  vinyl: ['#af104b', '#422595', '#056052', '#7a3328', '#9032a4', '#215588', '#3a466a', '#4d5c03'],
+  pulse: ['#5efaff', '#ff5489', '#deff68', '#b5a2ff', '#ffbb63', '#6b9eff', '#ff9de5', '#6bffb8'],
+  prism: ['#6741cc', '#006d73', '#b52063', '#1455a5', '#9035a9', '#8e4420', '#435292', '#115948'],
+  lanterns: ['#ffd173', '#ff8678', '#a8d7d3', '#ffb893', '#c39fde', '#c5db79', '#f987bc', '#91baf2'],
+} satisfies Record<RecapTheme, string[]>;
+function seriesColor(theme: RecapTheme, i: number) {
+  const light = theme === 'story' || theme === 'train' || theme === 'vinyl' || theme === 'prism';
+  return pigments[theme][i] ?? 'hsl(' + ((i * 137.5) % 360) + (light ? ' 66% 30%)' : ' 78% 76%)');
+}
 export function storyScarf(data: YearRecap, scene: RecapScene, ms: number) {
   if (scene.chapter?.kind === 'timeline' && data.story) {
     const { timeline, dayTimes } = data.story;
     const leaders = timeline[Math.round(timelinePosition(dayTimes, ms))].leaders;
-    if (leaders.length === 1) return seriesColor(leaders[0]);
+    if (leaders.length === 1) return seriesColor('story', leaders[0]);
   }
-  return '#ff3249';
+  return '#e5362d';
 }
 const ease = (x: number) => 1 - (1 - Math.max(0, Math.min(1, x))) ** 3;
 const day = (s: string) => s.slice(5).replace('-', '.');
@@ -80,22 +81,20 @@ export function drawStory(
 ) {
   const story = data.story;
   if (!story || !scene.chapter) return;
-  const { models, engines, periods, combo, connections, computers } = story;
+  const { models, engines, periods, combo } = story;
   const chapter = scene.chapter;
   const lang = chapter?.language ?? 'en';
   const kind = chapter?.kind ?? 'intro';
   const wide = w > 400;
   const canvasWidth = wide ? 800 : w;
   const [ink, paper, muted, line, accent] = palettes[theme];
-  const light = theme === 'train' || theme === 'vinyl' || theme === 'prism';
-  const colors = light ? dayColors : nightColors;
-  const trackColor = (i: number) => seriesColor(i, light);
+  const trackColor = (i: number) => seriesColor(theme, i);
   const serif = theme === 'lanterns' || theme === 'mountains' || theme === 'prism';
   const margin = wide ? 44 : 22;
   const width = w - 2 * margin;
   const right = w - margin;
   const money = (v: number) => formatRecapTokens(v, lang);
-  const ratio = new Intl.NumberFormat(lang, { style: 'percent', maximumFractionDigits: 1 });
+  const ratio = recapNumbers(lang).percent;
   const pct = (n: number) => (n > 0 && n < 0.0005 ? '<' + ratio.format(0.001) : ratio.format(n));
   const type = (
     s: string,
@@ -132,18 +131,33 @@ export function drawStory(
   const position = chapter?.kind === 'timeline' ? timelinePosition(story.dayTimes, ms) : 0;
   const station = Math.round(position);
   const selected = timeline[station];
-  const hero = ['intro', 'end', 'pair'].includes(kind);
+  const space = chartSpace(chapter, ms);
   const veil = wide
     ? c.createLinearGradient(0, 0, w + 80, 0)
-    : c.createLinearGradient(0, 0, 0, hero ? 285 : 386);
+    : c.createLinearGradient(0, 0, 0, 285 + space * 101);
   veil.addColorStop(0, ink);
-  veil.addColorStop(0.68, ink + (hero ? 'd8' : 'fc'));
-  veil.addColorStop(0.88, ink + (hero ? '89' : 'ef'));
+  if (wide) {
+    veil.addColorStop(0.54, ink + 'f9');
+    veil.addColorStop(0.74, ink + 'e9');
+    veil.addColorStop(0.87, ink + '80');
+  } else {
+    veil.addColorStop(0.68, ink + Math.round(216 + space * 36).toString(16));
+    veil.addColorStop(0.88, ink + Math.round(137 + space * 102).toString(16));
+  }
   veil.addColorStop(1, ink + '00');
-  rect(0, 0, canvasWidth, 500, veil);
+  if (theme !== 'story') rect(0, 0, canvasWidth, 500, veil);
   const words = chapter.words;
   if (logo.naturalWidth) c.drawImage(logo, margin, 17, 62, 21);
-  type(words.report + '   /   ' + data.year, right, 33, 12, 620, muted, width - 78, 'right');
+  type(
+    kind === 'intro' ? words.report : words.report + '   /   ' + data.year,
+    right,
+    33,
+    12,
+    620,
+    muted,
+    width - 78,
+    'right',
+  );
 
   const scroll = kind === 'models' ? rankTimes(theme, story.modelRoll.times) : undefined;
   const offset = scroll ? timelinePosition(scroll, ms) : 0;
@@ -152,60 +166,67 @@ export function drawStory(
     : kind === 'timeline'
       ? position / Math.max(1, timeline.length - 1)
       : ease(ms / 1850);
-  if (theme === 'pulse' || theme === 'vinyl') {
-    const steps = theme === 'pulse' ? 36 : 22;
+  if (space > 0) {
     c.save();
-    c.translate(margin, 46);
-    c.transform(1, 0, theme === 'pulse' ? -0.4 : 0, 1, 0, 0);
-    for (let i = 0; i < steps; i++) {
-      const dx = width / steps;
-      const h = theme === 'pulse' ? 7 : 3;
-      rect(i * dx, 0, dx - 2, h, i / steps < railProgress ? accent : line);
-      if (theme === 'vinyl') rect(i * dx + dx / 2, 3, dx / 2, 3, i / steps < railProgress ? line : accent);
+    c.globalAlpha = space;
+    if (theme === 'pulse' || theme === 'vinyl') {
+      const steps = theme === 'pulse' ? 36 : 22;
+      c.save();
+      c.translate(margin, 46);
+      c.transform(1, 0, theme === 'pulse' ? -0.4 : 0, 1, 0, 0);
+      for (let i = 0; i < steps; i++) {
+        const dx = width / steps;
+        const h = theme === 'pulse' ? 7 : 3;
+        rect(i * dx, 0, dx - 2, h, i / steps < railProgress ? accent : line);
+        if (theme === 'vinyl') rect(i * dx + dx / 2, 3, dx / 2, 3, i / steps < railProgress ? line : accent);
+      }
+      c.restore();
+    } else {
+      rect(margin, 49, width, 1.5, line);
+      rect(margin, 49, width * railProgress, 1.5, accent);
+      if (theme === 'story' || theme === 'train' || theme === 'orbit')
+        for (let i = 0; i <= 6; i++)
+          dot(margin + (width * i) / 6, 49.75, 2.4, i / 6 <= railProgress ? accent : line);
+      dot(margin + width * railProgress, 49.75, 4.3, paper);
+      dot(margin + width * railProgress, 49.75, 2.1, accent);
     }
     c.restore();
-  } else {
-    rect(margin, 49, width, 1.5, line);
-    rect(margin, 49, width * railProgress, 1.5, accent);
-    if (theme === 'story' || theme === 'train' || theme === 'orbit')
-      for (let i = 0; i <= 6; i++)
-        dot(margin + (width * i) / 6, 49.75, 2.4, i / 6 <= railProgress ? accent : line);
-    dot(margin + width * railProgress, 49.75, 4.3, paper);
-    dot(margin + width * railProgress, 49.75, 2.1, accent);
   }
-  const entrance = kind === 'timeline' || page === 0 ? 1 : ease(ms / 430);
+  const entrance = kind === 'timeline' || page === 0 ? 1 : ease(ms / 380);
+  const shift = 1 - entrance;
   c.save();
   c.globalAlpha = entrance;
-  c.translate(0, 12 * (1 - entrance));
+  c.translate(
+    (theme === 'pulse' ? -25 : theme === 'train' ? 23 : 0) * shift,
+    (wide ? 95 + (widePlotOffset - 95) * space : 0) +
+      (theme === 'pulse' || theme === 'train' ? 0 : 17 * shift),
+  );
+  if (theme === 'vinyl' && shift) {
+    c.translate(w / 2, 180);
+    c.rotate(shift * -0.045);
+    c.translate(-w / 2, -180);
+  }
+  if ((kind === 'models' || kind === 'setup') && ms < 460) {
+    c.beginPath();
+    c.rect(0, 0, w, 66 + Math.round(304 * space));
+    c.clip();
+  }
   if (kind === 'intro') {
-    type(scene.title, margin, 95, 23, 740);
-    type(scene.value, margin - 3, 179, 88, 850, paper, width);
-    type(scene.note, margin, 214, 18, 680, paper, width * 0.68);
-    type(
-      new Intl.NumberFormat(lang, { style: 'unit', unit: 'day', unitDisplay: 'long' }).format(
-        data.days.length,
-      ),
-      right,
-      214,
-      18,
-      700,
-      accent,
-      width * 0.3,
-      'right',
-    );
+    drawCover(brush, scene, data, ms);
   } else if (kind === 'models' || kind === 'engines') {
     const isModel = kind === 'models';
     const list = isModel ? models : engines;
     const total = list.reduce((n, m) => n + m.tokens, 0);
-    type(scene.title + '  (' + list.length + ')', margin, 91, 25, 790, paper, width * 0.7);
-    type(words.share, right, 90, 14, 600, muted, width * 0.28, 'right');
+    type(scene.title + '  ·  ' + list.length, margin, 88, 23, 775, paper, width * 0.69);
+    type(words.share, right, 87, 14, 600, muted, width * 0.28, 'right');
     const rows =
       !isModel && list.length > 6
         ? [...list.slice(0, 5), { name: words.rest, tokens: list.slice(5).reduce((a, v) => a + v.tokens, 0) }]
         : list;
     const visible = Math.min(MODEL_ROWS, rows.length);
-    if (theme !== 'story')
-      drawRanking(brush, rows, total, story, isModel, visible, offset * columns(theme), ms);
+    if (!isModel) drawHarness(brush, rows, total, ms);
+    else if (rows.length <= 3) drawHeadliners(brush, rows, total, ms);
+    else if (theme !== 'story') drawRanking(brush, rows, total, story, visible, offset * columns(theme), ms);
     else {
       const compact = visible > 6;
       const step = Math.min(58, 244 / visible);
@@ -224,8 +245,7 @@ export function drawStory(
         const progress = ease((ms - 70 * Math.min(i, visible - 1)) / 900);
         c.save();
         if (scroll) c.globalAlpha *= Math.min(1, Math.max(0, (y - top) / 15), Math.max(0, (bottom - y) / 12));
-        if (isModel) type(String(i + 1).padStart(2, '0'), margin, y, 13, 760, fill, 22);
-        else dot(margin + 7, y - 5, 5, fill);
+        type(String(i + 1).padStart(2, '0'), margin, y, 13, 760, fill, 22);
         type(name, margin + 26, y, compact ? 16 : 17, 715, paper, width * 0.44);
         type(money(tokens), right - width * 0.195, y, 13, 550, muted, width * 0.265, 'right');
         type(pct(share), right, y, compact ? 16 : 17, 760, fill, width * 0.18, 'right');
@@ -263,7 +283,10 @@ export function drawStory(
         const delta = old ? old.rank - rank : prev?.tokens ? 1 : 0;
         const changing = a.top[j]?.model !== b.top[j]?.model;
         c.save();
-        if (changing) c.globalAlpha = 0.62 + 0.38 * Math.abs(2 * mix - 1);
+        if (changing) {
+          c.globalAlpha = 0.68 + 0.32 * Math.abs(2 * mix - 1);
+          c.translate(0, (mix < 0.5 ? -1 : 1) * 4 * (1 - Math.abs(2 * mix - 1)));
+        }
         rect(margin, y - 18, 25, 22, color, 5);
         type((tied ? '=' : '0') + rank, margin + 12.5, y - 2, 13, 820, ink, 22, 'center');
         if (delta) {
@@ -362,60 +385,15 @@ export function drawStory(
     type(day(chain[length - 1].to), right, 341, 15, 650, paper, 78, 'right');
     type(words.share, w / 2, 341, 13, 550, muted, 135, 'center');
   } else if (kind === 'pair') {
-    type(scene.title, margin, 89, 20, 730);
-    type(combo.model, margin, 139, 38, 825, paper, width);
-    type('×  ' + combo.engine, margin, 178, 28, 750, accent);
-    type(money(combo.tokens), margin, 219, 18, 710, paper, width * 0.5);
-    type(
-      words.share + '   ' + pct(combo.tokens / data.total),
-      right,
-      219,
-      16,
-      680,
-      paper,
-      width * 0.48,
-      'right',
-    );
+    drawDuet(brush, scene.title, words.share, combo, data.total, ms);
   } else if (kind === 'setup') {
-    type(scene.title, margin, 93, 27, 790);
-    if (computers) {
-      type(String(computers), margin, 186, 82, 840, accent, width * 0.3);
-      type(words.computers, margin + width * 0.32, 150, 18, 650, paper, width * 0.66);
-      const n = Math.min(12, computers),
-        dx = Math.min(21, (width * 0.64) / n);
-      for (let i = 0; i < n; i++) {
-        const x = margin + width * 0.32 + dx * i;
-        rect(x, 163, dx - 3, 12, i < Math.ceil(n * ease(ms / 970)) ? accent : line, 2);
-        rect(x + dx * 0.2, 177, dx * 0.45, 2, paper);
-      }
-    }
-    if (connections?.providers) {
-      rect(margin, 207, width, 1, line);
-      type(words.connected, margin, 235, 15, 580, muted);
-      const items: [[string, number], [string, number]] = [
-        [words.providers, connections.providers],
-        [words.accounts, connections.accounts],
-      ];
-      items.forEach(([label, count], i) => {
-        if (!count) return;
-        const x = margin + i * width * 0.53;
-        type(String(count), x, 301, 58, 790, colors[i + 1], width * 0.42);
-        type(label, x, 333, 17, 600, paper, width * 0.46);
-      });
-    }
+    drawDesk(brush, scene.title, words, story, ms);
   } else {
-    type(scene.title, margin, 85, 20, 740);
-    type(scene.value, margin - 1, 138, 46, 850, paper, width);
-    scene.stats?.forEach(([label, value], i) => {
-      const x = margin + width * [0, 0.29, 0.66][i];
-      type(value, x, 177, 20, 770, paper, width * 0.285);
-      type(label, x, 198, 12, 580, muted, width * 0.285);
-    });
-    type(combo.model + '  ×  ' + combo.engine, margin, 228, 18, 720, paper, width);
+    drawPoster(brush, scene, combo.model + '  ×  ' + combo.engine, ms);
   }
   c.restore();
   rect(0, 463, canvasWidth, 37, ink);
-  type(source, margin, 485, 11.4, 550, muted, width - 36);
-  type(String(page + 1).padStart(2, '0'), right, 485, 13, 700, accent, 30, 'right');
+  type(source, margin, 485, 12, 550, muted, canvasWidth - margin * 2 - 29);
+  type(String(page + 1).padStart(2, '0'), canvasWidth - margin, 485, 13, 700, accent, 30, 'right');
   c.restore();
 }

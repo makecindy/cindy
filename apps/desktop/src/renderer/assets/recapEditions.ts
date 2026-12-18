@@ -156,7 +156,7 @@ function orbit(c: Brush, w: number, t: number, series: number[]) {
   circle(c, px, py, 3.2, ivory);
   c.restore();
   c.save();
-  c.translate(x - r * 1.26 + 9 * sin(t * 1.6), y + r * 0.86 + 6 * cos(t * 1.4));
+  c.translate(x - r * (small ? 1.26 : 0.69) + 9 * sin(t * 1.6), y + r * 0.86 + 6 * cos(t * 1.4));
   c.rotate(-0.26 + 0.13 * sin(t));
   line(c, 'M-9 9 Q-42 36 -65 15 T-169 35', '#a2dedc', 1.45);
   rect(c, -16, -2, 34, 37, '#a7c4d8', 9);
@@ -329,6 +329,73 @@ function train(c: Brush, w: number, t: number, series: number[], scarf?: string)
     const x = (random(j + 88) * w + t * 82) % w;
     rect(c, w - x, 449 - random(j + 777) * 8, 3, 11, black);
   }
+}
+
+export function drawPiano(c: Brush, w: number, t: number) {
+  const wide = w > 400;
+  const cx = wide ? 628 : w / 2;
+  const beat = t * tau;
+  const nod = Math.pow(0.5 + 0.5 * cos(2 * beat), 3);
+  rect(c, 0, 0, w, 500, '#ffcada');
+  c.save();
+  c.translate(cx, wide ? 291 : 420);
+  if (wide) c.scale(2.65, 2.65);
+  const chords = [0, 4, 2, 7, 0, 5, 4, 3];
+  const nextKey = (j: number) => chords[(j + 1) % chords.length] * 12 - 42;
+  const beatIndex = Math.floor(2 * t);
+  const finger = (side: number) => {
+    const n = beatIndex + (side < 0 ? 3 : 0);
+    const mix = (1 - cos(PI * (t * 2 - beatIndex))) * 0.5;
+    return side * 33 + 0.25 * ((1 - mix) * nextKey(n) + mix * nextKey(n + 1));
+  };
+  for (let j = -17; j < 18; j++) {
+    const x = j * 12;
+    const lift = 0.48 + 0.2 * sin(beat * 0.5 + j * 0.65) + 0.12 * sin(beat + 0.8 * j) + nod * 0.18;
+    const n = Math.round(lift * 9);
+    for (let k = 0; k < n; k++) rect(c, x - 4, -9 - k * 5, 8, 3.5, k === n - 1 ? lime : red, 1);
+  }
+  for (let i = 0; i < 10; i++) {
+    const dt = (t * 0.67 + random(i + 4)) % 1;
+    const x = (i % 2 ? -1 : 1) * (50 + random(i) * (wide ? 23 : 129)) + 4 * sin(beat + i);
+    const y = -16 - dt * 57;
+    const gain = sin(dt * PI);
+    c.save();
+    c.translate(x, y);
+    c.rotate(sin(t * 3 + i) * 0.35 + 0.12);
+    c.scale(gain, gain);
+    if (i % 3) {
+      circle(c, 0, 0, 3, black);
+      line(c, 'M2 0V-10l5 2', black, 2);
+    } else star(c, 0, 0, 8, ivory);
+    c.restore();
+  }
+  c.save();
+  c.translate(4 * sin(beat * 0.5), -29 + nod * 4);
+  c.rotate(sin(beat) * 0.085);
+  circle(c, 0, -1, 32, lime);
+  face(c, 0, 2, 1.29, t, lime);
+  line(c, 'M-31 4 C-34 -44 34 -44 31 4', black, 7);
+  line(c, 'M-31 4 C-34 -44 34 -44 31 4', ivory, 2.5);
+  for (const s of [-1, 1]) {
+    rect(c, s * 29 - 6, -8, 12, 23, black, 6);
+    rect(c, s * 29 - 4, -6, 8, 19, red, 4);
+    rect(c, s * 30 - 1, -2, 2, 10, lime, 1);
+  }
+  c.restore();
+  rect(c, -206, -5, 412, 56, black);
+  for (let j = -17; j <= 17; j++) {
+    const x = j * 12;
+    const pressed = Math.min(Math.abs(finger(-1) - x), Math.abs(finger(1) - x)) <= 6;
+    rect(c, x - 5.5, -2, 11, 24 - (pressed ? 4 * nod : 0), pressed ? lime : ivory, 1);
+  }
+  for (let j = -17; j < 18; j++) if (![2, 6].includes((j + 21) % 7)) rect(c, j * 12 + 3, -3, 6, 14, black, 1);
+  for (const s of [-1, 1]) {
+    const y = -7 + 3 * nod + s * sin(beat) * 3;
+    const x = finger(s);
+    circle(c, x, y, 10, black);
+    for (let i = -1; i <= 1; i++) circle(c, x + i * 5, y + 4 - Math.abs(i), 1.8, pink);
+  }
+  c.restore();
 }
 
 function vinyl(c: Brush, w: number, t: number, series: number[]) {

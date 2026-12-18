@@ -12590,6 +12590,8 @@
   },
   "usageHistory": {
     "recap": {
+      "details": "상세",
+      "poster": "포스터 복사",
       "scrub": {
         "models": "위아래로 드래그하여 순위 보기",
         "story": "곡선을 따라 드래그하여 상위 3개 보기",

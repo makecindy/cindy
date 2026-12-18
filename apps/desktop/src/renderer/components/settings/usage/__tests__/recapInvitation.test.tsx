@@ -13,6 +13,7 @@ const state = vi.hoisted(() => ({
   offline: false,
   request: vi.fn(),
   released: vi.fn(),
+  draw: vi.fn(),
   noGpu: false,
   detailed: false,
 }));
@@ -70,12 +71,20 @@ vi.mock('../recapMovie', () => ({
     thumbnail = false,
   ) => {
     if (state.noGpu && ['pulse', 'prism', 'lanterns'].includes(theme)) throw new Error('WebGL unavailable');
-    return { draw: vi.fn(), dispose: () => state.released(theme, thumbnail) };
+    return { draw: state.draw, dispose: () => state.released(theme, thumbnail) };
   },
 }));
 const encoder = vi.hoisted(() => ({ encodeRecap: vi.fn(), downloadRecap: vi.fn() }));
 vi.mock('../recapExport', () => encoder);
 const invitation = 'usageHistory.recap.invite2026';
+
+function waitForPreview() {
+  return waitFor(() =>
+    expect(
+      (screen.getByRole('button', { name: 'usageHistory.recap.save' }) as HTMLButtonElement).disabled,
+    ).toBe(false),
+  );
+}
 
 beforeEach(() => {
   vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
@@ -89,6 +98,7 @@ afterEach(() => {
   state.syncing = state.refreshing = state.offline = false;
   state.request.mockClear();
   state.released.mockClear();
+  state.draw.mockClear();
   state.noGpu = false;
   state.detailed = false;
   encoder.encodeRecap.mockReset();
@@ -108,6 +118,7 @@ it('opens the invited year even after a January session, and remembers opening f
   const view = render(<YearRecapGift owner="alpha" />);
   fireEvent.click(await screen.findByText(invitation));
   expect(screen.getByRole('heading').textContent).toBe('usageHistory.recap.watch2026');
+  await waitForPreview();
   fireEvent.click(screen.getByLabelText('5 · usageHistory.recap.title'));
   expect(screen.getByRole('dialog').textContent).toContain('900 tokens');
   fireEvent.click(screen.getByRole('button', { name: 'titleBar.close' }));
@@ -155,11 +166,7 @@ it('cancels a pending export and saves only the new one with the selected settin
   click('vinyl');
   click('landscape');
   click('music');
-  await waitFor(() =>
-    expect(
-      (screen.getByText('usageHistory.recap.save').closest('button') as HTMLButtonElement).disabled,
-    ).toBe(false),
-  );
+  await waitForPreview();
   click('save');
   await waitFor(() => expect(encoder.encodeRecap).toHaveBeenCalledTimes(1));
   expect(encoder.encodeRecap).toHaveBeenCalledWith(
@@ -201,11 +208,7 @@ it('waits for peer sync before offering the same all-device scope as usage histo
   state.syncing = false;
   view.rerender(<YearRecapGift owner="merged" />);
   fireEvent.click(await screen.findByText(invitation));
-  await waitFor(() =>
-    expect(
-      (screen.getByRole('button', { name: 'usageHistory.recap.save' }) as HTMLButtonElement).disabled,
-    ).toBe(false),
-  );
+  await waitForPreview();
   expect(screen.getByText('usageHistory.device.all')).toBeTruthy();
   expect(screen.queryByText('usageHistory.device.partial')).toBeNull();
   state.syncing = true;
@@ -222,11 +225,7 @@ it('marks an offline peer in both the preview and the frozen export without nami
   expect(screen.getByText('usageHistory.device.partial')).toBeTruthy();
   state.offline = false;
   view.rerender(<YearRecapGift owner="pending" />);
-  await waitFor(() =>
-    expect(
-      (screen.getByText('usageHistory.recap.save').closest('button') as HTMLButtonElement).disabled,
-    ).toBe(false),
-  );
+  await waitForPreview();
   fireEvent.click(screen.getByText('usageHistory.recap.save'));
   await waitFor(() => expect(encoder.downloadRecap).toHaveBeenCalledTimes(1));
   const { source, data } = encoder.encodeRecap.mock.calls[0][0];
@@ -304,6 +303,7 @@ it('keeps the inspected date across theme changes and applies pointer gestures i
   fireEvent.click(await screen.findByText(invitation));
   fireEvent.click(screen.getByLabelText(/^3 · usageHistory.recap./));
   const main = await screen.findByTitle('usageHistory.recap.scrub.story');
+  await waitForPreview();
   const capture = vi.fn();
   Object.defineProperty(main, 'setPointerCapture', { value: capture });
   vi.spyOn(main, 'getBoundingClientRect').mockReturnValue(new DOMRect(10, 10, 200, 250));
@@ -318,15 +318,85 @@ it('keeps the inspected date across theme changes and applies pointer gestures i
   expect(end).toBeGreaterThan(0);
   fireEvent.click(screen.getByText('usageHistory.recap.pulse'));
   await screen.findByTitle('usageHistory.recap.scrub.pulse');
-  await waitFor(() =>
-    expect(
-      (screen.getByRole('button', { name: 'usageHistory.recap.save' }) as HTMLButtonElement).disabled,
-    ).toBe(false),
-  );
+  await waitForPreview();
   expect(value()).toBe(end);
   point('pointerdown', 90, 168);
   expect(value()).toBe(0);
   point('pointercancel', 90, 168);
   point('pointermove', 90, 60);
   expect(value()).toBe(0);
+});
+
+function mockClipboard() {
+  const write = vi.fn(async ([item]: Array<{ contents: Record<string, Promise<Blob>> }>) => {
+    await item.contents['image/png'];
+  });
+  vi.stubGlobal(
+    'ClipboardItem',
+    class {
+      constructor(public contents: Record<string, Promise<Blob>>) {}
+    },
+  );
+  const previous = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+  Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { write } });
+  return {
+    write,
+    restore: () => {
+      if (previous) Object.defineProperty(navigator, 'clipboard', previous);
+      else Reflect.deleteProperty(navigator, 'clipboard');
+    },
+  };
+}
+
+it('copies the final poster from the cover without changing the player or including peer names', async () => {
+  state.detailed = true;
+  state.now = new Date(2026, 11, 20).getTime();
+  const clipboard = mockClipboard();
+  try {
+    vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation((callback) =>
+      callback(new Blob(['poster'], { type: 'image/png' })),
+    );
+    render(<YearRecapGift owner="poster" />);
+    fireEvent.click(await screen.findByText(invitation));
+    await waitForPreview();
+    const cover = screen.getByLabelText(/^1 · usageHistory.recap./);
+    expect(cover.getAttribute('aria-current')).toBe('step');
+    state.released.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: 'usageHistory.recap.poster' }));
+    await screen.findByText('chat.shareImage.copied');
+    expect(clipboard.write).toHaveBeenCalledOnce();
+    expect(state.released).toHaveBeenCalledWith('story', false);
+    expect(cover.getAttribute('aria-current')).toBe('step');
+    const last = state.draw.mock.calls.find(([frame]) => frame.chapter?.kind === 'end');
+    expect(last?.[3]).toContain('usageHistory.device.all');
+    expect(last?.[3]).not.toContain('Private laptop');
+    fireEvent.click(screen.getByText('usageHistory.recap.train'));
+    await waitForPreview();
+    expect(screen.queryByText('chat.shareImage.copied')).toBeNull();
+  } finally {
+    clipboard.restore();
+  }
+});
+it('releases the offscreen poster and can retry when PNG encoding fails', async () => {
+  state.now = new Date(2026, 11, 20).getTime();
+  const clipboard = mockClipboard();
+  try {
+    vi.spyOn(HTMLCanvasElement.prototype, 'toBlob')
+      .mockImplementationOnce((callback) => callback(null))
+      .mockImplementationOnce((callback) => callback(new Blob(['poster'], { type: 'image/png' })));
+    render(<YearRecapGift owner="poster-retry" />);
+    fireEvent.click(await screen.findByText(invitation));
+    await waitForPreview();
+    state.released.mockClear();
+    const copy = () => fireEvent.click(screen.getByRole('button', { name: 'usageHistory.recap.poster' }));
+    copy();
+    await screen.findByText('usageHistory.recap.copyFailed');
+    expect(state.released).toHaveBeenCalledWith('mountains', false);
+    copy();
+    await screen.findByText('chat.shareImage.copied');
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(clipboard.write).toHaveBeenCalledTimes(2);
+  } finally {
+    clipboard.restore();
+  }
 });

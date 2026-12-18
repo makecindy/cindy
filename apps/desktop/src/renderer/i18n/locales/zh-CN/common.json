@@ -12590,6 +12590,8 @@
   },
   "usageHistory": {
     "recap": {
+      "details": "明细",
+      "poster": "复制年度海报",
       "scrub": {
         "models": "上下拖动浏览模型榜单",
         "story": "沿曲线拖动，查看当天的前三名",

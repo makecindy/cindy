@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import {
   MODEL_ROWS,
+  displayName,
+  displayRows,
   analyzeYear,
   currentConnections,
   cursorPosition,
@@ -297,4 +299,26 @@ describe('Cindy usage story', () => {
     ]);
     expect(pages.at(-1)?.stats).toEqual(base[4].stats);
   });
+});
+
+it('keeps distinct version labels on narrow cards and preserves original rows for the details view', () => {
+  const source = [
+    'GPT-5.6',
+    'AlphaModel-Experimental-Release-2026',
+    'AlphaModel-Experimental-Nightly-2026',
+    '一个特别特别长的自定义模型名称 2.5',
+  ].map((name, i) => ({ name, tokens: 100 - i }));
+  const painted = displayRows(source, 16);
+  expect(painted[0].name).toBe('GPT-5.6');
+  expect(painted[1].name).toMatch(/^Alpha.*….*2026$/);
+  expect(painted[2].name).not.toBe(painted[1].name);
+  expect(painted[3].name).toMatch(/^一个.*…2.5$/);
+  expect(painted.map((row) => row.tokens)).toEqual([100, 99, 98, 97]);
+  expect(source[1].name).toBe('AlphaModel-Experimental-Release-2026');
+});
+
+it('keeps version or tier suffixes legible on the model and Harness pairing slide', () => {
+  expect(displayName('DeepSeek V4.1 Flash', 16)).toBe('DeepSeek V…Flash');
+  expect(displayName('Long Model Version V2.13 Reasoning 0', 16)).toBe('Long Model Ver…0');
+  expect(displayName('Claude Code', 16)).toBe('Claude Code');
 });

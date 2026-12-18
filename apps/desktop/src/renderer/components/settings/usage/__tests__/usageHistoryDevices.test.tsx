@@ -148,12 +148,12 @@ describe('usage device select panel', () => {
 });
 
 describe('usage device scope across accounts', () => {
-  it('keeps an open recap stable while refreshing and closes it when switching accounts', () => {
+  it('keeps an open recap stable while refreshing and closes it when switching accounts', async () => {
     state.userId = 'account-a';
     state.history = history();
     const view = render(<UsageHistorySection />);
     fireEvent.click(view.getByText('usageHistory.recap.watch'));
-    fireEvent.click(view.getByLabelText('5 · usageHistory.recap.title'));
+    fireEvent.click(await view.findByLabelText('5 · usageHistory.recap.title'));
     expect(view.getByRole('dialog').textContent).toContain('100 tokens');
     expect(view.getByText('chat.shareImage.copy')).toBeTruthy();
 

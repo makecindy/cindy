@@ -1,10 +1,12 @@
+import { displayName, displayRows } from './recapStory';
+import { drawPrint } from '@/assets/recapPrint';
 import { buildStoryChart, drawStory, storyScarf } from '@/assets/recapStoryArt';
-import { createEdition, editions } from '@/assets/recapEditions';
+import { createEdition, drawPiano, editions } from '@/assets/recapEditions';
 import type { RecapTheme } from './recapThemes';
 import lightLogo from '@/assets/cindy-logo-light.png';
 import darkLogo from '@/assets/cindy-logo-dark.png';
 import { RECAP_PAGE_MS, type YearRecap, type RecapScene } from './yearRecap';
-import { ease, ink, nightAt, palette } from '@/assets/recapPalette';
+import { chartSpace, ease, ink, nightAt, palette } from '@/assets/recapPalette';
 import { createStage } from '@/assets/recapStage';
 
 export async function createRecapMovie(
@@ -30,17 +32,37 @@ export async function createRecapMovie(
   );
   const storyWidth = narrow ? w : 496;
   const chart = !thumbnail && data.story ? buildStoryChart(data.story.timeline, storyWidth) : undefined;
-  const logo = logos[theme === 'prism' || theme === 'vinyl' || theme === 'train' ? 0 : 1];
+  const logo =
+    logos[theme === 'story' || theme === 'prism' || theme === 'vinyl' || theme === 'train' ? 0 : 1];
+  const visual =
+    !thumbnail && data.story
+      ? {
+          ...data,
+          story: {
+            ...data.story,
+            models: displayRows(data.story.models, theme === 'story' ? 21 : 17),
+            engines: displayRows(data.story.engines, 16),
+            combo: {
+              ...data.story.combo,
+              model: displayName(data.story.combo.model, 16),
+              engine: displayName(data.story.combo.engine, 16),
+            },
+          },
+        }
+      : data;
   const overlay = (frame: RecapScene, page: number, ms: number, source: string) =>
-    drawStory(c, data, frame, page, ms, source, storyWidth, logo, theme, chart);
+    drawStory(c, visual, frame, page, ms, source, storyWidth, logo, theme, chart);
   if (theme === 'pulse' || theme === 'prism' || theme === 'lanterns') {
     const { createThreeMovie } = await import('@/assets/recap3d/stage');
     return createThreeMovie(theme, data, canvas, narrow, logo, thumbnail, overlay);
   }
-  const backdrop = theme === 'story' ? 'train' : theme;
-  const sky = backdrop === 'mountains' ? createStage(data, w, h) : createEdition(backdrop, data, w);
-  const panorama = backdrop === 'train' && narrow ? createEdition('train', data, w / 0.6) : undefined;
-  const style = backdrop === 'mountains' ? null : editions[backdrop];
+  const backdrop = theme === 'story' ? null : theme;
+  const sky = !backdrop
+    ? null
+    : backdrop === 'mountains'
+      ? createStage(data, w, h)
+      : createEdition(backdrop, data, w);
+  const style = !backdrop || backdrop === 'mountains' ? null : editions[backdrop];
   function label(s: string, x: number, y: number, size: number, weight: number, color: string, max: number) {
     c.fillStyle = color;
     c.font = weight + ' ' + size + 'px ' + sans;
@@ -55,22 +77,29 @@ export async function createRecapMovie(
       canvas.height = h * scale;
     }
     c.setTransform(scale, 0, 0, scale, 0, 0);
-    if (scene.chapter || theme === 'story') {
+    if (scene.chapter || !sky) {
       const chapter = scene.chapter;
-      const hero = !chapter || ['intro', 'pair', 'end'].includes(chapter.kind);
+      const space = chartSpace(chapter, ms);
       const seconds = ((chapter?.startMs ?? 0) + ms) / 1000;
       const t = theme === 'mountains' ? (seconds * 20000) / (chapter?.totalMs ?? 20000) : seconds;
       const scarf = theme === 'story' ? storyScarf(data, scene, ms) : undefined;
       c.save();
-      if (panorama && !hero) {
-        c.translate(0, 194);
-        c.scale(0.6, 0.6);
-        panorama(c, t, scarf);
+      if (!sky) drawPrint(c, w, t, space, scarf!);
+      else if (theme === 'vinyl' && space > 0) {
+        drawPiano(c, w, t);
+        if (space < 1) {
+          c.beginPath();
+          c.arc(narrow ? 186 : 600, narrow ? 355 : 238, (1 - space) * (narrow ? 420 : 660), 0, Math.PI * 2);
+          c.clip();
+          sky(c, t);
+        }
       } else {
-        if (narrow && !hero) {
-          if (theme === 'vinyl') c.translate(0, 54);
-          if (theme === 'orbit') c.translate(0, 28);
-          if (theme === 'mountains') c.translate(0, 32);
+        if (narrow && space > 0) {
+          c.fillStyle = style?.type ?? ink.paper;
+          c.fillRect(0, 0, w, 40);
+          if (theme === 'train') c.translate(0, 25 * space);
+          if (theme === 'orbit') c.translate(0, 28 * space);
+          if (theme === 'mountains') c.translate(0, 32 * space);
         }
         sky(c, t, scarf);
       }

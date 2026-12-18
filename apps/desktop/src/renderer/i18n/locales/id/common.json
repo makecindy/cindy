@@ -12637,6 +12637,8 @@
   },
   "usageHistory": {
     "recap": {
+      "details": "Detail",
+      "poster": "Salin poster",
       "scrub": {
         "models": "Geser vertikal untuk melihat peringkat",
         "story": "Susuri kurva untuk melihat tiga teratas",

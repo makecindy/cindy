@@ -152,15 +152,30 @@ export function recapScenes(
   ];
 }
 
+function recapNumberFormats(language: string) {
+  return {
+    language,
+    compact: new Intl.NumberFormat(language, {
+      notation: 'compact',
+      maximumFractionDigits: 2,
+      useGrouping: true,
+    }),
+    integer: new Intl.NumberFormat(language),
+    percent: new Intl.NumberFormat(language, { style: 'percent', maximumFractionDigits: 1 }),
+    days: new Intl.NumberFormat(language, { style: 'unit', unit: 'day', unitDisplay: 'long' }),
+  };
+}
+let currentFormats: ReturnType<typeof recapNumberFormats> | undefined;
+export function recapNumbers(language: string) {
+  if (currentFormats?.language !== language) currentFormats = recapNumberFormats(language);
+  return currentFormats;
+}
+
 export function formatRecapTokens(value: number, language: string) {
-  const formatted = new Intl.NumberFormat(language, {
-    notation: 'compact',
-    maximumFractionDigits: 2,
-    useGrouping: true,
-  });
+  const { compact: formatted, integer } = recapNumbers(language);
   const parts = formatted.formatToParts(value);
   const magnitude = parts.find((p) => p.type === 'compact');
-  if (!magnitude) return new Intl.NumberFormat(language).format(value) + ' tokens';
+  if (!magnitude) return integer.format(value) + ' tokens';
   const compact = parts
     .map((part) => (part === magnitude ? ' ' + part.value : part.value))
     .join('')

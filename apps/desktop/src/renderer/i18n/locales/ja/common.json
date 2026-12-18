@@ -12590,6 +12590,8 @@
   },
   "usageHistory": {
     "recap": {
+      "details": "詳細",
+      "poster": "ポスターをコピー",
       "scrub": {
         "models": "上下にドラッグしてランキングを確認",
         "story": "曲線をなぞって上位3件を表示",

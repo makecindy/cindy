@@ -12653,6 +12653,8 @@
   },
   "usageHistory": {
     "recap": {
+      "details": "Details",
+      "poster": "Poster kopieren",
       "scrub": {
         "models": "Zum Blättern nach oben oder unten ziehen",
         "story": "Der Kurve folgen, um die Top 3 zu sehen",

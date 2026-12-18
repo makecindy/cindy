@@ -13,7 +13,7 @@ import {
   trainPosition,
 } from '../components/settings/usage/recapGestures';
 
-type Brush = {
+export type Brush = {
   c: CanvasRenderingContext2D;
   theme: RecapTheme;
   w: number;
@@ -95,7 +95,18 @@ export function drawCompetition(
   const R = w - L,
     cy = platterY;
   const { timeline: t, models } = story;
-  const current = t[Math.round(pos)];
+  const selected = Math.round(pos);
+  const current = t[selected];
+  const from = t[Math.floor(pos)],
+    to = t[Math.ceil(pos)];
+  const shift = pos - selected;
+  const moving = (j: number) => (from.top[j]?.model === to.top[j]?.model ? 0 : shift * 2);
+  function swap(j: number, horizontal = false) {
+    c.save();
+    const n = moving(j);
+    c.globalAlpha *= 1 - 0.29 * Math.abs(n);
+    c.translate(horizontal ? -n * 6 : 0, horizontal ? 0 : -n * 5);
+  }
   const end = t.length - 1,
     f = pos / end;
   const entries = current.top.map(({ model, tokens, rank, tied }) => ({
@@ -183,6 +194,7 @@ export function drawCompetition(
     entries.forEach(({ name, no, color, label, amount }, j) => {
       const x = L + (W * (j + 0.5)) / 3;
       const max = W / 3 - 9;
+      swap(j, hills);
       if (hills) {
         type(no + '   ' + name, x, 282, 15, 730, paper, max, align);
         type(label, x, 316, 31, 740, color, max, align);
@@ -199,6 +211,7 @@ export function drawCompetition(
         type(amount, R - W * 0.215, yy, 13, 560, muted, W * 0.24, 'right');
         type(label, R, yy, 20, 800, color, W * 0.19, 'right');
       }
+      c.restore();
     });
   } else if (theme === 'orbit' || theme === 'vinyl') {
     const orbit = theme === 'orbit';
@@ -246,10 +259,28 @@ export function drawCompetition(
             r * 0.59,
           );
       }
-      dot(0, 0, r * 0.32, '#fb4163');
-      rect(-r * 0.22, -r * 0.12, r * 0.44, 4, ink);
-      dot(0, 0, 6, paper);
-      dot(0, 0, 3, ink);
+      dot(0, 0, r * 0.36, '#ffec59');
+      c.scale(r / 84, r / 84);
+      c.fillStyle = paper;
+      c.fill(new Path2D('M-19 -20 L-9 -14 Q0 -17 9 -14 L19 -20 L18 -6 C34 22 -34 22 -18 -6Z'));
+      for (const x of [-9, 9]) {
+        dot(x, -3, 5, ink);
+        dot(x + 1, -4, 2.8, paper);
+      }
+      dot(0, 2, 2.6, accent);
+      for (let i = 0; i < 60; i++) {
+        const a = (turn * i) / 60;
+        const inner = 76,
+          outer = i % 5 === 0 ? 82 : 79;
+        curve(
+          [
+            [Math.cos(a) * inner, Math.sin(a) * inner],
+            [Math.cos(a) * outer, Math.sin(a) * outer],
+          ],
+          i % 5 === 0 ? ink : line,
+          1,
+        );
+      }
       c.restore();
       curve(
         [
@@ -276,11 +307,13 @@ export function drawCompetition(
     entries.forEach(({ color, v, name, label, amount, no }, j) => {
       const x = L + W * 0.535,
         y = 128 + j * 73;
+      swap(j);
       if (orbit) type(no, x, y, 13, 850, color, 17);
       else type(no, x, y, 13, 850, accent, 17);
       type(name, x + 21, y, 17, 780, paper, R - x - 21);
       type(label, x, y + 27, 22, 800, color, W * 0.207);
       type(amount, R, y + 26, 13, 640, muted, W * 0.235, 'right');
+      c.restore();
       if (orbit) rect(x, y + 40, R - x, 1, line);
       else
         for (let k = 0; k < 30; k++)
@@ -296,11 +329,13 @@ export function drawCompetition(
     for (const x of [L, R]) dot(x, 177, 6, ink);
     entries.forEach(({ name, label, no, v, amount }, i) => {
       const yy = 135 + i * 47;
+      swap(i, true);
       rect(L + 13, yy - 18, 27, 22, ink, 5);
       type(no, L + 26, yy - 2, 14, 810, paper, 22, align);
       type(name, L + 49, yy, 17, 740, ink, W * 0.41);
       type(amount, R - W * 0.24, yy, 13, 590, ink, W * 0.2, 'right');
       type(label, R - 13, yy, 19, 730, ink, W * 0.19, 'right');
+      c.restore();
       rect(L + 48, yy + 8, W - 64, 3, muted);
       rect(L + 48, yy + 8, (W - 64) * v, 3, ink);
       dot(L + 48 + (W - 64) * v, yy + 9.5, 4, ink);
@@ -364,9 +399,11 @@ export function drawCompetition(
         3,
       );
       c.restore();
+      swap(j, true);
       type(label, center, 299, 24, 850, color, unit - 6, align);
       type(no + '  ' + name, center, 323, 16, 690, paper, unit - 7, align);
       type(amount, center, 342, 12, 550, muted, unit - 9, align);
+      c.restore();
     });
     type(changeText, R, 102, 11, 640, muted, 110, 'right');
   } else if (theme === 'lanterns') {
@@ -392,20 +429,80 @@ export function drawCompetition(
       lantern(b, x, y, 17 + v * 14, ['#ff7244', '#e54752', '#e79148'][j]);
       type(no, x, y + 4, 13, 810, ink, 20, align);
       const max = W / 3 - 9;
+      swap(j, true);
       type(name, x, 245, 15, 725, paper, max, align);
       type(label, x, 271, 24, 770, color, max, align);
       type(amount, x, 288, 12, 660, muted, max, align);
+      c.restore();
     });
     type(changeText, w / 2, 101, 11, 600, muted, W * 0.33, align);
   }
   c.restore();
 }
+export function drawHeadliners(b: Brush, rows: Story['models'], total: number, ms: number) {
+  const { c, theme, w, paper, ink, muted, line, type, rect, dot, trackColor, money, pct } = b;
+  const { margin: L, width: W } = plotBounds(w);
+  const { arc } = pen(b);
+  const solo = rows.length === 1;
+  const step = rows.length === 2 ? 105 : 80;
+  rows.forEach(({ name, tokens }, i) => {
+    const v = tokens / total;
+    const grow = 1 - (1 - Math.min(1, Math.max(0, (ms - 200 - i * 100) / 820))) ** 3;
+    const y = solo ? 219 : 223 + (i - (rows.length - 1) / 2) * step;
+    const color = trackColor(i);
+    const x = L + (solo ? 60 : 30);
+    const r = solo ? 46 : 23;
+    const center = 'center';
+    if (theme === 'train') {
+      rect(L, y - r - (solo ? 25 : 9), W, 2 * r + (solo ? 50 : 18), paper, 9);
+      for (const xx of [L, L + W]) dot(xx, y, 6, ink);
+      for (let j = -r; j < r; j += 8) rect(x + r + 12, y + j, 1, 4, ink);
+    } else if (theme === 'lanterns') {
+      lantern(b, x, y, r * 0.84, i === 0 ? '#ee4c25' : '#c73832');
+    } else if (theme === 'pulse' || theme === 'prism') {
+      c.save();
+      c.translate(x, y);
+      c.transform(1, 0, -0.19, 1, 0, 0);
+      rect(-r, -r, r * 2, r * 2, color, 4);
+      c.restore();
+    } else {
+      if (theme === 'vinyl') {
+        dot(x, y, r + 6, paper);
+        for (let k = 1; k < 4; k++) arc(x, y, r * k * 0.25, 0, turn, line, 0.7);
+      }
+      arc(x, y, r, 0, turn, line, 4);
+      arc(x, y, r, -turn / 4, turn * (grow * v - 0.25), color, 4);
+      dot(x + Math.sin(turn * grow * v) * r, y - Math.cos(turn * grow * v) * r, 4, color);
+    }
+    const reverse = theme === 'train' || theme === 'vinyl' || theme === 'prism' || theme === 'pulse';
+    type(
+      String(i + 1).padStart(2, '0'),
+      x,
+      y + (solo ? 12 : 6),
+      solo ? 36 : 18,
+      860,
+      reverse ? ink : paper,
+      r * 1.55,
+      center,
+    );
+    const text = x + r + (theme === 'train' ? 26 : 17),
+      end = L + W - 14,
+      room = end - text;
+    const primary = theme === 'train' ? ink : paper;
+    const secondary = theme === 'train' ? ink : muted;
+    type(name, text, y - (solo ? 31 : 7), solo ? 28 : 21, 770, primary, room);
+    if (solo) type(pct(v), text, y + 18, 46, 830, theme === 'train' ? ink : color, room);
+    else type(pct(v), end, y + 16, 18, 800, theme === 'train' ? ink : color, room * 0.33, 'right');
+    type(money(tokens), text, y + (solo ? 47 : 16), solo ? 18 : 15, 610, secondary, room * (solo ? 1 : 0.64));
+    if (!solo && theme !== 'train') rect(text, y + 26, room, 1, line);
+  });
+}
+
 export function drawRanking(
   b: Brush,
   rows: { name: string; tokens: number }[],
   total: number,
   story: Story,
-  models: boolean,
   visible: number,
   offset: number,
   ms: number,
@@ -420,6 +517,7 @@ export function drawRanking(
   const first = Math.floor(offset / cols) * cols;
   const bottom = 103 + step * Math.ceil(visible / cols);
   c.save();
+  c.translate(0, (347 - bottom) / 2);
   c.beginPath();
   c.rect(L, 103, W, bottom - 103);
   c.clip();
@@ -491,7 +589,7 @@ export function drawRanking(
       const n = theme === 'prism' ? ink : color;
       type(label, L + 15, y + 4, 12, 730, n, 18, 'center');
       type(name, L + 35, y + 5, 16, 750, paper, W * 0.345);
-      if (models && theme === 'mountains') {
+      if (theme === 'mountains') {
         const series = story.timeline;
         const max = series.reduce((a, d) => Math.max(a, d.shares[i]), 0);
         if (max > 0) {

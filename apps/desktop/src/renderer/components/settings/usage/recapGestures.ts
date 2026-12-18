@@ -9,6 +9,7 @@ export function rankTimes(theme: RecapTheme, times?: number[]) {
   if (!times || columns(theme) === 1) return times;
   return times.filter((_, i) => i % 2 === 0 || i === times.length - 1);
 }
+export const widePlotOffset = 38;
 export const turn = 2 * Math.PI;
 export const arcStart = Math.PI * 0.65;
 export const sweep = Math.PI * 1.7;

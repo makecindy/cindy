@@ -1,0 +1,56 @@
+import { mountPage } from '../../ui-page/harness';
+import { YearRecapButton } from '../../../src/renderer/components/settings/usage/YearRecapButton';
+import { USAGE_DEVICE_ALL } from '../../../src/renderer/components/settings/usage/UsageDeviceSelect';
+import type { UsageHistoryPayload } from '../../../src/renderer/hooks/useUsageHistory';
+import { zeroUsageMoney } from '../../../src/shared/regionalMoney';
+
+function sample(preset: string): UsageHistoryPayload {
+  const simple = preset === 'summary';
+  const solo = preset === 'first-day';
+  const money = zeroUsageMoney();
+  const modelDaily: UsageHistoryPayload['modelDaily'] = [];
+  const days = Array.from({ length: solo ? 1 : 84 }, (_, i) => {
+    const day = new Date(Date.UTC(2026, 6, i + 1)).toISOString().slice(0, 10);
+    let tokens = 0;
+    for (let j = 0; j < (solo ? 1 : 13); j++) {
+      const n = Math.round((2000000 * (1 + Math.sin(i / 5 + j * 2))) / (j + 1));
+      tokens += n;
+      if (!simple)
+        modelDaily.push({
+          day,
+          model: 'test-' + j,
+          modelLabel: solo ? 'Example Multilingual Long Context Pro 12.4' : 'Model ' + (j + 1),
+          agentKind: (['codex', 'claude-code', 'pi'] as const)[j % 3],
+          tokens: n,
+          money,
+          apiMoney: money,
+          subscriptionEstimateMoney: money,
+        });
+    }
+    return { day, money, tokens };
+  });
+  return {
+    days,
+    modelDaily,
+    models: [],
+    activeComputersByYear: { 2026: solo ? 1 : 3 },
+    generatedAt: Date.UTC(2026, 10, 1),
+    todayKey: solo ? '2026-07-01' : '2026-11-01',
+    stale: simple,
+    streak: { current: 0, longest: days.length },
+    totals: {
+      today: money,
+      last30Days: money,
+      last30DaysWithEstimatedValue: money,
+      last30DaysEstimatedValue: money,
+      todayTokens: 0,
+      last30DaysTokens: 0,
+    },
+    anomaly: { isAnomalous: false, trailing7DayAvg: null },
+  };
+}
+void mountPage({
+  render: (ctx) => (
+    <YearRecapButton history={sample(ctx.case)} device={USAGE_DEVICE_ALL} refreshing={false} />
+  ),
+});

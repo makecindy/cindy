@@ -177,6 +177,36 @@ type RankedDay = { tokens: number; top: { model: number; rank: number }[] };
 
 export const MODEL_ROWS = 8;
 
+export function displayName(text: string, budget: number) {
+  const weight = (glyph: string) => (glyph.codePointAt(0)! > 0x2ff ? 2 : 1);
+  const letters = Array.from(text);
+  let remaining = budget;
+  for (const glyph of letters) remaining -= weight(glyph);
+  if (remaining >= 0) return text;
+  const suffix = text.match(/(?:[.-]?\d[\d.]*[a-z]?|Pro|Max|Mini|Flash|Lite|Turbo)$/i)?.[0];
+  const end = suffix && suffix.length <= 6 ? suffix : '';
+  let head = '';
+  remaining = budget - 1 - end.length;
+  for (const glyph of letters) {
+    remaining -= weight(glyph);
+    if (remaining < 0) break;
+    head += glyph;
+  }
+  return head.trimEnd() + '…' + end;
+}
+
+export function displayRows(rows: { name: string; tokens: number }[], budget: number) {
+  const labels = rows.map((row) => displayName(row.name, budget));
+  const distinct = new Set<string>();
+  return rows.map((item, i) => {
+    const label = labels[i];
+    let name = label;
+    if (distinct.has(label)) name = label + ' #' + (i + 1);
+    distinct.add(name);
+    return name === item.name ? item : { ...item, name };
+  });
+}
+
 function planModelRoll(count: number) {
   const travel = count - MODEL_ROWS;
   if (travel <= 0) return { durationMs: count <= 3 ? 3000 : 4000, times: undefined };
@@ -267,6 +297,7 @@ export type StoryPage = {
   durationMs?: number;
   startMs: number;
   totalMs?: number;
+  previousKind?: StoryPage['kind'];
 };
 export function storyFrames(
   data: YearRecap,
@@ -334,6 +365,10 @@ export function storyFrames(
       3500,
     );
   pages.push({ ...base[4], chapter: { kind: 'end', language, words, startMs } });
-  for (const page of pages) if (page.chapter) page.chapter.totalMs = startMs + RECAP_PAGE_MS;
+  for (const [i, page] of pages.entries()) {
+    if (!page.chapter) continue;
+    page.chapter.totalMs = startMs + RECAP_PAGE_MS;
+    page.chapter.previousKind = pages[i - 1]?.chapter?.kind;
+  }
   return pages;
 }

@@ -1,3 +1,4 @@
+import type { StoryPage } from '../components/settings/usage/recapStory';
 export const light = {
   sky: [248, 243, 231],
   horizon: [255, 209, 168],
@@ -59,4 +60,13 @@ export function palette(t: number) {
     }
     return color(light[key], dark[key], night, alpha);
   };
+}
+
+export function chartSpace(chapter: StoryPage | undefined, ms: number) {
+  if (!chapter) return 0;
+  const space = (kind: StoryPage['kind']) => (['intro', 'pair', 'end'].includes(kind) ? 0 : 1);
+  const target = space(chapter.kind);
+  if (ms >= 460 || !chapter.previousKind) return target;
+  const from = space(chapter.previousKind);
+  return from + (target - from) * ease(ms / 460);
 }

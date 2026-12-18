@@ -12652,6 +12652,8 @@
   },
   "usageHistory": {
     "recap": {
+      "details": "Details",
+      "poster": "Copy poster",
       "scrub": {
         "models": "Drag up or down to browse the rankings",
         "story": "Trace the curve to see the top three",

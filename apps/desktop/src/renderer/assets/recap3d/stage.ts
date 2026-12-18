@@ -1,3 +1,4 @@
+import { chartSpace } from '../recapPalette';
 import * as T from 'three';
 import { pulse } from './pulse';
 import { prism } from './prism';
@@ -80,8 +81,7 @@ export function createThreeMovie(
       c.fillRect(-180, -180, 360, 360);
       c.restore();
     }
-    const hero = chapter && ['intro', 'end', 'pair'].includes(chapter.kind);
-    const offset = chapter && narrow && theme === 'prism' ? (hero ? 158 : 218) : 0;
+    const offset = chapter && narrow && theme === 'prism' ? 158 + 60 * chartSpace(chapter, ms) : 0;
     c.drawImage(gpu.domElement, 0, offset, w, 500);
     if (!thumbnail) {
       if (chapter) overlay(frame, page, ms, source);

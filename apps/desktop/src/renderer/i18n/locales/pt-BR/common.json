@@ -12755,6 +12755,8 @@
   },
   "usageHistory": {
     "recap": {
+      "details": "Detalhes",
+      "poster": "Copiar pôster",
       "scrub": {
         "models": "Arraste na vertical para ver a classificação",
         "story": "Siga a curva para ver os três primeiros",
