@@ -136,10 +136,10 @@ export function useOrcaTeamCanvasProgress(run: TeamEnableRun | undefined, {
     >
       <div className="worker-team-progress-fill h-full bg-[var(--status-info)]" style={{ width: `${100 * createdCount / Math.max(1, members.length)}%` }} />
     </div>
-    {aboveSoftLimit && <div className="mt-3 flex flex-wrap items-center gap-x-2 gap-y-1">
+    {aboveSoftLimit && <div className="mt-3 flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
       <p className="text-12 text-[var(--warning-fg)]">{t('orca.teamProgress.softLimitExceeded')}</p>
       {!run.leadDeviceId && onOpenLimitSettings && (
-        <Button type="button" size="xs" variant="secondary" tone="quiet" disabled={completing} onClick={() => {
+        <Button type="button" size="xs" variant="secondary" disabled={completing} onClick={() => {
           if (running) {
             onBackground();
             onOpenLimitSettings();
