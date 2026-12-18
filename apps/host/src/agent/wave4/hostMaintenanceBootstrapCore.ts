@@ -380,8 +380,7 @@ export function createHostMaintenanceBridge(options: HostMaintenanceBridgeOption
           if (!entry || disposed) {
             failClosed('Maintenance supervisor receipt unavailable');
           }
-          const pending = await isReceiptPending(entry);
-          return act(entry.stamp, () => {
+          return act(entry.stamp, pending => {
             const matchingDrain = heldDrain?.receiptId === receiptId ? heldDrain : undefined;
             const drained = Boolean(
               matchingDrain?.drained && options.drain.closed && matchingDrain.handle.blockers.length === 0,
@@ -396,7 +395,7 @@ export function createHostMaintenanceBridge(options: HostMaintenanceBridgeOption
               },
             };
             return view;
-          });
+          }, () => isReceiptPending(entry));
         },
         stopThisInstance() {
           if (!activeStopReceiptId || stopDispatched) return;
@@ -622,36 +621,22 @@ export function createHostMaintenanceBridge(options: HostMaintenanceBridgeOption
       const drainToken = matchingDrain.token;
       commitInFlight = true;
       activeStopReceiptId = receiptId;
-      let commitReplyHook: (() => void) | undefined;
       try {
-        const result = await rawControl(body, pinnedInstance, response, currentOwner, (onCommitted) => {
-          commitReplyHook = onCommitted;
+        return await rawControl(body, pinnedInstance, response, currentOwner, replyAccepted, accept => {
+          if (stopCommitted || heldDrain?.token !== drainToken) return false;
+          if (!matchingDrain.handle.commitIfDrained(() => currentOwner() && accept())) return false;
+          stopCommitted = true;
+          heldDrain = undefined;
+          return true;
         });
-        if (!result || result.status !== 202 || !commitReplyHook) {
-          if (!stopCommitted) activeStopReceiptId = undefined;
-          return null;
-        }
-        if (stopCommitted || heldDrain?.token !== drainToken) {
-          if (!stopCommitted) activeStopReceiptId = undefined;
-          return null;
-        }
-        if (!matchingDrain.handle.commitIfDrained(currentOwner)) {
-          activeStopReceiptId = undefined;
-          releaseHeldDrainIf(drainToken);
-          return null;
-        }
-        stopCommitted = true;
-        heldDrain = undefined;
-        replyAccepted(commitReplyHook);
-        return result;
-      } catch (error) {
-        if (!stopCommitted) activeStopReceiptId = undefined;
-        throw error;
       } finally {
         commitInFlight = false;
-        if (!stopCommitted && heldDrain?.token === drainToken && !receiptCurrent()) {
-          releaseHeldDrainIf(drainToken);
-          enqueueUndeliveredTicketCancel(receiptId, reqTicket, pinnedInstance);
+        if (!stopCommitted) {
+          activeStopReceiptId = undefined;
+          if (heldDrain?.token === drainToken) {
+            releaseHeldDrainIf(drainToken);
+            enqueueUndeliveredTicketCancel(receiptId, reqTicket, pinnedInstance);
+          }
         }
       }
     }

@@ -210,7 +210,7 @@ async function createBridgeHarness(options: {
 
   async function seedPendingWorkspace(botId: string) {
     const receiptId = randomUUID();
-    const processToken = `ws-${randomUUID()}`;
+    const processToken = `maintenance-v1:${randomUUID()}`;
     const ownerRoot = ownerScopedPath(profileDir, OWNER_ID);
     const sourceDir = path.join(ownerRoot, 'bots', botId, 'workspace');
     const targetParent = path.join(root, `dst-parent-${botId}`);
@@ -702,5 +702,75 @@ test('a new owner generation can prepare even if the prior ticket is abandoned',
   assert.equal(h.stops, 0);
   const accepted = await h.postControl({ action: 'commit', receiptId: next.receiptId, ticket: ready.body?.ticket });
   assert.equal(accepted.status, 202);
+  await until(() => h.stops === 1);
+});
+
+test('a late commit before the drain timer runs cannot strand a later restart', async context => {
+  const clock = createFakeClock();
+  let lag = 0;
+  const h = await createBridgeHarness({
+    t: lifoCleanup(context),
+    busyRef: { count: 0 },
+    drainClock: { ...clock, now: () => clock.now() + lag },
+  });
+  const { receiptId } = await h.seedPendingWorkspace('bot-expired');
+  const prepared = await h.postControl({ action: 'prepare', receiptId });
+  assert.equal(prepared.status, 200);
+  lag = 15_001;
+  const late = await h.postControl({ action: 'commit', receiptId, ticket: prepared.body?.ticket });
+  assert.equal(late.status, 409);
+  assert.equal(h.stops, 0);
+  assert.equal(h.drain.closed, false);
+  const next = await h.seedPendingWorkspace('bot-after-expiry');
+  const retry = await h.postControl({ action: 'prepare', receiptId: next.receiptId });
+  assert.equal(retry.status, 200, JSON.stringify(retry));
+  const committed = await h.postControl({ action: 'commit', receiptId: next.receiptId, ticket: retry.body?.ticket });
+  assert.equal(committed.status, 202);
+  await until(() => h.stops === 1);
+});
+
+for (const when of ['prepare', 'commit'] as const) {
+  test('a superseded workspace journal cannot authorize a stop at ' + when, async context => {
+    const h = await createBridgeHarness({ t: lifoCleanup(context), busyRef: { count: 0 } });
+    const first = await h.seedPendingWorkspace('same-bot');
+    const before = when === 'commit' ? await h.postControl({ action: 'prepare', receiptId: first.receiptId }) : null;
+    if (before) assert.equal(before.status, 200);
+    const next = await h.seedPendingWorkspace(first.botId);
+    assert.notEqual(first.receiptId, next.receiptId);
+    const stale = await h.postControl({ action: when, receiptId: first.receiptId, ticket: before?.body?.ticket });
+    assert.equal(stale.status, 409, JSON.stringify(stale));
+    assert.equal(h.stops, 0);
+    assert.equal(h.drain.closed, false);
+    const ready = await h.postControl({ action: 'prepare', receiptId: next.receiptId });
+    assert.equal(ready.status, 200, JSON.stringify(ready));
+    const done = await h.postControl({ action: 'commit', receiptId: next.receiptId, ticket: ready.body?.ticket });
+    assert.equal(done.status, 202);
+    await until(() => h.stops === 1);
+  });
+}
+
+test('replacing the journal during the stop evidence check invalidates the old ticket', async context => {
+  let replace: (() => Promise<void>) | undefined;
+  const h = await createBridgeHarness({
+    t: lifoCleanup(context), busyRef: { count: 0 },
+    async onRequirePending() { await replace?.(); },
+  });
+  const { botId, receiptId } = await h.seedPendingWorkspace('bot-reregistered');
+  const prepared = await h.postControl({ action: 'prepare', receiptId });
+  assert.equal(prepared.status, 200);
+  let successor: string | undefined;
+  replace = async () => {
+    replace = undefined;
+    successor = (await h.seedPendingWorkspace(botId)).receiptId;
+  };
+  const stale = await h.postControl({ action: 'commit', receiptId, ticket: prepared.body?.ticket });
+  assert.equal(stale.status, 409);
+  assert.equal(h.stops, 0);
+  assert.equal(h.drain.closed, false);
+  assert.ok(successor);
+  const retry = await h.postControl({ action: 'prepare', receiptId: successor });
+  assert.equal(retry.status, 200);
+  const committed = await h.postControl({ action: 'commit', receiptId: successor, ticket: retry.body?.ticket });
+  assert.equal(committed.status, 202);
   await until(() => h.stops === 1);
 });

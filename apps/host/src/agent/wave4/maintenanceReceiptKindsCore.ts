@@ -4,7 +4,7 @@ import path from 'node:path';
 import { ownerScopedPath } from '../../../../desktop/src/main/dataOwnerPath.js';
 import { openMaintenanceDirectory } from '../../../../desktop/src/main/utils/maintenanceDirectory.js';
 import { readBoundedFileNoFollow } from '../../../../desktop/src/main/utils/readBoundedFile.js';
-import { workspaceMoveStatus } from '../../../../desktop/src/main/workspace-migration/service.js';
+import { withWorkspaceMaintenanceReceipt } from '../../../../desktop/src/main/workspace-migration/service.js';
 import type { MaintenanceTarget } from '../../maintenance-restart.js';
 
 export type ReceiptDiskState =
@@ -130,8 +130,10 @@ export const workspaceMaintenanceReceiptKind: MaintenanceReceiptKind = {
   async isPendingLive({ profileDir, target }) {
     try {
       const ownerRoot = ownerScopedPath(profileDir, target.receipt.ownerId);
-      const status = await workspaceMoveStatus(ownerRoot, target.receipt.botId);
-      return status.phase === 'pending';
+      const { botId, receiptId, registrar } = target.receipt;
+      return await withWorkspaceMaintenanceReceipt(ownerRoot, botId, receiptId, async (receipt, phase) =>
+        phase === 'pending' && receipt.pid === registrar.pid,
+      );
     } catch {
       return false;
     }
