@@ -4,6 +4,7 @@ export interface ConversationSearchJump {
   messageId: string;
   messageIdKind?: 'id' | 'clientId';
   messageClientId: string;
+  createdAt?: string;
 }
 
 export function parseConversationSearchJump(raw: unknown): ConversationSearchJump | null {
@@ -14,6 +15,7 @@ export function parseConversationSearchJump(raw: unknown): ConversationSearchJum
     messageId?: unknown;
     messageIdKind?: unknown;
     messageClientId?: unknown;
+    createdAt?: unknown;
   };
   if (candidate.kind !== 'conversation-search') return null;
   if (typeof candidate.sessionId !== 'string' || !candidate.sessionId) return null;
@@ -25,5 +27,6 @@ export function parseConversationSearchJump(raw: unknown): ConversationSearchJum
     messageId: candidate.messageId,
     messageIdKind: candidate.messageIdKind === 'clientId' ? 'clientId' : 'id',
     messageClientId: candidate.messageClientId,
+    ...(typeof candidate.createdAt === 'string' && candidate.createdAt ? { createdAt: candidate.createdAt } : {}),
   };
 }

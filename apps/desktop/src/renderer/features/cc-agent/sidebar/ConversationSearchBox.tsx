@@ -657,6 +657,7 @@ export function useConversationSearch({
                   sessionId: item.session.id,
                   messageId: hit.messageId,
                   messageClientId: hit.messageClientId,
+                  createdAt: hit.createdAt,
                 },
               }
             : undefined,

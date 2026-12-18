@@ -254,6 +254,16 @@ function actionFailure(error: unknown, fallback: 'FAILED' | 'OFFLINE' = 'FAILED'
   return { ok: false, code: isUnreachable(error) ? 'OFFLINE' : fallback };
 }
 
+function attachMirrorSourceSessions(state: CompanionCloudState, result: CompanionRoomSearchResult): CompanionRoomSearchResult {
+  if (result.hits.length === 0) return result;
+  const hits = result.hits.map(hit => {
+    if (hit.sourceSessionId) return hit;
+    const sessionId = state.bot(hit.teammateId)?.mirrorMessageSessions?.[hit.messageId];
+    return sessionId ? { ...hit, sourceSessionId: sessionId } : hit;
+  });
+  return { ...result, hits };
+}
+
 const AUTO_RETRY_MS = 60_000;
 const PROFILE_CACHE_MS = 5 * 60_000;
 
@@ -1910,8 +1920,8 @@ export function startCompanionCloud(input: {
       return true;
     },
 
-    searchOtherRooms(query, { teammateId, excludeBotId, includeLocalPruned, includeAllLocal, timeoutMs, filter }) {
-      if (!live()) return Promise.resolve({ hits: [], failed: [], incomplete: false });
+    async searchOtherRooms(query, { teammateId, excludeBotId, includeLocalPruned, includeAllLocal, timeoutMs, filter }) {
+      if (!live()) return { hits: [], failed: [], incomplete: false };
       const others = (input.actors?.() ?? []).filter(actor => {
         if (actor.kind !== 'bot' || actor.disabled || !actor.homeDeviceId) return false;
         if ((excludeBotId && actor.externalId === excludeBotId) || (teammateId && actor.externalId !== teammateId)) return false;
@@ -1919,9 +1929,10 @@ export function startCompanionCloud(input: {
         if (localOnly(actor.externalId) || runtime.isShadowed(actor.externalId)) return false;
         return includeAllLocal === true || (includeLocalPruned !== false && state.bot(actor.externalId)?.localPrunedBefore !== undefined);
       });
-      return searchCompanionRooms(input.api, others.map(actor => ({ id: actor.id, externalId: actor.externalId, name: actor.name,
+      const result = await searchCompanionRooms(input.api, others.map(actor => ({ id: actor.id, externalId: actor.externalId, name: actor.name,
         room: () => mirror.ensureRoom(actor.externalId, actor.id, actor.name) })), query, filter,
         { reportFailure: reportRoomScanFailure, ...(timeoutMs !== undefined ? { timeoutMs } : {}) });
+      return attachMirrorSourceSessions(state, result);
     },
 
     async searchOwnRoom(botId, query, filter, options = {}) {
@@ -1931,7 +1942,7 @@ export function startCompanionCloud(input: {
       const result = await searchCompanionRooms(input.api, [{ id: actor.id, externalId: actor.externalId, name: actor.name,
         room: () => mirror.ensureRoom(actor.externalId, actor.id, actor.name) }], query, filter,
         { reportFailure: reportRoomScanFailure, ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}) });
-      return live() && !localOnly(botId) ? result : null;
+      return live() && !localOnly(botId) ? attachMirrorSourceSessions(state, result) : null;
     },
 
     async searchLocalRooms(botIds, query, options = {}) {
@@ -1941,9 +1952,10 @@ export function startCompanionCloud(input: {
         && actor.homeDeviceId === input.selfDeviceId && wanted.has(actor.externalId)
         && !localOnly(actor.externalId) && !runtime.isShadowed(actor.externalId));
       if (targets.length === 0) return { hits: [], failed: [], incomplete: false };
-      return searchCompanionRooms(input.api, targets.map(actor => ({ id: actor.id, externalId: actor.externalId, name: actor.name,
+      const result = await searchCompanionRooms(input.api, targets.map(actor => ({ id: actor.id, externalId: actor.externalId, name: actor.name,
         room: () => mirror.ensureRoom(actor.externalId, actor.id, actor.name) })), query, options.filter,
         { reportFailure: reportRoomScanFailure, ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}) });
+      return attachMirrorSourceSessions(state, result);
     },
 
     async readOwnRoomHistory(botId, before) {

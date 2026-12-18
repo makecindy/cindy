@@ -1800,4 +1800,31 @@ describe('turning a companion\'s cloud sync off and on', () => {
     expect((await off.runtime.searchOtherRooms('needle', {})).hits).toEqual([]);
     expect((await off.runtime.searchLocalRooms(['bot_mia'], 'needle')).hits).toEqual([]);
   });
+
+  it('enriches cloud search hits with mirror source sessions from state when the room omits them', async () => {
+    const t = setup({
+      handler: (route) => {
+        if (route.includes(`/conversations/${ROOM}/search?`)) {
+          return [
+            { id: 's-with-source', seq: '3', authorId: 'human', sourceId: 'cindy:session-direct:row-3', createdAt: new Date(3_000).toISOString(), content: [{ type: 'text', text: 'cloud needle' }] },
+            { id: 's-mapped', seq: '2', authorId: 'human', createdAt: new Date(2_000).toISOString(), content: [{ type: 'text', text: 'cloud needle' }] },
+            { id: 's-unmapped', seq: '1', authorId: 'human', createdAt: new Date(1_000).toISOString(), content: [{ type: 'text', text: 'cloud needle' }] },
+          ];
+        }
+        return [];
+      },
+    });
+    t.state.update('bot_mia', 'actor-1', entry => {
+      entry.roomId = ROOM;
+      entry.mirrorMessageSessions = { 's-mapped': 'session-old' };
+    });
+    const local = await t.runtime.searchLocalRooms(['bot_mia'], 'needle');
+    expect(local.hits.map(hit => [hit.messageId, hit.sourceSessionId])).toEqual([
+      ['s-with-source', 'session-direct'],
+      ['s-mapped', 'session-old'],
+      ['s-unmapped', undefined],
+    ]);
+    const own = await t.runtime.searchOwnRoom('bot_mia', 'needle');
+    expect(own?.hits.map(hit => hit.sourceSessionId)).toEqual(['session-direct', 'session-old', undefined]);
+  });
 });

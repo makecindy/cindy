@@ -266,3 +266,44 @@ it('jumps directly to cold user and answered ask_user targets via openReadingWin
   expect(missingOk).toBe(false);
   expect(toastErrorSpy).toHaveBeenCalledTimes(1);
 });
+
+it('locates cloud-history search hits through the cloud loader and focuses the loaded message', async () => {
+  const error = vi.spyOn(toast, 'error').mockReturnValue('failed');
+  const snapshot = { ...makerChatStore.getSnapshot(sessionId), messages: [] };
+  vi.spyOn(makerChatStore, 'getSnapshot').mockReturnValue(snapshot);
+  const locate = vi.fn(async (cloudId: string) => `cloud-history:${cloudId}`);
+  const { result } = renderHook(() => useSessionMessageNavigation(sessionId, null, undefined, false, locate));
+  const consume = vi.fn();
+  await act(async () => {
+    result.current.jumpToSearchHit({
+      ...jump,
+      messageId: 'cloud:m-old',
+      messageClientId: 'cloud-history:m-old',
+      createdAt: new Date(5_000).toISOString(),
+    }, consume);
+  });
+  expect(locate).toHaveBeenCalledExactlyOnceWith('m-old', 5_000);
+  expect(result.current.focusedMessageTarget?.clientId).toBe('cloud-history:m-old');
+  expect(error).not.toHaveBeenCalled();
+  expect(consume).toHaveBeenCalledOnce();
+});
+
+it('reports a failed cloud hit lookup and still consumes the jump', async () => {
+  const error = vi.spyOn(toast, 'error').mockReturnValue('failed');
+  const snapshot = { ...makerChatStore.getSnapshot(sessionId), messages: [] };
+  vi.spyOn(makerChatStore, 'getSnapshot').mockReturnValue(snapshot);
+  const locate = vi.fn(async () => null);
+  const { result } = renderHook(() => useSessionMessageNavigation(sessionId, null, undefined, false, locate));
+  const consume = vi.fn();
+  await act(async () => {
+    result.current.jumpToSearchHit({
+      ...jump,
+      messageId: 'cloud:missing',
+      messageClientId: 'cloud-history:missing',
+    }, consume);
+  });
+  expect(locate).toHaveBeenCalledExactlyOnceWith('missing', null);
+  expect(result.current.focusedMessageTarget).toBeNull();
+  expect(error).toHaveBeenCalledOnce();
+  expect(consume).toHaveBeenCalledOnce();
+});

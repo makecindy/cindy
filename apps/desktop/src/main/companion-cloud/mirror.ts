@@ -19,6 +19,35 @@ export interface CompanionMirrorCursor { createdAt: number; id: string }
 
 export const COMPANION_DIRECT_CLIENT_PREFIX = 'chat-direct:';
 export const COMPANION_HISTORY_CLIENT_PREFIX = 'cloud-history:';
+export const MIRROR_MESSAGE_SESSION_LIMIT = 2000;
+
+export function mirrorSourceSessionId(sourceId: unknown): string | undefined {
+  if (typeof sourceId !== 'string' || !sourceId.startsWith('cindy:')) return undefined;
+  const rest = sourceId.slice('cindy:'.length);
+  const separator = rest.indexOf(':');
+  if (separator <= 0) return undefined;
+  return rest.slice(0, separator);
+}
+
+function importedMessageEntries(response: unknown): unknown[] {
+  return Array.isArray(response)
+    ? response
+    : response && typeof response === 'object' && Array.isArray((response as { messages?: unknown }).messages)
+      ? (response as { messages: unknown[] }).messages
+      : [];
+}
+
+function importedMessageIds(response: unknown): Map<string, string> {
+  const ids = new Map<string, string>();
+  for (const item of importedMessageEntries(response)) {
+    if (!item || typeof item !== 'object') continue;
+    const record = item as { sourceId?: unknown; id?: unknown };
+    if (typeof record.sourceId === 'string' && typeof record.id === 'string' && record.id) {
+      ids.set(record.sourceId, record.id);
+    }
+  }
+  return ids;
+}
 export const COMPANION_BACKFILL_LIMIT = 200;
 const BACKFILL_SCAN = 1000;
 const PAGE = 200;
@@ -200,6 +229,37 @@ export function createCompanionMirror(deps: {
     return typeof pending?.runtimeId === 'string' && pending.runtimeId === row.samplingRuntimeId;
   };
 
+  const rememberImportedSessions = (botId: string, actorId: string, sessionId: string, batch: ImportMessage[], response: unknown) => {
+    let ids = importedMessageIds(response);
+    if (ids.size === 0) {
+      const entries = importedMessageEntries(response);
+      if (entries.length === batch.length) {
+        const positional = new Map<string, string>();
+        for (const [index, item] of entries.entries()) {
+          const cloudId = typeof item === 'string' ? item : item && typeof item === 'object' ? (item as { id?: unknown }).id : undefined;
+          if (typeof cloudId === 'string' && cloudId) positional.set(batch[index]!.sourceId, cloudId);
+        }
+        ids = positional;
+      }
+    }
+    if (ids.size === 0) return;
+    const prefix = `cindy:${sessionId}:`;
+    const pairs: Array<[string, string]> = [];
+    for (const message of batch) {
+      if (!message.sourceId.startsWith(prefix)) continue;
+      const cloudId = ids.get(message.sourceId);
+      if (cloudId) pairs.push([cloudId, sessionId]);
+    }
+    if (pairs.length === 0) return;
+    deps.state.update(botId, actorId, entry => {
+      const next = { ...(entry.mirrorMessageSessions ?? {}) };
+      for (const [cloudId, sourceSessionId] of pairs) next[cloudId] = sourceSessionId;
+      const keys = Object.keys(next);
+      for (const key of keys.slice(0, Math.max(0, keys.length - MIRROR_MESSAGE_SESSION_LIMIT))) delete next[key];
+      entry.mirrorMessageSessions = next;
+    });
+  };
+
   async function importRows(botId: string, actorId: string, roomId: string, sessionId: string, rows: CompanionMirrorRow[], advance = true,
     guard: MirrorGuard = unguarded) {
     await guard();
@@ -278,7 +338,8 @@ export function createCompanionMirror(deps: {
       const operationId = `companion-import:${createHash('sha256').update(JSON.stringify(batch)).digest('hex').slice(0, 48)}`;
       await guard();
       try {
-        await deps.api(`/conversations/${roomId}/import`, 'POST', { operationId, messages: batch });
+        const response = await deps.api<unknown>(`/conversations/${roomId}/import`, 'POST', { operationId, messages: batch });
+        rememberImportedSessions(botId, actorId, sessionId, batch, response);
       } catch (error) {
         if (chatRejection(error, 404, 'CONVERSATION_NOT_FOUND')) deps.state.update(botId, actorId, entry => { delete entry.roomId; });
         throw error;

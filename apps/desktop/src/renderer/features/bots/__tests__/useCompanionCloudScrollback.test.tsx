@@ -77,6 +77,20 @@ describe('useCompanionCloudScrollback', () => {
     ]);
   });
 
+  it('keeps cloud-only messages in chronological order around local messages', () => {
+    const cloudMessages = [
+      cloudTranscriptMessageToChatMessage({ id: 'm-keyword', seq: '1', role: 'assistant', text: 'archived clue', createdAt: 10_500 }),
+      cloudTranscriptMessageToChatMessage({ id: 'm-later', seq: '2', role: 'assistant', text: 'later clue', createdAt: 12_000 }),
+    ];
+    const merged = mergeCloudPrependMessages(cloudMessages, mocks.localMessages, null);
+    expect(merged.map((m) => m.clientId)).toEqual([
+      'local-1',
+      'cloud-history:m-keyword',
+      'chat-direct:exec-1:m-direct',
+      'cloud-history:m-later',
+    ]);
+  });
+
   it('skips fully overlapping hot-window pages, prepends older cloud pages, and surfaces offline retry notice on failure', async () => {
     mocks.getCompanionTranscript
       .mockResolvedValueOnce({
@@ -133,6 +147,41 @@ describe('useCompanionCloudScrollback', () => {
       'cloud-history:m-oldest',
       'cloud-history:m-older-1',
       'cloud-history:m-older-2',
+    ]);
+  });
+
+  it('locates a cloud search hit by timestamp and prepends its page even when automatic scrollback is ineligible', async () => {
+    mocks.cloud = {
+      enabled: true,
+      selfDeviceId: 'desk',
+      humanActorId: 'human',
+      actors: [{ id: 'actor-1', externalId: 'bot-mia', name: 'Mia', avatar: null, homeDeviceId: 'desk' }],
+      demotedBotIds: [],
+    };
+    mocks.getCompanionTranscript.mockResolvedValueOnce({
+      messages: [
+        { id: 'm-old', seq: '10', role: 'assistant', text: 'archived keyword clue', createdAt: 5_000 },
+        { id: 'm-next', seq: '11', role: 'user', text: 'newer in room', createdAt: 5_500 },
+        { id: 'm-dup', seq: '12', role: 'user', text: 'recent user', createdAt: 10_000 },
+      ],
+      nextBefore: '10',
+    });
+    const { result } = renderHook(() => useCompanionCloudScrollback({
+      enabled: false,
+      locateEnabled: true,
+      botId: 'bot-mia',
+      sessionId: 'session-old',
+      localHasMore: false,
+      clearedAtMs: null,
+    }));
+    expect(result.current.eligible).toBe(false);
+    let clientId: string | null = null;
+    await act(async () => { clientId = await result.current.locateMessage('m-old', 5_000); });
+    expect(mocks.getCompanionTranscript).toHaveBeenCalledExactlyOnceWith('bot-mia', '5001');
+    expect(clientId).toBe('cloud-history:m-old');
+    expect(result.current.messages.map((m) => m.clientId)).toEqual([
+      'cloud-history:m-old',
+      'cloud-history:m-next',
     ]);
   });
 });

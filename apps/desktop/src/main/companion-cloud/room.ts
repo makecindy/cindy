@@ -1,4 +1,5 @@
 import type { CompanionTranscriptMessage, CompanionTranscriptPage } from '../../shared/companionCloud.js';
+import { mirrorSourceSessionId } from './mirror.js';
 import { errorCode, type CompanionApi, type CompanionLog } from './types.js';
 
 export interface CompanionRoomMessage {
@@ -7,6 +8,7 @@ export interface CompanionRoomMessage {
   authorId: string;
   author?: { kind?: string };
   origin?: string;
+  sourceId?: string | null;
   deleted?: boolean;
   threadRootId?: string | null;
   createdAt: string;
@@ -119,6 +121,7 @@ export function createCompanionTranscriptCache() {
 
 export interface CompanionRoomSearchHit {
   teammateId: string; teammateName: string; messageId: string; role: 'user' | 'assistant'; text: string; createdAt: number;
+  sourceSessionId?: string;
 }
 export interface CompanionRoomSearchResult {
   hits: CompanionRoomSearchHit[];
@@ -179,7 +182,9 @@ export async function searchCompanionRooms(api: CompanionApi, companions: Array<
         for (const message of rows) {
           const view = roomMessageView(message, companion.id);
           if (!view || !keeps(view)) continue;
-          result.hits.push({ teammateId: companion.externalId, teammateName: companion.name, messageId: view.id, role: view.role, text: view.text, createdAt: view.createdAt });
+          const sourceSessionId = mirrorSourceSessionId(message.sourceId) ?? mirrorSourceSessionId(message.id);
+          result.hits.push({ teammateId: companion.externalId, teammateName: companion.name, messageId: view.id, role: view.role, text: view.text, createdAt: view.createdAt,
+            ...(sourceSessionId ? { sourceSessionId } : {}) });
         }
         if (rows.length < ROOM_SEARCH_PAGE) return;
         before = rows.at(-1)!.seq;
