@@ -1484,6 +1484,8 @@
     "privacyActive": "隱私畫面已開啟。有人在電腦前點按或按鍵時，會先詢問是否中斷連線。",
     "privacyStarting": "正在開啟隱私畫面",
     "privacyStartFailed": "無法確認所有螢幕都已遮蔽，已停止連線。請檢查遠端電腦的版本和權限。",
+    "privacyStartUnsupported": "目前電腦端暫不支援連線前自動開啟隱私畫面，已停止連線。",
+    "privacyConnectWithoutHint": "需要現場保密時請保持斷線；關閉隱私畫面並連線後，遠端電腦螢幕將在現場可見。",
     "privacyStartTimeout": "等待隱私畫面確認逾時，已停止連線。",
     "connectWithoutPrivacy": "關閉隱私畫面並連線",
     "privacyFailed": "未能開啟隱私畫面，電腦螢幕可能仍可見。",
@@ -2244,6 +2246,7 @@
       "footnote": "第一版僅支援 SSH 連線管理。在遠端執行 Agent 的能力將在後續版本中加入。",
       "viaAuth": "透過 {{label}} 認證",
       "managedAliasConflict": "此 SSH 別名在 Cindy 管理的設定與外部設定中都有定義。連線資訊為唯讀，無法在此移除此主機。",
+      "clientModeHint": "用戶端模式下無法新增、編輯或移除主機。",
       "readOnlyFromSshConfig": "連線資訊來自 SSH 設定",
       "importedAgentHint": "使用本機 SSH 金鑰代理程式（ssh-agent）完成驗證。終端機 ssh 能連線，不代表代理程式已就緒。",
       "agentError": {
@@ -5339,7 +5342,7 @@
           "not-found": "找不到這個模型，請檢查庫名或連結。",
           "unauthorized": "這個模型需要登入 Hugging Face 才能下載。",
           "refused": "本機模型服務連不上，請確認 Ollama 已啟動。",
-          "generic": "模型下載失敗"
+          "generic": "模型下載失敗。請檢查網路連線和可用磁碟空間後重試。"
         },
         "added": "已加入 Cindy",
         "status": {
@@ -7924,6 +7927,8 @@
           "unlink": "解綁企業微信",
           "unlinkConfirmTitle": "解綁企業微信（組織）？",
           "unlinkConfirmDescription": "解綁後企業微信將不能再向這臺裝置派發訊息；本地專案和其他渠道不受影響。",
+          "pluginLabel": "我的文件、行事曆 · 企業微信插件",
+          "pluginOpen": "開啟",
           "status": {
             "checking": "正在檢查伺服器支援…",
             "unavailable": "當前伺服器尚未開放",
@@ -13749,6 +13754,7 @@
       "showLess": "收起",
       "doneCount_other": "已完成 {{count}}",
       "recentTasks": "近期任務",
+      "activeTasksHint": "查看結果不會完成任務",
       "unread": "未讀結果",
       "outputs": "輸出內容",
       "outputMeta": "{{time}} · {{task}}",
@@ -14724,6 +14730,10 @@
         "reactionCount": "{{emoji}} · {{count}} 人回應",
         "reactionTotal": "{{emoji}} · {{count}} 次回應",
         "reactionWho": "{{emoji}} · {{count}} 人回應：{{names}}",
+        "reactionPeople_other": "{{count}} 人回應",
+        "reactorsShown_other": "已顯示 {{count}} 人",
+        "reactorsRemaining_other": "及另外 {{count}} 人",
+        "reactorsLoadFailed": "名單暫時無法載入",
         "reactorSelf": "你",
         "reactorFormer": "{{name}}（已不在群組中）",
         "reactorsUnavailable_one": "另有 {{count}} 位成員的資訊暫不可用",
@@ -15995,6 +16005,7 @@
       "needsYou": "等你處理",
       "inProgress": "進行中",
       "openInMain": "在主區開啟",
+      "canContinue": "可繼續",
       "prevTask": "上一個任務",
       "nextTask": "下一個任務",
       "summaryNeedsYou_other": "{{count}} 個待處理",
@@ -20145,7 +20156,9 @@
       "connectionAdded": "「{{label}}」連線位址已新增"
     },
     "ghostPreview": {
-      "opened": "打開了一個預覽頁面"
+      "opened": "打開了一個預覽頁面",
+      "remoteExpiredTitle": "預覽已失效",
+      "remoteExpiredBody": "回到對話裡，再點一次插件卡片上的按鈕。"
     },
     "sessionLoading": "載入任務中",
     "sideChat": {
@@ -20234,6 +20247,7 @@
       "limitedUntil": "此任務使用的訂閱帳號用量已達上限，預計於 {{resetAt}} 重設。可等重設後重試，或選擇其他模型來源。",
       "loginRequired": "此任務使用的訂閱帳號需要重新登入。請在執行任務的電腦上重新登入該帳號，再重試。",
       "verificationRequired": "此任務使用的 Google 帳號需要驗證。請在瀏覽器中用該帳號登入 Google 完成驗證，再重試；也可以在模型供應商設定中換用其他帳號。",
+      "sourceUnavailable": "目前的模型來源無法使用。請改選其他來源，或稍後再試。",
       "licenseRequired": "此任務使用的 Google 帳號沒有這項服務的使用授權。公司或學校帳號請聯絡管理員指派授權；個人帳號請將 Antigravity 更新到最新版並重新登入，再重試。也可以在模型供應商設定中換用其他帳號。",
       "signingIn": "此任務使用的訂閱帳號正在登入，請完成登入後重試。",
       "unavailable": "此任務繫結的訂閱帳號無法用於本次請求。請在執行任務的電腦上檢查模型供應商中的帳號設定，或選擇其他模型來源。",
@@ -24509,6 +24523,7 @@
       }
     },
     "teamView": {
+      "returnToCanvas": "返回畫布",
       "appendTitle": "新增團隊成員",
       "alreadyOnTeam": "已在團隊",
       "existingCount_other": "已有 {{count}} 人",
@@ -24525,7 +24540,9 @@
       "companionModel": "夥伴自帶模型",
       "acpEngine": "ACP",
       "companionBadge": "夥伴",
-      "fillInitialTask": "填入常用的初始任務：{{task}}",
+      "fillInitialTask": "填入常用任務",
+      "appendInitialTask": "追加常用任務",
+      "inheritedRoleSettings": "沿用本團隊上次設定",
       "waitForLead": "沒有初始任務的成員會先待命，由 Lead 分派。",
       "closeAddMember": "關閉新增成員",
       "addMemberHint": "選擇角色加入團隊，再到右側調整設定。",
@@ -27709,26 +27726,50 @@
   },
   "modelGroups": {
     "alignment": {
-      "activityTitle": "依新設定調整任務",
+      "activityTitle": "調整任務來源",
       "activityWindow": "最近用過的任務",
       "activityDays_other": "{{count}} 天",
       "entry_other": "{{count}} 個任務可依新設定調整 · 查看",
-      "title_other": "依新設定調整 {{count}} 個任務",
-      "applyDescription": "套用後，各任務從下一則訊息起更換來源。優先移動快取已過期或對話較短的任務，執行中的排最後，當前這一輪照常完成。停用來源上的任務不受天數限制。",
+      "applyDescription": "套用後，任務會在各自的下一則訊息切換；執行中的任務先完成目前這一輪。",
       "plannedTarget": "套用後 → {{target}}",
-      "pendingEntry_other": "{{count}} 個任務待換 · 查看",
+      "pendingEntry_other": "已排定 {{count}} 個待換 · 檢視",
       "otherComputers_other": "不含在其他電腦上建立的 {{count}} 個任務。",
       "pendingTitle": "待換任務",
-      "pendingDescription_other": "還有 {{count}} 個任務待換 · 每個任務下一則訊息時才換",
+      "pendingDescription_other": "已排定 {{count}} 個任務，各自在下一則訊息時生效；生效前仍顯示於原來源。",
       "error": "無法更新對齊。請核對最新方案後再試。",
       "apply": "套用",
       "cancel": "取消",
       "undo": "復原",
       "close": "關閉",
-      "ratioMoves": "按比例調整 · {{count}}",
-      "disabledMoves": "從停用來源移出 · {{count}}",
-      "rangeSources": "所選天數內的來源分布",
-      "pendingList": "待換的任務",
+      "pendingList": "已排定待換 · {{count}}",
+      "queuedOut": "目前 {{actual}} · {{count}} 個待移出",
+      "queuedIn": "目前 {{actual}} · {{count}} 個待移入",
+      "queueUnchanged": "目前 {{actual}} · 維持不變",
+      "appliedBadge": "已套用",
+      "newMoves": "新增待套用 · {{count}}",
+      "applySuccess": "已排定 {{count}} 個任務，將在各自的下一則訊息時切換",
+      "ratioTab": "按比例調整",
+      "retiringTab": "停用來源移出",
+      "recentLabel": "最近使用",
+      "disabledBadge": "已停用",
+      "noMoves": "目前沒有需要調整的任務。",
+      "expandTasks": "展開其餘 {{count}} 個",
+      "collapseTasks": "收合",
+      "nextTarget": "下輪 {{target}}",
+      "destinationCount": "{{name}}（{{count}} 個）",
+      "destinationPair": "{{first}} 和 {{second}}",
+      "footerCounts": "按比例 {{ratio}} · 停用移出 {{retiring}}",
+      "applyAll": "套用全部 {{count}} 個",
+      "ratioSummary": "目標 {{ratio}} · 共 {{count}} 個",
+      "retiringSummary": "不限天數 · 共 {{count}} 個任務將按 {{ratio}} 移往 {{destinations}}",
+      "retiringSummaryApplied": "不限天數 · 共 {{count}} 個任務已按 {{ratio}} 排定移往 {{destinations}}",
+      "retiringSummaryMixed": "不限天數 · 共 {{count}} 個新增或已排定的移出任務，去向為 {{destinations}}",
+      "retiringNoTarget": "不限天數 · 目前沒有可移出的任務。",
+      "ratioList": "將調整的任務",
+      "retiringList": "將移出的任務",
+      "ratioHint": "優先快取過期、對話較短",
+      "retiringHint": "與活躍任務比例分開計算",
+      "pendingHeading": "已排定待換",
       "waiting": "等待下一則訊息",
       "taskCount_other": "{{count}} 個",
       "unchangedSources_other": "其餘 {{count}} 個來源不變",
@@ -27884,7 +27925,18 @@
         "off": "不保留 (0%)",
         "option": "保留 {{percent}}%",
         "optionRecommended": "保留 {{percent}}%（推薦）",
-        "summary": "保留 ≥{{percent}}%"
+        "summary": "保留 ≥{{percent}}%",
+        "hintOff": "訂閱配額用盡前不主動避讓 · 按量付費不受影響",
+        "hintActive": "訂閱剩餘 ≤ {{percent}}% 時停用該來源 · 按量付費不受影響",
+        "rangeError": "輸入 0–99 的整數，100% 會停用所有訂閱來源",
+        "presetOff": "不保留",
+        "presetRecommended": "{{percent}}% 推薦",
+        "customBadge": "自訂 · {{percent}}%",
+        "decrease": "減少 1%",
+        "increase": "增加 1%",
+        "sliderAria": "最低保留配額滑桿",
+        "presetsAria": "快捷保留配額檔位",
+        "scaleOff": "0%（不保留）"
       },
       "newRoute": "新增路由",
       "newRouteName": "新路由",
@@ -28573,5 +28625,137 @@
     "routeBrowserXvfbHint": "請使用 DISPLAY {{display}} 在此虛擬螢幕中啟動無頭瀏覽器。",
     "routeBrowserMissing": "找不到執行中的 Cindy 託管瀏覽器，請先啟動瀏覽器自動化。",
     "permissionRequired": "請在系統設定中授予輔助使用權限，以在不搶佔焦點的情況下移動視窗。"
+  },
+  "peerInbox": {
+    "messageSource": "{{name}} 的 Cindy 傳來",
+    "messageSourceUnnamed": "一則 Cindy 訊息",
+    "title": "訊息",
+    "taskTitle": "{{name}} 的訊息",
+    "bell": {
+      "new": "有新訊息"
+    },
+    "list": {
+      "open": "未處理",
+      "done": "已處理",
+      "emptyTitle": "還沒有訊息",
+      "emptyHint": "同事和好友的 Cindy 傳來的訊息會出現在這裡。"
+    },
+    "summary": {
+      "ask": "收到後等你決定",
+      "scheduled": "每 {{n}} 分鐘處理一次",
+      "now": "收到後馬上處理"
+    },
+    "status": {
+      "recalled": "對方已收回",
+      "working": "Cindy 正在處理",
+      "requested": "馬上開始處理",
+      "requestedOn": "等 {{device}} 處理",
+      "failed": "沒處理成，等你決定",
+      "capped": "這一小時自動處理到上限了，等你決定",
+      "ask": "等你決定",
+      "scheduled": "等定時處理",
+      "now": "等處理",
+      "replied": "已回覆",
+      "noReply": "已處理，不用回",
+      "manual": "已標為已處理"
+    },
+    "request": {
+      "status": "想加你為好友",
+      "body": "{{name}} 想加你為好友。同意後，對方的 Cindy 可以傳訊息給你。",
+      "accept": "同意",
+      "decline": "拒絕"
+    },
+    "detail": {
+      "mine": "我的 Cindy",
+      "handle": "讓 Cindy 處理",
+      "handleOn": "在 {{device}} 上處理",
+      "markDone": "標為已處理",
+      "markOpen": "標為未處理",
+      "openTask": "開啟任務",
+      "recalled": "這則訊息已被對方收回。"
+    },
+    "note": {
+      "person": "交給 Cindy 後，會放進 {{name}} 的任務裡處理。",
+      "message": "交給 Cindy 後，會為這則訊息開一個任務。"
+    },
+    "arrival": {
+      "label": "收到後",
+      "ask": "我來決定",
+      "scheduled": "定時處理",
+      "now": "馬上處理",
+      "default": "跟隨預設（{{value}}）"
+    },
+    "settings": {
+      "title": "訊息設定",
+      "receive": "接收訊息",
+      "modeLabel": "收到的訊息怎麼接",
+      "device": "處理的電腦",
+      "thisDevice": "這台電腦",
+      "otherDevice": "另一台電腦",
+      "useThis": "改為這台電腦",
+      "every": "間隔",
+      "minutes": "{{n}} 分鐘",
+      "cap": "每人自動處理上限",
+      "capValue": "每小時 {{n}} 次",
+      "hint": "只有這台電腦會處理，要換只能手動換。每個人可以單獨設定收到後怎麼辦。"
+    },
+    "mode": {
+      "person": "每個人一個任務",
+      "personHint": "每個找你的人各開一個任務，之後都進這個任務",
+      "message": "每則訊息開一個任務",
+      "messageHint": "每則訊息單獨開任務"
+    },
+    "welcome": {
+      "title": "開啟訊息",
+      "body": "開啟後，同事和好友的 Cindy 可以傳訊息給你。訊息先放著等你決定，只有這台電腦會處理。",
+      "enable": "開啟",
+      "hint": "之後可以在訊息頁右上角修改。"
+    },
+    "unavailable": {
+      "title": "現在無法使用訊息",
+      "body": "登入 Cindy 帳號並連上網路後再試。"
+    },
+    "people": {
+      "title": "人",
+      "add": "加人",
+      "search": "搜尋同事",
+      "friends": "好友",
+      "pending": "等對方同意",
+      "colleagues": "同事",
+      "emptyTitle": "還沒有可以聯絡的人",
+      "emptyHint": "把名片碼傳給對方，或貼上對方的名片碼來加人。",
+      "receiving": "已開啟接收",
+      "notReceiving": "還沒開啟接收",
+      "send": "讓 Cindy 傳訊息",
+      "remove": "刪除好友",
+      "removeConfirm": "確認刪除",
+      "recent": "最近往來",
+      "noRecent": "還沒有往來",
+      "back": "返回訊息",
+      "sendDraft": "傳一則 Cindy 訊息給 {{name}}："
+    },
+    "add": {
+      "myCode": "我的名片碼",
+      "copy": "複製",
+      "copied": "已複製",
+      "theirCode": "對方的名片碼",
+      "find": "尋找",
+      "request": "申請加好友",
+      "requested": "已申請，等對方同意",
+      "already": "你們已經可以互相傳訊息",
+      "self": "這是你自己的名片碼",
+      "notFound": "找不到這個名片碼",
+      "hint": "把名片碼傳給對方，對方申請後你在訊息裡同意。"
+    },
+    "error": {
+      "UNAVAILABLE": "現在無法使用訊息",
+      "RATE_LIMITED": "操作太頻繁，稍後再試",
+      "NOT_FOUND": "這項內容已經不在了",
+      "CONFLICT": "已經處理過了",
+      "NOT_HANDLING_DEVICE": "這台電腦不是處理訊息的電腦",
+      "DEVICE_REQUIRED": "這台電腦還不能處理訊息",
+      "OFFLINE": "網路連不上，稍後再試",
+      "FAILED": "沒成功，稍後再試"
+    }
   }
 }

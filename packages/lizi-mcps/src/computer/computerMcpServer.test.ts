@@ -599,6 +599,27 @@ describe('createComputerMcpServer', () => {
     } finally { await h.cleanup(); }
   });
 
+  it.each([
+    ['touch delivery', 'unverifiable', 'Sent, effect not verified: Sent drag via synthetic-pen injection on pid 1 (delivery_mode:background, PostMessage would have been dropped).', true],
+    ['confirmed touch delivery', 'confirmed', 'Sent drag via synthetic-pen injection on pid 1.', false],
+    ['mouse delivery', 'unverifiable', 'Sent, effect not verified: Sent drag via SendInput on pid 1 (delivery_mode:foreground).', false],
+  ] as const)('explains why a drag may not select text: %s', async (_case, effect, summary, advised) => {
+    const driverResult = { effect, route: 'global_input', summary, hint: 'Read what changed before repeating. Send known next actions in one run_steps call with observe:{}.' };
+    const deps: ComputerMcpDeps = { getStatus: vi.fn(), callTool: vi.fn(async name =>
+      name === 'drag' ? driverResult : { tree_markdown: '- Window' }) };
+    const h = await makeHarness(deps);
+    try {
+      const payload = textPayload(await h.client.callTool({ name: 'call_tool', arguments: {
+        name: 'drag', args: { pid: 1, window_id: 2, from_x: 10, from_y: 20, to_x: 80, to_y: 20 },
+      } })) as { data: { summary: string; hint: string } };
+      expect(payload.data.summary).toBe(summary);
+      expect(payload.data.hint).toMatch(/^Read what changed before repeating\. Send the known next actions/);
+      expect(payload.data.hint.includes('delivered as touch')).toBe(advised);
+      expect(payload.data.hint.includes('delivery_mode:"foreground"')).toBe(advised);
+      expect(vi.mocked(deps.callTool).mock.calls.filter(([name]) => name === 'drag')).toHaveLength(1);
+    } finally { await h.cleanup(); }
+  });
+
   it('dispatches zoom with cua-driver 0.5 region bounds', async () => {
     const deps: ComputerMcpDeps = {
       getStatus: vi.fn(),

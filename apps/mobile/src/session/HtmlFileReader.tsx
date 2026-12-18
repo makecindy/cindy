@@ -12,10 +12,11 @@ import { useHtmlBrowserViewport } from '@/session/useHtmlBrowserViewport';
 import { browserViewportScrollScript } from '@/session/htmlBrowserViewport';
 import { useTheme } from '@/theme';
 
-export function HtmlSnapshotReader({ preview, onError, webViewRef, viewportInsets, onNavigationStateChange, loading }: {
+export function HtmlSnapshotReader({ preview, onError, webViewRef, viewportInsets, onNavigationStateChange, loading, onReady }: {
   preview?: MobileHtmlPreview;
   onError(): void;
   loading?: ReactNode;
+  onReady?(): void;
   webViewRef?: RefObject<WebView | null>;
   viewportInsets?: WebViewProps['contentInset'];
   onNavigationStateChange?(preview: MobileHtmlPreview, state: WebViewNavigation): void;
@@ -56,6 +57,7 @@ export function HtmlSnapshotReader({ preview, onError, webViewRef, viewportInset
     onLoadEnd={(event) => {
       if (currentPreview.current !== preview) return;
       setPaintedPreview(preview);
+      onReady?.();
       mobileDebugLog('debug', 'files', 'html page load end', { ms: Date.now() - mountedAt, loading: event?.nativeEvent?.loading });
       if (script) readerRef.current?.injectJavaScript(script);
     }}

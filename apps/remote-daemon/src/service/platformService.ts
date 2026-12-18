@@ -1,6 +1,7 @@
 import path from 'node:path';
 import { buildRemoteDaemonPaths } from '../paths.js';
 
+export const MAC_RESTART_INTERVAL_SECONDS = 60;
 export const WINDOWS_LAUNCHER = 'cindy-remote-launcher.exe';
 export const WINDOWS_TASK_LAUNCHER = 'cindy-remote-launcher-v2.exe';
 export const WINDOWS_TASK_RETRY_EXIT_CODE = 75;
@@ -94,7 +95,7 @@ ${programArgs}
   <key>KeepAlive</key>
   <true/>
   <key>ThrottleInterval</key>
-  <integer>2</integer>
+  <integer>${MAC_RESTART_INTERVAL_SECONDS}</integer>
   <key>StandardOutPath</key>
   <string>${xmlEscape(stdoutLog)}</string>
   <key>StandardErrorPath</key>

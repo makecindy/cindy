@@ -367,6 +367,7 @@ vi.mock("@/platform/chrome/NativePullDownMenu", () => ({
             {
               key: action.id,
               "data-testid": `native-menu.${action.id}`,
+              "data-subtitle": action.subtitle,
               disabled: action.disabled,
               onClick: () => p.onAction(action.id),
             },
@@ -719,6 +720,8 @@ describe("Windows privacy before desktop delivery", () => {
     await act(async () => vi.advanceTimersByTimeAsync(5000));
     expectNoDelivery();
     expect(host.textContent).toContain("remoteDesktop.privacyStartFailed");
+    expect(host.textContent).toContain("remoteDesktop.privacyConnectWithoutHint");
+    expect(host.textContent).not.toContain("remoteDesktop.privacyStartUnsupportedHint");
     expect(requests().filter(({ op }) => op === "start")).toHaveLength(1);
     expect(requests()).toContainEqual(expect.objectContaining({ op: "stop", lease: "lease" }));
   });
@@ -730,6 +733,8 @@ describe("Windows privacy before desktop delivery", () => {
     await viewerMessage({ type: "framePresented" });
     act(() => button("operations").click());
     act(() => button("security").click());
+    expect(host.textContent).not.toContain("remoteDesktop.privacyScreenHint");
+    expect(host.textContent).toContain("remoteDesktop.settingUnsupported");
     await act(async () => button("privacyScreen").click());
     expect(storage.items.get(key)).toBe("true");
     expect(host.textContent).toContain("remoteDesktop.privacyReconnect");
@@ -738,6 +743,8 @@ describe("Windows privacy before desktop delivery", () => {
     expect(requests().filter(({ op }) => op === "start")).toHaveLength(1);
     await act(async () => button("connect").click());
     expect(host.textContent).toContain("remoteDesktop.privacyStartFailed");
+    expect(host.textContent).toContain("remoteDesktop.privacyStartUnsupportedHint");
+    expect(host.textContent).not.toContain("remoteDesktop.privacyConnectWithoutHint");
     expect(requests().filter(({ op }) => op === "start")).toHaveLength(1);
   });
 
@@ -790,8 +797,10 @@ describe("Windows privacy before desktop delivery", () => {
       item === key ? Promise.reject(new Error("unavailable")) : read(item),
     );
     try {
-      await prepare(false);
+      await prepare(false, false);
       expect(host.textContent).toContain("remoteDesktop.privacyStartFailed");
+      expect(host.textContent).toContain("remoteDesktop.privacyConnectWithoutHint");
+      expect(host.textContent).not.toContain("remoteDesktop.privacyStartUnsupportedHint");
       expect(requests().some(({ op }) => op === "start")).toBe(false);
       expectNoDelivery();
     } finally {
@@ -847,7 +856,35 @@ describe("Windows privacy before desktop delivery", () => {
     await act(async () => vi.advanceTimersByTimeAsync(5000));
     expectNoDelivery();
     expect(host.textContent).toContain("remoteDesktop.privacyStartTimeout");
+    expect(host.textContent).toContain("remoteDesktop.privacyConnectWithoutHint");
+    expect(host.textContent).not.toContain("remoteDesktop.privacyStartUnsupportedHint");
     expect(requests().filter(({ op }) => op === "start")).toHaveLength(1);
+  });
+
+  it("explains unsupported pre-connect privacy on Windows while keeping resume downgrade strict", async () => {
+    await prepare(false, false);
+    expect(host.textContent).toContain("remoteDesktop.privacyStartFailed");
+    expect(host.textContent).toContain("remoteDesktop.privacyStartUnsupportedHint");
+    expect(host.textContent).not.toContain("remoteDesktop.privacyConnectWithoutHint");
+
+    await prepare(false, true);
+    await viewerMessage({ type: "framePresented" });
+    fixture.status = "offline";
+    act(() => root.render(<RemoteDesktopScreen />));
+    const original = fixture.invoke.getMockImplementation()!;
+    fixture.invoke.mockImplementation(async (...args) => {
+      const value = await original(...args);
+      return args[2][0].op === "capabilities" ? { ...value, privacyScreenOnStart: false } : value;
+    });
+    fixture.status = "online";
+    await act(async () => root.render(<RemoteDesktopScreen />));
+    expect(host.textContent).toContain("remoteDesktop.privacyStartFailed");
+    expect(host.textContent).toContain("remoteDesktop.privacyConnectWithoutHint");
+    expect(host.textContent).not.toContain("remoteDesktop.privacyStartUnsupportedHint");
+    await act(async () => button("connect").click());
+    expect(host.textContent).toContain("remoteDesktop.privacyStartFailed");
+    expect(host.textContent).toContain("remoteDesktop.privacyConnectWithoutHint");
+    expect(host.textContent).not.toContain("remoteDesktop.privacyStartUnsupportedHint");
   });
 });
 
@@ -1734,6 +1771,29 @@ describe("remote desktop controls", () => {
       expect(requests().filter((r) => r.op === "control")).toHaveLength(0);
     },
   );
+  it.each([false, true])("keeps Windows PiP inert and restores the previous input choice (view only: %s)", async (viewOnly) => {
+    fixture.hostPlatform = "win32";
+    await retainedViewer();
+    const input = (sequence: number) => viewerMessage({
+      type: "input",
+      sequence,
+      events: [true, false].map((down) => ({ kind: "button", button: 2, down, x: 0.5, y: 0.5 })),
+    });
+    await input(1);
+    expect(fixture.nativeInput).not.toHaveBeenCalled();
+    if (viewOnly) {
+      act(() => button("operations").click());
+      await act(async () => button("viewOnly").click());
+    }
+    await nativePresentation("presentation", { active: false });
+    await input(2);
+    expect(fixture.nativeInput.mock.calls.map(([message]) => (message as { sequence: number }).sequence))
+      .toEqual(viewOnly ? [] : [2]);
+    expect(requests().filter((r) => r.op === "input")).toEqual([]);
+    expect(requests().filter((r) => r.op === "start")).toHaveLength(1);
+    expect(requests().filter((r) => r.op === "stop")).toHaveLength(0);
+  });
+
   it("does not select view-only or label the viewer as view-only during actual PiP", async () => {
     await retainedViewer();
     expect(host.textContent).not.toContain("remoteDesktop.viewOnly");
@@ -5645,7 +5705,7 @@ describe("remote desktop controls", () => {
     ]);
   });
 
-  it("starts virtual keyboard copy sync only after a pending paste gate sends the copy key", async () => {
+  it.each(["darwin", "win32"])("starts %s virtual keyboard copy sync only after a pending paste gate sends the copy key", async (platform) => {
     vi.useFakeTimers();
     const { remotePresentation } = await import(
       "../../../modules/cindy-remote-presentation/src"
@@ -5670,7 +5730,7 @@ describe("remote desktop controls", () => {
         const result = await original(...args);
         return {
           ...result,
-          platform: "darwin",
+          platform,
           clipboardText: true,
           clipboardContent: true,
           clipboardSync: true,
@@ -5720,24 +5780,29 @@ describe("remote desktop controls", () => {
           },
         };
       };
+      const tap = (key: string) => {
+        act(() => keys.onTouchStart(at(key, 2)));
+        act(() => keys.onTouchEnd(at(key, 2)));
+      };
       fixture.post.mockClear();
-      act(() => keys.onTouchStart(at("MetaLeft.left", 1)));
-      act(() => keys.onTouchStart(at("KeyV", 2)));
-      act(() => keys.onTouchEnd(at("KeyV", 2)));
-      act(() => keys.onTouchStart(at("KeyC", 3)));
-      act(() => keys.onTouchEnd(at("KeyC", 3)));
+      if (platform === "win32") {
+        tap("page");
+        tap("ShiftLeft");
+        tap("Insert");
+        tap("ControlLeft.left");
+        tap("Insert");
+      } else {
+        act(() => keys.onTouchStart(at("MetaLeft.left", 1)));
+        tap("KeyV");
+        tap("KeyC");
+      }
       await act(async () => {
         await vi.advanceTimersByTimeAsync(250);
       });
       const eventsBeforeRelease = sent()
         .filter((m) => m.type === "events")
         .flatMap((m: any) => m.events);
-      expect(eventsBeforeRelease.some((e: any) => e.code === "KeyV")).toBe(
-        false,
-      );
-      expect(eventsBeforeRelease.some((e: any) => e.code === "KeyC")).toBe(
-        false,
-      );
+      expect(eventsBeforeRelease).toEqual([]);
       expect(copyReads).not.toHaveBeenCalled();
       releasePaste();
       await act(async () => {
@@ -5749,7 +5814,16 @@ describe("remote desktop controls", () => {
         .filter((m) => m.type === "events")
         .flatMap((m: any) => m.events);
       expect(eventsAfterRelease.map((e: any) => `${e.code}:${e.down}`)).toEqual(
-        [
+        platform === "win32" ? [
+          "ShiftLeft:true",
+          "Insert:true",
+          "Insert:false",
+          "ShiftLeft:false",
+          "ControlLeft:true",
+          "Insert:true",
+          "Insert:false",
+          "ControlLeft:false",
+        ] : [
           "MetaLeft:true",
           "KeyV:true",
           "KeyV:false",
@@ -6424,6 +6498,119 @@ describe("remote desktop controls", () => {
     expect(switches()[1]).toEqual({ op: "switchDisplay", displayId: "display", lease: "lease" });
     expect(requests().filter((request) => request.op === "start")).toHaveLength(1);
   });
+  const selectWindowsDisplay = async (outcome: "missing" | "mismatch" | "video" | "screenshot") => {
+    fixture.nativeMenus = outcome === "video" || outcome === "missing";
+    fixture.nativeMedia = outcome === "video";
+    const original = fixture.invoke.getMockImplementation()!;
+    let changed = false;
+    fixture.invoke.mockImplementation(async (...args) => {
+      const request = args[2][0];
+      if (request.op === "capabilities")
+        return {
+          ...(await original(...args)),
+          platform: "win32",
+          autoControl: true,
+          displays: changed && outcome === "missing" ? [display] : [display, { ...display, id: "second" }],
+        };
+      if (request.op === "start")
+        return {
+          lease: changed ? "new" : "lease",
+          controlling: true,
+          display: { ...display, id: outcome === "mismatch" ? display.id : request.displayId },
+        };
+      return original(...args);
+    });
+    await connect();
+    changed = true;
+    fixture.invoke.mockClear();
+    fixture.post.mockClear();
+    act(() => button("operations").click());
+    act(() => [...host.querySelectorAll("button")]
+      .find((item) => item.textContent?.includes("remoteDesktop.displaySettings"))!.click());
+    await act(async () => button("display").click());
+    await act(async () =>
+      host.querySelector<HTMLButtonElement>(
+        fixture.nativeMenus ? '[data-testid="native-menu.second"]' : '[data-testid="remoteDesktop.display.second"]',
+      )!.click(),
+    );
+  };
+
+  it.each(["missing", "mismatch"] as const)("stops a Windows display reconnect if the target is %s", async (outcome) => {
+    await selectWindowsDisplay(outcome);
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    expect(requests().map((r) => r.op)).toEqual(
+      outcome === "missing" ? ["stop", "capabilities"] : ["stop", "capabilities", "start", "stop"],
+    );
+    if (outcome === "mismatch") expect(requests().at(-1)).toMatchObject({ lease: "new" });
+    expect(sent().some((m) => m.type === "init")).toBe(false);
+    expect(host.textContent).toContain("remoteDesktop.disconnected");
+    const original = fixture.invoke.getMockImplementation()!;
+    fixture.invoke.mockImplementation(async (...args) => {
+      const result = await original(...args);
+      if (args[2][0].op === "capabilities")
+        return { ...result, displays: [display, { ...display, id: "second" }] };
+      if (args[2][0].op === "start")
+        return { ...result, lease: "restored", display: { ...display, id: args[2][0].displayId } };
+      return result;
+    });
+    await act(async () => button("retrySelectedDisplay").click());
+    expect(requests().at(-1)).toMatchObject({ op: "start", displayId: "second" });
+    expect(sent().filter((m) => m.type === "control").at(-1)?.enabled).toBe(false);
+    await viewerMessage({ type: "framePresented", epoch: "restored", displayRevision: 1 });
+    expect(sent().filter((m) => m.type === "control").at(-1)?.enabled).toBe(true);
+  });
+
+  it("recovers to an available display only after explicit user choice when the selected secondary display stays removed", async () => {
+    await selectWindowsDisplay("missing");
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    expect(requests().map((r) => r.op)).toEqual(["stop", "capabilities"]);
+    expect(sent().some((m) => m.type === "init")).toBe(false);
+    expect(button("retrySelectedDisplay")).not.toBeNull();
+    expect(button("connectAvailableDisplay")).not.toBeNull();
+
+    await act(async () => button("retrySelectedDisplay").click());
+    expect(requests().some((r) => r.op === "start")).toBe(false);
+    expect(sent().some((m) => m.type === "init")).toBe(false);
+
+    await act(async () => button("connectAvailableDisplay").click());
+    expect(requests().filter((r) => r.op === "start")).toHaveLength(1);
+    expect(requests().at(-1)).toMatchObject({ op: "start", displayId: "display" });
+    expect(sent().some((m) => m.type === "init")).toBe(true);
+    await viewerMessage({ type: "framePresented", epoch: "new", displayRevision: 1 });
+    expect(sent().filter((m) => m.type === "control").at(-1)?.enabled).toBe(true);
+  });
+
+  it.each(["video", "screenshot"] as const)("holds Windows manual switch input for the new %s", async (transport) => {
+    await selectWindowsDisplay(transport);
+    expect(requests().map((r) => r.op)).toEqual(["stop", "capabilities", "start"]);
+    expect(requests().at(-1)).toMatchObject({ displayId: "second", control: true });
+    const input = (sequence: number, kind = "move") =>
+      viewerMessage({ type: "input", epoch: "new", sequence, events: [
+        kind === "release" ? { kind } : { kind, x: 0.1, y: 0.3 },
+      ] });
+    const control = () => sent().filter((m) => m.type === "control").at(-1)?.enabled;
+    await viewerMessage({ type: "framePresented", epoch: "lease" });
+    await viewerMessage({ type: "streaming", epoch: "new", attemptId: "old" });
+    await viewerMessage({ type: "framePresented", epoch: "new", displayRevision: 0 });
+    await input(1);
+    expect(fixture.nativeInput).not.toHaveBeenCalled();
+    expect(requests().some((r) => r.op === "input")).toBe(false);
+    expect(control()).toBe(false);
+    await input(2, "release");
+    if (transport === "video") {
+      await viewerMessage({ type: "iceConfig", epoch: "new", attemptId: "current" });
+      await viewerMessage({ type: "streaming", epoch: "new", attemptId: "current" });
+    } else {
+      await viewerMessage({ type: "framePresented", epoch: "new", displayRevision: 1 });
+    }
+    expect(control()).toBe(true);
+    await input(3);
+    const delivered = transport === "video"
+      ? fixture.nativeInput.mock.calls.map(([message]) => (message as { sequence: number }).sequence)
+      : requests().filter((r) => r.op === "input").map((r) => r.sequence);
+    expect(delivered).toEqual([2, 3]);
+  });
+
   it.each([false, true])(
     "keeps explicit display switching available on older hosts (native menu: %s)",
     async (native) => {
@@ -6470,6 +6657,175 @@ describe("remote desktop controls", () => {
           host.querySelector('[data-testid="remoteDesktop.display.second"]'),
         ).toBeNull();
       fixture.nativeMenus = false;
+    },
+  );
+  it.each([false, true])(
+    "switches displays directly from the top-level operations menu in multi-display sessions (native menu: %s)",
+    async (native) => {
+      fixture.nativeMenus = native;
+      const original = fixture.invoke.getMockImplementation()!;
+      fixture.invoke.mockImplementation(async (...args) => {
+        const result = await original(...args);
+        return args[2][0].op === "capabilities"
+          ? {
+              ...result,
+              displays: [
+                { ...display, name: "Primary Monitor" },
+                { id: "second", name: "Side Monitor", width: 2560, height: 1440 },
+              ],
+            }
+          : result;
+      });
+      await connect();
+      act(() => button("operations").click());
+      const quick = host.querySelector<HTMLButtonElement>(
+        '[data-testid="remoteDesktop.quickDisplay"]',
+      );
+      expect(quick).not.toBeNull();
+      expect(quick!.textContent).toContain("Primary Monitor");
+      expect(quick!.textContent).toContain("1920 × 1080");
+      if (!native) {
+        await act(async () => quick!.click());
+        const option = host.querySelector<HTMLButtonElement>(
+          '[data-testid="remoteDesktop.quickDisplay.second"]',
+        );
+        expect(option).not.toBeNull();
+        expect(option!.textContent).toContain("Side Monitor");
+        await act(async () => option!.click());
+      } else {
+        expect(
+          host.querySelector('[data-testid="remoteDesktop.quickDisplay.second"]'),
+        ).toBeNull();
+        await act(async () =>
+          host
+            .querySelector<HTMLButtonElement>('[data-testid="native-menu.second"]')!
+            .click(),
+        );
+      }
+      expect(
+        requests()
+          .filter((r) => r.op === "start")
+          .at(-1),
+      ).toEqual({ op: "start", displayId: "second", lockOnExit: false });
+      fixture.nativeMenus = false;
+    },
+  );
+  it("hides the top-level quick display switcher for single-display sessions", async () => {
+    await connect();
+    act(() => button("operations").click());
+    expect(
+      host.querySelector('[data-testid="remoteDesktop.quickDisplay"]'),
+    ).toBeNull();
+  });
+  it.each([false, true])(
+    "reflects updated lease resolution in top-level operations menu after changing resolution (native menu: %s)",
+    async (native) => {
+      fixture.nativeMenus = native;
+      try {
+        const original = fixture.invoke.getMockImplementation()!;
+        fixture.invoke.mockImplementation(async (...args) => {
+          const request = args[2][0];
+          if (request.op === "capabilities")
+            return {
+              ...(await original(...args)),
+              resolutionRestore: true,
+              videoSettings: true,
+              displayModes: true,
+              displays: [
+                { ...display, name: "Primary Monitor" },
+                { id: "second", name: "Side Monitor", width: 2560, height: 1440 },
+              ],
+            };
+          if (request.op === "displayModes")
+            return [
+              { id: "current", width: 1920, height: 1080, current: true },
+              { id: "720p", width: 1280, height: 720, current: false },
+            ];
+          if (request.op === "resolution")
+            return {
+              lease: "lease",
+              display: { id: "display", width: 1280, height: 720 },
+              controlling: false,
+            };
+          return original(...args);
+        });
+        await connect();
+        act(() => button("operations").click());
+        expect(
+          host.querySelector('[data-testid="remoteDesktop.quickDisplay"]')
+            ?.textContent,
+        ).toContain("1920 × 1080");
+        await act(async () => button("displaySettings").click());
+        if (!native) act(() => button("resolution").click());
+        const mode = Array.from(
+          host.querySelectorAll<HTMLButtonElement>("button"),
+        ).find((item) => item.textContent === "1280 × 720")!;
+        expect(mode).toBeDefined();
+        await act(async () => mode.click());
+        act(() => button("back").click());
+        const quickAfterBack = host.querySelector<HTMLButtonElement>(
+          '[data-testid="remoteDesktop.quickDisplay"]',
+        );
+        expect(quickAfterBack?.textContent).toContain("Primary Monitor");
+        expect(quickAfterBack?.textContent).toContain("1280 × 720");
+        expect(quickAfterBack?.textContent).not.toContain("1920 × 1080");
+        const displaySettingsAfterBack = host.querySelector<HTMLButtonElement>(
+          '[data-testid="remoteDesktop.displaySettings"]',
+        );
+        expect(displaySettingsAfterBack?.textContent).toContain("1280 × 720");
+        expect(displaySettingsAfterBack?.textContent).not.toContain(
+          "1920 × 1080",
+        );
+        act(() => button("close").click());
+        expect(
+          host.querySelector('[data-testid="remoteDesktop.quickDisplay"]'),
+        ).toBeNull();
+        act(() => button("operations").click());
+        const quickReopened = host.querySelector<HTMLButtonElement>(
+          '[data-testid="remoteDesktop.quickDisplay"]',
+        );
+        expect(quickReopened?.textContent).toContain("Primary Monitor");
+        expect(quickReopened?.textContent).toContain("1280 × 720");
+        expect(quickReopened?.textContent).not.toContain("1920 × 1080");
+        const displaySettingsReopened = host.querySelector<HTMLButtonElement>(
+          '[data-testid="remoteDesktop.displaySettings"]',
+        );
+        expect(displaySettingsReopened?.textContent).toContain("1280 × 720");
+        expect(displaySettingsReopened?.textContent).not.toContain(
+          "1920 × 1080",
+        );
+        if (!native) {
+          await act(async () => quickReopened!.click());
+          const currentOption = host.querySelector<HTMLButtonElement>(
+            '[data-testid="remoteDesktop.quickDisplay.display"]',
+          );
+          const sideOption = host.querySelector<HTMLButtonElement>(
+            '[data-testid="remoteDesktop.quickDisplay.second"]',
+          );
+          expect(currentOption?.textContent).toContain("Primary Monitor");
+          expect(currentOption?.textContent).toContain("1280 × 720");
+          expect(currentOption?.textContent).not.toContain("1920 × 1080");
+          expect(sideOption?.textContent).toContain("Side Monitor");
+          expect(sideOption?.textContent).toContain("2560 × 1440");
+        } else {
+          const currentMenuItem = host.querySelector<HTMLButtonElement>(
+            '[data-testid="native-menu.display"]',
+          );
+          const sideMenuItem = host.querySelector<HTMLButtonElement>(
+            '[data-testid="native-menu.second"]',
+          );
+          expect(currentMenuItem?.textContent).toBe("Primary Monitor");
+          expect(currentMenuItem?.getAttribute("data-subtitle")).toBe(
+            "1280 × 720",
+          );
+          expect(sideMenuItem?.textContent).toBe("Side Monitor");
+          expect(sideMenuItem?.getAttribute("data-subtitle")).toBe(
+            "2560 × 1440",
+          );
+        }
+      } finally {
+        fixture.nativeMenus = false;
+      }
     },
   );
   it("does not automatically resume through an older host that cannot preserve local stops", async () => {

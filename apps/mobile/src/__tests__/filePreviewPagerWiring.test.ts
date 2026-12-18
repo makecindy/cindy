@@ -24,7 +24,12 @@ describe('remote file preview pager wiring', () => {
 
   it.each(['app/files/[sessionId].tsx', 'app/files/preview/[sessionId].tsx'])('passes the route device ID into the source gate for %s', (path) => {
     const routeSource = readSource(path).split('export default function ')[1]?.split('\n}\n')[0] ?? '';
-    expect(routeSource).toContain('const { sessionId, deviceId } = useLocalSearchParams<');
+    if (path.includes('/preview/')) {
+      expect(routeSource).toContain('const params = useLocalSearchParams<PreviewRouteParams>()');
+      expect(routeSource).toContain('const { sessionId, deviceId, relPath, absPath } = params');
+    } else {
+      expect(routeSource).toContain('const { sessionId, deviceId } = useLocalSearchParams<');
+    }
     expect(routeSource).toContain('deviceId={readRouteString(deviceId) ?? undefined}');
   });
 
