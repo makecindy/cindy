@@ -1484,6 +1484,8 @@
     "privacyActive": "隱私畫面已開啟。有人在電腦前點按或按鍵時，會先詢問是否中斷連線。",
     "privacyStarting": "正在開啟隱私畫面",
     "privacyStartFailed": "無法確認所有螢幕都已遮蔽，已停止連線。請檢查遠端電腦的版本和權限。",
+    "privacyStartUnsupported": "目前電腦端暫不支援連線前自動開啟隱私畫面，已停止連線。",
+    "privacyConnectWithoutHint": "需要現場保密時請保持斷線；關閉隱私畫面並連線後，遠端電腦螢幕將在現場可見。",
     "privacyStartTimeout": "等待隱私畫面確認逾時，已停止連線。",
     "connectWithoutPrivacy": "關閉隱私畫面並連線",
     "privacyFailed": "未能開啟隱私畫面，電腦螢幕可能仍可見。",
@@ -5340,7 +5342,7 @@
           "not-found": "找不到這個模型，請檢查庫名或連結。",
           "unauthorized": "這個模型需要登入 Hugging Face 才能下載。",
           "refused": "本機模型服務連不上，請確認 Ollama 已啟動。",
-          "generic": "模型下載失敗"
+          "generic": "模型下載失敗。請檢查網路連線和可用磁碟空間後重試。"
         },
         "added": "已加入 Cindy",
         "status": {
@@ -14723,6 +14725,10 @@
         "reactionCount": "{{emoji}} · {{count}} 人回應",
         "reactionTotal": "{{emoji}} · {{count}} 次回應",
         "reactionWho": "{{emoji}} · {{count}} 人回應：{{names}}",
+        "reactionPeople_other": "{{count}} 人回應",
+        "reactorsShown_other": "已顯示 {{count}} 人",
+        "reactorsRemaining_other": "及另外 {{count}} 人",
+        "reactorsLoadFailed": "名單暫時無法載入",
         "reactorSelf": "你",
         "reactorFormer": "{{name}}（已不在群組中）",
         "reactorsUnavailable_one": "另有 {{count}} 位成員的資訊暫不可用",
@@ -27915,7 +27921,18 @@
         "off": "不保留 (0%)",
         "option": "保留 {{percent}}%",
         "optionRecommended": "保留 {{percent}}%（推薦）",
-        "summary": "保留 ≥{{percent}}%"
+        "summary": "保留 ≥{{percent}}%",
+        "hintOff": "訂閱配額用盡前不主動避讓 · 按量付費不受影響",
+        "hintActive": "訂閱剩餘 ≤ {{percent}}% 時停用該來源 · 按量付費不受影響",
+        "rangeError": "輸入 0–99 的整數，100% 會停用所有訂閱來源",
+        "presetOff": "不保留",
+        "presetRecommended": "{{percent}}% 推薦",
+        "customBadge": "自訂 · {{percent}}%",
+        "decrease": "減少 1%",
+        "increase": "增加 1%",
+        "sliderAria": "最低保留配額滑桿",
+        "presetsAria": "快捷保留配額檔位",
+        "scaleOff": "0%（不保留）"
       },
       "newRoute": "新增路由",
       "newRouteName": "新路由",
@@ -28604,5 +28621,137 @@
     "routeBrowserXvfbHint": "請使用 DISPLAY {{display}} 在此虛擬螢幕中啟動無頭瀏覽器。",
     "routeBrowserMissing": "找不到執行中的 Cindy 託管瀏覽器，請先啟動瀏覽器自動化。",
     "permissionRequired": "請在系統設定中授予輔助使用權限，以在不搶佔焦點的情況下移動視窗。"
+  },
+  "peerInbox": {
+    "messageSource": "{{name}} 的 Cindy 傳來",
+    "messageSourceUnnamed": "一則 Cindy 訊息",
+    "title": "訊息",
+    "taskTitle": "{{name}} 的訊息",
+    "bell": {
+      "new": "有新訊息"
+    },
+    "list": {
+      "open": "未處理",
+      "done": "已處理",
+      "emptyTitle": "還沒有訊息",
+      "emptyHint": "同事和好友的 Cindy 傳來的訊息會出現在這裡。"
+    },
+    "summary": {
+      "ask": "收到後等你決定",
+      "scheduled": "每 {{n}} 分鐘處理一次",
+      "now": "收到後馬上處理"
+    },
+    "status": {
+      "recalled": "對方已收回",
+      "working": "Cindy 正在處理",
+      "requested": "馬上開始處理",
+      "requestedOn": "等 {{device}} 處理",
+      "failed": "沒處理成，等你決定",
+      "capped": "這一小時自動處理到上限了，等你決定",
+      "ask": "等你決定",
+      "scheduled": "等定時處理",
+      "now": "等處理",
+      "replied": "已回覆",
+      "noReply": "已處理，不用回",
+      "manual": "已標為已處理"
+    },
+    "request": {
+      "status": "想加你為好友",
+      "body": "{{name}} 想加你為好友。同意後，對方的 Cindy 可以傳訊息給你。",
+      "accept": "同意",
+      "decline": "拒絕"
+    },
+    "detail": {
+      "mine": "我的 Cindy",
+      "handle": "讓 Cindy 處理",
+      "handleOn": "在 {{device}} 上處理",
+      "markDone": "標為已處理",
+      "markOpen": "標為未處理",
+      "openTask": "開啟任務",
+      "recalled": "這則訊息已被對方收回。"
+    },
+    "note": {
+      "person": "交給 Cindy 後，會放進 {{name}} 的任務裡處理。",
+      "message": "交給 Cindy 後，會為這則訊息開一個任務。"
+    },
+    "arrival": {
+      "label": "收到後",
+      "ask": "我來決定",
+      "scheduled": "定時處理",
+      "now": "馬上處理",
+      "default": "跟隨預設（{{value}}）"
+    },
+    "settings": {
+      "title": "訊息設定",
+      "receive": "接收訊息",
+      "modeLabel": "收到的訊息怎麼接",
+      "device": "處理的電腦",
+      "thisDevice": "這台電腦",
+      "otherDevice": "另一台電腦",
+      "useThis": "改為這台電腦",
+      "every": "間隔",
+      "minutes": "{{n}} 分鐘",
+      "cap": "每人自動處理上限",
+      "capValue": "每小時 {{n}} 次",
+      "hint": "只有這台電腦會處理，要換只能手動換。每個人可以單獨設定收到後怎麼辦。"
+    },
+    "mode": {
+      "person": "每個人一個任務",
+      "personHint": "每個找你的人各開一個任務，之後都進這個任務",
+      "message": "每則訊息開一個任務",
+      "messageHint": "每則訊息單獨開任務"
+    },
+    "welcome": {
+      "title": "開啟訊息",
+      "body": "開啟後，同事和好友的 Cindy 可以傳訊息給你。訊息先放著等你決定，只有這台電腦會處理。",
+      "enable": "開啟",
+      "hint": "之後可以在訊息頁右上角修改。"
+    },
+    "unavailable": {
+      "title": "現在無法使用訊息",
+      "body": "登入 Cindy 帳號並連上網路後再試。"
+    },
+    "people": {
+      "title": "人",
+      "add": "加人",
+      "search": "搜尋同事",
+      "friends": "好友",
+      "pending": "等對方同意",
+      "colleagues": "同事",
+      "emptyTitle": "還沒有可以聯絡的人",
+      "emptyHint": "把名片碼傳給對方，或貼上對方的名片碼來加人。",
+      "receiving": "已開啟接收",
+      "notReceiving": "還沒開啟接收",
+      "send": "讓 Cindy 傳訊息",
+      "remove": "刪除好友",
+      "removeConfirm": "確認刪除",
+      "recent": "最近往來",
+      "noRecent": "還沒有往來",
+      "back": "返回訊息",
+      "sendDraft": "傳一則 Cindy 訊息給 {{name}}："
+    },
+    "add": {
+      "myCode": "我的名片碼",
+      "copy": "複製",
+      "copied": "已複製",
+      "theirCode": "對方的名片碼",
+      "find": "尋找",
+      "request": "申請加好友",
+      "requested": "已申請，等對方同意",
+      "already": "你們已經可以互相傳訊息",
+      "self": "這是你自己的名片碼",
+      "notFound": "找不到這個名片碼",
+      "hint": "把名片碼傳給對方，對方申請後你在訊息裡同意。"
+    },
+    "error": {
+      "UNAVAILABLE": "現在無法使用訊息",
+      "RATE_LIMITED": "操作太頻繁，稍後再試",
+      "NOT_FOUND": "這項內容已經不在了",
+      "CONFLICT": "已經處理過了",
+      "NOT_HANDLING_DEVICE": "這台電腦不是處理訊息的電腦",
+      "DEVICE_REQUIRED": "這台電腦還不能處理訊息",
+      "OFFLINE": "網路連不上，稍後再試",
+      "FAILED": "沒成功，稍後再試"
+    }
   }
 }

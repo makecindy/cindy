@@ -1295,6 +1295,7 @@ type ElectronLocalDbSessionListUsageOptions = Omit<
 
 interface ElectronAPI {
   workerPrefsOwnerScopeKey: (ownerId: string) => string;
+  orcaSuggestWorkerLabels: (roles: readonly string[]) => Promise<import('../shared/orcaWorkerLabelSuggestion').OrcaWorkerLabelSuggestions>;
   orcaSavedTeams: {
     get: (owner: import('@cindy/maker-shared/orca-saved-teams').OrcaSavedTeamsOwner) =>
       Promise<import('@cindy/maker-shared/orca-saved-teams').OrcaSavedTeamsReadResult>;
@@ -3154,6 +3155,15 @@ interface ElectronAPI {
     cb: (snapshot: NewMakerWorktreeBranchPreferenceSnapshot) => void,
   ) => () => void;
 
+  getPeerInboxSnapshot: () => Promise<import('../shared/peerInbox').PeerInboxSnapshot>;
+  getPeerInboxThread: (
+    threadId: string,
+  ) => Promise<import('../shared/peerInbox').PeerInboxActionResult<import('../shared/peerInbox').PeerInboxThread>>;
+  runPeerInboxAction: (
+    action: import('../shared/peerInbox').PeerInboxAction,
+  ) => Promise<import('../shared/peerInbox').PeerInboxActionResult>;
+  onPeerInboxChanged: (cb: () => void) => () => void;
+
   /** Orca tool 显式修改 Worker 默认权限后，回写 renderer localStorage。 */
   onWorkerCreationPrefsApply: (
     cb: (payload: {
@@ -3913,6 +3923,8 @@ interface ElectronAPI {
   copyPngToClipboard: (
     params: import('../shared/pngClipboard').CopyPngToClipboardParams,
   ) => Promise<void>;
+
+  readImageFromClipboard?: () => Promise<ArrayBuffer | null>;
 
   /** Copy text to the local clipboard; rejects unless it reads back intact. */
   copyTextToClipboard: (

@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { compilationPlan } from '../../codeql/build-jvm.mjs';
+import { createHash } from 'node:crypto';
+import { compilationPlan, kotlinCompiler, kotlinCompilerUrl, verifyKotlinCompiler } from '../../codeql/build-jvm.mjs';
 
 const sources = [
   'apps/mobile/tests/native/reanimated-exit/SubtreeRemovalTest.java',
@@ -30,4 +31,16 @@ test('CodeQL rejects unmapped sources and incomplete checkouts', () => {
   assert.throws(() => compilationPlan([...sources, 'new/Unmapped.kt']), /Unmapped\.kt/);
   assert.throws(() => compilationPlan(sources.slice(1)), /Incomplete JVM/);
   assert.throws(() => compilationPlan(sources.slice(0, -1)), /Incomplete JVM/);
+});
+
+test('CodeQL compiles Kotlin fixtures with the pinned compiler release', () => {
+  assert.match(kotlinCompiler.sha256, /^[0-9a-f]{64}$/);
+  assert.equal(
+    kotlinCompilerUrl(),
+    `https://github.com/JetBrains/kotlin/releases/download/v${kotlinCompiler.version}/kotlin-compiler-${kotlinCompiler.version}.zip`,
+  );
+  const archive = Buffer.from('kotlin');
+  const sha256 = createHash('sha256').update(archive).digest('hex');
+  assert.doesNotThrow(() => verifyKotlinCompiler(archive, { sha256 }));
+  assert.throws(() => verifyKotlinCompiler(Buffer.from('tampered'), { sha256 }), /checksum mismatch/);
 });

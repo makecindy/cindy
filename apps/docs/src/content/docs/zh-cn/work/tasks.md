@@ -4,6 +4,11 @@ description: "选择文件夹、使用隔离副本，并在同一任务中继续
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/renderer/features/bots/TeammatesSection.tsx"
+  - "apps/desktop/src/renderer/features/bots/useRemoteBots.ts"
+  - "apps/desktop/src/renderer/features/bots/remoteBotRoster.ts"
+  - "apps/desktop/src/main/localDb/ipc/botRemoteResourceProvider.ts"
+  - "apps/desktop/src/main/localDb/ipc/botRemoteResourceProjection.ts"
   - "apps/desktop/src/main/worktree/projectCheckoutCore.ts"
   - "apps/desktop/src/main/worktree/checkoutAdviceCore.ts"
   - "apps/desktop/src/main/worktree/hibernateWorktreeCore.ts"
@@ -21,6 +26,7 @@ sources:
   - "apps/mobile/src/session/useNewSessionWorktreeSync.ts"
   - "apps/mobile/src/session/prepareNewSessionCreation.ts"
   - "apps/mobile/src/session/durableOutboxDelivery.ts"
+  - "apps/mobile/src/session/useSessionListActions.ts"
   - "apps/mobile/src/session/offlineInboxIntents.ts"
   - "apps/mobile/src/session/useOfflineInboxReplayNotice.ts"
   - "apps/desktop/src/renderer/components/chat/MessageStream.tsx"
@@ -43,8 +49,8 @@ sources:
   - "docs/faq.md"
   - "packages/maker-core/src/agents/claude-code/index.ts"
   - "packages/maker-core/src/agents/claude-code/translator.ts"
-verified: 2026-12-17
-verifiedRevision: d5fef109bbdf689af789861788d3b74f3d6ef02b
+verified: 2026-12-18
+verifiedRevision: 24e20519c548c6c691a2cbb6369c6b6cb0c24ee2
 ---
 
 1. 新建任务，选择包含文件的项目目录。告诉 Cindy 要改哪个文件、希望得到什么结果。
@@ -66,7 +72,9 @@ verifiedRevision: d5fef109bbdf689af789861788d3b74f3d6ef02b
 
 普通任务点 **完成** 仍按原规则归档。要继续时，打开历史任务，直接发送新消息。Cindy 会尝试恢复任务和工作区。若恢复失败，先处理恢复提示，再重试发送。
 
-手机与电脑断开连接时，你仍可在收件箱里点 **完成**。重连后，如果电脑上的任务有新进展，Cindy 会保留任务，在列表底部短暂提示。多个任务有新进展时，提示会显示总数。查看最新内容后，仍想结束任务时再点一次 **完成**。
+在手机收件箱里左滑置顶、仍绑定聊天或有自动化跟进的任务，点 **完成**。如果电脑上已有新进展，Cindy 会刷新列表，保留任务和新回复的未读标记，并在列表底部短暂提示。查看最新内容后，仍想标为已处理时，再点一次 **完成**。
+
+手机与电脑断开连接时也可以点 **完成**。重连后，Cindy 会保留有新进展的任务。多个任务有新进展时，提示会显示总数。
 
 桌面新建任务页的分支红点也会因本地分支较多而出现。**直接清理**只列出 worktree，因此列表可能为空。选择七天内不再提醒，只会隐藏当前仓库的红点。
 
@@ -142,3 +150,7 @@ verifiedRevision: d5fef109bbdf689af789861788d3b74f3d6ef02b
 - 项目文件夹以外的内容、正在运行的进程和服务，以及原电脑上的登录状态和设置都不会带走。
 - 两台电脑都需要开启远程控制，并更新到支持此功能的 Cindy 版本。来自飞书对话的任务暂不能移动。
 - 移动失败时，任务仍留在原电脑，可以照常使用或重试。在手机上打开已移走的任务，输入框会提示它已在另一台电脑继续。
+
+## 置顶伙伴
+
+在桌面左侧的伙伴列表，右键点击伙伴并选择 **置顶**。本机和另一台电脑上的伙伴都可以置顶，其他同账号设备会在连上伙伴所在的电脑后显示相同的状态。在任意已连接的设备取消置顶，其他设备也会更新。

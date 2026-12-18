@@ -6,6 +6,7 @@ import {
 } from "../remoteDesktop";
 import {
   handoffWindowCapabilities,
+  isRemoteDesktopPrivacyStartUnsupported,
   liveScreenCapabilities,
   remoteDesktopFailureKey,
   RemoteDesktopViewerSession,
@@ -76,13 +77,50 @@ it.each([{}, { resume: true }, { takeover: true }])(
 );
 
 it.each([
-  { privacyScreen: false }, { privacyScreenOnStart: undefined },
-  { autoControl: false }, { canControl: false },
-])("never starts an unprotected fallback when capabilities change %o", async (change) => {
+  [{ privacyScreen: false }, false],
+  [{ privacyScreen: false, privacyScreenOnStart: false }, false],
+  [{ privacyScreen: undefined, privacyScreenOnStart: false }, false],
+  [{ privacyScreenOnStart: undefined }, true],
+  [{ privacyScreenOnStart: false }, true],
+  [{ autoControl: false }, false],
+  [{ autoControl: false, privacyScreenOnStart: false }, false],
+  [{ autoControl: undefined, privacyScreenOnStart: false }, false],
+  [{ canControl: false }, false],
+  [{ privacyScreenOnStart: false, canControl: false }, false],
+  [{ privacyScreenOnStart: false, displays: [] }, false],
+  [
+    {
+      privacyScreenOnStart: false,
+      permissions: { screenRecording: "missing" as const, accessibility: "granted" as const },
+    },
+    false,
+  ],
+  [{ platform: "linux", privacyScreenOnStart: false }, false],
+])("never starts an unprotected fallback when capabilities change %o", async (change, unsupported) => {
   const { session, send } = setup({ ...caps, ...change });
-  await expect(session.connect(options)).rejects.toThrow("DESKTOP_PRIVACY_UNAVAILABLE");
+  const caught = await session.connect(options).catch((error) => error);
+  expect(caught).toBeInstanceOf(Error);
+  expect((caught as Error).message).toBe("DESKTOP_PRIVACY_UNAVAILABLE");
+  expect(isRemoteDesktopPrivacyStartUnsupported(caught)).toBe(unsupported);
   expect(send).toHaveBeenCalledTimes(1);
   expect(session.lease).toBeNull();
+});
+
+it("does not mark preference errors or unconfirmed starts as unsupported", async () => {
+  const { session: prefSession } = setup({ ...caps, privacyScreenOnStart: false });
+  const prefError = await prefSession
+    .connect({
+      ...options,
+      requirePrivacy: () => {
+        throw new Error("DESKTOP_PRIVACY_UNAVAILABLE");
+      },
+    })
+    .catch((error) => error);
+  expect(isRemoteDesktopPrivacyStartUnsupported(prefError)).toBe(false);
+
+  const { session: startSession } = setup(caps, () => ({ ...confirmed, privacyActive: false }));
+  const startError = await startSession.connect(options).catch((error) => error);
+  expect(isRemoteDesktopPrivacyStartUnsupported(startError)).toBe(false);
 });
 
 it.each([

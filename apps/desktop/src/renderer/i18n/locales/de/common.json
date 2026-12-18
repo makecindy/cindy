@@ -1496,6 +1496,8 @@
     "privacyActive": "Der Sichtschutz ist aktiv. Klickt jemand am Computer oder drückt eine Taste, wird zuerst gefragt, ob die Verbindung getrennt werden soll.",
     "privacyStarting": "Sichtschutz wird aktiviert",
     "privacyStartFailed": "Die Abdeckung aller Bildschirme wurde nicht bestätigt. Die Verbindung wurde beendet. Prüfe Version und Berechtigungen des entfernten Computers.",
+    "privacyStartUnsupported": "Dieser Computer unterstützt das Aktivieren des Sichtschutzes vor der Verbindung noch nicht. Verbindung beendet.",
+    "privacyConnectWithoutHint": "Trenne die Verbindung, wenn der Bildschirm vor Ort verdeckt bleiben soll. Ohne Sichtschutz bleibt der Bildschirm des entfernten Computers vor Ort sichtbar.",
     "privacyStartTimeout": "Zeitüberschreitung beim Bestätigen des Sichtschutzes. Die Verbindung wurde beendet.",
     "connectWithoutPrivacy": "Sichtschutz ausschalten und verbinden",
     "privacyFailed": "Der Sichtschutz konnte nicht aktiviert werden. Der Bildschirm des Computers ist möglicherweise noch sichtbar.",
@@ -5402,7 +5404,7 @@
           "not-found": "Modell nicht gefunden. Prüfe den Bibliotheksnamen oder Link.",
           "unauthorized": "Zum Herunterladen dieses Modells musst du dich bei Hugging Face anmelden.",
           "refused": "Der lokale Modelldienst ist nicht erreichbar. Stelle sicher, dass Ollama läuft.",
-          "generic": "Modell konnte nicht heruntergeladen werden"
+          "generic": "Modell konnte nicht heruntergeladen werden. Prüfe die Verbindung und den freien Speicherplatz und versuche es erneut."
         },
         "added": "Modell zu Cindy hinzugefügt",
         "status": {
@@ -14792,6 +14794,13 @@
         "reactionCount": "{{emoji}} · {{count}} Reaktionen",
         "reactionTotal": "{{emoji}} · {{count}} Reaktionen",
         "reactionWho": "{{emoji}} · {{count}} Reaktionen: {{names}}",
+        "reactionPeople_one": "{{count}} Reaktion",
+        "reactionPeople_other": "{{count}} Reaktionen",
+        "reactorsShown_one": "{{count}} Person angezeigt",
+        "reactorsShown_other": "{{count}} Personen angezeigt",
+        "reactorsRemaining_one": "und {{count}} weitere Person",
+        "reactorsRemaining_other": "und {{count}} weitere Personen",
+        "reactorsLoadFailed": "Namen konnten nicht geladen werden",
         "reactorSelf": "Du",
         "reactorFormer": "{{name}} (nicht mehr in der Gruppe)",
         "reactorsUnavailable_one": "Name für {{count}} weiteres Mitglied nicht verfügbar",
@@ -28085,7 +28094,18 @@
         "off": "Keine Reserve (0%)",
         "option": "{{percent}}% reservieren",
         "optionRecommended": "{{percent}}% reservieren (Empfohlen)",
-        "summary": "Reserve ≥{{percent}}%"
+        "summary": "Reserve ≥{{percent}}%",
+        "hintOff": "Kein Abo-Kontingent vorab zurückhalten · Nutzungsbasierte Quellen sind nicht betroffen",
+        "hintActive": "Stoppt Abo-Quellen bei ≤{{percent}}% Restkontingent · Nutzungsbasierte Quellen sind nicht betroffen",
+        "rangeError": "Ganze Zahl zwischen 0 und 99 eingeben; 100% deaktiviert alle Abo-Quellen",
+        "presetOff": "Aus",
+        "presetRecommended": "{{percent}}% Empfohlen",
+        "customBadge": "Benutzerdefiniert · {{percent}}%",
+        "decrease": "Um 1% verringern",
+        "increase": "Um 1% erhöhen",
+        "sliderAria": "Schieberegler für Mindest-Kontingentreserve",
+        "presetsAria": "Schnellauswahl für Kontingentreserve",
+        "scaleOff": "0% (Aus)"
       },
       "newRoute": "Neue Route",
       "newRouteName": "Neue Route",
@@ -28780,5 +28800,137 @@
     "routeBrowserXvfbHint": "Verwende DISPLAY {{display}}, um Headless-Browsersitzungen auf diesem virtuellen Display zu starten.",
     "routeBrowserMissing": "Kein laufender von Cindy verwalteter Browser gefunden. Starte zuerst die Browser-Automatisierung.",
     "permissionRequired": "Erteile in den Systemeinstellungen die Bedienungshilfen-Berechtigung, um Fenster ohne Fokusverlust zu verschieben."
+  },
+  "peerInbox": {
+    "messageSource": "Von Cindy von {{name}}",
+    "messageSourceUnnamed": "Eine Cindy-Nachricht",
+    "title": "Nachrichten",
+    "taskTitle": "Nachrichten von {{name}}",
+    "bell": {
+      "new": "Neue Nachrichten"
+    },
+    "list": {
+      "open": "Offen",
+      "done": "Erledigt",
+      "emptyTitle": "Noch keine Nachrichten",
+      "emptyHint": "Hier erscheinen Nachrichten von Cindy deiner Kollegen und Kontakte."
+    },
+    "summary": {
+      "ask": "Wartet auf dich",
+      "scheduled": "Wird alle {{n}} Min. bearbeitet",
+      "now": "Wird sofort bearbeitet"
+    },
+    "status": {
+      "recalled": "Vom Absender zurückgezogen",
+      "working": "Cindy kümmert sich darum",
+      "requested": "Beginnt gleich",
+      "requestedOn": "Wartet auf {{device}}",
+      "failed": "Nicht abgeschlossen. Wartet auf dich",
+      "capped": "Stundenlimit erreicht. Wartet auf dich",
+      "ask": "Wartet auf dich",
+      "scheduled": "Wartet auf die nächste Runde",
+      "now": "Wartet auf Bearbeitung",
+      "replied": "Beantwortet",
+      "noReply": "Erledigt, keine Antwort nötig",
+      "manual": "Als erledigt markiert"
+    },
+    "request": {
+      "status": "Möchte dich hinzufügen",
+      "body": "{{name}} möchte dich als Kontakt hinzufügen. Wenn du annimmst, kann Cindy dieser Person dir Nachrichten senden.",
+      "accept": "Annehmen",
+      "decline": "Ablehnen"
+    },
+    "detail": {
+      "mine": "Meine Cindy",
+      "handle": "Cindy erledigen lassen",
+      "handleOn": "Auf {{device}} bearbeiten",
+      "markDone": "Als erledigt markieren",
+      "markOpen": "Als offen markieren",
+      "openTask": "Aufgabe öffnen",
+      "recalled": "Der Absender hat diese Nachricht zurückgezogen."
+    },
+    "note": {
+      "person": "Cindy bearbeitet sie in der Aufgabe für {{name}}.",
+      "message": "Cindy öffnet für diese Nachricht eine neue Aufgabe."
+    },
+    "arrival": {
+      "label": "Bei Eingang",
+      "ask": "Ich entscheide",
+      "scheduled": "Nach Zeitplan",
+      "now": "Sofort",
+      "default": "Standard ({{value}})"
+    },
+    "settings": {
+      "title": "Nachrichteneinstellungen",
+      "receive": "Nachrichten empfangen",
+      "modeLabel": "Wohin Nachrichten gehen",
+      "device": "Bearbeitet auf",
+      "thisDevice": "Dieser Computer",
+      "otherDevice": "Ein anderer Computer",
+      "useThis": "Diesen Computer verwenden",
+      "every": "Intervall",
+      "minutes": "{{n}} Min.",
+      "cap": "Automatik-Limit pro Person",
+      "capValue": "{{n}} pro Stunde",
+      "hint": "Nur dieser Computer bearbeitet Nachrichten, und das ändert sich nur, wenn du wechselst. Was bei Eingang passiert, kannst du pro Person festlegen."
+    },
+    "mode": {
+      "person": "Eine Aufgabe pro Person",
+      "personHint": "Jede Person erhält eine eigene Aufgabe, spätere Nachrichten landen dort",
+      "message": "Eine Aufgabe pro Nachricht",
+      "messageHint": "Jede Nachricht öffnet eine eigene Aufgabe"
+    },
+    "welcome": {
+      "title": "Nachrichten aktivieren",
+      "body": "Danach kann Cindy deiner Kollegen und Kontakte dir Nachrichten senden. Sie warten auf deine Entscheidung, und nur dieser Computer bearbeitet sie.",
+      "enable": "Aktivieren",
+      "hint": "Das kannst du später oben in Nachrichten ändern."
+    },
+    "unavailable": {
+      "title": "Nachrichten sind gerade nicht verfügbar",
+      "body": "Melde dich bei deinem Cindy-Konto an, prüfe die Verbindung und versuche es erneut."
+    },
+    "people": {
+      "title": "Personen",
+      "add": "Person hinzufügen",
+      "search": "Kollegen suchen",
+      "friends": "Kontakte",
+      "pending": "Wartet auf Annahme",
+      "colleagues": "Kollegen",
+      "emptyTitle": "Noch niemand zum Anschreiben",
+      "emptyHint": "Teile deinen Kartencode oder füge den Code einer anderen Person ein.",
+      "receiving": "Empfängt Nachrichten",
+      "notReceiving": "Empfängt noch keine Nachrichten",
+      "send": "Cindy eine Nachricht senden lassen",
+      "remove": "Kontakt entfernen",
+      "removeConfirm": "Entfernen bestätigen",
+      "recent": "Zuletzt",
+      "noRecent": "Noch nichts",
+      "back": "Zurück zu Nachrichten",
+      "sendDraft": "Sende {{name}} eine Cindy-Nachricht: "
+    },
+    "add": {
+      "myCode": "Mein Kartencode",
+      "copy": "Kopieren",
+      "copied": "Kopiert",
+      "theirCode": "Kartencode der anderen Person",
+      "find": "Suchen",
+      "request": "Anfrage senden",
+      "requested": "Anfrage gesendet. Wartet auf Annahme",
+      "already": "Ihr könnt euch bereits Nachrichten senden",
+      "self": "Das ist dein eigener Kartencode",
+      "notFound": "Niemand hat diesen Kartencode",
+      "hint": "Sende diesen Code an jemanden. Nach der Anfrage nimmst du sie in Nachrichten an."
+    },
+    "error": {
+      "UNAVAILABLE": "Nachrichten sind gerade nicht verfügbar",
+      "RATE_LIMITED": "Zu viele Versuche. Versuche es später erneut",
+      "NOT_FOUND": "Das ist nicht mehr vorhanden",
+      "CONFLICT": "Das wurde bereits bearbeitet",
+      "NOT_HANDLING_DEVICE": "Dieser Computer bearbeitet die Nachrichten nicht",
+      "DEVICE_REQUIRED": "Dieser Computer kann noch keine Nachrichten bearbeiten",
+      "OFFLINE": "Keine Verbindung. Versuche es später erneut",
+      "FAILED": "Das hat nicht geklappt. Versuche es später erneut"
+    }
   }
 }

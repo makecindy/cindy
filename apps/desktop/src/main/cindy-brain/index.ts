@@ -6,6 +6,10 @@ import { clearPluginImPairingCandidates } from '../im/shared/pluginImPairingCand
 import { relocatePluginImBindings, revokeUninstalledPluginImBindings } from '../im/shared/pluginImConnectionStoreCore.js';
 import { registerEmbeddedGhostSessionFocus } from './sessionFocusIpc.js';
 import { isHostClientMode } from '../host-client-mode.js';
+import {
+  assertEmbeddedPluginPipeOwner,
+  embeddedPluginRuntimeBlockedReason,
+} from './pluginPipeOwnershipCore.js';
 import { notifyHostRosterChanged } from './hostRosterNotifications.js';
 import { confirmInWindow } from '../mainConfirmation.js';
 import { readArchiveStatusForTask } from './taskArchiveStatusCore.js';
@@ -280,7 +284,7 @@ function pluginCommand<A extends unknown[], T>(target: (e: IpcMainInvokeEvent, f
 }
 
 function ghostIdForLogicWebContents(id: number) {
-  return isCurrentPluginInteraction() ? lookupLogicGhost(id) : null;
+  return !isHostClientMode() && isCurrentPluginInteraction() ? lookupLogicGhost(id) : null;
 }
 
 async function resolveGhostPanelMedia(...args: Parameters<typeof resolvePanelMedia>) {
@@ -2965,7 +2969,9 @@ export function getGhostRuntime(): GhostRuntime {
       log,
       startBlockedReason: (id) => {
         const key = isValidPluginInstallRelId(id) ? pluginInstallStoragePart(id) : id;
-        return libraryRestartRequiredReason(key) ?? pluginRetirement.admit(key);
+        return embeddedPluginRuntimeBlockedReason(isHostClientMode())
+          ?? libraryRestartRequiredReason(key)
+          ?? pluginRetirement.admit(key);
       },
       onFused: (id) => log.warn('ghost fused after repeated crashes', { id }),
       onStateChanged: (id, state) => {
@@ -10621,8 +10627,8 @@ export function registerGhostIpc(
   app.on('before-quit', () => {
     ghostIdleReaperSingleton?.dispose();
     hostToolPollGuardSingleton?.clear();
-    runtime.destroyAll();
-    getGhostNodeRuntimeBroker().destroyAll();
+    runtimeSingleton?.destroyAll();
+    nodeRuntimeBrokerSingleton?.destroyAll();
     changeChecksSingleton?.dispose();
     void getGhostBrowserExtensionSlot().dispose();
   });
@@ -10829,8 +10835,11 @@ export function registerGhostIpc(
         : 'completed';
   };
 
-  ipcMain.handle('ghost-pipe:ping', event => pingPluginLogic(ghostIdForLogicWebContents(event.sender.id),
-    requireGhostAvailableForActiveSession, id => nativePluginUi.consumers(id)));
+  ipcMain.handle('ghost-pipe:ping', event => {
+    assertEmbeddedPluginPipeOwner(isHostClientMode());
+    return pingPluginLogic(ghostIdForLogicWebContents(event.sender.id),
+      requireGhostAvailableForActiveSession, id => nativePluginUi.consumers(id));
+  });
   const executionPipe = createGhostExecutionPipe({
     dispatcher: () => getGhostPipeDispatcher(),
     fetch: (id, payload) => getGhostNetworkSlot().handleFetchRequest(id, payload),
@@ -10854,6 +10863,7 @@ export function registerGhostIpc(
   });
   registerPluginInteraction(event => ghostIdForLogicWebContents(event.sender.id) ?? undefined, ipcMain => {
   ipcMain.handle('ghost-pipe:send', async (event, payload: unknown) => {
+    assertEmbeddedPluginPipeOwner(isHostClientMode());
     const id = ghostIdForLogicWebContents(event.sender.id);
     if (!id) throwIpcError('PERMISSION_DENIED', '非意识电子脑上下文');
     requireGhostAvailableForActiveSession(id);
