@@ -24546,8 +24546,26 @@
       }
     },
     "teamView": {
+      "existingEdit": {
+        "title": "修舊成員",
+        "details": "成員詳情",
+        "unsaved": "未存",
+        "readOnly": "可閱",
+        "readOnlyHint": "未得成員所在之機，或其機 Cindy 尚不能修。",
+        "companionHint": "此僅修團隊之錄，同伴檔名與主談仍舊。",
+        "unsavedMember": "「{{name}}」之改尚未存。",
+        "finishBeforeAdding": "請先存或棄「{{name}}」之更改，再添新員。",
+        "leaveHint": "「{{name}}」之更改未存，何以處之？",
+        "continue": "續修",
+        "discard": "棄改",
+        "save": "保存更改",
+        "fixed": "既立不可更改",
+        "worktree": "Worktree",
+        "pending": "待添",
+        "editAction": "修成員"
+      },
       "returnToCanvas": "返回畫布",
-      "appendTitle": "為團隊增員",
+      "appendTitle": "團隊之員",
       "alreadyOnTeam": "已在團隊",
       "existingCount_other": "已有 {{count}} 人",
       "appendCount_other": "待增 {{count}} 人",

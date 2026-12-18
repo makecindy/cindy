@@ -2,6 +2,7 @@
 import { act, createElement as el } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import * as videoDownloads from '@/device-link/peerVideoDownload';
 import { VideoDownloadButton } from '@/session/VideoDownloadButton';
 const h = vi.hoisted(() => ({ download: vi.fn(), share: vi.fn(), alert: vi.fn(), generation: 0, focused: true }));
 vi.mock('expo-router', () => ({ useIsFocused: () => h.focused }));
@@ -94,4 +95,20 @@ it('downloads the original while playing a preview and releases the stream on fa
   expect(h.download).toHaveBeenCalledWith('http://127.0.0.1/original', 'video/mp4', 'video.mp4', expect.any(AbortSignal), expect.any(Function));
   expect(release).toHaveBeenCalledOnce();
   expect(h.share).not.toHaveBeenCalled();
+});
+
+it('uses the original video cache to fill a download while showing a preview', async () => {
+  const release = vi.fn();
+  const original = 'http://127.0.0.1/original';
+  const resolveOriginal = vi.fn(async () => ({ url: original, release }));
+  const fill = vi.fn(async () => 'file:///share/full.mp4');
+  const lookup = vi.spyOn(videoDownloads, 'peerVideoDownload').mockImplementation(uri => uri === original ? fill : undefined);
+  try {
+    act(() => root.render(el(VideoDownloadButton, { source: 'http://127.0.0.1/preview', mimeType: 'video/mp4', resolveOriginal })));
+    await click();
+    expect(fill).toHaveBeenCalledOnce();
+    expect(h.share).toHaveBeenCalledWith('file:///share/full.mp4', { mimeType: 'video/mp4' });
+    expect(h.download).not.toHaveBeenCalled();
+    expect(release).toHaveBeenCalledOnce();
+  } finally { lookup.mockRestore(); }
 });

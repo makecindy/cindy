@@ -42,7 +42,8 @@ function createPlayer() {
 
 vi.mock('@/debug/structuredDiagnosticEvents', () => ({ recordMobileHealth: h.health }));
 vi.mock('react-native', () => {
-  const box = ({ children, testID }: any) => el('div', { 'data-testid': testID }, children);
+  const box = ({ children, testID, accessible, accessibilityLabel, accessibilityRole }: any) =>
+    el('div', { 'data-testid': testID, 'aria-label': accessible ? accessibilityLabel : undefined, role: accessibilityRole }, children);
   return {
     AppState: {
       get currentState() { return h.appState; },
@@ -56,7 +57,7 @@ vi.mock('react-native', () => {
     useWindowDimensions: () => h.dimensions,
     Pressable: ({ onPress, accessibilityLabel, children, disabled }: any) =>
       el('button', { onClick: onPress, 'aria-label': accessibilityLabel, disabled }, children),
-    ActivityIndicator: () => null,
+    ActivityIndicator: () => el('i', { 'data-testid': 'spinner' }),
     StyleSheet: { create: (value: unknown) => value, absoluteFill: {}, hairlineWidth: 1 },
   };
 });
@@ -425,19 +426,19 @@ describe('NativeVideoPlayer', () => {
     expect(starts[0][3]).toMatchObject({ tapToPlayingMs: 530, elapsedMs: 930 });
   });
 
-  it('stops sampling a hidden buffering video and samples immediately on return', () => {
+  it('hides the buffering indicator while off screen and delays it again on return', () => {
     const player = render({ visible: true });
-    player.duration = 100;
-    player.bufferedPosition = 25;
     act(() => player.emit('statusChange', { status: 'loading' }));
     act(() => vi.advanceTimersByTime(3000));
-    expect(hint()?.textContent).toContain('25');
+    expect(hint()).not.toBeNull();
     render({ visible: false });
-    player.bufferedPosition = 75;
+    expect(hint()).toBeNull();
     act(() => vi.advanceTimersByTime(3000));
     expect(vi.getTimerCount()).toBe(0);
     render({ visible: true });
-    expect(hint()?.textContent).toContain('75');
+    expect(hint()).toBeNull();
+    act(() => vi.advanceTimersByTime(400));
+    expect(hint()).not.toBeNull();
   });
 
   it('starts inline playback only after an explicit play action on a visible message', () => {
@@ -452,27 +453,30 @@ describe('NativeVideoPlayer', () => {
     render({ visible: true, autoPlay: true });
     expect(player.play).toHaveBeenCalledOnce();
   });
-  it('shows buffered percent only after a sustained loading state and hides it on resume', () => {
+  it('shows only an accessible spinner on sustained loading without polling buffered position', () => {
     const player = render({ visible: true });
     player.duration = 100;
-    player.bufferedPosition = 42.7;
+    const bufferedPosition = vi.fn(() => 42.7);
+    Object.defineProperty(player, 'bufferedPosition', { get: bufferedPosition });
     act(() => player.emit('statusChange', { status: 'loading' }));
     act(() => vi.advanceTimersByTime(399));
     expect(hint()).toBeNull();
     act(() => vi.advanceTimersByTime(1));
-    expect(hint()?.textContent).toBe('files.preview.videoBufferingPercent:42');
-
-    player.bufferedPosition = 80;
-    act(() => vi.advanceTimersByTime(500));
-    expect(hint()?.textContent).toBe('files.preview.videoBufferingPercent:80');
+    expect(hint()?.querySelectorAll('[data-testid="spinner"]')).toHaveLength(1);
+    expect(hint()?.getAttribute('role')).toBe('progressbar');
+    expect(hint()?.getAttribute('aria-label')).toBe('files.preview.videoBuffering');
+    expect(hint()?.textContent).toBe('');
+    act(() => vi.advanceTimersByTime(3000));
+    expect(bufferedPosition).not.toHaveBeenCalled();
+    expect(vi.getTimerCount()).toBe(0);
 
     act(() => player.emit('statusChange', { status: 'readyToPlay' }));
     expect(hint()).toBeNull();
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it('ignores brief loading blips and shows a plain hint before duration is known', () => {
-    const player = render({ visible: true });
+  it('ignores brief loading blips and shows a spinner in preview before duration is known', () => {
+    const player = render({ visible: true, preview: { onControlsVisible: vi.fn() } });
     act(() => player.emit('statusChange', { status: 'loading' }));
     act(() => vi.advanceTimersByTime(200));
     act(() => player.emit('statusChange', { status: 'readyToPlay' }));
@@ -481,7 +485,8 @@ describe('NativeVideoPlayer', () => {
 
     act(() => player.emit('statusChange', { status: 'loading' }));
     act(() => vi.advanceTimersByTime(400));
-    expect(hint()?.textContent).toBe('files.preview.videoBuffering');
+    expect(hint()?.getAttribute('aria-label')).toBe('files.preview.videoBuffering');
+    expect(hint()?.textContent).toBe('');
   });
 
   it('pauses once when the page becomes hidden and does not resume when shown again', () => {
@@ -503,7 +508,7 @@ describe('NativeVideoPlayer', () => {
   it('clears pending timers on unmount', () => {
     const player = render({ visible: true });
     act(() => player.emit('statusChange', { status: 'loading' }));
-    act(() => vi.advanceTimersByTime(400));
+    act(() => vi.advanceTimersByTime(399));
     act(() => root.unmount());
     expect(vi.getTimerCount()).toBe(0);
     root = createRoot(container);

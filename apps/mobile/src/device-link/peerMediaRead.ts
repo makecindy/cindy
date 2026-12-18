@@ -12,7 +12,7 @@ import { peerStreamPath } from './peerFileRegistry';
 import { mobileDebugLog } from '@/debug/mobileDebugLog';
 
 export interface FastMediaRead {
-  (start: number, end: number, signal?: AbortSignal, progress?: (loaded: number) => void): Promise<Uint8Array | null>;
+  (start: number, end: number, signal?: AbortSignal, progress?: (loaded: number) => void, background?: boolean): Promise<Uint8Array | null>;
   close(): void;
 }
 
@@ -48,14 +48,14 @@ export function createPlaybackReader(
     assertFileReadActive(signal);
     if (closed || !current()) throw new Error('FILE_PEER_CANCELLED');
   };
-  const load = (start: number, ahead = false, probe = false) => {
+  const load = (start: number, purpose: 'play' | 'ahead' | 'download', probe = false) => {
     const existing = blocks.get(start);
     if (existing) return existing;
     const controller = new AbortController();
     const end = Math.min(start + BLOCK, size) - 1;
     const sample = window;
     const { path, limit } = sample;
-    const background = path === 'relay' ? ahead : undefined;
+    const background = path === 'relay' ? purpose !== 'play' : undefined;
     const hit = replay.get(start);
     if (hit) { replay.delete(start); replay.set(start, hit); }
     const dispatched = probe && path === 'relay' ? () => {
@@ -73,18 +73,18 @@ export function createPlaybackReader(
         }
         const data = decodeBlock(result, start, end - start + 1);
         const ms = Date.now() - started;
-        if (sample === window && data.length === BLOCK && peerStreamPath(device) === path) {
+        if (purpose !== 'download' && sample === window && data.length === BLOCK && peerStreamPath(device) === path) {
           sample.observe(ms, background);
           if (path === 'relay') measure(data.length, started, started + ms);
         }
-        if (replay.size >= 12) {
+        if (purpose !== 'download' && replay.size >= 12) {
           for (const offset of replay.keys()) {
             if (offset < prefix.length + 2 * BLOCK || offset + BLOCK >= size) continue;
             replay.delete(offset);
             break;
           }
         }
-        replay.set(start, data);
+        if (purpose !== 'download') replay.set(start, data);
         cache?.write(start, data);
         mobileDebugLog('debug', 'files', 'playback block', {
           trace, path, size: data.length, offset: start, ms, limit, quality: prepared.playbackPreview ?? 'original',
@@ -110,7 +110,7 @@ export function createPlaybackReader(
       block.controller.abort();
     }
   };
-  const read: FastMediaRead = async (start, end, signal, progress) => {
+  const read: FastMediaRead = async (start, end, signal, progress, background) => {
     check(signal);
     if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || end < start ||
         end >= size || end - start >= FILE_PEER_RANGE_BYTES) throw new Error('FILE_PEER_RANGE');
@@ -125,8 +125,8 @@ export function createPlaybackReader(
       const path = peerStreamPath(device);
       if (path !== window.path) { window = createMediaReadWindow(path); measure = playbackRateSampler(device); }
       const { limit } = window;
-      trim(offset);
-      const entry = load(offset, false, end - cursor < 32 * 1024);
+      if (!background) trim(offset);
+      const entry = load(offset, background ? 'download' : 'play', !background && end - cursor < 32 * 1024);
       entry.readers++;
       const cancel = () => {
         if (entry.readers === 1 && !probes.has(offset) && blocks.get(offset) === entry) {
@@ -136,8 +136,8 @@ export function createPlaybackReader(
       };
       signal?.addEventListener('abort', cancel, { once: true });
       try {
-        if (cursor === offset && end - cursor + 1 >= BLOCK) {
-          for (let i = 1; i < limit && offset + i * BLOCK < size && blocks.size < limit; i++) load(offset + i * BLOCK, true);
+        if (!background && cursor === offset && end - cursor + 1 >= BLOCK) {
+          for (let i = 1; i < limit && offset + i * BLOCK < size && blocks.size < limit; i++) load(offset + i * BLOCK, 'ahead');
         }
         const block = await entry.bytes;
         check(signal);
@@ -149,6 +149,7 @@ export function createPlaybackReader(
       } finally {
         signal?.removeEventListener('abort', cancel);
         entry.readers--;
+        if (background && !entry.readers && blocks.get(offset) === entry) blocks.delete(offset);
       }
     }
     return result;

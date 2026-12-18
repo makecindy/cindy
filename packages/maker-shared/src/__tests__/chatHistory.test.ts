@@ -853,6 +853,7 @@ describe('durable chat history', () => {
     f.api.mockResolvedValueOnce({ room: { id: 'room', kind: 'group' }, messages: [f.message('9')], reads: [], cursor: '10' });
     await cache.snapshot('room');
     expect(deltas.at(-1)).toEqual({ fullReplace: true, upsertedIds: [], removedIds: [] });
+    expect(cache.cachedRooms()).toEqual(['room']);
 
     await cache.receive('room', { cursor: '11', changes: [{ type: 'message.created', data: { message: f.message('11') } }] }, '10');
     expect(deltas.at(-1)).toEqual({ fullReplace: false, upsertedIds: ['11'], removedIds: [] });

@@ -207,3 +207,18 @@ it('allows the next seek request to share a short range once it has been sent', 
     expect(await next).toHaveLength(81);
   } finally { read.close(); off(); }
 });
+
+it('keeps download cache fills in the background without prefetching or cancelling playback reads', async () => {
+  const { first, reply } = sample(10);
+  const off = installPeerStreamTransport(() => true, () => 'relay');
+  const fetch = vi.fn(async ({ start, end }: FilePeerRange, _signal: AbortSignal, _background?: boolean) => reply(start, end));
+  const read = createPlaybackReader('mac', first, 1, () => true, fetch)!;
+  try {
+    await read(HEAD, HEAD + BLOCK - 1);
+    await read(HEAD + 7 * BLOCK, HEAD + 8 * BLOCK - 1, undefined, undefined, true);
+    expect(fetch.mock.calls.map(([range, , background]) => [range.start, background])).toEqual([
+      [HEAD, false], [HEAD + BLOCK, true], [HEAD + 7 * BLOCK, true],
+    ]);
+    expect(fetch.mock.calls[1][1].aborted).toBe(false);
+  } finally { read.close(); off(); }
+});
