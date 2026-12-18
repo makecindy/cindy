@@ -1587,6 +1587,7 @@
     },
     "lockOnExitHintPrivacy": "終了時にプライバシースクリーンを表示し、AI は作業を続けられます。パソコンに触れるとロックされます。",
     "lockedEnablePrivacyHint": "離席中もこのパソコンを AI に使わせるには、このパソコンの「設定 → 一般 → 離席中」でプライバシースクリーンをオンにしてください。",
+    "standbyDragHint": "{{app}} が表示されない場合は、ガイドまたは Finder からシステム設定の権限リストにドラッグし、スイッチをオンにしてください。",
     "revealCurrentApp": "{{app}} を Finder に表示",
     "openPermissionInNewWindow": "新しいウインドウで開く"
   },

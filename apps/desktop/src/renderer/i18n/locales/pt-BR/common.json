@@ -1619,6 +1619,7 @@
     },
     "lockOnExitHintPrivacy": "Mostra a tela de privacidade ao sair, para a IA continuar trabalhando; tocar no computador o bloqueia.",
     "lockedEnablePrivacyHint": "Para a IA continuar usando este computador enquanto você está fora, ative a tela de privacidade nas Configurações dele → Geral → Quando você está fora.",
+    "standbyDragHint": "Se {{app}} não aparecer, arraste o app do guia flutuante ou do Finder para a lista de permissões nos Ajustes do Sistema e ative-o.",
     "revealCurrentApp": "Mostrar {{app}} no Finder",
     "openPermissionInNewWindow": "Abrir em outra janela"
   },
