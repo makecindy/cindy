@@ -10,6 +10,7 @@ import { desktopClientBuildEnv } from '../../../scripts/shared/client-endpoint-b
 import { tarExecutable } from '../../../scripts/shared/packaged-env.mts';
 import { verifyPackagedReviewPdf } from './host-package-pdf.ts';
 import { HOST_PACKAGE_RENDERER_CONFIG } from './host-package-inputs.ts';
+import { assertPackagedTreeObserver } from './host-package-tree-observer.ts';
 
 const repo = fileURLToPath(new URL('../../..', import.meta.url));
 const host = path.join(repo, 'apps/host');
@@ -201,6 +202,7 @@ async function checkRelease(dir: string, region: Region, probe = probeWindowsJob
   } else {
     await assert.rejects(lstat(jobAddon), { code: 'ENOENT' });
   }
+  await assertPackagedTreeObserver(dir, process.platform, process.arch);
   return release;
 }
 

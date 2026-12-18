@@ -52,9 +52,8 @@ import {
   handleStructuredListBackspace,
   handleComposerListEnter,
   handleComposerListTab,
+  handleComposerTextPaste,
   hasTrailingPlainListParagraph,
-  isTopLevelBlockSelection,
-  isTrailingEmptyTopLevelParagraph,
   promoteTrailingPlainListParagraph,
 } from './ComposerListNodes';
 import { WindowsSelectionReplacement } from './WindowsSelectionReplacement';
@@ -423,10 +422,10 @@ import { createComposerFrameScheduler } from './composerFrameScheduler';
 import {
   serializeEditorContent,
   serializeEditorSlice,
+  transformComposerCopiedSlice,
   type SerializedComposerContent,
 } from './composerContentSerialization';
 import {
-  composerDocumentContainsList,
   normalizeComposerDocumentJSON,
   plainTextToComposerDocument,
 } from '@/lib/composerListDocument';
@@ -2036,6 +2035,7 @@ export function ChatInput({
       ComposerEscapePassthrough,
     ],
     editorProps: {
+      transformCopied: transformComposerCopiedSlice,
       clipboardTextSerializer: (slice) => serializeEditorSlice(editorRef.current, slice),
       handleTextInput: (view, from, _to, text) => {
         markComposerTypingActivity();
@@ -2170,38 +2170,6 @@ export function ChatInput({
         const segments = text
           ? segmentPastedContent(text, { workingDir: workingDirRef.current })
           : null;
-        if (text && !segments) {
-          const normalizedPaste = plainTextToComposerDocument(text);
-          const { state } = view;
-          const { $from } = state.selection;
-          const pasteIntoTrailingEmptyLine = isTrailingEmptyTopLevelParagraph(view);
-          const pasteIntoBlockSelection = isTopLevelBlockSelection(view);
-
-          if (
-            composerDocumentContainsList(normalizedPaste) &&
-            (pasteIntoTrailingEmptyLine || pasteIntoBlockSelection)
-          ) {
-            event.preventDefault();
-            const paragraphPosition = $from.before(1);
-            const replacement = (normalizedPaste.content ?? []).map((node) =>
-              state.schema.nodeFromJSON(node),
-            );
-            if (pasteIntoTrailingEmptyLine && $from.parent.content.size > 0) {
-              replacement.unshift(state.schema.nodes.paragraph.create());
-            }
-            const fragment = Fragment.from(replacement);
-            const tr = pasteIntoTrailingEmptyLine
-              ? state.tr.replaceWith(
-                  paragraphPosition,
-                  paragraphPosition + $from.parent.nodeSize,
-                  fragment,
-                )
-              : state.tr.replaceSelection(new Slice(fragment, 0, 0));
-            if (pasteIntoTrailingEmptyLine) tr.setSelection(TextSelection.atEnd(tr.doc));
-            view.dispatch(tr.scrollIntoView());
-            return true;
-          }
-        }
         if (segments) {
           event.preventDefault();
           const { state } = view;
@@ -2264,12 +2232,7 @@ export function ChatInput({
           }
           return true;
         }
-        if (html && text) {
-          event.preventDefault();
-          view.dispatch(view.state.tr.insertText(text));
-          return true;
-        }
-        return false;
+        return text ? handleComposerTextPaste(view, text, html, slice) : false;
       },
       handleDrop(_view, event) {
         if (event.dataTransfer?.getData(SESSION_LINK_DROP_MIME).trim()) {

@@ -4171,6 +4171,40 @@ describe('computer mcp integration', () => {
     expect(mcpCloseMock).toHaveBeenCalledTimes(1);
   });
 
+  it('binds zoom to its window screenshot session across concurrent tasks and reconnects', async () => {
+    const window = { pid: 123, window_id: 7 };
+    const bounds = { ...window, x1: 1, y1: 2, x2: 30, y2: 40 };
+    const coords = Object.fromEntries(Object.keys(bounds).map(key => [key, { type: 'number' }]));
+    const a = { sessionId: 'zoom-a' };
+    const b = { sessionId: 'zoom-b' };
+    mcpListToolsMock.mockResolvedValue({ tools: [
+      { name: 'get_window_state', inputSchema: { type: 'object', properties: { session: {}, include_screenshot: {} } } },
+      { name: 'zoom', inputSchema: { type: 'object', additionalProperties: false, properties: { ...coords, session: {} } } },
+    ] });
+    mcpCallToolMock.mockImplementation(async () => ({ structuredContent: { ok: true } }));
+    const read = (context: typeof a) => callComputerDriverTool('get_window_state', { ...window, include_screenshot: true }, context);
+    await read(a);
+    await read(b);
+    await callComputerDriverTool('zoom', bounds, a);
+    await callComputerDriverTool('zoom', bounds, b);
+    await cleanupComputerDriverSession(a.sessionId);
+    await read(a);
+    await callComputerDriverTool('zoom', bounds, a);
+    const sessions = (name: string) => mcpCallToolMock.mock.calls
+      .filter(([request]) => request.name === name)
+      .map(([request]) => request.arguments.session);
+    const reads = sessions('get_window_state');
+    expectDriverSessionGenerations([reads[0], reads[2]], a.sessionId, [0, 1]);
+    expectDriverSessionGenerations([reads[1]], b.sessionId, [0]);
+    expect(sessions('zoom')).toEqual(reads);
+
+    mcpListToolsMock.mockResolvedValue({ tools: [{
+      name: 'zoom', inputSchema: { type: 'object', additionalProperties: false, properties: coords },
+    }] });
+    await callComputerDriverTool('zoom', bounds, { sessionId: 'legacy-zoom' });
+    expect(mcpCallToolMock.mock.lastCall?.[0].arguments).toEqual(bounds);
+  });
+
   it('does not reuse a driver session id after explicit session cleanup', async () => {
     mcpCallToolMock
       .mockResolvedValueOnce({ content: [{ type: 'text', text: '{"ok":true,"windows":[]}' }] })
@@ -4236,6 +4270,7 @@ describe('computer mcp integration', () => {
     { failure: 'permission denied', stdout: '{"error":"permission"}', detail: 'INPUT_HANDOFF_SECURE_PROBE_FAILED: permission' },
     { failure: 'locked screen', stdout: '{"error":"locked"}', detail: 'INPUT_HANDOFF_SECURE_PROBE_FAILED: locked' },
     { failure: 'target gone', stdout: '{"error":"target_gone"}', detail: 'INPUT_HANDOFF_SECURE_PROBE_FAILED: target_gone' },
+    { failure: 'unresolved AX target', stdout: '{"error":"unavailable"}', detail: 'INPUT_HANDOFF_SECURE_PROBE_FAILED: unavailable' },
     { failure: 'non-boolean verdict', stdout: '{"secure":"false"}', detail: 'INPUT_HANDOFF_SECURE_PROBE_INVALID_RESPONSE' },
   ])('refuses paste when the desktop secure-field probe returns $failure', async ({ detail, ...reply }) => {
     setPlatform('darwin');
