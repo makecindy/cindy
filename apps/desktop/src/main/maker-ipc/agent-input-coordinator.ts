@@ -4890,7 +4890,6 @@ export class AgentInputCoordinator {
           ? 'bot-capability-refresh-head-moved'
           : 'queue-moved');
     } else if (previousDispatchHead !== this.queueDispatchHead(state)) {
-      // Paused rows are skipped, so the next row to send can change while row 0 stays put.
       this.scheduleDrain(sessionId, 'queue-moved');
     }
     if (
