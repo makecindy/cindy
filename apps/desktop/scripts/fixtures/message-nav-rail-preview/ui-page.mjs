@@ -31,7 +31,14 @@ export default {
       await list.waitFor();
       assert.equal(await list.getAttribute('data-scrollable'), 'true');
       assert.equal(await page.locator('nav').getByText('⋯', { exact: true }).count(), 0);
-      assert.equal(await ticks.count(), 60);
+      const mountedCount = await ticks.count();
+      assert.ok(mountedCount > 0 && mountedCount < 60, `expected virtualized window (< 60), got ${mountedCount}`);
+      const trackHeight = await list.evaluate(el => el.scrollHeight);
+      assert.equal(trackHeight, 60 * 9);
+      await list.evaluate(el => { el.scrollTop = el.scrollHeight; });
+      await page.locator('[data-message-nav-index="59"]').waitFor();
+      await list.evaluate(el => { el.scrollTop = 0; });
+      await page.locator('[data-message-nav-index="0"]').waitFor();
       const listBox = await list.boundingBox();
       assert.ok(listBox && listBox.height < 420 * 0.8);
       const ticksBefore = await positions();

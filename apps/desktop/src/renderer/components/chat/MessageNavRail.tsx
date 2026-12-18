@@ -202,6 +202,7 @@ export const MessageNavRail = memo(function MessageNavRail({
   const [hoveredId, setHoveredId] = useState<string | null>(null);
   const [focusedId, setFocusedId] = useState<string | null>(null);
   const [scrubId, setScrubId] = useState<string | null>(null);
+  const [scrubOriginId, setScrubOriginId] = useState<string | null>(null);
   const [previewReady, setPreviewReady] = useState(false);
   const [hasRoom, setHasRoom] = useState(false);
   const [availHeight, setAvailHeight] = useState(0);
@@ -224,6 +225,7 @@ export const MessageNavRail = memo(function MessageNavRail({
   const railRef = useRef<HTMLElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
   const initialScrollDoneRef = useRef(false);
+  const lastFollowedActiveIdRef = useRef<string | null>(null);
   const prevTopAnchorRef = useRef<{ firstId: string; length: number } | null>(null);
   const scrubRef = useRef<{
     pointerId: number;
@@ -293,6 +295,7 @@ export const MessageNavRail = memo(function MessageNavRail({
     pointerYRef.current = null;
     previewWarmRef.current = false;
     initialScrollDoneRef.current = false;
+    lastFollowedActiveIdRef.current = null;
     prevTopAnchorRef.current = null;
     setActiveId(null);
     setVisibleRange(null);
@@ -300,6 +303,7 @@ export const MessageNavRail = memo(function MessageNavRail({
     setHoveredId(null);
     setFocusedId(null);
     setScrubId(null);
+    setScrubOriginId(null);
     setPreviewReady(false);
     setListScrollTop(0);
     setEdgeFade({ top: false, bottom: false });
@@ -521,9 +525,13 @@ export const MessageNavRail = memo(function MessageNavRail({
     }
     const list = listRef.current;
     if (!list) return;
+    const activeTargetId = activeIndex !== null ? (entries[activeIndex]?.id ?? null) : null;
+    const activeTargetChanged =
+      activeTargetId !== null && activeTargetId !== lastFollowedActiveIdRef.current;
     if (
       activeIndex !== null &&
-      (!initialScrollDoneRef.current || (!hoveringRef.current && !scrubRef.current))
+      (!initialScrollDoneRef.current ||
+        (activeTargetChanged && !hoveringRef.current && !scrubRef.current))
     ) {
       const itemTop = activeIndex * layout.pitchPx;
       const itemBottom = itemTop + layout.pitchPx;
@@ -544,6 +552,7 @@ export const MessageNavRail = memo(function MessageNavRail({
           Math.max(0, itemBottom - viewHeight + ACTIVE_SCROLL_MARGIN_PX),
         );
       }
+      lastFollowedActiveIdRef.current = activeTargetId;
       if (nextScrollTop !== list.scrollTop) {
         list.scrollTop = nextScrollTop;
         setListScrollTop(nextScrollTop);
@@ -558,7 +567,7 @@ export const MessageNavRail = memo(function MessageNavRail({
     layout.maxHeightPx,
     layout.totalHeightPx,
     activeIndex,
-    entries.length,
+    entries,
     hasMoreOlder,
     maybeLoadOlderNearTop,
     syncEdgeFade,
@@ -706,6 +715,7 @@ export const MessageNavRail = memo(function MessageNavRail({
       suppressClickRef.current = commitAndSuppressClick && scrub.moved;
       scrubRef.current = null;
       setScrubId(null);
+      setScrubOriginId(null);
       if (deferredClientId !== null) {
         const currentIdx = measureIndexRef.current.idToIndex.get(deferredClientId);
         if (currentIdx !== undefined) {
@@ -766,6 +776,7 @@ export const MessageNavRail = memo(function MessageNavRail({
         pendingDeferredClientId: null,
         button,
       };
+      setScrubOriginId(entries[index]?.id ?? null);
       setScrubId(entries[resolveTargetIndex(index)]?.id ?? null);
       wake();
       button.setPointerCapture?.(event.pointerId);
@@ -932,15 +943,25 @@ export const MessageNavRail = memo(function MessageNavRail({
     : entries.length - 1;
   const focusedIdx =
     focusedId === null ? -1 : (measureIndexRef.current.idToIndex.get(focusedId) ?? -1);
+  const scrubOriginIdx =
+    scrubOriginId === null ? -1 : (measureIndexRef.current.idToIndex.get(scrubOriginId) ?? -1);
+  const extraIndices = [focusedIdx, scrubOriginIdx].filter(
+    (idx, pos, arr) =>
+      idx >= 0 &&
+      idx < entries.length &&
+      (idx < visibleStartIdx || idx > visibleEndIdx) &&
+      arr.indexOf(idx) === pos,
+  );
+  extraIndices.sort((a, b) => a - b);
   const renderedIndices: number[] = [];
-  if (focusedIdx >= 0 && focusedIdx < visibleStartIdx) {
-    renderedIndices.push(focusedIdx);
+  for (const idx of extraIndices) {
+    if (idx < visibleStartIdx) renderedIndices.push(idx);
   }
   for (let i = visibleStartIdx; i <= visibleEndIdx; i++) {
     renderedIndices.push(i);
   }
-  if (focusedIdx > visibleEndIdx && focusedIdx < entries.length) {
-    renderedIndices.push(focusedIdx);
+  for (const idx of extraIndices) {
+    if (idx > visibleEndIdx) renderedIndices.push(idx);
   }
 
   const previewEntry = previewIndex >= 0 ? entries[previewIndex] : undefined;

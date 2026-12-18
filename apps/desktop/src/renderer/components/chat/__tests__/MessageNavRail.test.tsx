@@ -848,4 +848,113 @@ describe('MessageNavRail', () => {
     expect(ownImPreview?.className).toContain('--msg-user-bg');
     expect(ownImPreview?.className).not.toContain('chat-own-bubble');
   });
+
+  it('长导轨按住拖动滚出虚拟窗口时保活起手刻度按钮，松手后释放捕获、正常跳转并清理起手节点', async () => {
+    const onJump = vi.fn();
+    const longEntries: NavRailEntry[] = Array.from({ length: 80 }, (_, idx) => ({
+      id: `q-${idx + 1}`,
+      sender: {},
+      isOwn: true,
+      preview: `第 ${idx + 1} 问`,
+    }));
+    const root = buildScrollContainer(1000, [
+      { id: 'q-80', top: 100 },
+    ]);
+    const { container } = render(
+      <MessageNavRail
+        entries={longEntries}
+        loadedEntryIds={new Set(['q-80'])}
+        scrollRef={{ current: root }}
+        contentMaxWidth={880}
+        bottomOffset={200}
+        onJump={onJump}
+      />,
+    );
+    await waitFor(() => {
+      const list = container.querySelector<HTMLElement>('[data-testid="message-nav-rail-list"]');
+      expect(list?.getAttribute('data-scrollable')).toBe('true');
+    });
+    const list = container.querySelector<HTMLElement>('[data-testid="message-nav-rail-list"]')!;
+    mockRect(list, { top: 0, bottom: 180, height: 180 });
+    Object.defineProperty(list, 'clientHeight', { value: 180, configurable: true });
+    list.scrollTop = 0;
+    fireEvent.scroll(list);
+
+    const firstTick = container.querySelector<HTMLButtonElement>('[data-message-nav-index="0"]')!;
+    expect(firstTick).toBeTruthy();
+    const setCapture = vi.fn();
+    const hasCapture = vi.fn(() => true);
+    const releaseCapture = vi.fn();
+    firstTick.setPointerCapture = setCapture;
+    firstTick.hasPointerCapture = hasCapture;
+    firstTick.releasePointerCapture = releaseCapture;
+
+    fireEvent.pointerDown(firstTick, { pointerId: 19, button: 0, clientY: 4 });
+    expect(setCapture).toHaveBeenCalledWith(19);
+
+    list.scrollTop = 450;
+    fireEvent.scroll(list);
+    expect(container.querySelector('[data-message-nav-index="0"]')).toBe(firstTick);
+
+    fireEvent.pointerMove(window, { pointerId: 19, clientY: 94 });
+    expect(onJump).not.toHaveBeenCalled();
+
+    fireEvent.pointerUp(firstTick, { pointerId: 19, clientY: 94 });
+    expect(releaseCapture).toHaveBeenCalledWith(19);
+    expect(onJump).toHaveBeenCalledTimes(1);
+    expect(onJump).toHaveBeenCalledWith('q-61');
+    expect(container.querySelector('[data-message-nav-index="0"]')).toBeNull();
+  });
+
+  it('滚近顶部续拉前置更早刻度后补偿 scrollTop 且不因 activeIndex 顺移跳回底部', async () => {
+    const olderEntries: NavRailEntry[] = Array.from({ length: 40 }, (_, idx) => ({
+      id: `q-${idx + 1}`,
+      sender: {},
+      isOwn: true,
+      preview: `第 ${idx + 1} 问`,
+    }));
+    const initialEntries: NavRailEntry[] = Array.from({ length: 200 }, (_, idx) => ({
+      id: `q-${idx + 41}`,
+      sender: {},
+      isOwn: true,
+      preview: `第 ${idx + 41} 问`,
+    }));
+    const root = buildScrollContainer(1000, [{ id: 'q-240', top: 100 }]);
+    const onLoadOlder = vi.fn();
+    const { container, rerender } = render(
+      <MessageNavRail
+        entries={initialEntries}
+        scrollRef={{ current: root }}
+        contentMaxWidth={880}
+        bottomOffset={200}
+        hasMoreOlder
+        onLoadOlder={onLoadOlder}
+        onJump={vi.fn()}
+      />,
+    );
+    await waitFor(() => {
+      const list = container.querySelector<HTMLElement>('[data-testid="message-nav-rail-list"]');
+      expect(list?.getAttribute('data-scrollable')).toBe('true');
+    });
+    const list = container.querySelector<HTMLElement>('[data-testid="message-nav-rail-list"]')!;
+    Object.defineProperty(list, 'clientHeight', { value: 360, configurable: true });
+    list.scrollTop = 24;
+    fireEvent.scroll(list);
+    expect(onLoadOlder).toHaveBeenCalled();
+
+    rerender(
+      <MessageNavRail
+        entries={[...olderEntries, ...initialEntries]}
+        scrollRef={{ current: root }}
+        contentMaxWidth={880}
+        bottomOffset={200}
+        hasMoreOlder={false}
+        onLoadOlder={onLoadOlder}
+        onJump={vi.fn()}
+      />,
+    );
+    await waitFor(() => {
+      expect(list.scrollTop).toBe(24 + 40 * 9);
+    });
+  });
 });
