@@ -7487,19 +7487,20 @@ function MarkdownBodyBase({
     );
   }, [layout, managedImagePreviewUrl, onOpenPayload, openMarkdownImage, resolveMarkdownMedia, useRowState]);
   const sessionLinkTitles = useMarkdownSessionLinkTitles(text);
-  const renderInlines = useCallback(
+  const renderInlineContent = useCallback(
     (
       inlines: readonly MobileMarkdownInline[],
       SpanText?: typeof Text,
       baseStyle?: StyleProp<TextStyle>,
       keyPrefix?: string,
+      imageRenderer?: typeof renderManagedImage,
     ) =>
       inlines.map((inline, index) => renderInline(inline, index, styles, {
         baseStyle,
         groupExternalLinks,
         keyPrefix,
         onOpenImage: openMarkdownImage,
-        renderManagedImage,
+        renderManagedImage: imageRenderer,
         onOpenMedia: openMarkdownMedia,
         onOpenSessionLink,
         publicMediaOnly,
@@ -7508,8 +7509,14 @@ function MarkdownBodyBase({
         streaming,
       })
     ),
-    [groupExternalLinks, onOpenSessionLink, openMarkdownImage, openMarkdownMedia, publicMediaOnly, renderManagedImage, sessionLinkTitles, streaming, styles, t],
+    [groupExternalLinks, onOpenSessionLink, openMarkdownImage, openMarkdownMedia, publicMediaOnly, sessionLinkTitles, streaming, styles, t],
   );
+  const renderInlines = useCallback(
+    (inlines: readonly MobileMarkdownInline[], SpanText?: typeof Text, baseStyle?: StyleProp<TextStyle>, keyPrefix?: string) =>
+      renderInlineContent(inlines, SpanText, baseStyle, keyPrefix, renderManagedImage),
+    [renderInlineContent, renderManagedImage],
+  );
+  const renderTextRunInlines = Platform.OS === 'android' ? renderInlineContent : renderInlines;
   const textRunGroupingOptions = useMemo(() => ({
     ...(Platform.OS === 'android' ? ANDROID_SELECTABLE_TEXT_RUN_GROUPING_OPTIONS : {}),
     ...(boundTextRuns || hasNestedLists && !allowIosUITextView ? ANDROID_SELECTABLE_TEXT_RUN_GROUPING_OPTIONS : {}),
@@ -7546,7 +7553,7 @@ function MarkdownBodyBase({
         </RunSpan>,
       );
     }
-    content.push(...renderInlines(block.inlines, spanFor(runSelectable, hasNestedLists), baseStyle, block.key));
+    content.push(...renderTextRunInlines(block.inlines, spanFor(runSelectable, hasNestedLists), baseStyle, block.key));
     if (block.type === 'list_item' && (block.depth ?? 0) > 0) {
       spans.push(<MarkdownListParagraph key={`${block.key}:paragraph`}
         indent={(block.depth ?? 0) * styles.messageText.fontSize}
@@ -7555,7 +7562,7 @@ function MarkdownBodyBase({
       </MarkdownListParagraph>);
     } else spans.push(...content);
     return spans;
-  }, [hasNestedLists, layout.markdownBodyGap, renderInlines, selectable, spanFor, styles]);
+  }, [hasNestedLists, layout.markdownBodyGap, renderTextRunInlines, selectable, spanFor, styles]);
   const renderTextRun = (group: Extract<MobileMarkdownBlockGroup, { type: 'text_run' }>): ReactNode => {
     const runSelectable = selectable === true;
     return (

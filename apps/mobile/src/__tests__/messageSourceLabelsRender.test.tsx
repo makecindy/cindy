@@ -63,6 +63,8 @@ const viewportHarness = vi.hoisted(() => ({
   markdownBodyLayout: undefined as ((event: { nativeEvent: { layout: { width: number; height: number } } }) => void) | undefined,
   renders: 0,
   captureNativeOpacity: false,
+  countWidthProbeSpans: false,
+  widthProbeSpans: 0,
   memoizedCells: false,
   window: { width: 402, height: 874, scale: 3, fontScale: 1 },
   windowListeners: new Set<() => void>(),
@@ -129,7 +131,12 @@ vi.mock("react-native", async () => {
       }, [props.testID, props.onLayout]);
       return view({ ...props, nativeRef: props.ref });
     },
-    Text: (props: any) => view({ ...props, nativeText: true }),
+    Text: (props: any) => {
+      if (viewportHarness.countWidthProbeSpans && typeof props.children === 'string' && /^WidthProbe\d+/.test(props.children)) {
+        viewportHarness.widthProbeSpans++;
+      }
+      return view({ ...props, nativeText: true });
+    },
     Pressable: view,
     ScrollView: view,
     Modal: () => null,
@@ -317,11 +324,18 @@ const wall = vi.hoisted(() => ({ mode: null as ThemeMode | null }));
 vi.mock("@/theme", async () => {
   const tokens = await import("@/theme/tokens");
   const colors = new Proxy({}, { get: () => "#777777" });
+  const sheets = new WeakMap();
   return {
     ...tokens,
     monoFont: "monospace",
     useTheme: () => ({ colors: wall.mode ? tokens.palettes[wall.mode] : colors, mode: wall.mode ?? "light" }),
-    useThemedStyles: (make: any) => make(wall.mode ? tokens.palettes[wall.mode] : colors),
+    useThemedStyles: (make: any) => {
+      const palette = wall.mode ? tokens.palettes[wall.mode] : colors;
+      let byPalette = sheets.get(make);
+      if (!byPalette) sheets.set(make, byPalette = new WeakMap());
+      if (!byPalette.has(palette)) byPalette.set(palette, make(palette));
+      return byPalette.get(palette);
+    },
   };
 });
 vi.mock("@/components/AppText", async () => ({
@@ -629,6 +643,93 @@ it.each(['light', 'dark'] as const)('keeps message and live work rows transparen
     act(() => root.unmount());
     Platform.OS = previousPlatform;
     wall.mode = null;
+  }
+});
+
+it.each([2, 120])('keeps %s existing Markdown paragraphs across Android split-screen widths and compact phone widths', count => {
+  const previousPlatform = Platform.OS;
+  Platform.OS = 'android';
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  const text = Array.from({ length: count }, (_, i) => `WidthProbe${i} text **bold** and *emphasis*.`).join('\n\n');
+  const widths = [840, 720, 540, 480, 910, 390];
+  const draw = (width: number) => act(() => root.render(
+    <MarkdownBody layout={buildMessageContentLayout({ screenWidth: width })} text={text} selectable />,
+  ));
+  viewportHarness.countWidthProbeSpans = true;
+  try {
+    viewportHarness.widthProbeSpans = 0;
+    draw(960);
+    expect(viewportHarness.widthProbeSpans).toBe(count);
+    const expected = host.innerHTML;
+    viewportHarness.widthProbeSpans = 0;
+    for (const width of widths) draw(width);
+    const wideRenders = viewportHarness.widthProbeSpans;
+    expect(host.innerHTML).toBe(expected);
+
+    viewportHarness.widthProbeSpans = 0;
+    draw(340);
+    expect(viewportHarness.widthProbeSpans).toBe(count);
+    const compact = host.innerHTML;
+    viewportHarness.widthProbeSpans = 0;
+    draw(325);
+    draw(355);
+    const compactRenders = viewportHarness.widthProbeSpans;
+    expect(host.innerHTML).toBe(compact);
+    expect({ wideRenders, compactRenders }).toEqual({ wideRenders: 0, compactRenders: 0 });
+  } finally {
+    act(() => root.unmount());
+    viewportHarness.countWidthProbeSpans = false;
+    Platform.OS = previousPlatform;
+  }
+});
+
+it('keeps mixed Android Markdown correct through width, actual reading scale, and fallback translation changes', async () => {
+  const previousPlatform = Platform.OS;
+  const previousLanguage = i18n.language;
+  Platform.OS = 'android';
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  const host = document.createElement('div');
+  const root = createRoot(host);
+  const text = 'WidthProbe0 beginning **bold**\n\n![Viewport media](https://example.invalid/test-layout.png)\n\nWidthProbe1 last ![](xdt-image://asset)';
+  const draw = (width: number, step: 'md' | 'xl' = 'md') => act(() => root.render(
+    <ReadingScaleContext.Provider value={step}>
+      <MarkdownBody layout={buildMessageContentLayout({ screenWidth: width })} text={text} selectable />
+    </ReadingScaleContext.Provider>,
+  ));
+  const opt = document.createTreeWalker(host, NodeFilter.SHOW_TEXT);
+  const font = () => {
+    opt.currentNode = host;
+    for (let node = opt.nextNode(); node; node = opt.nextNode()) {
+      if (node.textContent?.startsWith('WidthProbe0')) {
+        return Number(node.parentElement?.closest('[data-font-size]')?.getAttribute('data-font-size'));
+      }
+    }
+    throw new Error('missing mixed paragraph');
+  };
+  try {
+    await i18n.changeLanguage('en');
+    draw(900);
+    const initialFont = font();
+    const before = host.innerHTML;
+    const label = i18n.t('message.renderer.imageFallbackTitle');
+    expect(initialFont).toBe(17);
+    expect(host.textContent).toContain(label);
+    expect(host.querySelector('[data-testid="message.markdownInlineImage"]')).toBeTruthy();
+    draw(508);
+    expect(host.innerHTML).toBe(before);
+    draw(508, 'xl');
+    expect(font()).toBe(initialFont * 1.25);
+    await act(async () => { await i18n.changeLanguage('zh-CN'); });
+    const translated = i18n.t('message.renderer.imageFallbackTitle');
+    expect(translated).not.toBe(label);
+    expect(host.textContent).toContain(translated);
+    expect(host.querySelector('[data-testid="message.markdownInlineImage"]')).toBeTruthy();
+  } finally {
+    act(() => root.unmount());
+    Platform.OS = previousPlatform;
+    await i18n.changeLanguage(previousLanguage);
   }
 });
 

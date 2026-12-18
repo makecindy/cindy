@@ -80,9 +80,9 @@ describe('message activity wording refreshes with app language', () => {
     const Text = ({ children }: { children?: ReactNode }) => createElement('span', null, children);
     const Block = memo(({ render }: { render: (block: unknown, leadingGap: boolean) => ReturnType<typeof createElement> }) => createElement('output', null, render(block, false)));
     const code = component('renderInline').getText(source) + '; return function Harness() {'
-      + statements('MarkdownBodyBase', ['renderInlines', 'renderTextRunBlock'])
+      + statements('MarkdownBodyBase', ['renderInlineContent', 'renderInlines', 'renderTextRunInlines', 'renderTextRunBlock'])
       + '; return createElement(Block, { render: renderTextRunBlock }); };';
-    const Markdown = compile(code, { ...bindings, Block, i18n, Text, MessageBodyText: Text,
+    const Markdown = compile(code, { ...bindings, Block, i18n, Text, MessageBodyText: Text, Platform: { OS: 'android' },
       MarkdownSelectableSpan: Text, UITextView: Text,
       styles: {}, layout: { markdownBodyGap: 0 }, selectable: false, hasNestedLists: false, spanFor: () => undefined,
       onOpenSessionLink: undefined, openMarkdownImage: undefined, openMarkdownMedia: undefined,
