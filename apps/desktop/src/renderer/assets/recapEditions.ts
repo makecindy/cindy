@@ -1,5 +1,4 @@
 import type { YearRecap } from '../components/settings/usage/yearRecap';
-import type { RecapTheme } from '../components/settings/usage/recapThemes';
 
 type Brush = CanvasRenderingContext2D;
 type Paint = string | CanvasGradient;
@@ -406,7 +405,7 @@ function vinyl(c: Brush, w: number, t: number, series: number[]) {
     }
 }
 
-export function createEdition(theme: Exclude<RecapTheme, 'mountains'>, data: YearRecap, w: number) {
+export function createEdition(theme: keyof typeof editions, data: YearRecap, w: number) {
   const series = data.days.map((d) => Math.sqrt(d.tokens / data.peak.tokens));
   const render = { orbit, train, vinyl }[theme];
   return (c: Brush, t: number) => render(c, w, t, series);

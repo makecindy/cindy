@@ -12,6 +12,8 @@ const state = vi.hoisted(() => ({
   refreshing: false,
   offline: false,
   request: vi.fn(),
+  released: vi.fn(),
+  noGpu: false,
 }));
 vi.mock('@/hooks/useWindowVisible', () => ({ useVisibleNow: () => state.now, useWindowShown: () => true }));
 vi.mock('react-i18next', () => ({
@@ -47,7 +49,18 @@ vi.mock('@/hooks/useUsageHistory', () => ({
     };
   },
 }));
-vi.mock('../recapMovie', () => ({ createRecapMovie: async () => ({ draw: vi.fn() }) }));
+vi.mock('../recapMovie', () => ({
+  createRecapMovie: async (
+    _canvas: HTMLCanvasElement,
+    _data: unknown,
+    _portrait: boolean,
+    theme: string,
+    thumbnail = false,
+  ) => {
+    if (state.noGpu && ['pulse', 'prism', 'lanterns'].includes(theme)) throw new Error('WebGL unavailable');
+    return { draw: vi.fn(), dispose: () => state.released(theme, thumbnail) };
+  },
+}));
 const encoder = vi.hoisted(() => ({ encodeRecap: vi.fn(), downloadRecap: vi.fn() }));
 vi.mock('../recapExport', () => encoder);
 const invitation = 'usageHistory.recap.invite2026';
@@ -62,6 +75,8 @@ afterEach(() => {
   state.empty = false;
   state.syncing = state.refreshing = state.offline = false;
   state.request.mockClear();
+  state.released.mockClear();
+  state.noGpu = false;
   encoder.encodeRecap.mockReset();
   encoder.downloadRecap.mockReset();
   localStorage.clear();
@@ -205,4 +220,32 @@ it('marks an offline peer in both the preview and the frozen export without nami
   expect(source).toContain('usageHistory.recap.partial');
   expect(source).not.toContain('Private laptop');
   expect(data.total).toBe(900);
+});
+
+it('releases thumbnail and player scenes when switching and closing', async () => {
+  state.now = new Date(2026, 11, 20).getTime();
+  const view = render(<YearRecapGift owner="scene-switch" />);
+  fireEvent.click(await screen.findByText(invitation));
+  const select = (theme: string) => fireEvent.click(screen.getByText('usageHistory.recap.' + theme));
+  await waitFor(() => expect(state.released).toHaveBeenCalledWith('pulse', true));
+  select('pulse');
+  await waitFor(() => expect(state.released).toHaveBeenCalledWith('mountains', false));
+  select('prism');
+  await waitFor(() => expect(state.released).toHaveBeenCalledWith('pulse', false));
+  select('lanterns');
+  await waitFor(() => expect(state.released).toHaveBeenCalledWith('prism', false));
+  view.unmount();
+  expect(state.released).toHaveBeenCalledWith('lanterns', false);
+});
+it('keeps the four canvas themes usable without WebGL', async () => {
+  state.noGpu = true;
+  state.now = new Date(2026, 11, 20).getTime();
+  render(<YearRecapGift owner="cpu-only" />);
+  fireEvent.click(await screen.findByText(invitation));
+  await waitFor(() => expect(screen.queryByText('usageHistory.recap.prism')).toBeNull());
+  expect(screen.queryByText('usageHistory.recap.pulse')).toBeNull();
+  expect(screen.queryByText('usageHistory.recap.lanterns')).toBeNull();
+  for (const theme of ['mountains', 'orbit', 'train', 'vinyl']) {
+    expect(screen.getByText('usageHistory.recap.' + theme)).toBeTruthy();
+  }
 });

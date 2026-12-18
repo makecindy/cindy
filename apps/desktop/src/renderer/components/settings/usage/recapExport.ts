@@ -27,71 +27,75 @@ export async function encodeRecap(options: {
   signal.throwIfAborted();
   const canvas = document.createElement('canvas');
   const movie = await createRecapMovie(canvas, data, portrait, theme);
-  movie.draw(scenes[0], 0, 0, source);
-  const fps = 24;
-  const duration = (scenes.length * RECAP_PAGE_MS) / 1000;
-  const videoOptions = { width: canvas.width, height: canvas.height, bitrate: 2_350_000, frameRate: fps };
-  const audioOptions = { sampleRate: 48000, numberOfChannels: 2, bitrate: 128000 };
-  const mp4 =
-    (await canEncodeVideo('avc', videoOptions)) && (!music || (await canEncodeAudio('aac', audioOptions)));
-  const target = new BufferTarget();
-  const output = new Output({
-    target,
-    format: mp4 ? new Mp4OutputFormat({ fastStart: 'in-memory' }) : new WebMOutputFormat(),
-  });
-  const video = new CanvasSource(canvas, {
-    codec: mp4 ? 'avc' : 'vp9',
-    bitrate: videoOptions.bitrate,
-    keyFrameInterval: 2,
-  });
-  output.addVideoTrack(video, { frameRate: fps });
-  const audio = music
-    ? new AudioBufferSource({ codec: mp4 ? 'aac' : 'opus', bitrate: audioOptions.bitrate })
-    : null;
-  if (audio) output.addAudioTrack(audio);
-  signal.throwIfAborted();
-  const abort = () => {
-    void output.cancel().catch(() => undefined);
-  };
-  signal.addEventListener('abort', abort, { once: true });
   try {
-    await output.start();
-    async function frames() {
-      const count = Math.round(duration * fps);
-      for (let i = 0; i < count; i++) {
-        signal.throwIfAborted();
-        const ms = (i * 1000) / fps;
-        const index = Math.floor(ms / RECAP_PAGE_MS);
-        movie.draw(scenes[index], index, ms - index * RECAP_PAGE_MS, source);
-        await video.add(i / fps, 1 / fps);
-        if (i % 6 === 0) {
-          progress(Math.floor((i / count) * 99));
-          await new Promise((resolve) => setTimeout(resolve, 0));
-        }
-      }
-      video.close();
-    }
-    async function score() {
-      if (!audio) return;
-      const samples = await renderScore(theme, duration);
-      signal.throwIfAborted();
-      await audio.add(samples);
-      audio.close();
-    }
-    await Promise.all([frames(), score()]);
+    movie.draw(scenes[0], 0, 0, source);
+    const fps = 24;
+    const duration = (scenes.length * RECAP_PAGE_MS) / 1000;
+    const videoOptions = { width: canvas.width, height: canvas.height, bitrate: 2_350_000, frameRate: fps };
+    const audioOptions = { sampleRate: 48000, numberOfChannels: 2, bitrate: 128000 };
+    const mp4 =
+      (await canEncodeVideo('avc', videoOptions)) && (!music || (await canEncodeAudio('aac', audioOptions)));
+    const target = new BufferTarget();
+    const output = new Output({
+      target,
+      format: mp4 ? new Mp4OutputFormat({ fastStart: 'in-memory' }) : new WebMOutputFormat(),
+    });
+    const video = new CanvasSource(canvas, {
+      codec: mp4 ? 'avc' : 'vp9',
+      bitrate: videoOptions.bitrate,
+      keyFrameInterval: 2,
+    });
+    output.addVideoTrack(video, { frameRate: fps });
+    const audio = music
+      ? new AudioBufferSource({ codec: mp4 ? 'aac' : 'opus', bitrate: audioOptions.bitrate })
+      : null;
+    if (audio) output.addAudioTrack(audio);
     signal.throwIfAborted();
-    await output.finalize();
-    signal.throwIfAborted();
-    if (!target.buffer?.byteLength) throw new Error('Empty video');
-    return {
-      blob: new Blob([target.buffer], { type: mp4 ? 'video/mp4' : 'video/webm' }),
-      name: 'Cindy-' + data.year + '-' + theme + (mp4 ? '.mp4' : '.webm'),
+    const abort = () => {
+      void output.cancel().catch(() => undefined);
     };
-  } catch (error) {
-    abort();
-    throw error;
+    signal.addEventListener('abort', abort, { once: true });
+    try {
+      await output.start();
+      async function frames() {
+        const count = Math.round(duration * fps);
+        for (let i = 0; i < count; i++) {
+          signal.throwIfAborted();
+          const ms = (i * 1000) / fps;
+          const index = Math.floor(ms / RECAP_PAGE_MS);
+          movie.draw(scenes[index], index, ms - index * RECAP_PAGE_MS, source);
+          await video.add(i / fps, 1 / fps);
+          if (i % 6 === 0) {
+            progress(Math.floor((i / count) * 99));
+            await new Promise((resolve) => setTimeout(resolve, 0));
+          }
+        }
+        video.close();
+      }
+      async function score() {
+        if (!audio) return;
+        const samples = await renderScore(theme, duration);
+        signal.throwIfAborted();
+        await audio.add(samples);
+        audio.close();
+      }
+      await Promise.all([frames(), score()]);
+      signal.throwIfAborted();
+      await output.finalize();
+      signal.throwIfAborted();
+      if (!target.buffer?.byteLength) throw new Error('Empty video');
+      return {
+        blob: new Blob([target.buffer], { type: mp4 ? 'video/mp4' : 'video/webm' }),
+        name: 'Cindy-' + data.year + '-' + theme + (mp4 ? '.mp4' : '.webm'),
+      };
+    } catch (error) {
+      abort();
+      throw error;
+    } finally {
+      signal.removeEventListener('abort', abort);
+    }
   } finally {
-    signal.removeEventListener('abort', abort);
+    movie.dispose?.();
     canvas.width = canvas.height = 1;
   }
 }

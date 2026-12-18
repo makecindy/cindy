@@ -1,6 +1,9 @@
 import type { RecapTheme } from './recapThemes';
 
 const tones = {
+  pulse: [33, 29, 36, 31, 33],
+  prism: [42, 38, 35, 37, 42],
+  lanterns: [38, 33, 35, 31, 38],
   mountains: [38, 35, 31, 33, 38],
   train: [33, 38, 35, 40, 33],
   orbit: [36, 32, 39, 34, 36],
@@ -40,8 +43,17 @@ export function renderScore(theme: RecapTheme, duration: number) {
     osc.start(t);
     osc.stop(t + length);
   }
-  const pulse = theme === 'vinyl' || theme === 'train';
-  const notes = theme === 'orbit' ? [12, 19, 24, 26, 31, 26, 19, 24] : [12, 19, 24, 28, 26, 24, 19, 28];
+  const pulse = theme === 'pulse' || theme === 'vinyl' || theme === 'train';
+  const notes =
+    theme === 'lanterns'
+      ? [24, 31, 26, 33, 31, 19, 26, 21]
+      : theme === 'prism'
+        ? [31, 35, 40, 38, 31, 35, 26, 28]
+        : theme === 'pulse'
+          ? [12, 12, 19, 24, 12, 19, 24, 26]
+          : theme === 'orbit'
+            ? [12, 19, 24, 26, 31, 26, 19, 24]
+            : [12, 19, 24, 28, 26, 24, 19, 28];
   for (const [i, root] of tones[theme].entries()) {
     const at = 4 * i;
     const third =
@@ -53,6 +65,7 @@ export function renderScore(theme: RecapTheme, duration: number) {
       voice(at, chord(interval), index === 0 ? 0.154 : 0.056, 0.32, 6.5, index * 0.24 - 0.31);
     }
     for (let j = 0; j < (i === 4 ? 4 : 8); j++) {
+      if (theme === 'lanterns' && (j === 1 || j === 5 || j === 7)) continue;
       const time = at + j * 0.5 + (j % 2 === 1 && theme === 'vinyl' ? 0.068 : 0);
       const note = chord(notes[j]);
       const level = j % 2 ? 0.067 : 0.102;
@@ -67,6 +80,11 @@ export function renderScore(theme: RecapTheme, duration: number) {
       );
       voice(time, note + 12, level * 0.34, 0.005, 0.78, -0.27);
       voice(time + 0.372, note, level * 0.27, 0.014, 2.08, -0.55);
+      if (theme === 'pulse') {
+        for (let k = 0; k < 4; k++)
+          voice(time + k * 0.125, root + (k === 3 ? 12 : 0), 0.085, 0.009, 0.13, -0.1, 'triangle');
+        voice(time + 0.25, root + 24, 0.09, 0.008, 0.21, 0.2, 'triangle');
+      }
       if (pulse) {
         voice(time, 49, theme === 'vinyl' ? 0.185 : 0.098, 0.005, 0.31, 0, 'sine', true);
         voice(time + 0.24, 99, 0.009, 0.002, 0.08, 0.45, 'triangle');
@@ -75,6 +93,7 @@ export function renderScore(theme: RecapTheme, duration: number) {
       }
     }
     for (const [j, n] of [31, 33, 31, 26, 24].entries()) {
+      if (theme === 'lanterns' && (j === 1 || j === 5 || j === 7)) continue;
       const time = at + [0.04, 0.84, 1.53, 2.03, 3.03][j];
       if (i === 4 && j > 2) break;
       const key = i === 4 ? root + [24, 31, 36][j] : root + n;

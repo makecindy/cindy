@@ -11,12 +11,11 @@ export async function createRecapMovie(
   data: YearRecap,
   narrow: boolean,
   theme: RecapTheme = 'mountains',
+  thumbnail = false,
 ) {
   const w = narrow ? 400 : 800;
   const h = 500;
   const scale = narrow ? 2.4 : 1.6;
-  const sky = theme === 'mountains' ? createStage(data, w, h) : createEdition(theme, data, w);
-  const style = theme === 'mountains' ? null : editions[theme];
   const c = canvas.getContext('2d')!;
   const left = narrow ? 25 : 46;
   const sans = 'Inter, system-ui, sans-serif';
@@ -28,6 +27,12 @@ export async function createRecapMovie(
       return image;
     }),
   );
+  if (theme === 'pulse' || theme === 'prism' || theme === 'lanterns') {
+    const { createThreeMovie } = await import('@/assets/recap3d/stage');
+    return createThreeMovie(theme, data, canvas, narrow, logos[theme === 'prism' ? 0 : 1], thumbnail);
+  }
+  const sky = theme === 'mountains' ? createStage(data, w, h) : createEdition(theme, data, w);
+  const style = theme === 'mountains' ? null : editions[theme];
   function label(s: string, x: number, y: number, size: number, weight: number, color: string, max: number) {
     c.fillStyle = color;
     c.font = weight + ' ' + size + 'px ' + sans;
@@ -92,5 +97,5 @@ export async function createRecapMovie(
     label(source, left, 478, narrow ? 11.5 : 13, 520, style?.footer ?? ink.paper, w - left * 2 - 66);
     c.restore();
   }
-  return { draw };
+  return { draw, dispose: undefined };
 }

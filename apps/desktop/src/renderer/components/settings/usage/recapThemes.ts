@@ -1,4 +1,4 @@
-export const recapThemes = ['mountains', 'orbit', 'train', 'vinyl'] as const;
+export const recapThemes = ['mountains', 'orbit', 'train', 'vinyl', 'pulse', 'prism', 'lanterns'] as const;
 export type RecapTheme = (typeof recapThemes)[number];
 
 export function recapSeason(date: Date): number | null {

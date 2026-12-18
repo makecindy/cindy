@@ -42,23 +42,37 @@ function Cover({
 }) {
   const { t } = useTranslation();
   const ref = useRef<HTMLCanvasElement>(null);
+  const [unavailable, setUnavailable] = useState(false);
   useEffect(() => {
     const canvas = ref.current!;
     let live = true;
     const temp = document.createElement('canvas');
-    void createRecapMovie(temp, data, true, theme).then((movie) => {
-      if (!live) return;
-      movie.draw({ title: '', value: '', note: '' }, 0, 1950, '');
-      canvas.getContext('2d')?.drawImage(temp, 0, 498, 960, 563, 0, 0, 240, 141);
-      temp.width = temp.height = 1;
-    });
+    void createRecapMovie(temp, data, true, theme, true)
+      .then((movie) => {
+        try {
+          if (!live) return;
+          movie.draw({ title: '', value: '', note: '' }, 0, 1950, '');
+          const top = temp.width === 960 ? 498 : theme === 'prism' ? 30 : theme === 'lanterns' ? 184 : 106;
+          canvas
+            .getContext('2d')
+            ?.drawImage(temp, 0, top, temp.width, (temp.width * 141) / 240, 0, 0, 240, 141);
+        } finally {
+          movie.dispose?.();
+          temp.width = temp.height = 1;
+        }
+      })
+      .catch(() => {
+        if (live) setUnavailable(true);
+      });
     return () => {
       live = false;
     };
   }, [theme, data]);
+  if (unavailable) return null;
   return (
     <button
       type="button"
+      title={t('usageHistory.recap.' + theme)}
       aria-pressed={selected}
       disabled={disabled}
       onClick={choose}
@@ -174,16 +188,34 @@ function Player({
     let active = true;
 
     setMovie(null);
-    void createRecapMovie(canvas.current!, data, narrow, theme).then((next) => {
-      if (active) setMovie(next);
-    });
+    let release: (() => void) | undefined;
+    void createRecapMovie(canvas.current!, data, narrow, theme)
+      .then((next) => {
+        if (!active) {
+          next.dispose?.();
+          return;
+        }
+        release = next.dispose;
+        setMovie(next);
+      })
+      .catch(() => {
+        if (active) setTheme('mountains');
+      });
     return () => {
       active = false;
+      release?.();
     };
   }, [data, narrow, theme]);
   useEffect(() => {
     if (!movie || !shown) return;
-    const draw = (ms: number) => movie.draw(scene, page, ms, source);
+    const draw = (ms: number) => {
+      try {
+        movie.draw(scene, page, ms, source);
+      } catch {
+        setTheme('mountains');
+        setPaused(true);
+      }
+    };
     draw(reduced || ended ? RECAP_PAGE_MS / 2 : time.current);
     if (ended || paused) return;
     let frame = 0;
@@ -218,10 +250,10 @@ function Player({
   async function copyPoster() {
     const image = canvas.current;
     if (!image || !movie || copied === 'pending') return;
-    movie.draw(scene, page, RECAP_PAGE_MS / 2, source);
     setEnded(true);
     setCopied('pending');
     try {
+      movie.draw(scene, page, RECAP_PAGE_MS / 2, source);
       const png = new Promise<Blob>((resolve, reject) =>
         image.toBlob((blob) => (blob ? resolve(blob) : reject(new Error())), 'image/png'),
       );
@@ -248,7 +280,7 @@ function Player({
 
   return (
     <div>
-      <div className="grid grid-cols-4 gap-3 px-1 pb-3 sm:mx-auto sm:max-w-[492px]">
+      <div className="mx-auto grid max-w-[644px] grid-cols-4 gap-2.5 px-1 pb-3 sm:grid-cols-7">
         {recapThemes.map((item) => (
           <Cover
             key={item}
@@ -271,7 +303,7 @@ function Player({
           title={scene.exact}
           ref={canvas}
           aria-hidden="true"
-          className="mx-auto block max-h-[max(180px,calc(100vh-394px))] w-auto max-w-full rounded-xl object-contain"
+          className="mx-auto block max-h-[max(180px,calc(100vh-460px))] sm:max-h-[max(180px,calc(100vh-388px))] w-auto max-w-full rounded-xl object-contain"
           style={{ aspectRatio: narrow ? '4/5' : '8/5' }}
         />
         <div className="sr-only" aria-live="polite" aria-atomic="true">
