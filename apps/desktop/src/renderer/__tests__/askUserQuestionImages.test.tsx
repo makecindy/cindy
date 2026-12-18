@@ -25,6 +25,7 @@ const electronApiMocks = {
   cacheImageFromPath: vi.fn(async ({ originalName }: { originalName?: string }) => ({
     url: originalName?.includes('second') ? BLOB_URL_2 : BLOB_URL_1,
   })),
+  readImageFromClipboard: vi.fn(async (): Promise<ArrayBuffer | null> => null),
   cleanupCachedImages: vi.fn(async () => undefined),
 };
 
@@ -61,7 +62,7 @@ function renderPrompt(
 }
 
 describe('AskUserQuestionPrompt local async image attachments', () => {
-  it('supports pure-image clipboard paste and submits without fabricating text', async () => {
+  it.each([false, true])('submits a pasted image without fabricating text (empty DOM file: %s)', async empty => {
     const { view, onAnswer } = renderPrompt({
       requestId: 'req-async-pure',
       delivery: 'async',
@@ -73,7 +74,8 @@ describe('AskUserQuestionPrompt local async image attachments', () => {
       ],
     });
 
-    const pastedFile = makeImageFile('clip.png');
+    if (empty) electronApiMocks.readImageFromClipboard.mockResolvedValueOnce(PNG_BYTES.buffer);
+    const pastedFile = empty ? new File([], 'clip.png', { type: 'image/png' }) : makeImageFile('clip.png');
     const pasteEvent = new Event('paste', { bubbles: true, cancelable: true }) as ClipboardEvent;
     Object.defineProperty(pasteEvent, 'clipboardData', {
       value: {
@@ -87,6 +89,8 @@ describe('AskUserQuestionPrompt local async image attachments', () => {
     await waitFor(() => {
       expect(view.getByTestId('ask-user-image-strip')).not.toBeNull();
     });
+    expect(electronApiMocks.readImageFromClipboard).toHaveBeenCalledTimes(empty ? 1 : 0);
+    expect(electronApiMocks.cacheImageFromBuffer).toHaveBeenCalledWith(expect.objectContaining({ buffer: PNG_BYTES }));
     expect(electronApiMocks.cacheImageFromBuffer).toHaveBeenCalledOnce();
 
     fireEvent.click(view.getByRole('button', { name: 'Send answer' }));

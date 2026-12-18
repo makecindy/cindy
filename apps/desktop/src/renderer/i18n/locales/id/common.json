@@ -1496,6 +1496,8 @@
     "privacyActive": "Penutup layar aktif. Jika ada yang mengklik atau menekan tombol di komputer, Cindy menanyakan dulu sebelum memutuskan koneksi.",
     "privacyStarting": "Menyalakan penutup layar",
     "privacyStartFailed": "Tidak dapat memastikan semua layar tertutup. Koneksi dihentikan. Periksa versi dan izin komputer jarak jauh.",
+    "privacyStartUnsupported": "Komputer ini belum mendukung pengaktifan layar privasi sebelum terhubung. Koneksi dihentikan.",
+    "privacyConnectWithoutHint": "Biarkan terputus jika layar perlu tetap tertutup di lokasi. Terhubung tanpa layar privasi membuat layar komputer jarak jauh tetap terlihat di lokasi.",
     "privacyStartTimeout": "Waktu konfirmasi penutup layar habis. Koneksi dihentikan.",
     "connectWithoutPrivacy": "Matikan penutup layar dan hubungkan",
     "privacyFailed": "Gagal menyalakan penutup layar. Layar komputer mungkin masih terlihat.",
@@ -2279,6 +2281,7 @@
       "footnote": "Versi pertama hanya mendukung pengelolaan koneksi SSH. Kemampuan menjalankan Agent di komputer jarak jauh akan ditambahkan di versi berikutnya.",
       "viaAuth": "Diautentikasi lewat {{label}}",
       "managedAliasConflict": "Alias ini dideklarasikan di konfigurasi SSH milik Cindy dan di konfigurasi eksternal. Detail koneksi hanya-baca, dan host ini tidak bisa dihapus di sini.",
+      "clientModeHint": "Dalam mode klien, kamu tidak dapat menambah, mengedit, atau menghapus host.",
       "readOnlyFromSshConfig": "Detail koneksi berasal dari konfigurasi SSH",
       "importedAgentHint": "Melakukan autentikasi lewat agen kunci SSH lokal (ssh-Agent). Koneksi ssh di terminal yang berhasil bukan berarti agen sudah siap.",
       "agentError": {
@@ -5387,7 +5390,7 @@
           "not-found": "Model ini tidak ditemukan. Periksa nama pustaka atau tautannya.",
           "unauthorized": "Model ini perlu login Hugging Face untuk diunduh.",
           "refused": "Tidak bisa menghubungi layanan model lokal. Pastikan Ollama sudah berjalan.",
-          "generic": "Gagal mengunduh model"
+          "generic": "Model gagal diunduh. Periksa koneksi dan ruang penyimpanan yang tersedia, lalu coba lagi."
         },
         "added": "Model ditambahkan ke Cindy",
         "status": {
@@ -7970,6 +7973,8 @@
           "unlink": "Putuskan WeCom",
           "unlinkConfirmTitle": "Putuskan WeCom (Organisasi)?",
           "unlinkConfirmDescription": "WeCom tidak lagi mengirim pesan ke perangkat ini. Proyek lokal dan kanal lainmu tidak terpengaruh.",
+          "pluginLabel": "Dokumen dan kalender saya · Plugin WeCom",
+          "pluginOpen": "Buka",
           "status": {
             "checking": "Memeriksa dukungan server…",
             "unavailable": "Tidak tersedia di server ini",
@@ -13797,6 +13802,7 @@
       "doneCount_one": "{{count}} selesai",
       "doneCount_other": "{{count}} selesai",
       "recentTasks": "Tugas terkini",
+      "activeTasksHint": "Melihat hasil tidak menyelesaikan tugas.",
       "unread": "Hasil belum dibaca",
       "outputs": "Output",
       "outputMeta": "{{time}} · {{task}}",
@@ -14772,6 +14778,10 @@
         "reactionCount": "{{emoji}} · {{count}} reaksi",
         "reactionTotal": "{{emoji}} · {{count}} reaksi",
         "reactionWho": "{{emoji}} · {{count}} reaksi: {{names}}",
+        "reactionPeople_other": "{{count}} reaksi",
+        "reactorsShown_other": "{{count}} orang dimuat",
+        "reactorsRemaining_other": "dan {{count}} orang lainnya",
+        "reactorsLoadFailed": "Nama tidak dapat dimuat",
         "reactorSelf": "Kamu",
         "reactorFormer": "{{name}} (sudah tidak ada di grup)",
         "reactorsUnavailable_one": "Info {{count}} anggota lain tidak tersedia",
@@ -16044,6 +16054,7 @@
       "needsYou": "Perlu tindakan",
       "inProgress": "Sedang berjalan",
       "openInMain": "Buka di tampilan utama",
+      "canContinue": "Bisa dilanjutkan",
       "prevTask": "Tugas sebelumnya",
       "nextTask": "Tugas berikutnya",
       "summaryNeedsYou_one": "{{count}} perlu tindakan",
@@ -20234,7 +20245,9 @@
       "connectionAdded": "Alamat koneksi untuk “{{label}}” ditambahkan"
     },
     "ghostPreview": {
-      "opened": "Membuka halaman pratinjau"
+      "opened": "Membuka halaman pratinjau",
+      "remoteExpiredTitle": "Pratinjau ini sudah kedaluwarsa",
+      "remoteExpiredBody": "Kembali ke obrolan dan klik lagi tombol di kartu plugin."
     },
     "sideChat": {
       "returnMain": "Kembali ke tugas utama",
@@ -20322,6 +20335,7 @@
       "limitedUntil": "Akun langganan yang dipakai tugas ini sudah mencapai batas penggunaan. Perkiraan reset: {{resetAt}}. Tunggu sampai waktu itu lalu coba lagi, atau pilih sumber model lain. Tugas ini tetap terikat ke akun semula dan tidak berganti akun otomatis.",
       "loginRequired": "Akun langganan yang dipakai tugas ini perlu masuk ulang. Masuk lagi ke akun tersebut di komputer yang menjalankan tugas, lalu coba lagi.",
       "verificationRequired": "Akun Google yang dipakai tugas ini perlu verifikasi. Buka Google di browser, masuk dengan akun itu dan selesaikan verifikasi, lalu coba lagi",
+      "sourceUnavailable": "Sumber model saat ini tidak tersedia. Pilih sumber lain atau coba lagi nanti.",
       "licenseRequired": "Akun Google yang dipakai tugas ini tidak punya lisensi untuk layanan ini. Untuk akun kantor atau sekolah, minta administrator memberikan lisensi. Untuk akun pribadi, perbarui Antigravity ke versi terbaru, masuk lagi, lalu coba lagi. Kamu juga bisa beralih ke akun lain di pengaturan penyedia model.",
       "signingIn": "Akun langganan yang dipakai tugas ini sedang masuk. Selesaikan proses masuknya lalu coba lagi.",
       "unavailable": "Akun langganan yang terikat pada tugas ini tidak bisa dipakai untuk permintaan ini. Periksa pengaturan akun di penyedia model pada komputer yang menjalankan tugas, atau pilih sumber model lain.",
@@ -28026,7 +28040,18 @@
         "off": "Tanpa cadangan (0%)",
         "option": "Cadangkan {{percent}}%",
         "optionRecommended": "Cadangkan {{percent}}% (Disarankan)",
-        "summary": "Cadangan ≥{{percent}}%"
+        "summary": "Cadangan ≥{{percent}}%",
+        "hintOff": "Tidak menahan kuota sebelum habis · Tidak memengaruhi sumber bayar sesuai pemakaian",
+        "hintActive": "Berhenti memakai sumber saat sisa ≤{{percent}}% · Tidak memengaruhi sumber bayar sesuai pemakaian",
+        "rangeError": "Masukkan bilangan bulat 0 hingga 99; 100% menonaktifkan semua sumber langganan",
+        "presetOff": "Nonaktif",
+        "presetRecommended": "{{percent}}% Disarankan",
+        "customBadge": "Kustom · {{percent}}%",
+        "decrease": "Kurangi 1%",
+        "increase": "Tambah 1%",
+        "sliderAria": "Penggeser cadangan kuota minimum",
+        "presetsAria": "Prasetel cepat cadangan kuota",
+        "scaleOff": "0% (Nonaktif)"
       },
       "newRoute": "Buat mode baru",
       "newRouteName": "Mode baru",
@@ -28721,5 +28746,137 @@
     "routeBrowserXvfbHint": "Gunakan DISPLAY {{display}} untuk menjalankan sesi peramban headless di layar virtual ini.",
     "routeBrowserMissing": "Tidak ada peramban terkelola Cindy yang berjalan. Mulai Otomasi peramban terlebih dahulu.",
     "permissionRequired": "Berikan izin Aksesibilitas di Pengaturan Sistem untuk memindahkan jendela tanpa merebut fokus."
+  },
+  "peerInbox": {
+    "messageSource": "Dari Cindy milik {{name}}",
+    "messageSourceUnnamed": "Pesan Cindy",
+    "title": "Pesan",
+    "taskTitle": "Pesan dari {{name}}",
+    "bell": {
+      "new": "Pesan baru"
+    },
+    "list": {
+      "open": "Belum ditangani",
+      "done": "Selesai",
+      "emptyTitle": "Belum ada pesan",
+      "emptyHint": "Pesan dari Cindy milik rekan kerja dan teman Anda muncul di sini."
+    },
+    "summary": {
+      "ask": "Menunggu keputusan Anda",
+      "scheduled": "Ditangani setiap {{n}} menit",
+      "now": "Ditangani saat tiba"
+    },
+    "status": {
+      "recalled": "Ditarik oleh pengirim",
+      "working": "Cindy sedang menanganinya",
+      "requested": "Segera dimulai",
+      "requestedOn": "Menunggu {{device}}",
+      "failed": "Tidak selesai. Menunggu keputusan Anda",
+      "capped": "Batas per jam tercapai. Menunggu keputusan Anda",
+      "ask": "Menunggu keputusan Anda",
+      "scheduled": "Menunggu giliran berikutnya",
+      "now": "Menunggu ditangani",
+      "replied": "Sudah dibalas",
+      "noReply": "Selesai, tidak perlu dibalas",
+      "manual": "Ditandai selesai"
+    },
+    "request": {
+      "status": "Ingin menambahkan Anda",
+      "body": "{{name}} ingin menambahkan Anda sebagai teman. Setelah Anda terima, Cindy miliknya dapat mengirimi Anda pesan.",
+      "accept": "Terima",
+      "decline": "Tolak"
+    },
+    "detail": {
+      "mine": "Cindy saya",
+      "handle": "Biarkan Cindy menangani",
+      "handleOn": "Tangani di {{device}}",
+      "markDone": "Tandai selesai",
+      "markOpen": "Tandai belum ditangani",
+      "openTask": "Buka tugas",
+      "recalled": "Pengirim menarik pesan ini."
+    },
+    "note": {
+      "person": "Cindy akan menanganinya di tugas untuk {{name}}.",
+      "message": "Cindy akan membuka tugas baru untuk pesan ini."
+    },
+    "arrival": {
+      "label": "Saat tiba",
+      "ask": "Saya yang memutuskan",
+      "scheduled": "Terjadwal",
+      "now": "Langsung",
+      "default": "Bawaan ({{value}})"
+    },
+    "settings": {
+      "title": "Pengaturan pesan",
+      "receive": "Terima pesan",
+      "modeLabel": "Ke mana pesan masuk",
+      "device": "Ditangani di",
+      "thisDevice": "Komputer ini",
+      "otherDevice": "Komputer lain",
+      "useThis": "Gunakan komputer ini",
+      "every": "Interval",
+      "minutes": "{{n}} menit",
+      "cap": "Batas otomatis per orang",
+      "capValue": "{{n}} per jam",
+      "hint": "Hanya komputer ini yang menangani pesan, dan hanya berubah jika Anda menggantinya. Anda dapat mengatur tindakan saat pesan tiba untuk tiap orang."
+    },
+    "mode": {
+      "person": "Satu tugas per orang",
+      "personHint": "Tiap orang mendapat tugas sendiri, pesan berikutnya masuk ke sana",
+      "message": "Satu tugas per pesan",
+      "messageHint": "Tiap pesan membuka tugas sendiri"
+    },
+    "welcome": {
+      "title": "Aktifkan Pesan",
+      "body": "Cindy milik rekan kerja dan teman Anda akan dapat mengirimi Anda pesan. Pesan menunggu keputusan Anda, dan hanya komputer ini yang menanganinya.",
+      "enable": "Aktifkan",
+      "hint": "Anda dapat mengubahnya nanti dari bagian atas Pesan."
+    },
+    "unavailable": {
+      "title": "Pesan belum tersedia saat ini",
+      "body": "Masuk ke akun Cindy Anda, periksa koneksi, lalu coba lagi."
+    },
+    "people": {
+      "title": "Orang",
+      "add": "Tambah orang",
+      "search": "Cari rekan kerja",
+      "friends": "Teman",
+      "pending": "Menunggu diterima",
+      "colleagues": "Rekan kerja",
+      "emptyTitle": "Belum ada yang bisa dikirimi pesan",
+      "emptyHint": "Bagikan kode kartu Anda, atau tempel kode orang lain untuk menambahkannya.",
+      "receiving": "Menerima pesan",
+      "notReceiving": "Belum menerima pesan",
+      "send": "Minta Cindy mengirim pesan",
+      "remove": "Hapus teman",
+      "removeConfirm": "Konfirmasi hapus",
+      "recent": "Terbaru",
+      "noRecent": "Belum ada",
+      "back": "Kembali ke Pesan",
+      "sendDraft": "Kirim pesan Cindy ke {{name}}: "
+    },
+    "add": {
+      "myCode": "Kode kartu saya",
+      "copy": "Salin",
+      "copied": "Disalin",
+      "theirCode": "Kode kartu orang itu",
+      "find": "Cari",
+      "request": "Kirim permintaan",
+      "requested": "Permintaan terkirim. Menunggu diterima",
+      "already": "Anda sudah bisa saling berkirim pesan",
+      "self": "Ini kode kartu Anda sendiri",
+      "notFound": "Tidak ada yang memiliki kode kartu ini",
+      "hint": "Kirim kode ini ke seseorang. Setelah ia mengirim permintaan, terima di Pesan."
+    },
+    "error": {
+      "UNAVAILABLE": "Pesan belum tersedia saat ini",
+      "RATE_LIMITED": "Terlalu banyak percobaan. Coba lagi nanti",
+      "NOT_FOUND": "Item ini sudah tidak ada",
+      "CONFLICT": "Sudah ditangani",
+      "NOT_HANDLING_DEVICE": "Komputer ini bukan yang menangani pesan",
+      "DEVICE_REQUIRED": "Komputer ini belum dapat menangani pesan",
+      "OFFLINE": "Tidak dapat terhubung. Coba lagi nanti",
+      "FAILED": "Tidak berhasil. Coba lagi nanti"
+    }
   }
 }

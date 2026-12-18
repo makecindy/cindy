@@ -480,6 +480,22 @@ export function createChatHistory(input: {
     return undefined;
   }
   return {
+    async waitForIdle(room: string, timeoutMs: number): Promise<boolean> {
+      assertCurrent();
+      if (!chains.has(room)) return true;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const timeout = new Promise<false>(resolve => { timer = setTimeout(() => resolve(false), timeoutMs); });
+      try {
+        for (let pending = chains.get(room); pending; pending = chains.get(room)) {
+          const settled = await Promise.race([pending.then(() => true, () => true), timeout]);
+          assertCurrent();
+          if (!settled) return false;
+        }
+        return true;
+      } finally {
+        clearTimeout(timer);
+      }
+    },
     hasFreshMessages(room: string) {
       assertCurrent();
       return states.has(room) && checked.has(room) && !dirty.has(room) && Date.now() - checked.get(room)! < 30_000;

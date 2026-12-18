@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act, cleanup, render, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import ReactMarkdown from 'react-markdown';
 import type { Element, Root } from 'hast';
 import type { Plugin, PluggableList } from 'unified';
@@ -11,6 +11,11 @@ vi.mock('react-markdown', async (importOriginal) => {
   const original = await importOriginal<typeof import('react-markdown')>();
   return { ...original, default: vi.fn(original.default) };
 });
+vi.mock('../ImageLightbox', () => ({
+  ImageLightbox: ({ galleryOccurrence }: { galleryOccurrence?: { index: number } }) => (
+    <div data-testid="image-lightbox" data-gallery-index={galleryOccurrence?.index ?? ''} />
+  ),
+}));
 vi.mock('react-i18next', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react-i18next')>()),
   useTranslation: () => ({ t: (key: string) => key }),
@@ -51,6 +56,18 @@ it.each(['same message', 'new session'])('finishes Markdown like cold history wi
   const cold = render(reply(long, false, 'one'));
   expect(view.container.querySelector('pre')!.outerHTML).toBe(cold.container.querySelector('pre')!.outerHTML);
   expect(view.container.querySelector('section[data-footnotes]')!.outerHTML).toBe(cold.container.querySelector('section[data-footnotes]')!.outerHTML);
+});
+
+it.each(['', '![earlier](https://example.com/image.png)\n\n'])('keeps repeated image positions after a fence with prefix %j', async prefix => {
+  const image = '![same](https://example.com/image.png)';
+  const content = prefix + ['~~~js', 'const value = 1;', '~~~', image, image].join('\n');
+  const view = render(
+    <MarkdownRenderer workingDir="" content={content} isStreaming currentSessionId="session" galleryMessageKey="reply" />,
+  );
+  const previews = await view.findAllByRole('button', { name: 'same' });
+  expect(previews).toHaveLength(2);
+  fireEvent.click(previews[1]);
+  expect(view.getByTestId('image-lightbox').dataset.galleryIndex).toBe(prefix ? '2' : '1');
 });
 
 it.each([

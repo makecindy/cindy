@@ -5,7 +5,7 @@
   "changedDimensions": ["model-route"],
   "agentBackend": "claude-code",
   "agentBinaryPath": "/opt/cindy-headless/bin/claude",
-  "agentBinaryVersion": "2.1.348",
+  "agentBinaryVersion": "2.1.351",
   "supportedModelIds": ["moonshot/kimi-k3"],
   "model": {
     "provider": "moonshot",

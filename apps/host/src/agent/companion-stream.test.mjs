@@ -21,6 +21,7 @@ function stream(t, randomness = 0.5, firstRead, { readRegistryImpl, onInvalidate
   const sockets = [];
   const reads = [];
   const preferenceKeys = [];
+  const inboxChanges = { count: 0 };
   const resumed = [];
   const homes = createCompanionHomeRegistry();
   let deviceMismatch = false;
@@ -45,6 +46,7 @@ function stream(t, randomness = 0.5, firstRead, { readRegistryImpl, onInvalidate
     refreshToken: async () => { throw new Error('Fixture has a current token'); },
     request: request ?? (async () => { throw new Error('Unexpected room request'); }), readProfiles: readProfiles ?? (async () => []),
     current: () => true, changed() {}, accountPreferenceChanged(key) { preferenceKeys.push(key); },
+    peerInboxChanged() { inboxChanges.count += 1; },
     accountChangesResumed(missed) { resumed.push(missed); onResumed?.(missed); },
     deliverClaimed: async () => { throw new Error('No fixtures to deliver'); },
     host: {
@@ -66,7 +68,7 @@ function stream(t, randomness = 0.5, firstRead, { readRegistryImpl, onInvalidate
     },
   });
   t.after(() => runtime.dispose());
-  return { sockets, runtime, homes, preferenceKeys, resumed, readTimes: reads, reads: () => reads.length, mismatch: () => { deviceMismatch = true; },
+  return { sockets, runtime, homes, preferenceKeys, inboxChanges, resumed, readTimes: reads, reads: () => reads.length, mismatch: () => { deviceMismatch = true; },
     setReadError(error) { readError = error; },
     async ackReady() {
       const ws = sockets.at(-1);
@@ -121,6 +123,21 @@ test('hands account preference changes to their users and keeps the stream going
   assert.deepEqual(ws.sent.at(-1), { type: 'ack', scope: 'actor:human', cursor: '4' });
   assert.equal(ws.readyState, ws.OPEN);
   assert.equal(s.reads(), 2, 'a preference change is not a reason to re-read the account');
+});
+
+test('reports each message inbox change once and acknowledges the batch', async t => {
+  const s = stream(t);
+  await setImmediate();
+  const ws = await s.ackReady();
+  ws.emit('message', JSON.stringify({ type: 'changes', scope: 'actor:human', cursor: '7', changes: [
+    { type: 'inbox.changed' },
+    { type: 'preference.changed', entityId: 'peer-inbox.v1' },
+    { type: 'inbox.changed' },
+  ] }));
+  assert.equal(s.inboxChanges.count, 2);
+  assert.deepEqual(s.preferenceKeys, ['peer-inbox.v1']);
+  assert.deepEqual(ws.sent.at(-1), { type: 'ack', scope: 'actor:human', cursor: '7' });
+  assert.equal(s.reads(), 2, 'an inbox change is not a reason to re-read the account');
 });
 
 test('says when the account change stream is back, and whether the notices in between can be replayed', async t => {

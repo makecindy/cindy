@@ -7,6 +7,8 @@ import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
 
 const inviteErrors = ['INVITATION_NOT_FOUND', 'INVITATION_UNAVAILABLE'];
 const addressErrors = ['ADDRESS_NOT_FOUND', 'ADDRESS_UNAVAILABLE'];
+const inboxErrors = ['INBOX_UNAVAILABLE', 'ORGANIZATION_REQUIRED', 'HUMAN_REQUIRED', 'NOT_HANDLING_DEVICE', 'DEVICE_REQUIRED',
+  'CLAIM_LOST', 'INBOX_MESSAGE_NOT_FOUND', 'REPLY_TARGET_NOT_FOUND'];
 const previewErrors = [...inviteErrors, ...addressErrors, 'INVALID_INPUT', 'CHAT_RESPONSE_INVALID',
   'REQUEST_FAILED', 'TOKEN_EXPIRED', 'INVALID_TOKEN', 'AUTH_REQUIRED'];
 
@@ -53,7 +55,8 @@ export function createHostGroupChatRequest(ports: {
           'OPERATION_CONFLICT', 'UPLOAD_EXPIRED', 'NOT_FOUND', 'INVALID_INPUT', 'PERMISSION_DENIED', 'STALE_REVISION', 'IDENTITY_MISMATCH',
           'DISCUSSION_ACTIVE', 'PLAN_OPEN', 'MESSAGE_DELETED', 'STOP_REQUESTED', 'CONVERSATION_NOT_FOUND', 'CONVERSATION_ARCHIVED', 'EXECUTION_NOT_FOUND',
           'TOKEN_EXPIRED', 'INVALID_TOKEN', 'AUTH_REQUIRED',
-          ...(route === '/invite-links/preview' ? inviteErrors : route === '/public-addresses/preview' ? addressErrors : [])],
+          ...(route === '/invite-links/preview' ? inviteErrors : route === '/public-addresses/preview' ? addressErrors
+            : route.startsWith('/inbox/') ? inboxErrors : [])],
         prepareHop,
         authAdmission() {
           try {

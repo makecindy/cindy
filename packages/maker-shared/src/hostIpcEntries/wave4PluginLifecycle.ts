@@ -98,6 +98,10 @@ const handoffListResult: HostIpcSchema = {
 const read = { contractVersion: 1, audience: ['local'], sender: 'trusted-app-renderer', nativeOnly: true,
   documentScope: 'connection', access: 'read' } as const;
 const write = { ...read, access: 'write', awaitsAcceptedWork: true } as const;
+const interactiveWrite = { ...write, timeoutMs: 180_000 } as const;
+const localPackagePath: HostIpcSchema = { ...text, nonBlank: true, maxLength: 8192 };
+const packageSha256: HostIpcSchema = { ...text, nonBlank: true, maxLength: 64 };
+const installedGhostResult = object({ ghost: { type: 'record', values: { type: 'json' } } });
 
 export const WAVE4_PLUGIN_LIFECYCLE_IPC = [
   { ...read, channel: 'ghosts:acquire-panel-slot',
@@ -107,9 +111,12 @@ export const WAVE4_PLUGIN_LIFECYCLE_IPC = [
     params: [id, optional({ type: 'oneOf', variants: [bool, { ...text, nonBlank: true, maxLength: 512 }] })],
     result: handoffListResult },
   { ...read, channel: 'ghosts:inspect',
-    params: [{ ...text, nonBlank: true, maxLength: 8192 },
+    params: [localPackagePath,
       optional(object({ expectedInstalledInstanceId: id, expectedInstalledApproval: id }))],
     result: inspectResult },
+  { ...interactiveWrite, channel: 'ghosts:install',
+    params: [localPackagePath, object({ expectedPackageSha256: packageSha256, enable: optional(bool) })],
+    result: installedGhostResult },
   { ...read, channel: 'ghosts:open-retirement',
     params: [id], result: object({ ok: { type: 'boolean', literal: true } }) },
   { ...read, channel: 'ghosts:release-panel-slot',
@@ -119,6 +126,14 @@ export const WAVE4_PLUGIN_LIFECYCLE_IPC = [
     params: [{ ...text, nonBlank: true, maxLength: 2048 }, optional(nullable(choice('attach', 'menu'))), optional(id)],
     result: panelMediaResult },
   { ...write, channel: 'ghosts:reuse-account', params: [id, reuseAction], result: reuseResult },
+  { ...interactiveWrite, channel: 'ghosts:update',
+    params: [localPackagePath, object({
+      expectedPackageSha256: packageSha256,
+      expectedInstalledApproval: id,
+      expectedInstalledInstanceId: id,
+      alwaysConfirm: optional(bool),
+    })],
+    result: installedGhostResult },
   { ...write, channel: 'plugin-contributions:cancel-review',
     params: [object({ pluginId: id, release: object({ releaseId: id, sha256: text, revision: text }) })], result: release },
   { ...read, channel: 'plugin-contributions:detail',
