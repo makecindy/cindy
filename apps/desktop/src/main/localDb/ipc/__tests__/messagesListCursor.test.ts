@@ -4671,6 +4671,50 @@ describe('attachment-only replay receipt', () => {
     } finally { sqlite.close(); }
   });
 
+  it.each([
+    { kind: 'image', content: image, reference: 'image latest.png · cindy-media://blobs/latest.png', textLength: 5_000, maxUtf8Bytes: 7_240 },
+    { kind: 'image', content: image, reference: 'image latest.png · cindy-media://blobs/latest.png', textLength: 13_650, maxUtf8Bytes: undefined },
+    {
+      kind: 'file', textLength: 13_750, maxUtf8Bytes: undefined,
+      content: { text: '', files: [{ name: 'latest-report-archive-'.repeat(5) + '2026.pdf' }] },
+      reference: 'file ' + 'latest-report-archive-'.repeat(5) + '2026.pdf',
+    },
+  ])('preserves the latest $kind reference with $textLength earlier user characters', async ({ content, reference, textLength, maxUtf8Bytes }) => {
+    const sqlite = createDb();
+    try {
+      sqlite.prepare("INSERT INTO sessions (id) VALUES ('s1')").run();
+      const add = sqlite.prepare("INSERT INTO messages (id, client_id, session_id, created_at, role, content, agent_meta) VALUES (?, ?, 's1', ?, ?, ?, ?)");
+      const old = 'old CSV';
+      const head = 'Preserve earlier important instruction. ';
+      const tail = 'Retain the original labels.';
+      const text = head + 'a'.repeat(textLength - tail.length) + tail;
+      const mixed = { text, images: [{ originalName: 'mixed.png', url: 'cindy-media://blobs/mixed.png' }] };
+      sqlite.transaction(() => {
+        add.run('old', 'old', 1, 'user', old, JSON.stringify({ delivery: 'turn', autoReviewUserText: old }));
+        add.run('text', 'text', 2, 'user', JSON.stringify(mixed), JSON.stringify({ delivery: 'turn', autoReviewUserText: text }));
+        add.run('latest', 'latest', 3, 'user', JSON.stringify(content), JSON.stringify({ delivery: 'turn', autoReviewUserText: '' }));
+        for (let index = 0; index < 1998; index++) add.run('tool-' + index, 'tool-' + index, 4, 'tool_result', 'z'.repeat(500), null);
+      })();
+      const page = await readReplayHistoryPage('s1');
+      expect(page.complete).toBe(false);
+      expect(page.messages.filter(row => row.role === 'user').map(row => row.clientId)).toEqual(['text', 'latest']);
+      const handoff = buildHandoffText(page.messages, {
+        fromLabel: 'Pi', toLabel: 'Pi', sessionId: 's1', reason: 'message-deletion',
+        sqlTruncated: !page.complete, maxUtf8Bytes, targetContextWindow: maxUtf8Bytes === undefined ? undefined : 200_000,
+      });
+      if (maxUtf8Bytes === undefined) expect(handoff.length).toBeLessThanOrEqual(16_000);
+      else expect(Buffer.byteLength(handoff)).toBeLessThanOrEqual(maxUtf8Bytes);
+      expect(handoff).toContain(head);
+      expect(handoff).toContain(tail);
+      expect(handoff).not.toContain(old);
+      expect(handoff).toContain('Some records omitted or abbreviated');
+      expect(handoff).not.toContain('[User]\n[Attachment references omitted]');
+      expect(handoff).toContain('[User]\n[Attachment references: ' + reference);
+      expect(handoff.split(reference)).toHaveLength(2);
+    } finally { sqlite.close(); }
+  });
+
+
   it('skips empty, invalid, and mismatched attachment-only candidates outside the page', async () => {
     const sqlite = createDb();
     try {
