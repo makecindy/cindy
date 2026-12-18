@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { AppState } from 'react-native';
+import native from '../../modules/cindy-html-preview/src/CindyHtmlPreviewModule';
 import type { WebViewNavigation } from 'react-native-webview/lib/WebViewTypes';
 import type { HtmlPreviewProgress, MobileHtmlPreview, PrepareMobileHtmlPreview } from './mobileHtmlPreview';
 import { htmlSnapshotLocation } from './htmlDirectorySnapshot';
@@ -16,6 +17,8 @@ export function useHtmlSnapshot(absPath: string, enabled: boolean, prepare: Prep
   }>({});
   useEffect(() => {
     const subscription = AppState.addEventListener('change', (state) => {
+      if (state === 'inactive') return;
+      if (state === 'background' && native?.retainsPreviewOnBackground && navigation.current) return;
       setForeground(state === 'active');
     });
     return () => subscription.remove();
@@ -24,6 +27,10 @@ export function useHtmlSnapshot(absPath: string, enabled: boolean, prepare: Prep
     setResult({});
     if (!enabled || !foreground) {
       setEpoch(0);
+      return;
+    }
+    if (AppState.currentState === 'background') {
+      setForeground(false);
       return;
     }
     const controller = new AbortController();
@@ -63,6 +70,14 @@ export function useHtmlSnapshot(absPath: string, enabled: boolean, prepare: Prep
     };
   }, [absPath, enabled, foreground, prepare, epoch]);
   const current = enabled && foreground && result.path === absPath && result.prepare === prepare && result.epoch === epoch;
+  const token = current ? result.preview?.serverToken : undefined;
+  useEffect(() => {
+    if (!token || !native?.retainsPreviewOnBackground) return;
+    const subscription = native.addListener('previewLost', event => {
+      if (event.token === token) setEpoch(value => value + 1);
+    });
+    return () => subscription.remove();
+  }, [token]);
   return {
     preview: current ? result.preview : undefined,
     error: current ? result.error : undefined,

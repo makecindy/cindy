@@ -39,7 +39,8 @@ vi.mock('@/theme', () => ({
 vi.mock('@react-native-async-storage/async-storage', () => ({
   default: { getItem: async () => null, setItem: async () => {} },
 }));
-vi.mock('@/plugins/PluginNativeIntent', () => ({ PluginNativeIntent: () => null }));
+vi.mock('@/plugins/PluginNativeIntent', () => ({ PluginNativeIntent: () => el('article') }));
+vi.mock('../../modules/cindy-html-preview/src/CindyHtmlPreviewModule', () => ({ default: { retainsPreviewOnBackground: true } }));
 vi.mock('@/plugins/PluginDirectoryPicker', () => ({ PluginDirectoryPicker: () => null }));
 vi.mock('@/plugins/PluginModelPicker', () => ({ PluginModelPicker: () => null }));
 vi.mock('react-native-webview', () => ({
@@ -51,10 +52,12 @@ vi.mock('react-native-webview', () => ({
 }));
 
 let root: Root;
+let container: HTMLDivElement;
 beforeEach(() => {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   vi.useFakeTimers();
-  root = createRoot(document.createElement('div'));
+  container = document.createElement('div');
+  root = createRoot(container);
   h.props = null;
   h.state = 'active';
   h.invoke.mockReset();
@@ -78,6 +81,37 @@ const changeAppState = (state: string) => act(async () => {
 });
 const ready = (pageId: string) => act(async () => {
   await h.props!.onMessage({ nativeEvent: { data: JSON.stringify({ type: 'ready', pageId }) } });
+});
+
+it('preserves a covered plugin preview without polling under notification center and releases it on blur', async () => {
+  const intent = { id: 'preview', kind: 'preview', url: 'https://example.test/' };
+  const actions: string[] = [];
+  h.invoke.mockImplementation(async (_device, _channel, [action], options) => {
+    options?.preSend?.();
+    actions.push(action.actionId);
+    if (action.actionId === 'open:panel') return { result: page };
+    if (action.actionId === 'asset') return { result: { mime: file.mime, base64: btoa(html) } };
+    if (action.actionId === 'poll') return { result: { events: [], confirms: [], intents: [intent] } };
+    return { result: {} };
+  });
+  await show(true);
+  await ready(page.pageId);
+  const preview = container.querySelector('article');
+  expect(preview).not.toBeNull();
+  actions.length = 0;
+  await changeAppState('inactive');
+  await act(async () => vi.advanceTimersByTimeAsync(2000));
+  expect(actions).toEqual([]);
+  await changeAppState('active');
+  expect(actions).toEqual(['poll']);
+  expect(container.querySelector('article')).toBe(preview);
+  expect(h.post.mock.calls.map(([data]) => JSON.parse(data)).filter(value => value.type === 'lifecycle').at(-1)?.active).toBe(false);
+  await changeAppState('inactive');
+  await changeAppState('background');
+  expect(container.querySelector('article')).toBe(preview);
+  await show(false);
+  expect(actions).toEqual(['poll', 'suspend']);
+  expect(container.querySelector('article')).toBeNull();
 });
 
 it('reopens after 121 seconds in the background before the first asset request', async () => {

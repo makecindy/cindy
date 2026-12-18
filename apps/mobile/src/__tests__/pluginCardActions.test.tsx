@@ -12,6 +12,8 @@ vi.mock('../plugins/PluginModelPicker', () => ({ PluginModelPicker: ({ request, 
   createElement('button', { onClick: () => onAnswer({ ...request.initial, model: 'new-model' }) }, 'Select new model'),
 }));
 
+const previewModule = vi.hoisted(() => ({ retainsPreviewOnBackground: false }));
+vi.mock('../../modules/cindy-html-preview/src/CindyHtmlPreviewModule', () => ({ default: previewModule }));
 vi.mock('../plugins/PluginNativeIntent', () => ({ PluginNativeIntent: (props: any) => {
   h.preview = props;
   return createElement('button', { 'data-testid': 'plugin-preview', onClick: props.onClose }, props.intent.url);
@@ -151,6 +153,7 @@ afterEach(() => {
   h.mode = 'light';
   h.focused = true;
   h.status = 'online';
+  previewModule.retainsPreviewOnBackground = false;
   vi.clearAllMocks();
 });
 it('shows desktop card text as plain text without its Markdown escapes', () => {
@@ -1439,7 +1442,7 @@ it('hides superseded mail entirely instead of showing another draft-updated card
 });
 
 
-it('opens and acknowledges the computer preview requested by a card action', async () => {
+it('keeps a card preview through notification center and acknowledges it after reconnecting', async () => {
   vi.useFakeTimers();
   const intent = { id: 'preview-1', kind: 'preview', pluginId: 'design', ghostName: 'Design', url: 'http://localhost:1234/draft' };
   h.invoke.mockImplementation(async (_device, _channel, [request]) => ({ result:
@@ -1447,13 +1450,28 @@ it('opens and acknowledges the computer preview requested by a card action', asy
     request.actionId === 'poll' ? { confirms: [], intents: [intent] } : {} }));
   const container = document.createElement('div'), root = createRoot(container);
   unmount = () => act(() => root.unmount());
-  await act(async () => root.render(createElement(PluginCardActions, {
+  const render = () => root.render(createElement(PluginCardActions, {
     deviceId: 'device', sessionId: 's', callId: 'c',
     data: { pluginId: 'design', revision: '1', items: [{ id: 'preview', label: 'Open draft', disabled: false }] },
-  })));
+  }));
+  await act(async () => render());
   await act(async () => [...container.querySelectorAll('button')].find(button => button.textContent === 'Open draft')!.click());
   const preview = container.querySelector<HTMLButtonElement>('[data-testid="plugin-preview"]');
   expect(preview?.textContent).toBe(intent.url);
+  const calls = h.invoke.mock.calls.length;
+  previewModule.retainsPreviewOnBackground = true;
+  await act(async () => h.appStateChange('inactive'));
+  await act(async () => h.appStateChange('background'));
+  await act(async () => { h.status = 'stopped'; render(); });
+  await act(async () => vi.advanceTimersByTimeAsync(5000));
+  expect(h.invoke.mock.calls).toHaveLength(calls);
+  expect(container.querySelector('[data-testid="plugin-preview"]')).toBe(preview);
+  await act(async () => h.appStateChange('active'));
+  expect(h.preview.reconnecting).toBe(true);
+  await expect(h.preview.readPreview(intent.url, 0)).rejects.toThrow('PLUGIN_PAGE_CLOSED');
+  await act(async () => { h.status = 'online'; render(); });
+  expect(h.preview.reconnecting).toBe(false);
+  expect(container.querySelector('[data-testid="plugin-preview"]')).toBe(preview);
   await h.preview.readPreview(intent.url, 49152, 'revision');
   expect(h.invoke).toHaveBeenCalledWith('device', expect.any(String), [expect.objectContaining({
     actionId: 'preview:fetch', resourceRef: { collectionId: 'plugins', kind: 'plugin', id: 'design' },

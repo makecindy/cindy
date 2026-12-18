@@ -16,10 +16,11 @@ import type { PrepareMobileHtmlPreview } from '@/session/mobileHtmlPreview';
 import { iconSize, iconStroke, lineHeight, radius, spacing, typeScale, useTheme } from '@/theme';
 import type { PreviewReader } from './pluginPreviewTransfer';
 
-export function PluginWebPreview({ intent, deviceId, read, onClose }: {
+export function PluginWebPreview({ intent, deviceId, read, onClose, cover }: {
   intent: Extract<PluginNativeIntent, { kind: 'preview' }>;
   deviceId: string;
   read: PreviewReader;
+  cover?: React.ReactNode;
   onClose(): void;
 }) {
   const { t } = useTranslation();
@@ -107,6 +108,7 @@ export function PluginWebPreview({ intent, deviceId, read, onClose }: {
       }, !compact && { backgroundColor: colors.surfaceElevated, borderColor: colors.borderTranslucent, borderWidth: StyleSheet.hairlineWidth }]}>
         {compact ? button(EllipsisVertical, t('files.preview.browserMore'), () => setMenu('expanded')) : actions}
       </View>}
+      {cover}
     </View>
   </NativePreviewModal>;
 }

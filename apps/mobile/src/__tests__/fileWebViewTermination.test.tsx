@@ -13,6 +13,8 @@ import { useHtmlSnapshot } from '@/session/useHtmlSnapshot';
 import { HtmlPreviewLoading } from '@/session/HtmlPreviewLoading';
 
 const state = vi.hoisted(() => ({
+  retainsPreview: false,
+  lost: new Set<(event: { token: string }) => void>(),
   props: {} as Record<string, (...args: any[]) => void>,
   app: 'active',
   mounts: 0,
@@ -26,6 +28,13 @@ const state = vi.hoisted(() => ({
   inject: vi.fn(),
   appStateListeners: new Set<(value: string) => void>(),
 }));
+vi.mock('../../modules/cindy-html-preview/src/CindyHtmlPreviewModule', () => ({ default: {
+  get retainsPreviewOnBackground() { return state.retainsPreview; },
+  addListener: (_event: 'previewLost', listener: (event: { token: string }) => void) => {
+    state.lost.add(listener);
+    return { remove: () => state.lost.delete(listener) };
+  },
+} }));
 vi.mock('react-native', () => ({
   Platform: { OS: 'ios' },
   View: ({ children }: { children: unknown }) => children,
@@ -70,6 +79,7 @@ let root: Root | undefined;
 afterEach(() => {
   act(() => root?.unmount()); root = undefined;
   state.app = 'active';
+  state.retainsPreview = false;
   state.mounts = 0; state.install.mockClear(); state.unregister.mockClear();
   state.unregisterInvoke.mockClear(); state.unregisterUpload.mockClear(); state.unregisterReset.mockClear();
   state.goBack.mockClear(); state.goForward.mockClear();
@@ -326,15 +336,28 @@ it('keeps one loading lifetime from preparation through the first document paint
   expect(hidden()).toBe(false);
 });
 
-it('keeps the page on duplicate active events and rebuilds only after suspension', async () => {
+it('keeps the mounted browser through inactive and duplicate active events, but rebuilds after background', async () => {
   root = createRoot(document.createElement('div'));
   const close = vi.fn().mockResolvedValue(undefined);
   const preview: MobileHtmlPreview = { url: 'http://127.0.0.1:1234/a/', documents: [], close };
   const prepare = vi.fn().mockImplementation(async () => ({ ...preview }));
   let snapshot!: ReturnType<typeof useHtmlSnapshot>;
-  function Harness() { snapshot = useHtmlSnapshot('/a.html', true, prepare); return null; }
+  function Harness() {
+    snapshot = useHtmlSnapshot('/a.html', true, prepare);
+    return createElement(HtmlSnapshotReader, { preview: snapshot.preview, onError() {} });
+  }
+  const change = (value: string) => act(async () => {
+    state.app = value;
+    state.appStateListeners.forEach(listener => listener(value));
+  });
   await act(async () => root!.render(createElement(Harness)));
-  await act(async () => state.appStateListeners.forEach(listener => listener('active')));
+  const initial = snapshot.preview;
+  await change('inactive');
+  expect(snapshot.preview).toBe(initial);
+  expect(prepare.mock.lastCall?.[1].aborted).toBe(false);
+  await change('active');
+  await change('active');
+  expect(state.mounts).toBe(1);
   expect(snapshot.preview).toEqual(preview);
   expect(prepare).toHaveBeenCalledOnce();
   expect(close).not.toHaveBeenCalled();
@@ -342,13 +365,46 @@ it('keeps the page on duplicate active events and rebuilds only after suspension
   await act(async () => snapshot.retry());
   expect(snapshot.preview).toEqual(preview);
   expect(prepare.mock.lastCall?.[3]).toBe(false);
-  await act(async () => state.appStateListeners.forEach(listener => listener('background')));
+  await change('inactive');
+  await change('background');
   expect(snapshot.preview).toBeUndefined();
   expect(close).toHaveBeenCalledTimes(2);
-  await act(async () => state.appStateListeners.forEach(listener => listener('active')));
+  await change('inactive');
+  expect(snapshot.preview).toBeUndefined();
+  expect(prepare).toHaveBeenCalledTimes(2);
+  await change('active');
   expect(snapshot.preview).toEqual(preview);
   expect(prepare).toHaveBeenCalledTimes(3);
   expect(prepare.mock.lastCall?.[3]).toBe(true);
+});
+
+it('keeps an iOS document across a full notification shade and rebuilds only a lost server', async () => {
+  state.retainsPreview = true;
+  root = createRoot(document.createElement('div'));
+  const close = vi.fn(async () => {});
+  const prepare = vi.fn(async () => ({ url: 'http://127.0.0.1:1234/a/', serverToken: 'a', documents: [], close }));
+  function Harness() {
+    const { preview } = useHtmlSnapshot('/a.html', true, prepare);
+    return createElement(HtmlSnapshotReader, { preview, onError() {} });
+  }
+  await act(async () => root!.render(createElement(Harness)));
+  for (const value of ['inactive', 'background', 'inactive', 'active']) {
+    await act(async () => {
+      state.app = value;
+      state.appStateListeners.forEach(listener => listener(value));
+    });
+  }
+  await act(async () => state.lost.forEach(listener => listener({ token: 'other' })));
+  expect(prepare).toHaveBeenCalledOnce();
+  expect(close).not.toHaveBeenCalled();
+  expect(state.mounts).toBe(1);
+  await act(async () => state.lost.forEach(listener => listener({ token: 'a' })));
+  expect(prepare).toHaveBeenCalledTimes(2);
+  expect(close).toHaveBeenCalledOnce();
+  await act(async () => root!.unmount());
+  root = undefined;
+  expect(state.lost.size).toBe(0);
+  expect(close).toHaveBeenCalledTimes(2);
 });
 
 it('hides each snapshot until its first document loads, then reveals it', () => {

@@ -215,7 +215,7 @@ function RemoteFilePreviewContent({ params }: { params: PreviewRouteParams }) {
   const [measuredPageWidth, setMeasuredPageWidth] = useState<number | null>(null);
   const pageWidth = measuredPageWidth ?? Math.max(1, previewWindow.width - previewWindow.insets.left - previewWindow.insets.right);
   const { openLink } = useDeviceLinkActions();
-  const auth = useAuth();
+  const { apiFetch } = useAuth();
   const maker = useMobileMakerTransport(deviceId);
   const sessions = useRemoteSessions();
   const knownSession = useMemo(
@@ -423,21 +423,21 @@ function RemoteFilePreviewContent({ params }: { params: PreviewRouteParams }) {
   }, [workdir]);
 
   const presignGet = useCallback(async (ossKey: string) => {
-    return auth.apiFetch<MobileRemoteMediaPresignResult>('/api/device-link/media/presign-get', {
+    return apiFetch<MobileRemoteMediaPresignResult>('/api/device-link/media/presign-get', {
       baseUrl: deviceLinkMediaApiBaseUrl(ossKey),
       method: 'POST',
       body: { key: ossKey },
     });
-  }, [auth]);
+  }, [apiFetch]);
 
   const deleteResourceOssObject = useCallback((ossKey: string) => {
     if (!ossKey) return;
-    void auth.apiFetch('/api/device-link/media', {
+    void apiFetch('/api/device-link/media', {
       baseUrl: deviceLinkMediaApiBaseUrl(ossKey),
       method: 'DELETE',
       body: { key: ossKey },
     }).catch(() => undefined);
-  }, [auth]);
+  }, [apiFetch]);
 
   const sshMediaContext = useMemo((): RemoteMediaSshContext | null => {
     const remoteHostId = session?.remoteHostId?.trim();
