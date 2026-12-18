@@ -425,6 +425,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
     let phase: 'open' | 'sandbox' | 'initialize' | 'active' = 'open';
     const heightGuard = new McpAppHeightGuard(() => createLogger('mcp-apps').warn('App height feedback loop bounded'));
     heightGuard.resize(openingWidth);
+    let hadFixedViewport = fixedViewportRef.current;
     let shell: McpAppSandboxShell | undefined;
     let localViewId: string | undefined;
     let disconnectPet: (() => void) | undefined;
@@ -524,7 +525,7 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
           const value = message.params?.height;
           if (!fixedRef.current && visibleRef.current && typeof value === 'number' && Number.isFinite(value) && value > 0) {
             measuredWidth = element.clientWidth;
-            const nextHeight = heightGuard.accept(value);
+            const nextHeight = fixedViewportRef.current ? McpAppHeightGuard.clamp(value) : heightGuard.accept(value);
             latestHeight = nextHeight;
             if ((initialized && resultDelivered) || revealedFrame) {
               adoptHeight(nextHeight, !initialized || resultDelivered);
@@ -632,8 +633,11 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
       finally { sending = false; }
     };
     const update = () => {
-      if (queued || disposed) return;
-      if (!visibleRef.current) return;
+      if (disposed) return;
+      const hasFixedViewport = fixedViewportRef.current;
+      if (sidebarSection && hadFixedViewport && !hasFixedViewport) heightGuard.reset();
+      hadFixedViewport = hasFixedViewport;
+      if (queued || !visibleRef.current) return;
       queued = true;
       queueMicrotask(() => {
         queued = false;

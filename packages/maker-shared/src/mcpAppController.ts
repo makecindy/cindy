@@ -379,9 +379,12 @@ export class McpAppHeightGuard {
     this.samples = [];
     this.locked = undefined;
   }
+  static clamp(value: number): number {
+    return Math.max(80, Math.min(MCP_APP_MAX_HEIGHT, Math.ceil(value)));
+  }
   accept(value: number, now = Date.now()): number {
     if (this.locked !== undefined) return this.locked;
-    const height = Math.max(80, Math.min(MCP_APP_MAX_HEIGHT, Math.ceil(value)));
+    const height = McpAppHeightGuard.clamp(value);
     this.samples = this.samples.filter(sample => now - sample.at < 2_000);
     const previous = this.samples.at(-1);
     if (!previous || previous.height !== height) this.samples.push({ height, at: now });

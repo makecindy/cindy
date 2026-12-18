@@ -2180,6 +2180,55 @@ it('accepts the legacy proxy handshake only from the mounted frame and sends res
   }
 });
 
+it.each([true, false])('starts a fresh automatic sidebar measurement after a manual override with reports=%s', async (reportInManualMode) => {
+  vi.useFakeTimers();
+  vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
+  vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(360);
+  vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(360);
+  vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('visible');
+  vi.stubGlobal('matchMedia', () => ({ matches: false }));
+  vi.stubGlobal('IntersectionObserver', class {
+    constructor(private callback: (entries: Array<{ isIntersecting: boolean }>) => void) {}
+    observe(element: Element) { state.intersections.set(element, this.callback); }
+    disconnect() {}
+  });
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  const container = document.body.appendChild(document.createElement('div'));
+  const root = createRoot(container);
+  const viewport = createRef<HTMLDivElement>();
+  const renderSidebar = (sidebarHeight?: number) => act(async () => {
+    root.render(<McpAppCard sessionId={null} clientId="plugin:resizing" title="Sidebar"
+      chrome="panel" sizing="sidebar-section" sidebarHeight={sidebarHeight} sidebarViewportRef={viewport}
+      source={{ instanceId: 'plugin', viewId: 'resizing' }} />);
+  });
+  try {
+    await renderSidebar();
+    await act(async () => state.intersections.get(container.querySelector('dialog')!)!([{ isIntersecting: true }]));
+    const controller = state.controllers.at(-1)!;
+    const report = (height: number) => controller.message({ method: 'ui/notifications/size-changed', params: { height } });
+    await act(async () => {
+      controller.message({ method: 'ui/notifications/initialized' });
+      for (const height of [210, 320, 215, 325, 220, 330, 225, 335]) report(height);
+    });
+    expect(viewport.current?.style.height).toBe('210px');
+
+    for (const height of [280, 360, 280, 360, 280, 360, 280, 360]) {
+      await renderSidebar(height);
+      if (reportInManualMode) await act(async () => report(height));
+      expect(viewport.current?.style.height).toBe(height + 'px');
+    }
+
+    await renderSidebar();
+    expect(viewport.current?.style.height).toBe(reportInManualMode ? '360px' : '210px');
+    await act(async () => report(192));
+    expect(viewport.current?.style.height).toBe('192px');
+    expect(state.controllers).toHaveLength(1);
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+  }
+});
+
 it('keeps a saved manual sidebar height and restores the plugin’s one-time measurement on reset', async () => {
   vi.useFakeTimers();
   vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(360);
