@@ -1484,6 +1484,8 @@
     "privacyActive": "隐私屏已打开。有人在电脑前点按或按键时，会先询问是否断开连接。",
     "privacyStarting": "正在开启隐私屏",
     "privacyStartFailed": "无法确认所有屏幕都已遮住，连接已停止。请检查远程电脑的版本和权限。",
+    "privacyStartUnsupported": "当前电脑端暂不支持连接前自动开启隐私屏，连接已停止。",
+    "privacyConnectWithoutHint": "需要现场保密时请保持断开；关闭隐私屏并连接后，远程电脑屏幕将在现场可见。",
     "privacyStartTimeout": "等待隐私屏确认超时，连接已停止。",
     "connectWithoutPrivacy": "关闭隐私屏并连接",
     "privacyFailed": "未能打开隐私屏，电脑屏幕可能仍可见。",
@@ -2244,6 +2246,7 @@
       "footnote": "第一版仅支持 SSH 连接管理。在远端运行 Agent 的能力将在后续版本中加入。",
       "viaAuth": "通过 {{label}} 认证",
       "managedAliasConflict": "此 SSH 别名在 Cindy 管理的配置和外部配置中均有定义。连接信息为只读，无法在此移除该主机。",
+      "clientModeHint": "客户端模式下无法添加、编辑或移除主机。",
       "readOnlyFromSshConfig": "连接信息来自 SSH 配置",
       "importedAgentHint": "使用本机 SSH 密钥代理（ssh-agent）完成认证。终端 ssh 能连接，不代表代理已就绪。",
       "agentError": {
@@ -3223,6 +3226,18 @@
       "description": "应用与已集成 Agent 的运行时版本。",
       "appVersionLabel": "应用版本号",
       "desktopClientVersionLabel": "桌面客户端版本",
+      "checkForUpdates": {
+        "button": "检查更新",
+        "checking": "检查中…",
+        "downloading": "后台下载中",
+        "downloadingProgress": "后台下载中 {{progress}}%",
+        "ready": "新版本已就绪",
+        "tooltip": "立即检查是否有新版本",
+        "downloadingTooltip": "新版本正在后台下载，完成后可在主界面重启更新",
+        "downloadingTooltipVersion": "新版本 {{version}} 正在后台下载，完成后可在主界面重启更新",
+        "readyTooltip": "新版本已就绪，可在主界面重启以应用更新",
+        "readyTooltipVersion": "新版本 {{version}} 已就绪，可在主界面重启以应用更新"
+      },
       "hostVersionLabel": "后台服务的 {{name}} 版本",
       "hostHarnessUpdateUnavailable": "引擎由 Cindy 后台服务更新，本版本暂不支持从窗口更新。",
       "claudeCodeVersionLabel": "Claude Code 版本号",
@@ -5339,7 +5354,7 @@
           "not-found": "找不到这个模型，请检查库名或链接。",
           "unauthorized": "这个模型需要登录 Hugging Face 才能下载。",
           "refused": "本机模型服务连不上，请确认 Ollama 已启动。",
-          "generic": "模型下载失败"
+          "generic": "模型下载失败。请检查网络连接和可用磁盘空间后重试。"
         },
         "added": "已加入 Cindy",
         "status": {
@@ -7923,6 +7938,8 @@
           "unlink": "解绑企业微信",
           "unlinkConfirmTitle": "解绑企业微信（组织）？",
           "unlinkConfirmDescription": "解绑后企业微信将不能再向这台设备派发消息；本地项目和其他渠道不受影响。",
+          "pluginLabel": "我的文档、日程 · 企业微信插件",
+          "pluginOpen": "打开",
           "status": {
             "checking": "正在检查服务器支持…",
             "unavailable": "当前服务器尚未开放",
@@ -12745,8 +12762,10 @@
     },
     "updateCheckToast": {
       "alreadyLatest": "已经是最新版本了",
-      "downloading": "正在下载新版本，请稍候…",
-      "ready": "新版本已就绪，点击侧边栏完成更新",
+      "downloading": "发现新版本，正在后台下载，完成后可在主界面重启更新",
+      "downloadingVersion": "发现新版本 {{version}}，正在后台下载，完成后可在主界面重启更新",
+      "ready": "新版本已就绪，可在主界面重启以应用更新",
+      "readyVersion": "新版本 {{version}} 已就绪，可在主界面重启以应用更新",
       "manifestFailed": "检查更新失败，请检查网络",
       "downloadFailed": "新版本下载失败，稍后再试",
       "manualDownload": "在应用内下载，再选择重启时间。只有系统 .deb 安装需要系统密码。"
@@ -13744,6 +13763,7 @@
       "showLess": "收起",
       "doneCount_other": "已完成 {{count}}",
       "recentTasks": "近期任务",
+      "activeTasksHint": "查看结果不会完成任务",
       "unread": "未读结果",
       "outputs": "输出内容",
       "outputMeta": "{{time}} · {{task}}",
@@ -14719,6 +14739,10 @@
         "reactionCount": "{{emoji}} · {{count}} 人回应",
         "reactionTotal": "{{emoji}} · {{count}} 次回应",
         "reactionWho": "{{emoji}} · {{count}} 人回应：{{names}}",
+        "reactionPeople_other": "{{count}} 人回应",
+        "reactorsShown_other": "已显示 {{count}} 人",
+        "reactorsRemaining_other": "及另外 {{count}} 人",
+        "reactorsLoadFailed": "名单暂时无法加载",
         "reactorSelf": "你",
         "reactorFormer": "{{name}}（已不在群中）",
         "reactorsUnavailable_one": "另有 {{count}} 位成员的信息暂不可用",
@@ -15990,6 +16014,7 @@
       "needsYou": "等你处理",
       "inProgress": "进行中",
       "openInMain": "在主区打开",
+      "canContinue": "可继续",
       "prevTask": "上一个任务",
       "nextTask": "下一个任务",
       "summaryNeedsYou_other": "{{count}} 个待处理",
@@ -17897,7 +17922,9 @@
       "holdAction": "暂停发送",
       "releaseHoldAction": "继续发送",
       "heldRowLabel": "从这条开始暂停",
-      "heldHint": "这条和后面的消息先不发，当前任务会照常完成"
+      "heldHint": "这条和后面的消息先不发，当前任务会照常完成",
+      "heldStatus": "已暂停",
+      "heldMessageHint": "只有这条先不发，其他消息照常按顺序发送"
     },
     "newChatView": {
       "missing": {
@@ -18855,11 +18882,7 @@
       "aria": "提问导航",
       "jumpAria": "跳转到第 {{index}} 条提问：{{preview}}",
       "attachmentOnly_one": "附件 {{count}} 件",
-      "attachmentOnly_other": "附件 {{count}} 件",
-      "hiddenEarlierOwn_one": "更早还有 {{count}} 条你的提问",
-      "hiddenEarlierOwn_other": "更早还有 {{count}} 条你的提问",
-      "hiddenEarlier_one": "更早还有 {{count}} 条提问",
-      "hiddenEarlier_other": "更早还有 {{count}} 条提问"
+      "attachmentOnly_other": "附件 {{count}} 件"
     },
     "messageActionBar": {
       "copy": "复制消息",
@@ -19035,6 +19058,7 @@
       "gatewayProxyTokenInvalid": "Cindy AI 凭据已失效。请点击「重试」。若仍失败，请退出后重新登录",
       "gatewayProxyTokenInvalidNoRetry": "Cindy AI 凭据已失效。若后续仍失败，请退出后重新登录",
       "modelAccessDenied": "当前模型供应商账号无权访问此模型。请切换模型，或向供应商确认模型访问权限",
+      "claudeRefusalFallbackUnavailable": "安全策略拦截了原模型的回复。Claude Code 自动重试时，供应商无法提供备用模型。",
       "providerSafetyRefusal": "模型供应商的安全策略拦截了本次回复。请调整请求内容，或换其他模型重试",
       "switchModelAndRetry": "换模型重试",
       "switchModelAndRetryTitle": "选择其他模型并重试本轮",
@@ -20141,7 +20165,9 @@
       "connectionAdded": "「{{label}}」连接地址已添加"
     },
     "ghostPreview": {
-      "opened": "打开了一个预览页面"
+      "opened": "打开了一个预览页面",
+      "remoteExpiredTitle": "预览已失效",
+      "remoteExpiredBody": "回到对话里，再点一次插件卡片上的按钮。"
     },
     "sideChat": {
       "returnMain": "返回主任务",
@@ -20230,6 +20256,7 @@
       "limitedUntil": "此任务使用的订阅账号用量已达上限，预计于 {{resetAt}} 重置。可等重置后重试，或选择其他模型来源。",
       "loginRequired": "此任务使用的订阅账号需要重新登录。请在执行任务的电脑上重新登录该账号，再重试。",
       "verificationRequired": "此任务使用的 Google 账号需要验证。请在浏览器中用该账号登录 Google 完成验证，再重试；也可以在模型供应商设置中换用其他账号。",
+      "sourceUnavailable": "当前模型来源不可用。请选择其他来源，或稍后重试。",
       "licenseRequired": "此任务使用的 Google 账号没有这项服务的使用许可。公司或学校账号请联系管理员分配许可；个人账号请把 Antigravity 更新到最新版并重新登录，再重试。也可以在模型供应商设置中换用其他账号。",
       "signingIn": "此任务使用的订阅账号正在登录，请完成登录后重试。",
       "unavailable": "此任务绑定的订阅账号无法用于本次请求。请在执行任务的电脑上检查模型供应商中的账号设置，或选择其他模型来源。",
@@ -27910,7 +27937,18 @@
         "off": "不保留 (0%)",
         "option": "保留 {{percent}}%",
         "optionRecommended": "保留 {{percent}}%（推荐）",
-        "summary": "保留 ≥{{percent}}%"
+        "summary": "保留 ≥{{percent}}%",
+        "hintOff": "订阅配额用尽前不主动避让 · 按量付费不受影响",
+        "hintActive": "订阅剩余 ≤ {{percent}}% 时停用该来源 · 按量付费不受影响",
+        "rangeError": "输入 0–99 的整数，100% 会停用所有订阅来源",
+        "presetOff": "不保留",
+        "presetRecommended": "{{percent}}% 推荐",
+        "customBadge": "自定义 · {{percent}}%",
+        "decrease": "减少 1%",
+        "increase": "增加 1%",
+        "sliderAria": "最低保留配额滑块",
+        "presetsAria": "快捷保留配额档位",
+        "scaleOff": "0%（不保留）"
       },
       "newRoute": "新建路由",
       "newRouteName": "新路由",
@@ -28599,5 +28637,137 @@
     "routeBrowserXvfbHint": "当前虚拟屏为无头画布（DISPLAY {{display}}）；启动或重启 Agent 浏览器时，Cindy 会自动配置显示与认证环境。",
     "routeBrowserMissing": "未找到运行中的 Cindy 托管浏览器，请先启动浏览器自动化。",
     "permissionRequired": "请在系统设置中授予辅助功能权限，以在不抢占焦点的情况下移动窗口。"
+  },
+  "peerInbox": {
+    "messageSource": "{{name}} 的 Cindy 发来",
+    "messageSourceUnnamed": "一条 Cindy 消息",
+    "title": "消息",
+    "taskTitle": "{{name}} 的消息",
+    "bell": {
+      "new": "有新消息"
+    },
+    "list": {
+      "open": "未处理",
+      "done": "已处理",
+      "emptyTitle": "还没有消息",
+      "emptyHint": "同事和好友的 Cindy 发来的消息会出现在这里。"
+    },
+    "summary": {
+      "ask": "收到后等你决定",
+      "scheduled": "每 {{n}} 分钟处理一次",
+      "now": "收到后马上处理"
+    },
+    "status": {
+      "recalled": "对方已撤回",
+      "working": "Cindy 正在处理",
+      "requested": "马上开始处理",
+      "requestedOn": "等 {{device}} 处理",
+      "failed": "没处理成，等你决定",
+      "capped": "这一小时自动处理到上限了，等你决定",
+      "ask": "等你决定",
+      "scheduled": "等定时处理",
+      "now": "等处理",
+      "replied": "已回复",
+      "noReply": "已处理，不用回",
+      "manual": "已标为已处理"
+    },
+    "request": {
+      "status": "想加你为好友",
+      "body": "{{name}} 想加你为好友。同意后，对方的 Cindy 可以给你发消息。",
+      "accept": "同意",
+      "decline": "拒绝"
+    },
+    "detail": {
+      "mine": "我的 Cindy",
+      "handle": "让 Cindy 处理",
+      "handleOn": "在 {{device}} 上处理",
+      "markDone": "标为已处理",
+      "markOpen": "标为未处理",
+      "openTask": "打开任务",
+      "recalled": "这条消息已被对方撤回。"
+    },
+    "note": {
+      "person": "交给 Cindy 后，会放进 {{name}} 的任务里处理。",
+      "message": "交给 Cindy 后，会为这条消息开一个任务。"
+    },
+    "arrival": {
+      "label": "收到后",
+      "ask": "我来决定",
+      "scheduled": "定时处理",
+      "now": "马上处理",
+      "default": "跟随默认（{{value}}）"
+    },
+    "settings": {
+      "title": "消息设置",
+      "receive": "接收消息",
+      "modeLabel": "收到的消息怎么接",
+      "device": "处理的电脑",
+      "thisDevice": "这台电脑",
+      "otherDevice": "另一台电脑",
+      "useThis": "改为这台电脑",
+      "every": "间隔",
+      "minutes": "{{n}} 分钟",
+      "cap": "每人自动处理上限",
+      "capValue": "每小时 {{n}} 次",
+      "hint": "只有这台电脑会处理，要换只能手动换。每个人可以单独设置收到后怎么办。"
+    },
+    "mode": {
+      "person": "每个人一条任务",
+      "personHint": "每个找你的人各开一条任务，之后都进这条",
+      "message": "每条消息开一个任务",
+      "messageHint": "每条消息单独开任务"
+    },
+    "welcome": {
+      "title": "开启消息",
+      "body": "开启后，同事和好友的 Cindy 可以给你发消息。消息先放着等你决定，只有这台电脑会处理。",
+      "enable": "开启",
+      "hint": "之后可以在消息页右上角改。"
+    },
+    "unavailable": {
+      "title": "现在用不了消息",
+      "body": "登录 Cindy 账号并连上网络后再试。"
+    },
+    "people": {
+      "title": "人",
+      "add": "加人",
+      "search": "搜索同事",
+      "friends": "好友",
+      "pending": "等对方同意",
+      "colleagues": "同事",
+      "emptyTitle": "还没有可以联系的人",
+      "emptyHint": "把名片码发给对方，或者粘贴对方的名片码来加人。",
+      "receiving": "已开启接收",
+      "notReceiving": "还没开启接收",
+      "send": "让 Cindy 发消息",
+      "remove": "删除好友",
+      "removeConfirm": "确认删除",
+      "recent": "最近往来",
+      "noRecent": "还没有往来",
+      "back": "返回消息",
+      "sendDraft": "给 {{name}} 发一条 Cindy 消息："
+    },
+    "add": {
+      "myCode": "我的名片码",
+      "copy": "复制",
+      "copied": "已复制",
+      "theirCode": "对方的名片码",
+      "find": "查找",
+      "request": "申请加好友",
+      "requested": "已申请，等对方同意",
+      "already": "你们已经可以互相发消息",
+      "self": "这是你自己的名片码",
+      "notFound": "没找到这个名片码",
+      "hint": "把名片码发给对方，对方申请后你在消息里同意。"
+    },
+    "error": {
+      "UNAVAILABLE": "现在用不了消息",
+      "RATE_LIMITED": "操作太频繁，稍后再试",
+      "NOT_FOUND": "这条内容已经不在了",
+      "CONFLICT": "已经被处理过了",
+      "NOT_HANDLING_DEVICE": "这台电脑不是处理消息的电脑",
+      "DEVICE_REQUIRED": "这台电脑还不能处理消息",
+      "OFFLINE": "网络连不上，稍后再试",
+      "FAILED": "没成功，稍后再试"
+    }
   }
 }

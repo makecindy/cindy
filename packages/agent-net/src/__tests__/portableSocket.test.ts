@@ -2406,6 +2406,7 @@ it('resetSessionsAfterSuspend disposes attached peer sessions and replaces the r
     };
   };
   const pathChanges: Array<[string, 'direct' | 'relay' | null]> = [];
+  const networkChanged = vi.fn();
   const socket = await AgentNetSocket.openWithBindings({
     client: {
       base: 'https://relay.example.test',
@@ -2422,6 +2423,7 @@ it('resetSessionsAfterSuspend disposes attached peer sessions and replaces the r
         id: 'local',
         dial: {},
         connect: async () => makeChannel(),
+        networkChanged,
         relayRoute: () => ({ via: 'websocket', rttMs: null }),
         close: async () => undefined,
       }),
@@ -2444,6 +2446,7 @@ it('resetSessionsAfterSuspend disposes attached peer sessions and replaces the r
 
     pathChanges.length = 0;
     socket.resetSessionsAfterSuspend();
+    expect(networkChanged).toHaveBeenCalledWith({ resetWebRtcBackoff: false });
     expect(session!.closedReason).toBe('DEVICE_OFFLINE');
     expect(socket.session(remote.deviceId)).toBeNull();
     expect(channelCloses).toBe(1);

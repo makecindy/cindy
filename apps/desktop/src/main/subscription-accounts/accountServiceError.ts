@@ -1,3 +1,26 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import type { CodexAccountReadRetryIdentity } from '@cindy/maker-core';
+export type { CodexAccountReadRetryIdentity } from '@cindy/maker-core';
+
+export const codexAccountReadRetryIdentities = new WeakMap<object, CodexAccountReadRetryIdentity>();
+export const codexAccountReadRetryAttempt = new AsyncLocalStorage<{ identity?: CodexAccountReadRetryIdentity } | undefined>();
+
+export function runCodexAccountReadRetry<T>(identity: CodexAccountReadRetryIdentity | undefined, send: () => Promise<T>): Promise<T> {
+  if (!identity) return codexAccountReadRetryAttempt.run(undefined, send);
+  const attempt: { identity?: CodexAccountReadRetryIdentity } = { identity };
+  return codexAccountReadRetryAttempt.run(attempt, async () => {
+    try {
+      return await send();
+    } finally {
+      attempt.identity = undefined;
+    }
+  });
+}
+
+export function codexAccountReadRetryIdentityChanged(): Error {
+  return new Error('[SUBSCRIPTION_ACCOUNT_LOGIN_REQUIRED] The original Codex account requires login');
+}
+
 export class AccountServiceUnreachableError extends Error {
   override name = 'AccountServiceUnreachableError';
 }
@@ -7,7 +30,10 @@ export function isAccountServiceUnreachable(error: unknown): error is AccountSer
 }
 
 export class CodexAccountReadDeferred extends Error {
-  constructor(readonly retryAt: number) {
+  constructor(
+    readonly retryAt: number | undefined,
+    readonly identity?: CodexAccountReadRetryIdentity,
+  ) {
     super('[CODEX_ACCOUNT_SERVICE_UNREACHABLE] The Codex account service is temporarily unreachable');
   }
 }

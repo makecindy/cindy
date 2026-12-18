@@ -1,0 +1,33 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { runInNewContext } from 'node:vm';
+import { transform } from 'esbuild';
+import { asciiHostEntry, hostAsciiOptions } from '../scripts/host-package-ascii.ts';
+
+test('Host preserves tagged raw text with invalid escapes and original notices', async () => {
+  const source = 'String.raw' + '`中文\\xZ`';
+  const { code } = await transform(source, { ...hostAsciiOptions, target: 'node22' });
+  const notice = '/*! 版权所有 */';
+  const result = asciiHostEntry(notice + '\n' + code);
+  assert.equal(result.notices, notice);
+  assert.doesNotMatch(result.code, /[^\x00-\x7f]/);
+  assert.equal(runInNewContext(result.code), runInNewContext(source));
+});
+
+test('Host keeps matching semantics across regexp modes and escapes', () => {
+  for (const [pattern, flags, input] of [
+    ['中文', '', '中文'], ['🍏+', 'u', '🍏🍏'], ['[🍏]', 'v', '🍏'], ['🍏+', '', '🍏🍏'],
+    ['\ud800', '', '\ud800'], ['\\\\中', '', '\\中'], ['\\中', '', '中'],
+  ]) {
+    const source = 'const pattern = /' + pattern + '/' + flags + '; pattern';
+    const { code } = asciiHostEntry(source);
+    assert.doesNotMatch(code, /[^\x00-\x7f]/);
+    assert.equal(runInNewContext(code).exec(input)?.[0], new RegExp(pattern, flags).exec(input)?.[0]);
+  }
+});
+
+test('Host rejects unexpected high bytes and avoids expanding dense chunks', () => {
+  assert.throws(() => asciiHostEntry('const 变量 = 1;'), /Unexpected non-ASCII/);
+  const dense = '/中文中文中文/';
+  assert.equal(asciiHostEntry(dense).code, dense);
+});

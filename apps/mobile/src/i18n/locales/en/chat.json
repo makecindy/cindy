@@ -248,6 +248,7 @@
     "limitedUntil": "The subscription account used by this session has reached its usage limit. Expected reset: {{resetAt}}. Wait until then or choose another model source.",
     "loginRequired": "The subscription account used by this session needs sign-in. Sign in again on the computer running the session, then retry.",
     "verificationRequired": "The Google account used by this session needs verification. Open Google in a browser, sign in with that account and complete the verification, then retry. You can also switch to another account in the model provider settings.",
+    "sourceUnavailable": "The current model source is unavailable. Choose another source or try again later.",
     "licenseRequired": "The Google account used by this session has no license for this service. For a work or school account, ask your administrator to assign a license. For a personal account, update Antigravity to the latest version, sign in again, then retry. You can also switch to another account in the model provider settings.",
     "signingIn": "The subscription account used by this session is signing in. Retry after sign-in finishes.",
     "unavailable": "The subscription account assigned to this session is unavailable for this request. Check the account in model provider settings on the computer running the session, or choose another model source.",

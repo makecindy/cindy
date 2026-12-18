@@ -3,7 +3,11 @@ import { notifyGhostSessionEvent } from '../../../cindy-brain/index.js';
 import { maybeGenerateSessionTaskSummary, setPinnedSectionCardMode } from '../../../sessionTaskSummary.js';
 import { configureUserDataDir } from '../../../userDataPath.js';
 import { configureOwnerContext } from '../../../ownerContext.js';
-import { _setStoreForTests } from '../../../worktree/worktreeStore.js';
+import { _setStoreForTests, set as setWorktree } from '../../../worktree/worktreeStore.js';
+import * as worktreeDirty from '../../../worktree/dirty.js';
+import { queueSessionWorktreeRecycle } from '../../../worktree/recycleQueue.js';
+import * as worktreeManager from '../../../worktree/WorktreeManager.js';
+import { archiveQuietSilentTask } from '../../../scheduler-host/quietRunArchive.desktop.js';
 import { registerMakerSessionCreateHandler } from '../../../maker-ipc/sessionCreateHandler';
 import { MAKER_INVOKE } from '../../../maker-ipc/channels';
 import { hasSendToSessionLock, withSendToSessionLock } from '../../../maker-ipc/sendToSessionLock';
@@ -97,6 +101,7 @@ const h = vi.hoisted(() => ({
   captureOwnerScope: false,
   ownerCurrent: true,
   ownerGeneration: 1,
+  lastUserActionAt: 0,
   userId: undefined as string | undefined,
   clientEpoch: 1,
   requestRecycle: vi.fn(async () => undefined),
@@ -169,6 +174,10 @@ vi.mock('../../../device-link/broadcast-tap.js', () => ({
 vi.mock('../../../sessionTaskSummary.js');
 vi.mock('../../../maker-ipc/register.js', () => ({
   getHandoffProvisioningService: () => undefined,
+  getSchedulerTargetLiveSession: () => undefined,
+  getSessionLastUserActionAt: () => h.lastUserActionAt,
+  hasPendingSchedulerTargetInput: () => false,
+  isSchedulerTargetSessionBusy: () => false,
 }));
 vi.mock('../../../security/trustedAppRenderer.js', () => ({
   assertTrustedAppRendererEvent: vi.fn(),
@@ -210,6 +219,8 @@ vi.mock('../../../maker-host/session-context-budget-store.js', async (importOrig
 });
 
 import { PendingCredentialSwitchService } from '../../../maker-ipc/pendingCredentialSwitch.js';
+import { createTurnNotificationRegistry } from '../../../maker-ipc/turnNotificationState.js';
+import { cleanupSessionRuntimeForTerminalStatus } from '../../sessionRuntimeCleanup.js';
 import {
   createRetireScheduledBaseline,
   createSessionRuntimeCleanup,
@@ -484,6 +495,7 @@ beforeEach(() => {
   h.captureOwnerScope = false;
   h.ownerCurrent = true;
   h.ownerGeneration = 1;
+  h.lastUserActionAt = 0;
   h.userId = undefined;
   h.requestRecycle.mockResolvedValue(undefined);
   h.handlers.clear();
@@ -2972,6 +2984,51 @@ it('only infers visible, ready local imports and respects exact registration and
   expect(await readNewTaskWorkspaceKind(workingDir)).toBe('dialogue');
 });
 
+it('retains separate subprojects after binding worktrees and refreshing the task list', async () => {
+  const repo = normalizeWorkingDirForStorage(realpathSync(h.userDataDir!))!;
+  const db = h.sqlite!;
+  const register = db.prepare('INSERT INTO recent_workdirs VALUES (?, 1)');
+  const expected = [];
+  for (const id of ['first', 'second']) {
+    const projectDir = `${repo}/apps/${id}`;
+    const workingDir = `${repo}/.cindy-worktrees/${id}`;
+    await mkdir(projectDir, { recursive: true });
+    register.run(projectDir);
+    if (id === 'second') register.run(repo);
+    await invokeCreate({ id, agentKind: 'codex', workspaceKind: 'project', workingDir: projectDir });
+    await invokeUpdate(id, { workingDir });
+    expect(db.prepare('SELECT project_dir, working_dir FROM sessions WHERE id = ?').get(id))
+      .toEqual({ project_dir: projectDir, working_dir: workingDir });
+    expected.push(expect.objectContaining({ id, projectDir, workingDir, workspaceKind: 'project' }));
+  }
+  expect(await h.handlers.get('local-db:sessions:list')!({}, 20, 'active')).toEqual(expect.arrayContaining(expected));
+});
+
+it.each(['visible', 'hidden', 'missing', 'unregistered'])('checks the %s local plugin worktree source before assigning a project', async state => {
+  const baseRepo = normalizeWorkingDirForStorage(realpathSync(h.userDataDir!))!;
+  const sourceDir = baseRepo + '/child';
+  const workingDir = baseRepo + '/.cindy-worktrees/task';
+  if (state !== 'missing') await mkdir(sourceDir);
+  if (state !== 'unregistered') h.sqlite!.prepare('INSERT INTO recent_workdirs VALUES (?, 1)').run(sourceDir);
+  if (state === 'hidden') {
+    await writeFile(path.join(baseRepo, 'sidebar-settings.json'), JSON.stringify({ hiddenProjectKeys: [`local:${sourceDir}`] }));
+  }
+  const create = vi.fn(async (request: CreateWorktreeReq) => ({
+    ok: true as const, meta: { ...request, path: workingDir, branch: 'cindy/task', createdAt: '2026-01-01T00:00:00.000Z' },
+  }));
+  registerSessionIpc(undefined, { localPluginWorktrees: { create, discard: vi.fn() } });
+  const row = await invokeCreate({
+    id: 'plugin-child', agentKind: 'acp', providerId: 'acp-plugin:fixture:marker',
+    workspaceKind: 'project', workingDir: baseRepo,
+    localPluginWorktree: { sourceDir, name: 'task', sourceBranch: 'feature/marker' },
+  });
+  expect(create).toHaveBeenCalledWith(expect.objectContaining({ baseRepo, sourceBranch: 'feature/marker' }), expect.any(Function));
+  expect(row).toMatchObject({
+    workingDir, worktreePath: workingDir, projectDir: state === 'visible' ? sourceDir : null,
+    workspaceKind: state === 'visible' ? 'project' : 'dialogue',
+  });
+});
+
 it('opens a normal renderer task through shared model admission', async () => {
   const admission = vi.fn(async (body: SessionOpenBody) => ({ ...body, agentKind: 'codex' as const,
     model: 'selected-model', providerId: 'selected-provider', effort: '', fastMode: false }));
@@ -3095,7 +3152,10 @@ it('provisions the local worktree when the plugin engine runs on another compute
     .toEqual({ worktree_path: normalizeWorkingDirForStorage(managedPath), agent_device_id: 'other-computer' });
 });
 
-it.each([{ remoteHostId: 'ssh-host' }, { orcaRole: 'worker' }])(
+it.each([
+  { remoteHostId: 'ssh-host' }, { orcaRole: 'worker' },
+  { localPluginWorktree: { name: 'fixture', sourceBranch: 'main', sourceDir: '../other' } },
+])(
   'rejects local ACP worktree provisioning for %j before any Git or task write',
   async (placement) => {
     const create = vi.fn();
@@ -3274,8 +3334,23 @@ describe('terminal intent during session creation', () => {
       expect(f.notifyPluginSessionCreated.mock.calls.map(([input]) => input.sessionId).sort()).toEqual(['cc-local', 'codex-local']);
     } finally { oldHold.resolve(); for (const hold of f.holds.values()) hold.resolve(); await Promise.all([old, sibling, terminal]); }
   });
-  it.each(['archived', 'deleted'] as const)('%s retires a deferred credential selection without dispatch', async status => {
+  it.each(['archived', 'deleted'] as const)('%s retires deferred credential selection and quiet archive eligibility without dispatch', async status => {
     const sessionId = 'codex-local';
+    const siblingId = 'cc-local';
+    const registry = createTurnNotificationRegistry();
+    const handoff = {
+      mode: 'silent', presetSilent: true,
+      queuedInput: { origin: { kind: 'session', senderSessionId: 'dispatcher', displayText: 'quiet handoff' } },
+    } as const;
+    const policy = { startedAtMs: 1000, createdForSilentDispatch: true };
+    const deferQuietArchive = (id: string) => {
+      registry.beginTurn(id, { ...handoff, quietArchive: policy });
+      const attempt = registry.settleTurn(id, 'done').quietArchiveAttempt!;
+      attempt.finish('collaboration');
+      return attempt;
+    };
+    const attempt = deferQuietArchive(sessionId);
+    const siblingAttempt = deferQuietArchive(siblingId);
     const wake = vi.fn();
     const persistRoute = vi.fn(async () => {});
     const credential = new PendingCredentialSwitchService({
@@ -3283,9 +3358,13 @@ describe('terminal intent during session creation', () => {
       onApplied: wake,
       persistRoute,
     });
-    const onAdmission = vi.fn((id: string) => { expect(credential.has(id)).toBe(true); });
+    const onAdmission = vi.fn((id: string) => {
+      expect(credential.has(id)).toBe(true);
+      expect(attempt.isCurrent()).toBe(true);
+    });
     setSessionRuntimeCleanup(createSessionRuntimeCleanup({
-      cancelPendingRemoteStart: () => {},
+      cancelDeferredQuietArchive: id => registry.cancelDeferredQuietArchive(id),
+      cancelPendingRemoteStart: () => { expect(attempt.isCurrent()).toBe(false); },
       discardWorkingDirectoryRecovery: () => {},
       clearDeferredCredentialSelection: id => credential.clearDeferredSelection(id),
       broadcastSessionRuntimeProjection: async () => {},
@@ -3299,11 +3378,101 @@ describe('terminal intent during session creation', () => {
       expect((await patchSessionMetaInDb(sessionId, { status })).status).toBe(status);
       expect(onAdmission).toHaveBeenCalledExactlyOnceWith(sessionId);
       expect(credential.has(sessionId)).toBe(false);
+      cleanupSessionRuntimeForTerminalStatus(sessionId, status);
+      attempt.finish('collaboration');
+      expect(registry.beginTurn(sessionId, handoff).quietArchive).toBeUndefined();
+      expect(siblingAttempt.isCurrent()).toBe(true);
+      expect(registry.beginTurn(siblingId, handoff).quietArchive).toEqual(policy);
       await credential.onTurnSettled(sessionId);
       expect(persistRoute).not.toHaveBeenCalled();
       expect(wake).not.toHaveBeenCalled();
     } finally {
       credential.clear(sessionId);
+    }
+  });
+
+  it.each([
+    { change: 'terminal cleanup', status: 'archived', recycle: true },
+    { change: 'attempt cancelled before commit', status: 'active', recycle: false },
+    { change: 'user input after commit', status: 'archived', recycle: false },
+    { change: 'owner changed after commit', status: 'archived', recycle: false },
+  ])('checks quiet archive and worktree recycling with $change', async ({ change, status, recycle }) => {
+    const sessionId = 'codex-local';
+    const sqlite = h.sqlite!;
+    sqlite.exec(`
+      CREATE TABLE schedules (target_session_id TEXT, status TEXT);
+      CREATE TABLE session_goals (session_id TEXT, status TEXT);
+      CREATE TABLE shared_task_events (shared_task_id TEXT, session_id TEXT, revision INTEGER,
+        kind TEXT, terminal INTEGER, snapshot TEXT, recorded_at INTEGER,
+        PRIMARY KEY (shared_task_id, kind, revision));
+      CREATE TABLE agent_input_queue_snapshots (session_id TEXT, payload TEXT);
+      CREATE TABLE im_bindings (target_session_id TEXT);
+    `);
+    const db = drizzle(sqlite, { schema });
+    h.client = { ...createDbClientForHandle({ db: sqlite, drizzle: db }), drizzle: db };
+    h.captureOwnerScope = true;
+    setSessionRouteLockImplementation(withSendToSessionLock);
+    const name = 'quiet-checkout';
+    const checkout = path.join(h.userDataDir!, '.cindy-worktrees', name);
+    await mkdir(checkout, { recursive: true });
+    await setWorktree(sessionId, {
+      sessionId, name, path: checkout, baseRepo: h.userDataDir!, branch: `cindy/${name}`,
+      sourceBranch: 'main', createdAt: new Date().toISOString(),
+    }, undefined, { syncDb: false });
+    sqlite.prepare('UPDATE sessions SET working_dir = ?, worktree_path = ? WHERE id = ?').run(checkout, checkout, sessionId);
+
+    const registry = createTurnNotificationRegistry();
+    registry.beginTurn(sessionId, {
+      mode: 'silent', presetSilent: true,
+      queuedInput: { origin: { kind: 'session', senderSessionId: 'dispatcher', displayText: 'quiet handoff' } },
+      quietArchive: { startedAtMs: 1000, createdForSilentDispatch: true },
+    });
+    const attempt = registry.settleTurn(sessionId, 'done').quietArchiveAttempt!;
+    expect(attempt.isCurrent()).toBe(true);
+    const cancelDeferredQuietArchive = vi.fn((id: string) => registry.cancelDeferredQuietArchive(id));
+    setSessionRuntimeCleanup(createSessionRuntimeCleanup({
+      cancelDeferredQuietArchive,
+      cancelPendingRemoteStart: () => {},
+      discardWorkingDirectoryRecovery: () => {},
+      clearDeferredCredentialSelection: () => {},
+      broadcastSessionRuntimeProjection: async () => {},
+      log: { debug() {} },
+    }));
+    if (change === 'attempt cancelled before commit') {
+      h.requestRecycle.mockImplementationOnce(async () => {
+        registry.cancelDeferredQuietArchive(sessionId);
+      });
+    }
+
+    const permitRecycle = Promise.withResolvers<void>();
+    const blocked = queueSessionWorktreeRecycle(() => permitRecycle.promise);
+    const isWorktreeDirty = vi.spyOn(worktreeDirty, 'isWorktreeDirty').mockResolvedValue(false);
+    const removeWorktree = vi.spyOn(worktreeManager, 'removeWorktreeForSession').mockResolvedValue(undefined);
+    try {
+      const archive = archiveQuietSilentTask(sessionId, 1000, null, undefined, attempt);
+      if (status === 'active') {
+        await expect(archive).rejects.toThrow('[PRECONDITION_FAILED] Worktree is busy or its recovery record could not be saved');
+      } else {
+        await archive;
+      }
+
+      expect(isWorktreeDirty).toHaveBeenCalledExactlyOnceWith(checkout);
+      expect(sqlite.prepare('SELECT status FROM sessions WHERE id = ?').get(sessionId)).toEqual({ status });
+      expect(cancelDeferredQuietArchive).toHaveBeenCalledTimes(status === 'archived' ? 1 : 0);
+      expect(attempt.isCurrent()).toBe(false);
+      if (change === 'user input after commit') h.lastUserActionAt = 1001;
+      if (change === 'owner changed after commit') h.ownerGeneration += 1;
+
+      permitRecycle.resolve();
+      await queueSessionWorktreeRecycle(async () => {});
+      expect(h.closeSession.mock.calls).toEqual(recycle ? [[sessionId]] : []);
+      expect(removeWorktree.mock.calls.map(([id]) => id)).toEqual(recycle ? [sessionId] : []);
+    } finally {
+      permitRecycle.resolve();
+      await blocked;
+      await queueSessionWorktreeRecycle(async () => {});
+      isWorktreeDirty.mockRestore();
+      removeWorktree.mockRestore();
     }
   });
 

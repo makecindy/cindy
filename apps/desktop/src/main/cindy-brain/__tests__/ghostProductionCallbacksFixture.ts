@@ -11,6 +11,10 @@ import fs from 'node:fs';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { EventEmitter } from 'node:events';
 import * as interactionCore from '../pluginInteractionCommandsCore.js';
+import {
+  assertEmbeddedPluginPipeOwner,
+  embeddedPluginRuntimeBlockedReason,
+} from '../pluginPipeOwnershipCore.js';
 import { confirmLibraryDelete, captureLibrarySelection, legacyLibraryReattachSelection, withCapturedLibraryLock } from '../pluginLibraryCommandsCore.js';
 import ts from 'typescript';
 import { createCardDelivery } from '../../../../../host/src/agent/wave4/plugin43/cardDelivery.js';
@@ -60,6 +64,8 @@ const productionIdentityDeps = {
   runGhostUninstallInApprovalLock,
   throwIpcError,
   isHostClientMode: () => false,
+  assertEmbeddedPluginPipeOwner,
+  embeddedPluginRuntimeBlockedReason,
   notifyHostRosterChanged: () => {},
   ghostInstallApprovalToken,
   isReusableSavedSecret,

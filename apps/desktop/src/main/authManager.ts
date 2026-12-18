@@ -1,4 +1,6 @@
 import { delegatedHostAuth } from './delegatedHostAuth.js';
+import { getActiveAttachedClientData, resolveBusinessUserDataDir } from './attachedClientDataCore.js';
+import { createScopedTtlCache } from './authSnapshotCache.js';
 import { isDefinitiveRefreshError } from './authRefreshError.js';
 import { clearActiveDesktopOrgSplash, syncDesktopOrgSplashCache } from './orgSplashCache.js';
 import { mapMembershipToAuthUser, type User, type CurrentUser } from '../shared/authUser.js';
@@ -209,9 +211,12 @@ import {
   type SafeStorageIssueExtra,
 } from './safeStorageIssueLog.js';
 import {
+  evaluateColdStartCredentialReadFailure,
   evaluateExplicitLoginVaultRecovery,
+  isUndecryptableCredentialError,
   probeSafeStorageRoundTrip,
   readAtomicSafeRecord,
+  UndecryptableCredentialError,
   type AtomicSafeReadResult,
   type SafeStorageProbeResult,
 } from './authSafeStorageHealth.js';
@@ -461,6 +466,7 @@ export function receiveHostAuthState(state: AuthState): void {
     accountDeletionRestoredNoticePending = false;
     loginFlowState = null;
     canaryFlagStore.clear();
+    invalidateCanaryFlagCache();
   }
   if (state.isAuthenticated && state.user?.id) {
     commitVolatileAppSession('cloud', state.user.id);
@@ -479,6 +485,31 @@ let passiveLocalSignOut = false;
 let foreignDeviceLocalSignOut = false;
 
 const SAFE_STORAGE_DIR = () => path.join(app.getPath('userData'), 'safe-storage');
+
+const SNAPSHOT_DISK_CACHE_TTL_MS = 2_000;
+const accountDeletionReceiptPresenceCache = createScopedTtlCache<boolean>(SNAPSHOT_DISK_CACHE_TTL_MS);
+const canaryFlagCache = createScopedTtlCache<boolean>(SNAPSHOT_DISK_CACHE_TTL_MS);
+
+function invalidateAccountDeletionReceiptPresenceCache(): void {
+  accountDeletionReceiptPresenceCache.invalidate();
+}
+
+function invalidateCanaryFlagCache(): void {
+  canaryFlagCache.invalidate();
+}
+
+function readCachedCanaryFlag(): boolean {
+  const userData = app.getPath('userData');
+  const layout = getActiveAttachedClientData();
+  const profileDir = resolveBusinessUserDataDir(userData, layout);
+  const scopeKey = `${userData}\0${profileDir}\0${layout?.scope ?? ''}\0${getActiveAppSession().generation}`;
+  return canaryFlagCache.read(scopeKey, () => canaryFlagStore.read());
+}
+
+function hasCachedAccountDeletionReceipt(): boolean {
+  const scopeKey = `${SAFE_STORAGE_DIR()}\0${AUTH_REGION}\0${getActiveAppSession().generation}`;
+  return accountDeletionReceiptPresenceCache.read(scopeKey, () => readPersistedAccountDeletionReceipt() !== null);
+}
 
 const safeStorageIssueLogged = new Set<string>();
 let credentialEncryptionUnavailable = false;
@@ -664,6 +695,7 @@ function writeSafe(key: string, value: string): boolean {
   try {
     assertLifecycleWriteCurrent();
     atomicWriteFileSync(path.join(SAFE_STORAGE_DIR(), `${key}.enc`), encoded, { durable: true });
+    if (key === ACCOUNT_DELETION_RECEIPT_KEY) invalidateAccountDeletionReceiptPresenceCache();
     return true;
   } catch (err) {
     logSafeStorageIssueOnce('persist failed', key, err, { stage: 'io' });
@@ -704,8 +736,8 @@ function readAtomicSafeDetailed(key: string, recoverFromBackup = false): AtomicS
   return result;
 }
 
-function readAtomicSafe(key: string): string | null {
-  const result = readAtomicSafeDetailed(key);
+function readAtomicSafe(key: string, recoverFromBackup = false): string | null {
+  const result = readAtomicSafeDetailed(key, recoverFromBackup);
   return result.status === 'ok' ? result.value : null;
 }
 
@@ -831,6 +863,7 @@ function removeSafe(key: string): void {
     } catch {
     }
   }
+  if (key === ACCOUNT_DELETION_RECEIPT_KEY) invalidateAccountDeletionReceiptPresenceCache();
 }
 
 function commitWithClearedAccountDeletionReceipt(commit: () => void): void {
@@ -863,6 +896,8 @@ function commitWithClearedAccountDeletionReceipt(commit: () => void): void {
       throw new AuthApiError('CREDENTIAL_STORE_UNAVAILABLE', 503, 'Could not restore the previous account deletion receipt');
     }
     throw error;
+  } finally {
+    invalidateAccountDeletionReceiptPresenceCache();
   }
 }
 
@@ -875,10 +910,21 @@ function emptyAuthAccountVault(): AuthAccountVault {
   };
 }
 
-function readAuthAccountLogoutTombstones(options: { recoverInvalid?: boolean } = {}): string[] {
-  const raw = readAtomicSafe(AUTH_ACCOUNT_LOGOUT_TOMBSTONES_KEY);
+function readAuthAccountLogoutTombstones(
+  options: { recoverInvalid?: boolean; previousRead?: AtomicSafeReadResult } = {},
+): string[] {
+  const read = options.previousRead;
+  const raw = read
+    ? (read.status === 'ok' ? read.value : null)
+    : readAtomicSafe(AUTH_ACCOUNT_LOGOUT_TOMBSTONES_KEY, isPassiveSharedUserDataInstance());
   if (raw === null) {
-    if (isAtomicPersistedSecretAbsent(AUTH_ACCOUNT_LOGOUT_TOMBSTONES_KEY)) return [];
+    if (
+      read?.status === 'absent' ||
+      ((!read || read.status === 'backend-unavailable') &&
+        isAtomicPersistedSecretAbsent(AUTH_ACCOUNT_LOGOUT_TOMBSTONES_KEY))
+    ) {
+      return [];
+    }
     logUnreadableEncryptedRecord(
       AUTH_ACCOUNT_LOGOUT_TOMBSTONES_KEY,
       'encrypted auth logout tombstones are temporarily unreadable',
@@ -923,7 +969,10 @@ function readAuthAccountLogoutTombstones(options: { recoverInvalid?: boolean } =
   }
 }
 
-function writeAuthAccountLogoutTombstones(vault: AuthAccountVault): boolean {
+function writeAuthAccountLogoutTombstones(
+  vault: AuthAccountVault,
+  preserveExistingBackup = false,
+): boolean {
   const accountKeys = [...new Set(vault.loggedOutAccountKeys ?? [])];
   if (accountKeys.length === 0) {
     try {
@@ -936,6 +985,7 @@ function writeAuthAccountLogoutTombstones(vault: AuthAccountVault): boolean {
   return writeAtomicSafe(
     AUTH_ACCOUNT_LOGOUT_TOMBSTONES_KEY,
     JSON.stringify({ version: AUTH_ACCOUNT_LOGOUT_TOMBSTONES_VERSION, accountKeys }),
+    preserveExistingBackup,
   );
 }
 
@@ -969,6 +1019,7 @@ function readAuthAccountVault(
     allowUnreadable?: boolean;
     recoverInvalid?: boolean;
     previousRead?: AtomicSafeReadResult;
+    previousLogoutRead?: AtomicSafeReadResult;
     allowUndecryptableReplacement?: boolean;
     allowUnreadableLogoutTombstones?: boolean;
   } = {},
@@ -977,6 +1028,7 @@ function readAuthAccountVault(
   try {
     persistedLogoutKeys = readAuthAccountLogoutTombstones({
       recoverInvalid: options.recoverInvalid,
+      previousRead: options.previousLogoutRead,
     });
   } catch (error) {
     if (options.allowUnreadableLogoutTombstones) {
@@ -988,7 +1040,9 @@ function readAuthAccountVault(
     }
   }
   const read = options.previousRead;
-  const raw = read ? (read.status === 'ok' ? read.value : null) : readAtomicSafe(AUTH_ACCOUNT_VAULT_KEY);
+  const raw = read
+    ? (read.status === 'ok' ? read.value : null)
+    : readAtomicSafe(AUTH_ACCOUNT_VAULT_KEY, isPassiveSharedUserDataInstance());
   if (raw === null) {
     if (
       read?.status === 'absent' ||
@@ -1120,10 +1174,17 @@ function readAuthAccountVault(
 
 function writeAuthAccountVault(
   vault: AuthAccountVault,
-  options: { replaceUnreadableLogoutTombstones?: boolean; preserveExistingBackup?: boolean } = {},
+  options: {
+    replaceUnreadableLogoutTombstones?: boolean;
+    preserveExistingBackup?: boolean;
+    preserveExistingLogoutBackup?: boolean;
+  } = {},
 ): boolean {
   assertNotClientModeLocalAuthWrite('writeAuthAccountVault');
-  const previousLogoutRaw = readAtomicSafe(AUTH_ACCOUNT_LOGOUT_TOMBSTONES_KEY);
+  const previousLogoutRaw = readAtomicSafe(
+    AUTH_ACCOUNT_LOGOUT_TOMBSTONES_KEY,
+    isPassiveSharedUserDataInstance(),
+  );
   const previousLogoutWasAbsent =
     previousLogoutRaw === null && isAtomicPersistedSecretAbsent(AUTH_ACCOUNT_LOGOUT_TOMBSTONES_KEY);
   const previousLogoutUnreadable = previousLogoutRaw === null && !previousLogoutWasAbsent;
@@ -1136,7 +1197,7 @@ function writeAuthAccountVault(
   ) {
     return false;
   }
-  if (!writeAuthAccountLogoutTombstones(vault)) return false;
+  if (!writeAuthAccountLogoutTombstones(vault, options.preserveExistingLogoutBackup)) return false;
   if (
     writeAtomicSafe(
       AUTH_ACCOUNT_VAULT_KEY,
@@ -1169,7 +1230,11 @@ function writeAuthAccountVault(
 
 function writeAuthAccountVaultOrThrow(
   vault: AuthAccountVault,
-  options: { replaceUnreadableLogoutTombstones?: boolean; preserveExistingBackup?: boolean } = {},
+  options: {
+    replaceUnreadableLogoutTombstones?: boolean;
+    preserveExistingBackup?: boolean;
+    preserveExistingLogoutBackup?: boolean;
+  } = {},
 ): undefined {
   if (writeAuthAccountVault(vault, options)) return;
   throw new AuthApiError(
@@ -1217,7 +1282,13 @@ async function transactAuthAccountVault<T>(
           throw accountVaultLockError(status.reason);
         }
         assertLifecycleWriteCurrent();
-        const previousVaultRead = readAtomicSafeDetailed(AUTH_ACCOUNT_VAULT_KEY, options.recoverInvalidForExplicitLogin);
+        const recoverVaultFromBackup = Boolean(
+          options.recoverInvalidForExplicitLogin || isPassiveSharedUserDataInstance(),
+        );
+        const previousVaultRead = readAtomicSafeDetailed(
+          AUTH_ACCOUNT_VAULT_KEY,
+          recoverVaultFromBackup,
+        );
         const previousRaw = previousVaultRead.status === 'ok' ? previousVaultRead.value : null;
         const previousWasAbsent = previousVaultRead.status === 'absent';
         const undecryptableVaultRecovery =
@@ -1240,16 +1311,22 @@ async function transactAuthAccountVault<T>(
         const previousVaultCiphertext = undecryptableVaultRecovery?.recover
           ? undecryptableVaultRecovery.previousCiphertext
           : null;
-        const previousLogoutRaw = readAtomicSafe(AUTH_ACCOUNT_LOGOUT_TOMBSTONES_KEY);
+        const previousLogoutRead = readAtomicSafeDetailed(
+          AUTH_ACCOUNT_LOGOUT_TOMBSTONES_KEY,
+          isPassiveSharedUserDataInstance(),
+        );
+        const previousLogoutRaw = previousLogoutRead.status === 'ok' ? previousLogoutRead.value : null;
         const previousLogoutWasAbsent =
-          previousLogoutRaw === null &&
-          isAtomicPersistedSecretAbsent(AUTH_ACCOUNT_LOGOUT_TOMBSTONES_KEY);
+          previousLogoutRead.status === 'absent' ||
+          (previousLogoutRead.status === 'backend-unavailable' &&
+            isAtomicPersistedSecretAbsent(AUTH_ACCOUNT_LOGOUT_TOMBSTONES_KEY));
         const previousLogoutUnreadable = previousLogoutRaw === null && !previousLogoutWasAbsent;
         const previousLogoutCiphertext = previousLogoutUnreadable
           ? readAtomicSafeCiphertext(AUTH_ACCOUNT_LOGOUT_TOMBSTONES_KEY)
           : null;
         const vault = readAuthAccountVault({
           previousRead: previousVaultRead,
+          previousLogoutRead,
           recoverInvalid: options.recoverInvalidForExplicitLogin,
           allowUndecryptableReplacement: undecryptableVaultRecovery?.recover === true,
           allowUnreadableLogoutTombstones: options.allowUnreadableLogoutTombstones,
@@ -1257,6 +1334,8 @@ async function transactAuthAccountVault<T>(
         const persist = () => writeAuthAccountVaultOrThrow(vault, {
           preserveExistingBackup:
             previousVaultRead.status === 'ok' && previousVaultRead.recoveredFromBackup === true,
+          preserveExistingLogoutBackup:
+            previousLogoutRead.status === 'ok' && previousLogoutRead.recoveredFromBackup === true,
           replaceUnreadableLogoutTombstones:
             options.replaceUnreadableLogoutTombstones || options.recoverInvalidForExplicitLogin,
         });
@@ -1966,31 +2045,152 @@ async function refreshSavedResourceSession(input: {
 }
 
 function readPersistedAuthSession() {
-  return parseAuthSessionRecord(readSafe(AUTH_SESSION_KEY));
+  const raw = isPassiveSharedUserDataInstance()
+    ? readAtomicSafe(AUTH_SESSION_KEY, true)
+    : readSafe(AUTH_SESSION_KEY);
+  return parseAuthSessionRecord(raw);
 }
 
 async function reconcileDesktopActiveAuthSession(): Promise<
   ReturnType<typeof readPersistedAuthSession>
 > {
+  const throwIfPermanentlyUndecryptable = (
+    entries: readonly { key: string; read: AtomicSafeReadResult }[],
+  ): void => {
+    const decision = evaluateColdStartCredentialReadFailure(
+      entries.map((entry) => entry.read),
+      probeCredentialEncryptionBackend,
+    );
+    if (decision.action !== 'abandon-recovery') return;
+    const failedKey =
+      entries.find((entry) => entry.read.status === 'decrypt-failed')?.key ??
+      entries[0]?.key ??
+      AUTH_ACCOUNT_VAULT_KEY;
+    log.warn(
+      'persisted auth credentials are permanently undecryptable with the active encryption key; skipping cold-start recovery',
+      buildSafeStorageIssueMeta(failedKey, decision.error, {
+        stage: decision.stage,
+        probeOk: decision.probeOk,
+      }),
+    );
+    throw new UndecryptableCredentialError();
+  };
+  const repairRecoveredBackupOrThrow = (
+    key: string,
+    read: AtomicSafeReadResult,
+    errorMessage: string,
+  ): void => {
+    if (
+      isPassiveSharedUserDataInstance() ||
+      read.status !== 'ok' ||
+      read.recoveredFromBackup !== true
+    ) {
+      return;
+    }
+    if (!writeAtomicSafe(key, read.value, true)) {
+      throw new AuthApiError('CREDENTIAL_STORE_UNAVAILABLE', 503, errorMessage);
+    }
+  };
   return withCrossProcessLock(
     authAccountVaultLockPath(),
     { label: 'auth-account-vault-reconcile', waitMs: 5_000 },
     async (status) => {
       if (!status.held) throw accountVaultLockError(status.reason);
-      const vault = readAuthAccountVault();
-      const session = readPersistedAuthSession();
+      const tombstonesRead = readAtomicSafeDetailed(AUTH_ACCOUNT_LOGOUT_TOMBSTONES_KEY, true);
+      const vaultRead = readAtomicSafeDetailed(AUTH_ACCOUNT_VAULT_KEY, true);
+      let vault: AuthAccountVault;
+      try {
+        vault = readAuthAccountVault({
+          previousRead: vaultRead,
+          previousLogoutRead: tombstonesRead,
+        });
+      } catch (error) {
+        if (error instanceof AuthApiError && error.code === 'CREDENTIAL_STORE_UNAVAILABLE') {
+          throwIfPermanentlyUndecryptable([
+            { key: AUTH_ACCOUNT_VAULT_KEY, read: vaultRead },
+            { key: AUTH_ACCOUNT_LOGOUT_TOMBSTONES_KEY, read: tombstonesRead },
+          ]);
+        }
+        throw error;
+      }
+      repairRecoveredBackupOrThrow(
+        AUTH_ACCOUNT_LOGOUT_TOMBSTONES_KEY,
+        tombstonesRead,
+        'Could not repair saved account logout state from backup',
+      );
+      repairRecoveredBackupOrThrow(
+        AUTH_ACCOUNT_VAULT_KEY,
+        vaultRead,
+        'Could not repair saved account credentials from backup',
+      );
+      const sessionRead = readAtomicSafeDetailed(AUTH_SESSION_KEY, true);
+      const session =
+        sessionRead.status === 'ok' ? parseAuthSessionRecord(sessionRead.value) : null;
       if (typeof vault.signedOutAt === 'number') {
-        removeSafe(AUTH_SESSION_KEY);
-        removeSafe(LEGACY_RESOURCE_REFRESH_TOKEN_KEY);
-        removeSafe(LEGACY_ACCOUNT_REFRESH_TOKEN_KEY);
-        removeSafe(LEGACY_REFRESH_TOKEN_KEY);
+        if (!isPassiveSharedUserDataInstance()) {
+          removeSafe(AUTH_SESSION_KEY);
+          removeSafe(LEGACY_RESOURCE_REFRESH_TOKEN_KEY);
+          removeSafe(LEGACY_ACCOUNT_REFRESH_TOKEN_KEY);
+          removeSafe(LEGACY_REFRESH_TOKEN_KEY);
+        }
         return null;
       }
       const activeResource = vault.activeAccountKey
         ? vault.resources[vault.activeAccountKey]
         : undefined;
-      if (!activeResource) return session;
+      if (!activeResource) {
+        if (sessionRead.status === 'ok') {
+          if (session !== null) {
+            repairRecoveredBackupOrThrow(
+              AUTH_SESSION_KEY,
+              sessionRead,
+              'Could not repair saved account session from backup',
+            );
+          }
+          return session;
+        }
+        const legacyRead = readAtomicSafeDetailed(LEGACY_RESOURCE_REFRESH_TOKEN_KEY, true);
+        if (legacyRead.status === 'ok') {
+          if (
+            sessionRead.status === 'io-error' ||
+            sessionRead.status === 'backend-unavailable' ||
+            (sessionRead.status === 'decrypt-failed' && !probeCredentialEncryptionBackend().ok)
+          ) {
+            throw new AuthApiError(
+              'CREDENTIAL_STORE_UNAVAILABLE',
+              503,
+              'Saved account session is temporarily unavailable',
+            );
+          }
+          repairRecoveredBackupOrThrow(
+            LEGACY_RESOURCE_REFRESH_TOKEN_KEY,
+            legacyRead,
+            'Could not repair legacy account session from backup',
+          );
+          return session;
+        }
+        if (sessionRead.status !== 'absent' || legacyRead.status !== 'absent') {
+          throwIfPermanentlyUndecryptable([
+            { key: AUTH_SESSION_KEY, read: sessionRead },
+            { key: LEGACY_RESOURCE_REFRESH_TOKEN_KEY, read: legacyRead },
+          ]);
+          throw new AuthApiError(
+            'CREDENTIAL_STORE_UNAVAILABLE',
+            503,
+            'Saved account session is temporarily unavailable',
+          );
+        }
+        return session;
+      }
       if (!session) {
+        if (sessionRead.status === 'io-error' || sessionRead.status === 'backend-unavailable') {
+          throw new AuthApiError(
+            'CREDENTIAL_STORE_UNAVAILABLE',
+            503,
+            'Saved account session is temporarily unavailable',
+          );
+        }
+        if (isPassiveSharedUserDataInstance()) return null;
         writePersistedAuthSessionOrThrow(activeResource.refreshToken, activeResource.realm);
         return {
           version: 1,
@@ -1998,6 +2198,11 @@ async function reconcileDesktopActiveAuthSession(): Promise<
           refreshToken: activeResource.refreshToken,
         };
       }
+      repairRecoveredBackupOrThrow(
+        AUTH_SESSION_KEY,
+        sessionRead,
+        'Could not repair saved account session from backup',
+      );
       return session;
     },
   );
@@ -2212,6 +2417,7 @@ function removeSafeIfUnchanged(key: string, expected: string): RemoveIfUnchanged
       fs.unlinkSync(`${filepath}.bak`);
     } catch {
     }
+    if (key === ACCOUNT_DELETION_RECEIPT_KEY) invalidateAccountDeletionReceiptPresenceCache();
     return 'deleted';
   } catch (err) {
     if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') return 'deleted';
@@ -3003,7 +3209,10 @@ function scheduleCanaryFlagSync(input: {
       authEpoch: authStateEpoch,
       userId: currentUser?.id ?? null,
     }),
-    persistFlag: canaryFlagStore.sync,
+    persistFlag: (isCanary: boolean) => {
+      canaryFlagStore.sync(isCanary);
+      invalidateCanaryFlagCache();
+    },
   })
     .then((outcome) => {
       scheduleNonXdOrgBetaDefault({
@@ -3627,9 +3836,9 @@ function snapshotAuthState(): AuthState {
     ownerGeneration: appSession.generation,
     canEnterApp: appSession.mode !== 'signed-out' && !isOwnerChangeShellPending(),
     isAuthenticated: isCloudAuthenticated,
-    isCanary: currentUser !== null && canaryFlagStore.read(),
+    isCanary: currentUser !== null && readCachedCanaryFlag(),
     deviceId,
-    hasAccountDeletionReceipt: readPersistedAccountDeletionReceipt() !== null,
+    hasAccountDeletionReceipt: hasCachedAccountDeletionReceipt(),
     accountDeletionRestored: accountDeletionRestoredNoticePending,
     credentialStoreUnavailable: credentialStoreHealth.unavailable,
     recoveringSession: appSession.mode === 'signed-out' && isRecoveringSavedSession(),
@@ -3648,7 +3857,7 @@ function snapshotLoggedOutAuthState(ownerBoundaryPending = false): AuthState {
     isAuthenticated: false,
     isCanary: false,
     deviceId,
-    hasAccountDeletionReceipt: readPersistedAccountDeletionReceipt() !== null,
+    hasAccountDeletionReceipt: hasCachedAccountDeletionReceipt(),
     accountDeletionRestored: false,
     credentialStoreUnavailable: false,
     recoveringSession: !ownerBoundaryPending && isRecoveringSavedSession(),
@@ -3852,6 +4061,7 @@ function clearAuth(
   if (!isPassiveSharedUserDataInstance()) {
     clearActiveDesktopOrgSplash(app.getPath('userData'));
     canaryFlagStore.clear();
+    invalidateCanaryFlagCache();
   }
   clearPerAccountIntegrationsInBackground();
   if (!opts.deferSessionCommit) {
@@ -5017,11 +5227,30 @@ export async function initialize(options: AuthInitializeOptions = {}): Promise<A
     removeSafe(LEGACY_REFRESH_TOKEN_KEY);
     removeSafe(LEGACY_ACCOUNT_REFRESH_TOKEN_KEY);
   }
+  const initializeStartLoginFlowEpoch = loginFlowEpoch;
   let persistedSession: ReturnType<typeof readPersistedAuthSession>;
   try {
     persistedSession = await reconcileDesktopActiveAuthSession();
     credentialStoreHealth.noteRecovered();
   } catch (error) {
+    if (isUndecryptableCredentialError(error)) {
+      if (
+        coldStartRecoveryStopped ||
+        authStateEpoch !== initializeStartEpoch ||
+        loginFlowEpoch !== initializeStartLoginFlowEpoch ||
+        accessToken !== null
+      ) {
+        return snapshotAuthState();
+      }
+      log.warn(
+        'cold-start active credential reconciliation found permanently undecryptable credentials; falling back to explicit login',
+        error,
+      );
+      const recoveredFromUnavailable = credentialStoreHealth.noteRecovered();
+      const state = await finishColdStartSignedOut('cold-start-credential-undecryptable', false);
+      if (recoveredFromUnavailable) notifyRenderer();
+      return state;
+    }
     log.warn(
       'cold-start active credential reconciliation failed; preserving credentials for retry',
       error,
@@ -5058,9 +5287,26 @@ export async function initialize(options: AuthInitializeOptions = {}): Promise<A
       commitActiveAppSession('signed-out');
       return snapshotLoggedOutAuthState();
     }
-    if (legacyToken && writePersistedAuthSession(legacyToken, AUTH_REGION)) {
-      removeSafe(LEGACY_RESOURCE_REFRESH_TOKEN_KEY);
-      persistedSession = { version: 1, realm: AUTH_REGION, refreshToken: legacyToken };
+    if (legacyToken) {
+      if (writePersistedAuthSession(legacyToken, AUTH_REGION)) {
+        removeSafe(LEGACY_RESOURCE_REFRESH_TOKEN_KEY);
+        persistedSession = { version: 1, realm: AUTH_REGION, refreshToken: legacyToken };
+      } else if (credentialEncryptionUnavailable) {
+        return finishColdStartSignedOut('cold-start-legacy-session-migration-unavailable', true);
+      } else {
+        if (
+          coldStartRecoveryStopped ||
+          authStateEpoch !== initializeStartEpoch ||
+          loginFlowEpoch !== initializeStartLoginFlowEpoch ||
+          accessToken !== null
+        ) {
+          return snapshotAuthState();
+        }
+        const recovery =
+          coldStartAuthInFlight ??
+          startColdStartRecoveryTask(() => runColdStartCredentialReconcileFlow());
+        return awaitColdStartCompletion(recovery);
+      }
     }
   }
   if (!persistedSession) {
@@ -5192,6 +5438,17 @@ async function runColdStartCredentialReconcileFlow(): Promise<AuthState> {
       credentialStoreHealth.noteRecovered();
     } catch (error) {
       if (epochChanged('after-credential-reconcile-error')) return snapshotAuthState();
+      if (isUndecryptableCredentialError(error)) {
+        log.warn(
+          'cold-start credential reconciliation found permanently undecryptable credentials; falling back to explicit login',
+          error,
+        );
+        coldStartRetryState = null;
+        const recoveredFromUnavailable = credentialStoreHealth.noteRecovered();
+        const state = await finishColdStartSignedOut('cold-start-credential-undecryptable', false);
+        if (recoveredFromUnavailable && !coldStartGateTimedOut) notifyRenderer();
+        return state;
+      }
       const hasCredentials = hasPotentiallyPersistedAuthCredentials();
       if (
         credentialEncryptionUnavailable &&
@@ -5217,9 +5474,18 @@ async function runColdStartCredentialReconcileFlow(): Promise<AuthState> {
         commitActiveAppSession('signed-out');
         return snapshotLoggedOutAuthState();
       }
-      if (legacyToken && writePersistedAuthSession(legacyToken, AUTH_REGION)) {
-        removeSafe(LEGACY_RESOURCE_REFRESH_TOKEN_KEY);
-        persistedSession = { version: 1, realm: AUTH_REGION, refreshToken: legacyToken };
+      if (legacyToken) {
+        if (writePersistedAuthSession(legacyToken, AUTH_REGION)) {
+          removeSafe(LEGACY_RESOURCE_REFRESH_TOKEN_KEY);
+          persistedSession = { version: 1, realm: AUTH_REGION, refreshToken: legacyToken };
+        } else if (credentialEncryptionUnavailable) {
+          return finishColdStartSignedOut('cold-start-legacy-session-migration-unavailable', true);
+        } else {
+          retry.failure = { ok: false, status: 0, data: {} };
+          retry.backoff.deferColdStartNetwork(0);
+          log.warn('cold-start legacy session migration failed; keeping saved login for retry');
+          continue;
+        }
       }
     }
     if (epochChanged('after-credential-reconcile-success')) return snapshotAuthState();
@@ -5766,6 +6032,7 @@ async function completeLogin(
                 acknowledgeInstanceLogin(outcome);
                 if (!isPassiveSharedUserDataInstance()) {
                   canaryFlagStore.clear();
+                  invalidateCanaryFlagCache();
                 }
                 commitCloudAppSession(currentUser.id, authRealmChanged);
                 pendingAuthRealm = null;
