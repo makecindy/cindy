@@ -81,6 +81,7 @@ export function mergeStandbyCapabilities(
 ): unknown {
   if (!result || typeof result !== 'object' || Array.isArray(result)) return result;
   const caps = { ...result } as Partial<RemoteDesktopCapabilities>;
+  if (platform === 'win32') delete caps.handoffWindow;
   if (!supportsProtectedStart(caps, platform)) delete caps.privacyScreenOnStart;
   if (caps.version !== 1 || caps.enabled !== true) return caps;
   return {
@@ -366,6 +367,11 @@ export function createStandbyRemoteDesktopRouter(deps: StandbyRemoteDesktopRoute
     source: 'relay' | 'media' = 'relay',
   ): Promise<unknown> {
     const parsed = parseRemoteDesktopRequest(value);
+    if (parsed.op === 'start' && parsed.handoff !== undefined && deps.platform() === 'win32') {
+      if (!deps.isAuthorized(peer))
+        throw new Error(source === 'relay' ? 'DESKTOP_LEASE_EXPIRED' : 'DESKTOP_DISABLED');
+      throw new Error('DESKTOP_HANDOFF_UNAVAILABLE');
+    }
     if (source !== 'relay') return deps.requestEmbedded(peer, value, source);
     if (parsed.op === 'screens' || parsed.op === 'permissions') {
       return deps.requestEmbedded(peer, value, source);
