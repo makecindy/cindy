@@ -286,7 +286,7 @@ import { readProviderRunLocation } from '../../desktop/src/main/maker-host/provi
 import { listPluginEngineViews, onPluginEnginesChanged } from '../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
 import { createHostOrca, type HostOrca } from './agent/orca.js';
 import { createHostRemoteWorker } from './agent/orca-remote-worker.js';
-import { bindOrcaTeamStoreOutput, getRemoteOrcaSession } from '../../desktop/src/main/localDb/orcaTeamStore.js';
+import { bindOrcaTeamStoreOutput, getRemoteOrcaSession, readVerifiedOrcaWorkerTarget } from '../../desktop/src/main/localDb/orcaTeamStore.js';
 import { createOrcaRemoteWorkerForwarder } from '../../desktop/src/main/maker-ipc/orcaRemoteWorkerBridge.js';
 import { compactSessionToolResults } from '../../desktop/src/main/localDb/toolResultCompactionCore.js';
 import { createHostAgentAuth } from './agent/auth-service.js';
@@ -1624,6 +1624,8 @@ async function ensureRuntime(ownerId: string): Promise<void> {
       inputQueue.acceptedInputProvenance(id), inputQueue.activeInputClientIds(id),
     ),
     captureTargetScope: () => deviceLink?.captureOrcaCatalogAuthority() ?? (() => null),
+    readTargetWorker: (leadSessionId, targetRef, owner) =>
+      readVerifiedOrcaWorkerTarget(owner, leadSessionId, targetRef, id => agentGraph?.maker.getSession(id)),
   });
   const orcaMcp = createHostOrcaMcp({
     orca: ownerOrca,
