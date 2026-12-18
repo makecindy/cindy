@@ -661,7 +661,7 @@
         "removeAria": "{{name}}님과의 공유 삭제",
         "expandAria": "{{name}}님의 모델별 사용량 펼치기",
         "collapseAria": "{{name}}님의 모델별 사용량 접기",
-        "empty": "아직 아무와도 공유하지 않았습니다. 공유 링크를 만들어 보내세요. 상대방이 요청하고 내가 승인하면 여기에 표시됩니다.",
+        "empty": "아직 공유한 사람이 없습니다. 공유 링크를 만들어 보내면 상대방이 링크를 열 때 바로 참여하며, 언제든 일시 중지하거나 제거할 수 있습니다.",
         "table": {
           "turns": "메시지",
           "input": "입력",
@@ -705,6 +705,11 @@
         "save": "메모 저장",
         "saving": "메모 저장 중…",
         "saveFailed": "메모를 저장할 수 없습니다"
+      },
+      "unusedLinks": {
+        "title": "사용하지 않은 공유 링크",
+        "createdAt": "{{time}} 생성",
+        "revoke": "취소"
       }
     },
     "toast": {
@@ -712,11 +717,12 @@
       "rejected": "{{name}}님의 요청을 거절했습니다. 링크는 더 이상 사용할 수 없습니다",
       "paused": "{{name}}님과의 공유를 일시 중지했습니다. 실행 중인 작업은 중지되었습니다",
       "resumed": "{{name}}님과의 공유를 재개했습니다",
-      "removed": "{{name}}님과의 공유를 삭제했습니다"
+      "removed": "{{name}}님과의 공유를 삭제했습니다",
+      "linkRevoked": "공유 링크를 취소했습니다. 더 이상 사용할 수 없습니다"
     },
     "link": {
       "title": "{{provider}} 공유 링크를 만들었습니다",
-      "description": "상대방에게 링크를 보내세요. 요청을 받아 승인하면 공유가 시작됩니다.",
+      "description": "링크를 보낸 뒤 이 창을 닫아도 됩니다. 상대방이 링크를 열면 바로 참여하며, 관리 화면에서 언제든 멤버를 일시 중지하거나 제거할 수 있습니다.",
       "fieldLabel": "공유 링크",
       "copy": "링크 복사",
       "copied": "복사됨",
@@ -725,10 +731,15 @@
       "expired": "만료됨",
       "regenerateHint": "만료되면 새로 만들 수 있습니다",
       "generating": "링크를 만드는 중…",
-      "back": "관리 페이지로 돌아가기",
+      "back": "완료",
       "regenerate": "링크 다시 만들기",
       "regenerated": "새 링크를 만들었습니다",
-      "copyFailed": "링크를 복사하지 못했습니다. 직접 선택해서 복사하세요"
+      "copyFailed": "링크를 복사하지 못했습니다. 직접 선택해서 복사하세요",
+      "validFor24Hours": "24시간 동안 유효",
+      "expiresInHours": "{{hours}}시간 후 만료",
+      "expiresInHoursMinutes": "{{hours}}시간 {{minutes}}분 후 만료",
+      "revokedStatus": "취소됨 · 사용 불가",
+      "currentBadge": "현재"
     },
     "pairing": {
       "label": "페어링 코드",
@@ -757,9 +768,9 @@
       "factFilesDetail": "내 작업 권한이 그대로 적용됩니다",
       "factPrivacy": "채팅 내용과 Agent가 읽은 파일 내용은 {{name}}님의 컴퓨터를 거쳐, 실제로 작업을 실행하는 컴퓨터에 저장됩니다",
       "factPrivacyDetail": "{{name}}님과 동의가 필요한 다른 컴퓨터 소유자에게는 내 닉네임과 프로필 사진만 표시됩니다",
-      "factApproval": "요청을 보낸 뒤 {{name}}님이 승인해야 적용됩니다",
-      "factApprovalDetail": "{{name}}님은 언제든지 이 공유를 일시 중지하거나 삭제할 수 있습니다",
-      "send": "요청 보내기",
+      "factApproval": "수락하면 승인 대기 없이 바로 참여합니다",
+      "factApprovalDetail": "{{name}} 님은 언제든 이 공유를 일시 중지하거나 제거할 수 있습니다",
+      "send": "공유 수락",
       "cancel": "취소",
       "waitTitle": "{{name}}님의 승인을 기다리는 중…",
       "waitTitleGeneric": "승인을 기다리는 중…",
@@ -768,15 +779,15 @@
       "close": "창 닫기",
       "withdraw": "요청 철회",
       "withdrawn": "요청을 철회했습니다. 링크는 더 이상 사용할 수 없습니다",
-      "doneTitle": "{{name}}님이 {{provider}} 공유를 승인했습니다",
-      "doneTitleGeneric": "공유가 승인되었습니다",
+      "doneTitle": "{{name}} 님의 {{provider}} 공유에 참여했습니다",
+      "doneTitleGeneric": "공유가 추가되었습니다",
       "doneDescription": "모델 목록의 원격 제공자에서 ‘{{label}}’을(를) 찾을 수 있습니다.",
       "doneDescriptionGeneric": "모델 목록의 원격 제공자에서 찾을 수 있습니다.",
       "newTask": "새 작업",
       "later": "나중에",
       "usedTitle": "이 공유 링크는 더 이상 사용할 수 없습니다",
-      "usedDescription": "공유 링크는 한 번만 사용할 수 있고 만든 뒤 5분 동안 유효합니다. 이 링크는 이미 사용되었거나 만료되었습니다. {{name}}님에게 새 링크를 요청하세요.",
-      "usedDescriptionGeneric": "공유 링크는 한 번만 사용할 수 있고 만든 뒤 5분 동안 유효합니다. 이 링크는 이미 사용되었거나 만료되었습니다. 공유한 사람에게 새 링크를 요청하세요.",
+      "usedDescription": "공유 링크는 한 번만 사용할 수 있으며 생성 후 24시간 동안 유효합니다. 이미 사용되었거나 취소 또는 만료되었을 수 있으니 {{name}} 님에게 새 링크를 요청하세요.",
+      "usedDescriptionGeneric": "공유 링크는 한 번만 사용할 수 있으며 생성 후 24시간 동안 유효합니다. 이미 사용되었거나 취소 또는 만료되었을 수 있으니 공유한 사람에게 새 링크를 요청하세요.",
       "selfTitle": "내 제공자입니다",
       "selfDescription": "내 다른 컴퓨터에서 바로 사용할 수 있으므로 요청할 필요가 없습니다.",
       "memberTitle": "이미 이 공유를 사용하고 있습니다",
@@ -817,7 +828,7 @@
       "left": "{{name}}님이 공유한 {{provider}}에서 나갔습니다",
       "pasteDialog": {
         "title": "공유 링크 입력",
-        "description": "받은 제공자 공유 링크를 붙여넣으세요. 내용을 확인한 뒤 요청할지 결정할 수 있습니다.",
+        "description": "받은 제공자 공유 링크를 여기에 붙여넣으세요. 세부 정보를 확인한 뒤 수락할지 결정할 수 있습니다.",
         "label": "공유 링크",
         "placeholder": "여기에 링크 붙여넣기",
         "empty": "먼저 공유 링크를 붙여넣으세요",
@@ -1605,7 +1616,7 @@
     "REMOTE_AGENT_DEVICE_UNREACHABLE": "모델이 전환되지 않았습니다. Agent를 실행할 컴퓨터에 연결할 수 없습니다. 온라인 상태이고 원격 제어를 허용하는지 확인한 뒤 다시 시도하세요.",
     "REMOTE_AGENT_MODEL_UNAVAILABLE": "모델이 전환되지 않았습니다. 그 컴퓨터에 이 모델이 없거나, 이 제공자의 “원격 사용 허용”이 켜져 있지 않습니다. 다른 모델을 선택하세요.",
     "PROVIDER_SHARE_LINK_USED": "이 공유 링크는 이미 사용되었습니다. 링크는 한 번만 사용할 수 있으니 공유한 사람에게 새 링크를 요청하세요.",
-    "PROVIDER_SHARE_LINK_EXPIRED": "이 공유 링크는 만료되었습니다. 링크는 만든 뒤 5분 동안만 유효하니 공유한 사람에게 새 링크를 요청하세요.",
+    "PROVIDER_SHARE_LINK_EXPIRED": "이 공유 링크는 만료되었습니다. 링크는 만든 뒤 24시간 동안 유효하니 공유한 사람에게 새 링크를 요청하세요.",
     "PROVIDER_SHARE_SELF": "내 제공자입니다. 내 다른 컴퓨터에서 바로 사용할 수 있습니다.",
     "PROVIDER_SHARE_ALREADY_MEMBER": "이미 이 공유를 사용하고 있습니다. 다시 요청할 필요가 없습니다.",
     "PROVIDER_SHARE_IDENTITY_INVALID": "계정을 확인할 수 없습니다. 다시 로그인한 뒤 시도하세요.",

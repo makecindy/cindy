@@ -670,7 +670,7 @@
         "removeAria": "Retirer le partage avec {{name}}",
         "expandAria": "Développer la consommation de modèles de {{name}}",
         "collapseAria": "Réduire la consommation de modèles de {{name}}",
-        "empty": "Vous n'avez encore partagé avec personne. Créez un lien de partage et envoyez-le ; une fois que la personne aura demandé l'accès et que vous l'aurez approuvé, elle apparaîtra ici.",
+        "empty": "Vous n’avez encore partagé ce fournisseur avec personne. Créez un lien et envoyez-le ; dès qu’il est ouvert, la personne apparaît ici et vous pouvez suspendre ou retirer son accès à tout moment.",
         "table": {
           "turns": "Messages",
           "input": "Entrée",
@@ -719,6 +719,11 @@
         "save": "Enregistrer la note",
         "saving": "Enregistrement de la note…",
         "saveFailed": "Impossible d'enregistrer la note"
+      },
+      "unusedLinks": {
+        "title": "Liens de partage non utilisés",
+        "createdAt": "Créé {{time}}",
+        "revoke": "Révoquer"
       }
     },
     "toast": {
@@ -726,11 +731,12 @@
       "rejected": "Demande de {{name}} refusée ; le lien ne fonctionne plus",
       "paused": "Partage avec {{name}} mis en pause ; les tâches en cours d'exécution ont été arrêtées",
       "resumed": "Partage avec {{name}} repris",
-      "removed": "Partage avec {{name}} retiré"
+      "removed": "Partage avec {{name}} retiré",
+      "linkRevoked": "Lien de partage révoqué ; il ne fonctionne plus"
     },
     "link": {
       "title": "Lien de partage {{provider}} créé",
-      "description": "Envoyez le lien. Le partage commence une fois que vous avez reçu et approuvé la demande.",
+      "description": "Envoyez ce lien puis fermez cette fenêtre quand vous voulez : la personne peut l’ouvrir pour rejoindre directement. Vous pouvez suspendre ou retirer des membres à tout moment dans Partage.",
       "fieldLabel": "Lien de partage",
       "copy": "Copier le lien",
       "copied": "Copié",
@@ -739,10 +745,15 @@
       "expired": "Expiré",
       "regenerateHint": "Vous pourrez en créer un nouveau après son expiration",
       "generating": "Création du lien…",
-      "back": "Retour au partage",
+      "back": "Terminé",
       "regenerate": "Créer un nouveau lien",
       "regenerated": "Nouveau lien créé",
-      "copyFailed": "Impossible de copier le lien. Sélectionnez-le et copiez-le manuellement."
+      "copyFailed": "Impossible de copier le lien. Sélectionnez-le et copiez-le manuellement.",
+      "validFor24Hours": "Valable 24 heures",
+      "expiresInHours": "Expire dans {{hours}} h",
+      "expiresInHoursMinutes": "Expire dans {{hours}} h {{minutes}} min",
+      "revokedStatus": "Révoqué · ne fonctionne plus",
+      "currentBadge": "Actuel"
     },
     "pairing": {
       "label": "Code d'appairage",
@@ -771,9 +782,9 @@
       "factFilesDetail": "Les autorisations de votre tâche restent applicables",
       "factPrivacy": "Le contenu des conversations et les fichiers lus par l'Agent transitent par l'ordinateur de {{name}} et sont enregistrés sur l'ordinateur qui exécute la tâche",
       "factPrivacyDetail": "{{name}} et les propriétaires d'autres ordinateurs dont l'accord est nécessaire ne voient que votre pseudo et votre avatar",
-      "factApproval": "Une fois envoyée, votre demande ne prend effet qu'après approbation par {{name}}",
+      "factApproval": "Acceptez pour rejoindre directement, sans attendre d’approbation",
       "factApprovalDetail": "{{name}} peut suspendre ou retirer ce partage à tout moment",
-      "send": "Envoyer la demande",
+      "send": "Accepter le partage",
       "cancel": "Annuler",
       "waitTitle": "En attente de l'approbation de {{name}}…",
       "waitTitleGeneric": "En attente d'approbation…",
@@ -782,15 +793,15 @@
       "close": "Fermer la fenêtre",
       "withdraw": "Retirer la demande",
       "withdrawn": "Demande retirée ; le lien ne fonctionne plus",
-      "doneTitle": "{{name}} a partagé {{provider}} avec vous",
-      "doneTitleGeneric": "Votre demande a été approuvée",
+      "doneTitle": "Vous avez rejoint {{provider}} de {{name}}",
+      "doneTitleGeneric": "Partage ajouté",
       "doneDescription": "Retrouvez « {{label}} » parmi les fournisseurs distants dans la liste des modèles.",
       "doneDescriptionGeneric": "Retrouvez-le parmi les fournisseurs distants dans la liste des modèles.",
       "newTask": "Nouvelle tâche",
       "later": "Plus tard",
       "usedTitle": "Ce lien de partage ne fonctionne plus",
-      "usedDescription": "Les liens de partage ne fonctionnent qu'une fois et expirent 5 minutes après leur création. Celui-ci a déjà été utilisé ou a expiré ; demandez un nouveau lien à {{name}}.",
-      "usedDescriptionGeneric": "Les liens de partage ne fonctionnent qu'une fois et expirent 5 minutes après leur création. Celui-ci a déjà été utilisé ou a expiré ; demandez un nouveau lien à la personne qui l'a partagé.",
+      "usedDescription": "Les liens ne fonctionnent qu’une fois et expirent 24 heures après leur création. Celui-ci a peut-être été utilisé, révoqué ou expiré ; demandez un nouveau lien à {{name}}.",
+      "usedDescriptionGeneric": "Les liens ne fonctionnent qu’une fois et expirent 24 heures après leur création. Celui-ci a peut-être été utilisé, révoqué ou expiré ; demandez un nouveau lien à la personne qui l’a partagé.",
       "selfTitle": "Il s'agit de votre propre fournisseur",
       "selfDescription": "Vos autres ordinateurs peuvent l'utiliser directement ; aucune demande n'est nécessaire.",
       "memberTitle": "Vous disposez déjà de ce partage",
@@ -831,7 +842,7 @@
       "left": "Vous avez quitté {{provider}} partagé par {{name}}",
       "pasteDialog": {
         "title": "Saisir un lien de partage",
-        "description": "Collez le lien de partage de fournisseur que vous avez reçu. Vous verrez les détails avant de décider d'envoyer ou non une demande.",
+        "description": "Collez ici le lien de partage de fournisseur reçu. Vous verrez les détails avant de décider d’accepter.",
         "label": "Lien de partage",
         "placeholder": "Collez le lien ici",
         "empty": "Collez d'abord un lien de partage",
@@ -1637,7 +1648,7 @@
     "REMOTE_AGENT_DEVICE_UNREACHABLE": "Modèle non changé : l'ordinateur qui exécuterait l'Agent est injoignable. Assurez-vous qu'il est en ligne et qu'il autorise le contrôle à distance, puis réessayez.",
     "REMOTE_AGENT_MODEL_UNAVAILABLE": "Modèle non changé : cet ordinateur ne dispose pas de ce modèle, ou n'a pas activé « Autoriser l'utilisation à distance » pour ce fournisseur. Choisissez un autre modèle.",
     "PROVIDER_SHARE_LINK_USED": "Ce lien de partage a déjà été utilisé. Les liens ne fonctionnent qu'une fois ; demandez-en un nouveau à la personne qui l'a partagé.",
-    "PROVIDER_SHARE_LINK_EXPIRED": "Ce lien de partage a expiré. Les liens sont valables 5 minutes ; demandez-en un nouveau à la personne qui l'a partagé.",
+    "PROVIDER_SHARE_LINK_EXPIRED": "Ce lien de partage a expiré. Les liens sont valables 24 heures ; demandez-en un nouveau à la personne qui l’a partagé.",
     "PROVIDER_SHARE_SELF": "Il s'agit de votre propre fournisseur. Vos autres ordinateurs peuvent l'utiliser directement.",
     "PROVIDER_SHARE_ALREADY_MEMBER": "Vous disposez déjà de ce partage ; inutile de le demander à nouveau.",
     "PROVIDER_SHARE_IDENTITY_INVALID": "Impossible de vérifier votre compte. Reconnectez-vous, puis réessayez.",
