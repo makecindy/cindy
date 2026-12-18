@@ -127,7 +127,11 @@ vi.mock('../TelegramBehaviorSettings', () => ({
 import { HookConnectionsSection } from '../HookConnectionsSection';
 import { SettingsSearchNavigationContext } from '../SettingsSearchNavigation';
 import { SettingsTargetProvider, type SettingsTargetApi } from '../settingsTarget';
-import { clearOrgImConnectIntent, requestOrgImConnect } from '../orgImConnectIntent';
+import {
+  __testing as dataOwnerTesting,
+  setDataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
+import { clearOrgImConnectIntent, hasOrgImConnectIntent, requestOrgImConnect } from '../orgImConnectIntent';
 import { resolveSettingsSearchEntry } from '../settingsSearchCatalog';
 import { resetXUsageNoticeMemoryState } from '@/state/xUsageNotice';
 
@@ -1123,7 +1127,10 @@ describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () =>
       Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true });
       ipc.onStatusChanged.mockImplementation((listener) => { pushStatus = listener; return () => {}; });
     });
-    afterEach(() => clearOrgImConnectIntent('wecom'));
+    afterEach(() => {
+      clearOrgImConnectIntent('wecom');
+      dataOwnerTesting.reset();
+    });
 
     it('未关联: 自动生成关联码并复制, 只做一次', async () => {
       ipc.get.mockResolvedValue({ hook: { ...BASE_HOOK, wecom: unlinked } });
@@ -1168,6 +1175,98 @@ describe('HookConnectionsSection binding actions (Telegram / X / Feishu)', () =>
       render(<HookConnectionsSection />);
       expect(await screen.findByRole('switch', { name: 'settings.remoteControl.hook.wecom.toggleAria' })).toBeTruthy();
       expect(ipc.providerBindStart).not.toHaveBeenCalled();
+    });
+
+    it('切换账号后不会消费上一账号的企微连接意图', async () => {
+      setDataOwnerGeneration('owner-a', 1);
+      requestOrgImConnect('wecom');
+      setDataOwnerGeneration('owner-b', 2);
+      ipc.get.mockResolvedValue({ hook: { ...BASE_HOOK, wecom: unlinked } });
+      render(<HookConnectionsSection />);
+      expect(await screen.findByRole('switch', { name: 'settings.remoteControl.hook.wecom.toggleAria' })).toBeTruthy();
+      expect(ipc.setProviderEnabled).not.toHaveBeenCalled();
+      expect(ipc.providerBindStart).not.toHaveBeenCalled();
+      expect(writeText).not.toHaveBeenCalled();
+    });
+
+    it('在途关联请求跨账号返回或失败时不影响新账号的意图与状态', async () => {
+      setDataOwnerGeneration('owner-a', 1);
+      let resolveFirstStart: ((value: { hook: SlackHookView }) => void) | null = null;
+      let rejectSecondStart: ((reason?: unknown) => void) | null = null;
+      ipc.get.mockResolvedValue({ hook: { ...BASE_HOOK, wecom: unlinked } });
+      ipc.providerBindStart
+        .mockImplementationOnce(
+          () => new Promise((resolve) => {
+            resolveFirstStart = resolve;
+          }),
+        )
+        .mockImplementationOnce(
+          () => new Promise((_resolve, reject) => {
+            rejectSecondStart = reject;
+          }),
+        )
+        .mockResolvedValueOnce({
+          hook: {
+            ...BASE_HOOK,
+            wecom: { ...unlinked, binding: { ...pendingBinding, bindCode: 'NEW2-CODE' } },
+          },
+        });
+      requestOrgImConnect('wecom');
+      render(<HookConnectionsSection />);
+      await waitFor(() => expect(ipc.providerBindStart).toHaveBeenCalledTimes(1));
+
+      await act(async () => {
+        setDataOwnerGeneration('owner-b', 2);
+      });
+      await act(async () => {
+        resolveFirstStart?.({ hook: { ...BASE_HOOK, wecom: { ...unlinked, binding: pendingBinding } } });
+        await Promise.resolve();
+      });
+      expect(writeText).not.toHaveBeenCalled();
+      expect(toast.success).not.toHaveBeenCalled();
+
+      await act(async () => {
+        requestOrgImConnect('wecom');
+      });
+      await waitFor(() => expect(ipc.providerBindStart).toHaveBeenCalledTimes(2));
+
+      await act(async () => {
+        setDataOwnerGeneration('owner-c', 3);
+        requestOrgImConnect('wecom');
+      });
+      await act(async () => {
+        rejectSecondStart?.(new Error('stale owner error'));
+        await Promise.resolve();
+      });
+      expect(toast.error).not.toHaveBeenCalled();
+      await waitFor(() => expect(writeText).toHaveBeenCalledWith('NEW2-CODE'));
+      expect(hasOrgImConnectIntent('wecom')).toBe(false);
+    });
+
+    it('clears a failed WeCom connect intent even after the settings view unmounts', async () => {
+      setDataOwnerGeneration('owner-a', 1);
+      ipc.get.mockResolvedValue({ hook: { ...BASE_HOOK, wecom: unlinked } });
+      let rejectStart: ((reason?: unknown) => void) | undefined;
+      ipc.providerBindStart.mockImplementationOnce(
+        () => new Promise((_resolve, reject) => {
+          rejectStart = reject;
+        }),
+      );
+      requestOrgImConnect('wecom');
+      const { unmount } = render(<HookConnectionsSection />);
+      await waitFor(() => expect(ipc.providerBindStart).toHaveBeenCalledTimes(1));
+
+      unmount();
+      await act(async () => {
+        rejectStart?.(new Error('network failed'));
+        await Promise.resolve();
+      });
+      expect(toast.error).not.toHaveBeenCalled();
+      expect(hasOrgImConnectIntent('wecom')).toBe(false);
+
+      render(<HookConnectionsSection />);
+      expect(await screen.findByRole('switch', { name: 'settings.remoteControl.hook.wecom.toggleAria' })).toBeTruthy();
+      expect(ipc.providerBindStart).toHaveBeenCalledTimes(1);
     });
   });
 

@@ -4572,7 +4572,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         | { type: 'chat-invite'; token: string }
         | { type: 'chat-invite-malformed' }
         | { type: 'public-group'; address: string }
-        | { type: 'settings-navigation'; target: SettingsNavigationTarget; orgImConnect?: 'wecom' }
+        | { type: 'settings-navigation'; target: SettingsNavigationTarget; orgImConnect?: 'wecom'; ownerStamp?: DataOwnerPushStamp }
         | { type: 'plugin-engine-settings'; engineKey: string }
         | { type: 'device-management' }
         | { type: 'settings'; tab: 'voice-input' | 'providers' | 'remote-control' | 'builtin-tools' | 'im-bot'; connect?: string; imGroup?: 'cindy' | 'personal'; imApp?: 'wechat' | 'feishu' | 'telegram' | 'slack' | 'discord' | 'wecom' | 'dingtalk' | 'x' },
@@ -4584,6 +4584,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
         type?: unknown;
         target?: unknown;
         orgImConnect?: unknown;
+        ownerStamp?: unknown;
         engineKey?: unknown;
         id?: unknown;
         workingDir?: unknown;
@@ -4654,7 +4655,15 @@ contextBridge.exposeInMainWorld('electronAPI', {
           ...(typeof p.threadRootId === 'string' ? { threadRootId: p.threadRootId } : {}) });
       } else if (p.type === 'settings-navigation') {
         const target = parseSettingsNavigationTarget(p.target);
-        if (target) callback({ type: 'settings-navigation', target, ...(p.orgImConnect === 'wecom' ? { orgImConnect: 'wecom' as const } : {}) });
+        if (p.ownerStamp !== undefined && !isDataOwnerPushStamp(p.ownerStamp)) return;
+        if (target) {
+          callback({
+            type: 'settings-navigation',
+            target,
+            ...(p.orgImConnect === 'wecom' ? { orgImConnect: 'wecom' as const } : {}),
+            ...(p.ownerStamp !== undefined ? { ownerStamp: p.ownerStamp } : {}),
+          });
+        }
       } else if (
         p.type === 'plugin-engine-settings' &&
         typeof p.engineKey === 'string' &&
@@ -4738,7 +4747,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
     | { type: 'chat-invite'; token: string }
     | { type: 'chat-invite-malformed' }
     | { type: 'public-group'; address: string }
-    | { type: 'settings-navigation'; target: SettingsNavigationTarget; orgImConnect?: 'wecom' }
+    | { type: 'settings-navigation'; target: SettingsNavigationTarget; orgImConnect?: 'wecom'; ownerStamp?: DataOwnerPushStamp }
     | { type: 'plugin-engine-settings'; engineKey: string }
     | { type: 'device-management' }
     | { type: 'settings'; tab: 'voice-input' | 'providers' | 'remote-control' | 'builtin-tools' | 'im-bot'; connect?: string; imGroup?: 'cindy' | 'personal'; imApp?: 'wechat' | 'feishu' | 'telegram' | 'slack' | 'discord' | 'wecom' | 'dingtalk' | 'x' }

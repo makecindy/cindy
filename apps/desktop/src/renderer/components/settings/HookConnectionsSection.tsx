@@ -6,13 +6,18 @@ import { Collapse } from '@/components/ui/collapse';
 import { SETTINGS_HINT, SettingsCard, SettingsRow } from '@/components/ui/settings-rows';
 import { Select } from '@/components/ui/select';
 
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { AlertTriangle, Check, ChevronDown, Plus, Trash2 } from 'lucide-react';
 
 import { Switch } from '@/components/ui/switch';
 import { useConfirmDialog } from '@/components/ui/confirm-dialog-provider';
 import { useOptionalAuthUser } from '@/contexts/AuthContext';
+import {
+  getDataOwnerGeneration,
+  subscribeDataOwnerGeneration,
+  type DataOwnerGeneration,
+} from '@/contexts/dataOwnerGeneration';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import { extractIpcError } from '@/utils/ipcError';
@@ -187,7 +192,9 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
   const bots = useBotProfiles();
   const { entry, activation } = useSettingsSearchNavigation();
   const personalAccount = useOptionalAuthUser()?.membershipKind === 'personal';
-  const [hook, setHook] = useState<SlackHookView | null>(null);
+  const owner = useSyncExternalStore(subscribeDataOwnerGeneration, getDataOwnerGeneration);
+  const [hookState, setHookState] = useState<{ owner: DataOwnerGeneration; view: SlackHookView } | null>(null);
+  const hook = hookState?.owner === owner ? hookState.view : null;
   const targetCard = (['slack', 'telegram', 'x', 'feishu', 'discord', 'wecom'] as const).find(
     (card) => entry?.targetId === 'cindy-im-' + card || entry?.fallbackTargetId === 'cindy-im-' + card,
   ) ?? null;
@@ -205,31 +212,38 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
   const hookRef = useRef<SlackHookView | null>(hook);
   hookRef.current = hook;
 
-  const applyView = useCallback((view: SlackHookView) => {
-    setHook(view);
+  const applyView = useCallback((view: SlackHookView, expectedOwner: DataOwnerGeneration) => {
+    if (getDataOwnerGeneration() !== expectedOwner) return;
+    setHookState({ owner: expectedOwner, view });
   }, []);
   const applyPushedView = useCallback(
-    (view: SlackHookView) => {
+    (view: SlackHookView, expectedOwner: DataOwnerGeneration) => {
+      if (getDataOwnerGeneration() !== expectedOwner) return;
       viewRevisionRef.current += 1;
-      applyView(view);
+      applyView(view, expectedOwner);
     },
     [applyView],
   );
 
   useEffect(() => {
+    const effectOwner = owner;
     const requestedAtRevision = ++viewRevisionRef.current;
     void hookControl
       .get()
       .then((res) => {
-        if (viewRevisionRef.current === requestedAtRevision) applyView(res.hook);
+        if (viewRevisionRef.current === requestedAtRevision && getDataOwnerGeneration() === effectOwner) {
+          applyView(res.hook, effectOwner);
+        }
       })
       .catch(() => {});
-    const unsubscribe = hookControl.onStatusChanged(applyPushedView);
+    const unsubscribe = hookControl.onStatusChanged((view) => {
+      applyPushedView(view, effectOwner);
+    });
     return () => {
       viewRevisionRef.current += 1;
       unsubscribe();
     };
-  }, [applyPushedView, applyView]);
+  }, [applyPushedView, applyView, hookControl, owner]);
 
   const runSlackAuthAction = useCallback(
     (
@@ -243,10 +257,11 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
       slackAuthActionInFlightRef.current = true;
       setSlackAuthActionPending(true);
       if (expand) setExpandedCard('slack');
+      const actionOwner = getDataOwnerGeneration();
       const requestedAtRevision = ++viewRevisionRef.current;
       void action()
         .then((res) => {
-          if (viewRevisionRef.current === requestedAtRevision) applyView(res.hook);
+          if (viewRevisionRef.current === requestedAtRevision) applyView(res.hook, actionOwner);
         })
         .catch(() => toast.error(t(errorKey)))
         .finally(() => {
@@ -304,10 +319,11 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
       action: () => Promise<{ hook: SlackHookView }>,
       options?: { localizedErrorOnly?: boolean },
     ) => {
+      const actionOwner = getDataOwnerGeneration();
       const requestedAtRevision = ++viewRevisionRef.current;
       void action()
         .then((res) => {
-          if (viewRevisionRef.current === requestedAtRevision) applyView(res.hook);
+          if (viewRevisionRef.current === requestedAtRevision) applyView(res.hook, actionOwner);
         })
         .catch((err: unknown) => {
           const localizedFallback = t('settings.remoteControl.hook.toast.actionFailed');
@@ -339,12 +355,13 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
   const setProviderDefaultWorkspace = useCallback(
     async (provider: NeutralCardProvider, alias: string | null) => {
       try {
+        const actionOwner = getDataOwnerGeneration();
         const requestedAtRevision = ++viewRevisionRef.current;
         const res = await hookControl.setProviderDefaultWorkspace(
           provider,
           alias,
         );
-        if (viewRevisionRef.current === requestedAtRevision) applyView(res.hook);
+        if (viewRevisionRef.current === requestedAtRevision) applyView(res.hook, actionOwner);
       } catch (err) {
         toast.error(
           extractIpcError(err)?.message ?? t('settings.remoteControl.hook.toast.saveFailed'),
@@ -463,9 +480,10 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
     const res = await api.showOpenDirectoryDialog();
     if (res.canceled || !res.path) return;
     try {
+      const actionOwner = getDataOwnerGeneration();
       const requestedAtRevision = ++viewRevisionRef.current;
       const added = await hookControl.addProject(res.path as string);
-      if (viewRevisionRef.current === requestedAtRevision) applyView(added.hook);
+      if (viewRevisionRef.current === requestedAtRevision) applyView(added.hook, actionOwner);
     } catch {
       toast.error(t('settings.remoteControl.hook.toast.addProjectFailed'));
     }
@@ -537,24 +555,35 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
   const [wecomConnectIntent, setWecomConnectIntent] = useState(false);
   const wecomConnectStepRef = useRef<OrgImConnectStep | null>(null);
   useEffect(() => {
-    if (deviceId !== null) return;
+    wecomConnectStepRef.current = null;
+    if (deviceId !== null) {
+      setWecomConnectIntent(false);
+      return;
+    }
     const sync = () => {
-      if (!hasOrgImConnectIntent('wecom')) return;
+      if (!hasOrgImConnectIntent('wecom')) {
+        wecomConnectStepRef.current = null;
+        setWecomConnectIntent(false);
+        return;
+      }
       setExpandedCard('wecom');
       setWecomConnectIntent(true);
     };
     sync();
     return subscribeOrgImConnectIntent(sync);
-  }, [deviceId]);
+  }, [deviceId, owner]);
   useEffect(() => {
-    if (!wecomConnectIntent || hook === null) return;
+    if (deviceId !== null || !wecomConnectIntent || hook === null) return;
+    const intentOwner = owner;
     const finish = () => {
-      clearOrgImConnectIntent('wecom');
-      wecomConnectStepRef.current = null;
-      setWecomConnectIntent(false);
+      clearOrgImConnectIntent('wecom', intentOwner);
+      if (mountedRef.current && getDataOwnerGeneration() === intentOwner) {
+        wecomConnectStepRef.current = null;
+        setWecomConnectIntent(false);
+      }
     };
     const wecom = hook.wecom as ProviderHookView | undefined;
-    if (!wecom || !hasOrgImConnectIntent('wecom')) {
+    if (!wecom || !hasOrgImConnectIntent('wecom') || getDataOwnerGeneration() !== intentOwner) {
       finish();
       return;
     }
@@ -568,7 +597,11 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
       finish();
       if (code) {
         void navigator.clipboard.writeText(code)
-          .then(() => toast.success(t('settings.remoteControl.hook.wecom.bindCode.copied')))
+          .then(() => {
+            if (mountedRef.current && getDataOwnerGeneration() === intentOwner) {
+              toast.success(t('settings.remoteControl.hook.wecom.bindCode.copied'));
+            }
+          })
           .catch(() => {});
       }
       return;
@@ -580,13 +613,20 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
       ? hookControl.setProviderEnabled('wecom', true)
       : hookControl.providerBindStart('wecom'))
       .then((res) => {
-        if (viewRevisionRef.current === requestedAtRevision) applyView(res.hook);
+        if (
+          mountedRef.current &&
+          viewRevisionRef.current === requestedAtRevision &&
+          getDataOwnerGeneration() === intentOwner
+        ) {
+          applyView(res.hook, intentOwner);
+        }
       })
       .catch((err: unknown) => {
         finish();
+        if (!mountedRef.current || getDataOwnerGeneration() !== intentOwner) return;
         toast.error(extractIpcError(err)?.message ?? t('settings.remoteControl.hook.toast.actionFailed'));
       });
-  }, [wecomConnectIntent, hook, hookControl, applyView, t]);
+  }, [deviceId, wecomConnectIntent, hook, hookControl, applyView, owner, t]);
 
   const handleProviderUnlink = async (provider: NeutralCardProvider, selectedBindingId?: string) => {
     const targetBindingId = selectedBindingId ?? (
@@ -1023,9 +1063,10 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
   };
 
   const setXCompanion = async (botId: string | null, expectedBotId: string | null) => {
+    const actionOwner = getDataOwnerGeneration();
     const requestedAtRevision = ++viewRevisionRef.current;
     const result = await hookControl.setXCompanion(botId, expectedBotId);
-    if (viewRevisionRef.current === requestedAtRevision) applyView(result.hook);
+    if (viewRevisionRef.current === requestedAtRevision) applyView(result.hook, actionOwner);
   };
   const removeXCompanion = async () => {
     if (companionPending) return;
@@ -1841,9 +1882,10 @@ export function HookConnectionsSection({ companion, projectsOnly = false, show, 
         if (companionPending) return;
         setCompanionPending(true);
         try {
+          const actionOwner = getDataOwnerGeneration();
           const requestedAtRevision = ++viewRevisionRef.current;
           const result = await hookControl.setProviderCompanion!(provider, next, current);
-          if (viewRevisionRef.current === requestedAtRevision) applyView(result.hook);
+          if (viewRevisionRef.current === requestedAtRevision) applyView(result.hook, actionOwner);
         } catch {
           toast.error(t('settings.imBot.replyTarget.updateFailed'));
         } finally {
