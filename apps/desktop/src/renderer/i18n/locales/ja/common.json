@@ -1418,6 +1418,7 @@
     "zoomOut": "縮小",
     "fit": "ウィンドウに合わせる",
     "display": "ディスプレイ",
+    "displayNumber": "ディスプレイ {{number}}",
     "followWindow": "アクティブなウインドウに追従",
     "moveWindowHere": "アクティブなウインドウをこの画面に移動",
     "windowOnDisplay": "ウインドウは {{display}} にあります · 切り替える",

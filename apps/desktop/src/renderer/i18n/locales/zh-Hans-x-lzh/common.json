@@ -1418,6 +1418,7 @@
     "zoomOut": "缩之",
     "fit": "适窗口",
     "display": "显示器",
+    "displayNumber": "显示器 {{number}}",
     "followWindow": "随窗换屏",
     "moveWindowHere": "移此窗至本屏",
     "windowOnDisplay": "窗在 {{display}} · 前往",

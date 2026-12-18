@@ -1430,6 +1430,7 @@
     "zoomOut": "Zoom out",
     "fit": "Fit to window",
     "display": "Display",
+    "displayNumber": "Display {{number}}",
     "followWindow": "Follow the active window",
     "moveWindowHere": "Move the active window here",
     "windowOnDisplay": "Window on {{display}} · Switch",

@@ -1448,6 +1448,7 @@
     "zoomOut": "Reduzir",
     "fit": "Ajustar à janela",
     "display": "Ecrã",
+    "displayNumber": "Ecrã {{number}}",
     "followWindow": "Seguir a janela ativa",
     "moveWindowHere": "Mover a janela ativa para aqui",
     "windowOnDisplay": "Janela em {{display}} · Mudar",

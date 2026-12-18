@@ -1418,6 +1418,7 @@
     "zoomOut": "縮小",
     "fit": "適應視窗",
     "display": "顯示器",
+    "displayNumber": "顯示器 {{number}}",
     "followWindow": "自動跟隨視窗切換螢幕",
     "moveWindowHere": "將目前的視窗移到此螢幕",
     "windowOnDisplay": "視窗在 {{display}} · 切換過去",

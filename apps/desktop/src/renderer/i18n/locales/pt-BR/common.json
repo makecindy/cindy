@@ -1448,6 +1448,7 @@
     "zoomOut": "Diminuir zoom",
     "fit": "Ajustar à janela",
     "display": "Tela",
+    "displayNumber": "Tela {{number}}",
     "followWindow": "Seguir a janela ativa",
     "moveWindowHere": "Mover a janela ativa para cá",
     "windowOnDisplay": "Janela em {{display}} · Alternar",

@@ -1418,6 +1418,7 @@
     "zoomOut": "축소",
     "fit": "창에 맞춤",
     "display": "디스플레이",
+    "displayNumber": "디스플레이 {{number}}",
     "followWindow": "활성 창 따라가기",
     "moveWindowHere": "활성 창을 이 화면으로 이동",
     "windowOnDisplay": "{{display}}에 창이 있습니다 · 전환",
