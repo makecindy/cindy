@@ -147,6 +147,68 @@ beforeEach(async () => {
 });
 
 describe('plugin engine account pool', () => {
+  describe('switch to a reviewed Antigravity sign-in', () => {
+    const engine = '_root__cindy-antigravity-acp:agy';
+    const providerId = `acp-plugin:${engine}`;
+    const previousIdentity = 'old@example.test';
+    const signedInIdentity = 'new@example.test';
+    const request = { action: 'accept-sign-in', providerId, accountId: 'default', previousIdentity, signedInIdentity } as const;
+
+    beforeEach(async () => {
+      h.harnesses = [{ ...h.harnesses[0], key: engine, ghostId: '_root__cindy-antigravity-acp', harnessId: 'agy',
+        accounts: { methods: [{ id: 'oauth-personal', label: 'Google', kind: 'browser' }] } }];
+      h.status.set('default', { state: 'signed-in', identity: { email: signedInIdentity } });
+      await updatePluginEnginePool(engine, pool => ({
+        ...pool, accounts: [{ ...pool.accounts[0]!, lastConfirmedIdentity: previousIdentity, reloginIdentity: previousIdentity }],
+      }));
+    });
+
+    it('requires local settings and two distinct identities on the Google provider', () => {
+      expect(() => parseSubscriptionAccountCommand(request, false)).toThrow();
+      for (const change of [{ providerId: PROVIDER }, { providerId: 'openai' },
+        { signedInIdentity: previousIdentity.toUpperCase() }, { previousIdentity: '' }, { signedInIdentity: undefined }]) {
+        expect(() => parseSubscriptionAccountCommand({ ...request, ...change }, true)).toThrow();
+      }
+    });
+
+    it('rechecks the CLI, keeps task bindings and records the reviewed identity without another login', async () => {
+      await writePluginEngineBindings(engine, ['task:kept'], 'default', providerId);
+      const before = await readPluginEnginePoolView(providerId);
+      expect(before.accounts[0]).toMatchObject({ identity: previousIdentity, signedInIdentity, authIssue: 'account-mismatch' });
+      expect(readPluginEnginePool(engine)?.accounts[0]?.reloginIdentity).toBe(previousIdentity);
+      const result = await runPluginEngineAccountCommand(parseSubscriptionAccountCommand(request, true));
+      expect(result.accounts[0]).toMatchObject({ identity: signedInIdentity, status: 'ready' });
+      expect(result.accounts[0]?.authIssue).toBeUndefined();
+      expect(readPluginEnginePool(engine)?.accounts[0]?.lastConfirmedIdentity).toBe(signedInIdentity);
+      expect(readPluginEngineBinding(engine, 'task:kept')?.accountId).toBe('default');
+      expect(h.login).not.toHaveBeenCalled();
+      await expect(runPluginEngineAccountCommand(request)).rejects.toThrow('Subscription accounts changed');
+    });
+
+    it('refuses stale confirmations and missing identities without clearing the original guard', async () => {
+      await readPluginEnginePoolView(providerId);
+      await expect(runPluginEngineAccountCommand({ ...request, previousIdentity: 'other@example.test' }))
+        .rejects.toThrow('Subscription accounts changed');
+      for (const email of ['changed@example.test', undefined]) {
+        h.status.set('default', { state: 'signed-in', identity: { email } });
+        await expect(runPluginEngineAccountCommand(request)).rejects.toThrow('Subscription accounts changed');
+        expect(readPluginEnginePool(engine)?.accounts[0]?.reloginIdentity).toBe(previousIdentity);
+      }
+    });
+
+    it('refuses to switch an account in use', async () => {
+      h.status.set('default', { state: 'signed-in', identity: { email: previousIdentity } });
+      const lease = await acquirePluginEngineAccount(providerId, undefined, ['task:running']);
+      try {
+        expect(lease?.accountId).toBe('default');
+        h.status.set('default', { state: 'signed-in', identity: { email: signedInIdentity } });
+        await expect(runPluginEngineAccountCommand(request)).rejects.toThrow('Account is in use');
+      } finally {
+        lease?.release();
+      }
+    });
+  });
+
   it('keeps quota rows visible when a shared probe finishes after the confirmed tier changes', async () => {
     const engine = 'antigravity:agy';
     const provider = `acp-plugin:${engine}`;

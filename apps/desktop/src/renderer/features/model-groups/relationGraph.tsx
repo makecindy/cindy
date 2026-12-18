@@ -35,6 +35,7 @@ import {
 import { capacityGroupPoolKey, capacityIsOnePool, capacityIsPerQuotaGroup, capacityPlanLabel } from '@cindy/maker-shared/subscription-capacity';
 import { verifiedCodexQuota, verifiedQuotaMember } from './verifiedCodexQuota';
 import { verifiedPluginQuota } from './verifiedPluginQuota';
+import { isOpenAiQuotaShare } from '../../../shared/providerShareInsights';
 import { isSameAccountRemoteOpenAiSubscription } from '../../../shared/providerQuotaSource';
 import { creditsBackupOf, mergeCreditsBackups, singleRemoteCreditsAccount, type CreditsBackup } from './creditsBackup';
 
@@ -850,7 +851,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
     };
     const isCodexShareSource = (candidate: CandidateRef): boolean => {
       if (pluginEngineKeyFromProviderId(candidate.providerId)) return false;
-      if (candidate.providerId === 'openai' || /^openai-(?:sub-|[0-9a-f]{8}$)/.test(candidate.providerId)) return true;
+      if (isOpenAiQuotaShare(candidate.providerId)) return true;
       if (candidate.providerId === 'xai' || candidate.providerId === 'anthropic') return false;
       const provider = namesOf({
         ...candidate,
@@ -1137,9 +1138,10 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       }
       return { drawn: true, read };
     };
+    const settledMembers = new Map<string, readonly QuotaPoolMemberInput[]>();
     const addShareAccounts = (
       from: string, candidate: CandidateRef, shareId: string, providerLabel: string,
-      location?: string, scope?: EdgeQuotaScope,
+      location?: string, scope?: EdgeQuotaScope, poolId = from,
     ): Landing => {
       const view = shareQuota.get(shareId);
       if (!view || view.accounts.length < 2) return { drawn: false, read: false };
@@ -1165,20 +1167,25 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         return readShareQuota(entry, []);
       };
       let read = false;
-      view.accounts.slice(0, SHARE_ACCOUNT_CELLS).forEach((account, index) => {
+      const shareMembers: QuotaPoolMemberInput[] = [];
+      view.accounts.forEach((account, index) => {
         const label = t('providerShare.insights.account', { number: index + 1 });
         const shareMemberId = `${candidate.agentDeviceId}\u0000${candidate.providerId}\u0000#${index}`;
         const reading = readDefaultShareQuota(account);
-        const resetAtMs = shareAccountExhaustedResetMs(account, scope, shareOptions);
-        const unavailable = resetAtMs === null ? undefined : quotaResetText(resetAtMs, t, now, locale);
         const member: QuotaPoolMemberInput = {
           id: shareMemberId,
+          dedupeKey: nodeId('account', shareMemberId),
           family: candidate.providerId,
           name: label,
           windows: reading.poolWindows,
           multiPoolAggregation: reading.multiPoolAggregation,
         };
+        shareMembers.push(member);
         const shareLeft = windowsRemainingPercent(reading.poolWindows, reading.multiPoolAggregation);
+        if (shareLeft != null) read = true;
+        if (index >= SHARE_ACCOUNT_CELLS) return;
+        const resetAtMs = shareAccountExhaustedResetMs(account, scope, shareOptions);
+        const unavailable = resetAtMs === null ? undefined : quotaResetText(resetAtMs, t, now, locale);
         const node = leaf(from, shareMemberId, () => ({
           name: label,
           ...(location ? { detail: location } : {}),
@@ -1188,8 +1195,8 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
           ...openProvider(candidate, providerLabel),
         }), false, unavailable);
         if (resetAtMs !== null) recordEdgeReset(from, node.id, resetAtMs);
-        if (node.left != null) read = true;
       });
+      settledMembers.set(poolId, shareMembers);
       if (view.partial) {
         hiddenShareResetAtMs.set(from, null);
       } else if (view.accounts.length > SHARE_ACCOUNT_CELLS) {
@@ -1508,7 +1515,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
           };
           const standaloneGeminiShare = !scopedModel && isAntigravitySource({ providerId: item.providerId, agentDeviceId: item.agentDeviceId }, item.name);
           const shareScope: EdgeQuotaScope = standaloneGeminiShare ? { geminiOnly: true } : scopedModel ? { models: [scopedModel] } : {};
-          const landed = addShareAccounts(via, shareCandidate, shareId, item.name, item.location, shareScope);
+          const landed = addShareAccounts(via, shareCandidate, shareId, item.name, item.location, shareScope, id);
           if (landed.drawn) {
             members.set(via, { id: via, kind: 'via', name: '' });
             list.push({ from: id, to: via });
@@ -1591,7 +1598,6 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       return node.kind === 'via' ? membersOf(node.id, closed) : [{ node, off: closed }];
     });
     const settled = new Map<string, number | null>();
-    const settledMembers = new Map<string, readonly QuotaPoolMemberInput[]>();
     const settledPool = new Map<string, WeightedQuotaPoolResult | null>();
     const poolMembersAt = (id: string): readonly QuotaPoolMemberInput[] => {
       if (settledMembers.has(id)) return settledMembers.get(id)!;
@@ -1814,7 +1820,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
         if (shareId) {
           const view = shareQuota.get(shareId);
           if (!view || view.accounts.length < 2) continue;
-          const rows = view.accounts.slice(0, SHARE_ACCOUNT_CELLS)
+          const rows = view.accounts
             .map((account, index) => {
               const reading = readShareQuota(account, models, node.geminiScope);
               return {
@@ -1834,6 +1840,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
           node.scopedLeft = Object.fromEntries(rows.map((row) => [row.key, row.left!]));
           const shareScopedMembers: QuotaPoolMemberInput[] = rows.map((row) => ({
             id: row.key,
+            dedupeKey: row.key,
             name: row.name,
             family: candidate.providerId,
             windows: row.windows,
@@ -1849,7 +1856,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
           node.usageCard = {
             title: node.detail ? `${node.name} · ${node.detail}` : node.name,
             ...(rows.length >= 2 && value != null ? { identity: t('quotaCard.remainingPercent', { percent: value }) } : {}),
-            windows: rows.map((row) => ({ key: row.id, title: row.name, showRemaining: true, window: { utilization: 100 - row.left! } })),
+            windows: rows.slice(0, SHARE_ACCOUNT_CELLS).map((row) => ({ key: row.id, title: row.name, showRemaining: true, window: { utilization: 100 - row.left! } })),
           };
           continue;
         }
@@ -2001,7 +2008,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
     for (const { id, item, view } of standaloneGeminiShares) {
       const node = all.get(id);
       if (!node) continue;
-      const rows = view.accounts.slice(0, SHARE_ACCOUNT_CELLS)
+      const rows = view.accounts
         .map((account, index) => {
           const reading = readShareQuota(account, geminiModelsFromWindows(account.windows));
           return {
@@ -2017,6 +2024,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       node.scopedLeft = Object.fromEntries(rows.map((row) => [row.key, row.left!]));
       const shareMembers: QuotaPoolMemberInput[] = rows.map((row) => ({
         id: row.key,
+        dedupeKey: row.key,
         name: row.name,
         family: item.providerId,
         windows: row.windows,
@@ -2032,7 +2040,7 @@ export function buildRelationGraph(input: RelationGraphInput): RelationGraphResu
       node.usageCard = {
         title: item.location ? `${item.name} · ${item.location}` : item.name,
         ...(rows.length >= 2 && value != null ? { identity: t('quotaCard.remainingPercent', { percent: value }) } : {}),
-        windows: rows.map((row) => ({ key: row.id, title: row.name, showRemaining: true, window: { utilization: 100 - row.left! } })),
+        windows: rows.slice(0, SHARE_ACCOUNT_CELLS).map((row) => ({ key: row.id, title: row.name, showRemaining: true, window: { utilization: 100 - row.left! } })),
         ...(rows.length === 0 ? { emptyText: t('modelGroups.overview.balance.unreadable') } : {}),
       };
     }

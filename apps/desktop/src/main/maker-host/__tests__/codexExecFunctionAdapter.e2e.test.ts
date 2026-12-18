@@ -7,6 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { createAnthropicCompatProxy, type ProxyHandle } from '@cindy/anthropic-compat-proxy';
+import { createCodexResponsesCompatibilityAdapter } from '@cindy/model-compat';
 import { createResponsesCustomToolFunctionAdapter } from '@cindy/responses-chat-bridge';
 import { afterEach, describe, expect, it } from 'vitest';
 
@@ -122,11 +123,12 @@ describe.skipIf(!codexBoundaryAvailable)('Codex custom exec function adapter E2E
     while (cleanups.length > 0) await cleanups.pop()?.();
   });
 
-  it.each(['read', 'fallback-patch'] as const)('runs a real commandExecution without Web Search (%s)', async (mode) => {
+  it.each(['read', 'custom-patch', 'fallback-patch'] as const)('runs a real commandExecution without Web Search (%s)', async (mode) => {
     const providerRequests: Array<Record<string, unknown>> = [];
     const codexRequests: Array<Record<string, unknown>> = [];
     const idPrefixViolations: string[] = [];
     let execFunctionName = '';
+    const isPatchMode = mode === 'custom-patch' || mode === 'fallback-patch';
     const patch = '*** Begin Patch\n*** Update File: issue-3168-fixture.txt\n@@\n-old\n+new\n*** End Patch';
     const command = mode === 'fallback-patch'
       ? process.platform === 'win32'
@@ -136,13 +138,19 @@ describe.skipIf(!codexBoundaryAvailable)('Codex custom exec function adapter E2E
       process.platform === 'win32'
         ? "Get-Content -LiteralPath 'issue-3168-fixture.txt' -Raw"
         : "cat 'issue-3168-fixture.txt'";
-    const code = [
-      ...(mode === 'fallback-patch' ? ['text(JSON.stringify({patchType: typeof tools.apply_patch}));'] : []),
-      'const result = typeof tools.exec_command === "function"',
-      `  ? await tools.exec_command(${JSON.stringify({ cmd: command })})`,
-      `  : await tools.shell_command(${JSON.stringify({ command })});`,
-      'text(JSON.stringify(result));',
-    ].join('\n');
+    const code = mode === 'custom-patch'
+      ? [
+          'text(JSON.stringify({patchType: typeof tools.apply_patch}));',
+          `const result = await tools.apply_patch(${JSON.stringify(patch)});`,
+          'text(JSON.stringify(result));',
+        ].join('\n')
+      : [
+          ...(mode === 'fallback-patch' ? ['text(JSON.stringify({patchType: typeof tools.apply_patch}));'] : []),
+          'const result = typeof tools.exec_command === "function"',
+          `  ? await tools.exec_command(${JSON.stringify({ cmd: command })})`,
+          `  : await tools.shell_command(${JSON.stringify({ command })});`,
+          'text(JSON.stringify(result));',
+        ].join('\n');
 
     const provider = createServer(async (req, res) => {
       const chunks: Buffer[] = [];
@@ -270,10 +278,15 @@ describe.skipIf(!codexBoundaryAvailable)('Codex custom exec function adapter E2E
     const workingDir = path.join(tempRoot, 'workdir');
     mkdirSync(codexHome, { recursive: true });
     mkdirSync(workingDir, { recursive: true });
-    writeFileSync(path.join(workingDir, 'issue-3168-fixture.txt'), mode === 'fallback-patch' ? 'first\nold\nthird\n' : fixtureContents);
-    const catalog = mode === 'fallback-patch'
-      ? await prepareCodexCustomContextCatalog({ binaryPath: codexBinary, codexHome,
-        modelId: 'stealth/ox-alpha', contextWindow: 272_000 })
+    writeFileSync(path.join(workingDir, 'issue-3168-fixture.txt'), isPatchMode ? 'first\nold\nthird\n' : fixtureContents);
+    const catalog = isPatchMode
+      ? await prepareCodexCustomContextCatalog({
+          binaryPath: codexBinary,
+          codexHome,
+          modelId: 'stealth/ox-alpha',
+          contextWindow: 272_000,
+          ...(mode === 'fallback-patch' ? { allowFallbackApplyPatch: false } : {}),
+        })
       : undefined;
     writeFileSync(
       path.join(codexHome, 'config.toml'),
@@ -391,9 +404,14 @@ stream_max_retries = 0
     const execOutput = secondInput.find(
       (item) => item.type === 'function_call_output' && item.call_id === 'exec-call-1',
     );
-    if (mode === 'fallback-patch') {
-      expect(JSON.stringify(execOutput?.output)).toContain('Success. Updated');
-      expect(JSON.stringify(execOutput?.output)).toContain('undefined');
+    if (isPatchMode) {
+      if (mode === 'custom-patch') {
+        expect(JSON.stringify(execOutput?.output)).toContain('\\"patchType\\":\\"function\\"');
+        expect(completedItems).toContainEqual(expect.objectContaining({ type: 'fileChange' }));
+      } else {
+        expect(JSON.stringify(execOutput?.output)).toContain('Success. Updated');
+        expect(JSON.stringify(execOutput?.output)).toContain('\\"patchType\\":\\"undefined\\"');
+      }
       expect(await readFile(path.join(workingDir, 'issue-3168-fixture.txt'), 'utf8')).toBe('first\nnew\nthird\n');
       const instructions = JSON.stringify(codexRequests[0]);
       expect(instructions).toContain('Follow the current tool declarations');
@@ -412,5 +430,226 @@ stream_max_retries = 0
     expect([...startedItems, ...completedItems].some((item) => item.type === 'webSearch')).toBe(
       false,
     );
+  }, 45_000);
+
+  it('lowers standalone apply_patch to a function tool and executes FileChange when Code Mode is disabled', async () => {
+    const providerRequests: Array<Record<string, unknown>> = [];
+    const codexRequests: Array<Record<string, unknown>> = [];
+    const patch = '*** Begin Patch\n*** Update File: issue-21640-fixture.txt\n@@\n-old\n+new\n*** End Patch';
+
+    const provider = createServer(async (req, res) => {
+      const chunks: Buffer[] = [];
+      for await (const chunk of req) chunks.push(Buffer.from(chunk));
+      if (req.method !== 'POST' || !req.url?.endsWith('/responses')) {
+        res.writeHead(404).end();
+        return;
+      }
+      const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as Record<string, unknown>;
+      providerRequests.push(body);
+
+      let responseBody: string;
+      if (providerRequests.length === 1) {
+        const args = JSON.stringify({ input: patch });
+        responseBody = sse([
+          responseCreated('response-patch-1'),
+          {
+            type: 'response.output_item.added',
+            output_index: 0,
+            item: {
+              id: 'fc_patch_call_1',
+              type: 'function_call',
+              status: 'in_progress',
+              call_id: 'patch-call-1',
+              name: 'apply_patch',
+              arguments: '',
+            },
+          },
+          {
+            type: 'response.function_call_arguments.done',
+            item_id: 'fc_patch_call_1',
+            output_index: 0,
+            arguments: args,
+          },
+          {
+            type: 'response.output_item.done',
+            output_index: 0,
+            item: {
+              id: 'fc_patch_call_1',
+              type: 'function_call',
+              status: 'completed',
+              call_id: 'patch-call-1',
+              name: 'apply_patch',
+              arguments: args,
+            },
+          },
+          responseCompleted('response-patch-1'),
+        ]);
+      } else if (providerRequests.length === 2) {
+        responseBody = sse([
+          responseCreated('response-patch-2'),
+          {
+            type: 'response.output_item.done',
+            output_index: 0,
+            item: {
+              id: 'message-patch-1',
+              type: 'message',
+              status: 'completed',
+              role: 'assistant',
+              content: [{ type: 'output_text', text: 'patched' }],
+            },
+          },
+          responseCompleted('response-patch-2'),
+        ]);
+      } else {
+        res.writeHead(500).end('unexpected extra Responses request');
+        return;
+      }
+
+      res.writeHead(200, { 'content-type': 'text/event-stream', connection: 'close' });
+      res.end(responseBody);
+    });
+    const providerUrl = await listen(provider);
+    cleanups.push(() =>
+      new Promise<void>((resolve) => {
+        provider.closeAllConnections();
+        provider.close(() => resolve());
+      }),
+    );
+
+    const adapter = createCodexResponsesCompatibilityAdapter();
+    const proxy: ProxyHandle = await createAnthropicCompatProxy({
+      upstream: providerUrl,
+      transformRequest: [(body, ctx) => {
+        codexRequests.push(structuredClone(body) as Record<string, unknown>);
+        return adapter.adaptRequest(
+          body,
+          ctx.reqId,
+          { harness: 'codex', protocol: 'openai-responses', upstreamBase: providerUrl, model: 'deepseek/deepseek-flash' },
+          false,
+          { customTools: 'functions' },
+        );
+      }],
+      transformResponse: (ctx) =>
+        adapter.createResponseTransform(ctx.reqId, {
+          contentType: ctx.responseHeaders['content-type'] ?? '',
+          contentEncoding: ctx.responseHeaders['content-encoding'] ?? '',
+        }),
+    });
+    cleanups.push(() => proxy.dispose());
+
+    const tempRoot = mkdtempSync(path.join(tmpdir(), 'cindy-issue-21640-e2e-'));
+    const codexHome = path.join(tempRoot, 'codex-home');
+    const workingDir = path.join(tempRoot, 'workdir');
+    mkdirSync(codexHome, { recursive: true });
+    mkdirSync(workingDir, { recursive: true });
+    writeFileSync(path.join(workingDir, 'issue-21640-fixture.txt'), 'first\nold\nthird\n');
+    const catalog = await prepareCodexCustomContextCatalog({
+      binaryPath: codexBinary,
+      codexHome,
+      modelId: 'deepseek/deepseek-flash',
+      contextWindow: 272_000,
+    });
+    writeFileSync(
+      path.join(codexHome, 'config.toml'),
+      `
+model = "deepseek/deepseek-flash"
+model_provider = "mock_provider"
+approval_policy = "never"
+sandbox_mode = "danger-full-access"
+
+[features.code_mode]
+enabled = false
+
+[model_providers.mock_provider]
+name = "Issue 21640 loopback fake Provider"
+base_url = "${proxy.url}/v1"
+wire_api = "responses"
+request_max_retries = 0
+stream_max_retries = 0
+`,
+    );
+    cleanups.push(() =>
+      rm(tempRoot, {
+        recursive: true,
+        force: true,
+        maxRetries: 20,
+        retryDelay: 100,
+      }),
+    );
+
+    const host = new AppServerHost({
+      createTransport: () =>
+        createStdioTransport({
+          binaryPath: codexBinary,
+          extraArgs: catalog.extraArgs,
+          cwd: workingDir,
+          env: {
+            ...process.env,
+            CODEX_HOME: codexHome,
+            OPENAI_API_KEY: 'test-key',
+          },
+        }),
+      logger,
+      clientInfo: { name: 'cindy-issue-21640-e2e', version: '0.0.0' },
+    });
+    let subscription: ThreadSubscription | undefined;
+    cleanups.push(async () => {
+      await host.shutdown();
+      await subscription?.release();
+    });
+
+    const thread = await withTimeout(
+      host.request<ThreadStartResponse>(
+        Method.ThreadStart,
+        {
+          model: 'deepseek/deepseek-flash',
+          modelProvider: 'mock_provider',
+          cwd: workingDir,
+          approvalPolicy: 'never',
+          sandbox: 'danger-full-access',
+        },
+        { timeoutMs: 20_000 },
+      ),
+      25_000,
+      'thread/start',
+    );
+
+    let resolveTurnCompleted!: () => void;
+    const turnCompleted = new Promise<void>((resolve) => {
+      resolveTurnCompleted = resolve;
+    });
+    const completedItems: ItemEnvelope[] = [];
+    subscription = host.subscribeThread(thread.thread.id, {
+      turnCompleted: () => resolveTurnCompleted(),
+      itemCompleted: ({ item }) => completedItems.push(item),
+    });
+
+    await withTimeout(
+      host.request(
+        Method.TurnStart,
+        {
+          threadId: thread.thread.id,
+          input: [{ type: 'text', text: 'Update line 2 of issue-21640-fixture.txt from old to new.' }],
+        },
+        { timeoutMs: 20_000 },
+      ),
+      25_000,
+      'turn/start',
+    );
+    await withTimeout(turnCompleted, 30_000, 'turn/completed');
+
+    expect(providerRequests).toHaveLength(2);
+    const codexTools = codexRequests[0]?.tools as Array<Record<string, unknown>>;
+    expect(codexTools).toContainEqual(expect.objectContaining({ type: 'custom', name: 'apply_patch' }));
+    const providerTools = providerRequests[0]?.tools as Array<Record<string, unknown>>;
+    expect(providerTools).toContainEqual(expect.objectContaining({
+      type: 'function',
+      name: 'apply_patch',
+      parameters: expect.objectContaining({ type: 'object', required: ['input'] }),
+    }));
+    expect(providerTools.some((tool) => tool.type === 'custom')).toBe(false);
+    expect(await readFile(path.join(workingDir, 'issue-21640-fixture.txt'), 'utf8')).toBe('first\nnew\nthird\n');
+    expect(completedItems).toContainEqual(expect.objectContaining({ type: 'fileChange' }));
+    expect(completedItems).toContainEqual(expect.objectContaining({ type: 'agentMessage', text: 'patched' }));
   }, 45_000);
 });

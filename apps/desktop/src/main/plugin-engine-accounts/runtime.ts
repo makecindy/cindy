@@ -1,4 +1,5 @@
 import { supportsAccountModels } from './accountModels.js';
+import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import { needsAccountRecovery, type TaskAccountBindingOptions } from '../model-groups/taskAccountRestore.js';
 import { PluginEngineAccountModelUnavailableError } from './accountSelectionFailure.js';
 import { createHash, randomUUID } from 'node:crypto';
@@ -689,14 +690,14 @@ async function rememberIdentity(engineKey: string, accountId: string, identity: 
   const account = pool?.accounts.find(entry => entry.id === accountId);
   if (!account || account.lastConfirmedIdentity === identity) return;
   const relogin = account.reloginIdentity;
+  if (relogin && relogin.toLowerCase() !== identity.toLowerCase()) return;
   try {
     await updatePluginEnginePool(engineKey, pool => ({
       ...pool,
-      accounts: pool.accounts.map(entry => entry.id !== accountId ? entry : {
-        ...entry,
-        ...(relogin && relogin.toLowerCase() !== identity.toLowerCase() ? {} : { lastConfirmedIdentity: identity }),
-        ...(relogin && relogin.toLowerCase() === identity.toLowerCase() ? { reloginIdentity: undefined } : {}),
-      }),
+      accounts: pool.accounts.map(entry => entry.id !== accountId || entry.reloginIdentity !== relogin
+        || entry.lastConfirmedIdentity !== account.lastConfirmedIdentity ? entry : {
+          ...entry, lastConfirmedIdentity: identity, reloginIdentity: undefined,
+        }),
     }));
   } catch (error) {
     log.warn('plugin engine accounts: saving identity failed', { error: error instanceof Error ? error.name : typeof error });
@@ -1828,7 +1829,7 @@ function accountView(
   const viewAccountKey = !mismatch && signedInFor(snapshot, account) && snapshot?.status?.fingerprint
     ? pluginAccountKey(ref, snapshot.status.fingerprint)
     : undefined;
-  const usage = state.usage.get(key)?.usage;
+  const usage = mismatch ? undefined : state.usage.get(key)?.usage;
   const activeCooling = currentCooling(state.cooling.get(key), Date.now());
   const coolingScopes = Object.keys(activeCooling).length > 0 ? activeCooling : undefined;
   let directory = '';
@@ -2172,6 +2173,42 @@ export async function runPluginEngineAccountCommand(
       });
       void clearPluginEngineAccountCooling(ref.engineKey, accountId);
       return readPluginEnginePoolView(pluginEngineProviderId(ref.engineKey, createdSuffix));
+    }
+    case 'accept-sign-in': {
+      if (!multi || !isAntigravityProviderId(command.providerId)) throw new Error('Account not found');
+      const { accountId, previousIdentity, signedInIdentity } = command;
+      const key = accountKey(ref.engineKey, accountId);
+      const check = (pool: PluginEnginePoolConfig) => {
+        assertOwner(state);
+        const account = requireAccount(pool, ref, accountId);
+        if (state.running.get(key)?.size || hasActiveLogin(state, ref.engineKey, accountId))
+          throw new Error('Account is in use');
+        if (account.reloginIdentity !== previousIdentity || previousIdentity.toLowerCase() === signedInIdentity.toLowerCase())
+          throw new Error('Subscription accounts changed');
+      };
+      check(effectivePluginEnginePool(ref.engineKey));
+      const snapshot = await readStatus(state, ref, accountId, true);
+      if (snapshot.failed) throw new AccountServiceUnreachableError('plugin-unavailable');
+      await updatePluginEnginePool(ref.engineKey, pool => {
+        check(pool);
+        if (state.status.get(key) !== snapshot || state.statusFlights.has(key)
+          || snapshot.status?.state !== 'signed-in' || snapshot.status.identity?.email !== signedInIdentity)
+          throw new Error('Subscription accounts changed');
+        return {
+          ...pool,
+          accounts: pool.accounts.map(entry => entry.id !== accountId ? entry
+            : { ...entry, reloginIdentity: undefined, lastConfirmedIdentity: signedInIdentity }),
+        };
+      });
+      assertOwner(state);
+      state.cooling.delete(key);
+      state.coolingRecordedAt.delete(key);
+      void clearPluginEngineAccountCooling(ref.engineKey, accountId);
+      invalidatePluginHarnessUsage(ref.engineKey, dirOf(ref, accountId));
+      state.usage.set(key, { usage: null, at: Date.now() });
+      changed(ref.engineKey);
+      void refreshUsageAfterLogin(state, ref, accountId);
+      return readPluginEnginePoolView(command.providerId);
     }
     case 'login': {
       if (!multi) throw new Error('Account not found');

@@ -1,5 +1,29 @@
 {
+  "unattendedService": {
+    "title": "Mulai tanpa pengawasan",
+    "hint": "Setelah komputer dimulai ulang, jalankan tugas dari perangkat lain sebelum masuk ke desktop.",
+    "setup": "Atur…",
+    "disable": "Nonaktifkan…",
+    "online": "Berjalan · Akses jarak jauh aktif. Tugas berlanjut saat aplikasi ditutup.",
+    "remoteOff": "Berjalan · Kontrol jarak jauh nonaktif.",
+    "offline": "Berjalan · Akses jarak jauh belum siap.",
+    "startTitle": "Atur mulai tanpa pengawasan",
+    "stopTitle": "Nonaktifkan mulai tanpa pengawasan?",
+    "shared": "Saat masuk, Cindy terhubung otomatis. Ponsel dan desktop menampilkan tugas yang sama.",
+    "history": "Profil terpisah dibuat saat pertama kali digunakan. Tugas, model, dan akses masuk lama tetap tersimpan. Nonaktifkan layanan dan buka kembali Cindy untuk melihatnya.",
+    "disk": "Disk mulai harus terbuka dan jaringan tersedia. Tugas dan berkas bisa diakses. Desktop jarak jauh dan terminal interaktif belum tersedia.",
+    "startStep": "Memerlukan versi layanan latar belakang Cindy yang sama. Tunggu tugas selesai, buka terminal, lalu keluar sepenuhnya dari Cindy. Ikuti petunjuk untuk masuk dan mengizinkan kontrol jarak jauh.",
+    "stopInfo": "Kontrol jarak jauh dinonaktifkan dan tugas latar belakang dihentikan. Riwayat tersimpan. Buka kembali Cindy untuk kembali ke profil awal.",
+    "stopStep": "Tunggu tugas selesai, buka terminal, keluar sepenuhnya dari Cindy, lalu ikuti petunjuk untuk menonaktifkan layanan.",
+    "open": "Buka terminal",
+    "opened": "Selesaikan pengaturan di terminal, lalu buka kembali Cindy.",
+    "unavailable": "Asisten tidak dapat dibuka",
+    "manual": "Pastikan terminal tersedia dan administrator telah memasang layanan latar belakang Cindy versi yang sama di /opt/cindy-host. Anda juga bisa menjalankan {{command}} dari folder instalasi yang terverifikasi."
+  },
   "profileHandover": {
+    "SERVICE_CONNECTED": "Terhubung ke layanan Cindy di komputer ini",
+    "SERVICE_HISTORY": "Desktop dan perangkat jarak jauh kini berbagi tugas yang sama. Tugas latar belakang terus berjalan saat aplikasi desktop ditutup. Riwayat lama disimpan terpisah. Untuk melihatnya, nonaktifkan layanan saat boot dan buka kembali Cindy.",
+    "SERVICE_UPDATE": "Build desktop dan layanan latar belakang berbeda. Instal build yang sama untuk wilayah yang sama, lalu buka kembali Cindy.",
     "WRITER_RESTART_REQUIRED": "Serah terima telah dicatat. Mulai ulang komputer sekali, lalu jalankan layanan latar belakang Cindy. Jika sudah memulai ulang, kirim kode di bawah ke tim dukungan.",
     "WRITER_UPGRADE_REQUIRED": "Perbarui Cindy, lalu buka kembali untuk menggunakan profil ini.",
     "HOST_PROFILE_ADOPTED": "Profil ini sekarang menggunakan layanan latar belakang Cindy. Tutup aplikasi lama dan buka klien Cindy yang sudah diperbarui.",
@@ -663,7 +687,7 @@
         "removeAria": "Hapus berbagi dengan {{name}}",
         "expandAria": "Bentangkan penggunaan model {{name}}",
         "collapseAria": "Ciutkan penggunaan model {{name}}",
-        "empty": "Kamu belum berbagi dengan siapa pun. Buat tautan berbagi dan kirimkan; setelah mereka meminta akses dan kamu setujui, mereka akan muncul di sini.",
+        "empty": "Belum dibagikan kepada siapa pun. Buat tautan berbagi lalu kirimkan; begitu mereka membukanya, mereka akan muncul di sini dan Anda dapat menjeda atau menghapus akses kapan saja.",
         "table": {
           "turns": "Pesan",
           "input": "Input",
@@ -709,6 +733,11 @@
         "save": "Simpan catatan",
         "saving": "Menyimpan catatan…",
         "saveFailed": "Catatan tidak bisa disimpan"
+      },
+      "unusedLinks": {
+        "title": "Tautan Berbagi Belum Dipakai",
+        "createdAt": "Dibuat {{time}}",
+        "revoke": "Cabut"
       }
     },
     "toast": {
@@ -716,11 +745,12 @@
       "rejected": "Permintaan {{name}} ditolak; tautan sudah tidak berlaku",
       "paused": "Berbagi dengan {{name}} dimatikan; tugas yang berjalan sudah dihentikan",
       "resumed": "Berbagi dengan {{name}} dilanjutkan",
-      "removed": "Berbagi dengan {{name}} dihapus"
+      "removed": "Berbagi dengan {{name}} dihapus",
+      "linkRevoked": "Tautan berbagi dicabut dan tidak berlaku lagi"
     },
     "link": {
       "title": "Tautan berbagi {{provider}} sudah dibuat",
-      "description": "Kirim tautannya. Berbagi mulai berlaku setelah kamu menerima dan menyetujui permintaannya.",
+      "description": "Kirim tautan ini lalu tutup jendela kapan saja—mereka dapat membukanya untuk langsung bergabung. Anda dapat menjeda atau menghapus anggota kapan saja di halaman Berbagi.",
       "fieldLabel": "Tautan berbagi",
       "copy": "Salin tautan",
       "copied": "Disalin",
@@ -729,10 +759,15 @@
       "expired": "Kedaluwarsa",
       "regenerateHint": "Setelah kedaluwarsa bisa dibuat ulang",
       "generating": "Membuat tautan…",
-      "back": "Kembali ke halaman berbagi",
+      "back": "Selesai",
       "regenerate": "Buat tautan baru",
       "regenerated": "Tautan baru sudah dibuat",
-      "copyFailed": "Gagal menyalin tautan, pilih lalu salin secara manual"
+      "copyFailed": "Gagal menyalin tautan, pilih lalu salin secara manual",
+      "validFor24Hours": "Berlaku 24 jam",
+      "expiresInHours": "Kedaluwarsa dalam {{hours}} jam",
+      "expiresInHoursMinutes": "Kedaluwarsa dalam {{hours}} jam {{minutes}} mnt",
+      "revokedStatus": "Dicabut · tidak berlaku lagi",
+      "currentBadge": "Saat ini"
     },
     "pairing": {
       "label": "Kode pemasangan",
@@ -761,9 +796,9 @@
       "factFilesDetail": "Izin tugasmu tetap berlaku",
       "factPrivacy": "Isi obrolan dan berkas yang dibaca Agent melewati komputer {{name}} dan disimpan di komputer yang menjalankan tugas",
       "factPrivacyDetail": "{{name}} dan pemilik komputer lain yang perlu menyetujui hanya melihat nama panggilan dan avatarmu",
-      "factApproval": "Setelah permintaan dikirim, baru berlaku setelah {{name}} menyetujuinya",
-      "factApprovalDetail": "{{name}} bisa menonaktifkan atau menghapus berbagi ini kapan saja",
-      "send": "Kirim permintaan",
+      "factApproval": "Terima untuk langsung bergabung tanpa menunggu persetujuan",
+      "factApprovalDetail": "{{name}} dapat menjeda atau menghapus berbagi ini kapan saja",
+      "send": "Terima Berbagi",
       "cancel": "Batal",
       "waitTitle": "Menunggu persetujuan {{name}}…",
       "waitTitleGeneric": "Menunggu persetujuan…",
@@ -772,15 +807,15 @@
       "close": "Tutup jendela",
       "withdraw": "Tarik permintaan",
       "withdrawn": "Permintaan ditarik; tautan sudah tidak berlaku",
-      "doneTitle": "{{name}} membagikan {{provider}} kepadamu",
-      "doneTitleGeneric": "Permintaanmu disetujui",
+      "doneTitle": "Bergabung ke {{provider}} milik {{name}}",
+      "doneTitleGeneric": "Berbagi Ditambahkan",
       "doneDescription": "Temukan “{{label}}” di antara penyedia jarak jauh pada daftar model.",
       "doneDescriptionGeneric": "Temukan di antara penyedia jarak jauh pada daftar model.",
       "newTask": "Tugas baru",
       "later": "Nanti saja",
       "usedTitle": "Tautan berbagi ini tidak berlaku lagi",
-      "usedDescription": "Tautan hanya bisa dipakai sekali dan berlaku 5 menit setelah dibuat. Tautan ini sudah dipakai atau kedaluwarsa; minta {{name}} membuat tautan baru.",
-      "usedDescriptionGeneric": "Tautan hanya bisa dipakai sekali dan berlaku 5 menit setelah dibuat. Tautan ini sudah dipakai atau kedaluwarsa; minta orang yang membagikannya membuat tautan baru.",
+      "usedDescription": "Tautan berbagi hanya berlaku sekali dan kedaluwarsa 24 jam setelah dibuat. Tautan ini mungkin sudah dipakai, dicabut, atau kedaluwarsa; minta tautan baru ke {{name}}.",
+      "usedDescriptionGeneric": "Tautan berbagi hanya berlaku sekali dan kedaluwarsa 24 jam setelah dibuat. Tautan ini mungkin sudah dipakai, dicabut, atau kedaluwarsa; minta tautan baru ke yang membagikannya.",
       "selfTitle": "Ini penyedia milikmu sendiri",
       "selfDescription": "Komputer lain milikmu bisa langsung memakainya; tidak perlu permintaan.",
       "memberTitle": "Kamu sudah memakai berbagi ini",
@@ -821,7 +856,7 @@
       "left": "Keluar dari {{provider}} yang dibagikan {{name}}",
       "pasteDialog": {
         "title": "Masukkan tautan berbagi",
-        "description": "Tempel tautan berbagi penyedia yang kamu terima di sini. Lihat detailnya dulu sebelum memutuskan apakah akan mengirim permintaan.",
+        "description": "Tempel tautan berbagi penyedia yang Anda terima. Anda akan melihat detailnya sebelum memutuskan untuk menerima.",
         "label": "Tautan berbagi",
         "placeholder": "Tempel tautan di sini",
         "empty": "Tempel tautan berbagi dulu",
@@ -1395,6 +1430,7 @@
     "zoomOut": "Perkecil",
     "fit": "Sesuaikan dengan jendela",
     "display": "Monitor",
+    "displayNumber": "Monitor {{number}}",
     "followWindow": "Ikuti jendela aktif",
     "moveWindowHere": "Pindahkan jendela aktif ke sini",
     "windowOnDisplay": "Jendela di {{display}} · Beralih",
@@ -1496,6 +1532,8 @@
     "privacyActive": "Penutup layar aktif. Jika ada yang mengklik atau menekan tombol di komputer, Cindy menanyakan dulu sebelum memutuskan koneksi.",
     "privacyStarting": "Menyalakan penutup layar",
     "privacyStartFailed": "Tidak dapat memastikan semua layar tertutup. Koneksi dihentikan. Periksa versi dan izin komputer jarak jauh.",
+    "privacyStartUnsupported": "Komputer ini belum mendukung pengaktifan layar privasi sebelum terhubung. Koneksi dihentikan.",
+    "privacyConnectWithoutHint": "Biarkan terputus jika layar perlu tetap tertutup di lokasi. Terhubung tanpa layar privasi membuat layar komputer jarak jauh tetap terlihat di lokasi.",
     "privacyStartTimeout": "Waktu konfirmasi penutup layar habis. Koneksi dihentikan.",
     "connectWithoutPrivacy": "Matikan penutup layar dan hubungkan",
     "privacyFailed": "Gagal menyalakan penutup layar. Layar komputer mungkin masih terlihat.",
@@ -1562,6 +1600,7 @@
     },
     "lockOnExitHintPrivacy": "Menutup layar setelah keluar dari desktop jarak jauh, jadi AI bisa tetap bekerja; begitu ada yang menyentuh komputer, layar terkunci.",
     "lockedEnablePrivacyHint": "Agar AI tetap bisa memakai komputer ini saat kamu pergi, aktifkan penutup layar di “Pengaturan → Umum → Saat kamu pergi” miliknya.",
+    "standbyDragHint": "Jika {{app}} tidak ada, seret app dari panduan mengambang atau Finder ke daftar izin di Pengaturan Sistem, lalu nyalakan sakelarnya.",
     "revealCurrentApp": "Tampilkan {{app}} di Finder",
     "openPermissionInNewWindow": "Buka di jendela baru"
   },
@@ -1616,7 +1655,7 @@
     "REMOTE_AGENT_DEVICE_UNREACHABLE": "Model tidak diganti: komputer yang akan menjalankan Agent tidak bisa dihubungi. Pastikan online dan mengizinkan kontrol jarak jauh, lalu coba lagi.",
     "REMOTE_AGENT_MODEL_UNAVAILABLE": "Model tidak diganti: komputer itu tidak punya model ini, atau belum mengaktifkan “Izinkan dipakai dari jarak jauh” untuk penyedia ini. Pilih model lain.",
     "PROVIDER_SHARE_LINK_USED": "Tautan berbagi ini sudah dipakai. Tautan hanya berlaku sekali; minta orang yang membagikannya membuat yang baru.",
-    "PROVIDER_SHARE_LINK_EXPIRED": "Tautan berbagi ini sudah kedaluwarsa. Tautan berlaku 5 menit setelah dibuat; minta orang yang membagikannya membuat yang baru.",
+    "PROVIDER_SHARE_LINK_EXPIRED": "Tautan berbagi ini sudah kedaluwarsa. Tautan berlaku 24 jam setelah dibuat; minta orang yang membagikannya membuat yang baru.",
     "PROVIDER_SHARE_SELF": "Ini penyedia milikmu sendiri. Komputer lain milikmu bisa langsung memakainya.",
     "PROVIDER_SHARE_ALREADY_MEMBER": "Kamu sudah memakai pembagian ini, tidak perlu meminta lagi.",
     "PROVIDER_SHARE_IDENTITY_INVALID": "Identitas akun tidak bisa diverifikasi. Masuk lagi lalu coba.",
@@ -2622,6 +2661,10 @@
           "mark": "Simbol Cindy"
         }
       },
+      "liveView": {
+        "label": "Jendela siaran langsung",
+        "hint": "Jendela hanya baca menampilkan tampilan saat ini, termasuk bilah sisi dan draf yang belum dikirim. Periksa apakah ada informasi pribadi sebelum memulai siaran."
+      },
       "sidebarAndPanels": "Sidebar dan panel",
       "themeLabel": "Tema",
       "createTheme": {
@@ -3259,6 +3302,18 @@
       "description": "Versi runtime aplikasi dan Agent terintegrasi.",
       "appVersionLabel": "Versi aplikasi",
       "desktopClientVersionLabel": "Versi klien desktop",
+      "checkForUpdates": {
+        "button": "Periksa pembaruan",
+        "checking": "Memeriksa…",
+        "downloading": "Mengunduh",
+        "downloadingProgress": "Mengunduh {{progress}}%",
+        "ready": "Pembaruan siap",
+        "tooltip": "Periksa apakah ada versi baru sekarang",
+        "downloadingTooltip": "Mengunduh di latar belakang — mulai ulang dari jendela utama setelah selesai",
+        "downloadingTooltipVersion": "Mengunduh {{version}} di latar belakang — mulai ulang dari jendela utama setelah selesai",
+        "readyTooltip": "Pembaruan siap — mulai ulang dari jendela utama untuk menerapkan",
+        "readyTooltipVersion": "Pembaruan {{version}} siap — mulai ulang dari jendela utama untuk menerapkan"
+      },
       "hostVersionLabel": "Versi {{name}} di layanan latar belakang",
       "hostHarnessUpdateUnavailable": "Layanan latar belakang Cindy mengelola pembaruan mesin. Versi ini belum mendukung pembaruan dari klien desktop.",
       "claudeCodeVersionLabel": "Versi Claude Code",
@@ -5388,7 +5443,7 @@
           "not-found": "Model ini tidak ditemukan. Periksa nama pustaka atau tautannya.",
           "unauthorized": "Model ini perlu login Hugging Face untuk diunduh.",
           "refused": "Tidak bisa menghubungi layanan model lokal. Pastikan Ollama sudah berjalan.",
-          "generic": "Gagal mengunduh model"
+          "generic": "Model gagal diunduh. Periksa koneksi dan ruang penyimpanan yang tersedia, lalu coba lagi."
         },
         "added": "Model ditambahkan ke Cindy",
         "status": {
@@ -7684,7 +7739,7 @@
           "defaultWorkspaceChip": "Default: {{name}}",
           "defaultWorkspaceAria": "Pilih proyek default untuk tugas yang dikirim",
           "defaultWorkspaceRadioAria": "Jadikan “{{name}}” proyek default",
-          "defaultWorkspaceRowHint": "Yang dipilih adalah proyek default: di Telegram, Feishu / Lark, X, Discord, dan WeCom, obrolan pribadi maupun grup yang belum memilih proyek menjalankan tugasnya di sana.",
+          "defaultWorkspaceRowHint": "Yang dipilih adalah proyek default: di Telegram, Feishu / Lark, X, Discord, WeCom, dan DingTalk, obrolan pribadi maupun grup yang belum memilih proyek menjalankan tugasnya di sana.",
           "defaultProjectTag": "Default",
           "defaultProjectFullAccessWarning": "Proyek default “{{name}}” berizin Akses penuh: @mention dari grup mana pun dijalankan dengan akses penuh di dalamnya.",
           "sharedSettingsPointer": "Proyek, model, dan izin dipakai bersama oleh semua bot resmi.",
@@ -7994,6 +8049,41 @@
             "copy": "Salin kode",
             "copied": "Kode tautan disalin",
             "hint": "Kirim kode ini ke bot {{appName}} organisasimu lewat pesan langsung WeCom, atau kirim /bind diikuti kode tersebut."
+          }
+        },
+        "dingtalk": {
+          "description": "Tautkan akun DingTalk-mu dan kirim tugas ke {{appName}} lewat bot DingTalk organisasimu, di pesan langsung atau obrolan grup.",
+          "disabledHint": "Aktifkan sakelar untuk mendapat kode tautan, lalu kirim ke bot {{appName}} organisasimu di DingTalk.",
+          "toggleAria": "Aktifkan atau matikan koneksi DingTalk (Organisasi)",
+          "connect": "Tautkan DingTalk",
+          "cancel": "Batalkan Penautan",
+          "retry": "Coba Tautkan Lagi",
+          "unlink": "Putuskan DingTalk",
+          "unlinkConfirmTitle": "Putuskan DingTalk (Organisasi)?",
+          "unlinkConfirmDescription": "DingTalk tidak lagi mengirim pesan ke perangkat ini. Proyek lokal dan kanal lainmu tidak terpengaruh.",
+          "pluginLabel": "Dokumen dan kalender saya · Plugin DingTalk",
+          "pluginOpen": "Buka",
+          "status": {
+            "checking": "Memeriksa dukungan server…",
+            "unavailable": "Tidak tersedia di server ini",
+            "disabled": "Nonaktif",
+            "none": "Belum tertaut",
+            "pending": "Kirim kode tautan ke bot {{appName}}",
+            "awaiting_confirmation": "Konfirmasi tautan di DingTalk",
+            "confirmed": "Tertaut sebagai {{user}}",
+            "denied": "Penautan ditolak",
+            "expired": "Kode tautan kedaluwarsa",
+            "failed": "Penautan gagal",
+            "revoked": "Tautan dihapus",
+            "superseded": "Tertaut ke perangkat lain",
+            "botNotConfigured": "Organisasimu belum menyiapkan bot DingTalk. Hubungi admin organisasimu.",
+            "personalAccount": "Hanya tersedia untuk akun organisasi. Masuk dengan akun organisasi untuk menggunakannya."
+          },
+          "bindCode": {
+            "label": "Kode tautan",
+            "copy": "Salin kode",
+            "copied": "Kode tautan disalin",
+            "hint": "Kirim kode ini ke bot {{appName}} organisasimu lewat pesan langsung DingTalk, atau kirim /bind diikuti kode tersebut."
           }
         }
       },
@@ -8481,6 +8571,7 @@
         "providerFeishu": "Feishu / Lark",
         "providerDiscord": "Discord",
         "providerWecom": "WeCom (Organisasi)",
+        "providerDingtalk": "DingTalk (Organisasi)",
         "requireConnected": "Bisa diubah setelah {{provider}} terhubung (aktifkan dulu sakelarnya di atas dan tunggu koneksi berhasil).",
         "offlineLocal": "{{provider}} sementara tidak bisa dihubungi; perubahan disimpan di komputer ini dan disinkronkan ke kartu model di obrolan setelah tersambung.",
         "requireBinding": "Selesaikan dulu penautan akun {{provider}} agar bisa diedit.",
@@ -10469,7 +10560,7 @@
         "hostTools_terminal": "Terminal dan perintah",
         "codeDetailFiles": "Halaman Plugin tetap terisolasi; operasi berkas yang disetujui dijalankan oleh Cindy di dalam direktori yang kamu pilih.",
         "hostTools_discovery": "Lihat kemampuan host",
-        "hostTools_discoveryDetail": "Membaca layanan yang disediakan komputer eksekusi, serta grup alat yang sudah dideklarasikan dan disetujui Plugin ini. Tidak bisa dipakai untuk memasang, menonaktifkan, atau mencabut Plugin lain.",
+        "hostTools_discoveryDetail": "Membaca layanan yang disediakan komputer eksekusi, nama, ID, status online, dan ketersediaan kontrol jarak jauh komputer di akun yang sama, serta grup alat yang sudah dideklarasikan dan disetujui Plugin ini. Tidak bisa dipakai untuk memasang, menonaktifkan, atau mencabut Plugin lain.",
         "hostTools_browser": "Kendalikan browser",
         "hostTools_browserDetail": "Membaca dan mengoperasikan halaman di browser yang sedang dipilih Cindy. Bisa beralih ke “Browser milikmu”, mengakses halaman yang sudah login di sana, dan mengunggah berkas.",
         "hostTools_computer": "Kendalikan komputer ini",
@@ -12795,8 +12886,10 @@
     },
     "updateCheckToast": {
       "alreadyLatest": "Kamu sudah memakai versi terbaru",
-      "downloading": "Mengunduh versi baru, tunggu sebentar…",
-      "ready": "Versi baru sudah siap — klik panel samping untuk menerapkan",
+      "downloading": "Versi baru ditemukan — sedang diunduh di latar belakang. Mulai ulang dari jendela utama setelah selesai.",
+      "downloadingVersion": "Versi {{version}} ditemukan — sedang diunduh di latar belakang. Mulai ulang dari jendela utama setelah selesai.",
+      "ready": "Pembaruan siap — mulai ulang dari jendela utama untuk menerapkan.",
+      "readyVersion": "Pembaruan {{version}} siap — mulai ulang dari jendela utama untuk menerapkan.",
       "manifestFailed": "Pemeriksaan pembaruan gagal. Periksa jaringanmu.",
       "downloadFailed": "Unduhan versi baru gagal. Coba lagi nanti.",
       "manualDownload": "Unduh di dalam aplikasi, lalu pilih kapan memulai ulang. Hanya pemasangan .deb sistem yang memerlukan kata sandi sistem."
@@ -14776,6 +14869,10 @@
         "reactionCount": "{{emoji}} · {{count}} reaksi",
         "reactionTotal": "{{emoji}} · {{count}} reaksi",
         "reactionWho": "{{emoji}} · {{count}} reaksi: {{names}}",
+        "reactionPeople_other": "{{count}} reaksi",
+        "reactorsShown_other": "{{count}} orang dimuat",
+        "reactorsRemaining_other": "dan {{count}} orang lainnya",
+        "reactorsLoadFailed": "Nama tidak dapat dimuat",
         "reactorSelf": "Kamu",
         "reactorFormer": "{{name}} (sudah tidak ada di grup)",
         "reactorsUnavailable_one": "Info {{count}} anggota lain tidak tersedia",
@@ -15423,6 +15520,7 @@
       "loadFailed": "Percakapan cloud tidak dapat dibaca",
       "reload": "Muat Ulang Percakapan",
       "loadOlder": "Muat Pesan Lebih Lama",
+      "earlierOfflineNote": "Pesan sebelumnya tersimpan di cloud. Hubungkan internet untuk melihatnya.",
       "unknownDevice": "komputer lain",
       "loadingDevices": "Memuat daftar komputer…",
       "devicesFailed": "Daftar komputer tidak dapat dibaca",
@@ -16365,6 +16463,10 @@
           "filePreparing": "[📎 {{name}} · Menyiapkan pengiriman…]"
         },
         "dingtalk": {
+          "choiceHint": "Balas dengan nomor atau teks opsi untuk memilih.",
+          "formDone": "Selesai",
+          "formSubmit": "Kirim jawaban",
+          "thinking": "Sedang berpikir…",
           "uploadedImageAlt": "Gambar"
         },
         "common": {
@@ -17970,7 +18072,9 @@
       "holdAction": "Jeda pengiriman",
       "releaseHoldAction": "Lanjutkan pengiriman",
       "heldRowLabel": "Dijeda mulai pesan ini",
-      "heldHint": "Pesan ini dan pesan setelahnya tetap dalam antrean untuk sementara; tugas saat ini tetap diselesaikan."
+      "heldHint": "Pesan ini dan pesan setelahnya tetap dalam antrean untuk sementara; tugas saat ini tetap diselesaikan.",
+      "heldStatus": "Dijeda",
+      "heldMessageHint": "Hanya pesan ini yang ditahan; pesan lain tetap dikirim berurutan."
     },
     "newChatView": {
       "missing": {
@@ -18940,11 +19044,7 @@
       "aria": "Navigasi pertanyaan",
       "jumpAria": "Lompat ke pertanyaan {{index}}: {{preview}}",
       "attachmentOnly_one": "{{count}} lampiran",
-      "attachmentOnly_other": "{{count}} lampiran",
-      "hiddenEarlierOwn_one": "Masih ada {{count}} pertanyaan Anda yang lebih awal",
-      "hiddenEarlierOwn_other": "Masih ada {{count}} pertanyaan Anda yang lebih awal",
-      "hiddenEarlier_one": "Masih ada {{count}} pertanyaan lebih awal",
-      "hiddenEarlier_other": "Masih ada {{count}} pertanyaan lebih awal"
+      "attachmentOnly_other": "{{count}} lampiran"
     },
     "messageActionBar": {
       "copy": "Salin pesan",
@@ -19124,6 +19224,7 @@
       "gatewayProxyTokenInvalid": "Kredensial Cindy AI sudah tidak berlaku. Klik “Coba lagi”. Jika masih gagal, keluar lalu masuk lagi",
       "gatewayProxyTokenInvalidNoRetry": "Kredensial Cindy AI sudah tidak berlaku. Jika nanti masih gagal, keluar lalu masuk lagi",
       "modelAccessDenied": "Akun upstream saat ini tidak punya akses ke model ini. Ganti model, atau konfirmasi akses model ke penyedia",
+      "claudeRefusalFallbackUnavailable": "Kebijakan keamanan memblokir balasan model awal. Claude Code mencoba lagi, tetapi model cadangan tidak tersedia dari penyedia ini.",
       "providerSafetyRefusal": "Kebijakan keamanan penyedia model memblokir balasan ini. Sesuaikan permintaanmu, atau ganti ke model lain lalu coba lagi.",
       "switchModelAndRetry": "Ganti model & coba lagi",
       "switchModelAndRetryTitle": "Pilih model lain lalu coba lagi giliran ini",
@@ -19699,6 +19800,7 @@
         "agentSwitch": {
           "usage-limit": "{{from}} mencapai batas penggunaan; dilanjutkan dengan {{to}}",
           "auth": "Sesi login {{from}} berakhir; dilanjutkan dengan {{to}}",
+          "source-unavailable": "{{from}} tidak tersedia; dilanjutkan dengan {{to}}",
           "unavailable": "{{from}} tidak dapat dihubungi; dilanjutkan dengan {{to}}",
           "overload": "Layanan {{from}} sibuk; dilanjutkan dengan {{to}}",
           "failed": "{{from}} mengalami masalah; dilanjutkan dengan {{to}}"
@@ -24612,8 +24714,44 @@
       }
     },
     "teamView": {
+      "existingEdit": {
+        "contextConfirmationRequired": "Jendela konteks model baru lebih kecil. Buka tugas anggota ini untuk mengganti model. Perubahan Anda tetap tersedia.",
+        "runtime": "Konfigurasi runtime",
+        "saveRuntime": "Simpan konfigurasi runtime",
+        "savePermission": "Simpan izin",
+        "effective": "Diterapkan",
+        "deferred": "Berlaku pada pengiriman berikutnya",
+        "leadReadOnly": "Identitas anggota tidak dapat diedit karena komputer Lead tidak dapat dihubungi.",
+        "leadUnsupported": "Versi Cindy di komputer Lead tidak mendukung pengeditan identitas.",
+        "loading": "Membaca pengaturan tugas anggota…",
+        "unknownDevice": "Komputer anggota tidak dapat diidentifikasi.",
+        "offline": "Komputer anggota tidak dapat dihubungi.",
+        "scope": "Kepemilikan tugas tidak dapat dikonfirmasi, atau tugas telah diarsipkan, dibagikan, atau berjalan melalui SSH.",
+        "unsupported": "Komputer anggota tidak mendukung pengeditan pengaturan ini.",
+        "loadFailed": "Pengaturan tugas anggota tidak dapat dibaca.",
+        "switchUnsupported": "Komputer anggota tidak mendukung penggantian mesin.",
+        "engineHint": "Mengganti mesin dapat memulai ulang mesin. Tugas, pesan, dan folder tetap tersedia. Proses latar belakang dan konteks mesin sebelumnya dapat hilang.",
+        "partial": "Hanya sebagian konfigurasi tersimpan. Tinjau pengaturan saat ini dan coba lagi.",
+        "fullAccessInlineHint": "Setelah disimpan, Codex atau Claude yang sedang berjalan akan langsung mengizinkan permintaan yang menunggu persetujuan.",
+        "title": "Edit anggota yang ada",
+        "details": "Detail anggota",
+        "unsaved": "Belum disimpan",
+        "readOnly": "Hanya baca",
+        "companionHint": "Perubahan berlaku pada catatan tim. Nama profil dan percakapan utama rekan tetap sama.",
+        "unsavedMember": "Perubahan pada “{{name}}” belum disimpan.",
+        "finishBeforeAdding": "Simpan atau buang perubahan pada {{name}} sebelum menambah anggota baru.",
+        "leaveHint": "Apa yang ingin Anda lakukan dengan perubahan pada {{name}} yang belum disimpan?",
+        "leaveSettingsHint": "Ada perubahan yang belum disimpan untuk “{{name}}”. Simpan perubahan di tiap bagian terlebih dahulu atau buang perubahan tersebut.",
+        "continue": "Lanjutkan pengeditan",
+        "discard": "Buang perubahan",
+        "saveIdentity": "Simpan identitas",
+        "fixed": "Tetap setelah dibuat",
+        "worktree": "Worktree",
+        "pending": "Akan ditambahkan",
+        "editAction": "Edit anggota"
+      },
       "returnToCanvas": "Kembali ke kanvas",
-      "appendTitle": "Tambahkan anggota tim",
+      "appendTitle": "Anggota tim",
       "alreadyOnTeam": "Sudah di tim",
       "existingCount_other": "{{count}} di tim",
       "appendCount_other": "{{count}} akan ditambahkan",
@@ -24806,6 +24944,8 @@
       "remoteCompanionHint": "Berjalan sebagai rekan ini di “{{device}}”, menggunakan memori, Skill, dan pengaturan model di sana."
     },
     "rolePill": {
+      "focusSyncPending": "Menyinkronkan",
+      "focusSyncFailed": "Perangkat jarak jauh belum merespons. Belum bisa dipastikan apakah “{{name}}” sudah aktif.",
       "unread": "Pembaruan belum dibaca",
       "identifier": "ID Worker",
       "copyIdentifier": "Salin ID Worker",
@@ -27725,6 +27865,9 @@
     "verifyAccountAria": "Verifikasi {{name}} di browser",
     "verifyAccountDetail": "Layanan meminta kamu memverifikasi akun ini di browser sebelum bisa dipakai. Kuotanya muncul setelah selesai dan kembali.",
     "loginIdentityMismatch": "Akun yang dipakai login berbeda dari akun yang dipilih. Login ulang dan pilih akun di baris ini.",
+    "switchAccount": "Ganti akun",
+    "switchAccountDetail": "Beralih dari {{previous}} ke akun yang sedang masuk, {{current}}? Semua tugas yang tertaut ke akun lama akan menggunakan akun baru dan kuotanya saat dijalankan kembali.",
+    "useSignedIn": "Gunakan akun saat ini",
     "loginSignedInAs": "Akun masuk tidak cocok · sekarang {{identity}}",
     "loginSignedInElsewhere": "Command line masih masuk ke akun lain, jadi masuk lagi tidak akan menggantikannya. Keluar dulu di command line, lalu pilih Masuk lagi. Untuk akun yang kamu tambahkan terpisah, hapus lalu tambahkan lagi.",
     "unassigned": "Akun belum ditetapkan",
@@ -28034,7 +28177,18 @@
         "off": "Tanpa cadangan (0%)",
         "option": "Cadangkan {{percent}}%",
         "optionRecommended": "Cadangkan {{percent}}% (Disarankan)",
-        "summary": "Cadangan ≥{{percent}}%"
+        "summary": "Cadangan ≥{{percent}}%",
+        "hintOff": "Tidak menahan kuota sebelum habis · Tidak memengaruhi sumber bayar sesuai pemakaian",
+        "hintActive": "Berhenti memakai sumber saat sisa ≤{{percent}}% · Tidak memengaruhi sumber bayar sesuai pemakaian",
+        "rangeError": "Masukkan bilangan bulat 0 hingga 99; 100% menonaktifkan semua sumber langganan",
+        "presetOff": "Nonaktif",
+        "presetRecommended": "{{percent}}% Disarankan",
+        "customBadge": "Kustom · {{percent}}%",
+        "decrease": "Kurangi 1%",
+        "increase": "Tambah 1%",
+        "sliderAria": "Penggeser cadangan kuota minimum",
+        "presetsAria": "Prasetel cepat cadangan kuota",
+        "scaleOff": "0% (Nonaktif)"
       },
       "newRoute": "Buat mode baru",
       "newRouteName": "Mode baru",
@@ -28729,5 +28883,137 @@
     "routeBrowserXvfbHint": "Gunakan DISPLAY {{display}} untuk menjalankan sesi peramban headless di layar virtual ini.",
     "routeBrowserMissing": "Tidak ada peramban terkelola Cindy yang berjalan. Mulai Otomasi peramban terlebih dahulu.",
     "permissionRequired": "Berikan izin Aksesibilitas di Pengaturan Sistem untuk memindahkan jendela tanpa merebut fokus."
+  },
+  "peerInbox": {
+    "messageSource": "Dari Cindy milik {{name}}",
+    "messageSourceUnnamed": "Pesan Cindy",
+    "title": "Pesan",
+    "taskTitle": "Pesan dari {{name}}",
+    "bell": {
+      "new": "Pesan baru"
+    },
+    "list": {
+      "open": "Belum ditangani",
+      "done": "Selesai",
+      "emptyTitle": "Belum ada pesan",
+      "emptyHint": "Pesan dari Cindy milik rekan kerja dan teman Anda muncul di sini."
+    },
+    "summary": {
+      "ask": "Menunggu keputusan Anda",
+      "scheduled": "Ditangani setiap {{n}} menit",
+      "now": "Ditangani saat tiba"
+    },
+    "status": {
+      "recalled": "Ditarik oleh pengirim",
+      "working": "Cindy sedang menanganinya",
+      "requested": "Segera dimulai",
+      "requestedOn": "Menunggu {{device}}",
+      "failed": "Tidak selesai. Menunggu keputusan Anda",
+      "capped": "Batas per jam tercapai. Menunggu keputusan Anda",
+      "ask": "Menunggu keputusan Anda",
+      "scheduled": "Menunggu giliran berikutnya",
+      "now": "Menunggu ditangani",
+      "replied": "Sudah dibalas",
+      "noReply": "Selesai, tidak perlu dibalas",
+      "manual": "Ditandai selesai"
+    },
+    "request": {
+      "status": "Ingin menambahkan Anda",
+      "body": "{{name}} ingin menambahkan Anda sebagai teman. Setelah Anda terima, Cindy miliknya dapat mengirimi Anda pesan.",
+      "accept": "Terima",
+      "decline": "Tolak"
+    },
+    "detail": {
+      "mine": "Cindy saya",
+      "handle": "Biarkan Cindy menangani",
+      "handleOn": "Tangani di {{device}}",
+      "markDone": "Tandai selesai",
+      "markOpen": "Tandai belum ditangani",
+      "openTask": "Buka tugas",
+      "recalled": "Pengirim menarik pesan ini."
+    },
+    "note": {
+      "person": "Cindy akan menanganinya di tugas untuk {{name}}.",
+      "message": "Cindy akan membuka tugas baru untuk pesan ini."
+    },
+    "arrival": {
+      "label": "Saat tiba",
+      "ask": "Saya yang memutuskan",
+      "scheduled": "Terjadwal",
+      "now": "Langsung",
+      "default": "Bawaan ({{value}})"
+    },
+    "settings": {
+      "title": "Pengaturan pesan",
+      "receive": "Terima pesan",
+      "modeLabel": "Ke mana pesan masuk",
+      "device": "Ditangani di",
+      "thisDevice": "Komputer ini",
+      "otherDevice": "Komputer lain",
+      "useThis": "Gunakan komputer ini",
+      "every": "Interval",
+      "minutes": "{{n}} menit",
+      "cap": "Batas otomatis per orang",
+      "capValue": "{{n}} per jam",
+      "hint": "Hanya komputer ini yang menangani pesan, dan hanya berubah jika Anda menggantinya. Anda dapat mengatur tindakan saat pesan tiba untuk tiap orang."
+    },
+    "mode": {
+      "person": "Satu tugas per orang",
+      "personHint": "Tiap orang mendapat tugas sendiri, pesan berikutnya masuk ke sana",
+      "message": "Satu tugas per pesan",
+      "messageHint": "Tiap pesan membuka tugas sendiri"
+    },
+    "welcome": {
+      "title": "Aktifkan Pesan",
+      "body": "Cindy milik rekan kerja dan teman Anda akan dapat mengirimi Anda pesan. Pesan menunggu keputusan Anda, dan hanya komputer ini yang menanganinya.",
+      "enable": "Aktifkan",
+      "hint": "Anda dapat mengubahnya nanti dari bagian atas Pesan."
+    },
+    "unavailable": {
+      "title": "Pesan belum tersedia saat ini",
+      "body": "Masuk ke akun Cindy Anda, periksa koneksi, lalu coba lagi."
+    },
+    "people": {
+      "title": "Orang",
+      "add": "Tambah orang",
+      "search": "Cari rekan kerja",
+      "friends": "Teman",
+      "pending": "Menunggu diterima",
+      "colleagues": "Rekan kerja",
+      "emptyTitle": "Belum ada yang bisa dikirimi pesan",
+      "emptyHint": "Bagikan kode kartu Anda, atau tempel kode orang lain untuk menambahkannya.",
+      "receiving": "Menerima pesan",
+      "notReceiving": "Belum menerima pesan",
+      "send": "Minta Cindy mengirim pesan",
+      "remove": "Hapus teman",
+      "removeConfirm": "Konfirmasi hapus",
+      "recent": "Terbaru",
+      "noRecent": "Belum ada",
+      "back": "Kembali ke Pesan",
+      "sendDraft": "Kirim pesan Cindy ke {{name}}: "
+    },
+    "add": {
+      "myCode": "Kode kartu saya",
+      "copy": "Salin",
+      "copied": "Disalin",
+      "theirCode": "Kode kartu orang itu",
+      "find": "Cari",
+      "request": "Kirim permintaan",
+      "requested": "Permintaan terkirim. Menunggu diterima",
+      "already": "Anda sudah bisa saling berkirim pesan",
+      "self": "Ini kode kartu Anda sendiri",
+      "notFound": "Tidak ada yang memiliki kode kartu ini",
+      "hint": "Kirim kode ini ke seseorang. Setelah ia mengirim permintaan, terima di Pesan."
+    },
+    "error": {
+      "UNAVAILABLE": "Pesan belum tersedia saat ini",
+      "RATE_LIMITED": "Terlalu banyak percobaan. Coba lagi nanti",
+      "NOT_FOUND": "Item ini sudah tidak ada",
+      "CONFLICT": "Sudah ditangani",
+      "NOT_HANDLING_DEVICE": "Komputer ini bukan yang menangani pesan",
+      "DEVICE_REQUIRED": "Komputer ini belum dapat menangani pesan",
+      "OFFLINE": "Tidak dapat terhubung. Coba lagi nanti",
+      "FAILED": "Tidak berhasil. Coba lagi nanti"
+    }
   }
 }
