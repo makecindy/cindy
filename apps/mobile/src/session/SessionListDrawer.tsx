@@ -298,10 +298,13 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
   useLayoutEffect(() => {
     if (open) dismissingRef.current = false;
   }, [open]);
+  const openIntent = useSharedValue(open);
   useLayoutEffect(() => {
+    openIntent.value = open;
     if (!open) return;
     runOnUI((animate: boolean) => {
       'worklet';
+      if (!openIntent.value) return;
       closeVelocity.value = null;
       if (tracking.value || settling.value) return;
       const effective = Math.max(0, Math.min(1, progress.value + dragX.value / panelWidth));
@@ -311,7 +314,7 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
         ? withSpring(1, mobileDrawerSpring)
         : 1;
     })(reduceMotion === false && !persistent && !dismissingRef.current);
-  }, [closeVelocity, dragX, open, panelWidth, persistent, progress, reduceMotion, settling, tracking]);
+  }, [closeVelocity, dragX, open, openIntent, panelWidth, persistent, progress, reduceMotion, settling, tracking]);
 
   useEffect(() => {
     if (open || !mountedRef.current) return;
@@ -323,63 +326,59 @@ export function SessionListDrawerSurface({ currentSessionId, currentDeviceId, cu
       finishClose();
       return;
     }
-    const effective = Math.max(0, Math.min(1, progress.value + dragX.value / panelWidth));
-    progress.value = effective;
-    dragX.value = 0;
-    if (effective === 0) {
-      finishClose();
-      return;
-    }
-    const releaseVel = closeVelocity.value;
-    if (releaseVel !== null) {
-      closeVelocity.value = 0;
-      let exitActive = true;
-      const completeExit = () => {
-        if (!exitActive || openRef.current) return;
-        exitActive = false;
-        clearTimeout(watchdog);
-        finishClose();
-      };
-      const watchdog = setTimeout(() => {
-        if (!exitActive || openRef.current) return;
-        progress.value = 0;
-        completeExit();
-      }, DRAWER_EXIT_SPRING_WATCHDOG_MS);
-      progress.value = withSpring(0, { ...mobileDrawerSpring, velocity: releaseVel }, (finished) => {
-        'worklet';
-        if (finished) runOnJS(completeExit)();
-      });
-      return () => {
-        exitActive = false;
-        clearTimeout(watchdog);
-      };
-    }
-    const remainingDuration = motionDuration.exit * effective;
     let exitActive = true;
+    let watchdog: ReturnType<typeof setTimeout> | undefined;
     const completeExit = () => {
       if (!exitActive || openRef.current) return;
       exitActive = false;
-      clearTimeout(closeTimer);
+      clearTimeout(watchdog);
       finishClose();
     };
-    const closeTimer = setTimeout(() => {
-      if (!exitActive || openRef.current) return;
-      progress.value = 0;
-      completeExit();
-    }, remainingDuration);
-    progress.value = withTiming(
-      0,
-      { duration: remainingDuration, easing: Easing.bezier(...motionEasing.in) },
-      (finished) => {
-        'worklet';
-        if (finished) runOnJS(completeExit)();
-      },
-    );
+    const armWatchdog = (duration: number) => {
+      if (!exitActive) return;
+      clearTimeout(watchdog);
+      watchdog = setTimeout(() => {
+        if (!exitActive || openRef.current) return;
+        progress.value = 0;
+        completeExit();
+      }, duration);
+    };
+    runOnUI(() => {
+      'worklet';
+      if (openIntent.value) return;
+      const effective = Math.max(0, Math.min(1, progress.value + dragX.value / panelWidth));
+      progress.value = effective;
+      dragX.value = 0;
+      if (effective === 0) {
+        runOnJS(finishClose)();
+        return;
+      }
+      const releaseVel = closeVelocity.value;
+      if (releaseVel !== null) {
+        closeVelocity.value = 0;
+        runOnJS(armWatchdog)(DRAWER_EXIT_SPRING_WATCHDOG_MS);
+        progress.value = withSpring(0, { ...mobileDrawerSpring, velocity: releaseVel }, (finished) => {
+          'worklet';
+          if (finished) runOnJS(completeExit)();
+        });
+        return;
+      }
+      const remainingDuration = motionDuration.exit * effective;
+      runOnJS(armWatchdog)(remainingDuration);
+      progress.value = withTiming(
+        0,
+        { duration: remainingDuration, easing: Easing.bezier(...motionEasing.in) },
+        (finished) => {
+          'worklet';
+          if (finished) runOnJS(completeExit)();
+        },
+      );
+    })();
     return () => {
       exitActive = false;
-      clearTimeout(closeTimer);
+      clearTimeout(watchdog);
     };
-  }, [aboveSystemBar, closeVelocity, dragX, finishClose, handoff, immediateExit, open, panelWidth, progress, reduceMotion, persistent]);
+  }, [aboveSystemBar, closeVelocity, dragX, finishClose, handoff, immediateExit, open, openIntent, panelWidth, progress, reduceMotion, persistent]);
 
   useEffect(() => {
     if (!open || persistent) return;

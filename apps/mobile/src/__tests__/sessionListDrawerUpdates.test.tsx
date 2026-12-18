@@ -753,6 +753,35 @@ describe('shared Home drawer host', () => {
     expect(motion!.progress.value).toBe(0.42);
     expect(native.timings).toHaveLength(0);
   });
+  it('drops a queued open animation once the drawer is closed again and samples the exit on the UI thread', async () => {
+    native.reduceMotion = false;
+    const queue: (() => void)[] = [];
+    native.uiQueue = queue;
+    let motion: ReturnType<typeof useSessionListDrawerMotion>;
+    function Probe({ open }: { open: boolean }) {
+      motion = useSessionListDrawerMotion();
+      return <SessionListDrawer {...props} open={open} motion={motion} />;
+    }
+    await act(async () => root.render(<Probe open={false} />));
+    await act(async () => root.render(<Probe open />));
+    expect(queue).toHaveLength(1);
+    motion!.progress.value = 0.5;
+    const reads = vi.fn();
+    let current = motion!.progress.value;
+    Object.defineProperty(motion!.progress, 'value', {
+      get() { reads(); return current; },
+      set(value) { current = value; },
+    });
+    native.timings.length = 0;
+    await act(async () => root.render(<Probe open={false} />));
+    expect(reads).not.toHaveBeenCalled();
+    expect(queue).toHaveLength(2);
+    queue.shift()!();
+    expect(native.timings).toHaveLength(0);
+    queue.shift()!();
+    expect(native.timings).toHaveLength(1);
+    expect(native.timings[0]).toMatchObject({ to: 0 });
+  });
   it.each(['running', 'finished'])('does not replay a fast pull when React opens after its native animation is %s', async (phase) => {
     native.reduceMotion = false;
     let motion: ReturnType<typeof useSessionListDrawerMotion>;
