@@ -2,9 +2,13 @@
 import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { GeometryContext } from '@/platform/geometryContext';
+import type { WindowGeometry } from '@/platform/windowGeometry';
 import { HomeChromeDrawer } from '@/session/HomeChromeDrawer';
 
 const h = vi.hoisted(() => ({
+  window: { width: 390, height: 844 },
+  left: 0,
   timing: [] as Array<(finished: boolean) => void>,
   emit: vi.fn(),
   modal: null as Record<string, any> | null,
@@ -28,12 +32,18 @@ vi.mock('react-native', async () => {
     testID?: string;
     onPress?: () => void;
     accessibilityState?: { busy?: boolean; disabled?: boolean };
+    style?: unknown;
     pointerEvents?: string;
     accessibilityElementsHidden?: boolean;
     importantForAccessibility?: string;
   };
-  const View = ({ children, testID, onPress, pointerEvents, accessibilityElementsHidden, importantForAccessibility }: Props) =>
-    createElement('div', {
+  const View = ({ children, testID, onPress, style, pointerEvents, accessibilityElementsHidden, importantForAccessibility }: Props) => {
+    const frame = Object.assign({}, ...[style].flat(2));
+    return createElement('div', {
+      'data-left': frame.left,
+      'data-width': frame.width,
+      'data-overflow': frame.overflow,
+      'data-padding-left': frame.paddingLeft,
       'data-testid': testID,
       'data-pointer-events': pointerEvents,
       'aria-hidden': accessibilityElementsHidden,
@@ -42,6 +52,7 @@ vi.mock('react-native', async () => {
         if (!event.currentTarget.closest('[data-pointer-events="none"]')) onPress?.();
       },
     }, children);
+  };
   return {
     View,
     ScrollView: View, Pressable: View,
@@ -60,7 +71,7 @@ vi.mock('react-native', async () => {
       hairlineWidth: 1,
       absoluteFill: {},
     },
-    useWindowDimensions: () => ({ width: 390, height: 844 }),
+    useWindowDimensions: () => h.window,
   };
 });
 
@@ -96,7 +107,7 @@ vi.mock('react-native-screens', async () => {
 });
 
 vi.mock('react-native-safe-area-context', () => ({
-  useSafeAreaInsets: () => ({ left: 0, top: 0, bottom: 0 }),
+  useSafeAreaInsets: () => ({ left: h.left, top: 0, bottom: 0 }),
 }));
 
 vi.mock('react-i18next', () => ({ useTranslation: () => ({ t: (key: string) => key }) }));
@@ -158,6 +169,8 @@ describe('Android home drawer window and close lifecycle', () => {
   beforeEach(() => {
     Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
     h.modal = null;
+    h.window = { width: 390, height: 844 };
+    h.left = 0;
     h.timing.splice(0);
     h.reduceMotion = false;
     h.platform.OS = 'android';
@@ -169,6 +182,60 @@ describe('Android home drawer window and close lifecycle', () => {
   afterEach(async () => {
     await act(async () => root.unmount());
     container.remove();
+  });
+
+  const renderWindow = async (props: ReturnType<typeof drawerProps>, width: number, regions: WindowGeometry['regions'], left = 0) => {
+    h.window = { width, height: 760 };
+    h.left = left;
+    const geometry: WindowGeometry = {
+      ...h.window, insets: { left, right: 16, top: 20, bottom: 16 },
+      regularWidth: width >= 600, regularHeight: true, barEdge: 'none', regions, reservedRegionsSupported: true,
+    };
+    await act(async () => root.render(
+      <GeometryContext.Provider value={geometry}><HomeChromeDrawer {...props} /></GeometryContext.Provider>,
+    ));
+    const panel = container.querySelector<HTMLElement>('[data-testid="home.chromeMenu.panel"]')!;
+    const clip = panel.closest<HTMLElement>('[data-overflow="hidden"]');
+    return {
+      left: Number(clip?.dataset.left ?? 0),
+      width: Number(panel.dataset.width),
+      padding: Number(panel.firstElementChild?.getAttribute('data-padding-left')),
+    };
+  };
+
+  it('keeps the open Android navigation drawer on one side of a changing vertical hinge', async () => {
+    const props = drawerProps();
+    const hinge = { kind: 'division' as const, x: 240, y: 0, width: 40, height: 760 };
+    expect(await renderWindow(props, 1000, [], 20)).toEqual({ left: 0, width: 340, padding: 20 });
+    const search = container.querySelector<HTMLElement>('[data-testid="home.chromeDrawer.search"]')!;
+    expect(await renderWindow(props, 1000, [hinge], 20)).toEqual({ left: 280, width: 320, padding: 0 });
+    expect(await renderWindow(props, 1000, [{ ...hinge, x: 360 }], 20)).toEqual({ left: 0, width: 340, padding: 20 });
+    expect(container.querySelector('[data-testid="home.chromeDrawer.search"]')).toBe(search);
+    await act(async () => search.click());
+    expect(props.onOpenSearch).toHaveBeenCalledOnce();
+    expect(props.onClose).not.toHaveBeenCalled();
+    await act(async () => h.modal!.onRequestClose());
+    expect(props.onClose).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    [300, 40, 0, 300, 12],
+    [236, 40, 276, 308, 0],
+    [260, 0, 260, 320, 0],
+  ])('fits the drawer to a split pane at x=%i with a %idp separating fold', async (x, width, left, expected, padding) => {
+    const region = { kind: 'division' as const, x, y: 0, width, height: 760 };
+    expect(await renderWindow(drawerProps(), 600, [region], 12)).toEqual({ left, width: expected, padding });
+  });
+
+  it.each(['android', 'ios'] as const)('retains ordinary %s drawer sizing outside Android vertical folds', async platform => {
+    h.platform.OS = platform;
+    const props = drawerProps();
+    expect(await renderWindow(props, 360, [])).toEqual({ left: 0, width: 295, padding: 0 });
+    const region = { kind: 'division' as const, x: 0, y: 320, width: 960, height: 28 };
+    expect(await renderWindow(props, 960, [region])).toEqual({ left: 0, width: 320, padding: 0 });
+    const vertical = { ...region, x: 200, y: 0, width: 30, height: 760 };
+    expect(await renderWindow(props, 960, [{ ...vertical, kind: 'occlusion' }])).toEqual({ left: 0, width: 320, padding: 0 });
+    if (platform === 'ios') expect(await renderWindow(props, 960, [vertical])).toEqual({ left: 0, width: 320, padding: 0 });
   });
 
   it('mounts the drawer in its own transparent window instead of an in-route overlay', async () => {
