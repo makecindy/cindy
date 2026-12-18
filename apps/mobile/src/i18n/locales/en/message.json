@@ -156,6 +156,8 @@
     "remoteStopUnreachable": "The remote computer isn't responding right now, so the background task wasn't stopped. Try again later"
   },
   "renderer": {
+    "sourcePeer": "From {{name}}'s Cindy",
+    "sourcePeerUnnamed": "A Cindy message",
     "sourceLocalApp": "Sent by local app “{{name}}”",
     "sourceLocalAppId": "App ID: {{id}}",
     "failedSamplingAttempt": "This reply did not complete. Its content is for reference only.",
@@ -376,6 +378,8 @@
     "loadingOriginal": "Loading original image…",
     "sourceMissing": "The source image is missing on this computer. Import the original file again.",
     "deviceOffline": "The computer is disconnected. Reconnect and try again.",
+    "agentNetUnavailable": "Make sure Agent-Net is on for both your phone and computer, then reconnect and try again.",
+    "checkAgentNet": "Check Agent-Net settings",
     "cancelAnnotation": "Cancel annotation",
     "cancel": "Cancel",
     "undoLastStroke": "Undo last stroke",

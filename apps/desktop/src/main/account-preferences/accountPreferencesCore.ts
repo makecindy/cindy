@@ -22,7 +22,7 @@ export interface AccountPreferenceRow {
 export interface AccountPreferences {
   read(key: string, assertCurrent?: () => void): Promise<AccountPreferenceRow>;
   write(key: string, value: unknown, expectedRevision: number, assertCurrent?: () => void): Promise<number>;
-  update(key: string, update: (value: unknown) => unknown): Promise<void>;
+  update(key: string, update: (value: unknown) => unknown, assertCurrent?: () => void): Promise<void>;
 }
 
 export function isAccountPreferenceConflict(error: unknown): boolean {
@@ -51,13 +51,14 @@ export function createAccountPreferences(ports: {
     return typeof revision === 'number' ? revision : expectedRevision + 1;
   }
 
-  async function update(key: string, change: (value: unknown) => unknown): Promise<void> {
+  async function update(key: string, change: (value: unknown) => unknown, assertCurrent?: () => void): Promise<void> {
     for (let attempt = 0; attempt < MAX_WRITE_ATTEMPTS; attempt += 1) {
-      const { value, revision } = await read(key);
+      const { value, revision } = await read(key, assertCurrent);
+      assertCurrent?.();
       const next = change(value);
       if (next === undefined) return;
       try {
-        await write(key, next, revision);
+        await write(key, next, revision, assertCurrent);
         return;
       } catch (error) {
         if (isAccountPreferenceConflict(error)) continue;

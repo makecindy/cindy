@@ -1,5 +1,7 @@
 import { createCardDelivery } from '../agent/wave4/plugin43/cardDelivery.js';
+import { bindPluginRuntimeWindowPrompts, type HostPluginWindowPrompts } from '../agent/wave4/pluginConfirmationsCore.js';
 import { createMarketDeferredInstalls, MarketEngineBusy } from './market-deferred-install.js';
+import { projectGhostRoster } from './roster-changed.js';
 import { maintenanceRetryMessage, type MaintenanceDrain } from '../maintenance-drain.js';
 import { PluginRetirement } from '../../../desktop/src/main/cindy-brain/pluginRetirement.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
@@ -86,11 +88,9 @@ import { hostBlobStore, hostMediaIngest } from '../media-store.js';
 import * as ledger from '../../../desktop/src/main/cindy-media/ledger.js';
 import { createHeadlessPluginSandbox } from './chromium-sandbox.js';
 import type { HostChromiumReadiness } from './chromium-readiness.js';
-import {
-  buildGhostHostCapabilities,
-  type GhostHostCapabilitiesResult,
-  type GhostHostCatalogServiceEntry,
-  GHOST_FEATURE_MODELS_PUBLIC_PRICES,
+import type {
+  GhostHostCapabilitiesResult,
+  GhostHostCatalogServiceEntry,
 } from '@cindy/plugin-protocol';
 import { createHostNodeRuntimeBroker } from './node-process.js';
 import { createHostPluginSecrets } from './secrets.js';
@@ -121,7 +121,8 @@ import { classifyGhostLocalUpdateSource } from '../../../desktop/src/main/cindy-
 import { throwHostPluginInstallError, throwHostPluginMutationError } from './remote-mutation-errors.js';
 import { revealAllPluginHiddenTasks, revokePluginTaskOwnership } from '../../../desktop/src/main/maker-ipc/pluginHiddenTasks.js';
 import { createSetSessionHidden } from '../../../desktop/src/main/localDb/ipc/sessionHiddenCore.js';
-import { getDbClient } from '../../../desktop/src/main/localDb/client/current.js';
+import { createHostPluginPipeCore, createHostPluginSessionStateReader } from './pluginPipeCore.js';
+import { getCurrentDbClientUserId, getDbClient } from '../../../desktop/src/main/localDb/client/current.js';
 
 type InspectedPackage = Exclude<Awaited<ReturnType<GhostManager['inspect']>>, { rejection: unknown }>;
 let activeRuntimeProbe: ((id: string) => boolean) | null = null;
@@ -148,6 +149,7 @@ interface PluginRuntimeOptions {
   getSession(id: string): Session | undefined;
   requestFileConfirmation: GhostGrantConfirmBridge['request'];
   invalidateFileConfirmations: GhostGrantConfirmBridge['invalidate'];
+  pluginWindowPrompts?: HostPluginWindowPrompts;
   publish(channel: string, payload: unknown, ownerStamp: HostIpcOwnerStamp): void;
   hostToolRequest?: GhostNodeRuntimeBrokerDeps['hostToolRequest'];
   onPluginStopped?(id: string): void;
@@ -200,7 +202,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     return controller;
   };
   let delivery = newDeliveryController();
-  type CleanupJob = { id: string; kind: 'retirement' | 'node' | 'library'; run(): Promise<void> };
+  type CleanupJob = { id: string; kind: 'retirement' | 'node' | 'library' | 'sandbox'; run(): Promise<void> };
   type Pause = { reason: ProfileHold; cleanup: Promise<CleanupJob[]>; resuming: boolean; signal: AbortSignal };
   let desktopPause: Pause | null = null;
   const unknownDelivery = {
@@ -365,25 +367,62 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     openHandoff: (id, ref) => handoff.openForPage(id, ref),
     libraryPath: (id, file) => library.resolvePanelFilePath(id, file), libraryMime: mediaTypeForLibraryPath,
   });
+  const isHostWritable = () => {
+    try {
+      options.assertWritable?.();
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const canPersistCardFor = (ghostId: string) =>
+    canWritePluginProjection()
+    && !options.maintenance?.closed
+    && retirement.admit(ghostId) === null
+    && isHostWritable();
+  const cardWriteJobs = new Set<Promise<unknown>>();
+  const cardWriteJobsByGhost = new Map<string, Set<Promise<unknown>>>();
+  const trackCardWrite = <T>(ghostId: string, work: Promise<T>): Promise<T> => {
+    let bucket = cardWriteJobsByGhost.get(ghostId);
+    if (!bucket) {
+      bucket = new Set();
+      cardWriteJobsByGhost.set(ghostId, bucket);
+    }
+    cardWriteJobs.add(work);
+    bucket.add(work);
+    const cleanup = () => {
+      cardWriteJobs.delete(work);
+      bucket.delete(work);
+      if (bucket.size === 0 && cardWriteJobsByGhost.get(ghostId) === bucket) {
+        cardWriteJobsByGhost.delete(ghostId);
+      }
+    };
+    void work.then(cleanup, cleanup);
+    return work;
+  };
   const cards = new GhostCardService({
     hasCardSlot: id => { const ghost = getGhost(id); return Boolean(ghost?.enabled && ghost.manifest.card); },
     sanitize: sanitizeGhostCardHtml,
-    persist: async row => {
-      if (activeOwnerScopeKey() !== owner) throw new Error('PLUGIN_OWNER_CHANGED');
-      await upsertGhostCard(row);
-      if (current()) trackCardPrRefs(row);
+    persist: row => {
+      if (activeOwnerScopeKey() !== owner) return Promise.reject(new Error('PLUGIN_OWNER_CHANGED'));
+      if (!canPersistCardFor(row.ghostId)) return Promise.reject(new Error('PLUGIN_CARD_WRITE_BLOCKED'));
+      return trackCardWrite(row.ghostId, (async () => {
+        await upsertGhostCard(row);
+        if (canPersistCardFor(row.ghostId)) trackCardPrRefs(row);
+      })());
     },
-    broadcast: payload => { if (current()) publish('ghosts:card-updated', payload); }, log,
+    broadcast: payload => { if (canPersistCardFor(payload.ghostId)) publish('ghosts:card-updated', payload); }, log,
   });
   const mailCards = new MailCardService({
     cards,
     read: async callId => (activeOwnerScopeKey() === owner ? getGhostCard(callId) : null),
     list: async sessionId => (activeOwnerScopeKey() === owner ? listGhostCardsBySession(sessionId) : []),
-    persist: async row => {
-      if (activeOwnerScopeKey() !== owner) throw new Error('PLUGIN_OWNER_CHANGED');
-      await upsertGhostCard(row);
+    persist: row => {
+      if (activeOwnerScopeKey() !== owner) return Promise.reject(new Error('PLUGIN_OWNER_CHANGED'));
+      if (!canPersistCardFor(row.ghostId)) return Promise.reject(new Error('PLUGIN_CARD_WRITE_BLOCKED'));
+      return trackCardWrite(row.ghostId, upsertGhostCard(row));
     },
-    broadcast: payload => { if (current()) publish('ghosts:card-updated', payload); },
+    broadcast: payload => { if (canPersistCardFor(payload.ghostId)) publish('ghosts:card-updated', payload); },
     records: mailRecords,
     legacyKv: kv,
     log,
@@ -495,9 +534,21 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     scopeOwner: () => current() ? owner : null,
     identity: id => { const ghost = getGhost(id); return current() && !pausedReason() && !suspended.has(id) && ghost?.approval.state === 'approved'
       ? { owner, revision: ghost.approval.revision } : null; },
-    invalidate: id => options.invalidateFileConfirmations(id),
+    invalidate: id => {
+      options.invalidateFileConfirmations(id);
+      options.pluginWindowPrompts?.invalidatePlugin(id);
+    },
     revoke: async (id, reason) => { runtime.stop(id); await node.stopAndWait(id, reason); },
   });
+  const unbindWindowPrompts = options.pluginWindowPrompts
+    ? bindPluginRuntimeWindowPrompts(options.pluginWindowPrompts, {
+        beginOperation: id => retirement.begin(id),
+        getGhost,
+        modelRouteSources: options.modelRouteSources,
+        ownerScopeKey: () => current() ? owner : null,
+        isAvailable: () => canWritePluginProjection(),
+      })
+    : undefined;
   const disposeRuntimeHostServices = (id: string) => {
     network.disposeGhost(id); fsSlot.disposePlugin(id);
     if (!desktopPause || closed) options.onPluginStopped?.(id);
@@ -598,86 +649,55 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     spawn: async ghost => (await runtime.spawnForTool(ghost)).ok,
     accept: (id, payload) => sandbox.acceptGatewayDelivery(id, payload), publish,
   });
+  const readSessionStateRows = createHostPluginSessionStateReader(getDbClient);
+  const pluginPipe = createHostPluginPipeCore({
+    ownerId: options.ownerId,
+    signal: () => delivery.signal,
+    isClosed: () => closed,
+    maintenanceClosed: () => options.maintenance?.closed === true,
+    pauseFailure: pluginPauseFailure,
+    canWriteProjection: canWritePluginProjection,
+    isWritable: isHostWritable,
+    hasCardDeliveryReceiver: () => cardDelivery.hasReceiver(),
+    flushCardWrites: id => {
+      const jobs = id === undefined ? [...cardWriteJobs] : [...(cardWriteJobsByGhost.get(id) ?? [])];
+      if (jobs.length === 0) return null;
+      return Promise.allSettled(jobs).then(() => cards.flushWrites());
+    },
+    isCurrent,
+    isAvailableForSession: id => current() && identityLookup.isGhostAvailableForActiveSession(id),
+    admit: id => retirement.admit(id),
+    getGhost,
+    getHostToolGhost,
+    receiveCardDelivery: (ghost, payload) => cardDelivery.receive(ghost, payload),
+    executeCore: (id, payload, check) => pipe(id, payload, check),
+    handleBrowserExtension: (id, payload) => browserExtensions.handleRequest(id, payload),
+    handleEventVerdict: (id, payload) => taskPlugins.getGhostSubscriptionGateway().handleVerdict(id, payload),
+    mailCards,
+    cards,
+    readCard: callId => activeOwnerScopeKey() === owner ? getGhostCard(callId) : Promise.resolve(null),
+    boundCallSession: (id, callId) => dispatcher.getPendingCallSessionId(id, callId) ?? null,
+    getSession: sessionId => options.getSession(sessionId),
+    readDbSessionRows: readSessionStateRows,
+    isDbOwnerCurrent: () => getCurrentDbClientUserId() === options.ownerId,
+    appContext: options.appContext,
+    hostCapabilities: options.hostCapabilities,
+    hostVersion: options.hostVersion,
+    hasScheduler: options.hasScheduler,
+    hasModelRegistry: options.hasModelRegistry,
+    catalogServicesForCapabilities: options.catalogServicesForCapabilities,
+    pluginWindowPrompts: options.pluginWindowPrompts,
+    handleNotify: (id, payload) => notify.handleNotify(id, payload),
+    handleBadge: (id, payload) => badge.handleBadge(id, payload),
+    replaceRecommendations: (id, items) => replaceGhostRecommendations(id, items),
+    publishRecommendationsChanged: () => publish('ghosts:recommendations-changed', {}),
+    track,
+  });
   const sandbox: ReturnType<typeof createHeadlessPluginSandbox> = (options.createSandbox ?? createHeadlessPluginSandbox)({
     ...assets, executablePath: options.chromiumExecutable ?? assets.executablePath ?? undefined, ownerKey: () => owner,
     isCurrent: ghost => isCurrent(ghost), profileHoldMessage, log,
-    send(ghost, payload) {
-      const refusal = pluginPauseFailure();
-      if (refusal) return Promise.resolve(refusal);
-      const signal = delivery.signal;
-      const id = installedGhostStoragePart(ghost);
-      const card = cardDelivery.receive(ghost, payload);
-      if (card) return Promise.resolve(card);
-      const result = pipe(id, payload, () => !signal.aborted && isCurrent(ghost));
-      if (result) return track(result);
-      const request = payload as { type?: string; kind?: string } | null;
-      if (request?.type === 'browser-extension-request') return track(browserExtensions.handleRequest(id, payload));
-      if (request?.type === 'event-verdict') {
-        taskPlugins.getGhostSubscriptionGateway().handleVerdict(id, payload);
-        return Promise.resolve({ ok: true });
-      }
-      if (request?.type === 'mail-draft-update' || request?.type === 'mail-draft-read' || request?.type === 'mail-draft-records') {
-        const liveGhost = getGhost(id);
-        if (!liveGhost?.enabled || (liveGhost.manifest as { mail?: unknown }).mail !== true) {
-          return Promise.resolve({ ok: false });
-        }
-        const isMailCurrent = () => !signal.aborted && canWritePluginProjection() && isCurrent(ghost);
-        return track(
-          request.type === 'mail-draft-read'
-            ? mailCards.restore(id, payload, isMailCurrent)
-            : request.type === 'mail-draft-records'
-              ? mailCards.handleRecords(id, payload, isMailCurrent)
-              : mailCards.handle(id, payload, isMailCurrent),
-        );
-      }
-      if (request?.type === 'card-update') { cards.handleCardUpdate(id, payload); return Promise.resolve({ ok: true }); }
-      if (request?.type === 'host-request' && request.kind === 'app-context') return Promise.resolve(options.appContext());
-      if (request?.type === 'host-request' && request.kind === 'capabilities') {
-        if (options.hostCapabilities) return Promise.resolve(options.hostCapabilities(ghost));
-        const hasScheduler = options.hasScheduler === true;
-        return Promise.resolve(buildGhostHostCapabilities({
-          hostVersion: options.hostVersion ?? '0.0.0',
-          hostKind: 'headless',
-          surfaces: {
-            card: true,
-            mcpApps: true,
-            nativeUi: false,
-            pick: false,
-            form: false,
-            mobileRelay: true,
-          },
-          features: {
-            'task.autoRenameGuard': false,
-            'task.contextSnapshot': true,
-            'scheduler.dedicatedSession': hasScheduler,
-            'scheduler.modelGroup': hasScheduler,
-            'scheduler.prTrigger': false,
-            'models.remoteRoutes': false,
-            [GHOST_FEATURE_MODELS_PUBLIC_PRICES]: typeof options.hasModelRegistry === 'function'
-              ? options.hasModelRegistry()
-              : options.hasModelRegistry === true,
-            'tasks.hiddenTasks': false,
-            'tasks.pluginDefaultModel': false,
-            'card.liveSlots': true,
-            'card.taskArchive': true,
-            'card.copyLink': true,
-          },
-          manifest: ghost.manifest,
-          catalogServices: options.catalogServicesForCapabilities?.() ?? [],
-        }));
-      }
-      if (request?.type === 'notify') return Promise.resolve(notify.handleNotify(id, payload));
-      if (request?.type === 'badge') return Promise.resolve(badge.handleBadge(id, payload));
-      if (request?.type === 'recommendations-update') {
-        const liveGhost = getGhost(id);
-        if (!liveGhost || !liveGhost.enabled) return Promise.resolve({ ok: false, errorCode: 'GHOST_ASLEEP' });
-        if (!canWritePluginProjection()) return Promise.resolve(pluginPauseFailure() ?? { ok: false, errorCode: 'PRECONDITION_FAILED' });
-        const updated = replaceGhostRecommendations(id, (payload as { items?: unknown }).items);
-        if (updated.ok) publish('ghosts:recommendations-changed', {});
-        return Promise.resolve(updated);
-      }
-      return Promise.reject(new Error('UNSUPPORTED_CAPABILITY: this Host service is not connected'));
-    },
+    ping: ghost => pluginPipe.ping(ghost),
+    send: (ghost, payload) => pluginPipe.send(ghost, payload),
     pageHandler: (ghost, origin, pageCurrent) => createGhostPageHandler({ ghost, origin, isCurrent: () => !pausedReason() && pageCurrent(),
       ghostKvStore: { read: id => { guard(id)(); return kv.read(id); }, write: (id, value) => { guard(id)(); kv.write(id, value); authorization.changes.emit(id, { source: 'kv' }); },
         captureTarget: id => revision(getGhost(id)), isTargetCurrent: (id, target) => !pausedReason() && current() && target === revision(getGhost(id)) },
@@ -685,7 +705,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
         const spawned = await runtime.spawn(item); return { state: spawned.ok ? spawned.state : runtime.stateOf(id) }; },
       ghostAppContextProvider: options.appContext,
       ghostModelsHandler: input => handleGhostModelsRequest({ ...input, needs: () => getGhost(input.ghostId)?.manifest.models ?? null,
-        store: models, onChanged: () => publish('ghosts:changed', { ghosts: options.manager.list() }) }),
+        store: models, onChanged: () => publish('ghosts:changed', { ghosts: projectGhostRoster(options.manager.list()) }) }),
       ghostHarnessesHandler: input => handleGhostHarnessesRequest({
         ...input,
         declared: () => { const item = getGhost(input.ghostId); return item ? item.manifest.harnesses : null; },
@@ -723,7 +743,10 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
           confirmAddHost: async (label, host) => options.confirmConnectionHost?.(input.ghostId, label, host) ?? false,
           onChanged: key => authorization.changed(input.ghostId, 'connection', key), log });
       },
-      ghostModelPickerProvider: null,
+      ghostModelPickerProvider: options.pluginWindowPrompts
+        ? (id, pickerOptions, pageCurrent, pageSignal) => options.pluginWindowPrompts!.handleModelPickerRequest(
+            id, pickerOptions, () => !pausedReason() && pageCurrent(), pageSignal)
+        : null,
       ghostAgentModelsProvider: null, ghostModelPreferencesProvider: null, ghostMediaModelsProvider: null,
       serveGhostMedia: (id, file, range) => files.read(id, `cindy-media://blobs/${file}`, new Request(origin, { headers: range ? { range } : {} })),
       serveGhostLibraryFile: (id, file, range) => files.read(id, `library:${file}`, new Request(origin, { headers: range ? { range } : {} })),
@@ -902,7 +925,8 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     }
   }
   function isPluginBusy(id: string): boolean {
-    return cardDelivery.busy(id) || dispatcher.hasPendingCallsFor(id)
+    return pluginPipe.isBusy(id)
+      || cardDelivery.busy(id) || dispatcher.hasPendingCallsFor(id)
       || countRunningPluginEngineTurns(id) > 0
       || node.hasPendingRequestsFor(id)
       || network.hasInFlightRequests(id)
@@ -1036,14 +1060,20 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     desktopPause = pause;
     track(marketInstalls.clear());
     clearDeferredRestarts();
+    pluginPipe.pause();
     delivery.abort();
+    options.pluginWindowPrompts?.invalidateAll();
     for (const id of ids) runtime.stop(id);
+    download.abortAll();
     pause.cleanup = cleanPausedPlugins([
       { id: 'profile', kind: 'retirement', run: () => retirement.retireAllForAccountBoundary() },
+      { id: 'sandbox', kind: 'sandbox', run: async () => {
+        await sandbox.revokeStale();
+        if (!await pluginPipe.drain(undefined, 3_000)) throw new Error('PLUGIN_PIPE_DRAIN_TIMEOUT');
+      } },
       ...[...ids].map(id => ({ id, kind: 'node' as const, run: () => node.stopAndWait(id) })),
       ...[...ids].map(id => ({ id, kind: 'library' as const, run: () => library.disposeGhost(id) })),
     ]);
-    download.abortAll();
     track(pause.cleanup);
   }
   async function resumeAfterDesktop(): Promise<boolean> {
@@ -1095,7 +1125,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
         for (const ghost of ghosts) {
           if (known.get(installedGhostStoragePart(ghost)) === revision(ghost)) startResident(ghost);
         }
-        publish('ghosts:changed', { ghosts });
+        publish('ghosts:changed', { ghosts: projectGhostRoster(ghosts) });
         refreshRuntimePluginDefaults();
         publish('ghosts:runtime-changed', { states: runtime.listStates() });
         return true;
@@ -1138,6 +1168,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     await node.stopAndWait(key, reason);
     await library.disposeGhost(key);
     await sandbox.revokeStale();
+    await pluginPipe.drain(key);
   }
   async function restoreAfterRejectedChange(id: string) {
     if (!current() || pausedReason() || options.isProfileHeld?.()) return;
@@ -1522,7 +1553,10 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
   }
   async function dispose() {
     closed = true;
+    pluginPipe.close();
+    unbindWindowPrompts?.();
     cardDelivery.close();
+    delivery.abort();
     stopSignal.abort();
     const marketCleanup = marketInstalls.clear();
     const retiring = retirement.retireAllForAccountBoundary();
@@ -1547,6 +1581,7 @@ export async function createHostPluginRuntime(options: PluginRuntimeOptions) {
     await finish(() => reconciliation);
     await finish(() => download.stopAndWait());
     await finish(() => sandbox.close());
+    await finish(() => pluginPipe.drain(undefined, 3_000));
     await Promise.all([...known.keys()].map(id => finish(() => node.stopAndWait(id))));
     node.destroyAll();
     while (pending.size) await Promise.allSettled([...pending]);

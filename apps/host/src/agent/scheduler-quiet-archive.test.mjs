@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 
+import { pendingTurnEndSnapshot, trackTurnEndSnapshot } from '../../../desktop/src/main/git-snapshot/turnEndSnapshot.ts';
 import { clearCurrentDbClient, setCurrentDbClient } from '../../../desktop/src/main/localDb/client/current.ts';
+import { setSessionRuntimeCleanup } from '../../../desktop/src/main/localDb/sessionRuntimeCleanup.ts';
 import { createHostQuietRunArchive } from './scheduler-quiet-archive.ts';
 
 function makeFakeDb({ row, used = false, onTx }) {
@@ -31,6 +33,7 @@ test('createHostQuietRunArchive deletes an unused per-round session, publishes d
   try {
     const archive = createHostQuietRunArchive({
       assertOwner: () => {},
+      getLiveSession: () => undefined,
       lastUserActionAt: () => 0,
       isBusy: () => false,
       hasPendingInput: () => false,
@@ -73,6 +76,7 @@ test('createHostQuietRunArchive skips DB writes while profileHold is active and 
   try {
     const archive = createHostQuietRunArchive({
       assertOwner: () => {},
+      getLiveSession: () => undefined,
       isProfileHeld: () => profileHeld,
       lastUserActionAt: () => 0,
       isBusy: () => false,
@@ -123,6 +127,7 @@ test('createHostQuietRunArchive skips archiving while a scheduled run is in-flig
   try {
     const archive = createHostQuietRunArchive({
       assertOwner: () => {},
+      getLiveSession: () => undefined,
       lastUserActionAt: () => 0,
       isBusy: () => false,
       hasPendingInput: () => false,
@@ -148,3 +153,62 @@ test('createHostQuietRunArchive skips archiving while a scheduled run is in-flig
     clearCurrentDbClient(db);
   }
 });
+
+async function settleTurnEndWork() {
+  for (let i = 0; i < 20; i++) await new Promise((resolve) => setImmediate(resolve));
+}
+
+for (const interrupt of ['none', 'action', 'profile-held', 'owner']) {
+  test(`createHostQuietRunArchive drains the quiet round turn-end savepoint before archiving closes the runtime (${interrupt})`, async () => {
+    const events = [];
+    const session = { id: 'host-task' };
+    const snapshot = new AbortController();
+    const release = trackTurnEndSnapshot(session, 1, snapshot.signal);
+    let lastUserActionAt = 0;
+    let profileHeld = false;
+    let ownerCurrent = true;
+    const db = makeFakeDb({
+      row: { status: 'active', pinnedAt: null, queued: 0, snoozedAt: null },
+      onTx: (_name, args) => {
+        events.push(['tx', args.status]);
+        return { archivedAt: null };
+      },
+    });
+    setCurrentDbClient(db, 'test-owner');
+    setSessionRuntimeCleanup((id) => events.push(['close', id]));
+    try {
+      const archive = createHostQuietRunArchive({
+        assertOwner: () => {
+          if (!ownerCurrent) throw new Error('The Host account is not ready');
+        },
+        isProfileHeld: () => profileHeld,
+        getLiveSession: (id) => (id === 'host-task' ? session : undefined),
+        lastUserActionAt: () => lastUserActionAt,
+        isBusy: () => false,
+        hasPendingInput: () => false,
+        hasInflightScheduledRun: () => false,
+        publish: (id) => events.push(['publish', id]),
+      });
+      const archiving = archive.archiveIfUntouched('host-task', 1000, null, 'run-quiet');
+      await settleTurnEndWork();
+      assert.deepEqual(events, []);
+
+      if (interrupt === 'action') lastUserActionAt = 1001;
+      if (interrupt === 'profile-held') profileHeld = true;
+      if (interrupt === 'owner') ownerCurrent = false;
+      events.push(['savepoint']);
+      release();
+      if (interrupt === 'owner') await assert.rejects(archiving, /not ready/);
+      else await archiving;
+
+      assert.deepEqual(events, interrupt === 'none'
+        ? [['savepoint'], ['tx', 'archived'], ['close', 'host-task'], ['publish', 'host-task']]
+        : [['savepoint']]);
+      assert.equal(pendingTurnEndSnapshot(session), undefined);
+    } finally {
+      release();
+      setSessionRuntimeCleanup(null);
+      clearCurrentDbClient(db);
+    }
+  });
+}

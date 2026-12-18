@@ -7,7 +7,10 @@ import { byokModelRelayErrorReason } from '@cindy/maker-shared/error-redaction';
 import { getSessionRuntimeGeneration, sessionRuntimeGenerationMatches } from './sessionRuntimeControl.js';
 import { QUEUED_TURN_BATCH, QUEUED_TURN_BATCH_ATTEMPT, type QueuedTurnBatchAttempt } from './queuedTurnBatch.js';
 import { QUEUED_MESSAGE_PROJECTION, type QueuedMessageProjection } from './queuedMessageProjection.js';
-import { CodexAccountReadDeferred } from '../subscription-accounts/accountServiceError.js';
+import {
+  CodexAccountReadDeferred, codexAccountReadRetryAttempt, codexAccountReadRetryIdentities,
+  codexAccountReadRetryIdentityChanged,
+} from '../subscription-accounts/accountServiceError.js';
 import { PluginEngineAccountModelUnavailableError } from '../plugin-engine-accounts/accountSelectionFailure.js';
 import { messageContainsImage } from '../model-groups/applyTurnRouting.js';
 import { acceptedAttachmentReplay, type ACCEPTED_ATTACHMENT_REPLAY } from './attachmentReplay.js';
@@ -121,6 +124,7 @@ import {
 import type { MakerSessionCreateOpts } from './sessionRequest.js';
 import { getImMaker } from '../im/shared/runtimePorts.js';
 import { createFeishuGroupTurnPermissionPolicy } from '../im/feishu/permissionPolicy.js';
+import { createPeerInboxTurnPermissionPolicy, observePeerInboxReply } from '../peer-inbox/peerInboxTurn.js';
 import { createSharedTaskGuestMemoryTurnPolicy } from '../im/shared/channelToolPolicy.js';
 import { withBlockedSharedGuestMemory } from '../maker-host/sharedGuestMemoryGuard.js';
 import { withSharedGuestTurn } from '../maker-host/sharedGuestTurnRegistry.js';
@@ -204,6 +208,7 @@ type MakerSendOptions = {
   [LOCAL_ACP_STARTUP_RETRY_GENERATION]?: number;
   readonly [QUEUED_MESSAGE_PROJECTION]?: QueuedMessageProjection;
   feishuGuestScope?: AgentInputQueuedMessage['feishuGuestScope'];
+  peerInbox?: AgentInputQueuedMessage['peerInbox'];
   channelGuestInput?: AgentInputQueuedMessage['channelGuestInput'];
   [FEISHU_CARD_REPLY]?: AgentInputQueuedMessage['feishuCardReply'];
   directSessionRecovery?: AgentInputQueuedMessage['directSessionRecovery'];
@@ -230,6 +235,7 @@ type MakerSendOptions = {
   readonly [AUTO_REVIEW_DELEGATED_CONTINUATION]?: true;
   readonly [AUTO_REVIEW_INTERRUPTED_CONTINUATION]?: true;
   retryUserClientId?: string;
+  userInitiatedRecovery?: boolean;
   cleanSafetyRebuild?: true | { retryClientId?: string; refusedTurnClientId?: string };
   toolsDisabled?: boolean;
   readonly [AUTO_REVIEW_SOURCE_CONTENT]?: UserMessage['content'];
@@ -317,6 +323,7 @@ function isSessionUnavailableError(err: unknown): boolean {
 export interface MakerSendTransactionSession {
   readonly agentDeviceId?: string | null;
   readonly sdkSessionId?: string;
+  revalidateCodexAccountReadRetry?: Session['revalidateCodexAccountReadRetry'];
   readonly capabilities?: Session['capabilities'];
   readonly stablePermissionModeState?: Session['stablePermissionModeState'];
   readonly stablePlanModeState?: Session['stablePlanModeState'];
@@ -504,6 +511,7 @@ export interface MakerSendTransactionDeps {
     sessionId: string,
     retry?: { userClientId: string; onHandoff(full: string, forRetry: string): void },
     freshInputClientId?: string,
+    userInitiatedRecovery?: boolean,
   ): Promise<boolean | void>;
   prepareExternalInput?(sessionId: string): Promise<void>;
   restoreArchivedSessionForSend?(sessionId: string): Promise<void>;
@@ -824,6 +832,12 @@ function startupFailureMessage(error: unknown, fallback: string): string {
   return error instanceof Error ? error.message : fallback;
 }
 
+function codexAccountReadDeferredSendResult(code: 'LAZY_CREATE_FAILED' | 'REHYDRATE_FAILED', error: CodexAccountReadDeferred) {
+  const outcome = createHostSendFailure(code, error.message, { accountReadRetryAt: error.retryAt });
+  if (error.identity) codexAccountReadRetryIdentities.set(outcome, error.identity);
+  return toCompatibleMakerSendResult(outcome);
+}
+
 function startupAdmissionForError(error: unknown) {
   if (error instanceof AgentStartupCleanupPendingError) return 'no-automatic-replay';
   const cause = error instanceof AgentStartupStoppedError || error instanceof AgentStartupResourcesReleasedError ? error.cause : error;
@@ -1103,9 +1117,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       if (revoked) return { kind: 'failure', result: revoked };
       const err = startupError instanceof AgentStartupStoppedError ? startupError.cause : startupError;
       if (startupError instanceof AgentStartupStoppedError && err instanceof CodexAccountReadDeferred) {
-        return { kind: 'failure', result: toCompatibleMakerSendResult(
-          createHostSendFailure('REHYDRATE_FAILED', err.message, { accountReadRetryAt: err.retryAt }),
-        ) };
+        return { kind: 'failure', result: codexAccountReadDeferredSendResult('REHYDRATE_FAILED', err) };
       }
       const admission = startupAdmissionForError(startupError);
       if (admission && err instanceof Error) {
@@ -1247,9 +1259,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         return { kind: 'failure', result: toCompatibleMakerSendResult(outcome) };
       }
       if (startupError instanceof AgentStartupStoppedError && err instanceof CodexAccountReadDeferred) {
-        return { kind: 'failure', result: toCompatibleMakerSendResult(
-          createHostSendFailure('LAZY_CREATE_FAILED', err.message, { accountReadRetryAt: err.retryAt }),
-        ) };
+        return { kind: 'failure', result: codexAccountReadDeferredSendResult('LAZY_CREATE_FAILED', err) };
       }
       const admission = startupAdmissionForError(startupError);
       if (admission && err instanceof Error) {
@@ -1476,8 +1486,8 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           ),
         );
       }
-      const sharedTaskGuestTurn = Boolean(requestedSendOpts.persistUserMessage?.sharedTaskAuthor);
-      const isSharedTask = sharedTaskGuestTurn || isSessionSharedTaskActive(sessionId);
+      const isSharedTask = Boolean(requestedSendOpts.peerInbox || requestedSendOpts.persistUserMessage?.sharedTaskAuthor)
+        || isSessionSharedTaskActive(sessionId);
       if (isSharedTask) {
         await noteSharedChannelSession(sessionId);
       }
@@ -1495,7 +1505,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         await deps.prepareUnhealthySession?.(sessionId, retrySource ? {
           userClientId: retrySource,
           onHandoff: (full, forRetry) => { retryHandoff = { full, forRetry }; },
-        } : undefined, freshInputClientId);
+        } : undefined, freshInputClientId, requestedSendOpts.userInitiatedRecovery === true && !isAutoResume);
       } catch (error) {
         if (!(error instanceof SharedMemoryScrubBlockedError)) throw error;
         return toCompatibleMakerSendResult(createHostSendFailure('SEND_FAILED', error.message));
@@ -1739,6 +1749,29 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
         recovery?.onReplacementSession(sess);
       }
 
+      const identity = codexAccountReadRetryAttempt.getStore()?.identity;
+      let assertCodexReadRetryDispatchable: (() => void) | undefined;
+      if (identity) {
+        const current = sess;
+        const assertSessionCurrent = () => {
+          if (deps.getSession(sessionId) !== current || isClosingOrClosedSession(current)
+            || current.agentKind !== 'codex' || current.remoteHostId || current.agentDeviceId
+            || `native:${current.sdkSessionId}` !== identity.nativeKey) throw codexAccountReadRetryIdentityChanged();
+        };
+        try {
+          assertSessionCurrent();
+          const assertAccountDispatchable = await current.revalidateCodexAccountReadRetry?.(identity);
+          if (!assertAccountDispatchable) throw codexAccountReadRetryIdentityChanged();
+          assertCodexReadRetryDispatchable = () => {
+            assertSessionCurrent();
+            assertAccountDispatchable();
+          };
+          assertCodexReadRetryDispatchable();
+        } catch (error) {
+          const message = startupFailureMessage(error, codexAccountReadRetryIdentityChanged().message);
+          return toCompatibleMakerSendResult(createHostSendFailure('LAZY_CREATE_FAILED', message));
+        }
+      }
       if (!retryCurrent() || (retryGeneration !== undefined && sess.agentKind !== 'acp')) return supersededAcpRetry();
       if (sess.isTurnRunning()) {
         throwIpcError('SESSION_RUNNING', `Session ${sessionId} is already running a turn`);
@@ -2092,7 +2125,9 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
       let persistUserMessage = readPersistUserMessageOption(so);
       const startCardReply = so[FEISHU_CARD_REPLY] && persistUserMessage && typeof persistUserMessage.content === 'string'
         ? await (await import('../hook-control/taskCards.js')).prepareFeishuCardReply(sessionId, persistUserMessage.clientId, persistUserMessage.content, so[FEISHU_CARD_REPLY])
-        : undefined;
+        : so.peerInbox
+          ? observePeerInboxReply(sessionId, so.peerInbox.messageId, so.peerInbox.claimClientId ?? persistUserMessage?.clientId)
+          : undefined;
       const additionalPersistRows = (requestedSendOpts[QUEUED_TURN_BATCH] ?? [])
         .flatMap(row => {
           const parsed = readPersistUserMessageOption({ persistUserMessage: row });
@@ -2148,6 +2183,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           && forwardedReceipt.interrupted === true);
       const interruptedTurnContinuation = !so.origin
         && !so.feishuGuestScope
+        && !so.peerInbox
         && !so.channelGuestInput
         && !persistUserMessage?.sourcePlugin
         && !persistUserMessage?.sharedTaskAuthor
@@ -2182,6 +2218,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           !persistUserMessage?.sharedTaskAuthor &&
           !persistUserMessage?.sourcePlugin &&
           !so.feishuGuestScope &&
+          !so.peerInbox &&
           !so.channelGuestInput &&
           !mainOwnedSendContext?.autoReviewReferences
         ) {
@@ -2338,6 +2375,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
           ?? (so[PI_CACHE_RECOVERY_EXPECTATION] ? so.retryUserClientId : undefined);
         const assertRetryCurrent = () => {
           if (!retryCurrent()) throw new Error('Session route changed before ACP startup retry');
+          assertCodexReadRetryDispatchable?.();
         };
         const beforeProviderStart = recovery || deps.beforeProviderStart || retryGeneration !== undefined
           ? async () => {
@@ -2353,6 +2391,11 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
             }
           : assertAppCurrent;
         const withInputPolicy = (dispatch: Parameters<typeof withImTurnPermissions>[1]) => {
+          if (so.peerInbox) {
+            const imSession = getImMaker().getSession(sessionId);
+            if (!imSession || imSession !== sess) throw new Error('PEER_INBOX_SESSION_UNAVAILABLE');
+            return withImTurnPermissions({ session: imSession, policy: createPeerInboxTurnPermissionPolicy(so.peerInbox.messageId) }, dispatch);
+          }
           if (so.feishuGuestScope) {
             const imSession = getImMaker().getSession(sessionId);
             if (!imSession || imSession !== sess) throw new Error('CARD_SESSION_UNAVAILABLE');
@@ -2529,6 +2572,7 @@ export function createMakerSendTransaction(deps: MakerSendTransactionDeps): Make
                         ...(persistUserMessage.botTaskCoordination ? { botTaskCoordinationInput: persistUserMessage.botTaskCoordination } : {}),
                         ...(persistUserMessage.sharedTaskAuthor ? { sharedTaskAuthor: persistUserMessage.sharedTaskAuthor } : {}),
                         ...(so.feishuGuestScope && !additionalPersistRows.includes(row) ? { feishuGuestScope: so.feishuGuestScope } : {}),
+                        ...(so.peerInbox && !additionalPersistRows.includes(row) ? { peerInbox: so.peerInbox } : {}),
                         ...(so.channelGuestInput && !additionalPersistRows.includes(row) ? { channelGuestInput: true } : {}),
                         ...(persistUserMessage.silentInput ? { silentInput: true } : {}),
                         ...(allowsEnvironmentNotes && persistUserMessage.voiceDictation === true

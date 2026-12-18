@@ -25,6 +25,7 @@ import {
   redactSensitiveText,
 } from '@cindy/maker-shared/error-redaction';
 import type { SessionGracefulStopState } from '@cindy/maker-shared/session-activity';
+import type { CodexAccountReadRetryIdentity } from './interfaces/auth-adapter.js';
 export type { SessionGracefulStopState } from '@cindy/maker-shared/session-activity';
 import type {
   Effort,
@@ -1842,6 +1843,10 @@ export class Session {
     return this.handle.getCodexContextWindowInfo?.() ?? null;
   }
 
+  readCurrentContext() {
+    return this.handle.readCurrentContext?.();
+  }
+
   getUsageSnapshot(): UsageSnapshot {
     return this.handle.getUsageSnapshot();
   }
@@ -1899,6 +1904,10 @@ export class Session {
 
   get sdkSessionId(): string {
     return this.handle.id;
+  }
+
+  revalidateCodexAccountReadRetry(identity: CodexAccountReadRetryIdentity): Promise<() => void> | undefined {
+    return this.handle.revalidateCodexAccountReadRetry?.(identity);
   }
 
   get requestSessionId(): string {

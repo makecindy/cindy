@@ -488,6 +488,7 @@ export function parseBotGroupChatData(value: unknown): BotGroupRemoteChatData | 
     ...(record.supportsMessageDelete === true ? { supportsMessageDelete: true } : {}),
     ...(record.supportsSlowmode === true ? { supportsSlowmode: true } : {}),
     ...(record.supportsTopicLock === true ? { supportsTopicLock: true } : {}),
+    ...(record.supportsTopicLock === true && record.supportsTopicLockManagement === true ? { supportsTopicLockManagement: true } : {}),
     ...(record.chatMode === 'topic' || record.chatMode === 'standard' ? { chatMode: record.chatMode } : {}),
     ...(record.topicPostPermission === 'all' || record.topicPostPermission === 'managers' ? { topicPostPermission: record.topicPostPermission } : {}),
     ...(typeof record.chatModeChangedSeq === 'string' && /^\d{1,30}$/.test(record.chatModeChangedSeq) ? { chatModeChangedSeq: record.chatModeChangedSeq } : {}),

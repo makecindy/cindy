@@ -156,6 +156,8 @@
     "remoteStopUnreachable": "O computador remoto não está a responder neste momento, pelo que a tarefa em segundo plano não foi parada. Tente mais tarde"
   },
   "renderer": {
+    "sourcePeer": "Do Cindy de {{name}}",
+    "sourcePeerUnnamed": "Uma mensagem do Cindy",
     "sourceLocalApp": "Enviado pela aplicação local «{{name}}»",
     "sourceLocalAppId": "ID da aplicação: {{id}}",
     "failedSamplingAttempt": "Esta resposta não foi concluída. O seu conteúdo serve apenas de referência.",
@@ -376,6 +378,8 @@
     "loadingOriginal": "A carregar a imagem original…",
     "sourceMissing": "A imagem de origem não existe neste computador. Importe novamente o ficheiro original.",
     "deviceOffline": "O computador está offline. Restabeleça a ligação e tente novamente.",
+    "agentNetUnavailable": "Verifique se o Agent-Net está ativado no telemóvel e no computador. Volte a ligá-los e tente novamente.",
+    "checkAgentNet": "Verifique o Agent-Net",
     "cancelAnnotation": "Cancelar anotação",
     "cancel": "Cancelar",
     "undoLastStroke": "Anular último traço",

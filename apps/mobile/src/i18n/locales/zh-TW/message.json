@@ -156,6 +156,8 @@
     "remoteStopUnreachable": "遠端電腦暫時無法回應，背景任務沒有停止，請稍後重試"
   },
   "renderer": {
+    "sourcePeer": "{{name}} 的 Cindy 傳來",
+    "sourcePeerUnnamed": "一則 Cindy 訊息",
     "sourceLocalApp": "由本機應用程式「{{name}}」傳送",
     "sourceLocalAppId": "應用程式 ID：{{id}}",
     "failedSamplingAttempt": "此回覆未完成，內容僅供參考。",
@@ -376,6 +378,8 @@
     "loadingOriginal": "正在載入原圖…",
     "sourceMissing": "原始圖片已不在這台電腦上，請重新匯入原始檔案。",
     "deviceOffline": "電腦尚未連線，請恢復連線後重試。",
+    "agentNetUnavailable": "請確認手機和電腦都已開啟 Agent-Net，重新連線後再試。",
+    "checkAgentNet": "請檢查 Agent-Net 設定",
     "cancelAnnotation": "取消標註",
     "cancel": "取消",
     "undoLastStroke": "撤銷上一筆",

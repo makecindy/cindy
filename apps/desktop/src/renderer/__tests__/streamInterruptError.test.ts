@@ -25,6 +25,24 @@ describe('isStreamInterruptedErrorMessage', () => {
     );
   });
 
+  it.each([
+    'API Error: Server error mid-response. The response above may be incomplete.',
+    'API Error: Connection closed mid-response. The response above may be incomplete.',
+    'API Error: Connection closed mid-response.',
+  ])('recognizes the full Claude Code interruption notice: %s', message => {
+    expect(isStreamInterruptedErrorMessage(message)).toBe(true);
+    expect(isStreamInterruptedErrorMessage(`Reconnecting... 2/5 (${message})`)).toBe(false);
+    expect(isStreamInterruptedErrorMessage(`${message} Retrying...`)).toBe(false);
+  });
+
+  it.each([
+    'API Error: Server error.',
+    'The response above may be incomplete.',
+    'InputValidationError: input could not be parsed as JSON.',
+  ])('keeps unrelated failures separate from a Claude stream cut: %s', message => {
+    expect(isStreamInterruptedErrorMessage(message)).toBe(false);
+  });
+
   it('matches the observed LiteLLM envelope without a reason', () => {
     expect(
       isStreamInterruptedErrorMessage(

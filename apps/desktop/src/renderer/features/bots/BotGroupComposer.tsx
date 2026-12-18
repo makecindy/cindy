@@ -1,6 +1,4 @@
 import {
-  lazy,
-  Suspense,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -28,7 +26,6 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Tip } from '@/components/ui/tooltip';
-import { Spinner } from '@/components/ui/spinner';
 import { getDataOwnerGeneration, isDataOwnerGenerationCurrent } from '@/contexts/dataOwnerGeneration';
 import { MENU_ITEM_CLASS } from '@/features/cc-agent/sidebar/menuStyles';
 import type { UseAttachmentsReturn } from '@/hooks/useAttachments';
@@ -43,7 +40,7 @@ import {
   subscribeDraftContent,
 } from '@/lib/composerDraftStore';
 import type { AttachedFile } from '@/lib/fileTypes';
-import { isAnnotationBurnInError, materializeAnnotatedAttachmentsForSend } from '@/lib/annotationBurnIn';
+import { isAnnotationBurnInError } from '@/lib/annotationBurnIn';
 import { toast } from '@/lib/toast';
 import { cn } from '@/lib/utils';
 import { ErrorNotice } from '@/components/ui/error-notice';
@@ -81,6 +78,8 @@ import { BotGroupQuotePreview } from './BotGroupQuote';
 import {
   botGroupAttachmentSignature,
   botGroupAttachmentPreview,
+  BotGroupAttachmentPrepareError,
+  prepareBotGroupAttachmentsForSend,
   toBotGroupAttachmentInputs,
   botGroupDraftDoc,
   botGroupDraftText,
@@ -108,8 +107,8 @@ import { hasOpenLightboxLayer } from '@/lib/lightboxLayer';
 import { getVoiceInputSettings } from '@/hooks/useVoiceInputSettings';
 import { botGroupInputElement, registerBotGroupMemberMention, type BotGroupInitialPaste, type BotGroupTextInput } from './botGroupTextInput';
 import { isLongPasteText } from '@/components/new-chat/longPasteText';
-
-const BotGroupTextEditor = lazy(() => import('./BotGroupTextEditor').then(module => ({ default: module.BotGroupTextEditor })));
+import { BotGroupTextEditor } from './BotGroupTextEditor';
+import { botGroupListDoc } from './botGroupEditorText';
 
 const THREAD_ALL_ALIASES = ['所有人', 'all', 'everyone'] as const;
 
@@ -247,10 +246,16 @@ export function BotGroupComposer({
   const threadAttempt = useBotGroupThreadReplyAttempt(thread ? draftKey : null);
   const groupMask = useGroupMaskControls(groupId);
   const savedDraft = threadAttempt?.sending ? undefined : getDraft(draftKey);
-  const [{ text, richText, initialPaste, foldRestoredValue }, setInput] = useState(() => {
+  const [{ text, richText, initialPaste, initialListSelection, foldRestoredValue }, setInput] = useState(() => {
     const text = botGroupDraftText(savedDraft?.text);
     const folded = isLongPasteText(text);
-    return { text, richText: folded, initialPaste: null as BotGroupInitialPaste | null, foldRestoredValue: folded };
+    return {
+      text,
+      richText: folded || Boolean(botGroupListDoc(text)),
+      initialPaste: null as BotGroupInitialPaste | null,
+      initialListSelection: null as { start: number; end: number } | null,
+      foldRestoredValue: folded,
+    };
   });
   const setText = (text: string) => setInput(current => current.text === text ? current : {
     ...current, text, initialPaste: text ? current.initialPaste : null, foldRestoredValue: false,
@@ -258,7 +263,8 @@ export function BotGroupComposer({
   const restoreDraftText = useCallback((text: string) => {
     const folded = isLongPasteText(text);
     setInput(current => current.text ? current : {
-      text, richText: current.richText || folded, initialPaste: null, foldRestoredValue: folded,
+      text, richText: current.richText || folded || Boolean(botGroupListDoc(text)),
+      initialPaste: null, initialListSelection: null, foldRestoredValue: folded,
     });
   }, []);
   const [error, setError] = useState('');
@@ -490,7 +496,7 @@ export function BotGroupComposer({
     };
     try {
       const prepared = attempt.prepared ?? (files.length
-        ? await materializeAnnotatedAttachmentsForSend(files, attachmentScope, { burnFailure: 'abort' }) ?? [] : []);
+        ? await prepareBotGroupAttachmentsForSend(files, attachmentScope) : []);
       if (!isDataOwnerGenerationCurrent(owner) || !isDraftDiscardTokenCurrent(discardTokenRef.current)) return;
       updateBotGroupThreadReplyAttempt(draftKey, attempt.clientId, { prepared });
       onSendStart?.({ clientId: attempt.clientId, text: attempt.text, mentions,
@@ -528,8 +534,13 @@ export function BotGroupComposer({
       onSendSettled?.(attempt.clientId, { ok: true, messageId: result.messageId });
       onSent?.();
     } catch (error) {
-      if (isDataOwnerGenerationCurrent(owner) && isDraftDiscardTokenCurrent(discardTokenRef.current)) fail(isAnnotationBurnInError(error)
-        ? 'chat.media.annotateBurnFailedNotSent' : 'bots.groupChat.server.requestFailed');
+      if (isDataOwnerGenerationCurrent(owner) && isDraftDiscardTokenCurrent(discardTokenRef.current)) fail(
+        isAnnotationBurnInError(error)
+          ? 'chat.media.annotateBurnFailedNotSent'
+          : error instanceof BotGroupAttachmentPrepareError
+            ? 'bots.groupChat.composer.attachmentsFailed'
+            : 'bots.groupChat.server.requestFailed',
+      );
     } finally {
       updateBotGroupThreadReplyAttempt(draftKey, attempt.clientId, { sending: false });
       sendingRef.current = false;
@@ -694,13 +705,13 @@ export function BotGroupComposer({
       }
     }
     if (addDraftAttachments(filesWithPath, clipboardImages)) { event.preventDefault(); return; }
-    if (sending || voice.isBusy) return;
+    if (sending || voice.isBusy || richText) return;
     const pasted = event.clipboardData.getData('text/plain');
     const start = textareaRef.current?.selectionStart ?? text.length;
     const end = textareaRef.current?.selectionEnd ?? start;
-    const folds = !richText && isLongPasteText(pasted);
+    const folds = isLongPasteText(pasted);
     const next = text.slice(0, start) + pasted + text.slice(end);
-    const measured = richText || folds ? next.length : pasted.replace(/\r\n?/g, '\n').length + next.length - pasted.length;
+    const measured = folds ? next.length : pasted.replace(/\r\n?/g, '\n').length + next.length - pasted.length;
     const overLimit = thread && measured > BOT_GROUP_MESSAGE_MAX_CHARS;
     if (overLimit) toast.warning(t('bots.groupChat.composer.tooLong', { max: BOT_GROUP_MESSAGE_MAX_CHARS }));
     if (folds) {
@@ -979,16 +990,18 @@ export function BotGroupComposer({
               onUpdate={sending ? noop : (id, update) => { onDraftEditing?.(); attachmentState.updateFile(id, update); }}
             />
           ) : null}
-          {richText ? <Suspense fallback={<Spinner size={16} data-bot-group-composer-loading={!disabled ? '' : undefined} />}><BotGroupTextEditor value={voice.displayText} initialPaste={initialPaste} inputRef={textareaRef}
+          {richText ? <BotGroupTextEditor value={voice.displayText} initialPaste={initialPaste}
+            initialListSelection={initialListSelection} inputRef={textareaRef}
             disabled={disabled} readOnly={sending || voice.isBusy} foldRestoredValue={foldRestoredValue && voice.displayText === text}
             label={thread ? t('bots.groupChat.server.replyPlaceholder') : t('bots.groupChat.composer.label')}
             placeholder={placeholder} maxLength={thread ? BOT_GROUP_MESSAGE_MAX_CHARS : undefined}
             onChange={(value, edit) => { mention.onChange(value, edit); groupMask?.participate(); }}
             onKeyDown={handleInputKeyDown} onPaste={handlePaste}
+            onPasteTooLong={() => toast.warning(t('bots.groupChat.composer.tooLong', { max: BOT_GROUP_MESSAGE_MAX_CHARS }))}
             onFocus={mention.textareaProps.onFocus} onBlur={mention.textareaProps.onBlur} onSelect={mention.textareaProps.onSelect}
             ariaProps={{ 'aria-autocomplete': mention.textareaProps['aria-autocomplete'],
               'aria-controls': mention.textareaProps['aria-controls'], 'aria-activedescendant': mention.textareaProps['aria-activedescendant'] }}
-          /></Suspense> : <textarea
+          /> : <textarea
             ref={element => { textareaRef.current = element; }}
             value={voice.displayText}
             rows={1}
@@ -998,7 +1011,17 @@ export function BotGroupComposer({
             {...mention.textareaProps}
             readOnly={sending || voice.isBusy}
             placeholder={placeholder}
-            onChange={(event) => { mention.onChange(event.target.value); groupMask?.participate(); }}
+            onChange={event => {
+              const { value, selectionStart, selectionEnd } = event.currentTarget;
+              mention.onChange(value);
+              if (!mention.composingRef.current && !voice.isBusy && botGroupListDoc(value)) {
+                setInput(current => ({
+                  ...current, richText: true,
+                  initialListSelection: { start: selectionStart, end: selectionEnd },
+                }));
+              }
+              groupMask?.participate();
+            }}
             onPaste={handlePaste}
             onKeyDown={handleInputKeyDown}
             className={BOT_GROUP_COMPOSER_INPUT}

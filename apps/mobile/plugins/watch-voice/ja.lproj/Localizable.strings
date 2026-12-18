@@ -43,6 +43,7 @@
 "watch.dispatch.redo" = "やり直す";
 "watch.dispatch.sent" = "送信しました";
 "watch.dispatch.sentDetail" = "手首を下ろして大丈夫です。";
+"watch.dispatch.unconfirmed" = "送信は未確認です。タスクを確認するか、再試行してください。";
 "watch.dispatch.failed" = "送信できませんでした。再試行してください。";
 "watch.dispatch.messageFailed" = "タスクは作成されましたが、メッセージは未送信です。";
 "watch.dispatch.needsPhone" = "接続されていません。iPhoneに近づくか、ネットワークを確認してください。";

@@ -156,6 +156,8 @@
     "remoteStopUnreachable": "Der Remote-Rechner antwortet gerade nicht. Die Hintergrundaufgabe wurde daher nicht gestoppt. Versuche es später erneut"
   },
   "renderer": {
+    "sourcePeer": "Von Cindy von {{name}}",
+    "sourcePeerUnnamed": "Eine Cindy-Nachricht",
     "sourceLocalApp": "Von lokaler App „{{name}}“ gesendet",
     "sourceLocalAppId": "App-ID: {{id}}",
     "failedSamplingAttempt": "Diese Antwort wurde nicht abgeschlossen. Ihr Inhalt dient nur als Referenz.",
@@ -376,6 +378,8 @@
     "loadingOriginal": "Originalbild wird geladen…",
     "sourceMissing": "Das Quellbild fehlt auf diesem Computer. Importiere die Originaldatei erneut.",
     "deviceOffline": "Der Computer ist nicht verbunden. Verbinde ihn erneut und versuche es noch einmal.",
+    "agentNetUnavailable": "Prüfe, ob Agent-Net auf deinem Smartphone und Computer aktiviert ist. Verbinde beide erneut und versuche es noch einmal.",
+    "checkAgentNet": "Agent-Net prüfen",
     "cancelAnnotation": "Anmerkungen abbrechen",
     "cancel": "Abbrechen",
     "undoLastStroke": "Letzten Strich rückgängig machen",
