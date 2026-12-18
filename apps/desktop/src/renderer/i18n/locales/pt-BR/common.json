@@ -22428,6 +22428,15 @@
     "persistent": "Persistente"
   },
   "scheduler": {
+    "feishuGroupControl": {
+      "open": "Envio para grupos do Feishu",
+      "active": "Envio autorizado para {{name}}",
+      "changed": "O plano mudou. Confirme o envio novamente.",
+      "empty": "Não há grupos do Feishu disponíveis",
+      "confirm": "Autorizar envio recorrente",
+      "remove": "Remover grupo",
+      "loading": "Carregando grupos do Feishu…"
+    },
     "feishuConfirm": "Confirmar o envio dos próximos resultados para {{name}}",
     "feishuUnavailable": "Os resultados ficam neste computador. Verifique a conexão do Feishu e a conversa vinculada.",
     "feishuConfirmChanged": "O plano ou o vínculo mudou. Reabra os detalhes para confirmar.",

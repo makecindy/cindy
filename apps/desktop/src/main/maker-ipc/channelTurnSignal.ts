@@ -34,6 +34,12 @@ type ChannelTurnListener = (
   request?: ChannelReplyRequest,
 ) => void | Promise<void>;
 const listeners = new Set<ChannelTurnListener>();
+const explicitFeishuRuns = new Set<string>();
+
+export function suppressScheduledChannelReply(runId: string): () => void {
+  explicitFeishuRuns.add(runId);
+  return () => { explicitFeishuRuns.delete(runId); };
+}
 type ChannelTurnIntent = ChannelTurnSource | HostWakeRoute;
 const reservedSources = new WeakMap<Pick<Session, 'id'>, { intent: ChannelTurnIntent; request?: ChannelReplyRequest }>();
 const replyContext = new AsyncLocalStorage<{ sessionId: string; source: ChannelTurnSource; request?: ChannelReplyRequest }>();
@@ -87,8 +93,8 @@ export function createChannelTurnObserver(session: Session) {
       const previousRelayWake = relayWake;
       rollbackWakeRequest = wakeRequest;
       wakeRequest = request;
-      relayWake = isRelayedChannelTurnSource(source) || origin?.surface === 'im' || origin?.kind === 'scheduler'
-        || hasTelegramQuestionRoute(origin);
+      relayWake = source !== 'local-only' && (isRelayedChannelTurnSource(source) || origin?.surface === 'im' || origin?.kind === 'scheduler'
+        || hasTelegramQuestionRoute(origin));
       const dispatch = { relayed: relayWake, request: wakeRequest };
       rollback = { relayWake: previousRelayWake, ledger, previous: ledger.lastDispatch, dispatch };
       ledger.lastDispatch = dispatch;
@@ -154,8 +160,10 @@ export function channelTurnSourceFor(
   origin: unknown,
   internalCoordination: boolean,
 ): ChannelTurnSource | undefined {
-  const typed = origin as { kind?: unknown; senderSessionId?: unknown } | null | undefined;
-  if (!internalCoordination && typed?.kind === 'scheduler') return 'scheduled-followup';
+  const typed = origin as { kind?: unknown; senderSessionId?: unknown; runId?: unknown } | null | undefined;
+  if (!internalCoordination && typed?.kind === 'scheduler') {
+    return typeof typed.runId === 'string' && explicitFeishuRuns.has(typed.runId) ? 'local-only' : 'scheduled-followup';
+  }
   return !internalCoordination &&
     typed?.kind === 'session' &&
     typeof typed.senderSessionId === 'string' &&

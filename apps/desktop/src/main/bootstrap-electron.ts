@@ -705,6 +705,8 @@ import {
 } from './embedding-host';
 import { readClaudeApiKey } from './maker-host/auth-adapters';
 import { outboundFetch } from './maker-host/outbound-fetch.desktop';
+import { createDesktopImOutboundAdapter } from './mcp-integrations/imOutboundAdapters.js';
+import { configureFeishuGroupDelivery } from './scheduler-host/feishuGroupDelivery.desktop.js';
 import { registerDevEmbeddingIpc } from './ipc/dev/embedding';
 import {
   acquirePiSubagentLaunchFence,
@@ -1688,6 +1690,7 @@ function hostDelegation(): HostDelegationConfig | null {
 }
 
 const hostClientMode = hostDelegation() !== null;
+if (!hostClientMode) configureFeishuGroupDelivery(() => createDesktopImOutboundAdapter(outboundFetch));
 announceHostWindowKey(hostDelegation());
 let capturePickerDocument: ((sender: Electron.WebContents) => { id: string; signal: AbortSignal }) | undefined;
 let localModeHost: LocalModeHost & {

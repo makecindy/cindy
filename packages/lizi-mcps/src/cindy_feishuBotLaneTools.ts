@@ -176,6 +176,9 @@ export function registerFeishuLaneTools(
   getReplyFileScope?: () => FeishuReplyFileScope | null,
   hasScheduledCardDelivery?: () => boolean,
 ): void {
+  const missingTextScope = () => noScope(hasScheduledCardDelivery?.()
+    ? '本次定时计划关联了飞书对话。请将要发送的正文直接写在最终回复里，由 Cindy 按绑定和授权投递。请勿重复发送或提前宣称已送达。'
+    : '');
   const replyArg = z
     .string()
     .trim()
@@ -194,7 +197,7 @@ export function registerFeishuLaneTools(
     },
     async ({ text, reply_to_message_id }) => {
       const scope = getLaneScope();
-      if (!scope) return noScope();
+      if (!scope) return missingTextScope();
       if (!text.trim()) return result({ ok: false, errorCode: 'EMPTY_TEXT', error: 'text 为空或纯空白, 不发送' }, true);
       try {
         if (reply_to_message_id) {
@@ -220,7 +223,7 @@ export function registerFeishuLaneTools(
     },
     async ({ markdown, reply_to_message_id }) => {
       const scope = getLaneScope();
-      if (!scope) return noScope();
+      if (!scope) return missingTextScope();
       if (!markdown.trim()) return result({ ok: false, errorCode: 'EMPTY_TEXT', error: 'markdown 为空或纯空白, 不发送' }, true);
       try {
         if (reply_to_message_id) {

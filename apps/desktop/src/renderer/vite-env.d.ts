@@ -8562,6 +8562,10 @@ interface ElectronAPI {
           }
         | UtilityTextFailure
       >;
+      feishuGroupDelivery?: (id: string, request: { target?: string | null; confirmation?: string }) => Promise<{
+        targets: Array<{ id: string; name: string; sender: string; token: string }>;
+        selected?: string; name?: string; authorized: boolean;
+      } | null>;
       feishuDelivery: (id: string, token?: string) => Promise<{ state: 'confirm' | 'authorized' | 'unavailable'; name?: string; token?: string } | null>;
       groupDeliveryTargets: () => Promise<import('@cindy/maker-shared/schedule-types').ScheduleGroupDeliveryTarget[]>;
       groupDelivery: (id: string, token?: string) => Promise<{ state: 'confirm' | 'authorized' | 'unavailable'; name?: string; senderName?: string; sender?: 'assistant' | 'bot'; reason?: string; token?: string } | null>;

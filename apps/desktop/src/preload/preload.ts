@@ -9147,6 +9147,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
       > => ipcRenderer.invoke('maker:schedule:generate-pre-run-hook', params),
       feishuDelivery: (id: string, token?: string) =>
         ipcRenderer.invoke('maker:schedule:feishu-delivery', id, token),
+      feishuGroupDelivery: (id: string, request: { target?: string | null; confirmation?: string }) =>
+        ipcRenderer.invoke('maker:schedule:feishu-delivery', id, undefined, request),
       groupDeliveryTargets: () => ipcRenderer.invoke('maker:schedule:group-delivery-targets'),
       groupDelivery: (id: string, token?: string) =>
         ipcRenderer.invoke('maker:schedule:group-delivery', id, token),

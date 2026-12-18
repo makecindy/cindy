@@ -31,6 +31,7 @@ import {
 import {
   stabilizeHookCommand,
 } from '../scheduler-host/hook-script-generator.js';
+import { feishuGroupDelivery } from '../scheduler-host/feishuGroupDelivery.desktop.js';
 import { authorizeSavedSchedule, confirmFeishuDelivery, feishuDeliveryPreview } from '../scheduler-host/feishuDelivery.js';
 import {
   authorizeSavedCindyGroupSchedule,
@@ -331,13 +332,23 @@ export function registerScheduleHandlers(
     });
   }
 
-  ipcMain.handle(MAKER_INVOKE.SCHEDULE_FEISHU_DELIVERY, async (_event, id: unknown, token?: unknown) => {
+  ipcMain.handle(MAKER_INVOKE.SCHEDULE_FEISHU_DELIVERY, async (_event, id: unknown, token?: unknown, groupRequest?: unknown) => {
     if (isDeviceLinkInvoke() || !isTrustedAppRendererEvent(_event)) throwIpcError('INVALID_PARAMS', 'Confirm delivery on the automation host.');
     const owner = captureDataOwnerBroadcastScope();
     return withScheduler(async ({ scheduler }) => {
       const schedule = await scheduler.get(requireString(id, 'id'));
       if (!schedule) throwIpcError('NOT_FOUND', 'Schedule not found');
       if (!isDataOwnerBroadcastScopeCurrent(owner)) throwIpcError('INVALID_PARAMS', 'Account changed.');
+      if (groupRequest !== undefined) {
+        const request = requireObject(groupRequest, 'group delivery');
+        const target = request.target === null || request.target === undefined ? request.target : requireString(request.target, 'target');
+        const confirmation = request.confirmation === undefined ? undefined : requireString(request.confirmation, 'confirmation');
+        const view = await feishuGroupDelivery.configure(schedule, target, confirmation, () => {
+          if (!isDataOwnerBroadcastScopeCurrent(owner)) throwIpcError('INVALID_PARAMS', 'Account changed.');
+        }, () => scheduler.get(schedule.id));
+        if (target !== undefined) broadcastSchedulerChanged(schedule.id);
+        return view;
+      }
       if (token !== undefined) {
         await confirmFeishuDelivery(schedule, requireString(token, 'token'));
         broadcastSchedulerChanged(schedule.id);

@@ -22170,6 +22170,15 @@
     "persistent": "Dauerhaft"
   },
   "scheduler": {
+    "feishuGroupControl": {
+      "open": "Zustellung an Feishu-Gruppen",
+      "active": "Zustellung an {{name}} autorisiert",
+      "changed": "Der Plan wurde geändert. Bitte bestätige die Zustellung erneut.",
+      "empty": "Keine Feishu-Gruppen verfügbar",
+      "confirm": "Regelmäßige Zustellung erlauben",
+      "remove": "Gruppe entfernen",
+      "loading": "Feishu-Gruppen werden geladen…"
+    },
     "feishuConfirm": "Künftige Ergebnisse an {{name}} senden",
     "feishuUnavailable": "Ergebnisse bleiben auf diesem Computer. Prüfe die Feishu-Verbindung und den zugeordneten Chat.",
     "feishuConfirmChanged": "Plan oder Zuordnung geändert. Öffne die Details erneut.",

@@ -22031,6 +22031,15 @@
     "persistent": "持続"
   },
   "scheduler": {
+    "feishuGroupControl": {
+      "open": "Feishu グループへの配信",
+      "active": "{{name}} への配信を許可済み",
+      "changed": "予定が変更されました。配信を再確認してください。",
+      "empty": "利用できる Feishu グループがありません",
+      "confirm": "定期配信を許可",
+      "remove": "グループを削除",
+      "loading": "Feishu グループを読み込み中…"
+    },
     "feishuConfirm": "今後の結果を「{{name}}」に送ることを確認",
     "feishuUnavailable": "結果はこの端末に保存されます。元の飛書接続とチャットの紐付けを確認してください。",
     "feishuConfirmChanged": "プランまたは紐付けが変わりました。詳細を開き直してください。",
