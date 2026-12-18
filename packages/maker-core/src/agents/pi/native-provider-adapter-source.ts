@@ -165,7 +165,8 @@ async function registerCindyNativeProviderAdapters(pi: any, cacheRecovery?: any)
       const error = body?.error ?? body;
       if (typeof error?.message !== 'string') return;
       const match = /^Item with id '(rs_[a-z0-9_-]+)' not found(?:\.(?:\s+(Items are not persisted when \x60store\x60 is set to false\.))?)?$/i.exec(error.message.trim());
-      if (match && (error.code === 'item_not_found' || (error.code == null && match[2]))) return match[1];
+      const genericType = error.type == null || ['error', 'invalid_request_error', 'not_found_error', 'item_not_found'].includes(error.type);
+      if (match && (error.code === 'item_not_found' || (error.code == null && genericType && match[2]))) return match[1];
     } catch {
       return;
     } finally {

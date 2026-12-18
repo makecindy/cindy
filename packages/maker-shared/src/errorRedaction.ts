@@ -54,7 +54,7 @@ export function isSafetyRefusalStopReason(value: unknown): boolean {
 }
 
 const UPSTREAM_ERROR_WRAPPER_SINGLE_PREFIX_RE =
-  /^(?:(?:Azure\s+)?OpenAI\s+API\s+error|Anthropic\s+API\s+error|(?:Google|Gemini|Vertex\s+AI|Bedrock|DashScope)\s+API\s+error|\[?(?:GoogleGenerativeAI|VertexAI)\s+Error\]?|API\s+Error|Error(?=\s*:)|SDK\s+API\s+request\s+failed|SDK\s+error|Request\s+rejected|stream\s+disconnected\s+before\s+completion|(?:unexpected\s+status|HTTP(?:\s+status)?)\s*(?::\s*)?\d{3}(?:\s+[A-Za-z][A-Za-z -]{0,32})?|litellm\.\w+Error|\d{3})(?:\s*(?:\(\s*\d{3}\s*\)|\d{3}))?(?:\s*[:·—-])?/i;
+  /^(?:(?:Azure\s+)?OpenAI\s+API\s+error|(?:Anthropic|cindy)\s+API\s+error|(?:Google|Gemini|Vertex\s+AI|Bedrock|DashScope)\s+API\s+error|\[?(?:GoogleGenerativeAI|VertexAI)\s+Error\]?|API\s+Error|Error(?=\s*:)|SDK\s+API\s+request\s+failed|SDK\s+error|Request\s+rejected|stream\s+disconnected\s+before\s+completion|(?:unexpected\s+status|HTTP(?:\s+status)?)\s*(?::\s*)?\d{3}(?:\s+[A-Za-z][A-Za-z -]{0,32})?|litellm\.\w+Error|\d{3})(?:\s*(?:\(\s*\d{3}\s*\)|\d{3}))?(?:\s*[:·—-])?/i;
 
 const UPSTREAM_STATUS_SUFFIX_BODY_RE =
   /^\((?:HTTP\s+\d{3}(?:,\s*retry\s+\d+\/\d+)?|connection\s+error(?:,\s*retry\s+\d+\/\d+)?)\)$/i;
@@ -550,12 +550,13 @@ export function isAccountUsageLimitReachedText(input: string): boolean {
 }
 
 function cindyApiErrorReason(status: number, body: string): NonSecretErrorSignals['reason'] {
-  if (status === 404) {
+  if (status === 400 || status === 404) {
     try {
-      const error = JSON.parse(body);
-      const code = error?.error?.code ?? error?.code;
+      const payload = body.startsWith(`${status} `) ? body.slice(4) : body;
+      const error = JSON.parse(payload);
+      const code = error?.error?.code ?? error?.code ?? (error?.error ?? error)?.type;
       if (code === 'model_not_found') return 'model_unavailable';
-      if (code === 'item_not_found' || code === 'route_not_found') return code;
+      if (status === 404 && (code === 'item_not_found' || code === 'route_not_found')) return code;
     } catch {
       return 'upstream-http-error';
     }

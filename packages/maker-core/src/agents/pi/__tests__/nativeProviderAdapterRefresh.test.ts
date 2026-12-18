@@ -103,8 +103,17 @@ describe('Cindy native provider refresh bridge', () => {
       refreshRoute: () => controller.refresh({ nonce: 'fixture', env: {}, aliases }, h.ctx, new Set()) };
   }
 
-  it.each([false, true])('retries one stateless request with only the named reasoning removed (alias=%s)', async alias => {
-    const wireFetch = vi.fn<typeof fetch>().mockResolvedValueOnce(missingReasoning()).mockResolvedValueOnce(new Response('ok'));
+  it.each([
+    [false, missingReasoning],
+    [true, missingReasoning],
+    [false, () => Response.json({ error: {
+      message: "Item with id 'rs_fixture' not found. Items are not persisted when `store` is set to false.",
+    } }, { status: 404 })],
+    [false, () => Response.json({ error: {
+      type: 'invalid_request_error', message: "Item with id 'rs_fixture' not found. Items are not persisted when `store` is set to false.",
+    } }, { status: 404 })],
+  ] as const)('retries one stateless request with only the named reasoning removed (alias=%s)', async (alias, response) => {
+    const wireFetch = vi.fn<typeof fetch>().mockResolvedValueOnce(response()).mockResolvedValueOnce(new Response('ok'));
     const transport = await responsesTransport(wireFetch, alias);
     const retained = [
       { type: 'reasoning', id: 'rs_other' },
@@ -131,6 +140,15 @@ describe('Cindy native provider refresh bridge', () => {
     ['model 404', false, staleReasoning, () => Response.json({ error: {
       code: 'model_not_found', message: "Item with id 'rs_fixture' not found.",
     } }, { status: 404 })],
+    ['model type 404', false, staleReasoning, () => Response.json({ error: {
+      type: 'model_not_found', message: "Item with id 'rs_fixture' not found. Items are not persisted when `store` is set to false.",
+    } }, { status: 404 })],
+    ['route type 404', false, staleReasoning, () => Response.json({ error: {
+      type: 'route_not_found', message: "Item with id 'rs_fixture' not found. Items are not persisted when `store` is set to false.",
+    } }, { status: 404 })],
+    ['model 400', false, staleReasoning, () => Response.json({ error: {
+      code: 'model_not_found', message: "Item with id 'rs_fixture' not found. Items are not persisted when `store` is set to false.",
+    } }, { status: 400 })],
     ['unnamed 404', false, staleReasoning, () => Response.json({ error: { code: 'item_not_found' } }, { status: 404 })],
     ['accepted stream', false, staleReasoning, () => new Response('data: {"type":"error"}\\n\\n', {
       headers: { 'content-type': 'text/event-stream' },

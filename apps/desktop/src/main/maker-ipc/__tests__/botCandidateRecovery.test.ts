@@ -88,27 +88,53 @@ function harness(bot = true, settlePausedResumeIntoHistory?: true, sleep?: Pick<
 }
 
 describe('Bot candidate recovery', () => {
-  it.each([
-    [429, '{"code":"insufficient_quota"}', true, 'connection', 'connection'],
-    [401, 'Invalid API key', true, 'connection', 'connection'],
-    [502, 'Bad Gateway', true, 'transient', 'model'],
-    [404, '{"code":"model_not_found","message":"The model does not exist"}', true, 'model', 'model'],
-    [404, '{"error":{"code":"model_not_found","message":"Not found"}}', true, 'model', 'model'],
-    [404, '{"type":"invalid_request_error","code":"model_not_found","message":"The model does not exist"}', true, 'model', 'model'],
-    [404, '{"code":"route_not_found","message":"No route found"}', false, null, null],
-    [404, '{"code":"route_not_found","message":"model_not_found"}', false, null, null],
-    [404, '{"type":"invalid_request_error","code":"route_not_found","message":"The model does not exist"}', false, null, null],
-    [404, '{"code":"item_not_found","message":"Item with id \'rs_fixture\' not found"}', false, null, null],
-    [404, '{"message":"model_not_found"}', false, null, null],
-    [404, 'model_not_found', false, null, null],
-    [404, 'Not Found', false, null, null],
-    [422, 'Invalid input', false, null, null],
-  ] as const)('preserves candidate and model-group recovery on Pi terminal HTTP %i (%s)', async (status, body, available, settledScope, exhaustedScope) => {
-    const logger: Parameters<typeof createPiTranslateContext>[0] = {
-      trace: vi.fn(), debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), fatal: vi.fn(), child: () => logger,
-    };
-    const errorMessage = `cindy API error (${status}): ${body}`;
-    for (const exhausted of [false, true]) {
+  describe.each(['agent_settled', 'auto_retry_end'] as const)('Pi %s', terminal => {
+    it.each([
+      [429, '{"code":"insufficient_quota"}', true, 'connection', 'connection'],
+      [401, 'Invalid API key', true, 'connection', 'connection'],
+      [502, 'Bad Gateway', true, 'transient', 'model'],
+      [404, '{"code":"model_not_found","message":"The model does not exist"}', true, 'model', 'model'],
+      [404, '{"error":{"code":"model_not_found","message":"Not found"}}', true, 'model', 'model'],
+      [404, '{"type":"invalid_request_error","code":"model_not_found","message":"The model does not exist"}', true, 'model', 'model'],
+      [404, '{"type":"model_not_found","message":"The model does not exist"}', true, 'model', 'model'],
+      [404, '{"error":{"type":"model_not_found","message":"The model does not exist"}}', true, 'model', 'model'],
+      [404, '404 {"code":"model_not_found","type":"invalid_request_error"}', true, 'model', 'model'],
+      [400, '400 {"code":"model_not_found"}', true, 'model', 'model'],
+      [400, '400 {"type":"model_not_found"}', true, 'model', 'model'],
+      [400, '400 {"code":"route_not_found","type":"model_not_found"}', false, null, null],
+      [404, '404 {"code":"item_not_found","type":"model_not_found"}', false, null, null],
+      [404, '400 {"code":"model_not_found"}', false, null, null],
+      [400, '{"code":"model_not_found"}', true, 'model', 'model'],
+      [400, '{"error":{"code":"model_not_found","type":"invalid_request_error"}}', true, 'model', 'model'],
+      [400, '{"type":"model_not_found"}', true, 'model', 'model'],
+      [400, '{"error":{"type":"model_not_found"}}', true, 'model', 'model'],
+      [400, '{"code":"route_not_found","type":"model_not_found"}', false, null, null],
+      [404, '{"error":{"code":"route_not_found","type":"model_not_found"}}', false, null, null],
+      [404, '{"code":"item_not_found","type":"model_not_found"}', false, null, null],
+      [404, '{"code":"unknown_code","type":"model_not_found"}', false, null, null],
+      [404, '{"error":{"type":"route_not_found"}}', false, null, null],
+      [404, '{"error":{"type":"item_not_found"}}', false, null, null],
+      [400, '{"type":"route_not_found"}', false, null, null],
+      [400, '{"code":"item_not_found"}', false, null, null],
+      [400, '{"message":"model_not_found"}', false, null, null],
+      [400, 'Invalid input', false, null, null],
+      [400, '{"code":"content_policy_violation","type":"model_not_found"}', false, 'safety-refusal', 'safety-refusal'],
+      [404, '{"error":{"code":"model_not_found","type":"content_policy_violation"}}', false, 'safety-refusal', 'safety-refusal'],
+      [400, '{"error":{"code":"model_not_found","type":"context_length_exceeded"}}', false, null, null],
+      [404, '{"code":"context_length_exceeded","type":"model_not_found"}', false, null, null],
+      [404, '{"code":"route_not_found","message":"No route found"}', false, null, null],
+      [404, '{"code":"route_not_found","message":"model_not_found"}', false, null, null],
+      [404, '{"type":"invalid_request_error","code":"route_not_found","message":"The model does not exist"}', false, null, null],
+      [404, '{"code":"item_not_found","message":"Item with id \'rs_fixture\' not found"}', false, null, null],
+      [404, '{"message":"model_not_found"}', false, null, null],
+      [404, 'model_not_found', false, null, null],
+      [404, 'Not Found', false, null, null],
+      [422, 'Invalid input', false, null, null],
+    ] as const)('preserves candidate and model-group recovery on Pi terminal HTTP %i (%s)', async (status, body, available, settledScope, exhaustedScope) => {
+      const logger: Parameters<typeof createPiTranslateContext>[0] = {
+        trace: vi.fn(), debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), fatal: vi.fn(), child: () => logger,
+      };
+      const errorMessage = `cindy API error (${status}): ${body}`;
       const ctx = createPiTranslateContext(logger);
       const queue = createAsyncQueue<AgentEvent>();
       try {
@@ -116,7 +142,7 @@ describe('Bot candidate recovery', () => {
         translatePiEvent({ type: 'message_end', message: {
           role: 'assistant', api: 'openai-responses', content: [], stopReason: 'error', errorMessage,
         } }, queue, ctx);
-        if (exhausted) translatePiEvent({ type: 'auto_retry_end', success: false, finalError: errorMessage }, queue, ctx);
+        if (terminal === 'auto_retry_end') translatePiEvent({ type: 'auto_retry_end', success: false, finalError: errorMessage }, queue, ctx);
         translatePiEvent({ type: 'agent_settled' }, queue, ctx);
         queue.end();
         const errors = (await Array.fromAsync(queue)).filter(event => event.type === 'error');
@@ -126,11 +152,11 @@ describe('Bot candidate recovery', () => {
         expect(signals.errorStatus).toBe(status);
         expect(signals.usageLimit).toBe(status === 429 ? true : undefined);
         expect(isBotCandidateUnavailable({ ...signals, message })).toBe(available);
-        expect(modelGroupFailureScope({ ...signals, message })).toBe(exhausted ? exhaustedScope : settledScope);
+        expect(modelGroupFailureScope({ ...signals, message })).toBe(terminal === 'auto_retry_end' ? exhaustedScope : settledScope);
       } finally {
         disposePiTranslateContext(ctx);
       }
-    }
+    });
   });
 
   it.each([
