@@ -394,6 +394,39 @@ describe('persisted alignment', () => {
     expect(readModelGroupSessionBinding('session')?.pickedKey).toBe(targetKey);
   });
 
+  it('fences a pending scheduled alignment retarget and binding with the route guard', async () => {
+    const rawBaseline = JSON.stringify({
+      scopeId: 'schedule', agentKind: 'codex', providerId: from.providerId, model: from.model,
+      agentDeviceId: null, effort: null, fastMode: false,
+    });
+    const ports = (assertRouteCurrent: () => void, retargetScheduledBaseline: () => Promise<boolean>): RunModelGroupBeforeSendPorts => ({
+      readSession: async () => ({
+        ...row, providerId: to.providerId, model: to.model, contextTokens: 0, contextWindow: 128_000,
+        scheduledModelBaseline: rawBaseline, permissionMode: 'default',
+      }),
+      evaluateTurnRouting: vi.fn(async () => alignmentDecision()),
+      applySameEngineRoute: vi.fn(async () => ({ effectiveProviderId: to.providerId })),
+      performCrossSwitch: vi.fn(async () => ({ switched: false })),
+      commitRoutePick: vi.fn(),
+      retargetScheduledBaseline,
+      assertRouteCurrent,
+    });
+    prepare('guard-before');
+    let stale = true;
+    const blockedRetarget = vi.fn(async () => true);
+    await expect(runModelGroupBeforeSend(ports(() => { if (stale) throw new Error('stale'); }, blockedRetarget), 'guard-before', { scheduled: true }))
+      .resolves.toEqual({ switched: false });
+    expect(blockedRetarget).not.toHaveBeenCalled();
+    expect(readModelGroupSessionBinding('guard-before')?.pickedKey).toBe(fromKey);
+    prepare('guard-after');
+    stale = false;
+    const racingRetarget = vi.fn(async () => { stale = true; return true; });
+    await expect(runModelGroupBeforeSend(ports(() => { if (stale) throw new Error('stale'); }, racingRetarget), 'guard-after', { scheduled: true }))
+      .resolves.toEqual({ switched: false });
+    expect(racingRetarget).toHaveBeenCalled();
+    expect(readModelGroupSessionBinding('guard-after')?.pickedKey).toBe(fromKey);
+  });
+
   it('does not retarget a matching scheduled override when the route no longer allows the alignment target', async () => {
     prepare();
     const candidate = config.routes[0].candidates[1] as { off?: boolean };

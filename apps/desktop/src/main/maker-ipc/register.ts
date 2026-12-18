@@ -22082,7 +22082,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           const updated = await updateScheduledModelBaselineIfUnchanged(
             getDbClient(), sid, next, expectedBaseline,
           );
-          if (updated) await broadcastSessionRuntimeProjection(sid, undefined, { publishRowRoute: true });
+          if (updated) await broadcastSessionRuntimeProjection(sid, undefined, { publishRowRoute: true }).catch(() => undefined);
           return updated;
         },
         settleAppliedChoice: settleAppliedModelChoice,

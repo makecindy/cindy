@@ -1326,6 +1326,7 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
         describeCause: (cause, detail) => modelGroups.describeTurnSwitchCause(cause, detail),
         commitRoutePick: (decisionId) => modelGroups.commitTurnRoutePick(decisionId),
         runAsOwner: (work) => runOutsideDeviceLinkInvokeContext(work),
+        assertRouteCurrent: assertRoute,
       },
       sessionId,
       options,

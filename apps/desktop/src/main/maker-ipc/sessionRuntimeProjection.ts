@@ -375,7 +375,7 @@ export function createRetargetScheduledBaseline(ports: {
     if (!saved) return false;
     const next = retargetScheduledModelBaseline(saved, target, localAccountBindingSlot);
     const updated = await updateScheduledModelBaselineIfUnchanged(getDbClient(), sessionId, next, expectedBaseline);
-    if (updated) await ports.broadcastSessionRuntimeProjection(sessionId, undefined, { publishRowRoute: true });
+    if (updated) await ports.broadcastSessionRuntimeProjection(sessionId, undefined, { publishRowRoute: true }).catch(() => undefined);
     return updated;
   };
 }

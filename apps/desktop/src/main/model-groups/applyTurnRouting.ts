@@ -154,6 +154,7 @@ export interface RunModelGroupBeforeSendPorts {
   describeCause?(cause: ModelGroupTurnDecisionSwitch['cause'], detail?: ModelGroupTurnSwitchNoteDetail): string;
   commitRoutePick(decisionId: string): void;
   runAsOwner?<T>(work: () => Promise<T>): Promise<T>;
+  assertRouteCurrent?(): void;
 }
 
 const DEFAULT_CAUSE_LABELS: Record<ModelGroupTurnDecisionSwitch['cause'], string> = {
@@ -363,6 +364,7 @@ export async function runModelGroupBeforeSend(
       });
       if (validation.action !== 'switch' || validation.cause !== 'alignment') return { switched: false };
       if (options.signal?.aborted) return { switched: false };
+      ports.assertRouteCurrent?.();
       const release = claimModelGroupAlignment(sessionId, alignment);
       if (!release) return { switched: false };
       try {
@@ -374,6 +376,7 @@ export async function runModelGroupBeforeSend(
           ...(liveAccountId ? { accountId: liveAccountId } : {}),
         });
         if (!retargeted) return { switched: false };
+        ports.assertRouteCurrent?.();
         bindModelGroupSession(sessionId, binding.selection, alignment.targetKey, Date.now(), {
           completeAlignment: alignment,
           ...(binding.taskEffort ? { taskEffort: true, taskEffortLevel: binding.taskEffortLevel } : {}),
@@ -546,6 +549,7 @@ export async function runModelGroupBeforeSend(
       let routeCommitted = false;
       const commitRoute = () => {
         if (routeCommitted || modelChoiceCommit) return;
+        ports.assertRouteCurrent?.();
         routeCommitted = bindModelGroupSession(
           sessionId,
           switchDecision.selection,
