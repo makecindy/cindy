@@ -29,7 +29,14 @@ async function retire(root: string, scenario: string) {
 
 test('a retired desktop writer admits one owner on the original exclusive lease only', async t => {
   const root = realpathSync(mkdtempSync(join(tmpdir(), 'task-writer-')));
-  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const cleanup: Array<() => void> = [() => rmSync(root, { recursive: true, force: true })];
+  t.after(() => {
+    const errors: unknown[] = [];
+    for (const dispose of cleanup) {
+      try { dispose(); } catch (error) { errors.push(error); }
+    }
+    if (errors.length) throw new AggregateError(errors, 'Failed to retire plugin writer fixture');
+  });
   configureUserDataDir(root);
   commitVolatileAppSession('cloud', 'A', true);
   const nativeReceipt = process.platform === 'darwin';
@@ -41,12 +48,12 @@ test('a retired desktop writer admits one owner on the original exclusive lease 
     writePluginTaskConfig('plugin', { model: 'kept', permissionMode: 'ask' });
   }
   const db = new DatabaseSync(join(root, 'handover-reboot.sqlite'));
-  t.after(() => db.close());
+  cleanup.unshift(() => db.close());
   const occupancy = await acquireHostAdmission(root, {
     async verifyRetirement(profile) { assert.equal(profile, root); },
     async fenceDatabases(profile) { assert.equal(profile, root); },
   }, true);
-  t.after(() => occupancy.release());
+  cleanup.unshift(() => occupancy.release());
   const lease = occupancy.admission!;
   let valid = true;
   let owner = { dataOwnerId: 'A', ownerGeneration: 17 };

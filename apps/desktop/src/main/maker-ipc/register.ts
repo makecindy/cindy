@@ -19473,11 +19473,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 assertRequestCurrent();
                 if (snapshot !== getCurrentDbClientSnapshot()) throw new PluginTaskError('PERMISSION_DENIED', 'Account changed');
                 const args = {sessionId: task.taskId, mode};
-                const saved = await snapshot!.client.tx('bots.persistSessionPermission', args, undefined, assertRequestCurrent)
-                  .catch(error => {
-                    pluginWriteAccessGate.writer.markUncertain();
-                    throw error;
-                  });
+                const saved = await pluginWriteAccessGate.writer.persistPermission(assertRequestCurrent, preSend =>
+                  snapshot!.client.tx('bots.persistSessionPermission', args, undefined, preSend));
                 persisted = saved.updated;
                 if (!saved.updated) throw new PluginTaskError('TASK_NOT_FOUND', 'Task not found');
                 if (snapshot !== getCurrentDbClientSnapshot()) throw new PluginTaskError('PERMISSION_DENIED', 'Account changed');

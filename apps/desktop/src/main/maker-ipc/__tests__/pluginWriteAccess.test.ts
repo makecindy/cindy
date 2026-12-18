@@ -70,7 +70,12 @@ function fixture() {
  const messages = {id:'message-id',sessionId:'session-id',role:'role'}, sessions = {id:'session-id',activeTurnStartedAt:'started',lastTurnEndedAt:'ended'};
  const select = vi.fn(() => ({from:(table:unknown)=>({where:()=>({limit:async()=>table===messages ? (history.input ? [{id:'manual-input'}] : []) : [{startedAt:history.startedAt,endedAt:history.endedAt,permissionMode:history.permissionMode,planModeEnabled:history.planModeEnabled}]})})}));
  const drain = vi.fn(async()=>{});
- const epoch = { client: { tx: vi.fn(async (_name?: string, args?: {mode: string}) => {if(args) history.permissionMode=args.mode;return { updated: true };}), drizzle: {select} } };
+ const tx = vi.fn(async (_name?: string, args?: {mode: string}, _transfer?: unknown[], preSend?: () => void) => {
+   preSend?.();
+   if (args) history.permissionMode = args.mode;
+   return { updated: true };
+ });
+ const epoch = { client: { tx, drizzle: {select} } };
  ownership.current = epoch; let cold = false, runtimeMode = 'plan';
  const task = { taskId: 'task', revision: 1, status: 'active', permissionMode: 'plan' };
  const service = { get: vi.fn(async () => task), listRuns: vi.fn(async () => ({ items: [] })), completeOperation: vi.fn(async <T>(operation: () => Promise<T>) => operation()) };
@@ -654,4 +659,50 @@ it('waits for compensation after a concurrent desktop database write and never c
   lost.epoch.client.tx.mockRejectedValueOnce(new Error('reply lost'));
   await expect(lost.run()).rejects.toThrow('reply lost');
   await expect(lost.gate.writer.retire()).rejects.toThrow('HANDOVER_UNVERIFIED');
+});
+
+it.each(['retire', 'owner', 'install'] as const)('allows clean handover after %s refuses a queued grant before dispatch', async reason => {
+  const f = fixture();
+  const sent = vi.fn();
+  f.epoch.client.tx.mockImplementationOnce(async (_name, args, _transfer, preSend) => {
+    if (reason === 'retire') void f.gate.writer.retire();
+    if (reason === 'owner') f.changeOwner();
+    if (reason === 'install') f.identity('reinstalled');
+    preSend!();
+    sent(args);
+    return { updated: true };
+  });
+  await expect(f.run('auto')).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+  expect(sent).not.toHaveBeenCalled();
+  expect(f.epoch.client.tx).toHaveBeenCalledTimes(1);
+  expect(f.runtimeMode()).toBe('plan');
+  expect(f.write).not.toHaveBeenCalled();
+  await expect(f.gate.writer.retire()).resolves.toBeUndefined();
+});
+
+it('does not treat a rejection after dispatch as a local refusal with the same code', async () => {
+  const f = fixture();
+  f.epoch.client.tx.mockImplementationOnce(async (_name, args, _transfer, preSend) => {
+    preSend!();
+    f.history.permissionMode = args!.mode;
+    throw new PluginTaskError('PERMISSION_DENIED', 'acknowledgement lost');
+  });
+  await expect(f.run('auto')).rejects.toThrow('acknowledgement lost');
+  expect(f.history.permissionMode).toBe('auto');
+  expect(f.write).not.toHaveBeenCalled();
+  await expect(f.gate.writer.retire()).rejects.toThrow('HANDOVER_UNVERIFIED');
+});
+
+it('blocks handover when the database cannot revoke a persisted grant', async () => {
+  const f = fixture();
+  f.epoch.client.tx.mockImplementationOnce(async (_name, args, _transfer, preSend) => {
+    preSend!();
+    f.history.permissionMode = args!.mode;
+    f.identity('reinstalled');
+    return { updated: true };
+  }).mockResolvedValueOnce({ updated: false });
+  await expect(f.run('auto')).rejects.toMatchObject({ code: 'PERMISSION_DENIED' });
+  expect(f.epoch.client.tx.mock.calls.map(args => args[1]?.mode)).toEqual(['auto', 'plan']);
+  expect(f.write).not.toHaveBeenCalled();
+  await expect(f.gate.writer.retire()).rejects.toThrow('HANDOVER_UNVERIFIED');
 });

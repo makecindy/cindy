@@ -1,3 +1,5 @@
+import { DB_TRANSPORT_NOT_SENT } from '../localDb/client/DbTransport.js';
+
 export class PluginTaskWriter {
   private closing = false;
   private uncertain = false;
@@ -22,6 +24,27 @@ export class PluginTaskWriter {
       open = false;
       if (!--this.active) this.wake?.();
     };
+  }
+
+  async persistPermission<T>(assertCurrent: () => void, write: (preSend: () => void) => Promise<T>): Promise<T> {
+    let admitted = false;
+    let refusal: Error | undefined;
+    try {
+      return await write(() => {
+        try {
+          assertCurrent();
+          admitted = true;
+        } catch (error) {
+          if (error instanceof Error) refusal = error;
+          throw error;
+        }
+      });
+    } catch (error) {
+      const notSent = error instanceof Error && 'code' in error && error.code === DB_TRANSPORT_NOT_SENT;
+      const refusedHere = refusal !== undefined && refusal === error;
+      if (admitted || !(refusedHere || notSent)) this.markUncertain();
+      throw error;
+    }
   }
 
   markUncertain() {
