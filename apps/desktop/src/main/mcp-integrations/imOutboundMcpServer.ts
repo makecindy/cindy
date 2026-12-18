@@ -65,7 +65,7 @@ export const IM_CHANNEL_FORMATTING: Record<ImOutboundChannel, ImOutboundChannelF
     format: 'gfm_markdown',
     supports_tables: true,
     max_chars_per_message: 4096,
-    max_file_mb: 20,
+    max_file_mb: ATTACHMENT_LIMITS.telegram / (1024 * 1024),
     guidance:
       'Use standard GFM Markdown directly, including native Markdown tables (| Col | ... |), headings, bold/italic, links, and fenced code blocks. Both personal and official Telegram bots render native tables via sendRichMessage (with aligned monospace fallback). Do NOT rewrite tables into bullet lists.',
   },
@@ -73,7 +73,7 @@ export const IM_CHANNEL_FORMATTING: Record<ImOutboundChannel, ImOutboundChannelF
     format: 'feishu_card_markdown',
     supports_tables: true,
     max_chars_per_message: 10000,
-    max_file_mb: 20,
+    max_file_mb: ATTACHMENT_LIMITS.feishu / (1024 * 1024),
     guidance:
       'Use standard GFM Markdown including tables, headings, lists, links, and fenced code blocks (rendered via Feishu Markdown Card v2). Prefer concise tables (< 6 columns).',
   },
@@ -81,7 +81,7 @@ export const IM_CHANNEL_FORMATTING: Record<ImOutboundChannel, ImOutboundChannelF
     format: 'discord_markdown',
     supports_tables: false,
     max_chars_per_message: 2000,
-    max_file_mb: 8,
+    max_file_mb: ATTACHMENT_LIMITS.discord / (1024 * 1024),
     guidance:
       'Discord supports Markdown (bold, italic, links, headings, fenced code blocks) but does NOT render Markdown tables. Wrap tabular data in a ```text code block or use concise bullet lists. Long messages are chunked around 2000 chars.',
   },
@@ -89,7 +89,7 @@ export const IM_CHANNEL_FORMATTING: Record<ImOutboundChannel, ImOutboundChannelF
     format: 'slack_mrkdwn',
     supports_tables: false,
     max_chars_per_message: 4000,
-    max_file_mb: 20,
+    max_file_mb: ATTACHMENT_LIMITS.slack / (1024 * 1024),
     guidance:
       'Use Slack mrkdwn: *bold*, _italic_, ~strike~, <url|label>, `code`, ```code block```. Slack does NOT render Markdown tables; format tabular data inside a ``` code block or concise bullet points.',
   },
@@ -118,6 +118,12 @@ export const IM_CHANNEL_FORMATTING: Record<ImOutboundChannel, ImOutboundChannelF
       'WeChat sends plain text (raw Markdown symbols render literally). Avoid Markdown syntax and use clean line breaks and indentation.',
   },
 };
+
+export function officialChannelFormatting(channel: ImOutboundChannel, supportsUpload = false): ImOutboundChannelFormatting {
+  const formatting = IM_CHANNEL_FORMATTING[channel];
+  if (supportsUpload || (channel !== 'telegram' && channel !== 'feishu' && channel !== 'discord')) return formatting;
+  return { ...formatting, max_file_mb: channel === 'discord' ? 8 : 20 };
+}
 
 const CHANNEL_SET: ReadonlySet<string> = new Set(IM_OUTBOUND_CHANNELS);
 const TRANSPORT_SET: ReadonlySet<string> = new Set(IM_OUTBOUND_TRANSPORTS);
@@ -829,7 +835,13 @@ export function createImOutboundMcpServer(deps: ImOutboundMcpDeps): McpServer {
           );
         const channels = res.channels.map((entry) => ({
           ...entry,
-          formatting: entry.formatting ?? IM_CHANNEL_FORMATTING[entry.channel],
+          formatting: entry.formatting ?? (
+            entry.transport === 'official'
+              ? officialChannelFormatting(entry.channel)
+              : entry.channel === 'slack'
+                ? { ...IM_CHANNEL_FORMATTING.slack, max_file_mb: MAX_FILE_BYTES_DEFAULT / (1024 * 1024) }
+                : IM_CHANNEL_FORMATTING[entry.channel]
+          ),
         }));
         const peer = deps.peer && (!channel || channel === PEER_OUTBOUND_CHANNEL) && transport !== 'official'
           ? await deps.peer.list(query)

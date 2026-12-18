@@ -661,7 +661,7 @@
         "removeAria": "{{name}}님과의 공유 삭제",
         "expandAria": "{{name}}님의 모델별 사용량 펼치기",
         "collapseAria": "{{name}}님의 모델별 사용량 접기",
-        "empty": "아직 아무와도 공유하지 않았습니다. 공유 링크를 만들어 보내세요. 상대방이 요청하고 내가 승인하면 여기에 표시됩니다.",
+        "empty": "아직 공유한 사람이 없습니다. 공유 링크를 만들어 보내면 상대방이 링크를 열 때 바로 참여하며, 언제든 일시 중지하거나 제거할 수 있습니다.",
         "table": {
           "turns": "메시지",
           "input": "입력",
@@ -705,6 +705,11 @@
         "save": "메모 저장",
         "saving": "메모 저장 중…",
         "saveFailed": "메모를 저장할 수 없습니다"
+      },
+      "unusedLinks": {
+        "title": "사용하지 않은 공유 링크",
+        "createdAt": "{{time}} 생성",
+        "revoke": "취소"
       }
     },
     "toast": {
@@ -712,11 +717,12 @@
       "rejected": "{{name}}님의 요청을 거절했습니다. 링크는 더 이상 사용할 수 없습니다",
       "paused": "{{name}}님과의 공유를 일시 중지했습니다. 실행 중인 작업은 중지되었습니다",
       "resumed": "{{name}}님과의 공유를 재개했습니다",
-      "removed": "{{name}}님과의 공유를 삭제했습니다"
+      "removed": "{{name}}님과의 공유를 삭제했습니다",
+      "linkRevoked": "공유 링크를 취소했습니다. 더 이상 사용할 수 없습니다"
     },
     "link": {
       "title": "{{provider}} 공유 링크를 만들었습니다",
-      "description": "상대방에게 링크를 보내세요. 요청을 받아 승인하면 공유가 시작됩니다.",
+      "description": "링크를 보낸 뒤 이 창을 닫아도 됩니다. 상대방이 링크를 열면 바로 참여하며, 관리 화면에서 언제든 멤버를 일시 중지하거나 제거할 수 있습니다.",
       "fieldLabel": "공유 링크",
       "copy": "링크 복사",
       "copied": "복사됨",
@@ -725,10 +731,15 @@
       "expired": "만료됨",
       "regenerateHint": "만료되면 새로 만들 수 있습니다",
       "generating": "링크를 만드는 중…",
-      "back": "관리 페이지로 돌아가기",
+      "back": "완료",
       "regenerate": "링크 다시 만들기",
       "regenerated": "새 링크를 만들었습니다",
-      "copyFailed": "링크를 복사하지 못했습니다. 직접 선택해서 복사하세요"
+      "copyFailed": "링크를 복사하지 못했습니다. 직접 선택해서 복사하세요",
+      "validFor24Hours": "24시간 동안 유효",
+      "expiresInHours": "{{hours}}시간 후 만료",
+      "expiresInHoursMinutes": "{{hours}}시간 {{minutes}}분 후 만료",
+      "revokedStatus": "취소됨 · 사용 불가",
+      "currentBadge": "현재"
     },
     "pairing": {
       "label": "페어링 코드",
@@ -757,9 +768,9 @@
       "factFilesDetail": "내 작업 권한이 그대로 적용됩니다",
       "factPrivacy": "채팅 내용과 Agent가 읽은 파일 내용은 {{name}}님의 컴퓨터를 거쳐, 실제로 작업을 실행하는 컴퓨터에 저장됩니다",
       "factPrivacyDetail": "{{name}}님과 동의가 필요한 다른 컴퓨터 소유자에게는 내 닉네임과 프로필 사진만 표시됩니다",
-      "factApproval": "요청을 보낸 뒤 {{name}}님이 승인해야 적용됩니다",
-      "factApprovalDetail": "{{name}}님은 언제든지 이 공유를 일시 중지하거나 삭제할 수 있습니다",
-      "send": "요청 보내기",
+      "factApproval": "수락하면 승인 대기 없이 바로 참여합니다",
+      "factApprovalDetail": "{{name}} 님은 언제든 이 공유를 일시 중지하거나 제거할 수 있습니다",
+      "send": "공유 수락",
       "cancel": "취소",
       "waitTitle": "{{name}}님의 승인을 기다리는 중…",
       "waitTitleGeneric": "승인을 기다리는 중…",
@@ -768,15 +779,15 @@
       "close": "창 닫기",
       "withdraw": "요청 철회",
       "withdrawn": "요청을 철회했습니다. 링크는 더 이상 사용할 수 없습니다",
-      "doneTitle": "{{name}}님이 {{provider}} 공유를 승인했습니다",
-      "doneTitleGeneric": "공유가 승인되었습니다",
+      "doneTitle": "{{name}} 님의 {{provider}} 공유에 참여했습니다",
+      "doneTitleGeneric": "공유가 추가되었습니다",
       "doneDescription": "모델 목록의 원격 제공자에서 ‘{{label}}’을(를) 찾을 수 있습니다.",
       "doneDescriptionGeneric": "모델 목록의 원격 제공자에서 찾을 수 있습니다.",
       "newTask": "새 작업",
       "later": "나중에",
       "usedTitle": "이 공유 링크는 더 이상 사용할 수 없습니다",
-      "usedDescription": "공유 링크는 한 번만 사용할 수 있고 만든 뒤 5분 동안 유효합니다. 이 링크는 이미 사용되었거나 만료되었습니다. {{name}}님에게 새 링크를 요청하세요.",
-      "usedDescriptionGeneric": "공유 링크는 한 번만 사용할 수 있고 만든 뒤 5분 동안 유효합니다. 이 링크는 이미 사용되었거나 만료되었습니다. 공유한 사람에게 새 링크를 요청하세요.",
+      "usedDescription": "공유 링크는 한 번만 사용할 수 있으며 생성 후 24시간 동안 유효합니다. 이미 사용되었거나 취소 또는 만료되었을 수 있으니 {{name}} 님에게 새 링크를 요청하세요.",
+      "usedDescriptionGeneric": "공유 링크는 한 번만 사용할 수 있으며 생성 후 24시간 동안 유효합니다. 이미 사용되었거나 취소 또는 만료되었을 수 있으니 공유한 사람에게 새 링크를 요청하세요.",
       "selfTitle": "내 제공자입니다",
       "selfDescription": "내 다른 컴퓨터에서 바로 사용할 수 있으므로 요청할 필요가 없습니다.",
       "memberTitle": "이미 이 공유를 사용하고 있습니다",
@@ -817,7 +828,7 @@
       "left": "{{name}}님이 공유한 {{provider}}에서 나갔습니다",
       "pasteDialog": {
         "title": "공유 링크 입력",
-        "description": "받은 제공자 공유 링크를 붙여넣으세요. 내용을 확인한 뒤 요청할지 결정할 수 있습니다.",
+        "description": "받은 제공자 공유 링크를 여기에 붙여넣으세요. 세부 정보를 확인한 뒤 수락할지 결정할 수 있습니다.",
         "label": "공유 링크",
         "placeholder": "여기에 링크 붙여넣기",
         "empty": "먼저 공유 링크를 붙여넣으세요",
@@ -1484,6 +1495,8 @@
     "privacyActive": "프라이버시 화면이 켜져 있습니다. 컴퓨터 앞에서 누군가 클릭하거나 키를 누르면 연결을 끊을지 먼저 묻습니다.",
     "privacyStarting": "개인정보 보호 화면을 켜는 중",
     "privacyStartFailed": "모든 화면이 가려졌는지 확인할 수 없어 연결을 중단했습니다. 원격 컴퓨터의 버전과 권한을 확인하세요.",
+    "privacyStartUnsupported": "이 컴퓨터는 연결 전 프라이버시 화면 자동 켜기를 아직 지원하지 않아 연결을 중단했습니다.",
+    "privacyConnectWithoutHint": "현장 화면을 가려야 하면 연결을 끊은 상태로 두세요. 프라이버시 화면 없이 연결하면 원격 컴퓨터 화면이 현장에서 보이게 됩니다.",
     "privacyStartTimeout": "개인정보 보호 화면 확인 시간이 초과되어 연결을 중단했습니다.",
     "connectWithoutPrivacy": "개인정보 보호 화면을 끄고 연결",
     "privacyFailed": "프라이버시 화면을 켜지 못했습니다. 컴퓨터 화면이 여전히 보일 수 있습니다.",
@@ -1603,7 +1616,7 @@
     "REMOTE_AGENT_DEVICE_UNREACHABLE": "모델이 전환되지 않았습니다. Agent를 실행할 컴퓨터에 연결할 수 없습니다. 온라인 상태이고 원격 제어를 허용하는지 확인한 뒤 다시 시도하세요.",
     "REMOTE_AGENT_MODEL_UNAVAILABLE": "모델이 전환되지 않았습니다. 그 컴퓨터에 이 모델이 없거나, 이 제공자의 “원격 사용 허용”이 켜져 있지 않습니다. 다른 모델을 선택하세요.",
     "PROVIDER_SHARE_LINK_USED": "이 공유 링크는 이미 사용되었습니다. 링크는 한 번만 사용할 수 있으니 공유한 사람에게 새 링크를 요청하세요.",
-    "PROVIDER_SHARE_LINK_EXPIRED": "이 공유 링크는 만료되었습니다. 링크는 만든 뒤 5분 동안만 유효하니 공유한 사람에게 새 링크를 요청하세요.",
+    "PROVIDER_SHARE_LINK_EXPIRED": "이 공유 링크는 만료되었습니다. 링크는 만든 뒤 24시간 동안 유효하니 공유한 사람에게 새 링크를 요청하세요.",
     "PROVIDER_SHARE_SELF": "내 제공자입니다. 내 다른 컴퓨터에서 바로 사용할 수 있습니다.",
     "PROVIDER_SHARE_ALREADY_MEMBER": "이미 이 공유를 사용하고 있습니다. 다시 요청할 필요가 없습니다.",
     "PROVIDER_SHARE_IDENTITY_INVALID": "계정을 확인할 수 없습니다. 다시 로그인한 뒤 시도하세요.",
@@ -2587,6 +2600,10 @@
           "mark": "Cindy 심볼"
         }
       },
+      "liveView": {
+        "label": "라이브 방송 창",
+        "hint": "읽기 전용 창에 사이드바와 보내지 않은 초안을 포함한 현재 화면이 그대로 표시됩니다. 방송 전에 개인 정보가 보이지 않는지 확인하세요."
+      },
       "sidebarAndPanels": "사이드바 및 패널",
       "themeLabel": "테마",
       "createTheme": {
@@ -3224,6 +3241,18 @@
       "description": "앱 및 통합된 Agent의 런타임 버전입니다.",
       "appVersionLabel": "앱 버전",
       "desktopClientVersionLabel": "데스크톱 클라이언트 버전",
+      "checkForUpdates": {
+        "button": "업데이트 확인",
+        "checking": "확인 중…",
+        "downloading": "백그라운드 다운로드 중",
+        "downloadingProgress": "다운로드 중 {{progress}}%",
+        "ready": "업데이트 준비 완료",
+        "tooltip": "새 버전이 있는지 바로 확인",
+        "downloadingTooltip": "새 버전을 백그라운드에서 다운로드하고 있습니다. 완료 후 메인 화면에서 재시작해 적용할 수 있습니다",
+        "downloadingTooltipVersion": "새 버전 {{version}}을 백그라운드에서 다운로드하고 있습니다. 완료 후 메인 화면에서 재시작해 적용할 수 있습니다",
+        "readyTooltip": "업데이트가 준비되었습니다. 메인 화면에서 재시작해 적용할 수 있습니다",
+        "readyTooltipVersion": "새 버전 {{version}}이 준비되었습니다. 메인 화면에서 재시작해 적용할 수 있습니다"
+      },
       "hostVersionLabel": "백그라운드 서비스의 {{name}} 버전",
       "hostHarnessUpdateUnavailable": "Cindy 백그라운드 서비스가 엔진을 업데이트합니다. 이 버전에서는 데스크톱에서 업데이트할 수 없습니다.",
       "claudeCodeVersionLabel": "Claude Code 버전",
@@ -12748,8 +12777,10 @@
     },
     "updateCheckToast": {
       "alreadyLatest": "이미 최신 버전입니다",
-      "downloading": "새 버전을 다운로드하는 중입니다. 잠시만 기다려 주세요…",
-      "ready": "새 버전 준비 완료 — 사이드바를 클릭해 업데이트 완료",
+      "downloading": "새 버전을 찾았습니다. 백그라운드에서 다운로드 중이며 완료 후 메인 화면에서 재시작해 업데이트할 수 있습니다.",
+      "downloadingVersion": "새 버전 {{version}}을 찾았습니다. 백그라운드에서 다운로드 중이며 완료 후 메인 화면에서 재시작해 업데이트할 수 있습니다.",
+      "ready": "새 버전이 준비되었습니다. 메인 화면에서 재시작해 업데이트할 수 있습니다.",
+      "readyVersion": "새 버전 {{version}}이 준비되었습니다. 메인 화면에서 재시작해 업데이트할 수 있습니다.",
       "manifestFailed": "업데이트 확인 실패, 네트워크를 확인하세요",
       "downloadFailed": "새 버전 다운로드 실패, 나중에 다시 시도하세요",
       "manualDownload": "앱에서 다운로드한 뒤 재시작할 때를 선택하세요. 시스템 .deb 설치에만 시스템 비밀번호가 필요합니다."
@@ -17906,7 +17937,9 @@
       "holdAction": "전송 일시 정지",
       "releaseHoldAction": "전송 다시 시작",
       "heldRowLabel": "이 메시지부터 일시 정지",
-      "heldHint": "이 메시지와 뒤의 메시지는 보내지 않고, 진행 중인 작업은 그대로 완료됩니다."
+      "heldHint": "이 메시지와 뒤의 메시지는 보내지 않고, 진행 중인 작업은 그대로 완료됩니다.",
+      "heldStatus": "일시 정지됨",
+      "heldMessageHint": "이 메시지만 보내지 않고, 다른 메시지는 순서대로 보냅니다."
     },
     "newChatView": {
       "missing": {
@@ -18864,11 +18897,7 @@
       "aria": "질문 탐색",
       "jumpAria": "{{index}}번째 질문으로 이동: {{preview}}",
       "attachmentOnly_one": "첨부파일 {{count}}개",
-      "attachmentOnly_other": "첨부파일 {{count}}개",
-      "hiddenEarlierOwn_one": "이전 내 질문 {{count}}개",
-      "hiddenEarlierOwn_other": "이전 내 질문 {{count}}개",
-      "hiddenEarlier_one": "이전 질문 {{count}}개",
-      "hiddenEarlier_other": "이전 질문 {{count}}개"
+      "attachmentOnly_other": "첨부파일 {{count}}개"
     },
     "messageActionBar": {
       "copy": "메시지 복사",
@@ -19044,6 +19073,7 @@
       "gatewayProxyTokenInvalid": "Cindy AI 자격 증명이 더 이상 유효하지 않습니다. 다시 시도를 클릭하세요. 반복되면 로그아웃 후 다시 로그인하세요",
       "gatewayProxyTokenInvalidNoRetry": "Cindy AI 자격 증명이 더 이상 유효하지 않습니다. 반복되면 로그아웃 후 다시 로그인하세요",
       "modelAccessDenied": "현재 모델 프로바이더 계정에 이 모델에 대한 접근 권한이 없습니다. 모델을 전환하거나 접근 권한을 확인하세요.",
+      "claudeRefusalFallbackUnavailable": "안전 정책으로 인해 원래 모델의 응답이 차단되었습니다. Claude Code가 다시 시도했지만 이 프로바이더에서 대체 모델을 사용할 수 없었습니다.",
       "providerSafetyRefusal": "모델 프로바이더의 안전 정책으로 이번 응답이 차단되었습니다. 요청 내용을 조정하거나 다른 모델로 바꿔 다시 시도하세요.",
       "switchModelAndRetry": "모델 변경 후 재시도",
       "switchModelAndRetryTitle": "다른 모델을 선택해 이번 차례를 다시 시도",

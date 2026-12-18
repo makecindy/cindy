@@ -191,6 +191,7 @@ export interface PiTranslateContext {
   pendingPlans: Map<string, unknown>;
   pendingWorkerDispatches: Set<string>;
   workerDispatched: boolean;
+  worktreeRequest?: StartSessionOptions['imProjectQuery'];
   activeCompaction: { generation: number; background: boolean; model?: string } | null;
 }
 
@@ -393,6 +394,7 @@ export function pushPiTerminal(queue: AsyncQueue<AgentEvent>, ctx: PiTranslateCo
 function settlePiRun(ctx: PiTranslateContext): void {
   ctx.pendingPlans.clear();
   ctx.turnSettled = true;
+  ctx.worktreeRequest = undefined;
   ctx.isStreaming = false;
   ctx.pendingModelRequest = undefined;
   ctx.pendingPriceVariants = [];
@@ -420,6 +422,7 @@ export function disposePiTranslateContext(ctx: PiTranslateContext): void {
   ctx.pendingPlans.clear();
   ctx.pendingWorkerDispatches.clear();
   ctx.workerDispatched = false;
+  ctx.worktreeRequest = undefined;
 }
 
 function samplePiGenerationHeartbeat(ctx: PiTranslateContext, now = Date.now()): void {
@@ -993,6 +996,7 @@ function translatePiEventInternal(
       ctx.toolNamesByCallId.clear();
       ctx.pendingWorkerDispatches.clear();
       ctx.workerDispatched = false;
+      ctx.worktreeRequest = undefined;
       ctx.streamStopTokenByIndex.clear();
       ctx.streamPhase = null;
       if (!ctx.turnStartPhraseActive) pushPiPhaseStatus(queue, ctx, PI_STATUS_THINKING);
@@ -1335,6 +1339,8 @@ function translatePiEventInternal(
 
     case 'agent_settled': {
       if (ctx.turnSettled) return;
+      const request = ctx.worktreeRequest;
+      const worktreeRequested = request?.requested && request.snapshot && !request.snapshot.activated;
       settlePiRun(ctx);
       const calibratedElapsedMs = ctx.tokenSpeed.snapshot()?.elapsedMs;
       const generationTrace = ctx.tokenSpeed.trace();
@@ -1398,6 +1404,7 @@ function translatePiEventInternal(
       }
       const silentStop = outcome === 'completed'
         && !ctx.workerDispatched
+        && !worktreeRequested
         && !hostAbortRequested
         && !safetyRefusalStopped
         && pendingAssistantError === null

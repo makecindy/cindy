@@ -296,6 +296,7 @@ export interface OfficialImProviderAvailability {
   bound: boolean;
   serverSupportsOutbound: boolean;
   serverSupportsOutboundV2: boolean;
+  serverSupportsAttachmentUpload?: boolean;
   bindings: Array<{
     bindingId: string;
     principalId: string;
@@ -3501,6 +3502,7 @@ export function createHookControlManager(deps: HookControlManagerDeps): HookCont
           connected,
           bound: enabled && bindings.length > 0,
           serverSupportsOutbound: connected && laneNegotiated(lane, HOOK_FEATURE_IM_OUTBOUND),
+          serverSupportsAttachmentUpload: connected && !!lane.transport && !!uploadFor(lane, lane.transport),
           serverSupportsOutboundV2: connected && laneNegotiated(lane, HOOK_FEATURE_IM_OUTBOUND_V2),
           bindings,
         };

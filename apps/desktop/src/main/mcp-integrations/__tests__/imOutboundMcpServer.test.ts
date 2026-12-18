@@ -16,6 +16,7 @@ import {
   encodeImTargetId,
   evaluateImOutboundCallerPolicy,
   IM_CHANNEL_FORMATTING,
+  officialChannelFormatting,
   ImOutboundError,
   inferMimeType,
   parseImTargetId,
@@ -506,6 +507,31 @@ describe('cindy_im MCP server (v2 full surface)', () => {
     return { call, client, adapter, authorizeFile, invalidate: () => { valid = false; } };
   }
 
+  it('reports send_file limits in MiB for adapter and fallback formatting', async () => {
+    const h = await createHarness({
+      adapter: {
+        listTargets: async () => ({
+          targets: [],
+          channels: [
+            { channel: 'feishu', transport: 'personal', available: true, formatting: IM_CHANNEL_FORMATTING.feishu },
+            { channel: 'feishu', transport: 'official', available: true },
+            { channel: 'telegram', transport: 'official', available: true },
+            { channel: 'discord', transport: 'official', available: true },
+            { channel: 'feishu', transport: 'official', available: true, formatting: officialChannelFormatting('feishu', true) },
+            { channel: 'telegram', transport: 'official', available: true, formatting: officialChannelFormatting('telegram', true) },
+            { channel: 'discord', transport: 'official', available: true, formatting: officialChannelFormatting('discord', true) },
+            { channel: 'discord', transport: 'personal', available: true },
+            { channel: 'slack', transport: 'official', available: true },
+            { channel: 'slack', transport: 'personal', available: true },
+          ],
+        }),
+      },
+    });
+    const { body } = await h.call('list_targets');
+    expect(body.channels.map((entry: { formatting: { max_file_mb: number } }) => entry.formatting.max_file_mb))
+      .toEqual([30, 20, 20, 8, 30, 50, 20, 20, 1_000_000_000 / (1024 * 1024), 20]);
+  });
+
   it('registers all 9 tools, attaches per-channel formatting guidance, and handles v2 operations', async () => {
     const h = await createHarness();
     const { tools } = await h.client.listTools();
@@ -525,7 +551,7 @@ describe('cindy_im MCP server (v2 full surface)', () => {
     expect(listed.isError).toBe(false);
     expect(listed.body.targets).toHaveLength(1);
     expect(listed.body.targets[0].capabilities.sendPoll).toBe(true);
-    expect(listed.body.channels[0].formatting).toEqual(IM_CHANNEL_FORMATTING.telegram);
+    expect(listed.body.channels[0].formatting).toEqual({ ...IM_CHANNEL_FORMATTING.telegram, max_file_mb: 20 });
     expect(listed.body.channels[0].formatting.supports_tables).toBe(true);
 
     const targetId = 'official:telegram:bind-1:group:-100888';
