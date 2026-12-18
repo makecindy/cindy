@@ -12653,6 +12653,10 @@
   },
   "usageHistory": {
     "recap": {
+      "oneDay": "Ein Tag mit Cindy",
+      "fewDays": "Tage mit Cindy",
+      "footprints": "Unsere Spuren",
+      "scrubDays": "Datum für die Tagesnutzung auswählen",
       "details": "Details",
       "poster": "Poster kopieren",
       "scrub": {

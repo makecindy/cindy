@@ -12590,6 +12590,10 @@
   },
   "usageHistory": {
     "recap": {
+      "oneDay": "Cindy와 함께한 하루",
+      "fewDays": "Cindy와 함께한 날들",
+      "footprints": "함께 남긴 발자국",
+      "scrubDays": "날짜를 선택해 사용량 보기",
       "details": "상세",
       "poster": "포스터 복사",
       "scrub": {

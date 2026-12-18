@@ -8,6 +8,8 @@ export default {
   cases: {
     default: { about: 'Scroll rankings, inspect a date and keep it when switching themes' },
     'first-day': { about: 'One active day, one long model name, no timeline or empty slots' },
+    'three-days': { about: 'Three dates months apart, two models and no empty days' },
+    'dates-only': { about: 'Only daily totals without model names' },
     summary: { about: 'Partial history without daily model breakdown and a landscape poster' },
   },
   async ready(page) {
@@ -41,6 +43,36 @@ export default {
       await (await key('vinyl')).click();
       await ready();
       await ui.capture('album');
+      return;
+    }
+    if (ui.case === 'three-days' || ui.case === 'dates-only') {
+      const summary = ui.case === 'dates-only';
+      await chapter(summary ? 2 : 3).click();
+      const dates = dialog.getByRole('slider');
+      assert.equal(await dates.getAttribute('aria-valuemax'), '2');
+      await dates.press('Home');
+      assert.match(await dates.getAttribute('aria-valuetext'), /2026-01-01/);
+      await dates.press('ArrowRight');
+      assert.match(await dates.getAttribute('aria-valuetext'), /2026-05-02/);
+      await (await key('train')).click();
+      await ready();
+      await ui.capture('stamps');
+      const frame = dialog.getByRole('group').locator('canvas');
+      const box = await frame.boundingBox();
+      await frame.click({ position: { x: box.width * 0.8, y: box.height * 0.64 } });
+      assert.match(await dates.getAttribute('aria-valuetext'), /2026-09-03/);
+      if (summary) assert.equal(await (await key('details')).count(), 0);
+      else {
+        await (await key('details')).click();
+        const rows = page.getByRole('listitem');
+        await rows.first().waitFor();
+        assert.equal(await rows.count(), 2);
+        await page.keyboard.press('Escape');
+      }
+      await (await key('landscape')).click();
+      await ready();
+      await chapter(summary ? 3 : 4).click();
+      await ui.capture('keepsake');
       return;
     }
     if (ui.case === 'summary') {

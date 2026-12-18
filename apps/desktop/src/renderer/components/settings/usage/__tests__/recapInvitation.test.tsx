@@ -17,7 +17,10 @@ const state = vi.hoisted(() => ({
   noGpu: false,
   detailed: false,
 }));
-vi.mock('@/hooks/useWindowVisible', () => ({ useVisibleNow: () => state.now, useWindowShown: () => true }));
+vi.mock('@/hooks/useWindowVisible', () => ({
+  useVisibleNow: () => state.now,
+  useWindowShown: () => true,
+}));
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     t: (key: string, params?: { year?: number }) => key + (params?.year ?? ''),
@@ -43,10 +46,10 @@ vi.mock('@/hooks/useUsageHistory', () => ({
         modelDaily: state.detailed
           ? [
               ...Array.from({ length: 10 }, (_, i) => ({
-                day: '2026-12-18',
+                day: '2026-12-' + (10 + i),
                 model: 'test-' + i,
                 tokens: 90,
-                agentKind: 'codex',
+                agentKind: i % 2 ? 'pi' : 'codex',
               })),
               { day: '2027-01-01', model: 'test', tokens: 100, agentKind: 'codex' },
             ]
@@ -54,7 +57,9 @@ vi.mock('@/hooks/useUsageHistory', () => ({
         days: state.empty
           ? []
           : [
-              { day: '2026-12-18', tokens: request.device === 'all' ? 900 : 100 },
+              ...(state.detailed
+                ? Array.from({ length: 10 }, (_, i) => ({ day: '2026-12-' + (10 + i), tokens: 90 }))
+                : [{ day: '2026-12-18', tokens: request.device === 'all' ? 900 : 100 }]),
               { day: '2027-01-01', tokens: 100 },
             ],
       },
@@ -119,7 +124,7 @@ it('opens the invited year even after a January session, and remembers opening f
   fireEvent.click(await screen.findByText(invitation));
   expect(screen.getByRole('heading').textContent).toBe('usageHistory.recap.watch2026');
   await waitForPreview();
-  fireEvent.click(screen.getByLabelText('5 · usageHistory.recap.title'));
+  fireEvent.click(screen.getByLabelText('2 · usageHistory.recap.oneDay'));
   expect(screen.getByRole('dialog').textContent).toContain('900 tokens');
   fireEvent.click(screen.getByRole('button', { name: 'titleBar.close' }));
   await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull());

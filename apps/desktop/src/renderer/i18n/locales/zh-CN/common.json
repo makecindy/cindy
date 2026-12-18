@@ -12590,6 +12590,10 @@
   },
   "usageHistory": {
     "recap": {
+      "oneDay": "和 Cindy 的这一天",
+      "fewDays": "和 Cindy 的这几天",
+      "footprints": "一起留下的足迹",
+      "scrubDays": "点按日期，查看当天用量",
       "details": "明细",
       "poster": "复制年度海报",
       "scrub": {

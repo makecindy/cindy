@@ -12590,6 +12590,10 @@
   },
   "usageHistory": {
     "recap": {
+      "oneDay": "與 Cindy 共此日",
+      "fewDays": "與 Cindy 共數日",
+      "footprints": "同行之跡",
+      "scrubDays": "按日觀其用量",
       "details": "詳目",
       "poster": "複製年報圖",
       "scrub": {

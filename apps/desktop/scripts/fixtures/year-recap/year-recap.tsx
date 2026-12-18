@@ -5,14 +5,15 @@ import type { UsageHistoryPayload } from '../../../src/renderer/hooks/useUsageHi
 import { zeroUsageMoney } from '../../../src/shared/regionalMoney';
 
 function sample(preset: string): UsageHistoryPayload {
-  const simple = preset === 'summary';
+  const sparse = preset === 'three-days' || preset === 'dates-only';
+  const simple = preset === 'summary' || preset === 'dates-only';
   const solo = preset === 'first-day';
   const money = zeroUsageMoney();
   const modelDaily: UsageHistoryPayload['modelDaily'] = [];
-  const days = Array.from({ length: solo ? 1 : 84 }, (_, i) => {
-    const day = new Date(Date.UTC(2026, 6, i + 1)).toISOString().slice(0, 10);
+  const days = Array.from({ length: solo ? 1 : sparse ? 3 : 84 }, (_, i) => {
+    const day = new Date(Date.UTC(2026, sparse ? i * 4 : 6, i + 1)).toISOString().slice(0, 10);
     let tokens = 0;
-    for (let j = 0; j < (solo ? 1 : 13); j++) {
+    for (let j = 0; j < (solo ? 1 : sparse ? 2 : 13); j++) {
       const n = Math.round((2000000 * (1 + Math.sin(i / 5 + j * 2))) / (j + 1));
       tokens += n;
       if (!simple)
@@ -20,7 +21,7 @@ function sample(preset: string): UsageHistoryPayload {
           day,
           model: 'test-' + j,
           modelLabel: solo ? 'Example Multilingual Long Context Pro 12.4' : 'Model ' + (j + 1),
-          agentKind: (['codex', 'claude-code', 'pi'] as const)[j % 3],
+          agentKind: sparse ? 'codex' : (['codex', 'claude-code', 'pi'] as const)[j % 3],
           tokens: n,
           money,
           apiMoney: money,
@@ -33,7 +34,7 @@ function sample(preset: string): UsageHistoryPayload {
     days,
     modelDaily,
     models: [],
-    activeComputersByYear: { 2026: solo ? 1 : 3 },
+    activeComputersByYear: { 2026: solo || sparse ? 1 : 3 },
     generatedAt: Date.UTC(2026, 10, 1),
     todayKey: solo ? '2026-07-01' : '2026-11-01',
     stale: simple,

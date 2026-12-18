@@ -331,7 +331,10 @@ export function drawPoster(b: Brush, scene: RecapScene, pair: string, ms: number
   );
   countAndUnit(b, scene.value, content, C, pass ? 132 : 128);
   if (!disco && !book && theme !== 'orbit') rect(L + inset, 146, content, 1, line);
-  const step = content / 3;
+  if (!scene.stats?.length) {
+    type(scene.note, C, 182, 21, 660, paper, content, center);
+  }
+  const step = content / (scene.stats?.length || 1);
   scene.stats?.forEach(([label, value], i) => {
     const x = L + inset + step * (i + 0.5);
     c.save();
@@ -343,7 +346,7 @@ export function drawPoster(b: Brush, scene: RecapScene, pair: string, ms: number
     type(label, x, 193, 12, 580, pass ? muted : paper, step - 7, center);
     c.restore();
   });
-  if (theme === 'story' || disco || theme === 'pulse') {
+  if (pair && (theme === 'story' || disco || theme === 'pulse')) {
     const fill = theme === 'story' ? accent : paper;
     c.font = '700 15px ' + grotesk;
     const width = Math.min(W, c.measureText(pair).width + 35);

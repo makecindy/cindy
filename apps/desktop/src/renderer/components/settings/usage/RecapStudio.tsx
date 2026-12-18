@@ -171,7 +171,9 @@ export default function RecapStudio({
     [pageStart, page, scenes],
   );
   const scene = scenes[page];
-  const timeline = scene.chapter?.kind === 'timeline' ? data.story?.timeline : undefined;
+  const visits = scene.chapter?.visits;
+  const series = scene.chapter?.kind === 'timeline' ? (visits ?? data.story) : undefined;
+  const timeline = series?.timeline;
   const modelTimes = scene.chapter?.kind === 'models' ? data.story?.modelRoll.times : undefined;
   const roll = useMemo(() => rankTimes(theme, modelTimes), [theme, modelTimes]);
   const drag = useRef<{ id: number; move: NonNullable<ReturnType<typeof startScrub>> } | null>(null);
@@ -183,16 +185,21 @@ export default function RecapStudio({
     coverRevision.current++;
     setCopied('ready');
   }, [data, theme, narrow]);
-  const seekTimes = roll ?? (timeline && data.story?.dayTimes);
+  const seekTimes = roll ?? series?.dayTimes;
   const index = Math.min(positionIndex, (seekTimes?.length ?? 1) - 1);
   const selectedPeriod = timeline?.[index];
   const first = index * columns(theme);
   const visibleModels = roll ? data.story?.models.slice(first, first + MODEL_ROWS) : undefined;
-  const hint = seekTimes ? t('usageHistory.recap.scrub.' + (roll ? 'models' : theme)) : undefined;
+  const hint = visits
+    ? t('usageHistory.recap.scrubDays')
+    : seekTimes
+      ? t('usageHistory.recap.scrub.' + (roll ? 'models' : theme))
+      : undefined;
   const positionLabel = selectedPeriod
     ? [
-        selectedPeriod.from,
-        selectedPeriod.to,
+        ...(visits
+          ? [selectedPeriod.to, selectedPeriod.tokens.toLocaleString(i18n.language) + ' tokens']
+          : [selectedPeriod.from, selectedPeriod.to]),
         ...selectedPeriod.top.map(
           ({ model, rank }) =>
             rank +
@@ -423,7 +430,7 @@ export default function RecapStudio({
       return;
     }
     const anchor = point(event);
-    const move = startScrub(theme, timeline, seekTimes.length, narrow ? 400 : 496, index, anchor);
+    const move = startScrub(theme, timeline, seekTimes.length, narrow ? 400 : 496, index, anchor, !!visits);
     if (!move) {
       togglePlayback();
       return;

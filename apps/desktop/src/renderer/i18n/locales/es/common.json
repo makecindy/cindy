@@ -12755,6 +12755,10 @@
   },
   "usageHistory": {
     "recap": {
+      "oneDay": "Un día con Cindy",
+      "fewDays": "Días con Cindy",
+      "footprints": "Nuestras huellas",
+      "scrubDays": "Elige una fecha para ver el uso",
       "details": "Detalles",
       "poster": "Copiar póster",
       "scrub": {

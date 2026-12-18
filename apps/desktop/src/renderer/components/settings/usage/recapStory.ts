@@ -28,6 +28,7 @@ const add = (map: Rollup, id: string, n: number) => map.set(id, (map.get(id) ?? 
 const rank = (map: Rollup) => [...map.entries()].sort(([a, n], [b, m]) => m - n || a.localeCompare(b));
 const iso = (at: number) => new Date(at).toISOString().slice(0, 10);
 const dayMs = 86400000;
+const postcardDays = 7;
 const publicName = (str?: string) =>
   str && /^[\p{L}\d][\p{L}\d ._()+:-]{0,46}$/u.test(str) && !/[a-f0-9]{16}/i.test(str) ? str : undefined;
 
@@ -162,6 +163,13 @@ export function analyzeYear(
       tokens: comboTokens,
     },
     periods,
+    visits:
+      data.days.length <= postcardDays
+        ? data.days.map(({ day }) => {
+            const at = (Date.parse(day) - first) / dayMs;
+            return snapshot(at, at);
+          })
+        : undefined,
     timeline,
     modelRoll,
     dayTimes: planDayTimes(timeline, modelRoll.durationMs),
@@ -268,6 +276,10 @@ export function cursorPosition(times: number[], elapsed: number) {
   return Math.round(timelinePosition(times, elapsed));
 }
 export const storyKeys = [
+  'oneDay',
+  'fewDays',
+  'footprints',
+  'scrubDays',
   'lead',
   'weeks',
   'report',
@@ -297,6 +309,7 @@ export type StoryPage = {
   durationMs?: number;
   startMs: number;
   totalMs?: number;
+  visits?: Pick<Story, 'timeline' | 'dayTimes'>;
   previousKind?: StoryPage['kind'];
 };
 export function storyFrames(
@@ -306,8 +319,8 @@ export function storyFrames(
   language: string,
 ): RecapScene[] {
   const story = data.story;
-  if (!story) return base;
-  const { models, engines, combo, dayTimes, daily, computers, connections } = story;
+  const short = data.days.length <= postcardDays;
+  if (!story && !short) return base;
   const format = (n: number) => formatRecapTokens(n, language);
   const pages: RecapScene[] = [];
   let startMs = 0;
@@ -317,54 +330,111 @@ export function storyFrames(
     value: string,
     note: string,
     durationMs = RECAP_PAGE_MS,
+    visits?: StoryPage['visits'],
   ) {
-    pages.push({ title, value, note, chapter: { kind, language, words, startMs, durationMs } });
+    pages.push({
+      title,
+      value,
+      note,
+      chapter: { kind, language, words, startMs, durationMs, visits },
+    });
     startMs += durationMs;
   }
-  push('intro', base[0].title, base[0].value, base[4].note, 2500);
-  push('models', words.models, models[0].name, format(models[0].tokens), story.modelRoll.durationMs);
-  if (dayTimes.length > 1) {
+  const single = data.days.length === 1;
+  const title = !short ? base[0].title : single ? words.oneDay : words.fewDays;
+  const date = new Intl.DateTimeFormat(language, {
+    month: 'short',
+    day: 'numeric',
+    timeZone: 'UTC',
+  });
+  const first = date.format(new Date(data.first));
+  const last = date.format(new Date(data.days.at(-1)!.day));
+  push('intro', title, base[0].value, short ? (single ? first : first + ' – ' + last) : base[4].note, 2500);
+  if (story && (story.models.length > 1 || (short && single))) {
+    const solo = story.models.length === 1;
+    push(
+      'models',
+      solo ? words.footprints : words.models,
+      story.models[0].name,
+      solo ? story.combo.engine : format(story.models[0].tokens),
+      story.modelRoll.durationMs,
+    );
+  }
+  if (short && !single) {
+    const timeline =
+      story?.visits ??
+      data.days.map(({ day, tokens }) => ({
+        from: day,
+        to: day,
+        tokens,
+        top: [],
+        shares: [],
+        leaders: [],
+        changes: 0,
+      }));
+    const duration = 3000 + timeline.length * 750;
+    const dayTimes = timeline.map((_, i) => (duration * i) / (timeline.length - 1));
+    push('timeline', words.footprints, base[4].stats![0][1], base[4].value, duration, {
+      timeline,
+      dayTimes,
+    });
+  } else if (!short && story && story.dayTimes.length > 1) {
     push(
       'timeline',
-      daily ? words.daily : words.weekly,
+      story.daily ? words.daily : words.weekly,
       words.share,
       words.changes + ' · ' + story.changes,
-      dayTimes[dayTimes.length - 1],
+      story.dayTimes[story.dayTimes.length - 1],
     );
   }
-  const { longest } = story;
-  if (longest.length >= 2) {
-    const duration = daily
-      ? new Intl.NumberFormat(language, { style: 'unit', unit: 'day', unitDisplay: 'long' }).format(
-          longest.length,
-        )
-      : longest.length + ' ' + words.weeks;
-    push('lead', words.lead, models[longest.model].name, duration, 3500);
+  if (story) {
+    const { models, engines, combo, daily, computers, connections } = story;
+    const { longest } = story;
+    if (!short && models.length > 1 && longest.length >= 2) {
+      const duration = daily
+        ? new Intl.NumberFormat(language, {
+            style: 'unit',
+            unit: 'day',
+            unitDisplay: 'long',
+          }).format(longest.length)
+        : longest.length + ' ' + words.weeks;
+      push('lead', words.lead, models[longest.model].name, duration, 3500);
+    }
+    if (engines.length > 1)
+      push(
+        'engines',
+        words.engines,
+        engines[0].name,
+        format(engines[0].tokens),
+        engines.length > 3 ? 4000 : 3000,
+      );
+    if (!short && (models.length > 1 || engines.length > 1))
+      push('pair', words.pair, combo.model, combo.engine + ' · ' + format(combo.tokens), 2500);
+    if (short ? (computers ?? 0) > 1 : computers || connections?.providers)
+      push(
+        'setup',
+        words.setup,
+        computers ? words.computers + ' · ' + computers : '',
+        connections
+          ? words.connected +
+              ' · ' +
+              words.providers +
+              ' ' +
+              connections.providers +
+              (connections.accounts ? ' · ' + words.accounts + ' ' + connections.accounts : '')
+          : '',
+        3500,
+      );
   }
-  push(
-    'engines',
-    words.engines,
-    engines[0].name,
-    format(engines[0].tokens),
-    engines.length > 3 ? 4000 : 3000,
-  );
-  push('pair', words.pair, combo.model, combo.engine + ' · ' + format(combo.tokens), 2500);
-  if (computers || connections?.providers)
-    push(
-      'setup',
-      words.setup,
-      computers ? words.computers + ' · ' + computers : '',
-      connections
-        ? words.connected +
-            ' · ' +
-            words.providers +
-            ' ' +
-            connections.providers +
-            (connections.accounts ? ' · ' + words.accounts + ' ' + connections.accounts : '')
-        : '',
-      3500,
-    );
-  pages.push({ ...base[4], chapter: { kind: 'end', language, words, startMs } });
+  const final = base[4];
+  const stats = short ? (single ? [] : final.stats!.filter((_, i) => i !== 1)) : final.stats;
+  pages.push({
+    ...final,
+    title,
+    stats,
+    note: short ? pages[0].note : final.note,
+    chapter: { kind: 'end', language, words, startMs },
+  });
   for (const [i, page] of pages.entries()) {
     if (!page.chapter) continue;
     page.chapter.totalMs = startMs + RECAP_PAGE_MS;

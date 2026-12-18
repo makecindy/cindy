@@ -71,3 +71,14 @@ it('lands the last odd ranking on a whole row and exposes every model on both la
     }
   }
 });
+
+it('lands on the chosen date stamp, including the outermost days in either orientation', () => {
+  for (const w of [400, 496])
+    for (const theme of recapThemes) {
+      const { margin, width } = plotBounds(w);
+      const hit = startScrub(theme, history, 7, w, 0, { x: w / 2, y: 304 }, true)!;
+      for (let i = 0; i < 7; i++) expect(hit({ x: margin + (width * (i + 0.5)) / 7, y: 304 })).toBe(i);
+      expect(hit({ x: -10, y: 320 })).toBe(0);
+      expect(hit({ x: w + 20, y: 320 })).toBe(6);
+    }
+});

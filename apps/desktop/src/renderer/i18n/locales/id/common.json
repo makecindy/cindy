@@ -12637,6 +12637,10 @@
   },
   "usageHistory": {
     "recap": {
+      "oneDay": "Sehari bersama Cindy",
+      "fewDays": "Hari-hari bersama Cindy",
+      "footprints": "Jejak kita",
+      "scrubDays": "Pilih tanggal untuk melihat penggunaan",
       "details": "Detail",
       "poster": "Salin poster",
       "scrub": {

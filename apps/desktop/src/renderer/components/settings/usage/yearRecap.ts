@@ -184,7 +184,14 @@ export function formatRecapTokens(value: number, language: string) {
   return compact + ' tokens';
 }
 
-export type RecapScene = ReturnType<typeof recapScenes>[number] & { chapter?: StoryPage };
+export interface RecapScene {
+  title: string;
+  value: string;
+  note: string;
+  exact?: string;
+  stats?: string[][];
+  chapter?: StoryPage;
+}
 
 export function sceneDuration(scene: RecapScene) {
   return scene.chapter?.durationMs ?? RECAP_PAGE_MS;

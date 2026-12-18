@@ -17,7 +17,7 @@ const row = (
   day: string,
   model: string,
   tokens: number,
-  agentKind: 'codex' | 'claude-code' | 'auxiliary' | 'acp' = 'codex',
+  agentKind: 'codex' | 'claude-code' | 'auxiliary' | 'pi' | 'acp' = 'codex',
 ) => ({ day, model, modelLabel: model, tokens, agentKind, cacheReadTokens: 0 });
 const sample = (modelDaily: ReturnType<typeof row>[], todayKey = '2026-01-07') => {
   const history = {
@@ -104,7 +104,11 @@ describe('Cindy usage story', () => {
     });
     expect(story.timeline[9].leaders).toEqual([1]);
     expect(story.timeline[11].top).toEqual([]);
-    expect(story.timeline.at(-1)).toMatchObject({ from: '2026-01-31', to: '2026-02-06', tokens: 1 });
+    expect(story.timeline.at(-1)).toMatchObject({
+      from: '2026-01-31',
+      to: '2026-02-06',
+      tokens: 1,
+    });
     expect(story.changes).toBe(2);
   });
   it('uses the top three for each period with exact totals, competition ranks and no filler', () => {
@@ -201,8 +205,14 @@ describe('Cindy usage story', () => {
     expect(story.timeline).toHaveLength(191);
     expect(story.longest.length).toBe(2);
     const frames = yearFrames(record);
-    const duration = sceneDuration(frames.find((s) => s.chapter?.kind === 'timeline')!);
-    expect(duration).toBe(story.dayTimes.at(-1));
+    const card = frames.find((s) => s.chapter?.kind === 'timeline')!;
+    expect(card.chapter?.visits?.timeline.map((d) => [d.from, d.to, d.tokens])).toEqual([
+      ['2026-06-11', '2026-06-11', 1],
+      ['2026-06-18', '2026-06-18', 2],
+      ['2026-12-18', '2026-12-18', 3],
+    ]);
+    expect(sceneDuration(card)).toBe(card.chapter?.visits?.dayTimes.at(-1));
+    const duration = story.dayTimes.at(-1)!;
     expect(duration).toBeLessThan(historyOf(191, () => 'A').story.dayTimes.at(-1)!);
     const points = Array.from({ length: (duration * RECAP_FPS) / 1000 }, (_, i) =>
       timelinePosition(story.dayTimes, (i * 1000) / RECAP_FPS),
@@ -210,6 +220,45 @@ describe('Cindy usage story', () => {
     expect(points.every((p, i) => !i || p > points[i - 1])).toBe(true);
     const shown = new Set(points.map(Math.round));
     expect(story.timeline.every((day, i) => !day.tokens || shown.has(i))).toBe(true);
+  });
+  it('shows only active dates and true daily counts for a few days months apart, including ties', () => {
+    const record = sample(
+      [
+        row('2026-01-01', 'A', 10),
+        row('2026-01-03', 'A', 8),
+        row('2026-01-03', 'B', 8, 'pi'),
+        row('2026-06-05', 'B', 21, 'pi'),
+      ],
+      '2026-12-19',
+    );
+    const frames = yearFrames(record);
+    const page = frames.find((p) => p.chapter?.kind === 'timeline')!;
+    const { timeline, dayTimes } = page.chapter!.visits!;
+    expect(timeline.map((p) => p.tokens)).toEqual([10, 16, 21]);
+    expect(timeline[1].top.map((m) => m.rank)).toEqual([1, 1]);
+    expect(timeline[2].top).toHaveLength(1);
+    expect(dayTimes.map((t) => cursorPosition(dayTimes, t))).toEqual([0, 1, 2]);
+    expect(frames.map((f) => f.chapter?.kind)).toEqual([
+      'intro',
+      'models',
+      'timeline',
+      'engines',
+      'setup',
+      'end',
+    ]);
+    expect(frames.at(-1)?.stats).toEqual([
+      ['active', '3 days'],
+      ['peak', 'Jun 5'],
+    ]);
+    expect(frames[0].note).toBe('Jan 1 – Jun 5');
+  });
+  it('keeps rolling history for longer records, including gaps between active dates', () => {
+    const rows = Array.from({ length: 8 }, (_, i) => row(date(i * 12), 'A', i + 1));
+    const record = sample(rows, date(200));
+    const chapter = yearFrames(record).find((p) => p.chapter?.kind === 'timeline')!;
+    expect(chapter.chapter?.visits).toBeUndefined();
+    expect(sceneDuration(chapter)).toBe(record.story.dayTimes.at(-1));
+    expect(record.story.timeline).toHaveLength(201);
   });
   it('slows down around a lead change and allocates more time for a busy year', () => {
     const stable = historyOf(90, () => 'A').story;
@@ -241,7 +290,9 @@ describe('Cindy usage story', () => {
     for (const count of [2, 7, 19, 28, 53, 191, 365, 366]) {
       const record = historyOf(count, (i) => (i % 2 ? 'A' : 'B'));
       const frames = yearFrames(record);
-      const times = record.story.dayTimes;
+      const timeline = frames.find((s) => s.chapter?.kind === 'timeline')!;
+      const times = timeline.chapter?.visits?.dayTimes ?? record.story.dayTimes;
+      expect(!!timeline.chapter?.visits).toBe(count <= 7);
       const duration = times[count - 1];
       expect(duration).toBe(sceneDuration(frames.find((s) => s.chapter?.kind === 'timeline')!));
       expect(frames.at(-1)?.chapter?.startMs).toBe(
@@ -277,7 +328,7 @@ describe('Cindy usage story', () => {
     expect(currentConnections({ ...snapshot, byokReadUnavailable: true })).toBeUndefined();
     expect(currentConnections(null)).toBeUndefined();
   });
-  it('does not change the five original pages and leaves the share poster last', () => {
+  it('keeps the five source pages and makes a date card for a single day without ranking a model against itself', () => {
     const { story, year } = sample([row('2026-01-01', 'Alpha', 54)], '2026-01-01');
     const base = recapScenes(year, 'en', {
       title: 'year',
@@ -289,15 +340,16 @@ describe('Cindy usage story', () => {
     });
     const pages = storyFrames({ ...year, story }, base, storyWords(String), 'en');
     expect(base).toHaveLength(5);
-    expect(pages.map((page) => page.chapter?.kind)).toEqual([
-      'intro',
-      'models',
-      'engines',
-      'pair',
-      'setup',
-      'end',
-    ]);
-    expect(pages.at(-1)?.stats).toEqual(base[4].stats);
+    expect(pages.map((page) => page.chapter?.kind)).toEqual(['intro', 'models', 'setup', 'end']);
+    expect(pages[1]).toMatchObject({ value: 'Alpha', note: 'Codex' });
+    expect(pages.at(-1)).toMatchObject({ value: '54 tokens', stats: [], note: 'Jan 1' });
+    expect(base[4].stats).toHaveLength(3);
+    const solo = storyFrames({ ...year, story: { ...story, computers: 1 } }, base, storyWords(String), 'en');
+    expect(solo.map((p) => p.chapter?.kind)).toEqual(['intro', 'models', 'end']);
+    expect(solo.reduce((n, p) => n + sceneDuration(p), 0)).toBe(9500);
+    const unknown = storyFrames(year, base, storyWords(String), 'en');
+    expect(unknown.map((p) => p.chapter?.kind)).toEqual(['intro', 'end']);
+    expect(unknown[1].exact).toBe('54 tokens');
   });
 });
 

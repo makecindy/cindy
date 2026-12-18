@@ -153,7 +153,7 @@ describe('usage device scope across accounts', () => {
     state.history = history();
     const view = render(<UsageHistorySection />);
     fireEvent.click(view.getByText('usageHistory.recap.watch'));
-    fireEvent.click(await view.findByLabelText('5 · usageHistory.recap.title'));
+    fireEvent.click(await view.findByLabelText('2 · usageHistory.recap.oneDay'));
     expect(view.getByRole('dialog').textContent).toContain('100 tokens');
     expect(view.getByText('chat.shareImage.copy')).toBeTruthy();
 

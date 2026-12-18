@@ -12590,6 +12590,10 @@
   },
   "usageHistory": {
     "recap": {
+      "oneDay": "Cindy と過ごした一日",
+      "fewDays": "Cindy と過ごした日々",
+      "footprints": "一緒に残した足跡",
+      "scrubDays": "日付を選んでその日の使用量を表示",
       "details": "詳細",
       "poster": "ポスターをコピー",
       "scrub": {

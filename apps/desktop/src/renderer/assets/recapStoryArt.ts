@@ -1,3 +1,4 @@
+import { drawStamp, drawVisits } from './recapVisits';
 import { chartSpace } from './recapPalette';
 import { drawHarness } from './recapHarness';
 import { drawDuet, drawDesk } from './recapDetails';
@@ -35,7 +36,7 @@ function seriesColor(theme: RecapTheme, i: number) {
 }
 export function storyScarf(data: YearRecap, scene: RecapScene, ms: number) {
   if (scene.chapter?.kind === 'timeline' && data.story) {
-    const { timeline, dayTimes } = data.story;
+    const { timeline, dayTimes } = scene.chapter.visits ?? data.story;
     const leaders = timeline[Math.round(timelinePosition(dayTimes, ms))].leaders;
     if (leaders.length === 1) return seriesColor('story', leaders[0]);
   }
@@ -80,8 +81,7 @@ export function drawStory(
   chart: ReturnType<typeof buildStoryChart> | undefined,
 ) {
   const story = data.story;
-  if (!story || !scene.chapter) return;
-  const { models, engines, periods, combo } = story;
+  if (!scene.chapter) return;
   const chapter = scene.chapter;
   const lang = chapter?.language ?? 'en';
   const kind = chapter?.kind ?? 'intro';
@@ -125,10 +125,26 @@ export function drawStory(
     c.arc(x, y, r, 0, tau);
     c.fill();
   };
-  const brush = { w, c, theme, type, ink, line, muted, accent, paper, trackColor, dot, rect, pct, money };
+  const brush = {
+    w,
+    c,
+    theme,
+    type,
+    ink,
+    line,
+    muted,
+    accent,
+    paper,
+    trackColor,
+    dot,
+    rect,
+    pct,
+    money,
+  };
   c.save();
-  const timeline = story.timeline;
-  const position = chapter?.kind === 'timeline' ? timelinePosition(story.dayTimes, ms) : 0;
+  const series = chapter.visits ?? story;
+  const timeline = series?.timeline ?? [];
+  const position = kind === 'timeline' && series ? timelinePosition(series.dayTimes, ms) : 0;
   const station = Math.round(position);
   const selected = timeline[station];
   const space = chartSpace(chapter, ms);
@@ -159,7 +175,7 @@ export function drawStory(
     'right',
   );
 
-  const scroll = kind === 'models' ? rankTimes(theme, story.modelRoll.times) : undefined;
+  const scroll = kind === 'models' && story ? rankTimes(theme, story.modelRoll.times) : undefined;
   const offset = scroll ? timelinePosition(scroll, ms) : 0;
   const railProgress = scroll
     ? offset / (scroll.length - 1)
@@ -213,7 +229,12 @@ export function drawStory(
   }
   if (kind === 'intro') {
     drawCover(brush, scene, data, ms);
-  } else if (kind === 'models' || kind === 'engines') {
+  } else if (chapter.visits) {
+    drawVisits(brush, scene.title, timeline, position, story, ms);
+  } else if (kind === 'models' && story?.models.length === 1) {
+    drawStamp(brush, scene.title, story, data.first, ms);
+  } else if (story && (kind === 'models' || kind === 'engines')) {
+    const { models, engines } = story;
     const isModel = kind === 'models';
     const list = isModel ? models : engines;
     const total = list.reduce((n, m) => n + m.tokens, 0);
@@ -257,7 +278,8 @@ export function drawStory(
       }
       c.restore();
     }
-  } else if (kind === 'timeline' && chart) {
+  } else if (kind === 'timeline' && story && chart) {
+    const { models } = story;
     const { left, span, x, y, series } = chart;
     const start = Math.floor(position);
     const a = timeline[start],
@@ -356,7 +378,8 @@ export function drawStory(
       rect(x, y - 26, size, 40, ink, 8);
       type(words.empty, x + size / 2, y, 17, 650, muted, size - 14, 'center');
     }
-  } else if (kind === 'lead') {
+  } else if (kind === 'lead' && story) {
+    const { periods } = story;
     const { length, index, model } = story.longest;
     const chain = periods.slice(index - length + 1, index + 1);
     const tint = trackColor(model);
@@ -384,12 +407,14 @@ export function drawStory(
     type(day(chain[0].from), margin, 341, 15, 650);
     type(day(chain[length - 1].to), right, 341, 15, 650, paper, 78, 'right');
     type(words.share, w / 2, 341, 13, 550, muted, 135, 'center');
-  } else if (kind === 'pair') {
+  } else if (kind === 'pair' && story) {
+    const { combo } = story;
     drawDuet(brush, scene.title, words.share, combo, data.total, ms);
-  } else if (kind === 'setup') {
+  } else if (kind === 'setup' && story) {
     drawDesk(brush, scene.title, words, story, ms);
   } else {
-    drawPoster(brush, scene, combo.model + '  ×  ' + combo.engine, ms);
+    const combo = story?.combo;
+    drawPoster(brush, scene, combo ? combo.model + '  ×  ' + combo.engine : '', ms);
   }
   c.restore();
   rect(0, 463, canvasWidth, 37, ink);

@@ -52,12 +52,14 @@ export function startScrub(
   w: number,
   initial: number,
   anchor: Point,
+  visits = false,
 ) {
   const { margin, width, center, radius } = plotBounds(w);
   const end = count - 1;
   if (end <= 0 || anchor.x < margin - 14 || anchor.x > w - margin + 14 || anchor.y < 44 || anchor.y > 365)
     return;
   const clamp = (i: number) => Math.round(Math.min(end, Math.max(0, i)));
+  if (visits) return (p: Point) => clamp(((p.x - margin) * count) / width - 0.5);
   const angle = (p: Point) => Math.atan2(p.y - platterY, p.x - center);
   if (!history) {
     if (anchor.y < 100) return;
