@@ -17731,6 +17731,8 @@
         "railFavorites": "珍藏",
         "railRecent": "近用",
         "railAll": "尽",
+        "showRecommendedTab": "显荐页",
+        "hideRecommendedTab": "隐荐页",
         "brandTabs": "依厂家而择",
         "railRemoteProvider": "{{provider}} · {{device}}",
         "remoteLoading": "方读彼机之模型…",

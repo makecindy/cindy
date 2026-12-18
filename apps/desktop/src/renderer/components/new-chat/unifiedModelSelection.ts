@@ -224,7 +224,8 @@ export type UnifiedRailItem =
   | { kind: 'provider'; providerId: string }
   | { kind: 'remote-provider'; deviceId: string; providerId: string };
 
-export type UnifiedRailFilter = UnifiedRailItem;
+export type UnifiedRailFilter = UnifiedRailItem
+  | { kind: 'recommended'; agent: AgentKind; providerId: string | null; modelId: string };
 
 export interface PluginEngineRailTab {
   providerId: string;
@@ -286,7 +287,7 @@ export function railProviderFilterId(item: UnifiedRailItem): string | null {
   return item.kind === 'provider' || item.kind === 'remote-provider' ? item.providerId : null;
 }
 
-export function railItemKey(item: UnifiedRailItem): string {
+export function railItemKey(item: UnifiedRailFilter): string {
   if (item.kind === 'provider') return `provider:${item.providerId}`;
   if (item.kind === 'remote-provider') return `remote:${item.deviceId}:${item.providerId}`;
   if (item.kind === 'engine') return `engine:${item.agent}`;
@@ -468,7 +469,6 @@ export function buildUnifiedListSections(args: {
   rail: UnifiedRailFilter;
   effectiveEngineOf?: (entry: UnifiedModelEntry, favorite?: ModelConfigCopy) => UnifiedEngine;
   providerOrder?: readonly string[];
-  recommendation?: { agent: AgentKind; providerId: string | null; modelId: string };
   resolveForeignFavorite?: (item: ModelFavoriteItem) => ForeignFavoriteRow | null;
   resolveBoundPluginFavorite?: (item: ModelFavoriteItem) => BoundPluginDisplayEntry | null;
   resolvePluginEngineFavorite?: (item: ModelFavoriteItem) => ResolvedPluginEngineFavorite | null;
@@ -484,6 +484,28 @@ export function buildUnifiedListSections(args: {
   const q = args.query.trim().toLowerCase();
   const rail: UnifiedRailFilter = q ? { kind: 'all' } : args.rail;
   const matches = args.matchesQuery ?? matchesQuery;
+
+  if (rail.kind === 'recommended') {
+    const visible = entries.filter((entry) => !args.listHiddenProviderIds?.has(entry.providerId));
+    const current = visible.find((entry) =>
+      entryMatchesModelId(entry, rail.modelId) &&
+      (rail.providerId === null || entry.providerId === rail.providerId));
+    const engine = engineOfAgentKind(rail.agent);
+    const recommended = clusterByProvider(visible, args.providerOrder)
+      .flatMap((cluster) => cluster.items)
+      .filter((entry) => entry !== current && entry.availability !== 'requires_payment' &&
+        (effectiveEngineOf?.(entry) ?? resolveUnifiedRowConfig({ entry }).engine) === engine);
+    if (current) recommended.unshift(current);
+    if (!recommended.length) return [];
+    return [{
+      key: 'recommended',
+      kind: 'recommended',
+      rows: recommended.map((entry) => ({
+        anchor: { kind: 'model', providerId: entry.providerId, modelId: entry.modelId },
+        entry,
+      })),
+    }];
+  }
 
   const resolvePool = args.resolveEntries ?? entries;
   const resolveStoredEntry = (providerId: string, modelId: string) => {
@@ -621,32 +643,14 @@ export function buildUnifiedListSections(args: {
       (groupProviderId === null || entry.providerId === groupProviderId) &&
       (rail.kind !== 'engine' || entry.candidates.includes(rail.agent)),
   );
-  const promoted = new Set<UnifiedModelEntry>();
-  if (rail.kind === 'all' && args.recommendation) {
-    const recommendation = args.recommendation;
-    const current = visible.find((entry) =>
-      entryMatchesModelId(entry, recommendation.modelId) &&
-      (recommendation.providerId === null || entry.providerId === recommendation.providerId));
-    const sameEngine = clusterByProvider(visible, args.providerOrder).flatMap((cluster) => cluster.items)
-      .filter((entry) => entry !== current && entry.availability !== 'requires_payment' &&
-        (effectiveEngineOf?.(entry) ?? resolveUnifiedRowConfig({ entry }).engine) === engineOfAgentKind(recommendation.agent));
-    const recommended = [...(current ? [current] : []), ...sameEngine];
-    if (recommended.length) {
-      sections.push({ key: 'recommended', kind: 'recommended', rows: recommended.map((entry) => ({
-        anchor: { kind: 'model', providerId: entry.providerId, modelId: entry.modelId }, entry,
-      })) });
-      recommended.forEach((entry) => promoted.add(entry));
-    }
-  }
-  const catalogEntries = visible.filter((entry) => !promoted.has(entry));
   const boundEntries = (rail.kind === 'all' || rail.kind === 'provider')
     ? (args.boundPluginEntries ?? []).filter(entry => matches(entry, q) &&
       !args.listHiddenProviderIds?.has(entry.providerId) &&
       (groupProviderId === null || entry.providerId === groupProviderId))
     : [];
   const arranged = rail.kind === 'engine'
-    ? arrangeEngineRailClusters(clusterByProvider(catalogEntries, args.providerOrder), rail.agent, effectiveEngineOf)
-    : clusterByProvider<UnifiedModelEntry | BoundPluginDisplayEntry>([...catalogEntries, ...boundEntries], args.providerOrder);
+    ? arrangeEngineRailClusters(clusterByProvider(visible, args.providerOrder), rail.agent, effectiveEngineOf)
+    : clusterByProvider<UnifiedModelEntry | BoundPluginDisplayEntry>([...visible, ...boundEntries], args.providerOrder);
   for (const cluster of arranged) {
     sections.push({
       key: `group:provider:${cluster.providerId}`,

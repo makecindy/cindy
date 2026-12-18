@@ -17985,6 +17985,8 @@
         "railFavorites": "Favoritos",
         "railRecent": "Recentes",
         "railAll": "Todos",
+        "showRecommendedTab": "Mostrar a aba Recomendado",
+        "hideRecommendedTab": "Ocultar a aba Recomendado",
         "brandTabs": "Filtrar por fabricante",
         "railRemoteProvider": "{{provider}} · {{device}}",
         "remoteLoading": "Carregando modelos daquele computador…",

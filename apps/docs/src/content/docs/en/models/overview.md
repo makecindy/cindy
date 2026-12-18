@@ -4,6 +4,7 @@ description: "Send a first message using Cindy AI, a subscription, an API key or
 sidebar:
   order: 1
 sources:
+  - "apps/desktop/src/renderer/components/new-chat/UnifiedModelPanel.tsx"
   - "apps/desktop/src/renderer/components/settings/AddProviderWizard.tsx"
   - "apps/desktop/src/renderer/components/settings/ProviderConnectionDialog.tsx"
   - "packages/model-providers/src/providerPresetOAuth.ts"
@@ -22,8 +23,8 @@ sources:
   - "apps/desktop/src/renderer/components/settings/SettingsView.tsx"
   - "apps/desktop/src/renderer/components/settings/UserPromptSection.tsx"
   - "apps/desktop/src/renderer/components/settings/PersonalizationDetails.settings-search.ts"
-verified: 2026-12-16
-verifiedRevision: 7d549a6d8579481cb701e05902be329dbdab9229
+verified: 2026-12-17
+verifiedRevision: 7193f48739b28e0d25cdb61a77d3735890f6b0ee
 ---
 
 Open **Settings → Model Providers** and choose a source you have access to.
@@ -34,6 +35,12 @@ Open **Settings → Model Providers** and choose a source you have access to.
 - **Local or self-hosted service** — Start the service and load a model first. Choose the detected service or add a custom connection using the endpoint and model ID it actually serves.
 
 Return to a new task, pick a model from this connection and send “Reply with OK.” If the connection is saved but the model is missing, check that the model is enabled and supported by the task's selected engine. [Troubleshoot model errors](/docs/en/troubleshooting/overview/)
+
+## Switch models in an existing task
+
+Open the model picker beside the message box and select **All** on the left. The default list groups models by provider. Recommended models stay under their providers.
+
+Select the sparkles icon at the top to open **Recommended** and see the current model and others that use the same engine. Select the eye icon on the right to hide the **Recommended** tab. Select it again to bring the tab back. Cindy remembers your preference on this computer.
 
 ## Troubleshoot a local OpenAI subscription connection
 

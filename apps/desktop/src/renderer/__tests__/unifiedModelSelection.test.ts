@@ -259,6 +259,23 @@ describe('buildUnifiedListSections', () => {
     capabilities: { codex: capability('codex') },
   });
 
+  it('推荐单独列出当前模型和同引擎模型，搜索仍按供应商列出完整结果', () => {
+    const current = { ...gpt, modelId: 'gpt-current', sortOrder: 5 };
+    const locked = { ...gpt, modelId: 'gpt-paid', availability: 'requires_payment' as const };
+    const args = {
+      entries: [opus, gpt, locked, current, { ...gpt, providerId: 'hidden' }],
+      favorites: [favoriteOf()],
+      listHiddenProviderIds: new Set(['hidden']),
+      rail: { kind: 'recommended', agent: 'codex', providerId: 'openai', modelId: current.modelId } as const,
+    };
+    const recommended = buildUnifiedListSections({ ...args, query: '' });
+    expect(recommended.map((section) => section.kind)).toEqual(['recommended']);
+    expect(recommended[0].rows.map((row) => row.entry)).toEqual([current, gpt]);
+    const search = buildUnifiedListSections({ ...args, query: 'gpt' });
+    expect(search.map((section) => section.group?.providerId)).toEqual(['openai']);
+    expect(search[0].rows.map((row) => row.entry)).toEqual([gpt, locked, current]);
+  });
+
   it('收藏区置顶,且不把模型本体从供应商组里移走', () => {
     const sections = buildUnifiedListSections({
       entries: [opus, gpt],
@@ -438,7 +455,6 @@ describe('buildUnifiedListSections', () => {
         recentModels: [recentOf({ providerId: 'openai', modelId: 'gpt-5.5' })],
         query: '',
         rail: { kind: 'recent' },
-        recommendation: { agent: 'codex', providerId: 'openai', modelId: 'gpt-5.5' },
       });
       expect(sections.map((section) => section.kind)).toEqual(['recent']);
       expect(sections[0].rows[0].anchor).toEqual({

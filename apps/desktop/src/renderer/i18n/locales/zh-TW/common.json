@@ -17731,6 +17731,8 @@
         "railFavorites": "收藏",
         "railRecent": "最近",
         "railAll": "全部",
+        "showRecommendedTab": "顯示「推薦」分頁",
+        "hideRecommendedTab": "隱藏「推薦」分頁",
         "brandTabs": "依廠商篩選",
         "railRemoteProvider": "{{provider}} · {{device}}",
         "remoteLoading": "正在讀取那臺電腦的模型…",

@@ -16,6 +16,7 @@ vi.mock('react-i18next', async (importOriginal) => ({
         'newChat.modelSelector.unified.favoritesGroup': '收藏',
         'newChat.modelSelector.unified.customize': '自定义',
         'newChat.modelSelector.unified.railAll': '全部',
+        'newChat.modelSelector.unified.recommended': '推荐',
         'newChat.modelSelector.unified.railRemoteProvider': `${o.provider} · ${o.device}`,
         'newChat.modelSelector.unified.railRemoteProviderGroup': `${o.provider} · ${o.device} · ${o.group}`,
         'newChat.modelSelector.unified.providerGroupLabel': `${o.provider} · ${o.group}`,
@@ -230,6 +231,12 @@ describe('模型列表里供应商组的标题', () => {
   it('本机建的组：标题与左栏带台数，每行的来源名不带', async () => {
     renderLocalTaskPanel();
     fireEvent.click(document.querySelector<HTMLElement>('[data-rail-item="all"]')!);
+    expect(headings()).toEqual(['A Local · 供应商组 · 2 台电脑', 'A Plain']);
+    for (const row of within(list()).getAllByRole('option')) {
+      expect(row.textContent).not.toContain('供应商组');
+    }
+    await browse('推荐');
+    expect(within(list()).getByText('A Model')).toBeTruthy();
     expect(list().textContent).not.toContain('供应商组');
     await browse('A Local · 供应商组 · 2 台电脑');
     expect(within(list()).getByText('A Model')).toBeTruthy();

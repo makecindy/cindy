@@ -17732,6 +17732,8 @@
         "railFavorites": "즐겨찾기",
         "railRecent": "최근",
         "railAll": "전체",
+        "showRecommendedTab": "추천 탭 표시",
+        "hideRecommendedTab": "추천 탭 숨기기",
         "brandTabs": "제조사별 필터",
         "railRemoteProvider": "{{provider}} · {{device}}",
         "remoteLoading": "그 컴퓨터의 모델을 불러오는 중…",

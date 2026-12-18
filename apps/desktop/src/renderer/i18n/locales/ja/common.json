@@ -17732,6 +17732,8 @@
         "railFavorites": "お気に入り",
         "railRecent": "最近",
         "railAll": "すべて",
+        "showRecommendedTab": "「推奨」タブを表示",
+        "hideRecommendedTab": "「推奨」タブを非表示",
         "brandTabs": "メーカーで絞り込む",
         "railRemoteProvider": "{{provider}} · {{device}}",
         "remoteLoading": "そのパソコンのモデルを読み込み中…",
