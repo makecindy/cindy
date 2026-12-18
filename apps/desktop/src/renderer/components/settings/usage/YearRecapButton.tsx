@@ -22,6 +22,7 @@ import { Select } from '@/components/ui/select';
 import { useReducedMotion } from '@/hooks/useReducedMotion';
 import { useWindowShown } from '@/hooks/useWindowVisible';
 import type { UsageHistoryPayload } from '@/hooks/useUsageHistory';
+import { USAGE_DEVICE_ALL, USAGE_DEVICE_LOCAL } from './UsageDeviceSelect';
 import { buildYearRecaps, recapScenes, RECAP_PAGE_MS, type YearRecap } from './yearRecap';
 import { recapThemes, type RecapTheme } from './recapThemes';
 import { createRecapMovie } from './recapMovie';
@@ -410,15 +411,15 @@ function Player({
 
 export function YearRecapButton({
   history,
-  scope,
-  partial,
-  deviceKind,
+  device,
+  devices = history.devices,
+  refreshing,
   gift,
 }: {
   history: UsageHistoryPayload;
-  scope: string;
-  deviceKind: 'self' | 'all' | 'remote';
-  partial: boolean;
+  device: string;
+  devices?: UsageHistoryPayload['devices'];
+  refreshing: boolean;
   gift?: { year: number; remember: () => void; hide: () => void };
 }) {
   const { t } = useTranslation();
@@ -428,7 +429,20 @@ export function YearRecapButton({
   const [busy, setBusy] = useState(false);
   const initialIndex = gift ? years.findIndex((item) => item.year === gift.year) : 0;
   const current = snapshot?.years[index] ?? years[initialIndex];
-  if (!current) return null;
+  const syncing = refreshing || !!history.devicesSyncing;
+  if (!current || (gift && !snapshot && syncing)) return null;
+  const deviceKind = device === USAGE_DEVICE_ALL ? 'all' : device === USAGE_DEVICE_LOCAL ? 'self' : 'remote';
+  const selected = devices?.find((item) => (deviceKind === 'self' ? item.isSelf : item.deviceId === device));
+  const scope =
+    deviceKind === 'remote'
+      ? (selected?.name ?? t('usageHistory.device.label'))
+      : t('usageHistory.device.' + deviceKind);
+  const partial =
+    !!history.stale ||
+    syncing ||
+    (deviceKind === 'all'
+      ? !!devices?.some((item) => item.status !== 'ok')
+      : !!selected && selected.status !== 'ok');
   return (
     <Dialog.Root
       open={!!snapshot}

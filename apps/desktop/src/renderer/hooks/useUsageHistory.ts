@@ -494,8 +494,9 @@ async function load(scopeKey: string, opts?: { forceRefresh?: boolean; resetPric
       if (seq !== scope.loadSeq) return scope.cache;
       const next = res as UsageHistoryPayload;
       const nextForCache = { ...next, stale: false };
-      if (!next.stale) scope.staleRetryCount = 0;
-      if (next.stale) {
+      const pending = next.stale || (scope.request.device !== 'local' && next.devicesSyncing);
+      if (!pending) scope.staleRetryCount = 0;
+      if (pending) {
         const nextSerialized = serializeForCompare(nextForCache);
         if (nextSerialized !== scope.cacheSerialized) {
           scope.cache = nextForCache;

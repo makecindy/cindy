@@ -1,4 +1,4 @@
-import { useTranslation } from 'react-i18next';
+import { USAGE_DEVICE_ALL } from './UsageDeviceSelect';
 import { useUsageHistory } from '@/hooks/useUsageHistory';
 import { YearRecapButton } from './YearRecapButton';
 
@@ -13,10 +13,9 @@ export default function RecapInvitation({
   remember: () => void;
   hide: () => void;
 }) {
-  const { t } = useTranslation();
   const { history, refreshing } = useUsageHistory({
     userId: owner,
-    device: 'local',
+    device: USAGE_DEVICE_ALL,
     paused: true,
     days: 'all',
     modelDays: 'all',
@@ -26,9 +25,8 @@ export default function RecapInvitation({
   return (
     <YearRecapButton
       history={history}
-      deviceKind="self"
-      scope={t('usageHistory.device.self')}
-      partial={!!history.stale || refreshing}
+      device={USAGE_DEVICE_ALL}
+      refreshing={refreshing}
       gift={{ year, remember, hide }}
     />
   );

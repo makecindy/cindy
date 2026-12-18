@@ -5,7 +5,14 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { YearRecapGift } from '@/features/cc-agent/YearRecapGift';
 import { recapSeason } from '../recapThemes';
 
-const state = vi.hoisted(() => ({ now: 0, empty: false }));
+const state = vi.hoisted(() => ({
+  now: 0,
+  empty: false,
+  syncing: false,
+  refreshing: false,
+  offline: false,
+  request: vi.fn(),
+}));
 vi.mock('@/hooks/useWindowVisible', () => ({ useVisibleNow: () => state.now, useWindowShown: () => true }));
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -14,18 +21,31 @@ vi.mock('react-i18next', () => ({
   }),
 }));
 vi.mock('@/hooks/useUsageHistory', () => ({
-  useUsageHistory: () => ({
-    history: {
-      todayKey: '2027-01-02',
-      days: state.empty
-        ? []
-        : [
-            { day: '2026-12-18', tokens: 900 },
-            { day: '2027-01-01', tokens: 100 },
-          ],
-    },
-    refreshing: false,
-  }),
+  useUsageHistory: (request: { device?: string }) => {
+    state.request(request);
+    return {
+      history: {
+        devicesSyncing: state.syncing,
+        devices: [
+          { isSelf: true, status: 'ok' },
+          {
+            deviceId: 'other',
+            name: 'Private laptop',
+            status: state.offline ? 'offline' : 'ok',
+            syncedAt: 1,
+          },
+        ],
+        todayKey: '2027-01-02',
+        days: state.empty
+          ? []
+          : [
+              { day: '2026-12-18', tokens: request.device === 'all' ? 900 : 100 },
+              { day: '2027-01-01', tokens: 100 },
+            ],
+      },
+      refreshing: state.refreshing,
+    };
+  },
 }));
 vi.mock('../recapMovie', () => ({ createRecapMovie: async () => ({ draw: vi.fn() }) }));
 const encoder = vi.hoisted(() => ({ encodeRecap: vi.fn(), downloadRecap: vi.fn() }));
@@ -40,6 +60,10 @@ afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
   state.empty = false;
+  state.syncing = state.refreshing = state.offline = false;
+  state.request.mockClear();
+  encoder.encodeRecap.mockReset();
+  encoder.downloadRecap.mockReset();
   localStorage.clear();
 });
 
@@ -112,6 +136,7 @@ it('cancels a pending export and saves only the new one with the selected settin
   expect(encoder.encodeRecap).toHaveBeenCalledWith(
     expect.objectContaining({
       data: expect.objectContaining({ year: 2026, total: 900 }),
+      source: expect.stringContaining('usageHistory.device.all'),
       theme: 'vinyl',
       portrait: false,
       music: false,
@@ -123,4 +148,61 @@ it('cancels a pending export and saves only the new one with the selected settin
   click('save');
   await waitFor(() => expect(encoder.downloadRecap).toHaveBeenCalledWith(file));
   expect(encoder.downloadRecap).toHaveBeenCalledTimes(1);
+});
+
+it('waits for peer sync before offering the same all-device scope as usage history', async () => {
+  state.now = new Date(2026, 11, 23).getTime();
+  state.refreshing = true;
+  const view = render(<YearRecapGift owner="merged" />);
+  await waitFor(() =>
+    expect(state.request).toHaveBeenCalledWith(
+      expect.objectContaining({
+        userId: 'merged',
+        device: 'all',
+        days: 'all',
+        modelDays: 'all',
+      }),
+    ),
+  );
+  expect(screen.queryByText(invitation)).toBeNull();
+  state.refreshing = false;
+  state.syncing = true;
+  view.rerender(<YearRecapGift owner="merged" />);
+  expect(screen.queryByText(invitation)).toBeNull();
+  state.syncing = false;
+  view.rerender(<YearRecapGift owner="merged" />);
+  fireEvent.click(await screen.findByText(invitation));
+  await waitFor(() =>
+    expect(
+      (screen.getByRole('button', { name: 'usageHistory.recap.save' }) as HTMLButtonElement).disabled,
+    ).toBe(false),
+  );
+  expect(screen.getByText('usageHistory.device.all')).toBeTruthy();
+  expect(screen.queryByText('usageHistory.device.partial')).toBeNull();
+  state.syncing = true;
+  view.rerender(<YearRecapGift owner="merged" />);
+  expect(screen.getByRole('dialog')).toBeTruthy();
+});
+
+it('marks an offline peer in both the preview and the frozen export without naming it', async () => {
+  state.now = new Date(2026, 11, 23).getTime();
+  state.offline = true;
+  encoder.encodeRecap.mockResolvedValue({ name: 'preview.mp4' });
+  const view = render(<YearRecapGift owner="pending" />);
+  fireEvent.click(await screen.findByText(invitation));
+  expect(screen.getByText('usageHistory.device.partial')).toBeTruthy();
+  state.offline = false;
+  view.rerender(<YearRecapGift owner="pending" />);
+  await waitFor(() =>
+    expect(
+      (screen.getByText('usageHistory.recap.save').closest('button') as HTMLButtonElement).disabled,
+    ).toBe(false),
+  );
+  fireEvent.click(screen.getByText('usageHistory.recap.save'));
+  await waitFor(() => expect(encoder.downloadRecap).toHaveBeenCalledTimes(1));
+  const { source, data } = encoder.encodeRecap.mock.calls[0][0];
+  expect(source).toContain('usageHistory.device.all');
+  expect(source).toContain('usageHistory.recap.partial');
+  expect(source).not.toContain('Private laptop');
+  expect(data.total).toBe(900);
 });
