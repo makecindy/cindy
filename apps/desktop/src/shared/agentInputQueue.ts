@@ -509,10 +509,19 @@ export function sanitizeQueuedMessageForPersistence(
   return sanitized;
 }
 
+export function queueDispatchRow<Row extends { held?: boolean }>(
+  queue: readonly Row[],
+  holdPerMessage: boolean | undefined,
+): Row | undefined {
+  return holdPerMessage ? queue.find((row) => row.held !== true) : queue[0];
+}
+
 export function queueRowAtFront<Row extends { clientId: string; held?: boolean }>(
   queue: readonly Row[],
   clientId: string | undefined,
+  holdPerMessage = true,
 ): Row | undefined {
+  if (!holdPerMessage) return queue[0]?.clientId === clientId ? queue[0] : undefined;
   for (const row of queue) {
     if (row.clientId === clientId) return row;
     if (row.held !== true) return undefined;

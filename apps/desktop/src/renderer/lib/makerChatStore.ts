@@ -130,7 +130,7 @@ import type {
   AgentInputReference,
 } from '../../shared/agentInputQueue';
 import { followingQueueSeparator, manualQueueEditApproval, resolveManualQueueEdit } from '../../shared/manualQueueEdit';
-import { normalizeAgentInputClearBoundaryMs, queueRowAtFront } from '../../shared/agentInputQueue';
+import { normalizeAgentInputClearBoundaryMs, queueDispatchRow, queueRowAtFront } from '../../shared/agentInputQueue';
 import { hasUserVisibleText } from '../../shared/visibleText';
 import { readReviewRunMeta } from '../../shared/reviewRun';
 import { sharedProviderCredentialTrustInfo, type SharedProviderCredentialTrustInfo } from '../../shared/providerShareCredentialConsent';
@@ -2818,7 +2818,7 @@ function claimLocalRetryProductFromProjection(projection: AgentInputProjection):
   if (projection.error !== null || projection.recovery !== null) return;
   pendingLocalRetryIntents.delete(projection.sessionId);
   if (!sessions.has(projection.sessionId)) return;
-  const headClientId = projection.pendingQueue.find((row) => row.held !== true)?.clientId;
+  const headClientId = queueDispatchRow(projection.pendingQueue, projection.queueHoldPerMessage)?.clientId;
   for (const item of projection.pendingQueue) {
     if (intent.queueIds.has(item.clientId)) continue;
     if (item.supersedesUserClientId) {
@@ -10187,7 +10187,7 @@ function visibleAskUser(state: SessionChatState): PendingAskUser | null {
 
 function selectLightState(state: SessionChatState): SessionChatLightState {
   const queueHead = state.inputRecovery?.kind === 'queue-head'
-    ? queueRowAtFront(state.pendingQueue, state.inputRecovery.clientId) : undefined;
+    ? queueRowAtFront(state.pendingQueue, state.inputRecovery.clientId, state.queueHoldPerMessage) : undefined;
   return {
     agentSwitchIntent: state.agentSwitchIntent,
     agentStatus: state.agentStatus,
@@ -14481,7 +14481,7 @@ function resumeQueue(sessionId: string): void {
   const preResumeState = sessions.get(sessionId);
   const preResumeHeadClientId =
     preResumeState && isQueueEffectivelyPaused(preResumeState)
-      ? (preResumeState.pendingQueue.find((row) => row.held !== true)?.clientId ?? null)
+      ? (queueDispatchRow(preResumeState.pendingQueue, preResumeState.queueHoldPerMessage)?.clientId ?? null)
       : null;
   if (preResumeHeadClientId) {
     markLocalSentUserMessage(sessionId, preResumeHeadClientId);
@@ -16388,7 +16388,7 @@ function retryLastError(
       if (!sessions.has(sessionId)) return;
       const retryTookEffect = projection.error === null && projection.recovery === null;
       if (retryTookEffect) {
-        if (clickedErrorRow && matchesRetriedInput(projection.pendingQueue.find((row) => row.held !== true), preRetryRecovery, preRetryQueueIds)) {
+        if (clickedErrorRow && matchesRetriedInput(queueDispatchRow(projection.pendingQueue, projection.queueHoldPerMessage), preRetryRecovery, preRetryQueueIds)) {
           void Promise.resolve(clickedErrorRow).then((id) => {
             if (id && sessionIncarnations.get(sessionId) === incarnation &&
                 (!hostReceipt || isDataOwnerGenerationCurrent(dataOwner))) {
@@ -16403,7 +16403,7 @@ function retryLastError(
           } else if (
             item.originalSyntheticTrigger === 'continue' &&
             item.autoResume !== true &&
-            projection.pendingQueue.find((row) => row.held !== true)?.clientId === item.clientId
+            queueDispatchRow(projection.pendingQueue, projection.queueHoldPerMessage)?.clientId === item.clientId
           ) {
             markLocalSentUserMessage(sessionId, item.clientId);
           }

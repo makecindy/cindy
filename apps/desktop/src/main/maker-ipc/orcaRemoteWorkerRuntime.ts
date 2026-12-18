@@ -359,7 +359,7 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
       ref.remoteSessionId,
       { deliveryClientIds: clientIds },
     ])) as Partial<Pick<AgentInputProjection,
-      'turnInProgress' | 'autoResumePending' | 'usageLimitWait' | 'pendingQueue' | 'recovery' | 'error'
+      'turnInProgress' | 'autoResumePending' | 'usageLimitWait' | 'pendingQueue' | 'recovery' | 'error' | 'queueHoldPerMessage'
     >> & InputDeliveryProjection;
     const receipts = Array.isArray(projection?.deliveryReceipts) ? projection.deliveryReceipts : [];
     const states = clientIds.map((id) => {
@@ -382,7 +382,7 @@ export function createOrcaRemoteWorkerRuntime(deps: OrcaRemoteWorkerRuntimeDeps)
     const pendingResume = pendingQueue.some(item => item?.autoResume === true && ownsInput(item));
     return {
       states,
-      blockedHead: recovery?.kind === 'queue-head' && queueRowAtFront(pendingQueue, recovery.clientId)
+      blockedHead: recovery?.kind === 'queue-head' && queueRowAtFront(pendingQueue, recovery.clientId, projection?.queueHoldPerMessage === true)
         && /^(?:LAZY_CREATE_FAILED|REHYDRATE_FAILED): \[SUBSCRIPTION_ACCOUNT_UNAVAILABLE\]/.test(projection?.error ?? '')
         && states[clientIds.indexOf(recovery.clientId)] === 'pending' ? recovery.clientId : undefined,
       dispatchedInput: projection?.dispatchedInput,
