@@ -110,7 +110,9 @@ export async function createRoomFixture(context: TestContext, announce: Announce
   const topicRoot = { id: rootId, conversationId: groupId, authorId: self, author: person, origin: 'user',
     threadRootId: null as string | null, seq: '1', revision: 1, createdAt: new Date().toISOString(),
     content: [{ type: 'text', text: 'Topic' }] };
-  const messages = [topicRoot, { ...topicRoot, id: randomUUID(), threadRootId: rootId, seq: '14' }];
+  const threadReply = { ...topicRoot, id: randomUUID(), threadRootId: rootId as string | null, seq: '14' };
+  const mainHistory = ['2', '5', '8'].map(seq => ({ ...topicRoot, id: randomUUID(), threadRootId: null as string | null, seq }));
+  const messages = [topicRoot, ...mainHistory, threadReply];
   const base = '/conversations/' + groupId;
   const planId = randomUUID();
   const plan = { id: planId, creator_id: self, kind: 'work', status: 'proposed', revision: 1, source_message_id: rootId,
@@ -137,8 +139,18 @@ export async function createRoomFixture(context: TestContext, announce: Announce
     if (route === base + '/members') return members;
     if (route.startsWith(base + '/threads?')) return { threads: [{ replyCount: 1, lastReplySeq: '14',
       lastReplyAt: topicRoot.createdAt, following: true, participated: true, unread: { count: 1, mentioned: false, latestSeq: '14' },
-      root: topicRoot, latestReply: messages[1], recentResponders: [] }], hasMore: false };
-    if (route.startsWith(base + '/messages?')) return messages.slice(1).reverse();
+      root: topicRoot, latestReply: threadReply, recentResponders: [] }], hasMore: false };
+    if (route.startsWith(base + '/messages?')) {
+      const query = new URLSearchParams(route.slice(route.indexOf('?') + 1));
+      const threadRootId = query.get('threadRootId');
+      if (threadRootId) return messages.filter(message => message.threadRootId === threadRootId).reverse();
+      const before = query.get('before'), after = query.get('after');
+      const limit = Math.max(1, Math.min(100, Number(query.get('limit') ?? '100') || 100));
+      let page = [...mainHistory].sort((a, b) => Number(a.seq) - Number(b.seq));
+      if (before !== null) page = page.filter(message => Number(message.seq) < Number(before));
+      if (after !== null) page = page.filter(message => Number(message.seq) > Number(after));
+      return page.slice(-limit).reverse();
+    }
     if (route.endsWith('/readers')) return { messageId: rootId, eligibleCount: 1, readCount: 1, listed: true,
       readers: [{ actorId: self, readAt: topicRoot.createdAt }] };
     if (route.includes('/reactions?')) return [{ actor_id: self }];
@@ -154,7 +166,9 @@ export async function createRoomFixture(context: TestContext, announce: Announce
     if (route === base + '/read') return { following: body.following, readSeq: body.readSeq };
     if (route === base + '/messages') {
       const id = randomUUID();
-      messages.push({ ...topicRoot, id, content: body.content as typeof topicRoot.content, threadRootId: body.threadRootId ? rootId : null });
+      const created = { ...topicRoot, id, content: body.content as typeof topicRoot.content, threadRootId: body.threadRootId ? rootId : null };
+      messages.push(created);
+      if (!created.threadRootId) mainHistory.push(created);
       return { id };
     }
     throw Error('Unexpected route ' + route);

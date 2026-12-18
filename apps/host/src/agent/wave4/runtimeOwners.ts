@@ -7,6 +7,8 @@ import { isChatInviteLink } from '../../../../desktop/src/shared/chatInvitation.
 import { invitePreviewFailure } from '../group-chat-request.js';
 import type { PublisherRequester } from '../../../../desktop/src/main/plugin-publisher/publisherRuntimeCore.js';
 import { ChatOperationReceipts, createChatRoomOperations, type ChatRoomPorts } from '../../../../desktop/src/main/maker-ipc/chatRoomOperationsCore.js';
+import { chatGroupFailure, rateLimitDeadline } from '../../../../desktop/src/main/maker-ipc/chatServerErrors.js';
+import { isIpcError } from '../../../../desktop/src/shared/ipc-errors.js';
 import type { DbMaintenanceSources } from './maintenanceDbSourcesCore.js';
 import { createDbWorkspaceMaintenancePorts, createWave4MaintenanceRuntime, type MaintenanceRuntimePorts } from './maintenanceRuntime.js';
 import { createHostSessionImportRuntime } from './sessionImportRuntime.js';
@@ -1234,24 +1236,58 @@ function batchThree(input: BatchThreePorts, ports: OwnerPorts, lease: Lease,
     check();
     return { ok: true, ...result };
   }
+  async function readGroup(ctx: Request, raw: unknown) {
+    const grant = rooms();
+    const payload = raw && typeof raw === 'object' && 'groupId' in raw
+      ? raw as { groupId?: unknown; options?: unknown } : { groupId: raw };
+    const request = z.object({ groupId: z.string().min(1).max(36) }).passthrough().parse(payload);
+    const { authority, assertGrantCurrent } = captureRoom(ctx, request.groupId);
+    const original = input.groupEntry() ?? retired();
+    const connection = original.captureConnectionLifetime() ?? retired();
+    const check = () => {
+      assertGrantCurrent();
+      if (input.groupEntry() !== original || connection.signal !== authority.receiptLifetime) retired();
+      connection.assertCurrent();
+      authority.assertReadable(request.groupId);
+    };
+    check();
+    ctx.registerReplyCheck!(() => { try { check(); return true; } catch { return false; } });
+    const state = roomCalls.getStore() ?? retired();
+    state.identity = await input.readIdentity(() => { check(); grant.assertBeforeCommit(); }, grant.signal);
+    check();
+    try {
+      const group = await original.readGroupDetail(request.groupId, payload.options);
+      check();
+      return { ok: true as const, group };
+    } catch (error) {
+      if (isIpcError(error)) throw error;
+      check();
+      const normalized = error instanceof z.ZodError ? new Error('INVALID_PARAMS') : error;
+      const retryAt = rateLimitDeadline(normalized, 15_000, Date.now());
+      return { ...chatGroupFailure(normalized), ...(retryAt !== undefined ? { retryAt } : {}) };
+    }
+  }
   function bind(area: ExternalArea, name: string, req: Request, grant: Wave4Scope): RequestOperation | null {
     const ctx = { ...req, signal: grant.signal, assertCallerAuthorized: grant.assertCurrent };
     if (area === 'chatRooms') {
       const command = roomCommands.find(key => key === name);
       const readName = (Object.keys(reads) as Array<keyof typeof reads>).find(key => name === 'maker:chat-server:' + key);
       const method = readName && reads[readName];
-      if (!command && !method) return null;
+      const groupGet = name === 'maker:bot-group:get';
+      if (!command && !method && !groupGet) return null;
       return payload => {
         const state: RoomCall = { grant };
         return roomCalls.run(state, async () => {
           const prefetch = window(grant).captureRoom ?? retired();
           const args = structuredClone(Array.isArray(payload) ? payload : [payload]);
-          const channel = command ?? `maker:chat-server:${readName ?? retired()}` as const;
+          const channel = command ?? (groupGet ? 'maker:bot-group:get' : `maker:chat-server:${readName ?? retired()}` as const);
           const prepared = await prefetch(ctx, grant, channel, args[0]);
           grant.assertBeforeCommit();
           state.capture = prepared.capture;
           state.snapshot = prepared.snapshot;
-          return prepared.run(() => command ? commands()(command, args, ctx) : readChat(method ?? retired(), ctx, args[0]));
+          if (command) return prepared.run(() => commands()(command, args, ctx));
+          if (groupGet) return prepared.run(() => readGroup(ctx, args[0]));
+          return prepared.run(() => readChat(method ?? retired(), ctx, args[0]));
         });
       };
     }

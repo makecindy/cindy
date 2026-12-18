@@ -1557,6 +1557,7 @@ async function thirdFixture(t: TestContext) {
   type Entry = NonNullable<ReturnType<NonNullable<Wave4OwnerSources['third']>['groupEntry']>>;
   const entry: Entry = {
     captureConnectionLifetime: () => ({ identity: signal, signal, assertCurrent: () => signal.throwIfAborted() }),
+    readGroupDetail: async () => deny(),
     nativeGroupCommands(grant) {
       return { assertReceipt: grant.checkReceipt, hasReceipt: () => true, async stopRound(id: unknown) {
         grant.check();
