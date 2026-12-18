@@ -19921,6 +19921,7 @@
         "agentSwitch": {
           "usage-limit": "{{from}} atingiu o limite de utilização; continuação em {{to}}",
           "auth": "A sessão de {{from}} está terminada; continuação em {{to}}",
+          "source-unavailable": "{{from}} está indisponível; continuação em {{to}}",
           "unavailable": "Não foi possível contactar {{from}}; continuação em {{to}}",
           "overload": "{{from}} estava sobrecarregado; continuação em {{to}}",
           "failed": "{{from}} encontrou um problema; continuação em {{to}}"

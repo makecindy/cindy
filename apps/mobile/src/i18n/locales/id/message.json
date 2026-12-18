@@ -509,6 +509,7 @@
       "agentSwitch": {
         "usage-limit": "{{from}} mencapai batas penggunaan; dilanjutkan di {{to}}",
         "auth": "Sesi login {{from}} berakhir; dilanjutkan dengan {{to}}",
+        "source-unavailable": "{{from}} tidak tersedia; dilanjutkan dengan {{to}}",
         "unavailable": "{{from}} tidak dapat dihubungi; dilanjutkan dengan {{to}}",
         "overload": "Layanan {{from}} sibuk; dilanjutkan dengan {{to}}",
         "failed": "{{from}} mengalami masalah; dilanjutkan dengan {{to}}"
