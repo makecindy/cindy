@@ -486,11 +486,6 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
           const resolved = resolveSource(hit.messageId);
           const session = resolved?.session;
           if (!session) {
-            // Explicit/narrowed selection after canonical rotation can only attribute
-            // messages through local source rows. The cloud API does not return the
-            // original session id, so an unattributed hit may belong to an archived
-            // session or be a cloud-only message of the selected session: skip it
-            // instead of mislabelling it, and surface that the result may be missing.
             if (!resolved) ownIncomplete = true;
             return [];
           }
@@ -611,11 +606,6 @@ export function createCompanionCloudHistoryCallbacks(deps: CompanionCloudHistory
           const scopedMessages = windowMessages.flatMap(message => {
             const source = resolveSource(message.id);
             if (!source) {
-              // No local source row in the selected sessions and no fallback attribution:
-              // the cloud API does not expose the original session id, so this candidate
-              // cannot be attributed safely (it may be an archived-session message or a
-              // cloud-only message of the current session). Skip it and mark the page as
-              // incomplete instead of attaching it to the current canonical session.
               unattributedCloud = true;
               return [];
             }
