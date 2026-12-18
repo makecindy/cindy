@@ -435,11 +435,6 @@ function makeFakeSession(
 
 const fakeMaker = {
   createSession: vi.fn(async (opts: { id?: string }) => makeFakeSession(opts.id ?? 'sess-x')),
-  readLatestStartupUserPrompt: vi.fn(async () => ({
-    status: 'ok' as const,
-    userPrompt: undefined,
-    generation: 0,
-  })),
   recyclePiRuntimeIfResourcesDrifted: vi.fn(async () => false),
   getSessionMeta: vi.fn(async () => ({
     workDir: 'D:/repo',
@@ -1424,23 +1419,19 @@ describe('hook session-runner 的 userSendAt 时序(未分类误判回归)', () 
     expect(openSession).not.toHaveBeenCalled();
   });
 
-  it('fenceRetired 重建前重读最新提示词与代数（PRRT_kwDOTgdRUs6_-UF-）', async () => {
+  it('fenceRetired 重建一次，提示词由 Maker 启动边界读取（PRRT_kwDOTgdRUs6_-UF-）', async () => {
     const runner = createMakerHookSessionRunner({ log });
     const stale = makeFakeSession('sess-new');
     (stale as unknown as { hasStartedClosing: () => boolean }).hasStartedClosing = () => true;
     fakeMaker.createSession.mockImplementationOnce(async () => stale as never);
-    const readLatest = vi.fn(async () => ({ userPrompt: 'HOOK-PROMPT-V2', revision: 'rev-7' }));
-    (fakeMaker as unknown as { readLatestStartupUserPrompt: unknown }).readLatestStartupUserPrompt = readLatest;
 
     const outcome = await runner.run(baseReq({}));
 
     expect(outcome.status).toBe('ok');
-    expect(readLatest).toHaveBeenCalled();
     expect(fakeMaker.createSession).toHaveBeenCalledTimes(2);
-    expect(fakeMaker.createSession.mock.calls[1]?.[0]).toMatchObject({
-      userPrompt: 'HOOK-PROMPT-V2',
-      startupUserPromptRevision: 'rev-7',
-    });
+    const rebuilt = fakeMaker.createSession.mock.calls[1]?.[0] as { userPrompt?: string; startupUserPromptRevision?: string };
+    expect(rebuilt.userPrompt).toBeUndefined();
+    expect(rebuilt.startupUserPromptRevision).toBeUndefined();
   });
 
   it('createOnly keeps the durable task when userSendAt enrichment fails', async () => {

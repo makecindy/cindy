@@ -232,11 +232,7 @@ import {
   type PermissionModeChangeResult,
 } from './permissionModeControl';
 import { adoptStagedInboundFiles } from './inboundFileStaging';
-import { readStartupUserPrompt } from '../../maker-host/userPromptStartup.js';
-import {
-  whenColdCodexMarkerSweepSettled,
-  whenUserPromptInvalidationSettled,
-} from '../../maker-host/user-prompt-runtime-invalidation.js';
+import { whenUserPromptInvalidationSettled } from '../../maker-host/user-prompt-runtime-invalidation.js';
 import { enqueueAskCardPatch } from './askCardPatchQueue';
 import { isAlwaysAllowPermissionDecision, needsAskMultiCard } from './interactionCardModel';
 
@@ -2864,20 +2860,6 @@ export function createTurnRunner(
         setSessionFastMode(sessionId, startOverride.fastMode ?? row.fastMode ?? false);
       }
       rebuildingRuntimeCloses.add(current ?? previous);
-      let rebuiltPromptPatch: { userPrompt: string; startupUserPromptRevision: string } | undefined;
-      if (agentKind !== 'acp' && !row.remoteHostId && !row.agentDeviceId) {
-        if (agentKind === 'codex') {
-          await whenColdCodexMarkerSweepSettled();
-        }
-        const latestPrompt = await maker.readLatestStartupUserPrompt(readStartupUserPrompt);
-        if (latestPrompt.status === 'read-failed') {
-          throw new Error('IM_REBUILD_PROMPT_READ_FAILED: preference read rejected; failing rebuild');
-        }
-        rebuiltPromptPatch = {
-          userPrompt: latestPrompt.userPrompt,
-          startupUserPromptRevision: latestPrompt.revision,
-        };
-      }
       current = await runtime.createSession({
         id: sessionId,
         agentKind,
@@ -2890,7 +2872,6 @@ export function createTurnRunner(
         agentDeviceId: row.agentDeviceId ?? undefined,
         remoteHostId: row.remoteHostId ?? undefined,
         resumeSessionId: row.sdkSessionId ?? undefined,
-        ...(rebuiltPromptPatch ?? {}),
         ...startOverride,
         vendorOptions: ownsChannelOutput(state)
           ? adapter.buildVendorOptions(userId, state.scopeKey)
@@ -3285,35 +3266,6 @@ export function createTurnRunner(
       setSessionEffort(row.id, startOverride.model ? startOverride.effort : (row.effort || undefined));
       setSessionFastMode(row.id, startOverride.fastMode ?? row.fastMode ?? false);
     }
-    let coldStartPatch: {
-      userPrompt?: string;
-      hostStartupPreferences?: { userPrompt?: string };
-      startupUserPromptRevision?: string;
-    } = {};
-    if (row.agentKind !== 'acp' && !row.remoteHostId && !row.agentDeviceId
-      && !maker.isIsolatedBotSession?.(row.id)) {
-      if (row.agentKind === 'codex') {
-        await whenColdCodexMarkerSweepSettled();
-      }
-      const applyStartupPromptPatch = async (): Promise<void> => {
-        const latestPrompt = await maker.readLatestStartupUserPrompt(readStartupUserPrompt);
-        if (latestPrompt.status === 'read-failed') {
-          throw new Error('IM_COLD_START_PROMPT_READ_FAILED: preference read rejected');
-        }
-        coldStartPatch = {
-          userPrompt: latestPrompt.userPrompt,
-          hostStartupPreferences: { userPrompt: latestPrompt.userPrompt },
-          startupUserPromptRevision: latestPrompt.revision,
-        };
-      };
-      try {
-        await applyStartupPromptPatch();
-      } catch (err) {
-        if (!(err instanceof Error) || !err.message.startsWith('IM_COLD_START_PROMPT_READ_FAILED')) throw err;
-        await new Promise((resolve) => setTimeout(resolve, 250));
-        await applyStartupPromptPatch();
-      }
-    }
     const makerSession = await runtime.createSession({
       id: row.id,
       agentKind: row.agentKind,
@@ -3329,7 +3281,6 @@ export function createTurnRunner(
       title: preserveSessionConfig ? undefined : adapter.sessions.defaultTitle(userId),
       vendorOptions,
       resumeSessionId: row.sdkSessionId ?? undefined,
-      ...coldStartPatch,
     });
 
     wireSessionToIpcExternal(makerSession);

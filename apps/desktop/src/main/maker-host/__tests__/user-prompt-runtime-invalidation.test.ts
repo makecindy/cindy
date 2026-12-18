@@ -53,21 +53,21 @@ function fakeMaker(
   return {
     listActiveSessions: () => sessions,
     getSessionMeta: async (id: string) =>
-      id in metaById ? metaById[id] : { id },
+      id in metaById ? metaById[id] : { id, agentKind: sessions.find((session) => session.id === id)?.agentKind ?? 'codex' },
     closeSessionIfCurrent: (async (session: Session, _reason: string, opts?: unknown) => {
       if (closeOutcome instanceof Error) throw closeOutcome;
       closeCalls.push({ id: session.id, opts });
       return closeOutcome;
     }) as Maker['closeSessionIfCurrent'],
-    isIsolatedBotSession: async () => false,
+    isIsolatedBotSession: () => false,
     closeCalls,
   } as unknown as InvalidationMaker & { closeCalls: Array<{ id: string; opts: unknown }> };
 }
 
 describe('invalidateLocalUserPromptRuntimes', () => {
   beforeEach(() => {
-    writeCodexMarker.mockClear();
-    listCodexMarker.mockClear();
+    listCodexMarker.mockReset().mockResolvedValue([]);
+    writeCodexMarker.mockReset().mockResolvedValue(undefined);
   });
 
   it('excludes internal runtimes marked startupUserPromptRevision null from retirement candidates', async () => {
@@ -242,10 +242,10 @@ describe('invalidateLocalUserPromptRuntimes', () => {
   });
 
   it('发布清扫 promise 早于元数据批次：admit 边界等待到的是本轮清扫', async () => {
-    const previous = await whenColdCodexMarkerSweepSettled();
     const maker = fakeMaker([fakeSession('live', 'pi')]);
+    const previous = whenColdCodexMarkerSweepSettled(maker);
     const runPromise = invalidateLocalUserPromptRuntimes(maker);
-    const during = whenColdCodexMarkerSweepSettled();
+    const during = whenColdCodexMarkerSweepSettled(maker);
     expect(during).not.toBe(previous);
     await runPromise;
     await during;
@@ -281,23 +281,39 @@ describe('invalidateLocalUserPromptRuntimes', () => {
     });
     listCodexMarker.mockImplementationOnce(() => markerListGate);
     writeCodexMarker.mockRejectedValue(new Error('late marker write failed'));
-    const runPromise = invalidateLocalUserPromptRuntimes(fakeMaker([]));
+    const maker = fakeMaker([]);
+    const runPromise = invalidateLocalUserPromptRuntimes(maker);
     await new Promise((resolve) => setTimeout(resolve, 0));
     releaseMarkerList(['cold-1']);
     const result = await runPromise;
     expect(result.failedSessionIds).toEqual(['cold-1']);
-    await expect(whenColdCodexMarkerSweepSettled()).rejects.toThrow('late marker write failed');
+    expect(result.coldSweepFailed).toBe(true);
+    writeCodexMarker.mockResolvedValue(undefined);
+    await expect(whenColdCodexMarkerSweepSettled(maker)).resolves.toBeUndefined();
+    expect(listCodexMarker).toHaveBeenCalledTimes(2);
   });
 
-  it('冷会话 marker 清扫重试后仍失败时，阻塞冷恢复并上报失败（Codex P2）', async () => {
-    listCodexMarker.mockResolvedValueOnce(['cold-1']);
+  it('冷会话 marker 清扫重试后仍失败时，门禁不确认，准入重跑仍失败则阻塞冷恢复并上报失败（Codex P2）', async () => {
+    listCodexMarker.mockResolvedValue(['cold-1']);
     writeCodexMarker.mockRejectedValue(new Error('marker write failed'));
-    const result = await invalidateLocalUserPromptRuntimes(fakeMaker([]));
+    const maker = fakeMaker([]);
+    const result = await invalidateLocalUserPromptRuntimes(maker);
     expect(result.failedSessionIds).toEqual(['cold-1']);
     expect(result.coldMarkersCleared).toBe(0);
-    await expect(whenColdCodexMarkerSweepSettled()).rejects.toThrow('marker write failed');
+    expect(result.coldSweepFailed).toBe(true);
+    await expect(whenColdCodexMarkerSweepSettled(maker)).rejects.toThrow('marker write failed');
     expect(writeCodexMarker).toHaveBeenCalledWith('cold-1', false);
-    expect(writeCodexMarker.mock.calls.length).toBeGreaterThanOrEqual(2);
+    expect(writeCodexMarker.mock.calls.length).toBeGreaterThanOrEqual(4);
+  });
+
+  it('存储恢复后，准入时的重跑确认清扫干净并放行冷恢复', async () => {
+    listCodexMarker.mockResolvedValue(['cold-1']);
+    writeCodexMarker.mockRejectedValue(new Error('marker write failed'));
+    const maker = fakeMaker([]);
+    await invalidateLocalUserPromptRuntimes(maker);
+    writeCodexMarker.mockResolvedValue(undefined);
+    await expect(whenColdCodexMarkerSweepSettled(maker)).resolves.toBeUndefined();
+    expect(writeCodexMarker).toHaveBeenCalledWith('cold-1', false);
   });
 
   it('冷会话 marker 清扫瞬时失败后重试成功时，放行冷恢复（Codex P2）', async () => {
@@ -305,17 +321,49 @@ describe('invalidateLocalUserPromptRuntimes', () => {
     writeCodexMarker
       .mockRejectedValueOnce(new Error('transient marker write failed'))
       .mockResolvedValueOnce(undefined);
-    const result = await invalidateLocalUserPromptRuntimes(fakeMaker([]));
+    const maker = fakeMaker([]);
+    const result = await invalidateLocalUserPromptRuntimes(maker);
     expect(result.failedSessionIds).toEqual([]);
     expect(result.coldMarkersCleared).toBe(1);
-    await expect(whenColdCodexMarkerSweepSettled()).resolves.toBeUndefined();
+    await expect(whenColdCodexMarkerSweepSettled(maker)).resolves.toBeUndefined();
+    expect(listCodexMarker).toHaveBeenCalledTimes(1);
   });
 
-  it('清单读取失败时上报 coldSweepFailed，不阻断冷恢复门禁（清理失败才阻断）', async () => {
+  it('清单读取失败时清扫未确认：上报 coldSweepFailed，准入重跑确认后才放行（Codex P2）', async () => {
     listCodexMarker.mockRejectedValueOnce(new Error('marker list unavailable'));
-    const result = await invalidateLocalUserPromptRuntimes(fakeMaker([]));
+    const maker = fakeMaker([]);
+    const result = await invalidateLocalUserPromptRuntimes(maker);
     expect(result.coldSweepFailed).toBe(true);
-    await expect(whenColdCodexMarkerSweepSettled()).resolves.toBeUndefined();
+    await expect(whenColdCodexMarkerSweepSettled(maker)).resolves.toBeUndefined();
+    expect(listCodexMarker).toHaveBeenCalledTimes(2);
+  });
+
+  it('清单持续读取失败时，准入重跑仍无法确认，阻塞冷恢复', async () => {
+    listCodexMarker.mockRejectedValue(new Error('marker list unavailable'));
+    const maker = fakeMaker([]);
+    const result = await invalidateLocalUserPromptRuntimes(maker);
+    expect(result.coldSweepFailed).toBe(true);
+    await expect(whenColdCodexMarkerSweepSettled(maker)).rejects.toThrow('marker list unavailable');
+  });
+
+  it('marker 候选的元数据读取失败同样不确认清扫', async () => {
+    listCodexMarker.mockResolvedValue(['cold-1']);
+    const maker = fakeMaker([], { 'cold-1': Promise.reject(new Error('meta lookup failed')) });
+    const result = await invalidateLocalUserPromptRuntimes(maker);
+    expect(result.coldSweepFailed).toBe(true);
+    expect(writeCodexMarker).not.toHaveBeenCalled();
+    await expect(whenColdCodexMarkerSweepSettled(maker)).rejects.toThrow('meta lookup failed');
+  });
+
+  it('门禁按发起清扫的 Maker 实例隔离：账号 A 的失败不阻塞账号 B 的冷恢复（Codex P2）', async () => {
+    listCodexMarker.mockRejectedValue(new Error('account A storage unavailable'));
+    const accountA = fakeMaker([]);
+    const accountB = fakeMaker([]);
+    const result = await invalidateLocalUserPromptRuntimes(accountA);
+    expect(result.coldSweepFailed).toBe(true);
+    await expect(whenColdCodexMarkerSweepSettled(accountB)).resolves.toBeUndefined();
+    expect(listCodexMarker).toHaveBeenCalledTimes(1);
+    await expect(whenColdCodexMarkerSweepSettled(accountA)).rejects.toThrow('account A storage unavailable');
   });
 
   it('清单读取正常时 coldSweepFailed 为 false', async () => {

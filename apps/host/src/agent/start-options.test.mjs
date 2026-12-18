@@ -80,17 +80,18 @@ test('explicit non-consumers skip personalization capture and keep their own pro
   assert.equal(opts.hostStartupPreferences, undefined);
 });
 
-test('the shared IM startup reader serves the Host personalization snapshot', { timeout: TEST_TIMEOUT_MS }, async t => {
-  const { start, profile } = setup(t, 'prompt-reader-owner');
-  const service = promptService(profile);
-  const owner = getActiveDataOwnerPushStamp();
-  await service.migrate(owner, 'host prompt', () => {});
-  const { readStartupUserPrompt } = await import('../../../desktop/src/main/maker-host/userPromptStartup.ts');
-  const snapshot = await readStartupUserPrompt();
-  assert.deepEqual(snapshot, { userPrompt: 'host prompt', revision: (await service.inspect(owner, () => {})).revision });
-  const opts = { agentKind: 'codex', providerId: 'openai', model: 'fixture-model' };
-  await start.preparePersonalization(opts);
-  assert.equal(opts.startupUserPromptRevision, snapshot.revision);
+test('review starts never read the personalization preference, even when it is unreadable', { timeout: TEST_TIMEOUT_MS }, async t => {
+  const ownerId = 'prompt-review-owner';
+  const { start, profile } = setup(t, ownerId);
+  await start.preparePersonalization({ agentKind: 'codex', providerId: 'openai', model: 'fixture-model' });
+  fs.writeFileSync(ownerScopedPath(profile, ownerId, 'personalization.json'), '{ not json');
+  const ordinary = { agentKind: 'codex', providerId: 'openai', model: 'fixture-model' };
+  await assert.rejects(start.preparePersonalization(ordinary), /PERSONALIZATION_UNREADABLE/);
+  const review = { agentKind: 'codex', providerId: 'openai', model: 'fixture-model', reviewMode: true };
+  await start.prepareStartOptions('review-task', review);
+  assert.equal(review.userPrompt, undefined);
+  assert.equal(review.hostStartupPreferences, undefined);
+  assert.equal(review.startupUserPromptRevision, undefined);
 });
 
 test('local new starts read the Host prompt and ignore a stale client prompt', { timeout: TEST_TIMEOUT_MS }, async t => {

@@ -1,5 +1,4 @@
 import { watchSessionPermissionChanges } from '../../maker-ipc/sessionPermissionChange';
-import { applyStartupUserPrompt } from '../../maker-host/userPromptStartup';
 import { withSendToSessionLock } from '../../maker-ipc/sendToSessionLock';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
@@ -17,7 +16,7 @@ import { CREATE_SESSION_AND_ENQUEUE_CHANNEL, type RemoteAgentKind } from '@cindy
 import { ScriptTarget, transpileModule } from 'typescript';
 import {
   AUTO_REVIEW_DELEGATED_CONTINUATION, AUTO_REVIEW_SOURCE_CONTENT, AUTO_REVIEW_USER_INTENT,
-  consumesStartupUserPrompt, toSessionDispatchOutcome, type AgentEvent, type AgentSessionHandle,
+  consumesStartupUserPrompt, startReadsLocalStartupUserPrompt, toSessionDispatchOutcome, type AgentEvent, type AgentSessionHandle,
 } from '@cindy/maker-core';
 import type { GhostAgentTurnRunnerDeps } from '../../maker-ipc/ghostAgentTurnRunner';
 import { prependHandoffToUserMessage } from '../../maker-ipc/agentHandoff';
@@ -212,14 +211,13 @@ export function sharedAccountSessionTool(dispatcherSessionId: string, ports: Rec
     TaskActionAuthorizationError,
     maker: {
       getSession: () => null,
-      readLatestStartupUserPrompt: async () => ({ status: 'ok', userPrompt: '', revision: 'rev-0' }),
     },
     whenUserPromptInvalidationSettled: async () => undefined,
     whenColdCodexMarkerSweepSettled: async () => undefined,
     readCodexHistoryHasProductPrompt: async () => null,
     writeCodexHistoryHasProductPrompt: async () => undefined,
-    readStartupUserPrompt: async () => ({ userPrompt: '', revision: 'rev-0' }),
-    applyStartupUserPrompt,
+    captureHostPersonalization: async () => {},
+    startReadsLocalStartupUserPrompt,
     consumesStartupUserPrompt,
     ...ports,
   };
@@ -319,14 +317,12 @@ export function sharedAccountRegisterWiring(ports: Record<string, unknown> & {
     worktreeStore: { get: noop },
     maker: {
       getSession: () => null,
-      readLatestStartupUserPrompt: async () => ({ status: 'ok', userPrompt: '', revision: 'rev-0' }),
     },
     whenUserPromptInvalidationSettled: async () => undefined,
     whenColdCodexMarkerSweepSettled: async () => undefined,
     readCodexHistoryHasProductPrompt: async () => null,
     writeCodexHistoryHasProductPrompt: async () => undefined,
-    readStartupUserPrompt: async () => ({ userPrompt: '', revision: 'rev-0' }),
-    applyStartupUserPrompt,
+    startReadsLocalStartupUserPrompt,
     consumesStartupUserPrompt,
     getDbClient: () => ({ drizzle: {
       select: () => readRow,

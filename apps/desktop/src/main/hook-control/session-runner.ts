@@ -154,11 +154,7 @@ import {
 } from './interactions.js';
 import { collectOutboundAttachments, buildHookPromptNote, hasOutboundRefs, resolveRelativeImageRefs } from './outbound.js';
 import { compressInlineImage } from '../mcp-integrations/inlineImageCompressor.js';
-import { readStartupUserPrompt } from '../maker-host/userPromptStartup.js';
-import {
-  whenColdCodexMarkerSweepSettled,
-  whenUserPromptInvalidationSettled,
-} from '../maker-host/user-prompt-runtime-invalidation.js';
+import { whenUserPromptInvalidationSettled } from '../maker-host/user-prompt-runtime-invalidation.js';
 import { imText } from '../im/shared/imText.js';
 import { taskMoveImNotice } from '../im/shared/taskMoveNotice.js';
 import { modernLocaleOf, type SupportedLocale } from '../../shared/locale.js';
@@ -1624,20 +1620,6 @@ export function createMakerHookSessionRunner(
           if (existing?.hasPendingSoftRetirement?.() && !existing.isTurnRunning()) {
             await existing.closeAfterCurrentTurn({ soft: true }).catch(() => {});
           }
-          if (effectiveAgentKind !== 'acp' && !createOpts.agentDeviceId) {
-            if (effectiveAgentKind === 'codex') {
-              await whenColdCodexMarkerSweepSettled();
-            }
-            const resolved = await readImRuntimePorts()
-              .maker()
-              .readLatestStartupUserPrompt(readStartupUserPrompt);
-            if (resolved.status === 'read-failed') {
-              throw new Error('HOOK_STARTUP_PROMPT_READ_FAILED: preference read rejected; failing send');
-            }
-            (createOpts as { userPrompt?: string }).userPrompt = resolved.userPrompt;
-            (createOpts as { startupUserPromptRevision?: string }).startupUserPromptRevision =
-              resolved.revision;
-          }
         }
         session = req.isNew
           ? await openChannelSession(req.sessionId, newSessionRoute, (admitted) => {
@@ -1702,21 +1684,6 @@ export function createMakerHookSessionRunner(
         fenceRetired = retired === 'closed';
       }
       if (fenceRetired) {
-        if (effectiveAgentKind !== 'acp' && !createOpts.agentDeviceId) {
-          try {
-            const refreshed = await readImRuntimePorts()
-              .maker()
-              .readLatestStartupUserPrompt(readStartupUserPrompt);
-            if (refreshed.status === 'read-failed') {
-              throw new Error('HOOK_STARTUP_PROMPT_READ_FAILED: preference read rejected; failing rebuild');
-            }
-            (createOpts as { userPrompt?: string }).userPrompt = refreshed.userPrompt;
-            (createOpts as { startupUserPromptRevision?: string }).startupUserPromptRevision =
-              refreshed.revision;
-          } catch (err) {
-            if (err instanceof Error && err.message.startsWith('HOOK_STARTUP_PROMPT_READ_FAILED')) throw err;
-          }
-        }
         try {
           session = req.isNew
             ? await openChannelSession(req.sessionId, newSessionRoute, (admitted) => {

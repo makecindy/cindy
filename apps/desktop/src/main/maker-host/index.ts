@@ -70,6 +70,7 @@ import {
   ClaudeCodeAgent,
   CodexAgent,
   configureDefaultImageResizer,
+  startReadsLocalStartupUserPrompt,
   type AgentKind,
   type EngineKind,
   type InteractionRequest,
@@ -2247,10 +2248,10 @@ export function getMaker(): Maker {
 
     setProviderShareDirectTargetActiveCheck(hasActiveSharedTaskTarget);
 
-    _maker = new Maker({
+    const makerInstance = new Maker({
       createOneShotUsageRecorder,
       startupPromptRevision: currentPersonalizationRevision,
-      whenColdCodexMarkerSweepSettled,
+      whenColdCodexMarkerSweepSettled: () => whenColdCodexMarkerSweepSettled(makerInstance),
       agents: makerAgents,
       storage: desktopSessionStorage,
       logger: desktopMakerLogger,
@@ -2370,7 +2371,7 @@ export function getMaker(): Maker {
             );
           }
           freezeSessionProviderAtStart(sessionId, opts.providerId);
-          if (!opts.hostStartupPreferences && !opts.remoteHostId && (!opts.agentDeviceId || opts.agentDeviceId === 'local')) await captureHostPersonalization(opts);
+          if (!opts.hostStartupPreferences && startReadsLocalStartupUserPrompt(opts)) await captureHostPersonalization(opts);
           const interfaceProvider = getActiveCatalog().providers.find(p => p.id === opts.providerId);
           const interfaceKind = builtinAgentKindOrNull(opts.agentKind);
           const interfaceModel = interfaceKind ? interfaceProvider?.models[interfaceKind]?.find(m => m.id === opts.model) : undefined;
@@ -2613,6 +2614,7 @@ export function getMaker(): Maker {
         },
       },
     });
+    _maker = makerInstance;
     const baseRecyclePiRuntimeIfResourcesDrifted
       = _maker.recyclePiRuntimeIfResourcesDrifted.bind(_maker);
     _maker.recyclePiRuntimeIfResourcesDrifted = async (session: Session) =>

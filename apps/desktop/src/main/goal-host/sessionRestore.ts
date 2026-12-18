@@ -7,11 +7,7 @@ import type { MakerSessionCreateOpts } from '../maker-ipc/sessionRequest.js';
 import { wireSessionToIpc } from '../maker-ipc/register.js';
 import { isPluginEngineTask } from '../maker-host/engineKind.js';
 import { hydrateSessionProvider } from '../maker-host/session-provider-store.js';
-import {
-  whenColdCodexMarkerSweepSettled,
-  whenUserPromptInvalidationSettled,
-} from '../maker-host/user-prompt-runtime-invalidation.js';
-import { applyStartupUserPrompt, readStartupUserPrompt, type StartupUserPromptSnapshot } from '../maker-host/userPromptStartup.js';
+import { whenUserPromptInvalidationSettled } from '../maker-host/user-prompt-runtime-invalidation.js';
 import type { SessionLike } from './types.js';
 
 type GoalRestoreLiveSession = SessionLike;
@@ -20,9 +16,6 @@ interface GoalSessionRestoreMaker {
   getSession(sessionId: string): GoalRestoreLiveSession | undefined;
   getSessionMeta(sessionId: string): Promise<SessionMeta | null>;
   createSession(opts: MakerSessionCreateOpts): Promise<Session>;
-  readLatestStartupUserPrompt?(
-    read: () => Promise<{ userPrompt: string; revision: string }> | { userPrompt: string; revision: string },
-  ): Promise<StartupUserPromptSnapshot>;
 }
 
 interface GoalSessionRow {
@@ -37,7 +30,6 @@ export interface RestoreGoalSessionDeps {
   prepareOrcaStart?: (sessionId: string, opts: MakerSessionCreateOpts) => Promise<boolean>;
   markOrcaHydrated?: (sessionId: string, opts: MakerSessionCreateOpts) => void;
   wireSession?: (session: Session) => void;
-  readLatestStartupPrompt?: () => Promise<StartupUserPromptSnapshot>;
   waitUserPromptInvalidationSettled?: () => Promise<void>;
 }
 
@@ -81,26 +73,10 @@ export async function restoreSessionForGoal(
     };
 
     const localTask = !pluginEngine && !baseOpts.remoteHostId && !baseOpts.agentDeviceId;
-    const readPrompt = deps.readLatestStartupPrompt
-      ?? (deps.maker.readLatestStartupUserPrompt
-        ? () => deps.maker.readLatestStartupUserPrompt!(readStartupUserPrompt)
-        : undefined);
     (deps.hydrateProvider ?? hydrateSessionProvider)(sessionId, row?.providerId ?? null);
     const maxAttempts = 3;
     for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
       const opts = { ...baseOpts };
-      if (localTask) {
-        if (baseOpts.agentKind === 'codex') {
-          await whenColdCodexMarkerSweepSettled();
-        }
-        if (readPrompt) {
-          const snapshot = await readPrompt();
-          if (snapshot.status === 'read-failed') {
-            throw new Error('GOAL_STARTUP_PROMPT_READ_FAILED: preference read rejected; deferring restore');
-          }
-          applyStartupUserPrompt(opts, snapshot);
-        }
-      }
       await (deps.prepareOrcaStart ?? preparePersistedOrcaSessionStart)(sessionId, opts);
       const session = await deps.maker.createSession(opts);
       if (localTask && await retireIfStale(session)) continue;

@@ -1,9 +1,8 @@
-import { assembleSystemPromptSections, consumesStartupUserPrompt, TASK_SYSTEM_PROMPT, type CreateSessionOptions } from '@cindy/maker-core';
+import { assembleSystemPromptSections, startReadsLocalStartupUserPrompt, TASK_SYSTEM_PROMPT, type CreateSessionOptions } from '@cindy/maker-core';
 import { prepareProjectCheckout } from '../../../desktop/src/main/worktree/projectCheckoutCore.js';
 import { builtinAgentKindOrNull } from '../../../desktop/src/main/maker-host/engineKind.js';
 
 import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
-import { setStartupUserPromptReader } from '../../../desktop/src/main/maker-host/userPromptStartup.js';
 import { createPersonalizationService } from '../../../desktop/src/main/host-settings/personalization-service.js';
 import { getActiveCatalog } from '../../../desktop/src/main/maker-host/active-catalog.js';
 import { freezeSessionProviderAtStart, getSessionProvider } from '../../../desktop/src/main/maker-host/session-provider-store.js';
@@ -66,23 +65,6 @@ export function createHostStartOptions(ports: HostStartOptionsPorts) {
     },
     changed: (stamp, revision) => ports.personalizationChanged?.(stamp, revision),
   });
-  setStartupUserPromptReader(async () => {
-    const stamp = getActiveDataOwnerPushStamp();
-    const check = () => {
-      const current = getActiveDataOwnerPushStamp();
-      if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner
-        || current.dataOwnerId !== stamp.dataOwnerId || current.ownerGeneration !== stamp.ownerGeneration) {
-        throw new Error('PERSONALIZATION_OWNER_CHANGED');
-      }
-    };
-    check();
-    let snapshot = prompts.inspect(stamp, check);
-    if (snapshot.status !== 'ready') throw new Error('PERSONALIZATION_UNREADABLE');
-    if (!snapshot.value.initialized) snapshot = await prompts.migrate(stamp, null, check);
-    check();
-    if (snapshot.status !== 'ready') throw new Error('PERSONALIZATION_UNREADABLE');
-    return { userPrompt: snapshot.value.userPrompt, revision: snapshot.revision };
-  });
   configureSessionModelInterfaceStorage(() => ownerScopedPath('model-interface-snapshots'));
   const worktreeRuntimeLeases = new WeakMap<object, WorktreeRuntimeLease>();
   const releaseLease = async (sessionId: string, options: CreateSessionOptions) => {
@@ -103,8 +85,7 @@ export function createHostStartOptions(ports: HostStartOptionsPorts) {
     const ownerCurrent = () => activeOwnerScopeKey() === owner && !isAppSessionBoundaryPending();
     if (!ownerCurrent()) throw providerNotReady();
     if (!startupOwners.has(opts)) startupOwners.set(opts, getActiveDataOwnerPushStamp());
-    if (consumesStartupUserPrompt(opts.agentKind) && opts.consumesStartupUserPrompt !== false
-      && !opts.remoteHostId && (!opts.agentDeviceId || opts.agentDeviceId === 'local') && !opts.hostStartupPreferences) {
+    if (startReadsLocalStartupUserPrompt(opts) && !opts.hostStartupPreferences) {
       const stamp = getActiveDataOwnerPushStamp();
       const check = () => {
         const current = getActiveDataOwnerPushStamp();

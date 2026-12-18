@@ -468,16 +468,11 @@ describe('MakerScheduleRunner ephemeral 会话收尾(run 终态后 closeSession)
     expect(isHeadlessGhostSetupTurn('scheduler-session')).toBe(false);
   });
 
-  it('启动提示词栅栏退役：重建前重读最新提示词与代数再 createSession（PRRT_kwDOTgdRUs6_-UF-）', async () => {
+  it('启动提示词栅栏退役：退役后重建一次，提示词由 Maker 启动边界读取（PRRT_kwDOTgdRUs6_-UF-）', async () => {
     const retired = createSessionHarness();
     const rebuilt = createSessionHarness();
     (retired.session as unknown as { hasStartedClosing: () => boolean }).hasStartedClosing = () => true;
-    const { runner, maker } = createRunnerHarness(retired.session, {
-      readCurrentUserPrompt: async () => ({ userPrompt: 'PROMPT-V2', revision: 'rev-41' }),
-    });
-    (maker as unknown as { readLatestStartupUserPrompt: unknown }).readLatestStartupUserPrompt = vi.fn(
-      async () => ({ userPrompt: 'PROMPT-V2', revision: 'rev-41' }),
-    );
+    const { runner, maker } = createRunnerHarness(retired.session);
     const created: Session[] = [];
     (maker.createSession as ReturnType<typeof vi.fn>).mockImplementation(async () => {
       created.push(created.length === 0 ? retired.session : rebuilt.session);
@@ -492,68 +487,11 @@ describe('MakerScheduleRunner ephemeral 会话收尾(run 终态后 closeSession)
     await firePromise;
 
     expect(created).toEqual([retired.session, rebuilt.session]);
-    expect((maker.createSession as ReturnType<typeof vi.fn>).mock.calls[1]?.[0]).toMatchObject({
-      userPrompt: 'PROMPT-V2',
-      startupUserPromptRevision: 'rev-41',
-    });
-  });
-
-  it('启动提示词读取失败（reader reject）→ 放弃本轮 fire 不重建（PRRT_kwDOTgdRUs7AUGBf）', async () => {
-    const retired = createSessionHarness();
-    (retired.session as unknown as { hasStartedClosing: () => boolean }).hasStartedClosing = () => true;
-    let fail = false;
-    const { runner, maker } = createRunnerHarness(retired.session, {
-      readCurrentUserPrompt: async () => {
-        if (fail) throw new Error('personalization store unavailable');
-        return { userPrompt: 'PROMPT-V1', revision: 'rev-7' };
-      },
-    });
-    (maker as unknown as { readLatestStartupUserPrompt: unknown }).readLatestStartupUserPrompt = vi.fn(
-      async (read: () => Promise<{ userPrompt: string; revision: string }>) => {
-        try {
-          return { status: 'ok', ...await read() };
-        } catch {
-          return { status: 'read-failed' };
-        }
-      },
-    );
-    const created: Session[] = [];
-    (maker.createSession as ReturnType<typeof vi.fn>).mockImplementation(async () => {
-      created.push(retired.session);
-      return retired.session;
-    });
-
-    const first = runner.fire(baseSchedule(), createFireContext());
-    await vi.waitFor(() => expect(retired.session.send).toHaveBeenCalled());
-    retired.emit({ type: 'done', data: {} });
-    await first;
-    expect(created.length).toBe(2);
-
-    fail = true;
-    await expect(runner.fire(baseSchedule(), createFireContext())).rejects.toThrow(
-      /SCHEDULE_STARTUP_PROMPT_READ_FAILED/,
-    );
-    expect(created.length).toBe(2);
-  });
-
-  it('启动提示词真清空（空串）：直通且会话带空提示词与当前代数（PRRT_kwDOTgdRUs7AUGBf）', async () => {
-    const h = createSessionHarness();
-    const { runner, maker } = createRunnerHarness(h.session, {
-      readCurrentUserPrompt: async () => ({ userPrompt: '', revision: 'rev-9' }),
-    });
-    (maker as unknown as { readLatestStartupUserPrompt: unknown }).readLatestStartupUserPrompt = vi.fn(
-      async () => ({ userPrompt: '', revision: 'rev-9' }),
-    );
-
-    const firePromise = runner.fire(baseSchedule(), createFireContext());
-    await vi.waitFor(() => expect(h.session.send).toHaveBeenCalled());
-    h.emit({ type: 'done', data: {} });
-    await firePromise;
-
-    expect((maker.createSession as ReturnType<typeof vi.fn>).mock.calls[0]?.[0]).toMatchObject({
-      userPrompt: '',
-      startupUserPromptRevision: 'rev-9',
-    });
+    const rebuildOpts = (maker.createSession as ReturnType<typeof vi.fn>).mock.calls[1]?.[0] as
+      | { userPrompt?: string; startupUserPromptRevision?: string }
+      | undefined;
+    expect(rebuildOpts?.userPrompt).toBeUndefined();
+    expect(rebuildOpts?.startupUserPromptRevision).toBeUndefined();
   });
 
   it('收尾时会话上有新 turn 在跑(用户接管)→ 让位不关', async () => {
@@ -936,19 +874,10 @@ describe('MakerScheduleRunner ephemeral 会话收尾(run 终态后 closeSession)
       .mockResolvedValueOnce(rebuilt.session);
     const { runner } = createRunnerHarness(h.session, {
       bootstrapSession: bootstrapSession as unknown as MakerScheduleRunnerDeps['bootstrapSession'],
-      readCurrentUserPrompt: vi.fn(async () => ({ userPrompt: 'stale prompt', revision: 'rev-1' })),
-      waitForStartupPromptSweep: vi.fn(async () => undefined),
     });
-    (runner as unknown as { deps: { maker: { readLatestStartupUserPrompt: unknown } } }).deps.maker.readLatestStartupUserPrompt =
-      vi.fn(async () => ({ status: 'ok', userPrompt: 'fresh prompt', revision: 'rev-5' }));
 
     await fireToCompletion(runner, baseSchedule(), rebuilt);
 
     expect(bootstrapSession).toHaveBeenCalledTimes(2);
-    const rebuildOpts = bootstrapSession.mock.calls[1]?.[0] as
-      | { userPrompt?: string; startupUserPromptRevision?: string }
-      | undefined;
-    expect(rebuildOpts?.userPrompt).toBe('fresh prompt');
-    expect(rebuildOpts?.startupUserPromptRevision).toBe('rev-5');
   });
 });

@@ -62,7 +62,6 @@ import {
 } from '../maker-host/managed-skills.js';
 import {
   notifyUserPromptMutation,
-  whenColdCodexMarkerSweepSettled,
   whenUserPromptInvalidationSettled,
 } from '../maker-host/user-prompt-runtime-invalidation.js';
 import { canSwitchSubscriptionAccount, captureLocalAccountSwitchGuard, isLocalSubscriptionMultiAccountTurn, maySwitchOrphanedCodexAccount, prepareSubscriptionAccountFailover, readSubscriptionAccountSwitch, type AccountFailoverDeps } from '../subscription-accounts/failover.js';
@@ -91,7 +90,6 @@ import { readTaskRuntimePluginSettings, writeRuntimePluginSettings } from '../ma
 import { resolveGhostControlPointPlugin, getGhostRuntimePluginControl, composeGhostRuntimeContext, ghostTaskSystemPrompt, isPluginModelRouteAvailableNow, getGhostNodeRuntimeBroker, getGhostRuntimeStates } from '../cindy-brain/index.js';
 import { getToolResultRetention } from '../cindy-brain/toolResultRetention.js';
 import { registerPreferenceControlIpc } from '../app-settings/preferences.js';
-import { applyStartupUserPrompt, readStartupUserPrompt } from '../maker-host/userPromptStartup.js';
 import { configureModelSettingsActions } from '../app-settings/models.js';
 import { McpSetupBridge } from './mcpSetupBridge.js';
 import type { McpSetupProposal, McpSetupRequest } from '../../shared/mcpSetup.js';
@@ -130,7 +128,7 @@ import {
   queryVisibleTaskInboxRows,
 } from '../localDb/taskInboxViewCore.js';
 import { getActiveAuthRealm, getAuthState, getDeviceId, isPassiveSharedUserDataInstance } from '../authManager.js';
-import { buildBotMemoryScopeKey, resolveMemoryScopeKey, consumesStartupUserPrompt, SessionCreationCleanupPendingError, LOCAL_AGENT_CLIENT, USER_MEMORY_SCOPE_KEY } from '@cindy/maker-core';
+import { buildBotMemoryScopeKey, resolveMemoryScopeKey, consumesStartupUserPrompt, startReadsLocalStartupUserPrompt, SessionCreationCleanupPendingError, LOCAL_AGENT_CLIENT, USER_MEMORY_SCOPE_KEY } from '@cindy/maker-core';
 import { createEmbeddedMemberRoleWriter } from './orcaEmbeddedMemberRoleCore.js';
 import { memberWriter, type MemberFence } from '../device-link/memberWriteFence.js';
 import { createMemberProjectReader } from './orcaMemberProjectsCore.js';
@@ -1190,7 +1188,6 @@ import {
   readSessionWorkingDirFromDb,
   readSessionWorkingDirRow,
   listVisibleActiveSessionDirectoryGrants,
-  readCodexHistoryHasProductPrompt,
   writeCodexHistoryHasProductPrompt,
 } from '../maker-host/session-storage.js';
 import { createLibraryExtraDirSyncCoalescer, libraryExtraDirSyncTargets } from './libraryExtraDirSyncTargets.js';
@@ -1406,7 +1403,7 @@ import { resolveOrcaImageAttachmentInput } from './orcaImageAttachments.js';
 import { buildOrcaQueueDispatchNote } from './orcaQueueNote.js';
 import { createOrcaWorkerReportQueue, type OrcaWorkerReportQueue } from './orcaWorkerReportQueue.js';
 import { OrcaWorkerPermissionConfirmBridge } from './orcaWorkerPermissionConfirmBridge.js';
-import { captureHostPersonalization, createOwnerBoundStartupSignal, inheritDesktopOrdinaryUserPrompt } from '../host-settings/startup.js';
+import { captureHostPersonalization, createOwnerBoundStartupSignal } from '../host-settings/startup.js';
 import { setPersonalizationChangedListener } from '../host-settings/personalization-ipc.js';
 import { getInstanceConfig } from '../instance-runtime/config.js';
 import { assertTaskActionCurrent, runTaskActionRequest, runTaskActionRewindBoundary, captureTaskActionGuard, captureTaskActionSyncGuard, captureTaskActionDeliveryGuard, bindTaskActionInput, copyTaskActionDeliveryCallbacks, preserveLocalTaskActionDeliveryGuard, hasTaskActionAuthorization, readTaskActionDispatchReceipt, taskActionInputEditGuard, taskActionInputGuard, settleTaskActionInput, type TaskActionDeliveryGuard, type TaskActionConfirmation } from './taskActionAuthorization.js';
@@ -11391,8 +11388,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         makerMemoryEnabled: o.makerMemoryEnabled,
         displayReasoning: o.displayReasoning,
       };
-      if (consumesStartupUserPrompt(o.agentKind) && o.consumesStartupUserPrompt !== false
-        && !o.remoteHostId && (!o.agentDeviceId || o.agentDeviceId === 'local')) await captureHostPersonalization(o);
     }
     startTimer.lap('workdir');
     assertAccess?.();
@@ -11409,10 +11404,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     assertAccess?.();
     await applyPersistedReviewMode(o);
     assertAccess?.();
-    if (inheritDesktopPrompt && !providerGroupStart && !modelGroupStart) {
-      await inheritDesktopOrdinaryUserPrompt(o, assertAccess);
-      o.hostStartupPreferences = { ...o.hostStartupPreferences, userPrompt: o.userPrompt };
-    }
     const usingFallback = !!o.id && !!o.workingDir && !o.remoteHostId &&
       workingDirectoryRecovery.isFallback(o.id, o.workingDir);
     assertAccess?.();
@@ -11451,13 +11442,10 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     startTimer.lap('admit');
     assertAccess?.();
     const hosted = !!getInstanceConfig();
-    if ((hosted || (!o.remoteHostId && (!o.agentDeviceId || o.agentDeviceId === 'local')))
+    if (!o.reviewMode && (hosted || startReadsLocalStartupUserPrompt(o))
       && consumesStartupUserPrompt(o.agentKind) && o.consumesStartupUserPrompt !== false) {
-      const snapshot = await maker.readLatestStartupUserPrompt(readStartupUserPrompt);
-      if (snapshot.status === 'read-failed') {
-        throw new Error('SEND_STARTUP_PROMPT_READ_FAILED: preference read rejected; failing send');
-      }
-      applyStartupUserPrompt(o, snapshot);
+      assertAccess?.();
+      await captureHostPersonalization(o);
     }
     assertAccess?.();
     const didInjectOrcaInstructions = o.reviewMode === true ? false : await applyOrcaInstructions(o);
@@ -11472,15 +11460,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       o.reviewMode === true ? false : await applyProjectContextInjection(o);
     startTimer.lap('instructions');
 
-    if (!getInstanceConfig() && !o.remoteHostId && o.agentKind === 'codex' && o.resumeSessionId && o.id) {
-      try {
-        await whenColdCodexMarkerSweepSettled();
-        const rowMarker = await readCodexHistoryHasProductPrompt(o.id);
-        if (rowMarker === false) {
-          (o as { codexHistoryHasProductPrompt?: boolean }).codexHistoryHasProductPrompt = false;
-        }
-      } catch { }
-    }
     assertAccess?.();
     let nativeRelocation: Awaited<ReturnType<typeof relocateForFreshStart>> | undefined;
     while (!session) {

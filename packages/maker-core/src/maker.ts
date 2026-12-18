@@ -79,6 +79,33 @@ export function consumesStartupUserPrompt(kind: EngineKind): boolean {
   }
 }
 
+export interface StartupUserPromptConsumerShape {
+  agentKind: EngineKind;
+  consumesStartupUserPrompt?: false;
+  remoteHostId?: string | null;
+  agentDeviceId?: string;
+  reviewMode?: true;
+}
+
+export function startReadsLocalStartupUserPrompt(shape: StartupUserPromptConsumerShape): boolean {
+  return consumesStartupUserPrompt(shape.agentKind)
+    && shape.consumesStartupUserPrompt !== false
+    && !shape.remoteHostId
+    && !shape.agentDeviceId
+    && !shape.reviewMode;
+}
+
+export function resumeReadsLocalCodexHistoryMarker(
+  shape: Pick<StartupUserPromptConsumerShape, 'agentKind' | 'remoteHostId' | 'agentDeviceId' | 'reviewMode'>,
+  isolatedBot = false,
+): boolean {
+  return shape.agentKind === 'codex'
+    && !shape.remoteHostId
+    && !shape.agentDeviceId
+    && !shape.reviewMode
+    && !isolatedBot;
+}
+
 export interface SessionStartFailureContext {
   sessionId: string;
   options: CreateSessionOptions;
@@ -768,10 +795,10 @@ export class Maker {
       startOpts.codexHistoryHasProductPrompt = false;
     }
     if (
-      opts.agentKind === 'codex' &&
-      opts.resumeSessionId &&
-      startOpts.codexHistoryHasProductPrompt === undefined &&
-      this.lifecycleHooks.getCodexHistoryHasProductPrompt
+      opts.resumeSessionId
+      && startOpts.codexHistoryHasProductPrompt === undefined
+      && this.lifecycleHooks.getCodexHistoryHasProductPrompt
+      && resumeReadsLocalCodexHistoryMarker(opts, this.isIsolatedBotSession(id))
     ) {
       await this.whenColdCodexMarkerSweepSettled?.();
       try {
@@ -785,15 +812,10 @@ export class Maker {
         startOpts.codexHistoryHasProductPrompt = undefined;
       }
     }
-    const pinnedUserPromptRevision = typeof startOpts.startupUserPromptRevision === 'string'
-      ? startOpts.startupUserPromptRevision
-      : this.startupPromptRevision?.();
     const localUserPromptRevision = (
-      consumesStartupUserPrompt(opts.agentKind)
-      && startOpts.consumesStartupUserPrompt !== false
-      && !opts.remoteHostId && !opts.agentDeviceId && !opts.reviewMode
-      && typeof pinnedUserPromptRevision === 'string'
-    ) ? pinnedUserPromptRevision
+      startReadsLocalStartupUserPrompt(startOpts)
+      && typeof startOpts.startupUserPromptRevision === 'string'
+    ) ? startOpts.startupUserPromptRevision
     : null;
     const sessionInstanceId = generateSessionId();
     let codexThreadClaim: CodexThreadClaimLease | null = null;
@@ -1451,31 +1473,6 @@ export class Maker {
 
   advanceLocalPiPackageRuntimeGeneration(): void {
     this.localPiPackageRuntimeGeneration += 1;
-  }
-
-
-  /**
-   * @preserve 从权威存储原子读取最新启动提示词与版本（值 + revision 同一次读取）。
-   * 读取器失败不 reject —— 返回 read-failed，调用方据此失败关闭或保留旧快照，
-   * 不会把「读不到」当成「用户清空了提示词」。携带该 revision 的启动在发布点
-   * 与存储当前版本比对，不一致即延迟退役（makerSendTransaction / hook / IM /
-   * Goal / 定时任务共用该语义）。
-   */
-  async readLatestStartupUserPrompt(
-    read: () => { userPrompt: string; revision: string } | Promise<{ userPrompt: string; revision: string }>,
-  ): Promise<
-    | { status: 'ok'; userPrompt: string; revision: string }
-    | { status: 'read-failed' }
-  > {
-    try {
-      const snapshot = await read();
-      if (!snapshot || typeof snapshot.userPrompt !== 'string' || typeof snapshot.revision !== 'string') {
-        return { status: 'read-failed' };
-      }
-      return { status: 'ok', ...snapshot };
-    } catch {
-      return { status: 'read-failed' };
-    }
   }
 
   async syncLiveSessionsMcp(opts?: { reason?: string }): Promise<McpHotMountSummary> {

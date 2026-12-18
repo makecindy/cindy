@@ -330,8 +330,6 @@ export interface MakerScheduleRunnerDeps {
   commitBoundModelGroupDecision?: (decisionId: string) => void;
   recoverBoundModelGroup?: (sessionId: string, modelGroupId: string, signal?: AbortSignal) => Promise<boolean>;
   maker: Maker;
-  readCurrentUserPrompt?: () => Promise<{ userPrompt: string; revision: string }>;
-  waitForStartupPromptSweep?: () => Promise<void>;
   bootstrapSession?: (options: Parameters<Maker['createSession']>[0], signal?: AbortSignal, assertOwner?: () => void, inheritDesktopPrompt?: boolean) => ReturnType<Maker['createSession']>;
   getDb: () => SchedulerDrizzleDb;
   notifier: Notifier;
@@ -592,21 +590,6 @@ export class MakerScheduleRunner implements ScheduleRunner {
     private readonly deps: MakerScheduleRunnerDeps,
     private readonly runtime: SchedulerRunnerRuntime,
   ) {}
-
-  private async readStartupPromptPatch(): Promise<{
-    userPrompt?: string;
-    startupUserPromptRevision?: string;
-  }> {
-    const reader = this.deps.readCurrentUserPrompt;
-    if (!reader) return {};
-    const latest = await this.deps.maker.readLatestStartupUserPrompt(reader);
-    if (latest.status === 'read-failed') {
-      throw new Error(
-        'SCHEDULE_STARTUP_PROMPT_READ_FAILED: preference read rejected; deferring fire',
-      );
-    }
-    return { userPrompt: latest.userPrompt, startupUserPromptRevision: latest.revision };
-  }
 
   private createSession(options: Parameters<Maker['createSession']>[0], signal?: AbortSignal, assertOwner?: () => void, inheritDesktopPrompt = false): ReturnType<Maker['createSession']> {
     signal?.throwIfAborted();
@@ -2528,19 +2511,6 @@ export class MakerScheduleRunner implements ScheduleRunner {
       ? { workspaceKind: 'dialogue' as const, projectDir: null }
       : await projectForScheduledTask(schedule, this.deps.projectForNewTask);
     throwIfFireAborted(ctx.signal, 'session creation');
-    let promptPatch: { userPrompt?: string; startupUserPromptRevision?: string } = {};
-    if (this.deps.readCurrentUserPrompt && effectiveAgentKind !== 'acp' && !agentDeviceId) {
-      if (effectiveAgentKind === 'codex') {
-        await this.deps.waitForStartupPromptSweep?.();
-      }
-      try {
-        promptPatch = await this.readStartupPromptPatch();
-      } catch (error) {
-        const message = error instanceof Error ? error.message : 'SCHEDULE_STARTUP_PROMPT_READ_EMPTY';
-        await this.notifyFailureSilent(schedule, ctx, message);
-        throw error;
-      }
-    }
     const newUserProject = schedule.source === 'user' && !isHeartbeat && !resumeSessionId
       && membership?.workspaceKind === 'project' && !!membership.projectDir?.trim();
     const assertProjectOwner = () => {
@@ -2551,7 +2521,6 @@ export class MakerScheduleRunner implements ScheduleRunner {
       }
     };
     const createSessionOpts = {
-      ...promptPatch,
       ...membership,
       ...(newUserProject ? {
         isNewMakerTask: async () => {
@@ -2889,20 +2858,7 @@ export class MakerScheduleRunner implements ScheduleRunner {
         || (await session.closeAfterCurrentTurn?.({ soft: true })) === 'closed'
       ) {
         this.deps.logger.info?.('[runner] startup prompt retired, rebuilding runtime before scheduled dispatch', { sessionId: session.id });
-        let refreshedPromptPatch: { userPrompt?: string; startupUserPromptRevision?: string } = {};
-        if (this.deps.readCurrentUserPrompt && session.agentKind !== 'acp' && !session.agentDeviceId && !session.remoteHostId) {
-          if (session.agentKind === 'codex') {
-            await this.deps.waitForStartupPromptSweep?.();
-          }
-          refreshedPromptPatch = await this.readStartupPromptPatch();
-        }
-        session = await this.createSession({
-          ...createSessionOpts,
-          ...refreshedPromptPatch,
-          ...(typeof refreshedPromptPatch.userPrompt !== 'string'
-            ? { userPrompt: undefined, startupUserPromptRevision: undefined }
-            : {}),
-        }, ctx.signal, holder.assertOwner);
+        session = await this.createSession(createSessionOpts, ctx.signal, holder.assertOwner);
         this.runtime.wireSessionToIpc(session);
       }
     }

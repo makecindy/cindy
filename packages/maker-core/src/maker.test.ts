@@ -13,7 +13,14 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 
 import { snapshotDisabledSkillPaths } from './agents/shared/skill-activation.js';
-import { Maker, SessionCreationCleanupPendingError, type CreateSessionOptions, type SessionStartFailureContext } from './maker.js';
+import {
+  Maker,
+  SessionCreationCleanupPendingError,
+  resumeReadsLocalCodexHistoryMarker,
+  startReadsLocalStartupUserPrompt,
+  type CreateSessionOptions,
+  type SessionStartFailureContext,
+} from './maker.js';
 import { Session } from './session.js';
 import { createAsyncQueue } from './agents/shared/async-queue.js';
 import { runProjectQuery } from './agents/shared/project-query.js';
@@ -991,18 +998,21 @@ describe('Maker user prompt revision fence', () => {
     expect(startSession.mock.calls[3][0]).toMatchObject({ codexHistoryHasProductPrompt: true });
   });
 
-  it('pins the revision current at creation for local starts that do not pass one explicitly', async () => {
-    const handle = createHandle({ id: 'cx-pinned', agentKind: 'codex' });
+  it('leaves the revision unset for local starts whose boundary read no prompt, instead of claiming the current one', async () => {
+    const handle = createHandle({ id: 'cx-unpinned', agentKind: 'codex' });
     handle.close = vi.fn(async () => undefined);
     const revision = { current: 'rev-1' as string | null };
     const maker = createFencedMaker(vi.fn(async () => handle), revision);
     const session = await maker.createSession({
-      id: 'local-cx-pinned',
+      id: 'local-cx-unpinned',
       agentKind: 'codex',
       workingDir: '/repo',
       model: 'cx-model',
     });
-    expect(session.startupUserPromptRevision).toBe('rev-1');
+    expect(session.startupUserPromptRevision).toBeNull();
+    revision.current = 'rev-2';
+    expect(maker.getSession('local-cx-unpinned')).toBe(session);
+    expect(handle.close).not.toHaveBeenCalled();
   });
 
   it('pins the revision the lifecycle stamped during prepareStartOptions, not the pre-hook read', async () => {
@@ -1065,6 +1075,59 @@ describe('Maker user prompt revision fence', () => {
     await creating;
     expect(order).toEqual(['sweep-start', 'sweep-done', 'marker-read']);
     expect(markerRead).toHaveBeenCalledExactlyOnceWith('local-cx-resume-sweep');
+  });
+
+  it('keeps the cold codex marker barrier and marker read to local ordinary resumes only', async () => {
+    const handle = createHandle({ id: 'cx-unrelated', agentKind: 'codex' });
+    handle.close = vi.fn(async () => undefined);
+    const sweep = vi.fn(async () => undefined);
+    const markerRead = vi.fn(async () => true);
+    const maker = new Maker({
+      agents: { codex: createAgent(vi.fn(async () => handle), 'codex') },
+      storage: createStorage(),
+      logger: createLogger(),
+      whenColdCodexMarkerSweepSettled: sweep,
+      lifecycleHooks: { getCodexHistoryHasProductPrompt: markerRead },
+    });
+    await maker.createSession({
+      id: 'review-cx',
+      agentKind: 'codex',
+      workingDir: '/repo',
+      model: 'cx-model',
+      resumeSessionId: 'thread-review-cx',
+      reviewMode: true,
+    });
+    expect(sweep).not.toHaveBeenCalled();
+    expect(markerRead).not.toHaveBeenCalled();
+    await maker.createSession({
+      id: 'local-cx',
+      agentKind: 'codex',
+      workingDir: '/repo',
+      model: 'cx-model',
+      resumeSessionId: 'thread-local-cx',
+      startupUserPromptRevision: 'rev-1',
+    });
+    expect(sweep).toHaveBeenCalledTimes(1);
+    expect(markerRead).toHaveBeenCalledExactlyOnceWith('local-cx');
+  });
+
+  it('derives both local prompt predicates from the same start shape', () => {
+    const ordinary = { agentKind: 'codex' as const };
+    expect(startReadsLocalStartupUserPrompt(ordinary)).toBe(true);
+    expect(resumeReadsLocalCodexHistoryMarker(ordinary)).toBe(true);
+    for (const shape of [
+      { agentKind: 'codex' as const, remoteHostId: 'other-box' },
+      { agentKind: 'codex' as const, agentDeviceId: 'device-1' },
+      { agentKind: 'codex' as const, reviewMode: true as const },
+      { agentKind: 'acp' as const },
+    ]) {
+      expect(startReadsLocalStartupUserPrompt(shape)).toBe(false);
+      expect(resumeReadsLocalCodexHistoryMarker(shape)).toBe(false);
+    }
+    expect(resumeReadsLocalCodexHistoryMarker(ordinary, true)).toBe(false);
+    expect(startReadsLocalStartupUserPrompt({ ...ordinary, consumesStartupUserPrompt: false })).toBe(false);
+    expect(startReadsLocalStartupUserPrompt({ agentKind: 'pi' })).toBe(true);
+    expect(resumeReadsLocalCodexHistoryMarker({ agentKind: 'pi' })).toBe(false);
   });
 
   it('keeps prompt-independent bot starts out of the user-prompt fence', async () => {
@@ -1186,33 +1249,19 @@ describe('Maker user prompt revision fence', () => {
     await vi.waitFor(() => expect(handle.close).toHaveBeenCalled());
   });
 
-  it('reports read failures as a dedicated status', async () => {
-    const maker = new Maker({
-      agents: { codex: createAgent(vi.fn(async () => createHandle({ id: 'cx-readfail', agentKind: 'codex' })), 'codex') },
-      storage: createStorage(),
-      logger: createLogger(),
-    });
-    const latest = await maker.readLatestStartupUserPrompt(() => {
-      throw new Error('store unavailable');
-    });
-    expect(latest).toEqual({ status: 'read-failed' });
-  });
-
   it('retires a startup whose snapshot predates a save made during preflight', async () => {
     const handle = createHandle({ id: 'cx-preflight', agentKind: 'codex' });
     handle.close = vi.fn(async () => undefined);
     const revision = { current: 'rev-1' as string | null };
     const maker = createFencedMaker(vi.fn(async () => handle), revision);
-    const latest = await maker.readLatestStartupUserPrompt(() => ({ userPrompt: 'stale preflight snapshot', revision: 'rev-1' }));
     revision.current = 'rev-2';
-    expect(latest).toMatchObject({ status: 'ok', revision: 'rev-1' });
     const session = await maker.createSession({
       id: 'local-cx-preflight',
       agentKind: 'codex',
       workingDir: '/repo',
       model: 'cx-model',
-      userPrompt: latest.status === 'ok' ? latest.userPrompt : undefined,
-      startupUserPromptRevision: latest.status === 'ok' ? latest.revision : undefined,
+      userPrompt: 'stale preflight snapshot',
+      startupUserPromptRevision: 'rev-1',
     });
     expect(session.id).toBe('local-cx-preflight');
     await vi.waitFor(() => expect(handle.close).toHaveBeenCalled());

@@ -1570,14 +1570,8 @@ export class Session {
     const soft = opts?.soft === true;
     if (soft) {
       this.softRetirementRequested = true;
-      if (this.hasUnsettledTurn() || this.sendReservation !== null
-        || this.hostTurnLeases.size > 0
-        || this.retirementContinuationGeneration === this.turnGeneration
-        || this.listBackgroundTasks().length > 0
-        || this.countPendingWakeContinuations() > 0
-        || (await this.hasLiveBackgroundWork())) {
-        return 'deferred';
-      }
+      if (!this.canRetireAfterProbeWindow()) return 'deferred';
+      if (await this.hasLiveBackgroundWork()) return 'deferred';
       if (!this.canRetireAfterProbeWindow()) return 'deferred';
       await this.close();
       return 'closed';
@@ -1625,13 +1619,9 @@ export class Session {
   }
 
   private canRetireAfterProbeWindow(): boolean {
-    return !this.terminationStarted && !this.hasUnsettledTurn()
-      && this.sendReservation === null && this.hostTurnLeases.size === 0
-      && this.retirementContinuationGeneration !== this.turnGeneration
-      && !this.hasPendingHostOperation()
-      && this.listBackgroundTasks().length === 0
-      && this.countPendingWakeContinuations() === 0
-      && !this.hasPendingAsyncQuestions();
+    return !this.terminationStarted && !this.hasSessionLevelBusyState()
+      && !this.hasPendingAsyncQuestions()
+      && !this.hasBackgroundOrWakeWork();
   }
 
   private hasPendingAsyncQuestions(): boolean {
@@ -1760,19 +1750,22 @@ export class Session {
   }
 
   private isIdleForRuntimeRecycling(): boolean {
-    if (this.status !== 'active' || this.closePromise || this.isTurnRunning() || this.hasUnsettledTurn()
+    return !this.hasSessionLevelBusyState() && !this.hasBackgroundOrWakeWork();
+  }
+
+  private hasSessionLevelBusyState(): boolean {
+    return this.status !== 'active' || this.closePromise !== null || this.isTurnRunning()
+      || this.hasUnsettledTurn()
       || this.retirementContinuationGeneration === this.turnGeneration
-      || this.hasPendingHostOperation()) {
-      return false;
-    }
+      || this.hasPendingHostOperation();
+  }
+
+  private hasBackgroundOrWakeWork(): boolean {
     try {
-      if (this.listBackgroundTasks().length > 0 || this.countPendingWakeContinuations() > 0) {
-        return false;
-      }
+      return this.listBackgroundTasks().length > 0 || this.countPendingWakeContinuations() > 0;
     } catch {
-      return false;
+      return true;
     }
-    return true;
   }
 
   private async performClose({ origin, ...teardown }: SessionCloseOptions, crashMessage?: string): Promise<void> {

@@ -1,5 +1,5 @@
 import type { CreateSessionOptions } from '@cindy/maker-core';
-import { assertSettingsOwner, currentSettingsOwner, isManagedCloudInstance, windowUserPrompt } from './personalization.js';
+import { isManagedCloudInstance, readStartupPersonalization } from './personalization.js';
 import { onAppSessionPreInvalidation } from '../appSessionState.js';
 
 export function createOwnerBoundStartupSignal(signals: (AbortSignal | undefined)[]) {
@@ -8,29 +8,21 @@ export function createOwnerBoundStartupSignal(signals: (AbortSignal | undefined)
   return { signal: AbortSignal.any([owner.signal, ...signals.filter((signal): signal is AbortSignal => !!signal)]), close };
 }
 
-export async function captureHostPersonalization(opts: Pick<CreateSessionOptions,
-  'userPrompt' | 'hostStartupPreferences' | 'makerMemoryEnabled' | 'displayReasoning'>): Promise<void> {
-  const userPrompt = isManagedCloudInstance() ? await windowUserPrompt() : opts.userPrompt;
+type HostPersonalizationStart = Pick<CreateSessionOptions,
+  'userPrompt' | 'hostStartupPreferences' | 'makerMemoryEnabled' | 'displayReasoning' | 'startupUserPromptRevision'>;
+
+export async function captureHostPersonalization(opts: HostPersonalizationStart): Promise<void> {
+  const snapshot = await readStartupPersonalization();
+  const userPrompt = isManagedCloudInstance() || opts.userPrompt === undefined
+    ? snapshot.userPrompt
+    : opts.userPrompt;
   opts.userPrompt = userPrompt;
+  if (opts.startupUserPromptRevision === undefined && userPrompt === snapshot.userPrompt) {
+    opts.startupUserPromptRevision = snapshot.revision;
+  }
   opts.hostStartupPreferences = {
     userPrompt,
     makerMemoryEnabled: opts.makerMemoryEnabled,
     displayReasoning: opts.displayReasoning,
   };
-}
-
-export async function inheritDesktopOrdinaryUserPrompt(opts: Pick<CreateSessionOptions,
-  'agentKind' | 'userPrompt' | 'agentDeviceId' | 'remoteHostId' | 'deviceHosted' | 'reviewMode' | 'botRuntimeProfile'>,
-  assertCurrent?: () => void): Promise<void> {
-  if (isManagedCloudInstance() || opts.userPrompt !== undefined || opts.agentDeviceId || opts.remoteHostId
-    || opts.deviceHosted || opts.reviewMode || opts.botRuntimeProfile
-    || !['claude-code', 'codex', 'pi'].includes(opts.agentKind)) return;
-  assertCurrent?.();
-  const owner = currentSettingsOwner();
-  if (!owner) return;
-  let prompt: string | undefined;
-  try { prompt = await windowUserPrompt(1); } catch { }
-  assertSettingsOwner(owner);
-  assertCurrent?.();
-  if (prompt !== undefined) opts.userPrompt = prompt;
 }

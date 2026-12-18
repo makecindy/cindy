@@ -1,4 +1,4 @@
-import type { Maker, Session } from '@cindy/maker-core';
+import { resumeReadsLocalCodexHistoryMarker, startReadsLocalStartupUserPrompt, type Maker, type Session } from '@cindy/maker-core';
 
 import {
   listCodexSessionsWithProductPromptMarker,
@@ -24,16 +24,114 @@ type UserPromptInvalidationMaker = Pick<
   | 'isIsolatedBotSession'
 >;
 
-const STARTUP_PROMPT_AGENT_KINDS: ReadonlySet<Session['agentKind']> = new Set([
-  'claude-code',
-  'codex',
-  'pi',
-]);
+type AssertCurrent = (() => void) | undefined;
 
-let lastColdMarkerSweep: Promise<void> = Promise.resolve();
+const MARKER_WRITE_ATTEMPTS = 2;
+const MARKER_WRITE_RETRY_DELAY_MS = 250;
 
-export function whenColdCodexMarkerSweepSettled(): Promise<void> {
-  return lastColdMarkerSweep;
+function describeError(error: unknown): { error: string } {
+  return { error: error instanceof Error ? error.message : String(error) };
+}
+
+async function clearCodexHistoryMarker(sessionId: string, assertCurrent: AssertCurrent): Promise<void> {
+  for (let attempt = 1; ; attempt += 1) {
+    try {
+      assertCurrent?.();
+      await writeCodexHistoryHasProductPrompt(sessionId, false);
+      return;
+    } catch (error) {
+      assertCurrent?.();
+      if (attempt >= MARKER_WRITE_ATTEMPTS) throw error;
+      await new Promise((resolve) => setTimeout(resolve, MARKER_WRITE_RETRY_DELAY_MS));
+    }
+  }
+}
+
+interface ColdCodexMarkerSweep {
+  settled: Promise<void>;
+  rerun: () => Promise<void>;
+  outcome: () => ColdCodexMarkerSweepOutcome;
+}
+
+interface ColdCodexMarkerSweepOutcome {
+  cleared: number;
+  failedIds: string[];
+  error: unknown;
+}
+
+const coldCodexMarkerSweeps = new WeakMap<UserPromptInvalidationMaker, ColdCodexMarkerSweep>();
+
+async function sweepColdCodexMarkers(
+  maker: UserPromptInvalidationMaker,
+  assertCurrent: AssertCurrent,
+  liveIds: ReadonlySet<string>,
+): Promise<ColdCodexMarkerSweepOutcome> {
+  const markerCandidates = await listCodexSessionsWithProductPromptMarker();
+  const failedIds: string[] = [];
+  let firstError: unknown = null;
+  let cleared = 0;
+  for (const id of markerCandidates) {
+    assertCurrent?.();
+    if (liveIds.has(id)) continue;
+    let meta: Awaited<ReturnType<Maker['getSessionMeta']>>;
+    try {
+      meta = await maker.getSessionMeta(id);
+    } catch (error) {
+      failedIds.push(id);
+      firstError ??= error;
+      log.warn(`failed to inspect cold codex product-prompt marker for ${id}`, describeError(error));
+      continue;
+    }
+    if (!meta || !resumeReadsLocalCodexHistoryMarker(meta, maker.isIsolatedBotSession?.(id) === true)) continue;
+    try {
+      await clearCodexHistoryMarker(id, assertCurrent);
+      cleared += 1;
+    } catch (error) {
+      assertCurrent?.();
+      failedIds.push(id);
+      firstError ??= error;
+      log.warn(`failed to clear cold codex product-prompt marker for ${id}`, describeError(error));
+    }
+  }
+  return { cleared, failedIds, error: firstError };
+}
+
+function startColdCodexMarkerSweep(
+  maker: UserPromptInvalidationMaker,
+  assertCurrent: AssertCurrent,
+): ColdCodexMarkerSweep {
+  let lastOutcome: ColdCodexMarkerSweepOutcome = { cleared: 0, failedIds: [], error: null };
+  let inFlight: Promise<void> | null = null;
+  const run = (): Promise<void> => {
+    const liveIds = new Set(maker.listActiveSessions().map((session) => session.id));
+    return sweepColdCodexMarkers(maker, assertCurrent, liveIds).then((outcome) => {
+      lastOutcome = outcome;
+      if (outcome.error !== null) throw outcome.error;
+    });
+  };
+  const rerun = (): Promise<void> => {
+    if (!inFlight) {
+      inFlight = run().finally(() => {
+        inFlight = null;
+      });
+      sweep.settled = inFlight;
+      void inFlight.catch(() => undefined);
+    }
+    return inFlight;
+  };
+  const sweep: ColdCodexMarkerSweep = { settled: Promise.resolve(), rerun, outcome: () => lastOutcome };
+  rerun();
+  return sweep;
+}
+
+export async function whenColdCodexMarkerSweepSettled(maker: UserPromptInvalidationMaker): Promise<void> {
+  const sweep = coldCodexMarkerSweeps.get(maker);
+  if (!sweep) return;
+  try {
+    await sweep.settled;
+  } catch {
+    await sweep.rerun();
+  }
 }
 
 let lastUserPromptInvalidation: Promise<void> = Promise.resolve();
@@ -73,91 +171,16 @@ export function invalidateLocalUserPromptRuntimes(
 
 async function runUserPromptInvalidation(
   maker: UserPromptInvalidationMaker,
-  assertCurrent: (() => void) | undefined,
+  assertCurrent: AssertCurrent,
   revision: string | null | undefined,
 ): Promise<UserPromptRuntimeInvalidationResult> {
   const candidates = maker
     .listActiveSessions()
-    .filter((session) => STARTUP_PROMPT_AGENT_KINDS.has(session.agentKind))
     .filter((session) => session.startupUserPromptRevision !== null)
     .filter((session) => revision == null || session.startupUserPromptRevision !== revision);
+  const sweep = startColdCodexMarkerSweep(maker, assertCurrent);
+  coldCodexMarkerSweeps.set(maker, sweep);
   const markerFailures = new Set<string>();
-  let liveIds = new Set<string>();
-  let eligibilityResolve!: (ids: Set<string>) => void;
-  const eligibilityReady = new Promise<Set<string>>((resolve) => {
-    eligibilityResolve = resolve;
-  });
-  let coldMarkersCleared = 0;
-  let coldSweepFailed = false;
-  let coldSweepBlockingError: unknown = null;
-  const markerSweep = (async () => {
-    try {
-      const markerCandidates = await listCodexSessionsWithProductPromptMarker();
-      liveIds = await eligibilityReady;
-      for (const id of markerCandidates) {
-        assertCurrent?.();
-        if (liveIds.has(id)) continue;
-        let meta: Awaited<ReturnType<Maker['getSessionMeta']>>;
-        try {
-          meta = await maker.getSessionMeta(id);
-        } catch (error) {
-          markerFailures.add(id);
-          coldSweepFailed = true;
-          log.warn(
-            `failed to inspect cold codex product-prompt marker for ${id}`,
-            error instanceof Error ? { error: error.message } : { error: String(error) },
-          );
-          continue;
-        }
-        if (
-          !meta
-          || meta.remoteHostId
-          || meta.agentDeviceId
-          || meta.reviewMode
-          || maker.isIsolatedBotSession?.(id) === true
-        ) {
-          continue;
-        }
-        let writeOk = false;
-        let lastWriteError: unknown = null;
-        for (let attempt = 0; attempt < 2 && !writeOk; attempt += 1) {
-          try {
-            assertCurrent?.();
-            await writeCodexHistoryHasProductPrompt(id, false);
-            writeOk = true;
-          } catch (error) {
-            assertCurrent?.();
-            lastWriteError = error;
-            if (attempt === 0) {
-              await new Promise((resolve) => setTimeout(resolve, 250));
-            }
-          }
-        }
-        if (!writeOk) {
-          markerFailures.add(id);
-          coldSweepFailed = true;
-          coldSweepBlockingError ??= lastWriteError;
-          log.warn(
-            `failed to clear cold codex product-prompt marker for ${id}`,
-            lastWriteError instanceof Error ? { error: lastWriteError.message } : { error: String(lastWriteError) },
-          );
-          continue;
-        }
-        coldMarkersCleared += 1;
-      }
-    } catch (error) {
-      coldSweepFailed = true;
-      log.warn(
-        'failed to list cold codex product-prompt markers',
-        error instanceof Error ? { error: error.message } : { error: String(error) },
-      );
-    }
-  })();
-  const coldSweepGate = markerSweep.then(() => {
-    if (coldSweepBlockingError) throw coldSweepBlockingError;
-  });
-  void coldSweepGate.catch(() => undefined);
-  lastColdMarkerSweep = coldSweepGate;
   const metadataFailures = new Set<string>();
   const eligibleFlags = await Promise.all(
     candidates.map(async (session: Session) => {
@@ -165,17 +188,14 @@ async function runUserPromptInvalidation(
         const meta = await maker.getSessionMeta(session.id);
         return Boolean(
           meta
-          && !meta.remoteHostId
-          && !meta.agentDeviceId
-          && !meta.reviewMode
-          && session.startupUserPromptRevision !== null
+          && startReadsLocalStartupUserPrompt(meta)
           && maker.isIsolatedBotSession?.(session.id) !== true,
         );
       } catch (error) {
         metadataFailures.add(session.id);
         log.warn(
           `failed to read session metadata during retirement for ${session.id}`,
-          error instanceof Error ? { error: error.message } : { error: String(error) },
+          describeError(error),
         );
         return false;
       }
@@ -183,24 +203,16 @@ async function runUserPromptInvalidation(
   );
   const eligible = candidates.filter((_, index) => eligibleFlags[index]);
   const requestedSessionIds = eligible.map((session: Session) => session.id);
-  eligibilityResolve(new Set(requestedSessionIds));
   const outcomes = await Promise.allSettled(
     eligible.map(async (session: Session) => {
       if (session.agentKind === 'codex') {
         try {
-          try {
-            assertCurrent?.();
-            await writeCodexHistoryHasProductPrompt(session.id, false);
-          } catch {
-            await new Promise((resolve) => setTimeout(resolve, 250));
-            assertCurrent?.();
-            await writeCodexHistoryHasProductPrompt(session.id, false);
-          }
+          await clearCodexHistoryMarker(session.id, assertCurrent);
         } catch (error) {
           markerFailures.add(session.id);
           log.warn(
             `failed to write codex marker before retiring live session ${session.id}`,
-            error instanceof Error ? { error: error.message } : { error: String(error) },
+            describeError(error),
           );
           return 'marker-write-failed' as const;
         }
@@ -212,8 +224,15 @@ async function runUserPromptInvalidation(
       });
     }),
   );
-  await markerSweep;
-  const failures = new Set([...markerFailures, ...metadataFailures]);
+  const coldSweepFailed = !(await sweep.settled.then(
+    () => true,
+    (error: unknown) => {
+      log.warn('cold codex product-prompt marker sweep not confirmed', describeError(error));
+      return false;
+    },
+  ));
+  const coldOutcome = sweep.outcome();
+  const failures = new Set([...markerFailures, ...metadataFailures, ...coldOutcome.failedIds]);
   outcomes.forEach((outcome, index) => {
     if (outcome.status === 'rejected') failures.add(requestedSessionIds[index]!);
   });
@@ -225,7 +244,7 @@ async function runUserPromptInvalidation(
         : [],
     ),
     failedSessionIds: [...failures],
-    coldMarkersCleared,
+    coldMarkersCleared: coldOutcome.cleared,
     coldSweepFailed,
   };
 }

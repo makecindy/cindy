@@ -182,6 +182,43 @@ describe('Session close lifecycle', () => {
     expect(handle.close).toHaveBeenCalled();
   });
 
+  it('defers a soft retirement while a permission-mode change is in flight on an otherwise idle runtime', async () => {
+    const modeChange = createDeferred();
+    const setPermissionMode = vi.fn(() => modeChange.promise);
+    const close = vi.fn(async () => undefined);
+    const session = new Session({
+      id: 'session-permission-inflight',
+      agentKind: 'claude-code',
+      workDir: '/repo',
+      handle: {
+        id: 'thread-permission-inflight',
+        agentKind: 'claude-code',
+        model: 'm',
+        close,
+        setPermissionMode,
+        setInteractionResolver() {},
+      } as unknown as AgentSessionHandle,
+      capabilities: {
+        permissionModes: [{ id: 'ask', displayName: 'Ask' }],
+        setPermissionModeMidSession: { supported: true },
+      } as never,
+      logger: createLogger() as never,
+      permissionMode: 'bypassPermissions',
+      startupUserPromptRevision: 'rev-1',
+    });
+
+    const change = session.setPermissionModeTracked('ask');
+    expect(session.isTurnRunning()).toBe(true);
+    expect(await session.closeAfterCurrentTurn({ soft: true })).toBe('deferred');
+    expect(close).not.toHaveBeenCalled();
+
+    modeChange.resolve();
+    await change;
+    expect(setPermissionMode).toHaveBeenCalledOnce();
+    expect(await session.closeIfIdle()).toBe(true);
+    expect(close).toHaveBeenCalledOnce();
+  });
+
   it('lets a message racing the retirement probe win, then retires at the next settle', async () => {
     const { session, handle, queue, seen, idle } = liveTurn();
     let releaseProbe: (busy: boolean) => void = () => {};

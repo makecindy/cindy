@@ -77,17 +77,13 @@ describe('Goal dormant session restore', () => {
     expect(deps.wireSession).toHaveBeenCalledOnce();
   });
 
-  it.each(['lead', 'worker'] as const)('composes the current preference and persisted %s briefing once per attempt', async role => {
+  it.each(['lead', 'worker'] as const)('composes the persisted %s briefing once per attempt and leaves the startup prompt to the Maker boundary', async role => {
     const deps = baseDeps({
       prepareOrcaStart: (id, opts) => preparePersistedOrcaSessionStart(id, opts, {
         getSessionRole: async () => role,
         getWorkerLink: async () => ({ workerId: 'worker-1', teamId: 'team-1', leadSessionId: 'lead-session' }),
         warn: vi.fn(),
       }),
-      readLatestStartupPrompt: vi.fn()
-        .mockResolvedValueOnce({ status: 'ok', userPrompt: 'old', revision: 'rev-1' })
-        .mockResolvedValueOnce({ status: 'ok', userPrompt: '', revision: 'rev-2' })
-        .mockResolvedValueOnce({ status: 'ok', userPrompt: 'new', revision: 'rev-3' }),
     });
     const stale = () => Object.assign(fakeSession(), { hasStartedClosing: () => true });
     const healthy = fakeSession();
@@ -96,15 +92,16 @@ describe('Goal dormant session restore', () => {
 
     expect(await restoreSessionForGoal(META.id, deps)).toBe(healthy);
     expect(create).toHaveBeenCalledTimes(3);
-    for (const [index, preference] of ['old', '', 'new'].entries()) {
+    for (const [index] of [0, 1, 2].entries()) {
       const opts = create.mock.calls[index]![0];
       const briefing = renderOrcaRoleInstructions(opts);
       expect(briefing).toBeTruthy();
-      expect(opts.userPrompt).toBe(preference ? `${preference}\n\n${briefing}` : briefing);
-      expect(opts.hostStartupPreferences?.userPrompt).toBe(preference);
-      expect(opts.startupUserPromptRevision).toBe(`rev-${index + 1}`);
+      expect(opts.userPrompt).toBe(briefing);
+      expect(opts.hostStartupPreferences).toBeUndefined();
+      expect(opts.startupUserPromptRevision).toBeUndefined();
     }
-    expect(deps.markOrcaHydrated).toHaveBeenCalledExactlyOnceWith(META.id, create.mock.calls[2]![0]);
+    expect(deps.markOrcaHydrated).toHaveBeenCalledOnce();
+    expect(deps.markOrcaHydrated).toHaveBeenCalledWith(META.id, create.mock.calls[2]![0]);
     expect(deps.wireSession).toHaveBeenCalledExactlyOnceWith(healthy);
   });
 
@@ -337,40 +334,7 @@ describe('Goal dormant session restore', () => {
   });
 });
 
-describe('Goal restore fresh startup prompt', () => {
-  it('passes the freshly saved prompt to the rebuilt session', async () => {
-    const createSession = vi.fn().mockResolvedValue(fakeSession());
-    const maker = {
-      getSession: vi.fn(),
-      getSessionMeta: vi.fn().mockResolvedValue(META),
-      createSession,
-      readLatestStartupUserPrompt: vi
-        .fn()
-        .mockResolvedValue({ status: 'ok', userPrompt: '新提示词', revision: 'rev-7' }),
-    };
-    await restoreSessionForGoal('session-1', baseDeps({ maker }));
-    expect(createSession).toHaveBeenCalledWith(
-      expect.objectContaining({ userPrompt: '新提示词', startupUserPromptRevision: 'rev-7' }),
-    );
-  });
-
-  it('fails closed without creating a session when the window preference read rejects', async () => {
-    const createSession = vi.fn().mockResolvedValue(fakeSession());
-    const warn = vi.fn();
-    const maker = {
-      getSession: vi.fn(),
-      getSessionMeta: vi.fn().mockResolvedValue(META),
-      createSession,
-      readLatestStartupUserPrompt: vi
-        .fn()
-        .mockResolvedValue({ status: 'read-failed' }),
-    };
-    await expect(restoreSessionForGoal('session-1', baseDeps({ maker, warn }))).resolves.toBeUndefined();
-    expect(createSession).not.toHaveBeenCalled();
-    const warnText = warn.mock.calls.map((call) => String(call[1]?.error ?? '')).join('\n');
-    expect(warnText).toContain('GOAL_STARTUP_PROMPT_READ_FAILED');
-  });
-
+describe('Goal restore fence retirement', () => {
   it('重建被栅栏软关的实例：重新终读后重建并接线', async () => {
     const stale = {
       ...fakeSession(),
@@ -382,15 +346,11 @@ describe('Goal restore fresh startup prompt', () => {
       getSession: vi.fn(),
       getSessionMeta: vi.fn().mockResolvedValue(META),
       createSession,
-      readLatestStartupUserPrompt: vi.fn().mockResolvedValue({ status: 'ok', userPrompt: '保存后的新值', revision: 'rev-7' }),
     };
     const deps = baseDeps({ maker });
     const session = await restoreSessionForGoal('session-1', deps);
     expect(createSession).toHaveBeenCalledTimes(2);
-    expect(createSession.mock.calls[1]?.[0]).toMatchObject({
-      userPrompt: '保存后的新值',
-      startupUserPromptRevision: 'rev-7',
-    });
+    expect(createSession.mock.calls[1]?.[0]).toMatchObject({ id: 'session-1' });
     expect(deps.wireSession).toHaveBeenCalledWith(healthy);
     expect(session).toBe(healthy);
   });
@@ -408,7 +368,6 @@ describe('Goal restore fresh startup prompt', () => {
       getSession: vi.fn(),
       getSessionMeta: vi.fn().mockResolvedValue(META),
       createSession,
-      readLatestStartupUserPrompt: vi.fn().mockResolvedValue({ status: 'ok', userPrompt: '保存后的新值', revision: 'rev-7' }),
     };
     const deps = baseDeps({ maker });
     const session = await restoreSessionForGoal('session-1', deps);

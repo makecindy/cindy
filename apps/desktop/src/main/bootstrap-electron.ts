@@ -111,7 +111,6 @@ import { configureAdditionalSettingsRuntime } from './host-settings/additionalRu
 import { initializeCloudDeviceLinkDefaults } from './instance-runtime/device-link-defaults.js';
 import { retainProviderPresentationAfterAuthChange } from './maker-host/provider-presentation-store.js';
 import { codexAccountState } from './maker-host/codex-account-auth.desktop.js';
-import { installStartupUserPromptReader } from './maker-host/userPromptStartup.desktop.js';
 import { syncSubscriptionAccountUsage } from './usage/subscriptionAccountUsage.js';
 import {
   clearSubscriptionAccountDiscoveredModels,
@@ -4153,7 +4152,6 @@ function clearSecondaryWindowPrewarmTimer(): void {
   secondaryWindowPrewarmTimer = null;
 }
 
-installStartupUserPromptReader();
 setAppSessionCommitBoundaryHook(() => {
   notifyPluginIdleOwnerChanged();
   cancelLocalAgentConfirmations();
