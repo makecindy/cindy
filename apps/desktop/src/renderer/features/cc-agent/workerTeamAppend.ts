@@ -54,6 +54,8 @@ export function snapshotWorkerTeamAppend(
         agentDeviceId: worker.agentDeviceId,
         providerId: worker.providerId,
         modelId: worker.model,
+        status: worker.status,
+        worktreeBranch: worker.worktreeBranch,
         modelGroupRouteName: worker.modelGroupRouteName,
         effort: worker.effort,
         executionDeviceId: worker.executionDevice?.deviceId ?? null,
