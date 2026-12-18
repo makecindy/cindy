@@ -2,6 +2,7 @@ import { realpathSync } from 'node:fs';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { MAKER_PUSH } from '../../../desktop/src/main/maker-ipc/channels.js';
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
+import { createHostBotLifecycleResources } from '../agent/m8/botLifecycleResources.js';
 import { getHostDocumentLifetime } from '../ipc/document-lifetime.js';
 import type { HostIpcBinding } from '../ipc-bindings/index.js';
 import { BOT_PROFILES_RESULT_FIELDS } from '../ipc-bindings/bot-profiles.js';
@@ -36,6 +37,9 @@ const records = [
   'maker:group-bot-settings:resume-guests',
   'maker:group-bot-settings:set',
 ] as const;
+const lifecycle = 'maker:bot-lifecycle:action';
+const affected = Object.fromEntries(
+  ['sessions', 'routes', 'automations', 'delegations', 'deliveries', 'worktrees'].map(key => [key, 'required' as const]));
 
 const groupBotSettingsFields = {
   result: {
@@ -90,6 +94,31 @@ function captureBindings(ctx: HostAssemblyContext) {
   return { current, bindings };
 }
 
+function lifecycleBinding(ctx: HostAssemblyContext): HostIpcBinding {
+  return (args, request) => {
+    const input = args[0];
+    const action = input && typeof input === 'object' ? (input as { action?: unknown }).action : undefined;
+    if (action === 'restart' || action === 'delete')
+      throwIpcError('UNSUPPORTED_CAPABILITY', 'Restarting or deleting a companion is not available on this computer yet');
+    const writer = ctx.botRecordsWriter;
+    const unavailable = (): never => throwIpcError('UNSUPPORTED_CAPABILITY', 'Companion lifecycle step unavailable');
+    const ownerStamp = { ...request.owner };
+    return createHostBotLifecycleResources({
+      ...ctx.localDbAdmission, profileDir: ctx.profileDir, admission: () => writer.lease(),
+      documentRole: document => document === request.callerDocument ? 'other' : null,
+      stopTask: (id, check) => writer.lifecycle.stopTask(id, check),
+      closeTask: (id, check) => { check(); return writer.lifecycle.closeTask(id); },
+      withTaskInputSuspended: (ids, work) => writer.lifecycle.withTaskInputSuspended(ids, work),
+      restartRuntime: unavailable, tasksChanged: unavailable, detachConnections: unavailable, clearAssignments: unavailable,
+      prepareImportDeletion: unavailable, retireCompanion: unavailable, deleteProjectSchedules: unavailable,
+      finishEnvironmentRemoval: unavailable, removeRecentProject: unavailable, removeWallpaper: unavailable,
+      broadcastBotLifecycleChanged: payload => ctx.publish({ type: 'plugin_push', channel: 'maker:bot-lifecycle:changed', payload, ownerStamp }),
+      broadcastBotRemoteResourceChanged: () => ctx.publish({ type: 'companion_roster_changed', ownerStamp }),
+      log: writer.log,
+    })[lifecycle]!(args, request);
+  };
+}
+
 export const wave4BotRecordsFamily = {
   family: 'wave4-bot-records',
   ports: { botRecordsWriter: 'lazy' },
@@ -123,8 +152,10 @@ export const wave4BotRecordsFamily = {
     'maker:group-bot-settings:get': groupBotSettingsFields,
     'maker:group-bot-settings:resume-guests': groupBotSettingsFields,
     'maker:group-bot-settings:set': groupBotSettingsFields,
+    [lifecycle]: { result: { botId: 'required', action: 'required', status: 'required', affected: 'required', warnings: 'optional' },
+      'result.affected': affected },
   },
-  replyChannels: [...memoryChannels, ...channels, ...records],
+  replyChannels: [lifecycle, ...memoryChannels, ...channels, ...records],
   replyScope: () => captureReplyIdentity(getCurrentDbClientSnapshot),
   bind(ctx) {
     let scope: ReturnType<typeof captureBindings> | undefined;
@@ -138,6 +169,6 @@ export const wave4BotRecordsFamily = {
       return run(args);
     };
     return { ...Object.fromEntries([...memoryChannels, ...channels].map(channel => [channel, bind(channel)])),
-      ...Object.fromEntries(records.map(channel => [channel, operation(channel)])) };
+      ...Object.fromEntries(records.map(channel => [channel, operation(channel)])), [lifecycle]: lifecycleBinding(ctx) };
   },
 } satisfies HostFamilyAssembly;

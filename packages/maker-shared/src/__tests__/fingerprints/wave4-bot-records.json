@@ -7,6 +7,7 @@
   "local-db:bots:memory:update": "051850ecc070de5f",
   "local-db:bots:projects:set": "085e064dd1ed52c4",
   "local-db:bots:update": "700aaacaaa03562e",
+  "maker:bot-lifecycle:action": "a99ba24e7b406797",
   "maker:bot-read-state": "c8dc3a145fd8785b",
   "maker:collaboration-settings:reset": "a4e0752fbe79d98c",
   "maker:collaboration-settings:set": "32862178d86a2465",

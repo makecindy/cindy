@@ -11,6 +11,7 @@
     "local-db:bots:memory:update",
     "local-db:bots:projects:set",
     "local-db:bots:update",
+    "maker:bot-lifecycle:action",
     "maker:bot-read-state",
     "maker:collaboration-settings:reset",
     "maker:collaboration-settings:set",

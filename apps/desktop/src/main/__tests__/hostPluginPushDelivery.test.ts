@@ -159,6 +159,19 @@ describe('deliverHostPluginPush', () => {
     expect(windows[1].webContents.send).not.toHaveBeenCalled();
   });
 
+  it('only announces a Host companion pause or resume to trusted windows on the producing owner generation', () => {
+    const windows = [windowFixture(true), windowFixture(true), windowFixture(false)];
+    const event = { channel: 'maker:bot-lifecycle:changed', payload: { botId: 'cindy-default', action: 'pause' } };
+    expect(deliver(windows, { ...event, ownerStamp: undefined })).toBe(0);
+    expect(deliver(windows, { ...event, ownerStamp: { dataOwnerId: 'account-b', ownerGeneration: 7 } })).toBe(0);
+    expect(deliver(windows, { ...event, ownerStamp: { ...activeOwner, ownerGeneration: 6 } })).toBe(0);
+    expect(deliver(windows, { ...event, boundaryPending: true })).toBe(0);
+    expect(deliver(windows, event)).toBe(2);
+    expect(windows[0].webContents.send).toHaveBeenCalledExactlyOnceWith(event.channel, event.payload, activeOwner);
+    expect(windows[1].webContents.send).toHaveBeenCalledExactlyOnceWith(event.channel, event.payload, activeOwner);
+    expect(windows[2].webContents.send).not.toHaveBeenCalled();
+  });
+
   it('refreshes a task change card in every trusted window only on the producing owner generation', () => {
     const main = windowFixture(true);
     const secondary = windowFixture(true);

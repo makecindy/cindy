@@ -12,6 +12,12 @@ export function wireWave4BotRecords(ports: Wave4BotRecordsServices) {
     lease: () => ports.admission,
     memory: () => ports.agentGraph?.maker.makerMemory,
     refresh: (session: string) => ports.inputQueue.refreshCompanionResources(session),
+    lifecycle: {
+      stopTask: (id: string, check: () => void) => ports.inputQueue.stopCompanion(id, check),
+      closeTask: (id: string) => ports.inputQueue.closeRuntime(id),
+      withTaskInputSuspended: <T>(ids: string[], work: () => Promise<T>): Promise<T> =>
+        ports.inputQueue.withTaskInputSuspended(ids, work),
+    },
     operation: (request: Parameters<SharedWiringServices['captureWave4']>[0], channel: string) =>
       ports.captureWave4(request)?.operation('records', channel) ?? null,
     get log() { return ports.hostLog; },

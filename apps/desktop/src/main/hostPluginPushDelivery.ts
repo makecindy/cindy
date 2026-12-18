@@ -48,7 +48,8 @@ export function deliverHostPluginPush<W extends HostPluginPushWindow>(input: {
   const scopedProjectImports = input.channel === PROJECT_IMPORTS_CHANGED_CHANNEL && input.ownerStamp !== undefined;
   if ((input.channel.startsWith('ghosts:') || input.channel === 'maker:bot-group:changed'
     || input.channel === 'maker:bot-group:outbox-changed'
-    || input.channel === 'maker:bot-profile:changed' || scopedRecentWorkdirs || scopedProjectImports)
+    || input.channel === 'maker:bot-profile:changed' || input.channel === 'maker:bot-lifecycle:changed'
+    || scopedRecentWorkdirs || scopedProjectImports)
     && (input.boundaryPending || !matchesHostIpcOwnerStamp(input.ownerStamp, input.activeOwner))) return 0;
   const learn = input.channel === 'learn:event';
   if (isHostActiveOwnerPush(input.channel)
