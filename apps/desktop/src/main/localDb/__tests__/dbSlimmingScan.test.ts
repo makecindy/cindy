@@ -10,7 +10,11 @@ import { createDbClient } from '../client/DbClient.js';
 import { createDbMaintenanceCommands } from '../ipc/maintenance.js';
 
 import type { ScanAggregateRow } from '../dbSlimmingProcessProtocol.js';
-import { DB_SLIMMING_SCAN_SQL, readDbSlimmingScan } from '../dbSlimmingScan.js';
+import {
+  DB_SLIMMING_SCAN_SQL,
+  readDbSlimmingAuxSummary,
+  readDbSlimmingScan,
+} from '../dbSlimmingScan.js';
 
 describe('read-only database preview', () => {
   function fixture() {
@@ -131,5 +135,47 @@ describe('read-only database preview', () => {
     } finally {
       db.close();
     }
+  });
+
+  it('summarizes chat_cache_messages, pre-boundary oversized tool_result rows, and finished subagent transcripts', () => {
+    const { dbFilePath } = fixture();
+    const db = new Database(dbFilePath);
+    try {
+      db.exec(`
+        CREATE TABLE sessions (id TEXT PRIMARY KEY, status TEXT, source TEXT, updated_at INTEGER);
+        CREATE TABLE messages (id TEXT PRIMARY KEY, session_id TEXT, role TEXT, content TEXT, created_at INTEGER);
+        CREATE TABLE chat_cache_messages (namespace TEXT, room_id TEXT, message_id TEXT, payload TEXT);
+        CREATE TABLE subagent_runs (id TEXT PRIMARY KEY, session_id TEXT, status TEXT, ended_at INTEGER, updated_at INTEGER);
+        CREATE TABLE subagent_transcript_entries (sequence INTEGER PRIMARY KEY AUTOINCREMENT, run_id TEXT, entry TEXT);
+      `);
+      const bigPayload = 'x'.repeat(10 * 1024);
+      const compactedPayload = JSON.stringify({ type: 'tool_result_compacted', version: 1, originalBytes: 10240, compactedAt: 500 });
+      db.exec(`
+        INSERT INTO sessions VALUES ('bot-1', 'active', 'bot', 900), ('desk-1', 'active', 'desktop', 900);
+        INSERT INTO chat_cache_messages VALUES ('ns', 'r1', 'm1', 'hello'), ('ns', 'r1', 'm2', 'world!');
+      `);
+      db.prepare('INSERT INTO messages VALUES (?, ?, ?, ?, ?)').run('t-old-big', 'bot-1', 'tool_result', bigPayload, 100);
+      db.prepare('INSERT INTO messages VALUES (?, ?, ?, ?, ?)').run('t-old-small', 'bot-1', 'tool_result', 'small', 110);
+      db.prepare('INSERT INTO messages VALUES (?, ?, ?, ?, ?)').run('t-old-compacted', 'bot-1', 'tool_result', compactedPayload, 120);
+      db.prepare('INSERT INTO messages VALUES (?, ?, ?, ?, ?)').run('ctx', 'bot-1', 'context_rebuild', 'rebuild', 500);
+      db.prepare('INSERT INTO messages VALUES (?, ?, ?, ?, ?)').run('t-active-big', 'bot-1', 'tool_result', bigPayload, 600);
+      db.prepare('INSERT INTO messages VALUES (?, ?, ?, ?, ?)').run('desk-ctx', 'desk-1', 'context_rebuild', 'rebuild', 500);
+      db.prepare('INSERT INTO messages VALUES (?, ?, ?, ?, ?)').run('desk-big', 'desk-1', 'tool_result', bigPayload, 100);
+      db.exec(`
+        INSERT INTO subagent_runs VALUES ('r-done-old', 'bot-1', 'completed', 200, 200), ('r-run-old', 'bot-1', 'running', NULL, 200), ('r-done-new', 'bot-1', 'completed', 700, 700);
+        INSERT INTO subagent_transcript_entries (run_id, entry) VALUES ('r-done-old', 'abcdefghij'), ('r-run-old', 'keep-running'), ('r-done-new', 'keep-recent');
+      `);
+    } finally {
+      db.close();
+    }
+
+    expect(readDbSlimmingAuxSummary(dbFilePath)).toEqual({
+      chatCacheMessageCount: 2,
+      chatCacheBytes: 11,
+      compactableToolResultCount: 1,
+      compactableToolResultBytes: 10 * 1024,
+      pruneableSubagentTranscriptCount: 1,
+      pruneableSubagentTranscriptBytes: 10,
+    });
   });
 });
