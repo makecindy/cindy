@@ -2,8 +2,45 @@ import { lstat } from 'node:fs/promises';
 import path from 'node:path';
 import type { AgentKind, ContextUsageData, ScanAtResourcesOptions, ScanAtResourcesResult } from '@cindy/maker-core';
 import { assertProjectRoot, scanProjectAtResources, type ProjectRootIdentity } from '@cindy/maker-core/at-resources';
+import { createLogger } from '../logger.js';
+import { describeErrorChain } from '../utils/errorChain.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { findAtResourceWorktree } from '../worktree/atResourceWorktreeCore.js';
+import { parseWslUncPath } from '../wsl/wslPathCore.js';
+
+const log = createLogger('maker-ipc/at-resources');
+
+const DEGRADABLE_SKILL_SYNC_CODES = new Set([
+  'EACCES',
+  'EPERM',
+  'EROFS',
+  'WSL_UNAVAILABLE',
+  'WSL_SKILL_LINK_UNAVAILABLE',
+  'WSL1_UNSUPPORTED',
+  'WSL_NODE_UNAVAILABLE',
+  'WSL_DISTRO_NOT_FOUND',
+  'WSL_COMMAND_FAILED',
+]);
+
+function extractErrorCode(error: unknown): string | undefined {
+  if (!error || typeof error !== 'object') return undefined;
+  const direct = (error as { code?: unknown }).code;
+  if (typeof direct === 'string' && direct.length > 0) return direct;
+  const cause = (error as { cause?: unknown }).cause;
+  if (cause && typeof cause === 'object') {
+    const nested = (cause as { code?: unknown }).code;
+    if (typeof nested === 'string' && nested.length > 0) return nested;
+  }
+  return undefined;
+}
+
+function isDegradableSkillSyncError(error: unknown, rootCanonical: string): string | null {
+  const code = extractErrorCode(error);
+  if (!code) return null;
+  if (DEGRADABLE_SKILL_SYNC_CODES.has(code)) return code;
+  if (code === 'EISDIR' && parseWslUncPath(rootCanonical) !== null) return 'WSL_SKILL_LINK_EISDIR';
+  return null;
+}
 
 type AtResourceRoot = ProjectRootIdentity & {
   managedWorktree?: true;
@@ -45,7 +82,19 @@ export async function scanAtResourceCatalog(kind: unknown, input: unknown, regis
     if (!root.managedWorktree && prepareSkillLinks && await hasLocalSkillDirectories(root.canonical)) {
       await assertProjectRoot(root);
       check();
-      await prepareSkillLinks(root, check);
+      try {
+        await prepareSkillLinks(root, check);
+      } catch (skillSyncError) {
+        check();
+        await assertProjectRoot(root);
+        const degradedCode = isDegradableSkillSyncError(skillSyncError, root.canonical);
+        if (!degradedCode) throw skillSyncError;
+        log.warn('at-resource skill link sync degraded', {
+          op: 'prepareSkillLinks',
+          code: degradedCode,
+          reason: describeErrorChain(skillSyncError),
+        });
+      }
     }
     result = await scanProjectAtResources(root, kind === 'claude-code', Math.min(2000, Math.max(0, cap)), query, check, signal);
     check();
