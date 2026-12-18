@@ -763,6 +763,18 @@ describe('materializeCompanion', () => {
     expect(failing.state.bot('bot_mia')?.demoted).toBe(true);
   });
 
+  it('restores the teammate\'s group chat settings on the new home and records them as applied', async () => {
+    const settings = { systemPrompt: '', allowGuestMemory: false, whoCanAsk: 'trusted', trustedMemberIds: ['u_1'],
+      guestPermission: 'auto', idleGuestLimitEnabled: false, idleGuestLimitMax: 5 };
+    const group = '20000000-0000-4000-8000-000000000002';
+    const prefs = [profilePref, { key: `companion.group-settings.v1:${group}`, value: settings }];
+    const applyGroupSettings = vi.fn(async () => undefined);
+    const { state } = memoryState();
+    await materializeCompanion({ api: cloud(prefs).api, state, host: fakeLocal({ applyGroupSettings }).host, actor, roomId: async () => ROOM });
+    expect(applyGroupSettings).toHaveBeenCalledWith('bot_mia', [{ groupId: group, value: settings }], expect.anything());
+    expect(state.bot('bot_mia')?.prefs[`companion.group-settings.v1:${group}`]).toMatchObject({ hash: valueHash(settings), local: true });
+  });
+
   it('stays demoted and retries when the routines cannot be restored', async () => {
     const { api } = cloud([profilePref, { key: 'companion.routine.v1:r', value: { id: 'r', input: { triggers: [] } } }]);
     const local = fakeLocal({ applyRoutines: vi.fn(async () => { throw new Error('ROUTINES_UNAVAILABLE'); }) });

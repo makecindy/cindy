@@ -23,6 +23,7 @@ import { applyBotSkillFilesForBot, deleteBotSkillForBot, listBotSkillFilesForBot
 import { mergeCompanionWorkbench, readCompanionWorkbench } from '../maker-ipc/botLinkedProjectStoreCore.js';
 import { assertCompanionIdentity, type CompanionMaterializeHost } from './materialize.js';
 import { applyProjectAutomations, applyProjectCarryover, applyProjectRules, mergeProjectRules, readProjectValues } from './project.js';
+import { applyCompanionGroupSettings, readCompanionGroupSettingsValues } from './groupSettings.js';
 import { readTeammateMemories, readTeammateMemory, teammateMemoryDirs } from '../maker-ipc/botProjectMemory.js';
 import { assertWorkspaceMoveReady } from '../workspace-migration/service.js';
 import { companionHomes, inactiveCompanionCopyIds } from './homes.js';
@@ -40,6 +41,7 @@ import type { CompanionWriteFence } from './materialize.js';
 import {
   COMPANION_AUTOMATION_PREFIX,
   COMPANION_CAPABILITIES_KEY,
+  COMPANION_GROUP_SETTINGS_PREFIX,
   COMPANION_MEMORY_PREFIX,
   COMPANION_PROJECT_CARRYOVER_KEY,
   COMPANION_PROJECT_RULES_KEY,
@@ -153,6 +155,7 @@ export function createCompanionValuesReader(ports: Pick<CompanionCloudHostPorts,
       const isProject = projectMode;
       values.push(...await readProjectValues(botId, { ...ports.projectIo, projectDir: async () => isProject ? workspace : null }, selfDeviceId));
     }
+    await part(COMPANION_GROUP_SETTINGS_PREFIX, async () => readCompanionGroupSettingsValues(botId));
     await assertWorkspaceMoveReady(userDataDir, botId);
     return values;
   }
@@ -201,6 +204,10 @@ function createMaterializer(input: CompanionCloudHostPorts): MaterializeLocal {
       fence.assertCurrent();
       return applyProjectAutomations({ botId, rows, io: input.projectIo, selfDeviceId: input.selfDeviceId?.() ?? null,
         assertCurrent: fence.assertCurrent, ...(input.log ? { log: input.log } : {}) });
+    },
+    applyGroupSettings: async (botId, rows, fence) => {
+      fence.assertCurrent();
+      applyCompanionGroupSettings(botId, rows, fence.assertCurrent);
     },
     applyWorkbench: async (botId, value, fence, options) => {
       const self = input.selfDeviceId?.();

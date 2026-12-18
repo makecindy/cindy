@@ -1,4 +1,4 @@
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readdirSync } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import path from 'node:path';
 import { z } from 'zod';
@@ -125,6 +125,27 @@ export function readAllGroupBotSettings(
   ownerRoot?: string,
 ): Record<string, GroupBotSettingsEntry> {
   return readGroupFile(groupId, ownerRoot);
+}
+
+export function listGroupBotSettingsForBot(
+  botId: string,
+  ownerRoot?: string,
+): Array<{ groupId: string; settings: GroupBotSettings }> {
+  let names: string[];
+  try {
+    names = readdirSync(settingsRoot(ownerRoot));
+  } catch {
+    return [];
+  }
+  const result: Array<{ groupId: string; settings: GroupBotSettings }> = [];
+  for (const name of names.sort()) {
+    if (!name.endsWith('.json')) continue;
+    const groupId = name.slice(0, -'.json'.length);
+    if (!groupIdSchema.safeParse(groupId).success) continue;
+    const entry = readGroupFile(groupId, ownerRoot)[botId];
+    if (entry) result.push({ groupId, settings: entry.settings });
+  }
+  return result;
 }
 
 export function saveGroupBotSettingsPatch(
