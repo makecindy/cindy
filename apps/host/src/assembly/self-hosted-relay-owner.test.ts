@@ -175,9 +175,9 @@ function harness(t: TestContext, profileDir: string, owner: string, options: { r
     await Promise.all(servers.map(server => server.close().catch(() => {})));
   });
 
-  function open(name = 'relay-window') {
+  function open(name = 'relay-window', connection = Symbol(name)) {
     const lifetime = new AbortController();
-    const registration = { connection: Symbol(name), document: name, owner: { ...session.owner }, signal: lifetime.signal };
+    const registration = { connection, document: name, owner: { ...session.owner }, signal: lifetime.signal };
     let authorized = true;
     const request = (overrides: Partial<HostIpcHandlerContext> = {}) => {
       const ctx = {
@@ -190,7 +190,7 @@ function harness(t: TestContext, profileDir: string, owner: string, options: { r
       registry.bindAuthenticatedRequest(ctx, registration);
       return ctx;
     };
-    return { request, close: () => lifetime.abort(), revoke: () => { authorized = false; } };
+    return { request, connection, close: () => lifetime.abort(), revoke: () => { authorized = false; } };
   }
 
   const credentials = { relayRecord: async () => { throw new Error('no relay record in this synthetic profile'); } };
@@ -519,4 +519,54 @@ test('the state feed publishes once per running takeover, never on its own, and 
   assert.deepEqual(published(), ['1:true', '2:true', '2:true']);
   feed.stop();
   recovered.stop();
+});
+
+test('only the original window document can hand the relay back: another window, a navigated page or a wrong ID never stop it', async t => {
+  const owner = 'synthetic-owner-handback-origin';
+  const { profileDir, relayId } = await setUpRelay(owner);
+  const h = harness(t, profileDir, owner);
+  const a = h.open('window-a');
+  const first = await h.takeOver(a.request(), released(profileDir, owner, 'first'));
+  assert.ok(first.status === 'running');
+
+  const b = h.open('window-b');
+  assert.deepEqual(await h.relay.owner.handBack(b.request(), 'first'), { status: 'not-found' });
+  const lookalike = h.open('window-a');
+  assert.deepEqual(await h.relay.owner.handBack(lookalike.request(), 'first'), { status: 'not-found' });
+  const navigated = h.open('window-a-next', a.connection);
+  assert.deepEqual(await h.relay.owner.handBack(navigated.request(), 'first'), { status: 'not-found' });
+  assert.deepEqual(await h.relay.owner.handBack(a.request(), 'another-id'), { status: 'not-found' });
+  await turns();
+  assert.equal(first.lease.signal.aborted, false);
+  assert.equal(await serving(first.server.port), relayId);
+  assert.equal(phase(profileDir, owner), 'host-running:first');
+  assert.equal(competingProcess(h.lockFile), false);
+  assert.ok(h.relay.owner.runtime(owner));
+
+  a.close();
+  await settled(() => first.lease.signal.aborted && phase(profileDir, owner) === 'returned:first');
+  assert.equal(await serving(first.server.port), null);
+  assert.equal(competingProcess(h.lockFile), true);
+});
+
+test('a hand-back with a wrong ID or from another window while a takeover is starting never cancels it', async t => {
+  const owner = 'synthetic-owner-handback-inflight';
+  const { profileDir, relayId } = await setUpRelay(owner);
+  const h = harness(t, profileDir, owner);
+  const a = h.open('window-a');
+  const b = h.open('window-b');
+  h.gates.launch = Promise.withResolvers<void>();
+  const taking = h.takeOver(a.request(), released(profileDir, owner, 'first'));
+  await launched(h, 1);
+  assert.deepEqual(await h.relay.owner.handBack(a.request(), 'wrong-id'), { status: 'not-found' });
+  assert.deepEqual(await h.relay.owner.handBack(b.request(), 'first'), { status: 'not-found' });
+  h.gates.launch.resolve();
+  h.gates.launch = null;
+  const first = await taking;
+  assert.equal(first.status, 'running');
+  assert.ok(first.status === 'running');
+  assert.equal(await serving(first.server.port), relayId);
+  assert.equal(phase(profileDir, owner), 'host-running:first');
+  assert.deepEqual(await h.relay.owner.handBack(a.request(), 'first'), { status: 'returned', handoverId: 'first' });
+  assert.equal(await serving(first.server.port), null);
 });

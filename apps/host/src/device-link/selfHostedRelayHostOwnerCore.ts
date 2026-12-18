@@ -2,7 +2,7 @@ import type { HostIpcHandlerContext, HostIpcOwnerStamp } from '@cindy/maker-shar
 import { throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import type { RelayHandoverProof } from '../../../desktop/src/main/device-link/selfHostedRelayHandoverCore.js';
 import type { RelayHostServer, RelayHostStopResult } from '../../../desktop/src/main/device-link/selfHostedRelayHostRunnerCore.js';
-import type { RequestDocumentScope } from '../assembly/request-document.js';
+import type { DocumentRegistration, RequestDocumentScope } from '../assembly/request-document.js';
 import type {
   HostRelayHandBackResult,
   HostRelayHandoverStatus,
@@ -14,7 +14,7 @@ import type { HostRelayRuntime } from './selfHostedRelayStateCore.js';
 export interface HostRelayOwnedHost<T extends RelayHostServer> {
   takeOver(ctx: HostIpcHandlerContext, proof: RelayHandoverProof | null | undefined, options: { port: number }):
     Promise<HostRelayTakeOverResult<T>>;
-  handBack(handoverId: string): Promise<HostRelayHandBackResult>;
+  handBack(handoverId: string, origin: DocumentRegistration): Promise<HostRelayHandBackResult>;
   revalidate(): boolean;
   handoverStatus(): HostRelayHandoverStatus;
   stop(): Promise<RelayHostStopResult>;
@@ -183,8 +183,9 @@ export function createHostRelayOwner<T extends RelayHostServer>(ports: HostRelay
 
   async function handBack(ctx: HostIpcHandlerContext, handoverId: string): Promise<HostRelayHandBackResult> {
     const entry = admit(ctx);
-    if (!ports.captureDocument(ctx)) throwIpcError('PRECONDITION_FAILED', 'Original relay window required');
-    const result = await entry.host.handBack(handoverId);
+    const document = ports.captureDocument(ctx);
+    if (!document) throwIpcError('PRECONDITION_FAILED', 'Original relay window required');
+    const result = await entry.host.handBack(handoverId, document.registration);
     if (entry.running?.handoverId === handoverId && result.status === 'returned') entry.running = null;
     changed();
     return result;

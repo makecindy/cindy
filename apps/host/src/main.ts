@@ -310,7 +310,7 @@ import { connectAssembledGitWatch, resumeAssembledGitWatches } from './assembly/
 import { workerChangeOwner } from './agent/orcaWorkerIndex.js';
 import { requiresNativeOwnerEvent } from './assembly/native-owner-events.js';
 import { assembleProjectSearch } from './assembly/project-search.js';
-import { assembleHostRelayOwner } from './assembly/self-hosted-relay-owner.js';
+import { wireHostRelayOwner } from './assembly/self-hosted-relay-owner-wiring.js';
 import { assembleWindowTerminal } from './assembly/window-terminal.js';
 import { createSkillhubPackageUpload } from './skills/skillhub-publication.js';
 import { createHostIpcBindings } from './ipc-bindings/index.js';
@@ -3955,19 +3955,9 @@ const hostWiringServices: Parameters<typeof hostAssemblySources>[0] & SharedWiri
   getWorktreeLifecycle: () => hostWorktreeLifecycle ??= createHostWorktreeLifecycle(profileDir),
 };
 const hostAssemblyContext = createHostAssemblyContext(hostAssemblySources(hostWiringServices));
-const selfHostedRelayOwner = assembleHostRelayOwner({
-  profileDir,
-  readOwnerStamp: readSessionOwnerStamp,
-  isAppSessionBoundaryPending,
-  isHeldForDesktop: () => inputQueue.isHeldForDesktop(),
-  profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
-  onHold: profileHolds.subscribe,
-  onSessionInvalidated: onAppSessionInvalidated,
-  captureDocument: context => hostWiringServices.captureDocument(context),
-  stateSources: { authenticated: () => account.authenticated, deviceLinkSettings: () => deviceLink?.readRelaySettings() ?? null,
-    publish: event => eventHub.publish(event) },
-  log: hostLog,
-});
+const selfHostedRelayOwner = wireHostRelayOwner(hostWiringServices,
+  { isHeldForDesktop: () => inputQueue.isHeldForDesktop(), profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
+    relaySettings: () => deviceLink?.readRelaySettings() ?? null });
 const hostLearn = learnRuntimeFor(hostAssemblyContext);
 
 function resumeCompanionInvitations(): void {

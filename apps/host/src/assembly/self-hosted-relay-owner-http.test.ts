@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import fs from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
+import readline from 'node:readline';
 import test, { after, type TestContext } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createRelaySigningKey, issueRelayDeviceCert } from '@cindy/device-link';
@@ -16,7 +17,6 @@ import {
   commitVolatileAppSession,
   getActiveDataOwnerPushStamp,
   isAppSessionBoundaryPending,
-  onAppSessionInvalidated,
 } from '../../../desktop/src/main/appSessionState.js';
 import { readRelayHandover, writeRelayHandover } from '../../../desktop/src/main/device-link/selfHostedRelayHandoverCore.js';
 import { createHostIpcProxy } from '../../../desktop/src/main/host-ipc-proxy.ts';
@@ -27,9 +27,10 @@ import { createEventHub } from '../events.mjs';
 import { createHostConfirmations } from '../host-confirmations.ts';
 import { createHostIpcRoute } from '../ipc-route.mjs';
 import { createHostServer } from '../server.mjs';
-import { assembleHostRelayOwner } from './self-hosted-relay-owner.js';
+import { wireHostRelayOwner } from './self-hosted-relay-owner-wiring.js';
 
 const HOST_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const DESKTOP_CHILD = path.join(HOST_ROOT, 'src/test-support/self-hosted-relay-host-child.ts');
 const FETCH_MS = 30_000;
 const CHILD_MS = 30_000;
 const SETTLE_MS = 250;
@@ -87,6 +88,44 @@ function competingProcess(file: string) {
   return result.acquired;
 }
 
+function desktopProcess(t: TestContext, profileDir: string, owner: string) {
+  const child = spawn(process.execPath, ['--import', 'tsx', DESKTOP_CHILD, profileDir, owner],
+    { cwd: HOST_ROOT, windowsHide: true }) as ChildProcessWithoutNullStreams;
+  const unread: Array<Record<string, unknown>> = [];
+  const waiters: Array<{ event: string; resolve(value: Record<string, unknown>): void; reject(error: Error): void }> = [];
+  let ended: string | null = null;
+  const exited = new Promise<void>(resolve => child.once('exit', (code, signal) => {
+    ended = `Desktop process exited (${code ?? signal})`;
+    for (const waiter of waiters.splice(0)) waiter.reject(new Error(`${ended} before ${waiter.event}`));
+    resolve();
+  }));
+  child.stderr.resume();
+  readline.createInterface({ input: child.stdout }).on('line', line => {
+    const event = JSON.parse(line) as Record<string, unknown>;
+    const at = waiters.findIndex(waiter => waiter.event === event.event);
+    if (at < 0) unread.push(event);
+    else waiters.splice(at, 1)[0]!.resolve(event);
+  });
+  t.after(async () => {
+    if (!ended) child.kill('SIGKILL');
+    await exited;
+  });
+  return {
+    send(line: string) { child.stdin.write(line + '\n'); },
+    next(event: string) {
+      const at = unread.findIndex(item => item.event === event);
+      if (at >= 0) return Promise.resolve(unread.splice(at, 1)[0]!);
+      if (ended) return Promise.reject(new Error(`${ended} before ${event}`));
+      return new Promise<Record<string, unknown>>((resolve, reject) => {
+        // real-wait: a stuck Desktop process has no event to await, so the wait is bounded and names the missing step
+        const timer = setTimeout(() => reject(new Error(`Desktop process sent no ${event} within ${CHILD_MS} ms`)), CHILD_MS);
+        waiters.push({ event, resolve: value => { clearTimeout(timer); resolve(value); },
+          reject: error => { clearTimeout(timer); reject(error); } });
+      });
+    },
+  };
+}
+
 function released(profileDir: string, owner: string, handoverId: string) {
   const releasedAt = Date.now();
   writeRelayHandover(relayHandoverFile(profileDir, owner), { version: 1, handoverId, owner, phase: 'released',
@@ -121,17 +160,14 @@ async function fixture(t: TestContext, owner: string) {
   const confirmations = createHostConfirmations({ current: () => true });
   const readOwnerStamp = () => (isAppSessionBoundaryPending() ? null : getActiveDataOwnerPushStamp());
   const actions: Array<(ctx: HostIpcHandlerContext) => Promise<boolean>> = [];
-  const relay = assembleHostRelayOwner({
+  const relay = wireHostRelayOwner({
     profileDir,
-    readOwnerStamp,
-    isAppSessionBoundaryPending,
-    isHeldForDesktop: () => host.held,
-    profileHoldGeneration: () => host.hold,
-    onHold: holds.subscribe,
-    onSessionInvalidated: onAppSessionInvalidated,
+    readSessionOwnerStamp: readOwnerStamp,
+    profileHolds: holds,
     captureDocument: ctx => confirmations.captureDocument(ctx, readOwnerStamp, { assertCurrent() {} }),
-    stateSources: { authenticated: () => host.ready, deviceLinkSettings: () => null, publish() {} },
-  });
+    account: { get authenticated() { return host.ready; } },
+    eventHub: { publish() {} },
+  }, { isHeldForDesktop: () => host.held, profileHoldGeneration: () => host.hold, relaySettings: () => null });
   const route = createHostIpcRoute({ instanceId: 'host', entries: [entry], readOwnerStamp: stamp, isOwnerBoundaryPending: isAppSessionBoundaryPending,
     assertWritable() {}, bindings: { async [channel](_: unknown, ctx: HostIpcHandlerContext) {
       const run = actions.shift();
@@ -178,6 +214,16 @@ async function fixture(t: TestContext, owner: string) {
       stop: () => client.stop(),
       invoke,
       retireDocument: (document: string) => proxy.retireDocument!(document),
+      async handBack(document: string, handoverId: string) {
+        let result: Awaited<ReturnType<typeof relay.owner.handBack>> | undefined;
+        actions.push(async ctx => {
+          result = await relay.owner.handBack(ctx, handoverId);
+          return result.status === 'returned';
+        });
+        await invoke(document);
+        assert.ok(result);
+        return result;
+      },
       async takeOver(document: string, proof: ReturnType<typeof released> | Omit<ReturnType<typeof released>, never>) {
         let result: Awaited<ReturnType<typeof relay.owner.takeOver>> | undefined;
         actions.push(async ctx => {
@@ -281,5 +327,48 @@ for (const change of ['generation', 'account', 'hold', 'sign-in expiry'] as cons
     a.stop();
     a.retireDocument('relay-a');
     await running(f, owner, 'next', next);
+  });
+}
+
+for (const giveBack of ['hand-back', 'disconnect'] as const) {
+  test(`a real Desktop process releases the relay, Host takes it over through HTTP and SSE, and after a ${giveBack} Desktop resumes it`, async t => {
+    const owner = `synthetic-http-loop-${giveBack}`;
+    const f = await fixture(t, owner);
+    const desktop = desktopProcess(t, f.profileDir, owner);
+    const before = await desktop.next('running') as { port: number };
+    assert.equal(await serving(before.port), f.relayId);
+    const a = await f.window();
+    const early = await a.takeOver('relay-a', { status: 'released', handoverId: 'not-yet', owner, lockFile: f.lockFile,
+      releasedAt: Date.now() });
+    assert.equal(early.status, 'busy');
+    assert.equal(await serving(before.port), f.relayId);
+
+    desktop.send('handover');
+    const handed = await desktop.next('handed-over') as { result: string; handoverId: string; holdsLock: boolean;
+      proof: ReturnType<typeof released> };
+    assert.equal(handed.result, 'released');
+    assert.equal(handed.holdsLock, false);
+    assert.equal(await serving(before.port), null);
+    const taken = await running(f, owner, handed.handoverId, await a.takeOver('relay-a', handed.proof));
+    desktop.send('start');
+    assert.deepEqual(await desktop.next('start'), { event: 'start', status: 'held' });
+    desktop.send(`resume ${handed.handoverId}`);
+    assert.deepEqual(await desktop.next('resumed'), { event: 'resumed', result: 'not-returned' });
+    const b = await f.window();
+    assert.deepEqual(await b.handBack('relay-b', handed.handoverId), { status: 'not-found' });
+    await running(f, owner, handed.handoverId, taken);
+
+    if (giveBack === 'hand-back') {
+      assert.deepEqual(await a.handBack('relay-a', handed.handoverId), { status: 'returned', handoverId: handed.handoverId });
+    } else {
+      a.stop();
+    }
+    await handedBack(f, owner, handed.handoverId, taken);
+    desktop.send(`resume ${handed.handoverId}`);
+    assert.deepEqual(await desktop.next('resumed'), { event: 'resumed', result: 'resumed' });
+    const after = await desktop.next('running') as { port: number };
+    assert.equal(await serving(after.port), f.relayId);
+    assert.equal(competingProcess(f.lockFile), false, 'Desktop did not take the relay data back');
+    assert.equal(phase(f.profileDir, owner), 'none');
   });
 }

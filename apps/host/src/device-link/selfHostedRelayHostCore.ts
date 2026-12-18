@@ -17,7 +17,7 @@ import {
   type RelayHostServer,
   type RelayHostStartResult,
 } from '../../../desktop/src/main/device-link/selfHostedRelayHostRunnerCore.js';
-import type { RequestDocumentScope } from '../assembly/request-document.js';
+import type { DocumentRegistration, RequestDocumentScope } from '../assembly/request-document.js';
 
 export const RELAY_HOST_DATA_DIR = 'host';
 
@@ -81,8 +81,12 @@ export type HostRelayHandoverStatus =
   | { status: 'unreadable' }
   | { status: 'record'; handoverId: string; phase: RelayHandoverPhase; live: boolean };
 
-interface Lease {
+interface Origin {
   readonly handoverId: string;
+  readonly registration: DocumentRegistration;
+}
+
+interface Lease extends Origin {
   readonly generation: number;
   readonly controller: AbortController;
   readonly current: () => boolean;
@@ -91,6 +95,10 @@ interface Lease {
 function sameStamp(left: HostIpcOwnerStamp | null, right: HostIpcOwnerStamp | null) {
   return !!left && !!right && !!left.dataOwnerId && left.dataOwnerId === right.dataOwnerId &&
     left.ownerGeneration === right.ownerGeneration;
+}
+
+function sameWindow(left: DocumentRegistration, right: DocumentRegistration) {
+  return left.connection === right.connection && left.document === right.document;
 }
 
 function errorCode(error: unknown) {
@@ -109,6 +117,7 @@ export function createHostRelayHost<T extends RelayHostServer>(ports: HostRelayH
     onCloseFailed: ports.onCloseFailed,
   });
   let lease: Lease | null = null;
+  let starting: Origin | null = null;
   let leaseEpoch = 0;
   let stopEpoch = 0;
 
@@ -133,7 +142,15 @@ export function createHostRelayHost<T extends RelayHostServer>(ports: HostRelayH
     return read.status === 'record' && read.record.handoverId === handoverId && read.record.phase === 'returned';
   }
 
-  async function handBack(handoverId: string): Promise<HostRelayHandBackResult> {
+  function handBack(handoverId: string, origin?: DocumentRegistration): Promise<HostRelayHandBackResult> {
+    const owned = lease ?? starting;
+    if (owned && (owned.handoverId !== handoverId || (origin && !sameWindow(owned.registration, origin)))) {
+      return Promise.resolve({ status: 'not-found' });
+    }
+    return returnHandover(handoverId);
+  }
+
+  async function returnHandover(handoverId: string): Promise<HostRelayHandBackResult> {
     leaseEpoch += 1;
     retireLease(handoverId);
     if (returnedAlready(handoverId)) return { status: 'returned', handoverId };
@@ -165,7 +182,7 @@ export function createHostRelayHost<T extends RelayHostServer>(ports: HostRelayH
   function retire(handoverId: string, reason: string) {
     if (lease?.handoverId !== handoverId) return;
     retireLease(handoverId);
-    void handBack(handoverId).then(returned => ports.onRetired?.({ handoverId, reason, returned }));
+    void returnHandover(handoverId).then(returned => ports.onRetired?.({ handoverId, reason, returned }));
   }
 
   let takeOverTail: Promise<unknown> = Promise.resolve();
@@ -218,6 +235,8 @@ export function createHostRelayHost<T extends RelayHostServer>(ports: HostRelayH
       }
       if (!current) throw new RelayHandoverError('RELAY_HANDOVER_MISMATCH', 'The relay handover window was retired');
     };
+    const origin: Origin = { handoverId, registration: document.registration };
+    starting = origin;
     const result = await runner.start(`handover:${handoverId}:${options.port}`, async (check, _signal, adopt) => {
       assertAdmitted(check);
       const server = adopt(await ports.startServer({ dataDir, host: '127.0.0.1', port: options.port }));
@@ -233,10 +252,10 @@ export function createHostRelayHost<T extends RelayHostServer>(ports: HostRelayH
       if (!ports.isInitialized(dataDir)) throw new RelayHostNotInitialized();
       writeRelayHandover(handoverFile, { ...read.record, phase: 'host-running', hostInstance: instance, updatedAt: now() });
       claimed = true;
-    });
+    }).finally(() => { if (starting === origin) starting = null; });
 
     if (result.status === 'running' && epoch !== leaseEpoch) {
-      return { status: 'window-retired', returned: await handBack(handoverId) };
+      return { status: 'window-retired', returned: await returnHandover(handoverId) };
     }
     if (result.status === 'running') {
       retireLease();
@@ -247,7 +266,7 @@ export function createHostRelayHost<T extends RelayHostServer>(ports: HostRelayH
           runner.holdsLock();
       };
       const current = () => lease?.controller === controller && admitted() && authorized() && runnerOwns();
-      lease = { handoverId, generation: result.generation, controller, current };
+      lease = { handoverId, registration: document.registration, generation: result.generation, controller, current };
       const onWindowClosed = () => retire(handoverId, 'window-closed');
       windowLifetime.addEventListener('abort', onWindowClosed, { once: true });
       controller.signal.addEventListener('abort', () => windowLifetime.removeEventListener('abort', onWindowClosed), { once: true });
@@ -257,7 +276,7 @@ export function createHostRelayHost<T extends RelayHostServer>(ports: HostRelayH
       });
       if (!current()) {
         retireLease(handoverId);
-        return { status: 'window-retired', returned: await handBack(handoverId) };
+        return { status: 'window-retired', returned: await returnHandover(handoverId) };
       }
       return { status: 'running', server: result.server, lease: { handoverId, generation: result.generation, signal: controller.signal } };
     }
@@ -271,7 +290,7 @@ export function createHostRelayHost<T extends RelayHostServer>(ports: HostRelayH
       return result.status === 'superseded' ? { status: 'window-retired' } : result;
     }
     if (result.status === 'stop-unconfirmed') return result;
-    const returned = await handBack(handoverId);
+    const returned = await returnHandover(handoverId);
     if (result.status === 'failed' && errorCode(result.error) !== 'RELAY_HANDOVER_MISMATCH') {
       return { status: 'failed', error: result.error, returned };
     }
@@ -310,7 +329,7 @@ export function createHostRelayHost<T extends RelayHostServer>(ports: HostRelayH
       stopEpoch += 1;
       const active = lease;
       if (active) {
-        const returned = await handBack(active.handoverId);
+        const returned = await returnHandover(active.handoverId);
         return returned.status === 'returned' ? 'stopped' : 'unconfirmed';
       }
       return runner.stop(options);
