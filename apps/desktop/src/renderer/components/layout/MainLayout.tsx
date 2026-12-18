@@ -1265,6 +1265,20 @@ function MainLayoutContent() {
     subagentsAvailable: rightSidebarSubagentsAvailable,
   });
   const rightSidebarPaneAvailable = rightSidebarAvailable || globalRightViewAvailable;
+  const liveRightTabsWidthScope = resolveRightTabsWidthScope({
+    isGroupSession: isBotGroupSidebarSessionId(rightSidebarSessionId),
+    isPartnerSession:
+      rightSidebarPartnerScope ?? isCanonicalPartnerSession(rightSidebarSessionId),
+  });
+  // 伙伴核验期间会话登记会临时注销；保留核验前右栏的作用域，避免保留显示时宽度跳变。
+  const retainedRightTabsWidthScopeRef = useRef(liveRightTabsWidthScope);
+  if (rightSidebarSessionId !== null) {
+    retainedRightTabsWidthScopeRef.current = liveRightTabsWidthScope;
+  }
+  const rightTabsWidthScope =
+    companionVerificationPending && rightSidebarSessionId === null && rightSidebarPaneAvailable
+      ? retainedRightTabsWidthScopeRef.current
+      : liveRightTabsWidthScope;
   const showWindowsRightSidebarTrigger = rightSidebarPaneAvailable && rsbWindow.loaded;
   const rightSidebarOwnsRailChromeActions = resolveRightSidebarRailChromeActionsOwner({
     hasRailChromeActions,
@@ -2391,11 +2405,7 @@ function MainLayoutContent() {
               rightTabsCollapsed={
                 !rightSidebarMounted || isRightSidebarCollapsed || rightSidebarForceCollapsed
               }
-              rightTabsWidthScope={resolveRightTabsWidthScope({
-                isGroupSession: isBotGroupSidebarSessionId(rightSidebarSessionId),
-                isPartnerSession:
-                  rightSidebarPartnerScope ?? isCanonicalPartnerSession(rightSidebarSessionId),
-              })}
+              rightTabsWidthScope={rightTabsWidthScope}
               onRightTabsAutoCollapse={handleAutoCollapseRightSidebar}
             />
           </TabGroupHostProvider>

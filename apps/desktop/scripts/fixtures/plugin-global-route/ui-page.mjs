@@ -58,8 +58,15 @@ export default {
       import { RightSidebarToggle } from '@/components/layout/RightSidebarToggle';
       export function RightSidebarShell({ onCloseSidebar, groupId }) {
         const tabs = useGlobalTabs();
-        if (window.__uiPage.ctx.case === 'companion-switch') {
+        const c = window.__uiPage.ctx.case;
+        if (c === 'companion-switch') {
           return groupId === 'left' ? React.createElement('div', { className: 'p-4' }, '全局插件主视图') : null;
+        }
+        if (c === 'companion-switch-right' || c === 'companion-switch-right-explicit') {
+          if (groupId === 'left') return null;
+          return React.createElement(React.Fragment, null,
+            React.createElement(RightSidebarToggle, { action: 'close', collapsed: false, onToggle: onCloseSidebar }),
+            React.createElement('div', { className: 'p-4', 'data-testid': 'global-main-view' }, '全局插件主视图'));
         }
         return tabs.length ? React.createElement(React.Fragment, null,
           React.createElement(RightSidebarToggle, { action: 'close', collapsed: false, onToggle: onCloseSidebar }),
@@ -71,15 +78,25 @@ export default {
   },
   cases: {
     'companion-switch': { about: 'Already visible global plugin keeps its width across a read-only companion handoff' },
+    'companion-switch-right': {
+      about: 'Already visible right-docked global plugin main view (default side) keeps its width across a read-only companion handoff',
+      storage: { 'right-tabs-preferred-width:partner': '420' },
+    },
+    'companion-switch-right-explicit': {
+      about: 'Already visible right-docked global plugin main view (side: right) keeps its width across a read-only companion handoff',
+      storage: { 'right-tabs-preferred-width:partner': '420' },
+    },
     default: { about: 'Cold start on /plugins: explicit open, collapse, reopen and remove the named global page' },
     task: { about: 'The existing task-route sidebar stays visible' },
   },
   async ready(page) { await page.getByRole('button', { name: '打开全局页' }).waitFor(); },
   async check(page, ui) {
+    const companionRight = ui.case === 'companion-switch-right' || ui.case === 'companion-switch-right-explicit';
     if (ui.case === 'default') {
       assert.equal(await page.getByTitle('全局插件页面').count(), 0);
       assert.equal(await page.getByTestId('right-sidebar-fixed-trigger').count(), 0);
     }
+    if (companionRight) await page.locator('[data-panel-drag-root="right-tabs"]').waitFor({ state: 'attached' });
     await page.getByRole('button', { name: '打开全局页' }).click();
     if (ui.case === 'companion-switch') {
       const panel = page.locator('[data-tab-group="left"]');
@@ -99,6 +116,45 @@ export default {
       assert.equal(await width(), 0);
       await page.getByRole('button', { name: '完成核验' }).click();
       await panel.waitFor({ state: 'visible' });
+      assert.equal(await width(), initial);
+      return;
+    }
+    if (companionRight) {
+      const pane = page.locator('[data-panel-drag-root="right-tabs"]');
+      const marker = page.getByTestId('global-main-view');
+      const width = () => pane.evaluate(el => el.getBoundingClientRect().width);
+      const waitWidth = (expected) => page.waitForFunction(
+        (value) => (document.querySelector('[data-panel-drag-root="right-tabs"]')?.getBoundingClientRect().width ?? 0) === value,
+        expected);
+      await waitWidth(420);
+      const initial = await width();
+      assert.equal(initial, 420);
+      assert.equal(await marker.count(), 1);
+      await page.getByRole('button', { name: '切换伙伴' }).click();
+      await page.getByText('伙伴 B · 正在核验，只读').waitFor();
+      await ui.capture('during-verification-right');
+      assert.equal(await width(), initial);
+      assert.equal(await marker.count(), 1);
+      assert.equal(await pane.locator('xpath=ancestor::*[@inert]').count(), 0);
+      await page.getByRole('button', { name: '完成核验' }).click();
+      await page.getByText('伙伴 B', { exact: true }).waitFor();
+      assert.equal(await width(), initial);
+      await pane.getByRole('button', {
+        name: await ui.t('rightSidebar.tabs.controls.closeAria'), exact: true,
+      }).click();
+      await waitWidth(0);
+      await page.getByRole('button', { name: '切换伙伴' }).click();
+      await page.getByText('伙伴 B · 正在核验，只读').waitFor();
+      assert.equal(await width(), 0);
+      await page.getByRole('button', { name: '完成核验' }).click();
+      assert.equal(await width(), 0);
+      await page.getByRole('button', { name: '打开全局页' }).click();
+      await waitWidth(initial);
+      assert.equal(await width(), initial);
+      await page.getByRole('button', { name: '离开对话' }).click();
+      await waitWidth(0);
+      await page.getByRole('button', { name: '完成核验' }).click();
+      await waitWidth(initial);
       assert.equal(await width(), initial);
       return;
     }
