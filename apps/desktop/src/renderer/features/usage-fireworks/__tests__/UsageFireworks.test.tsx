@@ -144,6 +144,47 @@ describe('desktop fireworks', () => {
     expect(screen.queryByLabelText('Celebrating')).toBeNull();
   });
 
+  it('keeps the aggregate history paired with the latest local checkpoint', async () => {
+    const { getHistory, mount, notify } = setup();
+    const snapshots = [
+      history(first - 3),
+      history(first - 3),
+      history(first - 3),
+      history(first - 2),
+      history(first - 2),
+      history(first - 1),
+      history(first - 1),
+      history(first),
+      history(first),
+      history(first),
+    ];
+    getHistory.mockImplementation(async () => snapshots.shift() ?? history(first));
+    mount();
+    await act(async () => {});
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(302_000); });
+    notify();
+    await act(async () => { await vi.advanceTimersByTimeAsync(2_000); });
+
+    expect(screen.queryByLabelText('Celebrating')).toBeNull();
+    expect(screen.getByRole('progressbar').getAttribute('aria-valuenow')).toBe(String(first));
+  });
+
+  it('carries live intent through a full-history sync retry', async () => {
+    const { getHistory, mount, notify } = setup();
+    getHistory.mockResolvedValue(history(first - 1));
+    mount();
+    await act(async () => {});
+
+    getHistory.mockResolvedValue({ ...history(first - 1), stale: true, devicesSyncing: true });
+    await act(async () => { await vi.advanceTimersByTimeAsync(300_000); });
+    notify();
+    getHistory.mockResolvedValue(history(first));
+    await act(async () => { await vi.advanceTimersByTimeAsync(4_000); });
+
+    expect(screen.getByLabelText('Celebrating').textContent).toBe(String(first));
+  });
+
   it('recomputes dates from peer backfill and neither celebrates nor replays those tiers', async () => {
     const { getHistory, mount, notify } = setup();
     getHistory.mockResolvedValue(history(first));

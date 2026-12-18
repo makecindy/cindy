@@ -169,19 +169,18 @@ export function UsageFireworksProvider({ ownerId, generation, children }: {
     };
 
     const readBaseline = async (live: boolean) => {
-      const before = await read(1, 'local', live);
-      if (!isCurrent() || !before) return null;
-      const history = await read('all', 'all', live);
-      if (!isCurrent() || !history || history.todayKey !== before.todayKey) return null;
-      const after = await read(1, 'local', live);
-      if (!isCurrent() || !after || after.todayKey !== history.todayKey) return null;
-      const localTodayTokens = dayTokens(after.days, after.todayKey);
-      if (localTodayTokens !== dayTokens(before.days, before.todayKey)) {
-        const stableHistory = await read('all', 'all', live);
-        if (!isCurrent() || !stableHistory || stableHistory.todayKey !== after.todayKey) return null;
-        return { history: stableHistory, localTodayTokens };
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        const before = await read(1, 'local', live);
+        if (!isCurrent() || !before) return null;
+        const history = await read('all', 'all', live);
+        if (!isCurrent() || !history || history.todayKey !== before.todayKey) return null;
+        const after = await read(1, 'local', live);
+        if (!isCurrent() || !after || after.todayKey !== history.todayKey) return null;
+        const beforeLocalTokens = dayTokens(before.days, before.todayKey);
+        const localTodayTokens = dayTokens(after.days, after.todayKey);
+        if (localTodayTokens === beforeLocalTokens) return { history, localTodayTokens };
       }
-      return { history, localTodayTokens };
+      return null;
     };
 
     const refresh = async (live: boolean) => {
@@ -191,7 +190,7 @@ export function UsageFireworksProvider({ ownerId, generation, children }: {
         const previous = baseline;
         const checkedAt = performance.now();
         if (!previous) {
-          const snapshot = await readBaseline(false);
+          const snapshot = await readBaseline(live);
           if (!isCurrent() || !snapshot) return;
           baseline = {
             todayKey: snapshot.history.todayKey,
@@ -206,7 +205,7 @@ export function UsageFireworksProvider({ ownerId, generation, children }: {
         }
 
         if (checkedAt - previous.checkedAt >= HISTORY_REFRESH_MS) {
-          const snapshot = await readBaseline(false);
+          const snapshot = await readBaseline(live);
           if (!isCurrent() || !snapshot) return;
           const previousProgress = tokenMilestoneProgress(previous.days);
           const nextProgress = tokenMilestoneProgress(snapshot.history.days);
