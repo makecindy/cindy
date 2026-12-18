@@ -2,7 +2,7 @@ import type { ProviderShareReceived } from '@cindy/device-link';
 import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
 import { parsePluginQuotaWindowLabel } from '@cindy/maker-shared/plugin-engine-quota';
 import { hasResolvedPluginWindowModels, labelHasModelScope } from '@cindy/maker-shared/mixed-balance';
-import { parseProviderShareInsights, type ProviderShareInsights, type ProviderShareQuotaAccount } from '../../shared/providerShareInsights.js';
+import { isOpenAiQuotaShare, parseProviderShareInsights, type ProviderShareInsights, type ProviderShareQuotaAccount } from '../../shared/providerShareInsights.js';
 import { providerLogo } from './logos.js';
 import type { MenubarSubscriptionInput, MenubarWindowInput, QuotaRoutingPoolSummary } from './snapshot.js';
 
@@ -54,6 +54,9 @@ function sharedQuotaProjection(share: ProviderShareReceived, view: ProviderShare
     account: null, plan: null, credits: null, creditsUnlimited: false, prepaidUsd: null,
     windows: sharedAccountWindows(account, nowMs, isAntigravity),
     updatedAtMs: account.updatedAt,
+    ...(isOpenAiQuotaShare(share.providerId) && candidates.length > 1 ? {
+      sharedAccountWindows: candidates.map(entry => sharedAccountWindows(entry.account, nowMs, false)),
+    } : {}),
     shared: { label: share.owner?.displayName?.trim() || share.providerLabel, note: '',
       ownerName: share.owner?.displayName?.trim() || undefined,
       highestWeekly: view.quota.group || view.quota.partial || view.quota.accounts.length > 1 },
@@ -278,7 +281,10 @@ export class SharedQuotaReader {
     const sources = projections.map(projection => projection.source).sort((a, b) => a.id.localeCompare(b.id));
     const routingPools = projections.flatMap(projection => projection.routingPool ? [projection.routingPool] : []);
     this.deps.publish(sources, routingPools);
-    const windows = [...sources.flatMap(source => source.windows), ...routingPools.flatMap(pool => pool.accounts.flatMap(account => account.windows))];
+    const windows = [
+      ...sources.flatMap(source => source.sharedAccountWindows?.flat() ?? source.windows),
+      ...routingPools.flatMap(pool => pool.accounts.flatMap(account => account.windows)),
+    ];
     const resets = [
       ...windows.flatMap(window => window.resetsAtMs !== null ? [window.resetsAtMs] : []),
       ...routingPools.flatMap(pool => pool.accounts.flatMap(account => Object.values(account.coolingScopes ?? {}))),
