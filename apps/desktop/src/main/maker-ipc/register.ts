@@ -778,6 +778,7 @@ import {
   getMessageDeletionTarget,
   listMessagesForAgentHandoff,
   readAgentHandoffHistoryPage,
+  readReplayHistoryPage,
   readAutoReviewHistoryPage,
   findLatestUserMessageForRebuild,
   patchMessageAgentMeta,
@@ -1712,6 +1713,7 @@ import {
   persistAndHydrateSessionProvider,
 } from './sessionProviderBootstrap.js';
 import { registerMakerSessionSendHandler } from './sessionSendHandler.js';
+import { stampDirectDeviceInput } from './directDeviceInput.js';
 import {
   registerReviewStartHandler,
   ReviewPreconditionError,
@@ -2056,7 +2058,6 @@ import {
   attachMainOwnedInputBoundary,
   buildClientEnvironmentNote,
   shouldPrependMobileClientPromptNote,
-  stampDirectSendSourceDevice,
   stripMainOnlySendOpts,
   stampMobileClientOrigin,
   type MainOwnedInputBoundaryStamp,
@@ -2092,7 +2093,7 @@ import {
   validateAskUserQuestionAttachments,
 } from './askUserQuestionAttachments.js';
 import { createRemoteWorkingDirGuard } from '../device-link/remote-workdir-guard.js';
-import { readQueueMerge, requireQueueMoveAnchor, requireQueueMoveIndex } from './inputQueueEditCore.js';
+import { readQueueMerge, requireQueueHoldReleaseClientId, requireQueueMoveAnchor, requireQueueMoveIndex } from './inputQueueEditCore.js';
 import { assertReviewSessionExternalInputAllowed } from '../reviewer/reviewSessionInputPolicy.js';
 import { createWorkerTurnStartSequencer } from './workerTurnStartSequencer.js';
 import { createBusinessSessionId } from '../sessionIds.js';
@@ -2109,7 +2110,7 @@ import {
   publishUiTurnDispatching,
   publishUiTurnUndispatched,
 } from './uiContinuationSignal.js';
-import { createAsyncQuestionInputDispatcher } from './asyncQuestionInput.js';
+import { createAsyncQuestionInputDispatcher, submitIpcQuestionAnswer } from './asyncQuestionInput.js';
 import {
   channelReplyRequestFor,
   captureHostWakeRoute,
@@ -4965,6 +4966,7 @@ interface OrcaCollabService {
   }) => Promise<HoldWorkerQueuedMessageResult>;
   releaseOwnQueueHold: (params: {
     callerLeadSessionId: string;
+    queuedMessageId?: string;
   }) => Promise<{ ok: true } | { ok: false; errorCode: string; message: string }>;
   updateWorkerQueuedMessage: (params: {
     callerLeadSessionId: string;
@@ -6661,6 +6663,10 @@ export async function releaseSessionAfterHistoryAction(
   await sessionActionRuntime?.release(sessionId, opts);
 }
 
+export function markDeviceForReassertion(sessionId: string): void {
+  wireNoteMemory.markDeviceForReassertion(sessionId);
+}
+
 export async function withSessionInputStoppedForRewind<T>(
   sessionId: string,
   action: () => Promise<T>,
@@ -8004,7 +8010,10 @@ const sessionBindings = createSessionBindingLifecycle<WiredSession, WiredSession
       clearTurnState: () => {
         sessionTurnActivityTracker.deleteSession(session.id);
         sessionListActivityTracker.deleteSession(session.id);
-        turnNotificationRegistry.clearSession(session.id);
+        turnNotificationRegistry.clearSession(session.id, {
+          preserveDeferredQuietArchive: context.closeReason === 'runtime-refresh'
+            || rehydrateCloseSuppression.isSuppressed(session.id),
+        });
         orcaTeamServiceForEvents?.forgetSessionMemoryState(session.id);
         getAgentIslandService()?.releaseSilentTurnHold(session.id);
         sessionTurnBoundaryGenerationById.delete(session.id);
@@ -8393,19 +8402,20 @@ const sessionEventDependencies: Omit<SessionEventDependencies, 'handleSilentStop
   clearHeldTurnEndForAutoResume,
   sessionListActivityTracker,
   turnNotificationRegistry,
-  onQuietSilentTurnArchive: (sessionId, policy, _turnToken, excludeRunId) => {
+  onQuietSilentTurnArchive: (sessionId, policy, _turnToken, excludeRunId, attempt) => {
     const ownerScope = captureDataOwnerBroadcastScope();
     void (async () => {
       try {
         await drainPersistQueue();
         if (!isDataOwnerBroadcastScopeCurrent(ownerScope)) return;
-        await archiveQuietSilentTask(sessionId, policy.startedAtMs, policy.priorArchivedAt ?? null, excludeRunId);
+        await archiveQuietSilentTask(sessionId, policy.startedAtMs, policy.priorArchivedAt ?? null, excludeRunId, attempt);
       } catch (error) {
         log.warn('quiet silent-turn archive failed', {
           sessionId,
           error: error instanceof Error ? error.message : String(error),
         });
       } finally {
+        attempt?.finish();
         getAgentIslandService()?.releaseSilentTurnHold(sessionId);
       }
     })();
@@ -8799,26 +8809,33 @@ export function registerMakerDocuments(writeMemory: typeof setProviderModelMemor
       typeof groupId === 'string' ? groupId : undefined, () => execute(botGroupChatServiceHolder?.chatServer));
   }
   function taskWindow(event: IpcMainInvokeEvent) {
-    const { assertCurrent } = capture(event);
+    const { assertCurrent } = capture(event, true);
+    const document = documents.get(event.sender);
     const prompt = getDeepLinkMainWindow();
     const target = prompt && documents.get(prompt.webContents);
-    return () => {
+    if (!document || !target || !prompt) throwIpcError('PERMISSION_DENIED', 'Task window unavailable');
+    return Object.assign(() => {
       assertCurrent();
-      if (!target || !prompt || prompt !== getDeepLinkMainWindow() || documents.get(prompt.webContents) !== target)
+      if (prompt !== getDeepLinkMainWindow() || documents.get(prompt.webContents) !== target)
         throwIpcError('PERMISSION_DENIED', 'Task window changed');
-    };
+    }, { document, target });
   }
   return { capture, room, taskWindow };
 }
 
-type RecoveryGuard = (() => void) & { verifyReceipt?: (revision: number) => Promise<void> };
+type RecoveryGuard = (() => void) & {
+  verifyReceipt?: (revision: number) => Promise<void>;
+  beforeRequest?: () => void;
+  confirmWindow?: BrowserWindow;
+};
 
 export function registerTaskWriteRecovery(
   documents: ReturnType<typeof registerMakerDocuments>, pluginWriteAccessGate: PluginWriteAccessGate,
   pluginWriteAccessIdentity: (id: string) => string, pluginTaskServiceForCurrentOwner: () => Pick<PluginTaskService, 'get'>,
   handlePluginTask: (plugin: string, request: PluginTaskRequest, explicit: boolean, check: RecoveryGuard) => Promise<unknown>,
 ) {
-  const pluginWriteAccessFromHost = async (event: Electron.IpcMainInvokeEvent, taskId: unknown, retry: boolean, checkWindow?: () => void) => {
+  const pluginWriteAccessFromHost = async (event: Electron.IpcMainInvokeEvent, taskId: unknown, retry: boolean,
+    checkWindow: ReturnType<typeof documents.taskWindow>) => {
     if (isDeviceLinkInvoke()) throwIpcError('PERMISSION_DENIED', 'Local task UI required');
     assertTrustedAppRendererEvent(event);
     if (typeof taskId !== 'string' || !taskId || taskId.length > 128) throwIpcError('INVALID_PARAMS', 'taskId required');
@@ -8826,7 +8843,7 @@ export function registerTaskWriteRecovery(
     if (!owner) throwIpcError('INTERNAL', 'Task storage unavailable');
     const frame = event.senderFrame;
     const assertCallerCurrent = () => {
-      checkWindow?.();
+      checkWindow();
       if (owner !== getCurrentDbClientSnapshot() || event.sender.isDestroyed() || event.senderFrame !== frame) throwIpcError('PERMISSION_DENIED', 'Task UI changed');
       assertTrustedAppRendererEvent(event);
     };
@@ -8855,10 +8872,14 @@ export function registerTaskWriteRecovery(
       };
       await verifyReceipt(task.revision);
       check();
-      const mode = pluginWriteAccessGate.recoverable(JSON.stringify([receipt.pluginId, taskId]), identity);
-      if (!retry || !mode) return { granted: false, available: !!mode };
+      const recovery = pluginWriteAccessGate.windowRecovery(JSON.stringify([receipt.pluginId, taskId]), identity, {
+        document: checkWindow.document, bindings: [owner, checkWindow.target], receipt: original,
+        revision: task.revision, generation: [task.permissionMode, task.status, Number(task.planModeEnabled)],
+      }, retry);
+      if (!retry || !recovery) return { granted: false, available: !!recovery };
+      const { mode, beforeRequest } = recovery;
       const result = await handlePluginTask(receipt.pluginId, {type:'tasks-request', kind:'requestWriteAccess', taskId, mode},
-        true, Object.assign(check, { verifyReceipt })) as {granted: boolean};
+        true, Object.assign(check, { verifyReceipt, beforeRequest, confirmWindow: checkWindow.document.win })) as {granted: boolean};
       check();
       return { granted: result.granted, available: !result.granted, mode };
     } catch {
@@ -9136,6 +9157,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   setSessionActivityProvisioningLookup((sessionId) => handoffProvisioningHolder?.getSnapshot(sessionId) ?? null);
   setSessionActivityTurnRunningLookup((sessionId) => maker.getSession(sessionId)?.isTurnRunning() === true);
   setSessionRuntimeCleanup(createSessionRuntimeCleanup({
+    cancelDeferredQuietArchive: sessionId => turnNotificationRegistry.cancelDeferredQuietArchive(sessionId),
     forgetPendingModelSelection: (sessionId) => agentSwitchPending.forget(sessionId),
     clearDeferredCredentialSelection: sessionId => pendingCredentialSwitchHolder?.clearDeferredSelection(sessionId),
     cancelPendingRemoteStart: (sessionId) => {
@@ -11488,7 +11510,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 const [row] = await getDbClient().drizzle.select().from(sessions).where(eq(sessions.id, id)).limit(1);
                 return row;
               },
-              listMessages: id => listMessagesForAgentHandoff(id, 2000, undefined, 'replay'),
+              listMessages: id => readReplayHistoryPage(id),
               resolveHandoffWindow: resolveDesktopHandoffWindow,
               commit: commitContextRebuild,
               setPending: (id, handoff, generation) => agentHandoffPending.set(id, handoff, generation),
@@ -11915,11 +11937,12 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           (row.sdkSessionId !== null && row.sdkSessionId !== session.sdkSessionId)
         )
           return;
-        const history = await listMessagesForAgentHandoff(sessionId, 2000, undefined, 'replay');
+        const history = await readReplayHistoryPage(sessionId);
         assertLocalAppOwner();
         const generation = agentHandoffPending.readGeneration(sessionId);
         const label = session.agentKind;
-        const { handoff, handoffCoverage } = buildHandoff(history, {
+        const { handoff, handoffCoverage } = buildHandoff(history.messages, {
+          sqlTruncated: !history.complete,
           fromLabel: label,
           toLabel: label,
           fromAgentKind: session.agentKind,
@@ -14274,7 +14297,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return window;
     },
     getMessage: getMessageDeletionTarget,
-    listMessagesForContext: (sessionId) => listMessagesForAgentHandoff(sessionId, 2000, undefined, 'replay'),
+    listMessagesForContext: readReplayHistoryPage,
     getLiveSession: (sessionId) => maker.getSession(sessionId),
     hasBackgroundActivity: getClaudeSessionBackgroundActivity,
     closeSession: (sessionId) => maker.closeSession(sessionId),
@@ -19391,6 +19414,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         try {
           await withSessionRestartLock(task.taskId, assertIdle);
           assertRequestCurrent();
+          if (explicitWriteAccess) assertCallerCurrent.beforeRequest?.();
           return await pluginWriteAccessGate.request(JSON.stringify([pluginId, task.taskId]), identity, mode, explicitWriteAccess, async () => {
           assertRequestCurrent();
           const copy = mode === 'bypassPermissions'
@@ -19406,7 +19430,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 allow: t('pluginTaskWriteAccess.allow'),
                 cancel: t('pluginTaskWriteAccess.cancel'),
               })
-            : await confirmInWindow(getDeepLinkMainWindow(), {
+            : await confirmInWindow(assertCallerCurrent.confirmWindow ?? getDeepLinkMainWindow(), {
                 title: t(copy.title),
                 message: t(copy.message).replace('{{name}}', getInstalledGhostName(pluginId) ?? pluginId),
                 detail: t(copy.detail),
@@ -20752,15 +20776,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           .pendingQueue.some((item) => item.held === true),
       };
     },
-    getWorkerQueueHeld: (sessionId: string) =>
-      inputCoordinator.getProjection(sessionId).pendingQueue.some((item) => item.held === true),
     holdQueuedMessage: async (sessionId: string, clientId: string, gate?: SessionQueueHoldGate) => {
       await gate?.assertAuthorized?.();
       inputCoordinator.hold(sessionId, clientId);
     },
-    releaseQueueHold: async (sessionId: string, gate?: SessionQueueHoldGate) => {
+    releaseQueueHold: async (sessionId: string, gate?: SessionQueueHoldGate, clientId?: string) => {
       await gate?.assertAuthorized?.();
-      inputCoordinator.releaseHold(sessionId);
+      inputCoordinator.releaseHold(sessionId, clientId);
     },
     ensureWorkerQueueRestored: async (sessionId: string) => {
       await inputCoordinator.ensureQueueRestored(sessionId).catch(() => undefined);
@@ -22982,9 +23004,9 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       await gate?.assertAuthorized?.();
       inputCoordinator.hold(sessionId, clientId);
     },
-    releaseQueueHold: async (sessionId: string, gate?: SessionQueueHoldGate) => {
+    releaseQueueHold: async (sessionId: string, gate?: SessionQueueHoldGate, clientId?: string) => {
       await gate?.assertAuthorized?.();
-      inputCoordinator.releaseHold(sessionId);
+      inputCoordinator.releaseHold(sessionId, clientId);
     },
     createId,
   });
@@ -24344,7 +24366,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     readInputHandoffOwnerNote: (sessionId) =>
       getDeviceLinkInvokeContext()?.sharedTask ? null : (getInputHandoffService()?.ownerMessageNote(sessionId) ?? null),
     inputHandoffOwnerNoteDelivered: (sessionId) => getInputHandoffService()?.ownerMessageNoteDelivered(sessionId),
-    planRepeatableWireNotes: (sessionId, notes, opts) => wireNoteMemory.plan(sessionId, notes, opts),
+    planRepeatableWireNotes: wireNoteMemory.reserve,
     applyPendingAgentSwitch: async (sessionId, options) => {
       await agentSwitchPending.restore?.(sessionId);
       const quotaOrigin = options?.clientId ? agentInputCoordinatorHolder?.scheduledQuotaOrigin(sessionId, options.clientId) : undefined;
@@ -24693,7 +24715,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       return resolveConfiguredContextWindow(catalog, makerAgentKind, providerId, modelId, undefined, 'required');
     },
     listMessages: (sessionId) => listMessagesForAgentHandoff(sessionId, 400),
-    listReplayMessages: (sessionId) => listMessagesForAgentHandoff(sessionId, 2000, undefined, 'replay'),
+    listReplayMessages: readReplayHistoryPage,
     listCompanionSessionIds: (sessionId) => listBotRecallSessionIds(sessionId, COMPANION_SESSION_IDS_LIMIT),
     findLatestUser: findLatestUserMessageForRebuild,
     findLatestRebuildMeta: findLatestContextRebuildMeta,
@@ -24726,7 +24748,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     hasPendingUnconsumedHandoff: async (sessionId) => Boolean(await agentHandoffPending.peek(sessionId)),
     onRebuilt: (sessionId, source) => contextRecoveryRebuilt({
       getCoordinator: () => agentInputCoordinatorHolder,
-      resetWireNotes: id => wireNoteMemory.reset(id),
+      resetWireNotes: wireNoteMemory.reset,
     }, sessionId, source),
     getRecoveryAbortSignal: (sessionId, claim) => desktopContextRecoveryAbortSignal({
       getCoordinator: () => agentInputCoordinatorHolder,
@@ -25003,9 +25025,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           sessionId,
           message,
           createOpts,
-          isDeviceLinkInvoke()
-            ? stampDirectSendSourceDevice(sendOpts, readDeviceLinkInvokeSourceDevice())
-            : attachTrustedDesktopSendContext(message, sendOpts),
+          stampDirectDeviceInput(message, sendOpts, attachTrustedDesktopSendContext),
         );
       },
       assertRemoteInputControlBoundary: (sessionId, opts) =>
@@ -25034,9 +25054,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       await steerToAgentAccepted(
         sessionId,
         message,
-        deviceLinkInvoke
-          ? stampDirectSendSourceDevice(sanitizedSendOpts, readDeviceLinkInvokeSourceDevice())
-          : attachTrustedDesktopSendContext(message, sanitizedSendOpts),
+        stampDirectDeviceInput(message, sanitizedSendOpts, attachTrustedDesktopSendContext),
       );
     },
   );
@@ -25944,6 +25962,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
         clientId: item.clientId,
         quietArchive: item.quietArchiveOnSilentComplete,
         preserveExistingForAutoResume: item.autoResume === true,
+        queuedInput: restoredFromSnapshot ? undefined : item,
       });
       if (item.silent !== true && item.autoResume !== true) void recordSessionTurnInboxPolicy(sessionId, null);
       await orcaInterAgentDispatcher.runQueuedOrcaInterAgentAcceptedCallback(sessionId, item, restoredFromSnapshot,
@@ -26318,14 +26337,6 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
   setRemoteInputPeerReadyListener(deviceId => inputCoordinator.onRemoteAccountDeviceReady(deviceId));
   asyncQuestionInputDispatcher = createAsyncQuestionInputDispatcher({
     maker, inputCoordinator, buildSessionControlInputItem, noteAsyncQuestionReplyClientId,
-    stampOrigin(item, sharedTask) {
-      item = stampSharedTaskInput(item, sharedTask, item.createOpts);
-      item = stampTrustedDeviceLinkQueuedOrigin(
-        stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(item, isMobileControllerInvoke()), isDeviceLinkInvoke()),
-        isDeviceLinkInvoke(), readDeviceLinkInvokeSourceDevice(),
-      );
-      return item;
-    },
   });
 
   explicitStopImpl = async (sessionId, options) => {
@@ -27048,6 +27059,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 isMobileControllerInvoke(),
               ),
               deviceLinkInvoke,
+              { rendererInput: true },
             ),
             deviceLinkInvoke,
             readDeviceLinkInvokeSourceDevice(),
@@ -27376,6 +27388,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
                 isMobileControllerInvoke(),
               ),
               deviceLinkInvoke,
+              { rendererInput: true },
             ),
             deviceLinkInvoke,
             readDeviceLinkInvokeSourceDevice(),
@@ -27688,7 +27701,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     previous?: AgentInputQueuedMessage,
   ): AgentInputQueuedMessage {
     const stamped = stampTrustedDeviceLinkQueuedOrigin(
-      stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(updated, editor.isMobile), remote, true),
+      stampTrustedDesktopQueuedOrigin(stampMobileClientOrigin(updated, editor.isMobile), remote, { preserveSemanticOrigin: true, rendererInput: true }),
       remote,
       editor.sourceDevice,
     );
@@ -27873,11 +27886,13 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
     MAKER_INVOKE.INPUT_SET_HOLD,
     async (_e, sessionId: unknown, clientId: unknown, opts?: unknown) => {
       const sid = requireSessionId(sessionId);
+      const releaseClientId = clientId === null ? requireQueueHoldReleaseClientId(opts) : undefined;
       await assertRemoteInputControlBoundary(sid, isDeviceLinkInvoke(), opts);
       return applyQueueHold(
         inputCoordinator,
         sid,
         clientId === null ? null : requireClientId(clientId),
+        releaseClientId,
       );
     },
   );
@@ -28190,7 +28205,8 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
       if (pendingQuestion?.request.kind === 'ask_user_question' && pendingQuestion.request.delivery === 'async') {
         if (agentInputCoordinatorHolder?.isExecutionPaused(pendingQuestion.sessionId)) return { accepted: false };
         const questionSession = maker.getSession(pendingQuestion.sessionId);
-        if (!questionSession || !await questionSession.submitAsyncQuestionAnswer(requestId, submitted.decision)) return { accepted: false };
+        if (!questionSession || !await submitIpcQuestionAnswer(questionSession, requestId, submitted.decision,
+          !isDeviceLinkInvoke() && isTrustedAppRendererEvent(event))) return { accepted: false };
         if (pendingInteractionResolvers.get(requestId) !== pendingQuestion) return { accepted: false };
         if (sharedTask) assertSharedTaskInteractionResolveCurrent(sharedTask, [requestId, decision]);
       }
@@ -28909,7 +28925,7 @@ export function registerMakerIpc(maker: Maker, options: RegisterMakerIpcOptions)
           ...(typeof parsed.customInstructions === 'string'
             ? { customInstructions: parsed.customInstructions }
             : {}),
-        })),
+        }), undefined, wireNoteMemory.markDeviceForReassertion),
       );
       assertSessionTreeOwner(owner);
       if (result.cancelled) return { tree: result.tree, draftText: result.draftText, cancelled: true };

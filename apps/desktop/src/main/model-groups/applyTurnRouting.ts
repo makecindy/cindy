@@ -18,7 +18,7 @@ import {
   type ModelGroupSelection,
 } from '../../shared/modelGroups.js';
 import { createLogger } from '../logger.js';
-import type { SessionRuntimeRouteChangeAttribution } from '../maker-ipc/sessionRuntimeControl.js';
+import { getSessionRuntimeControlSnapshot, type SessionRuntimeRouteChangeAttribution } from '../maker-ipc/sessionRuntimeControl.js';
 import { bindModelGroupSession, claimModelGroupAlignment, clearModelGroupAlignments, isModelGroupSessionDetachedForDispatch, readModelGroupBindingForDispatch, targetMatchesPickedKey } from './sessionBindings.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import type {
@@ -442,6 +442,9 @@ export async function runModelGroupBeforeSend(
     const overrideSelection = detached ? null : baselineSelection ?? (
       row.source === 'bot' ? await ports.readBotProfileModelGroup?.(sessionId).catch(() => null) : null
     ) ?? options.fallbackSelection ?? null;
+    const excludedCandidateKeys = new Set(options.autoResume
+      ? getSessionRuntimeControlSnapshot(sessionId).visitedRoutes.map(key => key.replace(/^claude-code\u0000/, 'cc\u0000'))
+      : []);
     let decision: ModelGroupTurnDecision;
     let decisionId: string | undefined;
     let deferredBindingOptions: { taskEffort: boolean; taskEffortLevel?: string } | undefined;
@@ -533,6 +536,7 @@ export async function runModelGroupBeforeSend(
         autoResume: options.autoResume === true,
         scheduled: options.scheduled === true,
         overrideSelection,
+        ...(excludedCandidateKeys.size > 0 ? { excludedCandidateKeys } : {}),
         ...(options.forceCurrentUnavailable ? { forceCurrentUnavailable: true } : {}),
         ...(scheduledBaselineHold ? { alignmentOnly: true, useBindingAccount: true } : {}),
         ...(ports.assertRouteCurrent ? { assertRouteCurrent: ports.assertRouteCurrent } : {}),
@@ -747,7 +751,6 @@ export async function runModelGroupBeforeSend(
 
     let mustBlockOnSwitchFailure = false;
     let blockGroupName = '';
-    const excludedCandidateKeys = new Set<string>();
     const MAX_PRE_SEND_SWITCH_ATTEMPTS = 4;
     for (let attempt = 0; attempt < MAX_PRE_SEND_SWITCH_ATTEMPTS; attempt++) {
       if (options.signal?.aborted) return { switched: false };

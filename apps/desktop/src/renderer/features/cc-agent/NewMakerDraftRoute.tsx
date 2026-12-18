@@ -1,4 +1,4 @@
-import { onDemandWorktreeRequest, remoteWorktreeProjectKey, type WorktreeMode } from '@cindy/maker-shared/worktree-paths';
+import { onDemandWorktreeRequest, type WorktreeMode } from '@cindy/maker-shared/worktree-paths';
 import { buildUserMessageAttachmentPayload } from '@/lib/messageAttachmentPayload';
 import { isComposerAttachmentDrag } from '@/lib/composerDrop';
 import {
@@ -181,7 +181,7 @@ import {
   clearDefaultTupleTuningCustomization,
   resetDraftWorkspaceTargets,
   getFastModeForModel,
-  resolveProjectWorktreeMode,
+  resolveDraftWorktreeTarget,
   setFastModeForModel,
   setEffortForModel,
   setProjectWorktreePreference,
@@ -1048,7 +1048,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const [createWorkerOpen, setCreateWorkerOpen] = useState(false);
   const [teamComposerFocus, setTeamComposerFocus] = useState(0);
   const [wtSupportsOnDemand, setWtSupportsOnDemand] = useState(false);
-  const [wtEnabled, setWtEnabled] = useState(false);
+  const [remoteWtEnabled, setWtEnabled] = useState(false);
   const [wtOneOff, setWtOneOff] = useState<{ sourceBranch: string } | null>(null);
   const [wtExistingWorktree, setWtExistingWorktree] = useState<SelectedExistingWorktree | null>(null);
   const [wtUseMainOnce, setWtUseMainOnce] = useState(false);
@@ -2655,14 +2655,13 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
     remoteDefaults, isDeviceLinkDraft, effectiveDeviceLinkDeviceId, effectiveAgentDeviceId, capabilityAgentKind, capabilities, agentCatalogProviders, wtPreferenceTransactionRef
   });
 
-  const wtProjectKey = isDeviceLinkDraft
-    ? remoteWorktreeProjectKey(effectiveDeviceLinkDeviceId ?? '', wtBaseRepo ?? effectiveWorkingDir)
-    : wtBaseRepo ?? effectiveWorkingDir ?? null;
-  const hasRemoteProjectChoice = Boolean(isDeviceLinkDraft && wtProjectKey
-    && Object.hasOwn(draft.worktreeEnabledByProject ?? {}, wtProjectKey));
-  const wtMode = isDeviceLinkDraft && !hasRemoteProjectChoice
-    ? remoteDraftState.value?.worktreeMode
-    : resolveProjectWorktreeMode(draft, wtProjectKey);
+  const { projectKey: wtProjectKey, mode: projectMode } = resolveDraftWorktreeTarget(
+    draft, effectiveWorkingDir, wtBaseRepo, effectiveDeviceLinkDeviceId,
+  );
+  const wtMode = projectMode ?? remoteDraftState.value?.worktreeMode;
+  const wtEnabled = projectMode === undefined
+    ? remoteWtEnabled
+    : Boolean(wtProjectKey && projectMode !== 'main');
   const wtCanDefer = wtSupportsOnDemand && !effectiveAgentDeviceId && !activePluginEngine
     && !effectiveCollab.enabled && draft.vendor !== 'orca';
   const wtOnDemand = wtCanDefer && wtMode === 'on-demand' && !wtOneOff && !wtExistingWorktree && !wtUseMainOnce;
@@ -2674,22 +2673,10 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       remoteDraftState,
     };
     wtEnabledFrameRef.current = frame;
-    if (!isDeviceLinkDraft || hasRemoteProjectChoice) {
-      setWtEnabled(Boolean(wtProjectKey && wtMode !== 'main'));
-      return;
-    }
+    if (!isDeviceLinkDraft) return;
     const next = resolveDeviceLinkWorktreeEnabled(previous, frame);
     if (next !== null) setWtEnabled(next);
-  }, [
-    isDeviceLinkDraft,
-    effectiveDeviceLinkDeviceId,
-    draft.worktreeEnabled,
-    draft.worktreeEnabledByProject,
-    wtMode,
-    wtProjectKey,
-    hasRemoteProjectChoice,
-    remoteDraftState,
-  ]);
+  }, [isDeviceLinkDraft, effectiveDeviceLinkDeviceId, remoteDraftState]);
 
   useEffect(() => {
     const transaction = wtPreferenceTransactionRef.current;
@@ -5451,7 +5438,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
         setWtPreferenceSaving(false);
       } else {
         wtPreferenceCommittedValueRef.current = enabled;
-        setWtEnabled(enabled);
+        if (!wtProjectKey) setWtEnabled(enabled);
       }
       if (wtProjectKey) {
         setProjectWorktreePreference(wtProjectKey, enabled, mode);
@@ -5637,22 +5624,13 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
   const resolveDetectedProjectWorktreeMode = useCallback(
     (baseRepo: string, supportsOnDemand: boolean) => {
       const latestDraft = getDraft();
-      const projectKey = isDeviceLinkDraft
-        ? remoteWorktreeProjectKey(effectiveDeviceLinkDeviceId ?? '', baseRepo)
-        : baseRepo;
-      const hasRemoteChoice = Boolean(
-        isDeviceLinkDraft &&
-          projectKey &&
-          Object.hasOwn(latestDraft.worktreeEnabledByProject ?? {}, projectKey),
+      const { projectKey, mode: detectedMode } = resolveDraftWorktreeTarget(
+        latestDraft, effectiveWorkingDir, baseRepo, effectiveDeviceLinkDeviceId,
       );
-      const mode =
-        isDeviceLinkDraft && !hasRemoteChoice
-          ? remoteDraftState.value?.worktreeMode
-          : resolveProjectWorktreeMode(latestDraft, projectKey);
-      const enabled =
-        isDeviceLinkDraft && !hasRemoteChoice
-          ? wtRef.current.enabled
-          : Boolean(projectKey && mode !== 'main') && !wtUseMainOnce;
+      const mode = detectedMode ?? remoteDraftState.value?.worktreeMode;
+      const enabled = detectedMode === undefined
+        ? wtRef.current.enabled
+        : Boolean(projectKey && detectedMode !== 'main') && !wtUseMainOnce;
       const canDefer =
         supportsOnDemand &&
         !effectiveAgentDeviceId &&
@@ -5670,7 +5648,7 @@ function NewMakerDraftForm({ composerKey: NEW_MAKER_DRAFT_KEY }: { composerKey: 
       };
     },
     [
-      isDeviceLinkDraft,
+      effectiveWorkingDir,
       effectiveDeviceLinkDeviceId,
       remoteDraftState.value?.worktreeMode,
       effectiveAgentDeviceId,
