@@ -3818,6 +3818,31 @@ it('removes hot-unmounted MCP servers from CindyMcpGateway without affecting sib
   expect(gateway.resolveCall({ server: 'cindy_helper', tool: 'list_tools', args: {} })).not.toBeNull();
 });
 
+it('closes late MCP connections after gateway disposal', async () => {
+  const source = CINDY_BRIDGE_EXTENSION_SOURCE;
+  const compiled = ts.transpileModule(
+    source.slice(source.indexOf('const CINDY_MCP_LIST_TOOLS'), source.indexOf('async function connectServer'))
+      + '\n(globalThis as any).Gateway = CindyMcpGateway;',
+    { compilerOptions: { module: ts.ModuleKind.None, target: ts.ScriptTarget.ES2022 } },
+  ).outputText;
+  const context: Record<string, any> = {
+    createHash,
+    recordInput: (value: unknown) => value && typeof value === 'object' ? value : {},
+    mcpContentToPi: (content: unknown) => content,
+  };
+  runInNewContext(compiled, context);
+  const closeActive = vi.fn(async () => {});
+  const closeLate = vi.fn(async () => {});
+  const gateway = new context.Gateway();
+  gateway.add('active', { close: closeActive, request: async () => ({ content: [] }) }, [{ name: 'list_tools', inputSchema: { type: 'object', properties: {} } }]);
+  gateway.dispose();
+  gateway.add('late', { close: closeLate, request: async () => ({ content: [] }) }, [{ name: 'read_thread', inputSchema: { type: 'object', properties: {} } }]);
+  expect(closeActive).toHaveBeenCalledTimes(1);
+  expect(closeLate).toHaveBeenCalledTimes(1);
+  expect(gateway.size).toBe(0);
+  expect(gateway.resolveCall({ server: 'late', tool: 'read_thread', args: {} })).toBeNull();
+});
+
 it('retries failed MCP server connects on subsequent mcp-sync instead of caching a failed fingerprint', async () => {
   const source = CINDY_BRIDGE_EXTENSION_SOURCE;
   const start = source.indexOf('const mcpServerFingerprints = new Map<string, string>();');

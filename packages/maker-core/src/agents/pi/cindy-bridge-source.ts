@@ -3596,7 +3596,13 @@ class CindyMcpGateway {
     }
   }
 
+  private disposed = false;
+
   add(serverName: string, client: McpHttpClient, tools: any[], displayName?: string): void {
+    if (this.disposed) {
+      try { void client.close(); } catch { }
+      return;
+    }
     const previous = this.clients.get(serverName);
     const resolvedDisplayName = mcpServerDisplayName(serverName, displayName, client.serverInfoName);
     this.serverDisplayNames.set(serverName, resolvedDisplayName);
@@ -3641,10 +3647,12 @@ class CindyMcpGateway {
   }
 
   registerReconnect(serverName: string, connect: () => Promise<{ client: McpHttpClient; tools: any[]; displayName?: string }>): void {
+    if (this.disposed) return;
     this.reconnectors.set(serverName, connect);
   }
 
   remove(serverName: string): void {
+    if (this.disposed) return;
     const previous = this.clients.get(serverName);
     this.clients.delete(serverName);
     if (previous) void previous.close();
@@ -3659,6 +3667,7 @@ class CindyMcpGateway {
   }
 
   dispose(): void {
+    this.disposed = true;
     for (const client of this.clients.values()) {
       try { void client.close(); } catch { }
     }
@@ -3668,6 +3677,7 @@ class CindyMcpGateway {
     this.reconnecting.clear();
     this.unavailableServers.clear();
     this.innerListingCache.clear();
+    this.serverDisplayNames.clear();
   }
 
   private needsRecovery(serverName: string): boolean {
