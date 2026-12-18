@@ -1299,7 +1299,10 @@ function latestHandoffIndexes(entries: ReplayEntry[]): number[] {
 }
 
 function latestDirectAttachmentOnlyIndex(entries: ReplayEntry[]): number {
-  const index = entries.findLastIndex(entry => entry.role === 'user' && entry.record?.budgetClass === 'direct');
+  const index = entries.findLastIndex(entry => {
+    const source = entry.record?.budgetClass;
+    return entry.role === 'user' && source !== undefined && source !== 'background';
+  });
   const record = entries[index]?.record;
   return record?.marker && !record.text ? index : -1;
 }

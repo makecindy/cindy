@@ -172,6 +172,29 @@ describe('mixed-source companion replay budget', () => {
     expect(tight).toMatch(/omitted/i);
   });
 
+  it('keeps the latest confirmed IM decision and report ahead of an older attachment', () => {
+    const words = '甲'.repeat(500) + cancel + '乙'.repeat(500);
+    const reports = Array.from({ length: 6 }, (_, index) =>
+      report('Report ' + index + ': ' + 'a'.repeat(1600), session('s-' + index, 'Worker ' + index)));
+    const timeline = [
+      msg('user', { text: '', images: [{ originalName: 'old.png', url: 'cindy-media://blobs/old.png' }] }),
+      {
+        ...msg('user', words),
+        agentMeta: {
+          imSource: createLocalImSource('slack', words, { groupContext: 'group'.repeat(900) }, { sender: { isOwner: true } }),
+          delivery: 'turn', autoReviewUserText: words,
+        },
+      },
+      ...reports,
+    ].map((row, createdAt) => ({ ...row, createdAt }));
+    const { handoff } = buildHandoff(timeline, { ...options, sqlTruncated: true, targetContextWindow: 8000 });
+    expect(handoff).toContain('[User · 来自 Slack]\n' + words);
+    expect(handoff).toContain(cancel);
+    expect(handoff.indexOf('session_id: s-5) 发送]\nReport 5:')).toBeGreaterThan(handoff.indexOf(words));
+    expect(estimateHandoffTokens(handoff)).toBeLessThanOrEqual(2400);
+  });
+
+
   it('keeps only the verified words from a legacy relay under pressure', async () => {
     const { captureAgentRequest } = await import('../forwardedRequest');
     const words = '核对 X：' + '甲乙丙。'.repeat(24) + '不发送。';
