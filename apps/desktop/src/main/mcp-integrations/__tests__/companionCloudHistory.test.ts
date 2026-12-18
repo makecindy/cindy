@@ -720,6 +720,54 @@ describe('createCompanionCloudHistoryCallbacks', () => {
       expect(res).toMatchObject({ ok: true, cloudIncomplete: true, page: { items: [{ id: 'u1' }], hasMore: false } });
     });
 
+    it.each([
+      ['one skipped file', 'Agenda', ['map.png'], 'Agenda\n[附件: notes.pdf]', false],
+      ['no typed text', '', ['map.png'], '[附件: notes.pdf]', false],
+      ['other attachment', 'Agenda', ['other.png'], 'Agenda\n[附件: notes.pdf]', true],
+      ['oversized file cannot be the upload', 'Agenda', ['notes.pdf'], 'Agenda\n[附件: map.png]', true],
+      ['unknown extra upload', 'Agenda', ['map.png', 'other.png'], 'Agenda\n[附件: notes.pdf]', true],
+      ['different text', 'Agenda', ['map.png'], 'Other\n[附件: notes.pdf]', true],
+      ['no upload evidence', 'Agenda', [], 'Agenda\n[附件: notes.pdf]', true],
+    ] as const)('checks the exact partial mirror for an explicit session: %s', async (_, text, names, cloudText, incomplete) => {
+      linkPreviousSession('deleted');
+      const content = JSON.stringify({
+        text, images: [{ url: 'local-map', originalName: 'map.png' }],
+        files: [{ path: '/notes.pdf', name: 'notes.pdf', size: 28 * 1024 * 1024 }],
+      });
+      insertLocalMessage({ id: 'trip', sessionId: 'bot-a-main', role: 'user', text, content, createdAt: 8_000 });
+      const attachments = names.map((name, index) => ({ name, mediaId: 'm' + index }));
+      const { getMessages } = makeHarness({
+        readOwnRoomHistory: vi.fn(async () => ({
+          messages: [{ id: 'trip-copy', seq: '1', role: 'user' as const, text: cloudText, attachments, createdAt: 8_000 }],
+          incomplete: false, failed: null, snapshotBefore: '2',
+        })),
+      });
+      const res = await getMessages(baseArgs({ order: 'asc' }));
+      expect(res).toMatchObject({ ok: true, page: { items: [{ id: 'trip', sessionId: 'bot-a-main' }], hasMore: false } });
+      expect(res.ok && res.cloudIncomplete).toBe(incomplete ? true : undefined);
+    });
+
+    it('matches a skipped duplicate name only once and only for the cloud message with the uploaded file', async () => {
+      linkPreviousSession('deleted');
+      const content = JSON.stringify({
+        text: 'Draft', files: [{ path: '/first', name: 'plan.pdf' }, { path: '/second', name: 'plan.pdf' }],
+      });
+      insertLocalMessage({ id: 'draft', sessionId: 'bot-a-main', role: 'user', text: 'Draft', content, createdAt: 9_000 });
+      const copy = {
+        id: 'copy', seq: '1', role: 'user' as const, text: 'Draft\n[附件: plan.pdf]', createdAt: 9_000,
+        attachments: [{ mediaId: 'm1', name: 'plan.pdf' }],
+      };
+      const messages = [copy];
+      const { getMessages } = makeHarness({
+        readOwnRoomHistory: vi.fn(async () => ({ messages, incomplete: false, failed: null, snapshotBefore: '3' })),
+      });
+      const first = await getMessages(baseArgs({}));
+      expect(first).toMatchObject({ ok: true, page: { items: [{ id: 'draft' }] } });
+      expect(first.ok && first.cloudIncomplete).toBeUndefined();
+      messages.push({ ...copy, id: 'unrelated', seq: '2', attachments: [{ mediaId: 'm2', name: 'invoice.pdf' }] });
+      await expect(getMessages(baseArgs({}))).resolves.toMatchObject({ ok: true, cloudIncomplete: true });
+    });
+
     it('treats split mirrored pieces of one long local message as covered without cloudIncomplete', async () => {
       linkPreviousSession('deleted');
       const long = `${'甲'.repeat(20_000)}${'乙'.repeat(10_100)}`;
