@@ -633,9 +633,14 @@ test('real PTYs keep terminal busy until the shell exits, drain once idle, and a
   const releaseOriginal = lifecycle.registerHostTerminal(hostTerm, stamp);
   const scope = {
     key: 'agent-real', revision: '1', pluginId: 'plug-real', defaultCwd: root,
-    environment: { PATH: process.env.PATH ?? '/usr/bin:/bin' }, assertCurrent() {},
+    environment: {
+      PATH: process.env.PATH ?? '/usr/bin:/bin',
+      ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
+    },
+    assertCurrent() {},
   };
-  const waitForLine = { command: '/bin/sh', args: ['-c', 'read line; exit 0'] };
+  const waitForLine = { command: process.execPath, args: ['-e', "process.stdin.once('data', () => process.exit(0))"] };
+  const lineEnd = process.platform === 'win32' ? '\r' : '\n';
 
   const idle = maintenance.prepare(new AbortController().signal);
   assert.equal(await idle.result, 'drained');
@@ -648,7 +653,7 @@ test('real PTYs keep terminal busy until the shell exits, drain once idle, and a
   const busy = maintenance.prepare(new AbortController().signal);
   assert.deepEqual(busy.blockers, [{ category: 'terminal', count: 1 }]);
   await assert.rejects(hostTerm.start({ ...scope, key: 'agent-late' }, { id: 'job-late', program: waitForLine }), /MAINTENANCE_RETRY/);
-  hostTerm.write(scope, job.id, 'done\n');
+  hostTerm.write(scope, job.id, `done${lineEnd}`);
   assert.equal(await busy.result, 'drained');
   assert.equal(hostTerm.maintenanceActiveCount(), 0);
   busy.cancel();
@@ -680,7 +685,7 @@ test('real PTYs keep terminal busy until the shell exits, drain once idle, and a
   const afterLateRelease = maintenance.prepare(new AbortController().signal);
   assert.deepEqual(afterLateRelease.blockers, [{ category: 'terminal', count: 1 }]);
   afterLateRelease.cancel();
-  successor.write({ ...scope, key: 'agent-successor' }, successorJob.id, 'done\n');
+  successor.write({ ...scope, key: 'agent-successor' }, successorJob.id, `done${lineEnd}`);
   await until(() => successor.maintenanceActiveCount() === 0);
   const finalAttempt = maintenance.prepare(new AbortController().signal);
   assert.equal(await finalAttempt.result, 'drained');
