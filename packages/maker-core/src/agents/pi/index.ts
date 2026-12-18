@@ -6581,7 +6581,7 @@ export class PiAgent extends BaseAgent {
     ): PiCompactionModelOverride => piCompactionModelOverride(
       window, reserveForWindow(window, source, model, budget),
     );
-    const liveCompactionMatchesTarget = (
+    const livePhysicalCompactionMatchesTarget = (
       window: number,
       source: string | null | undefined,
       model: string,
@@ -6591,7 +6591,16 @@ export class PiAgent extends BaseAgent {
     ): boolean => {
       if (!liveRuntimeSettings || !provider || !wireModel) return false;
       const desired = desiredRouterCompactionOverride(window, source, model, budget);
-      if (resolvePiNativeReserve(liveRuntimeSettings, provider, wireModel) !== desired.reserveTokens) return false;
+      return resolvePiNativeReserve(liveRuntimeSettings, provider, wireModel) === desired.reserveTokens;
+    };
+    const liveRouterCompactionMatchesTarget = (
+      window: number,
+      source: string | null | undefined,
+      model: string,
+      budget: number | null = sessionContextWindowBudget,
+    ): boolean => {
+      if (!liveRuntimeSettings) return false;
+      const desired = desiredRouterCompactionOverride(window, source, model, budget);
       const liveRouter = resolvePiNativeCompaction(
         liveRuntimeSettings, PI_RUNTIME_ROUTER_PROVIDER_ID, PI_RUNTIME_ROUTER_MODEL_ID,
       );
@@ -6599,6 +6608,38 @@ export class PiAgent extends BaseAgent {
         ?? liveRuntimeSettings.compaction.keepRecentTokens ?? PI_NATIVE_DEFAULT_KEEP_RECENT_TOKENS;
       return liveRouter.reserveTokens === desired.reserveTokens
         && liveRouter.keepRecentTokens === desiredKeepRecent;
+    };
+    const reloadNativeRuntimeSettings = async (): Promise<void> => {
+      const commands = await proc.request({ type: 'get_commands' });
+      const entries = (commands.data as { commands?: Array<{ name?: unknown; source?: unknown }> } | undefined)?.commands;
+      if (!commands.success || !entries?.some((entry) =>
+        entry.name === 'cindy-runtime-settings-reload' && entry.source === 'extension')) {
+        throw new Error('Cindy runtime settings reload extension is unavailable; reopen this task with the current Cindy version.');
+      }
+      const response = await proc.request({ type: 'prompt', message: '/cindy-runtime-settings-reload' });
+      if (!response.success) throw new Error(`pi runtime settings reload failed: ${response.error ?? 'unknown'}`);
+      const inspected = await queryNativeRuntime('inspect');
+      if (!inspected.ok || !liveRuntimeSettings) {
+        throw new Error('Cindy could not read Pi compaction settings after reloading the runtime');
+      }
+    };
+    const ensureLiveRouterCompactionForTurn = async (): Promise<void> => {
+      const matches = () => liveRouterCompactionMatchesTarget(
+        ctx.contextWindow, mutableProviderId, mutableModel);
+      if (!matches()) {
+        const inspected = await queryNativeRuntime('inspect');
+        if (!inspected.ok || !liveRuntimeSettings) {
+          throw new Error('Cindy could not read Pi compaction settings before the routed turn');
+        }
+      }
+      if (matches()) return;
+      if (ctx.isStreaming || ctx.pendingHostTurnStartToken !== null) {
+        throw new TurnDispatchRejectedError('Pi must reload its compaction settings before this routed turn');
+      }
+      await reloadNativeRuntimeSettings();
+      if (!matches()) {
+        throw new Error('Pi reloaded its compaction settings without the requested routed model budget');
+      }
     };
     const loopbackProxyRebuildReason = 'Pi must restart to apply the changed loopback provider proxy bypass';
     const needsLoopbackProxyRestart = (providers: readonly PiNativeProviderSpec[]): boolean => {
@@ -6780,7 +6821,7 @@ export class PiAgent extends BaseAgent {
         : latestProviders.find((entry) => (entry.sourceProviderId ?? entry.id) === sourceId)?.id;
       const targetModel = nativeModel?.wireId ?? nativeModel?.id ?? model;
       if (targetContextWindow && targetProvider &&
-          !liveCompactionMatchesTarget(
+          !livePhysicalCompactionMatchesTarget(
             targetContextWindow, sourceId, model, targetProvider, targetModel, previewBudget,
           )) {
         return { action: 'rebuild', targetContextWindow, windowVerified: false,
@@ -7167,7 +7208,7 @@ export class PiAgent extends BaseAgent {
           throw new Error('Pi did not confirm the requested model and context window');
         }
         const verifiedWindow = verifiedModel.contextWindow;
-        if (!liveCompactionMatchesTarget(
+        if (!livePhysicalCompactionMatchesTarget(
           verifiedWindow, effectiveProviderId, model, provider, wireModel,
         )) {
           throw new Error('Pi selected a model whose native compaction settings require a fresh runtime');
@@ -7769,6 +7810,11 @@ export class PiAgent extends BaseAgent {
                   throw new TurnDispatchRejectedError('Pi RPC is unavailable before prompt dispatch');
                 }
               }
+              if (activeModelRequestControl && !managedPackageRoute.accepted && !managedExtensionCommand
+                  && !/^\/compact(?:\s|$)/.test(text.trim())) {
+                await ensureLiveRouterCompactionForTurn();
+                rejectIfCancelled(sendOpts, 'send');
+              }
               const pendingTurnStartToken = markPiHostTurnStartPending(ctx);
               promptRequestStarted = true;
               const firstPromptRpcStartedAt = firstPromptRpcLogged ? undefined : Date.now();
@@ -8208,9 +8254,12 @@ export class PiAgent extends BaseAgent {
         return previewPiModelSwitch(model, target);
       },
 
-      async requiresModelSwitchRebuild(model, target) {
-        const preview = await previewPiModelSwitch(model, target);
-        return preview.action === 'rebuild';
+      requiresModelSwitchRebuild(model, target) {
+        const provider = target?.providerId !== undefined ? target.providerId : mutableProviderId;
+        const contextSource = (id: string | null | undefined) =>
+          id == null || id === 'xd' || id === PI_PROVIDER_ID ? PI_PROVIDER_ID : id;
+        if (model !== mutableModel || contextSource(provider) !== contextSource(mutableProviderId)) return false;
+        return effectiveWorkingContextWindow(provider, model) !== ctx.workingContextWindow;
       },
 
       async setModel(

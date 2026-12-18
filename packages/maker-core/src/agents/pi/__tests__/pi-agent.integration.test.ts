@@ -94,7 +94,11 @@ function sse(events: Array<{ event: string; data: unknown }>): string {
     .join('');
 }
 
-function anthropicStreamBody(text: string, model = 'pi-test-model'): string {
+function anthropicStreamBody(
+  text: string,
+  model = 'pi-test-model',
+  usage: { inputTokens?: number; outputTokens?: number } = {},
+): string {
   return sse([
     {
       event: 'message_start',
@@ -107,7 +111,7 @@ function anthropicStreamBody(text: string, model = 'pi-test-model'): string {
           model,
           content: [],
           stop_reason: null,
-          usage: { input_tokens: 42, output_tokens: 0 },
+          usage: { input_tokens: usage.inputTokens ?? 42, output_tokens: 0 },
         },
       },
     },
@@ -116,7 +120,7 @@ function anthropicStreamBody(text: string, model = 'pi-test-model'): string {
     { event: 'content_block_stop', data: { type: 'content_block_stop', index: 0 } },
     {
       event: 'message_delta',
-      data: { type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: 7 } },
+      data: { type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: usage.outputTokens ?? 7 } },
     },
     { event: 'message_stop', data: { type: 'message_stop' } },
   ]);
@@ -1706,6 +1710,120 @@ describe.skipIf(!piAvailable)('PiAgent integration (real pi binary + fake gatewa
         rmSync(workingDir, { recursive: true, force: true });
       }
     });
+
+  it('keeps cross-window model switches hot and applies each routed window reserve before compaction', { timeout: 60_000 }, async () => {
+    const workingDir = mkdtempSync(path.join(tmpdir(), 'pi-router-window-reserve-'));
+    const deps = buildDeps();
+    deps.capabilityAdditions = {
+      ...deps.capabilityAdditions,
+      availableModels: (deps.capabilityAdditions?.availableModels ?? []).map(model => ({
+        ...model,
+        contextWindow: model.id === 'pi-test-model' ? 32_000 : 20_000,
+      })),
+    };
+    deps.runtimeConfig.piAutoCompactThresholdPct = 75;
+    const agent = new PiAgent(deps);
+    let handle: AgentSessionHandle | undefined;
+    try {
+      handle = await agent.startSession({
+        sessionId: 'router-window-reserve', workingDir, model: 'pi-test-model',
+        providerId: 'xd', permissionMode: 'bypassPermissions',
+      });
+      const nativeId = handle.id;
+      const sendTurn = async (
+        content: string,
+        usage: { inputTokens?: number; outputTokens?: number },
+        route?: string,
+      ) => {
+        scriptedResponses.push(anthropicStreamBody(
+          `reply ${content}`, route ?? 'pi-test-model', usage,
+        ));
+        return sendCompletedTurn(handle!, content);
+      };
+      const controlledSend = async (
+        content: string,
+        usage: { inputTokens?: number; outputTokens?: number },
+        route?: string,
+        extraResponses: string[] = [],
+      ) => {
+        scriptedResponses.push(
+          anthropicStreamBody(`reply ${content}`, route ?? 'pi-test-model', usage),
+          ...extraResponses,
+        );
+        const events: AgentEvent[] = [];
+        const done = (async () => {
+          for await (const event of handle!.events()) {
+            events.push(event);
+            if (event.type === 'done') break;
+          }
+        })();
+        await handle!.send({ type: 'user', content }, {
+          [MODEL_REQUEST_CONTROL]: async input => input.phase === 'select' && route
+            ? { route: { providerId: 'xd', model: route } }
+            : {},
+        });
+        await done;
+        return events;
+      };
+      await sendTurn(`ordinary history turn ${'history detail '.repeat(2_500)}`, { inputTokens: 10_000 });
+      expect(handle.getUsageSnapshot().contextWindow).toBe(32_000);
+      expect(await handle.previewModelSwitch!('pi-test-small-model', { providerId: 'xd' }))
+        .toMatchObject({ action: 'hot' });
+      await handle.setModel!('pi-test-small-model', { providerId: 'xd' });
+      expect(handle.id).toBe(nativeId);
+      expect(handle.getUsageSnapshot().contextWindow).toBe(20_000);
+      expect(await handle.previewModelSwitch!('pi-test-model', { providerId: 'xd' }))
+        .toMatchObject({ action: 'hot' });
+      await handle.setModel!('pi-test-model', { providerId: 'xd' });
+      expect(handle.getUsageSnapshot().contextWindow).toBe(32_000);
+
+      await controlledSend('routed baseline turn', { inputTokens: 10_000 }, 'pi-test-model');
+      expect(await handle.previewModelSwitch!('pi-test-small-model', { providerId: 'xd' }))
+        .toMatchObject({ action: 'hot' });
+      await handle.setModel!('pi-test-small-model', { providerId: 'xd' });
+      expect(handle.id).toBe(nativeId);
+      expect(handle.getUsageSnapshot().contextWindow).toBe(20_000);
+      const belowSmallThreshold = await controlledSend(
+        'routed small-window below threshold', { inputTokens: 13_000 }, 'pi-test-small-model',
+      );
+      expect(belowSmallThreshold.some(event => event.type === 'compact_boundary')).toBe(false);
+      const stillBelow = await controlledSend(
+        'routed small-window still below threshold', { inputTokens: 13_000 }, 'pi-test-small-model',
+      );
+      expect(stillBelow.some(event => event.type === 'compact_boundary')).toBe(false);
+      const crossingSmallThreshold = await controlledSend(
+        'routed small-window crosses threshold', { inputTokens: 16_000 }, 'pi-test-small-model',
+        [anthropicStreamBody('SMALL_WINDOW_SUMMARY', 'pi-test-small-model')],
+      );
+      expect(crossingSmallThreshold.some(event => event.type === 'compact_boundary')).toBe(true);
+      const afterCompaction = await controlledSend(
+        'routed small-window after compaction', { inputTokens: 1_000 }, 'pi-test-small-model',
+      );
+      expect(afterCompaction.some(event => event.type === 'compact_boundary')).toBe(false);
+
+      await handle.close();
+      handle = await agent.startSession({
+        sessionId: 'router-window-reserve', workingDir, model: 'pi-test-small-model',
+        providerId: 'xd', permissionMode: 'bypassPermissions', resumeSessionId: nativeId,
+      });
+      expect(handle.id).toBe(nativeId);
+      expect(handle.getUsageSnapshot().contextWindow).toBe(20_000);
+      const resumed = await controlledSend(
+        `resumed small-window turn ${'resumed detail '.repeat(2_000)}`,
+        { inputTokens: 13_000 }, 'pi-test-small-model',
+      );
+      expect(resumed.some(event => event.type === 'compact_boundary')).toBe(false);
+      const resumedCrossing = await controlledSend(
+        'resumed small-window crosses threshold', { inputTokens: 16_000 }, 'pi-test-small-model',
+        [anthropicStreamBody('RESUMED_SMALL_WINDOW_SUMMARY', 'pi-test-small-model')],
+      );
+      expect(resumedCrossing.some(event => event.type === 'compact_boundary')).toBe(true);
+    } finally {
+      await handle?.close();
+      scriptedResponses.length = 0;
+      rmSync(workingDir, { recursive: true, force: true });
+    }
+  });
 
   it('applies configured windows on creation and same-history resume, then restores the default',
     { timeout: 60_000 }, async () => {

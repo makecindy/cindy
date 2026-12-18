@@ -75,8 +75,13 @@ vi.mock("../rpc-client.js", () => ({
       if (cmd.type === 'get_messages') return { success: true, data: { messages: knobs.contextMessages } };
       if (cmd.type === 'get_commands') return { success: true, data: { commands: [
         { name: 'cindy-native-provider-refresh', source: 'extension', sourceInfo: { path: '/mock/bridge.ts' } },
+        { name: 'cindy-runtime-settings-reload', source: 'extension', sourceInfo: { path: '/mock/bridge.ts' } },
         ...(knobs.outputLimited !== undefined ? [{ name: 'cindy-retry-history', source: 'extension', sourceInfo: { path: '/mock/bridge.ts' } }] : []),
       ] } };
+      if (cmd.type === 'prompt' && cmd.message === '/cindy-runtime-settings-reload') {
+        knobs.nativeSettings = JSON.parse(readFileSync(path.join(knobs.configHome, 'settings.json'), 'utf8')) as typeof knobs.nativeSettings;
+        return { success: true, data: {} };
+      }
       if (cmd.type === 'prompt' && typeof cmd.message === 'string' && cmd.message.startsWith('/cindy-retry-history ')) {
         const { nonce } = JSON.parse(decodeURIComponent(cmd.message.split(' ')[1]!));
         knobs.onEvent?.({ type: 'extension_ui_request', method: 'notify',
@@ -169,7 +174,7 @@ vi.mock("../rpc-client.js", () => ({
 
 import { buildPiSettingsJsonContent, PiAgent } from "../index.js";
 import type { AgentDeps, AgentSessionHandle } from "../../base-agent.js";
-import { AgentStartupStoppedError } from "../../base-agent.js";
+import { AgentStartupStoppedError, MODEL_REQUEST_CONTROL } from "../../base-agent.js";
 import type { Logger } from "../../../interfaces/logger.js";
 
 const noopLogger: Logger = {
@@ -325,7 +330,7 @@ describe("PiAgent native auto-compaction ownership", () => {
         expect(await handle.requiresModelSwitchRebuild?.('m', { providerId: target })).toBe(true);
       }
       expect(await handle.requiresModelSwitchRebuild?.('m', { providerId: 'other-source' })).toBe(false);
-      expect(await handle.requiresModelSwitchRebuild?.('n', { providerId: 'xd' })).toBe(true);
+      expect(await handle.requiresModelSwitchRebuild?.('n', { providerId: 'xd' })).toBe(false);
     } finally {
       await handle.close();
     }
@@ -815,24 +820,39 @@ describe("PiAgent native auto-compaction ownership", () => {
     await handle.close();
   });
 
-  it("requires a fresh runtime before resizing the routed model window", async () => {
+  it("keeps a cross-window router switch hot and reloads live compaction settings before the routed turn", async () => {
     const handle = await start();
-    expect(readLatestPiSettings().compaction?.reserveTokens).toBe(50_000);
-    expect(readLatestPiSettings().compaction?.modelOverrides?.["cindy-runtime-router/selected-task"]?.reserveTokens).toBe(50_000);
-    expect(knobs.nativeSettings?.compaction?.modelOverrides).toMatchObject({
-      'cindy/m': { reserveTokens: 50_000 }, 'cindy/n': { reserveTokens: 25_000 },
-      'cindy-runtime-router/selected-task': { reserveTokens: 50_000 },
-    });
-    expect(await handle.previewModelSwitch!("n")).toMatchObject({ action: "rebuild" });
-    expect(await handle.requiresModelSwitchRebuild?.("n")).toBe(true);
-    expect(await handle.requiresModelSwitchRebuild?.("p")).toBe(false);
-    await expect(handle.setModel!("n")).rejects.toThrow(/load the changed native compaction/);
-    expect(readLatestPiSettings().compaction?.reserveTokens).toBe(50_000);
-    expect(readLatestPiSettings().compaction?.modelOverrides?.["cindy-runtime-router/selected-task"]?.reserveTokens).toBe(50_000);
-    expect(knobs.rpcCalls.some((call) => call.type === "set_model" || call.type === "switch_session")).toBe(false);
-    expect(knobs.runtimeModel).toBe("m");
-    expect(handle.getUsageSnapshot().contextWindow).toBe(200_000);
-    await handle.close();
+    try {
+      expect(readLatestPiSettings().compaction?.reserveTokens).toBe(50_000);
+      expect(readLatestPiSettings().compaction?.modelOverrides?.["cindy-runtime-router/selected-task"]?.reserveTokens).toBe(50_000);
+      expect(knobs.nativeSettings?.compaction?.modelOverrides).toMatchObject({
+        'cindy/m': { reserveTokens: 50_000 }, 'cindy/n': { reserveTokens: 25_000 },
+        'cindy-runtime-router/selected-task': { reserveTokens: 50_000 },
+      });
+      expect(await handle.previewModelSwitch!("n")).toMatchObject({ action: "hot" });
+      expect(await handle.requiresModelSwitchRebuild?.("n")).toBe(false);
+      expect(await handle.requiresModelSwitchRebuild?.("p")).toBe(false);
+      await handle.setModel!("n");
+      expect(handle.getUsageSnapshot().contextWindow).toBe(100_000);
+      expect(readLatestPiSettings().compaction?.modelOverrides?.["cindy-runtime-router/selected-task"]?.reserveTokens).toBe(25_000);
+      expect(knobs.nativeSettings?.compaction?.modelOverrides).toMatchObject({
+        'cindy-runtime-router/selected-task': { reserveTokens: 50_000 },
+      });
+      knobs.rpcCalls = [];
+      await handle.send(
+        { type: "user", content: "Hello" },
+        { [MODEL_REQUEST_CONTROL]: async () => ({}) } as never,
+      );
+      const commands = knobs.rpcCalls.filter((call) => call.type === "prompt").map((call) => call.message);
+      expect(commands.indexOf("/cindy-runtime-settings-reload"))
+        .toBeLessThan(commands.findIndex((message) => String(message).includes("Hello")));
+      expect(knobs.nativeSettings?.compaction?.modelOverrides).toMatchObject({
+        'cindy-runtime-router/selected-task': { reserveTokens: 25_000 },
+      });
+      expect(knobs.rpcCalls.some((call) => call.type === "switch_session")).toBe(false);
+    } finally {
+      await handle.close();
+    }
   });
 
   it("never depends on the non-official reserve RPC when a task budget changes", async () => {
@@ -887,17 +907,25 @@ describe("PiAgent native auto-compaction ownership", () => {
     }
   });
 
-  it("requires a fresh runtime before resizing a task-budgeted router window", async () => {
+  it("keeps a task-budgeted cross-window switch hot and reloads its routed reserve", async () => {
     const handle = await startWithBudget(50_000);
     try {
-      expect(await handle.previewModelSwitch?.("n")).toMatchObject({ action: "rebuild" });
-      expect(await handle.requiresModelSwitchRebuild?.("n")).toBe(true);
-      await expect(handle.setModel!("n")).rejects.toThrow(/load the changed native compaction/);
+      expect(await handle.previewModelSwitch?.("n")).toMatchObject({ action: "hot" });
+      expect(await handle.requiresModelSwitchRebuild?.("n")).toBe(false);
+      await handle.setModel!("n");
       expect(handle.getUsageSnapshot().contextWindow).toBe(50_000);
-      expect(readLatestPiSettings().compaction?.reserveTokens).toBe(budgetReserve(200_000, 50_000));
+      expect(readLatestPiSettings().compaction?.reserveTokens).toBe(budgetReserve(100_000, 50_000));
       expect(readLatestPiSettings().compaction?.modelOverrides?.["cindy-runtime-router/selected-task"]?.reserveTokens)
-        .toBe(budgetReserve(200_000, 50_000));
-      expect(knobs.rpcCalls.some((call) => call.type === "set_model" || call.type === "switch_session")).toBe(false);
+        .toBe(budgetReserve(100_000, 50_000));
+      knobs.rpcCalls = [];
+      await handle.send(
+        { type: "user", content: "Hello" },
+        { [MODEL_REQUEST_CONTROL]: async () => ({}) } as never,
+      );
+      expect(knobs.nativeSettings?.compaction?.modelOverrides).toMatchObject({
+        "cindy-runtime-router/selected-task": { reserveTokens: budgetReserve(100_000, 50_000) },
+      });
+      expect(knobs.rpcCalls.some((call) => call.type === "switch_session")).toBe(false);
     } finally {
       await handle.close();
     }

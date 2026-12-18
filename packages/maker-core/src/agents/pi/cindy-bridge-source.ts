@@ -5280,6 +5280,12 @@ export default async function cindyBridge(piApi: any) {
       } catch { /* A missing receipt forces the host to retire this process. */ }
     },
   });
+  pi.registerCommand('cindy-runtime-settings-reload', {
+    description: 'Cindy internal native compaction settings reload',
+    handler: async (_args: string, ctx: any) => {
+      await ctx.reload();
+    },
+  });
   const imWorktreeToken = !guestToolGate && process.env.CINDY_PI_IM_PROJECT_QUERY === '1'
     && currentPermissionState().reviewOnly && process.env.CINDY_PI_TURN_TOOL_POLICY;
   const snapshotQuery = process.env.CINDY_PI_IM_QUERY_TOOLS === 'snapshot';

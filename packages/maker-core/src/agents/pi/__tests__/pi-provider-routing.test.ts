@@ -188,9 +188,21 @@ vi.mock("../rpc-client.js", () => {
             !Array.isArray((response.data as { commands?: unknown } | undefined)?.commands)) {
           return { type: 'response', command: 'get_commands', success: true,
             data: { commands: captured.hasRefreshCommand
-              ? [{ name: 'cindy-native-provider-refresh', source: 'extension',
-                sourceInfo: { path: path.join(String(captured.env.PI_CODING_AGENT_DIR),
-                  'extensions', 'cindy-native-provider-refresh.ts') } }] : [] } };
+              ? [
+                  { name: 'cindy-native-provider-refresh', source: 'extension',
+                    sourceInfo: { path: path.join(String(captured.env.PI_CODING_AGENT_DIR),
+                      'extensions', 'cindy-native-provider-refresh.ts') } },
+                  { name: 'cindy-runtime-settings-reload', source: 'extension',
+                    sourceInfo: { path: path.join(String(captured.env.PI_CODING_AGENT_DIR),
+                      'extensions', 'cindy-native-provider-refresh.ts') } },
+                ] : [] } };
+        }
+        if (response.success && command.type === "prompt"
+            && command.message === "/cindy-runtime-settings-reload") {
+          const file = path.join(String(captured.env.PI_CODING_AGENT_DIR), 'settings.json');
+          const remote = captured.remoteModels.get(file)
+            ?? [...captured.remoteModels].find(([name]) => name.endsWith('/settings.json'))?.[1];
+          this.nativeSettings = JSON.parse(remote ?? readFileSync(file, 'utf8'));
         }
         if (response.success && command.type === "set_model") {
           captured.runtimeProvider = String(command.provider);
