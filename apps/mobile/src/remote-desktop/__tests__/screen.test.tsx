@@ -1180,6 +1180,41 @@ describe("remote desktop controls", () => {
     expect(host.textContent).toContain("remoteDesktop.connectionTimeout");
   });
 
+  it("does not start another handshake after the deadline while awaiting foreground", async () => {
+    await reconcileViewerScene();
+    fixture.openLink.mockRejectedValue(new Error("INVOKE_TIMEOUT"));
+    await viewerMessage({ type: "ready" });
+    await act(async () => vi.advanceTimersByTimeAsync(50_000));
+    await sceneTick();
+    await sceneTick();
+    const attempts = fixture.openLink.mock.calls.length;
+    await sceneTick("foregroundActive");
+    expect(fixture.openLink).toHaveBeenCalledTimes(attempts);
+    expect(host.textContent).toContain("remoteDesktop.connectionTimeout");
+  });
+
+  it.each([
+    ["framePresented", "lease", true],
+    ["streaming", "lease", true],
+    ["framePresented", "old-lease", false],
+  ] as const)("checks the committed first frame deadline after batched %s from %s", async (type, epoch, ready) => {
+    await reconcileViewerScene();
+    await viewerMessage({ type: "ready" });
+    await act(async () => vi.advanceTimersByTimeAsync(50_000));
+    await sceneTick();
+    await sceneTick();
+    fixture.foregroundSnapshot.mockImplementationOnce(async () => {
+      fixture.message!({ nativeEvent: { data: JSON.stringify({ type, epoch }) } });
+      return { appState: "background", windowSceneState: "foregroundActive" };
+    });
+    await act(async () => vi.advanceTimersByTimeAsync(5000));
+    expect(requests().filter((r) => r.op === "stop")).toEqual(
+      ready ? [] : [{ op: "stop", lease: "lease" }],
+    );
+    expect(host.textContent?.includes("remoteDesktop.connectionTimeout")).toBe(!ready);
+    expect(fixture.openLink).toHaveBeenCalledTimes(1);
+  });
+
   it.each(["active", "frame", "background"])(
     "settles a first frame deadline that expired without scene proof (%s)",
     async (outcome) => {

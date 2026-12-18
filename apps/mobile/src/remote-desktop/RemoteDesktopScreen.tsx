@@ -1486,10 +1486,12 @@ export function RemoteDesktopSession({
   const restoreInlinePresentationRef = useRef(restoreInlinePresentation);
   restoreInlinePresentationRef.current = restoreInlinePresentation;
   requestHostControlRef.current = requestHostControl;
+  const deadlineExpired = useRef(false);
   const connect = useCallback(
     async (displayId?: string, takeover = false) => {
       if (
         connecting.current ||
+        deadlineExpired.current ||
         !alive.current ||
         !focusedRef.current ||
         !recovery.current.enabled ||
@@ -1721,32 +1723,26 @@ export function RemoteDesktopSession({
   connectRef.current = connect;
   const portalAuthorization =
     caps?.displays.some((display) => display.id === "wayland-portal") === true;
+  const [timeoutDue, setTimeoutDue] = useState(false);
   const updateConnectionDeadline = useRef<((state: typeof appState) => void) | null>(null);
   useEffect(() => {
     if (!focused || !showConnectionStatus) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let expired = false;
     const reset = () => {
       clearTimeout(timer);
       timer = undefined;
-      expired = false;
+      deadlineExpired.current = false;
+      setTimeoutDue(false);
     };
     const update = (state: typeof appState) => {
-      if (state === "unknown") return;
-      if (state !== "active") {
-        reset();
-        return;
+      if (state !== "active" && state !== "unknown") return reset();
+      if (state === "active" && timer === undefined) {
+        timer = setTimeout(() => {
+          deadlineExpired.current = true;
+          update(getSceneAppState());
+        }, REMOTE_DESKTOP_CONNECTION_TIMEOUT_MS + (portalAuthorization ? 120_000 : 0));
       }
-      if (expired) {
-        if (alive.current && focusedRef.current && recovery.current.enabled)
-          fail(new Error("DESKTOP_CONNECTION_TIMEOUT"));
-        return;
-      }
-      if (timer !== undefined) return;
-      timer = setTimeout(() => {
-        expired = true;
-        update(getSceneAppState());
-      }, REMOTE_DESKTOP_CONNECTION_TIMEOUT_MS + (portalAuthorization ? 120_000 : 0));
+      setTimeoutDue(deadlineExpired.current && state === "active");
     };
     updateConnectionDeadline.current = update;
     update(getSceneAppState());
@@ -1754,7 +1750,12 @@ export function RemoteDesktopSession({
       updateConnectionDeadline.current = null;
       reset();
     };
-  }, [focused, showConnectionStatus, fail, portalAuthorization]);
+  }, [focused, showConnectionStatus, portalAuthorization]);
+  useEffect(() => {
+    if (timeoutDue && deadlineExpired.current && focused && showConnectionStatus &&
+        recovery.current.enabled && getSceneAppState() === "active")
+      fail(new Error("DESKTOP_CONNECTION_TIMEOUT"));
+  }, [timeoutDue, focused, showConnectionStatus, fail]);
   useEffect(() => {
     if (
       frameReady &&
@@ -1956,6 +1957,7 @@ export function RemoteDesktopSession({
       if (
         !current &&
         recovery.current.enabled &&
+        !deadlineExpired.current &&
         Date.now() >= recovery.current.at
       ) {
         if (
