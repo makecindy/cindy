@@ -476,6 +476,10 @@ function InteractiveMcpAppCard({ sessionId, clientId, title, fallbackText, devic
     const visibilityDelivery = retentionV2 ? createMcpAppCardVisibilityDelivery(invoke) : undefined;
     const fail = (error: unknown) => {
       if (!disposed && !composerActionId && error instanceof Error && error.message === 'MCP_APP_RESOURCE_NAVIGATION_FAILED') {
+        if (retentionV2) {
+          displayRetention?.dispose();
+          if (retentionDisplay.current === displayRetention) retentionDisplay.current = undefined;
+        }
         const now = performance.now();
         const previous = navigationRecovery.current;
         const available = previous?.key !== navigationRecoveryKey || now - previous.at >= 30_000;

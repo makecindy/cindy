@@ -1262,7 +1262,11 @@ it.each(['unmount', 'failure-retry', 'disconnected', 'rejected-move', 'no-move-a
   },
 );
 
-function realRetentionCard(retentionV2: boolean, deliverVisibility: (input: { op: string }) => Promise<unknown> = async () => ({})) {
+function realRetentionCard(
+  retentionV2: boolean,
+  deliverVisibility: (input: { op: string }) => Promise<unknown> = async () => ({}),
+  teardown: () => Promise<unknown> = async () => ({}),
+) {
   state.realController = true;
   vi.useFakeTimers();
   vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true);
@@ -1278,6 +1282,7 @@ function realRetentionCard(retentionV2: boolean, deliverVisibility: (input: { op
     if (input.op === 'open') return { viewId: 'retention-view', transport: 'sandbox', prefersBorder: true };
     if (input.op === 'wait-for-retention-release') return new Promise(() => {});
     if (input.op === 'suspend' || input.op === 'resume') return deliverVisibility(input);
+    if (input.op === 'teardown') return teardown();
     return {};
   });
   vi.stubGlobal('electronAPI', {
@@ -1347,6 +1352,40 @@ it.each([false, true].flatMap(retentionV2 => (['suspend', 'resume'] as const).ma
     } finally { await card.dispose(); }
   },
 );
+
+it.each(['rejects', 'resolves'] as const)('reopens after navigation loss when the old resume %s before teardown', async outcome => {
+  const resume = Promise.withResolvers<void>();
+  const teardown = Promise.withResolvers<void>();
+  const card = realRetentionCard(true, async ({ op }) => {
+    if (op === 'resume') await resume.promise;
+  }, () => teardown.promise);
+  try {
+    const frame = await card.open();
+    const post = vi.spyOn(frame.contentWindow!, 'postMessage');
+    await card.windowVisibility(true);
+    await card.windowVisibility(false);
+    expect(card.operations()).toContain('resume');
+    await act(async () => window.dispatchEvent(new MessageEvent('message', {
+      origin: 'cindy-mcp-app://retention-view', source: frame.contentWindow,
+      data: { jsonrpc: '2.0', method: 'ui/notifications/sandbox-failed',
+        params: { code: 'MCP_APP_RESOURCE_NAVIGATION_FAILED' } },
+    })));
+    expect(card.operations()).toContain('teardown');
+    await act(async () => {
+      if (outcome === 'rejects') resume.reject(new Error('IPC_TIMEOUT'));
+      else resume.resolve();
+    });
+    expect(card.container.querySelector('iframe')).toBe(frame);
+    expect(card.operations().filter(op => op === 'open')).toHaveLength(1);
+    expect(post).not.toHaveBeenCalledWith({ type: 'cindy:sandbox-window-paused', paused: false }, expect.any(String));
+    await act(async () => teardown.resolve());
+    expect(card.operations().filter(op => op === 'open')).toHaveLength(2);
+    expect(card.container.querySelector('iframe')).not.toBe(frame);
+  } finally {
+    teardown.resolve();
+    await card.dispose();
+  }
+});
 
 it.each([false, true])('settles the second retention from its own suspend after a stale resume times out (second suspend fails=%s)', async fails => {
   const resume = Promise.withResolvers<void>();
