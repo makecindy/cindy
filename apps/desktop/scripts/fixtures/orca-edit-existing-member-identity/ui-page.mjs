@@ -34,6 +34,16 @@ export default {
         await page.getByRole('dialog', { name: await ui.t('orca.editWorker.title') }).waitFor();
         await page.keyboard.press('Escape');
         await page.waitForFunction(() => document.activeElement?.hasAttribute('data-worker-tab'));
+        assert.equal(await pill.getAttribute('aria-expanded'), 'false');
+
+        await pill.hover();
+        await edit.click();
+        const dialog = page.getByRole('dialog', { name: await ui.t('orca.editWorker.title') });
+        await dialog.getByRole('button', { name: await ui.t('orca.editWorker.closeAria') }).click();
+        await page.locator('.modal-scrim').waitFor({ state: 'detached' });
+        await page.waitForFunction(() => document.activeElement?.hasAttribute('data-worker-tab'));
+        assert.equal(await dialog.count(), 0);
+        assert.equal(await pill.getAttribute('aria-expanded'), 'false');
       }
       return;
     }

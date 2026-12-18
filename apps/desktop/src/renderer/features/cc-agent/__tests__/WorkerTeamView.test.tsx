@@ -118,7 +118,7 @@ function Editor(props: WorkerTeamEditorProps) {
   return <WorkerTeamMemberFields {...props} identity={null} permission={null} model={{ selector: null, savedModelUnavailable: false }} moreSettings={null} />;
 }
 
-function Planner({ onSubmit, limits, favoritesContext, devices = [], companions = [], devicesReady, draftMemoryScope, directory, directoryDeviceId, worktreeChecked = false, autoOpenAddMember, initiallyEmpty, initialMembers, activeCreationDeviceIds, leadComputer, leadName = 'Lead', firstMemberValues, engineName, memberStatus, memberPermission, memberWarning, memberError, existingMembers, onSaveExistingMember, onArchiveExistingMember, existingMemberRuntime, submitHint, onOpenLimitSettings, validateMember = () => true, restoreMember = () => createWorkerDraft(false) }: {
+function Planner({ onSubmit, limits, favoritesContext, devices = [], companions = [], devicesReady, draftMemoryScope, directory, directoryDeviceId, worktreeChecked = false, autoOpenAddMember, initiallyEmpty, initialMembers, activeCreationDeviceIds, leadComputer, leadName = 'Lead', firstMemberValues, engineName, memberStatus, memberPermission, memberWarning, memberError, existingMembers, onSaveExistingMember, onArchiveExistingMember, existingMemberRuntime, archivingExistingMember, onClose, submitHint, onOpenLimitSettings, validateMember = () => true, restoreMember = () => createWorkerDraft(false) }: {
   onSubmit: (members: readonly WorkerMemberDraft[]) => void;
   limits: WorkerTeamLimits | null;
   favoritesContext?: WorkerTeamFavoritesContext;
@@ -136,6 +136,8 @@ function Planner({ onSubmit, limits, favoritesContext, devices = [], companions 
   existingMemberRuntime?: React.ComponentProps<typeof WorkerTeamView>['existingMemberRuntime'];
   onSaveExistingMember?: React.ComponentProps<typeof WorkerTeamView>['onSaveExistingMember'];
   onArchiveExistingMember?: React.ComponentProps<typeof WorkerTeamView>['onArchiveExistingMember'];
+  archivingExistingMember?: boolean;
+  onClose?: () => void;
   activeCreationDeviceIds?: ReadonlySet<string | null>;
   leadComputer?: React.ComponentProps<typeof WorkerTeamView>['lead']['computer'];
   leadName?: string;
@@ -172,13 +174,14 @@ function Planner({ onSubmit, limits, favoritesContext, devices = [], companions 
       <button type="button" onClick={() => setOpen(true)}>Open planner</button>
       <WorkerTeamView
         open={open}
-        onClose={() => setOpen(false)}
+        onClose={() => { onClose?.(); setOpen(false); }}
         lead={{ name: leadName, computer: leadComputer }}
         draft={draft}
         existingMembers={existingMembers}
         onSaveExistingMember={onSaveExistingMember}
         existingMemberRuntime={existingMemberRuntime}
         onArchiveExistingMember={onArchiveExistingMember}
+        archivingExistingMember={archivingExistingMember}
         submitHint={submitHint}
         onDraftChange={setDraft}
         devices={devices}
@@ -455,6 +458,48 @@ it('finishes viewing the team and confirms unsaved edits before closing', async 
   await user.click(picker.getByRole('radio', { name: 'orca.createWorker.templates.developer.name' }));
   expect(screen.getByRole<HTMLButtonElement>('button', { name: 'orca.teamView.appendMembers 1' }).disabled).toBe(false);
   expect(screen.queryByRole('button', { name: 'orca.teamProgress.done' })).toBeNull();
+});
+
+it('confirms unsaved identity changes before archiving another member', async () => {
+  const user = userEvent.setup();
+  const archive = vi.fn();
+  const otherMember = { id: 'other', name: 'Other member', executionDeviceId: null };
+  render(<Planner initiallyEmpty onSubmit={vi.fn()} limits={limitsWithRoom}
+    existingMembers={[editingMember, otherMember]} onSaveExistingMember={vi.fn()} onArchiveExistingMember={archive} />);
+  await user.click(screen.getByRole('button', { name: 'Open planner' }));
+  const editorCard = within(screen.getByRole('group', { name: 'Demo companion' }));
+  await user.click(editorCard.getByRole('button', { name: 'Demo companion' }));
+  const label = screen.getByRole<HTMLInputElement>('textbox', { name: 'orca.editWorker.labelLabel' });
+  fireEvent.change(label, { target: { value: 'demo-next' } });
+
+  const otherCard = within(screen.getByRole('group', { name: 'Other member' }));
+  const archiveButton = otherCard.getByRole('button', { name: 'orca.rolePill.archiveWorkerAria' });
+  await user.click(archiveButton);
+  const confirmation = () => within(screen.getByRole('alertdialog', { name: 'orca.teamView.existingEdit.unsaved' }));
+  expect(archive).not.toHaveBeenCalled();
+  await user.click(confirmation().getByRole('button', { name: 'orca.teamView.existingEdit.continue' }));
+  expect(label.value).toBe('demo-next');
+  expect(archive).not.toHaveBeenCalled();
+
+  await user.click(archiveButton);
+  await user.click(confirmation().getByRole('button', { name: 'orca.teamView.existingEdit.discard' }));
+  expect(archive).toHaveBeenCalledExactlyOnceWith('other');
+});
+
+it('keeps the existing team dialog open while a member is being archived', async () => {
+  const user = userEvent.setup();
+  const close = vi.fn();
+  render(<Planner initiallyEmpty onSubmit={vi.fn()} limits={limitsWithRoom}
+    existingMembers={[editingMember]} archivingExistingMember onClose={close} />);
+  await user.click(screen.getByRole('button', { name: 'Open planner' }));
+  const dialog = within(screen.getByRole('dialog'));
+  const done = dialog.getByRole<HTMLButtonElement>('button', { name: 'orca.teamProgress.done' });
+  expect(done.disabled).toBe(true);
+  await user.click(done);
+  await user.click(dialog.getByRole('button', { name: 'orca.teamView.close' }));
+  await user.keyboard('{Escape}');
+  expect(close).not.toHaveBeenCalled();
+  expect(screen.getByRole('dialog')).toBeTruthy();
 });
 
 it('keeps a running companion edit and the append draft separate, including a duplicate label error', async () => {

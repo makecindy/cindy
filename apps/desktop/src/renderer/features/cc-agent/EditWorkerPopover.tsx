@@ -17,6 +17,7 @@ export interface EditWorkerPopoverProps {
   open: boolean;
   worker: WorkerInfo | null;
   onClose: () => void;
+  restoreFocus?: () => void;
   onSave: (form: EditWorkerForm) => Promise<boolean>;
 }
 
@@ -24,6 +25,7 @@ export function EditWorkerPopover({
   open,
   worker,
   onClose,
+  restoreFocus,
   onSave,
 }: EditWorkerPopoverProps) {
   const { t } = useTranslation();
@@ -86,6 +88,8 @@ export function EditWorkerPopover({
     }
   }, [canSave, onClose, onSave, validation]);
 
+  if (!open) return null;
+
   return (
     <Dialog.Root open={open} onOpenChange={(next) => { if (!next) handleClose(); }}>
       <Dialog.Portal>
@@ -101,7 +105,8 @@ export function EditWorkerPopover({
             }}
             onCloseAutoFocus={(event) => {
               event.preventDefault();
-              if (openerRef.current?.isConnected) openerRef.current.focus({ preventScroll: true });
+              if (restoreFocus) restoreFocus();
+              else if (openerRef.current?.isConnected) openerRef.current.focus({ preventScroll: true });
             }}
             onEscapeKeyDown={(event) => {
               if (submittingRef.current || event.isComposing || event.keyCode === 229) event.preventDefault();
