@@ -372,3 +372,102 @@ for (const giveBack of ['hand-back', 'disconnect'] as const) {
     assert.equal(phase(f.profileDir, owner), 'none');
   });
 }
+
+type DesktopProcess = ReturnType<typeof desktopProcess>;
+type Handed = { result: string; handoverId: string; holdsLock: boolean; proof: ReturnType<typeof released> };
+
+async function release(desktop: DesktopProcess) {
+  desktop.send('handover');
+  const handed = await desktop.next('handed-over') as Handed;
+  assert.equal(handed.result, 'released');
+  return handed;
+}
+
+async function resumed(f: Fixture, desktop: DesktopProcess, handoverId: string) {
+  desktop.send(`resume ${handoverId}`);
+  assert.deepEqual(await desktop.next('resumed'), { event: 'resumed', result: 'resumed' });
+  const { port } = await desktop.next('running') as { port: number };
+  assert.equal(await serving(port), f.relayId);
+  assert.equal(competingProcess(f.lockFile), false, 'Desktop did not take the relay data back');
+  return port;
+}
+
+test('before Host takes over, a hand-back finds Desktop still holding the relay, and a released handover returned by another window can no longer be taken over', async t => {
+  const owner = 'synthetic-http-loop-before';
+  const f = await fixture(t, owner);
+  const desktop = desktopProcess(t, f.profileDir, owner);
+  const { port } = await desktop.next('running') as { port: number };
+  const a = await f.window();
+  const b = await f.window();
+  assert.deepEqual(await b.handBack('relay-b', 'not-yet'), { status: 'busy' });
+  assert.equal(await serving(port), f.relayId);
+
+  const handed = await release(desktop);
+  assert.deepEqual(await b.handBack('relay-b', handed.handoverId), { status: 'returned', handoverId: handed.handoverId });
+  assert.equal((await a.takeOver('relay-a', handed.proof)).status, 'not-released');
+  assert.equal(phase(f.profileDir, owner), `returned:${handed.handoverId}`);
+  await resumed(f, desktop, handed.handoverId);
+});
+
+test('a navigated window, replayed IDs and proofs, a Desktop restart and an owner generation change keep the relay with exactly one side', async t => {
+  const owner = 'synthetic-http-loop-lifecycle';
+  const f = await fixture(t, owner);
+  let desktop = desktopProcess(t, f.profileDir, owner);
+  await desktop.next('running');
+  const a = await f.window();
+  const b = await f.window();
+
+  const first = await release(desktop);
+  const firstLease = await running(f, owner, first.handoverId, await a.takeOver('relay-a', first.proof));
+  assert.equal(f.relay.owner.runtime(owner)?.generation, firstLease.lease.generation);
+  a.retireDocument('relay-a');
+  await handedBack(f, owner, first.handoverId, firstLease);
+  assert.equal(f.relay.owner.runtime(owner), null);
+  assert.deepEqual(await a.handBack('relay-a-next', first.handoverId), { status: 'returned', handoverId: first.handoverId });
+  assert.equal((await a.takeOver('relay-a-next', first.proof)).status, 'not-released');
+
+  desktop.send('exit');
+  desktop = desktopProcess(t, f.profileDir, owner);
+  const { port: restarted } = await desktop.next('running') as { port: number };
+  assert.equal(await serving(restarted), f.relayId);
+  assert.equal(phase(f.profileDir, owner), 'none');
+
+  const second = await release(desktop);
+  const secondLease = await running(f, owner, second.handoverId, await a.takeOver('relay-a-next', second.proof));
+  assert.deepEqual(await b.handBack('relay-b', second.handoverId), { status: 'not-found' });
+  assert.deepEqual(await a.handBack('relay-a-next', first.handoverId), { status: 'not-found' });
+  assert.equal((await b.takeOver('relay-b', second.proof)).status, 'not-released');
+  await running(f, owner, second.handoverId, secondLease);
+
+  assert.equal(f.relay.owner.runtime(owner)?.generation, secondLease.lease.generation);
+  commitVolatileAppSession('cloud', owner, true);
+  await handedBack(f, owner, second.handoverId, secondLease);
+  assert.equal(f.relay.owner.runtime(owner), null);
+  await resumed(f, desktop, second.handoverId);
+});
+
+test('Desktop restarting while Host serves cannot start the relay until the original window gives the relay back, and Host exiting returns it', async t => {
+  const owner = 'synthetic-http-loop-exit';
+  const f = await fixture(t, owner);
+  let desktop = desktopProcess(t, f.profileDir, owner);
+  await desktop.next('running');
+  const a = await f.window();
+
+  const first = await release(desktop);
+  const firstLease = await running(f, owner, first.handoverId, await a.takeOver('relay-a', first.proof));
+  desktop.send('exit');
+  desktop = desktopProcess(t, f.profileDir, owner);
+  assert.deepEqual(await desktop.next('start'), { event: 'start', status: 'busy' });
+  desktop.send('status');
+  assert.deepEqual(await desktop.next('status'), { event: 'status', status: 'record', handoverId: first.handoverId, phase: 'host-running' });
+  await running(f, owner, first.handoverId, firstLease);
+  assert.deepEqual(await a.handBack('relay-a', first.handoverId), { status: 'returned', handoverId: first.handoverId });
+  await handedBack(f, owner, first.handoverId, firstLease);
+  await resumed(f, desktop, first.handoverId);
+
+  const second = await release(desktop);
+  const secondLease = await running(f, owner, second.handoverId, await a.takeOver('relay-a', second.proof));
+  await f.relay.dispose();
+  await handedBack(f, owner, second.handoverId, secondLease);
+  await resumed(f, desktop, second.handoverId);
+});
