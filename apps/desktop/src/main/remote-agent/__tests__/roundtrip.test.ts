@@ -2076,7 +2076,7 @@ describe('remote agent round trip', () => {
       } });
       const rejected = result.catch((error: unknown) => error);
       await vi.waitFor(() => expect(hostInputs).toHaveLength(1), { interval: 1 });
-      await vi.advanceTimersByTimeAsync(30_000);
+      await vi.advanceTimersByTimeAsync(120_000);
       const error = await rejected;
       if (!(error instanceof AgentStartupCleanupPendingError)) throw error;
       expect(error.message).toContain('[REMOTE_AGENT_TIMEOUT]');
@@ -2107,7 +2107,7 @@ describe('remote agent round trip', () => {
     }
   });
 
-  it('cancels remote startup after 30 seconds even when the first RPC never settles', async () => {
+  it('cancels remote startup after 120 seconds even when the first RPC never settles', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     try {
       const invoked = Promise.withResolvers<void>();
@@ -2119,11 +2119,11 @@ describe('remote agent round trip', () => {
       const result = start({ agentKind: 'claude-code', deviceId: 'agent-computer', options: {
         sessionId: 'startup-timeout', workingDir: project, model: 'm',
       } });
-      const rejected = expect(result).rejects.toThrow('[REMOTE_AGENT_TIMEOUT]');
+      const rejected = expect(result).rejects.toThrow('[REMOTE_AGENT_TIMEOUT] Remote session startup timed out after 120s.');
       await invoked.promise;
       const settled = vi.fn();
       void result.then(settled, settled);
-      await vi.advanceTimersByTimeAsync(29_999);
+      await vi.advanceTimersByTimeAsync(119_999);
       expect(settled).not.toHaveBeenCalled();
       await vi.advanceTimersByTimeAsync(1);
       await rejected;

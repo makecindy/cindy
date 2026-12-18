@@ -76,9 +76,11 @@ const MAX_REPLY_DELIVER_ATTEMPTS = 30;
 const MAX_PUSH_DELIVER_ATTEMPTS = 30;
 const deliveryGates = new WeakMap<RemoteAgentPoller, RemoteAgentDeliveryGate>();
 
+export const DIRECT_STARTUP_TIMEOUT_MS = 120_000;
+
 export class RemoteStartupDeadlineError extends Error {
   constructor(readonly deviceId: string) {
-    super('[REMOTE_AGENT_TIMEOUT] Remote session startup timed out after 30s.');
+    super(`[REMOTE_AGENT_TIMEOUT] Remote session startup timed out after ${DIRECT_STARTUP_TIMEOUT_MS / 1000}s.`);
   }
 }
 

@@ -61,7 +61,7 @@ import {
   type LocalManagedSkill,
 } from './projectFiles';
 import { isGitRepo, mcpTargets, prepareRemoteMemorySnapshot } from './localEnvironment.js';
-import { RemoteAgentPoller, RemoteAgentRunClient, RemoteAgentRemoteError, RemoteStartupDeadlineError, remoteAgentInvoker, remoteAgentLinkError } from './runClient';
+import { DIRECT_STARTUP_TIMEOUT_MS, RemoteAgentPoller, RemoteAgentRunClient, RemoteAgentRemoteError, RemoteStartupDeadlineError, remoteAgentInvoker, remoteAgentLinkError } from './runClient';
 import { decideProviderGroupFailure, ProviderGroupUsageLimitError } from '../../provider-group/failurePolicy.js';
 import { readProviderGroupBinding } from '../../provider-group/bindings.desktop.js';
 import { registerPendingRemoteStart, startRemoteAgentSession, type PreparedRemoteMcp } from './startRemote';
@@ -1561,7 +1561,7 @@ export function createDeviceAgentStarter(deps: DeviceAgentServiceDeps) {
     const attempt = registerPendingRemoteStart(input.options.sessionId);
     const startupTimer = shared ? undefined : setTimeout(() => {
       attempt.abort(new RemoteStartupDeadlineError(input.deviceId));
-    }, 30_000);
+    }, DIRECT_STARTUP_TIMEOUT_MS);
     let startup!: Promise<AgentSessionHandle>;
     let rejectCancelled!: (error: unknown) => void;
     const cancelled = new Promise<never>((_, reject) => { rejectCancelled = reject; });
