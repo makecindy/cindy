@@ -552,7 +552,7 @@ export async function exerciseHostCompanion(t, ready, harness = 'pi') {
   assert.match(await readFile(path.join(botProfileDir(ownerScopedUserDataPath(), actor.externalId), 'SOUL.md'), 'utf8'), /Fixture companion identity/);
   assert.equal(preferences.get('companion.install.v1').value.deviceId, 'node-fixture');
   assert.equal(projectEvents.length, 1, 'the installed project alias emits the same event used by remote sidebars');
-  if (ready) return ready({ home, ownerId: owner, canonical, botId: actor.externalId, assembly, maker, input, client: db,
+  if (ready) return ready({ home, ownerId: owner, canonical, botId: actor.externalId, assembly, maker, input, client: db, enqueue,
     moveHome: async target => { actor.homeDeviceId = target; entry.invalidate(); await runtime.refresh(); },
   });
   await t.test('the Node Host history tools read cloud-only companion messages with caller isolation', async () => {

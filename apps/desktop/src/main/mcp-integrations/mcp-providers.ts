@@ -2330,6 +2330,19 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           finishCreation?.();
         }
       }),
+      botMessaging: {
+        sendToUser: async (params) => {
+          const svc = tryGetBotDirectMessageService();
+          if (!svc) return { ok: false, errorCode: 'HOST_NOT_READY', message: t('groupTools.privateUnavailable') };
+          return svc.sendToUser(params);
+        },
+        listAgents: async ({ callerSessionId }) => {
+          if (isSessionSharedTaskActive(callerSessionId)) return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'Not available in a shared task' };
+          const svc = tryGetBotDirectMessageService();
+          if (!svc) return { ok: false, errorCode: 'HOST_NOT_READY', message: 'Buddy service is not ready' };
+          return svc.listAgents(callerSessionId);
+        },
+      },
       botDmThreads: createBotDmThreadToolCallbacks({
         capture(context) {
           const id = context.sessionId;
@@ -2357,19 +2370,6 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
           onCreated: id => emitSessionCreated(id),
         }),
       }),
-      botMessaging: {
-        sendToUser: async (params) => {
-          const svc = tryGetBotDirectMessageService();
-          if (!svc) return { ok: false, errorCode: 'HOST_NOT_READY', message: t('groupTools.privateUnavailable') };
-          return svc.sendToUser(params);
-        },
-        listAgents: async ({ callerSessionId }) => {
-          if (isSessionSharedTaskActive(callerSessionId)) return { ok: false, errorCode: 'PERMISSION_DENIED', message: 'Not available in a shared task' };
-          const svc = tryGetBotDirectMessageService();
-          if (!svc) return { ok: false, errorCode: 'HOST_NOT_READY', message: 'Buddy service is not ready' };
-          return svc.listAgents(callerSessionId);
-        },
-      },
       ...(deps.machineDirectory ? { machines: {
         requestRemoteControl: async ({ callerSessionId, deviceId, purpose }: { callerSessionId: string; deviceId: string; purpose: string }) => {
           if (isSessionSharedTaskActive(callerSessionId) || isAppSessionBoundaryPending()) {

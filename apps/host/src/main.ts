@@ -1847,6 +1847,7 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     withInputAttempt: maintenance.withInputAttempt,
     groupTasks: createHostGroupTaskTool({
       activeInput: inputQueue.activeGroupInput, provenance: inputQueue.acceptedInputProvenance,
+      isActiveInputAccountScoped: inputQueue.isActiveInputAccountScoped,
       isTaskCardOpener: (id, target) => groupEntry?.isTaskCardOpener(id, target) === true,
       handoff: () => groupTaskHandoff, authority: hostGroupTools, deviceId: () => currentDeviceId,
       readSource: async id => sessionStorage?.get(id),
