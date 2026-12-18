@@ -321,8 +321,10 @@ export function formatGroupThreadTabTitle({
   if (root && !root.deleted) {
     const rawText = root.title?.trim() || root.content || '';
     const stripped = stripMentions(rawText);
+    const primaryLiveTask = root.liveTasks?.find(task => task.presentation !== 'compact')
+      ?? (root.liveTask && root.liveTask.presentation !== 'compact' ? root.liveTask : undefined);
     const taskTitle = cleanTopicTitleText(
-      root.task?.title || root.liveTasks?.[0]?.title || root.liveTask?.title,
+      root.task?.title || primaryLiveTask?.title,
     );
     body =
       stripped ||

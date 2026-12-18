@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { BotCollaborationMeta } from '../botCollaboration';
-import { botGroupLiveTaskReplyLine, botGroupLiveTaskStateOfPhase, buildBotGroupLiveTaskCard, buildBotGroupTaskCard, parseBotGroupTaskCardView, readBotGroupLiveTaskCard, readBotGroupTaskCard, type BotGroupTaskCardLabels } from '../botGroupTask';
+import { botGroupLiveTaskReplyLine, botGroupLiveTaskStateOfPhase, botGroupMessageSummaryText, buildBotGroupLiveTaskCard, buildBotGroupTaskCard, parseBotGroupLiveTaskView, parseBotGroupTaskCardView, readBotGroupLiveTaskCard, readBotGroupTaskCard, type BotGroupTaskCardLabels } from '../botGroupTask';
 
 const meta: BotCollaborationMeta = {
   v: 1, role: 'delegation-request', delegationId: 'task-1', fromBotId: 'bot-a', fromBotName: 'LiZi',
@@ -59,7 +59,7 @@ describe('group task card (bot-group-chat.md §10)', () => {
 });
 
 describe('live group task card (revision 2)', () => {
-  it.each([['running', 'running'], ['needs-interaction', 'waiting'], ['completed', 'idle'], ['error', 'failed'], ['idle', undefined]] as const)(
+  it.each([['running', 'running'], ['provisioning', 'running'], ['needs-interaction', 'waiting'], ['completed', 'idle'], ['error', 'failed'], ['idle', undefined]] as const)(
     'shows a task whose phase is %s as %s, never as done', (phase, state) => {
       expect(botGroupLiveTaskStateOfPhase(phase)).toBe(state);
     });
@@ -84,5 +84,78 @@ describe('live group task card (revision 2)', () => {
     ['x'.repeat(200), `${'x'.repeat(79)}…`],
   ])('takes the first line of a reply as plain text, clipped (%j)', (reply, line) => {
     expect(botGroupLiveTaskReplyLine(reply)).toBe(line);
+  });
+
+  it('builds and parses compact status cards without summary, prUrl, or requesterName and ignores unknown presentation values', () => {
+    const labels = { task: 'Task', untitled: 'Untitled task', states: { running: 'In progress', waiting: 'Waiting', idle: 'Idle', failed: 'Failed' } };
+    const compact = buildBotGroupLiveTaskCard({
+      taskId: 'task-compact',
+      deviceId: 'dev-1',
+      title: 'Background check',
+      state: 'running',
+      requesterName: 'Ann',
+      botName: 'Cindy',
+      presentation: 'compact',
+      summary: 'Private summary',
+      prUrl: 'https://github.com/makecindy/cindy/pull/99',
+    }, labels);
+    expect(compact).toMatchObject({
+      schemaRevision: 2,
+      fallback: '[Task] Background check · In progress',
+      data: {
+        taskId: 'task-compact',
+        deviceId: 'dev-1',
+        title: 'Background check',
+        state: 'running',
+        requesterName: '',
+        botName: 'Cindy',
+        presentation: 'compact',
+      },
+    });
+    expect(compact.data).not.toHaveProperty('summary');
+    expect(compact.data).not.toHaveProperty('prUrl');
+    expect(readBotGroupLiveTaskCard(compact)).toEqual({
+      taskId: 'task-compact',
+      deviceId: 'dev-1',
+      title: 'Background check',
+      state: 'running',
+      requesterName: '',
+      botName: 'Cindy',
+      presentation: 'compact',
+    });
+    expect(parseBotGroupLiveTaskView({
+      ...compact.data,
+      presentation: 'future-style',
+      requesterName: 'Ann',
+    })).toEqual({
+      taskId: 'task-compact',
+      deviceId: 'dev-1',
+      title: 'Background check',
+      state: 'running',
+      requesterName: 'Ann',
+      botName: 'Cindy',
+    });
+  });
+
+  it('skips compact cards when deriving message summary text', () => {
+    const compactTask = {
+      taskId: 'task-compact',
+      deviceId: null,
+      title: 'Silent title',
+      state: 'running' as const,
+      requesterName: '',
+      botName: 'Cindy',
+      presentation: 'compact' as const,
+    };
+    const publicTask = {
+      taskId: 'task-public',
+      deviceId: null,
+      title: 'Public title',
+      state: 'running' as const,
+      requesterName: 'Ann',
+      botName: 'Cindy',
+    };
+    expect(botGroupMessageSummaryText({ content: '', liveTask: compactTask, liveTasks: [compactTask] })).toBe('');
+    expect(botGroupMessageSummaryText({ content: '', liveTask: compactTask, liveTasks: [compactTask, publicTask] })).toBe('Public title');
   });
 });

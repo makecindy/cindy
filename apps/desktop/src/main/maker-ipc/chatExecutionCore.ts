@@ -55,7 +55,7 @@ export type ChatExecutionTextProgress = NonNullable<Running['textProgress']> & {
 type GroupProjection = ReturnType<typeof createChatGroupProjection>;
 type ExecutionAgentPorts = Pick<BotGroupChatServiceDeps, 'ensureLane' | 'dispatch' | 'abortLane' | 'closeLanes'
   | 'syncLanePermission' | 'readLaneContext' | 'refineTopicTitle' | 'isGroupInputLive' | 'hasPendingInteraction'
-  | 'ensureGroupAssistantSession' | 'readGroupTaskStatus' | 'projectOfWorkDir' | 'workDir' | 'log'>;
+  | 'ensureGroupAssistantSession' | 'readGroupTaskStatus' | 'readRemoteGroupTaskStatuses' | 'projectOfWorkDir' | 'workDir' | 'log'>;
 
 export interface ChatExecutionCorePorts {
   current: () => boolean;
@@ -150,7 +150,7 @@ export interface ChatExecutionStartedTask {
   taskId: string;
   deviceId: string | null;
   title: string;
-  visibility: 'public' | 'owner-only';
+  visibility: 'public-card' | 'public-compact' | 'owner-only';
   requesterName: string;
   botName: string;
   requesterId: string | null;
@@ -350,7 +350,9 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     readMessage: (roomId, messageId) => readMessage(roomId, messageId),
     refusal: error => error instanceof ChatResponseError
       ? { final: !retryableResponse(error), retryAt: error.retryAt, gone: [403, 404, 409, 410].includes(error.status) } : { final: false, gone: false },
-    get readTask() { return deps.readGroupTaskStatus; }, storedReply: ports.storedReply,
+    get readTask() { return deps.readGroupTaskStatus; },
+    get readRemoteTasks() { return deps.readRemoteGroupTaskStatuses; },
+    storedReply: ports.storedReply,
     inputSender: ports.inputSender,
     labels: () => ({ task: t('bots.groupChat.task.label'), untitled: t('bots.groupChat.task.untitled'),
       states: { running: t('bots.groupChat.task.live.running'), waiting: t('bots.groupChat.task.live.waiting'),
@@ -445,25 +447,35 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     notices.set(code, pending);
     return pending;
   }
-  function groupTaskVisibility(run: Running, task: GroupTaskCreated): 'public' | 'owner-only' | 'hidden' {
+  type GroupTaskVisibility = 'public-card' | 'public-compact' | 'owner-only' | 'hidden';
+  const VISIBILITY_RANK: Record<Exclude<GroupTaskVisibility, 'hidden'>, number> = {
+    'owner-only': 1,
+    'public-compact': 2,
+    'public-card': 3,
+  };
+  function groupTaskVisibility(run: Running, task: GroupTaskCreated): GroupTaskVisibility {
     if (run.execution.access_mode === 'chat') return 'hidden';
-    if (task.silent === true || run.execution.mask_owner_id) return 'owner-only';
-    if (task.resumed && taskCards.hasRecentCard(run.execution.conversation_id, task.taskId)) return 'owner-only';
-    return 'public';
+    if (run.execution.mask_owner_id) return 'owner-only';
+    if (task.silent === true) return 'public-compact';
+    if (task.resumed && taskCards.hasRecentCard(run.execution.conversation_id, task.taskId)) return 'public-compact';
+    return 'public-card';
   }
   function recordStartedTask(run: Running, s: Snapshot, threadRootId: string | undefined, task: GroupTaskCreated) {
     if (!current() || running.get(run.execution.id) !== run || run.settlement) return;
     const visibility = groupTaskVisibility(run, task);
     if (visibility === 'hidden') return;
     const existing = run.startedTasks?.find(item => item.taskId === task.taskId);
-    if (existing && (existing.visibility === 'public' || visibility !== 'public')) return;
+    if (existing && VISIBILITY_RANK[existing.visibility] >= VISIBILITY_RANK[visibility]) {
+      if (task.resumed) void taskCards.sync(true, task.taskId);
+      return;
+    }
     const { execution } = run;
     const member = (actorId?: string) => s.members.find(m => m.id === actorId);
     const requester = member(execution.requester_id);
     const requesterId = requester?.kind === 'human' && requester.state === 'joined' ? requester.id : null;
     const returnTarget = { roomId: execution.conversation_id, botId: execution.bot_id, requesterId };
     if (visibility === 'owner-only') {
-      if (task.resumed) void taskCards.sync(true);
+      if (task.resumed) void taskCards.sync(true, task.taskId);
       else if (!task.deviceId || task.deviceId === ports.selfDeviceId) {
         taskCards.trackPrivateOpener(task.taskId, run.sessionId, task.deviceId ?? ports.selfDeviceId ?? null, returnTarget);
         changed(execution.conversation_id);
@@ -482,6 +494,47 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     }
     const roster = activeRoster(s);
     const name = (actorId?: string) => { const m = member(actorId); return m ? publicMemberName(m, roster) : ''; };
+    const botName = name(execution.bot_id) || ports.actors.find(actor => actor.id === execution.bot_id)?.name || '';
+    if (visibility === 'public-compact') {
+      if (task.resumed) void taskCards.sync(true, task.taskId);
+      else if (!task.deviceId || task.deviceId === ports.selfDeviceId) {
+        taskCards.trackPrivateOpener(task.taskId, run.sessionId, task.deviceId ?? ports.selfDeviceId ?? null, returnTarget);
+      }
+      const nextEntry: ChatExecutionStartedTask = {
+        taskId: task.taskId,
+        deviceId: task.deviceId ?? ports.selfDeviceId ?? null,
+        title: task.title,
+        visibility: 'public-compact',
+        requesterName: '',
+        botName,
+        requesterId: null,
+        threadRootId: threadRootId ?? null,
+      };
+      taskCards.trackPending(nextEntry.taskId, run.sessionId, nextEntry.deviceId, null, {
+        roomId: execution.conversation_id,
+        botId: execution.bot_id,
+        requesterId: null,
+        executionId: execution.id,
+        epoch: execution.epoch,
+        contextSeq: execution.context_seq,
+        threadRootId: nextEntry.threadRootId,
+        taskId: nextEntry.taskId,
+        deviceId: nextEntry.deviceId,
+        title: nextEntry.title,
+        requesterName: '',
+        botName,
+        state: 'running',
+        presentation: 'compact',
+        statusOnly: true,
+      });
+      changed(execution.conversation_id);
+      if (existing) {
+        Object.assign(existing, nextEntry);
+        return;
+      }
+      run.startedTasks = [...(run.startedTasks ?? []), nextEntry];
+      return;
+    }
     const quote = readMessage(execution.conversation_id, execution.source_message_id).catch(() => undefined)
       .then(source => source && !source.deleted && source.origin !== 'system' ? botGroupQuoteFromMessage({
         ...messageView(source, s.members, roster), ...(member(source.authorId) ? { authorName: name(source.authorId) } : {}), content: quotedText(source), attachments: quotedAttachments(source) }) : undefined);
@@ -489,14 +542,14 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       taskId: task.taskId,
       deviceId: task.deviceId ?? ports.selfDeviceId ?? null,
       title: task.title,
-      visibility: 'public',
+      visibility: 'public-card',
       requesterName: name(execution.requester_id),
-      botName: name(execution.bot_id) || ports.actors.find(actor => actor.id === execution.bot_id)?.name || '',
+      botName,
       requesterId,
       threadRootId: threadRootId ?? null,
       quote,
     };
-    const { taskId, deviceId, title, requesterName, botName, threadRootId: replyThread } = nextEntry;
+    const { taskId, deviceId, title, requesterName, threadRootId: replyThread } = nextEntry;
     taskCards.trackPending(taskId, run.sessionId, deviceId, task.resumed ? null : returnTarget, {
       ...returnTarget, executionId: execution.id, epoch: execution.epoch, contextSeq: execution.context_seq, threadRootId: replyThread,
       taskId, deviceId, title, requesterName, botName, state: 'running',
@@ -632,7 +685,8 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
       if (!root || root.deleted || root.authorId !== card.botId) return false;
       const attached = root.content.flatMap(block => {
         const live = readBotGroupLiveTaskCard(block);
-        return live ? [live.taskId] : readBotGroupProcessCard(block)?.startedTasks?.map(task => task.taskId) ?? [];
+        if (live) return live.presentation === 'compact' ? [] : [live.taskId];
+        return readBotGroupProcessCard(block)?.startedTasks?.map(task => task.taskId) ?? [];
       });
       if (attached.length !== 1 || attached[0] !== card.taskId) return false;
     }
@@ -1800,6 +1854,16 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     for (const run of running.values()) void checkLease(run);
   }
 
+  let taskActivitySyncTimer: ReturnType<typeof setTimeout> | undefined;
+  function notifyTaskActivity(sessionId: string) {
+    if (!current() || !taskCards.tracksTask(sessionId) || taskActivitySyncTimer) return;
+    taskActivitySyncTimer = setTimeout(() => {
+      taskActivitySyncTimer = undefined;
+      if (current()) void taskCards.sync(true);
+    }, 300);
+    taskActivitySyncTimer.unref();
+  }
+
   async function syncTaskCards() {
     await recoverTaskCards();
     await taskCards.sync();
@@ -1836,6 +1900,7 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     },
     renewLeases,
     syncTaskCards,
+    notifyTaskActivity,
     hasFollowedTaskCards: taskCards.hasFollowedCards,
     isTaskCardOpener: taskCards.isTaskCardOpener,
     taskReturnTarget: taskCards.taskReturnTarget,
@@ -1864,6 +1929,10 @@ export function createChatExecutionCore(ports: ChatExecutionCorePorts) {
     failureSnapshot, presentLocalStartFailures, readMessage, settleLaneTurn,
     ...plans,
     dispose() {
+      if (taskActivitySyncTimer) {
+        clearTimeout(taskActivitySyncTimer);
+        taskActivitySyncTimer = undefined;
+      }
       for (const [timer, finish] of capabilityNoticeRetries) { clearTimeout(timer); finish(); }
       capabilityNoticeRetries.clear();
       textProgress.clear();

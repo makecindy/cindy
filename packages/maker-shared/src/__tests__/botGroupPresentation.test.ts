@@ -33,6 +33,7 @@ import {
   botGroupActivityAt,
   collapseBotGroupMemberJoined,
   botGroupListMessage,
+  isBotGroupListMessage,
   readBotGroupListMessagePage,
   type BotGroupListCandidate,
   botGroupListTaskTitle,
@@ -1105,6 +1106,23 @@ describe('in-group thread index filtering and quiet unread projection', () => {
 
     expect(describeBotGroupThreadRootFallback({ author: { kind: 'human' }, content: [liveTaskCard] }))
       .toEqual({ kind: 'card', text: '' });
+
+    const compactCard = buildBotGroupLiveTaskCard({
+      taskId: 'task-compact',
+      deviceId: 'dev-1',
+      title: '静默续做任务',
+      state: 'running',
+      requesterName: '',
+      botName: 'hihi',
+      presentation: 'compact',
+    }, { task: '任务', untitled: '未命名任务', states: { running: '进行中', waiting: '等待', idle: '空闲', failed: '失败' } });
+    expect(isBotGroupListMessage({ seq: '10', author: { kind: 'bot' }, content: [compactCard] })).toBe(false);
+    expect(botGroupListTaskTitle({ author: { kind: 'bot' }, content: [compactCard] })).toBeUndefined();
+    expect(describeBotGroupThreadRootFallback({ author: { kind: 'bot' }, content: [compactCard] })).toBeNull();
+    expect(describeBotGroupThreadRootFallback({
+      author: { kind: 'bot' },
+      content: [{ type: 'media', caption: 'IMG_4097.jpg' }, compactCard],
+    })).toEqual({ kind: 'image', text: 'IMG_4097.jpg' });
 
     expect(describeBotGroupThreadRootFallback({ content: [{ type: 'media', caption: 'IMG_4097.jpg' }] }))
       .toEqual({ kind: 'image', text: 'IMG_4097.jpg' });

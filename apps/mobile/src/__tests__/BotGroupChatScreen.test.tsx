@@ -6746,6 +6746,31 @@ it.each([false, true])('draws teammate task cards with their state and pull requ
   expect(h.linkingOpenURL).toHaveBeenCalledWith('https://github.com/makecindy/cindy/pull/14252');
 });
 
+it('renders compact live task entries identically for non-owners (static) and owners (pressable)', async () => {
+  const compactReadonly = {
+    taskId: 't-compact-1', deviceId: 'host-1', title: '龙虾应用跳链方案', state: 'running' as const,
+    requesterName: '', botName: '阿布', presentation: 'compact' as const,
+  };
+  const compactOwner = {
+    taskId: 't-compact-2', deviceId: 'host-1', title: '自有工作会话', state: 'waiting' as const,
+    requesterName: '', botName: '阿布', presentation: 'compact' as const, openable: true,
+  };
+  await render({
+    ...group(),
+    messages: [...group().messages, message('m11', 11, {
+      authorBotId: 'abu', authorName: '阿布', content: '已派发后台任务', liveTasks: [compactReadonly, compactOwner],
+    })],
+  });
+  const nodes = all('botGroup.liveTask');
+  expect(nodes).toHaveLength(2);
+  expect(nodes[0]!.textContent).toContain('龙虾应用跳链方案');
+  expect(nodes[0]!.getAttribute('role')).not.toBe('button');
+  expect(nodes[1]!.textContent).toContain('自有工作会话');
+  expect(nodes[1]!.getAttribute('role')).toBe('button');
+  await act(async () => (nodes[1] as HTMLElement).click());
+  expect(h.push).toHaveBeenCalledWith({ pathname: '/sessions/[sessionId]', params: { sessionId: 't-compact-2', deviceId: 'host-1' } });
+});
+
 it('keeps default BotGroupQuote plain for companion DM while group timeline quotes use the accent card', async () => {
   await act(async () => root.render(el(testThemeContext.Provider, { value: 'light' },
     el(BotGroupQuote, {

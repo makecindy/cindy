@@ -25,8 +25,10 @@ export interface BotGroupTaskCard {
 export function botGroupMessageSummaryText(
   message: Pick<BotGroupMessageView, 'content' | 'task' | 'deleted'> & Partial<Pick<BotGroupMessageView, 'liveTask' | 'liveTasks'>>,
 ): string {
+  const primaryLiveTask = message.liveTasks?.find(task => task.presentation !== 'compact')
+    ?? (message.liveTask && message.liveTask.presentation !== 'compact' ? message.liveTask : undefined);
   return message.content.trim()
-    || (message.deleted ? '' : message.task?.title.trim() ?? message.liveTasks?.[0]?.title.trim() ?? message.liveTask?.title.trim() ?? '');
+    || (message.deleted ? '' : message.task?.title.trim() ?? primaryLiveTask?.title.trim() ?? '');
 }
 
 const TITLE_MAX = 120;
@@ -90,10 +92,11 @@ export function parseBotGroupTaskCardView(value: unknown): BotGroupTaskCardView 
 
 export const BOT_GROUP_LIVE_TASK_SCHEMA_REVISION = 2;
 export type BotGroupLiveTaskState = 'running' | 'waiting' | 'idle' | 'failed';
+export type BotGroupLiveTaskPresentation = 'compact';
 const LIVE_STATES: readonly BotGroupLiveTaskState[] = ['running', 'waiting', 'idle', 'failed'];
 
 export function botGroupLiveTaskStateOfPhase(phase: string | undefined): BotGroupLiveTaskState | undefined {
-  return phase === 'running' ? 'running' : phase === 'needs-interaction' ? 'waiting'
+  return phase === 'running' || phase === 'provisioning' ? 'running' : phase === 'needs-interaction' ? 'waiting'
     : phase === 'error' ? 'failed' : phase === 'completed' ? 'idle' : undefined;
 }
 
@@ -104,6 +107,7 @@ export interface BotGroupLiveTaskView {
   state: BotGroupLiveTaskState;
   requesterName: string;
   botName: string;
+  presentation?: BotGroupLiveTaskPresentation;
   prUrl?: string;
   summary?: string;
 }
@@ -182,15 +186,18 @@ export function botGroupLiveTaskReplyLine(reply: string): string {
 
 export function buildBotGroupLiveTaskCard(view: BotGroupLiveTaskView, labels: BotGroupLiveTaskCardLabels) {
   const title = clip(view.title, TITLE_MAX) || clip(labels.untitled, TITLE_MAX);
-  const summary = view.summary ? clip(view.summary, LINE_MAX) : '';
+  const compact = view.presentation === 'compact';
+  const summary = !compact && view.summary ? clip(view.summary, LINE_MAX) : '';
+  const prUrl = !compact && view.prUrl && PR_URL.test(view.prUrl) ? view.prUrl : undefined;
   return {
     type: 'card' as const,
     namespace: BOT_GROUP_TASK_NAMESPACE,
     schemaRevision: BOT_GROUP_LIVE_TASK_SCHEMA_REVISION,
-    fallback: `[${labels.task}] ${title} · ${labels.states[view.state]}${summary ? ` · ${summary}` : ''}${view.prUrl ? ` · ${view.prUrl}` : ''}`,
+    fallback: `[${labels.task}] ${title} · ${labels.states[view.state]}${summary ? ` · ${summary}` : ''}${prUrl ? ` · ${prUrl}` : ''}`,
     data: { taskId: view.taskId, deviceId: view.deviceId, title, state: view.state,
-      requesterName: clip(view.requesterName, NAME_MAX), botName: clip(view.botName, NAME_MAX),
-      ...(view.prUrl && PR_URL.test(view.prUrl) ? { prUrl: view.prUrl } : {}), ...(summary ? { summary } : {}) },
+      requesterName: compact ? '' : clip(view.requesterName, NAME_MAX), botName: clip(view.botName, NAME_MAX),
+      ...(compact ? { presentation: 'compact' as const } : {}),
+      ...(prUrl ? { prUrl } : {}), ...(summary ? { summary } : {}) },
   };
 }
 
@@ -222,10 +229,12 @@ export function parseBotGroupLiveTaskView(value: unknown): BotGroupLiveTaskView 
   const state = data.state;
   if (typeof state !== 'string' || !LIVE_STATES.includes(state as BotGroupLiveTaskState)) return null;
   if (typeof data.title !== 'string' || typeof data.requesterName !== 'string' || typeof data.botName !== 'string') return null;
+  const presentation = data.presentation === 'compact' ? 'compact' as const : undefined;
   if (data.prUrl !== undefined && (typeof data.prUrl !== 'string' || !PR_URL.test(data.prUrl))) return null;
   if (data.summary !== undefined && typeof data.summary !== 'string') return null;
-  const summary = typeof data.summary === 'string' ? clip(data.summary, LINE_MAX) : '';
+  const summary = !presentation && typeof data.summary === 'string' ? clip(data.summary, LINE_MAX) : '';
   return { taskId: data.taskId, deviceId: data.deviceId as string | null, title: clip(data.title, TITLE_MAX),
-    state: state as BotGroupLiveTaskState, requesterName: clip(data.requesterName, NAME_MAX), botName: clip(data.botName, NAME_MAX),
-    ...(data.prUrl ? { prUrl: data.prUrl as string } : {}), ...(summary ? { summary } : {}) };
+    state: state as BotGroupLiveTaskState, requesterName: presentation ? '' : clip(data.requesterName, NAME_MAX), botName: clip(data.botName, NAME_MAX),
+    ...(presentation ? { presentation } : {}),
+    ...(!presentation && data.prUrl ? { prUrl: data.prUrl as string } : {}), ...(summary ? { summary } : {}) };
 }

@@ -2939,7 +2939,7 @@ describe('Chat Server result delivery and refresh', () => {
         expect(lookups).toEqual([{ before: null, root: rootId }, { before: '107', root: rootId }]);
     });
 
-  it('attaches multiple tasks, allows NO_REPLY with public tasks, hides silent tasks from public blocks, and avoids duplicating resumed cards', async () => {
+  it('attaches full public cards and compact status cards on a published reply, while keeping silent and resumed entries status-only', async () => {
     const replyId = '70000000-0000-4000-8000-000000000010';
     let completedBody: Record<string, unknown> | null = null;
     let storedMessage: { id: string; seq: string; authorId: string; author: { kind: string; name: string }; createdAt: string; deleted: boolean; threadRootId: null; revision: number; content: unknown[] } | null = null;
@@ -2970,12 +2970,271 @@ describe('Chat Server result delivery and refresh', () => {
     await vi.advanceTimersByTimeAsync(0);
     const blocks = (completedBody as { content?: Array<Record<string, unknown>> } | null)?.content ?? [];
     expect(blocks.some(b => b.type === 'text')).toBe(false);
-    expect(blocks.filter(b => b.namespace === 'cindy.task').map(b => (b.data as { taskId: string }).taskId)).toEqual(['task-a', 'task-b']);
+    const taskBlocks = blocks.filter(b => b.namespace === 'cindy.task').map(b => b.data as { taskId: string; presentation?: string; requesterName?: string });
+    expect(taskBlocks).toEqual([
+      expect.objectContaining({ taskId: 'task-a' }),
+      expect.objectContaining({ taskId: 'task-b' }),
+      expect.objectContaining({ taskId: 'task-silent', presentation: 'compact', requesterName: '' }),
+      expect.objectContaining({ taskId: 'already-carded', presentation: 'compact', requesterName: '' }),
+    ]);
+    expect(taskBlocks[0]?.presentation).toBeUndefined();
+    expect(taskBlocks[1]?.presentation).toBeUndefined();
     const processBlock = blocks.find(b => b.namespace === 'cindy.work-record') as { data?: { startedTasks?: Array<{ taskId: string }> } } | undefined;
-    expect(processBlock?.data?.startedTasks?.map(t => t.taskId)).toEqual(['task-silent', 'already-carded']);
+    expect(processBlock?.data?.startedTasks).toBeUndefined();
+    expect(taskCardStore.value[`${replyId}:task-silent`]).toMatchObject({ presentation: 'compact', statusOnly: true, allowsTaskReturn: false });
+    expect(taskCardStore.value[`${replyId}:already-carded`]).toMatchObject({ presentation: 'compact', statusOnly: true, allowsTaskReturn: false });
   });
 
-  it('lets a silent local task return to its Desktop opener without tracking a public card', async () => {
+  it('respects NO_REPLY when only silent or already-carded resumed tasks were dispatched and syncs the existing card instead', async () => {
+    const existingId = '70000000-0000-4000-8000-000000000088';
+    let completedBody: Record<string, unknown> | null = null;
+    const patches: Array<Record<string, unknown>> = [];
+    deps.readGroupTaskStatus = vi.fn(async () => ({ title: 'Existing', state: 'running' as const }));
+    taskCardStore.value = {
+      [existingId]: {
+        roomId, botId, threadRootId: null, taskId: 'already-carded', openerTaskId: 'lane', deviceId: null,
+        title: 'Existing', requesterName: 'Owner', botName: 'Bot', state: 'idle', revision: 1,
+        createdAt: Date.now(), requesterId: selfId,
+      },
+    };
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === '/executions/claim') { const next = claimed ? null : { ...execution, requester_id: selfId, access_mode: 'owner' }; claimed = true; return { body: { execution: next } }; }
+      if (route === `/conversations/${roomId}/executions/${execution.id}` && method === 'POST' && body?.action === 'complete') {
+        completedBody = body;
+        return { body: {} };
+      }
+      if (method === 'PATCH' && route === `/conversations/${roomId}/messages/${existingId}`) {
+        patches.push(body);
+        return { body: { revision: 2 } };
+      }
+      return response(route);
+    });
+    await start();
+    reportGroupTaskCreated('lane', { taskId: 'task-silent', deviceId: null, title: 'Quiet check', silent: true });
+    reportGroupTaskCreated('lane', { taskId: 'already-carded', deviceId: null, title: 'Existing', resumed: true });
+    await service.settleLaneTurn({ ...terminal, resultText: 'NO_REPLY' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(completedBody).toMatchObject({ action: 'complete', continueDiscussion: false });
+    expect(completedBody).not.toHaveProperty('content');
+    expect(patches).toHaveLength(1);
+    expect(patches[0]?.content).toEqual([expect.objectContaining({
+      namespace: 'cindy.task',
+      data: expect.objectContaining({ taskId: 'already-carded', state: 'running' }),
+    })]);
+    expect(Object.keys(pendingTaskCards.value)).toEqual([]);
+  });
+
+  it('never posts standalone compact cards on failed or cancelled turns, and recovers compact cards only on succeeded replies', async () => {
+    const replyId = '70000000-0000-4000-8000-000000000066';
+    const posts: Array<Record<string, unknown>> = [];
+    const compactView = {
+      taskId: 'silent-only', deviceId: null, title: 'Silent task', requesterName: '', botName: 'Bot',
+      state: 'running' as const, presentation: 'compact' as const,
+    };
+    const compactBlock = groupChatContract.buildBotGroupLiveTaskCard(compactView,
+      { task: 'Task', untitled: 'Untitled', states: { running: 'Running', waiting: 'Waiting', idle: 'Idle', failed: 'Failed' } });
+    const members = [
+      { id: botId, kind: 'bot', name: 'Bot', state: 'joined', ownerActorId: selfId, accessRevision: 1 },
+      { id: selfId, kind: 'human', name: 'Owner', state: 'joined' },
+    ];
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === '/executions/claim') { const next = claimed ? null : { ...execution, requester_id: selfId, access_mode: 'owner' }; claimed = true; return { body: { execution: next } }; }
+      if (route.endsWith('/snapshot')) return { body: { room: room(roomId), members, messages: [], cursor: '1' } };
+      if (route.endsWith('/members')) return { body: members };
+      if (route === `/conversations/${roomId}/messages` && method === 'POST') { posts.push(body); return { body: { id: replyId, revision: 1 } }; }
+      return response(route);
+    });
+    await start();
+    reportGroupTaskCreated('lane', { taskId: 'silent-only', deviceId: null, title: 'Silent task', silent: true });
+    await service.settleLaneTurn({ ...terminal, outcome: 'error', resultText: '' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(posts).toEqual([]);
+    expect(taskCardStore.value).toEqual({});
+
+    pendingTaskCards.value = {
+      pendingCompact: {
+        taskId: 'silent-only', openerTaskId: 'lane', deviceId: null, createdAt: Date.now(), target: null,
+        reply: {
+          roomId, botId, requesterId: null, threadRootId: null, executionId: execution.id, epoch: execution.epoch,
+          taskId: 'silent-only', deviceId: null, title: 'Silent task', requesterName: '', botName: 'Bot',
+          state: 'running', presentation: 'compact', statusOnly: true,
+        },
+        turns: [], answers: [],
+      },
+    };
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === `/conversations/${roomId}/executions`) {
+        return { body: [{ ...execution, status: 'succeeded', output_message_id: replyId }] };
+      }
+      if (route === `/conversations/${roomId}/messages/${replyId}`) {
+        return { body: { id: replyId, seq: '101', revision: 1, authorId: botId, threadRootId: null, content: [compactBlock] } };
+      }
+      if (route === `/conversations/${roomId}/messages` && method === 'POST') { posts.push(body); return { body: { id: replyId, revision: 1 } }; }
+      return response(route);
+    });
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(posts).toEqual([]);
+    expect(taskCardStore.value[`${replyId}:silent-only`]).toMatchObject({
+      presentation: 'compact', statusOnly: true, allowsTaskReturn: false,
+    });
+  });
+
+  it('upgrades same-turn silent dispatch monotonically to a full public card and keeps mask-mode dispatches owner-only', async () => {
+    const replyId = '70000000-0000-4000-8000-000000000077';
+    let completedBody: Record<string, unknown> | null = null;
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === '/executions/claim') { const next = claimed ? null : { ...execution, requester_id: selfId, access_mode: 'owner' }; claimed = true; return { body: { execution: next } }; }
+      if (route === `/conversations/${roomId}/executions/${execution.id}` && method === 'POST' && body?.action === 'complete') {
+        completedBody = body;
+        return { body: { message: { id: replyId, revision: 1 } } };
+      }
+      return response(route);
+    });
+    await start();
+    reportGroupTaskCreated('lane', { taskId: 'same-task', deviceId: null, title: 'Same', silent: true });
+    reportGroupTaskCreated('lane', { taskId: 'same-task', deviceId: null, title: 'Same' });
+    await service.settleLaneTurn({ ...terminal, resultText: 'On it' });
+    await vi.advanceTimersByTimeAsync(0);
+    const taskBlocks = ((completedBody as { content?: Array<Record<string, unknown>> } | null)?.content ?? [])
+      .filter(b => b.namespace === 'cindy.task')
+      .map(b => b.data as { taskId: string; presentation?: string });
+    expect(taskBlocks).toEqual([expect.objectContaining({ taskId: 'same-task' })]);
+    expect(taskBlocks[0]?.presentation).toBeUndefined();
+    expect((taskCardStore.value[`${replyId}:same-task`] as { statusOnly?: boolean } | undefined)?.statusOnly).toBeUndefined();
+  });
+
+  it('keeps mask-mode dispatches strictly owner-only in process.startedTasks', async () => {
+    const enabled = vi.spyOn(groupChatContract, 'BOT_GROUP_PERSONAL_REPLIES_ENABLED', 'get').mockReturnValue(true);
+    onTestFinished(() => enabled.mockRestore());
+    const replyId = '70000000-0000-4000-8000-000000000078';
+    const peer = '30000000-0000-4000-8000-000000000002';
+    let completedBody: Record<string, unknown> | null = null;
+    fixture.handle.mockImplementation((route, method, body) => {
+      if (route === '/me') return { body: { actor: { id: selfId }, capabilities: { personalMask: 1, personalMaskTools: 1 } } };
+      if (route === '/mask/executions/claim') {
+        const next = claimed ? null : {
+          ...execution, access_mode: 'tools', mask_owner_id: selfId, mask_kind: 'reply', requester_id: peer,
+          maskOwner: { id: selfId, name: 'Represented member', avatarUrl: null },
+        };
+        claimed = true;
+        return { body: { execution: next } };
+      }
+      if (route.endsWith('/mask')) {
+        return { body: { self: { id: selfId }, revision: 1, settings: { access: 'tools', companionId: botId } } };
+      }
+      if (route === `/conversations/${roomId}/mask/executions/${execution.id}` && method === 'POST' && body?.action === 'complete') {
+        completedBody = body;
+        return { body: { message: { id: replyId, revision: 1 } } };
+      }
+      return response(route);
+    });
+    await start();
+    reportGroupTaskCreated('lane', { taskId: 'mask-task', deviceId: null, title: 'Private mask work' });
+    await service.settleLaneTurn({ ...terminal, resultText: 'Mask reply' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(completedBody).not.toBeNull();
+    const blocks = (completedBody as { content?: Array<Record<string, unknown>> } | null)?.content ?? [];
+    expect(blocks.some(b => b.namespace === 'cindy.task')).toBe(false);
+    const processBlock = blocks.find(b => b.namespace === 'cindy.work-record') as { data?: { startedTasks?: Array<{ taskId: string }> } } | undefined;
+    expect(processBlock?.data?.startedTasks).toEqual([{ taskId: 'mask-task' }]);
+  });
+
+  it('keeps single-task thread routing active when the thread root carries a compact status entry alongside the public card', async () => {
+    const rootId = '70000000-0000-4000-8000-000000000081';
+    const labels = { task: 'Task', untitled: 'Untitled', states: { running: 'Running', waiting: 'Waiting', idle: 'Idle', failed: 'Failed' } };
+    deps.readGroupTaskStatus = vi.fn(async () => ({ title: 'Primary task', state: 'idle' as const }));
+    taskCardStore.value = {
+      [`${rootId}:primary-task`]: {
+        messageId: rootId, embedded: true, allowsTaskReturn: true,
+        roomId, botId, threadRootId: null, taskId: 'primary-task', openerTaskId: 'lane', deviceId: null,
+        title: 'Primary task', requesterName: 'Owner', botName: 'Bot', state: 'idle', revision: 1,
+        createdAt: Date.now(), requesterId: selfId,
+      },
+      [`${rootId}:compact-sibling`]: {
+        messageId: rootId, embedded: true, allowsTaskReturn: false, statusOnly: true, presentation: 'compact',
+        roomId, botId, threadRootId: null, taskId: 'compact-sibling', openerTaskId: 'lane', deviceId: null,
+        title: 'Compact sibling', requesterName: '', botName: 'Bot', state: 'running', revision: 1,
+        createdAt: Date.now(), requesterId: null,
+      },
+    };
+    const rootMessage = {
+      id: rootId, seq: '10', authorId: botId, author: { kind: 'bot', name: 'Bot' },
+      origin: 'bot', createdAt: new Date().toISOString(), deleted: false, threadRootId: null, revision: 1,
+      content: [
+        { type: 'text', text: 'Started work' },
+        groupChatContract.buildBotGroupLiveTaskCard({
+          taskId: 'primary-task', deviceId: null, title: 'Primary task', state: 'idle', requesterName: 'Owner', botName: 'Bot',
+        }, labels),
+        groupChatContract.buildBotGroupLiveTaskCard({
+          taskId: 'compact-sibling', deviceId: null, title: 'Compact sibling', state: 'running', requesterName: '', botName: 'Bot', presentation: 'compact',
+        }, labels),
+      ],
+    };
+    const followUpMessage = {
+      id: execution.source_message_id, seq: '11', authorId: selfId, author: { kind: 'human', name: 'Owner' },
+      origin: 'user', createdAt: new Date().toISOString(), deleted: false, threadRootId: rootId, revision: 1,
+      content: [{ type: 'text', text: 'Continue with step 2' }],
+    };
+    const members = [
+      { id: botId, kind: 'bot', name: 'Bot', displayName: 'Bot', nickname: null, state: 'joined', ownerActorId: selfId, ownerName: 'Owner', role: 'member', guestAccess: 'tools', accessRevision: 1, avatar: null },
+      { id: selfId, kind: 'human', name: 'Owner', displayName: 'Owner', nickname: null, state: 'joined', ownerActorId: selfId, ownerName: 'Owner', role: 'owner', guestAccess: 'none', accessRevision: 1, avatar: null },
+    ];
+    fixture.handle.mockImplementation((route) => {
+      if (route === '/executions/claim') {
+        const next = claimed ? null : {
+          ...execution, thread_root_id: rootId, requester_id: selfId, access_mode: 'owner',
+        };
+        claimed = true;
+        return { body: { execution: next } };
+      }
+      if (route.endsWith('/snapshot')) return { body: { room: room(roomId), members, messages: [], cursor: '1' } };
+      if (route.endsWith('/members')) return { body: members };
+      if (route.endsWith(`/messages/${rootId}`)) return { body: rootMessage };
+      if (route.endsWith(`/messages/${execution.source_message_id}`)) return { body: followUpMessage };
+      if (route.includes(`/messages?threadRootId=${rootId}`)) return { body: [followUpMessage] };
+      return response(route);
+    });
+    await start();
+    expect(vi.mocked(deps.dispatch).mock.calls[0]?.[0]?.targetSessionId).toBe('primary-task');
+  });
+
+  it('does not mark bot messages or bot thread shares as edited when task card sync bumps revision', async () => {
+    const members = [
+      { id: botId, kind: 'bot', name: 'Bot', state: 'joined', ownerActorId: 'other-owner', accessRevision: 1 },
+      { id: selfId, kind: 'human', name: 'Viewer', state: 'joined' },
+      { id: 'other-owner', kind: 'human', name: 'Owner', state: 'joined' },
+    ];
+    const botMsg = {
+      id: '70000000-0000-4000-8000-000000000091', seq: '10', authorId: botId, author: { kind: 'bot', name: 'Bot' },
+      createdAt: new Date().toISOString(), deleted: false, threadRootId: null, revision: 3,
+      content: [
+        { type: 'text', text: 'Working on it' },
+        groupChatContract.buildBotGroupLiveTaskCard({
+          taskId: 'task-compact', deviceId: null, title: 'Deploy', state: 'running',
+          requesterName: '', botName: 'Bot', presentation: 'compact',
+        }, { task: 'Task', untitled: 'Untitled', states: { running: 'Running', waiting: 'Waiting', idle: 'Idle', failed: 'Failed' } }),
+      ],
+    };
+    const humanMsg = {
+      id: '70000000-0000-4000-8000-000000000092', seq: '11', authorId: selfId, author: { kind: 'human', name: 'Viewer' },
+      createdAt: new Date().toISOString(), deleted: false, threadRootId: null, revision: 2,
+      content: [{ type: 'text', text: 'Updated prompt' }],
+    };
+    fixture.handle.mockImplementation(route => {
+      if (route.endsWith('/snapshot')) return { body: { room: room(roomId), members, messages: [botMsg, humanMsg], cursor: '11' } };
+      if (route.includes(`/conversations/${roomId}/messages?`)) return { body: [botMsg, humanMsg] };
+      if (route.endsWith('/members')) return { body: members };
+      return response(route);
+    });
+    const result = await service.getGroup(roomId);
+    if (!result.ok) throw new Error(result.errorCode);
+    expect(result.group.messages[0]?.edited).toBeUndefined();
+    expect(result.group.messages[0]?.liveTask).toMatchObject({ taskId: 'task-compact', presentation: 'compact', state: 'running' });
+    expect(result.group.messages[0]?.liveTask?.openable).toBeUndefined();
+    expect(result.group.messages[1]?.edited).toBe(true);
+  });
+
+  it('lets a silent local task return to its Desktop opener while publishing only a compact status entry', async () => {
     const members = [
       { id: botId, kind: 'bot', name: 'Bot', state: 'joined', ownerActorId: selfId, accessRevision: 1 },
       { id: selfId, kind: 'human', name: 'Owner', state: 'joined' },
@@ -3001,7 +3260,12 @@ describe('Chat Server result delivery and refresh', () => {
     expect(service.captureTaskReturn!('private-local', 'other-lane', 'local-bot')).toBeNull();
     expect(service.captureTaskReturn!('private-remote', 'lane', 'local-bot')).toBeNull();
     expect(taskCardStore.value).toEqual({});
-    expect(deliveries()[0][2].content).not.toContainEqual(expect.objectContaining({ namespace: 'cindy.task' }));
+    const taskBlocks = (deliveries()[0][2].content as Array<{ namespace?: string; data?: Record<string, unknown> }>)
+      .filter(b => b.namespace === 'cindy.task');
+    expect(taskBlocks.map(b => b.data)).toEqual([
+      expect.objectContaining({ taskId: 'private-local', presentation: 'compact', requesterName: '' }),
+      expect.objectContaining({ taskId: 'private-remote', presentation: 'compact', requesterName: '' }),
+    ]);
     members[0]!.state = 'left';
     await expect(proof!.validate()).rejects.toThrow('GROUP_TASK_RETURN_UNAVAILABLE');
   });

@@ -398,6 +398,25 @@ export function isEventMarkedSilentCompletion(
   return event.agentMeta?.silentCompletion === true || isSilencedSchedulerTurn(event.turnOrigin);
 }
 
+export function isPresetSilentTurn(
+  registry: Partial<Pick<TurnNotificationRegistry, 'getActiveRecord'>> | null | undefined,
+  sessionId: string,
+  event?: Pick<AgentEvent, 'turnOrigin' | 'sessionTurnGeneration'>,
+): boolean {
+  if (event && isSilencedSchedulerTurn(event.turnOrigin)) return true;
+  const record = registry?.getActiveRecord?.(sessionId);
+  if (!record || !record.presetSilent) return false;
+  if (
+    event?.sessionTurnGeneration !== undefined &&
+    record.turnGeneration !== undefined &&
+    record.turnGeneration !== null &&
+    event.sessionTurnGeneration !== record.turnGeneration
+  ) {
+    return false;
+  }
+  return true;
+}
+
 let turnSilenceProbe: ((sessionId: string) => boolean) | null = null;
 
 export function setTurnSilenceProbe(probe: ((sessionId: string) => boolean) | null): void {

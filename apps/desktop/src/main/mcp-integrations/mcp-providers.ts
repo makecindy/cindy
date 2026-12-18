@@ -214,7 +214,7 @@ import { createHostServiceToolExecutor } from '../cindy-brain/hostServiceCatalog
 import { createDesktopTaskActionAuthorizer } from '../maker-ipc/taskActionHost.js';
 import { forkTaskAtMessage } from '../maker-ipc/fork.js';
 import { commitTaskRewind } from '../maker-ipc/rewind.js';
-import { authorizeGroupTool, readGroupToolSource, reportGroupTaskCreated } from '../maker-ipc/botGroupToolAuthorization.js';
+import { authorizeGroupTool, captureGroupTaskReportToken, readGroupToolSource, reportGroupTaskCreated } from '../maker-ipc/botGroupToolAuthorization.js';
 import { parseSessionCreatedBy } from '../../shared/sessionOrigin.js';
 import { createGroupChatToolCallbacks } from './groupChatToolCallbacks.js';
 import { createSharedTaskTools, type SharedTaskCallerAccess } from './sharedTaskTools.js';
@@ -564,8 +564,8 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
     silent: boolean | undefined,
   ) => {
     if (!dispatcherSessionId || target.sessionId === dispatcherSessionId) return;
-    const source = readGroupToolSource(dispatcherSessionId);
-    if (!source) return;
+    const reportToken = captureGroupTaskReportToken(dispatcherSessionId);
+    if (!reportToken) return;
     const local = target.deviceId === null || target.deviceId === getDeviceId();
     try {
       const owner = getCurrentDbClientSnapshot();
@@ -582,8 +582,8 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         const rows = response.ok ? (response.result as { sessions?: unknown })?.sessions : undefined;
         ordinary = Array.isArray(rows) && rows.some(row => row?.id === target.sessionId);
       }
-      if (!ordinary || getCurrentDbClientSnapshot() !== owner || readGroupToolSource(dispatcherSessionId) !== source) return;
-      reportGroupTaskCreated(dispatcherSessionId, { taskId: target.sessionId, deviceId: local ? null : target.deviceId,
+      if (!ordinary || getCurrentDbClientSnapshot() !== owner || !reportToken.isCurrent()) return;
+      reportToken.report({ taskId: target.sessionId, deviceId: local ? null : target.deviceId,
         title, resumed: true, ...(silent === true ? { silent: true } : {}) });
     } catch {
       return;

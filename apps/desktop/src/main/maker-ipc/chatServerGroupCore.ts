@@ -383,7 +383,7 @@ export function createChatGroupProjection(ports: {
       deleted: m.deleted,
       locked,
     });
-    return { id: m.id, maskAttribution: m.maskAttribution, sequence: Number(m.seq), serverSequence: m.seq, deleted: m.deleted, revision, ...(!m.deleted && revision > 1 ? { edited: true } : {}), ...(canDelete ? { canDelete: true } : {}), ...(locked ? { locked: true, ...(lockedAt !== null ? { lockedAt } : {}), ...(lockedBy ? { lockedBy } : {}) } : {}), ...(canLock ? { canLock: true } : {}), ...(entryMode ? { entryMode } : {}), kind: capabilityNoticeCode ? 'notice' : planCard ? 'plan' : 'message', ...(capabilityNoticeCode ? { capabilityNoticeCode } : {}), authorKind: legacy?.authorKind === 'system' ? 'system' : m.author.kind === 'human' ? 'user' : 'bot',
+    return { id: m.id, maskAttribution: m.maskAttribution, sequence: Number(m.seq), serverSequence: m.seq, deleted: m.deleted, revision, ...(!m.deleted && revision > 1 && m.author.kind === 'human' && !m.maskAttribution ? { edited: true } : {}), ...(canDelete ? { canDelete: true } : {}), ...(locked ? { locked: true, ...(lockedAt !== null ? { lockedAt } : {}), ...(lockedBy ? { lockedBy } : {}) } : {}), ...(canLock ? { canLock: true } : {}), ...(entryMode ? { entryMode } : {}), kind: capabilityNoticeCode ? 'notice' : planCard ? 'plan' : 'message', ...(capabilityNoticeCode ? { capabilityNoticeCode } : {}), authorKind: legacy?.authorKind === 'system' ? 'system' : m.author.kind === 'human' ? 'user' : 'bot',
       isSelf: m.authorId === selfId, threadRootId: m.threadRootId, ...(topicTitle ? { title: topicTitle } : {}), replyCount: m.replyCount ?? 0, reactions: m.reactions ?? [], ...(quote ? { quote } : {}), ...(task ? { task } : {}), ...(process ? { process } : {}),
       ...(liveTasks.length ? { liveTask: liveTasks[0], liveTasks } : {}),
       authorBotId: ports.botId(m.authorId) ?? m.authorId, authorName: legacy?.authorKind === 'system' && typeof legacy.authorName === 'string' ? legacy.authorName
@@ -534,7 +534,7 @@ export function projectThreadShare(card: { messageId: string; threadRootId: stri
   return source && resolved ? {
     ...card, status: 'available', authorKind: resolved.authorKind, authorBotId: resolved.authorBotId, authorName: resolved.authorName,
     sharedByAuthor: source.authorId === sharerId, content: resolved.content, attachments: resolved.attachments,
-    createdAt: resolved.createdAt, edited: (source.revision ?? 1) > 1, version,
+    createdAt: resolved.createdAt, edited: source.author.kind === 'human' && !source.maskAttribution && (source.revision ?? 1) > 1, version,
   } : { ...card, status: sources.has(card.messageId) ? 'unavailable' : 'loading', authorKind: 'user', authorBotId: null, authorName: '', sharedByAuthor: false,
     content: '', attachments: [], createdAt: null, edited: false, version };
 }

@@ -12,6 +12,7 @@ import { cn } from '@/lib/utils';
 import { useAgentIslandActivity } from '@/state/agentIslandActivity';
 import type {
   BotGroupLiveTaskItem,
+  BotGroupLiveTaskState,
   BotGroupMessageView,
   BotGroupProcessRef,
   BotGroupStartedTaskRef,
@@ -32,6 +33,12 @@ const PRIVATE_STATUS_LABEL: Record<PrivateTaskStatus, string> = {
 };
 
 const NOOP_SUBSCRIBE = () => () => {};
+
+function liveTaskStateToPrivateStatus(state: BotGroupLiveTaskState): PrivateTaskStatus {
+  if (state === 'waiting') return 'needs-action';
+  if (state === 'failed') return 'error';
+  return state;
+}
 
 function resolvePrivateTaskStatus(
   phase: string | undefined,
@@ -90,6 +97,96 @@ export function BotGroupTaskCard({
   );
 }
 
+function BotGroupCompactLiveTaskCard({
+  task,
+  inset = true,
+}: {
+  task: NonNullable<BotGroupMessageView['liveTask']>;
+  inset?: boolean;
+}) {
+  const { t } = useTranslation();
+  const navigate = useNavigate();
+  const cloud = useCompanionCloud();
+  const selfDeviceId = cloud?.selfDeviceId ?? null;
+  const deviceId = task.deviceId ?? null;
+  const here = task.here ?? (!deviceId || (Boolean(selfDeviceId) && deviceId === selfDeviceId));
+  const liveOverlay = Boolean(task.openable && (task.state === 'running' || task.state === 'waiting'));
+  const localTitle = useSyncExternalStore(
+    liveOverlay && here ? (onChange => sessionsStore.subscribe(onChange)) : NOOP_SUBSCRIBE,
+    () => (liveOverlay && here ? sessionsStore.getTitleById(task.taskId) : null),
+  );
+  const localRecordStatus = useSyncExternalStore(
+    liveOverlay && here ? (onChange => sessionsStore.subscribe(onChange)) : NOOP_SUBSCRIBE,
+    () => (liveOverlay && here ? sessionsStore.findById(task.taskId)?.status : undefined),
+  );
+  const remoteSub = liveOverlay && !here && typeof remoteProjectsStore.subscribe === 'function'
+    ? remoteProjectsStore.subscribe
+    : NOOP_SUBSCRIBE;
+  const remoteTitle = useSyncExternalStore(
+    remoteSub,
+    () => (liveOverlay && !here && typeof remoteProjectsStore.getSessionTitle === 'function'
+      ? remoteProjectsStore.getSessionTitle(task.taskId)
+      : null),
+  );
+  const localLive = useAgentIslandActivity(liveOverlay && here ? task.taskId : '');
+  const remoteLive = useRemoteSessionActivity(liveOverlay && !here ? task.taskId : '', liveOverlay && !here ? deviceId ?? undefined : undefined);
+  const attention = useSessionAttentionKind(liveOverlay && here ? task.taskId : '');
+  const fallbackStatus = liveTaskStateToPrivateStatus(task.state);
+  const liveStatus = !liveOverlay
+    ? null
+    : localRecordStatus === 'archived' || localRecordStatus === 'deleted'
+      ? 'idle'
+      : resolvePrivateTaskStatus(here ? localLive?.phase : remoteLive?.phase, here ? attention : undefined, localRecordStatus === 'active');
+  const status = liveStatus ?? fallbackStatus;
+  const title = (liveOverlay ? (here ? localTitle : remoteTitle) : null) || task.title || t('bots.groupChat.task.untitled');
+  const dot = status === 'needs-action' ? 'awaiting' : status === 'error' ? 'error' : null;
+  const open = () => {
+    if (!here && deviceId) remoteProjectsStore.pinSessionOrigin(deviceId, task.taskId);
+    void resolveSessionRoute(task.taskId, undefined, here ? undefined : { remote: true }).then(route => navigate(route));
+  };
+  const inner = (
+    <>
+      <CornerDownRight size={14} aria-hidden className="shrink-0 text-[var(--text-tertiary)]" />
+      <span title={title} className="min-w-0 truncate text-13 font-medium leading-[1.846] text-[var(--text-primary)]">{title}</span>
+      <span className="inline-flex shrink-0 items-center gap-1 text-12 leading-[1.667] text-[var(--text-tertiary)]">
+        <span aria-hidden>·</span>
+        {dot ? <AttentionDot tone={dot} /> : null}
+        <span>{t(PRIVATE_STATUS_LABEL[status])}</span>
+      </span>
+      {task.openable ? <ChevronRight size={14} aria-hidden className="shrink-0 text-[var(--text-tertiary)]" /> : null}
+    </>
+  );
+  return (
+    <div
+      data-testid="bot-group-live-task"
+      data-presentation="compact"
+      data-state={task.state}
+      className={cn(
+        'flex w-fit min-w-0 max-w-full items-center',
+        inset ? INSET_CARD_SURFACE : ELEVATED_CARD_SURFACE,
+      )}
+    >
+      {task.openable ? (
+        <button
+          type="button"
+          onClick={open}
+          aria-label={t('bots.groupChat.task.open', { title })}
+          className={cn(
+            'flex min-h-8 min-w-0 flex-1 items-center gap-2 px-3 py-1.5 text-left outline-none hover:bg-[var(--surface-hover)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]',
+            inset ? 'rounded-lg' : 'rounded-xl',
+          )}
+        >
+          {inner}
+        </button>
+      ) : (
+        <div className="flex min-h-8 min-w-0 flex-1 items-center gap-2 px-3 py-1.5 text-left">
+          {inner}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export function BotGroupLiveTaskCard({
   task,
   inset = true,
@@ -99,6 +196,9 @@ export function BotGroupLiveTaskCard({
 }) {
   const { t } = useTranslation();
   const navigate = useNavigate();
+  if (task.presentation === 'compact') {
+    return <BotGroupCompactLiveTaskCard task={task} inset={inset} />;
+  }
   const state = t(`bots.groupChat.task.live.${task.state}`);
   const asked = task.requesterName ? t('bots.groupChat.task.askedBy', { requester: task.requesterName }) : '';
   const status = [asked, state, task.summary].filter(Boolean).join(' · ');

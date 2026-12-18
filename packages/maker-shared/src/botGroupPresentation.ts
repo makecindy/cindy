@@ -369,7 +369,9 @@ export function isBotGroupListMessage(message: BotGroupListCandidate): boolean {
   const bot = message.author?.kind === 'bot';
   return message.content.some(block => {
     if (readBotGroupProcessCard(block) || readBotGroupQuoteCard(block)) return false;
-    if (readBotGroupLiveTaskCard(block) || readBotGroupTaskCard(block)) return bot;
+    const liveTask = readBotGroupLiveTaskCard(block);
+    if (liveTask) return bot && liveTask.presentation !== 'compact';
+    if (readBotGroupTaskCard(block)) return bot;
     if (block.type === 'media') return true;
     if (block.type === 'text') return hasWords(block.text);
     if (block.namespace === 'cindy.local-history') return (block.data as { activity?: unknown } | undefined)?.activity === true && hasWords(block.fallback);
@@ -411,7 +413,9 @@ export async function readBotGroupListMessagePage<T extends BotGroupListCandidat
 export function botGroupListTaskTitle(message: Pick<BotGroupListCandidate, 'author' | 'content'>): string | undefined {
   if (message.author?.kind !== 'bot') return undefined;
   for (const block of message.content) {
-    const task = readBotGroupLiveTaskCard(block) ?? readBotGroupTaskCard(block);
+    const liveTask = readBotGroupLiveTaskCard(block);
+    if (liveTask && liveTask.presentation !== 'compact') return liveTask.title.trim();
+    const task = readBotGroupTaskCard(block);
     if (task) return task.title.trim();
   }
   return undefined;
@@ -1270,7 +1274,7 @@ export function describeBotGroupThreadRootFallback(message: {
 }): BotGroupThreadRootFallback | null {
   if (message.deleted === true) return null;
   if (message.author?.kind === 'bot') {
-    const liveTask = message.content.map(readBotGroupLiveTaskCard).find(Boolean);
+    const liveTask = message.content.map(readBotGroupLiveTaskCard).find(card => card && card.presentation !== 'compact');
     if (liveTask) return { kind: 'task', text: liveTask.title.trim() };
     const task = message.content.map(readBotGroupTaskCard).find(Boolean);
     if (task) return { kind: 'task', text: task.title.trim() };
@@ -1289,7 +1293,8 @@ export function describeBotGroupThreadRootFallback(message: {
           : 'file';
     return { kind, text: caption };
   }
-  const otherCard = message.content.find(block => block.type === 'card' && !readBotGroupQuoteCard(block) && !readBotGroupProcessCard(block));
+  const otherCard = message.content.find(block => block.type === 'card' && !readBotGroupQuoteCard(block) && !readBotGroupProcessCard(block)
+    && !(message.author?.kind === 'bot' && readBotGroupLiveTaskCard(block)?.presentation === 'compact'));
   if (otherCard) return { kind: 'card', text: '' };
   return null;
 }

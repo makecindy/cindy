@@ -106,6 +106,34 @@ describe('BotGroupLiveTaskCard', () => {
     expect(screen.getByTitle('bots.groupChat.task.askedBy · bots.groupChat.task.live.idle · Preflight failed')).toBeTruthy();
   });
 
+  it('renders compact live task cards with matching status for non-owners (non-clickable) and owners (clickable)', async () => {
+    nav.navigate.mockClear(); nav.pin.mockClear();
+    const compact = {
+      taskId: 'task-compact-1',
+      deviceId: 'other-mac',
+      title: '龙虾应用跳链方案',
+      state: 'running' as const,
+      requesterName: '',
+      botName: '应用大师',
+      presentation: 'compact' as const,
+    };
+    const { rerender } = render(<BotGroupLiveTaskCard task={compact} />);
+    const readonlyCard = screen.getByTestId('bot-group-live-task');
+    expect(readonlyCard.dataset.presentation).toBe('compact');
+    expect(readonlyCard.dataset.state).toBe('running');
+    expect(readonlyCard.textContent).toContain('龙虾应用跳链方案');
+    expect(readonlyCard.textContent).toContain('chat.botStartedTasks.status.running');
+    expect(screen.queryByRole('button')).toBeNull();
+
+    rerender(<BotGroupLiveTaskCard task={{ ...compact, state: 'waiting', openable: true, here: false }} />);
+    const ownerCard = screen.getByTestId('bot-group-live-task');
+    expect(ownerCard.textContent).toContain('chat.botStartedTasks.status.needsAction');
+    const button = screen.getByRole('button', { name: 'bots.groupChat.task.open' });
+    fireEvent.click(button);
+    await waitFor(() => expect(nav.navigate).toHaveBeenCalledWith('/cc-agent/task-compact-1'));
+    expect(nav.pin).toHaveBeenCalledWith('other-mac', 'task-compact-1');
+  });
+
   it('renders multiple public task entries alongside deduplicated owner-only private task entries', async () => {
     nav.navigate.mockClear(); nav.pin.mockClear();
     render(

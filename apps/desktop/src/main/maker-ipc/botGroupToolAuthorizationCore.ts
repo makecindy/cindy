@@ -106,10 +106,32 @@ export function createGroupToolAuthorityRegistry(deny: (temporary?: boolean) => 
     if (authority?.isCurrent() && authority.mode !== 'chat') authority.onTaskCreated?.(task);
   }
 
+  function captureGroupTaskReportToken(sessionId: string, clientId?: string): {
+    isCurrent(): boolean;
+    report(task: GroupTaskCreated): void;
+  } | null {
+    const entry = findEntry(sessionId, clientId);
+    const authority = entry?.authority;
+    if (!entry || !authority || !authority.isCurrent() || authority.mode === 'chat') return null;
+    const isCurrent = () => hasEntry(sessionId, entry) && authority.isCurrent() && authority.mode !== 'chat';
+    return {
+      isCurrent,
+      report(task: GroupTaskCreated) {
+        if (isCurrent()) authority.onTaskCreated?.(task);
+      },
+    };
+  }
+
   function readGroupToolSource(sessionId: string, clientId?: string): MessageSourceGroup | undefined {
     const authority = findEntry(sessionId, clientId)?.authority;
     return authority?.isCurrent() && authority.mode === 'owner' ? authority.sourceGroup : undefined;
   }
 
-  return { registerGroupToolAuthority, authorizeGroupTool, reportGroupTaskCreated, readGroupToolSource };
+  return {
+    registerGroupToolAuthority,
+    authorizeGroupTool,
+    reportGroupTaskCreated,
+    captureGroupTaskReportToken,
+    readGroupToolSource,
+  };
 }

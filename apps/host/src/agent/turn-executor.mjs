@@ -56,7 +56,7 @@ import { applyQueuedSessionSettings, rememberLiveSessionSettings } from './sessi
 import { MCP_APP_MESSAGE_GUARD } from '../../../desktop/src/main/mcp-apps/message.ts';
 import { redactEventForRenderer } from '../../../desktop/src/main/maker-ipc/rendererEventRedaction.ts';
 import { isQuietScheduledOutput, projectScheduledGroupOutput } from '../../../desktop/src/main/scheduler-host/silent-output.ts';
-import { stampTurnCompletionPolicy, isSilencedTurnEvent } from '../../../desktop/src/main/maker-ipc/turnNotificationState.ts';
+import { stampTurnCompletionPolicy, isSilencedTurnEvent, isPresetSilentTurn } from '../../../desktop/src/main/maker-ipc/turnNotificationState.ts';
 import { sessionHostProjectKey } from '../../../desktop/src/main/projectNotificationMuteStore.ts';
 import { claudeOpusPlanTerminalErrorData, defaultDecisionForPending, handleInteractionDismissedEvent, localizeRuntimeRecoveryEvent, routeStandaloneTextEvent } from '../../../desktop/src/main/maker-ipc/sessionEventPreparationSteps.ts';
 import { uiText } from '../../../desktop/src/main/uiText.ts';
@@ -358,6 +358,9 @@ export function createTurnExecutor(deps) {
   function finish(sessionId, turn, error, event, recoveryOwnsError = false, usageSlot = null, productOwner = null) {
     if (turn.terminal) return turn.settlement;
     turn.terminal = true;
+    const groupTerminalSilent = Boolean(
+      event && isPresetSilentTurn(deps.turnNotificationRegistry, sessionId, event),
+    );
     if (!event && turn.silentStopDoneAt !== undefined && turn.exclusiveSilentStop
       && !turn.abortRequested && !deps.isStoppingRuntime()) {
       turn.observeExclusiveEvent?.(turn.exclusiveSilentStop, 'settled-segment');
@@ -425,6 +428,7 @@ export function createTurnExecutor(deps) {
           sessionId, activeInputClientId: groupClientId, outcome: error ? 'error' : 'done',
           resultText: typeof event?.data?.result === 'string' ? event.data.result : '',
           resultMessageClientId: consumed,
+          ...(groupTerminalSilent ? { silent: true } : {}),
           ...(error ? { failureCode: botGroupRuntimeFailureCode(failure),
             failureDiagnostic: buildBotGroupLocalFailureDiagnostic(failure, 'runtime', sessionId) } : {}),
         } : undefined;
