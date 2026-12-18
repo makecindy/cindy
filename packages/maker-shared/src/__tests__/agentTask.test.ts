@@ -43,6 +43,10 @@ describe('remote Pi Subagent control compatibility', () => {
     expect(remoteSubagentStopFailureKind({ code: 'DEVICE_OFFLINE', message: 'offline' })).toBe('unreachable');
     expect(remoteSubagentStopFailureKind(new Error('[DEVICE_LINK_BUSY] queue full'))).toBe('unreachable');
     expect(MAPPED_REMOTE_TRANSIENT_ERROR_MARKERS).toContain('DEVICE_LINK_BUSY');
+    expect(remoteSubagentStopFailureKind(
+      new Error("Error invoking remote method 'device-link:invoke': Error: CINDY_APP_UPGRADING"),
+    )).toBe('unreachable');
+    expect(remoteSubagentStopFailureKind(new Error('CINDY_UPSTREAM_DISCONNECTED'))).toBe('unreachable');
     expect(remoteSubagentStopFailureKind({ code: 'UNSUPPORTED_CAPABILITY' })).toBeNull();
   });
 

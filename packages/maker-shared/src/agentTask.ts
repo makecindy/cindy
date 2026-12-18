@@ -1,3 +1,5 @@
+import { PEER_APP_UNAVAILABLE_REMOTE_ERROR_MARKERS } from './deviceLinkContract.js';
+
 export type AgentTaskStatus = 'running' | 'completed' | 'failed' | 'stopped';
 export type AgentTaskTerminalStatus = Exclude<AgentTaskStatus, 'running'>;
 
@@ -10,6 +12,7 @@ export function isRemoteSubagentControlUpdateRequired(error: unknown): boolean {
 }
 
 export const MAPPED_REMOTE_TRANSIENT_ERROR_MARKERS = [
+  ...PEER_APP_UNAVAILABLE_REMOTE_ERROR_MARKERS,
   'DbClient not ready',
   'NOT_CONNECTED',
   'DEVICE_OFFLINE',
