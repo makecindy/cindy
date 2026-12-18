@@ -40,7 +40,7 @@ import { readRemoteBotSessionAccess, readRemoteBotSessionAccessBatch } from './b
 import { setRemoteBotSessionLookup } from '../../device-link/remoteBotSessionBoundary.js';
 import { createBotProfileWriter, findExistingCindyRow, botUserContextSource, readText, readBotAvatar, parseJson, safeJson, normalizeBotModelCapabilitiesOrThrow } from './botProfileWriterCore.js';
 import {
-  botInboxSnooze, hasPastBotSessions, listBotFollowScopes, mergeBotReadPositions,
+  botInboxSnooze, hasPastBotSessions, listBotFollowScopes, listBotFollowScopesV2, mergeBotReadPositions,
   readBotDirectoryChatPreview, readBotProfileProjection, readLastReadAtMap, type BotChatRole, type BotInboxSnooze,
 } from './botDirectoryCore.js';
 export type { BotInboxSnooze } from './botDirectoryCore.js';
@@ -113,6 +113,8 @@ import { SUPPORTED_LOCALES, type SupportedLocale } from '../../../shared/locale.
 import { normalizeBotWelcomeContext, type BotWelcomeContext } from '../../../shared/botWelcomeContext';
 import { hasCurrentPendingChoice } from '../../maker-ipc/pendingInteractionRegistry.js';
 import { broadcastBotRemoteResourceChanged } from '../../maker-ipc/botRemoteResourceInvalidation.js';
+import { broadcastBotLinkedProjectsChanged } from '../../maker-ipc/botLinkedProjectStore.js';
+import { setTaskBotAttachment } from '../../maker-ipc/botTaskAttachmentCore.js';
 import { createBotMemoryCommands } from '../../maker-ipc/botMemoryCommandsCore.js';
 import { createBotMemoryService } from '../../maker-ipc/botMemoryService.js';
 import { readBotMemoryOwner } from '../../maker-ipc/botMemoryOwnerCore.js';
@@ -1117,6 +1119,42 @@ export function registerBotIpc(onCreatedTopic?: (id: string, subject: string, in
     assertTrustedAppRendererEvent(event);
     const owner = captureBotOperationOwner();
     return listBotFollowScopes({ ...owner, client: getDbClient() });
+  });
+  ipcMain.handle('local-db:bots:workbench:follow-scopes:v2', async (event) => {
+    assertTrustedAppRendererEvent(event);
+    const owner = captureBotOperationOwner();
+    return listBotFollowScopesV2({ ...owner, client: getDbClient() });
+  });
+  ipcMain.handle('local-db:bots:tasks:set-owner', async (event, rawSessionId: unknown, rawBotId: unknown) => {
+    assertTrustedAppRendererEvent(event);
+    const sessionId = readText(rawSessionId, 'sessionId', 128, true);
+    const botId = rawBotId === null ? null : readText(rawBotId, 'botId', 128, true);
+    const owner = captureBotOperationOwner();
+    const res = await setTaskBotAttachment(
+      {
+        client: getDbClient(),
+        userDataDir: owner.userDataDir,
+        assertCurrent: owner.assertCurrent,
+        notifyBotChanged: (id) => {
+          broadcastBotLinkedProjectsChanged(id);
+          broadcastBotRemoteResourceChanged(id);
+        },
+      },
+      { sessionIds: [sessionId], botId },
+    );
+    owner.assertCurrent();
+    if (!res.ok) {
+      if (res.errorCode === 'NOT_FOUND') throwIpcError('NOT_FOUND', res.message);
+      if (res.errorCode === 'INVALID_ARGS' || res.errorCode === 'REMOTE_UNSUPPORTED') {
+        throwIpcError('INVALID_PARAMS', res.message);
+      }
+      throwIpcError('PRECONDITION_FAILED', res.message);
+    }
+    return {
+      botId: res.botId,
+      updatedSessionIds: res.updatedSessionIds,
+      unchangedSessionIds: res.unchangedSessionIds,
+    };
   });
   const listSkills = (forConfigSync: boolean) => async (event: Electron.IpcMainInvokeEvent, rawBotId: unknown) => {
     assertTrustedAppRendererEvent(event);

@@ -5,7 +5,7 @@ import { activeOwnerScopeKey, getActiveDataOwnerPushStamp, isAppSessionBoundaryP
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
 import { botProfiles } from '../../../desktop/src/main/localDb/schema.js';
 import {
-  hasPastBotSessions, listBotFollowScopes, mergeBotReadPositions, readBotProfileProjection,
+  hasPastBotSessions, listBotFollowScopes, listBotFollowScopesV2, mergeBotReadPositions, readBotProfileProjection,
   readLastReadAtMap, type BotDirectoryOwner,
 } from '../../../desktop/src/main/localDb/ipc/botDirectoryCore.js';
 import { resolveBotCanonicalSession } from '../../../desktop/src/main/maker-ipc/botCanonicalSessionRegistry.js';
@@ -135,6 +135,9 @@ export function createHostBotDirectory(ports: HostCompanionProfilePorts & {
     },
     followScopes(ctx: HostIpcHandlerContext) {
       return listBotFollowScopes(captureOwner(ctx.signal));
+    },
+    followScopesV2(ctx: HostIpcHandlerContext) {
+      return listBotFollowScopesV2(captureOwner(ctx.signal));
     },
   };
 }

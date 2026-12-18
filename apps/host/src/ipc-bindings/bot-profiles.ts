@@ -9,11 +9,12 @@ import { MODEL_ROUTE_FIELDS } from './bot-im-settings.js';
 type Directory = ReturnType<typeof createHostBotDirectory>;
 type Profile = Awaited<ReturnType<Directory['list']>>[number];
 type Scope = Awaited<ReturnType<Directory['followScopes']>>[number];
+type ScopeV2 = Awaited<ReturnType<Directory['followScopesV2']>>[number];
 type Session = Profile['sessions'][number];
 type WireFields<T> = { [K in keyof T]-?: undefined extends T[K] ? 'optional' : 'required' };
 
 export interface BotProfilesDeps {
-  botDirectory: Pick<Directory, 'get' | 'list' | 'followScopes'>;
+  botDirectory: Pick<Directory, 'get' | 'list' | 'followScopes' | 'followScopesV2'>;
 }
 
 export function createHostBotProfiles(ports: Omit<Parameters<typeof createHostBotDirectory>[0], 'modelProjection' | 'readEffectiveBotModelChain'> & {
@@ -93,6 +94,11 @@ export const BOT_PROFILES_RESULT_FIELDS = {
       botId: 'required', directories: 'required', sessionIds: 'required', delegatedSessionIds: 'required',
     } satisfies ResultFields<Scope>,
   },
+  'local-db:bots:workbench:follow-scopes:v2': {
+    'result[]': {
+      botId: 'required', directories: 'required', sessionIds: 'required', delegatedSessionIds: 'required', attachedSessionIds: 'required',
+    } satisfies ResultFields<ScopeV2>,
+  },
 } as const;
 
 export function botProfilesIpcBindings(deps: BotProfilesDeps): Record<string, HostIpcBinding> {
@@ -100,5 +106,6 @@ export function botProfilesIpcBindings(deps: BotProfilesDeps): Record<string, Ho
     'local-db:bots:get': ([botId], ctx) => deps.botDirectory.get(botId, ctx),
     'local-db:bots:list': ([body], ctx) => deps.botDirectory.list(body, ctx),
     'local-db:bots:workbench:follow-scopes': (_args, ctx) => deps.botDirectory.followScopes(ctx),
+    'local-db:bots:workbench:follow-scopes:v2': (_args, ctx) => deps.botDirectory.followScopesV2(ctx),
   };
 }

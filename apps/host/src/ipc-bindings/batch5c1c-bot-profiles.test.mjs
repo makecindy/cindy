@@ -29,6 +29,7 @@ const OWNER = 'bot-roster-owner';
 const LIST = 'local-db:bots:list';
 const GET = 'local-db:bots:get';
 const SCOPES = 'local-db:bots:workbench:follow-scopes';
+const SCOPES_V2 = 'local-db:bots:workbench:follow-scopes:v2';
 const READ = 'local-db:bots:read-state:get';
 const UPDATE = 'local-db:bots:read-state:update';
 const INSTANCE = 'bot-profiles-fixture';
@@ -307,7 +308,7 @@ test('directory reads straddling a switch are refused by the real route with HTT
   });
 });
 
-test('follow-scopes leaves the v1 shape unchanged when attached tasks share the scope', async t => {
+test('follow-scopes:v2 returns attachedSessionIds while leaving v1 shape unchanged under a hold', async t => {
   const h = await fixture(t);
   await addProfile(h, 'active');
   writeScope(h, 'active', {
@@ -320,6 +321,13 @@ test('follow-scopes leaves the v1 shape unchanged when attached tasks share the 
     directories: [],
     sessionIds: ['attached', 'followed'],
     delegatedSessionIds: ['followed'],
+  }]);
+  assert.deepEqual(await h.invoke(SCOPES_V2), [{
+    botId: 'active',
+    directories: [],
+    sessionIds: ['attached', 'followed'],
+    delegatedSessionIds: ['followed'],
+    attachedSessionIds: ['attached'],
   }]);
   h.assertShape();
 });

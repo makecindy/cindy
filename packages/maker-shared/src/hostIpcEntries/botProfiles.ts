@@ -80,4 +80,11 @@ export const BOT_PROFILES_IPC: readonly HostIpcEntry[] = [
       botId: text, directories: texts, sessionIds: texts, delegatedSessionIds: texts,
     } } },
   },
+  {
+    channel: 'local-db:bots:workbench:follow-scopes:v2', access: 'read', contractVersion: 1,
+    audience: ['local'], sender: 'trusted-app-renderer', params: [],
+    result: { type: 'array', items: { type: 'object', properties: {
+      botId: text, directories: texts, sessionIds: texts, delegatedSessionIds: texts, attachedSessionIds: texts,
+    } } },
+  },
 ];
