@@ -1945,8 +1945,11 @@ describe('working directory conversation recovery', () => {
       openSpy.mockRestore();
     }
 
-    await fsp.writeFile(innerDotGit, `gitdir: ${path.join(repo, '.git', 'worktrees', 'inner')}-${'x'.repeat(600)}\n`);
-    expect(await resolveLinkedGitWorktreeRoot(nestedChild)).toEqual({ status: 'unavailable' });
+    const oversizedPointer = `gitdir: ${path.join(repo, '.git', 'worktrees', 'inner')}-${'x'.repeat(600)}\n`;
+    for (const invalidPointer of ['', 'gitdir:  \n', 'gitd', oversizedPointer]) {
+      await fsp.writeFile(innerDotGit, invalidPointer);
+      expect(await resolveLinkedGitWorktreeRoot(nestedChild)).toEqual({ status: 'unavailable' });
+    }
 
     await fsp.rm(innerDotGit);
     expect(await resolveLinkedGitWorktreeRoot(nestedChild)).toEqual({ status: 'linked', root: realOuterWt, isRoot: false });
@@ -2008,6 +2011,11 @@ describe('working directory conversation recovery', () => {
       lstatSpy.mockRestore();
     }
 
+    await fsp.writeFile(innerDotGit, '');
+    await afterRestart.observe('nested-marker-session', workingDir);
+    expect(records).toHaveLength(1);
+
+    await fsp.writeFile(innerDotGit, `gitdir: ${path.join(repo, '.git', 'worktrees', 'inner')}\n`);
     await afterRestart.observe('nested-marker-session', workingDir);
     expect(records).toHaveLength(2);
     expect(records[1]).toEqual({

@@ -150,29 +150,19 @@ export async function resolveLinkedGitWorktreeRoot(
         } catch (error) {
           if (!isMissingFsError(error)) return { status: 'unavailable' };
         }
-        if (entry) {
-          if (!entry.isDirectory()) {
-            if (!entry.isFile()) {
+        if (entry && !entry.isDirectory()) {
+          if (!entry.isFile()) return { status: 'unavailable' };
+          const content = await readPrefixUtf8(dotGit, maxBytes, deadline);
+          if (content.status !== 'ok') return { status: 'unavailable' };
+          const gitDirPath = LINKED_WORKTREE_GITDIR_RE.exec(content.text)?.[1]?.trim().replace(/[\\/]+$/, '');
+          if (!gitDirPath) return { status: 'unavailable' };
+          if (!GIT_SUBMODULE_SEGMENT_RE.test(gitDirPath) && LINKED_WORKTREE_SEGMENT_RE.test(gitDirPath)) {
+            if (Date.now() >= deadline) return { status: 'unavailable' };
+            try {
+              const root = await fsp.realpath(dir);
+              return { status: 'linked', root, isRoot: ancestorDepth === 0 };
+            } catch {
               return { status: 'unavailable' };
-            } else {
-              const content = await readPrefixUtf8(dotGit, maxBytes, deadline);
-              if (content.status !== 'ok') {
-                return { status: 'unavailable' };
-              } else {
-                const match = LINKED_WORKTREE_GITDIR_RE.exec(content.text);
-                if (match?.[1]) {
-                  const gitDirPath = match[1].trim().replace(/[\\/]+$/, '');
-                  if (!GIT_SUBMODULE_SEGMENT_RE.test(gitDirPath) && LINKED_WORKTREE_SEGMENT_RE.test(gitDirPath)) {
-                    if (Date.now() >= deadline) return { status: 'unavailable' };
-                    try {
-                      const root = await fsp.realpath(dir);
-                      return { status: 'linked', root, isRoot: ancestorDepth === 0 };
-                    } catch {
-                      return { status: 'unavailable' };
-                    }
-                  }
-                }
-              }
             }
           }
         }
