@@ -2868,9 +2868,28 @@ function sessionsSetStatus(db: Database.Database, args: unknown): Array<{
   if (status !== 'active' && status !== 'archived') {
     throw invalidArgs(`invalid status: ${status}`);
   }
+  let expectedLocalWorkingDirs: Record<string, string | null> | undefined;
+  if (payload.expectedLocalWorkingDirs !== undefined) {
+    if (status !== 'archived') {
+      throw invalidArgs('expectedLocalWorkingDirs requires archived status');
+    }
+    const rawExpected = asRecord(payload.expectedLocalWorkingDirs, 'expectedLocalWorkingDirs');
+    expectedLocalWorkingDirs = {};
+    for (const [key, value] of Object.entries(rawExpected)) {
+      if (value !== null && typeof value !== 'string') {
+        throw invalidArgs(`invalid expectedLocalWorkingDirs entry for ${key}`);
+      }
+      expectedLocalWorkingDirs[key] = value;
+    }
+  }
   const selectSession = db.prepare(
     'SELECT status, source, archived_at AS archivedAt, side_chat_close_pending AS sideChatClosePending FROM sessions WHERE id = ? LIMIT 1',
   );
+  const selectWorkspace = expectedLocalWorkingDirs
+    ? db.prepare(
+        'SELECT working_dir AS workingDir, worktree_path AS worktreePath, remote_host_id AS remoteHostId FROM sessions WHERE id = ? LIMIT 1',
+      )
+    : null;
   const updateSession = db.prepare(
     'UPDATE sessions SET status = ?, snoozed_until = NULL, snoozed_at = NULL, archived_at = ?, last_turn_inbox_policy = CASE WHEN ? THEN NULL ELSE last_turn_inbox_policy END, updated_at = ? WHERE id = ? RETURNING id, title, working_dir AS workingDir, workspace_kind AS workspaceKind, remote_host_id AS remoteHostId, source, archived_at AS archivedAt',
   );
@@ -2891,9 +2910,37 @@ function sessionsSetStatus(db: Database.Database, args: unknown): Array<{
       if (guard && !db.prepare(PROJECT_ARCHIVE_GUARD_SQL).get(
         sessionId, guard.workingDir, guard.projectDir, guard.workspaceKind, guard.remoteHostId, status === 'active' ? 'archived' : 'active',
       )) throw Object.assign(new Error('Project task changed'), { code: 'PRECONDITION_FAILED' });
-      const existing = selectSession.get(sessionId) as { status: string; source: string; archivedAt: number | null; sideChatClosePending: number } | undefined;
+      const existing = selectSession.get(sessionId) as {
+        status: string;
+        source: string;
+        archivedAt: number | null;
+        sideChatClosePending: number;
+      } | undefined;
       if (!existing) {
         throw Object.assign(new Error(`Session 不存在: ${sessionId}`), { code: 'NOT_FOUND' });
+      }
+      if (
+        expectedLocalWorkingDirs
+        && selectWorkspace
+        && Object.prototype.hasOwnProperty.call(expectedLocalWorkingDirs, sessionId)
+      ) {
+        const workspace = selectWorkspace.get(sessionId) as {
+          workingDir: string | null;
+          worktreePath: string | null;
+          remoteHostId: string | null;
+        } | undefined;
+        if (!workspace) {
+          throw Object.assign(new Error(`Session 不存在: ${sessionId}`), { code: 'NOT_FOUND' });
+        }
+        if (workspace.worktreePath !== null) {
+          throw Object.assign(new Error('Task has a worktree'), { code: 'PRECONDITION_FAILED' });
+        }
+        if (
+          workspace.remoteHostId !== null
+          || (workspace.workingDir ?? null) !== expectedLocalWorkingDirs[sessionId]
+        ) {
+          throw Object.assign(new Error('Task workspace changed'), { code: 'PRECONDITION_FAILED' });
+        }
       }
       if (existing.status === 'deleted') {
         throw Object.assign(new Error(`已删除的任务不能恢复或归档: ${sessionId}`), {
@@ -2964,6 +3011,17 @@ function sessionsSetTerminalStatus(db: Database.Database, args: unknown): Sessio
     || (payload.archivedAt !== null && (typeof payload.archivedAt !== 'number' || !Number.isFinite(payload.archivedAt))))) {
     throw invalidArgs('invalid archivedAt');
   }
+  const hasExpectedWorkingDir = Object.prototype.hasOwnProperty.call(payload, 'expectedWorkingDir');
+  if (
+    hasExpectedWorkingDir
+    && (payload.idleArchiveCutoff === undefined
+      || (payload.expectedWorkingDir !== null && typeof payload.expectedWorkingDir !== 'string'))
+  ) {
+    throw invalidArgs('invalid expectedWorkingDir');
+  }
+  const expectedWorkingDir = hasExpectedWorkingDir
+    ? (payload.expectedWorkingDir as string | null)
+    : undefined;
   const transaction = db.transaction((): SessionsSetTerminalStatusResult => {
     const guard = payload.projectGuard as ProjectArchiveGuard | undefined;
     if (guard && !db.prepare(PROJECT_ARCHIVE_GUARD_SQL).get(
@@ -2973,6 +3031,14 @@ function sessionsSetTerminalStatus(db: Database.Database, args: unknown): Sessio
       || typeof payload.idleArchiveCutoff !== 'number' || !Number.isFinite(payload.idleArchiveCutoff)
       || !db.prepare(IDLE_ARCHIVE_GUARD_SQL).get(sessionId, payload.idleArchiveCutoff))) {
       throw Object.assign(new Error('Task is no longer idle'), { code: 'PRECONDITION_FAILED' });
+    }
+    if (hasExpectedWorkingDir) {
+      const workspace = db.prepare('SELECT working_dir AS workingDir FROM sessions WHERE id = ? LIMIT 1').get(sessionId) as
+        | { workingDir: string | null }
+        | undefined;
+      if (!workspace || (workspace.workingDir ?? null) !== expectedWorkingDir) {
+        throw Object.assign(new Error('Task is no longer idle'), { code: 'PRECONDITION_FAILED' });
+      }
     }
     if (payload.unusedOnly !== undefined && (payload.unusedOnly !== true || status !== 'deleted'
       || !db.prepare("SELECT id FROM sessions WHERE id = ? AND status = 'active' AND user_send_at IS NULL AND active_turn_started_at IS NULL AND pinned_at IS NULL AND NOT EXISTS (SELECT 1 FROM messages WHERE session_id = sessions.id)").get(sessionId))) {

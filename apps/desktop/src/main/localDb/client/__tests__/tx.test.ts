@@ -497,6 +497,81 @@ describe('db worker tx handlers', () => {
       await expect(archive()).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
       expect(await client.queryOne("SELECT status FROM sessions WHERE id = 'idle'")).toEqual({ status: 'active' });
       await client.exec("UPDATE sessions SET pinned_at = NULL WHERE id = 'idle'");
+      for (const borrowedDir of [
+        '/repo/.cindy-worktrees/wt',
+        '//repo/.cindy-worktrees/wt',
+        '/repo/.cindy-worktrees/wt/src',
+        '/repo/.cindy-worktrees/wt/sub/..',
+        '/repo/.xdt-worktrees/legacy/sub',
+        'C:\\Repo\\.cindy-worktrees\\wt',
+        'C:/Repo/.CINDY-WORKTREES/wt/src',
+        '\\\\?\\C:\\Repo\\.CINDY-WORKTREES\\wt\\src',
+        '\\\\Server\\Share\\Repo\\.cindy-worktrees\\wt',
+        '\\\\?\\UNC\\Server\\Share\\.cindy-worktrees\\wt',
+      ]) {
+        await client.exec('UPDATE sessions SET working_dir = ? WHERE id = ?', [borrowedDir, 'idle']);
+        await expect(archive()).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+      }
+      for (const safeDir of [
+        '/repo/.cindy-worktrees/',
+        '/repo/.cindy-worktrees/wt/..',
+        '/repo/.cindy-worktrees/wt/../../other',
+        'C:\\Repo\\.CINDY-WORKTREES\\wt\\..',
+      ]) {
+        await client.exec("UPDATE sessions SET status = 'active', working_dir = ? WHERE id = 'idle'", [safeDir]);
+        await expect(archive()).resolves.toMatchObject({ sessionId: 'idle', status: 'archived', archivedAt: null });
+      }
+      await client.exec("UPDATE sessions SET status = 'active', working_dir = '/repo/plain', worktree_path = NULL, remote_host_id = NULL WHERE id = 'idle'");
+      await expect(
+        client.tx('sessions.setTerminalStatus', {
+          sessionId: 'idle',
+          status: 'archived',
+          idleArchiveCutoff: 200,
+          expectedWorkingDir: '/repo/original',
+        }),
+      ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+      await expect(
+        client.tx('sessions.setTerminalStatus', {
+          sessionId: 'idle',
+          status: 'archived',
+          idleArchiveCutoff: 200,
+          expectedWorkingDir: '/repo/plain',
+        }),
+      ).resolves.toMatchObject({ sessionId: 'idle', status: 'archived', archivedAt: null });
+      await client.exec("UPDATE sessions SET status = 'active', working_dir = '/repo/plain', worktree_path = NULL, remote_host_id = NULL WHERE id = 'idle'");
+      await expect(
+        client.tx('sessions.setStatus', {
+          sessionIds: ['idle'],
+          status: 'archived',
+          expectedLocalWorkingDirs: { idle: '/repo/original' },
+        }),
+      ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+      expect(await client.queryOne("SELECT status FROM sessions WHERE id = 'idle'")).toEqual({ status: 'active' });
+      await client.exec("UPDATE sessions SET worktree_path = '/repo/.cindy-worktrees/wt' WHERE id = 'idle'");
+      await expect(
+        client.tx('sessions.setStatus', {
+          sessionIds: ['idle'],
+          status: 'archived',
+          expectedLocalWorkingDirs: { idle: '/repo/plain' },
+        }),
+      ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+      await client.exec("UPDATE sessions SET worktree_path = NULL, remote_host_id = 'remote-1' WHERE id = 'idle'");
+      await expect(
+        client.tx('sessions.setStatus', {
+          sessionIds: ['idle'],
+          status: 'archived',
+          expectedLocalWorkingDirs: { idle: '/repo/plain' },
+        }),
+      ).rejects.toMatchObject({ code: 'PRECONDITION_FAILED' });
+      await client.exec("UPDATE sessions SET remote_host_id = NULL WHERE id = 'idle'");
+      await expect(
+        client.tx('sessions.setStatus', {
+          sessionIds: ['idle'],
+          status: 'archived',
+          expectedLocalWorkingDirs: { idle: '/repo/plain' },
+        }),
+      ).resolves.toEqual([expect.objectContaining({ sessionId: 'idle', status: 'archived' })]);
+      await client.exec("UPDATE sessions SET status = 'active', working_dir = NULL, updated_at = 123, archived_at = NULL, snoozed_until = 1000, snoozed_at = 90 WHERE id = 'idle'");
       await expect(archive()).resolves.toMatchObject({ sessionId: 'idle', status: 'archived', archivedAt: null });
       expect(await client.queryOne("SELECT updated_at AS updatedAt, archived_at AS archivedAt, snoozed_until AS snoozedUntil, snoozed_at AS snoozedAt FROM sessions WHERE id = 'idle'"))
         .toEqual({ updatedAt: 123, archivedAt: null, snoozedUntil: null, snoozedAt: null });

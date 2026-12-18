@@ -135,7 +135,7 @@ export function createDeviceTaskOperations(ports: DeviceTaskOperationPorts) {
     waiting: (id) => runtime()?.waiting(id) ?? false,
     pending: (id) => runtime()?.pending(id) ?? Promise.resolve(true),
     withLock: withSessionRouteLock,
-    async archive(id, cutoff, beforeWrite) {
+    async archive(id, cutoff, beforeWrite, expectedWorkingDir) {
       const db = getDbClient();
       const scope = ownerScope();
       beforeWrite();
@@ -144,6 +144,7 @@ export function createDeviceTaskOperations(ports: DeviceTaskOperationPorts) {
         sessionId: id,
         status: 'archived',
         idleArchiveCutoff: cutoff,
+        ...(expectedWorkingDir !== undefined ? { expectedWorkingDir } : {}),
       });
       cleanupSessionRuntimeForTerminalStatus(id, 'archived');
       const row = await read(id, db);
