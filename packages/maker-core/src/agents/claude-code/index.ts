@@ -1548,7 +1548,7 @@ export class ClaudeCodeAgent extends BaseAgent {
       : this.deps.runtimeConfig.systemPrompt;
     const imQuery = readOnlyTools && !reviewMode && !opts.botRuntimeProfile ? opts.imProjectQuery : undefined;
     const localGhostRoster = () => this.deps.getGhostRosterPrompt?.({ workingDir: opts.workingDir }) ?? '';
-    const ghostRosterPrompt = opts.remoteHostId || (hardReadOnly && !imQuery) || Boolean(opts[LOCAL_AGENT_CLIENT]) || isolatedBotProfile(opts.botRuntimeProfile)
+    const ghostRosterPrompt = opts.remoteHostId || (hardReadOnly && !imQuery) || isolatedBotProfile(opts.botRuntimeProfile)
       ? ''
       : hosted
         ? deviceHostedGhostRoster(hosted, opts.ghostRosterSnapshot, localGhostRoster)
