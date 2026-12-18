@@ -823,6 +823,7 @@
     "contextOverflow": "Este pedido excede o limite de contexto do modelo. Crie uma tarefa com o objetivo e as informações necessárias para continuar. Se o texto ou os anexos forem grandes, envie-os por partes.",
     "remoteCompactEncryptedContent": "A compactação do contexto falhou porque o modelo não conseguiu ler o histórico encriptado. A continuação automática não foi concluída. Tente novamente para recuperar.",
     "encryptedContentInvalid": "A mudança de fornecedor tornou a encriptação indisponível, pelo que esta tarefa só funciona com o fornecedor original. Resolva a situação no computador (use «Iniciar nova tarefa a partir daqui» para descartar o conteúdo encriptado do protocolo e continuar numa nova tarefa).",
+    "claudeRefusalFallbackUnavailable": "Uma política de segurança bloqueou a resposta do modelo original. O Claude Code tentou de novo, mas o modelo alternativo não estava disponível neste fornecedor.",
     "providerSafetyRefusal": "A política de segurança do fornecedor de modelos bloqueou esta resposta. Ajusta o pedido ou muda de modelo para tentar novamente.",
     "providerSafetyRefusalWithProvider": "A política de segurança de {{provider}} bloqueou esta resposta. Ajusta o pedido ou muda de modelo para tentar novamente.",
     "switchModelAndRetry": "Mudar de modelo e tentar novamente",

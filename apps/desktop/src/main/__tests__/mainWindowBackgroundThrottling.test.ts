@@ -178,6 +178,10 @@ describe('窗口可见性广播（装饰动画闸门的兜底信号）', () => {
 
   const BROADCAST_EXEMPT = new Map<string, string>([
     [
+      'live-projection-window.ts',
+      '直播投影由主窗口同步，沙箱内不运行脚本，无法接收可见性广播。被遮挡时仍需持续绘制供直播软件采集，关闭后销毁',
+    ],
+    [
       'region-screenshot/pageWindow.ts',
       '截图与贴图使用独立轻量入口，无常驻装饰动画；隐藏预热需要及时绘制首帧',
     ],

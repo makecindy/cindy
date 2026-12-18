@@ -430,6 +430,16 @@ export function antigravityGeminiModels(
   return models.length ? models : [{ id: 'gemini', name: 'Gemini' }];
 }
 
+export function quotaOverview(routing: MenubarRouting | undefined) {
+  const scopes = routing?.scopes.flatMap(({ id, label, nodeIds }) => {
+    const nodes = nodeIds.map(key => routing.nodes[key]!).filter(node => node.cell.fill !== null);
+    return nodes.some(node => node.cell.kind === 'subscription') ? [{ id, label, nodes }] : [];
+  }) ?? [];
+  const selected = routing?.defaultScope === 'all' ? undefined
+    : scopes.find(scope => scope.id === routing?.defaultScope) ?? scopes[0];
+  return { scopes, selected };
+}
+
 export function buildMenubarRouting(routes: readonly MenubarRouteInput[], host: MenubarRoutingHost): MenubarRouting | undefined {
   const routable = new Set(host.routable);
   const visibleRoutable = host.visible.filter(source => routable.has(source));

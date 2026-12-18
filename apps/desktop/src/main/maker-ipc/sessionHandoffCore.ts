@@ -118,8 +118,11 @@ export async function attemptHandoffSteer(params: {
     : { kind: 'fallback' };
 }
 
+export const AUTHORIZED_QUIET_SESSION_HANDOFF = Symbol('authorized-quiet-session-handoff');
+
 export interface SessionHandoffSendParams {
   handoffFirstInput?: true;
+  [AUTHORIZED_QUIET_SESSION_HANDOFF]?: true;
   assertDispatchCurrent?: () => void;
   autoReviewUserText: AgentRequestReceipt | string;
   clientId?: string;
@@ -527,6 +530,7 @@ export function createSessionHandoffHandler(deps: {
       ...(silent
         ? {
             silent: true,
+            ...(!plugin && !senderBotId && !senderGroupId ? { [AUTHORIZED_QUIET_SESSION_HANDOFF]: true } : {}),
             ...(creation
               ? {
                   quietArchiveOnSilentComplete: {
