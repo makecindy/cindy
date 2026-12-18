@@ -466,6 +466,7 @@ import {
   findMobileLatestTurnReply,
   findMobileTurnQuestionLead,
   isNearMessageListBottom,
+  measureMobileTurnReplySpanHeightPx,
   MOBILE_ANCHOR_VERIFY_TOLERANCE,
   mobileLoadEarlierPrefetchThreshold,
   mobileMessageListKeysSignature,
@@ -2339,23 +2340,33 @@ export function MessageRenderer({
       explicitBottomOverrideKeyRef.current = null;
     }
 
+    const listState = typeof listRef !== 'undefined' ? listRef.current?.getState?.() : undefined;
+    const effectiveContentHeight = Math.max(
+      contentHeight,
+      typeof listState?.contentLength === 'number' && Number.isFinite(listState.contentLength)
+        ? listState.contentLength
+        : 0,
+    );
     if (!replyBaselineContentHeightRef.current || replyBaselineContentHeightRef.current.key !== reply.key) {
-      replyBaselineContentHeightRef.current = { key: reply.key, height: contentHeight };
+      replyBaselineContentHeightRef.current = { key: reply.key, height: effectiveContentHeight };
     }
-    const replyGrowthDeltaPx = Math.max(0, contentHeight - replyBaselineContentHeightRef.current.height);
+    const replyGrowthDeltaPx = Math.max(0, effectiveContentHeight - replyBaselineContentHeightRef.current.height);
     const topOverlayInset = typeof topOverlayHeightRef !== 'undefined' && typeof topOverlayHeightRef.current === 'number' && Number.isFinite(topOverlayHeightRef.current)
       ? Math.max(0, topOverlayHeightRef.current)
       : (typeof topOverlayHeight === 'number' && Number.isFinite(topOverlayHeight) ? Math.max(0, topOverlayHeight) : 0);
-    const bottomOverlayInset = typeof listBottomPaddingRef !== 'undefined' && typeof listBottomPaddingRef.current === 'number' && Number.isFinite(listBottomPaddingRef.current) && listBottomPaddingRef.current > 0
-      ? listBottomPaddingRef.current
-      : (typeof bottomOverlayHeightRef !== 'undefined' && typeof bottomOverlayHeightRef.current === 'number' && Number.isFinite(bottomOverlayHeightRef.current)
+    const listBottomPaddingValue =
+      typeof listBottomPaddingRef !== 'undefined' && typeof listBottomPaddingRef.current === 'number' && Number.isFinite(listBottomPaddingRef.current)
+        ? Math.max(0, listBottomPaddingRef.current)
+        : 0;
+    const rawBottomOverlayValue =
+      typeof bottomOverlayHeightRef !== 'undefined' && typeof bottomOverlayHeightRef.current === 'number' && Number.isFinite(bottomOverlayHeightRef.current)
         ? Math.max(0, bottomOverlayHeightRef.current)
-        : (typeof bottomOverlayHeight === 'number' && Number.isFinite(bottomOverlayHeight) ? Math.max(0, bottomOverlayHeight) : 0));
+        : (typeof bottomOverlayHeight === 'number' && Number.isFinite(bottomOverlayHeight) ? Math.max(0, bottomOverlayHeight) : 0);
+    const bottomOverlayInset = Math.max(listBottomPaddingValue, rawBottomOverlayValue);
     const unobscuredViewportHeight = Math.max(
       0,
       scrollMetricsRef.current.viewportHeight - topOverlayInset - bottomOverlayInset,
     );
-    const listState = typeof listRef !== 'undefined' ? listRef.current?.getState?.() : undefined;
     const readBlockExpanded =
       typeof expandedBlockMemory !== 'undefined'
       && 'isFoldableBlockExpanded' in expandedBlockMemory
@@ -2364,6 +2375,7 @@ export function MessageRenderer({
         : undefined;
     const questionLead = findMobileTurnQuestionLead(currentItems, reply.index, {
       isBlockExpanded: readBlockExpanded,
+      knownSizes: listState?.sizes instanceof Map ? listState.sizes : undefined,
       getMeasuredPositionAtIndex:
         listState && typeof listState.positionAtIndex === 'function'
           ? (idx) => listState.positionAtIndex(idx)
@@ -2377,15 +2389,17 @@ export function MessageRenderer({
       });
     const targetAnchorIndex = useQuestionAnchor ? questionLead.questionIndex : reply.index;
     const anchorLeadHeightPx = useQuestionAnchor ? questionLead.leadHeightPx : 0;
+    const measuredReplyHeightPx = measureMobileTurnReplySpanHeightPx(currentItems, reply.index, listState);
     const isOverflowingViewport = doesMobileReplyOverflowViewport({
       textLength: reply.textLength,
       lineCount: reply.lineCount,
       imageCount: reply.imageCount,
       viewportHeight: scrollMetricsRef.current.viewportHeight,
-      contentHeight,
+      contentHeight: effectiveContentHeight,
       replyGrowthDeltaPx,
       topInsetPx: topOverlayInset,
       bottomInsetPx: bottomOverlayInset,
+      measuredReplyHeightPx,
       leadHeightPx: anchorLeadHeightPx,
     });
     const currentAnchoredTargetIndex =
@@ -2397,7 +2411,7 @@ export function MessageRenderer({
       replyIndex: reply.index,
       anchorIndex: targetAnchorIndex,
       anchoredTargetIndex: currentAnchoredTargetIndex,
-      contentHeight,
+      contentHeight: effectiveContentHeight,
       viewportHeight: scrollMetricsRef.current.viewportHeight,
       anchoredReplyKey: anchoredTurnTopKeyRef.current,
       explicitBottomOverrideKey: explicitBottomOverrideKeyRef.current,
@@ -3255,7 +3269,31 @@ export function MessageRenderer({
 
   const handleItemSizeChanged = useCallback(({ itemKey }: { itemKey: string }) => {
     reconcileReopeningAnchor();
-    if (followingDisclosureKeyRef.current !== itemKey) return;
+    if (followingDisclosureKeyRef.current !== itemKey) {
+      if (
+        !readingOlderRef.current
+        && !processViewport.inspecting.current
+        && disclosureResizePendingRef.current.size === 0
+      ) {
+        const anchorState = listRef.current?.getState?.();
+        const latestHeight = Math.max(
+          scrollMetricsRef.current.contentHeight,
+          typeof anchorState?.contentLength === 'number' && Number.isFinite(anchorState.contentLength)
+            ? anchorState.contentLength
+            : 0,
+        );
+        const anchorChecker = typeof checkTurnTopAnchorRef !== 'undefined'
+          ? checkTurnTopAnchorRef.current
+          : (typeof (globalThis as any).checkTurnTopAnchor !== 'undefined' ? (globalThis as any).checkTurnTopAnchor : null);
+        if (latestHeight > 0 && typeof anchorChecker === 'function') {
+          const turnTopAction = anchorChecker(latestHeight);
+          if (turnTopAction === 'anchor-reply-top' || turnTopAction === 'hold-reply-top') {
+            acknowledgeCompanionReadRef.current();
+          }
+        }
+      }
+      return;
+    }
     const state = listRef.current?.getState();
     if (!state || state.scrollLength <= 0 || state.contentLength <= 0) return;
     if (state.contentLength > state.scrollLength + 1) {
