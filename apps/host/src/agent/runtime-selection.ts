@@ -177,7 +177,7 @@ import {
   type RunModelGroupBeforeSendPorts,
   type RunModelGroupBeforeSendSessionRow,
 } from '../../../desktop/src/main/model-groups/applyTurnRouting.js';
-import { markModelGroupSessionTaskEffort, peekModelGroupSessionBinding } from '../../../desktop/src/main/model-groups/sessionBindings.js';
+import { markModelGroupSessionTaskEffort, peekModelGroupSessionBinding, targetMatchesPickedKey } from '../../../desktop/src/main/model-groups/sessionBindings.js';
 import { explicitPorts } from './explicit-ports.ts';
 
 interface HostPendingSwitchOptions {
@@ -1459,7 +1459,15 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
         assertCurrent();
         const raw = row?.scheduledModelBaseline;
         const baseline = parseScheduledModelBaseline(raw);
-        if (row?.status === 'active' && raw && baseline && !peekModelGroupSessionBinding(sessionId)?.alignment
+        const binding = peekModelGroupSessionBinding(sessionId);
+        const bindingMatchesBaseline = !binding || targetMatchesPickedKey(binding.pickedKey, {
+          agentKind: dbToMakerEngineKind(row?.agentKind ?? ''),
+          providerId: baseline?.providerId ?? null,
+          model: baseline?.model ?? null,
+          agentDeviceId: baseline?.agentDeviceId ?? row?.agentDeviceId ?? null,
+          ...(baseline?.accountId ? { accountId: baseline.accountId } : {}),
+        });
+        if (row?.status === 'active' && raw && baseline && bindingMatchesBaseline
           && isNoopScheduledModelBaseline(baseline, {
             ...row, agentKind: dbToMakerEngineKind(row.agentKind),
           })) {

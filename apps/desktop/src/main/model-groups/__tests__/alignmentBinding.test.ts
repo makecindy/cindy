@@ -1268,6 +1268,36 @@ describe('persisted alignment', () => {
     expect(readModelGroupSessionBinding(sessionId)?.pickedKey).toBe(targetKeyAcct);
   });
 
+  it('keeps a canonical accountless binding when the baseline carries an implicit pin', async () => {
+    prepare('recover-canonical');
+    const rawBaseline = JSON.stringify({
+      scopeId: 'schedule', agentKind: 'codex', providerId: to.providerId, model: to.model,
+      agentDeviceId: null, accountId: 'acct-b', effort: null, fastMode: false,
+    });
+    expect(bindModelGroupSession('recover-canonical', selection, targetKey, now)).toBe(true);
+    const binding = readModelGroupSessionBinding('recover-canonical')!;
+    expect(setModelGroupAlignment([{
+      sessionId: 'recover-canonical', from: binding,
+      alignment: { ...alignment, targetKey },
+    }])).toBe(true);
+    expect(clearModelGroupAlignments(alignment.routeId, alignment.id, 'recover-canonical')).toBe(1);
+    const evaluateTurnRouting = vi.fn(async () => ({ action: 'keep' as const, reason: 'unbound' as const }));
+    await runModelGroupBeforeSend({
+      readSession: async () => ({
+        ...row, providerId: to.providerId, model: to.model, contextTokens: 0, contextWindow: 128_000,
+        scheduledModelBaseline: rawBaseline, permissionMode: 'default',
+      }),
+      readTaskAccount: () => 'acct-b',
+      evaluateTurnRouting,
+      applySameEngineRoute: vi.fn(async () => ({ effectiveProviderId: to.providerId })),
+      performCrossSwitch: vi.fn(async () => ({ switched: false })),
+      commitRoutePick: vi.fn(),
+      assertRouteCurrent: vi.fn(),
+    }, 'recover-canonical', { scheduled: true });
+    expect(evaluateTurnRouting).toHaveBeenCalledTimes(1);
+    expect(readModelGroupSessionBinding('recover-canonical')?.pickedKey).toBe(targetKey);
+  });
+
   it('fences evaluator alignment cleanup with the route guard', async () => {
     prepare();
     const clearAlignment = vi.fn();

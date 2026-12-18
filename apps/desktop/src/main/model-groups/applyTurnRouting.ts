@@ -360,7 +360,10 @@ export async function runModelGroupBeforeSend(
         const recoveredKey = savedScheduledBaseline
           ? (baselineRouteMatchesRow ? liveKey : null)
           : (alignedMatchesLive ? aligned!.targetKey : null);
-        if ((!aligned || alignedMatchesLive) && recoveredKey
+        const canonicalAccountless = modelGroupCandidateBaseKey(binding.pickedKey)
+            === modelGroupCandidateBaseKey(liveKey)
+          && modelGroupCandidateAccountId(binding.pickedKey) === undefined;
+        if (!canonicalAccountless && (!aligned || alignedMatchesLive) && recoveredKey
           && (recoveredKey !== binding.pickedKey || (alignedMatchesLive && aligned))) {
           ports.assertRouteCurrent?.();
           bindModelGroupSession(sessionId, binding.selection, recoveredKey, Date.now(), {
