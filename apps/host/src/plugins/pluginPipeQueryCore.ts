@@ -28,7 +28,7 @@ import { getGhostControlPointInfo } from '../../../desktop/src/main/cindy-brain/
 import {
   orgImProviderOf,
   readOrgImStatus,
-  type OrgImLaneSnapshot,
+  type readRegisteredOrgImLane,
 } from '../../../desktop/src/main/cindy-brain/orgImHostRequestCore.js';
 import {
   createCompanionWatchHub,
@@ -122,7 +122,7 @@ export interface HostPluginPipeTasksPorts {
 export interface HostPluginPipeQueryPorts {
   getGhost(id: string): InstalledGhost | null;
   availableGhosts(): readonly InstalledGhost[];
-  readOrgImLane(provider: 'wecom'): OrgImLaneSnapshot | null;
+  readOrgImLane: typeof readRegisteredOrgImLane;
   sendToPlugin(id: string, payload: GhostPipeCompanionsChanged): boolean;
   observe: HostPluginPipeObservePorts;
   companions: HostPluginPipeCompanionsPorts;
