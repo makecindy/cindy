@@ -197,7 +197,7 @@ vi.mock('../../client/current', () => ({
     };
   })(),
   getDbClient: () => ({ drizzle: h.db, tx: h.tx, query: async (sql: string, params: unknown[]) => h.sqlite!.prepare(sql).all(...params) }),
-  tryGetDbClient: () => h.dbReady ? ({ drizzle: h.db, tx: h.tx }) : null,
+  tryGetDbClient: () => h.dbReady ? ({ drizzle: h.db, tx: h.tx, query: async (sql: string, params: unknown[]) => h.sqlite!.prepare(sql).all(...params) }) : null,
 }));
 vi.mock('../../../security/trustedAppRenderer.js', () => ({
   assertTrustedAppRendererEvent: vi.fn(),
@@ -3270,8 +3270,12 @@ describe('Bot canonical Session lifecycle', () => {
     expect(topic).toMatchObject({ ok: true, created: true });
     insert.run('reply', 'reply', topic.sessionId, 'user', JSON.stringify({ text: 'First reply' }), 3_000, null);
     await expect(invoke('local-db:bots:dm-thread:list', root)).resolves.toMatchObject([{ sessionId: topic.sessionId, replyCount: 1 }]);
+    await expect(invoke('local-db:bots:get', 'bot-1')).resolves.toMatchObject({ sessions: expect.arrayContaining([expect.objectContaining({ id: topic.sessionId })]) });
     db.prepare('UPDATE messages SET agent_meta = ? WHERE id = ?').run(failedMeta, 'visible-root');
     const invalidated = snapshot();
+    const withoutInvalidatedTopic = { sessions: expect.not.arrayContaining([expect.objectContaining({ id: topic.sessionId })]) };
+    await expect(invoke('local-db:bots:get', 'bot-1')).resolves.toMatchObject(withoutInvalidatedTopic);
+    await expect(invoke('local-db:bots:list', {})).resolves.toEqual(expect.arrayContaining([expect.objectContaining({ id: 'bot-1', ...withoutInvalidatedTopic })]));
     const remoteProfile = await runDeviceLinkInvokeContext({ controllerDeviceId: 'mobile-1', channel: 'local-db:bots:get' },
       () => h.handlers.get('local-db:bots:get')!({}, 'bot-1'));
     expect(remoteProfile).toMatchObject({ sessions: expect.not.arrayContaining([expect.objectContaining({ id: topic.sessionId })]) });
