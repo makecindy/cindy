@@ -7795,6 +7795,20 @@ describe('AcpSession auto-review and MCP approval policy', () => {
       expectNoticeContains: 'No user rejection was received.',
       expectNoticeOmits: 'SECRET_MODEL_NOTE',
       expectResultContains: 'Cindy Auto-review denied this tool call',
+      expectSummary: 'Cindy Auto-review blocked a tool call. No user rejection was received. Open the failed tool call in Cindy for the reason; the agent did not receive the reason.',
+      expectLogLevel: 'info' as const,
+      expectCause: 'MCP_APPROVAL_AUTO_BLOCKED',
+    },
+    {
+      name: 'auto-block-model-blank-reason',
+      mode: 'auto' as const,
+      reviewDecision: { verdict: 'block' as const, reason: '   ' },
+      resolverDecision: null as InteractionDecision | null,
+      expectNoticePrefix: '[MCP_APPROVAL_AUTO_BLOCKED]',
+      expectNoticeContains: 'No user rejection was received.',
+      expectNoticeOmits: 'SECRET_ARG_VALUE',
+      expectResultContains: 'Cindy Auto-review denied this tool call.',
+      expectSummary: 'Cindy Auto-review blocked a tool call. No user rejection was received; the agent did not receive a reason.',
       expectLogLevel: 'info' as const,
       expectCause: 'MCP_APPROVAL_AUTO_BLOCKED',
     },
@@ -7811,6 +7825,7 @@ describe('AcpSession auto-review and MCP approval policy', () => {
       expectNoticeContains: 'Directory permissions changed; retry with the current scope.',
       expectNoticeOmits: 'SECRET_ARG_VALUE',
       expectResultContains: 'Directory permissions changed; retry with the current scope.',
+      expectSummary: 'Cindy Auto-review denied this tool call: Directory permissions changed; retry with the current scope.',
       expectLogLevel: 'info' as const,
       expectCause: 'MCP_APPROVAL_AUTO_BLOCKED',
     },
@@ -7858,6 +7873,7 @@ describe('AcpSession auto-review and MCP approval policy', () => {
     expectNoticeContains,
     expectNoticeOmits,
     expectResultContains,
+    expectSummary,
     expectLogLevel,
     expectCause,
   }) => {
@@ -7918,6 +7934,7 @@ describe('AcpSession auto-review and MCP approval policy', () => {
         const summary = String((finalText[0]!.data as AcpRecord).text);
         expect(summary).toContain('Cindy Auto-review');
         expect(summary).not.toContain('SECRET_MODEL_NOTE');
+        expect(summary).toBe(expectSummary);
         if (reviewDecision?.hostReason) expect(summary).toContain(reviewDecision.reason);
         expect(events.at(-1)?.data).toMatchObject({ result: summary });
       } else {

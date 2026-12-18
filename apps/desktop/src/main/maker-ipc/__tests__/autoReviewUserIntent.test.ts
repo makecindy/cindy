@@ -6,6 +6,7 @@ import {
   restoreAutoReviewSteerIntent,
   readAutoReviewUserText,
   currentAutoReviewResourceIntent,
+  extractAutoReviewComposerQuotes,
   type AutoReviewHistoryMessage,
 } from '../autoReviewUserIntent';
 import { projectPersistedAgentFacingUserText } from '@cindy/maker-shared/agent-input-projection';
@@ -82,6 +83,41 @@ describe('authored text beside structured references', () => {
     expect(currentAutoReviewResourceIntent({ ...content, pastedTextRanges: [{}] }, wire).trim()).toBe(request);
     const invalid = { ...content, agentReferences: [{ ...content.agentReferences[0], end: href.length + 1 }] };
     expect(currentAutoReviewResourceIntent(invalid, projectPersistedAgentFacingUserText(invalid)!)).toBe('');
+  });
+
+  it('extracts deduplicated composer quotes only when quotesEncoded is true and agentReferences are valid', () => {
+    const encoded = [
+      formatQuoteForSend({ text: '  First quoted point  ', sourcePath: 'docs/plan.md', startLine: 10 }),
+      formatQuoteForSend({ text: '   ' }),
+      formatQuoteForSend({ text: 'First quoted point' }),
+      formatQuoteForSend({ text: 'Second quoted point' }),
+      'Proceed now.',
+    ].join('\n\n');
+    expect(extractAutoReviewComposerQuotes({ text: encoded, quotesEncoded: true })).toEqual([
+      { author: '', text: 'First quoted point' },
+      { author: '', text: 'Second quoted point' },
+    ]);
+    expect(extractAutoReviewComposerQuotes(JSON.stringify({ text: encoded, quotesEncoded: true }))).toEqual([
+      { author: '', text: 'First quoted point' },
+      { author: '', text: 'Second quoted point' },
+    ]);
+    expect(extractAutoReviewComposerQuotes({ text: encoded, quotesEncoded: false })).toEqual([]);
+    expect(extractAutoReviewComposerQuotes({ text: encoded })).toEqual([]);
+    expect(extractAutoReviewComposerQuotes('plain text')).toEqual([]);
+
+    const href = 'cindy://session/s1?message=m1';
+    const outsideQuote = formatQuoteForSend({ text: 'Outside quote' });
+    const combined = `${href}\n\n${outsideQuote}\n\nYes.`;
+    expect(extractAutoReviewComposerQuotes({
+      text: combined,
+      quotesEncoded: true,
+      agentReferences: [{ kind: 'message', start: 0, end: href.length, href, text: formatQuoteForSend({ text: 'Inside reference payload' }) }],
+    })).toEqual([{ author: '', text: 'Outside quote' }]);
+    expect(extractAutoReviewComposerQuotes({
+      text: combined,
+      quotesEncoded: true,
+      agentReferences: [{ kind: 'message', start: 0, end: combined.length + 5, href, text: 'ref' }],
+    })).toEqual([]);
   });
 });
 

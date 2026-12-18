@@ -81,6 +81,17 @@ describe('dingtalk session identity', () => {
   });
 });
 
+describe('dingtalk rich output', () => {
+  it('renders interactions as cards on the DingTalk client instead of text replies', () => {
+    const im = {} as DingTalkIM;
+    const adapter = buildDingTalkAdapter(im, CONFIG);
+    expect(adapter.output.kind).toBe('rich-card');
+    expect(adapter.output.im).toBe(im);
+    expect(adapter.im).toBe(im);
+    expect(adapter.handleTextInteraction).toBeUndefined();
+  });
+});
+
 describe('dingtalk turn permission boundary', () => {
   const adapter = buildDingTalkAdapter({} as DingTalkIM, CONFIG);
   const baseEvent = {
@@ -267,11 +278,14 @@ describe('dingtalk group window', () => {
       commitFinal: vi.fn(async () => undefined),
     } as unknown as DingTalkIM;
     const adapter = buildDingTalkAdapter(im, CONFIG);
-    if (adapter.output.kind !== 'chunked-text') throw new Error('expected chunked-text output');
+    if (adapter.output.kind !== 'rich-card' || !adapter.output.commitFinal) throw new Error('expected rich-card output');
 
     await adapter.prepareAgentTurnText?.(groupEvent('m-1', '服务器又挂了', '李四', false));
-    await adapter.output.commitFinal({ userId: 'g/conv-1', text: '我先看下日志', terminal: 'done' });
-    await adapter.output.commitFinal({ userId: 'g/conv-1', text: '运行出错', terminal: 'error' });
+    await adapter.output.commitFinal({
+      userId: 'g/conv-1', text: '我先看下日志', terminal: 'done', inputMessageId: 'm-1', progressMessageId: 'cindy_ai_1',
+    });
+    await adapter.output.commitFinal({ userId: 'g/conv-1', text: '运行出错', terminal: 'error', inputMessageId: 'm-1' });
+    expect(im.commitFinal).toHaveBeenNthCalledWith(1, expect.objectContaining({ progressMessageId: 'cindy_ai_1' }));
 
     expect(
       sqlite.prepare('SELECT provider, chat_name, author, is_bot FROM hook_group_messages ORDER BY id').all(),

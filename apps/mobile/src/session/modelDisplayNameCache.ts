@@ -1,6 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useEffect, useSyncExternalStore } from 'react';
 
+import { isTransientRemoteError } from '@cindy/maker-shared/device-link-contract';
 import { createModelNameCache } from '@cindy/maker-shared/model-name-cache';
 
 import { getMobileAuthOwner, subscribeMobileAuthOwner } from '@/auth/authOwnerGeneration';
@@ -31,7 +32,9 @@ export interface ModelDisplayCatalogState {
 }
 
 export function isModelCatalogPending(catalog: ModelDisplayCatalogState): boolean {
-  return !catalog.error && (catalog.loading || catalog.ready === false);
+  return catalog.error
+    ? catalog.ready !== true && isTransientRemoteError(catalog.error)
+    : catalog.loading || catalog.ready === false;
 }
 
 export interface ModelDisplayNameTarget {

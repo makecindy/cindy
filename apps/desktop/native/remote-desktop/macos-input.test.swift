@@ -1,4 +1,36 @@
 do {
+  let app = AXUIElementCreateApplication(getpid())
+  let field = AXUIElementCreateApplication(getppid())
+  let leaf = AXUIElementCreateApplication(1)
+  func hit(_ role: String, focused: AXUIElement? = nil, enabled: Bool = true,
+           writable: Bool = true, child: String? = nil) -> Bool? {
+    desktopEditableHit(child == nil ? field : leaf, in: app, read: { node, key in
+      switch key {
+      case kAXRoleAttribute: return (CFEqual(node, leaf) ? child! : role) as CFString
+      case kAXEnabledAttribute: return enabled as CFBoolean
+      case kAXFocusedUIElementAttribute: return focused
+      case kAXParentAttribute: return CFEqual(node, leaf) ? field : nil
+      case kAXSubroleAttribute, kAXFocusedAttribute: return nil
+      default: preconditionFailure("Unexpected field attribute")
+      }
+    }, writable: { _ in writable })
+  }
+  precondition(hit(kAXScrollAreaRole) == nil)
+  precondition(hit("AXWebArea") == nil)
+  for role in ["AXTextField", "AXTextArea", "AXSearchField", "AXComboBox"] {
+    precondition(hit(role, focused: field) == true)
+    precondition(hit(role, focused: field, child: "AXStaticText") == true)
+    precondition(hit(role, focused: field, child: "AXButton") == false)
+    precondition(hit(role, focused: field, child: "AXLink") == false)
+    precondition(hit(role, focused: app) == false)
+    precondition(hit(role, focused: field, enabled: false) == false)
+    precondition(hit(role, focused: field, writable: false) == false)
+  }
+  precondition(hit("AXButton", focused: field) == false)
+  precondition(hit("AXCheckBox", focused: field) == false)
+}
+
+do {
   let child = AXUIElementCreateApplication(getpid())
   let parent = AXUIElementCreateApplication(getppid())
   precondition(handoffSecureResult(nil)["error"] as? String == "unavailable")

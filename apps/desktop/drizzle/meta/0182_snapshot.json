@@ -1,7 +1,7 @@
 {
   "version": "6",
   "dialect": "sqlite",
-  "id": "261f9eb2-d564-47b8-9fed-c47322c544bf",
+  "id": "3118f0f0-e6b6-44aa-91f1-ace4d392e622",
   "prevId": "c2762734-a653-4afc-bc1c-3a53ab8c3af3",
   "tables": {
     "account_usage_snapshots": {
@@ -2110,13 +2110,6 @@
           "autoincrement": false,
           "default": "'{}'"
         },
-        "stdio": {
-          "name": "stdio",
-          "type": "text",
-          "primaryKey": false,
-          "notNull": false,
-          "autoincrement": false
-        },
         "sort_order": {
           "name": "sort_order",
           "type": "integer",
@@ -3686,6 +3679,24 @@
           ],
           "isUnique": false,
           "where": "\"messages\".\"role\" = 'error' AND \"messages\".\"rewind_at\" IS NULL"
+        },
+        "idx_messages_session_boundary": {
+          "name": "idx_messages_session_boundary",
+          "columns": [
+            "session_id",
+            "created_at"
+          ],
+          "isUnique": false,
+          "where": "\"messages\".\"role\" IN ('context_rebuild', 'agent_switch')"
+        },
+        "idx_messages_session_visible": {
+          "name": "idx_messages_session_visible",
+          "columns": [
+            "session_id",
+            "created_at"
+          ],
+          "isUnique": false,
+          "where": "\"messages\".\"role\" IN ('user', 'assistant') AND \"messages\".\"rewind_at\" IS NULL"
         }
       },
       "foreignKeys": {
