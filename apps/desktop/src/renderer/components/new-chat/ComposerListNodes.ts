@@ -619,17 +619,16 @@ export function isTrailingEmptyTopLevelParagraph(view: EditorView): boolean {
   );
 }
 
+function isClipboardList(node: PMNode | null): boolean {
+  return node?.type.name === 'orderedList' || node?.type.name === 'bulletList';
+}
+
 export function topLevelClipboardContent(slice: Slice): Fragment {
   let content = slice.content;
   for (let depth = slice.openStart; depth >= 2; depth -= 2) {
     const list = content.firstChild;
     const item = list?.firstChild;
-    const childType = item?.firstChild?.type.name;
-    if (
-      !list ||
-      item?.type.name !== 'listItem' ||
-      (childType !== 'orderedList' && childType !== 'bulletList')
-    ) {
+    if (!list || item?.type.name !== 'listItem' || !isClipboardList(item.firstChild)) {
       break;
     }
 
@@ -656,20 +655,16 @@ export function handleComposerTextPaste(
   const { $from } = state.selection;
   const text = rawText.replace(/\r\n?/g, '\n');
   const inList = selectedListItemDepth(view) !== null;
-  const copiedBlocks =
-    html?.includes('data-pm-slice') && slice.content.childCount === 1
-      ? topLevelClipboardContent(slice)
-      : null;
   const copiedList =
-    copiedBlocks &&
-    (slice.content.firstChild?.type.name === 'orderedList' ||
-      copiedBlocks.firstChild?.type.name === 'orderedList');
+    html?.includes('data-pm-slice') &&
+    slice.content.childCount === 1 &&
+    isClipboardList(slice.content.firstChild);
   if (inList && copiedList) return false;
   const pasteIntoTrailingEmptyLine = isTrailingEmptyTopLevelParagraph(view);
   let fragment: Fragment | null = null;
   if (pasteIntoTrailingEmptyLine || isTopLevelBlockSelection(view)) {
     if (copiedList) {
-      fragment = copiedBlocks;
+      fragment = topLevelClipboardContent(slice);
     } else {
       const normalized = plainTextToComposerDocument(text);
       if (composerDocumentContainsList(normalized)) {

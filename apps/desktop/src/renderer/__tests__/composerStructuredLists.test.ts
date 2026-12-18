@@ -131,7 +131,7 @@ afterEach(() => {
   for (const editor of editors.splice(0)) editor.destroy();
 });
 
-describe('numbered list clipboard', () => {
+describe('structured list clipboard', () => {
   function numberedEditor(marker = '、') {
     const editor = makeEditor({
       type: 'doc',
@@ -201,6 +201,37 @@ describe('numbered list clipboard', () => {
     paste(editor, clipboard);
     expect(editor.state.doc.firstChild?.childCount).toBe(3);
     expect(serializeEditorContent(editor).text).toBe('1、111222333\n2、444555666\n3、777888999');
+  });
+
+  it.each([
+    ['ul', 0, '- AfooB'],
+    ['ul', 1, '- Afoo\n- barB'],
+    ['ol', 1, '1. Afoo\n2. barB'],
+  ] as const)('merges copied bullets into a %s item through row %i', (tag, last, expected) => {
+    const source = makeEditor();
+    source.commands.setContent('<ul><li><p>foo</p></li><li><p>bar</p></li></ul>');
+    const { starts } = withClipboard(source);
+    const clipboard = copy(source, starts[0], source.state.doc.resolve(starts[last]).end());
+    expect(clipboard.text).toBe(last === 0 ? '- foo' : '- foo\n- bar');
+    const target = makeEditor();
+    target.commands.setContent(`<${tag}><li><p>AB</p></li></${tag}>`);
+    target.commands.setTextSelection(withClipboard(target).starts[0] + 1);
+    paste(target, clipboard);
+    target.state.doc.check();
+    expect(serializeEditorContent(target).text).toBe(expected);
+    expect(target.state.doc.firstChild?.childCount).toBe(last + 1);
+  });
+
+  it('preserves a copied bullet subtree in an empty composer', () => {
+    const source = makeEditor();
+    source.commands.setContent(
+      '<ul data-marker="+"><li><p>parent</p><ul><li><p>child</p></li></ul></li></ul>',
+    );
+    const { starts } = withClipboard(source);
+    const target = makeEditor();
+    paste(target, copy(source, starts[0], source.state.doc.resolve(starts[1]).end()));
+    target.state.doc.check();
+    expect(target.getJSON()).toEqual(source.getJSON());
   });
 
   it('keeps every row when the slice contains the list items without their parent', () => {
