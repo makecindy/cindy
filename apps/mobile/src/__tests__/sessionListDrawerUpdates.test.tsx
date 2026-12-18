@@ -27,6 +27,8 @@ import { SessionFloatingDrawer, SessionTaskDrawerProvider } from '@/session/Sess
 import { motionDuration } from '@/theme/tokens';
 import { setMobileDebugSink, type MobileDebugLevel, type MobileDebugScope } from '@/debug/mobileDebugLog';
 import type { MobileHomeProps } from '@/session/HomeSurface';
+import { isTeammateRowActive } from '@/session/HomeActiveSelectionContext';
+import { sessionPaneLayout } from '@/session/sessionPaneLayout';
 import type { useSessionPaneDivider } from '@/session/SessionPaneDivider';
 import { ResidentHomeList, ResidentHomeListProvider, useResidentHomeList } from '@/session/ResidentHomeList';
 import { TaskDrawerPresentationProvider } from '@/session/TaskDrawerPresentation';
@@ -293,13 +295,47 @@ describe('shared Home drawer host', () => {
     { platform: 'ios', isPad: true, persistent: false, expected: false },
     { platform: 'ios', isPad: false, persistent: false, expected: false },
     { platform: 'ios', isPad: false, persistent: true, expected: false },
-    { platform: 'android', isPad: false, persistent: true, expected: false },
-  ])('enables sidebar highlights only on iPad split view ($platform, pad=$isPad, persistent=$persistent)', async ({ platform, isPad, persistent, expected }) => {
+    { platform: 'android', isPad: false, persistent: true, expected: true },
+    { platform: 'android', isPad: false, persistent: false, expected: false },
+  ])('highlights the selected task in supported persistent sidebars ($platform, pad=$isPad, persistent=$persistent)', async ({ platform, isPad, persistent, expected }) => {
     native.platform = platform; native.isPad = isPad;
     await act(async () => root.render(<SessionListDrawer {...props} persistent={persistent} currentDeviceId="mac" currentBotId="bot" />));
     expect(native.home?.highlightSidebarSelection).toBe(expected);
     await act(async () => root.render(<SessionListDrawer {...props} persistent={!persistent} currentDeviceId="mac" currentBotId="bot" />));
-    expect(native.home?.highlightSidebarSelection).toBe(platform === 'ios' && isPad && !persistent);
+    expect(native.home?.highlightSidebarSelection).toBe(!persistent && (platform === 'android' || isPad));
+  });
+  it('restores the latest teammate highlight when an Android tablet returns from a narrow window', async () => {
+    native.platform = 'android';
+    native.residentAvailable = false;
+    const render = (width: number, height: number, botId: string) => {
+      native.window = { width, height };
+      const pane = sessionPaneLayout({
+        width, height, insets: { top: 24, bottom: 24, left: 0, right: 0 },
+        regularWidth: width >= 600, regularHeight: height >= 600,
+        barEdge: 'none', regions: [], reservedRegionsSupported: false,
+      });
+      return root.render(<SessionListDrawer {...props} persistent={pane.persistent}
+        open width={pane.persistent ? pane.sidebarWidth : width} currentSessionId={'session-' + botId}
+        currentDeviceId="tablet-host" currentBotId={botId} />);
+    };
+    const active = (botId: string, deviceId = 'tablet-host') => isTeammateRowActive({
+      highlightSidebarSelection: native.home?.highlightSidebarSelection,
+      sessionId: native.home?.currentSessionId,
+      deviceId: native.home?.currentDeviceId,
+      botId: native.home?.currentBotId,
+    }, { botId, deviceId });
+
+    await act(async () => render(700, 1000, 'first'));
+    expect(active('first')).toBe(false);
+    await act(async () => render(1000, 700, 'first'));
+    expect(active('first')).toBe(true);
+    expect(active('first', 'another-host')).toBe(false);
+
+    await act(async () => render(520, 700, 'second'));
+    expect(active('second')).toBe(false);
+    await act(async () => render(1000, 700, 'second'));
+    expect(active('first')).toBe(false);
+    expect(active('second')).toBe(true);
   });
   it('keeps the same native sidebar and its search when opening a task from the new task pane', async () => {
     native.window = { width: 951, height: 669 };
