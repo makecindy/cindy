@@ -3229,7 +3229,87 @@ it.each(['success', 'stop', 'clear'] as const)('ordinary permission admission pr
   } finally { release(); await writer; h.coordinator.clearSession(sid); snapshot.mockRestore(); vi.useRealTimers(); }
 });
 
+describe('remote automatic reports during sleep', () => {
+  function setup() {
+    let sleeping = true;
+    const listeners = new Set<() => void>();
+    const h = createHarness({
+      remoteAutoBridgeWake: {
+        shouldDefer: (_sid, item) => sleeping && Boolean(item.createOpts.agentDeviceId),
+        subscribeAwake: listener => {
+          listeners.add(listener);
+          return () => { listeners.delete(listener); };
+        },
+      },
+    });
+    const report = (id: string, agentDeviceId?: string) => {
+      const row = makeWorkerReportBatchItem(id, id, 'worker');
+      return {
+        ...row,
+        origin: { kind: 'orca' as const, displayText: id, senderLabel: 'Worker', autoBridge: true as const },
+        createOpts: { ...row.createOpts, agentDeviceId },
+      };
+    };
+    return { ...h, report, listeners, wake() {
+      sleeping = false;
+      for (const listener of [...listeners]) listener();
+    } };
+  }
+
+  it.each(['remote-device', 'share:provider'])('keeps the report for %s queued while the manual input behind it dispatches', async device => {
+    const h = setup();
+    const sid = 'sleeping-lead';
+    const dispatched = trackDispatches(h);
+    await h.coordinator.enqueue(sid, h.report('report', device));
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    expect(h.listeners.size).toBe(1);
+    const manual = makeItem('manual', 'hello');
+    await h.coordinator.enqueue(sid, { ...manual, createOpts: { ...manual.createOpts, agentDeviceId: device } }, { manualUiSend: true });
+    await dispatched.next('manual');
+    expect(queuedSendClientIds(h.sendToAgent.mock.calls[0]![3])).toEqual(['manual']);
+    expect(h.coordinator.getProjection(sid).pendingQueue.map(row => row.clientId)).toEqual(['report']);
+    finishTurn(h, sid);
+    await Promise.resolve();
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    h.wake();
+    await dispatched.next('report');
+    expect(h.listeners.size).toBe(0);
+    expect(queuedSendClientIds(h.sendToAgent.mock.calls[1]![3])).toEqual(['report']);
+  });
+
+  it('dispatches a local automatic report without adding a remote follower to its batch', async () => {
+    const h = setup();
+    const sid = 'batch';
+    const dispatched = trackDispatches(h);
+    h.setRunning(true);
+    await h.coordinator.enqueue(sid, h.report('local'));
+    await h.coordinator.enqueue(sid, h.report('remote', 'remote-device'));
+    finishTurn(h, sid);
+    await dispatched.next('local');
+    expect(queuedSendClientIds(h.sendToAgent.mock.calls[0]![3])).toEqual(['local']);
+    expect(h.coordinator.getProjection(sid).pendingQueue.map(row => row.clientId)).toEqual(['remote']);
+    h.coordinator.clearSession(sid);
+    expect(h.listeners.size).toBe(0);
+  });
+
+  it.each(['remove', 'clear', 'close', 'shutdown'] as const)('releases its wake listener on %s', async action => {
+    const h = setup();
+    const sid = 'clean-up';
+    await h.coordinator.enqueue(sid, h.report('remote', 'remote-device'));
+    expect(h.listeners.size).toBe(1);
+    if (action === 'remove') h.coordinator.remove(sid, 'remote');
+    if (action === 'clear') h.coordinator.clearSession(sid);
+    if (action === 'close') h.coordinator.onSessionClosed(sid);
+    if (action === 'shutdown') h.coordinator.releaseRemoteAutoBridgeWaits();
+    expect(h.listeners.size).toBe(0);
+    h.wake();
+    await Promise.resolve();
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+  });
+});
+
 function createHarness(opts?: {
+  remoteAutoBridgeWake?: AgentInputCoordinatorDeps['remoteAutoBridgeWake'];
   now?: () => number;
   onAutoResumeDispatchFailed?: AgentInputCoordinatorDeps['onAutoResumeDispatchFailed'];
   onNetworkRecoverableError?: AgentInputCoordinatorDeps['onNetworkRecoverableError'];
@@ -3400,6 +3480,7 @@ function createHarness(opts?: {
   const rewindPersistedUserMessageAfterClear = vi.fn(async (_sessionId: string, _clientId: string) => {});
   const coordinator = new AgentInputCoordinator({
     closeSessionForRebuild: async () => {},
+    remoteAutoBridgeWake: opts?.remoteAutoBridgeWake,
     now: opts?.now,
     onNetworkRecoverableError: opts?.onNetworkRecoverableError,
     workerInputs: opts?.workerInputs,

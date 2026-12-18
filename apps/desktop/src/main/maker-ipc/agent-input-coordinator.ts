@@ -420,6 +420,10 @@ export interface AgentInputCoordinatorDeps {
   sendToSessionHint?: (sessionId: string, receiver: 'live' | 'send') => AgentSendToSessionHint | undefined | Promise<AgentSendToSessionHint | undefined>;
   sessionReadHint?: (sessionId: string, receiver: 'live' | 'send') => AgentSessionReadHint | undefined;
   assertNewInputAccepted?: () => void;
+  remoteAutoBridgeWake?: {
+    shouldDefer(sessionId: string, item: AgentInputQueuedMessage): boolean;
+    subscribeAwake(listener: () => void): () => void;
+  };
   mayStartQueuedDispatch?: (sessionId: string) => boolean;
   assertQueuedOrcaAuthority?(sessionId: string, item: AgentInputQueuedMessage): Promise<void>;
   canRestoreOrcaReport?: (sessionId: string, item: AgentInputQueuedMessage) => Promise<boolean>;
@@ -1364,6 +1368,7 @@ export class AgentInputCoordinator {
     return revoke;
   }
 
+  private readonly remoteAutoBridgeWaits = new Map<string, () => void>();
   private readonly states = new Map<string, SessionInputState>();
   private readonly closedSessionLru = new Set<string>();
   private static readonly MAX_CLOSED_SESSION_STATES = 256;
@@ -5708,6 +5713,7 @@ export class AgentInputCoordinator {
     },
   ): void {
     const state = this.getState(sessionId);
+    this.releaseRemoteAutoBridgeWait(sessionId);
     state.providerContinuationCandidate = undefined;
     state.suppressedTerminalError = null;
     if (!opts?.preserveAutoResumeIntent) {
@@ -5912,6 +5918,9 @@ export class AgentInputCoordinator {
 
   private emit(sessionId: string): void {
     const state = this.states.get(sessionId);
+    if (this.remoteAutoBridgeWaits.has(sessionId) && !state?.pendingQueue.some(item => item.held !== true && this.isAutoBridgeDeferred(sessionId, item))) {
+      this.releaseRemoteAutoBridgeWait(sessionId);
+    }
     if (state?.pendingEdits.size) {
       for (const id of state.pendingEdits.keys()) {
         if (!state.pendingQueue.some(item => item.clientId === id)) state.pendingEdits.delete(id);
@@ -6488,11 +6497,15 @@ export class AgentInputCoordinator {
     return state.activeTurn !== null || this.deps.isTurnRunning(sessionId);
   }
 
-  private explainDrainBlockGate(sessionId: string, state: SessionInputState, releasing?: AgentInputRecovery): string | null {
+  private explainDrainBlockGate(
+    sessionId: string,
+    state: SessionInputState,
+    releasing?: AgentInputRecovery,
+    head = this.queueDispatchHead(state) ?? state.pendingQueue[0],
+  ): string | null {
     if (this.queueRestorePromises.has(sessionId)) return 'queue-restore-in-progress';
     if (this.restoreAttempted.has(sessionId) && !this.restoredQueueSessions.has(sessionId))
       return 'queue-restore-failed';
-    const head = this.queueDispatchHead(state) ?? state.pendingQueue[0];
     if (!head) return 'queue-empty';
     if (head.origin?.kind === 'orca' && requiresOrcaReportPersistence(head) && state.orcaReportsStopped) return 'orca-report-stopped';
     if (
@@ -6516,7 +6529,11 @@ export class AgentInputCoordinator {
     return null;
   }
 
-  private selectDrainBatch(state: SessionInputState, head: AgentInputQueuedMessage): AgentInputQueuedMessage[] {
+  private selectDrainBatch(
+    state: SessionInputState,
+    head: AgentInputQueuedMessage,
+    isDeferred?: (item: AgentInputQueuedMessage) => boolean,
+  ): AgentInputQueuedMessage[] {
     const targets = [head];
     if (this.blocksCombinedQueueDispatch(head)) return targets;
     const compact = state.pendingCompacts[0];
@@ -6524,7 +6541,8 @@ export class AgentInputCoordinator {
     const followerStart = state.pendingQueue.indexOf(head) + 1;
     if (replay) {
       for (const [index, item] of state.pendingQueue.slice(followerStart, followerStart + replay.followers.length).entries()) {
-        if (item !== replay.followers[index] || this.blocksCombinedQueueDispatch(item) || this.isQueueItemEditLocked(state, item.clientId)
+        if (item !== replay.followers[index] || this.blocksCombinedQueueDispatch(item) || isDeferred?.(item)
+          || this.isQueueItemEditLocked(state, item.clientId)
           || this.isPendingSessionInputExpired(item)) break;
         if (compact && !compact.waitForClientIds.includes(item.clientId)) break;
         if (state.queuePaused && state.queuePausedByRestore && !this.restoredOrcaReports.has(item)) break;
@@ -6540,7 +6558,8 @@ export class AgentInputCoordinator {
     if (!source || individuallyDispatched(head)) return targets;
     for (const item of state.pendingQueue.slice(followerStart)) {
       if (item.held === true) continue;
-      if (targets.length >= QUEUE_BATCH_MAX_ITEMS || this.blocksCombinedQueueDispatch(item) || this.isQueueItemEditLocked(state, item.clientId)
+      if (targets.length >= QUEUE_BATCH_MAX_ITEMS || this.blocksCombinedQueueDispatch(item) || isDeferred?.(item)
+        || this.isQueueItemEditLocked(state, item.clientId)
         || this.isPendingSessionInputExpired(item)) break;
       if (compact && !compact.waitForClientIds.includes(item.clientId)) break;
       if (individuallyDispatched(item)) break;
@@ -6683,8 +6702,8 @@ export class AgentInputCoordinator {
     sessionId: string,
     state: SessionInputState,
   ): AgentInputQueuedMessage | null {
-    if (this.explainDrainBlockGate(sessionId, state) !== null) return null;
-    return this.queueDispatchHead(state) ?? null;
+    const head = state.pendingQueue.find(item => item.held !== true && !this.isAutoBridgeDeferred(sessionId, item));
+    return head && this.explainDrainBlockGate(sessionId, state, undefined, head) === null ? head : null;
   }
 
   private getDrainableCompact(
@@ -6747,9 +6766,37 @@ export class AgentInputCoordinator {
     }
   }
 
+  private isAutoBridgeDeferred(sessionId: string, item: AgentInputQueuedMessage): boolean {
+    return item.origin?.kind === 'orca' && item.origin.autoBridge === true &&
+      this.deps.remoteAutoBridgeWake?.shouldDefer(sessionId, item) === true;
+  }
+
+  releaseRemoteAutoBridgeWaits(): void {
+    for (const sessionId of this.remoteAutoBridgeWaits.keys()) this.releaseRemoteAutoBridgeWait(sessionId);
+  }
+
+  private releaseRemoteAutoBridgeWait(sessionId: string): void {
+    const unsubscribe = this.remoteAutoBridgeWaits.get(sessionId);
+    this.remoteAutoBridgeWaits.delete(sessionId);
+    unsubscribe?.();
+  }
+
+  private watchRemoteAutoBridgeWake(sessionId: string, state: SessionInputState): void {
+    const wake = this.deps.remoteAutoBridgeWake;
+    if (!wake || this.remoteAutoBridgeWaits.has(sessionId)
+      || !state.pendingQueue.some(item => item.held !== true && this.isAutoBridgeDeferred(sessionId, item))) return;
+    const unsubscribe = wake.subscribeAwake(() => {
+      if (this.remoteAutoBridgeWaits.get(sessionId) !== unsubscribe) return;
+      this.releaseRemoteAutoBridgeWait(sessionId);
+      this.scheduleDrain(sessionId, 'remote-auto-bridge-awake');
+    });
+    this.remoteAutoBridgeWaits.set(sessionId, unsubscribe);
+  }
+
   private async drain(sessionId: string, reason: string): Promise<void> {
     if (this.isSharedReconnectPending(sessionId) || this.deps.mayStartQueuedDispatch?.(sessionId) === false) return;
     const state = this.getState(sessionId);
+    this.watchRemoteAutoBridgeWake(sessionId, state);
     if (state.activeTurn?.liveQuotaSendPending) return;
     const compact = this.getDrainableCompact(sessionId, state);
     if (compact) {
@@ -6800,7 +6847,7 @@ export class AgentInputCoordinator {
     if (this.expirePendingSessionInput(sessionId, drainHead)) return;
     this.botRouteIdleWaits.delete(drainHead);
     const refreshVersion = state.botCapabilityRefreshVersion;
-    const items = this.selectDrainBatch(state, drainHead);
+    const items = this.selectDrainBatch(state, drainHead, item => this.isAutoBridgeDeferred(sessionId, item));
     const queueOrderAtPickup = state.pendingQueue.map((item) => item.clientId);
     const replay = this.replayBatches.get(drainHead);
     const bypassQueuePause = this.pauseBypassInputs.has(drainHead);
