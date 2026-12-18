@@ -21,6 +21,25 @@ export function fnLayerCode(code: string) {
   return FN_LAYER[code] ?? code;
 }
 
+export function remoteClipboardIntent(
+  platform: string | undefined,
+  held: ReadonlySet<string>,
+  code: string,
+): "copy" | "paste" | null {
+  const pressed = (key: string) => held.has(key + "Left") || held.has(key + "Right");
+  const ctrl = pressed("Control");
+  const meta = pressed("Meta");
+  if (pressed("Alt") || (ctrl && meta)) return null;
+  if (platform === "win32" && code === "Insert" && !meta) {
+    if (pressed("Shift") === ctrl) return null;
+    return ctrl ? "copy" : "paste";
+  }
+  if (!(platform === "darwin" ? meta : ctrl)) return null;
+  if (code === "KeyV") return "paste";
+  if (code === "KeyC" || code === "KeyX") return "copy";
+  return null;
+}
+
 function isLatchable(code: string) {
   return code === KEY_FN || REMOTE_MODIFIERS.includes(code);
 }

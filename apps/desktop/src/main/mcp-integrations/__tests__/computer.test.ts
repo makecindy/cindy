@@ -11,6 +11,8 @@ import { app, powerMonitor } from 'electron';
 import { PassThrough } from 'node:stream';
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
 import { BRAND_NAME } from '@cindy/maker-shared/branding';
+import { createHostPlatformRpc } from '@cindy/maker-shared/host-platform-rpc';
+import { decodeComputerRpcError, encodeComputerRpcError } from '../computer-contract.js';
 import { COMPUTER_TOOLS, createComputerMcpServer } from '@cindy/mcps/computer';
 import { readForRecovery } from '../../../../../../packages/lizi-mcps/src/computer/recovery';
 import { HumanDesktopInput, HUMAN_INPUT_QUIET_MS } from '../../remote-desktop/inputOwnership';
@@ -1994,6 +1996,180 @@ describe('computer mcp integration', () => {
     },
   );
 
+  describe('macOS host window input', () => {
+    const target = { pid: process.pid, window_id: 7 };
+    const drag = { ...target, from_x: 10, from_y: 20, to_x: 30, to_y: 20 };
+    const context = { sessionId: 'host-window' };
+
+    beforeEach(() => {
+      setPlatform('darwin');
+      mcpCallToolMock.mockResolvedValue({ content: [], structuredContent: { effect: 'confirmed' } });
+    });
+
+    it.each([
+      ['drag', drag],
+      ['drag', { ...drag, delivery_mode: 'background' }],
+      ['move_cursor', { ...target, x: 10, y: 20 }],
+    ] as const)('refuses %s before the driver can signal the host (%#)', async (name, args) => {
+      const revision = inputOwnership.agentDesktopInputRevision();
+      await expect(getComputerMcpDeps().callTool(name, args, context)).rejects.toMatchObject({
+        code: 'background_unavailable',
+        outcomeUnknown: false,
+      });
+      expect(mcpConnectMock).not.toHaveBeenCalled();
+      expect(mcpCallToolMock).not.toHaveBeenCalled();
+      expect(inputOwnership.agentDesktopInputRevision()).toBe(revision);
+    });
+
+    it('stops a batch at a drag that inherits the host PID without dispatching the next click', async () => {
+      const server = createComputerMcpServer(getComputerMcpDeps(), context);
+      try {
+        const result = await server.hostTools.call('run_steps', {
+          ...target,
+          steps: [
+            { tool: 'drag', args: { from_x: 10, from_y: 20, to_x: 30, to_y: 20 } },
+            { tool: 'click', args: { x: 30, y: 20 } },
+          ],
+        });
+        expect(result.isError).toBe(true);
+        const block = result.content[0];
+        if (block.type !== 'text') throw new Error('Expected a batch result');
+        expect(JSON.parse(block.text)).toMatchObject({
+          errorCode: 'background_unavailable',
+          outcome: { status: 'failed' },
+          data: { attempted: 1, succeeded: 0, stopped_at_step: 0 },
+        });
+        expect(mcpCallToolMock).not.toHaveBeenCalled();
+      } finally {
+        await server.hostTools.close();
+      }
+    });
+
+    it('preserves host window refusals across platform RPC without forwarding arbitrary errors', async () => {
+      const desktop = new EventEmitter();
+      const host = new EventEmitter();
+      const deps = getComputerMcpDeps();
+      const replies: string[] = [];
+      const executor = createHostPlatformRpc(Object.assign(desktop, {
+        send(data: string) { replies.push(data); host.emit('message', data); },
+        terminate() {},
+      }), {
+        assertCurrent() {},
+        async execute(operation) {
+          const { name, args } = operation as { name: 'drag' | 'click' | 'get_window_state' | 'list_windows'; args: Record<string, unknown> };
+          if (name === 'get_window_state') {
+            encodeComputerRpcError(Object.assign(new Error('private window detail'), { code: 'window_id_not_found' }));
+          }
+          if (name === 'list_windows') return { windows: [{ pid: 7, window_id: 99, is_on_screen: true }] };
+          if (name === 'click') {
+            encodeComputerRpcError(Object.assign(new Error('private detail'), { code: 'background_unavailable' }));
+          }
+          return deps.callTool(name, args, context).catch(encodeComputerRpcError);
+        },
+      });
+      const caller = createHostPlatformRpc(Object.assign(host, {
+        send(data: string) { desktop.emit('message', data); },
+        terminate() {},
+      }), { assertCurrent() {} });
+      const server = createComputerMcpServer({
+        ...deps,
+        describeDesktop: async () => ({ screen_locked: false }),
+        callTool: (name, args) => caller.call({ method: 'computer.call', name, args }).catch(decodeComputerRpcError),
+      }, context);
+      try {
+        const single = await server.hostTools.call('drag', drag);
+        const batch = await server.hostTools.call('run_steps', {
+          ...target,
+          steps: [
+            { tool: 'drag', args: { from_x: 10, from_y: 20, to_x: 30, to_y: 20 } },
+            { tool: 'click', args: { x: 10, y: 20 } },
+          ],
+        });
+        expect(single.isError).toBe(true);
+        expect(batch.isError).toBe(true);
+        const [one] = single.content;
+        const [many] = batch.content;
+        if (one.type !== 'text' || many.type !== 'text') throw new Error('Expected two refusals');
+        expect(JSON.parse(one.text)).toEqual({
+          ok: false,
+          errorCode: 'background_unavailable',
+          data: { message: expect.stringContaining('perform this gesture manually') },
+        });
+        expect(JSON.parse(many.text)).toMatchObject({
+          ok: false,
+          errorCode: 'background_unavailable',
+          outcome: { status: 'failed' },
+          data: { attempted: 1, succeeded: 0, stopped_at_step: 0 },
+        });
+        expect(replies).toHaveLength(2);
+        await expect(caller.call({ method: 'computer.call', name: 'click', args: target }).catch(decodeComputerRpcError))
+          .rejects.toMatchObject({ code: 'PLATFORM_OPERATION_FAILED', message: 'Platform operation failed' });
+        const gone = await server.hostTools.call('get_window_state', { pid: 7, window_id: 1, include_screenshot: false });
+        const block = gone.content[0];
+        if (block.type !== 'text') throw new Error('Expected window recovery');
+        expect(JSON.parse(block.text)).toMatchObject({
+          errorCode: 'window_id_not_found',
+          reason: 'window_gone',
+          data: { hint: expect.stringContaining('no longer exists') },
+          recovery: { discovery: { ok: true, data: { windows: [{ window_id: 99 }] } } },
+        });
+        expect(replies.join('')).not.toMatch(/private detail|private window detail|SIGUSR1/);
+        expect(mcpCallToolMock).not.toHaveBeenCalled();
+      } finally {
+        caller.close();
+        executor.close();
+        await server.hostTools.close();
+      }
+    });
+
+    it('does not let a legacy driver drop foreground mode on a host drag', async () => {
+      mcpListToolsMock.mockResolvedValue({ tools: [{
+        name: 'drag',
+        inputSchema: {
+          type: 'object',
+          properties: Object.fromEntries(Object.keys(drag).map(key => [key, {}])),
+          additionalProperties: false,
+        },
+      }] });
+      await expect(callComputerDriverTool('drag', { ...drag, delivery_mode: 'foreground' }, context))
+        .rejects.toMatchObject({ code: 'COMPUTER_DRIVER_INCOMPATIBLE' });
+      expect(mcpCallToolMock).not.toHaveBeenCalled();
+    });
+
+    it('keeps explicit foreground drag subject to the user input guard', async () => {
+      mcpListToolsMock.mockResolvedValue({ tools: [{
+        name: 'drag', inputSchema: { type: 'object', properties: { delivery_mode: {} } },
+      }] });
+      const args = { ...drag, delivery_mode: 'foreground' };
+      const idle = vi.spyOn(powerMonitor, 'getSystemIdleTime').mockReturnValue(0);
+      try {
+        await expect(callComputerDriverTool('drag', args, context)).rejects.toMatchObject({ code: 'USER_INPUT_ACTIVE' });
+        expect(mcpCallToolMock).not.toHaveBeenCalled();
+        idle.mockReturnValue(30);
+        await callComputerDriverTool('drag', args, context);
+        expect(mcpCallToolMock).toHaveBeenCalledTimes(1);
+        expect(mcpCallToolMock.mock.calls[0]![0]).toMatchObject({ name: 'drag', arguments: args });
+      } finally {
+        idle.mockRestore();
+      }
+    });
+
+    it('keeps background field edits and cursor overlay movement available after a refusal', async () => {
+      await expect(callComputerDriverTool('drag', drag, context)).rejects.toMatchObject({ code: 'background_unavailable' });
+      await callComputerDriverTool('set_value', { ...target, element_token: 's1:1', value: 'test' }, context);
+      await callComputerDriverTool('move_cursor', { x: 10, y: 20 }, context);
+      expect(mcpCallToolMock.mock.calls.map(([call]) => call.name)).toEqual([
+        'set_agent_cursor_motion', 'set_agent_cursor_style', 'set_value', 'move_cursor',
+      ]);
+    });
+
+    it.each(['linux', 'win32'] as const)('preserves host drag on %s', async platform => {
+      setPlatform(platform);
+      await callComputerDriverTool('drag', drag, context);
+      expect(mcpCallToolMock.mock.calls.filter(([call]) => call.name === 'drag')).toHaveLength(1);
+    });
+  });
+
   it('does not inject a delivery mode into a legacy driver that does not advertise it', async () => {
     setPlatform('darwin');
     const args = { pid: 1, window_id: 2, from_x: 1, from_y: 1, to_x: 5, to_y: 5 };
@@ -2027,6 +2203,31 @@ describe('computer mcp integration', () => {
       ).rejects.toMatchObject({ code: 'APP_NOT_INSTALLED' });
     },
   );
+
+  it('names a missing Windows app APP_NOT_INSTALLED', async () => {
+    mcpCallToolMock.mockResolvedValue({
+      isError: true,
+      content: [{ type: 'text', text: 'App "Example" was not found in shell:AppsFolder or by Windows PATH/association lookup: 系统找不到指定的文件。 (0x80070002)' }],
+      structuredContent: { error: 'tool_invocation_failed' },
+    });
+    await expect(
+      callComputerDriverTool('launch_app', { name: 'Example' }, { sessionId: 'app-error-windows' }),
+    ).rejects.toMatchObject({ code: 'APP_NOT_INSTALLED' });
+  });
+
+  it.each([
+    ['No window with window_id 1442374 exists. Call `list_windows({"pid": 46732})` for candidates.', 'window_id_not_found'],
+    ['Last error: No window with window_id 1442374 exists.', 'tool_invocation_failed'],
+  ])('names only a closed Windows target window_id_not_found: %s', async (text, code) => {
+    mcpCallToolMock.mockResolvedValue({
+      isError: true,
+      content: [{ type: 'text', text }],
+      structuredContent: { error: 'tool_invocation_failed' },
+    });
+    await expect(
+      callComputerDriverTool('get_window_state', { pid: 46732, window_id: 1442374 }, { sessionId: 'closed-window' }),
+    ).rejects.toMatchObject({ code });
+  });
 
   it('keeps other snake_case driver codes instead of the generic code', async () => {
     mcpCallToolMock.mockResolvedValue({

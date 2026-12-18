@@ -150,7 +150,9 @@ async function authorize(ports: Ports, entry: Entry, check: () => void): Promise
   const key = provider.source === 'user' ? storedCustomProviderId(id) : id;
   const result = await runWindowProviderLogin(config.oauth, { id: key, name: provider.name }, descriptor,
     { check, open, device, beforeCommit }, signal);
-  return result.ok ? { ok: true } : { ok: false, reason: 'login_cancelled' };
+  if (result.ok) return { ok: true };
+  const cancelled = !result.reason || result.reason === 'login_cancelled';
+  return { ok: false, reason: cancelled ? 'login_cancelled' : 'login_failed' };
 }
 
 function clearSubscriptionCache(id: string, check: () => void) {

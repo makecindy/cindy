@@ -81,6 +81,11 @@ export const WAVE4_GROUP_ROOMS_IPC: readonly HostIpcEntry[] = [
     result: result({ reactors: array(object({ ...member, isSelf: flag })) }),
   },
   {
+    ...read, channel: 'maker:chat-server:reactors-page',
+    params: [object({ ...message, emoji: { ...text, nonBlank: true, maxLength: 128 } })],
+    result: result({ reactors: array(object({ ...member, isSelf: flag })) }),
+  },
+  {
     ...read, channel: 'maker:chat-server:readers',
     params: [object(message)],
     result: result({ readers: object({ messageId: id, eligibleCount: integer, readCount: integer, listed: flag,

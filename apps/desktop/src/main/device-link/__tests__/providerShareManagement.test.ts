@@ -252,6 +252,20 @@ function executeMemberCommand(entry: 'local' | 'same-account', command: Provider
   }
 }
 
+it('leaves only received catalogs to the attached Host and retains the desktop management writer', () => {
+  const handle = vi.mocked(ipcMain.handle);
+  handle.mockClear();
+  registerProviderShareIpc({ hostClientMode: true });
+  const attached = handle.mock.calls.map(([channel]) => channel);
+  expect(attached).not.toContain(PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL);
+  expect(attached).toContain('provider-share:command');
+  handle.mockClear();
+  registerProviderShareIpc();
+  const local = handle.mock.calls.map(([channel]) => channel);
+  expect(local.filter(channel => channel === PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL)).toHaveLength(1);
+  expect(local.filter(channel => channel !== PROVIDER_SHARE_RECEIVED_CATALOGS_CHANNEL)).toEqual(attached);
+});
+
 it('persists private received notes in the requesting account and rejects stale IPC owners', async () => {
   state.noteRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-received-note-'));
   try {

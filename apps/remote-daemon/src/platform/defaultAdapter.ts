@@ -1,3 +1,4 @@
+import { createWindowsClipboard } from './windowsClipboard.js';
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -297,6 +298,7 @@ export function createDefaultPlatformAdapter(
     },
   });
 
+  const clipboardBinary = platform === 'win32' && !options.onInput ? nativeInput.getBinaryPath() : null;
   return {
     platform,
     ...(platform === 'win32'
@@ -311,6 +313,12 @@ export function createDefaultPlatformAdapter(
     ...(platform === 'win32' && WINDOWS_STANDBY_PRIVACY_SCREEN_ENABLED
       ? { privacy: new WindowsSessionPrivacy(() => nativeInput.getBinaryPath()) }
       : {}),
+    ...(clipboardBinary ? {
+      clipboard: createWindowsClipboard(
+        clipboardBinary, events => nativeInput.inject(events), undefined, undefined, undefined,
+        options.logsDir ? createWindowsDiagnosticLog(options.logsDir, 'clipboard') : undefined,
+      ),
+    } : {}),
     canCapture: async () => {
       if (platform === 'darwin') {
         const binary = resolveMacCapture();

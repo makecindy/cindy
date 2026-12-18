@@ -156,6 +156,8 @@
     "remoteStopUnreachable": "リモートのパソコンが現在応答していないため、バックグラウンドタスクを停止できませんでした。しばらくしてからもう一度お試しください"
   },
   "renderer": {
+    "sourcePeer": "{{name}} さんの Cindy から",
+    "sourcePeerUnnamed": "Cindy メッセージ",
     "sourceLocalApp": "ローカルアプリ「{{name}}」から送信",
     "sourceLocalAppId": "アプリ ID：{{id}}",
     "failedSamplingAttempt": "この返信は完了しませんでした。内容は参考情報としてご覧ください。",
