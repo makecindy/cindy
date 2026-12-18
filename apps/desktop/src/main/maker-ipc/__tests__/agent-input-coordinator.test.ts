@@ -26267,6 +26267,122 @@ describe('queue message hold (single message)', () => {
     expect(queuedIds(h, sid)).toEqual(['urgent-stopped', 'a']);
     expect(h.coordinator.getProjection(sid).queuePaused).toBe(true);
   });
+
+  it('restores the unpaused message behind a paused head after a pre-dispatch Stop', async () => {
+    const { h, sid } = await withQueued(['held', 'next']);
+    h.coordinator.hold(sid, 'held');
+    const lookupStarted = deferred<void>();
+    const lookup = deferred<string | undefined>();
+    h.getSdkSessionId.mockImplementationOnce(async () => {
+      lookupStarted.resolve();
+      return lookup.promise;
+    });
+
+    finishTurn(h, sid);
+    await lookupStarted.promise;
+    expect(queuedIds(h, sid)).toEqual(['held']);
+
+    h.coordinator.stop(sid, { keepQueue: true, pauseQueue: true });
+    lookup.resolve('sdk-session');
+    await flush();
+
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    expect(queuedIds(h, sid)).toEqual(['held', 'next']);
+    expect(heldIds(h, sid)).toEqual(['held']);
+    expect(h.coordinator.getProjection(sid).queuePaused).toBe(true);
+
+    h.coordinator.releaseHold(sid, 'held');
+    await flush();
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    expect(queuedIds(h, sid)).toEqual(['held', 'next']);
+
+    h.coordinator.resume(sid);
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(1);
+    expect(h.sendToAgent.mock.calls[0]![3].persistUserMessage?.clientId).toBe('held');
+    expect(queuedIds(h, sid)).toEqual(['next']);
+
+    h.setRunning(false);
+    h.coordinator.onTurnEvent(sid, 'done');
+    await flush();
+    expect(h.sendToAgent).toHaveBeenCalledTimes(2);
+    expect(h.sendToAgent.mock.calls[1]![3].persistUserMessage?.clientId).toBe('next');
+  });
+
+  it('restores batch rows around a paused row in their original positions after a pre-dispatch Stop', async () => {
+    const h = createHarness();
+    const sid = 'hold-batch-pre-dispatch-stop';
+    await h.coordinator.ensureQueueRestored(sid);
+    h.setRunning(true);
+    for (const id of ['a', 'held', 'c', 'd']) h.coordinator.enqueue(sid, makeSessionBatchItem(id));
+    await flush();
+    h.coordinator.hold(sid, 'held');
+    const lookupStarted = deferred<void>();
+    const lookup = deferred<string | undefined>();
+    h.getSdkSessionId.mockImplementationOnce(async () => {
+      lookupStarted.resolve();
+      return lookup.promise;
+    });
+
+    finishTurn(h, sid);
+    await lookupStarted.promise;
+    expect(queuedIds(h, sid)).toEqual(['held']);
+
+    h.coordinator.stop(sid, { keepQueue: true, pauseQueue: true });
+    lookup.resolve('sdk-session');
+    await flush();
+
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    expect(queuedIds(h, sid)).toEqual(['a', 'held', 'c', 'd']);
+    expect(heldIds(h, sid)).toEqual(['held']);
+  });
+
+  it('restores a failed unpaused dispatch behind the paused row that preceded it', async () => {
+    const { h, sid } = await withQueued(['held', 'next']);
+    h.coordinator.hold(sid, 'held');
+    h.sendToAgent.mockResolvedValueOnce(hostSendFailure('SEND_FAILED', 'rejected before dispatch'));
+
+    finishTurn(h, sid);
+    await flush();
+
+    expect(h.sendToAgent).toHaveBeenCalledOnce();
+    expect(queuedIds(h, sid)).toEqual(['held', 'next']);
+    expect(heldIds(h, sid)).toEqual(['held']);
+    expect(h.coordinator.getProjection(sid).recovery).toEqual({ kind: 'queue-head', clientId: 'next' });
+  });
+
+  it('restores an unpaused dispatch behind the paused row when the session closes before dispatch', async () => {
+    const { h, sid } = await withQueued(['held', 'next']);
+    h.coordinator.hold(sid, 'held');
+    const lookupStarted = deferred<void>();
+    const lookup = deferred<string | undefined>();
+    h.getSdkSessionId.mockImplementationOnce(async () => {
+      lookupStarted.resolve();
+      return lookup.promise;
+    });
+
+    finishTurn(h, sid);
+    await lookupStarted.promise;
+    h.coordinator.onSessionClosed(sid);
+    lookup.resolve('sdk-session');
+    await flush();
+
+    expect(h.sendToAgent).not.toHaveBeenCalled();
+    expect(queuedIds(h, sid)).toEqual(['held', 'next']);
+    expect(heldIds(h, sid)).toEqual(['held']);
+  });
+
+  it('restores an unpaused dispatch behind the paused row after a SESSION_RUNNING race', async () => {
+    const { h, sid } = await withQueued(['held', 'next']);
+    h.coordinator.hold(sid, 'held');
+    h.sendToAgent.mockRejectedValueOnce(sessionRunningError());
+
+    finishTurn(h, sid);
+    await flush();
+
+    expect(queuedIds(h, sid)).toEqual(['held', 'next']);
+    expect(heldIds(h, sid)).toEqual(['held']);
+  });
 });
 
 describe('tail recovery', () => {
