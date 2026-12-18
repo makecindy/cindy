@@ -41,6 +41,7 @@ export function createCompanionPiModelRequestControlResolver(deps: {
     return deps.readCompanionPayloadTargets(sessionId, signal).then((companionTargets) => {
       if (signal?.aborted || !companionTargets.length) return undefined;
       const control = deps.control();
+      const turnBudget = control.turnBudget();
       const payloadRunner = createModelRequestPayloadRunner({
         control: () => control,
         readSettings: deps.readTaskSettings,
@@ -59,9 +60,9 @@ export function createCompanionPiModelRequestControlResolver(deps: {
           failure: input.failure,
           signal,
           requestBudget: control.requestBudget(),
+          turnBudget,
           companionPayloadTargets: companionTargets,
           explicitTaskSelection: true,
-          independentTurnBudget: true,
         });
         return mapPayloadOutcome(outcome, input.request);
       };

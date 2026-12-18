@@ -65,6 +65,7 @@ export interface ModelRequestPayloadRunInput {
   onCompanionRewrite?(isCurrent: () => Promise<boolean>): void;
   signal?: AbortSignal;
   requestBudget?: ReturnType<ReturnType<typeof createRuntimePluginControl>['requestBudget']>;
+  turnBudget?: ReturnType<ReturnType<typeof createRuntimePluginControl>['turnBudget']>;
 }
 
 export type ModelRequestPayloadRunResult =
@@ -334,6 +335,7 @@ export function createModelRequestPayloadRunner(deps: ModelRequestPayloadRunnerD
         companionPayloadTargets,
         explicitTaskSelection: input.explicitTaskSelection,
         independentTurnBudget: input.independentTurnBudget,
+        turnBudget: input.turnBudget,
         onCompanionRewrite: onCompanionRewrite && (check => onCompanionRewrite(async () => {
           try {
             return await check();
