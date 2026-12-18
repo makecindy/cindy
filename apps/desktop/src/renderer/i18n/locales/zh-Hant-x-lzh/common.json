@@ -9981,8 +9981,6 @@
         "updateAll": "盡更新",
         "ignoreRound": "此輪略之",
         "updateAttention": "法器更新須確認",
-        "updateAttentionView": "查看",
-        "updateAttentionDismiss": "關閉提示",
         "updateTo": "更新至 v{{version}}",
         "updateAria": "將 {{name}} 更新至 v{{version}}",
         "createWithCindy": "請 Cindy 造之",

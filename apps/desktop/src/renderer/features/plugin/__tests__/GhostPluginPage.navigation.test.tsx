@@ -23,7 +23,9 @@ import { getDataOwnerGeneration, setDataOwnerGeneration } from '@/contexts/dataO
 import { marketItemSummary } from '../lib/marketDetailCache';
 import { __resetPluginInstallProgressForTest } from '../lib/pluginInstallProgress';
 import { pluginCatalogMemory, pluginCatalogOwnerKey, readLocalPluginSnapshot, resetPluginCatalogMemoryForTest } from '../lib/pluginCatalogMemory';
-import { isPluginInstalledTabVisible, setPluginInstalledTabVisible } from '../lib/pluginInstalledTab';
+import { __testing as updateAttentionTesting } from '../lib/pluginUpdateAttentionStore';
+import { ignoredUpdateAttentionStorageKey, pluginUpdateAttentionBatchKey } from '../../../../shared/pluginUpdateAttention';
+import { ignoredRoundStorageKey } from '../lib/updateAllModel';
 import { NEW_MAKER_DRAFT_KEY } from '@/features/cc-agent/newMakerDraftKeys';
 import { clearDraft, getDraft, plainTextToTiptapDoc, saveDraft } from '@/lib/composerDraftStore';
 import { leadingSlashInvocation, loadAllCommands, rewriteAgentSkillInvocationForDispatch } from '@/lib/slashCommands';
@@ -179,6 +181,8 @@ const listAgentSkills = vi.fn();
 
 beforeEach(() => {
   resetPluginCatalogMemoryForTest();
+  updateAttentionTesting.reset();
+  localStorage.clear();
   auth.dataOwnerGeneration += 1;
   detailRenders.mockClear();
   readmeRenders.mockClear();
@@ -239,6 +243,7 @@ beforeEach(() => {
         unavailableCustomSourceNames: [],
       }),
       detail: loadDetail,
+      listUpdateAttention: vi.fn(async () => []),
       onUpdateConsentHoldsChanged: () => () => {},
     },
     setApplicationMenuLocale: async () => {},
@@ -345,133 +350,50 @@ it('switches a remembered remote catalog to the exact local plugin settings', as
   }
 });
 
-it('consumes installed-tab navigation state so selecting another computer is not forced back to local', async () => {
-  catalog.useRealScope = true;
-  auth.isAuthenticated = true;
-  const previousOwner = getDataOwnerGeneration();
-  setDataOwnerGeneration(auth.dataOwnerId);
-  function EntryControl() {
-    const { device, selectDevice } = useCatalogDevice();
-    const navigate = useNavigate();
-    const { state } = useLocation();
-    return <>
-      <button onClick={() => selectDevice({ deviceId: 'remote-computer', name: 'Remote Computer' })}>Select remote computer</button>
-      <button onClick={() => navigate('/plugins', { state: { pluginCatalogTab: 'installed' } })}>Open installed from banner</button>
-      <output aria-label="active catalog scope">{device?.name ?? 'Local computer'}</output>
-      <output aria-label="nav tab state">{String((state as { pluginCatalogTab?: string } | null)?.pluginCatalogTab ?? '')}</output>
-    </>;
-  }
-  function WithPage() {
-    const { pathname } = useLocation();
-    return pathname === '/plugins' ? <GhostPluginPage /> : null;
-  }
-  const previousDeviceLink = window.electronAPI.deviceLink;
-  window.electronAPI.deviceLink = {
-    ...(previousDeviceLink ?? {}),
-    onRemotePush: () => () => undefined,
-  } as typeof window.electronAPI.deviceLink;
-  try {
-    render(<MemoryRouter initialEntries={['/new']}><EntryControl /><WithPage /></MemoryRouter>);
-    fireEvent.click(screen.getByRole('button', { name: 'Select remote computer' }));
-    expect(screen.getByLabelText('active catalog scope').textContent).toBe('Remote Computer');
-    fireEvent.click(screen.getByRole('button', { name: 'Open installed from banner' }));
-    await waitFor(() => {
-      expect(screen.getByLabelText('active catalog scope').textContent).toBe('Local computer');
-      expect(screen.getByLabelText('nav tab state').textContent).toBe('');
-    });
-    fireEvent.click(screen.getByRole('button', { name: 'Select remote computer' }));
-    await waitFor(() => {
-      expect(screen.getByLabelText('active catalog scope').textContent).toBe('Remote Computer');
-    });
-  } finally {
-    window.electronAPI.deviceLink = previousDeviceLink;
-    setDataOwnerGeneration(previousOwner.dataOwnerId, previousOwner.generation);
-  }
-});
-
-it('clears installed-tab visibility when embedded plugin page becomes inactive', async () => {
-  setPluginInstalledTabVisible(false);
-  const view = render(
-    <MemoryRouter initialEntries={['/plugins']}>
-      <GhostPluginPage embedded active />
-    </MemoryRouter>,
-  );
-  await waitFor(() => expect(isPluginInstalledTabVisible()).toBe(true));
-  view.rerender(
-    <MemoryRouter initialEntries={['/plugins']}>
-      <GhostPluginPage embedded active={false} />
-    </MemoryRouter>,
-  );
-  await waitFor(() => expect(isPluginInstalledTabVisible()).toBe(false));
-  view.rerender(
-    <MemoryRouter initialEntries={['/plugins']}>
-      <GhostPluginPage embedded active />
-    </MemoryRouter>,
-  );
-  await waitFor(() => expect(isPluginInstalledTabVisible()).toBe(true));
-});
-
-it('invalidates an in-flight market detail request when opening installed plugins from the banner', async () => {
-  let resolveDetail!: (value: PluginMarketDetail) => void;
-  const pendingDetail = new Promise<PluginMarketDetail>((resolve) => {
-    resolveDetail = resolve;
+it('re-shows the installed update bar for pending confirmation holds and persists ignored attention on ignore-round', async () => {
+  const hold = {
+    source: 'server' as const,
+    pluginId: detail.pluginId,
+    releaseKey: 'release-2',
+    contentKey: 'release-2',
+  };
+  const installed: InstalledGhost[] = [{
+    manifest: { ...detail.manifest, id: detail.manifest.id, name: detail.name, version: '0.9.0' },
+    dir: path.join('plugins', detail.ghostId),
+    namespace: null,
+    namespaceState: 'confirmed',
+    enabled: true,
+    publishingSource: { kind: 'public-market', pluginId: detail.pluginId },
+    approval: { state: 'approved', revision: 'old-rev' },
+  }];
+  const updatableMarketItem = {
+    ...detail,
+    namespace: null,
+    version: '1.0.0',
+    installState: 'update-available' as const,
+    updateRequiresConsent: true as const,
+  };
+  window.electronAPI.ghosts.listSync = () => ({ ghosts: installed });
+  window.electronAPI.pluginMarket.snapshot = async () => ({
+    items: [updatableMarketItem],
+    unavailableReason: null,
+    customSourceNames: [],
+    unavailableCustomSourceNames: [],
   });
-  loadDetail.mockImplementationOnce(() => pendingDetail);
-  function BannerTrigger() {
-    const navigate = useNavigate();
-    return (
-      <button onClick={() => navigate('/plugins', { state: { pluginCatalogTab: 'installed' } })}>
-        View installed from banner
-      </button>
-    );
-  }
-  render(
-    <MemoryRouter initialEntries={['/plugins']}>
-      <BannerTrigger />
-      <GhostPluginPage />
-    </MemoryRouter>,
-  );
-  fireEvent.click(screen.getByRole('tab', { name: /settings.ghosts.page.marketSection/ }));
-  const card = await screen.findByRole('button', { name: detail.name });
-  fireEvent.click(card);
-  await waitFor(() => expect(loadDetail).toHaveBeenCalledTimes(1));
+  window.electronAPI.pluginMarket.listUpdateAttention = vi.fn(async () => [hold]);
 
-  fireEvent.click(screen.getByRole('button', { name: 'View installed from banner' }));
-  await waitFor(() => expect(isPluginInstalledTabVisible()).toBe(true));
+  const ordinaryKey = ignoredRoundStorageKey(auth.mode, auth.dataOwnerId);
+  localStorage.setItem(ordinaryKey, `${detail.pluginId}@1.0.0`);
 
-  await act(async () => {
-    resolveDetail(detail);
-    await pendingDetail;
-  });
-  expect(isPluginInstalledTabVisible()).toBe(true);
-  expect(screen.queryByRole('button', { name: 'settings.ghosts.detail.backToList' })).toBeNull();
-});
+  render(<MemoryRouter initialEntries={['/plugins']}><GhostPluginPage /></MemoryRouter>);
 
-it('clears search query when opening installed plugins from the banner', async () => {
-  function BannerTrigger() {
-    const navigate = useNavigate();
-    return (
-      <button onClick={() => navigate('/plugins', { state: { pluginCatalogTab: 'installed' } })}>
-        View installed clearing search
-      </button>
-    );
-  }
-  render(
-    <MemoryRouter initialEntries={['/plugins']}>
-      <BannerTrigger />
-      <GhostPluginPage />
-    </MemoryRouter>,
-  );
-  fireEvent.click(screen.getByRole('tab', { name: /settings.ghosts.page.marketSection/ }));
-  fireEvent.click(screen.getByRole('button', { name: 'settings.ghosts.page.search' }));
-  const searchInput = await screen.findByLabelText('settings.ghosts.page.search', { selector: 'input' }) as HTMLInputElement;
-  fireEvent.change(searchInput, { target: { value: 'nonexistent-filter' } });
-  expect(searchInput.value).toBe('nonexistent-filter');
+  const ignoreButton = await screen.findByRole('button', { name: 'settings.ghosts.page.ignoreRound' });
+  fireEvent.click(ignoreButton);
 
-  fireEvent.click(screen.getByRole('button', { name: 'View installed clearing search' }));
+  const attentionKey = ignoredUpdateAttentionStorageKey(auth.mode, auth.dataOwnerId);
+  expect(localStorage.getItem(attentionKey)).toBe(pluginUpdateAttentionBatchKey([hold]));
   await waitFor(() => {
-    expect(isPluginInstalledTabVisible()).toBe(true);
-    expect(searchInput.value).toBe('');
+    expect(screen.queryByRole('button', { name: 'settings.ghosts.page.ignoreRound' })).toBeNull();
   });
 });
 

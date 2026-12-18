@@ -10043,8 +10043,6 @@
         "updateAll": "Alle aktualisieren",
         "ignoreRound": "Diese Runde überspringen",
         "updateAttention": "Plugin-Update muss bestätigt werden",
-        "updateAttentionView": "Ansehen",
-        "updateAttentionDismiss": "Schließen",
         "updateTo": "Auf v{{version}} aktualisieren",
         "updateAria": "{{name}} auf v{{version}} aktualisieren",
         "createWithCindy": "Mit Cindy erstellen",

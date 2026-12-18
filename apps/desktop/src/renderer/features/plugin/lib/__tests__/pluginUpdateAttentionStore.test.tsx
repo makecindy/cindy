@@ -1,0 +1,172 @@
+// @vitest-environment jsdom
+
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { PluginUpdateAttentionHold } from '../../../../../shared/pluginUpdateAttention';
+import {
+  __testing as attentionTesting,
+  ignorePluginUpdateAttention,
+  usePluginUpdateAttention,
+} from '../pluginUpdateAttentionStore';
+
+const authState = vi.hoisted(() => ({
+  mode: 'local' as 'signed-out' | 'local' | 'cloud',
+  dataOwnerId: 'owner-a' as string | null,
+  dataOwnerGeneration: 1,
+}));
+const windowFlags = vi.hoisted(() => ({
+  secondary: false,
+  sidebar: false,
+}));
+
+vi.mock('@/contexts/AuthContext', () => ({ useAuth: () => authState }));
+vi.mock('@/lib/secondaryWindow', () => ({ isSecondaryWindow: () => windowFlags.secondary }));
+vi.mock('@/lib/sidebarWindow', () => ({ isSidebarWindow: () => windowFlags.sidebar }));
+
+const holdA: PluginUpdateAttentionHold = {
+  source: 'server',
+  pluginId: 'plugin-a',
+  releaseKey: 'release-2',
+  contentKey: 'release-2',
+};
+
+const holdB: PluginUpdateAttentionHold = {
+  source: 'server',
+  pluginId: 'plugin-b',
+  releaseKey: 'release-1',
+  contentKey: 'release-1',
+};
+
+function AttentionProbe({ enabled = true }: { enabled?: boolean }) {
+  const active = usePluginUpdateAttention(enabled);
+  return <output data-testid="attention">{active ? 'on' : 'off'}</output>;
+}
+
+describe('pluginUpdateAttentionStore', () => {
+  let holds: PluginUpdateAttentionHold[];
+  let listeners: Set<() => void>;
+  let listUpdateAttention: ReturnType<typeof vi.fn<() => Promise<PluginUpdateAttentionHold[]>>>;
+  let onUpdateConsentHoldsChanged: ReturnType<typeof vi.fn<(cb: () => void) => () => void>>;
+
+  beforeEach(() => {
+    localStorage.clear();
+    attentionTesting.reset();
+    authState.mode = 'local';
+    authState.dataOwnerId = 'owner-a';
+    authState.dataOwnerGeneration = 1;
+    windowFlags.secondary = false;
+    windowFlags.sidebar = false;
+    holds = [holdA];
+    listeners = new Set();
+    listUpdateAttention = vi.fn(async () => holds);
+    onUpdateConsentHoldsChanged = vi.fn((cb: () => void) => {
+      listeners.add(cb);
+      return () => {
+        listeners.delete(cb);
+      };
+    });
+    vi.stubGlobal('electronAPI', {
+      pluginMarket: {
+        listUpdateAttention,
+        onUpdateConsentHoldsChanged,
+      },
+    });
+  });
+
+  afterEach(() => {
+    cleanup();
+    attentionTesting.reset();
+    vi.unstubAllGlobals();
+  });
+
+  it('persists ignored batches per account across restarts and re-shows on new holds', async () => {
+    const first = render(<AttentionProbe />);
+    await waitFor(() => expect(screen.getByTestId('attention').textContent).toBe('on'));
+
+    act(() => {
+      ignorePluginUpdateAttention('local', 'owner-a', 1);
+    });
+    expect(screen.getByTestId('attention').textContent).toBe('off');
+
+    first.unmount();
+    attentionTesting.reset();
+
+    render(<AttentionProbe />);
+    await waitFor(() => expect(listUpdateAttention).toHaveBeenCalledTimes(2));
+    expect(screen.getByTestId('attention').textContent).toBe('off');
+
+    holds = [holdA, holdB];
+    await act(async () => {
+      listeners.forEach((listener) => listener());
+    });
+    await waitFor(() => expect(screen.getByTestId('attention').textContent).toBe('on'));
+  });
+
+  it('isolates ignored batches across accounts and hides stale holds during owner transitions', async () => {
+    let resolveNext!: (value: PluginUpdateAttentionHold[]) => void;
+    const view = render(<AttentionProbe />);
+    await waitFor(() => expect(screen.getByTestId('attention').textContent).toBe('on'));
+
+    act(() => {
+      ignorePluginUpdateAttention('local', 'owner-a', 1);
+    });
+    expect(screen.getByTestId('attention').textContent).toBe('off');
+
+    listUpdateAttention.mockImplementationOnce(() => new Promise((resolve) => {
+      resolveNext = resolve;
+    }));
+    authState.mode = 'cloud';
+    authState.dataOwnerId = 'owner-b';
+    authState.dataOwnerGeneration = 2;
+    view.rerender(<AttentionProbe />);
+    expect(screen.getByTestId('attention').textContent).toBe('off');
+
+    await act(async () => {
+      resolveNext([holdA]);
+    });
+    expect(screen.getByTestId('attention').textContent).toBe('on');
+  });
+
+  it('skips IPC reads and subscriptions in secondary windows, sidebar windows, and disabled callers', () => {
+    windowFlags.secondary = true;
+    const secondary = render(<AttentionProbe />);
+    expect(screen.getByTestId('attention').textContent).toBe('off');
+    expect(listUpdateAttention).not.toHaveBeenCalled();
+    expect(onUpdateConsentHoldsChanged).not.toHaveBeenCalled();
+    secondary.unmount();
+
+    windowFlags.secondary = false;
+    windowFlags.sidebar = true;
+    const sidebar = render(<AttentionProbe />);
+    expect(screen.getByTestId('attention').textContent).toBe('off');
+    expect(listUpdateAttention).not.toHaveBeenCalled();
+    expect(onUpdateConsentHoldsChanged).not.toHaveBeenCalled();
+    sidebar.unmount();
+
+    windowFlags.sidebar = false;
+    render(<AttentionProbe enabled={false} />);
+    expect(screen.getByTestId('attention').textContent).toBe('off');
+    expect(listUpdateAttention).not.toHaveBeenCalled();
+    expect(onUpdateConsentHoldsChanged).not.toHaveBeenCalled();
+  });
+
+  it('falls back to in-memory ignore when localStorage rejects writes', async () => {
+    render(<AttentionProbe />);
+    await waitFor(() => expect(screen.getByTestId('attention').textContent).toBe('on'));
+    const setItem = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('quota exceeded');
+    });
+    const getItem = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new Error('storage disabled');
+    });
+    try {
+      act(() => {
+        ignorePluginUpdateAttention('local', 'owner-a', 1);
+      });
+      expect(screen.getByTestId('attention').textContent).toBe('off');
+    } finally {
+      setItem.mockRestore();
+      getItem.mockRestore();
+    }
+  });
+});

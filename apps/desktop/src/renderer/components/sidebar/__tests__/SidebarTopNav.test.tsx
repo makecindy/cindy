@@ -11,6 +11,10 @@ import {
   getSidebarNavigationPrefs,
   setSidebarNavigationPrefs,
 } from '../sidebarNavigationPrefs';
+import {
+  __testing as updateAttentionTesting,
+  ignorePluginUpdateAttention,
+} from '@/features/plugin/lib/pluginUpdateAttentionStore';
 
 const OWNER = 'owner-1';
 const searchMock = vi.hoisted(() => ({ query: '', lockedProjectKey: null as string | null }));
@@ -82,7 +86,9 @@ beforeEach(() => {
   unreadMock.ordinary = false;
   reviewMock.updates = [];
   localStorage.removeItem('sidebar-navigation:apps:v1');
+  localStorage.removeItem(`cindy.pluginUpdates.ignoredAttention.local.${OWNER}`);
   navigationTesting.resetArrivals();
+  updateAttentionTesting.reset();
   setSidebarNavigationPrefs(OWNER, {
     order: ['automations', 'plugins', 'search'],
     visible: ['automations', 'plugins', 'search'],
@@ -997,4 +1003,132 @@ it('does not re-run first-run migration or re-pin a plugin when the user uncheck
   expect(getSidebarNavigationPrefs(OWNER).appsAtTop).toEqual([]);
   expect(JSON.parse(localStorage.getItem(`sidebar-navigation:v2.owner.${OWNER}`)!)).toEqual({});
   expect(localStorage.getItem('sidebar-navigation:apps:v1')).toBeNull();
+});
+
+describe('Plugin update confirmation attention across sidebar placements', () => {
+  const hold = {
+    source: 'server' as const,
+    pluginId: 'plugin-a',
+    releaseKey: 'release-2',
+    contentKey: 'release-2',
+  };
+
+  function mockPluginUpdateAttention(initialHolds = [hold]) {
+    let current = initialHolds;
+    const listeners = new Set<() => void>();
+    vi.stubGlobal('electronAPI', {
+      pluginMarket: {
+        listUpdateAttention: vi.fn(async () => current),
+        onUpdateConsentHoldsChanged: vi.fn((cb: () => void) => {
+          listeners.add(cb);
+          return () => {
+            listeners.delete(cb);
+          };
+        }),
+      },
+    });
+    return {
+      setHolds(next: typeof initialHolds) {
+        current = next;
+        listeners.forEach((listener) => listener());
+      },
+    };
+  }
+
+  function findDot(element: HTMLElement, tone: string) {
+    return Array.from(element.querySelectorAll('span')).find((span) =>
+      span.className.includes(`--card-status-${tone}`),
+    );
+  }
+
+  it.each(['row', 'rail'] as const)(
+    'shows an awaiting dot with confirmation tooltip in %s and clears it when ignored',
+    async (placement) => {
+      mockPluginUpdateAttention([hold]);
+      const ui = () => (
+        <MainViewHistoryProvider>
+          <SidebarTestRouter initialEntries={['/cc-agent/session-1']}>
+            {placement === 'rail'
+              ? <SidebarRailNavigation renderSearch={() => null} />
+              : <SidebarTopNav />}
+          </SidebarTestRouter>
+        </MainViewHistoryProvider>
+      );
+      render(ui());
+      const pluginsButton = () => screen.getByRole('button', { name: 'sidebar.tabs.plugins' });
+      await waitFor(() => expect(findDot(pluginsButton(), 'awaiting')).toBeTruthy());
+
+      fireEvent.keyDown(document, { key: 'Tab' });
+      fireEvent.focus(pluginsButton());
+      await waitFor(() => {
+        expect(screen.getByRole('tooltip').textContent).toBe('settings.ghosts.page.updateAttention');
+      });
+
+      act(() => {
+        ignorePluginUpdateAttention('local', OWNER, 0);
+      });
+      await waitFor(() => expect(findDot(pluginsButton(), 'awaiting')).toBeUndefined());
+    },
+  );
+
+  it('keeps error tone above plugin update confirmation awaiting tone', async () => {
+    mockPluginUpdateAttention([hold]);
+    reviewMock.updates = [{ unread: true, status: 'rejected' }];
+    render(
+      <MainViewHistoryProvider>
+        <SidebarTestRouter initialEntries={['/cc-agent/session-1']}>
+          <SidebarTopNav />
+        </SidebarTestRouter>
+      </MainViewHistoryProvider>,
+    );
+    const pluginsButton = () => screen.getByRole('button', { name: 'sidebar.tabs.plugins' });
+    await waitFor(() => expect(findDot(pluginsButton(), 'error')).toBeTruthy());
+    expect(findDot(pluginsButton(), 'awaiting')).toBeUndefined();
+  });
+
+  it.each(['expanded', 'rail'] as const)(
+    'bubbles awaiting dot to More in %s when plugins is hidden and prioritizes unseen arrivals without stacking',
+    async (variant) => {
+      mockPluginUpdateAttention([hold]);
+      setSidebarNavigationPrefs(OWNER, {
+        order: ['automations', 'plugins', 'search'],
+        visible: ['automations', 'search'],
+      });
+      const ui = () => (
+        <MainViewHistoryProvider>
+          <SidebarTestRouter initialEntries={['/cc-agent/session-1']}>
+            {variant === 'rail'
+              ? <SidebarRailNavigation renderSearch={() => null} />
+              : <SidebarTopNav />}
+          </SidebarTestRouter>
+        </MainViewHistoryProvider>
+      );
+      const view = render(ui());
+      const moreButton = () => screen.getByRole('button', { name: 'sidebar.navigation.more' });
+      await waitFor(() => expect(findDot(moreButton(), 'awaiting')).toBeTruthy());
+
+      fireEvent.keyDown(document, { key: 'Tab' });
+      fireEvent.focus(moreButton());
+      await waitFor(() => {
+        expect(screen.getByRole('tooltip').textContent).toBe('settings.ghosts.page.updateAttention');
+      });
+
+      fireEvent.pointerDown(moreButton(), { button: 0, ctrlKey: false });
+      const pluginsMenuItem = screen.getByRole('menuitem', { name: 'sidebar.tabs.plugins' });
+      expect(findDot(pluginsMenuItem, 'awaiting')).toBeTruthy();
+
+      seedKnownPlugins([]);
+      mainViewsMock.sidebarVisible = [SITES];
+      view.rerender(ui());
+      const moreWithNew = await screen.findByRole('button', {
+        name: 'sidebar.navigation.more · sidebar.navigation.new',
+      });
+      expect(findDot(moreWithNew, 'awaiting')).toBeUndefined();
+      if (variant === 'expanded') {
+        expect(moreWithNew.textContent).toContain('sidebar.navigation.new');
+      } else {
+        expect(findDot(moreWithNew, 'done')).toBeTruthy();
+      }
+    },
+  );
 });

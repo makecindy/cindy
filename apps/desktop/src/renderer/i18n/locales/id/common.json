@@ -10028,8 +10028,6 @@
         "updateAll": "Perbarui semua",
         "ignoreRound": "Abaikan putaran ini",
         "updateAttention": "Pembaruan plugin perlu konfirmasi",
-        "updateAttentionView": "Lihat",
-        "updateAttentionDismiss": "Tutup",
         "updateTo": "Perbarui ke versi {{version}}",
         "updateAria": "Perbarui {{name}} ke versi {{version}}",
         "createWithCindy": "Buat dengan Cindy",

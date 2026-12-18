@@ -30,13 +30,26 @@ export function visibleAttentionHolds(
   });
 }
 
+export function pluginUpdateAttentionHoldKey(
+  hold: PluginUpdateAttentionHold,
+): string {
+  return [hold.source, hold.pluginId, hold.releaseKey, hold.contentKey].join('\u0000');
+}
+
 export function pluginUpdateAttentionBatchKey(
   holds: readonly PluginUpdateAttentionHold[],
 ): string {
   return holds
-    .map((hold) => [hold.source, hold.pluginId, hold.releaseKey, hold.contentKey].join('\u0000'))
+    .map(pluginUpdateAttentionHoldKey)
     .sort()
     .join('\n');
+}
+
+export function ignoredUpdateAttentionStorageKey(
+  mode: 'signed-out' | 'local' | 'cloud',
+  dataOwnerId: string | null,
+): string {
+  return `cindy.pluginUpdates.ignoredAttention.${mode}.${dataOwnerId ?? 'anonymous'}`;
 }
 
 export function dropMismatchedConsentHold(
@@ -56,12 +69,13 @@ export function dropMismatchedConsentHold(
 
 export function shouldShowPluginUpdateAttention(input: {
   holds: readonly PluginUpdateAttentionHold[];
-  dismissedBatchKey: string | null;
+  ignoredBatchKey: string | null;
   sameOwner: boolean;
-  installedTab: boolean;
   secondaryOrSidebarWindow: boolean;
 }): boolean {
-  if (!input.sameOwner || input.installedTab || input.secondaryOrSidebarWindow) return false;
+  if (!input.sameOwner || input.secondaryOrSidebarWindow) return false;
   if (input.holds.length === 0) return false;
-  return pluginUpdateAttentionBatchKey(input.holds) !== input.dismissedBatchKey;
+  if (!input.ignoredBatchKey) return true;
+  const ignoredKeys = new Set(input.ignoredBatchKey.split('\n').filter(Boolean));
+  return input.holds.some((hold) => !ignoredKeys.has(pluginUpdateAttentionHoldKey(hold)));
 }

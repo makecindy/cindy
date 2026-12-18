@@ -10138,8 +10138,6 @@
         "updateAll": "Atualizar todos",
         "ignoreRound": "Ignorar desta vez",
         "updateAttention": "Atualização de plugin precisa de confirmação",
-        "updateAttentionView": "Ver",
-        "updateAttentionDismiss": "Fechar",
         "updateTo": "Atualizar para v{{version}}",
         "updateAria": "Atualizar {{name}} para v{{version}}",
         "createWithCindy": "Criar com a Cindy",

@@ -16,7 +16,7 @@ import { RetiredFeatureDetail } from './RetiredFeatureDetail';
 import { Button } from '@/components/ui/button';
 import { PLUGIN_PAGE_SIZE, type PluginMarketRowMetric } from './PluginCatalogBrowser';
 import { usePluginCatalogMemory, pluginCatalogOwnerKey, pluginInstalledGrid, readLocalPluginSnapshot, readPluginRecommendations, usePluginCatalogState } from './lib/pluginCatalogMemory';
-import { setPluginInstalledTabVisible } from './lib/pluginInstalledTab';
+import { ignorePluginUpdateAttention, usePluginUpdateAttention } from './lib/pluginUpdateAttentionStore';
 import { selectPluginRecommendationBatch, type PluginRecommendationDeck } from './lib/PluginRecommendationSlots';
 import { marketDetailAccessRejected, marketDetailCacheFor, retainMarketDetailIcon, marketItemSummary } from './lib/marketDetailCache';
 
@@ -377,7 +377,6 @@ function readIgnoredRound(storageKey: string): string {
 }
 
 export function GhostPluginPage(props: { embedded?: boolean; active?: boolean; onSelectCatalogTab?: (tab: 'plugins' | 'skills') => void } = {}) {
-  const location = useLocation();
   const [searchParams, setSearchParams] = useSearchParams();
   const snapshotId = searchParams.get('share');
   const closeShare = (ghost?: InstalledGhost) => {
@@ -386,8 +385,7 @@ export function GhostPluginPage(props: { embedded?: boolean; active?: boolean; o
     setSearchParams(next, { replace: true });
   };
   const openLocalSettings = searchParams.has('ghost') && searchParams.get('section') === 'settings' && searchParams.get('device') === 'local';
-  const requestedInstalled = (location.state as { pluginCatalogTab?: string } | null)?.pluginCatalogTab === 'installed';
-  return <CatalogDeviceScope selectLocal={openLocalSettings || requestedInstalled}>{(device, online, generation, deviceControl) => snapshotId !== null
+  return <CatalogDeviceScope selectLocal={openLocalSettings}>{(device, online, generation, deviceControl) => snapshotId !== null
     ? <LocalPluginShareView key={`${generation}:${snapshotId}:${device?.deviceId ?? 'local'}`} snapshotId={snapshotId}
         deviceControl={deviceControl} onBack={() => closeShare()} onInstalled={closeShare} />
     : device
@@ -648,10 +646,6 @@ function LocalPluginCatalogSource({
   if (contributionView.current.key !== contributionViewKey)
     contributionView.current = { key: contributionViewKey, token: {} };
   const pluginCatalogVisible = marketDetail === null && selectedId === null && !searchParams.has('myPlugins') && !searchParams.has('share');
-  useLayoutEffect(() => {
-    setPluginInstalledTabVisible(active && catalogTab === 'installed' && pluginCatalogVisible);
-    return () => setPluginInstalledTabVisible(false);
-  }, [active, catalogTab, pluginCatalogVisible]);
   const {
     listRef: pluginCatalogListRef,
     onListScroll: onPluginCatalogScroll,
@@ -685,26 +679,6 @@ function LocalPluginCatalogSource({
   const marketRefreshRequestRef = useRef(0);
   const lastMarketRefreshAtRef = useRef(0);
   const marketDetailRequestRef = useRef(0);
-  useEffect(() => {
-    const state = location.state as Record<string, unknown> | null;
-    if (state?.pluginCatalogTab !== 'installed') return;
-    marketDetailRequestRef.current += 1;
-    marketDetailEntry.current = undefined;
-    relatedMarketTrail.current.items.length = 0;
-    setCatalogTab('installed');
-    setQuery('');
-    setSelection(null);
-    setSettingsTarget(null);
-    setMarketDetail(null);
-    setMarketDetailError(null);
-    setMarketDetailRefreshing(false);
-    const nextState = { ...state };
-    delete nextState.pluginCatalogTab;
-    void navigate(
-      { pathname: location.pathname, search: location.search, hash: location.hash },
-      { replace: true, state: Object.keys(nextState).length > 0 ? nextState : null },
-    );
-  }, [location.hash, location.pathname, location.search, location.state, navigate, setCatalogTab, setQuery]);
   const installedGhostMarketKeyRef = useRef(installedGhostMarketKey);
   const legacyRecoveryStatusRequestRef = useRef(0);
   const legacyRecoveryRetryRequestRef = useRef(0);
@@ -1043,13 +1017,15 @@ function LocalPluginCatalogSource({
     () => updateRoundKey(marketItems, githubBannerUpdates),
     [marketItems, githubBannerUpdates],
   );
+  const hasUpdateAttention = usePluginUpdateAttention(active);
   const handleIgnoreRound = useCallback(() => {
     try {
       window.localStorage.setItem(ignoredRoundKey, currentRoundKey);
     } catch {
     }
     setIgnoredRound(currentRoundKey);
-  }, [currentRoundKey, ignoredRoundKey]);
+    ignorePluginUpdateAttention(mode, dataOwnerId, dataOwnerGeneration);
+  }, [currentRoundKey, dataOwnerGeneration, dataOwnerId, ignoredRoundKey, mode]);
 
   const updateBatch = useSyncExternalStore(subscribeUpdateAllBatch, getUpdateAllBatchState);
   const updateRows = updateBatch.rows;
@@ -1062,7 +1038,7 @@ function LocalPluginCatalogSource({
   const bannerVisible =
     hasUnfinishedBatch ||
     (updatableInstalledItems.length > 0 &&
-      (currentRoundKey === '' || ignoredRound !== currentRoundKey));
+      (currentRoundKey === '' || ignoredRound !== currentRoundKey || hasUpdateAttention));
   const selectedGhost = selectedId
     ? (findInstalledGhostByInstanceId(ghosts, selectedId) ?? null)
     : null;

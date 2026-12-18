@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   automaticUpdateRequiresConsent,
   dropMismatchedConsentHold,
+  ignoredUpdateAttentionStorageKey,
   pluginUpdateAttentionBatchKey,
   shouldShowPluginUpdateAttention,
   visibleAttentionHolds,
@@ -13,6 +14,13 @@ const hold: PluginUpdateAttentionHold = {
   pluginId: 'plugin-a',
   releaseKey: 'release-2',
   contentKey: 'release-2',
+};
+
+const secondHold: PluginUpdateAttentionHold = {
+  source: 'server',
+  pluginId: 'plugin-b',
+  releaseKey: 'release-1',
+  contentKey: 'release-1',
 };
 
 describe('plugin update attention', () => {
@@ -30,44 +38,59 @@ describe('plugin update attention', () => {
     expect(automaticUpdateRequiresConsent(undefined, 'release-2', 'digest-a')).toBe(false);
   });
 
+  it('scopes ignored attention storage keys by auth mode and data owner', () => {
+    expect(ignoredUpdateAttentionStorageKey('local', 'owner-1'))
+      .toBe('cindy.pluginUpdates.ignoredAttention.local.owner-1');
+    expect(ignoredUpdateAttentionStorageKey('cloud', 'owner-1'))
+      .toBe('cindy.pluginUpdates.ignoredAttention.cloud.owner-1');
+    expect(ignoredUpdateAttentionStorageKey('signed-out', null))
+      .toBe('cindy.pluginUpdates.ignoredAttention.signed-out.anonymous');
+  });
+
   it('does not show a retained catalog entry when there is no actual hold', () => {
     expect(shouldShowPluginUpdateAttention({
       holds: [],
-      dismissedBatchKey: null,
+      ignoredBatchKey: null,
       sameOwner: true,
-      installedTab: false,
       secondaryOrSidebarWindow: false,
     })).toBe(false);
   });
 
-  it('hides the same batch after dismiss and shows a changed batch', () => {
-    const batch = pluginUpdateAttentionBatchKey([hold]);
+  it('hides ignored holds including subsets and shows when any new hold appears', () => {
+    const pairBatch = pluginUpdateAttentionBatchKey([hold, secondHold]);
     const visible = {
-      holds: [hold],
-      dismissedBatchKey: null,
+      holds: [hold, secondHold],
+      ignoredBatchKey: null,
       sameOwner: true,
-      installedTab: false,
       secondaryOrSidebarWindow: false,
     };
     expect(shouldShowPluginUpdateAttention(visible)).toBe(true);
-    expect(shouldShowPluginUpdateAttention({ ...visible, dismissedBatchKey: batch })).toBe(false);
+    expect(shouldShowPluginUpdateAttention({ ...visible, ignoredBatchKey: pairBatch })).toBe(false);
     expect(shouldShowPluginUpdateAttention({
       ...visible,
-      dismissedBatchKey: batch,
-      holds: [{ ...hold, contentKey: 'release-3', releaseKey: 'release-3' }],
+      holds: [secondHold],
+      ignoredBatchKey: pairBatch,
+    })).toBe(false);
+    expect(shouldShowPluginUpdateAttention({
+      ...visible,
+      ignoredBatchKey: pairBatch,
+      holds: [{ ...hold, contentKey: 'release-3', releaseKey: 'release-3' }, secondHold],
+    })).toBe(true);
+    expect(shouldShowPluginUpdateAttention({
+      ...visible,
+      ignoredBatchKey: pluginUpdateAttentionBatchKey([hold]),
+      holds: [hold, secondHold],
     })).toBe(true);
   });
 
-  it('hides after an account or generation change, on the installed tab, and in secondary windows', () => {
+  it('hides after an account or generation change and in secondary or sidebar windows', () => {
     const visible = {
       holds: [hold],
-      dismissedBatchKey: null,
+      ignoredBatchKey: null,
       sameOwner: true,
-      installedTab: false,
       secondaryOrSidebarWindow: false,
     };
     expect(shouldShowPluginUpdateAttention({ ...visible, sameOwner: false })).toBe(false);
-    expect(shouldShowPluginUpdateAttention({ ...visible, installedTab: true })).toBe(false);
     expect(shouldShowPluginUpdateAttention({ ...visible, secondaryOrSidebarWindow: true })).toBe(false);
   });
 
