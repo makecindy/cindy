@@ -3226,6 +3226,18 @@
       "description": "此應用與所納 Agent 之執行版本。",
       "appVersionLabel": "應用版號",
       "desktopClientVersionLabel": "桌面端版本",
+      "checkForUpdates": {
+        "button": "察新版",
+        "checking": "察驗中…",
+        "downloading": "背景取新中",
+        "downloadingProgress": "背景取新中 {{progress}}%",
+        "ready": "新版已就",
+        "tooltip": "即刻察驗可有新版",
+        "downloadingTooltip": "新版方於背景取之，畢後可於主介面重啟更新",
+        "downloadingTooltipVersion": "新版 {{version}} 方於背景取之，畢後可於主介面重啟更新",
+        "readyTooltip": "新版已就，可於主介面重啟以竟更新",
+        "readyTooltipVersion": "新版 {{version}} 已就，可於主介面重啟以竟更新"
+      },
       "hostVersionLabel": "背景服務的 {{name}} 版本",
       "hostHarnessUpdateUnavailable": "引擎由 Cindy 背景服務更新，此版暫不能經視窗更新。",
       "claudeCodeVersionLabel": "Claude Code 版號",
@@ -12750,8 +12762,10 @@
     },
     "updateCheckToast": {
       "alreadyLatest": "哼，已是新版矣。",
-      "downloading": "方取新版，請稍候…",
-      "ready": "新版已就，點側邊欄以竟更新，乘風而上。",
+      "downloading": "已得新版，方於背景取之，畢後可於主介面重啟更新",
+      "downloadingVersion": "已得新版 {{version}}，方於背景取之，畢後可於主介面重啟更新",
+      "ready": "新版已就，可於主介面重啟以竟更新",
+      "readyVersion": "新版 {{version}} 已就，可於主介面重啟以竟更新",
       "manifestFailed": "查更新未成，請檢查網路",
       "downloadFailed": "新版下載未成，稍後再試",
       "manualDownload": "於應用程式內下載，再擇重新啟動之時。唯系統 .deb 安裝需系統密碼。"
