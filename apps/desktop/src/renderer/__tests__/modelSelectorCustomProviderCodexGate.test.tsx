@@ -6,7 +6,7 @@ import { __resetForTest as resetRecent, recordRecentModel } from '../state/recen
 import { __resetForTest as resetFavorites, addModelFavorite } from '../state/modelFavorites';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-vi.mock('@/contexts/AuthContext', () => ({ useOptionalAuthUser: () => null, useOptionalAuthDeviceId: () => null }));
+vi.mock('@/contexts/AuthContext', () => ({ useOptionalDataOwnerGeneration: () => 0, useOptionalAuthUser: () => null, useOptionalAuthDeviceId: () => null }));
 
 vi.mock('react-i18next', async (importOriginal) => ({
   ...(await importOriginal<typeof import('react-i18next')>()),

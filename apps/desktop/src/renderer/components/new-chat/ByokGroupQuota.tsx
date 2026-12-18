@@ -52,7 +52,7 @@ export function ByokGroupQuota({ group, currency, consoleUsageUrl, providers, me
     <Popover modal={false} open={open} onOpenChange={value => { if (!value) close(); }}>
       <PopoverTrigger asChild>
         <button type="button" data-byok-group-quota={meter.exhausted ? 'exhausted' : meter.tone}
-          className={cn(className, 'hover:bg-[var(--surface-chip)] focus-visible:outline focus-visible:outline-[var(--focus-ring-soft)] data-[state=open]:bg-[var(--surface-chip)]')}
+          className={cn(className, 'hover:bg-[var(--surface-chip)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] data-[state=open]:bg-[var(--surface-chip)]')}
           onPointerEnter={event => {
             if (event.pointerType !== 'mouse') return;
             clear();
@@ -97,7 +97,7 @@ export function ByokGroupQuota({ group, currency, consoleUsageUrl, providers, me
           <>
             <div className="mt-2 flex flex-wrap items-baseline justify-between gap-x-2 gap-y-1">
               <div className="flex items-baseline gap-1.5">
-                <strong className="text-22 font-semibold leading-none">{percent}</strong>
+                <strong className="text-20 font-semibold leading-none">{percent}</strong>
                 <span className="text-11 text-[var(--text-secondary)]">{t('newChat.modelSelector.groupQuota.remainingAmount', { amount })}</span>
               </div>
               <div className="ml-auto text-right text-11 text-[var(--text-secondary)]">
