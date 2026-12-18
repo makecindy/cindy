@@ -17997,7 +17997,9 @@
       "holdAction": "Senden pausieren",
       "releaseHoldAction": "Senden fortsetzen",
       "heldRowLabel": "Ab dieser Nachricht pausiert",
-      "heldHint": "Diese und die folgenden Nachrichten werden vorerst nicht gesendet; die laufende Aufgabe wird weiter ausgeführt."
+      "heldHint": "Diese und die folgenden Nachrichten werden vorerst nicht gesendet; die laufende Aufgabe wird weiter ausgeführt.",
+      "heldStatus": "Pausiert",
+      "heldMessageHint": "Nur diese Nachricht wird vorerst nicht gesendet; die übrigen werden weiter der Reihe nach gesendet."
     },
     "newChatView": {
       "missing": {

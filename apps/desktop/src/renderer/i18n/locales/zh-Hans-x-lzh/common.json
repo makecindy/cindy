@@ -17908,7 +17908,9 @@
       "holdAction": "暂止发送",
       "releaseHoldAction": "续发送",
       "heldRowLabel": "自此暂止",
-      "heldHint": "此条及后续暂不发送，当前任务照常完成"
+      "heldHint": "此条及后续暂不发送，当前任务照常完成",
+      "heldStatus": "已暂止",
+      "heldMessageHint": "唯此条暂不发送，余者依序照发"
     },
     "newChatView": {
       "missing": {

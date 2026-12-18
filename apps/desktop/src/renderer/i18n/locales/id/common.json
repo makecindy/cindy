@@ -17976,7 +17976,9 @@
       "holdAction": "Jeda pengiriman",
       "releaseHoldAction": "Lanjutkan pengiriman",
       "heldRowLabel": "Dijeda mulai pesan ini",
-      "heldHint": "Pesan ini dan pesan setelahnya tetap dalam antrean untuk sementara; tugas saat ini tetap diselesaikan."
+      "heldHint": "Pesan ini dan pesan setelahnya tetap dalam antrean untuk sementara; tugas saat ini tetap diselesaikan.",
+      "heldStatus": "Dijeda",
+      "heldMessageHint": "Hanya pesan ini yang ditahan; pesan lain tetap dikirim berurutan."
     },
     "newChatView": {
       "missing": {

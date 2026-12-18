@@ -17908,7 +17908,9 @@
       "holdAction": "전송 일시 정지",
       "releaseHoldAction": "전송 다시 시작",
       "heldRowLabel": "이 메시지부터 일시 정지",
-      "heldHint": "이 메시지와 뒤의 메시지는 보내지 않고, 진행 중인 작업은 그대로 완료됩니다."
+      "heldHint": "이 메시지와 뒤의 메시지는 보내지 않고, 진행 중인 작업은 그대로 완료됩니다.",
+      "heldStatus": "일시 정지됨",
+      "heldMessageHint": "이 메시지만 보내지 않고, 다른 메시지는 순서대로 보냅니다."
     },
     "newChatView": {
       "missing": {

@@ -17995,7 +17995,9 @@
       "holdAction": "Pause sending",
       "releaseHoldAction": "Resume sending",
       "heldRowLabel": "Paused from this message on",
-      "heldHint": "This message and the ones after it stay queued for now; the current task still finishes."
+      "heldHint": "This message and the ones after it stay queued for now; the current task still finishes.",
+      "heldStatus": "Paused",
+      "heldMessageHint": "Only this message is held back; the others still send in order."
     },
     "newChatView": {
       "missing": {

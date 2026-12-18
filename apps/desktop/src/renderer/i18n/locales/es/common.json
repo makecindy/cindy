@@ -18162,7 +18162,9 @@
       "holdAction": "Pausar envío",
       "releaseHoldAction": "Reanudar envío",
       "heldRowLabel": "En pausa desde este mensaje",
-      "heldHint": "Este mensaje y los siguientes no se envían por ahora; la tarea actual termina igual."
+      "heldHint": "Este mensaje y los siguientes no se envían por ahora; la tarea actual termina igual.",
+      "heldStatus": "En pausa",
+      "heldMessageHint": "Solo este mensaje queda en espera; los demás se envían en orden."
     },
     "newChatView": {
       "missing": {

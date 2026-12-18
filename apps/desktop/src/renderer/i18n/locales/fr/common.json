@@ -18162,7 +18162,9 @@
       "holdAction": "Mettre en pause l’envoi",
       "releaseHoldAction": "Reprendre l’envoi",
       "heldRowLabel": "En pause à partir de ce message",
-      "heldHint": "Ce message et les suivants ne sont pas envoyés pour le moment ; la tâche en cours se termine normalement."
+      "heldHint": "Ce message et les suivants ne sont pas envoyés pour le moment ; la tâche en cours se termine normalement.",
+      "heldStatus": "En pause",
+      "heldMessageHint": "Seul ce message est retenu ; les autres sont envoyés dans l’ordre."
     },
     "newChatView": {
       "missing": {
