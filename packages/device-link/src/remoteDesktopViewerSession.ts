@@ -98,7 +98,11 @@ export class RemoteDesktopViewerSession {
   private controlGeneration = 0;
   private releaseUnconfirmed = false;
   private lifecycle: Promise<void> | null = null;
-  private starting: { lockScreen: boolean } | null = null;
+  private starting: {
+    lockScreen: boolean;
+    hasRetireError: boolean;
+    retireError?: unknown;
+  } | null = null;
   constructor(private readonly request: DesktopViewerRequest) {}
 
   get lease(): RemoteDesktopLease | null {
@@ -197,8 +201,30 @@ export class RemoteDesktopViewerSession {
     if (protectedStart) options.onPrivacyStart?.();
     options.onStart?.();
     check();
-    const starting = { lockScreen: false };
+    const starting: {
+      lockScreen: boolean;
+      hasRetireError: boolean;
+      retireError?: unknown;
+    } = { lockScreen: false, hasRetireError: false };
     this.starting = starting;
+    const recordRetireError = (error: unknown) => {
+      if (!starting.hasRetireError) {
+        starting.hasRetireError = true;
+        starting.retireError = error;
+      }
+    };
+    const isStartTimeout = (error: unknown) => {
+      const code =
+        (error as { code?: unknown } | null)?.code ??
+        (error instanceof Error ? error.message : error);
+      return (
+        code === "DESKTOP_PRIVACY_TIMEOUT" ||
+        code === "INVOKE_TIMEOUT" ||
+        code === "REQUEST_TIMEOUT" ||
+        code === "DEVICE_LINK_TIMEOUT" ||
+        code === "DESKTOP_CONNECTION_TIMEOUT"
+      );
+    };
     const retire = async (reply: RemoteDesktopLease) => {
       if (
         typeof reply?.lease !== "string" ||
@@ -214,70 +240,82 @@ export class RemoteDesktopViewerSession {
             ? { lockScreen: true }
             : {}),
         });
-      } catch {}
+      } catch (error) {
+        recordRetireError(error);
+      }
     };
     let lease: RemoteDesktopLease;
     try {
-      const start = this.request<RemoteDesktopLease>(
-        {
-          op: "start",
-          displayId: display.id,
-          ...(options.takeover && caps.connectionTakeover
-            ? { takeover: true }
-            : options.resume
-              ? { resume: true }
+      try {
+        const start = this.request<RemoteDesktopLease>(
+          {
+            op: "start",
+            displayId: display.id,
+            ...(options.takeover && caps.connectionTakeover
+              ? { takeover: true }
+              : options.resume
+                ? { resume: true }
+                : {}),
+            ...(options.control && caps.autoControl && caps.canControl
+              ? { control: true }
               : {}),
-          ...(options.control && caps.autoControl && caps.canControl
-            ? { control: true }
-            : {}),
-          ...(protectedStart ? { privacyScreenOnStart: true as const } : {}),
-          ...(options.handoff !== undefined
-            ? { handoff: options.handoff }
-            : {}),
-          ...(options.screen
-            ? {
-                screen: {
-                  plugin: options.screen.plugin,
-                  ...(options.screen.pluginIdentity === undefined ? {} : {pluginIdentity:options.screen.pluginIdentity}),
-                  id: options.screen.id,
-                },
-              }
-            : {}),
-        },
-        () => {
-          check();
-          if (this.starting !== starting)
-            throw new Error("DESKTOP_VIDEO_STOPPED");
-        },
-      );
-      lease = protectedStart
-        ? await withPrivacyDeadline(start, retire)
-        : await start;
+            ...(protectedStart ? { privacyScreenOnStart: true as const } : {}),
+            ...(options.handoff !== undefined
+              ? { handoff: options.handoff }
+              : {}),
+            ...(options.screen
+              ? {
+                  screen: {
+                    plugin: options.screen.plugin,
+                    ...(options.screen.pluginIdentity === undefined ? {} : {pluginIdentity:options.screen.pluginIdentity}),
+                    id: options.screen.id,
+                  },
+                }
+              : {}),
+          },
+          () => {
+            check();
+            if (this.starting !== starting)
+              throw new Error("DESKTOP_VIDEO_STOPPED");
+          },
+        );
+        lease = protectedStart
+          ? await withPrivacyDeadline(start, retire)
+          : await start;
+      } catch (error) {
+        if (
+          (protectedStart || starting.lockScreen) &&
+          generation !== this.generation &&
+          isStartTimeout(error)
+        )
+          recordRetireError(error);
+        throw error;
+      }
+      const cancelled = generation !== this.generation || !options.isCurrent();
+      const unprotected =
+        protectedStart &&
+        (lease?.privacyActive !== true ||
+          lease.controlling !== true ||
+          lease.display?.id !== display.id ||
+          !lease.lease ||
+          typeof lease.lease !== "string" ||
+          !!lease.window ||
+          !!lease.screen);
+      if (cancelled || unprotected) {
+        const cleanup = retire(lease);
+        if (!protectedStart) await cleanup;
+        else
+          await withPrivacyDeadline(
+            cleanup,
+            undefined,
+            cancelled ? PRIVACY_CONFIRMATION_TIMEOUT_MS : PRIVACY_RETIRE_TIMEOUT_MS,
+          ).catch(recordRetireError);
+        throw new Error(
+          cancelled ? "DESKTOP_VIDEO_STOPPED" : "DESKTOP_PRIVACY_UNAVAILABLE",
+        );
+      }
     } finally {
       if (this.starting === starting) this.starting = null;
-    }
-    const cancelled = generation !== this.generation || !options.isCurrent();
-    const unprotected =
-      protectedStart &&
-      (lease?.privacyActive !== true ||
-        lease.controlling !== true ||
-        lease.display?.id !== display.id ||
-        !lease.lease ||
-        typeof lease.lease !== "string" ||
-        !!lease.window ||
-        !!lease.screen);
-    if (cancelled || unprotected) {
-      const cleanup = retire(lease);
-      if (!protectedStart) await cleanup;
-      else
-        await withPrivacyDeadline(
-          cleanup,
-          undefined,
-          cancelled ? PRIVACY_CONFIRMATION_TIMEOUT_MS : PRIVACY_RETIRE_TIMEOUT_MS,
-        ).catch(() => {});
-      throw new Error(
-        cancelled ? "DESKTOP_VIDEO_STOPPED" : "DESKTOP_PRIVACY_UNAVAILABLE",
-      );
     }
     if (
       options.handoff !== undefined &&
@@ -514,24 +552,32 @@ export class RemoteDesktopViewerSession {
     }
   }
 
-  stop(lockScreen = false, preserveLease = false): Promise<unknown> {
+  stop(
+    lockScreen = false,
+    preserveLease = false,
+    options?: { propagateRetireError?: boolean },
+  ): Promise<unknown> {
     this.generation++;
-    if (this.starting && lockScreen) this.starting.lockScreen = true;
+    const starting = this.starting;
+    if (starting && lockScreen) starting.lockScreen = true;
     const lease = this.active;
     this.active = null;
     this.windowDisplays = null;
     this.controlPending = null;
     this.controlGeneration++;
     this.releaseUnconfirmed = false;
-    return this.serialize(() =>
-      lease && (!preserveLease || lockScreen)
-        ? this.request({
-            op: "stop",
-            lease: lease.lease,
-            ...(lockScreen ? { lockScreen: true } : {}),
-          })
-        : Promise.resolve(),
-    );
+    return this.serialize(() => {
+      if (lease && (!preserveLease || lockScreen)) {
+        return this.request({
+          op: "stop",
+          lease: lease.lease,
+          ...(lockScreen ? { lockScreen: true } : {}),
+        });
+      }
+      if (options?.propagateRetireError && starting?.hasRetireError)
+        return Promise.reject(starting.retireError);
+      return Promise.resolve();
+    });
   }
 }
 

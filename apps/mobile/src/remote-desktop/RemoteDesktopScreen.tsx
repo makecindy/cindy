@@ -1196,6 +1196,7 @@ export function RemoteDesktopSession({
       exiting = false,
       ended = false,
       preserveLease = false,
+      propagateRetireError = false,
     ) => {
       timing.current?.("stopped");
       timing.current = null;
@@ -1224,6 +1225,7 @@ export function RemoteDesktopSession({
       if (presentationTimer.current) clearTimeout(presentationTimer.current);
       presentationTimer.current = null;
       void remotePresentation?.playback(false).catch(() => {});
+      const wasConnecting = connecting.current;
       connecting.current = false;
       pendingHostControl.current = null;
       controlInFlight.current = false;
@@ -1233,7 +1235,9 @@ export function RemoteDesktopSession({
       const previous = active.current;
       abandonChannelRequests();
       icePrefetch.current = null;
-      setExitLockPending(Boolean(previous && (exiting || ended) && exitLock.current));
+      setExitLockPending(
+        Boolean((previous || wasConnecting) && (exiting || ended) && exitLock.current),
+      );
       active.current = null;
       pendingVideoSettings.current = null;
       pendingRouteChange.current = null;
@@ -1265,7 +1269,7 @@ export function RemoteDesktopSession({
       }
       const lockScreen = Boolean((exiting || ended) && exitLock.current);
       return viewerSession
-        .current!.stop(lockScreen, preserveLease)
+        .current!.stop(lockScreen, preserveLease, { propagateRetireError })
         .then(() => ({ ok: true as const, lockScreen }))
         .catch((cause: unknown) => {
           if (lockScreen)
@@ -1600,6 +1604,8 @@ export function RemoteDesktopSession({
               )
                 throw new Error("DESKTOP_PRIVACY_UNAVAILABLE");
               capsRef.current = { deviceId, value: result };
+              exitLock.current =
+                exitLockPolicy.current && result.lockOnExit === true;
               setHostCaps({ deviceId, value: result });
               if (
                 (!resuming ||
@@ -1834,7 +1840,13 @@ export function RemoteDesktopSession({
     const waitForStop = Boolean(
       options?.requireStopConfirmed || exitLock.current,
     );
-    const ending = stop(false, true);
+    const ending = stop(
+      false,
+      true,
+      false,
+      false,
+      Boolean(options?.requireStopConfirmed),
+    );
     const stopGeneration = generation.current;
     if (waitForStop) {
       const result = await ending;
@@ -4876,7 +4888,9 @@ export function RemoteDesktopSession({
                                 safety.privacy &&
                                 safety.privacyAvailable) ||
                               privacyRequired.current ||
-                              exitLock.current
+                              privacyStarting ||
+                              exitLock.current ||
+                              (connecting.current && exitLockPolicy.current)
                             ) {
                               void leave(open, { requireStopConfirmed: true });
                               return;
