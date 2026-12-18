@@ -27569,7 +27569,15 @@
       "signInSeparateHint": "新建任务时选它，就固定用这个账号。",
       "signInInto": "并入 {{name}}",
       "signInContinue": "继续登录",
-      "signInBack": "返回"
+      "signInBack": "返回",
+      "moveRemoteDescription": "只改这个账号所在的供应商。{{target}} 已允许你的其他电脑远程使用，之后来自其他电脑的新任务可能会用到这个账号。登录和对话记录仍留在本机，已有本地任务继续用它。",
+      "moveSharedDescription": "只改这个账号所在的供应商。{{target}} 已开启远程使用，并可分享给其他人，之后你的其他电脑或获批使用它的人在新建任务时可能会用到这个账号。登录和对话记录仍留在本机，已有本地任务继续用它。",
+      "mergeRemoteDescription": "这个供应商的所有账号都会移到 {{target}}，它不再出现在供应商列表和新任务里。{{target}} 已允许你的其他电脑远程使用，之后来自其他电脑的新任务可能会用到这些账号。已有本地任务继续用原来的账号。",
+      "mergeSharedDescription": "这个供应商的所有账号都会移到 {{target}}，它不再出现在供应商列表和新任务里。{{target}} 已开启远程使用，并可分享给其他人，之后你的其他电脑或获批使用它的人在新建任务时可能会用到这些账号。已有本地任务继续用原来的账号。",
+      "remoteExposureRequired": "目标供应商已开启远程使用或分享，请先确认提示后再添加或移入账号。",
+      "addTitle": "向 {{target}} 添加账号？",
+      "addRemoteDescription": "{{target}} 已允许你的其他电脑远程使用，之后来自其他电脑的新任务可能会用到这个账号。登录和对话记录仍留在本机。",
+      "addSharedDescription": "{{target}} 已开启远程使用，并可分享给其他人，之后你的其他电脑或获批使用它的人在新建任务时可能会用到这个账号。登录和对话记录仍留在本机。"
     },
     "loginIdentityUnknown": "无法确认此账号的原身份，请通过「添加账号」重新连接",
     "loginExpiresInDays": "登录预计 {{days}} 天后到期",

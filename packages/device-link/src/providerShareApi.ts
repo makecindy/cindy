@@ -1,4 +1,4 @@
-import { scrubProviderShareLabel } from './providerShareCatalog.js';
+import { scrubProviderShareLabelForId } from './providerShareCatalog.js';
 import { providerShareIdentifier, sharedTaskDeviceId } from './protocol.js';
 
 export type ProviderShareRegion = 'cn' | 'global';
@@ -184,10 +184,11 @@ function linkId(value: unknown): { linkId?: string } {
 
 function parseOwned(value: unknown): ProviderShareOwned {
   const item = row(value);
+  const providerId = text(item.providerId, 256);
   return {
     shareId: providerShareIdentifier(item.shareId),
-    providerId: text(item.providerId, 256),
-    providerLabel: scrubProviderShareLabel(text(item.providerLabel, 256)),
+    providerId,
+    providerLabel: scrubProviderShareLabelForId(providerId, text(item.providerLabel, 256)),
     hostDeviceId: sharedTaskDeviceId(item.hostDeviceId),
     createdAt: timestamp(item.createdAt),
     members: list(item.members).map((raw) => {
@@ -227,10 +228,11 @@ function parseRequestState(value: unknown): ProviderShareRequestState {
 
 function parsePreview(value: unknown): ProviderShareLinkPreview {
   const item = row(value);
+  const providerId = text(item.providerId, 256);
   return {
     shareId: providerShareIdentifier(item.shareId),
-    providerId: text(item.providerId, 256),
-    providerLabel: scrubProviderShareLabel(text(item.providerLabel, 256)),
+    providerId,
+    providerLabel: scrubProviderShareLabelForId(providerId, text(item.providerLabel, 256)),
     deviceName: text(item.deviceName, 256),
     owner: person(item.owner),
     state: oneOf(item.state, ['unused', 'used', 'expired'] as const),
@@ -240,11 +242,12 @@ function parsePreview(value: unknown): ProviderShareLinkPreview {
 
 function parseReceived(value: unknown): ProviderShareReceived {
   const item = row(value);
+  const providerId = text(item.providerId, 256);
   return {
     shareId: providerShareIdentifier(item.shareId),
     memberId: providerShareIdentifier(item.memberId),
-    providerId: text(item.providerId, 256),
-    providerLabel: scrubProviderShareLabel(text(item.providerLabel, 256)),
+    providerId,
+    providerLabel: scrubProviderShareLabelForId(providerId, text(item.providerLabel, 256)),
     hostDeviceId: sharedTaskDeviceId(item.hostDeviceId),
     deviceName: text(item.deviceName, 256),
     owner: person(item.owner),

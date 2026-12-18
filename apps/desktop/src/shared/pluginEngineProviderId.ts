@@ -2,6 +2,9 @@ import { PLUGIN_ENGINE_PROVIDER_PREFIX } from './pluginEngines.js';
 
 export const ENGINE_KEY_RE = /^[A-Za-z0-9._-]{1,200}:[a-z][a-z0-9-]{0,31}$/;
 export const PROVIDER_SUFFIX_RE = /^[a-z0-9]{8}$/;
+export const PLUGIN_ENGINE_BASE_KEY_MAX = 233;
+export const PLUGIN_ENGINE_KEY_SUFFIX_MAX = 9;
+export const PLUGIN_ENGINE_KEY_MAX = PLUGIN_ENGINE_BASE_KEY_MAX + PLUGIN_ENGINE_KEY_SUFFIX_MAX;
 
 export interface PluginEngineProviderRef {
   providerId: string;
@@ -43,4 +46,12 @@ export function parsePluginEngineProviderId(providerId: unknown): PluginEnginePr
 
 export function pluginEngineProviderId(engineKey: string, suffix: string | null = null): string {
   return `${PLUGIN_ENGINE_PROVIDER_PREFIX}${engineKey}${suffix ? `~${suffix}` : ''}`;
+}
+
+export function isValidPluginEngineKey(key: unknown): key is string {
+  if (typeof key !== 'string' || !key || key.length > PLUGIN_ENGINE_KEY_MAX) return false;
+  const ref = parsePluginEngineProviderId(pluginEngineProviderId(key));
+  return ref !== null
+    && ref.hostProviderId === undefined
+    && (ref.suffix === null ? key === ref.engineKey : key === `${ref.engineKey}~${ref.suffix}`);
 }

@@ -98,6 +98,14 @@ describe('plugin engine settings store', () => {
     await expect(updatePluginEnginePrefs(KEY, { models: { ids: ['one-more'], disabled: true } })).rejects.toThrow('Too many');
     await expect(updatePluginEnginePrefs(KEY, { name: 'x'.repeat(65) })).rejects.toThrow('Invalid plugin engine name');
     await expect(updatePluginEnginePrefs('no-harness-id', { hidden: true })).rejects.toThrow('Unknown plugin engine');
+    await expect(updatePluginEnginePrefs(`${KEY}~bad`, { hidden: true })).rejects.toThrow('Unknown plugin engine');
+    await expect(updatePluginEnginePrefs(`${KEY}@openai`, { hidden: true })).rejects.toThrow('Unknown plugin engine');
+    const longBase = `${'a'.repeat(167)}:${'b'.repeat(32)}`;
+    expect(longBase).toHaveLength(200);
+    const longSeparate = `${longBase}~ab12cd34`;
+    expect(longSeparate).toHaveLength(209);
+    await updatePluginEnginePrefs(longSeparate, { name: 'Long Separate' });
+    expect(readPluginEnginePrefs(longSeparate)).toEqual({ name: 'Long Separate' });
     expect(readPluginEnginePrefs(KEY).disabledModels).toEqual(models);
     await updatePluginEnginePrefs(KEY, { models: { ids: ['model-0'], disabled: false } });
     await updatePluginEnginePrefs(KEY, { models: { ids: ['one-more'], disabled: true } });

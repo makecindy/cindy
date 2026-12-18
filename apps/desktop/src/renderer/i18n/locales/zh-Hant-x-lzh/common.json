@@ -27566,7 +27566,15 @@
       "signInSeparateHint": "新務擇之，則恆用此號。",
       "signInInto": "併入 {{name}}",
       "signInContinue": "續登入",
-      "signInBack": "返"
+      "signInBack": "返",
+      "moveRemoteDescription": "唯易其所屬之供方。{{target}} 已許他機遠用，嗣後他機新務或用此號。登入與舊話仍留本機，本機舊務仍用此號。",
+      "moveSharedDescription": "唯易其所屬之供方。{{target}} 已啟遠用且可與人共享，嗣後他機或獲允之人啟新務時或用此號。登入與舊話仍留本機，本機舊務仍用此號。",
+      "mergeRemoteDescription": "此供方諸號皆徙入 {{target}}，嗣後不復見於供方之列與新務。{{target}} 已許他機遠用，嗣後他機新務或用諸號。本機舊務仍用原號。",
+      "mergeSharedDescription": "此供方諸號皆徙入 {{target}}，嗣後不復見於供方之列與新務。{{target}} 已啟遠用且可與人共享，嗣後他機或獲允之人啟新務時或用諸號。本機舊務仍用原號。",
+      "remoteExposureRequired": "所往供方已啟遠用或共享，請先允示而後添入或移入。",
+      "addTitle": "增號入 {{target}} 乎？",
+      "addRemoteDescription": "{{target}} 已許他機遠用，嗣後他機新務或用此號。登入與舊話仍留本機。",
+      "addSharedDescription": "{{target}} 已啟遠用且可與人共享，嗣後他機或獲允之人啟新務時或用此號。登入與舊話仍留本機。"
     },
     "loginIdentityUnknown": "無法確認此帳號的原身分，請透過「新增帳號」重新連線",
     "loginExpiresInDays": "登入約 {{days}} 日後期滿",

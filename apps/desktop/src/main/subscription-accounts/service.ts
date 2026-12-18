@@ -1,5 +1,7 @@
 import { isProviderDisabled } from '@cindy/model-providers';
 import { isPluginEngineProviderIdShape, type SubscriptionAccountCommand, type SubscriptionProvider } from '../../shared/subscriptionAccounts.js';
+import { withAvailabilityPolicyLock } from '../device-link/providerShareAvailabilityPolicy.js';
+import { isRemoteProviderInvocationAllowed, setRemoteProviderInvocationEnabled } from '../maker-host/remote-provider-access-store.js';
 import { runPluginEngineAccountCommand } from '../plugin-engine-accounts/runtime.js';
 import { readSubscriptionPool, runSubscriptionAccountCommand } from './runtime.js';
 import {
@@ -57,7 +59,17 @@ export async function executeSubscriptionAccountCommand(
   const assertCurrent = () => {
     if (owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending()) throw new Error('Subscription accounts changed');
   };
-  if (isPluginEngineProviderIdShape(command.providerId)) return runPluginEngineAccountCommand(command);
+  if (isPluginEngineProviderIdShape(command.providerId)) {
+    return runPluginEngineAccountCommand(command, {
+      onSeparateProviderRetired: async (providerId, assertStillOwner) => {
+        assertCurrent();
+        assertStillOwner();
+        await setRemoteProviderInvocationEnabled(providerId, false, { onlyIfAllowed: true });
+      },
+      isTargetRemotelyAccessible: (providerId) => isRemoteProviderInvocationAllowed(providerId, { fresh: true }),
+      withProviderAccessLock: (_providerId, work) => withAvailabilityPolicyLock(work),
+    });
+  }
   if (command.action === 'merge' || command.action === 'place' || command.action === 'add') {
     await registerLegacyCodexConnection(command.action === 'place' ? null : command.providerId, assertCurrent);
     if (command.action !== 'add') await registerLegacyCodexConnection(command.target, assertCurrent);

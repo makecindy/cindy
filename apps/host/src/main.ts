@@ -379,6 +379,7 @@ import { createHostAuxiliaryModelChain } from './agent/auxiliary-model-chain.js'
 import { createHostPluginMarketFetcher, createHostPluginMarketReads } from './plugins/plugin-market-reads.js';
 import { PluginMarketApi } from '../../desktop/src/main/plugin-market/api.js';
 import { getPluginHarnessRegistry } from '../../desktop/src/main/cindy-brain/pluginHarnesses.js';
+import { isHostedPluginEngineSessionDispatchable } from '../../desktop/src/main/plugin-engine-accounts/agent.js';
 import { pluginEngineModelsOf, pluginEngineSettingsOf } from '../../desktop/src/main/maker-ipc/pluginEnginesIpc.js';
 import { isPluginEngineKind } from '../../desktop/src/shared/pluginEngines.js';
 import type { createHostToolService } from './agent/host-tools.js';
@@ -1934,6 +1935,8 @@ async function ensureRuntime(ownerId: string): Promise<void> {
     availabilityPolicy: availabilityPolicy!,
     remoteAccessStore: remoteProviderAccessStore!,
     publish: (channel, payload) => eventHub.publish({ type: 'plugin_push', channel, payload }),
+    isProfileHeld: () => Boolean(hostWriteRefusal()),
+    profileHoldGeneration: () => inputQueue.profileHoldGeneration(),
   });
 
   if (!plugins.pluginPauseFailure() && pluginManager.hasPendingMutationRecovery()) await pluginManager.retryInterruptedMutationsAfterDbReady();
@@ -6299,6 +6302,19 @@ function startDeviceLink(): void {
         && pluginEngines.remoteUse.isPluginEngineOfferedRemotely(providerId)
         && pluginEngines.remoteModelAccess.allows(providerId, model ?? PLUGIN_ENGINE_DEFAULT_MODEL),
       ),
+      isPluginEngineRemoteAccessAllowed: (providerId) => pluginEngines
+        ? pluginEngines.isRemoteAccessAllowed(providerId)
+        : Boolean(remoteProviderAccessStore?.isRemoteProviderInvocationAllowed(providerId, { fresh: true })),
+      withProviderAccessLock: availabilityPolicy
+        ? (_providerId, work) => availabilityPolicy!.withAvailabilityPolicyLock(work)
+        : undefined,
+      revokePluginEngineRemoteAccess: async (providerId) => {
+        if (pluginEngines) {
+          await pluginEngines.revokeRemoteAccess(providerId);
+        } else {
+          await remoteProviderAccessStore?.setRemoteProviderInvocationEnabled(providerId, false, { onlyIfAllowed: true });
+        }
+      },
     },
     composerPlugins: plugins ? { listAvailableGhosts: () => plugins!.listAvailableGhosts() } : undefined,
     pluginList: {
@@ -6389,6 +6405,7 @@ function startDeviceLink(): void {
         && (model === undefined || pluginEngines.remoteModelAccess.allows(providerId, model)),
       ),
       onAccessChanged: listener => pluginEngines?.onAccessChanged(listener) ?? (() => {}),
+      isSessionCurrent: (providerId, hostSessionId) => isHostedPluginEngineSessionDispatchable(providerId, hostSessionId),
       managedSkills: async () => (await plugins?.listManagedSkills() ?? []).flatMap(skill =>
         skill.path ? [{ command: skill.claudeCommandName, dir: path.dirname(skill.path) }] : []),
     },

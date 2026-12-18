@@ -166,7 +166,7 @@ export interface PluginEnginePoolInfo {
 export type SubscriptionAccountCommand =
   | { action: 'read'; providerId: string; taskId?: string; retryStatus?: true | string; refreshUsageAccountId?: string }
   | { action: 'preview'; providerId: SubscriptionProvider }
-  | { action: 'add'; providerId: string; loginKey: string; methodId?: string; secret?: string }
+  | { action: 'add'; providerId: string; loginKey: string; methodId?: string; secret?: string; allowRemoteExposure?: boolean }
   | {
       action: 'connect';
       providerId: SubscriptionProvider;
@@ -174,10 +174,10 @@ export type SubscriptionAccountCommand =
       loginKey: string;
     }
   | { action: 'create'; providerId: string; loginKey: string; methodId?: string; secret?: string }
-  | { action: 'place'; providerId: string; accountId: string; target: string | null }
-  | { action: 'merge'; providerId: string; target: string }
+  | { action: 'place'; providerId: string; accountId: string; target: string | null; allowRemoteExposure?: boolean }
+  | { action: 'merge'; providerId: string; target: string; allowRemoteExposure?: boolean }
   | { action: 'remove-provider'; providerId: string }
-  | { action: 'login'; providerId: string; accountId: string; loginKey: string; methodId?: string; secret?: string }
+  | { action: 'login'; providerId: string; accountId: string; loginKey: string; methodId?: string; secret?: string; allowRemoteExposure?: boolean }
   | { action: 'cancel'; providerId: string; loginKey: string }
   | { action: 'token-login'; providerId: string; accountId: string; loginKey: string }
   | { action: 'token-remove'; providerId: string; accountId: string }

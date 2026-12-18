@@ -1,5 +1,5 @@
 import type { ProviderView } from '@cindy/model-providers';
-import { MetadataContinuityReader } from '@cindy/device-link';
+import { isSafeSharedModelId, MetadataContinuityReader, scrubSharedQuotaLabel } from '@cindy/device-link';
 import { effectivePluginWindowMinutes } from '@cindy/maker-shared/plugin-engine-quota';
 import { hasResolvedPluginWindowModels } from '@cindy/maker-shared/mixed-balance';
 import { isAntigravityProviderId } from '@cindy/maker-shared/branding';
@@ -22,7 +22,12 @@ import { getClientEndpoint } from '../clientEndpointsService.js';
 import { getDesktopProviderService } from '../maker-host/createDesktopProviderService.js';
 import { readPluginEnginePrefs } from '../maker-host/plugin-engine-prefs-store.js';
 import { codexSource, claudeSource, xaiSource } from '../menubar/collect.js';
-import { readPluginEnginePoolAccountUsages } from '../plugin-engine-accounts/runtime.js';
+import {
+  isPluginEngineQuotaCacheKeyCompatible,
+  listPluginEngineAccountIdentities,
+  readPluginEnginePoolAccountUsages,
+  readPluginEngineQuotaCacheKey,
+} from '../plugin-engine-accounts/runtime.js';
 import { captureProviderManagementScope } from '../provider-group/managementScope.js';
 import { invokeProviderManagement } from '../provider-group/managementClient.js';
 import { readProviderGroup } from '../provider-group/store.js';
@@ -78,13 +83,16 @@ function validTimestamp(value: unknown): value is number {
 const MAX_WINDOW_MODELS = 200;
 const MAX_WINDOW_MODEL_ID_CHARS = 256;
 
-function sanitizeWindowModels(raw: unknown): string[] | undefined {
+function sanitizeWindowModels(
+  raw: unknown,
+  identities: readonly (string | undefined)[] = [],
+): string[] | undefined {
   if (!Array.isArray(raw)) return undefined;
   const models: string[] = [];
   for (const item of raw) {
     if (typeof item !== 'string') continue;
     const trimmed = item.trim();
-    if (!trimmed || trimmed.length > MAX_WINDOW_MODEL_ID_CHARS) continue;
+    if (!trimmed || trimmed.length > MAX_WINDOW_MODEL_ID_CHARS || !isSafeSharedModelId(trimmed, identities)) continue;
     if (!models.includes(trimmed)) models.push(trimmed);
     if (models.length >= MAX_WINDOW_MODELS) break;
   }
@@ -106,6 +114,7 @@ function pluginWindowKind(label: string, windowMinutes?: number): 'session' | 'w
 function pluginEngineQuotaAccount(
   usage: GhostHarnessUsage | null,
   now: number,
+  identities: readonly (string | undefined)[] = [],
 ): ProviderShareQuotaAccount {
   if (!usage) return empty('unavailable');
   const hasResolvedModelScopes = hasResolvedPluginWindowModels(usage.windows);
@@ -119,10 +128,11 @@ function pluginEngineQuotaAccount(
     )
     .slice(0, 32)
     .map((row) => {
-      const models = sanitizeWindowModels(row.models);
+      const models = sanitizeWindowModels(row.models, identities);
+      const label = scrubSharedQuotaLabel(row.label, identities);
       return {
-        kind: pluginWindowKind(row.label, row.windowMinutes),
-        label: typeof row.label === 'string' && row.label.trim() ? row.label.slice(0, 128) : null,
+        kind: pluginWindowKind(label ?? '', row.windowMinutes),
+        label,
         remainingPercent: Math.min(100, Math.max(0, row.remainingPercent)),
         resetsAt: validTimestamp(row.resetsAt) ? row.resetsAt : null,
         windowMinutes:
@@ -155,10 +165,7 @@ function pluginEngineQuotaAccount(
 
 function pluginEngineSuspended(providerId: string): boolean {
   const key = pluginEngineKeyFromProviderId(providerId);
-  if (!key) return false;
-  if (readPluginEnginePrefs(key).suspended === true) return true;
-  const tilde = key.indexOf('~');
-  return tilde > 0 && readPluginEnginePrefs(key.slice(0, tilde)).suspended === true;
+  return !!key && readPluginEnginePrefs(key).suspended === true;
 }
 
 async function readPluginEngineQuotaAccounts(
@@ -166,13 +173,15 @@ async function readPluginEngineQuotaAccounts(
 ): Promise<ProviderShareQuotaAccount[]> {
   const assertCurrent = captureProviderManagementScope();
   if (pluginEngineSuspended(providerId)) return [empty('unavailable')];
+  const identitiesBefore = listPluginEngineAccountIdentities(providerId);
   const entries = await readPluginEnginePoolAccountUsages(providerId);
   assertCurrent();
   if (pluginEngineSuspended(providerId)) return [empty('unavailable')];
   if (entries === 'unsupported') return [empty('unsupported')];
   if (!entries || entries.length === 0) return [empty('unavailable')];
+  const identities = [...new Set([...identitiesBefore, ...listPluginEngineAccountIdentities(providerId)])];
   const now = Date.now();
-  const accounts = entries.map((entry) => pluginEngineQuotaAccount(entry.usage, now));
+  const accounts = entries.map((entry) => pluginEngineQuotaAccount(entry.usage, now, identities));
   if (!isAntigravityProviderId(providerId)) return accounts;
   const models = [...new Set(accounts.flatMap(account => account.windows.flatMap(window => window.models ?? [])))];
   if (models.length > MAX_WINDOW_MODELS) return accounts;
@@ -453,7 +462,7 @@ function sanitizeQuotaAccount(raw: ProviderShareQuotaAccount): ProviderShareQuot
         const models = sanitizeWindowModels(window.models);
         return {
           kind: window.kind,
-          label: typeof window.label === 'string' ? window.label.slice(0, 128) : null,
+          label: scrubSharedQuotaLabel(window.label),
           remainingPercent: Math.min(100, Math.max(0, window.remainingPercent)),
           resetsAt: finite(window.resetsAt) ? window.resetsAt : null,
           windowMinutes: finite(window.windowMinutes) ? window.windowMinutes : null,
@@ -487,10 +496,36 @@ function sanitizeQuotaAccount(raw: ProviderShareQuotaAccount): ProviderShareQuot
   };
 }
 
+export function invalidateProviderShareQuotaCache(): void {
+  quotaReader.clear();
+}
+
+function readQuotaConfigKey(providerId: string): string {
+  if (pluginEngineKeyFromProviderId(providerId)) {
+    return JSON.stringify([readPluginEngineQuotaCacheKey(providerId), pluginEngineSuspended(providerId)]);
+  }
+  return JSON.stringify(readShareGroup(providerId));
+}
+
+function isQuotaConfigCompatible(providerId: string, before: string, after: string): boolean {
+  if (before === after) return true;
+  if (!pluginEngineKeyFromProviderId(providerId)) return false;
+  try {
+    const left = JSON.parse(before) as [string, boolean];
+    const right = JSON.parse(after) as [string, boolean];
+    return Array.isArray(left) && Array.isArray(right)
+      && left.length === 2 && right.length === 2
+      && left[1] === right[1]
+      && isPluginEngineQuotaCacheKeyCompatible(left[0], right[0]);
+  } catch {
+    return false;
+  }
+}
+
 export async function readProviderShareQuota(providerId: string) {
   const scope = captureQuotaScope();
   const { assertCurrent } = scope;
-  const config = JSON.stringify(readShareGroup(providerId));
+  const config = readQuotaConfigKey(providerId);
   const key = JSON.stringify([providerId, config]);
   const { value: result } = await quotaReader.read(
     {
@@ -511,7 +546,7 @@ export async function readProviderShareQuota(providerId: string) {
     throw error;
   });
   assertCurrent();
-  if (config !== JSON.stringify(readShareGroup(providerId)))
+  if (!isQuotaConfigCompatible(providerId, config, readQuotaConfigKey(providerId)))
     throwIpcError('PRECONDITION_FAILED', 'Provider group changed');
   return result;
 }

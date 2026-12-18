@@ -30,9 +30,16 @@ import {
 import { createAvailabilityPolicy } from '../../../desktop/src/main/device-link/providerShareAvailabilityPolicyCore.ts';
 import { setRemoteBotSessionLookup } from '../../../desktop/src/main/device-link/remoteBotSessionBoundary.ts';
 import { createAcpProcessTransport } from '../../../desktop/src/main/maker-host/acp-transport.ts';
+import { createRemoteProviderAccessStore } from '../../../desktop/src/main/maker-host/remoteProviderAccessStoreCore.ts';
 import { computeToolchainThreadCapEnv } from '../../../desktop/src/main/maker-host/toolchain-thread-cap.ts';
 import { admitPluginEngineSession } from '../../../desktop/src/main/maker-ipc/pluginEngineSessionAdmission.ts';
 import { pluginEngineModelsOf, pluginEngineSettingsOf } from '../../../desktop/src/main/maker-ipc/pluginEnginesIpc.ts';
+import { newPluginEngineAccountId, pluginEngineAccountRoot } from '../../../desktop/src/main/plugin-engine-accounts/paths.ts';
+import {
+  resetPluginEngineAccountsRuntimeForTests,
+  runPluginEngineAccountCommand,
+} from '../../../desktop/src/main/plugin-engine-accounts/runtime.ts';
+import { updatePluginEnginePool } from '../../../desktop/src/main/plugin-engine-accounts/store.ts';
 import { setCindySkillEnabled } from '../../../desktop/src/main/skillhub/activationPreferences.ts';
 import { configureAppDataDir } from '../../../desktop/src/main/userDataPath.ts';
 import { validateGhostManifest } from '../../../desktop/src/shared/ghost.ts';
@@ -791,4 +798,228 @@ test('on-demand ACP plugin harnesses can spawn again after disable/re-enable and
   assert.equal(await pluginRuntime.resumeAfterDesktop(), true);
   assert.equal(getPluginHarnessRegistry().list().length, 1);
   assert.deepEqual(await pingHarness(), { id: 1, ok: true });
+});
+
+test('Host plugin engines keep separate providers default-off, toggle independently, revoke only allowed entries, and notify on structural account changes', { timeout: TEST_TIMEOUT_MS }, async (t) => {
+  t = lifoCleanup(t);
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-plugin-sep-'));
+  t.after(() => fs.rmSync(profile, { recursive: true, force: true }));
+  configureHostOwner({ userDataDir: profile, ownerId: 'owner-plugin-sep' });
+  configureAppDataDir(path.join(profile, 'app-data'));
+  resetPluginEngineAccountsRuntimeForTests();
+  t.after(() => resetPluginEngineAccountsRuntimeForTests());
+
+  const ghost = makeHarnessGhost(profile);
+  const ghostKey = installedGhostStoragePart(ghost);
+  const engineKey = `${ghostKey}:engine`;
+  const sepKeyA = `${engineKey}~aaaa1111`;
+  const sepKeyB = `${engineKey}~bbbb2222`;
+  const baseId = `acp-plugin:${engineKey}`;
+  const sepIdA = `acp-plugin:${sepKeyA}`;
+  const sepIdB = `acp-plugin:${sepKeyB}`;
+
+  configurePluginHarnessRegistry({
+    listGhosts: () => [ghost],
+    isAvailable: () => true,
+    readAvailability: () => ({
+      harnesses: [{
+        id: 'engine',
+        available: true,
+        version: '2.0.0',
+        remoteWorkspace: true,
+        guestWorkspace: true,
+        accounts: { methods: [{ id: 'api-key', label: 'API Key', kind: 'secret' }] },
+        models: [{ id: 'demo-pro', name: 'Demo Pro' }],
+      }],
+    }),
+    uiLocale: () => 'en',
+    spawn: async () => { throw new Error('unused'); },
+    requestRefresh: () => true,
+    readUsage: async () => null,
+    accountRoot: pluginEngineAccountRoot,
+    callAccount: async (_ghostId, method) => (method === 'accountStatus'
+      ? { state: 'signed-in', identity: { email: 'user@example.com' } }
+      : { ok: false, error: 'unsupported' }),
+  });
+  reconcilePluginHarnesses([ghost]);
+  t.after(() => reconcilePluginHarnesses([]));
+
+  const accA = newPluginEngineAccountId();
+  const accB = newPluginEngineAccountId();
+  await updatePluginEnginePool(engineKey, () => ({
+    strategy: 'rotate',
+    accounts: [
+      { id: 'default', paused: false, weight: 1 },
+      { id: accA, paused: false, weight: 1, lastConfirmedIdentity: 'a@example.com' },
+      { id: accB, paused: false, weight: 1, lastConfirmedIdentity: 'b@example.com' },
+    ],
+    providers: {
+      aaaa1111: { strategy: 'rotate' },
+      bbbb2222: { strategy: 'rotate' },
+    },
+    placement: { [accA]: 'aaaa1111', [accB]: 'bbbb2222' },
+  }));
+
+  const availabilityPolicy = createAvailabilityPolicy(async () => {});
+  const remoteAccessStore = createRemoteProviderAccessStore({
+    withAvailabilityPolicyMutation: (providerId, work) =>
+      availabilityPolicy.withAvailabilityPolicyMutation(providerId, work),
+  });
+  const setCalls = [];
+  const origSet = remoteAccessStore.setRemoteProviderInvocationEnabled.bind(remoteAccessStore);
+  remoteAccessStore.setRemoteProviderInvocationEnabled = async (providerId, enabled, options) => {
+    setCalls.push([providerId, enabled, options]);
+    return origSet(providerId, enabled, options);
+  };
+
+  const pluginEngines = createHostPluginEngines({
+    availabilityPolicy,
+    remoteAccessStore,
+    publish: () => {},
+  });
+  t.after(() => pluginEngines.dispose());
+
+  let accessChanges = 0;
+  const off = pluginEngines.onAccessChanged(() => { accessChanges += 1; });
+  t.after(off);
+
+  await pluginEngines.setRemoteUse({ key: engineKey, enabled: true });
+  const views = pluginEngines.list();
+  const baseView = views.find((view) => view.key === engineKey);
+  const viewA = views.find((view) => view.key === sepKeyA);
+  const viewB = views.find((view) => view.key === sepKeyB);
+  assert.deepEqual(baseView?.remoteUse, { supported: true, enabled: true, shareSupported: false });
+  assert.deepEqual(viewA?.remoteUse, { supported: true, enabled: false, shareSupported: false });
+  assert.deepEqual(viewB?.remoteUse, { supported: true, enabled: false, shareSupported: false });
+
+  await pluginEngines.setRemoteUse({ key: sepKeyA, enabled: true });
+  assert.equal(pluginEngines.remoteUse.isPluginEngineOfferedRemotely(baseId), true);
+  assert.equal(pluginEngines.remoteUse.isPluginEngineOfferedRemotely(sepIdA), true);
+  assert.equal(pluginEngines.remoteUse.isPluginEngineOfferedToGuests(sepIdA), false);
+  assert.equal(pluginEngines.remoteUse.isPluginEngineOfferedRemotely(sepIdB), false);
+
+  setCalls.length = 0;
+  await pluginEngines.revokeRemoteAccess(sepIdB);
+  assert.deepEqual(setCalls, [[sepIdB, false, { onlyIfAllowed: true }]]);
+  const prefsPath = path.join(profile, 'app-data', 'owners', 'owner-plugin-sep', 'remote-provider-access-prefs.json');
+  const readPrefs = () => {
+    const candidates = [prefsPath, path.join(profile, 'remote-provider-access-prefs.json')];
+    for (const candidate of candidates) {
+      if (fs.existsSync(candidate)) return JSON.parse(fs.readFileSync(candidate, 'utf8'));
+    }
+    return {};
+  };
+  assert.equal(readPrefs().disabledProviders?.[sepIdB], undefined);
+  await pluginEngines.revokeRemoteAccess(sepIdA);
+  assert.deepEqual(setCalls[1], [sepIdA, false, { onlyIfAllowed: true }]);
+  assert.equal(pluginEngines.remoteUse.isPluginEngineOfferedRemotely(sepIdA), false);
+
+  await runPluginEngineAccountCommand({ action: 'read', providerId: sepIdA });
+  const beforeSteadyRead = accessChanges;
+  await runPluginEngineAccountCommand({ action: 'read', providerId: sepIdA });
+  assert.equal(accessChanges, beforeSteadyRead);
+
+  await runPluginEngineAccountCommand({ action: 'remove-provider', providerId: sepIdA });
+  assert.ok(accessChanges > beforeSteadyRead);
+
+  let markEntered;
+  const entered = new Promise((resolve) => { markEntered = resolve; });
+  let releaseLock;
+  const gate = new Promise((resolve) => { releaseLock = resolve; });
+  const held = availabilityPolicy.withAvailabilityPolicyLock(async () => {
+    markEntered();
+    await gate;
+  });
+  await entered;
+  const pendingEnable = pluginEngines.setRemoteUse({ key: sepKeyB, enabled: true });
+  const pendingEnableResult = pendingEnable.then(
+    () => ({ ok: true }),
+    (error) => ({ ok: false, error }),
+  );
+  await runPluginEngineAccountCommand({ action: 'remove-provider', providerId: sepIdB });
+  releaseLock();
+  await held;
+  const enableOutcome = await pendingEnableResult;
+  assert.equal(enableOutcome.ok, false);
+  assert.match(String(enableOutcome.error), /disabled or removed/);
+  assert.equal(remoteAccessStore.isRemoteProviderInvocationAllowed(sepIdB, { fresh: true }), false);
+});
+
+test('Host plugin engine usage skips identity writes when profileHold activates mid-status-read', async (t) => {
+  const { writePluginEngineBindings } = await import('../../../desktop/src/main/plugin-engine-accounts/store.ts');
+  const { hostSessionIdFor } = await import('../../../desktop/src/main/remote-agent/host/sessionIdentity.ts');
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'cindy-host-plugin-hold-'));
+  t.after(() => fs.rmSync(profile, { recursive: true, force: true }));
+  configureHostOwner({ userDataDir: profile, ownerId: 'owner-plugin-hold' });
+  configureAppDataDir(path.join(profile, 'app-data'));
+  resetPluginEngineAccountsRuntimeForTests();
+  t.after(() => resetPluginEngineAccountsRuntimeForTests());
+
+  const ghost = makeHarnessGhost(profile);
+  const engineKey = `${installedGhostStoragePart(ghost)}:engine`;
+  const sepKeyA = `${engineKey}~aaaa1111`;
+  const accA = newPluginEngineAccountId();
+  let markStatusEntered;
+  const statusEntered = new Promise((resolve) => { markStatusEntered = resolve; });
+  let releaseStatus;
+  const statusGate = new Promise((resolve) => { releaseStatus = resolve; });
+  configurePluginHarnessRegistry({
+    listGhosts: () => [ghost],
+    isAvailable: () => true,
+    readAvailability: () => ({
+      harnesses: [{
+        id: 'engine',
+        available: true,
+        version: '2.0.0',
+        reportsUsage: true,
+        remoteWorkspace: true,
+        accounts: { methods: [{ id: 'api-key', label: 'API Key', kind: 'secret' }] },
+      }],
+    }),
+    uiLocale: () => 'en',
+    spawn: async () => { throw new Error('unused'); },
+    requestRefresh: () => true,
+    readUsage: async () => ({ updatedAt: Date.now(), windows: [{ label: 'Weekly', remainingPercent: 76 }] }),
+    accountRoot: pluginEngineAccountRoot,
+    callAccount: async (_ghostId, method) => {
+      if (method === 'accountStatus') {
+        markStatusEntered();
+        await statusGate;
+        return { state: 'signed-in', identity: { email: 'a@example.com' }, fingerprint: 'fp-hold-new' };
+      }
+      return { ok: false, error: 'unsupported' };
+    },
+  });
+  reconcilePluginHarnesses([ghost]);
+  t.after(() => reconcilePluginHarnesses([]));
+
+  await updatePluginEnginePool(engineKey, () => ({
+    strategy: 'rotate',
+    accounts: [{ id: accA, paused: false, weight: 1 }],
+    providers: { aaaa1111: { strategy: 'rotate' } },
+    placement: { [accA]: 'aaaa1111' },
+  }));
+  await writePluginEngineBindings(engineKey, [`task:${hostSessionIdFor('desk', 's-hold')}`], accA, `acp-plugin:${sepKeyA}`);
+
+  let isHeld = false;
+  let holdGen = 1;
+  const availabilityPolicy = createAvailabilityPolicy(async () => {});
+  const pluginEngines = createHostPluginEngines({
+    availabilityPolicy,
+    publish: () => {},
+    isProfileHeld: () => isHeld,
+    profileHoldGeneration: () => holdGen,
+  });
+  t.after(() => pluginEngines.dispose());
+
+  const pending = pluginEngines.usage(sepKeyA, { sessionId: 's-hold', hosted: true, hostedForDeviceId: 'desk' });
+  await statusEntered;
+  isHeld = true;
+  holdGen += 1;
+  releaseStatus();
+  const result = await pending;
+  assert.equal(result?.windows?.[0]?.remainingPercent, 76);
+  const { readPluginEnginePool } = await import('../../../desktop/src/main/plugin-engine-accounts/store.ts');
+  const saved = readPluginEnginePool(engineKey)?.accounts.find((entry) => entry.id === accA);
+  assert.equal(saved?.lastConfirmedAccountKey, undefined);
 });

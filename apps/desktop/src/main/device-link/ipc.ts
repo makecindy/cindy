@@ -151,7 +151,7 @@ import {
   MAX_PROBE_TOKEN_LENGTH,
   type OptionalReadProbeAdmission,
 } from './optionalReadProbeFence';
-import { parseSharedTaskPeer, scrubSharedProviderCatalog } from '@cindy/device-link';
+import { parseSharedTaskPeer, scrubSharedPluginEngineLabel, scrubSharedProviderCatalog } from '@cindy/device-link';
 import { withSharedTaskMedia } from './sharedTaskMediaContext.js';
 import {
   isProviderShareRefusal,
@@ -1350,7 +1350,10 @@ const PROVIDER_SHARE_RENDERER_CHANNELS: ReadonlySet<string> = new Set([
 function projectProviderShareResult(channel: string, value: unknown): unknown {
   if (channel === 'maker:provider:list') return scrubSharedProviderCatalog(value);
   if (channel === PLUGIN_ENGINES_INVOKE.LIST) {
-    return parseOfferedPluginEngines(value).map(({ reportsUsage: _reportsUsage, ...rest }) => rest);
+    return parseOfferedPluginEngines(value).map(({ reportsUsage: _reportsUsage, ...rest }) => ({
+      ...rest,
+      name: scrubSharedPluginEngineLabel(rest.name, [], rest.providerId, Boolean(rest.accountProviderOf || rest.key.includes('~'))),
+    }));
   }
   if (channel === 'maker:agent:status') {
     const status = value && typeof value === 'object' ? value as { binaryReady?: unknown } : {};

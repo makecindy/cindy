@@ -28049,7 +28049,15 @@
       "signInSeparateHint": "Choisissez-le pour une nouvelle tâche afin de toujours utiliser ce compte.",
       "signInInto": "Ajouter à {{name}}",
       "signInContinue": "Continuer vers la connexion",
-      "signInBack": "Retour"
+      "signInBack": "Retour",
+      "moveRemoteDescription": "Seul le fournisseur auquel ce compte appartient change. {{target}} autorise l'utilisation à distance depuis vos autres ordinateurs ; les nouvelles tâches lancées depuis ceux-ci peuvent donc utiliser ce compte. La connexion et l'historique restent sur cet ordinateur, et les tâches locales existantes continuent de l'utiliser.",
+      "moveSharedDescription": "Seul le fournisseur auquel ce compte appartient change. {{target}} autorise l'utilisation à distance et le partage ; vos autres ordinateurs ou les personnes avec qui il est partagé peuvent donc utiliser ce compte pour de nouvelles tâches. La connexion et l'historique restent sur cet ordinateur, et les tâches locales existantes continuent de l'utiliser.",
+      "mergeRemoteDescription": "Tous les comptes de ce fournisseur sont déplacés vers {{target}}, et ce fournisseur n'apparaît plus dans la liste des fournisseurs ni pour les nouvelles tâches. {{target}} autorise l'utilisation à distance depuis vos autres ordinateurs ; les nouvelles tâches lancées depuis ceux-ci peuvent donc utiliser ces comptes. Les tâches locales existantes conservent leurs comptes.",
+      "mergeSharedDescription": "Tous les comptes de ce fournisseur sont déplacés vers {{target}}, et ce fournisseur n'apparaît plus dans la liste des fournisseurs ni pour les nouvelles tâches. {{target}} autorise l'utilisation à distance et le partage ; vos autres ordinateurs ou les personnes avec qui il est partagé peuvent donc utiliser ces comptes pour de nouvelles tâches. Les tâches locales existantes conservent leurs comptes.",
+      "remoteExposureRequired": "Le fournisseur de destination autorise l'utilisation à distance ou le partage. Confirmez l'avertissement avant d'y ajouter ou déplacer des comptes.",
+      "addTitle": "Ajouter un compte à {{target}} ?",
+      "addRemoteDescription": "{{target}} autorise l'utilisation à distance depuis vos autres ordinateurs ; les nouvelles tâches lancées depuis ceux-ci peuvent donc utiliser ce compte. La connexion et l'historique restent sur cet ordinateur.",
+      "addSharedDescription": "{{target}} autorise l'utilisation à distance et le partage ; vos autres ordinateurs ou les personnes avec qui il est partagé peuvent donc utiliser ce compte pour de nouvelles tâches. La connexion et l'historique restent sur cet ordinateur."
     },
     "loginIdentityUnknown": "L’identité d’origine de ce compte est inconnue. Utilisez Ajouter un compte pour connecter un nouveau compte.",
     "loginExpiresInDays": "Connexion valable encore environ {{days}} jours",

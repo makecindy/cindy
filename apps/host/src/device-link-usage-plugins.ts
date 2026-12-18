@@ -162,10 +162,14 @@ const KNOWN_SUBSCRIPTION_FAILURE_REASONS = new Set([
   'timeout', 'local_unavailable', 'not_signed_in', 'token_not_permitted', 'token_unsupported',
   'Account is in use', 'Account not found', 'Too many subscription accounts',
   'Subscription accounts changed', 'Codex CLI unavailable',
+  'target_remote_access_confirmation_required', 'remote_access_revoke_failed',
 ]);
 
 export interface HostSubscriptionAccountsPorts {
   isPluginEngineRemoteOffered?(providerId: string, model?: string): boolean;
+  isPluginEngineRemoteAccessAllowed?(providerId: string): boolean;
+  withProviderAccessLock?<T>(providerId: string, work: () => Promise<T>): Promise<T>;
+  revokePluginEngineRemoteAccess?(providerId: string): Promise<void>;
 }
 
 export interface HostModelCatalogPorts {
@@ -292,6 +296,7 @@ export interface HostUsageAndPluginsRegisterArgs {
   assertCurrent(): void;
   refuseWhileHeld(): void;
   isProfileHeld(): boolean;
+  profileHoldGeneration?(): number;
   isControllerAuthorized(controllerDeviceId: string): boolean;
   emitScoped(channel: string, payload: unknown): void;
   defaultCatalogLocations(): Promise<{ status: 'complete' | 'degraded'; locations: ControlledModelLocation[] }>;
@@ -347,6 +352,9 @@ function mapSubscriptionError(error: unknown, action: string, providerId: string
   }
   if (reason === 'Account not found' || reason === 'Unknown subscription provider') {
     throwIpcError('NOT_FOUND', 'Subscription account not found');
+  }
+  if (reason === 'target_remote_access_confirmation_required') {
+    throwIpcError('PRECONDITION_FAILED', 'target_remote_access_confirmation_required');
   }
   if (unreachable) {
     throwIpcError(
@@ -876,7 +884,16 @@ async function readDefaultLegacySubscriptionPoolUsage(
 }
 
 export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegisterArgs): { dispose(): void } {
-  const { registry, current, assertCurrent, refuseWhileHeld, isProfileHeld, emitScoped } = args;
+  const { registry, current, assertCurrent, refuseWhileHeld, isProfileHeld, profileHoldGeneration, emitScoped } = args;
+  const captureCanWrite = (): (() => boolean) => {
+    const startOwner = activeOwnerScopeKey();
+    const startHoldGen = profileHoldGeneration?.();
+    return () => current()
+      && activeOwnerScopeKey() === startOwner
+      && !isAppSessionBoundaryPending()
+      && !isProfileHeld()
+      && (startHoldGen === undefined || profileHoldGeneration?.() === startHoldGen);
+  };
   const readRemoteSubscription = async <Result>(read: () => Promise<Result>): Promise<Result> => {
     const owner = activeOwnerScopeKey();
     const isCurrent = () => current() && owner === activeOwnerScopeKey() && !isAppSessionBoundaryPending();
@@ -987,6 +1004,7 @@ export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegi
             ownComputer: isOwnComputerContext(context),
             isRemoteOffered: (providerId, model) =>
               subPorts?.isPluginEngineRemoteOffered?.(providerId, model ?? PLUGIN_ENGINE_DEFAULT_MODEL) ?? false,
+            canWrite: captureCanWrite(),
           }));
         } catch (error) {
           if (isIpcError(error) && error.code === 'PERMISSION_DENIED') throw error;
@@ -1033,22 +1051,34 @@ export function registerHostUsageAndPluginChannels(args: HostUsageAndPluginsRegi
       throwIpcError('UNSUPPORTED_CAPABILITY', 'Existing subscription login discovery is unavailable on Node Host');
     }
 
+    if (context && !isOwnComputerContext(context)) {
+      throwIpcError('PERMISSION_DENIED', 'Account management requires the owner');
+    }
     const command = parseSubscriptionAccountCommand(raw, false);
     if (context && 'secret' in command && command.secret !== undefined) {
       throwIpcError('PERMISSION_DENIED', 'Enter the key on the computer that has the plugin');
     }
     const readOnly = command.action === 'read' || command.action === 'preview';
     if (!readOnly) {
-      if (context && !isOwnComputerContext(context)) {
-        throwIpcError('PERMISSION_DENIED', 'Account management requires the owner');
-      }
       refuseWhileHeld();
     }
 
     try {
       if (isPluginEngineProviderIdShape(command.providerId)) {
-        if (readOnly) return await readRemoteSubscription(() => runPluginEngineAccountCommand(command));
-        const result = await runPluginEngineAccountCommand(command);
+        const canWrite = captureCanWrite();
+        if (readOnly) return await readRemoteSubscription(() => runPluginEngineAccountCommand(command, { canWrite }));
+        const result = await runPluginEngineAccountCommand(command, {
+          canWrite,
+          onSeparateProviderRetired: async (providerId, assertStillOwner) => {
+            assertCurrent();
+            assertStillOwner();
+            await subPorts?.revokePluginEngineRemoteAccess?.(providerId);
+          },
+          isTargetRemotelyAccessible: (providerId) => subPorts?.isPluginEngineRemoteAccessAllowed?.(providerId) === true,
+          withProviderAccessLock: subPorts?.withProviderAccessLock
+            ? (providerId, work) => subPorts.withProviderAccessLock!(providerId, work)
+            : undefined,
+        });
         assertCurrent();
         return result;
       }

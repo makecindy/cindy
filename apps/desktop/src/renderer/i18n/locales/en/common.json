@@ -27723,7 +27723,15 @@
       "signInSeparateHint": "Choose it for a new session to always use this account.",
       "signInInto": "Add to {{name}}",
       "signInContinue": "Continue to sign in",
-      "signInBack": "Back"
+      "signInBack": "Back",
+      "moveRemoteDescription": "Only the provider this account belongs to changes. {{target}} allows remote use from your other computers, so new sessions from them may use this account. Its sign-in and history stay on this computer, and existing local sessions keep using it.",
+      "moveSharedDescription": "Only the provider this account belongs to changes. {{target}} allows remote use and sharing, so your other computers or people it is shared with may use this account for new sessions. Its sign-in and history stay on this computer, and existing local sessions keep using it.",
+      "mergeRemoteDescription": "All accounts of this provider move to {{target}}, and this provider no longer appears in the provider list or for new sessions. {{target}} allows remote use from your other computers, so new sessions from them may use these accounts. Existing local sessions keep their accounts.",
+      "mergeSharedDescription": "All accounts of this provider move to {{target}}, and this provider no longer appears in the provider list or for new sessions. {{target}} allows remote use and sharing, so your other computers or people it is shared with may use these accounts for new sessions. Existing local sessions keep their accounts.",
+      "remoteExposureRequired": "The destination provider allows remote use or sharing. Confirm the warning before adding or moving accounts into it.",
+      "addTitle": "Add an account to {{target}}?",
+      "addRemoteDescription": "{{target}} allows remote use from your other computers, so new sessions from them may use this account. Its sign-in and history stay on this computer.",
+      "addSharedDescription": "{{target}} allows remote use and sharing, so your other computers or people it is shared with may use this account for new sessions. Its sign-in and history stay on this computer."
     },
     "loginIdentityUnknown": "The original identity of this account is unknown. Use Add Account to connect a new account.",
     "loginExpiresInDays": "Sign-in expires in about {{days}} days",

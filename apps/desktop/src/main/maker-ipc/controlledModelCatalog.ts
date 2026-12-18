@@ -1,4 +1,4 @@
-import { PROVIDER_SHARE_GROUP_STATUS_REQUEST, scrubSharedProviderCatalog, type InvokeResultPayload } from '@cindy/device-link';
+import { PROVIDER_SHARE_GROUP_STATUS_REQUEST, scrubSharedPluginEngineLabel, scrubSharedProviderCatalog, type InvokeResultPayload } from '@cindy/device-link';
 import { isAccessRevokedRemoteError } from '@cindy/maker-shared/device-link-contract';
 import { CONTROLLED_MODEL_CATALOG_RETRY_SHARE, MODEL_CATALOG_READ_CHANNELS, isLiveShareCatalogRead, type ControlledModelLocation } from '../../shared/controlledModelCatalog.js';
 import { extractIpcError } from '../../shared/ipcError.js';
@@ -209,9 +209,14 @@ export function createControlledModelCatalogReader(deps: ControlledModelCatalogD
       throwIpcError('PRECONDITION_FAILED', 'Model source is currently unavailable');
     }
     if (pluginEngineRead) {
+      const isShare = isProviderShareAgentDeviceId(deviceId);
       return parseOfferedPluginEngines(result.result)
         .filter(engine => sharedProviderId === undefined || engine.providerId === sharedProviderId)
-        .map(({ reportsUsage: _reportsUsage, ...engine }) => engine);
+        .map(({ reportsUsage: _reportsUsage, ...engine }) => (
+          isShare
+            ? { ...engine, name: scrubSharedPluginEngineLabel(engine.name, [], engine.providerId, Boolean(engine.accountProviderOf || engine.key.includes('~'))) }
+            : engine
+        ));
     }
     return request.channel === 'maker:provider:list' && isProviderShareAgentDeviceId(deviceId)
       ? scrubSharedProviderCatalog(result.result)
