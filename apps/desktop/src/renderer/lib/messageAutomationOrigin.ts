@@ -4,6 +4,8 @@ import type {
   StoredMessageOrigin,
 } from '@/lib/ccAgent.types';
 import {
+  isHookSchedulerOrigin as isSharedHookSchedulerOrigin,
+  isRealAutomationOrigin as isSharedRealAutomationOrigin,
   readMessageSourceGroupRequest,
   readMessageSourceGroupThread,
   sanitizeSourceMessageClientId,
@@ -24,7 +26,7 @@ export function toMessageAutomationOrigin(origin: unknown): MessageAutomationOri
     : undefined;
   if (value.kind === 'orca') {
     const orcaSenderLabel = readNonEmptyString(value.senderLabel);
-    const orcaAutoBridge = value.autoBridge === true;
+    const orcaAutoBridge = value.autoBridge === true && value.followUpEvent !== true;
     if (!senderSessionId && !orcaSenderLabel && !orcaAutoBridge) return undefined;
     return {
       kind: 'session',
@@ -33,6 +35,7 @@ export function toMessageAutomationOrigin(origin: unknown): MessageAutomationOri
       ...(senderMessageClientId ? { senderMessageClientId } : {}),
       ...(orcaSenderLabel ? { orcaSenderLabel } : {}),
       ...(orcaAutoBridge ? { orcaAutoBridge: true } : {}),
+      ...(value.followUpEvent === true ? { orcaFollowUpEvent: true } : {}),
     };
   }
   const senderBotId = readNonEmptyString(value.senderBotId);
@@ -54,25 +57,14 @@ export function toMessageAutomationOrigin(origin: unknown): MessageAutomationOri
   };
 }
 
-export function toPendingTaskLetterOrigin(origin: unknown): MessageAutomationOrigin | undefined {
-  const projected = toMessageAutomationOrigin(origin);
-  if (projected?.kind !== 'session' || projected.orca || projected.groupRequest || projected.groupThread) return undefined;
-  return projected;
-}
-
-const HOOK_SCHEDULE_ID_PREFIX = 'hook:';
 const HOOK_SCHEDULE_NAME_PREFIX = /^Hook\s*·\s*/;
 
 export function isHookSchedulerOrigin(origin: MessageAutomationOrigin | undefined): boolean {
-  return (
-    origin?.kind === 'scheduler' &&
-    typeof origin.scheduleId === 'string' &&
-    origin.scheduleId.startsWith(HOOK_SCHEDULE_ID_PREFIX)
-  );
+  return isSharedHookSchedulerOrigin(origin);
 }
 
 export function isRealAutomationOrigin(origin: MessageAutomationOrigin | undefined): boolean {
-  return origin?.kind === 'scheduler' && !isHookSchedulerOrigin(origin);
+  return isSharedRealAutomationOrigin(origin);
 }
 
 export function hookConnectionNameFromOrigin(origin: MessageSchedulerOrigin): string | undefined {

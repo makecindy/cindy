@@ -2,6 +2,7 @@ import { ErrorNotice } from '@/components/ui/error-notice';
 import { Button } from '@/components/ui/button';
 
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { isSharedTaskPeer } from '@cindy/device-link';
 import { FolderX, RefreshCw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { extractIpcError } from '../../../shared/ipcError';
@@ -20,7 +21,14 @@ import {
 
 type BannerPhase = 'hidden' | 'restorable' | 'restoring';
 type BannerVariant = 'missing' | 'pending';
-type RestoreFailureReason = 'gone' | 'no-worktree' | 'git-error' | 'references-unverified' | 'unknown';
+type AutoRestoreFailureReason = 'git-error' | 'references-unverified' | 'in-use' | 'state-changed';
+type RestoreFailureReason = 'gone' | 'no-worktree' | AutoRestoreFailureReason | 'unknown';
+
+const RESTORE_FAILURE_BY_IPC_CODE: ReadonlyMap<string, RestoreFailureReason> = new Map([
+  ['WORKTREE_REFERENCES_UNVERIFIED', 'references-unverified'],
+  ['WORKTREE_IN_USE', 'in-use'],
+  ['WORKTREE_STATE_CHANGED', 'state-changed'],
+]);
 
 function worktreeNameFromPath(worktreePath: string): string {
   return worktreePath.split(/[\\/]/).filter(Boolean).pop() ?? '';
@@ -34,6 +42,10 @@ function restoreFailureKey(reason: RestoreFailureReason | undefined): string {
       return 'chat.worktreeRestoreBanner.failures.noWorktree';
     case 'references-unverified':
       return 'chat.worktreeRestoreBanner.failures.referencesUnverified';
+    case 'in-use':
+      return 'chat.worktreeRestoreBanner.failures.inUse';
+    case 'state-changed':
+      return 'chat.worktreeRestoreBanner.failures.stateChanged';
     case 'git-error':
       return 'chat.worktreeRestoreBanner.failures.gitError';
     default:
@@ -61,7 +73,7 @@ export function WorktreeRestoreBanner({
   const [phase, setPhase] = useState<BannerPhase>('hidden');
   const [variant, setVariant] = useState<BannerVariant>('missing');
   const [worktreePath, setWorktreePath] = useState('');
-  const [autoRestoreFailure, setAutoRestoreFailure] = useState<'git-error' | 'references-unverified' | null>(null);
+  const [autoRestoreFailure, setAutoRestoreFailure] = useState<AutoRestoreFailureReason | null>(null);
   const markedSessionRef = useRef<string | null>(null);
   const restoreGeneration = useRef(0);
   useLayoutEffect(() => () => {
@@ -78,7 +90,7 @@ export function WorktreeRestoreBanner({
   useEffect(() => {
     let cancelled = false;
     setPhase('hidden');
-    if (!sessionId || !online) return;
+    if (!sessionId || !online || isSharedTaskPeer(deviceId)) return;
     void (async () => {
       try {
         const api = window.electronAPI;
@@ -161,7 +173,8 @@ export function WorktreeRestoreBanner({
       }
     } catch (error) {
       if (generation !== restoreGeneration.current) return;
-      const reason = extractIpcError(error)?.code === 'WORKTREE_REFERENCES_UNVERIFIED' ? 'references-unverified' : 'unknown';
+      const code = extractIpcError(error)?.code;
+      const reason = (code ? RESTORE_FAILURE_BY_IPC_CODE.get(code) : undefined) ?? 'unknown';
       toast.error(
         t('chat.worktreeRestoreBanner.failed', {
           message: t(restoreFailureKey(reason)),

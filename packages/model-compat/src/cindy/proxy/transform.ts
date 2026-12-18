@@ -1143,7 +1143,7 @@ export function createActiveStripTransform(opts: {
 const INVALID_ENCRYPTED_CONTENT_RE =
   /invalid_encrypted_content|invalid-argument[\s\S]{0,160}encrypted_content|could not decrypt(?: the provided)? encrypted_content|encrypted content could not be (?:decrypted|verified|parsed)/i;
 
-const EMPTY_THINKING_RE = /each thinking block must contain thinking/i;
+const EMPTY_THINKING_RE = /each thinking block must contain (?:non-whitespace )?thinking\b/i;
 
 const EMPTY_TEXT_RE = /text content blocks must (?:be non-empty|contain non-whitespace text)/i;
 

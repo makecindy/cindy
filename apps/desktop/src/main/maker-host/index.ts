@@ -1,3 +1,4 @@
+import { prepareProjectCheckout } from '../worktree/projectCheckoutCore.js';
 import { applyProjectDirectoriesForTurn } from '../projectDirectoryRuntime.js';
 import { createOneShotUsageRecorder } from '../usage/auxiliaryUsage.js';
 import { attachmentPreservation, attachmentStorageRoots } from './oversized-attachment-recovery.js';
@@ -179,17 +180,12 @@ import { notifyLocalProvidersChanged } from '../provider-sync/localProviderChang
 import {
   captureRemoteControlTargetAccess,
   getSelfDeviceId,
-  isSharedTaskAvailable,
-  isSharedTaskRelayOnline,
+  captureDesktopSharedTaskCommand,
   openRemoteLink,
   remoteBackgroundInvoke,
   remoteInvoke,
   setProviderShareDirectTargetActiveCheck,
-  waitForSharedTaskRelay,
 } from '../device-link/index.js';
-import { captureSharedTaskAgentCommand } from '../device-link/sharedTaskCommands.js';
-import { tryGetSharedTaskHost } from '../device-link/sharedTaskRuntime.js';
-import { runWithSharedTaskCallerGuard } from '../device-link/sharedTaskApi.js';
 import { isCrossRegionProviderShareTarget, renewCrossRegionProviderShareLink } from '../device-link/providerShareCrossRegion.js';
 import { handleListDevices, defaultDeps as deviceDirectoryDeps } from '../device-link/ipc.js';
 import {
@@ -217,6 +213,7 @@ import {
 import { syncOpenAiMediaAfterCodexAuthChange } from './model-discovery/openai-media.js';
 import {
   desktopSessionStorage,
+  isCurrentCodexImport,
   readCodexHistoryHasProductPrompt,
   writeCodexHistoryHasProductPrompt,
 } from './session-storage.js';
@@ -360,7 +357,11 @@ import {
 } from './codex-proxy-host.desktop.js';
 import { createDesktopMcpProviders } from '../mcp-integrations/mcp-providers.js';
 import { clearHostToolProviders } from '../mcp-integrations/hostToolCaller.js';
-import { getGhostRosterPrompt } from '../mcp-integrations/ghost.desktop.js';
+import { appendPluginMarketDiscoveryPolicy, getGhostRosterPrompt } from '../mcp-integrations/ghost.desktop.js';
+
+const getEngineGhostRosterPrompt = (ctx: { workingDir?: string }): string => (
+  ctx.workingDir?.trim() ? appendPluginMarketDiscoveryPolicy(getGhostRosterPrompt(ctx)) : ''
+);
 import { STARTUP_GHOST_TOOLS_OWNER_KEY } from '../cindy-brain/startupGhostTool.js';
 import { getSessionRowSnapshotStrict } from '../localDb/sessionDispatchSnapshot.js';
 import { isManagedDialogueWorkspace } from '../localDb/dialogueWorkspace.js';
@@ -387,6 +388,7 @@ import {
   getActiveCodexBridgeServerNames,
   getCodexExtraSpawnConfig,
   registerCodexMcpThreadContext,
+  registerCodexDescendantMcpProbe,
   prepareCodexMcpToolCancellation,
   setCodexEnvironmentShutdownHook,
   unregisterCodexMcpThreadContext,
@@ -1025,12 +1027,17 @@ export function getMaker(): Maker {
       invokeRemote: remoteInvoke,
       getLocalDeviceId: getSelfDeviceId,
       captureRemoteControlTargetAccess,
-      captureSharedTaskCommand: (sessionId: string, assertCurrent: () => void) => captureSharedTaskAgentCommand(sessionId, assertCurrent, {
-        ready: waitForSharedTaskRelay, online: isSharedTaskRelayOnline, available: isSharedTaskAvailable,
-        host: tryGetSharedTaskHost, runScoped: runWithSharedTaskCallerGuard,
-      }),
+      captureSharedTaskCommand: captureDesktopSharedTaskCommand,
       machineDirectory: {
         listDevices: async () => (await handleListDevices(deviceDirectoryDeps())).devices,
+        listDeviceDirectory: async () => {
+          const result = await handleListDevices(deviceDirectoryDeps());
+          return {
+            devices: result.devices,
+            ...(result.stale === true ? { stale: true } : {}),
+            ...(result.partial === true ? { partial: true } : {}),
+          };
+        },
         invokeStatus: (deviceId: string) => invokeDeviceValue(remoteBackgroundInvoke, deviceId, MACHINE_STATUS_CHANNEL, []),
       },
       historyRemote: createHistoryRemoteDeps({
@@ -1409,7 +1416,7 @@ export function getMaker(): Maker {
         }
         return createRemotePiFileOps(remoteHost);
       },
-      getGhostRosterPrompt,
+      getGhostRosterPrompt: getEngineGhostRosterPrompt,
       claudeAllowedTools: getDesktopClaudeReadOnlyAllowedTools(),
       getMcpToolApprovalPolicy: getDesktopMcpToolApprovalPolicy,
       getMcpToolApprovalEvidence: getDesktopMcpToolApprovalEvidence,
@@ -1559,7 +1566,10 @@ export function getMaker(): Maker {
           writeCcAppliedFingerprint(sessionId, appliedFingerprintToWrite);
         }
 
-        const disposeWithMcpCleanup = async (): Promise<void> => {
+        let mcpCleanedUp = false;
+        const cleanupMcpOnce = (): void => {
+          if (mcpCleanedUp) return;
+          mcpCleanedUp = true;
           try {
             mcpCleanup();
           } catch (err) {
@@ -1568,11 +1578,18 @@ export function getMaker(): Maker {
               message: err instanceof Error ? err.message : String(err),
             });
           }
+        };
+        const disposeWithMcpCleanup = async (): Promise<void> => {
+          cleanupMcpOnce();
           await dispose();
+        };
+        const detachWithMcpCleanup = async (): Promise<void> => {
+          cleanupMcpOnce();
+          await detach();
         };
         const remoteQueryWithDispose = Object.assign(remoteQuery, {
           close: disposeWithMcpCleanup,
-          detach,
+          detach: detachWithMcpCleanup,
         });
         return remoteQueryWithDispose as unknown as RemoteCcQuery;
       },
@@ -1610,7 +1627,7 @@ export function getMaker(): Maker {
       },
       resolveCapabilityRouting: codexCapabilityRouting.resolveCapabilityRouting,
       makerMemory: makerMemoryManager,
-      getGhostRosterPrompt,
+      getGhostRosterPrompt: getEngineGhostRosterPrompt,
       capabilityAdditions: {
         availableModels: deriveAvailableModels(getDesktopSelectableCatalog(), 'codex'),
       },
@@ -1722,10 +1739,12 @@ export function getMaker(): Maker {
           },
         }, refreshDisabledPolicy ? { refreshDisabledPolicy: true } : undefined);
       },
+      registerCodexDescendantMcpProbe,
       unregisterCodexMcpThreadContext,
       closeCodexMcpSessionInstance,
       prepareCodexMcpToolCancellation,
       prepareCodexResumeSession: prepareCodexResumeSession,
+      isCurrentCodexImport: input => isCurrentCodexImport(getCodexHome(), input),
       resolveCodexThreadStorage: resolveCodexThreadStorage,
       getCodexServerCompactionPreference: () => readCodexCompactionState().value.serverEnabled,
       createCodexAuthTokenReader: (providerId) => {
@@ -1829,11 +1848,13 @@ export function getMaker(): Maker {
 
     const makerAgents: ConstructorParameters<typeof Maker>[0]['agents'] = {
       'claude-code': withSubscriptionAccounts(claudeAgent, {
+        readProviderGroupBinding: id => readProviderGroupBinding(id),
         getState: desktopClaudeAuthAdapter.getState.bind(desktopClaudeAuthAdapter),
         routedAccount: readModelGroupRoutedAccount,
         peekClaudeSubscriptionUsage: peekClaudeSubscriptionUsageSnapshot,
       }),
       codex: withSubscriptionAccounts(codexAgent, {
+        readProviderGroupBinding: id => readProviderGroupBinding(id),
         getState: desktopCodexAuthAdapter.getState.bind(desktopCodexAuthAdapter),
         resolveCodexHistoryHome: async threadId => (await readCodexThreadStorageReadOnly(threadId))?.historyHome,
         resolveDefaultProvider: model => model ? resolveConnectedDefaultProviderIdForModel(model, 'codex') : null,
@@ -1988,7 +2009,7 @@ export function getMaker(): Maker {
         }
         await settleLocalPiPackageRuntimeSnapshot(maker, snapshot, callerSessionId, publishOutcome, createRetirementFailureEvent);
       },
-      getGhostRosterPrompt,
+      getGhostRosterPrompt: getEngineGhostRosterPrompt,
       probeRemotePiProviderEndpoint: async (remoteHostId, baseUrl) => {
         const host = getRemoteSshPool().get(remoteHostId);
         if (!host || host.getStatus() !== 'ready') return false;
@@ -2128,6 +2149,7 @@ export function getMaker(): Maker {
     });
     const piAgent = buildPiAgentForDesktop();
     if (piAgent) makerAgents.pi = withSubscriptionAccounts(piAgent, {
+      readProviderGroupBinding: id => readProviderGroupBinding(id),
       getState: desktopPiAuthAdapter.getState, preparePool: prepareLegacyOpenAiPool,
       routedAccount: readModelGroupRoutedAccount,
     });
@@ -2268,7 +2290,7 @@ export function getMaker(): Maker {
           const surface = await resolveHelperSurface(db.client, sessionId).catch(() => 'restricted');
           return surface === 'default' && db === getCurrentDbClientSnapshot() && !isAppSessionBoundaryPending();
         },
-        ghostRosterPrompt: (workingDir) => getGhostRosterPrompt({ workingDir }),
+        ghostRosterPrompt: (workingDir) => getEngineGhostRosterPrompt({ workingDir }),
         managedSkills: async (sessionId) => {
           const skills = await listCindyManagedSkills();
           if (!sessionId || !isGroupCindyTask(sessionId)) return skills;
@@ -2428,8 +2450,11 @@ export function getMaker(): Maker {
             if (lease) worktreeRuntimeLeases.set(opts, lease);
             assertPrecreatedSessionNotCancelled(sessionId);
           }
+          await prepareProjectCheckout(sessionId, createOpts, () => {
+            if (isAppSessionBoundaryPending()) throw new Error('Account is changing');
+          });
           let preparedSkillLinksDir: string | null = null;
-          if (!createOpts.remoteHostId && createOpts.workingDir) {
+          if (!createOpts.imProjectQuery?.snapshot && !createOpts.remoteHostId && createOpts.workingDir) {
             const result = await prepareSharedProjectSkillLinks({
               workingDir: createOpts.workingDir,
             });
@@ -2624,7 +2649,7 @@ export function getMaker(): Maker {
         recordKnownFilePreimage,
         noteOpaqueWrite: noteOpaqueTurnChange,
       },
-      getGhostRosterPrompt,
+      getGhostRosterPrompt: getEngineGhostRosterPrompt,
       listSessionSkills: desktopPluginEngineSkillLister,
     });
     botRuntimeResourcePreflight = async (opts) => {
@@ -2638,6 +2663,7 @@ export function getMaker(): Maker {
       const next = buildPiAgentForDesktop();
       if (!next) return false;
       const registered = _maker.registerAgent('pi', withSubscriptionAccounts(next, {
+        readProviderGroupBinding: id => readProviderGroupBinding(id),
         getState: desktopPiAuthAdapter.getState, preparePool: prepareLegacyOpenAiPool,
         routedAccount: readModelGroupRoutedAccount,
       }));
@@ -2687,17 +2713,21 @@ export function getMaker(): Maker {
       log: desktopMakerLogger,
     });
     void _codexModelBackfill.request();
+    let codexApiModelsBinaryPath: string | undefined;
     _codexApiModelBackfill = createCodexModelBackfillCoordinator({
       hasCodexLogin: async () => hasCodexApiConnections(getActiveCatalog()),
       hasCodexModels: hasCodexApiModelCapabilities,
+      isModelListStale: async () => codexApiModelsBinaryPath !== getReadyBinaryPath('codex'),
       refreshLive: async () => {
         const owner = getActiveAppSession().generation;
+        const binaryPath = getReadyBinaryPath('codex');
         let applied = false;
         const refreshed = await makerRef.refreshAgentLocalModels('codex', {
           credentialMode: 'provider-oauth',
           onModelsListed: models => {
             if (_maker !== makerRef || isAppSessionBoundaryPending()
               || getActiveAppSession().generation !== owner) return;
+            codexApiModelsBinaryPath = binaryPath;
             setCodexApiModelCapabilities(mapCodexAppServerModelsToCatalog(models));
             applied = true;
           },
@@ -2734,6 +2764,23 @@ export async function requestCodexModelBackfill(options?: { liveModelsApplied?: 
 
 export function resetCodexModelBackfillState(): void {
   _codexModelBackfill?.reset();
+}
+
+export async function requestCodexApiModelBackfill(): Promise<void> {
+  const coordinator = _codexApiModelBackfill;
+  if (!coordinator) return;
+  try {
+    const outcome = await coordinator.request();
+    desktopMakerLogger.debug('codex api model backfill request settled', { outcome });
+  } catch (err) {
+    desktopMakerLogger.warn('codex api model backfill request threw', {
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+}
+
+export function resetCodexApiModelBackfillState(): void {
+  _codexApiModelBackfill?.reset();
 }
 
 export function getMakerIfReady(): Maker | null {

@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import '@/components/settings/ModelGroupsSection';
 import type { ProviderView } from '@cindy/model-providers';
 
 import {
@@ -27,6 +28,7 @@ vi.mock('@/contexts/AuthContext', async (original) => ({
   useAuth: () => ({ mode: 'cloud', user: { membershipKind: 'personal' }, dataOwnerId: 'account-1', exitLocalMode: vi.fn() }),
 }));
 vi.mock('@/components/ui/confirm-dialog-provider', () => ({
+  useOptionalConfirmDialog: () => null,
   useConfirmDialog: () => ({ confirm: vi.fn(async () => true) }),
 }));
 vi.mock('@/lib/toast', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn(), warning: vi.fn() } }));
@@ -64,7 +66,7 @@ const providers = [
 
 type Request = Record<string, unknown> & { op: string };
 
-function setup(options: { channel?: boolean } = {}) {
+async function setup(options: { channel?: boolean } = {}) {
   let config: ModelGroupsConfig = {
     routes: [{ id: 'daily', name: 'Instance daily', strategy: 'order', candidates: [{ agentKind: 'codex', providerId: 'openai', model: 'gpt-a' }] }],
   };
@@ -112,32 +114,37 @@ function setup(options: { channel?: boolean } = {}) {
       },
     ),
   });
+  vi.stubGlobal('requestIdleCallback', () => 1);
+  vi.stubGlobal('cancelIdleCallback', () => undefined);
   vi.stubGlobal('ResizeObserver', class { observe() {} unobserve() {} disconnect() {} });
-  render(
-    <MemoryRouter>
-      <RemoteProvidersPage client={{ manage: vi.fn(async () => ({ kind: 'page', section: 'providers', items: [] })) } as unknown as CloudSettingsClient}
-        online active name="Cloud one" deviceId={DEVICE} />
-    </MemoryRouter>,
-  );
+  await act(async () => {
+    render(
+      <MemoryRouter>
+        <RemoteProvidersPage client={{ manage: vi.fn(async () => ({ kind: 'page', section: 'providers', items: [] })) } as unknown as CloudSettingsClient}
+          online active name="Cloud one" deviceId={DEVICE} />
+      </MemoryRouter>,
+    );
+  });
   const sentTo = (channel: string) => invoke.mock.calls.filter((call) => call[1] === channel).map((call) => call[2][0]);
   return { invoke, localModelGroups, sentTo, config: () => config };
 }
 
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
   vi.clearAllMocks();
 });
 
 describe('smart routing of another computer', () => {
   it('opens the instance routes and saves a rename to the instance against its revision', async () => {
-    const { localModelGroups, sentTo, config } = setup();
-    fireEvent.click(await waitFor(() => {
-      const entry = document.querySelector<HTMLButtonElement>('[data-provider-routing-entry]');
-      if (!entry) throw new Error('smart routing entry not shown yet');
-      return entry;
-    }));
-    const pane = await screen.findByTestId('provider-routing-pane');
-    fireEvent.click(await within(pane).findByRole('button', { name: 'modelGroups.overview.openRoute' }));
+    const { localModelGroups, sentTo, config } = await setup();
+    const bar = screen.getByTestId('provider-routing-bar');
+    await act(async () => {
+      fireEvent.click(within(bar).getByRole('button'));
+    });
+    const pane = screen.getByTestId('provider-routing-pane');
+    const map = within(pane).getByTestId('model-groups-map');
+    fireEvent.click(within(map).getByRole('button', { name: 'modelGroups.overview.openRoute' }));
     const detail = await screen.findByTestId('model-group-route-detail');
     fireEvent.click(within(detail).getByRole('button', { name: 'modelGroups.settings.name' }));
     const name = within(detail).getByRole('textbox', { name: 'modelGroups.settings.name' });
@@ -151,7 +158,7 @@ describe('smart routing of another computer', () => {
   });
 
   it('keeps smart routing out of the page for a computer that cannot manage it remotely', async () => {
-    const { sentTo } = setup({ channel: false });
+    const { sentTo } = await setup({ channel: false });
     await screen.findByRole('region', { name: 'settings.providers.title' });
     await waitFor(() => expect(sentTo(CLOUD_MODEL_GROUPS_CHANNEL)).toEqual([{ op: 'read' }]));
     expect(document.querySelector('[data-provider-routing-entry]')).toBeNull();

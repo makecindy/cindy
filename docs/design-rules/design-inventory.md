@@ -11,7 +11,7 @@
 
 可达组件、样式来源与 Token / 裸颜色 / 裸圆角统计不入库：需要时运行 `pnpm design:inventory:report`，输出到 `tmp/design-inventory-report.md`；要看某次提交时的数字，在该提交上重跑。
 
-登记 surface 数：66。平台包含 Desktop 与 Mobile；静态入口发现不表示已迁移或已实机验证。
+登记 surface 数：67。平台包含 Desktop 与 Mobile；静态入口发现不表示已迁移或已实机验证。
 
 | ID | 平台 | 标题 | 生产入口 |
 | --- | --- | --- | --- |
@@ -27,6 +27,7 @@
 | `desktop.cloud.settings` | desktop | 远程设备设置 | hash `/device-settings` 和 `/cloud-settings`（CloudSettingsRoute → CloudSettingsView） |
 | `desktop.dev.maker-experimental` | desktop | Maker 实验诊断页 | hash `/maker-experimental`（MakerExperimentalView；EXPERIMENTAL_FEATURES 现为空，仍是生产路由） |
 | `desktop.issues.guide` | desktop | Issue 引导页 | hash `/issues`（IssueTrackerFeatureLayout，已迁 GitHub 后的引导页） |
+| `desktop.messages.inbox` | desktop | 消息收件箱 | hash `/messages`（侧边栏顶部铃铛 PeerInboxBell 进入 PeerInboxFeatureLayout） |
 | `desktop.native.app-menu` | desktop | 应用菜单 | Menu.setApplicationMenu（用户可见出口，不展开业务逻辑） |
 | `desktop.native.system-notification` | desktop | 系统通知 | notificationService（系统通知出口） |
 | `desktop.native.tray` | desktop | 系统托盘 | windowsTrayLifecycle（Windows 托盘菜单） |
@@ -80,7 +81,7 @@
 | `mobile.remote-desktop` | mobile | 远程桌面 | app/devices/desktop/[deviceId].tsx |
 | `mobile.remote-terminal` | mobile | 远程终端 | app/devices/terminal/[deviceId].tsx |
 | `mobile.resources` | mobile | 远程资源列表与详情 | app/resources/[collectionId].tsx / app/resources/[collectionId]/[resourceId].tsx |
-| `mobile.settings` | mobile | 设置（含调试与日志上传可见入口） | app/settings.tsx / app/settings/about.tsx / app/settings/appearance.tsx / app/settings/connection.tsx / app/settings/developer.tsx / app/settings/device-name.tsx / app/settings/handheld.tsx / app/settings/notifications.tsx / app/settings/user-bubble.tsx / app/settings/voice.tsx / app/settings/voice-dictionary.tsx / app/settings/voice-speaker-filter.tsx / app/settings/wallpaper.tsx |
+| `mobile.settings` | mobile | 设置（含调试与日志上传可见入口） | app/settings.tsx / app/settings/about.tsx / app/settings/appearance.tsx / app/settings/connection.tsx / app/settings/developer.tsx / app/settings/device-name.tsx / app/settings/handheld.tsx / app/settings/mcp.tsx / app/settings/notifications.tsx / app/settings/user-bubble.tsx / app/settings/voice.tsx / app/settings/voice-dictionary.tsx / app/settings/voice-speaker-filter.tsx / app/settings/wallpaper.tsx |
 
 ### 生产路由覆盖
 
@@ -113,6 +114,7 @@
 | `/issues` | IssueTrackerFeatureLayout | `desktop.issues.guide` |
 | `/login` | LoginPage | `desktop.auth.login` |
 | `/maker-experimental` | MakerExperimentalView | `desktop.dev.maker-experimental` |
+| `/messages` | PeerInboxFeatureLayout | `desktop.messages.inbox` |
 | `/plugins` | GhostPluginPage | `desktop.plugins.installed` |
 | `/settings` | SettingsView | `desktop.settings` |
 | `/sidebar-window` | SidebarWindowLayout | `desktop.window.sidebar` |
@@ -177,6 +179,7 @@
 | apps/mobile/app/settings/developer.tsx | DeveloperSettingsScreen | `mobile.settings` |
 | apps/mobile/app/settings/device-name.tsx | RenameSelfDeviceScreen | `mobile.settings` |
 | apps/mobile/app/settings/handheld.tsx | HandheldSettingsScreen | `mobile.settings` |
+| apps/mobile/app/settings/mcp.tsx | McpSettingsScreen | `mobile.settings` |
 | apps/mobile/app/settings/notifications.tsx | NotificationSettingsScreen | `mobile.settings` |
 | apps/mobile/app/settings/user-bubble.tsx | UserBubblePage | `mobile.settings` |
 | apps/mobile/app/settings/voice-dictionary.tsx | VoiceDictionaryScreen | `mobile.settings` |
@@ -235,6 +238,7 @@ Mobile 已由 DS-7 纳入同一台账（2026-09-10 静态入口发现），保�
 | `desktop.cloud.settings` | unassigned | legacy | — | 查现有标准组件与治理 §12 当前路线；按人工下一动作接管 | 保持现状；发现问题记下一动作，本张不修视觉 |
 | `desktop.dev.maker-experimental` | Codex（DS-9 影响核对）/ kirozeng（验收协调） | legacy | — | DS-9 保留现有专属表面；未改全局 Button/主题源，按共享依赖核影响 | 本批未直接改该入口；无真实实例的独立/原生/账号/插件场景保留原合同，未作完整运行验收；下一步待定 |
 | `desktop.issues.guide` | Codex（DS-9 影响核对）/ kirozeng（验收协调） | legacy | — | DS-9 保留现有专属表面；未改全局 Button/主题源，按共享依赖核影响 | 本批未直接改该入口；无真实实例的独立/原生/账号/插件场景保留原合同，未作完整运行验收；下一步待定 |
+| `desktop.messages.inbox` | unassigned | legacy | — | 查现有标准组件与治理 §12 当前路线；按人工下一动作接管 | 保持现状；发现问题记下一动作，本张不修视觉 |
 | `desktop.native.app-menu` | Codex（DS-9 影响核对）/ kirozeng（验收协调） | legacy | — | DS-9 保留现有专属表面；未改全局 Button/主题源，按共享依赖核影响 | 本批未直接改该入口；无真实实例的独立/原生/账号/插件场景保留原合同，未作完整运行验收；下一步待定 |
 | `desktop.native.system-notification` | Codex（DS-9 影响核对）/ kirozeng（验收协调） | legacy | — | DS-9 保留现有专属表面；未改全局 Button/主题源，按共享依赖核影响 | 本批未直接改该入口；无真实实例的独立/原生/账号/插件场景保留原合同，未作完整运行验收；下一步待定 |
 | `desktop.native.tray` | Codex（DS-9 影响核对）/ kirozeng（验收协调） | legacy | — | DS-9 保留现有专属表面；未改全局 Button/主题源，按共享依赖核影响 | 本批未直接改该入口；无真实实例的独立/原生/账号/插件场景保留原合同，未作完整运行验收；下一步待定 |

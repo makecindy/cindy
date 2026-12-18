@@ -1,3 +1,4 @@
+import { removePinnedMediaPath } from './cindy-media/stagedAttachmentCore.js';
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import { existsSync, readdirSync } from 'node:fs';
@@ -619,22 +620,23 @@ async function readAsBase64(url: string): Promise<{ base64: string; mimeType: st
   return { base64: buffer.toString('base64'), mimeType };
 }
 
-async function removeFile(url: string): Promise<void> {
+async function removeFile(url: string, assertWritable: () => void = () => {}): Promise<void> {
   let absPath: string;
   try {
     absPath = resolveSafe(url).absPath;
   } catch {
     return;
   }
-  await fs.rm(absPath, { force: true });
-  await fs.rm(`${absPath}.contents`, { recursive: true, force: true });
-  await fs.rm(metaPathFor(absPath), { force: true });
+  const profile = getUserDataDir();
+  await removePinnedMediaPath(profile, absPath, false, assertWritable);
+  await removePinnedMediaPath(profile, `${absPath}.contents`, true, assertWritable);
+  await removePinnedMediaPath(profile, metaPathFor(absPath), false, assertWritable);
 }
 
-async function removeSession(sessionId: string): Promise<void> {
+async function removeSession(sessionId: string, assertWritable: () => void = () => {}): Promise<void> {
   assertSafeSessionId(sessionId);
   try {
-    await fs.rm(getSessionDir(sessionId), { recursive: true, force: true });
+    await removePinnedMediaPath(getUserDataDir(), getSessionDir(sessionId), true, assertWritable);
   } catch (err) {
     const code = (err as NodeJS.ErrnoException)?.code;
     if (code === 'ENOENT') return;
@@ -642,5 +644,5 @@ async function removeSession(sessionId: string): Promise<void> {
   }
 }
 
-return { getCacheRoot, getSessionDir, copyFromPath, writeBuffer, writeBufferStable, isReservedImageUrl, toSessionImageCacheKey, collectSessionImageUrls, markFilesCommitted, sweepDraftImages, resolveSafe, resolveSessionImageLenient, readFile, readAsBase64, removeFile, removeSession };
+return { parseSessionImageUrl, getCacheRoot, getSessionDir, copyFromPath, writeBuffer, writeBufferStable, isReservedImageUrl, toSessionImageCacheKey, collectSessionImageUrls, markFilesCommitted, sweepDraftImages, resolveSafe, resolveSessionImageLenient, readFile, readAsBase64, removeFile, removeSession };
 }

@@ -11,6 +11,8 @@
   "xHookWsUrl": "wss://x-hook.cindy.app",
   "feishuHookWsUrl": "wss://feishu-hook.cindy.app",
   "discordHookWsUrl": "wss://telegram-hook.cindy.app/discord",
+  "wecomHookWsUrl": "",
+  "dingtalkHookWsUrl": "",
   "slackHookWsUrl": "wss://slack-hook.cindy.app",
   "webhookApiBaseUrl": "https://webhook.cindy.app",
   "websiteUrl": "https://cindy.app",

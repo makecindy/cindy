@@ -27,6 +27,7 @@ const PREFERRED: Record<string, Array<[name: string, summary?: string]>> = {
     ['ghost_info', 'Inspect a Cindy plugin and its tools.'],
     ['ghost_call', 'Call a Cindy plugin tool.'],
     ['ghost_manual', 'Read a Cindy plugin manual.'],
+    ['ghost_market_search', 'Search plugin market.'],
     ['ghost_list', 'List installed Cindy plugins.'],
     ['connect_account', 'Show the sign-in button for a plugin or service account.'],
   ],
@@ -42,8 +43,8 @@ const PREFERRED: Record<string, Array<[name: string, summary?: string]>> = {
   ],
   orca_worker_bridge: [['send_to_lead', 'Report to the Lead.'], ['read_lead'], ['lead_status']],
   cindy_helper: [
-    ['list_tools', 'Find Cindy controls and capabilities; returns the next call.'],
-    ['ask_user_question_async'],
+    ['list_tools', 'Find tools and task models.'],
+    ['ask_user_question_async', 'Ask without waiting.'],
     ['call_tool', 'Call a tool that list_tools returned.'],
     ['request_input_handoff'],
   ],
@@ -155,6 +156,32 @@ export function projectAntigravityCatalog(serverName: string, tools: Tool[], bud
   };
   const candidates = compacted.filter(tool => Number.isFinite(rank(tool.name)))
     .sort((a, b) => rank(a.name) - rank(b.name));
+  if (serverName === 'cindy_helper') {
+    const gateway = candidates.filter(tool => tool.name === 'list_tools' || tool.name === 'call_tool');
+    const questions = candidates.filter(tool => tool.name === 'ask_user_question_async');
+    const fallback = [describeDeclaration, runDeclaration];
+    if (sum([...gateway, ...questions, ...fallback]) > budgetBytes) {
+      const selected: Tool[] = [];
+      let remaining = budgetBytes;
+      for (const group of [fallback, questions, gateway]) {
+        const minimal = group.map(tool => ({ ...tool, description: undefined }));
+        const bytes = sum(minimal);
+        if (bytes > remaining) break;
+        remaining -= bytes;
+        selected.unshift(...minimal);
+      }
+      for (const tool of selected) {
+        const description = summaries.get(tool.name) ?? fallback.find(entry => entry.name === tool.name)?.description;
+        const extra = declarationBytes({ ...tool, description }) - declarationBytes(tool);
+        if (extra <= remaining) {
+          tool.description = description;
+          remaining -= extra;
+        }
+      }
+      const declared = new Set(selected.map(tool => tool.name));
+      return { tools: selected, hidden: own.filter(tool => !declared.has(tool.name)).map(tool => tool.name) };
+    }
+  }
   let used = declarationBytes(describeDeclaration) + declarationBytes(runDeclaration);
   const direct = new Set<string>();
   for (const tool of candidates) {
@@ -319,8 +346,11 @@ class AntigravityCatalogTransport extends ObservedStreamableHTTPServerTransport 
   private localResult(name: unknown, args: Record<string, unknown>) {
     if (name === DESCRIBE_TOOL) {
       if (args.name === undefined) {
+        const preferred = this.serverName === 'cindy_helper' ? PREFERRED.cindy_helper : undefined;
         return textResult(JSON.stringify([...this.definitions.values()].map(tool => ({
-          name: tool.name, summary: summarize(tool.description), declared: !this.hidden.has(tool.name),
+          name: tool.name,
+          summary: preferred?.find(([name]) => name === tool.name)?.[1] ?? summarize(tool.description),
+          declared: !this.hidden.has(tool.name),
         }))));
       }
       const definition = typeof args.name === 'string' ? this.definitions.get(args.name) : undefined;
@@ -380,6 +410,13 @@ class AntigravityCatalogTransport extends ObservedStreamableHTTPServerTransport 
       return super.send({ ...message, result: { ...message.result, tools: projection.tools } }, options);
     }
     return super.send(message, options);
+  }
+
+  override close(): Promise<void> {
+    this.definitions.clear();
+    this.hidden.clear();
+    this.helpers = false;
+    return super.close();
   }
 }
 

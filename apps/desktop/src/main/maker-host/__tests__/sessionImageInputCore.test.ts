@@ -207,6 +207,34 @@ describe('sessionImageInputCore', () => {
     ).toThrow('[MODEL_IMAGE_INPUT_UNSUPPORTED]');
   });
 
+  it.each<[string, Partial<CatalogModel>, boolean]>([
+    ['unspecified', {}, true],
+    ['enabled', { supportsImageInput: true }, true],
+    ['disabled', { supportsImageInput: false }, false],
+    ['text only', { modalities: { input: ['text'], output: ['text'] } }, false],
+  ])('checks the legacy Flash alias on custom Codex routes with %s image input', (_, metadata, allowed) => {
+    const model = 'deepseek/deepseek-v4-flash';
+    const catalog = makeCatalog([
+      makeProvider({
+        id: 'custom-relay',
+        source: 'user',
+        models: { codex: [makeModel({ id: model, ...metadata })] },
+      }),
+    ]);
+    const sendImage = () => assertSessionImageInputSupported(
+      { id: 'sess-codex', agentKind: 'codex', model },
+      IMAGE_MESSAGE,
+      {
+        getCatalog: () => catalog,
+        getSessionProvider: () => 'custom-relay',
+        resolveContextProviderId: () => 'custom-relay',
+      },
+    );
+
+    if (allowed) expect(sendImage).not.toThrow();
+    else expect(sendImage).toThrow(expect.objectContaining({ code: MODEL_IMAGE_INPUT_UNSUPPORTED_CODE }));
+  });
+
   it('blocks known non-vision models via fallback classification when catalog entry is absent', () => {
     const emptyCatalog = makeCatalog([]);
 
@@ -233,6 +261,28 @@ describe('sessionImageInputCore', () => {
         },
       ),
     ).not.toThrow();
+  });
+
+  it.each([
+    ['gpt-oss-120b-medium', false],
+    ['gpt-3.5-turbo', false],
+    ['gpt-4o', true],
+    ['gpt-5', true],
+    ['codex/gpt-5.5:auto', true],
+    ['gpt-custom-engine', null],
+  ] as const)('resolves Codex image input for %s without provider metadata', (model, expected) => {
+    const providerId = 'custom-relay';
+    const catalog = makeCatalog([
+      makeProvider({ id: providerId, source: 'user', models: { codex: [makeModel({ id: model })] } }),
+    ]);
+    expect(resolveSessionSupportsImageInput({
+      sessionId: 'sess-codex',
+      agentKind: 'codex',
+      model,
+      providerId,
+      catalog,
+      resolveContextProviderId: () => providerId,
+    })).toBe(expected);
   });
 
   it('checks selectedInterface supportsImageInput before catalog defaults', () => {

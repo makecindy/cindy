@@ -1539,21 +1539,22 @@ describe('newMakerDraft store', () => {
     expect(getDraft().worktreePreferenceCustomized).toBe(true);
   });
 
-  it('旧 false 快照不固化默认,旧 true 迁移为显式 override', async () => {
+  it('旧布尔偏好保留原选择，关闭使用主目录，开启立即创建', async () => {
     memStorage.setItem(
       'xdt:newMakerDraft:v1',
       JSON.stringify({ vendor: 'cc', worktreeEnabled: false }),
     );
     {
-      const { getDraft, patchDraft } = await reloadModule();
+      const { getDraft, patchDraft, resolveProjectWorktreeMode } = await reloadModule();
       expect(getDraft().worktreeEnabled).toBe(false);
-      expect(getDraft().worktreePreferenceCustomized).toBe(false);
+      expect(getDraft().worktreePreferenceCustomized).toBe(true);
+      expect(resolveProjectWorktreeMode(getDraft(), '/repo')).toBe('main');
       patchDraft({ workingDir: '/projects/default-following' });
       expect(
         JSON.parse(memStorage.getItem('xdt:newMakerDraft:v1') ?? '{}'),
       ).toMatchObject({
         worktreeEnabled: false,
-        worktreePreferenceCustomized: false,
+        worktreePreferenceCustomized: true,
       });
     }
 
@@ -2483,6 +2484,7 @@ describe('Bot default model write-through', () => {
       expectedRoute: expectedLocalCodex,
       route: remoteClaude,
       deviceName: 'Studio Mac',
+      expiresAt: Date.now() + 5000,
     })).toBe(true);
     expect(store.getDraft().vendor).toBe('cc');
     expect(store.getDraft().localBuiltinVendor).toBe('codex');
@@ -3369,6 +3371,60 @@ describe('applyPluginEngineDraftRoute', () => {
     expect(draftStore.consumePendingLocalPluginEngineNavigation()).toBe(true);
     expect(draftStore.consumePendingLocalPluginEngineNavigation()).toBe(false);
     expect(draftStore.applyPluginEngineDraftRoute({ providerId: 'anthropic', modelId: 'claude-opus-5' })).toBe(false);
+  });
+
+  it('keeps remote worktree settings separate from local paths and other devices', async () => {
+    const { remoteWorktreeProjectKey } = await import('@cindy/maker-shared/worktree-paths');
+    const store = await loadModule();
+    const key = remoteWorktreeProjectKey('device-a', '/project/')!;
+    store.setWorktreePreference(false);
+    store.setProjectWorktreePreference(key, true, 'on-demand');
+    const reloaded = await reloadModule();
+    const mode = (key: string | null) => reloaded.resolveProjectWorktreeMode(reloaded.getDraft(), key);
+    expect(mode(remoteWorktreeProjectKey('device-a', '/project'))).toBe('on-demand');
+    expect(mode(remoteWorktreeProjectKey('device-b', '/project'))).toBe('main');
+    expect(mode('/project')).toBe('main');
+    expect(reloaded.getDraft().worktreeEnabled).toBe(false);
+  });
+
+  it('defaults to on-demand and preserves explicit on/off and per-project modes across reload', async () => {
+    const store = await loadModule();
+    const mode = (key: string) => store.resolveProjectWorktreeMode(store.getDraft(), key);
+    expect(mode('/repo/new')).toBe('on-demand');
+    store.setProjectWorktreePreference('/repo/a', true);
+    store.setProjectWorktreePreference('/repo/b', false);
+    store.setProjectWorktreePreference('/repo/c', true, 'on-demand');
+    store.setWorktreePreference(false);
+    expect(mode('/repo/a')).toBe('immediate');
+    expect(mode('/repo/b')).toBe('main');
+    expect(mode('/repo/new')).toBe('main');
+    const reloaded = await reloadModule();
+    expect(reloaded.resolveProjectWorktreeMode(reloaded.getDraft(), '/repo/c/')).toBe('on-demand');
+    reloaded.setProjectWorktreePreference('/repo/c', true, 'immediate');
+    expect(reloaded.resolveProjectWorktreeMode(reloaded.getDraft(), '/repo/c/')).toBe('immediate');
+  });
+
+  it('scopes worktree choices to the selected directory even when Git reports an ancestor', async () => {
+    const store = await loadModule();
+    const target = (dir: string, repo: string, device?: string) =>
+      store.resolveDraftWorktreeTarget(store.getDraft(), dir, repo, device);
+    const workspace = '/xd/src/search-workspace';
+    store.setProjectWorktreePreference('/xd', true, 'on-demand');
+    expect(target(workspace, '/xd')).toEqual({ projectKey: workspace, mode: 'main' });
+    expect(target('/xd/packages/ui', '/xd').mode).toBe('main');
+    expect(target(workspace + '/api', workspace + '/api').mode).toBe('on-demand');
+    expect(target('/xd/', '/xd').mode).toBe('on-demand');
+    expect(target('C:\\Repo\\', 'c:/repo').mode).toBe('on-demand');
+    expect(target('/XD', '/xd').mode).toBe('main');
+    store.setProjectWorktreePreference(workspace, true, 'immediate');
+    expect(target(workspace, '/xd').mode).toBe('immediate');
+    expect(target('/xd', '/xd').mode).toBe('on-demand');
+    expect(target(workspace, '/xd', 'device-a').mode).toBe('main');
+    expect(target(workspace, workspace, 'device-a').mode).toBeUndefined();
+    const key = target(workspace, '/xd', 'device-a').projectKey!;
+    store.setProjectWorktreePreference(key, true, 'on-demand');
+    expect(target(workspace, '/xd', 'device-a').mode).toBe('on-demand');
+    expect(target(workspace, '/xd', 'device-b').mode).toBe('main');
   });
 
   it('按项目独立记忆 worktree 开关，未设过的项目回退全局默认，支持重启恢复与跨窗口同步', async () => {

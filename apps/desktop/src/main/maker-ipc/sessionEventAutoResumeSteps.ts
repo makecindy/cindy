@@ -76,7 +76,8 @@ export function settleAutoResumeAttemptOnTerminalError(
   const failedAttemptToken = event.turnAttemptToken;
   if (typeof failedAttemptToken === 'number') {
     deps.autoResumeBookkeeping.settleOutcome(session.id, failedAttemptToken, 'failed');
-    deps.interruptedTurnAutoResumeGuard.noteAttemptSettled(session.id, failedAttemptToken);
+    const reason = (event.data as { reason?: string } | null)?.reason;
+    deps.interruptedTurnAutoResumeGuard.noteAttemptSettled(session.id, failedAttemptToken, reason);
   }
 }
 

@@ -126,6 +126,17 @@
   padding: 0;
   resize: none;
 }
+.remote-viewer-connection[data-privacy-failed] {
+  width: max-content;
+  flex-wrap: wrap;
+  justify-content: center;
+  text-align: center;
+}
+.remote-viewer-connection-hint {
+  flex-basis: 100%;
+  color: var(--text-secondary);
+  font-size: var(--text-12);
+}
 .remote-viewer-connection {
   position: absolute;
   left: 50%;
@@ -153,6 +164,7 @@
 .remote-viewer-latency {
   color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 .remote-viewer-network-overlay {
   position: absolute;
@@ -363,6 +375,7 @@
   }
 }
 
+.remote-viewer-display-group,
 .remote-viewer-toolgroup,
 .remote-viewer-zoom-group,
 .remote-viewer-panels {
@@ -374,6 +387,24 @@
   border-radius: var(--radius-full);
   background: var(--segmented-track);
   -webkit-app-region: no-drag;
+}
+.remote-viewer-display-group {
+  gap: var(--space-1);
+  padding-inline: var(--space-2_5) var(--space-1);
+  max-width: 184px;
+  color: var(--text-primary);
+}
+.remote-viewer-display-icon {
+  flex: none;
+  color: var(--segmented-option-fg);
+}
+.remote-viewer-display-select {
+  min-width: 0;
+  max-width: 144px;
+  height: var(--space-8);
+  border-radius: var(--radius-full);
+  font-size: var(--text-xs);
+  font-weight: 500;
 }
 .cindy-button.remote-viewer-tool {
   width: var(--space-8);

@@ -471,6 +471,7 @@ export const AutomationSessionGroupItem = withSidebarNavigation<AutomationSessio
     ) => {
       const targetId = headerSessionId;
       if (!targetId) return;
+      const targetSession = group.sessions.find((s) => s.id === targetId);
       const modifiers: SessionClickModifiers | undefined = event
         ? {
             shiftKey: event.shiftKey,
@@ -478,8 +479,11 @@ export const AutomationSessionGroupItem = withSidebarNavigation<AutomationSessio
             ctrlKey: event.ctrlKey,
             altKey: event.altKey,
             button: event.button,
+            session: targetSession,
           }
-        : undefined;
+        : targetSession
+          ? { shiftKey: false, metaKey: false, ctrlKey: false, session: targetSession }
+          : undefined;
       const willNavigate =
         !modifiers ||
         (!modifiers.shiftKey &&

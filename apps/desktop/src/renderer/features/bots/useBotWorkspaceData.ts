@@ -15,7 +15,11 @@ import { useTaskSnoozeClock } from '@/features/cc-agent/sidebar/useInboxUnread';
 import { useSessionDisplayRunningState } from '@/features/cc-agent/hooks/useSessionDisplayRunningState';
 import { sessionActivityMs } from '@/features/cc-agent/lib/dateSessionGrouping';
 import { refreshRemoteDeviceSessions } from '@/features/device-link/refreshRemoteSessions';
-import { useRemoteProjectSessions } from '@/features/device-link/remoteProjectsStore';
+import {
+  useRemoteProjectSessions,
+  useRemoteInitialDiscoverySettled,
+  useRemoteBootstrapLoadingDeviceIds,
+} from '@/features/device-link/remoteProjectsStore';
 import {
   getRemoteSessionActivity,
   getRemoteTurnInboxPolicy,
@@ -32,7 +36,11 @@ import {
   getInflightSilencedSessionIdsSnapshot,
   subscribeInflightSilencedSessionIds,
 } from '@/lib/silencedSessionDoneStore';
-import { useAgentIslandActivityMap, useLocalTurnInboxPolicies } from '@/state/agentIslandActivity';
+import {
+  useAgentIslandActivitiesFor,
+  useAgentIslandActivityMap,
+  useLocalTurnInboxPolicies,
+} from '@/state/agentIslandActivity';
 
 type LocalSessionActivity = ReturnType<typeof useAgentIslandActivityMap> extends ReadonlyMap<
   string,
@@ -52,6 +60,7 @@ import {
   parseQualifiedSessionRef,
   resolveSessionCreatorKeys,
   useTaskCreatorIndex,
+  useBotFollowScopesReady,
   withGroupAssistantSessions,
 } from './botFollowScopes';
 import { isBotPrimaryGeneratedFile } from './botGeneratedArtifacts';
@@ -104,6 +113,8 @@ export interface BotWorkspaceTasksSummary {
   awaitingCount: number;
   errorCount: number;
   unreadDoneCount: number;
+  unreadDoneKeys: string[];
+  initialSnapshotReady?: boolean;
 }
 
 export interface BotWorkspaceInboxContext {
@@ -171,7 +182,12 @@ function buildTaskInput(
   const localActivity = isRemote ? null : (localActivityMap.get(session.id) ?? null);
   const runningInfo = isRemote ? null : (localRunningSnapshot.get(session.id) ?? null);
 
-  const rawAttention = attentionKinds.get(session.id) ?? null;
+  const sharedAttention = attentionKinds.get(session.id) ?? null;
+  const rawAttention: AttentionKind | null = isRemote
+    ? sharedAttention && sharedAttention !== 'done'
+      ? sharedAttention
+      : null
+    : sharedAttention;
   const isRunning = isRemote
     ? Boolean(
         remoteActivity &&
@@ -315,6 +331,7 @@ export function classifyBotWorkspaceTasks(
     awaitingCount: shared.awaitingCount,
     errorCount: shared.errorCount,
     unreadDoneCount: shared.unreadDoneCount,
+    unreadDoneKeys: shared.unreadDoneKeys,
   };
 }
 
@@ -556,6 +573,16 @@ export function useBotWorkspaceData(
   };
 }
 
+function useGroupedSessionIds(grouped: ReadonlyMap<string, readonly Session[]>): string[] {
+  return useMemo(() => {
+    const ids: string[] = [];
+    for (const sessions of grouped.values()) {
+      for (const session of sessions) ids.push(session.id);
+    }
+    return ids;
+  }, [grouped]);
+}
+
 export interface SidebarPartnerDescriptor {
   rowKey: string;
   bot: BotWorkspaceIdentity;
@@ -565,8 +592,12 @@ export function useBotNestedTasksMap(
   partners: readonly SidebarPartnerDescriptor[],
   excludedSessionKeys?: ReadonlySet<string>,
 ): ReadonlyMap<string, BotWorkspaceTasksSummary> {
-  const { sessions: local } = useCCSessions({ includeArchived: 'active' });
+  const { sessions: local, isLoading, error } = useCCSessions({ includeArchived: 'active' });
   const remote = useRemoteProjectSessions();
+  const remoteDiscoverySettled = useRemoteInitialDiscoverySettled();
+  const remoteLoadingDeviceIds = useRemoteBootstrapLoadingDeviceIds();
+  const followScopesReady = useBotFollowScopesReady();
+  const initialSnapshotReady = !isLoading && !error && followScopesReady && remoteDiscoverySettled && remoteLoadingDeviceIds.size === 0;
   const creators = useTaskCreatorIndex();
   const cloud = useCompanionCloud();
   const cindyIds = useRemoteCindyIds();
@@ -605,7 +636,6 @@ export function useBotNestedTasksMap(
   }, [localRunningSnapshot]);
   const { displayRunningSessionIds } = useSessionDisplayRunningState(allSessions, localRunningIds);
   const attentionKinds = useSessionAttentionKinds();
-  const localActivityMap = useAgentIslandActivityMap();
   const remoteActivityRevision = useRemoteSessionActivityRevision();
   const inboxContext = useBotWorkspaceInboxContext(allSessions);
   const nowMs = useTaskSnoozeClock(allSessions);
@@ -623,6 +653,7 @@ export function useBotNestedTasksMap(
     }
     return tasks;
   }, [partnerKeys, allSessions, creators]);
+  const localActivityMap = useAgentIslandActivitiesFor(useGroupedSessionIds(byCreator));
 
   return useMemo(() => {
     void remoteActivityRevision;
@@ -631,24 +662,28 @@ export function useBotNestedTasksMap(
       const matched = (byCreator.get(entry.creatorKey) ?? []).filter(
         (task) => task.id !== entry.sessionId,
       );
-      if (matched.length === 0) continue;
+      if (matched.length === 0 && !initialSnapshotReady) continue;
       result.set(
         entry.rowKey,
-        classifyBotWorkspaceTasks(
-          matched,
-          displayRunningSessionIds,
-          attentionKinds,
-          localActivityMap,
-          getRemoteSessionActivity,
-          localRunningSnapshot,
-          Infinity,
-          inboxContext,
-          { nowMs },
-        ),
+        {
+          ...classifyBotWorkspaceTasks(
+            matched,
+            displayRunningSessionIds,
+            attentionKinds,
+            localActivityMap,
+            getRemoteSessionActivity,
+            localRunningSnapshot,
+            Infinity,
+            inboxContext,
+            { nowMs },
+          ),
+          initialSnapshotReady,
+        },
       );
     }
     return result;
   }, [
+    initialSnapshotReady,
     nowMs,
     partnerKeys,
     byCreator,
@@ -775,7 +810,6 @@ export function useGroupNestedTasksMap(
   }, [localRunningSnapshot]);
   const { displayRunningSessionIds } = useSessionDisplayRunningState(allSessions, localRunningIds);
   const attentionKinds = useSessionAttentionKinds();
-  const localActivityMap = useAgentIslandActivityMap();
   const remoteActivityRevision = useRemoteSessionActivityRevision();
   const inboxContext = useBotWorkspaceInboxContext(allSessions);
 
@@ -783,6 +817,7 @@ export function useGroupNestedTasksMap(
     () => collectGroupAssistantSessions(allSessions, groups, creators, remoteGroupSessionKeys),
     [allSessions, groups, creators, remoteGroupSessionKeys],
   );
+  const localActivityMap = useAgentIslandActivitiesFor(useGroupedSessionIds(byGroup));
 
   return useMemo(() => {
     void remoteActivityRevision;

@@ -143,7 +143,8 @@ test('Node history provider reads the current owner database and refuses a stale
     hiddenAt: null, lastActivityAt: 1, companionJson: null }];
   const database = { drizzle: { select(fields) {
     const result = fields.cnt ? [{ sessionId: rows[0].id, cnt: 2 }] : rows;
-    const query = { then: resolve => { afterRead(); resolve(result); } };
+    const all = () => { afterRead(); return result; };
+    const query = { all, then: resolve => resolve(all()) };
     for (const key of ['from', 'where', 'orderBy', 'groupBy', 'limit']) query[key] = () => query;
     return query;
   } } };
@@ -220,6 +221,19 @@ test('Node plugins cannot create computer snapshots or execute, while Desktop pl
     assert.deepEqual(discovery.services.find(s => s.group === 'computer'), {
       group: 'computer', server: 'cindy_computer', tools: [], available: false, reason: 'unsupported', declared: true,
     });
+    assert.equal(discovery.services.find(s => s.group === 'discovery').tools.includes('host_devices'), true);
+    const devicesResult = body(await service.request('computer', { ...request, server: 'cindy_helper', tool: 'host_devices' }, () => true));
+    assert.deepEqual(devicesResult, {
+      ok: true,
+      devices: [{ deviceId: 'local', deviceName: 'Local', local: true, online: true, available: true }],
+      crossDeviceAvailable: false,
+    });
+    ghost.manifest.agent.hostTools = ['computer'];
+    assert.equal(
+      body(await service.request('computer', { ...request, server: 'cindy_helper', tool: 'host_devices' }, () => true)).errorCode,
+      'PERMISSION_DENIED',
+    );
+    ghost.manifest.agent.hostTools = ['computer', 'discovery'];
     assert.equal(service.services.list({ agentKind: 'codex', workingDir: '' }).find(s => s.group === 'computer').available, true);
     const agent = provider.toHostTools({ agentKind: 'codex', workingDir: '', sessionId: 'task' });
     try { assert.notEqual((await agent.call('list_windows', {})).isError, true); }
@@ -581,4 +595,163 @@ test('Node AI tools create, inspect and edit the complete project profile in the
   assert.equal(stale.ok, false);
   assert.equal((await pluginCall('update_project_info', { ...nameChange, value: 'Wrong owner' })).errorCode, 'PERMISSION_DENIED');
   assert.equal(sqlite.prepare('SELECT alias FROM project_aliases WHERE project_key = ?').get(created.project_key).alias, expectedName);
+});
+
+test('host tool service enforces send_to_session create circuit breaker for concurrency and delegation depth', async t => {
+  const profile = await fs.mkdtemp(path.join(os.tmpdir(), 'cindy-host-tools-breaker-'));
+  const sqlite = new Database(':memory:');
+  const createTable = table => {
+    const columns = Object.values(getTableColumns(table)).map(col =>
+      `"${col.name}" ${col.getSQLType()}${col.primary ? ' PRIMARY KEY' : ''}`);
+    sqlite.exec(`CREATE TABLE "${getTableName(table)}" (${columns.join(', ')})`);
+  };
+  for (const table of [sessions, botSessionLinks, botProfiles, projectAliases, recentWorkdirs]) createTable(table);
+  const now = Date.now();
+  const insertSession = (id, createdBySession = null) => {
+    sqlite.prepare(
+      'INSERT INTO sessions (id, title, agent_kind, model, working_dir, created_at, updated_at, status, source, created_by_session) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    ).run(id, id, 'pi', 'm', profile, now, now, 'active', 'desktop', createdBySession ? JSON.stringify(createdBySession) : null);
+  };
+  insertSession('s0');
+  insertSession('s1', { kind: 'session', sessionId: 's0' });
+  insertSession('s2', { kind: 'session', sessionId: 's1' });
+  insertSession('s3', { kind: 'session', sessionId: 's2' });
+  insertSession('s4', { kind: 'session', sessionId: 's3' });
+  configureHostOwner({ userDataDir: profile, ownerId: 'breaker-owner' });
+  const db = createDbClientForHandle({ db: sqlite, drizzle: drizzle(sqlite) });
+  setCurrentDbClient(db, 'breaker-owner');
+
+  let running = 64;
+  let calls = 0;
+  const confirmations = createHostConfirmations({ current: () => true });
+  const service = createHostToolService({
+    profileDir: profile,
+    ownerId: 'breaker-owner',
+    owner: () => getActiveDataOwnerPushStamp(),
+    current: () => true,
+    deviceId: () => 'host-dev-1',
+    getGhost: () => null,
+    getSession: () => undefined,
+    confirmations,
+    taskActions: {
+      input: () => ({ key: 'owner', ownerInput: true, boundary: 'b1' }),
+    },
+    listActiveSessionIds: () => Array.from({ length: running }, (_, index) => `running-${index}`),
+    groupTasks: async ({ targetSessionId }) => {
+      calls += 1;
+      return {
+        ok: true,
+        targetSessionId: targetSessionId ?? `created-${calls}`,
+        agentKind: 'pi',
+        wakeKind: targetSessionId ? 'queued' : 'created',
+        targetTitle: 'ok',
+        targetLastUserSendAt: null,
+      };
+    },
+    t: key => key,
+  });
+  const helperRoot = service.providers.find(p => p.name === 'cindy_helper').toHostTools({
+    agentKind: 'codex',
+    workingDir: profile,
+    sessionId: 's0',
+  });
+  const helperDeep = service.providers.find(p => p.name === 'cindy_helper').toHostTools({
+    agentKind: 'codex',
+    workingDir: profile,
+    sessionId: 's4',
+  });
+  t.after(async () => {
+    await helperRoot.close();
+    await helperDeep.close();
+    service.close();
+    confirmations.close();
+    clearCurrentDbClient(db);
+    sqlite.close();
+    commitVolatileAppSession('signed-out', null, true);
+    await fs.rm(profile, { recursive: true, force: true });
+  });
+  const body = result => JSON.parse(result.content[0].text);
+
+  const blockedConcurrency = body(await helperRoot.call('send_to_session', { message: 'create while busy' }));
+  assert.equal(blockedConcurrency.ok, false);
+  assert.equal(blockedConcurrency.errorCode, 'RATE_LIMITED');
+  assert.equal(blockedConcurrency.data.breaker_reason, 'concurrency_limit');
+  assert.equal(calls, 0);
+
+  const existingAllowed = body(await helperRoot.call('send_to_session', { target_session_id: 's1', message: 'existing ok' }));
+  assert.equal(existingAllowed.ok, true);
+  assert.equal(calls, 1);
+
+  running = 0;
+  const recoveredCreate = body(await helperRoot.call('send_to_session', { message: 'create after idle' }));
+  assert.equal(recoveredCreate.ok, true);
+  assert.equal(calls, 2);
+
+  const blockedDepth = body(await helperDeep.call('send_to_session', { message: 'create too deep' }));
+  assert.equal(blockedDepth.ok, false);
+  assert.equal(blockedDepth.errorCode, 'RATE_LIMITED');
+  assert.equal(blockedDepth.data.breaker_reason, 'delegation_depth_limit');
+  assert.equal(blockedDepth.data.current, 4);
+  assert.equal(blockedDepth.data.limit, 4);
+  assert.equal(calls, 2);
+});
+
+test('Node Host host_devices enforces session isolation, restricted surface, and stale owner denial', async () => {
+  const sqlite = new Database(':memory:');
+  for (const table of [sessions, botSessionLinks, botProfiles]) {
+    sqlite.exec(`CREATE TABLE "${getTableName(table)}" (${Object.values(getTableColumns(table)).map(column => `"${column.name}" ${column.getSQLType()}`).join(',')})`);
+  }
+  sqlite.exec("INSERT INTO sessions(id,title,source,status,created_at,updated_at) VALUES ('owner-task','Owner','desktop','active',1,1),('shared-task','Shared','desktop','active',1,1)");
+  const database = createDbClientForHandle({ db: sqlite, drizzle: drizzle(sqlite) });
+  setCurrentDbClient(database, 'owner');
+  let active = true;
+  const blockedSessions = new Set(['shared-task']);
+  const ghost = {
+    enabled: true,
+    dir: '/fixture/board',
+    approvedHostToolGroups: ['discovery'],
+    approval: { state: 'approved', revision: 'r1' },
+    manifest: { id: 'board', name: 'Board', agent: { hostTools: ['discovery'] } },
+  };
+  const confirmations = createHostConfirmations({ current: () => active });
+  const service = createHostToolService({
+    profileDir: '/fixture',
+    ownerId: 'owner',
+    current: () => active,
+    owner: () => ({ dataOwnerId: 'owner', ownerGeneration: 1 }),
+    getGhost: id => (id === 'board' ? ghost : null),
+    getSession: () => undefined,
+    confirmations,
+    isSessionCallerBlocked: id => blockedSessions.has(id),
+    taskActions: { input: () => ({ key: 'owner-turn', ownerInput: true, boundary: 'fixture' }) },
+    t: key => key,
+  });
+  const helper = service.providers.find(p => p.name === 'cindy_helper');
+  const body = result => JSON.parse(result.content.find(item => item.type === 'text').text);
+  const ownerAgent = helper.toHostTools({ agentKind: 'codex', workingDir: '', sessionId: 'owner-task' });
+  const sharedAgent = helper.toHostTools({ agentKind: 'codex', workingDir: '', sessionId: 'shared-task' });
+  const restrictedAgent = helper.toHostTools({ agentKind: 'codex', workingDir: '', sessionId: 'missing-task' });
+  try {
+    assert.deepEqual(body(await ownerAgent.call('host_devices', {})), {
+      ok: true,
+      devices: [{ deviceId: 'local', deviceName: 'Local', local: true, online: true, available: true }],
+      crossDeviceAvailable: false,
+    });
+    assert.equal(body(await sharedAgent.call('host_devices', {})).errorCode, 'PERMISSION_DENIED');
+    assert.equal(body(await restrictedAgent.call('host_devices', {})).errorCode, 'CAPABILITY_NOT_AVAILABLE');
+    active = false;
+    assert.equal(body(await ownerAgent.call('host_devices', {})).ok, false);
+    assert.equal(
+      body(await service.request('board', { type: 'host-tool-request', server: 'cindy_helper', tool: 'host_devices', args: {} }, () => true)).errorCode,
+      'PERMISSION_DENIED',
+    );
+  } finally {
+    await ownerAgent.close();
+    await sharedAgent.close();
+    await restrictedAgent.close();
+    service.close();
+    confirmations.close();
+    clearCurrentDbClient(database);
+    sqlite.close();
+  }
 });

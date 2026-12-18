@@ -2,8 +2,18 @@ import { SessionDrawerNavigationContext } from './SessionDrawerNavigationContext
 import { drawerConversationTarget, taskListEntryParams } from './taskListNavigationPolicy';
 import { forwardNavigationLock } from '@/utils/navigationLock';
 import type { Href } from 'expo-router';
+import { isSharedTaskPeer } from '@cindy/device-link';
+import { getMobileAuthOwner } from '@/auth/authOwnerGeneration';
 import { knownMobileDeviceName } from '@/device-link/deviceName';
-import { useCallback, useEffect, useRef, type ReactNode, type RefObject } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
+import {
+  peekRemoteResourceSnapshot,
+  readRemoteResourceSnapshot,
+  remoteResourceCacheRevision,
+  subscribeRemoteResourceCache,
+} from '@/device-link/remoteResourceCache';
+import { resolveCompanionEntrySessionId } from './companionHomeResolution';
+import { incomingShareDestination, retargetIncomingShareDestination, useIncomingShareRouteHandoff } from './incomingShare';
 import { Alert, Keyboard, Platform, StyleSheet, View } from 'react-native';
 import { useLocalSearchParams, useNavigation, useRouter } from 'expo-router';
 import { useIsFocused } from 'expo-router/react-navigation';
@@ -11,7 +21,7 @@ import { useTranslation } from 'react-i18next';
 import { useAdaptiveWindow, useAdaptiveWindowDimensions } from '@/platform/AdaptiveWindowContext';
 import { useSessionHeaderHeight } from './useSessionHeaderHeight';
 import { PluginSessionPage } from './PluginSessionPage';
-import { CindyMakeSessionGate } from './CindyMakeSessionGate';
+import { CindyMakeSessionGate, CompanionHomeEntryResolver } from './CindyMakeSessionGate';
 import { SessionTaskDrawerProvider } from './SessionTaskDrawer';
 import { buildWideSessionNavLayout } from './wideSessionNav';
 import { sharedStatusRowTrailingReserve } from '@/platform/windowGeometry';
@@ -44,12 +54,31 @@ export interface SessionTaskChrome {
     target: SessionRemovalIdentity,
     options?: SessionRemovalAdvanceOptions,
   ) => SessionRemovalAdvanceHandle | null;
+  resumeHomeMove?: () => void;
+  resolvedDeviceId: string;
+  preserveLocalDraftOnRebind: boolean;
+  resolvedSessionId?: string;
+  shareRouteHandoff: ReturnType<typeof useIncomingShareRouteHandoff>;
 }
 
 export function SessionTaskLayout({ children }: {
   children(chrome: SessionTaskChrome): ReactNode;
 }) {
-  const params = useLocalSearchParams<{ sessionId: string; deviceId?: string; deviceIdSource?: string; deviceName?: string; resourceHistorySessionId?: string; resourceId?: string; resourceKind?: string; focusClientId?: string; taskListEntry?: string }>();
+  const params = useLocalSearchParams<{
+    sessionId: string;
+    deviceId?: string;
+    deviceIdSource?: string;
+    deviceName?: string;
+    resourceCollectionId?: string;
+    resourceHistorySessionId?: string;
+    resourceKind?: string;
+    resourceId?: string;
+    resourceThreadRootSessionId?: string;
+    resourceThreadRootClientId?: string;
+    focusClientId?: string;
+    taskListEntry?: string;
+  }>();
+  useSyncExternalStore(subscribeRemoteResourceCache, remoteResourceCacheRevision);
   const sessionId = readRouteParam(params.sessionId) ?? '';
   const currentBotId = readRouteParam(params.resourceKind) === 'bot' ? (readRouteParam(params.resourceId) ?? undefined) : undefined;
   const linkedDeviceId = readRouteParam(params.deviceId);
@@ -58,24 +87,250 @@ export function SessionTaskLayout({ children }: {
   const pageLink = explicitlyLinked?.source === 'plugin-page' || listedSession?.source === 'plugin-page';
   const deviceId = ((pageLink ? linkedDeviceId : undefined) ?? resolveSessionLinkDeviceId({
     listedDeviceId: listedSession?.canonicalDeviceId ?? listedSession?.deviceLinkDeviceId,
+    listedPhysicalDeviceId: listedSession?.deviceLinkDeviceId,
     linkedDeviceId,
     deviceIdSource: readRouteParam(params.deviceIdSource),
+    resourceKind: readRouteParam(params.resourceKind),
+    canonicalizeDeviceId: remoteSessionStore.resolveCanonicalDeviceId,
+    preserveLinkedDevice: Boolean(
+      readRouteParam(params.resourceThreadRootSessionId)
+      || readRouteParam(params.resourceThreadRootClientId)
+      || readRouteParam(params.focusClientId),
+    ),
+    companionHomeDeviceId: (
+      readRouteParam(params.resourceThreadRootSessionId)
+      || readRouteParam(params.resourceThreadRootClientId)
+      || readRouteParam(params.resourceHistorySessionId) === sessionId
+      || readRouteParam(params.focusClientId)
+    )
+      ? null
+      : remoteSessionStore.getCompanionHomeDeviceId?.(
+          sessionId,
+          readRouteParam(params.resourceKind) === 'bot' ? readRouteParam(params.resourceId) : undefined,
+        ),
     currentDeviceId: remoteSessionStore.getSessionDeviceId(sessionId),
   })) ?? '';
   const session = useRemoteSessionDetail(deviceId, sessionId);
   const navigation = useNavigation<SessionRouteParamsNavigation>();
   const router = useRouter();
+  const focused = useIsFocused();
   const legacyHistory = readRouteParam(params.resourceHistorySessionId) === sessionId && !!sessionId;
+  const normalizedLegacyHistoryRef = useRef<{ sessionId: string; deviceId: string } | null>(null);
+  if (legacyHistory && deviceId) {
+    normalizedLegacyHistoryRef.current = { sessionId, deviceId };
+  } else if (
+    normalizedLegacyHistoryRef.current
+    && (normalizedLegacyHistoryRef.current.sessionId !== sessionId
+      || (linkedDeviceId && normalizedLegacyHistoryRef.current.deviceId !== linkedDeviceId))
+  ) {
+    normalizedLegacyHistoryRef.current = null;
+  }
+  const pinnedLegacyHistory = legacyHistory || Boolean(
+    normalizedLegacyHistoryRef.current
+    && normalizedLegacyHistoryRef.current.sessionId === sessionId
+    && (!linkedDeviceId || normalizedLegacyHistoryRef.current.deviceId === linkedDeviceId),
+  );
+  const pinnedLegacyHistoryDeviceId = pinnedLegacyHistory
+    ? (normalizedLegacyHistoryRef.current?.deviceId || linkedDeviceId || deviceId)
+    : '';
   useEffect(() => {
-    if (legacyHistory && deviceId) switchDrawerSessionInPlace(navigation, {
-      sessionId, deviceId, deviceName: knownMobileDeviceName(
-        deviceId,
-        readRouteParam(params.deviceName),
+    if (!pinnedLegacyHistory || !sessionId || !pinnedLegacyHistoryDeviceId) return undefined;
+    remoteSessionStore.pinLegacyHistorySession?.(sessionId, pinnedLegacyHistoryDeviceId);
+    return () => {
+      remoteSessionStore.unpinLegacyHistorySession?.(sessionId, pinnedLegacyHistoryDeviceId);
+    };
+  }, [pinnedLegacyHistory, pinnedLegacyHistoryDeviceId, sessionId]);
+  const isCompanionThread = Boolean(
+    readRouteParam(params.resourceThreadRootSessionId)
+    || readRouteParam(params.resourceThreadRootClientId),
+  );
+  const routeResourceKind = readRouteParam(params.resourceKind);
+  const routeResourceId = readRouteParam(params.resourceId);
+  const routeResourceCollectionId = readRouteParam(params.resourceCollectionId);
+  const routeDeviceIdSource = readRouteParam(params.deviceIdSource);
+  const routeFocusClientId = readRouteParam(params.focusClientId);
+  const authOwner = getMobileAuthOwner();
+  const canResolveHome = Boolean(sessionId)
+    && !authOwner.switching
+    && !pageLink
+    && !pinnedLegacyHistory
+    && !isCompanionThread
+    && !routeFocusClientId
+    && routeDeviceIdSource !== 'mcp-app'
+    && !isSharedTaskPeer(linkedDeviceId);
+  useEffect(() => {
+    if (!canResolveHome || !authOwner.accountId) return;
+    if (peekRemoteResourceSnapshot(authOwner.accountId)) return;
+    void readRemoteResourceSnapshot(authOwner.accountId).catch(() => undefined);
+  }, [authOwner.accountId, canResolveHome]);
+  const companionHomeTarget = canResolveHome
+    ? (remoteSessionStore.getCompanionHomeTarget?.(
+        sessionId,
+        routeResourceKind === 'bot' ? routeResourceId : undefined,
+      ) ?? null)
+    : null;
+  const companionLookupScope = companionHomeTarget
+    ? JSON.stringify([authOwner.generation, sessionId, companionHomeTarget.deviceId, companionHomeTarget.botId])
+    : null;
+  const [resolvedCanonical, setResolvedCanonical] = useState<{
+    scope: string;
+    sessionId: string;
+  } | null>(null);
+  const entrySessionId = companionHomeTarget
+    ? resolveCompanionEntrySessionId({
+        sessionId,
+        target: companionHomeTarget,
+        linkedDeviceId,
+        listedSession,
+        sessionDeviceId: remoteSessionStore.getSessionDeviceId(sessionId),
+        originDeviceName: readRouteParam(params.deviceName),
+        canonicalizeDeviceId: remoteSessionStore.resolveCanonicalDeviceId,
+        resolvedSessionId: resolvedCanonical?.scope === companionLookupScope ? resolvedCanonical.sessionId : null,
+      })
+    : sessionId;
+  const shareRouteHandoff = useIncomingShareRouteHandoff(
+    JSON.stringify([authOwner.generation, linkedDeviceId, sessionId, routeResourceCollectionId, routeResourceKind, routeResourceId]),
+    incomingShareDestination(linkedDeviceId ?? '', sessionId),
+    incomingShareDestination(linkedDeviceId ?? '', sessionId, {
+      collectionId: routeResourceCollectionId ?? '', kind: routeResourceKind ?? '', id: routeResourceId ?? '',
+    }),
+  );
+  const [, resumeHomeMove] = useReducer((revision: number) => revision + 1, 0);
+  const committedIdentity = useRef<{
+    generation: number;
+    deviceId: string;
+    sessionId: string;
+    key: number;
+    handoff: typeof shareRouteHandoff;
+    rebound: boolean;
+    preserveDraft: boolean;
+  } | null>(null);
+  const previous = committedIdentity.current;
+  const composer = shareRouteHandoff.composer;
+  const entryDeviceId = pinnedLegacyHistory ? pinnedLegacyHistoryDeviceId : (companionHomeTarget?.deviceId || deviceId);
+  const sameOwner = previous !== null && previous.generation === authOwner.generation;
+  const companion = canResolveHome
+    && (!!companionHomeTarget || routeResourceKind === 'bot' || listedSession?.source === 'bot');
+  const canRebind = companion || (canResolveHome && listedSession?.source === 'desktop');
+  const previousTransport = sameOwner && canRebind && previous.deviceId !== entryDeviceId
+    ? remoteSessionStore.resolveCanonicalDeviceId?.(
+        previous.deviceId,
+        companion && linkedDeviceId === previous.deviceId ? readRouteParam(params.deviceName) : undefined,
+      ) || previous.deviceId
+    : previous?.deviceId;
+  const heldTarget = sameOwner && companion && composer
+    && (entryDeviceId !== previousTransport || entrySessionId !== composer.sessionId)
+    && composer.hasUnsentWork() ? composer : null;
+  const needsCompanionCanonicalLookup = !heldTarget && entrySessionId === null;
+  const activeSessionId = heldTarget?.sessionId ?? entrySessionId ?? sessionId;
+  const activeDeviceId = heldTarget ? previousTransport || heldTarget.deviceId : entryDeviceId;
+  const sameEntry = sameOwner && previous.sessionId === activeSessionId && previousTransport === activeDeviceId;
+  const boundaryKey = sameEntry ? previous.key : (previous?.key ?? 0) + 1;
+  const preserveMountedCompanion = Boolean(sameEntry && companion && previous.handoff.composer
+    && (previous.rebound || previous.deviceId !== activeDeviceId));
+  const preserveLocalDraftOnRebind = Boolean(sameEntry && canRebind
+    && (previous.preserveDraft || previous.deviceId !== activeDeviceId)
+    && previous.handoff.composer?.hasUnsentWork());
+  useLayoutEffect(() => {
+    const committed = committedIdentity.current;
+    committedIdentity.current = {
+      generation: authOwner.generation, deviceId: activeDeviceId, sessionId: activeSessionId,
+      key: boundaryKey, handoff: shareRouteHandoff, rebound: preserveMountedCompanion, preserveDraft: preserveLocalDraftOnRebind,
+    };
+    if (committed && committed.key !== boundaryKey) forwardNavigationLock.reset();
+  }, [activeDeviceId, activeSessionId, authOwner.generation, boundaryKey, preserveLocalDraftOnRebind, preserveMountedCompanion, shareRouteHandoff]);
+  const readyHome = !heldTarget && focused && entrySessionId && activeDeviceId ? companionHomeTarget : null;
+  const activeSessionDetail = useRemoteSessionDetail(activeDeviceId, activeSessionId);
+  const activeSession = activeSessionId === sessionId && activeDeviceId === deviceId ? session : activeSessionDetail;
+  const companionTargetDeviceName = companionHomeTarget
+    ? (knownMobileDeviceName(
+        companionHomeTarget.deviceId,
+        companionHomeTarget.deviceName,
         remoteSessionStore.getDeviceDirectory?.()?.devices ?? remoteSessionStore.getDeviceIdentity?.() ?? [],
-      ) ?? '',
-      focusClientId: readRouteParam(params.focusClientId) ?? undefined,
-      ...taskListEntryParams(params),
-    }, false);
+      ) ?? '')
+    : '';
+  useLayoutEffect(() => {
+    if (!readyHome) return;
+    const originDevices = [...new Set([
+      linkedDeviceId,
+      listedSession?.deviceLinkDeviceId,
+      listedSession?.canonicalDeviceId,
+      deviceId,
+    ].filter((value): value is string => Boolean(value)))];
+    const resourceCollectionId = routeResourceCollectionId || 'teammates';
+    const targetResource = { collectionId: resourceCollectionId, kind: 'bot', id: readyHome.botId };
+    const resourceTargetDestination = incomingShareDestination(activeDeviceId, activeSessionId, targetResource);
+    const resourceOrigins = originDevices.flatMap((originDeviceId) => {
+      const origins = [incomingShareDestination(originDeviceId, sessionId, targetResource)];
+      if (routeResourceId && routeResourceId !== readyHome.botId) {
+        origins.push(incomingShareDestination(originDeviceId, sessionId, {
+          collectionId: resourceCollectionId,
+          kind: routeResourceKind || 'bot',
+          id: routeResourceId,
+        }));
+      }
+      return origins;
+    });
+    retargetIncomingShareDestination(resourceOrigins, resourceTargetDestination, shareRouteHandoff.owners.resource);
+    const taskTargetDestination = incomingShareDestination(activeDeviceId, activeSessionId);
+    const taskOrigins = [...new Set([...originDevices, activeDeviceId])]
+      .map((originDeviceId) => incomingShareDestination(originDeviceId, sessionId));
+    retargetIncomingShareDestination(taskOrigins, taskTargetDestination, shareRouteHandoff.owners.task);
+  }, [
+    activeDeviceId,
+    activeSessionId,
+    readyHome,
+    shareRouteHandoff.owners,
+    deviceId,
+    linkedDeviceId,
+    listedSession?.canonicalDeviceId,
+    listedSession?.deviceLinkDeviceId,
+    routeResourceCollectionId,
+    routeResourceId,
+    routeResourceKind,
+    sessionId,
+  ]);
+  useEffect(() => {
+    if (!readyHome) return;
+    const needsDeviceUpdate = activeDeviceId !== linkedDeviceId;
+    const needsSessionUpdate = activeSessionId !== sessionId;
+    const needsResourceParams = routeResourceKind !== 'bot'
+      || routeResourceId !== readyHome.botId
+      || routeResourceCollectionId !== 'teammates';
+    if (!needsDeviceUpdate && !needsSessionUpdate && !needsResourceParams) return;
+    router.setParams?.({
+      deviceId: activeDeviceId,
+      ...(companionTargetDeviceName ? { deviceName: companionTargetDeviceName } : {}),
+      ...(needsSessionUpdate ? { sessionId: activeSessionId } : {}),
+      resourceCollectionId: 'teammates',
+      resourceKind: 'bot',
+      resourceId: readyHome.botId,
+    });
+  }, [
+    activeDeviceId,
+    activeSessionId,
+    readyHome,
+    companionTargetDeviceName,
+    linkedDeviceId,
+    routeResourceCollectionId,
+    routeResourceId,
+    routeResourceKind,
+    router,
+    sessionId,
+  ]);
+  useEffect(() => {
+    if (legacyHistory && deviceId) {
+      remoteSessionStore.pinLegacyHistorySession?.(sessionId, deviceId);
+      switchDrawerSessionInPlace(navigation, {
+        sessionId, deviceId, deviceName: knownMobileDeviceName(
+          deviceId,
+          readRouteParam(params.deviceName),
+          remoteSessionStore.getDeviceDirectory?.()?.devices ?? remoteSessionStore.getDeviceIdentity?.() ?? [],
+        ) ?? '',
+        focusClientId: readRouteParam(params.focusClientId) ?? undefined,
+        ...taskListEntryParams(params),
+      }, false);
+    }
   }, [legacyHistory, deviceId, sessionId, navigation, params.deviceName, params.focusClientId, params.taskListEntry]);
   const paneLayout = useSessionPaneLayout();
   const adaptiveWindow = useAdaptiveWindow();
@@ -84,7 +339,6 @@ export function SessionTaskLayout({ children }: {
     dimensions.width, dimensions.height, dimensions.fontScale,
     adaptiveWindow.insets.top, adaptiveWindow.insets.bottom, adaptiveWindow.insets.left, adaptiveWindow.insets.right, adaptiveWindow.barEdge,
   ]));
-  const focused = useIsFocused();
   const sidebarWidthPreference = useSessionSidebarWidthPreference();
   const floatingWidth = buildWideSessionNavLayout({ windowWidth: adaptiveWindow.width,
     preferredWidth: sidebarWidthPreference.width, trailingReserve: sharedStatusRowTrailingReserve(adaptiveWindow, nativeHeaderHeight) }).drawerWidth;
@@ -98,18 +352,18 @@ export function SessionTaskLayout({ children }: {
   persistentRef.current = paneLayout.persistent;
   const focusedRef = useRef(focused);
   focusedRef.current = focused;
-  useConfirmedCreationCancellation(sessionId, deviceId, () => focusedRef.current, () => {
+  useConfirmedCreationCancellation(activeSessionId, activeDeviceId, () => focusedRef.current, () => {
     if (!deferSendNavigationRef.current?.(goBack)) goBack();
   });
   const currentSessionIdentityRef = useRef<SessionRemovalIdentity>({
-    sessionId,
-    deviceId: deviceId || null,
-    source: session?.source ?? null,
+    sessionId: activeSessionId,
+    deviceId: activeDeviceId || null,
+    source: activeSession?.source ?? null,
   });
   currentSessionIdentityRef.current = {
-    sessionId,
-    deviceId: deviceId || null,
-    source: session?.source ?? null,
+    sessionId: activeSessionId,
+    deviceId: activeDeviceId || null,
+    source: activeSession?.source ?? null,
   };
   const sessionRemovalBridgeRef = useRef<SidebarSessionRemovalBridge>({
     readSnapshot: null,
@@ -205,7 +459,7 @@ export function SessionTaskLayout({ children }: {
   const switchConversation = useCallback((href: Href) => {
     const target = drawerConversationTarget(href);
     if (!target) return false;
-    if (target.deviceId === deviceId && target.sessionId === sessionId
+    if (target.deviceId === activeDeviceId && target.sessionId === activeSessionId
       && (target.resourceId ?? null) === readRouteParam(params.resourceId)
       && !target.focusClientId && !target.companionSettings) return true;
     const performSwitch = () => {
@@ -214,20 +468,12 @@ export function SessionTaskLayout({ children }: {
     };
     if (!deferSendNavigationRef.current?.(performSwitch)) performSwitch();
     return true;
-  }, [navigation, deviceId, sessionId, params.resourceId]);
-  const committedIdentity = useRef(JSON.stringify([deviceId, sessionId]));
-  useEffect(() => {
-    const identity = JSON.stringify([deviceId, sessionId]);
-    if (identity === committedIdentity.current) return;
-    committedIdentity.current = identity;
-    forwardNavigationLock.reset();
-  }, [deviceId, sessionId]);
-
+  }, [navigation, activeDeviceId, activeSessionId, params.resourceId]);
   const selectSession = useCallback((item: RemoteSessionListItem) => {
     const target = item.session as RemoteSession;
     const focusClientId = 'searchFocusClientId' in item
       ? (item as { searchFocusClientId?: string }).searchFocusClientId : undefined;
-    if (target.id === sessionId && (target.source !== 'plugin-page' || target.deviceLinkDeviceId === deviceId)
+    if (target.id === activeSessionId && (target.source !== 'plugin-page' || target.deviceLinkDeviceId === activeDeviceId)
       && !focusClientId && !('searchLocallyCached' in item)) return;
     const destination = taskListSessionTarget(item, id => remoteSessionStore.getSessionDeviceId(id));
     if (!destination) {
@@ -239,16 +485,16 @@ export function SessionTaskLayout({ children }: {
       switchDrawerSessionInPlace(navigation, destination);
     };
     if (!deferSendNavigationRef.current?.(performSwitch)) performSwitch();
-  }, [deviceId, navigation, sessionId, t]);
+  }, [activeDeviceId, navigation, activeSessionId, t]);
   if (legacyHistory && deviceId) return null;
   return <SessionDrawerNavigationContext.Provider value={switchConversation}><View style={styles.root}>
     <SessionTaskDrawerProvider enabled={shareDrawer} focused={focused}
       windowHeight={adaptiveWindow.height} topInset={adaptiveWindow.insets.top} floatingWidth={floatingWidth}
       column={
         <SessionListDrawer
-          currentSessionId={sessionId}
-          currentDeviceId={deviceId || undefined}
-          currentBotId={currentBotId}
+          currentSessionId={activeSessionId}
+          currentDeviceId={activeDeviceId || undefined}
+          currentBotId={companionHomeTarget?.botId ?? currentBotId}
           newSessionActionRef={newSessionActionRef}
           sessionRemovalBridgeRef={sessionRemovalBridgeRef}
           newSessionInSystemBar={Platform.OS === 'ios' && adaptiveWindow.barEdge !== 'none'}
@@ -260,15 +506,39 @@ export function SessionTaskLayout({ children }: {
           width={paneLayout.sidebarWidth}
         />
       }>
-      <SideChatTaskBoundary key={JSON.stringify([deviceId, sessionId])} deviceId={deviceId}
-        sessionId={sessionId} enabled={session?.source === 'side-chat'}
+      <SideChatTaskBoundary key={boundaryKey} deviceId={activeDeviceId}
+        sessionId={activeSessionId} enabled={activeSession?.source === 'side-chat'}
         isRemovalDeferred={isLocalRemovalPending}>
-        <CindyMakeSessionGate sessionId={sessionId} deviceId={deviceId || undefined} ownsSessionSubscription
-          renderPage={readRouteParam(params.focusClientId) ? undefined : (page, sourceDevice) =>
-            <PluginSessionPage key={JSON.stringify([sourceDevice, page.id])} session={page} deviceId={sourceDevice}
-              prepareSessionRemovalAdvance={prepareSessionRemovalAdvance} />}>
-          {children({ beforeSessionSwitchRef, deferSendNavigationRef, newSessionActionRef, prepareSessionRemovalAdvance })}
-        </CindyMakeSessionGate>
+        {needsCompanionCanonicalLookup && companionHomeTarget && companionLookupScope ? (
+          <CompanionHomeEntryResolver
+            key={companionLookupScope}
+            deviceId={companionHomeTarget.deviceId}
+            deviceName={companionTargetDeviceName}
+            botId={companionHomeTarget.botId}
+            onResolved={(canonicalSessionId) => setResolvedCanonical({
+              scope: companionLookupScope,
+              sessionId: canonicalSessionId,
+            })}
+          />
+        ) : (
+          <CindyMakeSessionGate sessionId={activeSessionId} deviceId={activeDeviceId || undefined} ownsSessionSubscription
+            preserveMountedCompanion={preserveMountedCompanion}
+            renderPage={readRouteParam(params.focusClientId) ? undefined : (page, sourceDevice) =>
+              <PluginSessionPage key={JSON.stringify([sourceDevice, page.id])} session={page} deviceId={sourceDevice}
+                prepareSessionRemovalAdvance={prepareSessionRemovalAdvance} />}>
+            {children({
+              resumeHomeMove: heldTarget || preserveLocalDraftOnRebind ? resumeHomeMove : undefined,
+              preserveLocalDraftOnRebind,
+              resolvedDeviceId: activeDeviceId,
+              shareRouteHandoff,
+              beforeSessionSwitchRef,
+              deferSendNavigationRef,
+              newSessionActionRef,
+              prepareSessionRemovalAdvance,
+              ...(activeSessionId !== sessionId ? { resolvedSessionId: activeSessionId } : {}),
+            })}
+          </CindyMakeSessionGate>
+        )}
       </SideChatTaskBoundary>
     </SessionTaskDrawerProvider>
   </View></SessionDrawerNavigationContext.Provider>;

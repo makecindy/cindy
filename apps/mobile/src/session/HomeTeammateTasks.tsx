@@ -33,7 +33,6 @@ import type {
 import type { RemoteSession } from './types';
 
 const MAX_NESTED_PREVIEW = 3;
-const MAX_NESTED_EXPANDED = 8;
 const TASK_ROW_MIN_HEIGHT = 34;
 const TASK_SUMMARY_MIN_HEIGHT = 32;
 const MINI_AVATAR_SIZE = iconSize.lg;
@@ -163,9 +162,8 @@ export const HomeTeammateNestedTasks = memo(function HomeTeammateNestedTasks({
   const tasks = summary.sidebarTasks;
   if (tasks.length === 0 || !expanded) return null;
 
-  const limit = showAll ? MAX_NESTED_EXPANDED : MAX_NESTED_PREVIEW;
-  const visibleTasks = tasks.slice(0, limit);
-  const hiddenCount = Math.max(0, Math.min(tasks.length, MAX_NESTED_EXPANDED) - visibleTasks.length);
+  const visibleTasks = showAll ? tasks : tasks.slice(0, MAX_NESTED_PREVIEW);
+  const hiddenCount = tasks.length - visibleTasks.length;
   const canToggleMore = tasks.length > MAX_NESTED_PREVIEW;
 
   return (
@@ -271,14 +269,13 @@ export const HomeTeammatesStripActiveTasks = memo(function HomeTeammatesStripAct
 
   const summaryLabel =
     workingCount > 0 && workingCount < entries.length
-      ? `${t('devices.list.sessionCount', { count: entries.length })} · ${t('devices.list.menu.inbox.working')} ${workingCount}`
+      ? `${t('devices.sessionImport.groupTasks', { count: entries.length })} · ${t('devices.list.menu.inbox.working')} ${workingCount}`
       : workingCount > 0
         ? `${t('devices.list.menu.inbox.working')} ${workingCount}`
-        : t('devices.list.sessionCount', { count: entries.length });
+        : t('devices.sessionImport.groupTasks', { count: entries.length });
 
-  const limit = showAll ? MAX_NESTED_EXPANDED : MAX_NESTED_PREVIEW;
-  const visibleEntries = entries.slice(0, limit);
-  const hiddenCount = Math.max(0, Math.min(entries.length, MAX_NESTED_EXPANDED) - visibleEntries.length);
+  const visibleEntries = showAll ? entries : entries.slice(0, MAX_NESTED_PREVIEW);
+  const hiddenCount = entries.length - visibleEntries.length;
   const canToggleMore = entries.length > MAX_NESTED_PREVIEW;
 
   return (

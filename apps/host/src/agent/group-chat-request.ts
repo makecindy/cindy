@@ -1,11 +1,39 @@
+import type { ChatServerResult } from '@cindy/maker-shared/botGroupChat';
 import { isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
 import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
-import { ChatResponseError } from '../../../desktop/src/main/maker-ipc/chatServerErrors.js';
+import { ChatResponseError, rateLimitDeadline } from '../../../desktop/src/main/maker-ipc/chatServerErrors.js';
 import { ServerApiError, type ApiFetchOptions } from '../../../desktop/src/main/serverApiClient.js';
+import { isIpcError } from '../../../desktop/src/shared/ipc-errors.js';
+
+const inviteErrors = ['INVITATION_NOT_FOUND', 'INVITATION_UNAVAILABLE'];
+const addressErrors = ['ADDRESS_NOT_FOUND', 'ADDRESS_UNAVAILABLE'];
+const inboxErrors = ['INBOX_UNAVAILABLE', 'ORGANIZATION_REQUIRED', 'HUMAN_REQUIRED', 'NOT_HANDLING_DEVICE', 'DEVICE_REQUIRED',
+  'CLAIM_LOST', 'INBOX_MESSAGE_NOT_FOUND', 'REPLY_TARGET_NOT_FOUND'];
+const previewErrors = [...inviteErrors, ...addressErrors, 'INVALID_INPUT', 'CHAT_RESPONSE_INVALID',
+  'REQUEST_FAILED', 'TOKEN_EXPIRED', 'INVALID_TOKEN', 'AUTH_REQUIRED'];
+
+export function invitePreviewFailure(error: unknown, warn: (code: string) => void): ChatServerResult<never> {
+  const retryAt = rateLimitDeadline(error, 15_000);
+  if (retryAt !== undefined) return { ok: false, errorCode: 'RATE_LIMITED', retryAt };
+  if (error instanceof ServerApiError && error.statusCode === 0) return { ok: false, errorCode: 'REQUEST_FAILED' };
+  if (isIpcError(error)) throw error;
+  if (error instanceof ChatResponseError) {
+    if (error.status === 401 && !['INVALID_TOKEN', 'TOKEN_EXPIRED'].includes(error.message)) return { ok: false, errorCode: 'AUTH_REQUIRED' };
+    if (error.status === 403) return { ok: false, errorCode: 'FORBIDDEN' };
+    if (error.status >= 500) return { ok: false, errorCode: 'REQUEST_FAILED' };
+  }
+  const errorCode = error instanceof Error && previewErrors.find(code => code === error.message);
+  if (errorCode) {
+    if (!(error instanceof ChatResponseError)) warn(errorCode);
+    return { ok: false, errorCode };
+  }
+  if (error instanceof ChatResponseError) return { ok: false, errorCode: 'REQUEST_FAILED' };
+  throw error;
+}
 
 export function createHostGroupChatRequest(ports: {
   endpoint(): string | null | undefined;
-  serverApi<T>(route: string, options: ApiFetchOptions): Promise<T>;
+  serverApi<T>(route: string, options: ApiFetchOptions & { authAdmission?: () => boolean }): Promise<T>;
 }) {
   return async function request<T>(
     baseUrl: string, route: string, signal: AbortSignal, method = 'GET', body?: unknown, actorId?: string,
@@ -26,8 +54,19 @@ export function createHostGroupChatRequest(ports: {
         allowedRedactedErrorCodes: ['HOME_DEVICE_CONFLICT', 'REVISION_CONFLICT', 'STALE_EXECUTOR', 'ACCOUNT_UNAVAILABLE',
           'OPERATION_CONFLICT', 'UPLOAD_EXPIRED', 'NOT_FOUND', 'INVALID_INPUT', 'PERMISSION_DENIED', 'STALE_REVISION', 'IDENTITY_MISMATCH',
           'DISCUSSION_ACTIVE', 'PLAN_OPEN', 'MESSAGE_DELETED', 'STOP_REQUESTED', 'CONVERSATION_NOT_FOUND', 'CONVERSATION_ARCHIVED', 'EXECUTION_NOT_FOUND',
-          'TOKEN_EXPIRED', 'INVALID_TOKEN', 'AUTH_REQUIRED'],
+          'TOKEN_EXPIRED', 'INVALID_TOKEN', 'AUTH_REQUIRED',
+          ...(route === '/invite-links/preview' ? inviteErrors : route === '/public-addresses/preview' ? addressErrors
+            : route.startsWith('/inbox/') ? inboxErrors : [])],
         prepareHop,
+        authAdmission() {
+          try {
+            assertOwner();
+            assertCurrent?.();
+            return true;
+          } catch {
+            return false;
+          }
+        },
         beforeHop() {
           assertOwner();
           assertCurrent?.();

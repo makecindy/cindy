@@ -17,11 +17,21 @@ import type { Message, Session } from '@/lib/ccAgent.types';
 import * as messageService from '@/lib/messageService';
 import * as sessionService from '@/lib/sessionService';
 import { extractIpcError } from '@/utils/ipcError';
+import { createLogger } from '@/lib/logger';
+import {
+  foldNavFoldEvents,
+  projectNavIndexDbRow,
+  type NavFoldEvent,
+  type NavIndexPageOptions,
+  type NavIndexPageResult,
+  type NavRailEntry,
+} from '../../shared/messageNavIndex';
 import type { TurnChangeSetUpdatedPayload } from '../../shared/turnChangeSet';
 import type { LocalPluginOauthRequest, LocalPluginSecretRequest, LocalPluginConnectionRequest } from '../../shared/pluginOauth';
 import {
   INPUT_HANDOFF_ACTION_ID,
   INPUT_HANDOFF_GHOST_ID,
+  isSharedTaskPeer,
   type InputHandoffPicture,
   type InputHandoffPresentation,
   type InputHandoffSubmission,
@@ -188,6 +198,7 @@ export interface RoutableMaker {
     | 'resume'
     | 'setInteractionLock'
     | 'setEditLock'
+    | 'merge'
     | 'setHold'
     | 'move'
     | 'remove'
@@ -239,7 +250,9 @@ function remoteMakerApi(deviceId: string): RoutableMaker {
     (...args: unknown[]): Promise<unknown> =>
       invokeRemote(deviceId, channel, args);
   return {
-    predictNextPrompt: t('maker:predict-prompt') as FullMaker['predictNextPrompt'],
+    predictNextPrompt: (isSharedTaskPeer(deviceId)
+      ? async () => ({ prompt: null })
+      : t('maker:predict-prompt')) as FullMaker['predictNextPrompt'],
     listBotDelegations: t('maker:bot-delegations:list') as FullMaker['listBotDelegations'],
     getBotDirectMessageThread: t('maker:bot-direct-message-thread:get') as FullMaker['getBotDirectMessageThread'],
     applyTurnChangeSet: t('maker:turn-change-set:apply') as FullMaker['applyTurnChangeSet'],
@@ -300,6 +313,7 @@ function remoteMakerApi(deviceId: string): RoutableMaker {
         'maker:input:set-interaction-lock',
       ) as FullMaker['input']['setInteractionLock'],
       setEditLock: t('maker:input:set-edit-lock') as FullMaker['input']['setEditLock'],
+      merge: () => Promise.reject(new Error('QUEUE_MANUAL_MERGE_UNAVAILABLE')),
       setHold: t('maker:input:set-hold') as FullMaker['input']['setHold'],
       move: t('maker:input:move') as FullMaker['input']['move'],
       remove: t('maker:input:remove') as FullMaker['input']['remove'],
@@ -347,6 +361,7 @@ export function makerApiFor(sessionId: string): RoutableMaker {
 
 export function prewarmSessionFor(sessionId: string, createOpts: unknown): Promise<unknown> {
   const deviceId = getSessionDeviceId(sessionId);
+  if (isSharedTaskPeer(deviceId)) return Promise.resolve(undefined);
   if (deviceId) return invokeRemote(deviceId, 'maker:session:prewarm', [sessionId, createOpts]);
   return window.electronAPI.maker.prewarmSession?.(sessionId, createOpts) ?? Promise.resolve(undefined);
 }
@@ -591,6 +606,375 @@ export function estimatedSessionValueFor(sessionId: string, options?: { includeB
     sessionId,
     ...(options ? [options] : []),
   ]) as ReturnType<typeof estimatedSessionValueFor>;
+}
+
+const navIndexLog = createLogger('makerTransport');
+const NAV_INDEX_UNSUPPORTED_TTL_MS = 10 * 60 * 1000;
+const navIndexUnsupportedUntil = new Map<string, number>();
+const navIndexLastDiagBySession = new Map<string, string>();
+
+const LEGACY_REMOTE_NAV_INDEX_PAGE_SIZE = 200;
+const LEGACY_REMOTE_NAV_INDEX_MAX_PAGES = 12;
+const LEGACY_REMOTE_NAV_INDEX_MAX_BYTES = 2 * 1024 * 1024;
+const LEGACY_REMOTE_NAV_INDEX_CONTENT_CHAR_LIMIT = 4000;
+
+interface LegacyHistoryCursor {
+  createdAt: number;
+  id: string;
+  rowid?: number;
+}
+
+interface LegacyHistoryPage {
+  items?: Array<{
+    id?: string;
+    clientId?: string;
+    sessionId?: string;
+    role?: string;
+    content?: unknown;
+    agentMeta?: unknown;
+    createdAt?: number;
+  }>;
+  nextCursor?: LegacyHistoryCursor | null;
+  hasMore?: boolean;
+}
+
+export interface NavIndexPageFetchOptions extends NavIndexPageOptions {
+  signal?: AbortSignal;
+}
+
+export interface NavIndexPageFetchResult extends NavIndexPageResult {
+  source: 'native' | 'legacy' | 'aborted';
+  budgetExhausted?: boolean;
+}
+
+function isAbortLikeError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const name = (err as { name?: unknown }).name;
+  const code = (err as { code?: unknown }).code;
+  return name === 'AbortError' || code === 'ABORT_ERR';
+}
+
+function controlledNavIndexDiagCode(err: unknown): string {
+  const ipcError = extractIpcError(err);
+  if (ipcError?.code === 'PRECONDITION_FAILED' && ipcError.message === 'REMOTE_NAV_INDEX_TOO_LARGE') {
+    return 'REMOTE_NAV_INDEX_TOO_LARGE';
+  }
+  if (ipcError?.code) return ipcError.code;
+  if (err && typeof err === 'object') {
+    const code = (err as { code?: unknown }).code;
+    if (typeof code === 'string' && /^[A-Z0-9_]+$/.test(code)) return code;
+  }
+  if (err instanceof Error && err.message === 'LEGACY_REMOTE_HISTORY_MISSING_CLIENT_ID') {
+    return 'LEGACY_REMOTE_HISTORY_MISSING_CLIENT_ID';
+  }
+  return 'UNKNOWN';
+}
+
+function logNavIndexDegradeOnce(
+  sessionId: string,
+  stage: 'local' | 'remote' | 'legacy',
+  code: string,
+): void {
+  const key = `${stage}:${code}`;
+  if (navIndexLastDiagBySession.get(sessionId) === key) return;
+  if (navIndexLastDiagBySession.size > 200) navIndexLastDiagBySession.clear();
+  navIndexLastDiagBySession.set(sessionId, key);
+  navIndexLog.warn(`[nav-index] degrade stage=${stage} code=${code}`);
+}
+
+function clearNavIndexDiag(sessionId: string): void {
+  navIndexLastDiagBySession.delete(sessionId);
+}
+
+function legacyCursorKey(cursor: LegacyHistoryCursor | null | undefined): string {
+  if (!cursor) return '';
+  return `${cursor.createdAt}:${cursor.id}:${cursor.rowid ?? ''}`;
+}
+
+function normalizeNavIndexPageResult(
+  raw: unknown,
+  fallbackClearedAtMs: number | null,
+): NavIndexPageResult | null {
+  if (Array.isArray(raw)) {
+    return {
+      entries: raw as NavRailEntry[],
+      hasMore: false,
+      nextCursor: null,
+      clearedAtMs: fallbackClearedAtMs,
+    };
+  }
+  if (!raw || typeof raw !== 'object') return null;
+  const record = raw as Record<string, unknown>;
+  if (!Array.isArray(record.entries)) return null;
+  const nextCursor =
+    record.nextCursor &&
+    typeof record.nextCursor === 'object' &&
+    typeof (record.nextCursor as { createdAt?: unknown }).createdAt === 'number' &&
+    typeof (record.nextCursor as { rowid?: unknown }).rowid === 'number'
+      ? {
+          createdAt: (record.nextCursor as { createdAt: number }).createdAt,
+          rowid: (record.nextCursor as { rowid: number }).rowid,
+        }
+      : null;
+  const clearedAtMs =
+    typeof record.clearedAtMs === 'number' && Number.isFinite(record.clearedAtMs)
+      ? record.clearedAtMs
+      : record.clearedAtMs === null
+        ? null
+        : fallbackClearedAtMs;
+  return {
+    entries: record.entries as NavRailEntry[],
+    hasMore: record.hasMore === true && nextCursor !== null,
+    nextCursor: record.hasMore === true ? nextCursor : null,
+    clearedAtMs,
+  };
+}
+
+async function readLegacyRemoteNavIndexBounded(
+  deviceId: string,
+  sessionId: string,
+  clearedAtMs: number | null,
+  signal?: AbortSignal,
+): Promise<NavIndexPageFetchResult> {
+  if (isSharedTaskPeer(deviceId)) {
+    return {
+      entries: [],
+      hasMore: false,
+      nextCursor: null,
+      clearedAtMs,
+      source: 'legacy',
+      budgetExhausted: true,
+    };
+  }
+  const eventsRev: NavFoldEvent[] = [];
+  let cursor: LegacyHistoryCursor | null = null;
+  let totalBytes = 0;
+  let rawUserCount = 0;
+  let validUserCount = 0;
+  let budgetExhausted = false;
+
+  try {
+    for (let pageIndex = 0; pageIndex < LEGACY_REMOTE_NAV_INDEX_MAX_PAGES; pageIndex++) {
+      if (signal?.aborted) {
+        return {
+          entries: [],
+          hasMore: false,
+          nextCursor: null,
+          clearedAtMs,
+          source: 'aborted',
+        };
+      }
+      const page = (await invokeRemote(deviceId, 'local-db:history:messages', [
+        {
+          sessionId,
+          workdir: null,
+          fromMs: clearedAtMs !== null && Number.isFinite(clearedAtMs) ? clearedAtMs + 1 : null,
+          toMs: null,
+          agentKind: null,
+          roles: ['user', 'assistant', 'ask_user'],
+          includeRewound: false,
+          limit: LEGACY_REMOTE_NAV_INDEX_PAGE_SIZE,
+          cursor,
+          order: 'desc',
+          contentCharLimit: LEGACY_REMOTE_NAV_INDEX_CONTENT_CHAR_LIMIT,
+        },
+      ])) as LegacyHistoryPage | null;
+      if (signal?.aborted) {
+        return {
+          entries: [],
+          hasMore: false,
+          nextCursor: null,
+          clearedAtMs,
+          source: 'aborted',
+        };
+      }
+      const items = Array.isArray(page?.items) ? page.items : [];
+      for (const item of items) {
+        if (item.role !== 'user' && item.role !== 'assistant' && item.role !== 'ask_user') continue;
+        const contentStr = JSON.stringify(item.content ?? '');
+        const metaStr = item.agentMeta == null ? null : JSON.stringify(item.agentMeta);
+        totalBytes += contentStr.length + (metaStr?.length ?? 0);
+        if (item.role === 'user') rawUserCount += 1;
+        if (typeof item.clientId !== 'string' || !item.clientId) continue;
+        if (item.role === 'user') validUserCount += 1;
+        const event = projectNavIndexDbRow({
+          clientId: item.clientId,
+          role: item.role,
+          content: contentStr,
+          agentMeta: metaStr,
+          sessionId: typeof item.sessionId === 'string' && item.sessionId ? item.sessionId : sessionId,
+          createdAt: typeof item.createdAt === 'number' && Number.isFinite(item.createdAt) ? item.createdAt : 0,
+        });
+        if (event) eventsRev.push(event);
+      }
+      if (!page?.hasMore || !page.nextCursor) {
+        break;
+      }
+      if (
+        legacyCursorKey(page.nextCursor) === legacyCursorKey(cursor) ||
+        totalBytes >= LEGACY_REMOTE_NAV_INDEX_MAX_BYTES ||
+        pageIndex + 1 >= LEGACY_REMOTE_NAV_INDEX_MAX_PAGES
+      ) {
+        budgetExhausted = true;
+        break;
+      }
+      cursor = page.nextCursor;
+    }
+  } catch (err) {
+    if (signal?.aborted || isAbortLikeError(err)) {
+      return {
+        entries: [],
+        hasMore: false,
+        nextCursor: null,
+        clearedAtMs,
+        source: 'aborted',
+      };
+    }
+    const code = controlledNavIndexDiagCode(err);
+    if (
+      code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED' ||
+      code === 'PERMISSION_DENIED' ||
+      code === 'ACCESS_REVOKED'
+    ) {
+      return {
+        entries: [],
+        hasMore: false,
+        nextCursor: null,
+        clearedAtMs,
+        source: 'legacy',
+        budgetExhausted: true,
+      };
+    }
+    logNavIndexDegradeOnce(sessionId, 'legacy', code);
+    throw err;
+  }
+
+  if (rawUserCount > 0 && validUserCount === 0) {
+    logNavIndexDegradeOnce(sessionId, 'legacy', 'LEGACY_REMOTE_HISTORY_MISSING_CLIENT_ID');
+    throw new Error('LEGACY_REMOTE_HISTORY_MISSING_CLIENT_ID');
+  }
+
+  eventsRev.reverse();
+  clearNavIndexDiag(sessionId);
+  return {
+    entries: foldNavFoldEvents(eventsRev),
+    hasMore: false,
+    nextCursor: null,
+    clearedAtMs,
+    source: 'legacy',
+    ...(budgetExhausted ? { budgetExhausted: true } : {}),
+  };
+}
+
+export async function navIndexPageFor(
+  sessionId: string,
+  options?: NavIndexPageFetchOptions,
+): Promise<NavIndexPageFetchResult> {
+  const signal = options?.signal;
+  const clearedAtMs = options?.clearedAtMs ?? null;
+  if (signal?.aborted) {
+    return {
+      entries: [],
+      hasMore: false,
+      nextCursor: null,
+      clearedAtMs,
+      source: 'aborted',
+    };
+  }
+  const pageOpts: NavIndexPageOptions = {
+    ...(options?.limit !== undefined ? { limit: options.limit } : {}),
+    ...(options?.before !== undefined ? { before: options.before } : {}),
+    ...(options?.clearedAtMs !== undefined ? { clearedAtMs: options.clearedAtMs } : {}),
+  };
+  const hasPageOpts = Object.keys(pageOpts).length > 0;
+  const deviceId = getStickySessionDeviceId(sessionId);
+  if (!deviceId) {
+    try {
+      const raw = await messageService.navIndex(sessionId, hasPageOpts ? pageOpts : undefined);
+      const normalized = normalizeNavIndexPageResult(raw, clearedAtMs);
+      if (!normalized) {
+        logNavIndexDegradeOnce(sessionId, 'local', 'INVALID_PAYLOAD');
+        throw new Error('INVALID_NAV_INDEX_PAYLOAD');
+      }
+      clearNavIndexDiag(sessionId);
+      return { ...normalized, source: 'native' };
+    } catch (err) {
+      if (signal?.aborted || isAbortLikeError(err)) {
+        return {
+          entries: [],
+          hasMore: false,
+          nextCursor: null,
+          clearedAtMs,
+          source: 'aborted',
+        };
+      }
+      logNavIndexDegradeOnce(sessionId, 'local', controlledNavIndexDiagCode(err));
+      throw err;
+    }
+  }
+  const blockedUntil = navIndexUnsupportedUntil.get(deviceId);
+  if (blockedUntil !== undefined && blockedUntil > Date.now()) {
+    if (options?.before) {
+      return {
+        entries: [],
+        hasMore: false,
+        nextCursor: null,
+        clearedAtMs,
+        source: 'legacy',
+        budgetExhausted: true,
+      };
+    }
+    return readLegacyRemoteNavIndexBounded(deviceId, sessionId, clearedAtMs, signal);
+  }
+  try {
+    const raw = await invokeRemote(deviceId, 'local-db:messages:nav-index', [
+      sessionId,
+      ...(hasPageOpts ? [pageOpts] : []),
+    ]);
+    const normalized = normalizeNavIndexPageResult(raw, clearedAtMs);
+    if (!normalized) {
+      logNavIndexDegradeOnce(sessionId, 'remote', 'INVALID_PAYLOAD');
+      throw new Error('INVALID_NAV_INDEX_PAYLOAD');
+    }
+    clearNavIndexDiag(sessionId);
+    return { ...normalized, source: 'native' };
+  } catch (err) {
+    if (signal?.aborted || isAbortLikeError(err)) {
+      return {
+        entries: [],
+        hasMore: false,
+        nextCursor: null,
+        clearedAtMs,
+        source: 'aborted',
+      };
+    }
+    const ipcError = extractIpcError(err);
+    const code = ipcError?.code;
+    if (code === 'DEVICE_LINK_CHANNEL_NOT_ALLOWED') {
+      navIndexUnsupportedUntil.set(deviceId, Date.now() + NAV_INDEX_UNSUPPORTED_TTL_MS);
+      if (options?.before) {
+        return {
+          entries: [],
+          hasMore: false,
+          nextCursor: null,
+          clearedAtMs,
+          source: 'legacy',
+          budgetExhausted: true,
+        };
+      }
+      return readLegacyRemoteNavIndexBounded(deviceId, sessionId, clearedAtMs, signal);
+    }
+    logNavIndexDegradeOnce(sessionId, 'remote', controlledNavIndexDiagCode(err));
+    throw err;
+  }
+}
+
+export async function navIndexFor(
+  sessionId: string,
+  options?: NavIndexPageFetchOptions,
+): Promise<NavRailEntry[]> {
+  const page = await navIndexPageFor(sessionId, options);
+  return page.entries;
 }
 
 export function pluginEnableStateFor(

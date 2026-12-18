@@ -714,28 +714,78 @@ describe('AgentIslandService native publishing', () => {
     expect(service.getSessionActivitySnapshots()).toEqual([]);
   });
 
-  it('suspends once while away and restores the current island state when uncovered', async () => {
+  it.each([false, true])('suspends once per hide when the Mac host clears pointer zones synchronously (expanded: %s)', async expanded => {
     const { AgentIslandService } = await import('../service.js');
     const { setAwayCoverActive } = await import('../../remote-desktop/privacyScreenPresence.js');
-    const publish = vi.fn(() => true);
-    const suspend = vi.fn();
-    const service = new AgentIslandService({ getMainWindow: () => null, nativeHost: { failed: false, publish, suspend } });
-    syncEnabledForTest(service, publish);
-    suspend.mockClear();
+    const { startAgentIslandQuota } = await import('../quota.js');
+    const { AGENT_ISLAND_EXPANDED_MIN_DWELL_MS, AGENT_ISLAND_HOVER_EXPAND_DELAY_MS } = await import('../state.js');
+    const service = new AgentIslandService({ getMainWindow: () => null });
+    const { MacAgentIslandNativeHost } = await import('../MacAgentIslandNativeHost.js');
+    const host = service['nativeHost'];
+    if (!(host instanceof MacAgentIslandNativeHost)) throw new Error('Expected the Mac host');
+    const publish = vi.spyOn(host, 'publish').mockReturnValue(true);
+    const suspendHost = host.suspend.bind(host);
+    const suspend = vi.spyOn(host, 'suspend');
+    suspend.mockImplementation(() => {
+      if (suspend.mock.calls.length > 2) return;
+      vi.setSystemTime(Date.now() + 1);
+      suspendHost();
+    });
     const owner = {};
+    vi.useFakeTimers();
     try {
+      service.setEnabled(true);
+      type Overview = Parameters<typeof startAgentIslandQuota>[1];
+      const overview: Pick<Overview, 'subscribe' | 'acquire' | 'latest'> = {
+        subscribe: () => () => {},
+        acquire: () => () => {},
+        latest: () => null,
+      };
+      const disposeQuota = startAgentIslandQuota(service, overview as Overview);
+      service.setQuota([{ id: 'a', logoSvg: '<svg/>', text: '50%', level: 'normal', stale: false,
+        accessibilityLabel: 'a', lowest: true, width: 35, textWidth: 22 }]);
+      if (expanded) {
+        service['handleNativePointerZones']({ menuBar: true, panel: false, displayId: 1 });
+        vi.advanceTimersByTime(AGENT_ISLAND_HOVER_EXPAND_DELAY_MS + 60);
+        expect(publish.mock.calls.at(-1)?.[0].mode).toBe('expanded');
+      }
+      publish.mockClear();
       setAwayCoverActive(owner, true);
+      disposeQuota();
+      expect(suspend).toHaveBeenCalledOnce();
       service.refreshCoverVisibility();
-      service.refreshCoverVisibility();
+      service.handleUserPrompt({ sessionId: 'covered' }, 'run tests');
+      vi.advanceTimersByTime(AGENT_ISLAND_EXPANDED_MIN_DWELL_MS + 50);
       expect(suspend).toHaveBeenCalledOnce();
       expect(publish).not.toHaveBeenCalled();
       setAwayCoverActive(owner, false);
       service.refreshCoverVisibility();
       expect(publish).toHaveBeenCalledOnce();
+      const [restored] = publish.mock.calls[0];
+      expect(restored.quota).toBeUndefined();
+      expect(restored.sessions.map(session => session.sessionId)).toContain('covered');
+      expect(restored.mode).toBe('compact');
+      service.setEnabled(false);
+      service.refreshCoverVisibility();
+      expect(suspend).toHaveBeenCalledTimes(2);
+      expect(publish).toHaveBeenCalledOnce();
     } finally {
       setAwayCoverActive(owner, false);
+      suspend.mockRestore();
+      vi.useRealTimers();
       service.resetRuntimeState();
     }
+  });
+
+  it('retries a failed hide on the next refresh without losing the original error', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    const suspend = vi.fn().mockImplementationOnce(() => { throw new Error('suspend failed'); });
+    const service = new AgentIslandService({ getMainWindow: () => null, nativeHost: { failed: false, publish: () => true, suspend } });
+    service.setEnabled(true);
+    expect(() => service.setEnabled(false)).toThrow('suspend failed');
+    service.refreshCoverVisibility();
+    service.refreshCoverVisibility();
+    expect(suspend).toHaveBeenCalledTimes(2);
   });
 
   it.each(['completed', 'error'] as const)('keeps a forgotten %s Worker out of notifications after a late close', async phase => {
@@ -9088,4 +9138,72 @@ describe('灵动岛点击优先唤起已拖出的副窗口', () => {
       expect(playSound).not.toHaveBeenCalledWith(customSound('complete.wav'));
     }
   }, 20_000);
+
+  it('invalidates pending local manual unread mark when cleared during DB lookup and preserves manual unread on native visibility refocus', async () => {
+    const { AgentIslandService } = await import('../service.js');
+    const focusedWindow = {
+      isDestroyed: () => false,
+      isFocused: () => true,
+      webContents: { id: 901 },
+    } as unknown as BrowserWindow;
+    const service = new AgentIslandService({
+      getMainWindow: () => focusedWindow,
+      nativeHost: { failed: false, publish: () => true, playSound: () => true },
+    });
+    service.setEnabled(true);
+    service.registerIpc();
+
+    const lookup = Promise.withResolvers<{ status: string; title: string; archivedAt: null }>();
+    mocks.getSessionRowSnapshot.mockImplementationOnce(() => lookup.promise as never);
+
+    const pendingMark = service.handleManualUnreadMarked('s-race-local');
+    service.handleSessionAttentionCleared('s-race-local', 'explicit');
+    lookup.resolve({ status: 'active', title: 'Race', archivedAt: null });
+
+    expect(await pendingMark).toEqual({ marked: false });
+    expect(service.listManualUnreadSessionIds()).not.toContain('s-race-local');
+
+    const remoteOldTokenLookup = Promise.withResolvers<{ status: string; title: string; archivedAt: null }>();
+    mocks.getSessionRowSnapshot.mockImplementationOnce(() => remoteOldTokenLookup.promise as never);
+    const pendingMarkWithOldRemote = service.handleManualUnreadMarked('s-race-remote-old');
+    service.handleSessionAttentionCleared('s-race-remote-old', 'explicit', 'turn-old-1', { fromRemote: true });
+    remoteOldTokenLookup.resolve({ status: 'active', title: 'Remote Old', archivedAt: null });
+    const markedOldRemote = await pendingMarkWithOldRemote;
+    expect(markedOldRemote.marked).toBe(true);
+    expect(service.listManualUnreadSessionIds()).toContain('s-race-remote-old');
+
+    const remoteTokenlessLookup = Promise.withResolvers<{ status: string; title: string; archivedAt: null }>();
+    mocks.getSessionRowSnapshot.mockImplementationOnce(() => remoteTokenlessLookup.promise as never);
+    const pendingMarkWithTokenlessRemote = service.handleManualUnreadMarked('s-race-remote-tokenless');
+    service.handleSessionAttentionCleared('s-race-remote-tokenless', 'explicit', undefined, { fromRemote: true });
+    remoteTokenlessLookup.resolve({ status: 'active', title: 'Remote Tokenless', archivedAt: null });
+    const markedTokenlessRemote = await pendingMarkWithTokenlessRemote;
+    expect(markedTokenlessRemote.marked).toBe(true);
+    expect(service.listManualUnreadSessionIds()).toContain('s-race-remote-tokenless');
+
+    mocks.getSessionRowSnapshot.mockResolvedValueOnce({
+      status: 'active',
+      title: 'Split',
+      archivedAt: null,
+    } as never);
+    const marked = await service.handleManualUnreadMarked('s-split-manual');
+    expect(marked.marked).toBe(true);
+    expect(marked.completionToken).toMatch(/^manual:/);
+
+    mocks.browserWindowFromWebContents.mockReturnValue(focusedWindow);
+    const setVisibleHandler = registeredIpcHandler(AGENT_ISLAND_SET_VISIBLE_SESSION_CHANNEL);
+    await setVisibleHandler({ sender: focusedWindow.webContents }, ['s-split-manual', 's-other']);
+
+    expect(service.listManualUnreadSessionIds()).toContain('s-split-manual');
+    const replayed: unknown[] = [];
+    service.replaySessionActivity((payload) => replayed.push(payload));
+    expect(replayed).toContainEqual(
+      expect.objectContaining({
+        sessionId: 's-split-manual',
+        phase: 'completed',
+        attention: true,
+        completionToken: marked.completionToken,
+      }),
+    );
+  });
 });

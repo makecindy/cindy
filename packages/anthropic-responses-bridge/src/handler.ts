@@ -30,6 +30,8 @@ function normalizeReasoningEffort(raw: string | undefined, supported?: readonly 
       if (supported?.includes(effort)) return effort;
       if (effort === 'ultra' && supported?.includes('max')) return 'max';
       return 'xhigh';
+    case 'persistent':
+      return supported?.includes('max') ? 'max' : 'xhigh';
     default:
       return undefined;
   }

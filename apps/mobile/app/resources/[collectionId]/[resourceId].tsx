@@ -124,10 +124,15 @@ function RemoteResourceResolverScreenContent() {
       if (profileOpenRef.current) return true;
       if (!session || session.id !== target.sessionId || (resourceKind === 'bot' && session.source !== 'bot')) throw new Error(t('devices.resources.noConversation'));
       const existingOrigin = remoteSessionStore.getSessionDeviceId(session.id);
-      if (existingOrigin && existingOrigin !== deviceId) throw new Error(t('devices.resources.noConversation'));
+      if (existingOrigin && existingOrigin !== deviceId) {
+        const rebound = resourceKind === 'bot' && session.source === 'bot'
+          && remoteSessionStore.rebindCompanionSessionDevice?.(deviceId, deviceName, session) === true;
+        if (!rebound) throw new Error(t('devices.resources.noConversation'));
+      } else {
+        remoteSessionStore.upsertDeviceSession(deviceId, deviceName, session);
+      }
       recovery.current?.succeeded();
       setPreparation(null);
-      remoteSessionStore.upsertDeviceSession(deviceId, deviceName, session);
       router.replace(inheritTaskListEntry({
         pathname: '/sessions/[sessionId]',
         params: {

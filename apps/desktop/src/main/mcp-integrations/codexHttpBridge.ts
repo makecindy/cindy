@@ -36,6 +36,7 @@ export interface CodexHttpBridge {
   withDiscoveryContext<T>(ctx: LiziMcpSessionContext, run: () => Promise<T>): Promise<T>;
   prepareToolCancellation(identity: AppToolCallIdentity): () => void;
   registerThreadContext(threadId: string, ctx: LiziMcpSessionContext): void;
+  hasAttestedDescendantContext(threadId: string, rootThreadId: string, sessionId: string): boolean;
   unregisterThreadContext(threadId: string, expectedSessionInstanceId?: string): void;
   registerSessionCtx(sessionId: string, ctx: LiziMcpSessionContext): void;
   unregisterSessionCtx(sessionId: string, expectedCtx?: LiziMcpSessionContext): void;
@@ -90,12 +91,14 @@ interface DispatchOpts {
   maxRequestBodyBytes: number;
   prepareOwnedTransportSlot?: (transports: Map<string, SessionTransport>, ownerKey: string | null) => boolean;
   onTransportInitialized?: (transports: Map<string, SessionTransport>, ownerKey: string | null, sessionId: string) => void;
+  onTransportClosed?: () => void;
   onTransportRequestSettled?: (transports: Map<string, SessionTransport>, ownerKey: string | null) => void;
 }
 
 interface SessionTransport {
   transport: StreamableHTTPServerTransport;
   mcpServer: McpServer;
+  close(): Promise<void>;
   ownerSessionId?: string;
   ownerSessionInstanceId?: string;
   lastActivityAt: number;
@@ -210,6 +213,8 @@ async function startCodexHttpBridge(
     transportsByServer.set(name, new Map());
   }
   const threadContextStore = createCodexMcpThreadContextStore();
+  const liveRootInstanceByThread = new Map<string, string>();
+  const liveDescendantInstanceByThread = new Map<string, string>();
   const toolCancellation = new AppToolCancellation();
   const discoveryContexts = new Map<string, LiziMcpSessionContext>();
   const retiredInstances = new Set<string>();
@@ -236,11 +241,29 @@ async function startCodexHttpBridge(
     activeReceiptBucket(receiptBucketKey(sessionId, sessionInstanceId))
     ?? (sessionInstanceId ? activeReceiptBucket(sessionId) : undefined);
 
+  let orphanSweepTimer: NodeJS.Timeout | undefined;
+  let shuttingDown = false;
+  let sweepOrphanTransports = (): void => {};
+
+  const syncOrphanSweepTimer = (): void => {
+    const hasTransports = !shuttingDown && countTransports(transportsByServer) > 0;
+    if (hasTransports) {
+      if (!orphanSweepTimer) {
+        orphanSweepTimer = setInterval(() => sweepOrphanTransports(), sweepIntervalMs);
+        orphanSweepTimer.unref?.();
+      }
+    } else if (orphanSweepTimer) {
+      clearInterval(orphanSweepTimer);
+      orphanSweepTimer = undefined;
+    }
+  };
+
   const closeTransport = (transports: Map<string, SessionTransport>, sessionId: string): void => {
     const entry = transports.get(sessionId);
     if (!entry) return;
     transports.delete(sessionId);
-    void entry.transport.close().catch((e: unknown) => {
+    syncOrphanSweepTimer();
+    void entry.close().catch((e: unknown) => {
       log.warn('transport close threw', { message: (e as Error).message });
     });
   };
@@ -355,7 +378,7 @@ async function startCodexHttpBridge(
     }
   };
 
-  const sweepOrphanTransports = (): void => {
+  sweepOrphanTransports = (): void => {
     const now = Date.now();
     pruneOrphanTransports(now, true);
     for (const transports of transportsByServer.values()) {
@@ -368,8 +391,8 @@ async function startCodexHttpBridge(
         pruneOwnedTransportsForOwner(transports, ownerKey, now, true);
       }
     }
+    syncOrphanSweepTimer();
   };
-  let orphanSweepTimer: NodeJS.Timeout | undefined;
 
   const httpServer = http.createServer((req, res) => runTaskActionRequest(async () => {
     res.setHeader('Server', SERVER_HEADER);
@@ -539,10 +562,13 @@ async function startCodexHttpBridge(
           onTransportInitialized: (serverTransports, ownerKey, sessionId) => {
             if (ownerKey) pruneOwnedTransportsForOwner(serverTransports, ownerKey, Date.now(), false);
             else pruneOrphanTransports(Date.now(), false, sessionId);
+            syncOrphanSweepTimer();
           },
+          onTransportClosed: syncOrphanSweepTimer,
           onTransportRequestSettled: (serverTransports, ownerKey) => {
             if (ownerKey) pruneOwnedTransportsForOwner(serverTransports, ownerKey, Date.now(), false);
             else pruneOrphanTransports(Date.now(), false);
+            syncOrphanSweepTimer();
           },
           onToolCallResult: (receipt: ObservedMcpToolCallResult) => {
             const alsCtx = getLiziMcpSessionContext();
@@ -619,8 +645,6 @@ async function startCodexHttpBridge(
 
   const addr = httpServer.address() as AddressInfo;
   const port = addr.port;
-  orphanSweepTimer = setInterval(sweepOrphanTransports, sweepIntervalMs);
-  orphanSweepTimer.unref?.();
 
   log.info('http bridge listening', {
     port,
@@ -640,15 +664,24 @@ async function startCodexHttpBridge(
         if (entry.ownerSessionId !== sessionId) continue;
         transports.delete(mcpSessionId);
         closed++;
-        void entry.transport.close().catch((e: unknown) => {
+        void entry.close().catch((e: unknown) => {
           log.warn('transport close threw', { message: (e as Error).message });
         });
       }
     }
-    if (closed > 0) log.info('closed MCP sessions of ended session', { session: prefixId(sessionId), closed });
+    if (closed > 0) {
+      syncOrphanSweepTimer();
+      log.info('closed MCP sessions of ended session', { session: prefixId(sessionId), closed });
+    }
   };
 
   const closeSessionInstance = (sessionInstanceId: string): void => {
+    for (const [threadId, instanceId] of liveRootInstanceByThread) {
+      if (instanceId === sessionInstanceId) liveRootInstanceByThread.delete(threadId);
+    }
+    for (const [threadId, instanceId] of liveDescendantInstanceByThread) {
+      if (instanceId === sessionInstanceId) liveDescendantInstanceByThread.delete(threadId);
+    }
     retiredInstances.add(sessionInstanceId);
     if (retiredInstances.size > 4096) retiredInstances.delete(retiredInstances.values().next().value!);
     const handshake = instanceHandshakes.get(sessionInstanceId);
@@ -659,19 +692,26 @@ async function startCodexHttpBridge(
         if (entry.ownerSessionInstanceId !== sessionInstanceId) continue;
         transports.delete(mcpSessionId);
         closed++;
-        void entry.transport.close().catch((e: unknown) => {
+        void entry.close().catch((e: unknown) => {
           log.warn('transport close threw', { message: (e as Error).message });
         });
       }
     }
-    if (closed > 0) log.info('closed MCP sessions of ended Agent instance', {
-      instance: prefixId(sessionInstanceId), closed,
-    });
+    if (closed > 0) {
+      syncOrphanSweepTimer();
+      log.info('closed MCP sessions of ended Agent instance', {
+        instance: prefixId(sessionInstanceId), closed,
+      });
+    }
   };
 
   const shutdown = async (): Promise<void> => {
+    shuttingDown = true;
     liveBridges.delete(bridge);
-    if (orphanSweepTimer) clearInterval(orphanSweepTimer);
+    if (orphanSweepTimer) {
+      clearInterval(orphanSweepTimer);
+      orphanSweepTimer = undefined;
+    }
     log.info('shutting down http bridge', {
       activeSockets: liveSockets.size,
       activeTransports: countTransports(transportsByServer),
@@ -685,7 +725,7 @@ async function startCodexHttpBridge(
     for (const transports of transportsByServer.values()) {
       for (const session of transports.values()) {
         try {
-          await session.transport.close();
+          await session.close();
         } catch (e) {
           log.warn('transport close threw', { message: (e as Error).message });
         }
@@ -739,8 +779,39 @@ async function startCodexHttpBridge(
     registerThreadContext: (threadId, ctx) => {
       if (ctx.sessionInstanceId) retiredInstances.delete(ctx.sessionInstanceId);
       threadContextStore.registerThreadContext(threadId, ctx);
+      if (ctx.agentKind === 'codex' && ctx.mcpCallerKind === 'root' &&
+          ctx.mcpCallerAttested === true && ctx.sessionInstanceId) {
+        liveRootInstanceByThread.set(threadId, ctx.sessionInstanceId);
+      } else {
+        liveRootInstanceByThread.delete(threadId);
+      }
+      if (ctx.agentKind === 'codex' && ctx.mcpCallerKind === 'descendant' &&
+          ctx.mcpCallerAttested === true && ctx.sessionInstanceId) {
+        liveDescendantInstanceByThread.set(threadId, ctx.sessionInstanceId);
+      } else {
+        liveDescendantInstanceByThread.delete(threadId);
+      }
     },
-    unregisterThreadContext: threadContextStore.unregisterThreadContext,
+    hasAttestedDescendantContext: (threadId, rootThreadId, sessionId) => {
+      const ctx = threadContextStore.getContextForThreadId(threadId);
+      const root = threadContextStore.getContextForThreadId(rootThreadId);
+      return !!threadId && !!rootThreadId && threadId !== rootThreadId && !!sessionId &&
+        root?.agentKind === 'codex' && root.sessionId === sessionId && !!root.sessionInstanceId &&
+        liveRootInstanceByThread.get(rootThreadId) === root.sessionInstanceId &&
+        root.mcpCallerKind === 'root' && root.mcpCallerAttested === true && ctx?.agentKind === 'codex' &&
+        liveDescendantInstanceByThread.get(threadId) === root.sessionInstanceId &&
+        ctx.sessionId === sessionId && ctx.sessionInstanceId === root.sessionInstanceId &&
+        ctx.mcpCallerKind === 'descendant' && ctx.mcpCallerAttested === true &&
+        isFrozenMcpServerAllowed(ctx.vendorOptions, 'cindy');
+    },
+    unregisterThreadContext: (threadId, expectedSessionInstanceId) => {
+      const current = threadContextStore.getContextForThreadId(threadId);
+      if (expectedSessionInstanceId === undefined || current?.sessionInstanceId === expectedSessionInstanceId) {
+        liveRootInstanceByThread.delete(threadId);
+        liveDescendantInstanceByThread.delete(threadId);
+      }
+      threadContextStore.unregisterThreadContext(threadId, expectedSessionInstanceId);
+    },
     registerSessionCtx: (sessionId, ctx) => {
       const stack = sessionCtxById.get(sessionId);
       if (stack) {
@@ -1087,12 +1158,19 @@ async function dispatchToTransport(opts: DispatchOpts): Promise<void> {
   }
 
   const mcpServer = createMcpServer();
+  let serverClosed = false;
+  const closeMcpServerOnce = (): Promise<void> => {
+    if (serverClosed) return Promise.resolve();
+    serverClosed = true;
+    return mcpServer.close();
+  };
   const transport = createCatalogTransport(body.params.clientInfo.name, serverName, opts.serverNames, {
     sessionIdGenerator: () => randomUUID(),
     onsessioninitialized: (newId) => {
       transports.set(newId, {
         transport,
         mcpServer,
+        close: closeMcpServerOnce,
         ownerSessionId,
         ownerSessionInstanceId,
         lastActivityAt: Date.now(),
@@ -1106,8 +1184,12 @@ async function dispatchToTransport(opts: DispatchOpts): Promise<void> {
   transport.onclose = () => {
     if (transport.sessionId) {
       transports.delete(transport.sessionId);
+      opts.onTransportClosed?.();
       log.debug('mcp session closed', { serverName, sessionId: transport.sessionId });
     }
+    void closeMcpServerOnce().catch((e: unknown) => {
+      log.warn('mcp server close threw', { message: (e as Error).message });
+    });
   };
 
   try {
@@ -1116,11 +1198,16 @@ async function dispatchToTransport(opts: DispatchOpts): Promise<void> {
     const ownerGone = ownerSessionId !== undefined && isOwnerLive && !isOwnerLive(ownerSessionId);
     if (transport.sessionId && (ownerGone || isInstanceGenerationCurrent?.() === false)) {
       transports.delete(transport.sessionId);
-      void transport.close().catch((e: unknown) => {
+      opts.onTransportClosed?.();
+      void closeMcpServerOnce().catch((e: unknown) => {
         log.warn('transport close threw', { message: (e as Error).message });
       });
     }
   } catch (err) {
+    try {
+      await closeMcpServerOnce();
+    } catch {
+    }
     try {
       await transport.close();
     } catch {

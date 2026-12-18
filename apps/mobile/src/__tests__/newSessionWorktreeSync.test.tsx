@@ -103,6 +103,33 @@ function mount(remembered?: boolean, allowDeferred = false) {
   };
 }
 
+it('defaults to on-demand when enabling a supported project and honors an explicit immediate choice', () => {
+  const h = mount(false);
+  const input: NewSessionWorktreeSyncInput = h.bindings;
+  const modes: Record<string, import('@cindy/maker-shared/worktree-paths').WorktreeMode> = {};
+  input.worktreeModeByProject = modes;
+  input.saveProjectWorktreeMode = (key, mode) => { modes[key] = mode; };
+  input.canDeferWorktree = true;
+  h.render();
+  act(() => h.state.toggleWorktree());
+  expect(h.state.create()).toMatchObject({ enabled: true, onDemand: true, sourceBranch: 'main' });
+  h.render();
+  expect(h.state.worktreeOnDemand).toBe(true);
+  act(() => h.state.selectWorktreeMode(false));
+  h.render();
+  expect(h.state.worktreeEnabled).toBe(true);
+  expect(h.state.create()).not.toHaveProperty('onDemand');
+  act(() => h.state.toggleWorktree());
+  input.canDeferWorktree = false;
+  h.render();
+  expect(h.state.worktreeEnabled).toBe(false);
+  act(() => h.state.toggleWorktree());
+  h.render();
+  expect(h.state.worktreeEnabled).toBe(true);
+  expect(h.state.create()).not.toHaveProperty('onDemand');
+  expect(h.bindings.maker.applyNewMakerWorktreePref).not.toHaveBeenCalled();
+});
+
 it('captures deferred worktree creation over an online link without using the temporary branch', () => {
   const harness = mount(true, true);
   harness.bindings.worktreeBranchPreferenceReady = false;
@@ -137,6 +164,43 @@ for (const entry of ['create', 'createGoalSession'] as const) {
         });
       },
     );
+
+    it('keeps choices separate between projects without rewriting the host default', () => {
+      const h = mount(false);
+      const modes: Record<string, import('@cindy/maker-shared/worktree-paths').WorktreeMode> = {};
+      const input: NewSessionWorktreeSyncInput = h.bindings;
+      input.worktreeModeByProject = modes;
+      input.saveProjectWorktreeMode = (key, mode) => { modes[key] = mode; };
+      const change = (path: string) => {
+        input.worktreeEligibility = { status: 'eligible', baseRepo: path, sourceBranch: 'main' };
+        h.render();
+      };
+      change('/project-a');
+      act(() => h.state.selectWorktreeMode(true));
+      change('/project-b');
+      expect(h.state.worktreeEnabled).toBe(false);
+      act(() => h.state.selectWorktreeMode(false));
+      change('/project-a/');
+      expect(h.state.worktreeOnDemand).toBe(true);
+      act(() => h.state.toggleWorktree());
+      change('/project-b');
+      expect(h.state.worktreeEnabled).toBe(true);
+      expect(h.state.worktreeOnDemand).toBe(false);
+      change('/project-a');
+      expect(h.state.worktreeEnabled).toBe(false);
+      expect(h.bindings.maker.applyNewMakerWorktreePref).not.toHaveBeenCalled();
+    });
+
+    it('keeps a selected on-demand mode in the current submission across a late default', async () => {
+      const h = mount(true);
+      act(() => h.state.selectWorktreeMode(true));
+      expect(h.bindings.maker.applyNewMakerWorktreePref).toHaveBeenCalledWith(true, 'on-demand');
+      await act(async () => {
+        h.read.resolve({ worktreeEnabled: true });
+        remoteSessionStore.setNewMakerWorktreePreference(h.deviceId, true);
+      });
+      expect(h.state[entry]()).toMatchObject({ enabled: true, onDemand: true });
+    });
 
     it('uses a same-tick explicit toggle while saving, and ignores a late opposite default', async () => {
       const h = mount(false);

@@ -8,7 +8,7 @@ import { PendingSendBubble, type PendingSendBubbleActions } from '@/session/Pend
 import { MessageBodyText } from '@/session/ShareMessageCheckbox';
 import { buildQueueRowPresentation, EMPTY_INPUT_PROJECTION } from '@/session/inputProjection';
 import { buildPendingSendItems, type MobilePendingSendItem } from '@/session/pendingSendItems';
-import { buildOutboxItem, outboxDisplayItem, outboxItemWithEnqueueFailure } from '@/session/sessionOutbox';
+import { hasActiveOutboxHandoff, buildOutboxItem, outboxDisplayItem, outboxItemWithEnqueueFailure } from '@/session/sessionOutbox';
 import { i18n } from '@/i18n';
 import { collectMobileMessageGalleryImages, lightboxImagesForPayload } from '@/session/messageGallery';
 import { useWaitingComputerRecovery } from '@/session/useWaitingComputerRecovery';
@@ -67,8 +67,9 @@ vi.mock('@react-native-menu/menu', async () => {
 });
 vi.mock('@/platform/chrome/AnchoredPullDownMenu', () => ({ AnchoredPullDownMenu: () => null }));
 vi.mock('@/components/AppText', async () => ({ Text: (await import('react-native')).Text, TextInput: (await import('react-native')).TextInput }));
-vi.mock('lucide-react-native', () => ({ Check: () => null, AlertCircle: () => null, ArrowUp: () => null, ArrowDown: () => null,
-  ListEnd: () => null, Paperclip: () => null, Pencil: () => null, RotateCcw: () => null, Trash2: () => null,
+vi.mock('lucide-react-native', () => ({ Ellipsis: () => null, Check: () => null, AlertCircle: () => null, ArrowUp: () => null, ArrowDown: () => null,
+  ListEnd: () => null, Paperclip: () => null, Pause: () => null, Pencil: () => null, Play: () => null,
+  RotateCcw: () => null, Trash2: () => null,
   Bot: () => null, Ghost: () => null, Send: () => null, Timer: () => null,
   Monitor: () => null, Smartphone: () => null, Clock: () => null, ChevronDown: () => null }));
 vi.mock('@/session/SentInlineAtomBody', async () => {
@@ -91,7 +92,7 @@ vi.mock('@/session/CompanionTaskLinks', async () => {
     `${senderTitle ?? ''} ${preview ?? ''} expanded=${String(expanded ?? false)}`) };
 });
 vi.mock('@/session/sentAttachmentThumbStore', () => ({ getSentAttachmentThumbUri: (ref: string) => durableThumbs.get(ref) ?? null,
-  useSentAttachmentThumbsVersion: () => 0 }));
+  useSentAttachmentThumbUri: (ref: string) => durableThumbs.get(ref) ?? null }));
 vi.mock('react-i18next', () => ({ initReactI18next: { type: '3rdParty', init: () => undefined },
   useTranslation: () => ({ t: (key: string) => key === 'message.queue.deliveryUnconfirmed'
     || key === 'message.queue.recheckDelivery'
@@ -114,6 +115,7 @@ const remove = vi.fn();
 const edit = vi.fn();
 const steer = vi.fn();
 const move = vi.fn();
+const setHold = vi.fn();
 const item: MobilePendingSendItem = {
   type: 'pending_send', key: 'message-a', clientId: 'a', phase: 'queued', text: 'hello',
   queueIndex: 1, sentInlineTokens: [], thumbs: [], fileCount: 0, attachmentCount: 0, uploadedCount: 0,
@@ -145,7 +147,8 @@ function show(
 ) {
   handlers.clear();
   const actions: PendingSendBubbleActions = { selectedClientId, onSelect: select, onRemove: remove,
-    onBeginEdit: edit, onSteer: steer, onMove: move, onRetryOutbox: retryOutbox, onRemoveOutbox: removeOutbox, busy, onSaveMaintenanceDraft };
+    onBeginEdit: edit, onSteer: steer, onMove: move, onSetHold: setHold, onRetryOutbox: retryOutbox, onRemoveOutbox: removeOutbox,
+    busy, onSaveMaintenanceDraft };
   act(() => root.render(<PendingSendBubble item={{ ...item, ...overrides }} actions={actions} viewerDeviceId={viewerDeviceId} taskLetter={taskLetter}
     onOpenImage={openImage}
     renderImage={() => null} renderFile={() => null}
@@ -337,7 +340,7 @@ it('lets an in-flight local outbox message open its cancel action', () => {
   act(() => host.querySelector<HTMLElement>('[data-testid="pendingSend.outboxRemove.a"]')!.click());
   expect(removeOutbox).toHaveBeenCalledWith('a');
 });
-it('offers retry and delete on a failed send without opening it first, and re-uploads only the failed image', () => {
+it('keeps retry visible, puts delete in the overflow menu and re-uploads only the failed image', () => {
   show({ actions: null, phase: 'failed', queueIndex: null, attachmentCount: 2, thumbs: [
     { key: 'a-slot-0', uri: 'file:///ok.jpg', ossRef: 'cindy-oss-attach://ok', uploading: false },
     { key: 'a-slot-1', uri: 'file:///bad.jpg', ossRef: null, uploading: false, failed: true },
@@ -346,7 +349,10 @@ it('offers retry and delete on a failed send without opening it first, and re-up
   act(() => host.querySelector<HTMLElement>('[data-testid="pendingSend.imageRetry.a-slot-1"]')!.click());
   act(() => host.querySelector<HTMLElement>('[data-testid="pendingSend.outboxRetry.a"]')!.click());
   expect(retryOutbox.mock.calls).toEqual([['a'], ['a']]);
-  act(() => host.querySelector<HTMLElement>('[data-testid="pendingSend.outboxRemove.a"]')!.click());
+  expect(host.querySelector('[data-testid="pendingSend.outboxRemove.a"]')).toBeNull();
+  const menu = handlers.get('pendingSend.outboxMenu.a')!;
+  expect(menu.actions).toEqual([expect.objectContaining({ id: 'delete' })]);
+  act(() => (menu.onPressAction as (e: { nativeEvent: { event: string } }) => void)({ nativeEvent: { event: 'delete' } }));
   expect(removeOutbox).toHaveBeenCalledWith('a');
   expect(select).not.toHaveBeenCalled();
 });
@@ -385,14 +391,18 @@ it('lets a real body link consume the pending tap before the frame commits', () 
   flush(); expect(openLink).toHaveBeenCalledOnce(); expect(select).not.toHaveBeenCalled();
 });
 
-it.each(['recheck', 'retry-old-failure', 'retry-v1-legacy-miss', 'retry-v1-timeout', 'delete-unconfirmed'] as const)(
+it.each([
+  'recheck', 'retry-old-failure', 'retry-v1-legacy-miss', 'retry-v1-timeout',
+  'delete-unconfirmed', 'delete-during-receipt', 'delete-during-history',
+] as const)(
   'acts on the original message on %s', async (action) => {
   const previousLanguage = i18n.language;
   await i18n.changeLanguage('zh-CN');
   const storage = new Map<string, string>();
+  let onPersist: ((record: DurableOutboxRecord) => void) | undefined;
   const ledger = createDurableOutbox({
     getAllKeys: async () => [...storage.keys()], getItem: async (key) => storage.get(key) ?? null,
-    setItem: async (key, value) => { storage.set(key, value); },
+    setItem: async (key, value) => { storage.set(key, value); onPersist?.(JSON.parse(value)); },
     removeItem: async (key) => { storage.delete(key); },
   });
   await ledger.activate('test');
@@ -405,13 +415,20 @@ it.each(['recheck', 'retry-old-failure', 'retry-v1-legacy-miss', 'retry-v1-timeo
   });
   const first = pending('a', 'original message', 1);
   const next = pending('b', 'later message', 2);
-  const v1 = action === 'retry-v1-legacy-miss' || action === 'retry-v1-timeout';
-  await ledger.add({ ...first, state: action === 'recheck' ? 'confirming' : 'failed',
+  const delivered = action === 'delete-during-history';
+  const racing = action === 'delete-during-receipt' || delivered;
+  const v1 = racing || action === 'retry-v1-legacy-miss' || action === 'retry-v1-timeout';
+  await ledger.add({ ...first, state: racing ? 'sending' : action === 'recheck' ? 'confirming' : 'failed',
     ...(action === 'delete-unconfirmed' ? { historyConfirmation: 'unconfirmed' } : {}),
     retrySafe: v1, enqueueStarted: true, prepared: { clientId: 'a' } as QueuedRemoteMessage });
-  await ledger.add(next);
+  if (racing) {
+    await ledger.add({ ...next, state: 'failed', item: { ...next.item, sessionId: 'other' } });
+    await ledger.activate('');
+    await ledger.activate('test');
+  } else await ledger.add(next);
   const projection = { ...EMPTY_INPUT_PROJECTION, sessionId: task, ...(v1 ? { inputDeliveryVersion: 1 as const } : {}) };
   const history = vi.fn(async (_r: DurableOutboxRecord) => {
+    if (racing) return delivered;
     if (action === 'retry-old-failure') throw new DeviceLinkError('NOT_FOUND', 'Message does not exist');
     if (action === 'retry-v1-legacy-miss') throw Object.assign(new Error('[NOT_FOUND] Message 不存在'), { code: 'IPC_ERROR' });
     if (action === 'retry-v1-timeout') throw new DeviceLinkError('INVOKE_TIMEOUT', 'read timed out');
@@ -420,11 +437,13 @@ it.each(['recheck', 'retry-old-failure', 'retry-v1-legacy-miss', 'retry-v1-timeo
   const legacyHistory = vi.fn<(r: DurableOutboxRecord) => Promise<boolean>>()
     .mockResolvedValueOnce(false).mockResolvedValueOnce(true);
   const enqueue = vi.fn(async (_r: DurableOutboxRecord) => projection);
+  const cancel = vi.fn(async () => racing);
   const delivery = createDurableOutboxDelivery({
     store: ledger, isCurrent: () => true, canRun: () => true, session: async () => null,
-    projection: async () => projection, enqueue, history, legacyHistory,
+    projection: async () => racing ? { ...projection, deliveryReceipts: [{ clientId: 'a', state: 'pending' as const }] } : projection,
+    enqueue, history, legacyHistory,
     prepare: async (r) => ({ clientId: r.item.clientId } as QueuedRemoteMessage),
-    upload: async () => { throw new Error('unexpected upload'); }, cancel: async () => false,
+    upload: async () => { throw new Error('unexpected upload'); }, cancel,
     bindProjection: () => () => {}, cleanup: async () => {}, discardUploads: () => {},
     retryable: () => false, describe: String, confirmationMessage: 'check receipt', clearedMessage: 'task cleared',
   });
@@ -433,20 +452,20 @@ it.each(['recheck', 'retry-old-failure', 'retry-v1-legacy-miss', 'retry-v1-timeo
   const clearSelection = () => {};
   function Screen() {
     const records = useSyncExternalStore(ledger.subscribe, ledger.getSnapshot);
-    outbox.records = records.filter(r => !r.cleanupOutcome);
+    outbox.records = records.filter(r => r.item.sessionId === task && !r.cleanupOutcome);
     const { retryOutboxItem, removeOutboxItem } = usePendingOutboxActions({
       deviceId: 'pc', deviceName: 'Computer', sessionId: task, router: { push: vi.fn() },
       outboxSessionAliveRef: { current: task }, setError: vi.fn(),
       setQueueSelectedClientId: clearSelection, t: i18n.t,
     });
     const actions = usePendingSendActions({
-      retryOutboxItem, removeOutboxItem, sessionId: task, queueBusy: false, queueSelectedClientId: null,
+      retryOutboxItem, removeOutboxItem, sessionId: task, queueBusy: false, queueSelectedClientId: racing ? 'a' : null,
       setQueueSelectedClientId: clearSelection, beginQueueEdit: edit,
       steerQueueItem: steer, removeQueueItem: remove, moveQueueItem: move,
     });
     const items = buildPendingSendItems({
       outbox: outbox.records.map(r => ({ ...outboxDisplayItem(r.state === 'failed'
-        ? outboxItemWithEnqueueFailure(r.item, r.error ?? 'old failure') : r.item),
+        ? outboxItemWithEnqueueFailure(r.item, r.error ?? 'old failure') : racing ? { ...r.item, phase: 'dispatching' } : r.item),
         historyConfirmation: r.historyConfirmation, canCancel: !r.historyConfirmation })),
       queue: [], settling: [], editingClientId: null, hiddenClientIds: new Set(),
       sendingClientIds: new Set(), steeringClientIds: new Set(), presentationByClientId: new Map(),
@@ -455,10 +474,38 @@ it.each(['recheck', 'retry-old-failure', 'retry-v1-legacy-miss', 'retry-v1-timeo
       renderText={(body) => <span>{body}</span>} renderFile={() => null} renderImage={() => null} />)}</>;
   }
   try {
-    await delivery.run();
+    if (!racing) await delivery.run();
     act(() => root.render(<Screen />));
     const messageRow = host.querySelector('[data-testid="pendingSend.row.a"]')!;
     expect(messageRow.textContent).toContain('original message');
+    if (racing) {
+      const active = () => hasActiveOutboxHandoff(ledger.getSnapshot(), { deviceId: 'pc', sessionId: task },
+        { relayOnline: true, targetAvailable: true, deviceUnresponsive: false, autoRecoveringError: false, syncInProgress: false }, new Set());
+      expect(active()).toBe(true);
+      act(() => messageRow.querySelector<HTMLElement>('[data-testid="pendingSend.outboxRemove.a"]')!.click());
+      const [title, , buttons] = outbox.alert.mock.calls[0]!;
+      expect(title).toBe('删除这条消息？');
+      const other = ledger.getSnapshot()[1];
+      onPersist = record => {
+        if (delivered ? record.cleanupOutcome !== 'accepted' : record.state !== 'host-owned') return;
+        onPersist = undefined;
+        buttons[1].onPress();
+      };
+      await act(async () => delivery.run());
+      expect(onPersist).toBeUndefined();
+      if (!delivered) {
+        expect(ledger.getSnapshot()[0]?.cancelRequested).toBe(true);
+        await act(async () => delivery.run());
+      }
+      expect(active()).toBe(false);
+      expect(cancel).toHaveBeenCalledTimes(delivered ? 0 : 1);
+      expect(enqueue).not.toHaveBeenCalled();
+      expect(host.querySelector('[data-testid="pendingSend.row.a"]')).toBeNull();
+      await act(async () => { await ledger.activate(''); await ledger.activate('test'); });
+      expect(ledger.getSnapshot()).toEqual([other]);
+      expect(host.querySelector('[data-testid="pendingSend.row.a"]')).toBeNull();
+      return;
+    }
     if (action === 'retry-old-failure' || v1) {
       expect(enqueue).not.toHaveBeenCalled();
       const retry = messageRow.querySelector<HTMLElement>('[data-testid="pendingSend.outboxRetry.a"]')!;
@@ -693,6 +740,21 @@ it('shows the source label above the bubble and announces it with the queued mes
   expect(handlers.get('pendingSend.queueStatus.a')?.accessibilityLabel).toBe('message.queue.queuedMessageLabel');
 });
 
+it('keeps cancellation available when a queued message has a stranded edit lock', () => {
+  const presentation = buildQueueRowPresentation({
+    item: { clientId: 'a', text: 'hello' }, originalIndex: 0, queueLength: 2,
+    projection: { ...EMPTY_INPUT_PROJECTION, queueEditLocks: ['a'] },
+  });
+  show({ actions: presentation.actions, hint: presentation.hint });
+  const menu = handlers.get('pendingSend.queueMenu.a')!;
+  expect((menu.actions as MenuAction[]).map(({ id }) => id)).toEqual(['remove']);
+  const choose = menu.onPressAction as (event: { nativeEvent: { event: string } }) => void;
+  act(() => choose({ nativeEvent: { event: 'remove' } }));
+  expect(remove).toHaveBeenCalledExactlyOnceWith('a');
+  expect(edit).not.toHaveBeenCalled();
+  expect(steer).not.toHaveBeenCalled();
+});
+
 it('keeps queue actions inside the native tap menu and routes each choice to its message', () => {
   show();
   expect(host.textContent).toContain('message.queue.queued');
@@ -732,6 +794,42 @@ it.each([
   }
   expect(move.mock.calls).toEqual(expected.map((id) => ['a', id === 'moveUp' ? 'up' : 'down']));
 });
+it('offers pause or resume for one message and labels the paused message', () => {
+  const projection = { ...EMPTY_INPUT_PROJECTION, queueHoldPerMessage: true };
+  const pausable = buildQueueRowPresentation({
+    item: { clientId: 'a', text: 'hello' }, originalIndex: 0, queueLength: 2, projection,
+  });
+  show({ actions: pausable.actions, holdAction: pausable.holdAction! });
+  let menu = handlers.get('pendingSend.queueMenu.a')!;
+  expect((menu.actions as MenuAction[]).map(({ id }) => id)).toEqual(['steer', 'edit', 'moveDown', 'hold', 'remove']);
+  let choose = menu.onPressAction as (event: { nativeEvent: { event: string } }) => void;
+  act(() => choose({ nativeEvent: { event: 'hold' } }));
+  expect(setHold.mock.calls).toEqual([['a', true]]);
+
+  const paused = buildQueueRowPresentation({
+    item: { clientId: 'a', text: 'hello', held: true }, originalIndex: 0, queueLength: 2, projection,
+  });
+  show({ actions: paused.actions, holdAction: paused.holdAction!, held: true });
+  expect(host.textContent).toContain('message.queue.held');
+  expect(host.textContent).not.toContain('message.queue.queued');
+  menu = handlers.get('pendingSend.queueMenu.a')!;
+  expect((menu.actions as MenuAction[]).map(({ id }) => id)).toEqual(['edit', 'moveDown', 'release', 'remove']);
+  choose = menu.onPressAction as (event: { nativeEvent: { event: string } }) => void;
+  act(() => choose({ nativeEvent: { event: 'release' } }));
+  expect(setHold.mock.calls).toEqual([['a', true], ['a', false]]);
+});
+
+it('does not offer pause when the computer only supports the older queue-wide pause', () => {
+  const legacy = buildQueueRowPresentation({
+    item: { clientId: 'a', text: 'hello' }, originalIndex: 0, queueLength: 1, projection: EMPTY_INPUT_PROJECTION,
+  });
+  expect(legacy.holdAction).toBeNull();
+  show({ actions: legacy.actions });
+  const ids = (handlers.get('pendingSend.queueMenu.a')!.actions as MenuAction[]).map(({ id }) => id);
+  expect(ids).not.toContain('hold');
+  expect(ids).not.toContain('release');
+});
+
 it('hides unavailable choices and removes the menu while busy or dispatched', () => {
   const unsupported = buildQueueRowPresentation({
     item: { clientId: 'a', text: 'hello' },
