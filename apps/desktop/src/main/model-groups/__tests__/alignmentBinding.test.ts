@@ -1135,6 +1135,36 @@ describe('persisted alignment', () => {
     expect(readModelGroupSessionBinding('recover')?.alignment).toBeUndefined();
   });
 
+  it('recovers a retargeted scheduled baseline with distinct accounts', async () => {
+    const sessionId = 'recover-acct';
+    const fromKeyAcct = modelGroupCandidateKey({ ...from, accountId: 'acct-a' });
+    const targetKeyAcct = modelGroupCandidateKey({ ...to, accountId: 'acct-b' });
+    expect(bindModelGroupSession(sessionId, selection, fromKeyAcct, now - 10)).toBe(true);
+    const binding = readModelGroupSessionBinding(sessionId)!;
+    expect(setModelGroupAlignment([{ sessionId, from: binding, alignment: { ...alignment, targetKey: targetKeyAcct } }])).toBe(true);
+    const rawBaseline = JSON.stringify({
+      scopeId: 'schedule', agentKind: 'codex', providerId: to.providerId, model: to.model,
+      agentDeviceId: null, accountId: 'acct-b', effort: null, fastMode: false,
+    });
+    const evaluateTurnRouting = vi.fn(async () => ({ action: 'keep' as const, reason: 'unbound' as const }));
+    const result = await runModelGroupBeforeSend({
+      readSession: async () => ({
+        ...row, providerId: to.providerId, model: to.model, contextTokens: 0, contextWindow: 128_000,
+        scheduledModelBaseline: rawBaseline, permissionMode: 'default',
+      }),
+      readTaskAccount: () => 'acct-b',
+      evaluateTurnRouting,
+      applySameEngineRoute: vi.fn(async () => ({ effectiveProviderId: to.providerId })),
+      performCrossSwitch: vi.fn(async () => ({ switched: false })),
+      commitRoutePick: vi.fn(),
+      assertRouteCurrent: vi.fn(),
+    }, sessionId, { scheduled: true });
+    expect(result).toEqual({ switched: false });
+    expect(evaluateTurnRouting).not.toHaveBeenCalled();
+    expect(readModelGroupSessionBinding(sessionId)?.pickedKey).toBe(targetKeyAcct);
+    expect(readModelGroupSessionBinding(sessionId)?.alignment).toBeUndefined();
+  });
+
   it('fences evaluator alignment cleanup with the route guard', async () => {
     prepare();
     const clearAlignment = vi.fn();

@@ -1459,9 +1459,10 @@ export function createHostRuntimeSelection(deps: HostRuntimeSelectionDeps) {
         assertCurrent();
         const raw = row?.scheduledModelBaseline;
         const baseline = parseScheduledModelBaseline(raw);
-        if (row?.status === 'active' && raw && baseline && isNoopScheduledModelBaseline(baseline, {
-          ...row, agentKind: dbToMakerEngineKind(row.agentKind),
-        })) {
+        if (row?.status === 'active' && raw && baseline && !peekModelGroupSessionBinding(sessionId)?.alignment
+          && isNoopScheduledModelBaseline(baseline, {
+            ...row, agentKind: dbToMakerEngineKind(row.agentKind),
+          })) {
           const cleared = await clearNoopScheduledModelBaseline(db, sessionId, raw, baseline);
           assertCurrent();
           if (cleared) await broadcastSessionRuntimeProjection(sessionId, undefined, { publishRowRoute: true });

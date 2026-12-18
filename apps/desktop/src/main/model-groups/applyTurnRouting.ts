@@ -295,8 +295,17 @@ export async function runModelGroupBeforeSend(
       ? Object.entries(priorAccounts ?? {}).find(([providerId]) => ports.providerAccountSlot?.(providerId) === baselineSlot)?.[1]
       : undefined;
     const restoredAccountId = exactPrior !== undefined ? exactPrior : slotPrior;
-    const baselineAccountId = (binding ? modelGroupCandidateAccountId(binding.pickedKey) : undefined)
-      ?? savedScheduledBaseline?.accountId ?? restoredAccountId;
+    const baselineKey = savedScheduledBaseline ? modelGroupCandidateKey({
+      agentKind: asModelGroupAgentKind(makerToDbEngineKind(savedScheduledBaseline.agentKind)) ?? agentKind,
+      providerId: savedScheduledBaseline.providerId ?? '',
+      model: savedScheduledBaseline.model,
+      agentDeviceId: savedScheduledBaseline.agentDeviceId !== undefined
+        ? savedScheduledBaseline.agentDeviceId : (row.agentDeviceId ?? undefined),
+    }) : undefined;
+    const bindingAccountId = binding && baselineKey
+      && modelGroupCandidateBaseKey(binding.pickedKey) === modelGroupCandidateBaseKey(baselineKey)
+      ? modelGroupCandidateAccountId(binding.pickedKey) : undefined;
+    const baselineAccountId = bindingAccountId ?? savedScheduledBaseline?.accountId ?? restoredAccountId;
     const baselineMatchesRow = !!savedScheduledBaseline
       && asModelGroupAgentKind(row.agentKind) === asModelGroupAgentKind(makerToDbEngineKind(savedScheduledBaseline.agentKind))
       && (row.providerId ?? '') === (savedScheduledBaseline.providerId ?? '')
@@ -779,6 +788,7 @@ export async function runModelGroupBeforeSend(
           } finally {
             release();
           }
+          ports.assertRouteCurrent?.();
           clearModelGroupAlignments(alignment.routeId, alignment.id, sessionId);
         }
         continue;
