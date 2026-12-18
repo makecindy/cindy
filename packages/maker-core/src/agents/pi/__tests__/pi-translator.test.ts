@@ -600,8 +600,9 @@ describe('pi translator', () => {
   it.each([
     [404, { code: 'item_not_found', message: "Item with id 'rs_fixture' not found" }, 'item_not_found'],
     [404, { code: 'route_not_found', message: 'No route found' }, 'route_not_found'],
-    [422, { code: 'untrusted_fixture_code', message: 'Invalid input' }, 'upstream-http-error'],
-    [502, { message: 'Bad Gateway' }, 'upstream-http-error'],
+    [404, { code: 'untrusted_fixture_code', message: 'Not found' }, 'upstream-http-error'],
+    [422, { code: 'untrusted_fixture_code', message: 'Invalid input' }, undefined],
+    [502, { message: 'Bad Gateway' }, undefined],
     [429, { message: 'Too many concurrent requests' }, 'upstream-overload'],
   ])('keeps status %i and the safe reason on settled Cindy API errors', (status, body, reason) => {
     const ctx = createPiTranslateContext(noopLogger);
@@ -615,7 +616,8 @@ describe('pi translator', () => {
     translatePiEvent(ev({ type: 'agent_settled' }), queue, ctx);
     const errors = events.filter(event => event.type === 'error');
     expect(errors).toHaveLength(1);
-    expect(errors[0]?.data).toMatchObject({ errorStatus: status, reason, isTerminal: true });
+    expect(errors[0]?.data).toMatchObject({ errorStatus: status, isTerminal: true });
+    expect((errors[0]?.data as { reason?: string }).reason).toBe(reason);
     expect(JSON.stringify(errors)).not.toContain('fixture-token');
     disposePiTranslateContext(ctx);
   });

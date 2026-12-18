@@ -808,7 +808,7 @@ function piAssistantErrorOf(rawError: string, api?: string): PiPendingAssistantE
   const isSafetyRefusal = isProviderSafetyRefusalError(rawError);
   const refusalCategory = isSafetyRefusal ? extractProviderSafetyRefusalCategory(rawError) : undefined;
   const fallbackReason = api === 'openai-responses' && isPiConcurrencyLimit(rawError)
-    ? UPSTREAM_OVERLOAD_REASON : signals.reason;
+    ? UPSTREAM_OVERLOAD_REASON : errorStatus === 404 ? signals.reason : undefined;
   return {
     message: redactedError,
     sdkError: redactedError,

@@ -1,5 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
 import { extractNonSecretErrorSignals } from '@cindy/maker-shared/error-redaction';
+import type { AgentEvent } from '@cindy/maker-core';
+import { createAsyncQueue } from '../../../../../../packages/maker-core/src/agents/shared/async-queue.js';
+import { createPiTranslateContext, disposePiTranslateContext, translatePiEvent } from '../../../../../../packages/maker-core/src/agents/pi/translator.js';
 import {
   canResumeAfterRuntimeFallback, isBotCandidateUnavailable, isModelGroupConnectionOutOfCredit,
   isRemoteLocationUnavailableError, modelGroupFailureScope, modelGroupSwitchCause,
@@ -24,6 +27,7 @@ import {
 } from '../interruptedTurnAutoResumeHooks';
 import { isLocalSleepExecution } from '../../sleepAware.js';
 import { noteAutoResumeProgress, settleAutoResumeAttemptOnTerminalError } from '../sessionEventAutoResumeSteps';
+import { readTerminalTurnErrorSignals } from '../terminalTurnErrorSignals.js';
 
 const malformedToolMarkup = {
   reason: 'malformed-tool-markup',
@@ -84,6 +88,43 @@ function harness(bot = true, settlePausedResumeIntoHistory?: true, sleep?: Pick<
 }
 
 describe('Bot candidate recovery', () => {
+  it.each([
+    [429, '{"code":"insufficient_quota"}', true, 'connection', 'connection'],
+    [401, 'Invalid API key', true, 'connection', 'connection'],
+    [502, 'Bad Gateway', true, 'transient', 'model'],
+    [404, '{"code":"route_not_found","message":"No route found"}', false, null, null],
+    [404, 'Not Found', false, null, null],
+    [422, 'Invalid input', false, null, null],
+  ] as const)('preserves candidate and model-group recovery on Pi terminal HTTP %i (%s)', async (status, body, available, settledScope, exhaustedScope) => {
+    const logger: Parameters<typeof createPiTranslateContext>[0] = {
+      trace: vi.fn(), debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn(), fatal: vi.fn(), child: () => logger,
+    };
+    const errorMessage = `cindy API error (${status}): ${body}`;
+    for (const exhausted of [false, true]) {
+      const ctx = createPiTranslateContext(logger);
+      const queue = createAsyncQueue<AgentEvent>();
+      try {
+        translatePiEvent({ type: 'agent_start' }, queue, ctx);
+        translatePiEvent({ type: 'message_end', message: {
+          role: 'assistant', api: 'openai-responses', content: [], stopReason: 'error', errorMessage,
+        } }, queue, ctx);
+        if (exhausted) translatePiEvent({ type: 'auto_retry_end', success: false, finalError: errorMessage }, queue, ctx);
+        translatePiEvent({ type: 'agent_settled' }, queue, ctx);
+        queue.end();
+        const errors = (await Array.fromAsync(queue)).filter(event => event.type === 'error');
+        expect(errors).toHaveLength(1);
+        expect(errors[0].data).toMatchObject({ isTerminal: true });
+        const { message, signals } = readTerminalTurnErrorSignals(errors[0], errors[0]);
+        expect(signals.errorStatus).toBe(status);
+        expect(signals.usageLimit).toBe(status === 429 ? true : undefined);
+        expect(isBotCandidateUnavailable({ ...signals, message })).toBe(available);
+        expect(modelGroupFailureScope({ ...signals, message })).toBe(exhausted ? exhaustedScope : settledScope);
+      } finally {
+        disposePiTranslateContext(ctx);
+      }
+    }
+  });
+
   it.each([
     { createOpts: { agentDeviceId: 'other-device' } },
     { createOpts: { remoteHostId: 'remote-host' } },
