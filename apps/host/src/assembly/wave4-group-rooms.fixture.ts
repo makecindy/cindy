@@ -51,6 +51,10 @@ type Client = {
 };
 
 type Announce = (instanceId: string, parent: NodeJS.Process) => void;
+const tokenFor = (issuer: string, subject: string) => {
+  const encode = (value: object) => Buffer.from(JSON.stringify(value)).toString('base64url');
+  return `${encode({ alg: 'none', typ: 'JWT' })}.${encode({ iss: issuer, sub: subject })}.sig`;
+};
 async function roomKey(instanceId: string, announce: Announce) {
   const relay = spawn(process.execPath, ['-e', 'process.on("message", packet => process.send(packet))'],
     { stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
@@ -67,7 +71,7 @@ async function roomKey(instanceId: string, announce: Announce) {
 
 export async function createRoomFixture(context: TestContext, announce: Announce,
   clientFor: (role: WindowRole, deny: () => never) => Client) {
-  const ownerId = 'fixture', instance = 'host-a', token = randomUUID();
+  const ownerId = 'fixture', issuer = 'https://auth.invalid', instance = 'host-a', token = tokenFor(issuer, ownerId);
   const deny = (): never => assert.fail('Unexpected external operation');
   const t = lifoCleanup(context);
   const root = realpathSync.native(await mkdtemp(path.join(tmpdir(), 'host-rooms-')));
@@ -101,7 +105,7 @@ export async function createRoomFixture(context: TestContext, announce: Announce
   const warnings: string[] = [];
   const events = createEventHub();
   const self = randomUUID(), groupId = randomUUID(), rootId = randomUUID();
-  const person = { id: self, externalId: 'fixture', kind: 'human', name: 'Human' };
+  const person = { id: self, externalId: `${issuer}#${ownerId}`, kind: 'human', name: 'Human' };
   const bots = ['one', 'two'].map(externalId => ({ id: randomUUID(), kind: 'bot', name: externalId, externalId, homeDeviceId: 'away' }));
   const actors = [person, ...bots];
   const members = actors.map(actor => ({ ...actor, ownerActorId: self, state: 'joined', guestAccess: 'none',
@@ -217,7 +221,7 @@ export async function createRoomFixture(context: TestContext, announce: Announce
   const endpoint = () => 'http://127.0.0.1:' + address.port;
   const send = createHostGroupChatRequest({ endpoint, serverApi });
   const entry = createHostGroupEntry({
-    endpoint, token: () => 'fixture', openSocket: async url => ws = new WebSocket(url),
+    endpoint, token: () => token, openSocket: async url => ws = new WebSocket(url),
     changed: id => changes.push(id), profileHeld: () => state.held, profileHoldGeneration: () => state.generation,
     captureAccess: deny, request: (...args) => send(endpoint(), ...args),
     execution: { deviceId: () => 'device', log: error => subscribed.reject(error),
@@ -328,7 +332,7 @@ export async function createRoomFixture(context: TestContext, announce: Announce
     };
   }
   calls.length = 0;
-  return { window, groupId, rootId, planId, plan, bots, members, hooks, writes, calls, warnings, profile, self, releaseLease: occupancy.release,
+  return { window, groupId, rootId, planId, plan, bots, person, issuer, ownerId, members, hooks, writes, calls, warnings, profile, self, releaseLease: occupancy.release,
     stop: () => entry.stopExecution(),
     hold() { state.held = true; state.generation++; entry.stopExecution(); },
     revoke(demote = false) { ws.emit('message', JSON.stringify({ type: 'changes', scope: 'actor:' + self, cursor: '2',
