@@ -39,7 +39,7 @@ async function observeFakeTree(
   const observed = await observer.spawnObserved({
     command: '/usr/bin/true',
     args: [],
-    spawnOptions: { env: { ...f.baseEnv, FAKE_MODE: mode, FAKE_HOLD: f.hold }, stdio: ['ignore', 'ignore', 'ignore'] },
+    spawnOptions: { env: { ...f.baseEnv, FAKE_MODE: mode, FAKE_HOLD: f.hold }, stdio: ['pipe', 'ignore', 'ignore'] },
     observation,
     timeoutMs: 10_000,
     onRootExit() {},
@@ -54,6 +54,8 @@ async function observeFakeTree(
     abandonSuspended() {},
   });
   observed.onBound(observation);
+  assert.ok(observed.child.stdin);
+  observed.child.stdin.end('bound\n');
   const started = performance.now();
   const sealed = await observation.completion;
   return { sealed, exited: observation.exited, lostReasons, elapsedMs: performance.now() - started };

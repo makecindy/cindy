@@ -9,47 +9,32 @@ nl='
 '
 helper=$$
 case "$FAKE_MODE" in
-  exit-first-split)
+  exit-first-split|no-newline|missing-tail|null-tail|corrupt-tail|never-closes)
     "$@" & root=$!
     ctrl "{\\"event\\":\\"spawned\\",\\"pid\\":$root}$nl"
+    IFS= read -r phase && [ "$phase" = bound ] || exit 1
     wait $root
     ctrl "{\\"event\\":\\"root_exited\\",\\"code\\":0}$nl"
+    ;;
+esac
+case "$FAKE_MODE" in
+  exit-first-split)
     ( while kill -0 $helper 2>/dev/null; do sleep 0.2; done
       ctrl '{"event":"tree_'
       ctrl "empty\\"}$nl" ) &
     exit 0 ;;
   no-newline)
-    "$@" & root=$!
-    ctrl "{\\"event\\":\\"spawned\\",\\"pid\\":$root}$nl"
-    wait $root
-    ctrl "{\\"event\\":\\"root_exited\\",\\"code\\":0}$nl"
     ctrl '{"event":"tree_empty"}'
     exit 0 ;;
   missing-tail)
-    "$@" & root=$!
-    ctrl "{\\"event\\":\\"spawned\\",\\"pid\\":$root}$nl"
-    wait $root
-    ctrl "{\\"event\\":\\"root_exited\\",\\"code\\":0}$nl"
     exit 0 ;;
   null-tail)
-    "$@" & root=$!
-    ctrl "{\\"event\\":\\"spawned\\",\\"pid\\":$root}$nl"
-    wait $root
-    ctrl "{\\"event\\":\\"root_exited\\",\\"code\\":0}$nl"
     ctrl "null$nl"
     exit 0 ;;
   corrupt-tail)
-    "$@" & root=$!
-    ctrl "{\\"event\\":\\"spawned\\",\\"pid\\":$root}$nl"
-    wait $root
-    ctrl "{\\"event\\":\\"root_exited\\",\\"code\\":0}$nl"
     ctrl "{\\"event\\":\\"tree_em$nl"
     exit 0 ;;
   never-closes)
-    "$@" & root=$!
-    ctrl "{\\"event\\":\\"spawned\\",\\"pid\\":$root}$nl"
-    wait $root
-    ctrl "{\\"event\\":\\"root_exited\\",\\"code\\":0}$nl"
     ( while [ -d "$FAKE_HOLD" ]; do sleep 0.2; done ) 2>/dev/null &
     exit 0 ;;
   wrong-pid)
