@@ -3012,13 +3012,13 @@ function sessionsSetTerminalStatus(db: Database.Database, args: unknown): Sessio
             ? (existing.archivedAt ?? null)
             : now;
     const updated = db.prepare(
-      'UPDATE sessions SET status = ?, side_chat_close_pending = CASE WHEN ? THEN 1 ELSE side_chat_close_pending END, snoozed_until = NULL, snoozed_at = NULL, archived_at = ?, updated_at = CASE WHEN ? IS NOT NULL THEN updated_at ELSE ? END WHERE id = ? RETURNING id, title, working_dir AS workingDir, workspace_kind AS workspaceKind, remote_host_id AS remoteHostId, source, archived_at AS archivedAt',
-    ).get(status, closeParentId === undefined ? 0 : 1, nextArchivedAt, payload.idleArchiveCutoff ?? null, now, sessionId) as {
+      'UPDATE sessions SET status = ?, side_chat_close_pending = CASE WHEN ? THEN 1 ELSE side_chat_close_pending END, snoozed_until = NULL, snoozed_at = NULL, pinned_at = CASE WHEN ? THEN NULL ELSE pinned_at END, archived_at = ?, updated_at = CASE WHEN ? IS NOT NULL THEN updated_at ELSE ? END WHERE id = ? RETURNING id, title, working_dir AS workingDir, workspace_kind AS workspaceKind, remote_host_id AS remoteHostId, source, archived_at AS archivedAt',
+    ).get(status, closeParentId === undefined ? 0 : 1, status === 'deleted' ? 1 : 0, nextArchivedAt, payload.idleArchiveCutoff ?? null, now, sessionId) as {
       id: string; title: string | null; workingDir: string | null; workspaceKind: string | null; remoteHostId: string | null; source: string | null; archivedAt: number | null;
     } | undefined;
     if (!updated) throw Object.assign(new Error('Session not found: ' + sessionId), { code: 'NOT_FOUND' });
     const deletedSideChats = status === 'deleted' && (existing.source !== 'side-chat' || existing.sideChatPromoted)
-      ? db.prepare(`UPDATE sessions SET status = 'deleted', archived_at = NULL, updated_at = ?
+      ? db.prepare(`UPDATE sessions SET status = 'deleted', archived_at = NULL, pinned_at = NULL, updated_at = ?
           WHERE parent_session_id = ? AND source = 'side-chat' AND side_chat_promoted = 0 AND status <> 'deleted'
             AND NOT ${COMMITTED_SIDE_CHAT_WORKER_SQL}
           RETURNING id AS sessionId, title, working_dir AS workingDir, workspace_kind AS workspaceKind,
@@ -3035,13 +3035,15 @@ function sessionsSetTerminalStatus(db: Database.Database, args: unknown): Sessio
   return transaction();
 }
 
+const TOOL_RESULT_COMPACTION_BATCH_SIZE = 32;
+
 function compactSessionToolResults(
   db: Database.Database,
   args: unknown,
-): {
+): Promise<{
   compactedRows: number;
   originalBytes: number;
-} {
+}> {
   const payload = asRecord(args, 'toolResults.compactSession args');
   const sessionId = expectString(payload.sessionId, 'sessionId');
   const now = expectNumber(payload.now, 'now');
@@ -3072,14 +3074,17 @@ function compactSessionToolResults(
       ELSE 1
     END
   `;
-  const summarizeCandidates = db.prepare(`
-    SELECT COALESCE(SUM(octet_length(content)), 0) AS originalBytes
+  const selectBatch = db.prepare(`
+    SELECT rowid AS rowId, octet_length(content) AS bytes
       FROM messages
      WHERE session_id = ?
        AND role = 'tool_result'
+       AND rowid > ?
        AND (${uncompactedContentPredicate}) = 1
+     ORDER BY rowid
+     LIMIT ?
   `);
-  const compactMessages = db.prepare(`
+  const compactMessage = db.prepare(`
     UPDATE messages
        SET content = json_patch(json_object(
          'type', 'tool_result_compacted',
@@ -3087,23 +3092,33 @@ function compactSessionToolResults(
          'originalBytes', octet_length(content),
          'compactedAt', ?
        ), json_object('diagnostics', json(tool_result_diagnostics(content))))
-     WHERE session_id = ?
-       AND role = 'tool_result'
-       AND (${uncompactedContentPredicate}) = 1
+     WHERE rowid = ?
   `);
-
-  return db.transaction(() => {
+  const compactBatch = db.transaction((afterRowId: number) => {
     const session = selectSession.get(sessionId) as { id: string } | undefined;
-    if (!session) {
-      return { compactedRows: 0, originalBytes: 0 };
-    }
+    if (!session) return null;
+    const rows = selectBatch.all(sessionId, afterRowId, TOOL_RESULT_COMPACTION_BATCH_SIZE) as Array<{
+      rowId: number;
+      bytes: number;
+    }>;
+    for (const row of rows) compactMessage.run(now, row.rowId);
+    return rows;
+  });
 
-    const summary = summarizeCandidates.get(session.id) as { originalBytes: number };
-    const compactedRows = compactMessages.run(now, session.id).changes;
-    return {
-      compactedRows,
-      originalBytes: compactedRows > 0 ? summary.originalBytes : 0,
-    };
+  return (async () => {
+    let compactedRows = 0;
+    let originalBytes = 0;
+    let afterRowId = 0;
+    for (;;) {
+      const batch = compactBatch(afterRowId);
+      if (!batch || batch.length === 0) break;
+      compactedRows += batch.length;
+      for (const row of batch) originalBytes += row.bytes;
+      afterRowId = batch[batch.length - 1].rowId;
+      if (batch.length < TOOL_RESULT_COMPACTION_BATCH_SIZE) break;
+      await new Promise<void>((resolve) => setImmediate(resolve));
+    }
+    return { compactedRows, originalBytes };
   })();
 }
 

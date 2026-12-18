@@ -1,5 +1,6 @@
 import { createLogger } from '../logger.js';
 import type { DbClient } from './client/DbClient.js';
+import { runAsBackgroundDbRpc } from './client/rpcAdmission.js';
 
 const log = createLogger('localDb/toolResultCompaction');
 
@@ -18,8 +19,8 @@ export async function compactSessionToolResults(options: {
       now: Date.now(),
     };
     const result = options.assertCurrent
-      ? await options.client.tx('toolResults.compactSession', args, [], options.assertCurrent)
-      : await options.client.tx('toolResults.compactSession', args);
+      ? await runAsBackgroundDbRpc(() => options.client.tx('toolResults.compactSession', args, [], options.assertCurrent))
+      : await runAsBackgroundDbRpc(() => options.client.tx('toolResults.compactSession', args));
     if (result.compactedRows > 0) {
       log.info('task tool results compacted', {
         sessionId: options.sessionId,

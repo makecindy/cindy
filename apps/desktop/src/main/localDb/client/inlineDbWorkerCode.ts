@@ -1492,11 +1492,11 @@ function sessionsSetTerminalStatus(readyDb, args) {
             ? (existing.archivedAt ?? null)
             : now;
     const updated = readyDb.prepare(
-      'UPDATE sessions SET status = ?, side_chat_close_pending = CASE WHEN ? THEN 1 ELSE side_chat_close_pending END, snoozed_until = NULL, snoozed_at = NULL, archived_at = ?, updated_at = CASE WHEN ? IS NOT NULL THEN updated_at ELSE ? END WHERE id = ? RETURNING id, title, working_dir AS workingDir, workspace_kind AS workspaceKind, remote_host_id AS remoteHostId, source, archived_at AS archivedAt',
-    ).get(status, closeParentId === undefined ? 0 : 1, nextArchivedAt, payload.idleArchiveCutoff ?? null, now, sessionId);
+      'UPDATE sessions SET status = ?, side_chat_close_pending = CASE WHEN ? THEN 1 ELSE side_chat_close_pending END, snoozed_until = NULL, snoozed_at = NULL, pinned_at = CASE WHEN ? THEN NULL ELSE pinned_at END, archived_at = ?, updated_at = CASE WHEN ? IS NOT NULL THEN updated_at ELSE ? END WHERE id = ? RETURNING id, title, working_dir AS workingDir, workspace_kind AS workspaceKind, remote_host_id AS remoteHostId, source, archived_at AS archivedAt',
+    ).get(status, closeParentId === undefined ? 0 : 1, status === 'deleted' ? 1 : 0, nextArchivedAt, payload.idleArchiveCutoff ?? null, now, sessionId);
     if (!updated) throw Object.assign(new Error('Session not found: ' + sessionId), { code: 'NOT_FOUND' });
     const deletedSideChats = status === 'deleted' && (existing.source !== 'side-chat' || existing.sideChatPromoted)
-      ? readyDb.prepare("UPDATE sessions SET status = 'deleted', archived_at = NULL, updated_at = ? " +
+      ? readyDb.prepare("UPDATE sessions SET status = 'deleted', archived_at = NULL, pinned_at = NULL, updated_at = ? " +
           "WHERE parent_session_id = ? AND source = 'side-chat' AND side_chat_promoted = 0 AND status <> 'deleted' " +
           'AND NOT ' + COMMITTED_SIDE_CHAT_WORKER_SQL + ' ' +
           'RETURNING id AS sessionId, title, working_dir AS workingDir, workspace_kind AS workspaceKind, ' +
@@ -1539,24 +1539,35 @@ function compactSessionToolResults(readyDb, args) {
     "AND json_extract(content, '$.compactedAt') >= 0 THEN 0",
     'ELSE 1 END',
   ].join(' ');
-  const summarizeCandidates = readyDb.prepare(
-    "SELECT COALESCE(SUM(octet_length(content)), 0) AS originalBytes FROM messages WHERE session_id = ? AND role = 'tool_result' AND (" + uncompactedContentPredicate + ') = 1',
+  const batchSize = 32;
+  const selectBatch = readyDb.prepare(
+    "SELECT rowid AS rowId, octet_length(content) AS bytes FROM messages WHERE session_id = ? AND role = 'tool_result' AND rowid > ? AND (" + uncompactedContentPredicate + ') = 1 ORDER BY rowid LIMIT ?',
   );
-  const compactMessages = readyDb.prepare(
-    "UPDATE messages SET content = json_patch(json_object('type', 'tool_result_compacted', 'version', 1, 'originalBytes', octet_length(content), 'compactedAt', ?), json_object('diagnostics', json(tool_result_diagnostics(content)))) WHERE session_id = ? AND role = 'tool_result' AND (" + uncompactedContentPredicate + ') = 1',
+  const compactMessage = readyDb.prepare(
+    "UPDATE messages SET content = json_patch(json_object('type', 'tool_result_compacted', 'version', 1, 'originalBytes', octet_length(content), 'compactedAt', ?), json_object('diagnostics', json(tool_result_diagnostics(content)))) WHERE rowid = ?",
   );
-
-  return readyDb.transaction(() => {
+  const compactBatch = readyDb.transaction((afterRowId) => {
     const session = selectSession.get(sessionId);
-    if (!session) {
-      return { compactedRows: 0, originalBytes: 0 };
+    if (!session) return null;
+    const rows = selectBatch.all(sessionId, afterRowId, batchSize);
+    for (const row of rows) compactMessage.run(now, row.rowId);
+    return rows;
+  });
+
+  return (async () => {
+    let compactedRows = 0;
+    let originalBytes = 0;
+    let afterRowId = 0;
+    for (;;) {
+      const batch = compactBatch(afterRowId);
+      if (!batch || batch.length === 0) break;
+      compactedRows += batch.length;
+      for (const row of batch) originalBytes += row.bytes;
+      afterRowId = batch[batch.length - 1].rowId;
+      if (batch.length < batchSize) break;
+      await new Promise((resolve) => setImmediate(resolve));
     }
-    const summary = summarizeCandidates.get(session.id);
-    const compactedRows = compactMessages.run(now, session.id).changes;
-    return {
-      compactedRows,
-      originalBytes: compactedRows > 0 ? summary.originalBytes : 0,
-    };
+    return { compactedRows, originalBytes };
   })();
 }
 
