@@ -1,3 +1,10 @@
+import { getActiveDataOwnerPushStamp, isAppSessionBoundaryPending } from '../../../desktop/src/main/appSessionState.js';
+import { getCurrentDbClientSnapshot } from '../../../desktop/src/main/localDb/client/current.js';
+import { botDmThreadAuthoritySql, type BotDmThreadAuthority } from '../../../desktop/src/main/localDb/botDmThreadAuthorityCore.js';
+import { ensureDmThread, listDmThreads } from '../../../desktop/src/main/localDb/botDmThreadOperationsCore.js';
+import { isBotVisibleRemotely } from '../../../desktop/src/main/localDb/ipc/botRemoteVisibility.js';
+import { createBotPermissionSync } from '../../../desktop/src/main/maker-ipc/botPermissionSyncCore.js';
+import { requireBoundedString, requireObject, throwIpcError } from '../../../desktop/src/main/utils/ipcValidate.js';
 import type { ProviderView } from '@cindy/model-providers';
 import { readExplicitBotModelChain, type createBotModelChainStore } from '../../../desktop/src/main/maker-host/bot-model-chain-settingsCore.js';
 import { createHostBotDirectory } from '../agent/bot-directory.js';
@@ -7,7 +14,7 @@ import type { HostIpcBinding, ResultFields } from './index.js';
 import { MODEL_ROUTE_FIELDS } from './bot-im-settings.js';
 
 type Directory = ReturnType<typeof createHostBotDirectory>;
-type Profile = Awaited<ReturnType<Directory['list']>>[number];
+type Profile = Omit<Awaited<ReturnType<Directory['list']>>[number], 'dmThreadsSupported'>;
 type Scope = Awaited<ReturnType<Directory['followScopes']>>[number];
 type Session = Profile['sessions'][number];
 type WireFields<T> = { [K in keyof T]-?: undefined extends T[K] ? 'optional' : 'required' };
@@ -97,8 +104,92 @@ export const BOT_PROFILES_RESULT_FIELDS = {
 
 export function botProfilesIpcBindings(deps: BotProfilesDeps): Record<string, HostIpcBinding> {
   return {
-    'local-db:bots:get': ([botId], ctx) => deps.botDirectory.get(botId, ctx),
-    'local-db:bots:list': ([body], ctx) => deps.botDirectory.list(body, ctx),
+    'local-db:bots:get': async ([botId], ctx) => {
+      const { dmThreadsSupported: _capability, ...profile } = await deps.botDirectory.get(botId, ctx);
+      return profile;
+    },
+    'local-db:bots:list': async ([body], ctx) => (await deps.botDirectory.list(body, ctx))
+      .map(({ dmThreadsSupported: _capability, ...profile }) => profile),
     'local-db:bots:workbench:follow-scopes': (_args, ctx) => deps.botDirectory.followScopes(ctx),
+  };
+}
+
+export function createBotProfilesDeviceLinkBindings(deps: BotProfilesDeps & {
+  captureWrite(): () => void;
+  captureHome(botId: string): Promise<(() => void) | null>;
+  createPorts(guard: () => void): Pick<Parameters<typeof ensureDmThread>[0],
+    'readPrimaryRoute' | 'onCreated' | 'userDataDir'> & ReturnType<typeof createBotPermissionSync>;
+  isTurnRunning(id: string): boolean;
+}) {
+  async function rootScope(raw: unknown, check: () => void) {
+    const body = requireObject(raw);
+    const botId = requireBoundedString(body.botId, 'botId', 128);
+    const rootSessionId = requireBoundedString(body.rootSessionId, 'rootSessionId', 128);
+    const owner = getCurrentDbClientSnapshot();
+    if (!owner) throwIpcError('PRECONDITION_FAILED', 'Companion database unavailable');
+    const assertCurrent = () => {
+      check();
+      if (owner !== getCurrentDbClientSnapshot() || isAppSessionBoundaryPending())
+        throwIpcError('PRECONDITION_FAILED', 'Companion account changed');
+    };
+    const read = async () => {
+      assertCurrent();
+      const authority = await owner.client.queryOne<BotDmThreadAuthority>(botDmThreadAuthoritySql, [rootSessionId]);
+      const profile = await owner.client.queryOne<{ hiddenAt: number | null; status: string }>(
+        'SELECT hidden_at AS hiddenAt, status FROM bot_profiles WHERE id = ?', [botId]);
+      assertCurrent();
+      if (!authority || authority.botId !== botId || authority.rootSessionId !== rootSessionId || !profile || !isBotVisibleRemotely(profile))
+        throwIpcError('NOT_FOUND', 'Private conversation unavailable');
+      return authority;
+    };
+    const authority = await read();
+    return { client: owner.client, body, botId, rootSessionId, authority, assertCurrent, async validate() {
+      if ((await read()).clearedAt !== authority.clearedAt) throwIpcError('PRECONDITION_FAILED', 'Private conversation changed');
+    } };
+  }
+  const context = () => ({ caller: 'local' as const, owner: getActiveDataOwnerPushStamp(), signal: new AbortController().signal });
+  const remoteProfile = ({ id, name, description, avatar, avatarColor, status, currentVersion, canonicalSessionId, dmThreadsSupported, sessions }:
+    Awaited<ReturnType<Directory['get']>>) => ({
+    id, name, description, avatar, avatarColor, status, currentVersion, canonicalSessionId, dmThreadsSupported,
+    sessions: sessions.filter(session => ['canonical', 'history', 'thread'].includes(session.role) && session.status !== 'deleted')
+      .map(({ id, role, status, threadRoot }) => ({ id, role, status, ...(threadRoot ? { threadRoot } : {}) })),
+  });
+  return {
+    'local-db:bots:get': async ([id]: unknown[], check: () => void) => {
+      check();
+      const profile = await deps.botDirectory.get(requireBoundedString(id, 'botId', 128), context());
+      check();
+      if (!isBotVisibleRemotely(profile)) throwIpcError('NOT_FOUND', 'Companion unavailable');
+      return remoteProfile(profile);
+    },
+    'local-db:bots:list': async ([raw]: unknown[], check: () => void) => {
+      check();
+      const profiles = await deps.botDirectory.list(raw, context());
+      check();
+      return profiles.filter(isBotVisibleRemotely).map(remoteProfile);
+    },
+    'local-db:bots:dm-thread:list': async ([raw]: unknown[], check: () => void) => {
+      const scope = await rootScope(raw, check);
+      const result = await listDmThreads({ ...scope, assertDeliveryCurrent: scope.assertCurrent,
+        isTurnRunning: deps.isTurnRunning, flushAssistantSamplingMetadata: async () => true,
+      }, scope.botId, scope.rootSessionId);
+      await scope.validate();
+      return result;
+    },
+    'local-db:bots:dm-thread:ensure': async ([raw]: unknown[], check: () => void) => {
+      const write = deps.captureWrite();
+      const scope = await rootScope(raw, () => { check(); write(); });
+      const home = await deps.captureHome(scope.botId);
+      if (!home) throwIpcError('UNSUPPORTED_CAPABILITY', 'Companion unavailable on this computer');
+      const guard = () => { scope.assertCurrent(); home(); };
+      const rootClientId = requireBoundedString(scope.body.rootClientId, 'rootClientId', 256);
+      guard();
+      const result = await ensureDmThread({ ...scope, ...deps.createPorts(guard), guard, assertCurrent: guard,
+        assertDeliveryCurrent: scope.assertCurrent,
+      }, { botId: scope.botId, rootSessionId: scope.rootSessionId, rootClientId,
+        caller: { sessionId: scope.rootSessionId, clearedAt: scope.authority.clearedAt }, });
+      await scope.validate();
+      return result;
+    },
   };
 }

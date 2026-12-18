@@ -827,6 +827,8 @@ export interface BotsCreateThreadLaneArgs {
   routeKey: string;
   rootSessionId: string;
   rootClientId: string;
+  caller?: { sessionId: string; clearedAt: number | null };
+  anchor?: { id: string; summary: string };
   session: BotsReplaceCanonicalSessionArgs['session'];
 }
 
@@ -1542,7 +1544,7 @@ export type DbTxResultByName = {
   'bots.persistSessionPermission': { updated: boolean };
   'bots.createGroupLane': BotGroupsCreateLaneResult;
   'bots.createChannelLane': BotGroupsCreateLaneResult;
-  'bots.createThreadLane': BotGroupsCreateLaneResult;
+  'bots.createThreadLane': BotGroupsCreateLaneResult & { anchorCreated?: boolean };
   'bots.archiveChannelLanes': { archivedSessionIds: string[] };
   'bots.pruneEmptyLegacyRoutineHistory': { removed: number; botIds: string[] };
   'botGroups.create': undefined;

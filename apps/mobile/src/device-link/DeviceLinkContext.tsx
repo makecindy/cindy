@@ -1,4 +1,5 @@
 import { MCP_APPS_INVOKE } from '@cindy/maker-shared/mcp-apps';
+import { BOT_DM_THREAD_ANCHOR_PREFIX } from '@cindy/maker-shared';
 import Constants from 'expo-constants';
 import { DeviceLinkActionsContext, type DeviceLinkActionsValue } from './deviceLinkActions';
 import {
@@ -3584,6 +3585,12 @@ export function routeFrame(env: Envelope, handlers: RouteFrameHandlers = {}): vo
   }
   remoteSessionStore.applyRemotePush(env.src, push.channel, push.payload,
     push.channel === 'maker:input:projection' ? handlers.connectionEpochFor?.(env.src) : undefined);
+  if (push.channel === 'local-db:messages:created' && typeof historySessionId === 'string') {
+    const { message } = push.payload as { message?: { clientId?: unknown } };
+    if (typeof message?.clientId === 'string' && message.clientId.startsWith(BOT_DM_THREAD_ANCHOR_PREFIX)) {
+      for (const listener of remoteBotChangedListeners) listener(env.src, push.channel, push.payload);
+    }
+  }
   const patch = (push.payload as { patch?: { clearedAt?: unknown; status?: unknown } } | null)?.patch;
   if (historyView && push.channel === 'local-db:sessions:patched'
     && (patch?.status === 'deleted' || patch?.status === 'archived')) {
