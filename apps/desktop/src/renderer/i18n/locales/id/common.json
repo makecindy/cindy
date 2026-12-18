@@ -21209,7 +21209,12 @@
         "compactNothing": "Belum ada yang bisa dipadatkan",
         "sessionBranches": "Branch tugas",
         "copySessionLink": "Salin tautan tugas",
-        "mutedByProject": "Dari proyek"
+        "mutedByProject": "Dari proyek",
+        "assignToBuddy": "Tetapkan ke Rekan",
+        "removeBuddy": "Hapus penetapan",
+        "assignToBuddyDone": "Ditetapkan ke {{name}}",
+        "removeBuddyDone": "Penetapan Rekan dihapus",
+        "assignToBuddyFailed": "Gagal memperbarui penetapan Rekan"
       },
       "sessionBranches": {
         "title": "Branch tugas",

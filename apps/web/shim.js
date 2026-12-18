@@ -440,6 +440,8 @@ import { installAnalyticsRegionGuard } from './analytics-region-guard.js';
     'deviceLink.mirrorCache.putSessionList': () => undefined,
     'localDb.sessions.setPinnedCardSummaries': () => undefined,
     'localDb.bots.workbench.followScopes': () => STATIC.emptyList,
+    'localDb.bots.workbench.followScopesV2': () => STATIC.emptyList,
+    'localDb.bots.tasks.setOwner': () => unsupported('localDb.bots.tasks.setOwner'),
     'sharedTask.account': () => STATIC.emptyList,
     'sharedTask.host': () => null,
     'localDb.sessionImport.scan': () => ({

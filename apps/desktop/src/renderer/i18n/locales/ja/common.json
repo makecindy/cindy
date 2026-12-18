@@ -21116,7 +21116,12 @@
         "compactNothing": "圧縮できる内容がまだありません",
         "sessionBranches": "タスク分岐",
         "copySessionLink": "タスクリンクをコピー",
-        "mutedByProject": "プロジェクト設定"
+        "mutedByProject": "プロジェクト設定",
+        "assignToBuddy": "仲間に割り当て",
+        "removeBuddy": "割り当てを解除",
+        "assignToBuddyDone": "{{name}} に割り当てました",
+        "removeBuddyDone": "仲間への割り当てを解除しました",
+        "assignToBuddyFailed": "仲間の割り当てを変更できませんでした"
       },
       "sessionBranches": {
         "title": "タスク分岐",

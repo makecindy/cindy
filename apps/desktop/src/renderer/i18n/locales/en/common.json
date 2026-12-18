@@ -21228,7 +21228,12 @@
         "compactNothing": "Nothing to compact yet",
         "sessionBranches": "Session branches",
         "copySessionLink": "Copy session link",
-        "mutedByProject": "From project"
+        "mutedByProject": "From project",
+        "assignToBuddy": "Assign to buddy",
+        "removeBuddy": "Remove buddy",
+        "assignToBuddyDone": "Assigned to {{name}}",
+        "removeBuddyDone": "Removed buddy assignment",
+        "assignToBuddyFailed": "Failed to update buddy assignment"
       },
       "sessionBranches": {
         "title": "Session branches",

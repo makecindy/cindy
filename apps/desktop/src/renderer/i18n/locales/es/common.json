@@ -21459,7 +21459,12 @@
         "compactNothing": "Aún no hay nada que compactar",
         "sessionBranches": "Ramas de la tarea",
         "copySessionLink": "Copiar enlace de la tarea",
-        "mutedByProject": "Del proyecto"
+        "mutedByProject": "Del proyecto",
+        "assignToBuddy": "Asignar a un amigo",
+        "removeBuddy": "Quitar asignación",
+        "assignToBuddyDone": "Asignado a {{name}}",
+        "removeBuddyDone": "Asignación al amigo eliminada",
+        "assignToBuddyFailed": "No se pudo cambiar la asignación al amigo"
       },
       "sessionBranches": {
         "title": "Ramas de la tarea",

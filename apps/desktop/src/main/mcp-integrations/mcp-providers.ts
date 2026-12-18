@@ -203,6 +203,9 @@ import {
 } from '../maker-ipc/botSkillService.js';
 import { beginTeammateTaskCreation } from '../maker-ipc/teammateRefusalReceipt.js';
 import { captureBotCreatedTaskResponsibility } from '../maker-ipc/botTaskCreation.js';
+import { setTaskBotAttachment } from '../maker-ipc/botTaskAttachmentCore.js';
+import { broadcastBotLinkedProjectsChanged } from '../maker-ipc/botLinkedProjectStore.js';
+import { broadcastBotRemoteResourceChanged } from '../maker-ipc/botRemoteResourceInvalidation.js';
 import { runBotProjectsTool } from '../maker-ipc/botLinkedProjects.js';
 import { createTaskDigestReader } from './taskDigest.js';
 import { createDesktopTaskDigestDeps } from './taskDigestHost.js';
@@ -2029,6 +2032,46 @@ export function createDesktopMcpProviders(deps: DesktopMcpProvidersDeps): LiziMc
         invokeRemote: deps.invokeRemote,
         withAccountDataAccess,
       }),
+      setTaskTeammate: async ({ callerSessionId, sessionIds, teammateId }) => {
+        if (!tryGetDbClient() || isAppSessionBoundaryPending()) {
+          return { ok: false, errorCode: 'HOST_NOT_READY', message: 'localDb not ready' };
+        }
+        if (callerSessionId && isSessionSharedTaskActive(callerSessionId)) {
+          return { ok: false, errorCode: 'PERMISSION_DENIED', message: '共享任务访客不能修改任务归属' };
+        }
+        const owner = activeOwnerScopeKey();
+        const root = ownerScopedUserDataPath();
+        const db = getCurrentDbClientSnapshot();
+        if (!db) return { ok: false, errorCode: 'HOST_NOT_READY', message: 'localDb not ready' };
+        const syncGuard = captureTaskActionSyncGuard();
+        try {
+          return await withAccountDataAccess(callerSessionId, async () => {
+            await assertTaskActionCurrent();
+            const assertCurrent = () => {
+              if (isAppSessionBoundaryPending() || activeOwnerScopeKey() !== owner || getCurrentDbClientSnapshot() !== db) {
+                throw createIpcError('PRECONDITION_FAILED', '账号或数据库已切换，本次未写入');
+              }
+              syncGuard?.();
+            };
+            assertCurrent();
+            return setTaskBotAttachment(
+              {
+                client: db.client,
+                userDataDir: root,
+                assertCurrent,
+                notifyBotChanged: (botId) => {
+                  broadcastBotLinkedProjectsChanged(botId);
+                  broadcastBotRemoteResourceChanged(botId);
+                },
+              },
+              { sessionIds, botId: teammateId },
+            );
+          });
+        } catch (error) {
+          const code = isIpcError(error) ? error.code : taskActionRevocationCode(error) ?? 'INTERNAL';
+          return { ok: false, errorCode: code, message: error instanceof Error ? error.message : String(error) };
+        }
+      },
       openSession: createDesktopOpenSessionHandler({
         historyRemote: deps.historyRemote,
         invokeRemote: deps.invokeRemote,

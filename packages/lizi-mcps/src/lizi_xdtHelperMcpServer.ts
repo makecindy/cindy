@@ -112,6 +112,10 @@ import type { SkillhubAgentCallback } from './xdt-helper/skillhub.js';
 import type { SetCurrentSessionTitleDeps } from './xdt-helper/set_current_session_title.js';
 import type { TurnNotificationCallbacks } from './xdt-helper/turn_notification.js';
 import type { RenameSessionsDeps } from './xdt-helper/rename_sessions.js';
+import {
+  registerSetTaskTeammateTool,
+  type SetTaskTeammateCallback,
+} from './xdt-helper/set_task_teammate.js';
 import type { ArchiveSessionsDeps, PinSessionsDeps, SnoozeSessionsDeps } from './xdt-helper/archive_sessions.js';
 import type { CompleteSessionsDeps } from './xdt-helper/complete_sessions.js';
 import type { OpenSessionDeps } from './xdt-helper/open_session.js';
@@ -607,6 +611,7 @@ export interface XdtHelperMcpDeps {
   setSessionsPinned?: PinSessionsDeps['setSessionsPinned'];
   setSessionsSnooze?: SnoozeSessionsDeps['setSessionsSnooze'];
   setRemoteSessionsSnooze?: SnoozeSessionsDeps['setRemoteSessionsSnooze'];
+  setTaskTeammate?: SetTaskTeammateCallback;
   completeSessions?: CompleteSessionsDeps['completeSessions'];
   openSession?: OpenSessionDeps['openSession'];
   sessionImport?: SessionImportCallbacks;
@@ -825,6 +830,12 @@ function createXdtHelperCore(
     registerCompleteSessionsTool(registry, {
       getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx),
       completeSessions: deps.completeSessions,
+    });
+  }
+  if (deps.setTaskTeammate) {
+    registerSetTaskTeammateTool(registry, {
+      getSessionContext: () => resolveLiziMcpSessionContext(sessionCtx),
+      setTaskTeammate: deps.setTaskTeammate,
     });
   }
   if (deps.openSession) {

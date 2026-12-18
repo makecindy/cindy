@@ -29,6 +29,7 @@ const OWNER = 'bot-roster-owner';
 const LIST = 'local-db:bots:list';
 const GET = 'local-db:bots:get';
 const SCOPES = 'local-db:bots:workbench:follow-scopes';
+const SCOPES_V2 = 'local-db:bots:workbench:follow-scopes:v2';
 const READ = 'local-db:bots:read-state:get';
 const UPDATE = 'local-db:bots:read-state:update';
 const INSTANCE = 'bot-profiles-fixture';
@@ -305,4 +306,28 @@ test('directory reads straddling a switch are refused by the real route with HTT
       status: 409, body: { ok: false, error: { code: 'owner_scope_changed', message: 'Active account changed' } },
     }]);
   });
+});
+
+test('follow-scopes:v2 returns attachedSessionIds while leaving v1 shape unchanged under a hold', async t => {
+  const h = await fixture(t);
+  await addProfile(h, 'active');
+  writeScope(h, 'active', {
+    followed: responsibility(),
+    attached: { responsible: true, attached: true, updatedAt: '2026-01-02T00:00:00Z' },
+  });
+  h.hold(true);
+  assert.deepEqual(await h.invoke(SCOPES), [{
+    botId: 'active',
+    directories: [],
+    sessionIds: ['attached', 'followed'],
+    delegatedSessionIds: ['followed'],
+  }]);
+  assert.deepEqual(await h.invoke(SCOPES_V2), [{
+    botId: 'active',
+    directories: [],
+    sessionIds: ['attached', 'followed'],
+    delegatedSessionIds: ['followed'],
+    attachedSessionIds: ['attached'],
+  }]);
+  h.assertShape();
 });

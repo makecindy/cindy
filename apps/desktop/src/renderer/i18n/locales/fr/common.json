@@ -21459,7 +21459,12 @@
         "compactNothing": "Rien à compacter pour l'instant",
         "sessionBranches": "Branches de la tâche",
         "copySessionLink": "Copier le lien de la tâche",
-        "mutedByProject": "Du projet"
+        "mutedByProject": "Du projet",
+        "assignToBuddy": "Attribuer à un ami",
+        "removeBuddy": "Retirer l’attribution",
+        "assignToBuddyDone": "Attribué à {{name}}",
+        "removeBuddyDone": "Attribution à l’ami retirée",
+        "assignToBuddyFailed": "Échec de la modification de l’attribution à l’ami"
       },
       "sessionBranches": {
         "title": "Branches de la tâche",

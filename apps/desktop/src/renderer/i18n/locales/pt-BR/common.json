@@ -21459,7 +21459,12 @@
         "compactNothing": "Nada para compactar ainda",
         "sessionBranches": "Branches da tarefa",
         "copySessionLink": "Copiar link da tarefa",
-        "mutedByProject": "Do projeto"
+        "mutedByProject": "Do projeto",
+        "assignToBuddy": "Atribuir a um amigo",
+        "removeBuddy": "Remover atribuição",
+        "assignToBuddyDone": "Atribuído a {{name}}",
+        "removeBuddyDone": "Atribuição ao amigo removida",
+        "assignToBuddyFailed": "Falha ao atualizar a atribuição ao amigo"
       },
       "sessionBranches": {
         "title": "Branches da tarefa",

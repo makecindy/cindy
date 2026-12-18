@@ -6047,6 +6047,19 @@ interface ElectronAPI {
       workbench: {
         /** 每个在用本机伙伴开的任务 ID；旧宿主缺字段时不推断。`delegatedSessionIds` 含它开过的全部任务，`sessionIds` 去掉已解除的。 */
         followScopes: () => Promise<Array<{ botId: string; sessionIds?: string[]; delegatedSessionIds?: string[] }>>;
+        followScopesV2?: () => Promise<Array<{
+          botId: string;
+          sessionIds?: string[];
+          delegatedSessionIds?: string[];
+          attachedSessionIds?: string[];
+        }>>;
+      };
+      tasks?: {
+        setOwner: (sessionId: string, botId: string | null) => Promise<{
+          botId: string | null;
+          updatedSessionIds: string[];
+          unchangedSessionIds: string[];
+        }>;
       };
       listSkills: (botId: string, purpose?: 'config-sync') => Promise<import('../shared/botSkill').BotSkillListItem[]>;
       skills: {

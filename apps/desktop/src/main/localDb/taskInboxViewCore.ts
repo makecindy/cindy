@@ -34,7 +34,7 @@ import {
 } from './schema.js';
 import type { PersistedSessionActivityFacts } from './sessionActivityFacts.js';
 import { ordinaryTaskSourceFilter } from './sessionVisibility.js';
-import { createdSessionIds, readTaskResponsibilities } from '../maker-ipc/botTaskResponsibility.js';
+import { attachedSessionIds, createdSessionIds, readTaskResponsibilities } from '../maker-ipc/botTaskResponsibility.js';
 import { scheduleUnreadSessionStatus } from '../scheduler-host/scheduleUnread.js';
 import { matchesVoiceTaskQuery } from '../voice-conversation/taskQuery.js';
 
@@ -341,6 +341,7 @@ async function loadBotOwnershipIndex(
       try {
         const records = await readTaskResponsibilities(userDataDir, botId);
         for (const id of createdSessionIds(records)) addOwner(id, botId);
+        for (const id of attachedSessionIds(records)) addOwner(id, botId);
       } catch {
       }
     }));

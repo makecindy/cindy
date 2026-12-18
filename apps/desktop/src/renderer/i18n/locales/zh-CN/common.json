@@ -21116,7 +21116,12 @@
         "compactNothing": "暂无可压缩内容",
         "sessionBranches": "任务分支",
         "copySessionLink": "复制任务链接",
-        "mutedByProject": "跟随项目"
+        "mutedByProject": "跟随项目",
+        "assignToBuddy": "归属伙伴",
+        "removeBuddy": "取消归属",
+        "assignToBuddyDone": "已归属 {{name}}",
+        "removeBuddyDone": "已取消伙伴归属",
+        "assignToBuddyFailed": "修改伙伴归属失败"
       },
       "sessionBranches": {
         "title": "任务分支",

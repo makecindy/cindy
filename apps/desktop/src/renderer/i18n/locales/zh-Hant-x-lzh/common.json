@@ -21116,7 +21116,12 @@
         "compactNothing": "無可壓縮者",
         "sessionBranches": "差事分支",
         "copySessionLink": "錄差事連結",
-        "mutedByProject": "隨業"
+        "mutedByProject": "隨業",
+        "assignToBuddy": "屬同伴",
+        "removeBuddy": "解屬",
+        "assignToBuddyDone": "已屬 {{name}}",
+        "removeBuddyDone": "已解同伴之屬",
+        "assignToBuddyFailed": "改屬未成"
       },
       "sessionBranches": {
         "title": "差事分支",

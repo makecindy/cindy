@@ -21230,7 +21230,12 @@
         "compactNothing": "Noch nichts zu komprimieren",
         "sessionBranches": "Aufgabenzweige",
         "copySessionLink": "Aufgabenlink kopieren",
-        "mutedByProject": "Vom Projekt"
+        "mutedByProject": "Vom Projekt",
+        "assignToBuddy": "Freund zuweisen",
+        "removeBuddy": "Zuweisung aufheben",
+        "assignToBuddyDone": "{{name}} zugewiesen",
+        "removeBuddyDone": "Zuweisung zum Freund aufgehoben",
+        "assignToBuddyFailed": "Zuweisung zum Freund fehlgeschlagen"
       },
       "sessionBranches": {
         "title": "Aufgabenzweige",

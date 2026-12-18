@@ -428,7 +428,29 @@ export async function listBotFollowScopes(owner: BotDirectoryOwner) {
   const scopes = await collectTaskResponsibilityScopes(bots.map(bot => bot.id),
     botId => readBotResponsibilityScope(owner.userDataDir, botId, owner.client));
   owner.assertCurrent();
-  return scopes;
+  return scopes.map(({ botId, directories, sessionIds, delegatedSessionIds }) => ({
+    botId,
+    directories,
+    sessionIds,
+    delegatedSessionIds,
+  }));
+}
+
+export async function listBotFollowScopesV2(owner: BotDirectoryOwner) {
+  owner.assertCurrent();
+  const bots = await owner.client.drizzle.select({ id: botProfiles.id }).from(botProfiles)
+    .where(ne(botProfiles.status, 'deleting'));
+  owner.assertCurrent();
+  const scopes = await collectTaskResponsibilityScopes(bots.map(bot => bot.id),
+    botId => readBotResponsibilityScope(owner.userDataDir, botId, owner.client));
+  owner.assertCurrent();
+  return scopes.map((scope) => ({
+    botId: scope.botId,
+    directories: scope.directories,
+    sessionIds: scope.sessionIds,
+    delegatedSessionIds: scope.delegatedSessionIds,
+    attachedSessionIds: scope.attachedSessionIds ?? [],
+  }));
 }
 
 export async function hasPastBotSessions(client: DbClient): Promise<boolean> {
