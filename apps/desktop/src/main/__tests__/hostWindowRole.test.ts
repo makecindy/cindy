@@ -134,7 +134,14 @@ async function fixture(negotiate = true, challenge = randomBytes(32).toString('b
     }
     return { sender, frame, event, invoke, download, destroy };
   }
-  return { calls, open, opening, beforeWrite, owner, page, original, streamId, deliver, stop, proxy, challenge };
+  return { calls, open, roles, opening, beforeWrite, owner, page, original, streamId, deliver, stop, proxy, challenge };
+}
+
+function handoffAt(f: Awaited<ReturnType<typeof fixture>>, index: number) {
+  const result = f.open.mock.results[index];
+  const handoff = result?.type === 'return' ? result.value?.contributionHandoff : undefined;
+  if (!handoff) throw new Error(`open #${index} gave the ordinary window no contribution handoff`);
+  return handoff;
 }
 
 it('attests each original main and secondary document once, only at open, without forwarding renderer roles', async () => {
@@ -196,8 +203,7 @@ it('lets only the original document sign a contribution handoff bound to its Hos
   const f = await fixture();
   const page = f.page();
   await page.invoke();
-  const opened = f.open.mock.results[0]!;
-  const handoff = (opened.type === 'return' ? opened.value : undefined)!.contributionHandoff;
+  const handoff = handoffAt(f, 0);
   const binding = handoff.binding();
   expect(binding).toMatchObject({ instance: 'host', streamId: f.streamId, windowRole: 'main', dataOwnerId: 'account', ownerGeneration: 7 });
   const unsigned = { version: 1 as const, ...binding, accountDigest: 'e'.repeat(64), profile: 'profile', challenge: 'C'.repeat(43), handoffId: 'handoff',
@@ -214,16 +220,12 @@ it('lets only the original document sign a contribution handoff bound to its Hos
 
 it('after the capture branch still lets ordinary windows sign handoffs while capture, missing, retired and superseded windows cannot', async () => {
   const f = await fixture();
-  const handoffOf = (index: number) => {
-    const result = f.open.mock.results[index]!;
-    return result.type === 'return' ? result.value : undefined;
-  };
-  const sealed = (binding: ReturnType<NonNullable<ReturnType<typeof handoffOf>>['contributionHandoff']['binding']>) => ({
+  const sealed = (binding: ReturnType<ReturnType<typeof handoffAt>['binding']>) => ({
     version: 1 as const, ...binding, accountDigest: 'e'.repeat(64), profile: 'profile', challenge: 'C'.repeat(43),
     handoffId: 'handoff', journalDigest: 'none', sealedAt: 1 });
   const secondary = f.page('secondary');
   await secondary.invoke();
-  const secondaryHandoff = handoffOf(0)!.contributionHandoff;
+  const secondaryHandoff = handoffAt(f, 0);
   const secondaryReceipt = sealed(secondaryHandoff.binding());
   expect(secondaryReceipt.windowRole).toBe('secondary');
   expect(verify(null, Buffer.from(contributionHandoffMessage(secondaryReceipt)), nativeWindowPublicKey,
@@ -245,12 +247,12 @@ it('after the capture branch still lets ordinary windows sign handoffs while cap
   expect(capture).not.toHaveProperty('contributionHandoff');
 
   const [, , stream, owner, born, current] = f.open.mock.calls[0]!;
-  expect(f.open('01950000-0000-7000-8000-000000000004', new AbortController().signal, stream, owner, born, current)).toBeUndefined();
+  expect(f.roles.open('01950000-0000-7000-8000-000000000004', new AbortController().signal, stream, owner, born, current)).toBeUndefined();
 
   const mainPage = f.page('main');
   await mainPage.invoke();
   const mainIndex = f.open.mock.results.length - 1;
-  const mainHandoff = handoffOf(mainIndex)!.contributionHandoff;
+  const mainHandoff = handoffAt(f, mainIndex);
   const mainReceipt = sealed(mainHandoff.binding());
   expect(mainReceipt.windowRole).toBe('main');
   mainHandoff.signContributionHandoff(mainReceipt);
