@@ -654,6 +654,21 @@ interface TruncatedScanFrame {
   path: Array<string | number>;
   lastKey?: string;
   commas: number;
+  dataClosed?: boolean;
+}
+
+function isMimeTypeKeyFragment(token: string): boolean {
+  try {
+    const decoded: unknown = JSON.parse(`${token}"`);
+    return typeof decoded === 'string' && decoded.length > 0 && 'mimeType'.startsWith(decoded);
+  } catch { return false; }
+}
+
+function isPartialAudioMimeValue(token: string): boolean {
+  try {
+    const decoded: unknown = JSON.parse(`${token}"`);
+    return typeof decoded === 'string' && 'audio/'.startsWith(decoded);
+  } catch { return false; }
 }
 
 function readTruncatedToolResult(text: string): { value: unknown; footer: string; audioDataTargets?: WeakSet<object> } | undefined {
@@ -666,6 +681,7 @@ function readTruncatedToolResult(text: string): { value: unknown; footer: string
   let quote = '';
   let previous = '';
   let truncatedDataOwnerPath: Array<string | number> | undefined;
+  let truncatedMimeOwnerPath: Array<string | number> | undefined;
   const tokens = /"(?:[^"\\]|\\(?:u[\da-fA-F]{4}|["\\/bfnrt]))*("?)|[{}[\],:]|[^\s"{}[\],:]+/g;
   for (const match of prefix.matchAll(tokens)) {
     const token = match[0];
@@ -679,15 +695,33 @@ function readTruncatedToolResult(text: string): { value: unknown; footer: string
     if (token === '{' || token === '[') {
       const path = frame ? [...frame.path, frame.kind === '{' ? (frame.lastKey ?? '') : frame.commas] : [];
       frames.push({ kind: token, path, commas: 0 });
+      truncatedMimeOwnerPath = undefined;
     } else if (token === '}' || token === ']') {
       if (frames.pop()?.kind !== (token === '}' ? '{' : '[')) return;
+      truncatedMimeOwnerPath = undefined;
     } else if (token === ',') {
       if (frame) frame.commas += 1;
+      truncatedMimeOwnerPath = undefined;
     }
     if (match[1] === '' && frame?.kind === '{' && previous === ':' && frame.lastKey === 'data') {
       truncatedDataOwnerPath = frame.path;
     }
-    if (key && match[1] === '"') frame!.lastKey = JSON.parse(token) as string;
+    if (frame?.kind === '{' && key) {
+      if (match[1] === '"') {
+        const keyName = JSON.parse(token) as string;
+        frame.lastKey = keyName;
+        if (keyName === 'data') frame.dataClosed = false;
+        truncatedMimeOwnerPath = frame.dataClosed && keyName === 'mimeType' ? frame.path : undefined;
+      } else if (match[1] === '') {
+        truncatedMimeOwnerPath = frame.dataClosed && isMimeTypeKeyFragment(token) ? frame.path : undefined;
+      }
+    } else if (frame?.kind === '{' && previous === ':') {
+      if (match[1] === '"' && frame.lastKey === 'data') {
+        frame.dataClosed = true;
+      } else if (frame.lastKey === 'mimeType' && frame.dataClosed) {
+        truncatedMimeOwnerPath = match[1] === '' && isPartialAudioMimeValue(token) ? frame.path : undefined;
+      }
+    }
     if (token !== ',' && token !== ':' && !(key && token.startsWith('"'))) {
       end = next;
       quote = match[1] === '' ? '"' : '';
@@ -700,16 +734,22 @@ function readTruncatedToolResult(text: string): { value: unknown; footer: string
     const value: unknown = JSON.parse(prefix.slice(0, end) + quote +
       frames.slice().reverse().map((frame) => (frame.kind === '{' ? '}' : ']')).join(''));
     let audioDataTargets: WeakSet<object> | undefined;
-    if (truncatedDataOwnerPath) {
+    const truncatedOwnerPath = truncatedDataOwnerPath ?? truncatedMimeOwnerPath;
+    if (truncatedOwnerPath) {
       let target: unknown = value;
-      for (const segment of truncatedDataOwnerPath) {
+      for (const segment of truncatedOwnerPath) {
         if (target === null || typeof target !== 'object') { target = undefined; break; }
         target = Array.isArray(target)
           ? target[segment as number]
           : (target as Record<string, unknown>)[segment as string];
       }
       const block = asRecord(target);
-      if (block?.type === 'audio' && typeof block.data === 'string' && block.mimeType === undefined) {
+      const truncatedAudioBytes = block?.type === 'audio' && typeof block.data === 'string' && (
+        (truncatedDataOwnerPath !== undefined && block.mimeType === undefined) ||
+        (truncatedMimeOwnerPath !== undefined &&
+          (block.mimeType === undefined ||
+           (typeof block.mimeType === 'string' && 'audio/'.startsWith(block.mimeType)))));
+      if (block && truncatedAudioBytes) {
         audioDataTargets = new WeakSet([block]);
       }
     }
@@ -741,7 +781,9 @@ function toolResultText(content: unknown, mode: 'input' | 'result' | 'acp-recove
       const block = asRecord(item);
       if (mode === 'acp-recovery' && block?.type === 'audio' && typeof block.data === 'string' &&
           ((typeof block.mimeType === 'string' && block.mimeType.startsWith('audio/')) ||
-           (block.mimeType === undefined && audioDataTargets?.has(block)))) {
+           (audioDataTargets?.has(block) &&
+            (block.mimeType === undefined ||
+             (typeof block.mimeType === 'string' && 'audio/'.startsWith(block.mimeType)))))) {
         omittedAudio = true;
         omittedMedia = true;
         return { ...block, data: '[audio omitted]' };
