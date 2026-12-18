@@ -25047,6 +25047,18 @@
     },
     "teamView": {
       "existingEdit": {
+        "customRole": "Personalizado",
+        "roleName": "Nome da função",
+        "customRoleRequired": "Digite um nome de função personalizado",
+        "identityConflict": "Este campo foi alterado em outro lugar. Descarte sua edição para usar o valor mais recente.",
+        "saveChanges": "Salvar alterações",
+        "saving": "Salvando…",
+        "saved": "Salvo",
+        "saveAndContinue": "Salvar e continuar",
+        "editingMember": "Editando {{name}}",
+        "remainingChanges": "Algumas alterações foram salvas. Tente salvar as restantes novamente.",
+        "deferred-engine": "O mecanismo mudou. Confira o modo de permissão antes de salvar novamente.",
+        "clearPendingMembers": "Limpar membros a adicionar",
         "contextConfirmationRequired": "O novo modelo tem uma janela de contexto menor. Abra a tarefa deste membro para trocar de modelo. Suas alterações foram mantidas.",
         "runtime": "Configuração de execução",
         "saveRuntime": "Salvar configuração de execução",

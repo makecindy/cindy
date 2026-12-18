@@ -24628,6 +24628,18 @@
     },
     "teamView": {
       "existingEdit": {
+        "customRole": "カスタム",
+        "roleName": "ロール名",
+        "customRoleRequired": "カスタムロール名を入力してください",
+        "identityConflict": "この項目は別の場所で変更されています。編集内容を破棄すると最新の値を使用できます。",
+        "saveChanges": "変更を保存",
+        "saving": "保存中…",
+        "saved": "保存済み",
+        "saveAndContinue": "保存して続行",
+        "editingMember": "{{name}} を編集中",
+        "remainingChanges": "一部の変更を保存しました。残りの変更を再試行してください。",
+        "deferred-engine": "エンジンが切り替わりました。権限モードを確認してから再度保存してください。",
+        "clearPendingMembers": "追加予定のメンバーをクリア",
         "contextConfirmationRequired": "新しいモデルのコンテキストウィンドウは小さくなります。このメンバーのタスクを開いてモデルを切り替えてください。変更内容は保持されています。",
         "runtime": "実行設定",
         "saveRuntime": "実行設定を保存",

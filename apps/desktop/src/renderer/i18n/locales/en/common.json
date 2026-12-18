@@ -24768,6 +24768,18 @@
     },
     "teamView": {
       "existingEdit": {
+        "customRole": "Custom",
+        "roleName": "Role name",
+        "customRoleRequired": "Enter a custom role name",
+        "identityConflict": "This field was changed elsewhere. Discard your edit to use the latest value.",
+        "saveChanges": "Save changes",
+        "saving": "Saving…",
+        "saved": "Saved",
+        "saveAndContinue": "Save and continue",
+        "editingMember": "Editing {{name}}",
+        "remainingChanges": "Some changes were saved. Retry the remaining changes.",
+        "deferred-engine": "The engine has changed. Review the permission mode before saving again.",
+        "clearPendingMembers": "Clear members to add",
         "contextConfirmationRequired": "The new model has a smaller context window. Open this member’s session to switch models. Your changes are still here.",
         "runtime": "Runtime configuration",
         "saveRuntime": "Save runtime configuration",

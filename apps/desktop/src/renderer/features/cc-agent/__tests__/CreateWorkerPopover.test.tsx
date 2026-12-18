@@ -3210,11 +3210,11 @@ describe('CreateWorkerPopover', () => {
         editor.changeRuntime({ ...editor.runtime!, model: 'other-model' });
         editor.changePermission('bypassPermissions');
       });
-      let save: Promise<void> | undefined;
+      let save: ReturnType<typeof editor.saveSections> | undefined;
       if (scenario !== 'archive teammate') {
         holdNextRead = true;
         await act(async () => {
-          save = editor.save('permission');
+          save = editor.saveSections({ runtime: false, permission: true });
           await readStarted.promise;
         });
       }
@@ -3223,7 +3223,7 @@ describe('CreateWorkerPopover', () => {
         await act(async () => { await revalidateWorkersProjection(leadSessionId); });
         await act(async () => { releaseRead.resolve(); await save; });
         expect(editor.permissionFeedback).toEqual({ error: expect.objectContaining({ reason: 'offline' }) });
-        await act(async () => { await editor.save('runtime'); });
+        await act(async () => { await editor.saveSections({ runtime: true, permission: false }); });
         expect(editor.runtimeFeedback).toEqual({ error: expect.objectContaining({ reason: 'offline' }) });
         rows = [member, teammate];
         await act(async () => { await revalidateWorkersProjection(leadSessionId); });

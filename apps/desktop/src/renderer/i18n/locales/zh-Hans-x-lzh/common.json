@@ -24628,6 +24628,18 @@
     },
     "teamView": {
       "existingEdit": {
+        "customRole": "自定",
+        "roleName": "角色之名",
+        "customRoleRequired": "请输入自定角色之名",
+        "identityConflict": "此项已于他处更改。舍弃此改，即可用新值。",
+        "saveChanges": "存改",
+        "saving": "存改中…",
+        "saved": "已存",
+        "saveAndContinue": "存改而后继续",
+        "editingMember": "正修 {{name}}",
+        "remainingChanges": "部分已存，请再试余项。",
+        "deferred-engine": "引擎已换，请核权限模式后再存。",
+        "clearPendingMembers": "清除待增成员",
         "contextConfirmationRequired": "新模型之上下文窗口较小。请入此成员差事更换模型，所改已留。",
         "runtime": "运行之设",
         "saveRuntime": "存运行之设",

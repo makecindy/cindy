@@ -462,12 +462,12 @@ it('preserves an independent model draft when full access is saved', async () =>
   api.local.setPermissionMode.mockImplementation(async () => {
     api.localSession.mockResolvedValue({ ...settings, permissionMode: 'bypassPermissions' });
   });
-  await act(() => result.current.save('permission'));
+  await act(() => result.current.saveSections({ runtime: false, permission: true }));
   expect(api.local.setPermissionMode).toHaveBeenCalledOnce();
   expect(api.local.setPermissionMode).toHaveBeenCalledWith('worker-task', 'bypassPermissions');
   expect(result.current.permissionFeedback).toEqual({ result: 'effective' });
   expect(result.current.runtimeDirty).toBe(true);
-  await act(() => result.current.save('permission'));
+  await act(() => result.current.saveSections({ runtime: false, permission: true }));
   expect(api.local.setPermissionMode).toHaveBeenCalledOnce();
   expect(api.local.setModel).not.toHaveBeenCalled();
 });
@@ -477,7 +477,7 @@ it('requires a fresh permission selection when the host mode changes before savi
   await waitFor(() => expect(result.current.loaded).toBeDefined());
   act(() => result.current.changePermission('bypassPermissions'));
   api.localSession.mockResolvedValue({ ...settings, permissionMode: 'auto' });
-  await act(() => result.current.save('permission'));
+  await act(() => result.current.saveSections({ runtime: false, permission: true }));
   expect(api.local.setPermissionMode).not.toHaveBeenCalled();
   expect(result.current.permissionDirty).toBe(true);
   expect(result.current.permissionFeedback).toEqual({ error: new Error('[CONFLICT]') });
@@ -492,11 +492,66 @@ it('saves permissions on the remote task host without requiring relocation capab
     return null;
   });
   act(() => result.current.changePermission('auto'));
-  await act(() => result.current.save('permission'));
+  await act(() => result.current.saveSections({ runtime: false, permission: true }));
   expect(api.invoke).toHaveBeenCalledWith('lead-computer', 'maker:set-permission-mode', ['worker-task', 'auto']);
   expect(result.current.permissionFeedback).toEqual({ result: 'effective' });
   expect(workerRuntimeFeatures(remoteTarget, modern).relocate).toBe(false);
   expect(api.local.setPermissionMode).not.toHaveBeenCalled();
+});
+
+it('saves same-engine model changes before permissions and only retries the failed section', async () => {
+  const { result } = setupHook();
+  await waitFor(() => expect(result.current.loaded).toBeDefined());
+  act(() => {
+    result.current.changeRuntime({ ...result.current.runtime!, model: 'wanted-model' });
+    result.current.changePermission('auto');
+  });
+  api.local.setModel.mockImplementation(async () => {
+    api.localSession.mockResolvedValue({ ...settings, model: 'wanted-model' });
+    return { deferred: false, contextWindowConfirmationRequired: false };
+  });
+  api.local.setPermissionMode.mockRejectedValueOnce(new Error('permission unavailable'));
+  await act(async () => {
+    expect(await result.current.saveSections({ runtime: true, permission: true }))
+      .toEqual({ runtime: 'effective', permission: 'failed', ok: false });
+  });
+  expect(api.local.setModel.mock.invocationCallOrder[0]).toBeLessThan(api.local.setPermissionMode.mock.invocationCallOrder[0]);
+  expect(result.current.runtimeDirty).toBe(false);
+  expect(result.current.permissionDirty).toBe(true);
+  api.local.setPermissionMode.mockImplementation(async () => {
+    api.localSession.mockResolvedValue({ ...settings, model: 'wanted-model', permissionMode: 'auto' });
+  });
+  await act(async () => {
+    expect(await result.current.saveSections({ runtime: false, permission: true }))
+      .toEqual({ runtime: 'skipped', permission: 'effective', ok: true });
+  });
+  expect(api.local.setModel).toHaveBeenCalledOnce();
+  expect(result.current.permissionDirty).toBe(false);
+});
+
+it.each(['effective', 'deferred'] as const)('retains permission for explicit review after an %s engine switch', async decision => {
+  const { result } = setupHook();
+  await waitFor(() => expect(result.current.loaded).toBeDefined());
+  act(() => {
+    result.current.changeRuntime({ ...result.current.runtime!, agentKind: 'pi', model: 'demo-pi' });
+    result.current.changePermission('auto');
+  });
+  api.local.switchSessionAgent.mockImplementation(async () => {
+    if (decision === 'effective') api.localSession.mockResolvedValue({ ...settings, agentKind: 'pi', model: 'demo-pi' });
+    else api.local.getSessionAgentSwitchIntent.mockResolvedValue({
+      targetAgentKind: 'pi', model: 'demo-pi', providerId: settings.providerId, effort: settings.effort, fastMode: false,
+    });
+    return { switched: decision === 'effective', deferred: decision === 'deferred', engineReady: true };
+  });
+  await act(async () => {
+    expect(await result.current.saveSections({ runtime: true, permission: true }))
+      .toEqual({ runtime: decision, permission: 'deferred-engine', ok: false });
+  });
+  expect(api.local.switchSessionAgent).toHaveBeenCalledOnce();
+  expect(api.local.setPermissionMode).not.toHaveBeenCalled();
+  expect(result.current.runtimeDirty).toBe(false);
+  expect(result.current.permissionDirty).toBe(true);
+  expect(result.current.permissionFeedback).toEqual({ result: 'deferred-engine' });
 });
 
 it('retains a runtime draft after the host rejects it and preserves the permission draft', async () => {
@@ -507,7 +562,7 @@ it('retains a runtime draft after the host rejects it and preserves the permissi
     result.current.changePermission('auto');
   });
   api.local.setModel.mockRejectedValue(new Error('[SESSION_RUNNING] worker running'));
-  await act(() => result.current.save('runtime'));
+  await act(() => result.current.saveSections({ runtime: true, permission: false }));
   expect(result.current.runtimeFeedback).toEqual({ error: expect.any(Error) });
   expect(result.current.runtime?.model).toBe('alternate-model');
   expect(result.current.permission).toBe('auto');
@@ -521,7 +576,7 @@ it.each(['set-model', 'switch-agent'] as const)('keeps the runtime draft when %s
   act(() => result.current.changeRuntime(next));
   const write = channel === 'switch-agent' ? api.local.switchSessionAgent : api.local.setModel;
   write.mockResolvedValue({ deferred: false, contextWindowConfirmationRequired: 100000 });
-  await act(() => result.current.save('runtime'));
+  await act(() => result.current.saveSections({ runtime: true, permission: false }));
   expect(write).toHaveBeenCalledOnce();
   expect(result.current.runtimeDirty).toBe(true);
   expect(result.current.runtime).toEqual(next);
@@ -541,7 +596,7 @@ it.each(['effective', 'matching pending', 'other pending', 'unchanged'] as const
     }
     return { deferred: scenario.endsWith('pending'), contextWindowConfirmationRequired: scenario === 'effective' ? false : undefined };
   });
-  await act(() => result.current.save('runtime'));
+  await act(() => result.current.saveSections({ runtime: true, permission: false }));
   const applied = scenario === 'effective' || scenario === 'matching pending';
   expect(result.current.runtimeDirty).toBe(!applied);
   expect(result.current.runtime?.model).toBe('wanted-model');
@@ -558,7 +613,7 @@ it('keeps the draft when the requested current model still has a conflicting swi
   const { result } = setupHook();
   await waitFor(() => expect(result.current.runtime?.model).toBe('other-model'));
   act(() => result.current.changeRuntime(workerRuntimeSelection(settings)));
-  await act(() => result.current.save('runtime'));
+  await act(() => result.current.saveSections({ runtime: true, permission: false }));
   expect(api.local.switchSessionAgent).toHaveBeenCalledOnce();
   expect(result.current.runtime?.model).toBe(settings.model);
   expect(result.current.runtimeDirty).toBe(true);
@@ -666,7 +721,7 @@ it.each([localTarget, remoteTarget])('keeps a model group draft when the binding
     return null;
   });
   act(() => result.current.changeRuntime({ ...result.current.runtime!, group: selection }));
-  await act(() => result.current.save('runtime'));
+  await act(() => result.current.saveSections({ runtime: true, permission: false }));
   expect(bind).toHaveBeenCalledOnce();
   expect(commit).toHaveBeenCalledOnce();
   expect(result.current.runtimeDirty).toBe(true);
@@ -683,7 +738,7 @@ it.each([null, {}, { ok: false }])('refuses model writes for an invalid remote c
   const { result } = setupHook(remoteTarget);
   await waitFor(() => expect(result.current.loaded).toBeDefined());
   act(() => result.current.changeRuntime({ ...result.current.runtime!, model: 'new-model' }));
-  await act(() => result.current.save('runtime'));
+  await act(() => result.current.saveSections({ runtime: true, permission: false }));
   expect(api.invoke.mock.calls.map(call => call[1])).not.toContain('maker:set-model');
   expect(result.current.runtimeDirty).toBe(true);
   expect(result.current.runtimeFeedback).toEqual({ error: expect.objectContaining({ reason: 'loadFailed' }) });
@@ -699,7 +754,7 @@ it('writes the legacy model selection when the remote capability shape is valid 
   const { result } = setupHook(remoteTarget);
   await waitFor(() => expect(result.current.loaded).toBeDefined());
   act(() => result.current.changeRuntime({ ...result.current.runtime!, model: 'legacy-model' }));
-  await act(() => result.current.save('runtime'));
+  await act(() => result.current.saveSections({ runtime: true, permission: false }));
   expect(api.invoke).toHaveBeenCalledWith('lead-computer', 'maker:set-model', ['worker-task', 'legacy-model', 'provider']);
   expect(result.current.runtimeFeedback).toEqual({ result: 'effective' });
 });
@@ -728,8 +783,8 @@ it('ignores late configuration and aborts a permission write after switching the
   const sessionRead = Promise.withResolvers<typeof settings>();
   api.localSession.mockReturnValueOnce(sessionRead.promise);
   act(() => result.current.changePermission('bypassPermissions'));
-  let pending: Promise<void>;
-  act(() => { pending = result.current.save('permission'); });
+  let pending: ReturnType<typeof result.current.saveSections>;
+  act(() => { pending = result.current.saveSections({ runtime: false, permission: true }); });
   await waitFor(() => expect(result.current.saving).toBe('permission'));
   act(() => {
     setDataOwnerGeneration('different-account');
