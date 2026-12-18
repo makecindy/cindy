@@ -1266,13 +1266,14 @@ export function RemoteDesktopSession({
       const lockScreen = Boolean((exiting || ended) && exitLock.current);
       return viewerSession
         .current!.stop(lockScreen, preserveLease)
-        .then(() => {})
-        .catch(() => {
+        .then(() => ({ ok: true as const, lockScreen }))
+        .catch((cause: unknown) => {
           if (lockScreen)
             Alert.alert(
               t("remoteDesktop.lockOnExit"),
               t("remoteDesktop.lockOnExitFailed"),
             );
+          return { ok: false as const, lockScreen, cause };
         });
     },
     [request, send, t, viewerSession, viewerMedia],
@@ -1821,14 +1822,53 @@ export function RemoteDesktopSession({
     if (getSceneAppState() === "background") endBackground(exiting);
     else pause(exiting);
   };
-  const leave = async (returnToSource = navigation.current.onBack) => {
+  const leave = async (
+    returnToSource = navigation.current.onBack,
+    options?: { requireStopConfirmed?: boolean },
+  ) => {
     if (leaving.current) return;
     leaving.current = true;
     setIsLeaving(true);
     recovery.current.enabled = false;
     Keyboard.dismiss();
+    const waitForStop = Boolean(
+      options?.requireStopConfirmed || exitLock.current,
+    );
     const ending = stop(false, true);
-    if (exitLock.current) await ending;
+    const stopGeneration = generation.current;
+    if (waitForStop) {
+      const result = await ending;
+      if (options?.requireStopConfirmed) {
+        if (
+          !alive.current ||
+          !focusedRef.current ||
+          generation.current !== stopGeneration
+        )
+          return;
+        if (!result.ok) {
+          leaving.current = false;
+          setIsLeaving(false);
+          setExitLockPending(false);
+          setPrivacyStartUnsupported(false);
+          const reason =
+            remoteDesktopErrorCode(result.cause) ??
+            (result.cause instanceof Error
+              ? result.cause.message
+              : String(result.cause));
+          const mapped = remoteDesktopFailureKey(reason);
+          setError(
+            result.lockScreen
+              ? "lockOnExitFailed"
+              : mapped &&
+                  mapped !== "permissionHint" &&
+                  mapped !== "disconnected"
+                ? mapped
+                : "connectionError",
+          );
+          return;
+        }
+      }
+    }
     returnToSource();
   };
   const back = async () => {
@@ -4821,7 +4861,7 @@ export function RemoteDesktopSession({
                       onOpenRemoteTerminal
                         ? () => {
                             const open = navigation.current.onOpenRemoteTerminal;
-                            if (!open) return;
+                            if (!open || leaving.current) return;
                             setOperations(false);
                             setKeyboard(false);
                             Keyboard.dismiss();
@@ -4829,8 +4869,16 @@ export function RemoteDesktopSession({
                               type: "events",
                               events: [{ kind: "release" }],
                             });
-                            if (active.current?.privacyActive || exitLock.current) {
-                              void leave(open);
+                            if (
+                              active.current?.privacyActive ||
+                              safety.privacyActive ||
+                              (active.current?.controlling &&
+                                safety.privacy &&
+                                safety.privacyAvailable) ||
+                              privacyRequired.current ||
+                              exitLock.current
+                            ) {
+                              void leave(open, { requireStopConfirmed: true });
                               return;
                             }
                             open();
