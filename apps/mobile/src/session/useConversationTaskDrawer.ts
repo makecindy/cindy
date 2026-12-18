@@ -101,14 +101,33 @@ export function useConversationTaskDrawer({ enabled, persistent, width, onSwipeB
     const subscription = BackHandler.addEventListener('hardwareBackPress', () => true);
     return () => subscription.remove();
   }, [sessionListDrawerOpen, sessionListDrawerOverlayMounted]);
+  const floatingNavigation = useRef<{ queue: (action: () => void) => void; resized: boolean } | null>(null);
   const queueDrawerNavigation = useCallback((action: () => void) => {
-    if (presentation?.isExiting() || sessionListDrawerClosingRef.current || pendingDrawerNavigationRef.current) return;
+    if (presentation?.isExiting() || pendingDrawerNavigationRef.current) return;
+    if (Platform.OS === 'android' && !persistent) {
+      const source = floatingNavigation.current;
+      if (!sessionListDrawerOpen || source?.queue !== queueDrawerNavigation) return;
+      if (source.resized) {
+        floatingNavigation.current = null;
+        if (sessionListDrawerShownRef.current) pendingDrawerNavigationRef.current = action;
+        else action();
+        return;
+      }
+      if (!sessionListDrawerShownRef.current) return;
+    }
+    if (sessionListDrawerClosingRef.current) return;
     if (persistent && !sessionListDrawerOverlayMounted) { action(); return; }
     sessionListDrawerClosingRef.current = true;
     setSessionListDrawerOpen(false);
     if (presentation?.navigate(action)) return;
     pendingDrawerNavigationRef.current = action;
-  }, [persistent, sessionListDrawerOverlayMounted, presentation]);
+  }, [persistent, sessionListDrawerOpen, sessionListDrawerOverlayMounted, presentation]);
+  useLayoutEffect(() => () => { floatingNavigation.current = null; }, [focused]);
+  useLayoutEffect(() => {
+    if (Platform.OS !== 'android' || !focused || !sessionListDrawerOpen || sessionListDrawerClosingRef.current) return;
+    if (sessionListDrawerFloating) floatingNavigation.current = { queue: queueDrawerNavigation, resized: false };
+    else if (floatingNavigation.current) floatingNavigation.current.resized = true;
+  }, [focused, sessionListDrawerFloating, sessionListDrawerOpen, queueDrawerNavigation]);
   const persistentRef = useRef(persistent);
   persistentRef.current = persistent;
   const focusedRef = useRef(focused);

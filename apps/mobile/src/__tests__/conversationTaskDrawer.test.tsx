@@ -13,16 +13,21 @@ import {
   useNativeSheetPresentation,
   type NativeSheetPresentationHandle,
 } from '@/session/nativeModalPresentation';
+import { buildWideSessionNavLayout } from '@/session/wideSessionNav';
+import { sessionPaneLayout } from '@/session/sessionPaneLayout';
+import { useSessionSendNavigation } from '@/session/useSessionSendNavigation';
 import { useConversationTaskDrawer } from '@/session/useConversationTaskDrawer';
-const state = vi.hoisted(() => ({ focused: true, gesture: null as any, pane: null as any, persistent: false, instances: 0 }));
-vi.mock('react-native', () => ({ View: ({ children }: any) => <div>{children}</div>, StyleSheet: { create: (s: any) => s }, Platform: { OS: 'ios' }, BackHandler: { addEventListener: () => ({ remove() {} }) } }));
+const state = vi.hoisted(() => ({ os: 'ios', focused: true, gesture: null as any, pane: null as any, persistent: false, instances: 0 }));
+vi.mock('react-native', () => ({ View: ({ children }: any) => <div>{children}</div>, StyleSheet: { create: (s: any) => s }, Platform: { get OS() { return state.os; } },
+  Dimensions: { get: () => ({ width: 900, height: 1200 }) }, TextInput: { State: { currentlyFocusedInput: () => null } },
+  BackHandler: { addEventListener: () => ({ remove() {} }) } }));
 vi.mock('@/session/SessionListDrawer', () => ({ SessionListDrawer: (props: any) => { useState(() => ++state.instances); state.pane = props; return null; }, useSessionListDrawerMotion: () => ({}),
   useSessionListDrawerOpenGesture: (props: any) => { state.gesture = props; return props; } }));
 let root: ReturnType<typeof createRoot>, node: HTMLDivElement, drawer: ReturnType<typeof useConversationTaskDrawer>;
 function Probe({ persistent = false, enabled = true, onSwipeBack }: { persistent?: boolean; enabled?: boolean; onSwipeBack?: () => void }) {
   drawer = useConversationTaskDrawer({ enabled, persistent, width: 400, onSwipeBack }); return null;
 }
-beforeEach(() => { state.focused = true; haptic.mockClear(); (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true; node = document.createElement('div'); root = createRoot(node); });
+beforeEach(() => { state.os = 'ios'; state.focused = true; haptic.mockClear(); (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true; node = document.createElement('div'); root = createRoot(node); });
 afterEach(() => act(() => root.unmount()));
 it('returns from linked tasks by swipe but still opens the list by button', () => {
   act(() => root.render(<Probe onSwipeBack={vi.fn()} />));
@@ -130,6 +135,69 @@ it('finishes pending navigation after docking, then restores the portrait gestur
   act(() => drawer.handleSessionListDrawerClosed()); expect(next).toHaveBeenCalledTimes(1);
   act(() => root.render(<Probe />)); expect(state.gesture.enabled).toBe(true);
 });
+let sendNavigation: ReturnType<typeof useSessionSendNavigation>;
+function SendingTask({ width = 669, scope = 'task' }: { width?: number; scope?: string }) {
+  sendNavigation = useSessionSendNavigation(scope);
+  const layout = buildWideSessionNavLayout({ windowWidth: width });
+  const pane = sessionPaneLayout({ width, height: 900, regularWidth: width >= 600, regularHeight: true,
+    barEdge: 'none', insets: { top: 0, bottom: 0, left: 0, right: 0 }, regions: [], reservedRegionsSupported: false });
+  return <Probe enabled={layout.enabled} persistent={pane.persistent} />;
+}
+
+function deferTaskSwitch() {
+  state.os = 'android';
+  act(() => root.render(<SendingTask />));
+  let finish!: ReturnType<typeof sendNavigation.beginSendHandoff>;
+  act(() => { finish = sendNavigation.beginSendHandoff(); });
+  act(() => drawer.openSessionListDrawer());
+  const { queueDrawerNavigation } = drawer;
+  const select = vi.fn(), duplicate = vi.fn();
+  expect(sendNavigation.deferSendNavigation(() => queueDrawerNavigation(select))).toBe(true);
+  expect(sendNavigation.deferSendNavigation(() => queueDrawerNavigation(duplicate))).toBe(true);
+  return { finish, select, duplicate };
+}
+
+it.each([390, 900])('finishes the first send-deferred switch after resize to %i has closed the Android drawer', width => {
+  const { finish, select, duplicate } = deferTaskSwitch();
+  act(() => root.render(<SendingTask width={width} />));
+  act(() => drawer.handleSessionListDrawerClosed());
+  expect(select).not.toHaveBeenCalled();
+  act(() => { finish(); finish(); });
+  expect(select).toHaveBeenCalledOnce();
+  expect(duplicate).not.toHaveBeenCalled();
+  act(() => root.render(<SendingTask />));
+  act(() => drawer.openSessionListDrawer());
+  expect(drawer.sessionListDrawerOpen).toBe(true);
+});
+
+it.each([390, 900])('waits for the Android drawer to finish closing if the handoff settles during resize to %i', width => {
+  const { finish, select } = deferTaskSwitch();
+  act(() => root.render(<SendingTask width={width} />));
+  act(() => { finish(); });
+  expect(select).not.toHaveBeenCalled();
+  act(() => { drawer.handleSessionListDrawerClosed(); drawer.handleSessionListDrawerClosed(); });
+  expect(select).toHaveBeenCalledOnce();
+});
+
+it.each(['manual', 'blur', 'new drawer', 'scope', 'cancel'])('does not replay a superseded Android drawer switch after %s', reason => {
+  const { finish, select } = deferTaskSwitch();
+  if (reason === 'manual') act(() => drawer.closeSessionListDrawer());
+  else act(() => root.render(<SendingTask width={900} />));
+  act(() => drawer.handleSessionListDrawerClosed());
+  if (reason === 'blur') {
+    state.focused = false;
+    act(() => root.render(<SendingTask />));
+    state.focused = true;
+  }
+  act(() => root.render(<SendingTask scope={reason === 'scope' ? 'next' : 'task'} />));
+  if (reason === 'new drawer') act(() => drawer.openSessionListDrawer());
+  act(() => { finish(reason !== 'cancel'); });
+  if (reason !== 'new drawer') act(() => drawer.openSessionListDrawer());
+  expect(drawer.sessionListDrawerOpen).toBe(true);
+  expect(select).not.toHaveBeenCalled();
+});
+
+
 it('does not intercept narrow phones and navigates directly from a docked sidebar', () => {
   act(() => root.render(<Probe enabled={false} />)); act(() => drawer.openSessionListDrawer());
   expect(state.gesture.enabled).toBe(false); expect(drawer.sessionListDrawerOpen).toBe(false);
@@ -138,7 +206,7 @@ it('does not intercept narrow phones and navigates directly from a docked sideba
 });
 
 vi.mock('expo-router', () => ({ Stack: { Screen: () => null }, useLocalSearchParams: () => ({}) }));
-vi.mock('expo-router/react-navigation', () => ({ useIsFocused: () => state.focused }));
+vi.mock('expo-router/react-navigation', () => ({ useIsFocused: () => state.focused, usePreventRemove: vi.fn() }));
 vi.mock('@/platform/gestureHandler', () => ({ GestureDetector: ({ children }: any) => children }));
 vi.mock('@/platform/AdaptiveWindowContext', () => ({ PaneViewportProvider: ({ children }: any) => children,
   useAdaptiveWindow: () => ({ width: 669, height: 951, insets: { top: 88, bottom: 34, left: 0, right: 0 },
