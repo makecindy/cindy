@@ -56,7 +56,7 @@ const usageStores = vi.hoisted(() => ({ ownHistory: vi.fn(), memberQuery: vi.fn(
   actual: null as ReturnType<typeof import('../providerShareUsageStore').createProviderShareUsageStore> | null }));
 const memberNotes = vi.hoisted(() => ({ read: vi.fn(), readStrict: vi.fn(), set: vi.fn() }));
 const reshareList = vi.hoisted(() => vi.fn());
-vi.mock('../providerShareQuota.js', () => ({ readProviderShareQuota: vi.fn(), readProviderShareQuotaAccount: vi.fn() }));
+vi.mock('../providerShareQuota.js', () => ({ readProviderShareQuota: vi.fn(), readProviderShareQuotaAccount: vi.fn(), invalidateProviderShareQuotaCache: vi.fn() }));
 const visibility = vi.hoisted(() => ({ read: vi.fn(), set: vi.fn() }));
 const modelAccess = vi.hoisted(() => ({
   listeners: new Set<() => void>(),
@@ -100,6 +100,28 @@ vi.mock('../../maker-host/createDesktopProviderService.js', () => ({
   getDesktopProviderService: () => ({ listProviders }),
 }));
 const remoteAccessListeners = vi.hoisted(() => new Set<(providerId: string) => void>());
+const pluginEngineAccounts = vi.hoisted(() => ({
+  listeners: new Set<(providerId: string, change?: 'usage' | 'load') => void>(),
+  identities: new Map<string, string[]>(),
+}));
+const pluginEngineViews = vi.hoisted(() => ({ views: [] as Array<Record<string, unknown>>, offered: new Set<string>() }));
+vi.mock('../../plugin-engine-accounts/runtime.js', () => ({
+  isPluginEngineQuotaCacheKeyCompatible: (before: string, after: string) => before === after,
+  listPluginEngineAccountIdentities: (providerId: string) => pluginEngineAccounts.identities.get(providerId) ?? [],
+  onPluginEngineAccountsChanged: (fn: (providerId: string, change?: 'usage' | 'load') => void) => {
+    pluginEngineAccounts.listeners.add(fn);
+    return () => { pluginEngineAccounts.listeners.delete(fn); };
+  },
+  readPluginEngineQuotaCacheKey: () => '',
+}));
+vi.mock('../../maker-host/pluginEngineRemoteUse.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../maker-host/pluginEngineRemoteUse.js')>(),
+  isPluginEngineOfferedToGuests: (providerId: string) => pluginEngineViews.offered.has(providerId),
+}));
+vi.mock('../../maker-ipc/pluginEnginesIpc.js', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../maker-ipc/pluginEnginesIpc.js')>(),
+  listPluginEngineViews: () => pluginEngineViews.views,
+}));
 vi.mock('../../maker-host/remote-provider-access-store.js', () => ({
   isRemoteProviderInvocationAllowed: () => true,
   onRemoteProviderAccessChanged: (fn: (providerId: string) => void) => {
@@ -304,6 +326,9 @@ function saveMemberNote(entry: 'local' | 'same-account'): Promise<unknown> {
 beforeEach(() => {
   vi.resetAllMocks();
   fileRename.mockImplementation(fsp.rename);
+  pluginEngineAccounts.identities.clear();
+  pluginEngineViews.views = [];
+  pluginEngineViews.offered.clear();
   windowRouting.windows = [];
   windowRouting.notifications = [];
   windowRouting.focusMain.mockReturnValue(true);
@@ -1441,6 +1466,44 @@ describe('same-account share management during account transitions', () => {
     expect(api.createLink).toHaveBeenCalledExactlyOnceWith({
       providerId: 'xd', providerLabel: 'Cindy AI', deviceName: 'Cindy', identityCard: 'test-identity-card',
     });
+  });
+
+  it('scrubs non-email display names for separate plugin engine share links and revalidates only on structural account changes', async () => {
+    const providerId = 'acp-plugin:agy:agy~abcd1234';
+    pluginEngineViews.offered.add(providerId);
+    pluginEngineAccounts.identities.set(providerId, ['Alice Smith']);
+    pluginEngineViews.views = [{
+      key: 'agy:agy~abcd1234',
+      providerId,
+      accountProviderOf: 'agy:agy',
+      name: 'Google Gemini · Alice Smith',
+      availability: { state: 'available' },
+      remoteUse: { supported: true, enabled: true, shareSupported: true },
+      models: [],
+    }];
+    await executeProviderShareManagementCommand({ action: 'create-link', providerId });
+    expect(api.createLink).toHaveBeenLastCalledWith({
+      providerId, providerLabel: 'Google Gemini', deviceName: 'Cindy', identityCard: 'test-identity-card',
+    });
+
+    pluginEngineViews.views[0]!.name = 'Work Gemini';
+    await executeProviderShareManagementCommand({ action: 'create-link', providerId });
+    expect(api.createLink).toHaveBeenLastCalledWith({
+      providerId, providerLabel: 'Work Gemini', deviceName: 'Cindy', identityCard: 'test-identity-card',
+    });
+
+    vi.mocked(revalidateRemoteModelAccess).mockClear();
+    fastPolicy.publish.mockClear();
+    host.snapshot.mockReturnValue([{ shareId: 'share-sep', providerId }]);
+    for (const listener of pluginEngineAccounts.listeners) listener('acp-plugin:agy:agy', 'load');
+    for (const listener of pluginEngineAccounts.listeners) listener('acp-plugin:agy:agy', 'usage');
+    expect(revalidateRemoteModelAccess).not.toHaveBeenCalled();
+    expect(fastPolicy.publish).not.toHaveBeenCalled();
+
+    pluginEngineViews.views = [];
+    for (const listener of pluginEngineAccounts.listeners) listener('acp-plugin:agy:agy');
+    expect(revalidateRemoteModelAccess).toHaveBeenCalled();
+    expect(fastPolicy.publish).toHaveBeenCalledWith(providerId);
   });
 
   it('rejects an old server before exposing or registering a remote link', async () => {

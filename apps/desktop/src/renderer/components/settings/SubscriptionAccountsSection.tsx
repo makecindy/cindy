@@ -80,6 +80,8 @@ import { CodexResetCredits } from '../status/CodexResetCredits';
 import {
   MergeProviderButton,
   MoveAccountMenu,
+  confirmRemoteExposureAdd,
+  isRemoteExposureRequiredError,
   useMoveSubscriptionAccount,
   useSubscriptionPlacementTargets,
 } from './SubscriptionPlacement';
@@ -335,15 +337,23 @@ export function SubscriptionAccountsSection({
   const builtinTargets = useSubscriptionPlacementTargets(plugin ? null : kind, providerId);
   const placementTargets = engineKey
     ? engines.filter((engine) => (engine.accountProviderOf ?? engine.key) === engineKey && engine.providerId !== providerId)
-      .map((engine) => ({ id: engine.providerId, name: engine.name }))
+      .map((engine) => ({
+        id: engine.providerId,
+        name: engine.name,
+        remoteEnabled: engine.remoteUse?.enabled === true,
+        shareSupported: engine.remoteUse?.shareSupported === true,
+      }))
     : builtinTargets;
   const pluginInfo = view?.pluginEngine;
   const pluginMethods = pluginInfo?.methods ?? [];
   const signInFields = async (title: string): Promise<{ methodId?: string; secret?: string } | null> =>
     plugin ? pluginSignIn(pluginMethods, title) : {};
   const moveAccount = useMoveSubscriptionAccount(providerId, () => void refresh());
-  const run = async (command: SubscriptionAccountCommand) => {
-    if (inFlight.current) return;
+  const run = async (
+    command: SubscriptionAccountCommand,
+    options?: { retryRemoteExposure?: boolean },
+  ): Promise<'ok' | 'retry-remote' | 'error'> => {
+    if (inFlight.current) return 'error';
     inFlight.current = true;
     setBusy(true);
     if (command.action === 'add' || command.action === 'login' || command.action === 'token-login')
@@ -351,14 +361,75 @@ export function SubscriptionAccountsSection({
     try {
       await pageApi.subscriptionAccounts.command(command);
       await refresh();
+      return 'ok';
     } catch (error) {
+      if (options?.retryRemoteExposure && isRemoteExposureRequiredError(error)) {
+        await refresh();
+        return 'retry-remote';
+      }
       const key = subscriptionAccountErrorKey(error);
       if (key) toast.error(t(key));
       await refresh();
+      return 'error';
     } finally {
       inFlight.current = false;
       login.current = null;
       setBusy(false);
+    }
+  };
+  const enginesRef = useRef(engines);
+  enginesRef.current = engines;
+  const exposureTarget = () => {
+    const current = engineKey ? enginesRef.current.find((engine) => engine.providerId === providerId) : undefined;
+    const base = !current && engineKey ? enginesRef.current.find((engine) => engine.key === engineKey) : undefined;
+    return {
+      current,
+      name: current?.name ?? providerName ?? providerId,
+      shareSupported: current?.remoteUse?.shareSupported ?? base?.remoteUse?.shareSupported ?? true,
+    };
+  };
+  const scopeEpoch = useRef(0);
+  const activeSignIn = useRef<symbol | null>(null);
+  useEffect(() => {
+    const current = ++scopeEpoch.current;
+    return () => {
+      if (scopeEpoch.current === current) scopeEpoch.current += 1;
+      activeSignIn.current = null;
+    };
+  }, [providerId, kind, engineKey]);
+  const runSignInWithExposure = async (
+    title: string,
+    shouldPreConfirm: boolean,
+    buildCommand: (fields: { methodId?: string; secret?: string }, allowRemoteExposure: boolean) => SubscriptionAccountCommand,
+  ) => {
+    if (inFlight.current || activeSignIn.current !== null) return;
+    const currentScope = scopeEpoch.current;
+    const token = Symbol('sign-in');
+    activeSignIn.current = token;
+    const isCurrent = () => scopeEpoch.current === currentScope && activeSignIn.current === token;
+    try {
+      const target = exposureTarget();
+      const warnRemote = shouldPreConfirm && target.current?.remoteUse?.enabled === true;
+      if (warnRemote) {
+        const confirmed = await confirmRemoteExposureAdd(confirm, t, {
+          name: target.name,
+          shareSupported: target.shareSupported,
+        });
+        if (!confirmed || !isCurrent()) return;
+      }
+      const fields = await signInFields(title);
+      if (!fields || !isCurrent()) return;
+      const outcome = await run(buildCommand(fields, warnRemote), { retryRemoteExposure: plugin && !warnRemote });
+      if (outcome !== 'retry-remote' || !isCurrent()) return;
+      const latest = exposureTarget();
+      const retryConfirmed = await confirmRemoteExposureAdd(confirm, t, {
+        name: latest.name,
+        shareSupported: latest.shareSupported,
+      });
+      if (!retryConfirmed || !isCurrent()) return;
+      await run(buildCommand(fields, true));
+    } finally {
+      if (activeSignIn.current === token) activeSignIn.current = null;
     }
   };
   const openDirectory = async (directory: string) => {
@@ -420,9 +491,13 @@ export function SubscriptionAccountsSection({
           void pageApi.subscriptionAccounts
             .command({ action: 'cancel', providerId, loginKey: login.current })
             .catch(() => toast.error(t('subscriptionAccounts.failed')));
-        else void signInFields(t('subscriptionAccounts.add')).then((fields) => {
-          if (fields) void run({ action: 'add', providerId, loginKey: crypto.randomUUID(), ...fields });
-        });
+        else void runSignInWithExposure(t('subscriptionAccounts.add'), plugin, (fields, allowRemoteExposure) => ({
+          action: 'add',
+          providerId,
+          loginKey: crypto.randomUUID(),
+          ...fields,
+          ...(allowRemoteExposure ? { allowRemoteExposure: true } : {}),
+        }));
       }}
     >
       {busy ? <Spinner size={13} /> : <Plus size={14} />}
@@ -668,11 +743,18 @@ export function SubscriptionAccountsSection({
                 const expiryDetail = expiryKnown ? t('subscriptionAccounts.loginExpiryDetail', {
                   date: formatDate(expiresAt),
                 }) : expiryText;
-                const signIn = () => void signInFields(t('subscriptionAccounts.loginAccountAria', { name })).then((fields) => {
-                  if (fields) void run({
-                    action: 'login', providerId, accountId: account.id, loginKey: crypto.randomUUID(), ...fields,
-                  });
-                });
+                const signIn = () => void runSignInWithExposure(
+                  t('subscriptionAccounts.loginAccountAria', { name }),
+                  plugin && (!account.identity || (!account.accountKey && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(account.identity))),
+                  (fields, allowRemoteExposure) => ({
+                    action: 'login',
+                    providerId,
+                    accountId: account.id,
+                    loginKey: crypto.randomUUID(),
+                    ...fields,
+                    ...(allowRemoteExposure ? { allowRemoteExposure: true } : {}),
+                  }),
+                );
                 const identityOnly = plugin && pluginMethods.length === 0;
                 const resetScope = account.codexResetProviderId ?? codexResetScope(account.id);
                 const resetNode = !plugin && kind === 'openai' && connected && !account.apiKey ? (

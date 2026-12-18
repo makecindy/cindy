@@ -8757,4 +8757,97 @@ describe('AcpSession durable briefing recovery across compaction and cold resume
     await standaloneSession.close();
     expect(capabilitiesSeen).toEqual([['agy:agy', ['gemini-4-neon']]]);
   });
+
+  it('blocks send, steer fallback, native steer, compactSession, setModel, and queued prompts after assertAccountCurrent throws', async () => {
+    let valid = true;
+    const assertAccountCurrent = () => {
+      if (!valid) throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] moved');
+    };
+    const fallbackAgent = createFakeAgent({
+      configOptions: [{
+        id: 'model', name: 'Model', category: 'model', type: 'select',
+        currentValue: 'm1', options: [{ value: 'm1', name: 'M1' }, { value: 'm2', name: 'M2' }],
+      }],
+    });
+    const fallback = await open(fallbackAgent, { assertAccountCurrent });
+    fallbackAgent.update({ sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'compact', description: 'compact' }] });
+    await fallback.session.send({ type: 'user', content: 'first' });
+    await vi.waitFor(() => expect(fallbackAgent.prompts).toHaveLength(1));
+    await fallback.session.send({ type: 'user', content: 'queued-while-valid' });
+
+    valid = false;
+    await expect(fallback.session.send({ type: 'user', content: 'after-move' })).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+    await expect(fallback.session.steer({ type: 'user', content: 'steer-fallback' })).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+    await expect(fallback.session.compactSession()).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+    await expect(fallback.session.setModel('m2')).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+    expect(fallbackAgent.methods().filter((m) => m === 'session/set_config_option')).toEqual([]);
+
+    fallbackAgent.prompts[0]!.settle.resolve({ stopReason: 'end_turn' });
+    await vi.waitFor(() => expect(fallback.events.some((e) => e.type === 'error')).toBe(true));
+    expect(fallbackAgent.prompts).toHaveLength(1);
+    await fallback.session.close();
+
+    valid = true;
+    const steerAgent = createFakeAgent({
+      handlers: {
+        initialize: () => ({ protocolVersion: 1, agentCapabilities: {}, authMethods: [], _meta: { steering: { supported: true } } }),
+        '_session/steering': () => new Promise(() => {}),
+      },
+    });
+    const native = await open(steerAgent, { assertAccountCurrent });
+    await native.session.send({ type: 'user', content: 'active' });
+    await vi.waitFor(() => expect(steerAgent.prompts).toHaveLength(1));
+    valid = false;
+    await expect(native.session.steer({ type: 'user', content: 'native-steer' })).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+    expect(steerAgent.methods()).not.toContain('_session/steering');
+    expect(steerAgent.prompts).toHaveLength(1);
+    await native.session.close();
+  });
+
+  it('rejects openAcpSession before initialize, session/new, and snapshot onApplied when assertAccountCurrent fails', async () => {
+    const entryAgent = createFakeAgent();
+    await expect(open(entryAgent, {
+      assertAccountCurrent: () => { throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] moved'); },
+    })).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+    expect(entryAgent.methods()).toEqual([]);
+
+    let valid = true;
+    const initAgent = createFakeAgent({
+      handlers: {
+        initialize: () => {
+          valid = false;
+          return { protocolVersion: 1, agentCapabilities: {}, authMethods: [] };
+        },
+      },
+    });
+    await expect(open(initAgent, {
+      assertAccountCurrent: () => { if (!valid) throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] moved'); },
+    })).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+    expect(initAgent.methods()).toEqual(['initialize']);
+
+    valid = true;
+    const onApplied = vi.fn();
+    const snapshotAgent = createFakeAgent({
+      handlers: {
+        initialize: () => ({
+          protocolVersion: 1, agentCapabilities: {}, authMethods: [],
+          _meta: { cindy: { contextSnapshot: { version: 1, maxUtf8Bytes: 4096 } } },
+        }),
+        'session/new': () => {
+          valid = false;
+          return { sessionId: 's-snap', _meta: { cindy: { contextSnapshot: { snapshotId: 'snap-1' } } } };
+        },
+      },
+    });
+    await expect(open(snapshotAgent, {
+      assertAccountCurrent: () => { if (!valid) throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] moved'); },
+      contextSnapshot: {
+        read: async () => ({ snapshotId: 'snap-1', text: 'ctx', skillCommandNames: [] }),
+        onApplied,
+        legacyBriefingPending: () => false,
+        onLegacyBriefingSent: () => {},
+      },
+    })).rejects.toThrow('SUBSCRIPTION_ACCOUNT_UNAVAILABLE');
+    expect(onApplied).not.toHaveBeenCalled();
+  });
 });

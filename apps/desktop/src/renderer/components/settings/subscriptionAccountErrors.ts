@@ -11,6 +11,10 @@ export function subscriptionAccountErrorKey(error: unknown): string | null {
       if (detail === 'codex_login_failed') return 'settings.connections.codex.toast.loginFailed';
       return pluginLoginErrorKeys.get(detail) ?? 'subscriptionAccounts.failed';
     }
+    case 'PRECONDITION_FAILED':
+      return ipc.message === 'target_remote_access_confirmation_required'
+        ? 'subscriptionAccounts.placement.remoteExposureRequired'
+        : 'subscriptionAccounts.failed';
     case 'SUBSCRIPTION_LOGIN_CANCELLED': return null;
     case 'UNSUPPORTED_CAPABILITY': return 'subscriptionAccounts.managementUnavailable';
     case 'NOT_FOUND': return 'subscriptionAccounts.boundUnavailable';

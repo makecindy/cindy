@@ -745,4 +745,153 @@ describe('plugin harness registry', () => {
     });
     expect(r.deps.spawn).toHaveBeenCalledOnce();
   });
+
+  it('evicts cached and in-flight usage when accounts capability toggles within the same version', async () => {
+    const installed = ghost({}, [{ ...harness, reportsUsage: true }]);
+    let currentUsage = { updatedAt: 1000, windows: [{ label: 'PreviousTeam', remainingPercent: 11 }] };
+    const readUsage = vi.fn(async () => currentUsage);
+    const persisted = new Map<string, { value: typeof currentUsage; savedAt: number }>();
+    const now = 1_000_000;
+    const r = setup(
+      [installed],
+      { harnesses: [{ id: 'dsh', available: true, version: '1.0.0', reportsUsage: true }] },
+      'en',
+      {
+        now: () => now,
+        readUsage,
+        usagePersistence: {
+          read: async (cacheKey) => persisted.get(cacheKey) ?? null,
+          write: async (cacheKey, value, isCurrent) => {
+            if (isCurrent() && value) persisted.set(cacheKey, { value: value as typeof currentUsage, savedAt: now });
+          },
+        },
+      },
+    );
+    const key = 'dsh-plugin:dsh';
+    expect(await r.registry.readUsage(key)).toMatchObject(currentUsage);
+    expect(readUsage).toHaveBeenCalledTimes(1);
+
+    currentUsage = { updatedAt: 2000, windows: [{ label: 'Alice', remainingPercent: 95 }] };
+    r.publish({ harnesses: [{ id: 'dsh', available: true, version: '1.0.0', reportsUsage: true }] });
+    r.registry.reconcile();
+    expect(await r.registry.readUsage(key)).toMatchObject({ windows: [{ label: 'PreviousTeam', remainingPercent: 11 }] });
+    expect(readUsage).toHaveBeenCalledTimes(1);
+
+    r.publish({
+      harnesses: [{
+        id: 'dsh',
+        available: true,
+        version: '1.0.0',
+        reportsUsage: true,
+        accounts: { methods: [{ id: 'oauth', label: 'Sign in', kind: 'browser' }] },
+      }],
+    });
+    r.registry.reconcile();
+    expect(await r.registry.readUsage(key)).toMatchObject(currentUsage);
+    expect(readUsage).toHaveBeenCalledTimes(2);
+
+    r.registry.invalidate();
+    expect(await r.registry.readUsage(key)).toMatchObject(currentUsage);
+    expect(readUsage).toHaveBeenCalledTimes(2);
+
+    currentUsage = { updatedAt: 3000, windows: [{ label: 'Bob', remainingPercent: 42 }] };
+    r.registry.invalidateUsage(key);
+    expect(await r.registry.readUsage(key)).toMatchObject(currentUsage);
+    expect(readUsage).toHaveBeenCalledTimes(3);
+  });
+
+  it('drops in-flight and cold accountDir persistence hydration when accounts toggle or version changes', async () => {
+    const installed = ghost({}, [{ ...harness, reportsUsage: true }]);
+    const accountRoot = path.resolve('/tmp', 'plugin-harnesses-p3-1-root');
+    const dirA = path.join(accountRoot, 'acct-a');
+    const key = 'dsh-plugin:dsh';
+    const staleUsage = { updatedAt: 1000, windows: [{ label: 'Old', remainingPercent: 11 }] };
+    let currentUsage = { updatedAt: 2000, windows: [{ label: 'Fresh', remainingPercent: 95 }] };
+    const persisted = new Map<string, { value: typeof staleUsage; savedAt: number }>([
+      [`${key}\0${path.resolve(dirA)}`, { value: staleUsage, savedAt: 1_000_000 }],
+    ]);
+    let releaseRead!: () => void;
+    let holdRead = true;
+    const readStarted = new Promise<void>((resolve) => {
+      releaseRead = resolve;
+    });
+    let resumePersist!: () => void;
+    const persistGate = new Promise<void>((resolve) => { resumePersist = resolve; });
+    const readUsage = vi.fn(async () => currentUsage);
+    const methods = [{ id: 'oauth', label: 'Sign in', kind: 'browser' as const }];
+    const r = setup(
+      [installed],
+      { harnesses: [{ id: 'dsh', available: true, version: '1.0.0', reportsUsage: true, accounts: { methods } }] },
+      'en',
+      {
+        now: () => 1_000_000,
+        accountRoot: () => accountRoot,
+        readUsage,
+        usagePersistence: {
+          read: async (cacheKey) => {
+            if (holdRead) {
+              holdRead = false;
+              releaseRead();
+              await persistGate;
+            }
+            return persisted.get(cacheKey) ?? null;
+          },
+          write: async (cacheKey, value, isCurrent) => {
+            if (isCurrent() && value) persisted.set(cacheKey, { value: value as typeof staleUsage, savedAt: 1_000_000 });
+          },
+        },
+      },
+    );
+    r.registry.invalidate();
+    const genBefore = r.registry.engineGeneration?.(key) ?? -1;
+    expect(r.registry.list()).toHaveLength(1);
+    const pending = r.registry.readUsage(key, dirA);
+    await readStarted;
+    r.publish({ harnesses: [{ id: 'dsh', available: true, version: '1.0.0', reportsUsage: true }] });
+    r.registry.reconcile();
+    r.publish({ harnesses: [{ id: 'dsh', available: true, version: '1.0.0', reportsUsage: true, accounts: { methods } }] });
+    r.registry.reconcile();
+    expect(r.registry.engineGeneration?.(key)).toBeGreaterThan(genBefore);
+    resumePersist();
+    expect(await pending).toBeNull();
+    expect(await r.registry.readUsage(key, dirA)).toMatchObject(currentUsage);
+    expect(readUsage).toHaveBeenCalledTimes(1);
+
+    currentUsage = { updatedAt: 3000, windows: [{ label: 'Upgraded', remainingPercent: 80 }] };
+    persisted.set(`${key}\0${path.resolve(dirA)}`, { value: staleUsage, savedAt: 1_000_000 });
+    r.publish({ harnesses: [{ id: 'dsh', available: true, version: '1.0.1', reportsUsage: true, accounts: { methods } }] });
+    r.registry.reconcile();
+    expect(await r.registry.readUsage(key, dirA)).toMatchObject(currentUsage);
+    expect(readUsage).toHaveBeenCalledTimes(2);
+  });
+
+  it('bumps engineGeneration on initial version report and reportsUsage round-trip while staying stable on identical or models-only updates', () => {
+    const installed = ghost({}, [{ ...harness, reportsUsage: true }]);
+    const key = 'dsh-plugin:dsh';
+    const methods = [{ id: 'oauth', label: 'Sign in', kind: 'browser' as const }];
+    const r = setup(
+      [installed],
+      { harnesses: [{ id: 'dsh', available: true, reportsUsage: true, accounts: { methods } }] },
+    );
+    expect(r.registry.list()).toHaveLength(1);
+    const g0 = r.registry.engineGeneration?.(key) ?? -1;
+
+    r.publish({ harnesses: [{ id: 'dsh', available: true, reportsUsage: true, accounts: { methods }, models: [{ id: 'm1', name: 'M1' }] }] });
+    r.registry.reconcile();
+    expect(r.registry.engineGeneration?.(key)).toBe(g0);
+
+    r.publish({ harnesses: [{ id: 'dsh', available: true, version: '2.0.0', reportsUsage: true, accounts: { methods } }] });
+    r.registry.reconcile();
+    const g1 = r.registry.engineGeneration?.(key) ?? -1;
+    expect(g1).toBeGreaterThan(g0);
+
+    r.publish({ harnesses: [{ id: 'dsh', available: true, version: '2.0.0', reportsUsage: false, accounts: { methods } }] });
+    r.registry.reconcile();
+    const g2 = r.registry.engineGeneration?.(key) ?? -1;
+    expect(g2).toBeGreaterThan(g1);
+
+    r.publish({ harnesses: [{ id: 'dsh', available: true, version: '2.0.0', reportsUsage: true, accounts: { methods } }] });
+    r.registry.reconcile();
+    expect(r.registry.engineGeneration?.(key)).toBeGreaterThan(g2);
+  });
 });

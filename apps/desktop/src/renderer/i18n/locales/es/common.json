@@ -28108,7 +28108,15 @@
       "signInSeparateHint": "Elígelo para una tarea nueva y siempre usará esta cuenta.",
       "signInInto": "Añadir a {{name}}",
       "signInContinue": "Continuar al inicio de sesión",
-      "signInBack": "Volver"
+      "signInBack": "Volver",
+      "moveRemoteDescription": "Solo cambia el proveedor al que pertenece esta cuenta. {{target}} permite el uso remoto desde tus otros equipos, por lo que las nuevas tareas desde ellos pueden usar esta cuenta. El acceso y el historial permanecen en este equipo, y las tareas locales existentes siguen usándola.",
+      "moveSharedDescription": "Solo cambia el proveedor al que pertenece esta cuenta. {{target}} permite el uso remoto y compartirse, por lo que tus otros equipos o las personas con quienes se comparte pueden usar esta cuenta en nuevas tareas. El acceso y el historial permanecen en este equipo, y las tareas locales existentes siguen usándola.",
+      "mergeRemoteDescription": "Todas las cuentas de este proveedor pasan a {{target}}, y este proveedor dejará de aparecer en la lista de proveedores y para nuevas tareas. {{target}} permite el uso remoto desde tus otros equipos, por lo que las nuevas tareas desde ellos pueden usar estas cuentas. Las tareas locales existentes conservan sus cuentas.",
+      "mergeSharedDescription": "Todas las cuentas de este proveedor pasan a {{target}}, y este proveedor dejará de aparecer en la lista de proveedores y para nuevas tareas. {{target}} permite el uso remoto y compartirse, por lo que tus otros equipos o las personas con quienes se comparte pueden usar estas cuentas en nuevas tareas. Las tareas locales existentes conservan sus cuentas.",
+      "remoteExposureRequired": "El proveedor de destino permite el uso remoto o compartirse. Confirma el aviso antes de agregar o mover cuentas a él.",
+      "addTitle": "¿Añadir una cuenta a {{target}}?",
+      "addRemoteDescription": "{{target}} permite el uso remoto desde tus otros equipos, por lo que las nuevas tareas desde ellos pueden usar esta cuenta. El acceso y el historial permanecen en este equipo.",
+      "addSharedDescription": "{{target}} permite el uso remoto y compartirse, por lo que tus otros equipos o las personas con quienes se comparte pueden usar esta cuenta en nuevas tareas. El acceso y el historial permanecen en este equipo."
     },
     "loginIdentityUnknown": "No se puede confirmar la identidad original de esta cuenta. Usa Añadir cuenta para conectar una cuenta nueva.",
     "loginExpiresInDays": "El inicio de sesión vence en unos {{days}} días",

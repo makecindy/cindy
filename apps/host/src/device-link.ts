@@ -408,6 +408,7 @@ export interface HostDeviceLinkPorts {
   remoteAgentPluginEngines?: {
     getMaker(): Pick<Maker, 'startHostedAgentSession'> | null;
     isOffered(providerId: string, model?: string): boolean;
+    isSessionCurrent?(providerId: string, hostSessionId: string): boolean;
     supportsHostToolsOnly(providerId: string): boolean;
     onAccessChanged?(listener: () => void): () => void;
     managedSkills?(): Promise<Array<{ command: string; dir: string }>>;
@@ -2279,6 +2280,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
     assertCurrent,
     refuseWhileHeld,
     isProfileHeld: () => Boolean(businessWriteHold?.()),
+    profileHoldGeneration: () => deps.profileHoldGeneration?.() ?? 0,
     isControllerAuthorized: controllerAllowed,
     emitScoped,
     defaultCatalogLocations: async () => {
@@ -2598,6 +2600,7 @@ export function createHostDeviceLink(deps: HostDeviceLinkPorts) {
           && !businessWriteHold?.()
           && isControllerAuthorized(controller)
           && pluginHost.isOffered(providerId, model),
+        isSessionCurrent: (providerId, hostSessionId) => pluginHost.isSessionCurrent?.(providerId, hostSessionId) !== false,
         start: (input) => {
           refuseWhileHeld();
           assertCurrent();

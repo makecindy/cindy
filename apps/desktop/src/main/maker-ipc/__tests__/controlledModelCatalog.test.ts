@@ -219,6 +219,26 @@ describe('controlled model catalogs', () => {
     expect(f.invoke).toHaveBeenCalledTimes(forwarded ? 1 : 0);
     await expect(f.read({ ...request(source), channel: 'maker:list-plugin-engines', args: [{}] })).rejects.toThrow('INVALID_PARAMS');
   });
+  it('scrubs separate plugin engine account suffixes for shared sources while keeping own-device names intact', async () => {
+    const f = fixture();
+    const separateId = 'acp-plugin:agy:agy~abcd1234';
+    f.locations.mockResolvedValue({ status: 'complete', locations: [
+      { agentDeviceId: 'device-a', name: 'A' },
+      { agentDeviceId: 'share:plugin-sep', name: 'Gemini', favoriteSource: {
+        shareId: 'plugin-sep', memberId: 'm1', providerId: separateId, owner: { region: 'cn' } } },
+    ] });
+    f.invoke.mockResolvedValue({ ok: true, result: [{
+      key: 'agy:agy~abcd1234', providerId: separateId, accountProviderOf: 'agy:agy',
+      name: 'Google Gemini · Alice Smith', models: [{ id: 'm', displayName: 'M' }],
+      availability: { state: 'available' }, remoteUse: { supported: true, shareSupported: true, enabled: true },
+      permissionModes: [], defaultPermissionMode: 'ask',
+    }] });
+    const link = { invoke: vi.fn(async (_host: string, _endpoint: string, payload: unknown[]) => f.read(payload[0])) };
+    const shared = await invokeModelCatalog(link, modelCatalogKey('share:plugin-sep', 'device-b')!, 'maker:list-plugin-engines', []) as Array<Record<string, unknown>>;
+    expect(shared).toMatchObject([{ providerId: separateId, name: 'Google Gemini' }]);
+    const own = await invokeModelCatalog(link, modelCatalogKey('device-a', 'device-b')!, 'maker:list-plugin-engines', []) as Array<Record<string, unknown>>;
+    expect(own).toMatchObject([{ providerId: separateId, name: 'Google Gemini · Alice Smith' }]);
+  });
   it('discards results after source revocation', async () => {
     const f = fixture();
     f.invoke.mockImplementation(async () => {

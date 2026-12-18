@@ -14,7 +14,13 @@ export interface PluginEngineAccountConfig {
   weight: number;
   label?: string;
   lastConfirmedIdentity?: string;
+  lastConfirmedAccountKey?: string;
+  lastConfirmedIdentityKind?: 'email' | 'name';
   reloginIdentity?: string;
+  reloginAccountKey?: string;
+  reloginRequireEmail?: true;
+  pendingRemoteExposureConfirmation?: true;
+  autoPausedForRemoteExposure?: true;
 }
 
 export interface PluginEnginePoolConfig {
@@ -32,13 +38,22 @@ export interface PluginEngineBinding {
 interface PoolFile {
   engines: Record<string, PluginEnginePoolConfig>;
   bindings: Record<string, PluginEngineBinding>;
+  pendingRemoteRevocations?: string[];
 }
 
-import { ENGINE_KEY_RE, PROVIDER_SUFFIX_RE } from '../../shared/pluginEngineProviderId.js';
+import { ENGINE_KEY_RE, PROVIDER_SUFFIX_RE, parsePluginEngineProviderId } from '../../shared/pluginEngineProviderId.js';
 export { ENGINE_KEY_RE, PROVIDER_SUFFIX_RE };
 const MAX_ENGINES = 256;
 const MAX_BINDINGS = 20_000;
+const MAX_PENDING_REMOTE_REVOCATIONS = 256;
 const IDENTITY_MAX = 320;
+const ACCOUNT_KEY_DIGEST_RE = /^plugin:[a-f0-9]{64}$/;
+
+function isSeparatePluginEngineProviderId(value: unknown): value is string {
+  if (typeof value !== 'string' || value.length > 300) return false;
+  const ref = parsePluginEngineProviderId(value);
+  return ref !== null && ref.suffix !== null && ref.hostProviderId === undefined && ref.providerId === value;
+}
 
 export const DEFAULT_PLUGIN_ENGINE_ACCOUNT: PluginEngineAccountConfig = { id: 'default', paused: false, limit: 4, weight: 1 };
 export const defaultPluginEnginePool = (): PluginEnginePoolConfig => ({
@@ -55,7 +70,13 @@ function normalizeAccount(raw: unknown): PluginEngineAccountConfig | null {
   if (!account || !isPluginEngineAccountId(account.id)) return null;
   const label = typeof account.label === 'string' ? account.label.trim() : '';
   const identity = typeof account.lastConfirmedIdentity === 'string' ? account.lastConfirmedIdentity.trim() : '';
+  const accountKeyDigest = typeof account.lastConfirmedAccountKey === 'string' && ACCOUNT_KEY_DIGEST_RE.test(account.lastConfirmedAccountKey)
+    ? account.lastConfirmedAccountKey : '';
+  const identityKind = account.lastConfirmedIdentityKind === 'email' || account.lastConfirmedIdentityKind === 'name'
+    ? account.lastConfirmedIdentityKind : undefined;
   const relogin = typeof account.reloginIdentity === 'string' ? account.reloginIdentity.trim() : '';
+  const reloginKey = typeof account.reloginAccountKey === 'string' && ACCOUNT_KEY_DIGEST_RE.test(account.reloginAccountKey)
+    ? account.reloginAccountKey : '';
   return {
     id: account.id,
     paused: account.paused === true,
@@ -64,7 +85,14 @@ function normalizeAccount(raw: unknown): PluginEngineAccountConfig | null {
     weight: Number.isInteger(account.weight) && account.weight! >= 1 && account.weight! <= 100 ? account.weight! : 1,
     ...(label && label.length <= 64 && !/[\u0000-\u001F\u007F]/.test(label) ? { label } : {}),
     ...(identity && identity.length <= IDENTITY_MAX ? { lastConfirmedIdentity: identity } : {}),
+    ...(accountKeyDigest ? { lastConfirmedAccountKey: accountKeyDigest } : {}),
+    ...(identity && identity.length <= IDENTITY_MAX && identityKind ? { lastConfirmedIdentityKind: identityKind } : {}),
     ...(relogin && relogin.length <= IDENTITY_MAX ? { reloginIdentity: relogin } : {}),
+    ...(reloginKey ? { reloginAccountKey: reloginKey } : {}),
+    ...(relogin && relogin.length <= IDENTITY_MAX && account.reloginRequireEmail === true ? { reloginRequireEmail: true as const } : {}),
+    ...(account.pendingRemoteExposureConfirmation === true ? { pendingRemoteExposureConfirmation: true as const } : {}),
+    ...(account.pendingRemoteExposureConfirmation === true && account.autoPausedForRemoteExposure === true
+      ? { autoPausedForRemoteExposure: true as const } : {}),
   };
 }
 
@@ -102,7 +130,20 @@ export function normalizePluginEngineAccountsFile(raw: unknown): PoolFile {
       ...(typeof binding.via === 'string' && binding.via.length <= 300 ? { via: binding.via } : {}),
     };
   }
-  return { engines, bindings };
+  const pendingSeen = new Set<string>();
+  const pendingRemoteRevocations: string[] = [];
+  for (const item of Array.isArray(value?.pendingRemoteRevocations) ? value.pendingRemoteRevocations : []) {
+    if (pendingRemoteRevocations.length >= MAX_PENDING_REMOTE_REVOCATIONS) break;
+    if (isSeparatePluginEngineProviderId(item) && !pendingSeen.has(item)) {
+      pendingSeen.add(item);
+      pendingRemoteRevocations.push(item);
+    }
+  }
+  return {
+    engines,
+    bindings,
+    ...(pendingRemoteRevocations.length ? { pendingRemoteRevocations } : {}),
+  };
 }
 
 const store = createOverrideSettingsFile<PoolFile>({
@@ -129,14 +170,41 @@ export function effectivePluginEnginePool(engineKey: string): PluginEnginePoolCo
 export async function updatePluginEnginePool(
   engineKey: string,
   edit: (value: PluginEnginePoolConfig) => PluginEnginePoolConfig,
+  options?: { assertWritable?: () => void; pendingRemoteRevocation?: () => string | null },
 ): Promise<PluginEnginePoolConfig> {
   if (!ENGINE_KEY_RE.test(engineKey)) throw new Error('Invalid plugin engine');
   let result: PluginEnginePoolConfig | undefined;
   await store.updateAtomic(({ value }) => {
+    options?.assertWritable?.();
     result = edit(value.engines[engineKey] ?? defaultPluginEnginePool());
-    return { engines: { ...value.engines, [engineKey]: result } };
-  });
+    const pendingId = options?.pendingRemoteRevocation?.() ?? null;
+    if (!pendingId || !isSeparatePluginEngineProviderId(pendingId)
+      || value.pendingRemoteRevocations?.includes(pendingId)) {
+      return { engines: { ...value.engines, [engineKey]: result } };
+    }
+    const pendingRemoteRevocations = [...(value.pendingRemoteRevocations ?? []), pendingId]
+      .slice(-MAX_PENDING_REMOTE_REVOCATIONS);
+    return { engines: { ...value.engines, [engineKey]: result }, pendingRemoteRevocations };
+  }, { assertWritable: options?.assertWritable });
   return result!;
+}
+
+export function readPendingPluginEngineRemoteRevocations(): string[] {
+  store.invalidateIfChanged();
+  return [...(store.read().pendingRemoteRevocations ?? [])];
+}
+
+export async function clearPendingPluginEngineRemoteRevocation(
+  providerId: string,
+  options?: { assertWritable?: () => void },
+): Promise<void> {
+  if (!isSeparatePluginEngineProviderId(providerId)) return;
+  await store.updateAtomic(({ value }) => {
+    options?.assertWritable?.();
+    const existing = value.pendingRemoteRevocations;
+    if (!existing?.includes(providerId)) return null;
+    return { pendingRemoteRevocations: existing.filter((entry) => entry !== providerId) };
+  }, { assertWritable: options?.assertWritable });
 }
 
 const bindingKey = (engineKey: string, key: string) => `${engineKey}|${key}`;
@@ -151,16 +219,20 @@ export async function writePluginEngineBindings(
   keys: readonly string[],
   accountId: string,
   via?: string,
-  { onReplaced, assertCurrent }: TaskAccountBindingOptions = {},
+  { onReplaced, assertCurrent, onlyIfUnbound }: TaskAccountBindingOptions & { onlyIfUnbound?: boolean } = {},
 ): Promise<void> {
   const through = via ? { via } : {};
   let restore: (() => Promise<void>) | undefined;
   await store.updateAtomic(({ value }) => {
+    const activeKeys = keys.filter(Boolean);
+    if (onlyIfUnbound && activeKeys.some(key => Object.hasOwn(value.bindings, bindingKey(engineKey, key)))) {
+      throw new Error('[SUBSCRIPTION_ACCOUNT_UNAVAILABLE] The task subscription account is unavailable');
+    }
     if (onReplaced && keys.length === 1) {
       restore = taskAccountRestore(store, value.bindings, bindingKey(engineKey, keys[0]!), accountId, via, assertCurrent);
     }
     const bindings = { ...value.bindings };
-    for (const key of keys.filter(Boolean)) {
+    for (const key of activeKeys) {
       delete bindings[bindingKey(engineKey, key)];
       bindings[bindingKey(engineKey, key)] = { accountId, ...through };
     }

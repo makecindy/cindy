@@ -642,6 +642,7 @@ export class AcpAgent extends BaseAgent {
           ...(expandSlashInvocation ? { expandSlashInvocation } : {}),
           ...(extra?.takeMcpToolResult ? { takeMcpToolResult: (query) => extra?.takeMcpToolResult?.(query) ?? null } : {}),
           ...(observeContextWindow ? { observeContextWindow } : {}),
+          ...(account ? { assertAccountCurrent: () => account.assertCurrent() } : {}),
           ...(onPromptSent ? { onPromptSent } : {}),
           logger,
           onVendorOptionsChange: (patch) => {

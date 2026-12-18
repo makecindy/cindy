@@ -31,6 +31,7 @@ import {
   type PluginEnginePrefsInput,
   type PluginEngineView,
 } from '../../shared/pluginEngines.js';
+import { isValidPluginEngineKey } from '../../shared/pluginEngineProviderId.js';
 import { throwIpcError } from '../utils/ipcValidate.js';
 import { isPluginTaskAgentDeviceId } from '../../shared/pluginTasks.js';
 import { isProviderShareAgentDeviceId } from '../../shared/providerShare.js';
@@ -106,7 +107,7 @@ function enginePermissionModes(harness: PluginHarness): Pick<PluginEngineView, '
 }
 
 export interface PluginEngineRemoteUseAccess {
-  read(harness: PluginHarness): NonNullable<PluginEngineView['remoteUse']>;
+  read(harness: PluginHarness, key?: string): NonNullable<PluginEngineView['remoteUse']>;
   set(key: string, enabled: boolean): Promise<NonNullable<PluginEngineView['remoteUse']>>;
   onChange(listener: () => void): () => void;
 }
@@ -130,6 +131,7 @@ let settingsAccess: PluginEngineSettingsAccess | null = null;
 export interface PluginEngineAccountProvidersAccess {
   list(engineKey: string): Array<{ suffix: string; identity?: string }>;
   onChange(listener: () => void): () => void;
+  isDefaultOnBase?(engineKey: string, sessionId?: string): boolean;
 }
 let accountProvidersAccess: PluginEngineAccountProvidersAccess | null = null;
 
@@ -185,10 +187,10 @@ function toView(harness: PluginHarness, key = harness.key, declared = defaultPro
     ...(iconDataUrl ? { iconDataUrl } : {}),
     availability: suspended ? { state: 'unavailable', reason: 'suspended' } : harness.availability,
     ...(harness.reportsUsage ? { reportsUsage: true } : {}),
-    ...(key === harness.key && harness.hostToolsOnly === true ? { hostToolsOnly: true as const } : {}),
+    ...(harness.hostToolsOnly === true ? { hostToolsOnly: true as const } : {}),
     models: off ? listed.filter((model) => !off.has(model.id)) : listed,
     ...enginePermissionModes(harness),
-    remoteUse: remoteUseAccess?.read(harness) ?? {
+    remoteUse: remoteUseAccess?.read(harness, key) ?? {
       supported: harness.remoteWorkspace === true,
       enabled: false,
       shareSupported: harness.remoteWorkspace === true && harness.guestWorkspace === true,
@@ -231,7 +233,6 @@ function separateProviderViews(harness: PluginHarness): PluginEngineView[] {
     return {
       ...view,
       accountProviderOf: harness.key,
-      remoteUse: { supported: false, enabled: false, shareSupported: false },
     };
   });
 }
@@ -256,7 +257,7 @@ function parsePluginEnginePrefsInput(input: unknown): PluginEnginePrefsInput | n
   if (!input || typeof input !== 'object' || Array.isArray(input)) return null;
   const value = input as Record<string, unknown>;
   if (Object.keys(value).some((field) => !PREFS_FIELDS.has(field))) return null;
-  if (typeof value.key !== 'string' || !value.key || value.key.length > 200) return null;
+  if (!isValidPluginEngineKey(value.key)) return null;
   const request: PluginEnginePrefsInput = { key: value.key };
   if (value.name !== undefined) {
     if (value.name !== null && (typeof value.name !== 'string' || !value.name.trim()
@@ -346,7 +347,7 @@ export interface RegisterPluginEnginesIpcOpts {
   remoteUse?: PluginEngineRemoteUseAccess;
   settings?: PluginEngineSettingsAccess;
   accountProviders?: PluginEngineAccountProvidersAccess;
-  readTaskUsage?(key: string, sessionId: string, options: { fallbackToOriginal: boolean }): Promise<unknown>;
+  readTaskUsage?(key: string, sessionId: string, options: { fallbackToOriginal: boolean; requireProviderMatch?: boolean; reportWorkerFailure?: boolean }): Promise<unknown>;
   notifyRemoteChanged?(): void;
   isCurrentOwner?(stamp: DataOwnerPushStamp): boolean;
 }
@@ -395,23 +396,53 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
     const isRemote = remote();
     if (!isRemote) opts.assertTrusted(event);
     if (typeof key !== 'string') return null;
+    const baseKey = key.replace(/~[a-z0-9]{8}$/, '');
+    const engine = getPluginHarnessRegistry().list().find((item) => item.key === baseKey);
+    const hasAccountPool = Boolean(engine?.accounts?.methods.length);
     const request = task && typeof task === 'object' ? task as { sessionId?: unknown; hosted?: unknown; hostedForDeviceId?: unknown } : undefined;
     const sessionId = request?.sessionId;
-    if (typeof sessionId === 'string' && sessionId && sessionId.length <= 256 && opts.readTaskUsage) {
-      const engine = getPluginHarnessRegistry().list().find((item) => item.key === key.replace(/~[a-z0-9]{8}$/, ''));
-      if (engine?.accounts?.methods.length) {
+    if (hasAccountPool && opts.readTaskUsage) {
+      if (typeof sessionId === 'string' && sessionId && sessionId.length <= 256) {
         if (request?.hosted === true) {
           if (!isRemote) {
             const peer = request.hostedForDeviceId;
             if (!isPluginTaskAgentDeviceId(peer) || isProviderShareAgentDeviceId(peer)) return null;
-            return opts.readTaskUsage(key, hostSessionIdFor(peer, sessionId), { fallbackToOriginal: false });
+            return opts.readTaskUsage(key, hostSessionIdFor(peer, sessionId), { fallbackToOriginal: false, requireProviderMatch: true });
           }
           const caller = getDeviceLinkInvokeContext();
           if (!caller || readDeviceLinkModelSelectionOrigin() !== 'owner') return null;
-          return opts.readTaskUsage(key, hostSessionIdFor(caller.controllerDeviceId, sessionId), { fallbackToOriginal: true });
+          return opts.readTaskUsage(key, hostSessionIdFor(caller.controllerDeviceId, sessionId), { fallbackToOriginal: true, requireProviderMatch: true });
         }
-        return opts.readTaskUsage(key, sessionId, { fallbackToOriginal: isRemote });
+        return opts.readTaskUsage(key, sessionId, isRemote ? { fallbackToOriginal: true, requireProviderMatch: true } : { fallbackToOriginal: false });
       }
+      if (isRemote) {
+        if (key !== baseKey) return null;
+        const caller = getDeviceLinkInvokeContext();
+        if (request?.hosted === true && (!caller || readDeviceLinkModelSelectionOrigin() !== 'owner')) return null;
+        return opts.readTaskUsage(key, '', { fallbackToOriginal: true, requireProviderMatch: true, reportWorkerFailure: true });
+      }
+      if (request?.hosted === true) return null;
+      return opts.readTaskUsage(key, '', { fallbackToOriginal: true });
+    }
+    if (isRemote && (hasAccountPool || opts.accountProviders?.isDefaultOnBase)) {
+      if (key !== baseKey) return null;
+      const caller = getDeviceLinkInvokeContext();
+      if (request?.hosted === true && (!caller || readDeviceLinkModelSelectionOrigin() !== 'owner')) return null;
+      const effectiveSessionId = typeof sessionId === 'string' && sessionId && sessionId.length <= 256
+        ? (request?.hosted === true && caller ? hostSessionIdFor(caller.controllerDeviceId, sessionId) : sessionId)
+        : undefined;
+      const isDefaultOnBase = opts.accountProviders?.isDefaultOnBase;
+      if (isDefaultOnBase && !isDefaultOnBase(baseKey, effectiveSessionId)) return null;
+      return Promise.resolve(readPluginHarnessUsage(key, undefined, { reportWorkerFailure: true }))
+        .then((usage) => {
+          const latest = getPluginHarnessRegistry().list().find((item) => item.key === baseKey);
+          const latestPooled = Boolean(latest?.accounts?.methods.length);
+          if ((!hasAccountPool && latestPooled)
+            || ((latestPooled || isDefaultOnBase) && (key !== baseKey || (isDefaultOnBase && !isDefaultOnBase(baseKey, effectiveSessionId))))) {
+            return null;
+          }
+          return usage;
+        });
     }
     return readPluginHarnessUsage(key, undefined, { reportWorkerFailure: isRemote });
   });
@@ -419,7 +450,7 @@ export function registerPluginEnginesIpc(opts: RegisterPluginEnginesIpcOpts): ()
     if (remote()) throw new Error('Remote use of a plugin engine can only be changed on the computer that has the plugin');
     opts.assertTrusted(event);
     const value = input && typeof input === 'object' && !Array.isArray(input) ? input as Record<string, unknown> : {};
-    if (typeof value.key !== 'string' || !value.key || value.key.length > 200 || typeof value.enabled !== 'boolean') {
+    if (!isValidPluginEngineKey(value.key) || typeof value.enabled !== 'boolean') {
       throw new Error('Invalid plugin engine remote use request');
     }
     if (!remoteUseAccess) throw new Error('Remote use of plugin engines is not available here');

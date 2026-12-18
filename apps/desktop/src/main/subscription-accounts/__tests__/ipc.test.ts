@@ -912,3 +912,49 @@ it('serves desensitized subscription usage only to own computers and rejects gue
   });
   await expect(invoke({ action: 'usage' })).rejects.toThrow('[PERMISSION_DENIED]');
 });
+
+it('validates allowRemoteExposure on place/merge and maps remote exposure confirmation to PRECONDITION_FAILED', async () => {
+  const src = 'acp-plugin:agy:agy~aaaa1111';
+  const dst = 'acp-plugin:agy:agy~bbbb2222';
+  await invoke({ action: 'place', providerId: src, accountId: 'default', target: dst, allowRemoteExposure: true });
+  expect(h.execute).toHaveBeenLastCalledWith({
+    action: 'place', providerId: src, accountId: 'default', target: dst, allowRemoteExposure: true,
+  });
+  await invoke({ action: 'merge', providerId: src, target: dst, allowRemoteExposure: true });
+  expect(h.execute).toHaveBeenLastCalledWith({
+    action: 'merge', providerId: src, target: dst, allowRemoteExposure: true,
+  });
+  await invoke({ action: 'merge', providerId: src, target: dst, allowRemoteExposure: false });
+  expect(h.execute).toHaveBeenLastCalledWith({
+    action: 'merge', providerId: src, target: dst,
+  });
+  await expect(invoke({ action: 'place', providerId: src, accountId: 'default', target: dst, allowRemoteExposure: 'yes' }))
+    .rejects.toThrow('[INVALID_PARAMS]');
+  await expect(invoke({ action: 'merge', providerId: src, target: dst, allowRemoteExposure: 1 }))
+    .rejects.toThrow('[INVALID_PARAMS]');
+  h.execute.mockRejectedValueOnce(new Error('target_remote_access_confirmation_required'));
+  await expect(invoke({ action: 'merge', providerId: src, target: dst }))
+    .rejects.toThrow('[PRECONDITION_FAILED] target_remote_access_confirmation_required');
+  h.execute.mockRejectedValueOnce(new Error('remote_access_revoke_failed'));
+  await expect(invoke({ action: 'remove-provider', providerId: src }))
+    .rejects.toThrow('[SUBSCRIPTION_ACCOUNT_FAILED] Could not update the subscription account');
+
+  await invoke({ action: 'add', providerId: src, loginKey: 'login-1', allowRemoteExposure: true });
+  expect(h.execute).toHaveBeenLastCalledWith({
+    action: 'add', providerId: src, loginKey: 'login-1', allowRemoteExposure: true,
+  });
+  await expect(invoke({ action: 'add', providerId: src, loginKey: 'login-1', allowRemoteExposure: 'yes' }))
+    .rejects.toThrow('[INVALID_PARAMS]');
+  await invoke({ action: 'login', providerId: src, accountId: 'default', loginKey: 'login-2', allowRemoteExposure: true });
+  expect(h.execute).toHaveBeenLastCalledWith({
+    action: 'login', providerId: src, accountId: 'default', loginKey: 'login-2', allowRemoteExposure: true,
+  });
+  await invoke({ action: 'login', providerId: src, accountId: 'default', loginKey: 'login-3', allowRemoteExposure: false });
+  expect(h.execute).toHaveBeenLastCalledWith({
+    action: 'login', providerId: src, accountId: 'default', loginKey: 'login-3',
+  });
+  await expect(invoke({ action: 'login', providerId: src, accountId: 'default', loginKey: 'login-4', allowRemoteExposure: 1 }))
+    .rejects.toThrow('[INVALID_PARAMS]');
+  h.context = { controllerDeviceId: providerShareGuestPeer('share', 'member', 'device') };
+  await expect(invoke({ action: 'read', providerId: src })).rejects.toThrow('[PERMISSION_DENIED]');
+});

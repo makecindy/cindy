@@ -613,4 +613,78 @@ describe('ProviderShareGlobalHost', () => {
     fireEvent.click(approve);
     await waitFor(() => expect(bus.command).toHaveBeenCalledWith({ action: 'approve', requestId: 'req-1' }));
   });
+
+  it('distinguishes separate plugin-engine approval requests with identical scrubbed labels for both local and remote hosts', async () => {
+    const { ProviderShareApproveDialog } = await import('../ProviderShareApproveDialog');
+    localCatalog.providers = [];
+    const sepA = 'acp-plugin:demo:eng~aaaa1111';
+    const sepB = 'acp-plugin:demo:eng~bbbb2222';
+    const localEngines = [
+      {
+        key: 'demo:eng~aaaa1111', providerId: sepA, ghostId: 'demo', harnessId: 'eng',
+        name: 'Demo Engine · alice@example.com', accountProviderOf: 'demo:eng',
+        availability: { state: 'available' as const },
+        remoteUse: { supported: true, shareSupported: true, enabled: true },
+        models: [], permissionModes: [], defaultPermissionMode: 'default',
+      },
+      {
+        key: 'demo:eng~bbbb2222', providerId: sepB, ghostId: 'demo', harnessId: 'eng',
+        name: 'Demo Engine · bob@example.com', accountProviderOf: 'demo:eng',
+        availability: { state: 'available' as const },
+        remoteUse: { supported: true, shareSupported: true, enabled: true },
+        models: [], permissionModes: [], defaultPermissionMode: 'default',
+      },
+    ];
+    const remoteEngines = [
+      { ...localEngines[0]!, name: 'Demo Engine · remote-alice@example.com' },
+      { ...localEngines[1]!, name: 'Demo Engine · remote-bob@example.com' },
+    ];
+    Object.assign(window.electronAPI, {
+      maker: {
+        listPluginEngines: vi.fn(async () => localEngines),
+        onPluginEnginesChanged: () => () => undefined,
+      },
+      deviceLink: {
+        invoke: vi.fn(async () => remoteEngines),
+        onEvent: () => () => undefined,
+        onStatusChanged: () => () => undefined,
+      },
+    });
+    const first = render(
+      <ProviderShareApproveDialog
+        item={{
+          request: { ...request, requestId: 'req-a' },
+          share: { shareId: 'share-a', providerId: sepA, providerLabel: 'Demo Engine' },
+        }}
+        onClose={() => undefined}
+      />,
+    );
+    await waitFor(() => expect(screen.getByTestId('provider-share-approve-dialog').textContent).toContain('Demo Engine · alice@example.com'));
+    first.unmount();
+
+    const second = render(
+      <ProviderShareApproveDialog
+        item={{
+          request: { ...request, requestId: 'req-b' },
+          share: { shareId: 'share-b', providerId: sepB, providerLabel: 'Demo Engine' },
+        }}
+        onClose={() => undefined}
+      />,
+    );
+    await waitFor(() => expect(screen.getByTestId('provider-share-approve-dialog').textContent).toContain('Demo Engine · bob@example.com'));
+    second.unmount();
+
+    const remoteDialog = render(
+      <ProviderShareApproveDialog
+        item={{
+          request: { ...request, requestId: 'req-r' },
+          share: { shareId: 'share-b', providerId: sepB, providerLabel: 'Demo Engine' },
+          hostDeviceId: 'own-remote-mac',
+        }}
+        onClose={() => undefined}
+      />,
+    );
+    await waitFor(() => expect(screen.getByTestId('provider-share-approve-dialog').textContent).toContain('Demo Engine · remote-bob@example.com'));
+    remoteDialog.unmount();
+  });
 });

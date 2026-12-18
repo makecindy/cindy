@@ -1,4 +1,4 @@
-import { activeOwnerScopeKey, ownerScopedUserDataPath } from '../appSessionState.js';
+import { activeOwnerScopeKey, isAppSessionBoundaryPending, ownerScopedUserDataPath } from '../appSessionState.js';
 import { desktopMakerLogger } from '../maker-host/logger-adapter.js';
 import { createOverrideSettingsFile } from '../maker-host/override-settings-file.js';
 import { isProviderGroupProviderId, isLocalProviderGroupId, isLocalProviderGroupMemberKey, PROVIDER_GROUP_STORAGE_MEMBER_CAP } from '../../shared/providerGroup.js';
@@ -148,29 +148,46 @@ export function readPluginEngineAccountCooling(): ProviderGroupPersistedCooling 
   return pluginEngineAccountStore.read().cooling;
 }
 
+class CoolingWriteAbortedError extends Error {}
+
 let pluginEngineWrites: Promise<void> = Promise.resolve();
-function updatePluginEngineCooling(edit: (current: ProviderGroupPersistedCooling) => ProviderGroupPersistedCooling): Promise<void> {
+function updatePluginEngineCooling(
+  edit: (current: ProviderGroupPersistedCooling) => ProviderGroupPersistedCooling,
+  canWrite?: () => boolean,
+): Promise<void> {
   const owner = activeOwnerScopeKey();
+  const assertWritable = () => {
+    if (owner !== activeOwnerScopeKey() || isAppSessionBoundaryPending() || (canWrite && !canWrite())) {
+      throw new CoolingWriteAbortedError();
+    }
+  };
   pluginEngineWrites = pluginEngineWrites.then(async () => {
-    if (owner !== activeOwnerScopeKey()) return;
-    await pluginEngineAccountStore.updateAtomic(current =>
-      normalize({ cooling: edit(current.value.cooling) }, (key) => PLUGIN_ENGINE_KEY.test(key)));
+    assertWritable();
+    await pluginEngineAccountStore.updateAtomic(
+      current => normalize({ cooling: edit(current.value.cooling) }, (key) => PLUGIN_ENGINE_KEY.test(key)),
+      { assertWritable },
+    );
   }).catch((error: unknown) => {
+    if (error instanceof CoolingWriteAbortedError) return;
     log.warn('plugin engine accounts: saving cooldowns failed', { error: error instanceof Error ? error.message : String(error) });
   });
   return pluginEngineWrites;
 }
 
-export function writePluginEngineAccountCooling(cooling: ProviderGroupPersistedCooling): Promise<void> {
-  return updatePluginEngineCooling(current => mergeCooling(current, cooling));
+export function writePluginEngineAccountCooling(
+  cooling: ProviderGroupPersistedCooling,
+  canWrite?: () => boolean,
+): Promise<void> {
+  return updatePluginEngineCooling(current => mergeCooling(current, cooling), canWrite);
 }
 
 export function clearPluginEngineAccountCooling(
   engineKey: string,
   accountId: string,
   scopes?: readonly string[],
+  canWrite?: () => boolean,
 ): Promise<void> {
-  return updatePluginEngineCooling(current => clearAccountScopes(current, engineKey, accountId, scopes));
+  return updatePluginEngineCooling(current => clearAccountScopes(current, engineKey, accountId, scopes), canWrite);
 }
 
 export const __testing = { normalize, mergeCooling };
