@@ -245,7 +245,7 @@ it.each(serviceGroups)('enforces declared %s group admission and executes every 
   expect(failures).toEqual([]);
 });
 
-const code = (value: Awaited<ReturnType<typeof handlePluginHostToolRequest>>) => JSON.parse(value.content[0].type === 'text' ? value.content[0].text : '{}').errorCode;
+const code = (value: { content: Array<{ type: string; text?: string }> }) => JSON.parse(value.content[0]?.type === 'text' && typeof value.content[0].text === 'string' ? value.content[0].text : '{}').errorCode;
 
 it('admits GitHub through the current whole-install approval and denies missing or revoked grants', async () => {
   const f = fixture();
@@ -523,7 +523,7 @@ it('retains shared-guest group write restrictions when an unbound page call is a
   const f = fixture();
   f.ghost.manifest.agent!.hostTools = ['groups-read', 'groups-write'];
   f.ghost.approvedGroupHostTools = ['groups-read', 'groups-write'];
-  f.ghost.manifest.tools = [{ name: 'page_action', description: 'page action', inputSchema: { type: 'object' } }];
+  f.ghost.manifest.tools = [{ name: 'page_action', description: 'page action', parameters: { type: 'object' } }];
   const ROOM_ID = '20000000-0000-4000-8000-000000000001';
   const SELF_ID = '10000000-0000-4000-8000-000000000001';
   const posted: Array<{ roomId: string; text: unknown }> = [];
@@ -638,7 +638,7 @@ it('retains shared-guest group restrictions on unbound Node RPCs after the paren
   const f = fixture();
   f.ghost.manifest.agent!.hostTools = ['groups-read', 'groups-write'];
   f.ghost.approvedGroupHostTools = ['groups-read', 'groups-write'];
-  f.ghost.manifest.tools = [{ name: 'start_job', description: 'start job', inputSchema: { type: 'object' } }];
+  f.ghost.manifest.tools = [{ name: 'start_job', description: 'start job', parameters: { type: 'object' } }];
   f.ghost.manifest.node = { entry: 'node/worker.cjs', protocol: 'json-rpc-stdio', lifecycle: 'resident' };
   f.ghost.manifest.subscribe = { hooks: ['will-tool-call'], topics: ['tool-execution'] };
   f.ghost.approvedControlPoints = ['will-tool-call'];
@@ -1040,8 +1040,8 @@ it('preserves shared-guest provenance across pre-dispatch user hooks, pre-turn c
     topics: ['message', 'turn', 'tool-execution', 'task-state'],
   };
   f.ghost.approvedControlPoints = ['will-start-turn', 'will-compose-context'];
-  f.ghost.approvedTaskEvents = ['message', 'tool-execution', 'task-state'];
-  f.ghost.manifest.node = { entry: 'worker.js', rpc: true };
+  f.ghost.observeCapabilityApproved = true;
+  f.ghost.manifest.node = { entry: 'worker.js', protocol: 'json-rpc-stdio' };
   f.ghost.dir = tempDir('ghost-pre-dispatch-guest-');
   writeFileSync(join(f.ghost.dir, 'worker.js'), '', 'utf8');
 
@@ -1058,8 +1058,9 @@ it('preserves shared-guest provenance across pre-dispatch user hooks, pre-turn c
     resolveMessageHookContext: () => ({}),
   });
   const dispatcher = new GhostPipeDispatcher({
-    isRunning: () => true,
-    wake: async () => undefined,
+    getGhost: id => (id === 'dashboard' ? f.ghost : null),
+    runtimeStateOf: () => 'running',
+    spawn: async () => ({ ok: true }),
     sendToGhost: () => true,
   });
   const worker = Object.assign(new EventEmitter(), {
@@ -1090,7 +1091,7 @@ it('preserves shared-guest provenance across pre-dispatch user hooks, pre-turn c
     dispatcher,
     { hasPendingSharedGuestRpcFor: id => broker.hasPendingSharedGuestRpcFor(id) },
     gateway,
-  );
+  )!;
   broker = new GhostNodeRuntimeBroker({
     getGhost: id => (id === 'dashboard' ? f.ghost : null),
     isSharedGuestCall: (ghostId, callId) => isPluginHostToolSharedGuestCaller(ghostId, callId, lookup, isSharedGuestTurnActive),
@@ -1124,7 +1125,7 @@ it('preserves shared-guest provenance across pre-dispatch user hooks, pre-turn c
     postMessage: async (_roomId, body, _actorId, guard) => {
       await guard?.prepare?.();
       guard?.check?.();
-      posted.push(body.content);
+      posted.push(String(body.content));
       return { id: `30000000-0000-4000-8000-0000000000${String(posted.length).padStart(2, '0')}`, seq: String(posted.length) } as never;
     },
     postReaction: async () => ({ ok: true } as never),
@@ -1343,8 +1344,8 @@ it('publishes guest isolation before waking a cold plugin for both tool calls an
   f.ghost.approvedGroupHostTools = ['groups-read', 'groups-write'];
   f.ghost.manifest.subscribe = { hooks: ['will-tool-call'], topics: ['tool-execution'] };
   f.ghost.approvedControlPoints = ['will-tool-call'];
-  f.ghost.approvedTaskEvents = ['tool-execution'];
-  f.ghost.manifest.node = { entry: 'worker.js', rpc: true };
+  f.ghost.observeCapabilityApproved = true;
+  f.ghost.manifest.node = { entry: 'worker.js', protocol: 'json-rpc-stdio' };
   f.ghost.dir = tempDir('ghost-cold-wake-guest-');
   writeFileSync(join(f.ghost.dir, 'worker.js'), '', 'utf8');
 
@@ -1411,7 +1412,7 @@ it('publishes guest isolation before waking a cold plugin for both tool calls an
     dispatcher,
     { hasPendingSharedGuestRpcFor: id => broker.hasPendingSharedGuestRpcFor(id) },
     gateway,
-  );
+  )!;
   broker = new GhostNodeRuntimeBroker({
     getGhost: id => (id === 'dashboard' ? f.ghost : null),
     isSharedGuestCall: (ghostId, callId) => isPluginHostToolSharedGuestCaller(ghostId, callId, lookup, isSharedGuestTurnActive),
@@ -1444,7 +1445,7 @@ it('publishes guest isolation before waking a cold plugin for both tool calls an
     postMessage: async (_roomId, body, _actorId, guard) => {
       await guard?.prepare?.();
       guard?.check?.();
-      posted.push(body.content);
+      posted.push(String(body.content));
       return { id: `30000000-0000-4000-8000-0000000001${String(posted.length).padStart(2, '0')}`, seq: String(posted.length) } as never;
     },
     postReaction: async () => ({ ok: true } as never),
@@ -1548,7 +1549,7 @@ it('publishes guest isolation before waking a cold plugin for both tool calls an
       timedOutDispatcher,
       { hasPendingSharedGuestRpcFor: id => broker.hasPendingSharedGuestRpcFor(id) },
       gateway,
-    );
+    )!;
     const timedOutPorts: PluginHostToolPorts = {
       ...ports,
       isSharedGuestCaller: (id, callId) => isPluginHostToolSharedGuestCaller(id, callId, timedOutLookup, isSharedGuestTurnActive),
@@ -1631,7 +1632,7 @@ it('preserves shared-guest isolation while a guest-spawned Node child or worker 
   const f = fixture();
   f.ghost.manifest.agent!.hostTools = ['groups-read', 'groups-write'];
   f.ghost.approvedGroupHostTools = ['groups-read', 'groups-write'];
-  f.ghost.manifest.tools = [{ name: 'run_page_action', description: 'page', inputSchema: { type: 'object' } }];
+  f.ghost.manifest.tools = [{ name: 'run_page_action', description: 'page', parameters: { type: 'object' } }];
   f.ghost.manifest.node = {
     entry: 'worker.mjs',
     entries: ['child.mjs'],
@@ -1723,7 +1724,7 @@ it('preserves shared-guest isolation while a guest-spawned Node child or worker 
     postMessage: async (_roomId, body, _actorId, guard) => {
       await guard?.prepare?.();
       guard?.check?.();
-      posted.push(body.content);
+      posted.push(String(body.content));
       return { id: `30000000-0000-4000-8000-0000000002${String(posted.length).padStart(2, '0')}`, seq: String(posted.length) } as never;
     },
     postReaction: async () => ({ ok: true } as never),
@@ -1927,7 +1928,7 @@ it('retains shared-guest isolation for live network streams and async errands af
   f.ghost.manifest.agent!.hostTools = ['groups-read', 'groups-write'];
   f.ghost.manifest.agent!.errand = true;
   f.ghost.approvedGroupHostTools = ['groups-read', 'groups-write'];
-  f.ghost.manifest.tools = [{ name: 'run_page_action', description: 'page', inputSchema: { type: 'object' } }];
+  f.ghost.manifest.tools = [{ name: 'run_page_action', description: 'page', parameters: { type: 'object' } }];
   f.ghost.manifest.network = { hosts: ['api.example.test'] };
   f.ghost.manifest.node = {
     entry: 'worker.mjs',
@@ -2051,7 +2052,7 @@ it('retains shared-guest isolation for live network streams and async errands af
     postMessage: async (_roomId, body, _actorId, guard) => {
       await guard?.prepare?.();
       guard?.check?.();
-      posted.push(body.content);
+      posted.push(String(body.content));
       return { id: `30000000-0000-4000-8000-0000000003${String(posted.length).padStart(2, '0')}`, seq: String(posted.length) } as never;
     },
     postReaction: async () => ({ ok: true } as never),
@@ -2250,7 +2251,7 @@ it('retains shared-guest isolation for host-managed terminal jobs from start thr
   const f = fixture();
   f.ghost.manifest.agent!.hostTools = ['terminal', 'groups-read', 'groups-write'];
   f.ghost.approvedGroupHostTools = ['groups-read', 'groups-write'];
-  f.ghost.manifest.tools = [{ name: 'run_page_action', description: 'page', inputSchema: { type: 'object' } }];
+  f.ghost.manifest.tools = [{ name: 'run_page_action', description: 'page', parameters: { type: 'object' } }];
 
   const ptys: Array<{
     exit(code?: number): void;
@@ -2324,7 +2325,7 @@ it('retains shared-guest isolation for host-managed terminal jobs from start thr
     postMessage: async (_roomId, body, _actorId, guard) => {
       await guard?.prepare?.();
       guard?.check?.();
-      posted.push(body.content);
+      posted.push(String(body.content));
       return { id: `30000000-0000-4000-8000-0000000004${String(posted.length).padStart(2, '0')}`, seq: String(posted.length) } as never;
     },
     postReaction: async () => ({ ok: true } as never),
@@ -2441,13 +2442,13 @@ it('retains shared-guest isolation for picked-directory watchers until unwatch o
   const f = fixture();
   f.ghost.manifest.agent!.hostTools = ['files', 'groups-read', 'groups-write'];
   f.ghost.approvedGroupHostTools = ['groups-read', 'groups-write'];
-  f.ghost.manifest.tools = [{ name: 'run_page_action', description: 'page', inputSchema: { type: 'object' } }];
+  f.ghost.manifest.tools = [{ name: 'run_page_action', description: 'page', parameters: { type: 'object' } }];
 
   const pickedRoot = await realpath(tempDir('cindy-picked-watch-'));
   const pickedSubdir = join(pickedRoot, 'owner-dir');
   await mkdir(pickedSubdir, { recursive: true });
   const statRoot = await (await import('node:fs/promises')).lstat(pickedRoot, { bigint: true });
-  const pickedDir = { path: pickedRoot, dev: statRoot.dev.toString(), ino: statRoot.ino.toString() };
+  const pickedDir = { ref: 'dir-1', path: pickedRoot, dev: statRoot.dev.toString(), ino: statRoot.ino.toString() };
   const watcherHandlers: Array<(event: { path: string; type: 'create' | 'update' | 'delete' }) => void> = [];
 
   const posted: string[] = [];
@@ -2508,7 +2509,7 @@ it('retains shared-guest isolation for picked-directory watchers until unwatch o
     postMessage: async (_roomId, body, _actorId, guard) => {
       await guard?.prepare?.();
       guard?.check?.();
-      posted.push(body.content);
+      posted.push(String(body.content));
       return { id: `30000000-0000-4000-8000-0000000005${String(posted.length).padStart(2, '0')}`, seq: String(posted.length) } as never;
     },
     postReaction: async () => ({ ok: true } as never),
@@ -2651,7 +2652,7 @@ it('retains shared-guest isolation while an in-flight non-submit Cindy model req
   const f = fixture();
   f.ghost.manifest.agent!.hostTools = ['groups-read', 'groups-write'];
   f.ghost.approvedGroupHostTools = ['groups-read', 'groups-write'];
-  f.ghost.manifest.tools = [{ name: 'run_page_action', description: 'page', inputSchema: { type: 'object' } }];
+  f.ghost.manifest.tools = [{ name: 'run_page_action', description: 'page', parameters: { type: 'object' } }];
   f.ghost.manifest.cindy = { image: ['generate'] };
 
   const posted: string[] = [];
@@ -2714,7 +2715,7 @@ it('retains shared-guest isolation while an in-flight non-submit Cindy model req
     postMessage: async (_roomId, body, _actorId, guard) => {
       await guard?.prepare?.();
       guard?.check?.();
-      posted.push(body.content);
+      posted.push(String(body.content));
       return { id: `30000000-0000-4000-8000-0000000006${String(posted.length).padStart(2, '0')}`, seq: String(posted.length) } as never;
     },
     postReaction: async () => ({ ok: true } as never),
@@ -2807,7 +2808,7 @@ it('retains shared-guest isolation while a direct host-tool call or companion wa
   const f = fixture();
   f.ghost.manifest.agent!.hostTools = ['docs', 'groups-read', 'groups-write'];
   f.ghost.approvedGroupHostTools = ['groups-read', 'groups-write'];
-  f.ghost.manifest.tools = [{ name: 'run_page_action', description: 'page', inputSchema: { type: 'object' } }];
+  f.ghost.manifest.tools = [{ name: 'run_page_action', description: 'page', parameters: { type: 'object' } }];
 
   const posted: string[] = [];
   const sentToolCallIds: string[] = [];
@@ -2862,7 +2863,7 @@ it('retains shared-guest isolation while a direct host-tool call or companion wa
     postMessage: async (_roomId, body, _actorId, guard) => {
       await guard?.prepare?.();
       guard?.check?.();
-      posted.push(body.content);
+      posted.push(String(body.content));
       return { id: `30000000-0000-4000-8000-0000000007${String(posted.length).padStart(2, '0')}`, seq: String(posted.length) } as never;
     },
     postReaction: async () => ({ ok: true } as never),
@@ -2897,8 +2898,8 @@ it('retains shared-guest isolation while a direct host-tool call or companion wa
       if (server === 'cindy_docs') {
         return {
           describe: (tool: string) => (tool === 'render_pdf'
-            ? { name: 'render_pdf', description: 'render', inputSchema: { type: 'object' } }
-            : null),
+            ? { name: 'render_pdf', category: 'docs' }
+            : undefined),
           call: async () => {
             await new Promise<void>(resolve => { docsResolvers.push(resolve); });
             return { content: [{ type: 'text' as const, text: JSON.stringify({ ok: true, pages: 1 }) }] };
@@ -3007,7 +3008,7 @@ it('retains shared-guest isolation after non-terminal errand timeout/queued fail
   f.ghost.manifest.agent!.errand = true;
   f.ghost.manifest.agent!.background = true;
   f.ghost.approvedGroupHostTools = ['groups-read', 'groups-write'];
-  f.ghost.manifest.tools = [{ name: 'run_page_action', description: 'page', inputSchema: { type: 'object' } }];
+  f.ghost.manifest.tools = [{ name: 'run_page_action', description: 'page', parameters: { type: 'object' } }];
 
   const posted: string[] = [];
   const sentToolCallIds: string[] = [];
@@ -3022,7 +3023,7 @@ it('retains shared-guest isolation after non-terminal errand timeout/queued fail
   });
 
   const activeSessions = new Set<string>();
-  let runnerWakeKind: 'woken' | 'queued' = 'woken';
+  let runnerWakeKind: 'resumed' | 'queued' = 'resumed';
   let runnerPreBusy = false;
   let storedSessionId: string | null = 'errand-session-1';
   const activeRow = {
@@ -3116,7 +3117,7 @@ it('retains shared-guest isolation after non-terminal errand timeout/queued fail
     postMessage: async (_roomId, body, _actorId, guard) => {
       await guard?.prepare?.();
       guard?.check?.();
-      posted.push(body.content);
+      posted.push(String(body.content));
       return { id: `30000000-0000-4000-8000-0000000008${String(posted.length).padStart(2, '0')}`, seq: String(posted.length) } as never;
     },
     postReaction: async () => ({ ok: true } as never),
