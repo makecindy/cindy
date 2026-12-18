@@ -88,6 +88,8 @@ import { AGENT_NET_SWITCH_CHANNEL, normalizeAgentNetReportedName, PEER_APP_UPDAT
 import { createAgentNetRemoteSwitch, type AgentNetRemoteSwitch } from './agentNetRemoteSwitch.js';
 import { isAgentNetOnlyRelay } from './selfHostedRelayRouting.js';
 import { projectSelfHostedRelayState } from './selfHostedRelayStateCore.js';
+import { createRelayHostRunner, RELAY_HOST_LOCK_FILE } from './selfHostedRelayHostRunnerCore.js';
+import { createSqliteExclusiveFileLock } from './ownership.js';
 import type { AgentNetSwitchDisableBlock } from '@cindy/device-link';
 import { getDeviceLinkInvokeContext } from './invoke-context.js';
 import { providerShareLinkApp } from './providerShareApi.js';
@@ -177,6 +179,14 @@ let host: RelayServerHandle | null = null;
 let hostKey: string | null = null;
 let hostError: SelfHostedRelayErrorCode | null = null;
 let hostStarting: Promise<void> | null = null;
+const hostRunner = createRelayHostRunner<RelayServerHandle>({
+  lock() {
+    const file = relayDataPath(RELAY_HOST_LOCK_FILE);
+    fs.mkdirSync(relayDataPath(), { recursive: true, mode: 0o700 });
+    return createSqliteExclusiveFileLock(file);
+  },
+  onCloseFailed: (error) => log.warn('relay host close failed', String(error)),
+});
 let joinLink: { link: string; expiresAt: number; otherAccounts: boolean } | null = null;
 let pairSecrets: Array<{ relayId: string; secret: string; expiresAt: number; agentNetCode?: string; tenantCode?: string }> = [];
 let pendingRequests: SelfHostedRelayPairRequestView[] = [];
@@ -314,10 +324,10 @@ function stopPairing(): void {
 
 async function stopHost(retire: boolean): Promise<void> {
   if (activeRelayOrigin() === 'host') stopPairing();
-  const current = host;
   host = null;
   hostKey = null;
-  if (current) await current.close({ retire }).catch((error) => log.warn('relay host close failed', String(error)));
+  const stopped = await hostRunner.stop({ retire });
+  if (stopped === 'unconfirmed') log.warn('relay host stop is unconfirmed; keeping its data locked');
 }
 
 function removeRelayIdentity(relayId: string): void {
@@ -359,45 +369,56 @@ async function startHost(config: RelayConfig): Promise<void> {
   hostError = null;
   const dataDir = relayDataPath('host');
   try {
-    await prepareHostData(dataDir, config);
-    assertOwner();
-    const legacy = await startRelayServer({
-      dataDir,
-      host: useAgentNet ? '127.0.0.1' : config.host.listenAll ? '0.0.0.0' : '127.0.0.1',
-      port: useAgentNet ? 0 : config.host.port,
-      publicUrl: config.host.externalUrl ?? undefined,
-      trustProxyHeaders: !config.host.listenAll,
-      logger: {
-        info: (message, fields) => log.info(message, fields ?? {}),
-        warn: (message, fields) => log.warn(message, fields ?? {}),
-        error: (message, fields) => log.error(message, fields ?? {}),
-      },
-    });
-    let started = legacy;
-    if (useAgentNet) {
-      let agentNet: Awaited<ReturnType<typeof startAgentNetRelay>> | null = null;
-      try {
-        const bootstrap = ensureOwnerAgentNetBootstrap(readRelayConfig().host.relayId!, normalizeAgentNetReportedName(deviceName(), 'Cindy'));
-        agentNet = await startAgentNetRelay({ bootstrap, dataDir: relayDataPath('agent-net', 'host'),
-          notify: await createNotificationBridge(readHostNotificationBridgeConfig(), { fetch: outboundFetch }),
-          host: '127.0.0.1', port: 0, udpHost: config.host.listenAll ? '0.0.0.0' : '127.0.0.1', udpPort: config.host.port,
-          sharing: createAgentNetSharingAuth(await sharingAuthConfig()) });
-        const gateway = await startRelayGateway({ host: config.host.listenAll ? '0.0.0.0' : '127.0.0.1',
-          port: config.host.port, legacyUrl: legacy.localUrl, agentNetUrl: agentNet.url });
-        const ownedAgentNet = agentNet;
-        started = { relayId: legacy.relayId, localUrl: localBaseUrl(gateway.port), port: gateway.port,
-          updateTls: (tls) => legacy.updateTls(tls),
-          async close(options) { await gateway.close(); await Promise.all([legacy.close(options), ownedAgentNet.close()]); },
-        };
-      } catch (error) { await agentNet?.close(); await legacy.close(); throw error; }
-    }
-    try {
+    const result = await hostRunner.start(key, async (check) => {
+      await prepareHostData(dataDir, config);
       assertOwner();
-    } catch (error) {
-      await started.close({ retire: false });
-      throw error;
+      check();
+      const legacy = await startRelayServer({
+        dataDir,
+        host: useAgentNet ? '127.0.0.1' : config.host.listenAll ? '0.0.0.0' : '127.0.0.1',
+        port: useAgentNet ? 0 : config.host.port,
+        publicUrl: config.host.externalUrl ?? undefined,
+        trustProxyHeaders: !config.host.listenAll,
+        logger: {
+          info: (message, fields) => log.info(message, fields ?? {}),
+          warn: (message, fields) => log.warn(message, fields ?? {}),
+          error: (message, fields) => log.error(message, fields ?? {}),
+        },
+      });
+      let started: RelayServerHandle = legacy;
+      if (useAgentNet) {
+        let agentNet: Awaited<ReturnType<typeof startAgentNetRelay>> | null = null;
+        try {
+          const bootstrap = ensureOwnerAgentNetBootstrap(readRelayConfig().host.relayId!, normalizeAgentNetReportedName(deviceName(), 'Cindy'));
+          agentNet = await startAgentNetRelay({ bootstrap, dataDir: relayDataPath('agent-net', 'host'),
+            notify: await createNotificationBridge(readHostNotificationBridgeConfig(), { fetch: outboundFetch }),
+            host: '127.0.0.1', port: 0, udpHost: config.host.listenAll ? '0.0.0.0' : '127.0.0.1', udpPort: config.host.port,
+            sharing: createAgentNetSharingAuth(await sharingAuthConfig()) });
+          const gateway = await startRelayGateway({ host: config.host.listenAll ? '0.0.0.0' : '127.0.0.1',
+            port: config.host.port, legacyUrl: legacy.localUrl, agentNetUrl: agentNet.url });
+          const ownedAgentNet = agentNet;
+          started = { relayId: legacy.relayId, localUrl: localBaseUrl(gateway.port), port: gateway.port,
+            updateTls: (tls) => legacy.updateTls(tls),
+            async close(options) { await gateway.close(); await Promise.all([legacy.close(options), ownedAgentNet.close()]); },
+          };
+        } catch (error) { await agentNet?.close(); await legacy.close(); throw error; }
+      }
+      try {
+        assertOwner();
+        check();
+      } catch (error) {
+        await started.close({ retire: false });
+        throw error;
+      }
+      return started;
+    });
+    if (result.status === 'failed') throw result.error;
+    assertOwner();
+    if (result.status === 'superseded') return;
+    if (result.status !== 'running') {
+      throw Object.assign(new Error('relay host is owned elsewhere'), { code: 'RELAY_HOST_BUSY' });
     }
-    host = started;
+    host = result.server;
     hostKey = key;
     log.info('relay host started', { port: host.port, listenAll: config.host.listenAll });
   } catch (error) {

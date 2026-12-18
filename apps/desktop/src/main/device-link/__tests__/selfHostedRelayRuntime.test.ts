@@ -57,7 +57,13 @@ vi.mock('electron', () => ({
   app: { on: vi.fn(), getVersion: () => 'test' },
   ipcMain: { handle: (key: string, fn: never) => h.handlers.set(key, fn) },
 }));
-vi.mock('node:fs', () => ({ default: { existsSync: () => true, rmSync: vi.fn() } }));
+vi.mock('node:fs', () => ({ default: { existsSync: () => true, rmSync: vi.fn(), mkdirSync: vi.fn() } }));
+vi.mock('../ownership.js', () => ({
+  createSqliteExclusiveFileLock: () => {
+    let held = false;
+    return { tryAcquire: () => (held = true), release: () => { held = false; }, isHeld: () => held };
+  },
+}));
 vi.mock('../../appSessionState.js', () => ({
   activeOwnerScopeKey: () => `${h.owner}:${h.generation}`,
   getActiveAppSession: () => ({ mode: 'cloud', dataOwnerId: h.owner, generation: h.generation }),
