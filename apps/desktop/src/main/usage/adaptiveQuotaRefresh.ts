@@ -1,3 +1,5 @@
+import { PROVIDER_GROUP_USAGE_MAX_AGE_MS } from '../provider-group/usage.js';
+
 export interface AdaptiveQuotaRefreshTiming {
   activeThrottleMs: number;
   idleThrottleMs: number;
@@ -30,7 +32,7 @@ export const ADAPTIVE_QUOTA_TIERS = {
   },
   openAiSubscription: {
     activeThrottleMs: 3 * 60_000,
-    idleThrottleMs: 30 * 60_000,
+    idleThrottleMs: PROVIDER_GROUP_USAGE_MAX_AGE_MS,
     resetMinIntervalMs: 3 * 60_000,
     failureBackoffInitialMs: 5 * 60_000,
     failureBackoffMaxMs: 30 * 60_000,

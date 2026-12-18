@@ -430,7 +430,7 @@ import {
 import { AccountServiceUnreachableError } from '../accountServiceError.js';
 import { createCodexRateLimitResetService } from '../../usage/codexRateLimitReset.js';
 import { CodexResetAutoUse, DEFAULT_CODEX_RESET_AUTO_USE } from '../../usage/codexResetAutoUse.js';
-import { providerGroupMemberUsageState, providerGroupCodexUsageFromReads, providerGroupUsageSnapshot } from '../../provider-group/usage.js';
+import { providerGroupMemberUsageState, providerGroupCodexUsageFromReads, providerGroupUsageSnapshot, PROVIDER_GROUP_USAGE_MAX_AGE_MS } from '../../provider-group/usage.js';
 import { readLegacySubscriptionQuota } from '../legacyQuota.js';
 import { withSubscriptionAccounts } from '../agent.js';
 import { getSessionSubscriptionAccount, registerSessionSubscriptionAccount, poolFailuresAfterOutput, isLocalAccountPoolTurn } from '../session.js';
@@ -11112,11 +11112,11 @@ describe('pooled OpenAI idle subscription snapshots', () => {
       now += 4 * 60_000;
       await passive();
       expect(h.usage).toHaveBeenCalledTimes(2);
-      now += 25 * 60_000;
+      now += 7 * 60_000;
       await passive();
-      expect(h.usage).toHaveBeenCalledTimes(2);
+      expect(h.usage).toHaveBeenCalledTimes(4);
       await readSubscriptionPoolAccountUsages('openai');
-      expect(h.usage).toHaveBeenCalledTimes(2);
+      expect(h.usage).toHaveBeenCalledTimes(4);
 
       now += 2 * 60_000;
       await passive();
@@ -11134,6 +11134,33 @@ describe('pooled OpenAI idle subscription snapshots', () => {
       now += 60_000;
       await refreshSubscriptionPool('openai', true);
       expect(h.usage).toHaveBeenCalledTimes(7);
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('keeps the passive snapshot inside the shared quota freshness limit', async () => {
+    let now = 1_900_000_000_000;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    try {
+      h.pools.openai = { strategy: 'expiring', accounts: [account('default')] };
+      const bucket = () => ({ codexUsage: { appServerBuckets: { codex: {
+        limitId: 'codex', updatedAt: now,
+        primary: { usedPercent: 20, windowMinutes: 300, resetsAt: now / 1000 + 3600 }, secondary: null,
+      } }, webSnapshot: null } });
+      h.usage.mockResolvedValue(bucket());
+      await passive();
+      expect(h.usage).toHaveBeenCalledTimes(1);
+
+      now += PROVIDER_GROUP_USAGE_MAX_AGE_MS + 60_000;
+      h.usage.mockResolvedValue(bucket());
+      await passive();
+      expect(h.usage).toHaveBeenCalledTimes(2);
+
+      const shared = await readSubscriptionPoolAccountUsages('openai');
+      const published = shared?.[0]?.usage?.codexUsage?.appServerBuckets?.codex?.updatedAt ?? 0;
+      expect(published).toBe(now);
+      expect(now - published).toBeLessThanOrEqual(PROVIDER_GROUP_USAGE_MAX_AGE_MS);
     } finally {
       clock.mockRestore();
     }

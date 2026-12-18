@@ -1410,6 +1410,17 @@ function matchedUsageThrottle(
   return throttle && throttle.identity === identity ? throttle : undefined;
 }
 
+function openAiObservedUsageAt(cached: AccountSnapshot | undefined): number | undefined {
+  const buckets = cached?.usage?.codexUsage?.appServerBuckets;
+  if (!buckets) return cached?.usageAt;
+  let observed = Number.POSITIVE_INFINITY;
+  for (const bucket of Object.values(buckets)) {
+    const updatedAt = bucket.updatedAt;
+    if (typeof updatedAt === 'number' && Number.isFinite(updatedAt)) observed = Math.min(observed, updatedAt);
+  }
+  return Number.isFinite(observed) ? observed : cached?.usageAt;
+}
+
 function usageReusable(
   provider: SubscriptionProvider,
   current: AccountSnapshot | undefined,
@@ -1421,7 +1432,7 @@ function usageReusable(
   if (!passiveUsage) return provider === 'anthropic' ? (throttle.failedRetryAt > Date.now() || fresh) : fresh;
   return !shouldRefreshAdaptiveQuota({
     now: Date.now(),
-    lastRefreshAt: current?.usageAt ?? 0,
+    lastRefreshAt: provider === 'openai' ? (openAiObservedUsageAt(current) ?? 0) : (current?.usageAt ?? 0),
     hasActivitySinceRefresh: throttle.activitySeq > throttle.refreshedActivitySeq,
     resetsAtMs: provider === 'anthropic'
       ? claudeUsageResetTimesMs(current?.usage?.claudeUsage)
@@ -1441,7 +1452,7 @@ function passiveOpenAiSnapshotTtl(
   const throttle = matchedUsageThrottle(state, key, cached.auth.identity);
   const deadline = adaptiveQuotaRefreshDeadline({
     now: Date.now(),
-    lastRefreshAt: cached.usageAt,
+    lastRefreshAt: openAiObservedUsageAt(cached) ?? cached.usageAt,
     hasActivitySinceRefresh: throttle ? throttle.activitySeq > throttle.refreshedActivitySeq : false,
     resetsAtMs: openAiUsageResetTimesMs(cached.usage?.codexUsage),
     backoffUntil: throttle?.backoffUntil,
